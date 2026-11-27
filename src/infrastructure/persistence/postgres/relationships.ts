@@ -204,7 +204,7 @@ export async function removePostgresChildDependency(
     const rows = await lockJobs(tx, ctx, [childId, parentId]);
     const childRow = rows.get(String(childId));
     const parentRow = rows.get(String(parentId));
-    if (!childRow || !parentRow) return false;
+    if (!childRow || !parentRow || parentRow.state !== 'waiting-children') return false;
     const child = decodePostgresJob(childRow).job;
     const parent = decodePostgresJob(parentRow).job;
     if (child.parentId !== parentId || !parent.dependsOn.includes(childId)) return false;
@@ -218,6 +218,11 @@ export async function removePostgresChildDependency(
       DELETE FROM bunqueue_dependencies
       WHERE namespace = ${ctx.config.namespace} AND job_id = ${String(parentId)}
         AND dependency_id = ${String(childId)}
+    `;
+    await tx`
+      DELETE FROM bunqueue_flow_failures
+      WHERE namespace = ${ctx.config.namespace} AND parent_id = ${String(parentId)}
+        AND child_id = ${String(childId)}
     `;
     const now = await databaseNow(tx);
     const state =
@@ -234,6 +239,14 @@ export async function removePostgresChildDependency(
       SET payload = ${encodePostgresValue(detachedParent)}, state = ${state}, version = version + 1
       WHERE namespace = ${ctx.config.namespace} AND id = ${String(parentId)}
     `;
+    await recordPostgresEvent(tx, ctx, {
+      queue: child.queue,
+      type: 'updated',
+      jobId: childId,
+      occurredAt: now,
+      job: detachedChild,
+      state: childRow.state,
+    });
     await recordPostgresEvent(tx, ctx, {
       queue: parent.queue,
       type: state === 'waiting-children' ? 'waiting-children' : 'retried',

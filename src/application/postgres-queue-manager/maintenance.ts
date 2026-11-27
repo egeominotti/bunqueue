@@ -62,6 +62,7 @@ export class PostgresQueueManagerMaintenance extends PostgresQueueManagerRelatio
       const removed = await this.postgresStore.removeDlq(queue, id);
       if (removed) {
         this.invalidateQueueRefreshes(queue, id);
+        this.projectionRefreshes.supersede(id);
         this.postgresSnapshot.remove(id);
       }
       return removed;

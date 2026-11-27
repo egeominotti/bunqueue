@@ -127,7 +127,12 @@ function decodeDependsOn(
 ): { ids: string[]; corrupt: boolean } {
   if (!buffer) return { ids: [], corrupt: false };
   try {
-    return { ids: msgpackDecode(buffer) as string[], corrupt: false };
+    const decoded = msgpackDecode(buffer);
+    if (!Array.isArray(decoded)) {
+      storageLog.error('Corrupt non-array depends_on blob (routing job to DLQ)', { context });
+      return { ids: [], corrupt: true };
+    }
+    return { ids: decoded as string[], corrupt: false };
   } catch (err) {
     storageLog.error('Corrupt depends_on blob (routing job to DLQ)', {
       context,
@@ -135,6 +140,26 @@ function decodeDependsOn(
     });
     return { ids: [], corrupt: true };
   }
+}
+
+function decodeOptionalArray<T>(buffer: Uint8Array | null, context: string): T[] | null {
+  if (!buffer) return null;
+  try {
+    const decoded = msgpackDecode(buffer);
+    if (Array.isArray(decoded)) return decoded as T[];
+    storageLog.error('Corrupt non-array blob', { context });
+  } catch (err) {
+    storageLog.error('MessagePack decode error', { context, error: String(err) });
+  }
+  return null;
+}
+
+function unpackArray<T>(buffer: Uint8Array | null, context: string): T[] {
+  return decodeOptionalArray<T>(buffer, context) ?? [];
+}
+
+function unpackNullableArray<T>(buffer: Uint8Array | null, context: string): T[] | null {
+  return decodeOptionalArray<T>(buffer, context);
 }
 
 /** Convert database row to Job object */
@@ -148,10 +173,8 @@ export function rowToJob(row: DbJob): Job {
   // path can route it to the DLQ instead of enqueuing it as ready.
   const decoded = decodeDependsOn(row.depends_on, `${jobContext}:dependsOn`);
   const dependsOn: string[] = decoded.ids;
-  const childrenIds: string[] = row.children_ids
-    ? unpack<string[]>(row.children_ids, [], `${jobContext}:childrenIds`)
-    : [];
-  const tags: string[] = row.tags ? unpack<string[]>(row.tags, [], `${jobContext}:tags`) : [];
+  const childrenIds = unpackArray<string>(row.children_ids, `${jobContext}:childrenIds`);
+  const tags = unpackArray<string>(row.tags, `${jobContext}:tags`);
   const extended = decodeJobOptions(row.extended_options, `${jobContext}:extendedOptions`);
 
   const job: Job = {
@@ -203,12 +226,8 @@ export function rowToJob(row: DbJob): Job {
     debounceId: extended.debounceId,
     debounceTtl: extended.debounceTtl,
     durable: extended.durable,
-    timeline: row.timeline
-      ? unpack<JobTimelineEntry[]>(row.timeline, [], `${jobContext}:timeline`)
-      : [],
-    stacktrace: row.stacktrace
-      ? unpack<string[] | null>(row.stacktrace, null, `${jobContext}:stacktrace`)
-      : null,
+    timeline: unpackArray<JobTimelineEntry>(row.timeline, `${jobContext}:timeline`),
+    stacktrace: unpackNullableArray<string>(row.stacktrace, `${jobContext}:stacktrace`),
   };
   restoreGroupFifoOrder(job, extended.groupFifoOrder);
   const dlqRetryState = row.dlq_retry_state
@@ -259,11 +278,17 @@ export function reconstructDlqEntry(entry: DlqEntry): DlqEntry {
       name: payload.name,
       data: payload.data,
       id: brandId(entry.job.id),
-      dependsOn: entry.job.dependsOn.map((id) => brandId(id)),
-      parentId: entry.job.parentId !== null ? brandId(entry.job.parentId) : null,
-      childrenIds: entry.job.childrenIds.map((id) => brandId(id)),
+      dependsOn: Array.isArray(entry.job.dependsOn)
+        ? entry.job.dependsOn.map((id) => brandId(id))
+        : [],
+      parentId: entry.job.parentId != null ? brandId(entry.job.parentId) : null,
+      childrenIds: Array.isArray(entry.job.childrenIds)
+        ? entry.job.childrenIds.map((id) => brandId(id))
+        : [],
+      tags: Array.isArray(entry.job.tags) ? entry.job.tags : [],
+      timeline: Array.isArray(entry.job.timeline) ? entry.job.timeline : [],
       // Pre-#74 blobs have no stacktrace field — restore the domain invariant
-      stacktrace: entry.job.stacktrace ?? null,
+      stacktrace: Array.isArray(entry.job.stacktrace) ? entry.job.stacktrace : null,
     },
   };
 }

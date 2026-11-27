@@ -153,7 +153,11 @@ export function getJobs(
         ? null
         : state
       : [state];
-  const limit = end - start;
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return [];
+  const pageStart = Math.max(0, Math.floor(start));
+  const pageEnd = Math.floor(end);
+  const limit = pageEnd - pageStart;
+  if (pageEnd <= 0 || limit <= 0) return [];
   const now = Date.now();
 
   if (ctx.storage) {
@@ -171,10 +175,15 @@ export function getJobs(
       const extras = [...dlq, ...buffered.jobs];
       const excludedIds = new Set<JobId>([...buffered.currentIds, ...dlq.map((job) => job.id)]);
       if (extras.length === 0) {
-        return ctx.storage.queryJobs(queue, { limit, offset: start, asc });
+        return ctx.storage.queryJobs(queue, { limit, offset: pageStart, asc });
       }
-      const all = querySqlitePage(ctx.storage, queue, { start: 0, end, asc, excludedIds });
-      return mergePage(all, extras, start, end, asc);
+      const all = querySqlitePage(ctx.storage, queue, {
+        start: 0,
+        end: pageEnd,
+        asc,
+        excludedIds,
+      });
+      return mergePage(all, extras, pageStart, pageEnd, asc);
     }
 
     const sqlFilteredStates = states.filter(
@@ -214,7 +223,7 @@ export function getJobs(
       return sqlFilteredStates.length > 0
         ? querySqliteByLogicalState(ctx.storage, queue, sqlFilteredStates, {
             limit,
-            offset: start,
+            offset: pageStart,
             asc,
             now,
             excludedIds,
@@ -225,7 +234,7 @@ export function getJobs(
     const sqlJobs =
       sqlFilteredStates.length > 0
         ? querySqliteByLogicalState(ctx.storage, queue, sqlFilteredStates, {
-            limit: end,
+            limit: pageEnd,
             offset: 0,
             asc,
             now,
@@ -233,10 +242,10 @@ export function getJobs(
           })
         : [];
 
-    return mergePage(sqlJobs, extras, start, end, asc);
+    return mergePage(sqlJobs, extras, pageStart, pageEnd, asc);
   }
 
   const jobs = collectJobsByState(queue, shardIdx, states, ctx, now);
   jobs.sort((a, b) => compareJobsByCreatedAt(a, b, asc));
-  return jobs.slice(start, end);
+  return jobs.slice(pageStart, pageEnd);
 }

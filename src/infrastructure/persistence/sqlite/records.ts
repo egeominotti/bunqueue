@@ -103,7 +103,7 @@ export abstract class SqliteRecords extends SqliteFlows {
   getDlqEntry(jobId: JobId): DlqEntry | null {
     const row = this.db
       .query<{ entry: Uint8Array }, [string]>(
-        'SELECT entry FROM dlq WHERE job_id = ? ORDER BY entered_at DESC LIMIT 1'
+        'SELECT entry FROM dlq WHERE job_id = ? ORDER BY entered_at DESC, id DESC LIMIT 1'
       )
       .get(String(jobId));
     if (!row) return null;
@@ -150,13 +150,13 @@ export abstract class SqliteRecords extends SqliteFlows {
     pinned: boolean,
     completedAt: number = Date.now()
   ): void {
-    this.writeBuffer.removePending(job.id);
     this.safeWrite(() => {
       this.dependencyCompletionStore.commit(
         { jobId: job.id, queue: job.queue, completedAt, pinned },
         retentionLimit
       );
     });
+    this.writeBuffer.removePending(job.id);
   }
 
   loadDependencyCompletions(): DependencyCompletionRecord[] {

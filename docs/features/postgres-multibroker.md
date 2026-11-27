@@ -125,6 +125,18 @@ owns canonical-order exact bucket and lifetime-total updates for both single
 and batch terminal paths. Its upserts keep `prevTS` monotonic when an older
 transaction reaches the shared row after a newer one, and retain the matching
 latest-minute `prevCount` even when bucket history is disabled.
+`getPostgresQueueMetrics` (`telemetry.ts`) constructs the bounded bucket series
+directly without argument spreading and bounds-checks every bucket index against
+`maxMetricDataPoints`, matching SQLite telemetry reads.
+`removePostgresChildDependency` (`relationships.ts`) requires `parentRow.state === 'waiting-children'`
+before unlinking (preventing resurrection of active, completed, or failed parents),
+deletes matching `bunqueue_flow_failures`, and records an `updated` event for the
+detached child. `changePostgresPriority` and `changePostgresDelay` (`mutations.ts`)
+keep ready states (`waiting`/`prioritized`/`delayed`) for already-promoted jobs with
+`dependsOn`, and `retryPostgresTerminalJob` (`destructiveMutations.ts`) locks both the
+job and its dependency-completion identities via `lockPostgresDependencyCompletions`
+before row locks, then checks unresolved `bunqueue_dependencies` before returning
+`waiting-children`.
 
 `rateLimit.ts` is the single PostgreSQL normalization policy for both the
 manager snapshot and durable queue state: a non-positive or non-finite duration
@@ -384,7 +396,14 @@ generation that fenced it reports its own outcome. A failed synchronous job read
 (`getJob`, `getJobState`) still rejects, but it re-queues a background retry, so
 readiness never stays degraded waiting for an unrelated later journal event.
 Deferred compatibility writes
-use a dedicated serial queue that retains failures until an observed flush.
+use a dedicated serial queue that retains up to 1,000 failures until an observed flush,
+evicting the oldest retained failure above that cap to bound memory under sustained
+outages without `drain()`. Deferred `drain` and
+`obliterate` operations reconcile the local queue snapshot in `finally` even when
+PostgreSQL rejects the write; `cancel` and `removeDlqJobDurable` supersede in-flight
+per-job projection refreshes before removing snapshot entries; and `ack`, `fail`, and
+active management transitions clear `activeTokens` only when the supplied token still
+matches the current active token.
 Concurrent flush callers at the same sequence share one checkpoint and observe
 the same failure set; shutdown drains that queue and remains coalesced but
 retryable. A failed authoritative queue refresh keeps its invalidation dirty and

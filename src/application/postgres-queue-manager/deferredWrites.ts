@@ -19,6 +19,7 @@ export function throwDeferredWriteErrors(
 
 /** Serializes fire-and-forget writes while retaining failures until an observed drain. */
 export class PostgresDeferredWriteQueue {
+  private static readonly MAX_RETAINED_FAILURES = 1000;
   private accepting = true;
   private tail: Promise<void> = Promise.resolve();
   private nextSequence = 0;
@@ -33,6 +34,9 @@ export class PostgresDeferredWriteQueue {
         await operation();
       } catch (error) {
         this.failures.push({ sequence, error });
+        if (this.failures.length > PostgresDeferredWriteQueue.MAX_RETAINED_FAILURES) {
+          this.failures.shift();
+        }
       }
     });
   }

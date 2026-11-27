@@ -18,6 +18,22 @@ function isSqliteFullError(error: unknown): boolean {
   );
 }
 
+/** Apply semicolon-separated PRAGMA statements individually so one failure cannot skip later ones. */
+function applySqlitePragmas(db: Pick<Database, 'run'>, pragmaSql: string): void {
+  for (const stmt of pragmaSql.split(';')) {
+    const pragma = stmt.trim();
+    if (!pragma) continue;
+    try {
+      db.run(pragma);
+    } catch (error) {
+      storageLog.error('Failed to apply PRAGMA setting', {
+        pragma,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+}
+
 /** Owns the database, prepared statements, buffering, and storage health state. */
 export abstract class SqliteState {
   protected readonly db: Database;
@@ -39,14 +55,15 @@ export abstract class SqliteState {
     this.db = new Database(config.path, { create: true });
     this._onCriticalLoss = config.onCriticalLoss;
     try {
-      assertSupportedSqliteSchema(this.db);
       try {
-        this.db.run(PRAGMA_SETTINGS);
+        this.db.run('PRAGMA busy_timeout = 5000');
       } catch (error) {
-        storageLog.error('Failed to apply PRAGMA settings', {
+        storageLog.error('Failed to apply SQLite busy_timeout PRAGMA', {
           error: error instanceof Error ? error.message : String(error),
         });
       }
+      assertSupportedSqliteSchema(this.db);
+      applySqlitePragmas(this.db, PRAGMA_SETTINGS);
       migrateSqliteDatabase(this.db, config.path);
       this.dependencyCompletionStore = new DependencyCompletionStore(this.db);
       this.statements = prepareStatements(this.db);

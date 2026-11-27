@@ -235,12 +235,14 @@ export class WriteBuffer {
     }
     return new Promise<number>((resolve) => {
       const timeout = setTimeout(() => {
+        this.clearBackoffRetry();
         this.stopped = true;
         this.reportLostJobs();
         resolve(-1);
       }, timeoutMs);
       try {
         const flushed = this.flush();
+        this.clearBackoffRetry();
         clearTimeout(timeout);
         this.stopped = true;
         if (this.pendingCount > 0) this.reportLostJobs();
@@ -259,14 +261,12 @@ export class WriteBuffer {
     if (this.backoffTimer) clearTimeout(this.backoffTimer);
     this.backoffTimer = null;
   }
-
   private resetRetryState(): void {
     this.clearBackoffRetry();
     this.retryCount = 0;
     this.currentBackoffMs = this.initialBackoffMs;
     this.lastError = null;
   }
-
   private flushBestEffort(): void {
     try {
       this.flush();

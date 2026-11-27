@@ -26,7 +26,6 @@ export abstract class SqliteJobs extends SqliteJobLifecycle {
     entry: DlqEntry | null,
     flowFailure: FlowFailureRecord | null
   ): void {
-    this.writeBuffer.removePending(jobId);
     this.safeWrite(() => {
       const transaction = this.db.transaction(() => {
         if (entry) {
@@ -58,6 +57,7 @@ export abstract class SqliteJobs extends SqliteJobLifecycle {
       });
       transaction();
     });
+    this.writeBuffer.removePending(jobId);
   }
 
   deleteDlqEntry(jobId: JobId): void {
@@ -67,7 +67,6 @@ export abstract class SqliteJobs extends SqliteJobLifecycle {
   }
 
   requeueDlqJob(job: Job): void {
-    this.writeBuffer.removePending(job.id);
     this.safeWrite(() => {
       const transaction = this.db.transaction(() => {
         this.statements.get('deleteDlqEntry')!.run(job.id);
@@ -75,6 +74,7 @@ export abstract class SqliteJobs extends SqliteJobLifecycle {
       });
       transaction();
     });
+    this.writeBuffer.removePending(job.id);
   }
 
   clearDlqQueue(queue: string): void {
@@ -89,7 +89,6 @@ export abstract class SqliteJobs extends SqliteJobLifecycle {
     terminalJobIds: readonly JobId[],
     clearQueue: boolean
   ): void {
-    for (const jobId of terminalJobIds) this.writeBuffer.removePending(jobId);
     this.safeWrite(() => {
       const deleteDlq = this.statements.get('deleteDlqEntryForQueue')!;
       const clearDlq = this.statements.get('clearDlqQueue')!;
@@ -107,6 +106,7 @@ export abstract class SqliteJobs extends SqliteJobLifecycle {
       });
       transaction();
     });
+    for (const jobId of terminalJobIds) this.writeBuffer.removePending(jobId);
   }
 
   loadDlq(): Map<string, DlqEntry[]> {

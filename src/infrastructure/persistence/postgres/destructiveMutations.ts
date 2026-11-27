@@ -1,11 +1,16 @@
 import type { TransactionSQL } from 'bun';
-import { MAX_TIMELINE_ENTRIES, type Job, type JobId } from '../../../domain/types/job';
+import { jobId, MAX_TIMELINE_ENTRIES, type Job, type JobId } from '../../../domain/types/job';
 import { decodePostgresJob, encodePostgresValue } from './codec';
 import { databaseNow, recordPostgresEvent, type PostgresContext } from './context';
 import {
   lockPostgresDestructionCandidates,
+  lockPostgresDestructionRows,
   partitionPostgresDestructionCandidates,
 } from './dependencyDestruction';
+import {
+  lockPostgresDependencyCompletions,
+  tryLockPostgresDependencyCompletions,
+} from './dependencyPromotion';
 import type { PostgresJobRow, PostgresJobState } from './types';
 
 async function lockJob(
@@ -21,10 +26,47 @@ async function lockJob(
   return rows[0] ?? null;
 }
 
-function pendingState(job: Job, now: number): PostgresJobState {
-  if (job.dependsOn.length > 0) return 'waiting-children';
+function readyState(job: Job, now: number): PostgresJobState {
   if (job.runAt > now) return 'delayed';
   return job.priority > 0 ? 'prioritized' : 'waiting';
+}
+
+async function readDependencyIds(
+  tx: TransactionSQL,
+  ctx: PostgresContext,
+  id: JobId
+): Promise<JobId[]> {
+  const rows = await tx<{ dependency_id: string }[]>`
+    SELECT dependency_id
+    FROM bunqueue_dependencies
+    WHERE namespace = ${ctx.config.namespace} AND job_id = ${String(id)}
+    ORDER BY dependency_id
+  `;
+  return rows.map((row) => jobId(row.dependency_id));
+}
+
+async function hasUnresolvedDependencies(
+  tx: TransactionSQL,
+  ctx: PostgresContext,
+  id: JobId
+): Promise<boolean> {
+  const [row] = await tx<{ count: number | string | bigint }[]>`
+    SELECT COUNT(*)::bigint AS count
+    FROM bunqueue_dependencies AS dependency
+    WHERE dependency.namespace = ${ctx.config.namespace}
+      AND dependency.job_id = ${String(id)}
+      AND NOT EXISTS (
+        SELECT 1 FROM bunqueue_completions AS completion
+        WHERE completion.namespace = dependency.namespace
+          AND completion.job_id = dependency.dependency_id
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM bunqueue_jobs AS completed
+        WHERE completed.namespace = dependency.namespace
+          AND completed.id = dependency.dependency_id AND completed.state = 'completed'
+      )
+  `;
+  return Number(row?.count ?? 0) > 0;
 }
 
 export async function removePostgresJob(
@@ -77,50 +119,70 @@ export async function retryPostgresTerminalJob(
   id: JobId,
   requestedTimestamp?: number
 ): Promise<boolean> {
-  return await ctx.sql.begin(async (tx) => {
-    await lockPostgresDestructionCandidates(tx, ctx, [id]);
-    const timestamp = requestedTimestamp ?? (await databaseNow(tx));
-    const row = await lockJob(tx, ctx, id);
-    if (!row || (row.state !== 'failed' && row.state !== 'completed')) return false;
-    if (row.state === 'completed') {
-      const { protectedIds } = await partitionPostgresDestructionCandidates(tx, ctx, [id], [id]);
-      if (protectedIds.length > 0) return false;
-    }
-    const job = decodePostgresJob(row).job;
-    job.attempts = 0;
-    job.stallCount = 0;
-    job.completedAt = null;
-    job.startedAt = null;
-    job.runAt = timestamp;
-    job.progress = 0;
-    job.progressMessage = null;
-    job.lastHeartbeat = timestamp;
-    if (job.timeline.length < MAX_TIMELINE_ENTRIES) {
-      job.timeline.push({ state: 'waiting', timestamp });
-    }
-    const state = pendingState(job, timestamp);
-    await tx`
-      DELETE FROM bunqueue_completions
-      WHERE namespace = ${ctx.config.namespace} AND job_id = ${String(id)}
-    `;
-    await tx`
-      UPDATE bunqueue_jobs
-      SET payload = ${encodePostgresValue(job)}, state = ${state}, run_at = ${timestamp},
-          started_at = NULL, completed_at = NULL, result = NULL, dlq_entry = NULL,
-          error = NULL, failure_reason = NULL, lease_owner = NULL, lease_token = NULL,
-          lease_broker_id = NULL, lease_broker_session_id = NULL,
-          lease_until = NULL, unique_key = NULL,
-          unique_expires_at = NULL, dlq_retry_state = NULL, version = version + 1
-      WHERE namespace = ${ctx.config.namespace} AND id = ${String(id)}
-    `;
-    await recordPostgresEvent(tx, ctx, {
-      queue: job.queue,
-      type: 'retried',
-      jobId: job.id,
-      occurredAt: timestamp,
-      job,
-      state,
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const outcome = await ctx.sql.begin(async (tx): Promise<boolean | 'retry'> => {
+      const initialDependencyIds = await readDependencyIds(tx, ctx, id);
+      await lockPostgresDependencyCompletions(tx, ctx, [id, ...initialDependencyIds]);
+      await lockPostgresDestructionRows(tx, ctx, [id]);
+      const timestamp = requestedTimestamp ?? (await databaseNow(tx));
+      const row = await lockJob(tx, ctx, id);
+      if (!row || (row.state !== 'failed' && row.state !== 'completed')) return false;
+      if (row.state === 'completed') {
+        const { protectedIds } = await partitionPostgresDestructionCandidates(tx, ctx, [id], [id]);
+        if (protectedIds.length > 0) return false;
+      }
+      const job = decodePostgresJob(row).job;
+      const lockedIds = new Set<string>([String(id), ...initialDependencyIds.map(String)]);
+      const missingDependencyIds = job.dependsOn.filter((depId) => !lockedIds.has(String(depId)));
+      if (
+        missingDependencyIds.length > 0 &&
+        !(await tryLockPostgresDependencyCompletions(tx, ctx, missingDependencyIds))
+      ) {
+        return 'retry';
+      }
+      job.attempts = 0;
+      job.stallCount = 0;
+      job.completedAt = null;
+      job.startedAt = null;
+      job.runAt = timestamp;
+      job.progress = 0;
+      job.progressMessage = null;
+      job.lastHeartbeat = timestamp;
+      const state: PostgresJobState =
+        job.dependsOn.length > 0 && (await hasUnresolvedDependencies(tx, ctx, id))
+          ? 'waiting-children'
+          : readyState(job, timestamp);
+      if (job.timeline.length < MAX_TIMELINE_ENTRIES) {
+        job.timeline.push({
+          state: state === 'waiting-children' ? 'waiting-children' : 'waiting',
+          timestamp,
+        });
+      }
+      await tx`
+        DELETE FROM bunqueue_completions
+        WHERE namespace = ${ctx.config.namespace} AND job_id = ${String(id)}
+      `;
+      await tx`
+        UPDATE bunqueue_jobs
+        SET payload = ${encodePostgresValue(job)}, state = ${state}, run_at = ${timestamp},
+            started_at = NULL, completed_at = NULL, result = NULL, dlq_entry = NULL,
+            error = NULL, failure_reason = NULL, lease_owner = NULL, lease_token = NULL,
+            lease_broker_id = NULL, lease_broker_session_id = NULL,
+            lease_until = NULL, unique_key = NULL,
+            unique_expires_at = NULL, dlq_retry_state = NULL, version = version + 1
+        WHERE namespace = ${ctx.config.namespace} AND id = ${String(id)}
+      `;
+      await recordPostgresEvent(tx, ctx, {
+        queue: job.queue,
+        type: 'retried',
+        jobId: job.id,
+        occurredAt: timestamp,
+        job,
+        state,
+      });
+      return true;
     });
-    return true;
-  });
+    if (outcome !== 'retry') return outcome;
+  }
+  return false;
 }

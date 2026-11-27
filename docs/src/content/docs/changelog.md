@@ -561,6 +561,38 @@ head:
 
 ### Bug fixes
 
+- SQLite and PostgreSQL persistence crash-safety, invariant and bounds hardening
+  (`stability-persistence`, no business-logic changes):
+  - Remove pending `WriteBuffer` entries only after `safeWrite` commits in
+    `commitFailedJob`, `requeueDlqJob`, `purgeDlqEntries`, `deleteJob`, and
+    `commitRemovedCompletion` so a failed write (such as `SQLITE_FULL`) never
+    silently drops a buffered job; clear `backoffTimer` on both normal
+    completion and timeout in `WriteBuffer.stopGracefully()`.
+  - Stamp buffered state `'waiting'`, flush pending buffered inserts, and clear
+    `started_at = NULL` in `SqliteMutations.updateForRetry` while keeping
+    `state = 'waiting'` for recovery parity; apply `PRAGMA busy_timeout = 5000`
+    before `assertSupportedSqliteSchema` and execute remaining PRAGMAs
+    individually in `SqliteState`.
+  - Return `[]` immediately for non-finite bounds, `end <= 0`, or `end <= start`
+    (clamping negative `start` to `0`) in `getJobs` pagination so SQLite never
+    receives a negative or `NaN` `LIMIT`/`OFFSET`; guard non-array MessagePack
+    blobs in `decodeDependsOn`, `rowToJob`, and `reconstructDlqEntry`; add
+    deterministic `id` tie-breakers to `loadActiveJobs` (`started_at ASC, id ASC`)
+    and `getDlqEntry` (`entered_at DESC, id DESC`).
+  - Require `parentRow.state === 'waiting-children'` in
+    `removePostgresChildDependency` (preventing resurrection of active,
+    completed, or failed parents), delete matching `bunqueue_flow_failures`, and
+    emit the child `updated` event; preserve ready states for jobs with
+    satisfied dependencies in `changePostgresPriority`, `changePostgresDelay`,
+    and `retryPostgresTerminalJob` (locking dependency-completion advisory
+    identities before row locks).
+  - Construct `getPostgresQueueMetrics` bucket arrays directly without spread
+    stack overflow and bounds-check sparse bucket indices against
+    `maxMetricDataPoints`; guard `forgetToken` by active-token ownership in
+    PostgreSQL `ack`, `fail`, and active management transitions; supersede
+    projection refreshes on `cancel`/`removeDlqJobDurable`, reconcile local
+    snapshots in `finally` on deferred `drain`/`obliterate` failure, and bound
+    `PostgresDeferredWriteQueue` retained failures to 1,000.
 - Core queue engine, recovery, cleanup and cron scheduler stability hardening
   (`stability-core-engine`, no business-logic changes):
   - Guard `cleanOrphanedJobIndex` Phase 3 under `shardLocks` by re-verifying

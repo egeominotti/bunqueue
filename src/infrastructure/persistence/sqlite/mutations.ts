@@ -18,12 +18,13 @@ export interface QueueDeletionResult {
 /** Non-terminal job field and scheduling mutations. */
 export abstract class SqliteMutations extends SqliteJobs {
   updateForRetry(job: Job): void {
-    this.writeBuffer.setPendingState(job.id, job.runAt > Date.now() ? 'delayed' : 'waiting');
+    this.writeBuffer.setPendingState(job.id, 'waiting');
+    this.flushIfBuffered(job.id);
     const dlqRetryState = getDlqRetryState(job);
     this.safeWrite(() => {
       this.db
         .query(
-          'UPDATE jobs SET attempts = ?, stall_count = ?, run_at = ?, state = ?, timeline = ?, stacktrace = ?, dlq_retry_state = ? WHERE id = ?'
+          'UPDATE jobs SET attempts = ?, stall_count = ?, run_at = ?, state = ?, started_at = NULL, timeline = ?, stacktrace = ?, dlq_retry_state = ? WHERE id = ?'
         )
         .run(
           job.attempts,
@@ -74,13 +75,13 @@ export abstract class SqliteMutations extends SqliteJobs {
   }
 
   deleteJob(jobId: JobId): void {
-    this.writeBuffer.removePending(jobId);
     this.safeWrite(() => {
       const transaction = this.db.transaction((id: JobId) => {
         this.runDeleteJobRows(id);
       });
       transaction(jobId);
     });
+    this.writeBuffer.removePending(jobId);
   }
 
   /** Commit every durable queue-owned deletion before removing buffered jobs. */

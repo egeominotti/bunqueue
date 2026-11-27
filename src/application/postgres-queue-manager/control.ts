@@ -111,8 +111,11 @@ export class PostgresQueueManagerControl extends PostgresQueueManagerMaintenance
     return this.operations.runSync(() => {
       const count = this.postgresSnapshot.removeStates(queue, PENDING_STATES);
       this.enqueueWrite(async () => {
-        await this.postgresStore.drain(queue);
-        await this.refreshQueueAfterCommit(queue);
+        try {
+          await this.postgresStore.drain(queue);
+        } finally {
+          await this.refreshQueueAfterCommit(queue);
+        }
       });
       return count;
     });
@@ -136,8 +139,11 @@ export class PostgresQueueManagerControl extends PostgresQueueManagerMaintenance
         'failed',
       ]);
       this.enqueueWrite(async () => {
-        await this.postgresStore.obliterate(queue);
-        await this.refreshQueueAfterCommit(queue);
+        try {
+          await this.postgresStore.obliterate(queue);
+        } finally {
+          await this.refreshQueueAfterCommit(queue);
+        }
       });
     });
   }

@@ -22,6 +22,7 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
       const queue = await this.postgresStore.cancelReturningQueue(id);
       if (queue === null) return false;
       this.invalidateQueueRefreshes(queue, id); // the committed row's queue, even if not local
+      this.projectionRefreshes.supersede(id);
       this.postgresSnapshot.remove(id);
       return true;
     });
@@ -91,13 +92,12 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
     return await this.runPostgresOperation(async () => {
       await this.postgresReady;
       const now = await this.postgresStore.now();
-      const changed = await this.postgresStore.changeDelay(
-        id,
-        now + delay,
-        this.tokenFor(id, token) ?? undefined
-      );
+      const usedToken = this.tokenFor(id, token) ?? undefined;
+      const changed = await this.postgresStore.changeDelay(id, now + delay, usedToken);
       if (changed) {
-        this.forgetToken(id);
+        if (usedToken !== undefined && this.activeTokens.get(id) === usedToken) {
+          this.forgetToken(id);
+        }
         await this.refreshJob(id);
       }
       return changed;
@@ -108,13 +108,12 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
     return await this.runPostgresOperation(async () => {
       await this.postgresReady;
       const now = await this.postgresStore.now();
-      const moved = await this.postgresStore.changeDelay(
-        id,
-        now,
-        this.tokenFor(id, token) ?? undefined
-      );
+      const usedToken = this.tokenFor(id, token) ?? undefined;
+      const moved = await this.postgresStore.changeDelay(id, now, usedToken);
       if (moved) {
-        this.forgetToken(id);
+        if (usedToken !== undefined && this.activeTokens.get(id) === usedToken) {
+          this.forgetToken(id);
+        }
         await this.refreshJob(id);
       }
       return moved;
@@ -128,12 +127,12 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
   override async moveToWaitingChildren(id: JobId, token?: string): Promise<boolean> {
     return await this.runPostgresOperation(async () => {
       await this.postgresReady;
-      const moved = await this.postgresStore.moveToWaitingChildren(
-        id,
-        this.tokenFor(id, token) ?? undefined
-      );
+      const usedToken = this.tokenFor(id, token) ?? undefined;
+      const moved = await this.postgresStore.moveToWaitingChildren(id, usedToken);
       if (moved) {
-        this.forgetToken(id);
+        if (usedToken !== undefined && this.activeTokens.get(id) === usedToken) {
+          this.forgetToken(id);
+        }
         await this.refreshJob(id);
       }
       return moved;
@@ -143,9 +142,12 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
   override async discard(id: JobId, token?: string): Promise<boolean> {
     return await this.runPostgresOperation(async () => {
       await this.postgresReady;
-      const removed = await this.postgresStore.discard(id, this.tokenFor(id, token) ?? undefined);
+      const usedToken = this.tokenFor(id, token) ?? undefined;
+      const removed = await this.postgresStore.discard(id, usedToken);
       if (removed) {
-        this.forgetToken(id);
+        if (usedToken !== undefined && this.activeTokens.get(id) === usedToken) {
+          this.forgetToken(id);
+        }
         await this.refreshJob(id);
       }
       return removed;

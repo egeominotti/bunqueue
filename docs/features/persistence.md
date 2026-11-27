@@ -332,8 +332,10 @@ still always provide the field explicitly.
 
 State transitions and the buffered-lifecycle invariant:
 `markActive`/`markWaitingChildren`/`markCompleted`/`markFailed`, `updateJobData`,
-`updateJobPriority`, `updateJobProgress`, retry, flow-resolution, and delay
-updates attempt `flushIfBuffered(jobId)`. Lifecycle methods first stamp an
+`updateJobPriority`, `updateJobProgress`, `updateForRetry`, flow-resolution, and delay
+updates attempt `flushIfBuffered(jobId)` (`updateForRetry` stamps the buffered state as
+`'waiting'` and clears `started_at = NULL` while keeping `state = 'waiting'` for recovery
+parity). Lifecycle methods first stamp an
 explicit state on any pending buffer object. Automatic materialization uses
 `flushIfReady`, so a scheduled retry backoff is never bypassed merely because
 the job is pulled, ACKed, promoted, parked, or requeued. If the INSERT remains
@@ -410,9 +412,10 @@ for retry/backoff; returning only the number inserted would let a caller publish
 a database snapshot while accepted jobs still existed only in memory. A
 non-zero remainder therefore throws and aborts S3 backup before `VACUUM INTO`.
 
-Delete: `deleteJob` in `persistence/sqlite/mutations.ts` calls
-`writeBuffer.removePending(id)` so a buffered insert cannot resurrect a deleted
-row, then deletes the job and result atomically. DLQ rows are deliberately not
+Delete: `deleteJob` in `persistence/sqlite/mutations.ts` deletes the job and result
+atomically inside `safeWrite`, then calls `writeBuffer.removePending(id)` so a failed
+SQLite write cannot silently drop a still-buffered job while a committed delete prevents
+resurrection. DLQ rows are deliberately not
 cascaded; terminal failure commits the DLQ entry before deleting the live job
 row (`persistence/sqlite/jobs.ts`).
 
@@ -428,10 +431,12 @@ snapshot needed by RAM are returned; historical job IDs are never materialized.
 The manager invokes this before any runtime mutation, so any SQLite failure
 leaves memory unchanged and an obliterate retry is idempotent.
 
-Permanent DLQ cleanup uses `purgeDlqEntries`. It first removes pending buffered
-terminal inserts, then transactionally deletes either the selected
-`(queue, jobId)` rows or the queue's complete DLQ together with terminal
-`jobs`, `job_results`, and parent-owned `flow_failures`. The terminal-ID list is
+Permanent DLQ cleanup uses `purgeDlqEntries`. It transactionally deletes either
+the selected `(queue, jobId)` rows or the queue's complete DLQ together with
+terminal `jobs`, `job_results`, and parent-owned `flow_failures`, and removes
+matching pending buffered inserts only after the transaction commits (the same
+post-commit buffer removal applies to `commitFailedJob` and `requeueDlqJob`).
+The terminal-ID list is
 generation-guarded by the application layer so cleanup of a stale DLQ snapshot
 cannot delete a newer live generation with the same ID.
 
@@ -443,11 +448,12 @@ records are deleted after idempotent application; `ignore`/`continue` records
 remain until the live parent reaches a terminal/removal boundary so its worker
 can still query the error map.
 
-Removed-completion transition: `commitRemovedCompletion` first removes a
-buffered insert for the ID, then one SQLite transaction inserts/updates the
+Removed-completion transition: `commitRemovedCompletion` first commits one SQLite
+transaction that inserts/updates the
 payload-free proof, marks it pinned if a reverse waiter already exists, prunes
 only unpinned rows through the monotonic FIFO boundary, and deletes the job,
-result, and parent-side flow-failure rows. The ACK publishes the matching RAM
+result, and parent-side flow-failure rows, and only after commit removes any
+pending buffered insert for the ID. The ACK publishes the matching RAM
 tier, counters, and events only after this transaction succeeds. Single ACK,
 optimized ACKB (with or without results), and the late stall-ACK recovery path
 all use this operation, and so does `Cancel` of a completed job (issue #155),
@@ -546,7 +552,8 @@ restart, then close the database. Flush and checkpoint failures are logged.
 
 This module is not lock-coordinated with the shard locks documented in [Concurrency & Locking](./concurrency-and-locking.md) — it relies on the single-threaded JS event loop plus SQLite's own locking:
 
-- `PRAGMA busy_timeout = 5000` lets SQLite wait out a busy lock rather than failing immediately (`schema.ts:13`).
+- `PRAGMA busy_timeout = 5000` is applied before `assertSupportedSqliteSchema` so opening a briefly locked database waits instead of failing immediately, and remaining `PRAGMA_SETTINGS` statements are applied individually (`persistence/sqlite/state.ts`, `schema.ts`).
+- Recovery and point-lookup queries use deterministic tie-breakers (`loadActiveJobs` orders by `started_at ASC, id ASC`; `getDlqEntry` orders by `entered_at DESC, id DESC`).
 - `WriteBuffer.flushing` is a reentrancy guard: a concurrent `flush()` returns
   zero. The timer also skips while a backoff retry is pending
   (`persistence/writeBuffer.ts`).
@@ -592,11 +599,10 @@ This module is not lock-coordinated with the shard locks documented in [Concurre
   retain their documented acknowledgement-before-flush contract; a later
   asynchronous flush failure is surfaced through storage health, retries and
   critical-loss reporting.
-- **PRAGMA failure is non-fatal.** `SqliteState` catches and logs transient
-  PRAGMA errors instead of letting construction tear down the process.
-- **Corrupt `depends_on` blob.** A failed msgpack decode of `depends_on` is NOT collapsed to `[]` (which recovery would treat as "ready, no deps" → out-of-order execution). `decodeDependsOn` returns `corrupt: true` and `rowToJob` stamps the job with the non-enumerable `CORRUPT_DEPENDS_ON` symbol; recovery (`isCorruptDependsOn`) routes it to the DLQ instead (`sqliteSerializer.ts:42-68`, `sqliteSerializer.ts:138-148`).
-- **Lossy decode fallback.** `unpack` logs and returns the provided fallback on decode error rather than throwing, so a single corrupt blob does not abort a whole load (`sqliteSerializer.ts:19-27`).
-- **Id type round-trip.** `brandId` preserves non-string id types without conversion (msgpackr can round-trip bigint), preserving id equality on the critical-loss → DLQ → restart path (`sqliteSerializer.ts:162-164`).
+- **PRAGMA failure is non-fatal.** `SqliteState` applies `PRAGMA busy_timeout = 5000` before schema validation and then executes each `PRAGMA_SETTINGS` statement individually, catching and logging transient PRAGMA errors so one failing PRAGMA cannot skip the rest or tear down the process.
+- **Corrupt `depends_on` and array blobs.** A failed msgpack decode or non-array value in `depends_on` is NOT collapsed to `[]` (which recovery would treat as "ready, no deps" → out-of-order execution). `decodeDependsOn` returns `corrupt: true` and `rowToJob` stamps the job with the non-enumerable `CORRUPT_DEPENDS_ON` symbol; recovery (`isCorruptDependsOn`) routes it to the DLQ instead. Non-array blobs in `children_ids`, `tags`, `timeline`, `stacktrace`, and `reconstructDlqEntry` normalize safely to `[]`/`null` instead of throwing `TypeError` (`sqliteSerializer.ts`).
+- **Lossy decode fallback.** `unpack` logs and returns the provided fallback on decode error rather than throwing, so a single corrupt blob does not abort a whole load (`sqliteSerializer.ts`).
+- **Id type round-trip.** `brandId` preserves non-string id types without conversion (msgpackr can round-trip bigint), preserving id equality on the critical-loss → DLQ → restart path (`sqliteSerializer.ts`).
 - **Completed-without-result and orphan results.** A retained job acked with no
   result has `state='completed'` but no `job_results` row, so
   `loadCompletedJobIds` checks the current buffered state and looks up remaining
@@ -606,7 +612,8 @@ This module is not lock-coordinated with the shard locks documented in [Concurre
   be the first half of an interrupted legacy ACK while the job is still active.
 - **Dependency-result read-through.** Application queries check the normal result LRU, then results protected for live dependency consumers, then `job_results`. SQLite therefore remains the durable fallback after either in-memory cache evicts; in memory-only mode the dependency tracker protects values only while a live edge requires them.
 - **Shutdown loss reporting.** `WriteBuffer.stop()` /
-  `stopGracefully(timeoutMs=5000)` flush remaining jobs and report anything
+  `stopGracefully(timeoutMs=5000)` flush remaining jobs, clear any scheduled
+  `backoffTimer` on both normal completion and timeout, and report anything
   still buffered through `onCriticalError` (`persistence/writeBuffer.ts`).
 - **Snapshot flush fails closed.** `flushWriteBuffer()` throws whenever
   `pendingCount` remains non-zero after its flush attempt. This is expected

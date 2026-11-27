@@ -98,7 +98,7 @@ export abstract class SqliteQueries extends SqliteCompleted {
   loadActiveJobs(limit: number = 10000, offset: number = 0): Job[] {
     const rows = this.db
       .query<DbJob, [number, number]>(
-        "SELECT * FROM jobs WHERE state = 'active' ORDER BY started_at ASC LIMIT ? OFFSET ?"
+        "SELECT * FROM jobs WHERE state = 'active' ORDER BY started_at ASC, id ASC LIMIT ? OFFSET ?"
       )
       .all(limit, offset);
     return rows.map((row) => rowToJob(row));

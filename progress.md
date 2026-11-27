@@ -11,11 +11,22 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ## Current State
 
-**Last Updated:** 2026-11-27
+**Last Updated:** 2026-11-28
 **Active items:** many sessions run at once; the items in progress are the
 `in-progress` entries of `feature_list.json`, each with its owning `branch`.
 
 ### What's Done
+
+- `stability-persistence`: Wave 3 pure stability hardening (zero business-logic
+  changes) across SQLite and PostgreSQL persistence crash-safety, invariants,
+  pagination bounds, serialization guards, advisory lock ordering, token
+  ownership, projection fencing, and deferred-failure bounds. Verified 3/3 RED
+  (`0/12`) before fix and 3/3 GREEN (`47/47`) after fix on Proxmox Debian 13 VM
+  (`192.168.8.242`), `bun run test:model` PASS (`12/12`, `102,039` assertions),
+  full `bun run test:sandbox` PASS on tree `06d52142`
+  (`artifacts/test-sandbox/2026-11-27T22-52-13.636Z/summary.md`, zero
+  anomalies), Skeptic round 2 PASS; committed locally on
+  `stability-persistence` (push/CI not yet authorized).
 
 - `stability-core-engine`: Wave 2 pure stability hardening (zero
   business-logic changes) across core queue engine races, shard counters,
@@ -193,6 +204,46 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-11-28 — Wave 3 stability hardening (`stability-persistence`)
+
+- Implemented 12 pure stability fixes (zero business-logic changes) across
+  SQLite and PostgreSQL persistence layers: post-commit `WriteBuffer` pending
+  removal in `commitFailedJob`, `requeueDlqJob`, `purgeDlqEntries`,
+  `deleteJob`, and `commitRemovedCompletion`; `backoffTimer` cleanup in
+  `WriteBuffer.stopGracefully()`; buffered state `'waiting'`, buffered insert
+  flush, and `started_at = NULL` in `SqliteMutations.updateForRetry`;
+  `PRAGMA busy_timeout = 5000` before schema assertion and per-statement PRAGMA
+  isolation in `SqliteState`; non-finite/non-positive/reversed bounds guard and
+  `start >= 0` clamping in `getJobs` pagination; corrupt/non-array MessagePack
+  blob handling in `decodeDependsOn`, `rowToJob`, and `reconstructDlqEntry`;
+  deterministic `id` tie-breakers in `loadActiveJobs` and `getDlqEntry`;
+  `waiting-children` parent guard and `bunqueue_flow_failures` cleanup in
+  `removePostgresChildDependency`; satisfied-dependency ready-state retention
+  in `changePostgresPriority`, `changePostgresDelay`, and
+  `retryPostgresTerminalJob` (with advisory-before-row dependency completion
+  locks); safe bounded metric arrays in `getPostgresQueueMetrics`; active-token
+  guarded `forgetToken` in PostgreSQL `ack`, `fail`, and active management
+  transitions; `projectionRefreshes.supersede` on `cancel`/`removeDlqJobDurable`,
+  `finally` snapshot reconciliation on deferred `drain`/`obliterate`, and 1,000
+  cap on `PostgresDeferredWriteQueue` retained failures.
+- Validated 3/3 independent RED runs (`0/12`) on untouched `53be601b` and 3/3
+  independent GREEN runs (`47/47` across 7 files) on Proxmox Debian 13 VM
+  (`192.168.8.242`), plus VM embedded `43/43` (`349/349`) and TCP `69/69`
+  (`553/553`).
+- Resolved all 4 Skeptic Round 1 blockers and 3 minor notes (`updateForRetry`
+  buffered `'waiting'` state and non-vacuous flush/backoff tests,
+  `retryPostgresTerminalJob` advisory-before-row dependency completion locks,
+  `pagination.ts` `NaN`/`Infinity`/negative `end` guard, full `operations.ts`
+  W3-11 / `drain` W3-12 / W3-04 PRAGMA isolation coverage, single-log
+  `decodeOptionalArray` and `parentId != null`).
+- Gated tree `06d52142f167b98c04f02ebb86148e71257d3c42` passed
+  `bun run test:model` (`12/12`, `102,039` assertions) and full
+  `bun run test:sandbox` (`unit` 12,039/0/405, `tcp` 553/0/0, `embedded`
+  349/0/0, zero anomalies;
+  `artifacts/test-sandbox/2026-11-27T22-52-13.636Z/summary.md`). Skeptic round 2
+  PASS; committed locally on `stability-persistence` under explicit user commit
+  authorization (no push performed).
 
 ### 2026-11-27 — Wave 2 stability hardening (`stability-core-engine`)
 

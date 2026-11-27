@@ -21,8 +21,7 @@ async function lockJob(
   return rows[0] ?? null;
 }
 
-function pendingState(job: Job, now: number): PostgresJobState {
-  if (job.dependsOn.length > 0) return 'waiting-children';
+function readyState(job: Job, now: number): PostgresJobState {
   if (job.runAt > now) return 'delayed';
   return job.priority > 0 ? 'prioritized' : 'waiting';
 }
@@ -127,7 +126,7 @@ export async function changePostgresPriority(
       lifo: change.lifo ?? stored.job.lifo,
     };
     const now = await databaseNow(tx);
-    const state = pendingState(job, now);
+    const state = readyState(job, now);
     await saveJob(tx, ctx, { job, state, eventType: 'priority', now });
     return true;
   });
@@ -152,7 +151,7 @@ export async function changePostgresDelay(
     const stored = decodePostgresJob(row);
     stored.job.runAt = runAt;
     stored.job.startedAt = null;
-    const state = pendingState(stored.job, now);
+    const state = readyState(stored.job, now);
     if (stored.job.timeline.length < MAX_TIMELINE_ENTRIES) {
       stored.job.timeline.push({ state, timestamp: now });
     }

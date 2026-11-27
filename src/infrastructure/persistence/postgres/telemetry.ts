@@ -46,15 +46,19 @@ export async function getPostgresQueueMetrics(
       LIMIT ${ctx.config.maxMetricDataPoints}
     `,
   ]);
-  const data: number[] = [];
-  if (buckets.length > 0) {
+  let data: number[] = [];
+  if (buckets.length > 0 && ctx.config.maxMetricDataPoints > 0) {
     const newest = Number(buckets[0].minute);
     const oldest = Math.max(
       Number(buckets.at(-1)!.minute),
       newest - ctx.config.maxMetricDataPoints + 1
     );
-    data.push(...new Array<number>(newest - oldest + 1).fill(0));
-    for (const bucket of buckets) data[newest - Number(bucket.minute)] = bucket.count;
+    const span = Math.max(0, newest - oldest + 1);
+    data = new Array<number>(span).fill(0);
+    for (const bucket of buckets) {
+      const index = newest - Number(bucket.minute);
+      if (index >= 0 && index < data.length) data[index] = bucket.count;
+    }
   }
   const count = data.length;
   const exclusiveEnd = end === -1 ? count : Math.min(count, end + 1);

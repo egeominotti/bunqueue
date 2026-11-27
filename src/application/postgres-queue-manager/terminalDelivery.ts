@@ -66,13 +66,14 @@ export class PostgresQueueManagerTerminalDelivery extends PostgresQueueManagerQu
     options: CompletionOptions
   ): Promise<AckOutcome> {
     await this.postgresReady;
+    const usedToken = this.requireToken(id, token);
     const transition = await this.postgresStore.complete(
       id,
-      this.requireToken(id, token),
+      usedToken,
       result,
       options.removeOnComplete
     );
-    this.forgetToken(id);
+    if (this.activeTokens.get(id) === usedToken) this.forgetToken(id);
     await this.refreshJob(id, transition.job?.queue, transition.applied);
     if (transition.applied) return;
     if (transition.alreadyFinalized) return { applied: false, reason: 'already-finalized' };
@@ -170,13 +171,14 @@ export class PostgresQueueManagerTerminalDelivery extends PostgresQueueManagerQu
     }
   ): Promise<AckOutcome> {
     await this.postgresReady;
+    const usedToken = this.requireToken(id, token);
     const transition = await this.postgresStore.fail({
       id,
-      token: this.requireToken(id, token),
+      token: usedToken,
       error,
       ...options,
     });
-    this.forgetToken(id);
+    if (this.activeTokens.get(id) === usedToken) this.forgetToken(id);
     await this.refreshJob(id, transition.job?.queue, transition.applied);
     if (transition.applied) return;
     if (transition.alreadyFinalized) return { applied: false, reason: 'already-finalized' };
