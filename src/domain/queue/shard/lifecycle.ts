@@ -3,22 +3,29 @@ import { ShardMetrics } from './metrics';
 
 /** Drain and obliterate transitions across all shard collaborators. */
 export class ShardLifecycle extends ShardMetrics {
-  drain(queue: string): { count: number; jobIds: JobId[] } {
+  drain(queue: string): {
+    count: number;
+    jobIds: JobId[];
+    customIds: Array<{ customId: string; jobId: JobId }>;
+  } {
     const priorityQueue = this.queues.get(queue);
-    if (!priorityQueue) return { count: 0, jobIds: [] };
+    if (!priorityQueue) return { count: 0, jobIds: [], customIds: [] };
 
     const count = priorityQueue.size;
     const jobIds: JobId[] = [];
+    const customIds: Array<{ customId: string; jobId: JobId }> = [];
     for (const job of priorityQueue.values()) {
       jobIds.push(job.id);
       this.temporalManager.removeDelayed(job.id);
+      if (job.uniqueKey) this.uniqueKeyManager.releaseIfOwned(queue, job.uniqueKey, job.id);
+      if (job.customId) customIds.push({ customId: job.customId, jobId: job.id });
     }
     priorityQueue.clear();
     this.groupScheduler.clearQueue(queue);
     this.temporalManager.clearIndexForQueue(queue);
     this.counters.adjustQueued(-count);
     this.counters.syncDelayedCount();
-    return { count, jobIds };
+    return { count, jobIds, customIds };
   }
 
   obliterate(queue: string): JobId[] {
@@ -44,6 +51,7 @@ export class ShardLifecycle extends ShardMetrics {
     this.groupScheduler.clearQueue(queue);
     this.groupLimiterManager.clearQueue(queue);
     this.clearActiveGroups(queue);
+    this.waiterManager.clearQueue(queue);
     return Array.from(removed);
   }
 }

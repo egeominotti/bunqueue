@@ -58,6 +58,11 @@ export class ShardMetrics extends ShardDlq {
     this.temporalManager.removeDelayed(jobId);
     this.counters.syncDelayedCount();
   }
+  updateDelayed(jobId: JobId, runAt: number, isDelayed: boolean): void {
+    if (isDelayed) this.temporalManager.addDelayed(jobId, runAt);
+    else this.temporalManager.removeDelayed(jobId);
+    this.counters.syncDelayedCount();
+  }
   incrementDlq(): void {
     this.counters.incrementDlq();
   }

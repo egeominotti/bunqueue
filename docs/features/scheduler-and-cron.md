@@ -311,9 +311,9 @@ The timer is rearmed after every mutation (add/remove/load/tick).
   retry policy on recovery, including older in-flight ticks.
 - Push with `data`, `priority`, `uniqueKey`, `dedup`, and the `jobOptions` subset; record `lastFiredAt`; emit `cron:fired`.
 
-### Restart recovery (`load`, `cron/runtime.ts:126-144`)
+### Restart recovery (`load`, `cron/runtime.ts:121-146`)
 
-For each loaded cron, if (`skipMissedOnRestart || skipIfNoWorker`) and `nextRun < now`, recompute `nextRun` forward and persist it (fixes #73). Since `skipMissedOnRestart` defaults to `true`, missed runs are skipped by default. Heap is rebuilt with `buildFrom` in `O(n)`.
+For each loaded cron, if `nextRun > 0` and (`skipMissedOnRestart || skipIfNoWorker`) and `nextRun < now`, recompute `nextRun` forward and persist it (fixes #73). Since `skipMissedOnRestart` defaults to `true`, missed runs are skipped by default. Only entries with finite `nextRun > 0` (or a non-finite `nextRun` repaired by `repairNextRun`) are inserted into the heap; persisted exhausted schedules (`nextRun <= 0`) stay listed without entering `cronHeap` or re-firing on restart. Heap is rebuilt with `buildFrom` in `O(n)`.
 
 In PostgreSQL mode, startup reconciliation runs only when the namespace has no
 other active broker. It collapses an overdue skipped schedule to its next future
@@ -348,7 +348,8 @@ schedules as 60-second intervals.
 
 ## Edge Cases & Failure Modes
 
-- **Persist failure** → job not pushed, `cron:missed` emitted, retried next tick (no duplicate).
+- **Persist failure** → job not pushed, `cron:missed` emitted, and if any cron failed to persist during a tick pass, `persistBackoffUntil` delays automatic timer re-arming by 1,000 ms (not cleared by another cron succeeding in the same pass), preventing a 0 ms CPU spin while preserving the scheduled `nextRun` slot for retry without duplicates.
+- **Concurrent ticks & generation isolation** → `CronExecution.tick()` serializes overlapping invocations (`ticking`/`pendingTick`). `fireCronJob` writes `lastFiredAt` and `runTickPass` re-inserts heap entries only if the cron's generation still matches, and `add()` clears `lastFiredAt` unconditionally so a remove-while-firing followed by re-add cannot trigger a false `'overlap'` skip. Exhausted schedules producing or loading a non-positive `nextRun` are kept out of `cronHeap` so they never spin or re-fire.
 - **Push failure** → state already persisted, slot's job lost, `cron:missed` emitted, scheduling continues.
 - **`maxLimit` exhaustion** → cron removed from the in-memory map on the tick that would exceed it (`isAtLimit`); `0`/negative limits are normalized to "unlimited" everywhere (`cron.ts:97-99`, `cli/commands/cron.ts:81-89`).
 - **Timer drift / missed `setTimeout`** → the 60s `SAFETY_FALLBACK_MS` interval

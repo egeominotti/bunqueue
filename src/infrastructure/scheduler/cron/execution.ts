@@ -4,14 +4,34 @@ import { expandCronShortcut, getNextCronRun, getNextIntervalRun } from '../cronP
 import type { CronHeapEntry, PushJobCallback } from '../types/cronScheduler';
 import { CronRuntime } from './runtime';
 
+const PERSIST_RETRY_BACKOFF_MS = 1_000;
+
 /** Due-job execution and scheduler statistics. */
 export class CronExecution extends CronRuntime {
   protected async tick(): Promise<void> {
     if (!this.pushJob) return;
+    if (this.ticking) {
+      this.pendingTick = true;
+      return;
+    }
 
+    this.ticking = true;
+    try {
+      do {
+        this.pendingTick = false;
+        await this.runTickPass();
+      } while (this.pendingTick);
+    } finally {
+      this.ticking = false;
+    }
+  }
+
+  private async runTickPass(): Promise<void> {
     const now = Date.now();
     const toReinsert: CronHeapEntry[] = [];
     const toRemove: string[] = [];
+    let hadPersistFailure = false;
+    let hadPersistSuccess = false;
 
     while (!this.cronHeap.isEmpty) {
       const entry = this.cronHeap.peek();
@@ -48,6 +68,7 @@ export class CronExecution extends CronRuntime {
         } else {
           newNextRun = executionTime;
         }
+        const hasFutureRun = Number.isFinite(newNextRun) && newNextRun > 0;
 
         const skipReason = this.getSkipReason(cron, now);
         if (skipReason) {
@@ -67,14 +88,16 @@ export class CronExecution extends CronRuntime {
             queue: cron.queue,
             reason: skipReason,
           });
-          toReinsert.push(entry);
+          if (hasFutureRun) toReinsert.push(entry);
           continue;
         }
 
         if (this.persistCron) {
           try {
             this.persistCron(cron.name, newExecutions, newNextRun);
+            hadPersistSuccess = true;
           } catch (error) {
+            hadPersistFailure = true;
             cronLog.error('Failed to persist cron state, skipping job push', {
               name: cron.name,
               error: String(error),
@@ -91,8 +114,8 @@ export class CronExecution extends CronRuntime {
 
         cron.executions = newExecutions;
         cron.nextRun = newNextRun;
-        await this.fireCronJob(cron, now);
-        toReinsert.push(entry);
+        await this.fireCronJob(cron, entry.generation, now);
+        if (hasFutureRun) toReinsert.push(entry);
       } catch (error) {
         cronLog.error('Failed to push cron job (state already persisted)', {
           name: cron.name,
@@ -103,11 +126,20 @@ export class CronExecution extends CronRuntime {
           queue: cron.queue,
           error: String(error),
         });
-        toReinsert.push(entry);
+        if (Number.isFinite(cron.nextRun) && cron.nextRun > 0) toReinsert.push(entry);
       }
     }
 
-    for (const entry of toReinsert) this.cronHeap.push(entry);
+    if (hadPersistFailure) {
+      this.persistBackoffUntil = Date.now() + PERSIST_RETRY_BACKOFF_MS;
+    } else if (hadPersistSuccess) {
+      this.persistBackoffUntil = 0;
+    }
+    for (const entry of toReinsert) {
+      if (this.cronJobs.get(entry.cron.name)?.generation === entry.generation) {
+        this.cronHeap.push(entry);
+      }
+    }
     for (const name of toRemove) this.cronJobs.delete(name);
     this.scheduleNext();
   }
@@ -122,9 +154,11 @@ export class CronExecution extends CronRuntime {
     return null;
   }
 
-  private async fireCronJob(cron: CronJob, now: number): Promise<void> {
+  private async fireCronJob(cron: CronJob, generation: number, now: number): Promise<void> {
     await (this.pushJob as PushJobCallback)(cron.queue, cronJobInput(cron));
-    this.lastFiredAt.set(cron.name, now);
+    if (this.cronJobs.get(cron.name)?.generation === generation) {
+      this.lastFiredAt.set(cron.name, now);
+    }
     this.dashboardEmit?.('cron:fired', { name: cron.name, queue: cron.queue });
   }
 

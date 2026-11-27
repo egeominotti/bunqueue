@@ -172,7 +172,7 @@ export class QueueManagerAck extends QueueManagerDelivery {
     if (location?.type === 'processing') return false;
     if (location?.type === 'queue') {
       const queued = this.shards[location.shardIdx].getQueue(location.queueName).find(jobId);
-      if (queued && queued.startedAt !== generation.startedAt) return false;
+      if (queued && !this.matchesQueuedTimeoutGeneration(queued, generation)) return false;
     }
     if (location?.type === 'completed') {
       const completed = this.completedJobsData.get(jobId);
@@ -190,7 +190,19 @@ export class QueueManagerAck extends QueueManagerDelivery {
     const location = this.jobIndex.get(jobId);
     if (!generation || location?.type !== 'queue') return false;
     const queued = this.shards[location.shardIdx].getQueue(location.queueName).find(jobId);
-    return queued?.startedAt === generation.startedAt;
+    return queued !== null && this.matchesQueuedTimeoutGeneration(queued, generation);
+  }
+
+  private matchesQueuedTimeoutGeneration(
+    queued: { startedAt: number | null; attempts: number },
+    generation: { startedAt: number; retryAttempt?: number }
+  ): boolean {
+    if (queued.startedAt === generation.startedAt) return true;
+    return (
+      queued.startedAt === null &&
+      generation.retryAttempt !== undefined &&
+      queued.attempts === generation.retryAttempt
+    );
   }
 
   private ignoredOutcome(): Exclude<AckOutcome, undefined> {
@@ -207,10 +219,19 @@ export class QueueManagerAck extends QueueManagerDelivery {
     return new Error(`Job not found or not in processing state: ${jobId}`);
   }
 
-  private retireTimedOutGeneration(job: { id: JobId; startedAt: number | null }): void {
+  private retireTimedOutGeneration(job: {
+    id: JobId;
+    startedAt: number | null;
+    attempts: number;
+  }): void {
     if (job.startedAt === null) return;
     const lock = lockMgr.getLockInfo(job.id, this.contextFactory.getLockContext());
-    const generation = { jobId: job.id, startedAt: job.startedAt, token: lock?.token };
+    const generation = {
+      jobId: job.id,
+      startedAt: job.startedAt,
+      token: lock?.token,
+      retryAttempt: job.attempts + 1,
+    };
     this.timedOutJobs.set(job.id, generation);
     if (lock) this.retiredTimeoutLeaseTokens.set(lock.token, generation);
     lockMgr.releaseLock(job.id, this.contextFactory.getLockContext(), lock?.token);

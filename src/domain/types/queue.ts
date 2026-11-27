@@ -57,6 +57,10 @@ export class RateLimiter {
   /** Refill tokens based on elapsed time */
   private refill(): void {
     const now = Date.now();
+    if (now <= this.lastRefill) {
+      this.lastRefill = now;
+      return;
+    }
     const elapsed = (now - this.lastRefill) / 1000; // seconds
     const tokensToAdd = elapsed * this.refillRate;
     this.tokens = Math.min(this.capacity, this.tokens + tokensToAdd);

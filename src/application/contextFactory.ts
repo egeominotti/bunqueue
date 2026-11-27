@@ -149,6 +149,8 @@ export class ContextFactory {
       processingShards: this.deps.processingShards,
       processingLocks: this.deps.processingLocks,
       jobIndex: this.deps.jobIndex,
+      customIdMap: this.deps.customIdMap,
+      dependencyResults: this.deps.dependencyResults,
       totalPulled: this.deps.metrics.totalPulled,
       broadcast: this.deps.eventsManager.broadcast.bind(this.deps.eventsManager),
       broadcastBatch: this.deps.eventsManager.broadcastBatch.bind(this.deps.eventsManager),
@@ -285,6 +287,7 @@ export class ContextFactory {
       dependencyResults: this.deps.dependencyResults,
       jobLogs: this.deps.jobLogs,
       jobLogQueues: this.deps.jobLogQueues,
+      customIdMap: this.deps.customIdMap,
       storage: this.deps.storage,
     };
   }

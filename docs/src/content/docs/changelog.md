@@ -561,6 +561,45 @@ head:
 
 ### Bug fixes
 
+- Core queue engine, recovery, cleanup and cron scheduler stability hardening
+  (`stability-core-engine`, no business-logic changes):
+  - Guard `cleanOrphanedJobIndex` Phase 3 under `shardLocks` by re-verifying
+    `jobIndex` ownership and checking `shard.queues.get(queueName)`,
+    `waitingDeps`, and `waitingChildren` before deleting entries, preventing
+    deletion of parked dependency/flow parents and concurrently pulled jobs as
+    well as ghost queue allocation.
+  - Prevent `obliterate` resurrection races in `moveJobToDelayed`,
+    `moveActiveToWait`, `moveToWaitingChildren`, and `discardJob` by
+    revalidating `jobIndex` under `shardLocks`, avoiding ghost `WaiterManager`
+    allocation on obliterated queues, executing queued `discardJob` within one
+    shard write lock, and completing in-memory cleanup and notifications before
+    synchronous SQLite `updateRunAt`/`markWaitingChildren`/DLQ writes inside the
+    shard critical section.
+  - Synchronize shard delayed tracking (`ShardMetrics.updateDelayed`) and wake
+    long-polling pullers (`shard.notify`) in `changeWaitingDelay` when a job
+    becomes ready or earlier; pass `job.runAt > now` instead of hardcoded
+    `true` in `failJob` so zero-backoff retries do not inflate delayed metrics.
+  - Add missing `shard.notify(job.queue)` wakes (before throwing storage writes)
+    in `stallDetection`, `lockManager` (DLQ bound expiry and protected cron
+    retirement), `clientTracking` (disconnect release), and `dlqRetry` so
+    waiting workers pick up re-queued work or freed concurrency slots
+    immediately.
+  - Serialize overlapping `CronExecution.tick()` invocations, guard generation
+    before recording `lastFiredAt` or re-inserting heap entries, clear
+    `lastFiredAt` unconditionally in `CronRuntime.add()`, back off automatic
+    retries by 1,000 ms across the tick pass after `persistCron` failures
+    instead of spinning at 0 ms, and keep exhausted schedules (`nextRun <= 0`)
+    out of `cronHeap` both at runtime and during restart `load()`.
+  - Prune orphaned `temporalIndex` entries in `cleanWaitingLike` so already-pulled
+    jobs cannot starve `cleanQueue`; release owned `uniqueKey`, `customIdMap`,
+    and `dependencyResults` consumer edges on `drain`, `clean`, `cancel`, and
+    pull-time TTL expiration; clear `WaiterManager` queue state in
+    `ShardLifecycle.obliterate`.
+  - Guard `RateLimiter.refill()` against backward wall-clock jumps, treat
+    `startedAt === 0` (from `forceReleaseClientJobs`) as active in
+    `orphanRecovery`, fix `TTLMap.has()` for stored `undefined` values with
+    churn compaction, and record `retryAttempt` on retired timeout generations
+    so late tokenless ACKs cannot phantom-complete a queued timeout retry.
 - Server and transport crash-safety and resource-leak hardening
   (`stability-server-transport`, no business-logic changes):
   - Normalize non-string `reqId` values before command routing and error

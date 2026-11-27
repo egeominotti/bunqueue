@@ -129,6 +129,7 @@ export class TTLMap<K, V> {
     if (entry.expiresAt <= Date.now()) {
       this.cache.delete(key);
       this.staleCount++; // Heap entry is now stale
+      this.maybeCompact();
       return undefined;
     }
     return entry.value;
@@ -139,7 +140,8 @@ export class TTLMap<K, V> {
     const expiresAt = Date.now() + (ttlMs ?? this.ttlMs);
 
     // Check if key already exists - old heap entry becomes stale
-    if (this.cache.has(key)) {
+    const replaced = this.cache.has(key);
+    if (replaced) {
       this.staleCount++;
     }
 
@@ -147,10 +149,19 @@ export class TTLMap<K, V> {
 
     // Add to expiry heap - O(log n) with MinHeap
     this.expiryHeap.push({ expiresAt, key });
+    if (replaced) this.maybeCompact();
   }
 
   has(key: K): boolean {
-    return this.get(key) !== undefined;
+    const entry = this.cache.get(key);
+    if (!entry) return false;
+    if (entry.expiresAt <= Date.now()) {
+      this.cache.delete(key);
+      this.staleCount++;
+      this.maybeCompact();
+      return false;
+    }
+    return true;
   }
 
   delete(key: K): boolean {
@@ -158,6 +169,7 @@ export class TTLMap<K, V> {
     if (existed) {
       // Heap entry is now stale - will be cleaned up lazily or during compaction
       this.staleCount++;
+      this.maybeCompact();
     }
     return existed;
   }

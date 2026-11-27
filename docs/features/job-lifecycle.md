@@ -309,7 +309,7 @@ the job. Lock order shard → processing matches the documented hierarchy.
 1. Extract from `processingShards` (throw if absent, as above).
 2. `attempts++`; if a `stack` is supplied, store `normalizeStacktrace(stack, stackTraceLimit)` BEFORE branching so both a retry and a DLQ entry carry it (#74, `ack/failure.ts:79-84`). Append `failed` timeline entry.
 3. Under `shardLocks[idx]`, `releaseJobResources`, then branch:
-   - **Retry** (`!unrecoverable && canRetry(job)`, i.e. `attempts < maxAttempts`): `runAt = now + calculateBackoff(job)`, push back to queue, `incrementQueued(..., isDelayed=true, ...)`, `storage.updateForRetry`, set `wasRetried`. Appends a `waiting` timeline entry for the next attempt.
+   - **Retry** (`!unrecoverable && canRetry(job)`, i.e. `attempts < maxAttempts`): `runAt = now + calculateBackoff(job)`, push back to queue, `incrementQueued(..., job.runAt > now, ...)` (so zero-backoff retries are counted as immediately waiting rather than delayed), `storage.updateForRetry`, set `wasRetried`. Appends a `waiting` timeline entry for the next attempt.
    - **removeOnFail**: delete from index + disk, bump `totalFailed`, release customId.
    - **Terminal → DLQ** (`moveFailedJobToDlq`, `ack/failure.ts:17-43`): `addToDlq(job, MaxAttemptsExceeded, error)`, set `jobIndex` to `dlq`, atomically commit the DLQ row plus job-row removal (and any flow-failure outbox record), bump `totalFailed`, emit `dlq:added` (+ `flow:failed` if `parentId`).
 
@@ -487,13 +487,16 @@ detached CLI, and durable recovery paths.
   [Deduplication & Unique Jobs](./deduplication-and-unique.md).
 - **Dedup of active jobs**: default strategy treats an active job (in `jobIndex`, not in queue) as a duplicate and returns its id without inserting (`src/application/operations/pushDeduplication.ts:96-110`); the returned placeholder carries the correct existing id (`src/application/operations/push.ts:76-85`).
 - **Pull loss prevention**: `requeueJob` restores any job that fails to move to processing.
-- **Expired (TTL) jobs** are silently dropped during pull (`isExpired`) and never delivered. Their SQLite row (or pending buffered INSERT) is deleted before the heap/counter/index removal, preventing restart resurrection while keeping the shard critical section synchronous.
+- **Expired (TTL) jobs** are silently dropped during pull (`isExpired`) and never delivered. Their SQLite row (or pending buffered INSERT) is deleted before the heap/counter/index removal, and their `temporalIndex` entry, owned `uniqueKey`, owned `customIdMap` mapping, and `dependencyResults` consumer edges are released together, preventing restart resurrection and resource leaks while keeping the shard critical section synchronous.
 - **markActive / persistence errors** during pull are swallowed — an atomic batch failure retries through scalar `markActive`, and individual failures remain non-fatal because in-memory `processingShards` is the source of truth; SQLite recovery reconciles on restart.
 - **Late processor outcomes**: the timeout transition records the exact claimed
-  processing generation (`jobId`, `startedAt`, and lease token when present)
-  while holding the processing lock. ACK and FAIL classify again after their
-  own claim point, closing the validation-to-claim race. An exact retired
-  timeout or lock-expired `cron:` lease returns
+  processing generation (`jobId`, `startedAt`, `retryAttempt`, and lease token
+  when present) while holding the processing lock. ACK and FAIL classify again
+  after their own claim point, closing the validation-to-claim race. Tokenless
+  late ACKs arriving while the timed-out job is still queued at `retryAttempt`
+  with `startedAt === null` match that retired generation too, preventing
+  `completeStallRetriedJob` from phantom-completing the pending retry. An exact
+  retired timeout or lock-expired `cron:` lease returns
   `{ applied: false, reason: 'already-finalized' }`; ACKB additionally returns
   ordered `ignoredIds` and `ignoredIndices`. Workers suppress local terminal
   events for those outcomes. Missing IDs, missing/wrong tokens, and duplicate

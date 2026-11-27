@@ -156,6 +156,27 @@ export class WaiterManager {
     if (state.active === 0 && !state.pending) this.queues.delete(queue);
   }
 
+  clearQueue(queue: string): void {
+    const state = this.queues.get(queue);
+    if (!state) return;
+    this.queues.delete(queue);
+    state.pending = false;
+    for (let i = state.head; i < state.entries.length; i++) {
+      const waiter = state.entries[i];
+      if (!waiter || waiter.cancelled) continue;
+      waiter.cancelled = true;
+      waiter.timer.clear();
+      if (waiter.signal && waiter.onAbort) {
+        waiter.signal.removeEventListener('abort', waiter.onAbort);
+      }
+      state.active--;
+      this.activeWaiters--;
+      waiter.resolve();
+    }
+    state.entries = [];
+    state.head = 0;
+  }
+
   get length(): number {
     return this.activeWaiters;
   }

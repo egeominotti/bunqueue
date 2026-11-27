@@ -16,7 +16,9 @@ import type { SqliteStorage } from '../../infrastructure/persistence/sqlite';
 import { processingShardIndex } from '../../shared/hash';
 import type { RWLock } from '../../shared/lock';
 import { withWriteLock } from '../../shared/lock';
+import type { MapLike } from '../../shared/lru';
 import { queueLog } from '../../shared/logger';
+import type { DependencyResultTracker } from '../dependencyResultTracker';
 import { persistRelease } from './releasePersistence';
 
 /** Dependencies shared by the single and batch pull paths. */
@@ -27,6 +29,8 @@ export interface PullContext {
   processingShards: Map<JobId, Job>[];
   processingLocks: RWLock[];
   jobIndex: Map<JobId, JobLocation>;
+  customIdMap?: MapLike<string, JobId>;
+  dependencyResults?: DependencyResultTracker;
   totalPulled: { value: bigint };
   broadcast: (event: {
     eventType: EventType;
@@ -102,6 +106,12 @@ export function tryDequeueNextJob(
       if (grouped) priorityQueue.remove(job.id);
       else priorityQueue.pop();
       shard.decrementQueued(job.id);
+      shard.removeFromTemporalIndex(job.id);
+      if (job.uniqueKey) shard.releaseUniqueKeyIfOwned(queue, job.uniqueKey, job.id);
+      if (job.customId && ctx.customIdMap?.get(job.customId) === job.id) {
+        ctx.customIdMap.delete(job.customId);
+      }
+      ctx.dependencyResults?.releaseConsumer(job.id);
       ctx.jobIndex.delete(job.id);
       ctx.dashboardEmit?.('job:expired', {
         queue,

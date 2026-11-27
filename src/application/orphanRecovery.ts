@@ -44,7 +44,7 @@ function isOrphanedProcessingEntry(
   now: number,
   ctx: BackgroundContext
 ): boolean {
-  if (!job.startedAt) return false;
+  if (job.startedAt === null) return false;
   const config = ctx.shards[shardIndex(job.queue)].getStallConfig(job.queue);
   if (!config.enabled) return false;
   if (now - job.startedAt < config.gracePeriod) return false;

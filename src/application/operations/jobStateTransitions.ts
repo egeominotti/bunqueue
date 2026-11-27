@@ -31,27 +31,34 @@ export async function moveActiveToWait(jobId: JobId, ctx: JobManagementContext):
 
   if (!job) return false;
 
-  const now = Date.now();
-  job.runAt = now;
-  job.startedAt = null;
   const idx = shardIndex(job.queue);
 
-  await withWriteLock(ctx.shardLocks[idx], () => {
+  const movedAt = await withWriteLock(ctx.shardLocks[idx], () => {
     const shard = ctx.shards[idx];
     // Release concurrency/uniqueKey/group slots before re-queueing
     shard.releaseJobResources(job.queue, job.uniqueKey, job.groupId, job.id);
+    const current = ctx.jobIndex.get(jobId);
+    if (current?.type !== 'processing' || current.queueName !== job.queue) {
+      if (shard.queues.has(job.queue)) shard.notify(job.queue);
+      return null;
+    }
+    const now = Date.now();
+    job.runAt = now;
+    job.startedAt = null;
     shard.getQueue(job.queue).push(job);
     shard.incrementQueued(jobId, false, job.createdAt, job.queue, job.runAt);
     ctx.jobIndex.set(jobId, { type: 'queue', shardIdx: idx, queueName: job.queue });
     shard.notify(job.queue);
+    ctx.storage?.updateRunAt(jobId, job.runAt);
+    return now;
   });
+  if (movedAt === null) return false;
 
-  ctx.storage?.updateRunAt(jobId, job.runAt);
   ctx.eventsManager.broadcast({
     eventType: 'waiting' as EventType,
     jobId,
     queue: job.queue,
-    timestamp: now,
+    timestamp: movedAt,
     prev: 'active',
   });
 
@@ -67,15 +74,20 @@ export async function changeWaitingDelay(
   const location = ctx.jobIndex.get(jobId);
   if (location?.type !== 'queue') return false;
 
-  const now = Date.now();
-  const newRunAt = now + delay;
-
   return withWriteLock(ctx.shardLocks[location.shardIdx], () => {
-    const q = ctx.shards[location.shardIdx].getQueue(location.queueName);
-    const job = q.find(jobId);
-    if (!job) return false;
+    const shard = ctx.shards[location.shardIdx];
+    const q = shard.queues.get(location.queueName);
+    const job = q?.find(jobId);
+    if (!q || !job) return false;
 
+    const now = Date.now();
+    const prevRunAt = job.runAt;
+    const newRunAt = now + delay;
     q.updateRunAt(jobId, newRunAt);
+    shard.updateDelayed(jobId, newRunAt, newRunAt > now);
+    if (newRunAt <= now || newRunAt < prevRunAt) {
+      shard.notify(location.queueName);
+    }
     // Persist so the delay survives a restart (otherwise recovery reloads the
     // stale on-disk run_at and the job is immediately pullable again).
     ctx.storage?.updateRunAt(jobId, newRunAt);
@@ -104,28 +116,36 @@ export async function moveToWaitingChildren(
 
   if (!job) return false;
 
-  const now = Date.now();
-  job.startedAt = null;
-  if (job.timeline.length < MAX_TIMELINE_ENTRIES) {
-    job.timeline.push({ state: 'waiting-children', timestamp: now });
-  }
   const idx = shardIndex(job.queue);
 
-  await withWriteLock(ctx.shardLocks[idx], () => {
+  const movedAt = await withWriteLock(ctx.shardLocks[idx], () => {
     const shard = ctx.shards[idx];
     // Release concurrency/uniqueKey/group slots before moving to waitingChildren
     shard.releaseJobResources(job.queue, job.uniqueKey, job.groupId, job.id);
+    const current = ctx.jobIndex.get(jobId);
+    if (current?.type !== 'processing' || current.queueName !== job.queue) {
+      if (shard.queues.has(job.queue)) shard.notify(job.queue);
+      return null;
+    }
+    const now = Date.now();
+    job.startedAt = null;
+    if (job.timeline.length < MAX_TIMELINE_ENTRIES) {
+      job.timeline.push({ state: 'waiting-children', timestamp: now });
+    }
     job.manuallyParked = true;
     shard.waitingChildren.set(jobId, job);
     ctx.jobIndex.set(jobId, { type: 'queue', shardIdx: idx, queueName: job.queue });
+    shard.notify(job.queue);
+    ctx.storage?.markWaitingChildren(job.id, job.timeline, job);
+    return now;
   });
+  if (movedAt === null) return false;
 
-  ctx.storage?.markWaitingChildren(job.id, job.timeline, job);
   ctx.eventsManager.broadcast({
     eventType: EventType.WaitingChildren,
     jobId,
     queue: job.queue,
-    timestamp: now,
+    timestamp: movedAt,
     prev: 'active',
   });
 

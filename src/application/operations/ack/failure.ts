@@ -96,7 +96,7 @@ export async function failJob(
         job.timeline.push({ state: 'waiting', timestamp: now, attempt: job.attempts + 1 });
       }
       shard.getQueue(job.queue).push(job);
-      shard.incrementQueued(jobId, true, job.createdAt, job.queue, job.runAt);
+      shard.incrementQueued(jobId, job.runAt > now, job.createdAt, job.queue, job.runAt);
       ctx.jobIndex.set(jobId, { type: 'queue', shardIdx: index, queueName: job.queue });
       ctx.storage?.updateForRetry(job);
       wasRetried = true;

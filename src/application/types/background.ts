@@ -8,6 +8,7 @@ export interface RetiredTimeoutGeneration {
   readonly jobId: JobId;
   readonly startedAt: number;
   readonly token?: string;
+  readonly retryAttempt?: number;
 }
 
 /** The periodic background tasks; each interval is a `safeInterval`, stopped with clear(). */

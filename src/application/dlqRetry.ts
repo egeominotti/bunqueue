@@ -41,6 +41,7 @@ function publishRetry(queue: string, job: Job, ctx: DlqContext): void {
   if (job.uniqueKey) {
     shard.registerUniqueKeyWithTtl(queue, job.uniqueKey, job.id, job.deduplicationTtl ?? undefined);
   }
+  shard.notify(queue);
 }
 
 function retryEntry(

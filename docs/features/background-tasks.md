@@ -302,7 +302,7 @@ as unlimited, while the stall checker moves a job to the DLQ on its first stall
 (`src/domain/types/stall.ts`). It recovers an
 active job only when all of these hold (`isOrphanedProcessingEntry`):
 
-- `startedAt` is set (an entry without it is never an orphan here);
+- `startedAt !== null` (an entry without `startedAt` is never an orphan here; `startedAt === 0` set by `forceReleaseClientJobs` is treated as active and eligible for recovery);
 - the queue's stall detection is enabled (`shard.getStallConfig(queue).enabled`).
   A queue with `enabled: false` is skipped entirely: disabling stall detection
   opts the queue out of every heartbeat-based recovery, this one included;
@@ -370,9 +370,13 @@ was recovered after 30 minutes and could run twice
 `test/orphan-window-boundaries.test.ts`).
 
 `cleanOrphanedJobIndex` runs only while `jobIndex` holds more than 100,000
-entries. It deletes a `queue` entry whose job is no longer in that queue's heap
-(under the shard write lock), and a `processing` entry whose job is missing from
-its processing shard only after confirmation: the first sweep records the
+entries. Under the shard write lock, Phase 3 re-verifies that `jobIndex` still
+points to `{ type: 'queue', shardIdx, queueName }` and deletes the entry only
+when the job is absent from `shard.queues.get(queueName)`, `shard.waitingDeps`,
+and `shard.waitingChildren` (avoiding ghost queue allocation, preserving parked
+dependency/flow parents, and never deleting jobs that transitioned to processing
+or terminal state between Phase 1 and Phase 3). For a `processing` entry whose
+job is missing from its processing shard, it deletes only after confirmation: the first sweep records the
 location object and the time; a later sweep deletes the entry when the same
 object is still there, still without its job, at least
 `ORPHAN_INDEX_CONFIRM_MS` (60 s) after it was first seen. The suspects live in a
@@ -463,7 +467,7 @@ The lock hierarchy is `jobIndex → completedJobs → shards[N] → processingSh
 - `cleanUniqueKeysAndGroups`, `cleanStalledCandidates`, and `cleanOrphanedJobLocks` run without locks. `cleanEmptyQueues` is also lock-free, but its database read, set construction, and removals form one synchronous no-`await` turn. Processing `JobLocation` entries carry `queueName`, so an ACK between processing-map removal and completed publication still protects the owning queue. Push, batch, and flow entry points increment all unique target-queue admission counts before the first registration callback or `await`, then decrement them in `finally`; cleanup therefore sees every lock waiter and callback-reentrant admission. Stale dependency removal does take the shard write lock because it updates ownership, persistence, and reverse indexes as one lifecycle.
 - `recover` runs in the constructor before any concurrent traffic, so it is lock-free by construction.
 
-Stall detection uses two-phase confirmation (a job must be flagged in two consecutive 5s cycles via `stalledCandidates`) so a brief GC pause does not trigger a false stall. Lock expiry, stall detection and cleanup's orphan recovery (which reuses the stall transition) all reset `startedAt`, bump `attempts`/`stallCount`, and call `releaseJobResources` to free the concurrency slot + group + unique key before re-pushing or moving to DLQ. Both reclaim paths enforce `attempts < maxAttempts` and `stallCount < maxStalls` before requeueing; `updateForRetry` persists both counters so a restart cannot replenish either budget.
+Stall detection uses two-phase confirmation (a job must be flagged in two consecutive 5s cycles via `stalledCandidates`) so a brief GC pause does not trigger a false stall. Lock expiry, stall detection, client-disconnect release, and cleanup's orphan recovery (which reuses the stall transition) all reset `startedAt`, bump `attempts`/`stallCount` (except disconnect release), call `releaseJobResources` to free the concurrency slot + group + unique key before re-pushing or moving to DLQ, delete any in-memory lock entry, and call `shard.notify(job.queue)` before synchronous SQLite persistence so waiting workers wake immediately even if storage throws. Both reclaim paths enforce `attempts < maxAttempts` and `stallCount < maxStalls` before requeueing; `updateForRetry` persists both counters so a restart cannot replenish either budget.
 
 ## Edge Cases & Failure Modes
 

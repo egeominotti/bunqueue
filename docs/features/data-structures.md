@@ -189,7 +189,7 @@ Probabilistic levels via `randomLevel()` (`skipList.ts:74`), `maxLevel = 16`, `p
 
 - `LRUMap.set` (`lruMap.ts:85`): existing key updates value + `moveToFront`; new key evicts `tail` (least recent) when `size >= maxSize`, firing `onEvict`, then `addToFront`. Iteration is tail→head (oldest→newest) to mimic native `Map` order.
 - `BoundedMap`/`BoundedSet`: existing key is a fast no-op/update; at capacity, `evictBatch` removes the oldest 10% in one pass (`boundedMap.ts:44`, `boundedSet.ts:37`) to amortize iterator cost.
-- `TTLMap`: `set` stamps `expiresAt = now + ttl` and pushes onto `expiryHeap`; updating an existing key increments `staleCount` (`ttlMap.ts:143`). `get` (`:126`) lazily evicts expired keys. `cleanup` (`:75`) pops the heap while `expiresAt <= now`, verifying the cache entry's `expiresAt` still matches before deleting (stale entries just decrement `staleCount`). `maybeCompact` (`:105`) rebuilds the heap once `staleCount / heapSize > 0.5` and `heapSize >= 100`.
+- `TTLMap`: `set` stamps `expiresAt = now + ttl` and pushes onto `expiryHeap`; updating an existing key increments `staleCount` and triggers `maybeCompact()` (as do `delete` and lazy expiry in `get`), bounding heap size under churn between cleanup intervals. `get` and `has` lazily evict expired keys, and `has` checks map presence directly so stored `undefined` values report `true`. `cleanup` pops the heap while `expiresAt <= now`, verifying the cache entry's `expiresAt` still matches before deleting (stale entries just decrement `staleCount`). `maybeCompact` rebuilds the heap once `staleCount / heapSize > 0.5` and `heapSize >= 100`.
 
 ### Histogram
 

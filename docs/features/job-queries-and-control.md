@@ -266,9 +266,9 @@ job is never removed: `cancelJob` returns `false`.
 **Pending job (`type === 'queue'`).** Under the shard write lock it tries three
 locations in order, each with different bookkeeping:
 
-1. Run queue: `remove`, `decrementQueued`, release `uniqueKey`, delete index + SQLite row.
-2. `waitingChildren`: delete map entry + index + row — does NOT decrement (these were never counted as queued).
-3. `waitingDeps` (#102 fix): delete, `unregisterDependencies(jobId, dependsOn)`, release `uniqueKey`, delete index + row — no decrement (flow-chain dependents skip `incrementQueued`), but the uniqueKey reservation and dependency-index entries MUST be released here.
+1. Run queue: `remove`, `decrementQueued`, `removeFromTemporalIndex`, release owned `uniqueKey` and `customIdMap`, delete index + SQLite row.
+2. `waitingChildren`: delete map entry, release owned `customIdMap`, delete index + row — does NOT decrement (these were never counted as queued).
+3. `waitingDeps` (#102 fix): delete, `unregisterDependencies(jobId, dependsOn)`, release owned `uniqueKey` and `customIdMap`, delete index + row — no decrement (flow-chain dependents skip `incrementQueued`), but the uniqueKey reservation and dependency-index entries MUST be released here.
 
 On success emits `Removed` with `prev: 'waiting'`.
 
@@ -332,21 +332,24 @@ missing job, so only the drop before the removal applies to them.
 
 ### moveJobToDelayed (`jobMoveOperations.ts`)
 
-Handles **active** (`processing`) jobs only. Two-phase: remove from the processing shard under `processingLocks[procIdx]` (`:238`), then re-push into the destination shard under `shardLocks[idx]`, resetting `startedAt = null`, `runAt = now + delay`, and calling `incrementQueued` with the temporal flag (`:255`). Inside the shard-lock section, before the re-push, it calls `shard.releaseJobResources(queue, uniqueKey, groupId, job.id)` and then `shard.notify()`, mirroring `moveActiveToWait`: the concurrency slot (+group+owned uniqueKey) acquired at pull is returned, otherwise `setConcurrency(N)` wedges after N moves (repro: `test/repro-slot-release-claim-paths.test.ts`). Emits `Delayed`. Jobs already **in the queue** (`waiting`/`prioritized`/`delayed`) never reach this op — the `QueueManager.moveToDelayed`/`changeDelay` dispatcher routes them to `changeWaitingDelay` (in-place `runAt` update). Like the embedded `changeDelay` path, that in-queue route does **not** emit a `Delayed` event nor bump the O(1) `delayedJobs` aggregate, but `getJobState`/`getJob` correctly report the job as `delayed` from its future `runAt` and it is no longer pullable. Both routes **persist** the new `run_at` via `storage.updateRunAt(jobId, runAt)` (re-deriving `state` from the future timestamp and clearing `started_at`), so the delay survives a restart — without it, recovery would reload the stale on-disk `run_at` (the active path's row would still read `state='active'`) and the job would be immediately pullable again.
+Handles **active** (`processing`) jobs only. Two-phase: remove from the processing shard under `processingLocks[procIdx]`, then under `shardLocks[idx]` release resources, verify `jobIndex` still records `{ type: 'processing', queueName: job.queue }` (so a concurrent `obliterate` cannot be resurrected, notifying waiters on abort only when the queue still exists in `shard.queues`), reset `startedAt = null`, `runAt = now + delay`, push back to the queue, call `incrementQueued` with `job.runAt > now`, call `shard.notify()`, and persist `storage.updateRunAt(jobId, job.runAt)` synchronously inside the shard lock (after in-memory notification so a storage error cannot leave waiting pullers unnotified). Emits `Delayed` only when the move succeeds. Jobs already **in the queue** (`waiting`/`prioritized`/`delayed`) never reach this op — the `QueueManager.moveToDelayed`/`changeDelay` dispatcher routes them to `changeWaitingDelay` (in-place `runAt` update under `shardLocks`). `changeWaitingDelay` updates `ShardMetrics.updateDelayed` so shard delayed tracking stays synchronized, calls `shard.notify` whenever the job becomes immediately ready (`newRunAt <= now`) or earlier (`newRunAt < prevRunAt`), and persists `storage.updateRunAt(jobId, newRunAt)` inside the lock. Both routes persist the new `run_at` via `storage.updateRunAt` (re-deriving `state` from the future timestamp and clearing `started_at`), so the delay survives a restart.
 
 ### moveToWaitingChildren (`jobStateTransitions.ts`)
 
 Claims an active job from its processing shard, then under the queue shard lock
-releases its concurrency/group/owned unique-key resources, clears `startedAt`,
+releases its concurrency/group/owned unique-key resources, revalidates that
+`jobIndex` still records `{ type: 'processing', queueName: job.queue }` (aborting
+without resurrection if the queue was obliterated in the gap, and notifying only
+when the queue still exists in `shard.queues`), clears `startedAt`,
 stores it in `waitingChildren`, updates `jobIndex`, appends the transition,
-persists it through `markWaitingChildren`, and emits `waiting-children` once.
-The synchronous critical section contains no `await`. The TCP command and all
-public Queue/Worker/Job factories use this same transition, and restart
-recovery preserves the parked row.
+notifies the queue, and persists synchronously through `markWaitingChildren`
+inside the shard lock before emitting `waiting-children` once. The synchronous
+critical section contains no `await`. The TCP command and all public Queue/Worker/Job
+factories use this same transition, and restart recovery preserves the parked row.
 
 ### discardJob (`jobMoveOperations.ts`)
 
-Removes the job from its run queue (with `decrementQueued`) or from the processing shard, then under the destination shard lock releases the job's reservations, calls `addToDlq`, sets the index to `dlq`, persists the DLQ entry, and deletes the jobs-table row. The release is branch-specific: a **processing** job returns the full set via `releaseJobResources` (concurrency slot + group + uniqueKey, matching the fail-to-DLQ paths in `failJob` and `handleMaxStallsExceeded`, which free the reservation on DLQ entry) followed by `shard.notify()`; a **queued** job only releases its `uniqueKey` (parity with `cancelJob`), because it never acquired a slot or group at pull and a full release would free a slot held by another active job.
+For a **queued** job, executes removal, `decrementQueued`, `removeFromTemporalIndex`, owned `uniqueKey` release, `addToDlq`, `jobIndex` update, `customIdMap`/`dependencyResults` cleanup, and synchronous SQLite persistence (`saveDlqEntry` + `deleteJob`) inside a single shard write lock after revalidating `jobIndex`, preventing concurrent `obliterate` resurrection. For a **processing** job, claims from the processing shard and then under the destination shard lock calls `releaseJobResources`, revalidates `jobIndex` against obliteration (notifying on abort only if the queue still exists in `shard.queues`), calls `shard.notify()`, and commits the DLQ entry, index update, `customIdMap`/`dependencyResults` cleanup, and SQLite writes together (completing in-memory cleanup and notifications before throwing storage calls).
 
 The manager wrapper authorizes the optional lease token before entering this
 two-phase claim. Worker `Job.discard()` is public `void`, so the Worker records
@@ -356,10 +359,14 @@ the pool under the command, and duplicate calls share one transition.
 
 ### Queue control
 
-- `drainQueue` (`queueControl.ts:45`): `shard.drain` returns `{count, jobIds}`; the operation then deletes each `jobIndex` entry and calls `safeDeleteJob` so a buffered/on-disk add cannot resurrect a drained job.
+- `drainQueue` (`queueControl.ts`): `shard.drain` releases owned `uniqueKey` entries and returns `{ count, jobIds, customIds }`; the operation then deletes each `jobIndex` and owned `customIdMap` entry, releases dependency-result consumers, and calls `safeDeleteJob` so a buffered/on-disk add cannot resurrect a drained job.
 - `cleanQueue` (`queueControl.ts`): normalizes `wait`→`waiting`, dispatches to
   waiting-like, completed, or failed cleanup, and normalizes the default limit
-  to 1000. SQLite completed cleanup is database-authoritative: it keyset-scans
+  to 1000. Waiting-like cleanup loops while `removed.length < maxJobs`, pruning
+  orphaned `temporalIndex` entries (jobs already pulled or removed) so stale
+  index entries cannot starve cleanup of live queued jobs, and releases owned
+  `uniqueKey` and `customIdMap` entries alongside `jobIndex` and SQLite rows.
+  SQLite completed cleanup is database-authoritative: it keyset-scans
   `(completed timestamp,id)` oldest-first beyond the bounded hot cache, skips
   results owned by live dependency consumers, and transactionally deletes the
   job, result, and related flow-failure rows before returning exact committed
@@ -373,7 +380,8 @@ the pool under the command, and duplicate calls share one transition.
   flow failures, completion proofs/pins, telemetry, and queue/group state without
   loading every historical ID. Only after that transaction succeeds does `shard.obliterate`
   clear the run queue, DLQ, dependency-gated jobs, reverse indexes, unique keys,
-  limiters and temporal indexes. Bounded result/log owner maps discover cold
+  limiters, temporal indexes, and `WaiterManager` queue state (waking any active
+  waiters and releasing ephemeral queue entries). Bounded result/log owner maps discover cold
   auxiliary entries; processing jobs already extracted by ACK/FAIL remain
   discoverable through their queue-bearing `jobIndex` location. A storage error
   at any durable deletion step is propagated with all runtime state intact, and

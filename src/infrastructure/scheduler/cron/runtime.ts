@@ -25,6 +25,9 @@ export abstract class CronRuntime {
   protected nextTimer: ReturnType<typeof setTimeout> | null = null;
   protected safetyInterval: ReturnType<typeof setInterval> | null = null;
   protected started = false;
+  protected ticking = false;
+  protected pendingTick = false;
+  protected persistBackoffUntil = 0;
   protected pushJob: PushJobCallback | null = null;
   protected persistCron: PersistCronCallback | null = null;
   protected hasWorkers: ((queue: string) => boolean) | null = null;
@@ -64,6 +67,8 @@ export abstract class CronRuntime {
 
   stop(): void {
     this.started = false;
+    this.pendingTick = false;
+    this.persistBackoffUntil = 0;
     if (this.nextTimer !== null) {
       clearTimeout(this.nextTimer);
       this.nextTimer = null;
@@ -85,8 +90,8 @@ export abstract class CronRuntime {
     const existing = this.cronJobs.get(cron.name);
     if (existing) {
       cron.executions = existing.cron.executions;
-      this.lastFiredAt.delete(cron.name);
     }
+    this.lastFiredAt.delete(cron.name);
     if (input.immediately && !existing) cron.nextRun = Date.now();
 
     const generation = this.generation++;
@@ -118,7 +123,11 @@ export abstract class CronRuntime {
     const now = Date.now();
     const entries: CronHeapEntry[] = [];
     for (const cron of crons) {
-      if ((cron.skipMissedOnRestart || cron.skipIfNoWorker) && cron.nextRun < now) {
+      if (
+        cron.nextRun > 0 &&
+        (cron.skipMissedOnRestart || cron.skipIfNoWorker) &&
+        cron.nextRun < now
+      ) {
         if (cron.schedule) {
           cron.nextRun = getNextCronRun(cron.schedule, now, cron.timezone ?? undefined);
         } else if (cron.repeatEvery) {
@@ -129,7 +138,10 @@ export abstract class CronRuntime {
       const generation = this.generation++;
       this.cronJobs.set(cron.name, { cron, generation });
       // A non-finite nextRun would break the heap order and the timer: repair it first.
-      if (Number.isFinite(cron.nextRun) || this.repairNextRun(cron, now)) {
+      // A non-positive nextRun marks an exhausted schedule with no future occurrences.
+      if (Number.isFinite(cron.nextRun)) {
+        if (cron.nextRun > 0) entries.push({ cron, generation });
+      } else if (this.repairNextRun(cron, now)) {
         entries.push({ cron, generation });
       }
     }
@@ -159,7 +171,11 @@ export abstract class CronRuntime {
 
       // A nextRun beyond one native timer wakes early; tick() finds nothing due and
       // re-arms for what remains.
-      const delay = clampTimerDelay(entry.cron.nextRun - Date.now());
+      const now = Date.now();
+      const rawDelay = entry.cron.nextRun - now;
+      const effectiveDelay =
+        rawDelay <= 0 && this.persistBackoffUntil > now ? this.persistBackoffUntil - now : rawDelay;
+      const delay = clampTimerDelay(effectiveDelay);
       this.nextTimer = setTimeout(() => {
         this.nextTimer = null;
         void this.tick();

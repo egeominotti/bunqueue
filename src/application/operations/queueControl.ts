@@ -22,6 +22,7 @@ export interface QueueControlContext {
   jobResultQueues?: Map<JobId, string>;
   jobLogs?: MapLike<JobId, unknown>;
   jobLogQueues?: Map<JobId, string>;
+  customIdMap?: MapLike<string, JobId>;
   dependencyResults: DependencyResultTracker;
   // Required (nullable): see LockContext.storage — an optional field lets a
   // builder silently drop persistence (#110-class bug).
@@ -49,7 +50,7 @@ export function isQueuePaused(queue: string, ctx: QueueControlContext): boolean 
 /** Drain all waiting jobs from queue */
 export function drainQueue(queue: string, ctx: QueueControlContext): number {
   const idx = shardIndex(queue);
-  const { count, jobIds } = ctx.shards[idx].drain(queue);
+  const { count, jobIds, customIds } = ctx.shards[idx].drain(queue);
   // Clean up jobIndex AND the SQLite row for every drained job so they cannot
   // resurrect from a stale on-disk row (parity with clean/obliterate).
   // safeDeleteJob also clears the pending write-buffer entry, so a buffered
@@ -58,6 +59,9 @@ export function drainQueue(queue: string, ctx: QueueControlContext): number {
     ctx.jobIndex.delete(jobId);
     ctx.dependencyResults.releaseConsumer(jobId);
     safeDeleteJob(ctx, jobId);
+  }
+  for (const { customId, jobId } of customIds) {
+    if (ctx.customIdMap?.get(customId) === jobId) ctx.customIdMap.delete(customId);
   }
   return count;
 }
@@ -111,14 +115,21 @@ function cleanWaitingLike(
 ): JobId[] {
   const idx = shardIndex(queue);
   const shard = ctx.shards[idx];
-  const q = shard.getQueue(queue);
-  const oldJobs = shard.getOldJobs(queue, graceMs, maxJobs);
+  const q = shard.queues.get(queue);
+  if (!q) return [];
   const removed: JobId[] = [];
-  for (const { jobId } of oldJobs) {
-    if (q.has(jobId)) {
-      q.remove(jobId);
-      shard.decrementQueued(jobId);
+  while (removed.length < maxJobs) {
+    const oldJobs = shard.getOldJobs(queue, graceMs, maxJobs - removed.length);
+    if (oldJobs.length === 0) break;
+    for (const { jobId } of oldJobs) {
       shard.removeFromTemporalIndex(jobId);
+      const job = q.remove(jobId);
+      if (!job) continue;
+      shard.decrementQueued(jobId);
+      if (job.uniqueKey) shard.releaseUniqueKeyIfOwned(queue, job.uniqueKey, job.id);
+      if (job.customId && ctx.customIdMap?.get(job.customId) === job.id) {
+        ctx.customIdMap.delete(job.customId);
+      }
       ctx.jobIndex.delete(jobId);
       ctx.dependencyResults.releaseConsumer(jobId);
       safeDeleteJob(ctx, jobId);

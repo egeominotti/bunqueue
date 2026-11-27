@@ -17,6 +17,16 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ### What's Done
 
+- `stability-core-engine`: Wave 2 pure stability hardening (zero
+  business-logic changes) across core queue engine races, shard counters,
+  waiter wake notifications, cleanup/leak prevention, `CronScheduler`,
+  `RateLimiter`, `TTLMap`, `orphanRecovery`, and tokenless timeout ACK guards.
+  Verified 3/3 RED before fix and 3/3 GREEN after fix on Proxmox Debian 13 VM
+  (`192.168.8.242`), `bun run test:model` PASS (`12/12`, `104,965` assertions),
+  full `bun run test:sandbox` PASS on tree `81b564aa`
+  (`artifacts/test-sandbox/2026-11-27T20-08-56.853Z/summary.md`, zero
+  anomalies), Skeptic round 2 PASS; committed locally on
+  `stability-core-engine` (push/CI not yet authorized).
 - `stability-server-transport`: Wave 1 pure stability hardening (zero
   business-logic changes) across TCP, WebSocket, SSE, WaitJob, wire queue-name
   validation and Cloud senders. Verified 3/3 RED before fix and 3/3 GREEN after
@@ -183,6 +193,38 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-11-27 — Wave 2 stability hardening (`stability-core-engine`)
+
+- Implemented 14 pure stability fixes (zero business-logic changes) across core
+  queue engine cleanup/races (`cleanOrphanedJobIndex` Phase 3 re-check and
+  `waitingDeps`/`waitingChildren` protection, `obliterate` resurrection guards
+  and SQLite writes under `shardLocks` in `moveJobToDelayed`,
+  `moveActiveToWait`, `moveToWaitingChildren`, and `discardJob`), delayed
+  tracking/wakes (`changeWaitingDelay`, `failJob` zero-backoff `isDelayed`,
+  missing `shard.notify` wakes in `stallDetection`, `lockManager`,
+  `clientTracking`, and `dlqRetry`), `CronScheduler` (tick serialization,
+  generation-guarded `lastFiredAt`/re-insertion, mixed-pass `persistCron`
+  backoff, exhausted `nextRun <= 0` handling at runtime and `load()`),
+  `cleanWaitingLike` orphaned `temporalIndex` pruning, `uniqueKey`/`customIdMap`/
+  `dependencyResults` cleanup, `WaiterManager` obliterate cleanup,
+  `RateLimiter.refill` backward clock guard, `orphanRecovery` `startedAt === 0`,
+  `TTLMap.has`/`get` compaction, and tokenless late ACK after timeout.
+- Validated 3/3 independent RED runs (`0/17`) on untouched `53be601b` and 3/3
+  independent GREEN runs (`49/49` incl. issue #118) on Proxmox Debian 13 VM
+  (`192.168.8.242`), plus VM embedded `43/43` (`349/349`) and TCP `69/69`
+  (`553/553`).
+- Resolved all 7 Skeptic Round 1 findings (`persistBackoffUntil` per-pass
+  tracking, `load()` `nextRun <= 0` guard, guarded abort-path `shard.notify`,
+  in-memory cleanup/notify before throwing storage writes, `TTLMap.get`
+  compaction, `processingShardIndex` in W2-01, doc alignment).
+- Gated tree `81b564aab6614475e808fb92fa6feb46ad2c3546` passed
+  `bun run test:model` (`12/12`, `104,965` assertions) and full
+  `bun run test:sandbox` (`unit` 12,027/0/405, `tcp` 553/0/0, `embedded`
+  349/0/0, zero anomalies;
+  `artifacts/test-sandbox/2026-11-27T20-08-56.853Z/summary.md`). Skeptic round 2
+  PASS; committed locally on `stability-core-engine` under explicit user commit
+  authorization (no push performed).
 
 ### 2026-11-27 — Wave 1 stability hardening (`stability-server-transport`)
 

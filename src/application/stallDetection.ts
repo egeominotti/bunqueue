@@ -183,6 +183,7 @@ function moveStalliedJobToDlq(
   // Discard cron jobs with preventOverlap instead of sending to DLQ (#73).
   if (isProtectedCronJob(job)) {
     ctx.jobIndex.delete(job.id);
+    shard.notify(job.queue);
     ctx.storage?.deleteJob(job.id);
     return null;
   }
@@ -200,6 +201,7 @@ function moveStalliedJobToDlq(
     error
   );
   ctx.jobIndex.set(job.id, { type: 'dlq', queueName: job.queue });
+  shard.notify(job.queue);
   // A flow child's policy record commits with the DLQ move, as on a worker FAIL.
   const flowFailure = flowFailureRecord(job, error);
   persistRecoveryDlqMove(ctx.storage, job.id, entry, flowFailure);
@@ -223,6 +225,7 @@ function retryStalliedJob(
     ctx.timeoutScheduler.cancel(job.id);
     shard.releaseJobResources(job.queue, job.uniqueKey, job.groupId, job.id);
     ctx.jobIndex.delete(job.id);
+    shard.notify(job.queue);
     ctx.storage?.deleteJob(job.id);
     return;
   }
@@ -252,5 +255,6 @@ function retryStalliedJob(
   const isDelayed = job.runAt > Date.now();
   shard.incrementQueued(job.id, isDelayed, job.createdAt, job.queue, job.runAt);
   ctx.jobIndex.set(job.id, { type: 'queue', shardIdx: idx, queueName: job.queue });
+  shard.notify(job.queue);
   ctx.storage?.updateForRetry(job);
 }

@@ -163,8 +163,9 @@ function processExpiredLockInner(
     ctx.retiredCronLeaseTokens.set(jobId, lock.token);
     shard.releaseJobResources(job.queue, job.uniqueKey, job.groupId, job.id);
     ctx.jobIndex.delete(jobId);
-    ctx.storage?.deleteJob(jobId);
     ctx.jobLocks.delete(jobId);
+    shard.notify(job.queue);
+    ctx.storage?.deleteJob(jobId);
     return null;
   }
 
@@ -221,6 +222,7 @@ function handleRecoveryBoundExceeded(opts: RecoveryBoundOptions): FailedFlowChil
   // moving to DLQ — otherwise the slot leaks (mirrors
   // stallDetection.moveStalliedJobToDlq).
   shard.releaseJobResources(job.queue, job.uniqueKey, job.groupId, job.id);
+  shard.notify(job.queue);
   const error = attemptsExhausted
     ? `Lock expired at max attempts (${job.maxAttempts})`
     : `Lock expired after ${lock.renewalCount} renewals`;

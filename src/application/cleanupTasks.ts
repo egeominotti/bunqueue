@@ -214,8 +214,18 @@ async function cleanOrphanedJobIndex(ctx: BackgroundContext, now: number): Promi
       const shard = ctx.shards[shardIdx];
       const { jobIds, queueNames } = candidates;
       for (let i = 0; i < jobIds.length; i++) {
-        if (!shard.getQueue(queueNames[i]).has(jobIds[i])) {
-          ctx.jobIndex.delete(jobIds[i]);
+        const jobId = jobIds[i];
+        const queueName = queueNames[i];
+        const loc = ctx.jobIndex.get(jobId);
+        if (loc?.type !== 'queue' || loc.shardIdx !== shardIdx || loc.queueName !== queueName) {
+          continue;
+        }
+        if (
+          !shard.queues.get(queueName)?.has(jobId) &&
+          !shard.waitingDeps.has(jobId) &&
+          !shard.waitingChildren.has(jobId)
+        ) {
+          ctx.jobIndex.delete(jobId);
         }
       }
     });

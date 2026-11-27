@@ -214,6 +214,7 @@ function releaseJobToQueue(opts: ReleaseJobOptions): number {
   // Re-queuing them causes the "starts right away on reconnect" bug.
   if (isProtectedCronJob(job)) {
     ctx.jobIndex.delete(jobId);
+    shard.notify(job.queue);
     ctx.storage?.deleteJob(jobId);
     return 1;
   }
@@ -227,6 +228,7 @@ function releaseJobToQueue(opts: ReleaseJobOptions): number {
   const isDelayed = job.runAt > now;
   shard.incrementQueued(jobId, isDelayed, job.createdAt, job.queue, job.runAt);
   ctx.jobIndex.set(jobId, { type: 'queue', shardIdx: queueShardIdx, queueName: job.queue });
+  shard.notify(job.queue);
   // Still under the shard and processing locks (see persistRelease).
   persistRelease(job, ctx.storage);
 
