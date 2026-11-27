@@ -561,6 +561,36 @@ head:
 
 ### Bug fixes
 
+- Server and transport crash-safety and resource-leak hardening
+  (`stability-server-transport`, no business-logic changes):
+  - Normalize non-string `reqId` values before command routing and error
+    serialization in TCP/WebSocket handlers, and guard the TCP error-write
+    fallback so an unencodable `reqId` (such as a >64-bit `BigInt`) can no
+    longer cause an `unhandledRejection` server shutdown; abort-check pipelined
+    TCP frames after disconnect/write-overflow and avoid registering an idle
+    global event bridge when `SubscribeEvents` runs on a closed socket.
+  - Guard direct `ws.send()` replies in `WsHandler.onMessage` and
+    `ws/subscriptions.ts` (plus a catch boundary in `http.ts`) so disconnect
+    races during async WebSocket commands cannot reject unhandled.
+  - Bound SSE stream backpressure with a 1 MiB `ByteLengthQueuingStrategy`
+    high-water mark (`SSE_MAX_BACKPRESSURE_BYTES`), dropping broadcast chunks
+    into `SseHandler.droppedMessages` and capping reconnect replay for stalled
+    consumers, while probing backpressured clients with a zero-byte heartbeat
+    chunk so closed backpressured streams are pruned cleanly.
+  - Link `context.connectionSignal` into `handleWaitJob` so disconnected HTTP,
+    WebSocket, and TCP callers on memory/SQLite release waiters and timers
+    immediately rather than waiting out up to 10-minute timeouts (PostgreSQL
+    multi-broker `waitForJobResult` remains unchanged in this change-set).
+  - Reject non-string wire values in `validateQueueName` (preserving `'Queue
+    name is required'` for omitted/`null`/`''` values) and coerce values safely
+    in Prometheus `escapeLabel` (including null-prototype objects) so malformed
+    queue names cannot crash `/prometheus`.
+  - Clear `WsSender.ws.onopen` in `cleanup()` and guard both sync callbacks and
+    post-`await` `handleMessage` dispatch against stale or stopped sockets,
+    re-insert failed `HttpSender` flushes at the front of `SnapshotBuffer` to
+    preserve chronological order while cancelling 2xx response bodies, and skip
+    final HTTP snapshot delivery in `CloudAgent.stop()` when `useHttp` is
+    `false`.
 - Ordinary jobs with `cron:` deduplication keys survive worker disconnects,
   lease recovery, restarts and registration of a scheduler with the same key.
   Repeating a push for a cached custom ID also preserves a job manually parked

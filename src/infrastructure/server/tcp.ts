@@ -72,7 +72,29 @@ export function createTcpServer(queueManager: QueueManager, config: TcpServerCon
       }
 
       registry.updateStallTimer(socket);
+      const safeWrite = (encodeFrame: () => Uint8Array): void => {
+        try {
+          writeQueue.write(socket, encodeFrame());
+          registry.dropForWriteOverflow(socket);
+        } catch (err) {
+          tcpLog.warn('Closing connection: failed to encode or write TCP response', {
+            clientId: state.clientId,
+            error: sanitizeServerError(err),
+          });
+          socket.data.abortController.abort();
+          registry.clearStallTimer(socket);
+          writeQueue.clear();
+          try {
+            socket.terminate();
+          } catch {
+            // Socket may already be closed.
+          }
+        }
+      };
+
       const processFrame = async (frame: Uint8Array): Promise<void> => {
+        if (socket.data.abortController.signal.aborted) return;
+
         let command: Command | undefined;
         try {
           command = decodeMessagePack<Command>(frame);
@@ -83,33 +105,35 @@ export function createTcpServer(queueManager: QueueManager, config: TcpServerCon
         const requestId = typeof command?.reqId === 'string' ? command.reqId : undefined;
         if (!rateLimiter.isAllowed(state.clientId)) {
           ctx.queueManager.emitDashboardEvent('ratelimit:hit', { clientId: state.clientId });
-          writeQueue.write(socket, tcpErrorResponse('Rate limit exceeded', requestId));
-          registry.dropForWriteOverflow(socket);
+          safeWrite(() => tcpErrorResponse('Rate limit exceeded', requestId));
           return;
         }
 
-        if (!command) {
-          writeQueue.write(socket, tcpErrorResponse('Invalid command format'));
-          registry.dropForWriteOverflow(socket);
+        if (!command || typeof command !== 'object') {
+          safeWrite(() => tcpErrorResponse('Invalid command format'));
           return;
         }
         if (!command.cmd) {
-          writeQueue.write(socket, tcpErrorResponse('Invalid command', requestId));
-          registry.dropForWriteOverflow(socket);
+          safeWrite(() => tcpErrorResponse('Invalid command', requestId));
           return;
+        }
+        if (command.reqId !== requestId) {
+          (command as { reqId?: string }).reqId = requestId;
         }
 
         await withSemaphore(semaphore, async () => {
+          if (socket.data.abortController.signal.aborted) return;
           try {
             const response =
               command.cmd === 'SubscribeEvents' || command.cmd === 'UnsubscribeEvents'
                 ? handleEventSubscription(command, socket, registry)
                 : await handleCommand(command, ctx);
+            if (socket.data.abortController.signal.aborted) return;
             writeQueue.write(socket, serializeTcpResponse(response));
             registry.dropForWriteOverflow(socket);
           } catch (error) {
-            writeQueue.write(socket, tcpErrorResponse(sanitizeServerError(error), command.reqId));
-            registry.dropForWriteOverflow(socket);
+            if (socket.data.abortController.signal.aborted) return;
+            safeWrite(() => tcpErrorResponse(sanitizeServerError(error), requestId));
           }
         });
       };

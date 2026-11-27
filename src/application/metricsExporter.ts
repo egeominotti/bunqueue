@@ -11,8 +11,20 @@ import { appendOperationalMetrics, type SystemMetrics } from './prometheusOperat
 
 export type { OperationalMetrics, SystemMetrics } from './prometheusOperationalMetrics';
 
+function safeLabelText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  try {
+    return String(value);
+  } catch {
+    return '[invalid]';
+  }
+}
+
 function escapeLabel(value: string): string {
-  return value.replaceAll('\\', '\\\\').replaceAll('\n', '\\n').replaceAll('"', '\\"');
+  return safeLabelText(value)
+    .replaceAll('\\', '\\\\')
+    .replaceAll('\n', '\\n')
+    .replaceAll('"', '\\"');
 }
 
 /** Stats data structure */

@@ -152,8 +152,14 @@ export async function handleWaitJob(
       if (!currentJob) return response.error('Job not found', requestId);
     }
 
+    if (context.connectionSignal?.aborted) {
+      return { ok: true, completed: false, reqId: requestId } as Response;
+    }
     controller = new AbortController();
-    const waiting = context.queueManager.waitForJobResult(id, timeout, controller.signal);
+    const waitSignal = context.connectionSignal
+      ? AbortSignal.any([controller.signal, context.connectionSignal])
+      : controller.signal;
+    const waiting = context.queueManager.waitForJobResult(id, timeout, waitSignal);
     unsubscribe();
     const outcome = await waiting;
     return outcome.completed

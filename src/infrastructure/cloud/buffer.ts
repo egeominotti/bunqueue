@@ -19,6 +19,13 @@ export class SnapshotBuffer {
     this.items.push(snapshot);
   }
 
+  /** Re-insert a failed flush snapshot at the front without exceeding capacity. */
+  unshift(snapshot: CloudSnapshot): void {
+    if (this.items.length < this.maxSize) {
+      this.items.unshift(snapshot);
+    }
+  }
+
   /** Drain up to `count` snapshots for sending */
   drain(count: number): CloudSnapshot[] {
     return this.items.splice(0, Math.min(count, this.items.length));

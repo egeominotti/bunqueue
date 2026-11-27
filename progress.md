@@ -11,12 +11,19 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ## Current State
 
-**Last Updated:** 2026-11-17
+**Last Updated:** 2026-11-27
 **Active items:** many sessions run at once; the items in progress are the
 `in-progress` entries of `feature_list.json`, each with its owning `branch`.
 
 ### What's Done
 
+- `stability-server-transport`: Wave 1 pure stability hardening (zero
+  business-logic changes) across TCP, WebSocket, SSE, WaitJob, wire queue-name
+  validation and Cloud senders. Verified 3/3 RED before fix and 3/3 GREEN after
+  fix on Proxmox Debian 13 VM (`192.168.8.242`), full `bun run test:sandbox`
+  PASS on tree `eb6da806` (`artifacts/test-sandbox/2026-11-27T19-04-27.291Z/`),
+  Skeptic round 2 PASS; committed locally on `stability-server-transport`
+  (push/CI not yet authorized).
 - `severe-job-audit` fixes ten reproducible defects in durable job identity,
   dependency promotion, worker lease renewal and group ownership, and nested
   workflow rollback, retention and deadlines. Every original failure reproduced
@@ -176,6 +183,27 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-11-27 — Wave 1 stability hardening (`stability-server-transport`)
+
+- Implemented pure crash-safety, backpressure and lifecycle cleanup fixes with
+  zero business-logic changes across TCP (`reqId` sanitization, guarded
+  `safeWrite`, `dropForWriteOverflow` abort, closed-socket `subscribeEvents`),
+  WebSocket (`ws.send` catch safety), SSE (`1 MiB` `ByteLengthQueuingStrategy`,
+  replay bound, zero-byte heartbeat pruning of closed backpressured streams),
+  `handleWaitJob` (`connectionSignal` abort on memory/SQLite), `validateQueueName`
+  / Prometheus `escapeLabel`, and Cloud `WsSender`/`HttpSender`/`CloudAgent`.
+- Validated 3/3 independent RED runs on untouched `53be601b` and 3/3 independent
+  GREEN runs after fixes on Proxmox Debian 13 VM (`192.168.8.242`).
+- Addressed all Skeptic Round 1 findings (`validateQueueName` missing-name
+  message preservation, closed backpressured SSE pruning, explicit abort +
+  guarded `terminate()` in TCP overflow/fallback, `WsSender` post-`await` stop
+  check, PostgreSQL `WaitJob` doc qualification).
+- Gated tree `eb6da8065667b8bf62e9bac3ea2d95bdded18ba4` passed full
+  `bun run test:sandbox` (`unit` 12,010/0/405, `tcp` 553/0/0, `embedded`
+  349/0/0; `artifacts/test-sandbox/2026-11-27T19-04-27.291Z/summary.md`).
+  Skeptic round 2 PASS; committed locally on `stability-server-transport`
+  under explicit user commit authorization (no push performed).
 
 ### 2026-11-17 — fix the ten verified job integrity and workflow defects
 

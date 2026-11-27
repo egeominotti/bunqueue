@@ -61,12 +61,14 @@ export class WsSender {
     ws.binaryType = 'arraybuffer';
 
     ws.onopen = () => {
+      if (this.ws !== ws || this.stopped) return;
       this.connected = true;
       this.reconnectDelay = 1000;
       cloudLog.info('Command channel connected (msgpack+zstd)');
     };
 
     ws.onmessage = (event) => {
+      if (this.ws !== ws || this.stopped) return;
       this.handleMessage(ws, event.data).catch((err: unknown) => {
         cloudLog.debug('WS message parse error', {
           dataType: typeof event.data,
@@ -77,6 +79,7 @@ export class WsSender {
     };
 
     ws.onclose = (ev) => {
+      if (this.ws !== ws) return;
       cloudLog.info('Command channel closed', { code: ev.code, reason: ev.reason });
       this.connected = false;
       if (!this.stopped) {
@@ -85,6 +88,7 @@ export class WsSender {
     };
 
     ws.onerror = () => {
+      if (this.ws !== ws) return;
       this.connected = false;
     };
   }
@@ -115,7 +119,7 @@ export class WsSender {
   /** Handle incoming WS message (async for zstd decompression) */
   private async handleMessage(ws: WebSocket, data: unknown): Promise<void> {
     const msg = await this.decodeMessage(data);
-    if (!msg) return;
+    if (!msg || this.ws !== ws || this.stopped) return;
 
     if (msg.type === 'ping') {
       await this.sendBinary(ws, { type: 'pong' });
@@ -177,6 +181,7 @@ export class WsSender {
   private cleanup(): void {
     if (this.ws) {
       try {
+        this.ws.onopen = null;
         this.ws.onclose = null;
         this.ws.onerror = null;
         this.ws.onmessage = null;

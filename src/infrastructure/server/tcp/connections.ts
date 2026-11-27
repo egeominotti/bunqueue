@@ -95,15 +95,20 @@ export class TcpConnectionRegistry {
   }
 
   dropForWriteOverflow(socket: Socket<TcpConnectionData>): boolean {
-    const { writeQueue, state } = socket.data;
+    const { writeQueue, state, abortController } = socket.data;
     if (!writeQueue.isOverBudget) return false;
     tcpLog.warn('Closing connection: write queue exceeded budget', {
       clientId: state.clientId,
       queuedBytes: writeQueue.bytesQueued,
     });
+    abortController.abort();
     this.clearStallTimer(socket);
     writeQueue.clear();
-    socket.terminate();
+    try {
+      socket.terminate();
+    } catch {
+      // Socket may already be closed.
+    }
     return true;
   }
 
@@ -157,13 +162,14 @@ export class TcpConnectionRegistry {
     queue: string,
     eventTypes?: readonly string[] | null
   ): void {
+    // Only live connections receive events; skip closed sockets so a pipelined
+    // SubscribeEvents never attaches an idle global event bridge.
+    if (this.connections.get(socket.data.state.clientId) !== socket) return;
     const previous = socket.data.eventQueue;
     socket.data.eventQueue = queue;
     // Each subscription replaces the previous one, filter included.
     socket.data.eventTypes = eventTypes ? new Set(eventTypes) : null;
-    // Only live connections receive events, so a socket closed before its subscribe
-    // command ran keeps `eventQueue` but stays out of the index.
-    if (previous !== queue && this.connections.get(socket.data.state.clientId) === socket) {
+    if (previous !== queue) {
       if (previous !== null) this.eventSubscribers.remove(socket, previous);
       this.eventSubscribers.add(socket, queue);
     }

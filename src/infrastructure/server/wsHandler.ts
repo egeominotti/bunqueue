@@ -202,6 +202,14 @@ export class WsHandler {
 
   // ── Message handling ─────────────────────────────────────
 
+  private sendReply(ws: ServerWebSocket<WsData>, data: string): void {
+    try {
+      ws.send(data);
+    } catch {
+      // Socket closed/errored mid-command; close handler cleans up.
+    }
+  }
+
   async onMessage(
     ws: ServerWebSocket<WsData>,
     message: string | Buffer,
@@ -212,31 +220,32 @@ export class WsHandler {
     // Check for WS-only commands before typed parsing
     try {
       const raw = JSON.parse(text) as Record<string, unknown>;
-      if (raw['cmd'] === 'Subscribe') {
+      if (raw && typeof raw === 'object' && raw['cmd'] === 'Subscribe') {
         handleWsSubscribe(ws, raw);
         return;
       }
-      if (raw['cmd'] === 'Unsubscribe') {
+      if (raw && typeof raw === 'object' && raw['cmd'] === 'Unsubscribe') {
         handleWsUnsubscribe(ws, raw);
         return;
       }
     } catch {
-      ws.send(errorResponse('Invalid JSON'));
+      this.sendReply(ws, errorResponse('Invalid JSON'));
       return;
     }
 
     const cmd = parseCommand(text);
     if (!cmd) {
-      ws.send(errorResponse('Invalid command'));
+      this.sendReply(ws, errorResponse('Invalid command'));
       return;
     }
 
+    const reqId = typeof cmd.reqId === 'string' ? cmd.reqId : undefined;
     try {
       const response = await handleCommand(cmd, ctx);
       if (cmd.cmd === 'Auth' && response.ok) ws.data.authenticated = true;
       ws.send(serializeResponse(response));
     } catch (err) {
-      ws.send(errorResponse(sanitizeServerError(err), cmd.reqId));
+      this.sendReply(ws, errorResponse(sanitizeServerError(err), reqId));
     }
   }
 

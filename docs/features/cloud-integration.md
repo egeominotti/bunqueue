@@ -125,9 +125,9 @@ The wire payload is `CloudSnapshot` (`types/snapshot.ts:41-88`) — a large flat
 
 ### HTTP send (`httpSender.ts:30`)
 
-1. Flush any buffered snapshots first (`flushBuffer`, FIFO, one at a time, stops on first failure, `httpSender.ts:56`).
+1. Flush any buffered snapshots first (`flushBuffer`, FIFO, one at a time; on failure re-inserts the failed snapshot at the front via `SnapshotBuffer.unshift` to preserve chronological order and stops, `httpSender.ts:56-74`).
 2. If the circuit breaker is open, buffer and return without a network call (`httpSender.ts:36`).
-3. `post()` packs to MessagePack, zstd-compresses at level 6, records `lastCompressedKB`, sets auth + timestamp headers, optionally adds `X-Signature` = hex HMAC-SHA256 of the compressed bytes, and `fetch`es with a 10s `AbortSignal.timeout` (`httpSender.ts:77-116`).
+3. `post()` packs to MessagePack, zstd-compresses at level 6, records `lastCompressedKB`, sets auth + timestamp headers, optionally adds `X-Signature` = hex HMAC-SHA256 of the compressed bytes, `fetch`es with a 10s `AbortSignal.timeout`, and cancels `res.body` on 2xx responses (`httpSender.ts:77-133`).
 4. On success → `circuitBreaker.onSuccess()`; on throw → `onFailure()` + buffer the snapshot. `401`/`403` are logged at error level (visible auth/plan failures) before re-throwing (`httpSender.ts:118-131`).
 
 ### Adaptive interval (`cloudAgent.ts:167-186`)
@@ -175,13 +175,15 @@ a rejected backup therefore returns an explicit `command_result` with
 `success:false`; it cannot report a false successful no-op. Resolving the handle
 at command time is required because `start()` precedes `setServerHandles()`.
 
-### Shutdown (`cloudAgent.ts:123-165`)
+### Shutdown (`cloudAgent.ts:127-166`)
 
 Effect-idempotent through the `stopped` flag. It clears timers, unsubscribes
-events, collects one shutdown snapshot with `shutdown=true`, and races
-`httpSender.send` against a 2s `Bun.sleep` (best-effort), then stops the WS
-sender. Shutdown is terminal, matching `WsSender`: a later `start()` is a no-op
-and cannot recreate a snapshot timer, WebSocket, or event subscription.
+events, and when `config.useHttp` is enabled collects one shutdown snapshot with
+`shutdown=true` and races `httpSender.send` against a 2s `Bun.sleep`
+(best-effort), then stops the WS sender (`WsSender.cleanup()` clears `onopen`,
+`onclose`, `onerror`, and `onmessage`, and socket callbacks ignore stale or
+stopped sockets). Shutdown is terminal, matching `WsSender`: a later `start()`
+is a no-op and cannot recreate a snapshot timer, WebSocket, or event subscription.
 Concurrent `stop()` callers do not share a completion promise, and a regular
 snapshot already in flight is not cancelled or awaited; the shutdown marker is
 therefore best-effort rather than a network-ordering barrier. The server

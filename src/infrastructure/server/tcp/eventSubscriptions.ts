@@ -15,19 +15,20 @@ export function handleEventSubscription(
   registry: TcpConnectionRegistry
 ): Response {
   const { ctx } = socket.data;
+  const reqId = typeof command.reqId === 'string' ? command.reqId : undefined;
   if (ctx.authTokens.size > 0 && !ctx.authenticated) {
-    return resp.error('Not authenticated', command.reqId);
+    return resp.error('Not authenticated', reqId);
   }
 
   if (command.cmd === 'UnsubscribeEvents') {
     registry.unsubscribeEvents(socket);
-    return resp.ok(undefined, command.reqId);
+    return resp.ok(undefined, reqId);
   }
 
   const validationError = validateQueueName(command.queue);
-  if (validationError) return resp.error(validationError, command.reqId);
+  if (validationError) return resp.error(validationError, reqId);
   const eventTypesError = validateEventTypes(command.eventTypes);
-  if (eventTypesError) return resp.error(eventTypesError, command.reqId);
+  if (eventTypesError) return resp.error(eventTypesError, reqId);
   registry.subscribeEvents(socket, command.queue, command.eventTypes);
-  return resp.ok(undefined, command.reqId);
+  return resp.ok(undefined, reqId);
 }

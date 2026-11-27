@@ -1,15 +1,5 @@
 /**
- * SSE Handler - Enterprise-grade Server-Sent Events
- *
- * Features:
- * - Typed SSE events (event: field) for selective client subscription
- * - Event IDs for client-side deduplication
- * - Last-Event-ID resume on reconnection (ring buffer)
- * - Heartbeat keepalive (30s) to detect dead connections
- * - Periodic broadcasts: stats (5s), health (10s), storage (30s)
- * - Dashboard event forwarding (worker, queue control, DLQ, cron, etc.)
- * - Connection limits to prevent resource exhaustion
- * - Automatic dead client cleanup
+ * SSE Handler - Server-Sent Events with Last-Event-ID replay, heartbeat, and backpressure.
  */
 
 import type { QueueManager } from '../../application/queueManager';
@@ -17,7 +7,14 @@ import type { JobEvent } from '../../domain/types/queue';
 import { uuid } from '../../shared/hash';
 import { QueueCountsScheduler } from './queueCountsScheduler';
 import type { BufferedSseEvent, SseClient } from './types/sse';
-import { MAX_SSE_CLIENTS, SSE_HEARTBEAT_MS, SSE_RETRY_MS, sseTextEncoder } from './sse/constants';
+import {
+  MAX_SSE_CLIENTS,
+  SSE_EMPTY_CHUNK,
+  SSE_HEARTBEAT_MS,
+  SSE_MAX_BACKPRESSURE_BYTES,
+  SSE_RETRY_MS,
+  sseTextEncoder,
+} from './sse/constants';
 import { bufferSseEvent, replaySseEvents } from './sse/eventBuffer';
 import { WS_EVENT_MAP } from './ws/constants';
 import { buildHealthSnapshot, buildStatsSnapshot, buildStorageSnapshot } from './ws/snapshots';
@@ -37,10 +34,26 @@ export class SseHandler {
   private queueManager: QueueManager | null = null;
   private queueCountsScheduler: QueueCountsScheduler | null = null;
   private readonly eventBuffer: BufferedSseEvent[] = [];
+  droppedMessages = 0;
 
   /** Get client count */
   get size(): number {
     return this.clients.size;
+  }
+
+  private enqueueChunk(client: SseClient, chunk: Uint8Array): boolean {
+    // Live streams above highWaterMark report desiredSize < 0; empty closed streams report 0.
+    // Closed backpressured streams keep desiredSize < 0 and are pruned by sendHeartbeat().
+    if (client.controller.desiredSize !== null && client.controller.desiredSize < 0) {
+      this.droppedMessages++;
+      return true;
+    }
+    try {
+      client.controller.enqueue(chunk);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   // ── Lifecycle ──────────────────────────────────────────────
@@ -101,15 +114,19 @@ export class SseHandler {
 
   // ── Heartbeat ──────────────────────────────────────────────
 
-  /** Send heartbeat comment to all clients, prune dead ones */
+  /** Send heartbeat comment to all clients, prune dead ones (including closed backpressured streams) */
   private sendHeartbeat(): void {
     if (this.clients.size === 0) return;
     const heartbeat = sseTextEncoder.encode(`:heartbeat\n\n`);
     const disconnected: string[] = [];
 
     for (const [clientId, client] of this.clients) {
+      const chunk =
+        client.controller.desiredSize !== null && client.controller.desiredSize < 0
+          ? SSE_EMPTY_CHUNK
+          : heartbeat;
       try {
-        client.controller.enqueue(heartbeat);
+        client.controller.enqueue(chunk);
       } catch {
         disconnected.push(clientId);
       }
@@ -122,11 +139,7 @@ export class SseHandler {
 
   /** Broadcast job event to matching clients (with typed SSE event field) */
   broadcast(event: JobEvent): void {
-    // No clients => nothing to send, and nothing to buffer that anyone could
-    // replay. Mirrors wsHandler.broadcast. Without this, every job event still
-    // paid JSON.stringify + encode + ring buffer + an O(queue size) per-event
-    // getQueueJobCounts, turning a bulk push into O(N²) even with no dashboard
-    // attached (the common high-throughput case).
+    // Early-return with no clients (mirrors wsHandler.broadcast) to avoid O(N²) counts.
     if (this.clients.size === 0) return;
 
     const id = ++this.eventId;
@@ -150,11 +163,7 @@ export class SseHandler {
 
     for (const [clientId, client] of this.clients) {
       if (!client.queueFilter || client.queueFilter === event.queue) {
-        try {
-          client.controller.enqueue(msg);
-        } catch {
-          disconnected.push(clientId);
-        }
+        if (!this.enqueueChunk(client, msg)) disconnected.push(clientId);
       }
     }
 
@@ -182,11 +191,7 @@ export class SseHandler {
     const disconnected: string[] = [];
 
     for (const [clientId, client] of this.clients) {
-      try {
-        client.controller.enqueue(msg);
-      } catch {
-        disconnected.push(clientId);
-      }
+      if (!this.enqueueChunk(client, msg)) disconnected.push(clientId);
     }
 
     for (const clientId of disconnected) this.clients.delete(clientId);
@@ -232,31 +237,34 @@ export class SseHandler {
     const clientId = uuid();
     const resumeId = lastEventId ? parseInt(lastEventId, 10) : 0;
 
-    const stream = new ReadableStream({
-      start: (controller) => {
-        const client: SseClient = { id: clientId, controller, queueFilter };
-        this.clients.set(clientId, client);
+    const stream = new ReadableStream(
+      {
+        start: (controller) => {
+          const client: SseClient = { id: clientId, controller, queueFilter };
+          this.clients.set(clientId, client);
 
-        // Retry interval + connected confirmation in a single chunk
-        controller.enqueue(
-          sseTextEncoder.encode(
-            `retry: ${SSE_RETRY_MS}\ndata: {"connected":true,"clientId":"${clientId}"}\n\n`
-          )
-        );
+          // Retry interval + connected confirmation in a single chunk
+          controller.enqueue(
+            sseTextEncoder.encode(
+              `retry: ${SSE_RETRY_MS}\ndata: {"connected":true,"clientId":"${clientId}"}\n\n`
+            )
+          );
 
-        // Replay missed events on reconnection
-        if (resumeId > 0) {
-          this.replayEvents(client, resumeId);
-        }
+          // Replay missed events on reconnection
+          if (resumeId > 0) {
+            this.replayEvents(client, resumeId);
+          }
+        },
+        cancel: () => {
+          this.clients.delete(clientId);
+          this.queueManager?.unregisterWorkersByClientId(clientId);
+          this.queueManager?.releaseClientJobs(clientId).catch(() => {
+            // Client cleanup is best-effort during transport cancellation.
+          });
+        },
       },
-      cancel: () => {
-        this.clients.delete(clientId);
-        this.queueManager?.unregisterWorkersByClientId(clientId);
-        this.queueManager?.releaseClientJobs(clientId).catch(() => {
-          // Client cleanup is best-effort during transport cancellation.
-        });
-      },
-    });
+      new ByteLengthQueuingStrategy({ highWaterMark: SSE_MAX_BACKPRESSURE_BYTES })
+    );
 
     return new Response(stream, {
       headers: {

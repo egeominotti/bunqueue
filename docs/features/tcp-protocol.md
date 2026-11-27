@@ -218,16 +218,23 @@ limit is a separate transport bound.
 2. `frameParser.addData(data)` — the Bun read `Buffer` is passed directly; the previous defensive `new Uint8Array(data)` copy was removed because `addData` copies its input into owned storage.
 3. A thrown `FrameSizeError` clears the stall timer, writes `Frame too large: …`, and ends the socket.
 4. `updateStallTimer(socket)` (re)arms the slowloris timer iff a partial frame is buffered.
-5. For each complete frame, `processFrame` decodes MessagePack through
-   `src/shared/msgpack.ts`, extracts a trustworthy string `reqId`, and then
-   consumes exactly one protocol-rate token. Ordinary frames use msgpackr's
-   fast decoder. Frames containing the byte sequence `__proto__` take a safe
-   Map materialization path that defines own properties without invoking the
-   JavaScript prototype setter. An overload emits `ratelimit:hit` and writes
-   `Rate limit exceeded` with that `reqId`; partial TCP chunks consume no quota
-   and coalesced frames consume one token each. Allowed frames continue through
-   command validation and `withSemaphore` → `handleCommand`.
-6. `await Promise.all(frames.map(processFrame))` (`tcp.ts:103`) — all frames in one read are processed concurrently (pipelining); the client correlates responses by `reqId`, so server-side ordering is not guaranteed.
+5. For each complete frame, `processFrame` bails early if the socket's
+   `abortController.signal` is already aborted, decodes MessagePack through
+   `src/shared/msgpack.ts`, normalizes `reqId` to a string (discarding
+   non-string/unencodable wire values before routing to `handleCommand`,
+   `handleEventSubscription`, or `tcpErrorResponse`), and then consumes exactly
+   one protocol-rate token. Ordinary frames use msgpackr's fast decoder. Frames
+   containing the byte sequence `__proto__` take a safe Map materialization path
+   that defines own properties without invoking the JavaScript prototype setter.
+   An overload emits `ratelimit:hit` and writes `Rate limit exceeded` with that
+   `reqId`; partial TCP chunks consume no quota and coalesced frames consume one
+   token each. Allowed frames continue through command validation and
+   `withSemaphore` → `handleCommand` (re-checking `abortController.signal` so
+   post-disconnect or write-overflow frames do not mutate state or leak an idle
+   global event bridge in `subscribeEvents`). Error fallback writes are guarded
+   so an unexpected encoding failure terminates only the offending socket instead
+   of rejecting unhandled.
+6. `await Promise.all(frames.map(processFrame))` (`tcp.ts:141`) — all frames in one read are processed concurrently (pipelining); the client correlates responses by `reqId`, so server-side ordering is not guaranteed.
 
 **Frame parsing — `FrameParser.addData`** (`protocol/frameParser.ts`): a `Buffer` read is first wrapped in a plain `Uint8Array` view, so every frame body is a `Uint8Array` copy (`Buffer#slice` would return a view of the socket chunk, and msgpack would then decode binary fields as `Buffer` views). With nothing pending, the read is parsed in place; otherwise it is appended to an owned buffer holding the unparsed bytes in `[start, end)`. The buffer doubles with the bytes actually received (never with a length announced in a header, so a peer cannot make it reserve memory it has not sent), compacts in place when there is room, and is trimmed back to the pending bytes after a large frame. A large frame arriving in many reads therefore costs `O(size)` instead of re-copying every buffered byte on each read (a 64MB frame in 64KB reads took about 5 s). The parser walks the bytes with an `offset` cursor: each iteration reads the big-endian u32 length (`>>> 0` to force unsigned), rejects lengths > `maxFrameSize` (clears the buffer and throws `FrameSizeError`), breaks if the full body has not yet arrived (keeping the partial bytes buffered), else copies out the body and advances the cursor by `4 + length`. Tail retention: fully drained → empty state (the read's ArrayBuffer is not pinned); a read parsed in place copies only its unparsed tail into owned storage; a buffered read just advances `start`. The cursor makes the pass **O(total bytes) / O(F)** in the number of frames; the prior implementation resliced the tail after every frame, which was **O(F²)** when many frames arrived coalesced in one read.
 

@@ -56,7 +56,7 @@ function handleAuth(
  * Main command handler - routes to specific handlers
  */
 export async function handleCommand(cmd: Command, ctx: HandlerContext): Promise<Response> {
-  const reqId = cmd.reqId;
+  const reqId = typeof cmd.reqId === 'string' ? cmd.reqId : undefined;
 
   try {
     // Auth command is always allowed

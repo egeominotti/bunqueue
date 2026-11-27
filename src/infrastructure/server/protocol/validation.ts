@@ -1,5 +1,6 @@
 export function validateQueueName(name: string): string | null {
-  if (!name || name.length === 0) return 'Queue name is required';
+  if (name === undefined || name === null || name === '') return 'Queue name is required';
+  if (typeof name !== 'string') return 'Queue name must be a string';
   if (name.length > 256) return 'Queue name too long (max 256 characters)';
   if (!/^[a-zA-Z0-9_\-.:]+$/.test(name)) return 'Queue name contains invalid characters';
   return null;

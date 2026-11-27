@@ -138,24 +138,26 @@ export class CloudAgent {
       this.unsubscribeEvents = null;
     }
 
-    // Send final shutdown snapshot (best-effort, 2s timeout)
-    try {
-      const snapshot = await collectSnapshot({
-        queueManager: this.queueManager,
-        instanceId: this.instanceId,
-        instanceName: this.config.instanceName,
-        startedAt: this.startedAt,
-        sequenceId: ++this.sequenceId,
-        serverHandles: this.serverHandles,
-        includeHeavy: true,
-        redactFields: this.config.redactFields,
-        includeJobData: this.config.includeJobData,
-      });
-      snapshot.shutdown = true;
+    // Send final shutdown snapshot when HTTP ingest is enabled (best-effort, 2s timeout)
+    if (this.config.useHttp) {
+      try {
+        const snapshot = await collectSnapshot({
+          queueManager: this.queueManager,
+          instanceId: this.instanceId,
+          instanceName: this.config.instanceName,
+          startedAt: this.startedAt,
+          sequenceId: ++this.sequenceId,
+          serverHandles: this.serverHandles,
+          includeHeavy: true,
+          redactFields: this.config.redactFields,
+          includeJobData: this.config.includeJobData,
+        });
+        snapshot.shutdown = true;
 
-      await Promise.race([this.httpSender.send(snapshot), Bun.sleep(2000)]);
-    } catch {
-      // Best-effort
+        await Promise.race([this.httpSender.send(snapshot), Bun.sleep(2000)]);
+      } catch {
+        // Best-effort
+      }
     }
 
     this.wsSender?.stop();

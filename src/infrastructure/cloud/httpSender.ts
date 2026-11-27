@@ -66,7 +66,7 @@ export class HttpSender {
         this.circuitBreaker.onSuccess();
         cloudLog.debug('Buffer flushed', { remaining: this.buffer.size });
       } catch {
-        this.buffer.push(snapshot);
+        this.buffer.unshift(snapshot);
         this.circuitBreaker.onFailure();
         break;
       }
@@ -129,6 +129,7 @@ export class HttpSender {
 
       throw new Error(msg);
     }
+    await res.body?.cancel().catch(() => {});
   }
 
   getBufferSize(): number {

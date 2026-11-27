@@ -237,7 +237,14 @@ export function createHttpServer(queueManager: QueueManager, config: HttpServerC
         drainSignal: drainController.signal,
         connectionSignal: ws.data.connectionSignal,
       };
-      await wsHandler.onMessage(ws, message, ctx);
+      try {
+        await wsHandler.onMessage(ws, message, ctx);
+      } catch (err) {
+        httpLog.error('WebSocket message error', {
+          clientId: ws.data.id,
+          error: sanitizeServerError(err),
+        });
+      }
     },
     close(ws: ServerWebSocket<WsData>) {
       const clientId = ws.data.id;
