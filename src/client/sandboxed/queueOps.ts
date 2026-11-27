@@ -21,6 +21,8 @@ export interface QueueOps {
   ): Promise<{ job: DomainJob | null; token: string | null }>;
   ack(id: JobId, result: unknown, token?: string): Promise<boolean>;
   fail(id: JobId, error: string, token?: string): Promise<boolean>;
+  /** Release an undispatched active job back to waiting (best-effort during stop). */
+  release?(id: JobId, token?: string): Promise<void>;
   /**
    * Store the progress a processor reported from its thread, mapped as every job object
    * maps it (`progressUpdate`): an object is progress 0 with its JSON as the message, a
@@ -43,6 +45,9 @@ export function createEmbeddedOps(manager: SharedManager): QueueOps {
     fail: async (id, error, token) => {
       const outcome = await manager.fail(id, error, token);
       return outcome?.applied !== false;
+    },
+    release: async (id, token) => {
+      await manager.moveActiveToWait(id, token);
     },
     updateProgress: async (id, progress) => {
       const update = progressUpdate(progress);
@@ -102,6 +107,13 @@ export function createTcpOps(tcp: TcpConnectionPool): QueueOps {
       }
       return outcomeWasApplied(response.data);
     },
+    async release(id, token) {
+      await tcp.send({
+        cmd: 'MoveToWait',
+        id: String(id),
+        ...(token ? { token } : {}),
+      });
+    },
     async updateProgress(id, progress) {
       // Checked before sending, as Worker's job handler does: the reply is not read.
       await tcp.send({ cmd: 'Progress', id: String(id), ...progressUpdate(progress) });
@@ -126,4 +138,18 @@ export function createTcpOps(tcp: TcpConnectionPool): QueueOps {
       return (counts?.waiting ?? 0) + (counts?.delayed ?? 0);
     },
   };
+}
+
+/** Return an undispatched pulled job to waiting (best-effort; errors are ignored). */
+export async function releasePulledJob(
+  ops: QueueOps,
+  id: JobId,
+  token: string | null
+): Promise<void> {
+  if (!ops.release) return;
+  try {
+    await ops.release(id, token ?? undefined);
+  } catch {
+    // Lock expiration recovers anything that could not be released.
+  }
 }

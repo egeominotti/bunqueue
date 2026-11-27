@@ -54,6 +54,8 @@ export class AckBatcher {
     removeOnComplete?: boolean,
     onQueued?: () => void
   ): Promise<boolean> {
+    if (this.stopped) return Promise.reject(new Error('AckBatcher stopped'));
+
     // Backpressure: never silently drop accepted ACKs. When the buffer is at/over
     // capacity, force a flush of the pending ACKs (sending them to the server)
     // before accepting more. If a flush is already in-flight, await it first to
@@ -65,15 +67,21 @@ export class AckBatcher {
       // flush the current pending ACKs ourselves to make room. The enclosing
       // while-loop already re-checks `stopped`, so at most one extra flush runs
       // if stop() lands during the await above (flushing on shutdown is fine).
-      if (this.pendingAcks.length >= this.MAX_PENDING_ACKS) {
+      if (this.pendingAcks.length >= this.MAX_PENDING_ACKS && !this.stopped) {
         await this.startTrackedFlush();
       }
     }
+
+    if (this.stopped) return Promise.reject(new Error('AckBatcher stopped'));
 
     return new Promise<boolean>((resolve, reject) => {
       // Transfer the delivery from the Worker's unqueued frontier into this
       // pending batch in one synchronous turn.
       onQueued?.();
+      if (this.stopped) {
+        reject(new Error('AckBatcher stopped'));
+        return;
+      }
       this.pendingAcks.push({
         id,
         result,

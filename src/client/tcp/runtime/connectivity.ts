@@ -33,6 +33,9 @@ export abstract class TcpClientConnectivity extends TcpClientState {
       // attempt) and never schedules a reconnect of its own.
       if (generation === this.generation) {
         this.connecting = false;
+        const failure = error instanceof Error ? error : new Error(String(error));
+        for (const rejectWaiter of [...this.connectWaiters]) rejectWaiter(failure);
+        this.connectWaiters.clear();
         if (this.reconnect.canReconnect()) {
           this.reconnect.scheduleReconnect(() => this.connect());
         }

@@ -16,6 +16,8 @@ import type { WorkerDelivery } from './state';
 type PullResult = 'pulled' | 'empty' | 'refused';
 
 export abstract class WorkerPolling<T = unknown, R = unknown> extends WorkerBuffer<T, R> {
+  protected rateLimitWaitSlots = 1;
+
   protected poll(): void {
     this.clearPollTimer();
     if (!this.running || this._closing) return;
@@ -68,6 +70,7 @@ export abstract class WorkerPolling<T = unknown, R = unknown> extends WorkerBuff
           this.schedulePoll(10);
           return;
         }
+        this.rateLimitWaitSlots = 1;
         if (!this.startJob(item)) {
           this.requeueItem(item);
           this.scheduleRateLimitPoll();
@@ -132,7 +135,8 @@ export abstract class WorkerPolling<T = unknown, R = unknown> extends WorkerBuff
   }
 
   private scheduleRateLimitPoll(): void {
-    const waitTime = this.rateLimiter.getTimeUntilNextSlot();
+    const waitTime = this.rateLimiter.getTimeUntilNextSlot(this.rateLimitWaitSlots);
+    this.rateLimitWaitSlots = 1;
     this.schedulePoll(Math.max(waitTime, 10));
   }
 

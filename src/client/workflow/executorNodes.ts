@@ -28,6 +28,7 @@ interface NodeExecutionDeps {
   advance: (exec: Execution, nextIdx: number, workflow: Workflow) => Promise<void>;
   start: (name: string, input: unknown, parentId: string) => Promise<RunHandle>;
   enqueue: (exec: Execution) => Promise<void>;
+  recoverChildCompensation: (child: Execution) => Promise<void>;
   waitFor: WaitForDeps;
   assertActive: () => void;
 }
@@ -135,9 +136,9 @@ async function runSubWorkflow(
   );
   deps.assertActive();
   const recordKey = `sub:${node.name}`;
-  const childExecutionId = await adoptExistingChild(deps, exec, node.name, recordKey);
-  deps.assertActive();
   try {
+    const childExecutionId = await adoptExistingChild(deps, exec, node.name, recordKey);
+    deps.assertActive();
     const { results, executionId } = await executeSubWorkflow(
       node.name,
       subInput,
@@ -200,6 +201,14 @@ async function adoptExistingChild(
   // admission and persisted outcomes make it idempotent.
   if (child.state === 'running') {
     await deps.enqueue(child);
+    deps.assertActive();
+  } else if (
+    child.state === 'compensating' ||
+    (child.state === 'failed' && child.rollbackStatus === undefined)
+  ) {
+    // Recovery skips owned children so the parent drives their unwind; resume an
+    // interrupted child compensation before polling so the parent does not time out.
+    await deps.recoverChildCompensation(child);
     deps.assertActive();
   }
   return child.id;

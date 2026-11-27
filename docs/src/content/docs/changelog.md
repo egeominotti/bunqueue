@@ -561,6 +561,32 @@ head:
 
 ### Bug fixes
 
+- Client TCP, Worker, SandboxedWorker, Simple Mode batch and Workflow recovery
+  stability hardening (`stability-client-workflow`, no business-logic changes):
+  - Reject pending `connectWaiters` when `TcpClient.connect()` fails on the
+    current generation so concurrent callers never hang; isolate encoding,
+    framing, and `socket.write` exceptions per command in `sendDirect` and
+    `processQueue` without stalling subsequent queued commands; clear
+    `writeQueue` and terminate the desynced socket in `finally` on client
+    `FrameSizeError`.
+  - Isolate auto-ACK failures and throwing `completed` listeners from
+    `handleJobFailure` in `processJob` so a succeeded job never sends `FAIL` or
+    emits `failed` (reporting errors safely with `context: 'ack'`, `'ack-stale'`,
+    or `'completed-listener'`); reject `AckBatcher.queue()` immediately after
+    `stop()` without arming `ackTimer` or queueing items.
+  - Cap native `Worker` batch assembly at `min(batch.size, limiter.max)`,
+    compute multi-slot rate-limit waits in `WorkerRateLimiter.getTimeUntilNextSlot`,
+    and enforce `groupLimiter` across every candidate in `WorkerExecution.startBatch`.
+  - Serialize `SandboxedWorker` wrapper import specifiers with `JSON.stringify`
+    (plus `\u2028`/`\u2029` escaping) so paths containing apostrophes load
+    cleanly; release jobs returned by `ops.pull()` after `SandboxedWorker.stop()`
+    begins via `moveActiveToWait`/`MoveToWait` instead of dispatching them.
+  - Guard `BatchAccumulator.flush()` processor calls with `try/catch` and
+    `Promise.resolve(...)` plus non-array result checks so synchronous throws or
+    missing arrays settle every batch caller cleanly without changing call
+    timing; resume interrupted compensation for owned children (`compensating`
+    or uncompensated `failed`) in Workflow `adoptExistingChild` before polling
+    so restarted parents do not time out.
 - SQLite and PostgreSQL persistence crash-safety, invariant and bounds hardening
   (`stability-persistence`, no business-logic changes):
   - Remove pending `WriteBuffer` entries only after `safeWrite` commits in

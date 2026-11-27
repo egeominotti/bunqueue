@@ -37,6 +37,14 @@ export abstract class TcpClientCommands extends TcpClientHealth {
     const reqId = this.generateReqId();
     const commandWithReqId = { ...command, reqId };
 
+    let frame: Uint8Array;
+    try {
+      frame = FrameParser.frame(encodeMessagePack(commandWithReqId));
+    } catch (error) {
+      this.health.recordError();
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+
     let pendingRef!: PendingCommand;
     const promise = new Promise<Record<string, unknown>>((resolve, reject) => {
       const timeout = safeTimeout(() => {
@@ -65,18 +73,38 @@ export abstract class TcpClientCommands extends TcpClientHealth {
 
     pendingRef.promise = promise;
     this.commands.addInFlight(pendingRef);
-    this.socket.write(FrameParser.frame(encodeMessagePack(commandWithReqId)));
+    try {
+      this.socket.write(frame);
+    } catch (error) {
+      pendingRef.timeout.clear();
+      if (this.commands.removeByReqId(reqId)) {
+        pendingRef.reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    }
     return promise;
   }
 
   protected processQueue(): void {
     if (!this.connected || !this.socket) return;
 
-    while (this.commands.hasPending() && this.commands.canSendMore(this.options.maxInFlight)) {
+    while (
+      this.connected &&
+      this.socket &&
+      this.commands.hasPending() &&
+      this.commands.canSendMore(this.options.maxInFlight)
+    ) {
       const next = this.commands.dequeue();
       if (!next) break;
 
       next.timeout.clear();
+      let frame: Uint8Array;
+      try {
+        frame = FrameParser.frame(encodeMessagePack(next.command));
+      } catch (error) {
+        next.reject(error instanceof Error ? error : new Error(String(error)));
+        continue;
+      }
+
       next.timeout = safeTimeout(() => {
         const removed = this.commands.removeByReqId(next.reqId);
         if (removed) {
@@ -86,7 +114,14 @@ export abstract class TcpClientCommands extends TcpClientHealth {
         }
       }, next.timeoutMs ?? this.options.commandTimeout);
       this.commands.addInFlight(next);
-      this.socket.write(FrameParser.frame(encodeMessagePack(next.command)));
+      try {
+        this.socket.write(frame);
+      } catch (error) {
+        next.timeout.clear();
+        if (this.commands.removeByReqId(next.reqId)) {
+          next.reject(error instanceof Error ? error : new Error(String(error)));
+        }
+      }
     }
   }
 

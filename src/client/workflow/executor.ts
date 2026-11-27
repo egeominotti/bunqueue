@@ -18,7 +18,7 @@ import {
   resumeCompensation,
   type RollbackDeps,
 } from './rollbackControl';
-import { recoverExecutions } from './recovery';
+import { recoverExecutionCompensation, recoverExecutions } from './recovery';
 import { clearTimers, scheduleTimeoutCheck } from './waitFor';
 import type { WaitForDeps } from './waitFor';
 import type { TimerHandle } from './clock';
@@ -35,12 +35,7 @@ export class WorkflowExecutor {
   private readonly timeoutTimers = new Map<string, TimerHandle>();
   private readonly fence = new WorkflowExecutionFence();
 
-  /**
-   * Release every armed waitFor timer. The engine owns the executor's lifetime, so
-   * `Engine.close()` must call this: an armed timer would otherwise fire into a
-   * closing queue, and a caller that keeps the process alive after closing one engine
-   * has no other handle on them.
-   */
+  /** Release every armed waitFor timer when the engine closes. */
   close(force = false): void {
     this.fence.close(force);
     clearTimers(this.timeoutTimers);
@@ -216,6 +211,7 @@ export class WorkflowExecutor {
       advance: (exec: Execution, nextIdx: number, wf: Workflow) => this.advance(exec, nextIdx, wf),
       start: (name: string, input: unknown, parentId: string) => this.start(name, input, parentId),
       enqueue: (exec: Execution) => this.enqueue(exec),
+      recoverChildCompensation: (child: Execution) => this.recoverChildCompensation(child),
       waitFor: this.waitForDeps,
       assertActive: this.fence.assertActive,
     };
@@ -265,6 +261,13 @@ export class WorkflowExecutor {
       nodeIdx,
       ms
     );
+  }
+
+  private async recoverChildCompensation(child: Execution) {
+    this.fence.assertActive();
+    const childWf = this.workflows.get(child.workflowName);
+    if (!childWf) throw new Error(`Workflow "${child.workflowName}" not registered`);
+    await recoverExecutionCompensation(child.id, childWf, this.rollbackDeps);
   }
 
   private async compensate(exec: Execution, wf: Workflow) {

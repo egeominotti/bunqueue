@@ -134,7 +134,10 @@ export abstract class TcpClientHealth extends TcpClientConnectivity {
       }
     }
     this.health.stopPing();
-    this.commands.rejectAll(new Error('Connection lost'));
+    const lostError = new Error('Connection lost');
+    this.commands.rejectAll(lostError);
+    for (const rejectWaiter of [...this.connectWaiters]) rejectWaiter(lostError);
+    this.connectWaiters.clear();
     if (this.reconnect.canReconnect()) this.reconnect.scheduleReconnect(() => this.connect());
   }
 

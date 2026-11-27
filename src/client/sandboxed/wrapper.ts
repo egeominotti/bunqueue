@@ -8,11 +8,13 @@ import { closeSync, fsyncSync, openSync, writeSync } from 'node:fs';
 import { join, normalize } from 'node:path';
 
 /**
- * Escape a string for safe embedding in a template literal
- * Prevents code injection via backticks or backslashes in paths
+ * Serialize a filesystem path into a safe JS string literal for dynamic import().
+ * Handles quotes, backslashes, newlines, and U+2028/U+2029 line separators.
  */
-function escapeForTemplateLiteral(str: string): string {
-  return str.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$/g, '\\$');
+function serializeImportSpecifier(str: string): string {
+  return JSON.stringify(str)
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
 }
 
 /**
@@ -58,8 +60,7 @@ export async function createWrapperScript(
     fullPath = normalized;
   }
 
-  // Escape the path to prevent code injection via backticks or template expressions
-  const escapedPath = escapeForTemplateLiteral(fullPath);
+  const serializedPath = serializeImportSpecifier(fullPath);
 
   // The message handler is installed before the processor loads: a message that reaches
   // a thread with none is lost. A job that arrives while the processor loads waits for
@@ -67,7 +68,7 @@ export async function createWrapperScript(
   // top-level await, so the thread dies with that error: the pool counts it a crash.
   const wrapperCode = `
 // Sandboxed Worker Wrapper
-const loaded = import('${escapedPath}').then((module) => module.default);
+const loaded = import(${serializedPath}).then((module) => module.default);
 
 self.onmessage = async (event) => {
   const { type, job } = event.data;

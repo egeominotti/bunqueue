@@ -65,21 +65,29 @@ export class WorkerRateLimiter {
     return Math.max(0, this.limiter.max - this.activeCount());
   }
 
+  /** Maximum starts permitted per rolling window, or Infinity if unlimited. */
+  getMaxLimit(): number {
+    return this.limiter ? this.limiter.max : Number.POSITIVE_INFINITY;
+  }
+
   /**
-   * Get time until rate limiter allows next job (ms).
+   * Get time until rate limiter allows `required` job starts (ms).
    * Returns 0 if not rate limited.
    * O(1) — oldest active token is at this.limiterTokens[this.head].
    */
-  getTimeUntilNextSlot(): number {
+  getTimeUntilNextSlot(required = 1): number {
     const now = Date.now();
     const overrideWait = Math.max(0, this.rateLimitExpiration - now);
     if (!this.limiter) return overrideWait;
 
     this.evictExpired(now - this.limiter.duration);
-    if (this.activeCount() < this.limiter.max) return overrideWait;
+    const safeRequired = Number.isFinite(required) ? Math.floor(required) : 1;
+    const needed = Math.min(Math.max(1, safeRequired), this.limiter.max);
+    const excess = this.activeCount() + needed - this.limiter.max;
+    if (excess <= 0) return overrideWait;
 
-    const oldestToken = this.limiterTokens[this.head];
-    const windowWait = Math.max(0, oldestToken + this.limiter.duration - now);
+    const releaseToken = this.limiterTokens[this.head + excess - 1];
+    const windowWait = Math.max(0, releaseToken + this.limiter.duration - now);
     return Math.max(overrideWait, windowWait);
   }
 

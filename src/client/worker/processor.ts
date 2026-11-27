@@ -3,6 +3,7 @@
  * Handles job execution and result reporting
  */
 
+import type { EventEmitter } from 'events';
 import type { Job, FlowJobData } from '../types';
 import { createPublicJob } from '../types';
 import type { Job as InternalJob } from '../../domain/types/job';
@@ -41,6 +42,33 @@ import type { ManualMove } from './types';
 import { resolveProcessorResult } from './processorResult';
 
 export type { ProcessorConfig } from './types';
+
+function withErrorContext(
+  errorValue: unknown,
+  context: string,
+  jobId: string
+): Error & { context: string; jobId: string } {
+  const base = errorValue instanceof Error ? errorValue : new Error(String(errorValue));
+  const contextual = Object.assign(new Error(base.message, { cause: base }), {
+    name: base.name,
+    context,
+    jobId,
+  });
+  if (base.stack) contextual.stack = base.stack;
+  return contextual;
+}
+
+function safeEmitProcessorError(emitter: EventEmitter, error: Error): void {
+  if (emitter.listenerCount('error') === 0) {
+    console.error('[Worker] Processor error:', error.message);
+    return;
+  }
+  try {
+    emitter.emit('error', error);
+  } catch (listenerError) {
+    console.error('[Worker] Error listener threw:', listenerError);
+  }
+}
 
 /**
  * Process a single job
@@ -146,62 +174,69 @@ export async function processJob<T, R>(
 
   emitter.emit('active', job);
 
+  let result: R;
   try {
     const abortController = config.abortController ?? new AbortController();
-    const result = await resolveProcessorResult(
+    result = await resolveProcessorResult(
       processor(job, { signal: abortController.signal }),
       abortController.signal
     );
-    if (config.shouldAbandonOutcome?.()) {
-      config.onAckUnavailable?.();
-      return;
-    }
-
-    // An explicit broker disposition owns the generation, so skip auto-ACK.
-    if (await handleManualMove(manualMove, job, config, internalJob)) return;
-
-    // Normal path: auto-ACK
-    try {
-      let applied = true;
-      if (embedded) {
-        const manager = getSharedManager();
-        // Pass token for lock verification
-        const outcome = await manager.ack(internalJob.id, result, token ?? undefined, {
-          removeOnComplete: config.removeOnComplete,
-        });
-        applied = outcome?.applied !== false;
-      } else {
-        // Queue with token for batch ACK
-        applied = await ackBatcher.queue(
-          jobIdStr,
-          result,
-          token ?? undefined,
-          config.removeOnComplete,
-          config.onAckQueued
-        );
-      }
-      if (!applied) return;
-    } catch (ackErr) {
-      if (config.shouldAbandonOutcome?.()) return;
-      // If stall detection already removed the job from processing,
-      // the ACK will fail with "Job not found". This is expected
-      // behavior (Issue #33) - emit error event but don't re-throw.
-      const ackError = ackErr instanceof Error ? ackErr : new Error(String(ackErr));
-      if (isJobNotFoundError(ackError)) {
-        emitter.emit('error', Object.assign(ackError, { context: 'ack-stale', jobId: jobIdStr }));
-        return;
-      }
-      throw ackErr;
-    }
-
-    (job as { returnvalue?: unknown }).returnvalue = result;
-    config.onOutcome?.(true);
-    emitter.emit('completed', job, result);
   } catch (error) {
     config.onAckUnavailable?.();
     if (config.shouldAbandonOutcome?.()) return;
     // An explicit broker disposition also suppresses catch-path auto-FAIL.
     if (await handleManualMove(manualMove, job, config, internalJob)) return;
     await handleJobFailure(internalJob, error, config, { job, jobIdStr, token });
+    return;
+  }
+
+  if (config.shouldAbandonOutcome?.()) {
+    config.onAckUnavailable?.();
+    return;
+  }
+
+  // An explicit broker disposition owns the generation, so skip auto-ACK.
+  if (await handleManualMove(manualMove, job, config, internalJob)) return;
+
+  // Normal path: auto-ACK (isolated from processor failure handling so an ACK error
+  // never invokes handleJobFailure / FAIL for a job whose processor succeeded).
+  try {
+    let applied = true;
+    if (embedded) {
+      const manager = getSharedManager();
+      // Pass token for lock verification
+      const outcome = await manager.ack(internalJob.id, result, token ?? undefined, {
+        removeOnComplete: config.removeOnComplete,
+      });
+      applied = outcome?.applied !== false;
+    } else {
+      // Queue with token for batch ACK
+      applied = await ackBatcher.queue(
+        jobIdStr,
+        result,
+        token ?? undefined,
+        config.removeOnComplete,
+        config.onAckQueued
+      );
+    }
+    if (!applied) return;
+  } catch (ackErr) {
+    config.onAckUnavailable?.();
+    if (config.shouldAbandonOutcome?.()) return;
+    // If stall detection already removed the job from processing,
+    // the ACK will fail with "Job not found". This is expected
+    // behavior (Issue #33) - emit error event without failing the job.
+    const ackError = ackErr instanceof Error ? ackErr : new Error(String(ackErr));
+    const context = isJobNotFoundError(ackError) ? 'ack-stale' : 'ack';
+    safeEmitProcessorError(emitter, withErrorContext(ackError, context, jobIdStr));
+    return;
+  }
+
+  (job as { returnvalue?: unknown }).returnvalue = result;
+  config.onOutcome?.(true);
+  try {
+    emitter.emit('completed', job, result);
+  } catch (listenerErr) {
+    safeEmitProcessorError(emitter, withErrorContext(listenerErr, 'completed-listener', jobIdStr));
   }
 }

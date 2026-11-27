@@ -95,7 +95,7 @@ export async function recoverExecutions(deps: RecoverDeps): Promise<RecoverResul
       // recoverable until runCompensation writes an explicit rollbackStatus.
       // A lost claim means another driver owns this unwind, so nothing happened here
       // and counting it as a recovery would overstate what recover() did.
-      if (await recoverCompensation(exec.id, wf, deps)) {
+      if (await recoverExecutionCompensation(exec.id, wf, deps)) {
         deps.assertActive();
         result.compensating++;
       }
@@ -106,10 +106,17 @@ export async function recoverExecutions(deps: RecoverDeps): Promise<RecoverResul
   return result;
 }
 
-async function recoverCompensation(
+export interface CompensationRecoveryDeps {
+  store: WorkflowStore;
+  workflows: Map<string, Workflow>;
+  emitter: WorkflowEmitter | null;
+  assertActive: () => void;
+}
+
+export async function recoverExecutionCompensation(
   executionId: string,
   wf: Workflow,
-  deps: RecoverDeps
+  deps: CompensationRecoveryDeps
 ): Promise<boolean> {
   while (true) {
     deps.assertActive();

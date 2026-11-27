@@ -209,8 +209,14 @@ explicitly; it is never treated as an empty branch.
 
 **Sub-workflow** (`executorNodes.ts`, `subWorkflowRunner.ts`): mapped input is
 journaled. The parent claims the child ID before polling and adopts an existing
-child on re-entry; a durable running child whose first queue publication was
-lost is republished. Poll interval and timeout come from the node definition.
+child inside `runSubWorkflow`'s failure handler on re-entry; a durable running
+child whose first queue publication was lost is republished, and an owned child
+found in `compensating` or uncompensated `failed` state
+(`rollbackStatus === undefined`) has its owed compensation resumed via
+`recoverExecutionCompensation` before polling so a restarted parent does not
+time out waiting for a skipped child unwind (and any non-close error during
+adoption settles `sub:<name>` as `failed` so parent rollback preserves
+`compensation-stuck` inheritance). Poll interval and timeout come from the node definition.
 The deadline is based on the child's original `createdAt`, so restart does not
 reset it. Completion returns the child's completed result map; failure,
 `compensation-stuck`, or deadline expiry settles the parent record as failed. A

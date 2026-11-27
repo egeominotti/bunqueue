@@ -17,6 +17,25 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ### What's Done
 
+- `stability-client-workflow`: Wave 4 pure stability hardening (zero
+  business-logic changes) across TCP client (`connectWaiters` draining on
+  connect/auth failure and `forceReconnect()`, per-command encode/write throw
+  isolation, `FrameSizeError` writeQueue clear + socket termination), Worker
+  (isolated auto-ACK and `completed`-listener errors with fresh contextual
+  `Error` wrappers, `AckBatcher` post-`stop()` rejection, native batch
+  `limiter.max` capping + multi-slot wait + per-group `groupLimiter` checks),
+  SandboxedWorker (`JSON.stringify` wrapper import serialization, mid-pull
+  release and `threadForJob()` abort on `stop()`), `BatchAccumulator.flush()`
+  (sync-throw/non-array/throwing-getter isolation), and Workflow recovery
+  (`adoptExistingChild()` owned-child compensation recovery inside
+  `runSubWorkflow`'s failure boundary + fence check). Verified 3/3 RED (`0/10`)
+  before fix and 3/3 GREEN (`87/87`) after fix on Proxmox Debian 13 VM
+  (`192.168.8.242`), `bun run test:model` PASS (`12/12`, `93,177` assertions),
+  full `bun run test:sandbox` PASS on tree `6aede091`
+  (`artifacts/test-sandbox/2026-11-27T23-47-16.439Z/summary.md`), Skeptic round
+  2 PASS; committed locally on `stability-client-workflow` (push/CI not yet
+  authorized).
+
 - `stability-persistence`: Wave 3 pure stability hardening (zero business-logic
   changes) across SQLite and PostgreSQL persistence crash-safety, invariants,
   pagination bounds, serialization guards, advisory lock ordering, token
@@ -204,6 +223,53 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-11-28 — Wave 4 stability hardening (`stability-client-workflow`)
+
+- Implemented 10 pure stability fixes (zero business-logic changes) across TCP
+  client, Worker, SandboxedWorker, `BatchAccumulator`, and Workflow Engine:
+  drained `connectWaiters` on failed connect/auth (`connectivity.ts`) and in
+  `forceReconnect()` (`health.ts`, with `new Error('Connection lost')`);
+  isolated encode/frame/`socket.write` throws per command in `sendDirect()` and
+  `processQueue()` (`commands.ts`, guarded by `removeByReqId()` so synchronous
+  socket closes cannot double-count errors); cleared `writeQueue` and
+  terminated the desynced socket on client `FrameSizeError` (`transport.ts`);
+  moved auto-ACK and `completed` emission outside the processor `try/catch` and
+  wrapped failure context in a fresh `Error` via `withErrorContext()` so shared
+  `AckBatcher` errors are never mutated (`processor.ts`); rejected
+  `AckBatcher.queue()` immediately after `stop()` on entry, post-backpressure,
+  and post-`onQueued` without altering `stop()`'s silent clear of pre-existing
+  entries (`ackBatcher.ts`); capped native batch assembly by `limiter.max`,
+  computed multi-slot waits with `Number.isFinite(required)` protection, and
+  enforced `groupLimiter` across all batch candidates (`workerRateLimiter.ts`,
+  `polling.ts`, `execution.ts`); serialized wrapper import specifiers with
+  `JSON.stringify` + line-separator escaping (`wrapper.ts`); released pulled
+  jobs on `stop()` and threw `'SandboxedWorker stopped'` at the top of
+  `threadForJob()`'s loop (`queueOps.ts`, `pool.ts`); isolated synchronous
+  throws, non-array returns, and throwing result getters in
+  `BatchAccumulator.flush()` while preserving synchronous processor invocation
+  timing (`batch.ts`); and resumed owned child compensation in
+  `adoptExistingChild()` inside `runSubWorkflow`'s `try/catch` with
+  `fence.assertActive()` (`recovery.ts`, `executorNodes.ts`, `executor.ts`).
+- Validated 3/3 independent RED runs (`0/10`) on untouched `53be601b` and 3/3
+  independent GREEN runs (`87/87` across 8 files) on Proxmox Debian 13 VM
+  (`192.168.8.242`), plus VM embedded `43/43` (`349/349`) and TCP `69/69`
+  (`553/553`).
+- Resolved all 4 Skeptic Round 1 blockers and 5 minor notes (`adoptExistingChild`
+  inside `runSubWorkflow` `try/catch` + `fence.assertActive()` + unregistered
+  child test, `threadForJob` stop guard + test, non-mutating `withErrorContext`
+  + multi-job batch failure test, `forceReconnect` `connectWaiters` drain,
+  `NaN`-safe `getTimeUntilNextSlot`, `removeByReqId` double-count guard,
+  throwing result getter handling, post-`onQueued` `stop()` check, and exact
+  `simple-mode.md` line citations).
+- Gated tree `6aede0917b8ec1183f7368e133610691fc06abe9` passed
+  `bun run test:model` (`12/12`, `93,177` assertions) and full
+  `bun run test:sandbox` (`unit` 12,049/0/405, `tcp` 553/0/0 with a single 2s
+  transient burst at sample 74 of 187.7 MiB / 4.6% of 4 GiB dropping to 65.1
+  MiB, `embedded` 349/0/0;
+  `artifacts/test-sandbox/2026-11-27T23-47-16.439Z/summary.md`). Skeptic round 2
+  PASS; committed locally on `stability-client-workflow` under explicit user
+  commit authorization (no push performed).
 
 ### 2026-11-28 — Wave 3 stability hardening (`stability-persistence`)
 

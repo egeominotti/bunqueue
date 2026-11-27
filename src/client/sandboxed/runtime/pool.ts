@@ -2,6 +2,7 @@ import type { Job as DomainJob } from '../../../domain/types/job';
 import { safeTimeout, type SafeTimer } from '../../../shared/timers';
 import { WORKER_CONSTANTS } from '../../worker/constants';
 import { PullFailureLog, QUIET_PULL, quietPullOrThrow } from '../../worker/pullFailureLog';
+import { releasePulledJob } from '../queueOps';
 import type { IPCResponse, WorkerProcess } from '../types';
 import { SandboxedLifecycle } from './lifecycle';
 import { log } from './log';
@@ -90,23 +91,28 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedLifecycle<T> {
 
     step.stage = 'pull';
     const pulled = await this.ops.pull(this.queueName, this.workerId, 1000).catch(quietPullOrThrow);
-    // An answered pull, even an empty or transiently refused one, ends a failure streak.
     this.pullErrors = 0;
     if (pulled === QUIET_PULL) {
-      // As an empty pull (2.9.10 read it as one), then pollInterval: 2.9.10 re-pulled at
-      // once, a request flood against a rate-limiting broker.
-      if (this.afterEmptyPull()) return true;
+      if (!this.running || this.afterEmptyPull()) return true;
       await this.waitPull(this.options.pollInterval);
       return false;
     }
     const { job, token } = pulled;
-    if (!job) return this.afterEmptyPull();
+    if (!job) return !this.running || this.afterEmptyPull();
+    if (!this.running) {
+      await releasePulledJob(this.ops, job.id, token);
+      return true;
+    }
 
     step.stage = 'spawn';
     step.job = job;
     step.token = token;
     const thread = await this.threadForJob(idle);
     step.job = null;
+    if (!this.running) {
+      await releasePulledJob(this.ops, job.id, token);
+      return true;
+    }
     this.dispatch(thread, job, token);
     return false;
   }
@@ -151,6 +157,7 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedLifecycle<T> {
     if (!preferred.terminated) return preferred;
     const deadline = Date.now() + READY_TIMEOUT_MS;
     for (;;) {
+      if (!this.running) throw new Error('SandboxedWorker stopped');
       const other = this.liveIdleThread();
       if (other) return other;
       const slot = this.recyclableSlot();
@@ -188,17 +195,20 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedLifecycle<T> {
 
   private async recoverPullLoop(errorValue: unknown, step: PullStep): Promise<void> {
     const error = errorValue instanceof Error ? errorValue : new Error(String(errorValue));
-    // A job pulled for a thread that failed to respawn must not keep its lease.
     if (step.job) {
-      const id = step.job.id;
-      this.ops
-        .fail(id, `Dispatch failed: ${error.message}`, step.token ?? undefined)
-        .catch((failure: unknown) => {
-          log('error', 'Failed to mark undispatched job as failed', {
-            jobId: String(id),
-            error: failure instanceof Error ? failure.message : String(failure),
+      if (!this.running) {
+        await releasePulledJob(this.ops, step.job.id, step.token);
+      } else {
+        const id = step.job.id;
+        this.ops
+          .fail(id, `Dispatch failed: ${error.message}`, step.token ?? undefined)
+          .catch((failure: unknown) => {
+            log('error', 'Failed to mark undispatched job as failed', {
+              jobId: String(id),
+              error: failure instanceof Error ? failure.message : String(failure),
+            });
           });
-        });
+      }
     }
     if (!this.running) return;
     this.pullErrors++;
@@ -219,15 +229,7 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedLifecycle<T> {
     await retry;
   }
 
-  /**
-   * Report a failed pass as Worker reports a failed pull (`PullFailureLog`): a transient
-   * pull refusal is not reported (2.9.10 read it as an empty queue); any other pull
-   * failure goes to an attached `error` listener (one that throws is logged, never
-   * rethrown), or, with none, a permanent one is logged at most once a minute. A failed
-   * respawn (already reported as a `crash`) reaches only an attached listener. An
-   * unheard `error` is never emitted: EventEmitter would throw it, and the process
-   * (2.9.10 kept running) must not end.
-   */
+  /** Report a failed pass through PullFailureLog (pull) or safeEmitError (spawn). */
   private reportLoopError(error: Error, stage: PullStep['stage']): void {
     if (stage === 'pull') {
       this.pullFailureLog.report(`SandboxedWorker "${this.queueName}"`, this, error);

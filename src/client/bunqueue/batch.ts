@@ -60,19 +60,31 @@ export class BatchAccumulator<T = unknown, R = unknown> {
     if (batch.length === 0) return;
 
     const jobs = batch.map((b) => b.job as unknown as Job<T>);
-    this.config.processor(jobs).then(
-      (results) => {
+    let resultPromise: Promise<R[]>;
+    try {
+      resultPromise = Promise.resolve(this.config.processor(jobs));
+    } catch (err) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      for (const b of batch) b.reject(error);
+      return;
+    }
+    resultPromise
+      .then((results) => {
+        const list = Array.isArray(results) ? results : [];
+        const values = new Array<R>(batch.length);
         for (let i = 0; i < batch.length; i++) {
-          batch[i].resolve(results[i] ?? (undefined as unknown as R));
+          values[i] = list[i] ?? (undefined as unknown as R);
         }
-      },
-      (err: unknown) => {
+        for (let i = 0; i < batch.length; i++) {
+          batch[i].resolve(values[i]);
+        }
+      })
+      .catch((err: unknown) => {
         const error = err instanceof Error ? err : new Error(String(err));
         for (const b of batch) {
           b.reject(error);
         }
-      }
-    );
+      });
   }
 
   destroy(): void {

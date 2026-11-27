@@ -236,8 +236,12 @@ limiter reserves one start per batch member only after the batch is ready;
 waiting for `minSize` consumes no limiter capacity. Synchronous processor throws
 are shared across the batch without invoking the processor again. A global
 Worker limiter rejects `minSize > limiter.max`; `size` may remain larger and
-ready work is processed in capacity-bounded chunks. The `groupKey` limiter form
-is per-group concurrency and is not subject to this rolling-window constraint.
+`startBatch()` caps batch assembly at `min(batch.size, limiter.max)` (computing
+multi-slot waits via `getTimeUntilNextSlot(required)` when the window is temporarily
+short), so ready work is processed in capacity-bounded chunks without livelocking.
+The `groupKey` limiter form is per-group concurrency; `startBatch()` tracks
+tentative per-group counts across every candidate in the batch and defers jobs
+that would exceed `limiter.max` for their group.
 
 Processors receive `{ signal }` as their second argument. `cancelJob`,
 `cancelAllJobs`, and per-job `timeout` (only a timeout the broker enforces, see
@@ -376,7 +380,14 @@ asynchronous nonterminal handlers mark ownership only after the broker confirms
 the transition; a rejected token therefore still enters normal failure
 handling. Otherwise the Worker acks — embedded
 `manager.ack(id, result, token)` or `ackBatcher.queue(...)` — then emits
-`completed`. Failure/manual/delayed outcome logic is isolated in
+`completed`. Auto-ACK and `completed` emission run outside the processor
+`try/catch`, so an ACK error (wrapped in a fresh contextual error with
+`context: 'ack'` or `'ack-stale'` so shared batch rejections are never mutated
+in place) or a throwing `completed` listener (`context: 'completed-listener'`)
+never falls into `handleJobFailure` or sends `FAIL` for a job whose processor
+succeeded.
+Calling `AckBatcher.queue()` after `stop()` rejects immediately with
+`AckBatcher stopped` without arming `ackTimer` or queueing entries. Failure/manual/delayed outcome logic is isolated in
 `processorOutcome.ts`. `shouldAbandonOutcome` checks the local job timeout,
 forced shutdown and delivery currency: once a newer generation is registered,
 the stale processor sends no ACK, FAIL, delayed transition, or terminal event.
@@ -490,7 +501,9 @@ Lifecycle (`lifecycle.ts`):
   a teardown in progress before it begins. `running` turns false before the drain,
   so a thread that finishes its job during the drain takes no new one: the waiting
   jobs stay waiting (issue #39, `test/sandboxed-graceful-stop.test.ts`, real threads).
-- **One wrapper per start.** `createWrapperScript` names the file
+- **One wrapper per start.** `createWrapperScript` serializes the resolved
+  processor path with `JSON.stringify` (plus `\u2028`/`\u2029` escaping) so paths
+  containing apostrophes or special characters load safely, and names the file
   `worker-<queue>-<Date.now()>-<8 random base-36 chars>.ts` in
   `$TMPDIR/bunqueue-workers/`, so workers started in the same millisecond on one
   queue never share a file and one worker's stop never deletes another's wrapper
@@ -559,7 +572,12 @@ Pull loop (`pool.ts`):
   `error` is emitted, so a refusal never becomes an unhandled rejection that ends the
   process.
 - **Undispatched jobs.** A job pulled for a thread whose respawn then fails is
-  failed with `Dispatch failed: <reason>`, so it does not keep its lease.
+  failed with `Dispatch failed: <reason>`, so it does not keep its lease. If
+  `stop()` turns `running` false while `ops.pull()` or `threadForJob()` is in
+  flight, `threadForJob()` exits immediately without spawning a thread and
+  `pullOnce()`/`recoverPullLoop()` releases the pulled job back to waiting
+  (`QueueOps.release` via `moveActiveToWait` / `MoveToWait`) instead of
+  dispatching it onto a stopping pool.
 - **Refused pulls.** The TCP `pull` op (`queueOps.ts`) throws Worker's
   `PullRefusedError` on a reply with `ok !== true` instead of reading it as an
   empty queue.

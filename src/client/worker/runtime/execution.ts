@@ -29,21 +29,44 @@ export class WorkerExecution<T = unknown, R = unknown> extends WorkerPolling<T, 
   private startBatch(first: WorkerDelivery): boolean {
     const options = this.opts.batch;
     if (!options) return false;
+    const maxBatchSize = Math.min(options.size, this.rateLimiter.getMaxLimit());
+    const effectiveMinSize = Math.min(options.minSize, maxBatchSize);
     const deliveries = [first];
     const deferred: WorkerDelivery[] = [];
     const groupId = first.job.groupId;
+    const batchGroupCounts = this.groupLimiter ? new Map<string, number>() : null;
+    if (this.groupLimiter && batchGroupCounts) {
+      const firstGroup = this.groupLimiter.getGroupValue(first.job);
+      if (firstGroup !== null) batchGroupCounts.set(firstGroup, 1);
+    }
     if (options.groupAffinity && this.batchAffinity === undefined) this.batchAffinity = groupId;
-    while (deliveries.length < options.size) {
+    while (deliveries.length < maxBatchSize) {
       const candidate = this.getBufferedJob();
       if (!candidate) break;
-      if (options.groupAffinity && candidate.job.groupId !== groupId) deferred.push(candidate);
-      else deliveries.push(candidate);
+      if (options.groupAffinity && candidate.job.groupId !== groupId) {
+        deferred.push(candidate);
+        continue;
+      }
+      if (this.groupLimiter && batchGroupCounts) {
+        const candidateGroup = this.groupLimiter.getGroupValue(candidate.job);
+        if (candidateGroup !== null) {
+          const used =
+            this.groupLimiter.getGroupCount(candidateGroup) +
+            (batchGroupCounts.get(candidateGroup) ?? 0);
+          if (used >= this.groupLimiter.getMax()) {
+            deferred.push(candidate);
+            continue;
+          }
+          batchGroupCounts.set(candidateGroup, (batchGroupCounts.get(candidateGroup) ?? 0) + 1);
+        }
+      }
+      deliveries.push(candidate);
     }
     for (let index = deferred.length - 1; index >= 0; index--) this.requeueItem(deferred[index]);
 
     const now = Date.now();
     const ignoresMinimum = !options.groupAffinity && deliveries.some(({ job }) => job.groupId);
-    if (deliveries.length < options.minSize && !ignoresMinimum) {
+    if (deliveries.length < effectiveMinSize && !ignoresMinimum) {
       if (options.timeout > 0) this.batchWaitDeadline ??= now + options.timeout;
       if (this.batchWaitDeadline === null || now < this.batchWaitDeadline) {
         for (let index = deliveries.length - 1; index >= 0; index--) {
@@ -56,6 +79,7 @@ export class WorkerExecution<T = unknown, R = unknown> extends WorkerPolling<T, 
       }
     }
     if (!this.rateLimiter.tryAcquire(deliveries.length)) {
+      this.rateLimitWaitSlots = deliveries.length;
       for (let index = deliveries.length - 1; index >= 1; index--) {
         this.requeueItem(deliveries[index]);
       }

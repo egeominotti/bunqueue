@@ -116,18 +116,23 @@ export function createConnection(
       fail(new Error(`Connection timeout to ${targetDescription}`), true);
     }, connectTimeout);
     const socketHandlers = {
-      data(_socket: Socket<unknown>, data: Buffer) {
+      data(socket: Socket<unknown>, data: Buffer) {
         if (state === 'failed') return;
         let frames: Uint8Array[];
         try {
           frames = socketData.frameParser.addData(data);
         } catch (error) {
           if (error instanceof FrameSizeError) {
-            events.onError(
-              new Error(
-                `Frame too large: ${error.requestedSize} bytes exceeds maximum ${error.maxSize}`
-              )
+            const frameErr = new Error(
+              `Frame too large: ${error.requestedSize} bytes exceeds maximum ${error.maxSize}`
             );
+            writeQueue.clear();
+            fail(frameErr, false);
+            try {
+              events.onError(frameErr);
+            } finally {
+              terminate(socket);
+            }
             return;
           }
           throw error;
