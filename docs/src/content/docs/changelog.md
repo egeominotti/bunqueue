@@ -561,133 +561,174 @@ head:
 
 ### Bug fixes
 
-- Client TCP, Worker, SandboxedWorker, Simple Mode batch and Workflow recovery
-  stability hardening (`stability-client-workflow`, no business-logic changes):
-  - Reject pending `connectWaiters` when `TcpClient.connect()` fails on the
-    current generation so concurrent callers never hang; isolate encoding,
-    framing, and `socket.write` exceptions per command in `sendDirect` and
-    `processQueue` without stalling subsequent queued commands; clear
-    `writeQueue` and terminate the desynced socket in `finally` on client
-    `FrameSizeError`.
-  - Isolate auto-ACK failures and throwing `completed` listeners from
-    `handleJobFailure` in `processJob` so a succeeded job never sends `FAIL` or
-    emits `failed` (reporting errors safely with `context: 'ack'`, `'ack-stale'`,
-    or `'completed-listener'`); reject `AckBatcher.queue()` immediately after
-    `stop()` without arming `ackTimer` or queueing items.
-  - Cap native `Worker` batch assembly at `min(batch.size, limiter.max)`,
-    compute multi-slot rate-limit waits in `WorkerRateLimiter.getTimeUntilNextSlot`,
-    and enforce `groupLimiter` across every candidate in `WorkerExecution.startBatch`.
-  - Serialize `SandboxedWorker` wrapper import specifiers with `JSON.stringify`
-    (plus `\u2028`/`\u2029` escaping) so paths containing apostrophes load
-    cleanly; release jobs returned by `ops.pull()` after `SandboxedWorker.stop()`
-    begins via `moveActiveToWait`/`MoveToWait` instead of dispatching them.
-  - Guard `BatchAccumulator.flush()` processor calls with `try/catch` and
-    `Promise.resolve(...)` plus non-array result checks so synchronous throws or
-    missing arrays settle every batch caller cleanly without changing call
-    timing; resume interrupted compensation for owned children (`compensating`
-    or uncompensated `failed`) in Workflow `adoptExistingChild` before polling
-    so restarted parents do not time out.
-- SQLite and PostgreSQL persistence crash-safety, invariant and bounds hardening
-  (`stability-persistence`, no business-logic changes):
-  - Remove pending `WriteBuffer` entries only after `safeWrite` commits in
-    `commitFailedJob`, `requeueDlqJob`, `purgeDlqEntries`, `deleteJob`, and
-    `commitRemovedCompletion` so a failed write (such as `SQLITE_FULL`) never
-    silently drops a buffered job; clear `backoffTimer` on both normal
-    completion and timeout in `WriteBuffer.stopGracefully()`.
-  - Stamp buffered state `'waiting'`, flush pending buffered inserts, and clear
-    `started_at = NULL` in `SqliteMutations.updateForRetry` while keeping
-    `state = 'waiting'` for recovery parity; apply `PRAGMA busy_timeout = 5000`
-    before `assertSupportedSqliteSchema` and execute remaining PRAGMAs
-    individually in `SqliteState`.
-  - Return `[]` immediately for non-finite bounds, `end <= 0`, or `end <= start`
-    (clamping negative `start` to `0`) in `getJobs` pagination so SQLite never
-    receives a negative or `NaN` `LIMIT`/`OFFSET`; guard non-array MessagePack
-    blobs in `decodeDependsOn`, `rowToJob`, and `reconstructDlqEntry`; add
-    deterministic `id` tie-breakers to `loadActiveJobs` (`started_at ASC, id ASC`)
-    and `getDlqEntry` (`entered_at DESC, id DESC`).
-  - Require `parentRow.state === 'waiting-children'` in
-    `removePostgresChildDependency` (preventing resurrection of active,
-    completed, or failed parents), delete matching `bunqueue_flow_failures`, and
-    emit the child `updated` event; preserve ready states for jobs with
-    satisfied dependencies in `changePostgresPriority`, `changePostgresDelay`,
-    and `retryPostgresTerminalJob` (locking dependency-completion advisory
-    identities before row locks).
-  - Construct `getPostgresQueueMetrics` bucket arrays directly without spread
-    stack overflow and bounds-check sparse bucket indices against
-    `maxMetricDataPoints`; guard `forgetToken` by active-token ownership in
-    PostgreSQL `ack`, `fail`, and active management transitions; supersede
-    projection refreshes on `cancel`/`removeDlqJobDurable`, reconcile local
-    snapshots in `finally` on deferred `drain`/`obliterate` failure, and bound
-    `PostgresDeferredWriteQueue` retained failures to 1,000.
-- Core queue engine, recovery, cleanup and cron scheduler stability hardening
-  (`stability-core-engine`, no business-logic changes):
-  - Guard `cleanOrphanedJobIndex` Phase 3 under `shardLocks` by re-verifying
-    `jobIndex` ownership and checking `shard.queues.get(queueName)`,
-    `waitingDeps`, and `waitingChildren` before deleting entries, preventing
-    deletion of parked dependency/flow parents and concurrently pulled jobs as
-    well as ghost queue allocation.
-  - Prevent `obliterate` resurrection races in `moveJobToDelayed`,
-    `moveActiveToWait`, `moveToWaitingChildren`, and `discardJob` by
-    revalidating `jobIndex` under `shardLocks`, avoiding ghost `WaiterManager`
-    allocation on obliterated queues, executing queued `discardJob` within one
-    shard write lock, and completing in-memory cleanup and notifications before
-    synchronous SQLite `updateRunAt`/`markWaitingChildren`/DLQ writes inside the
-    shard critical section.
-  - Synchronize shard delayed tracking (`ShardMetrics.updateDelayed`) and wake
-    long-polling pullers (`shard.notify`) in `changeWaitingDelay` when a job
-    becomes ready or earlier; pass `job.runAt > now` instead of hardcoded
-    `true` in `failJob` so zero-backoff retries do not inflate delayed metrics.
-  - Add missing `shard.notify(job.queue)` wakes (before throwing storage writes)
-    in `stallDetection`, `lockManager` (DLQ bound expiry and protected cron
-    retirement), `clientTracking` (disconnect release), and `dlqRetry` so
-    waiting workers pick up re-queued work or freed concurrency slots
-    immediately.
-  - Serialize overlapping `CronExecution.tick()` invocations, guard generation
-    before recording `lastFiredAt` or re-inserting heap entries, clear
-    `lastFiredAt` unconditionally in `CronRuntime.add()`, back off automatic
-    retries by 1,000 ms across the tick pass after `persistCron` failures
-    instead of spinning at 0 ms, and keep exhausted schedules (`nextRun <= 0`)
-    out of `cronHeap` both at runtime and during restart `load()`.
-  - Prune orphaned `temporalIndex` entries in `cleanWaitingLike` so already-pulled
-    jobs cannot starve `cleanQueue`; release owned `uniqueKey`, `customIdMap`,
-    and `dependencyResults` consumer edges on `drain`, `clean`, `cancel`, and
-    pull-time TTL expiration; clear `WaiterManager` queue state in
-    `ShardLifecycle.obliterate`.
-  - Guard `RateLimiter.refill()` against backward wall-clock jumps, treat
-    `startedAt === 0` (from `forceReleaseClientJobs`) as active in
-    `orphanRecovery`, fix `TTLMap.has()` for stored `undefined` values with
-    churn compaction, and record `retryAttempt` on retired timeout generations
-    so late tokenless ACKs cannot phantom-complete a queued timeout retry.
-- Server and transport crash-safety and resource-leak hardening
-  (`stability-server-transport`, no business-logic changes):
-  - Normalize non-string `reqId` values before command routing and error
-    serialization in TCP/WebSocket handlers, and guard the TCP error-write
-    fallback so an unencodable `reqId` (such as a >64-bit `BigInt`) can no
-    longer cause an `unhandledRejection` server shutdown; abort-check pipelined
-    TCP frames after disconnect/write-overflow and avoid registering an idle
-    global event bridge when `SubscribeEvents` runs on a closed socket.
-  - Guard direct `ws.send()` replies in `WsHandler.onMessage` and
-    `ws/subscriptions.ts` (plus a catch boundary in `http.ts`) so disconnect
-    races during async WebSocket commands cannot reject unhandled.
-  - Bound SSE stream backpressure with a 1 MiB `ByteLengthQueuingStrategy`
-    high-water mark (`SSE_MAX_BACKPRESSURE_BYTES`), dropping broadcast chunks
-    into `SseHandler.droppedMessages` and capping reconnect replay for stalled
-    consumers, while probing backpressured clients with a zero-byte heartbeat
-    chunk so closed backpressured streams are pruned cleanly.
-  - Link `context.connectionSignal` into `handleWaitJob` so disconnected HTTP,
-    WebSocket, and TCP callers on memory/SQLite release waiters and timers
-    immediately rather than waiting out up to 10-minute timeouts (PostgreSQL
-    multi-broker `waitForJobResult` remains unchanged in this change-set).
-  - Reject non-string wire values in `validateQueueName` (preserving `'Queue
-    name is required'` for omitted/`null`/`''` values) and coerce values safely
-    in Prometheus `escapeLabel` (including null-prototype objects) so malformed
-    queue names cannot crash `/prometheus`.
-  - Clear `WsSender.ws.onopen` in `cleanup()` and guard both sync callbacks and
-    post-`await` `handleMessage` dispatch against stale or stopped sockets,
-    re-insert failed `HttpSender` flushes at the front of `SnapshotBuffer` to
-    preserve chronological order while cancelling 2xx response bodies, and skip
-    final HTTP snapshot delivery in `CloudAgent.stop()` when `useHttp` is
-    `false`.
+- **Client TCP, Worker, SandboxedWorker, Simple Mode batch, and Workflow recovery
+  hardening** ([engineering writeup covering all four hardening waves below](/blog/stability-hardening-45-bugs/)):
+  - **Concurrent `TcpClient.connect()` waiters no longer hang on connect failure
+    or forced reconnect.** Failed connect/auth attempts on the current generation
+    and `forceReconnect()` now drain and reject all pending `connectWaiters`
+    (`Connection lost` on forced reconnect). Covered by
+    `test/repro-stability-client-tcp-batch.test.ts`.
+  - **TCP client encode/write exceptions no longer stall queued commands or
+    double-count errors.** `TcpClientCommands.sendDirect()` and `processQueue()`
+    isolate serialization, framing, and `socket.write` throws per command and
+    guard error accounting with `removeByReqId()` against synchronous socket
+    closes. Covered by `test/repro-stability-client-tcp-batch.test.ts`.
+  - **Client `FrameSizeError` now terminates the desynced socket cleanly.**
+    `createConnection` clears `writeQueue`, fails pending state, emits the error,
+    and closes the socket in `finally`. Covered by
+    `test/repro-stability-client-tcp-batch.test.ts`.
+  - **Completed jobs no longer send `FAIL` or emit `failed` when auto-ACK fails
+    or a `completed` listener throws.** `processJob()` now runs auto-ACK and
+    `completed` emission outside the processor `try/catch` and wraps failure
+    context in a fresh `Error` (`withErrorContext`, preserving `cause` with
+    `context: 'ack'`, `'ack-stale'`, or `'completed-listener'`) without mutating
+    shared `AckBatcher` error instances. Covered by
+    `test/repro-stability-worker-sandbox-wf.test.ts`.
+  - **`AckBatcher.queue()` rejects immediately after `stop()` without arming a
+    timer.** Calls entering, resuming from backpressure, or returning from
+    `onQueued` after `stop()` reject with `AckBatcher stopped` without queueing
+    items or starting `ackTimer`, while `stop()` keeps its existing silent clear
+    of pre-existing entries. Covered by
+    `test/repro-stability-client-tcp-batch.test.ts`.
+  - **Native `Worker` batching no longer livelocks when `batch.size > limiter.max`
+    and now enforces `groupLimiter` across every batch candidate.** Batch
+    assembly caps its effective size at `min(batch.size, limiter.max)`,
+    `WorkerRateLimiter.getTimeUntilNextSlot()` computes `NaN`-safe multi-slot
+    waits, and `WorkerExecution.startBatch()` tracks tentative per-group counts
+    across all candidates. Covered by
+    `test/repro-stability-worker-sandbox-wf.test.ts`.
+  - **`SandboxedWorker` now loads processor files from paths containing
+    apostrophes and releases jobs pulled during `stop()`.** Wrapper import
+    specifiers are serialized with `JSON.stringify` (plus `\u2028`/`\u2029`
+    escaping), and jobs returned by `ops.pull()` or waiting in `threadForJob()`
+    after `stop()` starts are released back to waiting via
+    `moveActiveToWait`/`MoveToWait` instead of dispatching or stalling. Covered
+    by `test/repro-stability-worker-sandbox-wf.test.ts`.
+  - **`BatchAccumulator.flush()` no longer hangs on synchronous throws,
+    non-array results, or throwing result getters.** Processor invocation stays
+    synchronous (preserving fake-timer and microtask timing) while settling
+    every caller cleanly on sync throws, non-array return values, and throwing
+    element getters. Covered by `test/repro-stability-client-tcp-batch.test.ts`.
+  - **Restarted Workflow parents now resume owned children crashed
+    mid-compensation instead of timing out.** `adoptExistingChild()` executes
+    inside `runSubWorkflow`'s failure boundary and calls
+    `recoverChildCompensation()` (guarded by `fence.assertActive()`) for owned
+    children in `compensating` or uncompensated `failed` state, settling
+    unrecoverable children so parent rollback parks cleanly in
+    `compensation-stuck`. Covered by
+    `test/repro-stability-worker-sandbox-wf.test.ts`.
+- **SQLite and PostgreSQL persistence crash-safety, invariant, and bounds
+  hardening:**
+  - **SQLite `WriteBuffer` no longer drops pending buffered jobs when
+    `safeWrite` fails (such as `SQLITE_FULL`).** `commitFailedJob`,
+    `requeueDlqJob`, `purgeDlqEntries`, `deleteJob`, and
+    `commitRemovedCompletion` remove pending entries only after `safeWrite`
+    commits, and `WriteBuffer.stopGracefully()` clears `backoffTimer` on both
+    normal completion and timeout. Covered by
+    `test/repro-stability-persistence-sqlite.test.ts`.
+  - **SQLite retry persistence and startup PRAGMAs are now consistent under
+    contention.** `SqliteMutations.updateForRetry` stamps buffered state
+    `'waiting'`, flushes pending buffered inserts, and clears
+    `started_at = NULL`; `SqliteState` applies `PRAGMA busy_timeout = 5000`
+    before `assertSupportedSqliteSchema` and executes remaining PRAGMAs
+    individually. Covered by `test/repro-stability-persistence-sqlite.test.ts`.
+  - **SQLite pagination, corrupt MessagePack blobs, and recovery queries are
+    bounded and deterministic.** `getJobs` returns `[]` for non-finite bounds,
+    `end <= 0`, or `end <= start` (clamping negative `start` to `0`);
+    `decodeDependsOn`, `rowToJob`, and `reconstructDlqEntry` guard corrupt or
+    non-array blobs; `loadActiveJobs` (`started_at ASC, id ASC`) and
+    `getDlqEntry` (`entered_at DESC, id DESC`) use deterministic `id`
+    tie-breakers. Covered by `test/repro-stability-persistence-sqlite.test.ts`.
+  - **PostgreSQL flow dependency removal and mutations preserve parent state,
+    ready-state invariants, and lock order.** `removePostgresChildDependency`
+    requires `parentRow.state === 'waiting-children'` (preventing resurrection
+    of active, completed, or failed parents), deletes matching
+    `bunqueue_flow_failures`, and emits `updated`; `changePostgresPriority`,
+    `changePostgresDelay`, and `retryPostgresTerminalJob` preserve ready states
+    when dependencies are satisfied, and `retryPostgresTerminalJob` acquires
+    dependency-completion advisory locks before row locks. Covered by
+    `test/repro-stability-persistence-pg-store.test.ts`.
+  - **PostgreSQL metrics, token ownership, and deferred write queues stay
+    bounded and consistent.** `getPostgresQueueMetrics` constructs bucket arrays
+    directly without spread stack overflow and bounds sparse indices against
+    `maxMetricDataPoints`; `forgetToken` is guarded by active-token ownership in
+    `ack`, `fail`, and active management transitions; `cancel` and
+    `removeDlqJobDurable` supersede in-flight projection refreshes, deferred
+    `drain`/`obliterate` failures reconcile local snapshots in `finally`, and
+    `PostgresDeferredWriteQueue` caps retained failures at 1,000. Covered by
+    `test/repro-stability-persistence-pg-store.test.ts` and
+    `test/repro-stability-persistence-pg-manager.test.ts`.
+- **Core queue engine, recovery, cleanup, and `CronScheduler` hardening:**
+  - **`cleanOrphanedJobIndex` and `obliterate()` no longer race with live jobs
+    or resurrect obliterated queues.** `cleanOrphanedJobIndex` Phase 3
+    re-verifies `jobIndex` ownership under `shardLocks` and checks
+    `shard.queues.get(queueName)`, `waitingDeps`, and `waitingChildren` before
+    deletion; `moveJobToDelayed`, `moveActiveToWait`, `moveToWaitingChildren`,
+    and `discardJob` revalidate `jobIndex` under `shardLocks`, avoid ghost
+    `WaiterManager` allocation, execute queued `discardJob` within one shard
+    write lock, and run in-memory cleanup and notifications before synchronous
+    SQLite writes. Covered by `test/repro-stability-core-races.test.ts`.
+  - **Delayed metrics and worker wakes stay synchronized across retries and
+    recovery.** `changeWaitingDelay` updates `ShardMetrics.updateDelayed` and
+    calls `shard.notify` when a job becomes ready or earlier; `failJob` passes
+    `job.runAt > now` so zero-backoff retries do not inflate delayed counts;
+    `stallDetection`, `lockManager` (DLQ bound expiry and protected cron
+    retirement), `clientTracking` (disconnect release), and `dlqRetry` emit
+    `shard.notify(job.queue)` before throwing storage writes. Covered by
+    `test/repro-stability-core-races.test.ts` and
+    `test/repro-stability-core-wakes-cron.test.ts`.
+  - **`CronScheduler` serializes overlapping ticks, backs off persistence
+    failures, and excludes exhausted schedules.** `CronExecution.tick()` is
+    serialized and checks generation before updating `lastFiredAt` or
+    re-inserting heap entries; `CronRuntime.add()` clears `lastFiredAt`
+    unconditionally; `persistCron` failures back off by 1,000 ms across the tick
+    pass instead of spinning at 0 ms; exhausted schedules (`nextRun <= 0`) stay
+    out of `cronHeap` at runtime and during `load()`. Covered by
+    `test/repro-stability-core-wakes-cron.test.ts`.
+  - **Queue cleanup, rate limiting, orphan recovery, `TTLMap`, and timeout ACKs
+    no longer leak state or phantom-complete retries.** `cleanWaitingLike`
+    prunes orphaned `temporalIndex` entries; `drain`, `clean`, `cancel`, and
+    pull-time TTL expiry release owned `uniqueKey`, `customIdMap`, and
+    `dependencyResults` edges; `ShardLifecycle.obliterate` clears
+    `WaiterManager` state; `RateLimiter.refill()` guards backward wall-clock
+    jumps; `orphanRecovery` treats `startedAt === 0` (from
+    `forceReleaseClientJobs`) as active; `TTLMap.has()` handles stored
+    `undefined` values with churn compaction; retired timeout generations record
+    `retryAttempt` so late tokenless ACKs cannot phantom-complete queued
+    retries. Covered by `test/repro-stability-core-cleanup.test.ts` and
+    `test/repro-stability-core-races.test.ts`.
+- **Server transport crash-safety, backpressure, cancellation, and Cloud
+  lifecycle hardening:**
+  - **Malformed TCP/WebSocket `reqId` values and closed pipelined connections
+    can no longer crash the broker or leak event bridges.** Non-string `reqId`
+    values are normalized before TCP/WebSocket routing and error serialization
+    with a guarded TCP error-write fallback (preventing `unhandledRejection` on
+    >64-bit `BigInt`), pipelined TCP frames abort after disconnect or
+    write-overflow, and `SubscribeEvents` on a closed socket skips registering
+    an idle global event bridge. Covered by
+    `test/repro-stability-tcp-ws-sse.test.ts`.
+  - **WebSocket async replies, SSE streams, `WaitJob`, and `/prometheus`
+    survive disconnect races, slow consumers, and malformed wire input.**
+    Direct `ws.send()` replies are guarded in `WsHandler.onMessage`,
+    `ws/subscriptions.ts`, and `http.ts`; SSE enforces a 1 MiB
+    `ByteLengthQueuingStrategy` backpressure limit (`SSE_MAX_BACKPRESSURE_BYTES`),
+    tracks drops in `SseHandler.droppedMessages`, caps reconnect replay, and
+    prunes closed backpressured streams on zero-byte heartbeats; `handleWaitJob`
+    links `context.connectionSignal` on memory/SQLite to release waiters and
+    timers immediately on disconnect (PostgreSQL multi-broker
+    `waitForJobResult` is unchanged); `validateQueueName` rejects non-string
+    wire values (preserving `'Queue name is required'` for omitted/`null`/`''`
+    values) and Prometheus `escapeLabel` safely coerces arbitrary values
+    including null-prototype objects. Covered by
+    `test/repro-stability-tcp-ws-sse.test.ts` and
+    `test/repro-stability-cloud-wait.test.ts`.
+  - **Cloud `WsSender`, `HttpSender`, and `CloudAgent.stop()` honor lifecycle
+    and ordering invariants.** `WsSender.cleanup()` clears `ws.onopen` and
+    guards sync callbacks and post-`await` `handleMessage` dispatch against
+    stale or stopped sockets; `HttpSender` re-inserts failed flushes at the
+    front of `SnapshotBuffer` and cancels 2xx response bodies; `CloudAgent.stop()`
+    skips final HTTP snapshot delivery when `useHttp` is `false`. Covered by
+    `test/repro-stability-cloud-wait.test.ts`.
 - Ordinary jobs with `cron:` deduplication keys survive worker disconnects,
   lease recovery, restarts and registration of a scheduler with the same key.
   Repeating a push for a cached custom ID also preserves a job manually parked

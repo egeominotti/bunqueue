@@ -17,6 +17,21 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ### What's Done
 
+- `stability-hardening-blog`: Added the unreleased engineering blog article
+  (`docs/src/content/docs/blog/stability-hardening-45-bugs.md`) and polished the
+  `[Unreleased]` Bug fixes section in `docs/src/content/docs/changelog.md` for
+  the four-wave stability campaign (45 confirmed bugs, zero business-logic
+  changes, no version bump/release). Verified full Astro docs build (`392`
+  pages, `391` sitemap URLs, OG card, RSS, `259` release posts, `64` assets),
+  CI docs-reading tests (`367/367` across 34 files), `gate-delta.sh --gated
+  6aede091` exit 3 (docs-only), `./init.sh` green, plus deep end-to-end
+  validation on stacked `df629c9f` (real PostgreSQL 18.7 `573/573` incl.
+  ten-broker 2-crash soak with `0` deadlocks, 6-SDK sandbox
+  `artifacts/test-sandbox-sdk/2026-11-28T01-45-20.504Z/summary.md` PASS with 0
+  anomalies, client parity `133/133`, and Debian 13.7 VM MCP `576/576`, WS/SSE
+  `88/88`, Core E2E `621/621`, Chaos/Stability `94/94`). Skeptic round 2 PASS;
+  committed locally on `stability-hardening-blog` (push/CI not yet authorized).
+
 - `stability-client-workflow`: Wave 4 pure stability hardening (zero
   business-logic changes) across TCP client (`connectWaiters` draining on
   connect/auth failure and `forceReconnect()`, per-command encode/write throw
@@ -223,6 +238,46 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-11-28 — Engineering blog post, polished changelog & deep validation (`stability-hardening-blog`)
+
+- Added unreleased engineering article
+  `docs/src/content/docs/blog/stability-hardening-45-bugs.md` covering all four
+  stability hardening waves (45 confirmed bugs, 48 new regression tests across
+  10 files, 72 `src/` files `<= 299` lines, zero behavior changes, no version
+  bump or release) and refined `docs/src/content/docs/changelog.md`
+  `[Unreleased]` → `### Bug fixes` into bunqueue's bold-lead outcome style
+  while preserving every technical nuance and caveat.
+- Executed deep cross-subsystem verification across the combined four-wave
+  stack (`df629c9f`):
+  - Real PostgreSQL 18.7 (`postgres:18.7`): `bun run test:postgres` `572/0/1`
+    (`12,674` asserts, 126 files) + `bun run test:postgres:ten-broker` `1/0`
+    (`10` brokers, `40` consumers, `20,000` steady + `2` hard-crashed + `5,000`
+    recovery jobs, `200` recovered leases, `0` deadlocks, `0` `ackbFailures`,
+    `0` `transactionRetries`) → `573/573`.
+  - All 6 official SDKs (`bun run test:sandbox:sdk`,
+    `artifacts/test-sandbox-sdk/2026-11-28T01-45-20.504Z/summary.md`): OVERALL
+    PASS with zero anomalies and zero survivors (`typescript` 882/0/0 incl.
+    `workerd` 18/18, `python` 219/0/0, `php` 105/0/0, `go` 114/0/1, `rust`
+    92/0/1, `elixir` 145/0/1, C01–C18 conformant on both SQLite and PostgreSQL).
+  - Client parity: `91` client + `39` workflow exports (`0` diffs), `133/133`
+    parity tests.
+  - Debian 13.7 x86_64 VM (`192.168.8.242`, 16 vCPU, Bun `1.4.5`): MCP `576/0`
+    (46 files), WebSocket/SSE `8/8` (`88/0`), Core Public API E2E `621/0`,
+    Chaos/Crash/Soak/Durability/Write-faults/Stability `94/0` (24 files,
+    `32,485` asserts).
+- Resolved every Skeptic Round 1 factual precision item (CI docs-reader count
+  `367/367`, Wave 1 `65.3 MiB` vs Wave 4 `65.1 MiB` recovery samples,
+  `retryPostgresTerminalJob`-only advisory locks, tied `299`-line files
+  `pool.ts` and `lockManager.ts`, direct VM `Bun 1.4.5` verification, removal
+  of `.gitignore`d local artifact paths from the public blog post, restored
+  changelog nuances, and finalized `feature_list.json` + `progress.md`).
+- Verified `bun run --cwd docs build` (`392` pages, `391` sitemap URLs, OG card
+  and RSS OK), `check-docs-data` (`64` assets), `generate-release-posts --check`
+  (`259` posts), CI docs-reading suite (`367/367`), `gate-delta.sh --gated
+  6aede091` exit 3, `bun run typecheck`, `bun run format:check`, and `./init.sh`
+  green; Skeptic round 2 PASS; committed locally on `stability-hardening-blog`
+  (no push authorized).
 
 ### 2026-11-28 — Wave 4 stability hardening (`stability-client-workflow`)
 
