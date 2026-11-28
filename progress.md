@@ -17,24 +17,19 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ### What's Done
 
-- `release-2.9.23` (`in-progress`, branch `release-2.9.23`, explicitly
-  authorized for v2.9.23 release preparation, commit, and push to `main`; npm
-  publication NOT authorized): bumped `package.json` `2.9.22 -> 2.9.23`,
-  regenerated `docs/public/reference/v2.9/` via `bun run docs:api` from a full
-  clone (`Defined in [^<]` = `0`, `check:docs-data` OK), aligned all pinned
-  Docker tags (`README.md` + four guides), dated `changelog.md` `## [2.9.23] -
-  2026-11-28` with audited `v2.9.22..HEAD` Upgrade notes and full six-layer
-  validation/torture/benchmark evidence, expanded
-  `docs/src/content/docs/blog/stability-hardening-45-bugs.md`, and hand-wrote
-  `docs/src/content/docs/blog/bunqueue-v2-9-23.md` (`generate-release-posts.ts
-  --check` OK `260` posts, Astro build `393` pages / `392` sitemap URLs). All
-  release gates green on frozen tree `0dd968d7`: `test:model` `12/12`
-  (`100,556` asserts), `test:sandbox` PASS (`12,049/0/405`, `553/0`, `349/0`,
-  `0` anomalies), `test:sandbox:sdk` PASS (all 6 SDKs C01–C18 SQLite+PG, `0`
-  survivors), and OrbStack Machine gate exit `0` on both Ubuntu 24.04.5 and
-  Debian 13 (`12,180/0/405`, `553/0`, `349/0`, `tinyfs 9/0`, Machines deleted).
-  Pending: pre-commit skeptic PASS, commit, pre-push skeptic PASS, push `main`,
-  CI watch, and tag/GitHub/Docker verification.
+- `release-2.9.23` (`done`): Published **`bunqueue v2.9.23`** at `37bf87b2`
+  across GitHub tag/release (9 assets), GHCR & Docker Hub multi-arch images
+  (`sha256:c74cf39d...`), and npm (`bunqueue@2.9.23`, `latest=2.9.23`, SLSA
+  provenance v1, Sigstore log index `4162147713`). Release push CI run
+  [46106834441](https://github.com/egeominotti/bunqueue/actions/runs/46106834441)
+  (`56/56` executed jobs GREEN attempt 1) and npm dispatch CI run
+  [46143988132](https://github.com/egeominotti/bunqueue/actions/runs/46143988132)
+  (`57/58` GREEN attempt 1 after user approval on protected `npm` environment)
+  both passed. Step 7 refreshed `docs/src/data/releaseMeta.json` (`260`
+  versions, `191` tagged; `2.9.23` tag/release/npm/docker=`true`), rewrote
+  `docs/src/content/docs/blog/bunqueue-v2-9-23.md` for simpler reading with 5
+  inline SVG diagrams and 0 em dashes (plus 0 em dashes in
+  `stability-hardening-45-bugs.md`), and closed `release-2.9.23`.
 
 - `stability-hardening-blog`: Added the unreleased engineering blog article
   (`docs/src/content/docs/blog/stability-hardening-45-bugs.md`) and polished the
@@ -257,6 +252,42 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-11-28 — v2.9.23 npm publication, releaseMeta refresh & visual blog rewrite (`release-2.9.23`)
+
+- Verified full release publication of **`bunqueue v2.9.23`** (`37bf87b2`):
+  - Release push CI [46106834441](https://github.com/egeominotti/bunqueue/actions/runs/46106834441):
+    attempt 1 GREEN (`56/56` executed jobs `success`, `2` expected npm skips),
+    tag `v2.9.23` at `37bf87b2`, GitHub Release published (9 assets), and
+    multi-arch manifests (`linux/amd64` + `linux/arm64`) verified on GHCR and
+    Docker Hub (`sha256:c74cf39de538ed96facf1dd07596960ce2b362752516d4d7ac72add4b73a49e1`).
+  - Explicit user authorization to publish npm: dispatched
+    `gh workflow run ci.yml --ref main -f npm_version=2.9.23` (run
+    [46143988132](https://github.com/egeominotti/bunqueue/actions/runs/46143988132));
+    `ci-watch.sh` exited `4` (`waiting for approval`) as designed when
+    `Publish bunqueue to npm` paused for user approval on the `npm`
+    environment, then exited `0` GREEN (`57/58` success) after user approval.
+    Verified `bunqueue@2.9.23` directly on `https://registry.npmjs.org/bunqueue/2.9.23`
+    (SLSA provenance v1, Sigstore log index `4162147713`, `dist-tags`
+    `latest=2.9.23`).
+- Executed Step 7 post-publication refresh & user-requested blog visual polish:
+  - Ran `bun docs/scripts/generate-release-posts.ts --refresh` updating
+    `docs/src/data/releaseMeta.json` (`260` versions, `191` tagged; `2.9.23`
+    `tag`/`release`/`npm`/`docker` all `true`).
+  - Rewrote `docs/src/content/docs/blog/bunqueue-v2-9-23.md` with simpler,
+    plain-English prose, `5` inline SVG diagrams (four-wave architecture map,
+    six-layer validation pyramid, marathon FD/WAL/RSS telemetry strip, lossless
+    TCP fault proxy + zombie fencing diagram, and before/after latency bars),
+    and `0` em dashes (`—`), and removed all em dashes from
+    `docs/src/content/docs/blog/stability-hardening-45-bugs.md`.
+  - Marked `release-2.9.23` `done` in `feature_list.json` and recorded
+    `## [Unreleased]` entry in `docs/src/content/docs/changelog.md`.
+  - Validated `bun run test:sandbox` PASS on gated tree `a8faf1d2`
+    (`artifacts/test-sandbox/2026-11-28T12-41-59.699Z/summary.md`: `unit
+    12,049/0/405`, `tcp 553/0`, `embedded 349/0`, `0` anomalies); remediated
+    skeptic round 1 SVG HTML-block/geometry findings in a docs-only delta
+    (`gate-delta.sh --gated a8faf1d2` exit `3`) and re-verified all 5 rendered
+    `<svg>` blocks in `docs/dist/blog/bunqueue-v2-9-23/index.html`.
 
 ### 2026-11-28 — Release preparation & full validation gates for v2.9.23 (`release-2.9.23`)
 

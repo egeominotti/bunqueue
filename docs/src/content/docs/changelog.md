@@ -18,6 +18,20 @@ head:
   <p class="bq-hero-sub">All notable changes to bunqueue: features, fixes, performance work and breaking changes, newest first.</p>
 </div>
 
+## [Unreleased]
+
+### Documentation
+
+- Release metadata refreshed after the 2.9.23 publication
+  (`docs/src/data/releaseMeta.json`: 260 versions, 191 tagged; 2.9.23 now
+  carries its tag, GitHub release, npm, Docker, and contributor data).
+- Rewrote the [2.9.23 release post](/blog/bunqueue-v2-9-23/) for clearer,
+  simpler reading, added five inline SVG diagrams (four-wave architecture map,
+  six-layer validation pyramid, marathon FD/WAL/RSS telemetry strip, lossless
+  TCP fault proxy and split-brain zombie fencing diagram, and before/after
+  latency bars), and removed em dashes from both the 2.9.23 release post and
+  the [stability hardening engineering post](/blog/stability-hardening-45-bugs/).
+
 ## [2.9.23] - 2026-11-28
 
 ### Upgrade notes
