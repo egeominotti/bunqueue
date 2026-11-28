@@ -18,13 +18,92 @@ head:
   <p class="bq-hero-sub">All notable changes to bunqueue: features, fixes, performance work and breaking changes, newest first.</p>
 </div>
 
-## [Unreleased]
+## [2.9.23] - 2026-11-28
 
 ### Upgrade notes
 
 - The broker now records the scheduler that created each cron tick. Active jobs
   written by an older broker have no scheduler origin and follow ordinary job
   recovery. An in-flight tick from before the upgrade can therefore run again.
+- **Reusing a retained completed `customId` with unresolved dependents is
+  rejected.** Pushing a new job whose `customId` matches a retained completed
+  job that still has unresolved dependency consumers now throws
+  `Custom ID <id> still has unresolved dependency consumers` instead of
+  overwriting the completed record. Wait for dependent jobs to finish or use a
+  distinct `customId`.
+- **Manual `Worker.getNextJob()` lease renewal and shutdown behavior.** Jobs
+  pulled manually via `worker.getNextJob()` are no longer automatically
+  heartbeat-renewed unless executed through `processJobManually()`; callers
+  managing manual leases directly must extend locks with `extendLock` /
+  `jobHeartbeat`. In addition, `getNextJob()` and `processJob()` return
+  `undefined` (and release any concurrently pulled delivery) as soon as
+  `close()` begins.
+- **Nested workflow rollback checks the child's stored definition.** If a child
+  workflow's registered definition changed since its execution started, rollback
+  now throws `WorkflowDefinitionMismatchError` instead of executing mismatched
+  compensations. Keep the previous workflow definition registered while draining
+  in-flight runs, or inspect and settle stuck compensations manually.
+- **SSE streams now enforce a 1 MiB backpressure ceiling.**
+  `SSE_MAX_BACKPRESSURE_BYTES` (`1024 * 1024`) bounds per-client queued bytes via
+  `ByteLengthQueuingStrategy`: stalled SSE consumers drop overflow chunks
+  (counted in `SseHandler.droppedMessages`), reconnect replay stops if the stream
+  hits backpressure, and zero-byte heartbeat probes prune closed backpressured
+  streams. Healthy SSE consumers are unaffected; slow dashboards should consume
+  faster or reconnect with `Last-Event-ID`.
+- **Wire queue names and `reqId` values are strictly validated.**
+  `validateQueueName` now rejects non-string wire values (numbers, arrays,
+  objects, booleans) with `'Queue name must be a string'`, while omitted, `null`,
+  or empty queue names keep `'Queue name is required'`. Non-string TCP/WebSocket
+  `reqId` values are normalized to `undefined` instead of being echoed verbatim
+  or failing MessagePack encoding. Custom protocol clients must send string queue
+  names and string `reqId` values.
+- **`CloudAgent.stop()` honors `useHttp: false`.** Stopping `CloudAgent` no
+  longer attempts a final HTTP shutdown snapshot when `useHttp` is `false`.
+- **Disconnected `WaitJob` callers cancel immediately on memory/SQLite.** HTTP,
+  WebSocket, and TCP callers that disconnect before a job completes now release
+  their held waiters and timers immediately instead of waiting up to the command
+  timeout. PostgreSQL multi-broker `waitForJobResult` is unchanged.
+- **`CronScheduler` backs off persistence failures by 1,000 ms and excludes
+  exhausted schedules.** When `persistCron` fails, the next tick backs off by
+  `1,000 ms` instead of spinning at `0 ms`; schedules whose `nextRun <= 0` are
+  excluded from `cronHeap` both at runtime and on `load()`.
+- **SQLite `getJobs` bounds and startup `PRAGMA busy_timeout` order.** `getJobs`
+  now returns `[]` for non-finite bounds (`NaN`, `Infinity`), `end <= 0`, or
+  `end <= start`, and clamps negative `start` to `0`. Startup now applies
+  `PRAGMA busy_timeout = 5000` before schema verification and runs the remaining
+  PRAGMAs individually, logging an error if a PRAGMA fails.
+- **PostgreSQL `removeChildDependency` parent-state guard and
+  `PostgresDeferredWriteQueue` failure cap.** `removeChildDependency` now
+  returns `false` unless the parent is in `'waiting-children'` (preventing
+  resurrection of active, completed, or failed parents) and emits an `'updated'`
+  event on the child when removed. During prolonged storage outages,
+  `PostgresDeferredWriteQueue` caps retained deferred-write failure records at
+  the latest `1,000` entries to keep memory bounded.
+- **Worker post-processor errors, `close()` shutdown errors, `AckBatcher`, and
+  native batch sizing:**
+  - Auto-ACK failures and throwing `completed` listeners no longer send `FAIL` or
+    emit `failed` for a job whose processor already returned. They emit on the
+    `error` event wrapped in a fresh `Error` carrying `cause` and `context`
+    (`'ack'`, `'ack-stale'`, or `'completed-listener'`); if no `'error'`
+    listener is attached, the Worker logs via
+    `console.error('[Worker] Processor error:', ...)` instead of throwing an
+    unhandled `EventEmitter` error.
+  - `Worker.close()` no longer emits `ClientClosedError` on `error` from an
+    in-flight `Heartbeat`, `JobHeartbeat`, or `RegisterWorker` cancelled by the
+    Worker's own pool shutdown; all other failures and `ClientClosedError` while
+    running emit as before.
+  - `AckBatcher.queue()` called after `stop()` now rejects immediately with
+    `'AckBatcher stopped'` instead of arming a new `ackTimer`; pre-existing
+    entries cleared by `stop()` keep their silent-clear behavior.
+  - Native `Worker` batching caps effective batch size at
+    `min(batch.size, limiter.max)` instead of livelocking when
+    `batch.size > limiter.max`, and enforces `groupLimiter` across every batch
+    candidate.
+- **TLS reload rollback on the HTTP unix socket logs `chown` failures and still
+  restores mode.** If rebinding the previous certificate hits a `chown` error
+  other than `EPERM`, the server logs
+  `HTTP unix socket owner not restored after a TLS reload` and still applies the
+  previous `chmod` mode.
 - **The Python SDK (`bunqueue-client`) now requires Python 3.10 or later.** This
   is a breaking change for Python 3.9 users, and the next Python SDK release
   must carry it; the SDK's version number is not changed here. Python 3.9 has
@@ -49,10 +128,48 @@ head:
   for multiple queues, avoiding a full active-job scan for each queue. It keeps
   the scalar scan for one queue and refreshes counts after synchronous idle
   callbacks, preserving live state observations, event order and time boundaries.
+  Measured serially on native macOS (Apple M5 Max, 18 logical CPUs, 64 GiB RAM,
+  Bun 1.4.4; 7 fresh-process runs per variant after 1 warm-up): the monitoring
+  pass median dropped from `2.284235 ms` to `0.090535 ms` (**25.23× faster**) at
+  100 queues / 10,000 active jobs and from `502.040724 ms` to `1.560187 ms`
+  (**321.78× faster**) at 1,000 queues / 100,000 active jobs; the single-queue
+  control moved from `0.169` to `0.193 µs` (`+24 ns`, `14.29%`).
 
 - MessagePack decoding now searches for `__proto__` with native `Buffer.indexOf`
   over a zero-copy view bounded to the input byte range. The safe materialization
-  path and decoded values remain unchanged.
+  path and decoded values remain unchanged. In the same native macOS campaign,
+  2,000 decodes of a 64 KiB text payload dropped from `186.146666 ms` to
+  `9.827125 ms` (**18.94× faster**), and an end-to-end memory-only TCP run of
+  2,000 scalar `PUSH` plus `PULL`/`ACK` pairs with 64 KiB payloads dropped from
+  `455.990833 ms` to `399.550833 ms` (**12.38% faster**, **1.141×** completion
+  rate); 32-byte payloads were inconclusive.
+
+- Controlled A/B performance verification of the four-wave stability hardening
+  campaign (`53be601b` vs `6d7fd2e2`, identical hardware and Bun runtime) showed
+  zero hot-path regression across SQLite durable lifecycle, TCP framing/RTT,
+  `getJobs`, push/bulk throughput, and the Workflow Engine:
+  - **Native macOS (`Apple M5 Max`, 18 logical CPUs, 64 GiB RAM, Bun `1.4.4`):**
+    SQLite durable lifecycle (`5,000` jobs, median of 5) `9,153` → `9,131`
+    jobs/s (`546.27` → `547.57 ms`); TCP serde (`20,000`, median of 5) pipelined
+    `18,282` → `17,825` ops/s, `PUSHB` `91,328` → `90,271` ops/s, RTT `p50`
+    `50` → `52 µs`; `getJobs` (`20,000` jobs, 500 runs) `no filter` `259.7` →
+    `259.5 µs`; TCP 50k push/bulk (median of 3) `62,769` → `63,056` ops/s and
+    `62,848` → `63,650` ops/s; Workflow Engine (median of 5, integrity `pass`)
+    `embedded/linear` `745` → `739` wf/s, `tcp/linear` `1,036` → `1,040` wf/s.
+  - **Linux VM diagnostic (`AMD Ryzen 9 9950X`, 16 vCPU, 15 GiB RAM, Debian
+    13.7, Bun `1.4.5`):** SQLite durable lifecycle (`5,000`, median of 5)
+    `23,173` → `23,258` jobs/s (`215.77` → `214.98 ms`); TCP serde (`20,000`,
+    median of 5) pipelined `14,771` → `14,954` ops/s, `PUSHB` `90,903` →
+    `90,568` ops/s, RTT `p50` `98` → `99 µs` / `p99` `523` → `501 µs`; `getJobs`
+    (`20,000`, 500 runs) `waiting` `15.7` → `15.5 µs`, `all states` `193.9` →
+    `183.7 µs`, `no filter` `302.8` → `303.1 µs`; 50k push/bulk (median of 3)
+    embedded push `237,395` → `232,429` ops/s, embedded bulk `486,567` →
+    `562,675` ops/s, TCP push `73,545` → `74,470` ops/s, TCP bulk `74,551` →
+    `77,684` ops/s; Workflow Engine (median of 5, integrity `pass`)
+    `embedded/linear` `1,118` → `1,111` wf/s, `embedded/parallel` `928` → `918`,
+    `embedded/compensation` `696` → `691`, `embedded/signal` `635` → `622`,
+    `tcp/linear` `2,088` → `2,110` wf/s, `tcp/parallel` `1,583` → `1,560`,
+    `tcp/compensation` `1,161` → `1,196`, `tcp/signal` `1,244` → `1,246` wf/s.
 
 ### Tooling
 
@@ -228,6 +345,100 @@ head:
 
 ### Testing
 
+- **Six-layer stability test engineering and intensive production stress
+  campaign** ([full engineering writeup](/blog/stability-hardening-45-bugs/)):
+  the four-wave stability campaign added **48 deterministic regression tests**
+  across **10 new test files** (`3,151` lines) covering **45 confirmed stability
+  defects** across **72 source files** (`+1,095 / -436` lines, all `<= 299`
+  lines) and **16 updated internal docs** under `docs/features/`. Every defect
+  reproduced **3/3 times** on untouched `53be601b` (`0/9`, `0/17`, `0/12`,
+  `0/10`) and passed **3/3 times** after its fix (`9/9`, `49/49`, `47/47`,
+  `87/87` with companion suites) on a dedicated Debian 13.7 VM (`x86_64`, AMD
+  Ryzen 9 9950X, 16 vCPU, 15 GiB RAM, Bun `1.4.5`). On the stacked four-wave
+  tree (`6d7fd2e2`), the broker passed every layer of a full production
+  validation gauntlet with zero lost jobs, zero deadlocks, and zero descriptor
+  leaks:
+  - **Multi-service production simulation & chaos soak (Debian 13.7 VM):**
+    Stage 1 processed `50,000` flash-sale jobs in `7.19 s` (`6,952` jobs/s,
+    `p50 1,620 ms`, `p99 1,994 ms`), `11,500` multi-tenant jobs + `500` DLQ
+    across `3` killed workers, `100` Flow DAGs (`400` nodes), `150`
+    `SandboxedWorker` jobs (apostrophe path + rolling restart), `65` TCP
+    Workflows (`30` linear, `20` signal, `15` rollbacks = `30/30` child
+    compensations), `5/5` exact cron executions, `191,439` WebSocket events,
+    `20` stalled SSE streams, `43/43` `/prometheus` scrapes, and `1,000/1,000`
+    durable jobs recovered across `SIGKILL` (RSS `63.6` → peak `461.2` →
+    `419.5 MiB`, FDs `12` → peak `75` → `55`). Stage 2 ran a `45 s` chaos soak
+    (`SOAK_MS=45000`, `SOAK_KILL_MS=250`) completing `30,000/30,000` jobs
+    (`30,045` asserts) across `160` violent worker kills with SQLite WAL flat
+    at `4.1 → 4.3 MB` and probe latency `p50 0.041 → 0.044 ms` /
+    `p99 0.161 → 0.151 ms`. Stage 3 passed `35` consecutive `SIGKILL` crash
+    cycles (`7/7`, `4,473` asserts); Stage 4 passed `83/83` (`947` asserts)
+    across fault injection, WAL truncation/corruption, write-path contention,
+    and wait-saturation suites; Stage 5 passed a `3×` heavy `fast-check`
+    state-machine campaign (`12/12` across 6 files, `130,888` asserts in
+    `90.52 s`; standard Wave 2–4 model campaigns logged `104,965`, `102,039`,
+    and `93,177` asserts).
+  - **5-minute continuous production endurance marathon (Debian 13.7 VM):**
+    `1,952,622` jobs pushed and 100% drained (`0` lost, `0` stuck) across
+    `300 s` of continuous mixed traffic plus full drain (`410 s` total) on a
+    `2.12 GiB` SQLite database, combining `8` flash-sale burst waves
+    (`20,000` jobs each), `19` forced worker kills, `6,465/6,465` DLQ
+    verifications, `450` Flow DAGs (`1,800` nodes), `3,000` `SandboxedWorker`
+    jobs, `156` Workflows (`72/72` compensations), `604` cron ticks,
+    `59,025,290` WebSocket events, `30` rotated stalled SSE streams, `1,448`
+    hostile/corrupt TCP frames rejected cleanly, `362/362` HTTP pushes and
+    `/prometheus` scrapes, and `3` consecutive `SIGKILL` cycles recovering
+    `3,000/3,000` durable jobs. Across `59` telemetry samples: open FDs started
+    at `12`, held steady at `84`, and returned to `12` post-drain (exact zero FD
+    leak); RSS went `64.1 MiB` → first-half median `521 MiB` → second-half
+    median `571.9 MiB` → peak `650.8 MiB` → post-drain `516.9 MiB`; SQLite WAL
+    stayed flat at `4.05 → 4.27 MiB`; probe latency stayed at `p50 7.00 →
+    5.35 ms` (`max p99 42.96 ms`).
+  - **Extreme torture, hyper-advanced distributed systems, and real Linux kernel
+    `ENOSPC` (Debian 13.7 VM):**
+    - Extreme torture: `400`-client TCP connection storm (`FDs 12 → 12`), `100`
+      WebSocket + `60` stalled SSE streams across `10,000` jobs (`1,842,200` WS
+      messages, `FDs 12 → 11`, RSS `126.4 MiB`), `200` concurrent `obliterate()`
+      / `drain()` / `clean()` / `pause()` / `resume()` control races across `6`
+      live queues (`postObliterateClean: true`), `100,000`-job `1–4 KiB` backlog
+      (push `1,593 ms` / `62,775` ops/s, drain `7,819 ms` / `12,789` ops/s, RSS
+      `617.8 MiB`, invalid bounds returning `[]`), and `10` live TLS `SIGHUP`
+      rotations (`8` valid rotations + `2` corrupted cert pairs refused
+      atomically).
+    - Hyper-advanced distributed systems: lossless `SocketWriteQueue` TCP fault
+      proxy (`1–3 B` trickle fragmentation completing `1,000/1,000` jobs +
+      `2.5 s` silent blackhole + `RST` recovery completing `200/200` jobs), `40`
+      simultaneous split-brain zombie worker fencing races (`80/80` stale
+      mutations rejected, `0` poisoned results), 3-level nested workflow crash
+      mid-compensation (`leaf-2 → leaf-1 → mid-1 → parent-1` exact once +
+      `resumeCompensation()` → `failed/completed` + `abandonCompensation()` →
+      `failed/stuck`), `40` multi-queue DAGs across all 4 failure policies
+      surviving `SIGKILL` (`10` normal, `10` ignore, `10` remove, `10`
+      failParent→DLQ), and `3` live `VACUUM INTO` SQLite snapshots under write
+      load (`PRAGMA integrity_check = ok`).
+    - Real Linux kernel `ENOSPC` / `SQLITE_FULL` on a `16 MiB tmpfs` mount
+      (`test/repro-disk-full.test.ts`, `DF1–DF9`): `9 pass / 0 fail` (`130`
+      asserts in `879 ms`).
+  - **Multi-broker PostgreSQL 18.7, 6 official SDKs, full Linux suites, and `5×`
+    anti-flake:**
+    - Real PostgreSQL `18.7` (`postgres:18.7`): `572 pass / 0 fail / 1 skip`
+      (`12,674` asserts across `126` files) plus `bun run
+      test:postgres:ten-broker` (`10` brokers, `40` consumers, `20,000` steady
+      jobs at `6,546.55` jobs/s, `2` hard-crashed brokers, `5,000` recovery
+      jobs, `200` recovered leases, `0` deadlocks, `0` `ackbFailures`, `0`
+      `transactionRetries`) — `573/573` passing.
+    - All 6 official SDKs (`bun run test:sandbox:sdk`, C01–C18 conformance on
+      SQLite and PostgreSQL, `0` anomalies, `0` surviving processes): TypeScript
+      `882/0/0` (Node 20/22, Deno, Bun, Cloudflare `workerd` `18/18`), Python
+      `219/0/0`, PHP `105/0/0`, Go `114/0/1`, Rust `92/0/1`, Elixir `145/0/1`,
+      plus client parity (`91` client and `39` workflow exports, `0` diffs,
+      `133/133` parity tests).
+    - Full native Linux `x86_64` Bun `1.4.5` run: embedded `43/43` (`349/349`),
+      TCP `69/69` (`553/553`), WebSocket/SSE `8/8` (`88/88`), MCP `46/46`
+      (`576/576`), Core Public API E2E (`621/621`), built-client/parity (`149/0/2`
+      across `17` files), and `--rerun-each 5` anti-flake sweep across all `10`
+      Wave 1–4 stability files + `4` core race/lock/workflow files (`430 pass /
+      0 fail`, `2,675` asserts in `27.03 s`).
 - Record the completed retry-delivery and job-conservation test corrections
   with their isolated gate results, case-preservation checks, skeptic approvals
   and green source CI evidence.

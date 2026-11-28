@@ -17,6 +17,25 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ### What's Done
 
+- `release-2.9.23` (`in-progress`, branch `release-2.9.23`, explicitly
+  authorized for v2.9.23 release preparation, commit, and push to `main`; npm
+  publication NOT authorized): bumped `package.json` `2.9.22 -> 2.9.23`,
+  regenerated `docs/public/reference/v2.9/` via `bun run docs:api` from a full
+  clone (`Defined in [^<]` = `0`, `check:docs-data` OK), aligned all pinned
+  Docker tags (`README.md` + four guides), dated `changelog.md` `## [2.9.23] -
+  2026-11-28` with audited `v2.9.22..HEAD` Upgrade notes and full six-layer
+  validation/torture/benchmark evidence, expanded
+  `docs/src/content/docs/blog/stability-hardening-45-bugs.md`, and hand-wrote
+  `docs/src/content/docs/blog/bunqueue-v2-9-23.md` (`generate-release-posts.ts
+  --check` OK `260` posts, Astro build `393` pages / `392` sitemap URLs). All
+  release gates green on frozen tree `0dd968d7`: `test:model` `12/12`
+  (`100,556` asserts), `test:sandbox` PASS (`12,049/0/405`, `553/0`, `349/0`,
+  `0` anomalies), `test:sandbox:sdk` PASS (all 6 SDKs C01–C18 SQLite+PG, `0`
+  survivors), and OrbStack Machine gate exit `0` on both Ubuntu 24.04.5 and
+  Debian 13 (`12,180/0/405`, `553/0`, `349/0`, `tinyfs 9/0`, Machines deleted).
+  Pending: pre-commit skeptic PASS, commit, pre-push skeptic PASS, push `main`,
+  CI watch, and tag/GitHub/Docker verification.
+
 - `stability-hardening-blog`: Added the unreleased engineering blog article
   (`docs/src/content/docs/blog/stability-hardening-45-bugs.md`) and polished the
   `[Unreleased]` Bug fixes section in `docs/src/content/docs/changelog.md` for
@@ -238,6 +257,58 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-11-28 — Release preparation & full validation gates for v2.9.23 (`release-2.9.23`)
+
+- Prepared **`bunqueue v2.9.23`** on branch `release-2.9.23` (stacked on
+  `6d7fd2e2`, explicit user authorization for version bump, commit, and push to
+  `main`; **npm publication NOT authorized**):
+  - Bumped `package.json` `2.9.22` → `2.9.23`, regenerated
+    `docs/public/reference/v2.9/` via `bun run docs:api` (`DOT_GIT=dir`,
+    `Defined in [^<]` = `0`, `bun run check:docs-data` OK: `64` assets, `v2.9`),
+    and updated all pinned Docker tags in `README.md` and
+    `docs/src/content/docs/guide/{deployment.mdx,env-vars.md,installation.mdx,server.md}`.
+  - Dated `docs/src/content/docs/changelog.md` as `## [2.9.23] - 2026-11-28`
+    with audited `v2.9.22..HEAD` Upgrade notes, exact monitoring/MessagePack
+    and A/B benchmark figures, and the complete six-layer test engineering and
+    Debian 13.7 torture campaign results (5-min `1,952,622`-job marathon,
+    extreme torture, lossless TCP fault proxy, `40` zombie fencing races,
+    3-level nested WF crash, `40` DAG `SIGKILL`, `3` live `VACUUM INTO`
+    snapshots, real `16 MiB tmpfs` `ENOSPC` `9/9`, PostgreSQL `18.7` `573/573`,
+    6 SDKs C01–C18, `5×` anti-flake `430/430`).
+  - Expanded `docs/src/content/docs/blog/stability-hardening-45-bugs.md` and
+    hand-wrote `docs/src/content/docs/blog/bunqueue-v2-9-23.md` with every
+    number traced verbatim to `changelog.md` (`generate-release-posts.ts
+    --check` OK: `260` posts; Astro build `393` pages, `392` sitemap URLs,
+    `289` API reference pages; `146/146` docs + version-gate tests).
+- All release gates green on frozen candidate tree
+  `0dd968d775df385f6f53a408541086ac9ed90b59`:
+  - `bun run test:model`: `12/12` (`100,556` asserts, `60.66 s`).
+  - `bun run test:sandbox`
+    (`artifacts/test-sandbox/2026-11-28T03-18-28.068Z/summary.md`): PASS in
+    `6.97 min` (`unit 12,049/0/405`, `tcp 553/0/0`, `embedded 349/0/0`, `0`
+    anomalies).
+  - `bun run test:sandbox:sdk`
+    (`artifacts/test-sandbox-sdk/2026-11-28T03-26-22.741Z/summary.md`): PASS in
+    `5.82 min` (TypeScript `882/0/0`, Python `219/0/0`, PHP `105/0/0`, Go
+    `114/0/1`, Rust `92/0/1` with benign `cargo` compile peak `674.3 MiB` at
+    `16.5%` / `48 KiB` retained, Elixir `145/0/1`, `0` survivors).
+  - OrbStack Machine gate (`machine-gate.sh --tree 0dd968d7`, exit `0`,
+    `artifacts/machines/20261128T033235Z/manifest.md`): both Ubuntu 24.04.5 LTS
+    and Debian 13 (trixie) arm64, Bun `1.4.4`, `node` absent: `unit
+    12,180/0/405`, `tcp 69/69` (`553/553`), `embedded 43/43` (`349/349`),
+    `typecheck` (`890` + `2,183` files), `format` (`2,393` files), `tinyfs 9/0`;
+    both Machines deleted (`orb list` clean).
+- Addressed all pre-commit skeptic round 1 findings in a docs-only post-gate
+  delta (`gate-delta.sh --gated 0dd968d7` exit `3`): removed untraced `4.21 MiB`
+  and normalized `521 MiB`, resolved the zero-behavior-change wording
+  contradiction against `Upgrade notes`, added the 4 missing Upgrade notes from
+  `v2.9.22..HEAD -- src/`, fixed the premature past-tense CI claim in
+  `stability-hardening-45-bugs.md`, and updated `faster-monitoring-and-msgpack.md`
+  from unreleased to shipping in `v2.9.23`.
+- Proceeding to pre-commit skeptic round 2, local commit, pre-push skeptic
+  review, fast-forward + push to `origin/main`, CI watch, and tag/GitHub/Docker
+  verification.
 
 ### 2026-11-28 — Engineering blog post, polished changelog & deep validation (`stability-hardening-blog`)
 

@@ -26,7 +26,7 @@ Performance work in a queue has two obligations: reduce the cost of an operation
 
 This campaign retained two small optimizations. A monitoring pass now avoids repeatedly counting the same active jobs, and MessagePack decoding uses a native byte search for its prototype-key check. A third experiment, grouping durable SQLite admissions into a transaction, was rejected after compatibility failures.
 
-These are **unreleased source changes**, not a new package release. The figures below describe narrowly scoped engineering measurements on one machine.
+These changes ship in **[bunqueue v2.9.23](/blog/bunqueue-v2-9-23/)**. The figures below describe narrowly scoped engineering measurements on one machine.
 
 ## Monitoring: count once, reuse carefully
 
