@@ -99,6 +99,20 @@
   margin-left: auto;
 }
 
+@media (max-width: 64rem) {
+  .worker-stats .btn-xs {
+    min-height: 2.25rem;
+    padding: 0.25rem 0.7rem;
+  }
+}
+
+@media (pointer: coarse) {
+  .worker-stats .btn-xs {
+    min-height: 2.5rem;
+    padding: 0.3rem 0.75rem;
+  }
+}
+
 /* ── Events ─────────────────────────────────────────────────────────── */
 
 .event-scroll {

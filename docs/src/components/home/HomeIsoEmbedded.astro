@@ -1,0 +1,161 @@
+---
+import {
+  isoBox,
+  isoFaceBar,
+  isoGrid,
+  isoPath,
+  isoPlate,
+  isoWireBox,
+  type IsoConfig,
+} from '../../lib/iso';
+
+const cfg: IsoConfig = { ox: 540, oy: 204, unit: 20.8 };
+const grid = isoGrid(cfg, -10, 10, -9, 9, 1.8, -4.1);
+
+// Outer single-process CAD wireframe enclosure proving 0 network hops
+const procWire = isoWireBox(cfg, -4.6, -4.6, -3.9, 9.2, 9.2, 7.6);
+const procShadow = isoPlate(cfg, -5.0, -5.0, -4.1, 10.0, 10.0);
+
+// Base Deck: Local SQLite WAL (or :memory:)
+const dbBase = isoBox(cfg, -4.0, -4.0, -3.85, 8.0, 8.0, 0.9);
+const walBand = isoBox(cfg, -3.7, 2.8, -2.92, 7.4, 0.9, 0.34);
+const dbLed = isoFaceBar(cfg, 'left', -3.2, 4.0, -3.35, 2.4, 0.16);
+
+// Middle Deck: 4-ary Shards + Cron + DLQ inside the same process
+const engineDeck = isoBox(cfg, -3.8, -3.8, -1.25, 7.6, 7.6, 0.28);
+const shards = [
+  { id: 'S0', x: -3.0, y: -3.0, tone: 'slab', ink: '' },
+  { id: 'S1', x: -0.2, y: -3.0, tone: 'pink', ink: '#21101a' },
+  { id: 'S2', x: -3.0, y: -0.2, tone: 'amber', ink: '#291504' },
+  { id: 'S3', x: -0.2, y: -0.2, tone: 'indigo', ink: '#ffffff' },
+].map((s) => ({ ...s, box: isoBox(cfg, s.x, s.y, -0.95, 2.2, 2.2, 1.15) }));
+const dlqCube = isoBox(cfg, 2.3, 1.5, -0.95, 1.2, 1.9, 0.85);
+
+// Top Deck: Your Bun App (Queue, Worker, Workflow Engine)
+const appDeck = isoBox(cfg, -3.8, -3.8, 1.85, 7.6, 7.6, 0.32);
+const queueMod = isoBox(cfg, -3.2, 0.6, 2.2, 2.7, 2.5, 0.95);
+const workerMod = isoBox(cfg, 0.5, -3.1, 2.2, 2.7, 2.5, 0.95);
+const wfMod = isoBox(cfg, -3.2, -3.1, 2.2, 2.7, 2.5, 0.95);
+
+// Vertical in-process dispatch rails (0 ms IPC)
+const railDown = isoPath(cfg, [[-1.85, 1.85, 1.85], [-1.85, 1.85, 0.2]]);
+const railUp = isoPath(cfg, [[1.85, -1.85, 0.2], [1.85, -1.85, 1.85]]);
+const railWal = isoPath(cfg, [[0, 0, -1.25], [0, 0, -2.92]]);
+---
+
+<svg
+  class="home-iso-svg"
+  viewBox="0 0 1080 432"
+  role="group"
+  aria-labelledby="iso-bp-embedded-title"
+  data-bp-svg="embedded"
+>
+  <title id="iso-bp-embedded-title">
+    Interactive 3D isometric cutaway of bunqueue embedded mode inside a single Bun process: application Queue, Worker, and Workflow Engine stacked directly over 4-ary priority shards and local SQLite WAL storage with zero network hops
+  </title>
+
+  <g aria-hidden="true">
+    {grid.map((d) => <path class="iso-grid-line" d={d} />)}
+    <polygon class="iso-shadow" points={procShadow} />
+    <polygon class="iso-wire" points={procWire.bottom} />
+    {procWire.pillars.map((d) => <path class="iso-wire" d={d} />)}
+  </g>
+
+  {/* Base Deck: SQLite WAL */}
+  <g class="iso-node-group" data-layer="storage">
+    <polygon class="iso-face" points={dbBase.left} style="fill:var(--iso-base-left)" />
+    <polygon class="iso-face" points={dbBase.right} style="fill:var(--iso-base-right)" />
+    <polygon class="iso-face" points={dbBase.top} style="fill:var(--iso-base-top)" />
+    <path class="iso-ridge" d={dbBase.ridge} />
+    <polygon points={dbLed} style="fill:var(--state-completed)" />
+
+    <polygon class="iso-face" points={walBand.left} style="fill:var(--iso-indigo-left)" />
+    <polygon class="iso-face" points={walBand.right} style="fill:var(--iso-indigo-right)" />
+    <polygon class="iso-face" points={walBand.top} style="fill:var(--iso-indigo-top)" />
+    <path class="iso-ridge" d={walBand.ridge} />
+  </g>
+
+  <path class="iso-rail" d={railWal} aria-hidden="true" />
+  <path class="iso-pulse is-indigo" d={railWal} aria-hidden="true" />
+
+  {/* Middle Deck: 4-ary Shards + DLQ */}
+  <g class="iso-node-group" data-layer="shards">
+    <polygon class="iso-face" points={engineDeck.left} style="fill:var(--iso-base-left)" />
+    <polygon class="iso-face" points={engineDeck.right} style="fill:var(--iso-base-right)" />
+    <polygon class="iso-face" points={engineDeck.top} style="fill:var(--iso-base-top)" />
+    <path class="iso-ridge" d={engineDeck.ridge} />
+    {shards.map(({ id, tone, ink, box }) => (
+      <g>
+        <polygon class="iso-face" points={box.left} style={`fill:var(--iso-${tone}-left)`} />
+        <polygon class="iso-face" points={box.right} style={`fill:var(--iso-${tone}-right)`} />
+        <polygon class="iso-face" points={box.top} style={`fill:var(--iso-${tone}-top)`} />
+        <path class="iso-ridge" d={box.ridge} />
+        <text x={box.topCenter[0]} y={box.topCenter[1] + 4} text-anchor="middle" class="iso-tag" style={ink ? `fill:${ink}` : ''}>{id}</text>
+      </g>
+    ))}
+  </g>
+
+  <g class="iso-node-group" data-layer="dlq">
+    <polygon class="iso-face" points={dlqCube.left} style="fill:var(--iso-amber-left)" />
+    <polygon class="iso-face" points={dlqCube.right} style="fill:var(--iso-amber-right)" />
+    <polygon class="iso-face" points={dlqCube.top} style="fill:var(--iso-amber-top)" />
+    <path class="iso-ridge" d={dlqCube.ridge} />
+    <text x={dlqCube.topCenter[0]} y={dlqCube.topCenter[1] + 3.5} text-anchor="middle" class="iso-tag" style="fill:#291504;font-size:9.5px">DLQ</text>
+  </g>
+
+  <g aria-hidden="true">
+    <path class="iso-rail" d={railDown} />
+    <path class="iso-pulse" d={railDown} />
+    <path class="iso-rail" d={railUp} />
+    <path class="iso-pulse is-teal" d={railUp} />
+  </g>
+
+  {/* Top Deck: Bun Application */}
+  <g class="iso-node-group" data-layer="producers">
+    <polygon class="iso-face" points={appDeck.left} style="fill:var(--iso-slab-left)" />
+    <polygon class="iso-face" points={appDeck.right} style="fill:var(--iso-slab-right)" />
+    <polygon class="iso-face" points={appDeck.top} style="fill:var(--iso-slab-top)" />
+    <path class="iso-ridge" d={appDeck.ridge} />
+
+    <polygon class="iso-face" points={wfMod.left} style="fill:var(--iso-indigo-left)" />
+    <polygon class="iso-face" points={wfMod.right} style="fill:var(--iso-indigo-right)" />
+    <polygon class="iso-face" points={wfMod.top} style="fill:var(--iso-indigo-top)" />
+    <path class="iso-ridge" d={wfMod.ridge} />
+    <text x={wfMod.topCenter[0]} y={wfMod.topCenter[1] + 4} text-anchor="middle" class="iso-tag" style="fill:#ffffff">Workflow</text>
+
+    <polygon class="iso-face" points={queueMod.left} style="fill:var(--iso-pink-left)" />
+    <polygon class="iso-face" points={queueMod.right} style="fill:var(--iso-pink-right)" />
+    <polygon class="iso-face" points={queueMod.top} style="fill:var(--iso-pink-top)" />
+    <path class="iso-ridge" d={queueMod.ridge} />
+    <text x={queueMod.topCenter[0]} y={queueMod.topCenter[1] + 4} text-anchor="middle" class="iso-tag" style="fill:#21101a">Queue</text>
+  </g>
+
+  <g class="iso-node-group" data-layer="workers">
+    <polygon class="iso-face" points={workerMod.left} style="fill:var(--iso-teal-left)" />
+    <polygon class="iso-face" points={workerMod.right} style="fill:var(--iso-teal-right)" />
+    <polygon class="iso-face" points={workerMod.top} style="fill:var(--iso-teal-top)" />
+    <path class="iso-ridge" d={workerMod.ridge} />
+    <text x={workerMod.topCenter[0]} y={workerMod.topCenter[1] + 4} text-anchor="middle" class="iso-tag" style="fill:#042f2e">Worker</text>
+  </g>
+
+  <polygon class="iso-wire" points={procWire.top} aria-hidden="true" />
+
+  {/* Architectural callout badges */}
+  <g aria-hidden="true">
+    <rect class="iso-badge-bg" x="28" y="28" width="224" height="40" rx="8" />
+    <text class="iso-tag" x="40" y="45">Single Bun Process Boundary</text>
+    <text class="iso-sub" x="40" y="60">embedded: true · 0 ms network hop</text>
+
+    <rect class="iso-badge-bg" x="28" y="198" width="214" height="40" rx="8" />
+    <text class="iso-tag" x="40" y="215">In-Memory 4-ary Shards</text>
+    <text class="iso-sub" x="40" y="230">Direct function calls · no sockets</text>
+
+    <rect class="iso-badge-bg" x="822" y="28" width="230" height="40" rx="8" />
+    <text class="iso-tag" x="834" y="45">Queue + Worker + Workflows</text>
+    <text class="iso-sub" x="834" y="60">Hono · Elysia · CLI · Edge apps</text>
+
+    <rect class="iso-badge-bg" x="822" y="370" width="230" height="40" rx="8" />
+    <text class="iso-tag" x="834" y="387">Optional SQLite WAL</text>
+    <text class="iso-sub" x="834" y="402">:memory: default or dataPath file</text>
+  </g>
+</svg>

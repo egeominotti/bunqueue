@@ -89,7 +89,7 @@ queue.SetRateLimit(100, bunqueue.RateLimitOptions{
 `SchedulerRepeat.SkipMissedOnRestart` and `PreventOverlap` are pointers so
 both explicit `false` and omission reach the broker correctly.
 
-TLS: pass `TLS: &bunqueue.TLSOptions{...}` — certificates are verified by default; use `CAFile` for a private CA.
+TLS: pass `TLS: &bunqueue.TLSOptions{...}`. Certificates are verified by default; use `CAFile` for a private CA.
 
 ## Atomic flows
 
@@ -148,8 +148,10 @@ known IDs; the SDK does not fabricate the original snapshots.
 Workers use independent pull, command and heartbeat connections, so a long
 poll cannot delay ACK/FAIL or lock renewal. Set a positive
 `HeartbeatIntervalS` to enable automatic renewal; zero, negative, NaN and
-infinite values disable it. Positive intervals are clamped to the range from
-1 ms to the largest `time.Duration`, so no value can panic `time.NewTicker`.
+infinite values disable it, and `DisableHeartbeat: true` explicitly disables
+heartbeats even when `HeartbeatIntervalS` is positive. Positive intervals are
+clamped to the range from 1 ms to the largest `time.Duration`, so no value can
+panic `time.NewTicker`.
 
 A negative `PollTimeoutMs` makes pulls non-blocking (values above 30000 are
 capped). After a pull that returns no jobs the worker waits before pulling

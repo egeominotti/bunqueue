@@ -84,10 +84,12 @@ def process(job):
     send_email(job.data)
     return {"sent": True}
 
-Worker("emails", process, concurrency=10)  # up to 10 jobs in parallel
+worker = Worker("emails", process, concurrency=10)  # up to 10 jobs in parallel
 
 # In your API handler: this returns as soon as the job is queued
 queue.add("welcome", {"to": "user@example.com"})
+
+worker.run()  # block until closed so the daemon worker thread stays alive
 ```
 
 </TabItem>
@@ -266,7 +268,7 @@ def process(job):
     result = send_email(job.data)
     return {"message_id": result["message_id"]}
 
-Worker("emails", process, concurrency=10)
+worker = Worker("emails", process, concurrency=10)
 
 # One email
 emails.add("welcome",
@@ -278,6 +280,8 @@ emails.add_bulk([
     {"name": "newsletter", "data": {"to": s["email"], "template": "news", "data": {}}, **retry_opts}
     for s in subscribers
 ])
+
+worker.run()
 ```
 
 </TabItem>
@@ -449,13 +453,15 @@ def deliver(job):
     res.raise_for_status()  # raising triggers a retry
     return {"status": res.status_code}
 
-Worker("webhooks", deliver, concurrency=20)
+worker = Worker("webhooks", deliver, concurrency=20)
 
 webhooks.add("order.created", {
     "endpoint": "https://partner.com/webhooks",
     "event": "order.created",
     "payload": {"orderId": "ORD-123"},
 }, attempts=8, backoff=5000)  # ~10s, 20s, 40s, 80s...
+
+worker.run()
 ```
 
 </TabItem>
@@ -619,7 +625,7 @@ def process(job):
     job.update_progress(100, "Done")
     return {"urls": urls}
 
-Worker("images", process, concurrency=5)
+worker = Worker("images", process, concurrency=5)
 
 images.add("product-image", {
     "sourceUrl": "https://uploads.example.com/raw/product-123.jpg",
@@ -628,6 +634,8 @@ images.add("product-image", {
         {"name": "full", "width": 1200, "height": 900},
     ],
 }, attempts=3, timeout=120_000)  # fail this generation after 2 minutes
+
+worker.run()
 ```
 
 </TabItem>
@@ -792,7 +800,7 @@ def charge(job):
     record_transaction(job.data["orderId"], intent.id)
     return {"payment_intent_id": intent.id}
 
-Worker("payments", charge, concurrency=5)
+worker = Worker("payments", charge, concurrency=5)
 
 payments.add(
     "charge",
@@ -800,6 +808,8 @@ payments.add(
     job_id="charge-ORD-123", durable=True,  # SQLite closes its buffer window; PG is transactional
     attempts=3, backoff=5000, timeout=60_000,
 )
+
+worker.run()
 ```
 
 </TabItem>
@@ -933,7 +943,7 @@ def process(job):
         return {"deleted": cleanup_old_records()}
     return check_system_health()
 
-Worker("scheduled", process)
+Worker("scheduled", process).run()
 ```
 
 </TabItem>
@@ -1159,7 +1169,7 @@ def fulfill(job):
     results = job.get_children_values()
     return ship_order(job.data["orderId"], results)
 
-Worker("orders", fulfill)
+Worker("orders", fulfill).run()
 ```
 
 </TabItem>

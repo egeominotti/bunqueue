@@ -177,7 +177,7 @@ See [Custom-ID limits](/guide/queue/deduplication/#custom-id-limits).
 
 <div class="bq-diag">
   <div class="bq-diag-head"><b>ACK flow</b><span>ack(jobId, result, token)</span></div>
-  <div class="bq-diag-layer">1. Verify lock token <i>if provided, on mismatch error: token invalid</i></div>
+  <div class="bq-diag-layer">1. Verify lock token <i>when the job holds an active lock, missing token throws <code>Lock token required</code>; mismatch or stale generation throws <code>Invalid or expired lock token</code></i></div>
   <div class="bq-diag-arrow">↓</div>
   <div class="bq-diag-layer">2. Remove from processing shard <i>procIdx = fnv1a(jobId) &amp; SHARD_MASK</i></div>
   <div class="bq-diag-arrow">↓</div>

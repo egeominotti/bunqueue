@@ -14,8 +14,21 @@ const { entry, id } = Astro.locals.starlightRoute;
 
 const canonical = new URL(Astro.url.pathname, SITE).href;
 const heads = entry.data.head ?? [];
-const headContent = (property) =>
+const headContent = (property: string) =>
   heads.find((h) => h.attrs?.property === property)?.attrs?.content;
+const hasHeadName = (name: string) => heads.some((h) => h.attrs?.name === name);
+
+const pageTitle = /bunqueue/i.test(entry.data.title)
+  ? entry.data.title
+  : `${entry.data.title} | bunqueue`;
+const socialTitle = headContent('og:title') ?? pageTitle;
+const socialDescription = headContent('og:description') ?? entry.data.description ?? '';
+const publisherOrg = {
+  '@type': 'Organization',
+  name: 'bunqueue',
+  email: 'founder@bunqueue.dev',
+  logo: { '@type': 'ImageObject', url: `${SITE}/apple-touch-icon.png` },
+};
 
 const scripts = [];
 
@@ -33,6 +46,7 @@ if (isBlogPost) {
     url: canonical,
     mainEntityOfPage: canonical,
     image: headContent('og:image') ?? `${SITE}/og-image.png`,
+    inLanguage: 'en',
     ...(published ? { datePublished: published } : {}),
     ...(modified ? { dateModified: modified } : {}),
     author: {
@@ -40,7 +54,7 @@ if (isBlogPost) {
       name: 'Egeo Minotti',
       url: 'https://github.com/egeominotti',
     },
-    publisher: { '@type': 'Person', name: 'Egeo Minotti' },
+    publisher: publisherOrg,
   });
 }
 
@@ -69,12 +83,7 @@ if (isTechArticle) {
       name: 'Egeo Minotti',
       url: 'https://github.com/egeominotti',
     },
-    publisher: {
-      '@type': 'Organization',
-      name: 'bunqueue',
-      email: 'founder@bunqueue.dev',
-      logo: { '@type': 'ImageObject', url: `${SITE}/apple-touch-icon.png` },
-    },
+    publisher: publisherOrg,
   });
 }
 
@@ -113,26 +122,33 @@ if (id === 'faq') {
 }
 
 const segments = Astro.url.pathname.split('/').filter(Boolean);
-if (segments.length > 0) {
-  const labels = {
-    guide: 'Guide',
-    api: 'API Reference',
-    architecture: 'Architecture',
-    blog: 'Blog',
+if (segments.length > 0 && id !== '404') {
+  // Real indexable intermediate routes and their display labels.
+  // /guide/ and /api/ have no index page and are deliberately omitted so every
+  // breadcrumb item resolves to a live 200 URL.
+  const indexRoutes: Record<string, string> = {
+    '/architecture': 'Architecture',
+    '/blog': 'Blog',
+    '/examples': 'Examples',
+    '/examples/postgres-multibroker': 'PostgreSQL Multi-Broker',
+    '/api/tcp': 'TCP Protocol',
+    '/guide/queue': 'Queue',
+    '/guide/worker': 'Worker',
+    '/guide/cron': 'Cron & Schedulers',
+    '/guide/dlq': 'Dead Letter Queue',
+    '/guide/flow': 'Flow Producer',
+    '/guide/workflow': 'Workflow Engine',
   };
-  // Sections with a real index page; /guide/ and /api/ have none, so an
-  // intermediate crumb for them would link to a 404 — skip those instead.
-  const sectionIndexExists = new Set(['architecture', 'blog']);
   const items = [{ '@type': 'ListItem', position: 1, name: 'bunqueue', item: `${SITE}/` }];
   let path = '';
   segments.forEach((segment, i) => {
     path += `/${segment}`;
     const last = i === segments.length - 1;
-    if (!last && !sectionIndexExists.has(segment)) return;
+    if (!last && !(path in indexRoutes)) return;
     items.push({
       '@type': 'ListItem',
       position: items.length + 1,
-      name: last ? entry.data.title : (labels[segment] ?? segment),
+      name: last ? entry.data.title : indexRoutes[path]!,
       ...(last ? {} : { item: `${SITE}${path}/` }),
     });
   });
@@ -147,10 +163,15 @@ if (segments.length > 0) {
 <Default><slot /></Default>
 <link rel="alternate" type="application/rss+xml" title="bunqueue blog" href="/rss.xml" />
 <link rel="alternate" type="application/rss+xml" title="bunqueue releases" href="/blog/releases.xml" />
-{/* X falls back to og:image, but naming the image explicitly is what the Card
-    Validator checks. Per-page, so it cannot live in the global head array
-    (twitter:card / :site / :image:alt do, in astro.config.mjs). */}
-<meta name="twitter:image" content={headContent('og:image') ?? `${SITE}/og-image.png`} />
+{/* X falls back to og:*, but naming title, description, and image explicitly
+    is what social card validators check. */}
+{!hasHeadName('twitter:title') && <meta name="twitter:title" content={socialTitle} />}
+{!hasHeadName('twitter:description') && socialDescription && (
+  <meta name="twitter:description" content={socialDescription} />
+)}
+{!hasHeadName('twitter:image') && (
+  <meta name="twitter:image" content={headContent('og:image') ?? `${SITE}/og-image.png`} />
+)}
 {
   scripts.map((data) => (
     <script type="application/ld+json" set:html={JSON.stringify(data).replace(/</g, '\\u003c')} />

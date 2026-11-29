@@ -11,13 +11,17 @@ job-name capability; the broker remains a Bun application.
   ambiguous after a timeout.
 - `Bunqueue.Queue` and the query/control/admin modules expose produce, bulk,
   lookup, queue control, DLQ, scheduler, rate-limit, and concurrency commands.
-- `Bunqueue.Worker` bounds `PULLB` by free concurrency, processes jobs with
-  `Task.async_stream`, renews leases through an independent connection, and
-  reports ACK or FAIL exactly once. Its lifecycle barrier rejects new runs
-  during shutdown, drains active handlers through ACK/FAIL, coordinates
-  concurrent `stop/1` calls, then terminates without retaining an idle process.
-- `Bunqueue.FlowProducer` creates child-first dependency trees and chains, with
-  best-effort rollback when a multi-job operation fails.
+- `Bunqueue.Worker`, `Bunqueue.WorkerLifecycle`, and `Bunqueue.WorkerProcessor`
+  bound `PULLB` by free concurrency, process jobs with `Task.async_stream`,
+  renew leases through an independent connection, and report ACK or FAIL
+  exactly once. The lifecycle barrier rejects new runs during shutdown, drains
+  active handlers through ACK/FAIL, coordinates concurrent `stop/1` calls, then
+  terminates without retaining an idle process.
+- `Bunqueue.FlowProducer` plans trees and chains locally
+  (`Bunqueue.FlowPlanner`), commits each graph with one broker-atomic `PUSHF`
+  command, and builds returned nodes from validated broker snapshots
+  (`Bunqueue.FlowSnapshots`), with no multi-push creation or client-side
+  rollback.
 - `Bunqueue.Telemetry` delivers optional structured connection and command
   events in isolated lightweight processes.
 
@@ -61,13 +65,19 @@ after every other key, so the result does not depend on option order:
 
 The ExUnit suites cover wire encoding, option mapping, typed errors,
 connection lifecycle, telemetry isolation, Queue behavior, Worker bounds and
-lease handling, graceful/idempotent stop, lifecycle process cleanup, and real
-broker integration. Hardening adds independent-process custom-id and
-single-lease contention, fixed-seed generated payloads, malformed-term
-mutations, a 512-job spike, and SIGKILL/restart visibility for a durable job.
-The tagged `:soak` profile is excluded from the bounded suite and sustains one
-OTP-owned connection for a configurable duration. The Elixir conformance driver
-must pass all 18 shared protocol checks.
+lease handling, graceful/idempotent stop (`test/worker_stop_test.exs`),
+duration/clamp/compatibility validation (`test/duration_validation_test.exs`,
+`test/option_clamps_test.exs`, `test/option_compat_test.exs`), lease timeout
+authority (`test/worker_timeout_authority_test.exs`), `StreamData` flow-planner
+properties (`test/flow_planner_property_test.exs`), broker snapshot validation
+(`test/flow_snapshots_test.exs`), lifecycle process cleanup, and real broker
+integration. Scheduled/manual mutation testing runs `mix mutants` (`Muex`) over
+`flow_planner.ex` and `flow_snapshots.ex`. Hardening adds independent-process
+custom-id and single-lease contention, fixed-seed generated payloads,
+malformed-term mutations, a 512-job spike, and SIGKILL/restart visibility for a
+durable job. The tagged `:soak` profile is excluded from the bounded suite and
+sustains one OTP-owned connection for a configurable duration. The Elixir
+conformance driver must pass all 18 shared protocol checks.
 
 ```bash
 cd sdk/elixir

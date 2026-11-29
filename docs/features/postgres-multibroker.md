@@ -21,13 +21,15 @@ continues to receive that path unchanged. MySQL is not implemented.
 
 ## Runtime selection
 
-`resolveServerConfig()` resolves the backend with config-file values taking
-precedence over environment variables:
+`resolveServerConfig()` resolves the backend via `selectStorage()` (`src/config/storage.ts:30-48`), where config-file fields take precedence over environment variables:
 
-1. `storage.driver` / `BUNQUEUE_STORAGE_DRIVER`, when explicitly set.
-2. A configured `storage.url` / `BUNQUEUE_POSTGRES_URL` implies `postgres`.
-3. A configured SQLite data path implies `sqlite`.
-4. With neither URL nor data path, the server remains in-memory.
+1. Config-file `storage.driver`, when explicitly set.
+2. Config-file `storage.url` implies `postgres`.
+3. Config-file `storage.dataPath` implies `sqlite`.
+4. Env `BUNQUEUE_STORAGE_DRIVER`, when explicitly set.
+5. Env `BUNQUEUE_POSTGRES_URL` implies `postgres`.
+6. Env data path (`BUNQUEUE_DATA_PATH` / `BQ_DATA_PATH` / `DATA_PATH` / `SQLITE_PATH`) implies `sqlite`.
+7. With neither URL nor data path, the server remains in-memory.
 
 `storageAdapter.ts` is the engine extension boundary. Each backend is a Strategy
 registered once in an immutable `StorageAdapterRegistry`; `ServerStorageManager`
@@ -242,7 +244,7 @@ coordinated restore of the pre-upgrade database and old binaries. Any
 zero-downtime mixed-version rollout needs explicit compatibility evidence for
 the exact source/target pair.
 
-The primary client/runtime pair is Bun 1.4.0 with its built-in `SQL` API and
+The primary client/runtime pair is Bun 1.4.4 (`>=1.4.0` supported) with its built-in `SQL` API and
 PostgreSQL 18.6; the same integration suite also validates PostgreSQL 16 and
 17. PostgreSQL 15 is no longer tested, and the minimum supported version is 16.
 Nothing in the runtime reads the server version or rejects PostgreSQL 15, and
@@ -455,8 +457,10 @@ handler holds a drained empty pull until its timeout. Disconnect release was alr
 to `waiting`/`prioritized` with `started_at = NULL` and unchanged attempts, so a
 restart agrees with the live broker. The manager's overrides apply
 the base engine's argument rules (`src/domain/job/options.ts`), because they do not
-call the base methods: `pull`/`pullBatch` and the locked variants clamp the wait to
-0..60 s (`pullTimeoutArgument`; NaN or negative is no wait), a `lockTtl` and every
+call the base methods: `pull`/`pullBatch` and the locked variants treat NaN, non-number,
+or `<= 0` waits as no wait and honour any positive wait including `Infinity` on direct
+manager calls (`pullTimeoutArgument`; wire TCP/HTTP `PULL`/`PULLB` retain the 60 s cap
+via `validatePullTimeout`), a `lockTtl` and every
 `extendLock`/`renewJobLock` duration must be a finite number (`assertLockDuration`;
 any sign, as on 2.9.10), and `changeDelay`/`moveToDelayed` take any finite delay
 (`delayArgument`) and apply `now + max(0, delay)`, as this engine did on 2.9.10 (a
@@ -467,7 +471,7 @@ setters follow `src/domain/job/mutations.ts` in the same way: `updateProgress` s
 `normalizeProgress`'s value (never refused), `updateJobData` refuses only data that is
 not JSON serializable (`validateUpdatedJobData`), `clearLogsDurable` applies
 `keepLogsArgument` (refusing NaN or text), and `changePriority` applies
-`priorityChangeValue` (any finite priority, grouped jobs included, and a boolean
+`priorityChange` (any finite priority, grouped jobs included, and a boolean
 `lifo`) before it reports "not changed", as in the base engine. A direct caller
 (the cloud adapter, an embedded manager) therefore gets the same error as a TCP
 client, and nothing is claimed, renewed, delayed, reprioritized or stored. Synchronous compatibility
@@ -1269,9 +1273,12 @@ retain their existing host-clock behavior.
 
 ## PostgreSQL schema
 
-The normalized schema is defined in `postgres/schema.ts` and summarized in
-[Data Model](../data-model.md). The authoritative tables are:
+The normalized schema is defined in `postgres/schema.ts` together with companion
+modules `groupSchema.ts`, `eventJournalSchema.ts`, and `eventRetentionSchema.ts`,
+and summarized in [Data Model](../data-model.md). The authoritative tables and
+sequences are:
 
+- `bunqueue_schema_migrations`: recorded schema version markers;
 - `bunqueue_jobs`: job payload/state, scheduling fields, deduplication,
   parent/group links, lease fencing, terminal/DLQ state, and row version;
 - `bunqueue_dependencies`, `bunqueue_completions`, `bunqueue_flow_failures`, and
@@ -1280,21 +1287,25 @@ The normalized schema is defined in `postgres/schema.ts` and summarized in
   `(namespace, completed_at DESC, job_id DESC)` indexes for queue invalidation
   and bounded newest-first retention;
 - `bunqueue_queue_state`: shared pause, rate, concurrency, stall and DLQ policy;
+- `bunqueue_group_state` and `bunqueue_group_order_seq` (`groupSchema.ts`):
+  durable per-group rate/concurrency/pause state and the `BIGINT CACHE 1`
+  group-admission ordering sequence;
 - `bunqueue_crons`, `bunqueue_workers`, and `bunqueue_brokers`: distributed
   runtime coordination;
 - `bunqueue_job_logs`, `bunqueue_metric_buckets`, and
-  `bunqueue_metric_totals`: durable observability; and
+  `bunqueue_metric_totals`: durable observability;
 - `bunqueue_events`: ordered invalidation and event replay;
-- `bunqueue_event_retention_state` and `bunqueue_event_retention_deltas`:
-  consolidated per-queue retained-event counts plus exact transaction-private
-  changes used to avoid repeated window scans; and
+- `bunqueue_event_retention_state` and `bunqueue_event_retention_deltas`
+  (`eventRetentionSchema.ts`): consolidated per-queue retained-event counts plus
+  exact transaction-private changes used to avoid repeated window scans;
 - `bunqueue_event_prune_watermarks`: per-queue proof that retained history has a
   gap requiring an authoritative refresh for brokers behind that watermark, plus
   the carried-forward frontier of commits that pruned their own events; and
-- `bunqueue_event_commit_seq` and `bunqueue_event_commits`: the deferred commit
-  sequence and immutable commit envelopes used by replay. The sequence is fixed
-  at `CACHE 1`; a namespace advisory lock prevents connection-local allocation
-  order from diverging from same-namespace commit order.
+- `bunqueue_event_commit_seq` and `bunqueue_event_commits`
+  (`eventJournalSchema.ts`): the deferred commit sequence and immutable commit
+  envelopes used by replay. The sequence is fixed at `CACHE 1`; a namespace
+  advisory lock prevents connection-local allocation order from diverging from
+  same-namespace commit order.
 
 Job/options/results/policies are MessagePack `BYTEA` values. Indexed scalar
 columns are duplicated beside the payload for locking, filtering, and ordering.
@@ -1509,7 +1520,8 @@ uses dependency-ID and queue-name pairs whose legacy hashes collide on every
 supported PostgreSQL major; same logical identities still coordinate while the
 distinct colliding identities remain independent.
 
-Six dedicated fast-check files add 24 property campaigns over arbitrary JSON,
+Six dedicated fast-check files add 23 property campaigns (plus 2 deterministic
+destructive regressions) over arbitrary JSON,
 batch admission, custom-ID and deduplication races, ordering, dependency fan-in,
 conflict fallback, competing claims, global concurrency/rate/group ownership,
 generated lifecycle histories, retries/DLQ, lease fencing, TTL, progress-message
@@ -1539,8 +1551,8 @@ limits, pause/resume visibility, and authoritative counts on every broker. It
 then sends `SIGKILL` to a broker holding 24 leases: the three survivors must
 recover and complete all 120 jobs exactly once, while PostgreSQL fencing rejects
 the crashed generation's stale batch ACK. The dedicated GitHub Actions matrix
-runs the complete `test/postgres-*.test.ts` set against
-`postgres:18.6-alpine`, `postgres:17-alpine`, and `postgres:16-alpine`.
+runs the complete `test/postgres-*.test.ts` and `test/repro-postgres-*.test.ts`
+set against `postgres:18.6-alpine`, `postgres:17-alpine`, and `postgres:16-alpine`.
 The `postgres:15-alpine` entry was removed: PostgreSQL 15 is no longer tested.
 
 A separate manual Kubernetes campaign on 2026-08-27 used a fresh kind v0.33.0
@@ -1590,10 +1602,10 @@ Timer and duration safety has database-free repros that run in the ordinary
   no longer block the queue head; `timeout: 0` means no timeout for claims,
   renewals, and recovery; any lock TTL or renewal duration, and the longest
   configured lease, write a readable deadline.
-- `test/postgres-timers-manager.test.ts`: a `NaN` or infinite pull timeout is
-  rejected before any claim; a long pull with a poll interval beyond the native
-  limit waits instead of re-claiming yet still wakes for a new job; shutdown
-  cancels a pending queue-refresh wait.
+- `test/postgres-timers-manager.test.ts`: a `NaN` pull timeout performs one
+  claim with no wait and an infinite one polls until aborted; a long pull with a
+  poll interval beyond the native limit waits instead of re-claiming yet still
+  wakes for a new job; shutdown cancels a pending queue-refresh wait.
 - `test/repro-postgres-timers-session-timeouts.test.ts`: a programmatic session
   timeout of `0`, a negative or sub-millisecond value, `NaN`, an infinity or a
   value above `2147483647` throws a `RangeError` naming the setting (a store is
@@ -1614,12 +1626,13 @@ Timer and duration safety has database-free repros that run in the ordinary
   `NaN` or an infinite lease or delay reject with the base engine's messages and
   change nothing, while every finite value keeps the base engine's result (a lease
   of 0 is granted, a `NaN` or negative wait means no wait, a delay of `0` means now).
-- `test/postgres-timers-setter-validation.test.ts`: `changePriority` (plain,
-  grouped and missing jobs), `updateProgress`, `updateJobData` and
-  `clearLogsDurable` reject a `NaN`, fractional or out-of-range value and an
-  oversized or unserializable payload with exactly the message an in-memory
-  `QueueManager` gives for the same call, and leave the job and its logs
-  unchanged.
+- `test/postgres-timers-setter-validation.test.ts`: pins 2.9.10-compatible setter
+  parity with an in-memory `QueueManager`. `changePriority` (plain, grouped, and
+  missing jobs) rejects `NaN` while accepting finite values (`-1`, `1.5`, `2.5`,
+  `2_097_152`, `5e9`), `updateProgress` normalizes `NaN`/`'50'`/`true` without
+  throwing, `updateJobData` rejects unserializable payloads (circular / BigInt)
+  while accepting oversized payloads, and `clearLogsDurable` rejects `NaN` while
+  accepting finite numbers (`1_000_001`, `2.5`, `-1`).
 
 ### Native diagnostic benchmark
 
@@ -1882,21 +1895,21 @@ evidence, not a capacity benchmark.
 
 ## Related docs
 
-- [Executable PostgreSQL multi-broker example](../../examples/postgres-multibroker/README.md)
-  — disposable PostgreSQL 18.6, three active brokers, four asserted public-SDK
+- [Executable PostgreSQL multi-broker example](../../examples/postgres-multibroker/README.md):
+  disposable PostgreSQL 18.6, three active brokers, four asserted public-SDK
   scenarios, bounded HTTP/polling/scenario waits, behaviorally enforced shared
   concurrency and fixed-window rate limits, priority/delay scheduling, and
   multi-phase application plus container/network/volume/image teardown. A
   forced-timeout campaign and focused fake-Docker regressions prove the failure
   path. The user-facing walkthrough and validation report start at
   `/examples/postgres-multibroker/`.
-- [Persistence](./persistence.md) — unchanged SQLite engine.
-- [Configuration & Entrypoint](./configuration.md) — driver resolution and
+- [Persistence](./persistence.md): unchanged SQLite engine.
+- [Configuration & Entrypoint](./configuration.md): driver resolution and
   bootstrap selection.
-- [TCP Server Command Handlers](./tcp-server-handlers.md) — async durable handler
+- [TCP Server Command Handlers](./tcp-server-handlers.md): async durable handler
   adapters.
-- [Data Model](../data-model.md) — PostgreSQL tables, indexes, and lease fields.
-- [Shared Timers & Durations](./shared-timers.md) — the timers behind the
+- [Data Model](../data-model.md): PostgreSQL tables, indexes, and lease fields.
+- [Shared Timers & Durations](./shared-timers.md): the timers behind the
   runtime cadences, retry delays, and long-poll waits.
-- [Architecture](../architecture.md) — single-broker SQLite and multi-broker
+- [Architecture](../architecture.md): single-broker SQLite and multi-broker
   PostgreSQL deployment topologies.

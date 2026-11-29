@@ -1,6 +1,6 @@
 # Scheduler & Cron
 
-> **Category:** Scheduling · **Source:** `src/infrastructure/scheduler/cron/`, `src/infrastructure/scheduler/cronParser.ts`, `src/domain/types/cron.ts`, `src/client/queue/scheduler.ts`, `src/client/queue/schedulerPagination.ts`
+> **Category:** Scheduling · **Source:** `src/infrastructure/scheduler/cron/`, `src/infrastructure/scheduler/cronParser.ts`, `src/domain/types/cron.ts`, `src/client/queue/scheduler.ts`, `src/client/queue/schedulerTemplate.ts`, `src/client/queue/schedulerPagination.ts`
 
 ## Purpose
 
@@ -11,38 +11,38 @@ The scheduler is the server-side engine that owns recurring/repeatable jobs ("cr
 Owns:
 
 - In-memory cron registry keyed by name, ordered by `nextRun` via a min-heap for
-  `O(k log n)` ticks (`infrastructure/scheduler/cron/runtime.ts:22-25`).
+  `O(k log n)` ticks (`infrastructure/scheduler/cron/runtime.ts:20-23`).
 - Cron expression validation, shortcut expansion, and next-run computation
   (delegated to `cronParser.ts`, which wraps `Bun.cron.parse()` and preserves
   the documented leading-seconds field).
 - Firing due crons: limit checks, overlap/`skipIfNoWorker`/`preventOverlap`
   gating, and the push callback that creates each spawned job
-  (`infrastructure/scheduler/cron/execution.ts:9-140`).
+  (`infrastructure/scheduler/cron/execution.ts:10-163`).
 - In memory/SQLite mode, persisting cron state before pushing (executions +
   `nextRun`) so a retry does not enqueue the same slot twice
-  (`infrastructure/scheduler/cron/execution.ts:69-90`). PostgreSQL instead
+  (`infrastructure/scheduler/cron/execution.ts:95-118`). PostgreSQL instead
   admits the job and advances the locked row inside one atomic transaction.
 - Restart recovery: recalculating past `nextRun` values forward and
   (optionally) skipping missed runs
-  (`infrastructure/scheduler/cron/runtime.ts:126-144`).
-- The client-side scheduler operations and name-prefixing for namespaced queues (`scheduler.ts`).
+  (`infrastructure/scheduler/cron/runtime.ts:121-150`).
+- The client-side scheduler operations and name-prefixing for namespaced queues (`scheduler.ts`, `schedulerTemplate.ts`).
 
 Does NOT own (delegated elsewhere):
 
-- The actual job push / enqueue mechanics — done via the `PushJobCallback` wired to `QueueManager.push` ([Job Lifecycle](./job-lifecycle.md), [Core Queue Engine](./core-queue-engine.md)).
-- SQLite reads/writes — the scheduler only invokes callbacks; the `cron_jobs` table, statements, and migrations live in [Persistence](./persistence.md).
+- The actual job push / enqueue mechanics: done via the `PushJobCallback` wired to `QueueManager.push` ([Job Lifecycle](./job-lifecycle.md), [Core Queue Engine](./core-queue-engine.md)).
+- SQLite reads/writes: the scheduler only invokes callbacks; the `cron_jobs` table, statements, and migrations live in [Persistence](./persistence.md).
 - **Delayed-job promotion** (a delayed one-off job becoming `waiting` when its `run_at` arrives). This is NOT handled here; it is a property of the `PriorityQueue` ordering by `runAt` and the push/dependency paths, not the cron scheduler. See [Data Structures](./data-structures.md) and [Job Lifecycle](./job-lifecycle.md).
-- Deduplication / unique-key enforcement on spawned jobs — the scheduler only supplies the `uniqueKey`/`dedup` fields; enforcement is in [Deduplication & Unique Jobs](./deduplication-and-unique.md).
-- Worker registration that `skipIfNoWorker` consults — see [Worker Registry & Management](./workers-management.md).
+- Deduplication / unique-key enforcement on spawned jobs: the scheduler only supplies the `uniqueKey`/`dedup` fields; enforcement is in [Deduplication & Unique Jobs](./deduplication-and-unique.md).
+- Worker registration that `skipIfNoWorker` consults: see [Worker Registry & Management](./workers-management.md).
 
 ## Dependencies
 
 Internal:
 
-- `src/domain/types/cron.ts` — `CronJob`, `CronJobInput`, `CronJobOptions`, `CronDedup`, `createCronJob`, `isAtLimit`.
-- `src/infrastructure/scheduler/cronParser.ts` — `validateCronExpression`, `getNextCronRun`, `getNextIntervalRun`, `expandCronShortcut` (+ unused-by-scheduler helpers `isDue`, `describeCron`).
-- `src/shared/minHeap.ts` — `MinHeap` for the next-run-ordered heap.
-- `src/shared/logger.ts` — `cronLog`.
+- `src/domain/types/cron.ts`: `CronJob`, `CronJobInput`, `CronJobOptions`, `CronDedup`, `createCronJob`, `isAtLimit`.
+- `src/infrastructure/scheduler/cronParser.ts`: `validateCronExpression`, `getNextCronRun`, `getNextIntervalRun`, `expandCronShortcut` (+ unused-by-scheduler helpers `isDue`, `describeCron`).
+- `src/shared/minHeap.ts`: `MinHeap` for the next-run-ordered heap.
+- `src/shared/logger.ts`: `cronLog`.
 - `QueueManager` wires push, persistence, and worker-presence callbacks in
   `application/queue-manager/state.ts`; dashboard wiring and the public cron
   methods live in `application/queue-manager/services.ts`.
@@ -52,7 +52,7 @@ Internal:
 
 External / runtime:
 
-- **Bun `cron`** — the native parser owns the five calendar fields, timezone,
+- **Bun `cron`**: the native parser owns the five calendar fields, timezone,
   POSIX day matching, and DST behavior. The local adapter parses only the
   optional leading seconds field; this module has no third-party dependency.
 - Bun/Node timers: `setTimeout` (precise wake) + `setInterval` (60s safety fallback).
@@ -60,7 +60,7 @@ External / runtime:
 
 ## Public Interface
 
-### Server-side class — `CronScheduler` (`cronScheduler.ts:10`)
+### Server-side class: `CronScheduler` (`cronScheduler.ts:10`)
 
 `CronScheduler` is the public façade over `CronExecution` and `CronRuntime`;
 the callbacks and registry methods below live in `cron/runtime.ts`, while
@@ -129,7 +129,7 @@ Queue.getJobSchedulers(start?, end?, asc?): Promise<SchedulerInfo[]>;
 Queue.getJobSchedulersCount(): Promise<number>;
 ```
 
-`RepeatOpts` (`scheduler.ts:40-55`): `pattern?`, `every?`, `limit?`, `immediately?`, `count?`, `prevMillis?`, `offset?`, `jobId?`, `timezone?`, `skipMissedOnRestart?`, `skipIfNoWorker?`, `preventOverlap?`. `limit` is forwarded to the cron definition as `maxLimit` (the run cap; see #111) and echoed back on `SchedulerInfo.limit`. (`count`, `prevMillis`, `offset`, `jobId` are still accepted for BullMQ shape compatibility but have no cron-side equivalent, so they are not forwarded.)
+`RepeatOpts` (`scheduler.ts:47-63`): `pattern?`, `every?`, `limit?`, `immediately?`, `count?`, `prevMillis?`, `offset?`, `jobId?`, `timezone?`, `skipMissedOnRestart?`, `skipIfNoWorker?`, `preventOverlap?`. `limit` is forwarded to the cron definition as `maxLimit` (the run cap; see #111) and echoed back on `SchedulerInfo.limit`. (`count`, `prevMillis`, `offset`, `jobId` are still accepted for BullMQ shape compatibility but have no cron-side equivalent, so they are not forwarded.)
 
 `getJobSchedulers` orders definitions by their next execution time. `start` and
 `end` are zero-based inclusive offsets (`end: -1` means the end of the list),
@@ -137,7 +137,7 @@ and `asc` defaults to `false`, matching BullMQ. Equal execution times use the
 scheduler ID as a deterministic tie-breaker in the requested direction. The
 same client-side range operation is applied to embedded and TCP results.
 
-### Simple-mode helpers (`src/client/bunqueue.ts:58-90`)
+### Simple-mode helpers (`src/client/bunqueue.ts:59-91`)
 
 ```typescript
 Bunqueue.cron(id, pattern, data?, opts?: { timezone?; limit?; jobOpts? }): Promise<SchedulerInfo | null>;
@@ -145,7 +145,7 @@ Bunqueue.every(id, intervalMs, data?, opts?: { limit?; jobOpts? }): Promise<Sche
 Bunqueue.removeCron(id); Bunqueue.listCrons();
 ```
 
-Both delegate to `Queue.upsertJobScheduler` — `cron` sets `pattern`, `every` sets the `every` interval.
+Both delegate to `Queue.upsertJobScheduler`: `cron` sets `pattern`, `every` sets the `every` interval.
 
 ### Completion-chained repeats (`Queue.add`)
 
@@ -182,10 +182,10 @@ broker restart.
 
 ### TCP commands handled
 
-- `Cron` — create/upsert a cron (`handlers/cron.ts:13-65`, routed at `handler-routes/control.ts:93-106`).
-- `CronGet` — fetch one cron by name (`handlers/cron.ts:68-92`).
-- `CronDelete` — remove a cron (`handlers/cron.ts:95-103`).
-- `CronList` — list all crons (`handlers/cron.ts:106-127`).
+- `Cron`: create/upsert a cron (`handlers/cron.ts:37-86`, routed at `handler-routes/control.ts:113-130`).
+- `CronGet`: fetch one cron by name (`handlers/cron.ts:89-104`).
+- `CronDelete`: remove a cron (`handlers/cron.ts:107-120`).
+- `CronList`: list all crons (`handlers/cron.ts:123-137`).
 
 Command shapes in `src/domain/types/commands/cron.ts:4-33`.
 
@@ -198,7 +198,7 @@ Command shapes in `src/domain/types/commands/cron.ts:4-33`.
   through broker A is visible immediately from broker B even before its local
   compatibility snapshot catches up. Memory/SQLite keeps the synchronous local
   scheduler list.
-- CLI: `bunqueue cron list | add | delete` (`cli/commands/cron.ts`). `add` requires `--queue` + `--data` and one of `--schedule`/`--every`; rejects `--every <= 0` and `--max-limit < 0` (`cron.ts:55-89`).
+- CLI: `bunqueue cron list | add | delete` (`cli/commands/cron.ts`). `add` requires `--queue` + `--data` and one of `--schedule`/`--every`; rejects `--every <= 0` and `--max-limit < 0` (`cli/commands/cron.ts:53-95`).
 - MCP tools `bunqueue_add_cron` / `bunqueue_list_crons` /
   `bunqueue_get_cron` / `bunqueue_delete_cron` (`mcp/tools/cronTools.ts`).
 
@@ -207,9 +207,10 @@ Command shapes in `src/domain/types/commands/cron.ts:4-33`.
 `cron:created`, `cron:updated`, `cron:deleted` (from the TCP handler),
 `cron:fired`, `cron:skipped` (reason `no-worker` or `overlap`), and
 `cron:missed` (persist or push failure, or a non-finite `nextRun` rescheduled by
-`repairNextRun`, with an `error` naming the old value and the new slot) —
-`infrastructure/scheduler/cron/execution.ts:47-101,120-140` and
-`handlers/cron.ts:39-45,95-102`.
+`repairNextRun`, with an `error` naming the old value and the new slot):
+`infrastructure/scheduler/cron/execution.ts:73-163`,
+`infrastructure/scheduler/cron/runtime.ts:221-225`, and
+`handlers/cron.ts:64-70,114`.
 
 ## Data Models
 
@@ -234,28 +235,32 @@ Canonical definition is `CronJob` (`src/domain/types/cron.ts:31-56`). See [data-
 
 `CronJobOptions` (`cron.ts:20-28`): `maxAttempts`, `backoff`, `timeout`, `delay`,
 `stallTimeout`, `removeOnComplete`, `removeOnFail`. `SchedulerInfo`
-(`scheduler.ts:64-72`): `{ id, name, next, pattern?, every?, limit? }`
+(`scheduler.ts:65-73`): `{ id, name, next, pattern?, every?, limit? }`
 (`limit` = the persisted `maxLimit` run cap, `undefined` when unlimited; #111).
-The `cron_jobs` SQLite table is defined at `schema.ts:125-144`; migrations 6,
+The `cron_jobs` SQLite table is defined at `schema.ts:135-153`; migrations 6,
 8-10, 12, and 32 added deduplication, skip/overlap policy, job options, and the
 first-class spawned-job name.
 
 ## Business Logic / Control Flow
 
-### Add / upsert (`add`, `cron/runtime.ts:79-107`)
+### Add / upsert (`add`, `cron/runtime.ts:82-102`)
 
 1. Before orphan cleanup or state/storage mutation (`assertValidCronInput`,
-   `cron/validation.ts`), reject a supplied `repeatEvery` unless it is a positive
-   safe integer of at most `MAX_JOB_DURATION_MS` (4,320,000,000,000,000 ms, which
-   keeps every nextRun a valid date); reject if neither timing field is set; validate
+   `cron/validation.ts:46-53`), reject a supplied `repeatEvery` unless it is a positive
+   safe integer of at most `MAX_JOB_DELAY_MS` (alias of `MAX_JOB_DURATION_MS`,
+   4,320,000,000,000,000 ms, `cron/validation.ts:26`, which keeps every `nextRun`
+   a valid date); reject if neither timing field is set; validate
    the spawned-job options with the PUSH rules (`validateJobOptions`, see
    [Job Options Validation](./job-options-validation.md)), which refuse only what no
    job can run with, so every template 2.9.10 stored and ran is accepted:
    `priority`, `dedup.ttl`, and the applied template fields `maxAttempts`,
    `backoff`, `timeout`, `delay`, `stallTimeout`, reported with a `jobOptions.`
    prefix (`jobOptions.timeout must be a finite number`; a negative template `delay`
-   is accepted and each spawned job treats it as 0, a `backoff` object without `delay`
-   uses the 1000 ms default base); and validate the
+   is accepted and `jobRunDelay` in `src/domain/job/options.ts:211-219` keeps a
+   past `runAt = createdAt + delay` clamped to `±MAX_JOB_DURATION_MS` so the
+   spawned job sorts ahead of later ready jobs, while readback `delay` reports 0
+   via `effectiveJobDelay` at `options.ts:226-228`; a `backoff` object without
+   `delay` uses the 1000 ms default base); and validate the
    expanded calendar expression plus IANA timezone. For compatibility, a valid
    `schedule` takes precedence when both fields are supplied. Unknown template
    keys stay ignored. Persisted definitions are not re-validated against the
@@ -270,9 +275,9 @@ first-class spawned-job name.
 3. Compute `nextRun` via `getNextCronRun` (cron) or `getNextIntervalRun` (interval) from `now`.
 4. `createCronJob` builds the immutable record. If a cron with the same name
    exists, **preserve its `executions`** and clear `lastFiredAt` for that name
-   (`cron/runtime.ts:94-99`, fixes H10).
+   (`cron/runtime.ts:90-94`, fixes H10).
 5. `immediately` sets `nextRun = now` **only on first creation**, never on
-   upsert (so it doesn't clobber restart-skip logic) (`cron/runtime.ts:100`).
+   upsert (so it doesn't clobber restart-skip logic) (`cron/runtime.ts:95`).
 6. Assign a fresh `generation`, store in map + heap, then `scheduleNext()`.
 
 When `preventOverlap` is set, `addCron` can remove a queued generation with
@@ -290,18 +295,18 @@ absolute `nextRun`; it does not persist, increment, or push.
 This prevents Bun from coercing a far-future timer to `1ms` and hot-looping.
 The timer is rearmed after every mutation (add/remove/load/tick).
 
-### Tick / fire (`tick`, `cron/execution.ts:9-108`)
+### Tick / fire (`tick`, `cron/execution.ts:11-145`)
 
 1. Drain heap entries whose `nextRun <= now` (`O(k log n)`).
 2. Skip stale entries (generation mismatch from a removed/updated cron).
 3. If `isAtLimit`, mark for removal from the map and drop.
 4. **Compute `newExecutions` and `newNextRun` before pushing.** Interval crons anchor `newNextRun` to the _scheduled_ slot, not wall-clock now, so a slow job does not cumulatively drift the schedule (M4).
-5. **Skip gating BEFORE the budget increment** (`getSkipReason`): `skipIfNoWorker` (no workers registered for the queue → reason `no-worker`) and overlap detection (last fire for this name within `interval * 0.8`, `interval = repeatEvery ?? 60000` → reason `overlap`). A skipped fire advances `nextRun` (persist best-effort, in-memory always) and emits `cron:skipped`, but does **not** touch `executions`: skips never consume the `maxLimit` budget. Before this ordering, a `skipIfNoWorker` cron with no worker burned its entire budget with zero deliveries. Corollary: a `skipIfNoWorker` cron with a `maxLimit` whose queue never gets a worker defers forever — it never increments, never reaches its cap, and never self-removes; it keeps waking the scheduler once per interval until a worker appears or the cron is deleted.
+5. **Skip gating BEFORE the budget increment** (`getSkipReason`, `cron/execution.ts:147-155`): `skipIfNoWorker` (no workers registered for the queue → reason `no-worker`) and overlap detection (last fire for this name within `interval * 0.8`, `interval = repeatEvery ?? 60000` → reason `overlap`). A skipped fire advances `nextRun` (persist best-effort, in-memory always) and emits `cron:skipped`, but does **not** touch `executions`: skips never consume the `maxLimit` budget. Before this ordering, a `skipIfNoWorker` cron with no worker burned its entire budget with zero deliveries. Corollary: a `skipIfNoWorker` cron with a `maxLimit` whose queue never gets a worker defers forever; it never increments, never reaches its cap, and never self-removes, waking the scheduler once per interval until a worker appears or the cron is deleted.
 6. **Persist state first** (`persistCron` with `newExecutions`). If persist throws: emit `cron:missed`, do **not** push, re-insert to retry next tick.
 7. Update in-memory `executions`/`nextRun`, then `fireCronJob`. If the push throws: state was already persisted, the job for this slot is lost, emit `cron:missed`, re-insert to continue (no duplicate on retry).
 8. Re-insert processed entries, delete limit-reached names, `scheduleNext()`.
 
-### Fire (`fireCronJob`, `cron/execution.ts:120-140`)
+### Fire (`fireCronJob`, `cron/execution.ts:157-163`)
 
 - Skip decisions live in `getSkipReason` (see tick step 5), not here: by the time `fireCronJob` runs the push is committed.
 - **`preventOverlap`**: when no explicit `uniqueKey`, auto-derives `cron:<name>` so the dedup layer blocks a new push while the prior job is still active.
@@ -311,21 +316,24 @@ The timer is rearmed after every mutation (add/remove/load/tick).
   retry policy on recovery, including older in-flight ticks.
 - Push with `data`, `priority`, `uniqueKey`, `dedup`, and the `jobOptions` subset; record `lastFiredAt`; emit `cron:fired`.
 
-### Restart recovery (`load`, `cron/runtime.ts:121-146`)
+### Restart recovery (`load`, `cron/runtime.ts:121-150`)
 
 For each loaded cron, if `nextRun > 0` and (`skipMissedOnRestart || skipIfNoWorker`) and `nextRun < now`, recompute `nextRun` forward and persist it (fixes #73). Since `skipMissedOnRestart` defaults to `true`, missed runs are skipped by default. Only entries with finite `nextRun > 0` (or a non-finite `nextRun` repaired by `repairNextRun`) are inserted into the heap; persisted exhausted schedules (`nextRun <= 0`) stay listed without entering `cronHeap` or re-firing on restart. Heap is rebuilt with `buildFrom` in `O(n)`.
 
-In PostgreSQL mode, startup reconciliation runs only when the namespace has no
-other active broker. It collapses an overdue skipped schedule to its next future
-slot, preventing a newly added broker from consuming another broker's schedule.
-Due rows are locked with `SKIP LOCKED`; `skipIfNoWorker` reads the shared worker
-table, and expired/shutdown `preventOverlap` generations are discarded instead
-of requeued. See
+In PostgreSQL mode, startup reconciliation (`reconcilePostgresCronsOnStartup`,
+`src/infrastructure/persistence/postgres/crons.ts:126-167`) runs on the oldest
+live broker for the namespace, elected under a transaction advisory lock via
+`ORDER BY started_at, broker_id, session_id NULLS FIRST`. It collapses an
+overdue skipped schedule to its next future slot, preventing a newly added
+broker from resetting another broker's schedule. Due rows are locked with
+`SKIP LOCKED`; `skipIfNoWorker` reads the shared worker table, and
+expired/shutdown `preventOverlap` generations are discarded instead of
+requeued. See
 [PostgreSQL 16–18 Multi-Broker Persistence](./postgres-multibroker.md).
 
 ### Client upsert mapping (`upsertJobScheduler`, `scheduler.ts`)
 
-Builds cron `data` from the template (`buildCronData`), merges queue `defaultJobOptions` under per-scheduler `opts` into `CronJobOptions` (`buildCronJobOptions`, issue #86), extracts dedup from `opts.deduplication`, derives spawned-job `priority` from `opts.priority`/queue default (carried on the top-level field the handler reads), and namespaces the id via `toCronName`. Embedded mode calls `manager.addCron` (timezone defaults to `'UTC'`); TCP mode sends the `Cron` command. An invalid schedule or template throws the same message in both modes: embedded from `addCron`, TCP from the broker's `{ ok: false, error }` (it used to return `null`). The template helpers live in `schedulerTemplate.ts`. `removeJobScheduler`/`getJobScheduler(s)` mirror this over `CronDelete`/`CronList`.
+Builds cron `data` from the template (`buildCronData`), merges queue `defaultJobOptions` under per-scheduler `opts` into `CronJobOptions` (`buildCronJobOptions`, issue #86), extracts dedup from `opts.deduplication`, derives spawned-job `priority` from `opts.priority`/queue default (carried on the top-level field the handler reads), and namespaces the id via `toCronName`. Embedded mode calls `manager.addCron` (timezone defaults to `'UTC'`); TCP mode sends the `Cron` command. A refused schedule or invalid template keeps the 2.9.10 reporting contract (`scheduler.ts:91-96,126,146`, `schedulerTemplate.ts:50-51`): embedded mode throws the validation error (from `cronTemplateOptionsError` or `addCron`), while TCP mode resolves `null` on an invalid template or `{ ok: false }` broker response so 2.9.10 boot code checking for `null` continues to work. The template helpers live in `schedulerTemplate.ts`. `removeJobScheduler`/`getJobScheduler(s)` mirror this over `CronDelete`/`CronList`.
 The immediate upsert result preserves the scheduler's normalized `pattern` or
 `every` field and exact `nextRun`. Embedded mode uses the `CronJob` returned by
 `manager.addCron`; TCP uses the broker's nested `cron` response. Both therefore
@@ -338,12 +346,12 @@ schedules as 60-second intervals.
 - **Lazy deletion via generation numbers**: `remove`/upsert just bumps the map;
   stale heap entries are detected by generation mismatch and skipped/popped in
   `scheduleNext`/`tick`, giving `O(1)` removal without heap rebuilds
-  (`cron/runtime.ts:95-115,146-168`, `cron/execution.ts:16-22`).
+  (`cron/runtime.ts:97-111,152-185`, `cron/execution.ts:41-42`).
 - **Persist-before-push ordering** is the cross-process invariant: persisting
   `nextRun`/`executions` before enqueuing means a crash between the two yields
   at most a lost job for that slot, never a duplicate
-  (`cron/execution.ts:69-90`).
-- Cron names are a **global PRIMARY KEY** (`schema.ts:104`). The client prefixes scheduler ids with `prefixKey` so two queues with different prefixes cannot collide (`scheduler.ts:21-37`).
+  (`cron/execution.ts:95-118`).
+- Cron names are a **global PRIMARY KEY** (`schema.ts:136`). The client prefixes scheduler ids with `prefixKey` so two queues with different prefixes cannot collide (`scheduler.ts:25-37`).
 - `preventOverlap`/overlap-window guard against concurrent in-flight runs of the same cron across workers; enforcement is via uniqueKey dedup in the push path.
 
 ## Edge Cases & Failure Modes
@@ -351,9 +359,9 @@ schedules as 60-second intervals.
 - **Persist failure** → job not pushed, `cron:missed` emitted, and if any cron failed to persist during a tick pass, `persistBackoffUntil` delays automatic timer re-arming by 1,000 ms (not cleared by another cron succeeding in the same pass), preventing a 0 ms CPU spin while preserving the scheduled `nextRun` slot for retry without duplicates.
 - **Concurrent ticks & generation isolation** → `CronExecution.tick()` serializes overlapping invocations (`ticking`/`pendingTick`). `fireCronJob` writes `lastFiredAt` and `runTickPass` re-inserts heap entries only if the cron's generation still matches, and `add()` clears `lastFiredAt` unconditionally so a remove-while-firing followed by re-add cannot trigger a false `'overlap'` skip. Exhausted schedules producing or loading a non-positive `nextRun` are kept out of `cronHeap` so they never spin or re-fire.
 - **Push failure** → state already persisted, slot's job lost, `cron:missed` emitted, scheduling continues.
-- **`maxLimit` exhaustion** → cron removed from the in-memory map on the tick that would exceed it (`isAtLimit`); `0`/negative limits are normalized to "unlimited" everywhere (`cron.ts:97-99`, `cli/commands/cron.ts:81-89`).
+- **`maxLimit` exhaustion** → cron removed from the in-memory map on the tick that would exceed it (`isAtLimit`); `0`/negative limits are normalized to "unlimited" everywhere (`cron.ts:122-124`, `cli/commands/cron.ts:87-95`).
 - **Timer drift / missed `setTimeout`** → the 60s `SAFETY_FALLBACK_MS` interval
-  re-runs `tick` as a backstop (`cron/runtime.ts:17-18,58-65`).
+  re-runs `tick` as a backstop (`cron/runtime.ts:16,59-66`).
 - **Far-future timer** → delays above the runtime's signed 32-bit timer ceiling
   are chunked without changing the persisted absolute `nextRun`; no early
   execution or 1ms hot loop occurs.
@@ -381,24 +389,24 @@ schedules as 60-second intervals.
   prevents past-due or zero-delay hot loops and unusable persisted definitions.
 - **Restart with past `nextRun`** → recalculated forward; missed runs skipped by default (`skipMissedOnRestart` default `true`).
 - **Upsert preserves `executions`** and resets `lastFiredAt` (H10) so a redefined cron isn't blocked by the prior definition's last fire.
-- **#103 (fixed 2.8.14)**: with `skipIfNoWorker: true`, after a TCP reconnect the cron silently stops firing if the worker is not re-registered — `fireCronJob` sees no worker and emits `cron:skipped` instead of pushing. The fix re-registers workers on reconnect; `Worker.resume()` alone does not recover it. Upgrade clients to ≥ 2.8.14.
+- **#103 (fixed 2.8.14)**: with `skipIfNoWorker: true`, after a TCP reconnect the cron silently stops firing if the worker is not re-registered: `getSkipReason` in `runTickPass` (`cron/execution.ts:73-93,147-155`) sees no worker and emits `cron:skipped` instead of pushing. The fix re-registers workers on reconnect; `Worker.resume()` alone does not recover it. Upgrade clients to ≥ 2.8.14.
 - **No-storage mode**: with no `storage` wired, `persistCron` is null and crons
-  are purely in-memory (lost on restart) — the persist guard is skipped
-  (`cron/execution.ts:69-85`).
+  are purely in-memory (lost on restart); the persist guard is skipped
+  (`cron/execution.ts:95-113`).
 
 ## Configuration
 
-- `CronSchedulerConfig.checkIntervalMs` — **deprecated/no-op**; the scheduler
+- `CronSchedulerConfig.checkIntervalMs`: **deprecated/no-op**; the scheduler
   uses precise `setTimeout` (`types/cronScheduler.ts:4-7`,
-  `cron/runtime.ts:38-40,146-168`).
-- `SAFETY_FALLBACK_MS = 60_000` — internal constant, not env-configurable.
-- `MAX_TIMER_DELAY_MS = 2_147_483_647` — the runtime timer ceiling, shared from
+  `cron/runtime.ts:39-41,152-185`).
+- `SAFETY_FALLBACK_MS = 60_000`: internal constant, not env-configurable.
+- `MAX_TIMER_DELAY_MS = 2_147_483_647`: the runtime timer ceiling, shared from
   `src/shared/timers.ts` ([Shared Timers](./shared-timers.md)) and applied through
   `clampTimerDelay`; not env-configurable, and it does not cap cron intervals or
   persisted timestamps.
 - Per-cron knobs (via `CronJobInput`/`RepeatOpts`): `schedule`/`repeatEvery`, `timezone` (embedded default `'UTC'`), `priority`, `maxLimit`, `uniqueKey`/`dedup`, `skipMissedOnRestart` (default `true`), `skipIfNoWorker` (default `false`), `preventOverlap` (default `true`), `immediately`, and `jobOptions` (`maxAttempts`/`backoff`/`timeout`/`delay`/`stallTimeout`/`removeOnComplete`/`removeOnFail`).
 - Queue-level `defaultJobOptions` feed `buildCronJobOptions` as the base,
-  overridden by the per-scheduler template `opts` (`scheduler.ts:85-99`).
+  overridden by the per-scheduler template `opts` (`schedulerTemplate.ts:31-45`).
 - Data path / persistence env vars (`BUNQUEUE_DATA_PATH`, etc.) are owned by [Configuration & Entrypoint](./configuration.md) and [Persistence](./persistence.md); this module has no dedicated env vars.
 
 ## Related Docs

@@ -34,17 +34,21 @@ structural graph change.
 | `parallel(builder)` | Requires at least one step |
 | `subWorkflow(name, inputMapper, options?)` | Result under `ctx.steps['sub:<name>']`; `options.timeout` defaults to 300000 ms and `options.pollInterval` to 100 ms |
 | `waitFor(event, { timeout? })` | Parks the run. One gate per event name, and omit `timeout` to wait indefinitely: `0` is a deadline already past |
-| `doUntil(condition, builder, { maxIterations? })` | Default 100 |
-| `doWhile(condition, builder, { maxIterations? })` | Default 100 |
-| `forEach(items, name, handler, options?)` | `items` must return an array; anything else throws. Default `maxIterations` 1000 |
+| `doUntil(condition, builder, { maxIterations? })` | Default 100. Builder must add at least one `step()` node (other node types throw); `condition` may be sync or async and must return a boolean (non-booleans throw) |
+| `doWhile(condition, builder, { maxIterations? })` | Default 100. Builder must add at least one `step()` node (other node types throw); `condition` may be sync or async and must return a boolean (non-booleans throw) |
+| `forEach(items, name, handler, options?)` | `items` must return an array; anything else throws. Accepts all `StepOptions` (`retry`, `timeout`, `compensate`, `inputSchema`, `outputSchema`) plus `maxIterations` (default 1000) |
 | `map(name, fn)` | Transform intended to be pure; no retry or timeout, but full running/completed/failed records and step events |
 | `pivot()` | Point of no return; nothing is compensated once passed |
+| `revision` | Read-only string revision declared in the constructor (defaults to `"1"`) |
+| `seal()` | Seals the workflow definition and returns its durable structural SHA-256 hash |
+| `getStepNames()` | Returns the flat list of declared step names |
+| `getIndexedStepNames()` | Returns step names that generate indexed per-iteration records (`name:0`, `name:1`, ...) |
 
 `register()` refuses a definition that could not behave as written:
 
 - a workflow name that is already registered on this engine
 - a workflow with no steps
-- a definition whose graph hash differs from a run of the same name that is still active in the store (`WorkflowDefinitionMismatchError`; `compensation-stuck` runs do not count)
+- a definition whose graph hash differs from a run of the same name that is still active in the store: throws an `Error` with `name === 'WorkflowDefinitionMismatchError'` (the class itself is internal and not exported from `bunqueue/workflow`; `compensation-stuck` runs do not count)
 - duplicate step names
 - declaring one branch path name twice (thrown earlier, by `path()` while building)
 - a step name colliding with a loop's `name:index` namespace
@@ -81,8 +85,8 @@ given, so its jobs can still be written to that file.
 | `abandonCompensation(id)` | `Promise<void>` | Accept a partial rollback; the rest are recorded as skipped |
 | `on(type, cb)` / `onAny(cb)` | `this` | Subscribe (`off` / `offAny` to detach) |
 | `subscribe(id, cb)` | `() => void` | Follow one run; returns unsubscribe |
-| `cleanup(maxAgeMs, states?)` | `number` | Delete old executions |
-| `archive(maxAgeMs, states?)` | `number` | Move to the archive table, max 1000 per call |
+| `cleanup(maxAgeMs, states?)` | `number` | Delete old executions where `updatedAt <= now - maxAgeMs`; `states` defaults to `['completed', 'failed']` |
+| `archive(maxAgeMs, states?)` | `number` | Move executions where `updatedAt <= now - maxAgeMs` (`states` defaults to `['completed', 'failed']`) to the archive table, max 1000 per call |
 | `getArchivedCount()` | `number` | Archived row count |
 | `close(force?)` | `Promise<void>` | Shut down engine, queue and worker |
 
@@ -163,7 +167,7 @@ Independent of `failureReason`: `completed`, `not-applicable`, `stuck`. The fiel
 | Signals | `signal:received`, `signal:timeout` |
 | Rollback | `compensation:started`, `compensation:completed`, `compensation:failed`, `compensation:skipped` |
 
-Every event carries `type`, `executionId`, `workflowName`, `timestamp`. Step and compensation events add `stepName`, and `result` / `error` / `attempt` / `maxAttempts` where they apply.
+Every event carries `type`, `executionId`, `workflowName`, and `timestamp`. `WorkflowLifecycleEvent` adds `state` and optional `input`; `StepEvent` (step and compensation events) adds `stepName` and optional `result` / `error` / `attempt` / `maxAttempts`; `SignalEvent` adds `event` and optional `payload`. `WorkflowEmitter` is also exported from `bunqueue/workflow` if you need to instantiate or type an emitter directly.
 
 These are live in-process notifications, not a persisted event log. A
 subscriber attached after an event was emitted does not receive a replay; use
@@ -213,6 +217,6 @@ and emitter, so they remain distinct from queue-job state.
 | **Recovery is manual** | `engine.recover()` must be called on startup. |
 | **`close()` does not exit** | Pair it with `shutdownManager()`. |
 | **Sub-workflows are polled** | Timeout and poll interval are configurable, but the parent holds a worker slot while waiting. Timeout does not forcibly cancel a live child. |
-| **Offset pages are not snapshots** | Ordering is total (`createdAt`, then ID), but inserts between pages can shift offsets. |
+| **Offset pages are not snapshots** | Ordering is total and newest-first (`createdAt DESC`, then `id DESC`), but inserts between pages can shift offsets. |
 
 When these matter, reach for [Temporal](https://temporal.io) for multi-region HA, or [Inngest](https://www.inngest.com) for serverless-first operation. For parent/child job dependencies without rollback, bunqueue's own [Flow Producer](/guide/flow/) is lighter than a workflow.

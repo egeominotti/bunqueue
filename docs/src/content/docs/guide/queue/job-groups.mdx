@@ -149,13 +149,15 @@ await queue.resumeGroup('tenant-a');
 ```
 
 Inside a processor, apply an immediate cooldown and return the current delivery
-to waiting with `await worker.rateLimitGroup(job, 30_000)`. This manual deadline
-works even when the Worker has no `group.limit` default. The stored
-`setGroupRateLimit` override above is different: it customizes a configured
-fixed-window default and has no effect when all Workers omit that default.
-The broker installs the manual deadline before moving the active delivery back
-to waiting. If the lease is stale and that move rejects, the Promise rejects but
-the group cooldown remains active.
+to waiting with `await worker.rateLimitGroup(job, 30_000)`, then immediately
+`return` or `throw Worker.RateLimitError()` (also exported as `RateLimitError`)
+so subsequent processor code does not continue running after the job has already
+been moved back to `waiting`. This manual deadline works even when the Worker
+has no `group.limit` default. The stored `setGroupRateLimit` override above is
+different: it customizes a configured fixed-window default and has no effect
+when all Workers omit that default. The broker installs the manual deadline
+before moving the active delivery back to waiting. If the lease is stale and
+that move rejects, the Promise rejects but the group cooldown remains active.
 
 ## Depth and autoscaling signals
 
@@ -171,13 +173,20 @@ const priorities = await queue.getCountsPerPriorityForGroup('tenant-a');
 `getGroupJobsCount` and `getGroupsJobsCount` count queued grouped jobs in the
 waiting, prioritized and delayed states. They exclude active jobs; add
 `getGroupActiveCount` when an autoscaler needs both backlog and in-flight work.
-`getGroupRateLimitTtl` returns the remaining window in milliseconds, `0` when
-the optional `maxJobs` threshold still has room, and `-2` when no live window
-exists.
+The optional `maxCount` parameter on `getGroupsJobsCount(maxCount?)` is accepted
+for signature compatibility and is currently ignored by both embedded mode and
+the server handler. `getGroupRateLimitTtl` returns the remaining window in
+milliseconds, `0` when the optional `maxJobs` threshold still has room, and
+`-2` when no live window exists.
 
-These are server-authoritative reads. Embedded mode maintains O(1) mirrored
-depth counters. PostgreSQL queries the durable job/group state, so a read from
-one broker includes work admitted or claimed through another.
+`getGroupJobsCount`, `getGroupsJobsCount`, `getGroupActiveCount`, and
+`getGroupRateLimitTtl` are server-authoritative reads (embedded mode maintains
+O(1) mirrored depth counters, and PostgreSQL queries the durable job/group
+state, so a read from one broker includes work admitted or claimed through
+another). By contrast, `getGroupJobs(groupId, start, end)` and
+`getCountsPerPriorityForGroup(groupId)` fetch all pending jobs of the queue
+client-side and filter in JavaScript; `getGroupJobs` treats its `end` bound as
+**inclusive** (so `(0, 99)` returns up to 100 jobs, unlike `getJobsAsync`).
 
 ## Persistence and cleanup
 

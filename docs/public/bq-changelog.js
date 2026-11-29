@@ -160,11 +160,16 @@
 
   const last90 = dated.filter((r) => now - r.time <= 90 * DAY).length;
   const stats = document.createElement('div');
-  stats.className = 'bq-cl-stats';
+  stats.className = 'bq-cl-stats not-content';
   const stat = (key, value) => {
     const cell = document.createElement('div');
-    cell.innerHTML = `<span class="bq-cl-k">${key}</span><span class="bq-cl-v"></span>`;
-    cell.querySelector('.bq-cl-v').textContent = value;
+    const k = document.createElement('span');
+    k.className = 'bq-cl-k';
+    k.textContent = key;
+    const v = document.createElement('span');
+    v.className = 'bq-cl-v';
+    v.textContent = value;
+    cell.append(k, v);
     stats.append(cell);
   };
   stat('Latest release', dated[0].version);
@@ -175,12 +180,12 @@
   // --- Controls --------------------------------------------------------------
 
   const controls = document.createElement('div');
-  controls.className = 'bq-cl-controls';
+  controls.className = 'bq-cl-controls not-content';
 
   const search = document.createElement('input');
   search.type = 'search';
   search.className = 'bq-cl-search';
-  search.placeholder = 'Search releases — version, feature, fix…';
+  search.placeholder = 'Search releases, features, fixes';
   search.setAttribute('aria-label', 'Search releases');
 
   const monthPicker = document.createElement('select');

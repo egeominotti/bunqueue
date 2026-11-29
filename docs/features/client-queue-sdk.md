@@ -37,7 +37,7 @@ Owns:
 - The stable `Queue<T>` façade and inherited capability chain under `queue/runtime/`.
 - Constructor/state wiring in `runtime/state.ts`, transport cleanup in `runtime/connection.ts`, and per-concern contexts consumed by thin operation modules.
 - Job-add option translation: merging `defaultJobOptions`, injecting `__parentId`/`__parentQueue` into data, mapping public `JobOptions` to the embedded `manager.push` shape and to the compacted `PUSH`/`PUSHB` wire payload (`add.ts`).
-- Constructing the public `Job<T>` object via three builders — `createJobProxy` (TCP single add), `createSimpleJob` (embedded + TCP query results), and `toPublicJob`/`createPublicJob` (`jobProxy.ts`, `jobConversion.ts`). Conversion helpers receive grouped presentation metadata, including the effective `group.priority`, so name, data, priority, result, failure, token, and serialization fields cannot drift between construction paths.
+- Constructing the public `Job<T>` object via three builders: `createJobProxy` (TCP `add` and `addBulk`), `createSimpleJob` (embedded + TCP query results), and `toPublicJob`/`createPublicJob` (`jobProxy.ts`, `jobConversion.ts`). Conversion helpers receive grouped presentation metadata, including the effective `group.priority`, so name, data, priority, result, failure, token, and serialization fields cannot drift between construction paths.
 - Auto-batching `add()` calls into `PUSHB` in TCP mode (`addBatcher.ts`).
 - Reporting the failures of fire-and-forget commands sent by the synchronous
   mutators (`backgroundCommand.ts`; see "Background command failures" below).
@@ -47,30 +47,30 @@ Owns:
 - `QueueEvents`, the read-only embedded/TCP lifecycle-event listener
   (`events.ts`, `queue-events/tcpSubscription.ts`).
 - The one job wait behind `Queue.waitJobUntilFinished` and every
-  `Job.waitUntilFinished` — jobs from `add`/`addBulk`, queries, FlowProducer,
+  `Job.waitUntilFinished`: jobs from `add`/`addBulk`, queries, FlowProducer,
   DLQ entries, and Worker/SandboxedWorker events (`client/jobWait.ts`, with
   `client/job-wait/`: `session.ts`, `readers.ts`, `managerDispatch.ts`,
   `emitterDispatch.ts`, `brokerWait.ts`, `holdLimiter.ts`, `readScheduler.ts`,
   `types.ts`; the deadline timer is `safeDeadline` from
   [`shared/timers.ts`](./shared-timers.md)).
-- BullMQ-compatible error classes `UnrecoverableError` / `DelayedError` (`errors.ts`).
+- BullMQ-compatible error classes `UnrecoverableError`, `DelayedError`, and `RateLimitError` (`errors.ts`).
 
 Does NOT own:
 
-- Job consumption / processing — see [Client SDK: Worker](./client-worker-sdk.md).
-- The actual queue engine, state transitions, and persistence — see [Core Queue Engine](./core-queue-engine.md), [Job Lifecycle](./job-lifecycle.md), [Persistence](./persistence.md). `Queue` only forwards to `getSharedManager()` (embedded) or sends commands.
-- TCP framing, pooling, reconnect, and the auto-batch transport mechanics — see [Client Transport](./client-transport.md).
-- Server-side command handling — see [TCP Server Command Handlers](./tcp-server-handlers.md).
-- DLQ, scheduler/cron, dedup, rate-limit, flow logic — delegated to sibling operation modules under `src/client/queue/` (`dlq.ts`, `scheduler.ts`, `deduplication.ts`, `rateLimit.ts`, `bullmqCompat.ts`); documented in [Dead Letter Queue](./dead-letter-queue.md), [Scheduler & Cron](./scheduler-and-cron.md), [Deduplication & Unique Jobs](./deduplication-and-unique.md), [Rate Limiting & Concurrency Control](./rate-limiting-and-concurrency.md), [FlowProducer & Job Dependencies](./flow-producer.md).
-- Store-and-forward (`forward()` returns a `Forwarder`) — see [Store-and-Forward & BullMQ Compatibility](./store-and-forward.md).
+- Job consumption / processing: see [Client SDK: Worker](./client-worker-sdk.md).
+- The actual queue engine, state transitions, and persistence: see [Core Queue Engine](./core-queue-engine.md), [Job Lifecycle](./job-lifecycle.md), [Persistence](./persistence.md). `Queue` only forwards to `getSharedManager()` (embedded) or sends commands.
+- TCP framing, pooling, reconnect, and the auto-batch transport mechanics: see [Client Transport](./client-transport.md).
+- Server-side command handling: see [TCP Server Command Handlers](./tcp-server-handlers.md).
+- DLQ, scheduler/cron, dedup, rate-limit, flow logic: delegated to sibling operation modules under `src/client/queue/` (`dlq.ts`, `scheduler.ts`, `deduplication.ts`, `rateLimit.ts`, `bullmqCompat.ts`); documented in [Dead Letter Queue](./dead-letter-queue.md), [Scheduler & Cron](./scheduler-and-cron.md), [Deduplication & Unique Jobs](./deduplication-and-unique.md), [Rate Limiting & Concurrency Control](./rate-limiting-and-concurrency.md), [FlowProducer & Job Dependencies](./flow-producer.md).
+- Store-and-forward (`forward()` returns a `Forwarder`): see [Store-and-Forward & BullMQ Compatibility](./store-and-forward.md).
 
 ## Dependencies
 
 Internal:
 
-- `getSharedManager(dataPath?, timers?)` — process-wide `QueueManager` singleton; lazily created, env-var data path resolution `BUNQUEUE_DATA_PATH > BQ_DATA_PATH > DATA_PATH > SQLITE_PATH`, with a programmatic `dataPath` override. The first effective path is canonicalized and retained; a later explicit path must identify the same database or construction throws synchronously. `timers` (`SharedManagerTimers`: `stallCheckMs`, `dlqMaintenanceMs`) is a test seam: no client code passes it, so the embedded runtime keeps the defaults (5000 ms stall sweep, 60000 ms DLQ maintenance). It applies only to the call that creates the manager and goes through the `QueueManager` period validation (an invalid value throws and creates nothing); passing it while a manager exists throws `Embedded QueueManager timers apply only when the manager is created` and leaves that manager unchanged (`test/shared-manager-timers.test.ts`). `getSharedManager` is not part of the public `bunqueue/client` exports. See [Core Queue Engine](./core-queue-engine.md), [Configuration & Entrypoint](./configuration.md).
-- `TcpConnectionPool`, `getSharedPool`, `releaseSharedPool` — TCP transport. See [Client Transport](./client-transport.md).
-- `AddBatcher` — concurrent `add()` batching into `PUSHB` (`addBatcher.ts`).
+- `getSharedManager(dataPath?, timers?)`: process-wide `QueueManager` singleton; lazily created, env-var data path resolution `BUNQUEUE_DATA_PATH > BQ_DATA_PATH > DATA_PATH > SQLITE_PATH`, with a programmatic `dataPath` override. The first effective path is canonicalized and retained; a later explicit path must identify the same database or construction throws synchronously. `timers` (`SharedManagerTimers`: `stallCheckMs`, `dlqMaintenanceMs`) is a test seam: no client code passes it, so the embedded runtime keeps the defaults (5000 ms stall sweep, 60000 ms DLQ maintenance). It applies only to the call that creates the manager and goes through the `QueueManager` period validation (an invalid value throws and creates nothing); passing it while a manager exists throws `Embedded QueueManager timers apply only when the manager is created` and leaves that manager unchanged (`test/shared-manager-timers.test.ts`). `getSharedManager` is not part of the public `bunqueue/client` exports. See [Core Queue Engine](./core-queue-engine.md), [Configuration & Entrypoint](./configuration.md).
+- `TcpConnectionPool`, `getSharedPool`, `releaseSharedPool`: TCP transport. See [Client Transport](./client-transport.md).
+- `AddBatcher`: concurrent `add()` batching into `PUSHB` (`addBatcher.ts`).
 - `resolveToken`, `Forwarder`, operation modules (`operations/*`, `stall`, `dlq`, `rateLimit`, `scheduler`, `deduplication`, `jobMove`, `jobWait`, `workers`, `bullmqCompat`).
 - `jobId()` from `src/domain/types/job` (string → internal job id), `pausedView` from `src/shared/pausedView`, `shardIndex` from `src/shared/hash`.
 
@@ -78,29 +78,32 @@ External / runtime: Bun only (`import '../require-bun'` guard in `index.ts:23`),
 
 ## Public Interface
 
-`new Queue<T>(name: string, opts: QueueOptions = {})` — exported from
+`new Queue<T>(name: string, opts: QueueOptions = {})`, exported from
 `src/client/index.ts` (and `bunqueue/client`). The server-side key is
 `prefixKey + name`; `queue.name` stays the logical name
 (`queue/runtime/state.ts`).
 
 Add (`queue/runtime/queries.ts`, `queue/operations/add/`):
 
-- `add(name: string, data: T, opts?: JobOptions): Promise<Job<T>>` — routes
+- `add(name: string, data: T, opts?: JobOptions): Promise<Job<T>>`: routes
   through `AddBatcher` unless `opts.durable` or batching is disabled.
 - `addBulk(jobs: Array<{ name; data: T; opts? }>): Promise<Job<T>[]>`
 
 Query (`queue/runtime/queries.ts`, `queue/operations/query.ts`): `getJob`,
 `getJobState`, `getChildrenValues`, `getJobs(opts?)` / `getJobsAsync(opts?)`, and
-per-state pairs `getWaiting`/`getWaitingAsync`, `getDelayed[Async]`,
-`getActive[Async]`, `getCompleted[Async]`, `getFailed[Async]`. **Sync variants
+per-state pairs `getWaiting`/`getWaitingAsync`, `getDelayed`/`getDelayedAsync`,
+`getActive`/`getActiveAsync`, `getCompleted`/`getCompletedAsync`, `getFailed`/`getFailedAsync`. **Sync variants
 return `[]` in TCP mode**; use the `Async` form over TCP.
 
 For all list methods, `end: -1` means exhaustive traversal. Embedded queries
 pass an effectively unbounded end to the manager; TCP queries page in chunks of
-1,000 until exhaustion (`queryTcpPages.ts`). Explicit finite ends retain the
-existing half-open `[start,end)` contract. Per-state aliases live in
-`queryStates.ts` so the generic conversion/query module stays within the
-repository size boundary. `getJobs[Async]({ asc: false })` applies descending
+1,000 until exhaustion (`queryTcpPages.ts`). For explicit finite ends,
+`getJobs()`/`getJobsAsync()`, the per-state aliases (`queryStates.ts`), and
+`getPrioritized()` retain the half-open `[start, end)` contract, whereas
+`getGroupJobs()` and `getWaitingChildren()` use an inclusive `[start, end]`
+slice (`end + 1`). Per-state aliases live in `queryStates.ts` so the generic
+conversion/query module stays within the repository size boundary.
+`getJobs({ asc: false })` and `getJobsAsync({ asc: false })` apply descending
 createdAt/job-id order before slicing, in both runtimes and on every TCP page.
 
 Counts (`queue/runtime/queries.ts`, `queue/operations/counts.ts`):
@@ -135,7 +138,7 @@ count), `obliterateAsync()`, `isPaused()` / `isPausedAsync()`,
 
 The async control variants resolve only after the server has processed the command; `drainAsync()`/`retryDlqAsync()`/`purgeDlqAsync()` also return the server count that the fire-and-forget forms discard (they always return 0 over TCP).
 
-`obliterateAsync()` resolves only after the server has processed the wipe. The fire-and-forget `obliterate()` gives no ordering guarantee over the multi-connection TCP pool (default 4 sockets, round-robin): a `PUSH` sent right after it can travel on a different socket, be processed first, and then be wiped by the late-arriving obliterate, even with a sleep in between, if the server event loop is busy. Await `obliterateAsync()` before enqueuing follow-up jobs on the same queue (`control.ts:44`).
+`obliterateAsync()` resolves only after the server has processed the wipe. The fire-and-forget `obliterate()` gives no ordering guarantee over the multi-connection TCP pool (default 4 sockets, round-robin): a `PUSH` sent right after it can travel on a different socket, be processed first, and then be wiped by the late-arriving obliterate, even with a sleep in between, if the server event loop is busy. Await `obliterateAsync()` before enqueuing follow-up jobs on the same queue (`control.ts:72-75`).
 
 Management (`queue/runtime/control.ts`, `queue/operations/management.ts`):
 `remove(id)` (sync) / `removeAsync(id)`, `retryJob(id)`, `retryJobs(opts?)`,
@@ -206,9 +209,10 @@ which delegates to the shared `client/jobWait.ts` (see Edge Cases).
 `moveJobToFailed(id, error)` forwards the error's stacktrace (#74) and honours
 `UnrecoverableError` (skip retry) via the shared `failWire` helper, matching the
 worker failure path. `moveJobToDelayed(id, timestamp)` takes an **absolute**
-timestamp; embedded routes waiting/active jobs via
-`changeWaitingDelay`/`changeDelay`, while the TCP path sends `MoveToDelayed`
-with `delay = max(0, timestamp - now)` and surfaces `ok:false` as an error.
+timestamp; embedded `jobMove.ts` calls `manager.changeDelay` (after `retryDlq`
+for failed jobs, and `QueueManager.changeDelay` internally dispatches queued vs
+active jobs), while the TCP path sends `MoveToDelayed` with
+`delay = max(0, timestamp - now)` and surfaces `ok:false` as an error.
 Both modes first check the arguments with the broker's validators
 (`queue/commandArgs.ts`): `moveToDelayed` needs a finite `timestamp` or its plain decimal string (a past one means
 now), `changeJobDelay`/`job.changeDelay` a finite `delay` (a negative one makes the job
@@ -239,9 +243,10 @@ embedded mode throws the reason, TCP mode resolves `null`.
 
 Stall and DLQ configuration live in `queue/runtime/configuration.ts`, backed by
 `queue/stall.ts`, `queue/dlq.ts`, and `queue/dlqOps.ts`:
-`setStallConfig[Async]`, `getStallConfig[Async]`, `setDlqConfig[Async]`,
-`getDlqConfig[Async]`, embedded snapshot reads `getDlq` / `getDlqStats`, and
-authoritative cross-runtime reads `getDlqAsync(filter?)` /
+`setStallConfig`/`setStallConfigAsync`, `getStallConfig`/`getStallConfigAsync`,
+`setDlqConfig`/`setDlqConfigAsync`, `getDlqConfig`/`getDlqConfigAsync`,
+embedded snapshot reads `getDlq` / `getDlqStats`, and authoritative
+cross-runtime reads `getDlqAsync(filter?)`, `getDlqJobsAsync(count?)`, and
 `getDlqStatsAsync`. Retry and purge have both fire-and-forget and acknowledged
 forms. Rate-limit methods include setters/removers, `rateLimit(expireTimeMs)`,
 and live getters in both runtimes. Scheduler and compatibility methods are in
@@ -282,7 +287,7 @@ Also exported: `QueuePro` (the `Queue` implementation), `QueueEventsPro` (the
 `QueueEvents` implementation), the type alias `JobPro<T>`,
 `QueueEvents<R, P>`, `QueueEventsOptions`, `QueueMetrics`,
 `QueueMetricsMeta`, `QueueMetricType`,
-`UnrecoverableError`, and `DelayedError`.
+`UnrecoverableError`, `DelayedError`, and `RateLimitError`.
 
 `new QueueEvents(name, options?)` preserves the historical no-options embedded
 default. Pass `{ embedded: false, connection }` (or simply `{ connection }`) for
@@ -290,9 +295,9 @@ broker events. TCP mode owns one dedicated authenticated subscription socket,
 re-subscribes after reconnect, filters by the prefixed queue key, and is ready
 only after the broker acknowledges `SubscribeEvents`.
 
-TCP commands emitted by this module (exact names): `PUSH`, `PUSHB`, `GetJob`, `GetState`, `GetChildrenValues`, `GetJobs`, `GetJobCounts`, `GetCountsPerPriority`, `Count`, `Pause`, `Resume`, `Drain`, `Obliterate`, `IsPaused`, `Ping`, `Cancel`, `MoveToWait`, `MoveToWaitingChildren`, `RetryDlq`, `RetryCompleted`, `GetDlqStats`, `Clean`, `Promote`, `PromoteJobs`, `Progress`, `GetLogs`, `AddLog`, `ClearLogs`, `Update`, `ChangeDelay`, `ChangePriority`, `ExtendLock`, `ACK`, `FAIL`, `MoveToDelayed`, `WaitJob`, `SetStallConfig`, `GetStallConfig`, `GetQueueLimits`, `GetGroupJobsCount`, `GetGroupsJobsCount`, `GetGroupActiveCount`, `SetGroupRateLimit`, `GetGroupRateLimit`, `RemoveGroupRateLimit`, `GetGroupRateLimitTtl`, `SetGroupConcurrency`, `GetGroupConcurrency`, `RemoveGroupConcurrency`, `PauseGroup`, `ResumeGroup`, `IsGroupPaused`, `GetDeduplicationJobId`, `RemoveDeduplicationKey`, `RemoveJobDeduplicationKey`, `ListWorkers`, `Metrics`, `TrimEvents`, `GetResult`, `GetFailedChildrenValues`, `GetIgnoredChildrenFailures`, `RemoveChildDependency`, `RemoveUnprocessedChildren`, `Discard`, `SubscribeEvents`, `UnsubscribeEvents`.
+TCP commands emitted by this module (exact names): `PUSH`, `PUSHB`, `GetJob`, `GetState`, `GetChildrenValues`, `GetJobs`, `GetJobCounts`, `GetCountsPerPriority`, `Count`, `Pause`, `Resume`, `Drain`, `Obliterate`, `IsPaused`, `Ping`, `Cancel`, `MoveToWait`, `MoveToWaitingChildren`, `SetDlqConfig`, `GetDlqConfig`, `Dlq`, `GetDlqStats`, `RetryDlq`, `PurgeDlq`, `RemoveDlqJob`, `RetryCompleted`, `Clean`, `Promote`, `PromoteJobs`, `Progress`, `GetLogs`, `AddLog`, `ClearLogs`, `Update`, `ChangeDelay`, `ChangePriority`, `ExtendLock`, `ACK`, `FAIL`, `MoveToDelayed`, `WaitJob`, `SetStallConfig`, `GetStallConfig`, `RateLimit`, `RateLimitClear`, `SetConcurrency`, `ClearConcurrency`, `GetQueueLimits`, `Cron`, `CronDelete`, `CronList`, `GetGroupJobsCount`, `GetGroupsJobsCount`, `GetGroupActiveCount`, `SetGroupRateLimit`, `GetGroupRateLimit`, `RemoveGroupRateLimit`, `GetGroupRateLimitTtl`, `SetGroupConcurrency`, `GetGroupConcurrency`, `RemoveGroupConcurrency`, `PauseGroup`, `ResumeGroup`, `IsGroupPaused`, `GetDeduplicationJobId`, `RemoveDeduplicationKey`, `RemoveJobDeduplicationKey`, `ListWorkers`, `Metrics`, `TrimEvents`, `GetResult`, `GetFailedChildrenValues`, `GetIgnoredChildrenFailures`, `RemoveChildDependency`, `RemoveUnprocessedChildren`, `Discard`, `SubscribeEvents` (`UnsubscribeEvents` is server-supported for raw clients; `QueueEvents` closes its dedicated subscription socket directly).
 
-`QueueEvents` events emitted: `waiting`, `active`, `completed`, `failed`, `progress`, `stalled`, `removed`, `delayed`, `duplicated`, `retried`, `waiting-children`, `drained`, `paused`, `resumed`, `error` (`events.ts:150`). `failed` fires for every failed attempt; its payload's `terminal` flag is `false` while a retry is pending and `true` once the job failed for good.
+`QueueEvents` events emitted: `waiting`, `active`, `completed`, `failed`, `progress`, `stalled`, `removed`, `delayed`, `duplicated`, `retried`, `waiting-children`, `drained`, `paused`, `resumed`, `error` (`events.ts:123-177`). `failed` fires for every failed attempt; its payload's `terminal` flag is `false` while a retry is pending and `true` once the job failed for good.
 
 ## Data Models
 
@@ -400,7 +405,7 @@ detached placeholders. Each of these builders, the FlowProducer job
 sends `GetJob` and returns null on `!ok`. The single `metadataFromJob` reflection
 path now supplies `attemptsMade`, `attemptsStarted`, `stalledCounter`, progress,
 priority, `processedOn`, `finishedOn`, options, stacktrace, return value, and
-failure reason to both `getJob()` and `getJobs[Async]()`. Its options come from
+failure reason to both `getJob()` and `getJobs()`/`getJobsAsync()`. Its options come from
 `buildJobOpts` (`client/jobHelpers.ts`), which reflects an object backoff as
 `{ type, delay, maxDelay? }` and adds `maxDelay` only when the job has one, so
 `job.opts.backoff` round-trips the caller's cap. Jobs delivered to a TCP worker
@@ -411,39 +416,45 @@ server already includes in every pulled job (`null` for a numeric backoff), so
 embedded and TCP mode instead of query proxies resetting lifecycle counters to
 zero.
 
-**getJobState() / mapState()** (`query.ts:169`): normalizes server/manager states — `processing → active`, `dlq → failed`, unknown → `unknown` (`query.ts:180`).
+**getJobState() / mapState()** (`query.ts:142-151`): normalizes server/manager states (`processing → active`, `dlq → failed`, unknown → `unknown`, `query.ts:153-170`).
 
 **Counts.** `getJobCounts()` returns synchronously only in embedded mode; in TCP mode it delegates to `getJobCountsAsync()` so callers get real counts, not zeros (`counts.ts:33`). Embedded applies `pausedView`: when paused, ready jobs (waiting + prioritized) are reported under `paused` to avoid double-counting (`counts.ts:44`, #92).
 
-**Stall config** (`stall.ts`): embedded writes through to `dlqOps`; TCP sends `SetStallConfig` and keeps a client-side `tcpConfigCache` so the sync `getStallConfig()` returns the last-set value (server remains source of truth; use `getStallConfigAsync()` for the authoritative value, `stall.ts:24`, `stall.ts:48`).
+**Stall config** (`stall.ts`): embedded writes through to `dlqOps`; TCP sends `SetStallConfig` and keeps a client-side `tcpConfigCache` so the sync `getStallConfig()` returns the last-set value (server remains source of truth; use `getStallConfigAsync()` for the authoritative value, `stall.ts:26`, `stall.ts:65-77`).
 
 ## Concurrency & Locking
 
 `Queue` itself takes no shard/job locks; in embedded mode all locking happens inside `QueueManager` (see [Concurrency & Locking](./concurrency-and-locking.md)). The client-side concurrency surface is the `AddBatcher`:
 
-- **Strategy** (`addBatcher.ts`): if no flush is in flight, flush immediately (zero latency for sequential `await`); if a flush is in flight, buffer until `maxSize` or a `maxDelayMs` timer fires. The window timer is a `safeTimeout`, so a `maxDelayMs` above 2^31 - 1 ms no longer fires after ~1 ms. After each flush completes, accumulated items are drained immediately (`doFlush` loops while `pending.length > 0`, `addBatcher.ts:108`).
+- **Strategy** (`addBatcher.ts`): if no flush is in flight, flush immediately (zero latency for sequential `await`); if a flush is in flight, buffer until `maxSize` or a `maxDelayMs` timer fires. The window timer is a `safeTimeout`, so a `maxDelayMs` above 2^31 - 1 ms no longer fires after ~1 ms. After each flush completes, accumulated items are drained immediately (`doFlush` loops while `pending.length > 0`, `addBatcher.ts:160-171`).
 - **In-flight tracking**: `triggerFlush` registers each flush promise in
   `inFlightFlushes`; `disconnect()` in `queue/runtime/connection.ts` calls
   `flush()` then `waitForInFlight()` before closing.
-- **`removeAsync` ordering invariant** (`management.ts:26`): the embedded path *must* await the cancellation (`removeJob` → `cancelWithOutcome` → `manager.cancel()`) because the removal happens inside an async write-lock; without the await the promise would resolve before the job is gone and cancel errors would be swallowed — divergent from the TCP path.
+- **`removeAsync` ordering invariant** (`management.ts:42-53`): the embedded path *must* await the cancellation (`removeJob` → `cancelWithOutcome` → `manager.cancel()`) because the removal happens inside an async write-lock; without the await the promise would resolve before the job is gone and cancel errors would be swallowed, diverging from the TCP path.
 
 ## Edge Cases & Failure Modes
 
 - **Durable bypass**: `opts.durable` jobs skip the `AddBatcher` in
   `queue/runtime/queries.ts` and are sent as individual `PUSH` operations.
-- **Batcher overflow**: when `pending.length >= maxPending` (default `10000`), the oldest ~10% are spliced and rejected with `"Add buffer overflow - oldest entries dropped"` (`addBatcher.ts:69`). `stop()` rejects all remaining entries with `"AddBatcher stopped"`.
+- **Batcher overflow**: when `pending.length >= maxPending` (default `10000`), the oldest ~10% are spliced and rejected with `"Add buffer overflow - oldest entries dropped"` (`addBatcher.ts:120-125`). `stop()` rejects all remaining entries with `"AddBatcher stopped"`.
 - **Error propagation**: `add`/`addBulk` throw on `!response.ok`, ensuring the
   batcher rejects queued callers (e.g. auth failure) rather than resolving them
-  with `undefined` jobs (`operations/add/single.ts:109-113`,
-  `operations/add/bulk.ts:130-133`).
+  with `undefined` jobs (`operations/add/single.ts:123-125`,
+  `operations/add/bulk.ts:142-144`).
 - **Background command failures** (`backgroundCommand.ts`): the synchronous
   mutators cannot await their round trip, so they send through
   `sendInBackground` (or `runInBackground` for embedded `cancel`/`discard`
   promises). This covers `pause`, `resume`, `drain`, `obliterate`, `remove`,
   `setStallConfig`, `setDlqConfig`, `retryDlq`, `retryDlqByFilter`, `purgeDlq`,
   `retryCompleted`, `setGlobalConcurrency`, `removeGlobalConcurrency`,
-  `setGlobalRateLimit`, `removeGlobalRateLimit`, and `job.discard()` on every job
-  builder, including DLQ entries. A rejection (broker unreachable, `Command
+  `setGlobalRateLimit`, `removeGlobalRateLimit`, plus `job.discard()` on query
+  results (`query.ts`) and DLQ entries (`dlqJobMethods.ts`), both of which forward
+  `onBackgroundError`. TCP `createJobProxy` (`job-proxy/tcp.ts`) and dual-mode
+  `createSimpleJob` (`job-proxy/simple.ts`) also route `job.discard()` through
+  `backgroundCommand.ts` (reporting via `console.error` only, without
+  `onBackgroundError`), whereas embedded `Queue.add()` (`operations/add/single.ts:109-111`)
+  and `FlowProducer` (`flowJobMoveMethods.ts:74-77`) call direct `void`
+  `discard`/`tcp.send` without `backgroundCommand.ts`. A rejection (broker unreachable, `Command
   timeout` after `commandTimeout`, `Connection pool is closed` for a call made
   after `close()`, or an embedded lock or storage error) never becomes an unhandled
   rejection, which would end a Bun process. It becomes a `BackgroundCommandError`
@@ -476,7 +487,7 @@ zero.
   newest-first one-minute buckets over identical embedded/TCP paths.
   `trimEvents(maxLength)` returns the exact number removed from that queue's
   separate persistent event journal; repeated trims are idempotent.
-- **`retryJob` state machine** (embedded, `management.ts:40`): `failed` → `retryDlq` (throws if not in DLQ), `active` → `moveActiveToWait`, `waiting`/`prioritized`/`delayed` → no-op, anything else throws. TCP path issues `MoveToWait` and throws on `ok !== true`.
+- **`retryJob` state machine** (embedded, `management.ts:58-80`): `failed` → `retryDlq` (throws if not in DLQ), `active` → `moveActiveToWait`, `waiting`/`prioritized`/`delayed` → no-op, anything else throws. TCP path issues `MoveToWait` and throws on `ok !== true`.
 - **Waiting for a job** (`client/jobWait.ts`, `client/job-wait/`):
   `Queue.waitJobUntilFinished(id, queueEvents, ttl?)` and every
   `Job.waitUntilFinished(queueEvents, ttl?)` share BullMQ v5 semantics in both
@@ -653,7 +664,7 @@ zero.
     order their waits started, a queued wait can learn of it seconds later
     (measured on a default pool, 1 s jobs: 1,000 waits p90 2.0 s and max 5.1 s,
     1,200 waits p90 2.1 s and max 5.1 s; HEAD about 0 ms, since every wait held
-    `WaitJob` on the broker) — use `QueueEvents` for high-concurrency
+    `WaitJob` on the broker); use `QueueEvents` for high-concurrency
     request/response. Outcomes without a job event (drain, obliterate, clean,
     DLQ purge) surface at the next safety-net read. After a broker outage a wait
     settles once the client has reconnected, which can lag by the reconnect
@@ -751,9 +762,9 @@ unaffected.
 `ConnectionOptions` defaults applied in `queue/runtime/state.ts` are
 `poolSize = 4` (`4` + no token ⇒ shared pool), `host = 'localhost'`, and
 `port = 6789`. Timeout, ping, pipelining, and in-flight defaults are owned by
-the transport — see [Client Transport](./client-transport.md).
+the transport; see [Client Transport](./client-transport.md).
 
-`AutoBatchOptions`: `enabled` default true for TCP / disabled for embedded (must be a boolean), `maxSize = 50` (a positive integer), `maxDelayMs = 5` (a finite number of ms >= 0).
+`AutoBatchOptions`: `enabled` defaults to `true` for TCP (ignored in embedded mode), `maxSize = 50`, `maxDelayMs = 5`. `resolveAutoBatchConfig` never throws and normalizes non-booleans, fractional or out-of-range `maxSize`, and invalid `maxDelayMs`; see the normalization rules under **Construction** above (`addBatcher.ts:45-81`).
 
 Embedded data path env precedence (via `getSharedManager`): `BUNQUEUE_DATA_PATH > BQ_DATA_PATH > DATA_PATH > SQLITE_PATH`. The environment is read only when a fresh manager is created; `shutdownManager()` resets both the manager and its path identity.
 
@@ -773,7 +784,7 @@ record holds up to `maxRemovedResults` return values at once (for example
 1,000 × 256 KB ≈ 256 MB), and `BUNQUEUE_MAX_REMOVED_RESULTS=0` restores the 2.9.13
 footprint. See [Core Queue Engine](./core-queue-engine.md#removed-result-retention).
 
-`StallConfig` defaults (TCP cache + fallback): `enabled: true`, `stallInterval: 30000`, `maxStalls: 3`, `gracePeriod: 5000` (`stall.ts:16`).
+`StallConfig` defaults (TCP cache + fallback): `enabled: true`, `stallInterval: 30000`, `maxStalls: 3`, `gracePeriod: 5000` (`stall.ts:18-23`).
 
 ## Related Docs
 

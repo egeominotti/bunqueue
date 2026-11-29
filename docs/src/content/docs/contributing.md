@@ -22,8 +22,9 @@ Be respectful and inclusive. We welcome contributors of all backgrounds and expe
 
 ### Prerequisites
 
-- [Bun](https://bun.sh) v1.4.0+
+- [Bun](https://bun.sh) v1.4.0+ (CI is pinned to `1.4.4`)
 - Git
+- Docker or OrbStack (required for `bun run test:sandbox` and `bun run test:sandbox:sdk`)
 - A GitHub account
 
 ### Setup
@@ -43,10 +44,10 @@ There are three suites. All three must pass before any change lands:
 # Unit tests (four isolated file workers)
 bun test --parallel=4
 
-# TCP integration tests (~50 suites, spawns a real server)
+# TCP integration tests (69 suites, spawns a real server)
 bun scripts/tcp/run-all-tests.ts
 
-# Embedded integration tests (~35 suites)
+# Embedded integration tests (43 suites)
 bun scripts/embedded/run-all-tests.ts
 ```
 
@@ -130,9 +131,11 @@ test: add DLQ filtering tests
    `docs/architecture.md`, `docs/data-model.md`, `docs/features/*.md`) in the
    same change as the code, and the changelog
    (`docs/src/content/docs/changelog.md`) in every commit
-5. Run `bun run test:model` for core queue changes, then the authoritative
-   `bun run test:sandbox` gate (plus `bun run test:sandbox:sdk` after any change
-   under `sdk/`), `bun run typecheck` and `bun run format:check`
+5. Run `bun run test:model` for core queue changes, `bun run test:postgres` for
+   PostgreSQL persistence changes, then the authoritative `bun run test:sandbox`
+   gate (plus `bun run test:sandbox:sdk` after any change under `sdk/`), and
+   `bun run check` (`bun run typecheck`, `bun run format:check`, and
+   `bun run check:docs-data`)
 6. Push and create a PR
 
 ### PR Template
@@ -160,12 +163,16 @@ How was this tested?
 
 ```
 src/
+├── agents/          # Durable AI agent session journal
+├── application/     # Use cases and QueueManager coordinator
+├── benchmark/       # Benchmark helpers
 ├── cli/             # CLI commands
-├── client/          # Embedded client SDK
-├── domain/          # Core business logic
-├── application/     # Use cases
-├── infrastructure/  # External services
-└── shared/          # Utilities
+├── client/          # Client SDK (embedded + TCP, Simple Mode, FlowProducer, Workflow Engine)
+├── config/          # Environment and bunqueue.config.ts resolution
+├── domain/          # Core queue data structures and domain logic
+├── infrastructure/  # Persistence (SQLite, PostgreSQL), TCP/HTTP servers, S3 backup
+├── mcp/             # Native MCP server and tool policies
+└── shared/          # Shared utilities
 ```
 
 ### Key Files

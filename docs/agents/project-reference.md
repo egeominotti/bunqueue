@@ -13,14 +13,14 @@ Client APIs (Simple Mode, Workflow Engine, Client SDK, job and worker options) a
 [client-reference.md](./client-reference.md); debug endpoints and profiling in
 [debugging.md](./debugging.md); publishing and release posts in [release.md](./release.md).
 
-High-performance job queue server for Bun. SQLite persistence, cron jobs, priorities, DLQ, S3 backups.
+High-performance job queue server for Bun. Memory or SQLite persistence, optional PostgreSQL 16-18 multi-broker persistence, cron jobs, priorities, job groups, DLQ, workflows, MCP server, and S3 backups.
 
 ## Architecture Flow
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                              CLIENT                                          │
-│  Queue.add() ─────┐                              ┌───── Worker.process()    │
+│  Queue.add() ─────┐                              ┌───── Worker (processor)  │
 │  Queue.addBulk() ─┤                              │                          │
 │                   ▼                              ▼                          │
 │            ┌──────────┐                   ┌──────────┐                      │
@@ -59,7 +59,7 @@ High-performance job queue server for Bun. SQLite persistence, cron jobs, priori
 │   │  │ WriteBuffer │───►│ SQLite   │◄───│ Recovery /  │        │           │
 │   │  │ (10ms batch)│    │ WAL Mode │    │ SQL queries │        │           │
 │   │  └─────────────┘    └──────────┘    └─────────────┘        │           │
-│   │                      Persistence                            │           │
+│   │     Persistence (or PostgreSQL 16-18 multi-broker mode)    │           │
 │   └─────────────────────────────────────────────────────────────┘           │
 │                                                                             │
 │   ┌───────────────────────────────────────────────────────────┐             │
@@ -82,18 +82,25 @@ High-performance job queue server for Bun. SQLite persistence, cron jobs, priori
 
 ```
 src/
-├── cli/              # CLI interface (commands/, client.ts, output.ts)
-├── client/           # Embedded SDK (Queue, Worker, FlowProducer, QueueGroup)
-│   ├── queue/        # Queue with DLQ, stall detection
-│   ├── worker/       # Worker with heartbeat, ack batching
-│   └── tcp/          # Connection pool, reconnection
-├── domain/           # Pure business logic (types/, queue/)
-│   └── queue/        # Shard, PriorityQueue, DlqShard, UniqueKeyManager
-├── application/      # Use cases (operations/, managers)
-│   ├── operations/   # push, pull, ack, query, queueControl
+├── agents/           # Optional provider-independent agent journal, turn, and effect helpers
+├── cli/              # CLI interface (commands/, client.ts, globalOptions.ts, output/)
+├── client/           # Embedded/TCP SDK (Queue, Worker, FlowProducer, QueueGroup, Forwarder)
+│   ├── bunqueue/     # Simple Mode (Bunqueue all-in-one wrapper)
+│   ├── queue/        # Queue operations, DLQ, stall detection, auto-batching
+│   ├── queue-events/ # Dedicated TCP event subscription adapter
+│   ├── sandboxed/    # Process-isolated SandboxedWorker
+│   ├── tcp/          # Connection pool, pipelining, reconnection, long-poll router
+│   ├── worker/       # Worker runtime, heartbeat, ack batching, rate/group limiters
+│   └── workflow/     # Saga Workflow / Engine orchestrator + SQLite store
+├── config/           # Config file loading, env/CLI resolution, and validation
+├── domain/           # Pure business logic (types/, job/, queue/, response/)
+│   └── queue/        # Shard, PriorityQueue, GroupScheduler, DlqShard, UniqueKeyManager
+├── application/      # Use cases (queue-manager/, postgres-queue-manager/, operations/, managers)
+│   ├── operations/   # push, pull, ack, query, queueControl, jobPromotion, flowPush
 │   └── *Manager.ts   # DLQ, Events, Workers, JobLogs, Stats
-├── infrastructure/   # External (persistence/, server/, scheduler/, backup/)
-└── shared/           # Utilities (hash, lock, lru, skipList, minHeap)
+├── infrastructure/   # External edges (persistence/{sqlite,postgres}, server/, scheduler/, backup/, cloud/)
+├── mcp/              # Native MCP server (stdio + Streamable HTTP, 79 primary tools, resources, prompts)
+└── shared/           # Utilities (hash, lock, rwLock, timers, durations, lru, skipList, minHeap)
 ```
 
 ## Code Guidelines
@@ -108,52 +115,65 @@ Shard count is automatically calculated based on CPU cores (power of 2, max 64):
 
 ```typescript
 // Calculated at startup based on navigator.hardwareConcurrency
-// Examples: 4 cores → 4 shards, 10 cores → 16 shards, 20 cores → 32 shards
+// Examples: 4 cores -> 4 shards, 10 cores -> 16 shards, 20 cores -> 32 shards
 const SHARD_COUNT = calculateShardCount(); // Power of 2, capped at 64
 const SHARD_MASK = SHARD_COUNT - 1;
-const shardIndex = (key: string) => fnv1aHash(key) & SHARD_MASK;
+const shardIndex = (key: string) => fnv1a(key) & SHARD_MASK;
 ```
 
 ## Lock Hierarchy (acquire in order)
 
-1. `jobIndex` → 2. `completedJobs` → 3. `shards[N]` → 4. `processingShards[N]`
+1. `jobIndex` -> 2. `completedJobs` -> 3. `shards[N]` (`shardLocks[N]`) -> 4. `processingShards[N]` (`processingLocks[N]`)
 
 ```typescript
-// CORRECT: read first, then acquire lock
+// CORRECT: read bare index first, then acquire lock via parallel shardLocks[] (RWLock)
 const completed = completedJobs.has(id);
-const shard = await shards[idx].acquire();
+await withWriteLock(shardLocks[idx], () => {
+  /* mutate shards[idx] synchronously (no await inside) */
+});
+// Or manually with acquireRead() / acquireWrite():
+const guard = await shardLocks[idx].acquireWrite();
 try {
-  /* work */
+  /* mutate shards[idx] */
 } finally {
-  shard.release();
+  guard.release();
 }
 ```
 
 ## Memory Bounds
 
-| Collection     | Max Size          | Eviction                                     |
-| -------------- | ----------------- | -------------------------------------------- |
-| completedJobs  | 50,000            | FIFO batch                                   |
-| jobResults     | 10,000            | LRU                                          |
-| jobLogs        | 10,000            | LRU                                          |
-| customIdMap    | 50,000            | LRU                                          |
-| removedResults | 1,000 (60 s TTL)  | Expired first; 10% batch at cap; memory only |
+| Collection     | Max Size          | Eviction                                      |
+| -------------- | ----------------- | --------------------------------------------- |
+| completedJobs  | 50,000            | FIFO 10% batch on insert at cap (`BoundedSet`) |
+| jobResults     | 10,000            | LRU 1 entry on insert at cap (`LRUMap`)       |
+| jobLogs        | 10,000            | LRU 1 entry on insert at cap (`LRUMap`)       |
+| customIdMap    | 50,000            | LRU 1 entry on insert at cap (`LRUMap`)       |
+| removedResults | 1,000 (60 s TTL)  | Expired first; 10% batch on insert at cap; memory only |
 
-Cleanup runs every 10s (it also purges expired `removedResults`). Evicts 10% when full.
+`completedJobs` and `removedResults` evict 10% batches on insert at cap, while `LRUMap` caches (`jobResults`, `jobLogs`, `customIdMap`) evict 1 entry at a time on insert. Periodic cleanup runs every 10s (purging expired `removedResults`, running orphan recovery, and pruning ended client deliveries).
 
 ## Environment Variables
+
+Summary subset of server environment variables (full validated reference in [Configuration & Entrypoint](../features/configuration.md) and [PostgreSQL Multi-Broker Persistence](../features/postgres-multibroker.md)):
 
 ```bash
 # Server
 TCP_PORT=6789              HTTP_PORT=6790
-HOST=0.0.0.0               BUNQUEUE_DATA_PATH=./data/bunq.db
-AUTH_TOKENS=token1,token2  CORS_ALLOW_ORIGIN=*
+HOST=0.0.0.0               BUNQUEUE_DATA_PATH=         # unset = in-memory; set e.g. ./data/bunq.db for SQLite
+AUTH_TOKENS=token1,token2  CORS_ALLOW_ORIGIN=          # unset -> [] (empty header); set * to allow all origins
 METRICS_AUTH=false          # Require auth for /prometheus scrape endpoint
+LOG_LEVEL=info             LOG_FORMAT=text             # text | json
 TCP_SOCKET_PATH=           # RESERVED, not wired: TCP always binds HOST:TCP_PORT
                            # (client ConnectionOptions.socketPath is not read either)
 HTTP_SOCKET_PATH=          # Unix socket for HTTP (works)
-TLS_CERT_FILE=             # PEM cert — native TLS on TCP+HTTP (with TLS_KEY_FILE); SIGHUP reloads
+TLS_CERT_FILE=             # PEM cert: native TLS on TCP+HTTP (with TLS_KEY_FILE); SIGHUP reloads
 TLS_KEY_FILE=              # PEM private key (both or neither; partial = startup error)
+
+# PostgreSQL multi-broker mode (server-only, optional)
+BUNQUEUE_STORAGE_DRIVER=         # memory | sqlite | postgres (inferred from URL/dataPath if unset)
+BUNQUEUE_POSTGRES_URL=           # postgres://... connection string
+BUNQUEUE_POSTGRES_NAMESPACE=default
+BUNQUEUE_BROKER_ID=              # unique broker identifier for cluster coordination
 
 # Memory-only result of removeOnComplete jobs for late waits (memory/SQLite; 0 = off)
 BUNQUEUE_REMOVED_RESULT_RETENTION_MS=60000  BUNQUEUE_MAX_REMOVED_RESULTS=1000
@@ -191,55 +211,77 @@ BUNQUEUE_CLOUD_SIGNING_SECRET=  # HMAC signing
 
 ## TCP Protocol Commands
 
-**Core:** `PUSH`, `PUSHB`, `PULL`, `PULLB`, `ACK`, `ACKB`, `FAIL`
+Summary of the 107 routed commands (normative wire spec in [Wire Protocol Specification](../protocol.md) and [Data Model](../data-model.md#commands)):
 
-**Query:** `GetJob`, `GetState`, `GetResult`, `GetJobs`, `GetJobCounts`, `GetProgress`, `Count`
+**Core:** `PUSH`, `PUSHB`, `PUSHF`, `PULL`, `PULLB`, `ACK`, `ACKB`, `FAIL`
 
-**Control:** `Pause`, `Resume`, `Drain`, `Obliterate`, `Clean`, `Cancel`, `Promote`, `Update`, `ChangePriority`
+**Auth / Negotiation / Events:** `Auth`, `Hello`, `SubscribeEvents`, `UnsubscribeEvents`
 
-**DLQ:** `Dlq`, `RetryDlq`, `PurgeDlq`
+**Query:** `GetJob`, `GetState`, `GetResult`, `GetJobs`, `GetJobCounts`, `GetCountsPerPriority`, `GetJobByCustomId`, `GetProgress`, `Count`, `GetQueueLimits`, `GetDeduplicationJobId`
 
-**Cron:** `Cron`, `CronDelete`, `CronList`
+**Control / Management:** `Pause`, `Resume`, `IsPaused`, `ListQueues`, `Drain`, `Obliterate`, `Clean`, `Cancel`, `Progress`, `Update`, `ChangePriority`, `ChangeDelay`, `Promote`, `PromoteJobs`, `WaitJob`, `MoveToDelayed`, `MoveToWaitingChildren`, `MoveToWait`, `Discard`, `RemoveDeduplicationKey`, `RemoveJobDeduplicationKey`
 
-**Monitor:** `Stats`, `Metrics`, `Prometheus`, `Ping`, `Heartbeat`, `JobHeartbeat`
+**DLQ / Config:** `Dlq`, `GetDlqStats`, `RetryDlq`, `PurgeDlq`, `RemoveDlqJob`, `RetryCompleted`, `SetStallConfig`, `GetStallConfig`, `SetDlqConfig`, `GetDlqConfig`
+
+**Flow:** `PUSHF`, `GetChildrenValues`, `UpdateParent`, `GetFailedChildrenValues`, `GetIgnoredChildrenFailures`, `RemoveChildDependency`, `RemoveUnprocessedChildren`
+
+**Cron:** `Cron`, `CronDelete`, `CronList`, `CronGet`
+
+**Logs:** `AddLog`, `GetLogs`, `ClearLogs`
+
+**Monitor / Dashboard:** `Stats`, `Metrics`, `TrimEvents`, `Prometheus`, `StorageStatus`, `CompactMemory`, `DashboardOverview`, `DashboardQueues`, `DashboardQueue`, `Ping`, `Heartbeat`, `JobHeartbeat`, `JobHeartbeatB`, `ExtendLock`, `ExtendLocks`
 
 **Workers:** `RegisterWorker`, `UnregisterWorker`, `ListWorkers`
 
-**Webhooks:** `AddWebhook`, `RemoveWebhook`, `ListWebhooks`
+**Webhooks:** `AddWebhook`, `RemoveWebhook`, `ListWebhooks`, `SetWebhookEnabled`
 
-**Rate:** `RateLimit`, `RateLimitClear`, `SetConcurrency`, `ClearConcurrency`
+**Rate / Concurrency / Groups:** `RateLimit`, `RateLimitClear`, `SetConcurrency`, `ClearConcurrency`, `GetGroupJobsCount`, `GetGroupsJobsCount`, `GetGroupActiveCount`, `Set/Get/RemoveGroupRateLimit`, `GetGroupRateLimitTtl`, `Set/Get/RemoveGroupConcurrency`, `PauseGroup`, `ResumeGroup`, `IsGroupPaused`, `RateLimitGroup`
 
 ## CLI Usage
 
-```bash
-# Server
-bunqueue start --tcp-port 6789 --data-path ./data/queue.db
+Summary subset (full CLI reference in [CLI](../features/cli.md)):
 
-# Client
+```bash
+# Server (supports --tls-cert, --tls-key, --auth-tokens, --host, --config)
+bunqueue start --tcp-port 6789 --data-path ./data/queue.db --tls-cert ./cert.pem --tls-key ./key.pem
+
+# Local commands
+bunqueue backup now|create|list|restore|status
+bunqueue doctor | healthcheck [url] | version
+
+# Client (global TLS flags: --tls, --tls-ca <path>, --tls-no-verify)
 bunqueue push <queue> <json> [--priority N] [--delay ms]
 bunqueue pull <queue> [--timeout ms]
 bunqueue ack <id> [--result json]
 bunqueue fail <id> [--error msg]
-bunqueue job get|state|cancel|promote|discard <id>
-bunqueue queue pause|resume|drain|obliterate <queue>
+bunqueue job get|state|result|cancel|progress|update|priority|promote|delay|discard|logs|log|wait <id>
+bunqueue queue list|pause|resume|drain|obliterate|clean|count|jobs|paused <queue>
+bunqueue rate-limit set|clear <queue> ...
+bunqueue concurrency set|clear <queue> ...
 bunqueue dlq list|retry|purge <queue>
 bunqueue cron list|add|delete
-bunqueue stats|metrics|health
+bunqueue worker list|register|unregister
+bunqueue webhook list|add|remove
+bunqueue stats|metrics|health|ping
 ```
 
 
 ## SQLite Schema (Key Tables)
 
+Summary subset of the SQLite schema (complete DDL, indexes, and migrations in [Data Model](../data-model.md#sqlite-schema)):
+
 ```sql
--- Jobs: id, queue, data, priority, state, run_at, attempts, ...
+-- jobs: id, queue, name, data, priority, state, run_at, attempts, ...
 CREATE INDEX idx_jobs_queue_state ON jobs(queue, state);
 CREATE INDEX idx_jobs_run_at ON jobs(run_at)
   WHERE state IN ('waiting','prioritized','waiting-children','delayed');
 
--- DLQ: id, job_id, queue, entry (msgpack blob), entered_at
--- Cron: name, queue, data, schedule, repeat_every, next_run, timezone
--- Results: job_id, result, completed_at
+-- dlq: id, job_id, queue, entry (msgpack blob), entered_at
+-- cron_jobs: name, queue, job_name, data, schedule, repeat_every, next_run, timezone
+-- job_results: job_id, result, completed_at
 ```
+
+Additional persisted SQLite tables: `flow_failures`, `dependency_completions`, `completed_job_counts`, `queue_state`, `group_state`, `queue_events`, `queue_metrics_meta`, `queue_metric_buckets`, plus `migrations` and `migration_progress` bookkeeping.
 
 ## Testing
 
@@ -269,22 +311,32 @@ admission does not promise unconditional power-loss safety. See
 
 ## Background Tasks
 
-| Task            | Interval | Purpose                        |
-| --------------- | -------- | ------------------------------ |
-| Cleanup         | 10s      | Memory cleanup, orphan removal |
-| Stall check     | 5s       | Detect unresponsive jobs       |
-| Dependency      | event-driven (30s safety fallback) | Process job dependencies |
-| DLQ maintenance | 60s      | Auto-retry, expiration         |
-| Lock expiration | 5s       | Remove expired locks           |
+Summary of periodic and deadline-driven tasks (full detail in [Background Tasks](../features/background-tasks.md)):
+
+| Task                 | Interval                           | Purpose                                                       |
+| -------------------- | ---------------------------------- | ------------------------------------------------------------- |
+| Cleanup + monitoring | 10s (`cleanupIntervalMs`)          | Memory cleanup, orphan removal, monitoring threshold checks   |
+| Job timeout deadline | per active `startedAt + timeout`   | Fail/requeue jobs that exceed their processing timeout        |
+| Stall check          | 5s (`stallCheckMs`)                | Two-phase detection of unresponsive jobs                      |
+| Lock expiration      | 5s (`stallCheckMs`)                | Reclaim expired job leases                                    |
+| Dependency           | event-driven (30s safety fallback) | Resolve flow/child job dependencies                           |
+| DLQ maintenance      | 60s (`dlqMaintenanceMs`)           | Auto-retry and age-based expiration                           |
+| Cron scheduler       | event-driven                       | Fire recurring cron and interval jobs                         |
+| Worker cleanup       | `workerCleanupIntervalMs()`        | Prune stale worker registrations from `WorkerManager`         |
+| S3 backup / stats    | `S3_BACKUP_INTERVAL` (6h) / 5 min  | Optional S3 SQLite snapshots and periodic stats log           |
 
 ## Repository map
 
-Moved verbatim from the root `AGENTS.md`.
+Moved from the root `AGENTS.md` and expanded to cover all top-level runtime directories:
 
-- `src/application/`: queue orchestration and use-case logic.
+- `src/application/`: queue orchestration, operation modules, and PostgreSQL manager adapter.
 - `src/domain/`: jobs, shards, priority queues, counters, and limiters.
-- `src/infrastructure/`: SQLite persistence and transport adapters.
-- `src/client/`: public Queue/Worker APIs.
+- `src/infrastructure/`: SQLite and PostgreSQL persistence, TCP/HTTP servers, scheduler, S3 backup, and Cloud agent.
+- `src/client/`: public Queue, Worker, SandboxedWorker, FlowProducer, Bunqueue, and Workflow APIs.
+- `src/agents/`: optional provider-independent agent session, progress, and effect journaling (`bunqueue/agents`).
+- `src/mcp/`: native MCP server (`bunqueue-mcp`) with stdio and Streamable HTTP transports.
+- `src/config/`: config file loading, environment/CLI resolution, and startup validation.
+- `src/shared/`: cross-cutting locks, timers, durations, hash, data structures, and serialization.
 - `test/`: Bun unit, integration, regression, and reproduction tests.
-- `docs/`: documentation site.
-- `sdk/`: language SDKs and conformance fixtures.
+- `docs/`: internal technical reference and Astro documentation site.
+- `sdk/`: official external language SDKs and shared conformance fixtures.

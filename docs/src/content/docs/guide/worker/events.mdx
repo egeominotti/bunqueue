@@ -158,7 +158,7 @@ All shared TypeScript client events are fully typed. The complete list (other SD
 | `log` | `(job: Job<T>, message: string)` | Log written via `job.log()` |
 | `closed` | `()` | Worker shut down |
 
-For Bun Workers, `completed` and `failed` are broker-authoritative. The Worker
+For TypeScript Workers, `completed` and `failed` are broker-authoritative. The Worker
 emits the local terminal event only after the broker accepts that exact lease
 generation. If the broker's processing timeout already failed or requeued the
 job while a processor was still returning, its late ACK/FAIL is an idempotent

@@ -100,12 +100,12 @@ Bunqueue.Worker.stop(worker)      # Drain, unregister and close
 </TabItem>
 </Tabs>
 
-In the Bun worker, `pause()` stops new pulls and lets active processors finish.
+In TypeScript Workers, `pause()` stops new pulls and lets active processors finish.
 If a pull was already in flight, the worker buffers the jobs it receives.
 Heartbeats continue for those jobs while paused. `resume()` processes buffered
 jobs, and `close()` returns unstarted jobs to the queue.
 
-During graceful shutdown, the Bun worker keeps renewing active leases until
+During graceful shutdown, TypeScript Workers keep renewing active leases until
 the broker has acknowledged the processors’ outcomes. Calling `close(true)`
 during that wait ends lease renewal and lets shutdown proceed.
 
@@ -123,9 +123,21 @@ processor returns or throws after that claim, the Worker receives an explicit
 ignored outcome and suppresses its local `completed`, `failed`, and ACK/FAIL
 error events. A retry's newer lease is independent and can complete normally.
 
-## Cancel active processors cooperatively (Bun)
+## Inspect worker readiness and state
 
-Every Bun processor receives an `AbortSignal` in its second argument. Cancel
+Both TypeScript packages expose lifecycle inspection helpers on `Worker`:
+
+| Member | Type | Description |
+|---|---|---|
+| `worker.waitUntilReady()` | `Promise<void>` | Resolves immediately in embedded mode; over TCP sends a `Ping` on the Worker's pool and waits for the `stalled` event subscription (if active) |
+| `worker.isRunning()` | `boolean` | `true` while the Worker is actively polling and processing |
+| `worker.isPaused()` | `boolean` | `true` while paused and not closed |
+| `worker.isClosed()` | `boolean` | `true` once shutdown has completed |
+| `worker.closing` | `Promise<void> \| null` | Active shutdown promise once `close()` has been called, or `null` before shutdown starts |
+
+## Cancel active processors cooperatively (TypeScript)
+
+Every TypeScript processor receives an `AbortSignal` in its second argument. Cancel
 one delivery or every active delivery owned by this Worker:
 
 ```typescript
@@ -149,18 +161,18 @@ suppresses late outcomes so broker recovery can redeliver. Use cancellation
 when the processor should observe and handle an abort; use forced close when
 the process must stop owning work immediately.
 
-For a clean process exit, hook your runtime's shutdown signal; in the Bun client, also shut down the shared machinery:
+For a clean process exit, hook your runtime's shutdown signal; in both TypeScript packages, also shut down the shared machinery (`worker.close()` closes the Worker's own TCP pool, while `closeAllSharedPools()` closes pools shared by `Queue`, `SandboxedWorker`, and `FlowProducer`):
 
 <Tabs syncKey="lang">
 <TabItem label="Bun">
 
 ```typescript
-import { shutdownManager, closeSharedTcpClient } from 'bunqueue/client';
+import { shutdownManager, closeAllSharedPools } from 'bunqueue/client';
 
 process.on('SIGINT', async () => {
-  await worker.close();
+  await worker.close();    // Drains active jobs and closes this Worker's TCP pool
   shutdownManager();       // Embedded mode: flush writes, close SQLite
-  closeSharedTcpClient();  // TCP mode: close the shared connection pool
+  closeAllSharedPools();   // TCP mode: close shared pools (Queue, SandboxedWorker, FlowProducer)
   process.exit(0);
 });
 ```
@@ -169,11 +181,11 @@ process.on('SIGINT', async () => {
 <TabItem label="Node.js / Deno">
 
 ```typescript
-import { closeSharedTcpClient } from 'bunqueue-client';
+import { closeAllSharedPools } from 'bunqueue-client';
 
 process.on('SIGINT', async () => {
-  await worker.close();
-  closeSharedTcpClient();  // TCP mode: close the shared connection pool
+  await worker.close();    // Drains active jobs and closes this Worker's TCP pool
+  closeAllSharedPools();   // TCP mode: close shared pools (Queue, SandboxedWorker, FlowProducer)
   process.exit(0);
 });
 ```

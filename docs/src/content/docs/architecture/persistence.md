@@ -70,7 +70,7 @@ Benchmarks](/guide/benchmarks/) for distributions and TCP results.
 ## Database Schema
 
 <div class="bq-diag">
-  <div class="bq-diag-head"><b>Tables</b><span>SQLite schema</span></div>
+  <div class="bq-diag-head"><b>Tables</b><span>SQLite schema v37 (13 tables)</span></div>
   <div class="bq-diag-group">
     <span class="bq-diag-group-label">jobs, 38 columns</span>
     <div class="bq-diag-row">
@@ -87,30 +87,43 @@ Benchmarks](/guide/benchmarks/) for distributions and TCP results.
     </div>
   </div>
   <div class="bq-diag-group">
-    <span class="bq-diag-group-label">indexes</span>
+    <span class="bq-diag-group-label">indexes on jobs</span>
     <div class="bq-diag-row">
       <div class="bq-diag-cell">(queue, state) <i>PULL queries</i></div>
       <div class="bq-diag-cell">(queue, created_at, id) <i>stable unfiltered pagination</i></div>
       <div class="bq-diag-cell">(queue, state, created_at, id) <i>stable state pagination</i></div>
-      <div class="bq-diag-cell">(run_at) <i>delayed job scheduler</i></div>
-      <div class="bq-diag-cell">(queue, unique_key) <i>deduplication</i></div>
-      <div class="bq-diag-cell">(custom_id) <i>lookup; live dedup depends on ownership cache</i></div>
+      <div class="bq-diag-cell">(run_at) WHERE pending <i>delayed job scheduler</i></div>
+      <div class="bq-diag-cell">(queue, unique_key) WHERE NOT NULL <i>deduplication</i></div>
+      <div class="bq-diag-cell">(custom_id) WHERE NOT NULL <i>lookup; live dedup depends on ownership cache</i></div>
     </div>
     <div class="bq-diag-row">
-      <div class="bq-diag-cell">(parent_id) <i>parent job lookup</i></div>
-      <div class="bq-diag-cell">(state, started_at) <i>stall detection</i></div>
-      <div class="bq-diag-cell">(group_id) <i>group operations</i></div>
-      <div class="bq-diag-cell">(queue, state, priority, run_at) <i>priority pull</i></div>
-      <div class="bq-diag-cell">(completed_at DESC) <i>completed-job recovery ordering</i></div>
+      <div class="bq-diag-cell">(parent_id) WHERE NOT NULL <i>parent job lookup</i></div>
+      <div class="bq-diag-cell">(state, started_at) WHERE active <i>stall detection</i></div>
+      <div class="bq-diag-cell">(group_id) WHERE NOT NULL <i>group operations</i></div>
+      <div class="bq-diag-cell">(queue, state, priority DESC, run_at ASC) WHERE pending <i>idx_jobs_pending_priority</i></div>
+      <div class="bq-diag-cell">(completed_at DESC, id DESC) WHERE state = 'completed' <i>idx_jobs_completed_order</i></div>
+      <div class="bq-diag-cell">(queue, COALESCE(completed_at, created_at), id) &amp; global WHERE state = 'completed' <i>idx_jobs_completed_retention / _global</i></div>
     </div>
   </div>
-  <div class="bq-diag-row">
-    <div class="bq-diag-cell">job_results <i>job_id TEXT PRIMARY KEY, result BLOB MessagePack, completed_at INTEGER</i></div>
-    <div class="bq-diag-cell">dlq <i>id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT, queue TEXT, entry BLOB full DlqEntry MessagePack, entered_at INTEGER</i></div>
-    <div class="bq-diag-cell">cron_jobs <i>name TEXT PRIMARY KEY, queue TEXT, job_name TEXT, data BLOB, schedule TEXT, repeat_every INTEGER, priority INTEGER, next_run INTEGER, executions INTEGER, max_limit INTEGER, timezone TEXT, unique_key TEXT, dedup BLOB, skip_missed_on_restart INTEGER, skip_if_no_worker INTEGER, prevent_overlap INTEGER, job_options BLOB</i></div>
-    <div class="bq-diag-cell">queue_state <i>name TEXT PRIMARY KEY, paused/rate/concurrency fields plus stall_enabled, stall_interval, max_stalls, stall_grace_period and dlq_config; persists queue controls, custom stall policy and DLQ policy across restarts</i></div>
-  </div>
 </div>
+
+Schema v37 defines 13 tables in `src/infrastructure/persistence/schema.ts`:
+
+| Table | Purpose |
+| --- | --- |
+| `jobs` | Primary job records (38 columns, MessagePack BLOBs for payloads and metadata) |
+| `job_results` | Completed job return values (`job_id`, `result` BLOB, `completed_at`) |
+| `dlq` | Dead-letter entries (`job_id`, `queue`, full MessagePack `DlqEntry` BLOB, `entered_at`) |
+| `cron_jobs` | Scheduled cron and interval definitions, execution counts, and next-run timestamps |
+| `queue_state` | Persisted per-queue pause state, rate/concurrency limits, stall policy, and DLQ config |
+| `flow_failures` | Durable outbox for terminal child failure propagation to parent jobs across restarts |
+| `dependency_completions` | Payload-free completion markers for `removeOnComplete` jobs pinned by live dependency edges |
+| `completed_job_counts` | Exact retained completed-job counts per queue maintained by SQLite insert/update/delete triggers on `jobs` |
+| `group_state` | Persisted per-group pause flag, concurrency cap, and rate-limit overrides |
+| `queue_events` | Per-queue lifecycle event journal bounded by `maxQueueEvents` |
+| `queue_metrics_meta` | Cumulative per-queue `completed` and `failed` counters preserved across bucket pruning |
+| `queue_metric_buckets` | Per-minute terminal count buckets for windowed metrics queries |
+| `migrations` | Applied schema migration version history |
 
 ## Crash Recovery Flow
 

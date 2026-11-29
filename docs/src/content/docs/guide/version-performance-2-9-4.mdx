@@ -6,7 +6,7 @@ head:
   - tag: meta
     attrs:
       property: og:image
-      content: https://bunqueue.dev/og/guide/benchmarks.png
+      content: https://bunqueue.dev/og/guide/version-performance-2-9-4.png
 ---
 
 import { Aside } from '@astrojs/starlight/components';
@@ -60,7 +60,7 @@ release; higher is better.
 
 |   Release | Median elapsed |   Median throughput |  2.9.4 gain | Median CPU | Median peak RSS |
 | --------: | -------------: | ------------------: | ----------: | ---------: | --------------: |
-| **2.9.4** |  **680.56 ms** | **1,469.37 jobs/s** |           — | **632 ms** |    **92.9 MiB** |
+| **2.9.4** |  **680.56 ms** | **1,469.37 jobs/s** |           - | **632 ms** |    **92.9 MiB** |
 |     2.9.3 |      803.20 ms |     1,245.02 jobs/s | **+18.02%** |     766 ms |       107.5 MiB |
 |     2.9.2 |      714.91 ms |     1,398.78 jobs/s |  **+5.05%** |     696 ms |       105.2 MiB |
 |     2.9.1 |    1,001.24 ms |       998.77 jobs/s | **+47.12%** |     914 ms |       100.7 MiB |
@@ -85,7 +85,7 @@ over 2.9.2 should be treated more conservatively.
 
 |   Release | Median elapsed |   Median throughput | 2.9.4 ratio |        Elapsed range |
 | --------: | -------------: | ------------------: | ----------: | -------------------: |
-| **2.9.4** |  **409.52 ms** | **1,465.14 jobs/s** |           — |     392.26–445.81 ms |
+| **2.9.4** |  **409.52 ms** | **1,465.14 jobs/s** |           - |     392.26–445.81 ms |
 |     2.9.3 |    4,453.00 ms |       134.74 jobs/s |  **10.87×** | 4,399.61–4,483.33 ms |
 |     2.9.2 |    4,372.78 ms |       137.21 jobs/s |  **10.68×** | 4,342.30–4,396.76 ms |
 |     2.9.1 |    4,635.26 ms |       129.44 jobs/s |  **11.32×** | 4,569.39–4,697.78 ms |
@@ -136,7 +136,7 @@ implementation and validation record.
 ## Realistic workload definition
 
 “Realistic” here means a complete, mixed queue lifecycle using public APIs and
-durable state—not that the synthetic processor models every production
+durable state, not that the synthetic processor models every production
 application.
 
 | Property            |                  Embedded sample |                       TCP sample |
@@ -152,7 +152,7 @@ application.
 
 Jobs were inserted in bulk while the worker was active, used a priority mix,
 persisted their result and finished only after authoritative terminal state was
-observed. Every sample used a new process, queue, database and—over TCP—a
+observed. Every sample used a new process, queue, database, and (over TCP) a
 dynamic port and new broker process. Version order was interlaced between
 rounds to reduce systematic thermal and time-order bias.
 
@@ -197,7 +197,7 @@ The campaign uses five measured samples per cell on one Apple Silicon host. It
 does not include PostgreSQL, multi-broker contention, WAN latency, large
 payloads, CPU-heavy handlers, sustained multi-hour retention, confidence
 intervals or a production storage device. The Embedded and TCP workloads also
-use different job counts, so compare versions within a mode—not absolute
+use different job counts, so compare versions within a mode, not absolute
 Embedded versus TCP rates.
 
 For capacity planning, reproduce the topology with the production payload,

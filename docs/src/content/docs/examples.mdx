@@ -807,10 +807,13 @@ On SIGTERM, stop pulling new jobs, let active ones finish, then close.
 <TabItem label="Bun">
 
 ```typescript
+import { shutdownManager } from 'bunqueue/client';
+
 async function shutdown() {
   worker.pause(); // stop accepting new jobs
   await worker.close(); // wait for active jobs (worker.close(true) forces a stop)
-  await queue.close();
+  await queue.disconnect(); // flush auto-batching (TCP) and close the queue
+  shutdownManager(); // cleanly close embedded SQLite (no-op in TCP mode)
   process.exit(0);
 }
 

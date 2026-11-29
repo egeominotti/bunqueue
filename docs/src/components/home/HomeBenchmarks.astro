@@ -35,7 +35,7 @@ const exact = (m: Metric, s: Stat) =>
 const times = (r: number) => `${r >= 10 ? Math.round(r) : r.toFixed(1)}×`;
 
 // The four strongest results, each a real measured ratio.
-const tiles = (data as any).tiles as { key: string; label: string }[];
+const tiles: ReadonlyArray<{ key: string; label: string }> = data.tiles;
 
 const charts: { title: string; note: string; keys: string[] }[] = [
   { title: 'Adding jobs', note: 'jobs per second · higher is better', keys: ['add-serial', 'add-concurrent', 'add-bulk'] },
@@ -62,9 +62,13 @@ const short: Record<string, string> = {
 
 const v = data.versions;
 // The durable comparison, stated plainly in the fine print (Redis AOF is ahead there).
-const durableDrain = (data.durable as Metric[]).find((m) => m.key === 'drain-4')!;
-const durableBulk = (data.durable as Metric[]).find((m) => m.key === 'add-bulk')!;
-const footprint = data.footprint.memory;
+const durableDrain = (data.durable as Metric[]).find((m) => m.key === 'drain-4');
+const durableBulk = (data.durable as Metric[]).find((m) => m.key === 'add-bulk');
+const durableDrainRatio =
+  durableDrain?.bullmq?.median && durableDrain?.bunqueue?.median
+    ? (durableDrain.bullmq.median / durableDrain.bunqueue.median).toFixed(1)
+    : '–';
+const footprint = data.footprint.durable;
 const date = new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(new Date(data.date));
 ---
 
@@ -114,7 +118,8 @@ const date = new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', y
     {
       charts.map((chart) => {
         const rows = chart.keys.map(get);
-        const max = Math.max(...rows.flatMap((m) => [m.bunqueue?.median ?? 0, m.bullmq?.median ?? 0]));
+        const rawMax = Math.max(...rows.flatMap((m) => [m.bunqueue?.median ?? 0, m.bullmq?.median ?? 0]));
+        const max = rawMax > 0 ? rawMax : 1;
         return (
           <figure class="home-bench-chart">
             <figcaption>
@@ -178,9 +183,9 @@ const date = new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', y
     Bun {v.bun}, Node.js {v.node}. bunqueue latency and delayed-job rows use <code>pollTimeout: 5000</code>, the
     long-poll mode BullMQ workers use by default; BullMQ is shown on its faster runtime for each row.
     On disk (bunqueue on SQLite against Redis with AOF) Redis is ahead today: it processes a backlog
-    {(1 / durableDrain.ratio!).toFixed(1)}× faster ({compact(durableDrain.bullmq!.median)} against
-    {compact(durableDrain.bunqueue!.median)} jobs/s with four worker processes), bulk adds are about level
-    ({compact(durableBulk.bunqueue!.median)} against {compact(durableBulk.bullmq!.median)}), and with a
+    {durableDrainRatio}× faster ({durableDrain?.bullmq ? compact(durableDrain.bullmq.median) : '–'} against
+    {durableDrain?.bunqueue ? compact(durableDrain.bunqueue.median) : '–'} jobs/s with four worker processes), bulk adds are about level
+    ({durableBulk?.bunqueue ? compact(durableBulk.bunqueue.median) : '–'} against {durableBulk?.bullmq ? compact(durableBulk.bullmq.median) : '–'}), and with a
     million queued jobs bunqueue holds {(footprint.bunqueue!.backlogMiB / 1024).toFixed(1)} GiB against
     Redis's {footprint.redis!.backlogMiB} MiB.
     <a href="/guide/bullmq-benchmark/">Full results, durable mode, method and the harness to reproduce them</a>

@@ -11,16 +11,18 @@ head:
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">api reference · types</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Every TypeScript type, <em>spelled out.</em></h1>
-  <p class="bq-hero-sub">bunqueue is written in TypeScript and provides comprehensive type definitions. Exported types are imported from <code>bunqueue/client</code>; some shapes below (for example <code>JobStateType</code>, <code>JobCounts</code>, <code>RepeatOptions</code>, and <code>AttemptRecord</code>) are documented for reference but not exported.</p>
+  <p class="bq-hero-sub">bunqueue is written in TypeScript and provides full TypeScript type definitions. Exported types are imported from <code>bunqueue/client</code>; reference-only shapes that are not exported by name are noted inline.</p>
 </div>
 
 ## Job Types
 
 ### JobStateType
 
+Not exported by name from `bunqueue/client`. Derive with `Awaited<ReturnType<Queue['getJobState']>>`.
+
 ```typescript
 type JobStateType =
-  | 'waiting' // In queue, priority = 0
+  | 'waiting' // In queue, priority <= 0
   | 'prioritized' // In queue, priority > 0 (BullMQ v5)
   | 'delayed' // Waiting for delay to expire
   | 'active' // Currently being processed
@@ -36,7 +38,7 @@ bunqueue implements the full BullMQ v5 job state machine:
 <div class="bq-diag">
   <div class="bq-diag-head"><b>Job state machine</b><span>BullMQ v5</span></div>
   <div class="bq-diag-flow">
-    <div class="bq-diag-cell">push <i>priority = 0</i></div>
+    <div class="bq-diag-cell">push <i>priority &lt;= 0</i></div>
     <div class="bq-diag-arrow">→</div>
     <div class="bq-diag-cell">waiting</div>
   </div>
@@ -611,6 +613,8 @@ interface ParentOpts {
 
 ### BackoffOptions
 
+Not exported by name from `bunqueue/client`. Derive the object form with `Exclude<NonNullable<JobOptions['backoff']>, number>`.
+
 ```typescript
 interface BackoffOptions {
   /** Backoff strategy type: 'fixed', or 'exponential' (any other value runs as exponential) */
@@ -659,7 +663,7 @@ interface KeepJobs {
 
 ### RepeatOptions
 
-Configuration for recurring/repeatable jobs.
+Configuration for recurring/repeatable jobs. Not exported by name from `bunqueue/client`; derive with `NonNullable<JobOptions['repeat']>`.
 
 ```typescript
 interface RepeatOptions {
@@ -700,7 +704,7 @@ interface RepeatOptions {
 
 ### DeduplicationOptions
 
-Prevent duplicate jobs from being added to the queue.
+Prevent duplicate jobs from being added to the queue. Not exported by name from `bunqueue/client`; derive with `NonNullable<JobOptions['deduplication']>`.
 
 ```typescript
 interface DeduplicationOptions {
@@ -720,7 +724,7 @@ interface DeduplicationOptions {
 
 ### DebounceOptions
 
-Debounce job creation within a time window.
+Debounce job creation within a time window. Not exported by name from `bunqueue/client`; derive with `NonNullable<JobOptions['debounce']>`.
 
 ```typescript
 interface DebounceOptions {
@@ -770,7 +774,7 @@ removed or replaced.
 
 ### JobCounts
 
-Returned by `queue.getJobCounts()`.
+Returned by `queue.getJobCounts()`. Not exported by name from `bunqueue/client`; derive with `Awaited<ReturnType<Queue['getJobCountsAsync']>>`.
 
 ```typescript
 interface JobCounts {
@@ -827,6 +831,8 @@ interface QueueOptions {
 ```
 
 ### AutoBatchOptions
+
+Not exported by name from `bunqueue/client`. Derive with `NonNullable<QueueOptions['autoBatch']>`.
 
 ```typescript
 interface AutoBatchOptions {
@@ -897,6 +903,8 @@ option, e.g.
 `undefined` or `null` keeps the default. Durations above 2^31 - 1 ms are honoured exactly.
 
 ### ClientTlsOptions
+
+Not exported by name from `bunqueue/client`. Derive with `Exclude<NonNullable<ConnectionOptions['tls']>, boolean>`.
 
 ```typescript
 interface ClientTlsOptions {
@@ -1008,7 +1016,10 @@ The constructor validates the four durations and the two counts (`concurrency`,
 `batchSize`) before it starts a timer or contacts the broker. A numeric string is read
 as that number; otherwise a `TypeError` (not a number) or a `RangeError` names the
 option, e.g.
-`Worker: heartbeatInterval must be a finite number of milliseconds >= 1 (got NaN)`.
+`Worker: lockDuration must be a finite number of milliseconds >= 1 (got NaN)` or
+`Worker: heartbeatInterval must be a finite number of milliseconds >= 1 (got Infinity)`.
+For `heartbeatInterval` and `pollTimeout`, `0`, negative numbers, and `NaN` normalize to
+`0` (disabled) rather than throwing.
 `undefined` or `null` keeps the default. Durations above 2^31 - 1 ms are honoured
 exactly. See [Duration validation](/guide/worker/options/#duration-validation).
 
@@ -1254,12 +1265,16 @@ events.on('paused', () => {
 events.on('resumed', () => {
   /* ... */
 });
-events.on('error', (error: Error) => {
+events.on('error', (error: Error, event?: JobEvent) => {
   /* ... */
 });
 ```
 
+`QueueEvents` also exposes `emitError(error: Error): void` to emit an `'error'` event externally.
+
 ## QueueEventType
+
+Not exported by name from `bunqueue/client`. `QueueEvents.on()` and `once()` overloads type every supported event name directly.
 
 ```typescript
 type QueueEventType =
@@ -1373,6 +1388,8 @@ interface JobNode<T = unknown> {
 
 ### GetFlowOpts
 
+Not exported by name from `bunqueue/client`. Derive with `Parameters<FlowProducer['getFlow']>[0]`.
+
 ```typescript
 interface GetFlowOpts {
   /** Job ID to get the flow for */
@@ -1383,6 +1400,36 @@ interface GetFlowOpts {
   depth?: number;
   /** Maximum number of children to fetch per level (default: unlimited) */
   maxChildren?: number;
+}
+```
+
+### FlowStep
+
+Step definition for legacy `FlowProducer.addChain`, `addBulkThen`, and `addTree` helpers.
+
+```typescript
+interface FlowStep<T = unknown> {
+  /** Job name */
+  name: string;
+  /** Queue name */
+  queueName: string;
+  /** Job data */
+  data: T;
+  /** Job options */
+  opts?: JobOptions;
+  /** Child steps (for tree structures) */
+  children?: FlowStep<T>[];
+}
+```
+
+### FlowResult
+
+Result returned by legacy `FlowProducer.addChain`, `addBulkThen`, and `addTree` helpers.
+
+```typescript
+interface FlowResult {
+  /** Job IDs in order */
+  jobIds: string[];
 }
 ```
 
@@ -1556,6 +1603,8 @@ interface DlqEntry<T = unknown> {
 
 ### AttemptRecord
 
+Not exported by name from `bunqueue/client`. Derive with `DlqEntry['attempts'][number]`.
+
 ```typescript
 interface AttemptRecord {
   /** Attempt number (1-based) */
@@ -1632,9 +1681,372 @@ interface DlqStats {
 }
 ```
 
+## Manual Processing Types
+
+### ManualJob
+
+Job returned by `Worker.getNextJob()` for explicit manual processing.
+
+```typescript
+type ManualJob<T = unknown> = Omit<InternalJob, 'data'> & {
+  readonly data: T;
+  /** Broker lease token when WorkerOptions.useLocks is enabled */
+  readonly token?: string;
+};
+```
+
+## Connection Health Types
+
+### ConnectionHealth
+
+Health snapshot returned by TCP client/pool health checks.
+
+```typescript
+interface ConnectionHealth {
+  healthy: boolean;
+  state: 'connected' | 'connecting' | 'disconnected' | 'closed';
+  lastSuccessAt: number | null;
+  lastErrorAt: number | null;
+  avgLatencyMs: number;
+  consecutivePingFailures: number;
+  consecutiveCommandTimeouts: number;
+  totalCommands: number;
+  totalErrors: number;
+  uptimeMs: number;
+}
+```
+
+## Queue Metrics Types
+
+### QueueMetricType, QueueMetricsMeta, and QueueMetrics
+
+Returned by `Queue.getMetrics(type, start?, end?)`.
+
+```typescript
+type QueueMetricType = 'completed' | 'failed';
+
+interface QueueMetricsMeta {
+  /** Cumulative number of terminal jobs since the queue metrics were created */
+  readonly count: number;
+  /** Timestamp of the most recently recorded terminal job */
+  readonly prevTS: number;
+  /** Count in the most recently updated one-minute bucket */
+  readonly prevCount: number;
+}
+
+interface QueueMetrics {
+  readonly meta: QueueMetricsMeta;
+  /** One-minute job-count buckets, newest first */
+  readonly data: number[];
+  /** Total number of available buckets before start/end pagination */
+  readonly count: number;
+}
+```
+
+## Job Scheduler Types
+
+### RepeatOpts, JobTemplate, and SchedulerInfo
+
+Used with `Queue.upsertJobScheduler()`, `getJobScheduler()`, and `getJobSchedulers()`.
+
+```typescript
+interface RepeatOpts {
+  pattern?: string;
+  every?: number;
+  limit?: number;
+  immediately?: boolean;
+  count?: number;
+  prevMillis?: number;
+  offset?: number;
+  jobId?: string;
+  timezone?: string;
+  /** Skip missed runs on restart instead of executing them (default: true) */
+  skipMissedOnRestart?: boolean;
+  /** Skip job push if no worker is registered for the queue (default: false) */
+  skipIfNoWorker?: boolean;
+  /** Prevent overlapping cron jobs via automatic dedup (default: true) */
+  preventOverlap?: boolean;
+}
+
+interface JobTemplate<T = unknown> {
+  name?: string;
+  data?: T;
+  opts?: JobOptions;
+}
+
+interface SchedulerInfo {
+  id: string;
+  name: string;
+  next: number;
+  pattern?: string;
+  every?: number;
+  /** Max number of times the scheduler will fire (RepeatOpts.limit) */
+  limit?: number;
+}
+```
+
+## Store-and-Forward Types
+
+### ForwardOptions and ForwardedInfo
+
+Used with `Queue.forward()` and `Forwarder`.
+
+```typescript
+interface ForwardOptions {
+  /** Remote server connection (host, port, tls, token, etc.) */
+  to: ConnectionOptions;
+  /** Remote queue name (default: same as the source queue) */
+  queue?: string;
+  /** Parallel forwards (default: 4) */
+  concurrency?: number;
+  /** Push with durable: true (bypasses SQLite buffering; PostgreSQL is already transactional) */
+  durable?: boolean;
+}
+
+interface ForwardedInfo {
+  /** Local job ID */
+  id: string;
+  /** Deterministic remote job ID (fwd:<queueKey>:<id>) */
+  remoteId: string;
+  /** Job name */
+  name: string;
+}
+```
+
+## Server Configuration Types
+
+### BunqueueConfig
+
+Configuration schema accepted by `defineConfig()` in `bunqueue.config.ts`. All sections are optional.
+
+```typescript
+interface BunqueueConfig {
+  server?: {
+    tcpPort?: number;
+    httpPort?: number;
+    host?: string;
+    tcpSocketPath?: string;
+    httpSocketPath?: string;
+    tlsCertFile?: string;
+    tlsKeyFile?: string;
+  };
+  auth?: {
+    tokens?: string[];
+    requireAuthForMetrics?: boolean;
+  };
+  storage?: {
+    driver?: 'memory' | 'sqlite' | 'postgres';
+    dataPath?: string;
+    url?: string;
+    namespace?: string;
+    brokerId?: string;
+    poolSize?: number;
+    leaseDurationMs?: number;
+    pollIntervalMs?: number;
+    statementTimeoutMs?: number;
+    lockTimeoutMs?: number;
+    idleTransactionTimeoutMs?: number;
+    maxConcurrentOperations?: number;
+    maxQueuedOperations?: number;
+    maxSnapshotJobs?: number;
+    maxSnapshotPayloadBytes?: number;
+    maxCompletedJobs?: number;
+    completedRetentionMs?: number | null;
+    removedResultRetentionMs?: number;
+    maxRemovedResults?: number;
+  };
+  telemetry?: {
+    maxPrometheusQueues?: number;
+  };
+  cors?: {
+    origins?: string[];
+  };
+  cloud?: {
+    url?: string;
+    apiKey?: string;
+    instanceId?: string;
+  };
+  backup?: {
+    enabled?: boolean;
+    bucket?: string;
+    accessKeyId?: string;
+    secretAccessKey?: string;
+    sessionToken?: string;
+    region?: string;
+    endpoint?: string;
+    virtualHostedStyle?: boolean;
+    interval?: number;
+    retention?: number;
+    prefix?: string;
+  };
+  timeouts?: {
+    shutdown?: number;
+    stats?: number;
+    worker?: number;
+    lock?: number;
+  };
+  webhooks?: {
+    maxRetries?: number;
+    retryDelay?: number;
+  };
+  logging?: {
+    level?: 'debug' | 'info' | 'warn' | 'error';
+    format?: 'text' | 'json';
+  };
+}
+```
+
+## Simple Mode (`Bunqueue`) Types
+
+Types exported for the all-in-one `Bunqueue` class.
+
+### BunqueueOptions
+
+```typescript
+interface BunqueueOptions<T = unknown, R = unknown> {
+  processor?: Processor<T, R>;
+  routes?: Record<string, Processor<T, R>>;
+  batch?: BatchConfig<T, R>;
+  concurrency?: number;
+  connection?: ConnectionOptions;
+  embedded?: boolean;
+  dataPath?: string;
+  defaultJobOptions?: JobOptions;
+  autorun?: boolean;
+  heartbeatInterval?: number;
+  batchSize?: number;
+  pollTimeout?: number;
+  autoBatch?: QueueOptions['autoBatch'];
+  limiter?: WorkerOptions['limiter'];
+  removeOnComplete?: WorkerOptions['removeOnComplete'];
+  removeOnFail?: WorkerOptions['removeOnFail'];
+  retry?: RetryConfig;
+  circuitBreaker?: CircuitBreakerConfig;
+  ttl?: JobTtlConfig;
+  priorityAging?: PriorityAgingConfig;
+  deduplication?: BunqueueDeduplicationConfig;
+  debounce?: BunqueueDebounceConfig;
+  rateLimit?: RateLimiterOptions;
+  dlq?: BunqueueDlqConfig;
+  prefixKey?: string;
+}
+```
+
+### BunqueueMiddleware, RetryStrategy, and RetryConfig
+
+```typescript
+type BunqueueMiddleware<T = unknown, R = unknown> = (
+  job: Job<T>,
+  next: () => Promise<R>
+) => Promise<R>;
+
+type RetryStrategy = 'fixed' | 'exponential' | 'jitter' | 'fibonacci' | 'custom';
+
+interface RetryConfig {
+  /** Max attempts including the first (default: 3; whole number >= 1, or Infinity) */
+  maxAttempts?: number;
+  /** Base delay in ms (default: 1000; finite number >= 0) */
+  delay?: number;
+  /** Strategy (default: 'exponential') */
+  strategy?: RetryStrategy;
+  /** Custom backoff function returning a finite delay >= 0 in ms */
+  customBackoff?: (attempt: number, error: Error) => number;
+  /** Only retry if this returns true */
+  retryIf?: (error: Error, attempt: number) => boolean;
+}
+```
+
+### CircuitBreakerConfig, TriggerRule, and PriorityAgingConfig
+
+```typescript
+interface CircuitBreakerConfig {
+  /** Max consecutive failures before opening (default: 5; whole number >= 1, or Infinity) */
+  threshold?: number;
+  /** Time in ms before half-open retry (default: 30000; finite number >= 0, or Infinity) */
+  resetTimeout?: number;
+  onOpen?: (failures: number) => void;
+  onClose?: () => void;
+  onHalfOpen?: () => void;
+}
+
+interface TriggerRule<T = unknown> {
+  /** Job name that triggers this rule */
+  on: string;
+  /** Event type (default: 'completed') */
+  event?: 'completed' | 'failed';
+  /** Job name to create */
+  create: string;
+  /** Data builder from the triggering job */
+  data: (result: unknown, job: Job<T>) => T;
+  opts?: JobOptions;
+  condition?: (result: unknown, job: Job<T>) => boolean;
+}
+
+interface PriorityAgingConfig {
+  /** Check interval in ms (default: 60000; finite number >= 1) */
+  interval?: number;
+  /** Min age in ms before boost (default: 60000; finite number >= 0) */
+  minAge?: number;
+  /** Priority boost per interval (default: 1; finite number > 0) */
+  boost?: number;
+  /** Max priority cap (default: 100; finite number) */
+  maxPriority?: number;
+  /** Max jobs to scan per tick (default: 100; whole number >= 1) */
+  maxScan?: number;
+}
+```
+
+### BatchProcessor, BatchConfig, and Simple Mode Defaults
+
+```typescript
+type BatchProcessor<T = unknown, R = unknown> = (jobs: Array<Job<T>>) => Promise<R[]>;
+
+interface BatchConfig<T = unknown, R = unknown> {
+  /** Batch size (required: whole number >= 1, or Infinity to flush on timeout only) */
+  size: number;
+  /** Max wait in ms before flushing a partial batch (default: 5000; finite number >= 0) */
+  timeout?: number;
+  processor: BatchProcessor<T, R>;
+}
+
+interface JobTtlConfig {
+  /** Default TTL in ms (0 = no TTL) */
+  defaultTtl?: number;
+  /** Per-job-name TTL overrides */
+  perName?: Record<string, number>;
+}
+
+interface BunqueueDeduplicationConfig {
+  /** Default deduplication TTL in ms (default: 3600000) */
+  ttl?: number;
+  /** Extend TTL when duplicate arrives (default: false) */
+  extend?: boolean;
+  /** Replace data when duplicate arrives in delayed state (default: false) */
+  replace?: boolean;
+}
+
+interface BunqueueDebounceConfig {
+  /** Default debounce TTL in ms */
+  ttl: number;
+}
+
+interface BunqueueDlqConfig {
+  /** Enable auto-retry from DLQ (default: false) */
+  autoRetry?: boolean;
+  /** Auto-retry interval in ms (default: 3600000) */
+  autoRetryInterval?: number;
+  /** Max auto-retries (default: 3) */
+  maxAutoRetries?: number;
+  /** Max age before auto-purge in ms (default: 604800000) */
+  maxAge?: number | null;
+  /** Max entries per queue (default: 10000) */
+  maxEntries?: number;
+}
+```
+
 ## Generic Type Helpers
 
-bunqueue supports generic types for type-safe job data and results:
+bunqueue supports generic types for type-safe job data and results. Pass the same mode options to `Queue`, `Worker`, and `QueueEvents` (`Queue` and `Worker` default to TCP when `BUNQUEUE_EMBEDDED` is unset, while `QueueEvents` defaults to embedded when `connection` is omitted):
 
 ```typescript
 // Define typed job data
@@ -1649,8 +2061,19 @@ interface EmailResult {
   messageId: string;
 }
 
+// Keep Queue, Worker, and QueueEvents on the same backend (embedded here;
+// for TCP mode, pass the same { connection: { host: '127.0.0.1', port: 6789 } } to all three)
+const opts = { embedded: true };
+
 // Queue with typed data
-const queue = new Queue<EmailJobData>('emails');
+const queue = new Queue<EmailJobData>('emails', opts);
+
+// QueueEvents with typed result and progress
+const events = new QueueEvents<EmailResult, number>('emails', opts);
+events.on('completed', ({ jobId, returnvalue }) => {
+  // returnvalue is typed as EmailResult
+  console.log(jobId, returnvalue.messageId);
+});
 
 // TypeScript enforces the data shape
 await queue.add('welcome', {
@@ -1660,21 +2083,23 @@ await queue.add('welcome', {
 });
 
 // Worker with typed data and result
-const worker = new Worker<EmailJobData, EmailResult>('emails', async (job) => {
-  // job.data is typed as EmailJobData
-  const { to, subject, body } = job.data;
-  return { sent: true, messageId: 'msg-123' };
-});
+const worker = new Worker<EmailJobData, EmailResult>(
+  'emails',
+  async (job) => {
+    // job.data is typed as EmailJobData
+    const { to, subject, body } = job.data;
+    return { sent: true, messageId: 'msg-123' };
+  },
+  opts
+);
 
 // Type error at compile time: missing required fields
-await queue.add('send', { to: 'test@example.com' }); // Error!
+// await queue.add('send', { to: 'test@example.com' }); // Error!
 
-// QueueEvents with typed result and progress
-const events = new QueueEvents<EmailResult, number>('emails');
-events.on('completed', ({ jobId, returnvalue }) => {
-  // returnvalue is typed as EmailResult
-  console.log(returnvalue.messageId);
-});
+// Close resources when done
+await worker.close();
+queue.close();
+events.close();
 ```
 
 :::tip[Related]

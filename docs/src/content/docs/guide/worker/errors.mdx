@@ -176,6 +176,83 @@ is counted, so a zero wait would let a processor that keeps throwing
 `DelayedError` run the job again in a tight loop. A job with `maxDelay: 0` waits
 its base backoff, capped at 1 hour.
 
+## Skip retries with UnrecoverableError
+
+Throw `UnrecoverableError` from a TypeScript `Worker` processor (exported by
+both `bunqueue/client` and `bunqueue-client`) when retrying cannot succeed (for
+example, invalid input or a permanently deleted record). The broker skips all
+remaining `attempts`, moves the job straight to failed/DLQ, and emits `failed`:
+
+```typescript
+import { UnrecoverableError, Worker } from 'bunqueue/client';
+
+const worker = new Worker('billing', async (job) => {
+  if (!job.data.invoiceId) {
+    throw new UnrecoverableError('Missing invoiceId');
+  }
+  return await chargeInvoice(job.data.invoiceId);
+});
+```
+
+Over TCP, the Worker sends `unrecoverable: true` on `FAIL`; in embedded mode,
+the attempt budget is collapsed to a single attempt before failing.
+
+## Requeue a rate-limited group with RateLimitError
+
+Inside a [Job Groups](/guide/queue/job-groups/#override-one-noisy-group)
+processor, after calling `await worker.rateLimitGroup(job, duration)` to install
+a cooldown and return the active job to `waiting`, throw
+`Worker.RateLimitError()` (also exported as `RateLimitError`) or `return`
+immediately so later processor code does not execute:
+
+```typescript
+import { Worker } from 'bunqueue/client';
+
+const worker = new Worker('webhooks', async (job) => {
+  const res = await fetch(job.data.url);
+  if (res.status === 429) {
+    await worker.rateLimitGroup(job, 30_000);
+    throw Worker.RateLimitError();
+  }
+  return { status: res.status };
+});
+```
+
+Because `rateLimitGroup()` already moved the delivery back to `waiting`, the
+confirmed transition suppresses automatic `FAIL` handling and emits no `failed`
+event.
+
+## Errors outside the processor
+
+Attach `worker.on('error', (error) => ...)` to observe infrastructure and
+lifecycle failures outside your processor code. Both TypeScript packages tag
+emitted `Error` objects with a `context` field (and `jobId` or `queue` /
+`consecutiveErrors` where relevant):
+
+| `error.context` | When it fires |
+|---|---|
+| `'pull'` | Transport error or permanent broker refusal during `PULL`/`PULLB` (also carries `queue` and `consecutiveErrors`). Retried with exponential backoff from 100 ms up to 30 s. |
+| `'heartbeat'` | Per-job `JobHeartbeat` / `JobHeartbeatB` send failed |
+| `'worker-heartbeat'` | Worker-registration `Heartbeat` send failed |
+| `'worker-register'` | `RegisterWorker` send failed |
+| `'ack'` | Broker or transport error while acknowledging a completed job (carries `jobId`) |
+| `'ack-stale'` | ACK rejected with `not found` / `not in processing` (for example after stall recovery); emitted without failing the job (carries `jobId`) |
+| `'ack-threshold'` | ACK batcher threshold flush failed |
+| `'completed-listener'` | A user `worker.on('completed', ...)` listener threw an error (carries `jobId`) |
+| `'fail'` | Broker or transport error while reporting `FAIL` (carries `jobId`) |
+| `'delay'` | Broker or transport error while executing `MoveToDelayed` for `DelayedError` (carries `jobId`) |
+| `'discard'` | Broker or transport error while executing an asynchronous `job.discard()` (carries `jobId`) |
+
+Transient broker pull refusals (rate limit exceeded, broker lock timeout, or a
+redacted `Internal server error`) are treated quietly as empty pulls without
+growing backoff and are not emitted on `'error'`. If no `'error'` listener is
+attached, pull failures never crash the process: permanent pull refusals (such
+as a wrong auth token or invalid queue name) are logged to `console.error` at
+most once per minute, while transient thrown pull errors (timeouts, lost
+connections) stay quiet. In-flight `RegisterWorker` and heartbeat rejections
+caused by `worker.close()` closing the Worker's own TCP pool are suppressed as
+expected shutdown errors.
+
 ## Where to go next
 
 | Guide | What it covers |

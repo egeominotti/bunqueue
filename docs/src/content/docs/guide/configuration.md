@@ -392,8 +392,11 @@ export default defineConfig({
 
 ```bash
 # Dynamic settings fill what the config file leaves unset
+# S3 backup requires persistent SQLite storage, so mount a volume and set BUNQUEUE_DATA_PATH
 docker run \
+  -v bunqueue-data:/app/data \
   -e TCP_PORT=6789 \
+  -e BUNQUEUE_DATA_PATH=/app/data/queue.db \
   -e S3_BUCKET=my-bucket \
   -e S3_ACCESS_KEY_ID=xxx \
   -e S3_SECRET_ACCESS_KEY=xxx \

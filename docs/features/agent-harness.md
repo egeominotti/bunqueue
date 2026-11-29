@@ -61,7 +61,7 @@ controllers and also handles launchers that exit before descendants close stream
 The CI watcher reads GitHub only. Its deadline includes external queries, retries
 and attempt history. A known failure outranks unavailable history; ordering stays
 FAILED, NO VERDICT, FLAKY, GREEN. It never reruns or approves anything itself.
-Live watching requires the pinned Bun and `gh`; the Bash help/dry-run paths remain
+Live watching requires `bun` and `gh` on `PATH`; the Bash help/dry-run paths remain
 previews. `scripts/agents/bounded-command.ts` and `skill-eval-process.ts` supply
 bounded owned-process execution, while `skill-eval-agents.ts` handles CLI events
 and canonical skill identity.

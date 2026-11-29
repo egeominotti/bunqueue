@@ -26,8 +26,8 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 Use `every` instead of a cron pattern when you want fixed-rate scheduled slots.
 The next slot is anchored to the previous scheduled time, not to completion of
-the generated job. With the default `preventOverlap: true`, a still-active
-previous generation blocks another one from being enqueued:
+the generated job. With the default `preventOverlap: true`, an existing waiting,
+delayed, or active previous generation blocks another one from being enqueued:
 
 <Tabs syncKey="lang">
 <TabItem label="Bun">
@@ -257,11 +257,15 @@ bunqueue cron add daily-report -q reports -d '{"type":"daily"}' \
 
 ### Repeat a job after each completion
 
-For simple repetition tied to job completion, adding a job with the `repeat`
-option also works: the job re-enqueues itself `every` milliseconds after each
-successful completion. Here `limit` is the number of successors, so total
-executions are the initial job plus at most `limit` repeats. Failed terminal
-jobs do not create a successor.
+For repetition gated on job completion, adding a job with the `repeat`
+option creates the next generation only after the current one completes. For
+interval repeats (`every`), the first successor is scheduled at completion time
+plus `every` (plus any `offset`, or `startDate + offset` when `startDate` is in
+the future). Each later generation advances on the previous scheduled phase
+(`prevMillis + every`, skipping forward in multiples of `every` if overdue)
+rather than waiting `every` ms after completion. Here `limit` is the number of
+successors, so total executions are the initial job plus at most `limit`
+repeats. Failed terminal jobs do not create a successor.
 
 <Tabs syncKey="lang">
 <TabItem label="Bun">
@@ -336,8 +340,13 @@ the chain survives a durable SQLite or PostgreSQL broker restart.
 An `offset` shifts each cron tick without skipping a tick whose shifted deadline
 is still in the future. Negative offsets advance to the next future shifted
 tick instead of creating a zero-delay loop. For interval repeats, the offset
-sets the first successor phase and later generations continue on `every`
+sets the first successor phase and later generations continue on `prevMillis + every`
 cadence; `immediately` applies only to the directly added generation.
+
+Unlike `upsertJobScheduler`, `queue.add` with `repeat` requires specifying
+exactly one of `every` or `pattern` (never both), rejects `JobOptions.jobId`
+(use `repeat.jobId` instead), and rejects jobs with `parentId`, `dependsOn`, or
+`childrenIds`.
 
 ## Where to go next
 

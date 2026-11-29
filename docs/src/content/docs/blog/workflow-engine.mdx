@@ -89,9 +89,9 @@ That is the entire setup. No YAML, no JSON state machines, no separate orchestra
 The saga pattern is first-class. Each step can declare a `compensate` handler. When any step fails, bunqueue runs compensation handlers in reverse order, exactly like a distributed transaction rollback:
 
 ```
-step1 ✅ → step2 ✅ → step3 ❌
-                       ↓
-              compensate(step2) → compensate(step1)
+step1 [ok] → step2 [ok] → step3 [fail]
+                            ↓
+               compensate(step2) → compensate(step1)
 ```
 
 Compensation handlers receive the same context with all previous step results, so they have everything needed to undo their work.

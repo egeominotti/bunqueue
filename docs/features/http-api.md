@@ -4,13 +4,13 @@
 
 ## Purpose
 
-This module is the HTTP-side transport for bunqueue, served on port `6790` by default via `Bun.serve`. It exposes the full queue/job/worker/cron/webhook control surface as a REST API, plus liveness/diagnostic endpoints, Prometheus and JSON metrics, and a dashboard aggregation API. It also runs two push channels — Server-Sent Events (`/events`) and WebSocket (`/ws`) — for real-time job and dashboard event streaming. Every REST route is a thin adapter that translates `method + path + body` into the same internal `Command` objects the TCP server uses, then funnels them through the shared `handleCommand` dispatcher, so HTTP and TCP share identical business logic.
+This module is the HTTP-side transport for bunqueue, served on port `6790` by default via `Bun.serve`. It exposes the full queue/job/worker/cron/webhook control surface as a REST API, plus liveness/diagnostic endpoints, Prometheus and JSON metrics, and a dashboard aggregation API. It also runs two push channels, Server-Sent Events (`/events`) and WebSocket (`/ws`), for real-time job and dashboard event streaming. Every REST route is a thin adapter that translates `method + path + body` into the same internal `Command` objects the TCP server uses, then funnels them through the shared `handleCommand` dispatcher, so HTTP and TCP share identical business logic.
 
 ## Responsibilities & Scope
 
 Owns:
 
-- Bun HTTP server creation, binding (TCP port or Unix socket), and optional TLS termination (`createHttpServer`, `http.ts:45`; the listening socket itself, replaceable for a TLS certificate reload, is `createHttpListener` in `httpListener.ts`).
+- Bun HTTP server creation, binding (TCP port or Unix socket), and optional TLS termination (`createHttpServer`, `http.ts:47`; the listening socket itself, replaceable for a TLS certificate reload, is `createHttpListener` in `httpListener.ts`).
 - Request routing: URL/method → internal `Command`, via pre-compiled regexes and four sub-routers (jobs, queues, queue-config, resources).
 - Auth gate, CORS headers/preflight, and per-IP rate limiting on the HTTP edge.
 - Diagnostic/observability endpoints: `/health`, `/healthz`, `/live`, `/ready`, `/stats`, `/metrics`, `/prometheus`, `/gc`, `/heapstats`, `/dashboard*`.
@@ -18,20 +18,20 @@ Owns:
 
 Does NOT own (delegated):
 
-- Actual command execution and queue mutations — delegated to `handleCommand` / `QueueManager` ([Core Queue Engine](./core-queue-engine.md), [TCP Server Command Handlers](./tcp-server-handlers.md)).
-- Command parsing for the WS typed-command path — delegated to `parseCommand`/`serializeResponse` from the [TCP Wire Protocol & Framing](./tcp-protocol.md) module.
-- TLS file loading/validation and the reload orchestration — delegated to `readTlsMaterial` / `reloadServerTls` ([Security: TLS, Auth, CORS](./security-tls-auth.md)).
-- The event source itself — `QueueManager.subscribe` / `setDashboardEmit` produce the events that SSE/WS merely forward ([Webhooks, Events & Job Logs](./webhooks-and-events.md)).
-- Prometheus text generation — `QueueManager.getPrometheusMetrics()` ([Stats, Metrics & Monitoring](./stats-and-monitoring.md)).
+- Actual command execution and queue mutations: delegated to `handleCommand` / `QueueManager` ([Core Queue Engine](./core-queue-engine.md), [TCP Server Command Handlers](./tcp-server-handlers.md)).
+- Command parsing for the WS typed-command path: delegated to `parseCommand`/`serializeResponse` from the [TCP Wire Protocol & Framing](./tcp-protocol.md) module.
+- TLS file loading/validation and the reload orchestration: delegated to `readTlsMaterial` / `reloadServerTls` ([Security: TLS, Auth, CORS](./security-tls-auth.md)).
+- The event source itself: `QueueManager.subscribe` / `setDashboardEmit` produce the events that SSE/WS merely forward ([Webhooks, Events & Job Logs](./webhooks-and-events.md)).
+- Prometheus text generation: `QueueManager.getPrometheusMetrics()` ([Stats, Metrics & Monitoring](./stats-and-monitoring.md)).
 
 ## Dependencies
 
 Internal:
 
-- `handleCommand`, `HandlerContext` (`handler.ts` / `types.ts`) — the command dispatcher and per-request context.
-- `QueueManager` — `subscribe`, `setDashboardEmit`, `emitDashboardEvent`, `getStats`, `getQueueJobCounts`, `getPerQueueStats`, `getDlqEntries`, `getDlqStats`, `getStorageStatus`, `getMemoryStats`, `getPrometheusMetrics`, `releaseClientJobs`, `unregisterWorkersByClientId`, `workerManager`, `listCrons`.
+- `handleCommand`, `HandlerContext` (`handler.ts` / `types.ts`): the command dispatcher and per-request context.
+- `QueueManager`: `subscribe`, `setDashboardEmit`, `emitDashboardEvent`, `getStats`, `getQueueJobCounts`, `getPerQueueStats`, `getDlqEntries`, `getDlqStats`, `getStorageStatus`, `getMemoryStats`, `getPrometheusMetrics`, `releaseClientJobs`, `unregisterWorkersByClientId`, `workerManager`, `listCrons`.
 - `parseCommand`, `serializeResponse`, `errorResponse`, `validateQueueName` (`protocol.ts`).
-- `getRateLimiter()` (`rateLimiter.ts`) — sliding-window per-client limiter.
+- `getRateLimiter()` (`rateLimiter.ts`): sliding-window per-client limiter.
 - `checkAuth` (`httpAuth.ts`, bearer-token check with `constantTimeEqual`); `readTlsMaterial` (`tls.ts`); `settleOnce`, `TlsListenerSwap` (`tlsReload.ts`); `uuid` (`shared/hash.ts`); `throughputTracker`, `latencyTracker`; `pausedView` (`shared/pausedView.ts`); `VERSION`.
 
 External/runtime:
@@ -42,8 +42,8 @@ External/runtime:
 
 Exported symbols:
 
-- `createHttpServer(queueManager: QueueManager, config: HttpServerConfig)` — `http.ts:45`. Returns `{ server, wsClients, sseClients, getWsClientCount(), getSseClientCount(), beginDrain(), stop(), prepareTlsReload(material) }`; `server` is a getter for the `Bun.serve` instance accepting connections now (a TLS reload replaces it). `beginDrain()` (server shutdown, before the active-job drain) aborts the server's drain signal, which every HTTP request and WebSocket message context carries, so `PULL`/`PULLB` (including a parked long poll) claim no job, and stops the Bun server from accepting connections; open WebSockets and in-flight requests keep being served, so a WebSocket worker can still ACK/FAIL/heartbeat. A drained pull with `timeout > 0` holds its empty answer until its timeout, until the HTTP client disconnects (`req.signal`) or the WebSocket closes (`ws.data.closed`), or until `stop()`; with `timeout` 0 it answers at once (see [TCP Server & Handlers](./tcp-server-handlers.md)). `stop()` aborts the stop signal (ending every held pull), unsubscribes from the event bus, stops WS broadcasts, closes all SSE streams, and stops the Bun server.
-- `interface HttpServerConfig` — `http.ts`: `port?`, `hostname?`,
+- `createHttpServer(queueManager: QueueManager, config: HttpServerConfig)` (`http.ts:47`): returns `{ server, wsClients, sseClients, getWsClientCount(), getSseClientCount(), beginDrain(), stop(), prepareTlsReload(material) }`; `server` is a getter for the `Bun.serve` instance accepting connections now (a TLS reload replaces it). `beginDrain()` (server shutdown, before the active-job drain) aborts the server's drain signal, which every HTTP request and WebSocket message context carries, so `PULL`/`PULLB` (including a parked long poll) claim no job, and stops the Bun server from accepting connections; open WebSockets and in-flight requests keep being served, so a WebSocket worker can still ACK/FAIL/heartbeat. A drained pull with `timeout > 0` holds its empty answer until its timeout, until the HTTP client disconnects (`req.signal`) or the WebSocket closes (`ws.data.closed`), or until `stop()`; with `timeout` 0 it answers at once (see [TCP Server & Handlers](./tcp-server-handlers.md)). `stop()` aborts the stop signal (ending every held pull), unsubscribes from the event bus, stops WS broadcasts, closes all SSE streams, and stops the Bun server.
+- `interface HttpServerConfig` (`http.ts`): `port?`, `hostname?`,
   `socketPath?`, `authTokens?: string[]`, `corsOrigins?: string[]`,
   `requireAuthForMetrics?: boolean`,
   `getTcpConnectionCount?: () => number`, `tls?: TlsServerOptions`.
@@ -53,7 +53,7 @@ Exported symbols:
   dispatches ordinary REST routes; `httpResponse.ts` owns shared JSON response
   construction. `http.ts` retains server lifecycle, authentication, special
   routes and WebSocket/SSE upgrades.
-- `class SseHandler` (`sseHandler.ts:30`), `class WsHandler` (`wsHandler.ts:34`), and `interface WsData` (`types/ws.ts:1`).
+- `class SseHandler` (`sseHandler.ts:27`), `class WsHandler` (`wsHandler.ts:35`), and `interface WsData` (`types/ws.ts:1-10`).
 
 ### HTTP endpoints
 
@@ -61,20 +61,20 @@ Diagnostics / observability (handled in `fetch`/`routeRequest`, `http.ts`):
 
 | Method · Path                                   | Auth        | Notes                                                                 |
 | ----------------------------------------------- | ----------- | --------------------------------------------------------------------- |
-| `OPTIONS *`                                     | no          | CORS preflight (`http.ts:113`)                                        |
+| `OPTIONS *`                                     | no          | CORS preflight (`http.ts:94-96`)                                      |
 | `GET /health`                                   | no          | health JSON + real TCP/WS/SSE counts; 503 when storage is degraded    |
-| `GET /healthz`, `GET /live`                     | no          | `200 "OK"` liveness (`http.ts:128`)                                   |
+| `GET /healthz`, `GET /live`                     | no          | `200 "OK"` liveness (`http.ts:109-111`)                               |
 | `GET /ready`                                    | no          | `{ ok, ready }`; 503 for disk-full or any persistent storage error    |
-| `POST /gc`                                      | yes         | force `Bun.gc(true)` + `compactMemory` (`http.ts:136`)                |
-| `GET /heapstats`                                | yes         | `bun:jsc` heap breakdown (`http.ts:141`)                              |
-| `GET /prometheus`                               | conditional | text exposition; auth only if `requireAuthForMetrics` (`http.ts:183`) |
+| `POST /gc`                                      | yes         | force `Bun.gc(true)` + `compactMemory` (`http.ts:117-120`)            |
+| `GET /heapstats`                                | yes         | `bun:jsc` heap breakdown (`http.ts:121-126`)                          |
+| `GET /prometheus`                               | conditional | text exposition; auth only if `requireAuthForMetrics` (`http.ts:173-191`) |
 | `GET /stats`                                    | yes         | full stats + memory + per-sec rates (`httpRouter.ts:31`)              |
 | `GET /metrics`                                  | yes         | JSON totals only (`httpRouter.ts:34`)                                 |
 | `GET /dashboard`                                | yes         | aggregated overview (`httpRouter.ts:37`)                              |
 | `GET /dashboard/queues?limit&offset`            | yes         | paginated queue list, limit clamped 1–500 (`httpRouter.ts:40-47`)     |
 | `GET /dashboard/queues/:queue?includeJobs=true` | yes         | single-queue detail (`httpRouter.ts:50-56`)                           |
 
-Jobs (`routeJobRoutes`, `httpRouteJobs.ts:12-117`) — batch routes matched before generic `/jobs/:id`:
+Jobs (`routeJobRoutes`, `httpRouteJobs.ts:12-117`), with batch routes matched before generic `/jobs/:id`:
 
 | Method · Path                                            | Command                                  |
 | -------------------------------------------------------- | ---------------------------------------- |
@@ -104,21 +104,21 @@ found or cannot be cancelled` (missing job) or `Job cannot be cancelled: not in
 queue (current state: <state>)` (active, failed); see
 [TCP Server Command Handlers](./tcp-server-handlers.md).
 
-Queues (`routeQueueRoutes`, `httpRouteQueues.ts:19-143`):
+Queues (`routeQueueRoutes`, `httpRouteQueues.ts:25-161`):
 
-| Method · Path                                                           | Command / action                                                                                                                                                                                                |
-| ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /queues` · `GET /queues/summary`                                   | `ListQueues` · `getQueuesSummary()` (summary is a **bare JSON array** of `{ name, paused, counts: { waiting, prioritized, delayed, active, completed, failed } }`, no `ok` wrapper, `httpRouteQueues.ts:26-30`) |
-| `POST /queues/:queue/jobs`                                              | `PUSH`                                                                                                                                                                                                          |
-| `GET /queues/:queue/jobs?timeout=`                                      | `PULL` (long-poll)                                                                                                                                                                                              |
-| `POST /queues/:queue/jobs/bulk`                                         | `PUSHB`                                                                                                                                                                                                         |
-| `POST /queues/:queue/jobs/pull-batch`                                   | `PULLB`                                                                                                                                                                                                         |
-| `GET /queues/:queue/jobs/list?state                                     | status                                                                                                                                                                                                          | states&limit&offset` | `GetJobs` |
-| `GET /queues/:queue/workers`                                            | local `workerManager.getForQueue` for memory/SQLite; durable filtered registry for PostgreSQL                                                                                                                   |
-| `GET /queues/:queue/counts` · `/count` · `/priority-counts` · `/paused` | `GetJobCounts` · `Count` · `GetCountsPerPriority` · `IsPaused`                                                                                                                                                  |
-| `POST /queues/:queue/pause` · `/resume` · `/drain` · `/obliterate`      | `Pause` · `Resume` · `Drain` · `Obliterate`                                                                                                                                                                     |
-| `POST /queues/:queue/clean`                                             | `Clean`                                                                                                                                                                                                         |
-| `POST /queues/:queue/promote-jobs` · `/retry-completed`                 | `PromoteJobs` · `RetryCompleted`                                                                                                                                                                                |
+| Method · Path                                                                 | Command / action                                                                                                                                                                                                |
+| ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /queues` · `GET /queues/summary`                                         | `ListQueues` · `getQueuesSummary()` (summary is a **bare JSON array** of `{ name, paused, counts: { waiting, prioritized, delayed, active, completed, failed } }`, no `ok` wrapper, `httpRouteQueues.ts:35-37`) |
+| `POST /queues/:queue/jobs`                                                    | `PUSH`                                                                                                                                                                                                          |
+| `GET /queues/:queue/jobs?timeout=`                                            | `PULL` (long-poll)                                                                                                                                                                                              |
+| `POST /queues/:queue/jobs/bulk`                                               | `PUSHB`                                                                                                                                                                                                         |
+| `POST /queues/:queue/jobs/pull-batch`                                         | `PULLB`                                                                                                                                                                                                         |
+| `GET /queues/:queue/jobs/list` (`state`/`status`/`states`, `limit`, `offset`) | `GetJobs`                                                                                                                                                                                                       |
+| `GET /queues/:queue/workers`                                                  | local `workerManager.getForQueue` for memory/SQLite; durable filtered registry for PostgreSQL                                                                                                                   |
+| `GET /queues/:queue/counts` · `/count` · `/priority-counts` · `/paused`       | `GetJobCounts` · `Count` · `GetCountsPerPriority` · `IsPaused`                                                                                                                                                  |
+| `POST /queues/:queue/pause` · `/resume` · `/drain` · `/obliterate`            | `Pause` · `Resume` · `Drain` · `Obliterate`                                                                                                                                                                     |
+| `POST /queues/:queue/clean`                                                   | `Clean`                                                                                                                                                                                                         |
+| `POST /queues/:queue/promote-jobs` · `/retry-completed`                       | `PromoteJobs` · `RetryCompleted`                                                                                                                                                                                |
 
 Queue config / DLQ / limits (`routeQueueConfigRoutes`, `httpRouteQueueConfig.ts:21`):
 
@@ -143,51 +143,56 @@ Resources (`routeResourceRoutes`, `httpRouteResources.ts:21`):
 
 ### Streaming endpoints
 
-- `GET /events` and `GET /events/queues/:queue` — SSE stream; optional `Last-Event-ID` header for replay (`http.ts:172`).
-- `GET /ws` and `GET /ws/queues/:queue` — WebSocket upgrade (`http.ts:158`).
+- `GET /events` and `GET /events/queues/:queue`: SSE stream; optional `Last-Event-ID` header for replay (`http.ts:162-170`).
+- `GET /ws` and `GET /ws/queues/:queue`: WebSocket upgrade (`http.ts:139-159`).
 
-The periodic `stats:snapshot` payload is synchronous and process-local for
-memory/SQLite. PostgreSQL awaits its durable worker and cron registries, so the
-snapshot and `GET /dashboard` expose namespace-wide registrations. If either
-durable read fails, that interval is skipped rather than publishing a stale
-local substitute. Health snapshots use the same disk-full-or-error degraded
-predicate as `/health` and `/ready`.
+Both `WsHandler` (`wsHandler.ts:81-91`) and `SseHandler` (`sseHandler.ts:80-90`)
+broadcast three periodic snapshot events built by `ws/snapshots.ts:13-90`:
+`stats:snapshot` every 5 s, `health:status` every 10 s, and `storage:status`
+every 30 s (in addition to `queue:counts` coalesced on a 10 ms window and the
+30 s SSE `:heartbeat` comment). The periodic `stats:snapshot` payload is
+synchronous and process-local for memory/SQLite. PostgreSQL awaits its durable
+worker and cron registries, so the snapshot and `GET /dashboard` expose
+namespace-wide registrations. If either durable read fails, that interval is
+skipped rather than publishing a stale local substitute. `health:status`
+snapshots use the same disk-full-or-error degraded predicate as `/health` and
+`/ready`.
 
 ### WebSocket protocol
 
-Frame format (server → client): `{ event, ts, data }` (`wsHandler.ts:132-143`). Client commands over the socket:
+Frame format (server → client): `{ event, ts, data }` (`wsHandler.ts:138-152`, `181`). Client commands over the socket:
 
-- `{ cmd: "Subscribe", events: [...] }` / `{ cmd: "Unsubscribe", events: [...] }` — managed in `onMessage` before typed parsing (`wsHandler.ts:207-217`). Patterns validated against `VALID_WS_PATTERNS` (`ws/constants.ts:20-127`): exact names, prefix wildcards (`job:*`, `queue:*`, …), or `*`.
-- Any other JSON is parsed as a normal `Command` and routed through `handleCommand`; an `Auth` command that succeeds flips `ws.data.authenticated` (`wsHandler.ts:223-235`).
+- `{ cmd: "Subscribe", events: [...] }` / `{ cmd: "Unsubscribe", events: [...] }`: managed in `onMessage` before typed parsing (`wsHandler.ts:221-234`). Patterns validated against `VALID_WS_PATTERNS` (`ws/constants.ts:20-127`): exact names, prefix wildcards (`job:*`, `queue:*`, …), or `*`.
+- Any other JSON is parsed as a normal `Command` and routed through `handleCommand`; an `Auth` command that succeeds flips `ws.data.authenticated` (`wsHandler.ts:236-249`).
 
 ## Data Models
 
 See [data-model](../data-model.md) for full definitions. Key shapes here:
 
-- `HandlerContext` (`types.ts:8`): `{ queueManager, authTokens: Set<string>, authenticated: boolean, clientId?, signal? }`. For HTTP, `clientId` is intentionally absent (stateless; `http.ts:200-209`). For WS, `clientId = ws.data.id`. Both carry `signal` and `drainSignal`, the server's drain signal (see `beginDrain()`), and `connectionSignal`: HTTP `AbortSignal.any([req.signal, stop])`, WS `ws.data.connectionSignal` (`AbortSignal.any([ws.data.closed, stop])`, built at upgrade). `WsData` (`types/ws.ts`) gains the optional `closed` controller and `connectionSignal`.
-- `WsData` (`types/ws.ts:1-6`): `{ id, authenticated, queueFilter: string | null, subscriptions: Set<string> | null }`. `subscriptions === null` = legacy mode (receives every job event in the raw `JobEvent` shape).
+- `HandlerContext` (`types.ts:8`): `{ queueManager, authTokens: Set<string>, authenticated: boolean, clientId?, signal? }`. For HTTP, `clientId` is intentionally absent (stateless; `http.ts:202-211`). For WS, `clientId = ws.data.id`. Both carry `signal` and `drainSignal`, the server's drain signal (see `beginDrain()`), and `connectionSignal`: HTTP `AbortSignal.any([req.signal, stop])`, WS `ws.data.connectionSignal` (`AbortSignal.any([ws.data.closed, stop])`, built at upgrade). `WsData` (`types/ws.ts`) gains the optional `closed` controller and `connectionSignal`.
+- `WsData` (`types/ws.ts:1-10`): `{ id, authenticated, queueFilter: string | null, subscriptions: Set<string> | null, closed?, connectionSignal? }`. `subscriptions === null` = legacy mode (receives every job event in the raw `JobEvent` shape).
 - `SseClient` (`types/sse.ts:1-5`): `{ id, controller, queueFilter }`. `BufferedSseEvent` (`types/sse.ts:7-12`): `{ id, event, data, queue }` in the replay ring buffer.
 - `JobEvent` (from `domain/types/queue`) is the input to both `broadcast` methods; `WS_EVENT_MAP` (`ws/constants.ts:5-18`) renames legacy `eventType`s (`pushed`→`job:pushed`, `pulled`→`job:active`, `drained`→`queue:drained`, …), defaulting unknown types to `job:<eventType>`.
 
 ## Business Logic / Control Flow
 
-`fetch(req, server)` request pipeline (`http.ts:87-216`), short-circuiting in this order:
+`fetch(req, server)` request pipeline (`http.ts:89-218`), short-circuiting in this order:
 
-1. `OPTIONS` → `corsResponse` preflight (`http.ts:91-94`).
-2. Unauthenticated liveness: `/health`, `/healthz`, `/live`, `/ready` (`http.ts:96-112`). These skip both auth and rate limiting.
-3. Debug endpoints `POST /gc`, `GET /heapstats` → `checkAuth` then run (`http.ts:114-124`).
-4. Rate limiting: `clientIp` from `x-forwarded-for[0]` / `x-real-ip` / `'unknown'`; if `getRateLimiter().isAllowed(ip)` is false → emit `ratelimit:hit`, return `429` (`http.ts:126-134`).
-5. `/ws*` → auth, `wsHandler.canAccept()` (else `503`), then `server.upgrade(req, { data: { id: uuid(), authenticated: true, queueFilter, subscriptions: null, closed, connectionSignal } })` (`http.ts:136-157`).
-6. `/events*` → auth, build SSE response via `sseHandler.createResponse(queueFilter, corsOrigin, lastEventId)` (`http.ts:159-168`).
-7. `/prometheus` → conditional auth, return `text/plain; version=0.0.4` (`http.ts:170-189`).
-8. General `checkAuth` for everything else; failure emits `auth:failed` (`http.ts:191-198`).
+1. `OPTIONS` → `corsResponse` preflight (`http.ts:94-96`).
+2. Unauthenticated liveness: `/health`, `/healthz`, `/live`, `/ready` (`http.ts:99-114`). These skip both auth and rate limiting.
+3. Debug endpoints `POST /gc`, `GET /heapstats` → `checkAuth` then run (`http.ts:117-126`).
+4. Rate limiting: `clientIp` from `x-forwarded-for[0]` / `x-real-ip` / `'unknown'`; if `getRateLimiter().isAllowed(ip)` is false → emit `ratelimit:hit`, return `429` (`http.ts:129-136`).
+5. `/ws*` → auth, `wsHandler.canAccept()` (else `503`), then `server.upgrade(req, { data: { id: uuid(), authenticated: true, queueFilter, subscriptions: null, closed, connectionSignal } })` (`http.ts:139-159`).
+6. `/events*` → auth, build SSE response via `sseHandler.createResponse(queueFilter, corsOrigin, lastEventId)` (`http.ts:162-170`).
+7. `/prometheus` → conditional auth, return `text/plain; version=0.0.4` (`http.ts:173-191`).
+8. General `checkAuth` for everything else; failure emits `auth:failed` (`http.ts:194-200`).
 9. `routeHttpRequest` (`httpRouter.ts:23-70`): stats/metrics/dashboard, then cascade through `routeJobRoutes` → `routeQueueRoutes` → `routeQueueConfigRoutes` → `routeResourceRoutes`, each returning a `Response` or `null` (no match). Fallthrough → `404`. Any thrown error → `500` JSON.
 
-Each REST handler reads the body (`req.json()` or `parseJsonBody`, which tolerates empty body as `{}` and returns a `400` on malformed JSON — `httpEndpoints.ts:28`), builds the matching `Command`, awaits `handleCommand`, and maps the result to a status: typically `r.ok ? 200 : 400` (or `404` for read/lookup commands, plain `200` for list/idempotent commands).
+Each REST handler reads the body (`req.json()` or `parseJsonBody`, which tolerates empty body as `{}` and returns a `400` on malformed JSON, `httpEndpoints.ts:20-31`), builds the matching `Command`, awaits `handleCommand`, and maps the result to a status: typically `r.ok ? 200 : 400` (or `404` for read/lookup commands, plain `200` for list/idempotent commands).
 
 Auth (`checkAuth`, `httpAuth.ts`): no-op when `authTokens` is empty; otherwise extracts the `Authorization: Bearer <token>` header (a missing header reads as `''`) and compares against every configured token with `constantTimeEqual` (timing-safe). `validateAuthToken` (`httpAuth.ts`) never accepts a blank presented token and skips a blank configured one (`isBlankToken`, `src/config/auth.ts`), so an empty token cannot authenticate an anonymous request even if one reached the set. The `Auth` command used by TCP and WebSocket clients (`handleAuth`, `handler.ts`) applies the same rule to its `token`, which must also be a string.
 
-Event fan-out is wired once in `createHttpServer` (`http.ts:56-70`): `queueManager.subscribe` forwards each `JobEvent` to both `wsHandler.broadcast` and `sseHandler.broadcast`; `setDashboardEmit` routes non-job events (worker/queue/dlq/cron/…) to both handlers' `emitEvent`. Periodic broadcasters are started for both channels.
+Event fan-out is wired once in `createHttpServer` (`http.ts:59-72`): `queueManager.subscribe` forwards each `JobEvent` to both `wsHandler.broadcast` and `sseHandler.broadcast`; `setDashboardEmit` routes non-job events (worker/queue/dlq/cron/…) to both handlers' `emitEvent`. Periodic broadcasters are started for both channels.
 
 SSE broadcast (`sseHandler.broadcast`): assigns a monotonic `id`, maps and serializes the event, buffers it in the replay ring, writes to matching clients, and schedules the affected queue for a count refresh. `QueueCountsScheduler` deduplicates queue names for 10 ms and obtains all pending counts with one batch aggregation before emitting `queue:counts`. `createResponse` registers the client, sends the retry/connected frames, and replays buffered events newer than `Last-Event-ID`. Stream cancellation deletes the client and releases its jobs/workers.
 
@@ -197,29 +202,29 @@ WS broadcast (`wsHandler.broadcast`): for each client, skips on `queueFilter` mi
 
 The HTTP layer holds no shard locks itself; all locking happens inside `handleCommand`/`QueueManager` (see [Concurrency & Locking](./concurrency-and-locking.md)). Relevant connection-lifecycle behavior:
 
-- **Stateless HTTP, no job ownership**: HTTP requests carry no `clientId`, so jobs pulled over REST are not tracked to a connection; orphaned/in-flight jobs are recovered only by stall detection (`http.ts:200-201`, see [Background Tasks](./background-tasks.md)).
-- **WS/SSE own their pulled jobs**: on WS `close` (`http.ts:240-255`) and SSE stream `cancel` (`sseHandler.ts:248-253`), the handler calls `unregisterWorkersByClientId(clientId)` and `releaseClientJobs(clientId)` so jobs leased through that persistent connection are returned to the queue. WS additionally calls `getRateLimiter().removeClient(clientId)`.
-- **WS idle/keepalive**: Bun auto-pings with a `120s` idle timeout and `maxPayloadLength` of 1 MiB (`http.ts:220-224`). SSE sends a `:heartbeat` comment every 30 s and prunes clients that error on write (`sseHandler.ts:104-118`).
+- **Stateless HTTP, no job ownership**: HTTP requests carry no `clientId`, so jobs pulled over REST are not tracked to a connection; orphaned/in-flight jobs are recovered only by stall detection (`http.ts:202-211`, see [Background Tasks](./background-tasks.md)).
+- **WS/SSE own their pulled jobs**: on WS `close` (`http.ts:249-264`) and SSE stream `cancel` (`sseHandler.ts:258-264`), the handler calls `unregisterWorkersByClientId(clientId)` and `releaseClientJobs(clientId)` so jobs leased through that persistent connection are returned to the queue. WS additionally calls `getRateLimiter().removeClient(clientId)`.
+- **WS idle/keepalive**: Bun auto-pings with a `120s` idle timeout and `maxPayloadLength` of 1 MiB (`http.ts:221-226`). SSE sends a `:heartbeat` comment every 30 s and prunes clients that error on write (`sseHandler.ts:118-136`).
 
 ## Edge Cases & Failure Modes
 
 - **0-client early return** (perf invariant): both transport broadcast and typed-emit paths return immediately with no clients. With clients present, queue counts are batch-aggregated after a 10 ms coalescing window, so an event burst pays one shared O(total live jobs) pass rather than one queue/global scan per event.
-- **Connection limits**: SSE caps at `MAX_SSE_CLIENTS = 1000` → `503 "Too many SSE connections"` (`sseHandler.ts:233-236`, `sse/constants.ts:2`); WS caps at `MAX_WS_CLIENTS = 1000` via `canAccept()` → `503` (`wsHandler.ts:46-49`, `http.ts:157-168`). WS upgrade failure → `400`.
-- **WS backpressure & reply safety**: `safeSend` (`wsHandler.ts:51-64`) checks `ws.getBufferedAmount()`; above `WS_BACKPRESSURE_BYTES` (1 MiB) it increments `droppedMessages` and _skips_ the message (treats the client as alive but slow, does not disconnect). A `send` throw marks the client dead and removes it. Direct command replies in `onMessage` and `ws/subscriptions.ts` also guard `ws.send()` (and `http.ts` catches `onMessage` rejections) so disconnect races during async commands never escalate to `unhandledRejection`.
-- **SSE backpressure & replay bounds**: SSE streams use `ByteLengthQueuingStrategy({ highWaterMark: SSE_MAX_BACKPRESSURE_BYTES })` (1 MiB, matching WS); `enqueueChunk` checks `controller.desiredSize < 0` and skips broadcast chunks while incrementing `droppedMessages` (and `replaySseEvents` stops replaying above the ceiling) instead of growing stream queues without bound. `sendHeartbeat` probes backpressured clients with a zero-byte `SSE_EMPTY_CHUNK` so closed backpressured streams are pruned without adding buffered bytes or inflating `droppedMessages`. Ring buffer holds the last `EVENT_BUFFER_SIZE = 1000` events; reconnects requesting older IDs silently miss the gap. Heartbeat = 30 s, advertised `retry: 3000` ms.
+- **Connection limits**: SSE caps at `MAX_SSE_CLIENTS = 1000` → `503 "Too many SSE connections"` (`sseHandler.ts:233-236`, `sse/constants.ts:2`); WS caps at `MAX_WS_CLIENTS = 1000` via `canAccept()` → `503` (`wsHandler.ts:48-50`, `http.ts:139-159`). WS upgrade failure → `400`.
+- **WS backpressure & reply safety**: `safeSend` (`wsHandler.ts:53-65`) checks `ws.getBufferedAmount()`; above `WS_BACKPRESSURE_BYTES` (1 MiB) it increments `droppedMessages` and _skips_ the message (treats the client as alive but slow, does not disconnect). A `send` throw marks the client dead and removes it. Direct command replies in `onMessage` and `ws/subscriptions.ts` also guard `ws.send()` (and `http.ts` catches `onMessage` rejections) so disconnect races during async commands never escalate to `unhandledRejection`.
+- **SSE backpressure & replay bounds**: SSE streams use `ByteLengthQueuingStrategy({ highWaterMark: SSE_MAX_BACKPRESSURE_BYTES })` (1 MiB, matching WS); `enqueueChunk` checks `controller.desiredSize < 0` and skips broadcast chunks while incrementing `droppedMessages` (and `replaySseEvents` stops replaying above the ceiling) instead of growing stream queues without bound. `sendHeartbeat` probes backpressured clients with a zero-byte `SSE_EMPTY_CHUNK` so closed backpressured streams are pruned without adding buffered bytes or inflating `droppedMessages`. Ring buffer holds the last `SSE_EVENT_BUFFER_SIZE = 1000` events; reconnects requesting older IDs silently miss the gap. Heartbeat = `SSE_HEARTBEAT_MS = 30000` ms, advertised `retry: 3000` ms (`SSE_RETRY_MS`).
 - **Body parsing**: routes using `parseJsonBody` treat empty body as `{}` (backward compat for optional-body routes); malformed JSON → `400 "Invalid JSON body"`. Routes using `req.json()` directly (PUSH, bulk, cron/webhook/worker create) also catch and return `400`. Worker heartbeat tolerates a missing/invalid body (`httpRouteResources.ts:189`).
 - **Query numbers read as 2.9.10 read them**: `GET /queues/:queue/jobs?timeout=` and `GET /queues/:queue/jobs/list?limit=&offset=` use `parseInt` (`http-routes/queueJobs.ts`): `5000ms` is 5000, `1e3` is 1, `10.0` is 10. The pull route always answers `200`; an invalid wait is reported by the PULL handler as `ok: false` (`timeout must be at most 60000`, `timeout must be at least 0`, `timeout must be a finite number` for an empty or non-numeric value). A 2.9.11 candidate answered `400` to these forms; that was reverted because working callers depended on the 2.9.10 results.
 - **Push forwards a fixed field set**: `POST /queues/:queue/jobs` forwards `name`, `data`, `priority`, `delay`, `maxAttempts` (or its `attempts` alias), `backoff`, `timeout`, `jobId`, `removeOnComplete`, `removeOnFail`, `durable`, `ttl`, `uniqueKey`, `groupId`, `dependsOn`, `tags`, `lifo` and `repeat`, exactly as on 2.9.10, and ignores every other key. Forwarding every PUSH option (as a candidate did) made bodies that worked fail (an ISO `timestamp`, `stallTimeout: "30000"`, `groupMaxSize: 0`) and changed the meaning of others (`timestamp: 1000` became the creation time, `parentId` was stored). `POST /queues/:queue/jobs/bulk` forwards whole PUSHB jobs, every option included. Forwarded fields follow the PUSH rules. See [Job Options Validation](./job-options-validation.md).
-- **State-filter aliasing (#95)**: `GET /queues/:queue/jobs/list` reads `state`, `status`, and `states`, each repeatable and comma-separated; previously only `state` was honored, so `?status=failed` silently returned the whole queue (`http-routes/queueJobs.ts:99-123`).
-- **Paused-queue count consistency (#92)**: `dashboardQueueDetailEndpoint` runs `pausedView` so a paused queue reports ready jobs under `paused` (not `waiting`/`prioritized`), matching the per-state job lists (`httpDashboardEndpoints.ts:142-156`).
+- **State-filter aliasing (#95)**: `GET /queues/:queue/jobs/list` reads `state`, `status`, and `states`, each repeatable and comma-separated; previously only `state` was honored, so `?status=failed` silently returned the whole queue (`http-routes/queueJobs.ts:103-120`).
+- **Paused-queue count consistency (#92)**: `dashboardQueueDetailEndpoint` runs `pausedView` so a paused queue reports ready jobs under `paused` (not `waiting`/`prioritized`), matching the per-state job lists (`httpDashboardEndpoints.ts:174-188`).
 - **DLQ pagination robustness**: non-numeric `limit`/`offset` are ignored rather than producing an empty slice (`httpRouteQueueConfig.ts:44`).
-- **Dashboard truncation**: workers and crons lists are capped at 100 items with a `truncated` flag (`httpDashboardEndpoints.ts:53-100`).
+- **Dashboard truncation**: workers and crons lists are capped at 100 items with a `truncated` flag (`httpDashboardEndpoints.ts:85-133`).
 - **Storage diagnostic redaction**: non-disk storage failures remain visible as
   degraded state but their SQLSTATE/constraint/host/driver detail is replaced by
   `Internal server error` in health, readiness, dashboard, and command
   responses. SQLite disk-full keeps its existing actionable message.
-- **CORS injection on out-of-pipeline responses**: `withCors` (`http.ts:95-105`) adds `Access-Control-Allow-Origin` to health/ready/prometheus/debug responses only if not already set, never overwriting (audit #16–20).
-- **CORS default gotcha**: `HttpServerConfig.corsOrigins` defaults to `['*']` inside `createHttpServer` (`http.ts:72-73`), but the server entrypoint always passes the env-resolved array, which defaults to `[]` when `CORS_ALLOW_ORIGIN` is unset (`config/resolve.ts:51`). With `[]`, `getCorsOrigin()` yields an empty `Access-Control-Allow-Origin` string rather than `*`. See [Security: TLS, Auth, CORS](./security-tls-auth.md).
+- **CORS injection on out-of-pipeline responses**: `withCors` (`http.ts:80-86`) adds `Access-Control-Allow-Origin` to health/ready/prometheus/debug responses only if not already set, never overwriting (audit #16–20).
+- **CORS default gotcha**: `HttpServerConfig.corsOrigins` defaults to `['*']` inside `createHttpServer` (`http.ts:50`), but the server entrypoint always passes the env-resolved array, which defaults to `[]` when `CORS_ALLOW_ORIGIN` is unset (`config/resolve.ts:165`). With `[]`, `getCorsOrigin()` yields an empty `Access-Control-Allow-Origin` string rather than `*`. See [Security: TLS, Auth, CORS](./security-tls-auth.md).
 - **Empty auth tokens**: tokens must be non-empty. An empty or whitespace-only
   `auth.tokens` entry stops startup (`auth.tokens[0] must not be empty or
   whitespace-only (got "")`), and so does an `AUTH_TOKENS` value that yields no
@@ -261,15 +266,15 @@ reports errors even earlier, from
 [Rate Limiting & Concurrency](./rate-limiting-and-concurrency.md#configuration)
 for the complete input rules.
 
-WS/SSE tuning constants are compile-time, not env-configurable: SSE `MAX_CLIENTS=1000`, `HEARTBEAT_MS=30000`, `RETRY_MS=3000`, `EVENT_BUFFER_SIZE=1000`; WS `MAX_WS_CLIENTS=1000`, `BACKPRESSURE_BYTES=1048576`, idle `120s`, `maxPayloadLength=1 MiB`.
+WS/SSE tuning constants are compile-time, not env-configurable: SSE `MAX_SSE_CLIENTS = 1000`, `SSE_HEARTBEAT_MS = 30000`, `SSE_RETRY_MS = 3000`, `SSE_EVENT_BUFFER_SIZE = 1000`, `SSE_MAX_BACKPRESSURE_BYTES = 1048576`; WS `MAX_WS_CLIENTS = 1000`, `WS_BACKPRESSURE_BYTES = 1048576`, idle `120s`, `maxPayloadLength = 1 MiB`. Periodic broadcasts run at fixed intervals on both channels: `stats:snapshot` every 5 s, `health:status` every 10 s, and `storage:status` every 30 s.
 
 ## Related Docs
 
-- [TCP Server Command Handlers](./tcp-server-handlers.md) — the shared `handleCommand` dispatcher.
-- [TCP Wire Protocol & Framing](./tcp-protocol.md) — `parseCommand`/`serializeResponse` reused on the WS path.
-- [Security: TLS, Auth, CORS](./security-tls-auth.md) — auth, CORS, and TLS termination details.
-- [Stats, Metrics & Monitoring](./stats-and-monitoring.md) — Prometheus/JSON metrics sources.
-- [Webhooks, Events & Job Logs](./webhooks-and-events.md) — the event bus feeding SSE/WS.
-- [Rate Limiting & Concurrency Control](./rate-limiting-and-concurrency.md) — per-queue limits set via these routes.
-- [Configuration & Entrypoint](./configuration.md) — `resolveServerConfig` and `bootstrap`.
+- [TCP Server Command Handlers](./tcp-server-handlers.md): the shared `handleCommand` dispatcher.
+- [TCP Wire Protocol & Framing](./tcp-protocol.md): `parseCommand`/`serializeResponse` reused on the WS path.
+- [Security: TLS, Auth, CORS](./security-tls-auth.md): auth, CORS, and TLS termination details.
+- [Stats, Metrics & Monitoring](./stats-and-monitoring.md): Prometheus/JSON metrics sources.
+- [Webhooks, Events & Job Logs](./webhooks-and-events.md): the event bus feeding SSE/WS.
+- [Rate Limiting & Concurrency Control](./rate-limiting-and-concurrency.md): per-queue limits set via these routes.
+- [Configuration & Entrypoint](./configuration.md): `resolveServerConfig` and `bootstrap`.
 - [architecture](../architecture.md) · [data-model](../data-model.md)

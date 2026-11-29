@@ -268,6 +268,32 @@ remote_queue =
 
 _The two TypeScript packages share the same Queue API, including `defaultJobOptions`, `prefixKey`, auto-batching, and nested `connection.poolSize`. Use `embedded: false` on Node.js and Deno; embedded storage requires Bun. In the other SDKs, pass connection options to the constructor (see [SDKs](/guide/sdks/#connection-options)) and job options per `add` call._
 
+## QueueOptions reference
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `embedded` | `boolean` | `false` (`true` if `BUNQUEUE_EMBEDDED=1`) | Run SQLite/memory inside your Bun process instead of connecting over TCP |
+| `dataPath` | `string` | env fallback or in-memory | Embedded SQLite database path (falls back to `BUNQUEUE_DATA_PATH`, `BQ_DATA_PATH`, `DATA_PATH`, or `SQLITE_PATH`). Must match the process-wide embedded manager if one is already active |
+| `defaultJobOptions` | `JobOptions` | `{}` | Default [job options](/guide/queue/options/) merged into every `add()` and `addBulk()` call |
+| `autoBatch` | `{ enabled?, maxSize?, maxDelayMs? }` | `{ enabled: true, maxSize: 50, maxDelayMs: 5 }` | TCP-mode automatic `PUSHB` batching for concurrent `add()` calls (see [Auto-batching](/guide/queue/advanced/#auto-batching-tcp-mode)) |
+| `prefixKey` | `string` | `''` | Queue key namespace prefix applied before the queue name (see [Namespace Isolation](/guide/queue/advanced/#namespace-isolation-prefixkey)) |
+| `connection` | `ConnectionOptions` | `{ host: 'localhost', port: 6789, poolSize: 4 }` | TCP connection settings (used when `embedded` is `false`) |
+
+Active `connection` fields forwarded by `Queue` to the TCP connection pool:
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `host` | `string` | `'localhost'` | Broker hostname or IP address |
+| `port` | `number` | `6789` | Broker TCP port |
+| `tls` | `boolean \| ClientTlsOptions` | `false` | Enable TLS (`true` or custom certificate/SNI options) |
+| `token` | `string` | `BQ_TOKEN` / `BUNQUEUE_TOKEN` | Authentication token if `AUTH_TOKENS` is set on the server |
+| `poolSize` | `number` | `4` | Connections in the pool (with default `poolSize: 4` and no token, `Queue` shares a process-wide pool) |
+| `pingInterval` | `number` | `30000` | Health-check `Ping` interval in ms (`0` disables) |
+| `commandTimeout` | `number` | `30000` | Per-command timeout in ms |
+| `maxCommandTimeouts` | `number` | `3` | Consecutive command timeouts before reconnecting (`0` disables) |
+| `pipelining` | `boolean` | `true` | Allow multiple commands in flight per TCP connection |
+| `maxInFlight` | `number` | `100` | Max concurrent in-flight commands per TCP connection |
+
 ## Where to go next
 
 | Guide | What it covers |

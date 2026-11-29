@@ -4,33 +4,33 @@
 
 ## Purpose
 
-`Bunqueue` is a thin all-in-one wrapper that constructs a [`Queue`](./client-queue-sdk.md) and a [`Worker`](./client-worker-sdk.md) for the same queue name and stitches together a single processing pipeline. It exists so a single process can both produce and consume jobs through one object, while layering opt-in conveniences — named route handlers, an onion middleware chain, in-process retry with backoff, a circuit breaker, batch accumulation, priority aging, TTL expiry, graceful cancellation, event triggers, dedup/debounce defaults, and DLQ/rate-limit passthrough — that the bare `Queue`/`Worker` do not provide. It does not implement a new transport or storage path: every queue operation delegates to the underlying `Queue`/`Worker` (TCP or embedded).
+`Bunqueue` is a thin all-in-one wrapper that constructs a [`Queue`](./client-queue-sdk.md) and a [`Worker`](./client-worker-sdk.md) for the same queue name and stitches together a single processing pipeline. It exists so a single process can both produce and consume jobs through one object, while layering opt-in conveniences (named route handlers, an onion middleware chain, in-process retry with backoff, a circuit breaker, batch accumulation, priority aging, TTL expiry, graceful cancellation, event triggers, dedup/debounce defaults, and DLQ/rate-limit passthrough) that the bare `Queue`/`Worker` do not provide. It does not implement a new transport or storage path: every queue operation delegates to the underlying `Queue`/`Worker` (TCP or embedded).
 
 ## Responsibilities & Scope
 
 Owns:
 
-- Construction and lifecycle of a paired `Queue` + `Worker` (`src/client/bunqueue/runtime.ts:40-98`, shutdown in `src/client/bunqueue.ts:241-248`).
+- Construction and lifecycle of a paired `Queue` + `Worker` (`src/client/bunqueue/runtime.ts:40-98`, shutdown in `src/client/bunqueue.ts:246-253`).
 - Mode selection: exactly one of `processor`, `routes`, or `batch` (`src/client/bunqueue/runtime.ts:42-44`).
-- Validation and normalization of its own duration and count options before the `Queue` and `Worker` exist (`resolveBunqueueFeatures` in `src/client/bunqueue/validation.ts`, called at `runtime.ts:47`), and of the `cancel()` grace period (`src/client/bunqueue.ts:98-104`). See [Option validation](#option-validation).
+- Validation and normalization of its own duration and count options before the `Queue` and `Worker` exist (`resolveBunqueueFeatures` in `src/client/bunqueue/validation.ts`, called at `runtime.ts:47`), and of the `cancel()` grace period (`src/client/bunqueue.ts:99-106`). See [Option validation](#option-validation).
 - The per-job processing pipeline: circuit-breaker gate → TTL gate → cancellation registration (linked to the Worker's per-delivery signal) → optional retry wrapper → middleware onion → base processor (`src/client/bunqueue/runtime.ts:137-195`).
 - In-process subsystems: `WorkerCircuitBreaker`, `BatchAccumulator`, `PriorityAger`, `CancellationManager`, `TtlChecker`, `TriggerManager`, `DedupDebounceMerger`, `DlqRateLimitManager`.
 - Re-exposing `add`/`addBulk`/`getJob`/counts, cron helpers, pause/resume, and event subscription as a flat API.
 
 Does NOT own (delegated):
 
-- Actual enqueue/dequeue/ack/fail, persistence, sharding — owned by [Core Queue Engine](./core-queue-engine.md) and [Job Lifecycle](./job-lifecycle.md) via `Queue`/`Worker`.
-- Cron/scheduler semantics — `cron`/`every`/`removeCron`/`listCrons` delegate to `Queue.upsertJobScheduler` / `removeJobScheduler` / `getJobSchedulers` ([Scheduler & Cron](./scheduler-and-cron.md)); the cron layer rejects an `every` interval that is not a positive safe integer of milliseconds (`src/domain/types/cron.ts`).
-- DLQ storage and rate limiting — `DlqRateLimitManager` is a pure mixin over `Queue` methods ([Dead Letter Queue](./dead-letter-queue.md), [Rate Limiting & Concurrency](./rate-limiting-and-concurrency.md)).
-- Deduplication/debounce enforcement — `DedupDebounceMerger` only injects `JobOptions.deduplication`/`debounce`. The server enforces deduplication (via `uniqueKey`, [Deduplication & Unique Jobs](./deduplication-and-unique.md)); debounce travels only as job metadata (`debounceId`/`debounceTtl`) and is not enforced anywhere server-side.
-- Worker-level event emission — `on`/`once`/`off` forward straight to `Worker` ([Webhooks, Events & Job Logs](./webhooks-and-events.md)).
+- Actual enqueue/dequeue/ack/fail, persistence, sharding: owned by [Core Queue Engine](./core-queue-engine.md) and [Job Lifecycle](./job-lifecycle.md) via `Queue`/`Worker`.
+- Cron/scheduler semantics: `cron`/`every`/`removeCron`/`listCrons` delegate to `Queue.upsertJobScheduler` / `removeJobScheduler` / `getJobSchedulers` ([Scheduler & Cron](./scheduler-and-cron.md)); the cron layer rejects an `every` interval that is not a positive safe integer of milliseconds (`src/domain/types/cron.ts`).
+- DLQ storage and rate limiting: `DlqRateLimitManager` is a pure mixin over `Queue` methods ([Dead Letter Queue](./dead-letter-queue.md), [Rate Limiting & Concurrency](./rate-limiting-and-concurrency.md)).
+- Deduplication/debounce enforcement: `DedupDebounceMerger` only injects `JobOptions.deduplication`/`debounce`. The server enforces deduplication (via `uniqueKey`, [Deduplication & Unique Jobs](./deduplication-and-unique.md)); debounce travels only as job metadata (`debounceId`/`debounceTtl`) and is not enforced anywhere server-side.
+- Worker-level event emission: `on`/`once`/`off` forward straight to `Worker` ([Webhooks, Events & Job Logs](./webhooks-and-events.md)).
 - Validation of the options it forwards to the `Queue`/`Worker` (`concurrency`, `heartbeatInterval`, `batchSize`, `pollTimeout`, `limiter`/`rateLimit`, `connection`, `autoBatch`, `defaultJobOptions`, `dlq`): those follow the `Queue`/`Worker` rules.
 
 ## Dependencies
 
 Internal:
 
-- [`Queue`](./client-queue-sdk.md) (`src/client/queue/queue.ts`) and [`Worker`](./client-worker-sdk.md) (`src/client/worker/worker.ts`) — the two objects constructed in the ctor.
+- [`Queue`](./client-queue-sdk.md) (`src/client/queue/queue.ts`) and [`Worker`](./client-worker-sdk.md) (`src/client/worker/worker.ts`): the two objects constructed in the ctor.
 - `Queue.upsertJobScheduler` / `getJobSchedulers` / `removeJobScheduler` for cron ([Scheduler & Cron](./scheduler-and-cron.md)).
 - `Queue.changeJobPriority`, `Queue.getWaitingAsync`, `Queue.getJobsAsync({ state: 'prioritized' })` for priority aging (`src/client/bunqueue/aging.ts:65-92`).
 - `Queue.setDlqConfig/getDlq/retryDlq/purgeDlq` and `setGlobalRateLimit/removeGlobalRateLimit` via `DlqRateLimitManager`.
@@ -65,7 +65,7 @@ class Bunqueue<T = unknown, R = unknown> {
   every(id: string, intervalMs: number, data?: T, opts?: { limit?: number; jobOpts?: JobOptions }): Promise<SchedulerInfo | null>;
   removeCron(id: string); listCrons();
 
-  cancel(jobId: string, gracePeriodMs?: number): void; // <= 0 cancels at once; throws for NaN, Infinity, a non-number
+  cancel(jobId: string, gracePeriodMs?: number): void; // <= 0 or NaN cancels at once; throws for Infinity or a non-number
   isCancelled(jobId: string): boolean;
   getSignal(jobId: string): AbortSignal | null;
 
@@ -103,7 +103,7 @@ Middleware type (`src/client/bunqueue/types.ts:16-19`):
 type BunqueueMiddleware<T, R> = (job: Job<T>, next: () => Promise<R>) => Promise<R>;
 ```
 
-Events (forwarded to `Worker`, `src/client/bunqueue.ts:196-219`): `ready`, `drained`, `closed`, `active`, `completed`, `failed`, `progress`, `stalled`, `error`. `once` is typed for `ready`/`drained`/`closed`/`completed`/`failed`. Besides the Worker's own errors, `error` receives the failures of the fire-and-forget commands of this instance's `Queue` and of trigger enqueues, as `BackgroundCommandError`s (see "Background command failures" below).
+Events (forwarded to `Worker`, `src/client/bunqueue.ts:201-224`): `ready`, `drained`, `closed`, `active`, `completed`, `failed`, `progress`, `stalled`, `error`. `once` is typed for `ready`/`drained`/`closed`/`completed`/`failed`. Besides the Worker's own errors, `error` receives the failures of the fire-and-forget commands of this instance's `Queue` and of trigger enqueues, as `BackgroundCommandError`s (see "Background command failures" below).
 
 The synchronous DLQ query methods are embedded snapshots. Over TCP, use their
 `Async` companions for authoritative values. Likewise, the async DLQ/rate-limit
@@ -112,13 +112,13 @@ acknowledgement and return server counts where applicable; the legacy mutation
 forms remain fire-and-forget compatible, and their failures are reported, never
 left as unhandled rejections (see "Background command failures" below).
 
-No TCP commands, HTTP endpoints, or CLI commands are defined here — those belong to [TCP Server Handlers](./tcp-server-handlers.md), [HTTP API](./http-api.md), and the [CLI](./cli.md). `add`/`cron`/etc. translate to the same `Queue` calls those layers expose.
+No TCP commands, HTTP endpoints, or CLI commands are defined here; those belong to [TCP Server Handlers](./tcp-server-handlers.md), [HTTP API](./http-api.md), and the [CLI](./cli.md). `add`/`cron`/etc. translate to the same `Queue` calls those layers expose.
 
 ## Data Models
 
 All option shapes live in `src/client/bunqueue/types.ts`. See [data-model](../data-model.md) for `Job`/`JobOptions`/`DlqEntry`.
 
-`BunqueueOptions<T, R>` (`types.ts:151-187`) — superset of `QueueOptions` + `WorkerOptions` knobs plus feature configs:
+`BunqueueOptions<T, R>` (`types.ts:151-187`) is a superset of `QueueOptions` + `WorkerOptions` knobs plus feature configs:
 
 - Mode (exactly one): `processor?: Processor<T,R>`, `routes?: Record<string, Processor<T,R>>`, `batch?: BatchConfig<T,R>`.
 - Connection/transport: `connection`, `embedded`, `dataPath`, `prefixKey` (forwarded to both Queue and Worker), `autoBatch`, `defaultJobOptions`.
@@ -143,7 +143,7 @@ All option shapes live in `src/client/bunqueue/types.ts`. See [data-model](../da
 
 ## Option validation
 
-`resolveBunqueueFeatures` (`validation.ts`) runs in the constructor right after the mode check (`runtime.ts:47`), before the `Queue` and `Worker` are created, so a rejected option leaves no worker polling and nothing to close. It returns normalized copies of `retry`, `circuitBreaker`, `batch` and `priorityAging`, which the runtime uses instead of the caller's objects (a later change to those objects has no effect). Options forwarded to the `Worker` are validated by the `Worker` constructor; if it (or anything after it in the constructor) throws, the constructor stops the `Worker` if it exists and closes the `Queue`, releasing its reference on a shared TCP pool, before rethrowing (`runtime.ts:90-96`). `undefined` and `null` mean "use the default", as before. An invalid value throws a `TypeError` (wrong type) or a `RangeError` (out of range) whose message names the option and the value, for example `Bunqueue: priorityAging.interval must be a finite number of milliseconds >= 1 (got NaN)`. Durations go through the shared `assertDuration` and counts through `assertInteger` (a safe integer: `2 ** 53` is rejected as `not a safe integer`); the received value is shown by the shared `describeValue` (`-0` stays `-0`, a bigint keeps its `n`), the same as the legacy SDK port (`sdk/typescript/src/bunqueue/validation.ts`).
+`resolveBunqueueFeatures` (`src/client/bunqueue/validation.ts`) runs in the constructor right after the mode check (`runtime.ts:47`), before the `Queue` and `Worker` are created, so a rejected option leaves no worker polling and nothing to close. It returns normalized copies of `retry`, `circuitBreaker`, `batch` and `priorityAging`, which the runtime uses instead of the caller's objects (a later change to those objects has no effect). Options forwarded to the `Worker` are validated by the `Worker` constructor; if it (or anything after it in the constructor) throws, the constructor stops the `Worker` if it exists and closes the `Queue`, releasing its reference on a shared TCP pool, before rethrowing (`runtime.ts:90-96`). `undefined` and `null` mean "use the default", as before. An invalid value throws a `TypeError` (wrong type) or a `RangeError` (out of range) whose message names the option and the value, for example `Bunqueue: priorityAging.interval must be a finite number of milliseconds >= 1 (got NaN)`. Durations go through the shared `assertDuration`, while counts go through `count()` (`src/client/bunqueue/validation.ts:158-164`), which rejects non-numbers, normalizes `< 1` to `1` and fractions via `Math.ceil`, and maps `NaN` or values `> Number.MAX_SAFE_INTEGER` (including `2 ** 53`) to `Infinity`; the received value is shown by the shared `describeValue` (`-0` stays `-0`, a bigint keeps its `n`), matching the legacy SDK port (`sdk/typescript/src/bunqueue/validation.ts`).
 
 Values 2.9.10 read with a well-defined result are normalized to that result instead of rejected, so code that worked on 2.9.10 keeps working. The decisions are the legacy entry's (`sdk/typescript/src/bunqueue/validation.ts`), so both TypeScript entries agree:
 
@@ -160,8 +160,8 @@ Values 2.9.10 read with a well-defined result are normalized to that result inst
 | ------ | -------- | ---------- |
 | `retry.maxAttempts` | any number (below 1 = 1, fractions round up, NaN = no limit) | accepted: retry until success, `cancel()` or `close()` |
 | `retry.delay` | finite number of ms (negative or NaN = 0) | rejected |
-| `retry.strategy` | `fixed`, `exponential`, `jitter`, `fibonacci`, `custom`; anything else runs as `fixed` with a warning | — |
-| `retry.customBackoff`, `retry.retryIf` | functions; falsy = absent; a non-function only where unused | — |
+| `retry.strategy` | `fixed`, `exponential`, `jitter`, `fibonacci`, `custom`; anything else runs as `fixed` with a warning | - |
+| `retry.customBackoff`, `retry.retryIf` | functions; falsy = absent; a non-function only where unused | - |
 | `circuitBreaker.threshold` | any number (below 1 = 1, fractions round up, NaN = never opens) | accepted: the circuit never opens |
 | `circuitBreaker.resetTimeout` | finite number of ms (negative or NaN = 0) | accepted: stays open until `resetCircuit()` |
 | `batch.size` | any number (below 1 = 1, fractions round up); omitted or NaN = flush on `timeout` only | accepted: flush on `timeout` or `close()` only |
@@ -170,7 +170,7 @@ Values 2.9.10 read with a well-defined result are normalized to that result inst
 | `priorityAging.minAge` | any number (negative = 0; NaN = no job ages) | accepted: no job ages |
 | `priorityAging.boost` | any number but NaN | accepted |
 | `priorityAging.maxPriority` | any number | accepted: no cap |
-| `priorityAging.maxScan` | any finite number | rejected |
+| `priorityAging.maxScan` | any number except Infinity | rejected |
 | `cancel(jobId, gracePeriodMs)` | finite number of ms (negative or NaN = 0); omitted, `undefined` or `null` = 0 | rejected |
 
 Why these bounds:
@@ -178,7 +178,7 @@ Why these bounds:
 - A runtime timer rewrites NaN, ±Infinity, negative delays and delays above 2^31 - 1 ms to about 1 ms, and an interval of 0 or less spins; these values used to turn a misconfiguration into a hot loop (a NaN aging interval ran two job queries about 870 times a second). Finite values above the limit are valid and honoured exactly.
 - `priorityAging.interval >= 1`: the runtime rounds a shorter period up to 1 ms, so 1 ms is the smallest period that means what it says.
 - A NaN `priorityAging.boost` wrote NaN priorities into embedded queues, so it is rejected; other boosts keep their 2.9.10 effect (0 never ages, a negative one lowers priorities).
-- `priorityAging.maxScan` finite: it bounds the work of every tick (two queries and up to one priority update per job found); `Infinity` crashed 2.9.10's tick.
+- `priorityAging.maxScan` any number except `Infinity`: it bounds the work of every tick (two queries and up to one priority update per job found); `Infinity` crashed 2.9.10's tick (while `NaN` and `-Infinity` pass, matching `validation.ts:124-126`).
 - `Infinity` is accepted only where it is a useful "no limit" whose cost stays bounded: retries are paced by the backoff, a batch is bounded by worker `concurrency` and its `timeout`, and an open circuit holds no work. It is rejected for `batch.timeout` (a partial batch would hold its worker slots until `close()`), `retry.delay` (the job would stay active forever), the aging interval and the cancel grace (omit the option, or do not call `cancel()`); 2.9.10 ran each of those after ~1 ms instead.
 - `cancel()` validates on every call, including for an unknown or finished job id, so a bad grace period fails where it is computed.
 
@@ -206,19 +206,19 @@ Not validated here, because they reach no timer or loop bound: `ttl.defaultTtl`,
 
 **Middleware onion** (`runMiddlewareChain`, `src/client/bunqueue/runtime.ts:173-195`): with zero middlewares, the base processor runs directly. Otherwise `next()` walks `middlewares[0..n)` then the base processor, forming `mw1 → mw2 → … → base → … → mw2 → mw1`. Before each step `next()` checks `abortController.signal.aborted` and rejects with `Job cancelled` (`:187`).
 
-**In-process retry** (`executeWithRetry`, `retry.ts:124-153`): re-invokes the chain up to `maxAttempts`. Synchronous throws and rejected Promises enter the same path. On failure, if `retryIf` returns false it rethrows immediately; otherwise it waits `calculateBackoff(...)` and retries. The wait (`waitForRetry`, `retry.ts:95-121`) is a `safeTimeout` that owns an abort listener for the current execution: abort clears the timer, removes the listener, rejects the retry, and cannot invoke the chain again. Backoff strategies (`calculateBackoff`, `retry.ts:58-89`): `fixed`, `exponential` (`base·2^(n-1)`), `jitter` (`exp·(0.5+random)`, factor 0.5-1.5), `fibonacci` (base times the sequence 1, 2, 3, 5, 8, … for attempts 1, 2, 3, …), `custom` (`customBackoff(attempt, error)`, falls back to base if absent).
+**In-process retry** (`executeWithRetry`, `retry.ts:129-158`): re-invokes the chain up to `maxAttempts`. Synchronous throws and rejected Promises enter the same path. On failure, if `retryIf` returns false it rethrows immediately; otherwise it waits `calculateBackoff(...)` and retries. The wait (`waitForRetry`, `retry.ts:100-126`) is a `safeTimeout` that owns an abort listener for the current execution: abort clears the timer, removes the listener, rejects the retry, and cannot invoke the chain again. Backoff strategies (`calculateBackoff`, `retry.ts:63-94`): `fixed`, `exponential` (`base·2^(n-1)`), `jitter` (`exp·(0.5+random)`, factor 0.5-1.5), `fibonacci` (base times the sequence 1, 2, 3, 5, 8, … for attempts 1, 2, 3, …), `custom` (`customBackoff(attempt, error)`, falls back to base if absent).
 
 - **Any computed delay is honoured exactly.** With the 1000 ms default base, `exponential` passes the 2^31 - 1 ms native limit at attempt 23, `jitter` at attempt 22 and `fibonacci` at attempt 31; those waits are armed in chunks, not rewritten to about 1 ms.
 - **The arithmetic cannot overflow.** Below the saturation point every strategy follows its formula exactly. Growth saturates at `MAX_RETRY_DELAY_MS` (`Number.MAX_SAFE_INTEGER` ms, about 285,000 years) instead of reaching Infinity, a zero base stays 0 (rather than `0 × Infinity = NaN`), and the fibonacci loop stops once the delay saturates, so it is bounded for any attempt number.
 - **No backoff cap, by design.** Queue-level `backoff` is capped at `DEFAULT_MAX_BACKOFF` (1 h) unless `backoff.maxDelay` is set ([Job Lifecycle](./job-lifecycle.md)). Simple Mode's formulas are documented without a cap and have no `maxDelay` option, and capping them would retry earlier than documented, so they are honoured as written. To bound growth, use `customBackoff` (for example `Math.min(...)`) or a smaller `maxAttempts`.
-- **`customBackoff` contract** (`customDelay`, `retry.ts:43-55`): the result must be a finite number of milliseconds >= 0. Anything else (NaN, ±Infinity, a negative number, a non-number) rejects the execution with a `TypeError` or `RangeError` (`Bunqueue: the delay returned by retry.customBackoff must be a finite number of milliseconds >= 0 (got NaN)`) whose `cause` is the processor error; no retry is scheduled, and the job then fails through normal `Worker` handling. An exception thrown by `customBackoff` itself propagates unchanged.
+- **`customBackoff` contract** (`customDelay`, `retry.ts:46-60`): negative numbers, `-Infinity`, `NaN`, `undefined`, and `null` return `0` (retry immediately); plain numeric strings coerce to numbers; finite delays `>= 0` wait that many ms. Only `+Infinity` or another non-number rejects the execution with a `RangeError` or `TypeError` (for example `Bunqueue: the delay returned by retry.customBackoff must be a finite number of milliseconds >= 0 (got Infinity)`) whose `cause` is the processor error; no retry is scheduled, and the job then fails through normal `Worker` handling. An exception thrown by `customBackoff` itself propagates unchanged.
 - **`maxAttempts: Infinity`** retries until success, `cancel()` or `close()`. Each retry waits its backoff, so pair it with a non-zero `delay`: a zero delay retries as fast as the event loop allows.
 
 **Circuit breaker** (`circuitBreaker.ts`): `onFailure` increments a consecutive-failure counter; once `failures >= threshold` (or any failure while `half-open`) it calls `open()`. `open()` sets state `open`, fires `onOpen`, **pauses the Worker**, and schedules one identity-checked `safeTimeout(resetTimeout)` that flips to `half-open`, fires `onHalfOpen`, and **resumes the Worker**. A reset longer than about 24.8 days half-opens when it elapses; `resetTimeout: Infinity` arms nothing, so the circuit stays open until `resetCircuit()`. The next success in `half-open` closes the circuit. A rejection caused by cancellation counts as a failure like any other: `app.cancel()`, and a Worker-side abort (job `timeout`, `worker.cancelJob()`, `cancelAllJobs()`, `worker.close(true)`) that the processor honours, so cancelling several running jobs at once can open the circuit. `reset()` clears state/timer and resumes the worker if paused. `destroy()` is terminal: it clears the owned timer and makes stale outcome callbacks and reset callbacks no-ops.
 
 **Batch mode** (`batch.ts`): the buffering processor pushes `{job, resolve, reject}` and flushes when `buffer.length >= size`, else arms one `safeTimeout(timeout)` for the partial batch (`:35-47`). A timeout in the native range is one native timer, so the per-batch cost is unchanged; a longer one is armed in chunks. `flush()` splices the buffer, invokes `processor(jobs)` synchronously inside a `try/catch` wrapped with `Promise.resolve(...)` so synchronous throws reject every entry instead of escaping out of timers or leaving callers pending, and resolves each entry with `results[i]` positionally (`undefined` if the return value is not an array or is shorter) or rejects all on error (`:53-88`).
 
-**Graceful cancellation** (`cancellation.ts`, `bunqueue.ts:98-101`): `cancel()` validates the grace period, then a grace of 0 clears any pending timer and aborts at once; a positive grace arms one `safeTimeout(grace)` per execution. Deadlines are compared on the monotonic clock that `safeTimeout` uses (`performance.now()`), so repeated calls keep the earliest deadline even if the wall clock moves. A registration also follows its parent (Worker) signal with one `once` abort listener (`follow`, `cancellation.ts:106-118`): the parent's abort clears a pending grace timer and aborts the controller with the parent's `reason`. `unregister()` and `destroyAll()` remove that listener, so the Worker's signal holds no reference to a finished execution.
+**Graceful cancellation** (`cancellation.ts`, `bunqueue.ts:99-106`): `cancel()` validates the grace period, then a grace of 0 clears any pending timer and aborts at once; a positive grace arms one `safeTimeout(grace)` per execution. Deadlines are compared on the monotonic clock that `safeTimeout` uses (`performance.now()`), so repeated calls keep the earliest deadline even if the wall clock moves. A registration also follows its parent (Worker) signal with one `once` abort listener (`follow`, `cancellation.ts:106-118`): the parent's abort clears a pending grace timer and aborts the controller with the parent's `reason`. `unregister()` and `destroyAll()` remove that listener, so the Worker's signal holds no reference to a finished execution.
 
 **Triggers** (`triggers.ts`): the first `trigger()` lazily subscribes to the worker's `completed`/`failed` events (`:34-45`). On fire, every rule whose `on === job.name`, whose `event` matches, and whose `condition` passes enqueues `queue.add(rule.create, rule.data(...), rule.opts)` (`:47-56`). The add is not awaited: it goes through `runInBackground` (`src/client/queue/backgroundCommand.ts`), so a rejected enqueue is reported as an `add` failure for the queue (prefix included) instead of becoming an unhandled rejection.
 
@@ -226,7 +226,7 @@ Not validated here, because they reach no timer or loop bound: `ttl.defaultTtl`,
 
 **Dedup/debounce merge** (`dedupDebounce.ts`): on every `add`/`addBulk`, if configured and the caller did not already set `deduplication`/`debounce`, inject `deduplication.id = \`${name}:${JSON.stringify(data)}\`` (ttl default 3600000) and/or `debounce = { id: name, ttl }` (`:21-40`).
 
-**Shutdown** (`close`, `src/client/bunqueue.ts:241-248`): destroy the priority ager (invalidates and clears its interval), terminally destroy the circuit breaker (clears its timer and rejects later outcome notifications), destroy the batch accumulator (`destroy()` flushes any remaining buffered jobs, `batch.ts:90-99`), clear graceful-cancellation timers and abort all registered controllers, then `worker.close(force)` and `queue.close()`. Aborting a retry during this sequence cannot invoke the processor or reopen the breaker. Every timer above is cleared, however long its delay, so none keeps the process alive after `close()`.
+**Shutdown** (`close`, `src/client/bunqueue.ts:246-253`): destroy the priority ager (invalidates and clears its interval), terminally destroy the circuit breaker (clears its timer and rejects later outcome notifications), destroy the batch accumulator (`destroy()` flushes any remaining buffered jobs, `batch.ts:90-99`), clear graceful-cancellation timers and abort all registered controllers, then `worker.close(force)` and `queue.close()`. Aborting a retry during this sequence cannot invoke the processor or reopen the breaker. Every timer above is cleared, however long its delay, so none keeps the process alive after `close()`.
 
 ## Concurrency & Locking
 

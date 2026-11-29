@@ -377,7 +377,7 @@ The route always answers `200`; an invalid wait is reported in the body with
 - Paused queues return `null` even if jobs exist
 - HTTP is stateless, so a pulled job is not tied to the client connection. If the client never ACKs or fails it, the stall detector eventually recovers the job (retry, or DLQ after `maxStalls`)
 - Rate-limited queues may return `null` even if jobs exist (rate limit exceeded)
-- Per-group concurrency: if the job's `groupId` has reached its concurrency limit, the next job from a different group is returned
+- Job groups: HTTP pull endpoints do not accept or forward worker `group` options, so per-group concurrency limits (and per-group default rate limits) apply only to TCP `PULL`/`PULLB` with `group.concurrency` or `group.limit`. HTTP pulls still honor paused groups and manual group rate limits.
 
 ---
 
@@ -559,6 +559,12 @@ curl -X POST http://localhost:6790/jobs/019ce9d7-.../ack \
 
 **Response** (`200`): `{ "ok": true }`
 
+When the job's lease generation was already finalized by timeout or cron, the broker returns a no-op success instead of an error:
+
+```json
+{ "ok": true, "data": { "applied": false, "reason": "already-finalized" } }
+```
+
 **Error** (`400`): `{ "ok": false, "error": "Job not found or not in processing state: <id>" }`
 
 **What happens on ACK:**
@@ -593,6 +599,12 @@ curl -X POST http://localhost:6790/jobs/ack-batch \
 | `results` | `unknown[]` | No       | Per-job results (positional, same order as `ids`) |
 | `tokens`  | `string[]`  | No       | Lock tokens (positional)                          |
 
+**Response** (`200`): `{ "ok": true }` when every job is acknowledged, or the following when one or more lease generations were already finalized by timeout or cron:
+
+```json
+{ "ok": true, "data": { "ignoredIds": ["id-2"], "ignoredIndices": [1] } }
+```
+
 ---
 
 ### Fail a Job
@@ -615,6 +627,8 @@ curl -X POST http://localhost:6790/jobs/019ce9d7-.../fail \
 | `token`         | `string`   | Lock token (if using lock-based processing).                  |
 | `unrecoverable` | `boolean`  | Skip remaining retries and fail terminally (straight to DLQ). |
 | `stack`         | `string[]` | Stack trace lines, stored on the job and its DLQ entry.       |
+
+**Response** (`200`): `{ "ok": true }`, or `{ "ok": true, "data": { "applied": false, "reason": "already-finalized" } }` when the job's lease generation was already finalized by timeout or cron.
 
 **Retry behavior:**
 
@@ -753,7 +767,7 @@ PUT /jobs/:id/delay
 
 ### Discard to DLQ
 
-Move a job directly to the Dead Letter Queue, bypassing the normal retry mechanism. Works on `waiting`, `delayed`, and `active` jobs.
+Move a job directly to the Dead Letter Queue, bypassing the normal retry mechanism. Works on `waiting`, `prioritized`, `delayed`, `paused`, and unlocked `active` jobs. This route does not parse or forward a lock `token`, so discarding a locked active job returns `400` (`Lock token required for job <id>`); use TCP `Discard` with `token` for locked active jobs.
 
 ```
 POST /jobs/:id/discard
@@ -931,6 +945,21 @@ Logs are stored in an LRU cache (max 100 entries per job, 10,000 jobs total).
 GET /jobs/:id/logs
 ```
 
+**Response** (`200`):
+
+```json
+{
+  "ok": true,
+  "data": {
+    "logs": [
+      { "timestamp": 1700000001000, "level": "info", "message": "Connecting to SMTP server..." },
+      { "timestamp": 1700000002000, "level": "info", "message": "Message accepted" }
+    ],
+    "count": 2
+  }
+}
+```
+
 **Clear logs:**
 
 ```
@@ -1029,7 +1058,7 @@ curl "http://localhost:6790/queues/emails/jobs/list?status=failed,completed"
 
 | Parameter | Type     | Default | Description                                                                                                                                                                             |
 | --------- | -------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `status`  | `string` | all     | State filter: `waiting`, `prioritized`, `delayed`, `active`, `completed`, `failed`, `waiting-children`. Aliases: `state`, `states`. Repeatable and comma-separated for multiple states. |
+| `status`  | `string` | all     | State filter: `waiting`, `prioritized`, `delayed`, `paused`, `active`, `completed`, `failed`, `waiting-children`. Aliases: `state`, `states`. Repeatable and comma-separated for multiple states. |
 | `limit`   | `number` | `100`   | Max jobs to return                                                                                                                                                                      |
 | `offset`  | `number` | `0`     | Skip first N jobs                                                                                                                                                                       |
 
@@ -1714,11 +1743,23 @@ DELETE /workers/:id
 
 ### Worker Heartbeat
 
-Keep a worker's registration alive. Workers that stop sending heartbeats are eventually marked as disconnected.
+Keep a worker's registration alive and optionally report updated worker metrics. Workers that stop sending heartbeats are eventually marked as disconnected.
 
 ```
 POST /workers/:id/heartbeat
 ```
+
+**Request body** (optional):
+
+```json
+{ "activeJobs": 3, "processed": 1500, "failed": 12 }
+```
+
+| Field        | Type     | Required | Description                                     |
+| ------------ | -------- | -------- | ----------------------------------------------- |
+| `activeJobs` | `number` | No       | Current number of active jobs held by worker    |
+| `processed`  | `number` | No       | Cumulative processed job count reported         |
+| `failed`     | `number` | No       | Cumulative failed job count reported            |
 
 ---
 
@@ -1726,7 +1767,7 @@ POST /workers/:id/heartbeat
 
 ### Health Check
 
-Comprehensive health information for load balancers and monitoring systems. No authentication required.
+Detailed health status for load balancers and monitoring systems. No authentication required.
 
 ```
 GET /health
@@ -1785,15 +1826,23 @@ GET /stats
   "ok": true,
   "stats": {
     "waiting": 150,
-    "active": 12,
+    "prioritized": 10,
     "delayed": 30,
-    "completed": 50000,
+    "active": 12,
     "dlq": 3,
+    "completed": 50000,
+    "waiting-children": 2,
     "totalPushed": 100000,
     "totalPulled": 99500,
     "totalCompleted": 98000,
     "totalFailed": 200,
-    "uptime": 86400
+    "uptime": 86400000,
+    "cronJobs": 4,
+    "cronPending": 4,
+    "pushPerSec": 120,
+    "pullPerSec": 118,
+    "completePerSec": 117,
+    "failPerSec": 1
   },
   "memory": { "heapUsed": 45, "heapTotal": 64, "rss": 82, "external": 2, "arrayBuffers": 1 },
   "collections": {
@@ -1805,6 +1854,8 @@ GET /stats
   }
 }
 ```
+
+Note: `stats.uptime` is in **milliseconds** (unlike `GET /health`, whose `uptime` is in seconds). Memory values are in MB.
 
 :::tip
 For real-time stats without polling, subscribe to `stats:snapshot` via [WebSocket pub/sub](#websocket-pubsub). Pushed every 5 seconds.
@@ -1965,7 +2016,7 @@ ws://localhost:6790/ws
 ws://localhost:6790/ws/queues/:queue
 ```
 
-WebSocket supports **86 explicit event names** across 19 namespaces, plus namespace and global wildcards. Clients subscribe to specific events and receive only matching data, **zero polling needed**.
+WebSocket supports **86 explicit event names** across 19 namespaces, plus namespace and global wildcards. Clients subscribe to specific events and receive only matching data, **zero polling needed**. Connecting to `/ws/queues/:queue` scopes job lifecycle events (`job:*`) to the named queue; dashboard and system events (`queue:counts`, `dlq:*`, `cron:*`, `worker:*`, `webhook:*`, etc.) still match subscription patterns regardless of the URL queue filter.
 
 #### Event Format
 
@@ -2261,7 +2312,7 @@ that information; the outer event envelope always supplies `event`, `ts`, and
 
 | Event                  | Payload              | Description                                                          |
 | ---------------------- | -------------------- | -------------------------------------------------------------------- |
-| `ratelimit:set`        | `queue, max`         | Rate limit configured                                                |
+| `ratelimit:set`        | `queue, max, duration?, ttl?` | Rate limit configured                                                |
 | `ratelimit:cleared`    | `queue`              | Rate limit removed                                                   |
 | `ratelimit:hit`        | `clientId`           | TCP/HTTP client exceeded the protocol request limit                  |
 | `ratelimit:rejected`   | `queue`              | Pull found eligible work but the queue token bucket rejected it      |
@@ -2482,7 +2533,7 @@ This is the most impactful event for dashboards. Job lifecycle activity schedule
 | SSE       | `/events`           | All events (typed SSE events)                      |
 | SSE       | `/events/queues/:q` | Queue-filtered events                              |
 | WebSocket | `/ws`               | Pub/sub + commands (86 explicit events, wildcards) |
-| WebSocket | `/ws/queues/:q`     | Queue-filtered pub/sub                             |
+| WebSocket | `/ws/queues/:q`     | Queue-filtered job events (`job:*`) + pub/sub      |
 
 :::tip[Related]
 

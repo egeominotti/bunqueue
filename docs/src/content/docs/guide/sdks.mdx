@@ -51,10 +51,12 @@ different languages interoperate on the same queues out of the box.
 :::caution[Minimum SDK versions]
 With a bunqueue server 2.8.57 or later, use at least TypeScript
 `bunqueue-client` 0.2.0, Python `bunqueue-client` 0.2.0, PHP `bunqueue/client`
-0.2.0, Go `sdk/go` v0.2.0 or Rust `bunqueue-client` 0.2.0. Earlier releases
-speak wire protocol v2: the server returns the job name outside `data`, so they
-report an empty `job.name` (name-based routing, such as Python Simple Mode,
-fails every job) and their flows are not atomic. The
+0.2.0, Go `sdk/go` v0.2.0, or Rust `bunqueue-client` 0.2.0. For Elixir
+(`bunqueue_client`, installed from source until the Hex release), track `main`
+(post-0.1.1) for protocol v3 and atomic `PUSHF` flows. Earlier releases speak
+wire protocol v2: the server returns the job name outside `data`, so they report
+an empty `job.name` (name-based routing, such as Python Simple Mode, fails every
+job) and their flows are not atomic. The
 [2.9.7 changelog](/changelog/) lists what each release changes.
 :::
 
@@ -338,7 +340,7 @@ $worker->run();          // blocking loop; or $worker->runOnce() from a cron tic
 
 ```go
 worker := bunqueue.NewWorker("emails", func(job *bunqueue.Job) (any, error) {
-    return sendEmail(any(job.Data()).(map[string]any)["to"].(string))
+    return sendEmail(job.Data().(map[string]any)["to"].(string))
 }, bunqueue.WorkerOptions{Concurrency: 8})
 
 worker.Run()
@@ -556,7 +558,7 @@ builders: runtime handling of unknown keys differs by language.
 
 | Option                                       | Type                                         | Default | Notes                                                                                                   |
 | -------------------------------------------- | -------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------- |
-| `priority`                                   | number                                       | 0       | Higher runs sooner; any finite number                                                                   |
+| `priority`                                   | number                                       | 0       | Higher runs sooner; any finite number (for grouped jobs with `groupId`: integer `0`–`2,097,151`, lower runs first) |
 | `delay`                                      | ms                                           | 0       | A negative delay makes the job ready at once                                                            |
 | `attempts`                                   | number                                       | 3       | Max attempts including the first; 1 or less runs once                                                   |
 | `backoff`                                    | number \| `{ type, delay, maxDelay? }`       | 1000    | `type`: `'fixed'` or `'exponential'`; `delay` (1000 when missing); `maxDelay` retry cap, default 1 h, up to 1 day |
@@ -719,7 +721,7 @@ The table below describes the other SDKs and the historical TypeScript
 | Option               | Default                                         | Notes                                                                                   |
 | -------------------- | ----------------------------------------------- | --------------------------------------------------------------------------------------- |
 | `concurrency`        | 4 in legacy TypeScript/Python/Go/Rust; 1 in Elixir; PHP has no option | Jobs processed in parallel; PHP is sequential by design and has no `concurrency` option |
-| `batchSize`          | usually 10; Elixir defaults to concurrency      | Jobs fetched per `PULLB`, capped by free slots and the server max (1000)                |
+| `batchSize`          | usually 10; Elixir defaults to concurrency      | Jobs fetched per `PULLB`, capped at 1000; concurrent workers also cap by free concurrency slots, while sequential PHP pulls up to `batchSize` jobs per batch and processes them one after another |
 | `pollTimeoutMs`      | usually 5000; Elixir `poll_timeout` 1000        | Server-side long-poll; max 30 000                                                       |
 | `lockTtlMs`          | 30 000; Elixir `lock_ttl`                       | Job lease TTL                                                                           |
 | `heartbeatIntervalS` | 10; Go defaults to disabled; Elixir `heartbeat_interval` 10 000 ms | Worker + per-job lock heartbeats; 0 disables (Go: zero or negative, or `DisableHeartbeat: true`) |
@@ -1413,9 +1415,8 @@ snapshot.
 of the official client's [Simple Mode](/guide/simple-mode/). It brings
 routes, onion middleware, in-process retry strategies, a circuit breaker,
 batch accumulation, event triggers, job TTL, priority aging, cooperative
-cancellation, and deduplication or debounce defaults. Available in
-TypeScript and Python; in PHP and Go, compose `Queue` and `Worker`
-directly.
+cancellation, and deduplication or debounce defaults. Available in TypeScript and Python; in PHP, Go, Rust, and Elixir, compose
+`Queue` and `Worker` directly.
 
 <Tabs syncKey="sdk">
 <TabItem label="TypeScript">
@@ -1648,10 +1649,15 @@ Rust deliberately exposes no insecure TLS mode. Start the server with
 
 ## Errors and guarantees
 
-Every SDK exposes typed equivalents of the same error categories, so retry
-logic can branch precisely (PHP uses exception classes under
-`Bunqueue\Exception`; Go uses `errors.As`; Rust uses the `Error` enum; Elixir
-returns `{:error, exception}` or raises through bang APIs):
+Python, PHP, Go, Rust, Elixir, `bunqueue-client/legacy`, and the low-level
+TypeScript `Connection`/`ConnectionPool` helpers expose typed equivalents of
+these error categories so retry logic can branch precisely (PHP uses exception
+classes under `Bunqueue\Exception`; Go uses `errors.As`; Rust uses the `Error`
+enum; Elixir returns `{:error, exception}` or raises through bang APIs).
+In canonical TypeScript (`bunqueue-client` 0.2.0+ default export), `Queue`,
+`Worker`, `FlowProducer`, and `QueueEvents` reject transport and command
+failures with plain `Error` instances, while `UnrecoverableError`,
+`DelayedError`, and `RateLimitError` remain typed processor errors:
 
 | Error                    | Meaning                                                                               |
 | ------------------------ | ------------------------------------------------------------------------------------- |

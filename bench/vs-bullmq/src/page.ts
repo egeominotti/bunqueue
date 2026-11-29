@@ -6,14 +6,43 @@
  *   bun src/page.ts
  */
 import { readFileSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
-const DATA = new URL('../../../docs/src/data/benchmark-vs-bullmq.json', import.meta.url).pathname;
-const PAGE = new URL('../../../docs/src/content/docs/guide/bullmq-benchmark.md', import.meta.url)
-  .pathname;
-const data = JSON.parse(readFileSync(DATA, 'utf8'));
-const v = data.versions;
+const DATA = fileURLToPath(
+  new URL('../../../docs/src/data/benchmark-vs-bullmq.json', import.meta.url)
+);
+const PAGE = fileURLToPath(
+  new URL('../../../docs/src/content/docs/guide/bullmq-benchmark.md', import.meta.url)
+);
 
 type Stat = { median: number; min: number; max: number } | null;
+type Row = {
+  key: string;
+  title: string;
+  unit: string;
+  higherIsBetter: boolean;
+  bunqueue: Stat;
+  bullmq: Stat;
+  bullmqNode: Stat;
+  bullmqBun: Stat;
+};
+type FootprintMode = {
+  bunqueue?: { idleMiB: number; backlogMiB: number } | null;
+  redis?: { idleMiB: number; backlogMiB: number } | null;
+};
+type BenchData = {
+  date: string;
+  reps: number;
+  versions: Record<string, string>;
+  machine: { cpu: string; memory: string; disk: string; os: string };
+  memory: Row[];
+  durable: Row[];
+  footprint: { memory: FootprintMode; durable: FootprintMode };
+};
+
+const data = JSON.parse(readFileSync(DATA, 'utf8')) as BenchData;
+const v = data.versions;
+
 const ms = (x: number) => (x < 10 ? x.toFixed(2) : x < 100 ? x.toFixed(1) : String(Math.round(x)));
 const num = (x: number) => Math.round(x).toLocaleString('en-US');
 const cell = (unit: string, s: Stat) =>
@@ -24,15 +53,15 @@ const cell = (unit: string, s: Stat) =>
       : `${num(s.median)} <small>(${num(s.min)}–${num(s.max)})</small>`;
 /** bunqueue / BullMQ advantage from the medians: "3.95x" when bunqueue is ahead,
  *  "BullMQ 7.40x" when BullMQ is (a ratio below 1 reads poorly as 0.14x). */
-const advantage = (m: any): number | null => {
-  if (!m.bunqueue || !m.bullmq) return null;
+const advantage = (m: Row): number | null => {
+  if (!m.bunqueue || !m.bullmq || m.bunqueue.median <= 0 || m.bullmq.median <= 0) return null;
   return m.higherIsBetter
     ? m.bunqueue.median / m.bullmq.median
     : m.bullmq.median / m.bunqueue.median;
 };
 const fmtX = (x: number) =>
   x >= 100 ? Math.round(x).toLocaleString('en-US') : x >= 10 ? x.toFixed(1) : x.toFixed(2);
-const ratio = (m: any) => {
+const ratio = (m: Row) => {
   const r = advantage(m);
   if (r === null) return '–';
   return r >= 1 ? `${fmtX(r)}x` : `BullMQ ${fmtX(1 / r)}x`;
@@ -44,7 +73,7 @@ const date = new Intl.DateTimeFormat('en-US', {
   timeZone: 'UTC',
 }).format(new Date(data.date));
 
-function table(rows: any[]) {
+function table(rows: Row[]) {
   const out = [
     '| Scenario | bunqueue | BullMQ on Node.js | BullMQ on Bun | bunqueue vs best BullMQ |',
     '| --- | --- | --- | --- | --- |',
@@ -58,13 +87,17 @@ function table(rows: any[]) {
   return out.join('\n');
 }
 
-function verdicts(rows: any[]) {
+function verdicts(rows: Row[]) {
   const ahead = rows.filter((m) => (advantage(m) ?? 0) >= 1.1);
-  const level = rows.filter(
-    (m) => advantage(m) !== null && advantage(m)! > 1 / 1.1 && advantage(m)! < 1.1
-  );
-  const behind = rows.filter((m) => advantage(m) !== null && advantage(m)! <= 1 / 1.1);
-  const list = (xs: any[]) => xs.map((m) => `- ${m.title}: **${ratio(m)}**`).join('\n') || '- none';
+  const level = rows.filter((m) => {
+    const r = advantage(m);
+    return r !== null && r > 1 / 1.1 && r < 1.1;
+  });
+  const behind = rows.filter((m) => {
+    const r = advantage(m);
+    return r !== null && r <= 1 / 1.1;
+  });
+  const list = (xs: Row[]) => xs.map((m) => `- ${m.title}: **${ratio(m)}**`).join('\n') || '- none';
   return { ahead: list(ahead), level: list(level), behind: list(behind) };
 }
 
@@ -79,7 +112,7 @@ const dur = verdicts(data.durable);
 
 const page = `---
 title: 'bunqueue vs BullMQ Benchmark: Redis ${v.redis}, BullMQ ${v.bullmq}'
-description: 'bunqueue ${v.bunqueue} against BullMQ ${v.bullmq} on Redis ${v.redis}: enqueue and drain throughput, open-loop pickup latency, delayed jobs, retries and memory, in memory and on disk, with the machine, method and raw runs.'
+description: 'bunqueue ${v.bunqueue} vs BullMQ ${v.bullmq} on Redis ${v.redis}: throughput, pickup latency, delayed jobs, retries, and memory in RAM and on disk.'
 head:
   - tag: meta
     attrs:
@@ -140,7 +173,7 @@ ${mem.behind}
 ${table(data.durable)}
 
 ${(() => {
-  const drain = data.durable.find((m: any) => m.key === 'drain-1').bunqueue?.median ?? 0;
+  const drain = data.durable.find((m) => m.key === 'drain-1')?.bunqueue?.median ?? 0;
   const over = [5_000, 10_000].filter((rate) => rate > drain);
   return over.length
     ? `On SQLite, bunqueue processes about ${num(drain)} jobs/s with one worker process. At ${over.map((r) => r.toLocaleString('en-US')).join(' and ')} jobs/s the offered load is above that, so the backlog grows for the whole 15-second run and the pickup-latency rows measure how far behind the queue fell, not a steady-state latency.`

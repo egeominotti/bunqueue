@@ -31,11 +31,15 @@ const job = await queue.getJob('job-id');
 const state = await queue.getJobState('job-id');
 // 'waiting' | 'prioritized' | 'delayed' | 'active' | 'completed'
 // | 'failed' | 'waiting-children' | 'unknown'
+const result = job?.returnvalue;
+const progress = job?.progress;
 
-// Counts per state
+// Counts per state and per priority
 const counts = await queue.getJobCountsAsync();
 // { waiting, prioritized, active, completed, failed, delayed,
 //   'waiting-children', paused }
+const byPriority = await queue.getCountsPerPriorityAsync();
+// Record<number, number>, e.g. { 0: 12, 10: 3 }
 
 // Lists, filtered by state
 const failed = await queue.getJobsAsync({ state: 'failed', start: 0, end: 50 });
@@ -53,11 +57,15 @@ const job = await queue.getJob('job-id');
 const state = await queue.getJobState('job-id');
 // 'waiting' | 'prioritized' | 'delayed' | 'active' | 'completed'
 // | 'failed' | 'waiting-children' | 'unknown'
+const result = job?.returnvalue;
+const progress = job?.progress;
 
-// Counts per state
+// Counts per state and per priority
 const counts = await queue.getJobCountsAsync();
 // { waiting, prioritized, active, completed, failed, delayed,
 //   'waiting-children', paused }
+const byPriority = await queue.getCountsPerPriorityAsync();
+// Record<number, number>, e.g. { 0: 12, 10: 3 }
 
 // Lists, filtered by state
 const failed = await queue.getJobsAsync({ state: 'failed', start: 0, end: 50 });
@@ -150,13 +158,13 @@ let failed = queue.get_jobs(Value::from("failed"), 0, 50)?;
 </TabItem>
 </Tabs>
 
-Most read methods come in two flavors: a sync version that only works in embedded mode (`getJobs()`, `getCountsPerPriority()`, `count()`, `isPaused()`; `getJobCounts()` instead delegates to the async path in TCP mode, returning a Promise of the real server-side counts — await it there) and an async version that works in both modes (`getJobCountsAsync()`, `getJobsAsync()`, `getCountsPerPriorityAsync()`, `countAsync()`, `isPausedAsync()`). Prefer the async ones unless you know you're embedded.
+Most read methods come in two flavors: a sync version that only works in embedded mode (`getJobs()`, `getCountsPerPriority()`, `count()`, `isPaused()`; `getJobCounts()` instead delegates to the async path in TCP mode, returning a Promise of the real server-side counts, so await it there) and an async version that works in both modes (`getJobCountsAsync()`, `getJobsAsync()`, `getCountsPerPriorityAsync()`, `countAsync()`, `isPausedAsync()`). `getCountsPerPriority()` and `getCountsPerPriorityAsync()` return `Record<number, number>` mapping priority values to job counts. Prefer the async ones unless you know you're embedded.
 
 Jobs returned by `getJob()` and `getJobsAsync()` reflect the authoritative
-broker generation in both modes. In particular, `attemptsMade`,
-`attemptsStarted`, `stalledCounter`, progress, priority, processing/completion
-timestamps, and their `toJSON()` / `asJSON()` representations are not reset by
-the TCP query proxy.
+broker generation in both modes. In particular, `returnvalue`, `progress`,
+`attemptsMade`, `attemptsStarted`, `stalledCounter`, `priority`,
+processing/completion timestamps, and their `toJSON()` / `asJSON()`
+representations are not reset by the TCP query proxy.
 
 Per-state shortcuts:
 
@@ -167,11 +175,14 @@ Per-state shortcuts:
 // Sync (embedded only): getWaiting, getActive, getCompleted, getFailed, getDelayed
 const waiting = queue.getWaiting(0, 10);
 
-// Async (both modes): same names + Async
+// Async (both modes): getWaitingAsync, getDelayedAsync, getActiveAsync,
+// getCompletedAsync, getFailedAsync
 const failed = await queue.getFailedAsync(0, 10);
 
 // Counts (async, both modes)
 const failedCount = await queue.getFailedCount();
+const prioritizedCount = await queue.getPrioritizedCount();
+const waitingChildrenCount = await queue.getWaitingChildrenCount();
 // also: getWaitingCount, getActiveCount, getCompletedCount, getDelayedCount
 
 // BullMQ-compatible extras
@@ -185,14 +196,15 @@ const waitingChildren = await queue.getJobsAsync({
 <TabItem label="Node.js / Deno">
 
 ```typescript
-// Awaitable state shortcuts work over TCP
+// Async state shortcuts (work over TCP and embedded):
+// getWaitingAsync, getDelayedAsync, getActiveAsync, getCompletedAsync, getFailedAsync
 const waiting = await queue.getWaitingAsync(0, 10);
-
-// All state lists have an Async variant
 const failed = await queue.getFailedAsync(0, 10);
 
 // Counts (async, both modes)
 const failedCount = await queue.getFailedCount();
+const prioritizedCount = await queue.getPrioritizedCount();
+const waitingChildrenCount = await queue.getWaitingChildrenCount();
 // also: getWaitingCount, getActiveCount, getCompletedCount, getDelayedCount
 
 // BullMQ-compatible extras
@@ -292,10 +304,12 @@ the dedicated state rather than inferred from job data.
 
 In both TypeScript packages, `end: -1` is an explicit exhaustive read for `getJobs`,
 `getJobsAsync`, every sync/async state shortcut, `getPrioritized`, and
-`getWaitingChildren`. TCP mode requests 1,000-row pages until exhaustion and
-removes duplicate IDs defensively; a finite `end` still denotes the exclusive
-end of one page — except for `getWaitingChildren`, which treats a finite `end`
-as inclusive (`getWaitingChildren(0, 10)` returns up to 11 jobs). `getJobs[Async]({ asc: false })` reverses the stable
+`getWaitingChildren`. When `end` is omitted in `getJobsAsync()`, embedded mode
+defaults `end` to `100` while TCP mode defaults `end` to `1000`. With `end: -1`,
+TCP mode requests 1,000-row pages until exhaustion and removes duplicate IDs
+defensively; a finite `end` still denotes the exclusive end of one page, except
+for `getWaitingChildren`, which treats a finite `end` as inclusive
+(`getWaitingChildren(0, 10)` returns up to 11 jobs). `getJobs[Async]({ asc: false })` reverses the stable
 createdAt/job-id order before that pagination. Because the broker protocol uses numeric offsets rather than a
 snapshot cursor, concurrent inserts/removals can shift later pages. Pause
 mutation or reconcile IDs in application code when a stable snapshot is
@@ -319,6 +333,7 @@ Jobs that exhaust their retries move to the dead letter queue (DLQ, a holding ar
 | [Queue Control and Maintenance](/guide/queue/control/) | Pause, drain, obliterate, clean and repair |
 | [Progress, Job Logs and Dependencies](/guide/queue/progress/) | Progress, per-job logs and dependencies |
 | [Queue Rate Limiting and Global Concurrency](/guide/queue/limits/) | Rate limits and global concurrency caps |
+| [Job Groups](/guide/queue/job-groups/) | Per-group priority/FIFO, fairness and capacity |
 | [Job Schedulers from the Queue](/guide/queue/schedulers/) | Named repeatable schedules from the queue |
 | [DLQ Operations from the Queue Object](/guide/queue/dlq/) | Failed-job operations from the Queue object |
 | [Workers, Stats and Metrics from the Queue](/guide/queue/metrics/) | Registered workers, stats and metrics windows |

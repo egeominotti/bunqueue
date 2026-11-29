@@ -14,19 +14,19 @@ the workload, persistence mode, process boundary, sample count, aggregation,
 hardware, runtime revision, correctness checks, and known limits are stated.
 
 The final v2.8.56 native host campaign is documented in
-[Native Engineering Benchmark — 2026-08-03](../benchmarks/native-engineering-2026-08-03.md).
+[Native Engineering Benchmark (2026-08-03)](../benchmarks/native-engineering-2026-08-03.md).
 It covers every maintained queue, transport, Workflow, Flow, dependency,
 event, stress, and million-job runner in Embedded and TCP modes.
 
 The native PostgreSQL compatibility campaign is documented in
-[Native PostgreSQL 15–18 Engineering Benchmark — 2026-08-26](../benchmarks/postgres-versions-2026-08-26.md).
+[Native PostgreSQL 15–18 Engineering Benchmark (2026-08-26)](../benchmarks/postgres-versions-2026-08-26.md).
 It compares one, two, and four independent brokers on fresh PostgreSQL 15.19,
 16.15, 17.11, and 18.6 clusters with seven measured samples per cell.
 PostgreSQL 15 is no longer tested, so the runner now defaults to majors 16, 17,
 and 18.
 
 The follow-up
-[PostgreSQL 18 Multi-Broker Performance Analysis — 2026-08-26](../benchmarks/postgres-performance-analysis-2026-08-26.md)
+[PostgreSQL 18 Multi-Broker Performance Analysis (2026-08-26)](../benchmarks/postgres-performance-analysis-2026-08-26.md)
 profiles ACK metric contention, event catch-up, queue refreshes, transaction
 count, batch size, pool size, and `work_mem`. It records both retained and
 rejected optimizations and separates throughput from latency, WAL, and spill
@@ -87,10 +87,13 @@ The label must say what was actually measured:
 - **Durable:** `durable: true`, where the timed operation waits for synchronous
   persistence.
 
-`bench/comprehensive.ts` does not pass a `dataPath` to its Embedded queues.
-Its historical Embedded charts are therefore in-memory, despite older public
-copy describing them as direct SQLite writes. Use `bench:pushbulk` with an
-explicit data path or the July 30 campaign for on-disk public-API figures.
+`bench/comprehensive.ts` and `bench/pushbulk-delta.ts` (`bench:pushbulk`) do not
+pass a `dataPath` option to their Embedded queues: their historical Embedded
+charts are therefore in-memory unless `BUNQUEUE_DATA_PATH` is exported in the
+environment, despite older public copy describing them as direct SQLite writes.
+Export `BUNQUEUE_DATA_PATH` when running `bench:pushbulk` against SQLite, or use
+`bench/sqlite-lifecycle-batching.ts` or the July 30 campaign for isolated
+on-disk SQLite figures.
 
 ## Workflow Engine runners
 
@@ -130,7 +133,7 @@ Key controls:
 | `BENCH_COMMAND_TIMEOUT` |      `30000` | TCP client command timeout, milliseconds                    |
 
 Any sample that exits non-zero, fails conservation, ends in the wrong state, or
-writes to stderr—including its TCP broker—aborts the campaign.
+writes to stderr (including its TCP broker) aborts the campaign.
 `BENCH_ALLOW_STDERR=1` exists only for deliberate fault diagnostics.
 
 ### Horizontal campaign
@@ -172,6 +175,7 @@ separately; raising the limit is not a correction to a default-topology result.
 | `bench/tcp-bench.ts`                                     | Pipelined push, `PUSHB`, sequential RTT                                          | Engineering runner; fresh broker/database per operation, derived and reported non-bottlenecking protocol cap, explicit process shutdown, and database/WAL/SHM cleanup                                                                                                                                                                             |
 | `src/benchmark/million-jobs.bench.ts`                    | Internal batched push/process lifecycle with two integrity sets                  | Engineering runner; in-memory internal API, not public Queue or SQLite throughput                                                                                                                                                                                                                                                                 |
 | `bench/comparison/run.ts` + `comparison/*`               | bunqueue TCP/SQLite versus BullMQ/Redis                                          | Comparative campaign; isolated endpoints and run ID; both processing samples require exact accepted/invoked ID equality, zero duplicate delivery, zero failed/nonterminal jobs, and authoritative broker completion before timing ends                                                                                                            |
+| `bench/vs-bullmq/src/run.ts` + `vs-bullmq/src/*`         | Pinned-core bunqueue versus BullMQ + Redis (Node.js and Bun clients)             | Standalone bare-metal publication suite (`taskset` core pinning, open-loop latency, exact-delivery checks); `bench/vs-bullmq/src/export.ts` writes the published `docs/src/data/benchmark-vs-bullmq.json` dataset consumed by `HomeBenchmarks.astro` and `/guide/bullmq-benchmark/`                                                                  |
 
 ### Targeted diagnostics
 
@@ -208,25 +212,26 @@ native services and set `BENCH_BUNQUEUE_HOST`, `BENCH_BUNQUEUE_PORT`,
 `BENCH_ITERATIONS` override changes the default 10,000-operation workload and
 must be reported with the result.
 
-The legacy comprehensive and push/bulk-delta TCP runners default to
-`localhost:6789`. Set `BENCH_HOST` and `BENCH_PORT` to target a disposable,
-isolated native broker. Both runners explicitly select TCP mode, including when
-`BUNQUEUE_EMBEDDED` is present in the environment. Their Embedded samples do
-not configure `dataPath` and therefore measure the shared in-memory manager,
-not SQLite persistence. The comprehensive and batch-notify processing samples
-fail instead of reporting throughput unless accepted and invoked IDs match
-exactly and `getJobCounts()` reports the requested completed count with zero
-failed or nonterminal jobs before the deadline. Batch-notify binds its owned
-broker to an operating-system-assigned port so concurrent native tools cannot
-collide with it. Its self-hosted `QueueManager` sets `maxCompletedJobs` to the
-largest 100,000-job scenario, preventing the default 50,000-row retention bound
-from invalidating the authoritative completion check. Comprehensive shuts down
-the shared Embedded manager after every scale, so retained completions from an
-earlier sample cannot consume the 50,000-job window of a later sample.
-Comprehensive uses a 600,000ms processing deadline by default for its durable
-50,000-job TCP sample and prints the effective value. `BENCH_TIMEOUT_MS` may
-override it with a positive safe integer; invalid, zero, negative, fractional,
-or nonnumeric values fail before the campaign starts.
+The legacy `bench/comprehensive.ts` and `bench/pushbulk-delta.ts` TCP runners
+default to `localhost:6789`. Set `BENCH_HOST` and `BENCH_PORT` to target a
+disposable, isolated native broker. Both runners explicitly select TCP mode,
+including when `BUNQUEUE_EMBEDDED` is present in the environment. Their Embedded
+samples do not configure `dataPath` and therefore measure the shared in-memory
+manager unless `BUNQUEUE_DATA_PATH` is exported, not SQLite persistence. The
+`bench/comprehensive.ts` and batch-notify processing samples fail instead of
+reporting throughput unless accepted and invoked IDs match exactly and
+`getJobCounts()` reports the requested completed count with zero failed or
+nonterminal jobs before the deadline. Batch-notify binds its owned broker to an
+operating-system-assigned port so concurrent native tools cannot collide with
+it. Its self-hosted `QueueManager` sets `maxCompletedJobs` to the largest
+100,000-job scenario, preventing the default 50,000-row retention bound from
+invalidating the authoritative completion check. `bench/comprehensive.ts` shuts
+down the shared Embedded manager after every scale, so retained completions from
+an earlier sample cannot consume the 50,000-job window of a later sample.
+`bench/comprehensive.ts` uses a 600,000ms processing deadline by default for its
+durable 50,000-job TCP sample and prints the effective value. `BENCH_TIMEOUT_MS`
+may override it with a positive safe integer; invalid, zero, negative,
+fractional, or nonnumeric values fail before the campaign starts.
 Push/bulk-delta closes every per-sample Queue and shuts down the shared Embedded
 manager in its entrypoint `finally`. It therefore exits naturally after the
 last median and performs the same teardown when a sample throws.
@@ -255,14 +260,15 @@ Before updating a number in README or the public site:
 
 ## Related documents
 
-- [Performance and Compatibility Assessment — 2026-11-15](../benchmarks/performance-stability-2026-11-15.md)
-- [Job Group Scheduling Benchmark — 2026-08-31](../benchmarks/job-groups-2026-08-31.md)
-- [Native PostgreSQL 15–18 Engineering Benchmark — 2026-08-26](../benchmarks/postgres-versions-2026-08-26.md)
-- [PostgreSQL 18 Multi-Broker Performance Analysis — 2026-08-26](../benchmarks/postgres-performance-analysis-2026-08-26.md)
-- [Native Engineering Benchmark — 2026-08-03](../benchmarks/native-engineering-2026-08-03.md)
-- [Native Engineering Benchmark — 2026-08-02](../benchmarks/native-engineering-2026-08-02.md)
-- [Native Engineering Benchmark — 2026-07-30](../benchmarks/native-engineering-2026-07-30.md)
-- [Core Fix Impact Benchmark — 2026-07-16](../benchmarks/fix-impact-2026-07-16.md)
+- [Performance and Compatibility Assessment (2026-11-15)](../benchmarks/performance-stability-2026-11-15.md)
+- [PostgreSQL 15–18 Hot-Path Optimization Verification (2026-09-03)](../benchmarks/postgres-hot-path-optimizations-2026-09-03.md)
+- [Job Group Scheduling Benchmark (2026-08-31)](../benchmarks/job-groups-2026-08-31.md)
+- [Native PostgreSQL 15–18 Engineering Benchmark (2026-08-26)](../benchmarks/postgres-versions-2026-08-26.md)
+- [PostgreSQL 18 Multi-Broker Performance Analysis (2026-08-26)](../benchmarks/postgres-performance-analysis-2026-08-26.md)
+- [Native Engineering Benchmark (2026-08-03)](../benchmarks/native-engineering-2026-08-03.md)
+- [Native Engineering Benchmark (2026-08-02)](../benchmarks/native-engineering-2026-08-02.md)
+- [Native Engineering Benchmark (2026-07-30)](../benchmarks/native-engineering-2026-07-30.md)
+- [Core Fix Impact Benchmark (2026-07-16)](../benchmarks/fix-impact-2026-07-16.md)
 - [Test Isolation and Reproducibility](../testing.md)
 - [Workflow Engine](./workflow-engine.md)
 - [Client Transport](./client-transport.md)

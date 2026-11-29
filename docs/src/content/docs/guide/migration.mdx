@@ -180,7 +180,7 @@ Then, in your code:
   row before publishing local state, while PostgreSQL commits the complete graph
   in one database transaction; both provide all-or-nothing creation without
   client-side rollback.
-- **Worker `limiter` option**: `limiter: { max, duration }` on `WorkerOptions` keeps its shape, but bunqueue enforces it per worker (see [Queue-level rate limiting](#queue-level-rate-limiting)).
+- **Worker `limiter` option**: `limiter: { max, duration }` on `WorkerOptions` keeps its shape, but bunqueue enforces it per worker (and setting `limiter.groupKey` turns it into a per-group concurrency cap that ignores `duration`; see [Queue-level rate limiting](#queue-level-rate-limiting)).
 
 ### BullMQ Pro-oriented APIs in the Bun package
 
@@ -249,7 +249,9 @@ await queue.add('task', data, { repeat: { every: 3600000 } }); // fixed interval
 
 ### removeOnComplete is boolean only
 
-BullMQ accepts `removeOnComplete: { age, count }` for retention rules. bunqueue accepts only `true` or `false`. Use `await queue.cleanAsync(graceMs, limit, 'completed')` for age-based cleanup in embedded or TCP mode.
+BullMQ accepts `removeOnComplete: { age, count }` or a numeric count for retention rules. At runtime bunqueue honors only `true` or `false` (`removeOnComplete === true` removes the job immediately; any other value behaves as `false`).
+
+`WorkerOptions` keeps `boolean | number | { age?: number; count?: number }` in its TypeScript type for drop-in compilation with BullMQ code, so passing an object or number to `new Worker(...)` compiles without a type error and is silently treated as `false` at runtime. Replace retention objects with booleans and use `await queue.cleanAsync(graceMs, limit, 'completed')` for age-based cleanup in embedded or TCP mode.
 
 ### Sandboxed processors
 
@@ -270,11 +272,17 @@ An experimental `SandboxedWorker` (built on Bun Workers) exists if you need the 
 
 ### Queue-level rate limiting
 
-BullMQ's `limiter` is global: it caps the whole queue across all of its workers. bunqueue's `limiter` keeps the same shape but caps each worker on its own, so N workers can start up to N times the limit. For one cap shared by all workers, use the queue-level limit:
+BullMQ's `limiter` is global: it caps the whole queue across all of its workers. bunqueue's `limiter` keeps the same shape but caps each worker on its own, so N workers can start up to N times the limit. Note also that setting `limiter.groupKey` switches `limiter` from a time-window rate limit to a per-group active concurrency cap (`max` active jobs per group value) and ignores `duration`; for broker-enforced per-group rate limits, use `group: { limit: { max, duration } }` on `WorkerPro`/`Worker`.
+
+For one cap shared by all workers, use the queue-level limit:
 
 ```typescript
+// Embedded (synchronous)
 queue.setGlobalRateLimit(100); // max 100 jobs per second across all workers
 queue.setGlobalRateLimit(100, 60_000); // max 100 jobs per minute
+
+// TCP or embedded (awaits broker confirmation; setGlobalRateLimit() is fire-and-forget over TCP)
+await queue.setGlobalRateLimitAsync(100, 60_000);
 ```
 
 The optional second `duration` argument is the window in milliseconds and is

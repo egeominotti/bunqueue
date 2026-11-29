@@ -1,6 +1,6 @@
 ---
 title: "Simple Mode: Queue + Worker in One Object"
-description: "bunqueue Simple Mode combines Queue and Worker in one object: named routes, onion middleware, cron, events, and built-in retry, circuit breaker, TTL, deduplication, rate limiting and DLQ with zero boilerplate."
+description: "Combine Queue and Worker in one Bunqueue object with named routes, middleware, cron, events, retries, circuit breaker, TTL, deduplication, and DLQ."
 head:
   - tag: meta
     attrs:
@@ -889,6 +889,8 @@ Simple Mode ships in the TypeScript and Python SDKs only. In Elixir, compose `Qu
 
 Resolution order: `perName[job.name]` → `defaultTtl` → `0` (no TTL).
 
+Pass `ttl` in the constructor (even `ttl: {}`) to enable the TTL checker; if `ttl` is omitted at construction time, `setDefaultTtl()` / `setNameTtl()` (and Python `set_default_ttl()` / `set_name_ttl()`) are silent no-ops.
+
 ## Priority aging
 
 Low-priority jobs can starve behind a stream of high-priority ones. Priority aging automatically boosts jobs the longer they wait:
@@ -1348,7 +1350,7 @@ app.on('completed', (job, result) => { });
 app.on('failed', (job, error) => { });
 // also: active, progress, stalled, error, ready, drained, closed
 
-// Control
+// Control (sync in embedded mode; use *Async over TCP)
 app.pause();           // pause queue + worker
 app.resume();          // resume both
 await app.close();     // graceful shutdown
@@ -1369,11 +1371,11 @@ app.on('completed', (job, result) => { });
 app.on('failed', (job, error) => { });
 // also: active, progress, stalled, error, ready, drained, closed
 
-// Control
-app.pause();           // pause queue + worker
-app.resume();          // resume both
-await app.close();     // graceful shutdown
-await app.close(true); // force shutdown
+// Control (use *Async over TCP to await broker confirmation)
+await app.pauseAsync();  // pause queue + worker
+await app.resumeAsync(); // resume both
+await app.close();       // graceful shutdown
+await app.close(true);   // force shutdown
 app.isRunning(); app.isPaused(); app.isClosed();
 
 // Escape hatch: the underlying Queue and Worker are yours
@@ -1440,12 +1442,13 @@ const app = new Bunqueue<{ payload: string }>('my-app', {
     'process': async (job) => ({ id: job.data.payload, status: 'done' }),
     'notify': async (job) => ({ sent: true }),
     'alert': async (job) => ({ alerted: true }),
+    'cleanup': async (job) => ({ cleaned: true }),
   },
   concurrency: 10,
 
   retry: { maxAttempts: 3, delay: 1000, strategy: 'jitter' },
   circuitBreaker: { threshold: 5, resetTimeout: 30000 },
-  ttl: { defaultTtl: 600000, perName: { 'verify-otp': 60000 } },
+  ttl: { defaultTtl: 600000, perName: { 'alert': 60000 } },
   priorityAging: { interval: 60000, minAge: 300000, boost: 1 },
   deduplication: { ttl: 5000 },
   rateLimit: { max: 100, duration: 1000 },
@@ -1484,12 +1487,13 @@ const app = new Bunqueue<{ payload: string }>('my-app', {
     'process': async (job) => ({ id: job.data.payload, status: 'done' }),
     'notify': async (job) => ({ sent: true }),
     'alert': async (job) => ({ alerted: true }),
+    'cleanup': async (job) => ({ cleaned: true }),
   },
   concurrency: 10,
 
   retry: { maxAttempts: 3, delay: 1000, strategy: 'jitter' },
   circuitBreaker: { threshold: 5, resetTimeout: 30000 },
-  ttl: { defaultTtl: 600000, perName: { 'verify-otp': 60000 } },
+  ttl: { defaultTtl: 600000, perName: { 'alert': 60000 } },
   priorityAging: { interval: 60000, minAge: 300000, boost: 1 },
   deduplication: { ttl: 5000 },
   rateLimit: { max: 100, duration: 1000 },
@@ -1529,11 +1533,12 @@ app = Bunqueue(
         "process": lambda job: {"id": job.data["payload"], "status": "done"},
         "notify": lambda job: {"sent": True},
         "alert": lambda job: {"alerted": True},
+        "cleanup": lambda job: {"cleaned": True},
     },
     concurrency=10,
     retry={"max_attempts": 3, "delay": 1000, "strategy": "jitter"},
     circuit_breaker={"threshold": 5, "reset_timeout": 30000},
-    ttl={"default_ttl": 600000, "per_name": {"verify-otp": 60000}},
+    ttl={"default_ttl": 600000, "per_name": {"alert": 60000}},
     priority_aging={"interval": 60000, "min_age": 300000, "boost": 1},
     deduplication={"ttl": 5000},
     rate_limit={"max": 100, "duration": 1000},
@@ -1559,6 +1564,7 @@ app.cron("cleanup", "0 2 * * *", {"payload": "nightly"})
 app.add("process", {"payload": "ORD-001"})
 
 signal.signal(signal.SIGINT, lambda sig, frame: app.close())
+app.worker.run()
 ```
 
 </TabItem>
@@ -1594,7 +1600,7 @@ Simple Mode ships in the TypeScript and Python SDKs only. In Elixir, compose `Qu
 
 | Option | Type | Description |
 |--------|------|-------------|
-| `processor` | `(job) => Promise<R>` | Single handler |
+| `processor` | `(job, context?) => Promise<R> \| ObservableLike<R> \| R` | Single handler (`context?.signal` receives the job's `AbortSignal`) |
 | `routes` | `Record<string, Processor>` | Named handlers |
 | `batch` | `{ size, timeout, processor }` | Batch processing |
 
@@ -1603,7 +1609,7 @@ Simple Mode ships in the TypeScript and Python SDKs only. In Elixir, compose `Qu
 | Option | Default | Description |
 |--------|---------|-------------|
 | `concurrency` | `1` (Python: `4`) | Parallel jobs |
-| `embedded` | `false` | Use embedded SQLite (`BUNQUEUE_EMBEDDED=1` makes it the default; an explicit `embedded: false` still wins) |
+| `embedded` | `false` | Run embedded in-process (in-memory unless `dataPath` or `BUNQUEUE_DATA_PATH` is set; `BUNQUEUE_EMBEDDED=1` makes it the default; an explicit `embedded: false` still wins) |
 | `connection` | localhost:6789 | TCP server connection |
 | `dataPath` | environment data path | Embedded SQLite file, passed to both the queue and the worker |
 | `autorun` | `true` | Start worker immediately |
@@ -1641,7 +1647,8 @@ An invalid duration or count in `retry`, `circuitBreaker`, `batch` or `priorityA
 | `add(name, data, opts?)` | Add a job |
 | `addBulk(jobs)` | Add multiple jobs |
 | `getJob(id)` | Get job by ID |
-| `getJobCounts()` / `count()` | Job counts |
+| `getJobCounts()` / `getJobCountsAsync()` | Job counts (sync in embedded mode; use `*Async` over TCP) |
+| `count()` / `countAsync()` | Active + waiting count (sync in embedded mode; use `*Async` over TCP) |
 | `use(middleware)` | Add middleware |
 | `cron(id, pattern, data?, opts?)` | Schedule cron |
 | `every(id, ms, data?, opts?)` | Schedule interval |
@@ -1650,14 +1657,19 @@ An invalid duration or count in `retry`, `circuitBreaker`, `batch` or `priorityA
 | `isCancelled(id)` / `getSignal(id)` | Cancellation state |
 | `getCircuitState()` / `resetCircuit()` | Circuit breaker |
 | `trigger(rule)` | Register event trigger |
-| `setDefaultTtl(ms)` / `setNameTtl(name, ms)` | TTL updates |
-| `setDlqConfig(config)` / `getDlqConfig()` | DLQ config |
-| `getDlq(filter?)` / `getDlqStats()` | Query DLQ |
-| `retryDlq(id?)` / `purgeDlq()` | DLQ actions |
-| `setGlobalRateLimit(max, duration?)` | Set rate limit |
-| `removeGlobalRateLimit()` | Remove rate limit |
-| `on(event, listener)` / `once()` / `off()` | Events |
-| `pause()` / `resume()` | Control |
+| `setDefaultTtl(ms)` / `setNameTtl(name, ms)` | Runtime TTL updates (requires `ttl` in constructor options) |
+| `setDlqConfig(config)` / `setDlqConfigAsync(config)` | Update DLQ config (fire-and-forget sync vs awaited `*Async`) |
+| `getDlqConfig()` / `getDlqConfigAsync()` | Read DLQ config (sync in embedded mode; use `*Async` over TCP) |
+| `getDlq(filter?)` / `getDlqAsync(filter?)` | List DLQ entries (sync in embedded mode; use `*Async` over TCP) |
+| `getDlqStats()` / `getDlqStatsAsync()` | Read DLQ stats (sync in embedded mode; use `*Async` over TCP) |
+| `retryDlq(id?)` / `retryDlqAsync(id?)` | Retry DLQ entries (fire-and-forget sync vs awaited `*Async`) |
+| `purgeDlq()` / `purgeDlqAsync()` | Purge DLQ entries (fire-and-forget sync vs awaited `*Async`) |
+| `setGlobalRateLimit(max, duration?)` / `setGlobalRateLimitAsync(max, duration?)` | Set queue-wide rate limit (fire-and-forget sync vs awaited `*Async`) |
+| `removeGlobalRateLimit()` / `removeGlobalRateLimitAsync()` | Clear queue-wide rate limit (fire-and-forget sync vs awaited `*Async`) |
+| `on(event, listener)` / `once()` / `off()` | Worker events |
+| `pause()` / `pauseAsync()` | Pause queue and worker (fire-and-forget sync vs awaited `*Async`) |
+| `resume()` / `resumeAsync()` | Resume queue and worker (fire-and-forget sync vs awaited `*Async`) |
+| `isRunning()` / `isPaused()` / `isClosed()` | Worker lifecycle state |
 | `close(force?)` | Shutdown |
 
 ### Properties

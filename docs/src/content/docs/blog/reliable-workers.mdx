@@ -61,14 +61,14 @@ The flow:
 
 ## Configuring Stall Detection
 
-In embedded mode, you can fine-tune stall behavior per queue:
+You can fine-tune stall behavior per queue in both embedded and TCP modes (use `setStallConfigAsync()` over TCP when you want to await server confirmation):
 
 ```typescript
 const queue = new Queue('payments', { embedded: true });
 
 queue.setStallConfig({
   enabled: true,
-  stallInterval: 30_000,  // Check for stalls every 30 seconds
+  stallInterval: 30_000,  // Mark job stalled after 30s without a heartbeat (checked every 5s)
   maxStalls: 3,           // After 3 stalls, move to DLQ
   gracePeriod: 5_000,     // New jobs get 5s grace before stall check
 });
@@ -114,6 +114,7 @@ const worker = new Worker('tasks', async (job) => {
   }
   return { processed: true };
 }, {
+  embedded: true,
   heartbeatInterval: 10_000,
   concurrency: 5,
 });
@@ -134,10 +135,10 @@ await worker.close(true);
 ```
 
 The graceful shutdown:
-1. Stops polling for new jobs
-2. Waits for in-flight jobs to complete
+1. Stops polling for new jobs and releases unstarted buffered jobs
+2. Waits for in-flight jobs to complete (keeping heartbeats active during drain)
 3. Flushes the ACK batcher (sends pending acks)
-4. Closes the TCP connection
+4. Stops heartbeats, unregisters the worker, and closes the TCP connection
 
 ```typescript
 // Handle process signals for clean shutdown
@@ -150,7 +151,7 @@ process.on('SIGTERM', async () => {
 
 ## Handling Stalled Events
 
-Workers emit events when stalls are detected:
+Workers emit `'stalled'` when stalls are detected, and `'error'` when a stale ACK or FAIL is rejected after lock loss (lock-fenced outcomes never trigger `FAIL` or `'failed'`; fencing may also silently return `{ applied: false }`):
 
 ```typescript
 worker.on('stalled', (jobId, prev) => {
@@ -158,9 +159,14 @@ worker.on('stalled', (jobId, prev) => {
   // Alert your monitoring system
 });
 
-worker.on('failed', (job, err) => {
-  if (err.message.includes('Lock expired')) {
-    console.warn(`Job ${job.id} lost its lock - was reclaimed`);
+worker.on('error', (err) => {
+  const ctx = (err as Error & { context?: string; jobId?: string }).context;
+  const jobId = (err as Error & { jobId?: string }).jobId;
+  if (
+    ctx === 'ack-stale' ||
+    ((ctx === 'ack' || ctx === 'fail') && err.message.includes('Invalid or expired lock token'))
+  ) {
+    console.warn(`Job ${jobId ?? 'unknown'} lost its lock and was reclaimed: ${err.message}`);
   }
 });
 ```
@@ -169,6 +175,6 @@ worker.on('failed', (job, err) => {
 
 1. **Set `heartbeatInterval` to 1/3 of `lockDuration`** - this gives 2 retries before lock expiry
 2. **Use `maxStalls: 3`** for production - prevents infinite retry loops
-3. **Always use graceful shutdown** - `worker.close()` without `force: true`
+3. **Always use graceful shutdown** - call `worker.close()` without `force = true` (not `worker.close(true)`)
 4. **Monitor stall events** - frequent stalls indicate worker health issues
 5. **Set appropriate timeouts** on your processor function - don't let jobs run forever

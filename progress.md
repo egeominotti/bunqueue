@@ -11,11 +11,38 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ## Current State
 
-**Last Updated:** 2026-11-28
+**Last Updated:** 2026-11-29
 **Active items:** many sessions run at once; the items in progress are the
 `in-progress` entries of `feature_list.json`, each with its owning `branch`.
 
 ### What's Done
+
+- `docs-comprehensive-polish` (`in-progress`, branch `main`, awaiting push and
+  green CI): Audited public guides, API references, wire protocol
+  (`docs/protocol.md`), all six SDK READMEs (updated Go, PHP, and Python), and
+  internal technical reference docs under `/docs` (442 verified findings fixed
+  across 177 files; zero `src/` runtime changes; zero em dashes or AI-slop
+  phrasing in public docs). Hardened technical SEO across all 920 built HTML
+  files (`Head.astro`, `sitemap.ts`, `llms-full.txt.ts`, `llms.txt`,
+  `astro.config.mjs`, `manifest.webmanifest`, `bench/vs-bullmq/src/page.ts`,
+  static OG covers). Fixed mobile/tablet/desktop responsive layout across
+  320px–1440px in dark and light themes (0px overflow, 0 tiny touch targets)
+  and redesigned the homepage around developer onboarding with `HomeHero`,
+  four-mode `HomeSetupMatrix` (Embedded Memory, Embedded SQLite, Server SQLite,
+  Server PostgreSQL), interactive 3D isometric architecture blueprints
+  (`HomeIsoBlueprint`, `HomeIsoServer`, `HomeIsoEmbedded`, `HomeIsoCluster`,
+  `HomeIsoStorage` via `docs/src/lib/iso.ts`), and `HomeCapabilities`. Skeptic
+  round 1 and round 2 findings resolved and re-gated on tree
+  `a281fed1b7a403ecc94c0710dae3ccc84d6c5437`: `bun run typecheck`,
+  `bun run format:check`, `sdk/typescript check`, `check:docs-data`,
+  `docs build` (393 pages, 920 HTML, 0 warnings), `bun run test:sandbox` PASS
+  in 7.01 min (`unit 12049/0/405`, `tcp 553/0`, `embedded 349/0`, 0 anomalies;
+  `artifacts/test-sandbox/2026-11-29T22-02-19.695Z/summary.md`), and
+  `bun run test:sandbox:sdk` PASS in 5.35 min on byte-identical `sdk/` tree
+  `80114782` (all 6 SDKs green, 0 anomalies;
+  `artifacts/test-sandbox-sdk/2026-11-29T21-14-48.561Z/summary.md`). Pre-existing
+  macOS `./init.sh` clock-helper flake tracked in
+  `ci-watch-init-macos-parallel-flake`.
 
 - `release-2.9.23` (`done`): Published **`bunqueue v2.9.23`** at `37bf87b2`
   across GitHub tag/release (9 assets), GHCR & Docker Hub multi-arch images
@@ -237,6 +264,11 @@ other sessions' active work remains tracked in `feature_list.json`.
 - `--isolate-network` does not isolate an OrbStack Machine from sibling Machines,
   the Mac's LAN address or the internet (measured on OrbStack 2.2.5). Only the
   sandbox containers run tests without a network.
+- On macOS host PTY under Bun 1.4.4 `--parallel=4`, `./init.sh` intermittently
+  fails 12/14 tests in `test/agent-skills-ci-watch.test.ts` with
+  `NO VERDICT  the clock helper failed` (pre-existing on clean `0d0de865`). The
+  same file passes 14/14 standalone on the host and passes inside Linux Docker
+  `bun run test:sandbox` (`12049/0/405`).
 
 ## Decisions Made
 
@@ -252,6 +284,52 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-11-29 — Documentation audit, SEO, responsive polish & isometric homepage redesign (`docs-comprehensive-polish`)
+
+- Audited 234 documentation files against live `src/` and `sdk/` across 8
+  parallel domains and remediated 442 verified findings across 177 files
+  (public guides, API/TCP/HTTP references, `docs/protocol.md`, all 6 SDK
+  READMEs with Go, PHP, and Python updated, internal `/docs` and
+  `/docs/features/*.md`), removing AI-slop phrasing, em dashes, and emoji
+  status glyphs. Zero `src/` runtime changes.
+- Hardened technical SEO across all 920 built HTML pages (`Head.astro`,
+  `sitemap.ts`, `llms-full.txt.ts`, `llms.txt`, `astro.config.mjs`,
+  `manifest.webmanifest`, `bench/vs-bullmq/src/page.ts`, static OG covers): 0
+  duplicate/missing meta tags, 0 canonical/robots/H1/JSON-LD/OG/sitemap errors.
+- Fixed mobile/tablet/desktop layout across 320px–1440px in dark and light
+  themes (`custom.css`, `docs-navigation.css`, `docs-theme.css`,
+  `home-quickstart.css`, `simulator/transport.css`, `simulator/activity.css`,
+  `bq-changelog.js`), verified visually in headless Chrome (0px overflow, 0
+  tiny touch targets, 0 broken images, 0 JS errors).
+- Redesigned the homepage (`index.mdx`, `HomeHero.astro`,
+  `HomeSetupMatrix.astro`, `HomeHowItWorks.astro`, `HomeIsoBlueprint.astro`,
+  `HomeIsoServer.astro`, `HomeIsoEmbedded.astro`, `HomeIsoCluster.astro`,
+  `HomeIsoStorage.astro`, `HomeCapabilities.astro`, `HomeScale.astro`,
+  `HomeDetails.astro`, `docs/src/lib/iso.ts`) around developer onboarding with
+  a synced install bar, live Bun/Node/Python/Go code preview, four-mode install
+  and storage matrix (Embedded Memory, Embedded SQLite, Server SQLite, Server
+  PostgreSQL 16–18), interactive 3D isometric architecture blueprints, and a
+  six-pillar capability explorer. Updated `docs/features/documentation-tooling.md`
+  and `docs/src/content/docs/changelog.md` (`[Unreleased]`).
+- Addressed all Skeptic round 1 and round 2 findings (HUD `[hidden]` rule, 3D
+  SVG `viewBox` and floor-grid bounds, WAI-ARIA `role="group"` on interactive
+  blueprint SVGs, `bun fmt` on `docs/` and `bench/`, `documentation-tooling.md`
+  sync, matrix/hero Copy parity + `aria-live` reset on tab switch,
+  keyboard-accessible SVG blocks + `data-absent` chip styling, full
+  `Number.isFinite` validation in `iso.ts`, typed `HomeBenchmarks.astro` and
+  `page.ts`, JSON-LD `<` escaping, honest `in-progress` status, and
+  `ci-watch-init-macos-parallel-flake`).
+- Validation on gated tree `a281fed1b7a403ecc94c0710dae3ccc84d6c5437`:
+  - `bun run typecheck`: PASS (`890` + `2,183` files, 0 errors).
+  - `bun run format:check`: PASS (`2,393` files) plus `bun fmt --check` on all 7 modified `docs/`/`bench/` TS/MJS/JS files.
+  - `bun run --cwd sdk/typescript check`: PASS (`107` formatted, `544` + `50` files).
+  - `bun run check:docs-data`: PASS (`77` tracked assets, `v2.9`).
+  - `bun docs/scripts/generate-release-posts.ts --check`: PASS (`260` posts).
+  - `bun run --cwd docs build`: PASS (`393` pages, `920` HTML, `115` full-text, `392` sitemap URLs, `6` inlined sources, 0 warnings).
+  - `bun run test:sandbox`: PASS in 7.01 min (`unit` `12049/0/405`, `tcp` `553/0`, `embedded` `349/0`, 0 anomalies; `artifacts/test-sandbox/2026-11-29T22-02-19.695Z/summary.md`).
+  - `bun run test:sandbox:sdk`: PASS in 5.35 min on byte-identical `sdk/` tree `80114782` (0-byte `sdk/` diff vs `a281fed1`; `typescript` `882/0`, `python` `219/0`, `php` `105/0`, `go` `114/0/1`, `rust` `92/0/1`, `elixir` `145/0/1`, 0 anomalies; `artifacts/test-sandbox-sdk/2026-11-29T21-14-48.561Z/summary.md`).
+  - Note: `./init.sh` hit a pre-existing macOS host PTY `--parallel=4` clock-helper error in `test/agent-skills-ci-watch.test.ts` (tracked as `ci-watch-init-macos-parallel-flake`; passes `14/14` standalone on host and passes in Linux Docker `test:sandbox`).
 
 ### 2026-11-28 — v2.9.23 npm publication, releaseMeta refresh & visual blog rewrite (`release-2.9.23`)
 

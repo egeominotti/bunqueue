@@ -143,20 +143,32 @@ view of the keys in `activeGroupCounts`, including queues with more than 1,000
 concurrently active groups.
 
 SQLite schema v36 stores durable overrides and pause state in `group_state(queue,
-group_id, rate_limit, rate_duration, concurrency_limit, paused)`. Runtime rate-window
-counters are intentionally in memory, like the existing SQLite queue-level
-limiter. Recovery reapplies overrides; `obliterate` removes them and clears all
-secondary scheduling state. Embedded control mutations validate the direct
-`QueueManager` input, commit SQLite first, and only then publish the new runtime
-policy and wake waiters. Removal performs its policy-column reset and
-conditional empty-row deletion inside one SQLite transaction. A failure in
-either statement therefore rolls back the durable mutation and leaves memory
-and the observable policy unchanged. The named `GroupJobOptions` and
-`GroupWorkerOptions` types are exported from the `bunqueue/client` entrypoint.
+group_id, rate_limit, rate_duration, concurrency_limit, paused)`. Runtime
+rate-window counters and manual `rateLimitGroup` cooldowns are intentionally in
+memory in SQLite/embedded mode, like the existing SQLite queue-level limiter
+(`src/application/queue-manager/limits.ts:122-127`,
+`src/infrastructure/persistence/schema.ts:172-180`). Recovery reapplies stored
+overrides and pause state; `obliterate` removes them and clears all secondary
+scheduling state. Embedded rate-limit and concurrency override mutations
+(`setGroupRateLimit`, `removeGroupRateLimit`, `setGroupConcurrency`,
+`removeGroupConcurrency`) validate the direct `QueueManager` input, commit
+SQLite first, and only then publish the new runtime policy and wake waiters.
+Removing a rate-limit or concurrency override performs its policy-column reset
+and conditional empty-row deletion inside one SQLite transaction
+(`src/infrastructure/persistence/sqlite/control.ts:176-217`), so a failure in
+either statement rolls back the durable mutation and leaves memory and the
+observable policy unchanged. By contrast, `pauseGroup` and `resumeGroup`
+(`src/application/queue-manager/limits.ts:95-115`) validate the group ID, update
+shard memory first, and then call `saveGroupPaused`
+(`src/infrastructure/persistence/sqlite/control.ts:219-230`), which runs the
+upsert and (on resume) `deleteEmptyGroupState` outside an explicit transaction.
+The named `GroupJobOptions` and `GroupWorkerOptions` types are exported from the
+`bunqueue/client` entrypoint.
 
 ## PostgreSQL multi-broker scheduling
 
-PostgreSQL schema v20 makes the database authoritative across brokers:
+PostgreSQL schema v20+ (current `POSTGRES_SCHEMA_VERSION = 21`) makes the
+database authoritative across brokers:
 
 - `bunqueue_group_order_seq` is a `BIGINT CACHE 1` admission sequence;
 - nullable `bunqueue_jobs.group_order` stores it only for grouped jobs;
@@ -185,14 +197,17 @@ leases, and events commit in the same transaction. Multiple brokers therefore
 share one exact group budget and FIFO/round-robin order.
 
 Depth/config/TTL getters query the same durable tables. Bounded retention resets
-inactive rotation rows and deletes them only when no queued/active job, explicit
-override, or live effective rate window still needs the state. It runs after
-terminal transitions and override removal, at startup, and periodically; queue
-destruction removes all group rows transactionally. Schema startup fingerprints
-the sequence, columns, nullability/defaults, exact primary key, indexes, and
-predicates even when the version marker is already 20, repairing drift under the
-schema lock. Limit, count, and concurrency columns use `BIGINT`, preserving the
-same safe-integer range as embedded mode.
+inactive rotation rows and deletes them only when no queued (`waiting`,
+`prioritized`, `delayed`, `waiting-children`) or `active` job, explicit
+override, `paused = TRUE` state, active `manual_rate_limit_until` deadline, or
+live effective rate window still needs the state (`groupStateRetention.ts:24-48,78-98`).
+It runs after terminal transitions and override removal, at startup, and
+periodically; queue destruction removes all group rows transactionally. Schema
+startup fingerprints the sequence, columns, nullability/defaults, exact primary
+key, indexes, and predicates even when the version marker is already 21
+(`POSTGRES_SCHEMA_VERSION`), repairing drift under the schema lock. Limit, count,
+and concurrency columns use `BIGINT`, preserving the same safe-integer range as
+embedded mode.
 
 ## Measured scheduling impact
 

@@ -23,11 +23,27 @@ bunqueue start --host 127.0.0.1 -p 6789            # bind to a specific host
 bunqueue start --data-path ./data/production.db    # persistent storage
 bunqueue start --data-path ./data/production.db \
   --completed-retention-ms 604800000               # retain completions for 7 days
-AUTH_TOKENS=secret-token bunqueue start             # with authentication
-bunqueue start --config ./bunqueue.config.ts       # with a config file
+bunqueue start --auth-tokens secret-token          # with authentication (comma-separated)
+bunqueue start --tls-cert ./cert.pem --tls-key ./key.pem  # native TLS
+bunqueue start -c ./bunqueue.config.ts             # with a config file (--config)
 ```
 
 On startup the server prints its ports, data path, and enabled features (TLS, auth, S3 backup, cloud, shard count).
+
+| Option                           | Short | Default   | Env fallback / notes                                                          |
+| -------------------------------- | ----- | --------- | ----------------------------------------------------------------------------- |
+| `--tcp-port <port>`              | -     | `6789`    | `TCP_PORT` (`0` lets the OS pick a free port)                                 |
+| `--http-port <port>`             | -     | `6790`    | `HTTP_PORT` (`0` lets the OS pick a free port)                                |
+| `--host <host>`                  | -     | `0.0.0.0` | `HOST`                                                                        |
+| `--data-path <path>`             | -     | -         | `BUNQUEUE_DATA_PATH`, `DATA_PATH` (SQLite database path; must not be empty)   |
+| `--auth-tokens <list>`           | -     | -         | `AUTH_TOKENS` (comma-separated auth tokens; must not be empty)                |
+| `--tls-cert <file>`              | -     | -         | `TLS_CERT_FILE` (PEM certificate for native TLS; must not be empty)           |
+| `--tls-key <file>`               | -     | -         | `TLS_KEY_FILE` (PEM private key for native TLS; must not be empty)            |
+| `--config <file>`                | `-c`  | -         | Path to config file (defaults to `./bunqueue.config.ts` if present)           |
+| `--max-completed-jobs <n>`       | -     | `50000`   | `BUNQUEUE_MAX_COMPLETED_JOBS` (hot completed-job cache, minimum 1)            |
+| `--completed-retention-ms <ms>`  | -     | disabled  | `BUNQUEUE_COMPLETED_RETENTION_MS` (durable SQLite cleanup age, minimum 0)     |
+| `--removed-result-retention-ms`  | -     | `60000`   | `BUNQUEUE_REMOVED_RESULT_RETENTION_MS` (`0` disables in-memory result cache)  |
+| `--max-removed-results <n>`      | -     | `1000`    | `BUNQUEUE_MAX_REMOVED_RESULTS` (`0` disables in-memory result cache)          |
 
 `--max-completed-jobs` bounds only the completed-job hot cache (default
 50,000). `--completed-retention-ms` separately opts SQLite into durable
@@ -38,21 +54,26 @@ result of a job removed on completion stays in memory for a late
 `waitUntilFinished()`; `0` turns it off.
 
 The global `--port` / `-p` option takes a whole number from 1 to 65535 for client
-commands (0 to 65535 with `start`); an invalid or missing value stops the command
-instead of falling back to 6789. `--port=` (empty) means "not given": the port then
-comes from `TCP_PORT`, `BUNQUEUE_TCP_PORT` or `BQ_TCP_PORT`, and an env value that is
-not a port (such as the `tcp://10.96.0.12:6789` Kubernetes sets for a Service named
-`bunqueue-tcp`) prints a warning and uses 6789.
+commands; on client commands, an invalid or missing value stops the command
+instead of falling back to 6789. With `start`, `--port` / `-p` accepts 0 to 65535
+and forwards to `--tcp-port`: a non-port or missing value prints a warning and is
+ignored so the server's configured or default port applies, while a value earlier
+releases misread (such as `1e4`) stops startup with an error. `--port=` (empty)
+means "not given": the port then comes from `TCP_PORT`, `BUNQUEUE_TCP_PORT` or
+`BQ_TCP_PORT`, and an env value that is not a port (such as the
+`tcp://10.96.0.12:6789` Kubernetes sets for a Service named `bunqueue-tcp`) prints
+a warning and uses 6789.
 
-Port flags follow the rules of their environment variables: ports `0`-`65535`
-(`0` lets the OS pick a free port; `6789.5` and `+6789` are read as 6789). As in
-earlier releases, a value that is not a port (`abc`, `70000`, `-5`) prints a warning
-and starts on the default port (6789 for `--tcp-port`, 6790 for `--http-port`), and
-`-p abc` with `start` is ignored with a warning. A value earlier releases misread,
-such as `1e4` (read as port 1), stops the server with an error that names the flag:
+Server port flags follow the rules of their environment variables: ports 0 to
+65535 (`0` lets the OS pick a free port; `6789.5` and `+6789` are read as 6789).
+As in earlier releases, a value that is not a port (`abc`, `70000`, `-5`) prints
+a warning and starts on the default port (6789 for `--tcp-port`, 6790 for
+`--http-port`), and `-p abc` with `start` is ignored with a warning. A value
+earlier releases misread, such as `1e4` (read as port 1), stops the server with
+an error that names the flag:
 `Fatal error: Invalid --tcp-port: "1e4" (expected a whole number between 0 and 65535)`.
-`--max-completed-jobs` (at least `1`), `--completed-retention-ms`,
-`--removed-result-retention-ms` and `--max-removed-results` (at least `0`)
+`--max-completed-jobs` (at least 1), `--completed-retention-ms`,
+`--removed-result-retention-ms` and `--max-removed-results` (at least 0)
 read their value like a JavaScript number (`1e5` is 100000); an invalid one is
 ignored with a warning, `Warning: Invalid completed-job retention "-1" (...). Ignoring it.`,
 and the config file or environment value applies. An empty value (`--tcp-port=`,
@@ -131,8 +152,8 @@ bunqueue pull emails --timeout 5000   # wait up to 5s for a job
 Then acknowledge (mark done) or fail it:
 
 ```bash
-bunqueue ack 019ce9d7-... --result '{"delivered":true}'   # result retrievable later
-bunqueue fail 019ce9d7-... --error "SMTP connection timeout"
+bunqueue ack 019ce9d7-... --result '{"delivered":true}'   # short: -r; result retrievable later
+bunqueue fail 019ce9d7-... --error "SMTP connection timeout"  # short: -e
 ```
 
 A failed job is retried with backoff while attempts remain, then moved to the [DLQ](/guide/dlq/).
@@ -149,12 +170,12 @@ bunqueue job cancel <id>     # remove a waiting/delayed or completed job
 bunqueue job promote <id>    # run a delayed job now
 bunqueue job discard <id>    # send a job to the DLQ
 
-bunqueue job progress <id> 50 --message "Halfway"   # update progress (active jobs)
+bunqueue job progress <id> 50 --message "Halfway"   # short: -m, alias: --msg (active jobs)
 bunqueue job update <id> '{"to":"new@example.com"}' # replace job data
 bunqueue job priority <id> 20                       # change priority
 bunqueue job delay <id> 60000                       # move an active job back to delayed
 bunqueue job wait <id> --timeout 30000              # block until completed, print result
-bunqueue job log <id> "Checkpoint reached" --level info  # append a log entry
+bunqueue job log <id> "Checkpoint reached" --level info  # short: -l; levels: info, warn, error
 ```
 
 Commands print `OK` on success, or `Error: Job not found ...` with exit code 1. `job wait` exits 1 if the job does not complete within the timeout.
@@ -163,16 +184,18 @@ Commands print `OK` on success, or `Error: Job not found ...` with exit code 1. 
 
 ```bash
 bunqueue queue list                       # list all queues
-bunqueue queue count emails               # total jobs in a queue
+bunqueue queue count emails               # queued jobs (waiting + prioritized + delayed) in a queue
 bunqueue queue pause emails               # workers stop picking new jobs
 bunqueue queue resume emails
 bunqueue queue paused emails              # prints "Queue is paused" or "Queue is active"
 
-bunqueue queue jobs emails --state waiting --limit 10   # list jobs by state
+bunqueue queue jobs emails --state waiting --limit 10   # list jobs by state (-s, -l, -o/--offset)
 # states: waiting, delayed, active, completed, failed, prioritized, paused,
-# waiting-children (--offset for pagination)
+# waiting-children
 
-bunqueue queue clean emails --grace 3600000 --state completed  # remove old jobs
+bunqueue queue clean emails --grace 3600000 --state completed  # remove old jobs (-g, -s, -l)
+# accepted --state values: waiting, delayed, active, completed, failed
+# (prioritized, paused, and waiting-children are rejected by queue clean)
 # default state when omitted: waiting/delayed; --limit caps per call (default 1000)
 # --state active is accepted but removes nothing: the server never cleans in-flight jobs
 
@@ -185,7 +208,7 @@ bunqueue queue obliterate emails    # remove EVERYTHING for this queue
 Inspect and recover permanently failed jobs (see [Dead Letter Queue](/guide/dlq/)):
 
 ```bash
-bunqueue dlq list emails                 # entries with error and timestamp (--count 10)
+bunqueue dlq list emails                 # entries with error and timestamp (--count / -c 10)
 bunqueue dlq retry emails                # re-queue all, prints the count moved
 bunqueue dlq retry emails --id <job-id>  # re-queue one
 bunqueue dlq purge emails                # delete all entries, prints the count
@@ -200,12 +223,14 @@ Schedule recurring jobs (see [Cron Jobs](/guide/cron/)):
 bunqueue cron add daily-report -q reports -d '{"type":"daily"}' -s "0 6 * * *"
 # Cron scheduled: daily-report (next run: 2024-01-16T06:00:00.000Z)
 
-# Plain interval: every 30 minutes
-bunqueue cron add health-check -q health -d '{"check":"all"}' -e 1800000
+# Plain interval: every 30 minutes, with priority and execution limit (0 = unlimited)
+bunqueue cron add health-check -q health -d '{"check":"all"}' -e 1800000 -P 5 --max-limit 100
 
 bunqueue cron list      # name, queue, schedule, executions, next run
 bunqueue cron delete daily-report
 ```
+
+`cron add` also accepts `-P` / `--priority <n>` for the priority of generated jobs and `--max-limit <n>` to stop after `n` executions (`0` means unlimited).
 
 ## Rate and Concurrency Limits
 
@@ -219,16 +244,20 @@ bunqueue concurrency clear emails
 ## Monitoring
 
 ```bash
-bunqueue ping      # quickest TCP liveness check
-bunqueue stats     # waiting/active/delayed/completed/failed/DLQ counts, uptime, rates
-bunqueue metrics   # Prometheus text format, same as GET /prometheus
-bunqueue health    # alias of stats over TCP
-bunqueue version   # client + server version, warns on mismatch
+bunqueue ping                   # quickest TCP liveness check
+bunqueue stats                  # waiting/active/delayed/completed/failed/DLQ counts, uptime, rates
+bunqueue metrics                # Prometheus text format, same as GET /prometheus
+bunqueue health                 # alias of stats over TCP
+bunqueue healthcheck            # shell-free HTTP container probe (defaults to HTTP_PORT)
+bunqueue healthcheck https://queue.internal:6790/health
+bunqueue version                # client + server version, warns on mismatch
 ```
+
+`bunqueue healthcheck [url]` performs a shell-free HTTP/HTTPS health probe intended for container health checks (never starts a broker). With no argument it probes `http://127.0.0.1:$HTTP_PORT/health` (defaulting to port 6790), times out after 5 seconds, rejects redirects, requires an HTTP 2xx response with `"status": "healthy"`, supports `--json`, and exits `0` when healthy or `1` otherwise.
 
 For a JSON health payload (status, version, memory, connections), use the HTTP endpoint: `curl http://localhost:6790/health`.
 
-`bunqueue doctor` runs a full diagnostic: client and server version, reachability, health status, uptime, connections, queue counts, and memory. It prints a check-by-check report and `All checks passed.` when healthy. Use `--host`/`--port` to check a remote server.
+`bunqueue doctor` runs a full diagnostic: client and server version, reachability, health status, uptime, connections, queue counts, and memory. It prints a check-by-check report and `All checks passed.` when healthy. Both `bunqueue doctor` and `bunqueue version` take the TCP `--port` (default 6789) and probe `http://<host>:<port + 1>/health` over plain HTTP (for example, `--port 6790` probes port 6791; `--tls` and non-adjacent `HTTP_PORT` values are not applied). For HTTPS or a non-adjacent HTTP port, query `/health` directly or run `bunqueue healthcheck <url>`.
 
 ## Workers and Webhooks
 
@@ -262,7 +291,7 @@ including temporary `S3_SESSION_TOKEN` credentials when used (see
 [S3 Backup](/guide/backup/)).
 
 ```bash
-bunqueue backup now              # create a backup, prints key/size/duration
+bunqueue backup now              # create a backup, prints key/size/duration (alias: backup create)
 bunqueue backup list             # list backups in the bucket
 bunqueue backup status           # show configuration
 bunqueue backup restore <key> -f # restore; requires --force, stop the server first
@@ -284,8 +313,8 @@ database handle held by a running server.
 | `--tls-ca <file>` | -     | Trust a custom CA cert (implies `--tls`)                 | -           |
 | `--tls-no-verify` | -     | TLS without cert verification (self-signed, dev only)    | `false`     |
 | `--json`          | -     | Output as JSON                                           | `false`     |
-| `--help`          | -     | Show help                                                | -           |
-| `--version`       | -     | Show version                                             | -           |
+| `--help`          | `-h`  | Show help (`-h` applies at top level before a command)   | -           |
+| `--version`       | `-v`  | Show version (`-v` applies at top level before a command) | -           |
 
 :::note
 Two subcommands define their own short `-t` (`--timeout`): `pull` and `job wait`. There, use the long `--token` form.

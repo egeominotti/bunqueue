@@ -141,9 +141,9 @@ The table below documents the shared TypeScript Worker options for Bun, Node.js,
 | `skipStalledCheck`  | `boolean`                                      | `false`          | In embedded or TCP mode, skip only this Worker's subscription to `stalled` notifications. It does not disable broker-side stall detection or recovery                                                                               |
 | `skipLockRenewal`   | `boolean`                                      | `false`          | Suppress the per-job heartbeat timer entirely (no `JobHeartbeat` sent), so both lock renewal and broker-side stall freshness stop; only the worker-registration heartbeat keeps running                                              |
 | `drainDelay`        | `number`                                       | `50`             | Delay between polls when the queue is empty (ms). Without a long-poll, a finite number >= 1                                                                                                                                         |
-| `removeOnComplete`  | `boolean \| number \| KeepJobs`                | `false`          | Auto-remove completed jobs. Only `true` is honored; `number` / `{ age?, count? }` are accepted for BullMQ type compatibility but ignored — the job's own `removeOnComplete` option still applies                                     |
-| `removeOnFail`      | `boolean \| number \| KeepJobs`                | `false`          | Same behavior as `removeOnComplete`: only `true` is honored, other values are ignored and the job-level `removeOnFail` option still applies                                                                                                                                                                                  |
-| `connection`        | `ConnectionOptions`                            | -                | TCP connection (`host`, `port`, `token`, `poolSize`)                                                                                                                                                                                |
+| `removeOnComplete`  | `boolean \| number \| KeepJobs`                | `false`          | Auto-remove completed jobs during automatic processing (not applied by `processJobManually()`). Only `true` is honored; `number` / `{ age?, count? }` are accepted for BullMQ type compatibility but ignored; the job's own `removeOnComplete` option still applies |
+| `removeOnFail`      | `boolean \| number \| KeepJobs`                | `false`          | Same behavior as `removeOnComplete` (automatic processing only, not `processJobManually()`): only `true` is honored, other values are ignored, and the job-level `removeOnFail` option still applies |
+| `connection`        | `ConnectionOptions`                            | -                | TCP connection (`host`, `port`, `tls`, `token`, `poolSize`, `pingInterval`, `commandTimeout`, `maxCommandTimeouts`, `pipelining`, `maxInFlight`) |
 | `prefixKey`         | `string`                                       | -                | Namespace prefix; must match the producing Queue's. See [Namespace Isolation](/guide/queue/advanced/#namespace-isolation-prefixkey)                                                                                                 |
 
 **Connection pool sizing (TCP):** when `poolSize` is not set, it defaults to `min(concurrency, 8)`. Override it by setting `poolSize` explicitly.
@@ -233,15 +233,15 @@ individual batch members. The leading job exposes every member through
 retry transition. A Worker `limiter` counts every member and reserves the whole
 batch atomically only when it is ready; waiting for `minSize` consumes no rate
 slots. Cancelling or timing out any member aborts the one shared processor
-signal. See [Worker Concurrency and Batch Pulling](/guide/worker/concurrency/#native-processor-batches-bun).
+signal. See [Worker Concurrency and Batch Pulling](/guide/worker/concurrency/#native-processor-batches-typescript).
 
 :::caution[Worker options are not the queue's stall policy]
 `maxStalledCount` and `skipStalledCheck` do not change when the broker recovers
 an unresponsive job. Use the queue-level `stallInterval`, `maxStalls`,
 `gracePeriod`, and `enabled` settings described in [Stall Detection](/guide/stall-detection/).
 `skipLockRenewal`, by contrast, suppresses this Worker's per-job heartbeats
-altogether — locks stop being renewed and the broker also stops seeing job
-heartbeats for stall detection (even with `useLocks: false`) — so long-running
+altogether: locks stop being renewed and the broker also stops seeing job
+heartbeats for stall detection (even with `useLocks: false`), so long-running
 jobs can be marked stalled and redelivered.
 :::
 

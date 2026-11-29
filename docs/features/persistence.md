@@ -43,17 +43,17 @@ Owns:
 
 Does NOT own (delegated elsewhere):
 
-- PostgreSQL transactions, schema, leases, or event replay — see
+- PostgreSQL transactions, schema, leases, or event replay: see
   [PostgreSQL 16–18 Multi-Broker Persistence](./postgres-multibroker.md). Selecting
   PostgreSQL does not instantiate this SQLite store.
-- The recovery orchestration / re-enqueue logic — `recover()` in
+- The recovery orchestration / re-enqueue logic: `recover()` in
   `application/background/recovery/index.ts` consumes these read APIs and decides
   what to enqueue, retry, or quarantine. See
   [Background Tasks](./background-tasks.md).
-- Data-path resolution from env/file-config — [Configuration & Entrypoint](./configuration.md) (`config/resolve.ts:44-49`).
-- In-memory queue/shard state, dedup maps, and counters — [Core Queue Engine](./core-queue-engine.md).
-- DLQ policy (auto-retry, expiry) — [Dead Letter Queue](./dead-letter-queue.md). This layer only persists/loads the rows.
-- S3 file backup of the `.db` — [S3 Backup](./backup-s3.md).
+- Data-path resolution from env/file-config: [Configuration & Entrypoint](./configuration.md) (`config/storage.ts:25-35`).
+- In-memory queue/shard state, dedup maps, and counters: [Core Queue Engine](./core-queue-engine.md).
+- DLQ policy (auto-retry, expiry): [Dead Letter Queue](./dead-letter-queue.md). This layer only persists/loads the rows.
+- S3 file backup of the `.db`: [S3 Backup](./backup-s3.md).
 - A separate read-through cache object: there is no standalone cache class here. Reads hit prepared statements directly; the "ReadThrough" concept is realized as the in-memory collections owned by the [Core Queue Engine](./core-queue-engine.md), which are hydrated from these load APIs at boot and then served in memory.
 
 ## Dependencies
@@ -73,12 +73,12 @@ Internal:
 External/runtime:
 
 - `bun:sqlite` `Database` (native SQLite).
-- `msgpackr` `pack`/`unpack` — the only third-party runtime dependency touched here.
+- `msgpackr` `pack`/`unpack`: the only third-party runtime dependency touched here.
 - `Bun.file()` for `getSize()`.
 
 ## Public Interface
 
-`SqliteStorage` (class) — the single facade, constructed with a `SqliteConfig`:
+`SqliteStorage` (class) is the single facade, constructed with a `SqliteConfig`:
 
 ```ts
 interface SqliteConfig {
@@ -87,7 +87,7 @@ interface SqliteConfig {
   synchronous?: 'OFF' | 'NORMAL' | 'FULL';
   cacheSize?: number;
   writeBufferSize?: number; // default: 100
-  writeBufferFlushMs?: number; // constructor default: 10 (JSDoc says 50 — stale)
+  writeBufferFlushMs?: number; // default: 10
   onCriticalLoss?: SqliteCriticalLossCallback;
 }
 type SqliteCriticalLossCallback = (jobs: Job[], lastError: Error, attempts: number) => void;
@@ -134,9 +134,11 @@ Key methods (real signatures):
   `loadFlowFailures()`, `deleteFlowFailure(parentId, childId?)`. The last runs on
   every single-job completion and failure, so it uses `db.query()` (compiled
   once per connection) rather than `db.prepare()` (compiled on every call).
-- Removed-completion evidence:
-  `commitRemovedCompletion(job, retentionLimit, completedAt?)`,
-  `loadDependencyCompletions(retentionLimit)`,
+- Removed-completion evidence (`persistence/sqlite/records.ts:147-186`):
+  `commitRemovedCompletion(job, retentionLimit, pinned, completedAt?)`,
+  `loadDependencyCompletions()`,
+  `unpinDependencyCompletions(jobIds, retentionLimit)`,
+  `reconcileDependencyCompletionPins(referenced, retentionLimit)`,
   `deleteDependencyCompletion(jobId)`, and
   `deleteDependencyCompletionsForQueue(queue)`.
 - Results: `storeResult(jobId, result)`, `getResult(jobId)`, `hasResult(jobId)`.
@@ -149,10 +151,10 @@ isProtected?)` returns committed `{ jobId, queue }` ownership records;
   `countCompletedJobs()` and `countCompletedJobsByQueue(queueNames)` read exact
   trigger-maintained counts.
 - Cron: `saveCron(cron)`, `loadCronJobs(): CronJob[]`, `deleteCron(name)`, `updateCron(name, executions, nextRun)`.
-- Queue control-state (#100): `saveQueueState(name, { paused, rateLimit, concurrencyLimit, rateLimitDuration?, rateLimitExpiresAt?, stallConfig?, dlqConfig? })`, `loadQueueState()`, `deleteQueueState(name)` (`persistence/sqlite/control.ts:93-150`).
-- Job-group control-state: `save/removeGroupRateLimit`,
-  `save/removeGroupConcurrency`, `loadGroupStates()`, and
-  `deleteGroupStates(queue)`. Rows whose last override is removed are deleted.
+- Queue control-state (#100): `saveQueueState(name, { paused, rateLimit, concurrencyLimit, rateLimitDuration?, rateLimitExpiresAt?, stallConfig?, dlqConfig? })`, `loadQueueState()`, `deleteQueueState(name)` (`persistence/sqlite/control.ts:102-160,262-266`).
+- Job-group control-state (`persistence/sqlite/control.ts:219-260`): `save/removeGroupRateLimit`,
+  `save/removeGroupConcurrency`, `saveGroupPaused(queue, groupId, paused)`,
+  `loadGroupState()`, and `deleteGroupState(queue)`. Rows whose last override is removed are deleted.
 - Queue telemetry: `recordQueueEvent(event,maxEvents,maxMetricDataPoints)`,
   `recordQueueEventsBatch(events,maxEvents,maxMetricDataPoints)`,
   `getQueueMetrics(queue,type,maxMetricDataPoints)`,
@@ -169,8 +171,8 @@ isProtected?)` returns committed `{ jobId, queue }` ownership records;
 `BatchInsertManager` from `batchInsert.ts`, `WriteBuffer` from `writeBuffer.ts`,
 and the batch callback/result types from `types/batch.ts`:
 
-- `class BatchInsertManager` — `insertJobsBatch(jobs: Job[]): BatchInsertResult` (never throws).
-- `class WriteBuffer` — `add`, `addBatch`, explicit `flush(): number`, backoff-aware `flushIfReady(): number`, `hasPending(id)`, `getPendingJob(s)`, `setPendingState`, `removePending(id)`, `pendingCount`, `stop()`, `stopGracefully(timeoutMs=5000): Promise<number>`, `getRetryState()`.
+- `class BatchInsertManager`: `insertJobsBatch(jobs: Job[]): BatchInsertResult` (never throws).
+- `class WriteBuffer`: `add`, `addBatch`, explicit `flush(): number`, backoff-aware `flushIfReady(): number`, `hasPending(id)`, `getPendingJob(s)`, `setPendingState`, `removePending(id)`, `pendingCount`, `stop()`, `stopGracefully(timeoutMs=5000): Promise<number>`, `getRetryState()`.
 - Types: `BatchInsertResult { transient: Job[]; conflicts: Job[]; error?: Error }`, `WriteBufferErrorCallback`, `CriticalErrorCallback`.
 
 `sqliteSerializer.ts` exports:
@@ -181,11 +183,11 @@ and the batch callback/result types from `types/batch.ts`:
   when a job changes state before its delayed INSERT succeeds.
 - `CORRUPT_DEPENDS_ON: symbol`, `isCorruptDependsOn(job): boolean`.
 
-`schema.ts` exports: `PRAGMA_SETTINGS`, `SCHEMA`, `MIGRATION_TABLE`,
-`SCHEMA_VERSION = 37`, `MIGRATIONS`.
+`schema.ts` exports `PRAGMA_SETTINGS`, `SCHEMA`, `MIGRATION_TABLE`, and
+`SCHEMA_VERSION = 37`; `migrations.ts` exports `MIGRATIONS` and `MigrationSql`.
 `statements.ts` exports: `SQL_STATEMENTS`, `prepareStatements(db)`, `StatementName`, and DB-row types `DbJob`, `DbCron`, `DbQueueState`.
 
-No TCP commands, HTTP endpoints, CLI commands, or events are emitted directly by this module — it is a library consumed by the application layer.
+No TCP commands, HTTP endpoints, CLI commands, or events are emitted directly by this module; it is a library consumed by the application layer.
 
 `DurableAdmissionMetadata` (`persistence/types/admission.ts`) carries only the
 extra persisted ownership needed before a candidate may become visible:
@@ -204,41 +206,41 @@ matching storage call returns successfully.
 
 ## Data Models
 
-DB-row types are defined in `statements.ts` and converted to/from domain types in `sqliteSerializer.ts`. See [data-model](../data-model.md) for full domain shapes. Tables (`schema.ts:17-199`):
+DB-row types are defined in `statements.ts` and converted to/from domain types in `sqliteSerializer.ts`. See [data-model](../data-model.md) for full domain shapes. Tables (`schema.ts:18-221`, including imported companion schema modules):
 
-- `jobs` — `id TEXT PK`, `queue`, `name`, `data BLOB` (msgpack), `priority`, `created_at`, `run_at`, `started_at`, `completed_at`, `attempts`, `max_attempts`, `backoff`, `ttl`, `timeout`, `unique_key`, `custom_id`, `depends_on BLOB`, `parent_id`, `children_ids BLOB`, `tags BLOB`, `state` (default `'waiting'`), `lifo`, `group_id`, `progress`, `progress_msg`, `remove_on_complete`, `remove_on_fail`, the four child-failure flags, `stall_timeout`, `last_heartbeat`, `stall_count`, `timeline BLOB`, `stacktrace BLOB`, `dlq_retry_state BLOB`, `extended_options BLOB`. The options blob stores a hidden FIFO ordinal only for grouped jobs so restart cannot reorder equal-time/custom-ID lanes.
-- `flow_failures` — `(parent_id, child_id)` primary key plus child queue,
+- `jobs`: `id TEXT PK`, `queue`, `name`, `data BLOB` (msgpack), `priority`, `created_at`, `run_at`, `started_at`, `completed_at`, `attempts`, `max_attempts`, `backoff`, `ttl`, `timeout`, `unique_key`, `custom_id`, `depends_on BLOB`, `parent_id`, `children_ids BLOB`, `tags BLOB`, `state` (default `'waiting'`), `lifo`, `group_id`, `progress`, `progress_msg`, `remove_on_complete`, `remove_on_fail`, the four child-failure flags, `stall_timeout`, `last_heartbeat`, `stall_count`, `timeline BLOB`, `stacktrace BLOB`, `dlq_retry_state BLOB`, `extended_options BLOB`. The options blob stores a hidden FIFO ordinal only for grouped jobs so restart cannot reorder equal-time/custom-ID lanes.
+- `flow_failures`: `(parent_id, child_id)` primary key plus child queue,
   failure mode/error and creation time. It is both the durable propagation
   outbox and the live store for ignored/continued child errors.
-- `dependency_completions` — monotonic `sequence`, unique `job_id`, source
+- `dependency_completions`: monotonic `sequence`, unique `job_id`, source
   `queue`, `completed_at`, and `pinned`; a payload-free proof for removed
   completed jobs. Unpinned rows are FIFO-bounded; pinned rows are owned by live
   waiting dependency edges.
-- `completed_job_counts` — one exact retained-completed count per queue,
+- `completed_job_counts`: one exact retained-completed count per queue,
   maintained by `jobs` insert/update/delete triggers. Empty queue rows are
   removed.
-- `job_results` — `job_id TEXT PK`, `result BLOB`, `completed_at`.
-- `dlq` — `id INTEGER PK AUTOINCREMENT`, `job_id`, `queue`, `entry BLOB` (full `DlqEntry`), `entered_at`. Note `dlq` is append-only by `id`; a single `job_id` can have multiple rows.
-- `cron_jobs` — keyed by `name`, includes `dedup BLOB`, `skip_missed_on_restart`, `skip_if_no_worker`, `prevent_overlap` (default 1), `job_options BLOB`.
-- `queue_state` (#100) — `name TEXT PK`, `paused`, `rate_limit`,
+- `job_results`: `job_id TEXT PK`, `result BLOB`, `completed_at`.
+- `dlq`: `id INTEGER PK AUTOINCREMENT`, `job_id`, `queue`, `entry BLOB` (full `DlqEntry`), `entered_at`. Note `dlq` is append-only by `id`; a single `job_id` can have multiple rows.
+- `cron_jobs`: keyed by `name`, includes `dedup BLOB`, `skip_missed_on_restart`, `skip_if_no_worker`, `prevent_overlap` (default 1), `job_options BLOB`.
+- `queue_state` (#100): `name TEXT PK`, `paused`, `rate_limit`,
   `concurrency_limit`, rate-window fields, nullable `stall_enabled` /
   `stall_interval` / `max_stalls` / `stall_grace_period`, and nullable
   `dlq_config BLOB` for the effective per-queue DLQ policy.
-- `group_state` — `(queue,group_id)` primary key plus nullable rate,
+- `group_state`: `(queue,group_id)` primary key plus nullable rate,
   duration, concurrency overrides, and durable pause state. Runtime fixed-window counters remain
   in memory; recovery restores the configuration before pulls begin. Embedded
   Queue group operations and grouped single/bulk admission always reopen the
   Queue's explicit `dataPath` after a shared-manager restart.
-- `queue_events` — autoincrement sequence, queue, event type, job id,
+- `queue_events`: autoincrement sequence, queue, event type, job id,
   occurrence timestamp, and MessagePack payload. Append and per-queue bound
   enforcement run in one SQLite transaction. `PUSHB`, `PULLB`, and `ACKB`
   retain input event order while committing their journal entries together.
-- `queue_metrics_meta` — `(queue,type)` cumulative terminal count and current
-  bucket metadata. `queue_metric_buckets` — `(queue,type,minute)` counts,
+- `queue_metrics_meta`: `(queue,type)` cumulative terminal count and current
+  bucket metadata. `queue_metric_buckets`: `(queue,type,minute)` counts,
   pruned to the configured minute window without resetting the cumulative
   total.
-- `migrations` — `version PK`, `applied_at`.
-- `migration_progress` — `(version,phase)` primary key plus the last key,
+- `migrations`: `version PK`, `applied_at`.
+- `migration_progress`: `(version,phase)` primary key plus the last key,
   processed row/byte counts, total rows, and timestamps for resumable data
   migrations. A row is deleted atomically when its migration version completes.
 
@@ -548,9 +550,18 @@ Close (`persistence/sqlite/lifecycle.ts`): stop the buffer timer, perform a
 final flush, run `PRAGMA wal_checkpoint(TRUNCATE)` to avoid stale WAL locks on
 restart, then close the database. Flush and checkpoint failures are logged.
 
+### Statement caching on hot paths
+
+Statements outside `prepareStatements` that run per job use Bun's cached
+`db.query(sql)` instead of compiling with `db.prepare(sql)` on every call:
+`updateForRetry`, the `flow_failures` delete in `runDeleteJobRows`,
+`runClearActiveDedupKey`, `markWaitingChildren` and the `flow_failures` upsert in
+`commitFailedJob`. The SQL and results are unchanged; a retry no longer pays a
+statement compilation.
+
 ## Concurrency & Locking
 
-This module is not lock-coordinated with the shard locks documented in [Concurrency & Locking](./concurrency-and-locking.md) — it relies on the single-threaded JS event loop plus SQLite's own locking:
+This module is not lock-coordinated with the shard locks documented in [Concurrency & Locking](./concurrency-and-locking.md); it relies on the single-threaded JS event loop plus SQLite's own locking:
 
 - `PRAGMA busy_timeout = 5000` is applied before `assertSupportedSqliteSchema` so opening a briefly locked database waits instead of failing immediately, and remaining `PRAGMA_SETTINGS` statements are applied individually (`persistence/sqlite/state.ts`, `schema.ts`).
 - Recovery and point-lookup queries use deterministic tie-breakers (`loadActiveJobs` orders by `started_at ASC, id ASC`; `getDlqEntry` orders by `entered_at DESC, id DESC`).
@@ -682,8 +693,8 @@ This module is not lock-coordinated with the shard locks documented in [Concurre
 
 ## Configuration
 
-- **Data path** (resolution order, `config/resolve.ts:44-49`): `fileConfig.storage.dataPath` → `BUNQUEUE_DATA_PATH` → `BQ_DATA_PATH` → `DATA_PATH` → `SQLITE_PATH`. If unset, `QueueManager` runs with `storage = null` (pure in-memory, no persistence). Programmatic: `new Queue('q', { embedded: true, dataPath: './data/q.db' })`.
-- **PRAGMAs** (`schema.ts:6-14`, fixed at startup): `journal_mode=WAL`, `synchronous=NORMAL`, `cache_size=-64000` (~64 MB), `temp_store=MEMORY`, `mmap_size=268435456` (256 MB), `page_size=4096`, `busy_timeout=5000`.
+- **Data path** (resolution order, `config/storage.ts:25-35`): `fileConfig.storage.dataPath` → `BUNQUEUE_DATA_PATH` → `BQ_DATA_PATH` → `DATA_PATH` → `SQLITE_PATH`. If unset, `QueueManager` runs with `storage = null` (pure in-memory, no persistence). Programmatic: `new Queue('q', { embedded: true, dataPath: './data/q.db' })`.
+- **PRAGMAs** (`schema.ts:8-16`, fixed at startup): `journal_mode=WAL`, `synchronous=NORMAL`, `cache_size=-64000` (~64 MB), `temp_store=MEMORY`, `mmap_size=268435456` (256 MB), `page_size=4096`, `busy_timeout=5000`.
 - **WriteBuffer**: `writeBufferSize` (default 100 rows → force flush), `writeBufferFlushMs` (effective default 10 ms). Throughput/durability trade-off: a process crash can lose pending buffered admissions; the typical 10 ms flush interval is not an upper bound during stalls/retries. `durable: true` bypasses that application admission buffer and commits before return at lower throughput. SQLite runs with `synchronous=NORMAL`, so power-loss durability still depends on the host, filesystem, and storage device.
 - **`onCriticalLoss`** callback for surfacing dropped jobs to ops tooling.
 - **Completed retention:** `maxCompletedJobs` (default `50_000`) bounds only the
@@ -696,30 +707,21 @@ This module is not lock-coordinated with the shard locks documented in [Concurre
   that space is reused; SQLite does not automatically shrink an already large
   database file. Reclaiming existing filesystem space requires an operator-run
   `VACUUM` during a maintenance window with enough temporary free space.
-- Indexes maintained by the schema: `idx_jobs_queue_state`, `idx_jobs_queue_created`, `idx_jobs_queue_state_created`, partial `idx_jobs_run_at WHERE state IN ('waiting','prioritized','waiting-children','delayed')`, `idx_jobs_unique`, `idx_jobs_custom_id`, `idx_jobs_parent`, `idx_jobs_state_started`, `idx_jobs_group_id`, `idx_jobs_pending_priority` over the same four pending states, `idx_jobs_completed_order` on `(completed_at DESC, id DESC)`, queue-scoped `idx_jobs_completed_retention`, global `idx_jobs_completed_retention_global`, and `dlq` indexes on `queue`/`job_id`/`entered_at`.
+- Indexes maintained by the schema: `idx_jobs_queue_state`, `idx_jobs_queue_created`, `idx_jobs_queue_state_created`, partial `idx_jobs_run_at WHERE state IN ('waiting','prioritized','waiting-children','delayed')`, `idx_jobs_unique`, `idx_jobs_custom_id`, `idx_jobs_parent`, `idx_jobs_state_started`, `idx_jobs_group_id`, `idx_jobs_pending_priority` over the same four pending states, `idx_jobs_completed_order` on `(completed_at DESC, id DESC)`, queue-scoped `idx_jobs_completed_retention`, global `idx_jobs_completed_retention_global`, `idx_flow_failures_parent`, `idx_dependency_completions_queue`, `idx_queue_events_queue_id`, `idx_queue_metric_buckets_window`, and `dlq` indexes on `queue`/`job_id`/`entered_at`.
 
 ## Related Docs
 
-- [PostgreSQL 16–18 Multi-Broker Persistence](./postgres-multibroker.md) — optional
+- [PostgreSQL 16–18 Multi-Broker Persistence](./postgres-multibroker.md): optional
   server backend; intentionally separate from this synchronous SQLite path.
-- [architecture](../architecture.md) — where persistence sits in the request/recovery flow.
-- [data-model](../data-model.md) — full `Job`, `CronJob`, `DlqEntry` definitions.
-- [Core Queue Engine](./core-queue-engine.md) — the in-memory state hydrated from these loads.
-- [Background Tasks](./background-tasks.md) — `recover()` and cleanup that drive these read/write APIs.
-- [Dead Letter Queue](./dead-letter-queue.md) — DLQ policy over the rows persisted here.
-- [Job Lifecycle](./job-lifecycle.md) — push/pull/ack/fail that trigger the state writes.
-- [FlowProducer & Job Dependencies](./flow-producer.md) — atomic graph commits
+- [architecture](../architecture.md): where persistence sits in the request/recovery flow.
+- [data-model](../data-model.md): full `Job`, `CronJob`, `DlqEntry` definitions.
+- [Core Queue Engine](./core-queue-engine.md): the in-memory state hydrated from these loads.
+- [Background Tasks](./background-tasks.md): `recover()` and cleanup that drive these read/write APIs.
+- [Dead Letter Queue](./dead-letter-queue.md): DLQ policy over the rows persisted here.
+- [Job Lifecycle](./job-lifecycle.md): push/pull/ack/fail that trigger the state writes.
+- [FlowProducer & Job Dependencies](./flow-producer.md): atomic graph commits
   and recovery of the flow-failure outbox.
-- [Scheduler & Cron](./scheduler-and-cron.md) — consumer of the `cron_jobs` table.
-- [Rate Limiting & Concurrency Control](./rate-limiting-and-concurrency.md) — owner of the control-state persisted in `queue_state` (#100).
-- [S3 Backup](./backup-s3.md) — file-level backup of the SQLite database.
-- [Configuration & Entrypoint](./configuration.md) — data-path resolution and env vars.
-
-### Statement caching on hot paths
-
-Statements outside `prepareStatements` that run per job use Bun's cached
-`db.query(sql)` instead of compiling with `db.prepare(sql)` on every call:
-`updateForRetry`, the `flow_failures` delete in `runDeleteJobRows`,
-`runClearActiveDedupKey`, `markWaitingChildren` and the `flow_failures` upsert in
-`commitFailedJob`. The SQL and results are unchanged; a retry no longer pays a
-statement compilation.
+- [Scheduler & Cron](./scheduler-and-cron.md): consumer of the `cron_jobs` table.
+- [Rate Limiting & Concurrency Control](./rate-limiting-and-concurrency.md): owner of the control-state persisted in `queue_state` (#100).
+- [S3 Backup](./backup-s3.md): file-level backup of the SQLite database.
+- [Configuration & Entrypoint](./configuration.md): data-path resolution and env vars.

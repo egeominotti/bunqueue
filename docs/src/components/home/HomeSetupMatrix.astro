@@ -1,0 +1,188 @@
+---
+import '../../styles/home-setup-matrix.css';
+import { isoBox, type IsoConfig } from '../../lib/iso';
+
+const cfg: IsoConfig = { ox: 28, oy: 25, unit: 6.2 };
+
+// Compact 3D isometric emblems (one per install/storage mode)
+const memA = isoBox(cfg, -1.6, -1.6, -0.3, 1.4, 1.4, 1.2);
+const memB = isoBox(cfg, 0.1, -1.6, 0.0, 1.4, 1.4, 1.2);
+const memC = isoBox(cfg, -1.6, 0.1, 0.0, 1.4, 1.4, 1.2);
+const memD = isoBox(cfg, 0.1, 0.1, 0.3, 1.4, 1.4, 1.2);
+
+const embBase = isoBox(cfg, -1.9, -1.9, -1.5, 3.8, 3.8, 0.85);
+const embTop = isoBox(cfg, -1.2, -1.2, -0.35, 2.4, 2.4, 1.55);
+
+const srvBase = isoBox(cfg, -2.0, -2.0, -1.5, 4.0, 4.0, 0.8);
+const srvBody = isoBox(cfg, -1.35, -1.35, -0.65, 2.7, 2.7, 1.4);
+const srvCore = isoBox(cfg, -1.05, -1.05, 0.8, 2.1, 2.1, 0.55);
+
+const pgBase = isoBox(cfg, -2.1, -2.1, -1.5, 4.2, 4.2, 0.85);
+const pgB1 = isoBox(cfg, -1.7, -1.7, -0.55, 1.25, 1.25, 1.6);
+const pgB2 = isoBox(cfg, 0.45, -1.7, -0.55, 1.25, 1.25, 1.6);
+const pgB3 = isoBox(cfg, -1.7, 0.45, -0.55, 1.25, 1.25, 1.6);
+
+const setups = [
+  {
+    id: 'embedded-memory',
+    badge: 'Embedded · :memory:',
+    title: 'In-process on Bun',
+    who: 'Zero setup for Bun apps, scripts and tests. Ephemeral RAM shards.',
+    cmd: "new Queue('emails', { embedded: true })",
+    href: '#quickstart',
+    link: 'Embedded quickstart',
+  },
+  {
+    id: 'embedded-sqlite',
+    badge: 'Embedded · SQLite',
+    title: 'Single-file durable Bun',
+    who: 'Runs inside your Bun process and survives restarts in one SQLite WAL file.',
+    cmd: "new Queue('emails', { embedded: true, dataPath: './queue.db' })",
+    href: '/guide/databases/',
+    link: 'SQLite embedded guide',
+  },
+  {
+    id: 'server-sqlite',
+    badge: 'Server · SQLite',
+    title: 'Standalone for any language',
+    who: 'Docker or Bun CLI server on TCP :6789 and HTTP :6790 for all 8 runtimes.',
+    cmd: 'bunx bunqueue start --data-path ./bunqueue.db',
+    href: '/guide/server/',
+    link: 'Docker and server guide',
+  },
+  {
+    id: 'server-postgres',
+    badge: 'Server · PostgreSQL',
+    title: 'Multi-broker fleet (PG 16–18)',
+    who: 'Run N active brokers over one authoritative PostgreSQL database with SKIP LOCKED.',
+    cmd: 'BUNQUEUE_POSTGRES_URL=postgres://user:pass@127.0.0.1:5432/bunqueue BUNQUEUE_BROKER_ID=b1 bunx bunqueue start',
+    href: '/examples/postgres-multibroker/',
+    link: 'Multi-broker PG example',
+  },
+];
+---
+
+<section class="home-matrix" aria-labelledby="setup-matrix-title">
+  <div class="home-matrix-head">
+    <h2 id="setup-matrix-title">Four ways to install and run</h2>
+    <p>Embedded in Bun or standalone server. Memory, SQLite, or PostgreSQL. Same Queue and Worker API.</p>
+  </div>
+
+  <ol class="home-matrix-grid" role="list">
+    {setups.map((item) => (
+      <li class="home-matrix-card" data-setup={item.id}>
+        <div class="home-matrix-top">
+          <svg class="home-matrix-ico home-iso-svg" viewBox="0 0 56 52" aria-hidden="true">
+            {item.id === 'embedded-memory' && (
+              <g>
+                {[
+                  { b: memA, t: 'slab' },
+                  { b: memB, t: 'pink' },
+                  { b: memC, t: 'teal' },
+                  { b: memD, t: 'indigo' },
+                ].map(({ b, t }) => (
+                  <g>
+                    <polygon class="iso-face" points={b.left} style={`fill:var(--iso-${t}-left)`} />
+                    <polygon class="iso-face" points={b.right} style={`fill:var(--iso-${t}-right)`} />
+                    <polygon class="iso-face" points={b.top} style={`fill:var(--iso-${t}-top)`} />
+                  </g>
+                ))}
+              </g>
+            )}
+            {item.id === 'embedded-sqlite' && (
+              <g>
+                <polygon class="iso-face" points={embBase.left} style="fill:var(--iso-teal-left)" />
+                <polygon class="iso-face" points={embBase.right} style="fill:var(--iso-teal-right)" />
+                <polygon class="iso-face" points={embBase.top} style="fill:var(--iso-teal-top)" />
+                <polygon class="iso-face" points={embTop.left} style="fill:var(--iso-pink-left)" />
+                <polygon class="iso-face" points={embTop.right} style="fill:var(--iso-pink-right)" />
+                <polygon class="iso-face" points={embTop.top} style="fill:var(--iso-pink-top)" />
+              </g>
+            )}
+            {item.id === 'server-sqlite' && (
+              <g>
+                <polygon class="iso-face" points={srvBase.left} style="fill:var(--iso-teal-left)" />
+                <polygon class="iso-face" points={srvBase.right} style="fill:var(--iso-teal-right)" />
+                <polygon class="iso-face" points={srvBase.top} style="fill:var(--iso-teal-top)" />
+                <polygon class="iso-face" points={srvBody.left} style="fill:var(--iso-slab-left)" />
+                <polygon class="iso-face" points={srvBody.right} style="fill:var(--iso-slab-right)" />
+                <polygon class="iso-face" points={srvBody.top} style="fill:var(--iso-slab-top)" />
+                <polygon class="iso-face" points={srvCore.left} style="fill:var(--iso-pink-left)" />
+                <polygon class="iso-face" points={srvCore.right} style="fill:var(--iso-pink-right)" />
+                <polygon class="iso-face" points={srvCore.top} style="fill:var(--iso-pink-top)" />
+              </g>
+            )}
+            {item.id === 'server-postgres' && (
+              <g>
+                <polygon class="iso-face" points={pgBase.left} style="fill:var(--iso-indigo-left)" />
+                <polygon class="iso-face" points={pgBase.right} style="fill:var(--iso-indigo-right)" />
+                <polygon class="iso-face" points={pgBase.top} style="fill:var(--iso-indigo-top)" />
+                {[pgB1, pgB2, pgB3].map((b) => (
+                  <g>
+                    <polygon class="iso-face" points={b.left} style="fill:var(--iso-pink-left)" />
+                    <polygon class="iso-face" points={b.right} style="fill:var(--iso-pink-right)" />
+                    <polygon class="iso-face" points={b.top} style="fill:var(--iso-pink-top)" />
+                  </g>
+                ))}
+              </g>
+            )}
+          </svg>
+          <span class="home-matrix-badge">{item.badge}</span>
+        </div>
+
+        <h3>{item.title}</h3>
+        <p class="home-matrix-who">{item.who}</p>
+
+        <div class="home-matrix-cmd">
+          <code>{item.cmd}</code>
+        </div>
+
+        <div class="home-matrix-foot">
+          <a class="home-matrix-link" href={item.href}>{item.link} →</a>
+          <button
+            type="button"
+            class="home-matrix-copy"
+            data-matrix-copy={item.cmd}
+            data-matrix-badge={item.badge}
+            aria-label={`Copy ${item.badge} command`}
+          >
+            Copy
+          </button>
+        </div>
+      </li>
+    ))}
+  </ol>
+  <span class="sr-only" role="status" aria-live="polite" data-matrix-status></span>
+</section>
+
+<script>
+  const matrixStatus = document.querySelector<HTMLElement>('[data-matrix-status]');
+  let statusTimer: ReturnType<typeof setTimeout> | undefined;
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-matrix-copy]')) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    btn.addEventListener('click', async () => {
+      const text = btn.dataset.matrixCopy ?? '';
+      const badge = btn.dataset.matrixBadge ?? 'mode';
+      if (!text) return;
+      clearTimeout(timer);
+      clearTimeout(statusTimer);
+      try {
+        await navigator.clipboard.writeText(text);
+        btn.textContent = 'Copied';
+        btn.dataset.copied = 'true';
+        if (matrixStatus) matrixStatus.textContent = `Copied ${badge} command`;
+      } catch {
+        btn.textContent = 'Failed';
+        delete btn.dataset.copied;
+        if (matrixStatus) matrixStatus.textContent = 'Copy failed';
+      }
+      timer = setTimeout(() => {
+        btn.textContent = 'Copy';
+        delete btn.dataset.copied;
+      }, 1500);
+      statusTimer = setTimeout(() => {
+        if (matrixStatus) matrixStatus.textContent = '';
+      }, 1600);
+    });
+  }
+</script>

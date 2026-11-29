@@ -1,41 +1,221 @@
 ---
 import '../../styles/home.css';
+import '../../styles/home-hero-code.css';
 import '../../styles/home-setup.css';
 import '../../styles/home-quickstart.css';
 import '../../styles/home-sections.css';
 import '../../styles/home-responsive.css';
+import { Code } from '@astrojs/starlight/components';
 import { getCollection } from 'astro:content';
-import HomeLedger from './HomeLedger.astro';
+import { EMBEDDED_RUNTIME, FIRST_JOB_OUTPUT, firstJobRuntime } from '../../data/firstJob';
+import HomeSetupMatrix from './HomeSetupMatrix.astro';
 
-// Like Bun's homepage pill: the newest release post, announced above the hero.
 const releases = await getCollection('docs', (e) => /^blog\/bunqueue-v\d+-\d+-\d+$/.test(e.id));
 const versionOf = (id: string) => id.replace('blog/bunqueue-v', '').split('-').map(Number);
 const latestRelease = releases.sort((a, b) => {
   const [x, y] = [versionOf(a.id), versionOf(b.id)];
   return y[0] - x[0] || y[1] - x[1] || y[2] - x[2];
 })[0];
+
+const heroTabs = [
+  {
+    id: 'bun',
+    label: 'Bun',
+    install: EMBEDDED_RUNTIME.install,
+    mode: 'Embedded · no server needed',
+    file: EMBEDDED_RUNTIME.files[0],
+  },
+  {
+    id: 'node',
+    label: 'Node.js',
+    install: firstJobRuntime('node').install,
+    mode: 'TCP :6789 · Docker or Bun server',
+    file: firstJobRuntime('node').files[0],
+  },
+  {
+    id: 'python',
+    label: 'Python',
+    install: firstJobRuntime('python').install,
+    mode: 'TCP :6789 · Docker or Bun server',
+    file: firstJobRuntime('python').files[0],
+  },
+  {
+    id: 'go',
+    label: 'Go',
+    install: firstJobRuntime('go').install.split(/\s+#/)[0].trim(),
+    mode: 'TCP :6789 · Docker or Bun server',
+    file: firstJobRuntime('go').files[0],
+  },
+];
 ---
 
 <section class="home-hero bq-hero" aria-labelledby="home-title">
-  <div class="home-hero-badges">
-    <a class="home-license" href="https://github.com/egeominotti/bunqueue/blob/main/LICENSE">Free and open source <span>MIT licensed</span></a>
-    {latestRelease && (
-      <a class="home-announce" href={`/${latestRelease.id}/`}><span class="home-announce-tag">New</span> {latestRelease.data.title} is out <span aria-hidden="true">→</span></a>
-    )}
-  </div>
-  <h1 id="home-title"><span>Add a background job in one language.</span> <span>Process it in another.</span></h1>
-  <div class="home-hero-row">
-    <p class="home-hero-sub">bunqueue is a free, self-hosted job queue for Node.js, Deno, Python, PHP, Go, Rust, Elixir and Bun. Run the server yourself, or embed the queue in a Bun app.</p>
-    <div class="home-actions">
-      <a class="home-button" href="#quickstart">Run your first job</a>
-      <a class="home-button-secondary" href="https://github.com/egeominotti/bunqueue">Source on GitHub <span aria-hidden="true">↗</span></a>
+  <div class="home-hero-grid">
+    <div class="home-hero-copy">
+      <div class="home-hero-badges">
+        <a class="home-license" href="https://github.com/egeominotti/bunqueue/blob/main/LICENSE">
+          Free and open source <span>MIT licensed</span>
+        </a>
+        {latestRelease && (
+          <a class="home-announce" href={`/${latestRelease.id}/`}>
+            <span class="home-announce-tag">New</span> {latestRelease.data.title} is out <span aria-hidden="true">→</span>
+          </a>
+        )}
+      </div>
+
+      <h1 id="home-title">
+        <span>Background jobs without Redis.</span>
+        <span>Embed in Bun, or serve any language.</span>
+      </h1>
+
+      <p class="home-hero-sub">
+        Run embedded inside a Bun app (in-memory or SQLite), or deploy the standalone server with
+        SQLite or PostgreSQL 16–18 and connect from Node.js, Deno, Python, PHP, Go, Rust, or Elixir.
+      </p>
+
+      <div class="home-install-bar" data-hero-install-wrap>
+        <span class="home-install-prompt" aria-hidden="true">$</span>
+        <code class="home-install-cmd" data-hero-install>{heroTabs[0].install}</code>
+        <button
+          type="button"
+          class="home-install-copy"
+          data-hero-copy
+          aria-label="Copy install command"
+        >
+          Copy
+        </button>
+        <span class="sr-only" role="status" aria-live="polite" data-hero-copy-status></span>
+      </div>
+
+      <div class="home-actions">
+        <a class="home-button" href="#quickstart">Run your first job</a>
+        <a class="home-button-secondary" href="/simulator/">Try live simulator</a>
+        <a class="home-hero-gh" href="https://github.com/egeominotti/bunqueue">
+          Source on GitHub <span aria-hidden="true">↗</span>
+        </a>
+      </div>
+    </div>
+
+    <div class="home-hero-preview" data-hero-switcher>
+      <div class="home-hero-preview-bar">
+        <div class="home-hero-tabs" role="tablist" aria-label="Quick code examples by runtime">
+          {heroTabs.map((tab, i) => (
+            <button
+              type="button"
+              role="tab"
+              id={`hero-tab-${tab.id}`}
+              aria-selected={i === 0 ? 'true' : 'false'}
+              aria-controls={`hero-panel-${tab.id}`}
+              tabindex={i === 0 ? 0 : -1}
+              data-hero-tab={tab.id}
+              data-install={tab.install}
+              data-mode={tab.mode}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+        <a class="home-hero-more" href="#quickstart">All 8 runtimes →</a>
+      </div>
+
+      <div class="home-hero-panels">
+        {heroTabs.map((tab, i) => (
+          <div
+            role="tabpanel"
+            id={`hero-panel-${tab.id}`}
+            aria-labelledby={`hero-tab-${tab.id}`}
+            hidden={i !== 0}
+            data-hero-panel={tab.id}
+          >
+            <Code code={tab.file.code} lang={tab.file.lang} title={tab.file.name} />
+          </div>
+        ))}
+      </div>
+
+      <div class="home-hero-preview-foot">
+        <span class="home-hero-out">
+          <span class="home-output-dot" aria-hidden="true"></span>
+          <code>{FIRST_JOB_OUTPUT}</code>
+        </span>
+        <span class="home-hero-mode" data-hero-mode>{heroTabs[0].mode}</span>
+      </div>
     </div>
   </div>
-  <HomeLedger />
 </section>
 
-<dl class="home-facts" aria-label="Included with bunqueue">
-  <div><dt>Free, including the server</dt><dd>Every queue feature ships under MIT. There is no paid tier.</dd></div>
-  <div><dt>Your infrastructure</dt><dd>Run it locally, on a VPS or in Docker, with SQLite or PostgreSQL.</dd></div>
-  <div><dt>Bun app? Embed it</dt><dd>Queue and worker run in one process, with no server to operate.</dd></div>
-</dl>
+<HomeSetupMatrix />
+
+<script>
+  const root = document.querySelector('[data-hero-switcher]');
+  const installEl = document.querySelector('[data-hero-install]');
+  const copyBtn = document.querySelector<HTMLButtonElement>('[data-hero-copy]');
+  const copyStatus = document.querySelector<HTMLElement>('[data-hero-copy-status]');
+  const modeEl = document.querySelector('[data-hero-mode]');
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  let activeRuntimeLabel = 'Bun';
+
+  const resetCopyButton = () => {
+    clearTimeout(copyTimer);
+    if (copyBtn) {
+      copyBtn.textContent = 'Copy';
+      delete copyBtn.dataset.copied;
+    }
+    if (copyStatus) copyStatus.textContent = '';
+  };
+
+  if (root) {
+    const tabs = [...root.querySelectorAll<HTMLButtonElement>('[data-hero-tab]')];
+    const panels = [...root.querySelectorAll<HTMLElement>('[data-hero-panel]')];
+
+    const activate = (id: string, focus = false) => {
+      resetCopyButton();
+      for (const tab of tabs) {
+        const active = tab.dataset.heroTab === id;
+        tab.setAttribute('aria-selected', String(active));
+        tab.tabIndex = active ? 0 : -1;
+        if (active) {
+          activeRuntimeLabel = tab.textContent?.trim() || 'install';
+          if (installEl && tab.dataset.install) installEl.textContent = tab.dataset.install;
+          if (modeEl && tab.dataset.mode) modeEl.textContent = tab.dataset.mode;
+          if (focus) tab.focus();
+        }
+      }
+      for (const panel of panels) {
+        panel.hidden = panel.dataset.heroPanel !== id;
+      }
+    };
+
+    tabs.forEach((tab, idx) => {
+      tab.addEventListener('click', () => activate(tab.dataset.heroTab!));
+      tab.addEventListener('keydown', (e) => {
+        let next: number | null = null;
+        if (e.key === 'ArrowRight') next = (idx + 1) % tabs.length;
+        else if (e.key === 'ArrowLeft') next = (idx - 1 + tabs.length) % tabs.length;
+        else if (e.key === 'Home') next = 0;
+        else if (e.key === 'End') next = tabs.length - 1;
+        if (next === null) return;
+        e.preventDefault();
+        activate(tabs[next].dataset.heroTab!, true);
+      });
+    });
+  }
+
+  if (copyBtn && installEl) {
+    copyBtn.addEventListener('click', async () => {
+      const cmd = installEl.textContent?.trim() ?? '';
+      if (!cmd) return;
+      clearTimeout(copyTimer);
+      try {
+        await navigator.clipboard.writeText(cmd);
+        copyBtn.textContent = 'Copied';
+        copyBtn.dataset.copied = 'true';
+        if (copyStatus) copyStatus.textContent = `Copied ${activeRuntimeLabel} install command`;
+      } catch {
+        copyBtn.textContent = 'Failed';
+        delete copyBtn.dataset.copied;
+        if (copyStatus) copyStatus.textContent = 'Copy failed';
+      }
+      copyTimer = setTimeout(resetCopyButton, 1600);
+    });
+  }
+</script>

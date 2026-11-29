@@ -1,5 +1,5 @@
 ---
-title: "Faster Monitoring and MessagePack, With the Same Compatibility Boundaries"
+title: "Faster Monitoring and MessagePack in bunqueue"
 description: "A measured look at two bunqueue optimizations: less repeated monitoring work, faster MessagePack scanning, and a SQLite batching experiment we rejected."
 head:
   - tag: meta

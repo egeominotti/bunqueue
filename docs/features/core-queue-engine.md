@@ -22,16 +22,16 @@ Owns:
 - Lock ownership and flow state in `queue-manager/state.ts`; ACK/lease recovery in `queue-manager/ack.ts`, `delivery.ts` and `locks.ts`; flow propagation in `flow-failures.ts`, `flow-options.ts` and `dependency-runtime.ts`.
 - Shard selection and routing of every operation to the owning shard.
 - Lifecycle: recovery from storage at construction, background-task startup, and `shutdown()` teardown of all collections.
-- `Shard` owns per-shard queue containers (`IndexedPriorityQueue` per queue name), unique-key dedup, DLQ, rate/concurrency limiters, dependency tracking, temporal index, waiter notifications, and O(1) running counters. The façade is `src/domain/queue/shard.ts`; the focused capability chain lives under `src/domain/queue/shard/`, starting with `state.ts:13-100`.
+- `Shard` owns per-shard queue containers (`IndexedPriorityQueue` per queue name), unique-key dedup, DLQ, rate/concurrency limiters, dependency tracking, temporal index, waiter notifications, and O(1) running counters. The façade is `src/domain/queue/shard.ts`; the focused capability chain lives under `src/domain/queue/shard/`, starting with `state.ts:16-140`.
 
 Does NOT own (delegated):
 
-- The push/pull/ack/fail algorithms — delegated to `operations/push`, `operations/pull`, `operations/ack` via contexts (see [Job Lifecycle](./job-lifecycle.md)).
-- Lock token creation/verification/expiry — delegated to `lockManager` (see [Concurrency & Locking](./concurrency-and-locking.md)).
-- Persistence — delegated to `SqliteStorage` / WriteBuffer (see [Persistence](./persistence.md)).
-- Queries & queue control logic — `operations/queryOperations`, `operations/queueControl` (see [Job Queries & Control](./job-queries-and-control.md)).
-- DLQ, cron, stats, webhooks, workers, background tasks — separate managers/modules (see [DLQ](./dead-letter-queue.md), [Scheduler & Cron](./scheduler-and-cron.md), [Background Tasks](./background-tasks.md), [Stats](./stats-and-monitoring.md)).
-- The priority queue / heap / map data structures — see [Data Structures](./data-structures.md).
+- The push/pull/ack/fail algorithms: delegated to `operations/push`, `operations/pull`, `operations/ack` via contexts (see [Job Lifecycle](./job-lifecycle.md)).
+- Lock token creation/verification/expiry: delegated to `lockManager` (see [Concurrency & Locking](./concurrency-and-locking.md)).
+- Persistence: delegated to `SqliteStorage` / WriteBuffer (see [Persistence](./persistence.md)).
+- Queries & queue control logic: `operations/queryOperations`, `operations/queueControl` (see [Job Queries & Control](./job-queries-and-control.md)).
+- DLQ, cron, stats, webhooks, workers, background tasks: separate managers/modules (see [DLQ](./dead-letter-queue.md), [Scheduler & Cron](./scheduler-and-cron.md), [Background Tasks](./background-tasks.md), [Stats](./stats-and-monitoring.md)).
+- The priority queue / heap / map data structures: see [Data Structures](./data-structures.md).
 
 ## Dependencies
 
@@ -41,10 +41,10 @@ Internal:
 - `shardIndex`, `SHARD_COUNT`, `SHARD_MASK`, `fnv1a`, `processingShardIndex`, `uuid` from `src/shared/hash.ts`.
 - `RWLock` / `withWriteLock` from `src/shared/lock.ts` (see [Concurrency & Locking](./concurrency-and-locking.md)).
 - `LRUMap`, `BoundedSet`, `BoundedMap` from `src/shared/lru.ts` (see [Data Structures](./data-structures.md)).
-- `ContextFactory` (`src/application/contextFactory.ts`) — builds the per-operation context objects passed to delegated modules.
-- Operation modules: `operations/push`, `operations/pull`, `operations/ack`, `operations/queueControl`, `operations/jobManagement`, `operations/jobMoveOperations`, `operations/jobClaim`, `operations/jobStateTransitions`, `operations/queryOperations`.
+- `ContextFactory` (`src/application/contextFactory.ts`): builds the per-operation context objects passed to delegated modules.
+- Operation modules: `operations/push`, `operations/flowPush`, `operations/pull`, `operations/ack`, `operations/queueControl`, `operations/jobManagement`, `operations/jobPromotion`, `operations/jobMoveOperations`, `operations/jobClaim`, `operations/jobStateTransitions`, `operations/parentLink`, `operations/queryOperations`.
 - Managers: `WebhookManager`, `WorkerManager`, `EventsManager`, `CronScheduler`, `dlqManager`, `jobLogsManager`, `lockManager`, `statsManager`, `backgroundTasks`, `dependencyProcessor`.
-- `SqliteStorage` (`src/infrastructure/persistence/sqlite.ts`) — optional; only constructed by `queue-manager/state.ts` when `config.dataPath` is set.
+- `SqliteStorage` (`src/infrastructure/persistence/sqlite.ts`): optional; only constructed by `queue-manager/state.ts` when `config.dataPath` is set.
 
 External / runtime:
 
@@ -64,7 +64,7 @@ Core operations:
 - `pullWithLock(...)` / `pullBatchWithLock(...)`
 - `ack(...): Promise<AckOutcome>` / `ackBatch(...): Promise<AckBatchOutcome>` /
   `ackBatchWithResults(...): Promise<AckBatchOutcome>`
-- `fail(jobId, error?, token?, unrecoverable?, stack?): Promise<AckOutcome>`
+- `fail(jobId, error?, token?, unrecoverable?, stack?, removeOnFail?): Promise<AckOutcome>`
 - `jobHeartbeat(jobId, token?): boolean` / `jobHeartbeatBatch(...)`
 
 Locks: `createLock`, `verifyLock`, `renewJobLock`, `renewJobLockBatch`,
@@ -110,15 +110,15 @@ This class is invoked by the TCP and HTTP command handlers; it does not itself p
 
 Hashing functions (`src/shared/hash.ts`):
 
-- `fnv1a(str: string): number` (`hash.ts:13`) — 32-bit FNV-1a, unsigned.
+- `fnv1a(str: string): number` (`hash.ts:13`): 32-bit FNV-1a, unsigned.
 - `shardIndex(key: string): number` → `fnv1a(key) & SHARD_MASK` (`hash.ts:47`).
 - `processingShardIndex(jobId: string): number` → `fnv1a(jobId) & SHARD_MASK` (`hash.ts:54`).
 - `SHARD_COUNT` / `SHARD_MASK` (`hash.ts:44-45`), `uuid()` → `Bun.randomUUIDv7()` (`hash.ts:62`), `constantTimeEqual(a, b)` (`hash.ts:70`).
 
-`Shard` (exported façade, `src/domain/queue/shard.ts:8`) — selected methods:
+`Shard` (exported façade, `src/domain/queue/shard.ts:8`), selected methods:
 `getQueue(name)`, `getState`/`isPaused`/`pause`/`resume`, unique-key methods
 including owner-aware release, FIFO group methods,
-`releaseJobResources(queue, uniqueKey, groupId, ownerId?)`, queue-scoped
+`releaseJobResources(queue, uniqueKey, groupId, ownerId)`, queue-scoped
 `notify`/`notifyBatch`/`waitForJob`, DLQ delegates, counters, `drain(queue)`, and
 `obliterate(queue)`. Their implementations are split by responsibility under
 `src/domain/queue/shard/`.
@@ -131,37 +131,37 @@ including owner-aware release, FIFO group methods,
 
 See [data-model](../data-model.md) for full definitions. Most relevant here:
 
-- `JobLocation` (`src/domain/types/queue.ts`) — discriminated union stored in `jobIndex`:
+- `JobLocation` (`src/domain/types/queue.ts`), discriminated union stored in `jobIndex`:
   - `{ type: 'queue'; shardIdx: number; queueName: string }`
   - `{ type: 'processing'; shardIdx: number; queueName: string }`
   - `{ type: 'completed'; queueName: string }`
   - `{ type: 'dlq'; queueName: string }`
-- `QueueState` (`src/domain/types/queue.ts:9-19`) — `{ name; paused; rateLimit; rateLimitDuration; rateLimitExpiresAt; concurrencyLimit; activeCount }`, per-queue control state held in the shard's `LimiterManager`.
-- `ShardStats` (`shardCounters.ts:10-17`) — `{ queuedJobs; delayedJobs; dlqJobs }`, O(1) running counters.
-- `QueueManagerConfig` / `DEFAULT_CONFIG` (`src/application/types/config.ts`) — see [Configuration](#configuration).
-- `EventType` enum and `JobEvent` (`src/domain/types/queue.ts`) — events broadcast via `EventsManager` on push/pull/complete/fail/pause/resume/etc.
-- `JobLock` — held in `jobLocks` Map; `lock.token` and `lock.createdAt` are load-bearing for the #101 grace window.
+- `QueueState` (`src/domain/types/queue.ts:9-19`): `{ name; paused; rateLimit; rateLimitDuration; rateLimitExpiresAt; concurrencyLimit; activeCount }`, per-queue control state held in the shard's `LimiterManager`.
+- `ShardStats` (`shardCounters.ts:10-17`): `{ queuedJobs; delayedJobs; dlqJobs }`, O(1) running counters.
+- `QueueManagerConfig` / `DEFAULT_CONFIG` (`src/application/types/config.ts`): see [Configuration](#configuration).
+- `EventType` enum and `JobEvent` (`src/domain/types/queue.ts`): events broadcast via `EventsManager` on push/pull/complete/fail/pause/resume/etc.
+- `JobLock`: held in `jobLocks` Map; `lock.token` and `lock.createdAt` are load-bearing for the #101 grace window.
 
 ## Business Logic / Control Flow
 
 **Construction & recovery (`queue-manager/state.ts`):**
 
-1. Merge config over `DEFAULT_CONFIG`; create `SqliteStorage` only if `config.dataPath` is set.
+1. Merge and validate config over `DEFAULT_CONFIG` (`resolveQueueManagerConfig`) and parse runtime env vars (`lockTimeoutMs`, `workerTimeoutMs`, `workerCleanupIntervalMs`) before storage opens; then create `SqliteStorage` only if `config.dataPath` is set.
 2. Allocate bounded collections from config sizes.
 3. Allocate `SHARD_COUNT` shards, each with its own `RWLock` for the waiting/delayed queue and a separate `RWLock` + `Map` for processing.
 4. Wire `CronScheduler` push/persist/worker-check callbacks; construct `WebhookManager`/`WorkerManager`/`EventsManager`.
-5. Build `ContextFactory` from `getContextDependencies()` + `getContextCallbacks()`.
-6. `bgTasks.recover(...)` reloads persisted jobs/queues; record `recoveryStats`;
-   load crons; `startBackgroundTasks(...)`. Any exception after storage opens —
-   including configuration validation, recovery, cron restore, or partial
-   background startup — runs registered cleanup in reverse order, closes
+5. Build `ContextFactory` from `createContextDependencies(...)` + `createContextCallbacks(...)` (`queue-manager/context.ts`).
+6. `bgTasks.recover(...)` reloads persisted jobs/queues; run `recoverFlowFailures` when storage is enabled; record `recoveryStats`;
+   load crons; `startBackgroundTasks(...)`. Any exception after storage opens
+   (persisted cron validation, recovery, flow-failure recovery, cron restore, or partial
+   background startup) runs registered cleanup in reverse order, closes
    storage/timers/services, and rethrows the original startup error.
 
 **Sharding:** `shardIndex(queue)` routes a queue name to a single shard; the
 waiting/delayed state for that queue lives only there
 (`queue-manager/state.ts`, `queue-manager/delivery.ts`). `processingShards` is
 indexed by the job's _location_ (`loc.shardIdx`), captured when the job was
-pulled — not re-derived from the queue name. `SHARD_COUNT` is computed once at
+pulled rather than re-derived from the queue name. `SHARD_COUNT` is computed once at
 module load as the next power of two ≥ `navigator.hardwareConcurrency`
 (fallback 4), capped at 64 (`shared/hash.ts`); `SHARD_MASK = SHARD_COUNT - 1`
 enables a bitwise-AND modulo.
@@ -187,9 +187,14 @@ shard lock is held. Jobs still below the threshold remain buffer-owned but are
 merged into SQLite-backed queries immediately; querying does not force a flush.
 
 **ACK/FAIL with lock & recovery paths (`queue-manager/ack.ts`,
-`queue-manager/delivery.ts`):** If a token is supplied and `verifyLock` fails,
-the manager checks `isExpiredButOwned` (#101 grace) and
-`throwIfOwnershipConflict`. Timeout failure claims record the exact
+`queue-manager/delivery.ts`):** Lease enforcement runs through
+`assertLeaseToken` (`queue-manager/delivery.ts:129-145`). Whenever a `jobLocks`
+record exists for the job, omitting a token throws (`Lock token required for job <id>`)
+and a mismatched token throws (`Invalid or expired lock token for job <id>`).
+If the job is still `processing`, `assertLeaseToken` also checks
+`!isLeaseFromEarlierGeneration(job, lock)` (the #101 grace check, which allows an
+expired lease to finish while rejecting leases from an earlier pull generation).
+Timeout failure claims record the exact
 `{ jobId, startedAt, token }` while holding the processing lock. A later ACK or
 FAIL for that retired generation becomes the explicit successful no-op
 `{ applied: false, reason: 'already-finalized' }`; a current retry token still
@@ -213,9 +218,11 @@ location object, so an ACK in flight keeps its job and releases its slots.
 
 **Dependency flush (`queue-manager/dependency-runtime.ts`):** On job completion,
 IDs accumulate in `pendingDepChecks`. `scheduleDependencyFlush` coalesces
-multiple completions in a tick via `queueMicrotask`; `runDependencyFlush` loops
-`processPendingDependencies` until the set drains, with a reentrancy guard
-(`depFlushRunning`) and re-scheduling if new IDs arrive mid-flush.
+multiple completions in a tick via `queueMicrotask`; `runDependencyFlush` drains
+`pendingDepChecks` in a `while (this.pendingDepChecks.size > 0)` loop guarded
+against reentrancy by `depFlushRunning`. On error, it calls
+`handleTaskError('dependency', error)` without scheduling an immediate retry
+microtask, leaving pending IDs for the next completion or the fallback interval.
 
 **Obliterate (`queue-manager/control.ts`):** First commits one queue-wide SQLite
 transaction for jobs/results, DLQ, flow outbox, completion proofs/pins,
@@ -251,11 +258,12 @@ shard lock as a TOCTOU guard before mutating (`queue-manager/flow-failures.ts`,
 `flow-options.ts`, `dependencies.ts`).
 
 Lock-token lifecycle (lease/heartbeat) is delegated to `lockManager`;
-`QueueManager` only adds the #101 grace window. `isExpiredButOwned`
-(`queue-manager/delivery.ts`) honors a late ACK only when the job is still
-`processing`, the stored `lock.token` still matches, and
-`job.startedAt <= lock.createdAt` (the re-lease guard: a re-pulled job has a
-newer `startedAt`, so a stale token is rejected). See
+`QueueManager` enforces leases and the #101 grace window via `assertLeaseToken`
+(`queue-manager/delivery.ts:129-145`). When a lock record exists, omitting a
+token is rejected and a matching token on a still-`processing` job is honored
+even past `lock.expiresAt` as long as `!isLeaseFromEarlierGeneration(job, lock)`
+(`job.startedAt <= lock.createdAt`; a re-pulled job has a newer `startedAt`, so
+a stale token is rejected). See
 [Concurrency & Locking](./concurrency-and-locking.md).
 
 ## Edge Cases & Failure Modes
@@ -370,10 +378,10 @@ used to reject `Job <id> not found`.
   periodic cleanup (`cleanupTasks.ts`, every `cleanupIntervalMs`) purges expired
   records even when no completion arrives, so the TTL also bounds how long a
   result is held. Nothing is persisted: a restart drops every record.
-- **Configuration.** The server takes `storage.removedResultRetentionMs` /
-  `storage.maxRemovedResults` from the config file, then the
-  `--removed-result-retention-ms` / `--max-removed-results` flags, then
-  `BUNQUEUE_REMOVED_RESULT_RETENTION_MS` / `BUNQUEUE_MAX_REMOVED_RESULTS`. The
+- **Configuration.** The server resolves removed-result retention in order:
+  CLI flags (`--removed-result-retention-ms` / `--max-removed-results`), then
+  the config file (`storage.removedResultRetentionMs` / `storage.maxRemovedResults`),
+  then env vars (`BUNQUEUE_REMOVED_RESULT_RETENTION_MS` / `BUNQUEUE_MAX_REMOVED_RESULTS`). The
   embedded shared manager (`getSharedManager`, `src/client/manager.ts`) reads the
   two env vars when it is created, through `readRemovedResultRetention()`
   (`src/config/componentEnv.ts`): the same setting definitions and parser, so a
@@ -397,7 +405,7 @@ used to reject `Job <id> not found`.
 - **PostgreSQL** is unchanged: it keeps its own completion record with the
   result, bounded by `maxCompletedJobs`.
 - **Repeat-chain leak guard.** `repeatChain` is capped at 10,000 entries; the
-  oldest key is evicted past the cap (`queue-manager/context.ts`).
+  oldest key is evicted past the cap (`queue-manager/repeat.ts:15-19`).
 - **Flow-failure map leak guard.** `failedChildrenValues` /
   `ignoredChildrenFailures` are released on parent terminal completion or DLQ
   move (`queue-manager/flow-failures.ts`) and on `obliterate` / `shutdown`
@@ -409,9 +417,22 @@ used to reject `Job <id> not found`.
   `maxCustomIds` in `queue-manager/state.ts`; `obliterate` deletes the entry in
   `queue-manager/control.ts`.
 - **Storage optional.** All `storage?.` calls are guarded; with no `dataPath`, the manager runs fully in-memory and recovery is a no-op.
-- **`shutdown()`** clears every in-memory collection and per-shard structure
-  (`queue-manager/lifecycle.ts`); it does not flush in-flight work beyond
-  closing storage.
+- **`shutdown()`** (`queue-manager/lifecycle.ts`) stops the cron scheduler,
+  worker manager, and background tasks, clears events and telemetry memory,
+  closes storage, and clears the manager's runtime maps (`jobIndex`,
+  `completedJobs`, `completedJobsData`, `depCompletions`, `timedOutJobs`,
+  `retiredTimeoutLeaseTokens`, `retiredCronLeaseTokens`, `jobResults`,
+  `jobResultQueues`, `dependencyResults`, `removedResults`, `jobLogs`,
+  `jobLogQueues`, `customIdMap`, `pendingDepChecks`, `pendingQueueAdmissions`,
+  `pendingQueueObliterations`, `queueNamesCache`, `jobLocks`,
+  `stalledCandidates`, `clientJobs`, `clientJobOwners`, `repeatChain`,
+  `failedChildrenValues`, `ignoredChildrenFailures`), `processingShards`, and
+  each shard's dependency, unique-key, and active-group maps (`waitingDeps`,
+  `dependencyIndex`, `waitingChildren`, `uniqueKeys`, `activeGroups`,
+  `activeGroupCounts`, `activeGroupHolders`). It leaves `perQueueMetrics` and
+  per-shard `queues`, `dlqManager`, `limiterManager`, `groupLimiterManager`,
+  `groupScheduler`, `temporalManager`, and `waiterManager` untouched; it does
+  not flush in-flight work beyond closing storage.
 
 ## Configuration
 
@@ -420,12 +441,13 @@ used to reject `Job <id> not found`.
 | Option                 | Default   | Effect                                                                                                                                                                                                                                                  |
 | ---------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `dataPath`             | _(unset)_ | Enables `SqliteStorage`; unset ⇒ in-memory only                                                                                                                                                                                                         |
-| `maxCompletedJobs`     | `50_000`  | Size of `completedJobs`, `completedJobsData`, and `timedOutJobs`; exact cap for recent removed-completion proofs. Proofs owned by live waiting edges stay pinned outside the recent cap until release.                                                  |
-| `completedRetentionMs` | `null`    | Optional durable completed-row age. Finite non-negative inputs are floored; negative, non-finite, or unsafe values normalize to `null`. Each cleanup tick removes at most 1,000 oldest eligible SQLite rows while protecting live dependency consumers. |
+| `maxCompletedJobs`     | `50_000`  | Size of `completedJobs`, `completedJobsData`, `timedOutJobs`, `retiredTimeoutLeaseTokens`, and `retiredCronLeaseTokens`; exact cap for recent removed-completion proofs. Proofs owned by live waiting edges stay pinned outside the recent cap until release. |
+| `completedRetentionMs` | `null`    | Optional completed-job retention age (applies in both SQLite and memory-only modes). Finite non-negative inputs are floored; negative, non-finite, or unsafe values normalize to `null`. Each cleanup tick removes at most 1,000 oldest eligible completed jobs while protecting live dependency consumers. |
 | `maxJobResults`        | `10_000`  | Size of `jobResults` LRU                                                                                                                                                                                                                                |
 | `maxJobLogs`           | `10_000`  | Size of `jobLogs` LRU                                                                                                                                                                                                                                   |
 | `maxCustomIds`         | `50_000`  | Size of `customIdMap` and `perQueueMetrics` LRU                                                                                                                                                                                                         |
 | `maxWaitingDeps`       | `10_000`  | Compatibility setting; currently not enforced as an admission or eviction bound                                                                                                                                                                         |
+| `maxPrometheusQueues`  | `100`     | Maximum queue label values emitted in one Prometheus scrape; `0` disables per-queue labels                                                                                                                                                              |
 | `maxQueueEvents`       | `10_000`  | Retained lifecycle journal entries per queue, in memory or SQLite                                                                                                                                                                                       |
 | `maxMetricDataPoints`  | `20_160`  | Retained one-minute buckets per queue and terminal state; cumulative totals are not pruned                                                                                                                                                              |
 | `cleanupIntervalMs`    | `10_000`  | Background cleanup cadence                                                                                                                                                                                                                              |
@@ -440,7 +462,7 @@ used to reject `Job <id> not found`.
 [Removed-result retention](#removed-result-retention)); `0` disables it, and a
 value that is not a finite number of at least 0 normalizes to the default.
 
-`SHARD_COUNT` is not configurable at runtime — it is derived once from `navigator.hardwareConcurrency` (power of two, capped at 64) at module load (`hash.ts:28-44`). Server-level env vars (`BUNQUEUE_DATA_PATH`, etc.) are resolved by the entrypoint and surface here as `config.dataPath`; see [Configuration & Entrypoint](./configuration.md).
+`SHARD_COUNT` is not configurable at runtime; it is derived once from `navigator.hardwareConcurrency` (power of two, capped at 64) at module load (`hash.ts:28-44`). Server-level env vars (`BUNQUEUE_DATA_PATH`, etc.) are resolved by the entrypoint and surface here as `config.dataPath`; see [Configuration & Entrypoint](./configuration.md).
 
 ## Related Docs
 

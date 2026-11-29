@@ -141,10 +141,9 @@ await flow.add({
 ```
 
 Execution order:
-1. `lint` and `test` run in parallel
-2. When both complete, `build` runs
-3. `migrate-db` also runs in parallel with `build`
-4. When both `build` and `migrate-db` complete, `deploy` runs
+1. `lint`, `test`, and `migrate-db` (all leaf jobs with no children) become ready immediately and can run in parallel
+2. When both `lint` and `test` complete, `build` runs (potentially overlapping with `migrate-db` if it is still running)
+3. When both `build` and `migrate-db` complete, `deploy` runs
 
 ## Chain Pattern: Sequential Steps
 

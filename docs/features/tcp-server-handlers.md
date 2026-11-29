@@ -1,17 +1,17 @@
 # TCP Server Command Handlers
 
-> **Category:** Transport · **Source:** `src/infrastructure/server/handler.ts`, `src/infrastructure/server/errors.ts`, `src/infrastructure/server/handlerRoutes.ts`, `src/infrastructure/server/handlers/`, `src/infrastructure/server/tcp/eventSubscriptions.ts`, `src/infrastructure/server/tcp/connections.ts`, `src/infrastructure/server/tcp/eventSubscriberIndex.ts`, `src/infrastructure/server/bootstrap.ts`, `src/infrastructure/server/types/`
+> **Category:** Transport · **Source:** `src/infrastructure/server/handler.ts`, `src/infrastructure/server/errors.ts`, `src/infrastructure/server/handlerRoutes.ts`, `src/infrastructure/server/handlers/`, `src/infrastructure/server/tcp/eventSubscriptions.ts`, `src/infrastructure/server/tcp/eventFanout.ts`, `src/infrastructure/server/tcp/connections.ts`, `src/infrastructure/server/tcp/eventSubscriberIndex.ts`, `src/infrastructure/server/bootstrap.ts`, `src/infrastructure/server/types/`
 
 ## Purpose
 
-This module is the request-handling layer of the server: it takes an already-decoded `Command` object (a msgpack frame unpacked by the TCP transport), authenticates it, dispatches it through a chain of category routers to the matching handler function, and returns a typed `Response`. Each handler is a thin adapter that validates wire input, calls one method on the selected manager, and shapes the result into a response builder — it contains no queue business logic itself. Memory/SQLite manager calls remain synchronous; handlers return a promise only for durable operations exposed by the optional PostgreSQL manager. `bootstrap.ts` is the single place that wires a full server together (selected storage manager + TCP server + HTTP server + SQLite-only S3 backup + Cloud agent + stats interval + graceful shutdown), so both entry points (`bunqueue` bare and `bunqueue start`) cannot drift.
+This module is the request-handling layer of the server: it takes an already-decoded `Command` object (a msgpack frame unpacked by the TCP transport), authenticates it, dispatches it through a chain of category routers to the matching handler function, and returns a typed `Response`. Each handler is a thin adapter that validates wire input, calls one method on the selected manager, and shapes the result into a response builder; it contains no queue business logic itself. Memory/SQLite manager calls remain synchronous; handlers return a promise only for durable operations exposed by the optional PostgreSQL manager (or async handler wrappers such as `handlers/groups.ts`). `bootstrap.ts` is the single place that wires a full server together (selected storage manager + TCP server + HTTP server + SQLite-only S3 backup + Cloud agent + stats interval + graceful shutdown), so both entry points (`bunqueue` bare and `bunqueue start`) cannot drift.
 
 ## Responsibilities & Scope
 
 Owns:
 
-- The top-level dispatch entry point `handleCommand(cmd, ctx)` (`handler.ts:48`) and the per-command authentication gate.
-- Authentication: constant-time token comparison and the "Not authenticated" gate (`handler.ts:30`, `handler.ts:58`).
+- The top-level dispatch entry point `handleCommand(cmd, ctx)` (`handler.ts:58`) and the per-command authentication gate.
+- Authentication: constant-time token comparison and the "Not authenticated" gate (`handler.ts:36-53`, `handler.ts:68-70`).
 - Category routing: ten `route*Command` functions that switch on `cmd.cmd` and
   return `Response | Promise<Response> | null` where durable PostgreSQL I/O is
   possible. `DashboardOverview` is async in PostgreSQL mode because it reads the
@@ -23,7 +23,9 @@ Owns:
 - Emitting `*` dashboard events on mutating operations (e.g. `job:promoted`, `dlq:purged`, `cron:created`).
 - Server bootstrap wiring and lifecycle (`bootstrap.ts`).
 - Transport-owned `SubscribeEvents` / `UnsubscribeEvents` handling, including
-  auth, queue validation, per-connection selection and manager-bridge cleanup.
+  auth, queue validation, optional `eventTypes` filtering (`validateEventTypes`
+  in `tcp/eventFanout.ts`, 1–32 names of 1–64 chars), per-connection selection,
+  coalesced batch event fan-out (`broadcastEvents`), and manager-bridge cleanup.
   `TcpConnectionRegistry` keeps live subscribers in an `EventSubscriberIndex`
   (queue → sockets, iterated in connection order), so a job event costs
   O(subscribers of `event.queue`) rather than O(all connections), and the bridge
@@ -32,34 +34,36 @@ Owns:
 
 Does NOT own:
 
-- Framing, msgpack pack/unpack, pipelining semaphore, slowloris/write-queue bounds, connection lifecycle — see [TCP Wire Protocol & Framing](./tcp-protocol.md) and [Client Transport](./client-transport.md). The frame is already a decoded `Command` when it reaches `handleCommand`.
-- The actual queue mutations, locking, and shard ownership — delegated entirely to `QueueManager`. See [Core Queue Engine](./core-queue-engine.md) and [Concurrency & Locking](./concurrency-and-locking.md).
-- TLS/CORS/auth-token resolution and HTTP routing — see [Security: TLS, Auth, CORS](./security-tls-auth.md) and [HTTP / REST / SSE / WebSocket API](./http-api.md). This module only consumes the resolved `authTokens` set.
-- Job state-machine semantics (push/pull/ack/fail) — see [Job Lifecycle](./job-lifecycle.md).
+- Framing, msgpack pack/unpack, pipelining semaphore, slowloris/write-queue bounds, connection lifecycle: see [TCP Wire Protocol & Framing](./tcp-protocol.md) and [Client Transport](./client-transport.md). The frame is already a decoded `Command` when it reaches `handleCommand`.
+- The actual queue mutations, locking, and shard ownership: delegated entirely to `QueueManager`. See [Core Queue Engine](./core-queue-engine.md) and [Concurrency & Locking](./concurrency-and-locking.md).
+- TLS/CORS/auth-token resolution and HTTP routing: see [Security: TLS, Auth, CORS](./security-tls-auth.md) and [HTTP / REST / SSE / WebSocket API](./http-api.md). This module only consumes the resolved `authTokens` set.
+- Job state-machine semantics (push/pull/ack/fail): see [Job Lifecycle](./job-lifecycle.md).
 
 ## Dependencies
 
 Internal:
 
-- `src/application/queueManager.ts` — the single delegate target for every handler; reached via `ctx.queueManager`. See [Core Queue Engine](./core-queue-engine.md).
-- `src/domain/types/command.ts` — the discriminated `Command` union (switch key is `cmd.cmd`).
-- `src/domain/types/response.ts` — the `Response` union and the `resp.*` builders (`ok`, `error`, `batch`, `job`, `nullableJob`, `pulledJob`, `pulledJobs`, `jobs`, `counts`, `stats`, `metrics`, `data`, `hello`).
-- `src/domain/types/job.ts` — `jobId()` branding of wire strings to the `JobId` type.
-- `src/infrastructure/server/protocol.ts` — `validateQueueName`,
+- `src/application/queueManager.ts`: the single delegate target for every handler; reached via `ctx.queueManager`. See [Core Queue Engine](./core-queue-engine.md).
+- `src/domain/types/command.ts`: the discriminated `Command` union (switch key is `cmd.cmd`).
+- `src/domain/types/response.ts`: the `Response` union and the `resp.*` builders (`ok`, `error`, `batch`, `job`, `nullableJob`, `pulledJob`, `pulledJobs`, `jobs`, `counts`, `stats`, `metrics`, `data`, `hello`).
+- `src/domain/types/job.ts`: `jobId()` branding of wire strings to the `JobId` type.
+- `src/infrastructure/server/protocol.ts`: `validateQueueName`,
   `validateGroupId`, `validateJobData`, `validateWebhookUrl`, and (re-exported
   from `src/domain/job/options.ts`, see
   [Job Options Validation](./job-options-validation.md)) `validateJobOptions`,
   `validateBackoffField`, `validateNumericField`, `validateDelayArgument`,
-  `validateLockDuration`, `validatePullTimeout` (`PULL`/`PULLB` `timeout`, also
-  enforced by `QueueManager.pull*`). `ExtendLock` replies `LOCK_NOT_EXTENDED_ERROR`
+  `validateLockDuration`, `validatePullTimeout` (enforces the `[0, 60000]` ms
+  wire bound on TCP/HTTP `PULL`/`PULLB`, whereas direct `QueueManager.pull*`
+  calls use `pullTimeoutArgument` to coerce invalid/negative values to `0`
+  without a 60 s cap). `ExtendLock` replies `LOCK_NOT_EXTENDED_ERROR`
   for a missing lease, which clients report as `0`.
-- `src/shared/hash.ts` — `constantTimeEqual` (auth), `SHARD_COUNT` (bootstrap banner/events).
-- `src/shared/pausedView.ts` — `pausedView` (paused-aware count bucketing, #92).
-- `src/shared/storageHealth.ts` — common degraded-state predicate and the
+- `src/shared/hash.ts`: `constantTimeEqual` (auth), `SHARD_COUNT` (bootstrap banner/events).
+- `src/shared/pausedView.ts`: `pausedView` (paused-aware count bucketing, #92).
+- `src/shared/storageHealth.ts`: common degraded-state predicate and the
   client-safe projection that keeps SQLite disk-full detail while redacting
   non-disk infrastructure diagnostics.
-- `src/application/throughputTracker.ts`, `src/application/latencyTracker.ts` — rate/latency snapshots for stats, metrics, dashboard.
-- `src/domain/types/webhook.ts` — `WEBHOOK_EVENTS` allow-list for webhook validation.
+- `src/application/throughputTracker.ts`, `src/application/latencyTracker.ts`: rate/latency snapshots for stats, metrics, dashboard.
+- `src/domain/types/webhook.ts`: `WEBHOOK_EVENTS` allow-list for webhook validation.
 - `bootstrap.ts` additionally depends on `./tcp`, `./http`, `./tlsReload` (`handleTlsReloadSignal`), `../backup` (`S3BackupManager`), `../cloud` (`CloudAgent`), `./rateLimiter`, `../../config`, `../../shared/logger`.
 
 External / runtime: Bun (`Bun.env`, `Bun.sleep`, `process.memoryUsage`, signal handlers), msgpack via the transport (not in this module directly). Zero third-party runtime deps.
@@ -68,17 +72,17 @@ External / runtime: Bun (`Bun.env`, `Bun.sleep`, `process.memoryUsage`, signal h
 
 Exported functions:
 
-- `handleCommand(cmd: Command, ctx: HandlerContext): Promise<Response>` (`handler.ts:48`) — the dispatch entry point.
+- `handleCommand(cmd: Command, ctx: HandlerContext): Promise<Response>` (`handler.ts:58`): the dispatch entry point.
 - Ten category routers (`handlerRoutes.ts`): core/query/management are async;
-  queue-control, DLQ, rate, config, cron, and monitoring return
-  `Response | Promise<Response> | null`; dashboard returns `Response | null`.
+  queue-control, DLQ, rate, config, cron, monitoring, and dashboard return
+  `Response | Promise<Response> | null`.
 - `bootServer(fileConfig: BunqueueConfig | null, config: ResolvedConfig): Promise<void>` (`bootstrap.ts`).
 - `PROTOCOL_VERSION = 3` and `SUPPORTED_CAPABILITIES = ['pipelining', 'separate-job-name']`, returned by `Hello`. Revision 3 uses top-level `job.name` and leaves `job.data` unchanged; legacy requests without a top-level name are decoded only by the inbound command handlers.
-- `interface HandlerContext` re-exported from `handler.ts` (defined in `src/infrastructure/server/types.ts:8-16`).
+- `interface HandlerContext` re-exported from `handler.ts` (defined in `src/infrastructure/server/types.ts:8-26`).
 
 TCP commands handled (exact `cmd.cmd` values), by router:
 
-- **Auth** — handled inline before routing (`handler.ts:53`), always allowed.
+- **Auth**: handled inline before routing (`handler.ts:63`), always allowed.
 - **Core** (`routeCoreCommand`): `PUSH`, `PUSHB`, `PUSHF`, `PULL`, `PULLB`, `ACK`, `ACKB`, `FAIL`.
 - **Query** (`routeQueryCommand`): `GetJob`, `GetState`, `GetResult`, `GetJobCounts`, `GetCountsPerPriority`, `GetJobByCustomId`, `GetJobs`, `Count`, `GetProgress`, `GetChildrenValues`, `GetQueueLimits`, `GetDeduplicationJobId`. (Note: `Count`'s handler lives in `advanced.ts` and `GetProgress`'s in `management.ts`, despite being routed here.)
 - **Management** (`routeManagementCommand`): `Cancel`, `Progress`, `Update`, `UpdateParent`, `ChangePriority`, `Promote`, `MoveToDelayed`, `MoveToWaitingChildren`, `Discard`, `WaitJob`, `ChangeDelay`, `MoveToWait`, `PromoteJobs`, `ExtendLock`, `ExtendLocks`, `GetFailedChildrenValues`, `GetIgnoredChildrenFailures`, `RemoveChildDependency`, `RemoveDeduplicationKey`, `RemoveJobDeduplicationKey`, `RemoveUnprocessedChildren`.
@@ -87,7 +91,8 @@ TCP commands handled (exact `cmd.cmd` values), by router:
 - **Rate/groups** (`routeRateLimitCommand`): `RateLimit`, `RateLimitClear`,
   `SetConcurrency`, `ClearConcurrency`, `GetGroupJobsCount`,
   `GetGroupsJobsCount`, `GetGroupActiveCount`, `Set/Get/RemoveGroupRateLimit`,
-  `GetGroupRateLimitTtl`, and `Set/Get/RemoveGroupConcurrency`.
+  `GetGroupRateLimitTtl`, `Set/Get/RemoveGroupConcurrency`, `PauseGroup`,
+  `ResumeGroup`, `IsGroupPaused`, and `RateLimitGroup`.
 - **Config** (`routeConfigCommand`): `SetStallConfig`, `GetStallConfig`, `SetDlqConfig`, `GetDlqConfig`.
 - **Cron** (`routeCronCommand`): `Cron`, `CronGet`, `CronDelete`, `CronList`.
 - **Monitoring** (`routeMonitoringCommand`): `Stats`, `Metrics` (global or
@@ -97,30 +102,30 @@ TCP commands handled (exact `cmd.cmd` values), by router:
   `RemoveWebhook`, `ListWebhooks`, `StorageStatus`, `ClearLogs`,
   `SetWebhookEnabled`, `CompactMemory`.
 - **Dashboard** (`routeDashboardCommand`): `DashboardOverview`, `DashboardQueues`, `DashboardQueue`.
-- **Event subscription** (intercepted by `src/infrastructure/server/tcp.ts:85-90` before `handleCommand`):
+- **Event subscription** (intercepted by `src/infrastructure/server/tcp.ts:127-130` before `handleCommand`):
   `SubscribeEvents`, `UnsubscribeEvents`. They still pass the connection rate
   limiter and semaphore and return normal `reqId`-correlated responses.
 
-Any unmatched command returns `resp.error("Unknown command: <cmd>")` (`handler.ts:95`).
+Any unmatched command returns `resp.error("Unknown command: <cmd>")` (`handler.ts:105`).
 
-Dashboard events emitted (non-exhaustive): `auth:failed`, `job:data-updated`, `job:priority-changed`, `job:promoted`, `job:moved-to-delayed`, `job:discarded`, `job:delay-changed`, `queue:cleaned`, `ratelimit:set`/`ratelimit:cleared`, `concurrency:set`/`concurrency:cleared`, `config:stall-changed`/`config:dlq-changed`, `worker:heartbeat`, `webhook:added`/`webhook:removed`, `cron:created`/`cron:updated`/`cron:deleted`, `dlq:retried`/`dlq:retry-all`/`dlq:purged`. Bootstrap additionally emits `server:started`, `server:shutdown` (`bootstrap.ts:196-200`, `bootstrap.ts:234`).
+Dashboard events emitted (non-exhaustive): `auth:failed`, `job:data-updated`, `job:priority-changed`, `job:promoted`, `job:moved-to-delayed`, `job:discarded`, `job:delay-changed`, `queue:cleaned`, `ratelimit:set`/`ratelimit:cleared`, `concurrency:set`/`concurrency:cleared`, `config:stall-changed`/`config:dlq-changed`, `worker:heartbeat`, `webhook:added`/`webhook:removed`, `cron:created`/`cron:updated`/`cron:deleted`, `dlq:retried`/`dlq:retry-all`/`dlq:purged`. Bootstrap additionally emits `server:started`, `server:shutdown` (`bootstrap.ts:237-241`, `bootstrap.ts:263`).
 
 ## Data Models
 
 See [data-model](../data-model.md) for full definitions. The key shapes for this module:
 
-- `HandlerContext` (`src/infrastructure/server/types.ts:8-16`): `{ queueManager: QueueManager; authTokens: Set<string>; authenticated: boolean; clientId?: string; signal?: AbortSignal; drainSignal?: AbortSignal; connectionSignal?: AbortSignal }`. Constructed once per connection by `TcpConnectionRegistry.init` (`tcp/connections.ts:31-59`), called from `open` and idempotently from `data`, and mutated in place (notably `authenticated`). The signal (`AbortSignal.any` of the connection's own signal and the server drain signal) aborts connection-scoped waits when the socket closes or the server starts its shutdown drain; HTTP requests and WebSocket messages carry the drain signal alone. `drainSignal` (the server drain) and `connectionSignal` (the client's connection, or the server's `stop()`) let the pull handlers tell the two causes apart: a client that is gone gets its empty answer at once, a drained pull holds until its timeout.
-- `Command` — discriminated union keyed on `cmd`; each handler narrows via `Extract<Command, { cmd: '<X>' }>`.
-- `Response` — discriminated success/error union; `ErrorResponse` is `{ ok: false; error: string; reqId? }`. Every response carries the request's `reqId` so a pipelined client can correlate out-of-order replies.
+- `HandlerContext` (`src/infrastructure/server/types.ts:8-26`): `{ queueManager: QueueManager; authTokens: Set<string>; authenticated: boolean; clientId?: string; signal?: AbortSignal; drainSignal?: AbortSignal; connectionSignal?: AbortSignal }`. Constructed once per connection by `TcpConnectionRegistry.init` (`tcp/connections.ts:42-72`), called from `open` and idempotently from `data`, and mutated in place (notably `authenticated`). The signal (`AbortSignal.any` of the connection's own signal and the server drain signal) aborts connection-scoped waits when the socket closes or the server starts its shutdown drain; HTTP requests and WebSocket messages carry the drain signal alone. `drainSignal` (the server drain) and `connectionSignal` (the client's connection, or the server's `stop()`) let the pull handlers tell the two causes apart: a client that is gone gets its empty answer at once, a drained pull holds until its timeout.
+- `Command`: discriminated union keyed on `cmd`; each handler narrows via `Extract<Command, { cmd: '<X>' }>`.
+- `Response`: discriminated success/error union; `ErrorResponse` is `{ ok: false; error: string; reqId? }`. Every response carries the request's `reqId` so a pipelined client can correlate out-of-order replies.
 
 ## Business Logic / Control Flow
 
-Main dispatch (`handleCommand`, `handler.ts:48`):
+Main dispatch (`handleCommand`, `handler.ts:58`):
 
 1. Read `reqId` from the command.
-2. If `cmd.cmd === 'Auth'`, call `handleAuth` immediately and return — auth is always allowed regardless of authentication state (`handler.ts:53`).
-3. Auth gate: if `ctx.authTokens.size > 0 && !ctx.authenticated`, return `error('Not authenticated')` (`handler.ts:58`). When no tokens are configured, the TCP `open` handler pre-sets `ctx.authenticated = true` so this gate is a no-op.
-4. Run the routers in fixed order (`handler.ts:65`–`93`): core → query → management → queue-control → dlq → rate-limit → config → cron → monitoring → dashboard. The first router returning a non-null `Response` wins (`if (result) return result;`).
+2. If `cmd.cmd === 'Auth'`, call `handleAuth` immediately and return; auth is always allowed regardless of authentication state (`handler.ts:63`).
+3. Auth gate: if `ctx.authTokens.size > 0 && !ctx.authenticated`, return `error('Not authenticated')` (`handler.ts:68-70`). When no tokens are configured, the TCP `open` handler pre-sets `ctx.authenticated = true` so this gate is a no-op.
+4. Run the routers in fixed order (`handler.ts:75`–`103`): core → query → management → queue-control → dlq → rate-limit → config → cron → monitoring → dashboard. The first router returning a non-null `Response` wins (`if (result) return result;`).
 5. If all routers return `null`, return `error('Unknown command: ...')`.
 6. Any thrown error is caught at the dispatch boundary and passed to
    `sanitizeServerError`. PostgreSQL SQLSTATE/driver/constraint diagnostics,
@@ -132,12 +137,14 @@ Main dispatch (`handleCommand`, `handler.ts:48`):
 
 The TCP adapter handles event subscription commands beside this router because
 they mutate socket-owned state. `handleEventSubscription` applies the same auth
-gate, validates the selected queue, and asks `TcpConnectionRegistry` to attach
-or clear the subscription. The registry lazily owns one QueueManager listener
-for all TCP subscribers, writes only matching queue events, releases that
-listener when idle, and clears it during server shutdown.
+gate, validates the selected queue and optional `eventTypes` filter
+(`validateEventTypes` in `tcp/eventFanout.ts`, 1–32 names of 1–64 chars), and
+asks `TcpConnectionRegistry` to attach or clear the subscription. The registry
+lazily owns one QueueManager listener for all TCP subscribers, coalesces and
+filters matching batch events (`broadcastEvents` at `tcp/connections.ts:216-256`),
+releases that listener when idle, and clears it during server shutdown.
 
-Auth (`handleAuth`, `handler.ts:30`): iterate configured tokens, comparing with `constantTimeEqual` (timing-safe). On match, set `ctx.authenticated = true` and return `ok()`; on no match, emit `auth:failed` and return `error('Invalid token')`.
+Auth (`handleAuth`, `handler.ts:36-53`): iterate configured tokens, comparing with `constantTimeEqual` (timing-safe). On match, set `ctx.authenticated = true` and return `ok()`; on no match, emit `auth:failed` and return `error('Invalid token')`.
 
 The handler admission cap sometimes labeled 10 MB below counts
 10 × 1024 × 1024 JSON string characters, not bytes. `Update` has no job-data
@@ -171,34 +178,37 @@ Core paths:
   per job and 64 × 1024 × 1024 characters across the graph. Success uses
   `resp.data({ jobs })`; any validation, ownership, or
   persistence error rejects the whole command.
-- `handlePull` (`src/infrastructure/server/handlers/core.ts`): caps `timeout`
+- `handlePull` (`src/infrastructure/server/handlers/pull.ts:48-86`): caps `timeout`
   to `[0, 60000]`, validates optional group defaults, and forwards them to the
   manager. If `cmd.owner` is set, it uses `pullWithLock` and returns the lock
   token; otherwise it uses plain `pull`. Either way the job is registered
   against `ctx.clientId` for connection-loss release unless the plain pull set
   `cmd.detach`.
-- `handlePullBatch` (`src/infrastructure/server/handlers/core.ts`): caps
+- `handlePullBatch` (`src/infrastructure/server/handlers/pull.ts:88-141`): caps
   `count` to `[1, 1000]` and `timeout` to `[0, 60000]`, validates/forwards the
   same group defaults as `PULL`, and registers every returned job with the
   client in both lock and non-lock branches.
-- `handleAck` / `handleAckBatch` (`src/infrastructure/server/handlers/core.ts`): ack with optional result/token; `ackBatchWithResults` is used only when `results.length === ids.length`, else the result-less `ackBatch`. Applied positions are unregistered from client tracking. Exact retired timeout/cron generations return structured ignored evidence and stay registered, so a duplicate ID cannot unregister a newer active lease.
-- `handleFail` (`src/infrastructure/server/handlers/core.ts`): defensively coerces `cmd.stack` to `string[]` and slices to 100 elements before it reaches the domain (#74); the authoritative cap is later in `failJob` via `job.stackTraceLimit`. It propagates the same `applied:false` retired-generation envelope as ACK and unregisters only an applied transition.
+- `handleAck` / `handleAckBatch` (`src/infrastructure/server/handlers/core.ts`): `ACK` passes optional `result`, `token`, and `removeOnComplete` (`core.ts:115-117`). `ACKB` validates that optional `tokens`, `results`, and `removeOnCompletes` arrays match `ids.length` (`core.ts:131-139`); `ackBatchWithResults` is used when `results.length === ids.length` (forwarding per-job `removeOnCompletes[i]`, `core.ts:148-153`), else the result-less `ackBatch`. Applied positions are unregistered from client tracking. Exact retired timeout/cron generations return structured ignored evidence and stay registered, so a duplicate ID cannot unregister a newer active lease.
+- `handleFail` (`src/infrastructure/server/handlers/core.ts:191-198`): defensively coerces `cmd.stack` to `string[]` and slices to 100 elements before it reaches the domain (#74); the authoritative cap is later in `failJob` via `job.stackTraceLimit`. Forwards optional `removeOnFail` and propagates the same `applied:false` retired-generation envelope as ACK, unregistering only an applied transition.
 
 Notable management/advanced flows:
 
 - `handleMoveToWait` (`src/infrastructure/server/handlers/advanced/jobs.ts`):
-  dispatches on the job's current state — `active`→`moveActiveToWait`,
+  dispatches on the job's current state: `active`→`moveActiveToWait`,
   `delayed`→`promote`, `failed`→the PostgreSQL `retryDlqDurable` method when
   present or the unchanged synchronous SQLite `retryDlq` fallback,
   `waiting`/`prioritized`→no-op success, anything else→error.
 - `handleMoveToWaitingChildren` requires an active job and delegates the full resource/index/persistence transition to `QueueManager`; a non-active id returns an error.
 - The introspection handlers return live queue-limit status and owner-aware deduplication lookup/removal through `DataResponse` payloads.
-- `handlers/groups.ts` validates queue/group IDs and positive numeric values,
-  then maps group depth, active-count, rate, TTL, and concurrency operations to
-  wrapped `DataResponse` payloads. PostgreSQL implementations may be async; the
-  same router remains synchronous for in-memory/SQLite getters.
+- `handlers/groups.ts` (`handleGroupCommand` and `handleGroupsJobsCount`, both
+  `async` returning `Promise<Response>`) validates queue/group IDs and positive
+  safe-integer limits across all 14 group commands (depth, active count,
+  rate-limit config/TTL, concurrency, `PauseGroup`, `ResumeGroup`,
+  `IsGroupPaused`, and `RateLimitGroup`). `SetGroupRateLimit`,
+  `SetGroupConcurrency`, and `RateLimitGroup` return `OkResponse`; the remaining
+  11 commands return wrapped `DataResponse` payloads.
 - `handleDlq` returns both jobs and full filtered entries; `handleGetDlqStats` returns the authoritative aggregate. Filtered retries and completed retries pass their `count`/`timestamp` selectors to the manager instead of dropping them. `handleRemoveDlqJob` returns `data.removed` from the durable, idempotent selective deletion; thrown persistence errors are converted by the top-level handler into an error response rather than a false miss.
-- `handleProgress` / `handleGetProgress` / `handleMoveToDelayed`: on failure they re-query `getJobState` to disambiguate "Job not found" (state `unknown`) from "not active" (`management.ts:36-42`, `management.ts:61-65`, `src/infrastructure/server/handlers/advanced/jobs.ts:69-85`).
+- `handleProgress` / `handleGetProgress` / `handleMoveToDelayed`: on failure they re-query `getJobState` to disambiguate "Job not found" (state `unknown`) from "not active" (`management.ts:54-60`, `management.ts:79-83`, `src/infrastructure/server/handlers/advanced/jobs.ts:74-93`).
 - `handleCancel` (`management.ts`, also behind HTTP `DELETE /jobs/:id`): removes a
   pending or a completed job (issue #155) through `cancelWithOutcome`
   (`domain/job/cancellation.ts`), which re-reads `getJobState` when nothing was
@@ -302,11 +312,11 @@ shutting down`.
 
 ## Concurrency & Locking
 
-The handler layer itself takes **no locks** — every mutation is delegated to `QueueManager`, which owns the lock hierarchy (`jobIndex → completedJobs → shards[N] → processingShards[N]`). See [Concurrency & Locking](./concurrency-and-locking.md).
+The handler layer itself takes **no locks**; every mutation is delegated to `QueueManager`, which owns the lock hierarchy (`jobIndex → completedJobs → shards[N] → processingShards[N]`). See [Concurrency & Locking](./concurrency-and-locking.md).
 
 Concurrency relevant to this layer:
 
-- The transport processes frames of a single connection in parallel under a per-connection `Semaphore(50)` (`tcp/constants.ts:1`, constructed at `tcp/connections.ts:42` and acquired at `src/infrastructure/server/tcp.ts:85`), so multiple `handleCommand` calls can be in flight on the same `ctx`. Handlers are therefore expected to be safe against concurrent invocation — they are, because they hold no per-call state and `QueueManager` serializes the underlying mutations.
+- The transport processes frames of a single connection in parallel under a per-connection `Semaphore(50)` (`tcp/constants.ts:11`, constructed at `tcp/connections.ts:63` and acquired at `src/infrastructure/server/tcp.ts:124`), so multiple `handleCommand` calls can be in flight on the same `ctx`. Handlers are therefore expected to be safe against concurrent invocation, and they are, because they hold no per-call state and `QueueManager` serializes the underlying mutations.
 - `ctx.authenticated` is the single shared mutable field; once `handleAuth` flips it to `true` it is monotonic for the connection's lifetime, so the concurrent reads in the auth gate are benign.
 - Client-job ownership: `registerClientJob` (on pull) / `unregisterClientJob`
   (on applied ack/fail) keep a per-`clientId` set for disconnect cleanup. TCP
@@ -330,17 +340,17 @@ Concurrency relevant to this layer:
   dashboard, MCP, and Cloud boundaries; SQLite `diskFull:true` retains its
   actionable message and timestamp.
 - **PUSHB validation parity:** batch push runs the same option bounds and `dependsOn` existence gate as single `PUSH` (`pushBatchValidation.ts`); a job `PUSH` would reject is rejected inside a batch too, with the error naming the offending index. `dependsOn` may additionally reference any same-batch custom id.
-- **`Stats`/`Metrics` routing quirk:** these two are dispatched calling `handleStats(ctx, reqId)` / `handleMetrics(ctx, reqId)` without the `cmd` argument (`src/infrastructure/server/handler-routes/monitoring.ts:36-47`); all other handlers receive `cmd` first.
-- **`MetricsData` placeholder fields:** `sqliteSizeMb` and `activeConnections` are hard-coded to `0` in `handleMetrics` (`src/infrastructure/server/handlers/management.ts:128-145`); real connection/SSE/WS counts are only surfaced via the bootstrap stats interval and the Cloud agent handles.
+- **`Stats`/broker-wide `Metrics` routing quirk:** `Stats` and broker-wide `Metrics` (when neither `queue` nor `type` is set) are dispatched as `handleStats(ctx, reqId)` / `handleMetrics(ctx, reqId)` without the `cmd` argument (`src/infrastructure/server/handler-routes/monitoring.ts:42-47`), while queue-scoped `Metrics` calls `handleQueueMetrics(command, context, requestId)`; all other handlers receive `cmd` first.
+- **`MetricsData` placeholder fields:** `sqliteSizeMb` and `activeConnections` are hard-coded to `0` in `handleMetrics` (`src/infrastructure/server/handlers/management.ts:164-181`); real connection/SSE/WS counts are only surfaced via the bootstrap stats interval and the Cloud agent handles.
 - **Idempotency / custom id:** `customId` (`cmd.jobId`) and `uniqueKey` dedup are enforced inside `QueueManager.push`, not here. The handler just forwards them. See [Deduplication & Unique Jobs](./deduplication-and-unique.md).
 - **Flow-value read failures:** `GetChildrenValues`,
   `GetFailedChildrenValues`, and `GetIgnoredChildrenFailures` return a sanitized
   error response when their authoritative read fails. An empty successful map
   now means the read succeeded and found no values; database failures can no
   longer masquerade as that result.
-- **NaN / non-finite guards:** `validateNumericField` rejects `NaN`/`Infinity` (important for `WaitJob`/`PULL` timeouts, which a hand-rolled `<min`/`>max` check would let through and resolve instantly; `protocol/validation.ts:26-44`), and `toFiniteNumber` guards `RateLimit`/`SetConcurrency` limits (`handlers/advanced/configNumbers.ts:1-5`).
+- **NaN / non-finite guards:** `validateNumericField` rejects `NaN`/`Infinity` (important for `WaitJob`/`PULL` timeouts, which a hand-rolled `<min`/`>max` check would let through and resolve instantly; `src/domain/job/options.ts:77-94`, re-exported at `protocol/validation.ts:18`), and `toFiniteNumber` guards `RateLimit`/`SetConcurrency` limits (`handlers/advanced/configNumbers.ts:1-5`).
 - **Auth bypass surface:** `Auth` is processed before the auth gate, so it is always reachable; failed attempts emit `auth:failed` but otherwise return a generic `Invalid token`. There is no per-connection attempt counter at this layer.
-- **`ConnectionState.authenticated` is vestigial:** `protocol/commands.ts:29-31` sets it to `false`, but the authoritative auth flag is `HandlerContext.authenticated` (set to `authTokens.size === 0` at `tcp/connections.ts:42`). Do not read `state.authenticated` for gating.
+- **`ConnectionState.authenticated` is vestigial:** `protocol/commands.ts:29-31` sets it to `false`, but the authoritative auth flag is `HandlerContext.authenticated` (set to `authTokens.size === 0` at `tcp/connections.ts:53`). Do not read `state.authenticated` for gating.
 - **Bootstrap fail-fast:** partial TLS, ambiguous/missing storage configuration,
   unsupported backup mode, PostgreSQL initialization failure, a malformed
   server-runtime env var, or a port-bind failure prevents a half-started server.
@@ -358,12 +368,12 @@ Concurrency relevant to this layer:
 
 ## Configuration
 
-Environment variables read directly within this module's files:
+Environment variables read or applied by this module's files:
 
 | Var                        | Default | Effect                                                                                                                                                                                                                                     |
 | -------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `WORKER_TIMEOUT_MS`        | `30000` | `handlers/monitoring/workers.ts:23` — threshold for `ListWorkers` to mark a worker `active` vs `stale`, read through `workerTimeoutMs()` (`src/shared/workerTimeouts.ts`) like the dashboard, WS/SSE and HTTP worker views. Whole ms >= 1. |
-| `LOG_FORMAT` / `LOG_LEVEL` | unset   | `bootstrap.ts:75` — JSON mode and log level (overridden by file config if present).                                                                                                                                                        |
+| `WORKER_TIMEOUT_MS`        | `30000` | `handlers/monitoring/workers.ts:23`: threshold for `ListWorkers` to mark a worker `active` vs `stale`, read through `workerTimeoutMs()` (`src/shared/workerTimeouts.ts`) like the dashboard, WS/SSE and HTTP worker views. Whole ms >= 1. |
+| `LOG_FORMAT` / `LOG_LEVEL` | unset   | Resolved by `src/config/logging.ts` into `ResolvedConfig` (`config.logFormat`/`config.logLevel`, with file config overriding env) and applied at `bootstrap.ts:104-105`.                                                                   |
 
 Resolved-config fields consumed by `bootServer` include the existing transport,
 auth, telemetry, timeout, SQLite path, TLS, Cloud, and S3 fields plus
@@ -373,15 +383,15 @@ auth, telemetry, timeout, SQLite path, TLS, Cloud, and S3 fields plus
 [PostgreSQL 16–18 Multi-Broker Persistence](./postgres-multibroker.md), and
 [Security: TLS, Auth, CORS](./security-tls-auth.md).
 
-Input-validation limits enforced by the handlers (from `protocol.ts`): queue name must be a string, ≤256 chars and `^[a-zA-Z0-9_\-.:]+$`; job data ≤10MB; `PULL`/`PULLB` timeout `[0,60000]`; `PULLB` count `[1,1000]`; `WaitJob` timeout `[0,600000]`. Job options go through the shared `validateJobOptions` (the same validator and rules as atomic flows, embedded `Queue.add`/`addBulk` and cron templates), which refuses only what no job can run with and admits every value 2.9.10 accepted in either mode ([Job Options Validation](./job-options-validation.md)): a non-number, `NaN` or an infinity is refused (a plain numeric string counts as its number); `priority` is any finite number (grouped: `group.priority` integer `[0,2097151]`); a negative job `delay` keeps its past run time (ready at once; among equal-priority FIFO jobs, earlier run times go first, as on 2.9.10; priority and LIFO ordering still apply); `timeout` and `ttl` cannot be negative; `maxAttempts` of 1 or less runs once (`Infinity` is stored as 2,147,483,647); `stallTimeout`, `stackTraceLimit`, `keepLogs`, `sizeLimit`, `dedup.ttl` and `debounceTtl` only need to be finite; `timestamp` within ±4.32e15; `groupMaxSize` a positive safe integer; `repeat.every` positive. Durations above `MAX_JOB_DURATION_MS` (4.32e15 ms) are clamped by `normalizeJobInput`, which also stores the normalized values. `PUSH` passes the whole command. `backoff` accepts either a number (ms) or the object form `{ type, delay?, maxDelay? }` (`validateBackoffField`) — any `type` (`fixed` is fixed, anything else runs as exponential), a missing `delay` is the 1000 ms default, a given `delay` must be a finite number `>= 0`, and an optional `maxDelay` (per-job retry-delay cap; `null` = absent) must be a finite number in `[0, 1day]` (`MAX_BACKOFF_DELAY`); `PUSH`, `PUSHB` (per job, via `validatePushBatchJobs`, error `jobs[i]: ...`) and `PUSHF` validate the applicable rules. `PUSHF` additionally caps the full graph as described above. `ChangeDelay`/`MoveToDelayed` require a finite `delay` (`validateDelayArgument`; the engine keeps a negative one as a past run time, `now + delay`); `PULL`/`PULLB` `lockTtl`, `ExtendLock` `duration`, `ExtendLocks` `durations[i]` and a non-zero `JobHeartbeat` `duration` must be finite numbers, any sign, passed through as on 2.9.10 (`validateLockDuration`; `NaN`, an infinity or a string is refused before any job is claimed or lease changed). `ChangePriority` takes any finite priority (missing = 0) and normalizes `lifo` to a boolean; `Progress` is never refused (`normalizeProgress`); `Update` needs only JSON-serializable data (no size limit); `ClearLogs` applies `keepLogsArgument`. `Cron` template options, spawned `priority`/`dedup.ttl` and `repeatEvery` (at most `MAX_JOB_DURATION_MS`) are validated by `assertValidCronInput` with the same rules, and the thrown message is returned as the protocol error.
+Input-validation limits enforced by the handlers (from `protocol.ts`): queue name must be a string, ≤256 chars and `^[a-zA-Z0-9_\-.:]+$`; job data ≤10MB; `PULL`/`PULLB` timeout `[0,60000]`; `PULLB` count `[1,1000]`; `WaitJob` timeout `[0,600000]`. Job options go through the shared `validateJobOptions` (the same validator and rules as atomic flows, embedded `Queue.add`/`addBulk` and cron templates), which refuses only what no job can run with and admits every value 2.9.10 accepted in either mode ([Job Options Validation](./job-options-validation.md)): a non-number, `NaN` or an infinity is refused (a plain numeric string counts as its number); `priority` is any finite number (grouped: `group.priority` integer `[0,2097151]`); a negative job `delay` keeps its past run time (ready at once; among equal-priority FIFO jobs, earlier run times go first, as on 2.9.10; priority and LIFO ordering still apply); `timeout` and `ttl` cannot be negative; `maxAttempts` of 1 or less runs once (`Infinity` is stored as 2,147,483,647); `stallTimeout`, `stackTraceLimit`, `keepLogs`, `sizeLimit`, `dedup.ttl` and `debounceTtl` only need to be finite; `timestamp` within ±4.32e15; `groupMaxSize` a positive safe integer; `repeat.every` positive. Durations above `MAX_JOB_DURATION_MS` (4.32e15 ms) are clamped by `normalizeJobInput`, which also stores the normalized values. `PUSH` passes the whole command. `backoff` accepts either a number (ms) or the object form `{ type, delay?, maxDelay? }` (`validateBackoffField`): any `type` (`fixed` is fixed, anything else runs as exponential), a missing `delay` is the 1000 ms default, a given `delay` must be a finite number `>= 0`, and an optional `maxDelay` (per-job retry-delay cap; `null` = absent) must be a finite number in `[0, 1day]` (`MAX_BACKOFF_DELAY`); `PUSH`, `PUSHB` (per job, via `validatePushBatchJobs`, error `jobs[i]: ...`) and `PUSHF` validate the applicable rules. `PUSHF` additionally caps the full graph as described above. `ChangeDelay`/`MoveToDelayed` require a finite `delay` (`validateDelayArgument`; the engine keeps a negative one as a past run time, `now + delay`); `PULL`/`PULLB` `lockTtl`, `ExtendLock` `duration`, `ExtendLocks` `durations[i]` and a non-zero `JobHeartbeat` `duration` must be finite numbers, any sign, passed through as on 2.9.10 (`validateLockDuration`; `NaN`, an infinity or a string is refused before any job is claimed or lease changed). `ChangePriority` takes any finite priority (missing = 0) and normalizes `lifo` to a boolean; `Progress` is never refused (`normalizeProgress`); `Update` needs only JSON-serializable data (no size limit); `ClearLogs` applies `keepLogsArgument`. `Cron` template options, spawned `priority`/`dedup.ttl` and `repeatEvery` (at most `MAX_JOB_DURATION_MS`) are validated by `assertValidCronInput` with the same rules, and the thrown message is returned as the protocol error.
 
 ## Related Docs
 
-- [TCP Wire Protocol & Framing](./tcp-protocol.md) — the layer that decodes frames into `Command` and serializes `Response`.
-- [HTTP / REST / SSE / WebSocket API](./http-api.md) — the parallel transport that reuses much of the same `QueueManager` surface.
-- [Security: TLS, Auth, CORS](./security-tls-auth.md) — token resolution and `constantTimeEqual`.
-- [Client Transport](./client-transport.md) — the client side (pool, reconnect, batching) that produces these commands.
-- [Core Queue Engine](./core-queue-engine.md) and [Concurrency & Locking](./concurrency-and-locking.md) — the `QueueManager` delegate and its lock hierarchy.
-- [Job Lifecycle](./job-lifecycle.md), [Job Queries & Queue Control](./job-queries-and-control.md), [Dead Letter Queue](./dead-letter-queue.md), [Scheduler & Cron](./scheduler-and-cron.md), [Webhooks, Events & Job Logs](./webhooks-and-events.md), [Worker Registry & Management](./workers-management.md), [Stats, Metrics & Monitoring](./stats-and-monitoring.md), [Rate Limiting & Concurrency Control](./rate-limiting-and-concurrency.md), [FlowProducer & Job Dependencies](./flow-producer.md) — the feature areas the individual handler groups front.
-- [Configuration & Entrypoint](./configuration.md) — `bootServer` and the resolved config it consumes.
+- [TCP Wire Protocol & Framing](./tcp-protocol.md): the layer that decodes frames into `Command` and serializes `Response`.
+- [HTTP / REST / SSE / WebSocket API](./http-api.md): the parallel transport that reuses much of the same `QueueManager` surface.
+- [Security: TLS, Auth, CORS](./security-tls-auth.md): token resolution and `constantTimeEqual`.
+- [Client Transport](./client-transport.md): the client side (pool, reconnect, batching) that produces these commands.
+- [Core Queue Engine](./core-queue-engine.md) and [Concurrency & Locking](./concurrency-and-locking.md): the `QueueManager` delegate and its lock hierarchy.
+- [Job Lifecycle](./job-lifecycle.md), [Job Queries & Queue Control](./job-queries-and-control.md), [Dead Letter Queue](./dead-letter-queue.md), [Scheduler & Cron](./scheduler-and-cron.md), [Webhooks, Events & Job Logs](./webhooks-and-events.md), [Worker Registry & Management](./workers-management.md), [Stats, Metrics & Monitoring](./stats-and-monitoring.md), [Rate Limiting & Concurrency Control](./rate-limiting-and-concurrency.md), [FlowProducer & Job Dependencies](./flow-producer.md): the feature areas the individual handler groups front.
+- [Configuration & Entrypoint](./configuration.md): `bootServer` and the resolved config it consumes.
 - [architecture](../architecture.md), [data-model](../data-model.md).

@@ -20,8 +20,8 @@ head:
 
 ## Why an agent needs this
 
-For Claude/OpenAI/Mastra turns, start with
-[Agent SDK integrations](/guide/workflow/agent-sdks/) and the optional
+For Claude Agent SDK, OpenAI Agents SDK, Mastra, and LangGraph turns, start with
+[Agent SDKs: Claude, OpenAI, Mastra & LangGraph](/guide/workflow/agent-sdks/) and the optional
 `bunqueue/agents` journal: explicitly wire session resume, cancellation, parsed
 terminal output and stable business effect IDs. Pending remote effects require
 reconciliation; a provider's final text or a missing local result cannot prove
@@ -381,7 +381,7 @@ The offline equivalents run in CI against a mock model, so a regression is caugh
 
 ## Using a different agent SDK
 
-Everything on this page is written with the Vercel AI SDK, because it is the smallest surface to read. The pattern is not tied to it. For the same saga built on the **Claude Agent SDK** and the **OpenAI Agents SDK**, including how to journal an agent session id and how to roll back tools the model chose to call, see [Claude & OpenAI Agent SDKs](/guide/workflow/agent-sdks/).
+Everything on this page is written with the Vercel AI SDK, because it is the smallest surface to read. The pattern is not tied to it. For the same saga built on the **Claude Agent SDK**, **OpenAI Agents SDK**, **Mastra**, and **LangGraph**, including how to journal an agent session ID and roll back tools or graph resources, see [Agent SDKs: Claude, OpenAI, Mastra & LangGraph](/guide/workflow/agent-sdks/).
 
 ## Where it differs from Temporal
 

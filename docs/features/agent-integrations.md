@@ -1,5 +1,7 @@
 # Optional Agent Integrations
 
+> **Category:** Integration · **Source:** `src/agents/*.ts`
+
 `bunqueue/agents` is an optional Bun-only integration boundary in `src/agents/`.
 It imports no provider SDK, queue manager, workflow engine, or transport. Its own
 SQLite file keeps session checkpoints, redacted progress and external effect
@@ -45,7 +47,7 @@ repeated `close()` calls are safe. Every identity is a nonempty string of at mos
 | `consumeAgentTurn(source, options?)` | Consume normalized async events; return parsed output/session only on terminal success |
 | `mapClaudeMessages(messages)` | Structural Claude init/result adapter excluding raw provider payloads |
 | `runAgentEffect({ journal, executionId, stepId, callId, invoke, reconcile? })` | Atomically claim pending work, replay completed result, refuse uncertain repetition |
-| `agentEffectKey({ executionId, stepId }, callId)` | SHA-256 of JSON identity tuple, stable across retries |
+| `agentEffectKey({ executionId, stepId }, callId)` | `bq-agent-` + hex SHA-256 of JSON `[executionId, stepId, callId]`, stable across retries |
 
 The consumer accepts a structural `{ parse(value): T }` schema without provider
 imports. A journal requires explicit run/step identity. Session events commit

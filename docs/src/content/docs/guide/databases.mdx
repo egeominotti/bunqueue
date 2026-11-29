@@ -197,10 +197,15 @@ and queue refreshes) follow `pollIntervalMs` but wait at most 1 s. Both
 `leaseDurationMs` and `pollIntervalMs` accept up to 9007199254740991 ms
 (`Number.MAX_SAFE_INTEGER`). `statementTimeoutMs`, `lockTimeoutMs`, and
 `idleTransactionTimeoutMs` accept 1 to 2147483647 ms, PostgreSQL's own upper
-limit for those settings: `0`, a negative or sub-millisecond value is rejected,
-because a 1 ms `statement_timeout` would fail nearly every statement. A value out of range stops startup with an error that
-names the setting, whether it comes from the environment, the config file or
-programmatic configuration. Lease and poll values below their runtime minimum
+limit for those settings: programmatic `PostgresQueueManager` / `PostgresStorage`
+configuration throws a `RangeError` naming the setting for `0`, negative,
+sub-millisecond (`< 1`), non-finite, or `> 2147483647` values (raising `< 1` to
+1 ms would fail nearly every statement). In server mode (environment variables
+and `bunqueue.config.ts`), values above 2147483647 and misread environment
+strings such as `30s` or `1e4` stop startup with an error naming the setting,
+whereas `0`, negative, and sub-millisecond (`< 1`) values log a warning and fall
+back to the default (30,000 ms for statement and idle transaction timeouts,
+5,000 ms for lock timeout). Lease and poll values below their runtime minimum
 are still raised to that minimum.
 
 ### PostgreSQL 18 performance settings
@@ -317,10 +322,14 @@ the last row is committed away. Invalid direct retention values cannot make
 that deletion immediate: negative, non-finite, and unsafe values disable the
 policy, while finite non-negative fractions are floored to milliseconds. In the
 server's configuration, invalid config-file values and negative or unreadable
-environment/CLI values preserve the no-retention fallback with a warning.
-Environment/CLI forms that would be misread (for example `1e12`) are rejected;
-see [Configuration](/guide/configuration/) and [Environment Variables](/guide/env-vars/)
-for each input's rules.
+environment values (`BUNQUEUE_COMPLETED_RETENTION_MS`) preserve the no-retention
+fallback with a warning, while environment forms that `parseInt` would misread
+(for example `1e12` or `30s`) stop startup. The CLI flag
+`--completed-retention-ms` is parsed like a JavaScript number with `Number()`,
+so scientific notation such as `1e12` is accepted; an invalid CLI value prints a
+warning and is ignored so any config-file or environment value still applies
+(see [Configuration](/guide/configuration/) and
+[Environment Variables](/guide/env-vars/) for each input's rules).
 
 Deleting retained rows makes their SQLite pages reusable, which bounds future
 growth for a steady workload, but it does not automatically shrink a database

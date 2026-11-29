@@ -11,17 +11,17 @@ This module provides the server's outbound and inbound observability surfaces fo
 Owns:
 
 - Webhook registry (in-memory `Map<WebhookId, Webhook>`), URL validation, delivery with retries, HMAC-SHA256 signing, and per-webhook success/failure counters (`webhookManager.ts:32`).
-- The canonical webhook event vocabulary and event→webhook mapping (`webhook.ts:16`, `eventsManager.ts:216`).
+- The canonical webhook event vocabulary and event→webhook mapping (`webhook.ts:16`, `eventsManager.ts:210`).
 - In-process scalar/batch event broadcast to subscribers and event-driven
   completion waiters used by `WaitJob` (`eventsManager.ts`; the waiter
   registration, timeout and abort handling live in `completionWaiters.ts`).
-- Bounded per-job log buffers (`jobLogsManager.ts:19`).
+- Bounded per-job log buffers (`jobLogsManager.ts:20`).
 - Client-job ownership tracking (`clientOwnership.ts`) and disconnect-time release/requeue (`clientTracking.ts`).
 
 Does NOT own:
 
-- Event _emission_ — the queue engine calls `eventsManager.broadcast(...)` and operations call `webhookManager.trigger(...)`; this module never decides when a job changes state. See [Job Lifecycle](./job-lifecycle.md) and [Core Queue Engine](./core-queue-engine.md).
-- Transport/fan-out plumbing — SSE/WebSocket streaming, the `/webhooks/*` HTTP routes, and the `Stats`/`Metrics` payloads live in [HTTP / REST / SSE / WebSocket API](./http-api.md) and [Stats, Metrics & Monitoring](./stats-and-monitoring.md).
+- Event _emission_: the queue engine calls `eventsManager.broadcast(...)` and operations call `webhookManager.trigger(...)`; this module never decides when a job changes state. See [Job Lifecycle](./job-lifecycle.md) and [Core Queue Engine](./core-queue-engine.md).
+- Transport/fan-out plumbing: SSE/WebSocket streaming, the `/webhooks/*` HTTP routes, and the `Stats`/`Metrics` payloads live in [HTTP / REST / SSE / WebSocket API](./http-api.md) and [Stats, Metrics & Monitoring](./stats-and-monitoring.md).
 
 Every `EventsManager.broadcast` and `broadcastBatch` is also consumed by the
 manager-owned `QueueTelemetryJournal`. That subscriber persists a bounded per-queue
@@ -30,11 +30,11 @@ registered. Terminal completed/failed events update a separate minute-metrics
 store; retry-attempt failures stay in the journal but do not increment failed
 metrics.
 
-- Persistence — webhooks and job logs are in-memory only in the memory/SQLite
+- Persistence: webhooks and job logs are in-memory only in the memory/SQLite
   engine. PostgreSQL mode persists job logs and lifecycle events, but webhook
   definitions/delivery remain process-local. See [Persistence](./persistence.md)
   and [PostgreSQL 16–18 Multi-Broker Persistence](./postgres-multibroker.md).
-- Memory/SQLite disconnect release — `clientTracking` immediately releases eligible deliveries
+- Memory/SQLite disconnect release: `clientTracking` immediately releases eligible deliveries
   still owned by the disconnecting client under shard/processing locks, persisting
   the uncharged requeue. Renewed leases stay active to protect pooled workers;
   expiry/stall recovery handles them if heartbeats stop. Only the force-release
@@ -57,7 +57,7 @@ Internal:
 External / runtime (Bun):
 
 - `Bun.CryptoHasher('sha256', secret)` for HMAC signing (`webhookManager.ts:23`).
-- Global `fetch` + `AbortSignal.timeout(10000)` for delivery; `Bun.sleep` for retry backoff (`webhookManager.ts:144`).
+- Global `fetch` + `AbortSignal.timeout(10000)` for delivery; `Bun.sleep` for retry backoff (`webhookManager.ts:172-199`).
 
 ## Public Interface
 
@@ -140,25 +140,25 @@ function forceReleaseClientJobs(clientId, ctx): number;        // lock-free fall
 | ------------------- | ---------------------------------------------- | ------------------------------------------------------------ |
 | `AddWebhook`        | `url`, `events: string[]`, `queue?`, `secret?` | Register webhook (validates URL + events)                    |
 | `RemoveWebhook`     | `webhookId`                                    | Delete webhook                                               |
-| `ListWebhooks`      | —                                              | List webhooks + `getStats()`                                 |
+| `ListWebhooks`      | -                                              | List webhooks + `getStats()`                                 |
 | `SetWebhookEnabled` | `id`, `enabled`                                | Toggle delivery                                              |
 | `AddLog`            | `id`, `message`, `level?`                      | Append a job log line                                        |
 | `GetLogs`           | `id`, `start?`, `end?`                         | Read logs (inclusive slice)                                  |
 | `ClearLogs`         | `id`, `keepLogs?`                              | Clear / trim logs                                            |
 | `SubscribeEvents`   | `queue`, `eventTypes?`                         | Select one queue's live `JobEvent` stream on this connection |
-| `UnsubscribeEvents` | —                                              | Stop that stream without closing the connection              |
+| `UnsubscribeEvents` | -                                              | Stop that stream without closing the connection              |
 
-Command shapes: `src/domain/types/commands/monitoring.ts:3-28` (logs and webhooks) and `src/domain/types/commands/extended.ts:3-7` (`ClearLogs`). Handlers: `src/infrastructure/server/handlers/monitoring/health.ts:24-50` (`AddLog`/`GetLogs`), `src/infrastructure/server/handlers/monitoring/webhooks.ts:13-100`, and `src/infrastructure/server/handlers/monitoring/operations.ts:21-27` (`ClearLogs`). Routing: `src/infrastructure/server/handler-routes/monitoring.ts:45-87`.
+Command shapes: `src/domain/types/commands/monitoring.ts:3-28` (logs and webhooks) and `src/domain/types/commands/extended.ts:3-7` (`ClearLogs`). Handlers: `src/infrastructure/server/handlers/monitoring/health.ts:25-64` (`AddLog`/`GetLogs`), `src/infrastructure/server/handlers/monitoring/webhooks.ts:13-101`, and `src/infrastructure/server/handlers/monitoring/operations.ts:23-42` (`ClearLogs`). Routing: `src/infrastructure/server/handler-routes/monitoring.ts:52-83`.
 
 ### HTTP endpoints (thin wrappers over the TCP commands)
 
 - `GET /webhooks` · `POST /webhooks` · `DELETE /webhooks/:id` · `PUT /webhooks/:id/enabled` (`httpRouteResources.ts:85`).
-- `GET /jobs/:id/logs` · `POST /jobs/:id/logs` · `DELETE /jobs/:id/logs` (`http-routes/jobAdvanced.ts:54-75`).
+- `GET /jobs/:id/logs` · `POST /jobs/:id/logs` · `DELETE /jobs/:id/logs` (`http-routes/jobAdvanced.ts:54-76`).
 
 ### Events
 
-- **Webhook events** (`WEBHOOK_EVENTS`, `webhook.ts:16`): `job.pushed`, `job.started`, `job.completed`, `job.failed`, `job.progress`. `job.stalled` is a legacy member of the `WebhookEvent` type kept only for backward compatibility with stored webhooks — it is never emitted and is rejected on new webhooks (`webhook.ts:24`).
-- **Internal `EventType`** (`src/domain/types/queue.ts:140-156`): `pushed`, `pulled`, `completed`, `failed`, `progress`, `stalled`, `removed`, `delayed`, `duplicated`, `retried`, `waiting-children`, `drained`, `paused`, `resumed`.
+- **Webhook events** (`WEBHOOK_EVENTS`, `webhook.ts:16`): `job.pushed`, `job.started`, `job.completed`, `job.failed`, `job.progress`. `job.stalled` is a legacy member of the `WebhookEvent` type kept only for backward compatibility with stored webhooks; it is never emitted and is rejected on new webhooks (`webhook.ts:24`).
+- **Internal `EventType`** (`src/domain/types/queue.ts:144-160`): `pushed`, `pulled`, `completed`, `failed`, `progress`, `stalled`, `removed`, `delayed`, `duplicated`, `retried`, `waiting-children`, `drained`, `paused`, `resumed`.
 - **TCP event envelope**: `{ type: 'event', event: JobEvent }`, sent only to
   authenticated connections subscribed to `event.queue`. The frame is encoded
   once per event and written to that queue's subscribers in connection order,
@@ -198,7 +198,7 @@ interface Webhook {
 }
 
 interface WebhookPayload {
-  // webhook.ts:66 — the JSON POST body
+  // webhook.ts:66 (the JSON POST body)
   event: WebhookEvent;
   timestamp: number;
   jobId: string;
@@ -209,7 +209,7 @@ interface WebhookPayload {
 }
 
 interface JobEvent {
-  // src/domain/types/queue.ts:159-173 — internal broadcast shape
+  // src/domain/types/queue.ts:163-177 (internal broadcast shape)
   eventType: EventType;
   queue: string;
   jobId: string;
@@ -229,7 +229,7 @@ interface JobLogEntry {
 } // src/domain/types/worker.ts:63-67
 ```
 
-> Note: `src/domain/types/queue.ts:175-181` also declares a second, unused `Webhook` interface (with `EventType[]` events). The authoritative type used by `WebhookManager` is the one in `src/domain/types/webhook.ts`.
+> Note: `src/domain/types/queue.ts:180-186` also declares a second, unused `Webhook` interface (with `EventType[]` events). The authoritative type used by `WebhookManager` is the one in `src/domain/types/webhook.ts`.
 
 ## Business Logic / Control Flow
 
@@ -238,10 +238,10 @@ interface JobLogEntry {
 1. The queue engine builds a `JobEvent` and calls `eventsManager.broadcast(...)`.
    `PUSHB`, `PULLB`, and `ACKB` instead build an ordered array and call
    `broadcastBatch(...)`.
-2. `broadcast` computes `hasSubscribers`, `hasWebhooks` (`webhookManager.hasEnabledWebhooks()`), and `hasWaiters` (only for `Completed`). **Fast path:** if all three are false it returns immediately, doing zero work (`eventsManager.ts:130`).
-3. Subscribers are invoked in a try/catch — a throwing subscriber is swallowed so one bad listener can't break the fan-out (`eventsManager.ts:135`).
+2. `broadcast` computes `hasSubscribers`, `hasWebhooks` (`webhookManager.hasEnabledWebhooks()`), and `hasWaiters` (only for `Completed`). **Fast path:** if all three are false it returns immediately, doing zero work (`eventsManager.ts:124-127`).
+3. Subscribers are invoked in a try/catch; a throwing subscriber is swallowed so one bad listener can't break the fan-out (`eventsManager.ts:131-137`).
 4. For `Completed`, all completion waiters for that `jobId` are resolved with the event and the map entry deleted (`notifyCompletionWaiters`). A `waitForJobOutcome` waiter resolves `{ completed: true, fromEvent: true, result: event.data }`: the event's `data` is the job's return value on every completion path (single `ACK` in `operations/ack/completion.ts`, `ACKB` with results in `ackHelpers.ts` `finalizeBatchAck`, where `ACKB` without results carries `undefined` and stores none, and a stall-retried late `ACK` in `queue-manager/delivery.ts`), so the waiter gets the result even for a job removed on completion, which keeps it nowhere else (issue #155). Both `broadcast` and `broadcastBatch` hand the event over.
-5. If webhooks are enabled, `mapEventToWebhook` translates the `EventType` (`pushed→job.pushed`, `pulled→job.started`, `completed→job.completed`, `failed→job.failed`; everything else → `null`/no webhook) and calls `webhookManager.trigger(...)` fire-and-forget (`eventsManager.ts:197`).
+5. If webhooks are enabled, `mapEventToWebhook` translates the `EventType` (`pushed→job.pushed`, `pulled→job.started`, `completed→job.completed`, `failed→job.failed`; everything else → `null`/no webhook) and calls `webhookManager.trigger(...)` fire-and-forget (`eventsManager.ts:191-233`).
 
 The optional batch callback is an internal optimization used by the telemetry
 journal and by the TCP event bridge. It receives the array once; regular subscribers are still called once
@@ -271,17 +271,17 @@ terminal; the client job waits skip `failed` events whose `terminal` is
 `false`, re-read the job on `stalled` and `removed`, and re-read periodically
 for the moves without a job event (see [Client SDK: Queue](./client-queue-sdk.md)).
 
-`job.progress` is broadcast to internal subscribers, including the telemetry journal and live queue-event transports, by `updateJobProgress`. Because `mapEventToWebhook` intentionally has no progress mapping, the same operation separately calls `webhookManager.trigger('job.progress', ...)` (`src/application/operations/jobManagement.ts:170-188`).
+`job.progress` is broadcast to internal subscribers, including the telemetry journal and live queue-event transports, by `updateJobProgress`. Because `mapEventToWebhook` intentionally has no progress mapping, the same operation separately calls `webhookManager.trigger('job.progress', ...)` (`src/application/operations/jobManagement.ts:79-123`).
 
 ### Webhook delivery
 
-1. `trigger` builds the `WebhookPayload`, filters webhooks by `enabled && events.includes(event) && (queue === null || queue === eventQueue)`, then fires each `sendWebhook` fire-and-forget (`webhookManager.ts:115`).
-2. `sendWebhook` POSTs JSON with headers `Content-Type: application/json`, `X-Webhook-Event`, `X-Webhook-Timestamp`, and — if a secret is set — `X-Webhook-Signature` = hex HMAC-SHA256 of the body (`webhookManager.ts:128`).
+1. `trigger` builds the `WebhookPayload`, filters webhooks by `enabled && events.includes(event) && (queue === null || queue === eventQueue)`, then fires each `sendWebhook` fire-and-forget (`webhookManager.ts:127-151`).
+2. `sendWebhook` POSTs JSON with headers `Content-Type: application/json`, `X-Webhook-Event`, `X-Webhook-Timestamp`, and (if a secret is set) `X-Webhook-Signature` = hex HMAC-SHA256 of the body (`webhookManager.ts:154-210`).
 3. Up to `maxRetries` attempts (the count includes the first try), taken from the delivery policy in effect when the delivery starts. A 2xx response sets `lastTriggered`, increments `successCount`, emits `webhook:fired`, and returns. Non-2xx or thrown errors record `lastError`; between attempts it sleeps `retryDelayMs * (attempt + 1)` (linear backoff; `Bun.sleep` honours any validated delay). After exhausting retries it increments `failureCount`, emits `webhook:failed`, and throws (the throw is caught by the fire-and-forget caller).
 
 ### Job logs
 
-`addJobLog` returns `false` if the job isn't in `jobIndex` (so logs can't be added to unknown/evicted jobs). Otherwise it appends `createLogEntry(message, level)` and trims the per-job array to the most recent `maxLogsPerJob` entries via `splice` (`jobLogsManager.ts:19-37`). `GetLogs` returns the full array unless `start`/`end` are supplied, in which case it slices `[start .. end]` inclusive and still reports the untrimmed `count` (`handlers/monitoring/health.ts:39-50`). `clearJobLogs` deletes the entry entirely when `keepLogs` is unset/≤0, else keeps the most recent N (`jobLogsManager.ts:46-56`).
+`addJobLog` returns `false` if the job isn't in `jobIndex` (so logs can't be added to unknown/evicted jobs). Otherwise it appends `createLogEntry(message, level)` and trims the per-job array to the most recent `maxLogsPerJob` entries via `splice` (`jobLogsManager.ts:19-40`). `GetLogs` returns the full array unless `start`/`end` are supplied, in which case it slices `[start .. end]` inclusive and still reports the untrimmed `count` (`handlers/monitoring/health.ts:44-64`). `clearJobLogs` deletes the entry entirely when `keepLogs` is unset/≤0, else keeps the most recent N (`jobLogsManager.ts:47-60`).
 
 ### Client tracking & disconnect release
 
@@ -293,7 +293,7 @@ transactional/session implementation is described in Concurrency & Locking.
 - **One owner per delivery.** `registerClientJob` detaches any previous owner of the job before recording the new one. `unregisterClientJob` removes only the caller's own claim, so a late outcome handled on one connection cannot detach a newer delivery owned by another.
 - **Every delivery-ending transition detaches the owner** (`detachClientJob`): stall retry/DLQ (`handleStalledJob`, which cleanup's orphan recovery also uses), lock expiration (`processExpiredLockInner`), processing timeout (`retireTimedOutGeneration`), management claims (`releaseClaimedJobOwnership`: move to wait/delayed/waiting-children, discard), a stale-lease replacement in `createLock`, disconnect release itself (`releaseJobToQueue`) and obliterate. Before this, stall and orphan recovery and lock expiration left the job in the silent connection's set; when that connection finally closed, `releaseClientJobs` released the job's new delivery owned by another client and it ran twice (`test/repro-recovered-job-stale-client-release.test.ts`, `test/client-ownership-recovery.test.ts`).
 - **Pruning.** An ACK/FAIL sent on another pooled connection than the pull unregisters the sender, not the owner. Cleanup's `pruneEndedClientDeliveries` drops every record whose delivery ended (its `jobIndex` entry is no longer the registered one), so with SQLite or in-memory storage ownership is bounded by live deliveries plus at most one cleanup interval of ended ones. Only a record whose current `jobIndex` entry is the registered processing delivery survives, so a registration that arrives after its delivery ended is pruned too. **PostgreSQL limitation:** PostgreSQL mode runs no cleanup and keeps no local `jobIndex`, so a record left by an outcome sent on another pooled connection lives until the pulling connection closes, as `clientJobs` entries already did.
-- On disconnect, the TCP server calls `releaseClientJobsWithRetry` (3 attempts, exponential backoff 100/200/400 ms) → `releaseClientJobs`; on persistent lock failure it falls back to `forceReleaseClientJobs` (`src/infrastructure/server/tcp/connections.ts:97-125`, retry loop in `src/infrastructure/server/tcp/clientRelease.ts:4-22`). SSE disconnect calls `releaseClientJobs` directly (`sseHandler.ts:248-253`).
+- On disconnect, the TCP server calls `releaseClientJobsWithRetry` (3 attempts, exponential backoff 100/200/400 ms) → `releaseClientJobs`; on persistent lock failure it falls back to `forceReleaseClientJobs` (`src/infrastructure/server/tcp/connections.ts:115-146`, retry loop in `src/infrastructure/server/tcp/clientRelease.ts:4-22`). SSE disconnect calls `releaseClientJobs` directly (`sseHandler.ts:258-264`).
 - `releaseClientJobs` runs in three phases: (1) collect lock-free, keeping only `processing` jobs that pass `isReleasable` (the client owns the current delivery and its lock, if any, has `renewalCount === 0`); (2) group by processing shard then queue shard; (3) acquire **shardLock → processingLock**, re-run `isReleasable` against the locked state and call `releaseJobToQueue` (`clientTracking.ts`). A stale registration (for example one a future transition forgot to detach) therefore cannot release a later delivery owned by another worker.
 - `releaseJobToQueue` removes the job from the processing shard, deletes its lock, detaches its ownership, releases concurrency/uniqueKey/groupId resources, then either **discards** cron `preventOverlap` jobs (uniqueKey `cron:*` → deleted, not requeued, fixing the #73 "starts right away on reconnect" bug) or re-queues it with `startedAt=null` and re-indexed as `{ type: 'queue' }`.
 - **The release is persisted.** Still under the shard and processing locks, `releaseJobToQueue` calls `SqliteStorage.markReleased(job)`: the row gets the queued state the live broker holds the job in (`queuedJobState`: `delayed` when `runAt > now`, else `prioritized` for `priority > 0`, else `waiting`), `started_at = NULL`, and unchanged `attempts`/`stall_count`. A job still in the WriteBuffer gets the same state through `setPendingState`, so its later insert is not `active`. Before this, the release lived only in memory: SQLite kept `active`, and startup recovery (`recoverActiveJobs`) charged an attempt and a stall the live broker never charged, sending an `attempts: 1` job to the DLQ after a restart (`test/client-release-persistence.test.ts`, `test/repro-sigterm-active-jobs-penalized.test.ts`). A failed write is logged (`Failed to persist released job`, with `jobId`/`queue`/`error`) and leaves the in-memory release in place; both callers share `persistRelease` (`operations/releasePersistence.ts`). The pull handoff's `requeueJob` (a dequeued job whose delivery is cancelled, or whose `pulled` publication throws after `markActive` stored it `active`) persists the same way, and drops the `active` timeline entry its dequeue appended (matched by `startedAt`), since no worker received the job (`test/pull-handoff-requeue-persistence.test.ts`).
@@ -306,8 +306,8 @@ The following lock/heartbeat mechanics describe the memory/SQLite
 below.
 
 - `releaseClientJobs` follows the project lock hierarchy: **shardLocks before processingLocks** (`clientTracking.ts`). Reads (phase 1) are lock-free; the release decision is repeated and the mutations happen under both locks.
-- The `renewalCount > 0` guard prevents a **double-execute** race: with a pooled client, heartbeats travel on a different connection than the one that pulled, so the pulling socket closing does not mean the worker died — such jobs are left for lock-expiry/stall detection to reclaim (`isReleasable`, `clientTracking.ts`).
-- `forceReleaseClientJobs` is intentionally lock-free and acts only on deliveries the client still owns (`ownsCurrentDelivery`): for each it drops `jobLocks[jobId]` (no stale token survives the disconnect) and sets `lastHeartbeat = 0` and `startedAt = 0` so the stall detector's grace gate passes on its next eligible tick. A job recovered from the client and delivered again keeps the new owner's lock and timers. It accepts that a concurrent stall/lock-expiry path may mutate the same job — worst case the write lands on an object no longer in the map (wasted, never corrupting) (`clientTracking.ts`).
+- The `renewalCount > 0` guard prevents a **double-execute** race: with a pooled client, heartbeats travel on a different connection than the one that pulled, so the pulling socket closing does not mean the worker died; such jobs are left for lock-expiry/stall detection to reclaim (`isReleasable`, `clientTracking.ts`).
+- `forceReleaseClientJobs` is intentionally lock-free and acts only on deliveries the client still owns (`ownsCurrentDelivery`): for each it drops `jobLocks[jobId]` (no stale token survives the disconnect) and sets `lastHeartbeat = 0` and `startedAt = 0` so the stall detector's grace gate passes on its next eligible tick. A job recovered from the client and delivered again keeps the new owner's lock and timers. It accepts that a concurrent stall/lock-expiry path may mutate the same job; worst case the write lands on an object no longer in the map (wasted, never corrupting) (`clientTracking.ts`).
 - `releaseClientJobs` drops the client (`dropClient`: its `clientJobs` set and only its own owner records) in a `finally` block even on mid-flight lock failure, preventing an unbounded leak across disconnects that hit lock timeouts (`clientTracking.ts`).
 
 The PostgreSQL adapter uses durable lease ownership. Disconnect release
@@ -331,7 +331,7 @@ leases, using the same dependency-protected cron discard check.
 - **Egress boundary:** registration checks URL hostname text, without DNS
   resolution; delivery does not validate redirect destinations as an egress
   policy. Use trusted webhook registrations and network egress controls.
-- **SSRF protection:** `validateWebhookUrl` (on by default; disabled via `validateUrls: false`) rejects non-http(s) schemes, URLs > 2048 chars, localhost variants, private IPv4 (`10.*`, `172.16–31.*`, `192.168.*`), link-local `169.254.*`, `0.*`, `127.*`, **IPv4-mapped / IPv4-compatible IPv6** whose embedded IPv4 is loopback/private (`extractMappedIpv4` unwraps the dotted `::ffff:127.0.0.1`, the URL-parser-normalized hex form `[::ffff:7f00:1]`, **and** the deprecated `::`-prefixed compatible form `[::127.0.0.1]`/`[::7f00:1]` before the octet check), **IPv6 ULA `fc00::/7` and link-local `fe80::/10`** plus the unspecified `::` (`checkBlockedIpv6`), and cloud-metadata hosts (`169.254.169.254`, `metadata.google.internal`, `*.internal`) (`webhookValidation.ts:42`).
+- **SSRF protection:** `validateWebhookUrl` (on by default; disabled via `validateUrls: false`) rejects non-http(s) schemes, URLs > 2048 chars, localhost variants, private IPv4 (`10.*`, `172.16–31.*`, `192.168.*`), link-local `169.254.*`, `0.*`, `127.*`, **IPv4-mapped / IPv4-compatible IPv6** whose embedded IPv4 is loopback/private (`extractMappedIpv4` unwraps the dotted `::ffff:127.0.0.1`, the URL-parser-normalized hex form `[::ffff:7f00:1]`, **and** the deprecated `::`-prefixed compatible form `[::127.0.0.1]`/`[::7f00:1]` before the octet check), **IPv6 ULA `fc00::/7` and link-local `fe80::/10`** plus the unspecified `::` (`checkBlockedIpv6`), and cloud-metadata hosts (`169.254.169.254`, `metadata.google.internal`, `*.internal`) (`webhookValidation.ts:93-131`).
 - **Dead-event rejection:** `AddWebhook` rejects events not in `WEBHOOK_EVENTS`, so a webhook can't be created against an event that would silently never fire (`handlers/monitoring/webhooks.ts:13-29`).
 - **Delivery is best-effort / fire-and-forget:** failures are logged and counted
   but never block job processing. There is no persistent retry queue, and
@@ -339,7 +339,7 @@ leases, using the same dependency-protected cron discard check.
   they are lost on broker restart.
 - **Fixed 10 s per-request timeout** via `AbortSignal.timeout(10000)`; linear (not exponential) inter-attempt backoff.
 - **`hasEnabledWebhooks` / `getStats` are O(1)** thanks to the `enabledCount` running counter maintained in `add`/`remove`/`setEnabled` (`webhookManager.ts:39`).
-- **Completion-waiter memory safety:** `waitForJobCompletion` and `waitForJobOutcome` share `awaitCompletion` (`completionWaiters.ts`), which registers a timer that, on timeout or abort, marks the waiter `cancelled`, removes it from its set, and deletes empty sets — preventing a leak when `WaitJob` times out without completion. `clear()` resolves all outstanding non-cancelled waiters on shutdown, without an event: `waitForJobCompletion` resolves `true` and `waitForJobOutcome` resolves `{ completed: true, fromEvent: false }`. `QueueManager.waitForJobResult` preserves its legacy fallback: it reads the stored result (`getResultAsync`) only while the ID remains in `completedJobs`; otherwise it returns `undefined`. Shutdown clears this cache synchronously before promise callbacks run, so released waiters never query a closed SQLite database. A manual `clear()` with a cached completion still reads a result evicted from the result cache; cold SQLite completions remain available through normal completion queries, independently of this release fallback.
+- **Completion-waiter memory safety:** `waitForJobCompletion` and `waitForJobOutcome` share `awaitCompletion` (`completionWaiters.ts`), which registers a timer that, on timeout or abort, marks the waiter `cancelled`, removes it from its set, and deletes empty sets, preventing a leak when `WaitJob` times out without completion. `clear()` resolves all outstanding non-cancelled waiters on shutdown, without an event: `waitForJobCompletion` resolves `true` and `waitForJobOutcome` resolves `{ completed: true, fromEvent: false }`. `QueueManager.waitForJobResult` preserves its legacy fallback: it reads the stored result (`getResultAsync`) only while the ID remains in `completedJobs`; otherwise it returns `undefined`. Shutdown clears this cache synchronously before promise callbacks run, so released waiters never query a closed SQLite database. A manual `clear()` with a cached completion still reads a result evicted from the result cache; cold SQLite completions remain available through normal completion queries, independently of this release fallback.
 - **WaitJob registration race:** the handler temporarily subscribes to the matching job's `Completed` event before its first asynchronous job lookup. A completion observed during a job or completion read takes precedence over that read, including an `undefined` result and jobs removed with result retention disabled. A completed snapshot also requires confirmation through the current completion lookup: if its custom ID has been reused, the handler waits for the current generation, or reports a missing job after removal. For an unfinished job, it registers the abortable completion waiter before removing the temporary subscription, with no asynchronous gap between those operations. Every return or thrown read releases the temporary subscription; a finished hold also aborts its waiter. This preserves missing-job errors and shutdown result fallback while preventing a completion between the initial read and waiter registration from becoming a false timeout.
 - **Wait timeout validation:** this is the public `QueueManager.waitForJobCompletion` path and `QueueManager.waitForJobResult` (TCP/HTTP `WaitJob` validate 0..600000 and MCP 100..30000 before calling them; `waitForJobResult` names itself in the error). `timeoutMs` must be a finite number >= 0: `0` resolves `false` on the next tick, and a timeout above 2^31 - 1 ms is honoured through `safeTimeout`. NaN, a negative value, `Infinity` (a waiter that could outlive any job) or a non-number throws a `RangeError`/`TypeError` synchronously, before a waiter is registered: `QueueManager.waitForJobCompletion: timeoutMs must be a finite number of milliseconds >= 0 (got NaN)`. Before, each of these resolved `false` after about 1 ms while the job was still running (`test/repro-server-runtime-wait.test.ts`). The check is a few comparisons on a path that already allocates a promise, closures and a timer.
 - **Subscriber isolation:** exceptions thrown by scalar or batch subscribers
@@ -375,17 +375,17 @@ config-file keys `webhooks.maxRetries` and `webhooks.retryDelay` are ignored, as
 they always were, with a startup warning naming the env var to use. A delivery in
 flight keeps the policy it started with.
 
-Options (not env): `WebhookManager({ validateUrls })` — defaults ON; wired from `config.validateWebhookUrls` in `queue-manager/state.ts`. Job-log bounds: `maxLogsPerJob = 100`, `maxJobLogs = 10_000` (config default). Webhook fetch timeout is a hardcoded 10 000 ms.
+Options (not env): `WebhookManager({ validateUrls })` defaults ON, wired from `config.validateWebhookUrls` in `queue-manager/state.ts`. Job-log bounds: `maxLogsPerJob = 100`, `maxJobLogs = 10_000` (config default). Webhook fetch timeout is a hardcoded 10 000 ms.
 
 ## Related Docs
 
-- [Job Lifecycle (push / pull / ack / fail)](./job-lifecycle.md) — where events originate and where client jobs are registered/unregistered.
-- [Stats, Metrics & Monitoring](./stats-and-monitoring.md) — consumes `EventsManager` subscribers for live counters.
-- [HTTP / REST / SSE / WebSocket API](./http-api.md) — `/webhooks/*` and `/jobs/:id/logs` routes; SSE fan-out with 0-client early-return.
-- [Background Tasks](./background-tasks.md) — stall detector that completes `clientTracking`'s force-release recovery.
-- [Concurrency & Locking](./concurrency-and-locking.md) — the shard→processing lock order used by `releaseClientJobs`.
-- [Rate Limiting & Concurrency Control](./rate-limiting-and-concurrency.md) — the resources released on disconnect.
-- [PostgreSQL 16–18 Multi-Broker Persistence](./postgres-multibroker.md) — durable
+- [Job Lifecycle (push / pull / ack / fail)](./job-lifecycle.md): where events originate and where client jobs are registered/unregistered.
+- [Stats, Metrics & Monitoring](./stats-and-monitoring.md): consumes `EventsManager` subscribers for live counters.
+- [HTTP / REST / SSE / WebSocket API](./http-api.md): `/webhooks/*` and `/jobs/:id/logs` routes; SSE fan-out with 0-client early-return.
+- [Background Tasks](./background-tasks.md): stall detector that completes `clientTracking`'s force-release recovery.
+- [Concurrency & Locking](./concurrency-and-locking.md): the shard→processing lock order used by `releaseClientJobs`.
+- [Rate Limiting & Concurrency Control](./rate-limiting-and-concurrency.md): the resources released on disconnect.
+- [PostgreSQL 16–18 Multi-Broker Persistence](./postgres-multibroker.md): durable
   events/logs and cross-broker lease release/fencing.
-- [bunqueue Cloud Dashboard Integration](./cloud-integration.md) — consumer of `setDashboardEmit` events.
+- [bunqueue Cloud Dashboard Integration](./cloud-integration.md): consumer of `setDashboardEmit` events.
 - [architecture](../architecture.md) · [data-model](../data-model.md)

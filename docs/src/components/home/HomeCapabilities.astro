@@ -1,0 +1,285 @@
+---
+import '../../styles/home-capabilities.css';
+import { Code } from '@astrojs/starlight/components';
+
+const features = [
+  {
+    id: 'retries',
+    label: 'Retries & DLQ',
+    state: 'retry',
+    summary: 'Back off automatically, inspect failures, and replay them safely.',
+    points: [
+      'Fixed or exponential retry backoff with per-job maxDelay and timeout.',
+      'Exhausted jobs move to a filterable Dead Letter Queue with attempt history.',
+      'Optional automatic DLQ redelivery that survives SQLite and PostgreSQL restarts.',
+    ],
+    href: '/guide/dlq/',
+    link: 'Retries and Dead Letter Queue',
+    code: `await queue.add('charge-card', { orderId: 'ord_42' }, {
+  attempts: 5,
+  backoff: { type: 'exponential', delay: 1_000, maxDelay: 60_000 },
+  timeout: 15_000,
+});
+
+// Inspect exhausted jobs and replay one or all entries
+const dead = await queue.getDlqAsync({ limit: 20 });
+if (dead[0]) await queue.retryDlqAsync(dead[0].job.id);`,
+  },
+  {
+    id: 'cron',
+    label: 'Delays & Cron',
+    state: 'delayed',
+    summary: 'Schedule one-off delayed jobs or recurring timezone-aware crons.',
+    points: [
+      'Millisecond delays held in an indexed priority heap until due.',
+      'Named repeatable schedules via upsertJobScheduler with IANA timezones.',
+      'Update or remove schedules dynamically without redeploying workers.',
+    ],
+    href: '/guide/cron/',
+    link: 'Cron and job schedulers',
+    code: `// Run once after 10 minutes
+await queue.add('follow-up', { userId: 7 }, { delay: 600_000 });
+
+// Named cron schedule in an IANA timezone
+await queue.upsertJobScheduler(
+  'daily-digest',
+  { pattern: '0 9 * * *', tz: 'Europe/Rome' },
+  { name: 'send-digest', data: { kind: 'daily' } }
+);`,
+  },
+  {
+    id: 'limits',
+    label: 'Limits, Groups & Dedup',
+    state: 'waiting',
+    summary: 'Protect downstream APIs and keep one noisy tenant from starving others.',
+    points: [
+      'Per-queue global rate limits and concurrency caps enforced by the broker.',
+      'Per-tenant FIFO groups with round-robin fairness and group depth limits.',
+      'Idempotent custom job IDs and TTL deduplication keys.',
+    ],
+    href: '/guide/rate-limiting/',
+    link: 'Rate limits, groups and dedup',
+    code: `queue.setGlobalRateLimit(200, 1_000); // 200 jobs/sec across workers
+queue.setGlobalConcurrency(32);
+
+await queue.add('sync-webhook', payload, {
+  priority: 10,
+  group: { id: 'tenant-acme', maxSize: 500 },
+  deduplication: { id: \`evt:\${payload.id}\`, ttl: 60_000 },
+});`,
+  },
+  {
+    id: 'flows',
+    label: 'Parent-Child Flows',
+    state: 'completed',
+    summary: 'Run child jobs in parallel, then wake the parent with their results.',
+    points: [
+      'Declare multi-level dependency trees atomically with FlowProducer.',
+      'Parent stays in waiting-children until every child succeeds.',
+      'Read all child return values inside the parent via getChildrenValues().',
+    ],
+    href: '/guide/flow/',
+    link: 'FlowProducer guide',
+    code: `import { FlowProducer } from 'bunqueue/client';
+
+const flow = new FlowProducer({ embedded: true });
+await flow.add({
+  name: 'build-report',
+  queueName: 'reports',
+  data: { month: '2026-11' },
+  children: [
+    { name: 'fetch-sales', queueName: 'reports', data: { source: 'sales' } },
+    { name: 'fetch-costs', queueName: 'reports', data: { source: 'costs' } },
+  ],
+});
+// In the parent worker: const results = await job.getChildrenValues();`,
+  },
+  {
+    id: 'workflows',
+    label: 'Durable Workflows',
+    state: 'active',
+    summary: 'Multi-step sagas with automatic rollback and human approval signals.',
+    points: [
+      'Typed step outputs flow automatically into ctx.steps.<name>.',
+      'Compensate handlers unwind completed steps in reverse order on failure.',
+      'Pause runs indefinitely with waitFor() for human or webhook approvals.',
+    ],
+    href: '/guide/workflow/',
+    link: 'Workflow Engine guide',
+    code: `import { Workflow, Engine } from 'bunqueue/workflow';
+
+const checkout = new Workflow<{ orderId: string; amount: number }>('checkout')
+  .step('charge', async (ctx) => chargeCard(ctx.input), {
+    retry: 2,
+    compensate: async (ctx) => refundCard(ctx.steps.charge.txId),
+  })
+  .waitFor('approval', { timeout: 86_400_000 })
+  .step('ship', async (ctx) => dispatchShipment(ctx.input.orderId));
+
+const engine = new Engine({ embedded: true });
+engine.register(checkout);
+await engine.start('checkout', { orderId: 'ord_42', amount: 4900 });`,
+  },
+  {
+    id: 'ops',
+    label: 'Durability & Ops',
+    state: 'completed',
+    summary: 'Crash recovery, stall detection, metrics, webhooks, TLS, and backups.',
+    points: [
+      'Mark critical jobs durable: true to bypass the SQLite write buffer.',
+      'Automatic lock-based heartbeats and stall recovery when workers crash.',
+      'Native Prometheus metrics, SSE streams, HMAC webhooks, TLS, and S3 backups.',
+    ],
+    href: '/guide/production/',
+    link: 'Running in production',
+    code: `// Bypass the write buffer for critical jobs
+await queue.add('payout', { transferId: 'tr_99' }, { durable: true });
+
+// Built-in HTTP server endpoints on :6790
+// GET /health      -> liveness and storage readiness
+// GET /prometheus  -> queue depths, throughput and latency histograms
+// GET /events      -> real-time SSE job lifecycle stream`,
+  },
+];
+
+const stages = [
+  {
+    state: 'waiting',
+    stage: 'Before it runs',
+    title: 'Control what runs next.',
+    body: 'Priorities, delayed jobs, rate limits, concurrency caps, deduplication and FIFO groups.',
+    href: '/guide/queue/',
+    link: 'Queue controls',
+  },
+  {
+    state: 'active',
+    stage: 'While it runs',
+    title: 'See what is happening.',
+    body: 'Progress updates, lock heartbeats, stall detection, Prometheus metrics, SSE events, web dashboard and MCP tools.',
+    href: '/guide/monitoring/',
+    link: 'Monitoring and operations',
+  },
+  {
+    state: 'retry',
+    stage: 'When it fails',
+    title: 'Recover cleanly.',
+    body: 'Exponential backoff retries, stall recovery and a Dead Letter Queue you can filter and replay.',
+    href: '/guide/worker/errors/',
+    link: 'Retries and recovery',
+  },
+  {
+    state: 'completed',
+    stage: 'After it completes',
+    title: 'Coordinate what comes next.',
+    body: 'Parent-child flows resume once children finish, crons queue the next run, and workflows orchestrate multi-step sagas.',
+    href: '/guide/flow/',
+    link: 'Flows and workflows',
+  },
+];
+---
+
+<section class="home-section home-caps" id="capabilities" aria-labelledby="features-title">
+  <div class="home-section-intro">
+    <h2 id="features-title">Everything a production queue needs.</h2>
+    <p>
+      Start with a queue and a worker, then turn on retries, schedules, rate limits, flows, or
+      durable workflows as your workload grows. Every feature is built in.
+    </p>
+  </div>
+
+  <div class="home-caps-explorer" data-caps-explorer>
+    <div class="home-caps-rail" role="tablist" aria-label="bunqueue capabilities">
+      {features.map((item, i) => (
+        <button
+          type="button"
+          role="tab"
+          id={`cap-tab-${item.id}`}
+          aria-selected={i === 0 ? 'true' : 'false'}
+          aria-controls={`cap-panel-${item.id}`}
+          tabindex={i === 0 ? 0 : -1}
+          data-cap-tab={item.id}
+          data-state={item.state}
+        >
+          <span class="home-cap-dot" aria-hidden="true"></span>
+          <span>{item.label}</span>
+        </button>
+      ))}
+    </div>
+
+    <div class="home-caps-stage">
+      {features.map((item, i) => (
+        <div
+          role="tabpanel"
+          id={`cap-panel-${item.id}`}
+          aria-labelledby={`cap-tab-${item.id}`}
+          hidden={i !== 0}
+          data-cap-panel={item.id}
+          class="home-cap-panel"
+        >
+          <div class="home-cap-info">
+            <h3>{item.summary}</h3>
+            <ul class="home-cap-points" role="list">
+              {item.points.map((point) => (
+                <li>{point}</li>
+              ))}
+            </ul>
+            <a class="home-text-link" href={item.href}>{item.link} →</a>
+          </div>
+          <div class="home-cap-code">
+            <Code code={item.code} lang="typescript" />
+          </div>
+        </div>
+      ))}
+    </div>
+  </div>
+
+  <ol class="home-lifecycle" role="list">
+    {stages.map((item) => (
+      <li data-state={item.state}>
+        <span class="home-lifecycle-stage">{item.stage}</span>
+        <h3>{item.title}</h3>
+        <p>{item.body}</p>
+        <a class="home-text-link" href={item.href}>{item.link}</a>
+      </li>
+    ))}
+  </ol>
+
+  <p class="home-note">
+    Official clients share the Queue/Worker/Flow core. Check the
+    <a href="/guide/sdks/#query-control-and-operations">SDK capability matrix</a> for language-specific APIs.
+  </p>
+</section>
+
+<script>
+  const explorer = document.querySelector('[data-caps-explorer]');
+  if (explorer) {
+    const tabs = [...explorer.querySelectorAll<HTMLButtonElement>('[data-cap-tab]')];
+    const panels = [...explorer.querySelectorAll<HTMLElement>('[data-cap-panel]')];
+
+    const select = (id: string, focus = false) => {
+      for (const tab of tabs) {
+        const active = tab.dataset.capTab === id;
+        tab.setAttribute('aria-selected', String(active));
+        tab.tabIndex = active ? 0 : -1;
+        if (active && focus) tab.focus();
+      }
+      for (const panel of panels) {
+        panel.hidden = panel.dataset.capPanel !== id;
+      }
+    };
+
+    tabs.forEach((tab, idx) => {
+      tab.addEventListener('click', () => select(tab.dataset.capTab!));
+      tab.addEventListener('keydown', (e) => {
+        let next: number | null = null;
+        if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (idx + 1) % tabs.length;
+        else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = (idx - 1 + tabs.length) % tabs.length;
+        else if (e.key === 'Home') next = 0;
+        else if (e.key === 'End') next = tabs.length - 1;
+        if (next === null) return;
+        e.preventDefault();
+        select(tabs[next].dataset.capTab!, true);
+      });
+    });
+  }
+</script>

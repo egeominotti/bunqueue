@@ -205,7 +205,14 @@ engine.register(orderFlow);
 
 This applies whether the child finished or not. A child that FAILED is rolled back through its own unwind too, and the parent's `sub:` record is settled `failed` rather than left in flight, so a dashboard never shows a child still running under a parent that has already stopped.
 
-If the child parks in `compensation-stuck`, the parent inherits it and parks too, rather than reporting a clean rollback over a half-undone child. The parent's `rollbackStatus` reads `stuck` and its `failureReason` names the child and the two ways out, `resumeCompensation` and `abandonCompensation`. Resuming the parent reaches the child: the retry is forwarded, so the child's failed reversal is attempted again and the whole saga can finish from one call.
+If the child parks in `compensation-stuck`, the parent inherits it and parks too, rather than reporting a clean rollback over a half-undone child. The parent's `rollbackStatus` reads `stuck`, and where the park details land depends on when the child parked:
+
+- If the child itself failed and parked while the parent was polling `.subWorkflow()`, the parent's `failureReason` names the child and the two ways out (`resumeCompensation` and `abandonCompensation`).
+- If a completed child parks later during the parent's rollback (as in the example above), `parent.failureReason` keeps the parent step's error (`confirmation failed`), while `parent.steps['sub:<name>'].compensation.error` records `child "<name>" (<id>) parked mid-rollback`.
+
+Resuming the parent reaches the child: the retry is forwarded, so the child's failed reversal is attempted again and the whole saga can finish from one call.
+
+If a `subWorkflow` child declared its own `.pivot()` and committed past it before the parent failed, unwinding that child fails with `child "<name>" (<id>) is committed past its pivot; nothing was rolled back` (an internal `CommittedChildError`). The parent's unwind halts at that sub-workflow and parks in `compensation-stuck` (`rollbackStatus: 'stuck'`) with that message on `steps['sub:<name>'].compensation.error`, leaving parent steps behind it uncompensated until an operator calls `abandonCompensation(parentId)`.
 
 If the registered child revision differs from the one that performed the work,
 the parent parks with a definition mismatch on its `sub:<name>` record.

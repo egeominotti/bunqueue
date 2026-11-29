@@ -294,13 +294,42 @@ Batch job heartbeat for multiple active jobs.
 
 ## Dashboard Commands
 
-Aggregated read-only snapshots for dashboards (same data as the HTTP `/dashboard` endpoints).
+Aggregated read-only snapshots for dashboards, wrapped under `data`. Compared with the HTTP `/dashboard` endpoints, the TCP responses differ in shape:
+
+- `DashboardOverview` returns `crons` as a bare array and `workers.list` uncapped with no `truncated` flag (HTTP `GET /dashboard` wraps `crons` in `{ total, list, truncated }` and caps both lists at 100 entries).
+- `DashboardQueues` returns all queues unpaginated and includes `prioritized` per queue (HTTP `GET /dashboard/queues` returns paginated `total`, `limit`, `offset` and omits `prioritized`).
+- `DashboardQueue` accepts `jobsLimit` (default 10, max 50) when `includeJobs` is `true` (HTTP `GET /dashboard/queues/:queue` always uses 10).
 
 ### DashboardOverview
 
 **Request:** `{ cmd: 'DashboardOverview' }`
 
-**Response:** `{ ok: true, data: { stats, throughput, latency, memory, collections, workers, crons, storage, timestamp } }`
+**Response:**
+
+```typescript
+{
+  ok: true,
+  data: {
+    stats: {
+      waiting: number, active: number, delayed: number, completed: number, dlq: number,
+      totalPushed: number, totalPulled: number, totalCompleted: number, totalFailed: number,
+      uptime: number
+    },
+    throughput: { pushPerSec: number, pullPerSec: number, completePerSec: number, failPerSec: number },
+    latency: { averages: object, percentiles: object },
+    memory: { heapUsed: number, heapTotal: number, rss: number },
+    collections: object,
+    workers: {
+      total: number,
+      active: number,
+      list: Array<{ id: string, name: string, queues: string[], lastSeen: number, activeJobs: number, processedJobs: number, failedJobs: number }>
+    },
+    crons: Array<{ name: string, queue: string, schedule: string | null, repeatEvery: number | null, nextRun: number, executions: number }>,
+    storage: { diskFull: boolean, error: string | null, since: number | null },
+    timestamp: number
+  }
+}
+```
 
 ### DashboardQueues
 

@@ -1,4 +1,4 @@
-# bunqueue — Internal Technical Documentation
+# bunqueue: Internal Technical Documentation
 
 This folder is the **internal engineering reference** for bunqueue: a deep, code-accurate description of every subsystem, intended for contributors and operators who need to understand _how the system actually works_.
 
@@ -33,18 +33,24 @@ checks, see [Canonical client parity](./features/client-runtime-parity.md).
 | [Test Isolation](./testing.md)                                                                              | Parallel disposable Docker validation, per-file TCP server/SQLite isolation, resource telemetry and anomaly KPIs, CI equivalence, cleanup guarantees, and the separate native-only benchmark policy.                                                                          |
 | [Agent Harness](./agents/README.md)                                                                         | How coding agents start, stay in scope, verify and hand over work: the `CLAUDE.md`/`AGENTS.md` routing pages, `feature_list.json`, `progress.md`, `session-handoff.md`, the `./init.sh` startup check, the contract test, and the agent reference pages.                      |
 | [Documented Feature Verification](./features/documented-feature-verification.md)                            | Queue, Worker, Cron, DLQ and Workflow evidence in real TCP and embedded contracts, including shared workflow scenarios and test-owned maintenance brokers.                                                                                                                    |
+| [Documented Guide and Core Engine Audit](./features/documented-guide-audit.md)                              | Executable contracts for 38 public Queue, Worker, Cron, DLQ, and Flow guide pages run against real embedded SQLite and dynamic-port TCP SQLite brokers.                                                                                                                       |
 | [Core Public API End-to-End Matrix](./features/core-public-api-e2e.md)                                      | Compiler-discovered, fail-closed coverage of every Queue, Worker, Job, Cron, DLQ, Flow, Workflow, and related facade method against embedded and real TCP SQLite runtimes.                                                                                                    |
 | [Benchmarking and Performance Evidence](./features/benchmarks.md)                                           | Evidence levels, native measurement contract, persistence/topology labels, maintained runner catalogue, Workflow Engine harness, environment controls, and publication checklist.                                                                                             |
+| [Performance and Compatibility Assessment (2026-11-15)](./benchmarks/performance-stability-2026-11-15.md)   | Native Apple M5 Max A/B evaluation of monitoring active-count reuse and native `Buffer.indexOf` MessagePack prototype-key scanning across 140 retained measurements.                                                                                                          |
+| [PostgreSQL 15-18 Hot-Path Optimization Verification (2026-09-03)](./benchmarks/postgres-hot-path-optimizations-2026-09-03.md) | Native PostgreSQL 18.6 before/after verification of set-based lease renewal, under-cap event retention accounting, and dependency-free `PUSHB` snapshot bypass.                                                                                          |
+| [Job Group Scheduling Benchmark (2026-08-31)](./benchmarks/job-groups-2026-08-31.md)                        | Native Apple M1 Max A/B benchmark verifying blocked-tenant head-of-line lookup removal and round-robin FIFO group scheduling correctness.                                                                                                                                      |
 | [Native PostgreSQL 15–18 Benchmark (2026-08-26)](./benchmarks/postgres-versions-2026-08-26.md)              | Repeated native PostgreSQL 15.19/16.15/17.11/18.6 comparison across one, two, and four independent brokers, with exact ID conservation, tail latency, WAL, deadlock, spill, fairness, CV, and CI95 evidence.                                                                  |
 | [PostgreSQL 18 Performance Analysis (2026-08-26)](./benchmarks/postgres-performance-analysis-2026-08-26.md) | Four-broker bottleneck profile and controlled batch, pool, `work_mem`, transaction, WAL, spill, tail-latency, and before/after analysis, including rejected optimizations.                                                                                                    |
 | [Executable PostgreSQL Multi-Broker Example](../examples/postgres-multibroker/README.md)                    | Disposable PostgreSQL 18.6 plus three-broker Compose topology and public-SDK scenarios for health/auth, N queues and workers, retries/DLQ/shared limits, and durable cross-queue flows, with teardown built into the verifier.                                                |
 | [Documentation Tooling](./features/documentation-tooling.md)                                                | Astro content validation, generated API metadata, and the split Open Graph cover-data/rendering pipeline.                                                                                                                                                                     |
 | [Model-Based Queue Verification](./features/model-based-testing.md)                                         | `fast-check` lifecycle and cross-queue/shard state machines against a real TCP broker and SQLite, with shrinking, seed replay, aggregate invariants, cache-boundary checks, and actual `SIGKILL` recovery.                                                                    |
 | [Production Readiness End-to-End Test](./features/production-readiness-testing.md)                          | Company-style durable mixed workload over real TCP and SQLite, with concurrent workers, retry/DLQ/idempotency, health/metrics, and two broker restarts.                                                                                                                       |
+| [Native Engineering Benchmark (2026-08-03)](./benchmarks/native-engineering-2026-08-03.md)                  | Final native macOS v2.8.56 benchmark campaign covering queue, transport, Workflow, Flow, dependency, event, stress, and million-job runners with exact ID reconciliation.                                                                                                     |
 | [Native Engineering Benchmark (2026-08-02)](./benchmarks/native-engineering-2026-08-02.md)                  | Apple M1 Max v2.8.56 release-candidate campaign: repeated Workflow distributions, queue/transport diagnostics, exact integrity gates, default protocol-limit evidence, and benchmark-runner regressions found during measurement.                                             |
 | [Native Engineering Benchmark (2026-07-30)](./benchmarks/native-engineering-2026-07-30.md)                  | Native Ryzen 9 queue and Workflow Engine campaign: repeated Embedded/TCP throughput and latency, durable writes, tuning sweeps, default protocol cap, horizontal scaling, resource sampling, and integrity totals.                                                            |
 | [Core Fix Impact Benchmark (2026-07-16)](./benchmarks/fix-impact-2026-07-16.md)                             | Reproducible before/after correctness and performance evidence for recovery, job queries, FIFO groups, statistics, temporal indexes, waiters, and delayed-heap retention.                                                                                                     |
 | [Generated API Reference](./generated-api-reference.md)                                                     | How `bun run docs:api` turns the source into the per-version TypeDoc reference at `/reference/<version>/`, which entry points it covers, and the two collisions its layout avoids.                                                                                            |
+| [Cloud Wire Contract](./CLOUD_CONTRACT.md)                                                                  | Exact HTTP ingest (`zstd` MessagePack), WebSocket remote command channel (`/api/v1/commands`), `CloudSnapshot` schema, circuit breaker, redaction, and Cloud env configuration.                                                                                               |
 
 **Suggested reading order:** Architecture → Data Model → the feature docs for the area you are touching.
 
@@ -99,13 +105,13 @@ Each module has one file documenting its purpose, responsibilities, dependencies
 
 | Document                                                         | Purpose                                                                                                                                                                                                          |
 | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Wire Protocol Specification](./protocol.md)                     | The normative, versioned client-facing spec of the TCP protocol (framing, envelope, command shapes, semantics, conformance requirements) — the contract every SDK is certified against via `sdk/conformance/`.   |
+| [Wire Protocol Specification](./protocol.md)                     | The normative, versioned client-facing spec of the TCP protocol (framing, envelope, command shapes, semantics, conformance requirements); the contract every SDK is certified against via `sdk/conformance/`.   |
 | [Rust Client SDK](./features/rust-sdk.md)                        | Official Rust Queue/Worker/Flow client, verified TLS transport, and protocol conformance driver.                                                                                                                 |
 | [Elixir Client SDK](./features/elixir-sdk.md)                    | Official OTP-native Queue/Worker/Flow client, verified TLS transport, telemetry, and protocol conformance driver.                                                                                                |
 | [Polyglot SDK Quality Contract](./features/polyglot-sdks.md)     | Shared production invariants, audited core-feature parity matrix, known semantic gaps, telemetry behavior, and isolated SDK validation gate.                                                                     |
 | [TCP Wire Protocol & Framing](./features/tcp-protocol.md)        | Binary length-prefixed MessagePack transport that frames, pipelines, and backpressure-manages all TCP client/server commands and responses.                                                                      |
 | [TCP Server Command Handlers](./features/tcp-server-handlers.md) | Request-handling layer that authenticates decoded commands, dispatches them through category routers to thin handler adapters, and shapes results into typed responses; also wires the full server in bootstrap. |
-| [HTTP / REST / SSE / WebSocket API](./features/http-api.md)      | HTTP transport (port 6790) exposing the queue control surface as REST plus SSE/WebSocket real-time event streams, diagnostics, and metrics — all over the shared `handleCommand` dispatcher.                     |
+| [HTTP / REST / SSE / WebSocket API](./features/http-api.md)      | HTTP transport (port 6790) exposing the queue control surface as REST plus SSE/WebSocket real-time event streams, diagnostics, and metrics, all over the shared `handleCommand` dispatcher.                     |
 | [Security: TLS, Auth, CORS](./features/security-tls-auth.md)     | Transport TLS (TCP+HTTP), bearer-token auth on both transports, CORS, webhook SSRF validation, and HMAC signing for webhooks and the Cloud uplink.                                                               |
 
 ### Persistence & operations
@@ -157,6 +163,7 @@ src/
 ├── application/     # Use cases: QueueManager, operations/, managers, background tasks
 ├── infrastructure/  # External edges: SQLite/PostgreSQL persistence, servers, scheduler, backup, cloud
 ├── client/          # Embedded SDK: queue/, worker/, tcp/, workflow/, bunqueue (simple mode), forwarder
+├── agents/          # Provider-independent agent session, progress, and effect journaling
 ├── shared/          # Utilities: hash, lock, semaphore, lru/bounded/ttl maps, skipList, minHeap, histogram
 ├── cli/             # Command-line interface
 ├── mcp/             # Native MCP server + tools
@@ -167,16 +174,16 @@ Source directories under `src/benchmark/`, `bench/`, and `test/` are tooling
 rather than runtime feature modules. They are covered by [Test
 Isolation](./testing.md), the _Performance Characteristics_ and _Reliability &
 Battle-Testing_ sections of [Architecture](./architecture.md), and the
-reproducible reports under `benchmarks/`.
+reproducible reports under `docs/benchmarks/`.
 
 Documentation tooling spans `docs/scripts/` and `docs/src/lib/`. The Open Graph
 generator separates cover definitions from rendering; `reference-seo.ts` adds
 current API canonicals, metadata and social images, while `sitemap.ts` owns
-sitemap priorities and `src/routeData.ts` removes a repeated brand suffix from
+sitemap priorities and `docs/src/routeData.ts` removes a repeated brand suffix from
 page titles.
 After the Astro build, `docs/scripts/validate-discovery.ts` checks generated
 full-text coverage and executable examples, canonical HTML metadata, reference
-indexing rules, sitemaps, robots directives, and curated `public/llms.txt` links.
+indexing rules, sitemaps, robots directives, and curated `docs/public/llms.txt` links.
 Curated same-site links must target canonical HTML, with one exact resource
 exception for `https://bunqueue.dev/llms-full.txt`, whose generated content is
 validated first. Other text resources, query variants, and noncanonical paths
@@ -185,15 +192,16 @@ Shared documentation navigation, reading styles and homepage onboarding live in
 `docs/src/components/` and `docs/src/styles/`, including the simulated hero
 queue in `home/HomeLedger.astro`, the Docker variant selector in
 `home/HomeDockerQuickstart.astro`, the bunqueue Academy video course in
-`home/HomeAcademy.astro` (episodes declared in `src/data/academy.ts`, played
-through the click-to-load `VideoPlayer.astro`), the web dashboard introduction in
+`home/HomeAcademy.astro` (episodes declared in `docs/src/data/academy.ts`, played
+through `academy/AcademyPlayer.astro` and the click-to-load `VideoPlayer.astro`),
+the web dashboard introduction in
 `home/HomeDashboard.astro` and the public-project list in
 `home/HomeUsedBy.astro`; see
 [Documentation Tooling](./features/documentation-tooling.md).
 
-The Queue query split (`operations/query.ts`, `queryStates.ts`, and
+The Queue query split (`client/queue/operations/query.ts`, `queryStates.ts`, and
 `queryTcpPages.ts`) is documented in [Client SDK: Queue](./features/client-queue-sdk.md).
-The job-admission split (`operations/push.ts`, `pushBatch.ts`,
+The job-admission split (`application/operations/push.ts`, `pushBatch.ts`,
 `pushAdmission.ts`, `customId.ts`, `pushDeduplication.ts`, and `parentLink.ts`)
 is documented in [Job Lifecycle](./features/job-lifecycle.md), with its
 `persistence/sqlite/admission.ts` transaction contract documented in
@@ -267,7 +275,7 @@ production server.
 
 > **This documentation is part of the codebase and must never drift from it.**
 
-Per the project's [`CLAUDE.md`](../CLAUDE.md), **any code change must update the corresponding docs in this folder in the same change-set** — never as a follow-up:
+Per the project's [`CLAUDE.md`](../CLAUDE.md) and [`AGENTS.md`](../AGENTS.md), **any code change must update the corresponding docs in this folder in the same change-set**, never as a follow-up:
 
 - Touching a module → update its `features/<slug>.md` (purpose, public interface, control flow, edge cases, config).
 - New module → add a `features/<slug>.md` and link it from this README and from [Architecture](./architecture.md)'s module map.

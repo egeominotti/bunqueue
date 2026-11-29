@@ -576,6 +576,19 @@ nav.sidebar .sl-badge {
   }
 }
 
+/* Tablets and touch laptops with coarse pointers also lack hover. */
+@media (hover: none), (pointer: coarse) {
+  :root .expressive-code .copy button {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+    border: 1px solid var(--docs-line);
+    background: var(--docs-code-bg);
+    opacity: 1;
+  }
+}
+
 /* Phones: one gutter for everything. custom.css's phone layer zeroes the panel padding
    for the homepage's full-bleed blocks and gives prose its own 1rem; on documentation
    pages the panel keeps its 20px (docs-reading.css), so that extra 1rem pushed every

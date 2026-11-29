@@ -29,7 +29,9 @@ Five fields, left to right: minute (0-59), hour (0-23), day of month (1-31), mon
 | `0 0 * * MON`  | Every Monday at midnight |
 | `0 0 1 * *`    | First day of every month |
 
-Shortcuts (`@daily`, `@hourly`, `@weekly`, `@monthly`, `@yearly`, `@midnight`) and a six-field form with a leading seconds field are also accepted. The seconds field supports values `0-59`, `*`, lists, ranges and steps; for example, `0,30 * * * * *` runs twice per minute. The five calendar fields are evaluated by Bun's native cron parser.
+Shortcuts (`@daily`, `@hourly`, `@weekly`, `@monthly`, `@yearly`, `@annually`, `@midnight`) and a six-field form with a leading seconds field are also accepted. The seconds field supports values `0-59`, `*`, lists, ranges, and steps; for example, `30 0 9 * * *` runs every day at 09:00:30. The five calendar fields are evaluated by Bun's native cron parser.
+
+In local in-memory and SQLite modes, pattern-based crons enforce a 48-second minimum spacing between consecutive fires (`0.8 * 60000` ms), even when `preventOverlap` is `false`: any sub-minute pattern tick within 48 seconds of the previous fire is skipped with reason `overlap`. Use `every` instead of a six-field pattern when you need sub-minute intervals. PostgreSQL mode does not apply this 48-second guard.
 
 Seven-field expressions with a year and the non-POSIX `L`, `W`, `#`, `+`, and `?` modifiers are not supported.
 
@@ -55,14 +57,18 @@ Options on the repeat object of `upsertJobScheduler`:
 
 | Option                | Default                                  | Description                                                             |
 | --------------------- | ---------------------------------------- | ----------------------------------------------------------------------- |
-| `pattern`             | -                                        | Cron expression                                                         |
-| `every`               | -                                        | Positive safe-integer interval in ms (alternative to `pattern`)         |
-| `timezone`            | `UTC` (embedded) / server timezone (TCP) | IANA timezone for `pattern` evaluation                                  |
-| `limit`               | unlimited                                | Max executions, then the scheduler is removed                           |
-| `immediately`         | `false`                                  | Fire once right away on first creation                                  |
-| `skipIfNoWorker`      | `false`                                  | Skip a run when no worker is registered for the queue                   |
-| `preventOverlap`      | `true`                                   | Skip a run while the previous job is still active                       |
-| `skipMissedOnRestart` | `true`                                   | On server restart, recompute the next run instead of firing missed runs |
+| `pattern`             | -                                        | Cron expression                                                                                                                                                                                             |
+| `every`               | -                                        | Positive safe-integer interval in ms up to 4,320,000,000,000,000 ms (`MAX_JOB_DELAY_MS`; alternative to `pattern`)                                                                                          |
+| `timezone`            | `UTC` (embedded) / server timezone (TCP) | IANA timezone for `pattern` evaluation                                                                                                                                                                      |
+| `limit`               | unlimited                                | Max executions before the scheduler stops firing (`limit <= 0` means unlimited; persisted rows stay until deleted explicitly, and re-upserting preserves `executions`)                                       |
+| `immediately`         | `false`                                  | Fire once right away on first creation                                                                                                                                                                      |
+| `skipIfNoWorker`      | `false`                                  | Skip a run when no worker is registered for the queue; also recomputes past-due `nextRun` on startup even if `skipMissedOnRestart` is `false`                                                               |
+| `preventOverlap`      | `true`                                   | Deduplicates across waiting, delayed, and active runs via `uniqueKey: 'cron:<name>'` (unless a custom `deduplication.id` / `uniqueKey` is set); discards stalled, disconnected, or recovered active ticks   |
+| `skipMissedOnRestart` | `true`                                   | On server restart, recompute the next run instead of firing missed runs                                                                                                                                     |
+
+When a scheduler reaches `limit`, it stops firing future jobs rather than deleting its persisted row: local/SQLite brokers evict the scheduler from memory on the next due tick while leaving the `cron_jobs` row in SQLite (inert across restarts), and PostgreSQL leaves the `bunqueue_crons` row stored (still returned by `getJobScheduler` / `getJobSchedulers`) until deleted explicitly. Re-upserting an existing scheduler preserves its prior `executions` count.
+
+With `preventOverlap: true`, generated jobs carry the protected `cron:<name>` unique key unless you provide a custom deduplication key. Stalled, orphaned, disconnect-released, or restart-recovered active ticks are discarded instead of re-queued or sent to the DLQ. When a tick is deduplicated by `preventOverlap`, local/SQLite brokers still increment `executions`, whereas PostgreSQL skips the tick without incrementing `executions`.
 
 ### SDK naming and availability
 
@@ -78,14 +84,17 @@ Options on the repeat object of `upsertJobScheduler`:
 Rust's scheduler type currently omits `skipMissedOnRestart` and
 `preventOverlap`; both therefore use the server default `true`. Go uses pointer
 booleans for those two fields so explicit `false` is distinct from omission.
-`addCron` and `every` convenience helpers exist only in Python and the legacy
-`bunqueue-client/legacy` Queue; the Bun and Node.js / Deno `Queue`, PHP, Go,
-Rust, and Elixir use the scheduler API directly.
+`add_cron` and `every` convenience helpers exist in Python, and `addCron` and
+`every` exist in the legacy `bunqueue-client/legacy` Queue; the Bun and
+Node.js / Deno `Queue`, PHP, Go, Rust, and Elixir use the scheduler API directly.
 
 At least one timing field is required. If both `pattern` and a valid `every`
 value are supplied, `pattern` takes precedence for backward compatibility.
-The server rejects non-numeric, non-finite, non-integer, unsafe, zero, and negative
-intervals before changing the existing scheduler definition.
+Intervals that are non-numeric, non-finite, non-integer, unsafe, zero, negative,
+or above `MAX_JOB_DELAY_MS` (4,320,000,000,000,000 ms) are rejected before
+changing the existing scheduler definition. On rejected timing or template
+options, `Queue.upsertJobScheduler` throws an `Error` in embedded mode and
+resolves to `null` in TCP mode.
 
 :::note[Fixed-rate and global identity]
 Scheduler `every` advances from its previous scheduled slot. It is not a delay
@@ -107,7 +116,7 @@ claude mcp add bunqueue -- bunx --package=bunqueue bunqueue-mcp
 - [Queue API](/guide/queue/) - Job options for cron-created jobs
 - [CLI Commands](/guide/cli/) - Manage cron jobs via CLI
 - [MCP Server](/guide/mcp/) - AI agent integration
-  :::
+:::
 
 ## Where to go next
 

@@ -574,12 +574,12 @@ persists the parked state. If the job has a lock, `token` must match it.
 
 ### SetStallConfig / GetStallConfig
 
-Per-queue stall detection configuration. Numeric fields: `stallInterval`, `maxStalls`, `gracePeriod` (numeric strings are coerced, non-numeric values are dropped).
+Per-queue stall detection configuration. Boolean field: `enabled`. Numeric fields: `stallInterval`, `maxStalls`, `gracePeriod` (numeric strings are coerced, non-numeric values are dropped).
 
 **Request:**
 
 ```typescript
-{ cmd: 'SetStallConfig', queue: string, config: { stallInterval?: number, maxStalls?: number, gracePeriod?: number } }
+{ cmd: 'SetStallConfig', queue: string, config: { enabled?: boolean, stallInterval?: number, maxStalls?: number, gracePeriod?: number } }
 { cmd: 'GetStallConfig', queue: string }
 ```
 

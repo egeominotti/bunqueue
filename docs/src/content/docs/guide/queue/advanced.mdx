@@ -176,7 +176,7 @@ Notes:
 - Queue membership, worker locks, counts, pause/drain/obliterate, rate limits, and cron schedulers are scoped by the prefixed queue key (two prefixes can reuse the same `schedulerId`).
 - Custom `jobId` scope is broker-wide (PostgreSQL: namespace-wide): `dev:order-123` and `prod:order-123` are distinct. Re-adding plain `order-123` across queues returns its live generation only while ownership is retained. Memory/SQLite use a bounded cache (50,000 IDs by default), whereas PostgreSQL checks the database; see [Custom-ID limits](/guide/queue/deduplication/#custom-id-limits). A prefix is naming isolation, not an authorization boundary.
 - Backward compatible: without `prefixKey`, behavior is unchanged. Works in embedded and TCP modes.
-- The only user-visible side effect: `Job.queueName` inside processors shows the prefixed key (e.g. `dev:emails`).
+- User-visible side effect: `Job.queueName` carries the prefixed key (for example `dev:emails`) on `Job` objects returned by both `Queue` methods (`add()`, `addBulk()`, `getJob()`, `getJobsAsync()`) and `Worker` processors.
 
 ## Auto-batching (TCP mode)
 
@@ -290,6 +290,14 @@ Jobs with `durable: true` are always sent individually rather than through the
 client batcher. On a SQLite server they also bypass its write buffer;
 PostgreSQL admission is already transactional.
 :::
+
+On shutdown, call `await queue.disconnect()` to flush buffered adds and wait for
+in-flight batches before closing the connection. Calling `queue.close()` stops
+the batcher immediately and rejects any buffered pending `add()` calls with
+`AddBatcher stopped`. The pending buffer is capped at 10,000 entries by default;
+if the buffer fills faster than the broker can flush it, the oldest 10% of
+buffered entries are dropped and their promises reject with
+`Add buffer overflow - oldest entries dropped`.
 
 ## Store-and-forward: `queue.forward()`
 
@@ -425,6 +433,7 @@ losing pending buffered admissions on a crash is unacceptable. SQLite's typical
 | [Queue Control and Maintenance](/guide/queue/control/)               | Pause, drain, obliterate, clean and repair    |
 | [Progress, Job Logs and Dependencies](/guide/queue/progress/)        | Progress, per-job logs and dependencies       |
 | [Queue Rate Limiting and Global Concurrency](/guide/queue/limits/)   | Rate limits and global concurrency caps       |
+| [Job Groups](/guide/queue/job-groups/)                               | Per-group priority/FIFO, fairness and capacity |
 | [Job Schedulers from the Queue](/guide/queue/schedulers/)            | Named repeatable schedules from the queue     |
 | [DLQ Operations from the Queue Object](/guide/queue/dlq/)            | Failed-job operations from the Queue object   |
 | [Workers, Stats and Metrics from the Queue](/guide/queue/metrics/)   | Registered workers, stats and metrics windows |

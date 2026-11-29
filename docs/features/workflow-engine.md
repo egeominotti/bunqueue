@@ -31,27 +31,27 @@ Owns:
 
 Does NOT own:
 
-- Job storage, sharding, priority, DLQ, ack/fail — delegated to the underlying [Core Queue Engine](./core-queue-engine.md), [Job Lifecycle](./job-lifecycle.md) and [Persistence](./persistence.md) via the embedded `Queue`/`Worker`.
-- Pulling/leasing/heartbeats of step jobs — handled by the [Client SDK: Worker](./client-worker-sdk.md).
-- Parent/child job graphs (a different feature) — see [FlowProducer & Job Dependencies](./flow-producer.md).
+- Job storage, sharding, priority, DLQ, ack/fail: delegated to the underlying [Core Queue Engine](./core-queue-engine.md), [Job Lifecycle](./job-lifecycle.md) and [Persistence](./persistence.md) via the embedded `Queue`/`Worker`.
+- Pulling/leasing/heartbeats of step jobs: handled by the [Client SDK: Worker](./client-worker-sdk.md).
+- Parent/child job graphs (a different feature): see [FlowProducer & Job Dependencies](./flow-producer.md).
 - The schema validation library itself: any object with a `.parse()` method works (Zod/ArkType/Valibot), duck-typed via `SchemaLike`.
 
 ## Dependencies
 
 Internal:
 
-- `../queue/queue` (`Queue`) and `../worker/worker` (`Worker`) — the engine instantiates one of each on the `__wf:steps` queue ([Client SDK: Queue](./client-queue-sdk.md), [Client SDK: Worker](./client-worker-sdk.md)).
+- `../queue/queue` (`Queue`) and `../worker/worker` (`Worker`): the engine instantiates one of each on the `__wf:steps` queue ([Client SDK: Queue](./client-queue-sdk.md), [Client SDK: Worker](./client-worker-sdk.md)).
 - `../types` (`ConnectionOptions`) for TCP connection config.
-- `../../require-bun` — Bun-only runtime guard imported first in `index.ts:21`.
+- `../../require-bun`: Bun-only runtime guard imported first in `index.ts:21`.
 
 External / runtime:
 
-- `bun:sqlite` (`Database`) — the `WorkflowStore` opens its own connection in WAL
+- `bun:sqlite` (`Database`): the `WorkflowStore` opens its own connection in WAL
   mode (`store.ts`). In Embedded mode the Engine passes the same `dataPath` to
   the store and Queue/Worker, so two connections share one file. In TCP mode
   `dataPath` is client-local workflow state and the broker owns a different
   persistence file.
-- `msgpackr` (`Packr`/`Unpackr`, `structuredClone: true`) — serializes
+- `msgpackr` (`Packr`/`Unpackr`, `structuredClone: true`): serializes
   `input`/`steps`/`signals` blobs (`storeCodec.ts`).
 - Bun/JS `setTimeout` for backoff, step timeouts, and signal-timeout timers.
 
@@ -63,16 +63,16 @@ Exported from `bunqueue/workflow` (`index.ts`): classes `Workflow`, `Engine`, `W
 
 Each method mutates `this.nodes` and returns a re-typed `this` so step results accumulate into `TSteps`:
 
-- `step(name, handler, options?)` — `options`: `retry` (default `3`), `timeout` (default `30_000` ms), `compensate`, `inputSchema`, `outputSchema` (`workflow.ts:40-58`).
-- `branch(condition)` then `path(name, builder)` — `path()` throws `"path() must follow a branch() call"` if not preceded by a branch (`workflow.ts:61-82`).
-- `parallel(builder)` — requires ≥1 step or throws (`workflow.ts:85-98`).
-- `subWorkflow(name, inputMapper, { timeout?, pollInterval? })` — result stored
-  under key `sub:<name>`; defaults are five minutes and 100 ms.
-- `waitFor(event, { timeout? })` (`workflow.ts:114-117`).
-- `doUntil(condition, builder, { maxIterations? })` — default `maxIterations` `100` (`workflow.ts:120-140`).
-- `doWhile(condition, builder, { maxIterations? })` — default `100` (`workflow.ts:143-163`).
-- `forEach(items, name, handler, options?)` — default `maxIterations` `1000`.
-- `pivot()` — marks the point of no return. Once passed, `committedAt` is set and NOTHING is eligible for rollback, including steps before it.
+- `step(name, handler, options?)`: `options`: `retry` (default `3`), `timeout` (default `30_000` ms), `compensate`, `inputSchema`, `outputSchema` (`workflow.ts:78-103`).
+- `branch(condition)` then `path(name, builder)`: `path()` throws `"path() must follow a branch() call"` if not preceded by a branch (`workflow.ts:106-129`).
+- `parallel(builder)`: requires ≥1 step or throws (`workflow.ts:132-144`).
+- `subWorkflow(name, inputMapper, { timeout?, pollInterval? })`: result stored
+  under key `sub:<name>`; defaults are five minutes and 100 ms (`workflow.ts:147-163`).
+- `waitFor(event, { timeout? })` (`workflow.ts:166-171`).
+- `doUntil(condition, builder, { maxIterations? })`: default `maxIterations` `100` (`workflow.ts:174-194`).
+- `doWhile(condition, builder, { maxIterations? })`: default `100` (`workflow.ts:197-217`).
+- `forEach(items, name, handler, options?)`: default `maxIterations` `1000` (`workflow.ts:220-251`).
+- `pivot()`: marks the point of no return (`workflow.ts:274-278`). Once passed, `committedAt` is set and NOTHING is eligible for rollback, including steps before it.
 
 `path()`, `parallel()`, `doUntil()` and `doWhile()` reject any non-step node
 their builder produced (`onlySteps`). A branch path name can be declared once;
@@ -81,8 +81,8 @@ Registration rejects duplicate names, the reserved `__*` and `sub:*`
 namespaces, loop `name:index` collisions, and duplicate `waitFor` events.
 `retry` and iteration limits must be positive safe integers. Timeouts must be
 finite and non-negative; child timeout/poll intervals must be greater than zero.
-- `map(name, transform)` — synchronous/async transform stored under `name` (`workflow.ts:193-202`).
-- `getStepNames()` — flat list used for duplicate detection (`workflow.ts:205-222`).
+- `map(name, transform)`: synchronous/async transform stored under `name` (`workflow.ts:254-264`).
+- `getStepNames()`: flat list used for duplicate detection (`workflow.ts:289-291`).
 
 ### `Engine` facade (`engine.ts`)
 
@@ -112,7 +112,7 @@ dataset; it is not a snapshot/cursor guarantee while rows are being inserted.
 
 ### Internal queue/job names
 
-- Queue name: `__wf:steps` (`DEFAULT_QUEUE_NAME`, `engine.ts:23`).
+- Queue name: `__wf:steps` (`DEFAULT_QUEUE_NAME`, `engine.ts:26`).
 - Every top-level node is enqueued as job name `wf:step` with `StepJobData`
   payload. Inline branch, parallel and loop steps run within that node job.
 - The internal Queue sets `defaultJobOptions.removeOnComplete = true`. Successful
@@ -122,7 +122,7 @@ dataset; it is not a snapshot/cursor guarantee while rows are being inserted.
   resumes and timeout resumes in both embedded and TCP modes. Failed queue jobs
   retain the standard queue policy because `removeOnFail` is not enabled.
 
-### Events emitted (`WorkflowEventType`) — 15 total
+### Events emitted (`WorkflowEventType`, 15 total)
 
 `step:started`, `step:completed`, `step:failed`, `step:retry`,
 `workflow:started`, `workflow:completed`, `workflow:failed`,
@@ -133,14 +133,14 @@ queue-level event system.
 
 ### Operator control of a parked unwind (`rollbackControl.ts`)
 
-- `Engine.resumeCompensation(id)` — retry the handler that parked a `compensation-stuck` run, then finish the unwind.
-- `Engine.abandonCompensation(id)` — record every outstanding eligible step as `compensation-skipped` and make the run terminal.
+- `Engine.resumeCompensation(id)`: retry the handler that parked a `compensation-stuck` run, then finish the unwind.
+- `Engine.abandonCompensation(id)`: record every outstanding eligible step as `compensation-skipped` and make the run terminal.
 
 ### Step context additions
 
 `StepContext` carries a cooperative `AbortSignal` plus `idempotencyKey` on
 every ordinary step attempt. Compensate handlers additionally receive
-`forwardIdempotencyKey` — the key the forward execution used, so a rollback
+`forwardIdempotencyKey` (the key the forward execution used) so a rollback
 can reconcile with the provider when the forward outcome is in doubt.
 
 ## Data Models
@@ -155,13 +155,13 @@ See [data-model](../data-model.md) for full definitions. Key shapes (`types.ts`)
   `definitionHash` binds the row to the sealed structural graph and explicit
   workflow `revision`.
 - `ExecutionState`: `running` | `waiting` | `completed` | `failed` | `compensating` | `compensation-stuck`. The last is deliberately **non-terminal**: a definitive compensation failure parks the run for an operator.
-- `StepRecord`: `{ status, result?, error?, startedAt?, completedAt?, attempts?, loopItem?, loopIndex?, compensation?, idempotencyKey?, occurrence?, childExecutionId? }`.
-  - `loopItem`/`loopIndex` persist a loop iteration's `__item`/`__index` so compensation reconstructs per-iteration context. Written in a `finally`, so the iteration that *throws* also carries them — otherwise its compensate handler gets an undefined `__item` and silently releases nothing.
-  - `doUntil`/`doWhile` write the per-iteration mirror `name:N` in a `finally` for the same reason. `unwindSet` drops the bare `name` mirror whenever a `name:0` sibling exists, because that mirror is a copy of the LAST iteration and compensating it too would undo that iteration twice. Written only on success, the iteration that *threw* existed under the bare name alone and the two rules combined to lose it entirely: a loop that charged every turn and failed on turn 2 refunded turns 0 and 1, left turn 2 standing, and still reported `rollbackStatus: 'completed'`. That record was unreachable even by `abandonCompensation`, which walks the same set.
+- `StepRecord` (`executionTypes.ts:39-63`): `{ status, result?, error?, startedAt?, completedAt?, attempts?, compensatable?, loopItem?, loopIndex?, compensation?, idempotencyKey?, childExecutionId?, occurrence? }`.
+  - `loopItem`/`loopIndex` persist a loop iteration's `__item`/`__index` so compensation reconstructs per-iteration context. Written in `forEachRunner.ts:60-93` on both success and failure after a guarded `try`/`catch` (not a `finally`): the step error is captured first, the in-memory fields are stamped unconditionally, and `updateFn` runs inside its own `try`/`catch` that swallows non-close storage errors when the step already threw, so a SQLite failure cannot replace the step error in `failureReason` while a failed iteration still carries its item context for rollback.
+  - `doUntil`/`doWhile` write the per-iteration mirror `name:N` (`loops.ts:63-121`) with the same guarded post-`catch` pattern rather than a `finally` so a store error cannot mask the step error. `unwindSet` drops the bare `name` mirror whenever a `name:0` sibling exists, because that mirror is a copy of the LAST iteration and compensating it too would undo that iteration twice. Written only on success, the iteration that *threw* existed under the bare name alone and the two rules combined to lose it entirely: a loop that charged every turn and failed on turn 2 refunded turns 0 and 1, left turn 2 standing, and still reported `rollbackStatus: 'completed'`. That record was unreachable even by `abandonCompensation`, which walks the same set.
   - `compensation` is `{ status: 'compensated' | 'compensation-failed' | 'compensation-skipped', at, error? }`. Exactly one per eligible step, discharged when the run terminates.
   - `idempotencyKey` is `run:step#occurrence:direction` (`identity.ts`), persisted with the START record so a rollback can reconcile even when the body never got to write an output.
   - `childExecutionId` on a `sub:<name>` record is the handle used to run the child's own unwind. The record is written `running` as soon as the child is claimed and settled `completed` or `failed` when the child ends. Settling on failure is load-bearing: `unwindSet` drops anything that is neither `completed` nor `failed` before the `sub:` branch can admit it, so a record left `running` took the child out of the parent's unwind and the parent reported `rollbackStatus: 'completed'` over a child parked with resources still held.
-  - `compensatable` records whether the step ran with a `compensate` handler. Nothing else can tell "never owed a reversal" from "owed one and the handler has since been renamed away", and both `unwindSet` and `owesOutcome` read it for the vanished-definition case. They must agree: while `owesOutcome` answered from the definition alone it walked past exactly the record `unwindSet` had kept, and `abandonCompensation` ended a terminal run with a step carrying no outcome.
+  - `compensatable` (`executionTypes.ts:50`) records whether the step ran with a `compensate` handler. Nothing else can tell "never owed a reversal" from "owed one and the handler has since been renamed away", and both `unwindSet` and `owesOutcome` read it for the vanished-definition case. They must agree: while `owesOutcome` answered from the definition alone it walked past exactly the record `unwindSet` had kept, and `abandonCompensation` ended a terminal run with a step carrying no outcome.
 - `StepContext` (`stepTypes.ts`): `{ input, steps, signals, executionId,
   signal?, idempotencyKey?, forwardIdempotencyKey? }`; `steps` contains only
   **completed** step results.
@@ -169,7 +169,7 @@ See [data-model](../data-model.md) for full definitions. Key shapes (`types.ts`)
   waitFor | parallel | subWorkflow | doUntil | doWhile | forEach | map |
   pivot`.
 - `StepJobData` (`executionTypes.ts:109-114`):
-  `{ executionId, workflowName, nodeIndex }` — the on-the-wire job payload.
+  `{ executionId, workflowName, nodeIndex }`, the on-the-wire job payload.
 
 SQLite table `workflow_executions` (id PK, workflow_name, state,
 input/steps/resolved_steps/signals/meta BLOBs, current_node_index, created_at,
@@ -188,9 +188,9 @@ opaque `wf_` plus 16 CSPRNG bytes, persists the execution and its definition
 hash, then publishes the first job. If publication fails, the new row is
 removed so the caller is not handed an unreachable execution.
 
-**Per-node loop** (`processStep`, `executor.ts:72-100`): the worker handler calls `processStep(data)`. It loads the execution; if it is absent or not in `running`/`waiting` it returns `null` (execution-level idempotency guard — re-delivered jobs for terminal executions are no-ops). A `waiting` execution is flipped back to `running` so the `waitFor` node re-checks its timeout. It dispatches the node via `executeNode` (`executor.ts:137-152`), then each handler calls `advance(idx+1)`.
+**Per-node loop** (`processStep`/`runNode`, `executor.ts:105-155`): the worker handler calls `processStep(data)`. It loads the execution; if it is absent or not in `running`/`waiting` it returns `null` (execution-level idempotency guard: re-delivered jobs for terminal executions are no-ops). A `waiting` execution is flipped back to `running` so the `waitFor` node re-checks its timeout. `runNode` dispatches the node via `executeWorkflowNode` (`executorNodes.ts:36-79`), which calls `advance(idx+1)` after every non-`waitFor` node (`runWaitFor` owns advancing when a signal is already present).
 
-**advance** (`executor.ts:282-292`): bumps `currentNodeIndex`, persists, and if past the last node sets `completed` + emits `workflow:completed`; otherwise `enqueue()`s the next job. This is what serializes a single execution into a chain of one-node-at-a-time jobs.
+**advance** (`executor.ts:220-231`): bumps `currentNodeIndex`, persists, and if past the last node sets `completed` + emits `workflow:completed`; otherwise `enqueue()`s the next job. This is what serializes a single execution into a chain of one-node-at-a-time jobs.
 
 **Step** (`executeStepWithRetry`, `runner.ts`): attempt count is cumulative
 across re-entry, and a completed occurrence is not dispatched again. The
@@ -205,7 +205,7 @@ fails.
 journaled before its effects run. A non-string or undeclared path fails
 explicitly; it is never treated as an empty branch.
 
-**Parallel** (`executeParallelSteps`, `runner.ts:129-146`): runs all steps via `Promise.allSettled`; if any rejected, throws an `AggregateError` of the collected errors.
+**Parallel** (`executeParallelSteps`, `runner.ts:186-206`): runs all steps via `Promise.allSettled`; if any rejected, throws an `AggregateError` of the collected errors.
 
 **Sub-workflow** (`executorNodes.ts`, `subWorkflowRunner.ts`): mapped input is
 journaled. The parent claims the child ID before polling and adopts an existing
@@ -260,19 +260,19 @@ not value, so an explicit `undefined` payload still opens the gate. If publishin
 the claimed resume fails, the execution is restored to `waiting` while retaining
 the durable signal, allowing recovery to republish it.
 
-**Compensation** (`runCompensation`, `compensator.ts`): builds the unwind set, reverses it (insertion order = start order, so this is reverse *start* order — deterministic where completion order is not), sets state `compensating`, and settles each step with exactly one outcome.
+**Compensation** (`runCompensation`, `compensator.ts`): builds the unwind set, reverses it (insertion order = start order, so this is reverse *start* order, deterministic where completion order is not), sets state `compensating`, and settles each step with exactly one outcome.
 
-Eligibility: user steps only (no `__` bookkeeping), status `completed` **or `failed`** — the failing step is the one most likely to need undoing, because a charge that reached the provider and then lost its response is recorded failed while the money has moved. Nothing is eligible once `committedAt` is set: past the pivot the saga is committed and recovery is forward-only.
+Eligibility: user steps only (no `__` bookkeeping), status `completed` **or `failed`**; the failing step is the one most likely to need undoing, because a charge that reached the provider and then lost its response is recorded failed while the money has moved. Nothing is eligible once `committedAt` is set: past the pivot the saga is committed and recovery is forward-only.
 
 - **Never twice after a persisted outcome.** A step already carrying a
   `compensation` outcome is skipped. A handler interrupted after its external
   undo but before that outcome write can replay, so compensations remain
   idempotent at the provider boundary.
-- **Park, do not plough on.** A handler that throws settles as `compensation-failed` and the loop **breaks**. The remaining steps are left *without* an outcome on purpose — the run is parked (`compensation-stuck`, `rollbackStatus: 'stuck'`), not finished, and pre-marking them skipped would make a later resume believe they were handled.
-- **Bounded like the forward path, and bounded even when the forward path is not.** The bound comes from `decideUnwindAction` (`unwindPlan.ts`) as `def.timeout > 0 ? def.timeout : DEFAULT_COMPENSATE_TIMEOUT_MS`, so the 30 s default from `workflow.ts:121` applies to a reversal too, and a timeout settles as `compensation-failed` (`error: 'Step timed out after Nms'`) exactly like a throw. `timeout: 0` disables the bound on the forward path only: an unbounded reversal would hold the process-global compensation claim forever, locking operator control and, after force-close, preventing a replacement Engine from recovering the run. A hung HTTP call to a provider that is down — precisely when rollbacks run — must instead settle as a failed reversal and park the run in `compensation-stuck`, where an operator can resume or abandon it.
+- **Park, do not plough on.** A handler that throws settles as `compensation-failed` and the loop **breaks**. The remaining steps are left *without* an outcome on purpose: the run is parked (`compensation-stuck`, `rollbackStatus: 'stuck'`), not finished, and pre-marking them skipped would make a later resume believe they were handled.
+- **Bounded like the forward path, and bounded even when the forward path is not.** The bound comes from `decideUnwindAction` (`unwindPlan.ts:51,142`) as `def.timeout > 0 ? def.timeout : DEFAULT_COMPENSATE_TIMEOUT_MS`, so the 30 s default from `workflow.ts:97` applies to a reversal too, and a timeout settles as `compensation-failed` (`error: 'Step timed out after Nms'`) exactly like a throw. `timeout: 0` disables the bound on the forward path only: an unbounded reversal would hold the process-global compensation claim forever, locking operator control and, after force-close, preventing a replacement Engine from recovering the run. A hung HTTP call to a provider that is down (precisely when rollbacks run) must instead settle as a failed reversal and park the run in `compensation-stuck`, where an operator can resume or abandon it.
 - **Nested sagas.** A `sub:<name>` record is compensated by running the CHILD's `runCompensation` (`unwindChild`). A child that parks makes the parent's sub-step throw, so the parent parks too rather than reporting a clean rollback over a half-undone child. Resuming an ancestor may retry a child that is still `compensation-stuck`; it may not reopen a child explicitly abandoned to the terminal `failed` + `rollbackStatus: 'stuck'` pair.
   Before dispatching child reversals, the engine checks the child's stored definition hash against the registered workflow. A mismatch parks the parent with a failed `sub:<name>` compensation. For older children without a hash, the step journal identifies outstanding reversals whose handler has disappeared. Restoring the original child definition lets an operator resume the parent.
-- **Operator exits** (`rollbackControl.ts`): `resumeCompensation` asks for the retry with a FLAG (`retryFailed`) rather than clearing the failed outcome, so the operator's record survives until a real outcome replaces it. Clearing was worse than it looked: it persisted the wipe before running anything, so a resume that met a failing store left a durable row with the diagnostic gone and the run marked `compensating`, re-driven at every startup, and guarding that needed a deep snapshot, a restore path and a second write that could mask the original error. `abandonCompensation` records every outstanding eligible step as `compensation-skipped` and makes the run terminal — this is where "exactly one outcome" is discharged. That terminal decision is monotonic: a later parent retry parks on the abandoned child instead of dispatching its reversal again.
+- **Operator exits** (`rollbackControl.ts`): `resumeCompensation` asks for the retry with a FLAG (`retryFailed`) rather than clearing the failed outcome, so the operator's record survives until a real outcome replaces it. Clearing was worse than it looked: it persisted the wipe before running anything, so a resume that met a failing store left a durable row with the diagnostic gone and the run marked `compensating`, re-driven at every startup, and guarding that needed a deep snapshot, a restore path and a second write that could mask the original error. `abandonCompensation` records every outstanding eligible step as `compensation-skipped` and makes the run terminal; this is where "exactly one outcome" is discharged. That terminal decision is monotonic: a later parent retry parks on the abandoned child instead of dispatching its reversal again.
 
 Triggered from the generic `processStep` catch, the `waitFor` timeout path, and recovery.
 
@@ -319,7 +319,7 @@ the still-owed unwind. This is local coordination only: compensations must
 remain idempotent at the external provider boundary for crash and multi-process
 safety.
 
-Within a single execution, nodes are serialized because each `advance()` enqueues exactly one successor job, and a single in-flight job mutates the in-memory `Execution` object then persists it via `WorkflowStore.update` (`store.ts:122-133`, a single `UPDATE` statement). A `parallel` node is the only intra-node concurrency, fanning out via `Promise.allSettled` inside one job.
+Within a single execution, nodes are serialized because each `advance()` enqueues exactly one successor job, and a single in-flight job mutates the in-memory `Execution` object then persists it via `WorkflowStore.update` (`store.ts:192-203`, a single `UPDATE` statement). A `parallel` node is the only intra-node concurrency, fanning out via `Promise.allSettled` inside one job.
 
 Signal-timeout timers live in an in-memory `Map<execId, timer>`. Scheduling a
 replacement clears the previous handle; `Engine.close()` clears the map before
@@ -331,15 +331,15 @@ closing the worker and queue.
   skipped on re-entry, and cumulative attempt counts cannot exceed `retry`.
   Work left `running` still has an unknown external outcome and may run again.
   `ctx.idempotencyKey` stays stable so the provider can absorb that replay.
-- **Loop iterations are memoised.** `runIteration` (`loops.ts`) skips an iteration whose `name:iteration` record is already `completed`, restoring the base-name record so the condition and downstream steps see it. Only `completed` is skipped — an iteration left `running` by a crash is genuinely unfinished. Without this a loop replayed from zero on every re-entry, and the restarted in-memory counter overwrote earlier per-iteration records with later content, corrupting the transcript it was meant to preserve.
+- **Loop iterations are memoised.** `runIteration` (`loops.ts`) skips an iteration whose `name:iteration` record is already `completed`, restoring the base-name record so the condition and downstream steps see it. Only `completed` is skipped; an iteration left `running` by a crash is genuinely unfinished. Without this a loop replayed from zero on every re-entry, and the restarted in-memory counter overwrote earlier per-iteration records with later content, corrupting the transcript it was meant to preserve.
 - **Duplicate/concurrent `signal()` cannot double-execute.** Signal insertion
   and the `waiting -> running` resume claim share one immediate SQLite
   transaction. The first payload for an event wins; a duplicate event is
   rejected without overwriting it. Different early events may be recorded, but
   only one caller can claim a parked node's resume. A signal accepted before
   the run parks is consumed when that gate is reached.
-- **Timeout-timer vs. `signal()` race — now closed by a per-node claim.** `signal()` clears the pending timeout timer, so a signal that wins the race cancels the timeout. If the timer had *already fired* and enqueued a job at the `waitFor` node while `signal()` also enqueued, both jobs used to pass the `running`/`waiting` guard under `concurrency > 1` and advance the run twice. `processStep` now holds `nodesInFlight`, a claim keyed `<executionId>:<nodeIndex>` for the duration of the node, so the second job returns immediately. Two guards, different jobs: the cursor check (`data.nodeIndex !== exec.currentNodeIndex`) drops a job for a node the run has already left; the claim drops a concurrent second job for the node it is on. A deterministic `jobId` was tried instead and removed — dedup at the queue can swallow a *legitimate* re-enqueue and wedge the run, whereas a dropped duplicate cannot.
-- **One `Engine` per process — enforced for conflicting paths.**
+- **Timeout-timer vs. `signal()` race (closed by a per-node claim).** `signal()` clears the pending timeout timer, so a signal that wins the race cancels the timeout. If the timer had *already fired* and enqueued a job at the `waitFor` node while `signal()` also enqueued, both jobs used to pass the `running`/`waiting` guard under `concurrency > 1` and advance the run twice. `processStep` now holds `nodesInFlight`, a claim keyed `<executionId>:<nodeIndex>` for the duration of the node, so the second job returns immediately. Two guards, different jobs: the cursor check (`data.nodeIndex !== exec.currentNodeIndex`) drops a job for a node the run has already left; the claim drops a concurrent second job for the node it is on. A deterministic `jobId` was tried instead and removed because dedup at the queue can swallow a *legitimate* re-enqueue and wedge the run, whereas a dropped duplicate cannot.
+- **One `Engine` per process (enforced for conflicting paths).**
   `src/client/manager.ts` memoises a process-global `QueueManager`. A later
   engine with a different explicit `dataPath` now throws synchronously instead
   of sharing the first engine's queue while opening a separate workflow store.
@@ -348,8 +348,8 @@ closing the worker and queue.
   the same or omitted path still lack independent coordination, so treat one
   engine per process as a hard requirement.
 
-- **In-memory store when `dataPath` is omitted.** `WorkflowStore` opens `dataPath ?? ':memory:'` (`store.ts:67`). In TCP/`connection` mode (no `dataPath`) execution state is in-memory only — it is lost on restart and `recover()` finds nothing. Persistence requires passing `dataPath` (typically with `embedded: true`).
-- **Retry vs. compensation.** A step failing all `retry` attempts throws out of `processStep`, which sets `failed`, persists, emits `workflow:failed`, runs compensation, then re-throws — failing the underlying `wf:step` job. If the queue retries that job, `processStep` short-circuits because the execution is now `failed`, so compensation does not double-run via that path.
+- **In-memory store when `dataPath` is omitted.** `WorkflowStore` opens `dataPath ?? ':memory:'` (`store.ts:77`). In TCP/`connection` mode (no `dataPath`) execution state is in-memory only; it is lost on restart and `recover()` finds nothing. Persistence requires passing `dataPath` (typically with `embedded: true`).
+- **Retry vs. compensation.** A step failing all `retry` attempts throws out of `processStep`, which sets `failed`, persists, emits `workflow:failed`, runs compensation, then re-throws, failing the underlying `wf:step` job. If the queue retries that job, `processStep` short-circuits because the execution is now `failed`, so compensation does not double-run via that path.
 - **Forced-close generation fence.** `WorkflowExecutor.close(true)` aborts the
   shared `WorkflowExecutionFence` before Worker teardown. Admission and every
   asynchronous continuation check that fence before mutating the execution,
@@ -373,8 +373,8 @@ closing the worker and queue.
   for the exact claim to settle before re-reading and deciding whether a retry is
   owed; recovery on the same live Engine skips its own in-flight unwind.
 - **Parallel partial failure** rejects the whole node with `AggregateError`; already-completed sibling steps remain `completed` and become candidates for compensation.
-- **Loop guards.** `doUntil`/`doWhile` throw on `maxIterations` (default `100`), which fails the run and triggers the unwind; `forEach` throws if `items` is not an array, and then if `items.length` exceeds `maxIterations` (default `1000`) — both *before* running any iteration. `Array.isArray` is the predicate deliberately: the old `.length` duck-test accepted a number (zero iterations, run still `completed`) and a string (one iteration per character). Proxied and cross-realm arrays still pass, since `Array.isArray` tests the internal slot; typed arrays and other array-likes no longer do.
-- **Loop iterations are the unwind set, not the mirror.** Every iteration is recorded under `name:iteration` *and* mirrored under the bare `name` so the loop condition and downstream steps can read the last result. On rollback the **indexed records are compensated** — `findStepDef` resolves `turn:0` in a second, iteration-only pass — and `unwindSet` excludes the bare mirror so the final iteration is not compensated twice.
+- **Loop guards.** `doUntil`/`doWhile` throw on `maxIterations` (default `100`), which fails the run and triggers the unwind; `forEach` throws if `items` is not an array, and then if `items.length` exceeds `maxIterations` (default `1000`), both *before* running any iteration. `Array.isArray` is the predicate deliberately: the old `.length` duck-test accepted a number (zero iterations, run still `completed`) and a string (one iteration per character). Proxied and cross-realm arrays still pass, since `Array.isArray` tests the internal slot; typed arrays and other array-likes no longer do.
+- **Loop iterations are the unwind set, not the mirror.** Every iteration is recorded under `name:iteration` *and* mirrored under the bare `name` so the loop condition and downstream steps can read the last result. On rollback the **indexed records are compensated** (`findStepDef` resolves `turn:0` in a second, iteration-only pass), and `unwindSet` excludes the bare mirror so the final iteration is not compensated twice.
 - **Sub-workflow timeout is configurable, not cancellation.** On expiry the
   parent fails, but a still-running child is not forcibly cancelled. Rolling a
   live child back would race its forward executor, so the parent may park in
@@ -382,7 +382,7 @@ closing the worker and queue.
   abandons the unwind.
 - **Compensation never rolls back internal bookkeeping steps** (names prefixed `__`, e.g. `__waitFor:*`).
 - **Sub-builders accept steps only.** `path()`, `parallel()`, `doUntil()` and `doWhile()` throw at build time if the builder produced any non-step node (`onlySteps`, `workflow.ts`). These bodies execute inline inside one job, so a `waitFor` there has no node index to park at and a nested `branch` has no dispatcher. They used to be filtered out silently, which turned an approval gate written inside a path into a no-op the run sailed straight through.
-- **Loop index namespace is reserved.** `register()` rejects a step whose name matches `<loopStep>:<digits>` (`assertNoIndexCollision`). Both silent outcomes are corruption: the loop overwrites the user's step, or — with memoisation — mistakes it for its own completed work and skips the iteration.
+- **Loop index namespace is reserved.** `register()` rejects a step whose name matches `<loopStep>:<digits>` (`assertNoIndexCollision`). Both silent outcomes are corruption: the loop overwrites the user's step, or (with memoisation) mistakes it for its own completed work and skips the iteration.
 - **The `signals` column is owned by `storeSignals.ts` alone.** `store.update()` never writes it. A worker holds one in-memory `Execution` for a whole node, so rewriting `signals` from that stale snapshot destroyed payloads delivered mid-step and parked runs forever. `recordSignal`/`parkForSignal` read-modify-write it inside a transaction, and the resume is claimed with a conditional state UPDATE so duplicate signals collapse to exactly one resume. The third transition that pairs with a signal, the expiry of a timed gate (`expireWait`, `storeWaitExpiry.ts`), only reads the column inside its IMMEDIATE transaction and never writes it.
 - **`waitFor` timer handles are chunked** at `2**31-1` ms while the original
   persisted deadline remains unchanged; without chunking, larger timer values
@@ -408,8 +408,8 @@ closing the worker and queue.
   the exact-cutoff row is removed once, and checks that newer and nonterminal
   rows survive. It does not depend on completing SQLite work within one
   wall-clock millisecond.
-- **Listener safety:** emitter dispatch wraps each listener in try/catch so a throwing observer cannot break event delivery (`emitter.ts:112-130`).
-- **Duplicate step names** across the whole node graph are rejected at `register()` (`executor.ts:41-46`).
+- **Listener safety:** emitter dispatch wraps each listener in try/catch so a throwing observer cannot break event delivery (`emitter.ts:121-139`).
+- **Duplicate step names** across the whole node graph are rejected at `register()` (`executor.ts:65-69`).
 
 ## Configuration
 
@@ -443,11 +443,11 @@ LoopCondition   = (ctx, iteration) => boolean  // arbitrary closure
 
 `branch()` and `doUntil()` take **functions, not data**, so a server can never evaluate them. A Temporal-style split (server orchestrates, clients supply handlers) would require a serialisable DSL, which is a breaking change to the public builder API.
 
-What *is* portable: the step job payload is only `{ executionId, workflowName, nodeIndex }` — no code crosses a boundary — and handlers resolve from an in-process registry. The single blocker is that `WorkflowStore` opens a local `bun:sqlite` file, so execution state is unreachable from another process or language.
+What *is* portable: the step job payload is only `{ executionId, workflowName, nodeIndex }` (no code crosses a boundary) and handlers resolve from an in-process registry. The single blocker is that `WorkflowStore` opens a local `bun:sqlite` file, so execution state is unreachable from another process or language.
 
 So the shape a port must take is: **the server owns execution state**, and each SDK reimplements the DSL and node walk natively, where handlers and conditions are ordinary functions in that language.
 
-The server surface needed mirrors `WorkflowStore`'s eleven methods (`save`, `get`, `update`, `recordSignal`, `parkForSignal`, `expireWait`, `list`, `listRecoverable`, `cleanup`, `archive`, `getArchivedCount`). Three of those **must stay atomic server-side**: `recordSignal` and `parkForSignal` are a read-modify-write on one row from concurrent connections, and `expireWait` decides a timed gate's expiry against a concurrent signal. An SDK that rebuilds `recordSignal` or `parkForSignal` as a get plus an update reintroduces the lost-update bug where a signal delivered while the run is parking is silently dropped and the execution waits forever (`storeSignals.ts` exists precisely to make that one transaction); rebuilding `expireWait` that way lets a signal be accepted as resuming a run that the timeout then fails and compensates.
+The server surface needed mirrors `WorkflowStore`'s 15 data methods (`store.ts:141-285`: `save`, `get`, `findChild`, `remove`, `update`, `recordSignal`, `restoreSignalWait`, `parkForSignal`, `expireWait`, `list`, `listActive`, `listRecoverable`, `cleanup`, `archive`, `getArchivedCount`). Three of those **must stay atomic server-side**: `recordSignal` and `parkForSignal` are a read-modify-write on one row from concurrent connections, and `expireWait` decides a timed gate's expiry against a concurrent signal. An SDK that rebuilds `recordSignal` or `parkForSignal` as a get plus an update reintroduces the lost-update bug where a signal delivered while the run is parking is silently dropped and the execution waits forever (`storeSignals.ts` exists precisely to make that one transaction); rebuilding `expireWait` that way lets a signal be accepted as resuming a run that the timeout then fails and compensates.
 
 Note that adding those commands to `src/domain/types/command.ts` is not a free first step: `docs/protocol.md` designates that file as the normative source for client authors, and `tsconfig.build.json` emits all of `src/**` into the published package. Command types without handlers would ship to npm as a public promise the server answers with `Unknown command`. Land the types, the handlers, `protocol.md` and the conformance driver together.
 
@@ -455,7 +455,7 @@ Note that adding those commands to `src/domain/types/command.ts` is not a free f
 
 The engine has **no dependency on any agent framework**. Integration is always the same seam: one agent turn becomes one `.step()`, whose `compensate` handler reads the effects the step *returned* (never a closure variable, which is empty after a restart while the effect still stands).
 
-Four frameworks are covered by executable examples. All are devDependencies only.
+Five frameworks are covered by executable examples. All are devDependencies only.
 
 | Framework | Package | Verified by |
 |---|---|---|
@@ -482,16 +482,21 @@ are now values.
 **`unwindPlan.decideUnwindAction(wf, name, record, halted, retryFailed?)`** returns what
 to do with one eligible record: `skip`, `stop`, `halt-vanished`, `halt-failed`,
 `unwind-child`, or `compensate` with its bound. The ORDER of its checks is load-bearing
-and each one earned its place by breaking:
+and each one earned its place by breaking (`unwindPlan.ts:94-143`):
 
-1. a record whose step no longer resolves but which already carries an outcome halts,
-   checked BEFORE the settled test, which would otherwise skip it and let the pass
-   report a clean rollback over a renamed step;
-2. a settled record is never re-run, except a `compensation-failed` one when an operator
-   explicitly asked for the retry;
-3. an unresolved `compensation-failed` HALTS rather than being skipped, or a second pass
-   after a crash walks past a refund that never went through;
-4. once halted, the rest are left without an outcome so a resume can still reach them.
+1. a non-child record whose step or `compensate` handler no longer resolves halts
+   (`halt-vanished`) only when a reversal is still owed (`compensation-failed`, or
+   `compensation === undefined && compensatable === true`), checked BEFORE the settled
+   test so an unfinished or previously failed reversal cannot be skipped; already-settled
+   `compensated` or `compensation-skipped` records do not halt here and fall through to
+   check 2 (`already-settled`) so a completed reversal is never overwritten or run twice;
+2. a settled record (`compensated` or `compensation-skipped`) is never re-run, while a
+   `compensation-failed` record is retried only when an operator explicitly asked for the
+   retry (`retryFailed`);
+3. an unresolved `compensation-failed` HALTS (`halt-failed`) rather than being skipped,
+   or a second pass after a crash walks past a refund that never went through;
+4. once halted, the rest return `stop` and are left without an outcome so a resume can
+   still reach them.
 
 **`admission.decideAdmission(exec, nodeIndex, inFlight)`** returns whether a node job may
 run, with the rejection reason distinguished: `missing`, `not-live`, `stale-cursor`,
@@ -582,18 +587,18 @@ exceeded` on ACK batches. Raising only `RATE_LIMIT_MAX_REQUESTS` restored a
 separately.
 
 See [Benchmarking and Performance Evidence](./benchmarks.md) for runner controls
-and [Native Engineering Benchmark — 2026-07-30](../benchmarks/native-engineering-2026-07-30.md)
+and [Native Engineering Benchmark (2026-07-30)](../benchmarks/native-engineering-2026-07-30.md)
 for distributions, latency, scale-out resources, causal diagnostics, and
 integrity totals.
 
 ## Related Docs
 
-- [Client SDK: Queue](./client-queue-sdk.md) and [Client SDK: Worker](./client-worker-sdk.md) — the primitives the engine wraps.
-- [FlowProducer & Job Dependencies](./flow-producer.md) — the other orchestration feature (parent/child job graphs).
-- [Simple Mode (Bunqueue all-in-one)](./simple-mode.md) — Queue+Worker convenience wrapper.
-- [Persistence](./persistence.md) and [Job Lifecycle](./job-lifecycle.md) — how the underlying step jobs are stored and processed.
-- [Concurrency & Locking](./concurrency-and-locking.md), [Rate Limiting & Concurrency Control](./rate-limiting-and-concurrency.md) — worker concurrency model.
-- [Webhooks, Events & Job Logs](./webhooks-and-events.md) — queue-level events (distinct from workflow events).
-- [Benchmarking and Performance Evidence](./benchmarks.md) — benchmark contract and maintained runner catalogue.
-- [Native MCP Server](./mcp-server.md) — opt-in workflow tools (`BUNQUEUE_MCP_WORKFLOW_DB`) that list and inspect executions and deliver signals through the same `SignalCoordinator` transaction.
+- [Client SDK: Queue](./client-queue-sdk.md) and [Client SDK: Worker](./client-worker-sdk.md): the primitives the engine wraps.
+- [FlowProducer & Job Dependencies](./flow-producer.md): the other orchestration feature (parent/child job graphs).
+- [Simple Mode (Bunqueue all-in-one)](./simple-mode.md): Queue+Worker convenience wrapper.
+- [Persistence](./persistence.md) and [Job Lifecycle](./job-lifecycle.md): how the underlying step jobs are stored and processed.
+- [Concurrency & Locking](./concurrency-and-locking.md), [Rate Limiting & Concurrency Control](./rate-limiting-and-concurrency.md): worker concurrency model.
+- [Webhooks, Events & Job Logs](./webhooks-and-events.md): queue-level events (distinct from workflow events).
+- [Benchmarking and Performance Evidence](./benchmarks.md): benchmark contract and maintained runner catalogue.
+- [Native MCP Server](./mcp-server.md): opt-in workflow tools (`BUNQUEUE_MCP_WORKFLOW_DB`) that list and inspect executions and deliver signals through the same `SignalCoordinator` transaction.
 - [architecture](../architecture.md), [data-model](../data-model.md).

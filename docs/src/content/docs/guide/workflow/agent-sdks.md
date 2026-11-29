@@ -65,6 +65,19 @@ Session/effect history needs its own retention policy; event retention does not
 bound all journal storage. Keep this file and provider artifacts on persistent
 storage available to every process that resumes the run.
 
+### `bunqueue/agents` API and constraints
+
+| Export / method | Contract and bounds |
+|---|---|
+| `new AgentJournal(path, opts?)` | Rejects `':memory:'` and empty paths (requires a dedicated file). `maxEventsPerRun`: `1..100000` (default 1000). `maxEventBytes`: `1..1048576` (default 16384; also caps encoded `runAgentEffect` results). Identity strings (`executionId`, `stepId`, `sessionId`, `callId`) must be non-empty UTF-8 strings of at most 4096 bytes. |
+| `journal.checkpointSession(executionId, stepId, sessionId)` / `getSession(executionId, stepId)` | Durably stores and retrieves the provider session ID for a run step. |
+| `journal.append(executionId, stepId, event)` | Appends an `AgentEvent` (`session`, `progress`, `tool`, `usage`, `success`, `failure`, `cancelled`, `needs_input`) and returns its cursor. `session` events also update the session table; `success` strips `output` before persistence. |
+| `journal.replay(executionId, { after?, limit? })` | Polls redacted events (`limit` 1..1000, default 100) and reports per-run retention gaps via `gap.droppedThrough`. |
+| `agentEffectKey(run, callId)` | Computes the deterministic `bq-agent-<sha256>` idempotency key for `{ executionId, stepId }` and `callId`. |
+| `journal.getEffect(run, callId)` | Point lookup returning `{ token, status: 'pending' \| 'completed', result: string \| null } \| null`, where completed `result` stores JSON `{ value }`. There is no `listEffects` method; retain your `callId` keys to inspect or recover effects explicitly. |
+| `runAgentEffect(opts)` | Claims a pending row before calling `invoke(key)` and commits the result afterward. Enforces strict plain-JSON results (rejects `Date`, `Map`, `Set`, `BigInt`, `NaN`/`Infinity`, class instances, symbols, getters, sparse arrays, cycles, and nested `undefined`). Any `invoke` throw, serialization error, size overflow, or commit failure throws `AgentEffectUncertainError` (with `.idempotencyKey` and `.cause`) and leaves the effect `pending`. |
+| `consumeAgentTurn(...)`, `mapClaudeMessages(...)`, `AgentTurnError`, `AgentEffectUncertainError` | Provider stream adapter, turn consumer, and typed error classes. |
+
 ## Claude Agent SDK
 
 ```bash
@@ -163,7 +176,14 @@ journal wrapper was added. The updated wrapper is verified offline; this live
 script is opt-in and requires credentials and paid provider calls.
 
 <div class="hp-code-window">
-  <div class="hp-code-header"><span class="hp-dot"></span><span class="hp-dot"></span><span class="hp-dot"></span><span class="hp-code-title">bun scripts/agent-sdks/claude-agent-live.ts</span></div>
+  <div class="hp-code-titlebar">
+    <div class="hp-code-dots">
+      <span class="hp-dot hp-dot-red"></span>
+      <span class="hp-dot hp-dot-yellow"></span>
+      <span class="hp-dot hp-dot-green"></span>
+    </div>
+    <span class="hp-code-filename">bun scripts/agent-sdks/claude-agent-live.ts</span>
+  </div>
 
 ```text
 [S1] branch created (1 open)

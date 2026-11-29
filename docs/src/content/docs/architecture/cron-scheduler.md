@@ -83,8 +83,8 @@ interface CronJob {
   maxLimit: number | null; // Max executions (null = unlimited)
   uniqueKey: string | null; // Dedup key for spawned jobs
   dedup: CronDedup | null; // Dedup options (ttl, extend, replace)
-  skipMissedOnRestart: boolean; // Skip missed runs on restart
-  skipIfNoWorker: boolean; // Skip push if no worker registered
+  skipMissedOnRestart: boolean; // Skip missed runs on restart (default: true)
+  skipIfNoWorker: boolean; // Skip push if no worker registered (default: false)
   preventOverlap: boolean; // Auto uniqueKey `cron:<name>` (default: true)
   jobOptions: CronJobOptions | null; // Per-spawned-job retry/cleanup policy
 }
@@ -127,13 +127,15 @@ Source: `src/infrastructure/scheduler/cron/runtime.ts` and
 Supports Bun's standard five-field cron syntax, a compatible six-field form
 with leading seconds, and shortcuts:
 
-| Shortcut   | Expression  | Description           |
-| ---------- | ----------- | --------------------- |
-| `@yearly`  | `0 0 1 1 *` | Once per year         |
-| `@monthly` | `0 0 1 * *` | First day of month    |
-| `@weekly`  | `0 0 * * 0` | Sunday at midnight    |
-| `@daily`   | `0 0 * * *` | Every day at midnight |
-| `@hourly`  | `0 * * * *` | Every hour            |
+| Shortcut    | Expression  | Description                               |
+| ----------- | ----------- | ----------------------------------------- |
+| `@yearly`   | `0 0 1 1 *` | Once per year                             |
+| `@annually` | `0 0 1 1 *` | Once per year (alias for `@yearly`)       |
+| `@monthly`  | `0 0 1 * *` | First day of month                        |
+| `@weekly`   | `0 0 * * 0` | Sunday at midnight                        |
+| `@daily`    | `0 0 * * *` | Every day at midnight                     |
+| `@midnight` | `0 0 * * *` | Every day at midnight (alias for `@daily`)|
+| `@hourly`   | `0 * * * *` | Every hour                                |
 
 ### Timezone Support
 
@@ -162,7 +164,7 @@ Interval crons run at a fixed rate: the next run is anchored to the slot the fir
 ## Memory/SQLite Execution Flow
 
 <div class="bq-diag">
-  <div class="bq-diag-head"><b>Execution flow</b><span>tick() fires when the precise timer (or the 60s safety fallback) wakes</span></div>
+  <div class="bq-diag-head"><b>Execution flow</b><span>serialized tick() fires when the precise timer (or the 60s safety fallback) wakes; overlapping triggers coalesce via pendingTick</span></div>
   <div class="bq-diag-layer">while heap.peek().nextRun &lt;= now</div>
   <div class="bq-diag-arrow">↓</div>
   <div class="bq-diag-layer">entry = heap.pop() <i>O(log n)</i></div>
@@ -171,9 +173,9 @@ Interval crons run at a fixed rate: the next run is anchored to the slot the fir
   <div class="bq-diag-arrow">↓ no</div>
   <div class="bq-diag-layer">At execution limit? <i>yes: auto-remove</i></div>
   <div class="bq-diag-arrow">↓ no</div>
-  <div class="bq-diag-layer bq-diag-accent">1. Calculate new executions and nextRun, 2. persist to SQLite FIRST when configured, 3. update in-memory state, 4. fire the job (push to queue), 5. re-insert to heap</div>
+  <div class="bq-diag-layer bq-diag-accent">1. Calculate new executions and nextRun, 2. persist to SQLite FIRST when configured (on failure: skip push, emit cron:missed, re-insert with 1,000 ms retry backoff), 3. update in-memory state, 4. fire the job (push to queue), 5. re-insert to heap only if nextRun is finite and &gt; 0 (exhausted schedules are not re-inserted)</div>
   <div class="bq-diag-arrow">↓</div>
-  <div class="bq-diag-layer">scheduleNext() <i>arm a precise setTimeout for the next non-stale heap entry</i></div>
+  <div class="bq-diag-layer">scheduleNext() <i>arm a precise setTimeout for the next non-stale heap entry (honoring any active persist backoff)</i></div>
 </div>
 
 **Fire guards** (checked just before pushing the job):
@@ -201,7 +203,7 @@ CREATE TABLE cron_jobs (
   timezone TEXT,
   unique_key TEXT,
   dedup BLOB,                  -- MessagePack
-  skip_missed_on_restart INTEGER NOT NULL DEFAULT 0,
+  skip_missed_on_restart INTEGER NOT NULL DEFAULT 0, -- legacy row default; new crons default to 1 (true) in createCronJob()
   skip_if_no_worker INTEGER NOT NULL DEFAULT 0,
   prevent_overlap INTEGER NOT NULL DEFAULT 1,
   job_options BLOB             -- MessagePack
@@ -236,7 +238,8 @@ State is persisted before the job is pushed, so a crash between the two steps ca
 const newExecutions = cron.executions + 1;
 const newNextRun = calculateNextRun(cron); // interval crons anchor to the scheduled slot
 
-// 2. Persist FIRST; on failure: do NOT push, re-insert entry, retry on next tick
+// 2. Persist FIRST; on failure: skip push, emit `cron:missed`, re-insert entry,
+// and arm a 1,000 ms retry backoff (`PERSIST_RETRY_BACKOFF_MS`) before retrying.
 this.persistCron(cron.name, newExecutions, newNextRun);
 
 // 3. Update in-memory state AFTER successful persist
@@ -246,7 +249,9 @@ cron.nextRun = newNextRun;
 // 4. NOW push the job (state already persisted, safe from duplicates).
 // If the push fails, the job is lost but the schedule stays consistent;
 // a `cron:missed` dashboard event is emitted and the next run proceeds.
-await this.fireCronJob(cron, now);
+// Re-insert into `cronHeap` only when `newNextRun` is finite and > 0
+// (exhausted schedules with no future occurrences are omitted from the heap).
+await this.fireCronJob(cron, entry.generation, now);
 ```
 
 ## Memory/SQLite Performance Characteristics

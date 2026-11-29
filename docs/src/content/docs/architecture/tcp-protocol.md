@@ -104,14 +104,28 @@ const queue = new Queue('my-queue', {
 | `pingInterval`       | `30000` | Health-check ping interval (ms; `0` or `Infinity` disables, otherwise `>= 1`)                                                                     |
 | `maxCommandTimeouts` | `3`     | Consecutive command timeouts (no intervening success) before the link is concluded dead and reconnect is forced (a whole number; `0` disables) |
 
-The timeout, interval and in-flight values, and `host` (a non-blank string) and `port`
-(a whole number from 1 to 65535), are checked when the `Queue`, `Worker`,
-`FlowProducer`, `QueueEvents` or `SandboxedWorker` is constructed. A value that is not
-a number throws a `TypeError`; NaN, a negative value, a fraction of a millisecond or a
-fractional count throws a `RangeError` naming the option, for example
+The timeout, interval, and in-flight values, plus `host` (a non-blank string) and
+`port` (a whole number from 1 to 65535), are normalized and validated when a `Queue`,
+`Worker`, `FlowProducer`, `QueueEvents`, `SandboxedWorker`, `TcpConnectionPool`, or
+`getSharedPool` call is constructed (`src/client/tcp/options.ts`). `undefined` or
+`null` keeps the default, plain numeric strings (such as env vars like `"6789"`) are
+coerced to numbers, and falsy non-string tokens (`false`, `0`) normalize to `''` (no
+token). Before range checks run, legacy-compatible values are normalized:
+`pingInterval <= 0` normalizes to `0` (disabled), whereas `0 < pingInterval < 1`
+throws a `RangeError`; fractional durations `>= 1` ms are accepted (`reconnectDelay`
+accepts any value `> 0`); fractional counts (`poolSize`, `maxInFlight`,
+`maxPingFailures`, `maxCommandTimeouts`, `maxReconnectAttempts`) are rounded
+(`Math.ceil` for positive limits, `Math.floor` for `maxReconnectAttempts`, with
+`poolSize < 1` raised to `1`); counts above `Number.MAX_SAFE_INTEGER` become
+`Infinity`; and `NaN` rewrites to `0` on `maxCommandTimeouts` and `Infinity` on
+`maxReconnectAttempts`. Any value still outside its allowed type or range throws a
+`TypeError` (non-numeric values, non-string `host`, truthy non-string `token`) or
+`RangeError` (blank `host`, fractional or out-of-range `port`, `NaN`/negative/sub-1 ms
+durations, `<= 0` `maxInFlight`/`maxPingFailures`, `poolSize` above 65535 or
+`Infinity`) naming the owner and option, for example
 `TcpClient: pingInterval must be a finite number of milliseconds >= 0 or Infinity (got NaN)`.
-`undefined` or `null` keeps the default. Durations have no upper bound: a value above
-2^31 - 1 ms (about 24.8 days) is honoured exactly instead of firing after about 1 ms.
+Durations have no upper bound: a value above 2^31 - 1 ms (about 24.8 days) is honoured
+exactly instead of firing after about 1 ms.
 
 ## Protocol Version Negotiation
 
@@ -228,9 +242,10 @@ Token comparison uses constant-time algorithm to prevent timing attacks.
 
 `GetGroupJobsCount`, `GetGroupsJobsCount`, and `GetGroupActiveCount` expose
 server-authoritative depth. `Set/Get/RemoveGroupRateLimit`,
-`GetGroupRateLimitTtl`, and `Set/Get/RemoveGroupConcurrency` manage local group
-overrides. Results are wrapped in `data`; see the [wire reference](/api/tcp/control/#job-group-controls-and-getters)
-for exact shapes.
+`GetGroupRateLimitTtl`, `RateLimitGroup`, `Set/Get/RemoveGroupConcurrency`,
+`PauseGroup`, `ResumeGroup`, and `IsGroupPaused` manage per-group rate limits,
+concurrency overrides, and pause state. Results are wrapped in `data`; see the
+[wire reference](/api/tcp/control/#job-group-controls-and-getters) for exact shapes.
 
 ### Control Commands
 
@@ -309,11 +324,14 @@ health settings, validated like the options above:
 | `maxReconnectAttempts` | `Infinity` | Attempts before giving up (a whole number; `0` gives up at once)            |
 | `maxPingFailures`      | `3`        | Consecutive failed pings before a reconnect (a whole number `>= 1`, or `Infinity`) |
 
-`getSharedPool` checks the options before it looks up an existing pool, so invalid
-options never receive a shared one, and it shares a pool only between callers whose
-options are all equal (unset, `undefined` and the explicit default count as equal): a
-`Queue` with other timeouts, ping or reconnect settings, or another token, gets its own
-pool instead of silently running with the first caller's.
+`getSharedPool` checks options before looking up an existing pool, so invalid options
+never receive a shared one, and shares a pool only between callers whose options are
+all equal (unset, `undefined`, and the explicit default count as equal). Direct
+`TcpConnectionPool` and `getSharedPool` callers key on all connection options,
+including reconnect settings above; `QueueOptions.connection` exposes `host`, `port`,
+`socketPath`, `tls`, `token`, `poolSize`, `pingInterval`, `commandTimeout`,
+`maxCommandTimeouts`, `pipelining`, and `maxInFlight`, and a `Queue` with a custom
+`poolSize` or a `token` uses a dedicated pool instead of sharing.
 
 **Features:**
 

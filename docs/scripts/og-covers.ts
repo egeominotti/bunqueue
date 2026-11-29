@@ -70,7 +70,7 @@ export const covers: readonly Cover[] = [
     l2pre: '',
     l2: 'documented.',
     sub: 'TCP commands, HTTP routes and every type, spelled out.',
-    stats: ['40+ commands', 'msgpack wire', 'JSON HTTP'],
+    stats: ['107 TCP commands', 'msgpack wire', 'JSON HTTP'],
   },
   {
     file: 'og/benchmarks',
@@ -106,7 +106,7 @@ export const covers: readonly Cover[] = [
     l2pre: 'run ',
     l2: 'on it.',
     sub: 'Email, webhooks, payments, images, AI agents, cron.',
-    stats: ['12+ patterns', 'saga rollback', '79 MCP tools'],
+    stats: ['6 production guides', 'saga rollback', '79 MCP tools'],
   },
   {
     file: 'og/workflow',
@@ -115,7 +115,7 @@ export const covers: readonly Cover[] = [
     l2pre: 'a ',
     l2: 'rollback plan.',
     sub: 'Saga compensation, branching, signals and loops.',
-    stats: ['11 event types', 'waitFor signals', '0 extra services'],
+    stats: ['15 event types', 'waitFor signals', '0 extra services'],
   },
   {
     file: 'og/production',

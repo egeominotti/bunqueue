@@ -1,6 +1,6 @@
 ---
 title: "Flow Failure Handling: When a Child Fails"
-description: "A bunqueue parent waits on failed children by default. Four child options change that: fail the parent, ignore it, remove pending siblings or continue."
+description: "A bunqueue parent waits on failed children by default. Four child options change that: fail the parent, drop the dependency, ignore it, or continue."
 head:
   - tag: meta
     attrs:
@@ -17,7 +17,7 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · flow producer</span>
   <h1 class="bq-hero-h1 bq-bench-h1">One child dies. <em>Now what?</em></h1>
-  <p class="bq-hero-sub">The default is to keep waiting, which is rarely what you want. These four options let a failed child fail the parent, be ignored, cancel its siblings, or let the parent run on whatever succeeded.</p>
+  <p class="bq-hero-sub">The default is to keep waiting, which is rarely what you want. These four options let a failed child fail the parent, drop the failed dependency, record and ignore the failure, or let the parent continue immediately.</p>
 </div>
 
 ## When a Child Fails

@@ -79,8 +79,9 @@ pushed commit (`GITHUB_SHA`). When the release tag `v<version>` already exists
 `refs/tags/v<version>` and its peeled `^{}` ref with `git ls-remote`, prefers
 the peeled commit of an annotated tag, fetches that commit, and fails unless
 its `package.json` version equals the requested version. An unresolvable or
-non-40-hex result also fails. The build, image test, publication, npm, and
-release jobs all check out `source_sha`; the binary build additionally asserts
+non-40-hex result also fails. The build, image test, publication, `npm-pack`, and
+release jobs all check out `source_sha` (the `npm` publish job deliberately checks out
+no code and publishes the tarball produced by `npm-pack`); the binary build additionally asserts
 `git rev-parse HEAD` and the package version, because an empty checkout ref
 would silently fall back to the triggering commit. The quality gate still tests
 the triggering commit; on a rebuild, the tagged commit was gated when released.
@@ -105,7 +106,7 @@ resolves the multi-platform index digest on GHCR (`<source_sha>-<variant>`) and
 Docker Hub (`<version>-<variant>`), fails on anything that is not a `sha256:`
 digest, and has Syft (`anchore/sbom-action`) generate a CycloneDX SBOM of the
 GHCR digest for the runner's platform (linux/amd64). `docker-attest`
-(`id-token: write`, `attestations: write`) checks out nothing and only signs:
+(`contents: read`, `packages: write`, `id-token: write`, `attestations: write`) checks out nothing and only signs:
 SLSA build provenance for both digests, with the GHCR attestation also pushed
 next to the image for admission controllers, and the SBOM attested to the same
 GHCR digest. Artifact storage records are disabled because they exist only for
@@ -124,8 +125,11 @@ without changing its GitHub release or tag.
 Use digests when image immutability across base-image refreshes is required.
 Docker publication does not publish npm packages.
 An additional explicit `npm_version` manual input requests the separately gated
-root npm package publication after every Docker variant succeeds. It must match
-the current package version and be absent from npm. Git tag lookup failures stop
+root npm package publication after every Docker variant succeeds. Supplying
+`npm_version` also sets `REBUILD_DOCKER=true` (triggering the Docker rebuild and
+publish jobs), requires `source_sha` to match `github.sha` (so npm provenance
+attests the tagged release commit), and requires the version to match the
+current package version and be absent from npm. Git tag lookup failures stop
 the version gate; only Git's exit status 2 means the release tag does not exist.
 
 A rebuild runs the current workflow definition against the tagged tree. A tag

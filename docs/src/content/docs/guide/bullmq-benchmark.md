@@ -1,6 +1,6 @@
 ---
 title: 'bunqueue vs BullMQ Benchmark: Redis 8.10.2, BullMQ 6.4.2'
-description: 'bunqueue 2.9.20 against BullMQ 6.4.2 on Redis 8.10.2: enqueue and drain throughput, open-loop pickup latency, delayed jobs, retries and memory, in memory and on disk, with the machine, method and raw runs.'
+description: 'bunqueue 2.9.20 vs BullMQ 6.4.2 on Redis 8.10.2: throughput, pickup latency, delayed jobs, retries, and memory in RAM and on disk.'
 head:
   - tag: meta
     attrs:

@@ -129,7 +129,7 @@ The Bun, TypeScript, and Python workers start polling immediately (`autorun`); t
 `embedded: true` runs in-process alongside an embedded Queue and requires Bun. On Node.js and Deno, use `embedded: false` and a TCP connection (default `localhost:6789`). Worker and Queue must use the same mode. Both TypeScript packages share this API; the other SDKs are TCP-only.
 :::
 
-## Bun processor contract
+## TypeScript processor contract
 
 Both TypeScript packages pass `{ signal }` as the optional second processor argument:
 

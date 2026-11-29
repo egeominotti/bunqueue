@@ -34,9 +34,9 @@ The Bun client has a strong creation contract:
   memory-only;
 - returned `Job` objects are built from the committed broker snapshots, not
   synthetic defaults;
-- an ID owned by live or retained state in the selected backend—including a
+- an ID owned by live or retained state in the selected backend (including a
   job/DLQ row, completion or timeout tombstone, retained result, or unresolved
-  dependency—rejects the complete request. Existing topology is never rewritten
+  dependency) rejects the complete request. Existing topology is never rewritten
   implicitly.
 
 This is implemented by the `PUSHF` command. The Bun client and all six official
@@ -186,7 +186,8 @@ After acquiring locks it rechecks in-memory ownership/tombstones and, when
 configured, SQLite ownership including DLQ rows. It then materializes every
 `Job` and derives its initial state. With storage enabled,
 `insertJobsBatch(jobs, true)` commits every row in one immediate transaction
-before `insertJobToShard` publishes any node to `waitingDeps`, the
+before `insertPreparedJobToShard` (`src/application/operations/pushInsert.ts:77`,
+called from `flowPush.ts:55`) publishes any node to `waitingDeps`, the
 delayed/prioritized heap, counters, reverse dependency indexes, `jobIndex`, or
 `customIdMap`. Without a `dataPath`, the same locked publication is atomic in
 memory but is not durable across process loss.
@@ -497,9 +498,9 @@ the Job properties and graph structure. Reading that node back through
 `Queue.getJob()` after `updateData()` returns the new caller fields plus the
 preserved engine-owned topology fields; this is intentional and identical in
 embedded and TCP runtimes. Every TCP-backed Job mutation and
-`waitUntilReady()` checks `{ ok: false }` and throws the broker error, with two
-exceptions shared with embedded mode and BullMQ: `extendLock` resolves `0` when the
-broker has no matching lease (`Lock not found or invalid token`), and `remove()`
+`waitUntilReady()` checks `{ ok: false }` and throws the broker error, with
+exceptions shared with embedded mode and BullMQ: `extendLock` resolves `0` when
+the broker has no matching lease (`Lock not found or invalid token`); `remove()`
 follows the Queue's removal rule (`src/client/jobRemoval.ts`, issue #155): it
 resolves when the job was removed or does not exist (a `not found` reply) and
 rejects with the broker's message when the job exists in a state Cancel refuses
@@ -509,12 +510,19 @@ job as `unknown`: a 2.9.13 broker sends that text for an active, a failed or a
 completed job too, and its 2.9.13 `remove()` rejected on it, so a newer client
 must not resolve without removing anything
 (`test/repro-mixed-version-cancel-legacy-reply.test.ts`). A job built without
-transport callbacks takes the same rule on its embedded fallback. Embedded flow jobs follow
-the same rules: `changeDelay` and `updateData` on a job they cannot change throw the broker's
-message in both modes, while `promote`, progress and `changePriority` on a job that is no
-longer delayed, active or queued resolve without change (the setter outcome table in
+transport callbacks takes the same rule on its embedded fallback. In addition,
+the setters `promote`, `updateProgress`, `changePriority`, and `changeDelay`
+resolve without change when the job is no longer in a changeable state
+(`src/client/flowJobCoreMethods.ts:34,101,109,120`,
+`src/client/queue/commandArgs.ts:112-136`), and `discard()`
+(`src/client/flowJobMoveMethods.ts:74-77`) is synchronous fire-and-forget.
+Embedded flow jobs follow the same rules: `updateData` on a job it cannot change
+throws the broker's message in both modes, while `promote`, `updateProgress`,
+`changePriority`, and `changeDelay` on a job that is no longer delayed, active,
+queued, or delay-mutable resolve without change (the setter outcome table in
 [Job Options Validation](./job-options-validation.md)). `changeDelay`,
-`moveToDelayed` and `extendLock` validate their argument first in both modes (see
+`moveToDelayed` and `extendLock` validate their argument first in both modes and
+throw on invalid values (see
 [Job Options Validation](./job-options-validation.md)); object
 progress is carried as numeric progress plus a JSON message, matching the queue
 client. `close()`/`disconnect()` share one stable, failure-preserving shutdown

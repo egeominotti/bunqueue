@@ -111,11 +111,15 @@ curl 'http://localhost:6790/queues/emails/dlq?limit=100&offset=0'
 With `AUTH_TOKENS` set on the server, the HTTP calls on this page need
 `-H 'Authorization: Bearer <token>'`.
 
-The Bun async API applies `reason`, time, due-retry, expiry, limit, and offset
-filters server-side in both embedded and TCP modes. The HTTP endpoint currently
-supports only `limit` and `offset`; external clients must filter that page
-locally. `retriable: true` means `nextRetryAt` is already due, not merely that
-the entry has retry budget remaining.
+The Bun and Node.js / Deno (`bunqueue-client`) async APIs apply `reason`, time,
+due-retry, expiry, limit, and offset filters server-side in embedded and TCP
+modes, with two backend caveats: on memory and SQLite brokers, `retriable` and
+`expired` use truthy checks (only `true` filters; `false` is ignored rather than
+inverted), and PostgreSQL `getDlqAsync` snapshots do not currently filter by
+`retriable`. The HTTP endpoint currently supports only `limit` and `offset`;
+clients using HTTP must filter that page locally. `retriable: true` means
+`nextRetryAt` is already due, not merely that the entry has retry budget
+remaining.
 
 ### Retry selectively
 
@@ -134,9 +138,10 @@ const n = await queue.retryDlqAsync();                     // retry and get the 
 <TabItem label="Node.js / Deno">
 
 ```typescript
-await queue.retryDlqAsync();                  // retry everything
-await queue.retryDlqAsync('job-123');         // retry one job
-await queue.retryJobs({ count: 100 });        // retry only the first 100 entries
+const n = await queue.retryDlqAsync();                                     // retry everything
+await queue.retryDlqAsync('job-123');                                      // retry one job
+const filtered = await queue.retryDlqByFilterAsync({ reason: 'stalled' }); // server-side filter
+await queue.retryJobs({ count: 100 });                                     // retry up to 100 entries (returns void)
 ```
 
 </TabItem>
@@ -212,9 +217,10 @@ setInterval(async () => {
 <TabItem label="Node.js / Deno">
 
 ```typescript
-const { stats } = await (await fetch(
-  'http://localhost:6790/queues/emails/dlq/stats'
-)).json();
+const stats = await queue.getDlqStatsAsync();
+console.log(stats.total);         // total entries
+console.log(stats.byReason);      // { max_attempts_exceeded: 5, stalled: 2, ... }
+console.log(stats.pendingRetry);  // entries whose auto-retry time is due
 ```
 
 </TabItem>
@@ -263,8 +269,10 @@ curl 'http://localhost:6790/queues/emails/dlq/stats'
 </Tabs>
 
 Use synchronous `getDlqStats()` for a Bun embedded snapshot and
-`getDlqStatsAsync()` for an authoritative Bun result in either runtime. The
-other SDKs do not expose a stats helper yet; the HTTP result is authoritative.
+`getDlqStatsAsync()` for an authoritative result in Bun or Node.js / Deno
+(`bunqueue-client`). Python, PHP, Go, Rust, and Elixir do not expose a stats
+helper yet; for those SDKs, use the HTTP endpoint for authoritative stats and
+filtered reads.
 
 ### Permanently remove one failed job
 

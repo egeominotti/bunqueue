@@ -87,7 +87,7 @@ Chain gates. Each one parks the run again:
 .step('pay', pay)
 ```
 
-Use distinct event names. A signal for an event the run is not waiting on is recorded and consumed later if the run ever reaches that gate, so ordering mistakes are silent rather than loud.
+Use distinct event names. A signal for an event the run is not waiting on is recorded and matched later if the run ever reaches that gate, so ordering mistakes are silent rather than loud.
 
 ## Timeouts
 
@@ -118,7 +118,7 @@ engine.listExecutions(undefined, 'waiting');
 engine.listExecutions(undefined, 'waiting', { limit: 100, offset: 100 });
 ```
 
-Pages order by creation time and then execution ID. Inserts between offset
+Pages order newest-first by creation time and then execution ID (`createdAt DESC, id DESC`). Inserts between offset
 pages can shift later pages, so this is not a snapshot/cursor API.
 
 `waitFor` has no `timeout: 0` idiom. Omit the option to wait indefinitely: passing

@@ -222,7 +222,9 @@ through the broker's recovery backoff.
 
 The bounded broker default is 150 property runs with up to 80 generated
 commands. The same command also runs the focused backup, worker-monitoring and
-enterprise-telemetry models and 40 workflow graphs with up to 12 commands:
+enterprise-telemetry models, the 60-run FlowProducer graph model
+(`test/model-based/flow-producer-model.test.ts`), and 40 workflow graphs with up
+to 12 commands:
 
 ```bash
 bun run test:model
@@ -320,7 +322,7 @@ bun run test:model
 
 ## Defects found by the model
 
-The expanded campaign and its full-suite gate found thirteen classes of lifecycle,
+The expanded campaign and its full-suite gate found fourteen classes of lifecycle,
 durability, recovery, and persistence-boundary defects:
 
 - `Update` changed data only in memory; restart restored the old payload.
@@ -481,8 +483,10 @@ violates it or the required state is not observable.
 | C9        | Internal resource conservation is directly observable for unique keys, groups, limiter tokens, temporal reverse indexes, and dependency reverse edges | `/stats` exposes aggregate subsets, so exact independent cardinality oracles need diagnostic counters |
 | C10       | JSON monitoring totals remain exact across the full `bigint` range                                                                                    | TCP/HTTP stats convert to `number` and lose precision above 2^53                                      |
 
-C1-C3 are now executable invariants 54-56. C4-C10 require a core contract decision, new observability, or a
-fault-injection seam before a non-flaky invariant can be mandatory. None is
+C1-C3 are now executable invariants 54-56, and C4-C5 are now covered by the
+workflow state-machine model (`test/model-based/workflow-model.test.ts`). C6-C10
+remain open candidates that require a core contract decision, new observability,
+or a fault-injection seam before a non-flaky invariant can be mandatory. None is
 weakened into a characterization test merely to keep the gate green.
 
 ## Extension rule

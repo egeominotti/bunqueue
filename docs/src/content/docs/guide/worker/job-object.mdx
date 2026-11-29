@@ -153,6 +153,68 @@ worker =
 </TabItem>
 </Tabs>
 
+## Extending locks and reading flow children
+
+Inside a TypeScript processor, extend a long-running job's lock with its current
+lease token or read completed child results from a [flow](/guide/flow/):
+
+```typescript
+const worker = new Worker('reports', async (job) => {
+  // Read completed child results when this job is a flow parent
+  const childResults = await job.getChildrenValues<{ rows: number }>();
+
+  // Extend the active job's lock before a long processing step
+  if (job.token) {
+    await job.extendLock(job.token, 60_000);
+  }
+
+  return { merged: Object.keys(childResults).length };
+});
+```
+
+## TypeScript `Job<T>` reference
+
+Both TypeScript packages (`bunqueue/client` and `bunqueue-client`) pass the same
+`Job<T>` object into processors and return it from `Queue` queries.
+
+### Properties
+
+| Property | Type | Description |
+|---|---|---|
+| `id` | `string` | Unique job ID |
+| `name` | `string` | Job name |
+| `data` | `T` | Job payload |
+| `queueName` | `string` | Queue key (includes `prefixKey` when set) |
+| `opts` | `JobOptions` | Effective options stored for the job |
+| `priority` | `number` | Job priority |
+| `delay` | `number` | Effective positive delay in ms (`0` if ready immediately) |
+| `timestamp` | `number` | Creation timestamp (epoch ms) |
+| `processedOn` | `number \| undefined` | When processing started (epoch ms) |
+| `finishedOn` | `number \| undefined` | When the job completed or failed (epoch ms) |
+| `progress` | `number` | Latest numeric progress value |
+| `returnvalue` | `unknown` | Return value after completion |
+| `failedReason` | `string \| undefined` | Last failure message |
+| `stacktrace` | `string[] \| null` | Captured failure stack lines |
+| `attemptsMade` | `number` | Completed/failed attempts recorded before this run |
+| `attemptsStarted` | `number` | Total attempts started |
+| `stalledCounter` | `number` | Cumulative stall recoveries for this job |
+| `token` | `string \| undefined` | Active lease token when locks are enabled |
+| `processedBy` | `string \| undefined` | Worker ID handling or having handled the job |
+| `deduplicationId` | `string \| undefined` | Deduplication key (`deduplication.id`) if set |
+| `repeatJobKey` | `string \| undefined` | Repeat/scheduler key if repeating |
+| `parent` | `{ id: string; queueQualifiedName: string } \| undefined` | Parent reference in a flow |
+| `parentKey` | `string \| undefined` | Qualified parent key (`<queue>:<id>`) in a flow |
+
+### Methods
+
+| Group | Methods |
+|---|---|
+| **Progress & logs** | `updateProgress(progress, message?)`, `log(message)`, `clearLogs(keepLogs?)` |
+| **State checks** | `getState()`, `isWaiting()`, `isActive()`, `isDelayed()`, `isCompleted()`, `isFailed()`, `isWaitingChildren()` |
+| **Mutations & transitions** | `updateData(data)`, `promote()`, `changeDelay(delay)`, `changePriority(opts)`, `extendLock(token, duration)`, `remove()`, `retry()`, `discard()`, `removeDeduplicationKey()`, `moveToCompleted(returnValue, token?, fetchNext?)`, `moveToFailed(error, token?, fetchNext?)`, `moveToWait(token?)`, `moveToDelayed(timestamp, token?)`, `moveToWaitingChildren(token?, opts?)`, `waitUntilFinished(queueEvents, ttl?)` |
+| **Flow & dependencies** | `getChildrenValues<R>()`, `getFailedChildrenValues()`, `getIgnoredChildrenFailures()`, `getDependencies(opts?)`, `getDependenciesCount(opts?)`, `removeChildDependency()`, `removeUnprocessedChildren()` |
+| **Serialization & batching** | `toJSON()`, `asJSON()`, optional `getBatch?()`, `setAsFailed?(error)` |
+
 ## Pull and process a job manually
 
 Both TypeScript packages can disable the automatic loop and explicitly acquire one job:
@@ -176,12 +238,12 @@ if (job) {
 
 `processJobManually(job)` reuses the lease tracked by `getNextJob()`, so the
 token argument can be omitted. If you pass an explicit token, it must match the
-current delivery. With `autorun: false`, the Bun worker renews the lease while
+current delivery. With `autorun: false`, TypeScript Workers renew the lease while
 the manual processor is running and until the broker accepts its outcome.
 Calling `close()` during processing keeps these renewals active. Use
 `heartbeatInterval: 0` or `skipLockRenewal: true` to disable them.
 
-## Native batch members (Bun)
+## Native batch members (TypeScript)
 
 When the Worker has `batch: { size, ... }`, the processor is invoked once with
 the leading job. Read all independently leased members through `getBatch()`:
@@ -208,7 +270,7 @@ processor's common result.
 
 ## Ownership-changing methods inside a processor
 
-When a Bun processor calls `retry()`, `changeDelay()`, `moveToWait()`,
+When a TypeScript processor calls `retry()`, `changeDelay()`, `moveToWait()`,
 `moveToDelayed()`, or `moveToWaitingChildren()`, the confirmed broker
 transition consumes that delivery generation. Returning or throwing afterward
 does not send a second ACK or FAIL and does not emit a contradictory local

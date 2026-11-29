@@ -1,0 +1,195 @@
+---
+import {
+  isoBox,
+  isoFaceBar,
+  isoGrid,
+  isoPath,
+  isoPlate,
+  type IsoConfig,
+} from '../../lib/iso';
+
+const cfg: IsoConfig = { ox: 540, oy: 194, unit: 18.2 };
+const grid = isoGrid(cfg, -11, 11, -10, 10, 1.8, -4.1);
+
+// Shared Authoritative PostgreSQL 16-18 Foundation
+const pgShadow = isoPlate(cfg, -4.6, -4.6, -4.1, 9.2, 9.2);
+const pgBottom = isoBox(cfg, -4.2, -4.2, -3.9, 8.4, 8.4, 1.05);
+const pgTopSlab = isoBox(cfg, -3.85, -3.85, -2.8, 7.7, 7.7, 0.42);
+const pgLanes = [
+  isoFaceBar(cfg, 'left', -3.3, 4.2, -3.35, 1.8, 0.16),
+  isoFaceBar(cfg, 'left', -1.0, 4.2, -3.35, 1.8, 0.16),
+  isoFaceBar(cfg, 'left', 1.3, 4.2, -3.35, 1.8, 0.16),
+];
+
+// 3 Active Broker Towers standing over PostgreSQL
+const brokers = [
+  { id: 'Broker 1', x: -3.25, y: -3.25 },
+  { id: 'Broker 2', x: 1.05, y: -3.25 },
+  { id: 'Broker 3', x: -3.25, y: 1.05 },
+].map((b) => ({
+  ...b,
+  body: isoBox(cfg, b.x, b.y, -0.75, 2.2, 2.2, 2.3),
+  core: isoBox(cfg, b.x + 0.2, b.y + 0.2, 1.6, 1.8, 1.8, 0.58),
+  cap: isoBox(cfg, b.x + 0.45, b.y + 0.45, 2.22, 1.3, 1.3, 0.28),
+  led: isoFaceBar(cfg, 'left', b.x + 0.35, b.y + 2.2, 0.45, 1.2, 0.15),
+  sqlRail: isoPath(cfg, [
+    [b.x + 1.1, b.y + 1.1, -0.75],
+    [b.x + 1.1, b.y + 1.1, -2.38],
+  ]),
+}));
+
+// Left Producers feeding the multi-broker fleet
+const prodDeck = isoBox(cfg, -10.3, -2.6, -3.9, 2.4, 6.2, 0.45);
+const producers = [
+  { label: 'Node', y: -2.15 },
+  { label: 'Py', y: -0.2 },
+  { label: 'Go', y: 1.75 },
+].map((p) => ({
+  ...p,
+  box: isoBox(cfg, -9.95, p.y, -3.42, 1.65, 1.45, 1.25),
+  rail: isoPath(cfg, [
+    [-8.3, p.y + 0.72, -2.6],
+    [-6.0, p.y + 0.72, -2.6],
+    [-6.0, 2.15, 0.3],
+    [-3.25, 2.15, 0.3],
+  ]),
+}));
+
+// Right Worker Pool pulling from any active broker
+const workDeck = isoBox(cfg, 7.6, -3.0, -3.9, 2.5, 6.2, 0.45);
+const workers = [
+  { label: 'W1', y: -2.55 },
+  { label: 'W2', y: -0.6 },
+  { label: 'W3', y: 1.35 },
+].map((w) => ({
+  ...w,
+  box: isoBox(cfg, 7.95, w.y, -3.42, 1.75, 1.45, 1.65),
+  rail: isoPath(cfg, [
+    [3.25, -2.15, 0.3],
+    [5.8, -2.15, 0.3],
+    [5.8, w.y + 0.72, -2.6],
+    [7.95, w.y + 0.72, -2.6],
+  ]),
+}));
+---
+
+<svg
+  class="home-iso-svg"
+  viewBox="0 0 1080 432"
+  role="group"
+  aria-labelledby="iso-bp-cluster-title"
+  data-bp-svg="cluster"
+>
+  <title id="iso-bp-cluster-title">
+    Interactive 3D isometric blueprint of bunqueue multi-broker PostgreSQL fleet: three active brokers coordinate jobs, locks, and flows over a shared PostgreSQL 16 to 18 primary database
+  </title>
+
+  <g aria-hidden="true">
+    {grid.map((d) => <path class="iso-grid-line" d={d} />)}
+    <polygon class="iso-shadow" points={pgShadow} />
+  </g>
+
+  {/* Animated rails */}
+  <g aria-hidden="true">
+    {producers.map((p) => (
+      <g>
+        <path class="iso-rail" d={p.rail} />
+        <path class="iso-pulse" d={p.rail} />
+      </g>
+    ))}
+    {workers.map((w) => (
+      <g>
+        <path class="iso-rail" d={w.rail} />
+        <path class="iso-pulse is-teal" d={w.rail} />
+      </g>
+    ))}
+  </g>
+
+  {/* Shared PostgreSQL 16-18 Authoritative Foundation */}
+  <g class="iso-node-group" data-layer="storage">
+    <polygon class="iso-face" points={pgBottom.left} style="fill:var(--iso-indigo-left)" />
+    <polygon class="iso-face" points={pgBottom.right} style="fill:var(--iso-indigo-right)" />
+    <polygon class="iso-face" points={pgBottom.top} style="fill:var(--iso-indigo-top)" />
+    <path class="iso-ridge" d={pgBottom.ridge} />
+    {pgLanes.map((lane) => <polygon points={lane} style="fill:#e0e7ff" />)}
+
+    <polygon class="iso-face" points={pgTopSlab.left} style="fill:var(--iso-base-left)" />
+    <polygon class="iso-face" points={pgTopSlab.right} style="fill:var(--iso-base-right)" />
+    <polygon class="iso-face" points={pgTopSlab.top} style="fill:var(--iso-base-top)" />
+    <path class="iso-ridge" d={pgTopSlab.ridge} />
+  </g>
+
+  {/* Producers */}
+  <g class="iso-node-group" data-layer="producers">
+    <polygon class="iso-face" points={prodDeck.left} style="fill:var(--iso-base-left)" />
+    <polygon class="iso-face" points={prodDeck.right} style="fill:var(--iso-base-right)" />
+    <polygon class="iso-face" points={prodDeck.top} style="fill:var(--iso-base-top)" />
+    {producers.map(({ label, box }) => (
+      <g>
+        <polygon class="iso-face" points={box.left} style="fill:var(--iso-slab-left)" />
+        <polygon class="iso-face" points={box.right} style="fill:var(--iso-slab-right)" />
+        <polygon class="iso-face" points={box.top} style="fill:var(--iso-slab-top)" />
+        <path class="iso-ridge" d={box.ridge} />
+        <text x={box.topCenter[0]} y={box.topCenter[1] + 3.5} text-anchor="middle" class="iso-tag">{label}</text>
+      </g>
+    ))}
+  </g>
+
+  {/* 3 Active Broker Towers */}
+  <g class="iso-node-group" data-layer="shards">
+    {brokers.map(({ id, body, core, cap, led, sqlRail }) => (
+      <g>
+        <path class="iso-rail" d={sqlRail} />
+        <path class="iso-pulse is-indigo" d={sqlRail} />
+
+        <polygon class="iso-face" points={body.left} style="fill:var(--iso-slab-left)" />
+        <polygon class="iso-face" points={body.right} style="fill:var(--iso-slab-right)" />
+        <polygon class="iso-face" points={body.top} style="fill:var(--iso-slab-top)" />
+        <path class="iso-ridge" d={body.ridge} />
+        <polygon points={led} style="fill:var(--home-accent)" />
+
+        <polygon class="iso-face" points={core.left} style="fill:var(--iso-pink-left)" />
+        <polygon class="iso-face" points={core.right} style="fill:var(--iso-pink-right)" />
+        <polygon class="iso-face" points={core.top} style="fill:var(--iso-pink-top)" />
+        <path class="iso-ridge" d={core.ridge} />
+
+        <polygon class="iso-face" points={cap.left} style="fill:var(--iso-base-left)" />
+        <polygon class="iso-face" points={cap.right} style="fill:var(--iso-base-right)" />
+        <polygon class="iso-face" points={cap.top} style="fill:var(--iso-base-top)" />
+        <path class="iso-ridge" d={cap.ridge} />
+        <text x={cap.topCenter[0]} y={cap.topCenter[1] + 3} text-anchor="middle" class="iso-tag" style="font-size:9px">{id.replace('Broker ', 'B')}</text>
+      </g>
+    ))}
+  </g>
+
+  {/* Right Worker Pool */}
+  <g class="iso-node-group" data-layer="workers">
+    <polygon class="iso-face" points={workDeck.left} style="fill:var(--iso-base-left)" />
+    <polygon class="iso-face" points={workDeck.right} style="fill:var(--iso-base-right)" />
+    <polygon class="iso-face" points={workDeck.top} style="fill:var(--iso-base-top)" />
+    {workers.map(({ label, box }) => (
+      <g>
+        <polygon class="iso-face" points={box.left} style="fill:var(--iso-teal-left)" />
+        <polygon class="iso-face" points={box.right} style="fill:var(--iso-teal-right)" />
+        <polygon class="iso-face" points={box.top} style="fill:var(--iso-teal-top)" />
+        <path class="iso-ridge" d={box.ridge} />
+        <text x={box.topCenter[0]} y={box.topCenter[1] + 3.5} text-anchor="middle" class="iso-tag" style="fill:#042f2e">{label}</text>
+      </g>
+    ))}
+  </g>
+
+  {/* Architectural callout badges */}
+  <g aria-hidden="true">
+    <rect class="iso-badge-bg" x="22" y="22" width="246" height="40" rx="8" />
+    <text class="iso-tag" x="34" y="39">3 Active Brokers (B1–B3)</text>
+    <text class="iso-sub" x="34" y="54">Unique broker IDs · zero split-brain</text>
+
+    <rect class="iso-badge-bg" x="822" y="22" width="236" height="40" rx="8" />
+    <text class="iso-tag" x="834" y="39">Any-Broker Worker Pool</text>
+    <text class="iso-sub" x="834" y="54">Connect through your load balancer</text>
+
+    <rect class="iso-badge-bg" x="360" y="372" width="360" height="40" rx="8" />
+    <text class="iso-tag" x="540" y="389" text-anchor="middle">Authoritative PostgreSQL 16–18</text>
+    <text class="iso-sub" x="540" y="404" text-anchor="middle">FOR UPDATE SKIP LOCKED · shared DLQ, limits &amp; flows</text>
+  </g>
+</svg>

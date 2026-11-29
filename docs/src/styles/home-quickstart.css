@@ -169,6 +169,11 @@
 }
 
 .bq-home #quickstart > starlight-tabs > .tablist-wrapper [role='tab'] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  min-height: 44px;
   padding: 10px 18px;
   border: 0;
   border-radius: 7px;
@@ -195,7 +200,11 @@
 }
 
 .bq-home .home-docker-variants starlight-tabs [role='tab'] {
-  padding: 5px 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 6px 14px;
   border: 1px solid var(--home-line);
   border-radius: 999px;
   font-size: 0.82rem;
@@ -214,6 +223,17 @@
   }
   .home-step-body {
     padding-left: 58px;
+  }
+  .bq-home .home-step-body starlight-tabs [role='tab'] {
+    min-width: 44px;
+    min-height: 42px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding-inline: 12px;
+  }
+  .bq-home .home-docker-variants starlight-tabs [role='tab'] {
+    min-height: 38px;
   }
 }
 

@@ -1,50 +1,50 @@
 # Security: TLS, Auth, CORS
 
-> **Category:** Infrastructure · **Source:** `src/infrastructure/server/tls.ts`, `src/infrastructure/server/tlsReload.ts`, `src/infrastructure/server/httpListener.ts`, `src/client/resolveToken.ts`, `src/shared/webhookValidation.ts`, `src/config/resolve.ts`, `src/config/auth.ts`, `src/infrastructure/server/http.ts`, `src/infrastructure/server/tcp.ts`, `src/infrastructure/server/handler.ts`, `src/client/tcp/connection.ts`, `src/shared/hash.ts`, `src/application/webhookManager.ts`, `src/infrastructure/cloud/httpSender.ts`
+> **Category:** Infrastructure · **Source:** `src/infrastructure/server/tls.ts`, `src/infrastructure/server/tlsReload.ts`, `src/infrastructure/server/httpListener.ts`, `src/infrastructure/server/httpAuth.ts`, `src/client/resolveToken.ts`, `src/shared/webhookValidation.ts`, `src/config/resolve.ts`, `src/config/auth.ts`, `src/config/cloud.ts`, `src/infrastructure/server/http.ts`, `src/infrastructure/server/tcp.ts`, `src/infrastructure/server/handler.ts`, `src/client/tcp/connection.ts`, `src/client/tcp/transport.ts`, `src/client/tcp/poolKey.ts`, `src/shared/hash.ts`, `src/application/webhookManager.ts`, `src/infrastructure/cloud/httpSender.ts`
 
 ## Purpose
 
-This module groups the transport- and application-layer security primitives that protect a bunqueue server and its clients: native TLS termination on both the TCP and HTTP listeners, bearer-token authentication on both transports, CORS for browser dashboards, and outbound HMAC signing/SSRF protection for webhooks and the Cloud uplink. There is no auth framework or session store — security is a set of small, explicit checks wired into the server entrypoints and the client transport. Everything uses Bun-native crypto/file APIs; there are zero external security dependencies.
+This module groups the transport- and application-layer security primitives that protect a bunqueue server and its clients: native TLS termination on both the TCP and HTTP listeners, bearer-token authentication on both transports, CORS for browser dashboards, and outbound HMAC signing/SSRF protection for webhooks and the Cloud uplink. There is no auth framework or session store; security is a set of small, explicit checks wired into the server entrypoints and the client transport. Everything uses Bun-native crypto/file APIs; there are zero external security dependencies.
 
 ## Responsibilities & Scope
 
 Owns:
 
-- **Server TLS option building** — validating PEM cert/key paths and reading the `tls` bytes passed to `Bun.listen`/`Bun.serve` (`tls.ts`); partial-config fail-fast (`resolve.ts`).
-- **Certificate reload** — `SIGHUP` re-reads the cert and key and swaps the TCP and HTTP listeners to the new pair without dropping open connections (`tlsReload.ts`, the replaceable listeners in `tcp.ts` and `httpListener.ts`).
-- **Client TLS option mapping** — translating `tls: true | { caFile } | { rejectUnauthorized }` into Bun's `tls` connect option (`connection.ts`).
+- **Server TLS option building**: validating PEM cert/key paths and reading the `tls` bytes passed to `Bun.listen`/`Bun.serve` (`tls.ts`); partial-config fail-fast (`resolve.ts`).
+- **Certificate reload**: `SIGHUP` re-reads the cert and key and swaps the TCP and HTTP listeners to the new pair without dropping open connections (`tlsReload.ts`, the replaceable listeners in `tcp.ts` and `httpListener.ts`).
+- **Client TLS option mapping**: translating `tls: true | { caFile } | { rejectUnauthorized }` into Bun's `tls` connect option (`transport.ts`, re-exported via `connection.ts`).
 - **Token resolution precedence** for the client SDK and CLI (`resolveToken.ts`).
-- **Bearer-token auth gates** on the HTTP fetch handler and the TCP command router, including the constant-time token compare (`hash.ts`).
+- **Bearer-token auth gates** on the HTTP fetch handler (`httpAuth.ts`) and the TCP command router (`handler.ts`), including the constant-time token compare (`hash.ts`).
 - **CORS** header/preflight construction for HTTP responses.
 - **SSRF prevention** for webhook URLs (`webhookValidation.ts`).
 - **HMAC signing** of outbound webhook deliveries (`webhookManager.ts`) and Cloud snapshot uploads (`httpSender.ts`).
 
 Does NOT own:
 
-- Rate limiting per client IP — see `getRateLimiter()` and [Rate Limiting & Concurrency Control](./rate-limiting-and-concurrency.md).
-- The HTTP route table / SSE / WebSocket plumbing — see [HTTP / REST / SSE / WebSocket API](./http-api.md).
-- TCP framing and the wire protocol — see [TCP Wire Protocol & Framing](./tcp-protocol.md) and [TCP Server Command Handlers](./tcp-server-handlers.md).
-- Webhook subscription storage and event matching — see [Webhooks, Events & Job Logs](./webhooks-and-events.md). This module only owns the URL validation and signing helpers.
-- Cloud transport/circuit-breaker semantics — see [bunqueue Cloud Dashboard Integration](./cloud-integration.md).
+- Rate limiting per client IP: see `getRateLimiter()` and [Rate Limiting & Concurrency Control](./rate-limiting-and-concurrency.md).
+- The HTTP route table / SSE / WebSocket plumbing: see [HTTP / REST / SSE / WebSocket API](./http-api.md).
+- TCP framing and the wire protocol: see [TCP Wire Protocol & Framing](./tcp-protocol.md) and [TCP Server Command Handlers](./tcp-server-handlers.md).
+- Webhook subscription storage and event matching: see [Webhooks, Events & Job Logs](./webhooks-and-events.md). This module only owns the URL validation and signing helpers.
+- Cloud transport/circuit-breaker semantics: see [bunqueue Cloud Dashboard Integration](./cloud-integration.md).
 
 ## Dependencies
 
 Internal:
 
-- `src/shared/hash.ts` — `constantTimeEqual(a, b)` for token comparison; `uuid()` for client IDs.
-- `src/config/resolve.ts` — env/file → `ResolvedConfig`, including `resolveTlsServerOptions`.
-- `src/shared/webhookValidation.ts` — re-exported through `src/infrastructure/server/protocol.ts` and consumed by both the TCP `AddWebhook` handler and `WebhookManager`.
+- `src/shared/hash.ts`: `constantTimeEqual(a, b)` for token comparison; `uuid()` for client IDs.
+- `src/config/resolve.ts`: env/file → `ResolvedConfig`, including `resolveTlsServerOptions`.
+- `src/shared/webhookValidation.ts`: re-exported through `src/infrastructure/server/protocol.ts` and consumed by both the TCP `AddWebhook` handler and `WebhookManager`.
 
 External / runtime (all Bun built-ins):
 
 - `Bun.listen` / `Bun.serve` `tls` option (server termination).
 - `Bun.connect` `tls` option (client).
-- `node:fs` `readFileSync` — reads the server PEM cert/key into bytes; `Bun.file(path)` / `readFileSync` for the client CA file.
-- `node:tls` `createSecureContext` — validates a reloaded pair (parse + key match) without binding.
-- `node:crypto` `X509Certificate` — subject, expiry and SHA-256 fingerprint of a reloaded certificate.
-- `Bun.CryptoHasher('sha256', secret)` — HMAC-SHA256 for webhooks.
-- `crypto.subtle` (WebCrypto) — HMAC-SHA256 for Cloud uploads.
-- `node:fs` `existsSync` — cert/key path existence check.
+- `node:fs` `readFileSync`: reads both server PEM cert/key files and client `caFile` into `Buffer` bytes.
+- `node:tls` `createSecureContext`: validates a reloaded pair (parse + key match) without binding.
+- `node:crypto` `X509Certificate`: subject, expiry and SHA-256 fingerprint of a reloaded certificate.
+- `Bun.CryptoHasher('sha256', secret)`: HMAC-SHA256 for webhooks.
+- `crypto.subtle` (WebCrypto): HMAC-SHA256 for Cloud uploads.
+- `node:fs` `existsSync`: cert/key path existence check.
 
 ## Public Interface
 
@@ -116,26 +116,26 @@ function constantTimeEqual(a: string, b: string): boolean;
 
 TCP command handled:
 
-- `Auth` (`{ cmd: 'Auth'; token: string }`) — authenticates the connection. Always permitted even when unauthenticated (`handler.ts:53`).
+- `Auth` (`{ cmd: 'Auth'; token: string }`): authenticates the connection. Always permitted even when unauthenticated (`handler.ts:63`).
 
 HTTP endpoints (auth behavior, not new routes):
 
 - `OPTIONS *` → 204 CORS preflight (`corsResponse`).
-- `GET /health`, `GET /healthz`, `GET /live`, `GET /ready` — **never** auth-gated.
-- `POST /gc`, `GET /heapstats` — **always** auth-gated (debug).
-- `GET /prometheus` — auth-gated **only** when `requireAuthForMetrics` is true;
+- `GET /health`, `GET /healthz`, `GET /live`, `GET /ready`: **never** auth-gated.
+- `POST /gc`, `GET /heapstats`: **always** auth-gated (debug).
+- `GET /prometheus`: auth-gated **only** when `requireAuthForMetrics` is true;
   if true with an empty token set, returns 503 (fail closed).
-- All other REST routes, `GET /ws*`, `GET /events*` — auth-gated when tokens are configured.
+- All other REST routes, `GET /ws*`, `GET /events*`: auth-gated when tokens are configured.
 
 Events emitted (via `queueManager.emitDashboardEvent`):
 
-- `auth:failed` — `{ transport: 'http' }` on HTTP gate failure (`http.ts:197-203`); `{ clientId }` on TCP `Auth` failure (`handler.ts:41`).
+- `auth:failed`: `{ transport: 'http' }` on HTTP gate failure (`http.ts:194-200`); `{ clientId }` on TCP `Auth` failure (`handler.ts:51`).
 
 ## Data Models
 
-- `TlsServerOptions { certFile, keyFile }` — PEM file paths for the server.
-- `ClientTlsOptions { rejectUnauthorized?, caFile? }` — client trust config; `caFile` is read via `Bun.file` and mapped to Bun's `ca`.
-- `HandlerContext { queueManager, authTokens: Set<string>, authenticated: boolean, clientId? }` — carried through both transports; `authenticated` is the per-connection (TCP/WS) auth flag. See [data-model](../data-model.md).
+- `TlsServerOptions { certFile, keyFile }`: PEM file paths for the server.
+- `ClientTlsOptions { rejectUnauthorized?, caFile? }`: client trust config; `caFile` is read into `Buffer` bytes via `node:fs` `readFileSync` and mapped to Bun's `ca`.
+- `HandlerContext { queueManager, authTokens: Set<string>, authenticated: boolean, clientId? }`: carried through both transports; `authenticated` is the per-connection (TCP/WS) auth flag. See [data-model](../data-model.md).
 - Webhook delivery headers: `X-Webhook-Event`, `X-Webhook-Timestamp`, and (when a secret is set) `X-Webhook-Signature` = hex HMAC-SHA256 of the JSON body.
 - Cloud upload headers: `Authorization: Bearer <apiKey>`, `X-Timestamp`, and (when `signingSecret` is set) `X-Signature` = hex HMAC-SHA256 of the compressed body.
 
@@ -143,12 +143,12 @@ Events emitted (via `queueManager.emitDashboardEvent`):
 
 ### Server TLS
 
-1. `resolveServerConfig` pulls `tlsCertFile`/`tlsKeyFile` from `TLS_CERT_FILE`/`TLS_KEY_FILE` (config file wins) — `resolve.ts:42-43`.
-2. `resolveTlsServerOptions` returns `null` when neither is set, and **throws** when exactly one is set (`resolve.ts:70-92`). The bootstrap catches this and `process.exit(1)` before any listener binds (`bootstrap.ts:114-121`) — TLS is all-or-nothing.
-3. When TLS is configured, the resolved `{ certFile, keyFile }` is passed identically to both `createTcpServer` and `createHttpServer` (`bootstrap.ts:131-151`).
+1. `resolveServerConfig` pulls `tlsCertFile`/`tlsKeyFile` from `TLS_CERT_FILE`/`TLS_KEY_FILE` (config file wins, `resolve.ts:123-124`).
+2. `resolveTlsServerOptions` returns `null` when neither is set, and **throws** when exactly one is set (`resolve.ts:219-236`). The bootstrap catches this and `process.exit(1)` before any listener binds (`bootstrap.ts:132-138`): TLS is all-or-nothing.
+3. When TLS is configured, the resolved `{ certFile, keyFile }` is passed identically to both `createTcpServer` and `createHttpServer` (`bootstrap.ts:177-193`).
 4. Each server calls `readTlsMaterial` **before** binding (`createHttpListener` in `httpListener.ts`, `createTcpServer` in `tcp.ts`). It does an `existsSync` check on each path and throws a descriptive error on a missing file (`TLS cert file not found: <path>` / `TLS key file not found: <path>`), then reads both files into `{ cert: Buffer, key: Buffer }`, the listener's `tls` option. Validating before bind avoids a half-started listener on a bad path. The bytes (not lazy `Bun.file` handles) are what a listener serves, so the HTTP unix-socket listener can rebind exactly the previous pair when a reload fails.
 5. **TLS listeners are replaceable.** On an IP port, a TLS listener (TCP and HTTP alike) binds with `reusePort: true` (SO_REUSEPORT), so a reload can bind a second listener on the same port. A configured port other than `0` is first probed with a plain exclusive bind on the same `hostname:port` (`Bun.listen` for TCP, `Bun.serve` for HTTP), closed at once: SO_REUSEPORT co-binding needs both sockets to set it, and the probe fails with the usual address-in-use error (`Failed to listen at <host>`, `Failed to start server. Is port <port> in use?`) whenever anything already holds the port, so a second broker can never silently share it. Plain listeners bind exactly as before (exclusive, no probe). `bun-types` does not declare `reusePort` for `Bun.listen` (the runtime supports it); `tcp.ts` declares a local `ReusableTcpListenOptions` interface for it. `TcpServer.server` and `HttpServer.server` are getters that return the listener accepting connections now.
-6. **Per-socket init is lazy and idempotent** (`TcpConnectionRegistry.init`, `tcp/connections.ts:27-49`). Under native TLS, Bun can deliver a `data` event **before** `open` runs; the handler previously destructured a null `socket.data`, and the resulting `TypeError` escalated to the process-level unhandledRejection handler — a single unauthenticated connection to the TLS port could shut the whole server down (pre-auth remote DoS, #108). `registry.init` runs from both `open` and lazily from `data` (`tcp.ts:29-36`, guarded by `if (socket.data) return`), preserving that first frame; `close`/`drain` early-return when `socket.data` is absent.
+6. **Per-socket init is lazy and idempotent** (`TcpConnectionRegistry.init`, `tcp/connections.ts:42-72`). Under native TLS, Bun can deliver a `data` event **before** `open` runs; the handler previously destructured a null `socket.data`, and the resulting `TypeError` escalated to the process-level unhandledRejection handler, so a single unauthenticated connection to the TLS port could shut the whole server down (pre-auth remote DoS, #108). `registry.init` runs from both `open` and lazily from `data` (`tcp.ts:47-52`, guarded by `if (socket.data) return`), preserving that first frame; `close`/`drain` early-return when `socket.data` is absent.
 
 ### Certificate reload (SIGHUP)
 
@@ -165,24 +165,24 @@ The whole reload is synchronous (no `await`), so two `SIGHUP`s cannot interleave
 
 ### Client TLS
 
-`buildClientTls` (`client/tcp/transport.ts:26-35`): `undefined`/`false` → `undefined` (plaintext, the default); `true` → `true` (TLS with system CAs); object form → `{ rejectUnauthorized?, ca: readFileSync(caFile)? }` (only the provided keys are set; the CA is read into **bytes**, not a `Bun.file` handle, so Bun computes the peer `authorizationError` against it). The result is spread into `Bun.connect`. The connection-pool dedup key incorporates a serialized form of the TLS option (`client/tcpPool.ts:229-246`), so callers with different TLS configs never share a socket.
+`buildClientTls` (`client/tcp/transport.ts:33-42`): `undefined`/`false` → `undefined` (plaintext, the default); `true` → `true` (TLS with system CAs); object form → `{ rejectUnauthorized?, ca: readFileSync(caFile)? }` (only the provided keys are set; the CA is read into **bytes**, not a `Bun.file` handle, so Bun computes the peer `authorizationError` against it). The result is spread into `Bun.connect`. The connection-pool dedup key incorporates a serialized form of the TLS option (`client/tcp/poolKey.ts:19-38,49-53`), so callers with different TLS configs never share a socket.
 
 **Server-certificate verification (#109).** `Bun.connect` never rejects an unauthorized peer client-side, so verification is enforced in the `handshake` handler: `tlsRequiresVerification` makes verification the default for any TLS connection (only explicit `rejectUnauthorized: false` opts out to encryption-only), and a non-null `authorizationError` closes the socket and rejects with `TLS verification failed`. Because registering a `handshake` handler makes Bun fire `open` before the handshake completes, every TLS connection resolves on `handshake` rather than `open`. Full control-flow in [Client Transport](./client-transport.md).
 
 ### Token resolution (client/CLI)
 
-`resolveToken` (`resolveToken.ts:10-20`) returns the first truthy of: explicit `connection.token` → `BQ_TOKEN` → `BUNQUEUE_TOKEN` → `undefined`. Empty strings are falsy and treated as unset. Queue construction (`queue/runtime/state.ts:39-68`), Worker pool creation (`worker/runtime/options.ts:30-45`), and the CLI (`cli/globalOptions.ts:217`) all resolve through this. After connecting, the TCP client sends `Auth` **only if** a token was resolved; `authenticate()` issues `{ cmd: 'Auth', token }` and throws `Authentication failed` on a non-ok reply (`client/tcp/runtime/connectivity.ts:73-90`).
+`resolveToken` (`resolveToken.ts:10-20`) returns the first truthy of: explicit `connection.token` → `BQ_TOKEN` → `BUNQUEUE_TOKEN` → `undefined`. Empty strings are falsy and treated as unset. Queue construction (`queue/runtime/state.ts:45-76`), Worker pool creation (`worker/runtime/options.ts:168-184`), and the CLI (`cli/globalOptions.ts:276`) all resolve through this. After connecting, the TCP client sends `Auth` **only if** a token was resolved; `authenticate()` issues `{ cmd: 'Auth', token }` and throws `Authentication failed` on a non-ok reply (`client/tcp/runtime/connectivity.ts:97-105,132-135`).
 
 ### HTTP auth gate
 
-`authTokens` is a `Set` built from config (`http.ts:72`). `checkAuth` (`http.ts:43-51`): if the set is empty it returns `null` (open server); otherwise it strips the `Bearer ` prefix from `Authorization` (a missing header reads as `''`) and runs `validateAuthToken` (`http.ts:28-41`). That returns `false` at once for a blank presented token (empty or whitespace-only, `isBlankToken` in `src/config/auth.ts`), then loops the valid tokens, skipping blank ones, comparing the trimmed presented token with each trimmed configured one with `constantTimeEqual`. On mismatch `checkAuth` returns a `401 { ok:false, error:'Unauthorized' }`. The gate is applied per-endpoint as described in Public Interface; the catch-all gate at `http.ts:203-210` also emits `auth:failed`.
+`authTokens` is a `Set` built from config (`http.ts:49`). `checkAuth` (`httpAuth.ts:28-35`): if the set is empty it returns `null` (open server); otherwise it strips the `Bearer ` prefix from `Authorization` (a missing header reads as `''`) and runs `validateAuthToken` (`httpAuth.ts:16-25`). That returns `false` at once for a blank presented token (empty or whitespace-only, `isBlankToken` in `src/config/auth.ts`), then loops the valid tokens, skipping blank ones, comparing the trimmed presented token with each trimmed configured one with `constantTimeEqual`. On mismatch `checkAuth` returns a `401 { ok:false, error:'Unauthorized' }`. The gate is applied per-endpoint as described in Public Interface; the catch-all gate at `http.ts:194-200` also emits `auth:failed`.
 
 ### Blank tokens are never credentials
 
 An empty token in the set used to match the `''` of a request without `Authorization`, so every anonymous HTTP request was authenticated (and a TCP `Auth` with `token: ''`, or with a non-string token, was accepted). It reached the set from a config file such as `tokens: [process.env.API_TOKEN ?? '']` with the variable unset. Every source now refuses a blank token at startup:
 
 - `auth.tokens` (config file): an empty or whitespace-only entry is an error naming it, `auth.tokens[0] must not be empty or whitespace-only (got "")`, and so is an entry that is not a string (`[process.env.API_TOKEN!]` with the variable unset): `auth.tokens[0] must be a non-empty string (got undefined)` (`src/config/schemaFields.ts`). Valid entries are trimmed, like `AUTH_TOKENS`.
-- `AUTH_TOKENS` and `bunqueue start --auth-tokens`: both go through `parseTokenList` (`src/config/auth.ts`). The value is split on commas, each entry is trimmed, and empty entries (stray or trailing commas) are dropped. An unset or empty `AUTH_TOKENS` means no tokens. A value that yields no token at all (`,`, `,`) is an error naming its source, `Invalid AUTH_TOKENS: "," (expected a comma-separated list of non-empty tokens)` or `Invalid --auth-tokens: ...`. Before, `--auth-tokens ,` produced `auth.tokens: []`, which replaced `AUTH_TOKENS` and started the server with auth disabled.
+- `AUTH_TOKENS` and `bunqueue start --auth-tokens`: both go through `parseTokenList` (`src/config/auth.ts`). The value is split on commas, each entry is trimmed, and empty entries (stray or trailing commas) are dropped. An unset or empty `AUTH_TOKENS` means no tokens. A value that yields no token at all (`,`, ` `) is an error naming its source, `Invalid AUTH_TOKENS: "," (expected a comma-separated list of non-empty tokens)` or `Invalid --auth-tokens: ...`. Before, `--auth-tokens ,` produced `auth.tokens: []`, which replaced `AUTH_TOKENS` and started the server with auth disabled.
 - `auth.tokens: []` is still accepted and means "no auth"; the file wins over `AUTH_TOKENS`, and the flag wins over the file.
 
 The HTTP and TCP checks refuse blank tokens again at request time as a second line of defense.
@@ -198,20 +198,20 @@ Only surrounding whitespace is ignored; a blank token never matches.
 
 ### TCP auth gate
 
-On `open`, `authenticated` is initialized to `authTokens.size === 0` — i.e. auto-authenticated when no tokens are configured (`TcpConnectionRegistry.init`, `tcp/connections.ts:31-59`). In `handleCommand` (`handler.ts:55-67`): `Auth` is always routed to `handleAuth`; any other command is rejected with `error('Not authenticated')` when tokens exist and the connection is not yet authenticated. `handleAuth` (`handler.ts:29-50`, also used by WebSocket clients) requires the supplied token to be a non-blank string, compares it trimmed against each non-blank configured token (trimmed) with `constantTimeEqual`, sets `ctx.authenticated = true` on the first match, and otherwise emits `auth:failed` and returns `Invalid token` (a missing or non-string token included).
+On `open`, `authenticated` is initialized to `authTokens.size === 0` (auto-authenticated when no tokens are configured, `TcpConnectionRegistry.init`, `tcp/connections.ts:42-72`). In `handleCommand` (`handler.ts:58-70`): `Auth` is always routed to `handleAuth`; any other command is rejected with `error('Not authenticated')` when tokens exist and the connection is not yet authenticated. `handleAuth` (`handler.ts:36-53`, also used by WebSocket clients) requires the supplied token to be a non-blank string, compares it trimmed against each non-blank configured token (trimmed) with `constantTimeEqual`, sets `ctx.authenticated = true` on the first match, and otherwise emits `auth:failed` and returns `Invalid token` (a missing or non-string token included).
 
 ### CORS
 
-`corsOrigins` is a `Set` (`http.ts:73`). `getCorsOrigin()` returns `'*'` if the set contains `'*'`, else the comma-joined origins (`http.ts:94`). `OPTIONS` preflights return 204 from `corsResponse` with `Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS`, `Access-Control-Allow-Headers: Content-Type, Authorization`, and `Access-Control-Max-Age: 86400` (`httpEndpoints.ts:32-45`). `withCors` attaches `Access-Control-Allow-Origin` to out-of-pipeline responses (health/prometheus/debug) without overwriting an origin the endpoint already set (`http.ts:95-105`).
+`corsOrigins` is a `Set` (`http.ts:50`). `getCorsOrigin()` returns `'*'` if the set contains `'*'`, else the comma-joined origins (`http.ts:75`). `OPTIONS` preflights return 204 from `corsResponse` with `Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS`, `Access-Control-Allow-Headers: Content-Type, Authorization`, and `Access-Control-Max-Age: 86400` (`httpEndpoints.ts:34-46`). `withCors` attaches `Access-Control-Allow-Origin` to out-of-pipeline responses (health/prometheus/debug) without overwriting an origin the endpoint already set (`http.ts:80-86`).
 
 ### Webhook SSRF validation
 
-`validateWebhookUrl` (`webhookValidation.ts:93-131`) rejects, returning an error string (else `null`): empty/`>2048` chars; unparseable URL; non-`http(s)` protocol; localhost variants (`localhost`, `127.0.0.1`, `::1`, `[::1]`, `*.localhost`); private/loopback/link-local/unspecified IPv4 (10/8, 172.16–31/12, 192.168/16, 169.254, 127, 0; `checkPrivateIpv4`); IPv4-mapped/IPv4-compatible IPv6 literals (`[::ffff:a.b.c.d]` and the WHATWG hex-normalized `[::ffff:XXXX:YYYY]` form are unwrapped to the embedded IPv4 and run through the same octet check, `extractMappedIpv4`); IPv6 ULA `fc00::/7`, link-local `fe80::/10`, and `::` unspecified (`checkBlockedIpv6`); and cloud-metadata hosts (`169.254.169.254`, `metadata.google.internal`, `*.internal`). `WebhookManager.add` calls it unless `validateUrls` is disabled (`webhookManager.ts:51-65`); the TCP `AddWebhook` handler calls it directly (`handlers/monitoring/webhooks.ts:13-29`).
+`validateWebhookUrl` (`webhookValidation.ts:93-131`) rejects, returning an error string (else `null`): empty/`>2048` chars; unparseable URL; non-`http(s)` protocol; localhost variants (`localhost`, `127.0.0.1`, `::1`, `[::1]`, `*.localhost`); private/loopback/link-local/unspecified IPv4 (10/8, 172.16–31/12, 192.168/16, 169.254, 127, 0; `checkPrivateIpv4`); IPv4-mapped/IPv4-compatible IPv6 literals (`[::ffff:a.b.c.d]` and the WHATWG hex-normalized `[::ffff:XXXX:YYYY]` form are unwrapped to the embedded IPv4 and run through the same octet check, `extractMappedIpv4`); IPv6 ULA `fc00::/7`, link-local `fe80::/10`, and `::` unspecified (`checkBlockedIpv6`); and cloud-metadata hosts (`169.254.169.254`, `metadata.google.internal`, `*.internal`). `WebhookManager.add` calls it unless `validateUrls` is disabled (`webhookManager.ts:78-92`); the TCP `AddWebhook` handler calls it directly (`handlers/monitoring/webhooks.ts:13-29`).
 
 ### Webhook & Cloud HMAC signing
 
-- Webhooks: `signPayload` builds an HMAC-SHA256 via `new Bun.CryptoHasher('sha256', secret)` over the JSON body and emits hex in `X-Webhook-Signature`, only when the webhook has a `secret` (`webhookManager.ts:22-27`, `137-139`).
-- Cloud: when `signingSecret` is set, `HttpSender` imports the key once (`crypto.subtle.importKey`, cached in `hmacKey`), signs the **compressed** (`zstd(msgpack)`) body, and sets hex in `X-Signature` (`httpSender.ts:99-109`). The secret comes from `BUNQUEUE_CLOUD_SIGNING_SECRET` (`resolve.ts:115`).
+- Webhooks: `signPayload` builds an HMAC-SHA256 via `new Bun.CryptoHasher('sha256', secret)` over the JSON body and emits hex in `X-Webhook-Signature`, only when the webhook has a `secret` (`webhookManager.ts:22-26`, `164`).
+- Cloud: when `signingSecret` is set, `HttpSender` imports the key once (`crypto.subtle.importKey`, cached in `hmacKey`), signs the **compressed** (`zstd(msgpack)`) body, and sets hex in `X-Signature` (`httpSender.ts:99-109`). The secret comes from `BUNQUEUE_CLOUD_SIGNING_SECRET` (`config/cloud.ts:103`).
 
 ## Concurrency & Locking
 
@@ -219,16 +219,16 @@ No queue locks are taken in this module. The only per-connection mutable securit
 
 ## Edge Cases & Failure Modes
 
-- **TLS all-or-nothing:** exactly one of cert/key set → startup throw + `process.exit(1)` (`resolve.ts:75-91`, `bootstrap.ts:114-121`). Missing file at a configured path → throw at server creation before bind (`readTlsMaterial`).
+- **TLS all-or-nothing:** exactly one of cert/key set → startup throw + `process.exit(1)` (`resolve.ts:219-236`, `bootstrap.ts:132-138`). Missing file at a configured path → throw at server creation before bind (`readTlsMaterial`).
 - **Reload swap window (Linux):** while both listeners are bound (a synchronous moment inside one reload), the kernel spreads new TCP handshakes across both SO_REUSEPORT sockets. A handshake that completed in the old listener's accept queue but was not yet accepted when that listener closes is reset (Linux migrates such requests only with `net.ipv4.tcp_migrate_req=1`); the client sees a connection reset and reconnects. Established connections are never affected.
 - **Probe race:** the exclusive probe and the `reusePort` bind are two binds; another process that binds the same port **with** SO_REUSEPORT (in practice only a second TLS broker starting at the same instant) could join in between. A plain exclusive listener cannot.
 - **Reload refused:** a mismatch, a garbage or empty PEM, or a missing/unreadable file leaves every listener on the previous certificate (`kept-previous`); the next `SIGHUP` with a good pair succeeds.
 - **`nohup` and SIGHUP:** a handler replaces an inherited `SIG_IGN`. That is why a server without TLS installs none (it keeps 2.9.21's behavior), while a TLS server reloads on `SIGHUP` also under `nohup`. A reload also re-reads the paths resolved at startup: changing `TLS_CERT_FILE`/`TLS_KEY_FILE` requires a restart.
-- **Open server:** with no `AUTH_TOKENS`, HTTP `checkAuth` returns null for everything and TCP connections start pre-authenticated. `/gc` and `/heapstats` then have **no** auth (known gotcha — debug endpoints lack auth unless tokens are configured).
-- **CORS default discrepancy:** `createHttpServer` defaults to `['*']` only when `corsOrigins` is `undefined` (`http.ts:73`). The server bootstrap always passes an array, and an unset `CORS_ALLOW_ORIGIN` resolves to `[]` (`resolve.ts:51`) → empty Set → `getCorsOrigin()` returns the empty string, so `Access-Control-Allow-Origin` is `""` rather than `*`. The permissive `*` default applies only to direct `createHttpServer` calls.
-- **constantTimeEqual length leak:** it folds `a.length ^ b.length` into the result and iterates over `minLen`, so it compares content in constant time for equal-length inputs but does reveal a length mismatch via early divergence — acceptable for fixed-format tokens.
+- **Open server:** with no `AUTH_TOKENS`, HTTP `checkAuth` returns null for everything and TCP connections start pre-authenticated. `/gc` and `/heapstats` then have **no** auth (known gotcha: debug endpoints lack auth unless tokens are configured).
+- **CORS default discrepancy:** `createHttpServer` defaults to `['*']` only when `corsOrigins` is `undefined` (`http.ts:50`). The server bootstrap always passes an array, and an unset `CORS_ALLOW_ORIGIN` resolves to `[]` (`resolve.ts:165`) → empty Set → `getCorsOrigin()` returns the empty string, so `Access-Control-Allow-Origin` is `""` rather than `*`. The permissive `*` default applies only to direct `createHttpServer` calls.
+- **constantTimeEqual length leak:** it folds `a.length ^ b.length` into the result and iterates over `minLen`, so it compares content in constant time for equal-length inputs but does reveal a length mismatch via early divergence, which is acceptable for fixed-format tokens.
 - **Token compare is O(validTokens):** every check loops all configured tokens; intended for small token lists.
-- **Webhook delivery:** fire-and-forget with up to `WEBHOOK_MAX_RETRIES` attempts (default 3), linear backoff `WEBHOOK_RETRY_DELAY_MS * (attempt+1)` (default 1000ms), and a 10s per-request `AbortSignal.timeout` (`webhookManager.ts:142-171`). Signature is computed once and reused across retries.
+- **Webhook delivery:** fire-and-forget with up to `WEBHOOK_MAX_RETRIES` attempts (default 3), linear backoff `WEBHOOK_RETRY_DELAY_MS * (attempt+1)` (default 1000ms), and a 10s per-request `AbortSignal.timeout` (`webhookManager.ts:154-210`). Signature is computed once and reused across retries.
 - **Cloud signing:** signs the post-compression body; the receiver must verify over the same compressed bytes. On `401`/`403` the error is logged loudly rather than silently buffered (`httpSender.ts:122-128`).
 - **SSRF validator is hostname-string based:** it does not resolve DNS, so a public hostname that resolves to a private IP (DNS rebinding) is not caught; only literal private/loopback/metadata hosts (IPv4 and the IPv6 literal forms listed above) and the listed protocols are blocked. Delivery does not validate redirect destinations as an egress policy. Use trusted registrations and network egress controls.
 
@@ -247,7 +247,7 @@ No queue locks are taken in this module. The only per-connection mutable securit
 | `WEBHOOK_RETRY_DELAY_MS`        | `1000`       | Base linear-backoff delay between webhook retries.                                                                                                                                                                                                                                           |
 | `BUNQUEUE_CLOUD_SIGNING_SECRET` | unset        | HMAC-SHA256 key for Cloud uploads (`X-Signature`).                                                                                                                                                                                                                                           |
 
-Client SDK options: `connection.token`, `connection.tls = true | { caFile } | { rejectUnauthorized }`. Webhook `secret` (per-webhook) enables `X-Webhook-Signature`. CLI: `--auth-tokens <list>` (parsed like `AUTH_TOKENS`, errors name the flag), `--token`, plus `--tls`/CA flags.
+Client SDK options: `connection.token`, `connection.tls = true | { caFile } | { rejectUnauthorized }`. Webhook `secret` (per-webhook) enables `X-Webhook-Signature`. CLI flags: server `bunqueue start` accepts `--auth-tokens <list>` (parsed like `AUTH_TOKENS`, errors name the flag), `--tls-cert <path>`, and `--tls-key <path>`; client commands accept `--token`/`-t <token>`, `--tls`, `--tls-no-verify`, and `--tls-ca <path>`.
 
 ## Related Docs
 

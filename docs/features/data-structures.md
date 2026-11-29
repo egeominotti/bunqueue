@@ -1,6 +1,6 @@
 # Data Structures (PriorityQueue, heaps, maps)
 
-> **Category:** Engine · **Source:** `src/domain/queue/priorityQueue.ts`, `src/domain/queue/priorityQueueCounters.ts`, `src/domain/queue/priorityQueueDue.ts`, `src/domain/queue/temporalManager.ts`, `src/domain/queue/temporalIndex.ts`, `src/shared/minHeap.ts`, `src/shared/skipList.ts`, `src/shared/lruMap.ts`, `src/shared/lruSet.ts`, `src/shared/boundedMap.ts`, `src/shared/boundedSet.ts`, `src/shared/ttlMap.ts`, `src/shared/histogram.ts`, `src/shared/arrays.ts`, `src/shared/lru.ts`
+> **Category:** Engine · **Source:** `src/domain/queue/priorityQueue.ts`, `src/domain/queue/priorityQueueOrder.ts`, `src/domain/queue/priorityQueueCounters.ts`, `src/domain/queue/priorityQueueDue.ts`, `src/domain/types/priorityQueue.ts`, `src/domain/queue/temporalManager.ts`, `src/domain/queue/temporalIndex.ts`, `src/shared/minHeap.ts`, `src/shared/skipList.ts`, `src/shared/skipListNodes.ts`, `src/shared/types/skipList.ts`, `src/shared/lruMap.ts`, `src/shared/lruSet.ts`, `src/shared/boundedMap.ts`, `src/shared/boundedSet.ts`, `src/shared/ttlMap.ts`, `src/shared/histogram.ts`, `src/shared/arrays.ts`, `src/shared/lru.ts`
 
 ## Purpose
 
@@ -10,20 +10,20 @@ This module provides the in-memory data structures the engine is built on: an in
 
 Owns:
 
-- `IndexedPriorityQueue` — the per-(shard, queue) ready-job ordering and O(1) lookup-by-id index.
-- `TemporalManager` — the `createdAt`-ordered cleanup index and the `runAt`-ordered delayed-job tracker (min-heap + sets).
-- `TemporalIndex` — one skip list per queue plus a reverse job-ID map for queue-local range scans and direct removal.
-- `MinHeap<T>` — generic 4-ary min-heap used by `TemporalManager`, `TTLMap`, and `CronScheduler`.
-- `SkipList<T>` — generic probabilistic sorted multiset/set with range queries.
-- `LRUMap` / `LRUSet` / `BoundedMap` / `BoundedSet` / `TTLMap` — eviction-bounded containers.
-- `Histogram` — fixed-bucket latency histogram for Prometheus output.
+- `IndexedPriorityQueue`: the per-(shard, queue) ready-job ordering and O(1) lookup-by-id index.
+- `TemporalManager`: the `createdAt`-ordered cleanup index and the `runAt`-ordered delayed-job tracker (min-heap + sets).
+- `TemporalIndex`: one skip list per queue plus a reverse job-ID map for queue-local range scans and direct removal.
+- `MinHeap<T>`: generic 4-ary min-heap used by `TemporalManager`, `PriorityQueueCounters`, `DueTracker`, `JobTimeoutScheduler`, `TTLMap`, and `CronScheduler`.
+- `SkipList<T>`: generic probabilistic sorted multiset/set with range queries.
+- `LRUMap` / `LRUSet` / `BoundedMap` / `BoundedSet` / `TTLMap`: eviction-bounded containers.
+- `Histogram`: fixed-bucket latency histogram for Prometheus output.
 
 Does NOT own:
 
-- Shard locking, job state transitions, or which job to pull — see [Core Queue Engine](./core-queue-engine.md) and [Job Lifecycle](./job-lifecycle.md).
+- Shard locking, job state transitions, or which job to pull (see [Core Queue Engine](./core-queue-engine.md) and [Job Lifecycle](./job-lifecycle.md)).
 - Persistence of any of these structures; they are pure in-memory. Durability is [Persistence](./persistence.md).
-- Cron scheduling logic (only lends `MinHeap` to it) — see [Scheduler & Cron](./scheduler-and-cron.md).
-- Unique-key/dedup semantics — see [Deduplication & Unique Jobs](./deduplication-and-unique.md).
+- Cron scheduling logic (only lends `MinHeap` to it); see [Scheduler & Cron](./scheduler-and-cron.md).
+- Unique-key/dedup semantics (see [Deduplication & Unique Jobs](./deduplication-and-unique.md)).
 
 ## Dependencies
 
@@ -44,19 +44,19 @@ External/runtime: none beyond standard JS `Map`/`Set`, `Math.random` (skip-list 
 Backed by a 4-ary heap (`D = 4`) of lightweight `HeapEntry` records plus a `Map<JobId, { job, generation }>` index.
 
 - `get size: number`, `get isEmpty: boolean`
-- `push(job: Job): void` — O(log₄ n)
-- `pop(): Job | null` — pops highest-priority job, skipping stale heap entries
+- `push(job: Job): void`: O(log₄ n)
+- `pop(): Job | null`: pops highest-priority job, skipping stale heap entries
 - `peek(): Job | null`
-- `find(jobId: JobId): Job | null` — O(1)
-- `has(jobId: JobId): boolean` — O(1)
-- `remove(jobId: JobId): Job | null` — O(1); deletes from index only, heap entry left stale
-- `updatePriority(jobId, newPriority, newLifo?): boolean` — O(log n)
-- `updateRunAt(jobId, newRunAt): boolean` — O(log n)
+- `find(jobId: JobId): Job | null`: O(1)
+- `has(jobId: JobId): boolean`: O(1)
+- `remove(jobId: JobId): Job | null`: O(1); deletes from index only, heap entry left stale
+- `updatePriority(jobId, newPriority, newLifo?): boolean`: O(log n)
+- `updateRunAt(jobId, newRunAt): boolean`: O(log n)
 - `values(): Job[]`, `forEachJob(visit): void` (same order as `values()`, no array copies), `clear(): void`
 - `getStaleRatio(): number`, `needsCompaction(threshold = 0.2): boolean`, `compact(): void`
-- `countStatesAt(now): { waiting, prioritized, delayed }` — incremental after the first call (see below)
-- `countsPerPriority(): ReadonlyMap<number, number>` — live jobs per priority, incremental
-- `idleRunAt(now): number | null | undefined` and `markExhausted(): void` — idle-pull shortcut for shard queues (see below)
+- `countStatesAt(now): { waiting, prioritized, delayed }`: incremental after the first call (see below)
+- `countsPerPriority(): ReadonlyMap<number, number>`: live jobs per priority, incremental
+- `idleRunAt(now): number | null | undefined` and `markExhausted(): void`: idle-pull shortcut for shard queues (see below)
 
 **Incremental counts** (`priorityQueueCounters.ts`). The first `countStatesAt` or
 `countsPerPriority` call builds a `PriorityQueueCounters` from the index; every
@@ -69,7 +69,7 @@ one (clock moved backwards), or a NaN `now`, falls back to a full scan. A job wh
 advances to that time), so only future jobs enter the heap. Heap entries hold the
 job id and run time only, never the job, so a removed job is not kept alive; stale
 entries are dropped when they surface, and the heap is compacted when it exceeds
-twice the highest live count seen.
+`2 * highWater + 1024` (`priorityQueueCounters.ts:68`).
 
 **Idle-pull shortcut** (`priorityQueueDue.ts`, shard queues only: constructor
 flag `trackDue`). After a pull scan visits every job and finds none due
@@ -89,20 +89,20 @@ values when the job is inserted; change them through `updateRunAt` /
 
 ### `TemporalManager` (`src/domain/queue/temporalManager.ts`)
 
-- `addToIndex(createdAt, jobId, queue): void` — O(log n)
-- `getOldJobs(queue, thresholdMs, limit): Array<{ jobId, createdAt }>` — O(log n + k)
+- `addToIndex(createdAt, jobId, queue): void`: O(log n)
+- `getOldJobs(queue, thresholdMs, limit): Array<{ jobId, createdAt }>`: O(log n + k)
 - `removeFromIndex(jobId): void`, `clearIndexForQueue(queue): void`
-- `cleanOrphaned(validJobIds: { has(jobId): boolean }): number` — a `Set` or any membership predicate
+- `cleanOrphaned(validJobIds: { has(jobId): boolean }): number`: accepts a `Set` or any membership predicate
 - `isDelayed(jobId): boolean`, `addDelayed(jobId, runAt): void`, `removeDelayed(jobId): boolean`
-- `refreshDelayed(now: number): number` — O(k), returns count that became ready
+- `refreshDelayed(now: number): number`: O(k), returns count that became ready
 - `get indexSize`, `get delayedCount`, `clearDelayed()`, `clear()`, `getSizes()`
 - Exported type: `interface TemporalEntry { createdAt: number; jobId: JobId; queue: string }`
 
 ### `TemporalIndex` (`src/domain/queue/temporalIndex.ts`)
 
 - `add(createdAt, jobId, queue): void`
-- `getOldJobs(queue, threshold, limit): Array<{ jobId, createdAt }>` — O(log q + k), where `q` is that queue's index size
-- `remove(jobId): void` — reverse lookup plus O(log q) skip-list deletion
+- `getOldJobs(queue, threshold, limit): Array<{ jobId, createdAt }>`: O(log q + k), where `q` is that queue's index size
+- `remove(jobId): void`: reverse lookup plus O(log q) skip-list deletion
 - `clearQueue(queue): void`, `cleanOrphaned(validJobIds): number`, `clear(): void`
 - `get size: number`
 
@@ -110,14 +110,14 @@ values when the job is inserted; change them through `updateRunAt` /
 
 - `constructor(compare: (a: T, b: T) => number)`
 - `get size`, `get isEmpty`, `push(item)`, `pop(): T | undefined`, `peek(): T | undefined`
-- `clear()`, `toArray(): T[]`, `buildFrom(items: T[])` — O(n) heapify, `removeWhere(predicate): T | undefined` — O(n)
+- `clear()`, `toArray(): T[]`, `buildFrom(items: T[])`: O(n) heapify; `removeWhere(predicate): T | undefined`: O(n)
 
 ### `SkipList<T>` (`src/shared/skipList.ts`)
 
 - `constructor(compare, maxLevel = 16, probability = 0.5, equals?)`
 - `insert(value): boolean`, `delete(value): boolean`, `deleteWhere(predicate): T | null`
 - `find(value): T | null`, `has(value): boolean`, `first(): T | null`, `shift(): T | null`
-- `rangeUntil(maxValue, limit?): T[]` — O(log n + k), `takeWhile(predicate, limit?): T[]`
+- `rangeUntil(maxValue, limit?): T[]`: O(log n + k); `takeWhile(predicate, limit?): T[]`
 - Insert of a value strictly greater than the current maximum is O(1): it links behind each level's tail (`tails[]`) instead of searching; the predecessor array is reused across calls
 - `values(): Generator<T>`, `toArray(): T[]`, `clear()`, `removeAll(predicate): T[]`
 - `get size`, `get isEmpty`
@@ -126,31 +126,31 @@ values when the job is inserted; change them through `updateRunAt` /
 
 - `LRUMap<K,V>` implements `MapLike<K,V>`; `constructor(maxSize, onEvict?)`; doubly-linked list, O(1) `get`/`set` with move-to-front; evicts tail (least recent).
 - `LRUSet<T>` implements `SetLike<T>`; same eviction model for membership.
-- `BoundedMap<K,V>` / `BoundedSet<T>` — FIFO batch eviction, no recency tracking; `evictBatchSize = max(1, floor(maxSize * 0.1))`.
-- `TTLMap<K,V>` — `constructor(ttlMs, cleanupIntervalMs = 60_000)`; `set(key, value, ttlMs?)`, `get`, `has`, `delete`, `clear`, `stop()`; exposes `heapSize`, `staleEntryCount`. **Must call `stop()`** to clear the cleanup interval.
+- `BoundedMap<K,V>` / `BoundedSet<T>`: FIFO batch eviction, no recency tracking; `evictBatchSize = max(1, floor(maxSize * 0.1))`.
+- `TTLMap<K,V>`: `constructor(ttlMs, cleanupIntervalMs = 60_000)`; `set(key, value, ttlMs?)`, `get`, `has`, `delete`, `clear`, `stop()`; exposes `heapSize`, `staleEntryCount`. **Must call `stop()`** to clear the cleanup interval.
 - `MapLike<K,V>` and `SetLike<T>` interfaces are exported for substitutability.
 
 ### `Histogram` (`src/shared/histogram.ts`)
 
-- `constructor(buckets = DEFAULT_BUCKETS)` — buckets sorted ascending, `+Inf` bucket appended.
-- `observe(value): void` — O(log b) bucket find + one increment (cumulative counts are summed on read)
-- `getSum()`, `getCount()`, `percentile(p)`, `toPrometheus(name, help): string`, `reset()`
+- `constructor(buckets = DEFAULT_BUCKETS)`: buckets sorted ascending, `+Inf` bucket appended.
+- `observe(value): void`: O(log b) bucket find + one increment (cumulative counts are summed on read)
+- `getSum()`, `getCount()`, `percentile(p)`, `toPrometheus(name, help, outputScale = 1): string`, `reset()`
 
 This module exposes no TCP commands, HTTP endpoints, CLI commands, or events directly; it is consumed by higher layers that do.
 
 ## Data Models
 
-`Job` (`src/domain/types/jobs/model.ts:41`) is the payload stored in `IndexedPriorityQueue`; the ordering reads `priority` (`:46`), `lifo` (`:48`), `runAt` (`:49`), and `id` (`JobId`, a branded `string`, `:1`). Full definition in [data-model](../data-model.md).
+`Job` (`src/domain/types/jobs/model.ts:43`) is the payload stored in `IndexedPriorityQueue`; the ordering reads `priority` (`:48`), `lifo` (`:50`), `runAt` (`:51`), and `id` (`JobId`, a branded `string`, `:1`). Full definition in [data-model](../data-model.md).
 
 Internal shapes:
 
-- `HeapEntry { jobId, priority, runAt, lifo, generation: bigint }` — lightweight metadata held in the heap array; the full `Job` lives only in the index map.
-- `TemporalEntry { createdAt, jobId, queue }` — skip-list node value, ordered by `(createdAt, jobId)`.
-- `DelayedEntry { jobId, runAt }` — `MinHeap` entry for delayed jobs.
+- `HeapEntry { jobId, priority, runAt, lifo, generation: bigint, groupFifoOrder?: bigint }` (`src/domain/types/priorityQueue.ts:3-10`): lightweight metadata held in the heap array; the full `Job` lives only in the index map.
+- `TemporalEntry { createdAt, jobId, queue }`: skip-list node value, ordered by `(createdAt, jobId)`.
+- `DelayedEntry { jobId, runAt }`: `MinHeap` entry for delayed jobs.
 
 ## Business Logic / Control Flow
 
-### Priority ordering (`compareEntries`, `priorityQueue.ts:27`)
+### Priority ordering (`comparePriorityEntries`, `priorityQueueOrder.ts:4`)
 
 1. Higher `priority` first (`b.priority - a.priority`).
 2. At equal priority, `lifo` entries form a deterministic partition ahead of
@@ -160,16 +160,16 @@ Internal shapes:
 
 ### Lazy invalidation via generations (`priorityQueue.ts`)
 
-Each `push`/`updatePriority`/`updateRunAt` assigns a monotonically increasing `bigint` generation and stores it in both the index entry and a new heap entry. `pop`/`peek` (`:99`, `:119`) compare the top heap entry's generation against the index entry; on mismatch (`:105`) the entry is dropped via `removeTop()` and the scan continues. Consequences:
+Each `push`/`updatePriority`/`updateRunAt` assigns a monotonically increasing `bigint` generation and stores it in both the index entry and a new heap entry. `pop`/`peek` (`:78`, `:99`) compare the top heap entry's generation against the index entry; on mismatch (`:82`, `:103`) the entry is dropped via `removeTop()` and the scan continues. Consequences:
 
-- `remove` (`:146`) and updates do **not** touch the heap — they only mutate the index, so the heap accumulates stale entries.
-- `compact()` (`:244`) filters out stale entries and rebuilds via O(n) `heapify` (`:262`); `needsCompaction(threshold)` returns `getStaleRatio() > threshold`. Background tasks trigger this: `cleanupTasks.ts:39` uses threshold `0.2`, `statsManager.ts:156` uses `0.1`.
+- `remove` (`:120`) and updates do **not** touch the heap; they only mutate the index, so the heap accumulates stale entries.
+- `compact()` (`:212`) filters out stale entries and rebuilds via O(n) `heapify` (`:236`); `needsCompaction(threshold)` returns `getStaleRatio() > threshold`. Background tasks trigger this: `cleanupTasks.ts:42` uses threshold `0.2`, `statsManager.ts:158` uses `0.1`.
 - `generation` is `bigint`, deliberately overflow-proof at extreme throughput.
 
 One `IndexedPriorityQueue` is created lazily per queue name inside a shard
-(`src/domain/queue/shard/state.ts:71-78`); `push`/`pop`/`find`/`remove` are driven
-by `src/application/operations/*` (for example `push.ts:193-216` and completion
-resource release at `ack/completion.ts:38-45`).
+(`src/domain/queue/shard/state.ts:79-91`); `push`/`pop`/`find`/`remove` are driven
+by `src/application/operations/*` (for example `pushInsert.ts:77-92` and completion
+resource release at `ack/completion.ts:34-36`).
 
 ### Temporal index & delayed refresh
 
@@ -179,25 +179,25 @@ resource release at `ack/completion.ts:38-45`).
 
 ### Heaps
 
-`MinHeap` and `IndexedPriorityQueue` are both 4-ary (`D = 4`): parent at `floor((idx-1)/4)`, children at `4*idx+1 .. 4*idx+4`. 4-ary is chosen for cache locality (children contiguous, fewer levels). `bubbleDown` scans up to 4 children sequentially picking the smallest (`minHeap.ts:114`). `MinHeap` backs `TemporalManager.delayedHeap`, `TTLMap.expiryHeap` (`ttlMap.ts:42`), and `CronScheduler.cronHeap` (`src/infrastructure/scheduler/cron/runtime.ts:22-25`).
+`MinHeap` and `IndexedPriorityQueue` are both 4-ary (`D = 4`): parent at `floor((idx-1)/4)`, children at `4*idx+1 .. 4*idx+4`. 4-ary is chosen for cache locality (children contiguous, fewer levels). `bubbleDown` scans up to 4 children sequentially picking the smallest (`minHeap.ts:114`). `MinHeap` backs `TemporalManager.delayedHeap`, `PriorityQueueCounters.pending` (`priorityQueueCounters.ts:37`), `DueTracker.due`/`runAt` (`priorityQueueDue.ts:32-33`), `JobTimeoutScheduler.deadlines` (`background/timeouts.ts:69`), `TTLMap.expiryHeap` (`ttlMap.ts:42`), and `CronScheduler.cronHeap` (`src/infrastructure/scheduler/cron/runtime.ts:21-23`).
 
 ### Skip list
 
-Probabilistic levels via `randomLevel()` (`skipList.ts:74`), `maxLevel = 16`, `probability = 0.5`. `insert` (`:89`) finds position per level, and when an `equals` fn is supplied scans the run of compare-equal nodes for a true duplicate (`:107`-`:116`), returning `false` if found. A value that compares strictly after the last node is appended behind each level's tail without a search. `delete` unlinks at each level, moves any tail pointer that referenced the node to its predecessor, then lowers `level`. Range/scan helpers (`rangeUntil`, `takeWhile`, `values`) walk level-0 forward pointers.
+Probabilistic levels via `randomLevel()` (`skipList.ts:65`), `maxLevel = 16`, `probability = 0.5`. `insert` (`:73`) finds position per level, and when an `equals` fn is supplied scans the run of compare-equal nodes for a true duplicate (`:93`-`:99`), returning `false` if found. A value that compares strictly after the last node is appended behind each level's tail without a search. `delete` unlinks at each level, moves any tail pointer that referenced the node to its predecessor, then lowers `level`. Range/scan helpers (`rangeUntil`, `takeWhile`, `values`) walk level-0 forward pointers.
 
 ### Eviction containers
 
 - `LRUMap.set` (`lruMap.ts:85`): existing key updates value + `moveToFront`; new key evicts `tail` (least recent) when `size >= maxSize`, firing `onEvict`, then `addToFront`. Iteration is tail→head (oldest→newest) to mimic native `Map` order.
 - `BoundedMap`/`BoundedSet`: existing key is a fast no-op/update; at capacity, `evictBatch` removes the oldest 10% in one pass (`boundedMap.ts:44`, `boundedSet.ts:37`) to amortize iterator cost.
-- `TTLMap`: `set` stamps `expiresAt = now + ttl` and pushes onto `expiryHeap`; updating an existing key increments `staleCount` and triggers `maybeCompact()` (as do `delete` and lazy expiry in `get`), bounding heap size under churn between cleanup intervals. `get` and `has` lazily evict expired keys, and `has` checks map presence directly so stored `undefined` values report `true`. `cleanup` pops the heap while `expiresAt <= now`, verifying the cache entry's `expiresAt` still matches before deleting (stale entries just decrement `staleCount`). `maybeCompact` rebuilds the heap once `staleCount / heapSize > 0.5` and `heapSize >= 100`.
+- `TTLMap`: `set` stamps `expiresAt = now + ttl` and pushes onto `expiryHeap`; updating an existing key increments `staleCount` and triggers `maybeCompact()` (as do `delete` and lazy expiry in `get` and `has`), bounding heap size under churn between cleanup intervals. `get` and `has` lazily evict expired keys, and `has` checks map presence directly so stored `undefined` values report `true`. `cleanup` pops the heap while `expiresAt <= now`, verifying the cache entry's `expiresAt` still matches before deleting (stale entries just decrement `staleCount`). `maybeCompact` rebuilds the heap once `staleCount / heapSize > 0.5` and `heapSize >= 100`.
 
 ### Histogram
 
-`observe` binary-searches the bucket boundary and increments that bucket only; `percentile` and `toPrometheus` build the cumulative counts (Prometheus `le` semantics) on read. `percentile(p)` returns the first bucket whose cumulative count reaches `(p/100)*count`. `toPrometheus` emits `_bucket{le=...}`, `_sum`, `_count` lines including the `+Inf` bucket. Consumed by `LatencyTracker` (`latencyTracker.ts:10`-`:12`) for `bunqueue_push/pull/ack_duration_ms`.
+`observe` binary-searches the bucket boundary and increments that bucket only; `percentile` and `toPrometheus` build the cumulative counts (Prometheus `le` semantics) on read. `percentile(p)` returns the first bucket whose cumulative count reaches `(p/100)*count`. `toPrometheus` emits `_bucket{le=...}`, `_sum`, `_count` lines including the `+Inf` bucket (multiplying bucket bounds and sum by `outputScale`). Consumed by `LatencyTracker` (`latencyTracker.ts:10`-`:34`) for `bunqueue_push_duration_seconds`, `bunqueue_pull_duration_seconds`, and `bunqueue_ack_duration_seconds` (observed in ms, exported in seconds via `outputScale = 0.001`).
 
 ## Concurrency & Locking
 
-These structures are **not internally synchronized**. Bun/JS is single-threaded per event loop, and concurrency safety is provided by the caller: each `IndexedPriorityQueue`/`TemporalManager` instance lives inside a shard and is only touched while that shard's async lock is held — lock order `jobIndex → completedJobs → shards[N] → processingShards[N]`. See [Concurrency & Locking](./concurrency-and-locking.md). The only timer-driven mutation is `TTLMap`'s `setInterval` cleanup, which runs synchronously on the event loop. No leases or heartbeats live here.
+These structures are **not internally synchronized**. Bun/JS is single-threaded per event loop, and concurrency safety is provided by the caller: each `IndexedPriorityQueue`/`TemporalManager` instance lives inside a shard and is only touched while that shard's async lock is held (lock order `jobIndex → completedJobs → shards[N] → processingShards[N]`). See [Concurrency & Locking](./concurrency-and-locking.md). The only timer-driven mutation is `TTLMap`'s `setInterval` cleanup, which runs synchronously on the event loop. No leases or heartbeats live here.
 
 ## Edge Cases & Failure Modes
 
@@ -209,9 +209,9 @@ These structures are **not internally synchronized**. Bun/JS is single-threaded 
 - **`TTLMap` interval leak:** the cleanup `setInterval` keeps the instance alive; failing to call `stop()` leaks memory (documented invariant at the top of `ttlMap.ts`).
 - **Memory bounds** are enforced by capacity-constructed containers in
   `QueueManager`: `completedJobsData` (`BoundedMap`),
-  `completedJobs` (`BoundedSet`), `timedOutJobs` and
-  `retiredTimeoutLeaseTokens` (`BoundedMap`), `depCompletions`
-  (`DependencyCompletionTracker`), and
+  `completedJobs` (`BoundedSet`), `timedOutJobs`,
+  `retiredTimeoutLeaseTokens`, and `retiredCronLeaseTokens` (`BoundedMap`),
+  `depCompletions` (`DependencyCompletionTracker`), and
   `jobResults`/`customIdMap`/`jobLogs`/`perQueueMetrics` (`LRUMap`). The
   completion tracker uses exact one-at-a-time FIFO eviction for recent IDs and
   a separate pinned set whose members correspond to live reverse dependency
@@ -234,19 +234,19 @@ These structures take sizes as constructor arguments; defaults that bind them co
 | `jobResults`                                                                                                | `LRUMap`                      | `maxJobResults = 10_000`                       | `application/types/config.ts` |
 | `removedResults` (results of jobs removed on completion, memory only)                                       | `RemovedResults` (ring + TTL) | `maxRemovedResults = 1_000`, 60 s TTL          | `removedResults.ts`           |
 | `jobLogs`                                                                                                   | `LRUMap`                      | `maxJobLogs = 10_000`                          | `application/types/config.ts` |
-| `customIdMap`                                                                                               | `LRUMap`                      | `maxCustomIds = 50_000`                        | `application/types/config.ts` |
+| `customIdMap`, `perQueueMetrics`                                                                            | `LRUMap`                      | `maxCustomIds = 50_000`                        | `application/types/config.ts` |
 
 Other tunables: `SkipList` `maxLevel = 16`, `probability = 0.5`; `MinHeap`/`IndexedPriorityQueue` branching `D = 4`; delayed-heap compaction minimum `256` stale entries with `stale >= live`; `TTLMap` `cleanupIntervalMs = 60_000`, compaction `threshold = 0.5` / `minSize = 100`; priority-queue compaction thresholds `0.2` (cleanup) and `0.1` (stats); `Histogram` `DEFAULT_BUCKETS` `[0.1, 0.5, 1, 2.5, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000]` ms. No environment variables affect this module directly.
 
 ## Related Docs
 
-- [Core Queue Engine](./core-queue-engine.md) — shards that own `IndexedPriorityQueue` + `TemporalManager` instances
-- [Job Lifecycle (push / pull / ack / fail)](./job-lifecycle.md) — operations driving heap push/pop
-- [Concurrency & Locking](./concurrency-and-locking.md) — the locks protecting these non-synchronized structures
-- [Background Tasks](./background-tasks.md) — compaction, delayed refresh, and cleanup scheduling
-- [Scheduler & Cron](./scheduler-and-cron.md) — `MinHeap`-backed cron ordering
-- [Stats, Metrics & Monitoring](./stats-and-monitoring.md) — `Histogram`/`LatencyTracker` consumers
-- [Persistence (SQLite, WriteBuffer, ReadThrough)](./persistence.md) — durability layer behind these in-memory structures
+- [Core Queue Engine](./core-queue-engine.md): shards that own `IndexedPriorityQueue` + `TemporalManager` instances
+- [Job Lifecycle (push / pull / ack / fail)](./job-lifecycle.md): operations driving heap push/pop
+- [Concurrency & Locking](./concurrency-and-locking.md): the locks protecting these non-synchronized structures
+- [Background Tasks](./background-tasks.md): compaction, delayed refresh, and cleanup scheduling
+- [Scheduler & Cron](./scheduler-and-cron.md): `MinHeap`-backed cron ordering
+- [Stats, Metrics & Monitoring](./stats-and-monitoring.md): `Histogram`/`LatencyTracker` consumers
+- [Persistence (SQLite, WriteBuffer, ReadThrough)](./persistence.md): durability layer behind these in-memory structures
 - [architecture](../architecture.md) · [data-model](../data-model.md)
 
 ## Array helpers (`src/shared/arrays.ts`)

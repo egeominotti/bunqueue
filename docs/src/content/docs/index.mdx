@@ -33,6 +33,9 @@ head:
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 import HomeHero from '@components/home/HomeHero.astro';
+import HomeHowItWorks from '@components/home/HomeHowItWorks.astro';
+import HomeCapabilities from '@components/home/HomeCapabilities.astro';
+import HomeScale from '@components/home/HomeScale.astro';
 import HomeBenchmarks from '@components/home/HomeBenchmarks.astro';
 import HomeDetails from '@components/home/HomeDetails.astro';
 import HomeDockerQuickstart from '@components/home/HomeDockerQuickstart.astro';
@@ -47,15 +50,9 @@ import HomeAgents from '@components/home/HomeAgents.astro';
 <div class="bq-home not-content">
   <HomeHero />
 
-  <HomeBenchmarks />
+  <HomeHowItWorks />
 
-  <HomeAcademy />
-
-  <HomeAgents />
-
-  <HomeDashboard />
-
-  <HomeUsedBy />
+  <HomeCapabilities />
 
   <section class="home-section home-quickstart" id="quickstart" aria-labelledby="start-title">
     <div class="home-section-intro">
@@ -252,6 +249,18 @@ import HomeAgents from '@components/home/HomeAgents.astro';
     </Tabs>
 
   </section>
+
+  <HomeScale />
+
+  <HomeBenchmarks />
+
+  <HomeDashboard />
+
+  <HomeAgents />
+
+  <HomeAcademy />
+
+  <HomeUsedBy />
 
   <HomeDetails />
 </div>

@@ -20,11 +20,14 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 ### "bunqueue is Bun-only and requires the Bun runtime"
 
-Running under Node.js throws:
+Importing `bunqueue` under Node.js throws:
 
 > bunqueue is Bun-only and requires the Bun runtime (https://bun.sh). Node.js is not supported: install Bun and run your program with `bun`.
 
-bunqueue only works with Bun (v1.4.0+), not Node.js, run your program with `bun`, not `node`.
+The `bunqueue` package (server and embedded runtime) requires Bun (v1.4.0+). You have two options:
+
+- **Run on Bun:** execute your program with `bun`, not `node`.
+- **Stay on Node.js or Deno:** install [`bunqueue-client`](/guide/sdks/) (`npm install bunqueue-client` or `deno add npm:bunqueue-client`) and connect to a running bunqueue server (Docker, standalone binary, or `bunx bunqueue start`). See [Installation](/guide/installation/).
 
 ```bash
 # Check if Bun is installed
@@ -172,17 +175,20 @@ or TCP brokers when databases must remain active concurrently.
 
 ### Jobs stuck in "active" state
 
-Worker crashed while processing.
+Worker crashed while processing, or stall detection was disabled / tuned too loosely.
 
-**Solutions:**
-1. Enable stall detection
-2. Restart workers
+Stall detection is enabled by default (`stallInterval: 30_000`, `maxStalls: 3`, `gracePeriod: 5_000`). If jobs stay active after a worker dies:
+
+1. Check that stall detection has not been disabled and that `stallInterval` fits your workload (make sure the worker's `heartbeatInterval` is well below `stallInterval`).
+2. Restart workers so recovered jobs are picked up.
 
 ```typescript
-queue.setStallConfig({
+// Re-enable or tighten stall detection (works in both embedded and TCP modes)
+await queue.setStallConfigAsync({
   enabled: true,
-  stallInterval: 30000,
+  stallInterval: 15_000,
   maxStalls: 3,
+  gracePeriod: 5_000,
 });
 ```
 
@@ -417,8 +423,8 @@ await queue.add('task', data, {
   removeOnComplete: true,
 });
 
-// Purge old DLQ entries
-queue.purgeDlq();
+// Purge old DLQ entries (works in both embedded and TCP modes)
+await queue.purgeDlqAsync();
 
 // Check for leaks in processor
 worker.on('completed', () => {
@@ -688,13 +694,13 @@ If you experience crashes (segfaults) when using `SandboxedWorker`, especially d
 **Solution:** Switch to the standard `Worker` for production workloads:
 
 ```typescript
-// ❌ SandboxedWorker: experimental, may crash
+// Experimental: SandboxedWorker may crash under Bun Worker termination
 const worker = new SandboxedWorker('queue', {
   processor: './processor.ts',
   concurrency: 4,
 });
 
-// ✅ Worker: stable, production-ready, same functionality
+// Recommended: Worker is stable, production-ready, and provides the same API
 const worker = new Worker('queue', async (job) => {
   // same logic from your processor.ts
   return result;

@@ -42,65 +42,72 @@ client's job-wait fix (`src/client/jobWait.ts`) and the rewritten README.
 TypeScript 0.2.3 followed on 2026-10-05 with server 2.9.11: duration and
 count validation, shared timers in both entries, and pool keys that cover
 every connection option and the full token hash.
-Python 0.2.0 and Rust 0.2.0 are versioned and built in the
-same release and are published by hand to PyPI and crates.io by the maintainer,
-who holds those credentials. The previous registry releases (Python 0.1.5, PHP
-0.1.1, Go v0.1.0, Rust 0.1.1, 2026-07-20) speak protocol v2 and lose the job
-name against servers 2.8.57 and later; the SDK guide states the minimum
-versions. The Elixir SDK is not on Hex. Only the TypeScript SDK has an automated
-publication workflow (`sdk-release.yml`); the other registries are published by
-hand, so a source change is not live until its registry release, and the
-sandbox SDK gate tests source, not the published packages.
+In-repo Python is at `0.2.1` (`sdk/python/pyproject.toml`, with
+`requires-python = ">=3.10"` pending the next release), while PyPI still serves
+`0.1.5`; Python and Rust (`0.2.0`) releases are published by hand to PyPI and
+crates.io by the maintainer, who holds those credentials. The previous registry
+releases (Python 0.1.5, PHP 0.1.1, Go v0.1.0, Rust 0.1.1, 2026-07-20) speak
+protocol v2 and lose the job name against servers 2.8.57 and later; the SDK
+guide states the minimum versions. The Elixir SDK is not on Hex. Only the
+TypeScript SDK has an automated publication workflow (`sdk-release.yml`); the
+other registries are published by hand, so a source change is not live until its
+registry release, and the sandbox SDK gate tests source, not the published
+packages.
 
 ## Core feature parity audit
 
 The source-level audit on **2026-08-01** compared the public Bun client with
-the six TCP SDKs. Its conclusion is unambiguous: **no external SDK currently
-has the complete core feature surface**. “Full” below means that the typed SDK
-exposes the core behavior with the same selectors and queue scoping; “partial”
-means that a subset exists or an exposed option has different semantics. A
-dash means there is no typed helper, even if an application could issue a raw
-protocol command itself.
+the six TCP SDKs as they stood before `bunqueue-client` 0.2.0 switched its
+default entry to the canonical `src/client/index.js` client. Default TypeScript
+(`bunqueue-client` 0.2.x, now 0.2.3) now re-exports the canonical client with
+full core TCP parity (see [Canonical client parity](client-runtime-parity.md)),
+whereas `bunqueue-client/legacy` (0.1.x) and the five non-TypeScript SDKs do
+not yet expose the complete core feature surface. “Full” below means that the
+typed SDK exposes the core behavior with the same selectors and queue scoping;
+“partial” means that a subset exists or an exposed option has different
+semantics. A hyphen (`-`) means there is no typed helper, even if an application
+could issue a raw protocol command itself.
 
-| Core surface | TypeScript | Python | PHP | Go | Rust | Elixir |
-| --- | --- | --- | --- | --- | --- | --- |
-| Producer, bulk add, job options | Full | Full | Full | Full | Full | Full |
-| Worker delivery, leases, heartbeat, ACK/FAIL | Full | Full | Full¹ | Full | Full | Full |
-| State queries and exhaustive pagination | Partial² | Partial² | Partial² | Partial² | Partial² | Partial² |
-| Non-serialization `Job` operations | 13/32 | 13/32 | 4/32 | 4/32 | 3/32 | 2/32 |
-| Dedup owner lookup and key release | Partial³ | Partial³ | — | — | — | — |
-| Dependency pagination/counts and waiting-children transition | Partial | Partial | Partial | Partial | — | — |
-| Rate/concurrency mutation | Full | Full | Partial⁴ | Partial⁴ | Partial⁴ | Full |
-| Rate/concurrency readback and max/TTL status | — | — | — | — | — | — |
-| Rich DLQ entries, statistics, filtered retry | — | — | — | — | — | — |
-| Bulk retry with state/count/timestamp selectors | Partial⁵ | Partial⁵ | — | — | — | — |
-| Atomic flow tree and chain creation | Full | Full | Full | Full | Full | Full |
-| Flow bulk, fan-in, and tree readback | Full | Full | Read only | Read only | — | — |
-| Queue-scoped worker discovery | Partial⁶ | Partial⁶ | Partial⁶ | Partial⁶ | — | — |
-| Scheduler CRUD and queue-scoped list | Full | Full | Partial⁷ | Partial⁷ | Partial | Partial⁷ |
-| Stats, metrics, and webhooks | Full | Full | Partial⁸ | Partial⁸ | — | — |
-| Queue groups and store-and-forward | — | — | — | — | — | — |
-| Simple all-in-one mode | Full | Full | — | — | — | — |
-| Workflow/saga engine | — | — | — | — | — | — |
-| Authentication, verified TLS, telemetry | Full | Full | Full | Full | Full | Full |
-| Embedded SQLite, queue events, sandboxed workers | Bun-only | Bun-only | Bun-only | Bun-only | Bun-only | Bun-only |
+| Core surface | TypeScript (default 0.2.x) | TypeScript (legacy 0.1.x) | Python | PHP | Go | Rust | Elixir |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Producer, bulk add, job options | Full | Full | Full | Full | Full | Full | Full |
+| Worker delivery, leases, heartbeat, ACK/FAIL | Full | Full | Full | Full¹ | Full | Full | Full |
+| State queries and exhaustive pagination | Full | Partial² | Partial² | Partial² | Partial² | Partial² | Partial² |
+| Non-serialization `Job` operations | 32/32 | 13/32 | 13/32 | 4/32 | 4/32 | 3/32 | 2/32 |
+| Dedup owner lookup and key release | Full | Partial³ | Partial³ | - | - | - | - |
+| Dependency pagination/counts and waiting-children transition | Full | Partial | Partial | Partial | Partial | - | - |
+| Rate/concurrency mutation | Full | Full | Full | Partial⁴ | Partial⁴ | Partial⁴ | Full |
+| Rate/concurrency readback and max/TTL status | Full | - | - | - | - | - | - |
+| Rich DLQ entries, statistics, filtered retry | Full | - | - | - | - | - | - |
+| Bulk retry with state/count/timestamp selectors | Full | Partial⁵ | Partial⁵ | - | - | - | - |
+| Atomic flow tree and chain creation | Full | Full | Full | Full | Full | Full | Full |
+| Flow bulk, fan-in, and tree readback | Full | Full | Full | Read only | Read only | - | - |
+| Queue-scoped worker discovery | Full | Partial⁶ | Partial⁶ | Partial⁶ | Partial⁶ | - | - |
+| Scheduler CRUD and queue-scoped list | Full | Full | Full | Partial⁷ | Partial⁷ | Partial | Partial⁷ |
+| Stats, metrics, and webhooks | Full | Full | Full | Partial⁸ | Partial⁸ | - | - |
+| Queue groups and store-and-forward | Full | - | - | - | - | - | - |
+| Simple all-in-one mode | Full | Full | Full | - | - | - | - |
+| Workflow/saga engine | Bun-only | - | - | - | - | - | - |
+| Authentication, verified TLS, telemetry | Full | Full | Full | Full | Full | Full | Full |
+| Embedded SQLite, queue events, sandboxed workers | TCP `QueueEvents` + `SandboxedWorker` (embedded Bun-only) | Bun-only | Bun-only | Bun-only | Bun-only | Bun-only | Bun-only |
 
-Audit notes:
+Audit notes (for `bunqueue-client/legacy` and the five non-TypeScript SDKs):
 
 1. PHP intentionally processes sequentially; this is a worker model choice,
-   not a delivery-correctness gap.
-2. All SDKs can request finite offset/limit pages. None mirrors the Bun
-   client's exhaustive `end=-1` contract: TypeScript substitutes a 1,000-row
-   cap, Python converts it to a zero limit, and the other clients expose only a
-   finite limit. Applications must paginate explicitly.
-3. TypeScript and Python expose an owner lookup but route it through
+   not a delivery-correctness gap (Python uses concurrent worker execution).
+2. Legacy TypeScript and the five non-TypeScript SDKs can request finite
+   offset/limit pages, but none mirrors the canonical client's exhaustive
+   `end=-1` contract: legacy TypeScript substitutes a 1,000-row cap, Python
+   converts it to a zero limit, and the other clients expose only a finite
+   limit. Applications must paginate explicitly.
+3. Legacy TypeScript and Python expose an owner lookup but route it through
    `GetJobByCustomId`. Custom IDs and deduplication keys are separate indexes,
-   so this can return the wrong answer; neither SDK exposes key release.
+   so this can return the wrong answer; neither exposes key release.
 4. PHP, Go, and Rust preserve rate duration/TTL but expose no global
    concurrency mutation helper.
 5. Failed-job count works. Completed retry drops `count`, neither client
-   exposes the terminal `timestamp` cutoff, and TypeScript discards the applied
-   count from its return type.
+   exposes the terminal `timestamp` cutoff, and legacy TypeScript discards the
+   applied count from its return type.
 6. These SDKs decode `ListWorkers` but return the server-wide registry rather
    than filtering it to `queue.name`; their count helpers are global too.
 7. PHP, Go, and Elixir return every server scheduler from `CronList`, not just
@@ -110,14 +117,17 @@ Audit notes:
    none of the three typed surfaces.
 
 The full 32-method Bun `Job` denominator excludes `toJSON` and `asJSON`.
-TypeScript/Python cover progress, logging, state, remove/retry, child values,
+Default TypeScript (0.2.x) re-exports the full canonical `Job` surface; legacy
+TypeScript and Python cover progress, logging, state, remove/retry, child values,
 data/priority/delay mutation, promote, lock extension, delayed transition, and
 discard. PHP/Go cover progress, logging, state, and lock extension; Rust covers
 progress, logging, and lock extension; Elixir covers progress and logging.
 
-As a secondary transport diagnostic, the broker command union contains 89
-literal commands. The production source trees reference 74 in TypeScript, 74
-in Python, 56 in PHP, 56 in Go, 44 in Rust, and 51 in Elixir. These are **not
+As a secondary transport diagnostic during the 2026-08-01 snapshot, the broker
+command union contained 89 literal commands (the current `Command` union in
+`src/domain/types/commands/union.ts` contains 107 literal commands). At that
+snapshot the production source trees referenced 74 in legacy TypeScript, 74 in
+Python, 56 in PHP, 56 in Go, 44 in Rust, and 51 in Elixir. These are **not
 parity percentages**: the union includes dashboard, maintenance, and alternate
 primitive commands, while one higher-level feature can compose several
 commands. The method/semantics matrix above is the authoritative audit.
@@ -528,9 +538,9 @@ before a single mutant is generated.
 The weekly advisory job audits each SDK's own dependency graph, including the
 mutation toolchain, which is where transitive advisories usually surface. That
 is why the TypeScript SDK no longer has one. StrykerJS pulled the only advisory
-findings this repository ever had to answer for — `qs@6.15.1` through
-`typed-rest-client` (GHSA-q8mj-m7cp-5q26), then `fast-uri@3.1.4` through `ajv`
-(GHSA-7p8r-x3mc-p8w7) — and neither package was ever reachable from the
+findings this repository ever had to answer for (`qs@6.15.1` through
+`typed-rest-client`, GHSA-q8mj-m7cp-5q26, then `fast-uri@3.1.4` through `ajv`,
+GHSA-7p8r-x3mc-p8w7), and neither package was ever reachable from the
 published client. Pinning overrides for a development-only mutation engine
 traded recurring audit noise for no user-visible safety, so the engine was
 removed instead. The TypeScript planners keep their generated-property coverage

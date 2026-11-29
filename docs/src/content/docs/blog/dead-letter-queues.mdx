@@ -86,6 +86,10 @@ queue.setDlqConfig({
 
 Query the DLQ to understand what's failing:
 
+<Aside type="note">
+  The synchronous DLQ helpers below (`getDlqStats()`, `getDlq()`, `retryDlq()`, `retryDlqByFilter()`, `purgeDlq()`) are **embedded-only**. Over TCP, the sync read methods return zeroed stats or empty arrays and the sync mutators return `0` fire-and-forget. In TCP mode (or for code that works identically in both modes), await the `*Async()` variants: `getDlqStatsAsync()`, `getDlqAsync()`, `retryDlqAsync()`, `retryDlqByFilterAsync()`, and `purgeDlqAsync()`.
+</Aside>
+
 ```typescript
 // Get DLQ statistics
 const stats = queue.getDlqStats();
@@ -111,12 +115,13 @@ const entries = queue.getDlq({
 for (const entry of entries) {
   console.log({
     jobId: entry.job.id,
-    queue: entry.job.queue,
+    queue: entry.job.queueName,
     data: entry.job.data,
     reason: entry.reason,
     error: entry.error,
     enteredAt: new Date(entry.enteredAt),
-    attempts: entry.job.attempts,
+    attemptsMade: entry.job.attemptsMade,
+    attemptHistory: entry.attempts,
   });
 }
 ```
@@ -154,7 +159,7 @@ For jobs that are no longer relevant:
 queue.purgeDlq();
 ```
 
-The `maxAge` and `maxEntries` config values also handle automatic cleanup during the DLQ maintenance cycle (runs every 60 seconds).
+Automatic cleanup works in two places: `maxAge` expiration runs during the 60-second DLQ maintenance cycle, while `maxEntries` is enforced immediately via FIFO eviction on every DLQ insert and `setDlqConfig()` call.
 
 ## Monitoring DLQ in Production
 

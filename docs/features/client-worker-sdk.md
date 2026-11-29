@@ -4,7 +4,7 @@
 
 ## Purpose
 
-The Worker SDK is the consumer side of bunqueue: a BullMQ-style polling worker that pulls jobs, runs a processor, and reports the outcome to the broker. The four-line `Worker` façade inherits focused state, control, manual-processing, lifecycle, buffer, polling and execution layers under `worker/runtime/`; its contracts live under `worker/types/`. `SandboxedWorker` follows the same four-line façade pattern with state, lifecycle, pool, dispatch and recovery modules (plus the `options` validation and `thread` event helpers) under `sandboxed/runtime/` and separate types under `sandboxed/types/`. Both embedded and TCP transports use the same public API.
+The Worker SDK is the consumer side of bunqueue: a BullMQ-style polling worker that pulls jobs, runs a processor, and reports the outcome to the broker. The nine-line `Worker` façade (including `static RateLimitError()`) inherits focused state, control, manual-processing, lifecycle, buffer, polling and execution layers under `worker/runtime/`; its contracts live under `worker/types/`. `SandboxedWorker` follows the same thin façade pattern (four lines) with state, lifecycle, pool, dispatch and recovery modules (plus the `options` validation and `thread` event helpers) under `sandboxed/runtime/` and separate types under `sandboxed/types/`. Both embedded and TCP transports use the same public API.
 
 ## Responsibilities & Scope
 
@@ -32,18 +32,18 @@ Owns:
 
 Does NOT own (delegated):
 
-- Queue state, priority ordering, persistence, stall _detection itself_, lock storage — all server/`QueueManager` side. See [Core Queue Engine](./core-queue-engine.md), [Job Lifecycle](./job-lifecycle.md), [Persistence](./persistence.md).
-- The TCP wire framing and connection pool/reconnect — see [Client Transport](./client-transport.md) and [TCP Wire Protocol](./tcp-protocol.md).
-- Producing jobs — see [Client SDK: Queue](./client-queue-sdk.md).
-- DLQ routing on max-attempts — see [Dead Letter Queue](./dead-letter-queue.md).
+- Queue state, priority ordering, persistence, stall _detection itself_, lock storage: all server/`QueueManager` side. See [Core Queue Engine](./core-queue-engine.md), [Job Lifecycle](./job-lifecycle.md), [Persistence](./persistence.md).
+- The TCP wire framing and connection pool/reconnect: see [Client Transport](./client-transport.md) and [TCP Wire Protocol](./tcp-protocol.md).
+- Producing jobs: see [Client SDK: Queue](./client-queue-sdk.md).
+- DLQ routing on max-attempts: see [Dead Letter Queue](./dead-letter-queue.md).
 
 ## Dependencies
 
 Internal:
 
-- `../manager` (`getSharedManager`) — embedded `QueueManager` access. Worker construction synchronously rejects an explicit `dataPath` that differs from the process-wide manager's canonical path; an omitted path joins the active manager. See [Client SDK: Queue](./client-queue-sdk.md) and [Core Queue Engine](./core-queue-engine.md).
-- `../tcpPool` (`TcpConnectionPool`, `getSharedPool`/`releaseSharedPool`) — TCP transport. See [Client Transport](./client-transport.md).
-- `./processor` + `./processorHandlers` — execution and the `Job` method handlers (progress/log/state/children/mutations).
+- `../manager` (`getSharedManager`): embedded `QueueManager` access. Worker construction synchronously rejects an explicit `dataPath` that differs from the process-wide manager's canonical path; an omitted path joins the active manager. See [Client SDK: Queue](./client-queue-sdk.md) and [Core Queue Engine](./core-queue-engine.md).
+- `../tcpPool` (`TcpConnectionPool`, `getSharedPool`/`releaseSharedPool`): TCP transport. See [Client Transport](./client-transport.md).
+- `./processor` + `./processorHandlers`: execution and the `Job` method handlers (progress/log/state/children/mutations).
 - `./ackBatcher`, `./workerPull`, `./workerHeartbeat`, `./jobParser`.
 - `../../domain/job/timeoutRule` (`processingTimeoutDelay`): the processing-timeout
   rule shared with the broker's timeout scheduler.
@@ -69,6 +69,7 @@ External / runtime:
 
 ```typescript
 class Worker<T = unknown, R = unknown> extends EventEmitter {
+  static RateLimitError(): RateLimitError;
   constructor(name: string, processor: Processor<T, R>, opts?: WorkerOptions);
 
   run(): void;
@@ -80,7 +81,7 @@ class Worker<T = unknown, R = unknown> extends EventEmitter {
   get concurrency(): number;
   set concurrency(val: number); // below 1 or null → 1, fraction rounds up, Infinity kept; bumps poll if raised
   get closing(): Promise<void> | null;
-  waitUntilReady(): Promise<void>; // TCP: sends Ping; embedded: no-op
+  waitUntilReady(): Promise<void>; // TCP: sends Ping and awaits stalled subscription readiness; embedded: no-op
 
   // Manual job control
   getNextJob(token?: string, opts?: { block?: boolean }): Promise<ManualJob<T> | undefined>;
@@ -122,8 +123,8 @@ Re-exported (with a `@deprecated` alias) from `src/client/sandboxedWorker.ts`.
 
 ### Helper modules
 
-- `processJob(internalJob, ProcessorConfig)` (`processor.ts:60`).
-- `AckBatcher` (`ackBatcher.ts:25`) with `queue/flush/stop/waitForInFlight/hasPending`.
+- `processJob(internalJob, ProcessorConfig)` (`processor.ts:76`).
+- `AckBatcher` (`ackBatcher.ts:30`) with `queue/flush/stop/waitForInFlight/hasPending`.
 - `pullEmbedded(config, count)` / `pullTcp(config, tcp, count, closing)` (`workerPull.ts`).
 - `startHeartbeat(deps, intervalMs): SafeTimer` / `sendHeartbeat(deps)` (`workerHeartbeat.ts`).
 - `parseJobFromResponse(jobData, queueName)` (`jobParser.ts`).
@@ -378,9 +379,9 @@ emits `active`, then awaits `processor(job)`. A confirmed `moveToCompleted()`,
 generation, so the Worker skips its automatic ACK and catch-path FAIL. The five
 asynchronous nonterminal handlers mark ownership only after the broker confirms
 the transition; a rejected token therefore still enters normal failure
-handling. Otherwise the Worker acks — embedded
-`manager.ack(id, result, token)` or `ackBatcher.queue(...)` — then emits
-`completed`. Auto-ACK and `completed` emission run outside the processor
+handling. Otherwise the Worker acks (embedded `manager.ack(id, result, token)`
+or `ackBatcher.queue(...)`), then emits `completed`. Auto-ACK and `completed`
+emission run outside the processor
 `try/catch`, so an ACK error (wrapped in a fresh contextual error with
 `context: 'ack'` or `'ack-stale'` so shared batch rejections are never mutated
 in place) or a throwing `completed` listener (`context: 'completed-listener'`)
@@ -454,7 +455,7 @@ a `maxDelay: 0` job waits its base delay capped at 1 hour. Embedded calls
 and the job is failed like any other error;
 `UnrecoverableError` → forces `maxAttempts=1, attempts=0` so retries are
 skipped; stack lines are computed _before_ the send (capped at 50 on the wire,
-authoritative cap server-side — bug #74), then `FAIL` is sent (embedded
+authoritative cap server-side; bug #74), then `FAIL` is sent (embedded
 `manager.fail`, TCP `FAIL` with `stack`/`token`/`unrecoverable`). `failedReason`
 and `stacktrace` are populated on the event object, then `failed` is emitted
 only when the broker confirms that this processing generation applied the
@@ -469,10 +470,13 @@ manual `moveToFailed`, ACK, and ACKB emit neither `failed`/`completed` nor an
 shutdown. `pool.ts` spawns/recycles Bun Workers and runs the pull loop.
 `dispatch.ts` owns the per-job timeout and routes result/error/progress/log IPC
 messages, rejecting messages that do not match the worker's current job.
-A thread's progress goes through `progressUpdate` (`client/queue/commandArgs.ts`)
-in the queue ops of both modes, as for every job object. An object becomes
-progress 0 with its JSON as the message; a non-number is refused before anything is
-sent and emitted as `error` with `context: 'progress'` and `jobId`.
+A thread's progress goes through `progressUpdate` (`client/queue/commandArgs.ts`,
+delegating to `normalizeProgress`) in the queue ops of both modes, as for every
+job object: `progressUpdate` never rejects values (normalizing objects to
+progress `0` plus JSON message, numeric strings/booleans/`null`/`NaN` as on
+every `Job`), and `error` (`context: 'progress'`, `jobId`) is emitted only if
+`ops.updateProgress` rejects at runtime (for example on a transport or broker
+failure).
 It claims the local generation before awaiting ACK/FAIL, cancels its local
 timer, and keeps the thread busy until the broker settles. A late result,
 processor error, explicit `job.fail`, or local sandbox timeout is silent when
@@ -484,13 +488,14 @@ process alive; `autoStart` can watch the queue after an idle stop.
 `options.ts` resolves every duration option in the constructor, before the
 shared TCP pool or embedded manager is acquired (see Configuration). Every
 timer goes through the shared helpers ([Shared Timers & Durations](./shared-timers.md)):
-the per-job timeout is a `safeTimeout` kept in `WorkerProcess.timeoutId`, and the
-heartbeat and the idle watch (`autoStartPollMs`) are `safeInterval`s. While every
-thread is busy, the pull loop waits `pollInterval` through a `safeTimeout` that
-`stop()` ends at once (`wakePullLoop()`), so a long `pollInterval` never delays
-shutdown. A duration above 2^31 - 1 ms is therefore honoured, never early, both in
-Bun and in the portable `bunqueue-client` build, where `Bun.sleep` becomes a native
-`setTimeout`.
+the per-job timeout is a `safeTimeout` kept in `WorkerProcess.timeoutId`, the
+heartbeat uses `safeInterval`, and the idle watch (`autoStartPollMs`) uses
+chained one-shot `safeTimeout`s. While every thread is busy, the pull loop
+waits `pollInterval` through a `safeTimeout` that `stop()` ends at once
+(`wakePullLoop()`), so a long `pollInterval` never delays shutdown (in the
+portable `bunqueue-client` build, `sleep()` is also implemented on top of
+`safeTimeout()`). A duration above 2^31 - 1 ms is therefore honoured, never
+early, in both Bun and `bunqueue-client`.
 
 Lifecycle (`lifecycle.ts`):
 
@@ -567,8 +572,9 @@ Pull loop (`pool.ts`):
   throws is logged at most once a minute, never rethrown; without a listener, a
   permanent failure (e.g. a refusal for a wrong token) is one console line naming the
   SandboxedWorker, the queue and the reason, at most once a minute, and a transient
-  thrown error stays quiet. A spawn failure (already emitted by `handleCrash` as
-  `crash`) reaches only an attached listener (one that throws is logged). No unheard
+  thrown error stays quiet. A spawn failure (already reported by `handleCrash`
+  as `error` with `context: 'crash'` and `workerIndex` when an `error` listener
+  is attached) reaches only an attached listener (one that throws is logged). No unheard
   `error` is emitted, so a refusal never becomes an unhandled rejection that ends the
   process.
 - **Undispatched jobs.** A job pulled for a thread whose respawn then fails is
@@ -608,8 +614,9 @@ Crashed threads (`thread.ts`, `recovery.ts`):
   - it fails the running job with `Worker crashed: <reason>` through the normal
     `fail()` path (broker retries per `attempts`; `failed` is emitted when applied),
     so the job never keeps its lease;
-  - it emits `crash` (with `workerIndex`; for a timeout only when the broker
-    applied it) and increments `restarts`.
+  - it emits `error` with `context: 'crash'` and `workerIndex` when an `error`
+    listener is attached (for a timeout only when the broker applied it) and
+    increments `restarts`.
 - **Restart or retire.** With `autoRestart` and `restarts < maxRestarts` the slot
   is respawned (not awaited; the new record is `loading`). Otherwise it is `retired`: the pull loop never gives it a job and
   never respawns it (`recyclableSlot()` skips retired and still-settling slots),
@@ -639,9 +646,9 @@ Crashed threads (`thread.ts`, `recovery.ts`):
   `startJob` in `runtime/execution.ts`.
 - **Lock-based ownership** (`useLocks`, default true): each pulled job gets a
   `token`; the automatic polling worker renews **all** `pulledJobIds` (active and
-  buffered) so buffered jobs don't expire (`workerHeartbeat.ts:26`). Lock TTL =
+  buffered) so buffered jobs don't expire (`workerHeartbeat.ts:31-37`). Lock TTL =
   `lockDuration` (default 30000), propagated to the server via `lockTtl` on
-  pull (`workerPull.ts:79`). Manual pulls expose the same broker token on the
+  pull (`workerPull.ts:135`). Manual pulls expose the same broker token on the
   returned `ManualJob`; manual processing reuses the tracked value when its
   token argument is omitted. ACK, FAIL, batched ACK, shutdown requeue, and all
   manual active-state moves forward that token. The broker requires the exact
@@ -743,7 +750,7 @@ Crashed threads (`thread.ts`, `recovery.ts`):
     `test/repro-compat-client-pull-quiet.test.ts` cover these cases, including child
     processes with no listener (a Worker that recovers once the refusal stops, and a
     SandboxedWorker) and with a listener that throws.
-- **ACK batching/backpressure** (`ackBatcher.ts`, `ackFrontier.ts`): flush triggers at the configured batch size, capped in TCP mode by an event-driven reachable-outcome frontier, or after `interval` (`DEFAULT_ACK_INTERVAL=50ms`). The frontier is the ACKs already pending plus started delivery generations that can still ACK plus scalar buffered deliveries that can start without first settling a pending ACK. Buffered eligibility observes runtime concurrency, rate capacity, and simulated per-group reservations; a sealed native batch contributes its exact started members rather than its configured maximum. A generation transfers synchronously from the unqueued set into the pending batch, while failure, an applied manual transition, pause, rate-limit changes, concurrency changes, and close re-evaluate a reduced frontier. ACKs assigned to an in-flight flush no longer contribute to later batches. Evaluating the dynamic ceiling never throws out of `queue()` or `notifyCapacityChanged()`: once an ACK is pushed into the pending batch it stays owned by the batcher, so if the ceiling callback throws, the batcher falls back to the static `batchSize` (the `interval` timer is still armed), reports the error through `onThresholdError` (the Worker emits `error` with `context: 'ack-threshold'` only when an `error` listener exists; a throwing observer is ignored), and never rejects the ACK promise — so a successful job is never turned into a FAIL, and the `concurrency`/`pause`/`rateLimit` setters and failure-path frontier retirements cannot throw from it. The buffer is bounded at `MAX_PENDING_ACKS=10000`; `queue()` blocks (awaits in-flight, then flushes) rather than dropping acks. `sendBatchWithRetry` retries transient failures up to `maxRetries=3` with exponential backoff (`100,200,400ms`). A valid structured `ignoredIndices` response settles only those exact pending positions as `false` without retry or error; malformed/unknown evidence is rejected. On true exhaustion it logs `(N acks lost)` and rejects each pending promise. `stop()` clears any still-queued acks _without settling their promises_ (callers are expected to `flush()` + `waitForInFlight()` first, as `Worker.close()` does); a batch already mid-retry when `stop()` lands is rejected with `AckBatcher stopped`.
+- **ACK batching/backpressure** (`ackBatcher.ts`, `ackFrontier.ts`): flush triggers at the configured batch size, capped in TCP mode by an event-driven reachable-outcome frontier, or after `interval` (`DEFAULT_ACK_INTERVAL=50ms`). The frontier is the ACKs already pending plus started delivery generations that can still ACK plus scalar buffered deliveries that can start without first settling a pending ACK. Buffered eligibility observes runtime concurrency, rate capacity, and simulated per-group reservations; a sealed native batch contributes its exact started members rather than its configured maximum. A generation transfers synchronously from the unqueued set into the pending batch, while failure, an applied manual transition, pause, rate-limit changes, concurrency changes, and close re-evaluate a reduced frontier. ACKs assigned to an in-flight flush no longer contribute to later batches. Evaluating the dynamic ceiling never throws out of `queue()` or `notifyCapacityChanged()`: once an ACK is pushed into the pending batch it stays owned by the batcher, so if the ceiling callback throws, the batcher falls back to the static `batchSize` (the `interval` timer is still armed), reports the error through `onThresholdError` (the Worker emits `error` with `context: 'ack-threshold'` only when an `error` listener exists; a throwing observer is ignored), and never rejects the ACK promise, so a successful job is never turned into a FAIL, and the `concurrency`/`pause`/`rateLimit` setters and failure-path frontier retirements cannot throw from it. The buffer is bounded at `MAX_PENDING_ACKS=10000`; `queue()` blocks (awaits in-flight, then flushes) rather than dropping acks. `sendBatchWithRetry` retries transient failures up to `maxRetries=3` with exponential backoff (`100,200,400ms`). A valid structured `ignoredIndices` response settles only those exact pending positions as `false` without retry or error; malformed/unknown evidence is rejected. On true exhaustion it logs `(N acks lost)` and rejects each pending promise. `stop()` clears any still-queued acks _without settling their promises_ (callers are expected to `flush()` + `waitForInFlight()` first, as `Worker.close()` does); a batch already mid-retry when `stop()` lands is rejected with `AckBatcher stopped`.
 - **Graceful close** (`worker/runtime/lifecycle.ts`): `close(false)` stops
   polling and returns unstarted leases, including deliveries received from
   outstanding pulls while closing. Job and worker heartbeats continue until
@@ -833,7 +840,7 @@ Crashed threads (`thread.ts`, `recovery.ts`):
 
 ## Configuration
 
-- **`WorkerOptions`** (see Data Models) — primary knobs. Defaults: `concurrency=1`, `heartbeatInterval=10000` (`0` disables), `batchSize=10` (max `1000`), `pollTimeout=0` (max `30000`), `useLocks=true`, `lockDuration=30000`, `drainDelay=50`, `maxStalledCount=1`, `autorun=true`.
+- **`WorkerOptions`** (see Data Models): primary knobs. Defaults: `concurrency=1`, `heartbeatInterval=10000` (`0` disables), `batchSize=10` (max `1000`), `pollTimeout=0` (max `30000`), `useLocks=true`, `lockDuration=30000`, `drainDelay=50`, `maxStalledCount=1`, `autorun=true`.
   The durations are validated in the constructor (see Construction & startup):
   `heartbeatInterval` `0` (disabled; a negative value or NaN also disables) or finite
   >= 1, `pollTimeout` >= 0 or `Infinity` (clamped to 30000; a negative value or NaN is
@@ -870,7 +877,7 @@ Crashed threads (`thread.ts`, `recovery.ts`):
 
 ## Related Docs
 
-- [Client SDK: Queue](./client-queue-sdk.md) — the producer counterpart.
+- [Client SDK: Queue](./client-queue-sdk.md): the producer counterpart.
 - [Client Transport (TCP pool, reconnect, batching)](./client-transport.md)
 - [Job Lifecycle (push / pull / ack / fail)](./job-lifecycle.md)
 - [Concurrency & Locking](./concurrency-and-locking.md)

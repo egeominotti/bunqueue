@@ -1,6 +1,6 @@
 # Background Tasks
 
-> **Category:** Scheduling · **Source:** `src/application/backgroundTasks.ts`, `src/application/background/`, `src/application/cleanupTasks.ts`, `src/application/orphanRecovery.ts`, `src/application/clientOwnership.ts`, `src/application/dependencyProcessor.ts`, `src/application/monitoringChecks.ts`, `src/application/taskErrorTracking.ts`
+> **Category:** Scheduling · **Source:** `src/application/backgroundTasks.ts`, `src/application/background/`, `src/application/cleanupTasks.ts`, `src/application/completedCleanup.ts`, `src/application/emptyQueueCleanup.ts`, `src/application/orphanRecovery.ts`, `src/application/clientOwnership.ts`, `src/application/dependencyProcessor.ts`, `src/application/flowFailureRecovery.ts`, `src/application/flowFailureRepair.ts`, `src/application/monitoringChecks.ts`, `src/application/taskErrorTracking.ts`, `src/domain/job/timeoutRule.ts`
 
 ## Purpose
 
@@ -21,31 +21,31 @@ Owns:
 - DLQ maintenance dispatch in `background/dlq.ts`.
 - Startup recovery, split by lifecycle state under `background/recovery/`.
 - Recovery of orphaned processing entries (through the stall path, `orphanRecovery.ts`), memory-bound cleanup of stale waiting-deps, unique keys/groups, stalled candidates, orphaned `jobIndex`/`jobLocks`, client ownership of ended deliveries (`pruneEndedClientDeliveries`, `clientOwnership.ts`), and empty queues (`cleanupTasks.ts` plus the focused `emptyQueueCleanup.ts` reconciler).
-- Dependency resolution as a safety fallback to the event-driven fast path (`processPendingDependencies`, `dependencyProcessor.ts:16`).
+- Dependency resolution as a safety fallback to the event-driven fast path (`processPendingDependencies`, `dependencyProcessor.ts:54`).
 - Dashboard threshold monitoring and hysteresis state (`runMonitoringChecks`, `monitoringChecks.ts:57`).
 - Circuit-breaker error tracking for the `cleanup`, `dependency`, and `lockExpiration` tasks (`taskErrorTracking.ts`).
 
 Does NOT own (delegated):
 
-- Stall classification/handling — delegated to `checkStalledJobs` in `stallDetection.ts` (see [Concurrency & Locking](./concurrency-and-locking.md)). Cleanup's orphan recovery reuses the same exported `handleStalledJob` transition.
-- Expired-lock requeue/DLQ logic — delegated to `checkExpiredLocks` in `lockManager.ts`.
-- The actual DLQ re-queue/purge mechanics — delegated to `processAutoRetry` / `purgeExpiredDlq` in `dlqManager.ts` (see [Dead Letter Queue](./dead-letter-queue.md)).
-- Cron/delayed scheduling — owned by `CronScheduler` (started/stopped here but implemented in [Scheduler & Cron](./scheduler-and-cron.md)).
-- S3 backup intervals — handled outside this module (see [S3 Backup](./backup-s3.md)).
-- SQLite I/O — delegated to the storage layer (see [Persistence](./persistence.md)).
+- Stall classification/handling: delegated to `checkStalledJobs` in `stallDetection.ts` (see [Concurrency & Locking](./concurrency-and-locking.md)). Cleanup's orphan recovery reuses the same exported `handleStalledJob` transition.
+- Expired-lock requeue/DLQ logic: delegated to `checkExpiredLocks` in `lockManager.ts`.
+- The actual DLQ re-queue/purge mechanics: delegated to `processAutoRetry` / `purgeExpiredDlq` in `dlqManager.ts` (see [Dead Letter Queue](./dead-letter-queue.md)).
+- Cron/delayed scheduling: owned by `CronScheduler` (started/stopped here but implemented in [Scheduler & Cron](./scheduler-and-cron.md)).
+- S3 backup intervals: handled outside this module (see [S3 Backup](./backup-s3.md)).
+- SQLite I/O: delegated to the storage layer (see [Persistence](./persistence.md)).
 
 ## Dependencies
 
 Internal:
 
-- [Core Queue Engine](./core-queue-engine.md) — operates on `ctx.shards`, `ctx.processingShards`, `ctx.jobIndex`, and the `BackgroundContext` built by `QueueManager`'s context factory.
-- `stallDetection.ts` (`checkStalledJobs`) and `lockManager.ts` (`checkExpiredLocks`) — invoked directly from the interval bodies; `orphanRecovery.ts` (called from `cleanupTasks.ts`) calls `handleStalledJob` for orphans.
-- `dlqManager.ts` (`processAutoRetry`, `purgeExpiredDlq`) — see [Dead Letter Queue](./dead-letter-queue.md).
-- [Persistence](./persistence.md) — `ctx.storage` (`loadActiveJobs`, `loadPendingJobs`, `loadCompletedJobs`, `loadDlq`, `loadQueueState`, `saveDlqEntry`, `deleteJob`, `updateForRetry`) and `isCorruptDependsOn` from `sqliteSerializer`.
-- [Scheduler & Cron](./scheduler-and-cron.md) — `CronScheduler.start()` / `.stop()`.
-- [Data Structures](./data-structures.md) — `BoundedSet`/`BoundedMap`/`LRUMap` collections, priority-queue `compact()`/`needsCompaction()`, and the per-shard temporal index.
-- `src/shared/hash` — `shardIndex`, `processingShardIndex`, `SHARD_COUNT`. `src/shared/lock` — `withWriteLock`.
-- [Worker Registry & Management](./workers-management.md) — `ctx.workerManager.list()` for worker-overload monitoring.
+- [Core Queue Engine](./core-queue-engine.md): operates on `ctx.shards`, `ctx.processingShards`, `ctx.jobIndex`, and the `BackgroundContext` built by `QueueManager`'s context factory.
+- `stallDetection.ts` (`checkStalledJobs`) and `lockManager.ts` (`checkExpiredLocks`): invoked directly from the interval bodies; `orphanRecovery.ts` (called from `cleanupTasks.ts`) calls `handleStalledJob` for orphans.
+- `dlqManager.ts` (`processAutoRetry`, `purgeExpiredDlq`): see [Dead Letter Queue](./dead-letter-queue.md).
+- [Persistence](./persistence.md): `ctx.storage` (`loadActiveJobs`, `loadPendingJobs`, `loadCompletedJobs`, `loadDlq`, `loadQueueState`, `saveDlqEntry`, `deleteJob`, `updateForRetry`) and `isCorruptDependsOn` from `sqliteSerializer`.
+- [Scheduler & Cron](./scheduler-and-cron.md): `CronScheduler.start()` / `.stop()`.
+- [Data Structures](./data-structures.md): `BoundedSet`/`BoundedMap`/`LRUMap` collections, priority-queue `compact()`/`needsCompaction()`, and the per-shard temporal index.
+- `src/shared/hash`: `shardIndex`, `processingShardIndex`, `SHARD_COUNT`. `src/shared/lock`: `withWriteLock`.
+- [Worker Registry & Management](./workers-management.md): `ctx.workerManager.list()` for worker-overload monitoring.
 
 External/runtime:
 
@@ -117,7 +117,7 @@ export interface MonitoringState {
   storageWarningEmitted: boolean;
   memoryWarningEmitted: boolean;
 }
-// Default: readMonitoringThresholds() (src/config/componentEnv.ts); throws on an invalid env var.
+// Default: readMonitoringThresholds() (src/config/componentEnv.ts); warns and resolves to 0 on -1/unreadable values, throws ConfigError on misread forms (1e12, 30s) or unsafe integers.
 export function createMonitoringState(thresholds?: MonitoringThresholds): MonitoringState;
 export function runMonitoringChecks(ctx: MonitoringContext): void;
 ```
@@ -141,15 +141,15 @@ No TCP commands, HTTP endpoints, or CLI commands are defined here. `getTaskError
 
 Emitted via `ctx.dashboardEmit?.(event, data)` (consumed by [bunqueue Cloud Dashboard Integration](./cloud-integration.md)):
 
-- `job:timeout` — `checkJobTimeouts` (`background/timeouts.ts`)
-- `dlq:auto-retried`, `dlq:expired` — `performDlqMaintenance` (`background/dlq.ts`)
-- `cleanup:completed-removed` — bounded automatic SQLite retention
-  (`cleanupTasks.ts`)
-- `cleanup:orphans-removed` — `recoverOrphanedProcessingEntries` (`orphanRecovery.ts`); `count` is the number of orphans this pass took out of processing through the stall path (each one also emits `job:stalled`). The name is kept for dashboard compatibility.
-- `cleanup:stale-deps-removed` — `cleanStaleWaitingDependencies` (`cleanupTasks.ts`)
-- `queue:removed` — `cleanEmptyQueues` (`emptyQueueCleanup.ts`)
-- `job:dependencies-resolved` — `promoteJobsToQueue` (`dependencyProcessor.ts:105`)
-- `queue:idle`, `queue:threshold`, `worker:overloaded`, `server:memory-warning`, `storage:size-warning` — `monitoringChecks.ts`
+- `job:timeout`: `checkJobTimeouts` (`background/timeouts.ts`)
+- `dlq:auto-retried`, `dlq:expired`: `performDlqMaintenance` (`background/dlq.ts`)
+- `cleanup:completed-removed`: bounded automatic completed-job retention in both
+  SQLite and memory-only modes (`cleanupTasks.ts`, `completedCleanup.ts`)
+- `cleanup:orphans-removed`: `recoverOrphanedProcessingEntries` (`orphanRecovery.ts`); `count` is the number of orphans this pass took out of processing through the stall path (each one also emits `job:stalled`). The name is kept for dashboard compatibility.
+- `cleanup:stale-deps-removed`: `cleanStaleWaitingDependencies` (`cleanupTasks.ts`)
+- `queue:removed`: `cleanEmptyQueues` (`emptyQueueCleanup.ts`)
+- `job:dependencies-resolved`: `notifyPromoted` (`dependencyProcessor.ts:165`)
+- `queue:idle`, `queue:threshold`, `worker:overloaded`, `server:memory-warning`, `storage:size-warning`: `monitoringChecks.ts`
 
 The stall and lock-expiry intervals (and cleanup's orphan recovery, through the stall path) additionally drive `job:stalled` /
 `job:lock-expired` events plus `EventType.Stalled`/`EventType.Failed` broadcasts
@@ -170,10 +170,10 @@ See [data-model](../data-model.md) for full definitions. The most relevant shape
   `timedOutJobs: BoundedMap<JobId, RetiredTimeoutGeneration>` (latest retired
   generation by ID), and `retiredTimeoutLeaseTokens` (exact retained lease
   history for late outcomes).
-- `LockContext` (`src/application/types/contexts.ts`) — narrowed view passed to `checkExpiredLocks`, built by `getLockContext` in `background/lifecycle.ts`. It MUST carry `storage: ctx.storage`: this is the only production path to `checkExpiredLocks`, and without it the `saveDlqEntry`/`deleteJob` persistence inside `handleMaxStallsExceeded` silently no-ops through optional chaining (issue #110 — the #97 fix never executed on this path from 2.8.17 to 2.8.27, leaving orphan `active` rows in SQLite and memory-only DLQ entries).
-- `DEFAULT_CONFIG` (`src/application/types/config.ts`) — the interval defaults (see [Configuration](#configuration)).
-- `Job` — fields read/written by these tasks: `timeout`, `startedAt`, `lastHeartbeat`, `stallCount`, `attempts`, `runAt`, `dependsOn`, `uniqueKey`, `customId`, `deduplicationTtl`, `timeline`.
-- `TaskErrorState` / `MonitoringState` — module-local tracking shapes shown above.
+- `LockContext` (`src/application/types/contexts.ts`): narrowed view passed to `checkExpiredLocks`, built by `getLockContext` in `background/lifecycle.ts`. It MUST carry `storage: ctx.storage`: this is the only production path to `checkExpiredLocks`, and without it the `saveDlqEntry`/`deleteJob` persistence inside `handleRecoveryBoundExceeded` (`lockManager.ts:219`) silently no-ops through optional chaining (issue #110: the #97 fix never executed on this path from 2.8.17 to 2.8.27, leaving orphan `active` rows in SQLite and memory-only DLQ entries).
+- `DEFAULT_CONFIG` (`src/application/types/config.ts`): the interval defaults (see [Configuration](#configuration)).
+- `Job`: fields read/written by these tasks: `timeout`, `startedAt`, `lastHeartbeat`, `stallCount`, `attempts`, `runAt`, `dependsOn`, `uniqueKey`, `customId`, `deduplicationTtl`, `timeline`.
+- `TaskErrorState` / `MonitoringState`: module-local tracking shapes shown above.
 
 ## Business Logic / Control Flow
 
@@ -185,7 +185,7 @@ constructor in `queue-manager/state.ts`). No-op if `ctx.storage` is null
 state, and cold completed queue names up front, then emits structured start,
 phase-progress, and completion diagnostics at debug level on stderr:
 
-1. **Phase 1 — active jobs** (`background/recovery/active.ts`): before scanning, recovery restores each
+1. **Phase 1: active jobs** (`background/recovery/active.ts`): before scanning, recovery restores each
    persisted custom `StallConfig` and `DlqConfig` from `queue_state`, because
    their bounds, retry scheduling, and retention fields are needed to classify
    interrupted work. It then repeatedly loads the first
@@ -202,8 +202,8 @@ phase-progress, and completion diagnostics at debug level on stderr:
    workers ACK during its drain, so neither arrives here as `active`
    ([Webhooks, Events & Job Logs](./webhooks-and-events.md),
    [TCP Server & Handlers](./tcp-server-handlers.md)).
-2. **Phase 2 — pending jobs** (`background/recovery/pending.ts`): paginated by deterministic `priority DESC, run_at ASC, id ASC`. Each page collects only its referenced dependency IDs and asks SQLite which of those IDs are retained completions; it never materializes the full completed table. This phase is the single authoritative enqueue path for both original pending jobs and retries persisted by Phase 1, preventing duplicate heap entries/counter increments. Corrupt-deps are quarantined; unsatisfied dependencies enter `waitingDeps`; dedup mappings are restored. A parent whose dependencies this recovery finds complete is checkpointed (`checkpointDependencyPromotion`); a row already persisted as `waiting`, `prioritized` or `delayed` is authoritative and is not rewritten. A stall-recovered flow parent therefore keeps Phase 1's retry representation (`jobs.state='waiting'`, future `run_at`, API state `delayed`) exactly like a job that never had dependencies, and a restart with nothing to recover leaves pending rows untouched (`test/repro-model-flow-parent-stall-recovery.test.ts`).
-3. **DLQ restore** (`background/recovery/restore.ts`): `loadDlq()` restores every persisted entry into memory exactly once (this is why `quarantineCorruptDependsOn` deliberately does NOT touch in-memory DLQ — it only persists + drops the job row).
+2. **Phase 2: pending jobs** (`background/recovery/pending.ts`): paginated by deterministic `priority DESC, run_at ASC, id ASC`. Each page collects only its referenced dependency IDs and asks SQLite which of those IDs are retained completions; it never materializes the full completed table. This phase is the single authoritative enqueue path for both original pending jobs and retries persisted by Phase 1, preventing duplicate heap entries/counter increments. Corrupt-deps are quarantined; unsatisfied dependencies enter `waitingDeps`; dedup mappings are restored. A parent whose dependencies this recovery finds complete is checkpointed (`checkpointDependencyPromotion`); a row already persisted as `waiting`, `prioritized` or `delayed` is authoritative and is not rewritten. A stall-recovered flow parent therefore keeps Phase 1's retry representation (`jobs.state='waiting'`, future `run_at`, API state `delayed`) exactly like a job that never had dependencies, and a restart with nothing to recover leaves pending rows untouched (`test/repro-model-flow-parent-stall-recovery.test.ts`).
+3. **DLQ restore** (`background/recovery/restore.ts`): `loadDlq()` restores every persisted entry into memory exactly once (this is why `quarantineCorruptDependsOn` deliberately does NOT touch in-memory DLQ; it only persists + drops the job row).
 4. **Queue control-state restore** (`background/recovery/restore.ts`, issue
    #100): the `loadQueueState()` snapshot used before Phase 1 for stall/DLQ
    policy is reused to apply `paused`, rate-limit capacity/window/remaining TTL,
@@ -211,7 +211,7 @@ phase-progress, and completion diagnostics at debug level on stderr:
    rate limits are skipped; live ones resume with their remaining lifetime. If
    expiry/default normalization leaves no effective policy, recovery deletes
    the stale `queue_state` row instead of registering an empty queue forever.
-5. **Phase 3 — completed hot cache** (`background/recovery/restore.ts`): loads up to `maxCompletedJobs` rows into `completedJobs`/`completedJobsData` for low-latency lookups. SQLite cleanup and completed statistics remain database-authoritative beyond this window. `customIdMap` is intentionally NOT populated here to avoid LRU-evicting pending-job mappings.
+5. **Phase 3: completed hot cache** (`background/recovery/restore.ts`): loads up to `maxCompletedJobs` rows into `completedJobs`/`completedJobsData` for low-latency lookups. SQLite cleanup and completed statistics remain database-authoritative beyond this window. `customIdMap` is intentionally NOT populated here to avoid LRU-evicting pending-job mappings.
 
 After these phases the flow-outbox replay (`flowFailureRecovery.ts`) runs. It
 first repairs parents that older versions left in `waiting-children`
@@ -239,14 +239,14 @@ deadline scheduler, and calls `cronScheduler.start()`:
 
 | Interval handle          | Config key                              | Default        | Body                                                                                                                   |
 | ------------------------ | --------------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `cleanupInterval`        | `cleanupIntervalMs`                     | 10s            | Optional bounded completed retention, memory cleanup, then monitoring; success/error tracking wraps the full pass      |
+| `cleanupInterval`        | `cleanupIntervalMs`                     | 10s            | Optional bounded completed retention and memory cleanup (`handleTaskSuccess('cleanup')` runs before `runMonitoringChecks`, then `.catch` calls `handleTaskError('cleanup')`) |
 | `timeoutScheduler`       | each active job's `startedAt + timeout` | exact deadline | One bounded timer tracks the earliest registered deadline                                                              |
 | `depCheckInterval`       | `dependencyCheckMs`                     | 30s            | early-return if `pendingDepChecks.size === 0`, else `processPendingDependencies(ctx)` with `dependency` error tracking |
 | `stallCheckInterval`     | `stallCheckMs`                          | 5s             | `checkStalledJobs(ctx)`                                                                                                |
 | `dlqMaintenanceInterval` | `dlqMaintenanceMs`                      | 60s            | `performDlqMaintenance(ctx)`                                                                                           |
 | `lockCheckInterval`      | `stallCheckMs`                          | 5s             | `checkExpiredLocks(getLockContext(ctx))` with `lockExpiration` error tracking                                          |
 
-Note: monitoring runs on the cleanup tick (10s), not its own timer — it is invoked inside the `cleanup().then()` callback in `background/lifecycle.ts`. The dependency interval is a **safety fallback only**; the fast path is event-driven in `QueueManager` (the 30s default and the `pendingDepChecks.size` guard reflect this — it is not a 100ms hot loop).
+Note: monitoring runs on the cleanup tick (10s), not its own timer; it is invoked inside the `cleanup().then()` callback in `background/lifecycle.ts:40-55` right after `handleTaskSuccess('cleanup')` (so a throwing monitoring check resets `consecutiveFailures` to 0 before `.catch` increments it to 1, and monitoring errors alone cannot reach 5). The dependency interval is a **safety fallback only**; the fast path is event-driven in `QueueManager` (the 30s default and the `pendingDepChecks.size` guard reflect this; it is not a 100ms hot loop).
 
 ### `JobTimeoutScheduler` (`background/timeouts.ts`)
 
@@ -278,22 +278,23 @@ with `FailureReason.Timeout`. Its synchronous `onClaim` callback records the
 exact `{ jobId, startedAt, token? }` generation while the processing write lock
 is held, before that exact job is removed; the dashboard event is emitted only
 after the transition settles. ACK and FAIL reclassify after their own claim,
-so either completion/failure wins first or the exact late outcome is ignored —
-there is no validation-to-claim gap.
+so either completion/failure wins first or the exact late outcome is ignored,
+closing the validation-to-claim gap.
 `checkJobTimeouts(ctx)` remains as an explicit compatibility/audit entry point;
 ordinary enforcement does not scan every processing shard on a fixed cadence.
 
 ### `performDlqMaintenance` (`background/dlq.ts`)
 
-For each queue in `queueNamesCache`, calls `processAutoRetry` (re-queues entries whose retry schedule is due, when `autoRetry` is enabled) and `purgeExpiredDlq` (drops entries past `maxAge`), emitting `dlq:auto-retried`/`dlq:expired` with the counts. Per-queue `try/catch` logs `DLQ maintenance failed` and continues — one bad queue cannot stall the rest.
+For each queue in `queueNamesCache`, calls `processAutoRetry` (re-queues entries whose retry schedule is due, when `autoRetry` is enabled) and `purgeExpiredDlq` (drops entries past `maxAge`), emitting `dlq:auto-retried`/`dlq:expired` with the counts. Per-queue `try/catch` logs `DLQ maintenance failed` and continues, so one bad queue cannot stall the rest.
 
 ### `cleanup` (`cleanupTasks.ts`)
 
-Runs in order each tick: purge the expired records of `removedResults` (the
-memory-only results of jobs removed on completion, so their TTL bounds how long a
-result is held even when no completion arrives; see
-[Core Queue Engine](./core-queue-engine.md#removed-result-retention)); refresh
-delayed counters per shard; compact any priority queue with `needsCompaction(0.2)` (>20% tombstones); then `recoverOrphanedProcessingEntries`, `cleanStaleWaitingDependencies`, `cleanUniqueKeysAndGroups`, `cleanStalledCandidates`, `cleanOrphanedJobIndex`, `cleanOrphanedJobLocks`, `pruneEndedClientDeliveries`, `cleanEmptyQueues`.
+Runs in order each tick:
+1. Purge the expired records of `removedResults` (the memory-only results of jobs removed on completion, so their TTL bounds how long a result is held even when no completion arrives; see [Core Queue Engine](./core-queue-engine.md#removed-result-retention)).
+2. When `completedRetentionMs` is configured, call `cleanCompletedJobs` (`completedCleanup.ts`) for at most 1,000 oldest eligible completed jobs (in SQLite or memory-only mode) and emit `cleanup:completed-removed` if any were removed.
+3. Refresh delayed counters per shard.
+4. Compact any priority queue with `needsCompaction(0.2)` (>20% tombstones).
+5. Run `recoverOrphanedProcessingEntries`, `cleanStaleWaitingDependencies`, `cleanUniqueKeysAndGroups`, `cleanStalledCandidates`, `cleanOrphanedJobIndex`, `cleanOrphanedJobLocks`, `pruneEndedClientDeliveries`, and `cleanEmptyQueues`.
 
 `recoverOrphanedProcessingEntries` (`orphanRecovery.ts`) is a backstop for the
 stall checker and does not recover anything the stall checker would keep. One
@@ -422,7 +423,7 @@ temporal-orphan pass asks each shard whether a job is in any of its queues: with
 up to 8 queues per shard it queries the queues directly; with more it builds the
 id `Set` as before.
 
-### `processPendingDependencies` (`dependencyProcessor.ts:16`)
+### `processPendingDependencies` (`dependencyProcessor.ts:54`)
 
 Drains `pendingDepChecks` and finds affected jobs through each shard's reverse
 index (`getJobsWaitingFor`). Under the shard write lock it verifies the
@@ -441,7 +442,7 @@ the configured dependency-check interval. See
 
 ### `runMonitoringChecks` (`monitoringChecks.ts:57`)
 
-Returns immediately if `dashboardEmit` is unset. Otherwise runs `checkQueueIdle`, `checkQueueThreshold`, `checkWorkerOverload`, `checkMemoryPressure`, `checkStorageSize`. Idle/overload use a "since" timestamp so the event only fires once the threshold duration has elapsed; threshold/memory/storage use one-shot "emitted" flags with hysteresis (re-armed below 90% of the threshold).
+Returns immediately if `dashboardEmit` is unset. Otherwise runs `checkQueueIdle`, `checkQueueThreshold`, `checkWorkerOverload`, `checkMemoryPressure`, `checkStorageSize`. Idle and overload checks use a "since" timestamp so the event only fires once the threshold duration has elapsed. Memory and storage warnings use one-shot "emitted" flags with 90% hysteresis (re-armed when usage drops below 90% of the threshold), while `checkQueueThreshold` has no 90% hysteresis and re-arms immediately as soon as `waiting < threshold` (`monitoringChecks.ts:142-153`).
 
 For multiple queues, the idle phase lazily aggregates active counts from the
 processing maps once until an idle event is emitted. It discards that local
@@ -467,20 +468,20 @@ The lock hierarchy is `jobIndex → completedJobs → shards[N] → processingSh
 - `cleanUniqueKeysAndGroups`, `cleanStalledCandidates`, and `cleanOrphanedJobLocks` run without locks. `cleanEmptyQueues` is also lock-free, but its database read, set construction, and removals form one synchronous no-`await` turn. Processing `JobLocation` entries carry `queueName`, so an ACK between processing-map removal and completed publication still protects the owning queue. Push, batch, and flow entry points increment all unique target-queue admission counts before the first registration callback or `await`, then decrement them in `finally`; cleanup therefore sees every lock waiter and callback-reentrant admission. Stale dependency removal does take the shard write lock because it updates ownership, persistence, and reverse indexes as one lifecycle.
 - `recover` runs in the constructor before any concurrent traffic, so it is lock-free by construction.
 
-Stall detection uses two-phase confirmation (a job must be flagged in two consecutive 5s cycles via `stalledCandidates`) so a brief GC pause does not trigger a false stall. Lock expiry, stall detection, client-disconnect release, and cleanup's orphan recovery (which reuses the stall transition) all reset `startedAt`, bump `attempts`/`stallCount` (except disconnect release), call `releaseJobResources` to free the concurrency slot + group + unique key before re-pushing or moving to DLQ, delete any in-memory lock entry, and call `shard.notify(job.queue)` before synchronous SQLite persistence so waiting workers wake immediately even if storage throws. Both reclaim paths enforce `attempts < maxAttempts` and `stallCount < maxStalls` before requeueing; `updateForRetry` persists both counters so a restart cannot replenish either budget.
+Stall detection uses two-phase confirmation (a job must be flagged in two consecutive 5s cycles via `stalledCandidates`) so a brief GC pause does not trigger a false stall. Lock expiry, stall detection, client-disconnect release, and cleanup's orphan recovery (which reuses the stall transition) all reset `startedAt`, bump `attempts`/`stallCount` (except disconnect release), and call `releaseJobResources` to free the concurrency slot + group + unique key before re-pushing or moving to DLQ. Lock expiry (`lockManager.ts`) and disconnect release (`clientTracking.ts`) delete the `jobLocks` entry, whereas stall detection and orphan recovery (`stallDetection.ts`, `orphanRecovery.ts`) deliberately retain `jobLocks` as a stale-outcome guard (replaced on re-pull by `createLock` or pruned later by `cleanOrphanedJobLocks` / `checkExpiredLocks`). On retry, `retryStalliedJob` and `releaseJobToQueue` call `shard.notify(job.queue)` before SQLite persistence (`updateForRetry` / `persistRelease`), whereas `requeueExpiredJob` (`lockManager.ts:290-291`) calls `storage.updateForRetry(job)` before `shard.notify(job.queue)`. Both stall and lock-expiry reclaim paths enforce `attempts < maxAttempts` and `stallCount < maxStalls` before requeueing; `updateForRetry` persists both counters so a restart cannot replenish either budget.
 
 ## Edge Cases & Failure Modes
 
-- **Circuit breaker (log-only):** `taskErrorTracking` counts consecutive failures per task (`cleanup`, `dependency`, `lockExpiration`). At `MAX_CONSECUTIVE_FAILURES = 5` it logs `CRITICAL: Background <task> repeatedly failing`. It does **not** stop the interval — the timer keeps firing and `handleTaskSuccess` resets the counter on the next clean run. Timeout transition failures are logged per job and retried after `jobTimeoutCheckMs`; stalls and DLQ maintenance retain their own error handling.
+- **Circuit breaker (log-only):** `taskErrorTracking` counts consecutive failures per task (`cleanup`, `dependency`, `lockExpiration`). At `MAX_CONSECUTIVE_FAILURES = 5` it logs `CRITICAL: Background <task> repeatedly failing`. It does **not** stop the interval; the timer keeps firing and `handleTaskSuccess` resets the counter on the next clean run. Timeout transition failures are logged per job and retried after `jobTimeoutCheckMs`; stalls and DLQ maintenance retain their own error handling.
 - **Timeout / late-outcome race:** exact generation evidence is recorded inside
   the failure claim. Late ACK, FAIL, manual failure, and sandbox outcomes are
   ignored only for that retired generation; a current retry token remains
   authoritative and arbitrary tokens still fail.
 - **Corrupt `depends_on`:** quarantined to DLQ on recovery so a job with unrecoverable dependency metadata is never enqueued as ready (out-of-order execution) nor parked in `waitingDeps` forever (unbounded leak).
 - **Stale `active`/DLQ rows from legacy DBs:** Phase 1 drops orphan rows for jobs already present in the DLQ table so they are not double-counted (predates the `failJob` DLQ-row cleanup fix; issue #97 lineage).
-- **Cron `preventOverlap` jobs:** never re-queued by recovery, stall, or lock-expiry paths — they are deleted and left to the scheduler to recreate (issues #73/#75).
-- **Memory and disk bounds:** cleanup compacts priority queues at >20% tombstones; trims `uniqueKeys` by half when a queue exceeds 1000 entries (live `activeGroups` ownership is never trimmed); only walks `jobIndex` when `size > 100_000` (the full scan is expensive); evicts via `BoundedSet`/`LRUMap` caps elsewhere. When `completedRetentionMs` is configured, it also deletes at most 1,000 oldest eligible SQLite completions per tick. Hot-cache eviction alone never deletes durable rows.
-- **`perQueueMetrics` not pruned on empty-queue removal:** intentional — counters are cumulative and must survive a transient drain; growth is bounded by the LRU cap and explicit queue obliteration reclaims it.
+- **Cron `preventOverlap` jobs:** never re-queued by recovery, stall, or lock-expiry paths; they are deleted and left to the scheduler to recreate (issues #73/#75).
+- **Memory and disk bounds:** cleanup compacts priority queues at >20% tombstones; trims `uniqueKeys` by half when a queue exceeds 1000 entries (live `activeGroups` ownership is never trimmed); only walks `jobIndex` when `size > 100_000` (the full scan is expensive); evicts via `BoundedSet`/`LRUMap` caps elsewhere. When `completedRetentionMs` is configured, it also deletes at most 1,000 oldest eligible completed jobs per tick (both SQLite rows and memory-only entries). Hot-cache eviction alone never deletes durable rows.
+- **`perQueueMetrics` not pruned on empty-queue removal:** intentional; counters are cumulative and must survive a transient drain; growth is bounded by the LRU cap and explicit queue obliteration reclaims it.
 - **Completion-proof pinning:** recent `depCompletions` self-bound to
   `maxCompletedJobs`, but proofs referenced by waiting parents are excluded
   from pruning. Promotion, cancel, stale cleanup, failure-policy detach,
@@ -514,14 +515,16 @@ scheduler's retry deadline. A period above 2^31 - 1 ms is honoured
 
 Monitoring thresholds are read from env vars when a `QueueManager` creates its
 `MonitoringState` (`createMonitoringState` → `readMonitoringThresholds`), not at
-module load. Each must be a whole number >= 0 and `0` disables that check;
-anything else (`abc`, `-1`, `1e12`) throws an error naming the variable, and a
-server reports it at startup from `resolveServerConfig`:
+module load. All five settings use `legacy: { invalid: 0 }` (`src/config/settings.ts:266-284`)
+for 2.9.10 compatibility: `0` disables a check, negative or unreadable values
+(`-1`, `abc`) log a warning and resolve to `0` (disabled), and only
+`parseInt`-misread forms (`1e12`, `30s`) or unsafe integers throw `ConfigError`
+(which a server also reports at startup from `resolveServerConfig`):
 
 | Env var                        | Default        | Effect                                                                      |
 | ------------------------------ | -------------- | --------------------------------------------------------------------------- |
 | `QUEUE_IDLE_THRESHOLD_MS`      | `30000`        | Emit `queue:idle` after this idle duration (`0` disables)                   |
-| `QUEUE_SIZE_THRESHOLD`         | `0` (disabled) | Emit `queue:threshold` when waiting count reaches it                        |
+| `QUEUE_SIZE_THRESHOLD`         | `0` (disabled) | Emit `queue:threshold` when waiting count reaches it (re-arms when `< threshold`) |
 | `WORKER_OVERLOAD_THRESHOLD_MS` | `30000`        | Emit `worker:overloaded` after sustained at-capacity duration               |
 | `MEMORY_WARNING_MB`            | `0` (disabled) | Emit `server:memory-warning` when heap reaches it (re-arms below 90%)       |
 | `STORAGE_WARNING_MB`           | `0` (disabled) | Emit `storage:size-warning` when SQLite size reaches it (re-arms below 90%) |
@@ -530,15 +533,15 @@ DLQ behavior (`autoRetry`, `maxAge`) is configured per queue via `setDlqConfig`;
 
 ## Related Docs
 
-- [architecture](../architecture.md) — overall request/background-task flow.
-- [data-model](../data-model.md) — `Job`, `BackgroundContext`, `LockContext`, DLQ entry shapes.
-- [Core Queue Engine](./core-queue-engine.md) — shards, `processingShards`, `jobIndex`.
-- [Concurrency & Locking](./concurrency-and-locking.md) — lock hierarchy and two-phase patterns.
-- [Dead Letter Queue](./dead-letter-queue.md) — auto-retry/expiry mechanics.
-- [Scheduler & Cron](./scheduler-and-cron.md) — `CronScheduler` lifecycle.
-- [FlowProducer & Job Dependencies](./flow-producer.md) — dependency graph that `processPendingDependencies` resolves.
-- [Persistence](./persistence.md) — recovery queries and corrupt-blob detection.
-- [Deduplication & Unique Jobs](./deduplication-and-unique.md) — unique-key restoration on recovery.
-- [Stats, Metrics & Monitoring](./stats-and-monitoring.md) — `getTaskErrorStats`, memory stats.
-- [bunqueue Cloud Dashboard Integration](./cloud-integration.md) — consumer of the dashboard events.
-- [Webhooks, Events & Job Logs](./webhooks-and-events.md) — `stalled`/`failed` event propagation.
+- [architecture](../architecture.md): overall request/background-task flow.
+- [data-model](../data-model.md): `Job`, `BackgroundContext`, `LockContext`, DLQ entry shapes.
+- [Core Queue Engine](./core-queue-engine.md): shards, `processingShards`, `jobIndex`.
+- [Concurrency & Locking](./concurrency-and-locking.md): lock hierarchy and two-phase patterns.
+- [Dead Letter Queue](./dead-letter-queue.md): auto-retry/expiry mechanics.
+- [Scheduler & Cron](./scheduler-and-cron.md): `CronScheduler` lifecycle.
+- [FlowProducer & Job Dependencies](./flow-producer.md): dependency graph that `processPendingDependencies` resolves.
+- [Persistence](./persistence.md): recovery queries and corrupt-blob detection.
+- [Deduplication & Unique Jobs](./deduplication-and-unique.md): unique-key restoration on recovery.
+- [Stats, Metrics & Monitoring](./stats-and-monitoring.md): `getTaskErrorStats`, memory stats.
+- [bunqueue Cloud Dashboard Integration](./cloud-integration.md): consumer of the dashboard events.
+- [Webhooks, Events & Job Logs](./webhooks-and-events.md): `stalled`/`failed` event propagation.

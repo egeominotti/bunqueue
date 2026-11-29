@@ -124,7 +124,7 @@ Start a server (`bunx bunqueue start`), save this as `test.ts`, then run
 ```typescript
 import { Queue, Worker } from 'bunqueue-client';
 
-// Both Queue and Worker must have embedded: false
+// TCP mode (embedded: false) is the default; passing it explicitly guards against BUNQUEUE_EMBEDDED=1
 const queue = new Queue('test', { embedded: false });
 const worker = new Worker(
   'test',
@@ -234,11 +234,11 @@ Bunqueue.Worker.run(worker)
 
 In the Bun and Node.js / Deno tabs you should see `Processing: { message: "bunqueue is working!" }`; the other SDKs print the same job data in their language's own format. Next: the [Quick Start](/guide/quickstart/) builds on this.
 
-To check the server and CLI:
+To check the server and CLI (via `bunx`, or bare `bunqueue` if installed globally with `bun add -g bunqueue` or from a standalone binary):
 
 ```bash
-bunqueue --version
-bunqueue start
+bunx bunqueue --version
+bunx bunqueue start
 ```
 
 ## Docker (runtime included)
@@ -256,9 +256,19 @@ docker run -d --name bunqueue \
 curl http://localhost:6790/health
 ```
 
-The named volume persists SQLite data at `/app/data`. TCP clients connect to port
-6789; HTTP endpoints use port 6790. Use a version tag or digest for deployments;
-`latest` follows the most recently published release.
+Four base-image variants are published on both registries with identical server features:
+
+| Variant | Version tag | Moving tag | Runtime base |
+|---|---|---|---|
+| Alpine (default) | `2.9.23-alpine` | `alpine`, `latest` | Alpine 3.22, musl |
+| Debian | `2.9.23-debian` | `debian` | Debian 13 |
+| Debian slim | `2.9.23-slim` | `slim` | Debian 13 slim |
+| Distroless | `2.9.23-distroless` | `distroless` | Debian 13, no shell or package manager |
+
+Unsuffixed tags such as `2.9.23` stay on Alpine. The named volume persists SQLite
+data at `/app/data`. TCP clients connect to port 6789; HTTP endpoints use port 6790.
+Use a version tag or digest for deployments; `latest` follows the most recently
+published release.
 
 ## Single binary (no Bun required)
 

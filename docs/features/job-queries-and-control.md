@@ -1,6 +1,6 @@
 # Job Queries & Queue Control
 
-> **Category:** Jobs · **Source:** `src/application/operations/query/`, `src/application/operations/queryOperations.ts`, `src/application/operations/jobManagement.ts`, `src/application/operations/jobCancel.ts`, `src/application/operations/completedRemoval.ts`, `src/application/operations/jobMoveOperations.ts`, `src/application/operations/jobClaim.ts`, `src/application/operations/queueControl.ts`, `src/shared/pausedView.ts`
+> **Category:** Jobs · **Source:** `src/application/operations/query/`, `src/application/operations/queryOperations.ts`, `src/application/operations/jobManagement.ts`, `src/application/operations/jobPromotion.ts`, `src/application/operations/jobCancel.ts`, `src/application/operations/completedRemoval.ts`, `src/application/operations/jobMoveOperations.ts`, `src/application/operations/jobClaim.ts`, `src/application/operations/queueControl.ts`, `src/shared/pausedView.ts`
 
 ## Purpose
 
@@ -10,34 +10,34 @@ This module is the read/control surface of the `QueueManager`. It answers point 
 
 Owns:
 
-- Job lookups across every location: in-shard run queue, `waitingDeps`/`waitingChildren` maps, processing shards, completed cache, and DLQ — plus SQLite fallback after restart (`src/application/operations/query/jobLookup.ts:6-59`).
+- Job lookups across every location: in-shard run queue, `waitingDeps`/`waitingChildren` maps, processing shards, completed cache, and DLQ, plus SQLite fallback after restart (`src/application/operations/query/jobLookup.ts:6-61`).
 - Result lookup with a stable public missing-value contract across memory and
   SQLite: retained `null` remains a real result; an ID with no result is
   `undefined`.
 - State resolution including BullMQ v5 distinctions (`waiting` vs `prioritized` by priority, `delayed` by `runAt`, `waiting-children`) and the paused-view derivation (`pausedView.ts`).
-- Paginated, multi-source, state-filtered list queries with offset-correct merging (`getJobs`, `src/application/operations/query/pagination.ts:46-138`).
-- Single-job mutations: `cancelJob` (pending or completed jobs; `jobCancel.ts`, completed branch in `completedRemoval.ts`, re-exported by `jobManagement.ts`), and on non-terminal jobs `updateJobProgress`, `updateJobData`, `changeJobPriority`, `promoteJob` (`jobManagement.ts`), plus `moveJobToDelayed` and `discardJob` (`jobMoveOperations.ts`).
+- Paginated, multi-source, state-filtered list queries with offset-correct merging (`getJobs`, `src/application/operations/query/pagination.ts:137-251`).
+- Single-job and batch mutations: `cancelJob` (pending or completed jobs; `jobCancel.ts`, completed branch in `completedRemoval.ts`, re-exported by `jobManagement.ts`), `updateJobProgress`, `updateJobData`, `changeJobPriority` (`jobManagement.ts`), `promoteJob` and `promoteJobs` (`jobPromotion.ts`), plus `moveJobToDelayed` and `discardJob` (`jobMoveOperations.ts`).
 - Queue control: `pauseQueue`, `resumeQueue`, `isQueuePaused`, `drainQueue`, `obliterateQueue`, `cleanQueue`, `getQueueCount`, `listAllQueues` (`queueControl.ts`).
 
 Does NOT own:
 
-- Push/pull/ack/fail lifecycle transitions — see [Job Lifecycle](./job-lifecycle.md).
-- Per-state numeric aggregation (`getQueueJobCounts`) — lives in `statsManager`, see [Stats, Metrics & Monitoring](./stats-and-monitoring.md). This module only consumes those counts through `pausedView`.
-- DLQ insertion mechanics and retry/purge — see [Dead Letter Queue](./dead-letter-queue.md). `discardJob` calls `shard.addToDlq` but the DLQ store/maintenance is elsewhere.
-- The manager-level extra cleanup that `obliterate` requires (processing shards, completed/result/log/lock indexes, `customIdMap`, metrics, persisted queue state) — that lives in `QueueManagerControl.obliterate` (`queue-manager/control.ts`), not in `obliterateQueue` here.
-- Counters/temporal index internals — owned by `Shard`, see [Core Queue Engine](./core-queue-engine.md) and [Data Structures](./data-structures.md).
-- Wire framing, command dispatch, and response shaping — see [TCP Server Command Handlers](./tcp-server-handlers.md).
+- Push/pull/ack/fail lifecycle transitions: see [Job Lifecycle](./job-lifecycle.md).
+- Per-state numeric aggregation (`getQueueJobCounts`): lives in `statsManager`; see [Stats, Metrics & Monitoring](./stats-and-monitoring.md). This module only consumes those counts through `pausedView`.
+- DLQ insertion mechanics and retry/purge: see [Dead Letter Queue](./dead-letter-queue.md). `discardJob` calls `shard.addToDlq` but the DLQ store/maintenance is elsewhere.
+- The manager-level extra cleanup that `obliterate` requires (processing shards, completed/result/log/lock indexes, `customIdMap`, metrics, persisted queue state): lives in `QueueManagerControl.obliterate` (`queue-manager/control.ts`), not in `obliterateQueue` here.
+- Counters/temporal index internals: owned by `Shard`; see [Core Queue Engine](./core-queue-engine.md) and [Data Structures](./data-structures.md).
+- Wire framing, command dispatch, and response shaping: see [TCP Server Command Handlers](./tcp-server-handlers.md).
 
 ## Dependencies
 
 Internal:
 
-- [Core Queue Engine](./core-queue-engine.md) — `Shard` methods: `getQueue`, `getDlq`/`getDlqEntries`/`removeFromDlq`, `drain`, `obliterate`, `getOldJobs`, `decrementQueued`/`incrementQueued`, `removeFromTemporalIndex`, `releaseUniqueKey`, `unregisterDependencies`, `addToDlq`, `getCountsPerPriority`.
-- [Concurrency & Locking](./concurrency-and-locking.md) — `RWLock`, `withReadLock`, `withWriteLock` from `src/shared/lock`.
-- [Persistence](./persistence.md) — `SqliteStorage` (`getJob`, `getJobStateRaw`, `getDlqEntry`/`hasDlqEntry`, `getResult`, `queryJobs`, `deleteJob`, `deleteDlqEntry`, `saveDlqEntry`).
-- [Data Structures](./data-structures.md) — `SetLike`/`MapLike` (LRU/Set abstractions) for `completedJobs`, `completedJobsData`, `jobResults`, `customIdMap`.
-- `src/shared/hash` — `shardIndex`, `processingShardIndex`, `SHARD_COUNT`.
-- [Webhooks, Events & Job Logs](./webhooks-and-events.md) — `EventsManager.broadcast`, `WebhookManager.trigger` (used by `updateJobProgress`, `cancelJob`, `moveJobToDelayed`).
+- [Core Queue Engine](./core-queue-engine.md): `Shard` methods (`getQueue`, `getDlq`/`getDlqEntries`/`removeFromDlq`, `drain`, `obliterate`, `getOldJobs`, `decrementQueued`/`incrementQueued`, `removeFromTemporalIndex`, `releaseUniqueKey`, `unregisterDependencies`, `addToDlq`, `getCountsPerPriority`).
+- [Concurrency & Locking](./concurrency-and-locking.md): `RWLock`, `withReadLock`, `withWriteLock` from `src/shared/lock`.
+- [Persistence](./persistence.md): `SqliteStorage` (`getJob`, `getJobStateRaw`, `getDlqEntry`/`hasDlqEntry`, `getResult`, `queryJobs`, `deleteJob`, `deleteDlqEntry`, `saveDlqEntry`).
+- [Data Structures](./data-structures.md): `SetLike`/`MapLike` (LRU/Set abstractions) for `completedJobs`, `completedJobsData`, `jobResults`, `customIdMap`.
+- `src/shared/hash`: `shardIndex`, `processingShardIndex`, `SHARD_COUNT`.
+- [Webhooks, Events & Job Logs](./webhooks-and-events.md): `EventsManager.broadcast`, `WebhookManager.trigger` (used by `updateJobProgress`, `cancelJob`, `moveJobToDelayed`).
 
 External/runtime: this synchronous local path uses Bun's `bun:sqlite` through
 `SqliteStorage` and `Date.now()` for temporal comparisons. PostgreSQL overrides
@@ -105,7 +105,7 @@ function cancelWithOutcome(port: CancelPort, id: JobId): Promise<CancelOutcome>;
 // CancelOutcome = { removed: true } | { removed: false; state: string }
 ```
 
-`jobManagement.ts`:
+`jobManagement.ts` (re-exporting `discardJob` and `moveJobToDelayed` from `jobMoveOperations.ts`):
 
 ```typescript
 function updateJobProgress(
@@ -121,9 +121,19 @@ function changeJobPriority(
   ctx: JobManagementContext,
   lifo?: boolean
 ): Promise<boolean>;
-function promoteJob(jobId: JobId, ctx: JobManagementContext): Promise<boolean>;
 function moveJobToDelayed(jobId: JobId, delay: number, ctx: JobManagementContext): Promise<boolean>;
 function discardJob(jobId: JobId, ctx: JobManagementContext): Promise<boolean>;
+```
+
+`jobPromotion.ts`:
+
+```typescript
+function promoteJob(jobId: JobId, ctx: JobManagementContext): Promise<boolean>;
+function promoteJobs(
+  queueName: string,
+  count: number | undefined,
+  ctx: JobManagementContext
+): Promise<number>;
 ```
 
 `queueControl.ts`:
@@ -158,15 +168,15 @@ function pausedView(waiting: number, prioritized: number, isPaused: boolean): Pa
 
 ### Context types
 
-`QueryContext`/`GetJobsContext` (`src/application/types/query.ts:9-25`), `JobManagementContext` (`src/application/operations/jobManagement.ts`, optional `repeatChain`; it extends `CompletedRemovalContext` from `completedRemoval.ts` with the completed/result/log projections the completed branch of Cancel drops), `QueueControlContext` (`queueControl.ts:14-26`). Callers pass these via `QueueManager.contextFactory.get*Context()`.
+`QueryContext`/`GetJobsContext` (`src/application/types/query.ts:9-25`), `JobManagementContext` (`src/application/operations/jobManagement.ts:59-76`, optional `repeatChain`; it extends `CompletedRemovalContext` from `completedRemoval.ts` with the completed/result/log projections the completed branch of Cancel drops), `QueueControlContext` (`queueControl.ts:15-30`). Callers pass these via `QueueManager.contextFactory.get*Context()`.
 
 ### TCP commands handled (via `QueueManager` wrappers)
 
 - Query: `GetJob`, `GetState`, `GetResult`, `GetProgress`, `GetJobByCustomId`, `GetJobs`, `GetJobCounts`, `GetCountsPerPriority`, `Count` (`handlers/query.ts`, `handlers/management.ts`, `handlers/advanced.ts`).
-- Job management: `Cancel`, `Progress`, `Promote`, `Discard`, `Update`, `ChangePriority`, `MoveToDelayed`, `ChangeDelay` (`handlers/management.ts`, `handlers/advanced.ts`).
+- Job management: `Cancel`, `Progress`, `Promote`, `PromoteJobs`, `Discard`, `Update`, `ChangePriority`, `MoveToDelayed`, `ChangeDelay` (`handlers/management.ts`, `handlers/advanced.ts`).
 - Queue control: `Pause`, `Resume`, `IsPaused`, `Drain`, `Obliterate`, `Clean`, `ListQueues` (`handlers/management.ts`, `handlers/advanced.ts`).
 
-`ChangeDelay` and `MoveToDelayed` share the manager-level dispatcher in `queue-manager/job-management.ts`: for jobs already queued (`waiting`/`prioritized`/`delayed`) it calls `changeWaitingDelay` (in-place `runAt` mutation → the job becomes/stays `delayed`); for active (`processing`) jobs it falls back to the two-phase `moveJobToDelayed`. `QueueManager.moveToDelayed` delegates to `changeDelay` there so the two stay in lock-step. Previously `moveToDelayed` only handled `processing` jobs, so a waiting job was a **silent no-op over TCP/HTTP/MCP** while the embedded SDK special-cased it; routing through `changeDelay` fixes parity for waiting **and** active jobs. Wire fields: both commands carry a relative `delay` (ms), while the public `moveToDelayed(id, timestamp)` API takes an **absolute** timestamp and the TCP client (`jobMove.ts`) converts it with `delay = max(0, timestamp - now)`. Both commands also accept an optional `token`; the Worker binds its current lease automatically for `Job.changeDelay(delay)`, whose public signature has no token parameter. The HTTP route `POST /jobs/:id/move-to-delayed` sends no token, so its administrative active-job form succeeds only when the broker has no lock for that job.
+`ChangeDelay` and `MoveToDelayed` share the manager-level dispatcher in `queue-manager/job-management.ts`: for jobs already queued (`waiting`/`prioritized`/`delayed`) it calls `changeWaitingDelay` (in-place `runAt` mutation → the job becomes/stays `delayed`); for active (`processing`) jobs it falls back to the two-phase `moveJobToDelayed`. `QueueManager.moveToDelayed` delegates to `changeDelay` there so the two stay in lock-step. Previously `moveToDelayed` only handled `processing` jobs, so a waiting job was a **silent no-op over TCP/HTTP/MCP** while the embedded SDK special-cased it; routing through `changeDelay` fixes parity for waiting **and** active jobs. Wire fields: both commands carry a relative `delay` (ms), while the public `moveToDelayed(id, timestamp)` API takes an **absolute** timestamp and the TCP client (`jobMove.ts`) converts it with `delay = max(0, timestamp - now)`. Both commands also accept an optional `token`; the Worker binds its current lease automatically for `Job.changeDelay(delay)`, whose public signature has no token parameter. On HTTP (`http-routes/jobAdvanced.ts:21-46`), `POST /jobs/:id/move-to-delayed` forwards `body.token`, whereas `PUT /jobs/:id/delay` omits `token` (so `PUT /jobs/:id/delay` on an active job succeeds only when the broker has no lock for that job).
 
 For an active job, `MoveToDelayed`, `ChangeDelay`, `MoveToWait`, and
 `MoveToWaitingChildren` use the same lease preflight as ACK/FAIL. A current
@@ -185,13 +195,18 @@ retains the administrative form.
 ### Events emitted
 
 - `cancelJob` → `EventType.Removed` with `prev: 'waiting'` for a pending job (`jobCancel.ts`) and `prev: 'completed'` for a completed one (`completedRemoval.ts`).
-- `updateJobProgress` → `progress` event + `job.progress` webhook (`src/application/operations/jobManagement.ts:148-192`).
+- `updateJobProgress` → `progress` event + `job.progress` webhook (`src/application/operations/jobManagement.ts:79-123`).
 - `moveJobToDelayed` → `EventType.Delayed` (`jobMoveOperations.ts`).
 - `QueueManager.pause`/`resume` wrap `pauseQueue`/`resumeQueue` and emit `EventType.Paused`/`EventType.Resumed` plus dashboard events `queue:paused`/`queue:resumed` (`queue-manager/control.ts`).
-- Dashboard-only events from handlers: `job:priority-changed`, `job:promoted`, `job:discarded`, `job:data-updated`, `job:moved-to-delayed`, `queue:drained`, `queue:obliterated`, `queue:removed`, `queue:cleaned`.
+- Dashboard-only events from handlers: `job:priority-changed`, `job:promoted`, `job:discarded`, `job:data-updated`, `job:moved-to-delayed`, `job:delay-changed`, `queue:drained`, `queue:obliterated`, `queue:removed`, `queue:cleaned`.
 
 `updateJobData` mutates and persists the payload while holding the job's owning
-shard lock. This applies to queued jobs, active jobs, and the queued successor
+shard lock. When a job already carries broker-owned flow metadata (`__parentId`,
+`__parentQueue`, `__childrenIds`, `__flowParentId`, `__flowParentIds`),
+`updatedJobData` (`jobManagement.ts:23-56`) requires the replacement data to be
+a plain object, rejects any caller key starting with `__`, and merges the
+existing metadata back in so caller updates cannot erase or forge flow links.
+This applies to queued jobs, active jobs, and the queued successor
 resolved through `repeatChain`, so a successful `Update` response is durable
 across broker restarts. SQLite flushes a pending buffered insert before updating
 the data blob; otherwise an update performed immediately after a non-durable
@@ -209,25 +224,25 @@ recovery.
 
 See [data-model](../data-model.md) for full `Job` and the events shape. Most relevant here:
 
-- `JobLocation` (`src/domain/types/queue.ts:133-137`) — the discriminated union stored in `jobIndex` that drives every dispatch:
+- `JobLocation` (`src/domain/types/queue.ts:137-141`), the discriminated union stored in `jobIndex` that drives every dispatch:
   ```typescript
   | { type: 'queue'; shardIdx: number; queueName: string }
-  | { type: 'processing'; shardIdx: number }
+  | { type: 'processing'; shardIdx: number; queueName: string }
   | { type: 'completed'; queueName: string }
   | { type: 'dlq'; queueName: string }
   ```
-- `JobState` (`src/domain/types/jobs/model.ts:4-11`): `waiting | prioritized | delayed | active | completed | failed`. `getJobState` may additionally return the literal `'waiting-children'` (jobs parked in `waitingDeps`/`waitingChildren`) and the sentinel `'unknown'`.
-- `PausedDerivedCounts` (`pausedView.ts:14`): when paused, `waiting`+`prioritized` collapse into `paused` to avoid double-counting (#92). Same shape feeds `GetJobCounts` (`handlers/query.ts:57`), the client SDK, and the dashboard.
+- `JobState` (`src/domain/types/jobs/model.ts:6-13`): `waiting | prioritized | delayed | active | completed | failed`. `getJobState` may additionally return the literal `'waiting-children'` (jobs parked in `waitingDeps`/`waitingChildren`) and the sentinel `'unknown'`.
+- `PausedDerivedCounts` (`pausedView.ts:14`): when paused, `waiting`+`prioritized` collapse into `paused` to avoid double-counting (#92). Same shape feeds `GetJobCounts` (`handlers/query.ts:65-89`), the client SDK, and the dashboard.
 
 ## Business Logic / Control Flow
 
-### getJob (`src/application/operations/query/jobLookup.ts:6-59`)
+### getJob (`src/application/operations/query/jobLookup.ts:6-61`)
 
-1. Read `jobIndex.get(jobId)`. If absent, fall back to SQLite: `storage.getJob` then `storage.getDlqEntry`, finally `completedJobsData` — this keeps `getJob` working after a restart before the index is repopulated.
+1. Read `jobIndex.get(jobId)`. If absent, fall back to SQLite: `storage.getBufferedJob` first, then `storage.getJob`, then `storage.getDlqEntry`, and finally `completedJobsData` (`jobLookup.ts:10-18`). This keeps `getJob` working for buffered writes and after a restart before the index is repopulated.
 2. Otherwise dispatch on `location.type`. For `queue`, take a read lock and probe run queue → `waitingDeps` → `waitingChildren`. For `processing`, read under the processing lock. For `completed`, prefer SQLite then cache. For `dlq`, prefer the SQLite DLQ entry, then the in-memory DLQ shard.
-3. **Stale-snapshot chase (false-null fix):** the location snapshot is only valid until the first await — while the reader waits on the shard read lock (writers have priority), a concurrent pull can pop the job and move it queue -> processing (the pull flips `jobIndex` atomically with the pop, see job-lifecycle.md). On a lookup miss, `getJob` re-reads the index: if the entry object changed identity, the job MOVED and the lookup retries at the fresh location (up to 4 passes, each requiring a further transition of that very job); if unchanged, the miss is genuine and `null` is returned. This preserves the invariant that `getJob(id) === null` is permanent for never-reused uuidv7 ids (no `JOB -> null -> JOB(active)` flicker). Index entries are always replaced, never mutated, so the identity comparison is exact.
+3. **Stale-snapshot chase (false-null fix):** the location snapshot is only valid until the first await. While the reader waits on the shard read lock (writers have priority), a concurrent pull can pop the job and move it queue -> processing (the pull flips `jobIndex` atomically with the pop, see job-lifecycle.md). On a lookup miss, `getJob` re-reads the index: if the entry object changed identity, the job MOVED and the lookup retries at the fresh location (up to 4 passes, each requiring a further transition of that very job); if unchanged, the miss is genuine and `null` is returned. This preserves the invariant that `getJob(id) === null` is permanent for never-reused uuidv7 ids (no `JOB -> null -> JOB(active)` flicker). Index entries are always replaced, never mutated, so the identity comparison is exact.
 
-### getJobState (`src/application/operations/query/state.ts:22-57`)
+### getJobState (`src/application/operations/query/state.ts:25-60`)
 
 1. Fast path: `completedJobs.has(jobId)` → `Completed`.
 2. No index entry → `resolveStateFromStorage` (`src/application/operations/query/state.ts`): DLQ → `Failed`; a current buffered row is checked before SQLite, then `completed`/`active`/`waiting-children` map directly and ready states use `runAt`/priority. This keeps a buffered completion reachable after bounded hot-cache eviction.
@@ -254,7 +269,7 @@ in-memory DLQ, `waiting-children` maps, and the paused view).
   once. Pushing an offset into only one source would drop or duplicate rows
   across pages.
 - Dependency-gated jobs in `waitingDeps` may retain their ready-state row, while jobs explicitly moved into `waitingChildren` persist `state='waiting-children'`. In-memory membership is authoritative while running; their IDs are deduplicated against SQL before global pagination, and they appear only when that logical state is requested.
-- Paused semantics: `resolveStateNeeds` (`src/application/operations/query/collect.ts:96-109`) suppresses explicit `waiting`/`prioritized` queries on a paused queue; those jobs are returned only under `paused` (`src/application/operations/query/collect.ts:111-149`). An unfiltered query still lists them by their temporal state.
+- Paused semantics: `resolveStateNeeds` (`src/application/operations/query/collect.ts:94-107`) suppresses explicit `waiting`/`prioritized` queries on a paused queue; those jobs are returned only under `paused` (`src/application/operations/query/collect.ts:109-148`). An unfiltered query still lists them by their temporal state.
 - In-memory path (embedded, no storage): `collectJobsByState` gathers every matching source before sorting and slicing; it never truncates insertion order before applying descending order.
 - Sources are appended with `appendAll` (`src/shared/arrays.ts`) rather than `push(...array)`, which threw `RangeError` on queues of several hundred thousand jobs, and temporal jobs are collected and tagged with their `_state` in a single pass over the queue (`forEachJob`) without intermediate copies. The global sort stays the engine's stable `Array.prototype.sort`: gathered jobs are usually already in `createdAt` order (in either direction), which it handles in about linear time.
 
@@ -267,8 +282,8 @@ job is never removed: `cancelJob` returns `false`.
 locations in order, each with different bookkeeping:
 
 1. Run queue: `remove`, `decrementQueued`, `removeFromTemporalIndex`, release owned `uniqueKey` and `customIdMap`, delete index + SQLite row.
-2. `waitingChildren`: delete map entry, release owned `customIdMap`, delete index + row — does NOT decrement (these were never counted as queued).
-3. `waitingDeps` (#102 fix): delete, `unregisterDependencies(jobId, dependsOn)`, release owned `uniqueKey` and `customIdMap`, delete index + row — no decrement (flow-chain dependents skip `incrementQueued`), but the uniqueKey reservation and dependency-index entries MUST be released here.
+2. `waitingChildren`: delete map entry, release owned `customIdMap`, delete index + row; does NOT decrement (these were never counted as queued).
+3. `waitingDeps` (#102 fix): delete, `unregisterDependencies(jobId, dependsOn)`, release owned `uniqueKey` and `customIdMap`, delete index + row; no decrement (flow-chain dependents skip `incrementQueued`), but the uniqueKey reservation and dependency-index entries MUST be released here.
 
 On success emits `Removed` with `prev: 'waiting'`.
 
@@ -332,7 +347,7 @@ missing job, so only the drop before the removal applies to them.
 
 ### moveJobToDelayed (`jobMoveOperations.ts`)
 
-Handles **active** (`processing`) jobs only. Two-phase: remove from the processing shard under `processingLocks[procIdx]`, then under `shardLocks[idx]` release resources, verify `jobIndex` still records `{ type: 'processing', queueName: job.queue }` (so a concurrent `obliterate` cannot be resurrected, notifying waiters on abort only when the queue still exists in `shard.queues`), reset `startedAt = null`, `runAt = now + delay`, push back to the queue, call `incrementQueued` with `job.runAt > now`, call `shard.notify()`, and persist `storage.updateRunAt(jobId, job.runAt)` synchronously inside the shard lock (after in-memory notification so a storage error cannot leave waiting pullers unnotified). Emits `Delayed` only when the move succeeds. Jobs already **in the queue** (`waiting`/`prioritized`/`delayed`) never reach this op — the `QueueManager.moveToDelayed`/`changeDelay` dispatcher routes them to `changeWaitingDelay` (in-place `runAt` update under `shardLocks`). `changeWaitingDelay` updates `ShardMetrics.updateDelayed` so shard delayed tracking stays synchronized, calls `shard.notify` whenever the job becomes immediately ready (`newRunAt <= now`) or earlier (`newRunAt < prevRunAt`), and persists `storage.updateRunAt(jobId, newRunAt)` inside the lock. Both routes persist the new `run_at` via `storage.updateRunAt` (re-deriving `state` from the future timestamp and clearing `started_at`), so the delay survives a restart.
+Handles **active** (`processing`) jobs only. Two-phase: remove from the processing shard under `processingLocks[procIdx]`, then under `shardLocks[idx]` release resources, verify `jobIndex` still records `{ type: 'processing', queueName: job.queue }` (so a concurrent `obliterate` cannot be resurrected, notifying waiters on abort only when the queue still exists in `shard.queues`), reset `startedAt = null`, `runAt = now + delay`, push back to the queue, call `incrementQueued` with `job.runAt > now`, call `shard.notify()`, and persist `storage.updateRunAt(jobId, job.runAt)` synchronously inside the shard lock (after in-memory notification so a storage error cannot leave waiting pullers unnotified). Emits `Delayed` only when the move succeeds. Jobs already **in the queue** (`waiting`/`prioritized`/`delayed`) never reach this op: the `QueueManager.moveToDelayed`/`changeDelay` dispatcher routes them to `changeWaitingDelay` (in-place `runAt` update under `shardLocks`). `changeWaitingDelay` updates `ShardMetrics.updateDelayed` so shard delayed tracking stays synchronized, calls `shard.notify` whenever the job becomes immediately ready (`newRunAt <= now`) or earlier (`newRunAt < prevRunAt`), and persists `storage.updateRunAt(jobId, newRunAt)` inside the lock. Both routes persist the new `run_at` via `storage.updateRunAt` (re-deriving `state` from the future timestamp and clearing `started_at`), so the delay survives a restart.
 
 ### moveToWaitingChildren (`jobStateTransitions.ts`)
 
@@ -393,9 +408,9 @@ Lock acquisition follows the project hierarchy: `jobIndex` (plain `Map`, read wi
 
 - Queries use `withReadLock` on `shardLocks[idx]` / `processingLocks[idx]`. `getJobResult`, `getJobProgress`, `getJobByCustomId` read fast paths without shard locks.
 - Mutations use `withWriteLock`. `changeJobPriority`, `promoteJob`, `updateJobData` (queue branch) take a single shard write lock.
-- `moveJobToDelayed` and `discardJob` are **two-phase** (release processing lock, then acquire a shard lock). There is a window where the job is in neither structure; concurrent queries can briefly report it as `unknown`/not-found. This is accepted — the source job was already removed from processing, so no double-execution occurs.
+- `moveJobToDelayed` and `discardJob` are **two-phase** (release processing lock, then acquire a shard lock). There is a window where the job is in neither structure; concurrent queries can briefly report it as `unknown`/not-found. This is accepted because the source job was already removed from processing, so no double-execution occurs.
 - `queueControl.pauseQueue`/`resumeQueue`/`getQueueCount` delegate to `Shard` methods that manage their own internal state; no lock taken at this layer.
-- Lock acquisition is bounded by `LOCK_TIMEOUT_MS` (default 5000ms) — see [Concurrency & Locking](./concurrency-and-locking.md).
+- Lock acquisition is bounded by `LOCK_TIMEOUT_MS` (default 5000ms); see [Concurrency & Locking](./concurrency-and-locking.md).
 
 PostgreSQL destructive commands share a separate transaction protocol: discover
 candidates, lock their dependency identities in sorted order, lock candidate and
@@ -407,11 +422,11 @@ are PostgreSQL-specific and do not alter the synchronous SQLite implementation.
 
 ## Edge Cases & Failure Modes
 
-- **Post-restart recovery:** `getJob`/`getJobState` fall back to SQLite (jobs table + DLQ + raw state) when `jobIndex` has no entry (`src/application/operations/query/jobLookup.ts:9-16`, `src/application/operations/query/state.ts:6-19`). Without storage (pure embedded) they return `null`/`'unknown'`.
-- **Pull-transition visibility:** during a pull, the queue pop, the `processingShards` insert, and the `jobIndex` flip happen in one synchronous critical section (`src/application/operations/pullStateTransition.ts:123-142`), and `getJob`/`getJobState` chase a moved location on miss — a poller can no longer observe a transient `null`/`'unknown'` for a job that is being handed to a worker (repro: `test/repro-getjob-false-null-during-pull.test.ts`).
+- **Post-restart recovery:** `getJob`/`getJobState` fall back to SQLite (buffered writes + jobs table + DLQ + raw state) when `jobIndex` has no entry (`src/application/operations/query/jobLookup.ts:9-19`, `src/application/operations/query/state.ts:6-23`). Without storage (pure embedded) they return `null`/`'unknown'`.
+- **Pull-transition visibility:** during a pull, the queue pop, the `processingShards` insert, and the `jobIndex` flip happen in one synchronous critical section (`src/application/operations/pullStateTransition.ts:149-184`), and `getJob`/`getJobState` chase a moved location on miss, so a poller can no longer observe a transient `null`/`'unknown'` for a job that is being handed to a worker (repro: `test/repro-getjob-false-null-during-pull.test.ts`).
 - **Paused double-count avoidance (#92):** `pausedView` and `resolveStateNeeds` guarantee a single job is reported in exactly one bucket. Verified by the shared `pausedView` helper used across SDK/TCP/dashboard so surfaces cannot drift.
 - **Pagination correctness:** logical-state filtering happens before SQL `LIMIT/OFFSET`; `getJobs` returns `[]` immediately for non-finite bounds, `end <= 0`, or `end <= start` (clamping negative `start` to `0`) so SQLite never receives a negative or `NaN` `LIMIT`/`OFFSET`. Derived sources are merged and deduplicated before one final slice. `(created_at, id)` is the deterministic tie-breaker for both ascending and descending pages.
-- **`cleanQueue` with `state='active'` is intentionally unsupported** (`queueControl.ts:189-216`): cleaning in-flight jobs would race the worker ack path and leak concurrency/uniqueKey/group slots. Use `fail` or `discard` instead (`cancelJob` never removes an active job). Unknown states also return `[]`.
+- **`cleanQueue` with `state='active'` is intentionally unsupported** (`queueControl.ts:188-224`): cleaning in-flight jobs would race the worker ack path and leak concurrency/uniqueKey/group slots. Use `fail` or `discard` instead (`cancelJob` never removes an active job). Unknown states also return `[]`.
 - **Completed cleanup failure ordering:** SQLite deletion commits before any
   completed cache/index/result/log projection is removed. A storage error is
   propagated with memory unchanged, so retry is safe; protected dependencies
@@ -434,8 +449,8 @@ are PostgreSQL-specific and do not alter the synchronous SQLite implementation.
   instead of resurrecting a completed or failed job.
 - **Idempotency / not-found:** all mutations return `false` (or `[]`) when the job is absent or in the wrong location; `promoteJob`/`changeJobPriority` only act on queued jobs, `cancelJob` acts on queued and completed jobs, and `updateJobProgress` plus the low-level `moveJobToDelayed` claim operation require an active job. The public manager-level `moveToDelayed`/`changeDelay` dispatcher supports both queued and active jobs as described above. `promoteJob` no-ops if `runAt <= now` (already due).
 - **Argument validation (2.9.10 results):** `QueueManager.changePriority` accepts any
-  finite priority, grouped jobs included (a numeric string is its number), and requires a
-  boolean `lifo` when given; `updateProgress` never rejects (`normalizeProgress`: NaN is
+  finite priority, grouped jobs included (a numeric string is its number), and normalizes
+  any non-nullish `lifo` via `Boolean(lifo)` (`domain/job/mutations.ts:60-71`); `updateProgress` never rejects (`normalizeProgress`: NaN is
   0, `'50'`/`true`/`null` are 50/1/0, other text is 0 with the text as the message);
   `updateJobData` requires JSON-serializable data, with no size limit; `changeDelay`/
   `moveToDelayed`/`changeWaitingDelay` take any finite delay (`delayArgument`: a negative
@@ -457,12 +472,12 @@ are PostgreSQL-specific and do not alter the synchronous SQLite implementation.
   `state='waiting'`, and `startedAt=NULL` after the in-memory claim/requeue.
   Restart therefore reloads the job as ready work without charging a phantom
   crash attempt.
-- **`updateJobData` repeat-chain follow:** when the target id is completed/missing, it follows `repeatChain` to patch the successor job created by `handleRepeat` (`src/application/operations/jobManagement.ts:231-260`).
+- **`updateJobData` repeat-chain follow:** when the target id is completed/missing, it follows `repeatChain` to patch the successor job created by `handleRepeat` (`src/application/operations/jobManagement.ts:171-196`).
 - **Other SQLite cleanup failures swallowed:** waiting/failed cleanup still
   uses `safeDeleteJob`/`safeDeleteDlqEntry` and catches errors (for example
   `SQLITE_FULL`) after clearing memory. Completed cleanup uses the
   storage-first transaction described above and propagates failures.
-- **Memory-bound visibility:** completed-job queries depend on bounded LRU/Set collections — `completedJobs` (50k), `jobResults` (10k), `jobLogs` (10k), `customIdMap` (50k). Once evicted, results/custom-id lookups fall back to SQLite or return `null`. `getJobByCustomId` returns `null` if the LRU has evicted the mapping.
+- **Memory-bound visibility:** completed-job queries depend on bounded LRU/Set collections: `completedJobs` (50k), `jobResults` (10k), `jobLogs` (10k), `customIdMap` (50k). Once evicted, results/custom-id lookups fall back to SQLite or return `null`. `getJobByCustomId` returns `null` if the LRU has evicted the mapping.
 - **Dependency-safe obliterate:** `shard.obliterate` removes queue-owned jobs from both `waitingDeps` and `waitingChildren`. Removing a `waitingDeps` job goes through `DependencyTracker.removeWaitingJob`, so its waiter id is also deleted from every reverse `dependencyIndex` entry. The returned id set then drives global-index and SQLite cleanup; no `waiting-children` ghost remains queryable after the operation.
 - **Memory-only completion ownership:** payload-free `removeOnComplete` evidence
   retains its source queue alongside the bounded ID. Memory-only obliteration
@@ -477,7 +492,7 @@ are PostgreSQL-specific and do not alter the synchronous SQLite implementation.
 
 ## Configuration
 
-- `cleanQueue` `limit` default: 1000 (`queueControl.ts:195`); `getJobs` default `end`: 100. An explicit `end: -1` is exhaustive: embedded reads use an effectively unbounded end, while the TCP client drains 1,000-row pages until exhaustion.
+- `cleanQueue` `limit` default: 1000 (`queueControl.ts:204`); `getJobs` default `end`: 100. An explicit `end: -1` is exhaustive: embedded reads use an effectively unbounded end, while the TCP client drains 1,000-row pages until exhaustion.
 - `LOCK_TIMEOUT_MS` (default 5000) bounds the read/write locks taken by these operations.
 - Memory-bound sizes (affect query result availability): `completedJobs=50000`, `jobResults=10000`, `jobLogs=10000`, `customIdMap=50000`; cleanup runs every 10s. `completedRetentionMs` is separately disabled by default and enables bounded durable SQLite cleanup when set. See [Configuration & Entrypoint](./configuration.md).
 - `BUNQUEUE_DATA_PATH` (and the `BQ_DATA_PATH`/`DATA_PATH`/`SQLITE_PATH` fallbacks) determine whether the SQLite fallback paths in queries are active.

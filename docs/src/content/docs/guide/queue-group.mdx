@@ -176,7 +176,7 @@ SDK examples create normal queues and workers with the same prefixed names.
 billing.listQueues();      // ['invoices', 'payments'] (names without prefix)
 billing.pauseAll();        // pause every queue in the group
 billing.resumeAll();       // resume them
-billing.drainAll();        // remove all waiting jobs
+billing.drainAll();        // remove all waiting and delayed jobs
 billing.obliterateAll();   // remove ALL data from every queue
 
 // Awaitable forms are authoritative in embedded and TCP modes
@@ -190,7 +190,7 @@ await billing.obliterateAllAsync();
 <TabItem label="Node.js / Deno">
 
 ```typescript
-const names = await billing.listQueuesAsync(); // registered remote queue names
+const names = await billing.listQueuesAsync(); // queues created via this QueueGroup instance
 await billing.pauseAllAsync();
 await billing.resumeAllAsync();
 const removed = await billing.drainAllAsync();
@@ -271,8 +271,10 @@ Enum.each(queues, fn queue -> :ok = Bunqueue.Queue.resume(queue) end)
 :::note[Synchronous and awaitable forms]
 `listQueues()` and the synchronous bulk operations use the in-process embedded
 manager. For TCP queues, use `listQueuesAsync`, `pauseAllAsync`,
-`resumeAllAsync`, `drainAllAsync`, and `obliterateAllAsync`; they operate on
-every queue created through the group and wait for completion.
+`resumeAllAsync`, `drainAllAsync`, and `obliterateAllAsync`; they operate only
+on queues created via `getQueue()` on that `QueueGroup` instance (they do not
+query the remote broker for queues created by other processes) and wait for
+completion.
 :::
 
 ### Isolate tenants
@@ -417,12 +419,12 @@ queue = Bunqueue.queue("#{env}-tasks:jobs")
 | `listQueues()` | List queue names in the group, without prefix (embedded only) |
 | `pauseAll()` | Pause all queues in the group (embedded only) |
 | `resumeAll()` | Resume all queues in the group (embedded only) |
-| `drainAll()` | Remove waiting jobs from all queues (embedded only) |
+| `drainAll()` | Remove all waiting and delayed jobs from all queues (embedded only) |
 | `obliterateAll()` | Remove all data from all queues (embedded only) |
-| `listQueuesAsync()` | List tracked group queues in either runtime |
-| `pauseAllAsync()` / `resumeAllAsync()` | Await group control in either runtime |
-| `drainAllAsync()` | Drain all tracked queues and return the aggregate count |
-| `obliterateAllAsync()` | Await removal of all tracked queue data |
+| `listQueuesAsync()` | List queues created through this `QueueGroup` instance (plus embedded manager queues when active; does not query remote broker for other processes' queues) |
+| `pauseAllAsync()` / `resumeAllAsync()` | Await pause or resume on all queues created through this `QueueGroup` instance |
+| `drainAllAsync()` | Drain waiting and delayed jobs from all queues created through this `QueueGroup` instance and return the aggregate count |
+| `obliterateAllAsync()` | Await removal of all data from all queues created through this `QueueGroup` instance |
 
 :::tip[Related Guides]
 - [Queue API](/guide/queue/) - Options accepted by `getQueue`

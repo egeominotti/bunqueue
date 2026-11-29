@@ -37,7 +37,7 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 | `close()` / `disconnect()` | Close the connection pool |
 | `waitUntilReady()` | Wait until the FlowProducer is connected |
 
-The table describes the Bun package. The TypeScript SDK (`bunqueue-client`) exports the same `FlowProducer` class, so every method above, `closing` included, works there too. In the other SDKs: `add` and `addChain` exist in all of them; `getFlow` in Python, PHP and Go (as `getFlow(jobId, depth)`, without `queueName`/`maxChildren`); `addBulk` and `addBulkThen` in Python; `addTree`, `getParentResult` and `getParentResults` in none.
+The table describes the Bun package. The TypeScript SDK (`bunqueue-client`) exports the same `FlowProducer` class, so every method above, `closing` included, works there too. In the other SDKs: `add` and `addChain` exist in all of them; `getFlow` exists in Python (`get_flow(job_id, depth=None)`), PHP (`getFlow($jobId, $depth = null)`), and Go (`GetFlow(jobID, depth)`, with `depth < 0` for unlimited), all without `queueName`/`maxChildren` and returning a partial tree (or `None` / `null` / `nil`) on removed children instead of throwing; `addBulk` and `addBulkThen` exist in Python; `addTree`, `getParentResult`, and `getParentResults` exist in none.
 
 FlowProducer extends Node.js `EventEmitter` (BullMQ v5 compatible). Its
 `closing` property is `null` while live, then becomes the stable Promise returned
@@ -62,7 +62,7 @@ external-SDK tabs are not executed by these suites.
 | `job.getChildrenValues()` | Results of all completed children |
 | `job.getFailedChildrenValues()` | Errors from children that failed with `continueParentOnFailure` |
 | `job.getIgnoredChildrenFailures()` | Errors from children that failed with `ignoreDependencyOnFailure` |
-| `job.removeChildDependency()` | Atomically detach this job from its parent; promotes the parent if it was the last pending child |
+| `job.removeChildDependency()` | Atomically detach this job from its parent and promote the parent if it was the last pending child; resolves to `Promise<boolean>` (`false` if the parent is no longer in `waiting-children`, or in local/SQLite mode if the child is no longer queued or active) and throws if the job does not exist or has no `parentId` |
 | `job.removeUnprocessedChildren()` | Cancel every direct child that is still queued (waiting, delayed, prioritized, or waiting for its own children); active and finished children, and grandchildren, are unaffected |
 
 In the TypeScript SDK all five are job methods, exactly as in the Bun package (`Queue.getChildrenValues(id)` also exists). In Python, `get_children_values` is on the job and on `Queue`; the other four are on `Queue`, taking the job id. PHP and Go have only `getChildrenValues` on `Queue`; Rust and Elixir have none of them yet.

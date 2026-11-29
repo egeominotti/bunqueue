@@ -1,5 +1,7 @@
 # MCP Task Evaluation
 
+> **Category:** Integration · **Source:** `scripts/mcp-eval/*.ts`, `scripts/test-mcp-all.ts`
+
 The modules in `scripts/mcp-eval/` separate functional task checks from historical
 toolset routing evidence. `task-eval.ts` runs five tasks in fresh embedded and
 TCP fixtures by default; no provider SDK/model/key is used. Each fixture owns a

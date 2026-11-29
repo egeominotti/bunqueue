@@ -4,11 +4,11 @@
 
 Key facts:
 - Runs embedded (in-process memory or `bun:sqlite`) or as a standalone TCP/HTTP server (MessagePack binary protocol on port 6789, REST/WebSocket/SSE on 6790). Standalone servers may select PostgreSQL for database-authoritative multi-broker coordination.
-- Production features: retries with backoff, priorities, delayed jobs, cron scheduling, Dead Letter Queue, stall detection, rate limiting, concurrency caps, webhooks (HMAC-signed), SQLite S3 backups, native TLS, OpenTelemetry.
+- Production features: retries with backoff, priorities, delayed jobs, cron scheduling, Dead Letter Queue, stall detection, rate limiting, concurrency caps, webhooks (HMAC-signed), SQLite S3 backups, native TLS, Prometheus metrics.
 - Workflow engine: multi-step orchestration with saga compensation, branching, parallel steps, loops, signals (human-in-the-loop), nested sub-workflows.
 - Performance (native 2026-07-30 campaign): ~729K jobs/sec internal in-memory batch push, ~186K public on-disk Embedded addBulk, ~159K TCP PUSHB, ~17K TCP worker drain, and ~2.7K/~3.2K linear workflows/sec Embedded/TCP. Operations and persistence boundaries are reported separately.
 - Against BullMQ 6.4.2 on Redis 8.10.2 (2026-10-25, AMD Ryzen 9 7950X3D): in memory bunqueue 2.9.20 adds jobs 2.6–4x faster, drains a backlog 1.1–1.3x faster and starts delayed jobs 8.5x closer to their due time; on disk, Redis with AOF drains a backlog about 7x faster than bunqueue on SQLite. Details: https://bunqueue.dev/guide/bullmq-benchmark/
-- Install: `bun add bunqueue` — import from `bunqueue/client` (Queue, Worker, FlowProducer, Bunqueue) or `bunqueue/workflow` (Workflow, Engine).
+- Install: `bun add bunqueue`. Import from `bunqueue/client` (Queue, Worker, FlowProducer, Bunqueue), `bunqueue/workflow` (Workflow, Engine), or `bunqueue/agents` (AgentJournal, consumeAgentTurn, runAgentEffect).
 
 How to read these docs:
 - Every page below has a plain-Markdown version for agents: append `.md` to its path (`/guide/queue/` is also served as `/guide/queue.md`). It carries the same text and code with no navigation, imports, JSX or layout HTML; tabs become bold labels (for example **Bun**, **Python**) above each language's code.
@@ -110,12 +110,12 @@ How to read these docs:
 - [Deployment Guide](https://bunqueue.dev/guide/deployment/): Docker, systemd, PM2, health checks, resource limits
 - [Web Dashboard](https://bunqueue.dev/guide/dashboard/): Open-source operator console for jobs, DLQ, cron, workers, workflows and server control
 - [Monitoring](https://bunqueue.dev/guide/monitoring/): Prometheus metrics, Grafana dashboards, DLQ alerts
-- [OpenTelemetry](https://bunqueue.dev/guide/telemetry/): Distributed tracing, latency histograms, throughput tracking
+- [Telemetry](https://bunqueue.dev/guide/telemetry/): Built-in Prometheus latency histograms, live throughput rates, and structured logs (OpenTelemetry via Prometheus receiver)
 - [S3 Backup & Recovery](https://bunqueue.dev/guide/backup/): Automated backups to AWS S3, Cloudflare R2, MinIO, DigitalOcean Spaces
 - [Webhooks](https://bunqueue.dev/guide/webhooks/): HMAC-SHA256 signed HTTP callbacks on job events
 - [Security](https://bunqueue.dev/security/): Token auth, rate limiting, network config, vulnerability reporting
 - [Memory, SQLite & PostgreSQL Storage Backends](https://bunqueue.dev/guide/databases/): In-memory defaults, optional SQLite persistence, PostgreSQL 18.6 multi-broker mode, and serverless/ephemeral patterns
-- [CPU-Intensive Workers over TCP](https://bunqueue.dev/guide/cpu-intensive-workers/): Ping intervals, command timeouts, yield patterns
+- [CPU-Intensive Workers](https://bunqueue.dev/guide/cpu-intensive-workers/): Preserve heartbeats and locks by isolating CPU work, sizing stall and lock windows, and keeping lease renewal active
 - [IoT & Edge](https://bunqueue.dev/guide/iot-edge/): Run on Raspberry Pi/ARM64 gateways, MQTT bridging, store-and-forward
 - [Troubleshooting](https://bunqueue.dev/troubleshooting/): SQLite locks, memory, connection timeouts, common fixes
 
@@ -136,7 +136,7 @@ How to read these docs:
 - [Architecture Overview](https://bunqueue.dev/architecture/): Auto-scaling shards, TCP protocol, memory/SQLite and PostgreSQL data flows
 - [Domain Layer](https://bunqueue.dev/architecture/domain-layer/): Sharding, 4-ary priority queues, job state machine
 - [Application Layer](https://bunqueue.dev/architecture/application-layer/): PUSH/PULL/ACK operations, stall detection, DLQ management
-- [Persistence](https://bunqueue.dev/architecture/persistence/): SQLite WAL/write buffering and PostgreSQL transactional persistence
+- [Persistence](https://bunqueue.dev/architecture/persistence/): SQLite WAL mode, write buffering, schema, and crash recovery (memory/SQLite engine; see /guide/databases/ for PostgreSQL)
 - [TCP Protocol Internals](https://bunqueue.dev/architecture/tcp-protocol/): Wire format, pipelining, connection pooling
 - [Client SDK Internals](https://bunqueue.dev/architecture/client-sdk/): Connection pooling, embedded vs server mode, ACK batching
 - [Cron Scheduler Internals](https://bunqueue.dev/architecture/cron-scheduler/): MinHeap execution, lazy deletion, timezone handling
@@ -145,7 +145,7 @@ How to read these docs:
 
 ## Examples & Reference
 
-- [Code Examples](https://bunqueue.dev/examples/): Email queues, image processing, webhooks, ETL patterns
+- [Code Examples](https://bunqueue.dev/examples/): Progressive recipes covering embedded queues, retries, deduplication, server mode, events, graceful shutdown, and workflows
 - [PostgreSQL Multi-Broker Example](https://bunqueue.dev/examples/postgres-multibroker/): Verified Docker topology with PostgreSQL 18.6, three brokers, multiple queues and workers, reliability controls, durable flows, production operations, and an engineering report
   - [Docker topology](https://bunqueue.dev/examples/postgres-multibroker/docker/): PostgreSQL 18.6 and three brokers with unique IDs, metrics, health checks, teardown
   - [Queues, producers and workers](https://bunqueue.dev/examples/postgres-multibroker/queues-workers/): Typed queues, addBulk, priorities, delays, retries, progress, results, QueueEvents
@@ -153,7 +153,7 @@ How to read these docs:
   - [Cross-queue flows](https://bunqueue.dev/examples/postgres-multibroker/flows/): A durable three-level FlowProducer graph across three queues and brokers
   - [Operating N brokers](https://bunqueue.dev/examples/postgres-multibroker/operations/): Identities, connection budgets, routing, security, observability, upgrades, backups
   - [Validation report](https://bunqueue.dev/examples/postgres-multibroker/validation/): Environment, exact commands, scenario results, findings and verdict
-- [Use Cases](https://bunqueue.dev/guide/use-cases/): AI agent workflows, payments, cron, multi-tenant queues
+- [Use Cases](https://bunqueue.dev/guide/use-cases/): Email delivery, webhooks, image processing, payments, cron scheduling, and multi-step job flows
 - [FAQ](https://bunqueue.dev/faq/): Performance, scaling, SQLite vs Redis, migration questions
 - [Glossary](https://bunqueue.dev/guide/glossary/): Plain-language definitions of every concept (job, queue, worker, DLQ, backoff, embedded mode, stall detection)
 - [Changelog](https://bunqueue.dev/changelog/): Version history and release notes; each version also has a release post on the blog
@@ -163,6 +163,9 @@ How to read these docs:
 
 - [Interactive Simulator](https://bunqueue.dev/simulator/): Try bunqueue in the browser
 - [Blog Index](https://bunqueue.dev/blog/): Release notes for every version (one post each, newest first) and all articles
+- [Blog: bunqueue v2.9.23](https://bunqueue.dev/blog/bunqueue-v2-9-23/): 45 stability fixes, faster multi-queue monitoring and MessagePack decode, and six-layer torture validation
+- [Blog: Hardening bunqueue (45 Stability Bugs)](https://bunqueue.dev/blog/stability-hardening-45-bugs/): Four-wave root-cause audit across transport, core queue, SQLite, PostgreSQL, workers, and workflows
+- [Blog: Faster Monitoring and MessagePack](https://bunqueue.dev/blog/faster-monitoring-and-msgpack/): Controlled A/B benchmarks for batch queue stats and MessagePack decoding
 - [Blog: Why bunqueue](https://bunqueue.dev/blog/why-bunqueue/): SQLite instead of Redis, design rationale
 - [Blog: Getting Started in 5 Minutes](https://bunqueue.dev/blog/getting-started-five-minutes/): Embedded and TCP mode tutorial
 - [Blog: Workflow Engine](https://bunqueue.dev/blog/workflow-engine/): Multi-step orchestration without Temporal or Inngest
@@ -183,7 +186,7 @@ How to read these docs:
 ```typescript
 import { Queue, Worker } from 'bunqueue/client';
 
-// Embedded mode — no server needed
+// Embedded mode (no server needed)
 const queue = new Queue('emails', { embedded: true });
 
 await queue.add('send-welcome', { to: 'user@example.com' }, {

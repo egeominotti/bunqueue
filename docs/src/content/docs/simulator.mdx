@@ -14,7 +14,7 @@ import Simulator from '../../components/simulator/Simulator.tsx';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">simulator</span>
   <h1 class="bq-hero-h1 bq-bench-h1">The engine, <em>in your browser.</em></h1>
-  <p class="bq-hero-sub">A faithful in-browser model of bunqueue's memory/SQLite engine. Push jobs and watch its lifecycle, waiting to active to completed, with failures bouncing through delayed backoff until they land in the dead-letter lane.</p>
+  <p class="bq-hero-sub">A faithful in-browser model of bunqueue's memory/SQLite engine. Push jobs and watch their lifecycle, from waiting to active to completed, with failures bouncing through delayed backoff until they land in the dead-letter lane.</p>
 </div>
 
 Use the **scenario chips** for one-click demos, or drive everything by hand from the control panel. The transport bar pauses the simulation clock and runs it up to 4× speed. It mirrors the FNV-1a shard mapping, priority ordering, and controls of the memory/SQLite engine; PostgreSQL uses database ordering and locks instead of in-memory delivery shards.
@@ -24,7 +24,7 @@ Use the **scenario chips** for one-click demos, or drive everything by hand from
 ## What you're looking at
 
 - **Pipeline**: every job as a chip in its state lane. Active chips show live progress; retry chips carry their attempt count (`↻ 2/3`) and backoff countdown; dead letters show the failure reason.
-- **Shards**: bunqueue maps each queue to a shard with `fnv1aHash(queueName) & SHARD_MASK`. A cell flashes when a push lands on it. All jobs of one queue always share one shard.
+- **Shards**: bunqueue maps each queue to a shard with `fnv1a(queueName) & SHARD_MASK`. A cell flashes when a push lands on it. All jobs of one queue always share one shard.
 - **Throughput**: completions per second over the last 60 seconds of simulation time.
 - **Workers**: each card is one worker; the dots are its concurrency slots (filled = busy). Stopping a worker lets in-flight jobs finish first.
 - **Events**: the server log tail: pushes, completions, retries, dead letters, and every control action.
@@ -43,7 +43,7 @@ Then compose your own: pause a queue mid-burst, drain it, or crank the failure r
 
 | Mechanic | Simulator | Real bunqueue |
 |----------|-----------|---------------|
-| Shard mapping | `fnv1aHash(queue) & 7`, 8 shards | Memory/SQLite: same hash with an auto-detected shard count; PostgreSQL: database row ordering/locks |
+| Shard mapping | `fnv1aHash(queue) & 7`, 8 shards | Memory/SQLite: `fnv1a(queue) & SHARD_MASK` with an auto-detected shard count; PostgreSQL: database row ordering/locks |
 | Priority order | Higher first, FIFO within a priority (4-ary min-heap) | Same |
 | Retries | Exponential backoff, DLQ after 3 attempts | Configurable `attempts`/`backoff` per job |
 | Rate limit | Token bucket, jobs/sec per queue | [`RateLimit`](/guide/rate-limiting/) command |

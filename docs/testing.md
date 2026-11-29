@@ -474,16 +474,19 @@ sandbox after the macOS host had passed:
   set is sufficient to import every entrypoint. A runtime import that the
   manifest forgets to declare fails here instead of in a user's project.
 
-It imports all five runtime entrypoints — `bunqueue`, `bunqueue/client`,
-`bunqueue/queue`, `bunqueue/workflow` and `bunqueue/mcp`. `./mcp` is the only
-one with an optional peer, so it is asserted separately: without
+It imports all six runtime entrypoints (`bunqueue`, `bunqueue/client`,
+`bunqueue/queue`, `bunqueue/workflow`, `bunqueue/agents`, and `bunqueue/mcp`),
+type-checks public declarations from `bunqueue/client` and `bunqueue/agents`
+with strict `tsc --noEmit`, and verifies the Bun-only Node guard on
+`bunqueue/agents` when a real `node` binary is on `PATH`. `./mcp` is the only
+entrypoint with an optional peer, so it is asserted separately: without
 `@modelcontextprotocol/sdk` a consumer must get the actionable install message
 and a non-zero exit, never a module-resolution stack trace.
 
 `test/repro-embedded-manager-leak-order.test.ts` locks the order-dependent
 failure that shipped in 2.8.56. Bun discovers test files in readdir order rather
 than sorted order, so a suite that leaves an embedded manager alive can affect
-whichever suite happens to run next — a different one on macOS than on Linux.
+whichever suite happens to run next (a different one on macOS than on Linux).
 An explicit conflicting `dataPath` now fails at construction instead of writing
 to the previous suite's database. Embedded suites that select a persistent path
 must claim the singleton with `beforeAll(shutdownManager)` before constructing
@@ -518,7 +521,7 @@ builds the artifact itself. The remaining gate is a real Node on `PATH`, which i
 a stable property of the environment rather than of test ordering. That check is
 deliberately stricter than "is `node` callable": the Bun image ships
 `/usr/local/bun-node-fallback-bin/node`, a shim that runs Bun, and under it the
-import resolves the `bun` condition and exits 0 — passing while asserting the
+import resolves the `bun` condition and exits 0, passing while asserting the
 opposite of the contract.
 
 Be explicit about where that end-to-end case actually executes, so nobody later
@@ -535,7 +538,7 @@ CI is therefore the environment that enforces the contract; the container and
 Machine gates only assert the three Node-independent contract checks. The probe
 must survive the absent case as well as the shim case: `Bun.spawnSync` throws on
 a missing binary instead of returning a non-zero exit code, and an uncaught throw
-in a `describe` body aborts the entire file — reporting `0 pass / 1 error` and
+in a `describe` body aborts the entire file, reporting `0 pass / 1 error` and
 silently dropping the Node-independent assertions with it. It is wrapped in
 `try`/`catch` for that reason.
 
@@ -723,31 +726,38 @@ the root `.gitignore` so `bun fmt` uses the same ignore boundary as the worktree
 Cloudflare's local runtime receives
 `CLOUDFLARE_CF_FETCH_ENABLED=false`, preventing its optional `Request.cf`
 metadata fetch from weakening the no-network guarantee or delaying the gate.
-The TypeScript target also includes Node 22, matching CI, because Wrangler's
-`unstable_dev` runner is a Node process even though the SDK and broker use Bun.
+The TypeScript target also includes Node 22 (`node`), Node 20 (`node20`), and
+Deno 2.9.6 (`deno`), matching CI: Wrangler's `unstable_dev` runner uses Node 22
+while the canonical runtime parity scripts exercise `bunqueue-client` across
+Bun, Node 22, Node 20, and Deno.
 
-The six SDK suites execute:
+The six SDK suites execute (`scripts/sdk-sandbox-suites.ts`):
 
 ```bash
 # TypeScript
-bun run build && bun run check && bun pm pack
-bun tests/integration.ts && bun tests/e2e.ts
-bun run test:workers
+bun run build && bun run test:parity && bun run test:shared-contract && bun run test:canonical
+node tests/canonical-queue.mjs && node tests/canonical-worker.mjs
+node20 tests/canonical-queue.mjs && node20 tests/canonical-worker.mjs
+deno run -A tests/canonical-queue.mjs && deno run -A tests/canonical-worker.mjs
+bun run check && bun run test:property
+mkdir -p /tmp/typescript-package && bun pm pack --destination /tmp/typescript-package
+bun tests/integration.ts && bun tests/e2e.ts && bun run test:workers
 # Python
 python -m compileall -q bunqueue tests
+python -m pytest tests/test_flow_plan_property.py -q
 python -m build --no-isolation --outdir /tmp/python-package
 python tests/test_integration.py && python tests/run_e2e.py
 # PHP / Go
 composer validate --strict --no-check-publish
 find src tests -name '*.php' -print0 | xargs -0 -n1 php -l
-php tests/run-e2e.php
+composer test:property && php tests/run-e2e.php
 test -z "$(gofmt -l .)" && go vet ./... && go list ./...
 go test -v ./...
 go test -race -run 'Hardening|Regression|Worker' ./...
 # Rust / Elixir
 cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
+cargo clippy --locked --offline --all-targets -- -D warnings
+cargo test --locked --offline
 cargo package --locked --offline --allow-dirty --no-verify
 mix format --check-formatted && mix compile --warnings-as-errors
 mix test --slowest 20 && mix hex.build
@@ -927,7 +937,7 @@ BUNQUEUE_SDK_SOAK_SECONDS=3600 BUNQUEUE_SDK_SOAK_BATCH=100 bun sdk/typescript/te
 BUNQUEUE_SDK_SOAK_SECONDS=3600 BUNQUEUE_SDK_SOAK_BATCH=100 python sdk/python/tests/soak.py
 BUNQUEUE_SDK_SOAK_SECONDS=3600 BUNQUEUE_SDK_SOAK_BATCH=100 php sdk/php/tests/soak.php
 BUNQUEUE_SDK_SOAK_SECONDS=3600 BUNQUEUE_SDK_SOAK_BATCH=100 \
-  go test ./sdk/go -run '^TestSDKSoak$' -timeout 3900s -v
+  go -C sdk/go test -run '^TestSDKSoak$' -count=1 -timeout 3900s -v
 BUNQUEUE_SDK_SOAK_SECONDS=3600 BUNQUEUE_SDK_SOAK_BATCH=100 \
   cargo test --manifest-path sdk/rust/Cargo.toml --test soak -- --ignored
 BUNQUEUE_SDK_SOAK_SECONDS=3600 BUNQUEUE_SDK_SOAK_BATCH=100 \
@@ -1254,6 +1264,7 @@ image:
 
 ```bash
 BUNQUEUE_TEST_MEMORY=4g BUNQUEUE_TEST_CPUS=1 bun run test:sandbox
+BUNQUEUE_SDK_TEST_MEMORY=4g BUNQUEUE_SDK_TEST_CPUS=1 bun run test:sandbox:sdk
 ```
 
 `BUNQUEUE_TEST_CPUS` adds a stricter per-container CPU cap when desired;
@@ -1261,6 +1272,9 @@ otherwise the runner inherits the daemon's configured CPU ceiling.
 `BUNQUEUE_TEST_IMAGE` changes the local image tag. The default memory ceiling is
 4 GB per container. Use `BUNQUEUE_TEST_SEQUENTIAL=1` to run the same isolated
 suites one after another when diagnosing a possible resource-contention failure.
+The SDK sandbox (`scripts/test-sdk-sandbox.ts`) uses its own parallel variables:
+`BUNQUEUE_SDK_TEST_MEMORY` (default `4g`), `BUNQUEUE_SDK_TEST_CPUS`, and
+`BUNQUEUE_SDK_TEST_SEQUENTIAL=1`.
 Functional tests that depend on background timers must poll the observable state
 with a generous deadline. A fixed sleep proves only that a minimum duration
 elapsed; it does not bound when a timer callback runs under parallel CPU or I/O
@@ -1343,17 +1357,17 @@ waiting one). Both pin `actions/checkout` and
 `test/repro-workflow-action-pinning.test.ts` requires for every workflow.
 
 `test-core-e2e` runs `bun run test:core-e2e` as a distinct required job. Its
-TypeScript-compiler inventory currently covers 326 public instance methods
+TypeScript-compiler inventory currently covers 327 public instance methods
 across Queue, Worker, Job, schedulers, DLQ, FlowProducer, QueueGroup, Bunqueue,
 SandboxedWorker, Forwarder, Workflow, Engine, event facades, and
 TcpConnectionPool. Exported runtime classes are discovered automatically. The
 290 dual-mode methods use a fresh embedded SQLite manager and a real
-dynamic-port TCP broker with a separate SQLite database; the 13 transport-only
+dynamic-port TCP broker with a separate SQLite database; the 14 transport-only
 pool methods carry embedded `N/A`, and 23 synchronous snapshots with async
 counterparts carry TCP `N/A`.
 The suite scans its contracts for test doubles and compares successful coverage
-to the applicable discovered surface exactly. It exposes 616 applicable
-method-mode checks and uploads the full 326-row Markdown/JSON evidence matrix as
+to the applicable discovered surface exactly. It exposes 617 applicable
+method-mode checks and uploads the full 327-row Markdown/JSON evidence matrix as
 a CI artifact. See
 [Core Public API End-to-End Matrix](./features/core-public-api-e2e.md).
 

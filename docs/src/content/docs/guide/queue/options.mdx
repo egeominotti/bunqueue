@@ -138,7 +138,7 @@ names shown in the table.
 | `removeOnComplete` | `boolean`                   | `false` | Auto-delete after completion                                         |
 | `removeOnFail`     | `boolean`                   | `false` | Auto-delete after failure                                            |
 | `stallTimeout`     | `number`                    | -       | Per-job stall timeout override                                       |
-| `repeat`           | `object`                    | -       | Repeating job config (`every`, `pattern`, `limit`, `tz`, `immediately`, `startDate`, `endDate`, …) |
+| `repeat`           | `object`                    | -       | Repeating job config (`every`, `pattern`, `limit`, `tz`, `immediately`, `startDate`, `endDate`, …). Requires exactly one of `every` or `pattern`, rejects `JobOptions.jobId` (use `repeat.jobId`), and cannot be combined with `parent` or dependencies |
 | `durable`          | `boolean`                   | `false` | SQLite: bypass its write buffer; PostgreSQL is already transactional |
 | `lifo`             | `boolean`                   | `false` | Process newest first                                                 |
 | `group`            | `{ id, priority?, maxSize? }` | -       | Assign a [fair job group](/guide/queue/job-groups/), optional 0-first intra-group priority, and atomic pending-depth cap |
@@ -151,21 +151,25 @@ names shown in the table.
 | `ignoreDependencyOnFailure` | `boolean`          | `false` | Flow: parent ignores this failed child's dependency                  |
 | `removeDependencyOnFailure` | `boolean`          | `false` | Flow: remove this child from the parent's dependencies on failure    |
 | `sizeLimit`        | `number`                    | -       | BullMQ-compat metadata: stored on the job, not enforced by the broker |
-| `debounce`         | `{ id, ttl }`               | -       | Legacy BullMQ alias: stored on the job, not enforced — use `deduplication` |
+| `debounce`         | `{ id, ttl }`               | -       | Legacy BullMQ alias: stored on the job, not enforced; use `deduplication` |
 
 Numeric options are validated before the job is admitted, with the same rules in
 embedded and TCP mode. Only a value no job can run with is rejected: a value that is
-not a number, `NaN` or an infinity, a negative `timeout`, `ttl` or `backoff.delay`, a
-`backoff.maxDelay` above one day, and a
+not a number, `NaN`, or an infinity (except `attempts`, which accepts `±Infinity`), a
+negative `timeout`, wire `ttl`, numeric `backoff`, `backoff.delay`, or `backoff.maxDelay`,
+a `backoff.maxDelay` above one day, a non-positive `repeat.every`, and a
 `timestamp` outside the JavaScript date range. A numeric string such as `'3'` is read
-as its number. Everything else is accepted, as in 2.9.10:
+as its number. Note that `ttl` is a wire/protocol `PUSH` option rather than a public
+TypeScript `JobOptions` field. Everything else is accepted, as in 2.9.10:
 
 - `priority` can be any finite number (fractions and BullMQ's `2,097,152` included);
 - `attempts` of `0` or less runs the job once, like `1`; a fraction rounds up;
-  `Infinity` or a value above 2,147,483,647 retries up to 2,147,483,647 times;
-- `timeout`, `stallTimeout`, `backoff`, `delay`, `ttl`, `deduplication.ttl`,
-  `debounce.ttl` and `repeat.every` have no practical upper limit (a duration above
-  about 136,900 years is clamped to it);
+  `Infinity` or a value above 2,147,483,647 runs up to 2,147,483,647 total attempts;
+- `delay`, `timeout`, wire `ttl`, `deduplication.ttl`, `debounce.ttl`, and
+  `repeat.every` have no practical upper limit (a finite duration above about
+  136,900 years is clamped to it);
+- `stallTimeout` and `backoff` are not clamped at admission; retry backoff is capped
+  at runtime by `backoff.maxDelay` (default 1 hour, max 24 hours);
 - `stackTraceLimit`, `keepLogs` and `sizeLimit` are stored as given.
 
 An invalid option makes `add()` throw, for example `timeout must be at least 0`;
@@ -177,7 +181,7 @@ A negative `delay` makes the job ready at once, in every mode and entry point, a
 it runs ahead of ready jobs added before it with a later run time. So
 `{ delay: runAt - Date.now() }` is safe when `runAt` has already passed. The same holds
 for the `delay` argument of `changeDelay()` (a PostgreSQL broker applies a negative one
-as "now", as in 2.9.10); a past `moveToDelayed()` timestamp means "now". `ttl` cannot be negative.
+as "now", as in 2.9.10); a past `moveToDelayed()` timestamp means "now". The wire `ttl` option cannot be negative.
 
 At the same priority, LIFO jobs run newest-first ahead of FIFO jobs. Priority
 always remains authoritative, so a lower-priority LIFO job cannot overtake a
@@ -214,7 +218,7 @@ one new graph.
 - [Rate Limiting](/guide/rate-limiting/), control processing rates
 - [Job Groups](/guide/queue/job-groups/), per-tenant FIFO and backpressure
 - [Queue Group](/guide/queue-group/), manage multiple queues
-  :::
+:::
 
 ## Where to go next
 
@@ -227,6 +231,7 @@ one new graph.
 | [Queue Control and Maintenance](/guide/queue/control/)                    | Pause, drain, obliterate, clean and repair    |
 | [Progress, Job Logs and Dependencies](/guide/queue/progress/)             | Progress, per-job logs and dependencies       |
 | [Queue Rate Limiting and Global Concurrency](/guide/queue/limits/)        | Rate limits and global concurrency caps       |
+| [Job Groups](/guide/queue/job-groups/)                                    | Per-group priority/FIFO, fairness and capacity |
 | [Job Schedulers from the Queue](/guide/queue/schedulers/)                 | Named repeatable schedules from the queue     |
 | [DLQ Operations from the Queue Object](/guide/queue/dlq/)                 | Failed-job operations from the Queue object   |
 | [Workers, Stats and Metrics from the Queue](/guide/queue/metrics/)        | Registered workers, stats and metrics windows |

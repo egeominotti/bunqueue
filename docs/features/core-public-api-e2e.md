@@ -20,7 +20,7 @@ maintenance methods that are easy to omit from representative tests.
 
 ## Audited surface
 
-The current source compiler discovers **326 methods**:
+The current source compiler discovers **327 methods**:
 
 | Surface             | Methods |
 | ------------------- | ------: |
@@ -28,7 +28,7 @@ The current source compiler discovers **326 methods**:
 | `Bunqueue`          |      47 |
 | `Job`               |      34 |
 | `Worker`            |      23 |
-| `TcpConnectionPool` |      13 |
+| `TcpConnectionPool` |      14 |
 | `Engine`            |      17 |
 | `Workflow`          |      14 |
 | `QueueGroup`        |      12 |
@@ -37,7 +37,7 @@ The current source compiler discovers **326 methods**:
 | `QueueEvents`       |       6 |
 | `SandboxedWorker`   |       6 |
 | `Forwarder`         |       2 |
-| **Total**           | **326** |
+| **Total**           | **327** |
 
 `support/public-surface.ts` uses the TypeScript checker rather than a maintained
 class or method list. It scans the client and workflow entrypoints, resolves
@@ -45,13 +45,13 @@ their exported classes plus the `Job` interface, keeps public callable
 declarations owned by `src/client/`, removes inherited Node `EventEmitter`
 methods, and emits stable `Class.method` keys. The final assertion requires
 exact equality between the applicable set and successfully exercised methods.
-The runner registers **616 applicable method-mode checks**. The
-13 `TcpConnectionPool` methods are TCP-only. Another 23 legacy synchronous
-snapshot methods have authoritative async companions and are embedded-only by
-signature because they cannot await a TCP round trip. Those 36 non-dual cells
-are explicit `N/A`, not fabricated sentinel passes. The remaining 290 methods
-run in both modes. Including inventory and hygiene assertions, the focused
-suite has 620 tests.
+The runner registers **617 applicable method-mode checks** (313 embedded and 304
+TCP). The 14 `TcpConnectionPool` methods are TCP-only. Another 23 legacy
+synchronous snapshot methods have authoritative async companions and are
+embedded-only by signature because they cannot await a TCP round trip. Those 37
+non-dual cells are explicit `N/A`, not fabricated sentinel passes. The remaining
+290 methods run in both modes. Including inventory and hygiene assertions, the
+focused suite has 621 tests.
 
 ## Runtime contract
 
@@ -62,7 +62,7 @@ embedded -> QueueManager -> unique temporary SQLite database
 TCP      -> Queue/Worker client -> dynamic-port broker -> unique temporary SQLite database
 ```
 
-`TcpConnectionPool` has no embedded implementation, so its 13 methods execute
+`TcpConnectionPool` has no embedded implementation, so its 14 methods execute
 once against a fresh dynamic-port TCP broker and are marked not applicable in
 the embedded column.
 
@@ -74,7 +74,7 @@ capability boundaries are explicit `N/A` cells, and every `PASS` is a successful
 real operation.
 
 Each successful operation records its mode, contract, operation kind, duration,
-and exact source location. The suite writes the complete 326-row matrix to:
+and exact source location. The suite writes the complete 327-row matrix to:
 
 - `artifacts/core-e2e/public-api-matrix.md` for human review;
 - `artifacts/core-e2e/public-api-matrix.json` for automation.
@@ -149,8 +149,9 @@ bun run test:core-e2e
 ```
 
 GitHub Actions runs it as `test-core-e2e` on a fresh VM. The root
-`quality-gate` requires that job alongside unit, TCP-script, embedded-script,
-WebSocket/SSE, docs, typecheck, lint, and all official SDK jobs. The file also
+`quality-gate` requires that job alongside unit, PostgreSQL (`test-postgres`),
+TCP-script, embedded-script, WebSocket/SSE, docs, typecheck, lint, and all
+official SDK jobs. The file also
 matches Bun's regular test discovery, so `bun run test:sandbox` executes it
 again inside the isolated unit container. The dedicated CI job uploads the
 human-readable and machine-readable matrices for 30 days.

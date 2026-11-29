@@ -103,8 +103,10 @@ worktree before any parity tests run.
   exports (`export function`, `export async function`, `export const`, ...),
   each taken from `dist/embedded.js`; a name the built engine lacks fails the
   run with an error naming it, instead of every suite failing to import.
-- `sdk/typescript/tests/canonical-{queue,worker}.mjs`: identical public
-  scenarios run in Bun, Node, and Deno with disposable brokers and databases.
+- `sdk/typescript/tests/canonical-{queue,worker}.mjs` (with `canonical-worker.mjs`
+  importing `sdk/typescript/tests/canonical-sandboxed.mjs` to cover
+  `SandboxedWorker`): identical public scenarios run in Bun, Node, and Deno with
+  disposable brokers and databases.
 - Protocol conformance uses the default package entry. Workers exercises
   canonical Queue/QueueGroup/Flow routes. Historical SDK tests explicitly
   import `/legacy` and are additional compatibility evidence.
@@ -119,7 +121,7 @@ exposes embedded manager types, whose engine declarations import Bun's SQLite
 handle; `scripts/client-portable/declarations.ts` points those `bun:sqlite`
 imports at the structural stand-in
 `sdk/typescript/src/canonical-transport/bun-sqlite-types.ts`, and the canonical
-sandbox process types use portable `ReturnType<typeof setTimeout>` and a
+sandbox process types use portable `SafeTimer` (`src/shared/timers.ts`) and a
 minimal thread interface instead of Bun's `Timer` and Web `Worker` globals.
 `dist/index.d.ts` carries no `bun-types` reference, and the package has no
 `bun-types` or `@types/node` dependency. `scripts/client-portable/declaration-guard.ts`

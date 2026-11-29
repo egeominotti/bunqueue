@@ -58,7 +58,7 @@ In memory/SQLite mode, jobs are distributed across N shards (auto-detected from 
     <div class="bq-diag-cell bq-diag-accent">Shard 0 <i>queues, unique, dlq, limits</i></div>
     <div class="bq-diag-cell">Shard 1 <i>queues, unique, dlq, limits</i></div>
     <div class="bq-diag-cell">Shard 2 <i>queues, unique, dlq, limits</i></div>
-    <div class="bq-diag-cell">Shard N <i>queues, unique, dlq, limits</i></div>
+    <div class="bq-diag-cell">Shard N-1 <i>queues, unique, dlq, limits</i></div>
   </div>
   <p class="bq-diag-note">Shard count is a power of 2, based on CPU cores, max 64.</p>
 </div>
@@ -87,9 +87,12 @@ Each shard is a composition of managers:
 </div>
 
 The shard counters make aggregate queued, delayed, and DLQ totals constant-time.
-Splitting ready jobs into `waiting` versus `prioritized` still examines current
-queue entries. Multi-queue summary calls batch that work and traverse global
-processing/completed/dependency collections once, instead of once per queue.
+Per-queue `waiting`, `prioritized`, and `delayed` splits are maintained
+incrementally by `PriorityQueueCounters` after lazy initialization on the first
+read, promoting newly due delayed jobs from a `runAt` heap and falling back to a
+full scan only if the clock moves backward. Multi-queue summary calls batch that
+work and traverse global processing/completed/dependency collections once,
+instead of once per queue.
 
 ## Priority Queue Flow
 
@@ -214,29 +217,31 @@ accumulating credits that would cause repeated empty pulls.
 
 <div class="bq-diag">
   <div class="bq-diag-head"><b>Pull request</b><span>rate and concurrency limiting</span></div>
+  <div class="bq-diag-layer">1. Select eligible ready candidate <i>drop TTL-expired jobs, skip delayed jobs, check group eligibility; empty or delayed queues consume no tokens</i></div>
+  <div class="bq-diag-arrow">↓</div>
   <div class="bq-diag-group">
-    <span class="bq-diag-group-label">1. check concurrency limit, one slot per active job</span>
+    <span class="bq-diag-group-label">2. acquire concurrency slot, one slot per active job</span>
     <div class="bq-diag-row">
-      <div class="bq-diag-cell">active &lt; limit <i>record the job as a slot holder, proceed</i></div>
+      <div class="bq-diag-cell">active &lt; limit <i>record job.id as slot holder, proceed</i></div>
       <div class="bq-diag-cell">At limit <i>return null</i></div>
     </div>
   </div>
   <div class="bq-diag-arrow">↓</div>
   <div class="bq-diag-group">
-    <span class="bq-diag-group-label">2. check rate limit, token bucket</span>
+    <span class="bq-diag-group-label">3. acquire rate-limit token and group capacity</span>
     <div class="bq-diag-row">
-      <div class="bq-diag-cell">Tokens available <i>consume 1, proceed</i></div>
-      <div class="bq-diag-cell">No tokens <i>release the job's slot, return null</i></div>
+      <div class="bq-diag-cell">Tokens &amp; group available <i>consume 1 token, claim group slot</i></div>
+      <div class="bq-diag-cell">Denied <i>release job.id concurrency slot, return null</i></div>
     </div>
   </div>
   <div class="bq-diag-arrow">↓</div>
-  <div class="bq-diag-layer bq-diag-accent">3. Pop from priority queue</div>
+  <div class="bq-diag-layer bq-diag-accent">4. Pop / remove job from priority queue</div>
   <div class="bq-diag-group">
     <span class="bq-diag-group-label">token bucket</span>
     <div class="bq-diag-row">
-      <div class="bq-diag-cell">capacity <i>N tokens</i></div>
-      <div class="bq-diag-cell">refillRate <i>N tokens/sec</i></div>
-      <div class="bq-diag-cell">tryAcquire() <i>1. refill based on elapsed time, 2. if tokens &gt;= 1 consume and return true, 3. else return false</i></div>
+      <div class="bq-diag-cell">capacity <i>limit tokens</i></div>
+      <div class="bq-diag-cell">refillRate <i>limit / (durationMs / 1000), default durationMs = 1000, optional lazy-expiring ttlMs</i></div>
+      <div class="bq-diag-cell">tryAcquire() <i>1. expire limit if ttlMs elapsed, 2. refill based on elapsed time, 3. if tokens &gt;= 1 consume and return true, else return false</i></div>
     </div>
   </div>
 </div>

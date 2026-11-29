@@ -48,6 +48,9 @@ queue.setStallConfig({
   maxStalls: 3,          // move to DLQ after 3 stalls
   gracePeriod: 5000,     // no stall checks in the first 5s of a job
 });
+
+const currentConfig = await queue.getStallConfigAsync();
+// Sync getStallConfig() also works in embedded mode; over TCP it returns a local cache or defaults.
 ```
 
 </TabItem>
@@ -64,6 +67,8 @@ await queue.setStallConfigAsync({
   maxStalls: 3,          // move to DLQ after 3 stalls
   gracePeriod: 5000,     // no stall checks in the first 5s of a job
 });
+
+const currentConfig = await queue.getStallConfigAsync();
 ```
 
 </TabItem>
@@ -133,7 +138,7 @@ curl -X PUT http://localhost:6790/queues/my-queue/stall-config \
 </TabItem>
 </Tabs>
 
-*The stall policy is server-side state per queue: a policy set from any client (or the HTTP API) governs jobs processed by workers in every language. The stall-config helper ships in the Bun, TypeScript, and Python clients; the PHP, Go, Rust, and Elixir SDKs do not expose one yet.*
+*The stall policy is server-side state per queue: a policy set from any client (or the HTTP API) governs jobs processed by workers in every language. `setStallConfig`, `setStallConfigAsync`, `getStallConfig`, and `getStallConfigAsync` ship in both TypeScript packages (`bunqueue/client` and `bunqueue-client`; in TCP mode prefer `getStallConfigAsync()` because sync `getStallConfig()` returns a local cache or defaults). Python exposes `set_stall_config`; the PHP, Go, Rust, and Elixir SDKs do not expose stall-config helpers yet.*
 
 | Option | Default | Description |
 |--------|---------|-------------|
@@ -367,7 +372,7 @@ Two things reset the stall timer: the worker's automatic heartbeat (every `heart
 
 ## What happens when a job stalls
 
-1. **Retry**: the path depends on how the stall was detected. Heartbeat-stall recovery re-queues the job with its stall count incremented and `runAt` pushed out by the job's retry backoff (exponential unless configured as fixed), without waking blocked pullers, so pickup waits for the backoff plus the next poll. Lock-expiry recovery re-queues without backoff and notifies waiting workers immediately.
+1. **Retry**: the path depends on how the stall was detected. Heartbeat-stall recovery re-queues the job with its stall count incremented, pushes `runAt` out by the job's retry backoff (exponential unless configured as fixed), and calls `shard.notify()` to wake blocked pullers immediately (allowing immediate pickup when backoff is `0` or when a released concurrency/group slot unblocks another job; pickup waits only when backoff sets a future `runAt`). Lock-expiry recovery re-queues without backoff and notifies waiting workers immediately.
 2. **DLQ**: the job becomes terminal when either its cumulative stall count reaches `maxStalls` or the interrupted delivery consumes its final normal `attempts` slot. The attempts check wins ties: since each stall also consumes an attempt, with the defaults (`maxStalls: 3`, `attempts: 3`) a repeatedly stalling job lands in the DLQ as `max_attempts_exceeded`. The `stalled` classification appears only when `maxStalls` is lower than the job's remaining `attempts` budget.
 
 A broker-side safety net backs up stall detection and never contradicts it.
@@ -400,7 +405,7 @@ delivery to another worker.
 
 ## Listening for stalls
 
-The Bun package can listen through embedded or TCP `QueueEvents`:
+Both TypeScript packages can listen through `QueueEvents` (embedded or TCP on Bun; TCP on Node.js and Deno):
 
 <Tabs syncKey="lang">
 <TabItem label="Bun">
@@ -528,7 +533,7 @@ const stalledJobs = await queue.getDlqAsync({ reason: 'stalled' });
 
 ```python
 # get_dlq() returns raw jobs without a `reason` field.
-# Use the Bun client to filter by reason.
+# Use a TypeScript client (bunqueue/client or bunqueue-client) or the HTTP API to filter by reason.
 jobs = queue.get_dlq()
 ```
 
@@ -537,7 +542,7 @@ jobs = queue.get_dlq()
 
 ```php
 // getDlq() returns raw jobs without a `reason` field.
-// Use the Bun client to filter by reason.
+// Use a TypeScript client (bunqueue/client or bunqueue-client) or the HTTP API to filter by reason.
 $jobs = $queue->getDlq();
 ```
 
@@ -546,7 +551,7 @@ $jobs = $queue->getDlq();
 
 ```go
 // GetDlq returns raw jobs without a `reason` field.
-// Use the Bun client to filter by reason.
+// Use a TypeScript client (bunqueue/client or bunqueue-client) or the HTTP API to filter by reason.
 jobs, err := queue.GetDlq(0) // 0 means no explicit count bound
 ```
 
@@ -555,7 +560,7 @@ jobs, err := queue.GetDlq(0) // 0 means no explicit count bound
 
 ```rust
 // get_dlq returns raw jobs without a `reason` field.
-// Use the Bun client to filter by reason.
+// Use a TypeScript client (bunqueue/client or bunqueue-client) or the HTTP API to filter by reason.
 let jobs = queue.get_dlq(None)?;
 ```
 
@@ -564,7 +569,7 @@ let jobs = queue.get_dlq(None)?;
 
 ```elixir
 # dlq/1 returns raw jobs without a `reason` field.
-# Use the Bun client to filter by reason.
+# Use a TypeScript client (bunqueue/client or bunqueue-client) or the HTTP API to filter by reason.
 {:ok, jobs} = Bunqueue.Queue.dlq(queue)
 ```
 
@@ -576,7 +581,7 @@ let jobs = queue.get_dlq(None)?;
 ## SandboxedWorker
 
 :::caution[Experimental]
-`SandboxedWorker` depends on experimental Bun Workers. For production, use the standard `Worker`. See [Worker vs SandboxedWorker](/guide/worker/sandboxed/#worker-vs-sandboxedworker).
+`SandboxedWorker` is an experimental thread-pool implementation (Bun Workers on Bun, portable worker threads on Node.js and Deno). For production, use the standard `Worker`. See [Worker vs SandboxedWorker](/guide/worker/sandboxed/#worker-vs-sandboxedworker).
 :::
 
 `SandboxedWorker` also sends heartbeats automatically in both modes from the parent thread (`heartbeatInterval` defaults to `5000` ms embedded and `10000` ms over TCP), so a sandboxed job may run longer than `stallInterval` without stalling while that thread stays responsive. For long jobs, raise the `SandboxedWorker` `timeout` option (a per-job limit, default `30000` ms), which terminates the thread when exceeded.

@@ -173,7 +173,7 @@ Choose a Linux distribution with the same tags on either registry:
   without a shell or package manager. Choose it when you operate through logs,
   health checks, and external debugging tools; `docker exec ... sh` is unavailable.
 
-The distribution does not select a faster queue engine or unlock extra features.
+The distribution does not select a faster queue engine or enable extra features.
 All images run as a non-root user; having a package manager does not grant that
 user permission to install packages at runtime.
 
@@ -236,7 +236,7 @@ await queue.add('welcome', { to: 'user@example.com' });
 new Worker('emails', async (job) => ({ sent: true }), { concurrency: 10 });
 ```
 
-Python, PHP, Go, Rust and Elixir clients speak the same protocol — see
+Python, PHP, Go, Rust and Elixir clients speak the same protocol: see
 [One Queue, Any Language](#one-queue-any-language-sdks).
 
 > Only the server and embedded mode are **Bun-only** (`bun >= 1.4.0`,
@@ -280,19 +280,19 @@ Framework Integrations.
 | pg-boss      | PostgreSQL                                 | No        |
 | **bunqueue** | **Nothing (memory/SQLite) · PostgreSQL optional** | **Yes**   |
 
-- **Zero external infrastructure by default** — memory by default; one SQLite
+- **Zero external infrastructure by default**: memory by default; one SQLite
   file when local persistence is configured
-- **PostgreSQL 16–18 multi-broker mode** — PostgreSQL 18.6 is recommended;
+- **PostgreSQL 16–18 multi-broker mode**: PostgreSQL 18.6 is recommended;
   database-authoritative claims, fenced
   leases, shared limits, cron, workers, job-state/lifecycle metrics, and failover state
   ([tested three-broker Docker example](https://bunqueue.dev/examples/postgres-multibroker/))
-- **BullMQ and BullMQ Pro-compatible API** — `Queue`, `Worker`,
+- **BullMQ and BullMQ Pro-compatible API**: `Queue`, `Worker`,
   `QueueEvents`, `FlowProducer`, plus `QueuePro`/`WorkerPro` aliases, fair job
   groups, native processor batches, cooperative cancellation, and Observable
   results; [migrating takes minutes](https://bunqueue.dev/guide/migration/)
-- **MCP server included** — 79 primary tools; AI agents get full queue control out of the box
-- **Everything server-side** — retries with backoff, priorities, cron, rate limits, dead letter queue
-- **Measured, operation-specific performance** — 729K jobs/sec internal
+- **MCP server included**: 79 primary tools (plus 3 optional workflow tools) for direct AI agent queue control
+- **Everything server-side**: retries with backoff, priorities, cron, rate limits, dead letter queue
+- **Measured, operation-specific performance**: 729K jobs/sec internal
   in-memory batch push, 186K jobs/sec public on-disk Embedded `addBulk`, and
   159K jobs/sec TCP `PUSHB`; [methodology and distributions](https://bunqueue.dev/guide/benchmarks/)
 
@@ -407,7 +407,7 @@ BullMQ Pro telemetry and NestJS integration are intentionally not included.
 
 The server does all the heavy lifting. Official client SDKs share the
 protocol-conformant core Queue, Worker, and Flow surface, so producers and
-workers can live anywhere in your stack — add a job from TypeScript, process it
+workers can live anywhere in your stack: add a job from TypeScript, process it
 from Python. Language-specific capabilities are tracked in the
 [SDK guide](https://bunqueue.dev/guide/sdks/).
 
@@ -418,7 +418,7 @@ from Python. Language-specific capabilities are tracked in the
 | **PHP ≥ 8.1**                                       | [`composer require bunqueue/client`](https://packagist.org/packages/bunqueue/client)   |
 | **Go ≥ 1.26.5**                                     | `go get github.com/egeominotti/bunqueue/sdk/go`                                        |
 | **Rust ≥ 1.85**                                     | [`cargo add bunqueue-client`](https://crates.io/crates/bunqueue-client)                |
-| **Elixir ≥ 1.15**                                   | Hex coming soon — today: use [`sdk/elixir`](./sdk/elixir) as a path dependency         |
+| **Elixir ≥ 1.15**                                   | Hex coming soon; today, use [`sdk/elixir`](./sdk/elixir) as a path dependency          |
 
 ```typescript
 // Node.js / Deno / Cloudflare Workers
@@ -508,6 +508,7 @@ const app = new Bunqueue('notifications', {
   routes: {
     'send-email': async (job) => ({ sent: true }),
     'send-sms': async (job) => ({ sent: true }),
+    'daily-report': async (job) => ({ sent: true }),
   },
   concurrency: 10,
   retry: { maxAttempts: 5, strategy: 'jitter' },
@@ -522,23 +523,28 @@ app.use(async (job, next) => {
   return result;
 });
 
+app.on('completed', (job, result) => console.log(job.name, result));
+
 await app.cron('daily-report', '0 9 * * *', { type: 'summary' });
 await app.add('send-email', { to: 'alice@example.com' });
 
-app.on('completed', (job, result) => console.log(result));
-await app.close();
+process.on('SIGINT', async () => {
+  await app.close();
+  process.exit(0);
+});
 ```
 
 Also included: batch processing, event triggers (job A completes → create job
-B), job TTL, priority aging, deduplication, per-group rate limiting, DLQ with
-auto-retry, graceful cancellation via `AbortController`.
+B), job TTL, priority aging, deduplication, worker and global rate limiting
+(plus per-group concurrency via `groupKey`), DLQ with auto-retry, and graceful
+cancellation via `AbortController`.
 
 [Simple Mode reference →](https://bunqueue.dev/guide/simple-mode/)
 
 ## Workflow Engine
 
-Multi-step orchestration with saga compensation, branching, parallel steps and
-human-in-the-loop signals — built on bunqueue, no new infrastructure:
+Multi-step orchestration with saga compensation, branching, parallel steps, and
+human-in-the-loop signals, built on bunqueue with no new infrastructure:
 
 ```typescript
 import { Workflow, Engine } from 'bunqueue/workflow';
@@ -592,7 +598,7 @@ step timeouts, typed events, SQLite-persisted execution state.
 
 bunqueue ships a native MCP server: 79 primary tools, 5 resources, 3 prompts. Agents
 schedule cron jobs, push and process jobs, retry failures, set rate limits,
-and read stats — no glue code. HTTP handlers let an agent register a URL and
+and read stats with no glue code. HTTP handlers let an agent register a URL and
 have a worker call it for every job. Run it over stdio or Streamable HTTP, and
 use the agent preset for dynamic toolsets and destructive-call confirmation.
 The 79 primary tools include bounded paging, job observation and queue diagnosis;
@@ -637,7 +643,7 @@ routes directly to queue, workflow, MCP and agent references.
 
 ## Dashboard
 
-A web dashboard that fully drives your server — queues, jobs, DLQ, cron,
+A web dashboard that drives your server: queues, jobs, DLQ, cron,
 webhooks, workers, live activity, SQLite inspector and an AI copilot. Open
 source, currently in beta:
 
@@ -675,26 +681,26 @@ SQLite or public-API claim. Run `bun run bench`, `bun run bench:tcp`, or
 
 **[bunqueue.dev →](https://bunqueue.dev/)**
 
-- [Quick Start](https://bunqueue.dev/guide/quickstart/) — install to working queue in under a minute
-- [bunqueue Academy](https://bunqueue.dev/academy/) — free video course, one episode per guide
-- [Queue API](https://bunqueue.dev/guide/queue/) · [Worker API](https://bunqueue.dev/guide/worker/) — every option explained
-- [Simple Mode](https://bunqueue.dev/guide/simple-mode/) — routes, middleware, triggers, TTL, dedup
-- [Workflow Engine](https://bunqueue.dev/guide/workflow/) — sagas, branching, signals
-- [SDKs](https://bunqueue.dev/guide/sdks/) — TypeScript, Python, PHP, Go, Rust, Elixir
-- [MCP Server](https://bunqueue.dev/guide/mcp/) — AI agent integration
-- [Server & Deployment](https://bunqueue.dev/guide/deployment/) — Docker, TLS, auth, monitoring
-- [CLI Reference](https://bunqueue.dev/guide/cli/) — run and manage from the terminal
+- [Quick Start](https://bunqueue.dev/guide/quickstart/): install to working queue in under a minute
+- [bunqueue Academy](https://bunqueue.dev/academy/): free video course, one episode per guide
+- [Queue API](https://bunqueue.dev/guide/queue/) · [Worker API](https://bunqueue.dev/guide/worker/): every option explained
+- [Simple Mode](https://bunqueue.dev/guide/simple-mode/): routes, middleware, triggers, TTL, dedup
+- [Workflow Engine](https://bunqueue.dev/guide/workflow/): sagas, branching, signals
+- [SDKs](https://bunqueue.dev/guide/sdks/): TypeScript, Python, PHP, Go, Rust, Elixir
+- [MCP Server](https://bunqueue.dev/guide/mcp/): AI agent integration
+- [Server & Deployment](https://bunqueue.dev/guide/deployment/): Docker, TLS, auth, monitoring
+- [CLI Reference](https://bunqueue.dev/guide/cli/): run and manage from the terminal
 - [Migrate from BullMQ](https://bunqueue.dev/guide/migration/)
 
 ## Project & Governance
 
 - [Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Governance](GOVERNANCE.md) · [Maintainers](MAINTAINERS.md)
-- [Security Policy](SECURITY.md) — report vulnerabilities privately
-- [Versioning & Support](VERSIONING.md) — SemVer contract, support windows, deprecations
-- [Disclaimer](DISCLAIMER.md) — provided as is, with no liability for lost data or money
+- [Security Policy](SECURITY.md): report vulnerabilities privately
+- [Versioning & Support](VERSIONING.md): SemVer contract, support windows, deprecations
+- [Disclaimer](DISCLAIMER.md): provided as is, with no liability for lost data or money
 
 ## License
 
-MIT — provided **as is, without warranty of any kind**. The authors accept no liability
+MIT: provided **as is, without warranty of any kind**. The authors accept no liability
 for lost data, lost money or any other damage arising from official or unofficial use
 of bunqueue. See [DISCLAIMER.md](DISCLAIMER.md).

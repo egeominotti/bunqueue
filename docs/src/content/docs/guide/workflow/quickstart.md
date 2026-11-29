@@ -31,6 +31,25 @@ Each `.step()` gets a name and a handler. The handler's return value becomes `ct
 ```typescript
 import { Workflow, Engine } from 'bunqueue/workflow';
 
+// Minimal in-memory stand-ins so you can run this file directly.
+const charges = new Map<string, { transactionId: string }>();
+const payments = {
+  async charge(orderId: string, _amount: number, opts: { idempotencyKey?: string }) {
+    const existing = opts.idempotencyKey ? charges.get(opts.idempotencyKey) : undefined;
+    if (existing) return existing.transactionId;
+    const record = { transactionId: `tx_${orderId}` };
+    if (opts.idempotencyKey) charges.set(opts.idempotencyKey, record);
+    return record.transactionId;
+  },
+  async findByIdempotencyKey(key?: string) {
+    return key ? charges.get(key) : undefined;
+  },
+  async refund(_transactionId: string, _opts: { idempotencyKey?: string }) {},
+};
+const mailer = {
+  async send(_template: string, _data: { txId: string }, _opts: { idempotencyKey?: string }) {},
+};
+
 const orderFlow = new Workflow<{ orderId: string; amount: number }>('order-pipeline')
   .step('validate', async (ctx) => {
     // ctx.input is typed as { orderId: string; amount: number }
@@ -67,11 +86,11 @@ const orderFlow = new Workflow<{ orderId: string; amount: number }>('order-pipel
   });
 ```
 
-The provider methods are application code, but their idempotency arguments are
-not decorative. They make a retry of an outcome-unknown charge or email land
-on the same external operation. The compensate handler also reconciles by the
-forward key because the charge most in need of reversal may be the one whose
-response never came back.
+Replace the in-memory `payments` and `mailer` stand-ins with your real clients,
+keeping the idempotency arguments intact. They make a retry of an outcome-unknown
+charge or email land on the same external operation. The compensate handler also
+reconciles by the forward key because the charge most in need of reversal may be
+the one whose response never came back.
 
 ## Run it
 

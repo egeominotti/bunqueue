@@ -67,7 +67,7 @@ queue obliteration, and an injected SQLite transaction failure.
 `repro-dependency-completion-pinning.test.ts` adds oversized ACKB, late-parent,
 shared-parent, reduced-cap recovery, and parent-obliteration cases. Together
 they assert that a removed child has either its live row or one durable,
-payload-free proof—never neither—that a live reverse edge owns its proof until
+payload-free proof (never neither), that a live reverse edge owns its proof until
 checkpoint, and that recovery is idempotent.
 
 ## Durable backpressure torture test
@@ -113,7 +113,8 @@ assert their public return contract; for example, Elixir
 `Queue.obliterate/1` returns `:ok`.
 
 Dependency advisory checks run on the same weekly cadence in the separate
-`SDK Security` workflow, keeping each workflow file below 300 lines. The
+`SDK Security` workflow, isolating weekly advisory audits from per-commit and
+scheduled soak SDK execution. The
 general sandbox image includes the CI, SDK, SDK release, and security workflow
 definitions needed by their regression tests, so graph validation runs with
 the same filesystem isolation as the rest of the unit suite. It also includes

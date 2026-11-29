@@ -40,7 +40,8 @@ queue.remove('job-id');            // Remove one job (fire-and-forget)
 await queue.removeAsync('job-id'); // Remove one job (pending or completed) and wait for it
 
 await queue.waitUntilReady();      // Wait until queue/server is ready
-queue.close();                     // Close TCP connection (embedded: write buffered adds to SQLite)
+await queue.disconnect();          // Flush pending auto-batched adds, then close (recommended for TCP)
+queue.close();                     // Close immediately (embedded: flushes SQLite buffer; TCP: rejects unflushed auto-batched adds)
 ```
 
 </TabItem>
@@ -121,6 +122,7 @@ queue.close();             // Close the TCP connection
 :ok = Bunqueue.Queue.resume(queue)       # Back to normal
 {:ok, n} = Bunqueue.Queue.drain(queue)   # Remove all waiting/delayed jobs, get removed count
 :ok = Bunqueue.Queue.obliterate(queue)   # Remove ALL queue data
+:ok = Bunqueue.Queue.cancel(queue, "job-id") # Remove one job
 
 :ok = Bunqueue.Queue.close(queue)        # Close the TCP connection
 ```
@@ -129,6 +131,8 @@ queue.close();             // Close the TCP connection
 </Tabs>
 
 Gotcha: in TCP mode the fire-and-forget forms return before the server has processed them. If you drain or obliterate and immediately add new jobs, the wipe can land after the add and delete the new job. Use the `Async` variants when the next step depends on the command being done. A fire-and-forget command that fails (for example, the broker is unreachable) is logged as one line naming the command and the queue and never crashes the process; the `Async` variants reject to the caller instead.
+
+In TCP mode (where auto-batching is enabled by default), call `await queue.disconnect()` on shutdown so pending auto-batched `add()` calls flush before the connection closes. Calling `queue.close()` directly stops the batcher and immediately rejects any buffered pending adds with `AddBatcher stopped`.
 
 ### Remove one job
 
@@ -172,6 +176,15 @@ await queue.retryJobs({
 // Direct completed-job helpers (e.g. after a logic change)
 const count = await queue.retryCompletedAsync();       // all completed, use with care
 const one = queue.retryCompleted('job-id-123');        // one job (sync, embedded; TCP returns 0)
+
+// Single-job queue control helpers (work in both modes)
+await queue.promoteJob('job-id');
+await queue.retryJob('job-id');
+await queue.updateJobData('job-id', { updated: true });
+await queue.changeJobDelay('job-id', 10000);
+await queue.changeJobPriority('job-id', { priority: 20 });
+await queue.extendJobLock('job-id', token, 30000);
+await queue.clearJobLogs('job-id', 50);
 ```
 
 </TabItem>
@@ -197,6 +210,15 @@ await queue.retryJobs({
 // Direct completed-job helpers (e.g. after a logic change)
 const count = await queue.retryCompletedAsync();       // all completed, use with care
 const one = await queue.retryCompletedAsync('job-id-123');        // one job; returns the broker count
+
+// Single-job queue control helpers
+await queue.promoteJob('job-id');
+await queue.retryJob('job-id');
+await queue.updateJobData('job-id', { updated: true });
+await queue.changeJobDelay('job-id', 10000);
+await queue.changeJobPriority('job-id', { priority: 20 });
+await queue.extendJobLock('job-id', token, 30000);
+await queue.clearJobLogs('job-id', 50);
 ```
 
 </TabItem>
@@ -278,6 +300,14 @@ queue.retry_job("job-id")?;
 
 *Bulk `retryJobs`, `retryCompleted`, and counted `promoteJobs` are available in TypeScript and Python; PHP, Go, and Rust act per job (`promote`, `retryJob`); Elixir exposes an uncounted bulk `promote_jobs/1`.*
 
+`clean(grace, limit, type?)` and `cleanAsync(grace, limit, type?)` accept
+`'completed'`, `'wait'`, `'active'`, `'paused'`, `'delayed'`, or `'failed'` (as
+well as `'waiting'` and `'prioritized'`). When `type` is omitted, bunqueue cleans
+waiting, delayed, prioritized, and paused jobs older than `grace` ms. Passing
+`type: 'active'` is intentionally a no-op that returns `[]`, because deleting an
+in-flight job races with the worker's ack path and leaks concurrency, group, and
+deduplication slots.
+
 For SQLite queues, completed cleanup queries the database rather than only the
 bounded in-memory cache. It removes the oldest eligible rows first with `id` as
 a deterministic tie-breaker, so repeated calls page through all retained
@@ -304,6 +334,7 @@ multi-broker mode. The cleared state therefore survives broker restart.
 | [Querying Jobs](/guide/queue/querying/) | Fetch jobs, states, counts and results |
 | [Progress, Job Logs and Dependencies](/guide/queue/progress/) | Progress, per-job logs and dependencies |
 | [Queue Rate Limiting and Global Concurrency](/guide/queue/limits/) | Rate limits and global concurrency caps |
+| [Job Groups](/guide/queue/job-groups/) | Per-group priority/FIFO, fairness and capacity |
 | [Job Schedulers from the Queue](/guide/queue/schedulers/) | Named repeatable schedules from the queue |
 | [DLQ Operations from the Queue Object](/guide/queue/dlq/) | Failed-job operations from the Queue object |
 | [Workers, Stats and Metrics from the Queue](/guide/queue/metrics/) | Registered workers, stats and metrics windows |

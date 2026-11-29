@@ -21,29 +21,29 @@ Owns:
 
 Does NOT own:
 
-- The priority-queue / heap data structures themselves — see [Data Structures](./data-structures.md).
-- Shard ownership, locking primitives, and `releaseJobResources` mechanics — see [Core Queue Engine](./core-queue-engine.md) and [Concurrency & Locking](./concurrency-and-locking.md).
-- Lock token creation/verification, stall sweeps, and timeout deadline scheduling — see [Worker Registry & Management](./workers-management.md) and [Background Tasks](./background-tasks.md). The `QueueManager` wraps these operations with lock verification and stall-retry recovery; the raw functions here are lock-agnostic.
-- DLQ storage and retry policy — see [Dead Letter Queue](./dead-letter-queue.md).
-- Dependency-graph processing after completion — see [FlowProducer & Job Dependencies](./flow-producer.md).
-- Persistence batching / WAL — see [Persistence](./persistence.md).
+- The priority-queue / heap data structures themselves: see [Data Structures](./data-structures.md).
+- Shard ownership, locking primitives, and `releaseJobResources` mechanics: see [Core Queue Engine](./core-queue-engine.md) and [Concurrency & Locking](./concurrency-and-locking.md).
+- Lock token creation/verification, stall sweeps, and timeout deadline scheduling: see [Worker Registry & Management](./workers-management.md) and [Background Tasks](./background-tasks.md). The `QueueManager` wraps these operations with lock verification and stall-retry recovery; the raw functions here are lock-agnostic.
+- DLQ storage and retry policy: see [Dead Letter Queue](./dead-letter-queue.md).
+- Dependency-graph processing after completion: see [FlowProducer & Job Dependencies](./flow-producer.md).
+- Persistence batching / WAL: see [Persistence](./persistence.md).
 
 ## Dependencies
 
 Internal:
 
 - `src/domain/types/job.ts` is the stable facade: model types live in `src/domain/types/jobs/model.ts`, while creation, ids, locks, payload normalization, state predicates/backoff, and constants are split under `src/domain/job/`. The processing-timeout rule (`src/domain/job/timeoutRule.ts`: `processingDeadline`, `processingTimeoutDelay`) is imported directly, not through the facade, by the broker's timeout scheduler and the Worker ([Background Tasks](./background-tasks.md)).
-- `src/domain/queue/shard.ts` — per-shard `getQueue`, `incrementQueued`/`decrementQueued`, `tryAcquireConcurrency`/`tryAcquireRateLimit`, `releaseJobResources`, `addToDlq`, `waitingDeps`/`waitingChildren`, `notify`/`notifyBatch`/`waitForJob` (delegated to `WaiterManager`). See [Core Queue Engine](./core-queue-engine.md).
-- `src/domain/queue/waiterManager.ts` — long-poll notification fan-out.
-- `src/shared/lock.ts` — `withWriteLock`, `RWLock`. See [Concurrency & Locking](./concurrency-and-locking.md).
-- `src/shared/hash.ts` — `shardIndex`, `processingShardIndex`.
-- `src/shared/lru.ts` — `SetLike` / `MapLike` (bounded `completedJobs`, `jobResults`, `customIdMap`).
-- `src/application/dependencyCompletions.ts` — two-tier removed-completion
+- `src/domain/queue/shard.ts`: per-shard `getQueue`, `incrementQueued`/`decrementQueued`, `tryAcquireConcurrency`/`tryAcquireRateLimit`, `releaseJobResources`, `addToDlq`, `waitingDeps`/`waitingChildren`, `notify`/`notifyBatch`/`waitForJob` (delegated to `WaiterManager`). See [Core Queue Engine](./core-queue-engine.md).
+- `src/domain/queue/waiterManager.ts`: long-poll notification fan-out.
+- `src/shared/lock.ts`: `withWriteLock`, `RWLock`. See [Concurrency & Locking](./concurrency-and-locking.md).
+- `src/shared/hash.ts`: `shardIndex`, `processingShardIndex`.
+- `src/shared/lru.ts`: `SetLike` / `MapLike` (bounded `completedJobs`, `jobResults`, `customIdMap`).
+- `src/application/dependencyCompletions.ts`: two-tier removed-completion
   tracker plus pin, unpin, and recovery reconciliation helpers.
-- `src/infrastructure/persistence/sqlite.ts` — `insertJob`, `insertJobsBatch`, `markActive`, `markActiveBatch`, `markCompleted`, `markCompletedBatch`, `updateForRetry`, `storeResult`, `saveDlqEntry`, `deleteJob`. See [Persistence](./persistence.md).
-- `src/application/latencyTracker.ts`, `src/application/throughputTracker.ts` — observability counters.
+- `src/infrastructure/persistence/sqlite.ts`: `insertJob`, `insertJobsBatch`, `markActive`, `markActiveBatch`, `markCompleted`, `markCompletedBatch`, `updateForRetry`, `storeResult`, `saveDlqEntry`, `deleteJob`. See [Persistence](./persistence.md).
+- `src/application/latencyTracker.ts`, `src/application/throughputTracker.ts`: observability counters.
 
-External / runtime: Bun APIs — `Bun.nanoseconds()` (latency), `Bun.randomUUIDv7()` (`generateJobId`, `generateLockToken`), `setTimeout` (waiter timeout). SQLite via the storage layer.
+External / runtime: Bun APIs (`Bun.nanoseconds()` for latency, `Bun.randomUUIDv7()` for `generateJobId` and `generateLockToken`), plus `safeTimeout` for waiter timeouts and SQLite via the storage layer.
 
 ## Public Interface
 
@@ -64,13 +64,16 @@ export async function pushJobBatch(
 export async function pullJob(
   queue: string,
   timeoutMs: number,
-  ctx: PullContext
+  ctx: PullContext,
+  signal?: AbortSignal,
+  groupOptions?: GroupPullOptions
 ): Promise<Job | null>;
 export async function pullJobBatch(
   queue: string,
   count: number,
   timeoutMs: number,
-  ctx: PullContext
+  ctx: PullContext,
+  options?: PullRequestOptions
 ): Promise<Job[]>;
 
 // ack/completion.ts, ack/failure.ts, ack/batch.ts
@@ -110,7 +113,7 @@ export async function moveToWaitingChildren(
 ```
 
 Exported context interfaces: `PushContext` (`pushContext.ts`, re-exported by `push.ts`), `PullContext`
-(`pullStateTransition.ts`, re-exported by `pull.ts`), `AckContext` (`src/application/types/ack.ts:12-49`, re-exported by the `ack.ts` facade),
+(`pullStateTransition.ts`, re-exported by `pull.ts`), `AckContext` (`src/application/types/ack.ts:13-54`, re-exported by the `ack.ts` facade),
 plus the batch helpers `ExtractedJob`/`BatchContext`/`FinalizeContext` and
 `groupByProcShard`/`extractJobs`/`groupByQueueShard`/`releaseResources`/
 `finalizeBatchAck` in `ackHelpers.ts`.
@@ -119,13 +122,13 @@ plus the batch helpers `ExtractedJob`/`BatchContext`/`FinalizeContext` and
 
 Job-type helpers re-exported from the `src/domain/types/job.ts` facade: `createJob`, `generateJobId`, `jobId`, `calculateBackoff`, `canRetry`, `isReady`, `isDelayed`, `isExpired`, `isTimedOut`, `normalizeStacktrace`, `createJobLock`, `renewLock`, `isLockExpired`, and the `JobState` const enum.
 
-TCP commands handled (routed in `src/infrastructure/server/handler-routes/jobs.ts:52-76`): **`PUSH`**, **`PUSHB`**, **`PULL`**, **`PULLB`**, **`ACK`**, **`ACKB`**, **`FAIL`**. The batch commands (`PUSHB`/`PULLB`/`ACKB`) map to `pushJobBatch`/`pullJobBatch`/`ackJobBatch`(`WithResults`).
+TCP commands handled (routed in `src/infrastructure/server/handler-routes/jobs.ts:51-76`): **`PUSH`**, **`PUSHB`**, **`PUSHF`**, **`PULL`**, **`PULLB`**, **`ACK`**, **`ACKB`**, **`FAIL`**. The batch commands (`PUSHB`/`PULLB`/`ACKB`) map to `pushJobBatch`/`pullJobBatch`/`ackJobBatch`(`WithResults`).
 
-Events broadcast (`EventType`): `pushed`, `pulled`, `completed`, `failed`, `Retried`, `Duplicated`, plus `waiting` (from `moveActiveToWait`). Dashboard-only events: `job:waiting-children`, `job:expired`, `job:deduplicated`, `batch:pushed`, `batch:pulled`, `dlq:added`, `flow:failed`, `ratelimit:rejected`, `concurrency:rejected`.
+Events broadcast (`EventType` values): `pushed`, `pulled`, `completed`, `failed`, `retried`, `duplicated`, `waiting` (from `moveActiveToWait`), `waiting-children` (from `moveToWaitingChildren`), `removed` (from `cancelJob`/`removeCompletedJob`). Dashboard-only events: `job:waiting-children`, `job:expired`, `job:deduplicated`, `batch:pushed`, `batch:pulled`, `dlq:added`, `flow:failed`, `flow:completed`, `ratelimit:rejected`, `concurrency:rejected`.
 
 ## Data Models
 
-See [data-model](../data-model.md) for full definitions. The central shape is `Job` (`src/domain/types/jobs/model.ts:41-90`). Most relevant fields for the lifecycle:
+See [data-model](../data-model.md) for full definitions. The central shape is `Job` (`src/domain/types/jobs/model.ts:43-95`). Most relevant fields for the lifecycle:
 
 - Scheduling: `runAt` (createdAt + delay; also the next-retry timestamp), `startedAt`, `completedAt`.
 - Retry: `attempts`, `maxAttempts` (default `3`), `backoff` (default `1000` ms), `backoffConfig` (`{ type; delay; maxDelay? }`: `'fixed'` is fixed, any other type, such as `'exponential'`, `'linear'` or BullMQ's `'custom'`, runs as exponential, as on 2.9.10).
@@ -133,11 +136,11 @@ See [data-model](../data-model.md) for full definitions. The central shape is `J
 - Dedup / identity: `uniqueKey`, `customId`.
 - Dependencies / flow: `dependsOn`, `parentId`, `failParentOnFailure`, `removeDependencyOnFailure`, `ignoreDependencyOnFailure`, `continueParentOnFailure`.
 - Failure: `stacktrace` (capped at `stackTraceLimit`, default `10`).
-- `timeline: JobTimelineEntry[]` — capped at `MAX_TIMELINE_ENTRIES = 20` and persisted as a MessagePack BLOB on lifecycle transitions, so it survives SQLite recovery.
+- `timeline: JobTimelineEntry[]`: capped at `MAX_TIMELINE_ENTRIES = 20` and persisted as a MessagePack BLOB on lifecycle transitions, so it survives SQLite recovery.
 
-`JobInput` (`src/domain/types/jobs/model.ts:92-137`) is the wire/SDK input; `createJob` (`src/domain/job/create.ts:108-151`) fills defaults from `JOB_DEFAULTS` (`src/domain/job/constants.ts:5-13`). Note `removeOnComplete`/`removeOnFail` are coerced via `toBoolean` because the wire boundary is not runtime-type-safe (#90, `src/domain/job/create.ts`). Every public admission path (TCP/HTTP, flows, embedded `Queue.add`/`addBulk`, cron templates) first runs the shared `validateJobOptions` ([Job Options Validation](./job-options-validation.md)), which refuses only what cannot run, so every option value 2.9.10 ran is admitted. `createJob` first applies `normalizeJobInput` (`src/domain/job/optionNormalize.ts`, also applied by `QueueManager.push/pushBatch` and the PostgreSQL engine): a numeric string is its number, `maxAttempts` 0 is stored as 1 (it runs once, as on 2.9.10) and a fraction rounds up (so the attempts made never exceed `maxAttempts`), `maxAttempts` above 2,147,483,647 or Infinity is that maximum, and `delay`/`timeout`/`ttl`/`dedup.ttl`/`debounceTtl`/`repeat.every` beyond `MAX_JOB_DURATION_MS` (4.32e15 ms) are clamped. `createJob` still defends internal callers and stored rows: `parseBackoff` turns the object form of `backoff` into `backoffConfig` and keeps `maxDelay` only when it is a finite number in `0..MAX_BACKOFF_DELAY` (24 h), and a NaN or non-number `timestamp`, `delay`, `backoff`/`backoff.delay`, `priority` or `maxAttempts` falls back to now, no delay or the default, so no NaN reaches a `NOT NULL` SQLite column (the write buffer would drop the row). A `null` backoff is treated as absent. A negative `delay` is accepted by the validator and kept as on 2.9.10: `runAt = createdAt + jobRunDelay(delay)` (`src/domain/job/options.ts`, bounded to ±`MAX_JOB_DURATION_MS`), a run time in the past, so the job is created `waiting` (never `delayed`) and stays out of the delayed index. Among equal-priority FIFO jobs, earlier `runAt` values go first; priority and LIFO ordering still apply. `ChangeDelay`/`MoveToDelayed` keep a negative delay the same way (`runAt = now + delay`).
+`JobInput` (`src/domain/types/jobs/model.ts:97-144`) is the wire/SDK input; `createJob` (`src/domain/job/create.ts:112-158`) fills defaults from `JOB_DEFAULTS` (`src/domain/job/constants.ts:5-13`). Note `removeOnComplete`/`removeOnFail` are coerced via `toBoolean` because the wire boundary is not runtime-type-safe (#90, `src/domain/job/create.ts`). Every public admission path (TCP/HTTP, flows, embedded `Queue.add`/`addBulk`, cron templates) first runs the shared `validateJobOptions` ([Job Options Validation](./job-options-validation.md)), which refuses only what cannot run, so every option value 2.9.10 ran is admitted. `createJob` first applies `normalizeJobInput` (`src/domain/job/optionNormalize.ts`, also applied by `QueueManager.push/pushBatch` and the PostgreSQL engine): a numeric string is its number, `maxAttempts` 0 is stored as 1 (it runs once, as on 2.9.10) and a fraction rounds up (so the attempts made never exceed `maxAttempts`), `maxAttempts` above 2,147,483,647 or Infinity is that maximum, and `delay`/`timeout`/`ttl`/`dedup.ttl`/`debounceTtl`/`repeat.every` beyond `MAX_JOB_DURATION_MS` (4.32e15 ms) are clamped. `createJob` still defends internal callers and stored rows: `parseBackoff` turns the object form of `backoff` into `backoffConfig` and keeps `maxDelay` only when it is a finite number in `0..MAX_BACKOFF_DELAY` (24 h), and a NaN or non-number `timestamp`, `delay`, `backoff`/`backoff.delay`, `priority` or `maxAttempts` falls back to now, no delay or the default, so no NaN reaches a `NOT NULL` SQLite column (the write buffer would drop the row). A `null` backoff is treated as absent. A negative `delay` is accepted by the validator and kept as on 2.9.10: `runAt = createdAt + jobRunDelay(delay)` (`src/domain/job/options.ts`, bounded to ±`MAX_JOB_DURATION_MS`), a run time in the past, so the job is created `waiting` (never `delayed`) and stays out of the delayed index. Among equal-priority FIFO jobs, earlier `runAt` values go first; priority and LIFO ordering still apply. `ChangeDelay`/`MoveToDelayed` keep a negative delay the same way (`runAt = now + delay`).
 
-`JobState` enum values: `waiting`, `prioritized`, `delayed`, `active`, `completed`, `failed` (`src/domain/types/jobs/model.ts:4-11`). The additional logical states `waiting-children` (dependency gate) and `paused` (queue-level) are represented via shard membership (`waitingDeps`/`waitingChildren`) and `QueueState.paused`, not the enum.
+`JobState` enum values: `waiting`, `prioritized`, `delayed`, `active`, `completed`, `failed` (`src/domain/types/jobs/model.ts:6-13`). The additional logical states `waiting-children` (dependency gate) and `paused` (queue-level) are represented via shard membership (`waitingDeps`/`waitingChildren`) and `QueueState.paused`, not the enum.
 
 ## Business Logic / Control Flow
 
@@ -229,9 +232,13 @@ SQLite restart.
    (`pullStateTransition.ts`).
 3. `tryDequeueNextJob` inspects jobs in priority order. Expired entries are
    discarded exactly once from persistence, the heap, counters, and `jobIndex`.
-   Delayed jobs and jobs whose FIFO group is active are moved into a dequeue
-   scratch object while the scan looks for eligible work. Capacity is consumed
-   only after an eligible job is found, under that candidate's id. The queue
+   On non-grouped queues, delayed jobs (`!isReady(job, now)`) are moved into
+   `scan.parked` (`pullStateTransition.ts:125-130`) while the scan looks for
+   eligible work; grouped queues instead delegate candidate selection and
+   group eligibility to `shard.peekGroupCandidate` (`GroupScheduler.peek`,
+   `pullStateTransition.ts:91-96`) without parking into `scan.parked`.
+   Capacity is consumed only after an eligible job is found, under that
+   candidate's id. The queue
    pop, processing insert, and `jobIndex` flip remain in the same synchronous
    shard critical section. A guard checks that the popped job is the candidate
    that took the slots: should they ever differ (peek and pop agree under the
@@ -256,7 +263,7 @@ SQLite restart.
    idle poll instead of `O(n log n)` (`DueTracker`, see
    [Data Structures](./data-structures.md)).
 5. `finalizeProcessing` in `pullFinalization.ts` uses
-   `storage.markActive(...)` for a single handoff (non-fatal on error —
+   `storage.markActive(...)` for a single handoff (non-fatal on error because
    in-memory is source of truth), bumps counters, and broadcasts `pulled`. It
    returns `false` when a management operation claimed the job before handoff.
 6. If no job and deadline not reached, `await shard.waitForJob(queue, wait)`
@@ -283,16 +290,16 @@ in-memory-authoritative delivery contract.
 rule in reverse. It skips entirely if a management operation already claimed
 the job. Lock order shard → processing matches the documented hierarchy.
 
-### ACK (`ackJob`, `src/application/operations/ack/completion.ts:11-93`)
+### ACK (`ackJob`, `src/application/operations/ack/completion.ts:11-95`)
 
-1. Under `processingLocks[procIdx]`, remove the job from `processingShards`; if absent, **throw** `Job not found or not in processing state` (the `QueueManager` catches this to recover stall-retried jobs — see Edge Cases).
-2. Under `shardLocks[idx]`, `releaseJobResources(queue, uniqueKey, groupId, job.id)` frees the concurrency slot/group and releases the unique key only if this job generation still owns it.
+1. Under `processingLocks[procIdx]`, remove the job from `processingShards`; if absent, return `false` (`ack/completion.ts:26`). `ackJob` never throws for missing jobs: `QueueManagerAck.ack` (`queue-manager/ack.ts:31-46,218-220`) inspects `false`, checks retired-generation and stall-retried recovery, and only then throws `Job not found or not in processing state: <id>`.
+2. Under `shardLocks[idx]`, verify `jobIndex` still records `{ type: 'processing', queueName: job.queue }`, then call `releaseJobResources(queue, uniqueKey, groupId, job.id)` to free the concurrency slot/group and release the unique key only if this job generation still owns it (if ownership was lost to obliterate, return `false` at `:40`).
 3. Release `customId` from `customIdMap` so it can be reused.
-4. If `!removeOnComplete`: set `completedAt`, append `completed` timeline, add
+4. If `!(job.removeOnComplete || options.removeOnComplete === true)` (`ack/completion.ts:46`): set `completedAt`, append `completed` timeline, add
    to `completedJobs` + `completedJobsData`, store a defined result together
    with its queue in the paired bounded `jobResultQueues` ownership index, set
    `jobIndex` to completed, and persist the completed row. If
-   `removeOnComplete`: `commitRemovedCompletion` atomically deletes the
+   `job.removeOnComplete || options.removeOnComplete === true`: `commitRemovedCompletion` atomically deletes the
    jobs/result rows and inserts a payload-free `dependency_completions` record.
    It is marked `pinned` when a reverse waiter exists; otherwise it enters the
    bounded recent FIFO. Only after commit does the matching in-memory marker
@@ -304,21 +311,23 @@ the job. Lock order shard → processing matches the documented hierarchy.
    batch ACK and the stall-retried late ACK record it the same way.
 5. Bump counters, broadcast `completed`, call `onJobCompleted` (dependency processing), and re-schedule repeatable jobs via `onRepeat` if under `repeat.limit`. `onJobCompleted` also deletes the job's parent-side `flow_failures` rows and checks whether a flow parent now has every child completed (the dashboard `flow:completed` event); that check reads the job just retained in `completedJobsData` and reloads it through `getJob` only when it is not there.
 
-### FAIL (`failJob`, `src/application/operations/ack/failure.ts:63-175`)
+### FAIL (`failJob`, `src/application/operations/ack/failure.ts:44-153`)
 
-1. Extract from `processingShards` (throw if absent, as above).
-2. `attempts++`; if a `stack` is supplied, store `normalizeStacktrace(stack, stackTraceLimit)` BEFORE branching so both a retry and a DLQ entry carry it (#74, `ack/failure.ts:79-84`). Append `failed` timeline entry.
+1. Extract from `processingShards` (throws `Job not found or not in processing state: <id>` if absent at `:61` or if `jobIndex` ownership is lost before the shard lock at `:86`).
+2. `attempts++`; if a `stack` is supplied, store `normalizeStacktrace(stack, stackTraceLimit)` BEFORE branching so both a retry and a DLQ entry carry it (#74, `ack/failure.ts:64`). Append `failed` timeline entry.
 3. Under `shardLocks[idx]`, `releaseJobResources`, then branch:
    - **Retry** (`!unrecoverable && canRetry(job)`, i.e. `attempts < maxAttempts`): `runAt = now + calculateBackoff(job)`, push back to queue, `incrementQueued(..., job.runAt > now, ...)` (so zero-backoff retries are counted as immediately waiting rather than delayed), `storage.updateForRetry`, set `wasRetried`. Appends a `waiting` timeline entry for the next attempt.
-   - **removeOnFail**: delete from index + disk, bump `totalFailed`, release customId.
-   - **Terminal → DLQ** (`moveFailedJobToDlq`, `ack/failure.ts:17-43`): `addToDlq(job, MaxAttemptsExceeded, error)`, set `jobIndex` to `dlq`, atomically commit the DLQ row plus job-row removal (and any flow-failure outbox record), bump `totalFailed`, emit `dlq:added` (+ `flow:failed` if `parentId`).
+   - **removeOnFail** (`job.removeOnFail || options.removeOnFail === true`, `ack/failure.ts:103-113`): delete from index, call `storage.commitFailedJob(jobId, null, flowFailure)` (`:105`), bump `totalFailed`, release `customId`.
+   - **Terminal → DLQ** (`moveFailedJobToDlq`, `ack/failure.ts:16-42`): `addToDlq(job, failureReason ?? FailureReason.MaxAttemptsExceeded, error ?? null)` (`:122`; timeouts pass `FailureReason.Timeout`), set `jobIndex` to `dlq`, atomically commit the DLQ row plus job-row removal (and any flow-failure outbox record) via `commitFailedJob(jobId, entry, flowFailure)`, bump `totalFailed`, emit `dlq:added` (+ `flow:failed` if `parentId`).
+4. Broadcast `failed`; if retried, also broadcast `retried` (`EventType.Retried`, `prev: 'failed'`).
+5. Flow propagation when NOT retried (`applyChildFailurePolicy`, `flowChildFailure.ts`): `failParentOnFailure` → `onChildTerminalFailure`; `removeDependencyOnFailure`/`ignoreDependencyOnFailure`/`continueParentOnFailure` → `onChildDependencyOption`. Lock expiry, stall detection and startup recovery reuse the same record and callbacks when they exhaust a flow child ([Flow Producer](./flow-producer.md#failure-policies-and-recovery)).
 
 `Discard` reaches the same terminal state from waiting or active work. Its
 DLQ insert and live-row deletion remain synchronous while the destination shard
 lock is held, so a concurrent `RemoveDlqJob` cannot delete the visible entry
 before a late SQLite insert. Selective permanent removal then transitions
 `failed` to absent without retrying and releases terminal indexes, custom-ID,
-dependency-result, result/log, and parent flow-failure ownership. 4. Broadcast `failed`; if retried, also broadcast `Retried` (prev `failed`). 5. Flow propagation when NOT retried (`applyChildFailurePolicy`, `flowChildFailure.ts`): `failParentOnFailure` → `onChildTerminalFailure`; `removeDependencyOnFailure`/`ignoreDependencyOnFailure`/`continueParentOnFailure` → `onChildDependencyOption`. Lock expiry, stall detection and startup recovery reuse the same record and callbacks when they exhaust a flow child ([Flow Producer](./flow-producer.md#failure-policies-and-recovery)).
+dependency-result, result/log, and parent flow-failure ownership.
 
 `calculateBackoff` (`src/domain/job/state.ts`): fixed = `delay * (0.8 + rand*0.4)` (±20% jitter); exponential / default = `base * 2^attempts * (0.5 + rand)` (±50% jitter), capped at `backoffConfig.maxDelay ?? DEFAULT_MAX_BACKOFF` (1 h). It always returns a finite delay >= 0: a zero base is `0` for any attempt count (no `0 * 2^1024 = NaN`), the exponent is capped at 1023, a NaN, negative or missing base uses the 1000 ms default, and an invalid stored `maxDelay` falls back to the 1-hour cap. The same cap governs stall retries. The processor `DelayedError` re-delay (`calculateDelayedErrorDelay`, same file) uses the base delay without growth or jitter (a non-positive or `NaN` base falls back to `1000`), capped at a positive finite `maxDelay`, else `DEFAULT_MAX_BACKOFF`: a `maxDelay` of `0` does not apply there, so a job that keeps throwing `DelayedError` never re-runs without a wait. `maxDelay` is carried into repeat successors (`buildRepeatSuccessor` copies `backoffConfig`) and cron-spawned jobs (`CronJobOptions.backoff`).
 
@@ -358,12 +367,12 @@ boundaries.
 
 ### Manual transitions (`jobStateTransitions.ts`)
 
-`moveActiveToWait` (`:16`): processing → queue (`runAt = now`,
+`moveActiveToWait` (`:17`): processing → queue (`runAt = now`,
 `startedAt = null`, release resources, push, persist via `updateRunAt`, broadcast
 `waiting` prev `active`). Persisting the transition prevents restart recovery
 from misclassifying the manually requeued job as an interrupted active attempt.
-`changeWaitingDelay` (`:59`) updates `runAt` in place.
-`moveToWaitingChildren` (`:84`) parks processing work in
+`changeWaitingDelay` (`:69`) updates `runAt` in place.
+`moveToWaitingChildren` (`:99`) parks processing work in
 `shard.waitingChildren`. Every management claim of active work also releases
 the lease and client ownership through `releaseClaimedJobOwnership`.
 
@@ -437,14 +446,14 @@ two attempts, and an awaited removal rejects with it.
 
 ## Concurrency & Locking
 
-Locks are per-shard `RWLock`s acquired via `withWriteLock` and are **sequential, not nested** within each operation, which avoids deadlock despite differing acquisition orders:
+Locks are per-shard `RWLock`s acquired via `withWriteLock` (or `withPushWriteLocks` for push):
 
-- `pushJob`: `shardLocks[idx]` only (persistence + broadcast happen after release).
+- `pushJob` / `pushJobBatch`: uses `withPushWriteLocks` (`pushLocks.ts:41-69`), which acquires `customIdLock` (when any input has `customId` or a parent link) and nests ascending `shardLocks` (target shard plus any terminal custom-ID or parent shard). SQLite persistence or `WriteBuffer` enqueueing runs inside those locks before RAM publication (`pushAdmission.ts:66-81`, `push.ts:104-138`); dependency-pin release, counters, and broadcasts run after release (`push.ts:140-168`).
 - `pullJob`: `shardLocks[idx]` owns the synchronous queue → processing
   transition; persistence and delivery bookkeeping run after release.
-- `ackJob` / `failJob`: `processingLocks[procIdx]` (extract) released, then `shardLocks[idx]` (release resources / requeue / DLQ).
+- `ackJob` / `failJob`: sequential, non-nested locks: `processingLocks[procIdx]` (extract) released, then `shardLocks[idx]` (release resources / requeue / DLQ).
 
-Batch ack acquires each processing-shard lock and each queue-shard lock at most once, in parallel across distinct shards (`O(shards)` not `O(n)` — `src/application/operations/ack/batch.ts:23-74`).
+Batch ack acquires each processing-shard lock and each queue-shard lock at most once, in parallel across distinct shards (`O(shards)` not `O(n)`, `src/application/operations/ack/batch.ts:41-100`).
 
 Lock-token verification and stall-retry recovery live in
 `queue-manager/ack.ts`; the shared `assertLeaseToken` generation check lives in
@@ -485,10 +494,10 @@ detached CLI, and durable recovery paths.
   stale completed/DLQ state, counters, result, logs, owner indexes and timeout
   markers before publishing the successor (#33/#75). See
   [Deduplication & Unique Jobs](./deduplication-and-unique.md).
-- **Dedup of active jobs**: default strategy treats an active job (in `jobIndex`, not in queue) as a duplicate and returns its id without inserting (`src/application/operations/pushDeduplication.ts:96-110`); the returned placeholder carries the correct existing id (`src/application/operations/push.ts:76-85`).
+- **Dedup of active jobs**: default strategy treats an active job (in `jobIndex`, not in queue) as a duplicate and returns its id without inserting (`src/application/operations/pushDeduplication.ts:93-106`); the returned placeholder carries the correct existing id (`src/application/operations/push.ts:81-91`).
 - **Pull loss prevention**: `requeueJob` restores any job that fails to move to processing.
 - **Expired (TTL) jobs** are silently dropped during pull (`isExpired`) and never delivered. Their SQLite row (or pending buffered INSERT) is deleted before the heap/counter/index removal, and their `temporalIndex` entry, owned `uniqueKey`, owned `customIdMap` mapping, and `dependencyResults` consumer edges are released together, preventing restart resurrection and resource leaks while keeping the shard critical section synchronous.
-- **markActive / persistence errors** during pull are swallowed — an atomic batch failure retries through scalar `markActive`, and individual failures remain non-fatal because in-memory `processingShards` is the source of truth; SQLite recovery reconciles on restart.
+- **markActive / persistence errors** during pull are swallowed: an atomic batch failure retries through scalar `markActive`, and individual failures remain non-fatal because in-memory `processingShards` is the source of truth; SQLite recovery reconciles on restart.
 - **Late processor outcomes**: the timeout transition records the exact claimed
   processing generation (`jobId`, `startedAt`, `retryAttempt`, and lease token
   when present) while holding the processing lock. ACK and FAIL classify again
@@ -567,17 +576,17 @@ These operations read no environment variables directly; behavior is driven by p
 
 ## Related Docs
 
-- [Core Queue Engine](./core-queue-engine.md) — QueueManager, shards, `releaseJobResources`.
-- [Data Structures](./data-structures.md) — PriorityQueue, heaps, indexes.
-- [Concurrency & Locking](./concurrency-and-locking.md) — RWLock, lock hierarchy, grace window.
-- [Persistence](./persistence.md) — WriteBuffer, durable writes, recovery.
-- [PostgreSQL 16–18 Multi-Broker Persistence](./postgres-multibroker.md) — async
+- [Core Queue Engine](./core-queue-engine.md): QueueManager, shards, `releaseJobResources`.
+- [Data Structures](./data-structures.md): PriorityQueue, heaps, indexes.
+- [Concurrency & Locking](./concurrency-and-locking.md): RWLock, lock hierarchy, grace window.
+- [Persistence](./persistence.md): WriteBuffer, durable writes, recovery.
+- [PostgreSQL 16–18 Multi-Broker Persistence](./postgres-multibroker.md): async
   server lifecycle parity, row locks, leases, fencing, and recovery.
-- [Dead Letter Queue](./dead-letter-queue.md) — terminal failure handling.
-- [Deduplication & Unique Jobs](./deduplication-and-unique.md) — uniqueKey / customId.
-- [FlowProducer & Job Dependencies](./flow-producer.md) — `dependsOn`, `waiting-children`, parent propagation.
-- [Rate Limiting & Concurrency Control](./rate-limiting-and-concurrency.md) — pull-time gating.
-- [Client SDK: Worker](./client-worker-sdk.md) — locks, heartbeats, long poll.
-- [TCP Server Command Handlers](./tcp-server-handlers.md) — `PUSH`/`PULL`/`ACK`/`FAIL` routing.
-- [Background Tasks](./background-tasks.md) — timeout deadlines, stall sweeps, cleanup.
+- [Dead Letter Queue](./dead-letter-queue.md): terminal failure handling.
+- [Deduplication & Unique Jobs](./deduplication-and-unique.md): uniqueKey / customId.
+- [FlowProducer & Job Dependencies](./flow-producer.md): `dependsOn`, `waiting-children`, parent propagation.
+- [Rate Limiting & Concurrency Control](./rate-limiting-and-concurrency.md): pull-time gating.
+- [Client SDK: Worker](./client-worker-sdk.md): locks, heartbeats, long poll.
+- [TCP Server Command Handlers](./tcp-server-handlers.md): `PUSH`/`PULL`/`ACK`/`FAIL` routing.
+- [Background Tasks](./background-tasks.md): timeout deadlines, stall sweeps, cleanup.
 - [architecture](../architecture.md) · [data-model](../data-model.md)

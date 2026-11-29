@@ -257,8 +257,8 @@ curl -X POST http://localhost:6790/gc  # force garbage collection
 Configure log level and format at startup via environment variables or the [config file](/guide/configuration/):
 
 ```bash
-LOG_LEVEL=debug bun run src/main.ts    # debug, info, warn, error (default: info)
-LOG_FORMAT=json bun run src/main.ts    # structured JSON output for log shippers
+LOG_LEVEL=debug bunqueue start    # debug, info, warn, error (default: info)
+LOG_FORMAT=json bunqueue start    # structured JSON output for log shippers
 ```
 
 ## Best Practices

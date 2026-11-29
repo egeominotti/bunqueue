@@ -148,11 +148,11 @@ Pick how you run bunqueue. Both ways are free and have the same queue features.
 On Bun, `Queue` and `Worker` must use the **same mode**. If one has `embedded: true` and the other doesn't, the other tries to connect to a TCP server that isn't running and fails with a "Command timeout" error.
 
 ```typescript
-// ✅ Both embedded
+// Correct: both embedded
 const queue = new Queue('tasks', { embedded: true });
 const worker = new Worker('tasks', handler, { embedded: true });
 
-// ❌ Mixed modes = timeout error
+// Wrong: mixed modes cause a timeout error
 const queue = new Queue('tasks', { embedded: true });
 const worker = new Worker('tasks', handler); // Missing embedded: true!
 ```
@@ -724,6 +724,7 @@ const app = new Bunqueue('notifications', {
   routes: {
     'send-email': async (job) => ({ sent: true }),
     'send-sms': async (job) => ({ sent: true }),
+    'daily-report': async (job) => ({ sent: true }),
   },
   concurrency: 10,
 });
@@ -743,6 +744,7 @@ const app = new Bunqueue('notifications', {
   routes: {
     'send-email': async (job) => ({ sent: true }),
     'send-sms': async (job) => ({ sent: true }),
+    'daily-report': async (job) => ({ sent: true }),
   },
   concurrency: 10,
 });
@@ -762,12 +764,14 @@ app = Bunqueue(
     routes={
         "send-email": lambda job: {"sent": True},
         "send-sms": lambda job: {"sent": True},
+        "daily-report": lambda job: {"sent": True},
     },
     concurrency=10,
 )
 
 app.add("send-email", {"to": "alice@example.com"})
 app.cron("daily-report", "0 9 * * *", {"type": "summary"})
+app.worker.run()
 ```
 
 </TabItem>
@@ -807,7 +811,7 @@ bunx bunqueue-dashboard
 
 Try the [live demo](https://egeominotti.github.io/bunqueue-dashboard/) without installing anything, or read the [dashboard guide](/guide/dashboard/) for deployment and security.
 
-**Connect AI agents.** bunqueue ships an MCP server with 79 tools, so agents like Claude can add jobs, manage crons, and monitor queues via natural language:
+**Connect AI agents.** bunqueue ships an MCP server with 79 primary tools (82 total with optional workflow tools), so agents like Claude can add jobs, manage crons, and monitor queues via natural language:
 
 ```bash
 bun add -g bunqueue                     # provides the bunqueue-mcp binary

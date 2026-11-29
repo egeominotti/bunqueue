@@ -75,7 +75,7 @@ curl http://localhost:6790/stats
 }
 ```
 
-The real response's `stats` object also includes `prioritized`, `delayed`, `dlq`, `completed`, `waiting-children`, `uptime`, the `total*` counters (failure counts appear only as `totalFailed`/`failPerSec` — there is no `failed` field), and `cronJobs`/`cronPending`; `memory` and `collections` are top-level siblings of `stats`. The example is trimmed to the rate fields.
+The real response's `stats` object also includes `prioritized`, `delayed`, `dlq`, `completed`, `waiting-children`, `uptime`, the `total*` counters (failure counts appear only as `totalFailed`/`failPerSec`; there is no `failed` field), and `cronJobs`/`cronPending`; `memory` and `collections` are top-level siblings of `stats`. The example is trimmed to the rate fields.
 
 These rates are not part of the `/prometheus` output. In Prometheus, derive rates from the counters instead:
 
@@ -125,7 +125,7 @@ timestamps are exported without dynamic labels. See
 Set verbosity with `LOG_LEVEL` (`debug`, `info`, `warn`, `error`; default `info`) and switch to structured JSON with `LOG_FORMAT=json`:
 
 ```bash
-LOG_LEVEL=warn LOG_FORMAT=json bun run src/main.ts
+LOG_LEVEL=warn LOG_FORMAT=json bunqueue start
 ```
 
 Messages below the configured level are dropped. The internal `Logger` is not a public package export, so configure logging via env vars or the [config file](/guide/configuration/).

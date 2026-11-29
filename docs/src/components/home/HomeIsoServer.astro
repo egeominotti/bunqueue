@@ -1,0 +1,256 @@
+---
+import {
+  isoBox,
+  isoFaceBar,
+  isoGrid,
+  isoPath,
+  isoPlate,
+  isoWireBox,
+  type IsoConfig,
+} from '../../lib/iso';
+
+const cfg: IsoConfig = { ox: 540, oy: 196, unit: 19.2 };
+const grid = isoGrid(cfg, -11, 11, -10, 10, 1.8, -4.1);
+
+// 1. Storage Foundation (SQLite WAL + S3 Backup vault)
+const storeShadow = isoPlate(cfg, -4.0, -4.0, -4.1, 8.0, 8.0);
+const storeSlab = isoBox(cfg, -3.5, -3.5, -3.9, 7.0, 7.0, 0.95);
+const walChannel = isoBox(cfg, -3.2, 2.3, -2.92, 6.4, 0.9, 0.34);
+const s3Shadow = isoPlate(cfg, 1.8, -8.3, -4.1, 2.8, 2.8);
+const s3Vault = isoBox(cfg, 2.0, -8.0, -3.85, 2.3, 2.3, 1.75);
+const s3Cap = isoBox(cfg, 2.25, -7.75, -2.05, 1.8, 1.8, 0.42);
+const s3Rail = isoPath(cfg, [[2.5, -3.5, -3.3], [2.5, -5.7, -3.3]]);
+
+// 2. Center 4-ary Priority Shard Core (exploded middle deck)
+const shardDeck = isoBox(cfg, -3.1, -3.1, -1.65, 6.2, 6.2, 0.28);
+const corePillars = [[-3, -3], [3, -3], [-3, 3], [3, 3]].map(([x, y]) =>
+  isoPath(cfg, [[x, y, -2.95], [x, y, -1.65]])
+);
+const shards = [
+  { id: 'S0', x: -2.4, y: -2.4, tone: 'slab', voxel: false },
+  { id: 'S1', x: 0.35, y: -2.4, tone: 'pink', voxel: true },
+  { id: 'S2', x: -2.4, y: 0.35, tone: 'amber', voxel: true },
+  { id: 'S3', x: 0.35, y: 0.35, tone: 'indigo', voxel: true },
+].map((s) => ({
+  ...s,
+  box: isoBox(cfg, s.x, s.y, -1.35, 2.05, 2.05, 1.15),
+  cube: s.voxel ? isoBox(cfg, s.x + 0.55, s.y + 0.55, -0.16, 0.85, 0.85, 0.58) : null,
+}));
+const flushConduit = isoPath(cfg, [[0, 0, -1.65], [0, 0, -2.95]]);
+
+// 3. Top Control, Cron & AI Plane (floating glass deck)
+const ctrlWire = isoWireBox(cfg, -3.2, -3.2, 1.55, 6.4, 6.4, 1.35);
+const ctrlPillars = [[-2.9, -2.9], [2.9, -2.9], [-2.9, 2.9], [2.9, 2.9]].map(([x, y]) =>
+  isoPath(cfg, [[x, y, 0.05], [x, y, 1.55]])
+);
+const ctrlModules = [
+  { label: 'Cron', x: -2.4, y: -2.4, tone: 'indigo', ink: '#ffffff' },
+  { label: 'HTTP', x: 0.5, y: -2.4, tone: 'teal', ink: '#042f2e' },
+  { label: 'MCP', x: -2.4, y: 0.5, tone: 'pink', ink: '#21101a' },
+].map((m) => ({ ...m, box: isoBox(cfg, m.x, m.y, 1.72, 1.9, 1.9, 0.72) }));
+
+// 4. Left Producers Cluster (Node, Python, Go, Elixir)
+const prodDeckShadow = isoPlate(cfg, -10.5, -3.4, -4.1, 3.0, 8.2);
+const prodDeck = isoBox(cfg, -10.2, -3.2, -3.9, 2.5, 7.8, 0.45);
+const producers = [
+  { label: 'Node', y: -2.75 },
+  { label: 'Py', y: -0.9 },
+  { label: 'Go', y: 0.95 },
+  { label: 'Ex', y: 2.8 },
+].map((p) => ({
+  ...p,
+  box: isoBox(cfg, -9.85, p.y, -3.42, 1.65, 1.4, 1.25),
+  led: isoFaceBar(cfg, 'left', -9.6, p.y + 1.4, -2.6, 0.9, 0.14),
+  rail: isoPath(cfg, [
+    [-8.2, p.y + 0.7, -2.75],
+    [-5.6, p.y + 0.7, -2.75],
+    [-5.6, 0, -2.75],
+    [-5.6, 0, -0.8],
+    [-3.1, 0, -0.8],
+  ]),
+}));
+
+// 5. Right Parallel Worker Towers (Rust, PHP, Bun)
+const workDeckShadow = isoPlate(cfg, 6.9, -4.2, -4.1, 3.2, 6.8);
+const workDeck = isoBox(cfg, 7.1, -3.9, -3.9, 2.7, 6.4, 0.45);
+const workers = [
+  { label: 'Rust', y: -3.35 },
+  { label: 'PHP', y: -1.35 },
+  { label: 'Bun', y: 0.65 },
+].map((w) => ({
+  ...w,
+  box: isoBox(cfg, 7.45, w.y, -3.42, 1.9, 1.55, 1.75),
+  leds: [7.7, 8.2, 8.7].map((x) => isoFaceBar(cfg, 'left', x, w.y + 1.55, -2.25, 0.35, 0.14)),
+  rail: isoPath(cfg, [
+    [3.1, 0, -0.8],
+    [5.3, 0, -0.8],
+    [5.3, w.y + 0.78, -2.75],
+    [7.45, w.y + 0.78, -2.75],
+  ]),
+}));
+
+// 6. Front-right Dead Letter Queue Vault + Retry Loop
+const dlqShadow = isoPlate(cfg, 2.6, 4.9, -4.1, 3.0, 3.0);
+const dlqBase = isoBox(cfg, 2.85, 5.15, -3.9, 2.5, 2.5, 1.15);
+const dlqCap = isoBox(cfg, 3.15, 5.45, -2.7, 1.9, 1.9, 0.42);
+const dlqRail = isoPath(cfg, [[1.4, 3.1, -0.8], [1.4, 6.3, -2.75], [2.85, 6.3, -2.75]]);
+
+const badges = [
+  { x: 22, y: 20, w: 222, title: 'Control & AI Plane', sub: 'Cron · HTTP :6790 · 79 MCP tools' },
+  { x: 22, y: 186, w: 184, title: 'Polyglot Producers', sub: 'TCP :6789 · MessagePack' },
+  { x: 22, y: 374, w: 206, title: 'SQLite WAL Persistence', sub: 'Write-buffer · durable: true' },
+  { x: 866, y: 20, w: 192, title: 'S3 Snapshots', sub: 'gzip · SHA-256 · R2 / S3' },
+  { x: 866, y: 186, w: 192, title: 'Parallel Workers', sub: 'Locks · heartbeats · stalls' },
+  { x: 866, y: 374, w: 192, title: 'Dead Letter Queue', sub: 'Backoff · auto-retry · replay' },
+];
+---
+
+<svg
+  class="home-iso-svg"
+  viewBox="0 0 1080 432"
+  role="group"
+  aria-labelledby="iso-bp-server-title"
+  data-bp-svg="server"
+>
+  <title id="iso-bp-server-title">
+    Interactive 3D isometric blueprint of bunqueue standalone server architecture: polyglot producers, MessagePack TCP and HTTP edge, 4-ary priority shards, Cron and MCP control plane, SQLite WAL with S3 backups, parallel workers, and Dead Letter Queue
+  </title>
+
+  <g aria-hidden="true">
+    {grid.map((d) => <path class="iso-grid-line" d={d} />)}
+    {[storeShadow, s3Shadow, prodDeckShadow, workDeckShadow, dlqShadow].map((p) => (
+      <polygon class="iso-shadow" points={p} />
+    ))}
+    <path class="iso-rail" d={s3Rail} /><path class="iso-pulse is-indigo" d={s3Rail} />
+    {producers.map((p) => (<g><path class="iso-rail" d={p.rail} /><path class="iso-pulse" d={p.rail} /></g>))}
+    {workers.map((w) => (<g><path class="iso-rail" d={w.rail} /><path class="iso-pulse is-teal" d={w.rail} /></g>))}
+    <path class="iso-rail" d={dlqRail} /><path class="iso-pulse is-amber" d={dlqRail} />
+  </g>
+
+  {/* Storage Foundation + S3 Backup */}
+  <g class="iso-node-group" data-layer="storage">
+    <polygon class="iso-face" points={s3Vault.left} style="fill:var(--iso-slab-left)" />
+    <polygon class="iso-face" points={s3Vault.right} style="fill:var(--iso-slab-right)" />
+    <polygon class="iso-face" points={s3Vault.top} style="fill:var(--iso-slab-top)" />
+    <polygon class="iso-face" points={s3Cap.left} style="fill:var(--iso-indigo-left)" />
+    <polygon class="iso-face" points={s3Cap.right} style="fill:var(--iso-indigo-right)" />
+    <polygon class="iso-face" points={s3Cap.top} style="fill:var(--iso-indigo-top)" />
+    <path class="iso-ridge" d={s3Cap.ridge} />
+    <text x={s3Cap.topCenter[0]} y={s3Cap.topCenter[1] + 3} text-anchor="middle" class="iso-tag" style="fill:#ffffff">S3</text>
+
+    <polygon class="iso-face" points={storeSlab.left} style="fill:var(--iso-base-left)" />
+    <polygon class="iso-face" points={storeSlab.right} style="fill:var(--iso-base-right)" />
+    <polygon class="iso-face" points={storeSlab.top} style="fill:var(--iso-base-top)" />
+    <path class="iso-ridge" d={storeSlab.ridge} />
+    <polygon class="iso-face" points={walChannel.left} style="fill:var(--iso-indigo-left)" />
+    <polygon class="iso-face" points={walChannel.right} style="fill:var(--iso-indigo-right)" />
+    <polygon class="iso-face" points={walChannel.top} style="fill:var(--iso-indigo-top)" />
+    <path class="iso-ridge" d={walChannel.ridge} />
+  </g>
+
+  {/* Left Producers Deck */}
+  <g class="iso-node-group" data-layer="producers">
+    <polygon class="iso-face" points={prodDeck.left} style="fill:var(--iso-base-left)" />
+    <polygon class="iso-face" points={prodDeck.right} style="fill:var(--iso-base-right)" />
+    <polygon class="iso-face" points={prodDeck.top} style="fill:var(--iso-base-top)" />
+    <path class="iso-ridge" d={prodDeck.ridge} />
+    {producers.map(({ label, box, led }) => (
+      <g>
+        <polygon class="iso-face" points={box.left} style="fill:var(--iso-slab-left)" />
+        <polygon class="iso-face" points={box.right} style="fill:var(--iso-slab-right)" />
+        <polygon class="iso-face" points={box.top} style="fill:var(--iso-slab-top)" />
+        <path class="iso-ridge" d={box.ridge} />
+        <polygon points={led} style="fill:var(--home-accent)" />
+        <text x={box.topCenter[0]} y={box.topCenter[1] + 3.5} text-anchor="middle" class="iso-tag">{label}</text>
+      </g>
+    ))}
+  </g>
+
+  <g aria-hidden="true">
+    {corePillars.map((d) => <path class="iso-pillar" d={d} />)}
+    <path class="iso-rail" d={flushConduit} /><path class="iso-pulse is-indigo" d={flushConduit} />
+  </g>
+
+  {/* Center 4-ary Priority Shards Core */}
+  <g class="iso-node-group" data-layer="shards">
+    <polygon class="iso-face" points={shardDeck.left} style="fill:var(--iso-base-left)" />
+    <polygon class="iso-face" points={shardDeck.right} style="fill:var(--iso-base-right)" />
+    <polygon class="iso-face" points={shardDeck.top} style="fill:var(--iso-base-top)" />
+    <path class="iso-ridge" d={shardDeck.ridge} />
+    {shards.map(({ id, tone, box, cube }) => (
+      <g>
+        <polygon class="iso-face" points={box.left} style={`fill:var(--iso-${tone}-left)`} />
+        <polygon class="iso-face" points={box.right} style={`fill:var(--iso-${tone}-right)`} />
+        <polygon class="iso-face" points={box.top} style={`fill:var(--iso-${tone}-top)`} />
+        <path class="iso-ridge" d={box.ridge} />
+        {cube ? (
+          <g>
+            <polygon class="iso-face" points={cube.left} style="fill:var(--iso-slab-left)" />
+            <polygon class="iso-face" points={cube.right} style="fill:var(--iso-slab-right)" />
+            <polygon class="iso-face" points={cube.top} style="fill:var(--iso-base-top)" />
+            <path class="iso-ridge" d={cube.ridge} />
+            <text x={cube.topCenter[0]} y={cube.topCenter[1] + 3} text-anchor="middle" class="iso-tag" style="font-size:8.5px">{id}</text>
+          </g>
+        ) : (
+          <text x={box.topCenter[0]} y={box.topCenter[1] + 3.5} text-anchor="middle" class="iso-tag">{id}</text>
+        )}
+      </g>
+    ))}
+  </g>
+
+  {/* Upper Control, Cron & AI MCP Plane */}
+  <g class="iso-node-group" data-layer="control">
+    {ctrlPillars.map((d) => <path class="iso-pillar" d={d} />)}
+    <polygon class="iso-glass-plate" points={ctrlWire.bottom} />
+    {ctrlModules.map(({ label, tone, ink, box }) => (
+      <g>
+        <polygon class="iso-face" points={box.left} style={`fill:var(--iso-${tone}-left)`} />
+        <polygon class="iso-face" points={box.right} style={`fill:var(--iso-${tone}-right)`} />
+        <polygon class="iso-face" points={box.top} style={`fill:var(--iso-${tone}-top)`} />
+        <path class="iso-ridge" d={box.ridge} />
+        <text x={box.topCenter[0]} y={box.topCenter[1] + 3.5} text-anchor="middle" class="iso-tag" style={`fill:${ink}`}>{label}</text>
+      </g>
+    ))}
+    <polygon class="iso-wire" points={ctrlWire.top} />
+  </g>
+
+  {/* Right Worker Pool */}
+  <g class="iso-node-group" data-layer="workers">
+    <polygon class="iso-face" points={workDeck.left} style="fill:var(--iso-base-left)" />
+    <polygon class="iso-face" points={workDeck.right} style="fill:var(--iso-base-right)" />
+    <polygon class="iso-face" points={workDeck.top} style="fill:var(--iso-base-top)" />
+    <path class="iso-ridge" d={workDeck.ridge} />
+    {workers.map(({ label, box, leds }) => (
+      <g>
+        <polygon class="iso-face" points={box.left} style="fill:var(--iso-teal-left)" />
+        <polygon class="iso-face" points={box.right} style="fill:var(--iso-teal-right)" />
+        <polygon class="iso-face" points={box.top} style="fill:var(--iso-teal-top)" />
+        <path class="iso-ridge" d={box.ridge} />
+        {leds.map((led) => <polygon points={led} style="fill:#ccfbf1" />)}
+        <text x={box.topCenter[0]} y={box.topCenter[1] + 3.5} text-anchor="middle" class="iso-tag" style="fill:#042f2e">{label}</text>
+      </g>
+    ))}
+  </g>
+
+  {/* Front-right DLQ Recovery Vault */}
+  <g class="iso-node-group" data-layer="dlq">
+    <polygon class="iso-face" points={dlqBase.left} style="fill:var(--iso-base-left)" />
+    <polygon class="iso-face" points={dlqBase.right} style="fill:var(--iso-base-right)" />
+    <polygon class="iso-face" points={dlqBase.top} style="fill:var(--iso-base-top)" />
+    <polygon class="iso-face" points={dlqCap.left} style="fill:var(--iso-amber-left)" />
+    <polygon class="iso-face" points={dlqCap.right} style="fill:var(--iso-amber-right)" />
+    <polygon class="iso-face" points={dlqCap.top} style="fill:var(--iso-amber-top)" />
+    <path class="iso-ridge" d={dlqCap.ridge} />
+    <text x={dlqCap.topCenter[0]} y={dlqCap.topCenter[1] + 3.5} text-anchor="middle" class="iso-tag" style="fill:#291504">DLQ</text>
+  </g>
+
+  <g aria-hidden="true">
+    {badges.map((b) => (
+      <g>
+        <rect class="iso-badge-bg" x={b.x} y={b.y} width={b.w} height="38" rx="8" />
+        <text class="iso-tag" x={b.x + 12} y={b.y + 16}>{b.title}</text>
+        <text class="iso-sub" x={b.x + 12} y={b.y + 30}>{b.sub}</text>
+      </g>
+    ))}
+  </g>
+</svg>

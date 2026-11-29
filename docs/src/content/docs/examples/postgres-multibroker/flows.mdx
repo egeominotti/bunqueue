@@ -1,6 +1,11 @@
 ---
 title: 'Cross-Queue FlowProducer Graph'
 description: 'Run and verify a durable three-level FlowProducer graph across three queues and three PostgreSQL-backed bunqueue brokers.'
+head:
+  - tag: meta
+    attrs:
+      property: og:image
+      content: https://bunqueue.dev/og/examples/postgres-multibroker/flows.png
 ---
 
 import { Aside, Code } from '@astrojs/starlight/components';
@@ -56,8 +61,11 @@ the transformed ledger and forecast child are complete.
 
 Keep leaf payloads small and place large artifacts in object storage. Return
 references and structured summaries as child results. Use deterministic custom
-IDs when the same business graph may be submitted twice. Processor effects
-still need application-level idempotency for crash-after-effect recovery.
+IDs (without `:`) when you need to reject duplicate submissions of the same
+business graph: unlike `Queue.add()`, `FlowProducer.add()` is not idempotent on
+duplicate custom IDs and throws `Flow job <id> already exists`, so catch the
+conflict and inspect the existing tree with `getFlow()`. Processor effects still
+need application-level idempotency for crash-after-effect recovery.
 
 For long-running business orchestration with signals, human approval, loops,
 and compensation, use the [Workflow Engine](/guide/workflow/). `FlowProducer`

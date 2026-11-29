@@ -20,16 +20,22 @@ head:
 src/client/
 ├── queue/          # Job submission (Queue class)
 ├── worker/         # Job processing (Worker class)
-├── tcp/            # Network communication
+├── sandboxed/      # Isolated worker-thread runner (SandboxedWorker)
+├── workflow/       # Workflow Engine (Workflow, Engine)
+├── tcp/            # Network transport and framing
+├── tcpPool.ts      # Connection pooling and shared pool registry
+├── bunqueue.ts     # Simple Mode (Bunqueue class)
+├── events.ts       # Real-time event subscriptions (QueueEvents)
 ├── flow.ts         # Job dependencies (FlowProducer)
-└── queueGroup.ts   # Namespace isolation
+├── forwarder.ts    # Store-and-forward edge forwarding
+└── queueGroup.ts   # Namespace isolation (QueueGroup)
 ```
 
 ## Dual-Mode Architecture
 
 <div class="bq-diag">
   <div class="bq-diag-head"><b>Dual-mode architecture</b><span>one API, two transports</span></div>
-  <div class="bq-diag-layer bq-diag-accent">Application <i>Queue.add(), Worker.process()</i></div>
+  <div class="bq-diag-layer bq-diag-accent">Application <i>Queue.add(), Worker(queue, processor)</i></div>
   <div class="bq-diag-arrow">↓</div>
   <div class="bq-diag-row">
     <div class="bq-diag-cell">Embedded mode <i>direct calls to QueueManager</i></div>
@@ -180,17 +186,17 @@ rewrites an active or terminal parent.
 
 <div class="bq-diag">
   <div class="bq-diag-head"><b>Graceful shutdown</b><span>worker.close()</span></div>
-  <div class="bq-diag-layer">1. Stop poll loop</div>
+  <div class="bq-diag-layer">1. Stop poll loop <i>close(true) stops heartbeats immediately</i></div>
   <div class="bq-diag-arrow">↓</div>
-  <div class="bq-diag-layer">2. Stop heartbeat</div>
+  <div class="bq-diag-layer">2. Release unstarted buffered jobs</div>
   <div class="bq-diag-arrow">↓</div>
-  <div class="bq-diag-layer bq-diag-accent">3. Wait active jobs finish</div>
+  <div class="bq-diag-layer bq-diag-accent">3. Wait for active jobs to finish <i>heartbeats stay active during drain</i></div>
   <div class="bq-diag-arrow">↓</div>
-  <div class="bq-diag-layer">4. Flush pending ACKs</div>
+  <div class="bq-diag-layer">4. Flush pending ACKs and wait for in-flight flushes</div>
   <div class="bq-diag-arrow">↓</div>
-  <div class="bq-diag-layer">5. Wait in-flight flushes</div>
+  <div class="bq-diag-layer">5. Stop heartbeats</div>
   <div class="bq-diag-arrow">↓</div>
-  <div class="bq-diag-layer">6. Close TCP connections</div>
+  <div class="bq-diag-layer">6. UnregisterWorker and close TCP connections</div>
 </div>
 
 :::tip[Related]

@@ -38,7 +38,7 @@ interface EmailJob { to: string; subject: string; body: string }
 const storage = { embedded: true, dataPath: './data/bunq.db' } as const;
 const emails = new Queue<EmailJob>('emails', storage);
 
-new Worker<EmailJob>('emails', async (job) => {
+const worker = new Worker<EmailJob>('emails', async (job) => {
   console.log('sending to', job.data.to);
   // await sendEmail(job.data); // sendEmail: your own delivery function
   return { sent: true };
@@ -76,7 +76,7 @@ Every example uses `embedded: true`. Without it, bunqueue tries to connect to a 
   if (!job) return { error: 'Job not found' };
   return {
     id: job.id,
-    progress: job.progress,          // last updateProgress() value: 0-100 by convention, or an object
+    progress: job.progress,          // last numeric updateProgress() value (0-100)
     result: job.returnvalue ?? null, // what the worker returned
     error: job.failedReason ?? null, // last error message
   };

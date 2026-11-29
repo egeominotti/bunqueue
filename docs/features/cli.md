@@ -1,26 +1,5 @@
 # CLI
 
-`healthcheck [url]` is the shell-free production container probe. It defaults to
-`http://127.0.0.1:<HTTP_PORT>/health`, with `HTTP_PORT` read through the server's own
-setting (`SETTINGS.httpPort`: the server's env grammar, default 6790), so a value the
-server accepts, such as `" 6790"`, is never a broken probe URL; it must be 1-65535,
-since 0 (OS-assigned) cannot be probed. It accepts HTTP/HTTPS only, rejects
-redirects, enforces a five-second deadline, and requires both a successful HTTP
-status and a JSON object with `status: "healthy"`. It exits 0 and prints `healthy`
-on success; otherwise it exits 1 with a generic message that omits response data
-and credentials (an invalid `HTTP_PORT` is named: `Health check failed: Invalid
-HTTP_PORT: "abc" (...)`). It never opens a database or starts a broker. The command
-does not resolve server config files or start flags; pass an explicit URL when
-those override the listener. TLS certificate verification remains enabled.
-With `--json`, the same probe emits one JSON document: `{ "ok": true,
-"status": "healthy" }` on stdout for success, or an `ok: false` error on stderr
-for failure. Probe URLs, credentials, and response payloads are not included in
-failure diagnostics.
-Because this probe uses HTTP only, global TCP host/port/token/TLS settings and
-their parser warnings are ignored for `healthcheck`, including malformed unused
-TCP environment values. They cannot precede or contaminate its JSON result.
-See [Docker images](./docker-images.md) for the packaging and publication gates.
-
 > **Category:** Interface · **Source:** `src/cli/index.ts`, `src/cli/globalOptions.ts`, `src/cli/localOutput.ts`, `src/cli/client.ts`, `src/cli/commandRegistry.ts`, `src/cli/commandRouter.ts`, `src/cli/output.ts`, `src/cli/help.ts`, `src/cli/commands/*.ts`
 
 ## Purpose
@@ -31,33 +10,33 @@ The CLI is the `bunqueue` executable: a single binary that boots the server **or
 
 Owns:
 
-- **argv parsing** — `globalOptions.ts` owns global flags; command builders own subcommand flags; `index.ts` only dispatches.
-- **Command building** — translating CLI verbs into protocol command objects (`{ cmd, ... }`) under `src/cli/commands/`.
-- **Surface registry and routing** — `CLI_COMMAND_SURFACE` is the canonical list
+- **argv parsing**: `globalOptions.ts` owns global flags; command builders own subcommand flags; `index.ts` only dispatches.
+- **Command building**: translating CLI verbs into protocol command objects (`{ cmd, ... }`) under `src/cli/commands/`.
+- **Surface registry and routing**: `CLI_COMMAND_SURFACE` is the canonical list
   of network verbs/subcommands; `commandRouter.ts` gates and dispatches builders.
-- **TCP client transport for the one-shot CLI** — connect, optional `Auth`, send one command, await one framed msgpack response, close (`src/cli/client.ts:181-258`).
-- **Output formatting** — colorized tables/objects and error rendering, plus a JSON pass-through (`src/cli/output.ts`). `localOutput.ts` is the single writer for local commands.
-- **Local (non-TCP) commands** — `version`, `doctor`, `healthcheck`, and `backup` run client-side against HTTP/health or S3 directly. Doctor separates HTTP collection, pure evaluation, and rendering.
+- **TCP client transport for the one-shot CLI**: connect, optional `Auth`, send one command, await one framed msgpack response, close (`src/cli/client.ts:189-266`).
+- **Output formatting**: colorized tables/objects and error rendering, plus a JSON pass-through (`src/cli/output.ts`). `localOutput.ts` is the single writer for local commands.
+- **Local (non-TCP) commands**: `version`, `doctor`, `healthcheck`, and `backup` run client-side against HTTP/health or S3 directly. Doctor separates HTTP collection, pure evaluation, and rendering.
 - **Help text** (`src/cli/help.ts`), including the polyglot product line
   `One queue. Any language.` shared with the startup banner.
 
 Does NOT own:
 
-- Actual queue logic — delegated to the server. The CLI never touches a Shard or SQLite directly (except `backup`, which uses `S3BackupManager`).
-- Server bootstrap internals — `runServer` delegates to `bootServer` / `resolveServerConfig` (see [Configuration & Entrypoint](./configuration.md)).
-- The wire framing/encoding algorithm — it reuses `FrameParser` and msgpackr from the [TCP Wire Protocol & Framing](./tcp-protocol.md).
-- The persistent connection pool / reconnection / auto-batching used by the SDK — the CLI opens its own single short-lived socket (see [Client Transport](./client-transport.md)).
+- Actual queue logic: delegated to the server. The CLI never touches a Shard or SQLite directly (except `backup`, which uses `S3BackupManager`).
+- Server bootstrap internals: `runServer` delegates to `bootServer` / `resolveServerConfig` (see [Configuration & Entrypoint](./configuration.md)).
+- The wire framing/encoding algorithm: it reuses `FrameParser` and msgpackr from the [TCP Wire Protocol & Framing](./tcp-protocol.md).
+- The persistent connection pool / reconnection / auto-batching used by the SDK: the CLI opens its own single short-lived socket (see [Client Transport](./client-transport.md)).
 
 ## Dependencies
 
 Internal:
 
-- [TCP Wire Protocol & Framing](./tcp-protocol.md) — `FrameParser`, `FrameParser.frame()`, `FrameSizeError` from `src/infrastructure/server/protocol`.
-- [Client Transport](./client-transport.md) — `buildClientTls` from `src/client/tcp/connection` and `ClientTlsOptions` type.
-- [Configuration & Entrypoint](./configuration.md) — `loadConfigFile`, `resolveServerConfig`, `bootServer`, and `resolveToken` (`src/client/resolveToken.ts`).
-- [S3 Backup](./backup-s3.md) — `S3BackupManager` for the local `backup` command.
-- [Webhooks, Events & Job Logs](./webhooks-and-events.md) — `WEBHOOK_EVENTS` from `src/domain/types/webhook` for `webhook add` event validation.
-- [TCP Server Command Handlers](./tcp-server-handlers.md) — the actual handlers for every `cmd` the CLI emits.
+- [TCP Wire Protocol & Framing](./tcp-protocol.md): `FrameParser`, `FrameParser.frame()`, `FrameSizeError` from `src/infrastructure/server/protocol`.
+- [Client Transport](./client-transport.md): `buildClientTls` from `src/client/tcp/connection` and `ClientTlsOptions` type.
+- [Configuration & Entrypoint](./configuration.md): `loadConfigFile`, `resolveServerConfig`, `bootServer`, and `resolveToken` (`src/client/resolveToken.ts`).
+- [S3 Backup](./backup-s3.md): `S3BackupManager` for the local `backup` command.
+- [Webhooks, Events & Job Logs](./webhooks-and-events.md): `WEBHOOK_EVENTS` from `src/domain/types/webhook` for `webhook add` event validation.
+- [TCP Server Command Handlers](./tcp-server-handlers.md): the actual handlers for every `cmd` the CLI emits.
 
 External / runtime:
 
@@ -69,13 +48,13 @@ External / runtime:
 
 ### Exported functions
 
-- `main(): Promise<void>` — entry point; runs only under `import.meta.main` (`src/cli/index.ts:95`, `:149`).
+- `main(): Promise<void>`: entry point; runs only under `import.meta.main` (`src/cli/index.ts:101`, `:155`).
 - `parseGlobalOptions(): { options: GlobalOptions; commandArgs: string[] }` (`src/cli/globalOptions.ts`, re-exported by `index.ts`).
-- `executeCommand(command: string, args: string[], options: ClientOptions): Promise<void>` (`src/cli/client.ts:181`).
+- `executeCommand(command: string, args: string[], options: ClientOptions): Promise<void>` (`src/cli/client.ts:189`).
 - `clientTimeoutFor(cmd: Record<string, unknown>): number` (`src/cli/client.ts:47`).
 - `formatOutput(response, command, asJson, subcommand?): string` and `formatError(message, asJson): string` (`src/cli/output.ts:6`, `:17`).
 - Pure `renderHelp`/`renderServerHelp`/`renderPushHelp`/`renderCronAddHelp`/`renderVersion` plus compatible `print*` wrappers (`src/cli/help.ts`).
-- Command builders: `buildCoreCommand`, `buildJobCommand`, `buildQueueCommand`, `buildDlqCommand`, `buildCronCommand`, `buildWorkerCommand`, `buildWebhookCommand`, `buildRateLimitCommand`, `buildMonitorCommand`, and the backup runners `isBackupCommand` / `executeBackupCommand` / `runDoctor` / `runServer`.
+- Command builders: `buildCoreCommand`, `buildJobCommand`, `buildQueueCommand`, `buildDlqCommand`, `buildCronCommand`, `buildWorkerCommand`, `buildWebhookCommand`, `buildRateLimitCommand`, `buildMonitorCommand`, and the local/server runners `isBackupCommand` / `executeBackupCommand` / `runDoctor` / `runHealthcheck` / `runServer`.
 - Shared helpers + `CommandError` in `src/cli/commands/types.ts`: `requireArg`, `parseJsonArg`, `parseNumberArg`, `parseBigIntArg`.
 - Input-boundary helpers in the same module: `parseBooleanArg` and
   `withoutOptionTerminator` and `splitSubcommand`; `healthEndpoint(host, port)` in
@@ -106,23 +85,24 @@ The CLI itself emits no HTTP; it maps verbs to TCP commands (`src/cli/commandRou
 | `concurrency set`/`clear`               | `SetConcurrency` / `ClearConcurrency`                 |
 | `stats` / `metrics` / `health` / `ping` | `Stats` / `Prometheus` / `Stats` / `Ping`             |
 
-`health` reuses `Stats` and lets the formatter render it (`src/cli/commands/monitor.ts:13`). When a `--token` is set, an `Auth` command is sent first on the same socket (`src/cli/client.ts:199`).
+`health` reuses `Stats` and lets the formatter render it (`src/cli/commands/monitor.ts:13`). When a `--token` is set, an `Auth` command is sent first on the same socket (`src/cli/client.ts:208-219`).
 
 ### Commands handled locally (no TCP `cmd`)
 
-- `version` → client version + HTTP `/health` probe at TCP-port + 1 (`src/cli/index.ts:44-53`).
-- `doctor` → HTTP `/health` diagnostics (`src/cli/index.ts:56-65` → `runDoctor`).
-- `backup now|create|list|restore|status` → `S3BackupManager` directly (`src/cli/index.ts:68-91`).
-- bare `bunqueue` / `start` / a leading `-flag` → server mode via `runServer` (`src/cli/index.ts:122-125`).
+- `healthcheck [url]` → shell-free HTTP `/health` probe (`src/cli/index.ts:46-48` → `runHealthcheck`).
+- `version` → client version + HTTP `/health` probe at TCP-port + 1 (`src/cli/index.ts:50-60`).
+- `doctor` → HTTP `/health` diagnostics (`src/cli/index.ts:62-72` → `runDoctor`).
+- `backup now|create|list|restore|status` → `S3BackupManager` directly (`src/cli/index.ts:74-98`).
+- bare `bunqueue` / `start` / a leading `-flag` → server mode via `runServer` (`src/cli/index.ts:128-132`).
 
 ## Data Models
 
 The CLI is schemaless on the wire: every command is a plain `Record<string, unknown>` carrying a `cmd` discriminator, and every response is a `Record<string, unknown>` with an `ok: boolean`. See [data-model](../data-model.md) for the canonical Job shape.
 
 - `GlobalOptions` (`src/cli/globalOptions.ts`): `{ host: string; port: number; token?: string; tls?: boolean | { rejectUnauthorized?: boolean; caFile?: string }; json: boolean; help: boolean; version: boolean }`.
-- `ClientOptions` (`src/cli/client.ts:15`): `{ host; port; token?; tls?; json }`.
-- `SocketData` (`src/cli/client.ts:29`): `{ frameParser: FrameParser; resolve; reject }` — one outstanding request per socket.
-- `BackupCommandResult` (`src/cli/commands/backup.ts:11`): `{ success: boolean; message: string; data?: unknown }`.
+- `ClientOptions` (`src/cli/client.ts:17`): `{ host; port; token?; tls?; json }`.
+- `SocketData` (`src/cli/client.ts:31`): `{ frameParser: FrameParser; resolve; reject }`: one outstanding request per socket.
+- `BackupCommandResult` (`src/cli/commands/backup.ts:16`): `{ success: boolean; message: string; data?: unknown }`.
 
 Job fields the formatter reads (`src/cli/output/jobs.ts`): `id`, `queue`, `state`, `priority`, `attempts`/`maxAttempts`, `data`, `progress`, `createdAt`, `startedAt`, `completedAt`, `runAt`, `error`. Because the server-side Job carries no explicit `state`, `deriveJobState` infers it from timestamps (`completed`/`active`/`delayed`/`waiting`) and falls back to `'unknown'` for the ambiguous cases: retries exhausted without completion, or no timestamps at all (`src/cli/output/jobs.ts:4-19`).
 
@@ -141,9 +121,9 @@ Done by hand (not `parseArgs`) so unknown/subcommand flags survive into `command
   builders remove only the first terminator, preserving a later literal `--`.
   A terminator before a family subcommand is carried into that subcommand's
   arguments, so `job -- log <id> --json` still writes the literal `--json` text.
-- `-t`/`--token` is global **except** after `pull` and `job wait`, where `-t` is that subcommand's `--timeout` and is passed through (`commandOwnsShortT`, `:120`, `:136`).
-- TLS flags: `--tls`, `--tls-no-verify`, `--tls-ca <file>` / `--tls-ca=<file>`; `--tls-cert`/`--tls-key` are server flags and pass through (`applyTlsFlag`, `:65`). `--tls-no-verify` or `--tls-ca` imply TLS (`buildTlsOption`, `:104`).
-- Attached short flags that shadow a global letter (e.g. `-p10`, `-Hfoo`) are warned about because `strict:false` downstream would silently mis-parse them (`warnAmbiguousAttachedShort`, `:195`).
+- `-t`/`--token` is global **except** after `pull` and `job wait`, where `-t` is that subcommand's `--timeout` and is passed through (`commandOwnsShortT`, `:132-134`, `:144`).
+- TLS flags: `--tls`, `--tls-no-verify`, `--tls-ca <file>` / `--tls-ca=<file>`; `--tls-cert`/`--tls-key` are server flags and pass through (`applyTlsFlag`, `:87-120`). `--tls-no-verify` or `--tls-ca` imply TLS (`buildTlsOption`, `:122-130`).
+- Attached short flags that shadow a global letter (e.g. `-p10`, `-Hfoo`) are warned about because `strict:false` downstream would silently mis-parse them (`warnAmbiguousAttachedShort`, `:184-191`).
 - Flag-consumers refuse to swallow a following `-flag` as their value (host/token/ca warn instead; `-p`/`--port` reports a missing value, see below).
 - **Port:** `-p`/`--port <n>` and `--port=<n>` are parsed after the loop with the rule of the mode: a client command needs 1-65535, server mode follows `--tcp-port` (0-65535, 0 = OS-assigned) because the value is re-injected as `--tcp-port`. The env grammar applies (`6789.5` and `+6789` are 6789). On a client command `1e4`, `-1`, `abc`, `99999` and a missing value (`--port` at the end, `-p --json`) throw a `ConfigError` naming the flag as typed (`Invalid -p: "abc" (expected a whole number between 1 and 65535)`), printed as one `Fatal error:` line; before, each warned and connected to 6789, which may be a different server. On `start`, a value that is not a port (`abc`, `70000`, missing) is dropped with a warning, as in 2.9.10, and the server port (TCP_PORT or 6789) applies; a misread (`1e4`) is an error. An empty value (`--port=`, `-p ''`) means "not given", as in 2.9.10: the env or default port applies; `--host=` likewise.
 - Port/host fall back to env when not explicit: a client command's port comes from `TCP_PORT ?? BUNQUEUE_TCP_PORT ?? BQ_TCP_PORT` (`resolveEnvPort`; an empty `TCP_PORT` means 6789 and hides the aliases). A value that is not a port warns and uses 6789, as in 2.9.10 (`Warning: Invalid env port "tcp://10.96.0.12:6789" (BUNQUEUE_TCP_PORT: expected a whole number between 1 and 65535). Using 6789.`): Kubernetes injects `BUNQUEUE_TCP_PORT=tcp://<ip>:<port>` for a Service named `bunqueue-tcp`, which must not break every client command. In server mode the env port is the server's and is validated by `resolveServerConfig` instead. Host via `HOST`→`BUNQUEUE_HOST`→`BQ_HOST`. Token via `resolveToken` (`--token`→`BQ_TOKEN`→`BUNQUEUE_TOKEN`).
@@ -151,29 +131,29 @@ Done by hand (not `parseArgs`) so unknown/subcommand flags survive into `command
 
 ### 2. Dispatch (`main`, `src/cli/index.ts`)
 
-`--version`/`--help` short-circuit first. Then: server mode → `runServer`; `version`/`doctor`/`backup` → local handlers; otherwise → `executeCommand`. Command-specific help is printed for `push`/`cron` when `--help` follows the verb (`:351`). Top-level `try/catch` prints `Error: <msg>` and exits 1.
+`--version`/`--help` short-circuit first. Then: server mode → `runServer`; `healthcheck`/`version`/`doctor`/`backup` → local handlers; otherwise → `executeCommand`. `helpFor` (`src/cli/index.ts:32-37`) prints command-specific help for `start`, `push`, and `cron` when `--help` follows the verb. Top-level `main().catch` (`src/cli/index.ts:156-169`) prints `Fatal error: <message>` (or `{ ok: false, error }` under `--json` via `emitLocalOutput`) and exits 1.
 
 With `--json`, global/command help, both version forms, doctor, healthcheck, backup, and
 fatal local errors all pass through `emitLocalOutput`: one ANSI-free JSON
 document on exactly one stream, with the historical exit code preserved.
 
-### 3. Client execution (`executeCommand`, `src/cli/client.ts:181`)
+### 3. Client execution (`executeCommand`, `src/cli/client.ts:189`)
 
-1. **Build first, connect second** — `buildCommand` runs before any socket is opened, so unknown commands and parse errors are reported without a reachable server (`:190`). Unknown command → exit 1.
-2. `connect()` opens `Bun.connect` (TLS wrapped if `buildClientTls` returns a value), with a 5s connection timeout (`:171`).
-3. If a token is present, send `{ cmd:'Auth', token }`; non-`ok` → "Authentication failed" exit 1 (`:199`).
+1. **Build first, connect second**: `buildCommand` runs before any socket is opened, so unknown commands and parse errors are reported without a reachable server (`:199-203`). Unknown command → exit 1.
+2. `connect()` opens `Bun.connect` (TLS wrapped if `buildClientTls` returns a value), with a 5s connection timeout (`:180-184`).
+3. If a token is present, send `{ cmd:'Auth', token }`; non-`ok` → "Authentication failed" exit 1 (`:208-219`).
 4. Send the command with a deadline from `clientTimeoutFor` (base 30s; only `PULL`/`WaitJob` add the server-side `timeout` + 10s network buffer). An omitted `WaitJob` timeout uses the broker's 30s default, giving the client 40s; an explicit 30s timeout receives the same allowance. The deadline is armed with `safeTimeout`, so a long-poll `--timeout` above 2^31 - 1 ms reaches the server and the CLI prints the server's own range error (for example `timeout must be at most 60000`); a native timer used to overflow and report `Command timeout` after about 1 ms (`test/repro-server-runtime-cli-timeout.test.ts`). One in-flight request per socket: `socket.data.resolve/reject` is a single slot, set before the framed msgpack is written and cleared when the response or error settles.
-5. Response handling: `!ok` → `formatOutput` to stderr, exit 1. Two false-success guards: `WaitJob` + `completed:false` → "Job not completed within timeout" exit 1 (`:228`); `GetState` + `state:'unknown'` → "Job not found" exit 1 (`:234`). Otherwise print formatted output to stdout.
-6. `RegisterWorker` prints a stderr warning that the registration is transient and dies with the CLI process (`:245`).
+5. Response handling: `!ok` → `formatOutput` to stderr, exit 1. Two false-success guards: `WaitJob` + `completed:false` → "Job not completed within timeout" exit 1 (`:236-239`); `GetState` + `state:'unknown'` → "Job not found" exit 1 (`:242-245`). Otherwise print formatted output to stdout.
+6. `RegisterWorker` prints a stderr warning that the registration is transient and dies with the CLI process (`:253-258`).
 7. `finally` closes the socket.
 
-### 4. Output (`formatOutput` → `formatSuccess`, `src/cli/output.ts:6`, `src/cli/output/success.ts:65`)
+### 4. Output (`formatOutput` → `formatSuccess`, `src/cli/output.ts:6`, `src/cli/output/success.ts:68`)
 
-`--json` returns `JSON.stringify(response, null, 2)` of the raw response (pretty-printed, no unwrapping). Otherwise `unwrap` flattens a `{ data: {...} }` envelope (`src/cli/output/success.ts:14-24`), then `formatSuccess` checks `id`→"Job created" (only for `push`) and `ids`→verb chosen by command+subcommand first, then a collection cascade picks a renderer: job / jobs-table (DLQ-aware) / workers / webhooks / crons / dlqJobs / logs / stats / counts / queues, then the remaining scalar shapes (`workerId`, `webhookId`, `cron`, `state`, `result`, `progress`, `paused`, `count`, `metrics`), falling back to `OK` (`src/cli/output/success.ts:65-120`). The subcommand is extracted with the same marker-aware helper used for dispatch, so legacy batch-ID replies retain "Drained"/"Cleaned"/"Retried"/"Purged" labels even after a family marker (`queue -- drain <queue>` or `dlq -- retry <queue>`).
+`--json` returns `JSON.stringify(response, null, 2)` of the raw response (pretty-printed, no unwrapping). Otherwise `unwrap` flattens a `{ data: {...} }` envelope (`src/cli/output/success.ts:14-24`), then `formatSuccess` checks `id`→"Job created" (only for `push`) and `ids`→verb chosen by command+subcommand first, then a collection cascade picks a renderer: job / jobs-table (DLQ-aware) / workers / webhooks / crons / dlqJobs / logs / stats / counts / queues, then the remaining scalar shapes (`workerId`, `webhookId`, `cron`, `state`, `result`, `progress`, `paused`, `count`, `metrics`), falling back to `OK` (`src/cli/output/success.ts:68-124`). The subcommand is extracted with the same marker-aware helper used for dispatch, so legacy batch-ID replies retain "Drained"/"Cleaned"/"Retried"/"Purged" labels even after a family marker (`queue -- drain <queue>` or `dlq -- retry <queue>`).
 
-### 5. Server mode (`runServer`, `src/cli/commands/server.ts:138`)
+### 5. Server mode (`runServer`, `src/cli/commands/server.ts:221`)
 
-Parse CLI flags (`parseCliFlags`) → `loadConfigFile(configPath)` → `applyCliFlags` (CLI wins over file config) → `resolveServerConfig` → `bootServer`. Port flags are parsed by `parsePortFlagLeniently` (`src/config/cliFlags.ts`) with the rule of their env var and config key (`SETTINGS`, `src/config/settings.ts`). As in 2.9.10, a value that is not a port (`abc`, `70000`, `-5`, no value) prints `Warning: Invalid TCP port "abc" (--tcp-port: expected a whole number between 0 and 65535). Using default 6789.` and uses 6789 / 6790 (over the env and the file); a misread (`1e4`, which `parseInt` read as port 1; `6789abc`) stops startup naming the flag. String flags go through `requireFlagValue`, and `--auth-tokens` then through `parseTokenList` (`src/config/auth.ts`, the `AUTH_TOKENS` rule); a string flag given without a value (`parseArgs` yields `true`) stops startup. Before, `--completed-retention-ms` without a value became a 1 ms retention (`Number(true)`). `--max-completed-jobs` and `--completed-retention-ms` keep their 2.9.10 reading (`storageFlag`): `Number()` (`1e5` is 100000), and an invalid value (`0`, `-1`, `abc`) prints `Warning: Invalid completed-job retention "-1" (--completed-retention-ms: expected a whole number >= 0). Ignoring it.` and the file or env value applies. An empty value (`--tcp-port=`, `--http-port=`, `--host=`, `--config=`, `--max-completed-jobs=`, `--completed-retention-ms=`) means "not given", as in 2.9.10; `--data-path=`, `--auth-tokens=`, `--tls-cert=` and `--tls-key=` stay errors (an empty value would silently open other data or weaken security).
+Parse CLI flags (`parseCliFlags`) → `loadConfigFile(configPath)` → `applyCliFlags` (CLI wins over file config) → `resolveServerConfig` → `bootServer`. Port flags are parsed by `parsePortFlagLeniently` (`src/config/cliFlags.ts`) with the rule of their env var and config key (`SETTINGS`, `src/config/settings.ts`). As in 2.9.10, a value that is not a port (`abc`, `70000`, `-5`, no value) prints `Warning: Invalid TCP port "abc" (--tcp-port: expected a whole number between 0 and 65535). Using default 6789.` and uses 6789 / 6790 (over the env and the file); a misread (`1e4`, which `parseInt` read as port 1; `6789abc`) stops startup naming the flag. String flags go through `requireFlagValue`, and `--auth-tokens` then through `parseTokenList` (`src/config/auth.ts`, the `AUTH_TOKENS` rule); a string flag given without a value (`parseArgs` yields `true`) stops startup. Before, `--completed-retention-ms` without a value became a 1 ms retention (`Number(true)`). The four numeric storage flags (`--max-completed-jobs`, `--completed-retention-ms`, `--removed-result-retention-ms`, and `--max-removed-results`) keep their 2.9.10 reading (`storageFlag`): `Number()` (`1e5` is 100000). `0` is rejected only for `--max-completed-jobs` (`min: 1`), while `>= 0` applies to `--completed-retention-ms`, `--removed-result-retention-ms`, and `--max-removed-results`; an invalid value (such as `-1` or `abc`, or `0` on `--max-completed-jobs`) prints a warning (for example `Warning: Invalid completed-job retention "-1" (--completed-retention-ms: expected a whole number >= 0). Ignoring it.`) and the file or env value applies. An empty value (`--tcp-port=`, `--http-port=`, `--host=`, `--config=`, `--max-completed-jobs=`, `--completed-retention-ms=`, `--removed-result-retention-ms=`, `--max-removed-results=`) means "not given", as in 2.9.10; `--data-path=`, `--auth-tokens=`, `--tls-cert=` and `--tls-key=` stay errors (an empty value would silently open other data or weaken security).
 
 ### 6. Doctor (`src/cli/commands/doctor.ts`)
 
@@ -185,7 +165,7 @@ Doctor and version health URLs bracket a bare IPv6 host such as `::1`; already
 bracketed literals remain usable. Endpoint display and transport URL construction
 are separate, so a healthy IPv6 listener is not misreported as unreachable.
 
-### 7. Backup (`executeBackupCommand`, `src/cli/commands/backup.ts:21`)
+### 7. Backup (`executeBackupCommand`, `src/cli/commands/backup.ts:26`)
 
 Reads the server's config file (`--config`/`-c <file>`, else discovered
 `bunqueue.config.{ts,js,mjs}` in the working directory). The data path resolves as
@@ -207,6 +187,29 @@ Restore also rejects unsupported short-option clusters before argument parsing;
 an embedded `f` in a token such as `-xf=false` cannot authorize the destructive
 boundary. A key literally named `false` can be written before `--force` or after
 the explicit positional terminator.
+
+### 8. Healthcheck (`runHealthcheck`, `src/cli/commands/healthcheck.ts`)
+
+`healthcheck [url]` is the shell-free production container probe. It defaults to
+`http://127.0.0.1:<HTTP_PORT>/health`, with `HTTP_PORT` read through the server's own
+setting (`SETTINGS.httpPort`: the server's env grammar, default 6790), so a value the
+server accepts, such as `" 6790"`, is never a broken probe URL; it must be 1-65535,
+since 0 (OS-assigned) cannot be probed. It accepts HTTP/HTTPS only, rejects
+redirects, enforces a five-second deadline, and requires both a successful HTTP
+status and a JSON object with `status: "healthy"`. It exits 0 and prints `healthy`
+on success; otherwise it exits 1 with a generic message that omits response data
+and credentials (an invalid `HTTP_PORT` is named: `Health check failed: Invalid
+HTTP_PORT: "abc" (...)`). It never opens a database or starts a broker. The command
+does not resolve server config files or start flags; pass an explicit URL when
+those override the listener. TLS certificate verification remains enabled.
+With `--json`, the same probe emits one JSON document: `{ "ok": true,
+"status": "healthy" }` on stdout for success, or an `ok: false` error on stderr
+for failure. Probe URLs, credentials, and response payloads are not included in
+failure diagnostics.
+Because this probe uses HTTP only, global TCP host/port/token/TLS settings and
+their parser warnings are ignored for `healthcheck`, including malformed unused
+TCP environment values. They cannot precede or contaminate its JSON result.
+See [Docker images](./docker-images.md) for the packaging and publication gates.
 
 ## Executable CLI invariant register
 
@@ -262,7 +265,7 @@ registry, help, fixture matrix, E2E behavior, and this document in one change.
 
 ## Concurrency & Locking
 
-No server-side locks are taken by the CLI process — it is a client. The only
+No server-side locks are taken by the CLI process, as it is a client. The only
 client-side concurrency invariant is **one outstanding request per socket**:
 `SocketData.resolve/reject` is a single slot, set before `write` and cleared on
 the first frame, timeout, or close. The server gives each TCP connection an
@@ -287,17 +290,17 @@ handoff so a later one-shot CLI invocation can `ack`/`fail` that delivered job.
 - **DLQ metadata**: text listing prefers each authoritative DLQ entry's `error`
   and `enteredAt` over the raw job's fields, keeping the original failure and its
   timestamp visible. Legacy jobs-only replies retain their existing fallback.
-- **Exit codes**: `0` success; `1` generic failure (unknown command, `!ok`, auth fail, timeout, `WaitJob` not completed, `GetState` unknown); `2` when a `CommandError` (bad arguments/JSON) escapes (`src/cli/client.ts:254`). Doctor/backup compute their own codes.
-- **TLS mismatch hint**: a plaintext client reading a TLS handshake parses garbage as an absurd frame size; `FrameSizeError` is caught and rephrased to suggest `--tls`/`--tls-ca`/`--tls-no-verify` (`src/cli/client.ts:96`).
-- **Connect rejection path**: `Bun.connect` may reject directly (TLS handshake refused) instead of firing `connectError`; that promise rejection is surfaced rather than waiting out the 5s timeout (`:163`).
-- **Long-poll deadline**: only `PULL`/`WaitJob` extend the client timeout; for other commands a `timeout` field means something else (e.g. job execution timeout) and must not stretch the client wait (`:43`).
-- **Argument validation** (`CommandError`, exit 2): `push` enforces `delay >= 0`, `max-attempts >= 1`, `timeout > 0`; `job progress` requires 0–100; `cron add` requires `queue`+`data`+(`schedule`|`every`), rejects `every <= 0`, and **omits** `maxLimit` when `0` so the server stores "unlimited" (sending 0 would mark the cron already exhausted, `src/cli/commands/cron.ts:88`); `webhook add` validates events against `WEBHOOK_EVENTS` and the URL protocol; rate-limit/concurrency require positive limits.
+- **Exit codes**: `0` success; `1` generic failure (unknown command, `!ok`, auth fail, timeout, `WaitJob` not completed, `GetState` unknown); `2` when a `CommandError` (bad arguments/JSON) escapes TCP command execution (`src/cli/client.ts:262`). For local commands, `healthcheck` exits `0` when healthy and `1` on failure (`src/cli/commands/healthcheck.ts:43,59`), `backup` errors (including `CommandError`) exit `1` (`src/cli/index.ts:74-98`), and `doctor` computes its own exit code.
+- **TLS mismatch hint**: a plaintext client reading a TLS handshake parses garbage as an absurd frame size; `FrameSizeError` is caught and rephrased to suggest `--tls`/`--tls-ca`/`--tls-no-verify` (`src/cli/client.ts:105-119`).
+- **Connect rejection path**: `Bun.connect` may reject directly (TLS handshake refused) instead of firing `connectError`; that promise rejection is surfaced rather than waiting out the 5s timeout (`:172-177`).
+- **Long-poll deadline**: only `PULL`/`WaitJob` extend the client timeout; for other commands a `timeout` field means something else (e.g. job execution timeout) and must not stretch the client wait (`:47-56`).
+- **Argument validation** (`CommandError`, exit 2): `push` enforces `delay >= 0`, `max-attempts >= 1`, `timeout > 0`; `job progress` requires 0–100; `cron add` requires `queue`+`data`+(`schedule`|`every`), rejects `every <= 0`, and **omits** `maxLimit` when `0` so the server stores "unlimited" (sending 0 would mark the cron already exhausted, `src/cli/commands/cron.ts:87-95`); `webhook add` validates events against `WEBHOOK_EVENTS` and the URL protocol; rate-limit/concurrency require positive limits.
 - **Integer grammar**: numeric fields accept signed base-10 JavaScript safe integers only. Leading zeroes remain compatible, `-0` canonicalizes to `0`, and unsafe/enormous values fail before connecting. Job IDs remain opaque lossless strings.
 - **JSON positional data**: negative JSON primitives are protected from `parseArgs` option tokenization, so flag order around queue/data does not change meaning.
 - **Object-key safety**: `__proto__`, `__proto_`, `constructor`, and `prototype` remain distinct own properties through TCP and SQLite. The rare safe decode path uses `Object.defineProperty`, so decoding cannot mutate `Object.prototype`.
-- **Job IDs are passed as strings** (`parseBigIntArg`) so UUIDs, numeric, and custom IDs all work; the server parses them (`src/cli/commands/types.ts:46-52`).
+- **Job IDs are passed as strings** (`parseBigIntArg`) so UUIDs, numeric, and custom IDs all work; the server parses them (`src/cli/commands/types.ts:66-72`).
 - **Transient worker registration**: `worker register` over the CLI is gone the instant the process exits (TCP close auto-unregisters); its stderr warning directs users to a long-lived process using the SDK `Worker` class. The broker's `start` command does not load a processor.
-- **Invalid server response**: a frame that fails `unpack` rejects with "Invalid response from server" (`:121`).
+- **Invalid server response**: a frame that fails `unpack` rejects with "Invalid response from server" (`:132`).
 - **Color policy** (`colorEnabled`, `src/shared/colorSupport.ts`), shared by CLI results (`style.ts`), `--help`, `doctor` and the server startup banner: a non-empty `FORCE_COLOR` wins (`0`/`false` force color off, anything else on, even on a pipe and over `NO_COLOR`, as Node.js resolves the two); otherwise any non-empty `NO_COLOR` (https://no-color.org) or `TERM=dumb` disables color; otherwise color only on a TTY. Before, CLI results honoured only `NO_COLOR=1`, and help, doctor and the banner always wrote ANSI, into pipes and log files too. `--json` output never contains color.
 - **No retry/reconnect**: unlike the SDK pool, the one-shot CLI does not retry a failed connection or resend on a dropped socket.
 
@@ -311,7 +314,7 @@ Client-affecting env vars / flags (defaults in parentheses):
 - `--tls` / `--tls-ca <file>` / `--tls-no-verify` (plaintext by default).
 - `--json` (off), `--help`/`-h`, `--version`/`-v`.
 - `NO_COLOR` (any non-empty value) disables ANSI output; `FORCE_COLOR` forces it (`0`/`false` force it off); `TERM=dumb` disables it.
-- Connection timeout 5000 ms (`src/cli/client.ts:171-176`); command timeout has a 30000 ms base (`src/cli/client.ts:44-48`).
+- Connection timeout 5000 ms (`src/cli/client.ts:180-184`); command timeout has a 30000 ms base (`src/cli/client.ts:47-56`).
 - `backup` uses the server's config-file discovery, storage selection and backup precedence described in the Backup section above.
 
 Server-start flags (`bunqueue start`, merged over `bunqueue.config.ts`, CLI

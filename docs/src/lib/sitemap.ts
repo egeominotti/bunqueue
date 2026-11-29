@@ -22,19 +22,23 @@ export function documentationSitemap(lastmodForUrl: (url: string) => string | un
       // MCP, workflow, benchmarks, comparison, use-cases, and entry points for new readers.
       else if (
         url.match(
-          /^\/(guide\/(mcp|workflow|benchmarks|comparison|use-cases|simple-mode|sdks|migration))\//
+          /^\/(guide\/(mcp|workflow|benchmarks|bullmq-benchmark|comparison|use-cases|simple-mode|sdks|migration))\//
         )
       ) {
         item.priority = 0.9;
         item.changefreq = ChangeFreqEnum.WEEKLY;
       }
-      // Core SDK docs and the hand-written API pages - high priority
-      else if (url.match(/^\/(guide\/(queue|worker|flow|server|cron|dlq)|api)\//)) {
+      // Academy video course, dashboard, and core SDK/server/API docs - high priority
+      else if (
+        url.match(
+          /^\/(academy|guide\/(queue|worker|flow|server|cron|dlq|dashboard|databases|deployment|production|tls)|api)\//
+        )
+      ) {
         item.priority = 0.8;
         item.changefreq = ChangeFreqEnum.WEEKLY;
       }
-      // Advanced guides, integrations, performance - medium priority
-      else if (url.match(/^\/(guide\/|architecture\/)/)) {
+      // Advanced guides, integrations, performance, and API reference index - medium priority
+      else if (url.match(/^\/(guide\/|architecture\/|reference\/)/)) {
         item.priority = 0.7;
         item.changefreq = ChangeFreqEnum.MONTHLY;
       }

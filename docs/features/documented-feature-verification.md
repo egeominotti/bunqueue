@@ -4,11 +4,14 @@ This is the traceability matrix for the Queue, Worker, Cron, DLQ, and Flow
 guides.
 Every row names executable functional evidence for both supported broker paths:
 a real TCP client connected to a fresh broker and the in-process embedded
-runtime. `test/documented-feature-coverage.test.ts` prevents a guide section or
-one side of its evidence from disappearing silently.
+runtime. `test/documented-feature-coverage.test.ts` guards the Queue, Worker,
+Cron, and DLQ script tables so a guide section or one side of its evidence
+cannot disappear silently, while the Flow guides are proved by
+`test/docs-flow-guide/`.
 
 For the thirteen Queue guide sections, `test/docs-queue-snippets.test.ts` also
-accounts for all 33 language groups and all 243 fenced examples. It rejects
+accounts for all 33 language groups and all 244 fenced examples (231 tabbed and
+13 standalone). It rejects
 lexically invalid TypeScript alternatives and guards the documented distinction
 between custom job IDs and TTL deduplication keys. Native parser checks cover
 the exact TypeScript, Python, PHP, Go, Rust, Elixir, and shell fences during the
@@ -16,7 +19,8 @@ documentation audit; the functional suites below remain the real-broker proof.
 
 ## Per-page executable proof
 
-`test/docs-queue-guide/` and `test/docs-worker-guide/` hold one suite per guide
+`test/docs-queue-guide/`, `test/docs-worker-guide/`, `test/docs-cron-guide/`,
+`test/docs-dlq-guide/`, and `test/docs-flow-guide/` hold one suite per guide
 page. Each suite runs that page's own snippets and behavioural claims against a
 real broker in both runtimes (embedded manager and a fresh TCP server on an
 ephemeral port), sharing `test/docs-guide-support.ts` and the `CoreE2eHarness`.
@@ -98,7 +102,7 @@ the summary parser both runners use for per-file counts (see
 | Deduplication | `test-unique-jobs.ts`, `test-dedup-tcp.ts` | `test-unique-jobs.ts` |
 | Querying Jobs | `test-query-operations.ts` | `test-query-operations.ts` |
 | Control & Maintenance | `test-queue-control.ts`, `test-bullmq-queue-methods.ts` | `test-queue-control.ts`, `test-bullmq-queue-methods.ts` |
-| Progress, Logs & Dependencies | `test-job-progress.ts`, `test-job-dependencies.ts`, `test-runtime-results.ts` | `test-job-progress.ts`, `test-job-dependencies.ts`, `test-runtime-results.ts` |
+| Progress, Logs & Dependencies | `test-job-progress.ts`, `test-job-dependencies.ts` | `test-job-progress.ts`, `test-job-dependencies.ts` |
 | Rate Limits & Concurrency | `test-rate-limiting.ts`, `test-concurrency.ts` | `test-rate-limiting.ts`, `test-concurrency.ts` |
 | Rate Limiting in Depth | `test-rate-limit-window-parity.ts` | `test-rate-limit-window-parity.ts` |
 | Job Groups | `test-job-groups.ts` | `test-job-groups.ts` |
@@ -114,7 +118,7 @@ the summary parser both runners use for per-file counts (see
 | Overview | `test-basic-operations.ts` | `test-basic-operations.ts` |
 | Concurrency & Batching | `test-concurrency.ts`, `test-batch-operations.ts` | `test-concurrency.ts`, `test-batch-operations.ts` |
 | The Job Object | `test-job-progress.ts`, `test-job-management.ts` | `test-job-progress.ts`, `test-job-advanced-methods.ts` |
-| Events | `test-job-lifecycle-events.ts`, `test-queue-events.ts` | `test-queue-events.ts`, `test-job-progress.ts` |
+| Events | `test-job-lifecycle-events.ts` | `test-queue-events.ts`, `test-job-progress.ts` |
 | Errors & Retries | `test-retry-backoff.ts`, `test-timeout.ts` | `test-retry-backoff.ts`, `test-timeout.ts` |
 | Lifecycle & Shutdown | `test-worker-lifecycle-parity.ts`, `test-graceful-shutdown.ts` | `test-worker-lifecycle-parity.ts` |
 | Heartbeats & Locks | `test-stall-detection.ts`, `test-long-running-timeout.ts` | `test-stall-detection.ts`, `test-timeout.ts` |

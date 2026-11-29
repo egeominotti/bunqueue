@@ -137,7 +137,7 @@ docker run -d -p 6789:6789 -p 6790:6790 \
 
 PostgreSQL storage needs a 2.9 image or newer: a 2.8.x image ignores the
 variables above and starts in memory or SQLite mode without an error. Confirm
-the tag you pin exists — a release whose pipeline did not complete pushes no
+the tag you pin exists: a release whose pipeline did not complete pushes no
 image, and `2.9.0` is one such gap. `docker buildx imagetools inspect
 ghcr.io/egeominotti/bunqueue:<tag>` prints the digest a rollout should pin.
 

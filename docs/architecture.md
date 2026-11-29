@@ -75,14 +75,14 @@ Producers ──add()──┐                          ┌──process()──
 
 | Choice                                   | Where                                                                                                                                                                                                              | Why                                                                                                                                                                                                                                                                      |
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Bun runtime** (`>=1.4.0`)              | [`package.json:164`](../package.json)                                                                                                                                                                              | Native, fast TCP/TLS sockets (`Bun.listen`), bundled SQLite, `Bun.randomUUIDv7()` for time-ordered IDs, `Bun.s3` for backups, single-binary `bun build --compile`. The codebase is Bun-only and guards against Node at import (`src/require-bun.ts`, `src/bun-only.ts`). |
+| **Bun runtime** (`>=1.4.0`)              | [`package.json:181-182`](../package.json)                                                                                                                                                                          | Native, fast TCP/TLS sockets (`Bun.listen`), bundled SQLite, `Bun.randomUUIDv7()` for time-ordered IDs, `Bun.s3` for backups, single-binary `bun build --compile`. The codebase is Bun-only and guards against Node at import (`src/require-bun.ts`, `src/bun-only.ts`). |
 | **`bun:sqlite`**                         | [`src/infrastructure/persistence/sqlite/state.ts`](../src/infrastructure/persistence/sqlite/state.ts)                                                                                                              | Embedded, zero-config, ACID durability with no separate process. WAL mode lets readers and the writer run concurrently. Avoids the operational weight of Redis/Postgres for a single-node queue.                                                                         |
 | **Bun `SQL` + PostgreSQL 16–18**         | [`src/infrastructure/persistence/postgres/`](../src/infrastructure/persistence/postgres)                                                                                                                           | Optional server-only multi-broker coordination. PostgreSQL is the source of truth; row/advisory locks, `SKIP LOCKED`, database-clock leases, and durable events provide distributed ownership without adding a JavaScript database dependency.                           |
 | **Bun `cron`**                           | [`src/infrastructure/scheduler/cronParser.ts`](../src/infrastructure/scheduler/cronParser.ts)                                                                                                                      | Native five-field calendar, timezone and DST evaluation. A small seconds-field adapter preserves bunqueue's documented six-field syntax without an external parser.                                                                                                      |
 | **MessagePack** (`msgpackr`)             | [`src/shared/msgpack.ts`](../src/shared/msgpack.ts), [`src/shared/msgpackByteViews.ts`](../src/shared/msgpackByteViews.ts) (with `msgpackByteViewRewrite.ts`, `msgpackProbe.ts`), [`src/infrastructure/persistence/sqliteSerializer.ts`](../src/infrastructure/persistence/sqliteSerializer.ts) | Compact binary storage and wire format. The shared hybrid decoder keeps the fast common path while preserving dangerous-looking JSON keys as safe own properties. The encoder writes a non-byte TypedArray or `DataView` as a `bin` of its own bytes. |
 | **Native TCP + TLS**                     | [`src/infrastructure/server/tcp.ts`](../src/infrastructure/server/tcp.ts), [`src/config/resolve.ts`](../src/config/resolve.ts)                                                                                     | Length-prefixed binary frames over `Bun.listen` give ~100k+ ops/s without an HTTP/serialization tax. TLS is the same socket with `tls: { certFile, keyFile }`; partial cert/key fails fast at startup, and `SIGHUP` reloads a renewed pair live.                         |
 | **One runtime npm dependency**           | [`package.json`](../package.json)                                                                                                                                                                                  | Only `msgpackr` ships at runtime; `@modelcontextprotocol/sdk` is an **optional** peer needed only for the MCP binary. Cron and PostgreSQL use Bun's built-ins.                                                                                                           |
-| **4-ary heaps / queue-local skip-lists** | [`src/shared/minHeap.ts:2`](../src/shared/minHeap.ts), [`src/domain/queue/priorityQueue.ts:56`](../src/domain/queue/priorityQueue.ts), [`src/domain/queue/temporalIndex.ts`](../src/domain/queue/temporalIndex.ts) | 4-ary branching improves cache locality vs binary heaps; one skip-list per queue orders cleanup candidates, with a reverse job-ID index for direct deletion. A compacting 4-ary min-heap tracks delayed jobs.                                                            |
+| **4-ary heaps / queue-local skip-lists** | [`src/shared/minHeap.ts:2`](../src/shared/minHeap.ts), [`src/domain/queue/priorityQueue.ts:21-22`](../src/domain/queue/priorityQueue.ts), [`src/domain/queue/temporalIndex.ts`](../src/domain/queue/temporalIndex.ts) | 4-ary branching improves cache locality vs binary heaps; one skip-list per queue orders cleanup candidates, with a reverse job-ID index for direct deletion. A compacting 4-ary min-heap tracks delayed jobs.                                                            |
 
 ## Layered Architecture
 
@@ -190,7 +190,7 @@ do not re-poll in a tight loop.
   `finally`, closing cleanup races for single, batch, and atomic-flow pushes.
   Queue destruction records a tombstone while such ownership exists; the final
   release reconciles the name against the post-destruction projection.
-- **`infrastructure/`** — The ten-line `SqliteStorage` façade composes focused
+- **`infrastructure/`**: The seven-line `SqliteStorage` façade composes focused
   lifecycle, job, query, mutation, flow, control and record capabilities under
   `persistence/sqlite/`; persistence contracts live in `persistence/types/`.
   `sqlite/admission.ts` applies terminal-generation retirement and dependency-
@@ -251,8 +251,8 @@ do not re-poll in a tight loop.
   exhaustive TCP traversal (`queryTcpPages.ts`); see
   [Client SDK: Queue](./features/client-queue-sdk.md). Each facade transparently
   targets embedded or TCP where its contract permits it. Their public entry
-  files are deliberately tiny façades: `Queue` is 27 lines and `Worker` /
-  `SandboxedWorker` are four lines each. Runtime behavior is grouped under each
+  files are deliberately tiny façades: `Queue` is 27 lines, `Worker` is 9 lines,
+  and `SandboxedWorker` is 4 lines. Runtime behavior is grouped under each
   component's `runtime/` directory, while contracts live in its `types/`
   directory.
   QueueEvents and Worker stall notifications share a focused dedicated TCP
@@ -413,7 +413,7 @@ cache and event projection, never the distributed lock authority. See
 The TCP and HTTP servers are thin adapters: both decode a request into a command
 and call the shared `handleCommand` dispatcher against the single `QueueManager`
 instance created in `bootServer()`
-([`src/infrastructure/server/bootstrap.ts:126`](../src/infrastructure/server/bootstrap.ts)).
+([`src/infrastructure/server/bootstrap.ts:145-147`](../src/infrastructure/server/bootstrap.ts)).
 See [TCP Server Handlers](./features/tcp-server-handlers.md) and
 [HTTP / REST / SSE / WebSocket API](./features/http-api.md).
 
@@ -441,7 +441,7 @@ writers.
 
 **(b) Standalone SQLite server (TCP + HTTP).** `bunqueue start` (or bare `bunqueue`) boots
 both transports, S3 backup, the cloud agent, the stats interval, and graceful
-shutdown ([`bootstrap.ts:73`](../src/infrastructure/server/bootstrap.ts)). Many
+shutdown ([`bootstrap.ts:97`](../src/infrastructure/server/bootstrap.ts)). Many
 clients connect over TCP `:6789` / HTTP `:6790`. Trade-off: a network hop and
 msgpack encode/decode per op, but a single source of truth and full observability.
 
@@ -689,11 +689,11 @@ The canonical pattern is **read the bare index first, then take the lock**:
 
 ```ts
 const completed = completedJobs.has(id); // cheap read, no lock
-const shard = await shards[idx].acquire(); // RWLock write guard
+const guard = await shardLocks[idx].acquireWrite(); // RWLock write guard
 try {
-  /* mutate shard state */
+  /* mutate shards[idx] state */
 } finally {
-  shard.release();
+  guard.release();
 }
 ```
 
@@ -713,7 +713,7 @@ deadline. See [Concurrency & Locking](./features/concurrency-and-locking.md).
 `SqliteStorage` ([`src/infrastructure/persistence/sqlite.ts`](../src/infrastructure/persistence/sqlite.ts))
 is created only when a `dataPath` is configured; otherwise bunqueue runs purely
 in-memory. The database opens with performance PRAGMAs
-([`schema.ts:7`](../src/infrastructure/persistence/schema.ts)):
+([`schema.ts:8`](../src/infrastructure/persistence/schema.ts)):
 `journal_mode = WAL`, `synchronous = NORMAL`, `cache_size = -64000` (64 MB),
 `temp_store = MEMORY`, `mmap_size = 256 MB`, `busy_timeout = 5000`. WAL lets readers
 proceed during the writer's flush.
@@ -788,8 +788,8 @@ proceed during the writer's flush.
 
 Persisted tables: `jobs`, `flow_failures`, `dependency_completions`,
 `completed_job_counts`, `job_results`, `dlq`, `cron_jobs`, `queue_state`,
-`queue_events`, `queue_metrics_meta`, `queue_metric_buckets` (plus
-`migrations` and `migration_progress` bookkeeping) — see
+`group_state`, `queue_events`, `queue_metrics_meta`, `queue_metric_buckets` (plus
+`migrations` and `migration_progress` bookkeeping); see
 [Persistence](./features/persistence.md) and [`./data-model.md`](./data-model.md).
 
 ### PostgreSQL multi-broker path
@@ -1238,11 +1238,15 @@ against on-disk SQLite) and asserts hard invariants — not just "it ran".
 
 - [Test Isolation and Reproducibility](./testing.md) — Pinned test image, parallel disposable unit/TCP/embedded containers, per-file TCP server and SQLite isolation, container resource time series, per-test/file timing KPIs, anomaly reports, CI equivalence, cleanup guarantees, and native-only benchmarks.
 - [Documented Feature Verification](./features/documented-feature-verification.md) — Shared TCP/embedded contracts under `scripts/shared/`; workflow scenarios separate graph, control, recovery, operators and observers, while DLQ/stall contracts own their maintenance fixtures and cleanup.
+- [Documented Guide and Core Engine Audit](./features/documented-guide-audit.md): Executable contracts across 38 public Queue, Worker, Cron, DLQ, and Flow guide pages run against real embedded SQLite and dynamic-port TCP SQLite brokers.
 - [Agent Harness](./agents/README.md) — How coding agents work in the repository: `CLAUDE.md`/`AGENTS.md` routing pages with the mandatory gates, the `feature_list.json`/`progress.md` state files, the `session-handoff.md` template, the `./init.sh` startup check, the `test/agent-harness-*.test.ts` contract (which also checks that the sandbox test image carries the harness files), and the agent reference pages under `docs/agents/`.
+- [Agent Harness Reliability](./features/agent-harness.md): Contributor gate verdicts, sandbox reporting and cleanup, CI watching, and OrbStack Machine process/resource ownership helpers.
 - [Documentation Tooling](./features/documentation-tooling.md) — Shared docs UI and homepage onboarding (including the `HomeLedger.astro` queue simulation, `HomeDockerQuickstart.astro` for Docker variant selection, `HomeAcademy.astro` and the `/academy/` page for the bunqueue Academy video course, `HomeDashboard.astro` for the web dashboard and `HomeUsedBy.astro` for public projects using bunqueue), Astro data checks, current API-reference SEO and sitemap generation, and the Open Graph rendering pipeline.
 - [Core Public API End-to-End Matrix](./features/core-public-api-e2e.md) — Compiler-discovered exact coverage of every callable Queue/Worker/Job/Cron/DLQ/Flow/Workflow facade method in every applicable mode, plus the TCP-only connection pool, without test doubles.
 - [Benchmarking and Performance Evidence](./features/benchmarks.md) — Native measurement contract, evidence levels, runner catalogue, Workflow Engine single/scale harnesses, persistence labels, protocol-cap handling, integrity requirements, and publication checklist.
 - [Model-Based Queue Verification](./features/model-based-testing.md) — `fast-check` command model against a real broker and SQLite, with layered invariants, shrinking, deterministic replay, dependency flows, limiters, and crash recovery.
+- [Production Readiness End-to-End Test](./features/production-readiness-testing.md): Company-style durable mixed workload over real TCP and SQLite with concurrent workers, retries, DLQ, idempotency, health/metrics checks, and broker restarts.
+- [MCP Evaluation](./features/mcp-evaluation.md): Offline functional MCP task harness, scenario fixtures, deterministic driver, backend-verified grading, and complete catalog descriptor byte measurements.
 
 ### Core engine & data structures
 
@@ -1286,6 +1290,7 @@ against on-disk SQLite) and asserts hard invariants — not just "it ran".
 - [Client SDK: Queue](./features/client-queue-sdk.md) — Producer-side BullMQ-style Queue<T> SDK that transparently drives embedded (in-process QueueManager) and TCP (msgpack-over-pool) backends.
 - [Client SDK: Worker (& sandboxed)](./features/client-worker-sdk.md) — BullMQ-style consumer worker that pulls jobs (embedded or TCP), runs the user processor, and reports ack/fail — plus a process-isolated SandboxedWorker variant.
 - [Public API Completeness](./features/public-api-completeness.md) — Exact audit of missing and partial public methods, embedded/TCP parity boundaries, DLQ Job factory wiring, and the per-method regression/E2E contract.
+- [Canonical Client Parity](./features/client-runtime-parity.md): Shared `src/client` build for `bunqueue-client` across Bun, Node, and Deno, with manifest verification, exact declaration checks, and differential history tests.
 - [Polyglot SDK Quality Contract](./features/polyglot-sdks.md) — Shared production invariants, audited core-feature parity matrix, known semantic gaps, telemetry contract, and isolated six-language release gate.
 - [Rust Client SDK](./features/rust-sdk.md) — Standalone synchronous Queue, bounded-thread Worker, FlowProducer, rustls transport, and shared conformance driver.
 - [Elixir Client SDK](./features/elixir-sdk.md) — OTP-native Queue, concurrent Worker, FlowProducer, verified TLS transport, structured telemetry, and shared conformance driver.
@@ -1298,11 +1303,13 @@ against on-disk SQLite) and asserts hard invariants — not just "it ran".
 - [Worker Registry & Management](./features/workers-management.md) — Server-side in-memory registry of connected workers tracking liveness, queues, concurrency, and per-worker job counters; backs skipIfNoWorker crons and dashboard/HTTP/CLI worker visibility.
 - [Stats, Metrics & Monitoring](./features/stats-and-monitoring.md) — Read-only aggregation of queue depth counts, cumulative counters, bounded per-queue labels, standard process/build/connection collectors, S3 backup outcomes and latency histograms, exposed via TCP Stats/Metrics/Prometheus/Ping, HTTP /stats /metrics /prometheus /health /dashboard, and the periodic stats log.
 - [S3 Backup](./features/backup-s3.md) — Periodic gzip-compressed, SHA-256-checksummed SQLite snapshots to S3-compatible storage with deterministic retention. Offline restore validates its candidate, recovers the original WAL/journal, then atomically replaces the database.
+- [Docker Images](./features/docker-images.md): Multi-variant production container packaging (Alpine, Debian, Debian slim, distroless), health checks, native image verification, attestations, and release publication flow.
 - [bunqueue Cloud Dashboard Integration](./features/cloud-integration.md) — Opt-in agent that pushes full server telemetry snapshots to the bunqueue.io dashboard over HTTP and receives whitelisted remote commands over WebSocket.
 
 ### Interfaces & configuration
 
-- [Native MCP Server](./features/mcp-server.md) — Exposes bunqueue to AI agents via the bunqueue-mcp binary over MCP stdio (default) or the opt-in Streamable HTTP transport (bearer auth, Host/Origin checks, one server per session), registering 79 primary tools, 5 resources, and 3 prompts backed by either an embedded QueueManager or a remote TCP server; opt-in toolset disclosure, confirmation of guarded calls, SystemOne decision models (Jev, Clef, Clef-flash, Kev 9B, Laya, DiffusionGemma Jev) and 3 workflow-engine tools (list/inspect executions, deliver signals).
+- [Native MCP Server](./features/mcp-server.md): Exposes bunqueue to AI agents via the `bunqueue-mcp` binary over MCP stdio (default) or the opt-in Streamable HTTP transport (bearer auth, Host/Origin checks, one server per session), registering 79 primary tools, 5 read-only resources, 2 scoped resource templates, and 3 prompts backed by either an embedded QueueManager or a remote TCP server; opt-in toolset disclosure, confirmation of guarded calls, SystemOne decision models (Jev, Clef, Clef-flash, Kev 9B, Laya, DiffusionGemma Jev) and 3 workflow-engine tools (list/inspect executions, deliver signals).
+- [Optional Agent Integrations](./features/agent-integrations.md): Provider-independent `bunqueue/agents` helpers (`src/agents/`) for normalized turn consumption, structural Claude message mapping, bounded SQLite progress journaling, and external-effect tracking.
 - [CLI](./features/cli.md) — The bunqueue executable: boots the server or acts as a thin one-shot TCP client that maps CLI verbs to msgpack protocol commands and renders responses.
 - [Configuration & Entrypoint](./features/configuration.md) — Config layer and process entrypoint: resolves and validates CLI/config-file/env/default precedence into typed config (an invalid setting stops startup, naming it), dispatches the bunqueue executable, and provides the Logger, VERSION, and Bun-only runtime guards.
 

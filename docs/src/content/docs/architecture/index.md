@@ -23,7 +23,7 @@ head:
     <div class="bq-diag-flow">
       <div class="bq-diag-cell">Queue.add() <i>TcpPool</i></div>
       <div class="bq-diag-arrow">→</div>
-      <div class="bq-diag-cell">Worker.process() <i>TcpPool</i></div>
+      <div class="bq-diag-cell">Worker(queue, processor) <i>TcpPool</i></div>
     </div>
   </div>
   <div class="bq-diag-arrow">↓ msgpack over TCP :6789</div>
@@ -31,7 +31,7 @@ head:
     <span class="bq-diag-group-label">server layer</span>
     <div class="bq-diag-group">
       <span class="bq-diag-group-label">QueueManager · memory / SQLite</span>
-      <div class="bq-diag-layer bq-diag-accent">N shards <i>auto-detected: Shard 0, Shard 1, ... Shard N</i></div>
+      <div class="bq-diag-layer bq-diag-accent">N shards <i>auto-detected: Shard 0, Shard 1, ... Shard N-1</i></div>
       <div class="bq-diag-row">
         <div class="bq-diag-cell">jobIndex</div>
         <div class="bq-diag-cell">completedJobs</div>
@@ -93,6 +93,7 @@ head:
 | [Data Structures](/architecture/data-structures/)     | Core algorithms and complexities                            |
 | [TCP Protocol](/architecture/tcp-protocol/)           | Wire format and commands                                    |
 | [Cron Scheduler](/architecture/cron-scheduler/)       | Event-driven scheduling, timezone support, persistence      |
+| [Model-Based Testing](/architecture/model-based-testing/) | Stateful fast-check verification against TCP and SQLite |
 
 ## Key Design Decisions
 
@@ -196,4 +197,5 @@ Acquire in order to prevent deadlocks:
 - [SQLite or PostgreSQL](/guide/databases/) - Storage selection and multi-broker guarantees
 - [Core Data Structures](/architecture/data-structures/) - Skip lists, heaps, and LRU caches
 - [Cron Scheduler](/architecture/cron-scheduler/) - Event-driven scheduling internals
+- [Model-Based Testing](/architecture/model-based-testing/) - Stateful fast-check verification and crash recovery
   :::

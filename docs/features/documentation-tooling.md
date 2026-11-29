@@ -33,7 +33,7 @@ Astro's optional image backend and is kept patched.
   drops only Rolldown's `MODULE_LEVEL_DIRECTIVE` warning for the dead
   `"use astro:head-inject"` directive that Astro 7.3 still adds to every MDX
   `?astroPropagatedAssets` module. Remove the filter once Astro stops emitting
-  that directive. `src/content/i18n/en.json` is an intentionally empty
+  that directive. `docs/src/content/i18n/en.json` is an intentionally empty
   Starlight UI-string override. Starlight always queries an `i18n`
   collection. Under Astro 7 a missing collection logs "collection i18n does
   not exist or is empty" on every build, because Starlight's `console.warn`
@@ -42,8 +42,12 @@ Astro's optional image backend and is kept patched.
   `.sl-menu-button` that opens the `#starlight__sidebar` popover. The
   `<starlight-menu-button>` wrapper, its `aria-expanded` attribute and the
   `data-mobile-menu-expanded` body attribute no longer exist. Style the open
-  state with `.sl-menu-button:has(~ :popover-open)`. While the drawer is open,
-  Starlight marks `.main-frame` as `inert`.
+  state with `.sl-menu-button:has(~ :popover-open)`. `docs/src/styles/custom.css`
+  pins `--sl-menu-button-size: 2.5rem` (40px) with centered flex layout below
+  `50rem`, `min-width`/`min-height: 40px` on `.sl-menu-button` and
+  `.header a.site-title`, and `margin-inline-end: 3.25rem` on
+  `:root[data-has-sidebar] .header-cta-mobile` so the compact CTA stays clear of
+  the toggle. While the drawer is open, Starlight marks `.main-frame` as `inert`.
 - **Sidebar width.** Starlight 0.39+ sets `scrollbar-gutter: stable` on the
   sidebar pane. With the site's classic 8px `::-webkit-scrollbar`, Chromium
   would reserve that width permanently and wrap longer labels, so
@@ -129,10 +133,10 @@ validation images invoke these same scripts.
 ## Generated API reference
 
 `bun run docs:api` generates the current minor's TypeDoc tree from every public
-package entry point. TypeDoc reads `tsconfig.typedoc.json` so the optional MCP
-export is included even though the production type-check configuration excludes
-that subtree. Private and protected implementation members stay out of the
-published surface.
+package entry point. TypeDoc reads `tsconfig.typedoc.json`, which extends the
+root `tsconfig.json` over `src/**/*` (matching production type-checking, which
+already includes `src/mcp`). Private and protected implementation members stay
+out of the published surface.
 
 Generation treats warnings as errors. A type reachable from a public signature
 must either be documented through a real entry point or listed as a deliberate
@@ -207,10 +211,29 @@ already required by the test suite.
 
 ## Homepage onboarding
 
-The homepage at `docs/src/content/docs/index.mdx` opens with the cross-language
-value proposition, presents the bunqueue Academy video course, introduces the
-web dashboard, shows public projects that use bunqueue, and then reaches the
-quickstart before storage or advanced features.
+The homepage at `docs/src/content/docs/index.mdx` renders sections in
+developer-onboarding order:
+`HomeHero` (two-column hero with the value proposition, release pill, synced
+one-click copyable install bar, interactive Bun/Node.js/Python/Go code preview
+card from `firstJob.ts`, and the four-mode `HomeSetupMatrix` covering Embedded
+Memory, Embedded SQLite, Server + SQLite, and Server + PostgreSQL),
+`HomeHowItWorks` (the interactive 3D isometric `HomeIsoBlueprint` with
+switchable `HomeIsoServer`, `HomeIsoEmbedded`, and `HomeIsoCluster` topologies
+projected via `docs/src/lib/iso.ts`, clickable subsystem highlighting and HUD
+inspector, plus the live simulated `HomeLedger` and simulator link),
+`HomeCapabilities` (interactive six-pillar feature explorer with verified code
+examples plus the four-stage job lifecycle strip),
+`#quickstart` (the full three-step server/embedded quickstart for all eight
+runtimes),
+`HomeScale` (storage path from `:memory:` through SQLite to PostgreSQL with
+progressive 3D isometric `HomeIsoStorage` sculptures plus BullMQ migration
+notes),
+`HomeBenchmarks` (measured bunqueue vs BullMQ comparisons),
+`HomeDashboard` (the web dashboard),
+`HomeAgents` (opt-in MCP agent features),
+`HomeAcademy` (the bunqueue Academy video course),
+`HomeUsedBy` (public projects using bunqueue), and
+`HomeDetails` (FAQs with `FAQPage` JSON-LD and the closing CTA).
 Its existing `#quickstart` anchor opens with a segmented switch between two
 paths, each laid out as three numbered steps joined by a connector line: the
 explanation sits in a left column (sticky on wide screens) and the commands and
@@ -222,9 +245,9 @@ worker, and "See it work" with the expected worker output. The Bun embedded path
 sets `embedded: true` on both clients. The SQLite server example binds to
 loopback and explicitly enables persistence; the embedded example describes its
 ephemeral default. Every command and program of both paths comes from one
-module, `src/data/firstJob.ts` (install command, files and run command per
+module, `docs/src/data/firstJob.ts` (install command, files and run command per
 runtime, plus the Docker and Bun CLI server commands and the health check), and
-is rendered by `components/FirstJobCode.astro`; `HomeDockerQuickstart.astro`
+is rendered by `docs/src/components/FirstJobCode.astro`; `HomeDockerQuickstart.astro`
 builds its Docker variants from the same module. `/guide/quickstart/` renders the
 same examples at its top, so the header's "Get started" and the homepage's "Run
 your first job" lead to identical, tested files, and the README's quickstart
@@ -242,11 +265,26 @@ README's Bun and Node.js examples, or the `bunqueue-client` README's quick start
 (Docker and Bun CLI server commands, health check, Node.js file), drift from the
 module.
 
-`components/home/HomeHero.astro` owns the headline ("Add a background job in
-one language. Process it in another.", which keeps the primary keyword in the
-H1), the MIT link, two "New" announcements that jump to the `#academy` and `#agents`
-sections, the two calls to action and the three included-with-bunqueue facts.
-`HomeLedger.astro` renders the hero's simulated `orders` queue: five jobs, each
+`docs/src/components/home/HomeHero.astro` owns the headline ("Background jobs
+without Redis. Embed in Bun, or serve any language.", which keeps the primary
+keyword in the H1), the MIT link, a single dynamic "New" announcement pill
+linking to the latest release blog post (`/${latestRelease.id}/`, selected from
+`blog/bunqueue-v*` by semver order), the synced one-click copyable install bar,
+the calls to action, the interactive Bun/Node.js/Python/Go code preview card
+backed by `docs/src/data/firstJob.ts`, and the four-column facts strip.
+`docs/src/components/home/HomeHowItWorks.astro` embeds the interactive 3D
+isometric architecture blueprint (`HomeIsoBlueprint.astro`, styled in
+`docs/src/styles/home-iso.css` and `docs/src/styles/home-iso-blueprint.css`)
+with switchable Standalone Server (`HomeIsoServer.astro`), Embedded in Bun
+(`HomeIsoEmbedded.astro`), and Multi-Broker PostgreSQL (`HomeIsoCluster.astro`)
+scenes computed via pure 30-degree isometric projection in
+`docs/src/lib/iso.ts`, clickable subsystem highlighting, and `HomeLedger.astro`.
+`docs/src/components/home/HomeScale.astro` renders three progressive isometric
+infrastructure sculptures (`HomeIsoStorage.astro`) for `:memory:`, SQLite WAL,
+and multi-broker PostgreSQL alongside BullMQ migration notes.
+`docs/src/components/home/HomeCapabilities.astro` provides the interactive
+six-pillar capability explorer and the four-stage job lifecycle strip.
+`HomeLedger.astro` renders the simulated `orders` queue: five jobs, each
 added from one client language and processed by a worker in another, move
 through `waiting`, `delayed`, `active`, `retry` and `completed`. The
 server-rendered snapshot already shows every state, so it is the picture that
@@ -262,26 +300,35 @@ content. The rows are decorative (`aria-hidden`) and carry `data-nosnippet`, so
 simulated job names never appear in search snippets; the caption states that
 the data is simulated and stays indexable.
 
-`HomeAcademy.astro`, directly below the hero (anchor `#academy`), presents
+`docs/src/components/home/HomeBenchmarks.astro`, directly below the hero,
+presents the bunqueue vs BullMQ on Redis benchmark charts from
+`docs/src/data/benchmark-vs-bullmq.json` (generated by
+`bench/vs-bullmq/src/export.ts`, never edited by hand), showing in-memory
+headline ratios and per-unit comparison charts against BullMQ's faster runtime
+for each metric, with links to `/guide/bullmq-benchmark/` for full durable-store
+tables. Its styles live in `docs/src/styles/home-benchmarks.css`.
+
+`docs/src/components/home/HomeAcademy.astro`, below `HomeBenchmarks.astro`
+(anchor `#academy`), presents
 bunqueue Academy, the free video course on the `@bunqueue` YouTube channel: the
 60-second overview (episode 00) in a player beside the copy, counters derived
 from the episode data (episodes out, total running time, episodes still to
 come), calls to action for `/academy/` and the YouTube playlist, a grid of the
 released lessons linking to their `/academy/#episode-NN` anchors, and a
-"Coming next" row. Its styles live in `styles/home-academy.css`.
+"Coming next" row. Its styles live in `docs/src/styles/home-academy.css`.
 
-Every episode is declared once in `src/data/academy.ts`: number, title, topic,
+Every episode is declared once in `docs/src/data/academy.ts`: number, title, topic,
 summary, the guide it follows and, once public, its YouTube video ID and running
 time. An episode without a `videoId` is announced as coming soon and never
 embedded. Publishing an episode means adding its `videoId` and `duration`, an
 `uploadDate` when it differs from `ACADEMY_UPLOAD_DATE` (the structured-data
-default), and its thumbnail as a local 960x540 JPEG in `public/academy/NN.jpg`
+default), and its thumbnail as a local 960x540 JPEG in `docs/public/academy/NN.jpg`
 (episode number, zero-padded); nothing checks the thumbnail at build time.
-The `/academy/` page (`content/docs/academy.mdx`, linked as "Video Course" in
+The `/academy/` page (`docs/src/content/docs/academy.mdx`, linked as "Video Course" in
 the sidebar and as "Academy" in the header) renders the full list through
-`components/academy/AcademyCourse.astro`, which also emits `ItemList` +
+`docs/src/components/academy/AcademyCourse.astro`, which also emits `ItemList` +
 `VideoObject` structured data for the released episodes.
-`components/academy/GuideEpisode.astro` places an episode under the hero of the
+`docs/src/components/academy/GuideEpisode.astro` places an episode under the hero of the
 guide it follows (introduction, queue, worker, cron, DLQ and flow overviews) and
 renders nothing until that episode has a `videoId`. On `/guide/quickstart/` the
 episode follows the first job instead, as "Prefer to watch?", so the first
@@ -346,8 +393,11 @@ simulator's own width (the `sim` container): the side panel sits beside the
 board only when all five lanes still fit, and lanes scroll inside the board on
 phones. Speed and queue selections use `aria-pressed`, the last scenario run is
 `aria-current` (scenarios are one-shot actions), the event log is
-`role="log"` without live announcements (it updates several times a second), and
-reduced motion turns off the chip entry and shard flash animations.
+`role="log"` without live announcements (it updates several times a second),
+`transport.css` and `activity.css` size `.speed-btn`, `.scenario-chip`, and
+`.worker-stats .btn-xs` for touch and mobile/tablet viewports (`max-width: 64rem`
+and `pointer: coarse`), and reduced motion turns off the chip entry and shard
+flash animations.
 
 `HomeDashboard.astro`, below the agents section, introduces the separately
 released [bunqueue dashboard](https://github.com/egeominotti/bunqueue-dashboard):
@@ -394,26 +444,35 @@ named volume and an HTTP readiness check. Starlight's Code component supplies
 copy controls. The Bun CLI remains available in its own tab. Moving image tags
 are identified explicitly; deployment guidance recommends a version or digest.
 
-Homepage styles are scoped through `.bq-home`. `styles/home.css` defines the
-tokens, including one color per job state for dark and light themes, the type
-scale and the hero; `styles/home-ledger.css` styles the simulation;
-`styles/home-setup.css` covers section intros and shared setup elements
-(connection facts, notes, callouts, tabs); `styles/home-quickstart.css` covers
-the quickstart steps, the segmented mode switch, the base-image pills and the
-expected-output panel;
-`styles/home-sections.css` covers projects, lifecycle, storage, migration, FAQ
-and closing; `styles/home-academy.css` covers the Academy section and
-`styles/home-dashboard.css` the dashboard section;
-`styles/home-responsive.css` holds the tablet and phone layouts.
-The h1 and h2 headings use the self-hosted Bricolage Grotesque at 75% width
-(its `wdth.css` axis file is imported by `HomeHero.astro`, and
-`components/Head.astro` preloads the latin width-axis file on the homepage only
-so the headline does not reflow when the font arrives); h3 headings keep its
-normal width. Body copy inherits Starlight's Inter, IBM Plex Mono is reserved
-for job data and code, and the pink identity marks the active state and
-primary actions. Internal links carry no arrow; the "Source on GitHub" button
-and the GitHub dependents link carry `↗`. Lists styled without markers keep
-`role="list"` so VoiceOver still announces them as lists.
+Homepage styles are scoped through `.bq-home`. `docs/src/styles/home.css`
+defines the tokens, including one color per job state for dark and light themes,
+the type scale, the two-column hero grid and the facts strip;
+`docs/src/styles/home-hero-code.css` styles the quick-install bar and hero code
+preview card; `docs/src/styles/home-setup-matrix.css` styles the four-mode
+installation and storage matrix (`HomeSetupMatrix.astro`);
+`docs/src/styles/home-how.css` styles the blueprint section and ledger wrapper; `docs/src/styles/home-capabilities.css`
+styles the six-pillar interactive capability explorer;
+`docs/src/styles/home-ledger.css` styles the
+simulation; `docs/src/styles/home-benchmarks.css` styles the vs-BullMQ benchmark
+section; `docs/src/styles/home-setup.css` covers section intros and shared setup
+elements (connection facts, notes, callouts, tabs);
+`docs/src/styles/home-quickstart.css` covers the quickstart steps, the segmented
+mode switch (`min-height: 44px` tabs), the base-image pills (`min-height: 36px`,
+`38px` below `1023px`), the step language tabs (`min-width: 44px`,
+`min-height: 42px` below `1023px`), and the expected-output panel;
+`docs/src/styles/home-sections.css` covers projects, lifecycle, storage,
+migration, FAQ and closing; `docs/src/styles/home-academy.css` covers the
+Academy section, `docs/src/styles/home-agents.css` the AI Agents section, and
+`docs/src/styles/home-dashboard.css` the dashboard section;
+`docs/src/styles/home-responsive.css` holds the tablet and phone layouts.
+Both homepage and documentation pages use `@fontsource/inter` throughout
+(`--home-display: 'Inter'`, `font-stretch: normal`, tight negative tracking
+`-0.035em` on homepage `h1`/`h2`), so hierarchy comes from size and weight;
+`@fontsource/ibm-plex-mono` is reserved for job data and code, and the pink
+identity marks the active state and primary actions. Internal links carry no
+arrow; the "Source on GitHub" button and the GitHub dependents link carry `↗`.
+Lists styled without markers keep `role="list"` so VoiceOver still announces
+them as lists.
 
 The shared footer also states the distinction between engine and client runtimes.
 The generated homepage social card uses its page title and a free/open-source
@@ -423,7 +482,7 @@ theme tokens, visible focus states and reduced-motion rules cover both themes.
 The two setup choices fit without horizontal scrolling on narrow screens.
 
 `test/docs-homepage-snippets.test.ts` reads the first-job examples from
-`src/data/firstJob.ts` and compiles each TypeScript program as an independent
+`docs/src/data/firstJob.ts` and compiles each TypeScript program as an independent
 virtual module against the real public engine and network-client exports. This catches missing job payload types and
 API drift without duplicating the examples. The unit validation image includes
 the TypeScript SDK source subtree and its README for that check; it does not copy
@@ -446,6 +505,11 @@ It also gives every current reference page `og:image` and `twitter:image`
 Historical reference trees retain their generated `noindex, follow` metadata;
 the hosting configuration only adds `noindex` to raw Markdown mirrors.
 `docs/src/lib/sitemap.ts` owns sitemap priorities and real Git modification dates.
+`docs/src/components/Head.astro` emits canonical, Open Graph, explicit Twitter
+(`twitter:title`, `twitter:description`, guarded so frontmatter entries are not
+duplicated), `BlogPosting` (`Organization` publisher, `inLanguage: 'en'`), and
+`BreadcrumbList` JSON-LD (covering all 11 indexable section hubs and omitted on
+`404`).
 
 `docs/vercel.json` sets `trailingSlash: true`, so a page URL without its slash
 answers with a 308 redirect to the canonical URL instead of a duplicate 200;
@@ -467,41 +531,50 @@ and verifies historical exclusion. See
 
 ## Shared documentation interface
 
-`styles/docs-theme.css`, imported last by `Header.astro` together with the
-width axis of Bricolage Grotesque, sets the documentation's look: a translucent
-header; page titles and H2s in the homepage's condensed Bricolage Grotesque
-(`font-stretch: 75%`), without the hero eyebrow and with the title in one color;
+`docs/src/styles/docs-theme.css`, imported last by
+`docs/src/components/Header.astro`, sets the documentation's look: a translucent
+header; page titles and section headings in Inter (`font-stretch: normal`,
+tight negative tracking `-0.032em` on page titles), without the hero eyebrow and
+with the title in one color;
 inline code as a neutral chip; callouts with one thin border and a faint wash in
 the homepage's job-state colors (note = delayed, tip = completed, caution =
 retry, danger = failed), plus `--docs-state-waiting` and `--docs-state-active`
 so diagrams can show every job state; a header row with no labels hidden; tabs,
 steps, pagination, the sidebar and the table of contents marking the current
-item with a pink rail. Every rule in `docs-theme.css` and `docs-reading.css` that
+item with a pink rail; and under `@media (hover: none), (pointer: coarse)`,
+permanently visible `44px × 44px` Expressive Code copy buttons for touch
+devices. Every rule in `docs-theme.css` and `docs-reading.css` that
 styles headings, paragraphs, links, inline code or tables inside
 `.sl-markdown-content` skips `.not-content` blocks, as Starlight's own Markdown
 styles do, so widgets such as the queue simulator keep their own typography;
 `test/docs-theme-not-content.test.ts` fails on any such rule without the
 exclusion. Code blocks are configured in `docs/ec.config.mjs`, not in
-`astro.config.mjs`: GitHub dark/light themes on the docs surface, shell blocks
+`docs/astro.config.mjs`: GitHub dark/light themes on the docs surface, shell blocks
 without the terminal window frame, and file names on a tab underlined in pink.
 They live there because their theme-aware style functions are not
 JSON-serializable and the `<Code>` component (used by `FirstJobCode.astro`)
-loads its options from that file. `inlineFirstJobCode` in `src/lib/llms-full.ts`
+loads its options from that file. `inlineFirstJobCode` in
+`docs/src/lib/llms-full.ts`
 expands `<FirstJobCode>`, the shared server commands and string-literal inline
 code into Markdown for `/llms-full.txt` and every page's Markdown twin
 (`/<slug>.md`, the "View Markdown" link), so those carry the code itself
 (`test/docs-llms-full.test.ts`).
 
-`Header.astro` owns the header links (Academy, AI Agents, Dashboard and Blog);
-`MobileMenuFooter.astro` repeats them in the mobile drawer, so a new header link
-belongs in both. "vs BullMQ" lives in the sidebar's Start Here group and the
-footer, the simulator in Resources and the footer, and `llms.txt`, which is for
-AI tools, in the footer's Docs column next to the MCP server.
+`docs/src/components/Header.astro` owns the header links (Academy, AI Agents,
+Dashboard and Blog); `docs/src/components/MobileMenuFooter.astro` repeats them
+in the mobile drawer, so a new header link belongs in both. Tablet header
+navigation is coordinated in `docs/src/styles/docs-navigation.css`: `.header .nav-links`
+is hidden in the `50rem`–`63.99rem` band and restored from `64rem` (`64rem`–`72rem`
+uses compact header grid tracks and `0.7rem` gaps). "vs BullMQ" lives in the
+sidebar's Start Here group and the footer, the simulator in Resources and the
+footer, and `llms.txt`, which is for AI tools, in the footer's Docs column next
+to the MCP server.
 
-The sidebar (`astro.config.mjs`) is organized for a first-time reader in 11
+The sidebar (`docs/astro.config.mjs`) is organized for a first-time reader in 11
 groups: Start Here (Quick Start first, with a "1 min" badge, then Introduction,
-Installation, the video course, Simple Mode, use cases, BullMQ migration and
-comparison, FAQ), Queue, Worker, Cron, Retries & Flows (Cron & Schedulers, Dead
+Installation, the video course, Simple Mode, use cases, BullMQ migration,
+bunqueue vs BullMQ comparison, Benchmark vs BullMQ (`/guide/bullmq-benchmark/`),
+and FAQ), Queue, Worker, Cron, Retries & Flows (Cron & Schedulers, Dead
 Letter Queue and Flow Producer as subgroups), Workflow Engine, AI Agents (MCP
 server and the agent integrations), SDKs & Integrations, Run in Production,
 Examples (the PostgreSQL multi-broker pages as a subgroup), Reference (with
@@ -527,7 +600,7 @@ it before pages with a custom hero. The homepage owns its single visible H1.
 Custom hero pages receive a visible `#_top` focus target so the skip link and
 overview anchor do not lead into Starlight's hidden title panel.
 
-`src/lib/rehypeTableLabels.ts`, registered as a rehype plugin on the Markdown
+`docs/src/lib/rehypeTableLabels.ts`, registered as a rehype plugin on the Markdown
 processor (MDX inherits it), copies each column header's text onto the cells
 below it as `data-label` and gives the table explicit ARIA roles. Below 600px
 `docs-tables.css` turns every such table into one card per row: the first cell
@@ -539,10 +612,9 @@ the roles keep the table announced as a table. Tables with more than 40 rows
 stay tables that scroll sideways rather than a hundred cards.
 
 Paragraphs, lists, block quotes and definition lists in guides are capped at
-`56ch`. With Inter at 16px a `ch` (the width of "0") is about 10.1px while an
-average character of body text is about 7.5px, so the cap holds about 75
-characters per line; code blocks, tables, asides and diagrams keep the full
-column.
+`66ch` (`--docs-measure: 66ch` in `docs/src/styles/docs-theme.css`), holding
+about 70–75 characters of Inter per line; code blocks, tables, asides and
+diagrams keep the full column.
 
 `DocsTables.astro` wraps authored tables in scroll regions without changing
 their table semantics. Only overflowing regions become focusable landmarks,
@@ -555,12 +627,20 @@ client runtimes and link new readers to the server/embedded setup choices.
 Verify shared changes on guide, SDK, API and blog pages in both themes, with
 keyboard navigation, wide tables, search, and a narrow mobile viewport.
 
-`src/styles/custom.css` is the site-wide stylesheet registered as Starlight
-`customCss`. Besides the theme tokens and Starlight overrides it holds the
+`docs/src/styles/custom.css` is the site-wide stylesheet registered as Starlight
+`customCss`. Besides the theme tokens and Starlight overrides (including the
+`--sl-menu-button-size` 40px menu toggle, 40px brand-logo touch target, and
+opaque frosted `mobile-starlight-toc nav` bar so headings and prose do not bleed
+through while scrolling), it holds the
 `bq-*` primitives that authored pages and scripts use directly: the page hero
-and wrapper, the `bq-diag-*` diagrams, cards and bar charts, blog cards, the
-`bq-cl-*` changelog feed built by `public/bq-changelog.js`, the tooltip layer of
-`public/bq-inter.js`, the `bq-sim-*` workflow simulations and the
+and wrapper, the `bq-diag-*` diagrams (stacking `.bq-diag-flow` vertically below
+`30rem`), scrollable `.bq-figure` inline SVG figures (`overflow-x: auto`,
+`min-width: 580px` on `> svg` below `42rem`, sticky `<figcaption>`), cards and
+bar charts, blog cards (wrapping `.bq-post-meta` below `38rem`), the
+`bq-cl-*` changelog feed (with `.not-content` stats/controls wrappers and
+bordered `36px`-min-height, single-line `.bq-cl-types` filter pills) built by
+`docs/public/bq-changelog.js`, the tooltip layer of
+`docs/public/bq-inter.js`, the `bq-sim-*` workflow simulations and the
 `hp-code-window` terminal frame of the workflow guides. The rules of earlier
 homepage designs (the bento, stats, mode, feature and call-to-action sections
 of the `hp-*` landing page with its `sc-*` syntax colors, the hero grid and
@@ -568,8 +648,8 @@ benchmark card, the first queue simulator's lanes, the step list, and the
 terminal, language, trust and vs-BullMQ cards) were removed once no page,
 component or script referenced their classes. Before deleting a rule as unused,
 search for its class in `docs/src`, `docs/public`, `docs/scripts` and
-`astro.config.mjs`, in class names built at runtime (template literals in
-components, `classList` calls in `public/*.js`) and in the markup that Starlight,
+`docs/astro.config.mjs`, in class names built at runtime (template literals in
+components, `classList` calls in `docs/public/*.js`) and in the markup that Starlight,
 Expressive Code and Pagefind generate (`sl-*`, `ec-*`, `pagefind-ui__*`, `hero`,
 `card`); a class inside `:not()` does not make a selector dead.
 

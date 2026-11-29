@@ -69,7 +69,7 @@ legacy `data["name"]` fallback, and scheduler templates use distinct
 The client negotiates protocol v3 and advertises `separate-job-name` in `Hello`.
 
 All queue semantics (retry, backoff, DLQ, priorities, stall detection, cron)
-run **server-side** — the worker only pulls, heartbeats, and acks.
+run **server-side**; the worker only pulls, heartbeats, and acks.
 If a broker timeout finalizes a lease before its processor returns, the
 successful `applied: false` ACK/FAIL outcome is authoritative: the Worker
 releases its local slot but emits no false `completed`/`failed` event and does
@@ -88,9 +88,12 @@ older processor cannot discard a newer active generation.
   helpers), `get_state`, `get_result`, `get_progress`, `wait_for_job`
   (raises `CommandTimeoutError` on timeout, BullMQ contract),
   counts (+ per-priority), children values, job logs
-- **Control**: pause/resume/drain/obliterate/clean, remove, discard,
-  promote (single/bulk), retry_job / retry_jobs, move to wait/delayed,
-  change priority/delay, update data, extend lock
+- **Control**: `pause`, `resume`, `is_paused`, `drain`, `obliterate`, `clean`,
+  `remove` (alias `cancel`), `discard`, `promote_job`, `promote_jobs`,
+  `retry_job`, `retry_jobs`, `retry_completed`, `move_job_to_wait`,
+  `move_job_to_delayed`, `move_job_to_completed`, `move_job_to_failed`,
+  `change_job_priority`, `change_job_delay`, `update_job_data`,
+  `update_job_progress`, `extend_job_lock`
 - **DLQ**: `get_dlq`, `retry_dlq`, `purge_dlq`, DLQ config
 - **Schedulers**: `upsert_job_scheduler` (cron pattern or interval),
   `add_cron` / `every` shorthands, get/list/remove
@@ -98,7 +101,7 @@ older processor cannot discard a newer active generation.
   (`set_global_rate_limit(max_jobs, duration_ms)`), global concurrency, stall config, webhooks,
   stats/metrics/list_queues/get_workers
 - **Worker**: events (`ready`, `active`, `completed`, `failed`, `progress`,
-  `drained`, `error`, `closed`), pause/resume, graceful `close()` (also a
+  `drained`, `cancelled`, `error`, `closed`), pause/resume, graceful `close()` (also a
   context manager), automatic lock heartbeats (jobs longer than the lock TTL
   survive), `UnrecoverableError` to skip retries, opt-in ACK batching
   (`ack_batch={"max_size": 50, "max_delay_ms": 5}`: successful ACKs flush as
@@ -129,11 +132,11 @@ older processor cannot discard a newer active generation.
   negative or NaN delay flushes at once, and infinity raises `ValueError`.
 - **FlowProducer**: `add` (parent/child trees), `add_bulk`, `add_chain`
   (sequential), `add_bulk_then` (fan-in), `get_flow`, atomic broker commit
-- **Simple Mode** (`Bunqueue`): Queue + Worker in one object — routes,
-  onion middleware, in-process retry (fixed/exponential/jitter/fibonacci/
-  custom + `retry_if`), circuit breaker, batch accumulation, event triggers,
-  job TTL, priority aging, cooperative cancellation (`get_signal`),
-  dedup/debounce defaults, cron shorthands — 1:1 with the official client
+- **Simple Mode** (`Bunqueue`): Queue + Worker in one object (routes,
+  onion middleware, in-process retry: fixed/exponential/jitter/fibonacci/
+  custom + `retry_if`, circuit breaker, batch accumulation, event triggers,
+  job TTL, priority aging, cooperative cancellation via `get_signal`,
+  dedup/debounce defaults, cron shorthands), 1:1 with the official client
   (TCP mode; `embedded` raises). Options read as `x or default`, so 0
   means the default. The constructor rejects, before the Queue and Worker
   exist, only values that would fail later: a NaN, negative or infinite
@@ -268,7 +271,7 @@ transport and cannot fail a queue operation.
 - Integers outside int32 are sent as float64 (exact ≤ 2^53): the server's
   msgpack decoder turns int64 into `BigInt`, which its arithmetic rejects.
   The SDK handles this automatically. Consequence: integers larger than 2^53
-  (e.g. 64-bit snowflake IDs) lose precision — pass them as **strings**.
+  (e.g. 64-bit snowflake IDs) lose precision, so pass them as **strings**.
 - Command maps require string keys at every nesting level. Cyclic containers
   and integers outside the float64 range raise `SerializationError` locally,
   before a pending request is registered or any bytes are written. Binary
@@ -282,8 +285,8 @@ python -m venv .venv && .venv/bin/pip install -e '.[test]'
   tests/test_flow_plan_validation.py tests/test_flow_plan_limits.py \
   tests/test_flow_plan_contract.py tests/test_flow_plan_wire_contract.py \
   --hypothesis-seed=20260730
-.venv/bin/python tests/test_integration.py   # basic (8)
-.venv/bin/python tests/run_e2e.py            # full e2e vs real server (112)
+.venv/bin/python tests/test_integration.py   # basic integration tests
+.venv/bin/python tests/run_e2e.py            # full e2e suite vs real server
 BUNQUEUE_SDK_SOAK_SECONDS=3600 .venv/bin/python tests/soak.py
 ```
 

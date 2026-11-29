@@ -28,7 +28,7 @@ Every handler receives one object:
 | `ctx.steps` | `TSteps` | Results of completed steps, keyed by step name |
 | `ctx.signals` | `Record<string, unknown>` | Payloads from `engine.signal()` |
 | `ctx.executionId` | `string` | This run's id |
-| `ctx.signal` | `AbortSignal \| undefined` | Ordinary step attempt: aborted when its timeout expires |
+| `ctx.signal` | `AbortSignal \| undefined` | Ordinary step/compensation attempt: aborted when its timeout expires |
 | `ctx.idempotencyKey` | `string \| undefined` | Ordinary step/compensation attempt: stable effect identity, see [Durability](/guide/workflow/durability/) |
 | `ctx.forwardIdempotencyKey` | `string \| undefined` | Compensation only: identity used by the forward attempt |
 

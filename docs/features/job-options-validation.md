@@ -45,8 +45,8 @@ result for every command it sends.
 | `ChangeDelay`, `MoveToDelayed`                | handlers + `QueueManager.changeDelay/changeWaitingDelay`    | protocol error / thrown      |
 | `PULL`/`PULLB` `lockTtl`, `ExtendLock(s)`, `JobHeartbeat` `duration` | handlers + `QueueManager` lock methods | protocol error / thrown |
 | `PULL`/`PULLB` `timeout`                                      | handlers (`validatePullTimeout`, 0..60,000, as 2.9.10)      | protocol error               |
-| `QueueManager.pull*` `timeoutMs` (direct API)                 | `pullTimeoutArgument`: negative/NaN = 0, otherwise honoured (no cap), never thrown | —        |
-| MCP `add_job`/`add_jobs_bulk` (embedded backend)               | `mcp/backend/jobOptions.ts` (`admittedJobInput`)            | MCP `{ error }`              |
+| `QueueManager.pull*` `timeoutMs` (direct API)                 | `pullTimeoutArgument`: negative/NaN = 0, otherwise honoured (no cap), never thrown | -        |
+| MCP `add_job`/`add_jobs_bulk` (embedded backend)               | `mcp/backend/jobOptions.ts` (`admittedJobInput`, `admittedBulkInputs`) | MCP `{ error }`              |
 | `ChangePriority`, `Progress`, `Update` (every caller)          | `QueueManager.changePriority/updateProgress/updateJobData` (`domain/job/mutations.ts`) | protocol error / thrown |
 | `ClearLogs` `keepLogs` (every caller)                          | `QueueManager.clearLogs` + the `ClearLogs` handler (`validateKeepLogs`) | protocol error / thrown |
 
@@ -141,7 +141,10 @@ reason, TCP mode resolves `null` (boot code written for 2.9.10 checks for it).
 `null`/`undefined` mean "not set" except where a value is required. Messages keep the
 TCP format: `<field> must be a number`, `must be a finite number`, `must be an integer`,
 `must be at least <min>`, `must be at most <max>`, `<field> is required`.
-`src/infrastructure/server/protocol/validation.ts` re-exports these functions.
+`src/infrastructure/server/protocol/validation.ts` re-exports the `validate*` functions
+(`validateJobOptions`, `validateBackoffField`, `validateNumericField`,
+`validateDelayArgument`, `validateLockDuration`, `validatePullTimeout`) alongside
+`validateQueueName`, `validateGroupId`, and the `validate*` functions from `mutations.ts`.
 
 ## Bounds
 
@@ -163,12 +166,23 @@ larger finite value is accepted and stored as the maximum.
 | `timestamp`                    | finite, within ±4,320,000,000,000,000 (so `timestamp + delay` is a valid date) |
 | `stackTraceLimit`, `keepLogs`, `sizeLimit` | finite (stored as given; none is a resource bound in the engine) |
 | `groupMaxSize`                 | positive safe integer (`group.maxSize must be a positive safe integer`) |
-| `dedup.ttl`, `debounceTtl`     | finite (a negative window has already expired); clamped to `MAX_JOB_DURATION_MS` |
+| `dedup.ttl`, `debounceTtl`     | finite (a negative window has already expired); clamped to ±`MAX_JOB_DURATION_MS` |
 | `repeat.every`                 | positive finite; clamped to `MAX_JOB_DURATION_MS`                  |
 | ChangeDelay/MoveToDelayed `delay` | required, finite; a negative delay is a past run time (ready at once); clamped to ±`MAX_JOB_DURATION_MS` (`delayArgument`) |
 | `lockTtl`, ExtendLock(s) `duration`, JobHeartbeat `duration` | a finite number, any sign, passed through as on 2.9.10; omitted = default TTL (JobHeartbeat `0` = no TTL change); a string is refused |
 | PULL/PULLB `timeout`           | finite, 0..60,000 (2.9.10's TCP rule)                              |
 | Cron `repeatEvery`             | positive safe integer, at most `MAX_JOB_DURATION_MS`               |
+
+### Non-numeric validation limits
+
+| Field / Scope | Rule | Source |
+| ------------- | ---- | ------ |
+| Queue name | Non-empty string, max 256 chars, matches `/^[a-zA-Z0-9_\-.:]+$/` | `src/infrastructure/server/protocol/validation.ts:1-7` |
+| Job name | Non-empty string, max 256 chars | `src/domain/job/payload.ts:24-29` |
+| Job ID / `customId` | Well-formed Unicode (rejects lone UTF-16 surrogates) | `src/domain/job/ids.ts:3-18` |
+| `groupId` | Non-empty string, max 256 chars, no NUL (`\0`) characters | `src/domain/types/group.ts:19-26` |
+| `repeat` | Exactly one of `every` or `pattern`; valid cron/tz; finite `startDate`/`endDate`/`prevMillis`/`offset`; cannot combine with `JobOptions.jobId` (`customId`) or `parentId`/`dependsOn`/`childrenIds` | `src/application/repeatJobs.ts:15-44` |
+| Atomic flows | Max 10,000 jobs (`MAX_FLOW_JOBS`), max 10 MB per job data (`MAX_JOB_DATA_BYTES`), max 64 MB total flow data (`MAX_FLOW_DATA_BYTES`); object data only; no `repeat`/`dedup`/`debounce`; at most one failure policy (requires `parentId`); `tags` strings max 256 chars | `src/application/operations/flowValidation.ts:7-9,22-82` |
 
 Why these bounds:
 
@@ -321,13 +335,14 @@ recovered.
   (child process), persisted defaults, `calculateBackoff`, waiter guards, legacy
   Infinity row.
 - `test/repro-job-options-flow.test.ts`: flows use the same messages as `Queue.add`.
-- `test/repro-job-options-autobatch.test.ts`: `autoBatch` validation and the safe
-  batch window timer.
+- `test/repro-job-options-autobatch.test.ts`: `autoBatch` non-throwing normalization
+  and the safe batch window timer.
 - `test/repro-job-options-job-methods.test.ts`: Worker, FlowProducer and DLQ job
   `extendLock`/`changeDelay`/`moveToDelayed`, both modes.
 - `test/repro-job-options-engine-entry.test.ts`: `isTimedOut` and `QueueManager` pull
   timeouts.
-- `test/repro-job-options-http.test.ts`: strict query numbers and full PUSH forwarding.
+- `test/repro-job-options-http.test.ts`: 2.9.10 `parseInt` query parsing, `POST /jobs`
+  field whitelist, and full `POST /jobs/bulk` PUSHB forwarding.
 - `test/repro-job-options-mcp.test.ts`: MCP data limit and legacy date guards.
 - `test/repro-job-options-cron-load.test.ts`: the persisted-template warning.
 - `test/repro-job-options-setters.test.ts`: ChangePriority (plain and grouped, both
@@ -358,3 +373,14 @@ recovered.
   is no timeout), `priority-backoff` (ChangePriority with a non-boolean `lifo` or no priority, and
   `backoff` without `delay`, over the wire and in both modes) and `scheduler-reply`
   (`upsertJobScheduler` resolves `null` over TCP and throws embedded on a refusal).
+
+## Related Docs
+
+- [Shared Timers & Durations](./shared-timers.md)
+- [Job Lifecycle (push / pull / ack / fail)](./job-lifecycle.md)
+- [Job Queries & Queue Control](./job-queries-and-control.md)
+- [Deduplication & Unique Jobs](./deduplication-and-unique.md)
+- [FlowProducer & Job Dependencies](./flow-producer.md)
+- [Scheduler & Cron](./scheduler-and-cron.md)
+- [Job Groups](./job-groups.md)
+- [Data Model](../data-model.md)

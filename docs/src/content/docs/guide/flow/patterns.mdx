@@ -471,11 +471,20 @@ Each returned descendant must also point back to the parent being traversed;
 corrupt or cross-linked ownership is rejected.
 A child that no longer exists, such as a completed `removeOnComplete` child or one
 cancelled by `removeUnprocessedChildren`, counts as a missing descendant:
-`getFlow` throws `Flow child job <id> not found`, so bound `depth` above it. The
-Python, PHP and Go SDKs expose `getFlow(jobId, depth)` without `queueName` or
-`maxChildren`.
-Dependency keys returned by `getDependencies()` use each child's actual queue,
-so cross-queue keys are `childQueue:childId`.
+`getFlow` throws `Flow child job <id> not found`, so bound `depth` above it.
+Python (`get_flow(job_id, depth=None)`), PHP (`getFlow($jobId, $depth = null)`),
+and Go (`GetFlow(jobID, depth)`, where `depth < 0` means unlimited) omit
+`queueName` and `maxChildren`, and silently skip removed children to return a
+partial tree (or `None` / `null` / `nil` if the root is missing) instead of
+throwing.
+
+Dependency keys returned by `queue.getDependencies()`,
+`queue.getJobDependencies()`, `FlowProducer`-returned `node.job.getDependencies()`,
+and embedded `queue.getJob()` resolve each child's actual queue
+(`childQueue:childId`). Inside a `Worker` processor, on `queue.getJobs()` /
+`queue.getJobsAsync()` results, and on TCP `queue.getJob()` proxies,
+`job.getDependencies()` currently builds keys using the parent's queue name
+instead (`parentQueue:childId`).
 
 ## Where to go next
 

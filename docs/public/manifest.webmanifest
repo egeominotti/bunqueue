@@ -1,10 +1,10 @@
 {
   "name": "bunqueue Documentation",
   "short_name": "bunqueue",
-  "description": "High-performance job queue for Bun with SQLite persistence",
+  "description": "High-performance Bun job queue with memory, SQLite, and PostgreSQL 16-18 persistence, workflows, and MCP",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#141019",
+  "background_color": "#09090b",
   "theme_color": "#db2777",
   "icons": [
     {

@@ -34,14 +34,14 @@ Owns:
 
 Does NOT own (delegated elsewhere):
 
-- Job-level stall detection / lock renewal — `JobHeartbeat` / `JobHeartbeatB`
+- Job-level stall detection / lock renewal: `JobHeartbeat` / `JobHeartbeatB`
   go to `QueueManager.jobHeartbeat` / `renewJobLock`, **not** to `WorkerManager`
-  (`src/infrastructure/server/handlers/monitoring/health.ts:76-102`). See [Background Tasks](./background-tasks.md)
+  (`src/infrastructure/server/handlers/monitoring/health.ts:100-152`). See [Background Tasks](./background-tasks.md)
   and [Concurrency & Locking](./concurrency-and-locking.md).
-- Job leasing, concurrency enforcement, and pull/ack/fail — see
+- Job leasing, concurrency enforcement, and pull/ack/fail: see
   [Job Lifecycle](./job-lifecycle.md) and
   [Rate Limiting & Concurrency Control](./rate-limiting-and-concurrency.md).
-- The client-side `Worker` that sends these commands — see
+- The client-side `Worker` that sends these commands: see
   [Client SDK: Worker](./client-worker-sdk.md).
 - Persistence: the memory/SQLite registry is **in-memory only**. PostgreSQL
   multi-broker mode durably stores broker/client ownership, queues, payload, and
@@ -55,9 +55,9 @@ Does NOT own (delegated elsewhere):
 
 Internal:
 
-- `src/domain/types/worker.ts` — `Worker`, `WorkerId`, `CreateWorkerOptions`,
+- `src/domain/types/worker.ts`: `Worker`, `WorkerId`, `CreateWorkerOptions`,
   `createWorker()`.
-- `src/shared/hash` — `uuid()` for generating worker IDs when the client does
+- `src/shared/hash`: `uuid()` for generating worker IDs when the client does
   not supply one (`worker.ts:46`).
 - Consumed by `QueueManager` (`queue-manager/state.ts`), which owns the singleton
   `workerManager` instance and wires the dashboard emitter and the
@@ -65,7 +65,7 @@ Internal:
 
 External / runtime:
 
-- `src/shared/workerTimeouts.ts` — `workerTimeoutMs()` and
+- `src/shared/workerTimeouts.ts`: `workerTimeoutMs()` and
   `workerCleanupIntervalMs()`, the single accessors for `WORKER_TIMEOUT_MS` and
   `WORKER_CLEANUP_INTERVAL_MS`. Each parses its env var with `parseDurationEnv` on
   first use (not at import) and caches it for the process; the server views
@@ -82,7 +82,7 @@ External / runtime:
 
 ## Public Interface
 
-### Exported class — `WorkerManager` (`workerManager.ts:20`)
+### Exported class: `WorkerManager` (`workerManager.ts:20`)
 
 ```typescript
 constructor()                                              // reads both settings (throws on a malformed value), starts cleanup interval
@@ -99,10 +99,10 @@ list(): Worker[]
 listActive(): Worker[]                                     // lastSeen within WORKER_TIMEOUT_MS
 getForQueue(queue: string): Worker[]                       // active workers serving `queue`
 stop(): void                                               // clears cleanup interval
-getStats(): { total: number; active: number; totalProcessed: number; totalFailed: number; activeJobs: number }
+getStats(): { total: number; active: number; totalProcessed: number; totalFailed: number; activeJobs: number; concurrencySlots: number }
 ```
 
-### Exported types / fn — `src/domain/types/worker.ts`
+### Exported types / fn: `src/domain/types/worker.ts`
 
 - `type WorkerId = string` (`worker.ts:8`)
 - `interface Worker` (`worker.ts:11`)
@@ -127,13 +127,13 @@ filtered live view.
 
 ### TCP commands handled (via `QueueManager` / `handlers/monitoring.ts`)
 
-- `RegisterWorker` → `handleRegisterWorker` (`src/infrastructure/server/handlers/monitoring/workers.ts:16-51`); fields:
+- `RegisterWorker` → `handleRegisterWorker` (`src/infrastructure/server/handlers/monitoring/workers.ts:27-64`); fields:
   `name`, `queues`, `concurrency?`, `workerId?`, `hostname?`, `pid?`, `startedAt?`
   (`src/domain/types/commands/workers.ts:24-33`). `clientId` is injected server-side from the connection
-  (`src/infrastructure/server/handlers/monitoring/workers.ts:21-31`).
-- `UnregisterWorker` → `handleUnregisterWorker` (`src/infrastructure/server/handlers/monitoring/workers.ts:53-61`); field `workerId`.
-- `ListWorkers` → `handleListWorkers` (`src/infrastructure/server/handlers/monitoring/workers.ts:63-92`).
-- `Heartbeat` (worker-level) → `handleHeartbeat` (`src/infrastructure/server/handlers/monitoring/health.ts:53-74`); fields:
+  (`src/infrastructure/server/handlers/monitoring/workers.ts:33-39`).
+- `UnregisterWorker` → `handleUnregisterWorker` (`src/infrastructure/server/handlers/monitoring/workers.ts:66-79`); field `workerId`.
+- `ListWorkers` → `handleListWorkers` (`src/infrastructure/server/handlers/monitoring/workers.ts:87-138`).
+- `Heartbeat` (worker-level) → `handleHeartbeat` (`src/infrastructure/server/handlers/monitoring/health.ts:66-98`); fields:
   `id`, `activeJobs?`, `processed?`, `failed?` (`src/domain/types/commands/workers.ts:3-9`). This is the
   only worker command that touches `WorkerManager`. For TCP requests in
   PostgreSQL mode, the handler also supplies the server-derived connection
@@ -142,7 +142,7 @@ filtered live view.
   heartbeat or unregister the worker, even through another broker. Reconnecting
   workers must therefore re-send `RegisterWorker` before their next heartbeat.
 - `JobHeartbeat` / `JobHeartbeatB` → routed to `QueueManager` job-lock subsystem,
-  **not** `WorkerManager` (`src/infrastructure/server/handlers/monitoring/health.ts:76-102`).
+  **not** `WorkerManager` (`src/infrastructure/server/handlers/monitoring/health.ts:100-152`).
 
 ### HTTP endpoints (`httpRouteResources.ts`, `httpRouteQueues.ts`)
 
@@ -175,15 +175,15 @@ registered (`test/mcp-tcp-unregister-worker.test.ts`).
 `worker:connected` and `worker:disconnected` are emitted by the `QueueManager`
 wrappers in `queue-manager/services.ts`. `WorkerManager` itself emits:
 
-- `worker:disconnected` — per worker removed in `unregisterByClientId` (`workerManager.ts:82`)
-- `worker:idle` — when a worker's `activeJobs` reaches 0 (`workerManager.ts:148,166`)
-- `worker:error` — at cumulative failure thresholds 5/10/25/50/100 (`workerManager.ts:178`)
-- `worker:removed-stale` — when the cleanup loop reaps a dead worker (`workerManager.ts:225`)
-- `worker:heartbeat` — emitted by `handleHeartbeat` on success (`src/infrastructure/server/handlers/monitoring/health.ts:68-73`)
+- `worker:disconnected`: per worker removed in `unregisterByClientId` (`workerManager.ts:81`)
+- `worker:idle`: when a worker's `activeJobs` reaches 0 (`workerManager.ts:147,165`)
+- `worker:error`: at cumulative failure thresholds 5/10/25/50/100 (`workerManager.ts:177`)
+- `worker:removed-stale`: when the cleanup loop reaps a dead worker (`workerManager.ts:226`)
+- `worker:heartbeat`: emitted by `handleHeartbeat` on success (`src/infrastructure/server/handlers/monitoring/health.ts:88-94`)
 
 ## Data Models
 
-`Worker` (`worker.ts:11`) — full definition in [data-model](../data-model.md):
+`Worker` (`worker.ts:11`), full definition in [data-model](../data-model.md):
 
 ```typescript
 interface Worker {
@@ -207,35 +207,35 @@ interface Worker {
 
 The `ListWorkers` response adds derived fields not stored on `Worker`:
 `status: 'active' | 'stale'` (computed from `lastSeen`,
-`src/infrastructure/server/handlers/monitoring/workers.ts:12-13`) and `uptime: now - registeredAt`
-(`src/infrastructure/server/handlers/monitoring/workers.ts:79-86`). The `RegisterWorker` response includes a
-hardcoded `status: 'active'` and no `uptime` (`src/infrastructure/server/handlers/monitoring/workers.ts:33-50`).
+`src/infrastructure/server/handlers/monitoring/workers.ts:23-25`) and `uptime: now - registeredAt`
+(`src/infrastructure/server/handlers/monitoring/workers.ts:96-111`). The `RegisterWorker` response includes a
+hardcoded `status: 'active'` and no `uptime` (`src/infrastructure/server/handlers/monitoring/workers.ts:40-58`).
 
 ## Business Logic / Control Flow
 
-### Register / re-register (`register`, `workerManager.ts:42`)
+### Register / re-register (`register`, `workerManager.ts:41`)
 
 1. If `opts.workerId` is supplied **and** already present, the existing record
    is updated in place: `queues`, `concurrency`, `lastSeen`, and optionally
    `hostname`/`pid` are overwritten, then the existing `Worker` is returned
-   (`workerManager.ts:49-58`). This makes re-registration idempotent on a known
-   ID — counters (`processedJobs`, etc.) are preserved.
+   (`workerManager.ts:48-58`). This makes re-registration idempotent on a known
+   ID; counters (`processedJobs`, etc.) are preserved.
 2. Otherwise `createWorker()` mints a record (generating a UUID if no `workerId`)
-   and inserts it (`workerManager.ts:60-62`).
+   and inserts it (`workerManager.ts:59-61`).
 
 `QueueManager.registerWorker` wraps this and emits `worker:connected`; the TCP
 handler injects the connection's `clientId` so disconnect cleanup can find it
-(`src/infrastructure/server/handlers/monitoring/workers.ts:21-31`).
+(`src/infrastructure/server/handlers/monitoring/workers.ts:33-39`).
 
-### Heartbeat (`heartbeat`, `workerManager.ts:95`)
+### Heartbeat (`heartbeat`, `workerManager.ts:94`)
 
 1. Returns `false` if the worker is unknown (`handleHeartbeat` then replies
-   `Worker not found`, `src/infrastructure/server/handlers/monitoring/health.ts:68-73`).
+   `Worker not found`, `src/infrastructure/server/handlers/monitoring/health.ts:88-94`).
 2. Refreshes `lastSeen = Date.now()`.
 3. If `stats` are provided, each of `activeJobs` / `processed` / `failed` is
    treated as an **absolute** value: the manager subtracts the old per-worker
    value from the aggregate counter and adds the new one, keeping the global
-   counters consistent (`workerManager.ts:102-118`).
+   counters consistent (`workerManager.ts:101-117`).
 
 For a PostgreSQL-backed TCP manager, `heartbeatWorkerDurable` first fences the
 row by both `broker_id` and the connection-derived `client_id`. The generic
@@ -245,12 +245,12 @@ broker's in-memory registry is updated with the same absolute statistics.
 
 ### Per-job counter mutators
 
-- `incrementActive` (`workerManager.ts:123`): `activeJobs++`, aggregate++, set
+- `incrementActive` (`workerManager.ts:122`): `activeJobs++`, aggregate++, set
   `currentJob`, refresh `lastSeen`.
-- `jobCompleted` (`workerManager.ts:136`): decrement `activeJobs` (guarded at 0),
+- `jobCompleted` (`workerManager.ts:135`): decrement `activeJobs` (guarded at 0),
   `processedJobs++`, refresh `lastSeen`, and emit `worker:idle` when no jobs
   remain.
-- `jobFailed` (`workerManager.ts:154`): same shape but bumps `failedJobs` and,
+- `jobFailed` (`workerManager.ts:153`): same shape but bumps `failedJobs` and,
   on crossing failure thresholds, emits `worker:error` with a rounded
   `failureRate`.
 
@@ -270,8 +270,8 @@ broker's in-memory registry is updated with the same absolute statistics.
   `src/infrastructure/server/handlers/monitoring/workers.ts:23`).
 - The cleanup interval (`safeInterval`) runs every `WORKER_CLEANUP_INTERVAL_MS`
   (default 60s, `workerManager.ts:210`) and removes workers whose `lastSeen` is
-  older than `WORKER_TIMEOUT_MS * 3` (90s by default, `workerManager.ts:219`) —
-  i.e. a worker can read as "stale" for up to ~60s before being physically
+  older than `WORKER_TIMEOUT_MS * 3` (90s by default, `workerManager.ts:219`);
+  a worker can therefore read as "stale" for up to ~60s before being physically
   reaped, giving a flapping connection time to recover. A period above
   2^31 - 1 ms is honoured, never shortened to a 1 ms spin.
 
@@ -286,10 +286,11 @@ this.cronScheduler.setWorkerCheckCallback(
 );
 ```
 
-When a cron with `skipIfNoWorker: true` fires, `fireCronJob` calls this
-callback and, if no active worker serves the queue, skips the run and emits
-`cron:skipped` with `reason: 'no-worker'`
-(`src/infrastructure/scheduler/cron/execution.ts:110-117`). Because
+When a cron with `skipIfNoWorker: true` is due, `runTickPass()` calls
+`getSkipReason()` (which invokes this callback) and, if no active worker serves
+the queue, skips the run, emits `cron:skipped` with `reason: 'no-worker'`, and
+continues without calling `fireCronJob`
+(`src/infrastructure/scheduler/cron/execution.ts:73-93,147-150`). Because
 `getForQueue` filters on the `WORKER_TIMEOUT_MS` window, a worker that stopped
 heartbeating is treated as absent even before it is reaped. See
 [Scheduler & Cron](./scheduler-and-cron.md).
@@ -303,11 +304,11 @@ before releasing the runtime/transport, including the embedded path.
 ### Disconnect cleanup
 
 The TCP and HTTP servers call `QueueManager.unregisterWorkersByClientId` when a
-connection closes (`src/infrastructure/server/tcp/connections.ts:87-103`, `server/http.ts:237-243`,
-`server/sseHandler.ts:248-253`), which delegates to
-`unregisterByClientId(clientId)` — removing every worker registered over that
+connection closes (`src/infrastructure/server/tcp/connections.ts:115-132`, `server/http.ts:249-264`,
+`server/sseHandler.ts:258-264`), which delegates to
+`unregisterByClientId(clientId)`, removing every worker registered over that
 connection and emitting `worker:disconnected` per removal
-(`workerManager.ts:76-87`). Because pooled clients get a fresh server-side
+(`workerManager.ts:75-87`). Because pooled clients get a fresh server-side
 `clientId` on reconnect, the client `Worker` re-sends `RegisterWorker` from its
 runtime reconnect callback to stay visible (`client/worker/runtime/state.ts`).
 
@@ -317,7 +318,7 @@ No locks. `WorkerManager` is plain synchronous mutation of a `Map` and integer
 counters; it is not part of the shard lock hierarchy
 ([Concurrency & Locking](./concurrency-and-locking.md)). It runs on Bun's single
 JS thread, so handler calls, the cleanup `setInterval`, and counter math never
-interleave mid-method. There is no lease/renewal logic here — lock leasing and
+interleave mid-method. There is no lease/renewal logic here; lock leasing and
 renewal live in the job subsystem (`renewJobLock`), reached via `JobHeartbeat`.
 
 ## Edge Cases & Failure Modes
@@ -326,13 +327,13 @@ renewal live in the job subsystem (`renewJobLock`), reached via `JobHeartbeat`.
   place and preserves counters; an unknown/absent `workerId` creates a new
   record (`workerManager.ts:48-61`).
 - **Heartbeat on unknown worker:** returns `false`; the `Heartbeat` handler then
-  responds `Worker not found` (`src/infrastructure/server/handlers/monitoring/health.ts:68-73`). A client that was
+  responds `Worker not found` (`src/infrastructure/server/handlers/monitoring/health.ts:88-94`). A client that was
   reaped must re-register.
 - **Counter underflow guard:** `jobCompleted`/`jobFailed` only decrement
   `activeJobs` when `> 0` (`workerManager.ts:138,156`). However, the aggregate
   `totalActiveJobsCounter` can still drift if `heartbeat` stats and the mutators
   are mixed, or if `unregister`/`unregisterByClientId` subtract a stale
-  `activeJobs` value — these counters are best-effort.
+  `activeJobs` value; these counters are best-effort.
 - **Memory bound:** unlike the LRU-bounded collections in
   [Core Queue Engine](./core-queue-engine.md), `workers` has **no fixed cap**.
   Its size is bounded only by the stale-reaper (`WORKER_TIMEOUT_MS * 3`). A flood
@@ -374,17 +375,17 @@ in `resolveServerConfig`, so the error is a configuration error printed as one
 
 ## Related Docs
 
-- [Scheduler & Cron](./scheduler-and-cron.md) — `skipIfNoWorker` consumer of `getForQueue`
-- [Client SDK: Worker](./client-worker-sdk.md) — the consumer that issues these commands
-- [Job Lifecycle](./job-lifecycle.md) — `JobHeartbeat` / lock renewal (job-level, not worker-level)
-- [Concurrency & Locking](./concurrency-and-locking.md) — lock hierarchy this module sits outside of
-- [Rate Limiting & Concurrency Control](./rate-limiting-and-concurrency.md) — concurrency enforcement
-- [Stats, Metrics & Monitoring](./stats-and-monitoring.md) — fleet stats and dashboard surface
-- [TCP Server Command Handlers](./tcp-server-handlers.md) — `Register/Unregister/ListWorkers/Heartbeat` dispatch
-- [PostgreSQL 16–18 Multi-Broker Persistence](./postgres-multibroker.md) — shared
+- [Scheduler & Cron](./scheduler-and-cron.md): `skipIfNoWorker` consumer of `getForQueue`
+- [Client SDK: Worker](./client-worker-sdk.md): the consumer that issues these commands
+- [Job Lifecycle](./job-lifecycle.md): `JobHeartbeat` / lock renewal (job-level, not worker-level)
+- [Concurrency & Locking](./concurrency-and-locking.md): lock hierarchy this module sits outside of
+- [Rate Limiting & Concurrency Control](./rate-limiting-and-concurrency.md): concurrency enforcement
+- [Stats, Metrics & Monitoring](./stats-and-monitoring.md): fleet stats and dashboard surface
+- [TCP Server Command Handlers](./tcp-server-handlers.md): `Register/Unregister/ListWorkers/Heartbeat` dispatch
+- [PostgreSQL 16–18 Multi-Broker Persistence](./postgres-multibroker.md): shared
   worker rows, cross-broker heartbeat ownership, and cleanup.
-- [HTTP / REST / SSE / WebSocket API](./http-api.md) — `/workers` routes and disconnect cleanup
-- [CLI](./cli.md) — `bunqueue worker …` subcommands
-- [Webhooks, Events & Job Logs](./webhooks-and-events.md) — `JobLogEntry` co-located in `worker.ts`
-- [Background Tasks](./background-tasks.md) — periodic checks incl. worker-overload detection
+- [HTTP / REST / SSE / WebSocket API](./http-api.md): `/workers` routes and disconnect cleanup
+- [CLI](./cli.md): `bunqueue worker …` subcommands
+- [Webhooks, Events & Job Logs](./webhooks-and-events.md): `JobLogEntry` co-located in `worker.ts`
+- [Background Tasks](./background-tasks.md): periodic checks incl. worker-overload detection
 - [architecture](../architecture.md) · [data-model](../data-model.md)

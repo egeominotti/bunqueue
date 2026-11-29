@@ -129,7 +129,7 @@ a solid choice when Redis or Redis Cluster is already your required operational
 standard. See [Storage backends](/guide/databases/) for the topology boundary.
 
 <Aside type="note" title="A genuinely small install">
-  Eliminating Redis isn't just an operational win, it shows up in your `node_modules` too.
+  Dropping Redis saves operational work and shrinks your `node_modules` directory too.
   `msgpackr` is the only runtime dependency; Bun provides cron parsing, SQLite, HTTP, WebSocket and
   S3. The MCP server's `@modelcontextprotocol/sdk` is an optional peer dependency, loaded only if
   you run the `bunqueue-mcp` bin, so queue and worker users never download it.

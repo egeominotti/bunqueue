@@ -36,19 +36,15 @@ The consequence is worth stating plainly: a tree is frozen **across minors, not 
 | `src/main.ts`                     | `.`           |
 | `src/client/index.ts`             | `./client`    |
 | `src/client/workflow/index.ts`    | `./workflow`  |
+| `src/agents/index.ts`             | `./agents`    |
 | `src/application/queueManager.ts` | `./queue`     |
 | `src/mcp/index.ts`                | `./mcp`       |
 
-The remaining entries (`src/client/types.ts`, `src/domain/types/job.ts`, and the other type modules) are **not** additional package export paths. They hold types that appear in public signatures: event payloads, job options, DLQ and cron shapes. Without them TypeDoc emits `referenced but not included` and the reader hits a dead link on exactly the type they need to call the method. Directory-backed modules must name their real `index.ts`; a stale `types.ts` glob is a warning and silently omits those pages.
+The remaining entries (`src/agents/journal.ts`, `src/client/types.ts`, `src/domain/types/job.ts`, and the other type modules) are **not** additional package export paths. They hold types and classes that appear in public signatures: agent journals, event payloads, job options, DLQ and cron shapes. Without them TypeDoc emits `referenced but not included` and the reader hits a dead link on exactly the type they need to call the method. Directory-backed modules must name their real `index.ts`; a stale `types.ts` glob is a warning and silently omits those pages.
 
 When a new type module starts appearing in those warnings, add it to `entryPoints` rather than ignoring it.
 
-TypeDoc uses `tsconfig.typedoc.json`, not the production type-check config. The
-production config deliberately excludes the optional MCP tree, while the package
-exports `bunqueue/mcp` and the reference must include it. The docs config extends
-the same compiler options but includes all of `src`. Private and protected members
-are excluded: inherited implementation state is not callable public API and would
-otherwise create dozens of misleading missing-type links.
+TypeDoc uses `tsconfig.typedoc.json`, which extends `tsconfig.json` with the same `src/**/*` include (both already include `src/mcp` and `src/agents`) and keeps TypeDoc's configuration decoupled from build overrides. Private and protected members are excluded in `typedoc.json`: inherited implementation state is not callable public API and would otherwise create dozens of misleading missing-type links.
 
 The generator treats warnings as errors. Every exported type reachable from a
 documented signature must either be an entry point or, for a deliberately private
@@ -85,9 +81,12 @@ Committing generated output trades one silent failure for another, so
 `scripts/check-docs-data.ts` closes both. It runs in the CI docs job **before** the
 build, and in `bun run check`:
 
-- every relative module specifier and asset reference in `docs/src/content/docs/**`
-  must resolve to a **git-tracked** file (fenced and inline code is stripped first,
-  so a documented `import './x'` in a sample is not mistaken for a real one);
+- scans both `docs/src/content/docs/**` and `docs/src/components/**`: every
+  relative module import must resolve to an existing **git-tracked** file, and
+  every local asset reference that resolves to a file on disk must also be
+  git-tracked (missing asset paths are skipped because they may resolve from
+  `public/` at runtime; fenced and inline code is stripped first so a documented
+  `import './x'` in a sample is not mistaken for a real one);
 - `apiVersions.json` must equal what this script would derive from `package.json`
   and `docs/public/reference/`, and the tree for the current version must itself be
   tracked — otherwise the published listing links to a 404;
@@ -167,10 +166,7 @@ injection guard means a re-run would not have touched them), and
 `test/build-api-reference.test.ts` now pins the depth arithmetic, the two-parameter
 signature, and the version ordering.
 
-`scripts/` is still not type-checked: it carries a few hundred pre-existing errors, so
-wiring a blanket gate is its own change. Unit-testing the pure helpers is the guard that
-exists today — prefer exporting logic from a script over leaving it only reachable
-through side effects.
+`scripts/` as a directory is outside `tsconfig.json` and `tsconfig.test.json`'s `include` lists, although scripts imported by `test/` (such as `scripts/build-api-reference.ts`) are type-checked through `tsconfig.test.json`. Unit-testing the pure helpers keeps both runtime behavior and types pinned: prefer exporting logic from a script over leaving it only reachable through side effects.
 
 ## Verification
 
@@ -187,7 +183,7 @@ curl -o /dev/null -w '%{http_code}\n' http://localhost:4399/reference/v2.9/
 
 Generating at deploy time would only ever produce the _current_ version, because an older tree cannot be regenerated from today's source. Serving `/reference/v2.6/` after 2.8 ships requires the v2.6 tree to exist in the repo. Versioned references and build-time generation are mutually exclusive; this design chooses versioning.
 
-The current cost is **about 5.25 MB and 271 files per minor version** (v2.9 measured). Ten similarly sized minor versions would be roughly 52.5 MB of mostly-static HTML.
+The current cost is **about 5.61 MB and 298 files per minor version** (v2.9 measured: 289 HTML pages and 9 assets). Ten similarly sized minor versions would be roughly 56 MB of mostly-static HTML.
 
 If that becomes a problem, the options, in increasing effort:
 
@@ -201,12 +197,15 @@ A tree must be generated from the source of the version it claims to document. B
 `v2.8` from today's checkout produces a page that says 2.8 and describes 2.9, which is
 worse than having no page for 2.8 at all.
 
-To add one, check the tag out first:
+To add one, check the tag out in a **full clone** whose `origin` is the GitHub URL (never a `git worktree` and never a clone whose `origin` is a local path: TypeDoc 0.28.20 requires `.git` to be a directory with a GitHub remote and otherwise silently drops every "Defined in" GitHub source link; see [release checklist](./agents/release.md#release-checklist)):
 
 ```bash
-git worktree add /tmp/bq-2.8 v2.8.46
-cd /tmp/bq-2.8 && bun install && bun run docs:api
-cp -r docs/public/reference/v2.8 <this-repo>/docs/public/reference/
+git clone -q --shared --no-checkout /path/to/main/.git /tmp/bq-2.8
+cd /tmp/bq-2.8
+git checkout -q v2.8.46
+git remote set-url origin https://github.com/egeominotti/bunqueue.git
+bun install --frozen-lockfile && bun run docs:api
+rsync -a --delete docs/public/reference/v2.8/ <this-repo>/docs/public/reference/v2.8/
 ```
 
 The repository now ships the historical `v2.8` tree and the current `v2.9`
@@ -221,6 +220,6 @@ The reference is **not** wired into the release flow yet. `bun run docs:api` is 
 
 ## Related Docs
 
-- [Architecture](./architecture.md) — the modules the reference documents.
-- [Data Model](./data-model.md) — hand-written reference for the wire shapes and SQLite schema, which TypeDoc does not cover.
-- `docs/protocol.md` — normative wire spec for client authors, a different audience from this reference.
+- [Architecture](./architecture.md): the modules the reference documents.
+- [Data Model](./data-model.md): hand-written reference for the wire shapes and SQLite schema, which TypeDoc does not cover.
+- [Wire Protocol Specification](./protocol.md): normative wire spec for client authors, a different audience from this reference.

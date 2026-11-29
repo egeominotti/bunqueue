@@ -31,6 +31,36 @@ head:
   TCP fault proxy and split-brain zombie fencing diagram, and before/after
   latency bars), and removed em dashes from both the 2.9.23 release post and
   the [stability hardening engineering post](/blog/stability-hardening-45-bugs/).
+- Redesigned the documentation homepage around developer onboarding: added a
+  two-column hero with a synced copyable install bar, interactive
+  Bun/Node.js/Python/Go code preview card, and four-mode installation and
+  storage matrix (Embedded Memory, Embedded SQLite, Server + SQLite, and Server
+  + PostgreSQL), interactive 3D isometric SVG architecture blueprints for
+  Standalone Server, Embedded in Bun, and Multi-Broker PostgreSQL plus
+  isometric storage sculptures, an interactive six-pillar capability explorer
+  with verified code examples, and promoted `#quickstart` ahead of benchmarks
+  and ecosystem sections.
+- Audited public guides, API references, wire protocol docs, all six SDK
+  READMEs (updated Go, PHP, and Python), and internal technical reference docs
+  under `/docs` against the live source tree, resolving over 440 accuracy,
+  drift, and coverage gaps across 177 files and removing AI-slop phrasing, em
+  dashes, and emoji status glyphs.
+- Hardened technical SEO across the documentation site: expanded
+  `BreadcrumbList` JSON-LD to all 11 indexable section hubs (omitted on `404`),
+  added guarded `twitter:title` and `twitter:description` tags, upgraded
+  `BlogPosting` publisher structured data, aligned sitemap priorities and web
+  manifest metadata, ordered all 115 non-blog pages in `/llms-full.txt`, trimmed
+  long titles and meta descriptions to search-snippet limits, and refreshed
+  static Open Graph covers.
+- Fixed mobile and tablet responsive layout issues across 320px to 1440px in
+  dark and light themes: aligned the 40px `.sl-menu-button` toggle and kept it
+  hidden above `50rem`, made the mobile sticky table-of-contents bar opaque with
+  frosted backdrop blur, restored header navigation links at `64rem` (1024px),
+  made Expressive Code copy buttons always visible on coarse-pointer tablets,
+  stacked `.bq-diag-flow` diagrams on narrow phones, added horizontal scroll
+  with sticky captions to `.bq-figure` SVG diagrams, fixed changelog summary
+  grid alignment and single-line filter pills, and enlarged touch targets on
+  homepage quickstart tabs and queue simulator controls.
 
 ## [2.9.23] - 2026-11-28
 

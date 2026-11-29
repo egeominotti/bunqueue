@@ -76,7 +76,7 @@ that expected no-op into an `error` event.
 ### Request-scoped consumption (FPM, cron)
 
 PHP often cannot run a blocking daemon. `runOnce()` pulls and processes one
-batch, then returns — perfect for a cron tick or a protected endpoint:
+batch, then returns, which fits a cron tick or a protected endpoint:
 
 ```php
 $handled = $worker->runOnce();   // returns how many jobs were processed
@@ -107,11 +107,11 @@ the processor: `$job->extendLock(60_000);`
 | Area | Methods |
 |---|---|
 | Produce | `add`, `addBulk` (custom ids preserved), full wire job options (`priority`, `delay`, `attempts`, `backoff`, `jobId`, `deduplication`, `dependsOn`, `lifo`, `durable`, ...) |
-| Query | `getJob`, `getJobByCustomId`, `getJobs`, `getState`, `getResult`, `getProgress`, `waitForJob`, `getJobCounts`, `count`, `getJobLogs`, `getChildrenValues` |
+| Query | `getJob`, `getJobByCustomId`, `getJobs`, `getState`, `getResult`, `getProgress`, `waitForJob`, `getJobCounts`, `count`, `getJobLogs`, `addJobLog`, `getChildrenValues` |
 | Control | `pause`, `resume`, `isPaused`, `drain`, `clean`, `obliterate`, `remove`, `discard`, `promote`, `retryJob`, `changePriority`, `changeDelay`, `updateJobData`, `moveJobToFailed` |
 | DLQ | `getDlq`, `retryDlq`, `purgeDlq` |
 | Schedulers | `upsertJobScheduler` (cron pattern or `every`, execution `limit`), `getJobScheduler`, `getJobSchedulers`, `removeJobScheduler` |
-| Admin | webhooks, `setRateLimit(limit, durationMs, ttlMs)`, `getWorkers`, `getStats`, `listQueues`, `ping` |
+| Admin | `addWebhook`, `removeWebhook`, `listWebhooks`, `setWebhookEnabled`, `setRateLimit(limit, durationMs, ttlMs)`, `clearRateLimit`, `getWorkers`, `getStats`, `listQueues`, `ping` |
 | Flows | `FlowProducer`: atomic parent/child trees, `addChain`, `getFlow` |
 
 TLS: `['tls' => true]` (system CAs, verified) or

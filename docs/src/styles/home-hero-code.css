@@ -1,0 +1,196 @@
+/* Hero quick-install bar and live code preview card. */
+.home-install-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  max-width: 480px;
+  margin-top: 24px;
+  padding: 6px 6px 6px 14px;
+  border: 1px solid var(--home-line);
+  border-radius: 10px;
+  background: var(--home-surface);
+}
+
+.home-install-prompt {
+  color: var(--home-accent);
+  font: 600 0.84rem var(--bq-mono);
+  user-select: none;
+}
+
+:root .bq-home .home-install-cmd {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  color: var(--sl-color-text) !important;
+  font: 0.84rem/1.4 var(--bq-mono);
+  white-space: nowrap;
+  scrollbar-width: none;
+}
+
+.home-install-copy {
+  flex-shrink: 0;
+  min-width: 66px;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--home-line);
+  border-radius: 7px;
+  background: var(--sl-color-bg);
+  color: var(--sl-color-text);
+  font: 600 0.78rem var(--home-display);
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    color 140ms ease,
+    background-color 140ms ease;
+}
+
+.home-install-copy:hover {
+  border-color: var(--home-accent);
+  color: var(--home-accent);
+}
+
+.home-install-copy[data-copied='true'] {
+  border-color: var(--state-completed);
+  color: var(--state-completed);
+}
+
+.home-hero-preview {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--home-line);
+  border-radius: 12px;
+  background: var(--home-surface);
+}
+
+.home-hero-preview-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--home-line);
+  background: color-mix(in srgb, var(--sl-color-bg) 55%, var(--home-surface));
+}
+
+.home-hero-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.home-hero-tabs [role='tab'] {
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--home-muted);
+  font: 600 0.8rem var(--home-display);
+  cursor: pointer;
+  transition:
+    color 140ms ease,
+    border-color 140ms ease,
+    background-color 140ms ease;
+}
+
+.home-hero-tabs [role='tab']:hover {
+  color: var(--sl-color-text);
+}
+
+.home-hero-tabs [role='tab'][aria-selected='true'] {
+  border-color: color-mix(in srgb, var(--home-accent) 45%, var(--home-line));
+  background: var(--home-tint);
+  color: var(--home-accent);
+}
+
+.bq-home .home-hero-more {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 4px;
+  color: var(--home-muted);
+  font: 600 0.78rem var(--home-display);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.bq-home .home-hero-more:hover {
+  color: var(--home-accent);
+}
+
+.home-hero-panels {
+  min-width: 0;
+}
+
+.home-hero-panels [data-hero-panel][hidden] {
+  display: none;
+}
+
+.home-hero-panels .expressive-code {
+  margin-top: 0;
+  --ec-codeFontSize: 0.76rem;
+  --ec-codeLineHeight: 1.65;
+  --ec-brdRad: 0;
+}
+
+.home-hero-panels .expressive-code .frame {
+  border: 0 !important;
+  box-shadow: none !important;
+}
+
+.home-hero-preview-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--home-line);
+  background: color-mix(in srgb, var(--sl-color-bg) 55%, var(--home-surface));
+  font: 0.78rem/1.4 var(--bq-mono);
+}
+
+.home-hero-out {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--sl-color-text);
+}
+
+:root .bq-home .home-hero-out code {
+  padding: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  color: inherit !important;
+  font: inherit;
+}
+
+.home-hero-mode {
+  color: var(--home-muted);
+  font-size: 0.74rem;
+}
+
+@media (max-width: 1024px) {
+  .home-hero-tabs [role='tab'] {
+    min-width: 44px;
+    min-height: 40px;
+  }
+  .home-install-copy {
+    min-height: 40px;
+  }
+}
+
+@media (max-width: 520px) {
+  .home-install-bar {
+    max-width: none;
+  }
+  .home-hero-preview-bar {
+    padding: 8px 10px;
+  }
+}

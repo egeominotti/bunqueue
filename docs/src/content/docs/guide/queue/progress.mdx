@@ -36,7 +36,7 @@ const childValues = await queue.getChildrenValues('parent-job-id');
 const deps = await queue.getJobDependencies('job-id');
 const processed = await queue.getDependencies('parent-id', 'processed', 0, 10);
 
-// Wait for a job to finish (requires a QueueEvents instance)
+// Wait for a job to finish (pass QueueEvents, or null to wait without an event stream)
 import { QueueEvents } from 'bunqueue/client';
 const queueEvents = new QueueEvents('my-queue', {
   embedded: false,
@@ -60,7 +60,7 @@ const childValues = await queue.getChildrenValues('parent-job-id');
 const deps = await queue.getJobDependencies('job-id');
 const processed = await queue.getDependencies('parent-id', 'processed', 0, 10);
 
-// Wait for a job to finish (requires a QueueEvents instance)
+// Wait for a job to finish (pass QueueEvents, or null to wait without an event stream)
 import { QueueEvents } from 'bunqueue-client';
 const queueEvents = new QueueEvents('my-queue', {
   embedded: false,
@@ -162,9 +162,12 @@ result once the job completes, even on a later attempt, and rejects with the
 last attempt's error once no retry is left, including a job the stall detector
 moved to the dead-letter queue. A failed attempt that will be retried does not
 end the wait; on `QueueEvents` its `failed` event carries `terminal: false`.
-`job.waitUntilFinished(queueEvents, ttl)` behaves the same, and also accepts
-`null` instead of `QueueEvents`, waiting up to `ttl` (30 seconds by default).
-A `ttl` of `0` means no timeout, with or without `QueueEvents`.
+`queue.waitJobUntilFinished(id, queueEvents, ttl)` and
+`job.waitUntilFinished(queueEvents, ttl)` share the same implementation and both
+accept `null` instead of `QueueEvents`. Omitting `ttl` means no timeout when
+`QueueEvents` is passed, and defaults to 30 seconds when `queueEvents` is
+`null`. Passing a non-positive `ttl` (such as `0`) means no timeout, with or
+without `QueueEvents`.
 
 A job that no longer exists (removed, drained, obliterated) rejects the wait with
 `Job <id> not found`: its outcome is unknown. A job removed on completion
@@ -293,6 +296,7 @@ to `Worker` while exposing queue-level retry.*
 | [Querying Jobs](/guide/queue/querying/) | Fetch jobs, states, counts and results |
 | [Queue Control and Maintenance](/guide/queue/control/) | Pause, drain, obliterate, clean and repair |
 | [Queue Rate Limiting and Global Concurrency](/guide/queue/limits/) | Rate limits and global concurrency caps |
+| [Job Groups](/guide/queue/job-groups/) | Per-group priority/FIFO, fairness and capacity |
 | [Job Schedulers from the Queue](/guide/queue/schedulers/) | Named repeatable schedules from the queue |
 | [DLQ Operations from the Queue Object](/guide/queue/dlq/) | Failed-job operations from the Queue object |
 | [Workers, Stats and Metrics from the Queue](/guide/queue/metrics/) | Registered workers, stats and metrics windows |

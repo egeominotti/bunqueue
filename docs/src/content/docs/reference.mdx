@@ -28,7 +28,7 @@ export const { versions, current } = apiVersions;
   {versions.map((v) => (
     <li key={v}>
       <a href={`/reference/${v}/`}>{v === 'dev' ? 'dev (unreleased)' : v}</a>
-      {v === current ? ' — current' : null}
+      {v === current ? ' (current)' : null}
     </li>
   ))}
 </ul>

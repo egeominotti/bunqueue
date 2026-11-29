@@ -28,20 +28,20 @@ Owns:
   `QueueEvents` and TCP Worker `stalled` notifications.
 
 Does NOT own:
-- The wire format / framing algorithm itself — see [TCP Wire Protocol & Framing](./tcp-protocol.md) (`FrameParser`, `pack`/`unpack`).
-- Command semantics (what `PUSH`/`PULL`/`ACK` do server-side) — see [TCP Server Command Handlers](./tcp-server-handlers.md) and [Job Lifecycle](./job-lifecycle.md).
-- Embedded (in-process) mode — when `embedded: true`, the SDK bypasses this layer entirely and the pool/batcher are `null` (`queue/runtime/state.ts:31-38`).
-- Higher-level retry/DLQ/stall policy — see [Client SDK: Queue](./client-queue-sdk.md).
+- The wire format / framing algorithm itself: see [TCP Wire Protocol & Framing](./tcp-protocol.md) (`FrameParser`, `pack`/`unpack`).
+- Command semantics (what `PUSH`/`PULL`/`ACK` do server-side): see [TCP Server Command Handlers](./tcp-server-handlers.md) and [Job Lifecycle](./job-lifecycle.md).
+- Embedded (in-process) mode: when `embedded: true`, the SDK bypasses this layer entirely and the pool/batcher are `null` (`queue/runtime/state.ts:39-43`).
+- Higher-level retry/DLQ/stall policy: see [Client SDK: Queue](./client-queue-sdk.md).
 - Worker re-registration logic (the transport only emits the `connected`/reconnect signal; the Worker reacts).
 
 ## Dependencies
 
 Internal:
-- `FrameParser`, `FrameSizeError` from `src/infrastructure/server/protocol` — see [TCP Wire Protocol & Framing](./tcp-protocol.md). Used for `FrameParser.frame(...)` on write and incremental `addData(...)` on read.
-- `SocketWriteQueue` from `src/infrastructure/server/socketWriteQueue.ts` — the
+- `FrameParser`, `FrameSizeError` from `src/infrastructure/server/protocol`: see [TCP Wire Protocol & Framing](./tcp-protocol.md). Used for `FrameParser.frame(...)` on write and incremental `addData(...)` on read.
+- `SocketWriteQueue` from `src/infrastructure/server/socketWriteQueue.ts`: the
   same ordered short-write primitive used by the server response path.
 - `safeTimeout` / `safeInterval` from `src/shared/timers.ts` and `assertDuration` from
-  `src/shared/durations.ts` — see [Shared Timers & Durations](./shared-timers.md). Every
+  `src/shared/durations.ts`: see [Shared Timers & Durations](./shared-timers.md). Every
   timer this layer arms (command and Auth timeouts, the connect deadline, the reconnect
   backoff, the ping interval) goes through them, so no option value can reach a native
   timer as NaN, a negative number or more than 2^31 - 1 ms.
@@ -49,7 +49,7 @@ Internal:
 
 External / runtime:
 - `Bun.connect` (TCP socket), `node:fs` `readFileSync` (TLS CA file, read into bytes), `Bun.hash` (pool key hashing).
-- `msgpackr` — `pack` / `unpack` for the binary protocol.
+- `msgpackr`: `pack` / `unpack` for the binary protocol.
 - `src/shared/msgpack.ts` uses a bounded, zero-copy `Buffer` view to detect
   `__proto__` bytes before decoding. A detected byte pattern selects safe
   own-property materialization; ordinary frames retain the direct unpack path.
@@ -61,7 +61,7 @@ External / runtime:
 
 ### Classes
 
-`TcpConnectionPool` (`tcpPool.ts`) — pool of `TcpClient`s:
+`TcpConnectionPool` (`tcpPool.ts`), pool of `TcpClient`s:
 ```typescript
 constructor(options: PoolOptions = {})           // PoolOptions extends Partial<ConnectionOptions> + { poolSize?: number }
 async connect(): Promise<void>                    // connect all clients in parallel
@@ -74,16 +74,17 @@ getConnectedCount(): number
 getPoolSize(): number
 addRef(): void                                    // shared-pool refcount
 release(): void                                   // decrement; close() at zero
+setPoolKey(key: string): void                     // record shared-pool map key for cleanup on close
 close(): void
 isClosed(): boolean
 getHealth(): { healthy; connectedCount; totalCount; clients: ConnectionHealth[]; avgLatencyMs; totalCommands; totalErrors }
 ```
 
 Module functions (`tcpPool.ts`):
-- `getSharedPool(options?: PoolOptions): TcpConnectionPool` — get-or-create a refcounted pool keyed by `getPoolKey` (`tcpPool.ts`, `tcp/poolKey.ts`). `getPoolKey` validates the options first (`assertPoolOptions`) and throws on an invalid one, so a rejected value never receives an existing pool.
+- `getSharedPool(options?: PoolOptions): TcpConnectionPool`: get-or-create a refcounted pool keyed by `getPoolKey` (`tcpPool.ts`, `tcp/poolKey.ts`). `getPoolKey` validates the options first (`assertPoolOptions`) and throws on an invalid one, so a rejected value never receives an existing pool.
 - `releaseSharedPool(pool): void`, `closeAllSharedPools(): void`.
 
-`TcpClient extends EventEmitter` (`tcp/client.ts:7`, through its runtime base classes) — single connection:
+`TcpClient extends EventEmitter` (`tcp/client.ts:7`, through its runtime base classes), single connection:
 ```typescript
 constructor(options: Partial<ConnectionOptions> = {}) // throws TypeError/RangeError on an invalid option
 async connect(): Promise<void>
@@ -103,9 +104,9 @@ getInFlightCount(): number
 
 `CommandQueue` (`tcp/commandQueue.ts`): `enqueue`, `dequeue`, `remove(id)`, `addInFlight`, `removeByReqId`, `canSendMore(maxInFlight)`, `hasPending`, `getInFlightCount`, `rejectAll(error)`.
 
-Option validation (`tcp/options.ts`), internal: `resolveConnectionOptions(owner, options)` validates, then fills every missing, `undefined` or `null` value from `DEFAULT_CONNECTION` (the `TcpClient` constructor, owner `TcpClient`); `assertConnectionOptions(owner, options)` only validates (`getSharedTcpClient`, before its key); `assertPoolOptions(owner, options)` adds `poolSize` (`getPoolKey`, owner `TcpConnectionPool`).
+Option validation (`tcp/options.ts`), internal: `resolveConnectionOptions(owner, options)` validates via `assertConnectionOptions`, then fills every missing, `undefined` or `null` value from `DEFAULT_CONNECTION` (used by the `TcpClient` constructor and by `getSharedTcpClient` via `getConnectionKey`); `assertConnectionOptions(owner, options)` is the underlying validator called by `resolveConnectionOptions` and `assertPoolOptions`; `assertPoolOptions(owner, options)` adds `poolSize` (`getPoolKey`, owner `TcpConnectionPool`).
 
-`AddBatcher<T>` (`queue/addBatcher.ts:44`):
+`AddBatcher<T>` (`queue/addBatcher.ts:95`):
 ```typescript
 constructor(config: AddBatcherConfig, flushCb: FlushCallback<T>)
 enqueue(name, data, opts?): Promise<Job<T>>
@@ -115,11 +116,11 @@ stop(): void                                      // rejects remaining pending w
 hasPending(): boolean
 ```
 
-`ClientClosedError extends Error` (`tcp/errors.ts:10`) — sentinel for the synthetic rejection issued by `close()`/`rejectAll()`. Its prototype carries the non-enumerable global brand `Symbol.for('bunqueue.ClientClosedError')` (`tcp/errors.ts:17`), so every bunqueue copy loaded in one process recognizes another copy's instances; a foreign error merely named `ClientClosedError` (e.g. undici's) does not carry it.
+`ClientClosedError extends Error` (`tcp/errors.ts:10`): sentinel for the synthetic rejection issued by `close()`/`rejectAll()`. Its prototype carries the non-enumerable global brand `Symbol.for('bunqueue.ClientClosedError')` (`tcp/errors.ts:17`), so every bunqueue copy loaded in one process recognizes another copy's instances; a foreign error merely named `ClientClosedError` (e.g. undici's) does not carry it.
 
-`isClientClosedError(reason): boolean` (`tcp/errors.ts`) — internal; true for an instance of this copy or one carrying the global brand. The Worker uses it to drop a heartbeat `ClientClosedError` once its `close()` has started (see [Client SDK: Worker](./client-worker-sdk.md)).
+`isClientClosedError(reason): boolean` (`tcp/errors.ts`): internal; true for an instance of this copy or one carrying the global brand. The Worker uses it to drop a heartbeat `ClientClosedError` once its `close()` has started (see [Client SDK: Worker](./client-worker-sdk.md)).
 
-`installClientClosedFilter(): void` (`tcp/errors.ts:53-56`) — internal; installs the process `unhandledRejection` filter described under Edge cases unless a bunqueue filter is already registered.
+`installClientClosedFilter(): void` (`tcp/errors.ts:53-56`): internal; installs the process `unhandledRejection` filter described under Edge cases unless a bunqueue filter is already registered.
 
 Helpers: `createConnection(target, connectTimeout, events): Promise<ConnectionResult>` and `buildClientTls(tls)` (`tcp/transport.ts`). `getConnectionKey(owner, options)` and `getPoolKey(options)` (`tcp/poolKey.ts`) build the sharing keys.
 
@@ -127,11 +128,10 @@ Helpers: `createConnection(target, connectTimeout, events): Promise<ConnectionRe
 
 ### TCP commands issued by this layer
 
-- `Hello` — explicit protocol-version and capability negotiation via `hello()` (`tcp/runtime/commands.ts:10-21`).
-- `Auth` — sent via `sendDirect` during `doConnect` when a `token` is configured (`tcp/runtime/connectivity.ts`).
-- `Ping` — sent by the health timer and by the Worker heartbeat path.
-- `SubscribeEvents` / `UnsubscribeEvents` — select or clear the one queue event
-  stream associated with a dedicated connection.
+- `Hello`: explicit protocol-version and capability negotiation via `hello()` (`tcp/runtime/commands.ts:19-30`).
+- `Auth`: sent via `sendDirect` during `doConnect` when a `token` is configured (`tcp/runtime/connectivity.ts`).
+- `Ping`: sent by the health timer and by the Worker heartbeat path.
+- `SubscribeEvents`: selects the queue event stream (with optional `eventTypes`) on a dedicated connection; teardown closes that socket directly (`UnsubscribeEvents` is only used by raw protocol clients).
 - All other commands (`PUSH`, `PUSHB`, `PULL`, `ACK`, `FAIL`, queries, control, …) pass through opaquely as `Record<string, unknown>`; the transport adds a `reqId` field and reads `response.reqId`.
 
 ### Events emitted (`TcpClient`)
@@ -146,7 +146,7 @@ Key shapes defined by this layer:
 
 `ClientTlsOptions` (`tcp/types/tls.ts:1-4`): `{ rejectUnauthorized?: boolean; caFile?: string }`. `tls` accepts `boolean | ClientTlsOptions`.
 
-`PoolOptions` (`tcpPool.ts`) = `Partial<ConnectionOptions>` + `poolSize?` (default 4, floored to `>= 1`; `getSharedPool` requires a whole number).
+`PoolOptions` (`tcpPool.ts`) = `Partial<ConnectionOptions>` + `poolSize?` (default 4). Both `new TcpConnectionPool` and `getSharedPool` normalize `< 1` to `1`, round finite fractions up (`Math.ceil`), and throw for `NaN`, `Infinity`, or values `> 65535`.
 
 `PendingCommand` (`tcp/types/command.ts`): `{ id, reqId, command, resolve, reject, timeout, timeoutMs?, promise? }`; `timeout` is the `SafeTimer` returned by `safeTimeout` (cancelled with `timeout.clear()`), `timeoutMs` is the command's own timeout.
 
@@ -154,7 +154,7 @@ Key shapes defined by this layer:
 
 `ConnectionHealth` (`tcp/types/connection.ts:21-32`): `{ healthy, state, lastSuccessAt, lastErrorAt, avgLatencyMs, consecutivePingFailures, consecutiveCommandTimeouts, totalCommands, totalErrors, uptimeMs }`.
 
-`AutoBatchOptions` (`client/types/connection.ts:20-24`): `{ enabled?: boolean; maxSize?=50; maxDelayMs?=5 }`. `AddBatcherConfig` (`queue/addBatcher.ts:23-30`) adds `maxPending?` (default 10000).
+`AutoBatchOptions` (`client/types/connection.ts:20-24`): `{ enabled?: boolean; maxSize?=50; maxDelayMs?=5 }`. `AddBatcherConfig` (`queue/addBatcher.ts:26-33`) adds internal `maxPending?` (default 10000).
 
 ## Business Logic / Control Flow
 
@@ -207,22 +207,22 @@ delivered after teardown.
 
 ### TLS server-certificate verification (#109)
 
-`Bun.connect` does **not** reject an unauthorized peer on the client side — it completes the socket regardless of `ca`/`rejectUnauthorized`. It does, however, compute the peer's authorization result and pass it to the `handshake(socket, success, authorizationError)` callback. `createConnection` enforces it there: `tlsRequiresVerification` (`tcp/transport.ts`) treats verification as the default for any TLS connection and only an explicit `rejectUnauthorized: false` opts out (encryption-only). On a required-verification connection a non-null `authorizationError` (wrong/absent CA, self-signed, hostname mismatch) closes the socket and rejects with `TLS verification failed: <reason>`; otherwise the connection resolves (`handshake` in `tcp/transport.ts`).
+`Bun.connect` does **not** reject an unauthorized peer on the client side; it completes the socket regardless of `ca`/`rejectUnauthorized`. It does, however, compute the peer's authorization result and pass it to the `handshake(socket, success, authorizationError)` callback. `createConnection` enforces it there: `tlsRequiresVerification` (`tcp/transport.ts`) treats verification as the default for any TLS connection and only an explicit `rejectUnauthorized: false` opts out (encryption-only). On a required-verification connection a non-null `authorizationError` (wrong/absent CA, self-signed, hostname mismatch) closes the socket and rejects with `TLS verification failed: <reason>`; otherwise the connection resolves (`handshake` in `tcp/transport.ts`).
 
-Two ordering facts drive the implementation: (1) `buildClientTls` reads `caFile` into **bytes** (`readFileSync`) rather than passing a `Bun.file` handle, so Bun computes `authorizationError` against the pinned CA; (2) once a `handshake` handler is registered, Bun fires `open` **before** the TLS handshake completes (without one, `open` fires only after). So for every TLS connection the resolve is gated on `handshake`, not `open` — resolving in `open` would let the pool write its first command onto a socket whose handshake is still in flight and lose the bytes. Plaintext has no handshake event and still resolves in `open`.
+Two ordering facts drive the implementation: (1) `buildClientTls` reads `caFile` into **bytes** (`readFileSync`) rather than passing a `Bun.file` handle, so Bun computes `authorizationError` against the pinned CA; (2) once a `handshake` handler is registered, Bun fires `open` **before** the TLS handshake completes (without one, `open` fires only after). So for every TLS connection the resolve is gated on `handshake`, not `open`: resolving in `open` would let the pool write its first command onto a socket whose handshake is still in flight and lose the bytes. Plaintext has no handshake event and still resolves in `open`.
 
 ### Reconnect path
-On close/error/forced teardown, `scheduleReconnect` (`reconnect.ts:95`) increments `reconnectAttempts`, emits `maxReconnectAttemptsReached` (and stops) once it exceeds `maxReconnectAttempts`, else computes `baseDelay = min(reconnectDelay * 2^min(attempt-1, 1023), maxReconnectDelay)` plus `Math.random()*0.3*baseDelay` jitter, capped at `Number.MAX_VALUE` (`backoffDelay`, `reconnect.ts:26`), arms a single `safeTimeout` (guards against double-scheduling via `reconnectTimer`/`closed`), then emits `reconnecting`. The timer is armed first so that a `reconnecting` listener that closes the client cancels it; before, the timer was armed after the event and the client reconnected although it had been closed (`test/repro-tcp-client-close-in-reconnecting.test.ts`). The capped exponent keeps the factor finite: past attempt 1024 a 0 base no longer gives `0 * Infinity = NaN`, an overflowing product is cut to the ceiling, and the jittered delay is always finite. A backoff above 2^31 - 1 ms waits its full length instead of retrying after ~1 ms.
+On close/error/forced teardown, `scheduleReconnect` (`reconnect.ts:95`) increments `reconnectAttempts`, emits `maxReconnectAttemptsReached` (and stops) once it exceeds `maxReconnectAttempts`, else computes `baseDelay = min(reconnectDelay * 2^min(attempt-1, 1023), maxReconnectDelay)` plus `Math.random()*0.3*baseDelay` jitter, capped at `Number.MAX_VALUE` (`backoffDelay`, `reconnect.ts:28`), arms a single `safeTimeout` (guards against double-scheduling via `reconnectTimer`/`closed`), then emits `reconnecting`. The timer is armed first so that a `reconnecting` listener that closes the client cancels it; before, the timer was armed after the event and the client reconnected although it had been closed (`test/repro-tcp-client-close-in-reconnecting.test.ts`). The capped exponent keeps the factor finite: past attempt 1024 a 0 base no longer gives `0 * Infinity = NaN`, an overflowing product is cut to the ceiling, and the jittered delay is always finite. A backoff above 2^31 - 1 ms waits its full length instead of retrying after ~1 ms.
 
 ### Half-open detection (#94)
-A dead peer with no FIN/RST leaves writes succeeding while no response returns. Two recovery signals: (a) ping failures — `handlePingFailure` (`tcp/runtime/health.ts`) forces reconnect once `recordPingFailure()` hits `maxPingFailures`; (b) command timeouts — `handleCommandTimeout` (`tcp/runtime/health.ts`) forces reconnect once `recordCommandTimeout()` hits `maxCommandTimeouts` (default 3, 0 disables). Any successful command or ping resets the consecutive-timeout counter (`HealthTracker.recordSuccess`, `HealthTracker.recordPingSuccess`), so it only fires on a sustained run. `forceReconnect` (`tcp/runtime/health.ts`) tears down the socket (swallowing `end()` errors), `rejectAll`s in-flight commands immediately (preventing stale timeouts from re-triggering a reconnect storm), and reschedules.
+A dead peer with no FIN/RST leaves writes succeeding while no response returns. Two recovery signals: (a) ping failures (`handlePingFailure`, `tcp/runtime/health.ts`) force reconnect once `recordPingFailure()` hits `maxPingFailures`; (b) command timeouts (`handleCommandTimeout`, `tcp/runtime/health.ts`) force reconnect once `recordCommandTimeout()` hits `maxCommandTimeouts` (default 3, 0 disables). Any successful command or ping resets the consecutive-timeout counter (`HealthTracker.recordSuccess`, `HealthTracker.recordPingSuccess`), so it only fires on a sustained run. `forceReconnect` (`tcp/runtime/health.ts`) tears down the socket (swallowing `end()` errors), `rejectAll`s in-flight commands immediately (preventing stale timeouts from re-triggering a reconnect storm), and reschedules.
 
 ### Auto-batch path
-`Queue.add` routes through `AddBatcher.enqueue` unless `opts.durable` is set or the batcher is disabled (`queue/runtime/queries.ts:10-15`). `enqueue` (`queue/addBatcher.ts:61-91`) pushes the entry, then: flush immediately if `pending.length >= maxSize`; **also** flush immediately if no flush is in-flight (`!this.flushing`) — this gives sequential `await`ed adds zero added latency; otherwise arm a `maxDelayMs` timer so concurrent adds coalesce. `doFlush` (`queue/addBatcher.ts:108-119`) loops `flushOnce` until the buffer drains, so items arriving during a flush are batched into the next round-trip. `flushOnce` (`queue/addBatcher.ts:127-150`) splices the whole buffer, calls `flushCb` (which invokes `addBulk` → `PUSHB`), and fan-out-resolves/rejects each caller by index.
+`Queue.add` routes through `AddBatcher.enqueue` unless `opts.durable` is set or the batcher is disabled (`queue/runtime/queries.ts:85-96`). `enqueue` (`queue/addBatcher.ts:112-144`) pushes the entry, then flushes immediately if `pending.length >= maxSize`, **also** flushes immediately if no flush is in-flight (`!this.flushing`) to give sequential `await`ed adds zero added latency, and otherwise arms a `maxDelayMs` timer so concurrent adds coalesce. `doFlush` (`queue/addBatcher.ts:160-171`) loops `flushOnce` until the buffer drains, so items arriving during a flush are batched into the next round-trip. `flushOnce` (`queue/addBatcher.ts:179-202`) splices the whole buffer, calls `flushCb` (which invokes `addBulk` → `PUSHB`), and fan-out-resolves/rejects each caller by index.
 
 ## Concurrency & Locking
 
-No mutexes — single-threaded JS event loop. Concurrency is managed by:
+No mutexes (single-threaded JS event loop). Concurrency is managed by:
 - **Pipelining window**: `maxInFlight` (default 100) bounds simultaneously outstanding commands per `TcpClient`; `processQueue` stops dequeuing when the window is full and resumes as responses arrive.
 - **Byte-order gate**: the connection-local write queue serializes partially
   written frame tails ahead of every later frame. It is cleared on explicit
@@ -230,12 +230,12 @@ No mutexes — single-threaded JS event loop. Concurrency is managed by:
 - **reqId correlation**: responses are matched by `reqId` (`inFlightByReqId` map), so out-of-order responses across pipelined commands are handled correctly; a legacy single-command fallback exists in `handleData` (`tcp/runtime/health.ts`).
 - **Connect dedupe**: the `connecting` flag + `waitForConnection` ensure overlapping `connect()` calls share one attempt.
 - **Reconnect single-flight**: `scheduleReconnect` no-ops if a timer is already armed or the manager is closed.
-- **Batcher flush serialization**: the `flushing` flag plus `inFlightFlushes` set ensure only one flush loop runs at a time; `disconnect()` awaits `flush()` and `waitForInFlight()` before stopping the batcher (`queue/runtime/connection.ts:5-12`).
-- **Shared-pool refcounting**: `addRef`/`release` (`tcpPool.ts`) — the pool closes only when the count hits zero; `getSharedPool` removes a closed pool from the map before recreating. Each Queue records whether it has released its constructor-owned reference, so repeated `close()` calls and `disconnect()` followed by `close()` cannot decrement the same ownership twice or close a peer Queue's pool.
+- **Batcher flush serialization**: the `flushing` flag plus `inFlightFlushes` set ensure only one flush loop runs at a time; `disconnect()` awaits `flush()` and `waitForInFlight()` before stopping the batcher (`queue/runtime/connection.ts:6-13`).
+- **Shared-pool refcounting**: `addRef`/`release` (`tcpPool.ts`) close the pool only when the count hits zero; `getSharedPool` removes a closed pool from the map before recreating. Each Queue records whether it has released its constructor-owned reference, so repeated `close()` calls and `disconnect()` followed by `close()` cannot decrement the same ownership twice or close a peer Queue's pool.
 
 ## Edge Cases & Failure Modes
 
-- **Malformed frame**: `handleData` catch (`tcp/runtime/health.ts`) treats the framed stream as unrecoverable — emits `warning {malformed_frame}`, `rejectAll`s every pending/in-flight command (so they don't hang until per-command timeout), and `forceReconnect`s for a clean stream.
+- **Malformed frame**: `handleData` catch (`tcp/runtime/health.ts`) treats the framed stream as unrecoverable: it emits `warning {malformed_frame}`, `rejectAll`s every pending/in-flight command (so they don't hang until per-command timeout), and `forceReconnect`s for a clean stream.
 - **Malformed event envelope**: an unsolicited frame must contain a finite
   timestamp and string `eventType`, `queue`, and `jobId`. An invalid envelope is
   treated as a malformed stream and reconnects; it never falls through to the
@@ -254,8 +254,8 @@ No mutexes — single-threaded JS event loop. Concurrency is managed by:
 - **Max reconnect attempts reached**: `TcpClientState` rejects all queued commands with `Max reconnection attempts reached` when the reconnect manager emits its terminal event (`tcp/runtime/state.ts`).
 - **TLS connect failure**: `Bun.connect` may reject (handshake refused) instead of firing `connectError`; the rejection handler of `Bun.connect` in `createConnection` (`tcp/transport.ts`) routes it to the same rejection so callers never hang past `connectTimeout`.
 - **Socket error listener**: `TcpConnectionPool` attaches a no-op `error` listener to each client (`tcpPool.ts`) so an EventEmitter `error` (e.g. TLS handshake garbage) never crashes the process.
-- **Durable bypass**: `durable` jobs skip the batcher and go out as individual `PUSH` (`queue/runtime/queries.ts:10-15`); `Store-and-Forward` disables auto-batch entirely (`forwarder.ts: autoBatch:{enabled:false}`).
-- **Batcher overflow**: at `maxPending` (10000) `enqueue` drops and rejects the oldest 10% with `Add buffer overflow - oldest entries dropped` (`queue/addBatcher.ts:68-74`).
+- **Durable bypass**: `durable` jobs skip the batcher and go out as individual `PUSH` (`queue/runtime/queries.ts:85-96`); `Store-and-Forward` disables auto-batch entirely (`forwarder.ts: autoBatch:{enabled:false}`).
+- **Batcher overflow**: at `maxPending` (10000) `enqueue` drops and rejects the oldest 10% with `Add buffer overflow - oldest entries dropped` (`queue/addBatcher.ts:120-125`).
 - **Batcher stop**: `stop()` rejects all remaining pending with `AddBatcher stopped`; `enqueue` after stop rejects immediately.
 - **Memory bound**: `HealthTracker` keeps only the last 10 latencies (`MAX_LATENCY_HISTORY`, `tcp/health.ts`) for the rolling average.
 - **reqId wrap**: counter masks to `0x7fffffff` (`generateReqId`, `tcp/runtime/health.ts`); collisions across a 2^31 window of simultaneously in-flight commands are not defended against (impractical given `maxInFlight`).
@@ -284,7 +284,7 @@ All knobs come through `ConnectionOptions` / `PoolOptions` (programmatic; no env
 | `pipelining` | `true` | forwarded by the pool, but not read by the send path (see caveat below) |
 | `maxInFlight` | 100 | pipelining window per `TcpClient` (forwarded by the pool); > 0 (a fraction rounds up) or `Infinity` (also above `Number.MAX_SAFE_INTEGER`) |
 | `autoBatch.maxSize` / `maxDelayMs` / `enabled` | 50 / 5 ms / true (TCP) | `add()` coalescing; see [Client SDK: Queue](./client-queue-sdk.md) for the accepted values |
-| `autoBatch.maxPending` | 10000 | batcher overflow bound |
+| `AddBatcherConfig.maxPending` (internal) | 10000 | batcher overflow bound (fixed at `10000` for `Queue`; not configurable via `QueueOptions.autoBatch`) |
 
 Caveat: the `pipelining` flag is declared, defaulted, and forwarded, but never read by `TcpClient` (the reqId send path is unconditional, so pipelining is effectively always on). `TcpConnectionPool` resolves every connection option through `resolveConnectionOptions` (the one defaults table, `DEFAULT_CONNECTION`) and hands the whole resolved object to each `TcpClient` it constructs, so no option, `maxInFlight` and `pipelining` included, can be dropped on the way (#111).
 
@@ -319,10 +319,10 @@ A direct `new TcpConnectionPool(options)` validates first (`assertPoolOptions`, 
 
 ## Related Docs
 
-- [Client SDK: Queue](./client-queue-sdk.md) — wires the pool + `AddBatcher` and routes `add()`.
-- [Client SDK: Worker (& sandboxed)](./client-worker-sdk.md) — pool sizing, `onReconnect` re-registration.
-- [TCP Wire Protocol & Framing](./tcp-protocol.md) — `FrameParser`, msgpack framing.
-- [TCP Server Command Handlers](./tcp-server-handlers.md) — server side of these commands.
-- [Security: TLS, Auth, CORS](./security-tls-auth.md) — `Auth` command, TLS server config.
-- [Store-and-Forward & BullMQ Compatibility](./store-and-forward.md) — edge→central forwarding over this transport.
-- [Job Lifecycle (push / pull / ack / fail)](./job-lifecycle.md) — command semantics.
+- [Client SDK: Queue](./client-queue-sdk.md): wires the pool + `AddBatcher` and routes `add()`.
+- [Client SDK: Worker (& sandboxed)](./client-worker-sdk.md): pool sizing, `onReconnect` re-registration.
+- [TCP Wire Protocol & Framing](./tcp-protocol.md): `FrameParser`, msgpack framing.
+- [TCP Server Command Handlers](./tcp-server-handlers.md): server side of these commands.
+- [Security: TLS, Auth, CORS](./security-tls-auth.md): `Auth` command, TLS server config.
+- [Store-and-Forward & BullMQ Compatibility](./store-and-forward.md): edge→central forwarding over this transport.
+- [Job Lifecycle (push / pull / ack / fail)](./job-lifecycle.md): command semantics.

@@ -136,17 +136,17 @@ Control what happens when the server restarts or workers go offline:
 await queue.upsertJobScheduler('sync-data', {
   pattern: '* * * * *',
   timezone: 'America/New_York',
-  // Skip missed runs when the SERVER restarts (don't catch up)
+  // Default is true: skip missed runs when the server restarts (set false to catch up)
   skipMissedOnRestart: true,
-  // Skip job creation when no WORKER is connected to the queue
+  // Default is false: set true to skip job creation when no worker is registered
   skipIfNoWorker: true,
 }, {
   data: { task: 'sync' },
 });
 ```
 
-- **`skipMissedOnRestart`**: When the server restarts after downtime, cron jobs that were missed are skipped. The scheduler recalculates the next run time to the future instead of executing all missed runs.
-- **`skipIfNoWorker`**: When the cron fires but no worker is registered for the queue, the job is not created. This prevents job accumulation when workers go offline while the server keeps running. The cron continues to advance its schedule normally.
+- **`skipMissedOnRestart`** (default `true`): When the server restarts after downtime, cron jobs that were missed are skipped. The scheduler recalculates the next run time to the future instead of executing all missed runs. Set `skipMissedOnRestart: false` if you explicitly want missed runs to fire on restart.
+- **`skipIfNoWorker`** (default `false`): When the cron fires but no worker is registered for the queue, the job is not created. This prevents job accumulation when workers go offline while the server keeps running. The cron continues to advance its schedule normally.
 
 ## Managing Scheduled Jobs
 

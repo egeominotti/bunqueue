@@ -152,6 +152,7 @@ requires Bun, Node.js, or Deno; it is unavailable inside Cloudflare Workers.
 ```typescript
 export default async (job: {
   id: string;
+  name: string;
   data: any;
   queue: string;
   attempts: number;
@@ -252,13 +253,18 @@ A job pulled for a thread that then fails to respawn is failed with
 A thread dies when its processor throws outside the job's promise (for example
 from a timer), leaves a promise rejection unhandled, or calls `process.exit()`. A
 per-job timeout also terminates its thread, and a restarted thread whose processor
-module fails to load counts as a crash too. In every case:
+module fails to load counts as a crash too. When a thread dies:
 
-- the job that was running fails at once with `Worker crashed: <reason>` (the job
-  is retried according to its `attempts`) and `failed` is emitted, so the job never
-  keeps its lease until a timeout;
-- an `error` with `context: 'crash'` and `workerIndex` is emitted (for a timeout,
-  only when the broker applied it);
+- for an unexpected crash, the job that was running fails at once with
+  `Worker crashed: <reason>` (retried according to its `attempts`) and `failed`
+  is emitted, so the job never keeps its lease until a timeout;
+- for a per-job timeout, the job fails and emits `failed` with
+  `Job timed out after <timeout>ms` (not `Worker crashed: <reason>`), while the
+  secondary `error` event (`context: 'crash'`, `workerIndex`) carries
+  `Worker crashed: job timed out after <timeout>ms` only if the broker applied
+  the timeout;
+- for any unexpected crash, an `error` with `context: 'crash'` and `workerIndex`
+  is emitted with `Worker crashed: <reason>`;
 - with `autoRestart` and restart budget left, the slot gets a new thread, which
   receives jobs only once its processor has loaded (see
   [Thread startup](#thread-startup)). Otherwise the slot is **retired**: it is never
@@ -283,9 +289,10 @@ included, because an automatic restart would only crash again; `closed` follows.
 | `pollInterval` | `number` | `10` | Sleep in ms when no idle thread is available, at least `1`; job pulls themselves use a fixed 1000 ms broker long-poll |
 | `heartbeatInterval` | `number` | `5000` (embedded) / `10000` (TCP) | Heartbeat for stall detection and lock renewal; non-positive disables it, otherwise at least `1` |
 | `idleTimeout` | `number` | `0` | Stop the pool after this many idle ms; `0`, a negative value or `Infinity` disables it |
-| `idleRecycleMs` | `number` | `30000` | Recycle idle threads after this many ms; `0`, a negative value or `Infinity` disables it |
+| `idleRecycleMs` | `number` | `30000` | Recycle spare idle threads after this many ms (at least one live idle thread is always kept); `0`, a negative value or `Infinity` disables it |
 | `autoStart` | `boolean` | `false` | Restart the pool when new jobs arrive after an idle shutdown |
 | `autoStartPollMs` | `number` | `5000` | Wait in ms between queue checks while idle-stopped, at least `1` |
+| `manager` | `SharedManager` | - | Optional embedded `QueueManager` instance to use instead of the process-wide shared manager (ignored when `connection` is set) |
 | `connection` | `ConnectionOptions` | - | TCP connection (omit for embedded) |
 
 The constructor validates `concurrency` and every duration option. A numeric string
@@ -294,8 +301,9 @@ starts one thread (`0` → 1, `2.5` → 3). `timeout`, `idleTimeout` and `idleRe
 are disabled by `0`, a negative value, NaN or `Infinity`. Anything else the pool could
 not run throws, naming the option and the value it received: a `TypeError` for a
 non-number, and a `RangeError` for a `concurrency` of `NaN` or `Infinity` (endless
-thread spawning), or a `pollInterval`, `autoStartPollMs` or positive `heartbeatInterval`
-that is NaN, infinite or below 1 ms. For example:
+thread spawning), a `pollInterval` or `autoStartPollMs` that is `NaN`, infinite, or
+below 1 ms, or a `heartbeatInterval` that is `NaN`, `Infinity`, or between `0` and
+`1` ms (`<= 0` disables heartbeats). For example:
 `SandboxedWorker: pollInterval must be a finite number of milliseconds >= 1 (got NaN)`.
 Long durations are honoured exactly, including ones above 2^31 - 1 ms (about 24.8
 days), which the runtime's own timers would otherwise fire after about 1 ms.
@@ -311,13 +319,13 @@ instead.
 
 | Comparison | Worker | SandboxedWorker |
 |---|--------|-----------------|
-| **Production ready** | ✅ Stable | ⚠️ Experimental bunqueue implementation |
-| **I/O-bound tasks** (HTTP, DB, APIs) | ✅ Best choice | Overkill |
-| **CPU-intensive tasks** | ⚠️ Blocks event loop | ✅ Runs in separate thread |
-| **Untrusted code** | ❌ Not isolated | ❌ Thread separation is not a security boundary |
-| **Per-thread memory limit** | ❌ | ❌ `maxMemory` does not enforce one |
+| **Production ready** | Stable | Experimental bunqueue implementation |
+| **I/O-bound tasks** (HTTP, DB, APIs) | Best choice | Overkill |
+| **CPU-intensive tasks** | Blocks event loop | Runs in separate thread |
+| **Untrusted code** | Not isolated | Thread separation is not a security boundary |
+| **Per-thread memory limit** | No | No (`maxMemory` does not enforce one) |
 | **Events** | 11 events | 8 events |
-| **Concurrency, retries, heartbeats** | ✅ | ✅ Supported through a separate implementation |
+| **Concurrency, retries, heartbeats** | Yes | Yes (separate implementation) |
 
 Most workloads are I/O-bound (API calls, database queries, file operations); for
 those, `Worker` is the right choice. For CPU-heavy work, see

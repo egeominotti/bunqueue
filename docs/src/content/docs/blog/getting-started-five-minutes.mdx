@@ -91,7 +91,7 @@ Embedded mode runs the queue engine inside your application process. No server n
    ```
 </Steps>
 
-That's it. Jobs are persisted to SQLite automatically. If your app crashes and restarts, pending jobs are recovered.
+That's it. Embedded mode runs in memory by default with zero setup. To persist jobs to SQLite across restarts, pass `dataPath: './data/bunqueue.db'` to both `Queue` and `Worker` (or set the `BUNQUEUE_DATA_PATH` environment variable).
 
 ## Adding Job Options
 
@@ -134,7 +134,11 @@ const queue = new Queue<EmailJob>('emails', {
   connection: { host: 'localhost', port: 6789 },
 });
 
-await queue.add('send', { to: 'user@example.com', subject: 'Hello' });
+await queue.add('send', {
+  to: 'user@example.com',
+  subject: 'Hello',
+  body: 'Hello from TCP mode.',
+});
 
 // Worker - also connects via TCP
 const worker = new Worker<EmailJob>(
@@ -159,15 +163,18 @@ Check job status and queue health:
 // Get job counts by state
 const counts = await queue.getJobCountsAsync();
 console.log(counts);
-// { waiting: 10, active: 3, completed: 150, failed: 2, delayed: 5 }
+// {
+//   waiting: 10, prioritized: 2, active: 3, completed: 150,
+//   failed: 2, delayed: 5, paused: 0, 'waiting-children': 0
+// }
 
 // Get a specific job
 const job = await queue.getJob('job-id-here');
 console.log(job?.data, job?.progress);
 
-// Queue control
-await queue.pause();   // Stop processing
-await queue.resume();  // Resume processing
+// Queue control (use *Async to await TCP confirmation; pause()/resume() return void)
+await queue.pauseAsync();   // Stop processing
+await queue.resumeAsync();  // Resume processing
 ```
 
 ## What to Explore Next

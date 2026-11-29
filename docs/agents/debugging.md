@@ -10,9 +10,10 @@ and [Benchmarking and Performance Evidence](../features/benchmarks.md). Index:
 ## Debug Endpoints
 
 ```bash
-curl http://localhost:6790/health     # Health + memory
-curl http://localhost:6790/heapstats  # Object breakdown
-curl -X POST http://localhost:6790/gc # Force GC
+curl http://localhost:6790/health     # Health + memory (unauthenticated; same for /healthz, /live, /ready)
+# When AUTH_TOKENS is configured, /heapstats and POST /gc require -H "Authorization: Bearer <token>":
+curl -H "Authorization: Bearer <token>" http://localhost:6790/heapstats  # Object breakdown
+curl -X POST -H "Authorization: Bearer <token>" http://localhost:6790/gc # Force GC
 ```
 
 ## Memory Debugging

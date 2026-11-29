@@ -53,7 +53,8 @@ work item in [`feature_list.json`](../../feature_list.json) (for example
    ln -s "$WT/node_modules" node_modules
    bun run docs:api
    git diff -U0 -- docs/public/reference | grep '^+' | grep -c 'Defined in [^<]'  # must print 0
-   for f in $(git diff --name-only -- docs); do cp "$f" "$WT/$f"; done
+   rsync -a --delete docs/public/reference/ "$WT/docs/public/reference/"
+   cp docs/src/data/apiVersions.json "$WT/docs/src/data/apiVersions.json"
    diff -rq docs/public/reference "$WT/docs/public/reference"  # must print nothing
    cd "$WT" && bun run check:docs-data && rm -rf "$CLONE"
    ```
@@ -97,8 +98,9 @@ has no OIDC or provenance support. Never run `bun publish` or `npm publish`
 locally, and never reintroduce an `NPM_TOKEN` secret.
 
 What the root tarball contains is decided only by the `files` allow-list of
-`package.json` (the compiled `dist/**/*.js` and `dist/**/*.d.ts`, `README.md`,
-`LICENSE` and `DISCLAIMER.md`, plus `package.json` itself). There is no
+`package.json` (the compiled `dist/**/*.js` and `dist/**/*.d.ts`, excluding
+`!dist/bunqueue` and `!dist/benchmark/**`, plus `README.md`, `LICENSE`,
+`DISCLAIMER.md`, and `package.json` itself). There is no
 `.npmignore`: with a `files` list neither `bun pm pack` nor `npm pack` applies
 one at the package root, so the one that existed changed nothing and was removed.
 A directory negation in `files` needs the `/**` form (`!dist/benchmark/**`):

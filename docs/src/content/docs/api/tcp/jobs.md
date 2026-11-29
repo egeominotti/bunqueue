@@ -29,11 +29,15 @@ Add a single job to a queue.
   cmd: 'PUSH',
   queue: string,          // Queue name (required, max 256 chars, alphanumeric/underscore/dash/dot/colon)
   name: string,           // Job name metadata (required for protocol v3 clients)
-  data: any,              // Untouched user payload (required, max 10 × 1024 × 1024 JSON characters)
+  data?: any,             // Untouched user payload (optional; max 10 × 1024 × 1024 JSON characters)
   priority?: number,      // Ungrouped: any finite number, higher first. With groupId: 0 first, then ascending (0..2097151)
   delay?: number,         // Delay in ms before processing (default: 0; negative = ready, past run time)
   maxAttempts?: number,   // Max attempts (default: 3; 1 or less runs once, fraction rounds up, max 2147483647)
-  backoff?: number,       // Retry backoff delay in ms (default: 1000; each retry capped at 1 h or maxDelay)
+  backoff?: number | {    // Retry backoff delay in ms (default: 1000) or strategy object
+    type: 'fixed' | 'exponential',
+    delay?: number,       //   Base delay in ms (default: 1000)
+    maxDelay?: number     //   Cap per retry in ms (0..86400000, default: 3600000)
+  },
   ttl?: number,           // Time-to-live in ms (>= 0)
   timeout?: number,       // Processing timeout in ms (>= 0; 0 = none)
   uniqueKey?: string,     // Deduplication key
@@ -54,7 +58,10 @@ Add a single job to a queue.
     startDate?: number,   //   Don't fire before this timestamp
     endDate?: number,     //   Don't fire after this timestamp
     tz?: string,          //   IANA timezone for pattern
-    immediately?: boolean //   Fire once on creation
+    immediately?: boolean,//   Fire once on creation
+    prevMillis?: number,  //   Previous scheduled timestamp in ms
+    offset?: number,      //   Schedule offset in ms
+    jobId?: string        //   Custom job ID prefix for repeated executions
   },
   // Flow / parent-child (used by FlowProducer):
   parentId?: string,      // Parent job ID
@@ -117,11 +124,11 @@ Batch push multiple jobs to a queue.
   queue: string,
   jobs: Array<{
     name: string,
-    data: any,
+    data?: any,
     priority?: number,
     delay?: number,
     maxAttempts?: number,
-    backoff?: number,
+    backoff?: number | { type: 'fixed' | 'exponential', delay?: number, maxDelay?: number },
     ttl?: number,
     timeout?: number,
     uniqueKey?: string,
@@ -495,7 +502,7 @@ command with `durations[i]: duration must be ...` before any lease is extended.
 
 ### ChangeDelay
 
-Change the delay of a delayed job (recomputes `runAt`).
+Change the delay of a job (`waiting`, `prioritized`, `delayed`, `paused`, or `active` with lock `token`), recomputing `runAt` (and re-delaying an active job).
 
 **Request:** `{ cmd: 'ChangeDelay', id: string, delay: number, token?: string }`
 

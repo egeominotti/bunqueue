@@ -19,11 +19,8 @@ head:
 </div>
 
 :::caution[Experimental]
-The workflow engine is **experimental**. Its API can change in a patch release, and
-this one already does: a `waitFor` inside a `.path()` (by the builder) and a step named
-after a loop's `name:index` namespace (at registration) are now rejected instead of being accepted.
-Both used to be accepted and neither did what it looked like, so the change is a fix,
-but it is still a change to code that previously registered.
+The workflow engine is **experimental**. Its API and validation rules can change in a
+patch release as edge cases are tightened.
 
 Queue, worker, cron, flows and the wire protocol are **not** experimental and follow
 semver as usual. The workflow engine is a separate `bunqueue/workflow` entrypoint and

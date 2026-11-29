@@ -88,7 +88,7 @@ Response:
 - `ok: false` responses MUST be mapped to a typed error by the client, with
   one mandatory special case: **"not found" lookups** (section 6.2).
 
-## 4. Data types — the int64 rule
+## 4. Data types: the int64 rule
 
 The server decodes msgpack with `msgpackr` under a JavaScript engine:
 
@@ -117,12 +117,15 @@ The server decodes msgpack with `msgpackr` under a JavaScript engine:
   platform's byte order, little-endian in practice). The element type is not
   transmitted: a reader (worker, `GetJob`, SQLite after a restart, any SDK)
   receives a byte array (`Uint8Array` in JavaScript) and must reinterpret it
-  itself. The server and the in-repo `bunqueue` client apply this to views in
-  plain objects, arrays, Maps, Sets and Errors; a view inside a class instance or
-  one returned by `toJSON` is encoded by msgpackr as before, and so, as far as an
-  empty-sample check can tell, is a type an app encodes with its own msgpackr
-  extension. `bunqueue-client` rejects Sets, Errors and class instances before
-  writing, so it only meets views in plain objects, arrays and Maps.
+  itself. The server, the in-repo `bunqueue` client, and the default
+  `bunqueue-client` entry (0.2.0+, which uses the canonical `bunqueue` encoder)
+  apply this to views in plain objects, arrays, Maps, Sets and Errors; a view
+  inside a class instance or one returned by `toJSON` is encoded by msgpackr as
+  before, and so, as far as an empty-sample check can tell, is a type an app
+  encodes with its own msgpackr extension. `bunqueue-client/legacy` and the
+  low-level `Connection`/`ConnectionPool` helpers reject Sets, Errors and class
+  instances before writing, so they only meet views in plain objects, arrays
+  and Maps.
 
 This is the single most common way to write a broken client. The reference
 implementations name the guard `jsSafe` (PHP/TS) / `_js_safe` (Python); it
@@ -174,7 +177,7 @@ cap), `ttl`, `timeout`,
 Client MUSTs:
 
 - SDK-level option names (e.g. `attempts`) MUST be renamed to the wire names
-  (`maxAttempts`). A client MUST NOT silently drop an option it advertises —
+  (`maxAttempts`). A client MUST NOT silently drop an option it advertises:
   reject unknown options loudly (the "client drops a wire-supported field"
   bug class, issue #111).
 - **`PUSH` vs `PUSHB` custom id asymmetry**: single `PUSH` takes `jobId`;
@@ -210,19 +213,21 @@ Client MUSTs:
 
 ### 6.2 Query
 
-| Command             | Request                                                                       | Response                                                                    |
-| ------------------- | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `GetJob`            | `id`                                                                          | `{job}`                                                                     |
-| `GetJobByCustomId`  | `queue`, `customId`                                                           | `{job}`                                                                     |
-| `GetJobs`           | `queue`, `state` (string or list), `offset`, `limit`, `asc?` (default `true`) | `{jobs: []}`                                                                |
-| `GetState`          | `id`                                                                          | `{state}`                                                                   |
-| `GetResult`         | `id`                                                                          | `{result}`                                                                  |
-| `GetProgress`       | `id`                                                                          | `{progress, message}` — top-level                                           |
-| `GetJobCounts`      | `queue`                                                                       | `{counts: {waiting, prioritized, delayed, active, completed, failed, ...}}` |
-| `Count`             | `queue`                                                                       | `{count}`                                                                   |
-| `WaitJob`           | `id`, `timeout` (ms, **0..600000**)                                           | `{completed: bool, result?}`                                                |
-| `GetLogs`           | `id`, `start?`, `end?`                                                        | `{data: {logs: []}}` — **wrapped**                                          |
-| `GetChildrenValues` | `id`                                                                          | `{data: {values: {}}}` — **wrapped**                                        |
+| Command                 | Request                                                                       | Response                                                                    |
+| ----------------------- | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `GetJob`                | `id`                                                                          | `{job}`                                                                     |
+| `GetJobByCustomId`      | `customId` (looked up broker-wide)                                            | `{job}`                                                                     |
+| `GetJobs`               | `queue`, `state` (string or list), `offset`, `limit`, `asc?` (default `true`) | `{jobs: []}`                                                                |
+| `GetState`              | `id`                                                                          | `{state}`                                                                   |
+| `GetResult`             | `id`                                                                          | `{result}`                                                                  |
+| `GetProgress`           | `id`                                                                          | `{progress, message}` (top-level)                                           |
+| `GetJobCounts`          | `queue`                                                                       | `{counts: {waiting, prioritized, delayed, active, completed, failed, ...}}` |
+| `GetCountsPerPriority`  | `queue`                                                                       | `{queue, counts}` (top-level)                                               |
+| `Count`                 | `queue`                                                                       | `{count}`                                                                   |
+| `WaitJob`               | `id`, `timeout` (ms, **0..600000**)                                           | `{completed: bool, result?}`                                                |
+| `GetLogs`               | `id`, `start?`, `end?`                                                        | `{data: {logs: [], count}}` (**wrapped**)                                   |
+| `GetChildrenValues`     | `id`                                                                          | `{data: {values: {}}}` (**wrapped**)                                        |
+| `GetDeduplicationJobId` | `queue`, `deduplicationId`                                                    | `{data: {jobId: string \| null}}` (**wrapped**)                             |
 
 `GetResult` distinguishes a completed persisted `null` from an ID with no
 result: the former returns `result: null`, while the latter has an undefined /
@@ -234,7 +239,7 @@ Client MUSTs:
 - `GetJob`, `GetJobByCustomId`, `CronGet` (and flow reads built on them)
   answer `ok: false` with an error containing "not found" for missing
   entities. The client MUST map this specific case to its language's
-  null/None/nil — not throw — and MUST propagate every other error.
+  null/None/nil (not throw) and MUST propagate every other error.
 - `WaitJob` resolves `{completed: false}` (no result) on timeout: the client
   MUST NOT return that as a legitimate `null` result. The reference behavior
   probes `GetState`: `failed` → failure error, otherwise → timeout error.
@@ -291,18 +296,21 @@ request correlation and MUST NOT resolve an in-flight command with it.
 
 | Command            | Request                                                                              | Response                                                        |
 | ------------------ | ------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
-| `PULL`             | `queue`, `owner`, `timeout?` (long-poll ms), `lockTtl?`, `group?`                    | `{job, token}` — top-level, both `null`-ish when empty          |
+| `PULL`             | `queue`, `owner`, `timeout?` (long-poll ms), `lockTtl?`, `group?`                    | `{job, token}` (top-level, both `null`-ish when empty)          |
 | `PULLB`            | `queue`, `count` (**1..1000**), `timeout?` (0..60000), `owner`, `lockTtl?`, `group?` | `{jobs: [], tokens: []}`                                        |
 | `ACK`              | `id`, `token`, `result?`                                                             | `{}` or `{data: {applied: false, reason: "already-finalized"}}` |
 | `ACKB`             | `ids: []`, `tokens: []`, `results?`                                                  | `{}` or `{data: {ignoredIds, ignoredIndices}}`                  |
 | `FAIL`             | `id`, `token`, `error`, `stack?: string[]`, `unrecoverable?: bool`                   | `{}` or `{data: {applied: false, reason: "already-finalized"}}` |
-| `Heartbeat`        | `id` (= workerId), `activeJobs`, `processed`, `failed`                               | `{data: {ok: true}}`                                            |
-| `JobHeartbeatB`    | `ids: []`, `tokens: []`                                                              | `{data: {ok, count}}` — renews the jobs' locks                  |
+| `Heartbeat`        | `id` (= workerId), `activeJobs?`, `processed?`, `failed?`                            | `{data: {ok: true}}`                                            |
+| `JobHeartbeat`     | `id`, `token?`, `duration?`                                                          | `{data: {ok: true}}` (renews single job lock; `0` = ping only)  |
+| `JobHeartbeatB`    | `ids: []`, `tokens: []`                                                              | `{data: {ok, count}}` (renews the jobs' locks)                  |
 | `RegisterWorker`   | `workerId`, `name`, `queues: []`, `concurrency`, `hostname`, `pid`, `startedAt`      | `{data: {...}}`                                                 |
 | `UnregisterWorker` | `workerId`                                                                           | `{data: {removed: true}}`                                       |
-| `ExtendLock`       | `id`, `token`, `duration`                                                            | `{}`                                                            |
-| `Progress`         | `id`, `progress` (0..100 by client convention; not server-enforced), `message?`      | `{}` — job MUST be active                                       |
-| `AddLog`           | `id`, `message`, `level?` (default `info`)                                           | `{data: {added}}` — **wrapped**; read back via `GetLogs`        |
+| `ExtendLock`       | `id`, `token?`, `duration`                                                           | `{}`                                                            |
+| `ExtendLocks`      | `ids: []`, `tokens: []`, `durations: []`                                             | `{count}` (top-level)                                           |
+| `Progress`         | `id`, `progress` (0..100 by client convention; not server-enforced), `message?`      | `{}` (job MUST be active)                                       |
+| `AddLog`           | `id`, `message`, `level?` (default `info`)                                           | `{data: {added}}` (**wrapped**; read back via `GetLogs`)        |
+| `ClearLogs`        | `id`, `keepLogs?`                                                                    | `{}`                                                            |
 
 Semantics a client MUST implement:
 
@@ -328,7 +336,7 @@ duration: positiveSafeInteger}}`. Omission means unlimited group concurrency
   end with it, so send the LAST lines, at most as many as the server keeps).
 - `unrecoverable: true` skips remaining retries and dead-letters the job.
 - A heartbeat interval of `0` (or negative/non-finite) at the SDK surface
-  MUST disable heartbeats — never turn into a zero-delay loop.
+  MUST disable heartbeats and never turn into a zero-delay loop.
 - Worker registration is **per-connection server state**: after any
   reconnect the client MUST re-send `RegisterWorker`, or `skipIfNoWorker`
   schedulers silently stop firing (discussion #103 class). In PostgreSQL
@@ -349,10 +357,18 @@ duration: positiveSafeInteger}}`. Omission means unlimited group concurrency
 ### 6.4 Control
 
 `Pause`/`Resume`/`IsPaused` (`{paused}` top-level), `Drain` (`{count}`),
-`Clean` (`grace`, `limit`, `state` → `{ids}`), `Obliterate`, `Cancel` (by
-`id`), `Discard` (`id`, `token?`), `Promote`, `PromoteJobs`, `MoveToWait` (= "retry job"),
-`MoveToDelayed`, `ChangePriority`, `ChangeDelay`, `Update` (job data),
-`UpdateParent` (`childId`, `parentId`).
+`Clean` (`grace`, `limit`, `state` → `{ids, count}`), `Obliterate`, `Cancel` (by
+`id`), `Discard` (`id`, `token?`), `Promote`, `PromoteJobs` (`queue`, `count?` →
+`{count}`), `MoveToWait` (= "retry job"), `MoveToDelayed`,
+`MoveToWaitingChildren` (`id`, `token?` → `{data: {moved: true}}`),
+`ChangePriority`, `ChangeDelay`, `Update` (job data), `UpdateParent` (`childId`,
+`parentId`), `RemoveDeduplicationKey` (`queue`, `deduplicationId` →
+`{data: {count}}`), `RemoveJobDeduplicationKey` (`id` → `{data: {removed}}`),
+`SetStallConfig` (`queue`, `config` → `{}`), `GetStallConfig` (`queue` →
+`{config}` top-level), `GetFailedChildrenValues` (`id` → `{values}` top-level),
+`GetIgnoredChildrenFailures` (`id` → `{values}` top-level),
+`RemoveChildDependency` (`id` → `{removed}` top-level),
+`RemoveUnprocessedChildren` (`id` → `{}`).
 
 `MoveToWait`, `MoveToDelayed`, `MoveToWaitingChildren`, `ChangeDelay`, and
 `Discard` accept `token?: string`. When the target is active and has a broker
@@ -386,19 +402,19 @@ field `maxCount?`:
 
 | Command                  | Additional request fields | Wrapped `data` response            |
 | ------------------------ | ------------------------- | ---------------------------------- |
-| `GetGroupJobsCount`      | —                         | `{count}`                          |
+| `GetGroupJobsCount`      | -                         | `{count}`                          |
 | `GetGroupsJobsCount`     | `maxCount?`               | `{count}`                          |
-| `GetGroupActiveCount`    | —                         | `{count}`                          |
+| `GetGroupActiveCount`    | -                         | `{count}`                          |
 | `SetGroupRateLimit`      | `max`, `duration`         | none                               |
-| `GetGroupRateLimit`      | —                         | `{limit: {max, duration} \| null}` |
-| `RemoveGroupRateLimit`   | —                         | `{removed: 0 \| 1}`                |
+| `GetGroupRateLimit`      | -                         | `{limit: {max, duration} \| null}` |
+| `RemoveGroupRateLimit`   | -                         | `{removed: 0 \| 1}`                |
 | `GetGroupRateLimitTtl`   | `maxJobs?`                | `{ttl}`                            |
 | `SetGroupConcurrency`    | `concurrency`             | none                               |
-| `GetGroupConcurrency`    | —                         | `{concurrency: number \| null}`    |
-| `RemoveGroupConcurrency` | —                         | `{removed: 0 \| 1}`                |
-| `PauseGroup`             | —                         | `{changed: boolean}`               |
-| `ResumeGroup`            | —                         | `{changed: boolean}`               |
-| `IsGroupPaused`          | —                         | `{paused: boolean}`                |
+| `GetGroupConcurrency`    | -                         | `{concurrency: number \| null}`    |
+| `RemoveGroupConcurrency` | -                         | `{removed: 0 \| 1}`                |
+| `PauseGroup`             | -                         | `{changed: boolean}`               |
+| `ResumeGroup`            | -                         | `{changed: boolean}`               |
+| `IsGroupPaused`          | -                         | `{paused: boolean}`                |
 | `RateLimitGroup`         | `duration`                | none                               |
 
 `max`, `duration`, and `concurrency` are positive safe integers. Group depth
@@ -412,21 +428,24 @@ brokers.
 
 ### 6.5 DLQ
 
-`Dlq` (`queue`, `count?` → `{jobs}` top-level), `RetryDlq` (`queue`,
-`jobId?`, `count?` → `{count}`), `PurgeDlq` (→ `{count}`),
-`RemoveDlqJob` (`queue`, `jobId` → `{data:{removed:boolean}}`),
-`RetryCompleted`.
+`Dlq` (`queue`, `count?`, `filter?` → `{jobs, entries}` top-level),
+`GetDlqStats` (`queue` → `{data: {stats}}`), `RetryDlq` (`queue`, `jobId?`,
+`count?`, `filter?` → `{count}`), `PurgeDlq` (`queue` → `{count}`),
+`RemoveDlqJob` (`queue`, `jobId` → `{data: {removed: boolean}}`),
+`RetryCompleted` (`queue`, `id?`, `count?`, `timestamp?` → `{count}`),
+`SetDlqConfig` (`queue`, `config` → `{}`), `GetDlqConfig` (`queue` → `{config}`
+top-level).
 "Retry a failed job" is `MoveToWait`; `RetryDlq` re-queues dead-lettered
 entries.
 
 ### 6.6 Schedulers (cron)
 
-| Command      | Request                                                                                                                                                                                                                                              | Response                                       |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| `Cron`       | `name`, `jobName?`, `queue`, `data`, `schedule?` (cron pattern), `repeatEvery?` (ms), `timezone?`, `immediately?`, **`maxLimit?`**, `uniqueKey?`, `dedup?`, `skipIfNoWorker?`, `skipMissedOnRestart?`, `preventOverlap?`, `priority?`, `jobOptions?` | `{cron}` — authoritative normalized definition |
-| `CronGet`    | `name`                                                                                                                                                                                                                                               | `{cron}` — top-level; not-found → error        |
-| `CronList`   | —                                                                                                                                                                                                                                                    | `{crons: []}`                                  |
-| `CronDelete` | `name`                                                                                                                                                                                                                                               | `{}`                                           |
+| Command      | Request                                                                                                                                                                                                                                              | Response                                         |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| `Cron`       | `name`, `jobName?`, `queue`, `data`, `schedule?` (cron pattern), `repeatEvery?` (ms), `timezone?`, `immediately?`, **`maxLimit?`**, `uniqueKey?`, `dedup?`, `skipIfNoWorker?`, `skipMissedOnRestart?`, `preventOverlap?`, `priority?`, `jobOptions?` | `{cron}` (authoritative normalized definition)   |
+| `CronGet`    | `name`                                                                                                                                                                                                                                               | `{cron}` (top-level; not-found → error)          |
+| `CronList`   | -                                                                                                                                                                                                                                                    | `{crons: []}`                                    |
+| `CronDelete` | `name`                                                                                                                                                                                                                                               | `{}`                                             |
 
 - An SDK "limit" option MUST map to wire **`maxLimit`** (#111). `maxLimit`
   `<= 0` means unlimited.
@@ -438,7 +457,7 @@ entries.
   omit it and use the bounded legacy payload-envelope fallback.
 - `jobOptions` accepts only the `CronJobOptions` subset (`maxAttempts`,
   `backoff`, `timeout`, `delay`, `stallTimeout`, `removeOnComplete`,
-  `removeOnFail`) — anything else there is silently ignored by the server,
+  `removeOnFail`); anything else there is silently ignored by the server,
   so clients MUST map their names into it.
 - A scheduler that reaches `maxLimit` is **removed** from the scheduler map:
   a subsequent `CronGet`/`CronDelete` answers "not found". Cleanup code must
@@ -446,14 +465,15 @@ entries.
 
 ### 6.7 Webhooks, rate limits, monitoring
 
-- `AddWebhook` (`url`, `events`) → **`{data: {webhookId}}`**. Prohibited literal
+- `AddWebhook` (`url`, `events`, `queue?`, `secret?`) →
+  **`{data: {webhookId, url, events, queue, createdAt}}`**. Prohibited literal
   hostnames/IPs are rejected at registration; DNS resolution and redirect
   destinations are not checked as an egress policy. Use trusted registrations
   and network egress controls. Event names look like
   `job.completed`.
 - `RemoveWebhook` takes **`webhookId`**; `SetWebhookEnabled` takes **`id`**.
   Yes, they differ; both are normative.
-- `ListWebhooks` → `{data: {webhooks}}`.
+- `ListWebhooks` → `{data: {webhooks, stats}}`.
 - `RateLimit` takes `queue`, **`limit`**, and two optional fields (both since
   server 2.8.35): **`duration`** (window in ms the limit applies to, default
   1000 = `limit` per second) and **`ttl`** (auto-expiry in ms: the broker
@@ -462,33 +482,49 @@ entries.
   window, permanent) instead of failing the command. Older servers ignore
   both fields. `RateLimitClear` clears the limit.
   `SetConcurrency`/`ClearConcurrency` use `limit`.
+  `GetQueueLimits` (`queue`, `maxJobs?`) → `{data: {limits}}`.
 - `ListWorkers` → `{data: {workers}}`; `Stats` → `{stats}`; legacy broker-wide
   `Metrics` → `{metrics}`. Queue-scoped
   `Metrics(queue,type,start,end)` → `{data:{meta,data,count}}`, and
   `TrimEvents(queue,maxLength)` → `{data:{removed}}`. `ListQueues` → `{queues}`
-  (names as strings); `Ping` →
-  `{data: {pong}}`.
+  (names as strings); `Ping` → `{data: {pong, time}}`; `Prometheus` →
+  `{data: {metrics}}` (Prometheus text exposition format); `CompactMemory` →
+  `{}`.
 - `StorageStatus` → `{data:{diskFull,error,since}}`. A SQLite disk-full status
   keeps its actionable error string. Other storage failures set `diskFull:false`
   and expose only `Internal server error`; SQLSTATE, constraint, host, driver,
   and connection diagnostics are never part of a protocol response. The same
   projection applies to health/readiness and dashboard payloads.
+- Dashboard snapshots (read-only aggregations, all wrapped in `data`):
+  `DashboardOverview` → `{data: {stats, throughput, latency, memory, collections, workers, crons, storage, timestamp}}`;
+  `DashboardQueues` → `{data: {queues, timestamp}}`;
+  `DashboardQueue` (`queue`, `includeJobs?`, `jobsLimit?`) →
+  `{data: {name, counts, paused, priorityCounts, dlqPreview, jobs?, timestamp}}`.
 
 ### 6.8 Response wrapping summary
 
-Wrapped in `data`: `GetLogs → data.logs`, `ListWorkers → data.workers`,
-`GetChildrenValues → data.values`, `AddWebhook → data.webhookId`,
-`ListWebhooks → data.webhooks`, `Ping`/`Heartbeat → data.pong`,
-`RegisterWorker → data`, and every job-group getter/control result listed in
-section 6.4.
+Wrapped in `data`: `GetLogs → data.logs/count`, `AddLog → data.added`,
+`ListWorkers → data.workers`, `GetChildrenValues → data.values`,
+`AddWebhook → data.webhookId`, `ListWebhooks → data.webhooks`,
+`Ping → data.pong`, `Heartbeat`/`JobHeartbeat` → `data.ok`,
+`JobHeartbeatB → data.ok/count`, `RegisterWorker → data`,
+`UnregisterWorker`/`RemoveDlqJob`/`RemoveJobDeduplicationKey` → `data.removed`,
+`GetDlqStats → data.stats`, `GetQueueLimits → data.limits`,
+`GetDeduplicationJobId → data.jobId`, `RemoveDeduplicationKey → data.count`,
+`MoveToWaitingChildren → data.moved`, `Prometheus → data.metrics`,
+`StorageStatus → data`, `DashboardOverview`/`DashboardQueues`/`DashboardQueue`
+→ `data`, and every job-group getter/control result listed in section 6.4.
 
 Top-level: `IsPaused → paused`, `CronGet → cron`, `CronList → crons`,
 `GetProgress → progress/message`, `PULL → job+token`, `PULLB → jobs+tokens`,
-`PUSH → id`, `PUSHB → ids`, `Count`/`Clean`/`Drain`/`RetryDlq` → `count`,
-`Dlq → jobs`, `Stats → stats`, `GetJobCounts → counts`,
-`GetFailedChildrenValues`/`GetIgnoredChildrenFailures → values`.
+`PUSH → id`, `PUSHB → ids`, `Count`/`Drain`/`RetryDlq`/`PurgeDlq`/`RetryCompleted`/`ExtendLocks`/`PromoteJobs`
+→ `count`, `Clean → count+ids`, `Dlq → jobs+entries`, `Stats → stats`,
+`GetJobCounts → counts`, `GetCountsPerPriority → queue+counts`,
+`GetStallConfig`/`GetDlqConfig` → `config`,
+`GetFailedChildrenValues`/`GetIgnoredChildrenFailures → values`,
+`RemoveChildDependency → removed`.
 
-There is no general rule — the wrapping above is historical and normative.
+There is no general rule; the wrapping above is historical and normative.
 
 ## 7. Flows (parent/child trees)
 

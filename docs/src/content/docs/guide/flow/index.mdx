@@ -271,9 +271,9 @@ visible to workers, but a process crash cannot recover it.
   across the batch (character counts, not byte limits). A root is depth 0; descendants may be at most 100
   edges below it.
 - `jobId` is allowed, but cannot be empty or contain `:`. Reusing any existing
-  or retained flow ID—including durable job/DLQ rows, completion or timeout
-  tombstones, retained results, and IDs still referenced by a waiting
-  parent—rejects the whole request in either persistent backend.
+  or retained flow ID (including durable job/DLQ rows, completion or timeout
+  tombstones, retained results, and IDs still referenced by a waiting parent)
+  rejects the whole request in either persistent backend.
 - A node's `data`, when given, must be an object (not an array, `null` or a primitive).
 - `name` inside user data is preserved independently from the job's own name.
   Keys beginning with `__` are reserved for engine-owned flow metadata.
@@ -298,7 +298,7 @@ proof so a restart cannot strand its parent. Unreferenced proofs follow
 that parent's durable promotion or removal releases the final dependency edge.
 It does not retain the child Job or result. Once a parent is promoted, its
 persisted ready state remains authoritative even after the proof expires. Use
-retained children—not `removeOnComplete`—when a parent must read results after
+retained children (not `removeOnComplete`) when a parent must read results after
 a broker restart.
 :::
 

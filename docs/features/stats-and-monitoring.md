@@ -1,6 +1,8 @@
 # Stats, Metrics & Monitoring
 
 > **Category:** Observability · **Source:** `src/application/metricsExporter.ts`,
+> `src/application/prometheusOperationalMetrics.ts`,
+> `src/application/queueTelemetryJournal.ts`, `src/application/statsManager.ts`,
 > `src/application/latencyTracker.ts`, `src/application/workerManager.ts`,
 > `src/shared/storageHealth.ts`, `src/infrastructure/server/http*.ts`,
 > `src/infrastructure/server/ws/snapshots.ts`, `monitoring/`
@@ -19,7 +21,7 @@ The Bun `Queue` API exposes durable, queue-scoped terminal metrics independently
 of the process-wide HTTP/Prometheus surfaces:
 
 ```ts
-queue.getMetrics('completed' | 'failed', (start = 0), (end = -1));
+queue.getMetrics(type: 'completed' | 'failed', start = 0, end = -1);
 queue.trimEvents(maxLength);
 ```
 
@@ -31,10 +33,11 @@ subscribers still receive the original events synchronously. This keeps trim
 semantics exact without retaining payload objects or front-splicing arrays.
 Automatic empty-queue cleanup releases that event count while preserving the
 queue's cumulative metric history; `obliterate` clears both. Metric data is a
-continuous sequence of one-minute buckets in newest-first order, including the
-current minute and zero-filled gaps. `start`/`end` are inclusive list indexes;
-`end=-1` selects through the oldest retained bucket. `meta.count` is cumulative,
-while top-level `count` is the pre-pagination bucket count.
+continuous sequence of one-minute buckets in newest-first order, spanning from
+the newest recorded minute bucket to the oldest retained bucket with zero-filled
+gaps (returning `[]` when no buckets exist). `start`/`end` are inclusive list
+indexes; `end=-1` selects through the oldest retained bucket. `meta.count` is
+cumulative, while top-level `count` is the pre-pagination bucket count.
 
 SQLite lifecycle batches (`PUSHB`, `PULLB`, and `ACKB`) reach the journal as one
 ordered batch. SQLite prepares the journal statements and transactions once per
@@ -130,9 +133,11 @@ bunqueue_queue_jobs_active{queue="emails"} 8
 bunqueue_queue_jobs_dlq{queue="emails"} 0
 ```
 
-Queue labels escape backslashes, quotes and newlines before exposition. The
-complete text payload ends with a line-feed, as required by the Prometheus text
-parser.
+Queue labels escape backslashes, quotes and newlines before exposition;
+`escapeLabel` (`src/application/metricsExporter.ts:14-28`) also coerces
+non-string or throwing label values via `safeLabelText` (`'[invalid]'` fallback)
+so Prometheus exposition never throws. The complete text payload ends with a
+line-feed, as required by the Prometheus text parser.
 
 The queue label dimension is capped at 100 queue names by default. Selection is
 the deterministic registration-order prefix in memory/SQLite mode and the
@@ -311,8 +316,8 @@ negative or holds no number (`-1`, `abc`) means `0` (disabled), with a warning:
 The stats log (`src/infrastructure/server/statsLog.ts`) is armed with
 `safeInterval`. Its period used to be the raw `parseInt` of `STATS_INTERVAL_MS`:
 `0`, `abc` (NaN) and `1e12` (parsed as 1) all became a ~1 ms interval, and so did
-a valid period above 2^31 - 1 ms, which the runtime rewrites to 1 ms — about 870
-"Queue statistics" lines per second. `0` is refused; a sub-second period such as
+a valid period above 2^31 - 1 ms, which the runtime rewrites to 1 ms (about 870
+"Queue statistics" lines per second). `0` is refused; a sub-second period such as
 `500` worked in 2.9.10 and is still accepted.
 
 The monitoring thresholds (`src/application/monitoringChecks.ts`) are read by

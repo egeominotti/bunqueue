@@ -1,0 +1,25 @@
+/* How it works: live cross-language ledger wrapper below the isometric blueprint. */
+.home-how-ledger {
+  margin-top: 40px;
+}
+
+.home-how-ledger-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px 24px;
+}
+
+.bq-home .home-how-ledger-bar h3 {
+  font-size: 1.15rem;
+}
+
+.bq-home .home-how-ledger-bar p {
+  margin-top: 4px;
+  font-size: 0.9rem;
+}
+
+.home-how-ledger .home-ledger {
+  margin-top: 20px;
+}

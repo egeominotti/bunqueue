@@ -216,7 +216,7 @@ lease window.
 Offloading is the primary fix. If a bounded segment can still delay ownership
 traffic, set both of these above its worst-case duration:
 
-- the Worker's job-lock TTL (`lockDuration` in Bun, `lockTtlMs` or its
+- the Worker's job-lock TTL (`lockDuration` in TypeScript, `lockTtlMs` or its
   language-specific equivalent in network SDKs);
 - the queue's server-side `stallInterval`.
 

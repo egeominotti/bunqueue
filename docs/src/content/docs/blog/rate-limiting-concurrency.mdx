@@ -42,12 +42,12 @@ Limit how many jobs are processed per time window:
 ```typescript
 const queue = new Queue('api-calls', { embedded: true });
 
-// Token bucket: capacity = limit, refills at `limit` tokens per second
-queue.setGlobalRateLimit(100); // ~100 jobs/second
-queue.setGlobalRateLimit(10);  // ~10 jobs/second
+// Token bucket: setGlobalRateLimit(max, durationMs = 1000)
+queue.setGlobalRateLimit(100);          // 100 jobs per second (default 1,000 ms window)
+queue.setGlobalRateLimit(80, 60_000);   // 80 jobs per minute (60,000 ms window)
 ```
 
-When the rate limit is hit, workers automatically pause and resume when the window resets. No jobs are lost - they just wait in the queue.
+When the rate limit is hit, workers pause pulling and resume continuously as tokens refill in the bucket. No jobs are lost; they stay waiting in the queue.
 
 ### Worker-Side Rate Limiting
 
@@ -117,9 +117,9 @@ const worker = new Worker('tasks', processor, {
 
 Global concurrency and worker concurrency work together:
 - Global: 10 max across all workers
-- Worker A: concurrency 5
-- Worker B: concurrency 5
-- If Worker A has 8 active, Worker B can only have 2
+- Worker A: concurrency 8
+- Worker B: concurrency 8
+- If Worker A has 8 active, Worker B can take at most 2
 
 ## Combining Rate Limits and Concurrency
 
@@ -211,12 +211,12 @@ const worker = new Worker('external-api', async (job) => {
 
     if (consecutiveFailures > 10) {
       // Circuit breaker: pause the queue
-      await queue.pause();
+      await queue.pauseAsync();
       console.error('Circuit breaker triggered - queue paused');
 
       // Resume after 60 seconds
       setTimeout(() => {
-        queue.resume();
+        void queue.resumeAsync();
         consecutiveFailures = 0;
       }, 60_000);
     }
@@ -233,7 +233,7 @@ const worker = new Worker('external-api', async (job) => {
 ## Best Practices
 
 1. **Start conservative** - begin with low concurrency and increase based on metrics
-2. **Match external limits** - if your API allows 100 req/min, set your rate limit to 80/min (leave headroom)
+2. **Match external limits** - if your API allows 100 req/min, set `queue.setGlobalRateLimit(80, 60_000)` to leave headroom
 3. **Monitor queue depth** - a growing backlog is the first sign of trouble
 4. **Use global concurrency for shared resources** - database connections, API quotas
 5. **Use worker concurrency for CPU/memory** - prevent any single worker from consuming too many resources

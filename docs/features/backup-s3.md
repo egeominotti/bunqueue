@@ -21,19 +21,21 @@ recovery tooling.
 
 ## Module Map
 
-- `s3Backup.ts` — scheduler, per-manager overlap guard, S3 client construction,
+- `index.ts`: public barrel re-exporting `S3BackupManager`, telemetry types, and config/result types.
+- `s3Backup.ts`: scheduler, per-manager overlap guard, S3 client construction,
   dashboard events and orchestration.
-- `s3BackupConfig.ts` — public types and validation (`validateConfig`,
+- `s3BackupConfig.ts`: public types and validation (`validateConfig`,
   `isValidRetention`, and the module-private `isValidInterval`); `configFromEnv`
   delegates to the validated resolver in `src/config/backup.ts`, the single
   env/file parser shared with the server. `configErrors` carries the problems the
   resolver found; `validateConfig` reports them instead of its own checks.
-- `s3BackupDefaults.ts` — `DEFAULTS` and the limits (`MIN_BACKUP_INTERVAL_MS`,
+- `s3BackupDefaults.ts`: `DEFAULTS` and the limits (`MIN_BACKUP_INTERVAL_MS`,
   `MIN_BACKUP_RETENTION`), a dependency-free leaf read by `src/config/settings.ts`.
-- `s3BackupOperations.ts` — backup, listing, restore and retention operations.
-- `sqliteBackupFiles.ts` — WAL-safe SQLite snapshot creation, integrity checks,
+- `s3BackupOperations.ts`: backup, listing, restore and retention operations.
+- `sqliteBackupFiles.ts`: WAL-safe SQLite snapshot creation, integrity checks,
   live-file installation and sidecar quarantine.
-- `s3BackupIo.ts` — gzip, SHA-256, transient retry and bounded operations.
+- `s3BackupIo.ts`: gzip, SHA-256, transient retry and bounded operations.
+- `backupTelemetry.ts`: `BackupTelemetry`, `BackupMetrics`, and `EMPTY_BACKUP_METRICS` tracking label-free attempt, outcome, and timing counters for Prometheus exposition.
 
 The server constructs the manager in `bootstrap.ts`. Before every server-side
 snapshot it calls `QueueManager.flushPersistence()`, which synchronously asks
@@ -167,12 +169,13 @@ isolated and no process-global backup state is used.
 Every transition preserves:
 
 ```text
-attempts_total = successes_total + failures_total + (in_progress ? 1 : 0)
+bunqueue_backup_attempts_total = bunqueue_backup_successes_total + bunqueue_backup_failures_total + (bunqueue_backup_in_progress ? 1 : 0)
 ```
 
-An overlap increments only `overlap_rejections_total`. Success resets
-`consecutive_failures`; Prometheus exports Unix event timestamps so freshness
-is computed with `time() - last_success_timestamp_seconds`.
+An overlap increments only `bunqueue_backup_overlap_rejections_total`. Success
+resets `bunqueue_backup_consecutive_failures`; Prometheus exports Unix event
+timestamps so freshness is computed with
+`time() - bunqueue_backup_last_success_timestamp_seconds`.
 
 One successful backup performs these transitions:
 
@@ -199,9 +202,9 @@ interface BackupMetadata {
   timestamp: string;
   version: string;
   size: number; // uncompressed bytes
-  compressedSize: number; // uploaded bytes
+  compressedSize?: number; // uploaded bytes (written by current-format uploads; required by validateMetadata)
   checksum: string; // SHA-256 of uncompressed bytes
-  compressed: true;
+  compressed?: boolean; // true for current-format gzip uploads (required by validateMetadata)
 }
 ```
 
@@ -310,7 +313,7 @@ model asserts:
 - a corrupt restore never changes the current live database.
 
 The backup model is part of `bun run test:model`, alongside the broker lifecycle
-model. `enterprise-telemetry-model.test.ts` additionally generates backup
+model. `test/model-based/enterprise-telemetry-model.test.ts` additionally generates backup
 start/success/failure/overlap/scheduler transitions and checks counter
 conservation after every action.
 

@@ -38,8 +38,12 @@ runner prints one line per session, a per-skill summary and every miss and false
 trigger, and writes `artifacts/skill-evals/<timestamp>/report.json` (git-ignored) with
 the agent version, the exact session command, the discovery result, every description
 as measured, the summary and every outcome, plus the raw event stream of each session
-under `sessions/`. It exits 1 when a skill that should be listed is not, or when five
-sessions in a row fail; it stops scheduling sessions at that point.
+under `sessions/`. `report.json` also records `interrupted` (signal name or
+`null`) and `launchErrors` (launcher/spawn failures). The runner exits `143` on
+`SIGTERM`, `130` on `SIGINT`, and `1` when discovery is invalid (`!discovery.valid`,
+including a skill that should be listed but is not), when any `launchErrors`
+occur, or when five sessions in a row fail (it stops scheduling sessions at that
+point).
 
 Report fields per skill: `shouldTrigger.hit/total`, `shouldNot.fired/total`, `readOnly`
 (see the Claude Code signal below), `insteadOnMiss` (which skills loaded on a miss,
@@ -145,10 +149,12 @@ observed on this machine.
 ### Claude Code, before and after
 
 "Before" is the description at `3e08f75b` (and the first version of
-`bunqueue-working-autonomously`); "after" is the description in the tree. `+n read`
+`bunqueue-working-autonomously`); "after" is the description as measured on
+2026-11-13 (subsequent commit `1fb83565` expanded `bunqueue-running-machine-gates`
+to 573 characters; that edit has not been re-measured). `+n read`
 counts sessions that opened the skill's `SKILL.md` with `Read` without a `Skill` call.
 
-| Skill | Characters | Offset of "Use when" | Should-trigger hit | Should-not fired |
+| Skill | Characters | Offset of "Use [only] when" | Should-trigger hit | Should-not fired |
 | --- | --- | --- | --- | --- |
 | bunqueue-dev | 780 -> 581 | 268 -> 61 | 3/9 -> 9/9 | 1/9 -> 0/9 |
 | bunqueue-fixing-bugs | 673 -> 553 | 282 -> 48 | 9/9 -> 9/9 | 0/9 -> 0/9 |

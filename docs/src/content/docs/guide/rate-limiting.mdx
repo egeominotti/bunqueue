@@ -13,12 +13,12 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · rate limiting</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Rate limits and concurrency, under <em>control.</em></h1>
-  <p class="bq-hero-sub">Cap how many jobs start per second, or how many run at the same time, so a busy queue never overwhelms the API or database behind it.</p>
+  <p class="bq-hero-sub">Cap how many jobs start per time window, or how many run at the same time, so a busy queue never overwhelms the API or database behind it.</p>
 </div>
 
 bunqueue gives you two independent knobs per queue:
 
-- **Rate limit**: how many jobs may *start* per second (throughput cap).
+- **Rate limit**: how many jobs may *start* per time window (default 1 second; throughput cap).
 - **Concurrency limit**: how many jobs may be *active at once* (parallelism cap).
 
 Neither is set by default, so queues run unlimited until you say otherwise.
@@ -340,10 +340,13 @@ processor. When locks are enabled, `getNextJob()` exposes the broker lease on
 `job.token`, and `processJobManually(job)` reuses that tracked token if its
 explicit token argument is omitted.
 
-You can also apply a temporary worker-local pause dynamically:
+You can also apply a temporary worker-local pause dynamically and inspect the
+worker's limiter state:
 
 ```typescript
 worker.rateLimit(5_000); // do not start another job for at least five seconds
+worker.isRateLimited(); // true while a dynamic rateLimit() pause is active
+worker.getRateLimiterInfo(); // { current, max, duration } or null if no window limiter
 ```
 
 This override works with or without a configured `limiter`, including workers
@@ -353,6 +356,13 @@ a positive finite number (`0`, a negative value, `NaN`, `Infinity`, `null`)
 does nothing, and a numeric string such as `'5000'` is read as that number;
 any other non-number throws a `TypeError`. A long override is honoured
 exactly: the worker starts no job until it ends.
+
+Setting `limiter.groupKey` switches `limiter` from a sliding-window rate limiter
+to client-side per-group concurrency limiting: the worker reads
+`job.data[limiter.groupKey]` and runs at most `limiter.max` active jobs per
+group locally (`worker.getRateLimiterInfo()` returns `null` in this mode). For
+broker-enforced per-group rate limits, concurrency caps, and fairness across all
+workers, use [Job Groups](/guide/queue/job-groups/).
 
 *The worker `limiter` option is available in both TypeScript packages. In the
 other SDKs, use the queue-level rate limit shown in each tab or a client-side
@@ -366,11 +376,13 @@ Agents connected via [MCP](/guide/mcp/) can set and clear both limits in natural
 
 | Control | Scope | Window | How |
 |---------|-------|--------|-----|
-| Rate limit | Queue (all workers) | Any duration (default 1s) | `bunqueue rate-limit set`, `queue.setGlobalRateLimit(max, duration?)` |
+| Rate limit (SDK) | Queue (all workers) | Any duration (default 1s) | `queue.setGlobalRateLimit(max, duration?)`, `queue.setGlobalRateLimitAsync(max, duration?)` |
+| Rate limit (CLI) | Queue (all workers) | Fixed 1s window | `bunqueue rate-limit set <queue> <limit>` |
 | Concurrency limit | Queue (all workers) | n/a | `bunqueue concurrency set`, `queue.setGlobalConcurrency(n)` |
+| Per-group rate limit / concurrency | One group (all workers) | Any duration | [Job Groups](/guide/queue/job-groups/) (`group.limit`, `group.concurrency`, `setGroupRateLimit`) |
 | Worker concurrency | One worker | n/a | `new Worker(..., { concurrency })` |
-| Worker limiter | One worker | Rolling duration | `new Worker(..., { limiter: { max, duration } })` |
-| Temporary worker override | One worker | Explicit TTL (a value that is not a positive finite number is a no-op) | `worker.rateLimit(ms)` |
+| Worker limiter | One worker | Rolling duration (or per-group concurrency with `groupKey`) | `new Worker(..., { limiter: { max, duration, groupKey? } })` |
+| Temporary worker override | One worker | Explicit TTL (a value that is not a positive finite number is a no-op) | `worker.rateLimit(ms)`, `worker.isRateLimited()`, `worker.getRateLimiterInfo()` |
 
 ## Gotchas
 
@@ -471,6 +483,7 @@ worker =
 
 :::tip[Related Guides]
 - [Queue API](/guide/queue/) - Queue configuration options
+- [Job Groups](/guide/queue/job-groups/) - Broker-enforced per-group rate limits, concurrency, and FIFO fairness
 - [Worker API](/guide/worker/) - Worker concurrency settings
 - [Environment Variables](/guide/env-vars/) - Protocol-level per-client request limiter (`RATE_LIMIT_*`), separate from queue rate limits
 :::

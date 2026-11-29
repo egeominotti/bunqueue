@@ -30,7 +30,7 @@ head:
 | `stalled` | Job stopped sending heartbeats (worker likely crashed) |
 | `ttl_expired` | Reserved category; current waiting-job TTL expiry removes the job instead of creating a DLQ entry |
 | `worker_lost` | Reserved category; current disconnect/lock recovery is classified as `stalled` |
-| `unknown` | Fallback for unclassified failures |
+| `unknown` | Fallback for unclassified failures; also emitted for `failParentOnFailure` flow-parent failures, corrupt-dependency recovery, and explicit fail transitions without a reason in PostgreSQL |
 
 The entry's `reason` is the terminal cause. Its `attempts` array preserves the
 cause of every failed attempt, so a timeout followed by a normal processor
@@ -53,20 +53,60 @@ interface DlqEntry<T> {
 }
 ```
 
-Each `AttemptRecord` carries the attempt number, start and failure timestamps, failure reason, error message, and duration in ms.
+```typescript
+interface AttemptRecord {
+  attempt: number;                // 1-based attempt number
+  startedAt: number;              // When this attempt started (epoch ms)
+  failedAt: number;               // When this attempt failed (epoch ms)
+  reason: FailureReason;          // Failure reason for this attempt
+  error: string | null;           // Error message if any
+  duration: number;               // Attempt duration in ms
+}
+
+interface DlqFilter {
+  reason?: FailureReason;         // Match a terminal failure reason
+  olderThan?: number;             // Entries entered at/before this timestamp
+  newerThan?: number;             // Entries entered at/after this timestamp
+  retriable?: boolean;            // True: entries whose auto-retry is due now
+  expired?: boolean;              // True: entries past expiresAt
+  limit?: number;                 // Max entries to return
+  offset?: number;                // Pagination offset
+}
+
+interface DlqStats {
+  total: number;                  // Total DLQ entries
+  byReason: Record<FailureReason, number>;
+  byQueue: Record<string, number>;
+  pendingRetry: number;           // Entries awaiting auto-retry
+  expired: number;                // Expired entries awaiting cleanup
+  oldestEntry: number | null;     // Oldest enteredAt timestamp
+  newestEntry: number | null;     // Newest enteredAt timestamp
+}
+```
 
 ### Bun Queue methods
 
+The canonical `Queue` exported by `bunqueue/client` and `bunqueue-client` exposes 17 DLQ methods:
+
 | Method | Result | Runtime behavior |
 |--------|--------|------------------|
-| `getDlq(filter?)` | `DlqEntry[]` | Synchronous embedded snapshot |
-| `getDlqAsync(filter?)` | `Promise<DlqEntry[]>` | Authoritative embedded or TCP read |
+| `setDlqConfig(config)` | `void` | Embedded updates immediately; TCP updates client cache and sends fire-and-forget |
+| `setDlqConfigAsync(config)` | `Promise<void>` | Updates policy and resolves once the broker applies it (embedded and TCP) |
+| `getDlqConfig()` | `DlqConfig` | Embedded returns active policy; TCP returns this client's local write cache (or `{}`) |
+| `getDlqConfigAsync()` | `Promise<DlqConfig>` | Authoritative embedded or TCP policy read |
+| `getDlq(filter?)` | `DlqEntry<T>[]` | Synchronous embedded snapshot (returns `[]` over TCP) |
+| `getDlqAsync(filter?)` | `Promise<DlqEntry<T>[]>` | Authoritative embedded or TCP read with full metadata |
+| `getDlqJobsAsync(count?)` | `Promise<Job<T>[]>` | Compact jobs-only view without DLQ metadata (embedded and TCP) |
+| `getDlqStats()` | `DlqStats` | Synchronous embedded snapshot (returns zeroed stats over TCP) |
 | `getDlqStatsAsync()` | `Promise<DlqStats>` | Authoritative embedded or TCP statistics |
-| `retryDlqAsync(id?)` | `Promise<number>` | Re-queues selected entries and returns the count |
-| `retryDlqByFilterAsync(filter)` | `Promise<number>` | Re-queues matching entries |
+| `retryDlq(id?)` | `number` | Embedded returns retried count; TCP is fire-and-forget and returns `0` |
+| `retryDlqAsync(id?)` | `Promise<number>` | Re-queues selected entries and returns the authoritative count |
+| `retryDlqByFilter(filter)` | `number` | Embedded returns retried count; TCP is fire-and-forget and returns `0` |
+| `retryDlqByFilterAsync(filter)` | `Promise<number>` | Re-queues matching entries and returns the authoritative count |
 | `removeDlqJob(id)` | `Promise<boolean>` | Permanently removes one job; rejects broker errors |
 | `removeDlqJobAsync(id)` | `Promise<boolean>` | Explicit alias of `removeDlqJob` |
-| `purgeDlqAsync()` | `Promise<number>` | Permanently removes every entry and returns the count |
+| `purgeDlq()` | `number` | Embedded returns purged count; TCP is fire-and-forget and returns `0` |
+| `purgeDlqAsync()` | `Promise<number>` | Permanently removes every entry and returns the authoritative count |
 
 Selective removal is idempotent: `false` means the entry did not exist. It is
 not an error fallback. A failed durable delete rejects and leaves the DLQ entry

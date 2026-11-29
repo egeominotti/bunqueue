@@ -28,11 +28,17 @@ Copy, run with `bun run app.ts`, done:
 import { Hono } from 'hono';
 import { Queue, Worker, shutdownManager } from 'bunqueue/client';
 
+interface EmailJob {
+  to: string;
+  subject: string;
+  body: string;
+}
+
 // Queue: where jobs wait. Worker: runs your function on each job.
 const storage = { embedded: true, dataPath: './data/bunq.db' } as const;
-const emails = new Queue('emails', storage);
+const emails = new Queue<EmailJob>('emails', storage);
 
-new Worker(
+const worker = new Worker<EmailJob>(
   'emails',
   async (job) => {
     console.log('sending to', job.data.to);
@@ -45,7 +51,7 @@ new Worker(
 const app = new Hono();
 
 app.post('/api/send-email', async (c) => {
-  const body = await c.req.json();
+  const body = await c.req.json<EmailJob>();
   const job = await emails.add('send', body, {
     attempts: 3, // up to 3 total attempts (2 retries)
     backoff: 5000, // exponential from a 5s base: ~10s, then ~20s between retries
@@ -53,7 +59,8 @@ app.post('/api/send-email', async (c) => {
   return c.json({ queued: true, jobId: job.id });
 });
 
-process.on('SIGINT', () => {
+process.on('SIGINT', async () => {
+  await worker.close();
   shutdownManager();
   process.exit(0);
 });
@@ -71,7 +78,7 @@ Every example uses `embedded: true`. Without it, bunqueue tries to connect to a 
 
 ### Let clients check job status
 
-Return the job id from the enqueue route, then expose a status endpoint. `job.progress` is the value your worker last passed to `updateProgress()` (by convention a 0-100 number, but an object is accepted too), `returnvalue` is what your worker returned, `failedReason` is the last error message:
+Return the job id from the enqueue route, then expose a status endpoint. `job.progress` is always a number from 0 to 100 (pass a numeric percentage and optional message string to `job.updateProgress(percent, message)`; passing an object stores `0` in `job.progress` and serializes the JSON to the internal progress message), `returnvalue` is what your worker returned, and `failedReason` is the last error message:
 
 ```typescript
 app.get('/api/jobs/:id', async (c) => {

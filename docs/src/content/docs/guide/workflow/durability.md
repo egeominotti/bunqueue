@@ -90,8 +90,8 @@ a distributed lock, so provider-side idempotency is still required across
 process crashes or multiple processes.
 
 A forced close aborts the old Engine's execution generation before Worker
-teardown. Every asynchronous continuation — retry backoff, map or loop work,
-sub-workflow polling, signal waits and recovery — checks that generation before
+teardown. Every asynchronous continuation (retry backoff, map or loop work,
+sub-workflow polling, signal waits, and recovery) checks that generation before
 it can persist, publish, emit, or start more user code. A replacement Engine
 continues from the last SQLite checkpoint; the old parent cannot advance merely
 because a child completed after shutdown. This does not cancel a handler that
@@ -168,7 +168,10 @@ The parent claims its child as soon as it starts one, before waiting on it, and 
 entry into that node resumes the existing child instead of starting another. That
 matters most after a restart, when `recover()` re-enqueues the parent's current node:
 without the claim the child ran twice, so a child that provisions a resource could
-provision it twice.
+provision it twice. If a restarted parent re-enters `.subWorkflow()` and finds an
+owned child that crashed mid-rollback (`state === 'compensating'`, or `state === 'failed'`
+with `rollbackStatus === undefined`), the parent resumes the child's compensation before
+polling for its terminal state instead of timing out waiting for the child.
 
 The child poll deadline is measured from the child's original creation time, so
 restarting the parent does not grant a fresh timeout window. Configure it at the

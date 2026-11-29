@@ -115,7 +115,21 @@ interface EnvDurationOptions {
 }
 interface EnvIntegerOptions extends EnvDurationOptions {
   unit?: string; // printed in the message: 'requests', 'bytes', 'milliseconds'; none by default
+  suffixes?: readonly string[]; // accepted unit suffixes; default ['ms'] for milliseconds, ['mb'] for megabytes
+  numberSyntax?: boolean; // parse with Number() whole-number syntax (1e5, 0x10) instead of WRITTEN
+  invalid?: number; // fallback (with warning) for unreadable values or integers below min
+  unreadable?: number; // fallback (with warning) for unreadable values only (takes precedence over invalid)
+  negative?: number; // fallback (with warning) for negative whole numbers
+  warn?: (message: string) => void; // warning sink for legacy tolerance fallbacks
 }
+type EnvIntegerReading =
+  | { readonly kind: 'number'; readonly value: number }
+  | { readonly kind: 'invalid' }
+  | { readonly kind: 'misread' };
+function readEnvInteger(
+  raw: string,
+  opts?: Pick<EnvIntegerOptions, 'unit' | 'suffixes' | 'numberSyntax'>
+): EnvIntegerReading;
 function parseIntegerEnv(
   name: string,
   raw: string | undefined,
@@ -126,7 +140,7 @@ function parseDurationEnv(
   name: string,
   raw: string | undefined,
   fallback: number,
-  opts?: EnvDurationOptions
+  opts?: Omit<EnvIntegerOptions, 'unit'>
 ): number; // parseIntegerEnv with unit 'milliseconds'
 function describeValue(value: unknown): string; // how a received value is shown in messages
 ```
@@ -145,24 +159,39 @@ function describeValue(value: unknown): string; // how a received value is shown
   so a bound or counter there is not exact) or a value out of range, worded as
   `a whole number`, e.g.
   `TcpClient: maxInFlight must be a whole number >= 1 or Infinity (got 0)`,
-  `TcpServerConfig.maxWriteQueueBytes must be a whole number of bytes >= 0 (got -1)` or
-  `Queue: autoBatch.maxSize must be a whole number >= 1 (got 9007199254740992, not a safe integer)`.
+  `Worker: batchSize must be a whole number >= 1 or Infinity (got 0)` or
+  `TcpServerConfig.maxWriteQueueBytes must be a whole number of bytes >= 0 (got 9007199254740992, not a safe integer)`.
   `-0` is a whole number. A `min` or `max` it leaves out defaults to the safe-integer
   bound and is not printed. Use it for every whole-number option instead of a
   hand-rolled `Number.isSafeInteger` check, so the error type (TypeError for a
   non-number) and the wording match everywhere.
+- **`readEnvInteger`** classifies a non-empty raw env string into `number`,
+  `invalid`, or `misread` using the `WRITTEN` grammar
+  (`/^([+-]?\d+)(?:\.\d*)?(?:\s*([a-z]+))?(?:\s*#.*)?$/i`) or, when
+  `numberSyntax: true`, `Number()` whole-number syntax (`1e5`, `0x10`, with no
+  `misread` case). Under `WRITTEN`, it accepts optional `+/-` signs, optional
+  decimal fractions (truncated like `parseInt`, so `1500.5` reads as `1500`),
+  optional recognized unit suffixes (case-insensitive `ms` for `milliseconds`,
+  `mb` for `megabytes`, or custom `suffixes`), and an optional trailing
+  `# comment`. Forms `parseInt` would misread (`30s`, `1e4`, `6789abc`) classify
+  as `misread`; values holding no leading integer (`abc`, `"6789"`) classify as
+  `invalid`.
 - **`parseIntegerEnv`** is the shared whole-number env parser (counts, sizes, ports
   and durations). It is not yet the only one: some modules still parse their own
   (for example the MCP HTTP settings in `src/mcp/transportConfig.ts`); new code uses
   this one. `undefined` or `''` returns `fallback` (returned as
-  given, not validated). Anything else must be, after trimming, decimal digits only
-  and a safe integer within the limits; signs, decimals, exponents, hex, separators,
-  units and whitespace-only values throw:
+  given, not validated). Otherwise it delegates to `readEnvInteger` and enforces
+  safe-integer range bounds `[min, max]` (plus `allowZero` when set). Values
+  classified as `misread` (`1e4`, `30s`) and unsafe integers always throw:
   `Invalid RATE_LIMIT_MAX_REQUESTS: "1e4" (expected a whole number of requests >= 1)`.
-  The server configuration (`src/config/numbers.ts`), the runtime limits
-  (`RATE_LIMIT_MAX_REQUESTS`, `TCP_MAX_WRITE_QUEUE_BYTES`) and every duration use it;
-  it replaces `src/infrastructure/server/envInteger.ts`.
-- **`parseDurationEnv`** is `parseIntegerEnv` in milliseconds:
+  When legacy tolerance options (`invalid`, `unreadable`, `negative`) are supplied,
+  unreadable values or integers below `min` (or below `0` for `negative`) resolve
+  to the configured fallback and invoke `warn` instead of throwing; without those
+  options they throw as well. The server configuration (`src/config/numbers.ts`),
+  the runtime limits (`RATE_LIMIT_MAX_REQUESTS`, `TCP_MAX_WRITE_QUEUE_BYTES`) and
+  every duration setting use it.
+- **`parseDurationEnv`** is `parseIntegerEnv` with `unit: 'milliseconds'` (so an
+  optional `ms` suffix is accepted):
   `Invalid STATS_INTERVAL_MS: "abc" (expected a whole number of milliseconds >= 0)`.
   Values above 2^31 - 1 are valid: the timer helpers honour them.
 - **`describeValue`** formats a received value for every validation message here
@@ -176,8 +205,10 @@ function describeValue(value: unknown): string; // how a received value is shown
   (constructor or method entry) so the error names the option. Throwing there is
   the contract; never clamp silently.
 - **Server env vars and config**: parse with `parseIntegerEnv` / `parseDurationEnv`
-  and let the error stop startup. This follows `src/config/resolve.ts`, which
-  already fails fast on an unsupported storage driver and on partial TLS config.
+  (with explicit legacy tolerance options where 2.9.10 compatibility requires a
+  warn-and-fallback behavior) and let unrecoverable or misread errors stop startup.
+  This follows `src/config/resolve.ts`, which already fails fast on an unsupported
+  storage driver and on partial TLS config.
 - **Internal computed delays** (remaining = deadline - now): arm with `safeTimeout`
   / `safeDeadline`, or `clampTimerDelay` plus a re-check where an abstraction needs
   one native delay. A `NaN` here is a bug upstream, and the helpers throw rather
@@ -238,7 +269,11 @@ type-only imports are listed with the module that arms the timer.
 - `numbers.ts`: every numeric env var and config-file value of the settings table
   (`settings.ts`) goes through `parseIntegerEnv` / `assertDuration`, with
   `describeValue` in its own messages ([Configuration](./configuration.md)).
-- `schema.ts`: config-file messages use `describeValue`.
+- `envSetting.ts`, `cliFlags.ts`, `backup.ts`: read integer env vars and CLI
+  flags through `readEnvInteger`.
+- `schema.ts`, `schemaFields.ts`, `logging.ts`: format config-file validation
+  messages with `describeValue` (and `schemaFields.ts` also parses string numbers
+  with `readEnvInteger`).
 
 ### Engine and background work (`src/application/`, `src/domain/`)
 
@@ -271,14 +306,17 @@ type-only imports are listed with the module that arms the timer.
   `TcpServerConfig.idleTimeoutMs` / `maxWriteQueueBytes` (`assertInteger` with unit
   `bytes`); `tcp/connections.ts` arms the per-socket stall timer with `safeTimeout`
   (`types/tcpServer.ts` holds it) ([TCP Wire Protocol & Framing](./tcp-protocol.md)).
+- `server/handlers/pull.ts`: holds empty long-poll `PULL`/`PULLB` requests while
+  draining using `safeTimeout`.
 - `server/statsLog.ts` (the statistics log line, `safeInterval`) and
   `server/shutdownCoordinator.ts` (each shutdown step's deadline, `safeTimeout`).
 - `backup/s3Backup.ts` (the backup schedule, `safeInterval`) and `backup/s3BackupIo.ts`
   (each S3 call's timeout, `safeTimeout`) ([S3 Backup](./backup-s3.md)).
 - `persistence/postgres/runtimeConfig.ts` (session timeouts and intervals,
   `assertDuration`), `events.ts` (the event poll, `safeInterval`, and each wake wait,
-  `safeTimeout`), `maintenanceSchedule.ts` (periodic sweeps, `safeInterval`) and
-  `postCommitMaintenance.ts` (retry delay, `assertDuration` + `safeTimeout`).
+  `safeTimeout`), `maintenanceSchedule.ts` (periodic sweeps, `safeInterval`),
+  `postCommitMaintenance.ts` (retry delay, `assertDuration` + `safeTimeout`), and
+  `flowFailureMaintenance.ts` (legacy repair slice timer, `safeTimeout`).
 
 ### CLI (`src/cli/`)
 
@@ -297,9 +335,10 @@ use (`drainDelay` with a long poll, `lockDuration` without locks) is not checked
 - `job-wait/session.ts`: the wait TTL and the final read use `safeDeadline`; its
   sleeps are `safeTimeout`s (`test/job-wait-long-deadline.test.ts`,
   `test/repro-wait-long-ttl.test.ts`).
-- `queue/addBatcher.ts`: `autoBatch.maxSize` (`assertInteger`) and `maxDelayMs`
-  (`assertDuration`) are validated, and the batch window is a `safeTimeout`
-  ([Client SDK: Queue](./client-queue-sdk.md)).
+- `queue/addBatcher.ts`: `resolveAutoBatchConfig` normalizes `autoBatch.maxSize`,
+  `maxDelayMs`, and `enabled` without throwing (formatting `autoBatch.enabled`
+  warnings with `describeValue`), and the batch flush window is armed with
+  `safeTimeout` ([Client SDK: Queue](./client-queue-sdk.md)).
 - TCP transport ([Client Transport](./client-transport.md)): `tcp/options.ts`
   validates every `ConnectionOptions` / `PoolOptions` duration (`assertDuration`) and
   count, port and pool size (`assertInteger`); the per-command and Auth timeouts
@@ -307,27 +346,28 @@ use (`drainDelay` with a long poll, `lockDuration` without locks) is not checked
   deadline (`transport.ts`) and the reconnect backoff (`reconnect.ts`) are
   `safeTimeout`s, and the health ping (`health.ts`) is a `safeInterval`.
 - Worker ([Client SDK: Worker](./client-worker-sdk.md)): `worker/runtime/options.ts`
-  validates the durations (`assertDuration`) and `concurrency` / `batchSize`
-  (`assertInteger`); `runtime/control.ts` validates `Worker.concurrency`,
-  `rateLimit` and `delay`, arms `delay` with `safeTimeout` and the job heartbeat with
-  `safeInterval`; `runtime/execution.ts` (refill retry and per-job processing
-  timeout, `safeTimeout`; worker heartbeat, `safeInterval`), `runtime/manual.ts`
-  (manual-job timeout, `safeTimeout`; `extendJobLocks` duration, `assertDuration`),
-  `runtime/polling.ts` (the poll timer, `safeTimeout`; `runtime/state.ts` holds it),
-  `ackBatcher.ts` (the ACK batch delay, `safeTimeout`) and `workerHeartbeat.ts`
-  (`safeInterval`).
+  validates the durations (`assertDuration`) and `batchSize` (`assertInteger`,
+  while `concurrency` uses `Math.ceil` + `describeValue`); `runtime/control.ts`
+  validates `Worker.concurrency`, `rateLimit` and `delay`, arms `delay` with
+  `safeTimeout` and the job heartbeat with `safeInterval`; `runtime/execution.ts`
+  (refill retry and per-job processing timeout, `safeTimeout`; worker heartbeat,
+  `safeInterval`), `runtime/manual.ts` (manual-job timeout, `safeTimeout`;
+  `extendJobLocks` duration, `assertDuration`), `runtime/polling.ts` (the poll
+  timer, `safeTimeout`; `runtime/state.ts` holds it), `ackBatcher.ts` (the ACK
+  batch delay, `safeTimeout`) and `workerHeartbeat.ts` (`safeInterval`).
 - Sandboxed workers: `sandboxed/runtime/options.ts` validates the durations
-  (`assertDuration`) and `concurrency` (`assertInteger`); `dispatch.ts` (per-job
-  timeout), `pool.ts` (idle poll) and `lifecycle.ts` (auto-start poll) arm
-  `safeTimeout`s, and `recovery.ts` (job heartbeat) a `safeInterval`;
-  `runtime/state.ts` and `types/process.ts` hold the handles.
+  (`assertDuration`) and formats `concurrency` errors with `describeValue`;
+  `dispatch.ts` (per-job timeout), `pool.ts` (idle poll) and `lifecycle.ts`
+  (auto-start poll) arm `safeTimeout`s, and `recovery.ts` (job heartbeat) a
+  `safeInterval`; `runtime/state.ts` and `types/process.ts` hold the handles.
 - Simple Mode ([Simple Mode](./simple-mode.md)): `bunqueue/validation.ts` validates
-  every feature option (`assertDuration`, `assertInteger`, `describeValue`) and
-  `bunqueue.ts` the `cancel()` grace period; `retry.ts` (retry wait; a
-  `customBackoff` result that is negative, `NaN`, `undefined` or `null` retries at
-  once, and only an infinite or non-numeric one fails the job), `batch.ts` (flush),
-  `cancellation.ts` (cancel grace) and `circuitBreaker.ts` (reset) arm `safeTimeout`s,
-  and `aging.ts` (priority aging) a `safeInterval`.
+  feature options (`assertDuration`, `describeValue`), `bunqueue.ts` validates the
+  `cancel()` grace period (`assertDuration`), and `retry.ts` validates
+  `customBackoff` results (`assertDuration`) and arms retry waits with `safeTimeout`
+  (a `customBackoff` result that is negative, `NaN`, `undefined` or `null` retries
+  at once, and only an infinite or non-numeric one fails the job); `batch.ts`
+  (flush), `cancellation.ts` (cancel grace) and `circuitBreaker.ts` (reset) arm
+  `safeTimeout`s, and `aging.ts` (priority aging) a `safeInterval`.
 - Workflow engine ([Workflow Engine](./workflow-engine.md)): `workflow/waitFor.ts`,
   `runnerTiming.ts` and `subWorkflowRunner.ts` pass each delay through
   `clampTimerDelay` to the engine clock, after a non-finite wait start or child start
@@ -337,6 +377,8 @@ use (`drainDelay` with a long poll, `lockDuration` without locks) is not checked
 
 - `backend/tcp/env.ts`: `BUNQUEUE_PORT` and `BUNQUEUE_POOL_SIZE` through
   `parseIntegerEnv`, against the TCP client's bounds.
+- `doctor.ts`: reads `BUNQUEUE_POOL_SIZE` through `parseIntegerEnv` for startup
+  diagnostics.
 
 ### Portable and legacy SDK (`sdk/typescript/src/`)
 
@@ -346,10 +388,10 @@ use (`drainDelay` with a long poll, `lockDuration` without locks) is not checked
 - `timing.ts` re-exports both modules to the legacy entry `bunqueue-client/legacy`
   (imported, not copied; the build bundles them into the chunk the default entry
   uses), plus `safeSleep`. Through it:
-  - `validation.ts` and `bunqueue/validation.ts` validate the Connection,
-    ConnectionPool, Queue, Worker and Simple Mode options (`assertDuration`,
-    `assertInteger`, `describeValue`), but reject only values 0.2.2 turned into a
-    hot loop, a hang, a crash or a ~1 ms timer. `legacy-coercion.ts` keeps every other
+  - `validation.ts` (`assertDuration`, `assertInteger`, `describeValue`) and
+    `bunqueue/validation.ts` (`assertDuration`, `describeValue`) validate the
+    Connection, ConnectionPool, Queue, Worker and Simple Mode options, but reject
+    only values 0.2.2 turned into a hot loop, a hang, a crash or a ~1 ms timer. `legacy-coercion.ts` keeps every other
     0.2.2 result: `numericString` reads a numeric string as its number, and
     `legacyDelay` makes a `NaN` or negative one-shot delay 0 (at once) and rejects
     `Infinity` unless it means "never". `ackBatch.maxDelayMs`, Simple Mode

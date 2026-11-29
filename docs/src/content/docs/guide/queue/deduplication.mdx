@@ -265,7 +265,7 @@ await queue.add('latest-data', { data: newData }, {
 <TabItem label="Python">
 
 ```python
-# extend: keep the existing job, reset its TTL (debouncing)
+# extend: keep the pending job, reset its TTL (debouncing); raises if the owner is no longer pending (e.g. active)
 queue.add("sync-task", {"action": "sync"},
           deduplication={"id": "sync-task", "ttl": 60000, "extend": True})
 
@@ -278,7 +278,7 @@ queue.add("latest-data", {"data": new_data},
 <TabItem label="PHP">
 
 ```php
-// extend: keep the existing job, reset its TTL (debouncing)
+// extend: keep the pending job, reset its TTL (debouncing); throws if the owner is no longer pending (e.g. active)
 $queue->add('sync-task', ['action' => 'sync'], [
     'deduplication' => ['id' => 'sync-task', 'ttl' => 60000, 'extend' => true],
 ]);
@@ -293,7 +293,7 @@ $queue->add('latest-data', ['data' => $newData], [
 <TabItem label="Go">
 
 ```go
-// extend: keep the existing job, reset its TTL (debouncing)
+// extend: keep the pending job, reset its TTL (debouncing); errors if the owner is no longer pending (e.g. active)
 queue.Add("sync-task", map[string]any{"action": "sync"}, bunqueue.JobOptions{
     "deduplication": map[string]any{"id": "sync-task", "ttl": 60000, "extend": true},
 })
@@ -308,7 +308,7 @@ queue.Add("latest-data", map[string]any{"data": newData}, bunqueue.JobOptions{
 <TabItem label="Rust">
 
 ```rust
-// extend: keep the existing job, reset its TTL (debouncing)
+// extend: keep the pending job, reset its TTL (debouncing); errors if the owner is no longer pending (e.g. active)
 queue.add("sync-task", data, JobOptions {
     deduplication: Some(Deduplication {
         id: "sync-task".into(),
@@ -335,7 +335,7 @@ queue.add("latest-data", new_data, JobOptions {
 <TabItem label="Elixir">
 
 ```elixir
-# extend: keep the existing job, reset its TTL (debouncing)
+# extend: keep the pending job, reset its TTL (debouncing); errors if the owner is no longer pending (e.g. active)
 {:ok, _job} =
   Bunqueue.Queue.add(queue, "sync-task", %{action: "sync"},
     deduplication: %{id: "sync-task", ttl: 60_000, extend: true}
@@ -355,7 +355,7 @@ queue.add("latest-data", new_data, JobOptions {
 |--------|------|---------|-------------|
 | `id` | `string` | (required) | Unique deduplication key |
 | `ttl` | `number` | - | Time in ms before the key expires |
-| `extend` | `boolean` | `false` | Reset TTL on duplicate and keep the pending job; if the key owner is no longer pending, the add rejects with `Duplicate unique_key (extended TTL)` |
+| `extend` | `boolean` | `false` | Requires a non-zero `ttl` to take effect (if `ttl` is omitted or `0`, falls through to standard deduplication without throwing). Resets TTL on duplicate and keeps the pending job; if the key owner is no longer pending (for example, active), the broker still extends the key's TTL before rejecting with `Duplicate unique_key (extended TTL)` |
 | `replace` | `boolean` | `false` | Remove pending job, create a new one (new internal id) |
 
 :::caution[Replace details]
@@ -477,6 +477,7 @@ custom-ID lookups shown for the other SDKs never resolve `deduplication.id`.*
 | [Queue Control and Maintenance](/guide/queue/control/) | Pause, drain, obliterate, clean and repair |
 | [Progress, Job Logs and Dependencies](/guide/queue/progress/) | Progress, per-job logs and dependencies |
 | [Queue Rate Limiting and Global Concurrency](/guide/queue/limits/) | Rate limits and global concurrency caps |
+| [Job Groups](/guide/queue/job-groups/) | Per-group priority/FIFO, fairness and capacity |
 | [Job Schedulers from the Queue](/guide/queue/schedulers/) | Named repeatable schedules from the queue |
 | [DLQ Operations from the Queue Object](/guide/queue/dlq/) | Failed-job operations from the Queue object |
 | [Workers, Stats and Metrics from the Queue](/guide/queue/metrics/) | Registered workers, stats and metrics windows |

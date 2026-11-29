@@ -21,15 +21,14 @@
     padding-inline: 16px;
   }
   .bq-home .home-hero {
-    padding-block: 36px 48px;
+    padding-block: 28px 40px;
   }
   .bq-home .home-hero h1 {
-    font-size: clamp(2rem, 9vw, 2.6rem);
+    font-size: clamp(1.9rem, 8.5vw, 2.45rem);
   }
   .bq-home .home-ledger {
-    margin-top: 40px;
+    margin-top: 24px;
   }
-  .bq-home .home-facts,
   .home-lifecycle,
   .home-storage-path,
   .bq-home .home-used-by-list li,

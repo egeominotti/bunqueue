@@ -48,6 +48,7 @@
      a 45rem cap forced them to scroll horizontally on a screen with room to spare. */
   --sl-content-width: 100%;
   --sl-sidebar-width: 18rem;
+  --sl-menu-button-size: 2.5rem;
 }
 
 /* The content column is now elastic, so give it breathing room at the edges and a
@@ -452,10 +453,10 @@ hr {
     align-items: center;
   }
 
-  /* Mobile menu button touch target */
+  /* Mobile menu button touch target (aligned via --sl-menu-button-size) */
   .sl-menu-button {
-    min-width: 44px;
-    min-height: 44px;
+    min-width: 40px;
+    min-height: 40px;
   }
 
   /* Cards stack properly on mobile */
@@ -604,11 +605,22 @@ starlight-toc a[aria-current='true'] {
    `.sl-menu-button` that opens the sidebar popover; the open state is
    `:has(~ :popover-open)`, not the old `aria-expanded` wrapper attribute. */
 .sl-menu-button {
+  align-items: center;
+  justify-content: center;
+  padding: 0 !important;
+  width: var(--sl-menu-button-size);
+  height: var(--sl-menu-button-size);
   background: transparent !important;
   border: 1px solid var(--bq-line);
   border-radius: 0.45rem;
   box-shadow: none !important;
   color: var(--sl-color-gray-2) !important;
+}
+
+@media (max-width: 49.999rem) {
+  .sl-menu-button {
+    display: inline-flex;
+  }
 }
 
 .sl-menu-button:hover,
@@ -617,10 +629,10 @@ starlight-toc a[aria-current='true'] {
   border-color: var(--bq-brand);
 }
 
-/* keep the compact header CTA clear of the absolutely-positioned menu
-   button on pages that have a sidebar drawer */
+/* keep the compact header CTA clear of the fixed 40px menu button on pages
+   that have a sidebar drawer */
 :root[data-has-sidebar] .header-cta-mobile {
-  margin-inline-end: 3rem;
+  margin-inline-end: 3.25rem;
 }
 
 /* the drawer nav already draws a divider; drop the duplicate one on the
@@ -988,19 +1000,23 @@ main.bq-has-hero .sl-container {
   }
 }
 
-/* ── header: 800-1056px band ────────────────────────────────────────────
-   Above 50rem Starlight swaps the menu button for the sidebar, so the header
-   grid must fit title + search + the whole right group (nav links, socials,
-   theme, CTA = 581px intrinsic) next to an 18rem sidebar column that cannot
-   shrink. It does not: at 834px 209px of the right group sat off-screen (no
-   theme toggle, no "Get started"), at 1024px the CTA was still cut in half.
-   Drop the secondary nav links until there is room; they stay reachable from
-   the footer, which lists all four. */
-@media (min-width: 50rem) and (max-width: 66rem) {
-  .header .nav-links {
-    display: none;
-  }
+/* Mobile and tablet sticky "On this page" bar: keep an opaque frosted surface
+   so headings and prose never bleed through while scrolling in dark or light mode. */
+mobile-starlight-toc nav {
+  background-color: color-mix(in srgb, var(--sl-color-bg) 95%, transparent) !important;
+  -webkit-backdrop-filter: saturate(140%) blur(12px);
+  backdrop-filter: saturate(140%) blur(12px);
 }
+
+/* Header brand logo link: keep a comfortable 40px touch target on narrow phones. */
+.header a.site-title {
+  min-width: 40px;
+  min-height: 40px;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* Tablet header navigation is coordinated in docs-navigation.css (shown from 64rem). */
 
 .bq-eyebrow {
   font-family: var(--bq-mono);
@@ -1422,8 +1438,9 @@ html {
   text-transform: uppercase;
   color: var(--sl-color-gray-3);
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: 1rem;
+  gap: 0.25rem 1rem;
   padding-bottom: 0.55rem;
   border-bottom: 1px solid var(--bq-line-soft);
   margin-bottom: 0.35rem;
@@ -1557,9 +1574,43 @@ html {
   .bq-diag-row { grid-auto-flow: row; grid-auto-columns: unset; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
+/* Narrow phones: stack horizontal flow diagrams and cells cleanly so boxes stay readable. */
+@media (max-width: 30rem) {
+  .bq-diag-flow {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .bq-diag-flow .bq-diag-cell {
+    flex: 0 0 auto;
+    width: 100%;
+  }
+  .bq-diag-flow .bq-diag-arrow {
+    padding: 0.1rem 0;
+  }
+}
+
 /* very narrow phones: one diagram cell per row so long identifiers fit */
 @media (max-width: 26rem) {
   .bq-diag-row { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Inline SVG figures in articles and release posts: fit full width on desktop/tablet,
+   and scroll horizontally at a legible width on narrow phones so diagram labels stay readable. */
+.bq-figure {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+}
+
+@media (max-width: 42rem) {
+  .bq-figure > svg {
+    min-width: 580px;
+  }
+  .bq-figure > figcaption {
+    position: sticky;
+    left: 0;
+  }
 }
 
 /* iOS: no gray tap flash on custom interactive elements */
@@ -2071,6 +2122,16 @@ html {
 
 .bq-post-meta a:hover {
   color: var(--sl-color-white);
+}
+
+@media (max-width: 38rem) {
+  .bq-post-meta {
+    gap: 0.35rem 0.85rem;
+    font-size: 0.78rem;
+  }
+  .bq-post-meta .bq-post-rss {
+    margin-left: 0;
+  }
 }
 
 .bq-post-footer {
@@ -2589,6 +2650,7 @@ html {
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
+  margin: 0;
   padding: 0.9rem 1rem;
   background: var(--sl-color-bg);
 }
@@ -2652,18 +2714,24 @@ html {
 .bq-cl-types {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.25rem;
+  gap: 0.35rem;
 }
 
 .bq-cl-types button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  margin: 0;
+  white-space: nowrap;
   font-family: var(--bq-mono);
   font-size: 0.75rem;
   line-height: 1;
   color: var(--sl-color-gray-2);
   background: transparent;
-  border: 1px solid transparent;
+  border: 1px solid var(--bq-line-soft);
   border-radius: 999px;
-  padding: 0.45rem 0.7rem;
+  padding: 0.45rem 0.8rem;
   cursor: pointer;
   transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
 }

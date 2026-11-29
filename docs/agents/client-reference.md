@@ -42,7 +42,7 @@ app.pause(); app.resume();
 await app.close();
 ```
 
-Key: `Bunqueue` = wrapper around `Queue` + `Worker`. Use `processor` OR `routes`, not both. Middleware wraps the processor. Cron delegates to `queue.upsertJobScheduler()`. For distributed (separate producer/consumer), use `Queue` + `Worker` directly.
+Key: `Bunqueue` = wrapper around `Queue` + `Worker`. Use exactly one of `processor`, `routes`, or `batch` (mutually exclusive). Middleware wraps the processor. Cron delegates to `queue.upsertJobScheduler()`. For distributed (separate producer/consumer), use `Queue` + `Worker` directly.
 
 Source: `src/client/bunqueue.ts`
 
@@ -96,9 +96,9 @@ engine.archive(7 * 24 * 60 * 60 * 1000); // archive old executions
 const unsub = engine.subscribe(run.id, (e) => console.log(e.type)); // per-execution subscribe
 ```
 
-Key: `Workflow` = pure DSL builder (step/branch/path/parallel/waitFor/subWorkflow/doUntil/doWhile/forEach/map). `Engine` = facade over Queue + Worker + SQLite Store + Executor + Emitter. Each step runs as a bunqueue job on `__wf:steps` queue. Features: retry with exponential backoff, parallel via Promise.allSettled, nested workflows via polling, signal timeout, loops (doUntil/doWhile/forEach), map transforms, schema validation AND coercion (duck-typed `.parse()`, its return value is used), per-execution subscribe, typed events (15 types), cleanup/archival. Compensation runs in reverse start order on failure, and an unresolved failed reversal keeps the chain parked instead of reporting a clean rollback.
+Key: `Workflow` = pure DSL builder (`step`/`branch`/`path`/`parallel`/`waitFor`/`subWorkflow`/`doUntil`/`doWhile`/`forEach`/`map`/`pivot`). `Engine` = facade over Queue + Worker + SQLite Store + Executor + Emitter (including recovery and compensation control: `recover()`, `resumeCompensation()`, `abandonCompensation()`, `getExecution()`, `listExecutions()`, `cleanup()`, `archive()`). Each step runs as a bunqueue job on `__wf:steps` queue. Features: retry with exponential backoff, parallel via Promise.allSettled, nested workflows via polling, signal timeout, loops (doUntil/doWhile/forEach), map transforms, schema validation AND coercion (duck-typed `.parse()`, its return value is used), per-execution subscribe, typed events (15 types), cleanup/archival. Compensation runs in reverse start order on failure, and an unresolved failed reversal keeps the chain parked instead of reporting a clean rollback.
 
-Source: `src/client/workflow/` (workflow.ts, engine.ts, executor.ts, store.ts, runner.ts, emitter.ts, loops.ts, types.ts, compensator.ts, recovery.ts, waitFor.ts, rollbackControl.ts, storeSignals.ts, storeWaitExpiry.ts, storeCodec.ts, identity.ts, clock.ts, unwindPlan.ts, admission.ts)
+Key files in `src/client/workflow/` (43 modules total): `workflow.ts`, `engine.ts`, `executor.ts`, `store.ts`, `runner.ts`, `emitter.ts`, `loops.ts`, `types.ts`, `compensator.ts`, `recovery.ts`, `waitFor.ts`, `rollbackControl.ts`, `storeSignals.ts`, `storeWaitExpiry.ts`, `storeCodec.ts`, `identity.ts`, `clock.ts`, `unwindPlan.ts`, `admission.ts`.
 
 The decision logic is pure and separately testable: `unwindPlan.ts` decides what an
 unwind does with each record, `admission.ts` decides whether a node job may run, and
@@ -130,17 +130,19 @@ const fwd = embeddedQueue.forward({
 fwd.on('forwarded', (info) => {});
 await fwd.close();
 
-// Queue (embedded mode — programmatic dataPath, no env var needed)
+// Queue (embedded mode: programmatic dataPath, no env var needed)
 const embeddedQueue = new Queue<T>('emails', {
   embedded: true,
   dataPath: './data/myapp.db',
 });
 await queue.add('send', { email: 'user@test.com' });
 await queue.add('payment', data, { durable: true }); // Immediate disk write
-queue.pause();
-queue.resume();
-queue.drain();
-queue.obliterate();
+// Queue control: sync methods are fire-and-forget in TCP mode; use *Async for authoritative TCP ordering
+await queue.pauseAsync();
+await queue.resumeAsync();
+await queue.drainAsync();
+await queue.obliterateAsync();
+const paused = await queue.isPausedAsync();
 
 // Worker
 const worker = new Worker(
@@ -155,14 +157,18 @@ const worker = new Worker(
 worker.on('completed', (job, result) => {});
 worker.on('failed', (job, err) => {});
 
-// Stall Detection (embedded only)
-queue.setStallConfig({ stallInterval: 30000, maxStalls: 3, gracePeriod: 5000 });
+// Stall Detection (embedded + TCP via *Async; sync getStallConfig() is embedded-only)
+await queue.setStallConfigAsync({ stallInterval: 30000, maxStalls: 3, gracePeriod: 5000 });
+const stallConfig = await queue.getStallConfigAsync();
 
-// DLQ (embedded only)
-queue.setDlqConfig({ autoRetry: true, maxAge: 604800000, maxEntries: 10000 });
-const entries = queue.getDlq({ reason: 'timeout' });
-queue.retryDlq();
-queue.purgeDlq();
+// DLQ (embedded + TCP via *Async; sync getDlq() / getDlqStats() / sync return counts are embedded-only)
+await queue.setDlqConfigAsync({ autoRetry: true, maxAge: 604800000, maxEntries: 10000 });
+const dlqConfig = await queue.getDlqConfigAsync();
+const entries = await queue.getDlqAsync({ reason: 'timeout' });
+const dlqStats = await queue.getDlqStatsAsync();
+await queue.retryDlqAsync();
+await queue.purgeDlqAsync();
+await queue.removeDlqJob(jobId);
 
 // Auto-batching (TCP mode, enabled by default)
 // Transparently batches concurrent add() calls into PUSHB commands.
@@ -187,30 +193,58 @@ await queue2.add('critical', data, { durable: true });
 const queue3 = new Queue('jobs', { autoBatch: { enabled: false } });
 ```
 
+Additional public exports from `bunqueue/client` (`src/client/index.ts`):
+
+- **Classes and facades**: `SandboxedWorker` (process-isolated Bun worker pool), `FlowProducer` (atomic cross-queue parent/child graphs via `PUSHF`), `QueueEvents` (event stream subscriptions), `QueueGroup` (namespaced multi-queue management), `Forwarder` (store-and-forward edge drainer), and BullMQ Pro-compatible aliases `QueuePro`, `WorkerPro`, `QueueEventsPro`.
+- **Errors**: `UnrecoverableError` (skip remaining retries), `DelayedError` (requeue with delay without consuming an attempt), `RateLimitError` (signal rate-limit postponement).
+- **Lifecycle and pooling helpers**: `shutdownManager()`, `closeSharedTcpClient()`, `TcpConnectionPool`, `getSharedPool()`, `closeAllSharedPools()`, and `defineConfig()`.
+
+Optional provider-independent agent helpers live under the separate `bunqueue/agents` entrypoint (`src/agents/index.ts`): `AgentJournal`, `consumeAgentTurn`, `runAgentEffect`, and `mapClaudeMessages`. See [Agent Integrations](../features/agent-integrations.md).
+
 ## Job Options
+
+Common subset of `JobOptions` (`src/client/types/options.ts`):
 
 ```typescript
 interface JobOptions {
-  priority?: number; // Higher = sooner
+  priority?: number; // Higher = sooner (ungrouped); lower = sooner within a group
   delay?: number; // ms before processing
   attempts?: number; // Maximum attempts, including the first (default: 3)
-  backoff?: number; // Retry backoff (default: 1000ms)
+  backoff?: number | BackoffOptions; // Retry delay ms (default: 1000) or { type: 'fixed' | 'exponential', delay, maxDelay? }
   timeout?: number; // Processing timeout
   jobId?: string; // Custom ID; retained-ownership dedup (memory/SQLite default cache: 50,000 IDs; PostgreSQL checks DB)
   removeOnComplete?: boolean;
   removeOnFail?: boolean;
-  durable?: boolean; // Bypass write buffer
+  durable?: boolean; // Bypass SQLite write buffer
+  lifo?: boolean; // Last-in-first-out tie-breaking
+  group?: GroupJobOptions; // { id: string | number, maxSize?, priority? }
+  deduplication?: DeduplicationOptions; // { id, ttl?, extend?, replace? }
+  debounce?: DebounceOptions; // { id, ttl }
+  repeat?: RepeatOptions; // { every?, pattern?, limit?, tz?, ... }
+  parent?: ParentOpts; // { id, queue }
 }
 ```
 
+Additional fields (`stallTimeout`, `stackTraceLimit`, `keepLogs`, `sizeLimit`, `timestamp`, and the four `failParentOnFailure` / `removeDependencyOnFailure` / `continueParentOnFailure` / `ignoreDependencyOnFailure` flags) are documented in [Data Model](../data-model.md#joboptions).
+
 ## Worker Options
+
+Common subset of `WorkerOptions` (`src/client/types/worker.ts`):
 
 ```typescript
 interface WorkerOptions {
   concurrency?: number; // Parallel jobs (default: 1)
+  autorun?: boolean; // Start polling immediately (default: true)
   heartbeatInterval?: number; // Stall detection (default: 10000, 0=disabled)
+  lockDuration?: number; // Job lease duration in ms (default: 30000)
   batchSize?: number; // Pull batch (default: 10, max: 1000)
   pollTimeout?: number; // Long poll (default: 0, max: 30000)
   useLocks?: boolean; // Lock-based ownership (default: true)
+  limiter?: RateLimiterOptions; // { max, duration, groupKey? }
+  group?: GroupWorkerOptions; // { concurrency?, limit?: { max, duration } }
+  batch?: BatchWorkerOptions; // { size, minSize?, timeout?, groupAffinity? }
+  prefixKey?: string;
 }
 ```
+
+Additional options (`connection`, `embedded`, `dataPath`, `maxStalledCount`, `skipStalledCheck`, `skipLockRenewal`, `drainDelay`, `removeOnComplete`, `removeOnFail`) are documented in [Client SDK: Worker](../features/client-worker-sdk.md).

@@ -44,10 +44,10 @@ pickup latency stays under 1 ms and is ahead at every load: about 1.1x at 1,000 
 jobs/s BullMQ has the lower p99.
 
 **On disk** (bunqueue on SQLite against Redis with AOF `everysec`), Redis is ahead
-today: it drains a backlog about 7x faster (33,242 against 4,491 jobs/s with four
+today: it drains a backlog about 7.4x faster (33,242 against 4,491 jobs/s with four
 worker processes) and keeps latency flat at loads where bunqueue falls behind. Bulk
-adds are about level. With a million queued jobs, bunqueue holds about 2.2 GiB and
-Redis about 0.6 GiB.
+adds are about level. With a million queued jobs, bunqueue holds about 2.4 GiB on
+SQLite (2.2 GiB in memory) and Redis about 0.6 GiB.
 
 Every row, the range of the five runs, the machine and the harness are on the
 [benchmark page](/guide/bullmq-benchmark/).
@@ -63,21 +63,21 @@ Every row, the range of the five runs, the machine and the harness are on the
 
 | Feature                                                           | bunqueue                                            | BullMQ                               |
 | ----------------------------------------------------------------- | --------------------------------------------------- | ------------------------------------ |
-| Queue types (standard, priority, LIFO)                            | ✅                                                  | ✅                                   |
-| Delayed jobs, retries with backoff                                | ✅                                                  | ✅                                   |
-| Dead letter queue (holding area for jobs that failed all retries) | ✅ Built-in, with auto-retry and expiration         | ⚠️ Failed set, no dedicated DLQ      |
-| Rate limiting                                                     | ✅ Per-worker and per-queue                         | ✅ Queue-wide, set on the worker     |
-| Cron / repeatable jobs                                            | ✅ Built-in                                         | ✅ Via Job Scheduler                 |
-| Parent-child flows                                                | ✅                                                  | ✅                                   |
-| Pro-style job groups                                               | ✅ Priority/FIFO, max size, pause, limits           | ✅ BullMQ Pro                        |
-| Native processor batches                                          | ✅ TypeScript clients, selective member failure     | ✅ BullMQ Pro                        |
-| AbortSignal / Observable processors                                | ✅ TypeScript clients                               | ✅ BullMQ Pro                        |
-| Pro telemetry / NestJS integration                                 | ❌ Use native metrics; framework-neutral            | ✅ BullMQ Pro                        |
+| Queue types (standard, priority, LIFO)                            | Yes                                                 | Yes                                  |
+| Delayed jobs, retries with backoff                                | Yes                                                 | Yes                                  |
+| Dead letter queue (holding area for jobs that failed all retries) | Built-in, with auto-retry and expiration            | Partial (failed set, no dedicated DLQ) |
+| Rate limiting                                                     | Per-worker and per-queue                            | Queue-wide, set on the worker        |
+| Cron / repeatable jobs                                            | Built-in                                            | Via Job Scheduler                    |
+| Parent-child flows                                                | Yes                                                 | Yes                                  |
+| Pro-style job groups                                              | Priority/FIFO, max size, pause, limits              | BullMQ Pro                           |
+| Native processor batches                                          | TypeScript clients, selective member failure        | BullMQ Pro                           |
+| AbortSignal / Observable processors                               | TypeScript clients                                  | BullMQ Pro                           |
+| Pro telemetry / NestJS integration                                | No (use native metrics; framework-neutral)          | BullMQ Pro                           |
 | Persistence                                                       | Memory/SQLite by default; PostgreSQL 16–18 optional | Redis server                         |
-| Horizontal broker scaling                                         | ✅ PostgreSQL mode                                  | ✅ Redis Cluster                     |
-| External infrastructure                                           | ✅ None with SQLite; PostgreSQL optional            | ❌ Redis required                    |
-| Built-in S3 backup                                                | ✅ SQLite mode                                      | ❌ Manual                            |
-| MCP server for AI agents                                          | ✅ Built-in                                         | ❌                                   |
+| Horizontal broker scaling                                         | PostgreSQL mode                                     | Redis Cluster                        |
+| External infrastructure                                           | None with SQLite; PostgreSQL optional               | Redis required                       |
+| Built-in S3 backup                                                | SQLite mode                                         | Manual                               |
+| MCP server for AI agents                                          | Built-in                                            | No                                   |
 | Client languages                                                  | TypeScript, Python, PHP, Go, Rust, Elixir           | Node.js, Python, and community ports |
 
 ## When to Use BullMQ Instead

@@ -20,7 +20,7 @@ A **job queue** is a to-do list for your app: you add tasks now, and they run la
 
 ### Job
 
-One unit of work: a name, a JSON payload, and options such as priority or delay. A job moves through states (`waiting`, `active`, `completed`, `failed`, `delayed`) until it finishes or runs out of retries. See the [Queue API](/guide/queue/).
+One unit of work: a name, a JSON payload, and options such as priority or delay. A job moves through states (`waiting`, `prioritized`, `delayed`, `waiting-children`, `active`, `completed`, `failed`) until it finishes or runs out of retries. See the [Queue API](/guide/queue/).
 
 ### Queue
 

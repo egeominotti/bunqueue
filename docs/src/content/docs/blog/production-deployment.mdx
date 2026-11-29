@@ -92,7 +92,7 @@ Type=simple
 User=bunqueue
 Group=bunqueue
 WorkingDirectory=/opt/bunqueue
-ExecStart=/usr/local/bin/bun run bunqueue start \
+ExecStart=/usr/local/bin/bunqueue start \
   --tcp-port 6789 \
   --data-path /var/lib/bunqueue/queue.db
 Restart=always
@@ -116,6 +116,42 @@ sudo systemctl enable bunqueue
 sudo systemctl start bunqueue
 sudo systemctl status bunqueue
 ```
+
+## PM2 Process Manager
+
+If you already manage services with PM2, run the installed `bunqueue` binary (or the standalone executable from `bun run build`) in fork mode:
+
+```javascript
+// ecosystem.config.js
+module.exports = {
+  apps: [
+    {
+      name: 'bunqueue',
+      script: '/usr/local/bin/bunqueue',
+      args: 'start',
+      instances: 1, // Required for SQLite
+      exec_mode: 'fork',
+      autorestart: true,
+      max_memory_restart: '512M',
+      env: {
+        NODE_ENV: 'production',
+        BUNQUEUE_DATA_PATH: '/var/lib/bunqueue/queue.db',
+        TCP_PORT: 6789,
+        HTTP_PORT: 6790,
+      },
+    },
+  ],
+};
+```
+
+```bash
+pm2 start ecosystem.config.js
+pm2 save && pm2 startup
+```
+
+<Aside type="caution">
+  Never run SQLite with PM2 cluster mode (`instances > 1`). Multiple processes writing the same SQLite file are unsupported; use PostgreSQL mode with a unique `BUNQUEUE_BROKER_ID` per process for multi-broker deployments.
+</Aside>
 
 ## Environment Variables
 
@@ -157,6 +193,9 @@ curl http://localhost:6790/health
 
 # Bare liveness probes (200 OK, no body inspection needed)
 curl http://localhost:6790/healthz
+curl http://localhost:6790/live
+
+# Readiness probe (200 OK `{ "ok": true, "ready": true }`, or 503 JSON when storage is degraded)
 curl http://localhost:6790/ready
 ```
 
@@ -176,8 +215,11 @@ Use the HTTP health endpoint for load balancer checks, Docker HEALTHCHECK, and K
 bunqueue handles SIGTERM for graceful shutdown:
 
 <Steps>
-  1. Stop accepting new connections 2. Wait for active jobs to complete (up to
-  `SHUTDOWN_TIMEOUT_MS`) 3. Flush the write buffer to SQLite 4. Close the database 5. Exit cleanly
+1. Stop accepting new connections
+2. Wait for active jobs to complete (up to `SHUTDOWN_TIMEOUT_MS`)
+3. Flush the write buffer to SQLite
+4. Close the database
+5. Exit cleanly
 </Steps>
 
 ```bash

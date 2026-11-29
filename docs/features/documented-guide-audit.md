@@ -16,31 +16,31 @@ mock brokers or successful sentinel responses.
 
 | Area                    | Guide pages | Executable files |
 | ----------------------- | ----------: | ---------------: |
-| Queue                   |          13 |               14 |
+| Queue                   |          13 |               15 |
 | Worker                  |          11 |               12 |
 | Cron and job schedulers |           4 |                5 |
 | Dead-letter queue       |           6 |                6 |
 | FlowProducer            |           4 |                4 |
-| **Total**               |      **38** |           **41** |
+| **Total**               |      **38** |           **42** |
 
 The combined guide command currently proves **652 tests with 1,944 assertions**:
 
 ```bash
 bun test test/docs-queue-guide/ test/docs-worker-guide/ \
   test/docs-cron-guide/ test/docs-dlq-guide/ test/docs-flow-guide/
-# 652 pass, 0 fail, 1,944 expect() calls, 41 files
+# 652 pass, 0 fail, 1,944 expect() calls, 42 files
 ```
 
 Adding the executable seven-language tab inventory and Queue snippet compiler
 produces the complete documentation contract: **721 tests, 2,140 assertions,
-and 43 files**, with zero failures.
+and 44 files**, with zero failures.
 
 The page-to-file and TCP/embedded script routing is maintained in
 `docs/features/documented-feature-verification.md`.
 
-The separate fail-closed public API compiler discovers **326 callable instance
-methods** and requires **616 applicable method/runtime cells** to complete real
-operations: 313 embedded and 303 TCP. The focused suite contains 620 tests after
+The separate fail-closed public API compiler discovers **327 callable instance
+methods** and requires **617 applicable method/runtime cells** to complete real
+operations: 313 embedded and 304 TCP. The focused suite contains 621 tests after
 inventory and hygiene checks. Its generated evidence is written to
 `artifacts/core-e2e/public-api-matrix.{md,json}`.
 
@@ -193,7 +193,7 @@ implementations:
 - 23 legacy synchronous snapshot methods are embedded-only because a
   synchronous function cannot await a TCP round trip. Their async companions
   are authoritative and tested in both modes.
-- The 13 `TcpConnectionPool` instance methods are transport-specific and have
+- The 14 `TcpConnectionPool` instance methods are transport-specific and have
   no embedded cell.
 - The synchronous TCP `retryDlqByFilter()` sends a compatibility
   fire-and-forget mutation and returns zero; `retryDlqByFilterAsync()` returns

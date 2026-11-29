@@ -65,8 +65,9 @@ Owns:
   (`QUEUE_IDLE_THRESHOLD_MS` and the other monitoring thresholds) and
   `readRemovedResultRetention` (`BUNQUEUE_REMOVED_RESULT_RETENTION_MS`,
   `BUNQUEUE_MAX_REMOVED_RESULTS`, for the embedded shared manager).
-- `bunqueue start` numeric flag parsing (`parseNumericFlag`, `requireFlagValue`,
-  `src/config/cliFlags.ts`), called by `src/cli/commands/server.ts`.
+- CLI flag parsing helpers (`src/config/cliFlags.ts`): `parsePortFlagLeniently`,
+  `requireFlagValue`, and `shownFlagValue` are called by `src/cli/commands/server.ts`,
+  while `parseNumericFlag` is called by `src/cli/globalOptions.ts`.
 - Storage-driver Strategy registration, validation, manager construction, startup
   display, and retryable/coalesced async shutdown
   (`src/infrastructure/server/storageAdapter.ts` and `storageManager.ts`).
@@ -81,10 +82,10 @@ Owns:
 
 Does NOT own (delegated):
 
-- Actually booting servers, installing signal/crash handlers, the graceful-shutdown loop, the stats interval, and the startup banner — all live in `bootServer` (`src/infrastructure/server/bootstrap.ts`). `main.ts` only loads config and calls `bootServer`.
-- CLI flag parsing and command routing — see [CLI](./cli.md) (`src/cli/`).
-- TLS socket creation, auth enforcement, CORS — see [Security: TLS, Auth, CORS](./security-tls-auth.md). This module only resolves the cert/key paths and validates that both (or neither) are set.
-- S3 backup execution and Cloud telemetry — this module only resolves their config; see [S3 Backup](./backup-s3.md) and [bunqueue Cloud Dashboard Integration](./cloud-integration.md).
+- Actually booting servers, installing signal/crash handlers, the graceful-shutdown loop, the stats interval, and the startup banner: all live in `bootServer` (`src/infrastructure/server/bootstrap.ts`). `main.ts` only loads config and calls `bootServer`.
+- CLI flag parsing and command routing: see [CLI](./cli.md) (`src/cli/`).
+- TLS socket creation, auth enforcement, CORS: see [Security: TLS, Auth, CORS](./security-tls-auth.md). This module only resolves the cert/key paths and validates that both (or neither) are set.
+- S3 backup execution and Cloud telemetry: this module only resolves their config; see [S3 Backup](./backup-s3.md) and [bunqueue Cloud Dashboard Integration](./cloud-integration.md).
 
 ## Dependencies
 
@@ -106,13 +107,13 @@ Internal:
   `src/infrastructure/backup/s3BackupConfig.ts` → `backup.ts`;
   `src/infrastructure/cloud/config.ts` → `cloud.ts`;
   `src/cli/commands/server.ts` → `cliFlags.ts`, `settings.ts`, `auth.ts`.
-- `src/main.ts` imports `loadConfigFile`/`resolveServerConfig` (`src/config`), `bootServer` ([Core Queue Engine](./core-queue-engine.md) bootstrap), and `Logger`/`LogLevel` (`src/shared/logger.ts`).
+- `src/main.ts` imports `ConfigError`/`loadConfigFile`/`resolveServerConfig` (`src/config`), `logFormatWord`/`logLevelWord` (`src/config/text.ts`), `bootServer` ([Core Queue Engine](./core-queue-engine.md) bootstrap), and `Logger` (`src/shared/logger.ts`).
 - `src/shared/version.ts` imports the root `package.json`.
 
 External / runtime:
 
-- Bun runtime — `Bun.env` for env reads, `import.meta.main` for entrypoint detection. `bun-only.ts`/`require-bun.ts` exist precisely because there is no Node fallback.
-- Node builtins used by the loader: `node:fs` (`existsSync`), `node:path` (`resolve`, `join`), and `os` (`hostname`) in `resolve.ts`.
+- Bun runtime: `Bun.env` for env reads, `import.meta.main` for entrypoint detection. `bun-only.ts`/`require-bun.ts` exist precisely because there is no Node fallback.
+- Node builtins used by the config layer: `node:fs` (`existsSync`), `node:path` (`resolve`, `join`), and `os` (`hostname`) in `cloud.ts`.
 - Dynamic `import()` of the user config file.
 
 ## Public Interface
@@ -150,7 +151,7 @@ function readMonitoringThresholds(env?: Env, issues?: ConfigIssues): MonitoringT
 function readRemovedResultRetention(env?: Env, issues?: ConfigIssues): RemovedResultRetention; // { removedResultRetentionMs, maxRemovedResults }
 ```
 
-Re-exported from the package root (`src/main.ts:29-30`), so user config files can `import { defineConfig } from 'bunqueue'`:
+Re-exported from the package root (`src/main.ts:27-28`), so user config files can `import { defineConfig } from 'bunqueue'`:
 
 ```typescript
 export { defineConfig } from './config';
@@ -166,6 +167,7 @@ class Logger {
   static disableJsonMode(): void
   static setLevel(level: LogLevel): void
   debug/info/warn/error(message: string, data?: Record<string, unknown>): void
+  debugToStderr/infoToStderr(message: string, data?: Record<string, unknown>): void
 }
 function createLogger(component: string): Logger
 // singletons: serverLog, tcpLog, httpLog, cronLog, statsLog, storageLog, queueLog, webhookLog, backupLog
@@ -177,7 +179,7 @@ No TCP commands, HTTP endpoints, CLI commands, or emitted events are defined in 
 
 ## Data Models
 
-`ResolvedConfig` (`src/config/resolve.ts:13-28`) — the flat, fully-resolved server shape consumed by `bootServer`:
+`ResolvedConfig` (`src/config/resolve.ts:31-81`) is the flat, fully-resolved server shape consumed by `bootServer`:
 
 ```typescript
 interface ResolvedConfig {
@@ -224,7 +226,7 @@ interface ResolvedConfig {
 }
 ```
 
-`BunqueueConfig` (`src/config/types.ts`) — the optional config-file schema, with
+`BunqueueConfig` (`src/config/types.ts`) is the optional config-file schema, with
 all sections optional: `server`, `auth`, `storage`, `telemetry`, `cors`,
 `cloud`, `backup`, `timeouts`, `webhooks`, `logging`. `logging.*` is applied by
 `bootServer` and the `cloud`/`backup` sections by their resolvers.
@@ -233,23 +235,23 @@ are accepted and **ignored**, as they always were, with a warning naming the env
 that sets them (`WORKER_TIMEOUT_MS`, `LOCK_TIMEOUT_MS`, `WEBHOOK_*`). See
 [data-model](../data-model.md) for the full job/queue types.
 
-`LogEntry` (`src/shared/logger.ts:8-15`): `{ timestamp, level, component, message, reqId?, data? }` — emitted only in JSON mode.
+`LogEntry` (`src/shared/logger.ts:8-15`): `{ timestamp, level, component, message, reqId?, data? }`, emitted only in JSON mode.
 
 ## Business Logic / Control Flow
 
 ### Entrypoint dispatch (`src/main.ts`)
 
-1. `if (import.meta.main)` (`main.ts:11`) — the dispatch only runs when this file is the program entry. This guard exists because the root export re-exports `defineConfig`; user config files importing `bunqueue` would otherwise re-run the CLI/server on every import (Issue #85, comment at `main.ts:8-10`).
+1. `if (import.meta.main)` (`main.ts:11`): the dispatch only runs when this file is the program entry. This guard exists because the root export re-exports `defineConfig`; user config files importing `bunqueue` would otherwise re-run the CLI/server on every import (Issue #85, comment at `main.ts:8-10`).
 2. `firstArg = process.argv[2]`. If absent → `startServer()`. Otherwise → dynamic `import('./cli/index').then(({ main }) => main())`. The server boots **only** for a bare `bunqueue`; `start` and flag-led argv go through the CLI, which calls the same `bootServer` (`src/cli/commands/server.ts`).
-3. Either promise ends in `exitOnConfigError`: a `ConfigError` (from an env var, the config file, a flag, `Config file not found`, the global `--port`) prints exactly `Fatal error: <message>` on stderr — `{ "ok": false, "error": ... }` with `--json` — and exits 1, with no code frame or stack. This is the default path of `bun src/main.ts` and of the compiled Docker binary, and it matches the `bunqueue` npm bin (`src/cli/index.ts`, which prints `Fatal error:` for every error). Any other error is re-thrown, so a real crash (for example a config module that throws while it is imported) keeps its stack trace.
+3. Either promise ends in `exitOnConfigError`: a `ConfigError` (from an env var, the config file, a flag, `Config file not found`, the global `--port`) prints exactly `Fatal error: <message>` on stderr (`{ "ok": false, "error": ... }` with `--json`) and exits 1, with no code frame or stack. This is the default path of `bun src/main.ts` and of the compiled Docker binary, and it matches the `bunqueue` npm bin (`src/cli/index.ts`, which prints `Fatal error:` for every error). Any other error is re-thrown, so a real crash (for example a config module that throws while it is imported) keeps its stack trace.
 4. `startServer`: `loadConfigFile()` → `resolveServerConfig(fileConfig)` → `bootServer(fileConfig, config)`.
 5. Logger env bootstrap, also gated on `import.meta.main`: `LOG_FORMAT` / `LOG_LEVEL` are read as log words (any case, quotes stripped, aliases `warning`, `trace`, `verbose`, `fatal`, `critical`) and applied from the first line; an unknown word is ignored here and reported by `resolveServerConfig` as a warning. `bootServer` then applies the resolved `logFormat` / `logLevel` (`resolveLogging`, `src/config/logging.ts`): the file key when the file sets it, else the env var, else text / info. `bootServer` only turns JSON on, never off, so with this entry point (the Docker image) `LOG_FORMAT=json` stays on even when the file says `text`, as in 2.9.10; the npm bin (`src/cli/index.ts`) has no first-line step, so there the file wins. An unknown level word leaves the level untouched (`logLevel: undefined`).
 
 ### Config file loading (`src/config/loader.ts`)
 
 - With `explicitPath`: `resolve()` to absolute; throw a `ConfigError` `Config file not found: <abs>` if missing.
-- Without: iterate `['bunqueue.config.ts', 'bunqueue.config.js', 'bunqueue.config.mjs']` in `process.cwd()`, return the first that exists, else `null` (`loader.ts:22-30`).
-- `importConfig` dynamically imports the file and returns `mod.default ?? mod` (`loader.ts:33-36`).
+- Without: iterate `['bunqueue.config.ts', 'bunqueue.config.js', 'bunqueue.config.mjs']` in `process.cwd()`, return the first that exists, else `null` (`loader.ts:23-31`).
+- `importConfig` dynamically imports the file and returns `mod.default ?? mod` (`loader.ts:34-37`).
 
 ### Validation (`src/config/numbers.ts`, `text.ts`, `schema.ts`, `auth.ts`, `settings.ts`)
 
@@ -297,7 +299,7 @@ three sources of a setting:
 - **Config-file values** go through `normalizeConfigFile`, which returns a
   validated copy (checks in `src/config/schemaFields.ts`): a section or key set to
   `null` is absent; a numeric key must be a finite number within range (a fraction
-  is rounded down, as numeric config values always were) — ports, `timeouts.shutdown`,
+  is rounded down, as numeric config values always were); ports, `timeouts.shutdown`,
   `timeouts.stats`, `backup.interval` and `backup.retention` also take a numeric
   string (`tcpPort: process.env.PORT`), read with the env grammar or `Number()`;
   a boolean given as another type keeps its 2.9.10 truthiness, with a warning
@@ -371,11 +373,13 @@ ranges are listed in the [Configuration](#configuration) table. Key cases:
 - `dataPath` precedence chain: `storage.dataPath` → `BUNQUEUE_DATA_PATH` →
   `BQ_DATA_PATH` → `DATA_PATH` → `SQLITE_PATH`. If all are unset the server runs
   in-memory (no SQLite).
-- Storage driver resolution is explicit-first. `storage.driver` or
-  `BUNQUEUE_STORAGE_DRIVER` accepts only `memory`, `sqlite`, or `postgres`; an
-  unsupported value is an error. Without an explicit driver, `storage.url` /
-  `BUNQUEUE_POSTGRES_URL` selects PostgreSQL, otherwise a data path selects
-  SQLite, otherwise memory.
+- Storage driver resolution (`selectStorage`, `src/config/storage.ts:37-46`)
+  checks config-file fields before environment variables: `storage.driver`
+  (accepting only `memory`, `sqlite`, or `postgres`), then `storage.url`
+  (`postgres`), then `storage.dataPath` (`sqlite`), before consulting env
+  `BUNQUEUE_STORAGE_DRIVER` (an unsupported value is an error), then
+  `BUNQUEUE_POSTGRES_URL` (`postgres`), then env data paths (`sqlite`), and
+  finally `memory`.
 - PostgreSQL settings resolve from `storage.url`, `namespace`, `brokerId`, pool,
   lease/poll timing, SQL deadlines, operation admission bounds, and snapshot
   budgets, with their `BUNQUEUE_POSTGRES_*` environment equivalents. Values must
@@ -487,16 +491,16 @@ never stops for a backup problem. `S3BackupManager.fromEnv` → `configFromEnv` 
 `resolveBackupCommandConfig`, which throws a `ConfigError` for an invalid interval
 or retention. The resolved `databasePath` is mandatory for the backup module.
 
-### TLS resolution (`resolveTlsServerOptions`, `resolve.ts:66-83`)
+### TLS resolution (`resolveTlsServerOptions`, `resolve.ts:219-236`)
 
 - Neither cert nor key set → `null` (TLS off).
 - Exactly one set → **throws** (`TLS misconfigured: ...`), so the operator never silently serves plaintext when expecting TLS.
-- Both set → `{ certFile, keyFile }`. `bootServer` calls this inside try/catch and `process.exit(1)` on the partial-config error before binding any socket (`bootstrap.ts:87-93`).
+- Both set → `{ certFile, keyFile }`. `bootServer` calls this inside try/catch and `process.exit(1)` on the partial-config error before binding any socket (`bootstrap.ts:131-138`).
 
 ### Bun-only guards
 
-- `src/bun-only.ts`: top-level `throw` — wired to the `"node"` export condition in `package.json` (`.`, `./client`, `./queue`, `./mcp`, `./workflow` all map `"node"` → `./dist/bun-only.js`). A `node` import fails fast with an actionable message instead of an `ERR_UNSUPPORTED_DIR_IMPORT` resolver crash. Bun resolves the real entry via the higher-priority `"bun"` condition.
-- `src/require-bun.ts`: defense-in-depth for bundlers that inline the real client and run it on Node — `if (typeof globalThis.Bun === 'undefined') throw`. Imported **first** by `src/client/index.ts:23` and `src/client/workflow/index.ts:21` so it runs before any module touching `Bun.*` at top level. No-op under Bun; relative-import-free by design.
+- `src/bun-only.ts`: top-level `throw`, wired to the `"node"` export condition in `package.json` (`.`, `./client`, `./queue`, `./mcp`, `./workflow`, and `./agents` all map `"node"` → `./dist/bun-only.js`). A `node` import fails fast with an actionable message instead of an `ERR_UNSUPPORTED_DIR_IMPORT` resolver crash. Bun resolves the real entry via the higher-priority `"bun"` condition.
+- `src/require-bun.ts`: defense-in-depth for bundlers that inline the real client and run it on Node (`if (typeof globalThis.Bun === 'undefined') throw`). Imported **first** by `src/client/index.ts:23` and `src/client/workflow/index.ts:21` so it runs before any module touching `Bun.*` at top level. No-op under Bun; relative-import-free by design.
 
 ## Concurrency & Locking
 
@@ -508,7 +512,7 @@ storage gets two bounded close attempts before the coordinator exits 0 or 1.
 
 ## Edge Cases & Failure Modes
 
-- **Idempotent import (Issue #85):** without the `import.meta.main` guards (`main.ts:11`, `:43`), importing `bunqueue` for `defineConfig` would re-run dispatch and the logger env mutation, causing `Failed to listen at 0.0.0.0`. Both side-effecting blocks are gated.
+- **Idempotent import (Issue #85):** without the `import.meta.main` guards (`main.ts:11`, `:60`), importing `bunqueue` for `defineConfig` would re-run dispatch and the logger env mutation, causing `Failed to listen at 0.0.0.0`. Both side-effecting blocks are gated.
 - **Partial TLS config:** one of cert/key set → hard error (`resolveTlsServerOptions`); `bootServer` exits 1 before binding.
 - **Invalid setting:** `resolveServerConfig` throws a `ConfigError` listing every
   problem. Every entry point prints `Fatal error: <message>` and exits 1: the
@@ -519,7 +523,7 @@ storage gets two bounded close attempts before the coordinator exits 0 or 1.
   `ConfigError` raised while the QueueManager is built is logged as it is, never
   as "Failed to initialize storage".
 - **Missing explicit config path:** `loadConfigFile(path)` throws a `ConfigError`; auto-discovery instead returns `null` and the server proceeds on env+defaults.
-- **`importConfig` fallback:** `mod.default ?? mod` tolerates both `export default` and bare module-shaped config (`loader.ts:35`).
+- **`importConfig` fallback:** `mod.default ?? mod` tolerates both `export default` and bare module-shaped config (`loader.ts:36`).
 - **Empty numeric env:** an empty variable is treated as unset (the default; an
   empty canonical variable hides its aliases, as `??` did). Any other text that is
   not a whole number in range is an error, unless the setting tolerated it before
@@ -531,7 +535,7 @@ storage gets two bounded close attempts before the coordinator exits 0 or 1.
   (`Unknown config key "storage.completedRetentionMS" is ignored`); the server
   starts with the default for the setting the key was meant to change.
 - **Cloud disabled silently:** missing `url`/`apiKey` returns `null` with no log; missing `instanceId` returns `null` _with_ an error log.
-- **Logger level filtering:** messages below the configured `Logger.level` are dropped (`logger.ts:64`); level state is static/global — `Logger.setLevel`/`enableJsonMode` mutate process-wide state, which is why `main.ts` gates them behind `import.meta.main`.
+- **Logger level filtering:** messages below the configured `Logger.level` are dropped (`logger.ts:79`); level state is static/global (`Logger.setLevel`/`enableJsonMode` mutate process-wide state), which is why `main.ts` gates them behind `import.meta.main`.
 - **In-memory mode:** an unset data path makes `dataPath` `undefined`;
   when backup is disabled the banner reports `Storage  in-memory · ephemeral`.
   If S3 backup is enabled, `backupStartupError()` makes this a fatal
@@ -566,17 +570,17 @@ var, the config-file key and the flag alike (a file fraction is rounded down).
 | ------------------------------------------------------------------------------------ | ----------------------------------------------------------- | ---------------------------- | ------------------------------------ |
 | `TCP_PORT`                                                                           | `server.tcpPort` / `--tcp-port`                             | `6789`                       | 0-65535 (0 = OS-assigned)            |
 | `HTTP_PORT`                                                                          | `server.httpPort` / `--http-port`                           | `6790`                       | 0-65535 (0 = OS-assigned)            |
-| `HOST`                                                                               | `server.host`                                               | `0.0.0.0`                    | string                               |
-| `TCP_SOCKET_PATH`                                                                    | `server.tcpSocketPath`                                      | `undefined`                  | string                               |
-| `HTTP_SOCKET_PATH`                                                                   | `server.httpSocketPath`                                     | `undefined`                  | string                               |
-| `TLS_CERT_FILE`                                                                      | `server.tlsCertFile`                                        | `undefined`                  | string                               |
-| `TLS_KEY_FILE`                                                                       | `server.tlsKeyFile`                                         | `undefined`                  | string                               |
-| `AUTH_TOKENS` (comma-split)                                                          | `auth.tokens` / `--auth-tokens`                             | `[]`                         | non-blank (env, flag: trimmed)       |
-| `BUNQUEUE_STORAGE_DRIVER`                                                            | `storage.driver`                                            | inferred from URL/data path  | `memory`, `sqlite`, `postgres`       |
-| `BUNQUEUE_DATA_PATH` > `BQ_DATA_PATH` > `DATA_PATH` > `SQLITE_PATH`                  | `storage.dataPath`                                          | `undefined` (in-memory)      | string                               |
-| `BUNQUEUE_MAX_COMPLETED_JOBS` / `MAX_COMPLETED_JOBS`                                 | `storage.maxCompletedJobs` / `--max-completed-jobs`         | `50000`                      | >= 1                                 |
-| `BUNQUEUE_COMPLETED_RETENTION_MS` / `COMPLETED_RETENTION_MS`                         | `storage.completedRetentionMs` / `--completed-retention-ms` | `null` (disabled)            | ms >= 0 (file: or `null`)            |
-| `BUNQUEUE_REMOVED_RESULT_RETENTION_MS`                                               | `storage.removedResultRetentionMs` (flag: see below)        | `60000`                      | ms >= 0 (0 off; invalid = default)   |
+| `HOST`                                                                               | `server.host` / `--host`                                                            | `0.0.0.0`                    | string                               |
+| `TCP_SOCKET_PATH`                                                                    | `server.tcpSocketPath`                                                              | `undefined`                  | string                               |
+| `HTTP_SOCKET_PATH`                                                                   | `server.httpSocketPath`                                                             | `undefined`                  | string                               |
+| `TLS_CERT_FILE`                                                                      | `server.tlsCertFile` / `--tls-cert`                                                 | `undefined`                  | string                               |
+| `TLS_KEY_FILE`                                                                       | `server.tlsKeyFile` / `--tls-key`                                                   | `undefined`                  | string                               |
+| `AUTH_TOKENS` (comma-split)                                                          | `auth.tokens` / `--auth-tokens`                                                     | `[]`                         | non-blank (trimmed)                  |
+| `BUNQUEUE_STORAGE_DRIVER`                                                            | `storage.driver`                                                                    | inferred from URL/data path  | `memory`, `sqlite`, `postgres`       |
+| `BUNQUEUE_DATA_PATH` > `BQ_DATA_PATH` > `DATA_PATH` > `SQLITE_PATH`                  | `storage.dataPath` / `--data-path`                                                  | `undefined` (in-memory)      | string                               |
+| `BUNQUEUE_MAX_COMPLETED_JOBS` / `MAX_COMPLETED_JOBS`                                 | `storage.maxCompletedJobs` / `--max-completed-jobs`                                 | `50000`                      | >= 1                                 |
+| `BUNQUEUE_COMPLETED_RETENTION_MS` / `COMPLETED_RETENTION_MS`                         | `storage.completedRetentionMs` / `--completed-retention-ms`                         | `null` (disabled)            | ms >= 0 (file: or `null`)            |
+| `BUNQUEUE_REMOVED_RESULT_RETENTION_MS`                                               | `storage.removedResultRetentionMs` / `--removed-result-retention-ms`                | `60000`                      | ms >= 0 (0 off; invalid = default)   |
 | `BUNQUEUE_MAX_REMOVED_RESULTS`                                                       | `storage.maxRemovedResults` / `--max-removed-results`       | `1000`                       | >= 0 (0 off; invalid = default)      |
 | `BUNQUEUE_POSTGRES_URL`                                                              | `storage.url`                                               | `undefined`                  | string                               |
 | `BUNQUEUE_POSTGRES_NAMESPACE`                                                        | `storage.namespace`                                         | `default`                    | string                               |
@@ -666,16 +670,18 @@ setting; only values 2.9.10 misread (`30s` as 30, `1e3` as 1) or could not run w
 | `SHUTDOWN_TIMEOUT_MS=1500.5` and other decimal fractions (parseInt dropped them)                                                | truncated (1500)                                           |
 | metrics auth on (`METRICS_AUTH`, `auth.requireAuthForMetrics`) with no auth token                                               | /prometheus answers 503 (as before), startup warning       |
 | file: `timeouts.worker`, `timeouts.lock`, `webhooks.*`                                                                          | ignored, warning naming the env var                        |
-| `AUTH_TOKENS=$'s3cret\n'`, clients sending `"s3cret\n"`                                                                         | authenticated (both sides trimmed)                         | Cloud and S3 env vars resolved by `resolveCloudConfig`/`resolveBackupConfig` — see [bunqueue Cloud Dashboard Integration](./cloud-integration.md) and [S3 Backup](./backup-s3.md). |
+| `AUTH_TOKENS=$'s3cret\n'`, clients sending `"s3cret\n"`                                                                         | authenticated (both sides trimmed)                         |
+
+Cloud and S3 env vars are resolved by `resolveCloudConfig`/`resolveBackupConfig`; see [bunqueue Cloud Dashboard Integration](./cloud-integration.md) and [S3 Backup](./backup-s3.md).
 
 ## Related Docs
 
-- [CLI](./cli.md) — the other entrypoint path; reuses `loadConfigFile`/`resolveServerConfig` and the shared `bootServer`; its client env port and empty flag values follow the same compatibility rules.
-- [Security: TLS, Auth, CORS](./security-tls-auth.md) — consumers of the TLS/auth/CORS resolution.
-- [S3 Backup](./backup-s3.md), [bunqueue Cloud Dashboard Integration](./cloud-integration.md) — consumers of `resolveBackupConfig`/`resolveCloudConfig`.
-- [PostgreSQL 16–18 Multi-Broker Persistence](./postgres-multibroker.md) — consumer
+- [CLI](./cli.md): the other entrypoint path; reuses `loadConfigFile`/`resolveServerConfig` and the shared `bootServer`; its client env port and empty flag values follow the same compatibility rules.
+- [Security: TLS, Auth, CORS](./security-tls-auth.md): consumers of the TLS/auth/CORS resolution.
+- [S3 Backup](./backup-s3.md), [bunqueue Cloud Dashboard Integration](./cloud-integration.md): consumers of `resolveBackupConfig`/`resolveCloudConfig`.
+- [PostgreSQL 16–18 Multi-Broker Persistence](./postgres-multibroker.md): consumer
   of every resolved PostgreSQL driver, identity, pool, deadline, admission, and
   snapshot-budget field.
-- [Core Queue Engine (QueueManager & Shards)](./core-queue-engine.md) — `bootServer` wiring and the `dataPath` consumer.
-- [Stats, Metrics & Monitoring](./stats-and-monitoring.md) — the periodic stats interval driven off `statsIntervalMs`.
+- [Core Queue Engine (QueueManager & Shards)](./core-queue-engine.md): `bootServer` wiring and the `dataPath` consumer.
+- [Stats, Metrics & Monitoring](./stats-and-monitoring.md): the periodic stats interval driven off `statsIntervalMs`.
 - [architecture](../architecture.md), [data-model](../data-model.md).

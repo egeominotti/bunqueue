@@ -207,3 +207,15 @@
   color: var(--docs-muted);
   font-size: 0.82rem;
 }
+
+@media (max-width: 64rem), (pointer: coarse) {
+  .speed-btn {
+    min-width: 2.5rem;
+    min-height: 2.25rem;
+    padding: 0 0.55rem;
+  }
+  .scenario-chip {
+    min-height: 2.35rem;
+    padding: 0.35rem 0.9rem;
+  }
+}

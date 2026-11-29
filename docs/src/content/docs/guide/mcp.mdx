@@ -1,6 +1,6 @@
 ---
 title: "MCP Server: Let AI Agents Drive the Queue"
-description: "Connect Claude, Cursor or any MCP client to bunqueue in two minutes. Agents add jobs, schedule crons, retry failures and watch queues, with optional toolsets, confirmations and decision models."
+description: "Connect Claude, Cursor, or any MCP client to bunqueue with 79 primary tools, optional toolsets, destructive-call confirmations, and decision models."
 head:
   - tag: meta
     attrs:
@@ -13,7 +13,7 @@ head:
   - tag: meta
     attrs:
       property: og:description
-      content: 79 primary MCP tools for AI agents over stdio or Streamable HTTP. Add jobs, schedule crons, retry failures, monitor queues. Optional toolsets, confirmations and decision models.
+      content: "79 primary MCP tools for AI agents over stdio or Streamable HTTP: jobs, crons, DLQ retries, monitoring, optional toolsets, confirmations, and decision models."
   - tag: meta
     attrs:
       name: keywords
@@ -274,7 +274,7 @@ Before running one of them, the server works out the impact, for example: *Perma
 - **If your client can ask you** (it supports MCP elicitation), you see the impact and choose. A decline always wins, even if the agent tried to confirm on its own.
 - **If it cannot**, the call is refused with the impact. The agent must show it to you and, once you agree, call again with `confirm` set to the exact target: the queue name, job id, cron name, webhook id or execution id.
 
-The confirmation covers the target. The other arguments are the ones the impact describes, so read it before you say yes. Every other tool works as before; with this setting, every tool is also labeled as read-only, destructive, idempotent or open-world for clients that use those hints.
+The confirmation covers the target. The other arguments are the ones the impact describes, so read it before you say yes. Every other tool works as before. Regardless of `BUNQUEUE_MCP_CONFIRM`, every tool always carries read-only, destructive, idempotent, and open-world annotations for clients that use those hints; `BUNQUEUE_MCP_CONFIRM=destructive` activates the confirmation gate on the guarded tools.
 
 ### Decision models: Jev, Clef, Clef-flash, Kev 9B, Laya
 
@@ -432,7 +432,7 @@ The agent discovers the tools on its own; this table shows what is available. Ev
 
 Errors come back as plain messages, never stack traces. Inputs are checked by each tool's schema before anything reaches the queue (for example: names cannot be empty, priorities are whole numbers within ±1,000,000, attempts go from 1 to 1000; these tool limits are stricter than the broker, which accepts any finite priority), and a rejected call changes nothing.
 
-The server also offers 3 prompts, `bunqueue_health_report`, `bunqueue_debug_queue` and `bunqueue_incident_response`, and 5 read-only resources: `bunqueue://stats`, `bunqueue://queues`, `bunqueue://crons`, `bunqueue://workers` and `bunqueue://webhooks`.
+The server also offers 3 prompts (`bunqueue_health_report`, `bunqueue_debug_queue`, and `bunqueue_incident_response`), 5 static read-only resources (`bunqueue://stats`, `bunqueue://queues`, `bunqueue://crons`, `bunqueue://workers`, and `bunqueue://webhooks`), and 2 scoped resource templates (`bunqueue://queue/{queue}` and `bunqueue://queue/{queue}/jobs/{state}/{offset}/{limit}`).
 
 ### Useful parameters
 
@@ -477,8 +477,9 @@ Set them in the `env` block of the server config. An invalid `BUNQUEUE_MCP_*` va
 | `BUNQUEUE_MODE` | `embedded` | `embedded` or `tcp` |
 | `BUNQUEUE_HOST` | `localhost` | Your bunqueue server (TCP mode); empty means `localhost` |
 | `BUNQUEUE_PORT` | `6789` | Its TCP port, from 1 to 65535; any other value stops the server at startup |
+| `BUNQUEUE_POOL_SIZE` | `2` | TCP connection pool size (whole number 1 to 65535; `Infinity`, `-Infinity`, or > 65535 stops startup; other non-whole or `< 1` values warn on stderr and use 2) |
 | `BUNQUEUE_TOKEN` | none | Its auth token |
-| `DATA_PATH` | none (in memory) | SQLite file for embedded mode (`BUNQUEUE_DATA_PATH` and `BQ_DATA_PATH` take priority) |
+| `DATA_PATH` | none (in memory) | SQLite file for embedded mode (priority: `BUNQUEUE_DATA_PATH` > `BQ_DATA_PATH` > `DATA_PATH` > `SQLITE_PATH`) |
 
 **HTTP server**
 

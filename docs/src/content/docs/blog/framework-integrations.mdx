@@ -114,7 +114,7 @@ app.post('/api/orders', async (c) => {
 ### Basic Setup
 
 ```typescript
-import { Elysia } from 'elysia';
+import { Elysia, t } from 'elysia';
 import { Queue, Worker } from 'bunqueue/client';
 
 const taskQueue = new Queue<{ type: string; payload: unknown }>('tasks', {
@@ -136,6 +136,11 @@ const app = new Elysia()
   .post('/tasks', async ({ body }) => {
     const job = await taskQueue.add(body.type, body);
     return { jobId: job.id, status: 'queued' };
+  }, {
+    body: t.Object({
+      type: t.String(),
+      payload: t.Unknown(),
+    }),
   })
   .get('/tasks/:id', async ({ params }) => {
     const job = await taskQueue.getJob(params.id);
@@ -158,7 +163,7 @@ Encapsulate the queue as an Elysia plugin:
 
 ```typescript
 import { Elysia } from 'elysia';
-import { Queue, Worker } from 'bunqueue/client';
+import { Queue } from 'bunqueue/client';
 
 export function queuePlugin<T>(name: string) {
   const queue = new Queue<T>(name, { embedded: true });
@@ -195,18 +200,19 @@ const worker = new Worker('tasks', processor, {
   embedded: true,
   concurrency: 5,
 });
+const server = Bun.serve({ port: 3000, fetch: app.fetch });
 
 // Handle shutdown signals
 async function gracefulShutdown() {
   console.log('Shutting down...');
 
-  // 1. Stop accepting new HTTP requests
+  // 1. Stop accepting new HTTP requests (or `await app.stop()` in Elysia)
   server.stop();
 
-  // 2. Close worker (finishes active jobs)
+  // 2. Close worker (finishes active jobs and flushes final ACKs)
   await worker.close();
 
-  // 3. Disconnect queue (flushes buffers)
+  // 3. Disconnect queue (flushes buffered writes and releases resources)
   await queue.disconnect();
 
   process.exit(0);
@@ -217,7 +223,7 @@ process.on('SIGINT', gracefulShutdown);
 ```
 
 <Aside type="tip">
-  Always close the worker before the queue. The worker needs an active queue connection to send final ACK messages for completed jobs.
+  Close the worker before disconnecting the queue so active jobs finish and send their final ACKs before `queue.disconnect()` flushes remaining buffered writes and the process exits. In TCP mode, `Worker` holds its own connection pool separately from `Queue`; in embedded mode, `queue.disconnect()` flushes pending SQLite writes on the shared manager.
 </Aside>
 
 ## TCP Mode for Microservices

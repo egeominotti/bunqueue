@@ -179,6 +179,7 @@ For high-volume queues, pull many jobs per round-trip and long-poll while idle:
 ```typescript
 const worker = new Worker('queue', processor, {
   embedded: true,
+  concurrency: 100,   // Set concurrency alongside batchSize (default concurrency is 1)
   batchSize: 100,     // Request up to 100; free concurrency slots cap the pull
   pollTimeout: 5000,  // Wait up to 5s for jobs (long polling)
 });
@@ -190,6 +191,7 @@ const worker = new Worker('queue', processor, {
 ```typescript
 const worker = new Worker('queue', processor, {
   embedded: false,
+  concurrency: 100,   // Set concurrency alongside batchSize (default concurrency is 1)
   batchSize: 100,     // Request up to 100; free concurrency slots cap the pull
   pollTimeout: 5000,  // Wait up to 5s for jobs (long polling)
 });
@@ -244,7 +246,8 @@ let worker = Worker::new("queue", processor, WorkerOptions {
 ```elixir
 worker =
   Bunqueue.Worker.new("queue", handler,
-    batch_size: 100,     # Request up to 100; concurrency (default 1) and free slots cap the pull
+    concurrency: 100,    # Set concurrency alongside batch_size (default concurrency is 1)
+    batch_size: 100,     # Request up to 100; free concurrency slots cap the pull
     poll_timeout: 5_000  # Wait up to 5s for jobs (long polling)
   )
 ```
@@ -252,9 +255,14 @@ worker =
 </TabItem>
 </Tabs>
 
-Bulk pushes wake idle long-polling workers immediately, they never wait out the timeout.
+In TypeScript and Elixir, `concurrency` defaults to `1` and `batchSize` cannot
+pull more jobs than the Worker's free `concurrency` slots: leaving `concurrency`
+at `1` still pulls only one job at a time (`PULL` instead of `PULLB`). Raise
+`concurrency` together with `batchSize` to pull multiple jobs per request. Bulk
+pushes wake idle long-polling workers immediately, they never wait out the
+timeout.
 
-## Native processor batches (Bun)
+## Native processor batches (TypeScript)
 
 `batchSize` above optimizes transport but still invokes the processor once per
 job. The shared TypeScript `batch` option changes the processor contract: one call
@@ -294,7 +302,7 @@ waiting for `minSize`.
 A Worker `limiter` still counts job starts, not processor calls: a ready batch
 atomically consumes one slot per member, and a batch waiting for `minSize`
 consumes no slots. If the processor throws, it is invoked once and the same
-failure is applied to every member — including members already marked with
+failure is applied to every member, including members already marked with
 `setAsFailed()`, whose per-member error only wins when the shared invocation
 resolves.
 

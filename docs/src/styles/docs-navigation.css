@@ -208,9 +208,19 @@ nav.sidebar ul ul a:hover {
   }
 }
 
-@media (min-width: 50rem) and (max-width: 72rem) {
+@media (min-width: 50rem) and (max-width: 63.999rem) {
   .header .nav-links {
     display: none;
+  }
+}
+
+@media (min-width: 64rem) and (max-width: 72rem) {
+  .header.header {
+    grid-template-columns: minmax(145px, 190px) minmax(110px, 1fr) auto;
+  }
+  .header .nav-links,
+  .header .right-group {
+    gap: 0.7rem;
   }
 }
 

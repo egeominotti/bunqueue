@@ -1,25 +1,27 @@
 {
   "instanceId": "35cb013f-2b60-4584-967c-291842be9fa4",
   "instanceName": "prod-eu-1",
-  "version": "2.6.43",
-  "hostname": "Mac-Studio-di-Egeo-3.local",
+  "version": "2.9.23",
+  "hostname": "prod-eu-1.internal",
   "pid": 70239,
   "startedAt": 1773957826829,
   "timestamp": 1773958266875,
   "sequenceId": 42,
 
   "stats": {
-    "waiting": 22448,
-    "delayed": 0,
-    "active": 0,
-    "dlq": 10,
+    "waiting": 209,
+    "prioritized": 14,
+    "delayed": 5,
+    "active": 3,
+    "dlq": 2,
     "completed": 4631,
+    "waiting-children": 1,
     "stalled": 0,
-    "paused": 0,
-    "totalPushed": "30286",
-    "totalPulled": "5328",
+    "paused": 1,
+    "totalPushed": "4865",
+    "totalPulled": "4636",
     "totalCompleted": "4631",
-    "totalFailed": "10",
+    "totalFailed": "2",
     "uptime": 440046,
     "cronJobs": 2,
     "cronPending": 0
@@ -27,9 +29,9 @@
 
   "throughput": {
     "pushPerSec": 70.77,
-    "pullPerSec": 0,
-    "completePerSec": 0,
-    "failPerSec": 0
+    "pullPerSec": 68.4,
+    "completePerSec": 67.9,
+    "failPerSec": 0.2
   },
 
   "latency": {
@@ -46,134 +48,61 @@
   },
 
   "memory": {
-    "heapUsed": 54,
-    "heapTotal": 55,
-    "rss": 246,
+    "heapUsed": 54.12,
+    "heapTotal": 55.4,
+    "rss": 246.08,
     "external": 0.5
   },
 
   "collections": {
-    "jobIndex": 27089,
+    "jobIndex": 4865,
     "completedJobs": 4631,
     "jobResults": 4631,
-    "jobLogs": 0,
-    "customIdMap": 0,
-    "jobLocks": 0,
-    "processingTotal": 0,
-    "queuedTotal": 22448,
-    "temporalIndexTotal": 22331,
-    "delayedHeapTotal": 0
+    "jobLogs": 12,
+    "customIdMap": 4,
+    "jobLocks": 3,
+    "processingTotal": 3,
+    "queuedTotal": 228,
+    "temporalIndexTotal": 228,
+    "delayedHeapTotal": 5
   },
 
   "queues": [
     {
       "name": "emails",
-      "waiting": 209,
-      "delayed": 0,
-      "active": 0,
-      "dlq": 0,
+      "waiting": 120,
+      "prioritized": 10,
+      "delayed": 2,
+      "active": 2,
+      "completed": 2100,
+      "failed": 1,
+      "waiting-children": 0,
       "paused": true,
-      "totalCompleted": 379,
-      "totalFailed": 0
-    },
-    {
-      "name": "orders",
-      "waiting": 3313,
-      "delayed": 0,
-      "active": 0,
-      "dlq": 0,
-      "paused": false,
-      "totalCompleted": 472,
-      "totalFailed": 0
+      "totalCompleted": 2100,
+      "totalFailed": 1
     },
     {
       "name": "payments",
-      "waiting": 2248,
-      "delayed": 0,
-      "active": 0,
-      "dlq": 5,
+      "waiting": 89,
+      "prioritized": 4,
+      "delayed": 3,
+      "active": 1,
+      "completed": 2531,
+      "failed": 1,
+      "waiting-children": 1,
       "paused": false,
-      "totalCompleted": 1532,
-      "totalFailed": 5
-    },
-    {
-      "name": "notifications",
-      "waiting": 3367,
-      "delayed": 0,
-      "active": 0,
-      "dlq": 1,
-      "paused": false,
-      "totalCompleted": 417,
+      "totalCompleted": 2531,
       "totalFailed": 1
-    },
-    {
-      "name": "analytics",
-      "waiting": 2842,
-      "delayed": 0,
-      "active": 0,
-      "dlq": 0,
-      "paused": false,
-      "totalCompleted": 580,
-      "totalFailed": 0
-    },
-    {
-      "name": "webhooks",
-      "waiting": 2858,
-      "delayed": 0,
-      "active": 0,
-      "dlq": 1,
-      "paused": false,
-      "totalCompleted": 410,
-      "totalFailed": 1
-    },
-    {
-      "name": "exports",
-      "waiting": 2862,
-      "delayed": 0,
-      "active": 0,
-      "dlq": 1,
-      "paused": false,
-      "totalCompleted": 390,
-      "totalFailed": 1
-    },
-    {
-      "name": "imports",
-      "waiting": 2835,
-      "delayed": 0,
-      "active": 0,
-      "dlq": 2,
-      "paused": false,
-      "totalCompleted": 451,
-      "totalFailed": 2
-    },
-    {
-      "name": "monitoring",
-      "waiting": 4,
-      "delayed": 0,
-      "active": 0,
-      "dlq": 0,
-      "paused": false,
-      "totalCompleted": 0,
-      "totalFailed": 0
-    },
-    {
-      "name": "maintenance",
-      "waiting": 2,
-      "delayed": 0,
-      "active": 0,
-      "dlq": 0,
-      "paused": false,
-      "totalCompleted": 0,
-      "totalFailed": 0
     }
   ],
 
   "workers": {
-    "total": 8,
-    "active": 0,
+    "total": 2,
+    "active": 2,
     "totalProcessed": 4631,
-    "totalFailed": 10,
-    "activeJobs": 0
+    "totalFailed": 2,
+    "activeJobs": 3,
+    "concurrencySlots": 8
   },
 
   "crons": [
@@ -181,17 +110,31 @@
       "name": "cleanup",
       "queue": "maintenance",
       "schedule": "*/5 * * * *",
+      "repeatEvery": null,
       "nextRun": 1773958500000,
       "executions": 2,
-      "maxLimit": null
+      "maxLimit": null,
+      "lastRun": null,
+      "priority": 0,
+      "timezone": "UTC",
+      "data": { "scope": "expired" },
+      "uniqueKey": null,
+      "dedup": null
     },
     {
       "name": "health-check",
       "queue": "monitoring",
-      "schedule": "*/2 * * * *",
+      "schedule": null,
+      "repeatEvery": 120000,
       "nextRun": 1773958380000,
       "executions": 4,
-      "maxLimit": null
+      "maxLimit": null,
+      "lastRun": 1773958260000,
+      "priority": 1,
+      "timezone": null,
+      "data": {},
+      "uniqueKey": "cron:health-check",
+      "dedup": null
     }
   ],
 
@@ -211,70 +154,169 @@
     "sse": 0
   },
 
+  "queueThroughput": {
+    "emails": {
+      "pushPerSec": 32.5,
+      "completePerSec": 32.4,
+      "failPerSec": 0.1,
+      "errorRate": 0.0005
+    },
+    "payments": {
+      "pushPerSec": 38.2,
+      "completePerSec": 38.1,
+      "failPerSec": 0.1,
+      "errorRate": 0.0004
+    }
+  },
+
+  "durationHistogram": {
+    "lt100ms": 3,
+    "lt1s": 0,
+    "lt10s": 0,
+    "lt60s": 0,
+    "gt60s": 0
+  },
+
+  "workerUtilization": [
+    { "id": "worker-emails-1773957830000-abc123", "name": "emails", "utilization": 0.5 },
+    { "id": "worker-payments-1773957830000-ghi789", "name": "payments", "utilization": 0.25 }
+  ],
+
+  "sqliteStats": {
+    "dbSizeBytes": 8388608,
+    "writeBufferPending": 0
+  },
+
+  "runtime": {
+    "bunVersion": "1.4.4",
+    "os": "linux",
+    "arch": "x64",
+    "cpus": 8
+  },
+
+  "queueWaitTime": {
+    "emails": { "avgMs": 16, "maxMs": 16, "minMs": 16 },
+    "payments": { "avgMs": 43, "maxMs": 50, "minMs": 35 }
+  },
+
+  "queueRetryRate": {
+    "emails": { "retryRate": 0.5, "retrying": 1, "total": 2 },
+    "payments": { "retryRate": 0.6667, "retrying": 2, "total": 3 }
+  },
+
+  "queueBacklogVelocity": {
+    "emails": { "deltaWaiting": -4, "deltaPerMin": -2.4, "trend": "stable" },
+    "payments": { "deltaWaiting": 8, "deltaPerMin": 6.0, "trend": "growing" }
+  },
+
+  "stallDetails": [],
+
+  "queuePriorityDistribution": {
+    "emails": { "0": 1, "11": 1 },
+    "payments": { "1": 1, "3": 1, "7": 1 }
+  },
+
+  "events": [
+    {
+      "instanceId": "35cb013f-2b60-4584-967c-291842be9fa4",
+      "timestamp": 1773958265900,
+      "jobEvent": {
+        "eventType": "failed",
+        "queue": "payments",
+        "jobId": "019d0821-a100-7000-1234-aabbccddeeff",
+        "error": "Rate limit exceeded"
+      }
+    }
+  ],
+
   "recentJobs": [
     {
       "id": "019d0820-92c4-7000-aec7-c0e10ba9903f",
       "name": "send-email",
       "queue": "emails",
       "state": "completed",
-      "data": { "name": "job", "t": 1773957845690, "user": "user0" },
+      "data": { "to": "[REDACTED]", "subject": "Receipt" },
       "priority": 11,
       "createdAt": 1773957845700,
       "startedAt": 1773957845716,
       "completedAt": 1773957845780,
+      "runAt": 1773957845700,
       "attempts": 1,
       "maxAttempts": 3,
-      "duration": 64
+      "backoff": 1000,
+      "duration": 64,
+      "waitTime": 16,
+      "totalDuration": 80,
+      "lastHeartbeat": 1773957845716,
+      "stackTraceLimit": 10
     },
     {
       "id": "019d0820-933f-7000-b6dd-dbc948a7fb95",
-      "name": "process-order",
-      "queue": "orders",
+      "name": "send-email",
+      "queue": "emails",
       "state": "waiting",
-      "data": { "name": "job", "t": 1773957845822, "user": "user8" },
-      "priority": 6,
+      "data": { "to": "[REDACTED]", "subject": "Welcome" },
+      "priority": 0,
       "createdAt": 1773957845823,
+      "runAt": 1773957845823,
       "attempts": 0,
-      "maxAttempts": 3
+      "maxAttempts": 3,
+      "backoff": 1000,
+      "stackTraceLimit": 10
     },
     {
       "id": "019d0820-93a5-7000-8044-c1babd4f289f",
       "name": "charge-payment",
       "queue": "payments",
       "state": "active",
-      "data": { "name": "job", "t": 1773957845925, "user": "user16" },
+      "data": { "orderId": "ORD-42", "amount": 89.99 },
       "priority": 7,
       "createdAt": 1773957845925,
       "startedAt": 1773957845960,
+      "runAt": 1773957845925,
       "failedReason": "Retry 1/3",
       "attempts": 1,
-      "maxAttempts": 3
+      "maxAttempts": 3,
+      "backoff": 1000,
+      "waitTime": 35,
+      "progress": 40,
+      "progressMessage": "Authorizing card",
+      "lastHeartbeat": 1773958265000,
+      "stackTraceLimit": 10
     },
     {
       "id": "019d0820-9410-7000-9922-aabb11223344",
-      "name": "send-notification",
-      "queue": "notifications",
+      "name": "capture-payment",
+      "queue": "payments",
       "state": "delayed",
-      "data": { "name": "job", "t": 1773957846000, "user": "user24" },
+      "data": { "orderId": "ORD-43" },
       "priority": 3,
       "createdAt": 1773957846000,
+      "runAt": 1773958900000,
       "attempts": 0,
-      "maxAttempts": 3
+      "maxAttempts": 3,
+      "backoff": 1000,
+      "stackTraceLimit": 10
     },
     {
-      "id": "019d0820-9500-7000-5566-ccdd44556677",
-      "name": "track-analytics",
-      "queue": "analytics",
+      "id": "019d0821-a100-7000-1234-aabbccddeeff",
+      "name": "charge-payment",
+      "queue": "payments",
       "state": "failed",
-      "data": { "name": "job", "t": 1773957846200, "user": "user32" },
+      "data": { "orderId": "ORD-44" },
       "priority": 1,
-      "createdAt": 1773957846200,
-      "startedAt": 1773957846250,
-      "completedAt": 1773957846300,
-      "failedReason": "Processing timeout",
+      "createdAt": 1773957873200,
+      "startedAt": 1773957873250,
+      "completedAt": 1773957873305,
+      "runAt": 1773957873200,
       "attempts": 3,
       "maxAttempts": 3,
-      "duration": 50
+      "backoff": 1000,
+      "duration": 55,
+      "waitTime": 50,
+      "totalDuration": 105,
+      "lastHeartbeat": 1773957873250,
+      "stackTraceLimit": 10
     }
   ],
 
@@ -286,25 +328,31 @@
       "error": "Rate limit exceeded",
       "enteredAt": 1773957873305,
       "retryCount": 0,
-      "attempts": 3
-    },
+      "expiresAt": 1774562673305,
+      "jobAttempts": 3,
+      "jobMaxAttempts": 3,
+      "jobData": { "orderId": "ORD-44" },
+      "jobCreatedAt": 1773957873200,
+      "jobPriority": 1,
+      "attemptHistory": [
+        {
+          "attempt": 3,
+          "startedAt": 1773957873250,
+          "failedAt": 1773957873305,
+          "reason": "explicit_fail",
+          "error": "Rate limit exceeded",
+          "duration": 55
+        }
+      ]
+    }
+  ],
+
+  "topErrors": [
     {
-      "jobId": "019d0822-b200-7000-5678-112233445566",
+      "message": "Rate limit exceeded",
+      "count": 1,
       "queue": "payments",
-      "reason": "max_attempts_exceeded",
-      "error": "DB connection lost",
-      "enteredAt": 1773957907377,
-      "retryCount": 0,
-      "attempts": 3
-    },
-    {
-      "jobId": "019d0823-c300-7000-9abc-ffeeddccbbaa",
-      "queue": "notifications",
-      "reason": "max_attempts_exceeded",
-      "error": "Processing timeout",
-      "enteredAt": 1773957920000,
-      "retryCount": 0,
-      "attempts": 3
+      "lastSeen": 1773957873305
     }
   ],
 
@@ -314,39 +362,36 @@
       "name": "emails",
       "queues": ["emails"],
       "concurrency": 4,
-      "hostname": "Mac-Studio-di-Egeo-3.local",
+      "hostname": "prod-eu-1.internal",
       "pid": 70100,
+      "registeredAt": 1773957830000,
       "lastSeen": 1773958266000,
-      "activeJobs": 0,
-      "processedJobs": 379,
-      "failedJobs": 52,
-      "currentJob": null
-    },
-    {
-      "id": "worker-orders-1773957830000-def456",
-      "name": "orders",
-      "queues": ["orders"],
-      "concurrency": 4,
-      "hostname": "Mac-Studio-di-Egeo-3.local",
-      "pid": 70101,
-      "lastSeen": 1773958265000,
-      "activeJobs": 0,
-      "processedJobs": 472,
-      "failedJobs": 61,
-      "currentJob": null
+      "activeJobs": 2,
+      "processedJobs": 2100,
+      "failedJobs": 1,
+      "currentJob": "019d0820-92c4-7000-aec7-c0e10ba9903f",
+      "uptime": 436875,
+      "status": "active",
+      "errorRate": 0.0005,
+      "utilization": 0.5
     },
     {
       "id": "worker-payments-1773957830000-ghi789",
       "name": "payments",
       "queues": ["payments"],
       "concurrency": 4,
-      "hostname": "Mac-Studio-di-Egeo-3.local",
+      "hostname": "prod-eu-1.internal",
       "pid": 70102,
+      "registeredAt": 1773957830000,
       "lastSeen": 1773958264000,
-      "activeJobs": 0,
-      "processedJobs": 1532,
-      "failedJobs": 198,
-      "currentJob": null
+      "activeJobs": 1,
+      "processedJobs": 2531,
+      "failedJobs": 1,
+      "currentJob": "019d0820-93a5-7000-8044-c1babd4f289f",
+      "uptime": 436875,
+      "status": "active",
+      "errorRate": 0.0004,
+      "utilization": 0.25
     }
   ],
 
@@ -355,25 +400,39 @@
       "paused": true,
       "rateLimit": null,
       "concurrencyLimit": null,
-      "concurrencyActive": 0,
-      "stallConfig": { "stallInterval": 30000, "maxStalls": 3 },
-      "dlqConfig": { "maxRetries": 3, "maxAge": 604800000 }
-    },
-    "orders": {
-      "paused": false,
-      "rateLimit": null,
-      "concurrencyLimit": null,
-      "concurrencyActive": 0,
-      "stallConfig": { "stallInterval": 30000, "maxStalls": 3 },
-      "dlqConfig": { "maxRetries": 3, "maxAge": 604800000 }
+      "concurrencyActive": 2,
+      "stallConfig": {
+        "enabled": true,
+        "stallInterval": 30000,
+        "maxStalls": 3,
+        "gracePeriod": 5000
+      },
+      "dlqConfig": {
+        "autoRetry": false,
+        "autoRetryInterval": 3600000,
+        "maxRetries": 3,
+        "maxAge": 604800000,
+        "maxEntries": 10000
+      }
     },
     "payments": {
       "paused": false,
-      "rateLimit": null,
-      "concurrencyLimit": null,
-      "concurrencyActive": 0,
-      "stallConfig": { "stallInterval": 30000, "maxStalls": 3 },
-      "dlqConfig": { "maxRetries": 3, "maxAge": 604800000 }
+      "rateLimit": 100,
+      "concurrencyLimit": 10,
+      "concurrencyActive": 1,
+      "stallConfig": {
+        "enabled": true,
+        "stallInterval": 30000,
+        "maxStalls": 3,
+        "gracePeriod": 5000
+      },
+      "dlqConfig": {
+        "autoRetry": false,
+        "autoRetryInterval": 3600000,
+        "maxRetries": 3,
+        "maxAge": 604800000,
+        "maxEntries": 10000
+      }
     }
   },
 
@@ -390,11 +449,50 @@
     }
   ],
 
-  "topErrors": [
-    { "message": "Processing timeout", "count": 5, "queue": "emails", "lastSeen": 1773958260000 },
-    { "message": "DB connection lost", "count": 3, "queue": "payments", "lastSeen": 1773958250000 },
-    { "message": "Rate limit exceeded", "count": 2, "queue": "payments", "lastSeen": 1773958240000 }
+  "s3Backup": null,
+
+  "jobResults": {
+    "019d0820-92c4-7000-aec7-c0e10ba9903f": { "delivered": true }
+  },
+
+  "jobLogEntries": {
+    "019d0820-93a5-7000-8044-c1babd4f289f": [
+      {
+        "timestamp": 1773957845970,
+        "level": "info",
+        "message": "Contacting payment gateway"
+      }
+    ]
+  },
+
+  "activeLocks": [
+    {
+      "jobId": "019d0820-93a5-7000-8044-c1babd4f289f",
+      "owner": "worker-payments-1773957830000-ghi789",
+      "token": "019d0820-93a5-7000-9000-111122223333",
+      "createdAt": 1773957845960,
+      "expiresAt": 1773958295000,
+      "lastRenewalAt": 1773958265000,
+      "renewalCount": 14,
+      "ttl": 30000
+    }
   ],
 
-  "s3Backup": null
+  "queueExtended": {
+    "emails": {
+      "uniqueKeys": 0,
+      "activeGroups": 0,
+      "waitingDeps": 0,
+      "waitingChildren": 0
+    },
+    "payments": {
+      "uniqueKeys": 2,
+      "activeGroups": 1,
+      "waitingDeps": 1,
+      "waitingChildren": 1
+    }
+  },
+
+  "eventSubscribers": 2,
+  "pendingDepChecks": 0
 }

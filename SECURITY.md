@@ -75,7 +75,9 @@ Out of scope:
   internet.
 - Set `CORS_ALLOW_ORIGIN` only to the origins that need the HTTP API from a browser;
   avoid `*`. When it is unset, the server sends no usable CORS origin.
-- Set `METRICS_AUTH=true` when `/metrics` is reachable outside the monitoring network.
+- Set `METRICS_AUTH=true` when `/prometheus` is reachable outside the monitoring network
+  (with `METRICS_AUTH=true` and no `AUTH_TOKENS` configured, `/prometheus` fails closed
+  with HTTP 503; `/metrics` is already protected by `AUTH_TOKENS`).
 - Protect the SQLite data directory and S3 backup bucket: they contain job payloads.
 - Pin a released version and verify artifacts before deploying. Release archives
   and container images (from the first release after 2.9.12) carry signed build

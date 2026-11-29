@@ -14,12 +14,17 @@ and does not depend on Bun at runtime.
 - `telemetry.rs` defines opt-in structured connection, command, deadline,
   reconnect, error, and worker retry events. Callbacks run outside connection
   locks and callback panics are isolated.
-- `queue*.rs`, `worker.rs`, and `flow.rs` provide the public queue, bounded
-  threaded worker, administration, and flow APIs.
+- `error.rs`, `options.rs`, and `job.rs` define typed errors (`Error`,
+  `ProcessError`), job/bulk/dedup option builders, and `Job` handles.
+- `queue.rs`, `queue_query.rs`, `queue_control.rs`, `queue_admin.rs`,
+  `worker.rs`, `worker_limits.rs`, `worker_runtime.rs`, `flow.rs`,
+  `flow_plan.rs`, and `flow_commit.rs` provide the public queue, bounded
+  threaded worker, administration, local flow planning, and atomic `PUSHF`
+  commitment APIs.
 - `examples/conformance_driver.rs` adapts the SDK to the shared certification
   runner.
 
-Every runtime source file stays below 300 lines. The public payload type is
+Every runtime source file stays at or below 300 lines. The public payload type is
 `rmpv::Value`, preserving MessagePack shapes without JSON coercion.
 
 ## Protocol invariants
@@ -33,7 +38,10 @@ Every runtime source file stays below 300 lines. The public payload type is
 - wait and pull timeouts are clamped to server bounds; pull count is also
   bounded by worker concurrency so every leased job starts processing and lock
   heartbeats immediately;
-- flow trees and chains roll back every job created before a later push fails;
+- flow trees and chains are planned locally (`flow_plan.rs`), submitted with one
+  broker-atomic `PUSHF` command (`flow_commit.rs`), and reconstructed from
+  authoritative broker snapshots so invalid or failed submissions create no
+  partial graph;
 - missing lookups return `None`; all other command errors propagate;
 - success is exposed only after ACK/FAIL reaches the broker.
 
@@ -46,7 +54,12 @@ of leaving detached work running while the pull loop retries.
 `cargo fmt`, Clippy, tests, and the shared conformance runner are CI gates.
 Native tests cover wire/frame invariants, option and error mapping, telemetry,
 auth failure and re-authentication after a timed-out half-open stream, custom-CA
-TLS verification, worker registration, bounded leases, and flow rollback.
+TLS verification, worker registration, bounded leases, `proptest` flow-planner
+properties (`flow_plan_tests.rs`, `flow_plan_boundary_tests.rs`), atomic flow
+commitment and rejection (`tests/flow_atomic.rs`, `tests/flow_rollback.rs`),
+duration clamping (`tests/duration_validation.rs`), and lease timeout authority
+(`tests/timeout_authority.rs`). Scheduled/manual mutation testing runs
+`cargo-mutants` against the flow planner and commit surface.
 Hardening adds 24-way custom-id retries, 12-way single-lease contention,
 fixed-seed generated MessagePack payloads, malformed extension mutations, a
 512-job spike, and SIGKILL/restart visibility for a durable job. The ignored
