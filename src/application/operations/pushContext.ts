@@ -1,5 +1,5 @@
 import type { Shard } from '../../domain/queue/shard';
-import type { Job, JobId } from '../../domain/types/job';
+import type { Job, JobId, JobLock } from '../../domain/types/job';
 import type { JobLocation } from '../../domain/types/queue';
 import type { JobLogEntry } from '../../domain/types/worker';
 import { type EventType, type JobEvent } from '../../domain/types/queue';
@@ -31,6 +31,7 @@ export interface PushContext {
   dependencyResults: DependencyResultTracker;
   customIdMap: MapLike<string, JobId>;
   jobIndex: Map<JobId, JobLocation>;
+  jobLocks?: Map<JobId, JobLock>;
   /** Memory-only results of jobs removed on completion; a new generation drops its ID's. */
   removedResults?: RemovedResults;
   pendingQueueAdmissions: Map<string, number>;

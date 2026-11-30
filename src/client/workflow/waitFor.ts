@@ -131,10 +131,14 @@ export async function runWaitFor(
 
   const waitKey = `__waitFor:${node.event}`;
   let remaining = 0;
+  let wroteWaitRecord = false;
   if (node.timeout !== undefined) {
     const existing = exec.steps[waitKey] as { startedAt?: number } | undefined;
     const waitingSince = existing?.startedAt ?? clock().now();
-    if (!existing) exec.steps[waitKey] = { status: 'running', startedAt: waitingSince };
+    if (!existing) {
+      exec.steps[waitKey] = { status: 'running', startedAt: waitingSince };
+      wroteWaitRecord = true;
+    }
 
     const elapsed = clock().now() - waitingSince;
     if (!Number.isFinite(elapsed) || elapsed >= node.timeout) {
@@ -148,7 +152,6 @@ export async function runWaitFor(
       await expireGate(deps, exec, wf, { node, idx, waitingSince, reason });
       return;
     }
-    deps.updateFn(exec);
     remaining = node.timeout - (clock().now() - waitingSince);
   }
 
@@ -157,7 +160,10 @@ export async function runWaitFor(
   // hanging the execution forever. parkForSignal() re-reads the persisted signals
   // and only transitions 'running' -> 'waiting' when none has arrived.
   deps.assertActive();
-  const park = deps.store.parkForSignal(exec.id, node.event);
+  const park = deps.store.parkForSignal(exec.id, node.event, {
+    nodeIndex: idx,
+    ...(wroteWaitRecord ? { steps: exec.steps } : {}),
+  });
   if (park.signalPresent) {
     exec.signals = park.signals;
     await deps.advance(exec, idx + 1, wf);

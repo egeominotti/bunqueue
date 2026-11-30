@@ -11,36 +11,35 @@ function compareOldestFirst(a: Job, b: Job): number {
   return a.id < b.id ? -1 : 1;
 }
 
-/** Promote one delayed job and persist the transition before resolving. */
+/** Promote one delayed job and persist the transition inside shardLocks before notifying. */
 export async function promoteJob(jobId: JobId, ctx: JobManagementContext): Promise<boolean> {
   const location = ctx.jobIndex.get(jobId);
   if (location?.type !== 'queue') return false;
 
-  const promotedAt = Date.now();
-  const success = await withWriteLock(ctx.shardLocks[location.shardIdx], () => {
+  return withWriteLock(ctx.shardLocks[location.shardIdx], () => {
+    const promotedAt = Date.now();
     const shard = ctx.shards[location.shardIdx];
     const queue = shard.getQueue(location.queueName);
     const job = queue.find(jobId);
-    if (!job || job.runAt <= promotedAt || !queue.updateRunAt(jobId, promotedAt)) return false;
+    if (!job || job.runAt <= promotedAt) return false;
 
+    ctx.storage?.updateRunAt(jobId, promotedAt);
+    if (!queue.updateRunAt(jobId, promotedAt)) return false;
     shard.promoteDelayed(jobId);
     shard.notify(location.queueName);
     return true;
   });
-
-  if (success) ctx.storage?.updateRunAt(jobId, promotedAt);
-  return success;
 }
 
-/** Promote the oldest delayed jobs from the live shard, never an eventual SQL listing. */
+/** Promote the oldest delayed jobs from the live shard, persisting inside shardLocks. */
 export async function promoteJobs(
   queueName: string,
   count: number | undefined,
   ctx: JobManagementContext
 ): Promise<number> {
   const idx = shardIndex(queueName);
-  const promotedAt = Date.now();
-  const promotedIds = await withWriteLock(ctx.shardLocks[idx], () => {
+  return withWriteLock(ctx.shardLocks[idx], () => {
+    const promotedAt = Date.now();
     const shard = ctx.shards[idx];
     const queue = shard.getQueue(queueName);
     const delayed = queue
@@ -48,18 +47,17 @@ export async function promoteJobs(
       .filter((job) => job.runAt > promotedAt)
       .sort(compareOldestFirst);
     const limit = count === undefined ? delayed.length : Math.max(0, Math.floor(count));
-    const ids: JobId[] = [];
+    const toPromote = delayed.slice(0, limit).map((job) => job.id);
+    if (toPromote.length === 0) return 0;
 
-    for (let i = 0; i < Math.min(limit, delayed.length); i++) {
-      const id = delayed[i].id;
+    ctx.storage?.updateRunAtBatch(toPromote, promotedAt);
+    let promotedCount = 0;
+    for (const id of toPromote) {
       if (!queue.updateRunAt(id, promotedAt)) continue;
       shard.promoteDelayed(id);
-      ids.push(id);
+      promotedCount++;
     }
-    if (ids.length > 0) shard.notifyBatch(queueName, ids.length);
-    return ids;
+    if (promotedCount > 0) shard.notifyBatch(queueName, promotedCount);
+    return promotedCount;
   });
-
-  for (const id of promotedIds) ctx.storage?.updateRunAt(id, promotedAt);
-  return promotedIds.length;
 }

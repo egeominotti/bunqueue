@@ -31,7 +31,7 @@ export function recover(ctx: BackgroundContext): void {
     phase: 'active',
     durationMs: Date.now() - startedAt,
   });
-  recoverPendingJobs(ctx, completionProofs, now);
+  recoverPendingJobs(ctx, completionProofs, dlqJobIds, now);
   storageLog.debugToStderr('SQLite recovery progress', {
     phase: 'pending',
     durationMs: Date.now() - startedAt,

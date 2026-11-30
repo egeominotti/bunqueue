@@ -38,3 +38,23 @@ export function decodeExecution(row: Record<string, unknown>): Execution {
     ...((unpack(row.meta as Uint8Array | null) as ExecutionMeta | null) ?? {}),
   };
 }
+
+/**
+ * Whether an existing parent execution is in a state that drives this child's
+ * forward progress or unwind during recovery.
+ */
+export function parentDrivesChild(parent: Execution | null, child: Execution): boolean {
+  if (!parent) return false;
+  if (child.state === 'running') return parent.state === 'running';
+  if (
+    child.state === 'compensating' ||
+    (child.state === 'failed' && child.rollbackStatus === undefined)
+  ) {
+    return (
+      parent.state === 'running' ||
+      parent.state === 'compensating' ||
+      (parent.state === 'failed' && parent.rollbackStatus === undefined)
+    );
+  }
+  return false;
+}

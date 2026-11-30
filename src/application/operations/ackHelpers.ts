@@ -1,16 +1,28 @@
 /** Shared batch acknowledgement utilities. */
-import type { Job, JobId } from '../../domain/types/job';
+import type { Job } from '../../domain/types/job';
 import { MAX_TIMELINE_ENTRIES } from '../../domain/types/job';
 import { setDlqRetryState } from '../../domain/types/dlq';
 import { EventType } from '../../domain/types/queue';
 import { withWriteLock } from '../../shared/lock';
-import { shardIndex, processingShardIndex } from '../../shared/hash';
+import { shardIndex } from '../../shared/hash';
 import { throughputTracker } from '../throughputTracker';
 import { commitRemovedCompletion } from '../dependencyCompletions';
 import { batchedCompletionWriter } from './ackResultWrites';
 import type { BatchContext, ExtractedJob, FinalizeContext } from '../types/ack';
 
 export type { BatchContext, ExtractedJob, FinalizeContext } from '../types/ack';
+export {
+  extractJobs,
+  extractJobsChecked,
+  extractJobsWithResults,
+  groupByProcShard,
+  groupForLeaseCheck,
+  groupItemsByProcShard,
+  groupItemsForLeaseCheck,
+  type BatchExtractItem,
+  type BatchExtractionResult,
+  type BatchLeaseConflict,
+} from './ack/extract';
 
 /** Batch only when no per-job durable result/removal ordering must be preserved. */
 function persistCompletedBatch<T>(
@@ -46,95 +58,6 @@ function persistCompletedBatch<T>(
   }
 }
 
-/** Group job IDs by processing shard. */
-export function groupByProcShard(jobIds: JobId[]): Map<number, JobId[]> {
-  const byProcShard = new Map<number, JobId[]>();
-  for (const jobId of jobIds) {
-    const procIdx = processingShardIndex(jobId);
-    let group = byProcShard.get(procIdx);
-    if (!group) {
-      group = [];
-      byProcShard.set(procIdx, group);
-    }
-    group.push(jobId);
-  }
-  return byProcShard;
-}
-
-/**
- * Group items by processing shard (with results)
- */
-export function groupItemsByProcShard<T extends { id: JobId }>(items: T[]): Map<number, T[]> {
-  const byProcShard = new Map<number, T[]>();
-  for (const item of items) {
-    const procIdx = processingShardIndex(item.id);
-    let group = byProcShard.get(procIdx);
-    if (!group) {
-      group = [];
-      byProcShard.set(procIdx, group);
-    }
-    group.push(item);
-  }
-  return byProcShard;
-}
-
-/**
- * Extract jobs from processing shards (one lock per shard)
- */
-export async function extractJobs(
-  byProcShard: Map<number, JobId[]>,
-  ctx: BatchContext
-): Promise<ExtractedJob[]> {
-  const extractedJobs: ExtractedJob[] = [];
-
-  await Promise.all(
-    Array.from(byProcShard.entries()).map(async ([procIdx, ids]) => {
-      await withWriteLock(ctx.processingLocks[procIdx], () => {
-        for (const jobId of ids) {
-          const job = ctx.processingShards[procIdx].get(jobId);
-          if (job) {
-            ctx.processingShards[procIdx].delete(jobId);
-            extractedJobs.push({ id: jobId, job });
-          }
-        }
-      });
-    })
-  );
-
-  return extractedJobs;
-}
-
-/**
- * Extract jobs with results from processing shards
- */
-export async function extractJobsWithResults<T>(
-  byProcShard: Map<number, Array<{ id: JobId; result: T; removeOnComplete?: boolean }>>,
-  ctx: BatchContext
-): Promise<Array<ExtractedJob<T>>> {
-  const extractedJobs: Array<ExtractedJob<T>> = [];
-
-  await Promise.all(
-    Array.from(byProcShard.entries()).map(async ([procIdx, items]) => {
-      await withWriteLock(ctx.processingLocks[procIdx], () => {
-        for (const item of items) {
-          const job = ctx.processingShards[procIdx].get(item.id);
-          if (job) {
-            ctx.processingShards[procIdx].delete(item.id);
-            extractedJobs.push({
-              id: item.id,
-              job,
-              result: item.result,
-              removeOnComplete: item.removeOnComplete,
-            });
-          }
-        }
-      });
-    })
-  );
-
-  return extractedJobs;
-}
-
 /**
  * Group extracted jobs by queue shard
  */
@@ -165,6 +88,10 @@ export async function releaseResources(
       await withWriteLock(ctx.shardLocks[idx], () => {
         const shard = ctx.shards[idx];
         for (const job of jobs) {
+          if (ctx.jobIndex) {
+            const loc = ctx.jobIndex.get(job.id);
+            if (loc?.type !== 'processing' || loc.queueName !== job.queue) continue;
+          }
           shard.releaseJobResources(job.queue, job.uniqueKey, job.groupId, job.id);
         }
       });

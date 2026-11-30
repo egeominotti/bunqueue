@@ -112,14 +112,17 @@ export function handleJobHeartbeat(
   };
   if (manager.heartbeatDurable) {
     return manager
-      .heartbeatDurable(id, command.token, command.duration)
+      .heartbeatDurable(id, command.token, command.duration === 0 ? undefined : command.duration)
       .then((success) =>
         success
           ? response.data({ ok: true }, requestId)
           : response.error('Job not found or not active (or invalid token)', requestId)
       );
   }
-  if (command.duration && command.token) {
+  if (command.duration) {
+    if (!command.token) {
+      return response.error('Job not found or not active (or invalid token)', requestId);
+    }
     const success = context.queueManager.renewJobLock(id, command.token, command.duration);
     return success
       ? response.data({ ok: true }, requestId)

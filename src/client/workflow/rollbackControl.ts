@@ -38,21 +38,34 @@ export interface RollbackDeps {
  * the parked run exactly as the operator found it.
  */
 export async function resumeCompensation(deps: RollbackDeps, executionId: string): Promise<void> {
-  deps.assertActive();
-  const { exec, wf } = parked(deps, executionId);
+  while (true) {
+    deps.assertActive();
+    const { exec, wf } = parked(deps, executionId);
 
-  const outcome: UnwindOutcome = await runCompensation(
-    exec,
-    wf,
-    deps.store,
-    deps.emitter,
-    deps.workflows,
-    { retryFailed: true, assertActive: deps.assertActive }
-  );
+    const outcome: UnwindOutcome = await runCompensation(
+      exec,
+      wf,
+      deps.store,
+      deps.emitter,
+      deps.workflows,
+      { retryFailed: true, assertActive: deps.assertActive }
+    );
 
-  if (outcome !== 'ran') {
-    // Nothing was mutated: `runCompensation` returns this before the unwind begins.
-    throw new Error(`execution "${executionId}" is already being rolled back by another driver`);
+    if (outcome === 'ran') return;
+    if (outcome.sameOwner) {
+      // Nothing was mutated: `runCompensation` returns this before the unwind begins.
+      throw new Error(`execution "${executionId}" is already being rolled back by another driver`);
+    }
+
+    await outcome.settled;
+    deps.assertActive();
+    const settled = deps.store.get(executionId);
+    if (
+      settled?.state === 'failed' &&
+      (settled.rollbackStatus === 'completed' || settled.rollbackStatus === 'not-applicable')
+    ) {
+      return;
+    }
   }
 }
 

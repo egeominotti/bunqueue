@@ -48,11 +48,13 @@ export class WorkerManager {
     if (opts?.workerId) {
       const existing = this.workers.get(opts.workerId);
       if (existing) {
+        existing.name = name;
         existing.queues = queues;
         existing.concurrency = concurrency;
         existing.lastSeen = Date.now();
         if (opts.hostname) existing.hostname = opts.hostname;
         if (opts.pid) existing.pid = opts.pid;
+        if (opts.clientId !== undefined) existing.clientId = opts.clientId;
         return existing;
       }
     }

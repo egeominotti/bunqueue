@@ -625,11 +625,11 @@ Not shown here. The Elixir equivalent is in the [Elixir SDK reference](https://g
 ### Idempotency and bulk
 
 `jobId` is preserved for single and bulk adds. Re-adding it returns the live
-generation while ownership is retained. Memory/SQLite use a bounded cache
-(50,000 IDs by default); after eviction, a re-add is not guaranteed to preserve
-the original live generation. PostgreSQL checks the database. Stable IDs alone
-do not make arbitrary batch replay safe: reconcile accepted work and keep
-external effects idempotent. See [Custom-ID limits](/guide/queue/deduplication/#custom-id-limits):
+generation across queues on both memory/SQLite (`customIdMap` with `jobIndex`
+fallback) and PostgreSQL (locked database identity). Once completed or moved to
+the DLQ, the ID can be reused. Stable IDs alone do not make arbitrary batch
+replay safe: reconcile accepted work and keep external effects idempotent. See
+[Custom-ID limits](/guide/queue/deduplication/#custom-id-limits):
 
 <Tabs syncKey="sdk">
 <TabItem label="TypeScript">

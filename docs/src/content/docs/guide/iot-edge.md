@@ -126,13 +126,13 @@ What `forward()` guarantees:
   `durable: true` for local jobs that cannot tolerate losing pending buffered
   admissions on a crash. SQLite's typical 10 ms flush interval can be longer
   during stalls/retries.
-- **Re-forwards deduplicate while remote ownership is retained.** Each forwarded job
+- **Re-forwards deduplicate while the remote generation is live.** Each forwarded job
   carries a deterministic remote job id, `fwd:<local queue>:<local job id>`, and
-  a memory/SQLite server returns the live generation only while its bounded
-  ownership cache retains the ID (50,000 entries by default). PostgreSQL checks
-  live database identity instead. Once it completes or reaches the DLQ the id is
-  released, so a re-forward after that creates a new remote job. End-to-end
-  processing is at-least-once: make remote processors idempotent.
+  both memory/SQLite (via `customIdMap` with `jobIndex` fallback) and PostgreSQL
+  (via live database identity) return the existing live generation. Once it
+  completes or reaches the DLQ the id is released, so a re-forward after that
+  creates a new remote job. End-to-end processing is at-least-once: make remote
+  processors idempotent.
 - **Priority is preserved.** Pass `durable: true` in the forward options to
   bypass a remote SQLite server's write buffer. PostgreSQL admissions are
   already transactional.
@@ -183,11 +183,9 @@ See [Cron & Scheduled Jobs](/guide/cron/) for cron expressions and timezones.
 
 ## Gotchas
 
-- **Forward dedup has backend and lifetime limits.** The server releases a custom job id
+- **Forward dedup ends on completion or DLQ.** The server releases a custom job id
   when the remote job completes or moves to the DLQ, whether or not the job
-  itself is kept. Memory/SQLite's 50,000-entry default ownership cache can evict
-  live IDs earlier; PostgreSQL's database identity check is independent of that
-  cache. See [Custom-ID limits](/guide/queue/deduplication/#custom-id-limits). A
+  itself is kept. See [Custom-ID limits](/guide/queue/deduplication/#custom-id-limits). A
   re-forward that arrives after the original finished is accepted as a new job,
   so strict exactly-once effects require downstream idempotency.
 - **`forwarder.on('error')` is observability, not control flow.** Failed forwards are already handled by the local retry and DLQ path; the event just tells you the uplink is unhappy.

@@ -20,6 +20,80 @@ head:
 
 ## [Unreleased]
 
+### Bug fixes
+
+- **Core lease fencing and stall recovery**: Re-validated job lease tokens
+  atomically inside `processingLocks` (`assertProcessingLease` in
+  `src/application/operations/jobClaim.ts` and `extractJobsChecked` in
+  `src/application/operations/ack/extract.ts`) across `ack`, `fail`, `ackBatch`,
+  `moveJobToDelayed`, `moveActiveToWait`, `moveToWaitingChildren`, and
+  `discardJob` so a stale worker paused before acquiring the processing lock
+  cannot steal a successor's active delivery. Preserved unexpired stall-retry
+  guard locks during `cleanOrphanedJobLocks`, rejected bogus non-empty tokens
+  on unlocked queued retries while preserving tokenless late-ACK compatibility,
+  cleared stale guard locks on lockless re-pull after stall, tracked expired
+  active locks in a WeakMap so failed `renewJobLock` still returns `null` from
+  `getLockInfo` while `checkExpiredLocks` reclaims the delivery and stale
+  workers remain fenced, required valid tokens on remote TCP/HTTP `ExtendLock`,
+  `ExtendLocks`, and duration-bearing `JobHeartbeat`, restricted `renewJobLock`
+  to active current-generation deliveries, and re-verified active status under
+  `processingLocks` in `updateJobProgress`.
+- **SQLite durability, write buffer, and live custom-ID ownership**: Committed
+  `discardJob` DLQ insert and `jobs` deletion in one `commitFailedJob`
+  transaction and skipped `dlqJobIds` in `recoverPendingJobs` so crash-split
+  databases never resurrect DLQ jobs. Persisted `promoteJob` and `promoteJobs`
+  (`updateRunAt`/`updateRunAtBatch`) inside `shardLocks` so concurrent
+  `changeDelay` cannot diverge RAM from SQLite. Updated
+  `IndexedPriorityQueue.reinsert` in place, added `WriteBuffer.updatePending`,
+  cleared buffered state overrides on removal, kept `_diskFull` set until
+  rows actually commit (`onFlushSuccess`), and cleared stale pending buffer
+  entries after durable writes (`insertJobImmediate`, `replaceJob`,
+  `transferActiveDedupJob`, and non-update `commitFlowLink`). Fell back from
+  `customIdMap` LRU eviction to authoritative `jobIndex` lookup in
+  `handleCustomId` and `getJobByCustomId`, preserving broker-wide custom-ID
+  idempotency for live queued, `waiting-children`, and active jobs past the
+  50,000-entry default LRU cap.
+- **Parent-child flows and dependency promotion (SQLite and memory)**:
+  Re-pinned already-completed sibling dependency proofs (`completionPins`) when
+  `acceptParentedJob` or `updateJobParent` returns an already-promoted parent
+  to `waiting-children`. Cleared stale `flow_failures` rows atomically on flow
+  admission (`insertFlowJobsBatch`), terminal transitions (`commitFailedJob`,
+  `requeueDlqJob`, `requeueCompletedJob`), and startup recovery when a parent
+  is missing or terminal. Reconciled forward dependencies on custom IDs retired
+  and reused later in the same `pushBatch` (`pushBatchReconcile.ts`). Made
+  SQLite/memory `removeUnprocessedChildren` (`removeUnprocessedChildren.ts`,
+  `removeUnprocessedSql.ts`) atomic across shards, detaching pending children
+  still needed by external live consumers, deleting unprotected pending
+  children, and promoting the parent once all remaining edges resolve.
+- **PostgreSQL multi-broker coordination**: Persisted `manuallyParked` in
+  `movePostgresJobToWaitingChildren` and excluded manually parked rows from
+  `promotePostgresCompletionConsumers` and
+  `repairResolvedPostgresDependencyConsumers` until a new unfinished child is
+  linked. Added a monotonic `supersedeSeq` to `PostgresProjectionRefreshes` so
+  cross-broker direct mutations with unknown local queue cannot rewind the
+  snapshot past a newer `refreshQueue`, and pruned dead `activeTokens` entries
+  during `replacePostgresQueueSnapshot`. Normalized `JobHeartbeat` with
+  `duration: 0` to preserve `leaseDurationMs` instead of shrinking the lease to
+  1 ms. Honored `AbortSignal` in PostgreSQL `WaitJob` (`waitCompletion.ts`) and
+  guarded against delayed earlier-generation `completed` events while a newer
+  generation is live. Enforced monotonic `last_seen` updates in
+  `savePostgresWorker` with safe reconnect `clientId` updates in
+  `WorkerManager.register`, and took `FOR UPDATE` on `bunqueue_queue_state` for
+  grouped claims (`includeGroups`) to serialize concurrent group limits.
+- **Workflow engine and saga recovery**: Resumed `running` child executions
+  during `recover()` when their parent is parked in `compensation-stuck`.
+  Awaited active child compensation claims (`LostCompensationClaim.settled`)
+  and reloaded the child row in `unwindChild` and `resumeCompensation`.
+  Persisted indexed and bare loop records atomically in `doUntil`, `doWhile`,
+  and `forEach` along with `loopItem`/`loopIndex` compensation metadata.
+  Replaced the generic `'Step failed'` fallback on interrupted steps that
+  exhausted their cumulative `retry` budget with an explicit attempt diagnostic
+  and documented the cumulative retry budget in the durability guide. Matched
+  parked `waitFor` event names in `recordSignal`, cleared wait timeout timers
+  only after durable resume enqueue, and enforced atomic
+  `state IN ('running', 'waiting')` plus `current_node_index` checks and step
+  writes inside `parkForSignal`.
+
 ### Documentation
 
 - Release metadata refreshed after the 2.9.23 publication

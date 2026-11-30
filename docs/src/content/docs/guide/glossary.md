@@ -118,10 +118,11 @@ Capping how many jobs run per time window, to protect a downstream service like 
 
 ### Deduplication and idempotency
 
-Giving a job a custom `jobId` suppresses repeat adds while its live ownership is
-retained. Memory/SQLite use a bounded cache (50,000 IDs by default); PostgreSQL
-checks database identity. This is separate from application idempotency for
-external effects. See [Custom-ID limits](/guide/queue/deduplication/#custom-id-limits).
+Giving a job a custom `jobId` suppresses repeat adds while its generation is
+live. Memory/SQLite check `customIdMap` (50,000-ID default LRU) with
+authoritative `jobIndex` fallback; PostgreSQL checks database identity. This is
+separate from application idempotency for external effects. See
+[Custom-ID limits](/guide/queue/deduplication/#custom-id-limits).
 
 ## Composing jobs
 

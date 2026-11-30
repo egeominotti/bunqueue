@@ -90,6 +90,9 @@ export abstract class SqliteState {
         },
         (jobs, lastError, attempts) => {
           this.handleCriticalLoss(jobs, lastError, attempts);
+        },
+        () => {
+          this.clearDiskFull();
         }
       );
     } catch (error) {
@@ -177,14 +180,18 @@ export abstract class SqliteState {
     this._lastDiskFullAt = Date.now();
   }
 
-  protected safeWrite(operation: () => void): void {
+  protected clearDiskFull(): void {
+    if (this._diskFull) {
+      this._diskFull = false;
+      this._lastDiskFullError = null;
+      storageLog.info('Disk full condition cleared - writes succeeding again');
+    }
+  }
+
+  protected safeWrite(operation: () => boolean | void): void {
     try {
-      operation();
-      if (this._diskFull) {
-        this._diskFull = false;
-        this._lastDiskFullError = null;
-        storageLog.info('Disk full condition cleared - writes succeeding again');
-      }
+      const wrote = operation();
+      if (wrote !== false) this.clearDiskFull();
     } catch (error) {
       if (isSqliteFullError(error)) {
         this.setDiskFull(error instanceof Error ? error.message : String(error));

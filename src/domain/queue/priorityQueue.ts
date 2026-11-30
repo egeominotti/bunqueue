@@ -1,4 +1,3 @@
-import { copyGroupFifoOrder } from '../job/groupFifoOrder';
 import { type Job, type JobId, isExpired, isReady } from '../types/job';
 import type { HeapEntry, IndexedJob } from '../types/priorityQueue';
 import {
@@ -133,16 +132,20 @@ export class IndexedPriorityQueue {
   updatePriority(jobId: JobId, newPriority: number, newLifo?: boolean): boolean {
     const indexed = this.index.get(jobId);
     if (!indexed) return false;
-
     const lifo = newLifo ?? indexed.job.lifo;
-    return this.reinsert(indexed, { ...indexed.job, priority: newPriority, lifo });
+    return this.reinsert(indexed, (job) => {
+      (job as { priority: number; lifo: boolean }).priority = newPriority;
+      (job as { priority: number; lifo: boolean }).lifo = lifo;
+    });
   }
 
   /** Update job runAt (for delay changes) - O(log n) */
   updateRunAt(jobId: JobId, newRunAt: number): boolean {
     const indexed = this.index.get(jobId);
     if (!indexed) return false;
-    return this.reinsert(indexed, { ...indexed.job, runAt: newRunAt });
+    return this.reinsert(indexed, (job) => {
+      job.runAt = newRunAt;
+    });
   }
 
   /** Live jobs per priority (insertion order of the priorities is not the scan's order). */
@@ -208,39 +211,33 @@ export class IndexedPriorityQueue {
     return 1 - this.index.size / this.heap.length;
   }
 
-  /** Compact the heap by removing stale entries - O(n); called above a stale-ratio threshold. */
   compact(): void {
     if (this.heap.length === 0) return;
-
     const validEntries: HeapEntry[] = [];
     for (const entry of this.heap) {
       const indexed = this.index.get(entry.jobId);
-      if (indexed?.generation === entry.generation) {
-        validEntries.push(entry);
-      }
+      if (indexed?.generation === entry.generation) validEntries.push(entry);
     }
-
     this.heap = validEntries;
     this.heapify();
     this.counters?.compact();
     this.due?.rebuild(this.index);
   }
 
-  /** Replace a job with its updated copy: new generation, new heap entry, same hooks. */
-  private reinsert(indexed: IndexedJob, updatedJob: Job): boolean {
-    copyGroupFifoOrder(indexed.job, updatedJob);
-    this.insert(updatedJob);
+  private reinsert(indexed: IndexedJob, mutate: (job: Job) => void): boolean {
+    const job = indexed.job;
+    this.index.delete(job.id);
+    this.counters?.remove(indexed);
+    mutate(job);
+    this.insert(job);
     return true;
   }
 
   private heapify(): void {
     const D = IndexedPriorityQueue.D;
-    for (let i = Math.floor((this.heap.length - 2) / D); i >= 0; i--) {
-      this.bubbleDown(i);
-    }
+    for (let i = Math.floor((this.heap.length - 2) / D); i >= 0; i--) this.bubbleDown(i);
   }
 
-  /** Check if compaction is needed (stale ratio > threshold) */
   needsCompaction(threshold: number = 0.2): boolean {
     return this.getStaleRatio() > threshold;
   }
@@ -254,14 +251,11 @@ export class IndexedPriorityQueue {
     this.bubbleDown(0);
   }
 
-  /** 4-ary bubbleUp: parent at floor((idx-1)/D) */
   private bubbleUp(idx: number): void {
     const D = IndexedPriorityQueue.D;
     while (idx > 0) {
       const parentIdx = Math.floor((idx - 1) / D);
-      if (this.compare(this.heap[idx], this.heap[parentIdx]) >= 0) {
-        break;
-      }
+      if (this.compare(this.heap[idx], this.heap[parentIdx]) >= 0) break;
       this.swap(idx, parentIdx);
       idx = parentIdx;
     }

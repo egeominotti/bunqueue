@@ -143,13 +143,19 @@ export async function executeStepWithRetry(
     }
   }
 
-  const finalError = lastError ?? new Error('Step failed');
+  const finalError =
+    lastError ??
+    (previous?.status === 'running' && attemptsUsed >= maxAttempts
+      ? new Error(
+          `Step "${def.name}" was interrupted on attempt ${attemptsUsed}/${maxAttempts} and exhausted its retry budget`
+        )
+      : new Error('Step failed'));
   assertActive();
   exec.steps[def.name] = {
     status: 'failed',
     compensatable: def.compensate !== undefined,
     error: String(finalError),
-    startedAt: exec.steps[def.name].startedAt,
+    startedAt: exec.steps[def.name]?.startedAt ?? previous?.startedAt ?? clock().now(),
     completedAt: clock().now(),
     attempts: finalAttempt,
     idempotencyKey: forwardKey,

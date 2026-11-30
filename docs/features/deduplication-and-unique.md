@@ -5,12 +5,12 @@
 ## Purpose
 
 Suppresses duplicate admissions within ownership limits. **Custom job IDs**
-(`jobId`) return an unfinished generation while its ownership is retained;
-ordinary memory/SQLite adds depend on a bounded ownership LRU (50,000 IDs by
-default), whereas PostgreSQL checks live database identity. **Unique keys**
+(`jobId`) return an unfinished generation across queues for as long as the job
+remains live: ordinary memory/SQLite adds check `customIdMap` (bounded 50,000-ID
+LRU cache) and fall back to authoritative `jobIndex` lookup after cache eviction,
+whereas PostgreSQL checks live database identity. **Unique keys**
 (`deduplication.id`) independently suppress / extend / replace jobs while their
-key is owned, within an optional TTL. Local checks run under shard write locks,
-but locking does not recover ownership evicted from the custom-ID cache.
+key is owned, within an optional TTL. Local checks run under shard write locks.
 Terminal custom IDs can be reused for a fresh generation. Keep external
 effects idempotent; neither mechanism promises permanent business deduplication.
 
@@ -144,16 +144,15 @@ silently ignored by `handleDeduplication`, which returns early without a
 SQLite columns: `jobs.unique_key`, `jobs.custom_id` (`schema.ts:36-37`). Note
 `idx_jobs_unique ON jobs(queue, unique_key) WHERE unique_key IS NOT NULL`
 (`schema.ts:72-73`) is a **non-unique** lookup index. The custom ID becomes the
-`jobs.id` primary key, but ordinary single/batch persistence uses
-`ON CONFLICT(id) DO UPDATE`; the primary key is not a live-generation
-deduplication guard after ownership-cache eviction. `durable` changes commit
-timing, not this admission limitation.
+`jobs.id` primary key; live-generation deduplication in memory/SQLite is
+enforced under shard write locks via `customIdMap` with authoritative `jobIndex`
+fallback, so LRU eviction of `customIdMap` never breaks idempotency for live
+queued, waiting-children, or active jobs.
 
-Consequently, custom IDs are broker-wide rather than queue-scoped. A live
-generation suppresses the same ID across queues only while the local ownership
-cache retains it; PostgreSQL uses the authoritative namespace/id row instead.
-`uniqueKey`, by contrast, remains
-scoped by queue.
+Consequently, custom IDs are broker-wide rather than queue-scoped: a live
+generation suppresses the same ID across queues regardless of `customIdMap`
+eviction in memory/SQLite, and PostgreSQL uses the authoritative namespace/id
+row. `uniqueKey`, by contrast, remains scoped by queue.
 
 ## Business Logic / Control Flow
 
@@ -164,12 +163,11 @@ Single push: `pushJob` takes the required write locks and runs both checks insid
 1. No `customId` → return a fresh generated id.
 2. Validate that `input.customId` is well-formed Unicode via `assertWellFormedJobId(input.customId, 'custom ID')` (`customId.ts:63`, rejecting lone UTF-16 surrogates).
 3. `id = jobId(input.customId)` (the custom id _is_ the job id). Look up
-   `customIdMap`. **Only on a cache hit**, an unfinished generation (not in
-   `completedJobs`) can become an idempotent skip. A cache miss has no
-   authoritative live-row/index rejection; the later checks only identify
-   terminal/dependency retirement. The existing owner's shard may be locked
-   via `jobIndex` without repairing that missing admission check. On a hit,
-   three unfinished states are covered:
+   `customIdMap.get(input.customId) ?? id` and check `jobIndex` for an
+   unfinished generation (not in `completedJobs`). Because `customId` equals
+   `JobId`, a `customIdMap` LRU eviction still resolves live ownership via
+   `jobIndex` while `withPushWriteLocks` locks the owning shard first.
+   Three unfinished states are covered:
    - **waiting / delayed / prioritized**: `jobIndex` type `queue` and present in the PriorityQueue → return the existing job.
    - **waiting-children**: the lookup returns the original job when manually parked in `shard.waitingChildren`, or the existing ID when dependency-gated in `shard.waitingDeps`.
    - **active (processing)**: `jobIndex` type `processing`; the job was popped from the queue and is still running on a worker, with its row still on disk → idempotent skip via the existing id.
@@ -236,18 +234,21 @@ announced and notified before the original error is returned. Inputs after the
 failure are not evaluated. This prevents a rejected request from leaving a
 RAM-only, uncounted prefix while avoiding a false all-or-nothing guarantee.
 
-### Lookup: `getJobByCustomId` (`src/application/operations/query/jobLookup.ts:71-103`)
+### Lookup: `getJobByCustomId` (`src/application/operations/query/jobLookup.ts`)
 
-`customIdMap.get(customId)` → `jobIndex` location → resolve from queue / `waitingDeps` / `waitingChildren` / `processingShards` / completed (storage fallback) / DLQ.
+`customIdMap.get(customId)` (falling back to `jobIndex` for evicted live
+queued/processing entries where `job.customId === customId`) → resolve from
+queue / `waitingDeps` / `waitingChildren` / `processingShards` / completed
+(storage fallback) / DLQ.
 
 ### Forwarder dedup key (`src/client/forwarder.ts:96`)
 
 Store-and-forward assigns the deterministic remote id
 `fwd:<source.queueKey>:<localJobId>`, sent as `jobId`. Suppression lasts while
-remote live ownership is retained: memory/SQLite use the bounded cache;
-PostgreSQL checks the database. Completion/DLQ permits a fresh generation, and
-cache eviction can end local-engine protection earlier. Keep remote effects
-idempotent. See [Store-and-Forward](./store-and-forward.md).
+the remote generation remains live (both memory/SQLite via `jobIndex` fallback
+and PostgreSQL via database identity). Completion/DLQ permits a fresh
+generation. Keep remote effects idempotent. See
+[Store-and-Forward](./store-and-forward.md).
 
 ### Bunqueue auto-dedup/debounce (`dedupDebounce.ts:21`)
 

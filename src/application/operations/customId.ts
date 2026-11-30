@@ -4,6 +4,7 @@ import {
   type Job,
   type JobId,
   type JobInput,
+  type JobLock,
   generateJobId,
   jobId,
 } from '../../domain/types/job';
@@ -15,6 +16,7 @@ import type { MapLike, SetLike } from '../../shared/lru';
 import type { DependencyCompletionTracker } from '../dependencyCompletions';
 import type { RemovedResults } from '../removedResults';
 import type { RetiredTimeoutGeneration } from '../types/background';
+import { clearJobLeaseTracking } from './jobClaim';
 
 export interface CustomIdContext {
   storage: SqliteStorage | null;
@@ -32,6 +34,7 @@ export interface CustomIdContext {
   jobLogQueues: Map<JobId, string>;
   customIdMap: MapLike<string, JobId>;
   jobIndex: Map<JobId, JobLocation>;
+  jobLocks?: Map<JobId, JobLock>;
   removedResults?: RemovedResults;
 }
 
@@ -54,7 +57,8 @@ export interface CustomIdRetirement {
 export function handleCustomId(
   input: JobInput,
   ctx: CustomIdContext,
-  lockedShardIndexes: ReadonlySet<number>
+  lockedShardIndexes: ReadonlySet<number>,
+  exemptConsumers?: ReadonlySet<JobId>
 ): CustomIdResult {
   if (!input.customId) {
     return { skip: false, id: generateJobId() };
@@ -62,9 +66,9 @@ export function handleCustomId(
 
   assertWellFormedJobId(input.customId, 'custom ID');
   const id = jobId(input.customId);
-  const existing = ctx.customIdMap.get(input.customId);
+  const existing = ctx.customIdMap.get(input.customId) ?? id;
 
-  if (existing && !ctx.completedJobs.has(id)) {
+  if (!ctx.completedJobs.has(existing)) {
     const location = ctx.jobIndex.get(existing);
     if (location?.type === 'queue') {
       if (!lockedShardIndexes.has(location.shardIdx)) {
@@ -78,10 +82,10 @@ export function handleCustomId(
         return { skip: true, existingJob };
       }
       if (existingShard.waitingDeps.has(existing)) {
-        return { skip: true, existingId: id };
+        return { skip: true, existingId: existing };
       }
     } else if (location?.type === 'processing') {
-      return { skip: true, existingId: id };
+      return { skip: true, existingId: existing };
     }
   }
 
@@ -103,9 +107,15 @@ export function handleCustomId(
 
   const dependencyCompletion = ctx.depCompletions?.has(id) ?? false;
   if (completed || dependencyCompletion) {
-    const hasUnresolvedConsumers = ctx.shards.some(
-      (shard) => (shard.getJobsWaitingFor(id)?.size ?? 0) > 0
-    );
+    const hasUnresolvedConsumers = ctx.shards.some((shard) => {
+      const waiters = shard.getJobsWaitingFor(id);
+      if (!waiters || waiters.size === 0) return false;
+      if (!exemptConsumers || exemptConsumers.size === 0) return true;
+      for (const waiterId of waiters) {
+        if (!exemptConsumers.has(waiterId)) return true;
+      }
+      return false;
+    });
     if (hasUnresolvedConsumers) {
       throw new Error(`Custom ID ${String(id)} still has unresolved dependency consumers`);
     }
@@ -153,5 +163,6 @@ export function commitCustomIdAdmission(
   ctx.timedOutJobs?.delete(id);
   if (timedOutGeneration?.token) ctx.retiredTimeoutLeaseTokens?.delete(timedOutGeneration.token);
   ctx.retiredCronLeaseTokens?.delete(id);
+  if (ctx.jobLocks) clearJobLeaseTracking(id, ctx.jobLocks);
   if (input.customId) ctx.customIdMap.set(input.customId, id);
 }

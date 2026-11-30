@@ -4,9 +4,21 @@ import { ackJob, ackJobBatch, ackJobBatchWithResults, failJob } from '../operati
 import type { AckBatchOutcome, AckOutcome, CompletionOptions, FailJobOptions } from '../types/ack';
 import * as lockMgr from '../lockManager';
 import { detachClientJob } from '../clientOwnership';
+import { getTrackedJobLock } from '../operations/jobClaim';
 import { QueueManagerDelivery } from './delivery';
 
 export class QueueManagerAck extends QueueManagerDelivery {
+  private async tryCompleteStallRetried(
+    jobId: JobId,
+    result: unknown,
+    removeOnComplete: boolean | undefined,
+    token: string | undefined
+  ): Promise<boolean> {
+    if (this.jobIndex.get(jobId)?.type !== 'queue') return false;
+    if (this.isQueuedTimeoutGeneration(jobId) || !this.isStallRetried(jobId)) return false;
+    return this.completeStallRetriedJob(jobId, result, removeOnComplete, token);
+  }
+
   async ack(
     jobId: JobId,
     result?: unknown,
@@ -16,35 +28,30 @@ export class QueueManagerAck extends QueueManagerDelivery {
     try {
       const lockCtx = this.contextFactory.getLockContext();
       if (this.isRetiredOutcome(jobId, token)) return this.ignoredOutcome();
-      this.assertLeaseToken(jobId, token, lockCtx);
-      const location = this.jobIndex.get(jobId);
-      if (location?.type === 'queue') {
-        if (
-          !this.isQueuedTimeoutGeneration(jobId) &&
-          this.isStallRetried(jobId) &&
-          (await this.completeStallRetriedJob(jobId, result, options.removeOnComplete))
-        ) {
-          lockMgr.releaseLock(jobId, lockCtx, token);
-          return;
-        }
+      this.assertLeaseToken(jobId, token, lockCtx, true);
+      if (
+        this.jobIndex.get(jobId)?.type === 'queue' &&
+        (await this.tryCompleteStallRetried(jobId, result, options.removeOnComplete, token))
+      ) {
+        return;
       }
-      const applied = await ackJob(jobId, result, this.contextFactory.getAckContext(), {
-        ...options,
-        leaseToken: token,
-      });
+      let applied: boolean;
+      try {
+        applied = await ackJob(jobId, result, this.contextFactory.getAckContext(), {
+          ...options,
+          leaseToken: token,
+        });
+      } catch (caught) {
+        if (this.isRetiredOutcome(jobId, token)) return this.ignoredOutcome();
+        throw caught;
+      }
       if (!applied) {
         if (this.isRetiredOutcome(jobId, token)) return this.ignoredOutcome();
-        if (
-          !this.isQueuedTimeoutGeneration(jobId) &&
-          this.isStallRetried(jobId) &&
-          (await this.completeStallRetriedJob(jobId, result, options.removeOnComplete))
-        ) {
-          lockMgr.releaseLock(jobId, lockCtx, token);
+        if (await this.tryCompleteStallRetried(jobId, result, options.removeOnComplete, token)) {
           return;
         }
         throw this.missingJobError(jobId);
       }
-      lockMgr.releaseLock(jobId, lockCtx, token);
     } finally {
       this.syncJobTimeout(jobId);
     }
@@ -56,37 +63,28 @@ export class QueueManagerAck extends QueueManagerDelivery {
       const retiredOutcomes = jobIds.map((id, index) => this.isRetiredOutcome(id, tokens?.[index]));
       for (let index = 0; index < jobIds.length; index++) {
         if (!retiredOutcomes[index]) {
-          this.assertLeaseToken(jobIds[index], tokens?.[index], lockCtx);
+          this.assertLeaseToken(jobIds[index], tokens?.[index], lockCtx, true);
         }
       }
       const candidateIndices: number[] = [];
       for (let index = 0; index < jobIds.length; index++) {
         const id = jobIds[index];
         if (retiredOutcomes[index]) continue;
-        if (this.jobIndex.get(id)?.type === 'queue') {
-          if (!this.isQueuedTimeoutGeneration(id) && this.isStallRetried(id)) {
-            await this.completeStallRetriedJob(id, undefined);
-            lockMgr.releaseLock(id, lockCtx, tokens?.[index]);
-            continue;
-          }
-        }
+        if (await this.tryCompleteStallRetried(id, undefined, undefined, tokens?.[index])) continue;
         candidateIndices.push(index);
       }
       const applied = await ackJobBatch(
         candidateIndices.map((index) => jobIds[index]),
         this.contextFactory.getAckContext(),
-        candidateIndices.map((index) => tokens?.[index])
+        candidateIndices.map((index) => tokens?.[index]),
+        (id, tok) => this.isRetiredOutcome(id, tok)
       );
       for (let offset = 0; offset < candidateIndices.length; offset++) {
         const index = candidateIndices[offset];
         const id = jobIds[index];
-        if (applied[offset]) {
-          lockMgr.releaseLock(id, lockCtx, tokens?.[index]);
-        } else if (this.isRetiredOutcome(id, tokens?.[index])) {
-          retiredOutcomes[index] = true;
-        } else {
-          throw this.missingJobError(id);
-        }
+        if (applied[offset]) continue;
+        if (this.isRetiredOutcome(id, tokens?.[index])) retiredOutcomes[index] = true;
+        else throw this.missingJobError(id);
       }
       return this.batchOutcome(jobIds, retiredOutcomes);
     } finally {
@@ -102,35 +100,35 @@ export class QueueManagerAck extends QueueManagerDelivery {
       const retiredOutcomes = items.map((item) => this.isRetiredOutcome(item.id, item.token));
       for (let index = 0; index < items.length; index++) {
         const item = items[index];
-        if (!retiredOutcomes[index]) this.assertLeaseToken(item.id, item.token, lockCtx);
+        if (!retiredOutcomes[index]) this.assertLeaseToken(item.id, item.token, lockCtx, true);
       }
       const candidateIndices: number[] = [];
       for (let index = 0; index < items.length; index++) {
         const item = items[index];
         if (retiredOutcomes[index]) continue;
-        if (this.jobIndex.get(item.id)?.type === 'queue') {
-          if (!this.isQueuedTimeoutGeneration(item.id) && this.isStallRetried(item.id)) {
-            await this.completeStallRetriedJob(item.id, item.result, item.removeOnComplete);
-            lockMgr.releaseLock(item.id, lockCtx, item.token);
-            continue;
-          }
+        if (
+          await this.tryCompleteStallRetried(
+            item.id,
+            item.result,
+            item.removeOnComplete,
+            item.token
+          )
+        ) {
+          continue;
         }
         candidateIndices.push(index);
       }
       const applied = await ackJobBatchWithResults(
         candidateIndices.map((index) => items[index]),
-        this.contextFactory.getAckContext()
+        this.contextFactory.getAckContext(),
+        (id, tok) => this.isRetiredOutcome(id, tok)
       );
       for (let offset = 0; offset < candidateIndices.length; offset++) {
         const index = candidateIndices[offset];
         const item = items[index];
-        if (applied[offset]) {
-          lockMgr.releaseLock(item.id, lockCtx, item.token);
-        } else if (this.isRetiredOutcome(item.id, item.token)) {
-          retiredOutcomes[index] = true;
-        } else {
-          throw this.missingJobError(item.id);
-        }
+        if (applied[offset]) continue;
+        if (this.isRetiredOutcome(item.id, item.token)) retiredOutcomes[index] = true;
+        else throw this.missingJobError(item.id);
       }
       return this.batchOutcome(
         items.map((item) => item.id),
@@ -225,7 +223,8 @@ export class QueueManagerAck extends QueueManagerDelivery {
     attempts: number;
   }): void {
     if (job.startedAt === null) return;
-    const lock = lockMgr.getLockInfo(job.id, this.contextFactory.getLockContext());
+    const lockCtx = this.contextFactory.getLockContext();
+    const lock = getTrackedJobLock(job.id, lockCtx.jobLocks) ?? null;
     const generation = {
       jobId: job.id,
       startedAt: job.startedAt,
@@ -234,7 +233,7 @@ export class QueueManagerAck extends QueueManagerDelivery {
     };
     this.timedOutJobs.set(job.id, generation);
     if (lock) this.retiredTimeoutLeaseTokens.set(lock.token, generation);
-    lockMgr.releaseLock(job.id, this.contextFactory.getLockContext(), lock?.token);
+    lockMgr.releaseLock(job.id, lockCtx, lock?.token);
     detachClientJob(job.id, { clientJobs: this.clientJobs, clientJobOwners: this.clientJobOwners });
   }
 
@@ -248,7 +247,7 @@ export class QueueManagerAck extends QueueManagerDelivery {
     try {
       const lockCtx = this.contextFactory.getLockContext();
       if (enforceLease && this.isRetiredOutcome(jobId, token)) return this.ignoredOutcome();
-      const hadLock = lockMgr.getLockInfo(jobId, lockCtx) !== null;
+      const hadLock = getTrackedJobLock(jobId, lockCtx.jobLocks) !== undefined;
       if (enforceLease) this.assertLeaseToken(jobId, token, lockCtx);
       if (
         enforceLease &&
@@ -264,7 +263,11 @@ export class QueueManagerAck extends QueueManagerDelivery {
         return this.ignoredOutcome();
       }
       try {
-        await failJob(jobId, error, this.contextFactory.getAckContext(), options);
+        await failJob(jobId, error, this.contextFactory.getAckContext(), {
+          ...options,
+          leaseToken: token,
+          enforceLease,
+        });
       } catch (caught) {
         if (enforceLease && this.isRetiredOutcome(jobId, token)) {
           return this.ignoredOutcome();
@@ -279,9 +282,6 @@ export class QueueManagerAck extends QueueManagerDelivery {
           return this.ignoredOutcome();
         }
         throw caught;
-      }
-      if (options.failureReason !== FailureReason.Timeout) {
-        lockMgr.releaseLock(jobId, lockCtx, token);
       }
     } finally {
       this.syncJobTimeout(jobId);

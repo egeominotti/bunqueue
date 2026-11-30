@@ -161,10 +161,11 @@ let job = queue.add("job-name", data, JobOptions {
 
 The full option list is in the [reference table](/guide/queue/options/).
 
-Custom-ID suppression depends on retained live ownership. Memory/SQLite use a
-bounded cache (50,000 IDs by default), while PostgreSQL checks live database
-identity. See [Custom-ID limits](/guide/queue/deduplication/#custom-id-limits);
-keep external effects idempotent and reconcile uncertain admissions before retrying.
+Custom-ID suppression applies while the generation is live: memory/SQLite check
+`customIdMap` (50,000-ID default LRU) with `jobIndex` fallback, while
+PostgreSQL checks live database identity. See
+[Custom-ID limits](/guide/queue/deduplication/#custom-id-limits); keep external
+effects idempotent and reconcile uncertain admissions before retrying.
 
 `timeout` starts when the broker marks the job active. The broker tracks the
 absolute processing deadline and fails the job with reason `timeout` when it is

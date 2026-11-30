@@ -7,6 +7,7 @@ import {
 } from '../dependencyCompletions';
 import * as queueControl from '../operations/queueControl';
 import { detachClientJob } from '../clientOwnership';
+import { clearJobLeaseTracking } from '../operations/jobClaim';
 import { QueueManagerQueries } from './queries';
 
 export class QueueManagerControl extends QueueManagerQueries {
@@ -100,7 +101,7 @@ export class QueueManagerControl extends QueueManagerQueries {
       this.jobResultQueues.delete(jobId);
       this.jobLogs.delete(jobId);
       this.jobLogQueues.delete(jobId);
-      this.jobLocks.delete(jobId);
+      clearJobLeaseTracking(jobId, this.jobLocks);
       this.dependencyResults.releaseConsumer(jobId);
       this.failedChildrenValues.delete(jobId);
       this.ignoredChildrenFailures.delete(jobId);

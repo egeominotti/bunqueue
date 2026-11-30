@@ -7,16 +7,17 @@ import type {
 } from './types/batch';
 import type { PersistedJobState } from './sqliteSerializer';
 import {
+  clearFlushedJobStates,
   findPendingJob,
   listPendingJobs,
   PendingSegment,
   removePendingJob,
   removePendingQueue,
   setPendingJobState,
+  updatePendingJob,
 } from './writeBufferPending';
 
 export class WriteBuffer {
-  // Indexed segments: id lookups, state overrides and removals do not scan the buffer.
   private activeBuffer = new PendingSegment();
   private flushBuffer = new PendingSegment();
   private flushing = false;
@@ -26,6 +27,7 @@ export class WriteBuffer {
   private readonly bufferSize: number;
   private readonly onError: WriteBufferErrorCallback;
   private readonly onCriticalError?: CriticalErrorCallback;
+  private readonly onFlushSuccess?: () => void;
   private retryCount = 0;
   private currentBackoffMs = 100;
   private readonly initialBackoffMs = 100;
@@ -40,12 +42,14 @@ export class WriteBuffer {
     bufferSize: number,
     flushIntervalMs: number,
     onError: WriteBufferErrorCallback,
-    onCriticalError?: CriticalErrorCallback
+    onCriticalError?: CriticalErrorCallback,
+    onFlushSuccess?: () => void
   ) {
     this.batchManager = batchManager;
     this.bufferSize = bufferSize;
     this.onError = onError;
     this.onCriticalError = onCriticalError;
+    this.onFlushSuccess = onFlushSuccess;
     this.timer = setInterval(() => {
       if (this.stopped || this.backoffTimer) return;
       this.flushBestEffort();
@@ -111,24 +115,21 @@ export class WriteBuffer {
     this.flushBuffer = this.activeBuffer;
     this.activeBuffer = new PendingSegment();
     const jobCount = this.flushBuffer.size;
-
+    const jobsToFlush = this.flushBuffer.toArray();
     try {
       let result: BatchInsertResult;
       try {
-        // Defensive against a non-conforming test double
-        result = this.batchManager.insertJobsBatch(this.flushBuffer.toArray()) ?? {
-          transient: [],
-          conflicts: [],
-        };
+        result = this.batchManager.insertJobsBatch(jobsToFlush) ?? { transient: [], conflicts: [] };
       } catch (error) {
         result = {
-          transient: this.flushBuffer.toArray(),
+          transient: jobsToFlush,
           conflicts: [],
           error: error instanceof Error ? error : new Error(String(error)),
         };
       }
       const { transient, conflicts, error } = result;
       this.flushBuffer = new PendingSegment();
+      clearFlushedJobStates(jobsToFlush, transient);
 
       if (conflicts.length > 0) {
         this.onError(error ?? new Error('Constraint violation'), conflicts.length);
@@ -144,9 +145,7 @@ export class WriteBuffer {
           const lostJobs = this.activeBuffer.toArray();
           this.activeBuffer = new PendingSegment();
           this.clearBackoffRetry();
-          if (this.onCriticalError) {
-            this.onCriticalError(lostJobs, flushError, this.retryCount);
-          }
+          this.onCriticalError?.(lostJobs, flushError, this.retryCount);
           this.onError(flushError, lostJobs.length, {
             retryCount: this.retryCount,
             nextBackoffMs: 0,
@@ -166,7 +165,9 @@ export class WriteBuffer {
       }
 
       this.resetRetryState();
-      return jobCount - conflicts.length;
+      const persisted = jobCount - conflicts.length;
+      if (persisted > 0) this.onFlushSuccess?.();
+      return persisted;
     } finally {
       this.flushing = false;
     }
@@ -208,7 +209,9 @@ export class WriteBuffer {
   setPendingState(jobId: JobId, state: PersistedJobState): boolean {
     return setPendingJobState([this.activeBuffer, this.flushBuffer], jobId, state);
   }
-
+  updatePending(jobId: JobId, apply: (job: Job) => void): boolean {
+    return updatePendingJob([this.activeBuffer, this.flushBuffer], jobId, apply);
+  }
   getPendingJobs(queue?: string): Job[] {
     return listPendingJobs([this.activeBuffer, this.flushBuffer], queue);
   }
@@ -216,9 +219,7 @@ export class WriteBuffer {
   stop(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
-    if (this.pendingCount > 0) {
-      this.flushBestEffort();
-    }
+    if (this.pendingCount > 0) this.flushBestEffort();
     this.stopped = true;
     this.clearBackoffRetry();
     this.reportLostJobs();

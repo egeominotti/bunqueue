@@ -3,7 +3,7 @@
  * Handles orphaned entries, stale data, and memory management
  */
 
-import type { JobId } from '../domain/types/job';
+import { isLockExpired, type JobId } from '../domain/types/job';
 import type { JobLocation } from '../domain/types/queue';
 import { processingShardIndex, SHARD_COUNT } from '../shared/hash';
 import { withWriteLock } from '../shared/lock';
@@ -13,6 +13,7 @@ import { recoverOrphanedProcessingEntries } from './orphanRecovery';
 import { releaseDependencyCompletionPins } from './dependencyCompletions';
 import { cleanCompletedJobs } from './completedCleanup';
 import { cleanEmptyQueues } from './emptyQueueCleanup';
+import { getExpiredJobLocks, getStallRetryTokens } from './operations/jobClaim';
 
 /**
  * Main cleanup function - called periodically to maintain system health
@@ -51,7 +52,7 @@ export async function cleanup(ctx: BackgroundContext): Promise<void> {
   cleanUniqueKeysAndGroups(ctx, now);
   cleanStalledCandidates(ctx);
   await cleanOrphanedJobIndex(ctx, now);
-  cleanOrphanedJobLocks(ctx);
+  cleanOrphanedJobLocks(ctx, now);
   pruneEndedClientDeliveries(ctx);
   cleanEmptyQueues(ctx);
 }
@@ -232,11 +233,20 @@ async function cleanOrphanedJobIndex(ctx: BackgroundContext, now: number): Promi
   }
 }
 
-function cleanOrphanedJobLocks(ctx: BackgroundContext): void {
-  for (const jobId of ctx.jobLocks.keys()) {
+function cleanOrphanedJobLocks(ctx: BackgroundContext, now: number): void {
+  const stallRetryTokens = getStallRetryTokens(ctx.jobLocks);
+  for (const [jobId, lock] of ctx.jobLocks) {
     const loc = ctx.jobIndex.get(jobId);
-    if (loc?.type !== 'processing') {
-      ctx.jobLocks.delete(jobId);
-    }
+    if (loc?.type === 'processing') continue;
+    if (loc?.type === 'queue' && !isLockExpired(lock, now)) continue;
+    if (loc?.type === 'queue') stallRetryTokens.set(jobId, lock.token);
+    ctx.jobLocks.delete(jobId);
+  }
+  const expiredLocks = getExpiredJobLocks(ctx.jobLocks);
+  for (const jobId of expiredLocks.keys()) {
+    if (ctx.jobIndex.get(jobId)?.type !== 'processing') expiredLocks.delete(jobId);
+  }
+  for (const jobId of stallRetryTokens.keys()) {
+    if (ctx.jobIndex.get(jobId)?.type !== 'queue') stallRetryTokens.delete(jobId);
   }
 }

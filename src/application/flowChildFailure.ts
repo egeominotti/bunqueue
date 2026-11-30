@@ -49,14 +49,8 @@ export function persistRecoveryDlqMove(
   flowFailure: FlowFailureRecord | null
 ): void {
   if (!storage) return;
-  if (!flowFailure) {
-    storage.saveDlqEntry(entry);
-    storage.deleteJob(jobId);
-    return;
-  }
+  // Single atomic transaction: DLQ insert, optional flow_failures outbox, deleteJob + parent flow_failures.
   storage.commitFailedJob(jobId, entry, flowFailure);
-  // `deleteJob` also drops the outbox records of this job as a flow parent.
-  storage.deleteFlowFailure(jobId);
 }
 
 /** Apply a terminally failed child's policy to its parent, as the worker FAIL path does. */

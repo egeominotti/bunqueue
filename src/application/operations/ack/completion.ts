@@ -7,6 +7,7 @@ import { commitRemovedCompletion } from '../../dependencyCompletions';
 import { latencyTracker } from '../../latencyTracker';
 import { throughputTracker } from '../../throughputTracker';
 import type { AckContext, CompletionOptions } from '../../types/ack';
+import { assertProcessingLease, clearJobLeaseTracking } from '../jobClaim';
 
 export async function ackJob(
   jobId: JobId,
@@ -19,7 +20,12 @@ export async function ackJob(
 
   const job = await withWriteLock(ctx.processingLocks[processingIndex], () => {
     const job = ctx.processingShards[processingIndex].get(jobId);
-    if (job) ctx.processingShards[processingIndex].delete(jobId);
+    if (!job) return undefined;
+    if (ctx.jobLocks) {
+      assertProcessingLease(jobId, job, options.leaseToken, ctx.jobLocks);
+      clearJobLeaseTracking(jobId, ctx.jobLocks);
+    }
+    ctx.processingShards[processingIndex].delete(jobId);
     return job;
   });
 

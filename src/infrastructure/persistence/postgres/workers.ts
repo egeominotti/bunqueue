@@ -10,11 +10,11 @@ interface WorkerRow {
   payload: Uint8Array;
 }
 
-export async function savePostgresWorker(ctx: PostgresContext, worker: Worker): Promise<void> {
-  await ctx.sql.begin(async (tx) => {
+export async function savePostgresWorker(ctx: PostgresContext, worker: Worker): Promise<boolean> {
+  return await ctx.sql.begin(async (tx) => {
     await lockPostgresBrokerSession(tx, ctx);
     worker.lastSeen = await databaseNow(tx);
-    await tx`
+    const rows = await tx<{ id: string }[]>`
       INSERT INTO bunqueue_workers
         (namespace, id, broker_id, broker_session_id, client_id, queues, payload, last_seen)
       VALUES
@@ -28,7 +28,10 @@ export async function savePostgresWorker(ctx: PostgresContext, worker: Worker): 
         queues = excluded.queues,
         payload = excluded.payload,
         last_seen = excluded.last_seen
+      WHERE bunqueue_workers.last_seen <= excluded.last_seen
+      RETURNING id
     `;
+    return rows.length > 0;
   });
 }
 

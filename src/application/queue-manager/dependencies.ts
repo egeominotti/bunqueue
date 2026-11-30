@@ -3,6 +3,7 @@ import { EventType } from '../../domain/types/queue';
 import { processingShardIndex, shardIndex } from '../../shared/hash';
 import type { LockGuard } from '../../shared/lock';
 import { isDependencyComplete, loadColdDependencyCompletions } from '../dependencyCompletions';
+import { removeUnprocessedChildrenOp } from '../operations/removeUnprocessedChildren';
 import { QueueManagerFlowOptions } from './flow-options';
 
 export class QueueManagerDependencies extends QueueManagerFlowOptions {
@@ -134,15 +135,20 @@ export class QueueManagerDependencies extends QueueManagerFlowOptions {
   }
 
   async removeUnprocessedChildren(parentJobId: JobId): Promise<void> {
-    const parent = await this.getJob(parentJobId);
-    if (!parent?.childrenIds || parent.childrenIds.length === 0) return;
-    for (const childId of parent.childrenIds) {
-      if (this.jobIndex.get(childId)?.type !== 'queue') continue;
-      try {
-        await this.cancel(childId);
-      } catch {
-        // Best effort: active and terminal children are intentionally retained.
-      }
-    }
+    await removeUnprocessedChildrenOp(parentJobId, {
+      storage: this.storage,
+      shards: this.shards,
+      shardLocks: this.shardLocks,
+      processingShards: this.processingShards,
+      processingLocks: this.processingLocks,
+      jobIndex: this.jobIndex,
+      jobLocks: this.jobLocks,
+      customIdMap: this.customIdMap,
+      dependencyResults: this.dependencyResults,
+      eventsManager: this.eventsManager,
+      getJob: (id) => this.getJob(id),
+      getPushContext: () => this.contextFactory.getPushContext(),
+      releaseCompletionPins: (ids) => this.releaseCompletionPins(ids),
+    });
   }
 }

@@ -135,7 +135,7 @@ export async function pushFlowBatch(
         const now = Date.now();
         jobs = prepareJobs(batch, ctx, now);
         assertGroupCapacity(batch, jobs, ctx);
-        ctx.storage?.insertJobsBatch(jobs, true);
+        ctx.storage?.insertFlowJobsBatch(jobs);
         notifications = publishJobs(jobs, ctx);
       } finally {
         for (let index = guards.length - 1; index >= 0; index--) guards[index].release();

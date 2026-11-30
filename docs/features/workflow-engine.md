@@ -224,14 +224,22 @@ child whose `createdAt` is not a number fails the node with
 `Sub-workflow "<name>" (<id>) has an invalid start time (NaN)` instead of polling
 without a deadline (`test/repro-workflow-subworkflow-nan-start.test.ts`).
 
-**Loops/map** (`loops.ts`, `mapRunner.ts`): loop conditions and `forEach`
-item snapshots are journaled; completed indexed occurrences are memoised.
+**Loops/map** (`loops.ts`, `forEachRunner.ts`, `mapRunner.ts`): loop conditions
+and `forEach` item snapshots are journaled; completed indexed occurrences are
+memoised. `doUntil`, `doWhile`, and `forEach` write the indexed `step:iteration`
+record and its bare `step` mirror in one atomic `store.update` call, and
+`forEach` persists `loopItem`/`loopIndex` on the step record so crash recovery
+neither re-executes completed iterations nor loses compensation context.
 `map` persists `running` before transformation, then a terminal completed or
 failed record and matching event. A persisted completed map is not transformed
 again after recovery.
 
 **waitFor** (`waitFor.ts`): if the signal is already present, advance.
-Otherwise it transactionally parks the execution unless a signal won the race.
+Otherwise `parkForSignal` atomically verifies
+`state IN ('running', 'waiting')` and the expected `current_node_index` while
+merging `__waitFor:<event>` into `steps` inside one immediate transaction
+(rejecting stale parks on completed or already advanced executions), unless a
+matching signal won the race.
 For a timed gate it persists `__waitFor:<event>` with the original start time
 and arms only the remaining delay. At expiry the signal check and the failing
 write are one claim, `WorkflowStore.expireWait` (`storeWaitExpiry.ts`), taken in
@@ -254,11 +262,14 @@ the node job without treating the pause as a workflow failure.
 
 **signal** (`executorLifecycle.ts` → `SignalCoordinator.record`): delivery,
 first-writer-wins payload acceptance and the single resume claim occur inside
-one immediate SQLite transaction. A second delivery for the same event is
-rejected and cannot replace the accepted payload. Presence is tested by own key,
-not value, so an explicit `undefined` payload still opens the gate. If publishing
-the claimed resume fails, the execution is restored to `waiting` while retaining
-the durable signal, allowing recovery to republish it.
+one immediate SQLite transaction. A resume claim passes a `shouldResume` predicate matching the parked gate's
+`node.type === 'waitFor' && node.event === event` (`executorLifecycle.ts`), so
+an unrelated signal is recorded without waking a gate waiting on another event. A second delivery for
+the same event is rejected and cannot replace the accepted payload. Presence is
+tested by own key, not value, so an explicit `undefined` payload still opens
+the gate. The pending timeout timer is cleared only after the resume job is
+durably enqueued; if enqueueing fails, the execution is restored to `waiting`
+while retaining both the durable signal and the active timeout timer.
 
 **Compensation** (`runCompensation`, `compensator.ts`): builds the unwind set, reverses it (insertion order = start order, so this is reverse *start* order, deterministic where completion order is not), sets state `compensating`, and settles each step with exactly one outcome.
 
@@ -270,7 +281,7 @@ Eligibility: user steps only (no `__` bookkeeping), status `completed` **or `fai
   idempotent at the provider boundary.
 - **Park, do not plough on.** A handler that throws settles as `compensation-failed` and the loop **breaks**. The remaining steps are left *without* an outcome on purpose: the run is parked (`compensation-stuck`, `rollbackStatus: 'stuck'`), not finished, and pre-marking them skipped would make a later resume believe they were handled.
 - **Bounded like the forward path, and bounded even when the forward path is not.** The bound comes from `decideUnwindAction` (`unwindPlan.ts:51,142`) as `def.timeout > 0 ? def.timeout : DEFAULT_COMPENSATE_TIMEOUT_MS`, so the 30 s default from `workflow.ts:97` applies to a reversal too, and a timeout settles as `compensation-failed` (`error: 'Step timed out after Nms'`) exactly like a throw. `timeout: 0` disables the bound on the forward path only: an unbounded reversal would hold the process-global compensation claim forever, locking operator control and, after force-close, preventing a replacement Engine from recovering the run. A hung HTTP call to a provider that is down (precisely when rollbacks run) must instead settle as a failed reversal and park the run in `compensation-stuck`, where an operator can resume or abandon it.
-- **Nested sagas.** A `sub:<name>` record is compensated by running the CHILD's `runCompensation` (`unwindChild`). A child that parks makes the parent's sub-step throw, so the parent parks too rather than reporting a clean rollback over a half-undone child. Resuming an ancestor may retry a child that is still `compensation-stuck`; it may not reopen a child explicitly abandoned to the terminal `failed` + `rollbackStatus: 'stuck'` pair.
+- **Nested sagas.** A `sub:<name>` record is compensated by running the CHILD's `runCompensation` (`unwindChild`). When the child currently holds a local compensation claim (for example after a parent sub-workflow timeout while the child is still unwinding), `unwindChild` and `resumeCompensation` wait for that claim to settle and reload the durable child row before deciding whether reversal is still owed. A child that parks makes the parent's sub-step throw, so the parent parks too rather than reporting a clean rollback over a half-undone child. Resuming an ancestor may retry a child that is still `compensation-stuck`; it may not reopen a child explicitly abandoned to the terminal `failed` + `rollbackStatus: 'stuck'` pair.
   Before dispatching child reversals, the engine checks the child's stored definition hash against the registered workflow. A mismatch parks the parent with a failed `sub:<name>` compensation. For older children without a hash, the step journal identifies outstanding reversals whose handler has disappeared. Restoring the original child definition lets an operator resume the parent.
 - **Operator exits** (`rollbackControl.ts`): `resumeCompensation` asks for the retry with a FLAG (`retryFailed`) rather than clearing the failed outcome, so the operator's record survives until a real outcome replaces it. Clearing was worse than it looked: it persisted the wipe before running anything, so a resume that met a failing store left a durable row with the diagnostic gone and the run marked `compensating`, re-driven at every startup, and guarding that needed a deep snapshot, a restore path and a second write that could mask the original error. `abandonCompensation` records every outstanding eligible step as `compensation-skipped` and makes the run terminal; this is where "exactly one outcome" is discharged. That terminal decision is monotonic: a later parent retry parks on the abandoned child instead of dispatching its reversal again.
 
@@ -291,9 +302,16 @@ process-local claim as a distributed lock. Definitions are rebound only when a
 legacy row has no hash; a hashed row with a different registered graph fails
 closed.
 
-A parent owns its child's forward execution and rollback. Re-entry resumes the
+A parent owns its child's forward execution and rollback while the parent is
+still actively driving it (`parentDrivesChild` in `storeExecutionCodec.ts`:
+`parent.state === 'running'` for a `running` child, or `running`,
+`compensating`, or unrolled `failed` for a compensating/unrolled child; a
+`waiting` parent does not drive a child). Re-entry resumes the
 claimed child. If the parent died between child persistence and claim persistence,
-it adopts the child by `parentExecutionId` and workflow name. During recovery
+it adopts the child by `parentExecutionId` and workflow name. When a parent is
+already parked in `compensation-stuck`, `recover()` drives a still-`running`
+child independently so the child can finish and allow `resumeCompensation` to
+unwind the parent cleanly. During recovery
 the engine also restores parked signal gates at every nesting depth, including
 when the parent is parked for operator intervention. A timed gate keeps its
 original deadline. A legacy gate lacking a start record uses its stored

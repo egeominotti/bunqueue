@@ -114,7 +114,7 @@ This is the honest picture, and it is the main difference from a replay-based en
 |---|---|
 | A chain of `.step()` nodes | **Resumes** at the node it reached. Completed steps are not re-run. |
 | Loop iterations (`doUntil`, `doWhile`, `forEach`) | **Resume** at the interrupted iteration. Earlier ones are memoised and skipped. |
-| The interrupted step or iteration itself | **Replays**, because it never finished and cannot be assumed done |
+| The interrupted step or iteration itself | **Replays** within its remaining cumulative `retry` budget, because it never finished and cannot be assumed done. When `retry: 1` has no attempts left, recovery fails the step with a clear diagnostic rather than exceeding the retry bound. |
 | A `branch` path or `parallel` group | **Resumes unfinished records.** The chosen branch is journaled and completed inner steps are skipped; work left running can replay. |
 | Compensations | **Resume.** A reversal with a persisted terminal outcome is skipped; one interrupted before that write can replay. |
 | `waitFor` gates | **Survive.** A signal persisted before a crash is still there, and the remaining timeout is reconstructed. |

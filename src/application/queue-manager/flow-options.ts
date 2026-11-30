@@ -29,17 +29,23 @@ export class QueueManagerFlowOptions extends QueueManagerFlowFailures {
     const parentId = childJob.parentId;
     if (!parentId) return;
     const parentJob = await this.getJob(parentId);
-    if (!parentJob || this.jobIndex.get(parentId)?.type !== 'queue') return;
+    if (!parentJob || this.jobIndex.get(parentId)?.type !== 'queue') {
+      if (String(parentId) !== 'pending') this.storage?.deleteFlowFailure(parentId, childJob.id);
+      return;
+    }
 
     const childKey = `${childJob.queue}:${childJob.id}`;
-    const existing = this.failedChildrenValues.get(parentId) ?? {};
-    existing[childKey] = error ?? 'unknown error';
-    this.failedChildrenValues.set(parentId, existing);
-
     const index = shardIndex(parentJob.queue);
     let releasedDependencies: JobId[] = [];
+    let updated = false;
     await withWriteLock(this.shardLocks[index], () => {
-      if (this.jobIndex.get(parentId)?.type !== 'queue') return;
+      if (this.jobIndex.get(parentId)?.type !== 'queue') {
+        this.storage?.deleteFlowFailure(parentId, childJob.id);
+        return;
+      }
+      const existing = this.failedChildrenValues.get(parentId) ?? {};
+      existing[childKey] = error ?? 'unknown error';
+      this.failedChildrenValues.set(parentId, existing);
       const shard = this.shards[index];
       if (
         shard.waitingDeps.get(parentId) !== parentJob &&
@@ -53,7 +59,9 @@ export class QueueManagerFlowOptions extends QueueManagerFlowFailures {
       }
       (parentJob as { dependsOn: JobId[] }).dependsOn = [];
       this.storage?.updateFlowParentResolution(parentJob);
+      updated = true;
     });
+    if (!updated) return;
     this.releaseCompletionPins(releasedDependencies);
     await this.promoteParentAfterChildFailure(parentId, parentJob, index);
   }
@@ -121,20 +129,25 @@ export class QueueManagerFlowOptions extends QueueManagerFlowFailures {
     const parentId = childJob.parentId;
     if (!parentId) return;
     const parentJob = await this.getJob(parentId);
-    if (!parentJob || this.jobIndex.get(parentId)?.type !== 'queue') return;
-
-    if (storeIgnored) {
-      const childKey = `${childJob.queue}:${childJob.id}`;
-      const existing = this.ignoredChildrenFailures.get(parentId) ?? {};
-      existing[childKey] = error ?? 'unknown error';
-      this.ignoredChildrenFailures.set(parentId, existing);
+    if (!parentJob || this.jobIndex.get(parentId)?.type !== 'queue') {
+      if (String(parentId) !== 'pending') this.storage?.deleteFlowFailure(parentId, childJob.id);
+      return;
     }
 
     const index = shardIndex(parentJob.queue);
     let readyToPromote = false;
     let releasedDependency: JobId | null = null;
     await withWriteLock(this.shardLocks[index], () => {
-      if (this.jobIndex.get(parentId)?.type !== 'queue') return;
+      if (this.jobIndex.get(parentId)?.type !== 'queue') {
+        this.storage?.deleteFlowFailure(parentId, childJob.id);
+        return;
+      }
+      if (storeIgnored) {
+        const childKey = `${childJob.queue}:${childJob.id}`;
+        const existing = this.ignoredChildrenFailures.get(parentId) ?? {};
+        existing[childKey] = error ?? 'unknown error';
+        this.ignoredChildrenFailures.set(parentId, existing);
+      }
       const shard = this.shards[index];
       if (shard.waitingDeps.get(parentId) !== parentJob) return;
       const dependencyIndex = parentJob.dependsOn.indexOf(childJob.id);

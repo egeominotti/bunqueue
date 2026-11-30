@@ -17,9 +17,11 @@ export abstract class SqliteFlows extends SqliteMutations {
   updateFlowLink(
     child: Job,
     parent: Job,
-    parentState: 'waiting-children' | 'waiting' | 'prioritized' | 'delayed'
+    parentState: 'waiting-children' | 'waiting' | 'prioritized' | 'delayed',
+    completionPins?: readonly JobId[]
   ): void {
-    this.commitFlowLink(child, parent, parentState, { type: 'update' });
+    const admission = completionPins?.length ? { completionPins } : undefined;
+    this.commitFlowLink(child, parent, parentState, { type: 'update' }, admission);
   }
 
   commitFlowLink(
@@ -29,7 +31,7 @@ export abstract class SqliteFlows extends SqliteMutations {
     mode: FlowLinkWriteMode,
     admission?: DurableAdmissionMetadata
   ): void {
-    if (mode.type === 'update' && admission !== undefined) {
+    if (mode.type === 'update' && admission?.retireGenerationId !== undefined) {
       throw new Error('Durable admission metadata requires an inserting flow-link mode');
     }
     this.writeBuffer.setPendingState(parent.id, parentState);
@@ -72,6 +74,8 @@ export abstract class SqliteFlows extends SqliteMutations {
       });
       transaction();
     });
+    if (mode.type === 'replace') this.writeBuffer.removePending(mode.previousJobId);
+    if (mode.type !== 'update') this.writeBuffer.removePending(child.id);
     this.finalizeAdmissionMetadata(admission);
   }
 

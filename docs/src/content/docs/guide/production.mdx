@@ -65,7 +65,7 @@ What bunqueue guarantees around those edges:
   If the job's processing `timeout` already finalized that generation, the
   ACK/FAIL is instead an explicit idempotent no-op. Two generations can never
   both complete the same job.
-- Re-adding a custom `jobId` returns its unfinished generation while ownership is retained. Memory/SQLite use a bounded cache (50,000 IDs by default), so eviction can end this protection while a job is still live; PostgreSQL checks live identity in the database. See [Custom-ID limits](/guide/queue/deduplication/#custom-id-limits). After completion or DLQ, the ID may create a fresh job. Reconcile uncertain admissions before retrying, and retain application-side idempotency keys for external effects.
+- Re-adding a custom `jobId` returns its unfinished generation while live: memory/SQLite check `customIdMap` (50,000-ID default LRU) with authoritative `jobIndex` fallback after cache eviction, and PostgreSQL checks live identity in the database. See [Custom-ID limits](/guide/queue/deduplication/#custom-id-limits). After completion or DLQ, the ID may create a fresh job. Reconcile uncertain admissions before retrying, and retain application-side idempotency keys for external effects.
 - Duplicate ACKs are harmless.
 
 <Aside type="caution" title="What you must do">

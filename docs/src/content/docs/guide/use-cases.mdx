@@ -708,9 +708,9 @@ support that design:
 - On SQLite, `durable: true` skips the 10ms write buffer and writes the job
   before `add()` returns. PostgreSQL admissions are already transactional and
   do not use that buffer.
-- `jobId` suppresses repeat adds while live ownership is retained. Memory/SQLite
-  use a bounded cache (50,000 IDs by default); eviction can end protection before
-  completion. PostgreSQL checks the database. See [Custom-ID limits](/guide/queue/deduplication/#custom-id-limits).
+- `jobId` suppresses repeat adds while the generation is live: memory/SQLite
+  check `customIdMap` with authoritative `jobIndex` fallback after cache
+  eviction, and PostgreSQL checks the database. See [Custom-ID limits](/guide/queue/deduplication/#custom-id-limits).
   Use an application/provider idempotency key regardless: retries or lease
   recovery can replay an external effect after it completed but before ACK.
 

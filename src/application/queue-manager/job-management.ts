@@ -87,10 +87,10 @@ export class QueueManagerJobManagement extends QueueManagerConfiguration {
       let moved: boolean;
       if (location?.type === 'queue') {
         moved = await jobTransitions.changeWaitingDelay(jobId, delay, context);
+        if (moved) lockMgr.releaseLock(jobId, lockContext, token);
       } else {
-        moved = await jobMgmt.moveJobToDelayed(jobId, delay, context);
+        moved = await jobMgmt.moveJobToDelayed(jobId, delay, context, token);
       }
-      if (moved) lockMgr.releaseLock(jobId, lockContext, token);
       return moved;
     } finally {
       this.syncJobTimeout(jobId);
@@ -101,12 +101,11 @@ export class QueueManagerJobManagement extends QueueManagerConfiguration {
     try {
       const lockContext = this.contextFactory.getLockContext();
       this.assertLeaseToken(jobId, token, lockContext);
-      const moved = await jobTransitions.moveActiveToWait(
+      return await jobTransitions.moveActiveToWait(
         jobId,
-        this.contextFactory.getJobMgmtContext()
+        this.contextFactory.getJobMgmtContext(),
+        token
       );
-      if (moved) lockMgr.releaseLock(jobId, lockContext, token);
-      return moved;
     } finally {
       this.syncJobTimeout(jobId);
     }
@@ -124,12 +123,11 @@ export class QueueManagerJobManagement extends QueueManagerConfiguration {
     try {
       const lockContext = this.contextFactory.getLockContext();
       this.assertLeaseToken(jobId, token, lockContext);
-      const moved = await jobTransitions.moveToWaitingChildren(
+      return await jobTransitions.moveToWaitingChildren(
         jobId,
-        this.contextFactory.getJobMgmtContext()
+        this.contextFactory.getJobMgmtContext(),
+        token
       );
-      if (moved) lockMgr.releaseLock(jobId, lockContext, token);
-      return moved;
     } finally {
       this.syncJobTimeout(jobId);
     }
@@ -151,7 +149,7 @@ export class QueueManagerJobManagement extends QueueManagerConfiguration {
   async discard(jobId: JobId, token?: string): Promise<boolean> {
     try {
       this.assertLeaseToken(jobId, token, this.contextFactory.getLockContext());
-      return await jobMgmt.discardJob(jobId, this.contextFactory.getJobMgmtContext());
+      return await jobMgmt.discardJob(jobId, this.contextFactory.getJobMgmtContext(), token);
     } finally {
       this.syncJobTimeout(jobId);
     }

@@ -8,6 +8,7 @@ import { maxOf, minOf } from '../../shared/arrays';
 import type { Job, JobId } from '../../domain/types/job';
 import type { PostgresCounts } from '../../infrastructure/persistence/postgres';
 import { PostgresQueueManagerGroupQueries } from './groupQueries';
+import { waitForPostgresJobCompletion } from './waitCompletion';
 
 function jobCounts(
   counts: PostgresCounts,
@@ -70,21 +71,17 @@ export class PostgresQueueManagerQueries extends PostgresQueueManagerGroupQuerie
     return (await this.getCompletionAsync(jobId)).result;
   }
 
-  override async waitForJobCompletion(jobId: JobId, timeoutMs: number): Promise<boolean> {
-    const controller = new AbortController();
-    const waiting = super.waitForJobCompletion(jobId, timeoutMs, controller.signal);
-    try {
-      const completed = (await this.getCompletionAsync(jobId)).found;
-      return completed || (await waiting);
-    } finally {
-      controller.abort();
-    }
+  override waitForJobCompletion(jobId: JobId, timeoutMs: number, signal?: AbortSignal) {
+    const register = (id: JobId, ms: number, waitSignal: AbortSignal) =>
+      super.waitForJobCompletion(id, ms, waitSignal);
+    return waitForPostgresJobCompletion(this, register, jobId, timeoutMs, signal);
   }
 
-  /** Reads the completion tombstone; `_signal` is ignored, as by `waitForJobCompletion`. */
-  override async waitForJobResult(jobId: JobId, timeoutMs: number, _signal?: AbortSignal) {
-    const completed = await this.waitForJobCompletion(jobId, timeoutMs);
-    return { completed, result: completed ? await this.getResultAsync(jobId) : undefined };
+  override waitForJobResult(jobId: JobId, timeoutMs: number, signal?: AbortSignal) {
+    return this.waitForJobCompletion(jobId, timeoutMs, signal).then(async (completed) => ({
+      completed,
+      result: completed ? await this.getResultAsync(jobId) : undefined,
+    }));
   }
 
   override async getChildrenValues(parentJobId: JobId): Promise<Record<string, unknown>> {

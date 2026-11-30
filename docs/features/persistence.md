@@ -1,6 +1,6 @@
 # Persistence (SQLite, WriteBuffer, ReadThrough)
 
-> **Category:** Infrastructure · **Source:** `src/infrastructure/persistence/sqlite.ts`, `src/infrastructure/persistence/sqlite/` (including `jobLifecycle.ts`, `completed.ts`, and `telemetryWrites.ts`), `src/infrastructure/persistence/types/`, `src/infrastructure/persistence/sqliteBatch.ts` (compatibility facade), `src/infrastructure/persistence/batchInsert.ts`, `src/infrastructure/persistence/writeBuffer.ts`, `src/infrastructure/persistence/writeBufferPending.ts`, `src/infrastructure/persistence/schema.ts`, `src/infrastructure/persistence/migrations.ts`, `src/infrastructure/persistence/sqliteMigration.ts`, `src/infrastructure/persistence/legacyNameMigration.ts`, `src/infrastructure/persistence/statements.ts`, `src/infrastructure/persistence/sqliteSerializer.ts`
+> **Category:** Infrastructure · **Source:** `src/infrastructure/persistence/sqlite.ts`, `src/infrastructure/persistence/sqlite/` (including `jobLifecycle.ts`, `completed.ts`, `removeUnprocessedSql.ts`, and `telemetryWrites.ts`), `src/infrastructure/persistence/types/`, `src/infrastructure/persistence/sqliteBatch.ts` (compatibility facade), `src/infrastructure/persistence/batchInsert.ts`, `src/infrastructure/persistence/writeBuffer.ts`, `src/infrastructure/persistence/writeBufferPending.ts`, `src/infrastructure/persistence/schema.ts`, `src/infrastructure/persistence/migrations.ts`, `src/infrastructure/persistence/sqliteMigration.ts`, `src/infrastructure/persistence/legacyNameMigration.ts`, `src/infrastructure/persistence/statements.ts`, `src/infrastructure/persistence/sqliteSerializer.ts`
 
 ## Purpose
 
@@ -120,7 +120,8 @@ Key methods (real signatures):
   a scalar result-bearing ACK loop in one transaction; see below),
   `settleCompletionWrite(error)`,
   `markFailed(job, error)`, `updateForRetry(job)`, `updateJobData(jobId, data)`,
-  `updateRunAt(jobId, runAt)` (persists moveToDelayed/changeDelay, re-deriving
+  `updateRunAt(jobId, runAt)` and `updateRunAtBatch(jobIds, runAt)` (persist
+  moveToDelayed/changeDelay/promote/promoteJobs inside `shardLocks`, re-deriving
   `state` from `run_at`), `updateJobChildrenIds(jobId, childrenIds)`,
   `clearJobUniqueKey(jobId)`, `deleteJob(jobId)`.
 - Queue destruction: `deleteJobsForQueue(queue, postDeleteReferences, limit)`
@@ -128,10 +129,14 @@ Key methods (real signatures):
   proofs, telemetry, and queue/group state, while reconciling proof pins to the
   post-obliterate dependency set. It then removes only that queue's pending
   buffered inserts and does not build an unbounded historical job-ID list.
-- Flow transactions: `commitFailedJob(jobId, dlqEntry, flowFailure)`,
-  `updateFlowLink(child, parent, state)`, `removeFlowLink(child, parent, state)`,
-  `updateFlowParentResolution(parent)`, `saveFlowFailure(record)`,
-  `loadFlowFailures()`, `deleteFlowFailure(parentId, childId?)`. The last runs on
+- Flow transactions: `commitFailedJob(jobId, dlqEntry, flowFailure)` (also used
+  by `discardJob`, clearing parent-owned `flow_failures` atomically alongside
+  the DLQ insert and `jobs` delete), `insertFlowJobsBatch(jobs)`,
+  `commitRemoveUnprocessedChildren(input)` (`sqlite/removeUnprocessedSql.ts`),
+  `pinDependencyCompletionsBatch(ids)`,
+  `updateFlowLink(child, parent, state, completionPins?)`,
+  `removeFlowLink(child, parent, state)`, `updateFlowParentResolution(parent)`,
+  `saveFlowFailure(record)`, `loadFlowFailures()`, `deleteFlowFailure(parentId, childId?)`. The last runs on
   every single-job completion and failure, so it uses `db.query()` (compiled
   once per connection) rather than `db.prepare()` (compiled on every call).
 - Removed-completion evidence (`persistence/sqlite/records.ts:147-186`):
@@ -172,7 +177,7 @@ isProtected?)` returns committed `{ jobId, queue }` ownership records;
 and the batch callback/result types from `types/batch.ts`:
 
 - `class BatchInsertManager`: `insertJobsBatch(jobs: Job[]): BatchInsertResult` (never throws).
-- `class WriteBuffer`: `add`, `addBatch`, explicit `flush(): number`, backoff-aware `flushIfReady(): number`, `hasPending(id)`, `getPendingJob(s)`, `setPendingState`, `removePending(id)`, `pendingCount`, `stop()`, `stopGracefully(timeoutMs=5000): Promise<number>`, `getRetryState()`.
+- `class WriteBuffer`: `add`, `addBatch`, explicit `flush(): number`, backoff-aware `flushIfReady(): number`, `hasPending(id)`, `getPendingJob(s)`, `setPendingState`, `updatePending(id, mutator)`, `removePending(id)`, `pendingCount`, `stop()`, `stopGracefully(timeoutMs=5000): Promise<number>`, `getRetryState()`, plus `onFlushSuccess` callback used by `SqliteState` to clear `_diskFull` once buffered writes actually commit.
 - Types: `BatchInsertResult { transient: Job[]; conflicts: Job[]; error?: Error }`, `WriteBufferErrorCallback`, `CriticalErrorCallback`.
 
 `sqliteSerializer.ts` exports:
@@ -282,9 +287,12 @@ Buffered write (default path):
 
 Durable write (`durable: true`): bypasses the buffer entirely.
 `insertJobImmediate` in `persistence/sqlite/jobLifecycle.ts` runs the prepared insert
-under `safeWrite`; `insertJobsBatch(jobs, true)` in
-`persistence/sqlite/records.ts` runs the whole batch inside one explicit
-transaction so a mid-batch failure rolls back all rows.
+under `safeWrite` and then calls `writeBuffer.removePending(job.id)` (as do
+`replaceJob`, `transferActiveDedupJob`, and non-update `commitFlowLink`) so a
+stale buffered insert for the same ID cannot later flush and overwrite the
+newer durable row; `insertJobsBatch(jobs, true)` in `persistence/sqlite/records.ts`
+runs the whole batch inside one explicit transaction so a mid-batch failure rolls
+back all rows and then clears pending buffered entries for the committed IDs.
 
 Persistence-sensitive job admission is a two-phase operation coordinated by
 `application/operations/pushAdmission.ts` and
@@ -337,17 +345,25 @@ State transitions and the buffered-lifecycle invariant:
 `updateJobPriority`, `updateJobProgress`, `updateForRetry`, flow-resolution, and delay
 updates attempt `flushIfBuffered(jobId)` (`updateForRetry` stamps the buffered state as
 `'waiting'` and clears `started_at = NULL` while keeping `state = 'waiting'` for recovery
-parity). Lifecycle methods first stamp an
-explicit state on any pending buffer object. Automatic materialization uses
+parity). Lifecycle methods first stamp an explicit state on any pending buffer
+object and synchronize mutated fields onto the pending buffered job via
+`writeBuffer.updatePending` (`IndexedPriorityQueue.reinsert` likewise updates
+counters before mutating the job object in place instead of cloning, keeping
+pending buffer references aligned). Automatic materialization uses
 `flushIfReady`, so a scheduled retry backoff is never bypassed merely because
 the job is pulled, ACKed, promoted, parked, or requeued. If the INSERT remains
-buffered and the SQL `UPDATE` matches zero rows, its eventual upsert carries
-the current state and execution fields rather than resurrecting the original
-waiting state. This remains correct even after the bounded timeline is full.
+buffered and the SQL `UPDATE`/`DELETE` matches zero rows, `safeWrite` keeps
+`_diskFull` intact (only a committed row change or `WriteBuffer.onFlushSuccess`
+clears `_diskFull`), and the buffer's eventual upsert carries the updated state
+and fields rather than resurrecting stale values. Removing a pending entry also
+clears any buffered state override (`clearBufferedJobState`). This remains
+correct even after the bounded timeline is full.
 Progress persists the clamped value, effective message, and
 heartbeat in one synchronous update. Priority persistence writes both
 `priority` and the effective `lifo` tie-break so recovery reconstructs the same
-heap order. `moveActiveToWait` also uses `updateRunAt`, clearing the persisted
+heap order. `promoteJob` and `promoteJobs` persist `updateRunAt`/`updateRunAtBatch`
+inside `shardLocks` so concurrent `changeDelay` cannot diverge RAM from SQLite.
+`moveActiveToWait` also uses `updateRunAt`, clearing the persisted
 active marker so restart recovery cannot treat a manual requeue as a crash.
 `markReleased(job)` does the same for a job a disconnecting client gives back
 (`releaseJobToQueue`) or a pull handoff restores (`requeueJob`): it stamps and
@@ -477,8 +493,11 @@ recent/pinned RAM tiers. This order also survives a deployment that lowers
 a crash may leave it beside an `active` job. Structured start, phase-progress,
 and completion diagnostics are emitted at debug level on stderr before listeners
 bind, keeping normal command stdout machine-readable.
-Recovery restores stall/DLQ policies before classifying interrupted active
-jobs, then repeatedly reads active jobs from offset zero. Every handled active
+Recovery restores stall/DLQ policies and loads `dlqJobIds` before classifying
+interrupted active or pending jobs, skipping any pending `jobs` row whose ID is
+already present in `dlq` and deleting only that stale `jobs` row via
+`deleteStaleJobRow` (without touching DLQ-owned `job_results` or `flow_failures`)
+so a legacy/split-crash database can never resurrect a DLQ job. Active recovery repeatedly reads active jobs from offset zero. Every handled active
 row leaves `state='active'`, so advancing an offset over that shrinking result
 would skip rows. Each interrupted active job increments `attempts` and
 persisted `stall_count`; reaching either bound is terminal. Pending pages use

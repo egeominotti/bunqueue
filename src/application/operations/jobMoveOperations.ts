@@ -6,14 +6,20 @@ import type { Job, JobId } from '../../domain/types/job';
 import { EventType } from '../../domain/types/queue';
 import { processingShardIndex, shardIndex } from '../../shared/hash';
 import { withWriteLock } from '../../shared/lock';
-import { releaseClaimedJobOwnership } from './jobClaim';
+import {
+  assertProcessingLease,
+  clearJobLeaseTracking,
+  getStallRetryTokens,
+  releaseClaimedJobOwnership,
+} from './jobClaim';
 import type { JobManagementContext } from './jobManagement';
 
 /** Move active job back to delayed. */
 export async function moveJobToDelayed(
   jobId: JobId,
   delay: number,
-  ctx: JobManagementContext
+  ctx: JobManagementContext,
+  token?: string
 ): Promise<boolean> {
   const location = ctx.jobIndex.get(jobId);
   if (location?.type !== 'processing') return false;
@@ -22,6 +28,7 @@ export async function moveJobToDelayed(
   const job = await withWriteLock(ctx.processingLocks[procIdx], () => {
     const claimed = ctx.processingShards[procIdx].get(jobId);
     if (claimed) {
+      assertProcessingLease(jobId, claimed, token, ctx.jobLocks);
       ctx.processingShards[procIdx].delete(jobId);
       releaseClaimedJobOwnership(jobId, ctx);
     }
@@ -75,14 +82,16 @@ function commitDiscardToDlq(
   if (job.customId && ctx.customIdMap.get(job.customId) === jobId) {
     ctx.customIdMap.delete(job.customId);
   }
-  // SQLite writes are synchronous. Keeping them in this critical section
-  // prevents a concurrent permanent removal from racing a late DLQ insert.
-  ctx.storage?.saveDlqEntry(dlqEntry);
-  ctx.storage?.deleteJob(jobId);
+  // Single SQLite transaction prevents SIGKILL from splitting DLQ insert and jobs delete (P5-1).
+  ctx.storage?.commitFailedJob(jobId, dlqEntry, null);
 }
 
 /** Discard a waiting or active job to the DLQ. */
-export async function discardJob(jobId: JobId, ctx: JobManagementContext): Promise<boolean> {
+export async function discardJob(
+  jobId: JobId,
+  ctx: JobManagementContext,
+  token?: string
+): Promise<boolean> {
   const location = ctx.jobIndex.get(jobId);
   if (!location) return false;
 
@@ -96,9 +105,25 @@ export async function discardJob(jobId: JobId, ctx: JobManagementContext): Promi
       ) {
         return false;
       }
+      const lock = ctx.jobLocks.get(jobId);
+      if (lock) {
+        if (!token || lock.token !== token) {
+          throw new Error(
+            !token
+              ? `Lock token required for job ${jobId}`
+              : `Invalid or expired lock token for job ${jobId}`
+          );
+        }
+      } else {
+        const stallToken = getStallRetryTokens(ctx.jobLocks).get(jobId);
+        if (stallToken && token && token !== stallToken) {
+          throw new Error(`Invalid or expired lock token for job ${jobId}`);
+        }
+      }
       const shard = ctx.shards[location.shardIdx];
       const removed = shard.queues.get(location.queueName)?.remove(jobId) ?? null;
       if (!removed) return false;
+      clearJobLeaseTracking(jobId, ctx.jobLocks);
       shard.decrementQueued(jobId);
       shard.removeFromTemporalIndex(jobId);
       if (removed.uniqueKey) {
@@ -115,6 +140,7 @@ export async function discardJob(jobId: JobId, ctx: JobManagementContext): Promi
   const job = await withWriteLock(ctx.processingLocks[procIdx], () => {
     const claimed = ctx.processingShards[procIdx].get(jobId) ?? null;
     if (claimed) {
+      assertProcessingLease(jobId, claimed, token, ctx.jobLocks);
       ctx.processingShards[procIdx].delete(jobId);
       releaseClaimedJobOwnership(jobId, ctx);
     }

@@ -188,6 +188,7 @@ export async function claimPostgresJobs(
         now,
         groupOptions,
         groupSequence,
+        includeGroups: hasGroups,
       });
       if (state.rateLimit !== null && claimed.length > 0) {
         await tx`

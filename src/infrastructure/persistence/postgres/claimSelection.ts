@@ -171,16 +171,17 @@ export async function selectPostgresClaimCandidates(
     now: number;
     capacity: number;
     options?: GroupPullOptions;
+    includeGroups?: boolean;
   }
 ): Promise<PostgresJobRow[]> {
-  const { queue, now, capacity, options } = input;
+  const { queue, now, capacity, options, includeGroups } = input;
   const affinity = options && 'affinity' in options ? options.affinity : undefined;
   const ungrouped =
     typeof affinity === 'string'
       ? []
       : await selectUngroupedCandidates(tx, ctx, queue, now, capacity);
   if (ungrouped.length >= capacity) return ungrouped;
-  if (affinity === null) return ungrouped;
+  if (includeGroups === false || affinity === null) return ungrouped;
   const grouped = await selectGroupedCandidates(tx, ctx, {
     queue,
     now,

@@ -68,6 +68,7 @@ export async function unwind(pass: UnwindPass, runChild: ChildUnwind): Promise<v
     try {
       if (action.kind === 'unwind-child') {
         await unwindChild({
+          parentId: exec.id,
           record,
           store,
           emitter,
