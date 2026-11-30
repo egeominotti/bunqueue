@@ -22,6 +22,7 @@ export interface ParentLinkPlan {
   readonly linkedParent: Job;
   readonly parentMembership: ParentMembership;
   readonly childFinished: boolean;
+  readonly completionPins: readonly JobId[];
 }
 
 function recordData(value: unknown): Record<string, unknown> {
@@ -100,6 +101,10 @@ export function prepareParentLink(
   ) {
     timeline.push({ state: 'waiting-children', timestamp: now });
   }
+  const parentWaitsDeps = !childFinished || membership === 'waiting-deps';
+  const completionPins = parentWaitsDeps
+    ? [...new Set(dependsOn)].filter((id) => ctx.depCompletions?.has(id) ?? false)
+    : [];
   return {
     child,
     parent,
@@ -116,6 +121,7 @@ export function prepareParentLink(
     },
     parentMembership: membership,
     childFinished,
+    completionPins,
   };
 }
 
@@ -144,6 +150,7 @@ export function commitParentLink(plan: ParentLinkPlan, ctx: PushContext): void {
       parentShard.waitingDeps.set(parent.id, parent);
     }
     parentShard.registerDependencies(parent.id, linkedParent.dependsOn);
+    for (const id of plan.completionPins) ctx.depCompletions?.pin(id);
   }
 
   ctx.dependencyResults.registerConsumer(parent.id, linkedParent.dependsOn);
@@ -162,6 +169,17 @@ export function parentLinkState(
   return plan.parent.priority > 0 ? 'prioritized' : 'waiting';
 }
 
+function mergeAdmissionPins(
+  admission: DurableAdmissionMetadata | undefined,
+  pins: readonly JobId[]
+): DurableAdmissionMetadata | undefined {
+  if (pins.length === 0) return admission;
+  const merged = admission?.completionPins
+    ? [...new Set([...admission.completionPins, ...pins])]
+    : [...pins];
+  return admission ? { ...admission, completionPins: merged } : { completionPins: merged };
+}
+
 function persistLink(
   plan: ParentLinkPlan,
   ctx: PushContext,
@@ -173,7 +191,7 @@ function persistLink(
     plan.linkedParent,
     parentLinkState(plan),
     mode,
-    admission
+    mergeAdmissionPins(admission, plan.completionPins)
   );
 }
 

@@ -11,7 +11,20 @@ import {
   DEFAULT_LOCK_TTL,
 } from '../domain/types/job';
 import { detachClientJob } from './clientOwnership';
+import {
+  clearJobLeaseTracking,
+  getExpiredJobLocks,
+  getStallRetryTokens,
+} from './operations/jobClaim';
 import type { LockContext } from './types';
+
+function activeLockedJob(jobId: JobId, lock: JobLock, ctx: LockContext) {
+  const loc = ctx.jobIndex.get(jobId);
+  if (loc?.type !== 'processing') return null;
+  const job = ctx.processingShards[loc.shardIdx].get(jobId);
+  if (!job || isLeaseFromEarlierGeneration(job, lock)) return null;
+  return job;
+}
 
 /**
  * Create a lock for a job when it's pulled for processing.
@@ -34,8 +47,10 @@ export function createLock(
     // Stall retry deliberately leaves the previous lease as a stale-outcome
     // guard. Once that job is pulled again, replace the lease and detach the
     // old connection before the new connection registers ownership.
-    ctx.jobLocks.delete(jobId);
+    clearJobLeaseTracking(jobId, ctx.jobLocks);
     detachClientJob(jobId, ctx);
+  } else {
+    clearJobLeaseTracking(jobId, ctx.jobLocks);
   }
 
   const lock = createJobLock(jobId, owner, ttl);
@@ -51,6 +66,7 @@ export function verifyLock(jobId: JobId, token: string, ctx: LockContext): boole
   const lock = ctx.jobLocks.get(jobId);
   if (!lock) return false;
   if (lock.token !== token) return false;
+  if (!activeLockedJob(jobId, lock, ctx)) return false;
   if (isLockExpired(lock)) return false;
   return true;
 }
@@ -68,21 +84,18 @@ export function renewJobLock(
   const lock = ctx.jobLocks.get(jobId);
   if (!lock) return false;
   if (lock.token !== token) return false;
+  const job = activeLockedJob(jobId, lock, ctx);
+  if (!job) return false;
   if (isLockExpired(lock)) {
-    // Lock already expired, remove it
+    // Remove from active jobLocks (preserving getLockInfo === null) while retaining
+    // in expiredJobLocks so checkExpiredLocks still reclaims it and fencing holds.
     ctx.jobLocks.delete(jobId);
+    getExpiredJobLocks(ctx.jobLocks).set(jobId, lock);
     return false;
   }
 
   renewLock(lock, newTtl);
-
-  // Also update lastHeartbeat on the job (for legacy stall detection compatibility)
-  const loc = ctx.jobIndex.get(jobId);
-  if (loc?.type === 'processing') {
-    const job = ctx.processingShards[loc.shardIdx].get(jobId);
-    if (job) job.lastHeartbeat = Date.now();
-  }
-
+  job.lastHeartbeat = Date.now();
   return true;
 }
 
@@ -108,15 +121,21 @@ export function renewJobLockBatch(
  * Should be called by ACK/FAIL operations.
  */
 export function releaseLock(jobId: JobId, ctx: LockContext, token?: string): boolean {
-  const lock = ctx.jobLocks.get(jobId);
-  if (!lock) return true; // No lock to release
+  const expiredLocks = getExpiredJobLocks(ctx.jobLocks);
+  const lock = ctx.jobLocks.get(jobId) ?? expiredLocks.get(jobId);
+  if (!lock) {
+    const stallToken = getStallRetryTokens(ctx.jobLocks).get(jobId);
+    if (stallToken && token && stallToken !== token) return false;
+    clearJobLeaseTracking(jobId, ctx.jobLocks);
+    return true;
+  }
 
   // If token provided, verify it matches
   if (token && lock.token !== token) {
     return false;
   }
 
-  ctx.jobLocks.delete(jobId);
+  clearJobLeaseTracking(jobId, ctx.jobLocks);
   return true;
 }
 

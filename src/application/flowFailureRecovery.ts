@@ -84,12 +84,17 @@ function failParent(
   }
   shard.waitingChildren.delete(parent.id);
   const queued = shard.getQueue(parent.queue).remove(parent.id);
-  if (queued) shard.decrementQueued(parent.id);
+  if (queued) {
+    shard.decrementQueued(parent.id);
+    shard.removeFromTemporalIndex(parent.id);
+  }
   const message = failedByChildMessage(String(childId), error);
   const entry = shard.addToDlq(parent, FailureReason.Unknown, message);
   const flowFailure = flowFailureRecord(parent, message);
   ctx.storage.commitFailedJob(parent.id, entry, flowFailure);
   ctx.jobIndex.set(parent.id, { type: 'dlq', queueName: parent.queue });
+  ctx.failedChildrenValues.delete(parent.id);
+  ctx.ignoredChildrenFailures.delete(parent.id);
   ctx.dependencyResults.releaseConsumer(parent.id);
   return flowFailure;
 }
@@ -105,7 +110,10 @@ export function recoverFlowFailures(ctx: FlowFailureRecoveryContext): void {
     const record = records[position];
     const parent = findQueuedJob(ctx, record.parentId);
     if (!parent) {
-      if (ctx.jobIndex.get(record.parentId)?.type !== 'queue') {
+      if (
+        String(record.parentId) !== 'pending' &&
+        ctx.jobIndex.get(record.parentId)?.type !== 'queue'
+      ) {
         ctx.storage.deleteFlowFailure(record.parentId, record.childId);
       }
       continue;

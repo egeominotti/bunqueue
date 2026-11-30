@@ -118,7 +118,9 @@ separate terminal writes, generation retention, and reads; and
 `getJobs(ids)` (`getPostgresJobs` in `queries.ts`) is a set lookup with no
 `ORDER BY`: duplicate IDs collapse, missing IDs are absent, and rows come back in
 plan order (index order or heap order), not in input order. Its callers index the
-result by ID.
+result by ID. Shared dependency-lock helpers live in `postgres/dependencyLocks.ts`,
+and `postgres-queue-manager/waitCompletion.ts` isolates PostgreSQL `WaitJob`
+waiting and abort handling.
 The high-volume path is split further: `batchAdmission.ts`, `claimSelection.ts`,
 `claimBatch.ts`, `batchCompletion.ts`, `batchEvents.ts`, and
 `completionEvents.ts` keep candidate selection, bulk SQL, event retention, and
@@ -133,7 +135,12 @@ directly without argument spreading and bounds-checks every bucket index against
 `removePostgresChildDependency` (`relationships.ts`) requires `parentRow.state === 'waiting-children'`
 before unlinking (preventing resurrection of active, completed, or failed parents),
 deletes matching `bunqueue_flow_failures`, and records an `updated` event for the
-detached child. `changePostgresPriority` and `changePostgresDelay` (`mutations.ts`)
+detached child. `movePostgresJobToWaitingChildren` (`mutations.ts`) persists
+`manuallyParked = true` so `promotePostgresCompletionConsumers` and
+`repairResolvedPostgresDependencyConsumers` (`dependencyPromotion.ts`)
+do not immediately re-promote a manually parked parent on the next claim;
+`updatePostgresJobParent` clears `manuallyParked` when attaching an unfinished
+child so the parent wakes normally once that child finishes. `changePostgresPriority` and `changePostgresDelay` (`mutations.ts`)
 keep ready states (`waiting`/`prioritized`/`delayed`) for already-promoted jobs with
 `dependsOn`, and `retryPostgresTerminalJob` (`destructiveMutations.ts`) locks both the
 job and its dependency-completion identities via `lockPostgresDependencyCompletions`
@@ -320,21 +327,18 @@ while memory and SQLite delegate to their existing synchronous result lookup.
 A `WaitJob` hold waits through `QueueManager.waitForJobResult`; on memory and
 SQLite it answers with the result carried by the waking `completed` event (a
 job removed on completion keeps no result to read), while the PostgreSQL
-manager overrides it to keep its `waitForJobCompletion` followed by the
-completion-record read, so its behavior is unchanged. The override accepts the
-base's optional `signal` for signature parity and ignores it, as the
-`waitForJobCompletion` override does (WaitJob passes none): the wait ends on
-completion or after `timeoutMs`. WaitJob on the ID of a completed job removed by
-`Cancel` finds no row but finds the tombstone, so it answers `completed: true`
-with no result (memory and SQLite answer `Job not found`). This also holds when
-the job's `completed` event reaches the broker only after the `Cancel`: events
-are delivered after their commit, so any broker's stream, including the stream
-of the broker that made the ACK, can deliver that event once a later Cancel has
-committed. WaitJob subscribes to the
-`completed` event before its first read; on PostgreSQL a captured event answers
-from the completion record (`capturedCompletionResult` in `state.ts`), never
-from the event's data, which still carries the removed result (issue #162,
-`test/postgres-waitjob-cancel-stale-result.test.ts`).
+manager delegates to `waitForPostgresJobCompletion` (`waitCompletion.ts`), which
+honors the optional `AbortSignal` to unblock cancelled callers promptly and
+re-checks authoritative completion records after every `completed` event.
+WaitJob on the ID of a completed job removed by `Cancel` finds no row but finds
+the tombstone, so it answers `completed: true` with no result (memory and SQLite
+answer `Job not found`). When a `completed` event arrives without a durable
+completion record, `waitCompletion.ts` also checks authoritative `getJobState`
+and ignores the event if the job is still in a live unfinished state
+(`waiting`/`prioritized`/`delayed`/`waiting-children`/`active`), preventing a
+delayed earlier-generation `completed` event from falsely resolving a retried
+or reused generation. This preserves the issue #162 `Cancel` contract
+(`test/postgres-waitjob-cancel-stale-result.test.ts`).
 For a live PostgreSQL wait, the manager registers its cancellable event waiter
 before rechecking the completion table. This prevents both a result-cache race
 after a remote broker completes the job and the check-before-subscribe gap; the
@@ -372,11 +376,15 @@ not a retention policy for authoritative PostgreSQL rows.
 
 After readiness, durable journal events never directly overwrite local job or
 lease state. A coalescing projection scheduler reloads the current job and, for
-removed rows, its completion tombstone. Per-job generations discard an older
-in-flight read when a direct local claim wins. An authoritative queue refresh
-also supersedes every older per-job projection for that queue immediately before
-installing its MVCC snapshot, so a read started before `obliterate` cannot
-restore a deleted completion result afterward. Completion projections obtain
+removed rows, its completion tombstone. Per-job generations and a monotonic
+queue-refresh `supersedeSeq` discard an older in-flight read or cross-broker
+direct mutation ticket (even when the job's queue was initially absent locally)
+whenever a direct local claim or authoritative queue refresh wins. An
+authoritative queue refresh (`replacePostgresQueueSnapshot`) also supersedes
+every older per-job projection for that queue immediately before installing its
+MVCC snapshot and prunes stale entries from `activeTokens` for any job in that
+queue that is no longer active or has rotated its lease token, so neither a
+stale read nor a remote ACK can leave ghost snapshots or dead tokens behind. Completion projections obtain
 their owning queue from the durable completion row rather than trusting an
 optional request hint. Generation identities are unique for each flight and
 their map entries are reclaimed as soon as refresh or local supersession
@@ -619,10 +627,12 @@ snapshot updates.
 
 A claim first ensures that the queue has a durable `bunqueue_queue_state` row.
 The transaction then takes `FOR SHARE` when pause/rate/concurrency policy is at
-its default, allowing independent claimers to run concurrently while still
-blocking a policy update until their transactions finish. A configured rate or
-concurrency limit retries under `FOR UPDATE`, preserving exact shared capacity
-and rate-window accounting. Paused queues can be rejected under the shared lock.
+its default and no grouped claim is requested, allowing independent ungrouped
+claimers to run concurrently while still blocking a policy update until their
+transactions finish. A configured rate or concurrency limit, or any grouped
+claim (`includeGroups`), takes `FOR UPDATE`, preserving exact shared capacity,
+group concurrency/rate windows, and round-robin cursor accounting. Paused queues
+can be rejected under the shared lock.
 
 Within that lock, a claim:
 
@@ -954,7 +964,10 @@ with `numeric()`, which rejects anything beyond `Number.MAX_SAFE_INTEGER`.
 - A claim (`postgresClaimLeaseUntil`) shortens the requested `lockTtl`
   (`leaseDurationMs` when none is given) to the job's `stallTimeout`, since the job
   must heartbeat within it; a renewal (`postgresLeaseUntil`, ExtendLock or a
-  JobHeartbeat with a duration) grants the requested duration, not shortened to the
+  JobHeartbeat with a positive duration; `JobHeartbeat` with `duration: 0`
+  normalizes to `undefined` in `health.ts` and `postgres-queue-manager/lease.ts`
+  so the default `leaseDurationMs` is preserved rather than clamping to 1 ms)
+  grants the requested duration, not shortened to the
   `stallTimeout`, as on 2.9.10, so a Worker whose heartbeat interval exceeds the
   job's `stallTimeout` keeps its lease. Neither outlives the job's processing
   deadline. A claim's lease is never less than 1 ms; a renewal of a job whose
@@ -1262,8 +1275,13 @@ retain their existing host-clock behavior.
   poll interval beyond the native timer limit (2^31 - 1 ms) is therefore honoured
   instead of ticking every millisecond.
 - `bunqueue_workers` makes worker registration and heartbeat state visible to
-  every broker. `skipIfNoWorker` therefore evaluates the shared registry rather
-  than one process's memory.
+  every broker. `savePostgresWorker` guards updates with
+  `WHERE bunqueue_workers.last_seen <= excluded.last_seen RETURNING id` so a
+  stale broker registration cannot clobber a newer heartbeat from another
+  broker (returning `false` and rolling back local registration when the same
+  `clientId` still matches), while same-broker reconnects update `clientId` and
+  `name` cleanly in `WorkerManager.register`. `skipIfNoWorker` therefore
+  evaluates the shared registry rather than one process's memory.
 - queue pause, rate limit, concurrency, stall and DLQ policies are stored in one
   row per namespace/queue and serialized by row lock.
 - job-log writers and retention operations lock the owning job row, serializing

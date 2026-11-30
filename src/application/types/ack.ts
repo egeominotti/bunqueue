@@ -1,7 +1,7 @@
 import type { Shard } from '../../domain/queue/shard';
 import type { FlowFailureRecord } from '../../domain/types/flow';
 import type { FailureReason } from '../../domain/types/dlq';
-import type { Job, JobId } from '../../domain/types/job';
+import type { Job, JobId, JobLock } from '../../domain/types/job';
 import type { EventType, JobEvent, JobLocation } from '../../domain/types/queue';
 import type { SqliteStorage } from '../../infrastructure/persistence/sqlite';
 import type { RWLock } from '../../shared/lock';
@@ -16,6 +16,7 @@ export interface AckContext {
   shardLocks: RWLock[];
   processingShards: Map<JobId, Job>[];
   processingLocks: RWLock[];
+  jobLocks?: Map<JobId, JobLock>;
   completedJobs: SetLike<JobId>;
   completedJobsData: MapLike<JobId, Job>;
   retiredCronLeaseTokens?: MapLike<JobId, string>;
@@ -87,6 +88,8 @@ export interface BatchContext {
   processingLocks: RWLock[];
   shards: Shard[];
   shardLocks: RWLock[];
+  jobLocks?: Map<JobId, JobLock>;
+  jobIndex?: Map<JobId, JobLocation>;
 }
 
 export interface FinalizeContext {
@@ -134,6 +137,8 @@ export interface FailJobOptions {
   stack?: string[];
   failureReason?: FailureReason;
   removeOnFail?: boolean;
+  leaseToken?: string;
+  enforceLease?: boolean;
   /** Runs synchronously while the exact processing generation is claimed. */
   onClaim?: (job: Job) => void;
 }

@@ -4,7 +4,7 @@
 
 import { Database } from 'bun:sqlite';
 import { pack } from './storeCodec';
-import { SignalCoordinator } from './storeSignals';
+import { SignalCoordinator, type ParkOptions } from './storeSignals';
 import { WaitExpiry, type WaitExpiryOutcome } from './storeWaitExpiry';
 import type {
   Execution,
@@ -14,7 +14,7 @@ import type {
   SignalOutcome,
 } from './types';
 import { clock } from './clock';
-import { decodeExecution, packExecutionMeta } from './storeExecutionCodec';
+import { decodeExecution, packExecutionMeta, parentDrivesChild } from './storeExecutionCodec';
 import { archivedExecutionCount, archiveExecutions, cleanupExecutions } from './storeMaintenance';
 import { ExecutionListing } from './storeListing';
 
@@ -206,8 +206,13 @@ export class WorkflowStore {
    * Record a signal payload and, if the run is parked at a `waitFor`, atomically
    * claim the single resume for this caller.
    */
-  recordSignal(id: string, event: string, payload: unknown): SignalOutcome {
-    return this.signals.record(id, event, payload);
+  recordSignal(
+    id: string,
+    event: string,
+    payload: unknown,
+    shouldResume?: (workflowName: string, currentNodeIndex: number) => boolean
+  ): SignalOutcome {
+    return this.signals.record(id, event, payload, shouldResume);
   }
 
   /**
@@ -223,8 +228,8 @@ export class WorkflowStore {
    * Park a running execution at a `waitFor`, unless the awaited signal has already
    * been recorded (in which case the caller must advance instead).
    */
-  parkForSignal(id: string, event: string): ParkOutcome {
-    return this.signals.park(id, event);
+  parkForSignal(id: string, event: string, options?: ParkOptions): ParkOutcome {
+    return this.signals.park(id, event, options);
   }
 
   /**
@@ -257,8 +262,10 @@ export class WorkflowStore {
     const all = rows.map(decodeExecution);
     return all.filter((execution) => {
       if (execution.state === 'failed' && execution.rollbackStatus !== undefined) return false;
-      if (includeOwnedWaits && execution.state === 'waiting') return true;
-      return !execution.parentExecutionId || this.get(execution.parentExecutionId) === null;
+      if (!execution.parentExecutionId) return true;
+      const parent = this.get(execution.parentExecutionId);
+      if (execution.state === 'waiting') return includeOwnedWaits || parent === null;
+      return !parentDrivesChild(parent, execution);
     });
   }
 

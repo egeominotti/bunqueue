@@ -48,9 +48,10 @@ export async function handleExtendLock(
 ): Promise<Response> {
   const durationError = validateLockDuration(command.duration, 'duration');
   if (durationError) return response.error(durationError, requestId);
+  if (!command.token) return response.error(LOCK_NOT_EXTENDED_ERROR, requestId);
   const success = await context.queueManager.extendLock(
     jobId(command.id),
-    command.token ?? null,
+    command.token,
     command.duration ?? undefined
   );
   return success
@@ -70,9 +71,11 @@ export async function handleExtendLocks(
   }
   let count = 0;
   for (let index = 0; index < command.ids.length; index++) {
+    const token = command.tokens[index];
+    if (!token) continue;
     const success = await context.queueManager.extendLock(
       jobId(command.ids[index]),
-      command.tokens[index] ?? null,
+      token,
       command.durations?.[index] ?? undefined
     );
     if (success) count++;

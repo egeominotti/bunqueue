@@ -11,11 +11,13 @@ import { quarantineCorruptDependsOn, RECOVERY_BATCH_SIZE } from './shared';
 export function recoverPendingJobs(
   ctx: BackgroundContext,
   completionProofs: ReadonlySet<JobId>,
+  dlqJobIds: ReadonlySet<JobId>,
   now: number
 ): void {
   if (!ctx.storage) return;
   let offset = 0;
   const corruptPendingJobs: Job[] = [];
+  const dlqDuplicateIds: JobId[] = [];
 
   while (true) {
     const jobs = ctx.storage.loadPendingJobs(RECOVERY_BATCH_SIZE, offset);
@@ -29,6 +31,11 @@ export function recoverPendingJobs(
     const completedInBatch = ctx.storage.loadCompletedJobIds(requestedDependencies);
 
     for (const job of jobs) {
+      if (dlqJobIds.has(job.id)) {
+        dlqDuplicateIds.push(job.id);
+        ctx.registerQueueName(job.queue);
+        continue;
+      }
       const shardIndexValue = shardIndex(job.queue);
       const shard = ctx.shards[shardIndexValue];
 
@@ -102,5 +109,6 @@ export function recoverPendingJobs(
     if (jobs.length < RECOVERY_BATCH_SIZE) break;
   }
 
+  for (const id of dlqDuplicateIds) ctx.storage.deleteStaleJobRow(id);
   for (const job of corruptPendingJobs) quarantineCorruptDependsOn(ctx, job);
 }

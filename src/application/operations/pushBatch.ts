@@ -33,13 +33,10 @@ import {
 } from './pushDeduplication';
 import { withPushWriteLocks } from './pushLocks';
 import { emitWaitingChildrenAdmission } from './pushInsert';
-
-interface PendingInsert {
-  job: Job;
-  durable: boolean;
-  storageHandled: boolean;
-  superseded: boolean;
-}
+import {
+  reconcileRetiredBatchDeps,
+  type BatchPendingInsert as PendingInsert,
+} from './pushBatchReconcile';
 
 /** Push an ordered batch while preserving its accepted-prefix contract. */
 export async function pushJobBatch(
@@ -83,89 +80,110 @@ export async function pushJobBatch(
       const shard = ctx.shards[idx];
       validateParentLinkInputs(inputs, ctx);
 
+      const batchAcceptedIds = new Set<JobId>();
+      const retiredCompletedIds = new Set<JobId>();
       const admit = (): void => {
-        for (const input of inputs) {
-          const linkParent = isParentLinkInput(input);
-          const customIdResult = handleCustomId(input, ctx, lockedShardIndexes);
-          if (customIdResult.skip) {
-            resultIds.push(
-              'existingJob' in customIdResult
-                ? customIdResult.existingJob.id
-                : customIdResult.existingId
-            );
-            continue;
-          }
+        try {
+          for (const input of inputs) {
+            const linkParent = isParentLinkInput(input);
+            const customIdResult = handleCustomId(input, ctx, lockedShardIndexes, batchAcceptedIds);
+            if (customIdResult.skip) {
+              resultIds.push(
+                'existingJob' in customIdResult
+                  ? customIdResult.existingJob.id
+                  : customIdResult.existingId
+              );
+              continue;
+            }
 
-          const job = createJob(customIdResult.id, queue, input, now);
-          const dedupResult = handleDeduplication(job, input, queue, shard, ctx);
-          if (dedupResult.skip) {
-            resultIds.push(dedupResult.existingId);
-            continue;
-          }
-          if (
-            job.groupId &&
-            input.groupMaxSize !== undefined &&
-            !dedupResult.replacement &&
-            shard.getGroupJobsCount(queue, job.groupId) >= input.groupMaxSize
-          ) {
-            throw new Error(
-              `Group ${job.groupId} has reached its maximum size of ${input.groupMaxSize}`
-            );
-          }
-          shard.assignGroupFifoOrder(job);
+            const job = createJob(customIdResult.id, queue, input, now);
+            const dedupResult = handleDeduplication(job, input, queue, shard, ctx);
+            if (dedupResult.skip) {
+              resultIds.push(dedupResult.existingId);
+              continue;
+            }
+            if (
+              job.groupId &&
+              input.groupMaxSize !== undefined &&
+              !dedupResult.replacement &&
+              shard.getGroupJobsCount(queue, job.groupId) >= input.groupMaxSize
+            ) {
+              throw new Error(
+                `Group ${job.groupId} has reached its maximum size of ${input.groupMaxSize}`
+              );
+            }
+            shard.assignGroupFifoOrder(job);
 
-          const target = { queue, shard, shardIdx: idx };
-          let storageHandled = false;
-          if (linkParent) {
-            releasedDependencies.push(
-              ...acceptParentedJob({
+            const target = { queue, shard, shardIdx: idx };
+            let storageHandled = false;
+            if (linkParent) {
+              releasedDependencies.push(
+                ...acceptParentedJob({
+                  job,
+                  input,
+                  target,
+                  dedup: dedupResult,
+                  customId: customIdResult,
+                  ctx,
+                })
+              );
+              if (dedupResult.replacement) {
+                supersedePendingInsert(dedupResult.replacement.job.id);
+                batchAcceptedIds.delete(dedupResult.replacement.job.id);
+              }
+              storageHandled = true;
+            } else if (dedupResult.replacement) {
+              releasedDependencies.push(
+                ...replacePendingDedupJob(dedupResult.replacement, job, input, target, {
+                  ctx,
+                  customId: customIdResult,
+                })
+              );
+              supersedePendingInsert(dedupResult.replacement.job.id);
+              batchAcceptedIds.delete(dedupResult.replacement.job.id);
+              storageHandled = true;
+            } else if (dedupResult.activeOwnerId) {
+              replaceActiveDedupJob(dedupResult.activeOwnerId, job, input, target, {
+                ctx,
+                customId: customIdResult,
+              });
+              storageHandled = true;
+            } else {
+              storageHandled = acceptStandardJob(
                 job,
                 input,
                 target,
-                dedup: dedupResult,
-                customId: customIdResult,
-                ctx,
-              })
-            );
-            if (dedupResult.replacement) {
-              supersedePendingInsert(dedupResult.replacement.job.id);
+                customIdResult,
+                ctx
+              ).storageHandled;
             }
-            storageHandled = true;
-          } else if (dedupResult.replacement) {
-            releasedDependencies.push(
-              ...replacePendingDedupJob(dedupResult.replacement, job, input, target, {
-                ctx,
-                customId: customIdResult,
-              })
-            );
-            supersedePendingInsert(dedupResult.replacement.job.id);
-            storageHandled = true;
-          } else if (dedupResult.activeOwnerId) {
-            replaceActiveDedupJob(dedupResult.activeOwnerId, job, input, target, {
-              ctx,
-              customId: customIdResult,
-            });
-            storageHandled = true;
-          } else {
-            storageHandled = acceptStandardJob(
+            if (
+              customIdResult.retirement?.completed ||
+              customIdResult.retirement?.dependencyCompletion
+            ) {
+              retiredCompletedIds.add(job.id);
+            }
+            const pending = {
               job,
-              input,
-              target,
-              customIdResult,
-              ctx
-            ).storageHandled;
+              durable: Boolean(input.durable),
+              storageHandled,
+              superseded: false,
+            };
+            jobsToInsert.push(pending);
+            jobsToInsertById?.set(job.id, pending);
+            batchAcceptedIds.add(job.id);
+            pendingInsertCount++;
+            acceptedJobs.push(job);
+            resultIds.push(job.id);
           }
-          const pending = {
-            job,
-            durable: Boolean(input.durable),
-            storageHandled,
-            superseded: false,
-          };
-          jobsToInsert.push(pending);
-          jobsToInsertById?.set(job.id, pending);
-          pendingInsertCount++;
-          acceptedJobs.push(job);
-          resultIds.push(job.id);
+        } finally {
+          pendingInsertCount -= reconcileRetiredBatchDeps(
+            queue,
+            shard,
+            jobsToInsert,
+            retiredCompletedIds,
+            ctx
+          );
         }
       };
       if (ctx.storage) ctx.storage.withDeferredBufferFlush(admit);

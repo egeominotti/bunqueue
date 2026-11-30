@@ -1,5 +1,9 @@
 import type { Job, JobId } from '../../domain/types/job';
-import { setBufferedJobState, type PersistedJobState } from './sqliteSerializer';
+import {
+  clearBufferedJobState,
+  setBufferedJobState,
+  type PersistedJobState,
+} from './sqliteSerializer';
 
 /** Holes tolerated before a segment compacts, whatever its live size. */
 const MIN_HOLES_BEFORE_COMPACTION = 64;
@@ -60,7 +64,11 @@ export class PendingSegment {
     if (entry === undefined) return 0;
     this.positions.delete(jobId);
     const slots = typeof entry === 'number' ? [entry] : entry;
-    for (const slot of slots) this.slots[slot] = undefined;
+    for (const slot of slots) {
+      const removed = this.slots[slot];
+      if (removed) clearBufferedJobState(removed);
+      this.slots[slot] = undefined;
+    }
     this.holes += slots.length;
     if (this.holes >= MIN_HOLES_BEFORE_COMPACTION && this.holes > this.size) this.compact();
     return slots.length;
@@ -73,6 +81,7 @@ export class PendingSegment {
     for (const job of this.slots) {
       if (job === undefined) continue;
       if (predicate(job)) {
+        clearBufferedJobState(job);
         onRemoved(job);
         removed++;
       } else {
@@ -120,6 +129,33 @@ export function setPendingJobState(
     }
   }
   return found;
+}
+
+export function updatePendingJob(
+  buffers: PendingBuffers,
+  jobId: JobId,
+  apply: (job: Job) => void
+): boolean {
+  let found = false;
+  for (const buffer of buffers) {
+    for (const job of buffer.occurrences(jobId)) {
+      apply(job);
+      found = true;
+    }
+  }
+  return found;
+}
+
+/** Clear buffered-state overrides for jobs that left the buffer (not re-queued in transient). */
+export function clearFlushedJobStates(flushed: readonly Job[], transient: readonly Job[]): void {
+  if (transient.length === 0) {
+    for (const job of flushed) clearBufferedJobState(job);
+    return;
+  }
+  const retained = new Set(transient);
+  for (const job of flushed) {
+    if (!retained.has(job)) clearBufferedJobState(job);
+  }
 }
 
 export function listPendingJobs(buffers: PendingBuffers, queue?: string): Job[] {

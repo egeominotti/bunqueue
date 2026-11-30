@@ -13,7 +13,8 @@ import {
 import { PostgresQueueSnapshot } from './snapshot';
 import { PostgresStartupEventBuffer } from './startupEventBuffer';
 import { PostgresOperationGate } from './operationGate';
-import { applyPostgresJobProjection, PostgresProjectionRefreshes } from './projectionRefreshes';
+import { applyPostgresJobProjection, replacePostgresQueueSnapshot } from './batchSnapshot';
+import { PostgresProjectionRefreshes } from './projectionRefreshes';
 import type { PostgresJobProjection } from './projectionRefreshes';
 import { PostgresQueueRefreshes } from './queueRefreshes';
 import { PostgresQueueLoads } from './queueLoads';
@@ -158,7 +159,15 @@ export abstract class PostgresQueueManagerState extends QueueManager {
       const keep = (id: JobId) => fence.changedAfter(id, horizon);
       this.projectionRefreshes.supersedeQueue(queue, keep);
       if (exists) {
-        this.postgresSnapshot.replaceQueue(queue, rows, state, results, keep);
+        replacePostgresQueueSnapshot(
+          this.postgresSnapshot,
+          this.activeTokens,
+          queue,
+          rows,
+          state,
+          results,
+          keep
+        );
       } else {
         for (const id of this.postgresSnapshot.removeQueue(queue, keep)) this.forgetToken(id);
       }

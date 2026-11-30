@@ -1,11 +1,21 @@
 import type { TransactionSQL } from 'bun';
 import { jobId, MAX_TIMELINE_ENTRIES, type Job, type JobId } from '../../../domain/types/job';
-import { postgresAdvisoryLockName } from './advisoryLocks';
 import { recordPostgresJobEvents } from './batchEvents';
-import { decodePostgresJob, encodePostgresValue, postgresByteaBase64 } from './codec';
+import {
+  decodePostgresJob,
+  decodePostgresValue,
+  encodePostgresValue,
+  postgresByteaBase64,
+} from './codec';
 import type { PostgresContext } from './context';
+import {
+  lockPostgresDependencyCompletions,
+  tryLockPostgresDependencyCompletions,
+} from './dependencyLocks';
 import { lockPostgresFlowParents } from './flowFailures';
 import type { PostgresJobRow, PostgresJobState } from './types';
+
+export { lockPostgresDependencyCompletions, tryLockPostgresDependencyCompletions };
 
 type DependencyReadyState = Extract<PostgresJobState, 'waiting' | 'prioritized' | 'delayed'>;
 
@@ -17,55 +27,6 @@ interface PreparedDependencyPromotion {
 
 function uniqueIds(ids: readonly JobId[]): string[] {
   return [...new Set(ids.map(String))].sort();
-}
-
-/** Serialize completion evidence readers and writers for the supplied generations. */
-export async function lockPostgresDependencyCompletions(
-  tx: TransactionSQL,
-  ctx: PostgresContext,
-  dependencyIds: readonly JobId[]
-): Promise<void> {
-  const lockNames = uniqueIds(dependencyIds).map((id) =>
-    postgresAdvisoryLockName('dependency-completion', ctx.config.namespace, id)
-  );
-  if (lockNames.length === 0) return;
-  await tx`
-    WITH ordered_ids AS MATERIALIZED (
-      SELECT DISTINCT hashtextextended(lock_name, 0) AS lock_key
-      FROM unnest(${tx.array(lockNames, 'TEXT')}) AS dependency(lock_name)
-      ORDER BY lock_key
-    ), locked_ids AS MATERIALIZED (
-      SELECT lock_key, pg_advisory_xact_lock(lock_key) AS acquired
-      FROM ordered_ids
-      ORDER BY lock_key
-    )
-    SELECT COUNT(*) FROM locked_ids
-  `;
-}
-
-/** Safely probe a late-discovered identity without inverting row/advisory lock order. */
-export async function tryLockPostgresDependencyCompletions(
-  tx: TransactionSQL,
-  ctx: PostgresContext,
-  dependencyIds: readonly JobId[]
-): Promise<boolean> {
-  const lockNames = uniqueIds(dependencyIds).map((id) =>
-    postgresAdvisoryLockName('dependency-completion', ctx.config.namespace, id)
-  );
-  if (lockNames.length === 0) return true;
-  const [row] = await tx<{ acquired: boolean }[]>`
-    WITH ordered_ids AS MATERIALIZED (
-      SELECT DISTINCT hashtextextended(lock_name, 0) AS lock_key
-      FROM unnest(${tx.array(lockNames, 'TEXT')}) AS dependency(lock_name)
-      ORDER BY lock_key
-    ), locked_ids AS MATERIALIZED (
-      SELECT lock_key, pg_try_advisory_xact_lock(lock_key) AS acquired
-      FROM ordered_ids
-      ORDER BY lock_key
-    )
-    SELECT COALESCE(BOOL_AND(acquired), TRUE) AS acquired FROM locked_ids
-  `;
-  return row.acquired;
 }
 
 /** Reject dependency references that have no job row or durable completion evidence. */
@@ -130,8 +91,10 @@ export function postgresDependencyReadyState(job: Job, now: number): DependencyR
   return job.priority > 0 ? 'prioritized' : 'waiting';
 }
 
-function preparePromotion(row: PostgresJobRow, now: number): PreparedDependencyPromotion {
+function preparePromotion(row: PostgresJobRow, now: number): PreparedDependencyPromotion | null {
   const job = decodePostgresJob(row).job;
+  if (job.manuallyParked) return null;
+  delete job.manuallyParked;
   const state = postgresDependencyReadyState(job, now);
   if (job.timeline.at(-1)?.state !== state && job.timeline.length < MAX_TIMELINE_ENTRIES) {
     job.timeline.push({ state, timestamp: now });
@@ -251,9 +214,10 @@ export async function promotePostgresCompletionConsumers(
   parentIds: readonly JobId[],
   now: number
 ): Promise<JobId[]> {
-  const prepared = (await resolvedRows(tx, ctx, parentIds)).map((row) =>
-    preparePromotion(row, now)
-  );
+  const prepared = (await resolvedRows(tx, ctx, parentIds))
+    .map((row) => preparePromotion(row, now))
+    .filter((item): item is PreparedDependencyPromotion => item !== null);
+  if (prepared.length === 0) return [];
   await persistPromotions(tx, ctx, prepared);
   await recordPostgresJobEvents(
     tx,
@@ -271,12 +235,16 @@ export async function repairResolvedPostgresDependencyConsumers(
   queue: string,
   now: number
 ): Promise<JobId[]> {
-  const rows = await tx<{ parent_id: string }[]>`
-    SELECT parent.id AS parent_id
+  const rows = await tx<{ parent_id: string; payload: Uint8Array }[]>`
+    SELECT parent.id AS parent_id, parent.payload
     FROM bunqueue_jobs AS parent
     WHERE parent.namespace = ${ctx.config.namespace}
       AND parent.queue = ${queue}
       AND parent.state = 'waiting-children'
+      AND EXISTS (
+        SELECT 1 FROM bunqueue_dependencies AS dep
+        WHERE dep.namespace = parent.namespace AND dep.job_id = parent.id
+      )
       AND NOT EXISTS (
         SELECT 1 FROM bunqueue_dependencies AS dependency
         WHERE dependency.namespace = parent.namespace AND dependency.job_id = parent.id
@@ -288,7 +256,14 @@ export async function repairResolvedPostgresDependencyConsumers(
       )
     ORDER BY parent.id
   `;
-  const parentIds = rows.map((row) => jobId(row.parent_id));
+  const parentIds = rows
+    .filter(
+      (row) =>
+        !decodePostgresValue<Job | null>(row.payload, null, `postgresJob:${row.parent_id}`)
+          ?.manuallyParked
+    )
+    .map((row) => jobId(row.parent_id));
+  if (parentIds.length === 0) return [];
   await lockPostgresFlowParents(tx, ctx, parentIds);
   return await promotePostgresCompletionConsumers(tx, ctx, parentIds, now);
 }

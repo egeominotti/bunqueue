@@ -120,10 +120,11 @@ bunqueue push notifications '{"userId":"1"}' -u user-1-notify          # unique 
 bunqueue push aggregate '{"type":"sum"}' --depends-on job-1,job-2      # wait for other jobs
 ```
 
-Custom IDs use the selected broker's ownership rules: memory/SQLite keep a
-bounded cache (50,000 IDs by default), whereas PostgreSQL checks the database.
-See [Custom-ID limits](/guide/queue/deduplication/#custom-id-limits); keep
-external effects idempotent.
+Custom IDs suppress duplicates while the generation is live: memory/SQLite
+check `customIdMap` (50,000-ID default LRU) with `jobIndex` fallback, whereas
+PostgreSQL checks the database. See
+[Custom-ID limits](/guide/queue/deduplication/#custom-id-limits); keep external
+effects idempotent.
 
 | Option                 | Short | Default | Description                         |
 | ---------------------- | ----- | ------- | ----------------------------------- |

@@ -6,6 +6,7 @@ import type { Shard } from '../../domain/queue/shard';
 import {
   type Job,
   type JobId,
+  type JobLock,
   isExpired,
   isReady,
   MAX_TIMELINE_ENTRIES,
@@ -18,7 +19,9 @@ import type { RWLock } from '../../shared/lock';
 import { withWriteLock } from '../../shared/lock';
 import type { MapLike } from '../../shared/lru';
 import { queueLog } from '../../shared/logger';
+import { detachClientJob, type ClientJobOwner } from '../clientOwnership';
 import type { DependencyResultTracker } from '../dependencyResultTracker';
+import { retirePreviousDeliveryLock } from './jobClaim';
 import { persistRelease } from './releasePersistence';
 
 /** Dependencies shared by the single and batch pull paths. */
@@ -29,6 +32,9 @@ export interface PullContext {
   processingShards: Map<JobId, Job>[];
   processingLocks: RWLock[];
   jobIndex: Map<JobId, JobLocation>;
+  jobLocks?: Map<JobId, JobLock>;
+  clientJobs?: Map<string, Set<JobId>>;
+  clientJobOwners?: Map<JobId, ClientJobOwner>;
   customIdMap?: MapLike<string, JobId>;
   dependencyResults?: DependencyResultTracker;
   totalPulled: { value: bigint };
@@ -177,6 +183,15 @@ export function tryDequeueNextJob(
     }
 
     // Queue -> processing is atomic for observers while the shard lock is held.
+    // Clear any lingering earlier-generation stall guard lock so lockless pulls
+    // start unencumbered and stale worker tokens cannot hijack this delivery.
+    if (ctx.jobLocks) retirePreviousDeliveryLock(dequeued.id, ctx.jobLocks);
+    if (ctx.clientJobs && ctx.clientJobOwners) {
+      detachClientJob(dequeued.id, {
+        clientJobs: ctx.clientJobs,
+        clientJobOwners: ctx.clientJobOwners,
+      });
+    }
     const procIdx = processingShardIndex(dequeued.id);
     ctx.processingShards[procIdx].set(dequeued.id, dequeued);
     ctx.jobIndex.set(dequeued.id, { type: 'processing', shardIdx: procIdx, queueName: queue });

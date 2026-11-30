@@ -87,6 +87,7 @@ export async function updateJobProgress(
 
   const procIdx = processingShardIndex(jobId);
   return withWriteLock(ctx.processingLocks[procIdx], () => {
+    if (ctx.jobIndex.get(jobId)?.type !== 'processing') return false;
     const job = ctx.processingShards[procIdx].get(jobId);
     if (!job) return false;
 

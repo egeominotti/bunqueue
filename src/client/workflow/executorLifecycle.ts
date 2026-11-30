@@ -84,7 +84,15 @@ export async function signalExecution(
 
   // recordSignal owns the read/check/write transaction. In particular it rejects a
   // duplicate key before writing, so concurrent deliveries are first-writer-wins.
-  const outcome = deps.store.recordSignal(executionId, event, payload);
+  const outcome = deps.store.recordSignal(
+    executionId,
+    event,
+    payload,
+    (workflowName, currentNodeIndex) => {
+      const node = deps.workflows.get(workflowName)?.nodes[currentNodeIndex];
+      return !node || (node.type === 'waitFor' && node.event === event);
+    }
+  );
   if (!outcome.found) throw new Error(`Execution "${executionId}" not found`);
 
   deps.emitter?.emitSignal('signal:received', executionId, outcome.workflowName, event, payload);
@@ -93,15 +101,15 @@ export async function signalExecution(
   try {
     deps.assertActive();
     const timer = deps.timers.get(executionId);
-    if (timer) {
-      clock().clearTimeout(timer);
-      deps.timers.delete(executionId);
-    }
     await deps.queue.add('wf:step', {
       executionId,
       workflowName: outcome.workflowName,
       nodeIndex: outcome.currentNodeIndex,
     } satisfies StepJobData);
+    if (timer && deps.timers.get(executionId) === timer) {
+      clock().clearTimeout(timer);
+      deps.timers.delete(executionId);
+    }
     deps.assertActive();
   } catch (error) {
     // Preserve the accepted payload but release the publication claim. Recovery sees

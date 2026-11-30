@@ -11,8 +11,7 @@ export type QueueStateRecord = ReturnType<RecoveryStorage['loadQueueState']>[num
 export function quarantineCorruptDependsOn(ctx: BackgroundContext, job: Job): void {
   if (!ctx.storage) return;
   const entry = createDlqEntry(job, FailureReason.Unknown, 'corrupt-dependency-metadata');
-  ctx.storage.saveDlqEntry(entry);
-  ctx.storage.deleteJob(job.id);
+  ctx.storage.commitFailedJob(job.id, entry, null);
   ctx.registerQueueName(job.queue);
   queueLog.error('Recovered job with corrupt depends_on metadata -> routed to DLQ', {
     jobId: String(job.id),

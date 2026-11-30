@@ -2,6 +2,7 @@ import type { JobId, JobLock, LockToken } from '../../domain/types/job';
 import { DEFAULT_LOCK_TTL } from '../../domain/types/job';
 import { assertLockDuration } from '../../domain/job/options';
 import * as lockMgr from '../lockManager';
+import { clearJobLeaseTracking } from '../operations/jobClaim';
 import { QueueManagerAck } from './ack';
 
 export class QueueManagerLocks extends QueueManagerAck {
@@ -26,7 +27,7 @@ export class QueueManagerLocks extends QueueManagerAck {
   }
 
   removeLock(jobId: JobId): void {
-    this.contextFactory.getLockContext().jobLocks.delete(jobId);
+    clearJobLeaseTracking(jobId, this.contextFactory.getLockContext().jobLocks);
   }
 
   createLock(jobId: JobId, owner: string, ttl = DEFAULT_LOCK_TTL): LockToken | null {

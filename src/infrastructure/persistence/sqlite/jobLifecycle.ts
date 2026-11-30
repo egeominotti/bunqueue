@@ -35,6 +35,7 @@ export abstract class SqliteJobLifecycle extends SqliteAdmission {
   insertJobImmediate(job: Job, admission?: DurableAdmissionMetadata): void {
     if (!this.hasAdmissionMetadata(admission)) {
       this.safeWrite(() => this.runInsertJobStmt(job));
+      this.writeBuffer.removePending(job.id);
       return;
     }
     this.safeWrite(() => {
@@ -45,6 +46,7 @@ export abstract class SqliteJobLifecycle extends SqliteAdmission {
       transaction();
     });
     this.finalizeAdmissionMetadata(admission);
+    this.writeBuffer.removePending(job.id);
   }
 
   protected runInsertJobStmt(job: Job): void {
@@ -104,7 +106,7 @@ export abstract class SqliteJobLifecycle extends SqliteAdmission {
     }
   }
 
-  private flushPendingBatch(): void {
+  protected flushPendingBatch(): void {
     try {
       this.writeBuffer.flushIfReady();
     } catch {
@@ -115,10 +117,15 @@ export abstract class SqliteJobLifecycle extends SqliteAdmission {
   markActive(jobId: JobId, startedAt: number, timeline?: JobTimelineEntry[]): void {
     this.writeBuffer.setPendingState(jobId, 'active');
     this.flushIfBuffered(jobId);
+    this.writeBuffer.updatePending(jobId, (job) => {
+      job.startedAt = startedAt;
+      if (timeline) job.timeline = timeline;
+    });
     this.safeWrite(() => {
-      this.statements
+      const res = this.statements
         .get('updateJobState')!
         .run('active', startedAt, timeline && timeline.length > 0 ? pack(timeline) : null, jobId);
+      return res.changes > 0;
     });
   }
 
@@ -128,16 +135,28 @@ export abstract class SqliteJobLifecycle extends SqliteAdmission {
     for (const update of updates) {
       hasPending = this.writeBuffer.setPendingState(update.jobId, 'active') || hasPending;
     }
-    if (hasPending) this.flushPendingBatch();
+    if (hasPending) {
+      this.flushPendingBatch();
+      for (const update of updates) {
+        this.writeBuffer.updatePending(update.jobId, (job) => {
+          job.startedAt = update.startedAt;
+          if (update.timeline) job.timeline = update.timeline;
+        });
+      }
+    }
     const rows = updates.map((update) => ({
       ...update,
       timeline: update.timeline?.length ? pack(update.timeline) : null,
     }));
     this.safeWrite(() => {
+      let changes = 0;
       this.db.transaction((batch: typeof rows) => {
         const statement = this.statements.get('updateJobState')!;
-        for (const row of batch) statement.run('active', row.startedAt, row.timeline, row.jobId);
+        for (const row of batch) {
+          changes += statement.run('active', row.startedAt, row.timeline, row.jobId).changes;
+        }
       })(rows);
+      return changes > 0;
     });
   }
 
@@ -151,18 +170,28 @@ export abstract class SqliteJobLifecycle extends SqliteAdmission {
     const state = queuedJobState(job);
     this.writeBuffer.setPendingState(job.id, state);
     this.flushIfBuffered(job.id);
+    this.writeBuffer.updatePending(job.id, (buffered) => {
+      buffered.startedAt = null;
+      buffered.timeline = job.timeline;
+    });
     this.safeWrite(() => {
-      this.statements
+      const res = this.statements
         .get('updateJobState')!
         .run(state, null, job.timeline.length > 0 ? pack(job.timeline) : null, job.id);
+      return res.changes > 0;
     });
   }
 
   markWaitingChildren(jobId: JobId, timeline?: JobTimelineEntry[], job?: Job): void {
     this.writeBuffer.setPendingState(jobId, 'waiting-children');
     this.flushIfBuffered(jobId);
+    this.writeBuffer.updatePending(jobId, (buffered) => {
+      buffered.startedAt = null;
+      if (timeline) buffered.timeline = timeline;
+      if (job?.manuallyParked !== undefined) buffered.manuallyParked = job.manuallyParked;
+    });
     this.safeWrite(() => {
-      this.db
+      const res = this.db
         .query(
           'UPDATE jobs SET state = ?, started_at = NULL, timeline = ?, extended_options = COALESCE(?, extended_options) WHERE id = ?'
         )
@@ -172,14 +201,19 @@ export abstract class SqliteJobLifecycle extends SqliteAdmission {
           job ? encodeJobOptions(job) : null,
           jobId
         );
+      return res.changes > 0;
     });
   }
 
   markCompleted(jobId: JobId, completedAt: number, timeline?: JobTimelineEntry[]): void {
     this.writeBuffer.setPendingState(jobId, 'completed');
     this.flushIfBuffered(jobId);
+    this.writeBuffer.updatePending(jobId, (buffered) => {
+      buffered.completedAt = completedAt;
+      if (timeline) buffered.timeline = timeline;
+    });
     this.safeWrite(() => {
-      this.statements
+      const res = this.statements
         .get('completeJob')!
         .run(
           'completed',
@@ -187,6 +221,7 @@ export abstract class SqliteJobLifecycle extends SqliteAdmission {
           timeline && timeline.length > 0 ? pack(timeline) : null,
           jobId
         );
+      return res.changes > 0;
     });
   }
 
@@ -196,17 +231,28 @@ export abstract class SqliteJobLifecycle extends SqliteAdmission {
     for (const update of updates) {
       hasPending = this.writeBuffer.setPendingState(update.jobId, 'completed') || hasPending;
     }
-    if (hasPending) this.flushPendingBatch();
+    if (hasPending) {
+      this.flushPendingBatch();
+      for (const update of updates) {
+        this.writeBuffer.updatePending(update.jobId, (buffered) => {
+          buffered.completedAt = update.completedAt;
+          if (update.timeline) buffered.timeline = update.timeline;
+        });
+      }
+    }
     const rows = updates.map((update) => ({
       ...update,
       timeline: update.timeline?.length ? pack(update.timeline) : null,
     }));
     this.safeWrite(() => {
+      let changes = 0;
       this.db.transaction((batch: typeof rows) => {
         const statement = this.statements.get('completeJob')!;
-        for (const row of batch)
-          statement.run('completed', row.completedAt, row.timeline, row.jobId);
+        for (const row of batch) {
+          changes += statement.run('completed', row.completedAt, row.timeline, row.jobId).changes;
+        }
       })(rows);
+      return changes > 0;
     });
   }
 }

@@ -1,6 +1,12 @@
 /** Durable forEach execution, split from conditional loop runners. */
 
-import type { Execution, ForEachDefinition, StepContext, StepDefinition } from './types';
+import type {
+  Execution,
+  ForEachDefinition,
+  StepContext,
+  StepDefinition,
+  StepRecord,
+} from './types';
 import type { WorkflowEmitter } from './emitter';
 import { assertWorkflowActive, isWorkflowExecutionClosed } from './executionFence';
 import { buildContext, executeStepWithRetry } from './runner';
@@ -52,10 +58,26 @@ export async function executeForEach(
     // last iteration for loop conditions and downstream steps.
     const completed = exec.steps[indexedName];
     if (completed?.status === 'completed') {
+      if (completed.loopIndex === undefined) {
+        completed.loopItem = item;
+        completed.loopIndex = i;
+      }
       exec.steps[def.step.name] = { ...completed };
       updateFn(exec);
       continue;
     }
+
+    let stampedSource: StepRecord | undefined;
+    const mirrorUpdate = (e: Execution): void => {
+      const rec = e.steps[indexedName];
+      if (rec) {
+        rec.loopItem = item;
+        rec.loopIndex = i;
+        e.steps[def.step.name] = { ...rec };
+        stampedSource = rec;
+      }
+      updateFn(e);
+    };
 
     let thrown: unknown;
     let threw = false;
@@ -64,7 +86,7 @@ export async function executeForEach(
         indexedStep,
         buildContext(exec),
         exec,
-        { emitter, updateFn, assertActive },
+        { emitter, updateFn: mirrorUpdate, assertActive },
         i
       );
       assertActive();
@@ -78,7 +100,7 @@ export async function executeForEach(
     // Persist the item identity on both success and failure. A failed provider call
     // can still need compensation, and its reversal needs the original item/index.
     const record = exec.steps[indexedName];
-    if (record) {
+    if (record && (stampedSource !== record || record.loopIndex === undefined)) {
       record.loopItem = item;
       record.loopIndex = i;
       exec.steps[def.step.name] = { ...record };

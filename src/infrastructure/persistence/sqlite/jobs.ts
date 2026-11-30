@@ -54,6 +54,7 @@ export abstract class SqliteJobs extends SqliteJobLifecycle {
         }
         this.statements.get('deleteJob')!.run(jobId);
         this.statements.get('deleteJobResult')!.run(jobId);
+        this.db.query('DELETE FROM flow_failures WHERE parent_id = ?').run(jobId);
       });
       transaction();
     });
@@ -70,6 +71,10 @@ export abstract class SqliteJobs extends SqliteJobLifecycle {
     this.safeWrite(() => {
       const transaction = this.db.transaction(() => {
         this.statements.get('deleteDlqEntry')!.run(job.id);
+        this.db.query('DELETE FROM flow_failures WHERE parent_id = ?').run(job.id);
+        this.db
+          .query("DELETE FROM flow_failures WHERE child_id = ? AND mode IN ('fail', 'remove')")
+          .run(job.id);
         this.runInsertJobStmt(job);
       });
       transaction();
@@ -107,6 +112,12 @@ export abstract class SqliteJobs extends SqliteJobLifecycle {
       transaction();
     });
     for (const jobId of terminalJobIds) this.writeBuffer.removePending(jobId);
+  }
+
+  /** Remove only a stale `jobs` row without touching DLQ-owned results or flow failures. */
+  deleteStaleJobRow(jobId: JobId): void {
+    this.safeWrite(() => this.statements.get('deleteJob')!.run(jobId).changes > 0);
+    this.writeBuffer.removePending(jobId);
   }
 
   loadDlq(): Map<string, DlqEntry[]> {

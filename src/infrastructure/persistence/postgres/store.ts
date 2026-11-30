@@ -203,7 +203,8 @@ export class PostgresQueueStore extends PostgresLeaseStore {
   listCrons = () => listPostgresCrons(this.context);
   removeCron = (name: string) => removePostgresCron(this.context, name);
   processCrons = (limit?: number) => processPostgresCrons(this.context, limit);
-  saveWorker = (worker: Worker) => savePostgresWorker(this.context, worker);
+  saveWorker: (worker: Worker) => Promise<boolean | void> = (worker: Worker) =>
+    savePostgresWorker(this.context, worker);
   heartbeatWorker = (
     id: string,
     stats?: { activeJobs?: number; processed?: number; failed?: number },

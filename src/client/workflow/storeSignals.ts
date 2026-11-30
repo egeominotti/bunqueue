@@ -22,8 +22,13 @@
 
 import type { Database } from 'bun:sqlite';
 import { pack, unpack } from './storeCodec';
-import type { ParkOutcome, SignalOutcome } from './types';
+import type { Execution, ParkOutcome, SignalOutcome } from './types';
 import { clock } from './clock';
+
+export interface ParkOptions {
+  nodeIndex?: number;
+  steps?: Execution['steps'];
+}
 
 /**
  * Has this signal arrived? A KEY test, deliberately not a value test.
@@ -68,6 +73,9 @@ export class SignalCoordinator {
   private readonly claimResume: ReturnType<Database['prepare']>;
   private readonly restoreWait: ReturnType<Database['prepare']>;
   private readonly claimPark: ReturnType<Database['prepare']>;
+  private readonly claimParkAtNode: ReturnType<Database['prepare']>;
+  private readonly claimParkWithSteps: ReturnType<Database['prepare']>;
+  private readonly claimParkAtNodeWithSteps: ReturnType<Database['prepare']>;
 
   constructor(private readonly db: Database) {
     this.read = db.prepare(
@@ -90,13 +98,27 @@ export class SignalCoordinator {
     this.claimPark = db.prepare(
       `UPDATE workflow_executions SET state = 'waiting', updated_at = ? WHERE id = ? AND state IN ('running', 'waiting')`
     );
+    this.claimParkAtNode = db.prepare(
+      `UPDATE workflow_executions SET state = 'waiting', updated_at = ? WHERE id = ? AND state IN ('running', 'waiting') AND current_node_index = ?`
+    );
+    this.claimParkWithSteps = db.prepare(
+      `UPDATE workflow_executions SET state = 'waiting', steps = ?, updated_at = ? WHERE id = ? AND state IN ('running', 'waiting')`
+    );
+    this.claimParkAtNodeWithSteps = db.prepare(
+      `UPDATE workflow_executions SET state = 'waiting', steps = ?, updated_at = ? WHERE id = ? AND state IN ('running', 'waiting') AND current_node_index = ?`
+    );
   }
 
   /**
    * Record a signal payload and, if the run is parked at a `waitFor`, atomically
    * claim the single resume for this caller.
    */
-  record(id: string, event: string, payload: unknown): SignalOutcome {
+  record(
+    id: string,
+    event: string,
+    payload: unknown,
+    shouldResume?: (workflowName: string, currentNodeIndex: number) => boolean
+  ): SignalOutcome {
     const tx = this.db.transaction((): SignalOutcome => {
       const row = this.read.get(id) as Record<string, unknown> | null;
       if (!row) return { found: false, resumed: false, workflowName: '', currentNodeIndex: 0 };
@@ -114,12 +136,17 @@ export class SignalCoordinator {
       const now = clock().now();
       this.write.run(pack(signals), now, id);
 
-      const claimed = this.claimResume.run(now, id) as { changes: number };
+      const workflowName = row.workflow_name as string;
+      const currentNodeIndex = row.current_node_index as number;
+      const canResume = !shouldResume || shouldResume(workflowName, currentNodeIndex);
+      const claimed = canResume
+        ? (this.claimResume.run(now, id) as { changes: number })
+        : { changes: 0 };
       return {
         found: true,
         resumed: claimed.changes === 1,
-        workflowName: row.workflow_name as string,
-        currentNodeIndex: row.current_node_index as number,
+        workflowName,
+        currentNodeIndex,
       };
     });
     // A signal key lives inside one msgpack blob, so there is no SQL UNIQUE
@@ -155,18 +182,43 @@ export class SignalCoordinator {
    * snapshot but before the run reaches state `waiting`: without the re-check the
    * payload is stored, nobody claims the resume, and the run hangs.
    */
-  park(id: string, event: string): ParkOutcome {
+  park(id: string, event: string, options?: ParkOptions): ParkOutcome {
     const tx = this.db.transaction((): ParkOutcome => {
       const row = this.read.get(id) as Record<string, unknown> | null;
       const signals = this.decode(row);
       if (!row) return { signalPresent: false, parked: false, signals };
+      const state = row.state as string;
+      if (state !== 'running' && state !== 'waiting') {
+        return { signalPresent: false, parked: false, signals };
+      }
+      if (options?.nodeIndex !== undefined && row.current_node_index !== options.nodeIndex) {
+        return { signalPresent: false, parked: false, signals };
+      }
       if (hasSignal(signals, event)) return { signalPresent: true, parked: false, signals };
-      const claimed = this.claimPark.run(clock().now(), id) as { changes: number };
+      const claimed = this.runClaimPark(id, clock().now(), options);
       return { signalPresent: false, parked: claimed.changes === 1, signals };
     });
     // Serialize the signal check with record(): a deferred transaction can let both
     // sides read first and then surface SQLITE_BUSY while upgrading their locks.
     return tx.immediate();
+  }
+
+  private runClaimPark(id: string, now: number, options?: ParkOptions): { changes: number } {
+    const steps = options?.steps;
+    const nodeIndex = options?.nodeIndex;
+    if (steps !== undefined) {
+      const packedSteps = pack(steps);
+      return (
+        nodeIndex !== undefined
+          ? this.claimParkAtNodeWithSteps.run(packedSteps, now, id, nodeIndex)
+          : this.claimParkWithSteps.run(packedSteps, now, id)
+      ) as { changes: number };
+    }
+    return (
+      nodeIndex !== undefined
+        ? this.claimParkAtNode.run(now, id, nodeIndex)
+        : this.claimPark.run(now, id)
+    ) as { changes: number };
   }
 
   private decode(row: Record<string, unknown> | null): Record<string, unknown> {

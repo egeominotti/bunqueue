@@ -145,10 +145,13 @@ export async function updatePostgresJobParentInTransaction(
     ON CONFLICT DO NOTHING
   `;
   const now = await databaseNow(tx);
+  const unresolved = await unresolvedCount(tx, ctx, parentId);
+  const keepManualPark =
+    parentRow.state === 'waiting-children' && Boolean(parent.manuallyParked) && unresolved === 0;
+  if (keepManualPark) linkedParent.manuallyParked = true;
+  else delete linkedParent.manuallyParked;
   const state =
-    (await unresolvedCount(tx, ctx, parentId)) > 0
-      ? 'waiting-children'
-      : readyState(linkedParent, now);
+    unresolved > 0 || keepManualPark ? 'waiting-children' : readyState(linkedParent, now);
   await tx`
     UPDATE bunqueue_jobs
     SET payload = ${encodePostgresValue(linkedChild)}, parent_id = ${String(parentId)},
@@ -225,10 +228,11 @@ export async function removePostgresChildDependency(
         AND child_id = ${String(childId)}
     `;
     const now = await databaseNow(tx);
+    const unresolved = await unresolvedCount(tx, ctx, parentId);
+    const keepManualPark = Boolean(parent.manuallyParked) && unresolved === 0;
     const state =
-      (await unresolvedCount(tx, ctx, parentId)) > 0
-        ? 'waiting-children'
-        : readyState(detachedParent, now);
+      unresolved > 0 || keepManualPark ? 'waiting-children' : readyState(detachedParent, now);
+    if (state !== 'waiting-children') delete detachedParent.manuallyParked;
     await tx`
       UPDATE bunqueue_jobs
       SET payload = ${encodePostgresValue(detachedChild)}, parent_id = NULL, version = version + 1

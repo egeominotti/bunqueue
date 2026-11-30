@@ -154,14 +154,20 @@ export class QueueManagerFlowFailures extends QueueManagerDependencyRuntime {
     error: string | undefined
   ): Promise<FailedFlowParent | null> {
     const parentJob = await this.getJob(parentId);
-    if (!parentJob || this.jobIndex.get(parentId)?.type !== 'queue') return null;
+    if (!parentJob || this.jobIndex.get(parentId)?.type !== 'queue') {
+      if (String(parentId) !== 'pending') this.storage?.deleteFlowFailure(parentId, childJob.id);
+      return null;
+    }
 
     const index = shardIndex(parentJob.queue);
     const failError = failedByChildMessage(String(childJob.id), error ?? 'unknown error');
     let releasedDependencies: JobId[] = [];
     let failed: FailedFlowParent | null = null;
     await withWriteLock(this.shardLocks[index], () => {
-      if (this.jobIndex.get(parentId)?.type !== 'queue') return;
+      if (this.jobIndex.get(parentId)?.type !== 'queue') {
+        this.storage?.deleteFlowFailure(parentId, childJob.id);
+        return;
+      }
       const shard = this.shards[index];
       if (shard.waitingDeps.has(parentId)) {
         releasedDependencies = [...parentJob.dependsOn];
@@ -173,6 +179,7 @@ export class QueueManagerFlowFailures extends QueueManagerDependencyRuntime {
       if (queue.find(parentId)) {
         queue.remove(parentId);
         shard.decrementQueued(parentId);
+        shard.removeFromTemporalIndex(parentId);
       }
       const entry = shard.addToDlq(parentJob, FailureReason.Unknown, failError);
       this.jobIndex.set(parentId, { type: 'dlq', queueName: parentJob.queue });

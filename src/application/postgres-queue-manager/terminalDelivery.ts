@@ -106,7 +106,11 @@ export class PostgresQueueManagerTerminalDelivery extends PostgresQueueManagerQu
         transitions = await this.postgresStore.completeMany(inputs);
       } catch (error) {
         for (const ticket of tickets.values()) this.projectionRefreshes.cancelDirect(ticket);
-        await this.refreshJobs(items.map(({ id }) => id));
+        await this.refreshJobs(
+          items.map(({ id }) => id),
+          undefined,
+          false
+        );
         throw error;
       }
       const repeatQueues = new Set<string>();
@@ -117,8 +121,8 @@ export class PostgresQueueManagerTerminalDelivery extends PostgresQueueManagerQu
         const item = items[index];
         if (this.activeTokens.get(item.id) === inputs[index].token) this.forgetToken(item.id);
         const ticket = tickets.get(item.id);
-        if (transition.applied && ticket && this.projectionRefreshes.consumeDirect(ticket)) {
-          const queue = transition.job?.queue ?? this.postgresSnapshot.get(item.id)?.job.queue;
+        const queue = transition.job?.queue ?? this.postgresSnapshot.get(item.id)?.job.queue;
+        if (transition.applied && ticket && this.projectionRefreshes.consumeDirect(ticket, queue)) {
           this.invalidateQueueRefreshes(queue, item.id);
           const repeatQueue = applyPostgresBatchCompletion(this.postgresSnapshot, item, transition);
           if (repeatQueue) repeatQueues.add(repeatQueue);

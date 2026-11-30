@@ -7,6 +7,9 @@ import { PostgresQueueManagerControl } from './control';
 
 /** Durable PostgreSQL-backed broker services shared across every broker instance. */
 export class PostgresQueueManagerServices extends PostgresQueueManagerControl {
+  private readonly workerRegistrationSeq = new Map<string, number>();
+  private nextWorkerRegSeq = 0;
+
   override registerWorker(
     name: string,
     queues: string[],
@@ -15,7 +18,8 @@ export class PostgresQueueManagerServices extends PostgresQueueManagerControl {
   ): Worker {
     return this.operations.runSync(() => {
       const worker = super.registerWorker(name, queues, concurrency, options);
-      this.enqueueWrite(() => this.postgresStore.saveWorker(worker));
+      this.workerRegistrationSeq.set(worker.id, ++this.nextWorkerRegSeq);
+      this.enqueueWrite(() => this.postgresStore.saveWorker(worker).then(() => undefined));
       return worker;
     });
   }
@@ -29,17 +33,27 @@ export class PostgresQueueManagerServices extends PostgresQueueManagerControl {
     return await this.runPostgresOperation(async () => {
       await this.postgresReady;
       const worker = super.registerWorker(name, queues, concurrency, options);
+      const seq = ++this.nextWorkerRegSeq;
+      this.workerRegistrationSeq.set(worker.id, seq);
       try {
-        await this.postgresStore.saveWorker(worker);
+        const saved = await this.postgresStore.saveWorker(worker);
+        if (saved === false && this.workerRegistrationSeq.get(worker.id) === seq) {
+          this.workerRegistrationSeq.delete(worker.id);
+          super.unregisterWorker(worker.id);
+        }
         return worker;
       } catch (error) {
-        super.unregisterWorker(worker.id);
+        if (this.workerRegistrationSeq.get(worker.id) === seq) {
+          this.workerRegistrationSeq.delete(worker.id);
+          super.unregisterWorker(worker.id);
+        }
         throw error;
       }
     });
   }
 
   override unregisterWorker(id: string): boolean {
+    this.workerRegistrationSeq.delete(id);
     const admitted = this.operations.tryRunSync(() => {
       const removed = super.unregisterWorker(id);
       this.enqueueWrite(() => this.postgresStore.removeWorker(id).then(() => undefined));
@@ -52,7 +66,10 @@ export class PostgresQueueManagerServices extends PostgresQueueManagerControl {
     return await this.runPostgresOperation(async () => {
       await this.postgresReady;
       const removed = await this.postgresStore.removeWorker(id, clientId);
-      super.unregisterWorker(id);
+      if (removed || clientId === undefined || this.workerManager.get(id)?.clientId === clientId) {
+        this.workerRegistrationSeq.delete(id);
+        super.unregisterWorker(id);
+      }
       return removed;
     });
   }

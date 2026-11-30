@@ -12,6 +12,7 @@ import { withWriteLock } from '../../../shared/lock';
 import { applyChildFailurePolicy, flowFailureRecord } from '../../flowChildFailure';
 import { throughputTracker } from '../../throughputTracker';
 import type { AckContext, FailJobOptions, TerminalFailureInput } from '../../types/ack';
+import { assertProcessingLease, clearJobLeaseTracking } from '../jobClaim';
 
 function moveFailedJobToDlq(input: TerminalFailureInput): void {
   const { job, jobId, error, shard, ctx, flowFailure, reason } = input;
@@ -47,12 +48,25 @@ export async function failJob(
   ctx: AckContext,
   options: FailJobOptions = {}
 ): Promise<void> {
-  const { unrecoverable = false, stack, failureReason, removeOnFail } = options;
+  const {
+    unrecoverable = false,
+    stack,
+    failureReason,
+    removeOnFail,
+    leaseToken,
+    enforceLease = false,
+  } = options;
   const processingIndex = processingShardIndex(jobId);
   const job = await withWriteLock(ctx.processingLocks[processingIndex], () => {
     const job = ctx.processingShards[processingIndex].get(jobId);
     if (job) {
+      if (enforceLease && ctx.jobLocks) {
+        assertProcessingLease(jobId, job, leaseToken, ctx.jobLocks);
+      }
       options.onClaim?.(job);
+      if (ctx.jobLocks) {
+        clearJobLeaseTracking(jobId, ctx.jobLocks);
+      }
       ctx.processingShards[processingIndex].delete(jobId);
     }
     return job;

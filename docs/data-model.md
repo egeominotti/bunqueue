@@ -147,19 +147,17 @@ export interface Job {
 
 `customId` is a broker-wide identity key, not a per-queue key. When supplied it
 also becomes `jobs.id`, whose SQLite primary key is global. Ordinary
-memory/SQLite adds return a live generation only while its ownership is retained
-in the bounded custom-ID LRU (50,000 IDs by default), including while it waits
-for children after a manual park. SQLite admission uses
-upserts, so the primary key does not preserve the original live generation
-after eviction; durable admission does not remove that limit. PostgreSQL checks
+memory/SQLite adds check the bounded `customIdMap` LRU (50,000 IDs by default)
+and fall back to authoritative `jobIndex` lookup after cache eviction, so live
+queued, `waiting-children`, and active generations are preserved across
+single, cross-queue, and bulk adds even past the LRU cap. PostgreSQL checks
 locked database identity independently. See
 [Deduplication & Unique Jobs](./features/deduplication-and-unique.md). After a terminal
 generation, reuse retires the completed/DLQ record and its result in the same
 SQLite transaction that inserts the new generation (also for a non-durable
 add, which then bypasses the `WriteBuffer`), and only afterwards retires the
-in-memory record and result/log ownership. This transactional terminal-reuse
-path is distinct from the unresolved live-ownership eviction limitation;
-ordinary adds must not be used as an unconditional uniqueness guarantee.
+in-memory record and result/log ownership. Because terminal IDs are reusable,
+ordinary adds still must not be used as permanent business deduplication.
 Persisted job IDs must be well-formed Unicode. Standalone custom IDs and every
 planned atomic-flow ID are rejected if they contain an isolated UTF-16
 surrogate, because such values do not round-trip through Bun SQLite TEXT and

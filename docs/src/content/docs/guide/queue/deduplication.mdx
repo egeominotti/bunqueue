@@ -113,31 +113,27 @@ application-level idempotency.
 
 #### Custom-ID limits
 
-Ordinary `add()` / `addBulk()` on memory/SQLite brokers depend on a bounded
-least-recently-used ownership cache, **50,000 custom IDs by default**, shared
-across queues. This includes both embedded mode and TCP/HTTP clients of those
-brokers. Eviction can remove ownership while the job is still live; after that,
-re-adding the ID is **not guaranteed to return or preserve the original live
-generation**. Do not rely on custom IDs alone to make arbitrary retries safe.
-SQLite's primary key is not an extra deduplication guard: ordinary admission
-uses upserts. `durable: true` changes commit timing and does not remove this limit.
+Ordinary `add()` / `addBulk()` on memory/SQLite brokers check a bounded
+least-recently-used `customIdMap` cache (**50,000 custom IDs by default**,
+shared across queues) and fall back to the authoritative live `jobIndex` after
+cache eviction, so live queued, `waiting-children`, and active generations are
+still returned idempotently even beyond the cache cap. PostgreSQL checks locked
+database identity directly. Atomic flow creation separately rejects existing IDs
+rather than collapsing onto them.
 
-The capacity is configurable only through the low-level
+The fast-path cache capacity is configurable only through the low-level
 `QueueManagerConfig.maxCustomIds`; it is not a Queue/Worker option, standalone
-server config field, CLI flag or environment setting. PostgreSQL instead uses
-locked database identity checks, independent of this cache. Atomic flow
-creation separately rejects existing IDs rather than collapsing onto them;
-that independent flow check does not make ordinary `add()` safe after eviction.
+server config field, CLI flag or environment setting. Once a job finishes
+(completed or DLQ), its `jobId` becomes reusable for a fresh generation.
 
 Retain application-level idempotency keys for external effects, and reconcile
 accepted work before retrying a partially failed batch.
 
 :::note[Completed ids are reused, not returned]
-With retained ownership, a re-add returns the unfinished generation, including
-an active job. After completion or DLQ, the same `jobId` may start a fresh
-generation and the stale terminal record is retired first. The memory/SQLite
-cache limit above can end duplicate suppression earlier; terminal reuse is not
-the only boundary. A reused ID is not permanent external-effect idempotency.
+While a generation is live (queued, `waiting-children`, or active), a re-add
+returns that existing generation. After completion or DLQ, the same `jobId` may
+start a fresh generation and the stale terminal record is retired first. A
+reused ID is not permanent external-effect idempotency.
 :::
 
 ### With a TTL window

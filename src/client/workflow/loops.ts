@@ -2,7 +2,7 @@
  * Loop execution logic for the Workflow Engine.
  */
 
-import type { StepDefinition, Execution, LoopDefinition } from './types';
+import type { StepDefinition, StepRecord, Execution, LoopDefinition } from './types';
 import type { WorkflowEmitter } from './emitter';
 import { assertWorkflowActive, isWorkflowExecutionClosed } from './executionFence';
 import { executeStepWithRetry, buildContext, type StepHooks } from './runner';
@@ -50,6 +50,17 @@ async function runIteration(
   const { emitter, updateFn } = hooks;
   const assertActive = hooks.assertActive ?? assertWorkflowActive;
   assertActive();
+
+  // Preserve any unmirrored bare record left by a crash before iteration 0's restore
+  // can overwrite `exec.steps[step.name]`.
+  const bare = exec.steps[step.name];
+  if (bare?.occurrence !== undefined) {
+    const bareIndexed = `${step.name}:${bare.occurrence}`;
+    if (exec.steps[bareIndexed] === undefined) {
+      exec.steps[bareIndexed] = { ...bare };
+    }
+  }
+
   const indexed = `${step.name}:${iteration}`;
   const already = exec.steps[indexed];
   if (already?.status === 'completed') {
@@ -59,6 +70,19 @@ async function runIteration(
     updateFn(exec);
     return;
   }
+  if (already !== undefined) {
+    exec.steps[step.name] = { ...already };
+  }
+
+  let mirroredSource: StepRecord | undefined;
+  const mirrorUpdate = (e: Execution): void => {
+    const rec = e.steps[step.name];
+    if (rec && (rec.occurrence ?? 0) === iteration) {
+      e.steps[indexed] = { ...rec };
+      mirroredSource = rec;
+    }
+    updateFn(e);
+  };
 
   let thrown: unknown;
   let threw = false;
@@ -67,7 +91,7 @@ async function runIteration(
       step,
       buildContext(exec),
       exec,
-      { emitter, updateFn, assertActive },
+      { emitter, updateFn: mirrorUpdate, assertActive },
       iteration
     );
     assertActive();
@@ -102,7 +126,11 @@ async function runIteration(
     // the provider and then lost its response is recorded failed while the money has
     // already moved.
     const record = exec.steps[step.name];
-    if (record) {
+    if (
+      record &&
+      (record.occurrence ?? 0) === iteration &&
+      (exec.steps[indexed] === undefined || mirroredSource !== record)
+    ) {
       // The in-memory copy is what the unwind reads, so it happens regardless. Only the
       // PERSIST can fail, and when the step itself failed, that step's error is the cause
       // and a write that fails while reporting it is downstream. With no step error to

@@ -159,8 +159,10 @@ admission.
 
 1. Compute `idx = shardIndex(queue)` and acquire every target, custom-ID owner,
    and parent shard write lock required by the request in ascending order.
-2. **Inspect custom-ID idempotency** (`handleCustomId`, `customId.ts`). A live
-   generation is an idempotent skip only on a retained `customIdMap` hit.
+2. **Inspect custom-ID idempotency** (`handleCustomId`, `customId.ts`). Checks
+   `customIdMap` and falls back to authoritative `jobIndex` lookup when an entry
+   was evicted from the bounded `customIdMap` LRU (50,000 default), returning
+   any live queued, `waiting-children`, or active generation idempotently.
    The lookup includes jobs manually parked in `waiting-children`. A retry
    returns the original generation with its original payload and queue position.
    SQLite records an explicit manual park alongside the job options. Linking
@@ -168,9 +170,7 @@ admission.
    child transfers the parent to dependency tracking. A parent already blocked
    on a different prerequisite keeps every link, including the wake-up edge
    for a newly attached child that may subsequently be retried.
-   Memory/SQLite ordinary adds use a bounded LRU (50,000 default); cache misses
-   do not perform authoritative live-generation rejection, and SQLite upserts
-   do not repair that limit. PostgreSQL uses separate locked database checks;
+   PostgreSQL uses separate locked database checks;
    see [Deduplication & Unique Jobs](./deduplication-and-unique.md). Reusing a completed, DLQ, or
    payload-free dependency-completion generation produces a retirement plan;
    it does not delete the old generation yet. When a completed generation has

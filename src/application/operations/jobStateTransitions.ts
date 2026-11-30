@@ -11,10 +11,14 @@ import { EventType } from '../../domain/types/queue';
 import type { JobManagementContext } from './jobManagement';
 import { shardIndex, processingShardIndex } from '../../shared/hash';
 import { withWriteLock } from '../../shared/lock';
-import { releaseClaimedJobOwnership } from './jobClaim';
+import { assertProcessingLease, releaseClaimedJobOwnership } from './jobClaim';
 
 /** Move active job back to waiting */
-export async function moveActiveToWait(jobId: JobId, ctx: JobManagementContext): Promise<boolean> {
+export async function moveActiveToWait(
+  jobId: JobId,
+  ctx: JobManagementContext,
+  token?: string
+): Promise<boolean> {
   const location = ctx.jobIndex.get(jobId);
   if (location?.type !== 'processing') return false;
 
@@ -23,6 +27,7 @@ export async function moveActiveToWait(jobId: JobId, ctx: JobManagementContext):
   const job = await withWriteLock(ctx.processingLocks[procIdx], () => {
     const job = ctx.processingShards[procIdx].get(jobId);
     if (job) {
+      assertProcessingLease(jobId, job, token, ctx.jobLocks);
       ctx.processingShards[procIdx].delete(jobId);
       releaseClaimedJobOwnership(jobId, ctx);
     }
@@ -98,7 +103,8 @@ export async function changeWaitingDelay(
 /** Move active job to waiting-children state */
 export async function moveToWaitingChildren(
   jobId: JobId,
-  ctx: JobManagementContext
+  ctx: JobManagementContext,
+  token?: string
 ): Promise<boolean> {
   const location = ctx.jobIndex.get(jobId);
   if (location?.type !== 'processing') return false;
@@ -108,6 +114,7 @@ export async function moveToWaitingChildren(
   const job = await withWriteLock(ctx.processingLocks[procIdx], () => {
     const job = ctx.processingShards[procIdx].get(jobId);
     if (job) {
+      assertProcessingLease(jobId, job, token, ctx.jobLocks);
       ctx.processingShards[procIdx].delete(jobId);
       releaseClaimedJobOwnership(jobId, ctx);
     }

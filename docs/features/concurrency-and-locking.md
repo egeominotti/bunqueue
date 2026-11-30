@@ -1,6 +1,6 @@
 # Concurrency & Locking
 
-> **Category:** Engine · **Source:** `src/shared/lock.ts`, `src/shared/asyncLock.ts`, `src/shared/rwLock.ts`, `src/shared/lockError.ts`, `src/shared/lockTimeout.ts`, `src/shared/types/lock.ts`, `src/shared/semaphore.ts`, `src/domain/job/locks.ts`, `src/domain/job/constants.ts`, `src/domain/types/stall.ts`, `src/application/lockManager.ts`, `src/application/lockOperations.ts`, `src/application/clientTracking.ts`, `src/application/clientOwnership.ts`, `src/application/stallDetection.ts`, `src/application/orphanRecovery.ts`
+> **Category:** Engine · **Source:** `src/shared/lock.ts`, `src/shared/asyncLock.ts`, `src/shared/rwLock.ts`, `src/shared/lockError.ts`, `src/shared/lockTimeout.ts`, `src/shared/types/lock.ts`, `src/shared/semaphore.ts`, `src/domain/job/locks.ts`, `src/domain/job/constants.ts`, `src/domain/types/stall.ts`, `src/application/lockManager.ts`, `src/application/lockOperations.ts`, `src/application/operations/jobClaim.ts`, `src/application/operations/ack/extract.ts`, `src/application/clientTracking.ts`, `src/application/clientOwnership.ts`, `src/application/stallDetection.ts`, `src/application/orphanRecovery.ts`
 
 ## Purpose
 
@@ -148,8 +148,8 @@ export function handleStalledJob(
 
 Lease renewal / heartbeat flow through the TCP handlers (`src/infrastructure/server/handlers/monitoring.ts`, re-exporting from `handlers/monitoring/health.ts` and `handlers/monitoring/operations.ts`) into `QueueManager`:
 
-- `JobHeartbeat` / `JobHeartbeatB` → `renewJobLock` when a `token` is present, else updates `job.lastHeartbeat` (`queue-manager/locks.ts`).
-- `ExtendLock` / `ExtendLocks` → `extendLock` → `renewJobLock`.
+- `JobHeartbeat` / `JobHeartbeatB` → `renewJobLock` when a `token` is present (and a positive `duration` requires a valid `token`, rejecting tokenless lease extension); a tokenless heartbeat with no `duration` updates `job.lastHeartbeat` (`queue-manager/locks.ts`). A `duration` of `0` leaves the TTL unchanged on both SQLite and PostgreSQL.
+- `ExtendLock` / `ExtendLocks` → `extendLock` → `renewJobLock`. Remote TCP/HTTP `ExtendLock` and `ExtendLocks` require a non-empty valid `token` and never fall back to tokenless extension.
 - Lease durations (`PULL`/`PULLB` `lockTtl`, `ExtendLock` `duration`, `ExtendLocks`
   `durations[i]`, `JobHeartbeat` `duration`) must be finite numbers of any sign, passed
   through as on 2.9.10; omitted or `null` means the default TTL, and a `JobHeartbeat`
@@ -224,14 +224,23 @@ Lease state lives in `ctx.jobLocks: Map<JobId, JobLock>` and stall candidates li
 ### Lease lifecycle
 
 1. **Acquire**: on `PULL`, `pullWithLock` calls `createLock(jobId, owner, ctx, ttl)` (`queue-manager/delivery.ts`). `createLock` (`lockOperations.ts:20-44`) returns `null` unless the job is in `processing`; an existing lease of the same processing generation also returns `null` (defensive against double-lease), while a lease from an earlier generation is replaced and its client ownership detached (`detachClientJob`).
-2. **Renew**: `JobHeartbeat`/`ExtendLock` → `renewJobLock`. Fails if no lock, token mismatch, or already expired (in which case the stale lock is deleted) (`lockOperations.ts:62-87`). On success it also refreshes `job.lastHeartbeat` for legacy stall detection (`lockOperations.ts:79-84`).
+2. **Renew**: `JobHeartbeat`/`ExtendLock` → `renewJobLock`. Requires the job to be in `processing` (rejecting queued stall-retry guard locks) and the lock to match the current processing generation. Fails on missing lock, token mismatch, or expiry (`lockOperations.ts`). When an active lock is expired, it is moved from `jobLocks` into a WeakMap-keyed expired-lock record (`jobClaim.ts`): `getLockInfo` still returns `null`, while `checkExpiredLocks` still reclaims the expired delivery and `assertLeaseToken`/`assertProcessingLease` still fence stale workers. On success it also refreshes `job.lastHeartbeat` for legacy stall detection.
 3. **Authorize and release**: `ACK`, `FAIL`, result-bearing/bare `ACKB`, and
-   every active-state move first call `assertLeaseToken`. If a lock record
-   exists, omitting the token or presenting a different token rejects the
-   entire operation before state is changed; the exact current token is
+   every active-state move (`moveJobToDelayed`, `moveActiveToWait`,
+   `moveToWaitingChildren`, `discardJob`) first call `assertLeaseToken` and then
+   re-validate ownership atomically inside `processingLocks` via
+   `assertProcessingLease` (`jobClaim.ts`, and `extractJobsChecked` in
+   `ack/extract.ts` for batch ACK). A worker paused before acquiring
+   `processingLocks` therefore cannot steal a successor's re-pulled active
+   delivery. `updateJobProgress` likewise re-checks that the job is still in
+   `processing` under `processingLocks`. If a lock record (active or tracked
+   expired) exists, omitting the token or presenting a different token rejects
+   the entire operation before state is changed; the exact current token is
    required in embedded and TCP mode. An active job with no lock can still be
-   moved administratively. A successful transition removes the lease through
-   `releaseLock` or `releaseClaimedJobOwnership`.
+   moved administratively, and a lockless re-pull after stall clears any earlier
+   guard lock while recording its token so stale tokens remain rejected. A
+   successful transition removes the lease and clears tracking through
+   `releaseLock`, `clearJobLeaseTracking`, or `releaseClaimedJobOwnership`.
 
 Manual management claims are also terminal for the current lease even when the
 job itself is requeued. `releaseClaimedJobOwnership` removes the `jobLocks`
@@ -285,15 +294,29 @@ without duplicating its retry event.
 
 ### Outcome ownership check + #101 grace window
 
-`assertLeaseToken` (`queue-manager/delivery.ts`) checks token identity rather
-than lease expiry. This preserves the #101 grace window: an expired lock entry
-that still belongs to the current processing generation may complete. The
-generation guard requires `job.startedAt <= lock.createdAt`; after a stall
-retry is pulled again, the new `startedAt` makes the old outcome invalid even
-if a stale lock record remains. A late failure after expiry cleanup is ignored
-when the lock has already gone and the job is already queued as a stall retry;
-it cannot fail that new attempt. If another owner has installed a current lock,
-the stale token is rejected.
+`assertLeaseToken` (`queue-manager/delivery.ts`) and in-lock
+`assertProcessingLease` (`operations/jobClaim.ts`) check token identity across
+both active `jobLocks` and expired-but-unreclaimed active locks rather than
+forgetting expired leases on failed renewal. This preserves the #101 grace
+window: an expired lock entry that still belongs to the current processing
+generation may complete until reclaimed. The generation guard requires
+`job.startedAt <= lock.createdAt`; after a stall retry is pulled again (with or
+without a lock), the new `startedAt` makes the old outcome invalid. When a
+stalled job is queued in backoff, `cleanOrphanedJobLocks` preserves its
+unexpired stall-retry guard lock instead of dropping it prematurely, and records
+expired or cleaned guard tokens in `stallRetryTokens` (`jobClaim.ts`). Every
+removal or generation-reuse path (`cancelJob`, `obliterate`,
+`removeUnprocessedChildren`, `removeLock`, `releaseLock`, and
+`commitCustomIdAdmission`) clears all WeakMap lease-tracking entries via
+`clearJobLeaseTracking`, and administrative `changeDelay`/`discard` calls on
+lock-expired queued jobs remain allowed without a token while still rejecting
+mismatched non-empty tokens. On an
+unlocked queued job (for example after explicit `FAIL`), a tokenless late ACK
+keeps backward-compatible stall-retry behavior, whereas a non-empty bogus or
+mismatched token is rejected so it cannot phantom-complete the queued retry. A
+late failure after expiry cleanup is ignored when the lock has already gone and
+the job is already queued as a stall retry; it cannot fail that new attempt. If
+another owner has installed a current lock, the stale token is rejected.
 
 Batch acknowledgement performs this ownership preflight for every positional
 `id`/`token` pair before extracting any job. A missing or wrong token therefore

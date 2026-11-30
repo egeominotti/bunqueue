@@ -9,6 +9,7 @@ import { EventType } from '../../domain/types/queue';
 import { withWriteLock } from '../../shared/lock';
 import { releaseDependencyCompletionPins } from '../dependencyCompletions';
 import { removeCompletedJob } from './completedRemoval';
+import { clearJobLeaseTracking } from './jobClaim';
 import type { JobManagementContext } from './jobManagement';
 
 /** Cancel a job: false when it does not exist or is in a state Cancel does not remove. */
@@ -40,6 +41,7 @@ async function cancelPendingJob(
         ctx.customIdMap.delete(job.customId);
       }
       ctx.jobIndex.delete(jobId);
+      clearJobLeaseTracking(jobId, ctx.jobLocks);
       ctx.storage?.deleteJob(jobId);
       ctx.dependencyResults.releaseConsumer(jobId);
       return { success: true, queueName: location.queueName, released: [] };
@@ -54,6 +56,7 @@ async function cancelPendingJob(
         ctx.customIdMap.delete(parked.customId);
       }
       ctx.jobIndex.delete(jobId);
+      clearJobLeaseTracking(jobId, ctx.jobLocks);
       ctx.storage?.deleteJob(jobId);
       ctx.dependencyResults.releaseConsumer(jobId);
       return { success: true, queueName: location.queueName, released: [] };
@@ -74,6 +77,7 @@ async function cancelPendingJob(
         ctx.customIdMap.delete(waiting.customId);
       }
       ctx.jobIndex.delete(jobId);
+      clearJobLeaseTracking(jobId, ctx.jobLocks);
       ctx.storage?.deleteJob(jobId);
       ctx.dependencyResults.releaseConsumer(jobId);
       return {

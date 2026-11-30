@@ -2,22 +2,9 @@ import type { JobId } from '../../domain/types/job';
 import { assertDuration } from '../../shared/durations';
 import { safeTimeout, type SafeTimer } from '../../shared/timers';
 import type { PostgresJobProjection } from '../../infrastructure/persistence/postgres/readModels';
-import type { PostgresQueueSnapshot } from './snapshot';
 
+export { applyPostgresJobProjection } from './batchSnapshot';
 export type { PostgresJobProjection } from '../../infrastructure/persistence/postgres/readModels';
-
-export function applyPostgresJobProjection(
-  snapshot: PostgresQueueSnapshot,
-  activeTokens: Map<JobId, string>,
-  id: JobId,
-  projection: PostgresJobProjection
-): void {
-  snapshot.reconcile(id, projection.row, projection.completion);
-  const token = activeTokens.get(id);
-  if (token && (projection.row?.state !== 'active' || projection.row.token !== token)) {
-    activeTokens.delete(id);
-  }
-}
 
 interface PendingProjection {
   readonly queue: string;
@@ -28,6 +15,7 @@ export interface PostgresDirectProjectionTicket {
   readonly id: JobId;
   readonly queue: string;
   readonly generation: symbol;
+  readonly supersedeSeq: number;
 }
 
 type ProjectionLoader = (
@@ -53,6 +41,9 @@ export class PostgresProjectionRefreshes {
   private readonly generationQueues = new Map<JobId, string>();
   private readonly pending = new Map<JobId, PendingProjection>();
   private readonly active = new Set<Promise<boolean>>();
+  private supersedeSeq = 0;
+  private unknownQueueCount = 0;
+  private readonly queueSupersededAt = new Map<string, number>();
   private timer: SafeTimer | null = null;
   /** The armed timer is a failed batch's retry, which a fresh request may advance. */
   private retryArmed = false;
@@ -78,7 +69,7 @@ export class PostgresProjectionRefreshes {
   beginDirect(id: JobId, queue: string): PostgresDirectProjectionTicket {
     const generation = this.beginGeneration(id, queue);
     this.pending.delete(id);
-    return { id, queue, generation };
+    return { id, queue, generation, supersedeSeq: this.supersedeSeq };
   }
 
   /**
@@ -86,10 +77,15 @@ export class PostgresProjectionRefreshes {
    * That row supersedes any failed refresh whose retry `beginDirect` dropped, so the
    * stale refresh error is cleared here instead of waiting for an unrelated later event.
    */
-  consumeDirect(ticket: PostgresDirectProjectionTicket): boolean {
+  consumeDirect(ticket: PostgresDirectProjectionTicket, resolvedQueue?: string): boolean {
     if (this.generations.get(ticket.id) !== ticket.generation) return false;
+    const queue = ticket.queue || resolvedQueue || '';
+    if (this.wasQueueSuperseded(ticket.queue, queue, ticket.supersedeSeq)) {
+      this.endGeneration(ticket.id, ticket.generation);
+      return false;
+    }
     this.endGeneration(ticket.id, ticket.generation);
-    this.report(ticket.queue, ticket.id, null);
+    this.report(queue, ticket.id, null);
     return true;
   }
 
@@ -99,15 +95,17 @@ export class PostgresProjectionRefreshes {
 
   /** Drop older work after a claim or queue refresh installed authoritative state for `id`. */
   supersede(id: JobId): void {
-    const queue = this.generationQueues.get(id) ?? '';
+    const queue = this.deleteGenerationQueue(id);
     this.pending.delete(id);
     this.generations.delete(id);
-    this.generationQueues.delete(id);
     this.report(queue, id, null);
   }
 
   /** `supersede` every job of `queue`, except those `keep` selects. */
   supersedeQueue(queue: string, keep: (id: JobId) => boolean = () => false): void {
+    if (this.unknownQueueCount > 0) {
+      this.queueSupersededAt.set(queue, ++this.supersedeSeq);
+    }
     for (const [id, generationQueue] of this.generationQueues) {
       if (generationQueue === queue && !keep(id)) this.supersede(id);
     }
@@ -131,18 +129,23 @@ export class PostgresProjectionRefreshes {
         this.pending.delete(id);
         generations.set(id, generation);
       }
+      const startedSeq = this.supersedeSeq;
       try {
         const projections = await this.load(remaining);
         const invalidated: typeof remaining = [];
         for (const request of remaining) {
           const projection = projections.get(request.id) ?? { row: null, completion: null };
           loaded.set(request.id, projection);
-          if (this.generations.get(request.id) !== generations.get(request.id)) {
-            invalidated.push(request);
+          const resolvedQueue =
+            request.queue || projection.row?.job.queue || projection.completion?.queue || '';
+          const current = this.generations.get(request.id) === generations.get(request.id);
+          if (!current || this.wasQueueSuperseded(request.queue, resolvedQueue, startedSeq)) {
+            if (current) this.endGeneration(request.id, generations.get(request.id));
+            invalidated.push({ id: request.id, queue: resolvedQueue });
             continue;
           }
-          this.apply(request.id, projection, ownWrite, request.queue);
-          this.report(request.queue, request.id, null);
+          this.apply(request.id, projection, ownWrite, resolvedQueue);
+          this.report(resolvedQueue, request.id, null);
           this.endGeneration(request.id, generations.get(request.id));
         }
         remaining = invalidated;
@@ -172,6 +175,8 @@ export class PostgresProjectionRefreshes {
     this.pending.clear();
     this.generations.clear();
     this.generationQueues.clear();
+    this.unknownQueueCount = 0;
+    this.queueSupersededAt.clear();
     this.timer?.clear();
     this.timer = null;
     this.retryArmed = false;
@@ -216,13 +221,21 @@ export class PostgresProjectionRefreshes {
     );
     for (const [id] of batch) this.pending.delete(id);
     if (batch.length === 0) return false;
+    const startedSeq = this.supersedeSeq;
     try {
       const projections = await this.load(batch.map(([id, { queue }]) => ({ id, queue })));
       for (const [id, request] of batch) {
         if (this.generations.get(id) !== request.generation) continue;
         const projection = projections.get(id) ?? { row: null, completion: null };
-        this.apply(id, projection, false, request.queue);
-        this.report(request.queue, id, null);
+        const resolvedQueue =
+          request.queue || projection.row?.job.queue || projection.completion?.queue || '';
+        if (this.wasQueueSuperseded(request.queue, resolvedQueue, startedSeq)) {
+          this.report(resolvedQueue, id, null);
+          this.endGeneration(id, request.generation);
+          continue;
+        }
+        this.apply(id, projection, false, resolvedQueue);
+        this.report(resolvedQueue, id, null);
         this.endGeneration(id, request.generation);
       }
       return false;
@@ -239,9 +252,22 @@ export class PostgresProjectionRefreshes {
     }
   }
 
+  private wasQueueSuperseded(
+    requestedQueue: string,
+    resolvedQueue: string,
+    startedSeq: number
+  ): boolean {
+    if (requestedQueue !== '') return false;
+    if (resolvedQueue !== '') return (this.queueSupersededAt.get(resolvedQueue) ?? 0) > startedSeq;
+    return this.supersedeSeq > startedSeq;
+  }
+
   private beginGeneration(id: JobId, queue: string): symbol {
     const generation = Symbol();
     this.generations.set(id, generation);
+    const prev = this.generationQueues.get(id);
+    if (prev === '' && queue !== '') this.decrementUnknownQueueCount();
+    else if (prev !== '' && queue === '') this.unknownQueueCount++;
     this.generationQueues.set(id, queue);
     return generation;
   }
@@ -249,7 +275,20 @@ export class PostgresProjectionRefreshes {
   private endGeneration(id: JobId, generation: symbol | undefined): void {
     if (generation && this.generations.get(id) === generation && !this.pending.has(id)) {
       this.generations.delete(id);
-      this.generationQueues.delete(id);
+      this.deleteGenerationQueue(id);
     }
+  }
+
+  private deleteGenerationQueue(id: JobId): string {
+    const prev = this.generationQueues.get(id);
+    if (prev === undefined) return '';
+    this.generationQueues.delete(id);
+    if (prev === '') this.decrementUnknownQueueCount();
+    return prev;
+  }
+
+  private decrementUnknownQueueCount(): void {
+    this.unknownQueueCount--;
+    if (this.unknownQueueCount === 0) this.queueSupersededAt.clear();
   }
 }

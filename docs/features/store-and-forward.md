@@ -174,11 +174,10 @@ The Forwarder holds no locks of its own. Concurrency is the `Worker`'s `concurre
 
 ## Edge Cases & Failure Modes
 
-- **Re-forward suppression is ownership-bounded.** Every push carries
-  `jobId = fwd:<queueKey>:<localId>`. A memory/SQLite destination returns the
-  live generation only while its bounded ownership cache retains the ID
-  (50,000 entries by default); after eviction, preserving that generation is
-  not guaranteed. PostgreSQL checks locked database identity independently.
+- **Re-forward suppression is live-generation bounded.** Every push carries
+  `jobId = fwd:<queueKey>:<localId>`. Both memory/SQLite (via `customIdMap`
+  with authoritative `jobIndex` fallback) and PostgreSQL (via locked database
+  identity) return the existing generation while it remains live.
   Completion/DLQ permits a new generation in either backend. Keep external
   effects idempotent and reconcile uncertain forwards; see
   [Deduplication & Unique Jobs](./deduplication-and-unique.md). Local job-ID

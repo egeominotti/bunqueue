@@ -63,6 +63,11 @@ export function setBufferedJobState(job: Job, state: PersistedJobState): void {
   bufferedJobStates.set(job, state);
 }
 
+/** Clear buffered-state override once a job leaves the WriteBuffer. */
+export function clearBufferedJobState(job: Job): void {
+  bufferedJobStates.delete(job);
+}
+
 /** The durable state of a job held in its queue: by run time, then by priority. */
 export function queuedJobState(
   job: Pick<Job, 'runAt' | 'priority'>,

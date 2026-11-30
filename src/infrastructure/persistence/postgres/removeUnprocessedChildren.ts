@@ -255,7 +255,9 @@ export async function removePostgresUnprocessedChildren(
     const parent = updateParent(decodePostgresJob(parentRow).job, removed);
     const promote =
       parentRow.state === 'waiting-children' &&
+      !parent.manuallyParked &&
       !(await unresolvedParentDependencies(tx, ctx, parentId));
+    if (promote) delete parent.manuallyParked;
     const parentState = promote ? readyState(parent, now) : parentRow.state;
     if (promote && parent.timeline.at(-1)?.state !== parentState) {
       if (parent.timeline.length < MAX_TIMELINE_ENTRIES) {

@@ -18,6 +18,7 @@ import { clock, type TimerHandle } from './clock';
 import { decideAdmission } from './admission';
 import { bindExecutionDefinition } from './definitionGuard';
 import { enqueueWorkflowStep } from './executorQueue';
+import { parentDrivesChild } from './storeExecutionCodec';
 
 export interface RecoverDeps {
   store: WorkflowStore;
@@ -59,12 +60,13 @@ export async function recoverExecutions(deps: RecoverDeps): Promise<RecoverResul
     const exec = store.get(snapshot.id);
     if (!exec) continue;
     const node = wf.nodes[exec.currentNodeIndex] as WorkflowNode | undefined;
-    const owned =
-      exec.parentExecutionId !== undefined && store.get(exec.parentExecutionId) !== null;
-    if (owned) {
+    const parent = exec.parentExecutionId !== undefined ? store.get(exec.parentExecutionId) : null;
+    if (parent !== null && parentDrivesChild(parent, exec)) continue;
+    const owned = parent !== null;
+    if (owned && exec.state === 'waiting') {
       // Only the gate belongs to recovery. The parent owns forward execution
       // and unwind, including if the child moved on since the snapshot.
-      if (exec.state !== 'waiting' || node?.type !== 'waitFor') continue;
+      if (node?.type !== 'waitFor') continue;
       if (
         !hasSignal(exec.signals, node.event) &&
         (node.timeout === undefined || deps.timeoutTimers.has(exec.id))

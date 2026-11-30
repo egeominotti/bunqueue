@@ -3,7 +3,9 @@
  * Provides system metrics and memory compaction utilities
  */
 
+import { isLockExpired } from '../domain/types/job';
 import { SHARD_COUNT } from '../shared/hash';
+import { getExpiredJobLocks, getStallRetryTokens } from './operations/jobClaim';
 import type { StatsContext } from './types';
 
 export { getAllQueueJobCounts, getPerQueueStats, getQueueJobCounts } from './queueStatsAggregator';
@@ -169,11 +171,18 @@ export function compactMemory(ctx: StatsContext): void {
     }
   }
 
-  // Clean orphaned job locks (jobs no longer in processing)
-  for (const jobId of ctx.jobLocks.keys()) {
+  // Clean orphaned job locks while preserving unexpired stall-retry guard locks.
+  const now = Date.now();
+  const stallRetryTokens = getStallRetryTokens(ctx.jobLocks);
+  for (const [jobId, lock] of ctx.jobLocks) {
     const loc = ctx.jobIndex.get(jobId);
-    if (loc?.type !== 'processing') {
-      ctx.jobLocks.delete(jobId);
-    }
+    if (loc?.type === 'processing') continue;
+    if (loc?.type === 'queue' && !isLockExpired(lock, now)) continue;
+    if (loc?.type === 'queue') stallRetryTokens.set(jobId, lock.token);
+    ctx.jobLocks.delete(jobId);
+  }
+  const expiredLocks = getExpiredJobLocks(ctx.jobLocks);
+  for (const jobId of expiredLocks.keys()) {
+    if (ctx.jobIndex.get(jobId)?.type !== 'processing') expiredLocks.delete(jobId);
   }
 }

@@ -1,4 +1,4 @@
-import type { Job, JobId } from '../../../domain/types/job';
+import { jobId as toJobId, type Job, type JobId } from '../../../domain/types/job';
 import { shardIndex } from '../../../shared/hash';
 import { withReadLock } from '../../../shared/lock';
 import type { QueryContext } from '../../types/query';
@@ -69,35 +69,36 @@ export function getJobResult(jobId: JobId, ctx: QueryContext): unknown {
 }
 
 export function getJobByCustomId(customId: string, ctx: QueryContext): Job | null {
-  const jobId = ctx.customIdMap.get(customId);
-  if (!jobId) return null;
-
-  const location = ctx.jobIndex.get(jobId);
+  const mappedId = ctx.customIdMap.get(customId);
+  const targetId = mappedId ?? toJobId(customId);
+  const location = ctx.jobIndex.get(targetId);
   if (!location) return null;
 
   if (location.type === 'queue') {
     const shard = ctx.shards[location.shardIdx];
-    return (
-      shard.getQueue(location.queueName).find(jobId) ??
-      shard.waitingDeps.get(jobId) ??
-      shard.waitingChildren.get(jobId) ??
-      null
-    );
+    const found =
+      shard.getQueue(location.queueName).find(targetId) ??
+      shard.waitingDeps.get(targetId) ??
+      shard.waitingChildren.get(targetId) ??
+      null;
+    return mappedId || found?.customId === customId ? found : null;
   }
   if (location.type === 'processing') {
-    return ctx.processingShards[location.shardIdx].get(jobId) ?? null;
+    const found = ctx.processingShards[location.shardIdx].get(targetId) ?? null;
+    return mappedId || found?.customId === customId ? found : null;
   }
+  if (!mappedId) return null;
   if (location.type === 'completed') {
-    return ctx.storage?.getJob(jobId) ?? ctx.completedJobsData.get(jobId) ?? null;
+    return ctx.storage?.getJob(mappedId) ?? ctx.completedJobsData.get(mappedId) ?? null;
   }
   if (location.type === 'dlq') {
     if (ctx.storage) {
-      const job = ctx.storage.getJob(jobId);
+      const job = ctx.storage.getJob(mappedId);
       if (job) return job;
     }
     const dlqShardIdx = shardIndex(location.queueName);
     const dlqJobs = ctx.shards[dlqShardIdx].getDlq(location.queueName);
-    return dlqJobs.find((job) => job.id === jobId) ?? null;
+    return dlqJobs.find((job) => job.id === mappedId) ?? null;
   }
   return null;
 }

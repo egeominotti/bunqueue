@@ -151,6 +151,7 @@ export async function changePostgresDelay(
     const stored = decodePostgresJob(row);
     stored.job.runAt = runAt;
     stored.job.startedAt = null;
+    delete stored.job.manuallyParked;
     const state = readyState(stored.job, now);
     if (stored.job.timeline.length < MAX_TIMELINE_ENTRIES) {
       stored.job.timeline.push({ state, timestamp: now });
@@ -181,6 +182,7 @@ export async function movePostgresJobToWaitingChildren(
     }
     const job = decodePostgresJob(row).job;
     job.startedAt = null;
+    job.manuallyParked = true;
     if (job.timeline.length < MAX_TIMELINE_ENTRIES) {
       job.timeline.push({ state: 'waiting-children', timestamp: now });
     }

@@ -2,13 +2,13 @@ import type { Job, JobId } from '../../../domain/types/job';
 import type { Shard } from '../../../domain/queue/shard';
 import type { AckContext, CompletionOptions } from '../../types/ack';
 import {
-  extractJobs,
-  extractJobsWithResults,
+  extractJobsChecked,
   finalizeBatchAck,
-  groupByProcShard,
   groupByQueueShard,
-  groupItemsByProcShard,
+  groupForLeaseCheck,
+  groupItemsForLeaseCheck,
   releaseResources,
+  type BatchLeaseConflict,
 } from '../ackHelpers';
 import { ackJob } from './completion';
 
@@ -38,16 +38,35 @@ function retainOwnedProcessing<T extends { id: JobId; job: Job }>(jobs: T[], ctx
   });
 }
 
+function throwFirstUnretiredConflict(
+  conflicts: readonly BatchLeaseConflict[],
+  isRetired?: (id: JobId, token: string | undefined) => boolean
+): void {
+  for (const conflict of conflicts) {
+    if (!isRetired?.(conflict.id, conflict.token)) throw conflict.error;
+  }
+}
+
 export async function ackJobBatch(
   jobIds: JobId[],
   ctx: AckContext,
-  leaseTokens?: Array<string | undefined>
+  leaseTokens?: Array<string | undefined>,
+  isRetired?: (id: JobId, token: string | undefined) => boolean
 ): Promise<boolean[]> {
   if (jobIds.length === 0) return [];
   if (jobIds.length <= 4) {
-    return Promise.all(
-      jobIds.map((id, index) => ackJob(id, undefined, ctx, { leaseToken: leaseTokens?.[index] }))
+    const results = await Promise.all(
+      jobIds.map(async (id, index) => {
+        const token = leaseTokens?.[index];
+        try {
+          return await ackJob(id, undefined, ctx, { leaseToken: token });
+        } catch (caught) {
+          if (isRetired?.(id, token)) return false;
+          throw caught;
+        }
+      })
     );
+    return results;
   }
 
   const batchContext = {
@@ -55,14 +74,20 @@ export async function ackJobBatch(
     processingLocks: ctx.processingLocks,
     shards: ctx.shards,
     shardLocks: ctx.shardLocks,
+    jobLocks: ctx.jobLocks,
+    jobIndex: ctx.jobIndex,
   };
-  const byProcessingShard = groupByProcShard(jobIds);
-  const extractedJobs = await extractJobs(byProcessingShard, batchContext);
+  const byProcessingShard = groupForLeaseCheck(jobIds, leaseTokens);
+  const { extracted: extractedJobs, conflicts } = await extractJobsChecked(
+    byProcessingShard,
+    batchContext
+  );
   const byQueueShard = groupByQueueShard(extractedJobs);
   await releaseResources(byQueueShard, batchContext);
   for (const [index, jobs] of byQueueShard) notifyReleasedQueues(ctx.shards[index], jobs);
   const ownedJobs = retainOwnedProcessing(extractedJobs, ctx);
   finalizeBatchAck(ownedJobs, ctx, false);
+  throwFirstUnretiredConflict(conflicts, isRetired);
   return alignApplied(
     jobIds,
     ownedJobs.map((entry) => entry.id)
@@ -71,13 +96,22 @@ export async function ackJobBatch(
 
 export async function ackJobBatchWithResults(
   items: Array<{ id: JobId; result: unknown; token?: string } & CompletionOptions>,
-  ctx: AckContext
+  ctx: AckContext,
+  isRetired?: (id: JobId, token: string | undefined) => boolean
 ): Promise<boolean[]> {
   if (items.length === 0) return [];
   if (items.length <= 4) {
-    return Promise.all(
-      items.map((item) => ackJob(item.id, item.result, ctx, { ...item, leaseToken: item.token }))
+    const results = await Promise.all(
+      items.map(async (item) => {
+        try {
+          return await ackJob(item.id, item.result, ctx, { ...item, leaseToken: item.token });
+        } catch (caught) {
+          if (isRetired?.(item.id, item.token)) return false;
+          throw caught;
+        }
+      })
     );
+    return results;
   }
 
   const batchContext = {
@@ -85,14 +119,20 @@ export async function ackJobBatchWithResults(
     processingLocks: ctx.processingLocks,
     shards: ctx.shards,
     shardLocks: ctx.shardLocks,
+    jobLocks: ctx.jobLocks,
+    jobIndex: ctx.jobIndex,
   };
-  const byProcessingShard = groupItemsByProcShard(items);
-  const extractedJobs = await extractJobsWithResults(byProcessingShard, batchContext);
+  const byProcessingShard = groupItemsForLeaseCheck(items);
+  const { extracted: extractedJobs, conflicts } = await extractJobsChecked(
+    byProcessingShard,
+    batchContext
+  );
   const byQueueShard = groupByQueueShard(extractedJobs);
   await releaseResources(byQueueShard, batchContext);
   for (const [index, jobs] of byQueueShard) notifyReleasedQueues(ctx.shards[index], jobs);
   const ownedJobs = retainOwnedProcessing(extractedJobs, ctx);
   finalizeBatchAck(ownedJobs, ctx, true);
+  throwFirstUnretiredConflict(conflicts, isRetired);
   return alignApplied(
     items.map((item) => item.id),
     ownedJobs.map((entry) => entry.id)

@@ -45,11 +45,11 @@ export class PostgresQueueManagerLease extends PostgresQueueManagerDelivery {
   async heartbeatDurable(id: JobId, token?: string, duration?: number): Promise<boolean> {
     const leaseToken = this.tokenFor(id, token);
     if (!leaseToken) return false;
-    return await this.extendLock(
-      id,
-      leaseToken,
-      duration ?? this.postgresStore.config.leaseDurationMs
-    );
+    const leaseDuration =
+      duration === undefined || duration === 0
+        ? this.postgresStore.config.leaseDurationMs
+        : duration;
+    return await this.extendLock(id, leaseToken, leaseDuration);
   }
 
   async heartbeatBatchDurable(ids: JobId[], tokens?: string[]): Promise<number> {
@@ -150,7 +150,7 @@ export class PostgresQueueManagerLease extends PostgresQueueManagerDelivery {
   ): boolean {
     const current = this.postgresSnapshot.get(row.job.id);
     if (current?.state !== 'active' || current.token !== row.token) return false;
-    if (!this.projectionRefreshes.consumeDirect(ticket)) return false;
+    if (!this.projectionRefreshes.consumeDirect(ticket, row.job.queue)) return false;
     applyPostgresJobProjection(this.postgresSnapshot, this.activeTokens, row.job.id, {
       row,
       completion: null,

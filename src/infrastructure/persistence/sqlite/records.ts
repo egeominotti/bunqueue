@@ -5,6 +5,10 @@ import { pack, reconstructDlqEntry, rowToJob, unpack } from '../sqliteSerializer
 import type { DbJob } from '../statements';
 import type { CompletionWrite, CompletionWriteOutcome } from '../types/sqlite';
 import { SqliteFlows } from './flows';
+import {
+  runCommitRemoveUnprocessedChildren,
+  type RemoveUnprocessedChildrenCommit,
+} from './removeUnprocessedSql';
 
 /** Direct job/result lookup and payload-free dependency completion records. */
 export abstract class SqliteRecords extends SqliteFlows {
@@ -210,8 +214,52 @@ export abstract class SqliteRecords extends SqliteFlows {
         });
         transaction(jobs);
       });
+      for (const job of jobs) this.writeBuffer.removePending(job.id);
       return;
     }
     this.writeBuffer.addBatch(jobs);
+  }
+
+  /** Atomically admit a flow batch and clear any stale flow_failures for reused IDs (P4-3). */
+  insertFlowJobsBatch(jobs: Job[]): void {
+    for (const job of jobs) assertWellFormedJobId(job.id);
+    this.safeWrite(() => {
+      const clearFailures = this.statements.get('deleteFlowFailuresForAdmission')!;
+      const transaction = this.db.transaction((batch: Job[]) => {
+        for (const job of batch) {
+          clearFailures.run(job.id, job.id);
+          this.runInsertJobStmt(job);
+        }
+      });
+      transaction(jobs);
+    });
+    for (const job of jobs) this.writeBuffer.removePending(job.id);
+  }
+
+  /** Atomically commit removeUnprocessedChildren deletes, detaches, and parent update (P4-5). */
+  commitRemoveUnprocessedChildren(input: RemoveUnprocessedChildrenCommit): void {
+    for (const id of input.deleteIds) this.flushIfBuffered(id);
+    for (const child of input.detachChildren) this.flushIfBuffered(child.id);
+    if (input.parentUpdate) {
+      if (input.parentUpdate.state) {
+        this.writeBuffer.setPendingState(input.parentUpdate.id, input.parentUpdate.state);
+      }
+      this.flushIfBuffered(input.parentUpdate.id);
+    }
+    this.safeWrite(() => {
+      runCommitRemoveUnprocessedChildren(this.db, (id) => this.runDeleteJobRows(id), input);
+    });
+    for (const id of input.deleteIds) this.writeBuffer.removePending(id);
+  }
+
+  /** Pin completed dependency proofs in SQLite (used by pushBatch forward-dep reconciliation). */
+  pinDependencyCompletionsBatch(ids: readonly JobId[]): void {
+    if (ids.length === 0) return;
+    this.safeWrite(() => {
+      const pinStmt = this.statements.get('pinDependencyCompletionForAdmission')!;
+      this.db.transaction(() => {
+        for (const id of ids) pinStmt.run(id);
+      })();
+    });
   }
 }

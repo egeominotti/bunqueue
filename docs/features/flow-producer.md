@@ -3,6 +3,8 @@
 > **Category:** Orchestration · **Primary sources:** `src/client/flow.ts`,
 > `src/client/flowPlan.ts`, `src/client/flowAtomic.ts`,
 > `src/application/operations/flowPush.ts`,
+> `src/application/operations/pushBatchReconcile.ts`,
+> `src/application/operations/removeUnprocessedChildren.ts`,
 > `src/application/operations/flowValidation.ts`,
 > `src/application/operations/flowTopologyValidation.ts`,
 > `src/client/flowReader.ts`,
@@ -185,7 +187,8 @@ rather than repeatedly scanning a 10,000-job batch.
 After acquiring locks it rechecks in-memory ownership/tombstones and, when
 configured, SQLite ownership including DLQ rows. It then materializes every
 `Job` and derives its initial state. With storage enabled,
-`insertJobsBatch(jobs, true)` commits every row in one immediate transaction
+`insertFlowJobsBatch(jobs)` commits every row and clears any stale
+`flow_failures` rows for reused IDs in one immediate transaction
 before `insertPreparedJobToShard` (`src/application/operations/pushInsert.ts:77`,
 called from `flowPush.ts:55`) publishes any node to `waitingDeps`, the
 delayed/prioritized heap, counters, reverse dependency indexes, `jobIndex`, or
@@ -281,6 +284,20 @@ the `maxCompletedJobs` FIFO window. A record is `pinned` while any accepted
 `waitingDeps` parent references it, including when that parent was added after
 the child completed. Parent promotion checkpoints SQLite before unregistering
 edges; only the final edge release unpins and re-applies FIFO pruning.
+When a previously promoted parent re-enters `waiting-children` because a new
+child is attached (`acceptParentedJob` or `updateJobParent`), already-completed
+sibling dependencies are re-pinned atomically in SQLite (`completionPins`) and
+RAM so LRU eviction cannot wedge the parent before the new child completes.
+`pushJobBatch` also reconciles forward dependencies on custom IDs retired and
+reused later in the same batch (`reconcileRetiredBatchDeps` in
+`pushBatchReconcile.ts`), moving prematurely ready consumers into `waitingDeps`
+and updating SQLite/pins before publication.
+`removeUnprocessedChildren` (`removeUnprocessedChildrenOp` in
+`removeUnprocessedChildren.ts`) locks all affected queue and processing shards,
+protects pending children still depended on by external live consumers by
+detaching them instead of deleting, removes unprotected pending children and
+their `flow_failures` rows atomically (`commitRemoveUnprocessedChildren`), and
+promotes a `waiting-children` parent once all remaining dependencies resolve.
 Source-queue obliteration deletes the proof, while parent-queue obliteration
 releases its ownership. Records intentionally expose no Job, state, result, or
 completed count. A result remains protected only in memory while a live
@@ -398,9 +415,13 @@ in-process SQLite loop; the ordering, sweep paging and mixed-version behavior
 are described in [PostgreSQL multi-broker](./postgres-multibroker.md).
 
 Startup calls `recoverFlowFailures` before workers start, then idempotently
-fails, promotes, or detaches the parent. `ignore` and `continue` records remain
+fails, promotes, or detaches the parent. Outbox records whose parent is missing
+or already terminal are deleted during both live failure handling and startup
+replay (while preserving the legacy `'pending'` pre-link placeholder for
+`backpatchFlowChild`) so stale records cannot affect a later generation reusing
+that parent ID. `ignore` and `continue` records remain
 available while the parent is live and are removed when that parent completes,
-fails, is removed, or is obliterated.
+fails, is removed, retried, or obliterated.
 
 ### Startup repair of parents stuck by older versions
 

@@ -11,11 +11,33 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ## Current State
 
-**Last Updated:** 2026-11-29
+**Last Updated:** 2026-11-30
 **Active items:** many sessions run at once; the items in progress are the
 `in-progress` entries of `feature_list.json`, each with its owning `branch`.
 
 ### What's Done
+
+- `tla-formal-hardening` (`in-progress`, branch `tla-formal-hardening`, staged
+  after Skeptic round-1 remediation and re-gating, awaiting Skeptic round-2
+  `PASS` before user-authorized commit/push without release; also resolves
+  `custom-id-cache-eviction-live-reuse`): Remediated all 27 verified TLA+/TLC
+  protocol defects across 5 waves (Core Lease & Fencing `P1-1..P1-5`, SQLite
+  Durability & Recovery `P5-1..P5-5`, Parent-Child Flows `P4-1..P4-5`,
+  PostgreSQL Multi-Broker `P2-1..P2-5` + grouped `claims.ts` `FOR UPDATE`,
+  Workflow Engine & Saga `P3-1..P3-6`) without altering documented business
+  logic. Added 5 reproduce-first regression suites (33/33 RED before fix, 34/34
+  GREEN after fix including `P1-2c` lock-expiry admin/customId-reuse guard),
+  updated internal `/docs` references, public guides, and `[Unreleased]`
+  changelog. Gated on tree `0961f691d60d95b6afd1df2aeace0ba677dc904a`:
+  `bun run typecheck` (896 + 2,194 files), `bun run format:check` (2,404 files),
+  `bun run check:docs-data` (77 assets), `bun run --cwd docs build` (393 pages,
+  920 HTML), `test/source-architecture.test.ts` (4/4),
+  `test/postgres-runner-coverage.test.ts` (5/5), `bun run test:model` (12/12,
+  97,664 `expect()`), real PostgreSQL 18.6 full suite (532 pass / 0 fail / 1
+  skip soak across 116 files, 12,549 `expect()`; 36/36 re-verified after
+  round-1 PG edits), and `bun run test:sandbox` PASS in 7.02 min
+  (`unit 12077/0/411`, `tcp 553/0/0`, `embedded 349/0/0`, 0 anomalies;
+  `artifacts/test-sandbox/2026-11-30T00-39-18.940Z/summary.md`).
 
 - `docs-comprehensive-polish` (`in-progress`, branch `main`, awaiting push and
   green CI): Audited public guides, API references, wire protocol
@@ -206,20 +228,18 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 ### What's Next
 
-1. `custom-id-cache-eviction-live-reuse`: reproduce the exact memory/SQLite
-   outcomes after ownership-cache eviction before proposing a runtime fix.
-2. `postgres-completion-recheck-state-index`: the prune recheck's consumer-state
+1. `postgres-completion-recheck-state-index`: the prune recheck's consumer-state
    probe on PostgreSQL 16 and 17 with stale statistics.
-3. Owner decisions: `postgres-completion-read-model-plan` (trade-off measured,
+2. Owner decisions: `postgres-completion-read-model-plan` (trade-off measured,
    see its evidence), `worker-force-close-unreachable-broker`,
    `deprecated-public-apis-next-major`, `python-sdk-pypi-publication-gap`.
 
 ## Blockers / Risks
 
-- The audit also exercised the documented custom-ID eviction limit. Its two
-  baseline probes belong to `custom-id-cache-eviction-live-reuse`. Existing
-  in-flight cron rows written before scheduler-origin tracking may run again
-  when a broker restarts after upgrading.
+- `custom-id-cache-eviction-live-reuse` is remediated in `tla-formal-hardening`
+  (authoritative `jobIndex` live fallback beyond `customIdMap` LRU eviction).
+  Existing in-flight cron rows written before scheduler-origin tracking may run
+  again when a broker restarts after upgrading.
 
 - The legacy partial-count predicate from CI43560970951 has been reproduced
   with all100IDs retained (49completed/51delayed), then replaced with exact
@@ -284,6 +304,73 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-11-30 — Five-wave TLA+ protocol hardening (`tla-formal-hardening`)
+
+- Reproduced all 27 verified TLA+/TLC protocol defects 3/3 (81/81 fresh runs)
+  and added 5 reproduce-first regression suites verified 33/33 RED before fix
+  and 33/33 GREEN after fix (`test/repro-tla-lease-fencing.test.ts`,
+  `test/repro-tla-sqlite-durability.test.ts`, `test/repro-tla-flows.test.ts`,
+  `test/repro-postgres-tla.test.ts`, `test/repro-tla-workflow-saga.test.ts`).
+- Implemented all 5 waves without altering documented business logic (preserving
+  workflow I5 cumulative retry budget with clearer diagnostic, `getLockInfo()`
+  `null` on expired lock via WeakMap tracking, internal/MCP tokenless heartbeat
+  and optional lockless token contracts, PG `postgresRequestedLeaseMs(0)` and
+  #162 `WaitJob` cancel contract, `WriteBuffer.flushIfReady` backoff contract,
+  legacy `'pending'` `flow_failures` outbox rows, and DLQ-owned auxiliary rows
+  during recovery via `deleteStaleJobRow`):
+  - Wave 1 (Core Lease & Fencing): in-lock `assertProcessingLease` and
+    `extractJobsChecked` (`ack/extract.ts`), WeakMap-keyed expired/stall/stale
+    token tracking (`jobClaim.ts`), `cleanOrphanedJobLocks` unexpired guard
+    preservation, lockless re-pull stale token fencing, remote TCP/HTTP token
+    enforcement on `ExtendLock`/`ExtendLocks`/duration `JobHeartbeat`,
+    `renewJobLock` active current-generation check, and `updateJobProgress`
+    active re-check.
+  - Wave 2 (SQLite Durability & Recovery): atomic `commitFailedJob` in
+    `discardJob` and `deleteStaleJobRow` dedup in `recoverPendingJobs`,
+    in-lock `promoteJob`/`promoteJobs` persistence (`updateRunAtBatch`),
+    in-place `IndexedPriorityQueue.reinsert`, `WriteBuffer.updatePending` +
+    `onFlushSuccess` + accurate `_diskFull`, post-durable `removePending`, and
+    authoritative `jobIndex` live fallback beyond `customIdMap` LRU eviction
+    (also resolving `custom-id-cache-eviction-live-reuse`).
+  - Wave 3 (Flows SQLite/Memory): `completionPins` re-pinning in
+    `acceptParentedJob`/`updateJobParent`, stale `flow_failures` cleanup in
+    `insertFlowJobsBatch`/`commitFailedJob`/`requeue*`/`flowFailureRecovery`
+    (preserving `'pending'`), `pushBatchReconcile.ts` forward-dep reconciliation,
+    and atomic `removeUnprocessedChildren.ts` + `removeUnprocessedSql.ts`.
+  - Wave 4 (PostgreSQL Multi-Broker): `manuallyParked` preservation in
+    `movePostgresJobToWaitingChildren`/`dependencyPromotion.ts`, monotonic
+    `supersedeSeq` in `projectionRefreshes.ts`, `activeTokens` pruning in
+    `replacePostgresQueueSnapshot`, `JobHeartbeat duration=0` normalization,
+    `waitCompletion.ts` `AbortSignal` + live-generation guard, monotonic
+    `savePostgresWorker` + reconnect `clientId` update, and `FOR UPDATE` for
+    grouped claims (`includeGroups`) in `claims.ts`.
+  - Wave 5 (Workflow & Saga): `parentDrivesChild` recovery under
+    `compensation-stuck` parents, awaiting `LostCompensationClaim.settled` in
+    `unwindChild`/`resumeCompensation`, atomic indexed+bare loop mirroring and
+    `forEach` `loopItem`/`loopIndex` persistence, clear interrupted-step
+    diagnostic, exact `waitFor` event matching + post-enqueue timer clear, and
+    atomic `state IN ('running', 'waiting')` / cursor / steps check in
+    `parkForSignal`.
+- Updated internal technical docs (`concurrency-and-locking.md`,
+  `persistence.md`, `deduplication-and-unique.md`, `flow-producer.md`,
+  `job-lifecycle.md`, `postgres-multibroker.md`, `store-and-forward.md`,
+  `mcp-server.md`, `workflow-engine.md`, `architecture.md`, `data-model.md`),
+  public guides (`deduplication.mdx`, `durability.md`, and custom-ID references),
+  and `[Unreleased]` Bug fixes in `docs/src/content/docs/changelog.md`.
+- Validation on gated tree `0961f691d60d95b6afd1df2aeace0ba677dc904a` (after
+  resolving all Skeptic round-1 SEVERE/MEDIUM/MINOR findings):
+  `bun run typecheck` clean (896 + 2,194 files), `bun run format:check` clean
+  (2,404 files), `bun run check:docs-data` OK, `bun run --cwd docs build` OK
+  (393 pages, 920 HTML), `test/source-architecture.test.ts` 4/4,
+  `test/postgres-runner-coverage.test.ts` 5/5, `bun run test:model` 12/12
+  (97,664 `expect()`), real PostgreSQL 18.6 full suite 532/532 (1 skip soak,
+  12,549 `expect()` across 116 files; 36/36 re-verified on affected PG suites),
+  `bun run test:sandbox` PASS in 7.02 min (`unit 12077/0/411`, `tcp 553/0/0`,
+  `embedded 349/0/0`, 0 anomalies;
+  `artifacts/test-sandbox/2026-11-30T00-39-18.940Z/summary.md`).
+- Next: invoke `skeptic` round 2 until `PASS`, commit on `tla-formal-hardening`,
+  run pre-push `skeptic`, push branch (no release), and watch CI to green.
 
 ### 2026-11-29 — Documentation audit, SEO, responsive polish & isometric homepage redesign (`docs-comprehensive-polish`)
 

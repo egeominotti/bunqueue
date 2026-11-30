@@ -91,14 +91,25 @@ export async function claimPostgresCandidates(
     now: number;
     groupOptions?: GroupPullOptions;
     groupSequence: number;
+    includeGroups?: boolean;
   }
 ): Promise<ClaimedPostgresJob[]> {
-  const { queue, capacity, owner, requestedLeaseMs, now, groupOptions, groupSequence } = input;
+  const {
+    queue,
+    capacity,
+    owner,
+    requestedLeaseMs,
+    now,
+    groupOptions,
+    groupSequence,
+    includeGroups,
+  } = input;
   const rows = await selectPostgresClaimCandidates(tx, ctx, {
     queue,
     now,
     capacity,
     options: groupOptions,
+    includeGroups,
   });
   const claimed = prepareClaims(rows, {
     owner,

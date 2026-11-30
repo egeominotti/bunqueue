@@ -123,7 +123,12 @@ export class QueueManagerQueries extends QueueManagerLocks {
         const stored = loadColdDependencyCompletions([childJobId], pushContext);
         const childFinished = isDependencyComplete(childJobId, pushContext, stored);
         const plan = prepareParentLink(childJob, pushContext, childFinished, parentJobId);
-        this.storage?.updateFlowLink(plan.linkedChild, plan.linkedParent, parentLinkState(plan));
+        this.storage?.updateFlowLink(
+          plan.linkedChild,
+          plan.linkedParent,
+          parentLinkState(plan),
+          plan.completionPins
+        );
         commitParentLink(plan, pushContext);
       } finally {
         for (let index = guards.length - 1; index >= 0; index--) guards[index].release();
