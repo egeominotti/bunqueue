@@ -1,8 +1,9 @@
 import { clock } from './clock';
 import type { WorkflowEmitter } from './emitter';
-import { assertWorkflowActive, isWorkflowExecutionClosed } from './executionFence';
+import { assertWorkflowActive } from './executionFence';
 import { describeError } from './identity';
 import { buildContext } from './runner';
+import { isWorkflowExecutionInterrupted, type ExecutionUpdateFn } from './storeBackend';
 import type { Execution, MapDefinition } from './types';
 
 /** Execute a map node with the same durable lifecycle signals as a regular step. */
@@ -10,7 +11,7 @@ export async function executeMap(
   def: MapDefinition,
   exec: Execution,
   emitter: WorkflowEmitter | null,
-  updateFn: (exec: Execution) => void,
+  updateFn: ExecutionUpdateFn,
   assertActive: () => void = assertWorkflowActive
 ): Promise<void> {
   assertActive();
@@ -18,7 +19,8 @@ export async function executeMap(
 
   const startedAt = clock().now();
   exec.steps[def.name] = { status: 'running', startedAt };
-  updateFn(exec);
+  await updateFn(exec);
+  assertActive();
   emitter?.emitStep('step:started', exec.id, exec.workflowName, def.name);
   assertActive();
 
@@ -27,7 +29,7 @@ export async function executeMap(
     result = await def.transform(buildContext(exec));
     assertActive();
   } catch (error) {
-    if (isWorkflowExecutionClosed(error)) throw error;
+    if (isWorkflowExecutionInterrupted(error)) throw error;
     assertActive();
     const failure = error instanceof Error ? error : new Error(describeError(error));
     exec.steps[def.name] = {
@@ -37,9 +39,10 @@ export async function executeMap(
       completedAt: clock().now(),
     };
     try {
-      updateFn(exec);
+      await updateFn(exec);
+      assertActive();
     } catch (writeError) {
-      if (isWorkflowExecutionClosed(writeError)) throw writeError;
+      if (isWorkflowExecutionInterrupted(writeError)) throw writeError;
       // Preserve the transform failure; generic workflow failure handling retries the write.
     }
     emitter?.emitStep('step:failed', exec.id, exec.workflowName, def.name, {
@@ -56,6 +59,7 @@ export async function executeMap(
     startedAt,
     completedAt: clock().now(),
   };
-  updateFn(exec);
+  await updateFn(exec);
+  assertActive();
   emitter?.emitStep('step:completed', exec.id, exec.workflowName, def.name, { result });
 }

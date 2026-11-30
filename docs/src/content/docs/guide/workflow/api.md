@@ -59,6 +59,7 @@ structural graph change.
 ## `Engine`
 
 ```typescript
+// Local SQLite (single process)
 const engine = new Engine({
   embedded: true,              // in-process (or connection: { port: 6789 } for TCP)
   dataPath: './data/wf.db',    // SQLite path; omit it and the workflow store is in memory
@@ -66,9 +67,24 @@ const engine = new Engine({
   queueName: '__wf:steps',     // internal queue name (default)
   onEvent: (event) => {},      // global listener
 });
+
+// Multi-pod PostgreSQL (Kubernetes / multiple replicas)
+const pgEngine = new Engine({
+  embedded: false,
+  connection: { host: 'bunqueue.internal', port: 6789 },
+  postgres: {
+    url: process.env.DATABASE_URL!,
+    namespace: 'production',       // default: 'default'
+    poolSize: 10,                  // default: 10
+    leaseDurationMs: 30_000,       // default: 30_000 (auto-renewed)
+    waitSweepIntervalMs: 1_000,    // default: 1_000 (0 disables background sweep)
+  },
+  concurrency: 10,
+});
+await pgEngine.ready();
 ```
 
-Without `dataPath` only the workflow store (executions, signals, archive) is in memory. In
+`postgres` also accepts a plain `postgres://` or `postgresql://` connection string and is mutually exclusive with `dataPath`. Without `dataPath` or `postgres`, only the workflow store (executions, signals, archive) is in memory. In
 embedded mode the internal step queue still uses the process's embedded manager, which
 reads `BUNQUEUE_DATA_PATH` (then `BQ_DATA_PATH`, `DATA_PATH`, `SQLITE_PATH`) when no path is
 given, so its jobs can still be written to that file.
@@ -76,19 +92,25 @@ given, so its jobs can still be written to that file.
 | Method | Returns | Description |
 |---|---|---|
 | `register(workflow)` | `this` | Register a definition |
+| `ready()` | `Promise<void>` | Initialize PostgreSQL schema and verify registered definitions against active runs (no-op on SQLite) |
 | `start(name, input?)` | `Promise<{ id, workflowName }>` | Start a run |
-| `getExecution(id)` | `Execution \| null` | Full state by id |
-| `listExecutions(name?, state?, options?)` | `Execution[]` | Filtered page; `options` is `{ limit?: 1..1000, offset?: number }`, default 100 |
+| `getExecution(id)` | `Execution \| null` | Full state by id (SQLite only; throws on PostgreSQL) |
+| `getExecutionAsync(id)` | `Promise<Execution \| null>` | Full state by id (SQLite and PostgreSQL) |
+| `listExecutions(name?, state?, options?)` | `Execution[]` | Filtered page (SQLite only); `options` is `{ limit?: 1..1000, offset?: number }`, default 100 |
+| `listExecutionsAsync(name?, state?, options?)` | `Promise<Execution[]>` | Filtered page (SQLite and PostgreSQL); same `options` bounds and ordering |
 | `signal(id, event, payload?)` | `Promise<void>` | First delivery wins. A duplicate cannot replace its payload and throws; empty and `__proto__` event names are invalid |
-| `recover()` | `Promise<RecoverResult>` | Resume orphaned runs after a restart |
+| `recover()` | `Promise<RecoverResult>` | Resume orphaned runs after a restart (skips runs actively leased by other PostgreSQL pods) |
 | `resumeCompensation(id)` | `Promise<void>` | Retry the handler that parked a `compensation-stuck` run |
 | `abandonCompensation(id)` | `Promise<void>` | Accept a partial rollback; the rest are recorded as skipped |
 | `on(type, cb)` / `onAny(cb)` | `this` | Subscribe (`off` / `offAny` to detach) |
 | `subscribe(id, cb)` | `() => void` | Follow one run; returns unsubscribe |
-| `cleanup(maxAgeMs, states?)` | `number` | Delete old executions where `updatedAt <= now - maxAgeMs`; `states` defaults to `['completed', 'failed']` |
-| `archive(maxAgeMs, states?)` | `number` | Move executions where `updatedAt <= now - maxAgeMs` (`states` defaults to `['completed', 'failed']`) to the archive table, max 1000 per call |
-| `getArchivedCount()` | `number` | Archived row count |
-| `close(force?)` | `Promise<void>` | Shut down engine, queue and worker |
+| `cleanup(maxAgeMs, states?)` | `number` | Delete old executions where `updatedAt <= now - maxAgeMs` (SQLite only); `states` defaults to `['completed', 'failed']` |
+| `cleanupAsync(maxAgeMs, states?)` | `Promise<number>` | Async cleanup (SQLite and PostgreSQL) |
+| `archive(maxAgeMs, states?)` | `number` | Move executions where `updatedAt <= now - maxAgeMs` (SQLite only) to the archive table, max 1000 per call |
+| `archiveAsync(maxAgeMs, states?)` | `Promise<number>` | Async archive (SQLite and PostgreSQL), max 1000 per call |
+| `getArchivedCount()` | `number` | Archived row count (SQLite only) |
+| `getArchivedCountAsync()` | `Promise<number>` | Async archived row count (SQLite and PostgreSQL) |
+| `close(force?)` | `Promise<void>` | Shut down engine, wait sweeper, queue, worker and store |
 
 :::caution[`close()` does not end the process]
 Background maintenance timers are process-wide. Call `shutdownManager()` from `bunqueue/client` after `close()` in a script that must terminate.
@@ -208,7 +230,7 @@ and emitter, so they remain distinct from queue-job state.
 
 | Limitation | Details |
 |---|---|
-| **One engine per process** | No distributed coordination. A second engine with a different explicit `dataPath` is rejected; engines sharing a path still do not coordinate independently. [Why](/guide/workflow/durability/#one-engine-per-process). |
+| **One engine per process (SQLite)** | Local SQLite mode has no cross-process coordination. Use `postgres` with TCP `connection` to run multiple Kubernetes pods against a shared PostgreSQL database. [Details](/guide/workflow/durability/#one-engine-per-process). |
 | **At-least-once** | Recovered steps may re-run. Make external effects idempotent. |
 | **No `indeterminate` state** | A failed step is treated as possibly-committed and is compensated. There is no way yet to declare "this failed before any effect", so a clean failure is compensated too. |
 | **At-least-once interrupted work** | Completed records inside branches, parallel groups, loops and maps are skipped; a record left running has an unknown outcome and can replay. |

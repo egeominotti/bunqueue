@@ -8,15 +8,16 @@ import type {
   StepRecord,
 } from './types';
 import type { WorkflowEmitter } from './emitter';
-import { assertWorkflowActive, isWorkflowExecutionClosed } from './executionFence';
+import { assertWorkflowActive } from './executionFence';
 import { buildContext, executeStepWithRetry } from './runner';
+import { isWorkflowExecutionInterrupted, type ExecutionUpdateFn } from './storeBackend';
 import { forEachItemsDecisionKey, resolveDecision } from './workflowDecisions';
 
 export async function executeForEach(
   def: ForEachDefinition,
   exec: Execution,
   emitter: WorkflowEmitter | null,
-  updateFn: (exec: Execution) => void,
+  updateFn: ExecutionUpdateFn,
   assertActive: () => void = assertWorkflowActive
 ): Promise<void> {
   assertActive();
@@ -63,12 +64,13 @@ export async function executeForEach(
         completed.loopIndex = i;
       }
       exec.steps[def.step.name] = { ...completed };
-      updateFn(exec);
+      await updateFn(exec);
+      assertActive();
       continue;
     }
 
     let stampedSource: StepRecord | undefined;
-    const mirrorUpdate = (e: Execution): void => {
+    const mirrorUpdate: ExecutionUpdateFn = (e: Execution) => {
       const rec = e.steps[indexedName];
       if (rec) {
         rec.loopItem = item;
@@ -76,7 +78,7 @@ export async function executeForEach(
         e.steps[def.step.name] = { ...rec };
         stampedSource = rec;
       }
-      updateFn(e);
+      return updateFn(e);
     };
 
     let thrown: unknown;
@@ -91,7 +93,7 @@ export async function executeForEach(
       );
       assertActive();
     } catch (error) {
-      if (isWorkflowExecutionClosed(error)) throw error;
+      if (isWorkflowExecutionInterrupted(error)) throw error;
       assertActive();
       thrown = error;
       threw = true;
@@ -105,9 +107,10 @@ export async function executeForEach(
       record.loopIndex = i;
       exec.steps[def.step.name] = { ...record };
       try {
-        updateFn(exec);
+        await updateFn(exec);
+        assertActive();
       } catch (writeError) {
-        if (isWorkflowExecutionClosed(writeError)) throw writeError;
+        if (isWorkflowExecutionInterrupted(writeError)) throw writeError;
         if (!threw) throw writeError;
       }
     }

@@ -45,6 +45,7 @@ export type {
   BranchCondition,
   WorkflowNode,
   EngineOptions,
+  WorkflowPostgresOptions,
   RunHandle,
   ParallelDefinition,
   SubWorkflowInputMapper,

@@ -1,0 +1,158 @@
+/**
+ * Configuration validation and rollback-certain transaction retry for the
+ * PostgreSQL workflow store.
+ */
+
+import type { SQL, TransactionSQL } from 'bun';
+import type { WorkflowPostgresOptions } from './eventTypes';
+
+export type { WorkflowPostgresOptions } from './eventTypes';
+
+export interface ResolvedWorkflowPostgresOptions {
+  readonly url: string;
+  readonly namespace: string;
+  readonly ownerId: string;
+  readonly poolSize: number;
+  readonly statementTimeoutMs: number;
+  readonly lockTimeoutMs: number;
+  readonly idleTransactionTimeoutMs: number;
+  readonly leaseDurationMs: number;
+  readonly waitSweepIntervalMs: number;
+}
+
+const DEFAULT_NAMESPACE = 'default';
+const DEFAULT_POOL_SIZE = 10;
+const DEFAULT_STATEMENT_TIMEOUT_MS = 30_000;
+const DEFAULT_LOCK_TIMEOUT_MS = 10_000;
+const DEFAULT_IDLE_TX_TIMEOUT_MS = 30_000;
+const DEFAULT_LEASE_DURATION_MS = 30_000;
+const DEFAULT_WAIT_SWEEP_INTERVAL_MS = 1_000;
+
+const MAX_TX_ATTEMPTS = 3;
+const RETRYABLE_SQL_STATES = new Set(['40001', '40P01', '55P03']);
+
+function positiveInt(
+  value: number | undefined,
+  fallback: number,
+  name: string,
+  min: number,
+  max: number
+): number {
+  const resolved = value ?? fallback;
+  if (!Number.isSafeInteger(resolved) || resolved < min || resolved > max) {
+    throw new RangeError(
+      `Workflow PostgreSQL "${name}" must be an integer between ${min} and ${max}`
+    );
+  }
+  return resolved;
+}
+
+function validateUrl(raw: unknown): string {
+  if (typeof raw !== 'string') {
+    throw new Error('Workflow PostgreSQL "url" must be a non-empty connection string');
+  }
+  const url = raw.trim();
+  if (!url) throw new Error('Workflow PostgreSQL "url" must be a non-empty connection string');
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error('Workflow PostgreSQL "url" is not a valid URL');
+  }
+  if (parsed.protocol !== 'postgres:' && parsed.protocol !== 'postgresql:') {
+    throw new Error('Workflow PostgreSQL "url" must use the postgres:// or postgresql:// scheme');
+  }
+  return url;
+}
+
+function validateNamespace(raw: unknown): string {
+  if (raw !== undefined && typeof raw !== 'string') {
+    throw new RangeError('Workflow PostgreSQL "namespace" must be 1 to 128 non-whitespace chars');
+  }
+  const namespace = (raw ?? DEFAULT_NAMESPACE).trim();
+  if (!namespace || namespace.length > 128) {
+    throw new RangeError('Workflow PostgreSQL "namespace" must be 1 to 128 non-whitespace chars');
+  }
+  return namespace;
+}
+
+export function resolveWorkflowPostgresOptions(
+  input: string | WorkflowPostgresOptions
+): ResolvedWorkflowPostgresOptions {
+  if (typeof input !== 'string' && (input === null || typeof input !== 'object')) {
+    throw new Error(
+      'Workflow PostgreSQL options must be a connection string or configuration object'
+    );
+  }
+  const opts: WorkflowPostgresOptions = typeof input === 'string' ? { url: input } : input;
+  return {
+    url: validateUrl(opts.url),
+    namespace: validateNamespace(opts.namespace),
+    ownerId: `wf:${process.pid}:${crypto.randomUUID()}`,
+    poolSize: positiveInt(opts.poolSize, DEFAULT_POOL_SIZE, 'poolSize', 1, 100),
+    statementTimeoutMs: positiveInt(
+      opts.statementTimeoutMs,
+      DEFAULT_STATEMENT_TIMEOUT_MS,
+      'statementTimeoutMs',
+      100,
+      300_000
+    ),
+    lockTimeoutMs: positiveInt(
+      opts.lockTimeoutMs,
+      DEFAULT_LOCK_TIMEOUT_MS,
+      'lockTimeoutMs',
+      100,
+      300_000
+    ),
+    idleTransactionTimeoutMs: positiveInt(
+      opts.idleTransactionTimeoutMs,
+      DEFAULT_IDLE_TX_TIMEOUT_MS,
+      'idleTransactionTimeoutMs',
+      100,
+      600_000
+    ),
+    leaseDurationMs: positiveInt(
+      opts.leaseDurationMs,
+      DEFAULT_LEASE_DURATION_MS,
+      'leaseDurationMs',
+      250,
+      600_000
+    ),
+    waitSweepIntervalMs: positiveInt(
+      opts.waitSweepIntervalMs,
+      DEFAULT_WAIT_SWEEP_INTERVAL_MS,
+      'waitSweepIntervalMs',
+      0,
+      600_000
+    ),
+  };
+}
+
+function extractSqlState(error: unknown): string | null {
+  if (typeof error !== 'object' || error === null) return null;
+  const record = error as Record<string, unknown>;
+  for (const field of ['errno', 'sqlState', 'code']) {
+    const value = record[field];
+    if (typeof value === 'string' && /^[0-9A-Z]{5}$/.test(value)) return value;
+  }
+  return null;
+}
+
+/** Replay a transaction only on PostgreSQL errors that guarantee rollback. */
+export async function runWorkflowPgTx<T>(
+  sql: SQL,
+  operation: (tx: TransactionSQL) => Promise<T>
+): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await sql.begin(operation);
+    } catch (error) {
+      const state = extractSqlState(error);
+      if (attempt >= MAX_TX_ATTEMPTS || !state || !RETRYABLE_SQL_STATES.has(state)) {
+        throw error;
+      }
+      const delay = 10 * 2 ** (attempt - 1) + Math.floor(Math.random() * 10);
+      await Bun.sleep(delay);
+    }
+  }
+}

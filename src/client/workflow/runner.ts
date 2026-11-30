@@ -8,7 +8,8 @@ import type { Workflow } from './workflow';
 import type { WorkflowEmitter } from './emitter';
 import { clock } from './clock';
 import { retryBackoffDelay, runWithTimeout } from './runnerTiming';
-import { assertWorkflowActive, isWorkflowExecutionClosed } from './executionFence';
+import { assertWorkflowActive } from './executionFence';
+import { isWorkflowExecutionInterrupted, type ExecutionUpdateFn } from './storeBackend';
 
 export { runWithTimeout } from './runnerTiming';
 export { executeSubWorkflow } from './subWorkflowRunner';
@@ -16,7 +17,7 @@ export { executeSubWorkflow } from './subWorkflowRunner';
 /** Engine hooks a step needs; they always travel together. */
 export interface StepHooks {
   emitter: WorkflowEmitter | null;
-  updateFn: (exec: Execution) => void;
+  updateFn: ExecutionUpdateFn;
   assertActive?: () => void;
 }
 
@@ -63,7 +64,8 @@ export async function executeStepWithRetry(
       idempotencyKey: forwardKey,
       occurrence,
     };
-    updateFn(exec);
+    await updateFn(exec);
+    assertActive();
     emitter?.emitStep('step:started', exec.id, exec.workflowName, def.name, {
       attempt,
       maxAttempts,
@@ -118,7 +120,8 @@ export async function executeStepWithRetry(
         idempotencyKey: forwardKey,
         occurrence,
       };
-      updateFn(exec);
+      await updateFn(exec);
+      assertActive();
       emitter?.emitStep('step:completed', exec.id, exec.workflowName, def.name, {
         result,
         attempt,
@@ -126,7 +129,7 @@ export async function executeStepWithRetry(
       });
       return;
     } catch (err) {
-      if (isWorkflowExecutionClosed(err)) throw err;
+      if (isWorkflowExecutionInterrupted(err)) throw err;
       assertActive();
       lastError = err instanceof Error ? err : new Error(describeError(err));
       if (attempt < maxAttempts) {
@@ -175,9 +178,10 @@ export async function executeStepWithRetry(
   // unguarded and a store that cannot persist a completed step still fails loudly: a
   // record that never reached disk is one whose work runs again.
   try {
-    updateFn(exec);
+    await updateFn(exec);
+    assertActive();
   } catch (error) {
-    if (isWorkflowExecutionClosed(error)) throw error;
+    if (isWorkflowExecutionInterrupted(error)) throw error;
     // Deliberately swallowed: `finalError` is thrown below and carries the real cause.
   }
   emitter?.emitStep('step:failed', exec.id, exec.workflowName, def.name, {

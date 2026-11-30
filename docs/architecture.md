@@ -1012,7 +1012,8 @@ algorithms and failure boundaries are in
 ### Workflow execution path
 
 The workflow engine is a client-layer orchestrator over a normal Queue/Worker
-pair, with its own synchronous SQLite state:
+pair, backed by either local SQLite (`dataPath`) or shared PostgreSQL 16–18
+(`postgres`) for multi-pod Kubernetes deployments:
 
 ```
 Workflow graph ──register/seal──► WorkflowExecutor
@@ -1038,34 +1039,44 @@ lines:
 
 - `workflow.ts`, `workflowValidation.ts`, `workflowDefinition.ts` and
   `workflowIntrospection.ts` build, validate, fingerprint and seal graphs.
-- `executor.ts`, `executorLifecycle.ts` and `executorNodes.ts` own admission,
-  start/signal publication and node dispatch.
-- `runner.ts`/`runnerTiming.ts`, `loops.ts`, `mapRunner.ts`,
+- `executor.ts`, `executorLifecycle.ts`, `executorNodes.ts`, `executorQueue.ts`
+  and `executorRegistry.ts` own admission, definition conflict verification,
+  start/signal publication, leased advancement and node dispatch.
+- `runner.ts`/`runnerTiming.ts`, `loops.ts`, `forEachRunner.ts`, `mapRunner.ts`,
   `subWorkflowRunner.ts`, `waitFor.ts` and `workflowDecisions.ts` own executable
   node semantics and durable decisions.
 - `compensator.ts`, `compensationPass.ts`, `compensationChild.ts`,
   `compensationSupport.ts`, `compensationClaim.ts`, `unwindPlan.ts` and
-  `rollbackControl.ts` own unwind policy, process-local claim handoff and
+  `rollbackControl.ts` own unwind policy, local/distributed claim handoff and
   operator recovery.
-- `store.ts`, `storeListing.ts`, `storeSignals.ts`, `storeWaitExpiry.ts`,
-  `storeExecutionCodec.ts` and `storeMaintenance.ts` own SQLite state,
-  deterministic listing, signal and gate-expiry transactions and retention.
+- `storeBackend.ts`, `store.ts`, `storeListing.ts`, `storeSignals.ts`,
+  `storeWaitExpiry.ts`, `storeExecutionCodec.ts` and `storeMaintenance.ts` own
+  the storage contract and SQLite persistence.
+- `postgresStore.ts`, `postgresConfig.ts`, `postgresSchema.ts`,
+  `postgresCodec.ts`, `postgresQueries.ts`, `postgresSignals.ts`,
+  `postgresLeases.ts`, `postgresLeaseSql.ts`, `postgresMaintenance.ts` and
+  `postgresWaitSweeper.ts` own PostgreSQL persistence, advisory-locked schema
+  bootstrap, `FOR UPDATE` signal/wait-expiry coordination, fenced node and
+  compensation leases, and distributed `waitFor` timeout sweeping.
 - `stepTypes.ts`, `executionTypes.ts` and `eventTypes.ts` form the public type
   model behind the stable `types.ts` barrel.
 
 An execution is bound to a sealed definition hash. Branch, loop, item and child
 input decisions are persisted before effects, while duplicate deliveries are
-fenced in-process by `<executionId>:<nodeIndex>` and rejected when their cursor
+fenced in-process by `<executionId>:<nodeIndex>` (and across pods by renewed
+PostgreSQL node leases with token-fenced updates) and rejected when their cursor
 is stale. This gives at-least-once replay only to work whose external outcome
 is unknown; completed steps/maps and settled compensation outcomes are not
 dispatched again.
 
-An unwind has a separate process-global claim with a completion latch. If a
-force-closed Engine overlaps a replacement Engine, the losing recovery waits
-for the current owner, reloads the row through the replacement store, and
-retries only while durable compensation remains owed. The mechanism prevents a
-same-process lost wake-up; external effects still require stable idempotency
-keys because it is not cross-process coordination.
+An unwind has a process-global claim on SQLite and a renewed PostgreSQL
+compensation lease across pods. If a force-closed SQLite Engine overlaps a
+replacement Engine, the losing recovery waits for the current owner, reloads
+the row through the replacement store, and retries only while durable
+compensation remains owed. On PostgreSQL, other pods skip actively leased rows
+during `recover()`, reject overlapping `resumeCompensation`/`abandonCompensation`
+calls, and await remote child-lease clearance during nested `unwindChild`.
+External effects still require stable idempotency keys for crash safety.
 
 See [Workflow Engine](./features/workflow-engine.md) and the workflow section in
 [Data Model](./data-model.md).
@@ -1275,7 +1286,7 @@ against on-disk SQLite) and asserts hard invariants — not just "it ran".
 ### Orchestration
 
 - [FlowProducer & Job Dependencies](./features/flow-producer.md) — Client-side API for building parent/child job trees and dependency chains spanning queues, with BullMQ v5 compatibility.
-- [Workflow Engine (saga orchestration)](./features/workflow-engine.md) — Multi-step saga orchestration built on a bunqueue Queue/Worker pair: a typed DSL of nodes driven one-node-per-job, with retries, parallelism, signals, loops, sub-workflows, SQLite-persisted state, and reverse-order compensation.
+- [Workflow Engine (saga orchestration)](./features/workflow-engine.md) — Multi-step saga orchestration built on a bunqueue Queue/Worker pair: a typed DSL of nodes driven one-node-per-job, with retries, parallelism, signals, loops, sub-workflows, SQLite or multi-pod PostgreSQL persistence, and reverse-order compensation.
 
 ### Transports & protocol
 

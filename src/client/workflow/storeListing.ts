@@ -46,7 +46,7 @@ export class ExecutionListing {
   }
 }
 
-function pageBounds(options: ExecutionListOptions): { limit: number; offset: number } {
+export function pageBounds(options: ExecutionListOptions): { limit: number; offset: number } {
   const limit = options.limit ?? DEFAULT_LIMIT;
   const offset = options.offset ?? 0;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_LIMIT) {

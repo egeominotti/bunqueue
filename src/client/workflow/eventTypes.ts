@@ -55,10 +55,42 @@ export type WorkflowEventListener = (
   event: WorkflowEvent | StepEvent | WorkflowLifecycleEvent | SignalEvent
 ) => void;
 
+/** PostgreSQL backend options for Workflow Engine persistence and multi-pod coordination. */
+export interface WorkflowPostgresOptions {
+  /** PostgreSQL connection URL (postgres:// or postgresql://). */
+  url: string;
+  /** Logical namespace isolating workflow executions in a shared database (default: 'default'). */
+  namespace?: string;
+  /** Maximum PostgreSQL pool connections (default: 10). */
+  poolSize?: number;
+  /** Per-statement timeout in milliseconds (default: 30_000). */
+  statementTimeoutMs?: number;
+  /** Lock wait timeout in milliseconds (default: 10_000). */
+  lockTimeoutMs?: number;
+  /** Idle-in-transaction timeout in milliseconds (default: 30_000). */
+  idleTransactionTimeoutMs?: number;
+  /**
+   * Cross-pod lease duration in milliseconds for active node execution and
+   * compensation claims (default: 30_000). Automatically renewed while active.
+   */
+  leaseDurationMs?: number;
+  /**
+   * Background interval in milliseconds for sweeping expired `waitFor` gates
+   * across pods (default: 1_000). Set to `0` to disable background sweeps.
+   */
+  waitSweepIntervalMs?: number;
+}
+
 /** Engine configuration */
 export interface EngineOptions {
   embedded?: boolean;
   dataPath?: string;
+  /**
+   * Use PostgreSQL for workflow execution persistence and multi-pod coordination
+   * instead of local SQLite. Accepts a connection URL string or options object.
+   * Mutually exclusive with `dataPath`.
+   */
+  postgres?: string | WorkflowPostgresOptions;
   connection?: ConnectionOptions;
   /** Internal queue name (default: __wf:steps) */
   queueName?: string;

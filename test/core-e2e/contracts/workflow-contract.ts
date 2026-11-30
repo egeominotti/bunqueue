@@ -111,6 +111,7 @@ export async function runWorkflowContract(mode: CoreE2eMode): Promise<CoverageTr
 
     tracker.call('Engine', 'register', () => engine.register(child));
     engine.register(workflow);
+    await tracker.invoke('Engine', 'ready', () => engine.ready());
     const typedEvents: string[] = [];
     const anyEvents: string[] = [];
     const typedListener = (event: { type: string }): void => {
@@ -144,6 +145,13 @@ export async function runWorkflowContract(mode: CoreE2eMode): Promise<CoverageTr
       execution?.steps.finish?.status === 'completed',
       'workflow did not execute after signal'
     );
+    const executionAsync = await tracker.invoke('Engine', 'getExecutionAsync', () =>
+      engine.getExecutionAsync(run.id)
+    );
+    ensure(
+      executionAsync?.id === run.id && executionAsync.steps.finish?.status === 'completed',
+      'Engine.getExecutionAsync did not return completed execution'
+    );
     ensure(
       untilCount === 2 && whileCount === 2,
       'workflow loops did not execute expected iterations'
@@ -163,6 +171,13 @@ export async function runWorkflowContract(mode: CoreE2eMode): Promise<CoverageTr
     ensure(
       listed.some((item) => item.id === run.id),
       'Engine.listExecutions missed run'
+    );
+    const listedAsync = await tracker.invoke('Engine', 'listExecutionsAsync', () =>
+      engine.listExecutionsAsync(workflowName, 'completed', { limit: 10, offset: 0 })
+    );
+    ensure(
+      listedAsync.some((item) => item.id === run.id),
+      'Engine.listExecutionsAsync missed run'
     );
 
     let resumeRefusals = 0;
@@ -222,8 +237,22 @@ export async function runWorkflowContract(mode: CoreE2eMode): Promise<CoverageTr
       tracker.call('Engine', 'getArchivedCount', () => engine.getArchivedCount()) >= 1,
       'archive count'
     );
+    const childRun = await engine.start(childName, { value: 3 });
+    await waitForExecution(engine, childRun.id, ['completed']);
+    const archivedAsync = await tracker.invoke('Engine', 'archiveAsync', () =>
+      engine.archiveAsync(0, ['completed'])
+    );
+    ensure(archivedAsync >= 1, `Engine.archiveAsync returned ${archivedAsync}`);
+    const archivedCountAsync = await tracker.invoke('Engine', 'getArchivedCountAsync', () =>
+      engine.getArchivedCountAsync()
+    );
+    ensure(archivedCountAsync >= archived + archivedAsync, 'async archive count');
     const cleaned = tracker.call('Engine', 'cleanup', () => engine.cleanup(0, ['failed']));
     ensure(cleaned >= 2, `Engine.cleanup returned ${cleaned}`);
+    const cleanedAsync = await tracker.invoke('Engine', 'cleanupAsync', () =>
+      engine.cleanupAsync(0, ['failed'])
+    );
+    ensure(cleanedAsync === 0, `Engine.cleanupAsync returned ${cleanedAsync}`);
     await tracker.invoke('Engine', 'close', () => engine.close(true));
   } finally {
     await harness.close();

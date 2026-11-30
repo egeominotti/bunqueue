@@ -134,25 +134,60 @@ If a step partially committed to an external system before the crash, the engine
 
 ## Persistence
 
+### Local SQLite
+
 ```typescript
 new Engine({ embedded: true, dataPath: './data/wf.db' })
 ```
 
-Without `dataPath` the execution store is **in-memory**: runs vanish on restart and `recover()` finds nothing. That is fine for a test and wrong for anything else.
+Without `dataPath` or `postgres`, the execution store is **in-memory**: runs vanish on restart and `recover()` finds nothing. That is fine for a test and wrong for anything else.
+
+### Multi-pod PostgreSQL (Kubernetes)
+
+For horizontal scaling across multiple pods without local SQLite files, pass `postgres` alongside a TCP `connection` pointing at your bunqueue server (standalone or multi-broker PostgreSQL):
+
+```typescript
+const engine = new Engine({
+  embedded: false,
+  connection: { host: 'bunqueue.internal', port: 6789 },
+  postgres: {
+    url: process.env.DATABASE_URL!,
+    namespace: 'orders',
+    leaseDurationMs: 30_000,
+    waitSweepIntervalMs: 1_000,
+  },
+});
+
+engine.register(orderFlow);
+await engine.ready();
+await engine.recover();
+```
+
+In PostgreSQL mode:
+
+- Schema bootstrap (`bunqueue_workflow_executions`, `bunqueue_workflow_executions_archive`, `bunqueue_workflow_schema_migrations`) runs safely under a PostgreSQL advisory transaction lock across simultaneously booting pods.
+- Node steps and saga compensations acquire renewed, token-fenced PostgreSQL leases so two pods cannot drive the same node or double-compensate the same execution.
+- `signal()`, `parkForSignal()`, and `waitFor` timeout expiry serialize on row-level `SELECT ... FOR UPDATE` locks, preserving first-writer-wins semantics across pods.
+- A background `waitFor` sweeper claims due waiting gates via `FOR UPDATE SKIP LOCKED`, so timed gates still expire and compensate on surviving replicas even if the pod that parked the wait is killed.
+- `recover()` skips executions actively leased by other live pods and only recovers orphaned or lease-expired work.
+- Read and maintenance calls use the async methods (`getExecutionAsync`, `listExecutionsAsync`, `cleanupAsync`, `archiveAsync`, `getArchivedCountAsync`), which also work on SQLite for storage-agnostic code.
+- Keep pod clocks synchronized (for example via NTP or chrony) when tuning `leaseDurationMs` below its 30 second default, because lease expiry comparisons use pod timestamps.
+- Schedule periodic `cleanupAsync` or `archiveAsync` runs in production so completed and settled historical rows do not grow `bunqueue_workflow_executions` without bound.
 
 Execution rows accumulate, so trim them:
 
 ```typescript
-engine.cleanup(7 * 24 * 60 * 60 * 1000);                  // delete after 7 days
-engine.cleanup(7 * 24 * 60 * 60 * 1000, ['completed']);   // only completed ones
-engine.archive(30 * 24 * 60 * 60 * 1000);                 // move to an archive table
-engine.getArchivedCount();
+// SQLite (sync) or storage-agnostic async (*Async works on both SQLite and PostgreSQL)
+await engine.cleanupAsync(7 * 24 * 60 * 60 * 1000);                  // delete after 7 days
+await engine.cleanupAsync(7 * 24 * 60 * 60 * 1000, ['completed']);   // only completed ones
+await engine.archiveAsync(30 * 24 * 60 * 60 * 1000);                 // move to the archive table
+await engine.getArchivedCountAsync();
 ```
 
-`cleanup` deletes eligible rows. `archive` moves up to 1000 eligible rows to
-`workflow_executions_archive` in one transaction. The age cutoff includes runs
+`cleanup` / `cleanupAsync` deletes eligible rows. `archive` / `archiveAsync` moves up to 1000 eligible rows to
+`workflow_executions_archive` (SQLite, in one transaction) or `bunqueue_workflow_executions_archive` (PostgreSQL, in 1000-row `FOR UPDATE SKIP LOCKED` keyset batches). The age cutoff includes runs
 that finished in the current millisecond when you pass zero. Retention keeps
-a failed run that still owes rollback and a child whose result or reversal an
+a failed run that still owes rollback, actively leased runs (PostgreSQL), and a child whose result or reversal an
 ancestor still needs. A completed parent can keep its own children available
 for a pending grandparent's rollback.
 
@@ -210,13 +245,13 @@ mid-run.
 
 ## One engine per process
 
-The engine has no distributed coordination, and the limit is tighter than it first looks: it is one engine per **process**, not one per database.
+In **SQLite mode**, the engine has no distributed coordination, and the limit is tighter than it first looks: it is one engine per **process**, not one per database.
 
-Two engines in the same process cannot own different databases. `getSharedManager()` memoises the first `QueueManager` it builds and now rejects a later explicit `dataPath` that identifies another database. This fail-fast check prevents two workflow stores from silently sharing one internal `__wf:steps` queue.
+Two embedded engines in the same process cannot own different databases. `getSharedManager()` memoises the first `QueueManager` it builds and rejects a later explicit `dataPath` that identifies another database. This fail-fast check prevents two workflow stores from silently sharing one internal `__wf:steps` queue.
 
 ```typescript
 const a = new Engine({ embedded: true, dataPath: './a.db' });
 const b = new Engine({ embedded: true, dataPath: './b.db' }); // throws dataPath conflict
 ```
 
-`Engine.close()` does not shut down the process-wide queue manager. Register every workflow on one engine, or close all embedded clients and call `shutdownManager()` before switching paths. The same rule covers the distributed case: two engines in different processes pointed at one database would both recover the same executions and both drive them.
+`Engine.close()` does not shut down the process-wide queue manager. Register every workflow on one engine, or close all embedded clients and call `shutdownManager()` before switching paths. For multi-pod / multi-process deployments, switch from `dataPath` to `postgres` plus TCP `connection` so replicas coordinate through PostgreSQL leases and `FOR UPDATE` transactions.

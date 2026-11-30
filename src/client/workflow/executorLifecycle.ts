@@ -3,19 +3,20 @@
 import type { Queue } from '../queue/queue';
 import { clock, type TimerHandle } from './clock';
 import type { WorkflowEmitter } from './emitter';
-import type { WorkflowStore } from './store';
+import { toWorkflowStoreBackend, type WorkflowStoreLike } from './storeBackend';
 import type { Execution, RunHandle, StepJobData } from './types';
 import type { Workflow } from './workflow';
 import { unusableEventName } from './workflow';
 import { newExecutionId } from './identity';
 
 interface LifecycleDeps {
-  store: WorkflowStore;
+  store: WorkflowStoreLike;
   queue: Queue;
   workflows: ReadonlyMap<string, Workflow>;
   emitter: WorkflowEmitter | null;
   timers: Map<string, TimerHandle>;
   enqueue: (exec: Execution) => Promise<void>;
+  verifyWorkflow?: (workflowName: string) => Promise<void>;
   assertActive: () => void;
 }
 
@@ -26,9 +27,16 @@ export async function startExecution(
   parentExecutionId?: string
 ): Promise<RunHandle> {
   deps.assertActive();
+  const store = toWorkflowStoreBackend(deps.store);
   const wf = deps.workflows.get(workflowName);
   if (!wf) throw new Error(`Workflow "${workflowName}" not registered`);
   if (wf.nodes.length === 0) throw new Error(`Workflow "${workflowName}" has no steps`);
+  await store.ensureReady();
+  deps.assertActive();
+  if (deps.verifyWorkflow) {
+    await deps.verifyWorkflow(workflowName);
+    deps.assertActive();
+  }
 
   const now = clock().now();
   const id = newExecutionId();
@@ -46,7 +54,8 @@ export async function startExecution(
     updatedAt: now,
   };
   deps.assertActive();
-  deps.store.save(exec);
+  await store.save(exec);
+  deps.assertActive();
 
   try {
     deps.emitter?.emitWorkflow('workflow:started', id, workflowName, 'running', { input });
@@ -63,9 +72,9 @@ export async function startExecution(
       failure = closedError;
     }
     try {
-      deps.store.remove(id);
+      await store.remove(id);
     } catch {
-      // If shutdown already closed SQLite, recovery owns the still-running row.
+      // If shutdown already closed the store, recovery owns the still-running row.
     }
     throw failure;
   }
@@ -79,12 +88,15 @@ export async function signalExecution(
   payload: unknown
 ): Promise<void> {
   deps.assertActive();
+  const store = toWorkflowStoreBackend(deps.store);
   const bad = unusableEventName(event);
   if (bad) throw new Error(`Cannot signal an event ${bad}`);
+  await store.ensureReady();
+  deps.assertActive();
 
   // recordSignal owns the read/check/write transaction. In particular it rejects a
   // duplicate key before writing, so concurrent deliveries are first-writer-wins.
-  const outcome = deps.store.recordSignal(
+  const outcome = await store.recordSignal(
     executionId,
     event,
     payload,
@@ -93,6 +105,7 @@ export async function signalExecution(
       return !node || (node.type === 'waitFor' && node.event === event);
     }
   );
+  deps.assertActive();
   if (!outcome.found) throw new Error(`Execution "${executionId}" not found`);
 
   deps.emitter?.emitSignal('signal:received', executionId, outcome.workflowName, event, payload);
@@ -121,7 +134,7 @@ export async function signalExecution(
       failure = closedError;
     }
     try {
-      deps.store.restoreSignalWait(executionId, event, outcome.currentNodeIndex);
+      await store.restoreSignalWait(executionId, event, outcome.currentNodeIndex);
     } catch {
       // A closed store leaves a recoverable running row with its signal preserved.
     }

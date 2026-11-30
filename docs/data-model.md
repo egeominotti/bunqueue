@@ -2009,6 +2009,53 @@ execution updates never rewrite it from a stale in-memory snapshot. Signal
 acceptance is first-writer-wins, and payload insertion plus the
 `waiting -> running` resume claim occur in one immediate transaction.
 
+### Workflow PostgreSQL tables
+
+When `EngineOptions.postgres` is configured, `PostgresWorkflowStore`
+(`src/client/workflow/postgresStore.ts`) initializes three PostgreSQL 16–18
+tables under a transaction-scoped advisory lock
+(`bunqueue:workflow:6:schema`, produced by `postgresAdvisoryLockName('workflow', 'schema')`)
+in `src/client/workflow/postgresSchema.ts`:
+
+`bunqueue_workflow_schema_migrations`: `version INTEGER PRIMARY KEY`, `applied_at BIGINT NOT NULL` (current version `1`).
+
+`bunqueue_workflow_executions` (`PRIMARY KEY (namespace, id)`):
+
+| Column                | Type                 | Meaning                                                                  |
+| --------------------- | -------------------- | ------------------------------------------------------------------------ |
+| `namespace`           | `TEXT NOT NULL`      | Logical tenant/environment isolation key (default `'default'`)           |
+| `id`                  | `TEXT NOT NULL`      | Opaque execution ID                                                      |
+| `workflow_name`       | `TEXT NOT NULL`      | Registered definition name                                               |
+| `state`               | `TEXT NOT NULL`      | `ExecutionState`                                                         |
+| `input`               | `BYTEA`              | MessagePack workflow input                                               |
+| `steps`               | `BYTEA`              | MessagePack `Record<string, StepRecord>`                                 |
+| `current_node_index`  | `INTEGER NOT NULL`   | Durable graph cursor                                                     |
+| `resolved_steps`      | `BYTEA`              | Selected branch step names                                               |
+| `signals`             | `BYTEA`              | First-writer-wins signal payload map (`PostgresSignalCoordinator` only)  |
+| `meta`                | `BYTEA`              | Version-tolerant lifecycle metadata (`ExecutionMeta`)                    |
+| `parent_execution_id` | `TEXT`               | Indexed parent ID for O(log N) child adoption and retention checks       |
+| `wait_deadline_at`    | `BIGINT`             | Epoch ms deadline indexed for multi-pod `waitFor` timeout sweeping       |
+| `lease_kind`          | `TEXT`               | `'node'` or `'compensation'` while a replica holds an active lease       |
+| `lease_owner`         | `TEXT`               | Owning replica identifier (`wf:<pid>:<uuid>`)                            |
+| `lease_token`         | `TEXT`               | Fencing token required by every leased execution/compensation `UPDATE`   |
+| `lease_node_index`    | `INTEGER`            | Node index currently leased (cleared atomically on `advance`)            |
+| `lease_until`         | `BIGINT`             | Epoch ms lease expiry renewed every `leaseDurationMs / 3`                |
+| `created_at`          | `BIGINT NOT NULL`    | Creation time in milliseconds                                            |
+| `updated_at`          | `BIGINT NOT NULL`    | Last persisted transition                                                |
+
+`bunqueue_workflow_executions_archive` (`PRIMARY KEY (namespace, id)`) mirrors
+the execution data columns plus `archived_at BIGINT NOT NULL`.
+
+Indexes on `bunqueue_workflow_executions`:
+
+- `idx_wf_pg_created(namespace, created_at DESC, id DESC)`
+- `idx_wf_pg_name_created(namespace, workflow_name, created_at DESC, id DESC)`
+- `idx_wf_pg_state_created(namespace, state, created_at DESC, id DESC)`
+- `idx_wf_pg_name_state_created(namespace, workflow_name, state, created_at DESC, id DESC)`
+- `idx_wf_pg_state_updated(namespace, state, updated_at ASC, id ASC)`
+- `idx_wf_pg_parent(namespace, parent_execution_id, workflow_name, created_at ASC, id ASC) WHERE parent_execution_id IS NOT NULL`
+- `idx_wf_pg_wait_deadline(namespace, wait_deadline_at ASC, id ASC) WHERE state = 'waiting' AND wait_deadline_at IS NOT NULL`
+
 ## Serialization
 
 Two layers:

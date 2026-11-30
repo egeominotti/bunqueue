@@ -20,6 +20,27 @@ head:
 
 ## [Unreleased]
 
+### Features
+
+- **PostgreSQL multi-pod storage for the Workflow Engine** ([#196](https://github.com/egeominotti/bunqueue/issues/196)):
+  Added native `Bun.SQL` PostgreSQL 16-18 persistence and multi-pod coordination
+  to `bunqueue/workflow` via `EngineOptions.postgres` (accepting a `postgres://`
+  URL or `WorkflowPostgresOptions` with `namespace`, `poolSize`, timeouts,
+  `leaseDurationMs`, and `waitSweepIntervalMs`, mutually exclusive with
+  `dataPath`). Multiple Kubernetes pods can now share a PostgreSQL workflow
+  namespace (`bunqueue_workflow_executions`,
+  `bunqueue_workflow_executions_archive`, `bunqueue_workflow_schema_migrations`)
+  and a remote TCP bunqueue step queue with zero local SQLite files. Added
+  advisory-locked concurrent schema initialization, token-fenced renewed node
+  and compensation leases across replicas, `SELECT ... FOR UPDATE` signal
+  delivery / parking / wait-expiry arbitration, a `FOR UPDATE SKIP LOCKED`
+  background `waitFor` timeout sweeper that expires and compensates gates even
+  after the parking pod is killed, live-lease-aware `recover()`, and
+  storage-agnostic async methods (`ready()`, `getExecutionAsync()`,
+  `listExecutionsAsync()`, `cleanupAsync()`, `archiveAsync()`,
+  `getArchivedCountAsync()`) while preserving 100% backwards compatibility for
+  existing synchronous SQLite callers.
+
 ### Bug fixes
 
 - **Core lease fencing and stall recovery**: Re-validated job lease tokens

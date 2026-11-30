@@ -1,6 +1,7 @@
 import { clampTimerDelay } from '../../shared/timers';
 import { clock } from './clock';
 import { assertWorkflowActive } from './executionFence';
+import type { StoreResult } from './storeBackend';
 import type { Execution } from './types';
 
 export interface SubWorkflowRunOptions {
@@ -15,7 +16,7 @@ export async function executeSubWorkflow(
   workflowName: string,
   input: unknown,
   startFn: (name: string, input: unknown) => Promise<{ id: string }>,
-  getFn: (id: string) => Execution | null,
+  getFn: (id: string) => StoreResult<Execution | null>,
   options: SubWorkflowRunOptions = {}
 ): Promise<{ results: Record<string, unknown>; executionId: string }> {
   const pollIntervalMs = options.pollIntervalMs ?? 100;
@@ -31,14 +32,16 @@ export async function executeSubWorkflow(
 
   // Resume a durable child claimed by an earlier entry into this parent node.
   assertActive();
-  const existing = options.existingChildId ? getFn(options.existingChildId) : null;
+  const existing = options.existingChildId ? await getFn(options.existingChildId) : null;
+  assertActive();
   const handle = existing ? { id: existing.id } : await startFn(workflowName, input);
   assertActive();
-  const startedAt = existing?.createdAt ?? getFn(handle.id)?.createdAt ?? clock().now();
+  const startedAt = existing?.createdAt ?? (await getFn(handle.id))?.createdAt ?? clock().now();
 
   for (;;) {
     assertActive();
-    const subExec = getFn(handle.id);
+    const subExec = await getFn(handle.id);
+    assertActive();
     if (subExec?.state === 'completed') {
       const results: Record<string, unknown> = {};
       for (const [name, record] of Object.entries(subExec.steps)) {

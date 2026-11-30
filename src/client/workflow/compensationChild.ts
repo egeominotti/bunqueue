@@ -1,29 +1,34 @@
 /** Nested-saga compensation. */
 
 import { isLive } from './admission';
-import type { LostCompensationClaim } from './compensationClaim';
 import { assertExecutionDefinition } from './definitionGuard';
 import type { WorkflowEmitter } from './emitter';
-import type { WorkflowStore } from './store';
+import {
+  isWorkflowLeaseLost,
+  type LostStoreCompensationClaim,
+  type WorkflowStoreBackend,
+} from './storeBackend';
 import type { Execution, StepRecord } from './types';
 import type { Workflow } from './workflow';
 
 export interface ChildUnwindRequest {
   exec: Execution;
   workflow: Workflow;
-  store: WorkflowStore;
+  store: WorkflowStoreBackend;
   emitter: WorkflowEmitter | null;
   workflows?: Map<string, Workflow>;
   retryFailed?: boolean;
   assertActive: () => void;
 }
 
-export type ChildUnwind = (request: ChildUnwindRequest) => Promise<'ran' | LostCompensationClaim>;
+export type ChildUnwind = (
+  request: ChildUnwindRequest
+) => Promise<'ran' | 'already-settled' | LostStoreCompensationClaim>;
 
 export interface UnwindChildRequest {
   parentId?: string;
   record: StepRecord;
-  store: WorkflowStore;
+  store: WorkflowStoreBackend;
   emitter: WorkflowEmitter | null;
   workflows?: Map<string, Workflow>;
   runChild: ChildUnwind;
@@ -45,7 +50,8 @@ export async function unwindChild(request: UnwindChildRequest): Promise<void> {
 
   while (true) {
     assertActive();
-    const child = store.get(childId);
+    const child = await store.get(childId);
+    assertActive();
     if (!child) throw new Error(`child execution "${childId}" not found`);
     const childWf = workflows.get(child.workflowName);
     if (!childWf) throw new Error(`child workflow "${child.workflowName}" is not registered`);
@@ -76,16 +82,28 @@ export async function unwindChild(request: UnwindChildRequest): Promise<void> {
       return;
     }
 
-    const outcome = await runChild({
-      exec: child,
-      workflow: childWf,
-      store,
-      emitter,
-      workflows,
-      retryFailed,
-      assertActive,
-    });
-    if (outcome !== 'ran') {
+    let outcome: Awaited<ReturnType<ChildUnwind>>;
+    try {
+      outcome = await runChild({
+        exec: child,
+        workflow: childWf,
+        store,
+        emitter,
+        workflows,
+        retryFailed,
+        assertActive,
+      });
+    } catch (err) {
+      if (isWorkflowLeaseLost(err)) {
+        // Another pod took over only the child's compensation lease. Re-enter the
+        // loop to observe the settled child or await the remote claim without
+        // abandoning this parent's valid compensation lease.
+        assertActive();
+        continue;
+      }
+      throw err;
+    }
+    if (outcome !== 'ran' && outcome !== 'already-settled') {
       await outcome.settled;
       assertActive();
       continue;
@@ -93,7 +111,8 @@ export async function unwindChild(request: UnwindChildRequest): Promise<void> {
 
     // The recursive unwind may have crossed an async boundary or been driven by
     // another engine. Interpret the authoritative row, not the snapshot passed in.
-    const settledChild = store.get(childId);
+    const settledChild = await store.get(childId);
+    assertActive();
     if (!settledChild) throw new Error(`child execution "${childId}" disappeared during rollback`);
     if (settledChild.state === 'failed' && settledChild.rollbackStatus === 'stuck') {
       throw new AbandonedCompensationError(settledChild.workflowName, childId);
