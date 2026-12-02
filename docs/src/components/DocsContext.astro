@@ -1,6 +1,7 @@
 ---
 const { sidebar, id, entry } = Astro.locals.starlightRoute;
 type SidebarEntry = (typeof sidebar)[number];
+type SidebarGroup = Extract<SidebarEntry, { type: 'group' }>;
 
 function currentPath(entries: SidebarEntry[]): SidebarEntry[] {
   for (const item of entries) {
@@ -13,12 +14,39 @@ function currentPath(entries: SidebarEntry[]): SidebarEntry[] {
   return [];
 }
 
+function allDescendantsUnder(entries: SidebarEntry[], prefix: string): boolean {
+  if (entries.length === 0) return false;
+  for (const item of entries) {
+    if (item.type === 'link') {
+      if (!item.href.startsWith(prefix)) return false;
+    } else if (item.type === 'group') {
+      if (!allDescendantsUnder(item.entries, prefix)) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Returns the index href for a sidebar group when its first entry is the section's
+ * own index route and not the current page (prevents self-linking hubs and prevents
+ * cross-topic groups like Core Guides from linking to /guide/queue/).
+ */
+function groupIndexHref(group: SidebarGroup): string | undefined {
+  const first = group.entries[0];
+  if (!first || first.type !== 'link' || first.isCurrent) return undefined;
+  if (first.label.startsWith('Overview') || allDescendantsUnder(group.entries.slice(1), first.href)) {
+    return first.href;
+  }
+  return undefined;
+}
+
 const trail = currentPath(sidebar);
 const currentLabel = trail.at(-1)?.label ?? entry.data.title;
-const groups = trail.filter((item) => item.type === 'group');
+const groups = trail.filter((item): item is SidebarGroup => item.type === 'group');
 // Blog posts are reached from /blog/ and the header, not from the sidebar, so their
 // trail is empty: lead back to the post list instead of jumping from Docs to the title.
 const blogPost = trail.length === 0 && id.startsWith('blog/');
+const markdownHref = `/${id}.md`;
 ---
 
 <div class="docs-context">
@@ -26,11 +54,83 @@ const blogPost = trail.length === 0 && id.startsWith('blog/');
     <ol>
       <li><a href="/guide/introduction/">Docs</a></li>
       {blogPost && <li><a href="/blog/">Blog</a></li>}
-      {groups.map((group) => <li><span>{group.label}</span></li>)}
+      {
+        groups.map((group) => {
+          const href = groupIndexHref(group);
+          return <li>{href ? <a href={href}>{group.label}</a> : <span>{group.label}</span>}</li>;
+        })
+      }
       <li><span aria-current="page" title={currentLabel}>{currentLabel}</span></li>
     </ol>
   </nav>
-  <a class="docs-source-link" href={`/${id}.md`} title="Read the Markdown/MDX source of this page">
-    View Markdown <span aria-hidden="true">↗</span>
-  </a>
+  <div class="docs-context-actions">
+    <button
+      type="button"
+      class="docs-copy-md"
+      data-copy-md={markdownHref}
+      aria-label="Copy Markdown source"
+      title="Copy the Markdown source of this page"
+    >
+      Copy Markdown
+    </button>
+    <span class="sr-only" role="status" aria-live="polite" data-copy-status></span>
+    <a class="docs-source-link" href={markdownHref} title="Read the Markdown/MDX source of this page">
+      View Markdown <span aria-hidden="true">↗</span>
+    </a>
+  </div>
 </div>
+
+<script>
+  async function writeClipboard(text: string): Promise<void> {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.append(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    area.remove();
+    if (!ok) throw new Error('Copy command failed');
+  }
+
+  function bindCopyMarkdown(): void {
+    for (const button of document.querySelectorAll<HTMLButtonElement>('[data-copy-md]')) {
+      if (button.dataset.bound === '1') continue;
+      button.dataset.bound = '1';
+      const status = button.parentElement?.querySelector<HTMLElement>('[data-copy-status]');
+      let resetTimer = 0;
+
+      button.addEventListener('click', async () => {
+        const href = button.dataset.copyMd;
+        if (!href) return;
+        window.clearTimeout(resetTimer);
+        try {
+          const response = await fetch(href);
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const markdown = await response.text();
+          await writeClipboard(markdown);
+          button.textContent = 'Copied';
+          button.dataset.copied = 'true';
+          if (status) status.textContent = 'Markdown copied to clipboard';
+        } catch {
+          button.textContent = 'Copy failed';
+          delete button.dataset.copied;
+          if (status) status.textContent = 'Failed to copy Markdown';
+        }
+        resetTimer = window.setTimeout(() => {
+          button.textContent = 'Copy Markdown';
+          delete button.dataset.copied;
+          if (status) status.textContent = '';
+        }, 1800);
+      });
+    }
+  }
+
+  bindCopyMarkdown();
+  document.addEventListener('astro:page-load', bindCopyMarkdown);
+</script>

@@ -1,0 +1,196 @@
+---
+import '../../styles/docs-diagrams.css';
+import DiagramFrame from './DiagramFrame.astro';
+import { resolveStateEdges, type DiagramTone } from './state-geometry';
+
+export type { DiagramTone };
+
+export interface StateNode {
+  id: string;
+  label: string;
+  sub?: string;
+  x: number;
+  y: number;
+  w?: number;
+  h?: number;
+  tone?: DiagramTone;
+}
+
+export interface StateEdge {
+  from: string;
+  to: string;
+  label?: string;
+  dashed?: boolean;
+  tone?: DiagramTone;
+  curve?: number;
+}
+
+export interface Props {
+  eyebrow?: string;
+  title: string;
+  caption?: string;
+  nodes: StateNode[];
+  edges: StateEdge[];
+  width?: number;
+  height?: number;
+  legend?: Array<{ label: string; tone: DiagramTone }>;
+}
+
+const { eyebrow, title, caption, nodes, edges, width = 760, height = 260, legend } = Astro.props;
+const uid = `bqd-st-${crypto.randomUUID().slice(0, 8)}`;
+const tones: DiagramTone[] = ['neutral', 'pink', 'emerald', 'indigo', 'amber', 'rose'];
+const computedEdges = resolveStateEdges(nodes, edges);
+---
+
+<DiagramFrame eyebrow={eyebrow} title={title} caption={caption} legend={legend}>
+  <div class="bqd-state">
+    <div class="bqd-state-svg-wrap">
+      <svg class="bqd-state-svg" viewBox={`0 0 ${width} ${height}`} width="100%" role="img" aria-label={title}>
+        <defs>
+          {tones.map((tone) => (
+            <marker
+              id={`${uid}-${tone}`}
+              viewBox="0 0 10 10"
+              refX="8.5"
+              refY="5"
+              markerWidth="7"
+              markerHeight="7"
+              orient="auto-start-reverse"
+            >
+              <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill={`var(--bqd-tone-${tone})`} />
+            </marker>
+          ))}
+        </defs>
+
+        <g class="bqd-state-edges">
+          {computedEdges.map((edge) => (
+            <path
+              d={edge.d}
+              fill="none"
+              stroke={`var(--bqd-tone-${edge.tone})`}
+              stroke-width="1.75"
+              stroke-dasharray={edge.dashed ? '5 4' : undefined}
+              marker-end={`url(#${uid}-${edge.tone})`}
+            />
+          ))}
+        </g>
+
+        <g class="bqd-state-nodes">
+          {nodes.map((node) => {
+            const w = node.w ?? 136;
+            const h = node.h ?? 52;
+            const tone = node.tone ?? 'neutral';
+            const hasSub = Boolean(node.sub);
+            return (
+              <g class={`bqd-state-node bqd-tone-${tone}`}>
+                <rect
+                  x={node.x - w / 2}
+                  y={node.y - h / 2}
+                  width={w}
+                  height={h}
+                  rx="10"
+                  fill="var(--bqd-tone-bg)"
+                  stroke="var(--bqd-tone-border)"
+                  stroke-width="1.5"
+                />
+                <text
+                  x={node.x}
+                  y={hasSub ? node.y - 4 : node.y + 5}
+                  text-anchor="middle"
+                  fill="var(--bqd-ink)"
+                  font-size="14"
+                  font-weight="650"
+                >
+                  {node.label}
+                </text>
+                {hasSub && (
+                  <text x={node.x} y={node.y + 15} text-anchor="middle" fill="var(--bqd-tone-ink)" font-size="13" font-weight="550">
+                    {node.sub}
+                  </text>
+                )}
+              </g>
+            );
+          })}
+        </g>
+
+        <g class="bqd-state-labels">
+          {computedEdges.map(
+            (edge) =>
+              edge.label && (
+                <g class={`bqd-tone-${edge.tone}`}>
+                  <rect
+                    x={edge.labelX - edge.labelW / 2}
+                    y={edge.labelY - 12}
+                    width={edge.labelW}
+                    height="24"
+                    rx="12"
+                    fill="var(--bqd-canvas)"
+                    stroke="var(--bqd-tone-border)"
+                    stroke-width="1.2"
+                  />
+                  <text x={edge.labelX} y={edge.labelY + 4.5} text-anchor="middle" fill="var(--bqd-tone-ink)" font-size="13" font-weight="600">
+                    {edge.label}
+                  </text>
+                </g>
+              )
+          )}
+        </g>
+      </svg>
+    </div>
+
+    <div class="bqd-state-mobile" aria-label={`${title} transitions`} data-pagefind-ignore>
+      <ul class="bqd-state-chips" role="list">
+        {nodes.map((node) => {
+          const tone = node.tone ?? 'neutral';
+          return (
+            <li class={`bqd-pill bqd-tone-${tone}`}>
+              <span class="bqd-dot" aria-hidden="true" />
+              <span>{node.label}</span>
+            </li>
+          );
+        })}
+      </ul>
+      <ol class="bqd-state-list" role="list">
+        {computedEdges.map((edge) => (
+          <li class={`bqd-state-item bqd-tone-${edge.tone}`} data-dashed={edge.dashed ? 'true' : undefined}>
+            <div class="bqd-state-route">
+              <strong>{edge.fromLabel}</strong>
+              <span class="bqd-state-sep" aria-hidden="true">→</span>
+              <strong>{edge.toLabel}</strong>
+            </div>
+            {edge.label && <span class={`bqd-pill bqd-tone-${edge.tone}`}>{edge.label}</span>}
+          </li>
+        ))}
+      </ol>
+    </div>
+  </div>
+</DiagramFrame>
+
+<style>
+  .bqd-state-svg { display: block; width: 100%; height: auto; font-family: var(--bqd-font); }
+  .bqd-state-mobile { display: none; flex-direction: column; gap: 0.75rem; }
+  .bqd-state-chips { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: 0; padding: 0; list-style: none; }
+  .bqd-state-chips > li { margin: 0; }
+  .bqd-state-list { display: flex; flex-direction: column; gap: 0.45rem; margin: 0; padding: 0; list-style: none; }
+  .bqd-state-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    margin: 0;
+    padding: 0.55rem 0.72rem;
+    border: 1px solid var(--bqd-tone-border);
+    border-left: 3px solid var(--bqd-tone);
+    border-radius: 8px;
+    background: var(--bqd-tone-bg);
+  }
+  .bqd-state-item[data-dashed='true'] { border-style: dashed; border-left-style: solid; }
+  .bqd-state-route { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; color: var(--bqd-ink); font-size: 0.84rem; }
+  .bqd-state-sep { color: var(--bqd-tone-ink); }
+
+  @container bqd (max-width: 32rem) {
+    .bqd-state-svg-wrap { display: none; }
+    .bqd-state-mobile { display: flex; }
+  }
+</style>

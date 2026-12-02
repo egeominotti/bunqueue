@@ -46,9 +46,26 @@ const src = `https://www.youtube-nocookie.com/embed/${videoId}?${params}`;
     iframe.focus();
   }
 
-  for (const container of document.querySelectorAll<HTMLElement>('.bq-yt')) {
-    container
-      .querySelector('.bq-yt-button')
-      ?.addEventListener('click', () => activate(container), { once: true });
+  function bindPlayers(): void {
+    for (const container of document.querySelectorAll<HTMLElement>('.bq-yt')) {
+      if (container.dataset.ytBound === '1') continue;
+      container.dataset.ytBound = '1';
+      const initialButton = container.querySelector('.bq-yt-button')?.cloneNode(true);
+      const attach = () => {
+        container
+          .querySelector('.bq-yt-button')
+          ?.addEventListener('click', () => activate(container), { once: true });
+      };
+      attach();
+      container.addEventListener('bq-yt-reset', () => {
+        if (!container.classList.contains('is-playing') || !initialButton) return;
+        container.replaceChildren(initialButton.cloneNode(true));
+        container.classList.remove('is-playing');
+        attach();
+      });
+    }
   }
+
+  bindPlayers();
+  document.addEventListener('astro:page-load', bindPlayers);
 </script>

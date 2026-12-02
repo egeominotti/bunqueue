@@ -31,6 +31,9 @@ if (isBlogPost) {
 }
 ---
 
+{hasCustomHero && <span id="_top" class="docs-content-start" tabindex="-1" />}
+{hasSidebar && hasCustomHero && <DocsContext />}
+
 {
   isBlogPost && (
     <p class="bq-post-meta">
@@ -41,9 +44,6 @@ if (isBlogPost) {
     </p>
   )
 }
-
-{hasCustomHero && <span id="_top" class="docs-content-start" tabindex="-1" />}
-{hasSidebar && hasCustomHero && <DocsContext />}
 
 <Default><slot /></Default>
 <DocsTables />

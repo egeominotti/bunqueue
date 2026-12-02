@@ -1,489 +1,182 @@
 ---
-title: "Rate Limiting & Concurrency for Bun Job Queues"
-description: Control job processing rates in bunqueue with per-queue rate limits and concurrency caps. Protect downstream services via CLI, SDK or MCP.
+title: 'Rate Limiting & Concurrency for Bun Job Queues'
+description: 'Control bunqueue throughput with queue-level rate limits, global and worker concurrency caps, dynamic backoff, read-back helpers, and CLI/MCP commands.'
 head:
   - tag: meta
     attrs:
       property: og:image
       content: https://bunqueue.dev/og/guide/rate-limiting.png
+  - tag: meta
+    attrs:
+      name: keywords
+      content: 'queue rate limit, global concurrency, worker limiter, RateLimitError, getRateLimitTtl, isMaxed, throttle jobs bun'
 ---
 
-import { Tabs, TabItem } from '@astrojs/starlight/components';
+import TldrCard from '@components/diagrams/TldrCard.astro';
+import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · rate limiting</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Rate limits and concurrency, under <em>control.</em></h1>
-  <p class="bq-hero-sub">Cap how many jobs start per time window, or how many run at the same time, so a busy queue never overwhelms the API or database behind it.</p>
+  <p class="bq-hero-sub">Cap how many jobs start per time window, how many run in parallel across all workers, or how fast any single tenant drains, so downstream APIs and databases stay healthy.</p>
 </div>
 
-bunqueue gives you two independent knobs per queue:
+<TldrCard title="In 30 seconds">
+- **Unlimited by default:** queues run without throttling until you configure a rate limit or concurrency ceiling.
+- **Three distinct controls:** **rate limits** cap starts per window, **concurrency limits** cap active parallel slots, and **[Job Groups](/guide/queue/groups/)** isolate limits per tenant.
+- **Broker-enforced across languages:** queue-level limits live on the server, so a cap set via TypeScript, CLI, or MCP applies to workers in every SDK.
+</TldrCard>
 
-- **Rate limit**: how many jobs may *start* per time window (default 1 second; throughput cap).
-- **Concurrency limit**: how many jobs may be *active at once* (parallelism cap).
+<ArchDiagram
+  eyebrow="Control Plane"
+  title="How bunqueue enforces throughput and parallelism"
+  zones={[
+    {
+      label: 'Rate Limit',
+      sub: 'Starts / window',
+      tone: 'pink',
+      nodes: [
+        { title: 'Token Bucket', badge: 'N / duration', sub: 'Continuous refill across all workers on the queue (default 1s window)', highlight: true, tone: 'pink' },
+        { title: 'Worker Limiter', badge: 'local', sub: 'Optional client-side rolling window per Worker instance' },
+      ],
+    },
+    {
+      label: 'Concurrency',
+      sub: 'Active slots',
+      tone: 'indigo',
+      nodes: [
+        { title: 'Global Concurrency', badge: 'broker', sub: 'Max active jobs queue-wide across every connected worker', highlight: true, tone: 'indigo' },
+        { title: 'Worker Concurrency', badge: 'process', sub: 'Max parallel jobs inside one Worker process' },
+      ],
+    },
+    {
+      label: 'Job Group Limits',
+      sub: 'Per-tenant lanes',
+      tone: 'emerald',
+      nodes: [
+        { title: 'Per-Group Rate & Slots', badge: 'fairness', sub: 'Round-robin FIFO lanes with isolated rate windows and concurrency overrides', highlight: true, tone: 'emerald' },
+        { title: 'Backpressure Cap', badge: 'maxSize', sub: 'Rejects new admissions when one tenant backlog hits its limit' },
+      ],
+    },
+  ]}
+  connectors={['composes with', 'partitioned by']}
+  caption="Every layer composes cleanly: a job runs only when the queue rate bucket, global concurrency ceiling, tenant group policy, and local worker slot all permit it."
+/>
 
-Neither is set by default, so queues run unlimited until you say otherwise.
+## Queue Rate Limits
 
-## Set a rate limit
-
-Cap a queue at 100 jobs per second:
-
-```bash
-bunqueue rate-limit set emails 100   # max 100 jobs/second
-bunqueue rate-limit clear emails     # back to unlimited
-```
-
-Or from the SDK (works in both embedded and TCP mode):
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
+A queue rate limit uses a continuously refilling token bucket (`max` starts spread over `duration` ms, defaulting to `1000` ms). Limits apply across **all workers** pulling from that queue in both embedded and TCP modes.
 
 ```typescript
-queue.setGlobalRateLimit(100);          // 100 jobs per second
-queue.setGlobalRateLimit(100, 60_000);  // 100 jobs per minute
+// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
+import { Queue } from 'bunqueue/client';
+
+const queue = new Queue('emails');
+
+// Awaitable variants confirm the broker applied the limit before resolving
+await queue.setGlobalRateLimitAsync(100); // 100 jobs per second
+await queue.setGlobalRateLimitAsync(100, 60_000); // 100 jobs per minute
+await queue.removeGlobalRateLimitAsync();
+
+// Fire-and-forget variants (immediate in embedded mode; non-blocking over TCP)
+queue.setGlobalRateLimit(100, 60_000);
 queue.removeGlobalRateLimit();
-
-// Awaitable variants: resolve after the server applied the change
-await queue.setGlobalRateLimitAsync(100, 60_000);
-await queue.removeGlobalRateLimitAsync();
 ```
 
-</TabItem>
-<TabItem label="Node.js / Deno">
+:::note[Synchronous setters log failures instead of throwing]
+Over TCP, fire-and-forget setters (`setGlobalRateLimit`, `removeGlobalRateLimit`, `setGlobalConcurrency`, `removeGlobalConcurrency`) return before the broker answers and log transport errors to `console.error` (or emit `error` in [Simple Mode](/guide/simple-mode/)) without crashing. Await the `*Async` variants whenever callers must verify the limit took effect.
+:::
+
+## Global and Worker Concurrency
+
+Set a **global concurrency** ceiling on the queue to bound total in-flight jobs across every worker process, and set **`concurrency`** on each `Worker` to bound local parallelism.
 
 ```typescript
-await queue.setGlobalRateLimitAsync(100);          // 100 jobs per second
-await queue.setGlobalRateLimitAsync(100, 60_000);  // 100 jobs per minute
-await queue.removeGlobalRateLimitAsync();
-```
+// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
+import { Worker } from 'bunqueue/client';
 
-</TabItem>
-<TabItem label="Python">
-
-```python
-queue.set_global_rate_limit(100)         # 100 jobs per second
-queue.set_global_rate_limit(100, 60000)  # 100 jobs per minute
-queue.remove_global_rate_limit()
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-```php
-$queue->setRateLimit(100);           // 100 jobs per second
-$queue->setRateLimit(100, 60000);    // 100 jobs per minute
-$queue->clearRateLimit();
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-err := queue.SetRateLimit(100)       // 100 jobs per second
-err = queue.SetRateLimit(100, bunqueue.RateLimitOptions{DurationMs: 60000}) // per minute
-err = queue.ClearRateLimit()
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-```rust
-queue.set_rate_limit(100, None, None)?;          // 100 jobs per second
-queue.set_rate_limit(100, Some(60_000), None)?;  // 100 jobs per minute
-queue.clear_rate_limit()?;
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-:ok = Bunqueue.Queue.set_rate_limit(queue, 100)                    # per second
-:ok = Bunqueue.Queue.set_rate_limit(queue, 100, duration: 60_000)  # per minute
-:ok = Bunqueue.Queue.clear_rate_limit(queue)
-```
-
-</TabItem>
-</Tabs>
-
-The limit is a token bucket that refills continuously: `max` tokens spread over the `duration` window (default 1 second).
-
-## Set a concurrency limit
-
-Cap a queue at 5 jobs running at the same time, across all workers:
-
-```bash
-bunqueue concurrency set emails 5
-bunqueue concurrency clear emails
-```
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-```typescript
-queue.setGlobalConcurrency(5);
-queue.removeGlobalConcurrency();
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
+// Queue-wide cap across all workers
 await queue.setGlobalConcurrencyAsync(5);
 await queue.removeGlobalConcurrencyAsync();
+
+// Per-worker parallelism + optional client-side rolling window
+const worker = new Worker('emails', processor, {
+  concurrency: 5, // this worker runs at most 5 jobs in parallel
+  limiter: { max: 100, duration: 60_000 }, // optional: 100 starts/min for THIS worker
+});
 ```
 
-</TabItem>
-<TabItem label="Python">
+- **In-flight accounting:** Jobs already running when you set (or re-set) a global concurrency cap count toward it immediately. Lowering the cap below the active count never aborts running jobs; new jobs wait until active work drains below the new limit.
+- **Worker `limiter` rules:** Enforced locally per Worker instance (so 3 workers allow 3x the local rate). Admission counts **job starts** synchronously at dispatch and caps batch pulls to the remaining budget so excess jobs stay `waiting` on the broker instead of sitting leased in memory. The same gate applies to manual `getNextJob()` + `processJobManually()`.
+- **Local per-group mode:** Setting `limiter: { max: 2, duration: 1000, groupKey: 'tenantId' }` switches `limiter` to client-side per-group concurrency (`job.data[groupKey]`, ignoring `duration`; `worker.getRateLimiterInfo()` returns `null`). For broker-enforced per-tenant rate limits and fairness across all workers, use [Job Groups](/guide/queue/groups/).
 
-```python
-queue.set_global_concurrency(5)
-queue.remove_global_concurrency()
+## Dynamic Backoff
+
+React to downstream `429 Too Many Requests` responses dynamically at either the queue, worker, or group level:
+
+```typescript
+// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
+import { Worker } from 'bunqueue/client';
+
+// 1. Queue-wide temporary throttle (~1 job/sec); expires server-side even if this process exits
+await queue.rateLimit(5_000); // throws if ms is not a positive finite number
+
+// 2. Worker-local pause (works with or without a configured limiter)
+worker.rateLimit(5_000); // non-positive / NaN / Infinity / null is a no-op
+worker.isRateLimited(); // true while pause is active
+worker.getRateLimiterInfo(); // { current, max, duration } or null
+
+// 3. Per-tenant group cooldown inside a processor
+const webhookWorker = new Worker('webhooks', async (job) => {
+  const res = await fetch(job.data.url);
+  if (res.status === 429) {
+    await webhookWorker.rateLimitGroup(job, 30_000); // cooldown + return job to waiting
+    throw Worker.RateLimitError(); // stop processor cleanly without recording a failure
+  }
+  return { status: res.status };
+});
 ```
 
-</TabItem>
-<TabItem label="PHP">
+When a rate budget must be shared with non-queue traffic (such as incoming HTTP requests), invoke your external rate limiter inside the processor before calling the downstream API.
 
-The PHP SDK does not expose this broker command yet. Configure the same
-server-side limit with the CLI; it still applies to PHP workers:
+## Read-Back and Limits Inspection
+
+Query live broker-authoritative limit configuration and saturation from either embedded or TCP queues:
+
+```typescript
+// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
+const rateLimit = await queue.getGlobalRateLimit();
+const concurrency = await queue.getGlobalConcurrency();
+const ttlMs = await queue.getRateLimitTtl(); // -2 if no limit (PostgreSQL returns 0)
+const saturated = await queue.isMaxed(); // true when all global concurrency slots are busy
+```
+
+- `getRateLimitTtl(maxJobs?)` returns `-2` when no rate limit is configured (PostgreSQL multi-broker mode returns `0` and ignores `maxJobs`); otherwise it returns the remaining temporary-throttle TTL or token wait time in ms.
+- `isMaxed()` accounts for jobs that were already active when global concurrency was set.
+
+| Control | Scope | Window | API / Command |
+| --- | --- | --- | --- |
+| Queue rate limit | Queue (all workers) | Any duration (default 1s) | `queue.setGlobalRateLimitAsync(max, duration?)` |
+| Queue concurrency | Queue (all workers) | Active slots | `queue.setGlobalConcurrencyAsync(n)` |
+| Temporary queue throttle | Queue (all workers) | Explicit server TTL | `await queue.rateLimit(ms)` |
+| Per-group limits | One tenant (all workers) | Any duration / active slots | [Job Groups](/guide/queue/groups/) (`group.limit`, `group.concurrency`) |
+| Worker concurrency | One worker process | Active slots | `new Worker(..., { concurrency })` |
+| Worker limiter / override | One worker process | Rolling window / TTL | `limiter: { max, duration }`, `worker.rateLimit(ms)` |
+
+*Protocol-level per-client request throttling (`RATE_LIMIT_*`) is a separate server safeguard documented in [Environment Variables](/guide/env-vars/).*
+
+## CLI and MCP Shortcuts
+
+Manage server-side limits directly from the terminal without deploying code changes (limits apply to workers in every language SDK):
 
 ```bash
-bunqueue concurrency set emails 5
-bunqueue concurrency clear emails
+bunqueue rate-limit set emails 100     # max 100 jobs/second
+bunqueue rate-limit clear emails       # remove rate limit
+
+bunqueue concurrency set emails 5      # max 5 active jobs across all workers
+bunqueue concurrency clear emails      # remove concurrency limit
 ```
 
-</TabItem>
-<TabItem label="Go">
+AI agents connected via the [MCP Server](/guide/mcp/) can inspect and adjust both caps using `bunqueue_set_rate_limit`, `bunqueue_clear_rate_limit`, `bunqueue_set_concurrency`, and `bunqueue_clear_concurrency`.
 
-The Go SDK does not expose this broker command yet. Configure the same
-server-side limit with the CLI; it still applies to Go workers:
-
-```bash
-bunqueue concurrency set emails 5
-bunqueue concurrency clear emails
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-The Rust SDK does not expose this broker command yet. Configure the same
-server-side limit with the CLI; it still applies to Rust workers:
-
-```bash
-bunqueue concurrency set emails 5
-bunqueue concurrency clear emails
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-:ok = Bunqueue.Queue.set_concurrency(queue, 5)
-:ok = Bunqueue.Queue.clear_concurrency(queue)
-```
-
-</TabItem>
-</Tabs>
-
-*The PHP, Go, and Rust SDKs do not expose the global concurrency helpers yet. The cap lives server-side per queue, so set it with `bunqueue concurrency set` or from any other client and it applies to workers in every language.*
-
-Jobs that are already running when you set the limit count toward it, as in BullMQ. If 3 jobs of `emails` are active and you set the limit to 5, only 2 more start until running jobs finish. The same holds when you clear the limit and set it again. Lowering the limit below the number of running jobs never interrupts them; new jobs start only once the active count drops below the new limit.
-
-This is a *queue-level* cap. Each worker also has its own `concurrency` option that limits how many jobs that one worker runs in parallel:
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-```typescript
-const worker = new Worker('emails', processor, {
-  concurrency: 5, // this worker runs at most 5 jobs at once
-});
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-const worker = new Worker('emails', processor, {
-  concurrency: 5, // this worker runs at most 5 jobs at once
-});
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-worker = Worker("emails", process, concurrency=5)  # at most 5 jobs at once
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-```php
-// A PHP Worker is intentionally sequential. Run five worker processes when
-// this service should process up to five jobs in parallel.
-$worker = new Worker('emails', $processor);
-$worker->run();
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-worker := bunqueue.NewWorker("emails", processor, bunqueue.WorkerOptions{
-    Concurrency: 5, // this worker runs at most 5 jobs at once
-})
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-```rust
-let worker = Worker::new("emails", processor, WorkerOptions {
-    concurrency: 5, // this worker runs at most 5 jobs at once
-    ..Default::default()
-});
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-worker = Bunqueue.Worker.new("emails", processor, concurrency: 5)
-```
-
-</TabItem>
-</Tabs>
-
-*The PHP worker processes jobs sequentially by design and has no `concurrency` option; run more PHP worker processes to parallelize.*
-
-## Custom time windows (per worker)
-
-The queue-level limit above already supports any window via the `duration` argument. If you instead want the cap enforced per single worker, use the `limiter` option:
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-```typescript
-const worker = new Worker('emails', processor, {
-  limiter: { max: 100, duration: 60_000 }, // 100 jobs per minute, per worker
-});
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-const worker = new Worker('emails', processor, {
-  limiter: { max: 100, duration: 60_000 }, // 100 jobs per minute, per worker
-});
-```
-
-</TabItem>
-<TabItem label="Python">
-
-The Python SDK has no per-worker limiter. Use a custom queue-wide broker window
-instead:
-
-```python
-queue.set_global_rate_limit(100, 60000)  # 100 starts/min across all workers
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-The PHP SDK supports a custom window as a queue-wide broker limit:
-
-```php
-$queue->setRateLimit(100, 60000); // 100 starts/min across all workers
-```
-
-</TabItem>
-<TabItem label="Go">
-
-The Go SDK supports a custom window as a queue-wide broker limit:
-
-```go
-err := queue.SetRateLimit(100, bunqueue.RateLimitOptions{DurationMs: 60000})
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-The Rust SDK supports a custom window as a queue-wide broker limit:
-
-```rust
-queue.set_rate_limit(100, Some(60_000), None)?;
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-The Elixir SDK supports a custom window as a queue-wide broker limit:
-
-```elixir
-:ok = Bunqueue.Queue.set_rate_limit(queue, 100, duration: 60_000)
-```
-
-</TabItem>
-</Tabs>
-
-The TypeScript worker limit is enforced client-side by each worker, so with 3 identical workers the effective rate is 3x.
-
-The budget counts **job starts**, not completions. Admission is synchronous at
-the processor dispatch boundary, so `concurrency: 20` cannot overshoot a
-`max: 2` window. Batch pulling is capped by the same remaining budget: jobs
-beyond those two starts stay `waiting` on the broker instead of being leased
-and parked inside the worker.
-
-The same gate applies to `getNextJob()` + `processJobManually()`. Manual
-processing waits until a start token is available before invoking the
-processor. When locks are enabled, `getNextJob()` exposes the broker lease on
-`job.token`, and `processJobManually(job)` reuses that tracked token if its
-explicit token argument is omitted.
-
-You can also apply a temporary worker-local pause dynamically and inspect the
-worker's limiter state:
-
-```typescript
-worker.rateLimit(5_000); // do not start another job for at least five seconds
-worker.isRateLimited(); // true while a dynamic rateLimit() pause is active
-worker.getRateLimiterInfo(); // { current, max, duration } or null if no window limiter
-```
-
-This override works with or without a configured `limiter`, including workers
-using `groupKey`, and never alters tokens already consumed by previous starts.
-`ms` is a number of milliseconds. As in 2.9.10 and BullMQ, a value that is not
-a positive finite number (`0`, a negative value, `NaN`, `Infinity`, `null`)
-does nothing, and a numeric string such as `'5000'` is read as that number;
-any other non-number throws a `TypeError`. A long override is honoured
-exactly: the worker starts no job until it ends.
-
-Setting `limiter.groupKey` switches `limiter` from a sliding-window rate limiter
-to client-side per-group concurrency limiting: the worker reads
-`job.data[limiter.groupKey]` and runs at most `limiter.max` active jobs per
-group locally (`worker.getRateLimiterInfo()` returns `null` in this mode). For
-broker-enforced per-group rate limits, concurrency caps, and fairness across all
-workers, use [Job Groups](/guide/queue/job-groups/).
-
-*The worker `limiter` option is available in both TypeScript packages. In the
-other SDKs, use the queue-level rate limit shown in each tab or a client-side
-limiter of your own in the processor.*
-
-## Using AI agents?
-
-Agents connected via [MCP](/guide/mcp/) can set and clear both limits in natural language ("rate limit emails to 50 per second") through the `bunqueue_set_rate_limit`, `bunqueue_clear_rate_limit`, `bunqueue_set_concurrency`, and `bunqueue_clear_concurrency` tools.
-
-## Reference
-
-| Control | Scope | Window | How |
-|---------|-------|--------|-----|
-| Rate limit (SDK) | Queue (all workers) | Any duration (default 1s) | `queue.setGlobalRateLimit(max, duration?)`, `queue.setGlobalRateLimitAsync(max, duration?)` |
-| Rate limit (CLI) | Queue (all workers) | Fixed 1s window | `bunqueue rate-limit set <queue> <limit>` |
-| Concurrency limit | Queue (all workers) | n/a | `bunqueue concurrency set`, `queue.setGlobalConcurrency(n)` |
-| Per-group rate limit / concurrency | One group (all workers) | Any duration | [Job Groups](/guide/queue/job-groups/) (`group.limit`, `group.concurrency`, `setGroupRateLimit`) |
-| Worker concurrency | One worker | n/a | `new Worker(..., { concurrency })` |
-| Worker limiter | One worker | Rolling duration (or per-group concurrency with `groupKey`) | `new Worker(..., { limiter: { max, duration, groupKey? } })` |
-| Temporary worker override | One worker | Explicit TTL (a value that is not a positive finite number is a no-op) | `worker.rateLimit(ms)`, `worker.isRateLimited()`, `worker.getRateLimiterInfo()` |
-
-## Gotchas
-
-:::note[Older servers ignore the duration]
-Servers older than 2.8.35 ignore the `duration` argument and always use a 1-second window. Upgrade the server to get custom windows; the client remains compatible in both directions.
-:::
-
-:::note[The synchronous setters report failures, they do not throw]
-`setGlobalRateLimit()`, `removeGlobalRateLimit()`, `setGlobalConcurrency()`, and `removeGlobalConcurrency()` return before the server answers. Over TCP, a change that fails (broker unreachable, `commandTimeout` elapsed, queue already closed) never crashes the process: it is logged as one `[bunqueue] <command> for queue "<name>" failed in the background: <reason>` line on `console.error`, or, in [Simple Mode](/guide/simple-mode/), emitted on the `error` event while a listener is attached. Await the `Async` variants when your code must know the limit is in place.
-:::
-
-:::note[Temporary throttle expires server-side]
-`await queue.rateLimit(ms)` throttles the queue to ~1 job/sec and the **server** clears it after `ms` on its own, in embedded and TCP mode alike. It throws if `ms` is not a positive finite number.
-:::
-
-For rate limiting that must be shared with code outside the queue (for example, an API budget also consumed by web requests), use an external limiter inside your processor:
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-```typescript
-const worker = new Worker('emails', async (job) => {
-  await ratelimit.limit('email-send'); // external limiter, e.g. Upstash
-  await sendEmail(job.data);
-});
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-const worker = new Worker('emails', async (job) => {
-  await ratelimit.limit('email-send'); // external limiter, e.g. Upstash
-  await sendEmail(job.data);
-});
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-def process(job):
-    ratelimit.limit("email-send")  # your external limiter
-    send_email(job.data)
-
-worker = Worker("emails", process)
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-```php
-$worker = new Worker('emails', function (Bunqueue\Job $job) use ($ratelimit) {
-    $ratelimit->limit('email-send'); // your external limiter
-    sendEmail($job->data());
-});
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-worker := bunqueue.NewWorker("emails", func(job *bunqueue.Job) (any, error) {
-    ratelimit.Limit("email-send") // your external limiter
-    return sendEmail(job.Data())
-}, bunqueue.WorkerOptions{})
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-```rust
-let worker = Worker::new(
-    "emails",
-    |job| {
-        ratelimit.limit("email-send"); // your external limiter
-        send_email(job.data());
-        Ok(Value::from(true))
-    },
-    WorkerOptions::default(),
-);
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-worker =
-  Bunqueue.Worker.new("emails", fn job ->
-    :ok = RateLimit.limit("email-send")  # your external limiter
-    send_email(job.data)
-    {:ok, %{sent: true}}
-  end)
-```
-
-</TabItem>
-</Tabs>
-
-:::tip[Related Guides]
-- [Queue API](/guide/queue/) - Queue configuration options
-- [Job Groups](/guide/queue/job-groups/) - Broker-enforced per-group rate limits, concurrency, and FIFO fairness
-- [Worker API](/guide/worker/) - Worker concurrency settings
-- [Environment Variables](/guide/env-vars/) - Protocol-level per-client request limiter (`RATE_LIMIT_*`), separate from queue rate limits
-:::
+**Next steps:** Isolate noisy tenants with [Job Groups & Namespaces](/guide/queue/groups/), or tune worker batching in [Workers](/guide/worker/).

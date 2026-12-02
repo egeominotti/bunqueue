@@ -1,6 +1,6 @@
 ---
-title: 'Cron Jobs in Bun: Scheduled Background Tasks'
-description: 'Schedule recurring jobs with cron expressions or intervals. Persist schedules in SQLite or coordinate them across PostgreSQL brokers, with timezone support.'
+title: 'Cron Jobs and Job Schedulers in Bun'
+description: 'Schedule recurring bunqueue jobs with cron patterns, fixed intervals, and IANA timezones via upsertJobScheduler, or chain repeat-after-completion jobs on Queue.add.'
 head:
   - tag: meta
     attrs:
@@ -9,80 +9,66 @@ head:
   - tag: meta
     attrs:
       name: keywords
-      content: 'bun cron, cron jobs typescript, scheduled tasks bun, job scheduler sqlite, upsertJobScheduler, repeatable jobs, node-cron alternative'
+      content: 'bun cron, upsertJobScheduler, job scheduler, cron timezone, repeat after completion, preventOverlap, recurring jobs'
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 import GuideEpisode from '@components/academy/GuideEpisode.astro';
+import TldrCard from '@components/diagrams/TldrCard.astro';
+import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 
 <div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">guide · cron jobs</span>
+  <span class="bq-eyebrow">guide · cron & schedulers</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Work that runs <em>on a clock.</em></h1>
-  <p class="bq-hero-sub">Nightly reports, hourly cleanups, a health ping every thirty seconds. Schedules live in the selected persistent backend: beside jobs in SQLite, or transactionally coordinated across a PostgreSQL broker fleet. Memory-only mode does not survive a restart.</p>
+  <p class="bq-hero-sub">Schedule recurring jobs with cron expressions or millisecond intervals. Definitions persist alongside jobs in SQLite or coordinate transactionally across a PostgreSQL broker fleet.</p>
 </div>
+
+<TldrCard title="In 30 seconds">
+- **Two scheduling models:** use `queue.upsertJobScheduler()` for named fixed-clock schedules, or `queue.add(..., { repeat })` for jobs that re-arm only after the prior run completes.
+- **Always specify `timezone`:** embedded `upsertJobScheduler()` defaults to `'UTC'`, whereas TCP mode falls back to the server host's local timezone when omitted.
+- **Overlap protection is on by default:** `preventOverlap: true` and `skipMissedOnRestart: true` keep recurring queues from piling up duplicate runs.
+</TldrCard>
 
 <GuideEpisode number={4} />
 
-A scheduler is a named rule that keeps producing jobs on a queue. Create it once with `upsertJobScheduler()` and bunqueue fires the job on every tick, whether that tick comes from a cron pattern or a fixed interval. Scheduler IDs are global to the selected backend (not scoped by queue) and, in PostgreSQL mode, shared by every broker in the namespace. Use names such as `reports:daily-report` when several applications share a deployment.
+<FlowDiagram
+  eyebrow="Scheduling Models"
+  title="Fixed-clock scheduler vs repeat-after-completion"
+  steps={[
+    { step: '01', title: 'Define Schedule', tag: 'pattern / every', sub: 'Register a named scheduler rule or attach repeat options to a job', tone: 'indigo' },
+    { step: '02', title: 'Compute Next Slot', tag: 'IANA tz', sub: 'Broker evaluates cron calendar or interval deadline durably', tone: 'pink' },
+    { step: '03', title: 'Enqueue Generation', tag: 'job', sub: 'Normal Worker pulls and processes the generated job', tone: 'emerald' },
+  ]}
+  branchesTitle="Choose your recurrence trigger"
+  branches={[
+    { condition: 'upsertJobScheduler()', target: 'Fixed-clock ticks', sub: 'Advances on scheduled wall-clock slots independent of job completion; named, updatable, overlap-protected', tone: 'pink' },
+    { condition: 'queue.add(..., { repeat })', target: 'Repeat after completion', sub: 'Creates the next generation only when the current run succeeds; terminal failure stops the chain', tone: 'indigo' },
+  ]}
+  caption="Named scheduler IDs are global to the broker (prefixKey is applied automatically in TypeScript); prefix IDs explicitly when multiple apps share one server."
+/>
 
 ## Quick Start
 
-Create a scheduler with `upsertJobScheduler`. It works in both embedded and TCP mode, in every SDK (Python: `upsert_job_scheduler`, Rust: `upsert_job_scheduler`, Go: `UpsertJobScheduler`, Elixir: `upsert_scheduler`), and calling it again with the same global ID replaces that scheduler definition instead of duplicating it. Reusing an ID with a different queue moves the definition to that queue.
+Create a named scheduler with `upsertJobScheduler`. Calling it again with the same ID updates the definition in place instead of creating a duplicate (reusing an ID on a different queue moves it to that queue). See the [SDK Guide](/guide/sdks/) for complete per-language APIs.
 
 <Tabs syncKey="lang">
-<TabItem label="Bun">
+<TabItem label="TypeScript">
 
 ```typescript
+// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
 import { Queue, Worker } from 'bunqueue/client';
 
 const queue = new Queue('reports', { embedded: true });
 
-// Every day at 9:00 AM
 await queue.upsertJobScheduler(
   'daily-report',
-  {
-    pattern: '0 9 * * *',
-  },
-  {
-    name: 'daily-report',
-    data: { type: 'sales' },
-  }
+  { pattern: '0 9 * * *', timezone: 'UTC' },
+  { name: 'daily-report', data: { type: 'sales' } }
 );
 
-// A normal worker processes the scheduled jobs
-new Worker(
-  'reports',
-  async (job) => {
-    console.log('Running report:', job.data.type);
-  },
-  { embedded: true }
-);
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-import { Queue, Worker } from 'bunqueue-client';
-
-const queue = new Queue('reports');
-
-// Every day at 9:00 AM
-await queue.upsertJobScheduler(
-  'daily-report',
-  {
-    pattern: '0 9 * * *',
-  },
-  {
-    name: 'daily-report',
-    data: { type: 'sales' },
-  }
-);
-
-// A normal worker processes the scheduled jobs
 new Worker('reports', async (job) => {
   console.log('Running report:', job.data.type);
-});
+}, { embedded: true });
 ```
 
 </TabItem>
@@ -92,17 +78,13 @@ new Worker('reports', async (job) => {
 from bunqueue import Queue, Worker
 
 queue = Queue("reports")
+queue.upsert_job_scheduler(
+    "daily-report",
+    {"pattern": "0 9 * * *", "tz": "UTC"},
+    {"name": "daily-report", "data": {"type": "sales"}},
+)
 
-# Every day at 9:00 AM
-queue.upsert_job_scheduler("daily-report",
-    {"pattern": "0 9 * * *"},
-    {"name": "daily-report", "data": {"type": "sales"}})
-
-# A normal worker processes the scheduled jobs
-def process(job):
-    print("Running report:", job.data["type"])
-
-Worker("reports", process).run()
+Worker("reports", lambda job: print("Running report:", job.data["type"])).run()
 ```
 
 </TabItem>
@@ -113,18 +95,13 @@ use Bunqueue\Queue;
 use Bunqueue\Worker;
 
 $queue = new Queue('reports');
+$queue->upsertJobScheduler(
+    'daily-report',
+    ['pattern' => '0 9 * * *', 'tz' => 'UTC'],
+    ['name' => 'daily-report', 'data' => ['type' => 'sales']]
+);
 
-// Every day at 9:00 AM
-$queue->upsertJobScheduler('daily-report',
-    ['pattern' => '0 9 * * *'],
-    ['name' => 'daily-report', 'data' => ['type' => 'sales']]);
-
-// A normal worker processes the scheduled jobs
-$worker = new Worker('reports', function (Bunqueue\Job $job) {
-    $data = $job->data();
-    echo "Running report: {$data['type']}\n";
-});
-$worker->run();
+(new Worker('reports', fn ($job) => $job->data()))->run();
 ```
 
 </TabItem>
@@ -132,54 +109,25 @@ $worker->run();
 
 ```go
 queue := bunqueue.NewQueue("reports", bunqueue.Options{})
-
-// Every day at 9:00 AM
-err := queue.UpsertJobScheduler("daily-report",
-    bunqueue.SchedulerRepeat{Pattern: "0 9 * * *"},
-    bunqueue.SchedulerTemplate{
-        Name: "daily-report",
-        Data: map[string]any{"type": "sales"},
-    })
-
-// A normal worker processes the scheduled jobs
-worker := bunqueue.NewWorker("reports", func(job *bunqueue.Job) (any, error) {
-    fmt.Println("Running report:", any(job.Data()).(map[string]any)["type"])
-    return nil, nil
-}, bunqueue.WorkerOptions{})
-worker.Run()
+err := queue.UpsertJobScheduler(
+    "daily-report",
+    bunqueue.SchedulerRepeat{Pattern: "0 9 * * *", Timezone: "UTC"},
+    bunqueue.SchedulerTemplate{Name: "daily-report", Data: map[string]any{"type": "sales"}},
+)
 ```
 
 </TabItem>
 <TabItem label="Rust">
 
 ```rust
-use bunqueue_client::{
-    ConnectionOptions, Queue, SchedulerRepeat, SchedulerTemplate, Value, Worker, WorkerOptions,
-};
+use bunqueue_client::{ConnectionOptions, Queue, SchedulerRepeat, SchedulerTemplate, Value};
 
 let queue = Queue::new("reports", ConnectionOptions::default());
-
-// Every day at 9:00 AM
 queue.upsert_job_scheduler(
     "daily-report",
-    SchedulerRepeat { pattern: Some("0 9 * * *".into()), ..Default::default() },
-    SchedulerTemplate {
-        name: Some("daily-report".into()),
-        data: Value::Map(vec![(Value::from("type"), Value::from("sales"))]),
-        ..Default::default()
-    },
+    SchedulerRepeat { pattern: Some("0 9 * * *".into()), timezone: Some("UTC".into()), ..Default::default() },
+    SchedulerTemplate { name: Some("daily-report".into()), data: Value::Nil, ..Default::default() },
 )?;
-
-// A normal worker processes the scheduled jobs
-let worker = Worker::new(
-    "reports",
-    |job| {
-        println!("Running report: {:?}", job.data());
-        Ok(Value::Nil)
-    },
-    WorkerOptions::default(),
-);
-worker.run()?;
 ```
 
 </TabItem>
@@ -187,39 +135,136 @@ worker.run()?;
 
 ```elixir
 queue = Bunqueue.queue("reports")
-
-# Every day at 9:00 AM
-:ok =
-  Bunqueue.Queue.upsert_scheduler(queue, "daily-report",
-    %{pattern: "0 9 * * *"},
-    %{name: "daily-report", data: %{type: "sales"}}
-  )
-
-# A normal worker processes the scheduled jobs
-worker =
-  Bunqueue.Worker.new("reports", fn job ->
-    IO.puts("Running report: #{job.data["type"]}")
-    {:ok, nil}
-  end)
-
-Bunqueue.Worker.run(worker)
+:ok = Bunqueue.Queue.upsert_scheduler(queue, "daily-report",
+  %{pattern: "0 9 * * *", timezone: "UTC"},
+  %{name: "daily-report", data: %{type: "sales"}})
 ```
 
 </TabItem>
 </Tabs>
 
-Or from the CLI, against a running server:
+## Cron Patterns, Intervals and Timezones
+
+### Cron syntax and shortcuts
+
+Five-field POSIX cron (`minute hour day-of-month month day-of-week`, where `0` and `7` are both Sunday), standard shortcuts (`@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly`, `@yearly`, `@annually`), and a six-field form with a leading seconds field (`0-59`, `*`, lists, ranges, steps, such as `30 0 9 * * *`) are supported. Seven-field year expressions and non-POSIX `L`, `W`, `#`, `+`, `?` modifiers are rejected.
+
+| Expression | Schedule |
+| --- | --- |
+| `0 9 * * *` | Every day at 09:00 |
+| `*/15 * * * *` | Every 15 minutes |
+| `0 18 * * 1-5` | Weekdays at 18:00 |
+| `0 0 1 * *` | First day of every month at midnight |
+
+:::note[Sub-minute schedules]
+In local in-memory and SQLite modes, pattern-based crons enforce a 48-second minimum spacing between consecutive fires even when `preventOverlap: false` (PostgreSQL does not apply this guard). Use `every` instead of a six-field cron pattern for sub-minute intervals.
+:::
+
+### Fixed intervals (`every`) and IANA timezones
+
+Use `every` for fixed-rate millisecond slots anchored to the previous scheduled slot, or pass an IANA timezone such as `'America/New_York'` or `'Europe/Rome'` for wall-clock patterns with DST support:
+
+```typescript
+// Fixed-rate interval (every 60s, stop after 100 runs)
+await queue.upsertJobScheduler(
+  'health-ping',
+  { every: 60_000, limit: 100 },
+  { name: 'ping', data: { check: 'health' } }
+);
+
+// Weekdays at 6 PM New York time (handles DST transitions automatically)
+await queue.upsertJobScheduler(
+  'market-close',
+  { pattern: '0 18 * * 1-5', timezone: 'America/New_York' },
+  { name: 'summary', data: { region: 'us' } }
+);
+```
+
+- **Exact `timezone` default:** When `timezone` is omitted, **embedded mode** (`bunqueue/client`) defaults to `'UTC'`, whereas **TCP mode** leaves `timezone` unset so the broker evaluates the pattern in the **server host's local timezone**. Pass an explicit IANA timezone (such as `'UTC'`) in production so schedules never drift across host environments.
+
+<details>
+<summary>Daylight-saving transition rules</summary>
+
+The five calendar fields follow Bun's native cron semantics in the chosen IANA timezone (with the six-field adapter applying the selected second inside that minute):
+- **Spring-forward gap:** a fixed time inside the missing hour shifts forward by the DST gap (`02:30` runs at `03:30`); for a multi-minute pattern inside the gap, only the first missing match fires after the jump.
+- **Fall-back repeated hour:** a fixed time fires once on the first occurrence; a wildcard minute or hour (`*`) traverses both occurrences once per matching real-time minute.
+
+</details>
+
+## Repeat-After-Completion
+
+Pass `repeat` inside `queue.add()` when each run must finish before the next generation is scheduled:
+
+```typescript
+// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
+const job = await queue.add(
+  'crm-sync',
+  { endpoint: '/api/v1' },
+  { repeat: { every: 30_000, limit: 10 } } // initial run + up to 10 successors
+);
+
+// Cron pattern repeat-after-completion with timezone and bounds
+await queue.add(
+  'weekly-audit',
+  { scope: 'billing' },
+  { repeat: { pattern: '0 9 * * MON', tz: 'Europe/Rome', startDate: Date.now() } }
+);
+
+// Update payload for future generations along the chain
+await job.updateData({ endpoint: '/api/v2' });
+```
+
+- **Phase and limit rules:** For `every`, the first successor schedules at completion plus `every` (+ `offset`, or `startDate + offset` if future), and later runs step by `prevMillis + every` (skipping overdue multiples). `limit` counts **successors** (total executions = `1 + limit`). A terminal failure stops the chain.
+- **Constraints:** `queue.add` with `repeat` requires **exactly one** of `every` or `pattern`, rejects `JobOptions.jobId` (use `repeat.jobId` instead), and cannot combine with `parent`, `dependsOn`, or flow children. `tz`, `startDate`, `endDate`, `offset`, `limit`, and `immediately` persist across durable restarts.
+
+## Managing Schedulers
+
+Inspect, paginate, and delete named schedulers from the Queue, CLI, or [MCP Server](/guide/mcp/):
+
+```typescript
+// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
+const one = await queue.getJobScheduler('daily-report');
+// { id, name, next, pattern?, every?, limit? } (next is epoch ms)
+
+const list = await queue.getJobSchedulers(0, 99, true); // inclusive start/end, asc=true
+const total = await queue.getJobSchedulersCount();
+await queue.removeJobScheduler('daily-report');
+```
+
+TypeScript orders `getJobSchedulers(start, end, asc = false)` by `next` timestamp (deterministic tie-breaker by ID), uses inclusive `start`/`end` (`end: -1` for all), scopes lists to the current queue, and applies `prefixKey` automatically to scheduler IDs.
 
 ```bash
-bunqueue cron add daily-report -q reports -d '{"type":"daily"}' -s "0 9 * * *"
+# CLI management against a running server
+bunqueue cron add daily-report -q reports -d '{"type":"sales"}' -s "0 9 * * *" -z UTC
+bunqueue cron add heartbeat -q system -d '{"check":"health"}' -e 60000
 bunqueue cron list
 bunqueue cron delete daily-report
 ```
 
-## Where to go next
+AI agents connected via the [MCP Server](/guide/mcp/) can also create, list, and delete cron schedules directly.
 
-|                                                           |                                                     |
-| --------------------------------------------------------- | --------------------------------------------------- |
-| [Job Schedulers from the Queue](/guide/queue/schedulers/) | Named repeatable schedules on the Queue object      |
-| [Cron Recipes](/guide/cron/recipes/)                      | Fixed intervals, timezones, repeat-after-completion |
-| [Cron Reference](/guide/cron/reference/)                  | Expression syntax, every scheduler option, MCP      |
+## Cron and Repeat Options
+
+Options accepted on the repeat argument of `upsertJobScheduler(id, repeatOpts, jobTemplate)`:
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `pattern` | - | 5-field, 6-field (leading seconds), or `@shortcut` cron expression (takes precedence if both `pattern` and `every` are passed) |
+| `every` | - | Fixed interval in ms (positive safe integer up to `4,320,000,000,000,000` ms) |
+| `timezone` | `'UTC'` (embedded) / server local timezone (TCP) | IANA timezone for `pattern` evaluation (`tz` in Python/PHP; `tz` or `timezone` in Elixir) |
+| `limit` | unlimited | Max executions before stopping (`<= 0` means unlimited); persisted row remains until deleted and re-upserting preserves `executions` |
+| `immediately` | `false` | Fire one run immediately on initial creation |
+| `preventOverlap` | `true` | Deduplicates across waiting, delayed, and active ticks via `cron:<name>` (unless a custom dedup key is set); discards stalled/disconnected active ticks |
+| `skipMissedOnRestart` | `true` | Recompute next future tick on restart instead of backfilling missed runs |
+| `skipIfNoWorker` | `false` | Skip firing when no worker is registered on the queue; also recomputes past-due `nextRun` on startup |
+
+<details>
+<summary>Validation errors, preventOverlap execution counts, and SDK option names</summary>
+
+- **Error handling on invalid schedules:** At least one of `pattern` or `every` is required; template job options validate with the same rules as `queue.add()`. On rejected options, `upsertJobScheduler()` throws an `Error` in embedded mode and resolves to `null` in TCP mode without mutating an existing scheduler. BullMQ-compat fields `count`, `prevMillis`, `offset`, and `jobId` on `RepeatOpts` are ignored by `upsertJobScheduler`.
+- **`preventOverlap` counters:** When an overlapping tick is skipped, local/SQLite brokers still increment `executions`, whereas PostgreSQL skips without incrementing `executions`.
+- **Per-SDK field names:** Python uses `tz`, `skip_if_no_worker`, `skip_missed_on_restart`, `prevent_overlap`; Go uses `EveryMs`, `Timezone`, `SkipIfNoWorker`, pointer booleans `SkipMissedOnRestart`/`PreventOverlap`; Rust uses `every_ms`, `timezone`, `skip_if_no_worker` (server defaults `true` for overlap/missed policies); PHP and Elixir use camelCase (`tz` in PHP; `tz` or `timezone` in Elixir).
+
+</details>
+
+**Next steps:** Configure per-job options in the [Queue API](/guide/queue/), or handle recurring job failures in the [Dead Letter Queue](/guide/dlq/).

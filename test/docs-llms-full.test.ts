@@ -6,6 +6,7 @@ import {
   dockerRunCommand,
 } from '../docs/src/data/firstJob';
 import { inlineFirstJobCode, inlineRawCodeImports } from '../docs/src/lib/llms-full';
+import { toAgentMarkdown } from '../docs/src/lib/agent-markdown';
 
 describe('inlineRawCodeImports', () => {
   test('replaces single-line and multiline Code components with the loaded source', async () => {
@@ -128,5 +129,64 @@ describe('inlineFirstJobCode', () => {
     expect(() => inlineFirstJobCode('<FirstJobCode runtime="cobol" part="files" />')).toThrow(
       /Unknown first-job runtime/
     );
+  });
+});
+
+describe('toAgentMarkdown', () => {
+  test('renders multiline TldrCard, DecisionGrid, and >40-line 2D diagrams without leaking JSX', () => {
+    const paddingNodes = Array.from(
+      { length: 42 },
+      (_, i) => `    { id: 'n${i}', label: 'Node ${i}', x: 10, y: ${i * 10} },`
+    ).join('\n');
+    const mdx = [
+      "import TldrCard from '@components/diagrams/TldrCard.astro';",
+      "import DecisionGrid from '@components/diagrams/DecisionGrid.astro';",
+      "import StateDiagram from '@components/diagrams/StateDiagram.astro';",
+      '',
+      '<TldrCard',
+      '  items={[',
+      "    'One API across embedded and TCP modes.',",
+      "    'Priority > 0 moves jobs ahead of FIFO order.',",
+      '  ]}',
+      '/>',
+      '',
+      '<DecisionGrid',
+      '  cards={[',
+      "    { title: 'Embedded SQLite', summary: 'Single Bun process.', href: '/guide/quickstart/' },",
+      "    { title: 'TCP Server', summary: 'Multi-language cluster.' },",
+      '  ]}',
+      '/>',
+      '',
+      '<StateDiagram',
+      '  eyebrow="lifecycle"',
+      '  title="Job states from admission to settlement"',
+      '  caption="Jobs with priority > 0 report prioritized while queued."',
+      '  nodes={[',
+      paddingNodes,
+      '  ]}',
+      '/>',
+      '',
+      '```mdx',
+      '<StateDiagram title="Literal code example" nodes={[]} />',
+      '```',
+    ].join('\n');
+
+    const md = toAgentMarkdown(mdx, { site: 'https://bunqueue.dev' });
+
+    expect(md).toContain('**In 30 seconds**');
+    expect(md).toContain('- One API across embedded and TCP modes.');
+    expect(md).toContain('- Priority > 0 moves jobs ahead of FIFO order.');
+    expect(md).toContain(
+      '- [Embedded SQLite](https://bunqueue.dev/guide/quickstart/): Single Bun process.'
+    );
+    expect(md).toContain('- **TCP Server**: Multi-language cluster.');
+    expect(md).toContain(
+      '*[Interactive state diagram: Job states from admission to settlement - Jobs with priority > 0 report prioritized while queued - open the HTML page to view it.]*'
+    );
+    expect(md).not.toContain('<TldrCard');
+    expect(md).not.toContain('<DecisionGrid');
+    expect(md).not.toContain("id: 'n0'");
+    // Literal JSX inside a fenced code block stays intact.
+    expect(md).toContain('```mdx\n<StateDiagram title="Literal code example" nodes={[]} />\n```');
   });
 });

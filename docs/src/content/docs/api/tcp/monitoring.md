@@ -1,6 +1,6 @@
 ---
 title: 'TCP Monitoring Commands: Stats, Metrics, Health'
-description: 'bunqueue TCP monitoring commands: ping, hello, stats, metrics, Prometheus text, storage health, worker and job heartbeats, and dashboard snapshots.'
+description: 'bunqueue TCP monitoring commands: ping, hello, stats, metrics, Prometheus text, storage health, compaction, worker and job heartbeats, and dashboard snapshots.'
 head:
   - tag: meta
     attrs:
@@ -11,334 +11,277 @@ head:
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">api reference · tcp · monitoring</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Health, metrics <em>and heartbeats.</em></h1>
-  <p class="bq-hero-sub">Health checks, protocol negotiation, server statistics and metrics, Prometheus output, storage health, worker and job heartbeats, and the aggregated dashboard snapshots.</p>
+  <p class="bq-hero-sub">Health checks, protocol negotiation, server statistics and metrics, Prometheus output, storage health, memory compaction, worker and job heartbeats, and dashboard snapshots.</p>
 </div>
 
-Part of the [TCP protocol reference](/api/tcp/), which describes the framing, authentication, pipelining and response format that every command on this page uses.
+Part of the [TCP protocol reference](/api/tcp/), which describes the framing, authentication, pipelining, and response envelope shared by every command on this page.
 
-## Monitoring Commands
+## Command Quick Reference
+
+| Command | Key Fields | Response | Notes |
+| --- | --- | --- | --- |
+| [`Ping`](#ping) | none | `{ "ok": true, "data": { "pong": true, "time": N } }` | Liveness round-trip |
+| [`Hello`](#hello) | `protocolVersion`, `capabilities?` | `{ "ok": true, "protocolVersion": 3, "capabilities": [...], "server": "bunqueue", "version": "..." }` | Protocol v3 negotiation |
+| [`Stats`](#stats) | none | `{ "ok": true, "stats": { ... } }` | Live state totals, uptime (ms), rates |
+| [`Metrics`](#metrics) | none, or `queue`, `type`, `start?`, `end?` | `{ "ok": true, "metrics": { ... } }` or `{ "ok": true, "data": { "meta", "data", "count" } }` | Global counters or per-queue minute buckets |
+| [`TrimEvents`](#trimevents) | `queue`, `maxLength` | `{ "ok": true, "data": { "removed": N } }` | Retain newest `maxLength` events in queue journal |
+| [`Prometheus`](#prometheus) | none | `{ "ok": true, "data": { "metrics": "..." } }` | Prometheus text exposition format |
+| [`StorageStatus`](#storagestatus) | none | `{ "ok": true, "data": { "diskFull", "error", "since" } }` | Disk/database health |
+| [`CompactMemory`](#compactmemory) | none | `{ "ok": true }` | Trigger internal memory compaction |
+| [`Heartbeat`](#heartbeat) | `id`, `activeJobs?`, `processed?`, `failed?` | `{ "ok": true, "data": { "ok": true } }` | Worker liveness + counter update |
+| [`JobHeartbeat`](#jobheartbeat) | `id`, `token?`, `duration?` | `{ "ok": true, "data": { "ok": true } }` | Prevent stall + optional lock renewal |
+| [`JobHeartbeatB`](#jobheartbeatb) | `ids[]`, `tokens?[]` | `{ "ok": true, "data": { "ok": true, "count": N } }` | Batch active-job heartbeat |
+| [`DashboardOverview`](#dashboardoverview) | none | `{ "ok": true, "data": { ... } }` | Full broker snapshot (uncapped workers/crons) |
+| [`DashboardQueues`](#dashboardqueues) | none | `{ "ok": true, "data": { "queues": [...], "timestamp": N } }` | Unpaginated queues with `prioritized` count |
+| [`DashboardQueue`](#dashboardqueue) | `queue`, `includeJobs?`, `jobsLimit?` | `{ "ok": true, "data": { ... } }` | Single queue detail (`jobsLimit`: default 10, max 50) |
+
+## Monitoring & System Commands
 
 ### Ping
 
-Connection health check.
+Connection liveness check.
 
-**Request:**
-
-```typescript
-{
-  cmd: 'Ping';
-}
+```json
+{ "cmd": "Ping" }
 ```
 
-**Response:**
-
-```typescript
-{ ok: true, data: { pong: true, time: number } }
+```json
+{ "ok": true, "data": { "pong": true, "time": 1710000000000 } }
 ```
-
----
 
 ### Hello
 
-Protocol version negotiation and server capability discovery. See the [Protocol Negotiation](/api/tcp/#protocol-negotiation-hello) section of the overview for details.
+Negotiate protocol version and capabilities (see [Protocol Negotiation](/api/tcp/#protocol-negotiation-hello)).
 
-**Request:**
-
-```typescript
-{
-  cmd: 'Hello',
-  protocolVersion: number,
-  capabilities?: Array<'pipelining' | 'separate-job-name'>
-}
+```json
+{ "cmd": "Hello", "protocolVersion": 3, "capabilities": ["pipelining", "separate-job-name"] }
 ```
 
-**Response:**
-
-```typescript
+```json
 {
-  ok: true,
-  protocolVersion: number,
-  capabilities: Array<'pipelining' | 'separate-job-name'>,
-  server: 'bunqueue',
-  version: string
+  "ok": true,
+  "protocolVersion": 3,
+  "capabilities": ["pipelining", "separate-job-name"],
+  "server": "bunqueue",
+  "version": "x.y.z"
 }
 ```
-
----
 
 ### Stats
 
-Get high-level server statistics.
+Read high-level broker counters, uptime (ms), and per-second rates.
 
-**Request:**
-
-```typescript
-{
-  cmd: 'Stats';
-}
+```json
+{ "cmd": "Stats" }
 ```
 
-**Response:**
-
-```typescript
+```json
 {
-  ok: true,
-  stats: {
-    waiting: number,      // Waiting jobs
-    active: number,       // Active jobs
-    delayed: number,      // Delayed jobs
-    dlq: number,          // Dead-letter queue size
-    completed: number,    // Completed count
-    failed: number,       // Failed (totalFailed) count
-    uptime: number,       // Server uptime in ms
-    pushPerSec: number,   // Push throughput
-    pullPerSec: number    // Pull throughput
+  "ok": true,
+  "stats": {
+    "waiting": 150,
+    "active": 12,
+    "delayed": 30,
+    "dlq": 3,
+    "completed": 50000,
+    "failed": 200,
+    "uptime": 86400000,
+    "pushPerSec": 120,
+    "pullPerSec": 118
   }
 }
 ```
-
----
 
 ### Metrics
 
-Get detailed server metrics. The request without queue fields retains the
-legacy broker-wide response shown below.
+Without `queue`, returns broker-wide totals (`sqliteSizeMb` and `activeConnections` are retained as `0` for wire compatibility; `memoryUsageMb` reports JS heap usage):
 
-**Request:**
-
-```typescript
-{
-  cmd: 'Metrics';
-}
+```json
+{ "cmd": "Metrics" }
 ```
 
-**Response:**
-
-```typescript
+```json
 {
-  ok: true,
-  metrics: {
-    totalPushed: number,
-    totalPulled: number,
-    totalCompleted: number,
-    totalFailed: number,
-    avgLatencyMs: number,
-    avgProcessingMs: number,
-    memoryUsageMb: number,
-    sqliteSizeMb: number,      // always 0: not measured by this response
-    activeConnections: number  // always 0: not measured by this response
+  "ok": true,
+  "metrics": {
+    "totalPushed": 100000,
+    "totalPulled": 99500,
+    "totalCompleted": 98000,
+    "totalFailed": 200,
+    "avgLatencyMs": 0.4,
+    "avgProcessingMs": 12.8,
+    "memoryUsageMb": 45.2,
+    "sqliteSizeMb": 0,
+    "activeConnections": 0
   }
 }
 ```
 
-`sqliteSizeMb` and `activeConnections` are kept for wire compatibility and are always
-`0`; `memoryUsageMb` is the server process's JavaScript heap in use.
+With `queue` and `type` (`"completed"` or `"failed"`), returns durable one-minute buckets (newest first):
 
-For durable queue-scoped minute metrics, send:
-
-```typescript
-{
-  cmd: 'Metrics',
-  queue: 'emails',
-  type: 'completed', // or 'failed'
-  start: 0,          // newest bucket index
-  end: -1            // through the oldest retained bucket
-}
+```json
+{ "cmd": "Metrics", "queue": "emails", "type": "completed", "start": 0, "end": -1 }
 ```
 
-```typescript
+```json
 {
-  ok: true,
-  data: {
-    meta: { count: number, prevTS: number, prevCount: number },
-    data: number[], // one-minute buckets, newest first
-    count: number   // bucket count before pagination
+  "ok": true,
+  "data": {
+    "meta": { "count": 60, "prevTS": 1710000000000, "prevCount": 14 },
+    "data": [12, 18, 15],
+    "count": 60
   }
 }
 ```
 
 ### TrimEvents
 
-Keep only the newest lifecycle events for one queue. The response reports the
-exact removed count, so repeating the request at the same length returns zero.
+Keep only the newest `maxLength` lifecycle events in a queue's event journal and return the exact count removed.
 
-```typescript
-{ cmd: 'TrimEvents', queue: 'emails', maxLength: 1000 }
+```json
+{ "cmd": "TrimEvents", "queue": "emails", "maxLength": 1000 }
 ```
 
-```typescript
-{ ok: true, data: { removed: number } }
+```json
+{ "ok": true, "data": { "removed": 240 } }
 ```
-
----
 
 ### Prometheus
 
-Get metrics in Prometheus text exposition format.
+Return metrics in Prometheus text exposition format.
 
-**Request:**
-
-```typescript
-{
-  cmd: 'Prometheus';
-}
+```json
+{ "cmd": "Prometheus" }
 ```
 
-**Response:**
-
-```typescript
-{ ok: true, data: { metrics: string } }
+```json
+{ "ok": true, "data": { "metrics": "# HELP bunqueue_jobs_waiting ..." } }
 ```
-
----
 
 ### StorageStatus
 
-Get the storage/disk health status. Reports whether the disk is full or has errors.
+Read storage health (`diskFull`, `error`, `since`).
 
-**Request:**
-
-```typescript
-{
-  cmd: 'StorageStatus';
-}
+```json
+{ "cmd": "StorageStatus" }
 ```
 
-**Response:**
-
-```typescript
-{
-  ok: true,
-  data: {
-    diskFull: boolean,         // Whether the disk is full
-    error: string | null,      // Error message if any
-    since: number | null       // Timestamp when the issue started (ms since epoch)
-  }
-}
+```json
+{ "ok": true, "data": { "diskFull": false, "error": null, "since": null } }
 ```
 
----
+### CompactMemory
+
+Trigger internal memory compaction across shards and caches.
+
+```json
+{ "cmd": "CompactMemory" }
+```
+
+```json
+{ "ok": true }
+```
 
 ### Heartbeat
 
-Send a heartbeat for a registered worker (keeps the worker registration alive).
+Refresh a registered worker's `lastSeen` timestamp and optional counters.
 
-**Request:**
-
-```typescript
-{
-  cmd: 'Heartbeat',
-  id: string,            // Worker ID
-  activeJobs?: number,   // Optional stats update
-  processed?: number,
-  failed?: number
-}
+```json
+{ "cmd": "Heartbeat", "id": "w-1", "activeJobs": 3, "processed": 1500, "failed": 12 }
 ```
 
-**Response:**
-
-```typescript
-{ ok: true, data: { ok: true } }
+```json
+{ "ok": true, "data": { "ok": true } }
 ```
-
----
 
 ### JobHeartbeat
 
-Send a heartbeat for an active job (prevents stall detection from marking it as stalled). Also renews the lock if a token is provided.
+Reset stall detection on an active job and optionally renew its lock (`token`). A non-zero `duration` must be a finite number (`0` leaves lock TTL unchanged).
 
-**Request:**
-
-```typescript
-{
-  cmd: 'JobHeartbeat',
-  id: string,           // Job ID
-  token?: string,       // Lock token for renewal
-  duration?: number     // Lock renewal duration in ms (with token: extends the lock)
-}
+```json
+{ "cmd": "JobHeartbeat", "id": "019ce9d7-...", "token": "tok-1", "duration": 30000 }
 ```
 
-A `duration` other than `0` (no TTL change) must be a finite number, applied as
-given (as with `ExtendLock`); NaN, an infinity or a non-number fails with
-`duration must be ...`.
-
-**Response:**
-
-```typescript
-{ ok: true, data: { ok: true } }
+```json
+{ "ok": true, "data": { "ok": true } }
 ```
-
----
 
 ### JobHeartbeatB
 
-Batch job heartbeat for multiple active jobs.
+Batch heartbeat for multiple active jobs (positional `tokens` optional).
 
-**Request:**
-
-```typescript
-{
-  cmd: 'JobHeartbeatB',
-  ids: string[],         // Job IDs
-  tokens?: string[]      // Lock tokens (same order as ids)
-}
+```json
+{ "cmd": "JobHeartbeatB", "ids": ["id-1", "id-2"], "tokens": ["tok-1", "tok-2"] }
 ```
 
-**Response:**
-
-```typescript
-{ ok: true, data: { ok: true, count: number } }
+```json
+{ "ok": true, "data": { "ok": true, "count": 2 } }
 ```
-
----
 
 ## Dashboard Commands
 
-Aggregated read-only snapshots for dashboards, wrapped under `data`. Compared with the HTTP `/dashboard` endpoints, the TCP responses differ in shape:
+Aggregated read-only snapshots wrapped under `data`. Compared with HTTP `/dashboard` routes:
 
-- `DashboardOverview` returns `crons` as a bare array and `workers.list` uncapped with no `truncated` flag (HTTP `GET /dashboard` wraps `crons` in `{ total, list, truncated }` and caps both lists at 100 entries).
-- `DashboardQueues` returns all queues unpaginated and includes `prioritized` per queue (HTTP `GET /dashboard/queues` returns paginated `total`, `limit`, `offset` and omits `prioritized`).
-- `DashboardQueue` accepts `jobsLimit` (default 10, max 50) when `includeJobs` is `true` (HTTP `GET /dashboard/queues/:queue` always uses 10).
+- `DashboardOverview` returns `crons` as a bare array and `workers.list` uncapped (no `truncated` flag).
+- `DashboardQueues` returns all queues unpaginated and includes `prioritized`.
+- `DashboardQueue` supports `jobsLimit` (default `10`, max `50`) when `includeJobs: true`.
 
 ### DashboardOverview
 
-**Request:** `{ cmd: 'DashboardOverview' }`
+```json
+{ "cmd": "DashboardOverview" }
+```
 
-**Response:**
-
-```typescript
+```json
 {
-  ok: true,
-  data: {
-    stats: {
-      waiting: number, active: number, delayed: number, completed: number, dlq: number,
-      totalPushed: number, totalPulled: number, totalCompleted: number, totalFailed: number,
-      uptime: number
-    },
-    throughput: { pushPerSec: number, pullPerSec: number, completePerSec: number, failPerSec: number },
-    latency: { averages: object, percentiles: object },
-    memory: { heapUsed: number, heapTotal: number, rss: number },
-    collections: object,
-    workers: {
-      total: number,
-      active: number,
-      list: Array<{ id: string, name: string, queues: string[], lastSeen: number, activeJobs: number, processedJobs: number, failedJobs: number }>
-    },
-    crons: Array<{ name: string, queue: string, schedule: string | null, repeatEvery: number | null, nextRun: number, executions: number }>,
-    storage: { diskFull: boolean, error: string | null, since: number | null },
-    timestamp: number
+  "ok": true,
+  "data": {
+    "stats": { "waiting": 10, "active": 2, "delayed": 1, "completed": 500, "dlq": 0, "totalPushed": 513, "totalPulled": 502, "totalCompleted": 500, "totalFailed": 0, "uptime": 60000 },
+    "throughput": { "pushPerSec": 5, "pullPerSec": 5, "completePerSec": 5, "failPerSec": 0 },
+    "latency": { "averages": {}, "percentiles": {} },
+    "memory": { "heapUsed": 42, "heapTotal": 64, "rss": 80 },
+    "collections": {},
+    "workers": { "total": 1, "active": 1, "list": [] },
+    "crons": [],
+    "storage": { "diskFull": false, "error": null, "since": null },
+    "timestamp": 1710000000000
   }
 }
 ```
 
 ### DashboardQueues
 
-**Request:** `{ cmd: 'DashboardQueues' }`
+```json
+{ "cmd": "DashboardQueues" }
+```
 
-**Response:** `{ ok: true, data: { queues: Array<{ name, waiting, prioritized, delayed, active, dlq, paused }>, timestamp } }`
+```json
+{
+  "ok": true,
+  "data": {
+    "queues": [{ "name": "emails", "waiting": 10, "prioritized": 2, "delayed": 1, "active": 2, "dlq": 0, "paused": false }],
+    "timestamp": 1710000000000
+  }
+}
+```
 
 ### DashboardQueue
 
-**Request:** `{ cmd: 'DashboardQueue', queue: string, includeJobs?: boolean, jobsLimit?: number }` (`jobsLimit` default 10, max 50)
+```json
+{ "cmd": "DashboardQueue", "queue": "emails", "includeJobs": true, "jobsLimit": 20 }
+```
 
-**Response:** `{ ok: true, data: { name, counts, paused, priorityCounts, dlqPreview, jobs?, timestamp } }`
+```json
+{
+  "ok": true,
+  "data": {
+    "name": "emails",
+    "counts": {},
+    "paused": false,
+    "priorityCounts": {},
+    "dlqPreview": [],
+    "jobs": {},
+    "timestamp": 1710000000000
+  }
+}
+```

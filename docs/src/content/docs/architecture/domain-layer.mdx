@@ -1,0 +1,122 @@
+---
+title: 'Memory/SQLite Domain Layer: Sharding, Queues & States'
+description: 'bunqueue memory/SQLite domain internals: CPU-scaled sharding, shard managers, dependency tracking, DLQ flow, rate/concurrency limiters, and FIFO groups.'
+head:
+  - tag: meta
+    attrs:
+      property: og:image
+      content: https://bunqueue.dev/og/architecture/domain-layer.png
+---
+
+import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
+import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
+
+<div class="bq-wrap bq-hero">
+  <span class="bq-eyebrow">architecture · domain layer</span>
+  <h1 class="bq-hero-h1 bq-bench-h1">The domain layer, no <em>I/O.</em></h1>
+  <p class="bq-hero-sub">Pure synchronous queue structures powering the memory/SQLite engine: CPU-scaled shards, incremental counters, secondary group lanes, dependency indexes, and token-bucket limiters.</p>
+</div>
+
+PostgreSQL deployments reuse the same public states and job contract, moving queue storage and claim locks into database transactions (see [Storage Backends](/guide/databases/)).
+
+## Module Map (`src/domain/queue/`)
+
+| Module | Responsibility |
+| --- | --- |
+| `shard.ts` | Top-level shard container uniting queues, limits, DLQ, and waiters |
+| `priorityQueue.ts` | 4-ary indexed heap with generation-based lazy deletion ([Data Structures](/architecture/data-structures/)) |
+| `groupScheduler.ts` | Lazy secondary lanes for ungrouped, delayed/TTL, and per-group priority/FIFO rotation |
+| `limiterManager.ts` & `groupLimiterManager.ts` | Queue and per-group token buckets and active-holder concurrency caps |
+| `uniqueKeyManager.ts` | Queue-scoped deduplication keys with TTL expiry |
+| `dlqShard.ts` | Per-queue DLQ storage, attempt history, auto-retry schedule, FIFO cap |
+| `dependencyTracker.ts` | `waitingDeps` map + reverse `dependencyIndex` (`depId -> Set<waitingJobId>`) |
+| `temporalManager.ts` | Delayed-job `runAt` MinHeap + queue-local skip lists for `clean()` |
+| `waiterManager.ts` | Queue-isolated cursor deques for zero-scan long-poll wakeups |
+| `shardCounters.ts` | O(1) shard totals and lazy per-queue `waiting`/`prioritized`/`delayed` counters |
+
+## Sharding & Shard Composition
+
+Queues map deterministically to `N` independent shards (power of 2, auto-detected from CPU cores, capped at 64) via `fnv1a(queueName) & (N - 1)`:
+
+<ArchDiagram
+  eyebrow="Sharding"
+  title="Queue Routing & Shard Manager Composition"
+  caption="Different queues land on separate shards and never contend on the same RWLock."
+  connectors={['fnv1a & mask', 'manages']}
+  zones={[
+    {
+      label: 'Routing',
+      tone: 'indigo',
+      nodes: [
+        { title: 'queueName', sub: 'Hash with FNV-1a', tone: 'indigo' },
+        { title: 'Bitmask Index', sub: 'hash & (SHARD_COUNT - 1)', badge: '1..64', tone: 'indigo' },
+      ],
+    },
+    {
+      label: 'Shard Container',
+      tone: 'pink',
+      nodes: [
+        { title: 'PriorityQueue Map', sub: 'Authoritative 4-ary heap/queue', highlight: true, tone: 'pink' },
+        { title: 'GroupScheduler', sub: 'Lazy secondary group lanes', tone: 'pink' },
+        { title: 'ShardCounters', sub: 'O(1) totals + lazy splits', tone: 'neutral' },
+      ],
+    },
+    {
+      label: 'Co-located Managers',
+      tone: 'emerald',
+      nodes: [
+        { title: 'UniqueKey & Limiters', sub: 'Dedup TTL, token bucket, slots', tone: 'emerald' },
+        { title: 'Deps & Temporal', sub: 'dependencyIndex + runAt heap', tone: 'amber' },
+        { title: 'DLQ & Waiters', sub: 'DlqShard + cursor waiter deque', tone: 'neutral' },
+      ],
+    },
+  ]}
+/>
+
+### Incremental Counters & Long-Poll Waiters
+
+- **Counters:** `ShardCounters` keeps shard-wide queued, delayed, and DLQ totals in `O(1)`. Per-queue `waiting`/`prioritized`/`delayed` splits initialize lazily on first read, promote due jobs from a `runAt` heap, and only fall back to a full scan if wall-clock time steps backward.
+- **Waiters:** Each queue owns an append-only waiter array with a head cursor, active count, and one coalesced pending-notification bit. Notifications cancel the waiter's timer and bump the cursor in `O(1)` (compacting consumed prefixes once the head reaches `1,024` and >= 50% is stale), avoiding repeated splices and spurious wakeups.
+
+## Rate Limits, Concurrency & Priority/FIFO Groups
+
+<FlowDiagram
+  eyebrow="Eligibility"
+  title="Claim Order, Limiters, and Group Rotation"
+  caption="Empty or delayed queues consume zero rate tokens; primary heap and secondary group indexes mutate atomically under one shard lock."
+  steps={[
+    { step: '01', title: 'Select Ready Candidate', sub: 'Drop TTL-expired; ungrouped first, else round-robin groups', tone: 'indigo' },
+    { step: '02', title: 'Check Queue Concurrency', sub: 'Record job.id as active holder if active < limit', tone: 'amber' },
+    { step: '03', title: 'Acquire Rate & Group Slot', sub: 'Consume 1 token + group slot (rollback slot if denied)', tone: 'pink' },
+    { step: '04', title: 'Pop & Advance Cursor', sub: 'Remove from heap + secondary index, advance rotation', tone: 'emerald' },
+  ]}
+  branches={[
+    { condition: 'Group paused / maxed', target: 'Rotate Without Rescan', sub: 'Ineligible group stays parked in its secondary lane while other groups proceed.', tone: 'amber' },
+    { condition: 'ACK / FAIL release', target: 'Free Own Slot Only', sub: 'Holder-keyed release guarantees stale retries never open an extra slot.', tone: 'emerald' },
+  ]}
+/>
+
+- **Token bucket:** Refills continuously at `limit / (durationMs / 1000)` (default `durationMs = 1000`), lazily expiring optional `ttlMs`.
+- **Holder-keyed concurrency & groups:** Both queue concurrency (`LimiterManager`) and group ownership (`activeGroupHolders` / `activeGroupCounts`) track exact active job IDs. Already-active jobs count immediately when a limit is installed, and a late or duplicate ACK cannot release another job's slot. Within each group, lower priority (`0..2,097,151`) runs first with FIFO ties; execution across groups is concurrent unless bounded by worker `group.concurrency` or a server override.
+
+## Dependency Resolution & DLQ Maintenance
+
+<FlowDiagram
+  eyebrow="Flows"
+  title="Reverse-Index Dependency Resolution"
+  caption="dependencyIndex maps each prerequisite ID to the exact Set of blocked jobs, turning completion wakeups into O(dependents) lookups."
+  steps={[
+    { step: '01', title: 'Push With dependsOn', sub: 'Unmet deps -> store in waitingDeps + dependencyIndex[depId]', tone: 'indigo' },
+    { step: '02', title: 'Prerequisite Completes', sub: 'Add to completedJobs + pendingDepChecks, schedule microtask', tone: 'amber' },
+    { step: '03', title: 'Group & Verify', sub: 'Lookup dependencyIndex[id], group by shard, check all deps done', tone: 'pink' },
+    { step: '04', title: 'Promote to Queue', sub: 'Delete from waitingDeps + index, push to shard ready heap', tone: 'emerald' },
+  ]}
+/>
+
+- **DLQ records & maintenance:** Exhausted, timed-out, stalled, or discarded jobs become `DlqEntry` records carrying full `attempts[]`, `reason` (`explicit_fail`, `max_attempts_exceeded`, `timeout`, `stalled`, `ttl_expired`, `worker_lost`, `unknown`), `nextRetryAt`, and `expiresAt` (7-day default). Every 60s, maintenance retries eligible entries (`nextRetryAt <= now && retryCount < maxAutoRetries`) and purges expired entries; `maxEntries` (`10,000` default) is enforced immediately on insert and config updates with FIFO eviction.
+
+:::tip[Related]
+- [Data Structures](/architecture/data-structures/) for the 4-ary MinHeap, skip list, LRU, and RWLock algorithms.
+- [Application Layer](/architecture/application-layer/) for the full PUSH/PULL/ACK orchestration pipelines.
+- [Architecture Overview](/architecture/) for the SQLite vs PostgreSQL engine comparison.
+:::

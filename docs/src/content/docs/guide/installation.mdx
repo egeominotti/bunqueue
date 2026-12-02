@@ -1,6 +1,6 @@
 ---
 title: 'Install bunqueue: Server and Clients for Your Runtime'
-description: 'Install the free bunqueue server and a client for Node.js, Deno, Python, PHP, Go, Rust, Elixir or Bun. The engine needs Bun; clients use their own runtime.'
+description: 'Install the free bunqueue server binary, Docker image, or client SDK for Bun, Node.js, Deno, Python, PHP, Go, Rust, or Elixir.'
 head:
   - tag: meta
     attrs:
@@ -9,20 +9,68 @@ head:
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
+import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · installation</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Install for <em>your runtime.</em></h1>
-  <p class="bq-hero-sub">The free bunqueue server runs on Bun. Your application uses the client for its own language. Bun applications can also embed the queue directly. The server, clients and queue features are included under MIT.</p>
+  <p class="bq-hero-sub">Install the client library for your language, deploy the standalone broker binary with zero prerequisites, or pull an official multi-arch Docker image. Everything ships under the MIT license.</p>
 </div>
 
-:::tip[Want a working job right now?]
-The [Quick Start](/guide/quickstart/) installs bunqueue, starts the server if your language needs it, and runs a first job in about a minute. This page lists every install option.
-:::
+<DecisionGrid
+  title="Choose how you want to install"
+  columns={3}
+  cards={[
+    {
+      badge: 'App code',
+      title: 'Library in your app',
+      summary: 'Add the Bun package (embedded or TCP) or a native client SDK for your language.',
+      bestFor: 'Producers, workers, and embedded Bun apps',
+      href: '#install-for-your-language',
+      cta: 'SDK install commands',
+      tone: 'pink',
+    },
+    {
+      badge: 'No Bun needed',
+      title: 'Standalone server binary',
+      summary: 'Single checksum-verified executable bundling the broker, CLI, bunqueue top, and doctor.',
+      bestFor: 'VMs, bare metal, systemd, and local servers',
+      href: '#single-binary-no-bun-required',
+      cta: 'Install binary',
+      tone: 'emerald',
+    },
+    {
+      badge: 'Containers',
+      title: 'Docker container',
+      summary: 'Multi-arch (amd64/arm64) Alpine, Debian, slim, and distroless images on GHCR and Docker Hub.',
+      bestFor: 'Docker Compose, Kubernetes, and CI',
+      href: '#docker',
+      cta: 'Pull Docker image',
+      tone: 'indigo',
+    },
+  ]}
+/>
+
+## Install for your language
+
+| Runtime | Package | Install command | Mode |
+| --- | --- | --- | --- |
+| **Bun** | `bunqueue` | `bun add bunqueue` | Embedded + TCP client + server + CLI |
+| **Node.js 20+** | `bunqueue-client` | `npm install bunqueue-client` | TCP client |
+| **Deno 2+** | `bunqueue-client` | `deno add npm:bunqueue-client` | TCP client |
+| **Python** | `bunqueue-client` | `pip install bunqueue-client` | TCP client |
+| **PHP 8.1+** | `bunqueue/client` | `composer require bunqueue/client` | TCP client |
+| **Go 1.26.5+** | `sdk/go` | `go get github.com/egeominotti/bunqueue/sdk/go` | TCP client |
+| **Rust** | `bunqueue-client` | `cargo add bunqueue-client` | TCP client |
+| **Elixir** | `bunqueue_client` | `{:bunqueue_client, path: "../bunqueue/sdk/elixir"}` | TCP client (Hex release upcoming) |
+
+The `bunqueue` Bun package has one runtime dependency (`msgpackr`); SQLite, PostgreSQL connectivity, cron parsing, HTTP, WebSocket, and S3 all use Bun's native APIs. All other SDKs are lightweight TCP clients that connect to a running server (see [SDK Guide](/guide/sdks/)).
+
+Ready to verify your install with a live job? Follow the 60-second [Quick Start](/guide/quickstart/).
 
 ## Single binary (no Bun required)
 
-Install the verified standalone `bunqueue` executable (broker + CLI + `bunqueue top` + `bunqueue doctor`) with zero runtime prerequisites. Every download verifies `SHA256SUMS` fail-closed, guards archive extraction, smoke-tests `--version`, and swaps atomically with automatic rollback:
+Install the standalone `bunqueue` executable (broker + CLI + `bunqueue top` + `bunqueue doctor`) with zero runtime prerequisites. Every download verifies `SHA256SUMS` fail-closed, guards archive extraction, smoke-tests `--version`, and swaps atomically with automatic rollback:
 
 <Tabs syncKey="installer-os">
 <TabItem label="macOS & Linux">
@@ -40,7 +88,7 @@ Auto-detects macOS arm64/x64 (including Rosetta 2) and Linux glibc or musl/Alpin
 curl -fsSL https://bunqueue.dev/install.sh | sudo sh -s -- --systemd
 ```
 
-Provisions a dedicated `bunqueue` user, `/var/lib/bunqueue` (`0750`), `/etc/bunqueue/bunqueue.env` (`0640`, generated 32-byte `AUTH_TOKENS` preserved across upgrades), a hardened `bunqueue.service` unit (`ProtectSystem=strict`, `NoNewPrivileges=true`), and a live `bunqueue healthcheck`.
+Provisions a dedicated `bunqueue` user, `/var/lib/bunqueue` (`0750`), `/etc/bunqueue/bunqueue.env` (`0640`, preserving generated 32-byte `AUTH_TOKENS` across upgrades), a hardened `bunqueue.service` unit, and a live `bunqueue healthcheck`.
 
 </TabItem>
 <TabItem label="Windows (PowerShell)">
@@ -49,7 +97,7 @@ Provisions a dedicated `bunqueue` user, `/var/lib/bunqueue` (`0750`), `/etc/bunq
 irm https://bunqueue.dev/install.ps1 | iex
 ```
 
-Works in Windows PowerShell 5.1+ and PowerShell 7+, enforcing TLS 1.2, `SHA256SUMS` verification, zip-slip guards, atomic swap, and idempotent user `PATH` registration.
+Works in Windows PowerShell 5.1+ and PowerShell 7+, enforcing TLS 1.2, `SHA256SUMS` verification, zip-slip guards, atomic swap, and user `PATH` registration.
 
 </TabItem>
 <TabItem label="Sigstore + Pin">
@@ -63,325 +111,55 @@ Pins an immutable release tag and verifies GitHub Sigstore SLSA build provenance
 </TabItem>
 </Tabs>
 
-Key flags (`install.sh` / `install.ps1`): `--version` (`-Version`), `--bin-dir` (`-InstallDir`), `--no-modify-path` (`-NoModifyPath`), `--verify-attestation` (`-VerifyAttestation`), `--systemd` (Linux only), `--uninstall` (`-Uninstall`), and `--dry-run` (`-DryRun`).
+**Installer flags:** `--version` (`-Version`), `--bin-dir` (`-InstallDir`), `--no-modify-path` (`-NoModifyPath`), `--verify-attestation` (`-VerifyAttestation`), `--systemd` (Linux), `--uninstall` (`-Uninstall`), and `--dry-run` (`-DryRun`).
 
-### Package manager manifests (Homebrew, Scoop, Winget)
+**Package managers:** every GitHub Release attaches checksum-verified manifests for **Homebrew** (`bunqueue.rb`, with `brew services start bunqueue`), **Scoop** (`bunqueue.json`), and **Winget** (`egeominotti.bunqueue*.yaml`).
 
-Every GitHub Release starting with `v2.9.24` attaches deterministic, checksum-verified package manager manifests generated from `SHA256SUMS` (`scripts/generate-package-manifests.ts`):
+<details>
+<summary>Manual archive downloads (8 platforms + SHA256SUMS)</summary>
 
-- **Homebrew (`bunqueue.rb`)**: multi-platform macOS (`arm64`/`x64`) and Linux (`arm64`/`x64`) formula with a `service` block (`brew services start bunqueue`).
-- **Scoop (`bunqueue.json`)**: Windows `64bit` and `arm64` portable manifest with `SHA256SUMS` autoupdate.
-- **Winget (`egeominotti.bunqueue*.yaml`)**: Winget v1.9.0 portable-zip manifest set for `x64` and `arm64`.
+Download directly from [GitHub Releases](https://github.com/egeominotti/bunqueue/releases) along with the release's `SHA256SUMS` file:
 
-## Requirements
+| OS | Architecture | Archive |
+| --- | --- | --- |
+| Linux (glibc) | x64 / arm64 | `bunqueue-linux-x64.tar.gz` / `bunqueue-linux-arm64.tar.gz` |
+| Linux (musl / Alpine) | x64 / arm64 | `bunqueue-linux-x64-musl.tar.gz` / `bunqueue-linux-arm64-musl.tar.gz` |
+| macOS | x64 / arm64 | `bunqueue-darwin-x64.tar.gz` / `bunqueue-darwin-arm64.tar.gz` |
+| Windows | x64 / arm64 | `bunqueue-windows-x64.zip` / `bunqueue-windows-arm64.zip` |
 
-- The `bunqueue` server and embedded runtime require [Bun](https://bun.sh)
-  v1.4.0 or later when run from the package. Standalone executables and Docker
-  images already include the runtime.
-- External Node.js, Deno, Python, PHP, Go, Rust, and Elixir clients need their
-  SDK's documented runtime plus a reachable Bun-powered bunqueue server; they
-  do not require Bun in the client process.
+</details>
 
-## Install
+## Docker
 
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-```bash
-bun add bunqueue
-```
-
-That is it. The package includes the client library, standalone server, and CLI. `msgpackr` is its only direct runtime dependency; SQLite, PostgreSQL connectivity, cron parsing, HTTP, WebSocket, and S3 use Bun's native APIs.
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```bash
-npm install bunqueue-client    # Node.js 20+
-deno add npm:bunqueue-client   # Deno 2+
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```bash
-pip install bunqueue-client
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-```bash
-composer require bunqueue/client
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```bash
-go get github.com/egeominotti/bunqueue/sdk/go
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-```bash
-cargo add bunqueue-client
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-# Hex release upcoming; use sdk/elixir as a path dependency today
-{:bunqueue_client, path: "../bunqueue/sdk/elixir"}
-```
-
-</TabItem>
-</Tabs>
-
-_The Bun `bunqueue` package bundles the client, the server, and the CLI. Every other SDK is a client only: it connects to a bunqueue server, started once with `bunx bunqueue start` (see [SDKs](/guide/sdks/) and [Server Mode](/guide/server/))._
-
-## Verify it works
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-Save this as `test.ts` and run `bun run test.ts`:
-
-```typescript
-import { Queue, Worker } from 'bunqueue/client';
-
-// Both Queue and Worker must have embedded: true
-const queue = new Queue('test', { embedded: true });
-const worker = new Worker(
-  'test',
-  async (job) => {
-    console.log('Processing:', job.data);
-    return { success: true };
-  },
-  { embedded: true }
-);
-
-await queue.add('hello', { message: 'bunqueue is working!' });
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-Start a server (`bunx bunqueue start`), save this as `test.ts`, then run
-`node --experimental-strip-types test.ts` (Node 22+) or `deno run -A test.ts`:
-
-
-
-```typescript
-import { Queue, Worker } from 'bunqueue-client';
-
-// TCP mode (embedded: false) is the default; passing it explicitly guards against BUNQUEUE_EMBEDDED=1
-const queue = new Queue('test', { embedded: false });
-const worker = new Worker(
-  'test',
-  async (job) => {
-    console.log('Processing:', job.data);
-    return { success: true };
-  },
-  { embedded: false }
-);
-
-await queue.add('hello', { message: 'bunqueue is working!' });
-```
-
-</TabItem>
-<TabItem label="Python">
-
-Start a server (`bunx bunqueue start`), then run `python test.py`:
-
-```python
-from bunqueue import Queue, Worker
-
-queue = Queue("test")  # connects to localhost:6789
-queue.add("hello", {"message": "bunqueue is working!"})
-
-def process(job):
-    print("Processing:", job.data)
-    return {"success": True}
-
-Worker("test", process).run()
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-Start a server (`bunx bunqueue start`), then run `php test.php`:
-
-```php
-use Bunqueue\Queue;
-use Bunqueue\Worker;
-
-$queue = new Queue('test'); // connects to localhost:6789
-$queue->add('hello', ['message' => 'bunqueue is working!']);
-
-$worker = new Worker('test', function (Bunqueue\Job $job) {
-    var_dump($job->data());
-    return ['success' => true];
-});
-$worker->run();
-```
-
-</TabItem>
-<TabItem label="Go">
-
-Start a server (`bunx bunqueue start`), then `go run .`:
-
-```go
-queue := bunqueue.NewQueue("test", bunqueue.Options{}) // localhost:6789
-defer queue.Close()
-queue.Add("hello", map[string]any{"message": "bunqueue is working!"}, nil)
-
-worker := bunqueue.NewWorker("test", func(job *bunqueue.Job) (any, error) {
-    fmt.Println("Processing:", job.Data())
-    return map[string]any{"success": true}, nil
-}, bunqueue.WorkerOptions{})
-worker.Run()
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-Start a server (`bunx bunqueue start`), then `cargo run`:
-
-```rust
-use bunqueue_client::{ConnectionOptions, JobOptions, Queue, Value, Worker, WorkerOptions};
-
-let queue = Queue::new("test", ConnectionOptions::default()); // localhost:6789
-let data = Value::Map(vec![(Value::from("message"), Value::from("bunqueue is working!"))]);
-queue.add("hello", data, JobOptions::default())?;
-
-let worker = Worker::new("test", |job| {
-    println!("Processing: {:?}", job.data());
-    Ok(Value::from(true))
-}, WorkerOptions::default());
-worker.run()?;
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-Start a server (`bunx bunqueue start`), then `mix run test.exs`:
-
-```elixir
-queue = Bunqueue.queue("test")  # connects to localhost:6789
-{:ok, _job} = Bunqueue.Queue.add(queue, "hello", %{message: "bunqueue is working!"})
-
-worker =
-  Bunqueue.Worker.new("test", fn job ->
-    IO.inspect(job.data, label: "Processing")
-    {:ok, %{success: true}}
-  end)
-
-Bunqueue.Worker.run(worker)
-```
-
-</TabItem>
-</Tabs>
-
-In the Bun and Node.js / Deno tabs you should see `Processing: { message: "bunqueue is working!" }`; the other SDKs print the same job data in their language's own format. Next: the [Quick Start](/guide/quickstart/) builds on this.
-
-To check the server and CLI (via `bunx`, or bare `bunqueue` if installed globally with `bun add -g bunqueue` or from a standalone binary):
-
-```bash
-bunx bunqueue --version
-bunx bunqueue start
-```
-
-## Docker (runtime included)
-
-From 2.9.5, release images are available on Docker Hub as `egeominotti/bunqueue`
-and on GHCR as `ghcr.io/egeominotti/bunqueue`. Both provide Linux amd64 and arm64
-images under the same tag; Docker selects the appropriate architecture.
+Multi-architecture Linux `amd64` and `arm64` images are published on both GHCR (`ghcr.io/egeominotti/bunqueue`) and Docker Hub (`egeominotti/bunqueue`):
 
 ```bash
 docker run -d --name bunqueue \
-  -p 6789:6789 -p 6790:6790 \
+  -p 127.0.0.1:6789:6789 -p 127.0.0.1:6790:6790 \
   -v bunqueue-data:/app/data \
-  egeominotti/bunqueue:2.9.24
+  ghcr.io/egeominotti/bunqueue:2.9.24
 
-curl http://localhost:6790/health
+curl --fail http://127.0.0.1:6790/health
 ```
 
-Four base-image variants are published on both registries with identical server features:
-
-| Variant | Version tag | Moving tag | Runtime base |
-|---|---|---|---|
+| Variant | Pinned tag | Moving tag | Base image |
+| --- | --- | --- | --- |
 | Alpine (default) | `2.9.24-alpine` | `alpine`, `latest` | Alpine 3.22, musl |
 | Debian | `2.9.24-debian` | `debian` | Debian 13 |
 | Debian slim | `2.9.24-slim` | `slim` | Debian 13 slim |
 | Distroless | `2.9.24-distroless` | `distroless` | Debian 13, no shell or package manager |
 
-Unsuffixed tags such as `2.9.24` stay on Alpine. The named volume persists SQLite
-data at `/app/data`. TCP clients connect to port 6789; HTTP endpoints use port 6790.
-Use a version tag or digest for deployments; `latest` follows the most recently
-published release.
+Unsuffixed tags such as `2.9.24` point to Alpine (`egeominotti/bunqueue:2.9.24` or `ghcr.io/egeominotti/bunqueue:2.9.24`). Mount `/app/data` to persist SQLite across container restarts. Pin a version tag or digest in production.
 
-## Manual archive download
+## Requirements and TypeScript
 
-Starting with 2.9.5, you can also download one of the eight standalone archives directly from
-[GitHub releases](https://github.com/egeominotti/bunqueue/releases):
+- **Server & embedded package:** [Bun](https://bun.sh) v1.4.0 or newer (standalone binaries and Docker images bundle the runtime).
+- **External SDKs:** each client uses its own language runtime and connects over TCP port `6789` to a running bunqueue server.
+- **TypeScript definitions:** shipped built-in (`import type { Job, JobOptions, WorkerOptions, StallConfig, DlqConfig, DlqEntry } from 'bunqueue/client'`).
+- **Build from source:** `git clone https://github.com/egeominotti/bunqueue.git && cd bunqueue && bun install && bun run build`.
 
-| Operating system | Architecture | Archive |
-|---|---|---|
-| Linux (glibc) | x64 | `bunqueue-linux-x64.tar.gz` |
-| Linux (glibc) | arm64 | `bunqueue-linux-arm64.tar.gz` |
-| Linux (musl / Alpine) | x64 | `bunqueue-linux-x64-musl.tar.gz` |
-| Linux (musl / Alpine) | arm64 | `bunqueue-linux-arm64-musl.tar.gz` |
-| macOS | x64 / Intel | `bunqueue-darwin-x64.tar.gz` |
-| macOS | arm64 / Apple Silicon | `bunqueue-darwin-arm64.tar.gz` |
-| Windows | x64 | `bunqueue-windows-x64.zip` |
-| Windows | arm64 | `bunqueue-windows-arm64.zip` |
-
-For example, on Linux arm64 with glibc:
-
-```bash
-curl -fsSLO https://github.com/egeominotti/bunqueue/releases/latest/download/bunqueue-linux-arm64.tar.gz
-tar -xzf bunqueue-linux-arm64.tar.gz
-sudo mv bunqueue-linux-arm64 /usr/local/bin/bunqueue
-
-bunqueue start --data-path /var/lib/bunqueue/queue.db
-```
-
-A `SHA256SUMS` file is attached to every release for checksum verification.
-Download it from the same release as your archive. On Windows, extract the ZIP
-and run `bunqueue-windows-x64.exe` or `bunqueue-windows-arm64.exe`.
-
-The binary is the full server + CLI. For the client in your app code you still install `bunqueue` or your language's [client SDK](/guide/sdks/).
-
-## Install from source
-
-```bash
-git clone https://github.com/egeominotti/bunqueue.git
-cd bunqueue
-bun install
-bun run build
-```
-
-## TypeScript support
-
-bunqueue is written in TypeScript and ships full type definitions:
-
-```typescript
-import type {
-  Job,
-  JobOptions,
-  WorkerOptions,
-  StallConfig,
-  DlqConfig,
-  DlqEntry,
-} from 'bunqueue/client';
-```
-
-:::tip[Next Steps]
-
-- [Quick Start](/guide/quickstart/), build your first queue
-- [Introduction](/guide/introduction/), what bunqueue is and when to use it
-- [MCP Server](/guide/mcp/), let AI agents manage your queues
-  :::
+:::tip[Next steps]
+- [Quick Start](/guide/quickstart/): run your first job in under a minute
+- [Core Concepts](/guide/introduction/): topologies, lifecycle, and built-in features
+- [Running the Server](/guide/server/): configure storage, auth, and TLS
+:::

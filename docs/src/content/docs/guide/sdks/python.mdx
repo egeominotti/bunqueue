@@ -1,0 +1,200 @@
+---
+title: 'Python SDK (bunqueue-client)'
+description: 'Official Python 3.10+ SDK for bunqueue: threaded Workers, ACK batching, atomic FlowProducer, Simple Mode, native TLS, and structured telemetry.'
+head:
+  - tag: meta
+    attrs:
+      property: og:image
+      content: https://bunqueue.dev/og/guide/sdks.png
+---
+
+import TldrCard from '@components/diagrams/TldrCard.astro';
+
+<div class="bq-wrap bq-hero">
+  <span class="bq-eyebrow">sdks · python</span>
+  <h1 class="bq-hero-h1 bq-bench-h1">Python SDK for <em>AI & backend workers.</em></h1>
+  <p class="bq-hero-sub">Official Python 3.10+ client over native binary MessagePack TCP. Ideal for ML inference, data pipelines, and async backend workers paired with any frontend runtime.</p>
+</div>
+
+<TldrCard
+  items={[
+    'Install with pip install bunqueue-client (0.2.0+ required for protocol v3 and atomic PUSHF flows).',
+    'Includes concurrent Worker with automatic heartbeats, opt-in ack_batch coalescing, FlowProducer (trees, chains, fan-in), and Simple Mode.',
+    'All job and worker options use Python snake_case (job_id, remove_on_complete, lock_ttl_ms, heartbeat_interval_s).',
+    'Pass tls=True, {"ca_file": ...}, or a custom ssl.SSLContext; certificate verification is enabled by default.',
+  ]}
+/>
+
+## Install & connect
+
+```bash
+pip install bunqueue-client
+```
+
+```python
+import os
+from bunqueue import Connection, Queue
+
+queue = Queue(
+    "emails",
+    host="queue.example.com",
+    port=6789,
+    token=os.environ["BUNQUEUE_TOKEN"],
+    tls=True,  # or {"ca_file": "./ca.pem"} or an ssl.SSLContext
+    command_timeout=10.0,
+)
+
+# Customize TCP connect timeout by sharing an explicit Connection
+conn = Connection(host="queue.example.com", port=6789, connect_timeout=5.0, tls=True)
+custom_queue = Queue("emails", connection=conn)
+```
+
+## Produce jobs
+
+```python
+# Single job
+queue.add(
+    "charge",
+    {"order_id": "ord_42", "amount": 1999},
+    job_id="order-ord_42",
+    priority=10,
+    delay=5000,
+    attempts=5,
+    durable=True,
+)
+
+# Bulk enqueue (one network round-trip)
+queue.add_bulk([
+    {"name": "ingest", "data": order, "job_id": f"order-{order['id']}"}
+    for order in orders
+])
+```
+
+## Process jobs
+
+```python
+from bunqueue import UnrecoverableError, Worker
+
+def process(job):
+    if not job.data.get("to"):
+        raise UnrecoverableError("missing recipient")  # skip retries -> DLQ
+    send_email(job.data["to"])
+    return {"sent": True}
+
+worker = Worker(
+    "emails",
+    process,
+    host="localhost",
+    port=6789,
+    concurrency=10,
+    batch_size=10,
+    poll_timeout_ms=5000,
+    lock_ttl_ms=30000,
+    heartbeat_interval_s=10,
+    ack_batch={"max_size": 50, "max_delay_ms": 5},  # opt-in high-volume ACK batching
+)
+
+worker.on("completed", lambda job, res: print(f"done {job.id}: {res}"))
+worker.on("failed", lambda job, err: print(f"failed {job.id}: {err}"))
+worker.on("error", lambda err: print(f"worker error: {err}"))
+
+worker.run()
+```
+
+### Graceful shutdown
+
+```python
+worker.close()            # stop pulling, flush batched ACKs, wait for active jobs
+worker.close(timeout=5)   # bound wait; in-flight jobs finish in background
+```
+
+Python ends `run()` with the exception on permanent refusals (bad auth token or validation error) unless an `error` listener is attached.
+
+## Query, control, and webhooks
+
+```python
+job = queue.get_job(job_id)                 # None when missing
+state = queue.get_state(job_id)             # "waiting" | "active" | ...
+result = queue.wait_for_job(job_id, timeout_ms=30000)
+counts = queue.get_job_counts()
+
+queue.pause()
+dropped = queue.drain()
+queue.retry_dlq()
+
+# Webhook helpers
+wh_id = queue.add_webhook("https://api.example.com/hooks", ["job.completed"], secret="s3cr3t")
+queue.set_webhook_enabled(wh_id, False)
+queue.remove_webhook(wh_id)
+```
+
+## Flows (`FlowProducer`)
+
+`FlowProducer` validates the entire graph locally and submits one atomic `PUSHF` command:
+
+```python
+from bunqueue import FlowProducer
+
+flow = FlowProducer()
+
+# Sequential pipeline
+flow.add_chain([
+    {"name": "extract", "queueName": "etl"},
+    {"name": "transform", "queueName": "etl"},
+    {"name": "load", "queueName": "etl"},
+])
+
+# Parent waits for children
+node = flow.add({
+    "name": "assemble",
+    "queueName": "orders",
+    "children": [
+        {"name": "reserve-stock", "queueName": "orders"},
+        {"name": "charge-card", "queueName": "orders"},
+    ],
+})
+
+# Fan-in: N parallel jobs converge into one
+flow.add_bulk_then(parts, {"name": "merge", "queueName": "orders"})
+```
+
+## Simple Mode (`Bunqueue`)
+
+```python
+from bunqueue import Bunqueue
+
+app = Bunqueue(
+    "notifications",
+    routes={
+        "send-email": lambda job: {"sent": True},
+        "send-sms": lambda job: {"sent": True},
+    },
+    concurrency=10,
+    retry={"max_attempts": 5, "strategy": "jitter"},
+    circuit_breaker={"threshold": 5, "reset_timeout": 30000},
+)
+
+def timing(job, next_fn):
+    result = next_fn()
+    print(f"{job.name} done")
+    return result
+
+app.use(timing)
+app.add("send-email", {"to": "alice@example.com"})
+app.cron("daily-digest", "0 9 * * *", {"to": "all"})
+```
+
+## Structured telemetry & errors
+
+Attach `on_telemetry` to emit connection, auth, command latency, and retry events without exposing tokens or payloads:
+
+```python
+queue = Queue("emails", on_telemetry=lambda event: metrics.observe(event))
+```
+
+Typed exceptions distinguish connection drops, command timeouts, server rejections, auth failures, and serialization errors. Large integers outside int32 travel as float64 (pass 64-bit snowflake IDs as strings).
+
+## See also
+
+- [SDKs Overview](/guide/sdks/): cross-language wire guarantees and options table
+- [PyPI Package](https://pypi.org/project/bunqueue-client/) · [Source & Changelog](https://github.com/egeominotti/bunqueue/tree/main/sdk/python)

@@ -1,0 +1,233 @@
+---
+import '../../styles/docs-diagrams.css';
+import DiagramFrame from './DiagramFrame.astro';
+
+export type DiagramTone = 'neutral' | 'pink' | 'emerald' | 'indigo' | 'amber' | 'rose';
+
+export interface SeqMessage {
+  from: number;
+  to: number;
+  label: string;
+  sub?: string;
+  dashed?: boolean;
+  tone?: DiagramTone;
+}
+
+export interface SeqMode {
+  id: string;
+  label: string;
+  note?: string;
+  messages: SeqMessage[];
+}
+
+export interface Props {
+  eyebrow?: string;
+  title: string;
+  caption?: string;
+  actors: string[];
+  messages?: SeqMessage[];
+  modes?: SeqMode[];
+}
+
+const { eyebrow, title, caption, actors, messages = [], modes } = Astro.props;
+const resolvedModes: SeqMode[] =
+  modes && modes.length > 0 ? modes : [{ id: 'default', label: 'Sequence', messages }];
+const hasTabs = resolvedModes.length > 1;
+const uid = `bqd-sq-${crypto.randomUUID().slice(0, 8)}`;
+const actorCount = Math.max(1, actors.length);
+
+function spanStyle(from: number, to: number): string {
+  const clampedFrom = Math.max(0, Math.min(actorCount - 1, from));
+  const clampedTo = Math.max(0, Math.min(actorCount - 1, to));
+  if (clampedFrom === clampedTo) {
+    const centerPct = ((clampedFrom + 0.5) / actorCount) * 100;
+    const leftPct = Math.min(62, Math.max(2, centerPct - 18));
+    return `margin-left: ${leftPct.toFixed(2)}%; width: 36%;`;
+  }
+  const left = Math.min(clampedFrom, clampedTo);
+  const right = Math.max(clampedFrom, clampedTo);
+  const leftPct = ((left + 0.5) / actorCount) * 100;
+  const widthPct = ((right - left) / actorCount) * 100;
+  return `margin-left: ${leftPct.toFixed(2)}%; width: ${widthPct.toFixed(2)}%;`;
+}
+---
+
+<DiagramFrame eyebrow={eyebrow} title={title} caption={caption}>
+  <bq-seq-tabs class="bqd-seq" style={`--bqd-actors: ${actorCount}`}>
+    {
+      hasTabs && (
+        <div class="bqd-seq-tabs" role="tablist" aria-label={`${title} modes`}>
+          {resolvedModes.map((mode, idx) => (
+            <button
+              type="button"
+              role="tab"
+              class="bqd-seq-tab"
+              id={`${uid}-tab-${mode.id}`}
+              aria-selected={idx === 0 ? 'true' : 'false'}
+              aria-controls={`${uid}-panel-${mode.id}`}
+              tabindex={idx === 0 ? 0 : -1}
+              data-seq-tab={mode.id}
+            >
+              {mode.label}
+            </button>
+          ))}
+        </div>
+      )
+    }
+
+    {
+      resolvedModes.map((mode, modeIdx) => (
+        <div
+          class="bqd-seq-panel"
+          id={`${uid}-panel-${mode.id}`}
+          role={hasTabs ? 'tabpanel' : undefined}
+          aria-labelledby={hasTabs ? `${uid}-tab-${mode.id}` : undefined}
+          data-seq-panel={mode.id}
+          hidden={modeIdx > 0}
+        >
+          {mode.note && <p class="bqd-seq-note">{mode.note}</p>}
+
+          <div class="bqd-seq-stage">
+            <div class="bqd-seq-actors" role="list" aria-label="Participants">
+              {actors.map((actor) => (
+                <div class="bqd-seq-actor" role="listitem">{actor}</div>
+              ))}
+            </div>
+
+            <div class="bqd-seq-body">
+              <div class="bqd-seq-lines" aria-hidden="true">
+                {actors.map(() => (
+                  <span class="bqd-seq-line" />
+                ))}
+              </div>
+
+              <ol class="bqd-seq-msgs" role="list">
+                {mode.messages.map((msg) => {
+                  const tone = msg.tone ?? 'neutral';
+                  const isSelf = msg.from === msg.to;
+                  const isRight = msg.to > msg.from;
+                  return (
+                    <li class={`bqd-seq-row bqd-tone-${tone}`} data-self={isSelf ? 'true' : undefined}>
+                      <div class="bqd-seq-span" style={spanStyle(msg.from, msg.to)}>
+                        <div class="bqd-seq-meta">
+                          <span class="bqd-seq-label">{msg.label}</span>
+                          {msg.sub && <span class="bqd-seq-sub">{msg.sub}</span>}
+                        </div>
+                        {isSelf ? (
+                          <span class="bqd-seq-self" aria-hidden="true">↻ self</span>
+                        ) : (
+                          <div class={`bqd-seq-wire ${isRight ? 'is-right' : 'is-left'}`} data-dashed={msg.dashed ? 'true' : undefined} aria-hidden="true">
+                            <span class="bqd-seq-track" />
+                            <svg class="bqd-seq-head" width="9" height="10" viewBox="0 0 9 10">
+                              <path d={isRight ? 'M 1 1 L 8 5 L 1 9 z' : 'M 8 1 L 1 5 L 8 9 z'} fill="currentColor" />
+                            </svg>
+                          </div>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ol>
+            </div>
+          </div>
+
+          <ol class="bqd-seq-mobile" role="list" data-pagefind-ignore>
+            {mode.messages.map((msg, idx) => {
+              const tone = msg.tone ?? 'neutral';
+              const fromName = actors[msg.from] ?? `#${msg.from + 1}`;
+              const toName = actors[msg.to] ?? `#${msg.to + 1}`;
+              return (
+                <li class={`bqd-seq-mcard bqd-tone-${tone}`}>
+                  <div class="bqd-seq-mhead">
+                    <span class="bqd-seq-mnum">{String(idx + 1).padStart(2, '0')}</span>
+                    <span class="bqd-seq-mroute">
+                      {fromName} <span aria-hidden="true">→</span> {toName}
+                    </span>
+                  </div>
+                  <strong class="bqd-seq-mlabel">{msg.label}</strong>
+                  {msg.sub && <span class="bqd-seq-msub">{msg.sub}</span>}
+                </li>
+              );
+            })}
+          </ol>
+        </div>
+      ))
+    }
+  </bq-seq-tabs>
+</DiagramFrame>
+
+<style>
+  .bqd-seq { display: flex; flex-direction: column; gap: 0.85rem; }
+  .bqd-seq-tabs { display: inline-flex; flex-wrap: wrap; align-self: flex-start; gap: 4px; padding: 3px; border: 1px solid var(--bqd-line); border-radius: 9px; background: var(--bqd-panel); }
+  .bqd-seq-tab { min-height: 32px; padding: 0.25rem 0.78rem; border: 0; border-radius: 6px; background: transparent; color: var(--bqd-muted); font-family: var(--bqd-mono); font-size: 0.78rem; font-weight: 600; cursor: pointer; transition: background-color 140ms ease, color 140ms ease; }
+  .bqd-seq-tab:hover { color: var(--bqd-ink); }
+  .bqd-seq-tab[aria-selected='true'] { background: color-mix(in srgb, var(--bqd-accent) 16%, var(--bqd-panel-2)); color: var(--bqd-ink); }
+  .bqd-seq-note { margin: 0 0 0.75rem; color: var(--bqd-muted); font-size: 0.82rem; line-height: 1.45; }
+  .bqd-seq-actors { display: grid; grid-template-columns: repeat(var(--bqd-actors, 2), minmax(0, 1fr)); gap: 0.65rem; }
+  .bqd-seq-actor { padding: 0.52rem 0.65rem; border: 1px solid var(--bqd-line); border-radius: 8px; background: var(--bqd-panel); color: var(--bqd-ink); font-family: var(--bqd-mono); font-size: 0.78rem; font-weight: 650; text-align: center; overflow-wrap: break-word; }
+  .bqd-seq-body { position: relative; padding: 0.85rem 0 0.45rem; }
+  .bqd-seq-lines { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(var(--bqd-actors, 2), minmax(0, 1fr)); pointer-events: none; }
+  .bqd-seq-line { justify-self: center; width: 0; height: 100%; border-left: 1px dashed var(--bqd-line); }
+  .bqd-seq-msgs { position: relative; display: flex; flex-direction: column; gap: 0.8rem; margin: 0; padding: 0; list-style: none; }
+  .bqd-seq-row { margin: 0; }
+  .bqd-seq-span { display: flex; flex-direction: column; align-items: center; gap: 0.2rem; min-width: 0; }
+  .bqd-seq-meta { display: inline-flex; flex-wrap: wrap; justify-content: center; align-items: baseline; gap: 0.35rem; max-width: 100%; padding: 0.08rem 0.48rem; border-radius: 6px; background: var(--bqd-canvas); text-align: center; }
+  .bqd-seq-label { color: var(--bqd-ink); font-family: var(--bqd-mono); font-size: 0.78rem; font-weight: 620; }
+  .bqd-seq-sub { color: var(--bqd-muted); font-size: 0.73rem; }
+  .bqd-seq-wire { position: relative; display: flex; align-items: center; width: 100%; height: 10px; color: var(--bqd-tone); }
+  .bqd-seq-wire.is-left { flex-direction: row-reverse; }
+  .bqd-seq-track { flex: 1 1 auto; height: 0; border-top: 1.75px solid currentColor; }
+  .bqd-seq-wire[data-dashed='true'] .bqd-seq-track { border-top-style: dashed; }
+  .bqd-seq-head { flex: none; display: block; margin-inline: -1px; }
+  .bqd-seq-self { padding: 0.08rem 0.45rem; border: 1px dashed var(--bqd-tone-border); border-radius: 999px; background: var(--bqd-tone-bg); color: var(--bqd-tone-ink); font-family: var(--bqd-mono); font-size: 0.7rem; }
+  .bqd-seq-mobile { display: none; flex-direction: column; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
+  .bqd-seq-mcard { display: flex; flex-direction: column; gap: 0.22rem; margin: 0; padding: 0.6rem 0.75rem; border: 1px solid var(--bqd-tone-border); border-left: 3px solid var(--bqd-tone); border-radius: 8px; background: var(--bqd-tone-bg); }
+  .bqd-seq-mhead { display: flex; align-items: center; gap: 0.45rem; font-family: var(--bqd-mono); font-size: 0.72rem; color: var(--bqd-muted); }
+  .bqd-seq-mnum { color: var(--bqd-tone-ink); font-weight: 650; }
+  .bqd-seq-mlabel { color: var(--bqd-ink); font-family: var(--bqd-mono); font-size: 0.82rem; font-weight: 620; }
+  .bqd-seq-msub { color: var(--bqd-muted); font-size: 0.77rem; }
+  @container bqd (max-width: 32rem) {
+    .bqd-seq-stage { display: none; }
+    .bqd-seq-mobile { display: flex; }
+  }
+</style>
+
+<script>
+  class BqSeqTabs extends HTMLElement {
+    connectedCallback() {
+      if (this.dataset.ready === 'true') return;
+      this.dataset.ready = 'true';
+      const tabs = [...this.querySelectorAll<HTMLButtonElement>('[data-seq-tab]')];
+      const panels = [...this.querySelectorAll<HTMLElement>('[data-seq-panel]')];
+      if (tabs.length < 2) return;
+
+      const select = (idx: number, focus = false) => {
+        const next = (idx + tabs.length) % tabs.length;
+        const targetId = tabs[next]?.dataset.seqTab;
+        tabs.forEach((tab, i) => {
+          const active = i === next;
+          tab.setAttribute('aria-selected', String(active));
+          tab.tabIndex = active ? 0 : -1;
+        });
+        panels.forEach((panel) => {
+          panel.hidden = panel.dataset.seqPanel !== targetId;
+        });
+        if (focus) tabs[next]?.focus();
+      };
+
+      tabs.forEach((tab, idx) => {
+        tab.addEventListener('click', () => select(idx));
+        tab.addEventListener('keydown', (event) => {
+          if (event.key === 'ArrowRight') { event.preventDefault(); select(idx + 1, true); }
+          else if (event.key === 'ArrowLeft') { event.preventDefault(); select(idx - 1, true); }
+          else if (event.key === 'Home') { event.preventDefault(); select(0, true); }
+          else if (event.key === 'End') { event.preventDefault(); select(tabs.length - 1, true); }
+        });
+      });
+    }
+  }
+
+  if (!customElements.get('bq-seq-tabs')) {
+    customElements.define('bq-seq-tabs', BqSeqTabs);
+  }
+</script>

@@ -1,7 +1,6 @@
 ---
-title: 'Engineering Benchmarks: Queue and Workflow Engine'
-description: Native, reproducible bunqueue benchmarks for embedded and TCP queue operations, durable writes, worker drain, workflow orchestration and latency.
-template: splash
+title: 'Engineering Benchmarks: Queue, PostgreSQL & Workflow Engine'
+description: 'Native, reproducible bunqueue benchmarks with exact persistence boundaries: embedded and TCP SQLite throughput, durable writes, PostgreSQL multi-broker scaling, and Workflow Engine saturation.'
 head:
   - tag: meta
     attrs:
@@ -10,364 +9,156 @@ head:
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import TldrCard from '@components/diagrams/TldrCard.astro';
+import MetricBars from '@components/diagrams/MetricBars.astro';
 
-<div class="bq-wrap bq-hero bq-bench-hero">
-  <span class="bq-eyebrow">native engineering campaign · 2026-07-30</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Benchmarks measured,<br/>not <em>mixed.</em></h1>
-  <p class="bq-hero-sub">Every number names the operation, persistence boundary, topology, scale, sample count and integrity check. A public on-disk add is not an internal in-memory batch, and producer ingestion is not worker drain.</p>
-
-  <div class="bq-proof">
-    <span><b>729K</b> jobs/sec internal in-memory batch push</span>
-    <span><b>159K</b> jobs/sec TCP PUSHB, on-disk broker</span>
-    <span><b>3.2K</b> linear workflows/sec, one TCP Engine</span>
-  </div>
+<div class="bq-wrap bq-hero">
+  <span class="bq-eyebrow">benchmarks · native engineering campaign</span>
+  <h1 class="bq-hero-h1 bq-bench-h1">Benchmarks measured,<br />not <em>mixed.</em></h1>
+  <p class="bq-hero-sub">Every figure specifies the exact operation, persistence boundary, topology, sample count, and integrity check. In-memory batches, on-disk SQLite, PostgreSQL multi-broker, and multi-step workflows are never conflated.</p>
 </div>
 
-<Aside type="tip">
-  Looking for language-by-language producer and worker results? See the [SDK performance
-  benchmark](/guide/sdk-benchmarks/). This page measures the core TypeScript/Bun runtime and
-  Workflow Engine.
-</Aside>
+<TldrCard
+  items={[
+    'Core SQLite/memory (Ryzen 9 9950X3D): 729,395 jobs/s internal in-memory push, 186,384 jobs/s public Embedded on-disk addBulk, 158,779 jobs/s clean TCP PUSHB, 60,835 ops/s Embedded durable: true.',
+    'PostgreSQL multi-broker (Apple M1 Max, 16 consumers): 2 brokers hit 8,004-8,494 lifecycle jobs/s, beating 1 broker (6,550-6,945) while 4 brokers add availability (7,168-7,788).',
+    'Workflow Engine (Ryzen 9 9950X3D): 3,187 linear workflows/s on one TCP Engine, scaling horizontally to 25,873 wf/s across 12 Embedded engines.',
+    'Looking for BullMQ/Redis or 6-language SDK comparisons? See Benchmark vs BullMQ, SDK Performance, and v2.9.4 Performance.',
+  ]}
+/>
 
-<Aside type="note">
-  For a controlled release-over-release view, read the [bunqueue 2.9.4 performance
-  comparison](/guide/version-performance-2-9-4/), covering realistic Embedded and TCP SQLite
-  lifecycles across 2.9.4 and the ten preceding releases.
-</Aside>
+## Core queue throughput
 
-## Read the label before the number
+<MetricBars
+  eyebrow="queue engine · ryzen 9 9950x3d · medians (21 samples)"
+  title="Core throughput by persistence boundary and API layer"
+  caption="Workloads are distinct and measured independently; never divide across modes into a single multiplier."
+  unit="jobs/s or ops/s (higher is better)"
+  rows={[
+    { label: 'Internal in-memory batch push (1M)', sub: 'QueueManager direct, no SQLite', value: 729395, display: '729,395 jobs/s', tone: 'indigo' },
+    { label: 'Internal in-memory full lifecycle (1M)', sub: '16 queues, pull + completed check', value: 311915, display: '311,915 jobs/s', tone: 'indigo' },
+    { label: 'Embedded SQLite addBulk() (50K)', sub: 'Public Queue API, buffered WAL', value: 186384, display: '186,384 jobs/s', highlight: true, tone: 'pink' },
+    { label: 'TCP SQLite PUSHB (50K, clean DB)', sub: 'Localhost MessagePack broker', value: 158779, display: '158,779 jobs/s', highlight: true, tone: 'pink' },
+    { label: 'Embedded SQLite add() (50K)', sub: 'Public Queue API, buffered WAL', value: 147818, display: '147,818 jobs/s', tone: 'emerald' },
+    { label: 'TCP SQLite add() (50K, grown DB)', sub: 'Sustained multi-cell DB', value: 127476, display: '127,476 jobs/s', tone: 'emerald' },
+    { label: 'Embedded durable: true (sequential)', sub: 'Sync SQLite commit · p50 15 us', value: 60835, display: '60,835 ops/s', tone: 'amber' },
+    { label: 'TCP durable: true (sequential)', sub: 'Sync SQLite commit · p50 30 us', value: 27191, display: '27,191 ops/s', tone: 'amber' },
+    { label: 'TCP worker drain (concurrency 50)', sub: 'No-work handler · 420K verified', value: 17256, display: '17,256 jobs/s', tone: 'neutral' },
+  ]}
+/>
 
-The current campaign ran natively on an AMD Ryzen 9 9950X3D
-(16 cores / 32 threads), 59 GiB RAM, Linux 7.0.0-14, CPU governor
-`performance`, Bun 1.3.14, revision
-`af027f04d2064b701ee2243eac737d74b8d87706`. Docker was used only for the
-functional sandbox and was stopped before performance measurement.
+### Detailed queue measurements
 
-These labels are not interchangeable:
+| Operation | Samples | Median | Variability / tail | Integrity |
+| --- | ---: | ---: | ---: | --- |
+| Internal in-memory batched push, 1M jobs | 21 | **729,395 jobs/s** | 693,001-747,943 (CV 1.94%) | 21M/21M IDs & payloads |
+| Internal in-memory batched process, 1M jobs | 21 | **541,712 jobs/s** | 523,286-558,036 (CV 1.40%) | pull + completed event |
+| Internal in-memory full lifecycle, 1M jobs | 21 | **311,915 jobs/s** | 303,674-316,556 (CV 1.21%) | clean final state |
+| TCP pipelined individual push | 21 | **80,978 ops/s** | 78,331-83,806 (CV 2.06%) | fresh broker/database |
+| TCP `PUSHB`, 50K jobs | 21 | **158,779 jobs/s** | 146,496-163,501 (CV 3.25%) | fresh broker/database |
+| TCP no-work worker drain, concurrency 50 | 21 | **17,256 jobs/s** | p05 16,455 / p95 17,864 (CV 2.86%) | 420K/420K exactly once |
 
-| Label              | What it means                                                                 |
-| ------------------ | ----------------------------------------------------------------------------- |
-| Internal in-memory | Direct `QueueManager` batch API, no `dataPath`, no SQLite write               |
-| Embedded on-disk   | Public `Queue` API and a fresh SQLite `dataPath`                              |
-| TCP on-disk        | Public client over localhost MessagePack to a broker with its own SQLite file |
-| Buffered           | Normal write-behind persistence; a crash can lose pending admissions. Typical flush interval: 10 ms, longer during stalls/retries |
-| Durable (SQLite)   | `durable:true`; the timed call waits for synchronous SQLite persistence       |
-| Workflow           | A complete multi-node execution, not one queue operation                      |
+**Public API on-disk SQLite (`bench:pushbulk`, 50K sustained DB cell, median of 7 campaigns):** Embedded `add()` **147,818 jobs/s**, Embedded `addBulk()` **186,384 jobs/s**, TCP `add()` **127,476 jobs/s**, TCP `addBulk()` **87,319 jobs/s**.
 
-<Aside type="caution">
-  The historical 630K Embedded chart used `bench/comprehensive.ts`, which does not pass a
-  `dataPath`. It measured an in-memory Embedded queue. Older copy called that “Direct SQLite”; that
-  description was wrong. The current tables separate in-memory and on-disk results.
-</Aside>
+**Latency and synchronous `durable: true` (2,000 sequential ops, 21 runs):**
 
-## Queue engine
+| Mode | Throughput median | p05 / p95 | Latency p50 / p95 / p99 |
+| --- | ---: | ---: | ---: |
+| Buffered TCP localhost add (5K ops) | - | - | 14 / - / 292 us |
+| Embedded `durable: true` | **60,835 ops/s** | 53,698 / 63,002 | 15 / 25 / 59 us |
+| TCP `durable: true` | **27,191 ops/s** | 21,590 / 29,089 | 30 / 57 / 120 us |
 
-### Representative throughput
+**TCP worker concurrency knee (10K preloaded jobs, single worker):** Concurrency `32` reached **17,607 jobs/s** (`48`: 17,541; `64`: 17,191; `96`: 15,830; `128`: 15,094; `192`: 14,081). Higher concurrency past 32-48 increases contention without increasing localhost drain speed.
 
-All rows below are medians. They describe different workloads and should not be
-divided into an “Embedded is N× TCP” claim.
+**Maximum host scale (12 concurrent instances on one Ryzen 9 9950X3D):** 12 Embedded instances x 1M jobs reached **2,008,704 jobs/s** aggregate lifecycle (36M/36M verified, 37.4 GiB RSS); 12 TCP broker/client pairs x 50K reached **46,937 jobs/s** aggregate drain (1.8M/1.8M verified, 5.2 GiB RSS).
 
-| Operation                                   | Samples |             Median |               Variability / tail | Integrity                |
-| ------------------------------------------- | ------: | -----------------: | -------------------------------: | ------------------------ |
-| Internal in-memory batched push, 1M jobs    |      21 | **729,395 jobs/s** |        693,001–747,943; CV 1.94% | 21M/21M IDs and payloads |
-| Internal in-memory batched process, 1M jobs |      21 | **541,712 jobs/s** |        523,286–558,036; CV 1.40% | pull + completed event   |
-| Internal in-memory full lifecycle, 1M jobs  |      21 | **311,915 jobs/s** |        303,674–316,556; CV 1.21% | clean final state        |
-| TCP pipelined individual push               |      21 |   **80,978 ops/s** |          78,331–83,806; CV 2.06% | fresh broker/database    |
-| TCP `PUSHB`, 50K jobs                       |      21 | **158,779 jobs/s** |        146,496–163,501; CV 3.25% | fresh broker/database    |
-| TCP no-work worker drain, concurrency 50    |      21 |  **17,256 jobs/s** | p05 16,455; p95 17,864; CV 2.86% | 420K/420K exactly once   |
+## PostgreSQL multi-broker scaling
 
-The 1M-job runner uses 16 queues and workers, removes completed jobs, and checks
-the complete ID set both when pulled and on the completed event. It is the
-engine's maximum-throughput path, not the public Queue API.
+Measured natively on Apple M1 Max (Bun 1.4.0, 7 measured runs per cell, 840,000 IDs completed exactly once with zero deadlocks or temp-file spills) across PostgreSQL 15.19, 16.15, 17.11, and 18.6. PostgreSQL 15 was part of that historical matrix; the minimum supported version today is **PostgreSQL 16-19** (19.0 recommended).
 
-### Public API with on-disk SQLite
+<MetricBars
+  eyebrow="postgresql multi-broker · apple m1 max · 16 consumers"
+  title="Full lifecycle throughput by broker count (PostgreSQL 15-18 matrix)"
+  caption="Bars show the upper median of each topology range across tested PG majors. Two brokers led throughput; four brokers added HA with slightly higher shared-DB contention."
+  unit="lifecycle jobs/s (higher is better)"
+  max={10000}
+  rows={[
+    { label: 'Two brokers (16 consumers)', sub: 'Range across PG majors: 8,004-8,494', value: 8494, display: '8,004-8,494 jobs/s', highlight: true, tone: 'emerald' },
+    { label: 'Four brokers, tuned batch 250 (PG 18.6)', sub: 'Higher WAL (+31.9%) & temp spill trade-off', value: 8362, display: '8,362 jobs/s', tone: 'amber' },
+    { label: 'Four brokers, default batch 100', sub: 'Range across PG majors: 7,168-7,788', value: 7788, display: '7,168-7,788 jobs/s', tone: 'indigo' },
+    { label: 'One broker (16 consumers)', sub: 'Range across PG majors: 6,550-6,945', value: 6945, display: '6,550-6,945 jobs/s', tone: 'neutral' },
+  ]}
+/>
 
-`bench:pushbulk` ran eight fresh campaigns; the first was discarded. Each cell
-is already a median of three repetitions. This is the median of seven campaign
-medians for the final 50K cell:
-
-| Mode              |            `add()` |        `addBulk()` |
-| ----------------- | -----------------: | -----------------: |
-| Embedded, on-disk | **147,818 jobs/s** | **186,384 jobs/s** |
-| TCP, on-disk      | **127,476 jobs/s** |  **87,319 jobs/s** |
-
-This runner grows one database through 1K, 5K, 10K and 50K cells. The 50K row
-is deliberately a sustained/grown-database result. The isolated 159K TCP
-`PUSHB` row above is the clean-database bulk result.
-
-### Latency and synchronous durability
-
-After the TCP throughput campaign, 5,000 sequential localhost adds measured
-**14 µs p50 / 292 µs p99**.
-
-For SQLite `durable:true`, every fresh process timed 2,000 sequential operations after
-50 warm-ups:
-
-| Mode     | Runs | Throughput median |       p05 / p95 | Latency p50 / p95 / p99 |
-| -------- | ---: | ----------------: | --------------: | ----------------------: |
-| Embedded |   21 |  **60,835 ops/s** | 53,698 / 63,002 |         15 / 25 / 59 µs |
-| TCP      |   21 |  **27,191 ops/s** | 21,590 / 29,089 |        30 / 57 / 120 µs |
-
-All 43,050 operations per mode, including warm-ups, were present in queue
-counts.
-
-### Worker concurrency
-
-A single TCP worker drained 10K preloaded jobs from a fresh broker/database in
-each sample:
-
-| Concurrency |      Median drain |
-| ----------: | ----------------: |
-|          32 | **17,607 jobs/s** |
-|          48 |     17,541 jobs/s |
-|          64 |     17,191 jobs/s |
-|          96 |     15,830 jobs/s |
-|         128 |     15,094 jobs/s |
-|         192 |     14,081 jobs/s |
-
-The useful knee for this localhost no-work processor is 32–48. More
-concurrency is slower. Producer ingestion and worker drain are separate
-capacity limits.
-
-## PostgreSQL 15–18 multi-broker
-
-The 2026-08-26 compatibility campaign ran natively on an Apple M1 Max with Bun
-1.4.0 and PostgreSQL 15.19, 16.15, 17.11, and 18.6. Each of the 12
-version/topology cells used one discarded warm-up and seven measured samples,
-with a fresh cluster, database, broker set, ports, namespace, and queue per
-sample. The campaign accepted, invoked, and completed all 840,000 measured IDs
-exactly once, with zero duplicate invocations, deadlocks, failed samples, or
-temporary-file spills.
-
-| Fixed 16-consumer topology | Lifecycle median range across PostgreSQL 15–18 |
-| -------------------------- | ---------------------------------------------: |
-| One broker                 |                             6,550–6,945 jobs/s |
-| Two brokers                |                             8,004–8,494 jobs/s |
-| Four brokers               |                             7,168–7,788 jobs/s |
-
-PostgreSQL 18.6 led admission in every topology and the one/four-broker
-lifecycle medians. PostgreSQL 15.19 led the two-broker lifecycle median by 0.7%,
-inside overlapping 95% confidence intervals. Topology had a larger effect than
-server major: two brokers beat one on every version, while four added broker
-availability but introduced enough shared-database contention to trail two on
-this fixed workload. PostgreSQL 15 was part of this campaign; it is no longer
-tested, and the minimum supported version is now 16.
-
-A separate PostgreSQL 18.6 bottleneck campaign found that four brokers with
-batch 250, pool size four, and 250 ms polling raised lifecycle median from 7,478
-to 8,362 jobs/s versus batch 100. The gain came with higher per-command p95, 31.9%
-more WAL per job, and temporary spill in every measured batch-250 sample. It is
-a throughput/latency/resource trade-off, not a universal default.
-
-- [Full PostgreSQL 15–18 methodology and results](https://github.com/egeominotti/bunqueue/blob/main/docs/benchmarks/postgres-versions-2026-08-26.md)
-- [PostgreSQL 18 bottleneck, pool, batch, WAL and `work_mem` analysis](https://github.com/egeominotti/bunqueue/blob/main/docs/benchmarks/postgres-performance-analysis-2026-08-26.md)
-- [Machine-readable evidence manifest](/benchmarks/postgres/2026-08-26/manifest.json)
-- [Raw 15–18 compatibility samples](/benchmarks/postgres/2026-08-26/postgres-versions-2026-08-26T18-13-50.637Z.json)
-
-The manifest publishes all seven exact JSON artifacts and their SHA-256 hashes.
-These are native engineering measurements, not capacity guarantees: reproduce
-them on the production CPU, storage, network, payload, retention, and broker mix.
+Artifacts: [PostgreSQL versions report](https://github.com/egeominotti/bunqueue/blob/main/docs/benchmarks/postgres-versions-2026-08-26.md) · [PG 18 bottleneck analysis](https://github.com/egeominotti/bunqueue/blob/main/docs/benchmarks/postgres-performance-analysis-2026-08-26.md) · [JSON evidence manifest](/benchmarks/postgres/2026-08-26/manifest.json).
 
 ## Workflow Engine
 
-`bun run bench:workflow` uses the public `Engine` facade and four graphs:
+Measured via `bun run bench:workflow` (public `Engine` facade) across four graphs: Linear (3 steps), Parallel (5 steps), Compensation (2 rollbacks), and Signal (park + resume). Across single-engine runs, 63,000 executions and 189,000 steps reconciled cleanly.
 
-| Scenario     | Graph                                    | Required terminal state                      |
-| ------------ | ---------------------------------------- | -------------------------------------------- |
-| Linear       | validate → transform → persist           | completed; 3 steps                           |
-| Parallel     | prepare → 3 inline parallel steps → join | completed; 5 steps                           |
-| Compensation | reserve → charge → intentional failure   | failed; rollback completed; 2 reversals      |
-| Signal       | request → wait for approval → finish     | waited and signalled exactly once; completed |
+<MetricBars
+  eyebrow="workflow engine · single engine saturation · ryzen 9 9950x3d"
+  title="Complete multi-step workflow executions per second"
+  caption="TCP runs broker and workflow SQLite files in separate processes (concurrency 64); Embedded shares one SQLite file (concurrency 128)."
+  unit="workflows/s (higher is better)"
+  rows={[
+    { label: 'TCP Linear (3 steps)', sub: '21 x 1,000 · p95 284.3 ms', value: 3187, display: '3,187 wf/s', highlight: true, tone: 'pink' },
+    { label: 'Embedded Linear (3 steps)', sub: '21 x 1,000 · p95 342.8 ms', value: 2700, display: '2,700 wf/s', tone: 'emerald' },
+    { label: 'TCP Parallel (5 steps)', sub: '7 x 500 · p95 186.4 ms', value: 2456, display: '2,456 wf/s', tone: 'indigo' },
+    { label: 'TCP Compensation (2 rollbacks)', sub: '7 x 500 · p95 200.9 ms', value: 2239, display: '2,239 wf/s', tone: 'amber' },
+    { label: 'TCP Signal (park + resume)', sub: '7 x 500 · 64.9 ms resume p95', value: 2234, display: '2,234 wf/s', tone: 'indigo' },
+    { label: 'Embedded Parallel (5 steps)', sub: '7 x 500 · p95 219.8 ms', value: 2118, display: '2,118 wf/s', tone: 'emerald' },
+    { label: 'Embedded Compensation (2 rollbacks)', sub: '7 x 500 · p95 225.6 ms', value: 2055, display: '2,055 wf/s', tone: 'amber' },
+    { label: 'Embedded Signal (park + resume)', sub: '7 x 500 · 84.7 ms resume p95', value: 1928, display: '1,928 wf/s', tone: 'emerald' },
+  ]}
+/>
 
-Every sample has a new process, queue, workflow SQLite file, and name. TCP adds
-a new broker process, broker database, and dynamic ports. The final tuning sweep
-selected Embedded concurrency 128 and TCP concurrency 64.
+### Horizontal workflow scaling (5,000 linear executions per engine)
 
-### Single-engine saturation
+TCP rate limits protect clients at 10,000 requests/60 s by default (raising `RATE_LIMIT_MAX_REQUESTS=1000000` restored 3,500-execution bursts from 58 wf/s to 3,855 wf/s). With that limit tuned:
 
-| Mode / scenario       | Runs × executions |         Median |     p05 / p95 |    CV | Run-median p95 latency |
-| --------------------- | ----------------: | -------------: | ------------: | ----: | ---------------------: |
-| Embedded linear       |        21 × 1,000 | **2,700 wf/s** | 2,570 / 2,792 | 2.86% |               342.8 ms |
-| Embedded parallel     |           7 × 500 | **2,118 wf/s** | 1,997 / 2,173 | 2.70% |               219.8 ms |
-| Embedded compensation |           7 × 500 | **2,055 wf/s** | 2,005 / 2,118 | 2.05% |               225.6 ms |
-| Embedded signal       |           7 × 500 | **1,928 wf/s** | 1,883 / 1,961 | 1.39% |         84.7 ms resume |
-| TCP linear            |        21 × 1,000 | **3,187 wf/s** | 3,075 / 3,261 | 1.77% |               284.3 ms |
-| TCP parallel          |           7 × 500 | **2,456 wf/s** | 2,368 / 2,528 | 2.48% |               186.4 ms |
-| TCP compensation      |           7 × 500 | **2,239 wf/s** | 2,218 / 2,384 | 2.87% |               200.9 ms |
-| TCP signal            |           7 × 500 | **2,234 wf/s** | 2,204 / 2,306 | 1.72% |         64.9 ms resume |
+| Mode / instances | Median | Speedup | Efficiency | Peak CPU / RSS |
+| --- | ---: | ---: | ---: | ---: |
+| Embedded x1 / x4 / x8 / x12 | 3,194 / 10,579 / 19,379 / **25,873 wf/s** | up to 8.10x | 67.5% at x12 | 1,028% / 2,549 MiB |
+| TCP x1 / x4 / x8 / x12 | 4,207 / 11,738 / 17,407 / **17,496 wf/s** | up to 4.16x | 34.7% at x12 | 2,415% / 3,861 MiB |
 
-These are saturated-batch `workflow:started`-event-to-terminal latencies,
-including time behind other executions after the lifecycle event begins.
-Throughput starts before the first `Engine.start()` call. Neither metric is
-idle single-workflow service latency.
+## Hardware, methodology & reproduction
 
-TCP can be faster here because the broker and Workflow Store run in separate
-processes with separate SQLite files. Embedded uses two connections to the same
-file. The result does not say that network transport is cheaper.
+<details>
+<summary>Campaign hardware, git revision, label glossary, and CLI reproduction commands</summary>
 
-Signal phase medians:
-
-| Mode     |       Park |     Resume | Park p95 | Resume p95 |
-| -------- | ---------: | ---------: | -------: | ---------: |
-| Embedded | 3,205 wf/s | 4,837 wf/s | 139.1 ms |    84.7 ms |
-| TCP      | 3,518 wf/s | 6,149 wf/s | 123.0 ms |    64.9 ms |
-
-Across both modes the measured single-engine campaign reconciled 63,000
-executions, 189,000 step completions, 56,000 successful workflows, 7,000
-intentional failures and 14,000 compensation outcomes.
-
-### The default TCP safety cap
-
-The broker protects each protocol client with a default 10,000-request,
-60-second sliding window. A workflow expands into multiple queue commands:
-
-| Linear executions |                  Default result |
-| ----------------: | ------------------------------: |
-|             3,000 |             4,005 wf/s; 0.749 s |
-|             3,500 | 58 wf/s; 60.159 s; p95 60.088 s |
-
-At the plateau, persisted state showed 896 workflows waiting for their last
-node, 896 broker jobs waiting and 34 active. At window turnover, ACK batches
-reported `Rate limit exceeded`, then every workflow completed. Lowering TCP
-frame timeout, command timeout or worker cleanup to 5 seconds did not move the
-plateau. Raising only `RATE_LIMIT_MAX_REQUESTS=1000000` restored 3,500
-executions to a **3,855 wf/s** median across three fresh runs.
-
-That is why default and tuned results are separate. In production, size the
-protocol limit from expected command expansion and monitor rate-limit hits.
-
-### Horizontal tuned capacity
-
-The scale runner launched independent engines behind a sub-millisecond common
-barrier: 5,000 executions per instance, one discarded warm-up and three
-measured campaigns. TCP used `RATE_LIMIT_MAX_REQUESTS=1000000`.
-
-| Mode / instances |          Median | Speedup | Efficiency | Peak sampled CPU / RSS |
-| ---------------- | --------------: | ------: | ---------: | ---------------------: |
-| Embedded ×1      |      3,194 wf/s |   1.00× |       100% |          77% / 233 MiB |
-| Embedded ×4      |     10,579 wf/s |   3.31× |      82.8% |         317% / 894 MiB |
-| Embedded ×8      |     19,379 wf/s |   6.07× |      75.8% |       652% / 1,745 MiB |
-| Embedded ×12     | **25,873 wf/s** |   8.10× |      67.5% |     1,028% / 2,549 MiB |
-| TCP ×1           |      4,207 wf/s |   1.00× |       100% |         156% / 352 MiB |
-| TCP ×4           |     11,738 wf/s |   2.79× |      69.8% |       671% / 1,371 MiB |
-| TCP ×8           |     17,407 wf/s |   4.14× |      51.7% |     1,497% / 2,626 MiB |
-| TCP ×12          | **17,496 wf/s** |   4.16× |      34.7% |     2,415% / 3,861 MiB |
-
-TCP is effectively saturated at ×8 on this shared host. The runner checked
-750,000 measured plus 250,000 warm-up workflow executions; every child passed
-the same integrity scan.
-
-## Maximum host scale for queue jobs
-
-The separate queue-engine scale test used much larger internal workloads:
-
-| Topology                         |               Median aggregate | Correctness | Peak resources                     |
-| -------------------------------- | -----------------------------: | ----------: | ---------------------------------- |
-| 12 Embedded instances × 1M jobs  | **2,008,704 jobs/s** lifecycle |   36M / 36M | ~2,513% CPU; 37.4 GiB RSS; no swap |
-| 12 TCP broker/client pairs × 50K |        **46,937 jobs/s** drain | 1.8M / 1.8M | ~2,249% CPU; 5.2 GiB RSS           |
-
-The Embedded integrity sets intentionally retain 12 million IDs at once and
-dominate RSS. TCP gained about 2.7× over one pair, not 12×, because every pair
-shares one scheduler, loopback stack and storage device.
-
-## Reproduce
+- **Core & Workflow Host:** AMD Ryzen 9 9950X3D (16C/32T), 59 GiB RAM, Linux 7.0.0-14 (`performance` governor), Bun 1.3.14, git revision `af027f04d2064b701ee2243eac737d74b8d87706` (2026-07-30). Docker stopped prior to measurement.
+- **PostgreSQL Host:** Apple M1 Max, Bun 1.4.0, native PostgreSQL 15.19 / 16.15 / 17.11 / 18.6 (2026-08-26).
+- **Functional gate prior to campaign:** 6,250 unit/model tests, 430 TCP integration tests, 273 Embedded integration tests, and 3 TCP chaos soaks (90K jobs, 81 worker kill/reconnect cycles, bounded 4.1-4.3 MB WAL).
+- **Label definitions:** *Internal in-memory* calls `QueueManager` directly without SQLite; *Embedded on-disk* uses public `Queue` + SQLite `dataPath`; *TCP on-disk* runs over localhost MessagePack to a SQLite broker; *Buffered* uses default ~10 ms write batching; *Durable* sets `durable: true`.
 
 ```bash
-git clone https://github.com/egeominotti/bunqueue.git
-cd bunqueue
-bun install
+git clone https://github.com/egeominotti/bunqueue.git && cd bunqueue && bun install
 
-# Core queue runners
+# Core queue benchmarks (unset BUNQUEUE_EMBEDDED so TCP runs over TCP)
 bun run src/benchmark/million-jobs.bench.ts
 BENCH_N=50000 BENCH_RUNS=21 bun run bench:tcp
 
-# PostgreSQL 16–18, using native installations resolved by the runner
-BUNQUEUE_PG_BENCH_POOL_SIZE=12 \
-BUNQUEUE_PG_BENCH_POLL_INTERVAL_MS=25 \
-BUNQUEUE_PG_BENCH_WORK_MEM=4MB \
-bun run bench:postgres:versions
-
-# The published push/bulk Embedded row is on-disk. Use a fresh path and point
-# BENCH_HOST/BENCH_PORT at a separately started fresh SQLite broker.
+# Public on-disk push/bulk (point at fresh SQLite file + fresh TCP broker)
 BUNQUEUE_DATA_PATH=/tmp/bunqueue-bench-embedded.db \
-BENCH_HOST=127.0.0.1 BENCH_PORT=16794 \
-bun run bench:pushbulk
+BENCH_HOST=127.0.0.1 BENCH_PORT=16794 bun run bench:pushbulk
 
-# Workflow Engine, all scenarios, once per mode at the published sizes and
-# concurrency (the runner's defaults are concurrency 32, 7 runs and 200
-# compensation/signal executions)
-BENCH_MODE=embedded \
-BENCH_RUNS=7 BENCH_RUNS_LINEAR=21 BENCH_WARMUPS=1 \
-BENCH_N_LINEAR=1000 BENCH_N_PARALLEL=500 \
-BENCH_N_COMPENSATION=500 BENCH_N_SIGNAL=500 \
-BENCH_CONCURRENCY=128 BENCH_OUTPUT=/tmp/workflow-embedded.json \
-bun run bench:workflow
+# PostgreSQL multi-version campaign
+BUNQUEUE_PG_BENCH_POOL_SIZE=12 BUNQUEUE_PG_BENCH_POLL_INTERVAL_MS=25 \
+BUNQUEUE_PG_BENCH_WORK_MEM=4MB bun run bench:postgres:versions
 
-BENCH_MODE=tcp \
-BENCH_RUNS=7 BENCH_RUNS_LINEAR=21 BENCH_WARMUPS=1 \
-BENCH_N_LINEAR=1000 BENCH_N_PARALLEL=500 \
-BENCH_N_COMPENSATION=500 BENCH_N_SIGNAL=500 \
-BENCH_CONCURRENCY=64 BENCH_OUTPUT=/tmp/workflow-tcp.json \
-bun run bench:workflow
+# Workflow Engine (embedded & TCP)
+BENCH_MODE=embedded BENCH_RUNS=7 BENCH_RUNS_LINEAR=21 BENCH_WARMUPS=1 \
+BENCH_N_LINEAR=1000 BENCH_N_PARALLEL=500 BENCH_N_COMPENSATION=500 \
+BENCH_N_SIGNAL=500 BENCH_CONCURRENCY=128 bun run bench:workflow
 
-# Tuned host scale
-RATE_LIMIT_MAX_REQUESTS=1000000 \
-BENCH_OUTPUT=/tmp/workflow-scale.json \
-bun run bench:workflow:scale
+RATE_LIMIT_MAX_REQUESTS=1000000 bun run bench:workflow:scale
 ```
 
-Run without `BUNQUEUE_EMBEDDED=1`; that test variable forces clients into
-Embedded mode and would invalidate a TCP label.
+</details>
 
-The SQLite `durable:true` table and the Worker concurrency (10K-job drain) table
-have no checked-in runner, so those rows are not scripted.
-`bench/tcp-process-sweep.ts` times enqueue plus processing rather than the drain of
-preloaded jobs, and `bun run bench:sqlite-lifecycle` times durable batches, so
-neither reproduces them.
-
-The bare `bun run bench:pushbulk` command does not configure an Embedded
-`dataPath`; its Embedded half is in-memory. It must not be used to reproduce an
-on-disk row unless `BUNQUEUE_DATA_PATH` points to a fresh SQLite file. The TCP
-half likewise requires a fresh broker/database at the explicitly reported
-endpoint.
-
-The runners and report are in the repository:
-
-- [`bench/workflow-engine.ts`](https://github.com/egeominotti/bunqueue/blob/main/bench/workflow-engine.ts)
-- [`bench/workflow-engine/scale.ts`](https://github.com/egeominotti/bunqueue/blob/main/bench/workflow-engine/scale.ts)
-- [`docs/benchmarks/native-engineering-2026-07-30.md`](https://github.com/egeominotti/bunqueue/blob/main/docs/benchmarks/native-engineering-2026-07-30.md)
-- [`docs/benchmarks/native-engineering-2026-08-02.md`](https://github.com/egeominotti/bunqueue/blob/main/docs/benchmarks/native-engineering-2026-08-02.md)
-- [`docs/benchmarks/postgres-versions-2026-08-26.md`](https://github.com/egeominotti/bunqueue/blob/main/docs/benchmarks/postgres-versions-2026-08-26.md)
-- [`docs/benchmarks/postgres-performance-analysis-2026-08-26.md`](https://github.com/egeominotti/bunqueue/blob/main/docs/benchmarks/postgres-performance-analysis-2026-08-26.md)
-- [Published PostgreSQL raw-evidence manifest](/benchmarks/postgres/2026-08-26/manifest.json)
-- [`docs/features/benchmarks.md`](https://github.com/egeominotti/bunqueue/blob/main/docs/features/benchmarks.md)
-
-## Functional evidence
-
-Before native measurement, the isolated sandbox passed 6,250 unit/model tests,
-430 TCP integration tests and 273 Embedded integration tests, with zero
-failures. A mixed-suite memory-growth signal was followed by three focused TCP
-chaos soaks: 90K jobs, 81 worker kill/reconnect cycles, flat post-cold p99,
-bounded 4.1–4.3 MB WAL and post-GC collection bounds all passed.
-
-<Aside>
-  Benchmarks quantify this host and revision; they are not an SLA. Real network latency, payloads,
-  handler work, durability requirements and contention change the result. Run the same scripts on
-  the deployment hardware you intend to use.
+<Aside type="note" title="Related benchmark reports">
+  - [Benchmark vs BullMQ (Redis 8.10.2 & BullMQ 6.4.2)](/guide/bullmq-benchmark/): head-to-head in-memory and durable disk comparison
+  - [SDK Performance](/guide/sdk-benchmarks/): all six language SDKs against one broker
+  - [v2.9.4 Release Performance](/guide/version-performance-2-9-4/): 11-release lifecycle comparison
 </Aside>
-
-## Comparison with BullMQ
-
-The current comparison is its own campaign, on its own page:
-[Benchmark vs BullMQ](/guide/bullmq-benchmark/), measured October 25, 2026 with
-bunqueue 2.9.20, BullMQ 6.4.2 and Redis 8.10.2 on an AMD Ryzen 9 7950X3D server
-(`bench/vs-bullmq`). In memory, bunqueue adds jobs 2.6–4x faster with 64 in flight or in
-bulk (1.27x one at a time), drains a backlog 1.06–1.32x faster and starts delayed jobs 8.5x closer to their due time; on disk,
-Redis with AOF drains a backlog about 7x faster than bunqueue on SQLite. Do not
-combine those values with the campaigns above.
-
-The July 8 Apple M1 Max comparison remains available as a dated, older campaign:
-bunqueue TCP bulk push 85,700 jobs/s versus BullMQ 24,800, with individual
-concurrent push at 52,756 versus 56,736 (`bench/comparison/run.ts`, BullMQ 5.79.3,
-Redis 8.8.0), described in the
-[original benchmark article](/blog/benchmarks-vs-bullmq/).

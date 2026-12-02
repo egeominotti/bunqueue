@@ -1,0 +1,230 @@
+/* Shared design tokens and primitives for docs/src/components/diagrams/.
+   Imported directly by each diagram component so Astro bundles and deduplicates
+   it automatically. Every visual root carries .not-content and .bqd-* classes. */
+
+:root {
+  --bqd-canvas: var(--docs-bg, var(--sl-color-bg, #09090b));
+  --bqd-panel: var(--docs-panel, #111114);
+  --bqd-panel-2: var(--docs-panel-2, #18181c);
+  --bqd-line: var(--docs-line, #26262e);
+  --bqd-line-strong: var(--docs-line-strong, #363642);
+  --bqd-ink: var(--docs-ink, #fafafa);
+  --bqd-body: var(--docs-body, #d4d4dc);
+  --bqd-muted: var(--docs-muted, #a1a1b0);
+  --bqd-accent: var(--docs-accent, #f472b6);
+  --bqd-radius: var(--docs-radius, 10px);
+  --bqd-font: var(--docs-font, var(--sl-font, 'Inter', system-ui, sans-serif));
+  --bqd-mono: var(--docs-mono, var(--sl-font-mono, 'IBM Plex Mono', ui-monospace, monospace));
+  --bqd-dot: rgba(255, 255, 255, 0.08);
+  --bqd-tone-neutral: #a1a1b0;
+  --bqd-tone-pink: #f472b6;
+  --bqd-tone-emerald: #5eead4;
+  --bqd-tone-indigo: #a5b4fc;
+  --bqd-tone-amber: #fbbf24;
+  --bqd-tone-rose: #fb7185;
+}
+
+:root[data-theme='light'] {
+  --bqd-canvas: var(--docs-bg, var(--sl-color-bg, #ffffff));
+  --bqd-panel: var(--docs-panel, #f8f9fb);
+  --bqd-panel-2: var(--docs-panel-2, #f1f2f6);
+  --bqd-line: var(--docs-line, #e4e4ec);
+  --bqd-line-strong: var(--docs-line-strong, #d0d0dc);
+  --bqd-ink: var(--docs-ink, #09090b);
+  --bqd-body: var(--docs-body, #3f3f46);
+  --bqd-muted: var(--docs-muted, #52525e);
+  --bqd-accent: var(--docs-accent, #b91c62);
+  --bqd-dot: rgba(9, 9, 11, 0.09);
+  --bqd-tone-neutral: #52525e;
+  --bqd-tone-pink: #b91c62;
+  --bqd-tone-emerald: #0d6d65;
+  --bqd-tone-indigo: #4338ca;
+  --bqd-tone-amber: #9a4408;
+  --bqd-tone-rose: #be123c;
+}
+
+.bqd {
+  box-sizing: border-box;
+  margin: 1.75rem 0;
+  max-width: 100%;
+  overflow-x: clip;
+  font-family: var(--bqd-font);
+  color: var(--bqd-body);
+  line-height: 1.5;
+}
+
+.bqd *,
+.bqd *::before,
+.bqd *::after {
+  box-sizing: border-box;
+}
+
+/* Override custom.css global inline-code chips cleanly inside .bqd roots. */
+:is(:root, :root[data-theme='light'], :root[data-theme='dark']) .bqd.not-content :not(pre) > code {
+  border: 1px solid var(--bqd-line);
+  padding: 0.06em 0.36em;
+  border-radius: 5px;
+  background: var(--bqd-panel-2);
+  color: var(--bqd-ink);
+  font-family: var(--bqd-mono);
+  font-size: 0.84em;
+}
+
+/* Semantic tone tokens: ~10% tinted fill, ~40% border, AA-contrast label ink. */
+.bqd-tone-neutral,
+.bqd-tone-pink,
+.bqd-tone-emerald,
+.bqd-tone-indigo,
+.bqd-tone-amber,
+.bqd-tone-rose {
+  --bqd-tone: var(--bqd-tone-neutral);
+  --bqd-tone-bg: color-mix(in srgb, var(--bqd-tone) 10%, var(--bqd-panel));
+  --bqd-tone-border: color-mix(in srgb, var(--bqd-tone) 40%, var(--bqd-line));
+  --bqd-tone-pill-bg: color-mix(in srgb, var(--bqd-tone) 13%, transparent);
+  --bqd-tone-ink: var(--bqd-tone);
+}
+
+.bqd-tone-neutral {
+  --bqd-tone-bg: var(--bqd-panel);
+  --bqd-tone-border: var(--bqd-line);
+  --bqd-tone-pill-bg: var(--bqd-panel-2);
+  --bqd-tone-ink: var(--bqd-muted);
+}
+
+.bqd-tone-pink { --bqd-tone: var(--bqd-tone-pink); }
+.bqd-tone-emerald { --bqd-tone: var(--bqd-tone-emerald); }
+.bqd-tone-indigo { --bqd-tone: var(--bqd-tone-indigo); }
+.bqd-tone-amber { --bqd-tone: var(--bqd-tone-amber); }
+.bqd-tone-rose { --bqd-tone: var(--bqd-tone-rose); }
+
+.bqd-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  max-width: 100%;
+  padding: 0.12rem 0.5rem;
+  border: 1px solid var(--bqd-tone-border);
+  border-radius: 999px;
+  background: var(--bqd-tone-pill-bg);
+  color: var(--bqd-tone-ink);
+  font-family: var(--bqd-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.bqd-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--bqd-tone);
+}
+
+/* Dotted-grid diagram frame and query container shared by all diagram blocks. */
+.bqd-frame {
+  container-type: inline-size;
+  container-name: bqd;
+  padding: 1.25rem 1.35rem;
+  border: 1px solid var(--bqd-line);
+  border-radius: var(--bqd-radius);
+  background:
+    radial-gradient(circle at 1px 1px, var(--bqd-dot) 1px, transparent 0) 0 0 / 18px 18px,
+    var(--bqd-canvas);
+}
+
+.bqd-frame-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.65rem 1rem;
+  padding-bottom: 0.9rem;
+  border-bottom: 1px solid var(--bqd-line);
+}
+
+.bqd-frame-titles { display: flex; flex-direction: column; gap: 0.2rem; min-width: 0; }
+.bqd-eyebrow {
+  color: var(--bqd-accent);
+  font-family: var(--bqd-mono);
+  font-size: 0.72rem;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  line-height: 1.3;
+}
+.bqd-title { margin: 0; color: var(--bqd-ink); font-size: 1rem; font-weight: 650; letter-spacing: -0.015em; line-height: 1.3; }
+.bqd-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin: 0; padding: 0; list-style: none; }
+.bqd-legend > li { margin: 0; }
+.bqd-frame-body { margin-top: 1.05rem; min-width: 0; }
+.bqd-caption {
+  margin: 1rem 0 0;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--bqd-line);
+  color: var(--bqd-muted);
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+
+/* TldrCard (global rules so slotted MDX markup inherits consistent typography). */
+.bqd-tldr {
+  container-type: inline-size;
+  container-name: bqd;
+  padding: 1rem 1.2rem;
+  border: 1px solid var(--bqd-line);
+  border-left: 3px solid var(--bqd-accent);
+  border-radius: var(--bqd-radius);
+  background: color-mix(in srgb, var(--bqd-accent) 6%, var(--bqd-panel));
+}
+
+.bqd-tldr-head {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0 0 0.6rem;
+  color: var(--bqd-ink);
+  font-family: var(--bqd-mono);
+  font-size: 0.76rem;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.bqd-tldr-dot { width: 7px; height: 7px; border-radius: 999px; background: var(--bqd-accent); }
+.bqd-tldr-list,
+.bqd-tldr-slot ul {
+  margin: 0;
+  padding-left: 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  font-size: 0.92rem;
+  line-height: 1.55;
+  color: var(--bqd-body);
+}
+.bqd-tldr-list li,
+.bqd-tldr-slot li { margin: 0; }
+.bqd-tldr-list li::marker,
+.bqd-tldr-slot li::marker { color: var(--bqd-accent); }
+.bqd-tldr-slot p { margin: 0; font-size: 0.92rem; line-height: 1.55; color: var(--bqd-body); }
+.bqd-tldr-slot p + p,
+.bqd-tldr-slot p + ul,
+.bqd-tldr-slot ul + p,
+.bqd-tldr-list + .bqd-tldr-slot { margin-top: 0.5rem; }
+.bqd-tldr strong { color: var(--bqd-ink); font-weight: 620; }
+
+@media (max-width: 30rem) {
+  .bqd-frame { padding: 0.95rem 0.9rem; }
+  .bqd-tldr { padding: 0.9rem 1rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bqd,
+  .bqd * {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

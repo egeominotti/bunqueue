@@ -1,6 +1,6 @@
 ---
 title: 'bunqueue FAQ: Bun Job Queue Questions Answered'
-description: 'Common questions about bunqueue answered: SQLite, PostgreSQL 16–18 multi-broker mode, embedded vs server, performance, retries, scaling, backups, and migration.'
+description: 'Common questions about bunqueue answered: SQLite, PostgreSQL 16-19 multi-broker mode, embedded vs server, performance, retries, scaling, backups, and migration.'
 head:
   - tag: meta
     attrs:
@@ -8,331 +8,138 @@ head:
       content: https://bunqueue.dev/og/faq.png
 ---
 
-import { Tabs, TabItem } from '@astrojs/starlight/components';
-
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">reference · faq</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Asked, <em>answered.</em></h1>
-  <p class="bq-hero-sub">One-paragraph answers on storage, modes, performance, retries, scaling and migration. If your question is not here, GitHub Discussions is the next stop.</p>
+  <p class="bq-hero-sub">Short, direct answers on storage, modes, performance, retries, scaling, workflows, and migration. Looking for an error message? Jump to <a href="/troubleshooting/">Troubleshooting</a>.</p>
 </div>
-
-Short answers to the questions people actually ask. Each answer links to the page that owns the topic.
 
 ## Basics
 
 ### What is bunqueue?
 
-bunqueue is a job queue for Bun: you push jobs (units of work, like "send this email") onto a named queue, and workers pull and process them with retries, priorities, and scheduling. It uses memory/SQLite by default and offers an optional PostgreSQL 16–18 server backend for multiple brokers; 18.6 is recommended. Its API is compatible with BullMQ, so migration is mostly an import change. Start with the [quickstart](/guide/quickstart/).
+bunqueue is a free, MIT-licensed job queue powered by Bun: producers push JSON jobs onto named queues, and workers process them with retries, priorities, delays, cron schedules, and dead letter handling. It uses memory or one-file SQLite by default and offers an optional PostgreSQL 16-19 server backend for multi-broker fleets (19.0 recommended). Its API is compatible with BullMQ. Start with the [Quick Start](/guide/quickstart/).
 
 ### Why SQLite instead of Redis?
 
-For the default deployment it means one less server. There is nothing to install or monitor, and backup is one safe SQLite snapshot (or the built-in [S3 backup](/guide/backup/)). Bun's native SQLite bindings keep the hot path synchronous; see the [comparison](/guide/comparison/). When brokers themselves must scale horizontally, select the separate PostgreSQL backend instead.
+For default single-node deployments, SQLite removes an entire external service to install, monitor, and patch. Backups are a single snapshot or built-in [S3 backup](/guide/backup/), and Bun's native SQLite bindings keep local reads and writes fast. When brokers themselves must scale horizontally, switch server storage to PostgreSQL 16-19 (19.0 recommended). See [bunqueue vs BullMQ](/guide/comparison/).
 
-### Does it run on Node.js?
+### Does it run on Node.js or other languages?
 
-The server is Bun-only (`bun:sqlite`, `Bun.serve`, `Bun.listen` do not exist in Node), but your producers and workers run anywhere: official SDKs exist for [TypeScript (Node.js, Deno, Bun, Cloudflare Workers), Python, PHP, Go, Rust and Elixir](/guide/sdks/), all speaking the same TCP protocol.
+The broker and embedded runtime require Bun (for `bun:sqlite`, `Bun.serve`, and `Bun.listen`), but producers and workers run anywhere. Official TCP SDKs ship for [TypeScript (Node.js, Deno, Bun, Cloudflare Workers), Python, PHP, Go, Rust, and Elixir](/guide/sdks/).
 
-`bunqueue-client` builds its default API from the same TypeScript sources as
-`bunqueue/client`, including Queue, Worker, QueueEvents, QueueGroup, FlowProducer,
-and Simple Mode. On Node.js and Deno, use `embedded: false`, nested `connection`
-options, and the `Async` queue methods for remote reads and mutations. The
-historical SDK API remains available explicitly from `bunqueue-client/legacy`.
+`bunqueue-client` shares the same TypeScript API as `bunqueue/client` (including `Queue`, `Worker`, `QueueEvents`, `FlowProducer`, and Simple Mode). On Node.js and Deno, pass `embedded: false` with `connection` options and await the `*Async` queue methods.
 
-### What are the requirements?
+### What are the requirements and install size?
 
-Bun 1.4.0 or newer (enforced via the package `engines` field) on macOS, Linux, or Windows. An SSD helps write throughput. Install steps are on the [installation page](/guide/installation/).
-
-### How heavy is the install?
-
-One runtime dependency: `msgpackr` for the MessagePack wire and persistence formats. Cron parsing uses Bun's native `Bun.cron.parse()`. The MCP SDK is an optional peer dependency: only install `@modelcontextprotocol/sdk` if you use the [MCP server](/guide/mcp/), the launcher tells you if it is missing. Queue and Worker users never need it.
+The package server and embedded runtime require Bun 1.4.0+ on macOS, Linux, or Windows; standalone binaries and Docker images bundle the runtime for you. The package has **one** runtime dependency (`msgpackr`). Cron parsing uses Bun's native `Bun.cron.parse()`. `@modelcontextprotocol/sdk` is an optional peer dependency needed only if you launch the [MCP server](/guide/mcp/). See [Installation](/guide/installation/).
 
 ## Modes and storage
 
 ### What is the difference between embedded and server mode?
 
-Embedded mode (`new Queue('q', { embedded: true })`) runs the queue inside your process with memory/SQLite. Server mode runs `bunqueue start` and clients connect over TCP. A server may use memory/SQLite with one broker or PostgreSQL 16–18 with multiple brokers. Pick one backend per deployment; the same SQLite file must never be opened by two processes at once.
+Embedded mode (`{ embedded: true }`) runs the queue inside your Bun process with memory or one-file SQLite. Server mode runs `bunqueue start` as a standalone service and connects clients over TCP port `6789`. A server runs either one SQLite broker or multiple active brokers on PostgreSQL 16-19 (19.0 recommended). Never open the same SQLite file from two processes at once.
 
 ### Where is my data stored?
 
-Nowhere, unless you say so. Without a data path or PostgreSQL URL, jobs are held in memory and lost on restart. Set `dataPath` in embedded mode, a SQLite data-path variable/flag for one server, or `BUNQUEUE_POSTGRES_URL` plus the PostgreSQL driver for a multi-broker server:
+Nowhere unless you configure storage. Without `dataPath` or a PostgreSQL URL, jobs live in memory and clear on restart. Pass `dataPath` in embedded mode, `--data-path` (or `BUNQUEUE_DATA_PATH`) for a single SQLite server, or `BUNQUEUE_STORAGE_DRIVER=postgres` with `BUNQUEUE_POSTGRES_URL` for PostgreSQL multi-broker mode:
 
 ```bash
 BUNQUEUE_DATA_PATH=./data/production.db bunqueue start
 
-# or, in standalone multi-broker mode
+# Multi-broker PostgreSQL 16-19 (19.0 recommended)
 BUNQUEUE_STORAGE_DRIVER=postgres \
 BUNQUEUE_POSTGRES_URL='postgres://bunqueue:secret@postgres:5432/bunqueue' \
+BUNQUEUE_BROKER_ID=broker-a \
 bunqueue start
 ```
 
 ### How does persistence work?
 
-Jobs are written to SQLite in WAL mode (write-ahead logging, a journal that lets
-reads and writes overlap). By default writes use a typical 10 ms flush interval;
-stalls or retries can keep them buffered longer. If that process-crash exposure is unacceptable for a job, add
-it with `{ durable: true }` to commit before `add()` returns. This closes
-bunqueue's application buffer; power-loss durability still depends on SQLite's
-host, filesystem, and storage. Current native
-evidence measures public on-disk `addBulk` and sequential durable adds as
-separate workloads; see [benchmarks](/guide/benchmarks/) rather than comparing
-one rounded headline.
+SQLite runs in WAL mode with a typical 10 ms write buffer for high throughput. For critical jobs that must commit before `add()` resolves, pass `{ durable: true }`. In PostgreSQL mode, every mutation is transactional directly in PostgreSQL, competing brokers claim rows with `SKIP LOCKED`, and database-clock leases fence stale completions. See [Storage Backends](/guide/databases/).
 
-In PostgreSQL mode, PostgreSQL is authoritative and each mutation is
-transactional. Competing brokers claim with row locks and `SKIP LOCKED`; opaque
-database-clock leases fence stale ACK/FAIL attempts. SQLite buffering and its
-published performance figures do not apply to that backend.
+### Can I use PostgreSQL or MySQL instead of SQLite?
 
-### Can I use PostgreSQL or MySQL instead?
-
-PostgreSQL **16–18 is supported in standalone server mode** and allows multiple
-active bunqueue brokers to share one database/namespace; 18.6 is pinned and
-recommended. SQLite remains the default and the only persistent embedded
-backend. MySQL is not supported. See [storage backends](/guide/databases/) for
-configuration and boundaries.
+**PostgreSQL 16-19 is supported in standalone server mode** (19.0 recommended) so multiple active brokers can share one database and namespace. SQLite remains the default and the only persistent embedded backend. MySQL is not supported.
 
 ### How do I back up and restore?
 
-For SQLite, enable the built-in S3 backup (`S3_BACKUP_ENABLED=1` plus bucket and credentials) or take a safe SQLite snapshot. Restore with `bunqueue backup list` and `bunqueue backup restore <key> --force`. For PostgreSQL, use your database provider's backup and point-in-time-recovery tooling; bunqueue's S3 command does not snapshot PostgreSQL. Full SQLite guide: [backup](/guide/backup/).
+For SQLite, enable built-in S3 snapshots (`S3_BACKUP_ENABLED=1`) or copy a safe SQLite backup, and restore with `bunqueue backup list` and `bunqueue backup restore <key> --force`. See [S3 Backup](/guide/backup/). For PostgreSQL, use your database's native backup and point-in-time recovery (PITR) tooling.
 
 ## Performance
 
 ### How fast is it?
 
-The current native campaign measured a **186,384 jobs/s median** for public
-on-disk Embedded `addBulk`, **158,779 jobs/s** for TCP `PUSHB`, and **60,835 / 27,191
-ops/s** for sequential durable Embedded/TCP adds. These are different workloads,
-not one interchangeable throughput number. Dated distributions, integrity
-totals, and methodology live on the [benchmarks page](/guide/benchmarks/).
+Native benchmarks measured a **186,384 jobs/s median** for on-disk embedded `addBulk`, **158,779 jobs/s** for TCP `PUSHB`, and **60,835 / 27,191 ops/s** for sequential durable embedded/TCP adds. Full distributions and pinned-core BullMQ comparisons live on [Benchmarks](/guide/benchmarks/) and [Benchmark vs BullMQ](/guide/bullmq-benchmark/).
 
 ### How do I get more throughput?
 
-Three knobs, in order of impact: raise worker `concurrency` (parallel jobs per worker), batch your inserts with `queue.addBulk(jobs)` (one round-trip for many jobs), and raise the worker's `batchSize` so it pulls and acknowledges jobs in batches. In TCP mode, concurrent `queue.add()` calls are also auto-batched for you by default. See [worker options](/guide/worker/).
+Three levers in order of impact: raise worker `concurrency`, batch inserts with `queue.addBulk(jobs)` (TCP mode also auto-batches concurrent `add()` calls by default), and increase worker `batchSize` so pulls and acknowledgements batch together. See [Worker Guide](/guide/worker/).
 
-## Jobs and retries
+## Jobs, retries, and reliability
 
 ### How does deduplication work?
 
-Pass a `jobId` to return the unfinished generation while its ownership is
-retained. Memory/SQLite use a bounded cache (50,000 IDs by default); after
-eviction, a re-add is not guaranteed to preserve the original live job.
-PostgreSQL checks live identity in the database. After completion or DLQ, the
-ID may create a fresh job. See [Custom-ID limits](/guide/queue/deduplication/#custom-id-limits)
-and keep webhook/payment effects idempotent in your application:
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
+Pass a `jobId` to return the active or waiting job instead of creating a duplicate:
 
 ```typescript
-await queue.add('charge', data, { jobId: `order-${orderId}` }); // retained-ownership dedup; see limits above
+await queue.add('charge', data, { jobId: `order-${orderId}` });
 ```
 
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-await queue.add('charge', data, { jobId: `order-${orderId}` }); // retained-ownership dedup; see limits above
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-queue.add("charge", data, job_id=f"order-{order_id}")  # retained-ownership dedup; see limits above
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-```php
-$queue->add('charge', $data, ['jobId' => "order-{$orderId}"]); // retained-ownership dedup; see limits above
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-queue.Add("charge", data, bunqueue.JobOptions{"jobId": "order-" + orderID}) // retained-ownership dedup; see limits above
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-```rust
-// Retained-ownership dedup; see limits above
-queue.add("charge", data, JobOptions {
-    job_id: Some(format!("order-{order_id}")),
-    ..Default::default()
-})?;
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-# Retained-ownership dedup; see limits above
-{:ok, _job} = Bunqueue.Queue.add(queue, "charge", data, jobId: "order-#{order_id}")
-```
-
-</TabItem>
-</Tabs>
+Memory and SQLite track custom IDs in a bounded cache (50,000 IDs by default); PostgreSQL enforces live identity in the database. Once a job completes or enters the DLQ, its ID may be reused. Always keep external effects (payments, webhooks) idempotent in your app. See [Deduplication](/guide/queue/deduplication/) and [SDK Guide](/guide/sdks/) for other languages.
 
 ### How do retries and backoff work?
 
-`attempts` sets the maximum tries, `backoff` sets the wait between them. A plain number means exponential backoff (waits roughly double each retry: ~2s, ~4s, ~8s with a 1000ms base); the object form `{ type: 'fixed' | 'exponential', delay }` matches BullMQ. All delays get automatic jitter, a small random spread so thousands of failed jobs do not retry in the same instant, and are capped at 1 hour by default; add `maxDelay` to the object form (`{ type: 'exponential', delay: 1000, maxDelay: 30000 }`) to set a different cap per job.
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
+Set `attempts` for maximum tries and `backoff` for the wait between retries (`backoff: 1000` means jittered exponential delays of ~2s, ~4s, ~8s, capped at 1 hour by default; object form `{ type: 'fixed' | 'exponential', delay, maxDelay }` matches BullMQ):
 
 ```typescript
 await queue.add('task', data, { attempts: 5, backoff: 1000 });
 ```
 
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-await queue.add('task', data, { attempts: 5, backoff: 1000 });
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-queue.add("task", data, attempts=5, backoff=1000)
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-```php
-$queue->add('task', $data, ['attempts' => 5, 'backoff' => 1000]);
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-queue.Add("task", data, bunqueue.JobOptions{"attempts": 5, "backoff": 1000})
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-```rust
-use bunqueue_client::{Backoff, JobOptions};
-
-queue.add("task", data, JobOptions {
-    attempts: Some(5),
-    backoff: Some(Backoff::Milliseconds(1000)),
-    ..Default::default()
-})?;
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-{:ok, _job} = Bunqueue.Queue.add(queue, "task", data, attempts: 5, backoff: 1000)
-```
-
-</TabItem>
-</Tabs>
+See [Errors & Retries](/guide/worker/errors/) for custom error classification and per-language examples in the [SDK Guide](/guide/sdks/).
 
 ### What happens when a worker crashes mid-job?
 
-Workers send heartbeats (periodic "still alive" pings). If one goes silent, stall detection marks its active jobs as stalled and requeues them. A job that stalls too many times goes to the dead letter queue instead of looping forever. See [stall detection](/guide/stall-detection/).
+Workers send periodic heartbeats. If a worker goes silent, stall detection marks its active jobs stalled and requeues them automatically. After `maxStalls`, the job moves to the DLQ instead of looping forever. See [Worker Reliability](/guide/worker/reliability/).
 
 ### What is the dead letter queue?
 
-The DLQ is the holding area for jobs that exhausted their retries, threw an unrecoverable error, or stalled too many times. Nothing is silently dropped: you can inspect entries, retry them (`await queue.retryDlqAsync()`), or purge them. It also supports auto-retry and expiration policies. See [DLQ](/guide/dlq/).
+The DLQ stores jobs that exhausted retries, threw an unrecoverable error, or exceeded `maxStalls`. Nothing is silently dropped: inspect entries, filter by failure reason, enable scheduled auto-retry, or replay manually with `await queue.retryDlqAsync()`. See [Dead Letter Queue](/guide/dlq/).
 
 ### Can I control processing order?
 
-FIFO (first in, first out) is the default for jobs of equal priority, so ordered processing needs no options. Use `{ priority: 10 }` to jump the line (higher runs sooner), or `{ lifo: true }` for the newest-first LIFO partition. At equal numeric priority, LIFO jobs run ahead of FIFO jobs; FIFO entries retain oldest-first order within their partition.
+FIFO is the default at equal priority. Set higher `priority` values to jump ahead, or pass `{ lifo: true }` for newest-first processing (at equal priority, LIFO runs ahead of FIFO). For multi-tenant fairness, use [Job Groups](/guide/queue/groups/).
 
 ## Scaling and production
 
-### Can I run multiple workers?
+### Can I run multiple workers and multiple brokers?
 
-Yes. Any number of worker processes can connect over TCP and share queues. With
-SQLite the queue broker stays single while workers multiply. With PostgreSQL
-16–18, both workers and bunqueue broker processes can multiply; 18.6 is recommended.
-
-### Does bunqueue support multiple brokers or high availability?
-
-Yes, when server mode uses PostgreSQL 16–18; 18.6 is recommended. Brokers share authoritative rows,
-leases, limits, cron/worker state, and durable events; a stale broker cannot
-finalize a lease recovered elsewhere. Database availability, routing, backup,
-and failover remain operator responsibilities. SQLite mode deliberately stays
-single-broker. This is not a multi-region consensus layer; see
-[storage backends](/guide/databases/) and [deployment](/guide/deployment/).
+Yes. Any number of worker processes can connect over TCP to a single SQLite broker. When you also need multiple active brokers for high availability, configure server mode with PostgreSQL 16-19 (19.0 recommended): brokers share authoritative rows, leases, limits, cron state, and events. Database HA, load balancing, and backups remain operator responsibilities. See [Deployment Guide](/guide/deployment/).
 
 ### Is bunqueue production-ready?
 
-Yes. Retries with backoff, stall detection, a dead letter queue, rate limiting,
-native TLS, and Prometheus metrics are built in. SQLite mode also includes S3
-snapshots; PostgreSQL deployments use their database's backup and PITR tooling.
-The [production guide](/guide/production/) covers deployment, sizing, and
-operations.
+Yes. Retries with jittered backoff, stall recovery, DLQ, rate limiting, native TLS with `SIGHUP` certificate reload, Prometheus metrics, and S3 backups (SQLite) are built in. See [Production Readiness](/guide/production/) and [Security](/security/).
 
-## Migration
+## Migration and workflows
 
-### Can I migrate from BullMQ?
+### Can I migrate from BullMQ or another queue?
 
-Yes, and it is usually small: change the import to `bunqueue/client`, delete the Redis connection, add `embedded: true` (or a TCP `connection`). `Queue`, `Worker`, `QueueEvents`, `FlowProducer`, job options, and events keep the same shapes. The real differences (backoff shorthand, `repeat.cron` renamed to `pattern`, boolean-only `removeOnComplete`) are listed in the [migration guide](/guide/migration/).
+For BullMQ, swap the import to `bunqueue/client` (or `bunqueue-client`), remove Redis connection config, and check the four small behavioral differences in the [Migration Guide](/guide/migration/). From other queues, export your jobs as JSON and import them with `queue.addBulk()`.
 
-### Can I migrate from other queues?
+### When should I use the Workflow Engine instead of FlowProducer?
 
-There is no importer, but the job format is plain JSON. Export your jobs and bulk-insert them:
-
-```typescript
-await queue.addBulk(
-  oldJobs.map((j) => ({
-    name: j.type,
-    data: j.payload,
-    opts: { priority: j.priority },
-  }))
-);
-```
-
-## Workflows
-
-### What is the Workflow Engine, and when do I use it over FlowProducer?
-
-`FlowProducer` builds parent-child job trees: fan out children, run the parent when they finish. The Workflow Engine is a step-by-step orchestrator for business processes: ordered steps with per-step retry, conditional branching, parallel blocks, loops, saga compensation (automatic rollback of completed steps when a later one fails), and `waitFor` signals for human approval. Use FlowProducer for job dependency graphs, Workflow for processes with rollback, branching, or human decisions. See [workflow](/guide/workflow/) and [flows](/guide/flow/).
+Use [`FlowProducer`](/guide/flow/) for queue-native parent-child dependency DAGs (fan out children, then run the parent with child outputs). Use the [Workflow Engine](/guide/workflow/) for multi-step business processes that need conditional branching, loops, automatic saga rollback on failure, or `waitFor()` human approval signals.
 
 ### Do workflows survive restarts?
 
-Yes, when the `Engine` has a persistent `dataPath`. Its execution state (current
-step, step results, received signals) lives in that local SQLite file, so
-`recover()` can resume it after a restart. Without `dataPath`, the workflow store
-is in memory and does not survive process exit. The Engine can enqueue work
-through embedded, TCP, or PostgreSQL-backed bunqueue servers, but PostgreSQL does
-not replace this separate local workflow store.
+Yes, when the `Engine` is configured with a persistent `dataPath`. Workflow execution state lives in that local SQLite file and resumes via `recover()`. Without `dataPath`, workflow state stays in memory.
 
-## Troubleshooting
+### How can I contribute or get help?
 
-### "SQLITE_BUSY: database is locked"
-
-Two processes are writing to the same SQLite file. Run exactly one embedded instance per file, or switch to server mode so all processes go through one server. More cases in [troubleshooting](/troubleshooting/).
-
-### "Job not found"
-
-The job was already removed: it completed with `removeOnComplete: true`, failed with `removeOnFail: true`, or was deleted manually. Completed-job records are also bounded in memory, so very old results eventually age out. For a job removed on completion, `waitUntilFinished()` still gets the result for a short time after the job completed (60 seconds and the last 1,000 such jobs by default, kept in memory only; see `removedResultRetentionMs` in [Server configuration](/guide/configuration/)); `getJob()` and `getJobState()` already report it as gone.
-
-### High memory usage
-
-Usually accumulation: completed jobs kept around, a growing DLQ, or oversized job payloads (keep payloads small, store big blobs elsewhere and pass a reference). Add jobs with `removeOnComplete: true`, purge the DLQ periodically (`await queue.purgeDlqAsync()`), and clean old jobs with `await queue.cleanAsync(3600000, 1000, 'completed')` (grace period in ms, max jobs to remove). These async methods work in embedded and TCP modes.
-
-## Contributing
-
-### How can I contribute?
-
-Report bugs on [GitHub Issues](https://github.com/egeominotti/bunqueue/issues), propose features in [Discussions](https://github.com/egeominotti/bunqueue/discussions), or send a PR. To develop locally: clone the repo, `bun install`, `bun test`.
+Report bugs on [GitHub Issues](https://github.com/egeominotti/bunqueue/issues), ask questions in [Discussions](https://github.com/egeominotti/bunqueue/discussions), or read the [Contributing Guide](/contributing/). For runtime errors like `SQLITE_BUSY`, `Command timeout`, or high memory usage, see [Troubleshooting](/troubleshooting/).
 
 :::tip[Related]
-
-- [Troubleshooting](/troubleshooting/), debug common issues
-- [Quickstart](/guide/quickstart/), first queue in two minutes
-- [bunqueue vs BullMQ](/guide/comparison/), features and honest benchmarks
-  :::
+- [Troubleshooting](/troubleshooting/): fast fixes for common errors
+- [Quick Start](/guide/quickstart/): run your first queue in one minute
+- [bunqueue vs BullMQ](/guide/comparison/): features and honest benchmarks
+:::

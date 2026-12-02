@@ -1,0 +1,36 @@
+---
+import '../../styles/docs-diagrams.css';
+
+export interface Props {
+  title?: string;
+  items?: string[];
+}
+
+const { title = 'In 30 seconds', items = [] } = Astro.props;
+const hasSlot = Astro.slots.has('default');
+---
+
+<aside class="bqd bqd-tldr not-content" aria-label={title}>
+  <p class="bqd-tldr-head">
+    <span class="bqd-tldr-dot" aria-hidden="true"></span>
+    <span>{title}</span>
+  </p>
+
+  {
+    items.length > 0 && (
+      <ul class="bqd-tldr-list">
+        {items.map((item) => (
+          <li>{item}</li>
+        ))}
+      </ul>
+    )
+  }
+
+  {
+    hasSlot && (
+      <div class="bqd-tldr-slot">
+        <slot />
+      </div>
+    )
+  }
+</aside>

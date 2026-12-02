@@ -1,6 +1,6 @@
 ---
 title: 'Security: Authentication, TLS & Hardening'
-description: 'The bunqueue security model: token authentication, native TLS, network isolation, abuse protection and how to report a vulnerability.'
+description: 'The bunqueue security model: network trust boundaries, token authentication, native TLS, abuse protection, data protection, and vulnerability reporting.'
 head:
   - tag: meta
     attrs:
@@ -8,303 +8,141 @@ head:
       content: https://bunqueue.dev/og/security.png
 ---
 
-import { Tabs, TabItem } from '@astrojs/starlight/components';
+import TldrCard from '@components/diagrams/TldrCard.astro';
+import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">reference · security</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Security, hardened by <em>default.</em></h1>
-  <p class="bq-hero-sub">The bunqueue security model: the defaults you get out of the box, the controls available to harden a deployment, and how to report vulnerabilities. Every statement on this page reflects the current codebase.</p>
+  <p class="bq-hero-sub">The bunqueue trust model, transport and token controls, built-in abuse limits, data protection practices, and private vulnerability reporting.</p>
 </div>
+
+<TldrCard
+  title="Security baseline"
+  items={[
+    'Always set AUTH_TOKENS, bind HOST to loopback or a private interface, and enable native TLS before exposing a broker.',
+    'One SQLite broker or PostgreSQL namespace is one trust domain: any authenticated client can access all queues in that instance.',
+    'Report vulnerabilities privately to founder@bunqueue.dev or GitHub Security Advisories (3 business-day acknowledgement).',
+  ]}
+/>
+
+## Network trust boundary
+
+<ArchDiagram
+  eyebrow="security architecture"
+  title="Listeners, auth boundaries, and storage isolation"
+  caption="TCP :6789 and HTTP :6790 share AUTH_TOKENS and native TLS. Health probes stay public; /prometheus is gated when METRICS_AUTH=true."
+  connectors={['Auth + Native TLS', 'Local disk / TLS SQL']}
+  zones={[
+    {
+      label: 'Clients & Operators',
+      sub: 'Untrusted / internal network',
+      tone: 'indigo',
+      nodes: [
+        { title: 'SDK Producers & Workers', badge: 'TCP :6789', sub: 'Must send AUTH token as first command over TLS' },
+        { title: 'Orchestrator Probes', badge: 'HTTP :6790', sub: 'Public: /health, /healthz, /live, /ready' },
+        { title: 'REST, Dashboard & Metrics', badge: 'Bearer', sub: '/api/*, /stats, /gc, /heapstats (+ /prometheus if METRICS_AUTH=true)' },
+      ],
+    },
+    {
+      label: 'bunqueue Broker',
+      sub: 'Single trust domain',
+      tone: 'pink',
+      nodes: [
+        { title: 'Auth & Wire Guards', badge: '64 MiB cap', highlight: true, sub: 'Token check, 10k req/60s rate limit, input validation' },
+        { title: 'Queue Engine', sub: 'Error redaction strips SQL/driver internals; prefixKey for soft org isolation' },
+      ],
+    },
+    {
+      label: 'Storage Layer',
+      sub: 'Encrypted at rest',
+      tone: 'emerald',
+      nodes: [
+        { title: 'SQLite (single broker)', sub: 'chmod 600 on .db/-wal/-shm, encrypted volume, S3 SSE backups' },
+        { title: 'PostgreSQL 16-19', sub: 'Verified TLS, secret-managed URL, least-privilege role, DB PITR' },
+      ],
+    },
+  ]}
+/>
+
+For strict multi-tenant isolation, run one broker instance (or PostgreSQL namespace) per tenant. `prefixKey` provides organizational namespacing, not an adversarial boundary.
 
 ## Reporting vulnerabilities
 
-**Do not open a public issue for security vulnerabilities.**
+**Do not open a public GitHub issue for security vulnerabilities.** Report privately through either channel:
 
-Report privately through either channel:
+- **Email:** `founder@bunqueue.dev` with subject `[SECURITY] bunqueue: <short summary>`
+- **GitHub:** open the [Security tab](https://github.com/egeominotti/bunqueue/security) and choose **Report a vulnerability**
 
-- Email: **founder@bunqueue.dev**, with the subject
-  `[SECURITY] bunqueue: <short summary>`
-- GitHub private vulnerability reporting: open the
-  [Security tab](https://github.com/egeominotti/bunqueue/security) and select
-  "Report a vulnerability"
-
-You will receive an acknowledgement within 3 business days. Fixes ship as patch
-releases and are announced through GitHub Security Advisories and the npm
-advisory database.
-
-## Security model
-
-A bunqueue server exposes two listeners: the TCP protocol on port 6789, used
-by every client SDK, and the HTTP API on port 6790, used for health,
-metrics, dashboards and the REST surface. Both listeners share the same
-token and TLS configuration, with explicit public health and metrics exceptions
-described below. Each broker is one process, and a shared
-SQLite server or PostgreSQL namespace is one trust domain: any authenticated
-client can operate on any queue.
-Multi tenant isolation, when required, is achieved by running one instance
-per tenant, or by namespacing queues with `prefixKey` where the boundary is
-organizational rather than adversarial.
+We acknowledge reports within 3 business days and ship fixes as patch releases announced via GitHub and npm Security Advisories.
 
 ## Authentication
 
-Authentication is token based and disabled until you configure it. When
-`AUTH_TOKENS` is set, every TCP connection must authenticate as its first
-command. HTTP API and debug requests require the bearer token, including `/gc`
-and `/heapstats`. The orchestrator probes `/health`, `/healthz`, `/live`, and
-`/ready` intentionally remain public. `/prometheus` is public by default and
-requires the same bearer token only when `METRICS_AUTH=true`; that setting with
-an empty token set fails closed.
+Token authentication is disabled until `AUTH_TOKENS` is configured. Once set, every TCP client must authenticate first and every HTTP API/debug endpoint (`/stats`, `/api/*`, `/gc`, `/heapstats`) requires `Authorization: Bearer <token>`. Orchestrator probes (`/health`, `/healthz`, `/live`, `/ready`) stay public. Setting `METRICS_AUTH=true` gates `/prometheus` behind the same token and fails closed (`503`) if `AUTH_TOKENS` is empty.
 
 ```bash
-AUTH_TOKENS=$(openssl rand -hex 32) bunqueue start
+# Comma-separated tokens allow zero-downtime rotation: add new -> roll clients -> remove old
+AUTH_TOKENS=$(openssl rand -hex 32) METRICS_AUTH=true bunqueue start
 ```
 
-Or through the [configuration file](/guide/configuration/):
-
 ```typescript
-// bunqueue.config.ts
-import { defineConfig } from 'bunqueue';
-
-export default defineConfig({
-  auth: { tokens: [process.env.AUTH_TOKEN!] },
-});
-```
-
-Clients pass the token in their connection options, identically across
-languages:
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-```typescript
-import { Queue } from 'bunqueue/client';
+import { Queue } from 'bunqueue/client'; // or 'bunqueue-client'
 
 const queue = new Queue('emails', {
-  connection: { host: 'q.internal', token: process.env.BUNQUEUE_TOKEN },
+  connection: { host: 'q.internal', port: 6789, token: process.env.BUNQUEUE_TOKEN },
 });
 ```
 
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-import { Queue } from 'bunqueue-client';
-
-const queue = new Queue('emails', {
-  connection: { host: 'q.internal', token: process.env.BUNQUEUE_TOKEN },
-});
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-queue = Queue("emails", host="q.internal", token=os.environ["BUNQUEUE_TOKEN"])
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-```php
-$queue = new Queue('emails', [
-    'host' => 'q.internal',
-    'token' => getenv('BUNQUEUE_TOKEN'),
-]);
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-queue := bunqueue.NewQueue("emails", bunqueue.Options{
-    Host:  "q.internal",
-    Token: os.Getenv("BUNQUEUE_TOKEN"),
-})
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-```rust
-use bunqueue_client::{ConnectionOptions, Queue};
-
-let queue = Queue::new("emails", ConnectionOptions {
-    host: "q.internal".into(),
-    token: std::env::var("BUNQUEUE_TOKEN").ok(),
-    ..Default::default()
-});
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-queue =
-  Bunqueue.queue("emails",
-    host: "q.internal",
-    token: System.fetch_env!("BUNQUEUE_TOKEN")
-  )
-```
-
-</TabItem>
-</Tabs>
-
-Multiple tokens are supported (`AUTH_TOKENS=token1,token2`), which enables
-zero downtime rotation: add the new token, roll clients over, remove the old
-one. `/prometheus` can additionally be gated with `METRICS_AUTH=true`.
+You can also define `auth: { tokens: [...] }` in [`bunqueue.config.ts`](/guide/configuration/). All six official SDKs accept the same `token` connection option (see [SDK Guide](/guide/sdks/)).
 
 ## Transport security
 
-Three options, in order of preference for typical deployments:
+1. **Native TLS (recommended):** set `TLS_CERT_FILE` and `TLS_KEY_FILE` to enable TLS on both TCP and HTTP listeners (setting only one fails startup). Send `SIGHUP` to hot-reload renewed certificates without dropping connections; invalid pairs are rejected cleanly. Clients verify system CAs by default or accept `tls: { caFile }`. See [Native TLS](/guide/tls/).
+2. **HTTP Unix domain socket:** on same-host setups, use `HTTP_SOCKET_PATH=/run/bunqueue/http.sock HOST=127.0.0.1` so HTTP access relies on filesystem permissions while TCP stays on loopback.
+3. **Reverse proxy:** terminate TLS in front of localhost-bound HTTP with nginx or Caddy.
 
-1. **Native TLS on both listeners.** Provide a certificate and key and both
-   the TCP protocol and the HTTP API serve TLS directly, no proxy required.
-   Partial configuration (one variable without the other) is a startup
-   error, not a silent downgrade.
+## Network defaults and abuse protection
 
-   ```bash
-   TLS_CERT_FILE=./cert.pem TLS_KEY_FILE=./key.pem bunqueue start
-   ```
+Review defaults before binding beyond localhost:
 
-   Clients verify against system certificate authorities by default and
-   accept a custom CA bundle (`tls: { caFile: './ca.pem' }`). Disabling
-   verification is possible for development only. A renewed certificate is
-   picked up with `SIGHUP`, without a restart or dropped connections; a pair
-   that does not load is refused and the current one stays in use. See the
-   [TLS guide](/guide/tls/).
+| Setting | Default | Production recommendation |
+| --- | --- | --- |
+| `AUTH_TOKENS` | unset (no auth) | Always set; rotate with comma-separated tokens |
+| `HOST` | `0.0.0.0` | Bind `127.0.0.1` or a private interface |
+| TLS | disabled | Enable native TLS or terminate at a trusted proxy |
+| `CORS_ALLOW_ORIGIN` | unset (denied) | List exact dashboard origins only if browser access is needed |
+| `METRICS_AUTH` | `false` | Set `true` when metrics expose operational detail |
 
-2. **A Unix domain socket for the HTTP API** on same host deployments, where
-   access control reduces to filesystem permissions. The TCP protocol has no
-   Unix-socket support today (`TCP_SOCKET_PATH` is reserved but not applied),
-   so bind it to loopback:
+Built-in abuse and validation guards:
 
-   ```bash
-   HTTP_SOCKET_PATH=/run/bunqueue/http.sock HOST=127.0.0.1 bunqueue start
-   ```
+| Control | Behavior |
+| --- | --- |
+| **Protocol rate limit** | Sliding window: 10,000 requests per 60 s per client (`RATE_LIMIT_MAX_REQUESTS` / `RATE_LIMIT_WINDOW_MS`) |
+| **TCP frame cap** | 64 MiB hard cap rejected before allocation |
+| **Payload & name checks** | Safe queue-name charset, server-side option bounds, 10 MiB JSON wire admission cap (enforce app caps on job-data updates) |
+| **Webhook URL guard** | Allows only `http`/`https`; blocks localhost, loopback, private, link-local, and cloud metadata literals (pair with egress policy) |
+| **Error redaction** | Strips PostgreSQL SQLSTATE, driver, SQLite, and host diagnostics from wire/health errors (preserves actionable disk-full errors) |
 
-3. **A reverse proxy** (nginx, Caddy) terminating TLS in front of the HTTP
-   API, with the server bound to localhost.
+## Data protection and hardening checklist
 
-## Network exposure and defaults
-
-Defaults favor a working local setup. Review this table before exposing an
-instance beyond a trusted network:
-
-| Setting             | Default                                  | Production recommendation                                                                                     |
-| ------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `AUTH_TOKENS`       | unset, no authentication                 | Always set; rotate with multiple tokens                                                                       |
-| `HOST`              | `0.0.0.0`, all interfaces                | Bind to `127.0.0.1` or a private interface unless remote clients need direct access                           |
-| TLS                 | disabled                                 | Enable native TLS or terminate at a proxy                                                                     |
-| `CORS_ALLOW_ORIGIN` | unset, no cross origin access is granted | Set explicitly, and only to your dashboard origins, when a browser client needs the HTTP API                  |
-| `METRICS_AUTH`      | `false`, `/prometheus` is public         | Set `true` if metrics may leak operational detail; with no `AUTH_TOKENS`, `/prometheus` fails closed with 503 |
-| Protocol rate limit | 10,000 requests per 60 s per client      | Tune with `RATE_LIMIT_MAX_REQUESTS` / `RATE_LIMIT_WINDOW_MS`                                                  |
-
-## Abuse protection
-
-- **Protocol rate limiting.** A sliding window limiter caps requests per
-  client on the wire, 10,000 per 60 seconds by default, configurable via
-  environment variables.
-- **Frame size cap.** TCP frames are limited to 64 MiB; oversized frames are
-  rejected before allocation, preventing memory exhaustion.
-- **Per queue controls.** Rate limits and global concurrency caps can be set
-  per queue at runtime (`RateLimit`, `SetConcurrency`).
-- **Webhook URL validation.** Registration accepts only `http`/`https` and
-  rejects prohibited literal hostnames/IPs, including localhost, private,
-  loopback, link-local and cloud metadata targets. DNS resolution and redirect
-  destinations are not validated as an egress policy. Use trusted webhook
-  registrations and network egress controls.
-- **Input validation.** Queue names are restricted to a safe character set,
-  and numeric options are bounds checked server side. New wire admissions
-  validate JSON payloads against a 10 × 1024 × 1024 character limit; this is
-  not a universal in-memory byte cap. Job-data updates intentionally have no
-  size cap, so enforce payload limits in the application.
-- **Error redaction.** TCP/HTTP command failures preserve intended domain
-  messages, but PostgreSQL SQLSTATE, constraint, driver, host, SQLite, and
-  network diagnostics are replaced with a generic internal-server error. The
-  same rule applies to non-throwing storage status in health/readiness,
-  dashboards, MCP, and Cloud telemetry. SQLite disk-full keeps its actionable
-  message so operators can distinguish and remediate exhausted local storage.
-
-## Data protection
-
-- **At rest, SQLite.** Restrict the database to the service user (`chmod 600`)
-  and place it on an encrypted volume. The `-wal` and `-shm` sidecars live in
-  the same directory and require the same handling.
-- **At rest, PostgreSQL.** Use provider or volume encryption, require TLS with
-  certificate verification, keep the connection URL in a secret manager, and
-  grant the bunqueue role only the target database/schema privileges it needs.
-- **Backups.** SQLite S3 backups have no encryption option of their own; enable
-  default server-side encryption on the bucket and scope their IAM credentials
-  to one bucket. PostgreSQL mode does not use this snapshot flow:
-  configure and test normal database backups and point-in-time recovery.
-- **Job payloads.** Do not place secrets in job data. Store a reference and
-  resolve it inside the worker:
-
-  ```typescript
-  // Avoid
-  await queue.add('task', { apiKey: 'secret123' });
-
-  // Prefer
-  await queue.add('task', { secretRef: 'vault:api-key' });
-  ```
-
-- **Cloud telemetry.** When the optional bunqueue.io integration is enabled,
-  job payloads and remote commands are both enabled by default. Set
-  `BUNQUEUE_CLOUD_INCLUDE_JOB_DATA=false` for metadata-only telemetry and
-  `BUNQUEUE_CLOUD_REMOTE_COMMANDS=false` for a read-only connection. Specific
-  top-level fields can be redacted with `BUNQUEUE_CLOUD_REDACT_FIELDS`, and
-  outgoing events can be signed with `BUNQUEUE_CLOUD_SIGNING_SECRET`.
-
-## Hardening checklist
-
-SQLite-backed server example:
+- **SQLite at rest:** run as an unprivileged user, `chmod 600` the `.db` (plus `-wal` and `-shm`) on an encrypted volume, and enable bucket-level server-side encryption for [S3 backups](/guide/backup/).
+- **PostgreSQL at rest:** require verified TLS, load `BUNQUEUE_POSTGRES_URL` from a secret manager, use a least-privilege role, assign unique `BUNQUEUE_BROKER_ID` values, and rely on database-native backups and PITR.
+- **No secrets in job payloads:** pass references (`{ secretRef: 'vault:api-key' }`) and resolve them inside the worker.
+- **Cloud telemetry:** if bunqueue.io Cloud is enabled, lock down with `BUNQUEUE_CLOUD_INCLUDE_JOB_DATA=false`, `BUNQUEUE_CLOUD_REMOTE_COMMANDS=false`, `BUNQUEUE_CLOUD_REDACT_FIELDS`, and `BUNQUEUE_CLOUD_SIGNING_SECRET`.
 
 ```bash
 AUTH_TOKENS=$(openssl rand -hex 32) \
-TLS_CERT_FILE=/etc/bunqueue/cert.pem \
-TLS_KEY_FILE=/etc/bunqueue/key.pem \
-HOST=10.0.0.5 \
-CORS_ALLOW_ORIGIN=https://dashboard.example.com \
-METRICS_AUTH=true \
-BUNQUEUE_DATA_PATH=/data/bunq.db \
-BUNQUEUE_CLOUD_INCLUDE_JOB_DATA=false \
-BUNQUEUE_CLOUD_REMOTE_COMMANDS=false \
+TLS_CERT_FILE=/etc/bunqueue/cert.pem TLS_KEY_FILE=/etc/bunqueue/key.pem \
+HOST=10.0.0.5 METRICS_AUTH=true BUNQUEUE_DATA_PATH=/data/bunq.db \
 bunqueue start
 ```
 
-1. Set `AUTH_TOKENS`; never run an exposed instance unauthenticated.
-2. Enable TLS, natively or at a proxy; use Unix sockets when everything is
-   on one host.
-3. Bind `HOST` to the narrowest interface that still reaches your clients.
-4. Leave `CORS_ALLOW_ORIGIN` unset unless a browser client needs the HTTP
-   API; when it does, list the exact origins.
-5. If Cloud is enabled, explicitly disable job payload collection and remote
-   commands unless the deployment requires them.
-6. Gate `/prometheus` with `METRICS_AUTH=true` where metrics are sensitive.
-7. Run as an unprivileged user. For SQLite, `chmod 600` the data file and
-   encrypt its persistent volume; enable S3 backups with server-side
-   encryption where required.
-8. For PostgreSQL, inject `BUNQUEUE_POSTGRES_URL` from a secret manager, require
-   verified TLS, use a least-privilege database role, assign a unique
-   `BUNQUEUE_BROKER_ID` to every broker, and rely on database-native HA,
-   backups, and point-in-time recovery instead of the SQLite S3 snapshot flow.
-9. Monitor `/health`, watch authentication failures in the logs, and alert
-   on unusual job patterns.
-
 ## Supported versions
 
-Security fixes are released as patch versions of the latest minor release.
-The previous minor receives Critical and High fixes for 3 months after the
-next minor ships; older releases are not supported. Keep the server and the
-client SDKs (`bunqueue`, `bunqueue-client`) on the latest release. Updates are
-announced through GitHub Security Advisories and npm advisories. The full
-policy is in the repository's
-[`SECURITY.md`](https://github.com/egeominotti/bunqueue/blob/main/SECURITY.md).
+Security fixes ship as patch releases on the latest minor; the previous minor receives Critical and High fixes for 3 months after the next minor ships. Full policy: [`SECURITY.md`](https://github.com/egeominotti/bunqueue/blob/main/SECURITY.md).
 
 :::tip[Related]
-
-- [Native TLS](/guide/tls/), certificates, custom CAs, client options
-- [Environment Variables](/guide/env-vars/), the full configuration reference
-- [Deployment Guide](/guide/deployment/), Docker, systemd, PM2
-- [Server Mode](/guide/server/), running and operating the server
-  :::
+- [Native TLS](/guide/tls/): certificates, custom CAs, and `SIGHUP` reload
+- [Environment Variables](/guide/env-vars/): full configuration reference
+- [Deployment Guide](/guide/deployment/): Docker, systemd, and production hardening
+:::

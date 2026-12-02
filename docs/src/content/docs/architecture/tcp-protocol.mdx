@@ -1,0 +1,137 @@
+---
+title: 'TCP Protocol Architecture: Wire Format & Pipelining'
+description: 'bunqueue TCP protocol deep dive: MessagePack wire format, interactive sequential vs pipelined flow, dead-link detection, and connection pooling.'
+head:
+  - tag: meta
+    attrs:
+      property: og:image
+      content: https://bunqueue.dev/og/architecture/tcp-protocol.png
+---
+
+import SequenceDiagram from '@components/diagrams/SequenceDiagram.astro';
+import StateDiagram from '@components/diagrams/StateDiagram.astro';
+
+<div class="bq-wrap bq-hero">
+  <span class="bq-eyebrow">architecture · tcp protocol</span>
+  <h1 class="bq-hero-h1 bq-bench-h1">Frames on the <em>wire.</em></h1>
+  <p class="bq-hero-sub">bunqueue uses a length-prefixed binary MessagePack protocol over TCP (port <code>6789</code>) with concurrent pipelining, ordered backpressure queues, and active dead-link detection.</p>
+</div>
+
+Looking for the full command-by-command request/response specification? See the [TCP Protocol Reference](/api/tcp/) (or the [HTTP API Reference](/api/http/) for port `6790`).
+
+## Wire Format & Backpressure
+
+| Bytes | Content |
+| --- | --- |
+| `0..3` | Payload length (4-byte big-endian unsigned 32-bit integer) |
+| `4..N` | MessagePack-encoded command or response object |
+
+- **Maximum frame size:** 64 MB (oversized frames close the socket).
+- **Ordered socket writes:** Bun's TCP `write()` is unbuffered and can accept a partial prefix under backpressure. Both client and server queue the exact unwritten tail and flush queued frames in strict FIFO order on `drain`. Write queues are discarded on socket close and never blindly replayed after reconnect, because the broker may already have committed an in-flight command.
+
+## TCP Pipelining
+
+Pipelining lets clients keep multiple commands in flight on one socket without blocking per round-trip. Use the mode toggle below to compare sequential execution against pipelining:
+
+<SequenceDiagram
+  eyebrow="Throughput"
+  title="Sequential vs Pipelined Command Dispatch"
+  caption="Illustrative 1ms RTT comparison (3x fewer round-trips for 3 commands). For measured production workloads, see /guide/benchmarks/."
+  actors={['Client Socket', 'TCP Broker (50 concurrent/socket)']}
+  modes={[
+    {
+      id: 'pipelined',
+      label: 'Pipelined (1 RTT)',
+      note: 'Commands stream back-to-back with unique reqId tokens; the broker executes up to 50 concurrently and replies as each finishes.',
+      messages: [
+        { from: 0, to: 1, label: 'PUSH job1 (reqId: "1")', sub: 'no wait', tone: 'pink' },
+        { from: 0, to: 1, label: 'PUSH job2 (reqId: "2")', sub: 'no wait', tone: 'pink' },
+        { from: 0, to: 1, label: 'PUSH job3 (reqId: "3")', sub: 'no wait', tone: 'pink' },
+        { from: 1, to: 0, label: '{ ok: true, reqId: "2" }', sub: 'matched by Map<reqId>', dashed: true, tone: 'emerald' },
+        { from: 1, to: 0, label: '{ ok: true, reqId: "1" }', sub: 'out-of-order safe', dashed: true, tone: 'emerald' },
+        { from: 1, to: 0, label: '{ ok: true, reqId: "3" }', sub: 'total ~1 RTT', dashed: true, tone: 'emerald' },
+      ],
+    },
+    {
+      id: 'sequential',
+      label: 'Sequential (3 RTT)',
+      note: 'Each command stalls the socket until the previous reply returns.',
+      messages: [
+        { from: 0, to: 1, label: 'PUSH job1', sub: 'wait ~1ms', tone: 'indigo' },
+        { from: 1, to: 0, label: '{ ok: true, id: "1" }', dashed: true, tone: 'neutral' },
+        { from: 0, to: 1, label: 'PUSH job2', sub: 'wait ~1ms', tone: 'indigo' },
+        { from: 1, to: 0, label: '{ ok: true, id: "2" }', dashed: true, tone: 'neutral' },
+        { from: 0, to: 1, label: 'PUSH job3', sub: 'wait ~1ms', tone: 'indigo' },
+        { from: 1, to: 0, label: '{ ok: true, id: "3" }', sub: 'total ~3 RTT', dashed: true, tone: 'neutral' },
+      ],
+    },
+  ]}
+/>
+
+### Pipelining Mechanics
+
+1. Client tags each request with a unique `reqId` and registers its resolver in `Map<reqId, PendingRequest>`.
+2. Server enforces a concurrency semaphore of **50 in-flight commands per connection**.
+3. Responses echo `reqId` and may complete out of order; unsolicited `SubscribeEvents` frames carry `{ type: "event" }` with no `reqId`.
+
+## Protocol Negotiation & Authentication
+
+- **Protocol v3 (`Hello`):** Clients may call `hello()` to negotiate `capabilities: ["pipelining", "separate-job-name"]`. Top-level `job.name` keeps user `job.data` untouched; clients omitting `Hello` remain supported.
+- **Auth (`AUTH_TOKENS`):** When configured, connections must send `{ "cmd": "Auth", "token": "..." }` first. Tokens are verified with constant-time comparison.
+
+## Connection Lifecycle & Dead-Link Detection
+
+<StateDiagram
+  eyebrow="Socket state machine"
+  title="TCP Client Connection Lifecycle"
+  caption="Explicit close() always wins, cancelling active connects or reconnect timers with ClientClosedError."
+  width={760}
+  height={230}
+  nodes={[
+    { id: 'disconnected', label: 'DISCONNECTED', sub: 'initial / closed', x: 105, y: 115, w: 146, h: 52, tone: 'neutral' },
+    { id: 'connecting', label: 'CONNECTING', sub: 'TCP + Auth', x: 300, y: 55, w: 140, h: 50, tone: 'indigo' },
+    { id: 'connected', label: 'CONNECTED', sub: 'ping + pipeline', x: 560, y: 55, w: 140, h: 50, tone: 'emerald' },
+    { id: 'reconnecting', label: 'RECONNECTING', sub: 'exp backoff +30%', x: 430, y: 178, w: 156, h: 50, tone: 'amber' },
+  ]}
+  edges={[
+    { from: 'disconnected', to: 'connecting', label: 'connect()', tone: 'indigo' },
+    { from: 'connecting', to: 'connected', label: 'auth ok', tone: 'emerald' },
+    { from: 'connected', to: 'reconnecting', label: 'drop / dead link', tone: 'amber' },
+    { from: 'reconnecting', to: 'connecting', label: 'backoff tick', dashed: true, tone: 'indigo' },
+    { from: 'connecting', to: 'reconnecting', label: 'timeout', dashed: true, curve: 34, tone: 'rose' },
+  ]}
+/>
+
+**Half-open socket recovery:** When a NAT or suspended host drops a socket without FIN/RST, two independent detectors force a reconnect (`forceReconnect()`), immediately rejecting in-flight promises with `Connection lost`:
+
+1. **Health-check pings:** `maxPingFailures` (default `3`) consecutive ping failures (`pingInterval`, default `30000` ms).
+2. **Command timeouts:** `maxCommandTimeouts` (default `3`) consecutive command timeouts with no intervening success (`commandTimeout`, default `30000` ms). This recovers workers stuck on `PULL` even if pings are disabled.
+
+`SO_KEEPALIVE` is enabled at the OS layer. Reconnect backoff starts at `100` ms (`reconnectDelay`), doubles per attempt up to `30000` ms (`maxReconnectDelay`), and adds up to `+30%` jitter.
+
+## Connection Pool & Option Validation
+
+`TcpConnectionPool` distributes commands round-robin across healthy sockets (`poolSize` defaults to `4` for `Queue` and `min(concurrency, 8)` for dedicated `Worker` pools). `getSharedPool()` shares reference-counted pools only when every connection option matches (queues with custom `poolSize` or `token` use dedicated pools).
+
+| Option | Default | Allowed Range / Behavior |
+| --- | --- | --- |
+| `host` / `port` | `'localhost'` / `6789` | Non-blank string / integer `1..65535` |
+| `pipelining` / `maxInFlight` | `true` / `100` | Boolean / whole number `>= 1` or `Infinity` |
+| `poolSize` | `4` | Integer `1..65535` (values `< 1` normalize to `1`) |
+| `commandTimeout` / `connectTimeout` | `30000` / `5000` | Finite ms `>= 1` (`commandTimeout` also allows `Infinity`; durations `> 2^31 - 1` ms are chunked accurately) |
+| `pingInterval` / `maxPingFailures` | `30000` / `3` | `0` or `Infinity` disables pings; `maxPingFailures >= 1` |
+| `maxCommandTimeouts` | `3` | Whole number (`0` disables timeout-triggered reconnect) |
+| `autoReconnect` / `reconnectDelay` / `maxReconnectDelay` / `maxReconnectAttempts` | `true` / `100` / `30000` / `Infinity` | Exponential backoff controls (`maxReconnectAttempts: 0` disables retries) |
+
+Options are normalized at construction time (`src/client/tcp/options.ts`): `null`/`undefined` keeps defaults, numeric strings (such as env vars) coerce to numbers, and out-of-range or wrong-type values fail fast with descriptive `TypeError` or `RangeError` messages.
+
+## Disconnect Handling & Validation Summary
+
+- **Client disconnect:** When a TCP connection drops, the broker releases eligible active deliveries owned by that socket without charging an attempt (renewed leases and detached CLI pulls remain governed by lease expiry/stall detection).
+- **Admission limits:** Queue names up to 256 chars (`a-zA-Z0-9_-.:`), push payloads up to `10 * 1024 * 1024` JSON chars (`Update` uncapped), finite numeric bounds enforced identically across TCP, HTTP, and embedded modes.
+
+:::tip[Related]
+- [TCP Protocol Reference](/api/tcp/) for every command, field, and JSON response shape.
+- [HTTP API Reference](/api/http/) for the REST, SSE, and WebSocket endpoints on port `6790`.
+- [Client SDK Architecture](/architecture/client-sdk/) for auto-batching and `AckBatcher`.
+:::

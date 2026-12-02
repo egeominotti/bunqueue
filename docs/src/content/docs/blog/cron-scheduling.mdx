@@ -21,6 +21,7 @@ head:
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">blog · scheduling</span>
@@ -174,18 +175,17 @@ const count = await queue.getJobSchedulersCount();
 
 bunqueue's scheduler uses an **event-driven** design with precise `setTimeout` instead of polling:
 
-```
-Scheduler Tick
-    │
-    ├── Calculate next cron/repeat fire time
-    ├── setTimeout(fireTime - now)
-    │
-    └── On fire:
-        ├── Create job in the queue
-        ├── Update execution count
-        ├── Calculate next fire time
-        └── Schedule next setTimeout
-```
+<FlowDiagram
+  eyebrow="Event-driven loop"
+  title="Zero-Poll Cron Scheduler Tick"
+  caption="The scheduler sleeps with zero CPU usage between scheduled fires, waking only at the next due timestamp."
+  steps={[
+    { step: '01', title: 'Compute Next Fire', sub: 'Peek earliest nextRun in cron heap', tone: 'indigo' },
+    { step: '02', title: 'Arm Precise Timer', sub: 'setTimeout(nextRun - now)', tone: 'amber' },
+    { step: '03', title: 'Persist & Enqueue', sub: 'Save count + nextRun, then push job', tone: 'pink' },
+    { step: '04', title: 'Rearm Next Slot', sub: 'Re-insert schedule and sleep until next fire', tone: 'emerald' },
+  ]}
+/>
 
 This means zero CPU usage between scheduled events. The scheduler only wakes up when a job needs to fire.
 

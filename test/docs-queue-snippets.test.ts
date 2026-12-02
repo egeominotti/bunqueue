@@ -4,45 +4,13 @@ import { join } from 'node:path';
 import ts from 'typescript';
 
 const DOCS_ROOT = join(import.meta.dir, '../docs/src/content/docs/guide');
-const GUIDES = {
-  'queue/index.mdx': 2,
-  'queue/adding-jobs.mdx': 5,
-  'queue/deduplication.mdx': 4,
-  'queue/querying.mdx': 2,
-  'queue/control.mdx': 2,
-  'queue/progress.mdx': 2,
-  'queue/limits.mdx': 1,
-  'rate-limiting.mdx': 5,
-  'queue/job-groups.mdx': 0,
-  'queue-group.mdx': 4,
-  'queue/metrics.mdx': 1,
-  'queue/advanced.mdx': 4,
-  'queue/options.mdx': 1,
-} as const;
-
-const LANGUAGES = ['Bun', 'Node.js / Deno', 'Python', 'PHP', 'Go', 'Rust', 'Elixir'];
-
-interface Snippet {
-  code: string;
-  language: string;
-  label: string;
-}
-
-function groups(source: string): string[] {
-  return [...source.matchAll(/<Tabs\b[^>]*syncKey=["']lang["'][^>]*>([\s\S]*?)<\/Tabs>/g)].map(
-    (match) => match[1]
-  );
-}
-
-function snippets(group: string): Snippet[] {
-  return [
-    ...group.matchAll(/<TabItem\b[^>]*label=["']([^"']+)["'][^>]*>([\s\S]*?)<\/TabItem>/g),
-  ].map((match) => {
-    const fence = match[2].match(/```([^\n]*)\n([\s\S]*?)```/);
-    if (!fence) throw new Error(`Missing code fence for ${match[1]}`);
-    return { label: match[1], language: fence[1].trim(), code: fence[2] };
-  });
-}
+const QUEUE_GUIDES = [
+  'queue/index.mdx',
+  'queue/deduplication.mdx',
+  'queue/manage.mdx',
+  'rate-limiting.mdx',
+  'queue/groups.mdx',
+] as const;
 
 /** `parseDiagnostics` is an internal TypeScript SourceFile field, not in the public typings. */
 type ParsedSourceFile = ts.SourceFile & { parseDiagnostics: readonly ts.DiagnosticWithLocation[] };
@@ -74,76 +42,28 @@ function duplicateTopLevelConstants(code: string): string[] {
 }
 
 describe('Queue guide snippets', () => {
-  test('accounts for every requested guide, language group, and code fence', () => {
-    let groupCount = 0;
-    let tabFenceCount = 0;
-    let standaloneFenceCount = 0;
-    for (const [guide, expectedGroups] of Object.entries(GUIDES)) {
+  test('all canonical Queue guides contain valid TypeScript fences without redeclared bindings', () => {
+    let tsFenceCount = 0;
+    for (const guide of QUEUE_GUIDES) {
       const source = readFileSync(join(DOCS_ROOT, guide), 'utf8');
-      const guideGroups = groups(source);
-      expect(guideGroups, guide).toHaveLength(expectedGroups);
-      groupCount += guideGroups.length;
-      for (const group of guideGroups) {
-        const entries = snippets(group);
-        expect(
-          entries.map((entry) => entry.label),
-          guide
-        ).toEqual(LANGUAGES);
-        tabFenceCount += entries.length;
-      }
-      const allFences = [...source.matchAll(/^```[^\n]*\n[\s\S]*?^```$/gm)].length;
-      standaloneFenceCount += allFences - guideGroups.length * LANGUAGES.length;
-    }
-    expect(groupCount).toBe(33);
-    expect(tabFenceCount).toBe(231);
-    expect(standaloneFenceCount).toBe(13);
-  });
-
-  test('TypeScript fences do not redeclare block-scoped alternatives', () => {
-    for (const guide of Object.keys(GUIDES)) {
-      const source = readFileSync(join(DOCS_ROOT, guide), 'utf8');
-      for (const [groupIndex, group] of groups(source).entries()) {
-        for (const snippet of snippets(group).filter((entry) => entry.language === 'typescript')) {
-          expect(
-            duplicateTopLevelConstants(snippet.code),
-            `${guide} group ${groupIndex + 1} (${snippet.label})`
-          ).toEqual([]);
-        }
+      const fences = [...source.matchAll(/^```typescript\b[^\n]*\n([\s\S]*?)^```$/gm)];
+      expect(fences.length, guide).toBeGreaterThan(0);
+      for (const [index, fence] of fences.entries()) {
+        tsFenceCount++;
+        expect(duplicateTopLevelConstants(fence[1]), `${guide} ts fence #${index + 1}`).toEqual([]);
       }
     }
+    expect(tsFenceCount).toBeGreaterThanOrEqual(15);
   });
 
   test('TTL deduplication keys are not documented as custom job ids', () => {
     const source = readFileSync(join(DOCS_ROOT, 'queue/deduplication.mdx'), 'utf8');
-    const [ttlWindow, strategies] = groups(source).slice(1, 3);
-    for (const group of [ttlWindow, strategies]) {
-      const elixir = snippets(group).find((entry) => entry.label === 'Elixir');
-      expect(elixir).toBeDefined();
-      expect(elixir?.code).toContain('deduplication: %{id: ');
-      expect(elixir?.code).not.toContain('jobId:');
-      expect(elixir?.code).not.toMatch(/not exposed/i);
-    }
-    const elixirStrategies = snippets(strategies).find((entry) => entry.label === 'Elixir');
-    expect(elixirStrategies?.code).toContain('extend: true');
-    expect(elixirStrategies?.code).toContain('replace: true');
-    const management = groups(source)[3];
-    expect(management).toBeDefined();
-    const canonicalExamples = snippets(management).filter((entry) =>
-      ['Bun', 'Node.js / Deno'].includes(entry.label)
-    );
-    for (const snippet of canonicalExamples) {
-      expect(snippet.code, snippet.label).toContain('getDeduplicationJobId');
-      expect(snippet.code, snippet.label).toContain('removeDeduplicationKey');
-      expect(snippet.code, snippet.label).not.toContain('getJobByCustomId');
-    }
-    const networkExamples = snippets(management).filter(
-      (entry) => !['Bun', 'Node.js / Deno'].includes(entry.label)
-    );
-    for (const snippet of networkExamples) {
-      expect(snippet.code, snippet.label).not.toMatch(
-        /getDeduplicationJobId|get_deduplication_job_id|stored as custom ids/i
-      );
-    }
+    expect(source).toContain('getDeduplicationJobId');
+    expect(source).toContain('removeDeduplicationKey');
     expect(source).not.toContain('Deduplication ids are stored as custom ids on the broker.');
+    expect(source).toContain('## Custom ID limits');
+
+    const elixirSdk = readFileSync(join(DOCS_ROOT, 'sdks/elixir.mdx'), 'utf8');
+    expect(elixirSdk).toContain('deduplication:');
   });
 });

@@ -1,19 +1,9 @@
 /* Shared navigation: readable labels, clear location and stable touch targets. */
 :root {
-  --docs-muted: #b4b4bf;
-  --docs-accent: #f472b6;
-  --docs-tint: #271923;
-  --docs-line: #2c2c32;
-  --docs-panel: #141416;
   color-scheme: dark;
 }
 
 :root[data-theme='light'] {
-  --docs-muted: #5c5c68;
-  --docs-accent: #b91c62;
-  --docs-tint: #fdf2f8;
-  --docs-line: #e5e5eb;
-  --docs-panel: #fafafa;
   color-scheme: light;
 }
 
@@ -31,7 +21,7 @@ body :is(button, summary, select) {
 }
 
 .header .header-cta {
-  color: #21101a;
+  color: var(--docs-accent-ink);
   background: var(--docs-accent);
   border-radius: 8px;
   min-height: 40px;
@@ -40,16 +30,17 @@ body :is(button, summary, select) {
   justify-content: center;
 }
 
-:root[data-theme='light'] .header .header-cta {
-  color: #fff;
-}
-
 .header .nav-links a {
   color: var(--docs-muted);
 }
 
 .header .nav-links a:hover {
   color: var(--docs-accent);
+}
+
+.header .nav-links a[aria-current='page'] {
+  color: var(--docs-ink);
+  font-weight: 600;
 }
 
 nav.sidebar .sidebar-content {
@@ -75,7 +66,7 @@ nav.sidebar .top-level > li > details > summary,
 nav.sidebar .top-level > li > a {
   text-transform: none;
   letter-spacing: 0;
-  color: var(--sl-color-text);
+  color: var(--docs-ink);
   padding: 8px 10px;
 }
 
@@ -101,7 +92,7 @@ nav.sidebar ul ul li {
 
 nav.sidebar a[aria-current='page'] {
   color: var(--docs-accent);
-  background: var(--docs-tint);
+  background: var(--docs-accent-soft);
   border-left: 2px solid var(--docs-accent);
   padding-left: 10px;
   font-weight: 600;
@@ -109,8 +100,8 @@ nav.sidebar a[aria-current='page'] {
 
 nav.sidebar summary:hover,
 nav.sidebar ul ul a:hover {
-  color: var(--docs-accent);
-  background: var(--docs-tint);
+  color: var(--docs-ink);
+  background: var(--docs-hover);
 }
 
 .right-sidebar starlight-toc nav {
@@ -135,7 +126,7 @@ nav.sidebar ul ul a:hover {
 .right-sidebar starlight-toc a[aria-current='true'] {
   color: var(--docs-accent);
   border-left-color: var(--docs-accent);
-  background: var(--docs-tint);
+  background: var(--docs-accent-soft);
 }
 
 .docs-context {
@@ -144,7 +135,7 @@ nav.sidebar ul ul a:hover {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px;
-  padding-block: 6px 22px;
+  padding-block: 6px 18px;
   margin-bottom: 24px;
   border-bottom: 1px solid var(--docs-line);
   font-size: 0.78rem;
@@ -181,8 +172,46 @@ nav.sidebar ul ul a:hover {
 }
 
 .docs-context [aria-current='page'] {
-  color: var(--sl-color-text);
+  color: var(--docs-ink);
   font-weight: 500;
+}
+
+.docs-context-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.docs-copy-md {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid var(--docs-line);
+  border-radius: 6px;
+  background: var(--docs-panel);
+  color: var(--docs-body);
+  font-family: var(--docs-font);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  transition:
+    color 120ms ease,
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+
+.docs-copy-md:hover {
+  color: var(--docs-ink);
+  border-color: var(--docs-line-strong);
+  background: var(--docs-panel-2);
+}
+
+.docs-copy-md[data-copied='true'] {
+  color: var(--docs-state-completed);
+  border-color: color-mix(in srgb, var(--docs-state-completed) 45%, var(--docs-line));
 }
 
 .docs-source-link {
@@ -236,8 +265,9 @@ nav.sidebar ul ul a:hover {
     min-height: 44px;
   }
   /* Phones: get to the title sooner. The breadcrumb already names the section, so the
-     hero eyebrow repeats it, and the Markdown source link (for copying a page into an
-     AI tool) is a desktop affordance. */
+     hero eyebrow repeats it, and the Markdown source controls (for copying a page into
+     an AI tool) are a desktop affordance. */
+  .docs-context-actions,
   .docs-source-link {
     display: none;
   }

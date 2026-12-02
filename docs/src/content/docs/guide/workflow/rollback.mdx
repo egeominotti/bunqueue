@@ -12,7 +12,8 @@ head:
       content: "saga compensation, rollback typescript, compensating transaction, unwind order, pivot point of no return, distributed transaction, nested saga, cancel workflow"
 ---
 
-import WorkflowIsoSaga from '@components/workflow/WorkflowIsoSaga.astro';
+import TldrCard from '@components/diagrams/TldrCard.astro';
+import StateDiagram from '@components/diagrams/StateDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · workflow engine</span>
@@ -20,7 +21,45 @@ import WorkflowIsoSaga from '@components/workflow/WorkflowIsoSaga.astro';
   <p class="bq-hero-sub">Every step that mutates an external system declares its inverse. When a later step fails, a deadline expires, or a run is cancelled, the engine unwinds eligible steps in reverse start order and records every single outcome.</p>
 </div>
 
-<WorkflowIsoSaga />
+<TldrCard
+  title="In 30 seconds"
+  items={[
+    'Attach a compensate handler to any .step() or .forEach(); failures and engine.cancel() unwind steps in deterministic reverse start order.',
+    'The failed step is included in the unwind so lost-response external writes reconcile via ctx.forwardIdempotencyKey.',
+    'Place .pivot() at the point of no return: failures after the pivot never undo committed pre-pivot work.',
+    'If a compensation itself throws or times out, the run halts in compensation-stuck for explicit resumeCompensation() or abandonCompensation().',
+  ]}
+/>
+
+<StateDiagram
+  eyebrow="Saga Rollback"
+  title="Forward execution, reverse unwind, and the .pivot() barrier"
+  caption="Pre-pivot failures unwind started steps in reverse order (ship fails -> refund -> release). Once execution passes .pivot(), the saga is committed and later failures recover forward only."
+  width={880}
+  height={210}
+  legend={[
+    { label: 'Forward step', tone: 'indigo' },
+    { label: 'Failure & reverse undo', tone: 'rose' },
+    { label: 'Commit barrier', tone: 'amber' },
+    { label: 'Post-pivot (forward only)', tone: 'emerald' },
+  ]}
+  nodes={[
+    { id: 'reserve', label: '1. reserve', sub: 'undo: release', x: 84, y: 76, w: 124, h: 54, tone: 'indigo' },
+    { id: 'charge', label: '2. charge', sub: 'undo: refund', x: 264, y: 76, w: 124, h: 54, tone: 'indigo' },
+    { id: 'ship', label: '3. ship ✗', sub: 'fails pre-pivot', x: 444, y: 76, w: 124, h: 54, tone: 'rose' },
+    { id: 'pivot', label: '.pivot()', sub: 'committed', x: 622, y: 76, w: 118, h: 54, tone: 'amber' },
+    { id: 'welcome', label: '4. email', sub: 'no unwind', x: 792, y: 76, w: 124, h: 54, tone: 'emerald' },
+  ]}
+  edges={[
+    { from: 'reserve', to: 'charge', tone: 'indigo' },
+    { from: 'charge', to: 'ship', tone: 'indigo' },
+    { from: 'ship', to: 'pivot', tone: 'amber', dashed: true },
+    { from: 'pivot', to: 'welcome', tone: 'emerald' },
+    { from: 'ship', to: 'charge', label: '1. refund', dashed: true, tone: 'rose', curve: -115 },
+    { from: 'charge', to: 'reserve', label: '2. release', dashed: true, tone: 'rose', curve: -115 },
+    { from: 'welcome', to: 'welcome', label: 'no rollback', dashed: true, tone: 'emerald', curve: 46 },
+  ]}
+/>
 
 ## Declaring compensations
 
@@ -49,7 +88,7 @@ const transfer = new Workflow<{ from: string; to: string; amount: number }>('mon
   }, { retry: 1 });
 ```
 
-Observed sequence: `debit(from)` → `credit(to)` → **fail** → `debit(to)` → `credit(from)`. Both accounts return to their original balances and `rollbackStatus` records `'completed'`.
+Observed sequence: `debit(from)` -> `credit(to)` -> **fail** -> `debit(to)` -> `credit(from)`. Both accounts return to their original balances and `rollbackStatus` records `'completed'`.
 
 ## Unwind order is reverse start order
 
@@ -170,11 +209,17 @@ const orderFlow = new Workflow('order')
 engine.register(paymentFlow).register(orderFlow);
 ```
 
-- **Cross-boundary unwind**: when `order` fails after `payment` succeeded, the engine runs `payment`'s own compensation chain (`voidPayment`) first, then `cancelOrder()`.
-- **Cancelled child fails parent promptly**: cancelling a child workflow via `engine.cancel(childId)` wakes the parent on its next poll tick and triggers parent compensation instead of waiting until `subWorkflow.timeout`.
-- **Stuck child propagates cleanly**: if a child parks in `compensation-stuck`, the parent also parks in `compensation-stuck`. Calling `engine.resumeCompensation(parentId)` forwards the retry into the parked child and completes both sagas in one call (unless the child was already explicitly abandoned via `abandonCompensation(childId)`).
-- **Committed child barrier**: if a child committed past its own `.pivot()` before the parent failed, unwinding that child halts the parent in `compensation-stuck` with `child "<name>" (<id>) is committed past its pivot; nothing was rolled back` until an operator calls `abandonCompensation(parentId)`.
-- **Worker concurrency note**: the polling parent holds one worker slot while waiting for its child. Keep `EngineOptions.concurrency` strictly greater than your maximum concurrent nested depth so child jobs always have a slot to execute. If a child outlives `subWorkflow.timeout`, the parent fails and parks in `compensation-stuck` rather than rolling back a still-running child underneath itself; cancel the wedged child with `engine.cancel(childId)` and call `resumeCompensation(parentId)` (or `abandonCompensation(parentId)`).
+| Child scenario | Parent rollback behavior |
+|---|---|
+| **Parent fails after child completed** | Runs the child's own compensation chain (`voidPayment`) first, then earlier parent steps (`cancelOrder`). |
+| **Child cancelled (`engine.cancel(childId)`)** | Wakes the parent on the next poll tick and starts parent compensation without waiting for `subWorkflow.timeout`. |
+| **Child parks in `compensation-stuck`** | Parent also parks in `compensation-stuck`. One call to `engine.resumeCompensation(parentId)` retries the child and completes both sagas (unless the child was explicitly abandoned). |
+| **Child passed its own `.pivot()`** | Unwinding halts the parent in `compensation-stuck` (`child "<name>" (<id>) is committed past its pivot; nothing was rolled back`) until an operator calls `abandonCompensation(parentId)`. |
+| **Child exceeds `subWorkflow.timeout`** | Parent fails and parks in `compensation-stuck` rather than rolling back a still-running child. Cancel the child with `engine.cancel(childId)`, then call `resumeCompensation(parentId)` or `abandonCompensation(parentId)`. |
+
+:::caution[Size `concurrency` above your nested depth]
+A polling parent holds one worker slot while waiting for its child. Keep `EngineOptions.concurrency` strictly greater than your maximum concurrent nested depth so child jobs always have a worker slot to execute.
+:::
 
 ## Loops and per-iteration rollback
 

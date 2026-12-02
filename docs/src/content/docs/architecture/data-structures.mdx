@@ -1,0 +1,125 @@
+---
+title: 'Memory/SQLite Data Structures: MinHeap, Skip List & LRU'
+description: 'Core algorithms powering bunqueue memory/SQLite internals: 4-ary MinHeap with lazy deletion, queue-local skip lists, LRU caches, FNV-1a sharding, and RWLock.'
+head:
+  - tag: meta
+    attrs:
+      property: og:image
+      content: https://bunqueue.dev/og/architecture/data-structures.png
+---
+
+import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
+import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
+
+<div class="bq-wrap bq-hero">
+  <span class="bq-eyebrow">architecture · data structures</span>
+  <h1 class="bq-hero-h1 bq-bench-h1">Heaps, skip lists, <em>LRUs.</em></h1>
+  <p class="bq-hero-sub">The canonical algorithms behind the memory/SQLite engine: cache-friendly 4-ary MinHeaps, queue-local temporal skip lists, O(1) bounded caches, bitmask sharding, and writer-priority read-write locks.</p>
+</div>
+
+PostgreSQL mode keeps only bounded in-process compatibility projections; authoritative ordering and locks live in database tables and indexes ([Storage Backends](/guide/databases/)).
+
+## Complexity Summary
+
+| Structure | Used For | Core Operations |
+| --- | --- | --- |
+| **4-ary MinHeap** | Priority queues, cron heap, delayed `runAt` heap | Push/Pop `O(log₄ n)`, Lazy Remove `O(1)` |
+| **Queue-local Skip List** | Temporal `createdAt` index for `clean()` range scans | Range query `O(log q + k)`, Remove `O(log q)` |
+| **Doubly-linked LRU** | `jobResults`, `customIdMap`, `jobLogs` | Get/Set/Evict `O(1)` |
+| **BoundedSet** | `completedJobs` membership | Add/Has `O(1)`, 10% FIFO batch evict |
+| **FNV-1a + Bitmask** | Queue-to-shard routing | Hash `O(len)`, Index `O(1)` |
+| **RWLock** | Per-shard and processing concurrency | Uncontested acquire `O(1)` |
+
+## 4-ary MinHeap with Lazy Deletion
+
+A 4-ary heap packs 4 children per node into a single 64-byte CPU cache line, halving tree height compared to a binary heap (`8` levels vs `16` for 65,536 items). Better cache locality outweighs the extra sibling comparisons per level.
+
+<FlowDiagram
+  eyebrow="Heap mechanics"
+  title="Generation-Tracked Lazy Deletion"
+  caption="Delayed-job heaps use a live Map<jobId, runAt> instead of generations, clearing immediately when empty and rebuilding once >= 256 stale entries match or exceed live count."
+  steps={[
+    { step: 'PUSH', title: 'Assign Generation', sub: 'Store { job, gen } in Map; bubbleUp in 4-ary array O(log₄ n)', tone: 'indigo' },
+    { step: 'REMOVE', title: 'Delete Map Entry', sub: 'O(1) Map delete; heap entry becomes stale without sift', tone: 'amber' },
+    { step: 'POP', title: 'Skip Stale Tops', sub: 'Compare entry.gen against Map; skip mismatches until live hit', tone: 'pink' },
+    { step: 'COMPACT', title: 'Rebuild > 20% Stale', sub: 'Cleanup filters live entries and heapifies in O(n)', tone: 'emerald' },
+  ]}
+/>
+
+## Queue-Local Skip List (Temporal Index)
+
+Each queue maintains its own probabilistic skip list (`p = 0.5`, expected height `O(log q)`) ordered by `(createdAt, jobId)`, paired with a direct `jobId` map for logarithmic deletion. Delayed jobs live in the separate `runAt` MinHeap rather than the skip list.
+
+<FlowDiagram
+  eyebrow="Cleanup scan"
+  title="O(log q + k) Temporal Range Query"
+  caption="Express lanes jump directly to the queue's oldest entries; level-0 traversal collects only matching jobs without scanning the entire shard."
+  steps={[
+    { step: '01', title: 'Select Queue Skip List', sub: 'O(1) lookup by queue name', tone: 'indigo' },
+    { step: '02', title: 'Walk Level-0 Prefix', sub: 'Sequential cache-friendly forward links', tone: 'pink' },
+    { step: '03', title: 'Collect While <= Cutoff', sub: 'Stop at threshold or limit in O(k)', tone: 'emerald' },
+  ]}
+/>
+
+## Bounded Caches (LRU & BoundedSet)
+
+Every unbounded-growth risk in the broker is capped with explicit eviction:
+
+<ArchDiagram
+  eyebrow="O(1) cache layout"
+  title="Doubly-Linked LRU Cache"
+  caption="Map<Key, Node> provides O(1) lookup while head/tail pointer swaps promote reads and evict least-recently-used entries in O(1)."
+  connectors={['O(1) lookup', 'evict tail']}
+  zones={[
+    {
+      label: 'Index',
+      tone: 'indigo',
+      nodes: [{ title: 'Map<Key, Node>', sub: 'Direct pointer to list node', tone: 'indigo' }],
+    },
+    {
+      label: 'Recency List',
+      tone: 'pink',
+      nodes: [
+        { title: 'HEAD (Most Recent)', sub: 'GET moves node here', highlight: true, tone: 'pink' },
+        { title: 'Middle Nodes', sub: 'prev <-> next links', tone: 'neutral' },
+        { title: 'TAIL (LRU)', sub: 'SET evicts when full', tone: 'amber' },
+      ],
+    },
+    {
+      label: 'Eviction',
+      tone: 'amber',
+      nodes: [{ title: 'Bounded Memory', sub: 'Fixed ceiling per structure', tone: 'amber' }],
+    },
+  ]}
+/>
+
+| Collection | Cap | Eviction Policy | Why |
+| --- | --- | --- | --- |
+| `completedJobs` | 50,000 | `BoundedSet` FIFO batch (10%) | Membership checks only; skips LRU pointer overhead |
+| `customIdMap` | 50,000 | LRU | Hot custom-ID idempotency lookups |
+| `jobResults` | 10,000 | LRU | Recent completion payloads (`GET /jobs/:id/result`) |
+| `jobLogs` | 10,000 | LRU (100 entries/job) | Bounded diagnostic log retention |
+| DLQ per queue | 10,000 | FIFO | Caps dead-letter footprint on insert |
+
+## FNV-1a Hashing & Power-of-2 Sharding
+
+Queue names hash with non-cryptographic 32-bit FNV-1a (`offset = 0x811c9dc5`, `prime = 0x01000193`, ~10-15 cycles/char) and map via bitwise AND (`fnv1a(queueName) & SHARD_MASK`), which is 3-5x faster than modulo:
+
+| CPU Cores | `SHARD_COUNT` | `SHARD_MASK` | Binary Mask |
+| --- | --- | --- | --- |
+| `4` | `4` | `0x03` | `11` |
+| `10` | `16` | `0x0f` | `1111` |
+| `20` | `32` | `0x1f` | `11111` |
+| `64+` | `64` (cap) | `0x3f` | `111111` |
+
+## Writer-Priority `RWLock`
+
+- **Concurrency:** Multiple concurrent readers or one exclusive writer per shard.
+- **No writer starvation:** Direct writer handoff sets `writer = true` before waking the oldest queued writer so new readers cannot barge ahead.
+- **Safe timeout cancellation:** A timed-out waiter settles once, decrements live waiter counts once, skips cancelled heads, and dispatches either the next writer or the compatible reader cohort.
+
+:::tip[Related]
+- [Domain Layer](/architecture/domain-layer/) for how shards combine these primitives.
+- [Cron Scheduler](/architecture/cron-scheduler/) for how the MinHeap drives timers.
+- [Architecture Overview](/architecture/) for lock ordering across shards.
+:::

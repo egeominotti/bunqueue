@@ -1,0 +1,184 @@
+---
+import '../../styles/docs-diagrams.css';
+import DiagramFrame from './DiagramFrame.astro';
+
+export type DiagramTone = 'neutral' | 'pink' | 'emerald' | 'indigo' | 'amber' | 'rose';
+
+export interface MetricBarRow {
+  label: string;
+  sub?: string;
+  value: number;
+  display: string;
+  highlight?: boolean;
+  tone?: DiagramTone;
+}
+
+export interface Props {
+  eyebrow?: string;
+  title: string;
+  caption?: string;
+  unit?: string;
+  max?: number;
+  rows: MetricBarRow[];
+}
+
+const { eyebrow, title, caption, unit, max, rows } = Astro.props;
+const computedMax =
+  max && max > 0 ? max : Math.max(...rows.map((row) => Math.max(0, row.value)), 1);
+---
+
+<DiagramFrame eyebrow={eyebrow} title={title} caption={caption}>
+  <div class="bqd-bars">
+    {unit && <div class="bqd-bars-unit">{unit}</div>}
+
+    <ul class="bqd-bars-list" role="list">
+      {
+        rows.map((row) => {
+          const pct =
+            row.value <= 0 ? 0 : Math.max(3, Math.min(100, (row.value / computedMax) * 100));
+          const tone = row.tone ?? (row.highlight ? 'pink' : 'neutral');
+          const fillKind = row.highlight
+            ? row.tone && row.tone !== 'neutral'
+              ? 'tone'
+              : 'brand'
+            : row.tone && row.tone !== 'neutral'
+              ? 'tone'
+              : 'muted';
+
+          return (
+            <li
+              class={`bqd-bars-row bqd-tone-${tone}`}
+              data-highlight={row.highlight ? 'true' : undefined}
+            >
+              <div class="bqd-bars-meta">
+                <div class="bqd-bars-label-wrap">
+                  <strong class="bqd-bars-label">{row.label}</strong>
+                  {row.sub && <span class="bqd-bars-sub">{row.sub}</span>}
+                </div>
+                <span class="bqd-bars-val">{row.display}</span>
+              </div>
+
+              <div class="bqd-bars-track" aria-hidden="true">
+                <span
+                  class={`bqd-bars-fill is-${fillKind}`}
+                  style={`width: ${pct.toFixed(2)}%`}
+                />
+              </div>
+            </li>
+          );
+        })
+      }
+    </ul>
+  </div>
+</DiagramFrame>
+
+<style>
+  .bqd-bars {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    min-width: 0;
+  }
+
+  .bqd-bars-unit {
+    align-self: flex-end;
+    color: var(--bqd-muted);
+    font-family: var(--bqd-mono);
+    font-size: 0.72rem;
+    font-weight: 600;
+  }
+
+  .bqd-bars-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.8rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .bqd-bars-row {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    margin: 0;
+    padding: 0.65rem 0.78rem;
+    border: 1px solid var(--bqd-line);
+    border-radius: 9px;
+    background: var(--bqd-panel);
+  }
+
+  .bqd-bars-row[data-highlight='true'] {
+    border-color: var(--bqd-tone-border);
+    background: var(--bqd-tone-bg);
+  }
+
+  .bqd-bars-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.25rem 0.75rem;
+  }
+
+  .bqd-bars-label-wrap {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.4rem;
+    min-width: 0;
+  }
+
+  .bqd-bars-label {
+    color: var(--bqd-ink);
+    font-size: 0.88rem;
+    font-weight: 640;
+    line-height: 1.3;
+  }
+
+  .bqd-bars-sub {
+    color: var(--bqd-muted);
+    font-size: 0.77rem;
+    line-height: 1.35;
+  }
+
+  .bqd-bars-val {
+    color: var(--bqd-ink);
+    font-family: var(--bqd-mono);
+    font-size: 0.84rem;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .bqd-bars-row[data-highlight='true'] .bqd-bars-val {
+    color: var(--bqd-tone-ink);
+  }
+
+  .bqd-bars-track {
+    width: 100%;
+    height: 10px;
+    border-radius: 999px;
+    background: var(--bqd-panel-2);
+    border: 1px solid var(--bqd-line);
+    overflow: hidden;
+  }
+
+  .bqd-bars-fill {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+  }
+
+  .bqd-bars-fill.is-brand {
+    background: linear-gradient(90deg, var(--bqd-tone-pink), var(--bqd-tone-emerald));
+  }
+
+  .bqd-bars-fill.is-tone {
+    background: var(--bqd-tone);
+  }
+
+  .bqd-bars-fill.is-muted {
+    background: var(--bqd-line-strong);
+  }
+</style>

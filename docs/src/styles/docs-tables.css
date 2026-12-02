@@ -3,7 +3,7 @@
   max-width: 100%;
   overflow-x: auto;
   border: 1px solid var(--docs-line);
-  border-radius: 8px;
+  border-radius: var(--docs-radius, 10px);
   scrollbar-width: thin;
   overscroll-behavior-x: contain;
   margin-block: 24px;
@@ -20,47 +20,49 @@
 }
 
 .sl-markdown-content .docs-table-scroll > table {
-  display: table !important;
-  table-layout: auto !important;
-  width: 100% !important;
-  min-width: 100% !important;
-  max-width: none !important;
+  display: table;
+  table-layout: auto;
+  width: 100%;
+  min-width: 100%;
+  max-width: none;
   margin: 0;
   border: 0;
+  border-collapse: collapse;
   border-radius: 0;
   box-shadow: none;
   overflow: visible;
   font-size: 0.88rem;
+  text-align: left;
 }
 
-.sl-markdown-content table :is(th, td) {
-  padding: 12px 16px !important;
+.sl-markdown-content table:not(:where(.not-content *)) :is(th, td) {
+  padding: 12px 16px;
   line-height: 1.65;
   vertical-align: top;
   font-variant-numeric: tabular-nums;
+  text-align: left;
 }
 
-.sl-markdown-content table th {
-  color: var(--sl-color-text);
-  background: var(--docs-panel) !important;
-  font-size: 0.83rem;
+.sl-markdown-content table:not(:where(.not-content *)) th {
+  color: var(--docs-muted);
+  background: var(--docs-panel);
+  font-size: 0.78rem;
   font-weight: 600;
-  text-transform: none;
-  letter-spacing: 0;
   white-space: normal;
+  border-bottom: 1px solid var(--docs-line);
 }
 
-.sl-markdown-content table td {
-  color: var(--sl-color-text);
-  border-color: var(--docs-line) !important;
+.sl-markdown-content table:not(:where(.not-content *)) td {
+  color: var(--docs-body);
+  border-top: 1px solid var(--docs-line);
 }
 
-.sl-markdown-content table td:first-child {
+.sl-markdown-content table:not(:where(.not-content *)) td:first-child {
+  color: var(--docs-ink);
   font-weight: 500;
 }
 
 .sl-markdown-content .docs-table-scroll table :is(th, td) {
-  min-width: 8rem;
   overflow-wrap: break-word;
 }
 
@@ -69,21 +71,21 @@
   word-break: normal;
 }
 
-.sl-markdown-content table tbody tr:hover {
+.sl-markdown-content table:not(:where(.not-content *)) tbody tr:hover {
   background: var(--docs-panel);
 }
 
 @media (max-width: 49.99rem) {
-  .sl-markdown-content table {
-    display: block !important;
+  .sl-markdown-content table:not(:where(.not-content *)) {
+    display: block;
     overflow-x: auto;
     max-width: 100%;
   }
   .sl-markdown-content .docs-table-scroll > table {
-    display: table !important;
+    display: table;
   }
-  .sl-markdown-content table :is(th, td) {
-    padding: 10px 12px !important;
+  .sl-markdown-content table:not(:where(.not-content *)) :is(th, td) {
+    padding: 10px 12px;
     font-size: 0.83rem;
   }
 }
@@ -105,25 +107,37 @@
   .sl-markdown-content table:has(td[data-label]),
   .sl-markdown-content .docs-table-scroll > table:has(td[data-label]),
   .sl-markdown-content table:has(td[data-label]) tbody {
-    display: block !important;
-    width: 100% !important;
-    min-width: 0 !important;
+    display: block;
+    width: 100%;
+    min-width: 0;
   }
 
-  /* A row is a two-column grid: the first cell (the name) and the last one (usually the
-     description) span the card, short values in between sit side by side. */
+  /* A row is a two-column grid: the first cell (name), the last cell (usually the
+     description), and any single unpaired middle cell (e.g. col 2 of a 3-column table,
+     or col 4 of a 5-column table) span the full card width so no cell sits orphaned at
+     50% width. Even-count middle cells sit side by side cleanly. */
   .sl-markdown-content table:has(td[data-label]) tbody tr {
-    display: grid !important;
+    display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     column-gap: 12px;
+    margin-bottom: 10px;
+    padding: 8px 0;
+    border: 1px solid var(--docs-line);
+    border-radius: 8px;
+    background: var(--docs-panel);
   }
 
   .sl-markdown-content table:has(td[data-label]) td {
-    display: block !important;
-    min-width: 0 !important;
+    display: block;
+    min-width: 0;
+    padding: 4px 14px;
+    border: 0;
+    background: none;
+    line-height: 1.5;
   }
 
-  .sl-markdown-content table:has(td[data-label]) td:is(:first-child, :last-child) {
+  .sl-markdown-content table:has(td[data-label]) td:is(:first-child, :last-child),
+  .sl-markdown-content table:has(td[data-label]) td:nth-child(even):nth-last-child(2) {
     grid-column: 1 / -1;
   }
 
@@ -134,21 +148,6 @@
     overflow: hidden;
     clip-path: inset(50%);
     white-space: nowrap;
-  }
-
-  .sl-markdown-content table:has(td[data-label]) tbody tr {
-    margin-bottom: 10px;
-    padding: 6px 0;
-    border: 1px solid var(--docs-line);
-    border-radius: 8px;
-    background: none !important;
-  }
-
-  .sl-markdown-content table:has(td[data-label]) td {
-    padding: 4px 14px !important;
-    border: 0 !important;
-    background: none !important;
-    line-height: 1.5;
   }
 
   .sl-markdown-content table:has(td[data-label]) td:first-child {

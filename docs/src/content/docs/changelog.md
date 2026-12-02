@@ -18,6 +18,35 @@ head:
   <p class="bq-hero-sub">All notable changes to bunqueue: features, fixes, performance work and breaking changes, newest first.</p>
 </div>
 
+## [Unreleased]
+
+### Documentation
+
+- **Complete documentation simplification and unified 2D visual system**:
+  Consolidated 38 fragmented Queue, Worker, Cron, DLQ, and Flow guides into 12
+  scannable canonical pages (adding 30 permanent `308` redirects in
+  `docs/vercel.json` so all legacy URLs continue to resolve), split the 2,543-line
+  HTTP API reference into an overview with an endpoint index at the top plus 5
+  focused sub-pages, split the monolithic SDK guide into `/guide/sdks/` plus 6
+  dedicated language guides (`typescript`, `python`, `php`, `go`, `rust`,
+  `elixir`), merged `telemetry.md` into `monitoring.mdx`, and streamlined all
+  onboarding, examples, production, TCP reference, architecture internals, and
+  engineering blog pages (removing stub language tabs, broken `.bq-sim` loops,
+  and stale version leaks while preserving every executable snippet contract).
+- **Unified 2D diagrams, chrome polish, and WCAG AA accessibility**: Replaced
+  all legacy 3D isometric workflow cubes, `.bq-diag` boxes, ASCII trees, and
+  unused v1 homepage assets (65+ dead files removed) with a unified set of 8
+  theme-aware, container-queried 2D primitives (`TldrCard`, `DecisionGrid`,
+  `DiagramFrame`, `ArchDiagram`, `FlowDiagram`, `StateDiagram`,
+  `SequenceDiagram`, `MetricBars`). Simplified the sidebar from 11 sections to
+  6, unified desktop and mobile navigation (`docs/src/lib/siteNav.ts`), added
+  clickable breadcrumbs and a one-click `Copy Markdown` button in
+  `DocsContext.astro`, defaulted `/blog/` to engineering `Articles` ahead of
+  release notes, moved table scroll wrapping to build time in
+  `docs/src/lib/rehypeTableLabels.ts`, fixed Expressive Code double borders and
+  sawtooth content measure (`--sl-content-width: 56rem`, `70ch` prose), and
+  raised button/selection contrast to WCAG AA (`>= 4.5:1`).
+
 ## [2.9.24] - 2026-12-02
 
 ### Upgrade notes

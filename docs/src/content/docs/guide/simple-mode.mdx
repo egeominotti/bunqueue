@@ -1,6 +1,6 @@
 ---
-title: "Simple Mode: Queue + Worker in One Object"
-description: "Combine Queue and Worker in one Bunqueue object with named routes, middleware, cron, events, retries, circuit breaker, TTL, deduplication, and DLQ."
+title: 'Simple Mode: Queue + Worker in One Object'
+description: 'Combine Queue and Worker in one Bunqueue object with named routes, middleware, batching, retries, circuit breaker, cron, TTL, and DLQ in TypeScript and Python.'
 head:
   - tag: meta
     attrs:
@@ -9,49 +9,65 @@ head:
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
+import TldrCard from '@components/diagrams/TldrCard.astro';
+import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · simple mode</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Queue and worker, <em>one object.</em></h1>
-  <p class="bq-hero-sub">Simple Mode gives you a Queue and a Worker in a single object. Add jobs, process them, add middleware, schedule crons, all from one place, one thing to close on shutdown.</p>
+  <p class="bq-hero-sub">Simple Mode wraps Queue and Worker into a single Bunqueue instance with named routes, middleware, batching, circuit breakers, cron schedules, and one close() call on shutdown.</p>
 </div>
 
-If your producer and consumer live in the same process, creating a `Queue` and a `Worker` separately is boilerplate. `Bunqueue` wraps both:
+<TldrCard
+  title="Simple Mode at a glance"
+  items={[
+    'Convenience API for TypeScript (bunqueue/client and bunqueue-client) and Python (bunqueue) when producer and consumer live in the same process.',
+    'All subsystems (middleware, in-process retry, circuit breaker, TTL, priority aging, triggers) stay off with zero overhead until you enable them.',
+    'For distributed services or PHP, Go, Rust, and Elixir apps, compose Queue and Worker directly (see the SDK Guide).',
+  ]}
+/>
 
-*Simple Mode ships in the Bun package, the TypeScript client (`bunqueue-client`) and the Python SDK; in PHP, Go, Rust and Elixir compose Queue + Worker directly.*
+<FlowDiagram
+  eyebrow="execution pipeline"
+  title="How Simple Mode processes each job"
+  caption="Every subsystem is optional. Jobs pass through enabled layers in order before reaching your handler."
+  steps={[
+    { step: '01', title: 'Circuit Breaker', sub: 'Pauses worker after consecutive failures', tone: 'rose' },
+    { step: '02', title: 'TTL Check', sub: 'Drops jobs older than perName or defaultTtl', tone: 'amber' },
+    { step: '03', title: 'Cancel Signal', sub: 'Attaches AbortSignal / CancelSignal', tone: 'indigo' },
+    { step: '04', title: 'Retry Wrapper', sub: 'In-process backoff + retryIf predicate', tone: 'pink' },
+    { step: '05', title: 'Middleware', sub: 'Onion-style app.use(job, next)', tone: 'neutral' },
+    { step: '06', title: 'Processor', sub: 'Single handler, route, or batch', tone: 'emerald' },
+  ]}
+  branches={[
+    { condition: 'Circuit open', target: 'Worker pauses', sub: 'Auto-probes after resetTimeout', tone: 'rose' },
+    { condition: 'TTL expired', target: 'Fails as ttl_expired', sub: 'Skipped before handler runs', tone: 'amber' },
+    { condition: 'Retries exhausted', target: 'Dead Letter Queue', sub: 'Counts as 1 circuit-breaker failure', tone: 'indigo' },
+  ]}
+/>
 
-<Tabs syncKey="lang">
-<TabItem label="Bun">
+## Quick setup and named routes
+
+Pick **one** processing mode per instance: `processor` (single handler), `routes` (dispatch by `job.name`), or `batch`. In TypeScript, pass `embedded: true` on Bun (or import from `bunqueue-client` with `embedded: false` on Node.js and Deno, using `*Async` variants for broker reads and mutations).
+
+<Tabs syncKey="simple-lang">
+<TabItem label="TypeScript">
 
 ```typescript
-import { Bunqueue } from 'bunqueue/client';
+import { Bunqueue } from 'bunqueue/client'; // or 'bunqueue-client' with embedded: false
 
-const app = new Bunqueue<{ to: string }>('emails', {
+const app = new Bunqueue<{ to: string }>('notifications', {
   embedded: true,
-  processor: async (job) => {
-    console.log(`Sending to ${job.data.to}`);
-    return { sent: true };
+  dataPath: './data/bunq.db',
+  concurrency: 10,
+  routes: {
+    'send-email': async (job) => ({ sent: true, to: job.data.to }),
+    'send-sms': async (job) => ({ sent: true, to: job.data.to }),
   },
 });
 
-await app.add('send', { to: 'alice@example.com' });
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-import { Bunqueue } from 'bunqueue-client';
-
-const app = new Bunqueue<{ to: string }>('emails', {
-  embedded: false,
-  processor: async (job) => {
-    console.log(`Sending to ${job.data.to}`);
-    return { sent: true };
-  },
-});
-
-await app.add('send', { to: 'alice@example.com' });
+await app.add('send-email', { to: 'alice@example.com' });
+await app.add('send-sms', { to: '+15550100' });
 ```
 
 </TabItem>
@@ -60,186 +76,101 @@ await app.add('send', { to: 'alice@example.com' });
 ```python
 from bunqueue import Bunqueue
 
-def send(job):
-    print(f"Sending to {job.data['to']}")
-    return {"sent": True}
+app = Bunqueue(
+    "notifications",
+    concurrency=10,
+    routes={
+        "send-email": lambda job: {"sent": True, "to": job.data["to"]},
+        "send-sms": lambda job: {"sent": True, "to": job.data["to"]},
+    },
+)
 
-# connects to localhost:6789 (embedded mode is Bun-only)
-app = Bunqueue("emails", processor=send)
-
-app.add("send", {"to": "alice@example.com"})
+app.add("send-email", {"to": "alice@example.com"})
+app.worker.run()
 ```
-
-</TabItem>
-<TabItem label="PHP">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In PHP, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [PHP SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/php).
-
-</TabItem>
-<TabItem label="Go">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Go, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Go SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/go).
-
-</TabItem>
-<TabItem label="Rust">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Rust, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Rust SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/rust).
-
-</TabItem>
-<TabItem label="Elixir">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Elixir, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Elixir SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/elixir).
 
 </TabItem>
 </Tabs>
 
-:::tip[When to use]
-Use `Bunqueue` when producer and consumer are in the **same process**. For distributed systems (separate producer and worker services), use [`Queue`](/guide/queue/) + [`Worker`](/guide/worker/) directly.
-:::
+## Batch processing and retries
 
-Under the hood, `Bunqueue` is exactly `new Queue()` + `new Worker()` plus optional subsystems. Each job flows through: circuit breaker check → TTL check → cancellation setup → retry wrapper → middleware → your processor. Every subsystem is off until you configure it.
+Use `batch` to group N jobs (or flush on `timeout`) for bulk writes; remaining buffered jobs flush automatically on `close()`. Use `retry` for **in-process retries** with custom predicates while the job stays active (unlike core `attempts`/`backoff`, which re-queue the job).
 
-## Routes
-
-Route jobs to different handlers by name:
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
+<Tabs syncKey="simple-lang">
+<TabItem label="TypeScript">
 
 ```typescript
-const app = new Bunqueue<{ to: string }>('notifications', {
+// Bulk processor: set concurrency >= batch.size so slots hold until flush
+const inserts = new Bunqueue<{ row: Record<string, unknown> }>('db-inserts', {
   embedded: true,
-  routes: {
-    'send-email': async (job) => {
-      await sendEmail(job.data.to);
-      return { channel: 'email' };
-    },
-    'send-sms': async (job) => {
-      await sendSMS(job.data.to);
-      return { channel: 'sms' };
-    },
-  },
-});
-
-await app.add('send-email', { to: 'alice' });
-await app.add('send-sms', { to: 'bob' });
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-const app = new Bunqueue<{ to: string }>('notifications', {
-  embedded: false,
-  routes: {
-    'send-email': async (job) => {
-      await sendEmail(job.data.to);
-      return { channel: 'email' };
-    },
-    'send-sms': async (job) => {
-      await sendSMS(job.data.to);
-      return { channel: 'sms' };
+  concurrency: 50,
+  batch: {
+    size: 50,
+    timeout: 2000,
+    processor: async (jobs) => {
+      await db.insertMany('events', jobs.map((j) => j.data.row));
+      return jobs.map(() => ({ inserted: true }));
     },
   },
 });
 
-await app.add('send-email', { to: 'alice' });
-await app.add('send-sms', { to: 'bob' });
+// In-process retries with predicate
+const api = new Bunqueue<{ url: string }>('api-calls', {
+  embedded: true,
+  processor: async (job) => {
+    const res = await fetch(job.data.url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return { status: res.status };
+  },
+  retry: {
+    maxAttempts: 5,
+    delay: 1000,
+    strategy: 'jitter', // 'fixed' | 'exponential' | 'jitter' | 'fibonacci' | 'custom'
+    retryIf: (err) => err.message.includes('503'),
+  },
+});
 ```
 
 </TabItem>
 <TabItem label="Python">
 
 ```python
-def email(job):
-    send_email(job.data["to"])
-    return {"channel": "email"}
-
-def sms(job):
-    send_sms(job.data["to"])
-    return {"channel": "sms"}
-
 app = Bunqueue(
-    "notifications",
-    routes={"send-email": email, "send-sms": sms},
+    "api-calls",
+    processor=call_api,
+    retry={
+        "max_attempts": 5,
+        "delay": 1000,
+        "strategy": "jitter",  # "fixed" | "exponential" | "jitter" | "fibonacci" | "custom"
+        "retry_if": lambda err, attempt: "503" in str(err),
+    },
 )
-
-app.add("send-email", {"to": "alice"})
-app.add("send-sms", {"to": "bob"})
 ```
-
-</TabItem>
-<TabItem label="PHP">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In PHP, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [PHP SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/php).
-
-</TabItem>
-<TabItem label="Go">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Go, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Go SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/go).
-
-</TabItem>
-<TabItem label="Rust">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Rust, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Rust SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/rust).
-
-</TabItem>
-<TabItem label="Elixir">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Elixir, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Elixir SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/elixir).
 
 </TabItem>
 </Tabs>
 
-:::caution
-Use **one** of `processor`, `routes`, or `batch`. Passing multiple or none throws an error.
-:::
+| Strategy | Delay formula | Best for |
+| --- | --- | --- |
+| `fixed` | `delay` | Rate-limited upstream APIs |
+| `exponential` | `delay * 2^(attempt - 1)` | General transient errors |
+| `jitter` | `delay * 2^(attempt - 1) * random(0.5-1.5)` | Preventing retry storms |
+| `fibonacci` | `delay * fib(attempt)` | Gradual ramp-up |
+| `custom` | `customBackoff(attempt, error)` | Bounded or error-specific delays |
 
 ## Middleware
 
-Wraps every job execution, like middleware in a web framework. Each middleware receives the job and a `next()` function:
+Register onion-style wrappers (`mw1 -> mw2 -> processor -> mw2 -> mw1`) with `app.use()`:
 
-<Tabs syncKey="lang">
-<TabItem label="Bun">
+<Tabs syncKey="simple-lang">
+<TabItem label="TypeScript">
 
 ```typescript
-// Timing middleware
 app.use(async (job, next) => {
   const start = Date.now();
   const result = await next();
   console.log(`${job.name}: ${Date.now() - start}ms`);
   return result;
-});
-
-// Error recovery middleware
-app.use(async (job, next) => {
-  try {
-    return await next();
-  } catch (err) {
-    return { recovered: true, error: (err as Error).message };
-  }
-});
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-// Timing middleware
-app.use(async (job, next) => {
-  const start = Date.now();
-  const result = await next();
-  console.log(`${job.name}: ${Date.now() - start}ms`);
-  return result;
-});
-
-// Error recovery middleware
-app.use(async (job, next) => {
-  try {
-    return await next();
-  } catch (err) {
-    return { recovered: true, error: (err as Error).message };
-  }
 });
 ```
 
@@ -249,7 +180,6 @@ app.use(async (job, next) => {
 ```python
 import time
 
-# Timing middleware
 def timing(job, next_fn):
     start = time.monotonic()
     result = next_fn()
@@ -257,1425 +187,164 @@ def timing(job, next_fn):
     return result
 
 app.use(timing)
-
-# Error recovery middleware
-def recover(job, next_fn):
-    try:
-        return next_fn()
-    except Exception as err:
-        return {"recovered": True, "error": str(err)}
-
-app.use(recover)
 ```
-
-</TabItem>
-<TabItem label="PHP">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In PHP, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [PHP SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/php).
-
-</TabItem>
-<TabItem label="Go">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Go, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Go SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/go).
-
-</TabItem>
-<TabItem label="Rust">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Rust, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Rust SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/rust).
-
-</TabItem>
-<TabItem label="Elixir">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Elixir, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Elixir SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/elixir).
 
 </TabItem>
 </Tabs>
 
-Execution order is onion-style: `mw1 → mw2 → processor → mw2 → mw1`. With no middleware added, there is zero overhead.
+## Cron, TTL, deduplication, and DLQ
 
-## Batch processing
+Schedule recurring jobs directly on the instance, expire stale work with `ttl`, prevent starvation with `priorityAging`, coalesce duplicates with `deduplication`, cap throughput with `rateLimit`, and configure automatic DLQ recovery with `dlq`:
 
-Accumulate N jobs and process them together, ideal for bulk database inserts:
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
+<Tabs syncKey="simple-lang">
+<TabItem label="TypeScript">
 
 ```typescript
-const app = new Bunqueue<{ row: unknown }>('db-inserts', {
+const app = new Bunqueue<{ payload: string }>('ops', {
   embedded: true,
-  concurrency: 50,  // batched jobs hold their slot until the batch flushes
-  batch: {
-    size: 50,        // flush every 50 jobs
-    timeout: 2000,   // or every 2 seconds, whichever comes first
-    processor: async (jobs) => {
-      const rows = jobs.map(j => j.data.row);
-      await db.insertMany('table', rows);
-      return jobs.map(() => ({ inserted: true }));
-    },
+  routes: {
+    'daily-report': async () => ({ sent: true }),
+    'verify-otp': async (job) => ({ ok: Boolean(job.data.payload) }),
   },
+  ttl: { defaultTtl: 300_000, perName: { 'verify-otp': 60_000, 'daily-report': 0 } },
+  priorityAging: { interval: 60_000, minAge: 300_000, boost: 2, maxPriority: 100 },
+  deduplication: { ttl: 60_000 },
+  rateLimit: { max: 100, duration: 1000 },
+  dlq: { autoRetry: true, autoRetryInterval: 3_600_000, maxAutoRetries: 3, maxAge: 604_800_000 },
 });
-```
 
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-const app = new Bunqueue<{ row: unknown }>('db-inserts', {
-  embedded: false,
-  concurrency: 50,  // batched jobs hold their slot until the batch flushes
-  batch: {
-    size: 50,        // flush every 50 jobs
-    timeout: 2000,   // or every 2 seconds, whichever comes first
-    processor: async (jobs) => {
-      const rows = jobs.map(j => j.data.row);
-      await db.insertMany('table', rows);
-      return jobs.map(() => ({ inserted: true }));
-    },
-  },
-});
+await app.cron('daily-report', '0 9 * * *', { payload: 'summary' }, { timezone: 'Europe/Rome' });
+await app.every('heartbeat', 30_000, { payload: 'ping' });
+const crons = await app.listCrons();
+await app.removeCron('heartbeat');
 ```
 
 </TabItem>
 <TabItem label="Python">
 
 ```python
-def insert_rows(jobs):
-    rows = [job.data["row"] for job in jobs]
-    db.insert_many("table", rows)
-    return [{"inserted": True} for _ in jobs]
-
 app = Bunqueue(
-    "db-inserts",
-    concurrency=50,  # batched jobs hold their slot until the batch flushes
-    batch={
-        "size": 50,       # flush every 50 jobs
-        "timeout": 2000,  # or every 2 seconds, whichever comes first
-        "processor": insert_rows,
-    },
+    "ops",
+    routes={"daily-report": run_report, "verify-otp": verify_otp},
+    ttl={"default_ttl": 300_000, "per_name": {"verify-otp": 60_000}},
+    deduplication={"ttl": 60_000},
+    rate_limit={"max": 100, "duration": 1000},
+    dlq={"autoRetry": True, "autoRetryInterval": 3_600_000, "maxAutoRetries": 3},
 )
+
+app.cron("daily-report", "0 9 * * *", {"payload": "summary"}, timezone="Europe/Rome")
+app.every("heartbeat", 30_000, {"payload": "ping"})
 ```
-
-</TabItem>
-<TabItem label="PHP">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In PHP, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [PHP SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/php).
-
-</TabItem>
-<TabItem label="Go">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Go, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Go SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/go).
-
-</TabItem>
-<TabItem label="Rust">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Rust, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Rust SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/rust).
-
-</TabItem>
-<TabItem label="Elixir">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Elixir, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Elixir SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/elixir).
 
 </TabItem>
 </Tabs>
 
-On `close()`, remaining buffered jobs are flushed.
+Pass `ttl` in the constructor (even `ttl: {}`) if you plan to call `setDefaultTtl()` or `setNameTtl()` later. Setting `rateLimit.groupKey` in TypeScript switches `max` to a per-group active concurrency cap; for server-side queue limits, use `setGlobalRateLimitAsync(max, duration)`.
 
-In TypeScript, `size` is a number (a value below 1 flushes every job, as 1 does, and a fraction rounds up) or `Infinity` to flush only on `timeout` (an omitted or NaN `size` does the same), and `timeout` a finite number of milliseconds (a negative value or NaN means 0); `timeout: Infinity` or a non-number throws when the app is created. A timeout longer than about 24.8 days (the runtime's timer limit) is honoured, not fired at once.
+## Events, triggers, and cancellation
 
-## Advanced retry
+Listen to worker lifecycle events, chain follow-up jobs with `trigger()`, and stop in-flight work cooperatively via `AbortSignal` (`getSignal(job.id)`):
 
-Five backoff strategies (how long to wait between retry attempts) plus a predicate to decide what is worth retrying:
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
+<Tabs syncKey="simple-lang">
+<TabItem label="TypeScript">
 
 ```typescript
-const app = new Bunqueue<{ url: string }>('api-calls', {
+const app = new Bunqueue<{ file?: string; id?: string }>('media', {
   embedded: true,
-  processor: async (job) => {
-    const res = await fetch(job.data.url);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return { status: res.status };
-  },
-  retry: {
-    maxAttempts: 5,
-    delay: 1000,
-    strategy: 'jitter',   // 'fixed' | 'exponential' | 'jitter' | 'fibonacci' | 'custom'
-    retryIf: (error) => error.message.includes('503'),  // only retry on 503
+  routes: {
+    encode: async (job) => {
+      const signal = app.getSignal(job.id);
+      const res = await fetch(`https://cdn.example.com/${job.data.file}`, { signal });
+      return { bytes: (await res.arrayBuffer()).byteLength };
+    },
+    notify: async (job) => ({ notified: job.data.id }),
   },
 });
-```
 
-</TabItem>
-<TabItem label="Node.js / Deno">
+app.trigger({ on: 'encode', create: 'notify', data: (_res, job) => ({ id: job.id }) });
+app.on('failed', (job, err) => console.error(job.id, err.message));
 
-```typescript
-const app = new Bunqueue<{ url: string }>('api-calls', {
-  embedded: false,
-  processor: async (job) => {
-    const res = await fetch(job.data.url);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return { status: res.status };
-  },
-  retry: {
-    maxAttempts: 5,
-    delay: 1000,
-    strategy: 'jitter',   // 'fixed' | 'exponential' | 'jitter' | 'fibonacci' | 'custom'
-    retryIf: (error) => error.message.includes('503'),  // only retry on 503
-  },
-});
+const job = await app.add('encode', { file: 'clip.mp4' });
+app.cancel(job.id, 5000); // abort after 5s grace period (omit for immediate)
+
+// Escape hatch: direct access to underlying Queue and Worker
+await app.queue.setStallConfigAsync({ stallInterval: 30_000 });
+await app.close(); // graceful shutdown; app.close(true) forces stop
 ```
 
 </TabItem>
 <TabItem label="Python">
 
 ```python
-def call_api(job):
-    response = http_get(job.data["url"])  # your HTTP client
-    if response.status >= 400:
-        raise RuntimeError(f"HTTP {response.status}")
-    return {"status": response.status}
+app.trigger({"on": "encode", "create": "notify", "data": lambda res, job: {"id": job.id}})
+app.on("failed", lambda job, err: print(job.id, err))
 
-app = Bunqueue(
-    "api-calls",
-    processor=call_api,
-    retry={
-        "max_attempts": 5,
-        "delay": 1000,
-        "strategy": "jitter",  # "fixed" | "exponential" | "jitter" | "fibonacci" | "custom"
-        "retry_if": lambda error, attempt: "503" in str(error),  # only retry on 503
-    },
-)
+job = app.add("encode", {"file": "clip.mp4"})
+app.cancel(job.id, 5000)  # processor checks app.get_signal(job.id).aborted
+app.close()
 ```
-
-</TabItem>
-<TabItem label="PHP">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In PHP, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [PHP SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/php).
-
-</TabItem>
-<TabItem label="Go">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Go, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Go SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/go).
-
-</TabItem>
-<TabItem label="Rust">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Rust, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Rust SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/rust).
-
-</TabItem>
-<TabItem label="Elixir">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Elixir, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Elixir SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/elixir).
 
 </TabItem>
 </Tabs>
-
-| Strategy | Formula | Use case |
-|----------|---------|----------|
-| `fixed` | `delay` every time | Rate-limited APIs |
-| `exponential` | `delay × 2^(attempt-1)` | General purpose |
-| `jitter` | `delay × 2^(attempt-1) × random(0.5-1.5)` | Avoid retry storms |
-| `fibonacci` | `delay × fib(attempt)` (1x, 2x, 3x, 5x, 8x, ...) | Gradual backoff |
-| `custom` | `customBackoff(attempt, error) → ms` | Anything |
-
-This is **in-process retry**: the job stays active while retrying. Different from core `attempts`/`backoff`, which re-queues the job. Synchronous throws and rejected Promises follow the same retry policy. The pending backoff is tied to the job's cancellation signal, so `cancel()` or `close()` clears it and cannot invoke the processor again after shutdown.
-
-Every delay is honoured exactly, even past the runtime's 24.8-day timer limit (with the default 1000 ms base, `exponential` crosses it at attempt 23), and growth saturates at `Number.MAX_SAFE_INTEGER` ms instead of overflowing. Unlike core `backoff`, which is capped at 1 hour by default, these formulas have no cap: bound them in `customBackoff`, for example `(attempt) => Math.min(1000 * 2 ** attempt, 60_000)`.
-
-In TypeScript, `maxAttempts` is a number (a value below 1 makes one attempt, as 1 does, and a fraction rounds up), or `Infinity` (or NaN) to retry until success, `cancel()` or `close()` (pair it with a non-zero `delay`), and `delay` is a finite number of milliseconds (a negative value or NaN means 0); `delay: Infinity` or a non-number throws when the app is created. A `strategy` outside the five listed runs as `'fixed'` and logs one warning when the app is created. A falsy `retryIf` or `customBackoff` is ignored. `customBackoff` returns a finite number of milliseconds; a negative value, `NaN`, `undefined` or `null` retries at once and a numeric string is that many milliseconds, as before. `Infinity` or another non-number fails the job with a `TypeError` or `RangeError` whose `cause` is your processor's error, instead of retrying.
-
-## Graceful cancellation
-
-Cancel running jobs via an AbortController signal (the standard way to tell async code to stop):
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-```typescript
-const app = new Bunqueue('encoding', {
-  embedded: true,
-  processor: async (job) => {
-    const signal = app.getSignal(job.id);
-    for (const chunk of chunks) {
-      if (signal?.aborted) throw new Error('Cancelled');
-      await encode(chunk);
-    }
-    return { done: true };
-  },
-});
-
-const job = await app.add('video', { file: 'big.mp4' });
-app.cancel(job.id);        // cancel immediately
-app.cancel(job.id, 5000);  // cancel after 5s grace period
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-const app = new Bunqueue('encoding', {
-  embedded: false,
-  processor: async (job) => {
-    const signal = app.getSignal(job.id);
-    for (const chunk of chunks) {
-      if (signal?.aborted) throw new Error('Cancelled');
-      await encode(chunk);
-    }
-    return { done: true };
-  },
-});
-
-const job = await app.add('video', { file: 'big.mp4' });
-app.cancel(job.id);        // cancel immediately
-app.cancel(job.id, 5000);  // cancel after 5s grace period
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-def encode_video(job):
-    signal = app.get_signal(job.id)
-    for chunk in chunks:
-        if signal is not None and signal.aborted:
-            raise RuntimeError("Cancelled")
-        encode(chunk)
-    return {"done": True}
-
-app = Bunqueue("encoding", processor=encode_video)
-
-job = app.add("video", {"file": "big.mp4"})
-app.cancel(job.id)        # cancel immediately
-app.cancel(job.id, 5000)  # cancel after 5s grace period
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In PHP, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [PHP SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/php).
-
-</TabItem>
-<TabItem label="Go">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Go, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Go SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/go).
-
-</TabItem>
-<TabItem label="Rust">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Rust, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Rust SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/rust).
-
-</TabItem>
-<TabItem label="Elixir">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Elixir, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Elixir SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/elixir).
-
-</TabItem>
-</Tabs>
-
-In TypeScript the signal is a standard `AbortSignal`, so it works with `fetch` too: `await fetch(url, { signal })`. Python's `CancelSignal` exposes the same cooperative `aborted` flag.
-
-In TypeScript, a job `timeout` and `app.worker.cancelJob(id)` also abort `app.getSignal(job.id)`, with the Worker's abort reason, and stop any pending in-process retry.
-
-Cancellation applies once the job is running and its controller has been
-registered. If code adds and immediately cancels a job, wait for the Worker's
-`active` event first; sleeping for a fixed interval races worker polling.
-Calling `cancel()` for an unknown, queued, or finished id is a no-op.
-Repeated graceful calls keep the earliest requested deadline: a shorter grace
-period advances cancellation, while a longer one cannot postpone it. An
-immediate call supersedes and clears the pending grace timer. Job completion
-and `close()` also clear owned cancellation timers, so they do not keep the
-process alive after the job or app has finished. This cleanup also runs when a
-processor or middleware throws synchronously before returning a Promise, and
-it remains guaranteed if a user circuit-breaker callback throws.
-
-In TypeScript, the grace period is a finite number of milliseconds; a negative value
-or `NaN` cancels at once, as `0` does. `Infinity` throws, even for an unknown job id. A grace
-period longer than about 24.8 days is honoured, not fired at once.
 
 ## Circuit breaker
 
-When a downstream service is down, retrying every job just burns attempts. A circuit breaker pauses the worker after too many consecutive failures, then probes periodically until the service recovers:
+Pause the worker automatically when a downstream dependency fails repeatedly, then probe recovery after `resetTimeout`:
 
-<Tabs syncKey="lang">
-<TabItem label="Bun">
+<Tabs syncKey="simple-lang">
+<TabItem label="TypeScript">
 
 ```typescript
-const app = new Bunqueue('payments', {
+const payments = new Bunqueue('payments', {
   embedded: true,
-  processor: async (job) => paymentGateway.charge(job.data),
+  processor: async (job) => chargeGateway(job.data),
   circuitBreaker: {
-    threshold: 5,         // open (pause) after 5 consecutive failures
-    resetTimeout: 30000,  // try again after 30s
-    onOpen: () => alert('Gateway down!'),
-    onClose: () => alert('Gateway recovered'),
+    threshold: 5,        // open after 5 consecutive failures
+    resetTimeout: 30_000, // probe again after 30s
+    onOpen: () => console.warn('Circuit open: gateway down'),
+    onClose: () => console.info('Circuit closed: gateway recovered'),
   },
 });
 
-app.getCircuitState();  // 'closed' | 'open' | 'half-open'
-app.resetCircuit();     // force close + resume worker
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-const app = new Bunqueue('payments', {
-  embedded: false,
-  processor: async (job) => paymentGateway.charge(job.data),
-  circuitBreaker: {
-    threshold: 5,         // open (pause) after 5 consecutive failures
-    resetTimeout: 30000,  // try again after 30s
-    onOpen: () => alert('Gateway down!'),
-    onClose: () => alert('Gateway recovered'),
-  },
-});
-
-app.getCircuitState();  // 'closed' | 'open' | 'half-open'
-app.resetCircuit();     // force close + resume worker
+payments.getCircuitState(); // 'closed' | 'open' | 'half-open'
+payments.resetCircuit();    // force close + resume worker
 ```
 
 </TabItem>
 <TabItem label="Python">
 
 ```python
-app = Bunqueue(
+payments = Bunqueue(
     "payments",
-    processor=lambda job: payment_gateway.charge(job.data),
+    processor=lambda job: charge_gateway(job.data),
     circuit_breaker={
-        "threshold": 5,          # open (pause) after 5 consecutive failures
-        "reset_timeout": 30000,  # try again after 30s
-        "on_open": lambda failures: alert("Gateway down!"),
-        "on_close": lambda: alert("Gateway recovered"),
+        "threshold": 5,
+        "reset_timeout": 30_000,
+        "on_open": lambda failures: print("Circuit open"),
+        "on_close": lambda: print("Circuit closed"),
     },
 )
 
-app.get_circuit_state()  # "closed" | "open" | "half-open"
-app.reset_circuit()      # force close + resume worker
+payments.get_circuit_state()  # "closed" | "open" | "half-open"
+payments.reset_circuit()
 ```
-
-</TabItem>
-<TabItem label="PHP">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In PHP, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [PHP SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/php).
-
-</TabItem>
-<TabItem label="Go">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Go, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Go SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/go).
-
-</TabItem>
-<TabItem label="Rust">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Rust, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Rust SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/rust).
-
-</TabItem>
-<TabItem label="Elixir">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Elixir, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Elixir SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/elixir).
 
 </TabItem>
 </Tabs>
 
-When both retry and circuit breaker are active: one job exhausting all its retries counts as one circuit breaker failure. `close()` terminally destroys the breaker, so aborting a pending retry during shutdown cannot call hooks or arm another reset timer. Explicit cancellation keeps the normal cooperative outcome: a processor that ignores the signal and completes still reports success, while a cancellation-induced rejection reports failure.
-
-In TypeScript, `threshold` is a number (a value below 1 opens on the first failure, as 1 does, and a fraction rounds up) and `resetTimeout` a finite number of milliseconds (a negative value or NaN means 0). `resetTimeout: Infinity` keeps the circuit open until `resetCircuit()`, and `threshold: Infinity` (or NaN) never opens it; a non-number throws when the app is created. A `resetTimeout` longer than about 24.8 days is honoured, not fired at once.
-
-## Event triggers
-
-Create follow-up jobs automatically when a job completes or fails:
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-```typescript
-const app = new Bunqueue<{ id?: string; amount?: number }>('orders', {
-  embedded: true,
-  routes: {
-    'place-order': async (job) => ({ orderId: job.data.id, total: 99 }),
-    'send-receipt': async (job) => ({ sent: true }),
-    'fraud-alert': async (job) => ({ alerted: true }),
-  },
-});
-
-// On complete → create follow-up
-app.trigger({
-  on: 'place-order',
-  create: 'send-receipt',
-  data: (result, job) => ({ id: job.data.id }),
-});
-
-// Conditional trigger; `result` is typed as unknown, cast it
-app.trigger({
-  on: 'place-order',
-  create: 'fraud-alert',
-  data: (result) => ({ amount: (result as { total: number }).total }),
-  condition: (result) => (result as { total: number }).total > 1000,
-});
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-const app = new Bunqueue<{ id?: string; amount?: number }>('orders', {
-  embedded: false,
-  routes: {
-    'place-order': async (job) => ({ orderId: job.data.id, total: 99 }),
-    'send-receipt': async (job) => ({ sent: true }),
-    'fraud-alert': async (job) => ({ alerted: true }),
-  },
-});
-
-// On complete → create follow-up
-app.trigger({
-  on: 'place-order',
-  create: 'send-receipt',
-  data: (result, job) => ({ id: job.data.id }),
-});
-
-// Conditional trigger; `result` is typed as unknown, cast it
-app.trigger({
-  on: 'place-order',
-  create: 'fraud-alert',
-  data: (result) => ({ amount: (result as { total: number }).total }),
-  condition: (result) => (result as { total: number }).total > 1000,
-});
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-app = Bunqueue(
-    "orders",
-    routes={
-        "place-order": lambda job: {"order_id": job.data["id"], "total": 99},
-        "send-receipt": lambda job: {"sent": True},
-        "fraud-alert": lambda job: {"alerted": True},
-    },
-)
-
-# On complete -> create follow-up
-app.trigger({
-    "on": "place-order",
-    "create": "send-receipt",
-    "data": lambda result, job: {"id": job.data["id"]},
-})
-
-# Conditional trigger; both callbacks receive (result, job)
-app.trigger({
-    "on": "place-order",
-    "create": "fraud-alert",
-    "data": lambda result, job: {"amount": result["total"]},
-    "condition": lambda result, job: result["total"] > 1000,
-})
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In PHP, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [PHP SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/php).
-
-</TabItem>
-<TabItem label="Go">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Go, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Go SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/go).
-
-</TabItem>
-<TabItem label="Rust">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Rust, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Rust SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/rust).
-
-</TabItem>
-<TabItem label="Elixir">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Elixir, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Elixir SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/elixir).
-
-</TabItem>
-</Tabs>
-
-Triggers chain: `step-1 → step-2 → step-3`. For anything more complex, use the [Workflow Engine](/guide/workflow/).
-
-## Job TTL
-
-Expire jobs that waited too long, checked when the worker picks the job up:
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-```typescript
-const app = new Bunqueue<{ code: string }>('otp', {
-  embedded: true,
-  processor: async (job) => verifyOTP(job.data.code),
-  ttl: {
-    defaultTtl: 300000,           // 5 minutes for all jobs
-    perName: {
-      'verify-otp': 60000,       // 1 minute for OTP
-      'daily-report': 0,         // never expires
-    },
-  },
-});
-
-// Update at runtime
-app.setDefaultTtl(120000);
-app.setNameTtl('flash-sale', 30000);
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-const app = new Bunqueue<{ code: string }>('otp', {
-  embedded: false,
-  processor: async (job) => verifyOTP(job.data.code),
-  ttl: {
-    defaultTtl: 300000,           // 5 minutes for all jobs
-    perName: {
-      'verify-otp': 60000,       // 1 minute for OTP
-      'daily-report': 0,         // never expires
-    },
-  },
-});
-
-// Update at runtime
-app.setDefaultTtl(120000);
-app.setNameTtl('flash-sale', 30000);
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-app = Bunqueue(
-    "otp",
-    processor=lambda job: verify_otp(job.data["code"]),
-    ttl={
-        "default_ttl": 300000,    # 5 minutes for all jobs
-        "per_name": {
-            "verify-otp": 60000,  # 1 minute for OTP
-            "daily-report": 0,    # never expires
-        },
-    },
-)
-
-# Update at runtime
-app.set_default_ttl(120000)
-app.set_name_ttl("flash-sale", 30000)
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In PHP, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [PHP SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/php).
-
-</TabItem>
-<TabItem label="Go">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Go, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Go SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/go).
-
-</TabItem>
-<TabItem label="Rust">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Rust, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Rust SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/rust).
-
-</TabItem>
-<TabItem label="Elixir">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Elixir, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Elixir SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/elixir).
-
-</TabItem>
-</Tabs>
-
-Resolution order: `perName[job.name]` → `defaultTtl` → `0` (no TTL).
-
-Pass `ttl` in the constructor (even `ttl: {}`) to enable the TTL checker; if `ttl` is omitted at construction time, `setDefaultTtl()` / `setNameTtl()` (and Python `set_default_ttl()` / `set_name_ttl()`) are silent no-ops.
-
-## Priority aging
-
-Low-priority jobs can starve behind a stream of high-priority ones. Priority aging automatically boosts jobs the longer they wait:
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-```typescript
-const app = new Bunqueue('tasks', {
-  embedded: true,
-  processor: async (job) => ({ done: true }),
-  priorityAging: {
-    interval: 60000,    // check every 60s
-    minAge: 300000,     // start boosting after 5 minutes
-    boost: 2,           // +2 priority per tick
-    maxPriority: 100,   // cap
-    maxScan: 200,       // max jobs per tick
-  },
-});
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-const app = new Bunqueue('tasks', {
-  embedded: false,
-  processor: async (job) => ({ done: true }),
-  priorityAging: {
-    interval: 60000,    // check every 60s
-    minAge: 300000,     // start boosting after 5 minutes
-    boost: 2,           // +2 priority per tick
-    maxPriority: 100,   // cap
-    maxScan: 200,       // max jobs per tick
-  },
-});
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-app = Bunqueue(
-    "tasks",
-    processor=lambda job: {"done": True},
-    priority_aging={
-        "interval": 60000,    # check every 60s
-        "min_age": 300000,    # start boosting after 5 minutes
-        "boost": 2,           # +2 priority per tick
-        "max_priority": 100,  # cap
-        "max_scan": 200,      # max jobs per tick
-    },
-)
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In PHP, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [PHP SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/php).
-
-</TabItem>
-<TabItem label="Go">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Go, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Go SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/go).
-
-</TabItem>
-<TabItem label="Rust">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Rust, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Rust SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/rust).
-
-</TabItem>
-<TabItem label="Elixir">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Elixir, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Elixir SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/elixir).
-
-</TabItem>
-</Tabs>
-
-The aging scheduler owns one interval. Shutdown invalidates callbacks that were
-already queued or waiting on a job query before clearing that interval, so an
-old tick cannot modify priorities after `close()`. Aging is best-effort: a tick
-whose job queries fail is skipped, and the next tick tries again. At most one
-tick runs at a time: if job queries take longer than `interval`, the firings
-that land during the tick are dropped rather than overlapping it, so a job is
-boosted at most once per tick and skipped ticks are not replayed in a burst.
-
-In TypeScript, `interval` must be a finite number of milliseconds ≥ 1, `minAge` a
-number of milliseconds (a negative value means 0), `boost` any number but NaN (0
-never ages), `maxPriority` any number (`Infinity` is no cap) and `maxScan` a finite
-number; anything else throws when the app is created.
-
-## Deduplication defaults
-
-Prevent duplicate jobs automatically: jobs with the same name + data get the same dedup ID. Suppression lasts while that key is owned, for at most the TTL; completion or other release transitions can end it sooner. Use application-level deduplication for a full business time window (see [Deduplication](/guide/queue/deduplication/#with-a-ttl-window)):
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-```typescript
-const app = new Bunqueue('webhooks', {
-  embedded: true,
-  processor: async (job) => processWebhook(job.data),
-  deduplication: {
-    ttl: 60000,       // dedup window: 60 seconds
-  },
-});
-
-await app.add('hook', { event: 'user.created', userId: '123' });
-await app.add('hook', { event: 'user.created', userId: '123' }); // deduplicated!
-await app.add('hook', { event: 'user.updated', userId: '123' }); // different data → new job
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-const app = new Bunqueue('webhooks', {
-  embedded: false,
-  processor: async (job) => processWebhook(job.data),
-  deduplication: {
-    ttl: 60000,       // dedup window: 60 seconds
-  },
-});
-
-await app.add('hook', { event: 'user.created', userId: '123' });
-await app.add('hook', { event: 'user.created', userId: '123' }); // deduplicated!
-await app.add('hook', { event: 'user.updated', userId: '123' }); // different data → new job
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-app = Bunqueue(
-    "webhooks",
-    processor=lambda job: process_webhook(job.data),
-    deduplication={
-        "ttl": 60000,  # dedup window: 60 seconds
-    },
-)
-
-app.add("hook", {"event": "user.created", "userId": "123"})
-app.add("hook", {"event": "user.created", "userId": "123"})  # deduplicated!
-app.add("hook", {"event": "user.updated", "userId": "123"})  # different data -> new job
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In PHP, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [PHP SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/php).
-
-</TabItem>
-<TabItem label="Go">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Go, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Go SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/go).
-
-</TabItem>
-<TabItem label="Rust">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Rust, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Rust SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/rust).
-
-</TabItem>
-<TabItem label="Elixir">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Elixir, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Elixir SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/elixir).
-
-</TabItem>
-</Tabs>
-
-Override per job: `await app.add('task', data, { deduplication: { id: 'my-id', ttl: 5000 } })` (Python: `app.add("task", data, deduplication={"id": "my-id", "ttl": 5000})`). Strategies (`extend`, `replace`) are explained in [Queue → Deduplication](/guide/queue/deduplication/).
-
-### Debounce
-
-The `debounce: { ttl }` option attaches a default debounce id (the job name) to every job. It is BullMQ-compatible metadata, visible via `job.opts.debounce`, but it does **not** suppress duplicates by itself in the current engine. To actually coalesce rapid duplicates, use `deduplication` with `replace: true` (last write wins).
-
-## Rate limiting
-
-Control processing speed:
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-```typescript
-const app = new Bunqueue('api', {
-  embedded: true,
-  processor: async (job) => callExternalAPI(job.data),
-  rateLimit: { max: 100, duration: 1000 },  // max 100 jobs per second
-});
-
-// Per-group limiting (e.g. per customer). With groupKey set, `max` becomes
-// a per-group concurrency cap (max active jobs per group) and duration is ignored.
-const app2 = new Bunqueue('api', {
-  embedded: true,
-  processor: async (job) => callAPI(job.data),
-  rateLimit: { max: 10, duration: 1000, groupKey: 'customerId' },
-});
-
-// Runtime updates
-app.setGlobalRateLimit(50, 1000);
-app.removeGlobalRateLimit();
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-const app = new Bunqueue('api', {
-  embedded: false,
-  processor: async (job) => callExternalAPI(job.data),
-  rateLimit: { max: 100, duration: 1000 },  // max 100 jobs per second
-});
-
-// Per-group limiting (e.g. per customer). With groupKey set, `max` becomes
-// a per-group concurrency cap (max active jobs per group) and duration is ignored.
-const app2 = new Bunqueue('api', {
-  embedded: false,
-  processor: async (job) => callAPI(job.data),
-  rateLimit: { max: 10, duration: 1000, groupKey: 'customerId' },
-});
-
-// Runtime updates
-await app.setGlobalRateLimitAsync(50, 1000);
-await app.removeGlobalRateLimitAsync();
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-app = Bunqueue(
-    "api",
-    processor=lambda job: call_external_api(job.data),
-    rate_limit={"max": 100, "duration": 1000},  # max 100 job starts per second
-)
-
-# Per-group limiting (e.g. per customer). With group_key set, each group gets
-# its own sliding window: max 10 starts per second per customerId value.
-app2 = Bunqueue(
-    "api",
-    processor=lambda job: call_api(job.data),
-    rate_limit={"max": 10, "duration": 1000, "group_key": "customerId"},
-)
-
-# Runtime updates go through the underlying queue (server-side limit)
-app.queue.set_global_rate_limit(50, 1000)
-app.queue.remove_global_rate_limit()
-```
-
-*The Python constructor limiter is enforced client-side (sliding window per group); the `app.queue` methods set the server-side queue limit.*
-
-</TabItem>
-<TabItem label="PHP">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In PHP, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [PHP SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/php).
-
-</TabItem>
-<TabItem label="Go">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Go, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Go SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/go).
-
-</TabItem>
-<TabItem label="Rust">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Rust, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Rust SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/rust).
-
-</TabItem>
-<TabItem label="Elixir">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Elixir, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Elixir SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/elixir).
-
-</TabItem>
-</Tabs>
-
-## DLQ (Dead Letter Queue)
-
-The DLQ collects jobs that failed permanently. Simple Mode can auto-retry and prune it:
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-```typescript
-const app = new Bunqueue('critical', {
-  embedded: true,
-  processor: async (job) => riskyOperation(job.data),
-  dlq: {
-    autoRetry: true,            // re-queue failed jobs periodically
-    autoRetryInterval: 3600000, // every hour
-    maxAutoRetries: 3,
-    maxAge: 604800000,          // purge entries older than 7 days
-    maxEntries: 10000,
-  },
-});
-
-// Query
-const entries = app.getDlq();
-const stats = app.getDlqStats();                    // { total, byReason, ... }
-const timeouts = app.getDlq({ reason: 'timeout' });
-
-// Act
-app.retryDlq();           // retry all
-app.retryDlq('job-id');   // retry one
-app.purgeDlq();           // clear all
-app.setDlqConfig({ autoRetry: false });
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-const app = new Bunqueue('critical', {
-  embedded: false,
-  processor: async (job) => riskyOperation(job.data),
-  dlq: {
-    autoRetry: true,            // re-queue failed jobs periodically
-    autoRetryInterval: 3600000, // every hour
-    maxAutoRetries: 3,
-    maxAge: 604800000,          // purge entries older than 7 days
-    maxEntries: 10000,
-  },
-});
-
-// Query
-const entries = await app.getDlqAsync();
-const stats = await app.getDlqStatsAsync();                    // { total, byReason, ... }
-const timeouts = await app.getDlqAsync({ reason: 'timeout' });
-
-// Act
-await app.retryDlqAsync();           // retry all
-await app.retryDlqAsync('job-id');   // retry one
-await app.purgeDlqAsync();           // clear all
-await app.setDlqConfigAsync({ autoRetry: false });
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-app = Bunqueue(
-    "critical",
-    processor=lambda job: risky_operation(job.data),
-    # the config dict travels to the server as-is, so keys stay camelCase
-    dlq={
-        "autoRetry": True,             # re-queue failed jobs periodically
-        "autoRetryInterval": 3600000,  # every hour
-        "maxAutoRetries": 3,
-        "maxAge": 604800000,           # purge entries older than 7 days
-        "maxEntries": 10000,
-    },
-)
-
-# Query and act through the underlying queue
-entries = app.queue.get_dlq()
-app.queue.retry_dlq()           # retry all
-app.queue.retry_dlq("job-id")   # retry one
-app.queue.purge_dlq()           # clear all
-app.queue.set_dlq_config({"autoRetry": False})
-```
-
-*`getDlqStats()` and reason filters are not available in the Python SDK yet.*
-
-</TabItem>
-<TabItem label="PHP">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In PHP, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [PHP SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/php).
-
-</TabItem>
-<TabItem label="Go">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Go, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Go SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/go).
-
-</TabItem>
-<TabItem label="Rust">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Rust, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Rust SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/rust).
-
-</TabItem>
-<TabItem label="Elixir">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Elixir, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Elixir SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/elixir).
-
-</TabItem>
-</Tabs>
-
-Failure reasons tracked: `explicit_fail`, `max_attempts_exceeded`, `timeout`, `stalled`, `ttl_expired`, `worker_lost`, plus `unknown` as a fallback.
-
-## Cron jobs
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-```typescript
-await app.cron('daily-report', '0 9 * * *', { type: 'report' });
-await app.cron('eu-digest', '0 8 * * 1', { type: 'weekly' }, { timezone: 'Europe/Rome' });
-await app.every('healthcheck', 30000, { type: 'ping' });
-
-await app.listCrons();
-await app.removeCron('healthcheck');
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-await app.cron('daily-report', '0 9 * * *', { type: 'report' });
-await app.cron('eu-digest', '0 8 * * 1', { type: 'weekly' }, { timezone: 'Europe/Rome' });
-await app.every('healthcheck', 30000, { type: 'ping' });
-
-await app.listCrons();
-await app.removeCron('healthcheck');
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-app.cron("daily-report", "0 9 * * *", {"type": "report"})
-app.cron("eu-digest", "0 8 * * 1", {"type": "weekly"}, timezone="Europe/Rome")
-app.every("healthcheck", 30000, {"type": "ping"})
-
-app.list_crons()
-app.remove_cron("healthcheck")
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In PHP, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [PHP SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/php).
-
-</TabItem>
-<TabItem label="Go">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Go, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Go SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/go).
-
-</TabItem>
-<TabItem label="Rust">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Rust, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Rust SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/rust).
-
-</TabItem>
-<TabItem label="Elixir">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Elixir, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Elixir SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/elixir).
-
-</TabItem>
-</Tabs>
-
-See the [Cron guide](/guide/cron/) for advanced options.
-
-## Events, control, direct access
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-```typescript
-// Events (same as Worker)
-app.on('completed', (job, result) => { });
-app.on('failed', (job, error) => { });
-// also: active, progress, stalled, error, ready, drained, closed
-
-// Control (sync in embedded mode; use *Async over TCP)
-app.pause();           // pause queue + worker
-app.resume();          // resume both
-await app.close();     // graceful shutdown
-await app.close(true); // force shutdown
-app.isRunning(); app.isPaused(); app.isClosed();
-
-// Escape hatch: the underlying Queue and Worker are yours
-app.queue.setStallConfig({ stallInterval: 30000 });
-app.worker.concurrency = 20;
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-// Events (same as Worker)
-app.on('completed', (job, result) => { });
-app.on('failed', (job, error) => { });
-// also: active, progress, stalled, error, ready, drained, closed
-
-// Control (use *Async over TCP to await broker confirmation)
-await app.pauseAsync();  // pause queue + worker
-await app.resumeAsync(); // resume both
-await app.close();       // graceful shutdown
-await app.close(true);   // force shutdown
-app.isRunning(); app.isPaused(); app.isClosed();
-
-// Escape hatch: the underlying Queue and Worker are yours
-await app.queue.setStallConfigAsync({ stallInterval: 30000 });
-app.worker.concurrency = 20;
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-# Events (same as Worker)
-app.on("completed", lambda job, result: None)
-app.on("failed", lambda job, error: None)
-# also: active, progress, error, ready, drained, closed
-
-# Control
-app.pause()            # pause queue + worker
-app.resume()           # resume both
-app.close()            # graceful shutdown
-app.close(force=True)  # force shutdown
-app.is_running(); app.is_paused(); app.is_closed()
-
-# Escape hatch: the underlying Queue and Worker are yours
-app.queue.set_stall_config({"stallInterval": 30000})
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In PHP, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [PHP SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/php).
-
-</TabItem>
-<TabItem label="Go">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Go, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Go SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/go).
-
-</TabItem>
-<TabItem label="Rust">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Rust, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Rust SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/rust).
-
-</TabItem>
-<TabItem label="Elixir">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Elixir, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Elixir SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/elixir).
-
-</TabItem>
-</Tabs>
-
-Some calls return before the broker answers: `pause()`, `resume()`, `setGlobalRateLimit()`, `removeGlobalRateLimit()`, `setDlqConfig()`, `retryDlq()`, `purgeDlq()`, the `dlq` constructor option, and the jobs that [event triggers](#event-triggers) enqueue. If one of them fails (for example over TCP, when the broker is unreachable, `commandTimeout` elapses, or the app is already closed), the `error` event receives an `Error` whose `command` (for example `Pause`, `RateLimit`, `SetDlqConfig`, or `add` for a trigger) and `queue` properties say what failed. Without an `error` listener the failure is logged once with `console.error`. Either way it never crashes the process. Await the `Async` variants when your code needs the outcome.
-
-## Full example
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-```typescript
-import { Bunqueue, shutdownManager } from 'bunqueue/client';
-
-const app = new Bunqueue<{ payload: string }>('my-app', {
-  embedded: true,
-  routes: {
-    'process': async (job) => ({ id: job.data.payload, status: 'done' }),
-    'notify': async (job) => ({ sent: true }),
-    'alert': async (job) => ({ alerted: true }),
-    'cleanup': async (job) => ({ cleaned: true }),
-  },
-  concurrency: 10,
-
-  retry: { maxAttempts: 3, delay: 1000, strategy: 'jitter' },
-  circuitBreaker: { threshold: 5, resetTimeout: 30000 },
-  ttl: { defaultTtl: 600000, perName: { 'alert': 60000 } },
-  priorityAging: { interval: 60000, minAge: 300000, boost: 1 },
-  deduplication: { ttl: 5000 },
-  rateLimit: { max: 100, duration: 1000 },
-  dlq: { autoRetry: true, maxAge: 604800000 },
-});
-
-app.use(async (job, next) => {
-  const start = Date.now();
-  const result = await next();
-  console.log(`${job.name}: ${Date.now() - start}ms`);
-  return result;
-});
-
-app
-  .trigger({ on: 'process', create: 'notify', data: (r) => ({ payload: (r as { id: string }).id }) })
-  .trigger({ on: 'process', event: 'failed', create: 'alert', data: (_, j) => j.data });
-
-await app.cron('cleanup', '0 2 * * *', { payload: 'nightly' });
-await app.add('process', { payload: 'ORD-001' });
-
-process.on('SIGINT', async () => {
-  await app.close();
-  shutdownManager();
-});
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-import { Bunqueue } from 'bunqueue-client';
-
-const app = new Bunqueue<{ payload: string }>('my-app', {
-  embedded: false,
-  routes: {
-    'process': async (job) => ({ id: job.data.payload, status: 'done' }),
-    'notify': async (job) => ({ sent: true }),
-    'alert': async (job) => ({ alerted: true }),
-    'cleanup': async (job) => ({ cleaned: true }),
-  },
-  concurrency: 10,
-
-  retry: { maxAttempts: 3, delay: 1000, strategy: 'jitter' },
-  circuitBreaker: { threshold: 5, resetTimeout: 30000 },
-  ttl: { defaultTtl: 600000, perName: { 'alert': 60000 } },
-  priorityAging: { interval: 60000, minAge: 300000, boost: 1 },
-  deduplication: { ttl: 5000 },
-  rateLimit: { max: 100, duration: 1000 },
-  dlq: { autoRetry: true, maxAge: 604800000 },
-});
-
-app.use(async (job, next) => {
-  const start = Date.now();
-  const result = await next();
-  console.log(`${job.name}: ${Date.now() - start}ms`);
-  return result;
-});
-
-app
-  .trigger({ on: 'process', create: 'notify', data: (r) => ({ payload: (r as { id: string }).id }) })
-  .trigger({ on: 'process', event: 'failed', create: 'alert', data: (_, j) => j.data });
-
-await app.cron('cleanup', '0 2 * * *', { payload: 'nightly' });
-await app.add('process', { payload: 'ORD-001' });
-
-process.on('SIGINT', async () => {
-  await app.close();
-});
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-import signal
-
-from bunqueue import Bunqueue
-
-app = Bunqueue(
-    "my-app",
-    routes={
-        "process": lambda job: {"id": job.data["payload"], "status": "done"},
-        "notify": lambda job: {"sent": True},
-        "alert": lambda job: {"alerted": True},
-        "cleanup": lambda job: {"cleaned": True},
-    },
-    concurrency=10,
-    retry={"max_attempts": 3, "delay": 1000, "strategy": "jitter"},
-    circuit_breaker={"threshold": 5, "reset_timeout": 30000},
-    ttl={"default_ttl": 600000, "per_name": {"alert": 60000}},
-    priority_aging={"interval": 60000, "min_age": 300000, "boost": 1},
-    deduplication={"ttl": 5000},
-    rate_limit={"max": 100, "duration": 1000},
-    dlq={"autoRetry": True, "maxAge": 604800000},
-)
-
-def timing(job, next_fn):
-    result = next_fn()
-    print(f"{job.name} done")
-    return result
-
-app.use(timing)
-
-app.trigger({
-    "on": "process", "create": "notify",
-    "data": lambda result, job: {"payload": result["id"]},
-}).trigger({
-    "on": "process", "event": "failed", "create": "alert",
-    "data": lambda error, job: job.data,
-})
-
-app.cron("cleanup", "0 2 * * *", {"payload": "nightly"})
-app.add("process", {"payload": "ORD-001"})
-
-signal.signal(signal.SIGINT, lambda sig, frame: app.close())
-app.worker.run()
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In PHP, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [PHP SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/php).
-
-</TabItem>
-<TabItem label="Go">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Go, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Go SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/go).
-
-</TabItem>
-<TabItem label="Rust">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Rust, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Rust SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/rust).
-
-</TabItem>
-<TabItem label="Elixir">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Elixir, compose `Queue` and `Worker` directly and route on the job name inside the processor; see the [Elixir SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/elixir).
-
-</TabItem>
-</Tabs>
-
-## API reference
-
-*The tables below describe the shared TypeScript surface of `bunqueue/client` and `bunqueue-client`. Node.js and Deno use `embedded: false`; await the `Async` variants for authoritative remote queries and mutations. DLQ filtering and statistics come from the broker. The Python SDK mirrors the baseline in snake_case (`get_job_counts`, `set_default_ttl`, `priority_aging`, ...): embedded mode is unavailable, DLQ queries and rate-limit updates live on `app.queue`, and `getDlqStats` is not available yet.*
-
-### Constructor options
-
-**Processing mode** (pick one):
-
-| Option | Type | Description |
-|--------|------|-------------|
-| `processor` | `(job, context?) => Promise<R> \| ObservableLike<R> \| R` | Single handler (`context?.signal` receives the job's `AbortSignal`) |
-| `routes` | `Record<string, Processor>` | Named handlers |
-| `batch` | `{ size, timeout, processor }` | Batch processing |
-
-**Worker:**
-
-| Option | Default | Description |
-|--------|---------|-------------|
-| `concurrency` | `1` (Python: `4`) | Parallel jobs |
-| `embedded` | `false` | Run embedded in-process (in-memory unless `dataPath` or `BUNQUEUE_DATA_PATH` is set; `BUNQUEUE_EMBEDDED=1` makes it the default; an explicit `embedded: false` still wins) |
-| `connection` | localhost:6789 | TCP server connection |
-| `dataPath` | environment data path | Embedded SQLite file, passed to both the queue and the worker |
-| `autorun` | `true` | Start worker immediately |
-| `heartbeatInterval`, `batchSize`, `pollTimeout` | Worker defaults | Forwarded to the internal [Worker](/guide/worker/options/) |
-| `limiter` | none | Worker rate limiter; ignored when `rateLimit` is also set |
-| `removeOnComplete`, `removeOnFail` | Worker defaults | Forwarded to the internal Worker |
-
-**Queue:**
-
-| Option | Description |
-|--------|-------------|
-| `defaultJobOptions` | Default `JobOptions` for every `add()` |
-| `autoBatch` | TCP auto-batching of concurrent `add()` calls, as on [Queue](/guide/queue/options/) |
-| `prefixKey` | Namespace prefix prepended to the queue name on the server, for both the queue and the worker |
-
-**Features:**
-
-| Option | Description |
-|--------|-------------|
-| `retry` | `{ maxAttempts, delay, strategy, retryIf, customBackoff }` |
-| `circuitBreaker` | `{ threshold, resetTimeout, onOpen, onClose, onHalfOpen }` |
-| `ttl` | `{ defaultTtl, perName }` |
-| `priorityAging` | `{ interval, minAge, boost, maxPriority, maxScan }` |
-| `deduplication` | `{ ttl, extend, replace }` |
-| `debounce` | `{ ttl }` |
-| `rateLimit` | `{ max, duration, groupKey }` |
-| `dlq` | `{ autoRetry, autoRetryInterval, maxAutoRetries, maxAge, maxEntries }` |
-
-An invalid duration or count in `retry`, `circuitBreaker`, `batch` or `priorityAging` throws a `TypeError` or `RangeError` naming the option, for example `Bunqueue: priorityAging.interval must be a finite number of milliseconds >= 1 (got NaN)`, before the queue and worker are created. `undefined` keeps the default.
-
-### Methods
-
-| Method | Description |
-|--------|-------------|
-| `add(name, data, opts?)` | Add a job |
-| `addBulk(jobs)` | Add multiple jobs |
-| `getJob(id)` | Get job by ID |
-| `getJobCounts()` / `getJobCountsAsync()` | Job counts (sync in embedded mode; use `*Async` over TCP) |
-| `count()` / `countAsync()` | Active + waiting count (sync in embedded mode; use `*Async` over TCP) |
-| `use(middleware)` | Add middleware |
-| `cron(id, pattern, data?, opts?)` | Schedule cron |
-| `every(id, ms, data?, opts?)` | Schedule interval |
-| `removeCron(id)` / `listCrons()` | Manage crons |
-| `cancel(id, grace?)` | Cancel running job |
-| `isCancelled(id)` / `getSignal(id)` | Cancellation state |
-| `getCircuitState()` / `resetCircuit()` | Circuit breaker |
-| `trigger(rule)` | Register event trigger |
-| `setDefaultTtl(ms)` / `setNameTtl(name, ms)` | Runtime TTL updates (requires `ttl` in constructor options) |
-| `setDlqConfig(config)` / `setDlqConfigAsync(config)` | Update DLQ config (fire-and-forget sync vs awaited `*Async`) |
-| `getDlqConfig()` / `getDlqConfigAsync()` | Read DLQ config (sync in embedded mode; use `*Async` over TCP) |
-| `getDlq(filter?)` / `getDlqAsync(filter?)` | List DLQ entries (sync in embedded mode; use `*Async` over TCP) |
-| `getDlqStats()` / `getDlqStatsAsync()` | Read DLQ stats (sync in embedded mode; use `*Async` over TCP) |
-| `retryDlq(id?)` / `retryDlqAsync(id?)` | Retry DLQ entries (fire-and-forget sync vs awaited `*Async`) |
-| `purgeDlq()` / `purgeDlqAsync()` | Purge DLQ entries (fire-and-forget sync vs awaited `*Async`) |
-| `setGlobalRateLimit(max, duration?)` / `setGlobalRateLimitAsync(max, duration?)` | Set queue-wide rate limit (fire-and-forget sync vs awaited `*Async`) |
-| `removeGlobalRateLimit()` / `removeGlobalRateLimitAsync()` | Clear queue-wide rate limit (fire-and-forget sync vs awaited `*Async`) |
-| `on(event, listener)` / `once()` / `off()` | Worker events |
-| `pause()` / `pauseAsync()` | Pause queue and worker (fire-and-forget sync vs awaited `*Async`) |
-| `resume()` / `resumeAsync()` | Resume queue and worker (fire-and-forget sync vs awaited `*Async`) |
-| `isRunning()` / `isPaused()` / `isClosed()` | Worker lifecycle state |
-| `close(force?)` | Shutdown |
-
-### Properties
-
-| Property | Type | Description |
-|----------|------|-------------|
-| `name` | `string` | Queue name |
-| `queue` | `Queue<T>` | Internal Queue |
-| `worker` | `Worker<T, R>` | Internal Worker |
+## Options and methods reference
+
+| Category | Options / Methods | Notes |
+| --- | --- | --- |
+| **Handler** | `processor`, `routes`, `batch: { size, timeout, processor }` | Pick exactly one |
+| **Connection & storage** | `embedded`, `dataPath`, `connection`, `prefixKey`, `autoBatch` | `embedded: true` is Bun-only |
+| **Worker tuning** | `concurrency` (default `1`, Python `4`), `autorun`, `batchSize`, `heartbeatInterval`, `pollTimeout`, `removeOnComplete`, `removeOnFail` | Forwarded to internal [Worker](/guide/worker/) |
+| **Subsystems** | `retry`, `circuitBreaker`, `ttl`, `priorityAging`, `deduplication`, `rateLimit`, `dlq`, `defaultJobOptions` | All optional |
+| **Jobs & schedules** | `add()`, `addBulk()`, `getJob()`, `getJobCountsAsync()`, `countAsync()`, `cron()`, `every()`, `listCrons()`, `removeCron()` | Python uses `snake_case` |
+| **Control & DLQ** | `use()`, `trigger()`, `cancel()`, `getSignal()`, `getCircuitState()`, `resetCircuit()`, `pauseAsync()`, `resumeAsync()`, `getDlqAsync()`, `retryDlqAsync()`, `purgeDlqAsync()`, `close(force?)` | Direct properties: `app.name`, `app.queue`, `app.worker` |
+
+:::tip[Next steps]
+- [Queue Guide](/guide/queue/) and [Worker Guide](/guide/worker/): full API for multi-process architectures
+- [Workflow Engine](/guide/workflow/): durable multi-step orchestration with rollback and approvals
+- [SDK Guide](/guide/sdks/): compose `Queue` + `Worker` in PHP, Go, Rust, and Elixir
+:::

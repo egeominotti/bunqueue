@@ -1,0 +1,48 @@
+---
+import '../../styles/docs-diagrams.css';
+
+export type DiagramTone = 'neutral' | 'pink' | 'emerald' | 'indigo' | 'amber' | 'rose';
+
+export interface DiagramLegendItem {
+  label: string;
+  tone: DiagramTone;
+}
+
+export interface Props {
+  eyebrow?: string;
+  title: string;
+  caption?: string;
+  legend?: DiagramLegendItem[];
+}
+
+const { eyebrow, title, caption, legend } = Astro.props;
+---
+
+<figure class="bqd bqd-frame not-content" aria-label={title}>
+  <header class="bqd-frame-head">
+    <div class="bqd-frame-titles">
+      {eyebrow && <span class="bqd-eyebrow">{eyebrow}</span>}
+      <div class="bqd-title">{title}</div>
+    </div>
+    {
+      legend && legend.length > 0 && (
+        <ul class="bqd-legend" role="list" aria-label="Legend">
+          {legend.map((item) => (
+            <li>
+              <span class={`bqd-pill bqd-tone-${item.tone}`}>
+                <span class="bqd-dot" aria-hidden="true" />
+                {item.label}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )
+    }
+  </header>
+
+  <div class="bqd-frame-body">
+    <slot />
+  </div>
+
+  {caption && <figcaption class="bqd-caption">{caption}</figcaption>}
+</figure>

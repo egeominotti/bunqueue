@@ -43,7 +43,10 @@ const year = new Date().getFullYear();
         </g>
       </svg>
       <p class="bq-footer-name">bunqueue</p>
-      <p class="bq-footer-tag">Free, open source background jobs for your stack. A Bun-powered engine, clients in your language, and infrastructure you control.</p>
+      <p class="bq-footer-tag">
+        Free, open source background jobs for your stack. A Bun-powered engine, clients in your
+        language, and infrastructure you control.
+      </p>
     </div>
     <nav aria-label="Product">
       <p>Product</p>
@@ -88,7 +91,7 @@ const year = new Date().getFullYear();
 <style>
   .bq-footer {
     margin-top: 4rem;
-    border-top: 1px solid var(--bq-line, var(--sl-color-hairline));
+    border-top: 1px solid var(--docs-line, var(--sl-color-hairline));
     padding: 2.6rem 0 2rem;
     font-family: var(--sl-font, system-ui, sans-serif);
   }
@@ -109,14 +112,14 @@ const year = new Date().getFullYear();
     font-weight: 700;
     font-size: 1.05rem;
     letter-spacing: -0.02em;
-    color: var(--sl-color-white);
+    color: var(--docs-ink, var(--sl-color-white));
     margin: 0.7rem 0 0.3rem;
   }
 
   .bq-footer-tag {
     font-size: 0.875rem;
     line-height: 1.6;
-    color: var(--sl-color-gray-3);
+    color: var(--docs-muted, var(--sl-color-gray-3));
     margin: 0;
     max-width: 26rem;
   }
@@ -132,27 +135,27 @@ const year = new Date().getFullYear();
     font-size: 0.7rem;
     letter-spacing: 0.12em;
     text-transform: uppercase;
-    color: var(--sl-color-gray-3);
+    color: var(--docs-muted, var(--sl-color-gray-3));
     margin: 0 0 0.25rem;
   }
 
   .bq-footer nav a {
     font-size: 0.875rem;
-    color: var(--sl-color-gray-2);
+    color: var(--docs-body, var(--sl-color-gray-2));
     text-decoration: none;
     width: fit-content;
   }
 
   .bq-footer nav a:hover {
-    color: var(--sl-color-white);
+    color: var(--docs-ink, var(--sl-color-white));
   }
 
   .bq-footer-legal {
     margin: 2.2rem 0 0;
     padding-top: 1.2rem;
-    border-top: 1px solid var(--bq-line, var(--sl-color-hairline));
+    border-top: 1px solid var(--docs-line, var(--sl-color-hairline));
     font-size: 0.76rem;
-    color: var(--sl-color-gray-3);
+    color: var(--docs-muted, var(--sl-color-gray-3));
   }
 
   .bq-footer-legal a {
@@ -160,7 +163,7 @@ const year = new Date().getFullYear();
   }
 
   .bq-footer-legal a:hover {
-    color: var(--sl-color-white);
+    color: var(--docs-ink, var(--sl-color-white));
   }
 
   @media (max-width: 50rem) {
@@ -173,12 +176,11 @@ const year = new Date().getFullYear();
     }
   }
 
-  /* The phone layer in custom.css zeroes the content panel's inline padding so
-     cards and code blocks can run edge to edge. This footer relies on that
-     panel for its gutter, so below that breakpoint it needs its own or the
-     logo, the link columns and the legal line sit 3px from the screen edge. */
+  /* Docs pages keep their 20px .content-panel padding on mobile, so the footer stays
+     aligned with zero extra inline padding. Only splash pages (no sidebar), whose
+     content panel drops its padding for full-bleed sections, supply a 1rem gutter here. */
   @media (max-width: 38rem) {
-    .bq-footer {
+    :global(:root:not([data-has-sidebar])) .bq-footer {
       padding-inline: 1rem;
     }
   }

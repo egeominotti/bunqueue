@@ -1,6 +1,6 @@
 ---
 title: "Steps & Control Flow"
-description: "Step context, custom exponential backoff, NonRetryableError, schema validation, branching, parallel fan-out, memoised loops, and durable sleep() / sleepUntil() timers."
+description: "Step context, custom exponential backoff, NonRetryableError, schema validation, branching, parallel fan-out, memoised loops, durable sleep() / sleepUntil() timers, and nested workflows."
 head:
   - tag: meta
     attrs:
@@ -12,7 +12,8 @@ head:
       content: "workflow steps typescript, step retry backoff, NonRetryableError, durable sleep, branching workflow, parallel steps, doUntil, doWhile, forEach, zod step validation"
 ---
 
-import WorkflowIsoControlFlow from '@components/workflow/WorkflowIsoControlFlow.astro';
+import TldrCard from '@components/diagrams/TldrCard.astro';
+import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · workflow engine</span>
@@ -20,7 +21,54 @@ import WorkflowIsoControlFlow from '@components/workflow/WorkflowIsoControlFlow.
   <p class="bq-hero-sub">Typed steps, selective retries, branching, concurrent fan-out, memoised loops, and durable timers. Every control-flow decision is journaled before side effects run so restarts skip completed work cleanly.</p>
 </div>
 
-<WorkflowIsoControlFlow />
+<TldrCard
+  title="In 30 seconds"
+  items={[
+    'Every step receives typed ctx.input, accumulated ctx.steps, ctx.signals, ctx.idempotencyKey, and cooperative ctx.signal.',
+    'Fail fast on bad input with inputSchema or NonRetryableError; retry transient faults with cumulative backoff budgets.',
+    'Control-flow decisions (.branch(), .parallel(), .doUntil(), .doWhile(), .forEach()) persist per-step records so crash recovery resumes mid-block.',
+    'Durable .sleep() and .sleepUntil() park runs with zero worker slots; compose larger sub-graphs with .subWorkflow().',
+  ]}
+/>
+
+<ArchDiagram
+  eyebrow="Control Flow"
+  title="Workflow node primitives"
+  caption="Top-level nodes advance via the durable step queue; inline blocks persist individual step records so crashes skip finished work."
+  direction="column"
+  connectors={['route & iterate', 'pause & compose']}
+  zones={[
+    {
+      label: 'Sequential Steps & Transforms',
+      sub: 'Linear work with schema validation',
+      tone: 'indigo',
+      nodes: [
+        { title: '.step()', sub: 'Typed handler, retry/backoff, timeout, compensate, Zod schemas', badge: 'durable node', highlight: true, tone: 'indigo' },
+        { title: '.map()', sub: 'Pure sync or async transform with durable records & events', badge: 'transform', tone: 'neutral' },
+      ],
+    },
+    {
+      label: 'Branching, Fan-Out & Loops',
+      sub: 'Journaled choices & per-iteration memoisation',
+      tone: 'pink',
+      nodes: [
+        { title: '.branch() / .path()', sub: 'Evaluates once, journals selected arm before side effects', badge: 'routing', tone: 'pink' },
+        { title: '.parallel()', sub: 'Concurrent siblings; settles all before joining or unwinding', badge: 'fan-out', tone: 'pink' },
+        { title: '.doUntil() / .doWhile()', sub: 'Memoised turns (step:0, step:1) with maxIterations cap', badge: 'loop', tone: 'amber' },
+        { title: '.forEach()', sub: 'Sequential per-item steps with __item, __index & rollback', badge: 'collection', tone: 'amber' },
+      ],
+    },
+    {
+      label: 'Durable Timers & Composition',
+      sub: 'Zero-slot parking and nested sagas',
+      tone: 'emerald',
+      nodes: [
+        { title: '.sleep() / .sleepUntil()', sub: 'Durable timer parked in waiting; safe past 24.8 days', badge: 'zero-slot', tone: 'emerald' },
+        { title: '.subWorkflow()', sub: 'Run another registered workflow under ctx.steps["sub:<name>"]', badge: 'nested', tone: 'emerald' },
+      ],
+    },
+  ]}
+/>
 
 ## Step context
 
@@ -65,7 +113,7 @@ const flow = new Workflow<{ url: string }>('webhook-sync')
   });
 ```
 
-- **Default backoff**: `min(500ms × 2^(attempt - 1), 30_000ms)` plus up to 50% jitter. Pass a number (`backoff: 1000`) to set `baseMs` directly, or a `RetryBackoffOptions` object (`{ baseMs?, maxMs?, jitter? }`).
+- **Default backoff**: `min(500ms x 2^(attempt - 1), 30_000ms)` plus up to 50% jitter. Pass a number (`backoff: 1000`) to set `baseMs` directly, or a `RetryBackoffOptions` object (`{ baseMs?, maxMs?, jitter? }`).
 - **Fail fast**: throwing `NonRetryableError` or returning `false` from `retryIf(error, attempt)` stops retries immediately and starts saga compensation.
 - **Cumulative retry budget**: persisted `attempts` survive restarts. If a pod crashes after attempt 2 of 3, recovery resumes at attempt 3 instead of granting a fresh budget.
 
@@ -103,9 +151,9 @@ const trialFlow = new Workflow<{ userId: string; reminderAt: string }>('trial-on
   .step('send-upgrade', async (ctx) => sendEmail(ctx.input.userId, 'upgrade'));
 ```
 
-- Both methods park the execution in `state: 'waiting'` with `wakeAt` persisted on the step record (and indexed in `wait_deadline_at` on PostgreSQL).
+- Both methods park the execution in `state: 'waiting'` with `wakeAt` persisted on the step record.
 - When the wake time arrives, the step completes with `{ sleptMs, wakeAt }` (`SleepResult`) and advances to the next node.
-- **Pod-death safe**: on PostgreSQL, `PostgresWaitSweeper` claims due sleeps via `FOR UPDATE SKIP LOCKED` on any surviving pod. On SQLite, `engine.recover()` re-arms remaining sleep durations on startup.
+- **Pod-death safe**: on PostgreSQL, `PostgresWaitSweeper` wakes due sleeps on any surviving pod. On SQLite, `engine.recover()` re-arms remaining durations on startup.
 - **Safe past 24.8 days**: long sleeps automatically chunk timers so JavaScript's 32-bit `setTimeout` limit never wraps around.
 - **Signals never hijack a sleep**: `sleep()` and `sleepUntil()` are timer nodes, not `waitFor()` gates; external signals (including MCP workflow tools) cannot prematurely wake a sleeping execution.
 - `sleepUntil()` accepts a `Date`, an epoch millisecond number, or a `(ctx) => Date | number` resolver whose computed timestamp is journaled so crash recovery never recomputes a moving target.
@@ -133,7 +181,7 @@ const flow = new Workflow<{ tier: string }>('support-ticket')
 The selected path is persisted in `execution.decisions` before any path effect runs, so recovery never re-evaluates a non-deterministic branch condition. Returning an undeclared path fails explicitly, and declaring duplicate path names throws at build time.
 
 :::caution[Inline blocks accept `.step()` nodes only]
-`.path()`, `.parallel()`, `.doUntil()`, and `.doWhile()` execute inline inside one node job and reject non-step nodes (such as `waitFor`, `sleep`, or nested `branch`) at build time rather than silently dropping them. Compose richer sub-graphs with [`.subWorkflow()`](/guide/workflow/rollback/#nested-workflows-subworkflow).
+`.path()`, `.parallel()`, `.doUntil()`, and `.doWhile()` execute inline inside one node job and reject non-step nodes (such as `waitFor`, `sleep`, or nested `branch`) at build time rather than silently dropping them. Compose richer sub-graphs with [`.subWorkflow()`](#nested-workflows).
 :::
 
 ## Parallel steps
@@ -198,9 +246,24 @@ Every loop turn persists its own indexed record (`notify:0`, `notify:1`, `notify
 )
 ```
 
+## Nested workflows
+
+Compose full multi-step, sleeping, or approval-gated sub-graphs using `.subWorkflow(name, inputMapper, options?)`. Register both parent and child workflows on the same `Engine`; child outputs land at `ctx.steps['sub:<name>']`.
+
+```typescript
+const orderFlow = new Workflow<{ total: number }>('order')
+  .subWorkflow('payment', (ctx) => ({ amount: ctx.input.total }), {
+    timeout: 300_000,  // default: 5 minutes
+    pollInterval: 100, // default: 100 ms
+  })
+  .step('ship', async (ctx) => shipOrder(ctx.steps['sub:payment']));
+```
+
+Because the parent polls its child, keep `EngineOptions.concurrency` strictly greater than your maximum nested depth. For cross-boundary saga unwind, child cancellation, and `compensation-stuck` propagation, see [Nested workflows in Rollback](/guide/workflow/rollback/#nested-workflows-subworkflow).
+
 ### Build-time and runtime bounds
 
-- `forEach` requires its extractor to return a real `Array.isArray()` value (preventing strings or array-like values from iterating character by character) and throws if length exceeds `maxIterations`.
+- `forEach` requires its extractor to return a real `Array.isArray()` value and throws if length exceeds `maxIterations`.
 - `doUntil` and `doWhile` require boolean returns from `condition` and fail the execution (triggering rollback) if `maxIterations` is exceeded.
 - All numeric bounds (`retry`, `timeout`, `maxIterations`, `sleep`, `subWorkflow` options) are validated when declared, so invalid configurations throw at startup before creating any execution row.
 - Step names colliding with a loop's `name:index` namespace or reserved `__` / `sub:` prefixes are rejected at `register()`.

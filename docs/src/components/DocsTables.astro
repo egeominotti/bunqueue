@@ -1,6 +1,7 @@
 <script>
-  // Keep table semantics intact while making wide references keyboard-scrollable.
-  // The unenhanced CSS still provides horizontal scrolling without JavaScript.
+  // Markdown tables are wrapped in `.docs-table-scroll` at build time by rehypeTableLabels.
+  // This script acts as a fallback for any unwrapped raw HTML tables and wires keyboard
+  // scrollability (region role, aria-label, tabindex) when a table actually overflows.
   function enhanceTables() {
     const regions: HTMLElement[] = [];
     let heading = 'Documentation';
@@ -13,18 +14,25 @@
         heading = element.textContent?.trim() || heading;
         continue;
       }
-      if (element.parentElement?.classList.contains('docs-table-scroll')) continue;
-      const region = document.createElement('div');
-      region.className = 'docs-table-scroll';
+      let region: HTMLElement;
+      if (element.parentElement?.classList.contains('docs-table-scroll')) {
+        region = element.parentElement;
+      } else {
+        region = document.createElement('div');
+        region.className = 'docs-table-scroll';
+        element.before(region);
+        region.append(element);
+      }
       region.dataset.tableLabel = `${heading}: scroll to see all table columns`;
-      element.before(region);
-      region.append(element);
       regions.push(region);
     }
 
+    if (regions.length === 0) return;
+
     const updateRegions = (targets: HTMLElement[]) => {
       const states = targets.map((region) => ({
-        region, overflow: region.scrollWidth > region.clientWidth + 1,
+        region,
+        overflow: region.scrollWidth > region.clientWidth + 1,
       }));
       for (const { region, overflow } of states) {
         region.toggleAttribute('data-overflow', overflow);

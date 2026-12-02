@@ -1,6 +1,6 @@
 ---
 title: 'Quick Start: Your First Bun Job Queue in Minutes'
-description: 'Get started with bunqueue in minutes. Create queues, add jobs, process them with Workers, and choose SQLite or PostgreSQL persistence.'
+description: 'Get started with bunqueue in under a minute. Run embedded in Bun with zero server setup, or start the standalone server and connect from any language.'
 head:
   - tag: meta
     attrs:
@@ -8,864 +8,217 @@ head:
       content: https://bunqueue.dev/og/guide/quickstart.png
 ---
 
-import { Code, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
 import GuideEpisode from '@components/academy/GuideEpisode.astro';
 import FirstJobCode from '@components/FirstJobCode.astro';
+import TldrCard from '@components/diagrams/TldrCard.astro';
+import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
 import { BUN_CLI_SERVER, SERVER_HEALTH_CHECK, dockerRunCommand } from '../../../data/firstJob';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · quickstart</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Working queue in <em>a minute.</em></h1>
-  <p class="bq-hero-sub">From nothing to a processed job in about a minute, in Node.js, Bun, Deno, Python, PHP, Go, Rust or Elixir. Copy, run, see it work, then add retries, persistence and the rest.</p>
+  <p class="bq-hero-sub">Copy, run, and process your first job in under 60 seconds. Run embedded inside Bun with no server, or launch the standalone server and connect from Node.js, Deno, Python, PHP, Go, Rust, or Elixir.</p>
 </div>
 
-## Run your first job
+<TldrCard
+  title="Quick start in 60 seconds"
+  items={[
+    'Option A (Bun only): install bunqueue and pass embedded: true for an in-process queue in 10 seconds.',
+    'Option B (any language): start one server binary or Docker container, then connect with your language SDK.',
+    'Persistence is opt-in: pass dataPath (embedded) or --data-path (server) to keep jobs in SQLite across restarts.',
+  ]}
+/>
 
-Pick how you run bunqueue. Both ways are free and have the same queue features.
+## Option A: Embedded in Bun (no server, 10 seconds)
 
-<Tabs syncKey="run-mode">
-<TabItem label="Any language, with the server">
+Run the queue inside your Bun process with zero external services.
 
-<Steps>
+**1. Install `bunqueue`:**
 
-1. **Start the server.** Pick the verified standalone binary (no Docker or Bun needed), Docker, or Bun:
+<FirstJobCode runtime="embedded" part="install" />
 
-   <Tabs syncKey="server-install">
-   <TabItem label="Standalone binary">
+**2. Save `jobs.ts` and run it:**
 
-   ```bash
-   # macOS & Linux
-   curl -fsSL https://bunqueue.dev/install.sh | sh
-   bunqueue start --host 127.0.0.1 --data-path ./bunqueue.db
-   # Windows PowerShell: irm https://bunqueue.dev/install.ps1 | iex
-   ```
+<FirstJobCode runtime="embedded" part="files" />
 
-   </TabItem>
-   <TabItem label="Docker">
+<FirstJobCode runtime="embedded" part="run" />
 
-   <Code code={dockerRunCommand()} lang="bash" />
-
-   </TabItem>
-   <TabItem label="Bun CLI">
-
-   <Code code={BUN_CLI_SERVER} lang="bash" />
-
-   </TabItem>
-   </Tabs>
-
-   Verify the server is ready (or run `bunqueue doctor --deep` for a full TCP + SQLite check):
-
-   <Code code={SERVER_HEALTH_CHECK} lang="bash" />
-
-2. **Add a job and process it.** In another terminal, install the client for your language, save the file and run it.
-
-   <Tabs syncKey="lang">
-   <TabItem label="Node.js">
-
-   <FirstJobCode runtime="node" part="install" />
-
-   <FirstJobCode runtime="node" part="files" />
-
-   <FirstJobCode runtime="node" part="run" />
-
-   </TabItem>
-   <TabItem label="Bun">
-
-   <FirstJobCode runtime="bun" part="install" />
-
-   <FirstJobCode runtime="bun" part="files" />
-
-   <FirstJobCode runtime="bun" part="run" />
-
-   </TabItem>
-   <TabItem label="Deno">
-
-   <FirstJobCode runtime="deno" part="install" />
-
-   <FirstJobCode runtime="deno" part="files" />
-
-   <FirstJobCode runtime="deno" part="run" />
-
-   </TabItem>
-   <TabItem label="Python">
-
-   <FirstJobCode runtime="python" part="install" />
-
-   <FirstJobCode runtime="python" part="files" />
-
-   <FirstJobCode runtime="python" part="run" />
-
-   </TabItem>
-   <TabItem label="PHP">
-
-   <FirstJobCode runtime="php" part="install" />
-
-   <FirstJobCode runtime="php" part="files" />
-
-   <FirstJobCode runtime="php" part="run" />
-
-   </TabItem>
-   <TabItem label="Go">
-
-   <FirstJobCode runtime="go" part="install" />
-
-   <FirstJobCode runtime="go" part="files" />
-
-   <FirstJobCode runtime="go" part="run" />
-
-   </TabItem>
-   <TabItem label="Rust">
-
-   <FirstJobCode runtime="rust" part="install" />
-
-   <FirstJobCode runtime="rust" part="files" />
-
-   <FirstJobCode runtime="rust" part="run" />
-
-   </TabItem>
-   <TabItem label="Elixir">
-
-   <FirstJobCode runtime="elixir" part="install" />
-
-   <FirstJobCode runtime="elixir" part="files" />
-
-   <FirstJobCode runtime="elixir" part="run" />
-
-   </TabItem>
-   </Tabs>
-
-3. **See it work.** The worker prints the job your app just added, then keeps waiting for more (press <kbd>Ctrl</kbd>+<kbd>C</kbd> to stop it):
-
-   ```text
-   Processing: hello@example.com
-   ```
-
-   Open `bunqueue top` in another terminal to watch live throughput, queues, DLQ clusters, and workflows in real time.
-
-</Steps>
-
-</TabItem>
-<TabItem label="Bun, no server">
-
-<Steps>
-
-1. **Install bunqueue.** The queue runs inside your app, so there is no server to start.
-
-   <FirstJobCode runtime="embedded" part="install" />
-
-2. **Add a job and process it.** Save the file and run it.
-
-   <FirstJobCode runtime="embedded" part="files" />
-
-   <FirstJobCode runtime="embedded" part="run" />
-
-3. **See it work.** The worker prints the job, then keeps waiting for more (press <kbd>Ctrl</kbd>+<kbd>C</kbd> to stop it):
-
-   ```text
-   Processing: hello@example.com
-   ```
-
-</Steps>
-
-:::danger[The one mistake everyone makes]
-On Bun, `Queue` and `Worker` must use the **same mode**. If one has `embedded: true` and the other doesn't, the other tries to connect to a TCP server that isn't running and fails with a "Command timeout" error.
-
-```typescript
-// Correct: both embedded
-const queue = new Queue('tasks', { embedded: true });
-const worker = new Worker('tasks', handler, { embedded: true });
-
-// Wrong: mixed modes cause a timeout error
-const queue = new Queue('tasks', { embedded: true });
-const worker = new Worker('tasks', handler); // Missing embedded: true!
-```
-
+:::caution[Match the mode on Queue and Worker]
+Pass `{ embedded: true }` to **both** `Queue` and `Worker`. If one omits it, that instance tries to connect to a TCP server and fails with `Command timeout`.
 :::
 
+## Option B: Server + Client SDK (any language, 60 seconds)
+
+Run the server once, then connect producers and workers from any supported runtime.
+
+**1. Start the server** with the standalone binary (no Bun or Docker needed), Docker, or Bun CLI:
+
+<Tabs syncKey="server-install">
+<TabItem label="Standalone binary">
+
+```bash
+# macOS & Linux
+curl -fsSL https://bunqueue.dev/install.sh | sh
+bunqueue start --host 127.0.0.1 --data-path ./bunqueue.db
+# Windows PowerShell: irm https://bunqueue.dev/install.ps1 | iex
+```
+
+</TabItem>
+<TabItem label="Docker">
+
+<Code code={dockerRunCommand()} lang="bash" />
+
+</TabItem>
+<TabItem label="Bun CLI">
+
+<Code code={BUN_CLI_SERVER} lang="bash" />
+
 </TabItem>
 </Tabs>
 
-### It works. Now pick what you need
+Check that the server is ready (or run `bunqueue doctor --deep` for a full TCP + SQLite check):
 
-| You want to | Read |
-|-------------|------|
-| Retry failed jobs and see why they failed | [Errors & retries](/guide/worker/errors/), [Dead letter queue](/guide/dlq/) |
-| Run something every hour or every day | [Cron](/guide/cron/) |
-| Keep jobs when the process restarts | [Turn on persistence](#turn-on-persistence) |
-| Watch queues and jobs in a browser | [Web dashboard](/guide/dashboard/) |
-| Let an AI agent manage the queue | [MCP server](/guide/mcp/) |
-| Run jobs in a chain or a tree | [Flows](/guide/flow/), [Workflow engine](/guide/workflow/) |
+<Code code={SERVER_HEALTH_CHECK} lang="bash" />
 
-Prefer to watch? The first [bunqueue Academy](/academy/) episode walks through the same steps.
-
-<GuideEpisode number={1} />
-
-The rest of this page builds on the same queue and worker: job options, the processor, events, persistence and a clean shutdown.
-
-## Add jobs with options
+**2. Install your client, save the file, and run it:**
 
 <Tabs syncKey="lang">
 <TabItem label="Bun">
 
-```typescript
-// Typed queue: job.data is type-checked
-interface EmailJob {
-  to: string;
-  subject: string;
-}
-const emailQueue = new Queue<EmailJob>('emails', { embedded: true });
-
-// Priority, delay, retries
-await emailQueue.add(
-  'send-email',
-  { to: 'a@test.com', subject: 'Hi' },
-  {
-    priority: 10, // Higher = processed first
-    delay: 5000, // Wait 5 seconds before processing
-    attempts: 3, // At most 3 attempts (2 retries) if the processor throws
-    backoff: 1000, // Exponential 1s base: about 2s, then 4s, with jitter
-  }
-);
-
-// Many jobs at once (one optimized batch)
-await emailQueue.addBulk([
-  { name: 'send-email', data: { to: 'a@test.com', subject: 'Hi' } },
-  { name: 'send-email', data: { to: 'b@test.com', subject: 'Hi' } },
-]);
-```
+<FirstJobCode runtime="bun" part="install" />
+<FirstJobCode runtime="bun" part="files" />
+<FirstJobCode runtime="bun" part="run" />
 
 </TabItem>
 <TabItem label="Node.js / Deno">
 
-```typescript
-// Typed queue: job.data is type-checked
-interface EmailJob {
-  to: string;
-  subject: string;
-}
-const emailQueue = new Queue<EmailJob>('emails', { embedded: false });
+<FirstJobCode runtime="node" part="install" />
+<FirstJobCode runtime="node" part="files" />
+<FirstJobCode runtime="node" part="run" />
 
-// Priority, delay, retries
-await emailQueue.add(
-  'send-email',
-  { to: 'a@test.com', subject: 'Hi' },
-  {
-    priority: 10, // Higher = processed first
-    delay: 5000, // Wait 5 seconds before processing
-    attempts: 3, // At most 3 attempts (2 retries) if the processor throws
-    backoff: 1000, // Exponential 1s base: about 2s, then 4s, with jitter
-  }
-);
-
-// Many jobs at once (one optimized batch)
-await emailQueue.addBulk([
-  { name: 'send-email', data: { to: 'a@test.com', subject: 'Hi' } },
-  { name: 'send-email', data: { to: 'b@test.com', subject: 'Hi' } },
-]);
-```
+Using Deno? Install with `deno add npm:bunqueue-client` and run with `deno run --allow-net --allow-env --allow-read --allow-sys jobs.mjs`.
 
 </TabItem>
 <TabItem label="Python">
 
-```python
-# Priority, delay, retries
-queue.add("send-email", {"to": "a@test.com", "subject": "Hi"},
-    priority=10,   # Higher = processed first
-    delay=5000,    # Wait 5 seconds before processing
-    attempts=3,    # At most 3 attempts (2 retries) if the processor raises
-    backoff=1000)  # Exponential 1s base: about 2s, then 4s, with jitter
-
-# Many jobs at once (one optimized batch)
-queue.add_bulk([
-    {"name": "send-email", "data": {"to": "a@test.com", "subject": "Hi"}},
-    {"name": "send-email", "data": {"to": "b@test.com", "subject": "Hi"}},
-])
-```
+<FirstJobCode runtime="python" part="install" />
+<FirstJobCode runtime="python" part="files" />
+<FirstJobCode runtime="python" part="run" />
 
 </TabItem>
 <TabItem label="PHP">
 
-```php
-// Priority, delay, retries
-$queue->add('send-email', ['to' => 'a@test.com', 'subject' => 'Hi'], [
-    'priority' => 10,   // Higher = processed first
-    'delay' => 5000,    // Wait 5 seconds before processing
-    'attempts' => 3,    // At most 3 attempts (2 retries) if the processor throws
-    'backoff' => 1000,  // Exponential 1s base: about 2s, then 4s, with jitter
-]);
-
-// Many jobs at once (one optimized batch)
-$queue->addBulk([
-    ['name' => 'send-email', 'data' => ['to' => 'a@test.com', 'subject' => 'Hi']],
-    ['name' => 'send-email', 'data' => ['to' => 'b@test.com', 'subject' => 'Hi']],
-]);
-```
+<FirstJobCode runtime="php" part="install" />
+<FirstJobCode runtime="php" part="files" />
+<FirstJobCode runtime="php" part="run" />
 
 </TabItem>
 <TabItem label="Go">
 
-```go
-// Priority, delay, retries
-queue.Add("send-email", map[string]any{"to": "a@test.com", "subject": "Hi"},
-    bunqueue.JobOptions{
-        "priority": 10,   // Higher = processed first
-        "delay":    5000, // Wait 5 seconds before processing
-        "attempts": 3,    // At most 3 attempts (2 retries) if the processor errors
-        "backoff":  1000, // Exponential 1s base: about 2s, then 4s, with jitter
-    })
-
-// Many jobs at once (one optimized batch)
-ids, err := queue.AddBulk([]bunqueue.BulkEntry{
-    {Name: "send-email", Data: map[string]any{"to": "a@test.com", "subject": "Hi"}},
-    {Name: "send-email", Data: map[string]any{"to": "b@test.com", "subject": "Hi"}},
-})
-```
+<FirstJobCode runtime="go" part="install" />
+<FirstJobCode runtime="go" part="files" />
+<FirstJobCode runtime="go" part="run" />
 
 </TabItem>
 <TabItem label="Rust">
 
-```rust
-use bunqueue_client::{Backoff, BulkEntry, JobOptions, Value};
-
-let data = Value::Map(vec![
-    (Value::from("to"), Value::from("a@test.com")),
-    (Value::from("subject"), Value::from("Hi")),
-]);
-
-// Priority, delay, retries
-queue.add("send-email", data.clone(), JobOptions {
-    priority: Some(10),                         // Higher = processed first
-    delay: Some(5000),                          // Wait 5 seconds before processing
-    attempts: Some(3),                          // At most 3 attempts (2 retries)
-    backoff: Some(Backoff::Milliseconds(1000)), // Exponential 1s base: about 2s, then 4s, with jitter
-    ..Default::default()
-})?;
-
-// Many jobs at once (one optimized batch)
-queue.add_bulk(vec![
-    BulkEntry { name: "send-email".into(), data: data.clone(), options: JobOptions::default() },
-    BulkEntry { name: "send-email".into(), data, options: JobOptions::default() },
-])?;
-```
+<FirstJobCode runtime="rust" part="install" />
+<FirstJobCode runtime="rust" part="files" />
+<FirstJobCode runtime="rust" part="run" />
 
 </TabItem>
 <TabItem label="Elixir">
 
-```elixir
-# Priority, delay, retries
-{:ok, _job} =
-  Bunqueue.Queue.add(queue, "send-email", %{to: "a@test.com", subject: "Hi"},
-    # Higher = processed first; wait 5s; at most 3 attempts; retries ~2s, ~4s with jitter
-    priority: 10,
-    delay: 5000,
-    attempts: 3,
-    backoff: 1000
-  )
-
-# Many jobs at once (one optimized batch)
-{:ok, _ids} =
-  Bunqueue.Queue.add_bulk(queue, [
-    %{name: "send-email", data: %{to: "a@test.com", subject: "Hi"}},
-    %{name: "send-email", data: %{to: "b@test.com", subject: "Hi"}}
-  ])
-```
+<FirstJobCode runtime="elixir" part="install" />
+<FirstJobCode runtime="elixir" part="files" />
+<FirstJobCode runtime="elixir" part="run" />
 
 </TabItem>
 </Tabs>
 
-All options are in the [Queue guide](/guide/queue/).
+## Expected output
 
-## Do more inside the processor
+Both options print the processed job and keep waiting for more work (press <kbd>Ctrl</kbd>+<kbd>C</kbd> to stop):
 
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-```typescript
-const worker = new Worker<EmailJob>(
-  'emails',
-  async (job) => {
-    await job.updateProgress(50, 'Sending email...'); // Report progress
-    await sendEmail(job.data); // Do the work
-    await job.log('Email sent successfully'); // Attach a log line
-    return { sent: true, timestamp: Date.now() }; // Result, stored and queryable
-  },
-  {
-    embedded: true,
-    concurrency: 5, // Process 5 jobs in parallel
-  }
-);
+```text
+Processing: hello@example.com
 ```
 
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-const worker = new Worker<EmailJob>(
-  'emails',
-  async (job) => {
-    await job.updateProgress(50, 'Sending email...'); // Report progress
-    await sendEmail(job.data); // Do the work
-    await job.log('Email sent successfully'); // Attach a log line
-    return { sent: true, timestamp: Date.now() }; // Result, stored and queryable
-  },
-  {
-    embedded: false,
-    concurrency: 5, // Process 5 jobs in parallel
-  }
-);
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-def process(job):
-    job.update_progress(50, "Sending email...")  # Report progress
-    send_email(job.data)                          # Do the work
-    job.log("Email sent successfully")            # Attach a log line
-    return {"sent": True}                         # Result, stored and queryable
-
-Worker("emails", process, concurrency=5).run()   # Process 5 jobs in parallel
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-```php
-$worker = new Worker('emails', function (Bunqueue\Job $job) {
-    $job->updateProgress(50, 'Sending email...');  // Report progress
-    sendEmail($job->data());                        // Do the work
-    $job->log('Email sent successfully');           // Attach a log line
-    return ['sent' => true];                        // Result, stored and queryable
-});
-$worker->run();  // The PHP worker is sequential by design (one job at a time)
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-worker := bunqueue.NewWorker("emails", func(job *bunqueue.Job) (any, error) {
-    job.UpdateProgress(50, "Sending email...") // Report progress
-    if err := sendEmail(job.Data()); err != nil { // Do the work
-        return nil, err
-    }
-    job.Log("Email sent successfully", "info") // Attach a log line
-    return map[string]any{"sent": true}, nil   // Result, stored and queryable
-}, bunqueue.WorkerOptions{Concurrency: 5})     // Process 5 jobs in parallel
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-```rust
-use bunqueue_client::{ProcessError, Value, Worker, WorkerOptions};
-
-let worker = Worker::new(
-    "emails",
-    |job| {
-        let _ = job.update_progress(50.0, Some("Sending email...")); // Report progress
-        send_email(job.data())                                        // Do the work
-            .map_err(|e| ProcessError::retryable(e.to_string()))?;
-        let _ = job.log("Email sent successfully", None);             // Attach a log line
-        Ok(Value::from(true))                                         // Result, stored
-    },
-    WorkerOptions { concurrency: 5, ..Default::default() }, // 5 jobs in parallel
-);
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-worker =
-  Bunqueue.Worker.new("emails", fn job ->
-    Bunqueue.Job.update_progress(job, 50, "Sending email...")  # Report progress
-    send_email(job.data)                                        # Do the work
-    Bunqueue.Job.log(job, "Email sent successfully")            # Attach a log line
-    {:ok, %{sent: true}}                                        # Result, stored
-  end, concurrency: 5)                                          # 5 jobs in parallel
-```
-
-</TabItem>
-</Tabs>
-
-## React to events
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-```typescript
-worker.on('completed', (job, result) => {
-  console.log(`Job ${job.id} completed:`, result);
-});
-
-worker.on('failed', (job, error) => {
-  console.error(`Job ${job.id} failed:`, error.message);
-});
-
-worker.on('progress', (job, progress) => {
-  console.log(`Job ${job.id} progress: ${progress}%`);
-});
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-worker.on('completed', (job, result) => {
-  console.log(`Job ${job.id} completed:`, result);
-});
-
-worker.on('failed', (job, error) => {
-  console.error(`Job ${job.id} failed:`, error.message);
-});
-
-worker.on('progress', (job, progress) => {
-  console.log(`Job ${job.id} progress: ${progress}%`);
-});
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-worker.on("completed", lambda job, result: print(f"Job {job.id} completed: {result}"))
-worker.on("failed", lambda job, err: print(f"Job {job.id} failed: {err}"))
-worker.on("progress", lambda job, progress: print(f"Job {job.id} progress: {progress}%"))
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-```php
-$worker->on('completed', function ($job, $result) {
-    echo "Job {$job->id()} completed\n";
-});
-
-$worker->on('failed', function ($job, $err) {
-    echo "Job {$job->id()} failed\n";
-});
-
-// The PHP worker has no 'progress' event; query progress via the Queue API.
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-worker.On("completed", func(args ...any) {
-    job := args[0].(*bunqueue.Job)
-    fmt.Printf("Job %s completed\n", job.ID())
-})
-
-worker.On("failed", func(args ...any) {
-    job := args[0].(*bunqueue.Job)
-    fmt.Printf("Job %s failed\n", job.ID())
-})
-
-// The Go worker has no "progress" event; query progress via the Queue API.
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-```rust
-// The Rust worker has no event emitter: handle each outcome in the processor,
-// and use the connection telemetry callback for transport lifecycle events.
-let worker = Worker::new(
-    "emails",
-    |job| match send_email(job.data()) {
-        Ok(_) => {
-            println!("Job {} completed", job.id());
-            Ok(Value::from(true))
-        }
-        Err(e) => {
-            eprintln!("Job {} failed: {e}", job.id());
-            Err(ProcessError::retryable(e.to_string()))
-        }
-    },
-    WorkerOptions::default(),
-);
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-# The Elixir worker has no event emitter: handle each outcome in the handler,
-# and use the connection `:event_handler` callback for transport lifecycle events.
-worker =
-  Bunqueue.Worker.new("emails", fn job ->
-    case send_email(job.data) do
-      :ok ->
-        IO.puts("Job #{job.id} completed")
-        {:ok, %{sent: true}}
-
-      {:error, reason} ->
-        IO.puts("Job #{job.id} failed: #{inspect(reason)}")
-        {:error, reason}
-    end
-  end)
-```
-
-</TabItem>
-</Tabs>
-
-The full event list is in the [Worker guide](/guide/worker/).
+Open `bunqueue top` in another terminal to watch live throughput, queues, DLQ clusters, and workflows in real time.
 
 ## Turn on persistence
 
-Without a data path, jobs live in memory and disappear on restart. Point bunqueue at a SQLite file to survive restarts:
+Without a data path, jobs stay in memory and vanish on restart. Pass `dataPath` in embedded mode (every embedded `Queue` and `Worker` in a process shares one SQLite file):
 
 ```typescript
-// Option 1: dataPath option (recommended)
-const queue = new Queue('tasks', { embedded: true, dataPath: './data/bunqueue.db' });
-const worker = new Worker('tasks', processor, { embedded: true, dataPath: './data/bunqueue.db' });
-
-// Option 2: environment variable
-// BUNQUEUE_DATA_PATH=./data/bunqueue.db bun run app.ts
+const storage = { embedded: true, dataPath: './data/bunqueue.db' } as const;
+const queue = new Queue('emails', storage);
+const worker = new Worker('emails', handler, storage);
 ```
 
-Every embedded `Queue` and `Worker` in the process shares one database. Naming the same
-`dataPath` again is fine; naming a *different* one throws instead of silently opening a
-second database.
+In server mode, configure persistence once on the broker (`bunqueue start --data-path ./data/bunqueue.db`, or `BUNQUEUE_POSTGRES_URL` for [PostgreSQL 16-19 multi-broker](/guide/databases/)); clients need no change. On shutdown, call `await worker.close()` (plus `shutdownManager()` in embedded Bun mode) so in-flight jobs finish and SQLite flushes cleanly.
 
-**In server mode** persistence is configured once on the server, and no client in any language
-changes:
-
-```bash
-bunx bunqueue start --data-path ./data/bunq.db
-```
-
-_`dataPath` is an embedded (Bun) option only. `BUNQUEUE_DATA_PATH` is the canonical variable;
-`BQ_DATA_PATH`, `DATA_PATH` and `SQLITE_PATH` are still read, in that order, as fallbacks._
-
-## Shut down cleanly
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-```typescript
-import { shutdownManager } from 'bunqueue/client';
-
-process.on('SIGINT', async () => {
-  await worker.close(); // Finish active jobs
-  shutdownManager(); // Flush pending writes, close SQLite
-  process.exit(0);
-});
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-process.on('SIGINT', async () => {
-  await worker.close(); // Finish active jobs
-  process.exit(0);
-});
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-worker.close()   # Stop pulling, wait for in-flight jobs to drain
-queue.close()    # Close the connection
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-```php
-$worker->installSignalHandlers(); // SIGTERM / SIGINT -> graceful stop
-$worker->run();                   // Returns after the in-flight job finishes
-$worker->close();                 // Unregister and close the connection
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-worker.Stop()  // Stop pulling; in-flight jobs finish
-worker.Close() // Unregister and close the connection
-queue.Close()
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-```rust
-worker.stop();  // Stop pulling; in-flight jobs finish
-worker.close(); // Unregister and close the connection
-queue.close();
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-# Idempotent drain barrier: waits for active handlers, then unregisters and closes
-Bunqueue.Worker.stop(worker)
-```
-
-</TabItem>
-</Tabs>
-
-In embedded mode, `queue.close()` also writes the jobs still in the SQLite write
-buffer before it returns, so an awaited `add()` survives an immediate
-`process.exit()`. It leaves the process-wide timers running, so call
-`shutdownManager()` once every embedded client is closed: that is what lets the
-process exit on its own.
-
-## Need more than one process?
-
-The Bun examples above run in a single process. When multiple services need to share one queue, run bunqueue as a standalone server instead:
-
-| Comparison | Embedded mode                   | Server mode                                                           |
-| ------------ | ------------------------------- | --------------------------------------------------------------------- |
-| **Best for** | Single-process apps, serverless | Multi-process, microservices                                          |
-| **Setup**    | `embedded: true`                | Run `bunx bunqueue start`, drop the option                            |
-| **Clients**  | Bun only (in process)           | Node.js, Deno, Bun, Python, PHP, Go, Rust, Elixir, Cloudflare Workers |
-
-See the [Server guide](/guide/server/). All six official client SDKs speak the same protocol against the same queues, see the [SDK guide](/guide/sdks/).
-The server uses memory/SQLite by default; for several active brokers sharing one
-queue, configure the [PostgreSQL 16–19 backend](/guide/databases/); 19.0 is recommended.
+<GuideEpisode number={1} />
 
 ## Where to go next
 
-**Less boilerplate.** `Bunqueue` (Simple Mode) wraps Queue + Worker in one object with routes, middleware, and cron:
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-```typescript
-import { Bunqueue } from 'bunqueue/client';
-
-const app = new Bunqueue('notifications', {
-  embedded: true,
-  routes: {
-    'send-email': async (job) => ({ sent: true }),
-    'send-sms': async (job) => ({ sent: true }),
-    'daily-report': async (job) => ({ sent: true }),
-  },
-  concurrency: 10,
-});
-
-await app.add('send-email', { to: 'alice@example.com' });
-await app.cron('daily-report', '0 9 * * *', { type: 'summary' });
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-import { Bunqueue } from 'bunqueue-client';
-
-const app = new Bunqueue('notifications', {
-  embedded: false,
-  routes: {
-    'send-email': async (job) => ({ sent: true }),
-    'send-sms': async (job) => ({ sent: true }),
-    'daily-report': async (job) => ({ sent: true }),
-  },
-  concurrency: 10,
-});
-
-await app.add('send-email', { to: 'alice@example.com' });
-await app.cron('daily-report', '0 9 * * *', { type: 'summary' });
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-from bunqueue import Bunqueue
-
-app = Bunqueue(
-    "notifications",
-    routes={
-        "send-email": lambda job: {"sent": True},
-        "send-sms": lambda job: {"sent": True},
-        "daily-report": lambda job: {"sent": True},
+<DecisionGrid
+  columns={3}
+  cards={[
+    {
+      badge: 'Core',
+      title: 'Queues, Workers & Retries',
+      summary: 'Priorities, delays, backoff, deduplication, job groups, and stall recovery.',
+      bestFor: 'Building reliable background workers',
+      href: '/guide/queue/',
+      cta: 'Explore Queue & Worker',
+      tone: 'pink',
     },
-    concurrency=10,
-)
-
-app.add("send-email", {"to": "alice@example.com"})
-app.cron("daily-report", "0 9 * * *", {"type": "summary"})
-app.worker.run()
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In PHP, compose `Queue` and
-`Worker` directly, and route on `$job->name()` inside the processor.
-
-</TabItem>
-<TabItem label="Go">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Go, compose `Queue` and
-`Worker` directly, and route on `job.Name()` inside the processor.
-
-</TabItem>
-<TabItem label="Rust">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Rust, compose `Queue` and
-`Worker` directly, and route on `job.name()` inside the processor.
-
-</TabItem>
-<TabItem label="Elixir">
-
-Simple Mode ships in the TypeScript and Python SDKs only. In Elixir, compose `Queue` and
-`Worker` directly, and route on `job.name` inside the handler.
-
-</TabItem>
-</Tabs>
-
-See the [Simple Mode guide](/guide/simple-mode/).
-
-**Watch it live.** The web dashboard shows queues, jobs, failures, crons, and workers. One command:
-
-```bash
-bunx bunqueue-dashboard
-```
-
-Try the [live demo](https://egeominotti.github.io/bunqueue-dashboard/) without installing anything, or read the [dashboard guide](/guide/dashboard/) for deployment and security.
-
-**Connect AI agents.** bunqueue ships an MCP server with 79 primary tools (82 total with optional workflow tools), so agents like Claude can add jobs, manage crons, and monitor queues via natural language:
-
-```bash
-bun add -g bunqueue                     # provides the bunqueue-mcp binary
-bun add -g @modelcontextprotocol/sdk    # required by the MCP server only
-claude mcp add bunqueue -- bunx --package=bunqueue bunqueue-mcp
-```
-
-Setup for Claude Desktop, Cursor, and Windsurf is in the [MCP guide](/guide/mcp/).
-
-**Orchestrate multi-step processes.** The built-in workflow engine (Bun runtime) handles branching, parallel steps, rollback on failure, and human approvals:
-
-```typescript
-import { Workflow, Engine } from 'bunqueue/workflow';
-
-const flow = new Workflow('order')
-  .step('validate', async (ctx) => ({ ok: true }))
-  .step('charge', async (ctx) => ({ txId: 'tx_123' }))
-  .waitFor('manager-approval') // Pauses until you send a signal
-  .step('ship', async (ctx) => ({ shipped: true }));
-
-const engine = new Engine({ embedded: true });
-engine.register(flow);
-await engine.start('order', { orderId: 'ORD-1' });
-```
-
-See the [Workflow Engine guide](/guide/workflow/).
-
-## Next steps
-
-- [Queue API](/guide/queue/), all job options and queue operations
-- [Worker API](/guide/worker/), concurrency, events, error handling
-- [Server Mode](/guide/server/), run bunqueue as a standalone server
-- [Client SDKs](/guide/sdks/), use the queue from Node.js, Deno, Python, PHP, Go, Rust, Elixir
-- [Code Examples & Recipes](/examples/), complete examples
+    {
+      badge: 'Orchestration',
+      title: 'Flows & Workflow Engine',
+      summary: 'Parent-child job graphs, branching steps, saga rollback, and human approvals.',
+      bestFor: 'Multi-step business processes',
+      href: '/guide/workflow/',
+      cta: 'Explore Workflows',
+      tone: 'indigo',
+    },
+    {
+      badge: 'AI Agents',
+      title: 'MCP Server (79 primary MCP tools)',
+      summary: 'Connect Claude, Cursor, or Windsurf to enqueue jobs, manage crons, and inspect queues.',
+      bestFor: 'Agent-driven scheduling and ops',
+      href: '/guide/mcp/',
+      cta: 'Configure MCP',
+      tone: 'emerald',
+    },
+    {
+      badge: 'Observability',
+      title: 'Terminal UI (bunqueue top)',
+      summary: 'Live terminal dashboard for throughput, queues, workers, and DLQ inspection.',
+      bestFor: 'Local dev and SSH debugging',
+      href: '/guide/top/',
+      cta: 'Launch bunqueue top',
+      tone: 'amber',
+    },
+    {
+      badge: 'Low boilerplate',
+      title: 'Simple Mode',
+      summary: 'Combine Queue + Worker in one object with routes, middleware, and circuit breakers.',
+      bestFor: 'Single-process TypeScript or Python apps',
+      href: '/guide/simple-mode/',
+      cta: 'Try Simple Mode',
+      tone: 'neutral',
+    },
+    {
+      badge: 'Production',
+      title: 'Deployment & Scaling',
+      summary: 'Docker, systemd, native TLS, S3 backups, and PostgreSQL 16-19 multi-broker clusters.',
+      bestFor: 'Shipping bunqueue to production',
+      href: '/guide/deployment/',
+      cta: 'Deploy to production',
+      tone: 'neutral',
+    },
+  ]}
+/>

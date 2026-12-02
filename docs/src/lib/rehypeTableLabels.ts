@@ -1,6 +1,9 @@
 /**
- * Rehype plugin for Markdown tables: copies each column header's text onto the cells
- * below it as `data-label`, and gives the table explicit ARIA roles.
+ * Rehype plugin for Markdown tables:
+ *  1. Wraps each Markdown `<table>` in `<div class="docs-table-scroll">` at build time so
+ *     tables render framed and horizontally scrollable without client-side layout shift.
+ *  2. Copies each column header's text onto the cells below it as `data-label`, and gives
+ *     the table explicit ARIA roles.
  *
  * Below 600px, docs-tables.css lays every body row out as a card and prints the label
  * above each value, so a phone reader never scrolls sideways through a reference table.
@@ -27,6 +30,13 @@ const textOf = (node: HastNode): string =>
 
 const childElements = (node: HastNode, tagName: string): HastNode[] =>
   (node.children ?? []).filter((child) => child.type === 'element' && child.tagName === tagName);
+
+function hasClass(node: HastNode, token: string): boolean {
+  const raw = node.properties?.className ?? node.properties?.class;
+  if (Array.isArray(raw)) return raw.includes(token);
+  if (typeof raw === 'string') return raw.split(/\s+/).includes(token);
+  return false;
+}
 
 function setRole(node: HastNode, role: string): void {
   node.properties = { ...node.properties, role };
@@ -61,8 +71,28 @@ function labelTable(table: HastNode): void {
 }
 
 function visit(node: HastNode): void {
-  if (node.type === 'element' && node.tagName === 'table') labelTable(node);
-  for (const child of node.children ?? []) visit(child);
+  if (node.type === 'element' && hasClass(node, 'not-content')) return;
+  const children = node.children;
+  if (!children) return;
+  const alreadyWrapped = node.type === 'element' && hasClass(node, 'docs-table-scroll');
+
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i];
+    if (!child) continue;
+    if (child.type === 'element' && child.tagName === 'table') {
+      labelTable(child);
+      if (!alreadyWrapped) {
+        children[i] = {
+          type: 'element',
+          tagName: 'div',
+          properties: { className: ['docs-table-scroll'] },
+          children: [child],
+        };
+      }
+      continue;
+    }
+    visit(child);
+  }
 }
 
 export function rehypeTableLabels() {

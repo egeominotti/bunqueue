@@ -7,9 +7,8 @@
 /* Type scale, headings, hero and links: see Typography in docs-theme.css. */
 
 :root[data-has-sidebar] .expressive-code {
-  --ec-codeFontSize: 0.85rem;
-  --ec-codeLineHeight: 1.75;
-  --ec-brdRad: 8px;
+  --ec-codeFontSize: 0.86rem;
+  --ec-codeLineHeight: 1.7;
   --ec-frames-frameBoxShdCssVal: none;
 }
 
@@ -48,7 +47,7 @@
 }
 
 :root[data-has-sidebar] .starlight-aside {
-  border-radius: 8px;
+  border-radius: var(--docs-radius);
   box-shadow: none;
   padding: 18px 20px;
   font-size: 0.94rem;
@@ -74,7 +73,7 @@
 }
 
 :root[data-has-sidebar] .pagination-links a:hover {
-  background: var(--docs-tint);
+  background: var(--docs-hover);
   border-color: var(--docs-accent);
   transform: none;
 }
@@ -85,12 +84,16 @@
 }
 
 :root[data-has-sidebar] .sl-link-button[data-variant='primary'] {
-  color: #21101a !important;
+  color: var(--docs-accent-ink) !important;
   background: var(--docs-accent) !important;
 }
 
-:root[data-has-sidebar][data-theme='light'] .sl-link-button[data-variant='primary'] {
-  color: #fff !important;
+:root[data-has-sidebar] .sl-link-button[data-variant='minimal'] {
+  color: var(--docs-body) !important;
+}
+
+:root[data-has-sidebar] .sl-link-button[data-variant='minimal']:hover {
+  color: var(--docs-ink) !important;
 }
 
 @media (min-width: 50rem) {
@@ -122,13 +125,13 @@
   display: block;
   width: 100%;
   height: auto;
-  border: 1px solid var(--sl-color-hairline);
-  border-radius: 10px;
+  border: 1px solid var(--docs-line);
+  border-radius: var(--docs-radius);
 }
 
 :root[data-has-sidebar] .bq-shot figcaption {
   margin-top: 0.6rem;
-  color: var(--sl-color-gray-3);
+  color: var(--docs-muted);
   font-size: 0.85rem;
   line-height: 1.5;
 }

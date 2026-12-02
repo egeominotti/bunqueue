@@ -1,6 +1,6 @@
 ---
-title: "Worker: Process Jobs from a Bun Queue"
-description: "A bunqueue Worker pulls jobs, runs your processor and acknowledges the result. Concurrency, heartbeats and retries are handled for you, in embedded or TCP mode."
+title: 'Worker: Process Jobs from a Bun Queue'
+description: 'Build a bunqueue Worker in embedded or TCP mode, scale with concurrency and native batch processing, use the Job object, and review every WorkerOptions default.'
 head:
   - tag: meta
     attrs:
@@ -9,46 +9,55 @@ head:
   - tag: meta
     attrs:
       name: keywords
-      content: "bun worker, job processor, queue consumer, background worker typescript, bullmq worker alternative, sqlite queue worker"
+      content: 'bun worker, job processor, worker concurrency, batch pulling, job object, workeroptions reference, bullmq worker alternative'
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 import GuideEpisode from '@components/academy/GuideEpisode.astro';
+import TldrCard from '@components/diagrams/TldrCard.astro';
+import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · worker</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Pull, process, <em>ack.</em></h1>
-  <p class="bq-hero-sub">A worker is a loop you do not have to write. It asks the queue for work, runs your function, reports the outcome, and keeps the job alive while it runs.</p>
+  <p class="bq-hero-sub">A Worker polls a queue, invokes your processor with a leased Job object, renews heartbeats in the background, and records the return value or schedules a retry when it throws.</p>
 </div>
+
+<TldrCard title="In 30 seconds">
+- **Automatic loop:** TypeScript and Python workers start pulling immediately (`autorun: true`); PHP, Go, Rust, and Elixir workers start when you call their run method.
+- **Scale cleanly:** raise `concurrency` alongside `batchSize` and `pollTimeout` for high throughput, or enable native `batch` processing to handle up to 1,000 jobs per callback.
+- **Same mode as Queue:** pass `embedded: true` for in-process Bun storage, or connect over TCP (`localhost:6789`). BullMQ Pro aliases (`WorkerPro`, `QueuePro`, `QueueEventsPro`, `JobPro`) point to the same classes.
+</TldrCard>
 
 <GuideEpisode number={3} />
 
-Give the Worker a queue name and a processor. Whatever the processor returns becomes the job result; whatever it throws becomes a failed attempt.
+<FlowDiagram
+  eyebrow="Execution Loop"
+  title="Single-job pull, lease, and settlement flow"
+  steps={[
+    { step: '01', title: 'Pull + Lease', tag: 'PULL / PULLB', sub: 'Claims 1..batchSize jobs with lock tokens up to free concurrency slots', tone: 'indigo' },
+    { step: '02', title: 'Run Processor', tag: 'async (job)', sub: 'Receives Job<T> and AbortSignal; return value becomes returnvalue', tone: 'pink' },
+    { step: '03', title: 'Heartbeat', tag: '10s default', sub: 'Renews lockDuration (30s) and resets stall timer while active', tone: 'amber' },
+    { step: '04', title: 'Ack / Fail', tag: 'token-bound', sub: 'Broker commits completed result or schedules backoff retry / DLQ', tone: 'emerald' },
+  ]}
+  caption="Heartbeats and settlement carry the lease token assigned on pull, so a stale worker can never overwrite a recovered delivery."
+/>
 
-## Create a worker
+## Quick Start
+
+Create a worker and return a result from your processor. For full multi-language Worker options and setup details, see the [SDK Guide](/guide/sdks/).
 
 <Tabs syncKey="lang">
-<TabItem label="Bun">
+<TabItem label="TypeScript">
 
 ```typescript
+// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
 import { Worker } from 'bunqueue/client';
 
-const worker = new Worker('my-queue', async (job) => {
-  // Process the job; the return value is stored as the job's result
-  return { success: true };
+const worker = new Worker('emails', async (job, context) => {
+  const res = await fetch(job.data.webhookUrl, { signal: context?.signal });
+  return { status: res.status };
 }, { embedded: true });
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-import { Worker } from 'bunqueue-client';
-
-const worker = new Worker('my-queue', async (job) => {
-  // Process the job; the return value is stored as the job's result
-  return { success: true };
-}, { embedded: false });
 ```
 
 </TabItem>
@@ -58,10 +67,9 @@ const worker = new Worker('my-queue', async (job) => {
 from bunqueue import Worker
 
 def process(job):
-    # Process the job; the return value is stored as the job's result
-    return {"success": True}
+    return {"success": True, "id": job.id}
 
-worker = Worker("my-queue", process)
+worker = Worker("emails", process)
 ```
 
 </TabItem>
@@ -70,24 +78,20 @@ worker = Worker("my-queue", process)
 ```php
 use Bunqueue\Worker;
 
-$worker = new Worker('my-queue', function (Bunqueue\Job $job) {
-    // Process the job; the return value is stored as the job's result
-    return ['success' => true];
+$worker = new Worker('emails', function (Bunqueue\Job $job) {
+    return ['success' => true, 'id' => $job->id()];
 });
-
-$worker->run(); // blocking loop; or $worker->runOnce() from a cron tick
+$worker->run(); // blocking loop (or runOnce() per cron tick)
 ```
 
 </TabItem>
 <TabItem label="Go">
 
 ```go
-worker := bunqueue.NewWorker("my-queue", func(job *bunqueue.Job) (any, error) {
-    // Process the job; the return value is stored as the job's result
-    return map[string]any{"success": true}, nil
+worker := bunqueue.NewWorker("emails", func(job *bunqueue.Job) (any, error) {
+    return map[string]any{"success": true, "id": job.ID()}, nil
 }, bunqueue.WorkerOptions{})
-
-worker.Run() // blocking pull loop
+worker.Run()
 ```
 
 </TabItem>
@@ -96,14 +100,7 @@ worker.Run() // blocking pull loop
 ```rust
 use bunqueue_client::{Value, Worker, WorkerOptions};
 
-let worker = Worker::new(
-    "my-queue",
-    |_job| {
-        // Process the job; the returned Value is stored as the job's result
-        Ok(Value::from(true))
-    },
-    WorkerOptions::default(),
-);
+let worker = Worker::new("emails", |_job| Ok(Value::from(true)), WorkerOptions::default());
 worker.run()?;
 ```
 
@@ -111,54 +108,154 @@ worker.run()?;
 <TabItem label="Elixir">
 
 ```elixir
-worker =
-  Bunqueue.Worker.new("my-queue", fn _job ->
-    # Process the job; the result is stored as the job's result
-    {:ok, %{success: true}}
-  end)
-
+worker = Bunqueue.Worker.new("emails", fn _job -> {:ok, %{success: true}} end)
 Bunqueue.Worker.run(worker)
 ```
 
 </TabItem>
 </Tabs>
 
-The Bun, TypeScript, and Python workers start polling immediately (`autorun`); the PHP, Go, Rust, and Elixir workers start when you call their run function. If your processor throws, the job is retried automatically (until the job's `attempts` total executions are used up; the default 3 means 1 run + 2 retries) and then moved to the dead letter queue, a holding area for jobs that keep failing.
+In TypeScript, the optional second argument `{ signal }` is an `AbortSignal` triggered by per-job broker timeouts and `worker.cancelJob()`. Processors may also return any structural Observable (no RxJS dependency required): bunqueue stores the final emission, fails on `error` or empty completion, and unsubscribes on abort.
 
-:::caution[Embedded vs TCP]
-`embedded: true` runs in-process alongside an embedded Queue and requires Bun. On Node.js and Deno, use `embedded: false` and a TCP connection (default `localhost:6789`). Worker and Queue must use the same mode. Both TypeScript packages share this API; the other SDKs are TCP-only.
-:::
+## Concurrency and Batch Processing
 
-## TypeScript processor contract
+### Parallel slots and transport batching
 
-Both TypeScript packages pass `{ signal }` as the optional second processor argument:
+`concurrency` defaults to `1` in TypeScript. `batchSize` cannot pull more jobs than free `concurrency` slots, so raise `concurrency` together with `batchSize` to trigger `PULLB` batch pulls. Bulk pushes wake idle long-polling workers immediately instead of waiting out `pollTimeout`.
 
 ```typescript
-const worker = new Worker('downloads', async (job, context) => {
-  const response = await fetch(job.data.url, { signal: context?.signal });
-  return await response.arrayBuffer();
+// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
+const worker = new Worker('emails', processor, {
+  concurrency: 50, // max parallel jobs in this process
+  batchSize: 50, // request up to 50 jobs per PULLB round trip
+  pollTimeout: 5000, // long-poll up to 5s when idle (max 30000)
+});
+
+// Scale concurrency at runtime without restarting (minimum: 1)
+worker.concurrency = 100;
+```
+
+### Native processor batches
+
+While `batchSize` optimizes network transport and still invokes your callback once per job, the `batch` option delivers multiple independently leased jobs to a **single processor call** (ideal for bulk SQL inserts or batch API calls):
+
+```typescript
+// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
+const worker = new Worker(
+  'imports',
+  async (leadingJob) => {
+    const jobs = leadingJob.getBatch?.() ?? [leadingJob];
+    for (const job of jobs) {
+      try {
+        await importRow(job.data);
+      } catch (err) {
+        // Selectively fail one member without failing the rest of the batch
+        job.setAsFailed?.(err instanceof Error ? err : new Error(String(err)));
+      }
+    }
+    return { processed: jobs.length };
+  },
+  {
+    concurrency: 4, // up to 4 concurrent batch invocations
+    batch: { size: 100, minSize: 10, timeout: 250, groupAffinity: true },
+  }
+);
+```
+
+- `batch.size` accepts `1..1000`. `minSize` defaults to `1` (must not exceed `size` or a global `limiter.max`); without a positive `timeout`, the Worker waits indefinitely for `minSize`.
+- `groupAffinity: true` keeps every member in the same [Job Group](/guide/queue/groups/). Without affinity, batches containing grouped jobs run immediately with available members rather than waiting for `minSize`.
+- If the batch callback throws, all members fail together (overriding any prior `setAsFailed()` calls). Cancelling or timing out any member aborts the shared processor signal. A Worker `limiter` atomically counts one slot per member only when the batch is ready.
+
+## The Job Object
+
+Every processor receives a typed `Job<T>` carrying payload, attempt counters, progress/log helpers, lock renewal, and flow helpers:
+
+```typescript
+const worker = new Worker<{ url: string }>('reports', async (job) => {
+  await job.updateProgress(25, 'Fetching inputs');
+  await job.log(`Attempt ${job.attemptsMade + 1} started`);
+
+  const children = await job.getChildrenValues<{ rows: number }>();
+  if (job.token) await job.extendLock(job.token, 60_000);
+
+  return { merged: Object.keys(children).length };
 });
 ```
 
-Per-job timeout and `worker.cancelJob()` abort this signal. Promise processors
-remain cooperative: code that ignores the signal continues running, although a
-late outcome cannot overwrite a broker timeout. The processor may also return a
-structural Observable; bunqueue stores its final emission, fails on `error` or
-empty completion, and unsubscribes on abort. No RxJS dependency is required.
+### Key properties
 
-For BullMQ Pro-oriented imports, `WorkerPro` is an alias of this same `Worker`;
-`QueuePro`, `QueueEventsPro`, and the `JobPro<T>` type are exported alongside it.
-The aliases do not create a second implementation or enable telemetry.
+| Property | Type | Description |
+| --- | --- | --- |
+| `id` / `name` / `data` | `string` / `string` / `T` | Job ID, name, and typed payload |
+| `queueName` / `opts` | `string` / `JobOptions` | Broker queue key (includes `prefixKey`) and effective options |
+| `priority` / `delay` | `number` | Priority and effective positive delay in ms (`0` if ready immediately) |
+| `timestamp` / `processedOn` / `finishedOn` | `number` | Creation, start, and settlement epoch timestamps in ms |
+| `progress` / `returnvalue` | `number` / `unknown` | Latest numeric progress and stored return value |
+| `failedReason` / `stacktrace` | `string` / `string[] \| null` | Last failure message and captured stack lines |
+| `attemptsMade` / `attemptsStarted` / `stalledCounter` | `number` | Completed failures, total attempts started, and stall recoveries |
+| `token` / `processedBy` | `string \| undefined` | Active lease token (when `useLocks: true`) and worker ID |
+| `deduplicationId` / `repeatJobKey` | `string \| undefined` | Deduplication key or repeat/scheduler key if present |
+| `parent` / `parentKey` | `object` / `string` | Flow parent reference (`<queue>:<id>`) |
 
-## Where to go next
+### Methods by category
 
-| Guide | What it covers |
-|---|---|
-| [Worker Concurrency and Batch Pulling](/guide/worker/concurrency/) | Run jobs in parallel and pull them in batches |
-| [The Job Object Inside a Worker Processor](/guide/worker/job-object/) | Everything the processor receives and can do |
-| [Worker Events](/guide/worker/events/) | completed, failed, stalled and the rest |
-| [Worker Error Handling, Retries and Backoff](/guide/worker/errors/) | Retries, backoff, timeouts and giving up |
-| [Worker Lifecycle](/guide/worker/lifecycle/) | Pause, resume and shut down without losing work |
-| [Heartbeats, Stall Detection and Lock Ownership](/guide/worker/stalls/) | Heartbeats, stall recovery and lock ownership |
-| [SandboxedWorker](/guide/worker/sandboxed/) | Experimental isolation for CPU-heavy handlers |
-| [WorkerOptions Reference](/guide/worker/options/) | Every WorkerOptions field, with defaults |
+| Category | Methods |
+| --- | --- |
+| **Progress & logs** | `updateProgress(progress, message?)`, `log(message)`, `clearLogs(keepLogs?)` |
+| **State checks** | `getState()`, `isWaiting()`, `isActive()`, `isDelayed()`, `isCompleted()`, `isFailed()`, `isWaitingChildren()` |
+| **Mutations & transitions** | `updateData(data)`, `promote()`, `changeDelay(delay)`, `changePriority(opts)`, `extendLock(token, duration)`, `remove()`, `retry()`, `discard()`, `removeDeduplicationKey()`, `moveToCompleted(val, token?)`, `moveToFailed(err, token?)`, `moveToWait(token?)`, `moveToDelayed(ts, token?)`, `moveToWaitingChildren(token?)`, `waitUntilFinished(queueEvents, ttl?)` |
+| **Flows & batching** | `getChildrenValues<R>()`, `getFailedChildrenValues()`, `getIgnoredChildrenFailures()`, `getDependencies(opts?)`, `getDependenciesCount(opts?)`, `removeChildDependency()`, `removeUnprocessedChildren()`, `toJSON()`, `asJSON()`, `getBatch?()`, `setAsFailed?(err)` |
+
+Calling an ownership-changing method inside a processor (`retry()`, `changeDelay()`, `moveToWait()`, `moveToDelayed()`, `moveToWaitingChildren()`, or `discard()`) consumes the current lease once confirmed by the broker, so returning or throwing afterward will not emit a duplicate ACK, FAIL, or local terminal event. `job.discard()` is synchronous for compatibility but tracked and awaited during graceful `worker.close()`.
+
+### Manual pulling (`getNextJob`)
+
+Disable `autorun` when your application drives its own polling loop:
+
+```typescript
+const worker = new Worker<{ n: number }, number>('calc', async (job) => job.data.n * 2, {
+  autorun: false,
+});
+
+const job = await worker.getNextJob();
+if (job) {
+  await worker.processJobManually(job); // automatically reuses job.token and renews leases
+}
+```
+
+## Worker Options
+
+The table below covers the shared TypeScript `WorkerOptions` (`bunqueue/client` and `bunqueue-client`). Options for Python, PHP, Go, Rust, and Elixir are listed in [SDKs](/guide/sdks/#worker-options).
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `embedded` | `boolean` | `false` | Run against the in-process Bun engine |
+| `dataPath` | `string` | env / memory | Embedded SQLite path (must match producing `Queue`; ignored in TCP mode) |
+| `concurrency` | `number` | `1` | Parallel jobs (or batch invocations with `batch`); accepts `> 0` or `Infinity` |
+| `autorun` | `boolean` | `true` | Start pulling automatically on construction |
+| `batchSize` | `number` | `10` | Max jobs per transport pull (`1..1000`, capped by free `concurrency` slots; ignored if `batch` is set) |
+| `batch` | `{ size, minSize?, timeout?, groupAffinity? }` | - | Native batch processor options (`size` `1..1000`) |
+| `pollTimeout` | `number` | `0` | Long-poll wait in ms (`0..30000`) |
+| `drainDelay` | `number` | `50` | Pause in ms between empty polls when `pollTimeout` is `0` (must be `>= 1`) |
+| `useLocks` | `boolean` | `true` | Enforce lease tokens on heartbeats and settlement |
+| `lockDuration` | `number` | `30000` | Job lock TTL in ms (`1..Number.MAX_SAFE_INTEGER` when `useLocks` is `true`) |
+| `heartbeatInterval` | `number` | `10000` | Per-job heartbeat interval in ms (`<= 0` or `NaN` disables; otherwise finite `>= 1`) |
+| `skipLockRenewal` | `boolean` | `false` | Suppress per-job heartbeats completely (stops both lock renewal and stall freshness) |
+| `skipStalledCheck` | `boolean` | `false` | Skip subscribing this Worker to `stalled` notifications (does not disable broker stall recovery) |
+| `maxStalledCount` | `number` | `1` | BullMQ compatibility field only; configure queue `maxStalls` via `queue.setStallConfigAsync()` |
+| `limiter` | `{ max, duration, groupKey? }` | - | Client-side start limiter per rolling window, or per-group concurrency when `groupKey` is set |
+| `group` | `{ concurrency?, limit?: { max, duration } }` | unlimited | Broker-enforced defaults for [Job Groups](/guide/queue/groups/) |
+| `removeOnComplete` / `removeOnFail` | `boolean \| number \| KeepJobs` | `false` | Auto-remove on automatic completion/failure (only `true` is applied; numeric/object shapes are compatibility-only) |
+| `connection` | `ConnectionOptions` | `localhost:6789` | TCP settings (`poolSize` defaults to `min(concurrency, 8)` when omitted) |
+| `prefixKey` | `string` | `''` | Namespace prefix; must match the producing `Queue` |
+
+<details>
+<summary>Option coercion, validation errors, and broker pull-refusal backoff</summary>
+
+- **Validation & coercion:** Numeric strings (such as `process.env.POLL_TIMEOUT`) are parsed as numbers; non-numbers throw `TypeError`. Out-of-range values throw `RangeError` naming the option (for example `concurrency <= 0`, `batchSize <= 0`, `drainDelay < 1` when `pollTimeout === 0`, or `0 < heartbeatInterval < 1`). Fractional `concurrency` and `batchSize` round up; `pollTimeout > 30000` clamps to `30000`; `batchSize > 1000` clamps to `1000`. Long durations are honored accurately without 32-bit timer wraparound.
+- **Broker pull refusals:** Permanent refusals (wrong auth token, invalid queue name) back off exponentially from 100 ms to 30 s, emitting `error` with `context: 'pull'` (or logging once per minute if no listener is attached) and recovering automatically once fixed. Transient refusals (rate limit, lock contention) count as empty polls and retry after `drainDelay` (10 ms with `pollTimeout`) without growing backoff.
+- **Helper bounds:** `worker.delay(ms, abortController?)` resolves immediately for `<= 0` and rejects `NaN`/`Infinity`; `worker.rateLimit(ms)` ignores non-positive/non-finite/`null` values; `worker.extendJobLocks(ids, tokens, duration?)` requires finite `duration >= 1` when specified.
+
+</details>
+
+**Next steps:** Handle retries and events in [Errors & Events](/guide/worker/errors/), configure shutdown and stalls in [Reliability & Stalls](/guide/worker/reliability/), or offload heavy computation in [CPU-Intensive Workers](/guide/cpu-intensive-workers/).

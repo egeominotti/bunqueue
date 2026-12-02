@@ -1,6 +1,6 @@
 ---
-title: "Contributing to bunqueue: Development & PR Guide"
-description: "Contribute to bunqueue: dev environment setup, coding standards, testing guidelines, and pull request workflow for the Bun job queue."
+title: 'Contributing to bunqueue: Development & PR Guide'
+description: 'Contribute to bunqueue: 5-minute PR workflow, Bun-native formatting and type-checking, test suites, architecture guidelines, and release policy.'
 head:
   - tag: meta
     attrs:
@@ -11,138 +11,94 @@ head:
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">project · contributing</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Contribute to bunqueue, ship a <em>PR.</em></h1>
-  <p class="bq-hero-sub">Dev environment setup, coding standards, testing guidelines and the pull request workflow. Everything you need to land a change, whatever your experience level.</p>
+  <p class="bq-hero-sub">Quick local setup, Bun-native tooling, required validation gates, and architecture rules so your pull request lands smoothly.</p>
 </div>
 
-## Code of Conduct
+## First PR in 5 minutes
 
-Be respectful and inclusive. We welcome contributors of all backgrounds and experience levels.
-
-## Getting Started
-
-### Prerequisites
-
-- [Bun](https://bun.sh) v1.4.0+ (CI is pinned to `1.4.5`)
-- Git
-- Docker or OrbStack (required for `bun run test:sandbox` and `bun run test:sandbox:sdk`)
-- A GitHub account
-
-### Setup
+1. **Fork and clone** the repository (requires [Bun](https://bun.sh) v1.4.0+; CI is pinned to `1.4.5`):
 
 ```bash
-# Fork the repo on GitHub, then:
 git clone https://github.com/YOUR_USERNAME/bunqueue.git
 cd bunqueue
 bun install
+git checkout -b fix/my-change
 ```
 
-### Running Tests
-
-There are three suites. All three must pass before any change lands:
+2. **Make your change and add a test** (bug fixes start with a failing regression test):
 
 ```bash
-# Unit tests (four isolated file workers)
-bun test --parallel=4
-
-# TCP integration tests (69 suites, spawns a real server)
-bun scripts/tcp/run-all-tests.ts
-
-# Embedded integration tests (43 suites)
-bun scripts/embedded/run-all-tests.ts
-```
-
-Other useful invocations:
-
-```bash
-# Run a specific test file
 bun test test/queueManager.test.ts
-
-# Run the generated real-broker state model
-bun run test:model
-
-# Reproduce or deepen a model campaign
-BUNQUEUE_MODEL_RUNS=500 BUNQUEUE_MODEL_COMMANDS=150 \
-BUNQUEUE_MODEL_SEED=-1959189325 bun run test:model
-
-# Run the full unit suite with coverage
-bun test --parallel=4 --coverage
 ```
 
-Note: `bun test` preloads `test/preload.ts`, which sets `BUNQUEUE_EMBEDDED=1`. The full unit command uses four isolated worker processes; tests inside an individual file remain serial. Tests that need real TCP behavior must opt out with an explicit `embedded: false` and spawn a server.
-
-Changes to queue lifecycle, persistence/recovery, scheduling, dependencies,
-deduplication, leases, limits, TTL, counters, or indexes must run
-`bun run test:model` during iteration. The model uses real TCP, SQLite, and
-`SIGKILL`; failures include a seed and minimized command history. Preserve every
-confirmed engine divergence as a deterministic `test/repro-model-*.test.ts`
-before fixing it. The model run is required in addition to the final isolated
-`bun run test:sandbox` gate.
-
-### Code Style
-
-We use Bun's built-in tools only: [`bun check`](https://bun.com/docs/runtime/check)
-for type checking and [`bun fmt`](https://bun.com/docs/format) for formatting,
-configured in the `[fmt]` section of `bunfig.toml`. They are the only type-check
-and format tools for JavaScript and TypeScript, in this repository and in every
-SDK: ESLint, Prettier, Biome, oxlint, oxfmt and `tsc --noEmit` are not used, and
-there is no JavaScript linter. SDKs in other languages keep their own toolchain
-(`gofmt`, `go vet`, `cargo fmt`, `cargo clippy`, `mix format`, `php -l`).
+3. **Run Bun type-check and format checks**, update docs and `docs/src/content/docs/changelog.md`, then open a PR:
 
 ```bash
-# Type check. It first rebuilds what the test tree imports (the SDK build,
-# the package build, the docs dependencies), so it never reads a stale build.
 bun run typecheck
-
-# Format code
-bun run format
-
-# Format verification (what CI / the pre-commit hook run, with typecheck)
 bun run format:check
 ```
 
-## Making Changes
+## Tooling and test suites
 
-### Branch Naming
+bunqueue uses **Bun's built-in tools exclusively** for JavaScript and TypeScript: `bun check` for type checking and `bun fmt` (configured in `bunfig.toml`) for formatting. Do not add ESLint, Prettier, Biome, oxlint, or `tsc --noEmit`. External SDKs keep their own language toolchains (`gofmt`, `go vet`, `cargo fmt`, `cargo clippy`, `mix format`, `php -l`).
 
-- `feat/description` - New features
-- `fix/description` - Bug fixes
-- `docs/description` - Documentation
-- `refactor/description` - Code refactoring
-- `test/description` - Test additions
+| Command | Purpose |
+| --- | --- |
+| `bun test --parallel=4` | Full unit suite (preloads `BUNQUEUE_EMBEDDED=1`; TCP tests opt out with `embedded: false`) |
+| `bun scripts/tcp/run-all-tests.ts` | TCP integration suite against a live server |
+| `bun scripts/embedded/run-all-tests.ts` | Embedded integration suite |
+| `bun run check` | Runs `typecheck`, `format:check`, and `check:docs-data` |
+| `bun run format` | Auto-formats repository files with `bun fmt` |
 
-### Commit Messages
+## Branching, commits, and docs
 
-Follow [Conventional Commits](https://www.conventionalcommits.org/):
+- **Branch names:** `feat/<name>`, `fix/<name>`, `docs/<name>`, `refactor/<name>`, or `test/<name>`.
+- **Commit messages:** use [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`).
+- **Documentation in the same PR:** update internal technical references under `docs/` (`docs/README.md`, `docs/architecture.md`, `docs/data-model.md`, `docs/features/*.md`) when changing code, and add an entry to `docs/src/content/docs/changelog.md` under `[Unreleased]`.
 
+## Contributor checklists
+
+<details>
+<summary>Core engine verification gates (test:model, test:sandbox, PostgreSQL & SDKs)</summary>
+
+Docker or OrbStack is required for the isolated sandbox gates:
+
+- **Core queue changes** (lifecycle, persistence, recovery, scheduling, dependencies, deduplication, leases, limits, TTL, counters, or indexes): run `bun run test:model` during iteration. Reproduce any confirmed engine divergence as a deterministic `test/repro-model-*.test.ts` before fixing it. Replay a seed with `BUNQUEUE_MODEL_RUNS=500 BUNQUEUE_MODEL_COMMANDS=150 BUNQUEUE_MODEL_SEED=<seed> bun run test:model`.
+- **PostgreSQL changes:** run `bun run test:postgres`.
+- **Before every commit/PR:** run `bun run test:sandbox` (builds the worktree and runs unit, TCP, and embedded suites in disposable containers).
+- **Any edit under `sdk/`:** also run `bun run test:sandbox:sdk` (native tests and protocol conformance across all official external SDKs).
+
+</details>
+
+<details>
+<summary>Architecture & code standards (300-line limit, lock order, repo layout)</summary>
+
+- **File size:** keep source files at or below **300 lines**; split files by responsibility rather than growing them.
+- **Lock hierarchy:** always acquire locks in strict order: `jobIndex` -> `completedJobs` -> `shards[N]` -> `processingShards[N]`, releasing in `finally`. Keep synchronous critical sections free of `await`.
+- **Memory hygiene:** use bounded collections, clean up event listeners, and release resources on shutdown.
+- **Repository map:**
+
+```text
+src/
+├── agents/          # Durable AI agent session journal
+├── application/     # Use cases and QueueManager coordinator (queueManager.ts)
+├── cli/             # CLI commands
+├── client/          # Client SDK (Queue, Worker, Simple Mode, FlowProducer, Workflow Engine)
+├── config/          # Environment and bunqueue.config.ts resolution
+├── domain/          # Core queue data structures and sharding (domain/queue/shard.ts)
+├── infrastructure/  # Persistence (SQLite, PostgreSQL), TCP/HTTP servers, S3 backup
+├── mcp/             # Native MCP server and tool policies
+└── shared/          # Shared utilities
 ```
-feat: add stall detection for workers
-fix: resolve memory leak in event listeners
-docs: update API reference
-refactor: simplify batch operations
-test: add DLQ filtering tests
-```
 
-### Pull Request Process
+</details>
 
-1. Create a feature branch
-2. Make your changes
-3. Add/update tests
-4. Update documentation: the internal reference under `docs/` (`docs/README.md`,
-   `docs/architecture.md`, `docs/data-model.md`, `docs/features/*.md`) in the
-   same change as the code, and the changelog
-   (`docs/src/content/docs/changelog.md`) in every commit
-5. Run `bun run test:model` for core queue changes, `bun run test:postgres` for
-   PostgreSQL persistence changes, then the authoritative `bun run test:sandbox`
-   gate (plus `bun run test:sandbox:sdk` after any change under `sdk/`), and
-   `bun run check` (`bun run typecheck`, `bun run format:check`, and
-   `bun run check:docs-data`)
-6. Push and create a PR
-
-### PR Template
+<details>
+<summary>Pull request description template</summary>
 
 ```markdown
 ## Description
-Brief description of changes
+Brief summary of the change and why it is needed.
 
 ## Type of Change
 - [ ] Bug fix
@@ -151,128 +107,23 @@ Brief description of changes
 - [ ] Documentation
 
 ## Testing
-How was this tested?
+Commands run and exact pass counts (e.g., `bun run test:sandbox`, `bun run typecheck`).
 
 ## Checklist
-- [ ] Tests pass
+- [ ] Regression test added for bug fixes
 - [ ] `bun run typecheck` and `bun run format:check` pass
-- [ ] Documentation updated
+- [ ] Internal docs and changelog updated
 ```
 
-## Project Structure
+</details>
 
-```
-src/
-├── agents/          # Durable AI agent session journal
-├── application/     # Use cases and QueueManager coordinator
-├── benchmark/       # Benchmark helpers
-├── cli/             # CLI commands
-├── client/          # Client SDK (embedded + TCP, Simple Mode, FlowProducer, Workflow Engine)
-├── config/          # Environment and bunqueue.config.ts resolution
-├── domain/          # Core queue data structures and domain logic
-├── infrastructure/  # Persistence (SQLite, PostgreSQL), TCP/HTTP servers, S3 backup
-├── mcp/             # Native MCP server and tool policies
-└── shared/          # Shared utilities
-```
+## Release process, conduct, and help
 
-### Key Files
-
-- `src/domain/queue/shard.ts` - Queue sharding logic
-- `src/application/queueManager.ts` - Central coordinator
-- `src/client/queue/queue.ts` - Client Queue class
-- `src/client/worker/worker.ts` - Client Worker class
-
-## Architecture Guidelines
-
-### File Size
-- **Max 300 lines per file**
-- Split if larger
-
-### Lock Order
-1. `jobIndex`
-2. `completedJobs`
-3. `shards[N]`
-4. `processingShards[N]`
-
-### Memory Management
-- Use bounded collections
-- Clean up event listeners
-- Release resources in shutdown
-
-## Testing Guidelines
-
-### Test Structure
-
-```typescript
-describe('Feature', () => {
-  beforeEach(() => {
-    // Setup
-  });
-
-  afterEach(() => {
-    // Cleanup
-  });
-
-  it('should do something', () => {
-    // Test
-  });
-});
-```
-
-### What to Test
-
-- Happy path
-- Edge cases
-- Error handling
-- Concurrent operations
-- Generated state transitions and crash/recovery invariants for core queue changes
-
-## Documentation
-
-### Code Comments
-
-```typescript
-/** Brief description */
-function simpleFunction() {}
-
-/**
- * Longer description for complex functions
- * @param input - Description
- * @returns Description
- */
-function complexFunction(input: string): Result {}
-```
-
-### README Updates
-
-Update README.md for:
-- New features
-- Changed APIs
-- New environment variables
-
-## Release Process
-
-Releases are handled by the maintainer. Every release:
-
-1. Bumps the version in `package.json`
-2. Updates the changelog (`docs/src/content/docs/changelog.md`)
-3. Publishes to npm from GitHub Actions through npm trusted publishing, with a
-   provenance attestation; packages are never published from a local machine
-
-## Getting Help
-
-- [GitHub Discussions](https://github.com/egeominotti/bunqueue/discussions)
-- [GitHub Issues](https://github.com/egeominotti/bunqueue/issues)
-
-## Recognition
-
-Contributors are listed in:
-- GitHub contributors page
-- The "Thanks to N contributors!" section of each release blog post
-
-Thank you for contributing!
+- **Code of Conduct:** be respectful and inclusive; contributors of all experience levels are welcome.
+- **Releases:** handled by the maintainer via GitHub Actions npm trusted publishing with provenance attestation (never published locally). Contributors are recognized in GitHub contributors and each release post.
+- **Questions:** open a thread in [GitHub Discussions](https://github.com/egeominotti/bunqueue/discussions) or report bugs in [GitHub Issues](https://github.com/egeominotti/bunqueue/issues).
 
 :::tip[Related]
-- [Architecture & System Design](/architecture/) - Understand the codebase
-- [Security Best Practices](/security/) - Security guidelines
+- [Architecture & System Design](/architecture/): internals, shards, and persistence
+- [Security](/security/): threat model and vulnerability reporting
 :::

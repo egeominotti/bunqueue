@@ -1,9 +1,9 @@
 ---
-// The bunqueue Academy episode that follows a guide, shown under the guide hero. It
-// renders nothing until the episode has a videoId, so a guide can reference an episode
-// that is still in production and pick it up when the data file publishes it.
+// Compact horizontal video bar for the bunqueue Academy episode that pairs with a guide.
+// Keeps the first code block above the fold while letting readers expand the full player
+// inline on click. Renders nothing until the episode has a published videoId.
 import AcademyPlayer from './AcademyPlayer.astro';
-import { academyEpisodes, episodeLabel } from '../../data/academy';
+import { academyEpisodes, episodeLabel, episodeThumbnail } from '../../data/academy';
 
 interface Props {
   number: number;
@@ -11,17 +11,91 @@ interface Props {
 
 const episode = academyEpisodes.find((candidate) => candidate.number === Astro.props.number);
 if (!episode) throw new Error(`Unknown bunqueue Academy episode ${Astro.props.number}`);
+
+const label = episodeLabel(episode);
+const panelId = `bq-ep-panel-${label}`;
 ---
 
 {
   episode.videoId && (
-    <figure class="bq-video-figure not-content">
-      <AcademyPlayer episode={episode} eager />
-      <figcaption>
-        <span class="bq-video-tag">Video</span>
-        bunqueue Academy {episodeLabel(episode)}: {episode.title}, {episode.duration}.{' '}
-        <a href="/academy/">All episodes</a>
-      </figcaption>
-    </figure>
+    <aside class="bq-ep not-content" data-bq-episode aria-label={`Video episode ${label}: ${episode.title}`}>
+      <div class="bq-ep-bar">
+        <button
+          type="button"
+          class="bq-ep-thumb"
+          data-ep-toggle
+          aria-expanded="false"
+          aria-controls={panelId}
+          aria-label={`Watch Episode ${label}: ${episode.title} (${episode.duration})`}
+        >
+          <img
+            src={episodeThumbnail(episode)}
+            width="150"
+            height="84"
+            loading="lazy"
+            decoding="async"
+            alt=""
+          />
+          <span class="bq-ep-thumb-play" aria-hidden="true"></span>
+        </button>
+
+        <div class="bq-ep-info">
+          <div class="bq-ep-meta">
+            <span class="bq-ep-badge">Video Episode</span>
+            <span class="bq-ep-num">Ep. {label}</span>
+            {episode.duration && <span class="bq-ep-dur">{episode.duration}</span>}
+          </div>
+          <p class="bq-ep-title">{episode.title}</p>
+          <a class="bq-ep-all" href="/academy/">All episodes</a>
+        </div>
+
+        <button
+          type="button"
+          class="bq-ep-toggle"
+          data-ep-toggle
+          aria-expanded="false"
+          aria-controls={panelId}
+        >
+          <span class="bq-ep-toggle-label">Watch</span>
+        </button>
+      </div>
+
+      <div id={panelId} class="bq-ep-panel" hidden>
+        <AcademyPlayer episode={episode} />
+      </div>
+    </aside>
   )
 }
+
+<script>
+  function bindGuideEpisodes(): void {
+    for (const root of document.querySelectorAll<HTMLElement>('[data-bq-episode]')) {
+      if (root.dataset.bound === '1') continue;
+      root.dataset.bound = '1';
+
+      const toggles = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-ep-toggle]'));
+      const panel = root.querySelector<HTMLElement>('.bq-ep-panel');
+      const label = root.querySelector<HTMLElement>('.bq-ep-toggle-label');
+      if (!panel || toggles.length === 0) continue;
+
+      const setOpen = (open: boolean) => {
+        if (!open) {
+          for (const player of panel.querySelectorAll<HTMLElement>('.bq-yt.is-playing')) {
+            player.dispatchEvent(new CustomEvent('bq-yt-reset'));
+          }
+        }
+        panel.hidden = !open;
+        root.classList.toggle('is-open', open);
+        for (const btn of toggles) btn.setAttribute('aria-expanded', String(open));
+        if (label) label.textContent = open ? 'Hide' : 'Watch';
+      };
+
+      for (const btn of toggles) {
+        btn.addEventListener('click', () => setOpen(panel.hidden));
+      }
+    }
+  }
+
+  bindGuideEpisodes();
+  document.addEventListener('astro:page-load', bindGuideEpisodes);
+</script>

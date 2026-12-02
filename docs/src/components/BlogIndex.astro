@@ -2,11 +2,10 @@
 import { getCollection } from 'astro:content';
 
 /**
- * Dynamic blog listing, laid out like Bun's blog: the newest post as a
- * featured card, Everything / Articles / Releases filters, then every post
- * grouped by year. Release posts (generated from the changelog, see
- * docs/scripts/generate-release-posts.ts) and articles share one list, so
- * new posts appear here with zero manual listing work.
+ * Dynamic blog listing: Articles (default) / Releases / Everything filters,
+ * featured latest card, and posts grouped by year. Release posts (generated from
+ * the changelog, see docs/scripts/generate-release-posts.ts) stay hidden behind
+ * the Releases / Everything tabs so editorial articles lead by default.
  */
 const entries = await getCollection('docs', (e) => e.id.startsWith('blog/') && e.id !== 'blog');
 
@@ -20,9 +19,15 @@ type Post = {
   version: number[];
 };
 
-function headContent(entry: any, property: string): string | undefined {
-  for (const h of entry.data.head ?? []) {
-    if (h.attrs?.property === property) return h.attrs.content;
+interface HeadEntry {
+  attrs?: Record<string, string | boolean | undefined>;
+}
+
+function headContent(head: readonly HeadEntry[] | undefined, property: string): string | undefined {
+  for (const h of head ?? []) {
+    if (h.attrs?.property === property && typeof h.attrs.content === 'string') {
+      return h.attrs.content;
+    }
   }
   return undefined;
 }
@@ -30,7 +35,7 @@ function headContent(entry: any, property: string): string | undefined {
 const posts: Post[] = entries.map((e) => {
   const body = e.body ?? '';
   const topicMatch = body.match(/bq-eyebrow">blog(?:\s*·\s*([^<]+))?</);
-  const published = headContent(e, 'article:published_time');
+  const published = headContent(e.data.head as readonly HeadEntry[] | undefined, 'article:published_time');
   const topic = (topicMatch?.[1] ?? 'engineering').trim();
   const version = /bunqueue-v(\d+)-(\d+)-(\d+)$/.exec(e.id)?.slice(1).map(Number) ?? [];
   return {
@@ -47,7 +52,9 @@ const posts: Post[] = entries.map((e) => {
 // Newest first; releases shipped on the same day are ordered by version.
 const byVersion = (a: number[], b: number[]) =>
   (b[0] ?? 0) - (a[0] ?? 0) || (b[1] ?? 0) - (a[1] ?? 0) || (b[2] ?? 0) - (a[2] ?? 0);
-posts.sort((a, b) => (b.date?.getTime() ?? 0) - (a.date?.getTime() ?? 0) || byVersion(a.version, b.version));
+posts.sort(
+  (a, b) => (b.date?.getTime() ?? 0) - (a.date?.getTime() ?? 0) || byVersion(a.version, b.version)
+);
 
 const [latest, ...rest] = posts;
 const years = new Map<string, Post[]>();
@@ -56,73 +63,139 @@ for (const post of rest) {
   years.set(year, [...(years.get(year) ?? []), post]);
 }
 const releaseCount = posts.filter((p) => p.release).length;
+const articleCount = posts.length - releaseCount;
 
-const long = new Intl.DateTimeFormat('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
-const short = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+const long = new Intl.DateTimeFormat('en-US', {
+  month: 'long',
+  day: 'numeric',
+  year: 'numeric',
+  timeZone: 'UTC',
+});
+const short = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+  timeZone: 'UTC',
+});
 ---
+
+<div class="bq-blog-toolbar not-content" data-bq-blog>
+  <div class="bq-blog-filters" role="group" aria-label="Filter posts">
+    <button type="button" data-filter="article" aria-pressed="true">Articles</button>
+    <button type="button" data-filter="release" aria-pressed="false">Releases</button>
+    <button type="button" data-filter="all" aria-pressed="false">Everything</button>
+  </div>
+  <p
+    class="bq-blog-count"
+    data-articles={articleCount}
+    data-releases={releaseCount}
+    data-total={posts.length}
+  >
+    {articleCount} {articleCount === 1 ? 'article' : 'articles'}
+  </p>
+</div>
 
 {
   latest && (
-    <a class="bq-blog-latest" href={latest.href} data-kind={latest.release ? 'release' : 'article'}>
+    <a
+      class="bq-blog-latest not-content"
+      href={latest.href}
+      data-kind={latest.release ? 'release' : 'article'}
+      hidden={latest.release}
+    >
       <p class="bq-blog-meta">
         <span class="bq-blog-badge">Latest</span>
-        {latest.date && <time datetime={latest.date.toISOString().slice(0, 10)}>{long.format(latest.date)}</time>}
+        {latest.date && (
+          <time datetime={latest.date.toISOString().slice(0, 10)}>{long.format(latest.date)}</time>
+        )}
         <span>{latest.release ? 'Release' : latest.topic}</span>
       </p>
       <h2>{latest.title}</h2>
       <p class="bq-blog-desc">{latest.description}</p>
-      <span class="bq-blog-more">{latest.release ? 'Read the release notes →' : 'Read the article →'}</span>
+      <span class="bq-blog-more">
+        {latest.release ? 'Read the release notes →' : 'Read the article →'}
+      </span>
     </a>
   )
 }
 
-<div class="bq-blog-toolbar">
-  <div class="bq-blog-filters" role="group" aria-label="Filter posts">
-    <button type="button" data-filter="all" aria-pressed="true">Everything</button>
-    <button type="button" data-filter="article" aria-pressed="false">Articles</button>
-    <button type="button" data-filter="release" aria-pressed="false">Releases</button>
-  </div>
-  <p class="bq-blog-count">
-    {posts.length} posts · {releaseCount} releases
-  </p>
-</div>
-
-<div class="bq-blog-years">
+<div class="bq-blog-years not-content">
   {
-    [...years].map(([year, list]) => (
-      <section class="bq-blog-year">
-        <h2>{year}</h2>
-        <ul class="bq-blog-list">
-          {list.map((p) => (
-            <li data-kind={p.release ? 'release' : 'article'}>
-              <a href={p.href}>
-                {p.date ? <time datetime={p.date.toISOString().slice(0, 10)}>{short.format(p.date)}</time> : <span />}
-                <span class="bq-blog-row">
-                  <span class="bq-blog-title">
-                    {p.title}
-                    {p.release ? <span class="bq-blog-tag">Release</span> : <span class="bq-blog-tag bq-blog-tag-article">{p.topic}</span>}
+    [...years].map(([year, list]) => {
+      const hasArticles = list.some((p) => !p.release);
+      return (
+        <section class="bq-blog-year" hidden={!hasArticles}>
+          <h2>{year}</h2>
+          <ul class="bq-blog-list">
+            {list.map((p) => (
+              <li data-kind={p.release ? 'release' : 'article'} hidden={p.release}>
+                <a href={p.href}>
+                  {p.date ? (
+                    <time datetime={p.date.toISOString().slice(0, 10)}>{short.format(p.date)}</time>
+                  ) : (
+                    <span />
+                  )}
+                  <span class="bq-blog-row">
+                    <span class="bq-blog-title">
+                      {p.title}
+                      {p.release ? (
+                        <span class="bq-blog-tag">Release</span>
+                      ) : (
+                        <span class="bq-blog-tag bq-blog-tag-article">{p.topic}</span>
+                      )}
+                    </span>
+                    <span class="bq-blog-desc">{p.description}</span>
                   </span>
-                  <span class="bq-blog-desc">{p.description}</span>
-                </span>
-              </a>
-            </li>
-          ))}
-        </ul>
-      </section>
-    ))
+                </a>
+              </li>
+            ))}
+          </ul>
+        </section>
+      );
+    })
   }
 </div>
 
 <script>
-  const buttons = document.querySelectorAll<HTMLButtonElement>('.bq-blog-filters button');
-  function apply(filter: string) {
-    for (const b of buttons) b.setAttribute('aria-pressed', String(b.dataset.filter === filter));
-    for (const li of document.querySelectorAll<HTMLElement>('.bq-blog-list li')) {
-      li.hidden = filter !== 'all' && li.dataset.kind !== filter;
+  function bindBlogIndex(): void {
+    const toolbar = document.querySelector<HTMLElement>('[data-bq-blog]');
+    if (!toolbar || toolbar.dataset.bound === '1') return;
+    toolbar.dataset.bound = '1';
+
+    const buttons = Array.from(toolbar.querySelectorAll<HTMLButtonElement>('.bq-blog-filters button'));
+    const countEl = toolbar.querySelector<HTMLElement>('.bq-blog-count');
+    const latestCard = document.querySelector<HTMLElement>('.bq-blog-latest');
+    const articles = Number(countEl?.dataset.articles ?? 0);
+    const releases = Number(countEl?.dataset.releases ?? 0);
+    const total = Number(countEl?.dataset.total ?? 0);
+
+    function formatCount(filter: string): string {
+      if (filter === 'article') return `${articles} ${articles === 1 ? 'article' : 'articles'}`;
+      if (filter === 'release') return `${releases} ${releases === 1 ? 'release' : 'releases'}`;
+      return `${total} posts · ${articles} articles · ${releases} releases`;
     }
-    for (const year of document.querySelectorAll<HTMLElement>('.bq-blog-year')) {
-      year.hidden = !year.querySelector('li:not([hidden])');
+
+    function apply(filter: string): void {
+      for (const b of buttons) b.setAttribute('aria-pressed', String(b.dataset.filter === filter));
+      if (latestCard) {
+        latestCard.hidden = filter !== 'all' && latestCard.dataset.kind !== filter;
+      }
+      for (const li of document.querySelectorAll<HTMLElement>('.bq-blog-list li')) {
+        li.hidden = filter !== 'all' && li.dataset.kind !== filter;
+      }
+      for (const year of document.querySelectorAll<HTMLElement>('.bq-blog-year')) {
+        year.hidden = !year.querySelector('li:not([hidden])');
+      }
+      if (countEl) {
+        countEl.textContent = formatCount(filter);
+      }
+    }
+
+    for (const b of buttons) {
+      b.addEventListener('click', () => apply(b.dataset.filter ?? 'article'));
     }
   }
-  for (const b of buttons) b.addEventListener('click', () => apply(b.dataset.filter ?? 'all'));
+
+  bindBlogIndex();
+  document.addEventListener('astro:page-load', bindBlogIndex);
 </script>

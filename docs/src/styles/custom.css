@@ -1,102 +1,141 @@
-/* bunqueue Theme - Bun-inspired Light Design */
+/* bunqueue Theme: unified tokens, Starlight shell overrides, and shared docs components. */
 
-/* Starlight 0.38 uses @layer — unlayered :root always wins.
-   Gray scale INVERTS between themes: white↔black, gray-1↔gray-6.
-   We set :root as dark defaults, then [data-theme='light'] inverts. */
+/* Starlight uses @layer, so unlayered :root always wins.
+   We set :root as dark defaults and invert on :root[data-theme='light']. */
 
 :root {
-  /* Brand colors — dark mode defaults */
-  --sl-color-accent-low: #3d2a3d;
-  --sl-color-accent: #f9a8d4;
+  /* Canonical docs tokens (dark) */
+  --docs-bg: #09090b;
+  --docs-panel: #111114;
+  --docs-panel-2: #18181c;
+  --docs-line: #26262e;
+  --docs-line-strong: #363642;
+  --docs-ink: #fafafa;
+  --docs-body: #d4d4dc;
+  --docs-muted: #a1a1b0;
+  --docs-accent: #f472b6;
+  --docs-accent-ink: #180812;
+  --docs-accent-soft: rgba(244, 114, 182, 0.14);
+  --docs-code-bg: #111114;
+  --docs-hover: #1b1b20;
+  --docs-tint: var(--docs-accent-soft);
+  --docs-radius: 10px;
+  --docs-heading: var(--docs-ink);
+  --docs-measure: 70ch;
+  --docs-state-waiting: #a1a1b0;
+  --docs-state-active: #f472b6;
+  --docs-state-delayed: #a5b4fc;
+  --docs-state-completed: #5eead4;
+  --docs-state-retry: #fbbf24;
+  --docs-state-failed: #fb7185;
+
+  /* Starlight brand colors (dark) */
+  --sl-color-accent-low: #331929;
+  --sl-color-accent: var(--docs-accent);
   --sl-color-accent-high: #fce7f3;
 
-  /* Gray scale — dark mode (light values = high numbers) */
-  --sl-color-white: #fafafa;
+  /* Starlight gray scale (dark) */
+  --sl-color-white: var(--docs-ink);
   --sl-color-gray-1: #f4f4f5;
-  --sl-color-gray-2: #e4e4e7;
-  --sl-color-gray-3: #71717a;
-  --sl-color-gray-4: #52525b;
-  --sl-color-gray-5: #27272a;
-  --sl-color-gray-6: #18181b;
-  --sl-color-black: #09090b;
+  --sl-color-gray-2: var(--docs-body);
+  --sl-color-gray-3: var(--docs-muted);
+  --sl-color-gray-4: #686876;
+  --sl-color-gray-5: var(--docs-line);
+  --sl-color-gray-6: var(--docs-panel-2);
+  --sl-color-black: var(--docs-bg);
 
-  /* Backgrounds — dark */
-  --sl-color-bg: #09090b;
-  --sl-color-bg-sidebar: #0a0a0c;
+  /* Backgrounds (dark) */
+  --sl-color-bg: var(--docs-bg);
+  --sl-color-bg-sidebar: #0a0a0d;
   --sl-color-bg-nav: rgba(9, 9, 11, 0.9);
-  --sl-color-bg-inline-code: #27272a;
-  --sl-color-bg-accent: #f9a8d4;
+  --sl-color-bg-inline-code: var(--docs-panel-2);
+  --sl-color-bg-accent: var(--docs-accent);
 
-  /* Text — dark */
-  --sl-color-text: #fafafa;
-  --sl-color-text-accent: #f9a8d4;
-  --sl-color-text-invert: #3d2a3d;
+  /* Text (dark) */
+  --sl-color-text: var(--docs-ink);
+  --sl-color-text-accent: var(--docs-accent);
+  --sl-color-text-invert: var(--docs-accent-ink);
 
-  /* Borders — dark */
-  --sl-color-hairline: #27272a;
-  --sl-color-hairline-light: #18181b;
-  --sl-color-hairline-shade: #09090b;
+  /* Borders (dark) */
+  --sl-color-hairline: var(--docs-line);
+  --sl-color-hairline-light: var(--docs-panel-2);
+  --sl-color-hairline-shade: var(--docs-bg);
 
   /* Fonts */
   --sl-font: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --sl-font-mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 
-  /* Sizing */
-  /* Guide content fills the column left over by the sidebar and the on-this-page
-     rail, instead of being capped at a reading measure. Wide tables, comparison
-     matrices and side-by-side code blocks are the norm in this documentation, and
-     a 45rem cap forced them to scroll horizontally on a screen with room to spare. */
+  /* Sizing: full width on splash pages; docs pages cap at 56rem below. */
   --sl-content-width: 100%;
   --sl-sidebar-width: 18rem;
   --sl-menu-button-size: 2.5rem;
 }
 
-/* The content column is now elastic, so give it breathing room at the edges and a
-   ceiling on very wide monitors — full width should not mean edge-to-edge text. */
-.sl-markdown-content,
-main .content-panel .sl-container {
-  max-width: 100%;
-}
-
-@media (min-width: 72rem) {
-  main .content-panel > .sl-container {
-    max-width: 82rem;
-  }
-}
-
-/* Light theme — inverted gray scale + pink accent */
+/* Light theme: inverted surfaces and WCAG AA+ pink accent */
 :root[data-theme='light'] {
+  --docs-bg: #ffffff;
+  --docs-panel: #f8f9fb;
+  --docs-panel-2: #f1f2f6;
+  --docs-line: #e4e4ec;
+  --docs-line-strong: #d0d0dc;
+  --docs-ink: #09090b;
+  --docs-body: #3f3f46;
+  --docs-muted: #52525e;
+  --docs-accent: #be185d;
+  --docs-accent-ink: #ffffff;
+  --docs-accent-soft: rgba(190, 24, 93, 0.09);
+  --docs-code-bg: #f8f9fb;
+  --docs-hover: #f1f2f6;
+  --docs-tint: var(--docs-accent-soft);
+  --docs-heading: var(--docs-ink);
+  --docs-state-waiting: #52525e;
+  --docs-state-active: #be185d;
+  --docs-state-delayed: #4338ca;
+  --docs-state-completed: #0f766e;
+  --docs-state-retry: #b45309;
+  --docs-state-failed: #be123c;
+
   --sl-color-accent-low: #fdf2f8;
-  --sl-color-accent: #db2777;
+  --sl-color-accent: var(--docs-accent);
   --sl-color-accent-high: #9d174d;
 
-  /* Gray scale INVERTED for light mode */
-  --sl-color-white: #18181b;
+  --sl-color-white: var(--docs-ink);
   --sl-color-gray-1: #27272a;
-  --sl-color-gray-2: #52525b;
-  --sl-color-gray-3: #71717a;
-  --sl-color-gray-4: #a1a1aa;
-  --sl-color-gray-5: #e4e4e7;
-  --sl-color-gray-6: #f4f4f5;
-  --sl-color-gray-7: #f8f8fa;
-  --sl-color-black: #ffffff;
+  --sl-color-gray-2: var(--docs-body);
+  --sl-color-gray-3: var(--docs-muted);
+  --sl-color-gray-4: #71717a;
+  --sl-color-gray-5: var(--docs-line);
+  --sl-color-gray-6: var(--docs-panel-2);
+  --sl-color-gray-7: var(--docs-panel);
+  --sl-color-black: var(--docs-bg);
 
-  /* Backgrounds — light */
-  --sl-color-bg: #ffffff;
-  --sl-color-bg-sidebar: #fafafa;
+  --sl-color-bg: var(--docs-bg);
+  --sl-color-bg-sidebar: var(--docs-panel);
   --sl-color-bg-nav: rgba(255, 255, 255, 0.9);
-  --sl-color-bg-inline-code: #f4f4f5;
-  --sl-color-bg-accent: #db2777;
+  --sl-color-bg-inline-code: var(--docs-panel-2);
+  --sl-color-bg-accent: var(--docs-accent);
 
-  /* Text — light */
-  --sl-color-text: #18181b;
-  --sl-color-text-accent: #db2777;
-  --sl-color-text-invert: #ffffff;
+  --sl-color-text: var(--docs-ink);
+  --sl-color-text-accent: var(--docs-accent);
+  --sl-color-text-invert: var(--docs-accent-ink);
 
-  /* Borders — light */
-  --sl-color-hairline: #e4e4e7;
-  --sl-color-hairline-light: #f4f4f5;
-  --sl-color-hairline-shade: #d4d4d8;
+  --sl-color-hairline: var(--docs-line);
+  --sl-color-hairline-light: var(--docs-panel-2);
+  --sl-color-hairline-shade: var(--docs-line-strong);
+}
+
+/* Standard docs pages cap at 56rem (~896px); /simulator/ widens to 76rem; splash stays full width. */
+:root[data-has-sidebar] {
+  --sl-content-width: 56rem;
+}
+
+:root[data-has-sidebar] main:has(.simulator) {
+  --sl-content-width: 76rem;
+}
+
+:root:not([data-has-sidebar]) .sl-markdown-content,
+:root:not([data-has-sidebar]) main .content-panel .sl-container {
+  max-width: 100%;
 }
 
 /* Smooth scrolling */
@@ -111,16 +150,16 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
-/* Hero section */
-.hero {
-  padding: 4rem 0;
-}
-
 /* Headings */
-h1, h2, h3, h4, h5, h6 {
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
   font-weight: 600;
   letter-spacing: -0.025em;
-  color: var(--sl-color-text);
+  color: var(--docs-ink);
 }
 
 /* Links */
@@ -129,193 +168,112 @@ a {
 }
 
 a:hover {
-  color: var(--sl-color-accent);
+  color: var(--docs-accent);
 }
 
-/* Code blocks */
-pre {
-  border-radius: 8px !important;
-  border: 1px solid var(--sl-color-hairline) !important;
-}
-
-:root[data-theme='light'] pre {
-  background: #f8f8f8 !important;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
-}
-
-:root[data-theme='light'] pre code {
-  color: #1a1a1a;
-}
-
-:root[data-theme='dark'] pre {
-  background: #0c0c0e !important;
-  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.3);
-}
-
-pre code {
-  font-size: 0.875rem;
-  line-height: 1.7;
-}
-
-/* Inline code */
+/* Inline code fallback (docs-theme.css overrides inside sidebar Markdown content) */
 :not(pre) > code {
-  padding: 0.2em 0.4em;
-  border-radius: 4px;
+  padding: 0.16em 0.4em;
+  border-radius: 5px;
   font-size: 0.875em;
-  border: 1px solid var(--sl-color-hairline);
-}
-
-:root[data-theme='light'] :not(pre) > code {
-  background: #fdf2f8;
-  color: #9d174d;
-}
-
-:root[data-theme='dark'] :not(pre) > code {
-  background: var(--sl-color-gray-6);
-  color: var(--sl-color-accent);
+  border: 1px solid var(--docs-line);
+  background: var(--docs-panel-2);
+  color: var(--docs-ink);
 }
 
 /* Cards */
 .card {
   border-radius: 12px;
-  border: 1px solid var(--sl-color-hairline);
-  background: var(--sl-color-bg);
-  transition: all 0.2s ease;
+  border: 1px solid var(--docs-line);
+  background: var(--docs-bg);
+  transition:
+    border-color 0.2s ease,
+    transform 0.2s ease,
+    box-shadow 0.2s ease;
 }
 
 .card:hover {
-  border-color: var(--sl-color-accent);
+  border-color: var(--docs-accent);
   transform: translateY(-2px);
-  box-shadow: 0 8px 25px -5px rgba(219, 39, 119, 0.15);
+  box-shadow: 0 8px 25px -5px color-mix(in srgb, var(--docs-accent) 18%, transparent);
 }
 
 /* Starlight card grid */
 .sl-link-card {
-  border: 1px solid var(--sl-color-hairline) !important;
+  border: 1px solid var(--docs-line) !important;
   border-radius: 12px !important;
-  background: var(--sl-color-bg) !important;
-  transition: all 0.2s ease;
+  background: var(--docs-panel) !important;
+  transition:
+    border-color 0.2s ease,
+    box-shadow 0.2s ease;
 }
 
 .sl-link-card:hover {
-  border-color: var(--sl-color-accent) !important;
-  box-shadow: 0 8px 25px -5px rgba(219, 39, 119, 0.15) !important;
+  border-color: var(--docs-accent) !important;
+  box-shadow: 0 8px 25px -5px color-mix(in srgb, var(--docs-accent) 18%, transparent) !important;
 }
 
 /* Starlight Cards */
 .card-grid > .card {
-  background: var(--sl-color-bg-sidebar);
-  border: 1px solid var(--sl-color-hairline);
+  background: var(--docs-panel);
+  border: 1px solid var(--docs-line);
   border-radius: 12px;
 }
 
 .card-grid > .card:hover {
-  border-color: var(--sl-color-accent);
+  border-color: var(--docs-accent);
 }
 
-/* Tables - Full width everywhere */
-table,
-.sl-markdown-content table,
-article table,
-main table,
-[data-pagefind-body] table {
-  width: 100% !important;
-  max-width: 100% !important;
-  min-width: 100% !important;
-  border-radius: 8px;
-  overflow: hidden;
-  border: 1px solid var(--sl-color-hairline);
-  border-collapse: collapse;
-  display: table !important;
-  table-layout: fixed;
-}
-
-/* Ensure table container doesn't restrict width */
-.sl-markdown-content > table,
-.sl-markdown-content > div > table {
-  width: 100% !important;
-}
-
-th, td {
-  padding: 0.75rem 1rem !important;
-  text-align: left;
-  vertical-align: top;
-  word-wrap: break-word;
-}
-
-th {
-  background: var(--sl-color-bg-sidebar) !important;
-  font-weight: 600;
-  text-transform: uppercase;
-  font-size: 0.75rem;
-  letter-spacing: 0.05em;
-  color: var(--sl-color-gray-4);
-  white-space: nowrap;
-}
-
-td {
-  border-color: var(--sl-color-hairline) !important;
-  border-top: 1px solid var(--sl-color-hairline);
-}
-
-tr:hover {
-  background: var(--sl-color-bg-sidebar);
-}
-
-/* Override any inline styles on tables */
-table[style] {
-  width: 100% !important;
-  max-width: 100% !important;
-}
-
-/* Sidebar */
+/* Sidebar base */
 .sidebar-content {
   padding: 1rem;
 }
 
 nav.sidebar a {
   border-radius: 6px;
-  transition: all 0.15s ease;
+  transition:
+    color 0.15s ease,
+    background-color 0.15s ease;
 }
 
-nav.sidebar a:hover {
-  background: var(--sl-color-bg-sidebar);
-}
-
-/* Navigation */
+/* Header */
 header.header {
   /* Prefixed first: Lightning CSS drops an unprefixed declaration that a later
      prefixed one repeats, which left Chrome and Firefox without the blur. */
   -webkit-backdrop-filter: blur(12px);
   backdrop-filter: blur(12px);
-  border-bottom: 1px solid var(--sl-color-hairline);
+  border-bottom: 1px solid var(--docs-line);
 }
 
 /* Buttons */
 .sl-link-button {
   border-radius: 8px !important;
   font-weight: 600;
-  transition: all 0.2s ease;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease,
+    transform 0.15s ease,
+    box-shadow 0.15s ease;
   text-transform: none;
 }
 
 .sl-link-button[data-variant='primary'] {
-  background: var(--sl-color-accent) !important;
-  color: #ffffff !important;
+  background: var(--docs-accent) !important;
+  color: var(--docs-accent-ink) !important;
 }
 
 .sl-link-button[data-variant='primary']:hover {
-  background: var(--sl-color-accent-high) !important;
+  filter: brightness(1.06);
   transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(219, 39, 119, 0.4);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--docs-accent) 34%, transparent);
 }
 
 .sl-link-button[data-variant='minimal'] {
-  color: var(--sl-color-gray-4) !important;
+  color: var(--docs-body) !important;
 }
 
 .sl-link-button[data-variant='minimal']:hover {
-  color: var(--sl-color-text) !important;
+  color: var(--docs-ink) !important;
 }
 
 /* Badges */
@@ -327,19 +285,19 @@ header.header {
 /* Search */
 .pagefind-ui__search-input {
   border-radius: 8px !important;
-  background: var(--sl-color-bg) !important;
-  border: 1px solid var(--sl-color-hairline) !important;
+  background: var(--docs-bg) !important;
+  border: 1px solid var(--docs-line) !important;
 }
 
 .pagefind-ui__search-input:focus {
-  border-color: var(--sl-color-accent) !important;
-  box-shadow: 0 0 0 3px rgba(219, 39, 119, 0.2) !important;
+  border-color: var(--docs-accent) !important;
+  box-shadow: 0 0 0 3px var(--docs-accent-soft) !important;
 }
 
 /* Blockquotes */
 blockquote {
-  border-left: 3px solid var(--sl-color-accent);
-  background: var(--sl-color-bg-sidebar);
+  border-left: 3px solid var(--docs-accent);
+  background: var(--docs-panel);
   padding: 1rem 1.5rem;
   border-radius: 0 8px 8px 0;
   margin: 1.5rem 0;
@@ -347,67 +305,20 @@ blockquote {
 
 /* Horizontal rules */
 hr {
-  border-color: var(--sl-color-hairline);
+  border-color: var(--docs-line);
   margin: 2rem 0;
 }
 
-/* Responsive improvements */
+/* Responsive touch targets and spacing */
 @media (max-width: 768px) {
-  .hero {
-    padding: 2rem 0;
-  }
-
   h1 {
     font-size: 2rem;
   }
 
-  /* Mobile table scroll */
-  .sl-markdown-content > table,
-  .sl-markdown-content > div:has(table) {
-    display: block !important;
-    overflow-x: auto !important;
-    -webkit-overflow-scrolling: touch;
-  }
-
-  table {
-    min-width: 600px !important;
-    table-layout: auto !important;
-  }
-
-  th, td {
-    padding: 0.5rem 0.75rem !important;
-    font-size: 0.875rem;
-  }
-
-  /* Mobile: unpin th so headers can wrap, drop uppercase to save space */
-  th {
-    white-space: normal !important;
-    text-transform: none !important;
-    font-size: 0.7rem;
-  }
-
-  /* Scroll shadow hint on wide tables — visually signals more content to the right */
-  .sl-markdown-content > table {
-    box-shadow: inset -12px 0 10px -10px rgba(0, 0, 0, 0.2);
-  }
-
-  /* Mobile code blocks - prevent overflow, readable font size */
-  pre {
-    font-size: 0.85rem !important;
-    max-width: 100vw;
-    overflow-x: auto;
-  }
-
-  pre code {
-    font-size: 0.85rem !important;
-  }
-
-  /* Mobile content padding */
   .content-panel {
     padding: 1rem;
   }
 
-  /* Smaller headings on mobile */
   h2 {
     font-size: 1.5rem;
   }
@@ -416,7 +327,7 @@ hr {
     font-size: 1.25rem;
   }
 
-  /* Touch targets - minimum 44x44px for interactive elements */
+  /* Touch targets: minimum 44x44px for interactive elements */
   nav.sidebar a,
   nav.sidebar summary {
     min-height: 44px;
@@ -438,7 +349,6 @@ hr {
     align-items: center;
   }
 
-  /* Pagination touch targets */
   .pagination-links a {
     min-height: 44px;
     display: flex;
@@ -446,32 +356,27 @@ hr {
     padding: 0.75rem 1rem;
   }
 
-  /* Table of contents touch targets */
   starlight-toc a {
     min-height: 44px;
     display: flex;
     align-items: center;
   }
 
-  /* Mobile menu button touch target (aligned via --sl-menu-button-size) */
   .sl-menu-button {
     min-width: 40px;
     min-height: 40px;
   }
 
-  /* Cards stack properly on mobile */
   .card-grid {
     grid-template-columns: 1fr !important;
     gap: 1rem;
   }
 
-  /* Blockquote mobile padding */
   blockquote {
     padding: 0.75rem 1rem;
     margin: 1rem 0;
   }
 
-  /* Social icons touch targets */
   .social-icons a {
     min-width: 44px;
     min-height: 44px;
@@ -491,18 +396,18 @@ hr {
 
 /* Focus states for accessibility */
 :focus-visible {
-  outline: 2px solid var(--sl-color-accent);
+  outline: 2px solid var(--docs-accent);
   outline-offset: 2px;
 }
 
-/* Selection */
+/* Selection: high contrast in both light and dark modes */
 ::selection {
-  background: var(--sl-color-accent);
-  color: #ffffff;
+  background: color-mix(in srgb, var(--docs-accent) 28%, transparent);
+  color: inherit;
 }
 
-/* Chart/SVG centering - !important needed to override inline styles */
-.sl-markdown-content > div[style*="display: flex"] {
+/* Chart/SVG centering */
+.sl-markdown-content > div[style*='display: flex'] {
   display: flex !important;
   justify-content: center !important;
   width: 100% !important;
@@ -524,21 +429,20 @@ hr {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--sl-color-hairline);
+  background: var(--docs-line);
   border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--sl-color-gray-3);
+  background: var(--docs-muted);
 }
 
-/* Starlight specific overrides */
+/* Markdown content defaults */
 .sl-markdown-content {
   font-size: 1rem;
   line-height: 1.75;
 }
 
-/* Prevent long URLs from breaking layout on narrow viewports */
 .sl-markdown-content p,
 .sl-markdown-content li {
   overflow-wrap: break-word;
@@ -553,57 +457,12 @@ hr {
   margin-top: 0;
 }
 
-/* Table of contents */
-starlight-toc a {
-  font-size: 0.875rem;
-  color: var(--sl-color-gray-3);
-  transition: color 0.15s ease;
-}
-
-starlight-toc a:hover {
-  color: var(--sl-color-accent);
-}
-
-starlight-toc a[aria-current='true'] {
-  color: var(--sl-color-accent);
-  font-weight: 500;
-}
-
 /* Content container */
 .content-panel {
   padding: 2rem;
 }
 
-/* Callouts/Asides */
-.starlight-aside {
-  border-radius: 8px;
-  border-left-width: 3px;
-}
-
-.starlight-aside--tip {
-  border-color: var(--sl-color-accent);
-  background: rgba(219, 39, 119, 0.05);
-}
-
-.starlight-aside--note {
-  border-color: #3b82f6;
-  background: rgba(59, 130, 246, 0.05);
-}
-
-.starlight-aside--caution {
-  border-color: #f59e0b;
-  background: rgba(245, 158, 11, 0.05);
-}
-
-.starlight-aside--danger {
-  border-color: #ef4444;
-  background: rgba(239, 68, 68, 0.05);
-}
-
-/* Mobile menu button: flat, integrated with the header (kill the default
-   floating white circle + shadow). Starlight 0.42 renders a bare
-   `.sl-menu-button` that opens the sidebar popover; the open state is
-   `:has(~ :popover-open)`, not the old `aria-expanded` wrapper attribute. */
+/* Mobile menu button: flat, integrated with the header */
 .sl-menu-button {
   align-items: center;
   justify-content: center;
@@ -611,10 +470,10 @@ starlight-toc a[aria-current='true'] {
   width: var(--sl-menu-button-size);
   height: var(--sl-menu-button-size);
   background: transparent !important;
-  border: 1px solid var(--bq-line);
+  border: 1px solid var(--docs-line);
   border-radius: 0.45rem;
   box-shadow: none !important;
-  color: var(--sl-color-gray-2) !important;
+  color: var(--docs-body) !important;
 }
 
 @media (max-width: 49.999rem) {
@@ -625,18 +484,16 @@ starlight-toc a[aria-current='true'] {
 
 .sl-menu-button:hover,
 .sl-menu-button:has(~ :popover-open) {
-  color: var(--sl-color-white) !important;
-  border-color: var(--bq-brand);
+  color: var(--docs-ink) !important;
+  border-color: var(--docs-accent);
 }
 
-/* keep the compact header CTA clear of the fixed 40px menu button on pages
-   that have a sidebar drawer */
+/* Keep the compact header CTA clear of the fixed 40px menu button on sidebar pages */
 :root[data-has-sidebar] .header-cta-mobile {
   margin-inline-end: 3.25rem;
 }
 
-/* the drawer nav already draws a divider; drop the duplicate one on the
-   default preferences block that follows it */
+/* The drawer nav already draws a divider; drop the duplicate one on preferences */
 .bq-mobile-nav + .mobile-preferences {
   border-top: 0;
 }
@@ -654,223 +511,39 @@ starlight-toc a[aria-current='true'] {
   height: 28px !important;
 }
 
-/* On phones the header also carries search, the "Get started" CTA and the
-   menu button, so the full wordmark no longer fits beside the mark and the
-   title-wrapper (overflow: clip) would cut it to "bunq". Below the phone
-   breakpoint show the q mark alone; the logo's alt text still names the
-   link "bunqueue", and the wordmark returns on wider screens. */
+/* On narrow phones show the logo mark alone so the wordmark does not clip */
 @media (max-width: 30rem) {
   .site-title span {
     display: none !important;
   }
 }
 
-/* Sidebar header area */
 starlight-site-title a {
   gap: 0.5rem;
   align-items: center;
 }
 
-/* Sidebar group labels */
-nav.sidebar .top-level > li > details > summary,
-nav.sidebar .top-level > li > a {
-  font-weight: 600;
-  font-size: 0.8rem;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--sl-color-gray-3);
-  padding: 0.4rem 0.75rem;
-}
-
-/* Sidebar nested items */
-nav.sidebar ul ul a {
-  font-size: 0.875rem;
-  padding: 0.35rem 0.75rem 0.35rem 1.25rem;
-  color: var(--sl-color-gray-4);
-}
-
-nav.sidebar ul ul a:hover {
-  color: var(--sl-color-text);
-  background: var(--sl-color-accent-low);
-}
-
-/* Active page indicator */
-nav.sidebar a[aria-current='page'] {
-  background: var(--sl-color-accent-low);
-  color: var(--sl-color-accent);
-  font-weight: 600;
-  border-left: 2px solid var(--sl-color-accent);
-  padding-left: calc(1.25rem - 2px);
-}
-
-/* Sidebar section separator */
-nav.sidebar .top-level > li {
-  border-bottom: 1px solid var(--sl-color-hairline-light);
-  padding-bottom: 0.25rem;
-  margin-bottom: 0.25rem;
-}
-
-nav.sidebar .top-level > li:last-child {
-  border-bottom: none;
-}
-
-/* Pagination */
-.pagination-links a {
-  border: 1px solid var(--sl-color-hairline);
-  border-radius: 8px;
-  transition: all 0.2s ease;
-}
-
-.pagination-links a:hover {
-  border-color: var(--sl-color-accent);
-  background: var(--sl-color-bg-sidebar);
-}
-
 /* Edit link */
-.sl-flex a[href*="edit"] {
-  color: var(--sl-color-gray-3);
+.sl-flex a[href*='edit'] {
+  color: var(--docs-muted);
   font-size: 0.875rem;
 }
 
-.sl-flex a[href*="edit"]:hover {
-  color: var(--sl-color-accent);
-}
-
-/* Hero tagline */
-.hero .tagline {
-  color: var(--sl-color-gray-4);
+.sl-flex a[href*='edit']:hover {
+  color: var(--docs-accent);
 }
 
 /* Social icons */
 .social-icons a {
-  color: var(--sl-color-gray-4);
+  color: var(--docs-muted);
   transition: color 0.15s ease;
 }
 
 .social-icons a:hover {
-  color: var(--sl-color-accent);
+  color: var(--docs-accent);
 }
 
-/* Badges container - responsive layout */
-.badges-container {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  align-items: center;
-  gap: 0.5rem;
-  margin: 2rem 0;
-  text-align: center;
-}
-
-.badge-separator {
-  color: var(--sl-color-gray-3);
-  margin: 0 0.25rem;
-}
-
-@media (max-width: 480px) {
-  .badges-container {
-    flex-direction: column;
-    gap: 0.75rem;
-  }
-
-  .badge-separator {
-    display: none;
-  }
-
-  .badges-container .sl-badge {
-    width: auto;
-    min-width: 120px;
-  }
-}
-
-/* ============================================
-   HOMEPAGE - Modern SaaS Landing Page
-   ============================================ */
-
-/* Hero enhancements */
-.hero {
-  padding: 5rem 0 2rem;
-  position: relative;
-}
-
-.hero .tagline {
-  font-size: 1.25rem;
-  line-height: 1.6;
-  max-width: 540px;
-  color: var(--sl-color-gray-3);
-}
-
-.hero .tagline strong {
-  color: var(--sl-color-text);
-}
-
-:root[data-theme='dark'] .hero .tagline strong {
-  background: linear-gradient(135deg, #ffffff 0%, #f9a8d4 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
-}
-
-/* Code showcase - single terminal card */
-
-.hp-code-window {
-  border-radius: 12px;
-  overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: #0f0f17;
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
-}
-
-:root[data-theme='light'] .hp-code-window {
-  border-color: #d4d4d8;
-  background: #1e1e2e;
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.18);
-}
-
-.hp-code-titlebar {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  padding: 0.75rem 1rem;
-  background: rgba(255, 255, 255, 0.03);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-}
-
-:root[data-theme='light'] .hp-code-titlebar {
-  background: rgba(0, 0, 0, 0.15);
-  border-bottom-color: rgba(255, 255, 255, 0.05);
-}
-
-.hp-code-dots {
-  display: flex;
-  gap: 6px;
-}
-
-.hp-dot {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-}
-
-.hp-dot-red { background: #ff5f57; }
-.hp-dot-yellow { background: #febc2e; }
-.hp-dot-green { background: #28c840; }
-
-.hp-code-filename {
-  font-size: 0.8rem;
-  color: #71717a;
-  font-family: var(--sl-font-mono);
-}
-
-@media (max-width: 420px) {
-  /* Small phones (iPhone SE, Android compact): code font fallback */
-  pre,
-  pre code {
-    font-size: 0.8rem !important;
-  }
-}
-
-/* Respect users who prefer reduced motion (WCAG 2.1, iOS Reduce Motion) */
+/* Respect users who prefer reduced motion */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -889,126 +562,56 @@ nav.sidebar .top-level > li:last-child {
 }
 
 /* ════════════════════════════════════════════════════════════════════
-   bq — homepage design system ("The queue is a file.")
-   Palette = the queue's own state machine:
-   amber waiting · blue active · green completed · red failed
+   bq design aliases (mapped to canonical --docs-* tokens)
    ════════════════════════════════════════════════════════════════════ */
 
 :root {
-  --bq-amber: #c77f1f;
-  --bq-blue: #2f6fe0;
-  --bq-green: #1f9a5f;
-  --bq-red: #d24343;
-  --bq-brand: #db2777;            /* logo pink, darkened for light-bg contrast */
-  --bq-brand-soft: #ec4899;
-  --bq-line: color-mix(in srgb, var(--sl-color-text) 14%, transparent);
-  --bq-line-soft: color-mix(in srgb, var(--sl-color-text) 8%, transparent);
-  --bq-surface: color-mix(in srgb, var(--sl-color-text) 4%, var(--sl-color-bg));
-  --bq-chip-bg: var(--sl-color-bg);
+  --bq-amber: var(--docs-state-retry);
+  --bq-blue: var(--docs-state-delayed);
+  --bq-green: var(--docs-state-completed);
+  --bq-red: var(--docs-state-failed);
+  --bq-brand: var(--docs-accent);
+  --bq-brand-soft: var(--docs-accent);
+  --bq-line: var(--docs-line);
+  --bq-line-soft: color-mix(in srgb, var(--docs-ink) 8%, transparent);
+  --bq-surface: var(--docs-panel);
+  --bq-chip-bg: var(--docs-bg);
   --bq-display: 'Inter', var(--sl-font-system);
   --bq-mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', monospace;
 }
 
-:root[data-theme='dark'] {
-  --bq-brand: #f472b6;            /* logo pink-400 on dark */
-  --bq-brand-soft: #f9a8d4;
-  --bq-amber: #e8a33d;
-  --bq-blue: #6ea1ff;
-  --bq-green: #46c98a;
-  --bq-red: #e46a6a;
-}
-
-/* Splash page that carries the custom hero: suppress Starlight's own H1.
-   The .bq-has-hero class is set by /bq-compat.js as a :has() fallback for
-   Safari 15.0-15.3 and Firefox 115-120. */
+/* Pages that carry a custom .bq-hero suppress Starlight's own H1 panel.
+   .bq-has-hero is set by /bq-compat.js as a :has() fallback. */
 main:has(.bq-hero) .content-panel:first-of-type,
 main.bq-has-hero .content-panel:first-of-type {
   display: none;
 }
 
-/* ── enterprise-grade reading size for docs body ───────────────────── */
-
-.sl-markdown-content {
-  font-size: 1.0625rem;
-  line-height: 1.75;
-}
-
-.sl-markdown-content :is(li, p) {
-  line-height: 1.75;
-}
-
-.sl-markdown-content :is(table) {
-  font-size: 0.95rem;
-}
-
-/* wide tables scroll inside their own container instead of the page.
-   Relies on the base rule's `max-width: 100% !important` (see the mobile
-   table block above) to cap the box; its `min-width: 100%` would otherwise
-   re-introduce page overflow if that cap were ever removed. */
-@media (max-width: 48rem) {
-  .sl-markdown-content table,
-  .sl-markdown-content .starlight-aside__content table {
-    display: block !important;
-    max-width: 100%;
-    overflow-x: auto;
-  }
-}
-
-.sl-markdown-content :is(code):not(pre code) {
-  font-size: 0.92em;
-}
-
 /* ── shared primitives ─────────────────────────────────────────────── */
 
 .bq-wrap {
-  /* effectively full width on desktops up to ~1920px; the cap only kicks
-     in on ultrawide monitors to keep line lengths sane */
   max-width: 120rem;
   margin: 0 auto;
   padding: 0 3rem;
 }
 
-/* Splash pages that carry the custom home: let content run full width */
-main:has(.bq-hero) .content-panel,
-main:has(.bq-hero) .sl-container,
-main.bq-has-hero .content-panel,
-main.bq-has-hero .sl-container {
+/* Splash pages without a sidebar that carry a custom hero run full width */
+:root:not([data-has-sidebar]) main:has(.bq-hero) .content-panel,
+:root:not([data-has-sidebar]) main:has(.bq-hero) .sl-container,
+:root:not([data-has-sidebar]) main.bq-has-hero .content-panel,
+:root:not([data-has-sidebar]) main.bq-has-hero .sl-container {
   max-width: none;
   margin-inline: 0;
 }
 
-/* ── right sidebar ("On this page") column ──────────────────────────────
-   Starlight sizes the TOC column as
-     sidebar-width + (100% - content-width - sidebar-width) / 2
-   which assumes a capped --sl-content-width. With our 100% content width the
-   term goes negative, the column collapses to 9rem, and .right-sidebar (fixed,
-   width:100% => 100% of the VIEWPORT, offset by its static position) runs past
-   the right edge: every TOC label was clipped by 61px at 1152 up to 121px from
-   1440 on. Give the TOC a real fixed column and take the same width off the
-   main pane so the two flex items still add up to 100%. */
-@media (min-width: 72rem) {
-  .right-sidebar-container {
-    width: var(--sl-sidebar-width);
-  }
-
-  .right-sidebar {
-    width: var(--sl-sidebar-width);
-  }
-
-  :root[data-has-sidebar][data-has-toc] .main-pane {
-    width: calc(100% - var(--sl-sidebar-width));
-  }
-}
-
-/* Mobile and tablet sticky "On this page" bar: keep an opaque frosted surface
-   so headings and prose never bleed through while scrolling in dark or light mode. */
+/* Mobile and tablet sticky "On this page" bar */
 mobile-starlight-toc nav {
-  background-color: color-mix(in srgb, var(--sl-color-bg) 95%, transparent) !important;
+  background-color: color-mix(in srgb, var(--docs-bg) 95%, transparent) !important;
   -webkit-backdrop-filter: saturate(140%) blur(12px);
   backdrop-filter: saturate(140%) blur(12px);
 }
 
-/* Header brand logo link: keep a comfortable 40px touch target on narrow phones. */
+/* Header brand logo link: comfortable 40px touch target on narrow phones. */
 .header a.site-title {
   min-width: 40px;
   min-height: 40px;
@@ -1016,14 +619,12 @@ mobile-starlight-toc nav {
   align-items: center;
 }
 
-/* Tablet header navigation is coordinated in docs-navigation.css (shown from 64rem). */
-
 .bq-eyebrow {
   font-family: var(--bq-mono);
   font-size: 0.72rem;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: var(--bq-brand);
+  color: var(--docs-accent);
   display: block;
   margin-bottom: 0.9rem;
 }
@@ -1035,12 +636,12 @@ mobile-starlight-toc nav {
   letter-spacing: -0.025em;
   line-height: 1.08;
   margin: 0 0 0.7rem;
-  color: var(--sl-color-white);
+  color: var(--docs-ink);
 }
 
 .bq-lede {
   max-width: 48rem;
-  color: var(--sl-color-gray-2);
+  color: var(--docs-body);
   font-size: 1.12rem;
   line-height: 1.75;
   margin: 0;
@@ -1057,26 +658,12 @@ mobile-starlight-toc nav {
   text-align: left;
 }
 
-/* .bq-wrap already sits inside .content-panel, which supplies the page gutter.
-   Its own 3rem inset pushed every doc hero 48px to the right of the prose
-   underneath it, so the h1 and the first h2 did not share a left edge. This
-   drops the inset for every .bq-wrap on a non-splash hero page, not only the
-   hero itself: pages that continue in .bq-wrap sections (guide/production,
-   blog/index) keep one left edge from the hero to the last section instead of
-   gaining a new internal step. Only the home splash (the
-   .bq-hero-grid variant) wants the extra inset; the phone layer below 38rem
-   sets its own gutter and is left alone. */
 @media (min-width: 38.0001rem) {
-  main:has(.bq-hero):not(:has(.bq-hero-grid)) .bq-wrap {
+  main:has(.bq-hero) .bq-wrap {
     padding-inline: 0;
   }
 }
 
-/* MDX parses multi-line content inside a JSX block element as a markdown
-   paragraph, which nests <p> in <h1> and <p> in <p>: invalid markup, and the
-   inner <p> picks up the 1.75 body line-height, blowing the hero h1 apart.
-   Hero sources keep their content on one line; this keeps the typography
-   correct if that ever regresses. */
 .bq-hero-h1 > p,
 .bq-hero-sub > p {
   margin: 0;
@@ -1085,31 +672,7 @@ mobile-starlight-toc nav {
   color: inherit;
 }
 
-.bq-pill {
-  display: inline-block;
-  font-family: var(--bq-mono);
-  font-size: 0.84rem;
-  color: var(--sl-color-gray-2);
-  text-decoration: none;
-  border: 1px solid var(--bq-line);
-  border-radius: 999px;
-  padding: 0.38rem 0.95rem;
-  margin-bottom: 1.5rem;
-  transition: border-color 0.12s ease, color 0.12s ease;
-}
-
-.bq-pill:hover {
-  border-color: var(--bq-brand);
-  color: var(--sl-color-white);
-}
-
-/* Docs-page tab labels never squash: the strip scrolls instead. NOT scoped to
-   a breakpoint — the strip is starved wherever the content column is narrower
-   than its natural width, which happens on phones (no sidebar, ~374px) AND on
-   tablet portrait 800-1000px, where the 18rem sidebar cuts the column to
-   472-598px. Scoping this to <=40rem left that second band broken: labels
-   shrank below min-content and wrapped letter-by-letter ("B/u/n" on 3 lines).
-   The hero chips keep wrapping (higher-specificity override below). */
+/* Docs-page tab labels scroll instead of squashing on narrow columns */
 starlight-tabs .tablist-wrapper {
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
@@ -1131,19 +694,19 @@ starlight-tabs [role='tab'] {
   letter-spacing: -0.03em;
   line-height: 1.05;
   margin: 0 0 1.4rem;
-  color: var(--sl-color-white);
+  color: var(--docs-ink);
 }
 
 .bq-hero-h1 em {
   font-style: normal;
-  color: var(--bq-brand);
+  color: var(--docs-accent);
 }
 
 .bq-hero-sub {
   max-width: 46rem;
   font-size: 1.2rem;
   line-height: 1.7;
-  color: var(--sl-color-gray-2);
+  color: var(--docs-body);
   margin: 0 0 2rem;
 }
 
@@ -1161,17 +724,20 @@ starlight-tabs [role='tab'] {
   padding: 0.72rem 1.35rem;
   border-radius: 0.45rem;
   text-decoration: none;
-  transition: transform 0.12s ease, background 0.12s ease;
+  transition:
+    transform 0.12s ease,
+    background-color 0.12s ease,
+    filter 0.12s ease;
 }
 
 .bq-btn {
   position: relative;
-  background: linear-gradient(135deg, var(--bq-brand-soft, var(--bq-brand)), var(--bq-brand));
-  color: #fff;
+  background: var(--docs-accent);
+  color: var(--docs-accent-ink);
   font-weight: 600;
   box-shadow:
     0 1px 2px rgba(0, 0, 0, 0.12),
-    0 4px 14px color-mix(in srgb, var(--bq-brand) 30%, transparent);
+    0 4px 14px color-mix(in srgb, var(--docs-accent) 28%, transparent);
 }
 
 .bq-btn::after {
@@ -1182,10 +748,12 @@ starlight-tabs [role='tab'] {
 }
 
 .bq-btn:hover {
+  color: var(--docs-accent-ink);
+  filter: brightness(1.06);
   transform: translateY(-1px);
   box-shadow:
     0 2px 4px rgba(0, 0, 0, 0.12),
-    0 8px 22px color-mix(in srgb, var(--bq-brand) 42%, transparent);
+    0 8px 22px color-mix(in srgb, var(--docs-accent) 38%, transparent);
 }
 
 .bq-btn:hover::after {
@@ -1206,89 +774,90 @@ starlight-tabs [role='tab'] {
 }
 
 .bq-btn-ghost {
-  border: 1px solid var(--bq-line);
-  color: var(--sl-color-text);
+  border: 1px solid var(--docs-line);
+  color: var(--docs-ink);
 }
 
 .bq-btn-ghost:hover {
-  background: var(--bq-surface);
+  background: var(--docs-panel);
+  color: var(--docs-ink);
 }
 
 .bq-btn:focus-visible,
 .bq-btn-ghost:focus-visible {
-  outline: 2px solid var(--bq-brand);
+  outline: 2px solid var(--docs-accent);
   outline-offset: 2px;
 }
 
 .bq-hero-install {
   font-family: var(--bq-mono);
   font-size: 0.92rem;
-  color: var(--sl-color-gray-2);
+  color: var(--docs-body);
   background: transparent;
-  border: 1px dashed var(--bq-line);
+  border: 1px dashed var(--docs-line-strong);
   border-radius: 0.45rem;
   padding: 0.72rem 1.1rem;
   user-select: all;
   cursor: pointer;
-  transition: border-color 0.12s ease, color 0.12s ease;
+  transition:
+    border-color 0.12s ease,
+    color 0.12s ease;
 }
 
 .bq-hero-install:hover {
-  border-color: var(--bq-brand);
-  color: var(--sl-color-white);
+  border-color: var(--docs-accent);
+  color: var(--docs-ink);
 }
 
 .bq-hero-install:focus-visible {
-  outline: 2px solid var(--bq-brand);
+  outline: 2px solid var(--docs-accent);
   outline-offset: 2px;
 }
 
 .bq-hero-trust {
   font-family: var(--bq-mono);
   font-size: 0.85rem;
-  color: var(--sl-color-gray-3);
+  color: var(--docs-muted);
   margin-top: 1rem;
 }
 
 .bq-hero-trust a {
-  color: var(--sl-color-gray-2);
+  color: var(--docs-body);
   text-decoration: none;
-  border-bottom: 1px solid var(--bq-line);
+  border-bottom: 1px solid var(--docs-line);
 }
 
 .bq-hero-trust a:hover {
-  color: var(--sl-color-white);
-  border-bottom-color: var(--bq-brand);
+  color: var(--docs-ink);
+  border-bottom-color: var(--docs-accent);
 }
 
 .bq-hero-install::before {
   content: '$ ';
-  color: var(--bq-brand);
+  color: var(--docs-accent);
 }
 
 .bq-hero-install::after {
   content: ' ⧉';
-  color: var(--sl-color-gray-4);
+  color: var(--docs-muted);
 }
 
 .bq-hero-install.bq-copied {
-  border-color: var(--bq-green);
+  border-color: var(--docs-state-completed);
 }
 
 .bq-hero-install.bq-copied::after {
   content: ' ✓';
-  color: var(--bq-green);
-}
-
-html {
-  scroll-behavior: smooth;
+  color: var(--docs-state-completed);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  html { scroll-behavior: auto; }
+  html {
+    scroll-behavior: auto;
+  }
 }
 
-/* ── benchmark page: native horizontal bar charts ──────────────────── */
+/* ── benchmark page hero spacing ───────────────────────────────────── */
 
 .bq-bench-hero {
   padding-bottom: 1rem;
@@ -1302,300 +871,7 @@ html {
   margin-top: 1rem;
 }
 
-.bq-chart-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 1rem;
-  margin-top: 2.2rem;
-}
-
-.bq-chart {
-  border: 1px solid var(--bq-line);
-  border-radius: 0.8rem;
-  background: var(--bq-surface);
-  padding: 1.2rem 1.3rem 1.1rem;
-}
-
-.bq-chart-title {
-  font-family: var(--bq-display);
-  font-size: 1.05rem;
-  font-weight: 700;
-  color: var(--sl-color-white);
-  margin: 0 0 1rem;
-}
-
-.bq-chart-title span {
-  display: block;
-  font-family: var(--bq-mono);
-  font-size: 0.76rem;
-  font-weight: 400;
-  color: var(--sl-color-gray-3);
-  margin-top: 0.2rem;
-}
-
-.bq-hrow {
-  display: grid;
-  grid-template-columns: minmax(2.6rem, auto) 1fr minmax(3.2rem, auto);
-  align-items: center;
-  gap: 0.7rem;
-  margin-bottom: 0.55rem;
-}
-
-.bq-hname {
-  font-family: var(--bq-mono);
-  font-size: 0.82rem;
-  color: var(--sl-color-gray-2);
-  white-space: nowrap;
-}
-
-.bq-htrack {
-  background: rgba(128, 128, 136, 0.12);
-  border-radius: 999px;
-  height: 0.8rem;
-  overflow: hidden;
-}
-
-@supports (background: color-mix(in srgb, red, blue)) {
-  .bq-htrack {
-    background: color-mix(in srgb, var(--sl-color-text) 6%, transparent);
-    box-shadow: inset 0 1px 2px color-mix(in srgb, var(--sl-color-text) 6%, transparent);
-  }
-}
-
-.bq-hfill {
-  height: 100%;
-  background: var(--bq-brand);
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--bq-brand) 78%, var(--sl-color-black)),
-    var(--bq-brand) 60%,
-    color-mix(in srgb, var(--bq-brand) 72%, #fff)
-  );
-  border-radius: 999px;
-  box-shadow: 0 0 10px color-mix(in srgb, var(--bq-brand) 45%, transparent);
-  transform-origin: left center;
-  animation: bq-grow 0.9s cubic-bezier(0.22, 1, 0.36, 1) backwards;
-}
-
-.bq-hrow:nth-child(2) .bq-hfill { animation-delay: 0.08s; }
-.bq-hrow:nth-child(3) .bq-hfill { animation-delay: 0.16s; }
-.bq-hrow:nth-child(4) .bq-hfill { animation-delay: 0.24s; }
-.bq-hrow:nth-child(5) .bq-hfill { animation-delay: 0.32s; }
-
-@keyframes bq-grow {
-  from { transform: scaleX(0); }
-}
-
-.bq-hfill-them {
-  background: rgba(128, 128, 136, 0.35);
-  box-shadow: none;
-}
-
-@supports (background: color-mix(in srgb, red, blue)) {
-  .bq-hfill-them {
-    background: color-mix(in srgb, var(--sl-color-text) 24%, transparent);
-  }
-}
-
-.bq-hval {
-  font-family: var(--bq-mono);
-  font-size: 0.82rem;
-  font-weight: 600;
-  color: var(--sl-color-white);
-  text-align: right;
-  white-space: nowrap;
-}
-
-.bq-hrow:hover .bq-htrack {
-  background: color-mix(in srgb, var(--sl-color-text) 11%, transparent);
-}
-
-.bq-hrow:hover .bq-hname {
-  color: var(--sl-color-white);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .bq-hfill { animation: none; }
-}
-
-/* ── custom diagram system (replaces ASCII box art) ────────────────── */
-
-.bq-diag {
-  display: flex;
-  flex-direction: column;
-  gap: 0.45rem;
-  border: 1px solid var(--bq-line);
-  border-radius: 0.8rem;
-  background: var(--bq-surface);
-  padding: 1.15rem 1.2rem;
-  margin: 1.6rem 0;
-  font-family: var(--bq-mono);
-}
-
-.bq-diag-head {
-  font-size: 0.78rem;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--sl-color-gray-3);
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 0.25rem 1rem;
-  padding-bottom: 0.55rem;
-  border-bottom: 1px solid var(--bq-line-soft);
-  margin-bottom: 0.35rem;
-}
-
-.bq-diag-head b {
-  color: var(--sl-color-white);
-  font-weight: 600;
-}
-
-.bq-diag-head > * {
-  min-width: 0;
-  word-break: break-word;
-  overflow-wrap: anywhere;
-}
-
-
-.bq-diag-layer,
-.bq-diag-cell {
-  border: 1px solid var(--bq-line);
-  border-radius: 0.55rem;
-  background: rgba(128, 128, 136, 0.06);
-  padding: 0.65rem 0.95rem;
-  font-size: 0.9rem;
-  color: var(--sl-color-text);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.35rem 0.7rem;
-  min-width: 0;
-}
-
-.bq-diag-layer > *,
-.bq-diag-cell > * {
-  min-width: 0;
-  max-width: 100%;
-}
-
-.bq-diag-cell {
-  justify-content: center;
-  text-align: center;
-  flex-direction: column;
-  gap: 0.15rem;
-}
-
-.bq-diag-layer i,
-.bq-diag-cell i {
-  font-style: normal;
-  font-size: 0.76rem;
-  line-height: 1.45;
-  color: var(--sl-color-gray-4);
-  min-width: 0;
-  word-break: break-word;
-  overflow-wrap: anywhere;
-}
-
-.bq-diag-accent {
-  border-color: var(--bq-brand);
-  box-shadow: 0 0 12px color-mix(in srgb, var(--bq-brand) 18%, transparent);
-}
-
-.bq-diag-accent > b:first-child,
-.bq-diag-layer.bq-diag-accent {
-  color: var(--sl-color-white);
-}
-
-.bq-diag-row {
-  display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: 1fr;
-  gap: 0.45rem;
-}
-
-.bq-diag-arrow {
-  text-align: center;
-  color: var(--sl-color-gray-4);
-  font-size: 0.85rem;
-  line-height: 1;
-  padding: 0.1rem 0;
-  user-select: none;
-}
-
-.bq-diag-group {
-  border: 1px dashed var(--bq-line);
-  border-radius: 0.65rem;
-  padding: 0.6rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.45rem;
-}
-
-.bq-diag-group-label {
-  font-size: 0.72rem;
-  letter-spacing: 0.13em;
-  text-transform: uppercase;
-  color: var(--sl-color-gray-3);
-}
-
-.bq-diag-note {
-  font-size: 0.78rem;
-  color: var(--sl-color-gray-3);
-  margin: 0.2rem 0 0;
-}
-
-@supports (background: color-mix(in srgb, red, blue)) {
-  .bq-diag-layer,
-  .bq-diag-cell {
-    background: color-mix(in srgb, var(--sl-color-text) 3%, transparent);
-  }
-}
-
-/* horizontal flow: cells joined by inline arrows */
-.bq-diag-flow {
-  display: flex;
-  align-items: center;
-  gap: 0.45rem;
-  flex-wrap: wrap;
-}
-
-.bq-diag-flow .bq-diag-cell {
-  flex: 1 1 7rem;
-}
-
-.bq-diag-flow .bq-diag-arrow {
-  flex: none;
-  padding: 0 0.1rem;
-}
-
-@media (max-width: 40rem) {
-  .bq-diag-row { grid-auto-flow: row; grid-auto-columns: unset; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-
-/* Narrow phones: stack horizontal flow diagrams and cells cleanly so boxes stay readable. */
-@media (max-width: 30rem) {
-  .bq-diag-flow {
-    flex-direction: column;
-    align-items: stretch;
-  }
-  .bq-diag-flow .bq-diag-cell {
-    flex: 0 0 auto;
-    width: 100%;
-  }
-  .bq-diag-flow .bq-diag-arrow {
-    padding: 0.1rem 0;
-  }
-}
-
-/* very narrow phones: one diagram cell per row so long identifiers fit */
-@media (max-width: 26rem) {
-  .bq-diag-row { grid-template-columns: minmax(0, 1fr); }
-}
-
-/* Inline SVG figures in articles and release posts: fit full width on desktop/tablet,
-   and scroll horizontally at a legible width on narrow phones so diagram labels stay readable. */
+/* Inline SVG figures in articles and release posts */
 .bq-figure {
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
@@ -1614,84 +890,29 @@ html {
 }
 
 /* iOS: no gray tap flash on custom interactive elements */
-[data-tip],
 .bq-hero-install,
 .bq-btn,
 .bq-btn-ghost,
-.bq-pill,
 .header-cta {
   -webkit-tap-highlight-color: transparent;
 }
 
-/* ── interactive diagram layer (use-case components) ───────────────── */
-
-.bq-tip {
-  position: absolute;
-  z-index: 999;
-  max-width: 20rem;
-  font-family: var(--bq-mono);
-  font-size: 0.78rem;
-  line-height: 1.55;
-  color: var(--sl-color-text);
-  background: var(--sl-color-bg);
-  border: 1px solid var(--bq-brand);
-  border-radius: 0.55rem;
-  padding: 0.55rem 0.8rem;
-  box-shadow: 0 8px 28px color-mix(in srgb, var(--bq-brand) 18%, transparent);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.15s ease;
-}
-
-.bq-tip-show {
-  opacity: 1;
-}
-
-[data-bq-interactive] [data-tip] {
-  cursor: pointer;
-  transition: opacity 0.2s ease, transform 0.2s ease;
-  border-radius: 0.55rem;
-}
-
-[data-bq-interactive] [data-tip]:focus-visible {
-  outline: 2px solid var(--bq-brand);
-  outline-offset: 3px;
-}
-
-[data-bq-interactive] .bq-tip-active {
-  transform: translateY(-3px);
-}
-
-[data-bq-interactive].bq-dimming [data-tip]:not(.bq-tip-active) {
-  opacity: 0.4;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  [data-bq-interactive] [data-tip],
-  .bq-tip {
-    transition: none;
-  }
-  [data-bq-interactive] .bq-tip-active {
-    transform: none;
-  }
-}
-
-/* custom icon set */
+/* Custom icon set & feature cards */
 .bq-icon {
   flex: none;
-  color: var(--sl-color-gray-2);
+  color: var(--docs-body);
 }
 
 .bq-card .bq-icon {
   display: block;
   margin-bottom: 0.6rem;
-  color: var(--sl-color-white);
+  color: var(--docs-ink);
 }
 
 .bq-card {
-  border: 1px solid var(--bq-line);
+  border: 1px solid var(--docs-line);
   border-radius: 0.8rem;
-  background: var(--bq-surface);
+  background: var(--docs-panel);
   padding: 1.2rem 1.4rem;
 }
 
@@ -1699,19 +920,19 @@ html {
   font-family: var(--bq-display);
   font-size: 1.05rem;
   font-weight: 700;
-  color: var(--sl-color-white);
+  color: var(--docs-ink);
   margin: 0 0 0.4rem;
 }
 
 .bq-card p {
   font-size: 0.97rem;
   line-height: 1.65;
-  color: var(--sl-color-gray-2);
+  color: var(--docs-body);
   margin: 0;
 }
 
 .bq-card b {
-  color: var(--bq-brand);
+  color: var(--docs-accent);
 }
 
 .bq-cards {
@@ -1722,22 +943,9 @@ html {
 }
 
 @media (max-width: 56rem) {
-  .bq-cards { grid-template-columns: minmax(0, 1fr); }
-}
-
-.bq-chart-note {
-  font-family: var(--bq-mono);
-  font-size: 0.8rem;
-  color: var(--sl-color-gray-3);
-  margin: 0.9rem 0 0;
-}
-
-.bq-chart-note b {
-  color: var(--bq-brand);
-}
-
-@media (max-width: 64rem) {
-  .bq-chart-grid { grid-template-columns: minmax(0, 1fr); }
+  .bq-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .bq-checks {
@@ -1751,7 +959,7 @@ html {
 
 .bq-checks li {
   font-size: 0.94rem;
-  color: var(--sl-color-gray-2);
+  color: var(--docs-body);
   padding-left: 1.25rem;
   position: relative;
 }
@@ -1760,19 +968,19 @@ html {
   content: '✓';
   position: absolute;
   left: 0;
-  color: var(--bq-green);
+  color: var(--docs-state-completed);
   font-weight: 600;
 }
 
 .bq-checks a {
   color: inherit;
   text-decoration: none;
-  border-bottom: 1px solid var(--bq-line);
+  border-bottom: 1px solid var(--docs-line);
 }
 
 .bq-checks a:hover {
-  color: var(--sl-color-white);
-  border-bottom-color: var(--bq-brand);
+  color: var(--docs-ink);
+  border-bottom-color: var(--docs-accent);
 }
 
 /* ── blog: dynamic index cards, post meta line, post footer ────────── */
@@ -1787,16 +995,18 @@ html {
   display: flex;
   flex-direction: column;
   gap: 0.55rem;
-  border: 1px solid var(--bq-line);
+  border: 1px solid var(--docs-line);
   border-radius: 0.8rem;
-  background: var(--bq-surface);
+  background: var(--docs-panel);
   padding: 1.35rem 1.5rem;
   text-decoration: none;
-  transition: border-color 0.15s ease, transform 0.15s ease;
+  transition:
+    border-color 0.15s ease,
+    transform 0.15s ease;
 }
 
 .bq-blog-card:hover {
-  border-color: var(--bq-brand);
+  border-color: var(--docs-accent);
   transform: translateY(-2px);
 }
 
@@ -1807,12 +1017,12 @@ html {
   font-family: var(--bq-mono);
   font-size: 0.74rem;
   letter-spacing: 0.06em;
-  color: var(--sl-color-gray-3);
+  color: var(--docs-muted);
   margin: 0;
 }
 
 .bq-blog-topic {
-  color: var(--bq-brand);
+  color: var(--docs-accent);
   text-transform: uppercase;
   font-weight: 600;
 }
@@ -1823,21 +1033,21 @@ html {
   font-weight: 800;
   letter-spacing: -0.015em;
   line-height: 1.25;
-  color: var(--sl-color-white);
+  color: var(--docs-ink);
   margin: 0;
 }
 
 .bq-blog-desc {
   font-size: 0.95rem;
   line-height: 1.6;
-  color: var(--sl-color-gray-2);
+  color: var(--docs-body);
   margin: 0;
 }
 
 .bq-blog-more {
   font-family: var(--bq-mono);
   font-size: 0.8rem;
-  color: var(--bq-brand);
+  color: var(--docs-accent);
   margin-top: auto;
   padding-top: 0.35rem;
 }
@@ -1855,17 +1065,17 @@ html {
   align-items: center;
   gap: 0.4rem;
   padding: 0.3rem 0.8rem;
-  border: 1px solid var(--bq-line);
+  border: 1px solid var(--docs-line);
   border-radius: 999px;
-  color: var(--sl-color-gray-2);
+  color: var(--docs-body);
   font-size: 0.85rem;
   font-weight: 500;
   text-decoration: none;
 }
 
 .bq-blog-subscribe a:hover {
-  border-color: var(--bq-brand);
-  color: var(--sl-color-white);
+  border-color: var(--docs-accent);
+  color: var(--docs-ink);
 }
 
 /* RSS glyph before the two feed links. */
@@ -1875,8 +1085,10 @@ html {
   width: 0.7rem;
   height: 0.7rem;
   background: currentColor;
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='3' cy='13' r='2'/%3E%3Cpath d='M1 6a9 9 0 0 1 9 9h-2.5A6.5 6.5 0 0 0 1 8.5zM1 1a14 14 0 0 1 14 14h-2.5A11.5 11.5 0 0 0 1 3.5z'/%3E%3C/svg%3E") center / contain no-repeat;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='3' cy='13' r='2'/%3E%3Cpath d='M1 6a9 9 0 0 1 9 9h-2.5A6.5 6.5 0 0 0 1 8.5zM1 1a14 14 0 0 1 14 14h-2.5A11.5 11.5 0 0 0 1 3.5z'/%3E%3C/svg%3E") center / contain no-repeat;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='3' cy='13' r='2'/%3E%3Cpath d='M1 6a9 9 0 0 1 9 9h-2.5A6.5 6.5 0 0 0 1 8.5zM1 1a14 14 0 0 1 14 14h-2.5A11.5 11.5 0 0 0 1 3.5z'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='3' cy='13' r='2'/%3E%3Cpath d='M1 6a9 9 0 0 1 9 9h-2.5A6.5 6.5 0 0 0 1 8.5zM1 1a14 14 0 0 1 14 14h-2.5A11.5 11.5 0 0 0 1 3.5z'/%3E%3C/svg%3E")
+    center / contain no-repeat;
 }
 
 .bq-blog-subscribe .bq-feed::before {
@@ -1893,40 +1105,49 @@ html {
 .bq-blog-rss {
   font-family: var(--bq-mono);
   font-size: 0.85rem;
-  color: var(--sl-color-gray-3);
+  color: var(--docs-muted);
   margin-top: 2rem;
 }
 
 .bq-blog-rss a {
-  color: var(--sl-color-gray-2);
+  color: var(--docs-body);
   text-decoration: none;
-  border-bottom: 1px solid var(--bq-line);
+  border-bottom: 1px solid var(--docs-line);
 }
 
 .bq-blog-rss a:hover {
-  color: var(--sl-color-white);
-  border-bottom-color: var(--bq-brand);
+  color: var(--docs-ink);
+  border-bottom-color: var(--docs-accent);
 }
 
 @media (max-width: 56rem) {
-  .bq-blog-grid { grid-template-columns: minmax(0, 1fr); }
+  .bq-blog-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
-/* Blog index, laid out like Bun's: featured latest post, filters, years. */
+/* Blog index: filters, featured card, years. */
 .bq-blog-latest {
   display: flex;
   flex-direction: column;
   gap: 0.6rem;
-  border: 1px solid var(--bq-line);
+  border: 1px solid var(--docs-line);
   border-radius: 0.9rem;
-  background: var(--bq-surface);
+  background: var(--docs-panel);
   padding: 1.8rem 2rem;
+  margin-bottom: 1.5rem;
   text-decoration: none;
   transition: border-color 0.15s ease;
 }
 
+.bq-blog-latest[hidden],
+.bq-blog-year[hidden],
+.bq-blog-list li[hidden] {
+  display: none;
+}
+
 .bq-blog-latest:hover {
-  border-color: var(--bq-brand);
+  border-color: var(--docs-accent);
 }
 
 .bq-blog-latest h2 {
@@ -1935,7 +1156,7 @@ html {
   font-weight: 800;
   letter-spacing: -0.02em;
   line-height: 1.15;
-  color: var(--sl-color-white);
+  color: var(--docs-ink);
   margin: 0;
 }
 
@@ -1948,8 +1169,8 @@ html {
 }
 
 .bq-blog-badge {
-  background: var(--bq-brand);
-  color: #fff;
+  background: var(--docs-accent);
+  color: var(--docs-accent-ink);
   border-radius: 999px;
   padding: 0.05rem 0.55rem;
   text-transform: uppercase;
@@ -1962,13 +1183,13 @@ html {
   align-items: center;
   justify-content: space-between;
   gap: 0.8rem;
-  margin: 2.2rem 0 0.5rem;
+  margin: 0 0 1.4rem;
 }
 
 .bq-blog-filters {
   display: inline-flex;
   gap: 0.25rem;
-  border: 1px solid var(--bq-line);
+  border: 1px solid var(--docs-line);
   border-radius: 999px;
   padding: 0.2rem;
 }
@@ -1979,21 +1200,26 @@ html {
   border: 0;
   border-radius: 999px;
   background: transparent;
-  color: var(--sl-color-gray-2);
+  color: var(--docs-muted);
   padding: 0.3rem 0.9rem;
   cursor: pointer;
 }
 
+.bq-blog-filters button:hover {
+  color: var(--docs-ink);
+}
+
 .bq-blog-filters button[aria-pressed='true'] {
-  background: var(--bq-surface);
-  color: var(--sl-color-white);
-  box-shadow: inset 0 0 0 1px var(--bq-line);
+  background: var(--docs-panel-2);
+  color: var(--docs-ink);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--docs-line-strong);
 }
 
 .bq-blog-count {
   font-family: var(--bq-mono);
   font-size: 0.8rem;
-  color: var(--sl-color-gray-3);
+  color: var(--docs-muted);
   margin: 0;
 }
 
@@ -2001,7 +1227,7 @@ html {
   font-family: var(--bq-display);
   font-size: 1.3rem;
   font-weight: 800;
-  color: var(--sl-color-white);
+  color: var(--docs-ink);
   margin: 2rem 0 0.4rem;
 }
 
@@ -2013,7 +1239,7 @@ html {
 
 .bq-blog-list li {
   margin: 0;
-  border-top: 1px solid var(--bq-line);
+  border-top: 1px solid var(--docs-line);
 }
 
 .bq-blog-list a {
@@ -2027,7 +1253,7 @@ html {
 .bq-blog-list time {
   font-family: var(--bq-mono);
   font-size: 0.78rem;
-  color: var(--sl-color-gray-3);
+  color: var(--docs-muted);
   padding-top: 0.2rem;
 }
 
@@ -2043,11 +1269,11 @@ html {
   align-items: center;
   gap: 0.5rem;
   font-weight: 700;
-  color: var(--sl-color-white);
+  color: var(--docs-ink);
 }
 
 .bq-blog-list a:hover .bq-blog-title {
-  color: var(--bq-brand);
+  color: var(--docs-accent);
 }
 
 .bq-blog-list .bq-blog-desc {
@@ -2064,20 +1290,25 @@ html {
   font-weight: 600;
   letter-spacing: 0.05em;
   text-transform: uppercase;
-  color: var(--bq-brand);
-  border: 1px solid var(--bq-brand);
+  color: var(--docs-accent);
+  border: 1px solid var(--docs-accent);
   border-radius: 999px;
   padding: 0 0.45rem;
 }
 
 .bq-blog-tag-article {
-  color: var(--sl-color-gray-3);
-  border-color: var(--bq-line);
+  color: var(--docs-muted);
+  border-color: var(--docs-line);
 }
 
 @media (max-width: 40rem) {
-  .bq-blog-latest { padding: 1.3rem 1.2rem; }
-  .bq-blog-list a { grid-template-columns: minmax(0, 1fr); gap: 0.3rem; }
+  .bq-blog-latest {
+    padding: 1.3rem 1.2rem;
+  }
+  .bq-blog-list a {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.3rem;
+  }
 }
 
 /* Release post byline (author avatar + login). */
@@ -2087,17 +1318,17 @@ html {
   gap: 0.55rem;
   font-family: var(--bq-mono);
   font-size: 0.85rem;
-  color: var(--sl-color-gray-3);
+  color: var(--docs-muted);
 }
 
 .bq-release-byline .bq-release-author {
-  color: var(--sl-color-text);
+  color: var(--docs-ink);
   font-weight: 600;
   text-decoration: none;
 }
 
 .bq-release-byline .bq-release-author:hover {
-  color: var(--bq-brand);
+  color: var(--docs-accent);
 }
 
 .bq-release-byline img {
@@ -2111,17 +1342,17 @@ html {
   gap: 0.4rem 1.2rem;
   font-family: var(--bq-mono);
   font-size: 0.82rem;
-  color: var(--sl-color-gray-3);
+  color: var(--docs-muted);
   margin: 0 0 1.2rem;
 }
 
 .bq-post-meta a {
-  color: var(--bq-brand);
+  color: var(--docs-accent);
   text-decoration: none;
 }
 
 .bq-post-meta a:hover {
-  color: var(--sl-color-white);
+  color: var(--docs-ink);
 }
 
 @media (max-width: 38rem) {
@@ -2136,9 +1367,9 @@ html {
 
 .bq-post-footer {
   margin-top: 3.5rem;
-  border: 1px solid var(--bq-line);
+  border: 1px solid var(--docs-line);
   border-radius: 0.8rem;
-  background: var(--bq-surface);
+  background: var(--docs-panel);
   padding: 1.6rem 1.8rem;
 }
 
@@ -2146,114 +1377,21 @@ html {
   font-family: var(--bq-display);
   font-size: 1.1rem;
   font-weight: 700;
-  color: var(--sl-color-white);
+  color: var(--docs-ink);
   margin: 0 0 1rem;
 }
 
-/* ── quickstart steps ──────────────────────────────────────────────── */
+/* ── quickstart anchor ─────────────────────────────────────────────── */
 
 #quickstart {
   scroll-margin-top: 6.5rem;
 }
 
-/* ── the living queue: autonomous simulator (signature) ───────────── */
-
-.bq-sim {
-  margin-top: 3.6rem;
-  border: 1px solid var(--bq-line);
-  border-radius: 0.8rem;
-  background: var(--bq-surface);
-  overflow: hidden;
-}
-
-.bq-sim-head {
-  font-family: var(--bq-mono);
-  font-size: 0.68rem;
-  letter-spacing: 0.13em;
-  text-transform: uppercase;
-  color: var(--sl-color-gray-3);
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.65rem 0 0.5rem;
-  align-self: stretch;
-  border-bottom: 1px solid var(--bq-line-soft);
-  margin-bottom: 0.4rem;
-}
-
-.bq-sim-head .bq-count {
-  margin-left: auto;
-  color: var(--sl-color-gray-4);
-}
-
-.bq-simchip {
-  position: relative;
-  font-family: var(--bq-mono);
-  font-size: 0.76rem;
-  max-width: 100%;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 0.38rem 0.65rem;
-  border-radius: 0.4rem;
-  background: var(--bq-chip-bg);
-  border: 1px solid var(--bq-amber);
-  color: var(--sl-color-text);
-  overflow: hidden;
-  animation: bq-enter 0.28s ease;
-  transition: border-color 0.25s ease, opacity 0.6s ease;
-}
-
-.bq-simchip .bq-pri { color: var(--sl-color-gray-3); margin-left: 0.45rem; }
-
-.bq-simchip[data-state='active'] { border-color: var(--bq-blue); }
-.bq-simchip[data-state='done']   { border-color: var(--bq-green); }
-.bq-simchip[data-state='fail']   { border-color: var(--bq-red); }
-.bq-simchip[data-state='done']::before { content: '✓ '; color: var(--bq-green); }
-.bq-simchip.bq-fade { opacity: 0; }
-
-.bq-prog {
-  position: absolute;
-  left: 0;
-  bottom: 0;
-  height: 2px;
-  width: 0;
-  background: var(--bq-blue);
-}
-
-.bq-simchip[data-state='active'] .bq-prog {
-  width: 100%;
-  transition: width var(--dur, 2000ms) linear;
-}
-
-@keyframes bq-enter {
-  from { opacity: 0; transform: translateX(-8px); }
-  to   { opacity: 1; transform: none; }
-}
-
-.bq-pipeline-caption {
-  font-family: var(--bq-mono);
-  font-size: 0.75rem;
-  color: var(--sl-color-gray-3);
-  margin-top: 0.7rem;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .bq-simchip { animation: none; transition: none; }
-  .bq-simchip[data-state='active'] .bq-prog { transition: none; width: 60%; }
-}
-
-@media (max-width: 56rem) {
-  .bq-simchip { font-size: 0.68rem; padding: 0.34rem 0.5rem; }
-}
-
-/* phones: one lane per row, chips flow horizontally and stay readable */
 @media (max-width: 40rem) {
-  .bq-sim-head { flex-basis: 100%; }
+  .bq-checks {
+    grid-template-columns: minmax(0, 1fr);
+  }
 
-  .bq-checks { grid-template-columns: minmax(0, 1fr); }
-
-  /* keep the command on one line, but never wider than the page:
-     on 320px-class screens the longest command scrolls inside the chip */
   .bq-hero-install {
     white-space: nowrap;
     max-width: 100%;
@@ -2270,15 +1408,13 @@ html {
   padding: 1.05rem 0;
   font-family: var(--bq-mono);
   font-size: 0.92rem;
-  color: var(--sl-color-gray-2);
+  color: var(--docs-body);
   display: flex;
   flex-wrap: wrap;
   gap: 0.4rem 2.2rem;
   justify-content: center;
 }
 
-/* phones: tidy left-aligned column (kept after the base rule so it wins
-   the source-order cascade at equal specificity) */
 @media (max-width: 40rem) {
   .bq-proof {
     flex-direction: column;
@@ -2289,15 +1425,13 @@ html {
 }
 
 .bq-proof span b {
-  color: var(--sl-color-white);
+  color: var(--docs-ink);
   font-weight: 600;
 }
 
 /* ── cta ───────────────────────────────────────────────────────────── */
 
 .bq-cta {
-  /* keep the .bq-wrap auto side-margins: a bare `0` here un-centers the
-     whole section inside sl-markdown-content */
   margin: 7rem auto 3rem;
   text-align: center;
 }
@@ -2311,54 +1445,60 @@ html {
   margin-top: 1.8rem;
 }
 
-/* ── responsive ────────────────────────────────────────────────────── */
+/* ── responsive phone layer ────────────────────────────────────────── */
 
 @media (max-width: 38rem) {
-  .bq-hero { padding-top: 2.5rem; }
-  .bq-sim-head { font-size: 0.58rem; letter-spacing: 0.06em; gap: 0.35rem; }
+  .bq-hero {
+    padding-top: 1.4rem;
+  }
 
-  /* ═══════════════ phone design layer (≤38rem only) ═══════════════
-     One vertical rhythm, thumb-first controls, full-width canvas.
-     Desktop and tablet are untouched by everything in this block. */
+  :root:not([data-has-sidebar]) main:has(.bq-hero) .content-panel {
+    padding-inline: 0.2rem !important;
+  }
+  .bq-wrap {
+    padding: 0 1rem;
+  }
+  .bq-section {
+    margin-top: 4.75rem;
+  }
 
-  /* canvas: reclaim the width (Starlight's panel alone eats 64px) */
-  main:has(.bq-hero) .content-panel { padding-inline: 0.2rem !important; }
-  .bq-wrap { padding: 0 1rem; }
-  .bq-section { margin-top: 4.75rem; }
-
-  /* Zeroing the panel padding is what lets cards, code blocks and the terminal
-     run edge to edge, and .bq-wrap above gives the hero its gutter back. But
-     81 of 83 pages carry a .bq-hero and then continue in plain markdown, which
-     is NOT inside .bq-wrap — that prose was left 3px from both screen edges.
-     Restore a gutter on the text flow only; the full-bleed blocks (pre,
-     expressive-code, .bq-wrap) are deliberately left alone. */
-  main:has(.bq-hero) .sl-markdown-content > :is(p, ul, ol, dl, blockquote, table, h1, h2, h3, h4, h5, h6, .sl-heading-wrapper, .starlight-aside, details, hr),
-  main.bq-has-hero .sl-markdown-content > :is(p, ul, ol, dl, blockquote, table, h1, h2, h3, h4, h5, h6, .sl-heading-wrapper, .starlight-aside, details, hr) {
+  :root:not([data-has-sidebar]) main:has(.bq-hero) .sl-markdown-content > :is(p, ul, ol, dl, blockquote, table, h1, h2, h3, h4, h5, h6, .sl-heading-wrapper, .starlight-aside, details, hr),
+  :root:not([data-has-sidebar]) main.bq-has-hero .sl-markdown-content > :is(p, ul, ol, dl, blockquote, table, h1, h2, h3, h4, h5, h6, .sl-heading-wrapper, .starlight-aside, details, hr) {
     padding-inline: 1rem;
   }
 
-  /* the footer sits in the same zero-padding panel and was flush too; its
-     gutter lives in Footer.astro, whose scoped selector outranks this file */
+  .bq-hero-h1 {
+    font-size: 2.6rem;
+    line-height: 1.05;
+    margin-bottom: 1rem;
+  }
+  .bq-hero-sub {
+    font-size: 1.02rem;
+    line-height: 1.7;
+    margin-bottom: 2rem;
+  }
 
-  /* hero: brand becomes a quiet mono kicker, the thesis line gets the stage */
-  .bq-hero { padding-top: 1.4rem; }
-  .bq-hero-h1 { font-size: 2.6rem; line-height: 1.05; margin-bottom: 1rem; }
-  .bq-hero-sub { font-size: 1.02rem; line-height: 1.7; margin-bottom: 2rem; }
+  .bq-hero-install {
+    max-width: 100%;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
 
-  .bq-hero-install { max-width: 100%; overflow-x: auto; white-space: nowrap; }
-
-  /* tab strips: hide the scrollbar, fade the edge so "more" is obvious */
   starlight-tabs .tablist-wrapper {
     overflow-x: auto;
     scrollbar-width: none;
     -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 2.4rem), transparent);
     mask-image: linear-gradient(90deg, #000 calc(100% - 2.4rem), transparent);
   }
-  starlight-tabs .tablist-wrapper::-webkit-scrollbar { display: none; }
+  starlight-tabs .tablist-wrapper::-webkit-scrollbar {
+    display: none;
+  }
 
-  .bq-hero-trust { font-size: 0.76rem; line-height: 1.9; }
+  .bq-hero-trust {
+    font-size: 0.76rem;
+    line-height: 1.9;
+  }
 
-  /* proof: a 2x2 stat grid instead of a stacked list */
   .bq-proof {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -2368,264 +1508,22 @@ html {
     padding: 1.3rem 0.2rem;
     margin-top: 3.5rem;
   }
-  .bq-proof span { display: block; }
-  .bq-proof span b { display: block; font-size: 1.15rem; letter-spacing: -0.01em; }
-
-  /* section headers: one scale */
-  .bq-h2 { font-size: 1.9rem; }
-  .bq-lede { font-size: 1rem; line-height: 1.7; }
-
-  /* code: EC bakes its vars behind a :root-level selector, so override the
-     consuming rules directly (higher specificity than EC's own). */
-  .bq-hero .expressive-code pre > code {
-    font-size: 0.7rem;
-    line-height: 1.65;
+  .bq-proof span {
+    display: block;
   }
-  .bq-hero .expressive-code .ec-line .code {
-    padding-inline-start: calc(var(--ecIndent, 0ch) + 0.6rem - var(--ecGtrBrdWd, 0px));
-    padding-inline-end: 0.6rem;
+  .bq-proof span b {
+    display: block;
+    font-size: 1.15rem;
+    letter-spacing: -0.01em;
   }
-}
 
-/* ==========================================================================
-   Workflow simulations
-   Looping CSS-only animations that show a behaviour instead of describing it.
-   No JavaScript, so they survive being read in an RSS reader or a print stylesheet,
-   and they freeze on their final frame when the reader asks for reduced motion.
-   Built entirely on the existing tokens: --bq-line, --bq-surface, --bq-brand.
-   ========================================================================== */
-
-.bq-sim {
-  border: 1px solid var(--bq-line);
-  border-radius: 0.8rem;
-  background: var(--bq-surface);
-  padding: 1.2rem 1.4rem 1.3rem;
-  margin: 1.8rem 0;
-}
-
-.bq-sim-head {
-  font-family: var(--bq-mono);
-  font-size: 0.72rem;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--sl-color-gray-3);
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 1rem;
-  margin-bottom: 1rem;
-}
-
-.bq-sim-foot {
-  font-size: 0.82rem;
-  color: var(--sl-color-gray-2);
-  margin-top: 1rem;
-  padding-top: 0.85rem;
-  border-top: 1px solid var(--bq-line);
-}
-
-/* --- Track: a row of turns that fill left to right ---------------------- */
-
-.bq-sim-track {
-  display: grid;
-  grid-template-columns: 8.5rem minmax(0, 1fr);
-  align-items: center;
-  gap: 0.9rem;
-  margin-bottom: 0.9rem;
-}
-
-.bq-sim-track-label {
-  font-family: var(--bq-mono);
-  font-size: 0.74rem;
-  color: var(--sl-color-gray-2);
-  text-align: right;
-}
-
-.bq-sim-turns {
-  display: flex;
-  gap: 0.28rem;
-  align-items: center;
-}
-
-.bq-sim-turn {
-  flex: 1;
-  height: 1.35rem;
-  border-radius: 0.28rem;
-  border: 1px solid var(--bq-line);
-  background: transparent;
-  position: relative;
-  overflow: hidden;
-}
-
-.bq-sim-turn::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: var(--bq-brand);
-  transform: scaleX(0);
-  transform-origin: left;
-}
-
-/* Wasteful track: fills to the crash, resets, fills again from zero. */
-.bq-sim-waste .bq-sim-turn::after {
-  animation: bq-sim-waste 9s infinite;
-  animation-delay: calc(var(--i) * 0.28s);
-}
-
-/* Durable track: fills to the crash, pauses, resumes where it stopped. */
-.bq-sim-keep .bq-sim-turn::after {
-  animation: bq-sim-keep 9s infinite;
-  animation-delay: calc(var(--i) * 0.28s);
-}
-
-@keyframes bq-sim-waste {
-  0% { transform: scaleX(0); }
-  22% { transform: scaleX(1); }
-  38% { transform: scaleX(1); }
-  40% { transform: scaleX(0); }      /* crash: everything is lost */
-  62% { transform: scaleX(1); }
-  100% { transform: scaleX(1); }
-}
-
-@keyframes bq-sim-keep {
-  0% { transform: scaleX(0); }
-  22% { transform: scaleX(1); }
-  100% { transform: scaleX(1); }     /* the journal holds; nothing repeats */
-}
-
-.bq-sim-crash {
-  font-family: var(--bq-mono);
-  font-size: 0.7rem;
-  color: #ef4444;
-  opacity: 0;
-  animation: bq-sim-crash-flash 9s infinite;
-}
-
-@keyframes bq-sim-crash-flash {
-  0%, 36% { opacity: 0; }
-  40%, 52% { opacity: 1; }
-  58%, 100% { opacity: 0; }
-}
-
-/* --- Unwind: resources appear, then are struck through in reverse ------- */
-
-.bq-sim-row {
-  display: flex;
-  gap: 0.5rem;
-  flex-wrap: wrap;
-  align-items: center;
-}
-
-.bq-sim-res {
-  font-family: var(--bq-mono);
-  font-size: 0.78rem;
-  padding: 0.4rem 0.7rem;
-  border-radius: 0.4rem;
-  border: 1px solid var(--bq-line);
-  background: color-mix(in srgb, var(--bq-brand) 12%, transparent);
-  color: var(--sl-color-text);
-  position: relative;
-  opacity: 0;
-  animation: bq-sim-provision 10s infinite;
-}
-
-.bq-sim-res::after {
-  content: '';
-  position: absolute;
-  left: 0.5rem;
-  right: 0.5rem;
-  top: 50%;
-  height: 1px;
-  background: currentColor;
-  transform: scaleX(0);
-  transform-origin: left;
-  animation: bq-sim-destroy 10s infinite;
-}
-
-/* --up counts the provision order, --down the reverse order it unwinds in. */
-.bq-sim-res { animation-delay: calc(var(--up) * 0.6s); }
-.bq-sim-res::after { animation-delay: calc(5s + var(--down) * 0.6s); }
-
-@keyframes bq-sim-provision {
-  0% { opacity: 0; transform: translateY(4px); }
-  8%, 92% { opacity: 1; transform: none; }
-  100% { opacity: 1; transform: none; }
-}
-
-@keyframes bq-sim-destroy {
-  0%, 2% { transform: scaleX(0); }
-  10%, 88% { transform: scaleX(1); }
-  100% { transform: scaleX(0); }
-}
-
-.bq-sim-pivot {
-  font-family: var(--bq-mono);
-  font-size: 0.7rem;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--bq-brand);
-  border-left: 2px solid var(--bq-brand);
-  padding: 0.35rem 0 0.35rem 0.6rem;
-  margin: 0 0.35rem;
-}
-
-/* Committed resources: shown, never struck through. */
-.bq-sim-res-locked::after { animation: none; }
-
-/* --- Gate: a run parks, a signal lands, it resumes ---------------------- */
-
-.bq-sim-gate {
-  display: flex;
-  align-items: center;
-  gap: 0.55rem;
-  flex-wrap: wrap;
-}
-
-.bq-sim-park {
-  border-style: dashed;
-  animation: bq-sim-park-pulse 6s infinite;
-}
-
-@keyframes bq-sim-park-pulse {
-  0%, 45% { opacity: 1; border-color: var(--bq-brand); }
-  55%, 70% { opacity: 0.45; border-color: var(--bq-line); }
-  80%, 100% { opacity: 1; border-color: var(--bq-line); }
-}
-
-.bq-sim-signal {
-  font-family: var(--bq-mono);
-  font-size: 0.72rem;
-  color: var(--bq-brand);
-  opacity: 0;
-  animation: bq-sim-signal-in 6s infinite;
-}
-
-@keyframes bq-sim-signal-in {
-  0%, 55% { opacity: 0; transform: translateX(-6px); }
-  65%, 90% { opacity: 1; transform: none; }
-  100% { opacity: 0; transform: none; }
-}
-
-@media (max-width: 40rem) {
-  .bq-sim-track { grid-template-columns: 1fr; }
-  .bq-sim-track-label { text-align: left; }
-}
-
-/* Freeze every simulation on its resolved state when motion is unwelcome. */
-@media (prefers-reduced-motion: reduce) {
-  .bq-sim-turn::after,
-  .bq-sim-res,
-  .bq-sim-res::after,
-  .bq-sim-crash,
-  .bq-sim-park,
-  .bq-sim-signal {
-    animation: none !important;
+  .bq-h2 {
+    font-size: 1.9rem;
   }
-  .bq-sim-turn::after { transform: scaleX(1); }
-  .bq-sim-res { opacity: 1; }
-  .bq-sim-res::after { transform: scaleX(1); }
-  .bq-sim-res-locked::after { transform: scaleX(0); }
-  .bq-sim-crash, .bq-sim-signal { opacity: 1; }
+  .bq-lede {
+    font-size: 1rem;
+    line-height: 1.7;
+  }
 }
 
 /* ---------------------------------------------------------------------------
@@ -2640,9 +1538,9 @@ html {
   grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
   gap: 1px;
   margin: 0 0 1.4rem;
-  border: 1px solid var(--bq-line);
+  border: 1px solid var(--docs-line);
   border-radius: 0.9rem;
-  background: var(--bq-line);
+  background: var(--docs-line);
   overflow: hidden;
 }
 
@@ -2652,7 +1550,7 @@ html {
   gap: 0.35rem;
   margin: 0;
   padding: 0.9rem 1rem;
-  background: var(--sl-color-bg);
+  background: var(--docs-bg);
 }
 
 .bq-cl-k {
@@ -2660,14 +1558,14 @@ html {
   font-size: 0.68rem;
   letter-spacing: 0.12em;
   text-transform: uppercase;
-  color: var(--sl-color-gray-3);
+  color: var(--docs-muted);
 }
 
 .bq-cl-v {
   font-family: var(--bq-mono);
   font-size: 1.05rem;
   font-weight: 600;
-  color: var(--sl-color-white);
+  color: var(--docs-ink);
 }
 
 .bq-cl-controls {
@@ -2679,9 +1577,10 @@ html {
   top: calc(var(--sl-nav-height, 3.5rem) + 0.5rem);
   z-index: 5;
   padding: 0.5rem;
-  border: 1px solid var(--bq-line);
+  border: 1px solid var(--docs-line);
   border-radius: 0.8rem;
-  background: color-mix(in srgb, var(--sl-color-bg) 92%, transparent);
+  background: color-mix(in srgb, var(--docs-bg) 92%, transparent);
+  -webkit-backdrop-filter: blur(10px);
   backdrop-filter: blur(10px);
 }
 
@@ -2689,9 +1588,9 @@ html {
 .bq-cl-month {
   font-family: var(--bq-mono);
   font-size: 0.8rem;
-  color: var(--sl-color-white);
-  background: var(--sl-color-bg);
-  border: 1px solid var(--bq-line);
+  color: var(--docs-ink);
+  background: var(--docs-bg);
+  border: 1px solid var(--docs-line);
   border-radius: 0.5rem;
   padding: 0.5rem 0.7rem;
 }
@@ -2703,7 +1602,7 @@ html {
 
 .bq-cl-search:focus-visible,
 .bq-cl-month:focus-visible {
-  outline: 2px solid var(--bq-brand);
+  outline: 2px solid var(--docs-accent);
   outline-offset: 1px;
 }
 
@@ -2727,50 +1626,52 @@ html {
   font-family: var(--bq-mono);
   font-size: 0.75rem;
   line-height: 1;
-  color: var(--sl-color-gray-2);
+  color: var(--docs-body);
   background: transparent;
   border: 1px solid var(--bq-line-soft);
   border-radius: 999px;
   padding: 0.45rem 0.8rem;
   cursor: pointer;
-  transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+  transition:
+    color 0.12s ease,
+    border-color 0.12s ease,
+    background-color 0.12s ease;
 }
 
 .bq-cl-types button:hover {
-  color: var(--sl-color-white);
-  border-color: var(--bq-line);
+  color: var(--docs-ink);
+  border-color: var(--docs-line);
 }
 
 .bq-cl-types button[aria-pressed='true'] {
-  color: var(--sl-color-white);
-  border-color: var(--bq-brand);
-  background: color-mix(in srgb, var(--bq-brand) 12%, transparent);
+  color: var(--docs-ink);
+  border-color: var(--docs-accent);
+  background: var(--docs-accent-soft);
 }
 
 .bq-cl-count {
   margin: 0.75rem 0 1.6rem;
   font-family: var(--bq-mono);
   font-size: 0.75rem;
-  color: var(--sl-color-gray-3);
+  color: var(--docs-muted);
 }
 
 .bq-cl-empty {
   margin: 2.5rem 0;
   padding: 2rem;
   text-align: center;
-  border: 1px dashed var(--bq-line);
+  border: 1px dashed var(--docs-line);
   border-radius: 0.9rem;
-  color: var(--sl-color-gray-3);
+  color: var(--docs-muted);
 }
 
-/* One card per release. The left rail ties the feed together visually. */
 .bq-cl-release {
   position: relative;
   margin: 0 0 1.6rem;
   padding: 1.3rem 1.4rem 0.4rem;
-  border: 1px solid var(--bq-line);
+  border: 1px solid var(--docs-line);
   border-radius: 0.9rem;
-  background: color-mix(in srgb, var(--sl-color-text) 2%, transparent);
+  background: var(--docs-panel);
 }
 
 .bq-cl-release[hidden] {
@@ -2783,11 +1684,9 @@ html {
   inset: 1.3rem auto 1.3rem 0;
   width: 2px;
   border-radius: 2px;
-  background: color-mix(in srgb, var(--bq-brand) 45%, transparent);
+  background: color-mix(in srgb, var(--docs-accent) 45%, transparent);
 }
 
-/* Starlight keeps the heading and its anchor link in a wrapper; the wrapper is
-   the row, the heading holds the version metadata. */
 .bq-cl-headwrap {
   display: flex;
   align-items: baseline;
@@ -2810,19 +1709,19 @@ html {
   font-family: var(--bq-mono);
   font-size: 1.05rem;
   font-weight: 700;
-  color: var(--bq-brand);
+  color: var(--docs-accent);
 }
 
 .bq-cl-date {
   font-family: var(--bq-mono);
   font-size: 0.8rem;
-  color: var(--sl-color-gray-2);
+  color: var(--docs-body);
 }
 
 .bq-cl-age {
   font-family: var(--bq-mono);
   font-size: 0.75rem;
-  color: var(--sl-color-gray-3);
+  color: var(--docs-muted);
 }
 
 .bq-cl-latest {
@@ -2830,8 +1729,8 @@ html {
   font-size: 0.65rem;
   letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: var(--bq-brand);
-  border: 1px solid color-mix(in srgb, var(--bq-brand) 55%, transparent);
+  color: var(--docs-accent);
+  border: 1px solid color-mix(in srgb, var(--docs-accent) 55%, transparent);
   border-radius: 999px;
   padding: 0.2rem 0.5rem;
 }
@@ -2848,29 +1747,25 @@ html {
   font-size: 0.65rem;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: var(--bq-tag, var(--sl-color-gray-2));
-  border: 1px solid color-mix(in srgb, var(--bq-tag, var(--sl-color-gray-3)) 45%, transparent);
-  background: color-mix(in srgb, var(--bq-tag, var(--sl-color-gray-3)) 10%, transparent);
+  color: var(--bq-tag, var(--docs-body));
+  border: 1px solid color-mix(in srgb, var(--bq-tag, var(--docs-muted)) 45%, transparent);
+  background: color-mix(in srgb, var(--bq-tag, var(--docs-muted)) 10%, transparent);
   border-radius: 0.35rem;
   padding: 0.22rem 0.45rem;
 }
 
-.bq-cl-tag[data-type='added'] { --bq-tag: var(--bq-green); }
-.bq-cl-tag[data-type='fixed'] { --bq-tag: var(--bq-amber); }
-.bq-cl-tag[data-type='changed'] { --bq-tag: var(--bq-blue); }
-.bq-cl-tag[data-type='performance'] { --bq-tag: var(--bq-brand); }
-.bq-cl-tag[data-type='security'] { --bq-tag: var(--bq-red); }
-.bq-cl-tag[data-type='removed'] { --bq-tag: var(--sl-color-gray-2); }
+.bq-cl-tag[data-type='added'] { --bq-tag: var(--docs-state-completed); }
+.bq-cl-tag[data-type='fixed'] { --bq-tag: var(--docs-state-retry); }
+.bq-cl-tag[data-type='changed'] { --bq-tag: var(--docs-state-delayed); }
+.bq-cl-tag[data-type='performance'] { --bq-tag: var(--docs-accent); }
+.bq-cl-tag[data-type='security'] { --bq-tag: var(--docs-state-failed); }
+.bq-cl-tag[data-type='removed'] { --bq-tag: var(--docs-muted); }
 
-/* A deep link scrolls its heading to the top of the viewport, which is where
-   the sticky filter bar sits: without this the release lands underneath it and
-   the version badge is the part that gets hidden. */
 .bq-cl-headwrap,
 .bq-cl-release :is(h2, h3) {
   scroll-margin-top: calc(var(--sl-nav-height, 3.5rem) + 9rem);
 }
 
-/* Release bodies sit inside a card, so the markdown defaults need trimming. */
 .bq-cl-release h3 {
   margin-top: 1.3rem;
   font-size: 0.95rem;
@@ -2887,7 +1782,6 @@ html {
   .bq-cl-release {
     padding: 1.1rem 1rem 0.3rem;
   }
-  /* Nothing sticks here, so only the site header needs clearing. */
   .bq-cl-headwrap,
   .bq-cl-release :is(h2, h3) {
     scroll-margin-top: calc(var(--sl-nav-height, 3.5rem) + 1rem);

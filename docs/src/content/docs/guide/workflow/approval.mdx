@@ -1,6 +1,6 @@
 ---
 title: "Human Approval Gates (Signals)"
-description: "Pause workflows for hours or weeks without holding a worker slot: durable waitFor() gates, SELECT ... FOR UPDATE signal arbitration, multi-pod wait sweepers, timeouts, and MCP approvals."
+description: "Pause workflows for hours or weeks without holding a worker slot: durable waitFor() gates, first-writer-wins signal arbitration, multi-pod wait sweepers, timeouts, and MCP approvals."
 head:
   - tag: meta
     attrs:
@@ -12,7 +12,8 @@ head:
       content: "human in the loop workflow, approval gate, workflow signal, waitFor, manual review step, durable pause, multi-stage approval, mcp workflow approval"
 ---
 
-import WorkflowIsoApproval from '@components/workflow/WorkflowIsoApproval.astro';
+import TldrCard from '@components/diagrams/TldrCard.astro';
+import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · workflow engine</span>
@@ -20,7 +21,47 @@ import WorkflowIsoApproval from '@components/workflow/WorkflowIsoApproval.astro'
   <p class="bq-hero-sub">A parked approval gate releases its worker slot and PostgreSQL lease immediately. It can sit in storage for hours or weeks, survive pod restarts and redeploys, and resume on the first valid decision.</p>
 </div>
 
-<WorkflowIsoApproval />
+<TldrCard
+  title="In 30 seconds"
+  items={[
+    '.waitFor(event, { timeout? }) parks a run in state: waiting with zero worker slots and zero PostgreSQL leases held.',
+    'Signal delivery is first-writer-wins via row-level locking, so duplicate clicks, timeouts, and cancel() races resolve cleanly.',
+    'Throw NonRetryableError on rejection so the engine skips retries and runs pre-gate compensations immediately.',
+    'Operators and AI assistants can also list and approve parked runs through the bunqueue MCP server (SQLite or PostgreSQL).',
+  ]}
+/>
+
+<FlowDiagram
+  eyebrow="Human Approval Gate"
+  title="Zero-slot waitFor() lifecycle"
+  caption="Once parked at waitFor(), the execution frees its worker slot and lease. Any pod or MCP operator can deliver the signal; the first valid transition wins."
+  steps={[
+    { step: '01', title: 'Pre-gate step', sub: 'Prepare request & notify approver', tag: 'compensatable', tone: 'indigo' },
+    { step: '02', title: "waitFor('manager-approval')", sub: 'Parked in waiting · 0 worker slots held', tag: 'durable pause', tone: 'amber' },
+    { step: '03', title: 'Atomic arbitration', sub: 'First writer wins across signal, timeout & cancel', tag: 'row-locked', tone: 'pink' },
+  ]}
+  branchesTitle="Outcomes"
+  branches={[
+    {
+      condition: 'Approve signal',
+      target: 'Resume next step',
+      sub: 'engine.signal() persists the payload in ctx.signals and enqueues the downstream step.',
+      tone: 'emerald',
+    },
+    {
+      condition: 'Reject signal',
+      target: 'Fail fast & compensate',
+      sub: 'Downstream step throws NonRetryableError so pre-gate compensations unwind immediately.',
+      tone: 'rose',
+    },
+    {
+      condition: 'Timeout expires',
+      target: 'Expire & roll back',
+      sub: 'WaitSweeper (PostgreSQL) or recover() (SQLite) emits signal:timeout and unwinds earlier steps.',
+      tone: 'amber',
+    },
+  ]}
+/>
 
 ## Declaring an approval gate
 
@@ -74,7 +115,7 @@ A human rejection is a final business decision, not a transient network glitch. 
 ## Survives restarts, redeploys, and pod kills
 
 - **Zero worker slots held**: parking frees the `__wf:steps` worker job and releases any PostgreSQL lease immediately.
-- **PostgreSQL multi-pod durability**: `wait_deadline_at` is persisted in `bunqueue_workflow_executions` and indexed by `idx_wf_pg_wait_deadline`. Even if the pod that parked the workflow is killed immediately afterward, `PostgresWaitSweeper` on any surviving pod claims the expired deadline via `FOR UPDATE SKIP LOCKED`, emits `signal:timeout`, and drives rollback. Any pod in the cluster can also deliver `engine.signal()`.
+- **PostgreSQL multi-pod durability**: deadlines are persisted in PostgreSQL and scanned by `PostgresWaitSweeper`. Even if the pod that parked the workflow is killed immediately afterward, any surviving pod claims the expired deadline, emits `signal:timeout`, and drives rollback. Any pod in the cluster can also deliver `engine.signal()`.
 - **SQLite durability**: call `await engine.recover()` on startup after registering definitions. Recovery reconstructs remaining timeout windows from the original wait start time, so a 24-hour gate restarted after 23 hours expires in 1 hour rather than resetting to 24 hours.
 - **Safe beyond 24.8 days**: long timeouts automatically chunk JavaScript timers while preserving the exact deadline timestamp.
 

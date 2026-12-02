@@ -1,6 +1,6 @@
 ---
 title: 'Replace BullMQ: Migrate to bunqueue in Minutes'
-description: 'Replace BullMQ with bunqueue in minutes: keep your Queue and Worker API, delete Redis, and choose Bun-native SQLite or PostgreSQL multi-broker storage.'
+description: 'Replace BullMQ with bunqueue in minutes: keep your Queue, Worker, and FlowProducer API, remove Redis, and choose SQLite or PostgreSQL 16-19 persistence.'
 head:
   - tag: meta
     attrs:
@@ -8,323 +8,141 @@ head:
       content: https://bunqueue.dev/og/guide/migration.png
 ---
 
-import { Tabs, TabItem } from '@astrojs/starlight/components';
+import TldrCard from '@components/diagrams/TldrCard.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · migration</span>
   <h1 class="bq-hero-h1 bq-bench-h1">BullMQ code, minus <em>Redis.</em></h1>
-  <p class="bq-hero-sub">bunqueue keeps the BullMQ Queue and Worker API. Most migrations are an import change and a deleted Redis config. This page shows the diff first, then lists every real difference.</p>
+  <p class="bq-hero-sub">bunqueue keeps the BullMQ Queue, Worker, QueueEvents, and FlowProducer API. Most migrations are an import swap and a deleted Redis connection block.</p>
 </div>
 
-This page is for BullMQ users. It shows the full before/after up front, then walks the steps and the few API differences that actually matter.
+<TldrCard
+  title="Migration in 30 seconds"
+  items={[
+    'Swap bullmq for bunqueue/client (Bun) or bunqueue-client (Node.js / Deno) and remove ioredis.',
+    'Replace your Redis connection object with { embedded: true, dataPath } on Bun, or { embedded: false, connection: { host, port } } in server mode.',
+    'Check four real differences: repeat.pattern (not cron), boolean removeOnComplete, inline processors, and per-worker limiter vs setGlobalRateLimitAsync().',
+  ]}
+/>
 
-## Before upgrading bunqueue 2.8 to 2.9
+## Before and after in one diff
 
-bunqueue 2.9 replaces Croner with Bun 1.4's native cron parser. Standard
-five-field schedules, the documented leading-seconds six-field form, and the
-published shortcuts continue to work. Croner-only extensions such as `L`, `W`,
-`#`, `+`, `?`, and seven-field years do not.
+```diff
+- import { Queue, Worker } from 'bullmq';
++ import { Queue, Worker } from 'bunqueue/client';
 
-Before stopping a 2.8 broker, inventory persisted schedules:
+- const connection = { host: 'localhost', port: 6379 };
++ const storage = { embedded: true, dataPath: './data/bunq.db' } as const;
 
-```bash
-bunqueue cron list
-bunqueue cron delete legacy-last-day
-# Recreate it with a supported schedule through your normal cron add/API path.
+- const queue = new Queue('emails', { connection });
++ const queue = new Queue('emails', storage);
+
+  const worker = new Worker(
+    'emails',
+    async (job) => {
+      await sendEmail(job.data);
+      return { sent: true };
+    },
+-   { connection, concurrency: 5 }
++   { ...storage, concurrency: 5 }
+  );
 ```
 
-Do this while 2.8 is still running for both SQLite and PostgreSQL deployments.
-On startup, 2.9 validates the complete persisted collection before advancing
-any missed schedule. If one unsupported definition remains, startup fails with
-its escaped name and schedule plus remediation guidance; this prevents a
-silent omission or a due-timer retry loop. Do not hand-edit PostgreSQL cron
-payloads: replace or delete them through the 2.8 public API.
+- **Staying on Node.js or Deno?** Install `bunqueue-client`, start a bunqueue server (`bunqueue start`), and replace `storage` with `{ embedded: false, connection: { host: '127.0.0.1', port: 6789 } }`.
+- **Migrating to Python, PHP, Go, Rust, or Elixir?** See the [SDK Guide](/guide/sdks/).
 
-Interval definitions are also checked before any scheduler, deduplication, or
-database mutation. `repeatEvery` must be a positive safe integer in milliseconds.
-Invalid legacy or corrupt rows fail startup with the cron name and remediation
-guidance. When both a valid calendar schedule and interval are present, the
-calendar schedule continues to take precedence for backward compatibility.
-
-## The whole migration, one diff
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-```typescript
-// Before: BullMQ + Redis
-import { Queue, Worker } from 'bullmq';
-
-const connection = { host: 'localhost', port: 6379 };
-const queue = new Queue('emails', { connection });
-const worker = new Worker(
-  'emails',
-  async (job) => {
-    await sendEmail(job.data);
-    return { sent: true };
-  },
-  { connection, concurrency: 5 }
-);
-
-// After: bunqueue, no Redis
-import { Queue, Worker } from 'bunqueue/client';
-
-const queue = new Queue('emails', { embedded: true, dataPath: './data/bunq.db' });
-const worker = new Worker(
-  'emails',
-  async (job) => {
-    await sendEmail(job.data);
-    return { sent: true };
-  },
-  { embedded: true, concurrency: 5 }
-);
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-// Before: BullMQ + Redis
-import { Queue, Worker } from 'bullmq';
-
-const connection = { host: 'localhost', port: 6379 };
-const queue = new Queue('emails', { connection });
-const worker = new Worker(
-  'emails',
-  async (job) => {
-    await sendEmail(job.data);
-    return { sent: true };
-  },
-  { connection, concurrency: 5 }
-);
-
-// After: bunqueue, no Redis
-import { Queue, Worker } from 'bunqueue-client';
-
-const queue = new Queue('emails', { embedded: false });
-const worker = new Worker(
-  'emails',
-  async (job) => {
-    await sendEmail(job.data);
-    return { sent: true };
-  },
-  { embedded: false, concurrency: 5 }
-);
-```
-
-</TabItem>
-<TabItem label="Python">
-
-BullMQ is a Node.js library, so the before/after pairs on this page are JavaScript and TypeScript only. If the destination is Python, the target-side API is in the [Python SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/python).
-
-</TabItem>
-<TabItem label="PHP">
-
-BullMQ is a Node.js library, so the before/after pairs on this page are JavaScript and TypeScript only. If the destination is PHP, the target-side API is in the [PHP SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/php).
-
-</TabItem>
-<TabItem label="Go">
-
-BullMQ is a Node.js library, so the before/after pairs on this page are JavaScript and TypeScript only. If the destination is Go, the target-side API is in the [Go SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/go).
-
-</TabItem>
-<TabItem label="Rust">
-
-BullMQ is a Node.js library, so the before/after pairs on this page are JavaScript and TypeScript only. If the destination is Rust, the target-side API is in the [Rust SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/rust).
-
-</TabItem>
-<TabItem label="Elixir">
-
-BullMQ is a Node.js library, so the before/after pairs on this page are JavaScript and TypeScript only. If the destination is Elixir, the target-side API is in the [Elixir SDK reference](https://github.com/egeominotti/bunqueue/tree/main/sdk/elixir).
-
-</TabItem>
-</Tabs>
-
-_Embedded mode (`embedded: true`) requires the Bun runtime. On Node.js and Deno, `bunqueue-client` connects to a bunqueue server with `embedded: false`; the Queue and Worker implementation and API are shared with `bunqueue/client`._
-
-`embedded: true` runs the queue inside your process, backed by a local SQLite file, so there is no queue server to operate. `dataPath` says where that file lives.
-
-:::caution[Set a data path]
-Without `dataPath` (or the `BUNQUEUE_DATA_PATH` env var), embedded mode keeps jobs in memory only and loses them on restart. Always set one in production.
+:::caution[Always set dataPath in production]
+Embedded mode without `dataPath` (or `BUNQUEUE_DATA_PATH`) runs in memory and loses jobs on restart. Never point two separate processes at the same SQLite file; use server mode (or [PostgreSQL 16-19](/guide/databases/) for multiple brokers) when scaling out.
 :::
 
-If your producers and workers run in separate processes or machines, start a bunqueue server (`bunqueue start`) and replace `embedded: true` with `connection: { host, port }`. The rest of the code is identical. See [Server Mode](/guide/server/).
-
-## Step by step
+## Install and switch
 
 ```bash
 bun remove bullmq ioredis
 bun add bunqueue
+# Node.js / Deno instead: npm uninstall bullmq ioredis && npm install bunqueue-client
 ```
 
-Then, in your code:
+1. Update imports from `'bullmq'` to `'bunqueue/client'` (or `'bunqueue-client'`). Pro-oriented imports (`QueuePro`, `WorkerPro`, `QueueEventsPro`, `JobPro`) are included directly under the MIT license.
+2. Delete the Redis connection config and pass either `{ embedded: true, dataPath }` or TCP `{ connection: { host, port } }`.
+3. Update any differences from the table below, run your tests, and retire Redis.
 
-1. Change imports from `'bullmq'` to `'bunqueue/client'`. `Queue`, `Worker`, `QueueEvents`, and `FlowProducer` all exist under the same names; Pro-oriented code may use the `QueuePro`, `WorkerPro`, and `QueueEventsPro` aliases plus the `JobPro` type.
-2. Delete the Redis connection object. Pass `embedded: true` plus a `dataPath`, or `connection: { host, port }` for server mode.
-3. Run your test suite. Job options, events, and flows behave the same, the differences are listed below.
-4. Remove the Redis server from your infrastructure.
+## Side-by-side API mapping
 
-## What stays the same
+| Feature | BullMQ | bunqueue | Notes |
+| --- | --- | --- | --- |
+| **Queue & Worker** | `new Queue(name, { connection })` | `new Queue(name, { embedded: true, dataPath })` or `{ connection }` | Same job options (`priority`, `delay`, `attempts`, `jobId`) |
+| **FlowProducer** | `flow.add()`, `addBulk()`, `getFlow()` | Same API + `addChain()`, `addBulkThen()` | Atomic broker-side graph creation (SQLite and PostgreSQL) |
+| **QueueEvents** | `completed`, `failed`, `progress`, `stalled`, `drained` | Same event names and payload shapes | Pass `connection` / `embedded: false` in server mode; retryable `failed` sets `terminal: false` |
+| **Job Schedulers** | `upsertJobScheduler(id, { pattern }, template)` | Same BullMQ v5 methods (`upsert`, `get`, `remove`) | Also supports `{ every }` fixed intervals; see [Cron](/guide/cron/) |
+| **DLQ** | Failed set only | Built-in DLQ (`getDlqAsync`, `retryDlqAsync`, `setDlqConfigAsync`) | Auto-retry schedules, reason filtering, expiration; see [DLQ](/guide/dlq/) |
+| **Rate Limiting** | Worker `limiter` is queue-wide | Worker `limiter` is per-worker; `queue.setGlobalRateLimitAsync()` is queue-wide | See [Rate Limiting](/guide/rate-limiting/) |
+| **Job Groups & Batches** | BullMQ Pro (paid) | Built-in (`QueuePro`, `WorkerPro`, `batch`, `AbortSignal`, Observable results) | Free under MIT; Pro telemetry & NestJS module are not included |
 
-- **Classes**: `Queue`, `Worker`, `QueueEvents`, `FlowProducer`, same constructors minus the Redis connection.
-- **Job options**: `priority`, `delay`, `attempts`, `backoff` (including the `{ type, delay }` object form), `jobId`, `removeOnComplete`, `removeOnFail`, `repeat`.
-- **`jobId` deduplication**: a live generation is returned across queues on both memory/SQLite (`customIdMap` with `jobIndex` fallback after cache eviction) and PostgreSQL (live database identity). After completion or DLQ, the ID may be reused for a fresh job. See [Custom-ID limits](/guide/queue/deduplication/#custom-id-limits); keep external effects idempotent.
-- **Events**: `worker.on('completed' | 'failed' | 'progress', ...)` fire with the same signatures.
-- **`QueueEvents` payloads**: `completed` carries `{ jobId, returnvalue }`, `failed` carries `{ jobId, failedReason }` and `progress` carries `{ jobId, data }`; `waiting`, `active`, `stalled`, `delayed`, `removed`, `duplicated`, `waiting-children` and `drained` are emitted under the same names. A `failed` event also fires for an attempt that will be retried, with `terminal: false`. In server mode pass the same `connection` as the Queue (or `embedded: false`): with neither, `QueueEvents` listens to the embedded queue of its own process.
-- **Job schedulers**: `queue.upsertJobScheduler(id, { pattern }, { name, data, opts })` (or `{ every }` for a fixed interval), `getJobScheduler()`, `getJobSchedulers()` and `removeJobScheduler()` keep their BullMQ v5 names. See [Job schedulers](/guide/queue/schedulers/).
-- **Progress and logs**: `job.updateProgress()` and `job.log()` inside the processor, `queue.getJobLogs(jobId)` from outside. It returns `{ logs, count }`, each line prefixed with its level, for example `[info] Fetched 12 orders`. See [Progress, logs, dependencies](/guide/queue/progress/).
-- **Job states**: the full BullMQ v5 state machine, including `prioritized` and `waiting-children`.
-- **Flows**: `FlowProducer.add()`, `addBulk()`, `getFlow()`,
-  `queuesOptions`, `failParentOnFailure`, `removeDependencyOnFailure`. The Bun
-  package sends one broker-side `PUSHF` graph. Configured SQLite commits every
-  row before publishing local state, while PostgreSQL commits the complete graph
-  in one database transaction; both provide all-or-nothing creation without
-  client-side rollback.
-- **Worker `limiter` option**: `limiter: { max, duration }` on `WorkerOptions` keeps its shape, but bunqueue enforces it per worker (and setting `limiter.groupKey` turns it into a per-group concurrency cap that ignores `duration`; see [Queue-level rate limiting](#queue-level-rate-limiting)).
+## Key behavioral differences
 
-### BullMQ Pro-oriented APIs in the Bun package
+### Backoff with automatic jitter
 
-The Pro aliases point directly at bunqueue's native implementations:
+Both BullMQ object forms work, plus a numeric shorthand (`backoff: 1000` equals exponential with a 1,000 ms base):
 
 ```typescript
-import { QueuePro, WorkerPro, QueueEventsPro } from 'bunqueue/client';
-import type { JobPro } from 'bunqueue/client';
+backoff: { type: 'exponential', delay: 1000, maxDelay: 30_000 } // jittered (0.5x-1.5x), 1h default cap
+backoff: { type: 'fixed', delay: 5000 }                         // jittered (0.8x-1.2x)
 ```
 
-No extra package, connection, or license is required. The Bun client supports:
+### Repeatable jobs use `pattern`
 
-- job groups with round-robin fairness, priority/FIFO lanes, atomic `maxSize`,
-  pause/resume, backlog and priority queries, per-group concurrency/rate
-  defaults, local overrides, and manual `worker.rateLimitGroup()` cooldowns;
-- native processor batches through
-  `batch: { size, minSize?, timeout?, groupAffinity? }`, `job.getBatch()`, and
-  selective `member.setAsFailed(error)`;
-- cooperative active-job cancellation through the processor's second-argument
-  `AbortSignal`; and
-- structural Observable processor results without requiring RxJS.
-
-These features use the same public contract in embedded memory/SQLite and TCP
-server mode. PostgreSQL 16–19 makes group capacity, ordering, pause, limits, and
-manual deadlines authoritative across brokers. BullMQ Pro telemetry and its
-NestJS integration are intentionally outside this compatibility layer; use
-bunqueue's existing metrics/events and framework-neutral Worker lifecycle
-instead.
-
-Ordinary BullMQ job code remains unchanged:
+Rename BullMQ's legacy `repeat.cron` key to `repeat.pattern`:
 
 ```typescript
-// This BullMQ code runs as-is on bunqueue
-await queue.add('task', data, {
-  priority: 1,
-  delay: 5000,
-  attempts: 3,
-  backoff: { type: 'exponential', delay: 1000 },
-  removeOnComplete: true,
-  jobId: 'order-123',
-});
+await queue.add('digest', data, { repeat: { pattern: '0 * * * *' } });
 ```
 
-## What changes
+### `removeOnComplete` and `removeOnFail` are boolean only
 
-### Backoff
+At runtime bunqueue treats only `true` as immediate removal. Object rules (`{ age, count }`) or numbers compile for drop-in compatibility on `WorkerOptions` but behave as `false`. Replace them with booleans and run periodic cleanup via `await queue.cleanAsync(graceMs, limit, 'completed')`.
 
-Backoff is the wait time between retries. Both BullMQ forms work, plus a shorthand:
+### Inline processors instead of file-path child processes
+
+Replace BullMQ's file-path sandboxed processor with an inline async function on `Worker` (recommended for production). For CPU-heavy isolation, see [CPU-Intensive Workers](/guide/cpu-intensive-workers/).
+
+### Queue-wide rate limiting
+
+`WorkerOptions.limiter` limits each worker independently (and setting `limiter.groupKey` turns it into a per-group concurrency cap). For one shared cap across all workers, set it on the queue:
 
 ```typescript
-backoff: { type: 'exponential', delay: 1000 } // same as BullMQ
-backoff: { type: 'fixed', delay: 5000 }       // same as BullMQ
-backoff: 1000                                  // shorthand: exponential with 1000ms base
+await queue.setGlobalRateLimitAsync(100, 60_000); // 100 jobs/min across all workers
 ```
-
-Exponential retries are centred on 2s, 4s, 8s with a 1000ms base (`delay * 2^attempts`). bunqueue adds automatic jitter so thousands of failed jobs do not retry at the same instant: each exponential wait is multiplied by a random factor between 0.5 and 1.5, and a fixed wait by one between 0.8 and 1.2, so fixed backoff does not grow. Delays are capped at 1 hour by default. Set `maxDelay` on the object form to choose a different cap per job, for example `{ type: 'exponential', delay: 1000, maxDelay: 30000 }` (0 to 86,400,000 ms).
-
-### Repeatable jobs
-
-BullMQ's legacy `repeat: { cron: '...' }` key becomes `pattern`:
-
-```typescript
-await queue.add('task', data, { repeat: { pattern: '0 * * * *' } }); // cron syntax
-await queue.add('task', data, { repeat: { every: 3600000 } }); // fixed interval
-```
-
-### removeOnComplete is boolean only
-
-BullMQ accepts `removeOnComplete: { age, count }` or a numeric count for retention rules. At runtime bunqueue honors only `true` or `false` (`removeOnComplete === true` removes the job immediately; any other value behaves as `false`).
-
-`WorkerOptions` keeps `boolean | number | { age?: number; count?: number }` in its TypeScript type for drop-in compilation with BullMQ code, so passing an object or number to `new Worker(...)` compiles without a type error and is silently treated as `false` at runtime. Replace retention objects with booleans and use `await queue.cleanAsync(graceMs, limit, 'completed')` for age-based cleanup in embedded or TCP mode.
-
-### Sandboxed processors
-
-BullMQ lets you pass a file path as the processor to run it in a child process. In bunqueue, move that logic into an inline processor function (recommended, production-ready):
-
-```typescript
-const worker = new Worker(
-  'queue',
-  async (job) => {
-    // the same logic from your processor.js
-    return result;
-  },
-  { embedded: true, concurrency: 4 }
-);
-```
-
-An experimental `SandboxedWorker` (built on Bun Workers) exists if you need the processor isolated in a worker thread; unlike BullMQ's sandboxed processors, it does not spawn a child process. See [Worker vs SandboxedWorker](/guide/worker/sandboxed/#worker-vs-sandboxedworker).
-
-### Queue-level rate limiting
-
-BullMQ's `limiter` is global: it caps the whole queue across all of its workers. bunqueue's `limiter` keeps the same shape but caps each worker on its own, so N workers can start up to N times the limit. Note also that setting `limiter.groupKey` switches `limiter` from a time-window rate limit to a per-group active concurrency cap (`max` active jobs per group value) and ignores `duration`; for broker-enforced per-group rate limits, use `group: { limit: { max, duration } }` on `WorkerPro`/`Worker`.
-
-For one cap shared by all workers, use the queue-level limit:
-
-```typescript
-// Embedded (synchronous)
-queue.setGlobalRateLimit(100); // max 100 jobs per second across all workers
-queue.setGlobalRateLimit(100, 60_000); // max 100 jobs per minute
-
-// TCP or embedded (awaits broker confirmation; setGlobalRateLimit() is fire-and-forget over TCP)
-await queue.setGlobalRateLimitAsync(100, 60_000);
-```
-
-The optional second `duration` argument is the window in milliseconds and is
-enforced by the broker in both embedded and TCP modes. It defaults to 1,000 ms.
-
-### No Redis required
-
-bunqueue uses in-memory storage when no persistence backend is configured. A
-single broker can opt into SQLite persistence while many workers connect over
-TCP. If the broker tier must scale, standalone servers can instead share a
-PostgreSQL 16–19 database/namespace (19.0 recommended). This is not Redis Cluster and does not copy
-its topology or Redis-specific semantics; see [storage
-backends](/guide/databases/) and [when BullMQ is the better
-pick](/guide/comparison/#when-to-use-bullmq-instead).
 
 ## Migration checklist
 
-- [ ] `bun remove bullmq ioredis`, `bun add bunqueue`
-- [ ] Imports point to `bunqueue/client`
-- [ ] Redis connection config deleted, `embedded: true` + `dataPath` (or `connection`) added
-- [ ] For multi-broker server mode, PostgreSQL 16–19 URL/namespace and unique broker IDs configured
-- [ ] `repeat: { cron }` renamed to `repeat: { pattern }`
-- [ ] `removeOnComplete`/`removeOnFail` objects replaced with booleans
-- [ ] File-path processors converted to inline processor functions
-- [ ] Tests pass
-- [ ] Redis removed from infrastructure
+- [ ] Replace `bullmq` + `ioredis` with `bunqueue` (Bun) or `bunqueue-client` (Node.js/Deno)
+- [ ] Update imports and swap Redis connection for `embedded: true` + `dataPath` or TCP `connection`
+- [ ] Rename `repeat: { cron }` to `repeat: { pattern }`
+- [ ] Replace numeric/object `removeOnComplete` rules with booleans + `cleanAsync()`
+- [ ] Move file-path processors to inline `Worker` functions
+- [ ] Move global `limiter` rules to `queue.setGlobalRateLimitAsync()`
+- [ ] Run your test suite and remove Redis from infrastructure
 
-## Gotchas
+<details>
+<summary>Upgrading bunqueue 2.8 to 2.9 (native cron parser)</summary>
 
-- **Persistence is opt-in for embedded mode.** No `dataPath` means in-memory only. Server mode reads `BUNQUEUE_DATA_PATH` or `--data-path`.
-- **One writer per SQLite file.** Do not point two embedded processes or brokers
-  at the same file. Multiple clients use one SQLite server; multiple active
-  brokers use PostgreSQL 16–19; 19.0 is recommended.
-- **`SandboxedWorker` is experimental.** Prefer inline processors in production.
+bunqueue 2.9 replaces Croner with Bun 1.4's native `Bun.cron.parse()`. Standard 5-field expressions, leading-seconds 6-field expressions, and documented shortcuts keep working, but Croner-only syntax (`L`, `W`, `#`, `+`, `?`, and 7-field years) is rejected.
 
-## Getting help
+Before stopping a 2.8 broker (SQLite or PostgreSQL), list and replace any legacy schedules through the 2.8 API:
 
-Open a [GitHub issue](https://github.com/egeominotti/bunqueue/issues) or ask in [Discussions](https://github.com/egeominotti/bunqueue/discussions).
+```bash
+bunqueue cron list
+bunqueue cron delete legacy-last-day
+# Recreate using a supported 5- or 6-field schedule or positive integer repeatEvery (ms)
+```
 
-:::tip[Related]
+On startup, 2.9 validates all persisted crons and `repeatEvery` intervals before advancing schedules, failing fast with the offending cron name and remediation guidance rather than silently dropping schedules. Do not hand-edit PostgreSQL cron rows; replace them via the 2.8 API.
 
-- [bunqueue vs BullMQ](/guide/comparison/), features and benchmarks
-- [Queue API](/guide/queue/) and [Worker API](/guide/worker/)
-- [FAQ](/faq/), common migration questions
-  :::
+</details>
+
+:::tip[Next steps]
+- [bunqueue vs BullMQ](/guide/comparison/): benchmarks and honest tradeoffs
+- [Queue Guide](/guide/queue/) and [Worker Guide](/guide/worker/): full API reference
+- [FAQ](/faq/): common migration and operations questions
+:::

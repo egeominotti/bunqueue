@@ -413,8 +413,8 @@ Promise handlers remain cooperative, while structural Observable handlers are
 unsubscribed. These contracts are identical with SQLite and PostgreSQL 16–18.
 BullMQ Pro telemetry and NestJS integration are intentionally not included.
 
-[Job Groups guide →](https://bunqueue.dev/guide/queue/job-groups/) ·
-[Worker options →](https://bunqueue.dev/guide/worker/options/)
+[Job Groups guide →](https://bunqueue.dev/guide/queue/groups/) ·
+[Worker options →](https://bunqueue.dev/guide/worker/#worker-options)
 
 ## One Queue, Any Language (SDKs)
 

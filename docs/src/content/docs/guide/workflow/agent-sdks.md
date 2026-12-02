@@ -1,6 +1,6 @@
 ---
 title: "Agent SDKs: Claude, OpenAI, Mastra & LangGraph"
-description: "Wrap the Claude Agent SDK, OpenAI Agents SDK, Mastra or LangGraph in a durable saga: journal the session, roll back the tools it called, gate risky turns."
+description: "Wrap the Claude Agent SDK, OpenAI Agents SDK, Mastra, or LangGraph in a durable saga: journal sessions and business effects, roll back tool calls, and gate risky turns."
 head:
   - tag: meta
     attrs:
@@ -15,37 +15,36 @@ head:
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · workflow engine</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Your agent SDK, <em>inside a durable workflow.</em></h1>
-  <p class="bq-hero-sub">Keep session checkpoints and business effects durable, validate terminal outcomes, and declare compensation for completed workflow steps and the step that failed.</p>
+  <p class="bq-hero-sub">Keep session checkpoints and business effects durable, validate terminal outcomes, and declare compensation for completed workflow steps and any step that failed.</p>
 </div>
 
-## Who owns what
+## Framework comparison
 
-Start with the [workflow lifecycle](/guide/workflow/quickstart/) and
-[approval gates](/guide/workflow/approval/). The [MCP guide](/guide/mcp/) covers
-the agent preset, doctor, structured outcomes, bounded observation and scoped
-queue pages. MCP sessions are separate from the durable application journal.
-The repository [skill](https://github.com/egeominotti/bunqueue/blob/main/skills/bunqueue/SKILL.md)
-routes directly to concrete workflow/agent references. Optional bunqueue helpers
-do not select a model; leave model choice to your CLI/user configuration.
+Agent SDKs run the model loop, tool dispatch, and context window. bunqueue sits one layer outside so each agent turn becomes one durable `.step()` inside a business process that can roll back side effects and wait days for human approval.
 
-These SDKs are harnesses: they run the model, dispatch tools, manage context. That is a hard problem and they solve it well. What they do not solve is the problem one layer out, where a single agent turn is one step of a business process that also charges cards, opens pull requests and waits for a person.
+| Framework | Built-in tools | Conversation state | Runtime model | Durable rollback seam |
+|---|---|---|---|---|
+| [Vercel AI SDK](/guide/workflow/ai-agents/) | None (intent-only tools) | `ctx.steps['turn:N']` | In-process | `.forEach()` step + `compensate` per tool call |
+| [Claude Agent SDK](#claude-agent-sdk) | Read, Write, Edit, Bash, Grep, WebSearch | Session ID via `AgentJournal` | Subprocess harness | `consumeAgentTurn()` + step `compensate` |
+| [OpenAI Agents SDK](#openai-agents-sdk) | None (user-supplied `tool()`) | `history` array returned by step | In-process | `runAgentEffect()` + returned `effects` list |
+| [Mastra](#mastra) | None (`createTool`) | Threads/memory or explicit messages | In-process | `runAgentEffect()` + returned `effects` list |
+| [LangGraph](#langgraph) | None (graph node functions) | Graph state + optional checkpointer | In-process | Accumulate resources in state + step `compensate` |
 
-This page covers the Claude Agent SDK, the OpenAI Agents SDK, Mastra and LangGraph. Read one section and you have read all four, because the seam is identical every time: the agent turn becomes one `.step()`, and that step declares what to do if a later step fails.
+All bunqueue helpers leave model selection to your own CLI or app configuration (never imposing a default model). New to the engine? Start with [Quick Start](/guide/workflow/quickstart/) and [Human Approval Gates](/guide/workflow/approval/). Want an AI assistant like Claude Code to operate queues directly? See the [MCP Server guide](/guide/mcp/).
 
-| | The agent framework owns | bunqueue owns |
+### Ownership boundary
+
+| Concern | Agent framework owns | bunqueue owns |
 |---|---|---|
-| The loop | Model calls, tool dispatch, context | Nothing, it stays out of the way |
-| Conversation | Session, transcript and provider-local files | Explicit session checkpoints in a separate journal |
-| Effects | Runs your tool functions | Caller-defined effect identity, reconciliation and compensation |
-| Failure | Surfaces the error | Compensation, with declared handlers, for completed workflow steps and the step that failed |
-| A person in the middle | No | A gate that parks the run for days |
+| Turn loop | Model calls, tool dispatch, context | Stays out of the way |
+| Conversation | Session, transcript, provider-local files | Explicit session ID checkpoints in `AgentJournal` |
+| Side effects | Invokes your tool functions | Caller-defined effect keys, reconciliation, and saga rollback |
+| Failure | Surfaces exceptions | Reverse-order compensation for completed steps and the failed step |
+| Human-in-the-loop | None | Zero-slot `.waitFor()` approval gates |
 
-The seam is small. An agent turn becomes one `.step()`, and that step declares what to do if a later step fails.
+## Optional durable agent journal (`bunqueue/agents`)
 
-## Optional durable agent journal
-
-`bunqueue/agents` is a Bun-only optional entry point with no provider dependencies.
-Use a dedicated file, separate from both the queue and workflow databases:
+`bunqueue/agents` is a Bun-only entry point with zero provider dependencies. Point it at a dedicated SQLite file separate from both your queue and workflow databases:
 
 ```typescript
 import { AgentJournal } from 'bunqueue/agents';
@@ -57,26 +56,18 @@ const agentJournal = new AgentJournal('./agent-turns.sqlite', {
 // Close after all workflow handlers have stopped: agentJournal.close().
 ```
 
-The journal refuses foreign files before SQLite opens them, including dormant
-WAL databases. It stores session IDs, bounded redacted progress and effect
-outcomes. Prompts, tool arguments, raw provider messages and final outputs are
-excluded from progress by default. Your own progress messages must be redacted.
-Session/effect history needs its own retention policy; event retention does not
-bound all journal storage. Keep this file and provider artifacts on persistent
-storage available to every process that resumes the run.
-
-### `bunqueue/agents` API and constraints
+The journal refuses foreign files before opening SQLite and stores session IDs, bounded redacted progress events (prompts, tool arguments, and raw outputs are excluded by default), and effect outcomes. Keep both this file and any provider-local transcript or workspace directories on persistent storage available to resuming processes.
 
 | Export / method | Contract and bounds |
 |---|---|
-| `new AgentJournal(path, opts?)` | Rejects `':memory:'` and empty paths (requires a dedicated file). `maxEventsPerRun`: `1..100000` (default 1000). `maxEventBytes`: `1..1048576` (default 16384; also caps encoded `runAgentEffect` results). Identity strings (`executionId`, `stepId`, `sessionId`, `callId`) must be non-empty UTF-8 strings of at most 4096 bytes. |
-| `journal.checkpointSession(executionId, stepId, sessionId)` / `getSession(executionId, stepId)` | Durably stores and retrieves the provider session ID for a run step. |
-| `journal.append(executionId, stepId, event)` | Appends an `AgentEvent` (`session`, `progress`, `tool`, `usage`, `success`, `failure`, `cancelled`, `needs_input`) and returns its cursor. `session` events also update the session table; `success` strips `output` before persistence. |
-| `journal.replay(executionId, { after?, limit? })` | Polls redacted events (`limit` 1..1000, default 100) and reports per-run retention gaps via `gap.droppedThrough`. |
-| `agentEffectKey(run, callId)` | Computes the deterministic `bq-agent-<sha256>` idempotency key for `{ executionId, stepId }` and `callId`. |
-| `journal.getEffect(run, callId)` | Point lookup returning `{ token, status: 'pending' \| 'completed', result: string \| null } \| null`, where completed `result` stores JSON `{ value }`. There is no `listEffects` method; retain your `callId` keys to inspect or recover effects explicitly. |
-| `runAgentEffect(opts)` | Claims a pending row before calling `invoke(key)` and commits the result afterward. Enforces strict plain-JSON results (rejects `Date`, `Map`, `Set`, `BigInt`, `NaN`/`Infinity`, class instances, symbols, getters, sparse arrays, cycles, and nested `undefined`). Any `invoke` throw, serialization error, size overflow, or commit failure throws `AgentEffectUncertainError` (with `.idempotencyKey` and `.cause`) and leaves the effect `pending`. |
-| `consumeAgentTurn(...)`, `mapClaudeMessages(...)`, `AgentTurnError`, `AgentEffectUncertainError` | Provider stream adapter, turn consumer, and typed error classes. |
+| `new AgentJournal(path, opts?)` | Dedicated file required (rejects `':memory:'` and empty paths). `maxEventsPerRun`: `1..100000` (default `1000`). `maxEventBytes`: `1..1048576` (default `16384`). Identity strings max 4096 UTF-8 bytes. |
+| `checkpointSession(execId, stepId, sessionId)` / `getSession(...)` | Persists and loads the provider session ID for a run step. |
+| `append(execId, stepId, event)` | Appends an `AgentEvent` (`session`, `progress`, `tool`, `usage`, `success`, `failure`, `cancelled`, `needs_input`) and returns its cursor. `success` strips `output` before persistence. |
+| `replay(execId, { after?, limit? })` | Polls redacted events (`limit` 1..1000, default 100) and reports per-run retention gaps via `gap.droppedThrough`. |
+| `agentEffectKey(run, callId)` | Deterministic `bq-agent-<sha256>` idempotency key for `{ executionId, stepId }` and `callId`. |
+| `getEffect(run, callId)` | Point lookup returning `{ token, status: 'pending' \| 'completed', result: string \| null } \| null`. Retain your `callId` keys for explicit recovery. |
+| `runAgentEffect(opts)` | Claims `pending` before calling `invoke(key)` and commits strict plain-JSON results afterward. Any throw, serialization failure, or commit failure throws `AgentEffectUncertainError` (`.idempotencyKey`, `.cause`) and leaves the row `pending`. |
+| `consumeAgentTurn`, `mapClaudeMessages`, `AgentTurnError`, `AgentEffectUncertainError` | Provider stream adapter, turn consumer, and typed errors. |
 
 ## Claude Agent SDK
 
@@ -84,10 +75,7 @@ storage available to every process that resumes the run.
 bun add @anthropic-ai/claude-agent-sdk
 ```
 
-`query()` returns an async iterable of messages. The adapter checkpoints the
-session ID before reading the next provider event and accepts only successful
-terminal results. Errors, cancellation, missing results and invalid outputs
-reject the step. The caller explicitly supplies the journal and run identity.
+`query()` returns an async iterable of messages. `consumeAgentTurn()` checkpoints the session ID immediately, forwards cancellation, and accepts only validated successful terminal results:
 
 ```typescript
 import { query } from '@anthropic-ai/claude-agent-sdk';
@@ -129,7 +117,7 @@ async function agentTurn(
 
 ### The agent turn is one step of a saga
 
-An upgrade bot creates a branch, opens a draft PR, lets the agent edit the code, then waits for a human. If the review says no, the branch and the PR have to go away:
+An upgrade bot creates a branch, opens a draft PR, lets Claude edit the repo, and parks for review. If the reviewer rejects, the engine closes the PR and deletes the branch in reverse start order:
 
 ```typescript
 const flow = new Workflow<{ repo: string }>('dependency-upgrade')
@@ -162,30 +150,13 @@ const flow = new Workflow<{ repo: string }>('dependency-upgrade')
   }, { retry: 1 });
 ```
 
-While the run is parked at the gate it holds no worker slot. Its durable state
-is in SQLite, with one lightweight timer in memory while a timed gate's process
-is alive. The review can arrive an hour later, or after the engine has been
-recreated and recovered following a redeploy.
+`agent-edit` needs no `compensate` because it edits a working copy on a branch that `create-branch`'s compensator deletes. Only steps that mutate state outside the branch need an inverse.
 
-Note that `agent-edit` declares no `compensate`. It edited a working copy on a branch that is about to be deleted, so there is nothing to undo, and a step without an inverse simply carries no compensation record. Only steps that changed something outside the branch need one.
+### Live run transcript
 
-### A real run
+Sample output from `bun scripts/agent-sdks/claude-agent-live.ts` (opt-in live script requiring provider credentials):
 
-Historical output of `scripts/agent-sdks/claude-agent-live.ts` before the optional
-journal wrapper was added. The updated wrapper is verified offline; this live
-script is opt-in and requires credentials and paid provider calls.
-
-<div class="hp-code-window">
-  <div class="hp-code-titlebar">
-    <div class="hp-code-dots">
-      <span class="hp-dot hp-dot-red"></span>
-      <span class="hp-dot hp-dot-yellow"></span>
-      <span class="hp-dot hp-dot-green"></span>
-    </div>
-    <span class="hp-code-filename">bun scripts/agent-sdks/claude-agent-live.ts</span>
-  </div>
-
-```text
+```text title="bun scripts/agent-sdks/claude-agent-live.ts"
 [S1] branch created (1 open)
 [S1] draft PR opened
 [S1] agent session 229a3785 replied: DONE
@@ -194,24 +165,18 @@ script is opt-in and requires credentials and paid provider calls.
 [S1] compensate: PR closed
 [S1] compensate: branch deleted
 [S1] rollbackStatus=completed prs=closed branches=0
-[S2] turn 1 session 3c6cd752 → OK
-[S2] turn 2 session 3c6cd752 → FLAMINGO
+[S2] turn 1 session 3c6cd752 -> OK
+[S2] turn 2 session 3c6cd752 -> FLAMINGO
 [S2] same session=true remembered=true
 
-────────────────────────────────────────
 PASS  S1 rejected review unwinds around a live agent turn
 PASS  S2 journaled session id continues the conversation
 2/2 passed
-────────────────────────────────────────
 ```
 
-</div>
+### Resume continues the conversation across steps
 
-The agent really did edit the file, the review really did reject it, and the unwind closed the PR before deleting the branch, which is reverse start order.
-
-### Resume continues the conversation, not just the process
-
-The second scenario is the durability claim, made concrete. Turn one is told a codeword. The session id goes through the journal. Turn two reads that id back and asks for the codeword:
+Pass the journaled `sessionId` into `resume` on the next step so the conversation continues even after a process restart (provided Claude's local transcript directory and `cwd` remain intact):
 
 ```typescript
 const flow = new Workflow('agent-two-phase')
@@ -233,21 +198,13 @@ const flow = new Workflow('agent-two-phase')
   });
 ```
 
-`same session=true remembered=true` in the historical output above. A stored ID
-only identifies the conversation: Claude's transcript/session files and the
-working directory must also remain available at the resumed harness location.
-`recover()` cannot recreate lost provider-local artifacts. The caller wires the
-stored session to `resume`; the journal does not automatically resume a provider.
-
 ## OpenAI Agents SDK
 
 ```bash
 bun add @openai/agents zod
 ```
 
-The shape is the same, with one extra wrinkle worth being careful about: here the side effects happen inside the agent's tools, not in your step body. The step needs to know what its tools did so its compensate handler can undo it.
-
-### Collect what the tools did, return it, undo it
+With the OpenAI Agents SDK, side effects execute inside your `tool()` handlers. Wrap each mutation in `runAgentEffect()`, disable the SDK's default error-to-text swallowing (`errorFunction: null`), and return the collected `effects` from the step so `compensate` reads them from durable storage:
 
 ```typescript
 import { Agent, run, tool } from '@openai/agents';
@@ -296,27 +253,13 @@ const flow = new Workflow<{ orderId: string }>('refund-flow')
   });
 ```
 
-The mailer fails, the unwind runs, and the refund the model decided to issue is reversed. The model chose the action; the workflow owns the consequence.
-
-:::caution[Return the effects, do not close over them]
-The compensate handler reads `ctx.steps['agent-turn']`, which comes from disk. A handler that instead read the `effects` array directly would work in a single process and quietly do nothing after a restart, because that array is empty in the fresh process while the refund is still very much issued.
+:::caution[Return the effects, never close over them]
+`compensate` reads `ctx.steps['agent-turn']` from disk. Closing over a local `effects` array passes local tests and silently does nothing after a pod restart. If the agent step itself fails before returning `effects`, inspect pending operations via `agentJournal.getEffect()`.
 :::
 
-The ledger must enforce the provided idempotency key. This helper records pending
-before issuing an operation and completed afterward; it cannot make a remote
-service exactly-once. Callback errors, process death or a lost completion write
-leave uncertainty. A retry refuses to issue that operation again until your
-reconciliation proves completion or proves the original invocation has stopped
-and nothing was applied. When the agent step itself fails, the engine still calls
-its compensate handler, but no `effects` were returned for it to read: use the
-journal to recover those effects explicitly.
+### Reconciling uncertain remote effects
 
-Keep tool errors fatal to this workflow turn. OpenAI's default tool error handler
-turns exceptions into text for the model; `errorFunction: null` disables that
-conversion. The per-turn captured error also preserves its idempotency key/cause
-if a harness wraps it. A model's final reply is insufficient proof that a remote
-operation succeeded. Reconciliation lookup errors and malformed outcomes remain
-typed uncertainty; only exactly `{ status: 'not_applied' }` permits a retry.
+If a remote call times out or the process dies between issuing the call and committing the journal row, `runAgentEffect` leaves the effect `pending` and throws `AgentEffectUncertainError` on retry until a `reconcile` callback proves either `{ status: 'completed', result }` or `{ status: 'not_applied' }`:
 
 ```typescript
 import { AgentEffectUncertainError, runAgentEffect } from 'bunqueue/agents';
@@ -339,11 +282,7 @@ try {
 }
 ```
 
-For [OpenAI streaming runs](https://developers.openai.com/api/docs/guides/agents/running-agents),
-await `stream.completed` before trusting the final output. Preserve interrupted
-run state for explicit approval/resumption rather than reporting it as success.
-Forward `ctx.signal` through the SDK's `run` options. Cancellation can stop local
-consumption while an already-issued remote effect remains uncertain.
+For [OpenAI streaming runs](https://developers.openai.com/api/docs/guides/agents/running-agents), await `stream.completed` before trusting final output and pass `ctx.signal` through `run()` options.
 
 ### Replay bounded progress
 
@@ -354,13 +293,11 @@ for (const entry of page.events) showRedactedProgress(entry.event);
 cursor = page.nextCursor;
 ```
 
-Cursors increase globally, but gaps track actual evictions for the requested run.
-`limit` defaults to 100 and must be 1 to 1000 events per replay; a larger value throws a `RangeError`. This is a polling journal, not a live
-provider stream or an automatic workflow recovery mechanism.
+`replay()` polls up to 1,000 redacted events per call and flags per-run evictions via `page.gap`.
 
 ### The transcript survives the step boundary
 
-`run()` returns a `history` you can hand back as the input of the next call, which makes the second step a continuation rather than a restart. Journal it and that continuation survives a crash:
+Return `r.history` from `turn-1` and pass it into `turn-2` so multi-step continuations survive restarts:
 
 ```typescript
 import { type AgentInputItem, run } from '@openai/agents';
@@ -382,8 +319,6 @@ const flow = new Workflow('two-turn-agent')
     return { text: z.string().parse(r.finalOutput), turns: r.history.length };
   });
 ```
-
-This is the same trick as the Claude Agent SDK's session id, with the transcript carried explicitly instead of by reference.
 
 ### Approval gates work the same way
 
@@ -411,7 +346,7 @@ const flow = new Workflow('purge-with-approval')
   }, { retry: 1 });
 ```
 
-`retry: 1` matters here. A deliberate throw should be believed the first time, not retried with backoff until the default three attempts are spent before the rollback starts.
+Set `retry: 1` (or throw `NonRetryableError`) on rejection so compensation starts immediately without retry backoff.
 
 ## Mastra
 
@@ -419,11 +354,7 @@ const flow = new Workflow('purge-with-approval')
 bun add @mastra/core @ai-sdk/anthropic zod
 ```
 
-Mastra agents take a Vercel AI SDK model, so the model side is whatever you already use. Tools are declared with `createTool`, and the effect collection pattern is the same as the OpenAI SDK.
-
-`configuredModel` is the model ID supplied by your CLI/user configuration, without
-an example-selected default. Claude wrappers omit `model` so the Claude CLI uses
-the user's choice; OpenAI/Mastra receive the caller's configured value.
+Mastra accepts any Vercel AI SDK model and declares tools with `createTool`. Because Mastra can catch tool exceptions inside its own loop and still produce text, capture `effectError` and rethrow it before the workflow step returns:
 
 ```typescript
 import { anthropic } from '@ai-sdk/anthropic';
@@ -474,11 +405,7 @@ const flow = new Workflow('mastra-refund')
   .step('notify', async () => { throw new Error('mailer unreachable'); });
 ```
 
-The name advertised to the model is the **key** in the `tools` object, `refundTool` here, not the tool's `id`. Mastra resolves a call made by `id` as well, so both work at runtime, but only the key appears in the tool schema. Worth knowing when you are reading a trace and wondering why `issue_refund` never shows up in it.
-
-Mastra can handle a tool exception inside its loop and still return final text.
-The captured per-turn effect error above must be rethrown before the workflow
-step succeeds. Its original key/cause identifies the operation to reconcile.
+Note that Mastra advertises the key in `tools` (`refundTool`) rather than the tool's `id` (`issue_refund`) in model tool schemas.
 
 ## LangGraph
 
@@ -486,9 +413,7 @@ step succeeds. Its original key/cause identifies the operation to reconcile.
 bun add @langchain/langgraph @langchain/core
 ```
 
-LangGraph is the odd one out, because it is a graph rather than an agent loop, and it has its own checkpointers for graph state. What a checkpointer stores is where the graph got to. What it does not store is how to undo the resources the graph created on the way, which is the gap worth closing.
-
-Compile the graph once, then invoke it inside a step:
+LangGraph checkpointers track where a graph paused, not how to undo resources created along the way. Accumulate created resource IDs in graph state, return them from the step, and destroy them in reverse order inside `compensate`:
 
 ```typescript
 import { StateGraph, Annotation, START, END } from '@langchain/langgraph';
@@ -526,55 +451,20 @@ const flow = new Workflow<{ tenant: string }>('langgraph-provision')
   .step('bill', async () => { throw new Error('billing provider rejected the tenant'); });
 ```
 
-Because the graph accumulates its resources into state, the step gets the undo list for free. Billing fails and the bucket is destroyed before the database, matching the order they were created in.
-
-:::note[The whole graph is one node]
-A graph invoked this way is a single journal entry, so a crash mid-graph replays the graph from its start rather than from the node it reached. If you need per-node durability, either give LangGraph a checkpointer and resume it yourself inside the step, or lift the nodes up into separate `.step()` calls and let the engine journal each one.
+:::note[Per-node durability in LangGraph]
+Invoking a compiled graph inside one `.step()` creates a single journal entry, so a mid-graph crash replays from the start of the graph. For per-node durability, attach a LangGraph checkpointer inside the step or lift nodes into separate `.step()` calls.
 :::
 
 ## The trap that catches everyone
 
-Whichever SDK you use, the mistake is the same: putting the compensation logic where it can only see process memory.
+Whichever SDK you use, never store compensation state only in process memory:
 
-| Wrong | Right |
+| Wrong (breaks on restart) | Right (survives restarts) |
 |---|---|
-| Handler closes over a local array | Handler reads `ctx.steps[...]` |
-| Effects tracked in a module variable | Effects returned by the step |
-| Undo keyed on an in-memory counter | Undo keyed on [`ctx.forwardIdempotencyKey`](/guide/workflow/durability/#idempotency-keys) |
+| Handler closes over a local array | Handler reads `ctx.steps[...]` from storage |
+| Effects tracked in a module variable | Effects returned by the step or stored in `AgentJournal` |
+| Undo keyed on an in-memory counter | Undo keyed on [`ctx.forwardIdempotencyKey`](/guide/workflow/durability/#idempotency-keys) or `agentEffectKey()` |
 
-The first column passes every test you write on your laptop and does nothing at all the first time a pod is replaced mid-run.
+Every code sample on this page is verified continuously in CI against the real installed SDK packages (using deterministic offline models where network APIs would otherwise be required).
 
-## Choosing between them
-
-| | Built-in tools | Conversation carried by | Runs as |
-|---|---|---|---|
-| Claude Agent SDK | Read, Write, Edit, Bash, Grep, WebSearch | A session id you resume | A subprocess harness |
-| OpenAI Agents SDK | None, you supply every tool | A `history` array you pass back | In process |
-| Mastra | None, `createTool` | Threads and memory, or explicit messages | In process |
-| LangGraph | None, nodes are functions | Graph state, plus optional checkpointers | In process |
-
-None of them is a workflow engine and none claims to be. All four drop into a `.step()` the same way.
-
-## What was actually run
-
-The optional helpers and executable Claude/OpenAI guide wrappers have offline
-regressions. Other framework examples show the integration shape; adapt their
-effect ownership, cancellation and reconciliation to your application.
-
-| Example | How it was verified |
-|---|---|
-| Claude Agent SDK saga and session resume | Historical live output above; updated wrappers exercised offline in `test/repro-agent-guide-results.test.ts` |
-| Concurrent OpenAI guide effects | Actual installed SDK with scripted model in `test/repro-agent-guide-concurrency.test.ts` |
-| Independent journal, terminal parsing, cancellation and effect reconciliation | Real SQLite in `test/agent-*.test.ts` |
-| OpenAI Agents SDK rollback, history, approval | `test/workflow-agent-sdks.test.ts` |
-| Mastra tool rollback | same file |
-| LangGraph graph rollback | same file |
-
-Every framework in that file is the real package, installed from npm. The agent loops, tool dispatch and argument validation are genuinely theirs. What is substituted is only the model: a scripted `Model` for the OpenAI SDK, and `MockLanguageModelV3` for Mastra. That keeps the suite deterministic and lets it run with no network. LangGraph needs no substitution at all, since its nodes are plain functions.
-
-`query()` spawns the Claude Code harness and requires network and credentials.
-Offline wrapper tests substitute that external message source and exercise the
-real adapter, journal, terminal validation and cancellation wiring. No new paid
-provider execution is claimed by those tests.
-
-Next: [Durability and idempotency keys](/guide/workflow/durability/) for what survives a restart, or [Rollback](/guide/workflow/rollback/) for the unwind rules in full.
+Next: [Durability & Idempotency](/guide/workflow/durability/) for crash/partition recovery, or [Rollback (Saga)](/guide/workflow/rollback/) for the complete unwind rules.

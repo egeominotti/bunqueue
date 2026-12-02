@@ -1,6 +1,6 @@
 ---
 title: 'Multi-Broker Reliability Controls'
-description: 'A verified bunqueue reliability example: concurrent custom IDs, global pause and resume, shared limits, retries, DLQ inspection and operator recovery.'
+description: 'Verified bunqueue multi-broker reliability scenario: concurrent custom IDs, global pause and resume, shared limits, retries, DLQ inspection, and operator recovery.'
 head:
   - tag: meta
     attrs:
@@ -14,7 +14,7 @@ import scenarioSource from '../../../../../../examples/postgres-multibroker/reli
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">examples · reliability</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Retry safely. Recover <em>deliberately.</em></h1>
-  <p class="bq-hero-sub">Race producers through different brokers, control the queue globally, inspect failures from a peer, and retry only after the simulated payment provider is safe.</p>
+  <p class="bq-hero-sub">Race duplicate IDs through different brokers, enforce shared concurrency and rate limits, inspect the DLQ from a peer, and replay only after recovery.</p>
 </div>
 
 ## Complete scenario
@@ -27,59 +27,17 @@ import scenarioSource from '../../../../../../examples/postgres-multibroker/reli
 
 ## Guarantees exercised
 
-### Concurrent custom-ID admission
+- **Concurrent custom-ID admission:** broker A and broker C enqueue the same custom `jobId` simultaneously. PostgreSQL stores one live job generation and the worker executes it once.
+- **Global concurrency handoff:** global concurrency (`1`) is configured on broker A and verified on broker C. Worker B holds the single slot while worker C stays idle (`isMaxed() === true`); releasing B lets C claim the waiting job immediately.
+- **Shared fixed-window rate limit:** worker B and worker C consume the two tokens of a shared PostgreSQL rate window while the third job waits with a positive TTL until the limit is removed.
+- **Global pause and DLQ recovery:** pausing on broker A stops claims on all brokers until resumed. A simulated payment failure lands in the shared DLQ (`attempts: 1`), is inspected through broker C, and is replayed via `retryDlqAsync(id)` only after the provider recovers.
 
-Broker A and broker C concurrently add the same custom job ID. Both calls
-return that ID, PostgreSQL stores one live job generation, and the worker runs
-it once. This makes the queue admission idempotent; it does not automatically
-make an external payment API idempotent.
-
-### Shared pause and limits
-
-Pause, global concurrency, and global rate limits live in PostgreSQL. The
-scenario writes them through broker A and waits for broker C to observe each
-configuration before testing behavior.
-
-For concurrency, Worker B occupies the single global slot with a blocked job,
-then pauses locally. Worker C reaches `drained`, broker C reports one active and
-one waiting job plus `isMaxed() === true`, and its processor has not started.
-Releasing B lets C claim the waiting job, proving the broker-to-broker handoff.
-
-For rate limiting, Worker B consumes the first token in a two-claim,
-five-minute PostgreSQL fixed window. Worker C consumes the second token and
-observes the third job still waiting with a positive TTL. Removing the global
-rate limit lets C finish that job; the example never waits for the five-minute
-window to expire. Finally, the queue pause prevents the idempotency job from
-being claimed until broker C resumes it.
-
-### DLQ and operator retry
-
-The simulated payment fails with `attempts: 1`, reaches the shared DLQ, and is
-inspected through broker C. Only after `allowRetry` represents an operator or
-provider recovery does the example call `retryDlqAsync(id)`. A worker on broker
-B or C executes the new attempt; broker A observes completion and an empty DLQ.
-
-<Aside type="caution" title="Exactly-once effects require application idempotency">
-  bunqueue fences stale lease owners and prevents two valid queue completions for one processing
-  generation. A worker can still crash after an external provider commits but before the queue ACK
-  reaches PostgreSQL. Pass a stable idempotency key to the provider and reconcile ambiguous outcomes
-  before retrying money movement, email, inventory, or webhook effects.
+<Aside type="caution" title="Application idempotency is still required">
+  Fenced leases stop two valid completions for one job generation, but a worker can crash after charging an external provider and before sending ACK. Always pass a stable idempotency key derived from `job.id` to external payment, webhook, or inventory APIs, and avoid retrying permanent validation errors.
 </Aside>
 
-## Recommended processor pattern
+## Client failover boundary
 
-For an external side effect, derive a stable key from the queue job ID, send it
-to the provider, and persist or query the provider outcome. Throw only for a
-retryable condition. Send permanent validation failures directly to the DLQ or
-use one attempt; do not retry an invalid request until an operator changes the
-input or upstream state.
-
-## Broker failure boundary
-
-The TypeScript SDK reconnects to the endpoint it was configured with. It does
-not accept a list of alternate broker hosts. Put a TCP service/load balancer in
-front of ready brokers, or implement endpoint selection in your application.
-Jobs remain authoritative in PostgreSQL; client reconnection and job lease
-recovery are separate concerns.
+The TypeScript SDK reconnects automatically to its configured endpoint; it does not take a list of fallback hosts. Place a TCP service or L4 load balancer in front of `/ready` brokers so clients reconnect to healthy instances while PostgreSQL retains authoritative job state and lease recovery.
 
 Next: [build a durable cross-queue flow](/examples/postgres-multibroker/flows/).

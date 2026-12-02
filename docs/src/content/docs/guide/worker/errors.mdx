@@ -1,6 +1,6 @@
 ---
-title: "Worker Error Handling, Retries and Backoff"
-description: "How bunqueue treats a throwing processor: attempts, exponential backoff, per-job timeouts, permanent failure into the DLQ, and errors outside the processor."
+title: 'Worker Errors, Retries and Events'
+description: 'Handle throwing processors with retries and backoff, control execution with DelayedError, UnrecoverableError, and RateLimitError, and subscribe to Worker events.'
 head:
   - tag: meta
     attrs:
@@ -9,179 +9,97 @@ head:
   - tag: meta
     attrs:
       name: keywords
-      content: "job retry backoff, worker error handling, job timeout, max attempts, permanent failure dlq, retry strategy bun queue"
+      content: 'worker errors, job retries, exponential backoff, DelayedError, UnrecoverableError, RateLimitError, worker events'
 ---
 
-import { Tabs, TabItem } from '@astrojs/starlight/components';
+import TldrCard from '@components/diagrams/TldrCard.astro';
+import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · worker</span>
   <h1 class="bq-hero-h1 bq-bench-h1">When the processor <em>throws.</em></h1>
-  <p class="bq-hero-sub">A failed attempt is not a lost job. bunqueue counts the attempt, waits a widening backoff, tries again, and only after the budget runs out does the job become permanently dead.</p>
+  <p class="bq-hero-sub">Control exactly what happens after every processor call: retry with backoff, postpone without burning attempts, trip a rate-limit cooldown, skip straight to the DLQ, and observe every transition via typed events.</p>
 </div>
 
-## Handle errors
+<TldrCard title="In 30 seconds">
+- **Automatic retries:** throwing a regular `Error` schedules a retry with exponential backoff + jitter until `attempts` (default `3`: 1 run + 2 retries) is exhausted.
+- **Three control errors:** `DelayedError` postpones without burning an attempt, `RateLimitError` exits cleanly after a group cooldown, and `UnrecoverableError` moves straight to the DLQ.
+- **Broker-authoritative events:** `completed` and `failed` fire only after the broker confirms that exact lease generation; always attach `worker.on('error', ...)` for infrastructure errors.
+</TldrCard>
 
-Throwing inside the processor fails the current attempt; bunqueue retries with backoff (a growing wait between attempts) until `attempts` is exhausted:
+<FlowDiagram
+  eyebrow="Settlement Routing"
+  title="How a processor outcome maps to broker state"
+  steps={[
+    { step: '01', title: 'Processor Runs', tag: 'active', sub: 'Executes handler under an active broker lease token', tone: 'indigo' },
+    { step: '02', title: 'Inspect Outcome', tag: 'return / throw', sub: 'Worker classifies return value or thrown error type', tone: 'pink' },
+    { step: '03', title: 'Broker Transition', tag: 'authoritative', sub: 'Commits terminal or next-attempt state for this lease generation', tone: 'neutral' },
+  ]}
+  branchesTitle="Outcomes"
+  branches={[
+    { condition: 'Return value', target: 'completed', sub: 'Stores returnvalue and emits completed', tone: 'emerald' },
+    { condition: 'DelayedError', target: 'delayed', sub: 'Postpones by base backoff; no attempt burned, no failed event', tone: 'indigo' },
+    { condition: 'RateLimitError', target: 'waiting + cooldown', sub: 'Pairs with worker.rateLimitGroup(); suppresses FAIL handling', tone: 'amber' },
+    { condition: 'UnrecoverableError', target: 'failed / DLQ', sub: 'Skips all remaining attempts immediately and emits failed', tone: 'rose' },
+    { condition: 'Any other Error', target: 'retry or DLQ', sub: 'Schedules backoff retry while attempts remain, else moves to DLQ', tone: 'rose' },
+  ]}
+  caption="If a broker processing timeout already settled the lease while the processor was running, the late outcome is ignored cleanly with no duplicate events."
+/>
 
-<Tabs syncKey="lang">
-<TabItem label="Bun">
+## Retries and Backoff Strategies
+
+Let transient errors throw naturally inside your processor. bunqueue increments the attempt count, delays the retry according to the job's `backoff` configuration, and moves the job to the [Dead Letter Queue](/guide/dlq/) once `attempts` is exhausted.
 
 ```typescript
-const worker = new Worker('queue', async (job) => {
-  await riskyOperation();  // Just let errors throw, retries are automatic
-}, { embedded: true });
+// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
+import { Queue, Worker } from 'bunqueue/client';
 
-worker.on('failed', (job, error) => {
-  console.warn(`Attempt ${job.attemptsMade + 1} failed`, error);
-});
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-const worker = new Worker('queue', async (job) => {
-  await riskyOperation();  // Just let errors throw, retries are automatic
-}, { embedded: false });
-
-worker.on('failed', (job, error) => {
-  console.warn(`Attempt ${job.attemptsMade + 1} failed`, error);
-});
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-def process(job):
-    risky_operation()  # Just let exceptions raise, retries are automatic
-
-worker = Worker("queue", process)
-
-def on_failed(job, error):
-    final_attempt = job.attempts + 1 >= job.max_attempts
-    if final_attempt:
-        alert_ops(job, error)
-
-worker.on("failed", on_failed)
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-```php
-$worker = new Worker('queue', function (Bunqueue\Job $job) {
-    riskyOperation(); // Just let exceptions throw, retries are automatic
-});
-
-$worker->on('failed', function ($job, $error) {
-    // This event reports every failed attempt; inspect the DLQ for terminal jobs.
-    logAttemptFailure($job, $error);
-});
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-worker := bunqueue.NewWorker("queue", func(job *bunqueue.Job) (any, error) {
-    return nil, riskyOperation() // Return an error, retries are automatic
-}, bunqueue.WorkerOptions{})
-
-worker.On("failed", func(args ...any) {
-    job := args[0].(*bunqueue.Job)
-    // This event reports every failed attempt; inspect the DLQ for terminal jobs.
-    logAttemptFailure(job, args[1])
-})
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-```rust
-use bunqueue_client::{ProcessError, Worker, WorkerOptions};
-
-let worker = Worker::new(
-    "queue",
-    |job| {
-        risky_operation(&job)
-            .map_err(|error| ProcessError::retryable(error.to_string()))
-        // ProcessError::unrecoverable(...) skips retries -> DLQ
+const queue = new Queue('webhooks', {
+  defaultJobOptions: {
+    attempts: 5, // 1 initial run + 4 retries
+    backoff: {
+      type: 'exponential', // 'fixed' or 'exponential' (default: exponential with jitter)
+      delay: 2000, // base delay in ms (default: 1000)
+      maxDelay: 60_000, // cap each retry wait (default: 1h, max: 24h)
     },
-    WorkerOptions::default(),
-);
+  },
+});
+
+const worker = new Worker('webhooks', async (job) => {
+  await deliverWebhook(job.data); // throw on transient failure; retries happen automatically
+});
+
+worker.on('failed', (job, error) => {
+  // Fires on EVERY failed attempt; job.attemptsMade is the pre-failure snapshot
+  console.warn(`Job ${job.id} attempt ${job.attemptsMade + 1} failed:`, error.message);
+});
 ```
 
-</TabItem>
-<TabItem label="Elixir">
+- **Timeout races:** If a job's broker `timeout` fires while user code is still executing, the broker has already recorded that failed attempt. Any late return or exception from that lease generation is treated as an idempotent no-op without emitting a duplicate `completed`, `failed`, or `error` event.
 
-```elixir
-worker =
-  Bunqueue.Worker.new("queue", fn job ->
-    # Return {:error, reason} (or raise), retries are automatic.
-    # Raising Bunqueue.UnrecoverableError skips retries -> DLQ.
-    risky_operation(job)
-  end)
-```
+## Control Errors
 
-</TabItem>
-</Tabs>
+### `DelayedError`: postpone without failing
 
-The `failed` listener fires after each broker-confirmed failed attempt, not only
-after retry exhaustion. The job snapshot was pulled before that failure, so the
-attempt that just failed is `attemptsMade + 1` (both TypeScript packages),
-`attempts + 1` (Python). PHP and Go do not expose `maxAttempts` on their Job view;
-use the queue's DLQ operations for authoritative terminal-failure alerts. Rust
-and Elixir record per-job outcomes in normal processor control flow and expose
-transport/retry failures through telemetry; see the
-[SDK guide](/guide/sdks/#worker-events).
-
-A processing timeout can win while user code is still running. In that race,
-the broker has already recorded the failed attempt. Both TypeScript Workers treat the
-late processor result or exception as an acknowledged no-op: it emits neither
-a second `completed`/`failed` event nor a Worker `error`, and a newer retry lease
-remains free to finish normally.
-
-## Postpone a job with DelayedError
-
-Throw `DelayedError` from a TypeScript `Worker` processor when a job cannot run
-yet but has not failed. The Worker moves the job back to `delayed`: the attempt
-is not counted and no `failed` event fires.
+Throw `DelayedError` when an upstream dependency is not ready yet. The broker moves the job back to `delayed` without consuming an attempt or emitting `failed`.
 
 ```typescript
-import { DelayedError, Queue, Worker } from 'bunqueue/client';
-
-const queue = new Queue('reports', { embedded: true });
+// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
+import { DelayedError, Worker } from 'bunqueue/client';
 
 const worker = new Worker('reports', async (job) => {
-  if (!(await upstreamReady())) throw new DelayedError('upstream not ready');
+  if (!(await upstreamReady())) {
+    throw new DelayedError('Waiting for upstream feed');
+  }
   return buildReport(job.data);
-}, { embedded: true });
-
-// Postponed by at most 5 seconds, not by the 60-second base delay.
-await queue.add('daily', { day: '2026-10-01' }, {
-  backoff: { type: 'fixed', delay: 60_000, maxDelay: 5_000 },
 });
 ```
 
-The wait is the job's base backoff (the numeric `backoff`, or `backoff.delay`
-for the object form) with no exponential growth and no jitter; a base of 0 (or
-a negative one) falls back to 1000 ms. It is then capped at `backoff.maxDelay`,
-or at 1 hour when no cap is set. Embedded and TCP Workers compute the same wait.
+`DelayedError` waits for the job's base `backoff` (`backoff` or `backoff.delay`, defaulting to `1000` ms if `<= 0`) with no exponential growth and no jitter, capped by `backoff.maxDelay` (or 1 hour). Because no attempt is burned, `maxDelay: 0` does **not** apply to `DelayedError` (preventing tight zero-delay spin loops); it falls back to the base backoff capped at 1 hour.
 
-The wait is never zero. `maxDelay: 0` makes failed attempts retry immediately,
-but it does not apply to `DelayedError`: the job is not failing and no attempt
-is counted, so a zero wait would let a processor that keeps throwing
-`DelayedError` run the job again in a tight loop. A job with `maxDelay: 0` waits
-its base backoff, capped at 1 hour.
+### `UnrecoverableError`: skip remaining retries
 
-## Skip retries with UnrecoverableError
-
-Throw `UnrecoverableError` from a TypeScript `Worker` processor (exported by
-both `bunqueue/client` and `bunqueue-client`) when retrying cannot succeed (for
-example, invalid input or a permanently deleted record). The broker skips all
-remaining `attempts`, moves the job straight to failed/DLQ, and emits `failed`:
+Throw `UnrecoverableError` for permanent defects (invalid payload, revoked credentials, deleted record). The broker skips all remaining attempts, moves the job straight to `failed` / DLQ, and emits `failed`.
 
 ```typescript
 import { UnrecoverableError, Worker } from 'bunqueue/client';
@@ -190,20 +108,13 @@ const worker = new Worker('billing', async (job) => {
   if (!job.data.invoiceId) {
     throw new UnrecoverableError('Missing invoiceId');
   }
-  return await chargeInvoice(job.data.invoiceId);
+  return chargeInvoice(job.data.invoiceId);
 });
 ```
 
-Over TCP, the Worker sends `unrecoverable: true` on `FAIL`; in embedded mode,
-the attempt budget is collapsed to a single attempt before failing.
+### `RateLimitError`: exit after a group cooldown
 
-## Requeue a rate-limited group with RateLimitError
-
-Inside a [Job Groups](/guide/queue/job-groups/#override-one-noisy-group)
-processor, after calling `await worker.rateLimitGroup(job, duration)` to install
-a cooldown and return the active job to `waiting`, throw
-`Worker.RateLimitError()` (also exported as `RateLimitError`) or `return`
-immediately so later processor code does not execute:
+Inside a [Job Groups](/guide/queue/groups/) processor, call `await worker.rateLimitGroup(job, durationMs)` to apply a tenant cooldown and return the active job to `waiting`, then immediately `return` or `throw Worker.RateLimitError()` (also exported as `RateLimitError`). Because the job is already moved back to `waiting`, no `FAIL` command or `failed` event is emitted.
 
 ```typescript
 import { Worker } from 'bunqueue/client';
@@ -218,50 +129,51 @@ const worker = new Worker('webhooks', async (job) => {
 });
 ```
 
-Because `rateLimitGroup()` already moved the delivery back to `waiting`, the
-confirmed transition suppresses automatic `FAIL` handling and emits no `failed`
-event.
+## Worker Events
 
-## Errors outside the processor
+Subscribe to typed lifecycle events on `Worker` (remove listeners with `worker.off(event, handler)`). For external SDK event and telemetry APIs, see [SDKs](/guide/sdks/#worker-events).
 
-Attach `worker.on('error', (error) => ...)` to observe infrastructure and
-lifecycle failures outside your processor code. Both TypeScript packages tag
-emitted `Error` objects with a `context` field (and `jobId` or `queue` /
-`consecutiveErrors` where relevant):
+```typescript
+worker.on('completed', (job, result) => console.log('Done:', job.id, result));
+worker.on('failed', (job, error) => console.error('Failed:', job.id, error.message));
+worker.on('progress', (job, progress) => console.log('Progress:', job?.id, progress));
+worker.on('stalled', (jobId, reason) => console.warn('Stalled:', jobId, reason));
+worker.on('error', (error) => console.error('Worker error:', error)); // always attach
+```
 
-| `error.context` | When it fires |
-|---|---|
-| `'pull'` | Transport error or permanent broker refusal during `PULL`/`PULLB` (also carries `queue` and `consecutiveErrors`). Retried with exponential backoff from 100 ms up to 30 s. |
-| `'heartbeat'` | Per-job `JobHeartbeat` / `JobHeartbeatB` send failed |
-| `'worker-heartbeat'` | Worker-registration `Heartbeat` send failed |
-| `'worker-register'` | `RegisterWorker` send failed |
-| `'ack'` | Broker or transport error while acknowledging a completed job (carries `jobId`) |
-| `'ack-stale'` | ACK rejected with `not found` / `not in processing` (for example after stall recovery); emitted without failing the job (carries `jobId`) |
+| Event | Callback signature | When it fires |
+| --- | --- | --- |
+| `ready` | `()` | Worker started polling |
+| `active` | `(job: Job<T>)` | Job started executing |
+| `completed` | `(job: Job<T>, result: R)` | Broker confirmed ACK for this lease generation |
+| `failed` | `(job: Job<T>, error: Error)` | Broker confirmed FAIL for this attempt |
+| `progress` | `(job: Job<T> \| null, progress: number)` | `job.updateProgress()` called |
+| `stalled` | `(jobId: string, reason: string)` | Broker detected a stall on this queue (embedded and TCP) |
+| `drained` | `()` | Queue has no remaining waiting jobs |
+| `cancelled` | `({ jobId: string, reason: string })` | `worker.cancelJob()` / `cancelAllJobs()` aborted a job |
+| `log` | `(job: Job<T>, message: string)` | `job.log()` wrote an entry |
+| `error` | `(error: Error)` | Infrastructure, transport, or listener error outside processor logic |
+| `closed` | `()` | Worker shutdown completed |
+
+- **Authoritative settlement:** `completed` and `failed` emit only after the broker confirms that exact lease generation. If the processor called `retry()`, `changeDelay()`, `moveToWait()`, `moveToDelayed()`, `moveToWaitingChildren()`, or `discard()`, no automatic ACK/FAIL or contradictory terminal event fires for the retired generation.
+- **`stalled` over TCP:** Delivered over a dedicated authenticated broker event connection that resubscribes automatically on reconnect (`skipStalledCheck: true` suppresses only this listener, not broker stall recovery). When an expired lock exhausts `maxStalls` or `attempts`, `stalled` is emitted before the terminal `failed` queue event.
+
+## Error Context and Debugging
+
+Infrastructure errors emitted on `worker.on('error', fn)` carry a `context` field (plus `jobId`, `queue`, or `consecutiveErrors` where applicable) so alerting and logs can distinguish transport glitches from stale leases:
+
+| `error.context` | Meaning |
+| --- | --- |
+| `'pull'` | Transport failure or permanent broker refusal during `PULL`/`PULLB` (includes `queue` and `consecutiveErrors`; retries with 100 ms to 30 s backoff) |
+| `'heartbeat'` | Per-job `JobHeartbeat` / `JobHeartbeatB` failed |
+| `'worker-heartbeat'` | Worker-registration `Heartbeat` failed |
+| `'worker-register'` | Initial `RegisterWorker` failed |
+| `'ack'` / `'fail'` | Transport or broker error while sending `ACK` or `FAIL` (includes `jobId`) |
+| `'ack-stale'` | `ACK` rejected as `not found` / `not in processing` after stall recovery (includes `jobId`; does not fail the job) |
 | `'ack-threshold'` | ACK batcher threshold flush failed |
-| `'completed-listener'` | A user `worker.on('completed', ...)` listener threw an error (carries `jobId`) |
-| `'fail'` | Broker or transport error while reporting `FAIL` (carries `jobId`) |
-| `'delay'` | Broker or transport error while executing `MoveToDelayed` for `DelayedError` (carries `jobId`) |
-| `'discard'` | Broker or transport error while executing an asynchronous `job.discard()` (carries `jobId`) |
+| `'completed-listener'` | A user `completed` event listener threw (includes `jobId`) |
+| `'delay'` / `'discard'` | Broker or transport error executing `DelayedError` (`MoveToDelayed`) or async `job.discard()` (includes `jobId`) |
 
-Transient broker pull refusals (rate limit exceeded, broker lock timeout, or a
-redacted `Internal server error`) are treated quietly as empty pulls without
-growing backoff and are not emitted on `'error'`. If no `'error'` listener is
-attached, pull failures never crash the process: permanent pull refusals (such
-as a wrong auth token or invalid queue name) are logged to `console.error` at
-most once per minute, while transient thrown pull errors (timeouts, lost
-connections) stay quiet. In-flight `RegisterWorker` and heartbeat rejections
-caused by `worker.close()` closing the Worker's own TCP pool are suppressed as
-expected shutdown errors.
+Transient pull refusals (rate limits, broker lock timeouts, redacted internal server errors) behave quietly as empty pulls without firing `'error'`. If no `'error'` listener is attached, permanent pull refusals log to `console.error` at most once per minute instead of crashing the process. Expected connection errors triggered by `worker.close()` tearing down its own pool are suppressed.
 
-## Where to go next
-
-| Guide | What it covers |
-|---|---|
-| [Worker](/guide/worker/) | Create a worker and process your first job |
-| [Worker Concurrency and Batch Pulling](/guide/worker/concurrency/) | Run jobs in parallel and pull them in batches |
-| [The Job Object Inside a Worker Processor](/guide/worker/job-object/) | Everything the processor receives and can do |
-| [Worker Events](/guide/worker/events/) | completed, failed, stalled and the rest |
-| [Worker Lifecycle](/guide/worker/lifecycle/) | Pause, resume and shut down without losing work |
-| [Heartbeats, Stall Detection and Lock Ownership](/guide/worker/stalls/) | Heartbeats, stall recovery and lock ownership |
-| [SandboxedWorker](/guide/worker/sandboxed/) | Experimental isolation for CPU-heavy handlers |
-| [WorkerOptions Reference](/guide/worker/options/) | Every WorkerOptions field, with defaults |
+**Next steps:** Protect in-flight work across deploys in [Reliability & Stalls](/guide/worker/reliability/), or inspect failed jobs in the [Dead Letter Queue](/guide/dlq/).

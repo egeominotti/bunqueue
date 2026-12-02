@@ -1,6 +1,6 @@
 ---
 title: 'PostgreSQL Multi-Broker Examples'
-description: 'A tested, end-to-end bunqueue example: PostgreSQL 18.6, three active brokers, multiple queues and workers, retries, DLQ, limits, events, and durable flows.'
+description: 'End-to-end executable bunqueue example: PostgreSQL 19.0, three active brokers, multiple queues and workers, retries, DLQ, shared limits, events, and durable flows.'
 head:
   - tag: meta
     attrs:
@@ -9,104 +9,98 @@ head:
 ---
 
 import { Aside, Card, CardGrid } from '@astrojs/starlight/components';
+import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">examples · postgresql · multi-broker</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Three brokers. One database. <em>Real work.</em></h1>
-  <p class="bq-hero-sub">Build a disposable PostgreSQL 18.6 cluster, run three active bunqueue brokers, and exercise the public SDK across queues, workers, events, retries, the DLQ, shared limits, and durable job graphs.</p>
+  <p class="bq-hero-sub">Launch a disposable PostgreSQL 19.0 cluster with three active bunqueue brokers and exercise queues, workers, events, retries, DLQ recovery, shared limits, and durable job graphs.</p>
 </div>
 
 <Aside type="tip" title="Every source shown here is executable">
-  The pages render the repository's actual example files, not hand-copied pseudocode. The complete
-  project is type-checked, built, and run in disposable Linux containers. The [validation
-  report](/examples/postgres-multibroker/validation/) records the exact environment, results,
-  limitations, and teardown audit.
+  These pages render the repository's real example files directly. Run the full suite in disposable Linux containers with one command, or inspect the [validation report](/examples/postgres-multibroker/validation/).
 </Aside>
 
 ## Architecture
 
-```text
-                         PostgreSQL 18.6
-                        authoritative state
-                       /         |         \
-              broker-a        broker-b        broker-c
-             producer TCP     worker TCP      observer TCP
-                 \               |               /
-                  \------ public bunqueue SDK --/
-                         multiple queues
-```
-
-All brokers use the same PostgreSQL URL and `BUNQUEUE_POSTGRES_NAMESPACE`.
-Each broker has a different, stable `BUNQUEUE_BROKER_ID`. Clients connect to a
-broker over TCP; they never connect directly to PostgreSQL.
+<ArchDiagram
+  eyebrow="multi-broker topology"
+  title="Three active brokers backed by PostgreSQL 19.0"
+  caption="All brokers share one PostgreSQL URL and BUNQUEUE_POSTGRES_NAMESPACE with unique BUNQUEUE_BROKER_ID values. Clients talk only to brokers over TCP."
+  connectors={['Authenticated TCP :6789', 'Transactional SQL + SKIP LOCKED']}
+  zones={[
+    {
+      label: 'Application Clients',
+      sub: 'Public bunqueue SDK',
+      tone: 'indigo',
+      nodes: [
+        { title: 'Producers', sub: 'Enqueue jobs, batches, and flows via broker-a' },
+        { title: 'Workers', sub: 'Pull and process across broker-b and broker-c' },
+        { title: 'Observers & QueueEvents', sub: 'Inspect counts, logs, DLQ, and events via broker-c' },
+      ],
+    },
+    {
+      label: 'Active Broker Fleet',
+      sub: 'Shared namespace, unique IDs',
+      tone: 'pink',
+      nodes: [
+        { title: 'broker-a', badge: 'TCP/HTTP', sub: 'Producer endpoint + /ready health check' },
+        { title: 'broker-b', badge: 'TCP/HTTP', sub: 'Worker endpoint + fenced leases' },
+        { title: 'broker-c', badge: 'TCP/HTTP', sub: 'Worker & observer endpoint' },
+      ],
+    },
+    {
+      label: 'Authoritative Store',
+      sub: 'Single source of truth',
+      tone: 'emerald',
+      nodes: [
+        { title: 'PostgreSQL 19.0', badge: 'postgres:19.0-alpine', highlight: true, sub: 'Authoritative jobs, leases, limits, DLQ, flows, and durable events' },
+      ],
+    },
+  ]}
+/>
 
 ## Follow the example
 
 <CardGrid>
   <Card title="1. Docker topology" icon="seti:docker">
-    [Build PostgreSQL and three brokers, understand every environment variable, and tear the whole
-    project down.](/examples/postgres-multibroker/docker/)
+    [Build PostgreSQL 19.0 and three brokers, review every environment variable, and run clean teardown.](/examples/postgres-multibroker/docker/)
   </Card>
   <Card title="2. N queues and workers" icon="seti:typescript">
-    [Route producers, workers, and QueueEvents through different brokers while preserving one queue
-    state.](/examples/postgres-multibroker/queues-workers/)
+    [Route producers, workers, and QueueEvents through different brokers while sharing one queue state.](/examples/postgres-multibroker/queues-workers/)
   </Card>
   <Card title="3. Reliability controls" icon="seti:lock">
-    [Exercise custom-ID idempotency, pause/resume, shared limits, retries, DLQ inspection, and
-    operator retry.](/examples/postgres-multibroker/reliability/)
+    [Verify custom-ID idempotency, global pause, shared limits, retries, DLQ inspection, and operator replay.](/examples/postgres-multibroker/reliability/)
   </Card>
   <Card title="4. Durable flows" icon="random">
-    [Run a three-level FlowProducer graph across three queues and verify dependency ordering and
-    durable results.](/examples/postgres-multibroker/flows/)
+    [Execute a three-level FlowProducer graph across three queues and verify ordering and results.](/examples/postgres-multibroker/flows/)
   </Card>
   <Card title="5. Production operations" icon="seti:config">
-    [Scale to N brokers safely, budget connections, route traffic, monitor readiness, secure the
-    deployment, and coordinate upgrades.](/examples/postgres-multibroker/operations/)
+    [Scale to N brokers safely, budget database connections, route traffic, secure TLS, and plan upgrades.](/examples/postgres-multibroker/operations/)
   </Card>
   <Card title="6. Engineering report" icon="approve-check-circle">
-    [Read the exact test matrix, measured functional timings, cleanup proof, findings, and honest
-    exclusions.](/examples/postgres-multibroker/validation/)
+    [Review the recorded functional test matrix, cleanup proof, findings, and coverage boundaries.](/examples/postgres-multibroker/validation/)
   </Card>
 </CardGrid>
 
 ## One-command verification
 
-From the repository root:
+Run from the repository root with Docker running:
 
 ```bash
 ./examples/postgres-multibroker/verify.sh
 ```
 
-The script creates a unique Compose project, runs each scenario separately with
-a 60-second deadline, and installs an exit trap before creating infrastructure.
-Success, failure, timeout, `SIGINT`, and `SIGTERM` all run ordered, independent
-resource and local-image removal attempts. Invalid project overrides are
-rejected before Docker is called.
+The script creates a unique Compose project, runs every scenario under a 60-second deadline, and tears down all containers, volumes, networks, and local images on exit (including errors, timeouts, `SIGINT`, and `SIGTERM`).
 
-## What “N brokers” means
+## Fleet invariants
 
-The included topology uses three brokers because it is large enough to prove
-cross-broker behavior without hiding identities behind a load balancer. The
-same invariants apply to any supported fleet size:
+| Setting | Fleet rule |
+| --- | --- |
+| PostgreSQL URL | Same primary database or HA endpoint |
+| Namespace | Same for shared queues; different to isolate environments |
+| Broker ID | Unique and stable per active broker process (never use static `--scale`) |
+| Connection pool | Budget `brokers * poolSize` plus migrations and failover headroom |
+| bunqueue version | Identical version across all active brokers |
 
-| Setting          | Across the fleet                                                |
-| ---------------- | --------------------------------------------------------------- |
-| PostgreSQL URL   | Same authoritative database                                     |
-| Namespace        | Same for shared queues; different to isolate environments       |
-| Broker ID        | Unique and stable per active broker process                     |
-| TCP/HTTP ports   | May be identical inside separate containers                     |
-| PostgreSQL pool  | Budget `brokers × poolSize`, plus operational headroom          |
-| bunqueue version | Keep identical; mixed-version schema operation is not supported |
-
-Compose cannot safely scale one service definition when it contains one static
-broker ID. Declare instances explicitly, as this example does, or derive the ID
-from a stable orchestrator identity such as a Kubernetes Pod name.
-
-## Scope
-
-This is a functional correctness example, not a benchmark. It proves real
-PostgreSQL persistence and multi-broker SDK behavior. It does not claim a
-production capacity number, test PostgreSQL primary failover, or replace the
-repository's deeper crash, lease-fencing, contention, and model campaigns.
-
-Next: [build the Docker topology](/examples/postgres-multibroker/docker/).
+This is a functional correctness guide, not a throughput benchmark or PostgreSQL primary-failover certification. Next: [build the Docker topology](/examples/postgres-multibroker/docker/).

@@ -188,15 +188,13 @@ Curated same-site links must target canonical HTML, with one exact resource
 exception for `https://bunqueue.dev/llms-full.txt`, whose generated content is
 validated first. Other text resources, query variants, and noncanonical paths
 remain invalid.
-Shared documentation navigation, reading styles and homepage onboarding live in
-`docs/src/components/` and `docs/src/styles/`, including the simulated hero
-queue in `home/HomeLedger.astro`, the Docker variant selector in
-`home/HomeDockerQuickstart.astro`, the bunqueue Academy video course in
-`home/HomeAcademy.astro` (episodes declared in `docs/src/data/academy.ts`, played
-through `academy/AcademyPlayer.astro` and the click-to-load `VideoPlayer.astro`),
-the web dashboard introduction in
-`home/HomeDashboard.astro` and the public-project list in
-`home/HomeUsedBy.astro`; see
+Shared documentation navigation (`docs/src/lib/siteNav.ts`), reading/table
+styles, unified 2D diagram primitives (`docs/src/components/diagrams/`), and
+the full-width homepage (`docs/src/components/home/HomeHero.astro`,
+`HomeTopShowcase.astro`, `HomeBento*.astro`, `HomeInstaller.astro`,
+`HomeDockerQuickstart.astro`, and `HomeTrustFooter.astro`, plus bunqueue Academy
+episodes in `docs/src/data/academy.ts` played through `VideoPlayer.astro`) live
+in `docs/src/components/` and `docs/src/styles/`; see
 [Documentation Tooling](./features/documentation-tooling.md).
 
 The Queue query split (`client/queue/operations/query.ts`, `queryStates.ts`, and

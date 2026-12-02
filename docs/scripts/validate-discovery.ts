@@ -106,6 +106,43 @@ if (/<Code\b[^>]*\bcode=\{[A-Za-z_$][\w$]*\}/s.test(llmsFull)) {
   failures.push('llms-full.txt contains an unresolved executable-example Code component');
 }
 
+const RAW_JSX_COMPONENT =
+  /<(?:TldrCard|DecisionGrid|DiagramFrame|ArchDiagram|FlowDiagram|StateDiagram|SequenceDiagram|MetricBars|FirstJobCode|GuideEpisode)\b/;
+
+function findRawJsxLeak(markdown: string): string | null {
+  let fence: { marker: string; length: number } | null = null;
+  for (const line of markdown.split('\n')) {
+    const m = /^\s*(?:>\s?)*\s*(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (m && m[1][0] === fence.marker && m[1].length >= fence.length && !m[2].trim())
+        fence = null;
+      continue;
+    }
+    if (m) {
+      fence = { marker: m[1][0], length: m[1].length };
+      continue;
+    }
+    const leak = RAW_JSX_COMPONENT.exec(line);
+    if (leak) return leak[0];
+  }
+  return null;
+}
+
+const llmsLeak = findRawJsxLeak(llmsFull);
+if (llmsLeak) {
+  failures.push(`llms-full.txt contains raw docs component JSX (${llmsLeak})`);
+}
+
+const builtMdFiles = (await walk(DIST_ROOT)).filter((file) => file.endsWith('.md'));
+for (const mdFile of builtMdFiles) {
+  const mdLeak = findRawJsxLeak(await readFile(mdFile, 'utf8'));
+  if (mdLeak) {
+    failures.push(
+      `${asPosix(relative(DIST_ROOT, mdFile))} contains raw docs component JSX (${mdLeak})`
+    );
+  }
+}
+
 const curated = await readFile(join(DOCS_ROOT, 'public/llms.txt'), 'utf8');
 const curatedInternalUrls = [...curated.matchAll(/https:\/\/bunqueue\.dev(?:\/[^\s)>\]]*)?/g)].map(
   (match) => match[0].replace(/#.*$/, '')

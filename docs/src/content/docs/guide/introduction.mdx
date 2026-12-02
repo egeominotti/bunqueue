@@ -1,6 +1,6 @@
 ---
-title: 'Introduction: A Free Job Queue for Your Language'
-description: 'Use bunqueue from Node.js, Deno, Python, PHP, Go, Rust, Elixir or Bun. The free, MIT-licensed server runs on Bun; your application keeps its runtime.'
+title: 'Core Concepts & Overview: How bunqueue Works'
+description: 'Understand bunqueue core concepts, deployment topologies (embedded, SQLite broker, PostgreSQL 16-19 multi-broker), interactive job lifecycle, and built-in features.'
 head:
   - tag: meta
     attrs:
@@ -8,348 +8,107 @@ head:
       content: https://bunqueue.dev/og/guide/introduction.png
 ---
 
-import { Tabs, TabItem } from '@astrojs/starlight/components';
 import GuideEpisode from '@components/academy/GuideEpisode.astro';
+import TldrCard from '@components/diagrams/TldrCard.astro';
+import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
+import TopologyExplorer from '@components/examples/TopologyExplorer.astro';
+import JobJourney from '@components/examples/JobJourney.astro';
 
 <div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">guide · introduction</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">A job queue for <em>your language.</em></h1>
-  <p class="bq-hero-sub">bunqueue is a free, MIT-licensed job queue for Node.js, Deno, Python, PHP, Go, Rust, Elixir and Bun. The name comes from the core engine, which runs on Bun. Your application and workers use their own runtime through an official client.</p>
+  <span class="bq-eyebrow">guide · core concepts</span>
+  <h1 class="bq-hero-h1 bq-bench-h1">Core concepts and <em>architecture.</em></h1>
+  <p class="bq-hero-sub">bunqueue is a free, MIT-licensed job queue with a Bun-powered engine and official SDKs for TypeScript, Python, PHP, Go, Rust, and Elixir. Start in-process with zero infrastructure and scale to a multi-broker PostgreSQL fleet without rewriting your queue code.</p>
 </div>
+
+<TldrCard
+  title="Mental model in 30 seconds"
+  items={[
+    'Producers push typed JSON jobs onto named Queues; Workers pull jobs with heartbeats, retries, and lease fencing.',
+    'Run embedded inside a Bun process (memory or SQLite), as one standalone SQLite broker, or as N active brokers sharing PostgreSQL 16-19 (19.0 recommended).',
+    'One MIT package includes priorities, delays, cron, DLQ, job groups, FlowProducer, Workflow Engine, and 79 primary MCP tools with no Redis required.',
+  ]}
+/>
 
 <GuideEpisode number={0} />
 
-A job queue lets your app hand off slow work (sending emails, processing images, calling APIs) to run in the background instead of blocking a request.
+## The mental model
 
-Choose the setup that matches your application:
+A job queue decouples slow or unreliable work (sending emails, transcoding media, charging cards, running AI agents) from user-facing requests. Your application adds a job to a named `Queue` and returns immediately; one or more `Worker` instances pull that job, run your handler, report progress, and acknowledge completion or retry on failure.
 
-- **Node.js, Deno, Python, PHP, Go, Rust or Elixir:** run the included bunqueue server, install your language's client, then connect it to the server. Bun is required on the server, not in your application. Follow the [server and client setup](/#quickstart).
-- **Bun:** use the server in the same way, or run the queue and worker together with `embedded: true`. Follow the [embedded quickstart](/guide/quickstart/).
+bunqueue keeps the **same Queue and Worker API** whether the engine lives inside your Bun process or runs as a standalone server reachable over TCP from any language. Its API is intentionally compatible with BullMQ so existing teams can switch without learning a new model.
 
-Both options are free and include the queue features. No account, paid plan or Redis service is required. Use memory for ephemeral jobs, SQLite for one-process persistence, or PostgreSQL for several active brokers.
+## Choose your deployment topology
 
-## See it in 10 lines
+Explore how producers, brokers, workers, and storage fit together across bunqueue's three deployment modes:
 
-<Tabs syncKey="lang">
-<TabItem label="Bun">
+<TopologyExplorer />
 
-```typescript
-import { Queue, Worker } from 'bunqueue/client';
+| Topology | Storage | Broker scaling | Best for |
+| --- | --- | --- | --- |
+| **Embedded (Bun only)** | In-memory or one-file SQLite (`dataPath`) | Single process | Monoliths, CLI tools, scripts, single-node apps |
+| **Single-broker server** | In-memory or SQLite (`--data-path`) | 1 broker, N workers | Multi-service apps, polyglot teams, zero-Redis ops |
+| **Multi-broker server** | PostgreSQL 16-19 (19.0 recommended) | N active brokers, N workers | High-availability broker fleets with shared transactional state |
 
-const storage = { embedded: true, dataPath: './data/bunq.db' } as const;
-const queue = new Queue<{ to: string }>('emails', storage);
+See [Storage Backends](/guide/databases/) for durability guarantees, backup models, and sizing guidance.
 
-const worker = new Worker<{ to: string }>(
-  'emails',
-  async (job) => {
-    console.log('Sending to', job.data.to);
-    return { sent: true };
-  },
-  storage
-);
+## Follow a job through its lifecycle
 
-await queue.add('welcome', { to: 'user@example.com' });
-```
+Every job moves through a deterministic state machine. Step through the three common paths below to see how bunqueue handles success, transient failures with exponential backoff, and dead letter routing:
 
-Run it with `bun run app.ts`. No server: the queue runs embedded in your process.
+<JobJourney />
 
-</TabItem>
-<TabItem label="Node.js / Deno">
+- **Scheduling states:** jobs enter `waiting`, `prioritized` (higher priority runs first), `delayed` (wait until due time), or `waiting-children` (waiting on flow dependencies).
+- **Active execution:** a worker claims the job under a lease and sends periodic heartbeats. If a worker crashes, stall detection reclaims and requeues the job automatically. See [Worker Reliability](/guide/worker/reliability/).
+- **Completion or DLQ:** successful jobs store their return value (or delete immediately with `removeOnComplete: true`). Jobs that exhaust retries or hit an unrecoverable error land in the [Dead Letter Queue](/guide/dlq/) for inspection, filtering, or replay.
 
-```typescript
-import { Queue, Worker } from 'bunqueue-client';
+## Built-in capabilities
 
-const storage = { embedded: false } as const;
-const queue = new Queue<{ to: string }>('emails', storage);
+Everything below is included under the MIT license with no paid tier or Redis service:
 
-const worker = new Worker<{ to: string }>(
-  'emails',
-  async (job) => {
-    console.log('Sending to', job.data.to);
-    return { sent: true };
-  },
-  storage
-);
+| Capability | What it gives you | Learn more |
+| --- | --- | --- |
+| **Queues & Job Groups** | Priorities, delays, LIFO, deduplication, per-group FIFO fairness, and queue-wide limits | [Queue Guide](/guide/queue/), [Job Groups](/guide/queue/groups/) |
+| **Workers & Reliability** | Concurrency, native processor batching, heartbeats, stall recovery, and cooperative cancellation | [Worker Guide](/guide/worker/), [Errors & Retries](/guide/worker/errors/) |
+| **Cron & Schedulers** | Native Bun cron expressions, timezones, and fixed intervals persisted across restarts | [Cron Guide](/guide/cron/) |
+| **Dead Letter Queue** | Failure reasons, filtered inspection, auto-retry schedules, and expiration policies | [DLQ Guide](/guide/dlq/) |
+| **FlowProducer** | Atomic parent-child DAGs across queues with explicit child failure policies | [Flow Guide](/guide/flow/) |
+| **Workflow Engine** | Multi-step durable orchestration with branching, parallel steps, saga rollback, and `waitFor` approvals | [Workflow Engine](/guide/workflow/) |
+| **AI Agent MCP Server** | Native Model Context Protocol server with **79 primary MCP tools** (82 total with optional workflow tools) | [MCP Server](/guide/mcp/) |
+| **Six Client SDKs** | Shared TCP protocol for TypeScript (Node.js, Deno, Bun), Python, PHP, Go, Rust, and Elixir | [SDK Guide](/guide/sdks/) |
 
-await queue.add('welcome', { to: 'user@example.com' });
-```
-
-
-
-
-
-Start the server once (`bunx bunqueue start`), then run the file with
-`node --experimental-strip-types app.ts` (Node 22+) or `deno run -A app.ts`.
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-from bunqueue import Queue, Worker
-
-queue = Queue("emails")
-queue.add("welcome", {"to": "user@example.com"})
-
-def process(job):
-    print("Sending to", job.data["to"])
-    return {"sent": True}
-
-Worker("emails", process).run()
-```
-
-Start the server once (`bunx bunqueue start`), then `python app.py`.
-
-</TabItem>
-<TabItem label="PHP">
-
-```php
-use Bunqueue\Queue;
-use Bunqueue\Worker;
-
-$queue = new Queue('emails');
-$queue->add('welcome', ['to' => 'user@example.com']);
-
-$worker = new Worker('emails', function (Bunqueue\Job $job) {
-    return ['sent' => true];
-});
-$worker->run();
-```
-
-Start the server once (`bunx bunqueue start`), then `php worker.php`.
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-queue := bunqueue.NewQueue("emails", bunqueue.Options{})
-defer queue.Close()
-queue.Add("welcome", map[string]any{"to": "user@example.com"}, nil)
-
-worker := bunqueue.NewWorker("emails", func(job *bunqueue.Job) (any, error) {
-    return map[string]any{"sent": true}, nil
-}, bunqueue.WorkerOptions{})
-worker.Run()
-```
-
-Start the server once (`bunx bunqueue start`), then `go run .`.
-
-</TabItem>
-<TabItem label="Rust">
-
-```rust
-use bunqueue_client::{ConnectionOptions, JobOptions, Queue, Value, Worker, WorkerOptions};
-
-let queue = Queue::new("emails", ConnectionOptions::default());
-let data = Value::Map(vec![(Value::from("to"), Value::from("user@example.com"))]);
-queue.add("welcome", data, JobOptions::default())?;
-
-let worker = Worker::new("emails", |_job| Ok(Value::from(true)), WorkerOptions::default());
-worker.run()?;
-```
-
-Start the server once (`bunx bunqueue start`), then `cargo run`.
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-queue = Bunqueue.queue("emails")
-{:ok, _job} = Bunqueue.Queue.add(queue, "welcome", %{to: "user@example.com"})
-
-worker =
-  Bunqueue.Worker.new("emails", fn _job ->
-    {:ok, %{sent: true}}
-  end)
-
-Bunqueue.Worker.run(worker)
-```
-
-Start the server once (`bunx bunqueue start`), then `mix run app.exs`.
-
-</TabItem>
-</Tabs>
-
-That is a complete, working queue. The [Quick Start](/guide/quickstart/) walks through it step by step.
-
-## Why bunqueue?
-
-- **Zero external infrastructure.** Add `dataPath` for one-file SQLite persistence, or omit it for memory-only queues. No Redis, no separate broker, and only one runtime dependency.
-- **Multi-broker when needed.** PostgreSQL 16–19 coordinates independent standalone servers with transactional claims and fenced leases; 19.0 is recommended.
-- **Native Bun.** Local persistence uses `bun:sqlite`; PostgreSQL uses Bun's built-in `SQL` client directly, with no ORM or third-party database driver.
-- **Familiar API.** If you know BullMQ, you already know most of bunqueue.
-- **Production features.** Retries with backoff (automatic waiting between retry attempts), a dead letter queue (a holding area for jobs that keep failing), cron scheduling, rate limiting, stall detection, and S3 backups.
-- **AI-agent ready.** A built-in MCP server with 79 primary tools (82 total with optional workflow tools) lets agents like Claude add jobs, manage crons, and monitor queues via natural language.
-
-## Two ways to run it
-
-| Comparison | Embedded                                 | Server                                          |
-| ------------------ | ---------------------------------------- | ----------------------------------------------- |
-| **What it is**     | A library inside your process            | A standalone `bunqueue` process                 |
-| **Best for**       | Single-process apps, scripts, serverless | Multiple services sharing one queue             |
-| **Setup**          | Pass `embedded: true`                    | Run `bunqueue start`, then connect              |
-| **Persistence**    | Memory or SQLite via `dataPath`          | Memory/SQLite, or PostgreSQL via URL            |
-| **Broker scaling** | One process                              | One SQLite broker or several PostgreSQL brokers |
-
-**Embedded mode** means the queue lives inside your app, like using SQLite instead of Postgres:
-
-```typescript
-import { Queue, Worker } from 'bunqueue/client';
-
-// Queue and Worker must use the same embedded storage configuration.
-const storage = { embedded: true, dataPath: './data/bunq.db' } as const;
-const queue = new Queue('tasks', storage);
-const worker = new Worker(
-  'tasks',
-  async (job) => {
-    /* ... */
-  },
-  storage
-);
-```
-
-**Server mode** runs bunqueue as a standalone service, and any number of apps connect to it over TCP. Use SQLite for one broker:
-
-```bash
-bunqueue start --data-path ./data/queue.db
-```
-
-Or point independent servers at the same PostgreSQL namespace, with a unique broker ID for each process:
-
-```bash
-BUNQUEUE_POSTGRES_URL='postgres://bunqueue:secret@postgres:5432/bunqueue' \
-BUNQUEUE_POSTGRES_NAMESPACE=production \
-BUNQUEUE_BROKER_ID=broker-a \
-bunqueue start
-```
-
-See [Storage backends](/guide/databases/) before choosing a production topology.
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-```typescript
-// No embedded option = connects to localhost:6789
-const queue = new Queue('tasks');
-const worker = new Worker('tasks', async (job) => {
-  /* ... */
-});
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-// No embedded option = connects to localhost:6789
-const queue = new Queue('tasks');
-const worker = new Worker('tasks', async (job) => {
-  /* ... */
-});
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-from bunqueue import Queue, Worker
-
-queue = Queue("tasks")  # connects to localhost:6789
-
-def process(job):
-    ...
-
-Worker("tasks", process).run()
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-```php
-use Bunqueue\Queue;
-use Bunqueue\Worker;
-
-$queue = new Queue('tasks'); // connects to localhost:6789
-$worker = new Worker('tasks', function (Bunqueue\Job $job) {
-    // ...
-});
-$worker->run();
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-queue := bunqueue.NewQueue("tasks", bunqueue.Options{}) // localhost:6789
-
-worker := bunqueue.NewWorker("tasks", func(job *bunqueue.Job) (any, error) {
-    // ...
-    return nil, nil
-}, bunqueue.WorkerOptions{})
-worker.Run()
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-```rust
-use bunqueue_client::{ConnectionOptions, Queue, Value, Worker, WorkerOptions};
-
-let queue = Queue::new("tasks", ConnectionOptions::default()); // localhost:6789
-let worker = Worker::new("tasks", |_job| Ok(Value::Nil), WorkerOptions::default());
-worker.run()?;
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-queue = Bunqueue.queue("tasks")  # connects to localhost:6789
-
-worker = Bunqueue.Worker.new("tasks", fn _job -> {:ok, %{}} end)
-Bunqueue.Worker.run(worker)
-```
-
-</TabItem>
-</Tabs>
-
-Server mode also supports clients in other runtimes: Node.js, Deno, Python, PHP, Go, Rust, Elixir, and Cloudflare Workers via the [client SDKs](/guide/sdks/).
-
-## Compared to BullMQ
-
-| Feature                               | bunqueue       | BullMQ       |
-| ------------------------------------- | -------------- | ------------ |
-| Runtime                               | Bun            | Node.js      |
-| Storage                               | Memory/SQLite; optional PostgreSQL | Redis        |
-| External deps                         | None by default; PostgreSQL when selected | Redis server |
-| Priorities, delays, retries, cron     | Yes            | Yes          |
-| Rate limiting, stall detection, flows | Yes            | Yes          |
-| Pro-style groups and processor batches | Yes            | Pro package  |
-| Pro telemetry / NestJS integration     | No             | Pro package  |
-| Advanced DLQ (auto-retry, filters)    | Yes            | Basic        |
-| S3 backups                            | SQLite mode    | No           |
-| MCP server for AI agents              | Yes (79 primary tools, 82 total with optional workflow tools) | No           |
-| Built-in workflow engine              | Yes            | No           |
-
-Migrating? The API is intentionally close to BullMQ, see the [migration guide](/guide/migration/).
-
-## Beyond jobs: workflows
-
-For multi-step processes (validate an order, charge, notify, ship) bunqueue ships a workflow engine with retries, parallel steps, branching, rollback on failure, and human-in-the-loop signals:
-
-```typescript
-import { Workflow, Engine } from 'bunqueue/workflow';
-
-const flow = new Workflow('order')
-  .step('validate', async (ctx) => ({ ok: true }))
-  .step('charge', async (ctx) => ({ txId: 'tx_123' }), { retry: 3 })
-  .waitFor('approval')
-  .step('ship', async (ctx) => ({ shipped: true }));
-```
-
-No Temporal, no extra service. See the [Workflow Engine guide](/guide/workflow/).
+Evaluating bunqueue against BullMQ? Read the honest feature breakdown and pinned-core benchmarks in [bunqueue vs BullMQ](/guide/comparison/), or jump straight to the [BullMQ Migration Guide](/guide/migration/).
 
 ## Next steps
 
-- [Quick Start](/guide/quickstart/), run your first job in about a minute
-- [Installation](/guide/installation/), every install option, including Docker and standalone binaries
-- [Server Mode](/guide/server/), run bunqueue as a standalone service
-- [MCP Server](/guide/mcp/), connect AI agents to your queues
+<DecisionGrid
+  columns={3}
+  cards={[
+    {
+      badge: '1 minute',
+      title: 'Quick Start',
+      summary: 'Install bunqueue and process your first job in embedded or server mode.',
+      bestFor: 'Getting hands-on immediately',
+      href: '/guide/quickstart/',
+      cta: 'Run your first job',
+      tone: 'pink',
+    },
+    {
+      badge: 'Setup',
+      title: 'Installation',
+      summary: 'Standalone binaries, systemd, Homebrew, Scoop, Winget, Docker images, and client SDKs.',
+      bestFor: 'Picking the right package or container',
+      href: '/guide/installation/',
+      cta: 'View install options',
+      tone: 'indigo',
+    },
+    {
+      badge: 'Architecture',
+      title: 'Running the Server',
+      summary: 'Configure TCP/HTTP listeners, auth tokens, TLS, and SQLite or PostgreSQL storage.',
+      bestFor: 'Multi-process and polyglot teams',
+      href: '/guide/server/',
+      cta: 'Configure the server',
+      tone: 'emerald',
+    },
+  ]}
+/>

@@ -12,7 +12,8 @@ head:
       content: "bun workflow tutorial, saga example typescript, workflow quickstart, compensate handler, multi-step job example, waitForCompletion"
 ---
 
-import WorkflowIsoPipeline from '@components/workflow/WorkflowIsoPipeline.astro';
+import TldrCard from '@components/diagrams/TldrCard.astro';
+import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · workflow engine</span>
@@ -20,7 +21,40 @@ import WorkflowIsoPipeline from '@components/workflow/WorkflowIsoPipeline.astro'
   <p class="bq-hero-sub">Three typed steps, one rollback handler, zero external servers to boot. Run it, break it on purpose, and inspect the exact durable state recorded by the engine.</p>
 </div>
 
-<WorkflowIsoPipeline />
+<TldrCard
+  title="What you will build"
+  items={[
+    'A three-step order pipeline (validate -> charge -> confirm) with inferred TypeScript types across ctx.steps.',
+    'Idempotent external calls using ctx.idempotencyKey and caller-side StartOptions.idempotencyKey deduplication.',
+    'Automatic saga rollback: break confirm on purpose and verify charge refunds itself cleanly.',
+  ]}
+/>
+
+<FlowDiagram
+  eyebrow="Quick Start Pipeline"
+  title="Order workflow with automatic rollback"
+  caption="Each step persists its return value before advancing. If confirm fails, the engine walks the journal backwards and runs charge's compensate handler."
+  steps={[
+    { step: '01', title: 'validate', sub: 'Check order input; fail fast via NonRetryableError', tag: 'retry: 1', tone: 'indigo' },
+    { step: '02', title: 'charge', sub: 'Call payments.charge with ctx.idempotencyKey', tag: 'compensatable', tone: 'pink' },
+    { step: '03', title: 'confirm', sub: 'Send order confirmation email', tag: 'final step', tone: 'emerald' },
+  ]}
+  branchesTitle="Outcomes"
+  branches={[
+    {
+      condition: 'All steps succeed',
+      target: 'state: completed',
+      sub: 'waitForCompletion() resolves with typed outputs under final.steps.',
+      tone: 'emerald',
+    },
+    {
+      condition: 'confirm throws',
+      target: 'charge.compensate -> refund',
+      sub: 'Reconciles via ctx.forwardIdempotencyKey, sets rollbackStatus: completed and state: failed.',
+      tone: 'rose',
+    },
+  ]}
+/>
 
 Install `bunqueue` in any Bun project:
 
@@ -30,7 +64,7 @@ bun add bunqueue
 
 ## 1. Define the workflow
 
-Each `.step()` declares a name, a handler, and optional retry/timeout/compensation settings. Every handler's return type flows automatically into `ctx.steps.<name>` for downstream steps with zero manual casts:
+Each `.step()` declares a name, a handler, and optional retry, timeout, or compensation settings. Every handler's return type flows automatically into `ctx.steps.<name>` for downstream steps with zero manual casts:
 
 ```typescript
 import { Workflow, Engine, NonRetryableError } from 'bunqueue/workflow';
@@ -129,7 +163,7 @@ console.log(final.state, final.steps.confirm?.result);
 ```
 
 :::caution[Pass `dataPath` or `postgres` for durability]
-Omitting both `dataPath` and `postgres` creates an in-memory workflow store: any restart discards active runs and `recover()` finds nothing. Always configure `dataPath` (SQLite WAL) or `postgres` (PostgreSQL 16–19) outside throwaway tests.
+Omitting both `dataPath` and `postgres` creates an in-memory workflow store: any restart discards active runs and `recover()` finds nothing. Always configure `dataPath` (SQLite WAL) or `postgres` (PostgreSQL 16-19) outside throwaway tests.
 :::
 
 If you also want live lifecycle events while a run executes, attach `engine.onAny()` before calling `start()` (or `engine.subscribe(run.id, cb)` once the handle returns). Live listeners are non-replaying notifications; `waitForCompletion()` and `getExecutionAsync()` always read durable truth from storage.
@@ -148,28 +182,7 @@ failedExecution.steps.charge?.compensation?.status; // 'compensated'
 
 Two distinct operational questions stay in two separate fields: **why the workflow failed** (`failureReason`), and **what the rollback did afterward** (`rollbackStatus`). Alerting on `rollbackStatus === 'stuck'` never gets drowned out by normal business failures.
 
-## 4. Switch to multi-pod PostgreSQL 16–19
-
-Your `Workflow` definition does not change when moving from a single Bun process to Kubernetes. Swap only the `Engine` options:
-
-```typescript
-const engine = new Engine({
-  embedded: false,
-  autoStart: false,
-  connection: { host: 'bunqueue.internal', port: 6789 },
-  postgres: {
-    url: process.env.DATABASE_URL!,
-    namespace: 'orders',
-  },
-});
-
-engine.register(orderFlow);
-await engine.ready(); // advisory-locked Schema v2 DDL + background wait/recovery sweepers
-```
-
-In PostgreSQL mode, use the async read/control APIs (`getExecutionAsync`, `listExecutionsAsync`, `getStatsAsync`, `waitForCompletion`, `cancel`, `getHealth`), which also work identically on SQLite for storage-agnostic services.
-
-## 5. Shut down cleanly
+## 4. Shut down cleanly
 
 ```typescript
 await engine.close();
@@ -178,8 +191,12 @@ shutdownManager(); // stops process-wide embedded timers and flushes SQLite WAL
 
 Without `shutdownManager()`, a short-lived CLI script in embedded mode stays alive because bunqueue's embedded maintenance timers are process-wide. Long-running servers call both inside their `SIGTERM` / `SIGINT` handler.
 
+:::tip[Scaling to multi-pod PostgreSQL 16-19]
+Your `orderFlow` definition does not change when moving from one Bun process to Kubernetes. Swap `dataPath` for `postgres` plus a TCP `connection`, and use the storage-agnostic async methods (`getExecutionAsync`, `listExecutionsAsync`, `getStatsAsync`, `waitForCompletion`, `cancel`). See [Multi-pod PostgreSQL architecture](/guide/workflow/durability/#multi-pod-postgresql-16-19-architecture).
+:::
+
 ## Next steps
 
 - [Steps & Control Flow](/guide/workflow/steps/): retries, custom backoff, `NonRetryableError`, Zod schemas, branching, parallel fan-out, memoised loops, and durable `.sleep()`
 - [Rollback (Saga)](/guide/workflow/rollback/): unwind order, `.pivot()`, `compensation-stuck`, cancellation, and nested child sagas
-- [Durability & Idempotency](/guide/workflow/durability/): PostgreSQL lease fencing, blackhole self-fencing, Schema v2 indexes, and rolling deployments
+- [Durability & Idempotency](/guide/workflow/durability/): PostgreSQL lease fencing, blackhole self-fencing, and rolling deployments

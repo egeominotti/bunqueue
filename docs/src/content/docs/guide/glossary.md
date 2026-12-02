@@ -1,6 +1,6 @@
 ---
-title: "bunqueue Glossary: Job Queue Terms in Plain Words"
-description: "Plain-language definitions of every bunqueue concept: job, queue, worker, DLQ, backoff, embedded mode, stall detection, and more. Each term links to its guide."
+title: 'bunqueue Glossary: Job Queue, Workflow & MCP Terms'
+description: 'Plain-language definitions of core bunqueue concepts: jobs, queues, workers, leases, DLQ, workflows, saga compensation, MCP toolsets, and storage backends.'
 head:
   - tag: meta
     attrs:
@@ -10,178 +10,113 @@ head:
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">reference · glossary</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Every job queue term, <em>defined.</em></h1>
-  <p class="bq-hero-sub">Short, plain-words definitions. Each term links to the guide that covers it in full. If a word in the docs is unfamiliar, it is explained here.</p>
+  <h1 class="bq-hero-h1 bq-bench-h1">Every bunqueue term, <em>defined.</em></h1>
+  <p class="bq-hero-sub">Short, plain-English definitions linking directly to the guide that covers each concept in depth.</p>
 </div>
 
-A **job queue** is a to-do list for your app: you add tasks now, and they run later, in order, with retries if they fail. This page defines the words bunqueue uses, grouped by topic.
-
-## The basics
+## Core queue concepts
 
 ### Job
 
-One unit of work: a name, a JSON payload, and options such as priority or delay. A job moves through states (`waiting`, `prioritized`, `delayed`, `waiting-children`, `active`, `completed`, `failed`) until it finishes or runs out of retries. See the [Queue API](/guide/queue/).
+One unit of work carrying a name, JSON payload, and options such as priority or delay. Jobs transition through `waiting`, `prioritized`, `delayed`, `waiting-children`, `active`, `completed`, and `failed`. See [Queue API](/guide/queue/).
 
 ### Queue
 
-A named list that holds jobs of one kind, for example `emails`. You add jobs to a queue, workers take them out. Each queue can be paused, drained, or rate limited on its own. See the [Queue API](/guide/queue/).
+A named list holding jobs of one kind (for example `emails`). Queues can be paused, drained, rate limited, or concurrency-capped independently. See [Queue API](/guide/queue/).
 
-### Worker
+### Worker & producer
 
-A loop that pulls jobs from a queue and runs your function on each one. You choose how many jobs it runs in parallel. See the [Worker API](/guide/worker/).
-
-### Producer
-
-Any code that adds jobs. Often just your HTTP handler calling `queue.add()`. See the [Queue API](/guide/queue/).
+A **producer** adds jobs with `queue.add()`. A **worker** pulls jobs from a queue and runs your handler with configurable concurrency. See [Worker API](/guide/worker/).
 
 ### Embedded mode vs server mode
 
-**Embedded mode** runs the whole queue inside your app's process, in memory by
-default or backed by a local SQLite file when `dataPath` is set; there is no
-server to run. **Server mode** runs bunqueue as a standalone server that many
-apps and workers connect to over TCP, using memory/SQLite for one broker or
-PostgreSQL for a broker fleet. See [Server Mode](/guide/server/) and the
-[Introduction](/guide/introduction/).
+**Embedded mode** runs the queue inside your Bun process (in memory or backed by local SQLite). **Server mode** runs bunqueue as a standalone TCP/HTTP broker shared by multiple services and polyglot SDKs, using SQLite for one broker or PostgreSQL 16-19 for a broker fleet. See [Server Mode](/guide/server/).
 
-### Ack
+### Ack & lease (lock)
 
-The confirmation a worker sends when a job is done. The `Worker` class acks for you automatically when your function returns. See the [Worker API](/guide/worker/).
+A **lease** grants temporary, fenced ownership of an active job to one worker (renewed by heartbeats). An **ack** confirms completion; `Worker` acks automatically when your handler resolves. If a lease expires, the broker requeues the job and fences stale ACKs so two generations cannot both complete it. See [Production Readiness](/guide/production/).
 
 ### Simple mode
 
-The `Bunqueue` class, a Queue and a Worker bundled into one object, with named routes and middleware. The fastest way to start. See [Simple Mode](/guide/simple-mode/).
+The `Bunqueue` class bundling a Queue, Worker, named job routes, and middleware into a single object. See [Simple Mode](/guide/simple-mode/).
 
-## When things fail
+## Reliability and failures
 
-### Retry
+### Retry & backoff
 
-Running a failed job again. bunqueue runs a job up to `attempts` times in total (default 3, so up to two retries) before giving up. See the [Worker API](/guide/worker/).
-
-### Backoff
-
-The waiting time between retries. With exponential backoff (the default) each retry waits about twice as long as the last, which stops a struggling service from being hammered; fixed backoff waits about the same time before every retry. Both add a random spread (jitter). See the [Dead Letter Queue guide](/guide/dlq/).
+Re-running a failed job up to `attempts` total tries (default `3`). **Backoff** spaces retries apart (exponential with jitter by default, or fixed) to protect struggling downstream services. See [Errors & Retries](/guide/worker/errors/).
 
 ### DLQ (Dead Letter Queue)
 
-The place where jobs go after all retries fail, with their error and stack trace kept so you can inspect and retry them by hand or on a schedule. See the [Dead Letter Queue guide](/guide/dlq/).
+The holding area for jobs that exhausted all retries, preserving their error and history for inspection or replay. See [Dead Letter Queue](/guide/dlq/).
 
-### Stall detection
+### Stall detection & heartbeat
 
-The safety net for crashed workers. A working worker sends heartbeats; if they stop, the job is taken back and re-queued so another worker can run it. See [Stall Detection](/guide/stall-detection/).
-
-### Heartbeat
-
-A small "still alive" signal a worker sends while a job runs. Missed heartbeats trigger stall detection. See [Stall Detection](/guide/stall-detection/).
-
-### Lock (lease)
-
-Temporary, fenced ownership of a job given to the worker that pulled it. While
-the lease is valid, only its holder may commit an outcome. If it expires, the
-job can be handed out again; handlers must therefore tolerate at-least-once
-execution when a stalled original is still alive. See the [Worker API](/guide/worker/).
+Workers send periodic **heartbeats** while running jobs. If heartbeats stop (process crash or blocked event loop), **stall detection** reclaims and requeues the job. See [Heartbeats, Locks & Stalls](/guide/worker/reliability/).
 
 ### Durable write
 
-A job option (`durable: true`) that makes SQLite write the job immediately
-instead of using its 10ms write buffer. It trades some SQLite throughput for no
-buffer-loss window. PostgreSQL admissions are already transactional, so the
-flag does not change server-side durability there. See the [Queue API](/guide/queue/).
-
-## Timing and ordering
-
-### Priority
-
-A number on a job; higher numbers run first within the same queue. See the [Queue API](/guide/queue/).
-
-### Delayed job
-
-A job that waits a set time before it becomes runnable. It sits in the `delayed` state, then moves to `waiting`. See the [Queue API](/guide/queue/).
-
-### Cron
-
-A schedule that adds jobs on a recurring basis, from cron expressions like
-`0 9 * * *` or plain intervals, with timezone support. Schedules survive
-restarts when SQLite or PostgreSQL persistence is configured; memory-only
-schedules do not. See [Cron Jobs](/guide/cron/).
-
-### Promote
-
-Moving a delayed job to `waiting` right now, ahead of its schedule. See the [Queue API](/guide/queue/).
-
-### Concurrency
-
-How many jobs one worker runs at the same time. A separate queue-level cap can limit active jobs across all workers. See the [Worker API](/guide/worker/) and [Rate Limiting](/guide/rate-limiting/).
-
-### Rate limiting
-
-Capping how many jobs run per time window, to protect a downstream service like an email API from overload. See [Rate Limiting](/guide/rate-limiting/).
+Setting `durable: true` on a job bypasses SQLite's ~10 ms write buffer and commits before `add()` resolves. PostgreSQL admissions are always transactional. See [Production Readiness](/guide/production/).
 
 ### Deduplication and idempotency
 
-Giving a job a custom `jobId` suppresses repeat adds while its generation is
-live. Memory/SQLite check `customIdMap` (50,000-ID default LRU) with
-authoritative `jobIndex` fallback; PostgreSQL checks database identity. This is
-separate from application idempotency for external effects. See
-[Custom-ID limits](/guide/queue/deduplication/#custom-id-limits).
+Setting a custom `jobId` suppresses duplicate enqueue calls while that job is still unfinished (before completion or DLQ). Because delivery is at-least-once, external side effects (payments, emails) still require application-level idempotency keys. See [Deduplication](/guide/queue/deduplication/#custom-id-limits).
 
-## Composing jobs
+## Scheduling, limits, and composition
 
-### Flow
+### Priority, delay, promote & cron
 
-Parent-child job dependencies: children run first, the parent runs only after all children complete. Built with `FlowProducer`. See the [Flow Producer guide](/guide/flow/).
+**Priority** runs higher-numbered jobs first. **Delayed jobs** wait until a scheduled timestamp; **promote** moves one to `waiting` immediately. **Cron** schedules enqueue recurring jobs via cron expressions or fixed intervals with timezone support. See [Cron & Schedulers](/guide/cron/).
 
-### Workflow and saga compensation
+### Concurrency & rate limiting
 
-The Workflow Engine runs multi-step processes with branching, parallel steps, loops, and waits for human approval. **Saga compensation** means each step can register an undo function, and on failure the completed steps are undone in reverse order. See the [Workflow Engine guide](/guide/workflow/).
+**Concurrency** caps parallel active jobs per worker or queue. **Rate limiting** caps job throughput per time window to protect external APIs. See [Rate Limiting](/guide/rate-limiting/).
 
-### Queue group
+### Flow (`FlowProducer`)
 
-Several queues managed as one unit, useful for tenant-per-queue setups. See [Queue Group](/guide/queue-group/).
+Parent-child job DAGs where child jobs finish before their parent becomes runnable. See [Flow Producer](/guide/flow/).
 
-### Webhook
+### Queue group & webhooks
 
-An HTTP call bunqueue makes to your URL when queue events happen, so other systems can react. See [Webhooks](/guide/webhooks/).
+A **queue group** manages related queues (such as per-tenant queues) under one namespace. **Webhooks** deliver HMAC-SHA256 signed HTTP POST notifications on job events. See [Job Groups & Namespacing](/guide/queue/groups/) and [Webhooks](/guide/webhooks/).
 
-## Control operations
+### Pause, drain, and obliterate
 
-### Pause and resume
+**Pause** stops new deliveries while active jobs finish. **Drain** removes waiting/delayed jobs. **Obliterate** deletes the queue and all its data. See [Inspect & Control Queues](/guide/queue/manage/).
 
-Pausing stops workers from receiving new jobs from a queue; jobs already running finish normally. Resume turns delivery back on. See the [Queue API](/guide/queue/).
+## Workflow Engine
 
-### Drain and obliterate
+### Workflow & execution
 
-**Drain** removes waiting and delayed jobs but lets active ones finish. **Obliterate** deletes the queue and everything in it. See the [Queue API](/guide/queue/).
+A **workflow** defines a durable multi-step process with branching, parallel steps, retries, and sleep timers. Each run creates a persisted **execution** whose completed step results are checkpointed so crashes resume instead of repeating finished steps. See [Workflow Engine](/guide/workflow/).
 
-## Under the hood
+### Saga compensation
 
-### Sharding
+An optional undo handler (`compensate`) attached to workflow steps. If a later step fails, the engine automatically runs compensations for prior completed steps in reverse order. See [Rollback (Saga)](/guide/workflow/rollback/).
 
-In memory/SQLite mode, bunqueue splits queue state across independent in-memory
-slices (one per CPU core group) so operations on different queues do not wait on
-one lock. It is automatic. PostgreSQL mode orders and locks authoritative
-database rows instead of using those delivery shards. See
-[Benchmarks](/guide/benchmarks/).
+### Signal & human approval
 
-### WAL (Write-Ahead Logging)
+A durable pause point (`waitFor`) that suspends a workflow execution until an external event or human approval signal (`engine.signal(...)`, `bunqueue top`, or MCP `signal_workflow`) resumes it with a payload. See [Human Approval](/guide/workflow/approval/).
 
-The SQLite mode bunqueue uses, which lets reads and writes happen at the same time. It creates `-wal` and `-shm` files next to the database file. See [Storage](/guide/databases/).
+## AI Agents & MCP
 
-### MessagePack
+### MCP Server (`bunqueue-mcp`)
 
-The compact binary format used on the TCP wire, smaller and faster to parse than JSON. See the [TCP Protocol](/api/tcp/).
+The bundled Model Context Protocol server exposing bunqueue queues, jobs, DLQs, crons, monitoring, and optional workflow controls to AI coding assistants (Claude, Cursor, Windsurf) over `stdio` or Streamable HTTP. See [MCP Server](/guide/mcp/).
 
-### Store-and-forward
+### Toolsets & dynamic discovery
 
-An edge pattern: a small embedded queue stores jobs on a persistent local volume,
-then forwards them to a central server when it can reach it. A network outage
-does not drop jobs while the local process and volume survive; use SQLite
-`durable: true` when losing pending buffered admissions on a crash is
-unacceptable. SQLite's typical 10 ms flush interval can be longer during
-stalls/retries. See
-[IoT & Edge](/guide/iot-edge/).
+Logical groups of MCP tools (`queues`, `jobs`, `dlq`, `cron`, `monitoring`, `workflows`, etc.). Setting `BUNQUEUE_MCP_TOOLSETS=dynamic` (or `BUNQUEUE_MCP_PROFILE=agent`) keeps the initial tool footprint small and lets agents load toolsets on demand. See [MCP Toolsets](/guide/mcp/#load-only-the-tools-the-agent-needs).
 
-:::tip[Related]
-- [Introduction](/guide/introduction/) - What bunqueue is and when to use it
-- [Quickstart](/guide/quickstart/) - Running in five minutes
-- [FAQ](/faq/) - Common questions answered
-:::
+### Confirmation guard & decision model
+
+Safety controls (`BUNQUEUE_MCP_CONFIRM=destructive`) requiring explicit confirmation before an AI agent executes destructive operations (drain, clean, obliterate, DLQ purge), optionally assisted by a lightweight intent classifier. See [Confirm Destructive Operations](/guide/mcp/#confirm-destructive-operations).
+
+## Storage and transport
+
+### Sharding, WAL, MessagePack & store-and-forward
+
+- **Sharding:** Automatic in-memory partitioning in SQLite/memory mode that reduces lock contention across queues.
+- **WAL (Write-Ahead Logging):** SQLite mode enabling concurrent reads and writes via `-wal` and `-shm` sidecar files.
+- **MessagePack:** Compact binary wire framing used over bunqueue TCP (`:6789`).
+- **Store-and-forward:** Buffering jobs in a local embedded SQLite spool on an edge host and draining to a central broker with `queue.forward()`. See [IoT & Edge](/guide/iot-edge/).

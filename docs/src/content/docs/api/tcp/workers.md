@@ -1,6 +1,6 @@
 ---
 title: 'TCP Worker and Webhook Commands'
-description: 'bunqueue TCP worker and webhook commands: register, unregister and list workers, and add, remove and list webhooks with SSRF-checked URLs.'
+description: 'bunqueue TCP worker and webhook commands: register, unregister and list workers, and add, remove, list and toggle webhooks.'
 head:
   - tag: meta
     attrs:
@@ -14,203 +14,186 @@ head:
   <p class="bq-hero-sub">Register, unregister and list workers for monitoring, and manage the webhooks that receive job event notifications.</p>
 </div>
 
-Part of the [TCP protocol reference](/api/tcp/), which describes the framing, authentication, pipelining and response format that every command on this page uses.
+Part of the [TCP protocol reference](/api/tcp/). Worker heartbeats ([`Heartbeat`](/api/tcp/monitoring/#heartbeat)) live with the monitoring commands.
 
-Worker heartbeats ([`Heartbeat`](/api/tcp/monitoring/#heartbeat)) are documented with the monitoring commands, and [`SetWebhookEnabled`](/api/tcp/jobs/#setwebhookenabled) with the job commands.
+## Command Quick Reference
+
+| Command | Key Fields | Response | Notes |
+| --- | --- | --- | --- |
+| [`RegisterWorker`](#registerworker) | `name`, `queues[]`, `concurrency?`, `workerId?`, `hostname?`, `pid?`, `startedAt?` | `{ "ok": true, "data": { "workerId", ... } }` | Tied to TCP socket; auto-unregisters on disconnect |
+| [`UnregisterWorker`](#unregisterworker) | `workerId` | `{ "ok": true, "data": { "removed": true } }` | Explicit worker deregistration |
+| [`ListWorkers`](#listworkers) | none | `{ "ok": true, "data": { "workers": [...], "stats": { ... } } }` | Active and stale (`WORKER_TIMEOUT_MS`) workers |
+| [`AddWebhook`](#addwebhook) | `url`, `events[]`, `queue?`, `secret?` | `{ "ok": true, "data": { "webhookId", ... } }` | Rejects literal localhost, private IPs, metadata hosts |
+| [`RemoveWebhook`](#removewebhook) | `webhookId` | `{ "ok": true, "data": { "removed": true } }` | Delete webhook registration |
+| [`ListWebhooks`](#listwebhooks) | none | `{ "ok": true, "data": { "webhooks": [...], "stats": { ... } } }` | Includes delivery counters and `enabled` flag |
+| [`SetWebhookEnabled`](#setwebhookenabled) | `id`, `enabled` | `{ "ok": true }` | Toggle deliveries without deleting webhook config |
 
 ## Worker Commands
 
 ### RegisterWorker
 
-Register a worker with the server for monitoring.
+Register a worker for monitoring. Registrations bind to the TCP connection and auto-unregister on socket close.
 
-**Request:**
-
-```typescript
+```json
 {
-  cmd: 'RegisterWorker',
-  name: string,
-  queues: string[],      // Queues this worker processes
-  concurrency?: number,
-  workerId?: string,     // Reuse a stable worker ID across reconnects
-  hostname?: string,
-  pid?: number,
-  startedAt?: number
+  "cmd": "RegisterWorker",
+  "name": "email-worker-1",
+  "queues": ["emails"],
+  "concurrency": 10,
+  "workerId": "worker-stable-1",
+  "hostname": "app-01",
+  "pid": 12345,
+  "startedAt": 1710000000000
 }
 ```
 
-**Response:**
-
-```typescript
+```json
 {
-  ok: true,
-  data: {
-    workerId: string,
-    name: string,
-    queues: string[],
-    concurrency: number,
-    hostname: string,    // 'unknown' when not supplied
-    pid: number,         // 0 when not supplied
-    status: 'active',
-    registeredAt: number,
-    lastSeen: number,
-    activeJobs: number,
-    processedJobs: number,
-    failedJobs: number,
-    currentJob: string | null
+  "ok": true,
+  "data": {
+    "workerId": "worker-stable-1",
+    "name": "email-worker-1",
+    "queues": ["emails"],
+    "concurrency": 10,
+    "hostname": "app-01",
+    "pid": 12345,
+    "status": "active",
+    "registeredAt": 1710000000000,
+    "lastSeen": 1710000000000,
+    "activeJobs": 0,
+    "processedJobs": 0,
+    "failedJobs": 0,
+    "currentJob": null
   }
 }
 ```
-
-The registration is tied to the TCP connection: the server auto-unregisters the worker when the connection closes.
-
----
 
 ### UnregisterWorker
 
-Remove a worker registration.
+Explicitly remove a registered worker.
 
-**Request:**
-
-```typescript
-{ cmd: 'UnregisterWorker', workerId: string }
+```json
+{ "cmd": "UnregisterWorker", "workerId": "worker-stable-1" }
 ```
 
-**Response:**
-
-```typescript
-{ ok: true, data: { removed: true } }
+```json
+{ "ok": true, "data": { "removed": true } }
 ```
-
----
 
 ### ListWorkers
 
-List all registered workers and their stats.
+List all registered workers (`status` is `"stale"` after `WORKER_TIMEOUT_MS`, default 30s without a heartbeat).
 
-**Request:**
-
-```typescript
-{
-  cmd: 'ListWorkers';
-}
+```json
+{ "cmd": "ListWorkers" }
 ```
 
-**Response:**
-
-```typescript
+```json
 {
-  ok: true,
-  data: {
-    workers: Array<{
-      id: string,
-      name: string,
-      queues: string[],
-      concurrency: number,
-      hostname: string,
-      pid: number,
-      status: 'active' | 'stale',   // stale = no heartbeat within WORKER_TIMEOUT_MS (default 30s)
-      registeredAt: number,
-      lastSeen: number,
-      activeJobs: number,
-      processedJobs: number,
-      failedJobs: number,
-      currentJob: string | null,
-      uptime: number
-    }>,
-    stats: object          // Aggregated worker stats
+  "ok": true,
+  "data": {
+    "workers": [
+      {
+        "id": "worker-stable-1",
+        "name": "email-worker-1",
+        "queues": ["emails"],
+        "concurrency": 10,
+        "hostname": "app-01",
+        "pid": 12345,
+        "status": "active",
+        "registeredAt": 1710000000000,
+        "lastSeen": 1710000010000,
+        "activeJobs": 2,
+        "processedJobs": 410,
+        "failedJobs": 1,
+        "currentJob": "019ce9d7-...",
+        "uptime": 10000
+      }
+    ],
+    "stats": { "total": 1, "active": 1 }
   }
 }
 ```
-
----
 
 ## Webhook Commands
 
 ### AddWebhook
 
-Register a webhook to receive event notifications. Registration rejects prohibited
-literal hostnames/IPs, including localhost, private IPs and cloud metadata
-endpoints. DNS resolution and redirect destinations are not validated as an
-egress policy; use trusted registrations and network egress controls.
+Register an HTTP callback for job events (`job.pushed`, `job.started`, `job.completed`, `job.failed`, `job.progress`). Registration blocks literal localhost, private IPs, and cloud metadata addresses; pair with network egress controls since DNS and redirects are not re-validated at delivery time.
 
-**Request:**
-
-```typescript
+```json
 {
-  cmd: 'AddWebhook',
-  url: string,           // Webhook URL (https required for production)
-  events: string[],      // 'job.pushed' | 'job.started' | 'job.completed' | 'job.failed' | 'job.progress'
-  queue?: string,        // Filter by queue (optional)
-  secret?: string        // Signing secret for payload verification
+  "cmd": "AddWebhook",
+  "url": "https://example.com/hooks/bunqueue",
+  "events": ["job.completed", "job.failed"],
+  "queue": "emails",
+  "secret": "whsec_abc123"
 }
 ```
 
-**Response:**
-
-```typescript
+```json
 {
-  ok: true,
-  data: {
-    webhookId: string,
-    url: string,
-    events: string[],
-    queue: string | null,
-    createdAt: number
+  "ok": true,
+  "data": {
+    "webhookId": "019ce9d7-7a10-7000-8000-4f2a9b1c3d5e",
+    "url": "https://example.com/hooks/bunqueue",
+    "events": ["job.completed", "job.failed"],
+    "queue": "emails",
+    "createdAt": 1710000000000
   }
 }
 ```
-
----
 
 ### RemoveWebhook
 
-Remove a registered webhook.
+Delete a registered webhook.
 
-**Request:**
-
-```typescript
-{ cmd: 'RemoveWebhook', webhookId: string }
+```json
+{ "cmd": "RemoveWebhook", "webhookId": "019ce9d7-7a10-7000-8000-4f2a9b1c3d5e" }
 ```
 
-**Response:**
-
-```typescript
-{ ok: true, data: { removed: true } }
+```json
+{ "ok": true, "data": { "removed": true } }
 ```
-
----
 
 ### ListWebhooks
 
-List all registered webhooks.
+List all registered webhooks with delivery statistics and `enabled` state.
 
-**Request:**
+```json
+{ "cmd": "ListWebhooks" }
+```
 
-```typescript
+```json
 {
-  cmd: 'ListWebhooks';
+  "ok": true,
+  "data": {
+    "webhooks": [
+      {
+        "id": "019ce9d7-7a10-7000-8000-4f2a9b1c3d5e",
+        "url": "https://example.com/hooks/bunqueue",
+        "events": ["job.completed", "job.failed"],
+        "queue": "emails",
+        "createdAt": 1710000000000,
+        "lastTriggered": null,
+        "successCount": 14,
+        "failureCount": 0,
+        "enabled": true
+      }
+    ],
+    "stats": { "total": 1, "enabled": 1 }
+  }
 }
 ```
 
-**Response:**
+### SetWebhookEnabled
 
-```typescript
-{
-  ok: true,
-  data: {
-    webhooks: Array<{
-      id: string,
-      url: string,
-      events: string[],
-      queue: string | null,
-      createdAt: number,
-      lastTriggered: number | null,
-      successCount: number,
-      failureCount: number,
-      enabled: boolean
-    }>,
-    stats: object
-  }
-}
+Enable or disable a webhook without deleting its configuration. Returns `{ "ok": false, "error": "Webhook not found" }` if unknown.
+
+```json
+{ "cmd": "SetWebhookEnabled", "id": "019ce9d7-7a10-7000-8000-4f2a9b1c3d5e", "enabled": false }
+```
+
+```json
+{ "ok": true }
 ```

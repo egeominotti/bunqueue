@@ -1,0 +1,208 @@
+---
+title: 'Querying, Control, Progress and Metrics'
+description: 'Read bunqueue jobs, states, and counts, pause, drain, clean, and remove jobs safely, stream progress and logs, wait for results, and query queue metrics.'
+head:
+  - tag: meta
+    attrs:
+      property: og:image
+      content: https://bunqueue.dev/og/guide/queue/manage.png
+  - tag: meta
+    attrs:
+      name: keywords
+      content: 'getJob, getJobCounts, pause queue, drain, obliterate, cleanAsync, updateProgress, waitUntilFinished, getMetrics, trimEvents'
+---
+
+import TldrCard from '@components/diagrams/TldrCard.astro';
+
+<div class="bq-wrap bq-hero">
+  <span class="bq-eyebrow">guide · queue</span>
+  <h1 class="bq-hero-h1 bq-bench-h1">Inspect, control, and <em>measure.</em></h1>
+  <p class="bq-hero-sub">Everything needed to operate a live queue from code: read job state and counts, pause or clean backlogs, track progress and logs, await job results, and read windowed throughput metrics.</p>
+</div>
+
+<TldrCard title="In 30 seconds">
+- **Prefer `*Async` methods:** synchronous helpers (`getJobs`, `pause`, `drain`, `clean`) only reflect immediate broker state in embedded mode; `*Async` variants work identically in embedded and TCP mode.
+- **Safe deletion:** `removeAsync()` deletes pending and completed jobs while refusing active or failed ones; `cleanAsync(..., 'active')` is intentionally a no-op so in-flight leases cannot leak.
+- **Request/reply and metrics:** pass `QueueEvents` to `waitJobUntilFinished()` for high-concurrency waits, and read per-minute buckets immediately with `getMetrics('completed' | 'failed')`.
+</TldrCard>
+
+## Querying Jobs and Counts
+
+Fetch individual jobs, inspect states, list pages by state, or read aggregate counts. Jobs returned by `getJob()` and `getJobsAsync()` reflect the authoritative broker generation in both embedded and TCP modes (`returnvalue`, `progress`, `attemptsMade`, `attemptsStarted`, `stalledCounter`, `priority`, timestamps, and `toJSON()` / `asJSON()`).
+
+```typescript
+// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
+// Single job and state
+const job = await queue.getJob('job-id');
+const state = await queue.getJobState('job-id');
+// 'waiting' | 'prioritized' | 'delayed' | 'active' | 'completed' | 'failed' | 'waiting-children' | 'unknown'
+
+// Counts per state and per priority
+const counts = await queue.getJobCountsAsync();
+// { waiting, prioritized, active, completed, failed, delayed, 'waiting-children', paused }
+const byPriority = await queue.getCountsPerPriorityAsync(); // Record<number, number>
+
+// Filtered lists and state shortcuts
+const failed = await queue.getJobsAsync({ state: 'failed', start: 0, end: 50 });
+const allFailed = await queue.getFailedAsync(0, -1); // exhaustive traversal
+const prioritized = await queue.getPrioritized(0, 10);
+const waitingChildren = await queue.getWaitingChildren(0, 10);
+
+// Individual state counts (async, both modes)
+const failedCount = await queue.getFailedCount();
+const prioritizedCount = await queue.getPrioritizedCount();
+// also: getWaitingCount, getActiveCount, getCompletedCount, getDelayedCount, getWaitingChildrenCount
+```
+
+:::note[State semantics worth knowing]
+- **`prioritized`:** jobs with `priority > 0` report `'prioritized'` rather than `'waiting'` (BullMQ v5 convention). Both are pullable; prioritized jobs run first.
+- **`paused`:** while a queue is paused, ready jobs are counted under `paused` instead of `waiting` or `prioritized`, returning on `resume()`. Pause state persists across restarts.
+- **`failed`:** jobs that exhaust retries move to the [Dead Letter Queue](/guide/dlq/) but remain counted as `failed` and returned by `getJob()` and `getFailedAsync()`.
+:::
+
+<details>
+<summary>Sync vs async readers and pagination bounds</summary>
+
+- **Sync vs async:** `getJobs()`, `getCountsPerPriority()`, `count()`, `isPaused()`, and `getWaiting()` / `getActive()` / `getCompleted()` / `getFailed()` / `getDelayed()` are embedded-only sync helpers (`getJobCounts()` delegates to the async path over TCP and returns a Promise). Use the `*Async` variants (`getJobsAsync`, `getJobCountsAsync`, `getCountsPerPriorityAsync`, `countAsync`, `isPausedAsync`, `getFailedAsync`, etc.) for portable code.
+- **Exhaustive reads (`end: -1`):** Supported by `getJobs`, `getJobsAsync`, all state shortcuts, `getPrioritized`, and `getWaitingChildren`. Over TCP, `end: -1` drains 1,000-row pages until complete and deduplicates IDs defensively.
+- **Default and finite bounds:** Omitting `end` in `getJobsAsync()` defaults to `100` embedded and `1000` over TCP. Finite `end` is exclusive on `getJobsAsync` and state shortcuts, except `getWaitingChildren(start, end)` which is inclusive (`(0, 10)` returns up to 11 jobs). `asc: false` reverses the deterministic `createdAt` / `jobId` order before paging. Because pagination uses numeric offsets rather than a snapshot cursor, concurrent writes can shift later pages.
+
+</details>
+
+## Queue Control
+
+Operate on the whole queue or mutate individual jobs. Always prefer the `Async` variants over TCP when subsequent code depends on the command having completed: fire-and-forget sync methods (`pause()`, `drain()`, `obliterate()`, `remove()`) return before the broker executes them and log background failures instead of throwing.
+
+```typescript
+// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
+// Queue-wide lifecycle controls
+await queue.pauseAsync(); // Stop workers from pulling
+await queue.resumeAsync(); // Resume consumption
+const drained = await queue.drainAsync(); // Delete waiting/delayed jobs, return count
+await queue.obliterateAsync(); // Delete ALL queue data, metrics, and event history
+
+// Remove a single pending or completed job
+await queue.removeAsync('job-id');
+
+// Bulk maintenance
+const cleaned = await queue.cleanAsync(3_600_000, 100, 'completed'); // older than 1h, max 100
+const promoted = await queue.promoteJobs({ count: 50 }); // delayed -> waiting
+await queue.retryJobs({ state: 'failed', count: 100 });
+await queue.retryJobs({ state: 'completed', count: 100, timestamp: Date.now() - 3_600_000 });
+const retried = await queue.retryCompletedAsync('job-id-123'); // omit ID to retry all completed
+
+// Single-job mutations (embedded and TCP)
+await queue.promoteJob('job-id');
+await queue.retryJob('job-id');
+await queue.updateJobData('job-id', { updated: true });
+await queue.changeJobDelay('job-id', 10_000);
+await queue.changeJobPriority('job-id', { priority: 20 });
+await queue.extendJobLock('job-id', token, 30_000);
+await queue.clearJobLogs('job-id', 50);
+
+// Clean shutdown
+await queue.waitUntilReady();
+await queue.disconnect(); // TCP: flushes pending auto-batched adds, then closes
+// queue.close() closes immediately (embedded flushes SQLite; TCP rejects buffered adds)
+```
+
+### Removing one job safely
+
+`removeAsync(id)` and `job.remove()` delete waiting, delayed, prioritized, `waiting-children`, and **completed** jobs (clearing payload and stored result while retaining a payload-free completion record if flow dependents need it). Calling remove on an already-absent ID resolves cleanly for idempotent cleanup.
+
+An **active** job or a **failed** (DLQ) job is never removed by `removeAsync()`: the call rejects with the current state (for example `Job cannot be cancelled: not in queue (current state: active)`). Remove failed jobs through [DLQ operations](/guide/dlq/). On PostgreSQL, a waiting job that another live job depends on is also refused until the dependent is removed.
+
+<details>
+<summary>Cleanup (`cleanAsync`) and completed-job retry internals</summary>
+
+- **Accepted `cleanAsync(grace, limit, type?)` states:** `'completed'`, `'wait'`, `'waiting'`, `'prioritized'`, `'paused'`, `'delayed'`, `'failed'`, or `'active'`. Omitting `type` cleans waiting, delayed, prioritized, and paused jobs older than `grace` ms. Passing `'active'` is always a no-op returning `[]` so in-flight leases, concurrency slots, and dedup ownership cannot leak.
+- **SQLite completed cleanup:** Queries the database directly (not just the bounded in-memory cache) in deterministic oldest-first `id` order, deleting job rows, results, and flow-failure rows in one transaction. Completed dependencies still needed by a live consumer are skipped until resolved.
+- **Retrying completed jobs:** `retryCompletedAsync()` and `retryJobs({ state: 'completed' })` clear `returnvalue`, progress, `processedOn`, and `finishedOn` and reset attempts to `0` while keeping diagnostic stacktrace/timeline history. On SQLite and PostgreSQL, the state reset and old result removal commit atomically so they survive restarts.
+- **Event journal retention:** Removing a job does not rewrite entries already logged in the queue's bounded event journal (`queue_events` / `bunqueue_events`); call `queue.trimEvents(maxLength)` to drop older journal entries sooner.
+
+</details>
+
+## Progress, Logs and Waiting
+
+Report progress and logs from either the Queue or inside a Worker processor, inspect parent/child dependency links, or block until a job finishes with its return value.
+
+```typescript
+// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
+import { QueueEvents } from 'bunqueue/client';
+
+// Progress and per-job logs
+await queue.updateJobProgress('job-id', 75);
+await queue.addJobLog('job-id', 'Step 3 completed');
+const { logs, count } = await queue.getJobLogs('job-id', 0, 100);
+
+// Flow dependency introspection
+const childValues = await queue.getChildrenValues('parent-job-id');
+const deps = await queue.getJobDependencies('job-id');
+const processed = await queue.getDependencies('parent-id', 'processed', 0, 10);
+
+// Wait for final completion or terminal failure (pass QueueEvents, or null without an event stream)
+const queueEvents = new QueueEvents('emails', {
+  embedded: false,
+  connection: { host: '127.0.0.1', port: 6789 },
+});
+await queueEvents.waitUntilReady();
+const result = await queue.waitJobUntilFinished('job-id', queueEvents, 30_000);
+```
+
+`queue.waitJobUntilFinished(id, queueEvents, ttl)` and `job.waitUntilFinished(queueEvents, ttl)` share the same implementation. A wait settles only on the job's **final** outcome: retryable failures do not end the wait (on `QueueEvents` they carry `terminal: false`). Omitting `ttl` means no timeout when `QueueEvents` is supplied, and defaults to 30 seconds when `queueEvents` is `null`; passing `ttl <= 0` disables the timeout in both cases.
+
+### Manual state transitions
+
+For custom worker loops, BullMQ-compatible state transitions require the job's active lock `token` whenever locks are enabled (jobs processed with `useLocks: false` remain movable without one):
+
+```typescript
+await queue.moveJobToCompleted('job-id', { ok: true }, token);
+await queue.moveJobToFailed('job-id', new Error('reason'), token);
+await queue.moveJobToWait('job-id', token);
+await queue.moveJobToDelayed('job-id', Date.now() + 60_000, token);
+await queue.moveJobToWaitingChildren('job-id', token);
+```
+
+<details>
+<summary>Wait resilience, removeOnComplete retention, and TCP WaitJob pool limits</summary>
+
+- **Outage resilience:** A wait rejects with `Job <id> not found` if the job was removed, drained, or obliterated. Transient rate limits, timeouts, and disconnects are retried until the client reconnects or `ttl` expires.
+- **`removeOnComplete: true` request/reply:** The broker retains results of removed-on-complete jobs in memory for 60 seconds and the latest 1,000 jobs by default (`removedResultRetentionMs` / `maxRemovedResults` in [Configuration](/guide/configuration/)), so a wait arriving right after fast completion still resolves. `getJobState()` still reports `'unknown'` and direct `GetResult` stays empty; PostgreSQL stores its own completion record.
+- **TCP `WaitJob` pool limit without `QueueEvents`:** Each pooled TCP connection holds at most 40 concurrent `WaitJob` calls (160 on the default pool of 4) so other commands keep slots free. Extra waits queue for a slot (adding latency under high concurrency) and observe failures on periodic state reads. For high-concurrency request/reply, always pass a `QueueEvents` instance: it fans out every completion and failure immediately over one event stream.
+
+</details>
+
+## Metrics and Event Trimming
+
+Inspect registered workers, read queue-scoped one-minute throughput buckets, and bound the queue's event journal. For server-wide Prometheus scraping (`/prometheus`) and JSON operational metrics (`/metrics`), see [Monitoring](/guide/monitoring/).
+
+```typescript
+// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
+const workers = await queue.getWorkers(); // Active workers on this queue
+const workerCount = await queue.getWorkersCount();
+
+const completed = await queue.getMetrics('completed', 0, 59); // newest 60 minutes
+const failed = await queue.getMetrics('failed', 0, -1); // all retained buckets
+
+const trimmed = await queue.trimEvents(1000); // keep newest 1,000 journal entries
+```
+
+`getMetrics(type, start = 0, end = -1)` is queue-scoped in embedded and TCP modes and returns:
+
+```typescript
+interface QueueMetrics {
+  meta: {
+    count: number; // Cumulative terminal jobs for this queue and type
+    prevTS: number; // Timestamp of the most recent terminal job
+    prevCount: number; // Count in its one-minute bucket
+  };
+  data: number[]; // One-minute buckets, newest first (0 = current partial minute)
+  count: number; // Total available buckets before pagination
+}
+```
+
+- `start` and `end` are inclusive bucket indexes (`0` is the current minute, `end: -1` reads through the oldest retained minute); empty minutes appear as `0`.
+- The current partial minute is included immediately, and up to **20,160 points (14 days)** are retained per queue and state while `meta.count` stays cumulative.
+- `trimEvents(maxLength)` trims only this queue's lifecycle event journal (persisted in SQLite or PostgreSQL, auto-capped at 10,000 entries per queue, ephemeral in memory-only mode) and returns the number of deleted rows (`0` on repeated calls with the same bound). `obliterateAsync()` deletes both queue metrics and the event journal.
+
+**Next steps:** Control throughput with [Rate Limiting & Concurrency](/guide/rate-limiting/), isolate tenants with [Job Groups & Namespaces](/guide/queue/groups/), or inspect terminal failures in the [Dead Letter Queue](/guide/dlq/).

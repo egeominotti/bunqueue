@@ -1,6 +1,6 @@
 ---
-title: "Dead Letter Queue: What Happens to Failed Jobs"
-description: "bunqueue keeps terminally failed jobs in a Dead Letter Queue with failure metadata. Inspect them, retry manually, and configure retention."
+title: 'Dead Letter Queue: Inspect, Retry and Retain Failed Jobs'
+description: 'Manage permanently failed jobs in the bunqueue Dead Letter Queue: inspect attempt history, filter by reason, retry manually or automatically, and bound retention.'
 head:
   - tag: meta
     attrs:
@@ -9,70 +9,64 @@ head:
   - tag: meta
     attrs:
       name: keywords
-      content: "dead letter queue bun, dlq, failed jobs, retry failed jobs, job failure history, bullmq dlq alternative, sqlite queue dlq"
+      content: 'dead letter queue, dlq, getDlqAsync, retryDlqAsync, setDlqConfigAsync, purgeDlq, autoRetry, failed jobs bun'
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 import GuideEpisode from '@components/academy/GuideEpisode.astro';
+import TldrCard from '@components/diagrams/TldrCard.astro';
+import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · dead letter queue</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Failed jobs, kept in the <em>DLQ.</em></h1>
-  <p class="bq-hero-sub">When a job runs out of retries, bunqueue can retain it in the Dead Letter Queue with the terminal error and attempt metadata, so you can inspect it and retry it deliberately.</p>
+  <p class="bq-hero-sub">When a job exhausts retries, hits max stalls, or throws UnrecoverableError, bunqueue retains it with its full attempt history so you can triage, auto-retry, or purge deliberately.</p>
 </div>
+
+<TldrCard title="In 30 seconds">
+- **On by default:** unless `removeOnFail: true` is set, terminal failures land in the queue's DLQ with error details and an ordered `AttemptRecord[]` history (default retention: 7 days, max 10,000 entries).
+- **Use `*Async` in TCP mode:** sync `getDlq()` / `getDlqStats()` only snapshot in-process embedded state; `getDlqAsync()`, `getDlqStatsAsync()`, `retryDlqAsync()`, and `purgeDlqAsync()` work identically embedded and over TCP.
+- **Manual or automatic recovery:** triage interactively with `bunqueue top --view dlq` / `retryDlqByFilterAsync()`, or enable bounded exponential `autoRetry` per queue.
+</TldrCard>
 
 <GuideEpisode number={5} />
 
-The Dead Letter Queue (DLQ) is a holding area for jobs that failed permanently,
-for example after exhausting all retry attempts. Unless `removeOnFail` is set,
-each entry keeps the original job, its terminal error, and a complete ordered
-array of `AttemptRecord` values. The history includes retryable failures before
-the terminal attempt and remains attached across automatic DLQ redeliveries.
-
-Entries are not permanent by definition: `maxAge`, `maxEntries`, an explicit
-purge, or `Queue.obliterate()` can remove them. The defaults retain entries for
-seven days and cap each queue at 10,000 entries. Capacity eviction removes the
-oldest entry and its terminal ownership/result/log data from the selected
-backend: in-memory state, SQLite, or PostgreSQL. Persistent-backend deletion is
-committed atomically with the eviction.
+<FlowDiagram
+  eyebrow="Failure Lifecycle"
+  title="From terminal failure to recovery or eviction"
+  steps={[
+    { step: '01', title: 'Terminal Failure', tag: 'DLQ trigger', sub: 'Retries exhausted, UnrecoverableError, timeout, or maxStalls reached', tone: 'rose' },
+    { step: '02', title: 'DLQ Entry Stored', tag: 'history kept', sub: 'Records job, reason, error, AttemptRecord[], and expiresAt', tone: 'amber' },
+    { step: '03', title: 'Triage or Expire', tag: 'policy', sub: 'Operator intervention, scheduled auto-retry, or retention bound', tone: 'indigo' },
+  ]}
+  branchesTitle="Resolution paths"
+  branches={[
+    { condition: 'Manual triage', target: 'retryDlq / bunqueue top', sub: 'Re-queues job as a fresh generation (clears auto-retry chain & counters)', tone: 'emerald' },
+    { condition: 'autoRetry: true', target: 'Exponential redelivery', sub: '60s maintenance loop re-queues due entries up to maxAutoRetries', tone: 'pink' },
+    { condition: 'maxAge / maxEntries / purge', target: 'Atomic eviction', sub: 'Deletes oldest or expired entries and terminal state from storage', tone: 'neutral' },
+  ]}
+  caption="Capacity eviction and expiration commit atomically in SQLite and PostgreSQL, removing both the DLQ entry and its terminal ownership/log rows."
+/>
 
 ## Quick Start
 
+List failed entries and re-queue them for another pass. For complete per-language APIs, see the [SDK Guide](/guide/sdks/).
+
 <Tabs syncKey="lang">
-<TabItem label="Bun">
+<TabItem label="TypeScript">
 
 ```typescript
+// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
 import { Queue } from 'bunqueue/client';
 
 const queue = new Queue('emails', { embedded: true });
 
-// See what failed and why
-const entries = queue.getDlq();
-for (const entry of entries) {
-  console.log(entry.job.id, entry.reason, entry.error);
-}
-
-// Put everything back in the queue for another try
-queue.retryDlq();
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-import { Queue } from 'bunqueue-client';
-
-const queue = new Queue('emails');
-
-// See what failed and why (the sync getDlq() is an embedded-only
-// snapshot and returns [] over TCP)
 const entries = await queue.getDlqAsync();
 for (const entry of entries) {
   console.log(entry.job.id, entry.reason, entry.error);
 }
 
-// Put everything back in the queue for another try
-await queue.retryDlqAsync();
+const retried = await queue.retryDlqAsync(); // re-queue all DLQ entries
 ```
 
 </TabItem>
@@ -82,13 +76,9 @@ await queue.retryDlqAsync();
 from bunqueue import Queue
 
 queue = Queue("emails")
-
-# List the dead jobs (over TCP they arrive as plain jobs,
-# without DLQ metadata like the failure reason)
-for job in queue.get_dlq():
+for job in queue.get_dlq():  # raw jobs; use HTTP /dlq for full entry metadata
     print(job["id"])
 
-# Put everything back in the queue for another try
 queue.retry_dlq()
 ```
 
@@ -99,14 +89,9 @@ queue.retry_dlq()
 use Bunqueue\Queue;
 
 $queue = new Queue('emails');
-
-// List the dead jobs (over TCP they arrive as plain jobs,
-// without DLQ metadata like the failure reason)
 foreach ($queue->getDlq() as $job) {
     echo $job['id'], PHP_EOL;
 }
-
-// Put everything back in the queue for another try
 $queue->retryDlq();
 ```
 
@@ -117,15 +102,8 @@ $queue->retryDlq();
 queue := bunqueue.NewQueue("emails", bunqueue.Options{})
 defer queue.Close()
 
-// List the dead jobs (over TCP they arrive as plain jobs,
-// without DLQ metadata like the failure reason)
-jobs, err := queue.GetDlq(0)
-for _, job := range jobs {
-    fmt.Println(job["id"])
-}
-
-// Put everything back in the queue for another try
-_, err = queue.RetryDlq("", 0)
+jobs, _ := queue.GetDlq(0) // 0 = server default bound
+_, _ = queue.RetryDlq("", 0)
 ```
 
 </TabItem>
@@ -135,16 +113,7 @@ _, err = queue.RetryDlq("", 0)
 use bunqueue_client::{ConnectionOptions, Queue};
 
 let queue = Queue::new("emails", ConnectionOptions::default());
-
-// List the dead jobs (over TCP they arrive as plain jobs,
-// without DLQ metadata like the failure reason)
 let jobs = queue.get_dlq(None)?;
-println!("{} dead jobs", jobs.len());
-for job in &jobs {
-    println!("{job:?}");
-}
-
-// Put everything back in the queue for another try
 queue.retry_dlq(None, None)?;
 ```
 
@@ -153,45 +122,161 @@ queue.retry_dlq(None, None)?;
 
 ```elixir
 queue = Bunqueue.queue("emails")
-
-# List the dead jobs (over TCP they arrive as plain jobs,
-# without DLQ metadata like the failure reason)
 {:ok, jobs} = Bunqueue.Queue.dlq(queue)
-for job <- jobs, do: IO.puts(job["id"])
-
-# Put everything back in the queue for another try
 {:ok, _count} = Bunqueue.Queue.retry_dlq(queue)
 ```
 
 </TabItem>
 </Tabs>
 
-From the CLI, against a running server:
+## Inspecting and Filtering DLQ Jobs
 
-```bash
-bunqueue dlq list emails
-bunqueue dlq retry emails
-bunqueue dlq purge emails
+TypeScript `getDlqAsync(filter?)` and `getDlqStatsAsync()` run server-side filtering in both embedded and TCP modes and return full `DlqEntry<T>` metadata with live `Job<T>` instances:
+
+```typescript
+// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
+const byReason = await queue.getDlqAsync({ reason: 'stalled' });
+const oldEntries = await queue.getDlqAsync({ olderThan: Date.now() - 86_400_000 });
+const recentEntries = await queue.getDlqAsync({ newerThan: Date.now() - 3_600_000 });
+const dueNow = await queue.getDlqAsync({ retriable: true }); // nextRetryAt already due
+const page = await queue.getDlqAsync({ limit: 25, offset: 50 });
+
+const stats = await queue.getDlqStatsAsync();
+console.log(stats.total, stats.byReason, stats.pendingRetry);
 ```
 
-:::note[Embedded vs TCP]
-The synchronous query API on this page (`getDlq()` and `getDlqStats()`) reads
-in-process state and therefore remains embedded-only. Synchronous TCP mutations,
-including `retryDlqByFilter()`, are fire-and-forget and return `0`; the filtered
-retry still reaches the broker. The `Async` variants work in both modes:
-`getDlqAsync(filter?)` returns full metadata and operational Job objects,
-`getDlqStatsAsync()` returns authoritative statistics,
-`retryDlqByFilterAsync(filter)` applies server-side filtering and returns the
-applied count, and the existing retry/purge/config async forms wait for the real
-result. `getDlqJobsAsync(count?)` remains the compact jobs-only view.
-:::
+- **Filter notes:** `retriable: true` selects entries whose `nextRetryAt` is already due (not merely entries with retry budget left). On memory/SQLite brokers, `retriable` and `expired` filter only when `true` (`false` is ignored); PostgreSQL snapshots do not currently filter by `retriable`.
+- **Non-TypeScript SDKs:** `getDlq()` in Python, PHP, Go, Rust, and Elixir returns plain job objects without failure-reason metadata. Read full entries and stats via HTTP (`GET /queues/:queue/dlq?limit=100&offset=0` and `GET /queues/:queue/dlq/stats`, adding `Authorization: Bearer <token>` when `AUTH_TOKENS` is set).
 
-## Where to go next
+## Retrying and Purging
 
-| | |
-|---|---|
-| [DLQ Operations from the Queue Object](/guide/queue/dlq/) | The same operations from an existing Queue instance |
-| [DLQ Operations](/guide/dlq/operations/) | Filter, retry selectively, check health, purge |
-| [Automatic DLQ Retry with Backoff](/guide/dlq/auto-retry/) | Let bunqueue re-queue dead entries on a backoff |
-| [DLQ Configuration](/guide/dlq/configuration/) | autoRetry, maxAge, maxEntries and the defaults |
-| [DLQ Reference](/guide/dlq/reference/) | Failure reasons, entry shape, every DLQ method |
+Re-queue everything, retry a single ID or filtered subset, delete one entry permanently, or wipe the queue's DLQ:
+
+```typescript
+// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
+const allRetried = await queue.retryDlqAsync(); // all entries
+await queue.retryDlqAsync('job-123'); // one specific job
+const stalledRetried = await queue.retryDlqByFilterAsync({ reason: 'stalled' });
+
+// Permanently delete one entry (false if absent; rejects on broker/storage errors)
+const deleted = await queue.removeDlqJob('job-123');
+
+// Permanently clear every DLQ entry on this queue
+const purged = await queue.purgeDlqAsync();
+```
+
+Operate interactively or from scripts using the CLI and [Terminal UI (`top`)](/guide/top/):
+
+```bash
+bunqueue top --view dlq        # interactive TUI for inspecting, retrying, and purging DLQ jobs
+bunqueue dlq list emails       # list entries
+bunqueue dlq retry emails      # retry all entries in emails
+bunqueue dlq purge emails      # delete all entries in emails
+```
+
+## Automatic Retry and Retention
+
+Configure per-queue retention bounds and optional automatic redelivery. Policy lives server-side per queue (applying to workers in every language) and persists across SQLite and PostgreSQL restarts along with retry counts, history, and deadlines.
+
+```typescript
+// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
+await queue.setDlqConfigAsync({
+  autoRetry: true,
+  autoRetryInterval: 60_000, // 1 min base delay (default: 1 hour)
+  maxAutoRetries: 3, // stop automatic retries after 3 redeliveries
+  maxAge: 604_800_000, // expire after 7 days (null = never expire)
+  maxEntries: 10_000, // max DLQ entries per queue
+});
+
+const config = await queue.getDlqConfigAsync(); // authoritative broker policy
+```
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `autoRetry` | `false` | Automatically re-queue due DLQ entries |
+| `autoRetryInterval` | `3600000` | Base delay in ms (1 hour; floored and clamped `>= 0`) |
+| `maxAutoRetries` | `3` | Maximum automatic redeliveries (floored and clamped `>= 0`) |
+| `maxAge` | `604800000` | Auto-purge age in ms (7 days; `null` disables expiry) |
+| `maxEntries` | `10000` | Maximum entries per queue (`>= 1`); lowering evicts oldest entries immediately |
+
+- **Backoff and cadence:** A newly added DLQ entry becomes due at `enteredAt + autoRetryInterval`. The broker's DLQ maintenance loop runs every **60 seconds** by default: each dispatch increments `retryCount`, resets normal attempt/stall counters, re-queues atomically, and schedules the next retry at `now + autoRetryInterval * 2^(retryCount - 1)`. Once `retryCount === maxAutoRetries`, `nextRetryAt` becomes `null`.
+- **Manual retries reset the chain:** Calling `retryDlqAsync()` starts an operator-directed generation that clears the automatic retry count and normal attempt/stall counters.
+- **HTTP fallback:** For SDKs without `setDlqConfig`, update the policy via `PUT /queues/:queue/dlq-config` or send `SetDlqConfig` over the TCP connection.
+
+## Failure Reasons and Method Reference
+
+### Failure reasons
+
+| Reason | Meaning |
+| --- | --- |
+| `explicit_fail` | A retryable processor failure recorded inside `attempts[]` history |
+| `max_attempts_exceeded` | Terminal failure after exhausting `attempts` (via error, stall, lock expiry, or recovery) or throwing `UnrecoverableError` |
+| `timeout` | Processing deadline exceeded (preserved on both retry records and terminal timeout entries) |
+| `stalled` | Exceeded `maxStalls` before exhausting remaining `attempts` |
+| `ttl_expired` | Reserved category (waiting-job TTL expiry currently removes the job directly) |
+| `worker_lost` | Reserved category (disconnect/lock recovery is classified under `stalled`) |
+| `unknown` | Unclassified fallback; also emitted for `failParentOnFailure` parents and corrupt-dependency recovery |
+
+### TypeScript Queue DLQ methods (17 total)
+
+| Method | Return | Behavior (Embedded / TCP) |
+| --- | --- | --- |
+| `setDlqConfig(cfg)` / `setDlqConfigAsync(cfg)` | `void` / `Promise<void>` | Sync is fire-and-forget over TCP; prefer `Async` to confirm writes |
+| `getDlqConfig()` / `getDlqConfigAsync()` | `DlqConfig` / `Promise<DlqConfig>` | Sync returns local client write cache over TCP; `Async` reads broker |
+| `getDlq(filter?)` / `getDlqAsync(filter?)` | `DlqEntry<T>[]` / `Promise<...>` | Sync returns `[]` over TCP; `Async` returns full metadata in both modes |
+| `getDlqJobsAsync(count?)` | `Promise<Job<T>[]>` | Compact jobs-only view without DLQ metadata |
+| `getDlqStats()` / `getDlqStatsAsync()` | `DlqStats` / `Promise<DlqStats>` | Sync returns zeroes over TCP; `Async` returns authoritative counts |
+| `retryDlq(id?)` / `retryDlqAsync(id?)` | `number` / `Promise<number>` | Sync is fire-and-forget returning `0` over TCP; `Async` returns applied count |
+| `retryDlqByFilter(f)` / `retryDlqByFilterAsync(f)` | `number` / `Promise<number>` | Server-side filtered retry; `Async` returns applied count |
+| `removeDlqJob(id)` / `removeDlqJobAsync(id)` | `Promise<boolean>` | Permanently deletes one entry (`false` if missing; rejects on error) |
+| `purgeDlq()` / `purgeDlqAsync()` | `number` / `Promise<number>` | Deletes every DLQ entry for the queue; `Async` returns purged count |
+
+<details>
+<summary>DlqEntry, AttemptRecord, DlqFilter, and DlqStats TypeScript types</summary>
+
+```typescript
+interface DlqEntry<T> {
+  job: Job<T>;
+  enteredAt: number;
+  reason: FailureReason;
+  error: string | null;
+  attempts: AttemptRecord[];
+  retryCount: number;
+  lastRetryAt: number | null;
+  nextRetryAt: number | null;
+  expiresAt: number | null;
+}
+
+interface AttemptRecord {
+  attempt: number; // 1-based
+  startedAt: number;
+  failedAt: number;
+  reason: FailureReason;
+  error: string | null;
+  duration: number;
+}
+
+interface DlqFilter {
+  reason?: FailureReason;
+  olderThan?: number;
+  newerThan?: number;
+  retriable?: boolean;
+  expired?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+interface DlqStats {
+  total: number;
+  byReason: Record<FailureReason, number>;
+  byQueue: Record<string, number>;
+  pendingRetry: number;
+  expired: number;
+  oldestEntry: number | null;
+  newestEntry: number | null;
+}
+```
+
+</details>
+
+**Next steps:** Tune retries and control errors in [Worker Errors & Events](/guide/worker/errors/), configure stall thresholds in [Reliability & Stalls](/guide/worker/reliability/), or monitor DLQ growth in [Monitoring](/guide/monitoring/).

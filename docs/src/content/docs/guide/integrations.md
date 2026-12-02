@@ -1,6 +1,6 @@
 ---
-title: 'Integrations: Web Frameworks, Databases, AI Agents'
-description: 'How bunqueue fits your stack: background jobs in Hono and Elysia, storage options, and AI agent control over MCP. Start here, then follow the detailed guides.'
+title: 'Framework Integrations: Shared Queue & Worker Patterns'
+description: 'Shared bunqueue patterns for any web framework: singleton queues.ts module, separate worker processes over TCP, graceful shutdownManager(), plus Hono, Elysia, and MCP links.'
 head:
   - tag: meta
     attrs:
@@ -11,107 +11,82 @@ head:
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · integrations</span>
   <h1 class="bq-hero-h1 bq-bench-h1">bunqueue in <em>your stack.</em></h1>
-  <p class="bq-hero-sub">One pattern works everywhere: create a queue, add jobs from your HTTP handlers, process them in a worker. This page shows the smallest version, then points you to the detailed guides.</p>
+  <p class="bq-hero-sub">Every web framework shares three rules: create queues once in a shared module, scale workers cleanly, and drain active jobs on shutdown.</p>
 </div>
 
-This page is the hub for integrations. It shows the one pattern every integration shares, then links to the framework, storage, and AI agent guides.
+## Pick your framework
 
-## The smallest integration
+| Framework | What the guide covers | Link |
+| --- | --- | --- |
+| **Hono** | Typed `MiddlewareHandler<Env>`, route enqueue, job status & stats | [Hono Integration](/guide/hono/) |
+| **Elysia** | `t.Object()` edge validation, `decorate`/`derive` queue plugin | [Elysia Integration](/guide/elysia/) |
+| **Other JS / Polyglot** | Express, Fastify, Next.js, FastAPI, Laravel, Gin, Axum, Phoenix | [Client SDKs](/guide/sdks/) |
 
-bunqueue in **embedded mode** runs inside your app's process. Set `dataPath` to
-back it with a local SQLite file, so there is no queue server to install or
-run. This works in any Bun app, whatever framework you use:
+## 1. Define queues once (`queues.ts`)
 
-```typescript
-import { Queue, Worker } from 'bunqueue/client';
-
-// The queue: where jobs wait
-const storage = { embedded: true, dataPath: './data/bunq.db' } as const;
-const emails = new Queue('emails', storage);
-
-// The worker: runs your function on each job
-new Worker(
-  'emails',
-  async (job) => {
-    await sendEmail(job.data);
-  },
-  storage
-);
-
-// Anywhere in your app (an HTTP handler, for example):
-await emails.add('welcome', { to: 'user@example.com' });
-```
-
-The HTTP response returns immediately; the email is sent in the background, with automatic retries if it fails.
-
-:::caution[Embedded mode required for in-process queues]
-All framework examples use `embedded: true`. Without it, bunqueue tries to connect to a TCP server instead. If you do run a [standalone server](/guide/server/), drop `embedded: true` and pass `connection: { host, port }`.
-:::
-
-## Web frameworks
-
-The pattern above plus each framework's idioms (typed context, validation, plugins):
-
-| Framework                      | What the guide adds                                 | Guide                                |
-| ------------------------------ | --------------------------------------------------- | ------------------------------------ |
-| [Hono](https://hono.dev)       | Routes, job status endpoints, typed middleware      | [Hono Integration](/guide/hono/)     |
-| [Elysia](https://elysiajs.com) | Schema validation with `t.Object()`, plugin pattern | [Elysia Integration](/guide/elysia/) |
-
-Using another framework? The smallest example above works as is; only the routing syntax changes.
-
-## Databases
-
-bunqueue needs no external database in its default memory/SQLite modes. For a
-standalone fleet, PostgreSQL 16–19 is an optional database-authoritative backend
-that coordinates multiple brokers; MySQL is not supported. See
-[Storage backends](/guide/databases/) for both topologies and ephemeral-host
-patterns.
-
-## AI agents (MCP)
-
-bunqueue ships an MCP server, so AI agents like Claude can add jobs, manage crons, retry failures, and monitor queues directly:
-
-```bash
-claude mcp add bunqueue -- bunx --package=bunqueue bunqueue-mcp
-```
-
-The same command shape works for Claude Desktop, Cursor, Windsurf, and any MCP client over stdio; clients that connect to a URL can use the [Streamable HTTP transport](/guide/mcp/#serve-over-http). Setup for each client, plus the full tool list, is in the [MCP Server guide](/guide/mcp/).
-
-:::note
-`bunqueue-mcp` is a binary inside the `bunqueue` package, not a separate npm package. The MCP SDK is an optional peer dependency: run `bun add @modelcontextprotocol/sdk` once before starting the MCP server.
-:::
-
-## Shared patterns
-
-These apply to any framework.
-
-### Define queues in one module
-
-Create each queue once at startup and import it where needed. Do not create a `new Queue(...)` inside a request handler.
+Create one `Queue` instance per queue name at startup and import it into your routes. Never instantiate `new Queue(...)` inside a request handler.
 
 ```typescript
 // queues.ts
 import { Queue } from 'bunqueue/client';
 
+const storage = { embedded: true, dataPath: './data/bunq.db' } as const;
+
 export const queues = {
   emails: new Queue('emails', {
-    embedded: true,
-    dataPath: './data/bunq.db',
-    defaultJobOptions: { attempts: 3, backoff: 5000 },
+    ...storage,
+    defaultJobOptions: { attempts: 3, backoff: 5_000 },
   }),
   reports: new Queue('reports', {
-    embedded: true,
-    dataPath: './data/bunq.db',
-    defaultJobOptions: { timeout: 300_000 },
+    ...storage,
+    defaultJobOptions: { timeout: 300_000 }, // bound slow jobs explicitly
   }),
 } as const;
 ```
 
-`defaultJobOptions` sets the retry and timeout defaults for every job added to that queue; per-job options override them.
+:::caution[Embedded mode is single-process and Bun-only]
+Pass `embedded: true` only when one Bun process runs both your HTTP server and workers. Never point two embedded processes at the same SQLite file. On Node.js or Deno, or when splitting web and worker processes, run the standalone server below.
+:::
 
-### Graceful shutdown
+## 2. Split workers into a separate process
 
-On shutdown, close workers first (they wait for active jobs to finish), then release the embedded queue manager:
+To deploy, scale, or restart workers independently from your HTTP API, start one bunqueue server as the single SQLite owner (or a [PostgreSQL 16-19 fleet](/guide/databases/)) and connect both processes over TCP:
+
+```bash
+bunqueue start --data-path ./data/bunq.db
+```
+
+```typescript
+// queues.ts (API process)
+import { Queue } from 'bunqueue/client';
+
+const connection = { host: process.env.BUNQUEUE_HOST ?? '127.0.0.1', port: 6789 };
+export const emails = new Queue('emails', { connection });
+```
+
+```typescript
+// worker.ts (separate worker process: bun run worker.ts)
+import { Worker } from 'bunqueue/client';
+
+const connection = { host: process.env.BUNQUEUE_HOST ?? '127.0.0.1', port: 6789 };
+const worker = new Worker(
+  'emails',
+  async (job) => {
+    await sendEmail(job.data);
+    return { sent: true };
+  },
+  { connection, concurrency: 10 }
+);
+
+process.on('SIGTERM', async () => {
+  await worker.close(); // drains active jobs before exiting
+  process.exit(0);
+});
+```
+
+## 3. Graceful shutdown (embedded mode)
+
+When workers run inside the same Bun process as your web framework, close all workers first so in-flight jobs finish, then release the embedded manager with `shutdownManager()`:
 
 ```typescript
 import { shutdownManager } from 'bunqueue/client';
@@ -126,10 +101,7 @@ process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 ```
 
-## Next steps
+## AI agents & storage
 
-- [Hono Integration](/guide/hono/) - Routes, workers, and status endpoints
-- [Elysia Integration](/guide/elysia/) - Validation and the plugin pattern
-- [Storage backends](/guide/databases/) - SQLite and PostgreSQL topologies
-- [MCP Server](/guide/mcp/) - Full AI agent setup
-- [CPU-Intensive Workers](/guide/cpu-intensive-workers/) - Heavy jobs without dropped connections
+- **AI Agents (MCP):** Connect Claude, Cursor, or Windsurf to live queues with `claude mcp add bunqueue -- bunx --package=bunqueue bunqueue-mcp` (requires optional peer `@modelcontextprotocol/sdk`). See [MCP Server](/guide/mcp/).
+- **Storage & CPU safety:** See [Storage Backends](/guide/databases/) for SQLite WAL vs PostgreSQL 16-19 and [CPU-Intensive Workers](/guide/cpu-intensive-workers/) to avoid blocking your HTTP event loop.

@@ -1,6 +1,6 @@
 ---
-title: "SDK Performance: TS, Python, PHP, Go, Rust & Elixir"
-description: "Native benchmarks of every official bunqueue SDK: producer throughput and latency, worker throughput, memory, variance and bottleneck analysis."
+title: 'SDK Performance: TS, Python, PHP, Go, Rust & Elixir'
+description: 'Historical native v2.8.43 benchmark comparing all six official bunqueue SDKs on bulk producer throughput, latency, memory footprint, and worker drain.'
 head:
   - tag: meta
     attrs:
@@ -9,237 +9,91 @@ head:
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import TldrCard from '@components/diagrams/TldrCard.astro';
+import MetricBars from '@components/diagrams/MetricBars.astro';
 
-This report compares all six official network SDKs against the same bunqueue
-broker. It is designed to answer two different questions:
+<div class="bq-wrap bq-hero">
+  <span class="bq-eyebrow">benchmarks · polyglot sdks</span>
+  <h1 class="bq-hero-h1 bq-bench-h1">Six SDKs, <em>one broker plateau.</em></h1>
+  <p class="bq-hero-sub">Native Apple M1 Max measurements of every official bunqueue SDK on bulk production (60K-64K jobs/s across all six languages) and worker drain.</p>
+</div>
 
-1. How much producer throughput can each client sustain before the broker and
-   SQLite become the limiting system?
-2. How efficiently does each Worker refill its concurrency slots when handlers
-   are short and I/O-bound?
-
-The results were measured on 20 July 2026 at repository revision
-`8f276e03ae480bc1abc615869769e48e087f7804` (`bunqueue` 2.8.43). They are a
-dated engineering result, not a universal capacity promise. The TypeScript rows
-were measured with the client API that is now `bunqueue-client/legacy`; the
-default `bunqueue-client` entry, which re-exports the Bun client, has not been
-measured by this campaign. The campaign's runner is not in the repository, so
-these tables cannot be regenerated from a checked-in script.
-
-<Aside type="tip">
-The producer result is deliberately boring: every SDK lands between 60K and
-64K jobs/s. That convergence is useful evidence that the broker and persistence
-path dominate once producers use bulk commands and enough connections.
+<Aside type="caution" title="Historical v2.8.43 snapshot">
+  Measured on July 20, 2026 against `bunqueue` 2.8.43 (`8f276e03`). Since that snapshot, TypeScript and Python workers switched from fixed full-capacity polling sleeps (20-50 ms) to event-driven slot refills waking immediately on ACK/FAIL, and the canonical `bunqueue-client` 0.2.0+ API replaced the measured legacy client. The worker table below has not been re-measured and reflects the v2.8.43 baseline.
 </Aside>
 
-## Test environment
+<TldrCard
+  items={[
+    'Producer throughput converges between 60,429 and 63,735 jobs/s across all six SDKs (5.5% spread): the broker and SQLite dominate once you use addBulk().',
+    'Rust leads producer throughput (63,735 jobs/s), lowest p99 (18.8 ms), and lowest client RSS (8.0 MiB).',
+    'In the historical v2.8.43 worker loop, Rust (2,178 jobs/s) and Elixir (2,137 jobs/s) led because they looped immediately on batch completion rather than waiting on fixed timers.',
+    'Every sample ran natively on Apple M1 Max (no Docker) with exact server-side job-count verification across 600K produced and 150K processed jobs.',
+  ]}
+/>
 
-| Component | Version |
-| --- | --- |
-| Host | Apple M1 Max, 10 cores, 32 GiB, arm64 |
-| Operating system | macOS 26.5.2 (25F84) |
-| Broker runtime | Bun 1.3.14 |
-| Python | CPython 3.14.3 |
-| PHP | PHP CLI 8.5.8, NTS |
-| Go | Go 1.26.5 |
-| Rust | rustc/cargo 1.97.0, release build |
-| Elixir | Elixir 1.20.2, Erlang/OTP 29 |
+## Producer throughput (all 6 SDKs)
 
-Every measured sample used a fresh native Bun broker, SQLite database, dynamic
-TCP and HTTP ports, and unique queue. No benchmark number came from Docker or a
-VM. SDK order rotated between samples to reduce thermal and ordering bias.
+Each sample submitted 20,000 jobs (~256-byte payloads) using 8 concurrent connections and `addBulk` batches of 50 jobs (median of 5 fresh runs).
 
-Each SDK/scenario combination received one unmeasured warm-up followed by five
-independent measured samples. External sampling recorded the client and broker
-process-tree RSS every 50 ms. Setup, preload, shutdown, and final verification
-were excluded from timed regions.
+<MetricBars
+  eyebrow="producer bulk throughput · 8 connections · batch 50"
+  title="All six languages saturate the same 60K-64K jobs/s broker plateau"
+  caption="Changing producer language alters throughput by at most 5.5%; batching with addBulk() is the primary lever."
+  unit="jobs/s (higher is better)"
+  max={70000}
+  rows={[
+    { label: 'Rust (release)', sub: 'p50 3.94 ms · p99 18.80 ms · 8.0 MiB RSS', value: 63735, display: '63,735 jobs/s', highlight: true, tone: 'pink' },
+    { label: 'PHP (8 processes)', sub: 'p50 4.37 ms · p99 19.44 ms · 73.2 MiB RSS', value: 62053, display: '62,053 jobs/s', tone: 'indigo' },
+    { label: 'Go', sub: 'p50 4.24 ms · p99 19.29 ms · 17.3 MiB RSS · CV 0.73%', value: 61665, display: '61,665 jobs/s', tone: 'emerald' },
+    { label: 'TypeScript / Bun (legacy)', sub: 'p50 4.40 ms · p99 20.27 ms · 79.4 MiB RSS', value: 61511, display: '61,511 jobs/s', tone: 'emerald' },
+    { label: 'Python', sub: 'p50 4.25 ms · p99 19.60 ms · 29.2 MiB RSS', value: 60701, display: '60,701 jobs/s', tone: 'indigo' },
+    { label: 'Elixir / OTP', sub: 'p50 4.42 ms · p99 23.83 ms · 109.7 MiB RSS', value: 60429, display: '60,429 jobs/s', tone: 'neutral' },
+  ]}
+/>
 
-Across measured samples the campaign submitted 600,000 producer jobs and
-processed 150,000 worker jobs. Every sample ended with the exact expected
-server-side job count. This is a conservation check, not a claim of
-exactly-once handler execution; bunqueue's delivery contract remains
-at-least-once.
+| SDK | Median jobs/s | Min-max jobs/s | CV | p50 | p95 | p99 | Peak client RSS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Rust release | **63,735** | 61,347-63,859 | 1.63% | **3.936 ms** | 15.734 ms | **18.800 ms** | **8.0 MiB** |
+| PHP (8 proc) | 62,053 | 60,464-62,675 | 1.22% | 4.365 ms | **15.274 ms** | 19.443 ms | 73.2 MiB |
+| Go | 61,665 | 60,664-61,966 | **0.73%** | 4.243 ms | 15.698 ms | 19.292 ms | 17.3 MiB |
+| TypeScript/Bun | 61,511 | 60,254-62,570 | 1.39% | 4.404 ms | 17.048 ms | 20.271 ms | 79.4 MiB |
+| Python | 60,701 | 60,325-61,960 | 1.07% | 4.252 ms | 16.508 ms | 19.604 ms | 29.2 MiB |
+| Elixir/OTP | 60,429 | 58,046-61,178 | 1.86% | 4.423 ms | 16.829 ms | 23.829 ms | 109.7 MiB |
 
-## Producer workload
+## Historical v2.8.43 worker drain
 
-Each sample submits 20,000 jobs with an approximately 256-byte payload through:
+Each sample drained 5,000 preloaded jobs with a 1 ms simulated I/O handler, total concurrency 16, and individual ACKs (ACK batching disabled for apples-to-apples comparison; PHP ran 16 sequential CLI processes).
 
-- eight concurrent connections/producers;
-- `addBulk` batches of 50 jobs;
-- 400 measured bulk calls per sample;
-- local TCP and MessagePack, using each SDK's real production client.
+<MetricBars
+  eyebrow="worker drain · v2.8.43 historical snapshot · 1 ms i/o handler · concurrency 16"
+  title="Worker drain throughput (pre-event-driven slot refill)"
+  caption="Rust and Elixir immediately pulled the next batch upon completion; v2.8.43 TS/Python/Go used 20-50 ms fixed full-slot timers (fixed in TS & Python since)."
+  unit="jobs/s (higher is better)"
+  rows={[
+    { label: 'Rust (release)', sub: 'CV 1.88% · 8.8 MiB RSS', value: 2178.2, display: '2,178.2 jobs/s', highlight: true, tone: 'pink' },
+    { label: 'Elixir / OTP', sub: 'CV 0.74% · 109.8 MiB RSS', value: 2136.9, display: '2,136.9 jobs/s', highlight: true, tone: 'emerald' },
+    { label: 'PHP (16 sequential processes)', sub: 'CV 0.98% · 132.5 MiB aggregate RSS', value: 1297.9, display: '1,297.9 jobs/s', tone: 'indigo' },
+    { label: 'Go (20 ms refill timer)', sub: 'CV 0.50% · 17.9 MiB RSS', value: 662.2, display: '662.2 jobs/s', tone: 'amber' },
+    { label: 'TypeScript legacy (v2.8.43 timer)', sub: 'Event-driven refill added post-2.8.43', value: 657.9, display: '657.9 jobs/s', tone: 'neutral' },
+    { label: 'Python (v2.8.43 50 ms timer)', sub: 'Event-driven refill added post-2.8.43', value: 268.0, display: '268.0 jobs/s', tone: 'neutral' },
+  ]}
+/>
 
-Throughput is total accepted jobs divided by elapsed wall-clock time. Call
-latency percentiles are calculated inside each sample; the table reports the
-median p50, p95, and p99 across its five samples. CV is the coefficient of
-variation of sample throughput: standard deviation divided by mean.
+**Why the v2.8.43 worker loop diverged:** With 1 ms handlers, the loop speed was governed by how quickly free concurrency slots triggered a fresh `PULLB`. Rust and Elixir refilled immediately upon batch completion (~2.1K jobs/s), whereas v2.8.43 TypeScript, Go, and Python slept 20-50 ms when full before re-polling. TypeScript and Python have since moved to event-driven slot wakeups on ACK/FAIL (Go retains a 20 ms fallback timer); long-running or CPU-bound production handlers are dominated by handler time rather than loop wakeups.
 
-### Producer results
+## Environment & correctness gate
 
-| SDK | Median jobs/s | Mean jobs/s | Min–max jobs/s | CV | p50 | p95 | p99 | Peak client RSS |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Rust release | **63,735** | 62,985 | 61,347–63,859 | 1.63% | **3.936 ms** | 15.734 ms | **18.800 ms** | **8.0 MiB** |
-| PHP | 62,053 | 61,737 | 60,464–62,675 | 1.22% | 4.365 ms | **15.274 ms** | 19.443 ms | 73.2 MiB |
-| Go | 61,665 | 61,472 | 60,664–61,966 | **0.73%** | 4.243 ms | 15.698 ms | 19.292 ms | 17.3 MiB |
-| TypeScript/Bun | 61,511 | 61,426 | 60,254–62,570 | 1.39% | 4.404 ms | 17.048 ms | 20.271 ms | 79.4 MiB |
-| Python | 60,701 | 60,993 | 60,325–61,960 | 1.07% | 4.252 ms | 16.508 ms | 19.604 ms | 29.2 MiB |
-| Elixir/OTP | 60,429 | 60,176 | 58,046–61,178 | 1.86% | 4.423 ms | 16.829 ms | 23.829 ms | 109.7 MiB |
+<details>
+<summary>Host versions and isolated SDK correctness gate run prior to measurement</summary>
 
-PHP RSS is the aggregate of eight producer processes, while the other rows are
-single-runtime process trees. RSS also includes each runtime's allocator,
-garbage collector, loaded standard library, and JIT where applicable; it is an
-operational footprint measurement, not bytes retained per job.
+- **Host:** Apple M1 Max (10 cores, 32 GiB RAM, macOS 26.5.2), Bun 1.3.14, CPython 3.14.3, PHP 8.5.8 NTS, Go 1.26.5, Rust 1.97.0 (release), Elixir 1.20.2 / OTP 29.
+- **Pre-benchmark correctness gate (all 6 SDKs passed 17/17 protocol conformance at v2.8.43; current releases pass 18/18):** TypeScript (159 native tests), Python (137), PHP (65), Go (72), Rust (45), Elixir (49).
+- **Scope note:** These local benchmarks do not model WAN latency, large payloads, `durable: true` per job, or multi-broker PostgreSQL clusters.
 
-### Producer interpretation
+</details>
 
-The fastest and slowest medians differ by only 5.5%. All six SDKs therefore
-reach the same broad broker-bound plateau. Rust leads by roughly 3.6% over
-TypeScript and has the lowest client RSS and p99, but changing producer language
-alone will not multiply queue capacity in this workload.
+## See also
 
-The tail is also compact: five SDKs remain below 20.3 ms p99, while Elixir
-reaches 23.8 ms. Go has the lowest throughput variation. Every producer CV is
-below 2%, so the ranking is stable on this host, although the small gaps should
-not be treated as architectural differences.
-
-For production producers, batching is the important decision. A sequential
-`add()` pays one command round trip per job; this workload amortizes framing,
-MessagePack decoding, dispatch, and persistence over 50 jobs while eight
-connections keep the broker supplied.
-
-## Worker workload
-
-Each sample starts with 5,000 preloaded jobs and drains them with:
-
-- a 1 ms simulated I/O handler;
-- total concurrency of 16;
-- batch pulls over real TCP connections;
-- an individual ACK for every completed job;
-- final polling until the server reports exactly 5,000 completed jobs.
-
-TypeScript, Python, Go, Rust, and Elixir use one SDK Worker configured for 16-way
-concurrency. PHP's Worker is sequential by design, so its idiomatic equivalent
-is 16 independent CLI worker processes. The timer measures the complete drain,
-including pull, handler, ACK, and worker refill time.
-
-ACK batching was disabled for comparability. TypeScript and Python support
-opt-in `ACKB`; enabling it could reduce acknowledgement round trips, but would
-give those two clients a protocol optimization unavailable in the other rows.
-
-### Worker results
-
-| SDK | Median jobs/s | Mean jobs/s | Min–max jobs/s | CV | Peak client RSS |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Rust release | **2,178.2** | 2,166.6 | 2,111.1–2,212.4 | 1.88% | **8.8 MiB** |
-| Elixir/OTP | 2,136.9 | 2,135.8 | 2,108.9–2,157.5 | 0.74% | 109.8 MiB |
-| PHP, 16 processes | 1,297.9 | 1,301.5 | 1,283.2–1,321.2 | 0.98% | 132.5 MiB |
-| Go | 662.2 | 664.4 | 661.0–669.2 | 0.50% | 17.9 MiB |
-| TypeScript/Bun | 657.9 | 657.8 | 656.8–658.2 | **0.07%** | 79.9 MiB |
-| Python | 268.0 | 267.7 | 266.4–268.1 | 0.24% | 29.3 MiB |
-
-PHP memory is the aggregate RSS of all 16 worker processes. Its throughput and
-memory must therefore be read as a deployment topology, not as one PHP Worker.
-
-### Why Worker results diverge
-
-This workload intentionally makes handlers shorter than the SDK polling
-interval. It exposes the control loop rather than application compute.
-
-At the measured revision, the TypeScript Worker calculated
-`free = concurrency - active.size`. When no slot was free it slept for 20 ms
-before checking again. Go used the same 20 ms fixed wait. Python waited 50 ms.
-Completed handlers could not wake these sleeps, so new jobs were not pulled
-immediately when slots became free. Since this campaign, the TypeScript
-(`bunqueue-client/legacy`) and Python Workers wake on ACK/FAIL and keep these
-timers only as fallbacks; Go still uses the fixed 20 ms wait. The worker table
-has not been re-measured.
-
-With 16 slots and a 1 ms handler, the approximate refill ceilings are:
-
-| SDK loop | Fixed full-capacity wait | Approximate ceiling | Observed |
-| --- | ---: | ---: | ---: |
-| TypeScript | 20 ms | 800 jobs/s | 658 jobs/s |
-| Go | 20 ms | 800 jobs/s | 662 jobs/s |
-| Python | 50 ms | 320 jobs/s | 268 jobs/s |
-
-The remaining gap includes pull/ACK round trips, scheduling, handler execution,
-and imperfect alignment between slot completion and the polling timer.
-
-Rust pulls a bounded batch, joins its processing threads, and immediately begins
-the next iteration. Elixir similarly waits for its `Task.async_stream` batch
-and recurses directly into the next pull. Neither inserts a fixed success-path
-sleep between full batches. This explains their approximately 2.1K jobs/s
-without implying that their MessagePack codecs are three to eight times faster.
-
-PHP reaches roughly 1.3K jobs/s by scaling across 16 independent connections.
-That topology refills work independently but spends more aggregate memory and
-operating-system process resources.
-
-## Highest-value SDK optimization
-
-At the measured revision, the first SDK performance change was event-driven
-slot refill in TypeScript, Go, and Python. The legacy TypeScript and Python
-Workers have since adopted it (see above); Go still waits a fixed 20 ms, so the
-recommendation now applies to Go only:
-
-1. signal a condition, channel, semaphore, or promise when an active handler
-   releases its slot;
-2. let a full Worker wait on that signal instead of a fixed timer;
-3. pull again immediately when capacity becomes available;
-4. keep bounded backoff only for empty queues and transport errors;
-5. evaluate ACK batching after removing the refill ceiling.
-
-This changes the worker loop from timer-quantized scheduling to
-capacity-triggered scheduling. It should matter most for short database, cache,
-HTTP, and event-routing handlers. Long-running or CPU-bound handlers will see
-less benefit because processing time already dominates the 20–50 ms wait.
-
-<Aside type="caution">
-The expected gain above is an engineering hypothesis supported by the measured
-ceiling, not a published after-result: the worker table has not been
-re-measured since TypeScript and Python adopted the change. For Go it must be
-confirmed by the same native campaign plus lease, shutdown, retry, heartbeat,
-and model-based correctness tests before changing SDK behavior.
-</Aside>
-
-## How to use these numbers
-
-Use the producer table to size ingestion-heavy services that send moderate
-payloads in bulk over a low-latency network. Use the worker table to compare
-SDK control-loop overhead for very short I/O handlers. Neither table predicts:
-
-- WAN performance, where network RTT can dominate;
-- large payloads, where serialization and copies become material;
-- durable-per-job writes, which change the persistence cost;
-- CPU-bound handlers, which need process/thread isolation;
-- queues dominated by delays, priorities, groups, dependencies, or retries;
-- horizontal broker scaling, because every sample uses one local broker.
-
-Do not extrapolate linearly from five-second-scale drains to 24/7 capacity.
-Production sizing also needs a sustained soak with the application's real
-payload distribution, handler latency, retry rate, durability mode, disk, and
-network.
-
-## Correctness gate
-
-Before benchmarking, the complete isolated SDK gate passed sequentially:
-
-| SDK | Native tests | Protocol conformance |
-| --- | ---: | ---: |
-| TypeScript | 159 | 17/17 |
-| Python | 137 | 17/17 |
-| PHP | 65 | 17/17 |
-| Go | 72, 1 skipped | 17/17 |
-| Rust | 45, 1 skipped | 17/17 |
-| Elixir | 49, 1 skipped | 17/17 |
-
-The gate verifies package builds, native behavior, real broker integration, TLS,
-reconnect, leases, retries, flows, telemetry, and the shared protocol contract.
-It is separate from the native performance campaign: containers provide clean
-functional isolation, while only host-native runs are accepted as benchmark
-evidence.
-
-See [all bunqueue benchmarks](/guide/benchmarks/), the
-[SDK API guide](/guide/sdks/), and the
-[client SDK architecture](/architecture/client-sdk/) for the surrounding
-transport and worker design.
+- [Engineering Benchmarks](/guide/benchmarks/): core SQLite, PostgreSQL multi-broker, and Workflow Engine
+- [Client SDKs](/guide/sdks/): install and API guides for all six languages
+- [Client SDK Architecture](/architecture/client-sdk/): transport and worker design

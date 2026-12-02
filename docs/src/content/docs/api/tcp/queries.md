@@ -14,233 +14,165 @@ head:
   <p class="bq-hero-sub">Read jobs by internal or custom ID, their state, result and progress, list them with filters and pagination, and count them by state or priority.</p>
 </div>
 
-Part of the [TCP protocol reference](/api/tcp/), which describes the framing, authentication, pipelining and response format that every command on this page uses.
+Part of the [TCP protocol reference](/api/tcp/). Two related read-only commands live next to the limits they inspect: [`GetQueueLimits`](/api/tcp/control/#getqueuelimits) and [`GetDeduplicationJobId`](/api/tcp/control/#deduplication-introspection).
 
-Two more read-only commands are documented next to the limits they describe: [`GetQueueLimits`](/api/tcp/control/#getqueuelimits) and [`GetDeduplicationJobId`](/api/tcp/control/#deduplication-introspection).
+## Command Quick Reference
+
+| Command | Key Fields | Response | Notes |
+| --- | --- | --- | --- |
+| [`GetJob`](#getjob) | `id` | `{ "ok": true, "job": { ..., "state", "returnvalue"?, "failedReason"? } }` | Error if job does not exist |
+| [`GetState`](#getstate) | `id` | `{ "ok": true, "id", "state" }` | Returns `"unknown"` when missing |
+| [`GetResult`](#getresult) | `id` | `{ "ok": true, "id", "result" }` | Served from the 10,000-entry result LRU cache |
+| [`GetJobs`](#getjobs) | `queue`, `state?`, `limit?`, `offset?`, `asc?` | `{ "ok": true, "jobs": [...] }` | Filtered and sorted before pagination |
+| [`GetJobCounts`](#getjobcounts) | `queue` | `{ "ok": true, "counts": { ... } }` | All 8 states (paused-aware) |
+| [`GetCountsPerPriority`](#getcountsperpriority) | `queue` | `{ "ok": true, "queue", "counts": { "0": N } }` | Breakdown of queued jobs by priority |
+| [`GetJobByCustomId`](#getjobbycustomid) | `customId` | `{ "ok": true, "job": { ... } }` | Lookup by push-time custom `jobId` |
+| [`Count`](#count) | `queue` | `{ "ok": true, "count": N }` | `waiting` + `prioritized` + `delayed` |
+| [`GetProgress`](#getprogress) | `id` | `{ "ok": true, "progress": N, "message": ... }` | Active job progress (0-100) |
+| [`GetChildrenValues`](#getchildrenvalues) | `id` | `{ "ok": true, "data": { "values": { ... } } }` | Completed child results for flow parents |
 
 ## Query Commands
 
 ### GetJob
 
-Retrieve a job by its internal ID.
+Retrieve a job by internal ID, enriched with `state`, `returnvalue`, and `failedReason`. Returns `{ "ok": false, "error": "Job not found" }` if absent.
 
-**Request:**
-
-```typescript
-{ cmd: 'GetJob', id: string }
+```json
+{ "cmd": "GetJob", "id": "019ce9d7-6983-7000-946f-48737be2b0f9" }
 ```
 
-**Response:**
-
-```typescript
+```json
 {
-  ok: true,
-  job: Job & {
-    state: string,          // same value GetState returns
-    returnvalue?: unknown,  // stored result, as GetResult returns it
-    failedReason?: string   // last failure message in the job's timeline
+  "ok": true,
+  "job": {
+    "id": "019ce9d7-6983-7000-946f-48737be2b0f9",
+    "queue": "emails",
+    "name": "welcome",
+    "data": { "to": "user@test.com" },
+    "state": "completed",
+    "returnvalue": { "sent": true }
   }
 }
 ```
-
-Returns an error if the job is not found.
-
----
 
 ### GetState
 
-Get the current state of a job.
+Return a job's current state: `waiting`, `prioritized`, `delayed`, `active`, `waiting-children`, `completed`, `failed`, or `unknown`.
 
-**Request:**
-
-```typescript
-{ cmd: 'GetState', id: string }
+```json
+{ "cmd": "GetState", "id": "019ce9d7-..." }
 ```
 
-**Response:**
-
-```typescript
-{ ok: true, id: string, state: string }
+```json
+{ "ok": true, "id": "019ce9d7-...", "state": "active" }
 ```
-
-Possible states: `waiting`, `prioritized`, `delayed`, `active`, `waiting-children`, `completed`, `failed`, or `unknown` (job not found).
-
----
 
 ### GetResult
 
-Get the stored result of a completed job.
+Return the stored completion value passed to `ACK` (`null` if no result was stored or if evicted from the LRU cache).
 
-**Request:**
-
-```typescript
-{ cmd: 'GetResult', id: string }
+```json
+{ "cmd": "GetResult", "id": "019ce9d7-..." }
 ```
 
-**Response:**
-
-```typescript
-{ ok: true, id: string, result: any }
+```json
+{ "ok": true, "id": "019ce9d7-...", "result": { "sent": true } }
 ```
-
-The `result` field is the value passed via `ACK`. It may be `null` or `undefined` if no result was stored or if the result has been evicted from the LRU cache.
-
----
 
 ### GetJobs
 
-List jobs with filtering and pagination.
+List jobs in `queue` with optional `state` (single string or array of states), `limit` (default `100`), `offset` (default `0`), and `asc` (`createdAt`/ID sort order, default `true`).
 
-**Request:**
-
-```typescript
-{
-  cmd: 'GetJobs',
-  queue: string,
-  state?: JobState | JobState[],  // e.g. 'waiting', 'delayed', 'active', 'completed', 'failed', or an array
-  limit?: number,        // Max results (default: 100)
-  offset?: number,       // Skip N results (default: 0)
-  asc?: boolean          // createdAt/id order (default: true)
-}
+```json
+{ "cmd": "GetJobs", "queue": "emails", "state": ["waiting", "delayed"], "limit": 20, "offset": 0, "asc": true }
 ```
 
-**Response:**
-
-```typescript
-{ ok: true, jobs: Array<Job & { state: string, returnvalue?: unknown, failedReason?: string }> }
+```json
+{ "ok": true, "jobs": [{ "id": "019ce9d7-...", "queue": "emails", "state": "waiting" }] }
 ```
 
-Each job carries the same `state`, `returnvalue` and `failedReason` fields as
-[GetJob](#getjob). With a single `state` filter, `state` is that filter value; with an
-array or no filter it is resolved per job.
-
-Ordering is applied before pagination. Send the same `asc` value on every
-request when traversing multiple offset pages.
-
----
+Filtering and deterministic ordering (`createdAt`, then job ID) happen before `offset`/`limit`. Pass the same `asc` flag across pages.
 
 ### GetJobCounts
 
-Get job counts grouped by state for a specific queue.
+Return counts for all 8 states. When the queue is paused, ready jobs are reported under `paused` instead of `waiting`/`prioritized`.
 
-**Request:**
-
-```typescript
-{ cmd: 'GetJobCounts', queue: string }
+```json
+{ "cmd": "GetJobCounts", "queue": "emails" }
 ```
 
-**Response:**
-
-```typescript
+```json
 {
-  ok: true,
-  counts: {
-    waiting: number,
-    prioritized: number,
-    delayed: number,
-    active: number,
-    completed: number,
-    failed: number,
-    'waiting-children': number,
-    paused: number
+  "ok": true,
+  "counts": {
+    "waiting": 120,
+    "prioritized": 5,
+    "delayed": 12,
+    "active": 4,
+    "completed": 1500,
+    "failed": 2,
+    "waiting-children": 1,
+    "paused": 0
   }
 }
 ```
 
-When the queue is paused, ready jobs are reported under `paused` instead of `waiting`/`prioritized` (BullMQ semantics).
-
----
-
 ### GetCountsPerPriority
 
-Get job counts grouped by priority level for a specific queue.
+Return queued job counts grouped by priority number.
 
-**Request:**
-
-```typescript
-{ cmd: 'GetCountsPerPriority', queue: string }
+```json
+{ "cmd": "GetCountsPerPriority", "queue": "emails" }
 ```
 
-**Response:**
-
-```typescript
-{ ok: true, queue: string, counts: Record<number, number> }
+```json
+{ "ok": true, "queue": "emails", "counts": { "0": 100, "10": 15 } }
 ```
-
----
 
 ### GetJobByCustomId
 
-Look up a job by its custom ID (the `jobId` field from PUSH).
+Look up a job by its push-time `jobId` / `customId` (same job view as `GetJob` without `state`). Returns an error if not found.
 
-**Request:**
-
-```typescript
-{ cmd: 'GetJobByCustomId', customId: string }
+```json
+{ "cmd": "GetJobByCustomId", "customId": "order-12345" }
 ```
 
-**Response:**
-
-```typescript
-{ ok: true, job: Job & { returnvalue?: unknown, failedReason?: string } }
+```json
+{ "ok": true, "job": { "id": "019ce9d7-...", "queue": "orders", "name": "charge", "data": {} } }
 ```
-
-The same view as [GetJob](#getjob), without `state`. Returns an error (`Job not found`) if
-no job with that custom ID exists.
-
----
 
 ### Count
 
-Get the number of queued jobs in a queue (`waiting`, `prioritized`, and `delayed`; active, completed, and failed jobs are not counted).
+Return total queued jobs (`waiting` + `prioritized` + `delayed`, excluding active, completed, and failed).
 
-**Request:**
-
-```typescript
-{ cmd: 'Count', queue: string }
+```json
+{ "cmd": "Count", "queue": "emails" }
 ```
 
-**Response:**
-
-```typescript
-{ ok: true, count: number }
+```json
+{ "ok": true, "count": 137 }
 ```
-
----
 
 ### GetProgress
 
-Get the progress of an active job.
+Return current progress (`0..100`) and optional status message for a job.
 
-**Request:**
-
-```typescript
-{ cmd: 'GetProgress', id: string }
+```json
+{ "cmd": "GetProgress", "id": "019ce9d7-..." }
 ```
 
-**Response:**
-
-```typescript
-{ ok: true, progress: number, message: string | null }
+```json
+{ "ok": true, "progress": 75, "message": "Uploading artifacts" }
 ```
-
----
 
 ### GetChildrenValues
 
-Get the return values from all child jobs of a parent job. Used with FlowProducer workflows to retrieve results from completed children.
+Return completed child values for a flow parent job. Keys use `<queue>:<childId>`, falling back to bare `<childId>` if the child record was removed.
 
-**Request:**
-
-```typescript
-{ cmd: 'GetChildrenValues', id: string }
+```json
+{ "cmd": "GetChildrenValues", "id": "parent-1" }
 ```
 
-**Response:**
-
-```typescript
-{ ok: true, data: { values: Record<string, any> } }
+```json
+{ "ok": true, "data": { "values": { "payments:child-1": { "paid": true } } } }
 ```
-
-Keys are `<queue>:<childId>`, or the bare `childId` when the child job no longer exists. Returns an empty `values` object if the job has no
-children; a lookup failure returns the normal `{ ok: false, error }` response.

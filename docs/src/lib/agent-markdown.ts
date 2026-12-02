@@ -20,26 +20,13 @@
  * what the HTML page shows.
  */
 
-const FENCE = /^(\s*)(`{3,}|~{3,})/;
+import {
+  extractStringProp,
+  renderPrimitiveSelfClosing,
+  scanOpeningTag,
+} from './agent-markdown-jsx';
 
-/** Components whose children are content and whose tag is only a wrapper. */
-const UNWRAP = new Set([
-  'Tabs',
-  'Steps',
-  'CardGrid',
-  'div',
-  'section',
-  'span',
-  'figure',
-  'small',
-  'main',
-  'article',
-  'header',
-  'footer',
-  'nav',
-  'blockquote',
-  'aside',
-]);
+const FENCE = /^(\s*)(`{3,}|~{3,})/;
 
 /** Elements dropped together with everything inside them. */
 const DROP = new Set(['script', 'style', 'svg', 'button', 'template']);
@@ -73,7 +60,8 @@ type Frame = {
 };
 
 const attr = (attrs: string, name: string): string | undefined =>
-  new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|\\{['"]([^'"]*)['"]\\})`).exec(attrs)
+  new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|\\{['"]([^'"]*)['"]\\})`)
+    .exec(attrs)
     ?.slice(1)
     .find((v) => v !== undefined);
 
@@ -108,7 +96,9 @@ function inlineHtml(line: string): string {
           const src = attr(tag, 'src');
           return src ? `![${attr(tag, 'alt') ?? ''}](${src})` : '';
         })
-        .replace(/<Badge\s[^>]*?\/>/g, (tag) => (attr(tag, 'text') ? ` (${attr(tag, 'text')})` : ''))
+        .replace(/<Badge\s[^>]*?\/>/g, (tag) =>
+          attr(tag, 'text') ? ` (${attr(tag, 'text')})` : ''
+        )
         .replace(/<BqIcon\b[^>]*\/>/g, '')
         // Adjacent elements (<span>a</span><span>b</span>) keep a space between texts.
         .replace(/(<\/[A-Za-z][A-Za-z0-9-]*>)(?=<[A-Za-z])/g, '$1 ')
@@ -132,7 +122,8 @@ function dedentTo(lines: string[], indent: string): string[] {
     const m = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
     if (fence) {
       out.push(indent + line.slice(Math.min(fenceShift, lead)));
-      if (m && m[1][0] === fence.marker && m[1].length >= fence.length && !m[2].trim()) fence = null;
+      if (m && m[1][0] === fence.marker && m[1].length >= fence.length && !m[2].trim())
+        fence = null;
       continue;
     }
     if (m) {
@@ -172,7 +163,15 @@ function closeFrame(frame: Frame, raw: string[]): string[] {
       const kind = titleCase(attr(attrs, 'type') ?? 'note');
       const title = attr(attrs, 'title');
       const head = `**${kind}${title ? `: ${title}` : ''}**`;
-      return ['', ...quote([head, '', ...inner.map((l) => l.slice(indent.length))]).map((l) => indent + l), ''];
+      return [
+        '',
+        ...quote([head, '', ...inner.map((l) => l.slice(indent.length))]).map((l) => indent + l),
+        '',
+      ];
+    }
+    case 'TldrCard': {
+      const title = extractStringProp(attrs, 'title') ?? 'In 30 seconds';
+      return ['', `${indent}**${title}**`, '', ...inner, ''];
     }
     case 'Card': {
       const title = attr(attrs, 'title');
@@ -195,7 +194,9 @@ function closeFrame(frame: Frame, raw: string[]): string[] {
       const href = attr(attrs, 'href');
       const text = inner.map((l) => l.trim()).filter(Boolean);
       if (!href || !text.length) return ['', ...inner, ''];
-      const [label, ...rest] = text.map((l) => l.replace(/^#+\s*/, '').replace(/^\*\*(.*)\*\*$/, '$1'));
+      const [label, ...rest] = text.map((l) =>
+        l.replace(/^#+\s*/, '').replace(/^\*\*(.*)\*\*$/, '$1')
+      );
       return ['', `${indent}- [${label}](${href})${rest.length ? `: ${rest.join(' ')}` : ''}`, ''];
     }
     default:
@@ -211,28 +212,31 @@ function trimBlank(lines: string[]): string[] {
   return lines.slice(start, end);
 }
 
-/** One-line rendering of a self-closing component, or null to drop it. */
-function selfClosing(tag: string, attrs: string, indent: string): string | null {
+/** Renders a self-closing component into Markdown lines, or empty array to drop it. */
+function selfClosing(tag: string, attrs: string, indent: string): string[] {
+  const primitive = renderPrimitiveSelfClosing(tag, attrs, indent);
+  if (primitive !== null) return primitive;
   if (tag === 'LinkCard') {
     const title = attr(attrs, 'title');
     const href = attr(attrs, 'href');
     const description = attr(attrs, 'description');
-    return title && href ? `${indent}- [${title}](${href})${description ? `: ${description}` : ''}` : null;
+    return title && href
+      ? [`${indent}- [${title}](${href})${description ? `: ${description}` : ''}`]
+      : [];
   }
-  if (tag === 'Badge') return attr(attrs, 'text') ? `${indent}(${attr(attrs, 'text')})` : null;
+  if (tag === 'Badge') return attr(attrs, 'text') ? [`${indent}(${attr(attrs, 'text')})`] : [];
   if (tag === 'img') {
     const src = attr(attrs, 'src');
-    return src ? `${indent}![${attr(attrs, 'alt') ?? ''}](${src})` : null;
+    return src ? [`${indent}![${attr(attrs, 'alt') ?? ''}](${src})`] : [];
   }
-  if (tag === 'hr') return `${indent}---`;
-  if (tag === 'BqIcon' || tag === 'Code' || /^[a-z]/.test(tag)) return null;
+  if (tag === 'hr') return [`${indent}---`];
+  if (tag === 'BqIcon' || tag === 'Code' || /^[a-z]/.test(tag)) return [];
   // Diagrams, simulators and players: say what is there instead of leaving a gap.
-  return `${indent}*[Interactive ${tag.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()}: open the HTML page to view it.]*`;
+  return [
+    `${indent}*[Interactive ${tag.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()}: open the HTML page to view it.]*`,
+  ];
 }
 
-/** A line holding only an opening (or self-closing) tag. Attributes may contain `>`
- *  inside quotes or JSX braces, never bare, so `<h2 id="x">Title</h2>` is not one. */
-const OPEN_TAG = /^(\s*)<([A-Za-z][A-Za-z0-9]*)((?:\s(?:"[^"]*"|'[^']*'|\{[^{}]*\}|[^>"'{])*)?)>\s*$/;
 /** HTML elements that never have a closing tag. */
 const VOID = new Set(['img', 'br', 'hr', 'input', 'meta', 'link', 'source', 'wbr']);
 const CLOSE_TAG = /^\s*<\/([A-Za-z][A-Za-z0-9]*)\s*>\s*$/;
@@ -262,7 +266,12 @@ export function toAgentMarkdown(body: string, options: { site?: string } = {}): 
     const opener = FENCE.exec(line);
     if (fence) {
       emit(line);
-      if (opener && opener[2][0] === fence.marker && opener[2].length >= fence.length && !line.trim().slice(opener[2].length).trim())
+      if (
+        opener &&
+        opener[2][0] === fence.marker &&
+        opener[2].length >= fence.length &&
+        !line.trim().slice(opener[2].length).trim()
+      )
         fence = null;
       continue;
     }
@@ -289,7 +298,8 @@ export function toAgentMarkdown(body: string, options: { site?: string } = {}): 
 
     // ESM statements and MDX comments (a statement may span lines).
     if (inEsm) {
-      if (/(from\s+['"][^'"]+['"]|;)\s*$/.test(line) || /^\s*[}\]]\s*;?\s*$/.test(line)) inEsm = false;
+      if (/(from\s+['"][^'"]+['"]|;)\s*$/.test(line) || /^\s*[}\]]\s*;?\s*$/.test(line))
+        inEsm = false;
       continue;
     }
     if (/^(import|export)\s/.test(line)) {
@@ -312,23 +322,14 @@ export function toAgentMarkdown(body: string, options: { site?: string } = {}): 
     if (directive && /^\s*:::\s*$/.test(line)) {
       const { indent, lines, head } = directive;
       directive = null;
-      emit('', ...quote([head, '', ...trimBlank(lines).map((l) => l.slice(indent.length))]).map((l) => indent + l), '');
+      emit(
+        '',
+        ...quote([head, '', ...trimBlank(lines).map((l) => l.slice(indent.length))]).map(
+          (l) => indent + l
+        ),
+        ''
+      );
       continue;
-    }
-
-    // A tag that continues over several lines: join it before matching.
-    if (/^\s*<[A-Za-z]/.test(line) && !/>\s*$/.test(line) && !/<\/[A-Za-z]/.test(line)) {
-      let j = i;
-      let joined = line;
-      while (j + 1 < source.length && j - i < 40 && !/>\s*$/.test(joined)) {
-        j++;
-        joined += ` ${source[j].trim()}`;
-      }
-      if (OPEN_TAG.test(joined)) {
-        for (const raw of raws) raw.push(...source.slice(i + 1, j + 1));
-        i = j;
-        line = joined;
-      }
     }
 
     const close = CLOSE_TAG.exec(line);
@@ -340,14 +341,16 @@ export function toAgentMarkdown(body: string, options: { site?: string } = {}): 
     }
     if (close) continue; // a stray closing wrapper
 
-    const open = OPEN_TAG.exec(line);
-    if (open) {
-      const [, indent, tag] = open;
-      const selfClose = /\/\s*$/.test(open[3] ?? '');
-      const attrs = (open[3] ?? '').replace(/\/\s*$/, '');
+    const scanned = scanOpeningTag(source, i);
+    if (scanned) {
+      if (scanned.endIndex > i) {
+        for (const raw of raws) raw.push(...source.slice(i + 1, scanned.endIndex + 1));
+        i = scanned.endIndex;
+      }
+      const { indent, tag, attrs, selfClose } = scanned;
       if (selfClose || VOID.has(tag.toLowerCase())) {
         const rendered = selfClosing(tag, attrs, indent);
-        if (rendered !== null) emit(rendered);
+        if (rendered.length) emit(...rendered);
         continue;
       }
       const target = stack.length === 1 ? indent : top().target;
@@ -402,14 +405,22 @@ export function toAgentMarkdown(body: string, options: { site?: string } = {}): 
     const names = [first[1]];
     let j = i + 1;
     while (j < root.lines.length) {
-      if (!root.lines[j].trim()) { j++; continue; }
+      if (!root.lines[j].trim()) {
+        j++;
+        continue;
+      }
       const next = WIDGET.exec(root.lines[j]);
       if (!next) break;
       names.push(next[1]);
       j++;
     }
     if (names.length > 1) {
-      root.lines.splice(i, j - i, `*[Interactive sections (${[...new Set(names)].join(', ')}): open the HTML page to view them.]*`, '');
+      root.lines.splice(
+        i,
+        j - i,
+        `*[Interactive sections (${[...new Set(names)].join(', ')}): open the HTML page to view them.]*`,
+        ''
+      );
     }
   }
 
@@ -428,7 +439,9 @@ export function toAgentMarkdown(body: string, options: { site?: string } = {}): 
     let clean = line.replace(/[ \t]+$/, '');
     if (options.site) {
       const site = options.site.replace(/\/$/, '');
-      clean = outsideInlineCode(clean, (text) => text.replace(/\]\((\/(?!\/)[^)\s]*)\)/g, `](${site}$1)`));
+      clean = outsideInlineCode(clean, (text) =>
+        text.replace(/\]\((\/(?!\/)[^)\s]*)\)/g, `](${site}$1)`)
+      );
     }
     if (!clean.trim() && (!out.length || !out[out.length - 1].trim())) continue;
     out.push(clean);

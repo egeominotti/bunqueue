@@ -1,18 +1,33 @@
 /* Documentation theme. A quiet frame around the content, with code as the highest-
    contrast element. Type is set in Inter throughout (Typography, at the end). Callouts
-   take the job-state colors the homepage ledger uses (a note is "delayed", a tip is
-   "completed", a caution is "retry", danger is "failed"), and the brand pink marks only
-   where you are and what you can click. Diagrams use the same --docs-state-* tokens
-   (waiting, active, delayed, retry, completed, failed). Every content rule below skips
-   blocks marked .not-content, as Starlight's own Markdown styles do, so a diagram or
-   widget keeps its own typography. Loaded after the other docs styles, so equal
-   selectors here win. */
+   take the job-state colors (a note is "delayed", a tip is "completed", a caution is
+   "retry", danger is "failed"), and the brand pink marks only where you are and what you
+   can click. Diagrams use the same --docs-state-* tokens (waiting, active, delayed,
+   retry, completed, failed). Every content rule below skips blocks marked .not-content,
+   as Starlight's own Markdown styles do, so a diagram or widget keeps its own typography.
+   Loaded after the other docs styles, so equal selectors here win. */
 
 :root {
+  --docs-bg: #09090b;
+  --docs-panel: #111114;
+  --docs-panel-2: #18181c;
+  --docs-line: #26262e;
+  --docs-line-strong: #363642;
+  --docs-ink: #fafafa;
+  --docs-body: #d4d4dc;
+  --docs-muted: #a1a1b0;
+  --docs-accent: #f472b6;
+  --docs-accent-ink: #180812;
+  --docs-accent-soft: rgba(244, 114, 182, 0.14);
   --docs-code-bg: #111114;
   --docs-hover: #1b1b20;
+  --docs-tint: var(--docs-accent-soft);
   --docs-radius: 10px;
-  --docs-state-waiting: #a1a1aa;
+  --docs-font: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --docs-mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --docs-heading: var(--docs-ink);
+  --docs-measure: 70ch;
+  --docs-state-waiting: #a1a1b0;
   --docs-state-active: #f472b6;
   --docs-state-delayed: #a5b4fc;
   --docs-state-completed: #5eead4;
@@ -21,19 +36,47 @@
 }
 
 :root[data-theme='light'] {
-  --docs-code-bg: #f7f7f9;
-  --docs-hover: #f1f1f4;
-  --docs-state-waiting: #52525b;
-  --docs-state-active: #ba1c62;
-  --docs-state-delayed: #4f46e5;
-  --docs-state-completed: #0d6d65;
+  --docs-bg: #ffffff;
+  --docs-panel: #f8f9fb;
+  --docs-panel-2: #f1f2f6;
+  --docs-line: #e4e4ec;
+  --docs-line-strong: #d0d0dc;
+  --docs-ink: #09090b;
+  --docs-body: #3f3f46;
+  --docs-muted: #52525e;
+  --docs-accent: #be185d;
+  --docs-accent-ink: #ffffff;
+  --docs-accent-soft: rgba(190, 24, 93, 0.09);
+  --docs-code-bg: #f8f9fb;
+  --docs-hover: #f1f2f6;
+  --docs-tint: var(--docs-accent-soft);
+  --docs-heading: var(--docs-ink);
+  --docs-state-waiting: #52525e;
+  --docs-state-active: #be185d;
+  --docs-state-delayed: #4338ca;
+  --docs-state-completed: #0f766e;
   --docs-state-retry: #b45309;
   --docs-state-failed: #be123c;
 }
 
+/* Unified reading column width on docs pages (~896px). Keep /simulator/ wider for the
+   five-lane board and splash pages full width. */
+:root[data-has-sidebar] {
+  --sl-content-width: 56rem;
+}
+
+:root[data-has-sidebar] main .content-panel > .sl-container {
+  max-width: var(--sl-content-width);
+  margin-inline: auto;
+}
+
+:root[data-has-sidebar] main:has(.simulator) {
+  --sl-content-width: 76rem;
+}
+
 /* Header: translucent, so the page reads through it while scrolling. */
 header.header {
-  background-color: color-mix(in srgb, var(--sl-color-bg) 84%, transparent);
+  background-color: color-mix(in srgb, var(--docs-bg) 84%, transparent);
   /* Prefixed first, or the minifier keeps only the -webkit- form (see custom.css). */
   -webkit-backdrop-filter: saturate(140%) blur(12px);
   backdrop-filter: saturate(140%) blur(12px);
@@ -45,7 +88,7 @@ header.header {
   padding: 0.95rem 1.15rem;
   border: 1px solid color-mix(in srgb, var(--docs-aside) 34%, var(--docs-line));
   border-radius: var(--docs-radius);
-  background: color-mix(in srgb, var(--docs-aside) 7%, var(--sl-color-bg));
+  background: color-mix(in srgb, var(--docs-aside) 7%, var(--docs-bg));
 }
 
 :root[data-has-sidebar] .starlight-aside--tip {
@@ -83,7 +126,7 @@ header.header {
 :root[data-has-sidebar] .sl-steps > li::before {
   border: 1px solid var(--docs-line);
   background-color: var(--docs-panel);
-  color: var(--sl-color-text);
+  color: var(--docs-ink);
   font-weight: 600;
 }
 
@@ -97,7 +140,7 @@ header.header {
 }
 
 :root[data-has-sidebar] starlight-tabs [role='tab'][aria-selected='true'] {
-  color: var(--sl-color-text);
+  color: var(--docs-ink);
   border-color: var(--docs-accent);
 }
 
@@ -118,7 +161,7 @@ nav.sidebar ul ul a {
 }
 
 nav.sidebar a[aria-current='page'] {
-  color: var(--sl-color-text);
+  color: var(--docs-ink);
   background: var(--docs-hover);
   border-left: 0;
   box-shadow: inset 2px 0 0 var(--docs-accent);
@@ -128,7 +171,7 @@ nav.sidebar a[aria-current='page'] {
 
 nav.sidebar summary:hover,
 nav.sidebar ul ul a:hover {
-  color: var(--sl-color-text);
+  color: var(--docs-ink);
   background: var(--docs-hover);
 }
 
@@ -139,7 +182,7 @@ nav.sidebar ul ul a:hover {
 }
 
 .right-sidebar starlight-toc a[aria-current='true'] {
-  color: var(--sl-color-text);
+  color: var(--docs-ink);
   background: none;
   border-left: 2px solid var(--docs-accent);
   padding-left: 11px;
@@ -159,24 +202,10 @@ nav.sidebar ul ul a:hover {
 
 /* ── Typography ───────────────────────────────────────────────────────
    One type system for every page with a sidebar (guides, reference, architecture,
-   examples, blog posts); the homepage keeps its own condensed display face. Titles
-   and body share Inter, so a page reads as one voice: hierarchy comes from size,
-   weight and spacing, not from a second typeface. Body copy sits one step below the
-   heading color, as most product documentation does, so headings and code stand out
-   without shouting. Last in the file, so it wins over the frame rules above. */
-
-:root {
-  --docs-font: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --docs-mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
-  --docs-heading: #fafafa;
-  --docs-body: #d4d4d8;
-  --docs-measure: 66ch;
-}
-
-:root[data-theme='light'] {
-  --docs-heading: #09090b;
-  --docs-body: #3f3f46;
-}
+   examples, blog posts); the homepage keeps its own display layer. Titles and body
+   share Inter, so a page reads as one voice: hierarchy comes from size, weight and
+   spacing, not from a second typeface. Body copy sits one step below the heading
+   color, so headings and code stand out without shouting. */
 
 :root[data-has-sidebar] {
   -webkit-font-smoothing: antialiased;
@@ -193,9 +222,10 @@ nav.sidebar ul ul a:hover {
   line-height: 1.7;
 }
 
-/* Prose keeps a comfortable measure (about 70-75 characters of Inter); code, tables,
-   asides and diagrams keep the full column. */
-:root[data-has-sidebar] .sl-markdown-content > :is(p, ul, ol, blockquote, dl):not(.not-content) {
+/* Prose keeps a comfortable 70ch measure across Markdown content (including inside
+   callouts, tabs and steps); code blocks, tables and diagrams keep the 56rem column. */
+:root[data-has-sidebar] .sl-markdown-content > :is(p, ul, ol, blockquote, dl):not(.not-content),
+:root[data-has-sidebar] .sl-markdown-content :is(.starlight-aside__content, starlight-tabs [role='tabpanel'], .sl-steps) :is(p, ul, ol, blockquote, dl):not(:where(.not-content *)) {
   max-width: var(--docs-measure);
 }
 
@@ -268,7 +298,7 @@ nav.sidebar ul ul a:hover {
 }
 
 :root[data-has-sidebar] .bq-hero .bq-hero-sub {
-  max-width: 60ch;
+  max-width: 62ch;
   margin-top: 0.9rem;
   color: var(--docs-muted);
   font-size: 1.15rem;
@@ -504,7 +534,7 @@ nav.sidebar .sl-badge {
   padding: 0 0.42rem;
   border: 1px solid color-mix(in srgb, var(--docs-accent) 38%, transparent);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--docs-accent) 10%, transparent);
+  background: var(--docs-accent-soft);
   color: var(--docs-accent);
   font-family: var(--docs-font);
   font-size: 0.66rem;
@@ -590,9 +620,9 @@ nav.sidebar .sl-badge {
 }
 
 /* Phones: one gutter for everything. custom.css's phone layer zeroes the panel padding
-   for the homepage's full-bleed blocks and gives prose its own 1rem; on documentation
-   pages the panel keeps its 20px (docs-reading.css), so that extra 1rem pushed every
-   paragraph and heading past the title, code blocks and callouts. */
+   for splash full-bleed blocks and gives prose its own 1rem; on documentation pages the
+   panel keeps its 20px (docs-reading.css), so that extra 1rem pushed every paragraph
+   and heading past the title, code blocks and callouts. */
 @media (max-width: 38rem) {
   :root[data-has-sidebar] .bq-wrap {
     padding-inline: 0;

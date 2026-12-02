@@ -14,142 +14,112 @@ head:
   <p class="bq-hero-sub">Inspect dead-letter entries with filters, read aggregate DLQ statistics, retry, purge or permanently remove failed jobs, and re-queue completed ones.</p>
 </div>
 
-Part of the [TCP protocol reference](/api/tcp/), which describes the framing, authentication, pipelining and response format that every command on this page uses.
+Part of the [TCP protocol reference](/api/tcp/). To discard a job directly into the DLQ, see [`Discard`](/api/tcp/control/#discard); for retention and auto-retry settings, see [`SetDlqConfig` / `GetDlqConfig`](/api/tcp/control/#setdlqconfig--getdlqconfig).
 
-A job is moved to the DLQ on demand with [`Discard`](/api/tcp/control/#discard), and per-queue DLQ settings are managed with [`SetDlqConfig` / `GetDlqConfig`](/api/tcp/control/#setdlqconfig--getdlqconfig).
+## Command Quick Reference
+
+| Command | Key Fields | Response | Notes |
+| --- | --- | --- | --- |
+| [`Dlq`](#dlq) | `queue`, `count?`, `filter?` | `{ "ok": true, "jobs": [...], "entries": [...] }` | Filter by `reason`, `olderThan`, `newerThan`, `retriable`, `expired`, `limit`, `offset` |
+| [`GetDlqStats`](#getdlqstats) | `queue` | `{ "ok": true, "data": { "stats": { ... } } }` | Counts by reason, queue, pending retry, expiry, timestamps |
+| [`RetryDlq`](#retrydlq) | `queue`, `jobId?`, `count?`, `filter?` | `{ "ok": true, "count": N }` | Re-queue failed entries back to `waiting` |
+| [`PurgeDlq`](#purgedlq) | `queue` | `{ "ok": true, "count": N }` | Irreversibly clear all DLQ entries for `queue` |
+| [`RemoveDlqJob`](#removedlqjob) | `queue`, `jobId` | `{ "ok": true, "data": { "removed": bool } }` | Permanently delete one DLQ entry without retrying |
+| [`RetryCompleted`](#retrycompleted) | `queue`, `id?`, `count?`, `timestamp?` | `{ "ok": true, "count": N }` | Re-queue completed jobs back to `waiting` |
 
 ## DLQ Commands
 
 ### Dlq
 
-Retrieve jobs from the dead-letter queue.
+List dead-letter entries for `queue`, optionally filtered by `count` or `filter` (`reason`, `olderThan`, `newerThan`, `retriable`, `expired`, `limit`, `offset`).
 
-**Request:**
-
-```typescript
+```json
 {
-  cmd: 'Dlq',
-  queue: string,
-  count?: number,        // Max entries to return (optional)
-  filter?: {
-    reason?: string,
-    olderThan?: number,
-    newerThan?: number,
-    retriable?: boolean,
-    expired?: boolean,
-    limit?: number,
-    offset?: number
+  "cmd": "Dlq",
+  "queue": "emails",
+  "filter": { "reason": "max_attempts_exceeded", "limit": 50, "offset": 0 }
+}
+```
+
+```json
+{
+  "ok": true,
+  "jobs": [{ "id": "019ce9d7-...", "queue": "emails", "data": {} }],
+  "entries": [{ "job": { "id": "019ce9d7-..." }, "enteredAt": 1710000000000, "reason": "max_attempts_exceeded", "error": "SMTP timeout", "retryCount": 0 }]
+}
+```
+
+### GetDlqStats
+
+Read aggregate DLQ health metrics for `queue`.
+
+```json
+{ "cmd": "GetDlqStats", "queue": "emails" }
+```
+
+```json
+{
+  "ok": true,
+  "data": {
+    "stats": {
+      "total": 12,
+      "byReason": { "max_attempts_exceeded": 8, "explicit_fail": 4 },
+      "byQueue": { "emails": 12 },
+      "pendingRetry": 0,
+      "expired": 0,
+      "oldestEntry": 1710000000000,
+      "newestEntry": 1710003600000
+    }
   }
 }
 ```
 
-**Response:**
-
-```typescript
-{ ok: true, jobs: Job[], entries: DlqEntry[] }
-```
-
----
-
-### GetDlqStats
-
-Read aggregate DLQ health for a queue.
-
-```typescript
-{ cmd: 'GetDlqStats', queue: string }
-
-{ ok: true, data: { stats: DlqStats } }
-```
-
----
-
 ### RetryDlq
 
-Retry jobs from the dead-letter queue (move them back to waiting).
+Move matching DLQ entries back to `waiting` with reset attempt counters. Omit `jobId`, `count`, and `filter` to retry every entry.
 
-**Request:**
-
-```typescript
-{
-  cmd: 'RetryDlq',
-  queue: string,
-  jobId?: string,        // Retry a specific job (optional; omit to retry all)
-  count?: number,        // Cap the number of entries retried (omit = retry all)
-  filter?: DlqFilter     // Retry only matching entries
-}
+```json
+{ "cmd": "RetryDlq", "queue": "emails", "jobId": "019ce9d7-..." }
 ```
 
-**Response:**
-
-```typescript
-{ ok: true, count: number }  // Number of jobs retried
+```json
+{ "ok": true, "count": 1 }
 ```
 
-With `filter`, the memory and SQLite engines retry every entry the filter selects
-(honouring the filter's own `limit`/`offset`) and ignore `jobId` and `count`. Only the
-PostgreSQL backend combines them: it narrows to `jobId` when given, applies the filter,
-and caps the result at `count` (falling back to `filter.limit`).
-
----
+When `filter` is provided, memory and SQLite retry all entries selected by `filter` (honoring `filter.limit` and `filter.offset`) and ignore `jobId` and `count`. PostgreSQL combines all three: narrowing to `jobId` if given, applying `filter`, and capping at `count` (falling back to `filter.limit`).
 
 ### PurgeDlq
 
-Clear all jobs from the dead-letter queue.
+Permanently delete every DLQ entry for `queue`.
 
-**Request:**
-
-```typescript
-{ cmd: 'PurgeDlq', queue: string }
+```json
+{ "cmd": "PurgeDlq", "queue": "emails" }
 ```
 
-**Response:**
-
-```typescript
-{ ok: true, count: number }  // Number of jobs purged
+```json
+{ "ok": true, "count": 12 }
 ```
-
----
 
 ### RemoveDlqJob
 
-Permanently delete one failed job without retrying it.
+Permanently delete a single DLQ entry without retrying it. `removed: false` denotes an idempotent miss; storage or handler failures return `{ "ok": false, "error": "..." }`.
 
-**Request:**
-
-```typescript
-{ cmd: 'RemoveDlqJob', queue: string, jobId: string }
+```json
+{ "cmd": "RemoveDlqJob", "queue": "emails", "jobId": "019ce9d7-..." }
 ```
 
-**Response:**
-
-```typescript
-{ ok: true, data: { removed: boolean } }
+```json
+{ "ok": true, "data": { "removed": true } }
 ```
-
-`removed: false` is an idempotent miss. Persistence or handler failures return
-the normal `{ ok: false, error }` response and must not be interpreted as a
-missing entry.
-
----
 
 ### RetryCompleted
 
-Re-queue completed jobs back to waiting state.
+Re-queue completed jobs back to `waiting`. Filter optionally by `id`, non-negative `count`, or `timestamp` (only jobs with `completedAt <= timestamp`).
 
-**Request:**
-
-```typescript
-{
-  cmd: 'RetryCompleted',
-  queue: string,
-  id?: string,           // Retry a specific job (optional; omit to retry all)
-  count?: number,        // Non-negative cap
-  timestamp?: number     // completedAt must be <= this epoch-ms cutoff
-}
+```json
+{ "cmd": "RetryCompleted", "queue": "emails", "count": 100, "timestamp": 1710003600000 }
 ```
 
-**Response:**
-
-```typescript
-{ ok: true, count: number }
+```json
+{ "ok": true, "count": 24 }
 ```

@@ -1,0 +1,227 @@
+---
+title: 'TypeScript SDK: Node.js, Deno, Bun & Cloudflare Workers'
+description: 'Official TypeScript client (bunqueue-client) for Node.js 20+, Deno 2+, Bun, and Cloudflare Workers with canonical Queue, Worker, FlowProducer, and Simple Mode APIs.'
+head:
+  - tag: meta
+    attrs:
+      property: og:image
+      content: https://bunqueue.dev/og/guide/sdks.png
+---
+
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
+import TldrCard from '@components/diagrams/TldrCard.astro';
+
+<div class="bq-wrap bq-hero">
+  <span class="bq-eyebrow">sdks · typescript</span>
+  <h1 class="bq-hero-h1 bq-bench-h1">TypeScript SDK for <em>every JS runtime.</em></h1>
+  <p class="bq-hero-sub">Run the canonical bunqueue API from Node.js 20+, Deno 2+, Bun, and Cloudflare Workers with full type safety, connection pooling, auto-batching, flows, and Simple Mode.</p>
+</div>
+
+<TldrCard
+  items={[
+    'bunqueue-client builds from the exact same source as bunqueue/client: identical Queue, Worker, FlowProducer, QueueEvents, and Bunqueue APIs.',
+    'Always set embedded: false on Node.js, Deno, and Cloudflare Workers (embedded SQLite requires Bun).',
+    'Attach worker.on("error", ...) in every worker process so Node EventEmitter errors never crash your runtime.',
+    'Use *Async queue methods (getJobCountsAsync, pauseAsync, drainAsync, retryDlqAsync) for authoritative TCP calls.',
+  ]}
+/>
+
+## Install
+
+<Tabs>
+  <TabItem label="Node.js (20+)">
+```bash
+npm install bunqueue-client
+```
+  </TabItem>
+  <TabItem label="Bun">
+```bash
+bun add bunqueue-client
+```
+  </TabItem>
+  <TabItem label="Deno (2+)">
+```bash
+deno add npm:bunqueue-client
+```
+  </TabItem>
+</Tabs>
+
+<Aside type="note" title="Upgrading from 0.1.x?">
+  `bunqueue-client` 0.2.0+ ships the canonical `bunqueue/client` API by default with nested `connection: { host, port, token, tls }`. See the [0.1.x migration guide](https://github.com/egeominotti/bunqueue/blob/main/sdk/typescript/README.md#migrating-from-01x).
+</Aside>
+
+## Produce jobs
+
+```typescript
+import { Queue } from 'bunqueue-client';
+
+const queue = new Queue('emails', {
+  embedded: false,
+  connection: {
+    host: process.env.BUNQUEUE_HOST ?? 'localhost',
+    port: 6789,
+    token: process.env.BUNQUEUE_TOKEN,
+    tls: true, // or { caFile: './ca.pem' }
+    poolSize: 4, // parallel TCP sockets (default: 4)
+    commandTimeout: 30_000,
+    maxInFlight: 100,
+  },
+});
+
+// Single job with priority, retries, and durable flag
+await queue.add(
+  'welcome',
+  { to: 'user@example.com' },
+  { jobId: 'welcome-user-42', priority: 10, attempts: 5, durable: true }
+);
+
+// Bulk enqueue (one round-trip; concurrent add() calls also auto-batch by default)
+await queue.addBulk(
+  orders.map((o) => ({
+    name: 'ingest',
+    data: o,
+    opts: { jobId: `order-${o.id}` },
+  }))
+);
+```
+
+## Process jobs
+
+```typescript
+import { UnrecoverableError, Worker } from 'bunqueue-client';
+
+const worker = new Worker(
+  'emails',
+  async (job) => {
+    if (!job.data.to) {
+      throw new UnrecoverableError('missing recipient'); // skips retries -> DLQ
+    }
+    await sendEmail(job.data.to);
+    return { sent: true };
+  },
+  {
+    embedded: false,
+    connection: { host: 'localhost', port: 6789, token: process.env.BUNQUEUE_TOKEN },
+    concurrency: 10,
+    lockDuration: 30_000,
+    heartbeatInterval: 10_000,
+  }
+);
+
+worker.on('completed', (job, result) => console.log('done:', job.id, result));
+worker.on('failed', (job, err) => console.warn('failed:', job?.id, err.message));
+worker.on('error', (err) => console.error('worker error:', err)); // always attach!
+
+// Graceful shutdown: stop pulling, flush ACKs, drain active jobs
+process.on('SIGTERM', async () => {
+  await worker.close();
+  process.exit(0);
+});
+```
+
+Processor error classes (`UnrecoverableError`, `DelayedError`, `RateLimitError`) are typed; transport and command rejections throw standard `Error` instances.
+
+## Query, control, and flows
+
+```typescript
+// Authoritative TCP reads and mutations
+const job = await queue.getJob(id); // null when missing
+const state = await queue.getJobState(id);
+const result = await job?.waitUntilFinished(null, 30_000);
+const counts = await queue.getJobCountsAsync();
+await queue.pauseAsync();
+const dropped = await queue.drainAsync();
+const retried = await queue.retryDlqAsync();
+```
+
+Atomic parent/child trees, sequential pipelines, and fan-in via `FlowProducer`:
+
+```typescript
+import { FlowProducer } from 'bunqueue-client';
+
+const flow = new FlowProducer({ embedded: false });
+
+await flow.addChain([
+  { name: 'extract', queueName: 'etl', data: {} },
+  { name: 'transform', queueName: 'etl', data: {} },
+  { name: 'load', queueName: 'etl', data: {} },
+]);
+
+await flow.add({
+  name: 'assemble',
+  queueName: 'orders',
+  data: {},
+  children: [
+    { name: 'reserve-stock', queueName: 'orders', data: {} },
+    { name: 'charge-card', queueName: 'orders', data: {} },
+  ],
+});
+
+await flow.addBulkThen(parts, { name: 'merge', queueName: 'orders', data: {} });
+```
+
+## Simple Mode (`Bunqueue`)
+
+Bundle queue, worker, named routes, middleware, retry policies, and circuit breakers in one object:
+
+```typescript
+import { Bunqueue } from 'bunqueue-client';
+
+const app = new Bunqueue('notifications', {
+  embedded: false,
+  routes: {
+    'send-email': async (job) => ({ sent: true }),
+    'send-sms': async (job) => ({ sent: true }),
+  },
+  concurrency: 10,
+  retry: { maxAttempts: 5, strategy: 'jitter' },
+  circuitBreaker: { threshold: 5, resetTimeout: 30_000 },
+});
+
+app.use(async (job, next) => {
+  const start = Date.now();
+  const out = await next();
+  console.log(job.name, Date.now() - start, 'ms');
+  return out;
+});
+
+await app.add('send-email', { to: 'alice@example.com' });
+await app.cron('daily-digest', '0 9 * * *', { to: 'all' });
+```
+
+## Cloudflare Workers
+
+Enable Node.js compatibility in `wrangler.toml`, enqueue inside `fetch` handlers (calling `disconnect()` in `finally`), and consume in batches from Cron Triggers:
+
+```toml
+# wrangler.toml
+compatibility_flags = ["nodejs_compat"]
+compatibility_date = "2025-01-01"
+```
+
+```typescript
+import { Queue } from 'bunqueue-client';
+
+export default {
+  async fetch(req: Request, env: Env): Promise<Response> {
+    const queue = new Queue('signups', {
+      embedded: false,
+      connection: { host: env.BQ_HOST, port: 6789, token: env.BQ_TOKEN, tls: true },
+    });
+    try {
+      const job = await queue.add('welcome', await req.json());
+      return Response.json({ queued: job.id });
+    } finally {
+      await queue.disconnect();
+    }
+  },
+};
+```
+
+Workers require a publicly reachable bunqueue server secured with `AUTH_TOKENS` and a publicly trusted TLS certificate.
+
+## See also
+
+- [SDKs Overview](/guide/sdks/): cross-language architecture and protocol v3 matrix
+- [Queue API](/guide/queue/) & [Worker API](/guide/worker/): full canonical TypeScript guides
+- [Source & Changelog](https://github.com/egeominotti/bunqueue/tree/main/sdk/typescript)

@@ -1,6 +1,6 @@
 ---
 title: "Durability: Idempotency Keys, Lease Fencing & Recovery"
-description: "How the bunqueue workflow engine survives SIGKILLs, TCP network partitions, and rolling deploys on SQLite WAL and PostgreSQL 16–19 with Schema v2 partial indexes and invariant idempotency keys."
+description: "How the bunqueue workflow engine survives SIGKILLs, TCP network partitions, and rolling deploys on SQLite WAL and PostgreSQL 16-19 with invariant idempotency keys and token-fenced leases."
 head:
   - tag: meta
     attrs:
@@ -12,15 +12,54 @@ head:
       content: "durable execution bun, idempotency key, crash recovery workflow, postgresql lease fencing, network partition watchdog, rolling deploy workflow, schema v2 partial indexes"
 ---
 
-import WorkflowIsoDurability from '@components/workflow/WorkflowIsoDurability.astro';
+import TldrCard from '@components/diagrams/TldrCard.astro';
+import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · workflow engine</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Survive the crash, <em>and the partition.</em></h1>
-  <p class="bq-hero-sub">Invariant provider idempotency keys, token-fenced PostgreSQL leases with silent-blackhole watchdogs, O(active) Schema v2 indexes, and zero-downtime rolling deployments.</p>
+  <p class="bq-hero-sub">Invariant provider idempotency keys, token-fenced PostgreSQL leases with silent-blackhole watchdogs, fast active-row indexing, and zero-downtime rolling deployments.</p>
 </div>
 
-<WorkflowIsoDurability />
+<TldrCard
+  title="In 30 seconds"
+  items={[
+    'Two layers of deduplication: StartOptions.idempotencyKey stops duplicate runs; ctx.idempotencyKey stays invariant across step retries and crash resume.',
+    'At-least-once step execution: finished steps, branches, and loop iterations never re-run; interrupted in-flight steps replay within their remaining retry budget.',
+    'Multi-pod PostgreSQL 16-19 adds token-fenced leases, local blackhole watchdogs that abort ctx.signal, and autonomous wait/recovery sweepers.',
+    'Roll out breaking workflow changes with zero downtime by keeping the old revision registered with { legacy: true } until active runs drain.',
+  ]}
+/>
+
+<ArchDiagram
+  eyebrow="Durability & Topologies"
+  title="Single-process SQLite WAL vs. multi-pod PostgreSQL 16-19"
+  caption="Both topologies enforce invariant step idempotency keys and SHA-256 definition sealing. Switch Engine options without changing workflow definitions."
+  direction="column"
+  connectors={['scale out to Kubernetes']}
+  zones={[
+    {
+      label: 'Single-Process SQLite WAL',
+      sub: 'Embedded mode via dataPath',
+      tone: 'indigo',
+      nodes: [
+        { title: 'Startup engine.recover()', sub: 'Re-enqueues running nodes, re-arms timers, resumes rollbacks', badge: 'startup', tone: 'indigo' },
+        { title: 'Local SQLite File', sub: 'WAL persistence with atomic start idempotency & step checkpoints', badge: '1 process', tone: 'neutral' },
+        { title: 'Rolling Deploys', sub: 'register(v1, { legacy: true }) drains old runs while v2 starts new ones', badge: 'definitionHash', tone: 'amber' },
+      ],
+    },
+    {
+      label: 'Multi-Pod PostgreSQL 16-19',
+      sub: 'Active-active replicas + TCP broker',
+      tone: 'emerald',
+      nodes: [
+        { title: 'Token-Fenced Leases', sub: 'Auto-renewed node & compensation leases block stale writes', badge: 'lease_token', highlight: true, tone: 'emerald' },
+        { title: 'Blackhole Watchdog', sub: 'Local expiry timer aborts ctx.signal before another pod takes over', badge: 'self-fencing', tone: 'rose' },
+        { title: 'Autonomous Sweepers', sub: 'WaitSweeper fires timers/deadlines; RecoverySweeper heals orphans', badge: 'SKIP LOCKED', tone: 'pink' },
+      ],
+    },
+  ]}
+/>
 
 ## Idempotency keys
 
@@ -43,7 +82,7 @@ if (run.deduplicated) {
 }
 ```
 
-Both SQLite (`idx_wf_idempotency_key`) and PostgreSQL (`idx_wf_pg_idempotency_key`) enforce uniqueness per `(namespace, workflow_name, idempotency_key)` atomically. Concurrent `start()` calls across multiple pods linearize cleanly: one pod creates the execution (`deduplicated` omitted), and every other caller receives the same run ID (`deduplicated: true`).
+Both SQLite and PostgreSQL enforce uniqueness per `(namespace, workflow_name, idempotency_key)` atomically. Concurrent `start()` calls across multiple pods linearize cleanly: one pod creates the execution (`deduplicated` omitted), and every other caller receives the same run ID (`deduplicated: true`).
 
 ### 2. Step-level provider keys (`ctx.idempotencyKey`)
 
@@ -100,7 +139,7 @@ Because an in-flight step can commit to a third-party API milliseconds before `S
 
 > Every externally visible step and compensation must be idempotent, either via `ctx.idempotencyKey` or natural idempotency (deterministic IDs, upserts, check-before-create).
 
-## Multi-pod PostgreSQL 16–19 architecture
+## Multi-pod PostgreSQL 16-19 architecture
 
 Pass `postgres` alongside a TCP `connection` to coordinate active-active pods without shared filesystems:
 
@@ -114,7 +153,7 @@ const engine = new Engine({
     namespace: 'orders',
     poolSize: 10,
     leaseDurationMs: 30_000,         // auto-renewed node & compensation lease
-    waitSweepIntervalMs: 1_000,      // SKIP LOCKED timer & waitFor sweeper
+    waitSweepIntervalMs: 1_000,      // timer & waitFor sweeper
     recoverySweepIntervalMs: 5_000,  // autonomous orphan & compensation healer
     orphanGraceMs: 5_000,            // grace window before reclaiming unleased running rows
   },
@@ -133,27 +172,37 @@ await engine.ready();
 
 Every active node execution and compensation pass acquires a unique, token-fenced PostgreSQL lease (`lease_owner`, `lease_token`, `lease_until`). While work runs, the engine renews the lease automatically before expiry:
 
-- **Fenced writes**: every checkpoint update checks `lease_token`, so a stale pod that wakes up after GC pause or network recovery fails with `WorkflowLeaseLostError` and can never overwrite a newer pod's progress.
-- **Silent blackhole self-fencing**: if a pod suffers a silent network partition (dropped packets to PostgreSQL with no TCP `RST`), an in-flight renewal query can stall waiting on TCP retransmit. Both node leases and compensation leases therefore run an independent local deadline watchdog timer armed to `leaseExpiresAt` (re-armed on every confirmed renewal). If the local deadline passes without a confirmed renewal, the watchdog aborts `ctx.signal` **before** any surviving pod can claim the expired lease.
+- **Fenced writes**: every checkpoint update checks `lease_token`, so a stale pod that wakes up after a GC pause or network partition fails with `WorkflowLeaseLostError` and can never overwrite a newer pod's progress.
+- **Silent blackhole self-fencing**: if a pod suffers a silent network partition (dropped packets to PostgreSQL with no TCP `RST`), an in-flight renewal query can stall waiting on TCP retransmit. Both node leases and compensation leases run an independent local deadline watchdog timer armed to `leaseExpiresAt` (re-armed on every confirmed renewal). If the local deadline passes without confirmation, the watchdog aborts `ctx.signal` **before** any surviving pod can claim the expired lease.
 - **Clock sync**: keep pod clocks synchronized via NTP or `chrony` when tuning `leaseDurationMs` below the 30-second default.
 
 ### Autonomous background sweepers
 
-Two pod-independent sweepers run on every PostgreSQL `Engine` instance and coordinate via `FOR UPDATE SKIP LOCKED`:
+Two pod-independent sweepers run on every PostgreSQL `Engine` instance and coordinate lock-free across replicas:
 
 1. **`PostgresWaitSweeper`** (`waitSweepIntervalMs`, default `1_000` ms): wakes due `.sleep()` / `.sleepUntil()` timers and expires overdue `.waitFor()` approval gates and `StartOptions.timeoutMs` deadlines, even if the pod that parked the run was killed.
 2. **`PostgresRecoverySweeper`** (`recoverySweepIntervalMs`, default `5_000` ms): reclaims orphaned `running` executions whose lease expired (or unleased rows older than `orphanGraceMs`) and resumes interrupted compensations automatically, without waiting for a manual `recover()` call.
 
-### Schema v2 and O(active) partial indexes
+### Safe concurrent startup and active-row performance
 
-Schema bootstrap runs inside a PostgreSQL `pg_advisory_xact_lock`, so dozens of pods booting simultaneously never race on DDL or migrations. Schema v2 adds `needs_rollback`, `idempotency_key`, and `definition_hash` alongside four partial indexes:
+You can boot dozens of Kubernetes pods simultaneously with no external migration step:
+
+- **Race-free DDL bootstrap**: schema creation and migrations run inside a PostgreSQL advisory transaction lock, so simultaneous pod startups never clash on DDL.
+- **Constant-time sweeps as history grows**: recovery, timer sweeps, definition checks, and start deduplication scan only active rows via partial indexes. Even with 50,000+ completed historical rows in `bunqueue_workflow_executions`, sweeper queries remain sub-millisecond index scans.
+
+<details>
+<summary>Schema v2 columns and partial index definitions</summary>
+
+Schema v2 adds `needs_rollback`, `idempotency_key`, and `definition_hash` alongside four partial indexes on `bunqueue_workflow_executions` (and corresponding SQLite unique/lookup indexes such as `idx_wf_idempotency_key`):
 
 - `idx_wf_pg_recoverable` (`WHERE state IN ('running', 'waiting', 'compensating') OR (state IN ('failed', 'cancelled') AND needs_rollback = TRUE)`)
 - `idx_wf_pg_active_by_name` (keeps `register()` definition checks O(active))
 - `idx_wf_pg_wait_deadline` (`WHERE state = 'waiting' AND wait_deadline_at IS NOT NULL`)
 - `idx_wf_pg_idempotency_key` (`UNIQUE ... WHERE idempotency_key IS NOT NULL`)
 
-Even with 50,000+ settled historical rows in `bunqueue_workflow_executions`, recovery and sweeper queries remain sub-millisecond index scans with zero sequential scans.
+Sweeper claims use `FOR UPDATE SKIP LOCKED` so pods never block each other while claiming due waits or expired leases.
+
+</details>
 
 ## Local SQLite WAL and `recover()`
 
@@ -220,4 +269,4 @@ await engine.cleanupAsync(7 * 24 * 60 * 60 * 1000, ['completed']);
 const archivedTotal = await engine.getArchivedCountAsync();
 ```
 
-Retention operates in 1,000-row batches (`FOR UPDATE SKIP LOCKED` on PostgreSQL) and automatically skips actively leased executions, runs that still owe rollback (`needs_rollback = TRUE`), and child executions whose parent or grandparent is still non-terminal.
+Retention operates in 1,000-row batches and automatically skips actively leased executions, runs that still owe rollback (`needs_rollback = TRUE`), and child executions whose parent or grandparent is still non-terminal.

@@ -1,6 +1,6 @@
 ---
-title: 'Flow Producer: Parent and Child Jobs in Bun'
-description: 'Build durable job graphs in bunqueue: children run first, then the parent reads their results. Flows are atomic in SQLite and PostgreSQL modes.'
+title: 'Flow Producer: Parent-Child Jobs and Pipelines'
+description: 'Build atomic multi-job dependency graphs in bunqueue: parent-child fan-in, sequential chains, parent-first trees, and four child-failure policies.'
 head:
   - tag: meta
     attrs:
@@ -9,54 +9,78 @@ head:
   - tag: meta
     attrs:
       name: keywords
-      content: 'flow producer bun, parent child jobs, job dependencies, job graph, fan-in queue, bullmq flowproducer alternative, dag jobs sqlite'
+      content: 'flow producer, parent child jobs, addChain, addBulkThen, addTree, failParentOnFailure, continueParentOnFailure, getChildrenValues'
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 import GuideEpisode from '@components/academy/GuideEpisode.astro';
+import TldrCard from '@components/diagrams/TldrCard.astro';
+import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
+import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · flow producer</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Jobs that <em>wait for each other.</em></h1>
-  <p class="bq-hero-sub">Some work only makes sense in order: resize every image, then build the album; charge each line, then close the invoice. A flow declares that shape once and bunqueue holds the parent until its children are done.</p>
+  <p class="bq-hero-sub">Express multi-job dependencies once and let bunqueue commit the entire graph atomically, run leaves first or roots first, and pass upstream results cleanly to downstream workers.</p>
 </div>
+
+<TldrCard title="In 30 seconds">
+- **Atomic graph admission (`PUSHF`):** every node and dependency edge commits in one SQLite or PostgreSQL transaction before any worker can claim a leaf (`addBulk()` commits every tree or none).
+- **Four built-in shapes:** `add()` (children then parent), `addChain()` (A -> B -> C), `addBulkThen()` (parallel fan-in), and `addTree()` (root then children).
+- **Explicit failure policies:** parents wait by default when a child dies; attach one of four child failure options to fail, drop, ignore, or continue immediately.
+</TldrCard>
 
 <GuideEpisode number={6} />
 
-A flow is a tree of jobs. Children are queued immediately, the parent stays blocked until every child has completed, and then runs with access to what they returned.
+<ArchDiagram
+  eyebrow="Graph Shapes"
+  title="Four dependency patterns in FlowProducer"
+  zones={[
+    {
+      label: 'Bottom-Up',
+      sub: 'Children run first',
+      tone: 'pink',
+      nodes: [
+        { title: 'flow.add()', badge: 'BullMQ v5', sub: 'Nested tree: leaves run first, parent starts after all children complete and reads getChildrenValues()', highlight: true, tone: 'pink' },
+        { title: 'flow.addBulkThen()', badge: 'fan-in', sub: '[A, B, C] run in parallel, then final merge job runs with __flowParentIds' },
+      ],
+    },
+    {
+      label: 'Top-Down & Linear',
+      sub: 'Predecessor runs first',
+      tone: 'indigo',
+      nodes: [
+        { title: 'flow.addChain()', badge: 'linear', sub: 'A -> B -> C strictly in order; each step reads prior result via __flowParentId', highlight: true, tone: 'indigo' },
+        { title: 'flow.addTree()', badge: 'root -> leaves', sub: 'Parent completes before unlocking nested branches and leaves (TypeScript)' },
+      ],
+    },
+  ]}
+  connectors={['same atomic PUSHF']}
+  caption="Need saga rollbacks, branching code, or human approval pauses instead of static job graphs? Use the Workflow Engine."
+/>
 
 ## Quick Start
 
-The most common shape: a parent job that waits for its children. Children run first, then the parent runs with access to their results:
+In the most common shape (`flow.add()`), children run in parallel while the parent waits in `waiting-children`. Once every child completes, the parent runs and reads their outputs via `job.getChildrenValues()`. See the [SDK Guide](/guide/sdks/) for full multi-language flow details.
 
 <Tabs syncKey="lang">
-<TabItem label="Bun">
+<TabItem label="TypeScript">
 
 ```typescript
+// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
 import { FlowProducer, Worker } from 'bunqueue/client';
 
-type ReportData = {
-  month?: string;
-  source?: 'sales' | 'costs';
-};
-
 const flow = new FlowProducer({ embedded: true });
-const rowsBySource = { sales: [120, 80], costs: [50, 20] };
 
-const worker = new Worker<ReportData>(
-  'reports',
-  async (job) => {
-    if (job.name === 'build-report') {
-      const values = await job.getChildrenValues<{ rows: number[] }>();
-      return { report: Object.values(values) };
-    }
-    if (!job.data.source) throw new Error('source is required');
-    return { rows: rowsBySource[job.data.source] };
-  },
-  { embedded: true }
-);
+const worker = new Worker('reports', async (job) => {
+  if (job.name === 'build-report') {
+    const childResults = await job.getChildrenValues<{ rows: number[] }>();
+    return { report: Object.values(childResults) };
+  }
+  return { rows: job.data.source === 'sales' ? [120, 80] : [50, 20] };
+}, { embedded: true });
 
-const node = await flow.add<ReportData>({
+const node = await flow.add({
   name: 'build-report',
   queueName: 'reports',
   data: { month: '2026-01' },
@@ -67,38 +91,8 @@ const node = await flow.add<ReportData>({
 });
 
 const result = await node.job.waitUntilFinished(null, 10_000);
-console.log(result);
-
 await worker.close();
 await flow.close();
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-import { FlowProducer, Worker } from 'bunqueue-client';
-
-const flow = new FlowProducer();
-
-await flow.add({
-  name: 'build-report',
-  queueName: 'reports',
-  data: { month: '2026-01' },
-  children: [
-    { name: 'fetch-sales', queueName: 'reports', data: { source: 'sales' } },
-    { name: 'fetch-costs', queueName: 'reports', data: { source: 'costs' } },
-  ],
-});
-
-new Worker('reports', async (job) => {
-  if (job.name === 'build-report') {
-    // Children have completed; read their results
-    const values = await job.getChildrenValues();
-    return { report: Object.values(values) };
-  }
-  return { rows: await fetchData(job.data.source) };
-});
 ```
 
 </TabItem>
@@ -108,11 +102,8 @@ new Worker('reports', async (job) => {
 from bunqueue import FlowProducer, Worker
 
 flow = FlowProducer()
-
 flow.add({
-    "name": "build-report",
-    "queueName": "reports",
-    "data": {"month": "2026-01"},
+    "name": "build-report", "queueName": "reports", "data": {"month": "2026-01"},
     "children": [
         {"name": "fetch-sales", "queueName": "reports", "data": {"source": "sales"}},
         {"name": "fetch-costs", "queueName": "reports", "data": {"source": "costs"}},
@@ -121,9 +112,7 @@ flow.add({
 
 def process(job):
     if job.name == "build-report":
-        # Children have completed; read their results
-        values = job.get_children_values()
-        return {"report": list(values.values())}
+        return {"report": list(job.get_children_values().values())}
     return {"rows": fetch_data(job.data["source"])}
 
 Worker("reports", process).run()
@@ -138,10 +127,8 @@ use Bunqueue\Queue;
 use Bunqueue\Worker;
 
 $flow = new FlowProducer();
-
 $flow->add([
-    'name' => 'build-report', 'queueName' => 'reports',
-    'data' => ['month' => '2026-01'],
+    'name' => 'build-report', 'queueName' => 'reports', 'data' => ['month' => '2026-01'],
     'children' => [
         ['name' => 'fetch-sales', 'queueName' => 'reports', 'data' => ['source' => 'sales']],
         ['name' => 'fetch-costs', 'queueName' => 'reports', 'data' => ['source' => 'costs']],
@@ -149,15 +136,9 @@ $flow->add([
 ]);
 
 $queue = new Queue('reports');
-$worker = new Worker('reports', function (Bunqueue\Job $job) use ($queue) {
-    if ($job->name() === 'build-report') {
-        // Children have completed; read their results
-        $values = $queue->getChildrenValues($job->id());
-        return ['report' => array_values($values)];
-    }
-    return ['rows' => fetchData($job->data()['source'])];
-});
-$worker->run();
+(new Worker('reports', fn ($job) => $job->name() === 'build-report'
+    ? ['report' => array_values($queue->getChildrenValues($job->id()))]
+    : ['rows' => fetchData($job->data()['source'])]))->run();
 ```
 
 </TabItem>
@@ -167,30 +148,13 @@ $worker->run();
 flow := bunqueue.NewFlowProducer(bunqueue.Options{})
 defer flow.Close()
 
-if _, err := flow.Add(bunqueue.FlowJob{
-    Name: "build-report", QueueName: "reports",
-    Data: map[string]any{"month": "2026-01"},
+_, err := flow.Add(bunqueue.FlowJob{
+    Name: "build-report", QueueName: "reports", Data: map[string]any{"month": "2026-01"},
     Children: []bunqueue.FlowJob{
         {Name: "fetch-sales", QueueName: "reports", Data: map[string]any{"source": "sales"}},
         {Name: "fetch-costs", QueueName: "reports", Data: map[string]any{"source": "costs"}},
     },
-}); err != nil {
-    log.Fatal(err)
-}
-
-queue := bunqueue.NewQueue("reports", bunqueue.Options{})
-worker := bunqueue.NewWorker("reports", func(job *bunqueue.Job) (any, error) {
-    if job.Name() == "build-report" {
-        // Children have completed; read their results
-        values, err := queue.GetChildrenValues(job.ID())
-        if err != nil {
-            return nil, err
-        }
-        return map[string]any{"report": values}, nil
-    }
-    return fetchData(job.Data().(map[string]any)["source"].(string))
-}, bunqueue.WorkerOptions{})
-worker.Run()
+})
 ```
 
 </TabItem>
@@ -200,112 +164,236 @@ worker.Run()
 use bunqueue_client::{ConnectionOptions, FlowJob, FlowProducer, JobOptions, Value};
 
 let flow = FlowProducer::new(ConnectionOptions::default());
-let child = |name: &str, source: &str| FlowJob {
-    name: name.into(),
-    queue_name: "reports".into(),
-    data: Value::Map(vec![(Value::from("source"), Value::from(source))]),
-    options: JobOptions::default(),
-    children: vec![],
+let child = |name: &str| FlowJob {
+    name: name.into(), queue_name: "reports".into(),
+    data: Value::Nil, options: JobOptions::default(), children: vec![],
 };
 let node = flow.add(FlowJob {
-    name: "build-report".into(),
-    queue_name: "reports".into(),
-    data: Value::Map(vec![(Value::from("month"), Value::from("2026-01"))]),
-    options: JobOptions::default(),
-    children: vec![child("fetch-sales", "sales"), child("fetch-costs", "costs")],
+    name: "build-report".into(), queue_name: "reports".into(),
+    data: Value::Nil, options: JobOptions::default(),
+    children: vec![child("fetch-sales"), child("fetch-costs")],
 })?;
 ```
-
-_Reading children results (`GetChildrenValues`) has no typed helper in the Rust SDK yet; use the documented wire protocol until it is added._
 
 </TabItem>
 <TabItem label="Elixir">
 
 ```elixir
 flow = Bunqueue.FlowProducer.new()
-
-{:ok, node} =
-  Bunqueue.FlowProducer.add(flow, %{
-    name: "build-report",
-    queue: "reports",
-    data: %{month: "2026-01"},
-    children: [
-      %{name: "fetch-sales", queue: "reports", data: %{source: "sales"}},
-      %{name: "fetch-costs", queue: "reports", data: %{source: "costs"}}
-    ]
-  })
+{:ok, _node} = Bunqueue.FlowProducer.add(flow, %{
+  name: "build-report", queue: "reports", data: %{month: "2026-01"},
+  children: [
+    %{name: "fetch-sales", queue: "reports", data: %{source: "sales"}},
+    %{name: "fetch-costs", queue: "reports", data: %{source: "costs"}}
+  ]
+})
 ```
-
-_Reading children results (`GetChildrenValues`) has no typed helper in the Elixir SDK yet; use the documented wire protocol until it is added._
 
 </TabItem>
 </Tabs>
 
-Flow creation is one broker-side transaction in the Bun package and all six
-current external SDKs: workers cannot see a leaf before the full graph exists,
-and where `FlowProducer.addBulk` exists (Bun, TypeScript, Python) it commits every tree or
-none. Previously published SDK versions that
-compose `PUSH` and `UpdateParent` remain compatible with the server, but their
-already-sent requests cannot gain `PUSHF` all-or-nothing visibility.
+*`getChildrenValues` is available in TypeScript, Python, PHP (`Queue`), and Go (`Queue`).*
 
-:::tip
-In the Bun package, FlowProducer works in TCP mode too: pass `connection: { port: 6789 }` instead of `{ embedded: true }` on both the FlowProducer and the Worker.
-:::
+<details>
+<summary>Atomic admission guarantees, limits, and removeOnComplete proofs</summary>
 
-### Creation guarantees and limits
+- **Embedded storage:** `FlowProducer` has no `dataPath` option of its own; set `BUNQUEUE_DATA_PATH` or construct a `Queue`/`Worker` with `dataPath` first. With SQLite or PostgreSQL, the full graph commits in one transaction even when nodes omit `durable: true`.
+- **Graph limits:** Up to **10,000 jobs** per flow, max depth **100 edges** below root, max **10M JSON chars** per job, and **64M JSON chars** per batch. Node `data` (if provided) must be a plain object; keys starting with `__` are reserved for flow metadata (user `name` fields are preserved separately from `job.name`).
+- **Disallowed options inside atomic flows:** `repeat`, `deduplication`, `debounce`, and `opts.parent` are rejected. Custom `jobId` is allowed (non-empty, no `:`), but reusing any live or retained ID rejects the entire flow. `opts.group` (`id`, `priority`, `maxSize`) is validated atomically for every node.
+- **Children with `removeOnComplete`:** bunqueue pins a payload-free completion proof until the waiting parent promotes or is removed so restarts never strand parents; omit `removeOnComplete` if the parent must read child return values across restarts.
 
-The Bun producer validates the complete graph before sending it and the broker
-validates it again. An embedded FlowProducer has no `dataPath` option of its own:
-it uses the process-wide embedded engine, so set `BUNQUEUE_DATA_PATH` or create a
-`Queue` or `Worker` with `dataPath` before the first flow call. With a SQLite
-database, one immediate transaction commits
-the graph before it is published to workers, even when individual nodes omit
-`durable: true`. PostgreSQL likewise admits the complete graph, dependency
-edges, queue registry changes, and durable events in one database transaction
-before any broker can claim a leaf. Without either persistent backend,
-embedded mode is intentionally memory-only: creation is still atomically
-visible to workers, but a process crash cannot recover it.
+</details>
 
-- A flow may contain at most 10,000 jobs, at most 10 × 1024 × 1024
-  JSON string characters of data per job and 64 × 1024 × 1024 characters
-  across the batch (character counts, not byte limits). A root is depth 0; descendants may be at most 100
-  edges below it.
-- `jobId` is allowed, but cannot be empty or contain `:`. Reusing any existing
-  or retained flow ID (including durable job/DLQ rows, completion or timeout
-  tombstones, retained results, and IDs still referenced by a waiting parent)
-  rejects the whole request in either persistent backend.
-- A node's `data`, when given, must be an object (not an array, `null` or a primitive).
-- `name` inside user data is preserved independently from the job's own name.
-  Keys beginning with `__` are reserved for engine-owned flow metadata.
-- `repeat`, `deduplication`, `debounce`, and `opts.parent` are rejected inside
-  an atomic flow because their independent lifetime/ownership semantics cannot
-  participate safely in the graph transaction.
-- `opts.group` is preserved for every node, including `id`, BullMQ Pro
-  intra-group `priority`, and `maxSize`. Group options are validated with the
-  rest of the graph; an invalid option or full group rejects every node before
-  either SQLite or PostgreSQL publishes a partial flow.
-- The four child-failure policies are mutually exclusive.
+## Flow Patterns
 
-Wire values are checked at runtime too: IDs must be strings, link fields must be
-string arrays, booleans must actually be booleans, and parent metadata must
-match both sides of every edge. These checks happen before any queue counter,
-heap, dependency index, or selected-backend row changes.
+### Chains, fan-in, trees, and per-queue defaults
 
-:::note
-When a child uses `removeOnComplete`, bunqueue retains a payload-free completion
-proof so a restart cannot strand its parent. Unreferenced proofs follow
-`maxCompletedJobs`; a proof referenced by a waiting parent stays pinned until
-that parent's durable promotion or removal releases the final dependency edge.
-It does not retain the child Job or result. Once a parent is promoted, its
-persisted ready state remains authoritative even after the proof expires. Use
-retained children (not `removeOnComplete`) when a parent must read results after
-a broker restart.
-:::
+```typescript
+// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
+// 1. Sequential chain: fetch -> process -> store
+const { jobIds } = await flow.addChain([
+  { name: 'fetch', queueName: 'pipeline', data: { url: 'https://api.example.com' } },
+  { name: 'process', queueName: 'pipeline', data: {} },
+  { name: 'store', queueName: 'pipeline', data: {} },
+]);
 
-## Where to go next
+// 2. Parallel fan-in: [api1, api2, api3] -> merge
+const { parallelIds, finalId } = await flow.addBulkThen(
+  [
+    { name: 'fetch-1', queueName: 'parallel', data: { source: 'api1' } },
+    { name: 'fetch-2', queueName: 'parallel', data: { source: 'api2' } },
+  ],
+  { name: 'merge', queueName: 'parallel', data: {} }
+);
 
-|                                                   |                                                       |
-| ------------------------------------------------- | ----------------------------------------------------- |
-| [Flow Patterns](/guide/flow/patterns/)            | Chains, fan-in, trees, reading child results, options |
-| [Flow Failure Handling](/guide/flow/failures/)    | What a parent does when a child dies for good         |
-| [Flow Producer Reference](/guide/flow/reference/) | Every producer method, job helper and step field      |
+// 3. Parent-first tree: root runs first, then branches, then leaves (TypeScript)
+await flow.addTree({
+  name: 'root',
+  queueName: 'tree',
+  data: { level: 0 },
+  children: [{ name: 'branch-1', queueName: 'tree', data: { level: 1 } }],
+});
+
+// 4. Per-queue option defaults on flow.add() (node opts override; jobId disallowed in queuesOptions)
+await flow.add(
+  {
+    name: 'report',
+    queueName: 'reports',
+    children: [
+      { name: 'fetch', queueName: 'api', data: {}, opts: { priority: 10 } },
+      { name: 'render', queueName: 'cpu', data: {} },
+    ],
+  },
+  {
+    queuesOptions: {
+      api: { attempts: 5, backoff: 2000 },
+      cpu: { timeout: 60_000 },
+    },
+  }
+);
+```
+
+### Reading upstream results
+
+For `addChain`, `addBulkThen`, and `addTree`, bunqueue persists predecessor metadata (`__flowParentId`, `__flowParentIds`, `__parentId`, `__parentQueue`, `__childrenIds`, typed as `FlowJobData`) in `job.data`. Look up results with `flow.getParentResult()` / `flow.getParentResults()` (always `await` them for embedded + TCP portability; they preserve `0`, `false`, `''`, and `null`):
+
+```typescript
+const worker = new Worker('pipeline', async (job) => {
+  if (job.data.__flowParentId) {
+    const prev = await flow.getParentResult(job.data.__flowParentId);
+  }
+  if (job.data.__flowParentIds) {
+    const all = await flow.getParentResults(job.data.__flowParentIds);
+  }
+  return { ok: true };
+});
+```
+
+## Child Failure Policies
+
+By default, a parent keeps waiting when a child fails terminally (exhausted attempts, `UnrecoverableError`, max stalls, or crash recovery). Set **at most one** policy on any child node of `flow.add()`, `addBulk()`, or `addBulkThen()` (root nodes, `addChain` steps, and `addTree` children reject these options because they have no waiting parent):
+
+<DecisionGrid
+  title="Choose how a parent reacts to a failed child"
+  columns={2}
+  cards={[
+    {
+      badge: 'Fail fast',
+      title: 'failParentOnFailure',
+      summary: 'Moves the parent straight to failed/DLQ ("Child job <id> failed: <error>") without burning parent attempts; bubbles up if the parent also sets it.',
+      bestFor: 'Required steps where partial output is invalid (billing, schema migrations).',
+      avoidWhen: 'Siblings must be cancelled automatically (siblings keep running unless cancelled).',
+      tone: 'rose',
+    },
+    {
+      badge: 'Partial recovery',
+      title: 'continueParentOnFailure',
+      summary: 'Promotes the parent to run immediately; parent inspects job.getFailedChildrenValues() and may call job.removeUnprocessedChildren().',
+      bestFor: 'Coordinated fallback, partial aggregation, or cancelling leftover queued siblings.',
+      avoidWhen: 'You still want the parent to wait for all remaining healthy siblings first.',
+      tone: 'amber',
+    },
+    {
+      badge: 'Record & wait',
+      title: 'ignoreDependencyOnFailure',
+      summary: 'Drops the failed dependency while recording its error; parent waits for remaining siblings, then reads job.getIgnoredChildrenFailures().',
+      bestFor: 'Best-effort enrichment steps where the parent needs to know what was missing.',
+      avoidWhen: 'The parent should wake immediately without waiting for slow siblings.',
+      tone: 'indigo',
+    },
+    {
+      badge: 'Drop silently',
+      title: 'removeDependencyOnFailure',
+      summary: 'Silently removes the failed child from the parent dependencies so the parent proceeds as if that child never existed.',
+      bestFor: 'Truly optional fire-and-forget tasks like cache prewarming or analytics tags.',
+      avoidWhen: 'The parent needs an audit record of which child failed.',
+      tone: 'neutral',
+    },
+  ]}
+/>
+
+```typescript
+// Worked example: continueParentOnFailure + cancelling queued siblings
+await flow.add({
+  name: 'pipeline',
+  queueName: 'main',
+  data: {},
+  children: [
+    { name: 'step-a', queueName: 'workers', data: {}, opts: { continueParentOnFailure: true } },
+    { name: 'step-b', queueName: 'workers', data: {}, opts: { continueParentOnFailure: true } },
+  ],
+});
+
+const mainWorker = new Worker('main', async (job) => {
+  const failed = await job.getFailedChildrenValues(); // { 'workers:job-id': 'error message' }
+  if (Object.keys(failed).length > 0) {
+    await job.removeUnprocessedChildren(); // cancels direct queued children; active/finished unaffected
+    return { status: 'partial', failed };
+  }
+  return { status: 'complete' };
+});
+```
+
+Selected policies and unresolved failure records persist durably across SQLite and PostgreSQL broker restarts.
+
+## Inspecting and Managing Flows
+
+Retrieve an existing flow tree with `flow.getFlow()`:
+
+```typescript
+const tree = await flow.getFlow({
+  id: node.job.id,
+  queueName: 'reports',
+  depth: 2, // non-negative integer or Infinity
+  maxChildren: 10, // 0 returns only the root node
+});
+```
+
+`getFlow()` returns `null` when the root is missing or `queueName` mismatches, and throws if a traversed descendant is missing (including a `removeOnComplete` child or one cancelled by `removeUnprocessedChildren`), cyclic, or cross-linked. Bound `depth` above removed children when inspecting completed trees.
+
+### `FlowProducer` and `Job` method reference
+
+| `FlowProducer` method | Description |
+| --- | --- |
+| `add(flow, opts?)` / `addBulk(flows[])` | Atomically create one or many child-first trees (returns `JobNode`: `{ job, children? }`) |
+| `addChain(steps[])` | Sequential pipeline (`A -> B -> C`) |
+| `addBulkThen(parallel[], final)` | Parallel batch converging into one final job |
+| `addTree(root)` | Parent-first tree (TypeScript) |
+| `getFlow({ id, queueName, depth?, maxChildren? })` | Fetch a persisted tree from root ID |
+| `getParentResult(id)` / `getParentResults(ids[])` | Read completed predecessor results (embedded or TCP) |
+| `waitUntilReady()` / `close()` / `disconnect()` | Readiness check and idempotent shutdown (`flow.closing` exposes the active shutdown Promise) |
+
+| Processor `Job` helper | Description |
+| --- | --- |
+| `job.getChildrenValues<R>()` | Map of completed child results keyed by `<queue>:<id>` |
+| `job.getFailedChildrenValues()` | Errors from children that failed with `continueParentOnFailure` |
+| `job.getIgnoredChildrenFailures()` | Errors from children that failed with `ignoreDependencyOnFailure` |
+| `job.removeChildDependency()` | Atomically detach this child from its parent (promotes parent if last pending child; resolves `Promise<boolean>`) |
+| `job.removeUnprocessedChildren()` | Cancel direct queued children (`waiting`, `delayed`, `prioritized`, `waiting-children`); leaves active, finished, and grandchildren untouched |
+
+<details>
+<summary>FlowJob and FlowStep TypeScript interfaces</summary>
+
+```typescript
+// flow.add() / flow.addBulk() (children run BEFORE parent)
+interface FlowJob<T = unknown> {
+  name: string;
+  queueName: string;
+  data?: T;
+  opts?: JobOptions;
+  children?: FlowJob<T>[];
+}
+
+// flow.addChain() / flow.addBulkThen() / flow.addTree()
+interface FlowStep<T = unknown> {
+  name: string;
+  queueName: string;
+  data: T;
+  opts?: JobOptions;
+  children?: FlowStep<T>[];
+}
+```
+
+</details>
+
+**Next steps:** For durable multi-step workflows with branching, saga rollbacks, and human approvals, see the [Workflow Engine](/guide/workflow/).

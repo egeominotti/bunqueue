@@ -1,10 +1,10 @@
-/* Click-to-load YouTube player (VideoPlayer.astro), used by the homepage, /academy/ and guides.
+/* Click-to-load YouTube player (VideoPlayer.astro), used by /academy/ and guides.
    Global on purpose: the iframe is created at runtime, so scoped styles would miss it. */
 .bq-yt {
   position: relative;
   aspect-ratio: 16 / 9;
   overflow: hidden;
-  border: 1px solid var(--bq-yt-line, rgb(255 255 255 / 0.1));
+  border: 1px solid var(--docs-line, rgb(255 255 255 / 0.1));
   border-radius: 12px;
   background: #0a0a0d;
   box-shadow: 0 24px 60px -32px rgb(0 0 0 / 0.55);
@@ -65,11 +65,10 @@
   transform: translate(-50%, -50%) scale(1.08);
 }
 
-/* The frame clips overflow, so the ring sits inside it. The homepage sets a 5px
-   outward offset on every focusable element; override it here or the ring is cut off. */
+/* The frame clips overflow, so the ring sits inside it. */
 .bq-yt-button:focus-visible,
 .bq-home .bq-yt-button:focus-visible {
-  outline: 2px solid #f472b6;
+  outline: 2px solid var(--docs-accent, #f472b6);
   outline-offset: -4px;
 }
 
@@ -93,42 +92,174 @@
   border: 0;
 }
 
-/* A video under a guide hero, with a one-line caption. */
-.bq-video-figure {
-  max-width: 54rem;
-  margin: 2rem 0 2.5rem;
+/* Compact horizontal GuideEpisode bar: keeps the first code block above the fold,
+   expanding the full 16:9 player inline when the reader clicks Watch. */
+.bq-ep {
+  margin: 1.25rem 0 1.75rem;
+  border: 1px solid var(--docs-line);
+  border-radius: var(--docs-radius, 10px);
+  background: var(--docs-panel);
+  overflow: hidden;
+  font-family: var(--docs-font, var(--sl-font));
 }
 
-.bq-video-figure figcaption {
+.bq-ep-bar {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.7rem 0.95rem 0.7rem 0.7rem;
+}
+
+.bq-ep-thumb {
+  position: relative;
+  flex: none;
+  width: 150px;
+  aspect-ratio: 16 / 9;
+  padding: 0;
+  border: 1px solid var(--docs-line);
+  border-radius: 7px;
+  background: #0a0a0d;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.bq-ep-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 200ms ease, filter 200ms ease;
+}
+
+.bq-ep-thumb:hover img {
+  transform: scale(1.03);
+  filter: brightness(1.08);
+}
+
+.bq-ep-thumb-play {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--docs-accent);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.45);
+  transform: translate(-50%, -50%);
+  transition: transform 160ms ease;
+}
+
+.bq-ep-thumb-play::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 54%;
+  border-top: 6px solid transparent;
+  border-bottom: 6px solid transparent;
+  border-left: 10px solid var(--docs-accent-ink);
+  transform: translate(-50%, -50%);
+}
+
+.bq-ep-thumb:hover .bq-ep-thumb-play {
+  transform: translate(-50%, -50%) scale(1.08);
+}
+
+.bq-ep-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+}
+
+.bq-ep-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.4rem 0.6rem;
-  margin-top: 0.85rem;
-  color: var(--sl-color-gray-3);
-  font-size: 0.88rem;
+  gap: 0.45rem;
+  font-family: var(--docs-mono, var(--sl-font-mono));
+  font-size: 0.72rem;
+  color: var(--docs-muted);
 }
 
-.bq-video-figure figcaption a {
-  color: var(--bq-brand, #f472b6);
+.bq-ep-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  background: var(--docs-accent-soft);
+  border: 1px solid color-mix(in srgb, var(--docs-accent) 38%, transparent);
+  color: var(--docs-accent);
   font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.bq-ep-num,
+.bq-ep-dur {
+  color: var(--docs-muted);
+}
+
+.bq-ep-title {
+  margin: 0;
+  color: var(--docs-ink);
+  font-size: 0.96rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.bq-ep-all {
+  width: fit-content;
+  color: var(--docs-muted);
+  font-size: 0.78rem;
   text-decoration: none;
 }
 
-.bq-video-figure figcaption a:hover {
+.bq-ep-all:hover {
+  color: var(--docs-accent);
   text-decoration: underline;
-  text-underline-offset: 4px;
+  text-underline-offset: 3px;
 }
 
-.bq-video-tag {
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: var(--bq-brand, #f472b6);
-  color: var(--sl-color-black, #000);
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+.bq-ep-toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 0 1rem;
+  border: 1px solid var(--docs-accent);
+  border-radius: 8px;
+  background: var(--docs-accent);
+  color: var(--docs-accent-ink);
+  font-family: var(--docs-font, var(--sl-font));
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    filter 140ms ease,
+    background-color 140ms ease,
+    color 140ms ease,
+    border-color 140ms ease;
+}
+
+.bq-ep-toggle:hover {
+  filter: brightness(1.06);
+}
+
+.bq-ep.is-open .bq-ep-toggle {
+  background: var(--docs-panel-2);
+  border-color: var(--docs-line-strong);
+  color: var(--docs-ink);
+}
+
+.bq-ep-panel {
+  padding: 0 0.85rem 0.85rem;
+}
+
+.bq-ep-panel[hidden] {
+  display: none;
 }
 
 @media (max-width: 767px) {
@@ -143,9 +274,27 @@
   }
 }
 
+@media (max-width: 38rem) {
+  .bq-ep-bar {
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    padding: 0.7rem;
+  }
+  .bq-ep-thumb {
+    width: 112px;
+  }
+  .bq-ep-toggle {
+    width: 100%;
+    min-height: 40px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .bq-yt-button img,
-  .bq-yt-play {
+  .bq-yt-play,
+  .bq-ep-thumb img,
+  .bq-ep-thumb-play,
+  .bq-ep-toggle {
     transition: none;
   }
 }

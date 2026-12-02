@@ -9,26 +9,29 @@ Cron, and DLQ script tables so a guide section or one side of its evidence
 cannot disappear silently, while the Flow guides are proved by
 `test/docs-flow-guide/`.
 
-For the thirteen Queue guide sections, `test/docs-queue-snippets.test.ts` also
-accounts for all 33 language groups and all 244 fenced examples (231 tabbed and
-13 standalone). It rejects
-lexically invalid TypeScript alternatives and guards the documented distinction
-between custom job IDs and TTL deduplication keys. Native parser checks cover
-the exact TypeScript, Python, PHP, Go, Rust, Elixir, and shell fences during the
-documentation audit; the functional suites below remain the real-broker proof.
+For the consolidated canonical Core Guides (12 pages across `guide/queue/`,
+`guide/worker/`, `guide/cron/`, `guide/dlq/`, `guide/flow/`,
+`guide/rate-limiting.mdx`, and `guide/cpu-intensive-workers.mdx`, with 30
+permanent `308` redirects in `docs/vercel.json` preserving retired slugs),
+`test/docs-queue-snippets.test.ts` verifies that all TypeScript fences in the
+canonical Queue guides are lexically valid and guard the documented distinction
+between custom job IDs and TTL deduplication keys, while
+`test/docs-language-tabs.test.ts` guards the 6-language Quick Start and SDK hubs
+and rejects placeholder stub tabs across `docs/src/content/docs/guide/`. Native
+parser checks cover the exact TypeScript, Python, PHP, Go, Rust, Elixir, and
+shell fences during the documentation audit; the functional suites below remain
+the real-broker proof.
 
 ## Per-page executable proof
 
 `test/docs-queue-guide/`, `test/docs-worker-guide/`, `test/docs-cron-guide/`,
-`test/docs-dlq-guide/`, and `test/docs-flow-guide/` hold one suite per guide
-page. Each suite runs that page's own snippets and behavioural claims against a
-real broker in both runtimes (embedded manager and a fresh TCP server on an
-ephemeral port), sharing `test/docs-guide-support.ts` and the `CoreE2eHarness`.
-There are no test doubles: workers, flows, restarts, and Bun Worker threads are
-the real implementations. The combined working-tree run covers 652 tests and
-1,944 assertions across 42 files. Including the seven-language tab inventory
-and Queue snippet compiler, the complete documentation contract covers 721
-tests and 2,140 assertions across 44 files.
+`test/docs-dlq-guide/`, and `test/docs-flow-guide/` preserve the full 42-file
+functional suite covering every Queue, Worker, Cron, DLQ, and Flow capability
+consolidated into the 12 canonical guide pages. Each suite runs its snippets and
+behavioural claims against a real broker in both runtimes (embedded manager and
+a fresh TCP server on an ephemeral port), sharing `test/docs-guide-support.ts`
+and the `CoreE2eHarness`. There are no test doubles: workers, flows, restarts,
+and Bun Worker threads are the real implementations.
 
 | Guide page | Proof |
 | --- | --- |

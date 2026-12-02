@@ -1,0 +1,219 @@
+---
+import '../../styles/docs-diagrams.css';
+import DiagramFrame from './DiagramFrame.astro';
+
+export type DiagramTone = 'neutral' | 'pink' | 'emerald' | 'indigo' | 'amber' | 'rose';
+
+export interface FlowStep {
+  step?: string;
+  title: string;
+  sub?: string;
+  tag?: string;
+  tone?: DiagramTone;
+}
+
+export interface FlowBranch {
+  condition: string;
+  target: string;
+  sub?: string;
+  tone?: DiagramTone;
+}
+
+export interface Props {
+  eyebrow?: string;
+  title: string;
+  caption?: string;
+  steps: FlowStep[];
+  branches?: FlowBranch[];
+  branchesTitle?: string;
+  layout?: 'horizontal' | 'vertical';
+}
+
+const {
+  eyebrow,
+  title,
+  caption,
+  steps,
+  branches = [],
+  branchesTitle = 'Branches & outcomes',
+  layout = 'horizontal',
+} = Astro.props;
+---
+
+<DiagramFrame eyebrow={eyebrow} title={title} caption={caption}>
+  <div class="bqd-flow">
+    <ol
+      class={`bqd-flow-steps is-${layout}`}
+      data-dense={steps.length >= 5 ? 'true' : undefined}
+      style={`--bqd-steps: ${Math.max(1, steps.length)}`}
+      role="list"
+    >
+      {
+        steps.map((item, idx) => {
+          const tone = item.tone ?? 'neutral';
+          return (
+            <li class={`bqd-flow-card bqd-tone-${tone}`} data-accent={tone !== 'neutral' ? 'true' : undefined}>
+              {(item.step || item.tag) && (
+                <div class="bqd-flow-meta">
+                  {item.step && <span class="bqd-flow-step">{item.step}</span>}
+                  {item.tag && <span class={`bqd-pill bqd-tone-${tone}`}>{item.tag}</span>}
+                </div>
+              )}
+              <strong class="bqd-flow-title">{item.title}</strong>
+              {item.sub && <span class="bqd-flow-sub">{item.sub}</span>}
+
+              {idx < steps.length - 1 && (
+                <span class="bqd-flow-conn" aria-hidden="true">
+                  <svg class="bqd-flow-arrow" width="20" height="14" viewBox="0 0 20 14">
+                    <line x1="2" y1="7" x2="15" y2="7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+                    <path d="M 11.5 3 L 17.5 7 L 11.5 11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                </span>
+              )}
+            </li>
+          );
+        })
+      }
+    </ol>
+
+    {
+      branches.length > 0 && (
+        <div class="bqd-flow-branches">
+          <div class="bqd-flow-branches-head">{branchesTitle}</div>
+          <ul class="bqd-flow-branch-grid" role="list">
+            {branches.map((branch) => {
+              const tone = branch.tone ?? 'neutral';
+              return (
+                <li class={`bqd-flow-branch bqd-tone-${tone}`}>
+                  <div class="bqd-flow-branch-top">
+                    <span class={`bqd-pill bqd-tone-${tone}`}>{branch.condition}</span>
+                    <span class="bqd-flow-branch-sep" aria-hidden="true">→</span>
+                    <strong class="bqd-flow-branch-target">{branch.target}</strong>
+                  </div>
+                  {branch.sub && <span class="bqd-flow-branch-sub">{branch.sub}</span>}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )
+    }
+  </div>
+</DiagramFrame>
+
+<style>
+  .bqd-flow { display: flex; flex-direction: column; gap: 1.1rem; min-width: 0; }
+
+  .bqd-flow-steps {
+    --bqd-gap: 1.65rem;
+    display: grid;
+    grid-template-columns: repeat(var(--bqd-steps, 3), minmax(0, 1fr));
+    gap: var(--bqd-gap);
+    align-items: stretch;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .bqd-flow-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    min-width: 0;
+    margin: 0;
+    padding: 0.8rem 0.85rem;
+    border: 1px solid var(--bqd-line);
+    border-radius: 9px;
+    background: var(--bqd-panel);
+  }
+
+  .bqd-flow-card[data-accent='true'] {
+    border-color: var(--bqd-tone-border);
+    box-shadow: inset 0 2px 0 0 var(--bqd-tone);
+  }
+
+  .bqd-flow-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.35rem; }
+  .bqd-flow-step {
+    padding: 0.08rem 0.42rem;
+    border: 1px solid var(--bqd-line);
+    border-radius: 5px;
+    background: var(--bqd-panel-2);
+    color: var(--bqd-ink);
+    font-family: var(--bqd-mono);
+    font-size: 0.7rem;
+    font-weight: 650;
+    line-height: 1.4;
+  }
+
+  .bqd-flow-title { color: var(--bqd-ink); font-size: 0.88rem; font-weight: 650; line-height: 1.3; overflow-wrap: break-word; }
+  .bqd-flow-sub { color: var(--bqd-muted); font-size: 0.78rem; line-height: 1.45; overflow-wrap: break-word; }
+
+  .bqd-flow-conn {
+    position: absolute;
+    top: 50%;
+    right: calc(var(--bqd-gap) * -1);
+    width: var(--bqd-gap);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transform: translateY(-50%);
+    color: var(--bqd-muted);
+    pointer-events: none;
+  }
+
+  .bqd-flow-arrow { display: block; }
+  .bqd-flow-steps.is-vertical { grid-template-columns: minmax(0, 1fr); --bqd-gap: 1.55rem; }
+  .bqd-flow-steps.is-vertical .bqd-flow-conn { top: auto; right: auto; bottom: calc(var(--bqd-gap) * -1); left: 50%; width: auto; height: var(--bqd-gap); transform: translateX(-50%); }
+  .bqd-flow-steps.is-vertical .bqd-flow-arrow { transform: rotate(90deg); }
+
+  .bqd-flow-branches { padding-top: 0.9rem; border-top: 1px dashed var(--bqd-line); }
+  .bqd-flow-branches-head {
+    margin-bottom: 0.6rem;
+    color: var(--bqd-muted);
+    font-family: var(--bqd-mono);
+    font-size: 0.72rem;
+    font-weight: 650;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  .bqd-flow-branch-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+    gap: 0.65rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .bqd-flow-branch {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    min-width: 0;
+    margin: 0;
+    padding: 0.68rem 0.8rem;
+    border: 1px solid var(--bqd-tone-border);
+    border-left: 3px solid var(--bqd-tone);
+    border-radius: 8px;
+    background: var(--bqd-tone-bg);
+  }
+
+  .bqd-flow-branch-top { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; }
+  .bqd-flow-branch-sep { color: var(--bqd-muted); font-size: 0.82rem; }
+  .bqd-flow-branch-target { color: var(--bqd-ink); font-size: 0.84rem; font-weight: 640; }
+  .bqd-flow-branch-sub { color: var(--bqd-muted); font-size: 0.78rem; line-height: 1.42; }
+
+  @container bqd (max-width: 48rem) {
+    .bqd-flow-steps[data-dense='true'] { grid-template-columns: minmax(0, 1fr); --bqd-gap: 1.55rem; }
+    .bqd-flow-steps[data-dense='true'] .bqd-flow-conn { top: auto; right: auto; bottom: calc(var(--bqd-gap) * -1); left: 50%; width: auto; height: var(--bqd-gap); transform: translateX(-50%); }
+    .bqd-flow-steps[data-dense='true'] .bqd-flow-arrow { transform: rotate(90deg); }
+  }
+
+  @container bqd (max-width: 42rem) {
+    .bqd-flow-steps { grid-template-columns: minmax(0, 1fr); --bqd-gap: 1.55rem; }
+    .bqd-flow-conn { top: auto; right: auto; bottom: calc(var(--bqd-gap) * -1); left: 50%; width: auto; height: var(--bqd-gap); transform: translateX(-50%); }
+    .bqd-flow-arrow { transform: rotate(90deg); }
+  }
+</style>

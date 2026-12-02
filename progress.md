@@ -17,6 +17,42 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ### What's Done
 
+- `docs-simplification-redesign` (`in-progress`, branch `docs-redesign-v2`,
+  branched from `b0785bd2`, zero `src/` or `sdk/` changes): Simplified and
+  redesigned the full documentation site independent of the `v2.9.24` release.
+  Deleted 54+ dead v1 homepage/diagram/CSS files and 9 `WorkflowIso*` 3D cube
+  files; unified Dark/Light WCAG AA tokens, `--sl-content-width: 56rem` /
+  `70ch` prose measure, Expressive Code framing, build-time `.docs-table-scroll`
+  wrapping (`docs/src/lib/rehypeTableLabels.ts`), unified desktop/mobile nav
+  (`docs/src/lib/siteNav.ts`), clickable breadcrumbs + one-click `Copy Markdown`
+  (`DocsContext.astro`), compact expandable `GuideEpisode.astro`, and `/blog/`
+  defaulting to `Articles`. Built 8 unified 2D diagram/reading primitives under
+  `docs/src/components/diagrams/` (`docs-diagrams.css`). Consolidated 38 Core
+  Guides into 12 canonical pages (`guide/{queue,worker,cron,dlq,flow}`,
+  `rate-limiting`, `cpu-intensive-workers`) with 30 permanent `308` redirects
+  in `docs/vercel.json`, split `api/http.md` into overview + 5 sub-pages, split
+  `sdks.mdx` into index + 6 language guides, merged `telemetry.md` into
+  `monitoring.mdx`, simplified sidebar from 11 groups to 6, and updated internal
+  `/docs`, `changelog.md` `[Unreleased]`, and docs contract tests. Also
+  recorded `durability-gaps-port-flake` (`not-started`) for the two CI `Unit
+  Tests` flakes on `b0785bd2` (`46955101854` D2 and `46963160339` D3).
+  Verified after remediating all 7 Skeptic Round 1 findings (`agent-markdown-jsx.ts`
+  balanced JSX scanner + `validate-discovery.ts` zero-leak guard across all 379
+  `.md` files & `llms-full.txt` + `test/docs-llms-full.test.ts` regression +
+  `Dockerfile.test` parity, sidebar `Validation Report` restored, `DocsContext`
+  breadcrumb & clipboard fixes, dead `iso.ts` deleted, CSS/diagram/player fixes):
+  `bun run format:check` (2,492 files) + `bun run typecheck` (960 + 2,284 files,
+  0 errors), `bun run check:docs-data` (89 assets, v2.9),
+  `generate-release-posts.ts --check` (261 posts), `bun run --cwd docs build`
+  (380 pages, 0 warnings, `Discovery outputs OK`, 0 raw JSX leaks), HTML crawler
+  (0 broken anchors, 0 broken assets, 30/30 redirects valid), headless Chrome QA
+  (84/84 renders Dark/Light x `1440`/`1024`/`390`, 0 failures, 0px overflow), and
+  `bun run test:sandbox` PASS on frozen R2 tree `af772a5ea388bd135bccae062f5fd267f618c2d6`
+  in `7.08 min` (`unit 12132/0/441`, `tcp 553/0`, `embedded 349/0`, anomalies
+  `none`; `artifacts/test-sandbox/2026-12-02T21-42-57.821Z/summary.md`). Next:
+  `gate-delta.sh`, `./init.sh`, pre-commit Skeptic Round 2 `PASS`, commit, and
+  fast-forward merge into local `main` (no push).
+
 - `release-2.9.24` (`in-progress`, branch `release-2.9.24`, working on `main`
   from `3dd00b0a` per explicit user authorization to release `v2.9.24`, verify
   live artifacts, and dispatch npm `2.9.24`): Prepared complete `v2.9.24`
@@ -371,6 +407,16 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-12-02 — Radical documentation simplification, Core Guides consolidation, and unified 2D diagram system (`docs-simplification-redesign`)
+
+- Executed a 3-wave full-site simplification in isolated worktree `docs-redesign-v2` (branched from `b0785bd2`, zero `src/` or `sdk/` changes):
+  1. **Wave 1 (CSS, Chrome & Unified 2D Primitives):** Removed 54+ dead v1 homepage/diagram/CSS files (`home-*.css`, `HomeIso*`, `HomeLedger`, `HomeBenchmarks`, `HomeAgents`, `HomeSetupMatrix`, `bq-sim.js`, `bq-inter.js`, legacy `.bq-diag`/`.bq-sim`/`.hp-code-window` CSS); fixed WCAG AA contrast, `--sl-content-width: 56rem` / `70ch` prose measure, Expressive Code double borders, and mobile card table grids; moved `.docs-table-scroll` wrapping to build time in `docs/src/lib/rehypeTableLabels.ts`; unified header/drawer nav in `docs/src/lib/siteNav.ts`; added clickable breadcrumbs + one-click `Copy Markdown` in `DocsContext.astro`; defaulted `BlogIndex.astro` to `Articles`; created 8 theme-aware, container-queried 2D primitives under `docs/src/components/diagrams/` (`TldrCard`, `DecisionGrid`, `DiagramFrame`, `ArchDiagram`, `FlowDiagram`, `StateDiagram`, `SequenceDiagram`, `MetricBars`, `state-geometry.ts`, `docs-diagrams.css`).
+  2. **Wave 2 (Content Overhaul across 5 Parallel Agents):** Consolidated 38 Core Guides into 12 canonical pages (`11,016 -> 2,722` lines, -75%); simplified all 18 onboarding/examples/support/security pages (`7,516 -> 2,545` lines, -66%); replaced all 7 `WorkflowIso*` 3D cubes with 2D diagrams, repaired `guide/mcp.mdx` splice, upgraded `ai-agents.mdx`, and kept all 7 executable `agent-sdks.md` tests passing; split `sdks.mdx` into index + 6 language guides and merged `telemetry.md` into `monitoring.mdx`; split `api/http.md` into overview (87-route index at top) + 5 sub-pages, fixed misplaced TCP commands, slimmed `api/types.mdx`, and converted all 9 `architecture/*.mdx` pages + 7 engineering blog posts to unified 2D diagrams.
+  3. **Wave 3 (Navigation, Redirects, Internal Docs & Verification):** Simplified `docs/astro.config.mjs` sidebar from 11 sections to 6; added 30 permanent `308` redirects in `docs/vercel.json`; updated `Head.astro`, `llms-full.txt.ts`, `llms.txt`, `README.md`, internal `/docs` (`documentation-tooling.md`, `benchmarks.md`, `documented-feature-verification.md`, `docs/README.md`, `docs/architecture.md`), `changelog.md` `[Unreleased]`, and docs contract tests (`test/docs-language-tabs.test.ts`, `test/docs-queue-snippets.test.ts`, `test/documented-feature-coverage.test.ts`, `test/docs-table-labels.test.ts`). Also tracked `durability-gaps-port-flake` (`not-started`) for the two CI `Unit Tests` flakes on `b0785bd2`.
+- Remediated all 7 Pre-Commit Skeptic Round 1 findings (`agent-markdown-jsx.ts` balanced multiline JSX scanner + clean Markdown rendering for `TldrCard`/`DecisionGrid`/2D diagrams + `validate-discovery.ts` zero-leak guard across `llms-full.txt` and all 379 `.md` files + `test/docs-llms-full.test.ts` regression + `Dockerfile.test` parity; restored `Validation Report` in sidebar; fixed `DocsContext.astro` breadcrumbs + `execCommand` check + `aria-live`; removed unimported `docs/src/lib/iso.ts`; fixed `@media` mobile padding, `data-pagefind-ignore`, self-message clamp, unknown-node fail-fast, and `GuideEpisode` YouTube reset on Hide).
+- Verified across all gates on frozen R2 tree `af772a5ea388bd135bccae062f5fd267f618c2d6`: `bun run typecheck` (960 + 2,284 files, 0 errors), `bun run format:check` (2,492 files), `bun run check:docs-data` (89 assets, v2.9), `generate-release-posts.ts --check` (261 posts), `bun run --cwd docs build` (380 pages, 0 warnings, `Discovery outputs OK: 100 full-text pages, 379 sitemap URLs, 6 inlined sources`, 0 raw JSX leaks), 379-page HTML link/anchor/redirect audit (0 broken anchors, 0 broken assets, 30/30 redirects valid), headless Chrome visual QA (84 renders, 0 failures, 0px overflow), and `bun run test:sandbox` PASS in `7.08 min` (`unit 12132/0/441`, `tcp 553/0`, `embedded 349/0`, anomalies `none`; `artifacts/test-sandbox/2026-12-02T21-42-57.821Z/summary.md`).
+- Next: `gate-delta.sh` exit 3 + `./init.sh` green, pre-commit Skeptic Round 2 `PASS`, local commit & fast-forward merge into `main` (no push, preserving `origin/main` at `b0785bd2` for npm `2.9.24`).
 
 ### 2026-12-02 — Release `v2.9.24` preparation, installers, homepage & docs UX audit, `top [7] Workflows`, `doctor --deep`, package manifests (`release-2.9.24`)
 

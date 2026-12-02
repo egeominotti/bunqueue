@@ -3,16 +3,22 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const DOCS_ROOT = join(import.meta.dir, '../docs/src/content/docs/guide');
-const LANGUAGE_LABELS = ['Bun', 'Node.js / Deno', 'Python', 'PHP', 'Go', 'Rust', 'Elixir'];
+const LANGUAGE_LABELS = ['TypeScript', 'Python', 'PHP', 'Go', 'Rust', 'Elixir'];
 const GUIDE_PATTERNS = [
   'queue/*.{md,mdx}',
   'worker/*.{md,mdx}',
   'cron/*.{md,mdx}',
   'dlq/*.{md,mdx}',
+  'flow/*.{md,mdx}',
   'rate-limiting.mdx',
-  'queue-group.mdx',
-  'stall-detection.mdx',
   'cpu-intensive-workers.mdx',
+];
+const QUICKSTART_HUBS = [
+  'queue/index.mdx',
+  'worker/index.mdx',
+  'cron/index.mdx',
+  'dlq/index.mdx',
+  'flow/index.mdx',
 ];
 
 function guideFiles(): string[] {
@@ -27,9 +33,9 @@ describe('documented SDK language tabs', () => {
   const files = guideFiles();
   let languageGroupCount = 0;
 
-  test('discovers every audited guide and language group', () => {
-    expect(files).toHaveLength(34);
-    expect(languageGroupCount).toBe(65);
+  test('discovers every canonical core guide and quick-start language group', () => {
+    expect(files).toHaveLength(12);
+    expect(languageGroupCount).toBe(QUICKSTART_HUBS.length);
   });
 
   for (const file of files) {
@@ -39,12 +45,22 @@ describe('documented SDK language tabs', () => {
     ];
     languageGroupCount += groups.length;
 
+    if (QUICKSTART_HUBS.includes(file)) {
+      test(`${file} provides one clean 6-language Quick Start tab group`, () => {
+        expect(groups).toHaveLength(1);
+      });
+    }
+
     for (const [index, group] of groups.entries()) {
-      test(`${file} language group ${index + 1} contains every official SDK exactly once`, () => {
-        const labels = [...group[1].matchAll(/<TabItem\b[^>]*label=["']([^"']+)["']/g)].map(
-          (match) => match[1]
-        );
-        expect(labels).toEqual(LANGUAGE_LABELS);
+      test(`${file} language group ${index + 1} lists all 6 SDKs with zero dead stub tabs`, () => {
+        const tabs = [
+          ...group[1].matchAll(/<TabItem\b[^>]*label=["']([^"']+)["'][^>]*>([\s\S]*?)<\/TabItem>/g),
+        ];
+        expect(tabs.map((m) => m[1])).toEqual(LANGUAGE_LABELS);
+        for (const [, label, body] of tabs) {
+          expect(body, `${file} (${label})`).not.toMatch(/not shown here|not supported/i);
+          expect(body, `${file} (${label})`).toMatch(/```[^\n]*\n[\s\S]*?```/);
+        }
       });
     }
   }

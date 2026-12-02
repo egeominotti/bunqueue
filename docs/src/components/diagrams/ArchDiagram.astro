@@ -1,0 +1,185 @@
+---
+import '../../styles/docs-diagrams.css';
+import DiagramFrame from './DiagramFrame.astro';
+
+export type DiagramTone = 'neutral' | 'pink' | 'emerald' | 'indigo' | 'amber' | 'rose';
+
+export interface ArchNode {
+  title: string;
+  sub?: string;
+  badge?: string;
+  highlight?: boolean;
+  tone?: DiagramTone;
+}
+
+export interface ArchZone {
+  label: string;
+  sub?: string;
+  tone?: DiagramTone;
+  nodes: ArchNode[];
+}
+
+export interface Props {
+  eyebrow?: string;
+  title: string;
+  caption?: string;
+  zones: ArchZone[];
+  direction?: 'row' | 'column';
+  connectors?: string[];
+  legend?: Array<{ label: string; tone: DiagramTone }>;
+}
+
+const { eyebrow, title, caption, zones, direction = 'row', connectors = [], legend } = Astro.props;
+---
+
+<DiagramFrame eyebrow={eyebrow} title={title} caption={caption} legend={legend}>
+  <div class={`bqd-arch is-${direction}`}>
+    {
+      zones.map((zone, zoneIdx) => {
+        const zoneTone = zone.tone ?? 'neutral';
+        const connLabel = connectors[zoneIdx];
+        return (
+          <>
+            <section class={`bqd-arch-zone bqd-tone-${zoneTone}`} aria-label={zone.label}>
+              <div class="bqd-arch-zone-head">
+                <span class="bqd-arch-zone-label">{zone.label}</span>
+                {zone.sub && <span class="bqd-arch-zone-sub">{zone.sub}</span>}
+              </div>
+
+              <ul class="bqd-arch-nodes" role="list">
+                {zone.nodes.map((node) => {
+                  const nodeTone = node.tone ?? (node.highlight ? 'pink' : 'neutral');
+                  return (
+                    <li
+                      class={`bqd-arch-node bqd-tone-${nodeTone}`}
+                      data-highlight={node.highlight ? 'true' : undefined}
+                    >
+                      <div class="bqd-arch-node-head">
+                        <strong class="bqd-arch-node-title">{node.title}</strong>
+                        {node.badge && <span class={`bqd-pill bqd-tone-${nodeTone}`}>{node.badge}</span>}
+                      </div>
+                      {node.sub && <span class="bqd-arch-node-sub">{node.sub}</span>}
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+
+            {zoneIdx < zones.length - 1 && (
+              <div class="bqd-arch-conn" aria-label={connLabel ?? 'connects to'}>
+                {connLabel && <span class="bqd-arch-conn-label">{connLabel}</span>}
+                <svg class="bqd-arch-arrow" width="24" height="16" viewBox="0 0 24 16" aria-hidden="true">
+                  <line x1="2" y1="8" x2="18" y2="8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+                  <path d="M 14 3.5 L 20.5 8 L 14 12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </div>
+            )}
+          </>
+        );
+      })
+    }
+  </div>
+</DiagramFrame>
+
+<style>
+  .bqd-arch {
+    display: flex;
+    align-items: stretch;
+    gap: 0.45rem;
+    min-width: 0;
+  }
+
+  .bqd-arch.is-column {
+    flex-direction: column;
+    gap: 0.35rem;
+  }
+
+  .bqd-arch-zone {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    padding: 0.85rem;
+    border: 1px dashed var(--bqd-tone-border);
+    border-radius: var(--bqd-radius);
+    background: var(--bqd-tone-bg);
+  }
+
+  .bqd-arch-zone-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.25rem 0.5rem;
+  }
+
+  .bqd-arch-zone-label {
+    color: var(--bqd-tone-ink);
+    font-family: var(--bqd-mono);
+    font-size: 0.72rem;
+    font-weight: 650;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  .bqd-arch-zone-sub { color: var(--bqd-muted); font-size: 0.75rem; line-height: 1.35; }
+  .bqd-arch-nodes { display: flex; flex-direction: column; gap: 0.55rem; margin: 0; padding: 0; list-style: none; }
+  .bqd-arch.is-column .bqd-arch-nodes {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 11.5rem), 1fr));
+  }
+
+  .bqd-arch-node {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    min-width: 0;
+    margin: 0;
+    padding: 0.68rem 0.78rem;
+    border: 1px solid var(--bqd-tone-border);
+    border-radius: 8px;
+    background: var(--bqd-panel);
+  }
+
+  .bqd-arch-node[data-highlight='true'] {
+    border-color: color-mix(in srgb, var(--bqd-tone) 65%, var(--bqd-line));
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--bqd-tone) 12%, transparent);
+  }
+
+  .bqd-arch-node-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.35rem; }
+  .bqd-arch-node-title { color: var(--bqd-ink); font-size: 0.88rem; font-weight: 640; line-height: 1.3; overflow-wrap: break-word; }
+  .bqd-arch-node-sub { color: var(--bqd-muted); font-size: 0.78rem; line-height: 1.42; overflow-wrap: break-word; }
+
+  .bqd-arch-conn {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.25rem;
+    padding: 0 0.15rem;
+    color: var(--bqd-muted);
+  }
+
+  .bqd-arch-conn-label {
+    max-width: 6.5rem;
+    text-align: center;
+    color: var(--bqd-muted);
+    font-family: var(--bqd-mono);
+    font-size: 0.68rem;
+    line-height: 1.25;
+  }
+
+  .bqd-arch-arrow { display: block; flex: none; }
+  .bqd-arch.is-column .bqd-arch-conn { flex-direction: row; gap: 0.45rem; padding: 0.2rem 0; }
+  .bqd-arch.is-column .bqd-arch-conn-label { max-width: none; }
+  .bqd-arch.is-column .bqd-arch-arrow { transform: rotate(90deg); }
+
+  @container bqd (max-width: 42rem) {
+    .bqd-arch { flex-direction: column; gap: 0.35rem; }
+    .bqd-arch-conn { flex-direction: row; gap: 0.45rem; padding: 0.2rem 0; }
+    .bqd-arch-conn-label { max-width: none; }
+    .bqd-arch-arrow { transform: rotate(90deg); }
+  }
+</style>

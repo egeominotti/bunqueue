@@ -57,6 +57,8 @@
 !docs/src/styles/docs-theme.css
 !docs/src/styles/docs-reading.css
 !docs/src/lib/llms-full.ts
+!docs/src/lib/agent-markdown.ts
+!docs/src/lib/agent-markdown-jsx.ts
 !docs/src/components/
 !docs/src/components/examples/
 !docs/src/components/examples/**

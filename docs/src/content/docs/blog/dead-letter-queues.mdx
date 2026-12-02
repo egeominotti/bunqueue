@@ -69,7 +69,7 @@ await queue.add('charge', { amount: 99.99 }, {
 DLQ behavior is configurable per queue:
 
 ```typescript
-queue.setDlqConfig({
+await queue.setDlqConfigAsync({
   autoRetry: true,              // Automatically retry DLQ jobs
   autoRetryInterval: 300_000,   // Every 5 minutes
   maxAutoRetries: 3,            // Max 3 auto-retry cycles
@@ -84,15 +84,15 @@ queue.setDlqConfig({
 
 ## Inspecting Failed Jobs
 
-Query the DLQ to understand what's failing:
+Query the DLQ with the async `*Async()` methods so the same code works identically in both **embedded** and **TCP** modes:
 
 <Aside type="note">
-  The synchronous DLQ helpers below (`getDlqStats()`, `getDlq()`, `retryDlq()`, `retryDlqByFilter()`, `purgeDlq()`) are **embedded-only**. Over TCP, the sync read methods return zeroed stats or empty arrays and the sync mutators return `0` fire-and-forget. In TCP mode (or for code that works identically in both modes), await the `*Async()` variants: `getDlqStatsAsync()`, `getDlqAsync()`, `retryDlqAsync()`, `retryDlqByFilterAsync()`, and `purgeDlqAsync()`.
+  Embedded-only synchronous shortcuts (`getDlqStats()`, `getDlq()`, `retryDlq()`, `purgeDlq()`) also exist, but always prefer the `await *Async()` methods below when targeting TCP servers or shared libraries.
 </Aside>
 
 ```typescript
-// Get DLQ statistics
-const stats = queue.getDlqStats();
+// Get DLQ statistics (works in embedded and TCP mode)
+const stats = await queue.getDlqStatsAsync();
 console.log(stats);
 // {
 //   total: 47,
@@ -105,8 +105,8 @@ console.log(stats);
 // }
 
 // List DLQ entries with filtering
-const entries = queue.getDlq({
-  reason: 'stalled',          // Only stall failures
+const entries = await queue.getDlqAsync({
+  reason: 'stalled',                   // Only stall failures
   olderThan: Date.now() - 86_400_000,  // Older than 24h
   limit: 20,
   offset: 0,
@@ -132,13 +132,13 @@ Once you've fixed the underlying issue, retry DLQ entries:
 
 ```typescript
 // Retry a specific job
-queue.retryDlq('job-id-123');
+await queue.retryDlqAsync('job-id-123');
 
 // Retry all retriable jobs
-queue.retryDlq();
+await queue.retryDlqAsync();
 
 // Retry with a filter
-queue.retryDlqByFilter({
+await queue.retryDlqByFilterAsync({
   reason: 'stalled',
   newerThan: Date.now() - 3_600_000, // Only last hour
 });
@@ -156,10 +156,10 @@ For jobs that are no longer relevant:
 
 ```typescript
 // Purge all DLQ entries
-queue.purgeDlq();
+await queue.purgeDlqAsync();
 ```
 
-Automatic cleanup works in two places: `maxAge` expiration runs during the 60-second DLQ maintenance cycle, while `maxEntries` is enforced immediately via FIFO eviction on every DLQ insert and `setDlqConfig()` call.
+Automatic cleanup works in two places: `maxAge` expiration runs during the 60-second DLQ maintenance cycle, while `maxEntries` is enforced immediately via FIFO eviction on every DLQ insert and `setDlqConfigAsync()` call.
 
 ## Monitoring DLQ in Production
 
@@ -168,7 +168,7 @@ Watch for growing DLQ sizes as an early warning signal:
 ```typescript
 // Periodic health check
 setInterval(async () => {
-  const stats = queue.getDlqStats();
+  const stats = await queue.getDlqStatsAsync();
 
   if (stats.total > 100) {
     console.warn(`DLQ growing: ${stats.total} entries`);
@@ -188,17 +188,22 @@ setInterval(async () => {
 
 ## DLQ + Webhooks
 
-Combine DLQ with webhooks for real-time alerts:
+Register a webhook over the [HTTP API](/api/http/dlq-cron/#webhooks) (or TCP [`AddWebhook`](/api/tcp/workers/#addwebhook)) to receive signed alerts whenever a job fails:
 
 ```typescript
-// Get notified when jobs enter the DLQ
-await queue.add('critical-task', data, {
-  attempts: 3,
-  backoff: { type: 'exponential', delay: 2000 },
+await fetch('http://localhost:6790/webhooks', {
+  method: 'POST',
+  headers: {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${process.env.AUTH_TOKEN}`,
+  },
+  body: JSON.stringify({
+    url: 'https://alerts.example.com/hooks/bunqueue-dlq',
+    events: ['job.failed'],
+    queue: 'payments',
+    secret: process.env.WEBHOOK_SECRET,
+  }),
 });
-
-// Set up a webhook for failed events
-// (via TCP protocol or HTTP API)
 ```
 
 ## Best Practices

@@ -1,18 +1,25 @@
 ---
 import Default from '@astrojs/starlight/components/MobileMenuFooter.astro';
+import { SITE_NAV_LINKS, isNavLinkActive } from '../lib/siteNav';
 
 /**
- * Adds the site nav links to Starlight's mobile drawer. On phones the
- * header collapses to logo + search + CTA, so the header links (Academy,
- * AI Agents, Dashboard, Blog) live here instead.
+ * Adds the top-level site nav links to Starlight's mobile drawer, matching
+ * desktop Header.astro 1:1.
  */
+const { pathname } = Astro.url;
 ---
 
 <nav class="bq-mobile-nav" aria-label="Site">
-  <a href="/academy/">Academy</a>
-  <a href="/guide/mcp/">AI Agents</a>
-  <a href="/guide/dashboard/">Dashboard</a>
-  <a href="/blog/">Blog</a>
+  {
+    SITE_NAV_LINKS.map((link) => (
+      <a
+        href={link.href}
+        aria-current={isNavLinkActive(link.id, pathname) ? 'page' : undefined}
+      >
+        {link.label}
+      </a>
+    ))
+  }
 </nav>
 <Default><slot /></Default>
 
@@ -22,17 +29,22 @@ import Default from '@astrojs/starlight/components/MobileMenuFooter.astro';
     flex-wrap: wrap;
     gap: 0.5rem 1.25rem;
     padding: 0.85rem var(--sl-sidebar-pad-x, 1rem);
-    border-top: 1px solid var(--sl-color-gray-6);
+    border-top: 1px solid var(--docs-line);
   }
 
   .bq-mobile-nav a {
-    color: var(--sl-color-gray-2);
+    color: var(--docs-muted);
     font-size: var(--sl-text-sm);
     font-weight: 500;
     text-decoration: none;
   }
 
-  .bq-mobile-nav a:hover {
-    color: var(--sl-color-white);
+  .bq-mobile-nav a:hover,
+  .bq-mobile-nav a[aria-current='page'] {
+    color: var(--docs-ink);
+  }
+
+  .bq-mobile-nav a[aria-current='page'] {
+    font-weight: 600;
   }
 </style>

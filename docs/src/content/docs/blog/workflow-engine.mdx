@@ -21,6 +21,7 @@ head:
 ---
 
 import { Aside, Card, CardGrid } from '@astrojs/starlight/components';
+import StateDiagram from '@components/diagrams/StateDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">blog · workflows</span>
@@ -88,11 +89,31 @@ That is the entire setup. No YAML, no JSON state machines, no separate orchestra
 
 The saga pattern is first-class. Each step can declare a `compensate` handler. When any step fails, bunqueue runs compensation handlers in reverse order, exactly like a distributed transaction rollback:
 
-```
-step1 [ok] → step2 [ok] → step3 [fail]
-                            ↓
-               compensate(step2) → compensate(step1)
-```
+<StateDiagram
+  eyebrow="Saga rollback"
+  title="Reverse-Order Compensation on Step Failure"
+  caption="When step3 fails, completed prior steps roll back in strict reverse order with full access to earlier step outputs."
+  width={760}
+  height={240}
+  legend={[
+    { label: 'Committed', tone: 'emerald' },
+    { label: 'Failed step', tone: 'rose' },
+    { label: 'Compensation', tone: 'amber' },
+  ]}
+  nodes={[
+    { id: 's1', label: 'step1', sub: 'ok', x: 110, y: 62, w: 136, h: 50, tone: 'emerald' },
+    { id: 's2', label: 'step2', sub: 'ok', x: 390, y: 62, w: 136, h: 50, tone: 'emerald' },
+    { id: 's3', label: 'step3', sub: 'throws', x: 650, y: 62, w: 136, h: 50, tone: 'rose' },
+    { id: 'c2', label: 'compensate(step2)', sub: 'undo step2', x: 390, y: 182, w: 164, h: 50, tone: 'amber' },
+    { id: 'c1', label: 'compensate(step1)', sub: 'undo step1', x: 110, y: 182, w: 164, h: 50, tone: 'amber' },
+  ]}
+  edges={[
+    { from: 's1', to: 's2', label: 'ok', tone: 'emerald' },
+    { from: 's2', to: 's3', label: 'ok', tone: 'emerald' },
+    { from: 's3', to: 'c2', label: 'rollback', dashed: true, tone: 'rose' },
+    { from: 'c2', to: 'c1', label: 'reverse', dashed: true, tone: 'amber' },
+  ]}
+/>
 
 Compensation handlers receive the same context with all previous step results, so they have everything needed to undo their work.
 

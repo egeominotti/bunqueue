@@ -34,9 +34,7 @@ const REQUIRED = [
 const OUTSIDE_IMAGE = [
   'docs/public/llms.txt',
   'docs/scripts/og-covers.ts',
-  'docs/src/components/AiAgentWorkflow.astro',
   'docs/src/components/McpArchitecture.astro',
-  'docs/src/components/home/HomeAgents.astro',
   'docs/src/components/home/HomeBentoPolyglot.astro',
   'skills/bunqueue/mcp.md',
   'skills/bunqueue/queue-patterns.md',

@@ -12,7 +12,8 @@ head:
       content: "workflow engine api, engine reference, workflow events, execution state, rollbackStatus, resumeCompensation, waitForCompletion, cancel, getHealth, typescript workflow api"
 ---
 
-import WorkflowIsoLifecycle from '@components/workflow/WorkflowIsoLifecycle.astro';
+import TldrCard from '@components/diagrams/TldrCard.astro';
+import StateDiagram from '@components/diagrams/StateDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · workflow engine</span>
@@ -20,7 +21,52 @@ import WorkflowIsoLifecycle from '@components/workflow/WorkflowIsoLifecycle.astr
   <p class="bq-hero-sub">Complete reference for the `Workflow` builder, `Engine` facade, execution record schema, seven execution states, sixteen events, health/stats probes, and explicit engineering boundaries.</p>
 </div>
 
-<WorkflowIsoLifecycle />
+<TldrCard
+  title="Reference map"
+  items={[
+    '7 execution states: 4 live/parked (running, waiting, compensating, compensation-stuck) and 3 terminal (completed, failed, cancelled).',
+    'Storage-agnostic async API (*Async methods, waitForCompletion, cancel, getHealth) works identically on SQLite WAL and PostgreSQL 16-19.',
+    '16 typed live events across lifecycle, steps, signals, and compensation, plus explicit engineering boundaries at the bottom of this page.',
+  ]}
+/>
+
+<StateDiagram
+  eyebrow="Execution Lifecycle"
+  title="All 7 execution states and transitions"
+  caption="Solid arrows are automatic engine transitions; dashed arrows are explicit operator controls (resumeCompensation, abandonCompensation, or cancel with { compensate: false })."
+  width={880}
+  height={400}
+  legend={[
+    { label: 'Active', tone: 'indigo' },
+    { label: 'Parked / waiting', tone: 'amber' },
+    { label: 'Completed', tone: 'emerald' },
+    { label: 'Compensating', tone: 'pink' },
+    { label: 'Failed / stuck', tone: 'rose' },
+    { label: 'Cancelled', tone: 'neutral' },
+  ]}
+  nodes={[
+    { id: 'waiting', label: 'waiting', sub: '0 worker slots', x: 110, y: 90, w: 136, h: 52, tone: 'amber' },
+    { id: 'running', label: 'running', sub: 'active node', x: 410, y: 90, w: 144, h: 52, tone: 'indigo' },
+    { id: 'completed', label: 'completed', sub: 'terminal', x: 730, y: 90, w: 148, h: 52, tone: 'emerald' },
+    { id: 'compensating', label: 'compensating', sub: 'reverse unwind', x: 410, y: 230, w: 164, h: 52, tone: 'pink' },
+    { id: 'compensation-stuck', label: 'compensation-stuck', sub: 'operator action', x: 730, y: 230, w: 196, h: 52, tone: 'rose' },
+    { id: 'cancelled', label: 'cancelled', sub: 'terminal', x: 160, y: 350, w: 144, h: 52, tone: 'neutral' },
+    { id: 'failed', label: 'failed', sub: 'terminal', x: 560, y: 350, w: 144, h: 52, tone: 'rose' },
+  ]}
+  edges={[
+    { from: 'running', to: 'waiting', label: 'waitFor / sleep', tone: 'amber', curve: 56 },
+    { from: 'waiting', to: 'running', label: 'signal / wake', tone: 'indigo', curve: 56 },
+    { from: 'running', to: 'completed', label: 'all steps ok', tone: 'emerald' },
+    { from: 'running', to: 'compensating', label: 'fail / cancel', tone: 'pink' },
+    { from: 'waiting', to: 'compensating', label: 'timeout / cancel', tone: 'amber', curve: 24 },
+    { from: 'waiting', to: 'cancelled', label: 'no-unwind', dashed: true, tone: 'neutral', curve: 45 },
+    { from: 'compensating', to: 'compensation-stuck', label: 'undo fails', tone: 'rose', curve: -52 },
+    { from: 'compensation-stuck', to: 'compensating', label: 'resume', dashed: true, tone: 'indigo', curve: -52 },
+    { from: 'compensating', to: 'failed', label: 'unwound', tone: 'rose' },
+    { from: 'compensating', to: 'cancelled', label: 'cancelled', tone: 'neutral' },
+    { from: 'compensation-stuck', to: 'failed', label: 'abandon', dashed: true, tone: 'amber', curve: -40 },
+  ]}
+/>
 
 ## Exports (`bunqueue/workflow`)
 
@@ -71,45 +117,21 @@ Construct with `new Workflow<TInput>(name, { revision? })` (`revision` defaults 
 
 ## `Engine`
 
-```typescript
-// Local SQLite WAL (single process)
-const sqliteEngine = new Engine({
-  embedded: true,
-  dataPath: './data/wf.db',        // omit for in-memory store (tests only)
-  autoStart: false,                // register workflows before starting worker
-  concurrency: 10,                 // default: 5
-  queueName: '__wf:steps',         // default: '__wf:steps'
-  onEvent: (event) => {},          // global live listener
-});
+Pass `dataPath` for single-process SQLite WAL ([Quick Start](/guide/workflow/quickstart/)) or `postgres` + TCP `connection` for active-active Kubernetes pods ([Multi-pod PostgreSQL setup](/guide/workflow/durability/#multi-pod-postgresql-16-19-architecture)). `postgres` also accepts a plain `postgres://` or `postgresql://` URL string and is mutually exclusive with `dataPath`.
 
-// Multi-pod PostgreSQL 16–19 (Kubernetes / active-active replicas)
-const pgEngine = new Engine({
-  embedded: false,
-  autoStart: false,
-  connection: { host: 'bunqueue.internal', port: 6789 },
-  postgres: {
-    url: process.env.DATABASE_URL!,
-    namespace: 'production',       // default: 'default'
-    poolSize: 10,                  // default: 10
-    leaseDurationMs: 30_000,       // default: 30_000 (auto-renewed + local watchdog)
-    waitSweepIntervalMs: 1_000,    // default: 1_000 (0 disables)
-    recoverySweepIntervalMs: 5_000, // default: 5_000 (0 disables)
-    orphanGraceMs: 5_000,          // default: min(leaseDurationMs, 5_000)
-    statementTimeoutMs: 30_000,    // default: 30_000
-    lockTimeoutMs: 10_000,         // default: 10_000
-    idleTransactionTimeoutMs: 30_000, // default: 30_000
-  },
-  retention: {
-    intervalMs: 60_000,            // periodic sweep interval
-    maxAgeMs: 7 * 24 * 60 * 60 * 1000,
-    mode: 'archive',               // 'archive' | 'cleanup'
-    states: ['completed', 'failed', 'cancelled'],
-  },
-  concurrency: 10,
-});
-```
+### `EngineOptions`
 
-`postgres` also accepts a plain `postgres://` or `postgresql://` URL string and is mutually exclusive with `dataPath`.
+| Option | Default | Description |
+|---|---|---|
+| `embedded` | `true` | Use the embedded bunqueue manager (`false` requires TCP `connection`) |
+| `connection` | none | TCP `{ host, port, token? }` when `embedded: false` |
+| `dataPath` | none (in memory) | SQLite WAL file path for single-process persistence (tests only if omitted) |
+| `postgres` | none | URL string or `WorkflowPostgresOptions` (`url`, `namespace: 'default'`, `poolSize: 10`, `leaseDurationMs: 30_000`, `waitSweepIntervalMs: 1_000`, `recoverySweepIntervalMs: 5_000`, `orphanGraceMs: 5_000`, `statementTimeoutMs: 30_000`, `lockTimeoutMs: 10_000`, `idleTransactionTimeoutMs: 30_000`) |
+| `autoStart` | `true` | Set `false` in production so all workflows register before `await engine.ready()` starts pulling jobs |
+| `concurrency` | `5` | Maximum concurrent step jobs per Engine instance (size above max `.subWorkflow()` depth) |
+| `queueName` | `'__wf:steps'` | Internal step queue name (must match `BUNQUEUE_MCP_WORKFLOW_QUEUE` if using MCP) |
+| `retention` | none | Periodic `{ intervalMs, maxAgeMs, mode: 'archive' \| 'cleanup', states? }` |
+| `onEvent` | none | Global live event callback attached before startup |
 
 ### Engine methods
 

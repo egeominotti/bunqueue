@@ -1,6 +1,6 @@
 ---
-title: "Deduplication and Idempotent Job Adds"
-description: "Deduplicate job adds with custom ids or TTL keys, understand backend and ownership-cache limits, and look up or clear a key."
+title: 'Deduplication and Idempotent Job Adds'
+description: 'Suppress duplicate bunqueue job adds with custom jobIds or TTL deduplication keys, debounce or replace pending jobs, and understand ownership-cache limits.'
 head:
   - tag: meta
     attrs:
@@ -9,473 +9,129 @@ head:
   - tag: meta
     attrs:
       name: keywords
-      content: "idempotent job, deduplication key, custom jobId, duplicate jobs, custom id limits, dedup ttl, job id lookup"
+      content: 'idempotent job, deduplication key, custom jobId, duplicate jobs, custom id limits, dedup ttl, job id lookup'
 ---
 
-import { Tabs, TabItem } from '@astrojs/starlight/components';
+import TldrCard from '@components/diagrams/TldrCard.astro';
+import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · queue</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Control duplicate <em>job adds.</em></h1>
-  <p class="bq-hero-sub">Retried HTTP calls, at-least-once webhooks and impatient users all produce duplicate adds. Custom ids and dedup keys suppress duplicates within their ownership limits. Keep payment and other external effects idempotent in your application.</p>
+  <p class="bq-hero-sub">Retried HTTP requests, at-least-once webhooks, and impatient clicks all produce duplicate adds. Choose between custom job IDs and TTL deduplication keys depending on how long suppression should hold.</p>
 </div>
 
-## Deduplication
+<TldrCard title="In 30 seconds">
+- **Two distinct mechanisms:** `jobId` is a live-generation custom ID; `deduplication` is a queue-scoped key with optional `ttl`, `extend` (debounce), or `replace` (last write wins).
+- **Separate lookup namespaces:** `deduplication.id` is never stored as a custom `jobId`. Use `getDeduplicationJobId()` / `removeDeduplicationKey()` for dedup keys and `getJobByCustomId()` for custom IDs.
+- **Keep external effects idempotent:** neither mechanism guarantees permanent external-effect idempotency after a job completes or its key is released.
+</TldrCard>
 
-### With `jobId` (idempotent adds)
+<DecisionGrid
+  title="Choose your deduplication mechanism"
+  columns={2}
+  cards={[
+    {
+      badge: 'Live identity',
+      title: 'Custom jobId',
+      summary: 'Returns the existing job whenever a generation with that ID is still waiting, delayed, prioritized, waiting-children, or active.',
+      bestFor: 'Idempotent webhook ingestion, UI form retries, and deterministic job lookups by domain ID.',
+      avoidWhen: 'You need debouncing (extend), last-write-wins replacement (replace), or a bounded TTL window.',
+      tone: 'indigo',
+    },
+    {
+      badge: 'Windowed & mutable',
+      title: 'TTL Deduplication (deduplication)',
+      summary: 'Associates a unique key with a job for up to ttl ms, with optional extend (reset TTL on duplicate) or replace (swap pending payload).',
+      bestFor: 'Debouncing bursts, coalescing latest state updates, and suppressing rapid duplicate notifications.',
+      avoidWhen: 'You need a strict business-level cooldown after completion (completion or failure can release the key early).',
+      tone: 'pink',
+    },
+  ]}
+/>
 
-Give a job a custom `jobId` to suppress repeated adds while its live ownership
-is retained (`waiting`, `delayed`, `prioritized`, `waiting-children`, or `active`).
-Memory/SQLite use a bounded ownership cache; PostgreSQL checks the live row in
-the database. See [Custom-ID limits](#custom-id-limits) before relying on retries.
-Custom IDs are broker-wide (PostgreSQL: namespace-wide), so include a queue or
-tenant prefix when identities must be distinct. Once a generation is terminal,
-the ID may be reused; bunqueue retires its completed/DLQ state before admitting
-a fresh generation.
+## Custom Job IDs
 
-<Tabs syncKey="lang">
-<TabItem label="Bun">
+Assigning `jobId` suppresses duplicate adds while that generation is live (`waiting`, `delayed`, `prioritized`, `waiting-children`, or `active`). Custom IDs are broker-wide (PostgreSQL: namespace-wide), so include a queue or tenant prefix when identities must stay isolated across queues.
 
 ```typescript
-const job1 = await queue.add('process', { orderId: 123 }, { jobId: 'order-123' });
-const job2 = await queue.add('process', { orderId: 123 }, { jobId: 'order-123' });
+// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
+import { Queue } from 'bunqueue/client';
 
-console.log(job1.id === job2.id); // true, same job returned
+const queue = new Queue('orders', { embedded: true });
+
+const job1 = await queue.add('process', { orderId: 123 }, { jobId: 'orders:123' });
+const job2 = await queue.add('process', { orderId: 123 }, { jobId: 'orders:123' });
+
+console.log(job1.id === job2.id); // true: same live job returned
 ```
 
-</TabItem>
-<TabItem label="Node.js / Deno">
+Once a generation becomes terminal (`completed` or moved to the DLQ), the same `jobId` may be reused to start a fresh generation. bunqueue retires the stale terminal record before admitting the new job.
+
+## TTL Deduplication and Debouncing
+
+The `deduplication` option binds a key (`id`) to a job for at most `ttl` ms. Completion, terminal failure, or removal can release the key sooner; memory/SQLite also release the key on retryable failure and recovery transitions, while PostgreSQL retains it across retries. Use application-level deduplication when a guaranteed post-completion cooldown window is required.
 
 ```typescript
-const job1 = await queue.add('process', { orderId: 123 }, { jobId: 'order-123' });
-const job2 = await queue.add('process', { orderId: 123 }, { jobId: 'order-123' });
+// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
+// Basic TTL suppression (at most 1 hour while owned)
+await queue.add('notify', { userId: '123' }, {
+  deduplication: { id: 'notify-123', ttl: 3_600_000 },
+});
 
-console.log(job1.id === job2.id); // true, same job returned
+// Debounce (extend): keep the pending job and reset its TTL on duplicates
+await queue.add('sync-profile', { userId: '123' }, {
+  deduplication: { id: 'sync-123', ttl: 60_000, extend: true },
+});
+
+// Last write wins (replace): swap out the pending job with fresh data
+await queue.add('index-doc', { docId: '42', rev: 9 }, {
+  deduplication: { id: 'doc-42', ttl: 300_000, replace: true },
+});
 ```
 
-</TabItem>
-<TabItem label="Python">
+| Option | Type | Default | Behavior |
+| --- | --- | --- | --- |
+| `id` | `string` | (required) | Unique deduplication key for this queue |
+| `ttl` | `number` | - | Maximum key lifetime in ms |
+| `extend` | `boolean` | `false` | Requires a positive `ttl` (otherwise falls back to basic dedup). Resets TTL on duplicate; if the owner is already active, extends the TTL and rejects with `Duplicate unique_key (extended TTL)` |
+| `replace` | `boolean` | `false` | Removes the pending owner and admits a fresh job (new internal ID). If both `extend` and `replace` are set, `replace` wins |
 
-```python
-job1 = queue.add("process", {"order_id": 123}, job_id="order-123")
-job2 = queue.add("process", {"order_id": 123}, job_id="order-123")
+<details>
+<summary>Replacement durability, active owners, dependencies, and addBulk behavior</summary>
 
-print(job1.id == job2.id)  # True, same job returned
+- **Active owners stay untouched:** `replace: true` never cancels an already active job. When replacing while the current owner is active, a `durable: true` replacement atomically transfers persisted key ownership to the queued successor so completion or failure of the older active generation cannot clear the successor's key (even across a broker restart).
+- **Durable replacement atomicity:** For `durable: true` jobs, removing the superseded pending row and inserting the successor commit in one persistence transition, so the old generation cannot reappear after a restart. Multiple same-key replacements inside one `addBulk()` leave only the final generation runnable.
+- **Dependency protection:** Replacement is rejected if another live job depends on the current owner's ID, keeping both jobs and the dependency intact instead of stranding the dependent.
+- **`addBulk()` semantics:** Memory/SQLite brokers use accepted-prefix semantics (earlier entries remain queued if a later entry fails); PostgreSQL rolls back the entire batch transaction on any admission error.
+
+</details>
+
+## Inspecting and Clearing Dedup Keys
+
+`deduplication.id` and `jobId` live in separate namespaces. Deduplication keys are **not** stored as custom job IDs, so `getJobByCustomId()` will never resolve a `deduplication.id`.
+
+```typescript
+// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
+// Inspect or release a TTL deduplication key (TypeScript: embedded and TCP)
+const ownerId = await queue.getDeduplicationJobId('notify-123');
+await queue.removeDeduplicationKey('notify-123');
+
+// Generation-safe release: only removes the key if this job still owns it
+const job = ownerId ? await queue.getJob(ownerId) : null;
+const released = await job?.removeDeduplicationKey();
 ```
 
-</TabItem>
-<TabItem label="PHP">
+In external SDKs (Python, PHP, Go, Rust, Elixir), use `jobId` with `getJobByCustomId` (or language equivalent) when later key-based lookup is needed; see the [SDK Guide](/guide/sdks/).
 
-```php
-$job1 = $queue->add('process', ['orderId' => 123], ['jobId' => 'order-123']);
-$job2 = $queue->add('process', ['orderId' => 123], ['jobId' => 'order-123']);
+## Custom ID limits
 
-var_dump($job1->id() === $job2->id()); // true, same job returned
-```
+Ordinary `add()` and `addBulk()` calls on memory and SQLite brokers check a bounded least-recently-used `customIdMap` cache (**50,000 custom IDs by default**, shared across all queues) and fall back to the authoritative live `jobIndex` after cache eviction. As a result, live queued, `waiting-children`, and active generations are still returned idempotently even beyond the 50,000-entry cache cap. PostgreSQL checks locked database identity directly. Atomic [FlowProducer](/guide/flow/) creation separately rejects any existing or retained ID rather than collapsing onto it.
 
-</TabItem>
-<TabItem label="Go">
+The fast-path cache capacity is configurable only via the low-level `QueueManagerConfig.maxCustomIds` setting; it is not exposed as a Queue/Worker option, server config field, CLI flag, or environment variable.
 
-```go
-job1, _ := queue.Add("process", map[string]any{"orderId": 123}, bunqueue.JobOptions{"jobId": "order-123"})
-job2, _ := queue.Add("process", map[string]any{"orderId": 123}, bunqueue.JobOptions{"jobId": "order-123"})
-
-fmt.Println(job1.ID() == job2.ID()) // true, same job returned
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-```rust
-let opts = || JobOptions { job_id: Some("order-123".into()), ..Default::default() };
-let job1 = queue.add("process", data.clone(), opts())?;
-let job2 = queue.add("process", data, opts())?;
-
-assert_eq!(job1.id(), job2.id()); // same job returned
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-{:ok, job1} = Bunqueue.Queue.add(queue, "process", %{order_id: 123}, jobId: "order-123")
-{:ok, job2} = Bunqueue.Queue.add(queue, "process", %{order_id: 123}, jobId: "order-123")
-
-job1.id == job2.id  # true, same job returned
-```
-
-</TabItem>
-</Tabs>
-
-Typical uses: suppressing duplicate webhook retries, UI submissions and startup
-restoration while ownership is retained. External effects still need
-application-level idempotency.
-
-#### Custom-ID limits
-
-Ordinary `add()` / `addBulk()` on memory/SQLite brokers check a bounded
-least-recently-used `customIdMap` cache (**50,000 custom IDs by default**,
-shared across queues) and fall back to the authoritative live `jobIndex` after
-cache eviction, so live queued, `waiting-children`, and active generations are
-still returned idempotently even beyond the cache cap. PostgreSQL checks locked
-database identity directly. Atomic flow creation separately rejects existing IDs
-rather than collapsing onto them.
-
-The fast-path cache capacity is configurable only through the low-level
-`QueueManagerConfig.maxCustomIds`; it is not a Queue/Worker option, standalone
-server config field, CLI flag or environment setting. Once a job finishes
-(completed or DLQ), its `jobId` becomes reusable for a fresh generation.
-
-Retain application-level idempotency keys for external effects, and reconcile
-accepted work before retrying a partially failed batch.
-
-:::note[Completed ids are reused, not returned]
-While a generation is live (queued, `waiting-children`, or active), a re-add
-returns that existing generation. After completion or DLQ, the same `jobId` may
-start a fresh generation and the stale terminal record is retired first. A
-reused ID is not permanent external-effect idempotency.
+:::note[Reused IDs are not permanent external idempotency]
+Once a job completes or moves to the DLQ, its `jobId` can be reused for a new generation (the stale terminal record is retired first). Always enforce application-level idempotency keys on external side effects such as payments or emails, and reconcile uncertain admissions before retrying a partial batch.
 :::
 
-### With a TTL window
-
-The `deduplication` option suppresses duplicates while the key is owned, for at
-most the TTL. The `id` field is required. Completion, terminal failure or removal
-can end suppression sooner. Memory/SQLite also release the key on retryable
-failure and recovery/move transitions; PostgreSQL retains it across a retry.
-TTL is not a minimum suppression period: use application-level deduplication
-when a full business time window is required.
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-```typescript
-// Suppress this id while owned, for at most 1 hour; release can end it sooner.
-await queue.add('notification', { userId: '123' }, {
-  deduplication: { id: 'notify-123', ttl: 3600000 }
-});
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-// Suppress this id while owned, for at most 1 hour; release can end it sooner.
-await queue.add('notification', { userId: '123' }, {
-  deduplication: { id: 'notify-123', ttl: 3600000 }
-});
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-# Suppress this id while owned, for at most 1 hour; release can end it sooner.
-queue.add("notification", {"user_id": "123"},
-          deduplication={"id": "notify-123", "ttl": 3600000})
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-```php
-// Suppress this id while owned, for at most 1 hour; release can end it sooner.
-$queue->add('notification', ['userId' => '123'], [
-    'deduplication' => ['id' => 'notify-123', 'ttl' => 3600000],
-]);
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-// Suppress this id while owned, for at most 1 hour; release can end it sooner.
-queue.Add("notification", map[string]any{"userId": "123"}, bunqueue.JobOptions{
-    "deduplication": map[string]any{"id": "notify-123", "ttl": 3600000},
-})
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-```rust
-use bunqueue_client::{Deduplication, JobOptions};
-
-// Suppress this id while owned, for at most 1 hour; release can end it sooner.
-queue.add("notification", data, JobOptions {
-    deduplication: Some(Deduplication {
-        id: "notify-123".into(),
-        ttl: Some(3_600_000),
-        ..Default::default()
-    }),
-    ..Default::default()
-})?;
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-# Suppress this id while owned, for at most 1 hour; release can end it sooner.
-{:ok, _job} =
-  Bunqueue.Queue.add(queue, "notification", %{user_id: "123"},
-    deduplication: %{id: "notify-123", ttl: 3_600_000}
-  )
-```
-
-</TabItem>
-</Tabs>
-
-Two strategies change what happens when a duplicate arrives:
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-```typescript
-// extend: keep the pending job, reset its TTL (debouncing); rejects if the owner is no longer pending (e.g. active)
-await queue.add('sync-task', { action: 'sync' }, {
-  deduplication: { id: 'sync-task', ttl: 60000, extend: true }
-});
-
-// replace: remove the pending job, insert a new one with the latest data (last write wins)
-await queue.add('latest-data', { data: newData }, {
-  deduplication: { id: 'data-job', ttl: 300000, replace: true }
-});
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-// extend: keep the pending job, reset its TTL (debouncing); rejects if the owner is no longer pending (e.g. active)
-await queue.add('sync-task', { action: 'sync' }, {
-  deduplication: { id: 'sync-task', ttl: 60000, extend: true }
-});
-
-// replace: remove the pending job, insert a new one with the latest data (last write wins)
-await queue.add('latest-data', { data: newData }, {
-  deduplication: { id: 'data-job', ttl: 300000, replace: true }
-});
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-# extend: keep the pending job, reset its TTL (debouncing); raises if the owner is no longer pending (e.g. active)
-queue.add("sync-task", {"action": "sync"},
-          deduplication={"id": "sync-task", "ttl": 60000, "extend": True})
-
-# replace: remove the pending job, insert a new one with the latest data
-queue.add("latest-data", {"data": new_data},
-          deduplication={"id": "data-job", "ttl": 300000, "replace": True})
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-```php
-// extend: keep the pending job, reset its TTL (debouncing); throws if the owner is no longer pending (e.g. active)
-$queue->add('sync-task', ['action' => 'sync'], [
-    'deduplication' => ['id' => 'sync-task', 'ttl' => 60000, 'extend' => true],
-]);
-
-// replace: remove the pending job, insert a new one with the latest data
-$queue->add('latest-data', ['data' => $newData], [
-    'deduplication' => ['id' => 'data-job', 'ttl' => 300000, 'replace' => true],
-]);
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-// extend: keep the pending job, reset its TTL (debouncing); errors if the owner is no longer pending (e.g. active)
-queue.Add("sync-task", map[string]any{"action": "sync"}, bunqueue.JobOptions{
-    "deduplication": map[string]any{"id": "sync-task", "ttl": 60000, "extend": true},
-})
-
-// replace: remove the pending job, insert a new one with the latest data
-queue.Add("latest-data", map[string]any{"data": newData}, bunqueue.JobOptions{
-    "deduplication": map[string]any{"id": "data-job", "ttl": 300000, "replace": true},
-})
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-```rust
-// extend: keep the pending job, reset its TTL (debouncing); errors if the owner is no longer pending (e.g. active)
-queue.add("sync-task", data, JobOptions {
-    deduplication: Some(Deduplication {
-        id: "sync-task".into(),
-        ttl: Some(60_000),
-        extend: Some(true),
-        ..Default::default()
-    }),
-    ..Default::default()
-})?;
-
-// replace: remove the pending job, insert a new one with the latest data
-queue.add("latest-data", new_data, JobOptions {
-    deduplication: Some(Deduplication {
-        id: "data-job".into(),
-        ttl: Some(300_000),
-        replace: Some(true),
-        ..Default::default()
-    }),
-    ..Default::default()
-})?;
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-# extend: keep the pending job, reset its TTL (debouncing); errors if the owner is no longer pending (e.g. active)
-{:ok, _job} =
-  Bunqueue.Queue.add(queue, "sync-task", %{action: "sync"},
-    deduplication: %{id: "sync-task", ttl: 60_000, extend: true}
-  )
-
-# replace: remove the pending job, insert a new one with the latest data
-{:ok, _job} =
-  Bunqueue.Queue.add(queue, "latest-data", %{data: new_data},
-    deduplication: %{id: "data-job", ttl: 300_000, replace: true}
-  )
-```
-
-</TabItem>
-</Tabs>
-
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `id` | `string` | (required) | Unique deduplication key |
-| `ttl` | `number` | - | Time in ms before the key expires |
-| `extend` | `boolean` | `false` | Requires a non-zero `ttl` to take effect (if `ttl` is omitted or `0`, falls through to standard deduplication without throwing). Resets TTL on duplicate and keeps the pending job; if the key owner is no longer pending (for example, active), the broker still extends the key's TTL before rejecting with `Duplicate unique_key (extended TTL)` |
-| `replace` | `boolean` | `false` | Remove pending job, create a new one (new internal id) |
-
-:::caution[Replace details]
-`replace: true` never touches a job that is already processing (active). If both `extend` and `replace` are set, `replace` wins.
-
-For durable jobs, replacement is committed as one persistence transition: the
-superseded pending row is removed before `add()` resolves and cannot reappear
-after a broker restart. If several same-key replacements are submitted in one
-bulk add, only the final generation remains runnable and recoverable.
-
-When the current owner is active, it keeps running under its existing lease. A
-durable replacement atomically moves persisted key ownership to the queued
-successor, so an acknowledgement or failure from the older generation cannot
-release the new generation's key, including across a restart before that
-acknowledgement. A non-durable successor retains the normal write-buffer crash
-window.
-
-Replacement is rejected if another live job depends on the owner's id. The
-broker leaves both jobs and their dependency edge unchanged instead of creating
-a permanently blocked dependent. Change or remove the dependency explicitly
-before replacing that owner.
-
-On memory/SQLite brokers, `addBulk` uses accepted-prefix semantics: if a later
-entry fails, earlier accepted jobs remain persisted, counted, and runnable;
-later entries are not evaluated. PostgreSQL brokers instead roll back the
-complete batch transaction on an admission error. This applies to TCP clients
-as well as embedded calls. Use the flow API when the complete graph must commit
-atomically on every backend.
-:::
-
-Manage deduplication keys directly in either TypeScript package. In the other
-SDKs, retain an explicit custom job ID when later lookup is required:
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-```typescript
-const jobId = await queue.getDeduplicationJobId('my-unique-key'); // look up
-await queue.removeDeduplicationKey('my-unique-key');              // allow re-adding
-
-const job = await queue.getJob(jobId!);
-const removed = await job?.removeDeduplicationKey(); // only if this generation owns it
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-const jobId = await queue.getDeduplicationJobId('my-unique-key'); // look up
-await queue.removeDeduplicationKey('my-unique-key');              // allow re-adding
-
-const job = await queue.getJob(jobId!);
-const removed = await job?.removeDeduplicationKey(); // only if this generation owns it
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-job = queue.add("notification", data, job_id="my-custom-job-id")
-same_job = queue.get_job_by_custom_id("my-custom-job-id")
-assert same_job is not None and job.id == same_job.id
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-```php
-// Explicit custom job ids can be looked up; TTL deduplication keys cannot.
-$job = $queue->getJobByCustomId('my-custom-job-id');
-$jobId = $job?->id();
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-// Explicit custom job ids can be looked up; TTL deduplication keys cannot.
-job, err := queue.GetJobByCustomID("my-custom-job-id")
-if err != nil {
-    return err
-}
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-```rust
-// Explicit custom job ids can be looked up; TTL deduplication keys cannot.
-let job = queue.get_job_by_custom_id("my-custom-job-id")?;
-let job_id = job.map(|job| job.id());
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-# Explicit custom job ids can be looked up; TTL deduplication keys cannot.
-{:ok, job} = Bunqueue.Queue.get_job_by_custom_id(queue, "my-custom-job-id")
-job_id = if job, do: job.id, else: nil
-```
-
-</TabItem>
-</Tabs>
-
-*The shared TypeScript queue lookup/removal methods work in embedded and TCP modes. Job-level
-removal is generation-safe: a stale job cannot clear a key already transferred
-to a replacement job. Node.js and Deno support both `getDeduplicationJobId()`
-and `removeDeduplicationKey()`. A custom `jobId` is a separate value: the
-custom-ID lookups shown for the other SDKs never resolve `deduplication.id`.*
-
-## Where to go next
-
-| Guide | What it covers |
-|---|---|
-| [Queue API](/guide/queue/) | Create a queue in embedded or TCP mode |
-| [Adding Jobs](/guide/queue/adding-jobs/) | add, addBulk, priorities, delays, durability |
-| [Querying Jobs](/guide/queue/querying/) | Fetch jobs, states, counts and results |
-| [Queue Control and Maintenance](/guide/queue/control/) | Pause, drain, obliterate, clean and repair |
-| [Progress, Job Logs and Dependencies](/guide/queue/progress/) | Progress, per-job logs and dependencies |
-| [Queue Rate Limiting and Global Concurrency](/guide/queue/limits/) | Rate limits and global concurrency caps |
-| [Job Groups](/guide/queue/job-groups/) | Per-group priority/FIFO, fairness and capacity |
-| [Job Schedulers from the Queue](/guide/queue/schedulers/) | Named repeatable schedules from the queue |
-| [DLQ Operations from the Queue Object](/guide/queue/dlq/) | Failed-job operations from the Queue object |
-| [Workers, Stats and Metrics from the Queue](/guide/queue/metrics/) | Registered workers, stats and metrics windows |
-| [Namespaces, Auto-Batching and Store-and-Forward](/guide/queue/advanced/) | Namespaces, auto-batching, store-and-forward |
-| [JobOptions Reference](/guide/queue/options/) | Every JobOptions field, with defaults |
+**Next steps:** Inspect and control live jobs in [Querying, Control & Metrics](/guide/queue/manage/), or partition tenant traffic with [Job Groups & Namespaces](/guide/queue/groups/).

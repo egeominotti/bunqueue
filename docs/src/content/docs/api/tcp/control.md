@@ -14,586 +14,342 @@ head:
   <p class="bq-hero-sub">Change individual jobs, pause, drain, clean and obliterate whole queues, and set rate limits, concurrency caps, job group controls and per-queue stall and DLQ configuration.</p>
 </div>
 
-Part of the [TCP protocol reference](/api/tcp/), which describes the framing, authentication, pipelining and response format that every command on this page uses.
+Part of the [TCP protocol reference](/api/tcp/), which describes the framing, authentication, pipelining, and response envelope shared by every command on this page.
 
-## Control Commands
+## Command Quick Reference
+
+| Command | Key Fields | Response | Notes |
+| --- | --- | --- | --- |
+| [`Cancel`](#cancel) | `id` | `{ "ok": true }` | Removes queued or completed job (never `active` or `failed`) |
+| [`Progress`](#progress) | `id`, `progress`, `message?` | `{ "ok": true }` | Updates progress (clamped `0..100`) |
+| [`Update`](#update) | `id`, `data` | `{ "ok": true }` | Replaces job payload (no size limit) |
+| [`ChangePriority`](#changepriority) | `id`, `priority`, `lifo?` | `{ "ok": true }` | Repositions a queued job |
+| [`Promote`](#promote) | `id` | `{ "ok": true }` | Moves a delayed job to waiting |
+| [`MoveToDelayed`](#movetodelayed) | `id`, `delay`, `token?` | `{ "ok": true }` | Moves an active job to delayed (`token` required if leased) |
+| [`Discard`](#discard) | `id`, `token?` | `{ "ok": true }` | Sends job straight to DLQ (`token` required if leased) |
+| [`WaitJob`](#waitjob) | `id`, `timeout?` | `{ "ok": true, "completed": true, "result"?: ... }` | Event-driven wait (`timeout` default 30s, max 600s) |
+| [`Pause`](#pause) / [`Resume`](#resume) / [`IsPaused`](#ispaused) | `queue` | `{ "ok": true }` / `{ "ok": true, "paused": bool }` | Queue pause control |
+| [`Drain`](#drain) / [`Clean`](#clean) / [`Obliterate`](#obliterate) | `queue`, (`grace`, `state?`, `limit?`) | `{ "ok": true, "count"?: N, "ids"?: [...] }` | Bulk removal & queue teardown |
+| [`ListQueues`](#listqueues) | none | `{ "ok": true, "queues": [...] }` | All known queue names |
+| [`RateLimit`](#ratelimit) / [`RateLimitClear`](#ratelimitclear) | `queue`, `limit`, `duration?`, `ttl?` | `{ "ok": true }` | Queue throughput cap |
+| [`SetConcurrency`](#setconcurrency) / [`ClearConcurrency`](#clearconcurrency) | `queue`, `limit` | `{ "ok": true }` | Queue active-job cap |
+| [`GetQueueLimits`](#getqueuelimits) | `queue`, `maxJobs?` | `{ "ok": true, "data": { "limits": { ... } } }` | Live limits and saturation status |
+| [Job Groups (14)](#job-groups) | `queue`, `groupId`, ... | `{ "ok": true, "data": { ... } }` | Group counts, limits, pause, manual rate limit |
+| [Deduplication (3)](#deduplication-introspection) | `queue`, `deduplicationId` or `id` | `{ "ok": true, "data": { ... } }` | Inspect and release dedup keys |
+| [`SetStallConfig` / `GetStallConfig`](#setstallconfig--getstallconfig) | `queue`, `config?` | `{ "ok": true, "config"?: ... }` | Per-queue stall recovery settings |
+| [`SetDlqConfig` / `GetDlqConfig`](#setdlqconfig--getdlqconfig) | `queue`, `config?` | `{ "ok": true, "config"?: ... }` | Per-queue DLQ retention & auto-retry |
+
+## Job & Queue Control Commands
 
 ### Cancel
 
-Remove a job: a `waiting`, `prioritized`, `delayed` or `waiting-children` job, or a `completed` one (its data and result are deleted; a payload-free completion record stays so dependents still run, as with `removeOnComplete`). `active` and `failed` jobs are never removed.
+Remove a `waiting`, `prioritized`, `delayed`, `waiting-children`, or `completed` job (deleting payload and result while keeping a payload-free completion record so dependent jobs still run). `active` and `failed` jobs cannot be cancelled.
 
-**Request:**
-
-```typescript
-{ cmd: 'Cancel', id: string }
+```json
+{ "cmd": "Cancel", "id": "019ce9d7-..." }
 ```
 
-**Response:**
-
-```typescript
-{
-  ok: true;
-}
+```json
+{ "ok": true }
 ```
 
-When nothing was removed: `{ ok: false, error: 'Job not found or cannot be cancelled' }` if the job does not exist, `{ ok: false, error: 'Job cannot be cancelled: not in queue (current state: active)' }` (or `failed`) if it exists in a state Cancel does not remove. The second text never contains "not found", so clients that treat "not found" as an idempotent miss keep raising for it.
-
-Brokers up to 2.9.13 answer `Job not found or cannot be cancelled` for every refusal, an active, failed or completed job included. A client that must tell a missing job from a refused one on such a broker sends `GetState` after that reply and treats only `state: 'unknown'` as missing, as the TypeScript client does.
-
----
+When nothing was removed, the broker returns `{ "ok": false, "error": "Job not found or cannot be cancelled" }` if absent, or `{ "ok": false, "error": "Job cannot be cancelled: not in queue (current state: active)" }` (or `failed`) when the job exists in a non-cancellable state.
 
 ### Progress
 
-Update the progress of an active job.
+Update active job progress (`0..100`, clamped; numeric strings/booleans are coerced via `Number(...)`; non-numeric text stores `0` and uses the text as `message` if none was supplied).
 
-**Request:**
-
-```typescript
-{
-  cmd: 'Progress',
-  id: string,
-  progress: number,       // 0-100
-  message?: string        // Optional progress message
-}
+```json
+{ "cmd": "Progress", "id": "019ce9d7-...", "progress": 60, "message": "Encoding video" }
 ```
 
-`progress` is stored as in 2.9.10 and never refused: a number is clamped to 0-100 (NaN
-is 0); a numeric string, a boolean or null is its `Number(...)` (`"50"` is 50, `true` is
-1); other text is 0 with the text as the `message` when none is given. Clients send
-object progress as `0` with its JSON as the `message`.
-
-**Response:**
-
-```typescript
-{
-  ok: true;
-}
+```json
+{ "ok": true }
 ```
-
----
 
 ### Update
 
-Update the data payload of an existing job.
+Replace a job's JSON-serializable `data` payload in place (unlike `PUSH`, `Update` has no payload size cap).
 
-**Request:**
-
-```typescript
-{
-  cmd: 'Update',
-  id: string,
-  data: any              // New job data
-}
+```json
+{ "cmd": "Update", "id": "019ce9d7-...", "data": { "to": "new@test.com" } }
 ```
 
-`data` must be JSON serializable (`Job data must be JSON serializable`). Unlike `PUSH`,
-an update has no size limit, as in 2.9.10.
-
-**Response:**
-
-```typescript
-{
-  ok: true;
-}
+```json
+{ "ok": true }
 ```
-
----
 
 ### ChangePriority
 
-Change the priority of a queued job.
+Reposition a queued job with any finite `priority` (defaults to `0` if omitted) and optional `lifo` tie-breaker. Fails with `Job not found or not in queue` if the job is not queued.
 
-**Request:**
-
-```typescript
-{
-  cmd: 'ChangePriority',
-  id: string,
-  priority: number,
-  lifo?: boolean         // Tie-break ordering among same-priority jobs
-}
+```json
+{ "cmd": "ChangePriority", "id": "019ce9d7-...", "priority": 50, "lifo": true }
 ```
 
-`priority` can be any finite number, for grouped jobs too (as in 2.9.10; a numeric
-string counts as its number); a missing `priority` is 0 (BullMQ's
-`changePriority({ lifo: true })`). `lifo`, when given, is made a boolean exactly as on
-`PUSH` (`1` is `true`, `0` is `false`). NaN, an infinity or a non-number fails
-(`priority must be a finite number`, `priority must be a number`) and leaves the job
-unchanged; a job that is not queued fails with `Job not found or not in queue`,
-which the client SDKs treat as "not changed", like embedded mode.
-
-**Response:**
-
-```typescript
-{
-  ok: true;
-}
+```json
+{ "ok": true }
 ```
-
----
 
 ### Promote
 
-Move a delayed job to the waiting state immediately.
+Move a delayed job to `waiting` immediately.
 
-**Request:**
-
-```typescript
-{ cmd: 'Promote', id: string }
+```json
+{ "cmd": "Promote", "id": "019ce9d7-..." }
 ```
 
-**Response:**
-
-```typescript
-{
-  ok: true;
-}
+```json
+{ "ok": true }
 ```
-
----
 
 ### MoveToDelayed
 
-Move an active job back to the delayed state.
+Move an active job to `delayed` (`delay` ms from now is required and finite; `token` is required if locked). Negative delays make the job immediately ready (past `runAt` on memory/SQLite; current time on PostgreSQL); extreme durations clamp at `4.32e15` ms.
 
-**Request:**
-
-```typescript
-{
-  cmd: 'MoveToDelayed',
-  id: string,
-  delay: number,         // Delay in ms from now (required, finite; negative = past run time)
-  token?: string         // Required when the active job has a lock
-}
+```json
+{ "cmd": "MoveToDelayed", "id": "019ce9d7-...", "delay": 60000, "token": "tok-1" }
 ```
 
-A missing or non-finite `delay` fails the command (`delay is required`,
-`delay must be a finite number`, ...) and leaves the job unchanged. As in 2.9.10, a
-negative `delay` makes the job ready at once with a past run time (ahead of
-equal-priority FIFO jobs with later run times; priority and LIFO ordering still
-apply; a PostgreSQL broker uses "now", as on 2.9.10) and a very large one is applied (clamped at
-about 136,900 years).
-
-**Response:**
-
-```typescript
-{
-  ok: true;
-}
+```json
+{ "ok": true }
 ```
-
----
 
 ### Discard
 
-Discard a job by moving it to the dead-letter queue.
+Move a job straight to the DLQ. Pass `token` if the job holds an active lease; unlocked or queued jobs may omit it.
 
-**Request:**
-
-```typescript
-{ cmd: 'Discard', id: string, token?: string }
+```json
+{ "cmd": "Discard", "id": "019ce9d7-...", "token": "tok-1" }
 ```
 
-When the job has an active lease, `token` must match the current delivery
-token. For waiting or otherwise unlocked jobs, the field may be omitted for an
-administrative discard.
-
-**Response:**
-
-```typescript
-{
-  ok: true;
-}
+```json
+{ "ok": true }
 ```
-
----
 
 ### WaitJob
 
-Wait for a job to complete. This is event-driven (no polling). Returns immediately if the job is already completed, including a job added with `removeOnComplete: true` that completed before the request arrived: the broker keeps its result for a short time (memory and SQLite: in memory only, 60 s and the last 1,000 such jobs by default; PostgreSQL: its completion record). A job that does not exist, or whose retained result is gone, answers `ok: false` with `Job not found`. Send `timeout: 0` for a plain completion lookup.
+Event-driven wait for a job to finish (`timeout` default `30000` ms, max `600000` ms; use `0` for an instant lookup). Returns immediately if already completed, including recent `removeOnComplete` jobs whose result is still retained (memory/SQLite: 60s / 1,000 entries; PostgreSQL: completion record).
 
-**Request:**
-
-```typescript
-{
-  cmd: 'WaitJob',
-  id: string,
-  timeout?: number       // Max wait time in ms (default: 30000, max: 600000)
-}
+```json
+{ "cmd": "WaitJob", "id": "019ce9d7-...", "timeout": 30000 }
 ```
 
-**Response:**
-
-```typescript
-{ ok: true, completed: boolean, result?: any }
+```json
+{ "ok": true, "completed": true, "result": { "sent": true } }
 ```
-
----
 
 ### Pause
 
-Pause a queue. Workers will stop pulling new jobs.
+Stop workers from pulling new jobs from `queue`.
 
-**Request:**
-
-```typescript
-{ cmd: 'Pause', queue: string }
+```json
+{ "cmd": "Pause", "queue": "emails" }
 ```
 
-**Response:**
-
-```typescript
-{
-  ok: true;
-}
+```json
+{ "ok": true }
 ```
-
----
 
 ### Resume
 
-Resume a paused queue.
+Resume pulling from a paused queue.
 
-**Request:**
-
-```typescript
-{ cmd: 'Resume', queue: string }
+```json
+{ "cmd": "Resume", "queue": "emails" }
 ```
 
-**Response:**
-
-```typescript
-{
-  ok: true;
-}
+```json
+{ "ok": true }
 ```
-
----
 
 ### IsPaused
 
-Check whether a queue is currently paused.
+Check whether `queue` is paused.
 
-**Request:**
-
-```typescript
-{ cmd: 'IsPaused', queue: string }
+```json
+{ "cmd": "IsPaused", "queue": "emails" }
 ```
 
-**Response:**
-
-```typescript
-{ ok: true, paused: boolean }
+```json
+{ "ok": true, "paused": false }
 ```
-
----
 
 ### Drain
 
-Remove all waiting, prioritized and delayed jobs from a queue. Active jobs are not affected.
+Remove all `waiting`, `prioritized`, and `delayed` jobs from `queue` without affecting active jobs.
 
-**Request:**
-
-```typescript
-{ cmd: 'Drain', queue: string }
+```json
+{ "cmd": "Drain", "queue": "emails" }
 ```
 
-**Response:**
-
-```typescript
-{ ok: true, count: number }  // Number of jobs removed
+```json
+{ "ok": true, "count": 42 }
 ```
-
----
 
 ### Obliterate
 
-Remove all data for a queue (all jobs in all states).
+Permanently delete all jobs and metadata for `queue`.
 
-**Request:**
-
-```typescript
-{ cmd: 'Obliterate', queue: string }
+```json
+{ "cmd": "Obliterate", "queue": "emails" }
 ```
 
-**Response:**
-
-```typescript
-{
-  ok: true;
-}
+```json
+{ "ok": true }
 ```
-
----
 
 ### Clean
 
-Remove jobs older than a grace period, optionally filtered by state.
+Remove jobs older than `grace` ms, filtered by optional `state` (`waiting`/`delayed`/`prioritized`/`paused` for queued jobs, `completed`, or `failed`) and `limit` (default `1000`).
 
-**Request:**
-
-```typescript
-{
-  cmd: 'Clean',
-  queue: string,
-  grace: number,         // Grace period in ms - jobs older than this are removed
-  state?: string,        // 'waiting'/'delayed'/'prioritized'/'paused' (queued jobs, the default), 'completed', or 'failed'
-  limit?: number         // Max jobs to remove (default: 1000)
-}
+```json
+{ "cmd": "Clean", "queue": "emails", "grace": 86400000, "state": "completed", "limit": 500 }
 ```
 
-**Response:**
-
-```typescript
-{ ok: true, count: number, ids: string[] }  // IDs of the removed jobs
+```json
+{ "ok": true, "count": 25, "ids": ["019ce9d7-..."] }
 ```
-
----
 
 ### ListQueues
 
-List the names of all known queues.
+Return all known queue names. For counts per queue, use `GetJobCounts` or HTTP `GET /queues/summary`.
 
-**Request:**
-
-```typescript
-{
-  cmd: 'ListQueues';
-}
+```json
+{ "cmd": "ListQueues" }
 ```
 
-**Response:**
-
-```typescript
-{ ok: true, queues: string[] }  // Queue names
+```json
+{ "ok": true, "queues": ["emails", "orders"] }
 ```
 
-For per-queue counts use `GetJobCounts` per queue, or the HTTP `GET /queues/summary` endpoint.
-
----
-
-## Rate Limiting Commands
+## Rate Limiting & Concurrency Commands
 
 ### RateLimit
 
-Set a rate limit on a queue: `limit` jobs per `duration` ms (default 1000, so jobs per second).
+Limit throughput on `queue` to `limit` jobs per `duration` ms (default `1000`). Optional `ttl` auto-clears the limit after that many ms (non-finite or non-positive optional values fall back to defaults).
 
-**Request:**
-
-```typescript
-{
-  cmd: 'RateLimit',
-  queue: string,
-  limit: number,         // Max jobs per window
-  duration?: number,     // Window in ms (default 1000)
-  ttl?: number           // Auto-expiry in ms: the server clears the limit itself
-}
+```json
+{ "cmd": "RateLimit", "queue": "emails", "limit": 100, "duration": 60000, "ttl": 300000 }
 ```
 
-Invalid `duration` or `ttl` values (non-finite or not positive) fall back to the defaults (1 second window, permanent limit) instead of failing. Servers older than 2.8.35 ignore both optional fields.
-
-**Response:**
-
-```typescript
-{
-  ok: true;
-}
+```json
+{ "ok": true }
 ```
-
----
 
 ### RateLimitClear
 
-Remove the rate limit from a queue.
+Remove the queue rate limit.
 
-**Request:**
-
-```typescript
-{ cmd: 'RateLimitClear', queue: string }
+```json
+{ "cmd": "RateLimitClear", "queue": "emails" }
 ```
 
-**Response:**
-
-```typescript
-{
-  ok: true;
-}
+```json
+{ "ok": true }
 ```
-
----
 
 ### SetConcurrency
 
-Set a concurrency limit on a queue (max concurrent active jobs). Jobs already active when the limit is set count toward it.
+Cap concurrent active jobs on `queue` (already-active jobs count toward `limit`).
 
-**Request:**
-
-```typescript
-{
-  cmd: 'SetConcurrency',
-  queue: string,
-  limit: number
-}
+```json
+{ "cmd": "SetConcurrency", "queue": "emails", "limit": 5 }
 ```
 
-**Response:**
-
-```typescript
-{
-  ok: true;
-}
+```json
+{ "ok": true }
 ```
-
----
 
 ### ClearConcurrency
 
-Remove the concurrency limit from a queue.
+Remove the queue concurrency cap.
 
-**Request:**
-
-```typescript
-{ cmd: 'ClearConcurrency', queue: string }
+```json
+{ "cmd": "ClearConcurrency", "queue": "emails" }
 ```
 
-**Response:**
-
-```typescript
-{
-  ok: true;
-}
+```json
+{ "ok": true }
 ```
-
----
 
 ### GetQueueLimits
 
-Read the live rate/concurrency configuration and saturation state.
+Read live rate-limit, TTL (`-2` when unset), concurrency cap, and saturation flag for `queue`.
 
-```typescript
-{ cmd: 'GetQueueLimits', queue: string, maxJobs?: number }
+```json
+{ "cmd": "GetQueueLimits", "queue": "emails" }
+```
 
+```json
 {
-  ok: true,
-  data: {
-    limits: {
-      rateLimit: { max: number, duration: number } | null,
-      rateLimitTtl: number,          // -2 when no rate limit exists
-      concurrencyLimit: number | null,
-      maxed: boolean
+  "ok": true,
+  "data": {
+    "limits": {
+      "rateLimit": { "max": 100, "duration": 60000 },
+      "rateLimitTtl": 45120,
+      "concurrencyLimit": 5,
+      "maxed": false
     }
   }
 }
 ```
 
----
+## Job Groups
 
-### Job group controls and getters
+Group depth counts `waiting`, `prioritized`, and `delayed` jobs (excluding `active`). Group IDs must be non-empty strings up to 256 characters, and `max`, `duration`, and `concurrency` must be positive safe integers.
 
-Group depth excludes active jobs and includes waiting, prioritized and delayed
-jobs. Every response below is wrapped in `data`:
+| Command | Request Fields | Response | Notes |
+| --- | --- | --- | --- |
+| `GetGroupJobsCount` | `queue`, `groupId` | `{ "ok": true, "data": { "count": N } }` | Pending backlog in one group |
+| `GetGroupsJobsCount` | `queue`, `maxCount?` | `{ "ok": true, "data": { "count": N } }` | Total grouped backlog (`maxCount` accepted and ignored) |
+| `GetGroupActiveCount` | `queue`, `groupId` | `{ "ok": true, "data": { "count": N } }` | Active jobs currently claimed for one group |
+| `SetGroupRateLimit` | `queue`, `groupId`, `max`, `duration` | `{ "ok": true }` | Store per-group rate override (applies when `PULL`/`PULLB` sets `group.limit`) |
+| `GetGroupRateLimit` | `queue`, `groupId` | `{ "ok": true, "data": { "limit": { "max", "duration" } \| null } }` | Read stored group rate override |
+| `RemoveGroupRateLimit` | `queue`, `groupId` | `{ "ok": true, "data": { "removed": 0 \| 1 } }` | Delete group rate override |
+| `GetGroupRateLimitTtl` | `queue`, `groupId`, `maxJobs?` | `{ "ok": true, "data": { "ttl": N } }` | Remaining ms in group's rate window |
+| `SetGroupConcurrency` | `queue`, `groupId`, `concurrency` | `{ "ok": true }` | Store per-group concurrency override (applies when `PULL`/`PULLB` sets `group.concurrency`) |
+| `GetGroupConcurrency` | `queue`, `groupId` | `{ "ok": true, "data": { "concurrency": N \| null } }` | Read stored group concurrency override |
+| `RemoveGroupConcurrency` | `queue`, `groupId` | `{ "ok": true, "data": { "removed": 0 \| 1 } }` | Delete group concurrency override |
+| `PauseGroup` | `queue`, `groupId` | `{ "ok": true, "data": { "changed": true } }` | Block new claims from this group |
+| `ResumeGroup` | `queue`, `groupId` | `{ "ok": true, "data": { "changed": true } }` | Allow claims from this group again |
+| `IsGroupPaused` | `queue`, `groupId` | `{ "ok": true, "data": { "paused": false } }` | Check whether group is paused |
+| `RateLimitGroup` | `queue`, `groupId`, `duration` | `{ "ok": true }` | Install an immediate manual cooldown deadline (works even without worker group defaults) |
 
-```typescript
-{ cmd: 'GetGroupJobsCount', queue, groupId }
-// -> { ok: true, data: { count: number } }
+## Deduplication Introspection
 
-{ cmd: 'GetGroupsJobsCount', queue, maxCount? }
-// -> { ok: true, data: { count: number } }
-// maxCount is accepted by the command type but ignored: the count is never capped
-
-{ cmd: 'GetGroupActiveCount', queue, groupId }
-// -> { ok: true, data: { count: number } }
-
-{ cmd: 'SetGroupRateLimit', queue, groupId, max, duration }
-{ cmd: 'GetGroupRateLimit', queue, groupId }
-// -> { ok: true, data: { limit: { max, duration } | null } }
-
-{ cmd: 'RemoveGroupRateLimit', queue, groupId }
-// -> { ok: true, data: { removed: 0 | 1 } }
-
-{ cmd: 'GetGroupRateLimitTtl', queue, groupId, maxJobs? }
-// -> { ok: true, data: { ttl: number } }
-
-{ cmd: 'SetGroupConcurrency', queue, groupId, concurrency }
-{ cmd: 'GetGroupConcurrency', queue, groupId }
-// -> { ok: true, data: { concurrency: number | null } }
-
-{ cmd: 'RemoveGroupConcurrency', queue, groupId }
-// -> { ok: true, data: { removed: 0 | 1 } }
-
-{ cmd: 'PauseGroup', queue, groupId }
-// -> { ok: true, data: { changed: boolean } }
-{ cmd: 'ResumeGroup', queue, groupId }
-// -> { ok: true, data: { changed: boolean } }
-{ cmd: 'IsGroupPaused', queue, groupId }
-// -> { ok: true, data: { paused: boolean } }
-{ cmd: 'RateLimitGroup', queue, groupId, duration }
-// -> { ok: true }
-```
-
-Group IDs are non-empty strings of at most 256 characters. `max`, `duration`,
-and `concurrency` must be positive safe integers. Stored overrides affect a
-claim only when `PULL`/`PULLB` carries the corresponding `group` default.
-Pause blocks only new claims from that group. `RateLimitGroup` installs an
-immediately effective manual deadline even when the Worker has no group-rate
-default.
-
----
-
-### Deduplication Introspection
-
-```typescript
-{ cmd: 'GetDeduplicationJobId', queue: string, deduplicationId: string }
-// -> { ok: true, data: { jobId: string | null } }
-
-{ cmd: 'RemoveDeduplicationKey', queue: string, deduplicationId: string }
-// -> { ok: true, data: { count: number } }
-
-{ cmd: 'RemoveJobDeduplicationKey', id: string }
-// -> { ok: true, data: { removed: boolean } }
-```
-
-The job-owned form removes a key only when the requested job is still its
-registered owner.
-
----
-
-### MoveToWaitingChildren
-
-```typescript
-{ cmd: 'MoveToWaitingChildren', id: string, token?: string }
-// -> { ok: true, data: { moved: true } }
-```
-
-The job must be active. The transition releases its active resources and
-persists the parked state. If the job has a lock, `token` must match it.
-
----
+| Command | Request Fields | Response | Notes |
+| --- | --- | --- | --- |
+| `GetDeduplicationJobId` | `queue`, `deduplicationId` | `{ "ok": true, "data": { "jobId": "..." \| null } }` | Resolve active owner of a queue dedup key |
+| `RemoveDeduplicationKey` | `queue`, `deduplicationId` | `{ "ok": true, "data": { "count": N } }` | Unconditionally release a queue dedup key |
+| `RemoveJobDeduplicationKey` | `id` | `{ "ok": true, "data": { "removed": true } }` | Release key only if `id` is still its registered owner |
 
 ## Queue Config Commands
 
 ### SetStallConfig / GetStallConfig
 
-Per-queue stall detection configuration. Boolean field: `enabled`. Numeric fields: `stallInterval`, `maxStalls`, `gracePeriod` (numeric strings are coerced, non-numeric values are dropped).
+Manage per-queue stall detection (`enabled`, `stallInterval`, `maxStalls`, `gracePeriod`; numeric strings are coerced, non-numeric values are ignored).
 
-**Request:**
-
-```typescript
-{ cmd: 'SetStallConfig', queue: string, config: { enabled?: boolean, stallInterval?: number, maxStalls?: number, gracePeriod?: number } }
-{ cmd: 'GetStallConfig', queue: string }
+```json
+{ "cmd": "SetStallConfig", "queue": "emails", "config": { "enabled": true, "stallInterval": 30000, "maxStalls": 3, "gracePeriod": 5000 } }
 ```
 
-**Response:** `{ ok: true }` for set, `{ ok: true, config: {...} }` for get.
+```json
+{ "cmd": "GetStallConfig", "queue": "emails" }
+```
+
+Responses: `{ "ok": true }` for set; `{ "ok": true, "config": { ... } }` for get.
 
 ### SetDlqConfig / GetDlqConfig
 
-Per-queue DLQ configuration. Numeric fields: `autoRetryInterval`, `maxAutoRetries`, `maxAge`, `maxEntries`.
+Manage per-queue DLQ retention and auto-retry (`autoRetry`, `autoRetryInterval`, `maxAutoRetries`, `maxAge` or `null`, `maxEntries`).
 
-**Request:**
-
-```typescript
-{ cmd: 'SetDlqConfig', queue: string, config: { autoRetry?: boolean, autoRetryInterval?: number, maxAutoRetries?: number, maxAge?: number | null, maxEntries?: number } }
-{ cmd: 'GetDlqConfig', queue: string }
+```json
+{ "cmd": "SetDlqConfig", "queue": "emails", "config": { "autoRetry": true, "autoRetryInterval": 3600000, "maxAutoRetries": 3, "maxAge": 604800000, "maxEntries": 10000 } }
 ```
 
-**Response:** `{ ok: true }` for set, `{ ok: true, config: {...} }` for get.
+```json
+{ "cmd": "GetDlqConfig", "queue": "emails" }
+```
+
+Responses: `{ "ok": true }` for set; `{ "ok": true, "config": { ... } }` for get.

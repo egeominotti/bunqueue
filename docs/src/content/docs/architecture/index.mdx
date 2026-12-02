@@ -1,0 +1,133 @@
+---
+title: 'Architecture: SQLite and PostgreSQL Queue Engines for Bun'
+description: 'Architecture overview of bunqueue: the sharded memory/SQLite engine, PostgreSQL 16-19 multi-broker manager, TCP protocol, and scheduling internals.'
+head:
+  - tag: meta
+    attrs:
+      property: og:image
+      content: https://bunqueue.dev/og/architecture.png
+---
+
+import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
+
+<div class="bq-wrap bq-hero">
+  <span class="bq-eyebrow">architecture · overview</span>
+  <h1 class="bq-hero-h1 bq-bench-h1">Inside the bunqueue <em>architecture.</em></h1>
+  <p class="bq-hero-sub">One wire protocol and client SDK backed by two execution engines: a synchronous sharded memory/SQLite engine for single-node speed, and a transactional PostgreSQL 16-19 engine for multi-broker deployments.</p>
+</div>
+
+## System Architecture
+
+<ArchDiagram
+  eyebrow="System topology"
+  title="Layered Client, Broker, and Storage Architecture"
+  caption="Both execution engines share the same MessagePack TCP (:6789) and HTTP/WS (:6790) handler boundary and public job state machine."
+  direction="column"
+  connectors={['TCP :6789 / HTTP :6790 / Embedded', 'Startup engine selection', 'Durability & maintenance']}
+  zones={[
+    {
+      label: 'Client & Edge Layer',
+      sub: 'Bun, Node, Python, PHP, Go, Rust, Elixir',
+      tone: 'indigo',
+      nodes: [
+        { title: 'Queue & FlowProducer', sub: 'Auto-batching PUSHB & atomic PUSHF', tone: 'indigo' },
+        { title: 'Worker & SandboxedWorker', sub: 'PULLB, heartbeats, AckBatcher', tone: 'indigo' },
+        { title: 'TcpConnectionPool', sub: 'Length-prefixed MessagePack pipelining', tone: 'indigo' },
+      ],
+    },
+    {
+      label: 'Server & Protocol Layer',
+      sub: 'src/infrastructure/server/',
+      tone: 'neutral',
+      nodes: [
+        { title: 'TCP Server (:6789)', sub: '50 concurrent commands/socket', tone: 'neutral' },
+        { title: 'HTTP + WS + SSE (:6790)', sub: '83 REST routes + 86 live events', tone: 'neutral' },
+        { title: 'Shared Command Router', sub: 'Validation, auth, rate limiting', tone: 'neutral' },
+      ],
+    },
+    {
+      label: 'Application Engine (One Selected at Startup)',
+      sub: 'Shared handler contract',
+      tone: 'pink',
+      nodes: [
+        { title: 'QueueManager (Memory/SQLite)', sub: 'N CPU-scaled shards, 4-ary heaps, RWLock', badge: 'Single node', highlight: true, tone: 'pink' },
+        { title: 'PostgresQueueManager', sub: 'Bun.SQL transactions + SKIP LOCKED', badge: 'Multi-broker', tone: 'emerald' },
+      ],
+    },
+    {
+      label: 'Persistence & Background Tasks',
+      sub: 'Durability, recovery, scheduling',
+      tone: 'amber',
+      nodes: [
+        { title: 'SQLite WAL + WriteBuffer', sub: '100-job / 10ms batches + S3 backups', tone: 'amber' },
+        { title: 'PostgreSQL 16-19 Tables', sub: 'Authoritative leases, outbox, LISTEN/NOTIFY', tone: 'emerald' },
+        { title: 'Background Schedulers', sub: 'Cron, stall check, DLQ, cleanup, deps', tone: 'neutral' },
+      ],
+    },
+  ]}
+/>
+
+## SQLite / Memory vs PostgreSQL 16-19
+
+Every client API, TCP command, HTTP endpoint, and job state works identically on both engines. The difference lies in where authoritative queue state and coordination live:
+
+| Aspect | Memory / SQLite (`QueueManager`) | PostgreSQL 16-19 (`PostgresQueueManager`) |
+| --- | --- | --- |
+| **Deployment model** | Embedded in-process or single standalone broker | One or many stateless brokers sharing a PostgreSQL database |
+| **Authoritative state** | In-memory CPU-scaled shards (`N <= 64`) backed by SQLite WAL | PostgreSQL tables, indexes, and transactional locks |
+| **Claim & ordering** | Synchronous 4-ary MinHeap + secondary group lanes | `FOR UPDATE SKIP LOCKED` ordered queries |
+| **Durability path** | 10ms / 100-job WriteBuffer (or synchronous `durable: true`) | Every admission, claim, and transition is ACID transactional |
+| **Cron & failover** | Event-driven MinHeap with persist-first tick | Shared `bunqueue_crons` rows locked per slot + advisory-lock startup election |
+| **Custom-ID dedup** | Bounded in-memory LRU (`customIdMap`, 50,000 entries) | Live database identity check (namespace-scoped) |
+| **Best fit** | Single-node max throughput, zero external infrastructure | High-availability multi-broker clusters and shared SQL persistence |
+
+See [Storage Backends](/guide/databases/) for PostgreSQL deployment topology, tuning, and failover boundaries.
+
+## Architecture Guides
+
+| Section | Focus |
+| --- | --- |
+| [Client SDK](/architecture/client-sdk/) | Embedded vs TCP transport, connection pooling, auto-batching, worker loop, shutdown |
+| [Domain Layer](/architecture/domain-layer/) | Sharding, shard composition, job groups, dependency tracking, rate/concurrency limits |
+| [Application Layer](/architecture/application-layer/) | `PUSH`/`PULL`/`ACK` pipelines, stall detection, background tasks, event fanout |
+| [Data Structures](/architecture/data-structures/) | 4-ary MinHeap with lazy deletion, skip lists, LRU caches, FNV-1a, RWLock |
+| [Persistence](/architecture/persistence/) | SQLite WAL pragmas, schema v37, WriteBuffer, crash recovery, S3 backups |
+| [TCP Protocol](/architecture/tcp-protocol/) | Wire framing, sequential vs pipelined throughput, dead-link detection, connection pools |
+| [Cron Scheduler](/architecture/cron-scheduler/) | Event-driven MinHeap, Bun-native timezone parsing, PostgreSQL coordination |
+| [Model-Based Testing](/architecture/model-based-testing/) | Six `fast-check` models, 71 invariants, and `SIGKILL` crash verification |
+
+## Concurrency & Memory Guardrails (Memory/SQLite)
+
+### Lock Hierarchy
+
+Locks are always acquired in strict order and released in `finally` blocks, with zero `await` inside synchronous critical sections:
+
+1. `jobIndex` (read-only lookup)
+2. `completedJobs` (membership check before locking)
+3. `shardLocks[N]` (queue shard RWLock)
+4. `processingLocks[N]` (active processing shard RWLock)
+
+### Bounded In-Memory Collections
+
+| Collection | Default Cap | Eviction Strategy |
+| --- | --- | --- |
+| `completedJobs` | 50,000 | FIFO batch (10%) |
+| `customIdMap` | 50,000 | LRU |
+| `jobResults` | 10,000 | LRU |
+| `jobLogs` | 10,000 | LRU (100 entries/job) |
+| DLQ per queue | 10,000 | FIFO |
+
+### Operation Complexity
+
+| Operation | Complexity | Backing Mechanism |
+| --- | --- | --- |
+| `PUSH` / `PULL` | `O(log₄ n)` | 4-ary indexed heap per shard ([Data Structures](/architecture/data-structures/)) |
+| `ACK` / `Lookup` / `Stats` | `O(1)` | Direct hash index + incremental shard counters |
+| `ACKB` | `O(shards)` | Sharded batch release + single SQLite transaction |
+| `Clean` range scan | `O(log q + k)` | Queue-local temporal skip list |
+
+:::tip[Related]
+- [Client SDK Architecture](/architecture/client-sdk/) for client pooling and batching.
+- [Storage Backends](/guide/databases/) for PostgreSQL 16-19 multi-broker configuration.
+- [Engineering Benchmarks](/guide/benchmarks/) for measured throughput distributions.
+:::

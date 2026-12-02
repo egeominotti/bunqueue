@@ -1,6 +1,6 @@
 ---
 title: 'Webhooks: Get Notified When Jobs Complete or Fail'
-description: bunqueue sends HTTP callbacks on job events, signed with HMAC-SHA256 and retried automatically. No polling needed.
+description: 'Receive signed HTTP POST callbacks from bunqueue on job lifecycle events, verify HMAC-SHA256 signatures over raw request bodies, and configure retry backoff.'
 head:
   - tag: meta
     attrs:
@@ -8,224 +8,163 @@ head:
       content: https://bunqueue.dev/og/guide/webhooks.png
 ---
 
-import { Tabs, TabItem } from '@astrojs/starlight/components';
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
+import TldrCard from '@components/diagrams/TldrCard.astro';
+import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · webhooks</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">
-    Job events, delivered as <em>webhooks.</em>
-  </h1>
-  <p class="bq-hero-sub">
-    A webhook is an HTTP POST that bunqueue sends to your URL when something happens to a job.
-    Instead of polling for status, your service gets told, with a signed payload and automatic
-    retries.
-  </p>
+  <h1 class="bq-hero-h1 bq-bench-h1">Job events, delivered as <em>webhooks.</em></h1>
+  <p class="bq-hero-sub">Instead of polling for job status, let bunqueue send HMAC-SHA256 signed HTTP POST callbacks with automatic retry backoff whenever jobs transition.</p>
 </div>
 
-## Quick Start
+<TldrCard
+  items={[
+    'Subscribe to five job events: job.pushed, job.started, job.completed, job.failed, and job.progress.',
+    'Always pass --secret in production and verify X-Webhook-Signature against the raw request body using constant-time comparison.',
+    'Deliveries time out after 10 s and retry with linear backoff (0 s -> 1 s -> 2 s by default) without blocking job processing.',
+    'Return HTTP 2xx quickly and deduplicate on jobId + event so retried callbacks stay idempotent.',
+  ]}
+/>
 
-Register a URL and pick the events you care about (`--events` is required):
+## Delivery, signing, and retry flow
+
+<FlowDiagram
+  eyebrow="webhook delivery pipeline"
+  title="HMAC-SHA256 signing, 10 s HTTP delivery, and linear retry backoff"
+  caption="Webhook failures are logged and isolated; they never delay or fail queue processing."
+  steps={[
+    {
+      step: '01',
+      title: 'Job event fires',
+      tag: '5 events',
+      sub: 'Matched by subscribed event type and optional queue filter.',
+      tone: 'indigo',
+    },
+    {
+      step: '02',
+      title: 'Sign raw JSON body',
+      tag: 'HMAC-SHA256',
+      sub: 'Hex digest attached as X-Webhook-Signature when a secret is set.',
+      tone: 'pink',
+    },
+    {
+      step: '03',
+      title: 'HTTP POST (10 s timeout)',
+      tag: 'Attempt 1 · 0 s',
+      sub: 'Receiver verifies raw body signature and returns HTTP 2xx fast.',
+      tone: 'emerald',
+    },
+    {
+      step: '04',
+      title: 'Linear backoff retries',
+      tag: '1 s -> 2 s',
+      sub: 'Non-2xx or timeout retries via WEBHOOK_MAX_RETRIES and WEBHOOK_RETRY_DELAY_MS.',
+      tone: 'amber',
+    },
+  ]}
+  branchesTitle="Delivery outcomes"
+  branches={[
+    {
+      condition: 'HTTP 2xx within 10 s',
+      target: 'Marked delivered',
+      sub: 'Increments the webhook ok counter visible in bunqueue webhook list.',
+      tone: 'emerald',
+    },
+    {
+      condition: 'Non-2xx or timeout',
+      target: 'Retry attempt n + 1',
+      sub: 'Waits n * WEBHOOK_RETRY_DELAY_MS (default 1 s, then 2 s for 3 total attempts).',
+      tone: 'amber',
+    },
+    {
+      condition: 'Attempts exhausted',
+      target: 'Abandoned & logged',
+      sub: 'Recorded in server logs and failed counter; job state is unaffected.',
+      tone: 'rose',
+    },
+  ]}
+/>
+
+## Register and manage webhooks
+
+Register a webhook with the CLI or HTTP API (`--events` is required):
+
+<Tabs>
+  <TabItem label="CLI">
 
 ```bash
+# Register a signed webhook scoped to one queue
 bunqueue webhook add https://api.example.com/hooks/bunqueue \
-  --events job.completed,job.failed --secret my-webhook-secret
-```
+  --events job.completed,job.failed \
+  --queue emails \
+  --secret "$WEBHOOK_SECRET"
 
-Then receive the POSTs. A minimal Bun server:
-
-```typescript
-Bun.serve({
-  port: 3000,
-  async fetch(req) {
-    const payload = await req.json();
-    console.log(`${payload.event} for job ${payload.jobId} on ${payload.queue}`);
-    return Response.json({ received: true });
-  },
-});
-```
-
-That is enough to see events flowing. In production, always verify the signature first (see below).
-
-## Common Tasks
-
-### Manage webhooks from an SDK
-
-The TypeScript (legacy entry), Python, PHP, and Go SDKs expose the same webhook surface programmatically:
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-The Bun package has no typed webhook helpers yet. Manage webhooks with the CLI above,
-the HTTP API, or the raw `AddWebhook` / `ListWebhooks` / `RemoveWebhook` TCP commands.
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-The default `bunqueue-client` entry mirrors the Bun package and has no webhook helpers;
-they are on the legacy entry, `bunqueue-client/legacy`:
-
-```typescript
-import { Queue } from 'bunqueue-client/legacy';
-
-const queue = new Queue('emails');
-
-// Registered webhooks are scoped to this queue unless you pass `queue`
-const webhook = await queue.addWebhook({
-  url: 'https://api.example.com/hooks/bunqueue',
-  events: ['job.completed', 'job.failed'],
-  secret: 'my-webhook-secret', // optional
-});
-const webhookId = String(webhook.webhookId);
-
-const hooks = await queue.listWebhooks();
-await queue.setWebhookEnabled(webhookId, false); // pause delivery
-await queue.removeWebhook(webhookId);
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-from bunqueue import Queue
-
-queue = Queue("emails")
-
-# queue=None registers a global webhook; pass queue="emails" to scope it
-webhook_id = queue.add_webhook(
-    "https://api.example.com/hooks/bunqueue",
-    ["job.completed", "job.failed"],
-    secret="my-webhook-secret",   # optional
-)
-
-hooks = queue.list_webhooks()
-queue.set_webhook_enabled(webhook_id, False)  # pause delivery
-queue.remove_webhook(webhook_id)
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-```php
-use Bunqueue\Queue;
-
-$queue = new Queue('emails');
-
-$webhookId = $queue->addWebhook(
-    'https://api.example.com/hooks/bunqueue',
-    ['job.completed', 'job.failed']
-);
-
-$hooks = $queue->listWebhooks();
-$queue->setWebhookEnabled($webhookId, false); // pause delivery
-$queue->removeWebhook($webhookId);
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-queue := bunqueue.NewQueue("emails", bunqueue.Options{})
-
-webhookID, _ := queue.AddWebhook(
-    "https://api.example.com/hooks/bunqueue",
-    []string{"job.completed", "job.failed"},
-)
-
-hooks, _ := queue.ListWebhooks()
-fmt.Println(len(hooks), "webhook(s) registered")
-_ = queue.SetWebhookEnabled(webhookID, false) // pause delivery
-_ = queue.RemoveWebhook(webhookID)
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-The Rust SDK has no typed webhook helpers yet. Manage webhooks with the CLI above,
-the HTTP API, or the raw `AddWebhook` / `ListWebhooks` / `RemoveWebhook` TCP commands.
-
-</TabItem>
-<TabItem label="Elixir">
-
-The Elixir SDK has no typed webhook helpers yet. Manage webhooks with the CLI above,
-the HTTP API, or the raw `AddWebhook` / `ListWebhooks` / `RemoveWebhook` TCP commands.
-
-</TabItem>
-</Tabs>
-
-_The PHP and Go helpers register global, unsigned webhooks (`url` + `events` only); use the CLI or HTTP API to set a `secret` or a queue scope from those languages._
-
-### Scope a webhook to one queue
-
-```bash
-bunqueue webhook add https://api.example.com/hooks/emails \
-  --events job.completed,job.failed --queue emails
-```
-
-### List and remove webhooks
-
-```bash
+# List registered webhooks and delivery counters
 bunqueue webhook list
-# 01920b5e-7c4a-...: https://api.example.com/hooks/bunqueue
-#   Events: job.completed, job.failed
-#   Delivered: 42 ok / 0 failed
 
+# Remove by ID
 bunqueue webhook remove 01920b5e-7c4a-7000-8a3e-2f9d1c4b6e10
 ```
 
-Each entry starts with the webhook ID; that ID is what `remove` takes. Disabled webhooks are marked `[disabled]`.
+  </TabItem>
+  <TabItem label="curl (HTTP API)">
 
-### Temporarily disable a webhook
+```bash
+# Create webhook
+curl -X POST http://localhost:6790/webhooks \
+  -H "Authorization: Bearer $BQ_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "url": "https://api.example.com/hooks/bunqueue",
+    "events": ["job.completed", "job.failed"],
+    "queue": "emails",
+    "secret": "my-webhook-secret"
+  }'
 
-Toggling is not a CLI command. Use the SDK helpers shown above (`setWebhookEnabled` / `set_webhook_enabled` / `SetWebhookEnabled`), the TCP command `SetWebhookEnabled`, the HTTP API, or the MCP tool:
-
-```text
-bunqueue_set_webhook_enabled({ id: "01920b5e-...", enabled: false })
+# List or remove
+curl -H "Authorization: Bearer $BQ_TOKEN" http://localhost:6790/webhooks
+curl -X DELETE -H "Authorization: Bearer $BQ_TOKEN" http://localhost:6790/webhooks/<id>
 ```
 
-Disabling stops delivery but keeps the configuration, useful during maintenance.
+  </TabItem>
+</Tabs>
 
-## Event Types
+To pause delivery temporarily without deleting the webhook, toggle it via the TCP `SetWebhookEnabled` command, the HTTP API, `bunqueue top` (`[5] Webhooks` -> `e`), or the MCP tool `bunqueue_set_webhook_enabled`.
 
-These five events are the only valid ones; anything else is rejected at registration time:
+## Event types and payload
 
-| Event           | When it fires                               |
-| --------------- | ------------------------------------------- |
-| `job.pushed`    | Job added to a queue                        |
-| `job.started`   | A worker picked the job up                  |
-| `job.completed` | The worker finished successfully            |
-| `job.failed`    | The worker threw an error                   |
-| `job.progress`  | The processor called `job.updateProgress()` |
+Only these five event names are accepted at registration time:
 
-## Payload
+| Event | When it fires | Extra payload fields |
+| --- | --- | --- |
+| `job.pushed` | Job added to a queue | Base fields only |
+| `job.started` | Worker pulled the job | Base fields only |
+| `job.completed` | Worker returned a result | `data` holds the worker return value |
+| `job.failed` | Worker threw an error | `data` holds input data, plus `error` |
+| `job.progress` | Handler called `job.updateProgress()` | `progress` number instead of `data` |
 
-Every delivery is a JSON POST with three headers: `X-Webhook-Event`, `X-Webhook-Timestamp`, and `X-Webhook-Signature` (only when a secret is set).
+Every request sends `X-Webhook-Event`, `X-Webhook-Timestamp`, and (when configured) `X-Webhook-Signature`:
 
 ```json
 {
   "event": "job.completed",
   "timestamp": 1704067200000,
-  "jobId": "1001",
+  "jobId": "019ce9d7-6983-7000-946f-48737be2b0f9",
   "queue": "emails",
   "data": { "sent": true }
 }
 ```
 
-All payloads carry `event`, `timestamp`, `jobId`, and `queue`. The rest depends on the event:
+## Verify HMAC-SHA256 signatures
 
-- `job.completed`: `data` is the **result** returned by the worker
-- `job.failed`: `data` is the job's input data, plus an `error` message
-- `job.progress`: carries a `progress` number instead of `data`
-- `job.pushed` and `job.started`: base fields only
+Compute the hex-encoded HMAC-SHA256 over the **raw request body** before parsing JSON, and compare with a constant-time equality helper:
 
-## Verifying Signatures
-
-When a webhook is registered with `--secret`, bunqueue signs each payload with HMAC-SHA256 (a keyed hash: only someone who knows the secret can produce a valid signature). The signature is the hex-encoded HMAC of the raw JSON body. Verify it before trusting the request; the receiver can be written in any language:
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
+<Tabs>
+  <TabItem label="TypeScript (Bun / Node)">
 
 ```typescript
-import { createHmac, timingSafeEqual } from 'crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 
 function verifySignature(rawBody: string, signature: string, secret: string): boolean {
   const expected = createHmac('sha256', secret).update(rawBody).digest('hex');
@@ -245,30 +184,14 @@ Bun.serve({
     }
 
     const payload = JSON.parse(rawBody);
-    // process payload ...
+    console.log(`${payload.event} for job ${payload.jobId}`);
     return Response.json({ received: true });
   },
 });
 ```
 
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-import { createHmac, timingSafeEqual } from 'node:crypto';
-
-function verifySignature(rawBody: string, signature: string, secret: string): boolean {
-  const expected = createHmac('sha256', secret).update(rawBody).digest('hex');
-  const a = Buffer.from(expected);
-  const b = Buffer.from(signature);
-  return a.length === b.length && timingSafeEqual(a, b);
-}
-
-// In your HTTP handler: read the RAW body first, verify, then JSON.parse it.
-```
-
-</TabItem>
-<TabItem label="Python">
+  </TabItem>
+  <TabItem label="Python">
 
 ```python
 import hashlib
@@ -277,25 +200,10 @@ import hmac
 def verify_signature(raw_body: bytes, signature: str, secret: str) -> bool:
     expected = hmac.new(secret.encode(), raw_body, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected, signature)
-
-# In your HTTP handler: read the RAW body first, verify, then json.loads it.
 ```
 
-</TabItem>
-<TabItem label="PHP">
-
-```php
-function verifySignature(string $rawBody, string $signature, string $secret): bool
-{
-    $expected = hash_hmac('sha256', $rawBody, $secret);
-    return hash_equals($expected, $signature);
-}
-
-// Read the raw body with file_get_contents('php://input'), verify, then json_decode it.
-```
-
-</TabItem>
-<TabItem label="Go">
+  </TabItem>
+  <TabItem label="Go">
 
 ```go
 import (
@@ -310,79 +218,30 @@ func verifySignature(rawBody []byte, signature, secret string) bool {
     expected := hex.EncodeToString(mac.Sum(nil))
     return hmac.Equal([]byte(expected), []byte(signature))
 }
-
-// In your HTTP handler: read the RAW body first, verify, then json.Unmarshal it.
 ```
 
-</TabItem>
-<TabItem label="Rust">
-
-```rust
-// requires the hmac, sha2 and hex crates
-use hmac::{Hmac, Mac};
-use sha2::Sha256;
-
-fn verify_signature(raw_body: &[u8], signature: &str, secret: &str) -> bool {
-    let Ok(sig) = hex::decode(signature) else {
-        return false;
-    };
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("any key length");
-    mac.update(raw_body);
-    mac.verify_slice(&sig).is_ok() // constant-time comparison
-}
-
-// In your HTTP handler: read the RAW body first, verify, then deserialize it.
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-# requires {:plug_crypto, "~> 2.0"} for the constant-time comparison
-def verify_signature(raw_body, signature, secret) do
-  expected =
-    :crypto.mac(:hmac, :sha256, secret, raw_body)
-    |> Base.encode16(case: :lower)
-
-  Plug.Crypto.secure_compare(expected, signature)
-end
-
-# In your HTTP handler: read the RAW body first, verify, then decode it.
-```
-
-</TabItem>
+  </TabItem>
 </Tabs>
 
-Two things matter in any language: compute the HMAC over the **raw request body** (not a re-serialized object), and compare with a constant-time function (`timingSafeEqual` in Node/Bun, `hmac.compare_digest` in Python, `hash_equals` in PHP, `hmac.Equal` in Go, `Mac::verify_slice` in Rust, `Plug.Crypto.secure_compare` in Elixir).
+<Aside type="caution" title="Always set a secret in production">
+  Without `--secret`, callbacks are sent unsigned and any caller that discovers your URL can forge events.
+</Aside>
 
-:::caution[Unsigned webhooks]
-Without `--secret`, payloads are sent unsigned and anyone can forge requests to your endpoint. Always set a secret in production.
-:::
+## Retry tuning and gotchas
 
-## Delivery and Retries
+Configure delivery retries through environment variables:
 
-A delivery succeeds when your endpoint returns a 2xx status within 10 seconds. Failed deliveries are retried with linear backoff:
+- **`WEBHOOK_MAX_RETRIES`** (default `3`, minimum `1`): total delivery attempts including the initial try.
+- **`WEBHOOK_RETRY_DELAY_MS`** (default `1000`, minimum `0`): base delay in ms; attempt `n + 1` waits `n * delay` (`0 s`, `1 s`, `2 s`).
 
-| Attempt | Delay     |
-| ------- | --------- |
-| 1       | Immediate |
-| 2       | 1 second  |
-| 3       | 2 seconds |
+Operational guardrails:
 
-The totals are configurable with `WEBHOOK_MAX_RETRIES` (default 3 attempts, the first try included; at least 1) and `WEBHOOK_RETRY_DELAY_MS` (default 1000; attempt n + 1 waits n × this delay). The `webhooks.maxRetries` and `webhooks.retryDelay` keys in [`bunqueue.config.ts`](/guide/configuration/#webhooks) are ignored (the server logs a warning). An invalid value (for example `abc` or `0` retries, or a `1e3` delay) stops the server at startup with an error naming the setting, instead of never delivering. A delay without a number or below zero (`abc`, `-1`) retries at once, as earlier releases did, and the server logs a warning. After all attempts, the delivery is abandoned and logged. Webhook failures never affect job processing.
+- **URL validation:** Registration allows `http:` and `https:` URLs up to 2,048 characters and rejects literal localhost, private/link-local IPs, and cloud metadata endpoints. Enforce network egress policies for DNS/redirect protection.
+- **Idempotency:** Retries can deliver the same event twice; deduplicate on `jobId` + `event` and return `2xx` before running slow downstream work.
+- **Debugging silent hooks:** Check `bunqueue webhook list` for `Delivered: N ok / N failed` counters and `[disabled]` flags, and verify that proxies do not reformat the raw JSON body before signature verification.
 
-Because of retries, the same event can arrive twice. Deduplicate on `jobId` + `event` if that matters to your handler. Also return 2xx quickly and do heavy work asynchronously, so slow processing does not get counted as a failed delivery.
+## See also
 
-## Gotchas
-
-- **Webhook URL validation:** Registration rejects prohibited literal hostnames/IPs, including localhost, private or link-local IP ranges and cloud metadata endpoints. Only `http:`/`https:` URLs up to 2048 characters are accepted. DNS resolution and redirect destinations are not validated as an egress policy; use trusted webhook registrations and network egress controls.
-- **Missing events:** check the `--events` and `--queue` filters, and remember `job.progress` only fires when a processor calls `job.updateProgress()`.
-- **Nothing delivered:** run `bunqueue webhook list` and look at the `Delivered: N ok / N failed` counters and the `[disabled]` marker; delivery failures are also logged by the server with the target URL.
-- **Invalid signature errors:** verify against the raw body, make sure no proxy rewrites the payload, and confirm both sides use the same secret.
-
-:::tip[Related Guides]
-
-- [Queue API](/guide/queue/) - In-process events without HTTP
-- [Environment Variables](/guide/env-vars/) - Webhook retry configuration
-- [Server Mode](/guide/server/) - Manage webhooks via CLI, HTTP REST API, TCP, or polyglot SDKs
-  :::
+- [Environment Variables](/guide/env-vars/#tuning-advanced): `WEBHOOK_MAX_RETRIES` and `WEBHOOK_RETRY_DELAY_MS`
+- [Monitoring](/guide/monitoring/): Prometheus webhook gauges and alerts
+- [HTTP API](/api/http/): REST webhook endpoints and SSE/WebSocket streams

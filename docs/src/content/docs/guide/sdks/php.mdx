@@ -1,0 +1,169 @@
+---
+title: 'PHP SDK (bunqueue/client)'
+description: 'Official PHP 8.1+ SDK for bunqueue: Queue, sequential Worker with signal handlers, atomic FlowProducer, native TLS, and structured telemetry.'
+head:
+  - tag: meta
+    attrs:
+      property: og:image
+      content: https://bunqueue.dev/og/guide/sdks.png
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import TldrCard from '@components/diagrams/TldrCard.astro';
+
+<div class="bq-wrap bq-hero">
+  <span class="bq-eyebrow">sdks · php</span>
+  <h1 class="bq-hero-h1 bq-bench-h1">PHP SDK for <em>Laravel, Symfony & workers.</em></h1>
+  <p class="bq-hero-sub">Official PHP 8.1+ Composer package speaking bunqueue's binary MessagePack TCP protocol with verified TLS, POSIX signal handling, and atomic flows.</p>
+</div>
+
+<TldrCard
+  items={[
+    'Install via composer require bunqueue/client (0.2.0+ required for protocol v3 and atomic PUSHF flows).',
+    'Worker executes sequentially by design (scale horizontally with Supervisor or systemd worker processes).',
+    'Call $job->extendLock() inside callbacks that can run longer than lockTtlMs (default 30 s).',
+    'Use $worker->runOnce() for cron-triggered processing or $worker->run() with installSignalHandlers() for daemons.',
+  ]}
+/>
+
+## Install & connect
+
+```bash
+composer require bunqueue/client
+```
+
+```php
+use Bunqueue\Queue;
+
+$queue = new Queue('emails', [
+    'host' => 'queue.example.com',
+    'port' => 6789,
+    'token' => getenv('BUNQUEUE_TOKEN'),
+    'tls' => ['caFile' => './ca.pem'], // or true for system CAs
+    'connectTimeout' => 10.0,          // seconds (default)
+    'commandTimeout' => 30.0,          // seconds (default)
+]);
+```
+
+## Produce jobs
+
+```php
+// Single job
+$queue->add('charge', $payment, [
+    'jobId' => "order-{$orderId}",
+    'priority' => 10,
+    'delay' => 5000,
+    'attempts' => 5,
+    'durable' => true,
+]);
+
+// Bulk enqueue (one TCP round-trip)
+$queue->addBulk(array_map(
+    fn ($order) => [
+        'name' => 'ingest',
+        'data' => $order,
+        'jobId' => "order-{$order['id']}",
+    ],
+    $orders
+));
+```
+
+## Process jobs
+
+```php
+use Bunqueue\Job;
+use Bunqueue\UnrecoverableError;
+use Bunqueue\Worker;
+
+$worker = new Worker(
+    'emails',
+    function (Job $job) {
+        $data = $job->data();
+        if (empty($data['to'])) {
+            throw new UnrecoverableError('missing recipient'); // skip retries -> DLQ
+        }
+        sendEmail($data['to']);
+        return ['sent' => true];
+    },
+    [
+        'host' => 'localhost',
+        'port' => 6789,
+        'batchSize' => 10,
+        'pollTimeoutMs' => 5000,
+        'lockTtlMs' => 30000,
+    ]
+);
+
+$worker->on('completed', fn ($job, $res) => error_log("done {$job->id()}"));
+$worker->on('failed', fn ($job, $err) => error_log("failed {$job->id()}: {$err->getMessage()}"));
+$worker->on('error', fn ($err) => error_log($err->getMessage()));
+
+$worker->installSignalHandlers(); // SIGTERM / SIGINT -> graceful stop
+$worker->run();                   // blocking daemon loop (or $worker->runOnce() for cron ticks)
+```
+
+<Aside type="caution" title="Long-running PHP callbacks and leases">
+  Because PHP runs handlers sequentially, the worker sends heartbeats between jobs rather than interrupting an active callback. If a handler can exceed `lockTtlMs`, call `$job->extendLock(...)` periodically inside the callback or break the task into smaller jobs.
+</Aside>
+
+### Graceful shutdown
+
+```php
+$worker->stop();  // finish current in-flight job, then exit run()
+$worker->close(); // unregister worker and close TCP socket
+```
+
+Unprocessed jobs from a fetched batch are automatically released back to the broker when stopping.
+
+## Query, control, and flows
+
+```php
+$job = $queue->getJob($id);                // null when missing
+$state = $queue->getState($id);            // 'waiting' | 'active' | ...
+$result = $queue->waitForJob($id, 30000);
+$counts = $queue->getJobCounts();
+
+$queue->pause();
+$dropped = $queue->drain();
+$queue->retryDlq();
+```
+
+Atomic parent/child trees and pipelines with `FlowProducer`:
+
+```php
+use Bunqueue\FlowProducer;
+
+$flow = new FlowProducer();
+
+$flow->addChain([
+    ['name' => 'extract', 'queueName' => 'etl'],
+    ['name' => 'transform', 'queueName' => 'etl'],
+    ['name' => 'load', 'queueName' => 'etl'],
+]);
+
+$node = $flow->add([
+    'name' => 'assemble',
+    'queueName' => 'orders',
+    'children' => [
+        ['name' => 'reserve-stock', 'queueName' => 'orders'],
+        ['name' => 'charge-card', 'queueName' => 'orders'],
+    ],
+]);
+```
+
+## Telemetry and error handling
+
+Pass `onEvent` to observe connection, auth, command latency, and reconnect telemetry (never includes tokens or payloads):
+
+```php
+$queue = new Queue('emails', [
+    'onEvent' => fn (array $event) => $metrics->observe($event),
+]);
+```
+
+Transport, timeout, authentication, command, and serialization failures throw typed exception classes under `Bunqueue\Exception`. Pass 64-bit snowflake IDs as strings to stay within IEEE 754 `2^53` integer precision.
+
+## See also
+
+- [SDKs Overview](/guide/sdks/): cross-language wire guarantees and options table
+- [Packagist](https://packagist.org/packages/bunqueue/client) · [Source & Changelog](https://github.com/egeominotti/bunqueue/tree/main/sdk/php)

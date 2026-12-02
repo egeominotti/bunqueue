@@ -1,6 +1,6 @@
 ---
-title: "Troubleshooting bunqueue: Common Issues & Fixes"
-description: "Fix common bunqueue problems: SQLite database locks, memory leaks, connection timeouts, job processing failures, and embedded mode issues."
+title: 'Troubleshooting bunqueue: Common Issues & Fixes'
+description: 'Diagnose and fix common bunqueue issues fast: Command timeout, SQLITE_BUSY, stuck jobs, half-open TCP connections, auth failures, memory growth, and backups.'
 head:
   - tag: meta
     attrs:
@@ -8,182 +8,112 @@ head:
       content: https://bunqueue.dev/og/troubleshooting.png
 ---
 
-import { Tabs, TabItem } from '@astrojs/starlight/components';
+import TldrCard from '@components/diagrams/TldrCard.astro';
+import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">reference · troubleshooting</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Troubleshooting, cause and <em>fix.</em></h1>
-  <p class="bq-hero-sub">Symptoms, causes and fixes for the issues people actually hit: SQLite locks, embedded mode misconfiguration, stuck jobs, half-open connections and backup failures.</p>
+  <p class="bq-hero-sub">Quick-lookup error table, diagnostic flow, and targeted fixes for SQLite locks, embedded mode mismatches, stuck jobs, half-open connections, and backups.</p>
 </div>
 
-## Installation Issues
+<TldrCard
+  title="Fast triage"
+  items={[
+    'Run bunqueue doctor --deep first to verify TCP connectivity, auth, and storage health in one command.',
+    '90% of local setup errors are a mixed mode (Queue has embedded: true while Worker omits it) or two processes opening one SQLite file.',
+    'Code snippets below use TypeScript; equivalent methods for Python, PHP, Go, Rust, and Elixir live in the SDK Guide.',
+  ]}
+/>
 
-### "bunqueue is Bun-only and requires the Bun runtime"
+## Common error messages
 
-Importing `bunqueue` under Node.js throws:
+| Error / Symptom | Most likely cause | Immediate fix |
+| --- | --- | --- |
+| `Command timeout` (on Bun) | `Queue` or `Worker` missing `embedded: true` | [Match embedded mode](#command-timeout-mixed-embedded-and-tcp-mode) |
+| `bunqueue is Bun-only` | Imported `bunqueue` under Node.js | [Use `bunqueue-client` or run with `bun`](#bunqueue-is-bun-only) |
+| `SQLITE_BUSY: database is locked` | Two processes writing the same SQLite file | [Single writer or server mode](#sqlite_busy-database-is-locked) |
+| `SQLITE_CORRUPT` | Disk crash during write | [Restore backup or recreate DB](#sqlite_corrupt-or-growing-database-file) |
+| `SQLITE_FULL` | Disk exhausted | Free disk space and vacuum/prune completed jobs |
+| `Embedded QueueManager dataPath conflict` | Two different `dataPath` values in one process | [Use one `dataPath` per process](#jobs-not-persisted-across-restarts) |
+| `ECONNREFUSED` | Server not running or wrong port | [Verify server & port 6789](#econnrefused-and-auth-failures) |
+| `Job is not active` | `updateProgress()` called after completion/stall | [Check job ownership](#job-is-not-active-on-updateprogress) |
+| `Job not found` | Job removed (`removeOnComplete`) or aged out | Check `removeOnComplete` / `removedResultRetentionMs` |
+| Throughput drops to `0`, `active=0` | Half-open TCP socket behind NAT/LB | [Tighten ping & command timeout](#half-open-tcp-connections-throughput-drops-to-0) |
+| `Segmentation fault` | Experimental `SandboxedWorker` termination | [Switch to standard `Worker`](#sandboxedworker-segmentation-faults) |
 
-> bunqueue is Bun-only and requires the Bun runtime (https://bun.sh). Node.js is not supported: install Bun and run your program with `bun`.
+## Diagnostic workflow
 
-The `bunqueue` package (server and embedded runtime) requires Bun (v1.4.0+). You have two options:
+<FlowDiagram
+  eyebrow="incident triage"
+  title="Step-by-step diagnosis"
+  caption="Narrow down whether the fault is transport, storage, worker liveness, or handler logic before changing config."
+  steps={[
+    { step: '01', title: 'Run doctor', sub: 'bunqueue doctor --deep', tag: 'CLI', tone: 'pink' },
+    { step: '02', title: 'Inspect live state', sub: 'bunqueue top or GET /health', tag: 'Live', tone: 'indigo' },
+    { step: '03', title: 'Check logs & DLQ', sub: 'LOG_FORMAT=json + getDlqAsync()', tag: 'Errors', tone: 'amber' },
+    { step: '04', title: 'Apply fix', sub: 'Fix config, retry DLQ, or scale', tag: 'Resolve', tone: 'emerald' },
+  ]}
+/>
 
-- **Run on Bun:** execute your program with `bun`, not `node`.
-- **Stay on Node.js or Deno:** install [`bunqueue-client`](/guide/sdks/) (`npm install bunqueue-client` or `deno add npm:bunqueue-client`) and connect to a running bunqueue server (Docker, standalone binary, or `bunx bunqueue start`). See [Installation](/guide/installation/).
+## Setup and embedded mode
 
-```bash
-# Check if Bun is installed
-bun --version
+### "bunqueue is Bun-only"
 
-# Install Bun if needed
-curl -fsSL https://bun.sh/install | bash
-```
+The `bunqueue` package (server + embedded engine) requires Bun 1.4.0+. Either execute your script with `bun`, or keep Node.js/Deno and install [`bunqueue-client`](/guide/installation/) connected to a standalone bunqueue server (`bunqueue start`, binary, or Docker).
 
-### Permission errors on install
+### "Command timeout" (mixed embedded and TCP mode)
 
-```bash
-# Try with sudo (not recommended)
-sudo bun add bunqueue
-
-# Better: fix npm permissions
-mkdir ~/.bun
-chown -R $(whoami) ~/.bun
-```
-
-## Database Issues
-
-### "SQLITE_BUSY: database is locked"
-
-Multiple processes trying to write simultaneously.
-
-**Solutions:**
-1. Use WAL mode (default in bunqueue)
-2. Ensure only one server instance per database file
-3. Use server mode for multi-process access
-
-```bash
-# Check for multiple processes
-lsof ./data/queue.db
-
-# Kill stale processes
-pkill -f bunqueue
-```
-
-### "SQLITE_CORRUPT: database disk image is malformed"
-
-Database corruption, usually from crash during write.
-
-**Solutions:**
-1. Restore from S3 backup
-2. Delete and recreate database (data loss)
-
-```bash
-# Restore from backup
-bunqueue backup list
-bunqueue backup restore <key> --force
-
-# Or recreate (loses data)
-rm ./data/queue.db*
-bunqueue start
-```
-
-### Database file keeps growing
-
-SQLite doesn't automatically reclaim space.
-
-```bash
-# Vacuum the database (run when server is stopped)
-sqlite3 ./data/queue.db "VACUUM;"
-
-# Enable auto-vacuum (before creating database)
-sqlite3 ./data/queue.db "PRAGMA auto_vacuum = INCREMENTAL;"
-```
-
-## Embedded Mode Issues
-
-### "Command timeout" error
-
-```
-error: Command timeout
-      queue: "my-queue",
-      context: "pull"
-```
-
-This error means your Worker is trying to connect to a TCP server instead of using embedded mode.
-
-**Solution:** Add `embedded: true` to **both** Queue and Worker:
+On Bun, if `Queue` sets `embedded: true` and `Worker` omits it, the worker tries to reach TCP port `6789` and times out. Pass the same storage object to both:
 
 ```typescript
-// WRONG - Worker defaults to TCP mode
-const queue = new Queue('tasks', { embedded: true });
-const worker = new Worker('tasks', processor); // Missing embedded: true!
-
-// CORRECT - Both have embedded: true
-const queue = new Queue('tasks', { embedded: true });
-const worker = new Worker('tasks', processor, { embedded: true });
+const storage = { embedded: true, dataPath: './data/bunqueue.db' } as const;
+const queue = new Queue('tasks', storage);
+const worker = new Worker('tasks', processor, storage);
 ```
-
-### SQLite database not created
-
-The database is only created when a data path is configured.
-
-**Solution (embedded mode):**
-
-```typescript
-import { Queue, QueueEvents, Worker, shutdownManager } from 'bunqueue/client';
-
-// Pass dataPath directly
-const queue = new Queue('tasks', { embedded: true, dataPath: './data/bunqueue.db' });
-const worker = new Worker('tasks', processor, { embedded: true, dataPath: './data/bunqueue.db' });
-```
-
-**Solution (server mode):** Use a [configuration file](/guide/configuration/) or set `BUNQUEUE_DATA_PATH`:
-
-```bash
-BUNQUEUE_DATA_PATH=./data/bunqueue.db bunqueue start
-```
-
-:::note
-Without `dataPath` or `BUNQUEUE_DATA_PATH`, bunqueue runs in-memory (no persistence across restarts).
-:::
 
 ### Jobs not persisted across restarts
 
-In embedded mode the shared QueueManager is a process-wide singleton initialized by the **first** embedded `Queue`, `Worker`, or `QueueEvents`. If that client has no explicit or environment data path, the manager starts in-memory. Clients that omit `dataPath` then join the active manager.
+Embedded mode runs in memory unless `dataPath` or `BUNQUEUE_DATA_PATH` is set **before** the first embedded `Queue`, `Worker`, or `QueueEvents` constructs the process-wide singleton manager.
 
-A later explicit path is never ignored. If it identifies a different database, construction throws an `Embedded QueueManager dataPath conflict` error before any job can be accepted with the wrong durability. Relative, absolute, and symlink spellings of the same existing database are accepted.
+- **ESM hoisting pitfall:** setting `process.env.DATA_PATH = '...'` in `main.ts` runs *after* imported modules execute. Pass `dataPath` directly in constructor options or set `BUNQUEUE_DATA_PATH` in the shell before starting Bun.
+- **Switching databases in one process:** close all embedded clients and call `shutdownManager()` before opening a different `dataPath`. Never pass two different paths concurrently.
 
-Common pitfall: setting `process.env.DATA_PATH` at the top of `main.ts` and then importing a module that constructs a Queue, Worker, or QueueEvents. ESM imports are hoisted, so the module and its constructors run **before** the assignment.
+## SQLite and storage
 
-**Solution 1 (recommended):** pass `dataPath` directly in the constructor options, no env var needed:
+### "SQLITE_BUSY: database is locked"
 
-```typescript
-const queue = new Queue('tasks', { embedded: true, dataPath: './data/bunqueue.db' });
-const worker = new Worker('tasks', processor, { embedded: true, dataPath: './data/bunqueue.db' });
-const events = new QueueEvents('tasks', { embedded: true, dataPath: './data/bunqueue.db' });
-```
+Two processes are accessing the same SQLite file. Check with `lsof ./data/queue.db` and stop stale processes (`pkill -f bunqueue`). Run exactly one process per SQLite file, or switch to [server mode](/guide/server/) (or [PostgreSQL 16-19](/guide/databases/) for multiple brokers).
 
-**Solution 2:** set the env var before the process starts:
+### "SQLITE_CORRUPT" or growing database file
+
+Restore from an S3 snapshot or reclaim space when the server is stopped:
 
 ```bash
-BUNQUEUE_DATA_PATH=./data/bunqueue.db bun run main.ts
+# Restore from S3 backup
+bunqueue backup list
+bunqueue backup restore <key> --force
+
+# Reclaim space after purging completed/DLQ jobs (server stopped)
+sqlite3 ./data/queue.db "VACUUM;"
 ```
 
-To switch databases in one process, close every embedded client and call
-`shutdownManager()` before constructing the next one. Use separate processes
-or TCP brokers when databases must remain active concurrently.
+### `getJobs()` misses a job added milliseconds ago
 
-## Job Processing Issues
+In SQLite mode, `getJobs()` reads from disk while non-durable adds sit in the ~10 ms write buffer. For immediate read-after-write checks, use `await queue.getJob(id)` or `await queue.getJobState(id)` (in-memory index), or add the job with `{ durable: true }`. In PostgreSQL multi-broker mode, reads immediately after an add on a different broker converge asynchronously; query by ID if you need immediate visibility.
 
-### Jobs stuck in "active" state
+## Processing and workers
 
-Worker crashed while processing, or stall detection was disabled / tuned too loosely.
+### Jobs stuck in `active` or not processing
 
-Stall detection is enabled by default (`stallInterval: 30_000`, `maxStalls: 3`, `gracePeriod: 5_000`). If jobs stay active after a worker dies:
-
-1. Check that stall detection has not been disabled and that `stallInterval` fits your workload (make sure the worker's `heartbeatInterval` is well below `stallInterval`).
-2. Restart workers so recovered jobs are picked up.
+Verify queue state and stall configuration (`stallInterval` defaults to 30,000 ms, `maxStalls` to 3):
 
 ```typescript
-// Re-enable or tighten stall detection (works in both embedded and TCP modes)
+const paused = await queue.isPausedAsync();
+const counts = await queue.getJobCountsAsync();
+console.log({ paused, counts });
+
+// Tighten stall recovery if crashed workers leave active jobs too long
 await queue.setStallConfigAsync({
   enabled: true,
   stallInterval: 15_000,
@@ -192,568 +122,64 @@ await queue.setStallConfigAsync({
 });
 ```
 
-### Jobs not being processed
+Also inspect failures by attaching `worker.on('failed', (job, err) => console.error(job.id, job.attemptsMade, err))` or checking the [DLQ](/guide/dlq/). See [Worker Reliability](/guide/worker/reliability/) for heartbeat tuning and [SDK Guide](/guide/sdks/) for other languages.
 
-**Check these:**
-1. Is the queue paused?
-2. Is there a worker for this queue?
-3. Is rate limiting blocking jobs?
+### "Job is not active" on `updateProgress`
 
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-```typescript
-// Check if paused
-const isPaused = await queue.isPausedAsync();
-
-// Check counts
-const counts = await queue.getJobCountsAsync();
-console.log(counts);
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-// Check if paused (the synchronous isPaused() is embedded-only)
-const isPaused = await queue.isPausedAsync();
-
-// Check counts
-const counts = await queue.getJobCountsAsync();
-console.log(counts);
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-# Check if paused
-is_paused = queue.is_paused()
-
-# Check counts
-counts = queue.get_job_counts()
-print(counts)
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-```php
-// Check if paused
-$isPaused = $queue->isPaused();
-
-// Check counts
-$counts = $queue->getJobCounts();
-var_dump($counts);
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-// Check if paused
-paused, _ := queue.IsPaused()
-
-// Check counts
-counts, _ := queue.GetJobCounts()
-fmt.Println(paused, counts)
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-```rust
-// Check if paused
-let paused = queue.is_paused()?;
-
-// Check counts
-let counts = queue.get_job_counts()?;
-println!("{paused} {counts:?}");
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-# Check if paused
-{:ok, paused} = Bunqueue.Queue.is_paused(queue)
-
-# Check counts
-{:ok, counts} = Bunqueue.Queue.get_job_counts(queue)
-```
-
-</TabItem>
-</Tabs>
-
-### "Job is not active" when calling updateProgress
-
-Progress can only be updated while the job is **active** (being processed). The server rejects `Progress` for any other state with `Job is not active (current state: ...)`. Typical causes:
-
-- Calling `job.updateProgress()` after the processor returned (job already completed)
-- The job was failed/stalled/cancelled underneath a long-running processor
-- Updating progress from outside the worker while the job is still waiting
-
-Treat it as a signal that you no longer own the job, not as a transient error.
-
-### getJobs() does not show a job I just added
-
-In SQLite mode, job listings (`getJobs`, `GetJobs` over TCP) read from SQLite,
-while non-durable pushes go through a write buffer that flushes about every
-10ms. A job added a moment ago can therefore be missing from a listing until
-the flush completes; stalls/retries can extend that interval. Use
-`await queue.getJob(id)` / `await queue.getJobState(id)` (which read the in-memory index) for
-read-after-write checks, or add the job with `durable: true` to bypass the
-buffer.
-
-PostgreSQL admissions are transactional and do not use the SQLite write
-buffer. The broker that accepts a push refreshes its local PostgreSQL projection
-before acknowledging it. Other brokers converge through the durable outbox and
-`LISTEN` wakeups, with polling as the fallback, so a listing sent immediately to
-a different broker can briefly reflect its previous projection.
-
-### Jobs failing immediately
-
-Check the error in failed event:
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-```typescript
-worker.on('failed', (job, error) => {
-  console.error('Job failed:', error);
-  console.error('Job data:', job.data);
-  console.error('Attempts:', job.attemptsMade);
-});
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-worker.on('failed', (job, error) => {
-  console.error('Job failed:', error);
-  console.error('Job data:', job.data);
-  console.error('Attempts:', job.attemptsMade);
-});
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-def on_failed(job, err):
-    print("Job failed:", err)
-    print("Job data:", job.data)
-    print("Attempts:", job.attempts)
-
-worker.on("failed", on_failed)
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-```php
-$worker->on('failed', function ($job, $error) {
-    error_log('Job failed: ' . $error->getMessage());
-    error_log('Attempts: ' . $job->attemptsMade());
-});
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-worker.On("failed", func(args ...any) {
-    job := args[0].(*bunqueue.Job)
-    err := args[1].(error)
-    log.Printf("job %s failed after %d attempts: %v", job.ID(), job.AttemptsMade(), err)
-})
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-```rust
-// Rust has no worker event emitter: a failed attempt surfaces where you return it,
-// and transport-level problems arrive on the connection telemetry callback.
-let worker = Worker::new(
-    "queue",
-    |job| {
-        process(job.data()).map_err(|e| {
-            eprintln!("job {} failed on attempt {}: {e}", job.id(), job.attempts_made());
-            ProcessError::retryable(e.to_string())
-        })
-    },
-    WorkerOptions::default(),
-);
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-# Elixir has no worker event emitter: a failed attempt surfaces where you return it,
-# and transport-level problems arrive on the connection `:event_handler` callback.
-worker =
-  Bunqueue.Worker.new("queue", fn job ->
-    case process(job.data) do
-      {:ok, result} ->
-        {:ok, result}
-
-      {:error, reason} ->
-        IO.puts("job #{job.id} failed on attempt #{job.attempts_made}: #{inspect(reason)}")
-        {:error, reason}
-    end
-  end)
-```
-
-</TabItem>
-</Tabs>
+Progress updates are accepted only while the job is `active`. This error means the job already completed, stalled, timed out, or was cancelled underneath your handler. Treat it as lost ownership and stop work.
 
 ### Memory usage keeps growing
 
-**Possible causes:**
-1. Jobs not being removed after completion
-2. Too many jobs in DLQ
-3. Memory leak in processor
+Common causes are retained completed jobs, an unpruned DLQ, or oversized job payloads (store blobs in object storage and pass URLs). Clean up automatically and periodically:
 
 ```typescript
-// Enable removeOnComplete
-await queue.add('task', data, {
-  removeOnComplete: true,
-});
-
-// Purge old DLQ entries (works in both embedded and TCP modes)
+await queue.add('task', data, { removeOnComplete: true });
+await queue.cleanAsync(3_600_000, 1000, 'completed');
 await queue.purgeDlqAsync();
-
-// Check for leaks in processor
-worker.on('completed', () => {
-  console.log('Memory:', process.memoryUsage().heapUsed);
-});
 ```
 
-## Connection Issues
+### `SandboxedWorker` segmentation faults
 
-### "Connection refused" to server
+`SandboxedWorker` relies on Bun's experimental `Worker` threads, which can segfault or leak threads on forced termination ([#52](https://github.com/egeominotti/bunqueue/issues/52)). Use the standard production `Worker` with an inline async processor instead, or see [CPU-Intensive Workers](/guide/cpu-intensive-workers/).
 
-Server not running or wrong port.
+## Connections and auth
+
+### `ECONNREFUSED` and auth failures
+
+Confirm the broker is listening and test bearer authentication against `/stats` (`/health` is public):
 
 ```bash
-# Check if server is running
-ps aux | grep bunqueue
-
-# Check listening ports
-lsof -i :6789
-lsof -i :6790
-
-# Start server
-bunqueue start
+lsof -i :6789 -i :6790
+curl -H "Authorization: Bearer $BUNQUEUE_TOKEN" http://127.0.0.1:6790/stats
 ```
 
-### TCP connection drops
+### Half-open TCP connections (throughput drops to 0)
 
-Network issues or server overload.
-
-No reconnection code is needed: the Bun client reconnects automatically, with
-unlimited attempts and exponential backoff from 100 ms up to 30 s, plus up to
-30% jitter. If drops persist, check server load and the network path between
-client and server.
-
-### Worker stalls on a half-open connection (throughput drops to 0)
-
-A worker's TCP socket can go **half-open**, the peer vanishes with no FIN/RST (host
-suspended/hibernated, NAT or load-balancer silently dropping an idle connection). Writes
-still succeed and no `close` event fires, so the symptom is: every command rejects with
-`Command timeout`, `consecutiveErrors` climbs, jobs pile up in `waiting` with `active=0`,
-and throughput sits at 0.
-
-bunqueue detects this and reconnects automatically via two signals: the health-check ping
-(`maxPingFailures`) **and** consecutive command timeouts (`maxCommandTimeouts`, default 3).
-With default timings (`pingInterval`/`commandTimeout` = 30s) recovery takes up to ~120s.
-For faster recovery, tighten the detection cadence:
+When a NAT gateway, load balancer, or sleeping host drops an idle TCP socket without a FIN/RST, commands time out and `active` drops to `0`. bunqueue auto-reconnects using health-check pings and consecutive command timeouts (default ~120s). Tighten recovery to seconds in your `connection` options:
 
 ```typescript
-const worker = new Worker('q', handler, {
+const worker = new Worker('tasks', handler, {
   connection: {
     host, port,
-    pingInterval: 10_000,    // health-check every 10s (0 disables)
-    commandTimeout: 5_000,   // fail a command after 5s
-    maxCommandTimeouts: 3,   // 3 consecutive timeouts → reconnect (0 disables)
+    pingInterval: 10_000,   // health ping every 10s
+    commandTimeout: 5_000,  // fail stalled command after 5s
+    maxCommandTimeouts: 3,  // reconnect after 3 consecutive timeouts
   },
 });
 ```
 
-This recovers in ~tens of seconds and works even with the ping disabled. If a *fresh*
-connection also can't be established (e.g. the server is genuinely unreachable, a firewall
-dropping inbound SYNs, not just an idle drop), no client can reconnect until connectivity
-returns; auto-reconnect with infinite attempts resumes on its own once it does.
+## Performance, backups, and debug logs
 
-### Authentication failures
+- **Slow processing:** raise worker `concurrency` (e.g., `20`), batch inserts with `queue.addBulk()`, and tune worker `batchSize` (e.g., `100`). Check connection counts via `curl http://127.0.0.1:6790/health`.
+- **S3 backup failures:** verify `S3_ACCESS_KEY_ID` and `S3_BUCKET`, test `aws s3 ls s3://$S3_BUCKET/`, and run `bunqueue backup status`.
+- **Structured logs:** start the broker with `LOG_FORMAT=json bunqueue start` for machine-readable diagnostics.
 
-```bash
-# Check token is set
-echo $AUTH_TOKENS
+## Getting help
 
-# Test with curl (/health is public; /stats requires the token)
-curl -H "Authorization: Bearer your-token" \
-  http://localhost:6790/stats
-```
+Still stuck? Search [GitHub Issues](https://github.com/egeominotti/bunqueue/issues) or [Discussions](https://github.com/egeominotti/bunqueue/discussions), and include your bunqueue version, Bun version, OS, exact error message, and a minimal reproducer.
 
-## Performance Issues
-
-### Slow job processing
-
-**Optimize:**
-1. Increase worker concurrency
-2. Use batch operations
-3. Check database I/O
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
-
-```typescript
-// Increase concurrency
-const worker = new Worker('queue', processor, {
-  concurrency: 20,
-});
-
-// Use bulk add
-await queue.addBulk([...jobs]);
-
-// Workers batch pulls and acks automatically; tune the batch size
-const batchWorker = new Worker('queue', processor, { batchSize: 100 });
-```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-// Increase concurrency
-const worker = new Worker('queue', processor, {
-  concurrency: 20,
-});
-
-// Use bulk add
-await queue.addBulk([...jobs]);
-
-// Workers batch pulls automatically; tune the batch size
-const batchWorker = new Worker('queue', processor, { batchSize: 100 });
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-# Increase concurrency
-worker = Worker("queue", process, concurrency=20)
-
-# Use bulk add
-queue.add_bulk(jobs)
-
-# Workers batch pulls automatically; tune the batch size
-batch_worker = Worker("queue", process, batch_size=100)
-```
-
-</TabItem>
-<TabItem label="PHP">
-
-```php
-// The PHP worker is sequential by design; scale by running more worker processes
-
-// Use bulk add
-$queue->addBulk($jobs);
-
-// Workers batch pulls automatically; tune the batch size
-$worker = new Worker('queue', $processor, ['batchSize' => 100]);
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-// Increase concurrency
-worker := bunqueue.NewWorker("queue", processor, bunqueue.WorkerOptions{Concurrency: 20})
-
-// Use bulk add
-ids, err := queue.AddBulk(entries)
-
-// Workers batch pulls automatically; tune the batch size
-batchWorker := bunqueue.NewWorker("queue", processor, bunqueue.WorkerOptions{BatchSize: 100})
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-```rust
-use bunqueue_client::{Worker, WorkerOptions};
-
-// Increase concurrency
-let worker = Worker::new("queue", processor, WorkerOptions {
-    concurrency: 20,
-    ..Default::default()
-});
-
-// Use bulk add
-let ids = queue.add_bulk(entries)?;
-
-// Workers batch pulls automatically; tune the batch size
-let batch_worker = Worker::new("queue", processor, WorkerOptions {
-    batch_size: 100,
-    ..Default::default()
-});
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-# Increase concurrency
-worker = Bunqueue.Worker.new("queue", processor, concurrency: 20)
-
-# Use bulk add
-{:ok, ids} = Bunqueue.Queue.add_bulk(queue, jobs)
-
-# Workers batch pulls automatically; tune the batch size
-worker = Bunqueue.Worker.new("queue", processor, batch_size: 100)
-```
-
-</TabItem>
-</Tabs>
-
-### High latency on pull
-
-**Check:**
-1. Index on queue table
-2. Too many delayed jobs
-3. Database on slow disk
-
-```sql
--- Check indexes exist
-.indices jobs
-
--- Check delayed jobs count
-SELECT COUNT(*) FROM jobs WHERE state = 'delayed';
-```
-
-### Server CPU at 100%
-
-Too many connections or jobs.
-
-```bash
-# Check connection count (connections.tcp / ws / sse)
-curl http://localhost:6790/health
-
-# Reduce polling frequency
-# Add backoff in clients
-```
-
-## Backup Issues
-
-### S3 backup failing
-
-```bash
-# Check credentials
-echo $S3_ACCESS_KEY_ID
-echo $S3_BUCKET
-
-# Test connectivity
-aws s3 ls s3://$S3_BUCKET/
-
-# Check logs
-bunqueue backup status
-```
-
-### Restore failing
-
-```bash
-# List available backups
-bunqueue backup list
-
-# Force restore (overwrites existing)
-bunqueue backup restore <key> --force
-```
-
-## Sandboxed Worker Issues
-
-:::danger[SandboxedWorker is experimental]
-`SandboxedWorker` depends on [Bun Workers](https://bun.sh/docs/runtime/workers), which are **experimental**. Known issues include memory growth, thread duplication, and segfaults across Bun versions.
-
-**For production, use the standard `Worker` instead**, it provides the same API (events, concurrency, heartbeats, retries) without any experimental dependencies. See [Worker vs SandboxedWorker](/guide/worker/sandboxed/#worker-vs-sandboxedworker).
-:::
-
-### Segmentation fault when terminating workers
-
-If you experience crashes (segfaults) when using `SandboxedWorker`, especially during worker timeout or error handling, this is a **known Bun bug**.
-
-**Symptoms:**
-- `Segmentation fault at address 0xE8`
-- `Worker has been terminated` errors
-- Crashes during `worker.terminate()` calls
-- Unexpected memory growth or thread duplication ([#52](https://github.com/egeominotti/bunqueue/issues/52))
-
-**Solution:** Switch to the standard `Worker` for production workloads:
-
-```typescript
-// Experimental: SandboxedWorker may crash under Bun Worker termination
-const worker = new SandboxedWorker('queue', {
-  processor: './processor.ts',
-  concurrency: 4,
-});
-
-// Recommended: Worker is stable, production-ready, and provides the same API
-const worker = new Worker('queue', async (job) => {
-  // same logic from your processor.ts
-  return result;
-}, { embedded: true, concurrency: 4 });
-```
-
-**If you must use SandboxedWorker:**
-- Pin your Bun version, behavior varies across releases
-- Use graceful shutdown (`await worker.stop()`) instead of force termination
-- Use longer timeout values to avoid frequent terminations
-- Monitor memory usage closely
-
-These issues will be resolved when Bun stabilizes their Worker API.
-
-## Common Error Messages
-
-| Error | Cause | Solution |
-|-------|-------|----------|
-| `Command timeout` | Worker missing `embedded: true` | Add `embedded: true` to Worker options |
-| `SQLITE_BUSY` | Database locked | Use single writer |
-| `SQLITE_FULL` | Disk full | Free disk space |
-| `ECONNREFUSED` | Server not running | Start server or use embedded mode |
-| `ETIMEDOUT` | Network issue | Check connectivity |
-| `Job not found` | Already completed/removed | Check job lifecycle |
-| `Segmentation fault` | Bun Worker termination bug | Use graceful shutdown, see above |
-
-## Debug Mode
-
-The server logs to stdout. Switch to structured JSON logs for easier filtering:
-
-```bash
-# Server mode (structured logs)
-LOG_FORMAT=json bunqueue start
-
-# Pipe to a file if you want persistent logs
-LOG_FORMAT=json bunqueue start >> /var/log/bunqueue.log 2>&1
-```
-
-## Getting Help
-
-If these solutions don't help:
-
-1. Check [GitHub Issues](https://github.com/egeominotti/bunqueue/issues)
-2. Search [Discussions](https://github.com/egeominotti/bunqueue/discussions)
-3. Open a new issue with:
-   - bunqueue version
-   - Bun version
-   - OS and hardware
-   - Error message and stack trace
-   - Minimal reproduction code
-
-:::tip[Related Guides]
-- [Monitoring & Prometheus Metrics](/guide/monitoring/) - Set up monitoring to prevent issues
-- [FAQ](/faq/) - Frequently asked questions
-- [Stall Detection & Recovery](/guide/stall-detection/) - Debug stalled jobs
+:::tip[Related]
+- [Monitoring & Metrics](/guide/monitoring/): catch stalls and queue growth early
+- [Worker Reliability](/guide/worker/reliability/): stall detection, heartbeats, and locks
+- [FAQ](/faq/): common architecture and storage questions
 :::
