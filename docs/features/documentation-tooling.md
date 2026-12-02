@@ -209,32 +209,75 @@ limit for every file in the directory. The unit validation image copies only
 this explicit component subtree in addition to the documentation content
 already required by the test suite.
 
-## Homepage onboarding
+## Homepage onboarding and standalone installers
 
-The homepage at `docs/src/content/docs/index.mdx` renders sections in
-developer-onboarding order:
-`HomeHero` (two-column hero with the value proposition, release pill, synced
-one-click copyable install bar, interactive Bun/Node.js/Python/Go code preview
-card from `firstJob.ts`, and the four-mode `HomeSetupMatrix` covering Embedded
-Memory, Embedded SQLite, Server + SQLite, and Server + PostgreSQL),
-`HomeHowItWorks` (the interactive 3D isometric `HomeIsoBlueprint` with
-switchable `HomeIsoServer`, `HomeIsoEmbedded`, and `HomeIsoCluster` topologies
-projected via `docs/src/lib/iso.ts`, clickable subsystem highlighting and HUD
-inspector, plus the live simulated `HomeLedger` and simulator link),
-`HomeCapabilities` (interactive six-pillar feature explorer with verified code
-examples plus the four-stage job lifecycle strip),
-`#quickstart` (the full three-step server/embedded quickstart for all eight
-runtimes),
-`HomeScale` (storage path from `:memory:` through SQLite to PostgreSQL with
-progressive 3D isometric `HomeIsoStorage` sculptures plus BullMQ migration
-notes),
-`HomeBenchmarks` (measured bunqueue vs BullMQ comparisons),
-`HomeDashboard` (the web dashboard),
-`HomeAgents` (opt-in MCP agent features),
-`HomeAcademy` (the bunqueue Academy video course),
-`HomeUsedBy` (public projects using bunqueue), and
-`HomeDetails` (FAQs with `FAQPage` JSON-LD and the closing CTA).
-Its existing `#quickstart` anchor opens with a segmented switch between two
+The homepage at `docs/src/content/docs/index.mdx` uses a full-width, theme-aware
+"Live Mission Control" layout (`max-width: 1920px`, `home-v2-*.css` scoped under
+`.bq-home`, hiding Starlight's default title panel via
+`main:has(.bq-home) .content-panel:first-of-type { display: none; }` and aligning
+`.bq-footer` to the same container width):
+
+1. `HomeHero` (`home-v2-hero.css`, `home-v2-hero-code.css`): two-column hero with
+   a single dynamic release announcement pill (`blog/bunqueue-v*` by semver),
+   multi-mode copyable install deck (`macOS / Linux`, `Bun`, `Docker`, `Windows`),
+   interactive Bun/Node.js/Python/Go code stage with live `WAITING -> ACTIVE ->
+   COMPLETED` trace simulation backed by `docs/src/data/firstJob.ts`, and a
+   four-cell measured proof ribbon derived from `benchmark-vs-bullmq.json`.
+2. `HomeTopShowcase` (`home-v2-top.css`): embeds `TopTuiSimulator`
+   (`showPresets={true}`, `client:visible`) with five one-click guided workflow
+   presets (`1` Live Queues, `4` Clustered DLQ Triage, `Enter` Inspect Job & Logs,
+   `p` Pause Queue & Triage, `:` Command Palette), 3-step CLI strip, and hotkey
+   guide. `docs/src/components/top-tui/top-tui-panes.css` and
+   `top-tui-footer.css` explicitly isolate `.tt-window table.tt-table`, its cells,
+   and `pre.tt-payload` from global `custom.css` and `docs-tables.css` table/code
+   rules so column layout and terminal colors stay crisp in both dark and light
+   themes.
+3. `HomeBento` (`HomeBentoDeploy`, `HomeBentoWorkflow`, `HomeBentoPolyglot`,
+   `HomeBentoBench`; `home-v2-bento.css`, `home-v2-bento-bench.css`): asymmetric
+   12-column grid with an interactive 4-mode deployment spectrum switcher
+   (`Memory`, `Embedded SQLite`, `Server + SQLite`, `Multi-Broker PG 16-19`), an
+   interactive Workflow Engine Saga SVG (`Happy path` vs `Saga rollback`), the 8
+   runtimes + 79-tool MCP server card (checked by
+   `test/docs-mcp-tool-count.test.ts`), and measured in-memory BullMQ comparison
+   bars with explicit durable-mode trade-off footnote.
+4. `HomeInstaller` (`home-v2-installer.css`): interactive target switcher
+   (`macOS & Linux`, `Linux systemd`, `Windows`, `Sigstore + Pin`), six-point
+   supply-chain verification checklist, and an always-dark verified install
+   transcript terminal preview.
+5. `#quickstart` (`home-v2-quickstart.css`): full three-step Server + language
+   and Embedded in Bun quickstart for all eight runtimes backed by
+   `docs/src/data/firstJob.ts`, `FirstJobCode.astro`, and
+   `HomeDockerQuickstart.astro`.
+6. `HomeTrustFooter` (`home-v2-footer.css`): four-column production guarantees
+   bar, four dated public GitHub adopters, and the closing CTA band.
+
+Production-grade single-binary installers ship directly from `docs/public/`:
+
+- `docs/public/install.sh` (strictly POSIX `sh`, served at
+  `https://bunqueue.dev/install.sh`): detects macOS (`arm64`/`x64`, including
+  Rosetta 2 translation) and Linux (`glibc` and `musl`/Alpine), enforces
+  HTTPS + TLS 1.2 (`curl`/`wget`), resolves the release tag atomically from
+  `/releases/latest` or `--version`, performs mandatory fail-closed `SHA256SUMS`
+  checksum verification, rejects archive traversal or unexpected tar entries,
+  smoke-tests `--version` before swapping atomically (with rollback and
+  actionable `libstdc++`/`libgcc` runtime hints), updates shell PATH idempotently,
+  supports optional GitHub Sigstore attestation verification
+  (`--verify-attestation`), `--dry-run`, `--uninstall`, and hardened Linux
+  `--systemd` provisioning (`bunqueue` system user, `/var/lib/bunqueue` `0750`,
+  `/etc/bunqueue/bunqueue.env` `0640` with generated 32-byte `AUTH_TOKENS`
+  preserved on upgrades, `ProtectSystem=strict`, `NoNewPrivileges=true`, and live
+  `bunqueue healthcheck`).
+- `docs/public/install.ps1` (Windows PowerShell 5.1+ and 7+, served at
+  `https://bunqueue.dev/install.ps1`): TLS 1.2 enforcement, fail-closed
+  `Get-FileHash` `SHA256SUMS` verification, zip-slip `GetFullPath` guard,
+  `--version` smoke check, atomic swap with rollback, `-VerifyAttestation`,
+  `-DryRun`, `-Uninstall`, and `-NoModifyPath`.
+- `docs/vercel.json` serves both scripts with `Content-Type: text/plain;
+  charset=utf-8` and `X-Content-Type-Options: nosniff`. `test/installer-scripts.test.ts`
+  exercises the shell and PowerShell installers against a local mock GitHub
+  Releases server (and is copied into `Dockerfile.test` alongside both scripts).
+
+The `#quickstart` anchor opens with a segmented switch between two
 paths, each laid out as three numbered steps joined by a connector line: the
 explanation sits in a left column (sticky on wide screens) and the commands and
 code on the right. The server path is "Start the server" (Docker or Bun CLI,
@@ -675,6 +718,15 @@ Expressive Code and Pagefind generate (`sl-*`, `ec-*`, `pagefind-ui__*`, `hero`,
   release snapshot must never rely on an ignored local lockfile.
 - The executable guide contract is mapped in
   [Documented Feature Verification](./documented-feature-verification.md).
+- `scripts/generate-package-manifests.ts` deterministically generates Homebrew
+  (`homebrew/bunqueue.rb`), Scoop (`scoop/bunqueue.json`), and Winget v1.9.0
+  (`winget/egeominotti.bunqueue*.yaml`) manifests from release `SHA256SUMS`,
+  failing closed on missing archives, duplicate entries, or invalid semver
+  (`test/package-manifests.test.ts`). The `release` job in
+  `.github/workflows/ci.yml` attaches `bunqueue.rb` and `bunqueue.json` to each
+  GitHub Release, and the non-blocking `publish-homebrew-tap` job syncs
+  `Formula/bunqueue.rb` to `egeominotti/homebrew-tap` when
+  `HOMEBREW_TAP_TOKEN` is configured.
 - Interactive 3D isometric architecture diagrams built with `docs/src/lib/iso.ts`
   live under `docs/src/components/home/` (`HomeIsoBlueprint`, `HomeIsoServer`,
   `HomeIsoEmbedded`, `HomeIsoCluster`, `HomeIsoStorage`, and the top-of-homepage

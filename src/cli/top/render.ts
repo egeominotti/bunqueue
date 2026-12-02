@@ -10,6 +10,7 @@ import {
   renderWebhooksPane,
   renderWorkersPane,
 } from './renderViews';
+import { renderWorkflowInspectPane, renderWorkflowsPane } from './renderWorkflows';
 import type { TopState } from './types';
 
 const MIN_COLS = 60;
@@ -44,6 +45,7 @@ export function renderFrame(state: TopState, cols: number, rows: number, color: 
     !state.showHelp &&
     !state.inspectQueue &&
     !state.inspectJobId &&
+    !state.inspectWorkflowId &&
     state.view === 'queues';
   const splitLines = wantSplit ? renderSplitPreview(state, width, p) : [];
 
@@ -53,6 +55,8 @@ export function renderFrame(state: TopState, cols: number, rows: number, color: 
     bodyLines = renderHelpPane(width, bodyHeight, p);
   } else if (state.inspectJobId) {
     bodyLines = renderJobInspectPane(state, width, bodyHeight, p);
+  } else if (state.inspectWorkflowId) {
+    bodyLines = renderWorkflowInspectPane(state, width, bodyHeight, p);
   } else if (state.inspectQueue) {
     bodyLines = renderInspectPane(state, width, bodyHeight, p);
   } else if (state.view === 'workers') {
@@ -65,6 +69,8 @@ export function renderFrame(state: TopState, cols: number, rows: number, color: 
     bodyLines = renderWebhooksPane(state, width, bodyHeight, p);
   } else if (state.view === 'activity') {
     bodyLines = renderActivityPane(state, width, bodyHeight, p);
+  } else if (state.view === 'workflows') {
+    bodyLines = renderWorkflowsPane(state, width, bodyHeight, p);
   } else {
     bodyLines = renderQueuesPane(state, width, bodyHeight, color, p);
   }

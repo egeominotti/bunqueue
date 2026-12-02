@@ -1,7 +1,7 @@
 /** Pure top-level state machine and reducer for `bunqueue top`. */
 
 import { diffSnapshotEvents, prependActivity } from './activity';
-import { handleInputPromptKey, type ReduceResult } from './prompts';
+import { handleFilterKey, handleInputPromptKey, type ReduceResult } from './prompts';
 import { clampSelection, visibleQueues } from './selectors';
 import { nextTheme } from './themes';
 import type {
@@ -28,11 +28,20 @@ export {
   visibleQueues,
   visibleWebhooks,
   visibleWorkers,
+  visibleWorkflows,
 } from './selectors';
 
 export const MAX_SPARKLINE_HISTORY = 80;
 
-const VIEWS: readonly TopView[] = ['queues', 'workers', 'crons', 'dlq', 'webhooks', 'activity'];
+const VIEWS: readonly TopView[] = [
+  'queues',
+  'workers',
+  'crons',
+  'dlq',
+  'webhooks',
+  'activity',
+  'workflows',
+];
 const SORT_ORDER: readonly QueueSortField[] = ['dlq', 'waiting', 'active', 'delayed', 'name'];
 const SPEED_STEPS: readonly number[] = [200, 500, 1000, 2000, 5000];
 
@@ -69,6 +78,9 @@ export function createInitialState(options: TopCliOptions): TopState {
     inspectData: null,
     inspectJobId: null,
     inspectJobData: null,
+    workflows: null,
+    inspectWorkflowId: null,
+    inspectWorkflowData: null,
     dlqQueue: options.queue ?? null,
     dlqTriage: null,
     inputPrompt: null,
@@ -115,16 +127,21 @@ function switchView(state: TopState, view: TopView): ReduceResult {
       inspectData: null,
       inspectJobId: null,
       inspectJobData: null,
+      inspectWorkflowId: null,
+      inspectWorkflowData: null,
       selectedIndex: 0,
       dlqQueue: nextDlqQueue,
       dlqTriage: view === 'dlq' && nextDlqQueue !== state.dlqTriage?.queue ? null : state.dlqTriage,
     },
     0
   );
-  return {
-    state: next,
-    action: view === 'dlq' && activeQueue ? { type: 'load-dlq', queue: activeQueue } : null,
-  };
+  const action =
+    view === 'dlq' && activeQueue
+      ? ({ type: 'load-dlq', queue: activeQueue } as const)
+      : view === 'workflows'
+        ? ({ type: 'load-workflows' } as const)
+        : null;
+  return { state: next, action };
 }
 
 function cycleThemeResult(state: TopState): ReduceResult {
@@ -161,39 +178,6 @@ function stepInterval(state: TopState, faster: boolean): ReduceResult {
   };
 }
 
-function handleFilterKey(state: TopState, key: KeyEvent): ReduceResult {
-  if (key.name === 'escape') {
-    return {
-      state: clampSelection({ ...state, filterActive: false, filterText: '' }, 0),
-      action: null,
-    };
-  }
-  if (key.name === 'enter') {
-    return { state: clampSelection({ ...state, filterActive: false }, 0), action: null };
-  }
-  if (key.name === 'backspace') {
-    return {
-      state: clampSelection({ ...state, filterText: state.filterText.slice(0, -1) }, 0),
-      action: null,
-    };
-  }
-  if (key.name === 'char') {
-    if (state.filterText.length >= 128) return { state, action: null };
-    return {
-      state: clampSelection({ ...state, filterText: `${state.filterText}${key.char}` }, 0),
-      action: null,
-    };
-  }
-  if (key.name === 'space') {
-    if (state.filterText.length >= 128) return { state, action: null };
-    return {
-      state: clampSelection({ ...state, filterText: `${state.filterText} ` }, 0),
-      action: null,
-    };
-  }
-  return { state, action: null };
-}
-
 /** Pure keypress reducer returning next state and optional async side-effect action. */
 export function reduceKey(state: TopState, key: KeyEvent): ReduceResult {
   if (key.name === 'ctrl-c') return { state, action: { type: 'quit' } };
@@ -216,12 +200,16 @@ export function reduceKey(state: TopState, key: KeyEvent): ReduceResult {
   }
 
   if (key.name === 'escape' || key.name === 'backspace') {
-    if (state.inspectJobId) {
+    if (state.inspectJobId)
       return { state: { ...state, inspectJobId: null, inspectJobData: null }, action: null };
+    if (state.inspectWorkflowId) {
+      return {
+        state: { ...state, inspectWorkflowId: null, inspectWorkflowData: null },
+        action: null,
+      };
     }
-    if (state.inspectQueue) {
+    if (state.inspectQueue)
       return { state: { ...state, inspectQueue: null, inspectData: null }, action: null };
-    }
     if (state.filterText)
       return { state: clampSelection({ ...state, filterText: '' }, 0), action: null };
     if (state.view === 'dlq') return switchView(state, 'queues');
@@ -286,7 +274,7 @@ export function reduceKey(state: TopState, key: KeyEvent): ReduceResult {
     if (handled) return handled;
   }
 
-  if (!state.inspectQueue) {
+  if (!state.inspectQueue && !state.inspectWorkflowId) {
     const moved = moveListSelection(state, key);
     if (moved) return { state: moved, action: null };
   }

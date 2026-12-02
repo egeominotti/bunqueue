@@ -271,6 +271,12 @@ and give your orchestrator a termination grace period slightly above that
   <li>
     worker <code>lockDuration</code> above your slowest job, or heartbeats on
   </li>
+  <li>
+    run <code>bunqueue doctor --deep</code> against your broker, storage (<code>--sqlite</code> or
+    <code>--pg</code>), and host (<code>--systemd</code> on Linux) before cutover; use{' '}
+    <a href="/guide/top/"><code>bunqueue top</code></a> for live DLQ triage and{' '}
+    <code>[7] Workflows</code> inspection
+  </li>
 </ul>
 
   <Aside title="Honest limits">

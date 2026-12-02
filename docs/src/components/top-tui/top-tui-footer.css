@@ -1,4 +1,67 @@
-/* Split preview bar, footer actions, confirm/prompt bars, color tokens, and responsive rules. */
+/* Guided presets bar, split preview bar, footer actions, confirm/prompt bars, and responsive rules. */
+.tt-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tt-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 2px;
+}
+
+.tt-presets-label {
+  font-family: var(--hm-mono, var(--sl-font-mono, ui-monospace, monospace));
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--hm-muted, var(--sl-color-gray-3));
+  margin-right: 4px;
+}
+
+.tt-preset-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 0 0.85rem;
+  border-radius: 9px;
+  border: 1px solid var(--hm-line-strong, var(--sl-color-gray-5));
+  background: var(--hm-surface-2, var(--sl-color-bg-nav));
+  color: var(--hm-ink-2, var(--sl-color-gray-2));
+  font-family: var(--hm-sans, var(--sl-font, system-ui, sans-serif));
+  font-size: 0.86rem;
+  font-weight: 560;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease, transform 0.14s ease;
+}
+
+.tt-preset-btn:hover {
+  border-color: var(--hm-accent, var(--sl-color-accent));
+  color: var(--hm-ink, var(--sl-color-white));
+  transform: translateY(-1px);
+}
+
+.tt-preset-btn.is-active {
+  border-color: color-mix(in srgb, var(--hm-accent, var(--sl-color-accent)) 55%, transparent);
+  background: var(--hm-accent-soft, color-mix(in srgb, var(--sl-color-accent) 14%, transparent));
+  color: var(--hm-ink, var(--sl-color-white));
+}
+
+.tt-preset-btn kbd {
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--hm-line-strong, var(--sl-color-gray-5));
+  background: var(--hm-surface, var(--sl-color-bg));
+  font-family: var(--hm-mono, var(--sl-font-mono, ui-monospace, monospace));
+  font-size: 0.76rem;
+  color: var(--hm-accent, var(--sl-color-accent));
+}
+
 .tt-split {
   display: flex;
   flex-wrap: wrap;
@@ -114,41 +177,53 @@
   border-color: var(--tt-accent);
 }
 
-.tt-bold {
+.tt-bold,
+.tt-window .tt-table .tt-bold {
   font-weight: 700;
 }
-.tt-dim {
+.tt-dim,
+.tt-window .tt-table .tt-dim {
   color: var(--tt-gray);
 }
-.tt-accent {
+.tt-accent,
+.tt-window .tt-table .tt-accent {
   color: var(--tt-accent);
 }
-.tt-brand {
+.tt-brand,
+.tt-window .tt-table .tt-brand {
   color: var(--tt-brand);
 }
-.tt-cyan {
+.tt-cyan,
+.tt-window .tt-table .tt-cyan {
   color: var(--tt-cyan);
 }
-.tt-magenta {
+.tt-magenta,
+.tt-window .tt-table .tt-magenta {
   color: var(--tt-magenta);
 }
-.tt-green {
+.tt-green,
+.tt-window .tt-table .tt-green {
   color: var(--tt-green);
 }
-.tt-yellow {
+.tt-yellow,
+.tt-window .tt-table .tt-yellow {
   color: var(--tt-yellow);
 }
-.tt-red {
+.tt-red,
+.tt-window .tt-table .tt-red {
   color: var(--tt-red);
 }
 
 @container (max-width: 820px) {
   .tt-bento {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1.35fr) minmax(140px, 0.65fr);
   }
-  .tt-panel + .tt-panel {
+  .tt-panel-chart {
+    grid-column: 1 / -1;
+    border-bottom: 1px solid var(--tt-border);
+  }
+  .tt-panel-latency {
     border-left: 0;
-    border-top: 1px solid var(--tt-border);
   }
   .tt-detail-cols,
   .tt-help-grid {
@@ -157,6 +232,16 @@
 }
 
 @container (max-width: 560px) {
+  .tt-bento {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tt-panel-chart {
+    border-bottom: 0;
+  }
+  .tt-panel + .tt-panel {
+    border-left: 0;
+    border-top: 1px solid var(--tt-border);
+  }
   .tt-window {
     font-size: 0.73rem;
   }

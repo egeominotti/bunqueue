@@ -2,7 +2,30 @@
 
 import { prependActivity } from './activity';
 import { safeLabel } from './dlqCluster';
+import { clampSelection } from './selectors';
 import type { TopAction, TopCliOptions, TopDataSource, TopNotice, TopState } from './types';
+
+export function unconfiguredWorkflowSnapshot() {
+  return {
+    configured: false as const,
+    backend: 'none' as const,
+    targetLabel: '',
+    signalEnabled: false,
+    signalUnavailableReason: null,
+    summary: {
+      total: 0,
+      running: 0,
+      waiting: 0,
+      completed: 0,
+      failed: 0,
+      cancelled: 0,
+      compensating: 0,
+      stuck: 0,
+    },
+    executions: [] as const,
+    loadedAt: Date.now(),
+  };
+}
 
 export function withTopEvent(state: TopState, level: TopNotice['level'], text: string): TopState {
   const now = Date.now();
@@ -142,9 +165,108 @@ export async function executeTopAction(
     await source.deleteCron(action.name);
     setState(withTopEvent(getState(), 'warn', `Deleted cron "${action.name}"`));
     await pollNow();
+  } else if (action.type === 'load-workflows') {
+    const wf = source.fetchWorkflows
+      ? await source.fetchWorkflows(cliOpts.dlqLimit)
+      : unconfiguredWorkflowSnapshot();
+    const cur = getState();
+    if (cur.workflows && wf.loadedAt < cur.workflows.loadedAt) return;
+    setState(clampSelection({ ...cur, workflows: wf }));
+    redraw();
+  } else if (action.type === 'inspect-workflow') {
+    if (!source.fetchWorkflowDetail) {
+      setState(withTopEvent(getState(), 'warn', 'Workflow store not configured'));
+      redraw();
+      return;
+    }
+    const detail = await source.fetchWorkflowDetail(action.executionId);
+    const cur = getState();
+    if (cur.inspectWorkflowId !== action.executionId) return;
+    setState({ ...cur, inspectWorkflowData: detail });
+    redraw();
+  } else if (action.type === 'signal-workflow') {
+    if (!source.signalWorkflow) {
+      setState(
+        withTopEvent(getState(), 'warn', 'Workflow signaling unavailable on this connection')
+      );
+      redraw();
+      return;
+    }
+    const res = await source.signalWorkflow(action.executionId, action.event, action.payload);
+    const msg = res.resumed
+      ? `Signalled "${res.event}" on ${res.executionId} (resumed${res.jobId ? ` job ${res.jobId}` : ''})`
+      : `Recorded signal "${res.event}" on ${res.executionId}`;
+    setState(withTopEvent(getState(), 'ok', msg));
+    await pollNow();
   } else if (action.type === 'compact-memory') {
     await source.compactMemory();
     setState(withTopEvent(getState(), 'ok', 'Triggered broker memory compaction'));
     await pollNow();
+  }
+}
+
+function errMsg(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** Refresh the active secondary detail view (job, workflow, queue, or DLQ) during a poll tick. */
+export async function pollActiveDetail(
+  source: TopDataSource,
+  cliOpts: TopCliOptions,
+  getState: () => TopState,
+  setState: (next: TopState) => void,
+  isExited: () => boolean
+): Promise<void> {
+  const cur = getState();
+  const { inspectJobId: reqJobId, inspectQueue: reqQueue, inspectWorkflowId: reqWorkflowId } = cur;
+  const reqDlqQueue = cur.view === 'dlq' ? cur.dlqQueue : null;
+
+  try {
+    if (reqJobId) {
+      const detail = await source.fetchJobDetail(reqJobId);
+      if (!isExited() && getState().inspectJobId === reqJobId) {
+        setState({ ...getState(), inspectJobData: detail });
+      }
+    } else if (reqWorkflowId && source.fetchWorkflowDetail) {
+      try {
+        const detail = await source.fetchWorkflowDetail(reqWorkflowId);
+        if (!isExited() && getState().inspectWorkflowId === reqWorkflowId) {
+          setState({ ...getState(), inspectWorkflowData: detail });
+        }
+        if (!isExited() && source.fetchWorkflows) {
+          const wf = await source.fetchWorkflows(cliOpts.dlqLimit);
+          if (!isExited()) setState(clampSelection({ ...getState(), workflows: wf }));
+        }
+      } catch (wfErr) {
+        if (!isExited()) setState({ ...getState(), lastError: errMsg(wfErr) });
+      }
+    } else if (reqQueue) {
+      const detail = await source.fetchQueueDetail(reqQueue);
+      if (!isExited() && getState().inspectQueue === reqQueue) {
+        setState({ ...getState(), inspectData: detail });
+      }
+    } else if (reqDlqQueue) {
+      const triage = await source.fetchDlqTriage(reqDlqQueue, cliOpts.dlqLimit);
+      if (!isExited() && getState().view === 'dlq' && getState().dlqQueue === reqDlqQueue) {
+        setState({ ...getState(), dlqTriage: triage });
+      }
+    } else if (cur.view === 'workflows') {
+      try {
+        const workflows = source.fetchWorkflows
+          ? await source.fetchWorkflows(cliOpts.dlqLimit)
+          : unconfiguredWorkflowSnapshot();
+        if (!isExited() && getState().view === 'workflows') {
+          setState(clampSelection({ ...getState(), workflows }));
+        }
+      } catch (wfErr) {
+        if (!isExited()) setState({ ...getState(), lastError: errMsg(wfErr) });
+      }
+    }
+  } catch (detailErr) {
+    if (detailErr instanceof Error && detailErr.name === 'BrokerCommandError') {
+      if (!isExited()) setState({ ...getState(), lastError: errMsg(detailErr) });
+    } else {
+      throw detailErr;
+    }
   }
 }

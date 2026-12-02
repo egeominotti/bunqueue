@@ -167,10 +167,11 @@ describe('bunqueue top pro: snapshot activity diff & k9s command palette', () =>
     });
     expect(parsePaletteCommand('compact')).toEqual({ kind: 'compact' });
     expect(parsePaletteCommand('q')).toEqual({ kind: 'quit' });
+    expect(parsePaletteCommand('wf')).toEqual({ kind: 'view', view: 'workflows' });
     expect(parsePaletteCommand('nonsense')).toEqual({
       kind: 'error',
       message:
-        'Unknown command ":nonsense". Try :queues, :workers, :crons, :dlq, :webhooks, :activity, :theme, :pause, :compact, :quit',
+        'Unknown command ":nonsense". Try :queues, :workers, :crons, :dlq, :webhooks, :activity, :workflows, :theme, :pause, :compact, :quit',
     });
     expect(parsePaletteCommand('constructor').kind).toBe('error');
     expect(parsePaletteCommand('__proto__').kind).toBe('error');

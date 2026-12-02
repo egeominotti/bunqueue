@@ -1,0 +1,222 @@
+/* Section 2: Full-width Live Mission Control showcase (`bunqueue top`). */
+
+.hm-top-section {
+  background:
+    radial-gradient(66% 48% at 50% 0%, color-mix(in srgb, var(--hm-teal) 10%, transparent), transparent 72%),
+    radial-gradient(48% 42% at 20% 70%, color-mix(in srgb, var(--hm-accent) 8%, transparent), transparent 74%);
+}
+
+.hm-top-cli {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.15rem;
+}
+
+.hm-top-cmdpill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.45rem 0.5rem 0.45rem 1rem;
+  border-radius: 11px;
+  border: 1px solid var(--hm-line-strong);
+  background: var(--hm-surface);
+  font-family: var(--hm-mono);
+  font-size: 0.92rem;
+  color: var(--hm-ink);
+  box-shadow: inset 0 1px 0 var(--hm-specular);
+}
+
+.hm-top-cmdpill-prompt {
+  color: var(--hm-teal);
+  user-select: none;
+}
+
+.hm-top-cmdcopy {
+  min-height: 34px;
+  padding: 0 0.8rem;
+  border-radius: 7px;
+  border: 1px solid var(--hm-line);
+  background: var(--hm-surface-2);
+  color: var(--hm-ink);
+  font-family: var(--hm-sans);
+  font-size: 0.84rem;
+  font-weight: 620;
+  cursor: pointer;
+}
+
+.hm-top-cmdcopy:hover {
+  border-color: var(--hm-accent);
+  color: var(--hm-ink);
+}
+
+.hm-top-cmdcopy.is-copied {
+  border-color: var(--hm-teal);
+  color: var(--hm-teal);
+}
+
+.hm-top-bezel-wrap {
+  position: relative;
+}
+
+.hm-top-bezel-wrap::before {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: 21px;
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--hm-accent) 42%, transparent),
+    transparent 38%,
+    transparent 64%,
+    color-mix(in srgb, var(--hm-teal) 42%, transparent)
+  );
+  pointer-events: none;
+}
+
+.hm-top-bezel {
+  position: relative;
+  padding: 12px;
+  border-radius: 20px;
+  background: var(--hm-surface);
+  box-shadow: var(--hm-shadow);
+}
+
+/* Larger, executive-readable terminal UI scale on the full-width homepage */
+.bq-home .tt-presets-label {
+  font-size: 0.82rem;
+}
+
+.bq-home .tt-preset-btn {
+  min-height: 38px;
+  padding: 0 0.9rem;
+  font-size: 0.9rem;
+}
+
+.bq-home .tt-window {
+  font-size: 0.88rem;
+}
+
+.bq-home .tt-chrome-title,
+.bq-home .tt-header-top,
+.bq-home .tt-panel-head,
+.bq-home .tt-tab,
+.bq-home .tt-pane-head,
+.bq-home .tt-split {
+  font-size: 0.86rem;
+}
+
+.bq-home .tt-lat-rows,
+.bq-home .tt-tot-rows,
+.bq-home .tt-pill,
+.bq-home .tt-action-btn,
+.bq-home .tt-inline-btn {
+  font-size: 0.82rem;
+}
+
+.bq-home .tt-braille {
+  font-size: 0.98rem;
+}
+
+.bq-home .tt-window table.tt-table {
+  font-size: 0.86rem;
+}
+
+.bq-home .tt-window .tt-table thead th {
+  font-size: 0.78rem !important;
+}
+
+.bq-home .tt-window .tt-table th,
+.bq-home .tt-window .tt-table td {
+  padding: 7px 10px !important;
+}
+
+.hm-top-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+  margin-top: 1.4rem;
+}
+
+.hm-top-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.85rem;
+  padding: 1.05rem 1.2rem;
+  border-radius: 13px;
+  border: 1px solid var(--hm-line);
+  background: var(--hm-surface);
+}
+
+.hm-top-step-idx {
+  font-family: var(--hm-mono);
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--hm-teal);
+  padding: 0.2rem 0.5rem;
+  border-radius: 6px;
+  background: var(--hm-teal-soft);
+}
+
+.hm-top-step strong {
+  display: block;
+  font-size: 0.98rem;
+  color: var(--hm-ink);
+}
+
+.hm-top-step code {
+  display: block;
+  margin-top: 0.3rem;
+  font-family: var(--hm-mono);
+  font-size: 0.86rem;
+  color: var(--hm-ink-2);
+  word-break: break-all;
+}
+
+.hm-top-footnote {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem 1.5rem;
+  margin-top: 1.2rem;
+  font-size: 0.96rem;
+  color: var(--hm-muted);
+}
+
+.hm-top-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1.1rem;
+}
+
+@media (max-width: 820px) {
+  .hm-top-steps {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .hm-top-bezel {
+    padding: 7px;
+    border-radius: 14px;
+  }
+
+  .tt-presets {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+
+  .tt-presets::-webkit-scrollbar {
+    display: none;
+  }
+
+  .tt-presets-label,
+  .tt-preset-btn {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+}

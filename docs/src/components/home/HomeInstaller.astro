@@ -1,0 +1,156 @@
+---
+import '../../styles/home-v2-installer.css';
+
+const targets = [
+  {
+    id: 'unix',
+    label: 'macOS & Linux',
+    cmd: 'curl -fsSL https://bunqueue.dev/install.sh | sh',
+    desc: 'Auto-detects macOS arm64/x64 (including Rosetta 2), Linux glibc and musl/Alpine, verifies SHA256SUMS, smoke-tests --version, and swaps atomically.',
+  },
+  {
+    id: 'systemd',
+    label: 'Linux systemd',
+    cmd: 'curl -fsSL https://bunqueue.dev/install.sh | sudo sh -s -- --systemd',
+    desc: 'Creates dedicated bunqueue user, /var/lib/bunqueue (0750), /etc/bunqueue/bunqueue.env (0640) with generated 32-byte AUTH_TOKENS, hardened unit, and live healthcheck.',
+  },
+  {
+    id: 'windows',
+    label: 'Windows',
+    cmd: 'irm https://bunqueue.dev/install.ps1 | iex',
+    desc: 'PowerShell 5.1+ and 7+ installer enforcing TLS 1.2, mandatory SHA256SUMS verification, zip-slip protection, atomic swap, and user PATH registration.',
+  },
+  {
+    id: 'attest',
+    label: 'Sigstore + Pin',
+    cmd: 'curl -fsSL https://bunqueue.dev/install.sh | sh -s -- --version 2.9.24 --verify-attestation',
+    desc: 'Pins an immutable release tag and verifies GitHub Sigstore SLSA build provenance with gh attestation verify before extracting.',
+  },
+];
+
+const checks = [
+  'Mandatory SHA256SUMS fail-closed',
+  'Tar-slip & Zip-slip guard',
+  'Atomic swap + auto-rollback',
+  'Rosetta 2 & musl auto-detect',
+  'Optional Sigstore provenance',
+  'systemd ProtectSystem=strict',
+];
+---
+
+<section class="hm-section hm-inst-section" id="installer" aria-labelledby="installer-title">
+  <div class="hm-container">
+    <div class="hm-section-head">
+      <div>
+        <span class="hm-eyebrow">
+          <span class="hm-eyebrow-dot" aria-hidden="true"></span>
+          03 · Production Installer
+        </span>
+        <h2 id="installer-title">One command from laptop to hardened server.</h2>
+        <p>
+          Zero runtime prerequisites. Every release ships eight standalone executables verified
+          against immutable <code>SHA256SUMS</code> and GitHub Sigstore build attestations.
+        </p>
+      </div>
+      <a class="hm-link" href="/guide/installation/#single-binary-no-bun-required">
+        All installer flags &amp; --dry-run →
+      </a>
+    </div>
+
+    <div class="hm-inst-grid">
+      <div class="hm-inst-card" data-inst-deck>
+        <div class="hm-inst-tabs" role="tablist" aria-label="Installer targets">
+          {targets.map((t, i) => (
+            <button
+              type="button"
+              role="tab"
+              class="hm-inst-tab"
+              aria-selected={i === 0 ? 'true' : 'false'}
+              data-inst-tab={t.id}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        <div class="hm-inst-body">
+          {targets.map((t, i) => (
+            <div class="hm-inst-panel" hidden={i !== 0} data-inst-panel={t.id}>
+              <div class="hm-inst-cmdbox">
+                <code data-inst-cmd>{t.cmd}</code>
+                <button type="button" class="hm-inst-copy" data-inst-copy>
+                  Copy
+                </button>
+              </div>
+              <p class="hm-inst-desc">{t.desc}</p>
+            </div>
+          ))}
+
+          <div class="hm-inst-checks">
+            {checks.map((item) => (
+              <div class="hm-inst-check">
+                <span aria-hidden="true">✓</span>
+                {item}
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div class="hm-inst-term" aria-label="Example verified install transcript">
+        <div class="hm-inst-termbar">
+          <span class="hm-inst-dots" aria-hidden="true">
+            <i class="is-red"></i><i class="is-yellow"></i><i class="is-green"></i>
+          </span>
+          <span>verified install transcript</span>
+        </div>
+        <pre class="hm-inst-pre"><code><span class="hm-t-dim">$ curl -fsSL https://bunqueue.dev/install.sh \
+    | sudo sh -s -- --systemd</span>
+<span class="hm-t-info">==&gt;</span> Installing bunqueue v2.9.24 (linux-arm64)
+<span class="hm-t-ok">✓</span> Verified SHA-256 checksum (d1a279f5...948)
+<span class="hm-t-ok">✓</span> Verified archive entry &amp; --version smoke check
+<span class="hm-t-ok">✓</span> Atomic swap -&gt; /usr/local/bin/bunqueue
+<span class="hm-t-ok">✓</span> Created /etc/bunqueue/bunqueue.env (0640)
+<span class="hm-t-ok">✓</span> bunqueue.service active (ProtectSystem=strict)
+
+<span class="hm-t-dim">Run 'bunqueue top --demo' for the live terminal UI.</span></code></pre>
+      </div>
+    </div>
+  </div>
+</section>
+
+<script>
+  const instDeck = document.querySelector<HTMLElement>('[data-inst-deck]');
+  if (instDeck) {
+    const iTabs = Array.from(instDeck.querySelectorAll<HTMLButtonElement>('[data-inst-tab]'));
+    const iPanels = Array.from(instDeck.querySelectorAll<HTMLElement>('[data-inst-panel]'));
+    iTabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        const id = tab.dataset.instTab;
+        iTabs.forEach((t) => t.setAttribute('aria-selected', t === tab ? 'true' : 'false'));
+        iPanels.forEach((p) => { p.hidden = p.dataset.instPanel !== id; });
+      });
+    });
+
+    const copyBtns = Array.from(instDeck.querySelectorAll<HTMLButtonElement>('[data-inst-copy]'));
+    copyBtns.forEach((btn) => {
+      let timer: number | undefined;
+      btn.addEventListener('click', async () => {
+        const cmd = btn.parentElement?.querySelector<HTMLElement>('[data-inst-cmd]')?.textContent?.trim() ?? '';
+        if (!cmd) return;
+        try {
+          await navigator.clipboard.writeText(cmd);
+          btn.textContent = 'Copied';
+          btn.classList.add('is-copied');
+          window.clearTimeout(timer);
+          timer = window.setTimeout(() => {
+            btn.textContent = 'Copy';
+            btn.classList.remove('is-copied');
+          }, 1800);
+        } catch {
+          // Clipboard unavailable
+        }
+      });
+    });
+  }
+</script>

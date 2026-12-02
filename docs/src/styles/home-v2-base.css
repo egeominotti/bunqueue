@@ -1,0 +1,297 @@
+/* Base design tokens, specular surfaces, and motion primitives for bunqueue.dev. */
+
+.bq-home {
+  --hm-bg: #07070a;
+  --hm-surface: #0f1015;
+  --hm-surface-2: #16171f;
+  --hm-surface-3: #1c1e28;
+  --hm-code-bg: #0b0c12;
+  --hm-ink: #fafafa;
+  --hm-ink-2: #e2e4ec;
+  --hm-muted: #a3a7b7;
+  --hm-line: rgba(255, 255, 255, 0.1);
+  --hm-line-strong: rgba(255, 255, 255, 0.18);
+  --hm-specular: rgba(255, 255, 255, 0.11);
+  --hm-accent: #f472b6;
+  --hm-accent-2: #ec4899;
+  --hm-accent-ink: #07070a;
+  --hm-accent-soft: rgba(244, 114, 182, 0.13);
+  --hm-teal: #5eead4;
+  --hm-teal-soft: rgba(94, 234, 212, 0.12);
+  --hm-indigo: #a5b4fc;
+  --hm-indigo-soft: rgba(165, 180, 252, 0.12);
+  --hm-amber: #fbbf24;
+  --hm-amber-soft: rgba(251, 191, 36, 0.13);
+  --hm-rose: #fb7185;
+  --hm-rose-soft: rgba(251, 113, 133, 0.13);
+  --hm-shadow:
+    0 32px 90px -30px rgba(0, 0, 0, 0.85),
+    0 0 0 1px rgba(255, 255, 255, 0.045),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --hm-mono: var(--sl-font-mono, 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace);
+  --hm-sans: var(--sl-font, 'Inter', system-ui, -apple-system, sans-serif);
+
+  position: relative;
+  background: var(--hm-bg);
+  color: var(--hm-ink);
+  font-family: var(--hm-sans);
+  overflow-x: clip;
+}
+
+:root[data-theme='light'] .bq-home {
+  --hm-bg: #f8f9fc;
+  --hm-surface: #ffffff;
+  --hm-surface-2: #f1f3f8;
+  --hm-surface-3: #e5e8f0;
+  --hm-code-bg: #f4f5f9;
+  --hm-ink: #0b1120;
+  --hm-ink-2: #243044;
+  --hm-muted: #475569;
+  --hm-line: rgba(15, 23, 42, 0.11);
+  --hm-line-strong: rgba(15, 23, 42, 0.2);
+  --hm-specular: rgba(255, 255, 255, 0.95);
+  --hm-accent: #be185d;
+  --hm-accent-2: #9d174d;
+  --hm-accent-ink: #ffffff;
+  --hm-accent-soft: rgba(190, 24, 93, 0.09);
+  --hm-teal: #0f766e;
+  --hm-teal-soft: rgba(15, 118, 110, 0.1);
+  --hm-indigo: #4338ca;
+  --hm-indigo-soft: rgba(67, 56, 202, 0.09);
+  --hm-amber: #b45309;
+  --hm-amber-soft: rgba(180, 83, 9, 0.1);
+  --hm-rose: #be123c;
+  --hm-rose-soft: rgba(190, 18, 60, 0.1);
+  --hm-shadow:
+    0 18px 46px -22px rgba(15, 23, 42, 0.14),
+    0 2px 6px -1px rgba(15, 23, 42, 0.06);
+}
+
+/* Hide Starlight default title panel and unlock full-bleed canvas on the homepage only. */
+main:has(.bq-home) .content-panel:first-of-type {
+  display: none;
+}
+
+main:has(.bq-home) .content-panel,
+main:has(.bq-home) .sl-container {
+  max-width: none !important;
+  margin-inline: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+}
+
+/* Override custom.css global inline-code styles inside the homepage canvas. */
+:is(:root, :root[data-theme]) .bq-home :not(pre) > code {
+  padding: 0.14em 0.46em;
+  border-radius: 6px;
+  border: 1px solid var(--hm-line-strong);
+  background: var(--hm-surface-2);
+  color: var(--hm-ink);
+  font-family: var(--hm-mono);
+  font-size: 0.88em;
+}
+
+:is(:root, :root[data-theme]) .bq-home :is(
+  .hm-install-cmd,
+  .hm-top-cmdpill code,
+  .hm-top-step code,
+  .hm-inst-cmdbox code,
+  .hm-qs-outline code
+) {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 0.92rem;
+}
+
+:is(:root, :root[data-theme]) .bq-home .hm-top-step code {
+  font-size: 0.86rem;
+  color: var(--hm-ink-2);
+}
+
+:is(:root, :root[data-theme]) .bq-home .hm-qs-outline code {
+  font-size: 0.98rem;
+}
+
+.bq-home .hm-kbd {
+  display: inline-block;
+  padding: 0.1rem 0.46rem;
+  border-radius: 5px;
+  border: 1px solid var(--hm-line-strong);
+  background: var(--hm-surface-2);
+  font-family: var(--hm-mono);
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--hm-ink);
+  box-shadow: inset 0 -1px 0 var(--hm-line);
+}
+
+.hm-container {
+  width: 100%;
+  max-width: 1920px;
+  margin-inline: auto;
+  padding-inline: clamp(1.25rem, 3.2vw, 3.75rem);
+}
+
+.hm-section {
+  position: relative;
+  padding-block: clamp(4rem, 6.5vw, 6.5rem);
+  border-top: 1px solid var(--hm-line);
+}
+
+.hm-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-family: var(--hm-mono);
+  font-size: 0.86rem;
+  font-weight: 680;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--hm-accent);
+}
+
+.hm-eyebrow-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+  box-shadow: 0 0 12px currentColor;
+}
+
+.hm-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1.35rem 2.25rem;
+  margin-bottom: clamp(2rem, 3.2vw, 2.85rem);
+}
+
+.hm-section-head > div:first-child {
+  flex: 1 1 36rem;
+  min-width: 0;
+}
+
+.hm-section-head > .hm-link {
+  flex-shrink: 0;
+}
+
+.hm-section-head h2 {
+  margin: 0.55rem 0 0;
+  font-size: clamp(2.15rem, 3.5vw, 3.25rem);
+  font-weight: 750;
+  line-height: 1.07;
+  letter-spacing: -0.038em;
+  color: var(--hm-ink);
+}
+
+.hm-section-head p {
+  margin: 0.75rem 0 0;
+  max-width: 68ch;
+  font-size: clamp(1.06rem, 1.2vw, 1.18rem);
+  line-height: 1.62;
+  color: var(--hm-muted);
+}
+
+.hm-btn-primary,
+.hm-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 50px;
+  padding: 0 1.6rem;
+  border-radius: 11px;
+  font-size: 1.02rem;
+  font-weight: 640;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+}
+
+.hm-btn-primary {
+  background: linear-gradient(135deg, var(--hm-accent), var(--hm-accent-2));
+  color: var(--hm-accent-ink);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.28),
+    0 8px 20px -8px color-mix(in srgb, var(--hm-accent) 48%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+.hm-btn-primary:hover {
+  transform: translateY(-1.5px);
+  filter: brightness(1.07);
+}
+
+.hm-btn-secondary {
+  background: var(--hm-surface);
+  color: var(--hm-ink);
+  border: 1px solid var(--hm-line-strong);
+  box-shadow: inset 0 1px 0 var(--hm-specular);
+}
+
+.hm-btn-secondary:hover {
+  border-color: var(--hm-accent);
+  background: var(--hm-surface-2);
+  transform: translateY(-1px);
+}
+
+.hm-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.98rem;
+  font-weight: 600;
+  color: var(--hm-ink-2);
+  text-decoration: none;
+  transition: color 0.14s ease;
+}
+
+.hm-link:hover {
+  color: var(--hm-accent);
+}
+
+.hm-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.bq-home :is(a, button):focus-visible {
+  outline: 2px solid var(--hm-accent);
+  outline-offset: 2px;
+}
+
+@keyframes hm-flow-dash {
+  to {
+    stroke-dashoffset: -28;
+  }
+}
+
+@keyframes hm-pulse-ring {
+  0%, 100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--hm-teal) 50%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 5px transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bq-home *,
+  .bq-home *::before,
+  .bq-home *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

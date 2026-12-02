@@ -60,10 +60,21 @@ export function useTopSimulator() {
         const reqJobId = cur.inspectJobId;
         const reqQueue = cur.inspectQueue;
         const reqDlq = cur.view === 'dlq' ? cur.dlqQueue : null;
+        const reqWfId = cur.inspectWorkflowId;
+        const reqWf = cur.view === 'workflows';
         if (reqJobId) {
           const detail = await src.fetchJobDetail(reqJobId);
           if (alive() && stateRef.current.inspectJobId === reqJobId) {
             commitState({ ...stateRef.current, inspectJobData: detail });
+          }
+        } else if (reqWfId && src.fetchWorkflowDetail) {
+          const detail = await src.fetchWorkflowDetail(reqWfId);
+          if (alive() && stateRef.current.inspectWorkflowId === reqWfId) {
+            commitState({ ...stateRef.current, inspectWorkflowData: detail });
+          }
+          if (alive() && src.fetchWorkflows) {
+            const wf = await src.fetchWorkflows(DEMO_OPTS.dlqLimit);
+            if (alive()) commitState({ ...stateRef.current, workflows: wf });
           }
         } else if (reqQueue) {
           const detail = await src.fetchQueueDetail(reqQueue);
@@ -74,6 +85,11 @@ export function useTopSimulator() {
           const triage = await src.fetchDlqTriage(reqDlq, DEMO_OPTS.dlqLimit);
           if (alive() && stateRef.current.view === 'dlq' && stateRef.current.dlqQueue === reqDlq) {
             commitState({ ...stateRef.current, dlqTriage: triage });
+          }
+        } else if (reqWf && src.fetchWorkflows) {
+          const wf = await src.fetchWorkflows(DEMO_OPTS.dlqLimit);
+          if (alive() && stateRef.current.view === 'workflows') {
+            commitState({ ...stateRef.current, workflows: wf });
           }
         }
       } catch (err) {
@@ -107,6 +123,10 @@ export function useTopSimulator() {
         return;
       }
       boot = applySnapshot(boot, snap);
+    }
+    if (src.fetchWorkflows) {
+      const wf = await src.fetchWorkflows(DEMO_OPTS.dlqLimit);
+      if (mountedRef.current && epochRef.current === myEpoch) boot = { ...boot, workflows: wf };
     }
     commitState(boot);
   }, [commitState]);

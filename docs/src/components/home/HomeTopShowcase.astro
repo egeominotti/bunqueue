@@ -1,0 +1,103 @@
+---
+import '../../styles/home-v2-top.css';
+import TopTuiSimulator from '../top-tui/TopTuiSimulator';
+---
+
+<section class="hm-section hm-top-section" id="live-top" aria-labelledby="live-top-title">
+  <div class="hm-container">
+    <div class="hm-section-head">
+      <div>
+        <span class="hm-eyebrow">
+          <span class="hm-eyebrow-dot" aria-hidden="true"></span>
+          01 · Live Terminal UI
+        </span>
+        <h2 id="live-top-title">Operate every queue from your shell.</h2>
+        <p>
+          <code>bunqueue top</code> ships straight inside the CLI with zero dependencies. Watch
+          truecolor Braille throughput waves, cluster DLQ root causes with automatic secret
+          scrubbing, inspect jobs, logs, and Workflow Engine steps, and send live signals or
+          rate limits over one TCP+TLS connection.
+        </p>
+      </div>
+
+      <div class="hm-top-cli">
+        <div class="hm-top-cmdpill">
+          <span class="hm-top-cmdpill-prompt" aria-hidden="true">$</span>
+          <code data-top-cmd>bunx bunqueue top --demo</code>
+          <button type="button" class="hm-top-cmdcopy" data-top-copy aria-label="Copy bunqueue top demo command">
+            Copy
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div class="hm-top-bezel-wrap">
+      <div class="hm-top-bezel">
+        <TopTuiSimulator showPresets={true} client:visible />
+      </div>
+    </div>
+
+    <div class="hm-top-steps">
+      <div class="hm-top-step">
+        <span class="hm-top-step-idx">01</span>
+        <div>
+          <strong>Install standalone binary</strong>
+          <code>curl -fsSL https://bunqueue.dev/install.sh | sh</code>
+        </div>
+      </div>
+      <div class="hm-top-step">
+        <span class="hm-top-step-idx">02</span>
+        <div>
+          <strong>Test offline simulator</strong>
+          <code>bunqueue top --demo --theme tokyo</code>
+        </div>
+      </div>
+      <div class="hm-top-step">
+        <span class="hm-top-step-idx">03</span>
+        <div>
+          <strong>Attach to production broker</strong>
+          <code>bunqueue top --host queues.internal --tls --token "$BQ_TOKEN"</code>
+        </div>
+      </div>
+    </div>
+
+    <div class="hm-top-footnote">
+      <span>
+        Runs the exact same TypeScript engine as <code>bunqueue top --demo</code>. Click inside
+        for real hotkeys (<kbd class="hm-kbd">1-7</kbd>, <kbd class="hm-kbd">j/k</kbd>,
+        <kbd class="hm-kbd">Enter</kbd>, <kbd class="hm-kbd">p</kbd>,
+        <kbd class="hm-kbd">R</kbd>, <kbd class="hm-kbd">s</kbd>, <kbd class="hm-kbd">:</kbd>,
+        <kbd class="hm-kbd">?</kbd>).
+      </span>
+      <div class="hm-top-links">
+        <a class="hm-link" href="/guide/top/">Terminal UI guide →</a>
+        <a class="hm-link" href="/blog/bunqueue-top/">Engineering post →</a>
+        <a class="hm-link" href="/guide/cli/">CLI reference →</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<script>
+  const btn = document.querySelector<HTMLButtonElement>('[data-top-copy]');
+  const code = document.querySelector<HTMLElement>('[data-top-cmd]');
+  if (btn && code) {
+    let timer: number | undefined;
+    btn.addEventListener('click', async () => {
+      const cmd = code.textContent?.trim() ?? '';
+      if (!cmd) return;
+      try {
+        await navigator.clipboard.writeText(cmd);
+        btn.textContent = 'Copied';
+        btn.classList.add('is-copied');
+        window.clearTimeout(timer);
+        timer = window.setTimeout(() => {
+          btn.textContent = 'Copy';
+          btn.classList.remove('is-copied');
+        }, 1800);
+      } catch {
+        // Clipboard unavailable
+      }
+    });
+  }
+</script>

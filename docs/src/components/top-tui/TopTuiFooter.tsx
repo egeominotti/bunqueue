@@ -55,6 +55,18 @@ function actionsForState(state: TopState): readonly ActionSpec[] {
   if (state.view === 'crons') {
     return [{ label: 'X Delete Cron', key: { name: 'char', char: 'X' } }];
   }
+  if (state.inspectWorkflowId) {
+    return [
+      { label: 'Esc Back', key: { name: 'escape' } },
+      { label: 's Send Signal', key: { name: 'char', char: 's' } },
+    ];
+  }
+  if (state.view === 'workflows') {
+    return [
+      { label: 'Enter Inspect Steps', key: { name: 'enter' } },
+      { label: 's Send Signal', key: { name: 'char', char: 's' } },
+    ];
+  }
   if (state.view === 'activity') {
     return [{ label: 'M Compact Memory', key: { name: 'char', char: 'M' } }];
   }
@@ -121,10 +133,12 @@ export function TopTuiFooter({
             value={promptValue}
             placeholder={
               state.inputPrompt?.kind === 'command'
-                ? 'theme tokyo | dlq | pause billing-webhooks | compact'
-                : state.inputPrompt?.kind === 'push-job'
-                  ? '{"email":"ops@acme.io"}'
-                  : ''
+                ? 'theme tokyo | wf | dlq | pause billing-webhooks | compact'
+                : state.inputPrompt?.kind === 'signal-workflow'
+                  ? 'payment.approved={"approvedBy":"ops"}'
+                  : state.inputPrompt?.kind === 'push-job'
+                    ? '{"email":"ops@acme.io"}'
+                    : ''
             }
             onChange={(e) => onPromptChange(e.target.value)}
             onKeyDown={onPromptKeyDown}

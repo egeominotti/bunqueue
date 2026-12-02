@@ -1,6 +1,6 @@
 ---
 title: 'Terminal UI (bunqueue top): Live Dashboard & DLQ Triage'
-description: 'Zero-dependency live terminal UI for bunqueue: Braille throughput charts, latency percentiles, 6 interactive views, DLQ root-cause clustering, live broker controls, and k9s command palette.'
+description: 'Zero-dependency live terminal UI for bunqueue: Braille throughput charts, latency percentiles, 7 interactive views including Workflows & Signals, DLQ root-cause clustering, live broker controls, and k9s command palette.'
 head:
   - tag: meta
     attrs:
@@ -18,15 +18,15 @@ import TopTuiSimulator from '../../../components/top-tui/TopTuiSimulator';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">operations · terminal ui</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Monitor and triage queues <em>without leaving your shell.</em></h1>
-  <p class="bq-hero-sub"><code>bunqueue top</code> is a zero-dependency live terminal dashboard built straight into the CLI. Watch Braille throughput waves, inspect jobs and logs, cluster dead letters by root cause, and pause or rate-limit queues over a single persistent TCP+TLS connection.</p>
+  <p class="bq-hero-sub"><code>bunqueue top</code> is a zero-dependency live terminal dashboard built straight into the CLI. Watch Braille throughput waves, inspect jobs, logs, and Workflow Engine steps, send live signals, cluster dead letters by root cause, and pause or rate-limit queues over a single persistent TCP+TLS connection.</p>
 </div>
 
 ## Try it live
 
-This interactive terminal runs the exact same TypeScript engine as `bunqueue top --demo`. Click any row or focus the terminal to drive it with real hotkeys (`1` to `6`, `j`/`k`, `Enter`, `Esc`, `p`, `d`, `R`, `t`, `:`, `Space`, `?`).
+This interactive terminal runs the exact same TypeScript engine as `bunqueue top --demo`. Use the presets below or click inside the terminal to drive it with real hotkeys (`1` to `7`, `j`/`k`, `Enter`, `Esc`, `p`, `d`, `R`, `s`, `t`, `:`, `Space`, `?`).
 
 <div class="not-content" style="margin: 1.5rem 0 2rem;">
-  <TopTuiSimulator client:visible />
+  <TopTuiSimulator showPresets={true} client:visible />
 </div>
 
 ## Quick start
@@ -72,17 +72,21 @@ bunx bunqueue top --view dlq --queue billing-webhooks
 | Flag | Short | Default | Description |
 | --- | --- | --- | --- |
 | `--interval <ms>` | `-i` | `1000` | Refresh interval in milliseconds (`200` to `60000`). Adjustable live with `+` / `-`. |
-| `--view <name>` | | `queues` | Initial view: `queues`, `workers`, `crons`, `dlq`, `webhooks`, or `activity`. |
+| `--view <name>` | | `queues` | Initial view: `queues`, `workers`, `crons`, `dlq`, `webhooks`, `activity`, or `workflows`. |
 | `--queue <name>` | `-q` | highest DLQ | Pre-select a queue (used as the initial target for `--view dlq`). |
 | `--theme <name>` | | `cyber` | Color theme: `cyber`, `tokyo`, `amber`, or `mono`. Cycle live with `t`. |
 | `--limit <n>` | | `200` | Maximum recent DLQ entries analyzed per triage query (`1` to `1000`). |
+| `--workflow-db <path>` | | env fallback | Zero-DDL SQLite Workflow Engine `dataPath` for `[7] Workflows` (env: `BUNQUEUE_WORKFLOW_DB`). |
+| `--workflow-pg <url>` | | env fallback | Zero-DDL PostgreSQL 16-19 URL for `[7] Workflows` (env: `BUNQUEUE_WORKFLOW_POSTGRES_URL`, mutually exclusive with `--workflow-db`). |
+| `--workflow-ns <ns>` | | `default` | PostgreSQL workflow namespace for `--workflow-pg` (env: `BUNQUEUE_WORKFLOW_POSTGRES_NAMESPACE`). |
+| `--workflow-queue <q>` | | `__wf:steps` | Step queue name used when delivering workflow signals (`s`). |
 | `--demo` | | `false` | Run the built-in live simulator without connecting to a broker. |
 | `--once` | | `false` | Render one frame and exit (also automatic when stdout is not a TTY). |
-| `--json` | | `false` | Emit one ANSI-free JSON snapshot (plus `dlqTriage` when `--view dlq`) and exit. |
+| `--json` | | `false` | Emit one ANSI-free JSON snapshot (plus `dlqTriage` / `workflows` when selected) and exit. |
 
 ## Views and drill-down
 
-Switch views with `1` through `6`, `Tab` / `Shift+Tab`, or the `:` command palette:
+Switch views with `1` through `7`, `Tab` / `Shift+Tab`, or the `:` command palette:
 
 1. **Queues (`1`)**: live state (`RUNNING` / `PAUSED`), `WAIT`, per-tick backlog delta (`Δ`), `PRIO`, `ACTIVE`, `DELAY`, `DLQ`, and a proportional heat-gradient `LOAD` bar. Press `s` to cycle sort field (`dlq`, `waiting`, `active`, `delayed`, `name`) and `S` to invert sort order. Toggle the bottom live mix preview bar with `v`.
 2. **Workers (`2`)**: active vs stale workers (30s heartbeat threshold), subscribed queues, active job count, processed/failed totals, success rate, and last-seen age.
@@ -90,6 +94,7 @@ Switch views with `1` through `6`, `Tab` / `Shift+Tab`, or the `:` command palet
 4. **DLQ Triage (`4` or `d`)**: fetches the newest tail of a queue's dead letter queue, normalizes dynamic noise, and groups entries into ranked root-cause clusters with attempt chains and sample job IDs.
 5. **Webhooks (`5`)**: endpoint ID, enabled/disabled state (`e` to toggle), queue scope, credential-scrubbed URL, delivery counters, and safe removal (`X`).
 6. **Activity (`6`)**: real-time diff log of operational changes observed between polls (DLQ spikes, queue pauses/resumes, worker joins/drops, disk-full alerts, and operator actions).
+7. **Workflows (`7` or `:wf`)**: inspects Workflow Engine executions across SQLite (`--workflow-db`) or PostgreSQL 16-19 (`--workflow-pg`) without executing DDL. Press `Enter` for the step-by-step timeline, signals, and secret-scrubbed input, or press `s` to deliver a transactional `waitFor` signal (`event` or `event={json}`) that wakes the live Engine worker.
 
 ### Queue and Job + Logs drill-down
 
@@ -112,12 +117,12 @@ Every destructive or bulk broker mutation (`D` drain, `R` canary retry, `A` retr
 
 | Keys | Action |
 | --- | --- |
-| `1`..`6` / `Tab` / `Shift+Tab` | Switch between the 6 views |
+| `1`..`7` / `Tab` / `Shift+Tab` | Switch between the 7 views |
 | `↑` `↓` / `j` `k` / `PgUp` `PgDn` / `g` `G` | Navigate lists and jump top/bottom |
-| `Enter` / `Esc` | Drill down (Queue -> Job + Logs) / step back |
+| `Enter` / `Esc` | Drill down (Queue -> Job + Logs, Workflow -> Steps) / step back |
 | `/` | Live filter on the current view (`Enter` locks, `Esc` clears) |
-| `:` | Open `k9s`-style command palette |
-| `s` / `S` | Cycle queue sort column / toggle ascending or descending |
+| `:` | Open `k9s`-style command palette (`:wf`, `:dlq`, `:theme`, `:pause`, `:compact`) |
+| `s` / `S` | Cycle queue sort column / reverse sort (or send signal in `[7] Workflows`) |
 | `p` | Pause or resume the selected queue |
 | `d` | Jump to DLQ Triage for the selected queue |
 | `l` / `c` | Set or clear (`0`) rate limit (jobs/s) or concurrency limit |

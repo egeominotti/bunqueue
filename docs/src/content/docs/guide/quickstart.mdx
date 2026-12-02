@@ -28,11 +28,32 @@ Pick how you run bunqueue. Both ways are free and have the same queue features.
 
 <Steps>
 
-1. **Start the server.** With [Docker](https://docs.docker.com/get-docker/) running, no Bun needed:
+1. **Start the server.** Pick the verified standalone binary (no Docker or Bun needed), Docker, or Bun:
+
+   <Tabs syncKey="server-install">
+   <TabItem label="Standalone binary">
+
+   ```bash
+   # macOS & Linux
+   curl -fsSL https://bunqueue.dev/install.sh | sh
+   bunqueue start --host 127.0.0.1 --data-path ./bunqueue.db
+   # Windows PowerShell: irm https://bunqueue.dev/install.ps1 | iex
+   ```
+
+   </TabItem>
+   <TabItem label="Docker">
 
    <Code code={dockerRunCommand()} lang="bash" />
 
-   Or, with [Bun installed](/guide/installation/), run it directly: <code>{BUN_CLI_SERVER}</code>. Check that it is ready:
+   </TabItem>
+   <TabItem label="Bun CLI">
+
+   <Code code={BUN_CLI_SERVER} lang="bash" />
+
+   </TabItem>
+   </Tabs>
+
+   Verify the server is ready (or run `bunqueue doctor --deep` for a full TCP + SQLite check):
 
    <Code code={SERVER_HEALTH_CHECK} lang="bash" />
 
@@ -118,6 +139,8 @@ Pick how you run bunqueue. Both ways are free and have the same queue features.
    ```text
    Processing: hello@example.com
    ```
+
+   Open `bunqueue top` in another terminal to watch live throughput, queues, DLQ clusters, and workflows in real time.
 
 </Steps>
 

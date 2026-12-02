@@ -238,7 +238,7 @@ describe('release graph SDK gate', () => {
     );
     expect(release?.with?.fail_on_unmatched_files).toBe(true);
     const files = String(release?.with?.files).trim().split('\n');
-    expect(files).toHaveLength(9);
+    expect(files).toHaveLength(11);
     for (const target of targets) {
       const windows = target.startsWith('windows-');
       expect(matrix.find((entry) => entry.target === `bun-${target}`)?.artifact).toBe(
@@ -247,6 +247,8 @@ describe('release graph SDK gate', () => {
       expect(files).toContain(`release/bunqueue-${target}${windows ? '.zip' : '.tar.gz'}`);
     }
     expect(files).toContain('release/SHA256SUMS');
+    expect(files).toContain('release/manifests/homebrew/bunqueue.rb');
+    expect(files).toContain('release/manifests/scoop/bunqueue.json');
   });
 
   test('finite edge mutations are all detected', () => {

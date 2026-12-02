@@ -259,11 +259,25 @@ bunqueue top                    # live terminal dashboard (TUI)
 
 For a JSON health payload (status, version, memory, connections), use the HTTP endpoint: `curl http://localhost:6790/health`.
 
-`bunqueue doctor` runs a full diagnostic: client and server version, reachability, health status, uptime, connections, queue counts, and memory. It prints a check-by-check report and `All checks passed.` when healthy. Both `bunqueue doctor` and `bunqueue version` take the TCP `--port` (default 6789) and probe `http://<host>:<port + 1>/health` over plain HTTP (for example, `--port 6790` probes port 6791; `--tls` and non-adjacent `HTTP_PORT` values are not applied). For HTTPS or a non-adjacent HTTP port, query `/health` directly or run `bunqueue healthcheck <url>`.
+`bunqueue doctor` runs a production diagnostic report: client and server version, reachability, health status, uptime, connections, queue counts, and memory, printing `All checks passed.` when healthy. With no flags, both `bunqueue doctor` and `bunqueue version` take the TCP `--port` (default 6789) and probe `http://<host>:<port + 1>/health` over plain HTTP (or use `--http-port <port>` on `doctor` for a non-adjacent HTTP port).
+
+Pass optional deep-check flags to `bunqueue doctor` (`bunqueue doctor --help`) to audit the live transport, storage, and host in one command (works with `--json` for CI and runbooks):
+
+```bash
+bunqueue doctor --deep --host 127.0.0.1 --port 6789 --token "$BQ_TOKEN"
+bunqueue doctor --tcp --sqlite /var/lib/bunqueue/bunqueue.db --systemd
+bunqueue doctor --pg "$DATABASE_URL" --json
+```
+
+- `--deep`: enables `--tcp`, Bun runtime and `ulimit -n` checks, auto-detected SQLite (`BUNQUEUE_DATA_PATH`/`DATA_PATH`/`SQLITE_PATH`) and PostgreSQL (`BUNQUEUE_POSTGRES_URL`/`DATABASE_URL`), plus `--systemd` when `bunqueue.service` is installed on Linux.
+- `--tcp`: verifies real TCP/TLS connectivity, optional `Auth`, `Hello`, and `Ping` round-trip latency.
+- `--sqlite <path>`: read-only check of file permissions, `journal_mode=wal`, WAL file size, `PRAGMA quick_check`, and volume disk headroom.
+- `--pg <url>`: bounded `Bun.SQL` check for PostgreSQL 16+ version, latency, and bunqueue tables/indexes (never prints credentials).
+- `--systemd`: checks `bunqueue.service` active state, `/etc/bunqueue/bunqueue.env` non-world-readable permissions, and `/var/lib/bunqueue` writability on Linux.
 
 ## Live Terminal Dashboard (`bunqueue top`)
 
-`bunqueue top` opens a live terminal UI over a single persistent TCP connection (supporting `--host`, `--port`, `--token`, and `--tls*`) with a 4-row truecolor Braille throughput area graph, 4 live color themes (`cyber`, `tokyo`, `amber`, `mono`), latency percentiles (`p50`/`p95`/`p99`), heap/RSS gauge, 6 interactive views, queue and job+logs drill-down, instant deterministic DLQ error clustering, live broker controls, a `k9s`-style `:` command palette, and a zero-setup `--demo` simulator.
+`bunqueue top` opens a live terminal UI over a single persistent TCP connection (supporting `--host`, `--port`, `--token`, and `--tls*`) with a 4-row truecolor Braille throughput area graph, 4 live color themes (`cyber`, `tokyo`, `amber`, `mono`), latency percentiles (`p50`/`p95`/`p99`), heap/RSS gauge, 7 interactive views (including `[7] Workflows` over zero-DDL SQLite `--workflow-db` or PostgreSQL 16-19 `--workflow-pg` with live signal delivery), queue and job+logs drill-down, instant deterministic DLQ error clustering, live broker controls, a `k9s`-style `:` command palette, and a zero-setup `--demo` simulator.
 
 ```bash
 bunqueue top                                       # interactive TUI (1000ms refresh)
@@ -277,9 +291,9 @@ bunqueue top --json                                # emit one live snapshot as J
 
 | Key | Action |
 | --- | --- |
-| `1`..`6` or `Tab`/`Shift+Tab` | Switch views: Queues, Workers, Crons, DLQ Triage, Webhooks, Activity |
+| `1`..`7` or `Tab`/`Shift+Tab` | Switch views: Queues, Workers, Crons, DLQ Triage, Webhooks, Activity, Workflows |
 | `Up`/`Down` or `j`/`k` | Move selection (`PgUp`/`PgDn`, `g`/`G` for top/bottom) |
-| `Enter` / `Esc` | Drill down (Queue -> Job + Logs, or DLQ cluster sample) / go back |
+| `Enter` / `Esc` | Drill down (Queue -> Job + Logs, Workflow -> Steps, or DLQ cluster sample) / go back |
 | `p` / `l` / `c` / `n` / `D` | Pause/resume, rate limit, concurrency, quick push job, drain (`y/N`) |
 | `d` | Open deterministic DLQ triage clusters for the selected queue |
 | `R` / `A` / `P` (in DLQ view) | Retry canary job / retry all / purge DLQ (all ask `y/N`) |

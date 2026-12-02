@@ -36,11 +36,13 @@ function submitPalette(state: TopState, raw: string): ReduceResult {
           inspectData: null,
           inspectJobId: null,
           inspectJobData: null,
+          inspectWorkflowId: null,
+          inspectWorkflowData: null,
           selectedIndex: 0,
         },
         0
       ),
-      action: null,
+      action: parsed.view === 'workflows' ? { type: 'load-workflows' } : null,
     };
   }
   if (parsed.kind === 'dlq') {
@@ -59,6 +61,8 @@ function submitPalette(state: TopState, raw: string): ReduceResult {
         inspectData: null,
         inspectJobId: null,
         inspectJobData: null,
+        inspectWorkflowId: null,
+        inspectWorkflowData: null,
         dlqQueue: queue,
         dlqTriage: base.dlqTriage?.queue === queue ? base.dlqTriage : null,
         selectedQueueName: queue,
@@ -150,7 +154,42 @@ function submitPushJob(state: TopState, queue: string, raw: string): ReduceResul
   }
 }
 
-/** Handle keyboard input while an inline prompt (`:`, `l`, `c`, `n`) is active. */
+function submitWorkflowSignal(state: TopState, executionId: string, raw: string): ReduceResult {
+  const base: TopState = { ...state, inputPrompt: null };
+  const trimmed = raw.trim();
+  if (!trimmed || !executionId) return { state: base, action: null };
+  const eqIdx = trimmed.indexOf('=');
+  const event = (eqIdx >= 0 ? trimmed.slice(0, eqIdx) : trimmed).trim();
+  if (!event) {
+    return {
+      state: { ...base, notice: notice('error', 'Signal event name must not be empty') },
+      action: null,
+    };
+  }
+  let payload: unknown = undefined;
+  if (eqIdx >= 0) {
+    const rawPayload = trimmed.slice(eqIdx + 1).trim();
+    if (rawPayload) {
+      try {
+        payload = JSON.parse(rawPayload);
+      } catch {
+        return {
+          state: {
+            ...base,
+            notice: notice(
+              'error',
+              'Invalid JSON after "=" (example: payment.approved={"ok":true})'
+            ),
+          },
+          action: null,
+        };
+      }
+    }
+  }
+  return { state: base, action: { type: 'signal-workflow', executionId, event, payload } };
+}
+
+/** Handle keyboard input while an inline prompt (`:`, `l`, `c`, `n`, `s`) is active. */
 export function handleInputPromptKey(state: TopState, key: KeyEvent): ReduceResult {
   const prompt = state.inputPrompt;
   if (!prompt) return { state, action: null };
@@ -180,11 +219,42 @@ export function handleInputPromptKey(state: TopState, key: KeyEvent): ReduceResu
   }
   if (key.name === 'enter') {
     if (prompt.kind === 'command') return submitPalette(state, prompt.value);
+    if (prompt.kind === 'signal-workflow') {
+      return submitWorkflowSignal(state, prompt.executionId ?? '', prompt.value);
+    }
     const queue = prompt.queue ?? '';
     if (prompt.kind === 'rate-limit' || prompt.kind === 'concurrency') {
       return submitNumericLimit(state, prompt.kind, queue, prompt.value);
     }
     return submitPushJob(state, queue, prompt.value);
+  }
+  return { state, action: null };
+}
+
+/** Handle keystrokes while the live `/` filter bar is focused. */
+export function handleFilterKey(state: TopState, key: KeyEvent): ReduceResult {
+  if (key.name === 'escape') {
+    return {
+      state: clampSelection({ ...state, filterActive: false, filterText: '' }, 0),
+      action: null,
+    };
+  }
+  if (key.name === 'enter') {
+    return { state: clampSelection({ ...state, filterActive: false }, 0), action: null };
+  }
+  if (key.name === 'backspace') {
+    return {
+      state: clampSelection({ ...state, filterText: state.filterText.slice(0, -1) }, 0),
+      action: null,
+    };
+  }
+  if (key.name === 'char' || key.name === 'space') {
+    if (state.filterText.length >= 128) return { state, action: null };
+    const ch = key.name === 'space' ? ' ' : key.char;
+    return {
+      state: clampSelection({ ...state, filterText: `${state.filterText}${ch}` }, 0),
+      action: null,
+    };
   }
   return { state, action: null };
 }

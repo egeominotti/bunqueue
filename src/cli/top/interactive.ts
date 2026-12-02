@@ -1,8 +1,14 @@
 /** Interactive TTY loop, poll scheduler, and terminal lifecycle for `bunqueue top`. */
 
 import { stdoutColorEnabled } from '../../shared/colorSupport';
-import { executeTopAction, withTopEvent } from './actions';
+import {
+  executeTopAction,
+  pollActiveDetail,
+  unconfiguredWorkflowSnapshot,
+  withTopEvent,
+} from './actions';
 import { renderFrame, toInteractiveFrame } from './render';
+import { clampSelection } from './selectors';
 import {
   applySnapshot,
   createInitialState,
@@ -57,6 +63,14 @@ function errMsg(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+function quiet(fn: () => void): void {
+  try {
+    fn();
+  } catch {
+    // Best-effort cleanup on closed stream/source.
+  }
+}
+
 /** Pre-populate initial state (and warm up demo sparklines when `--demo` is enabled). */
 export async function loadInitialTopState(
   source: TopDataSource,
@@ -85,6 +99,15 @@ export async function runInteractiveTui(
     if (target) {
       const triage = await source.fetchDlqTriage(target, cliOpts.dlqLimit);
       state = { ...state, dlqQueue: target, dlqTriage: triage };
+    }
+  } else if (state.view === 'workflows') {
+    try {
+      const workflows = source.fetchWorkflows
+        ? await source.fetchWorkflows(cliOpts.dlqLimit)
+        : unconfiguredWorkflowSnapshot();
+      state = clampSelection({ ...state, workflows });
+    } catch (wfErr) {
+      state = { ...state, lastError: errMsg(wfErr) };
     }
   }
 
@@ -119,30 +142,10 @@ export async function runInteractiveTui(
       io.offSignal('SIGINT', onSignal);
       io.offSignal('SIGTERM', onSignal);
       io.offSignal('SIGHUP', onSignal);
-      if (rawMode && io.setRawMode) {
-        try {
-          io.setRawMode(false);
-        } catch {
-          // Stream already closed.
-        }
-      }
-      try {
-        io.pauseInput();
-      } catch {
-        // Stream already closed.
-      }
-      if (enteredAlt) {
-        try {
-          io.write('\x1b[?25h\x1b[?1049l');
-        } catch {
-          // stdout already closed (e.g. EPIPE).
-        }
-      }
-      try {
-        source.close();
-      } catch {
-        // Best-effort source shutdown.
-      }
+      if (rawMode && io.setRawMode) quiet(() => io.setRawMode?.(false));
+      quiet(() => io.pauseInput());
+      if (enteredAlt) quiet(() => io.write('\x1b[?25h\x1b[?1049l'));
+      quiet(() => source.close());
       if (fatalErr !== undefined) reject(fatalErr);
       else resolve(code);
     };
@@ -168,39 +171,17 @@ export async function runInteractiveTui(
         const snap = await source.fetchSnapshot();
         if (exited) return;
         state = applySnapshot(state, snap);
-
-        const reqJobId = state.inspectJobId;
-        const reqQueue = state.inspectQueue;
-        const reqDlqQueue = state.view === 'dlq' ? state.dlqQueue : null;
-
-        try {
-          if (reqJobId) {
-            const detail = await source.fetchJobDetail(reqJobId);
-            if (!exited && state.inspectJobId === reqJobId) {
-              state = { ...state, inspectJobData: detail };
-            }
-          } else if (reqQueue) {
-            const detail = await source.fetchQueueDetail(reqQueue);
-            if (!exited && state.inspectQueue === reqQueue) {
-              state = { ...state, inspectData: detail };
-            }
-          } else if (reqDlqQueue) {
-            const triage = await source.fetchDlqTriage(reqDlqQueue, cliOpts.dlqLimit);
-            if (!exited && state.view === 'dlq' && state.dlqQueue === reqDlqQueue) {
-              state = { ...state, dlqTriage: triage };
-            }
-          }
-        } catch (detailErr) {
-          if (detailErr instanceof Error && detailErr.name === 'BrokerCommandError') {
-            if (!exited) state = { ...state, lastError: errMsg(detailErr) };
-          } else {
-            throw detailErr;
-          }
-        }
+        await pollActiveDetail(
+          source,
+          cliOpts,
+          () => state,
+          (s) => {
+            if (!exited) state = s;
+          },
+          () => exited
+        );
       } catch (err) {
-        if (!exited) {
-          state = { ...state, reconnecting: true, lastError: errMsg(err) };
-        }
+        if (!exited) state = { ...state, reconnecting: true, lastError: errMsg(err) };
       } finally {
         polling = false;
         if (!exited) {
@@ -215,6 +196,10 @@ export async function runInteractiveTui(
       }
     };
 
+    const setState = (s: TopState) => {
+      if (!exited) state = s;
+    };
+
     const dispatch = async (action: TopAction) => {
       if (action.type === 'quit') return cleanup(0);
       if (action.type === 'refresh') return pollOnce(true);
@@ -225,9 +210,7 @@ export async function runInteractiveTui(
           action,
           cliOpts,
           () => state,
-          (s) => {
-            if (!exited) state = s;
-          },
+          setState,
           () => pollOnce(true),
           draw
         );

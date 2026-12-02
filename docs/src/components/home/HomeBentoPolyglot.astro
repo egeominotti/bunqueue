@@ -1,0 +1,48 @@
+---
+const languages = [
+  { name: 'Bun', note: 'Native + TCP', href: '/guide/quickstart/' },
+  { name: 'Node.js', note: 'npm SDK', href: '/guide/sdks/' },
+  { name: 'Deno', note: 'npm: spec', href: '/guide/sdks/' },
+  { name: 'Python', note: 'PyPI SDK', href: '/guide/sdks/' },
+  { name: 'PHP', note: 'Composer', href: '/guide/sdks/' },
+  { name: 'Go', note: 'Go module', href: '/guide/sdks/' },
+  { name: 'Rust', note: 'Cargo crate', href: '/guide/sdks/' },
+  { name: 'Elixir', note: 'Hex / OTP', href: '/guide/sdks/' },
+];
+---
+
+<article class="hm-tile hm-span-5">
+  <div>
+    <span class="hm-tile-kicker">
+      <i style="background: var(--hm-accent)"></i>
+      Polyglot &amp; AI Agents
+    </span>
+    <h3>8 runtimes. One binary protocol.</h3>
+    <p class="hm-tile-sub">
+      Every official SDK passes the same C01-C18 conformance suite against both SQLite and
+      PostgreSQL brokers over MessagePack TCP.
+    </p>
+  </div>
+
+  <div class="hm-lang-grid">
+    {languages.map((lang) => (
+      <a class="hm-lang-chip" href={lang.href}>
+        <strong>{lang.name}</strong>
+        <span>{lang.note}</span>
+      </a>
+    ))}
+  </div>
+
+  <div class="hm-mcp-box">
+    <strong>Built-in MCP Server for AI Agents</strong>
+    <p>
+      Connect Claude Code, Cursor, or Codex directly to your queues and workflows with 79 primary
+      MCP tools for push, inspection, DLQ triage, cron schedules, and human-in-the-loop signals.
+    </p>
+  </div>
+
+  <div class="hm-tile-foot">
+    <a class="hm-link" href="/guide/sdks/">All 6 official SDKs →</a>
+    <a class="hm-link" href="/guide/mcp/">MCP server guide →</a>
+  </div>
+</article>

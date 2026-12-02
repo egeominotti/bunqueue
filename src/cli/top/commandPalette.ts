@@ -30,6 +30,9 @@ const VIEW_ALIASES: Readonly<Record<string, TopView>> = {
   activity: 'activity',
   events: 'activity',
   log: 'activity',
+  wf: 'workflows',
+  workflow: 'workflows',
+  workflows: 'workflows',
 };
 
 /** Parse a command entered after `:` in the TUI command palette. */
@@ -75,6 +78,6 @@ export function parsePaletteCommand(raw: string): PaletteCommand {
 
   return {
     kind: 'error',
-    message: `Unknown command ":${verb}". Try :queues, :workers, :crons, :dlq, :webhooks, :activity, :theme, :pause, :compact, :quit`,
+    message: `Unknown command ":${verb}". Try :queues, :workers, :crons, :dlq, :webhooks, :activity, :workflows, :theme, :pause, :compact, :quit`,
   };
 }

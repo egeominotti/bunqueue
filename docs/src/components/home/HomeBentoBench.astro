@@ -1,0 +1,114 @@
+---
+import data from '../../data/benchmark-vs-bullmq.json';
+
+type Stat = { median: number; min: number; max: number };
+type Metric = {
+  key: string;
+  title: string;
+  unit: 'jobs/s' | 'ms';
+  higherIsBetter: boolean;
+  bunqueue: Stat | null;
+  bullmq: Stat | null;
+  ratio: number | null;
+};
+
+const metrics = data.memory as Metric[];
+const get = (key: string) => metrics.find((m) => m.key === key)!;
+
+const compact = (v: number) =>
+  v >= 1_000_000
+    ? `${(v / 1_000_000).toFixed(1)}M`
+    : v >= 10_000
+      ? `${Math.round(v / 1000)}K`
+      : v >= 1000
+        ? `${(v / 1000).toFixed(1)}K`
+        : String(Math.round(v));
+
+const ms = (v: number) => (v < 10 ? v.toFixed(2) : v < 100 ? v.toFixed(1) : String(Math.round(v)));
+const fmt = (m: Metric, s: Stat) => (m.unit === 'ms' ? `${ms(s.median)} ms` : `${compact(s.median)}/s`);
+const times = (r: number) => `${r >= 10 ? Math.round(r) : r.toFixed(1)}x`;
+
+const metricTitles: Record<string, string> = {
+  'delayed-p50': 'Delayed job accuracy (median)',
+  'add-bulk': 'Bulk enqueue throughput',
+  'add-concurrent': 'Concurrent enqueue throughput',
+  'drain-4': '4-worker drain throughput',
+};
+
+const rows = data.tiles.map(({ key, label }) => {
+  const m = get(key);
+  const bqVal = m.bunqueue!.median;
+  const bullVal = m.bullmq!.median;
+  const maxVal = Math.max(bqVal, bullVal, 0.0001);
+  // For higher-is-better, longer bar = faster. For latency (ms), shorter bar = faster.
+  const bqPct = Math.max(4, Math.round((bqVal / maxVal) * 100));
+  const bullPct = Math.max(4, Math.round((bullVal / maxVal) * 100));
+  return {
+    label: metricTitles[key] ?? label,
+    ratio: times(m.ratio!),
+    bqText: fmt(m, m.bunqueue!),
+    bullText: fmt(m, m.bullmq!),
+    bqPct,
+    bullPct,
+    lowerIsBetter: !m.higherIsBetter,
+  };
+});
+
+const durableDrain = (data.durable as Metric[]).find((m) => m.key === 'drain-4');
+const durableRatio =
+  durableDrain?.bullmq?.median && durableDrain?.bunqueue?.median
+    ? (durableDrain.bullmq.median / durableDrain.bunqueue.median).toFixed(1)
+    : null;
+---
+
+<article class="hm-tile hm-span-7" id="benchmarks">
+  <div>
+    <span class="hm-tile-kicker">
+      <i style="background: var(--hm-teal)"></i>
+      Measured Benchmarks · bunqueue {data.versions.bunqueue} vs BullMQ {data.versions.bullmq} + Redis {data.versions.redis}
+    </span>
+    <h3>Faster than BullMQ in memory. Measured, not claimed.</h3>
+    <p class="hm-tile-sub">
+      Same hardware (AMD Ryzen 9 7950X3D, Debian 13 bare metal), pinned broker cores, exact-once
+      verification across {data.reps} runs per scenario.
+    </p>
+  </div>
+
+  <div class="hm-bench-rows">
+    {rows.map((row) => (
+      <div class="hm-bench-row">
+        <div class="hm-bench-meta">
+          <strong>{row.label}</strong>
+          <span class="hm-bench-ratio">
+            {row.ratio} {row.lowerIsBetter ? 'lower latency' : 'faster'}
+          </span>
+        </div>
+        <div class="hm-bench-bars">
+          <div class="hm-bar-line">
+            <span>bunqueue</span>
+            <span class="hm-bar-track">
+              <span class="hm-bar-fill is-bq" style={`width: ${row.bqPct}%`}></span>
+            </span>
+            <span class="hm-bar-val">{row.bqText}</span>
+          </div>
+          <div class="hm-bar-line">
+            <span>BullMQ</span>
+            <span class="hm-bar-track">
+              <span class="hm-bar-fill is-bull" style={`width: ${row.bullPct}%`}></span>
+            </span>
+            <span class="hm-bar-val">{row.bullText}</span>
+          </div>
+        </div>
+      </div>
+    ))}
+  </div>
+
+  <div class="hm-tile-foot">
+    <span>
+      {durableRatio
+        ? `Durable mode note: Redis AOF leads 4-worker drain by ${durableRatio}x over single-file SQLite.`
+        : 'In-memory mode shown; durable comparisons included in the full report.'}
+    </span>
+    <a class="hm-link" href="/guide/benchmarks/">Full benchmark report →</a>
+  </div>
+</article>

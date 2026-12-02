@@ -1,0 +1,119 @@
+---
+const modes = [
+  {
+    id: 'memory',
+    label: 'Memory',
+    nodes: ['Bun Process', 'Embedded Engine', ':memory: shards'],
+    code: [
+      "import { Queue, Worker } from 'bunqueue/client';",
+      "const q = new Queue('jobs', { embedded: true });",
+      "new Worker('jobs', async (job) => {",
+      '  return handle(job.data);',
+      '}, { embedded: true });',
+    ].join('\n'),
+    note: 'Zero provisioning. Fastest path for local dev, tests, and ephemeral pipelines.',
+  },
+  {
+    id: 'sqlite',
+    label: 'Embedded SQLite',
+    nodes: ['Bun Process', 'WAL WriteBuffer', './bunqueue.db'],
+    code: [
+      "process.env.DATA_PATH = './bunqueue.db';",
+      "const q = new Queue('orders', { embedded: true });",
+      '// Single SQLite file with WAL mode and optional S3 backups',
+    ].join('\n'),
+    note: 'Crash-safe durability in one file with zero extra processes to monitor.',
+  },
+  {
+    id: 'server',
+    label: 'Server + SQLite',
+    nodes: ['8 SDK Clients', 'TCP :6789 · HTTP :6790', 'bunqueue.db'],
+    code: [
+      'docker run -d -p 6789:6789 -p 6790:6790 \\',
+      '  -v bunqueue-data:/app/data \\',
+      '  ghcr.io/egeominotti/bunqueue:latest',
+    ].join('\n'),
+    note: 'One container or standalone binary serving Node.js, Python, Go, PHP, Rust, and Elixir.',
+  },
+  {
+    id: 'postgres',
+    label: 'Multi-Broker PG 16-19',
+    nodes: ['N Active Brokers', 'LISTEN/NOTIFY + Locks', 'PostgreSQL 16-19'],
+    code: [
+      'DATABASE_URL=postgres://user:pass@pg:5432/bunqueue \\',
+      '  bunqueue start --host 0.0.0.0 --port 6789',
+      '# Scale stateless brokers on shared PostgreSQL',
+    ].join('\n'),
+    note: 'Run active-active brokers and multi-pod Workflow Engines on your existing PostgreSQL.',
+  },
+];
+---
+
+<article class="hm-tile hm-span-7" data-deploy-switcher>
+  <div>
+    <span class="hm-tile-kicker">
+      <i style="background: var(--hm-teal)"></i>
+      Deployment Spectrum
+    </span>
+    <h3>Start in memory. Scale to multi-broker PostgreSQL.</h3>
+    <p class="hm-tile-sub">
+      Keep the exact same Queue, Worker, and Flow API while changing only where state lives.
+    </p>
+  </div>
+
+  <div>
+    <div class="hm-deploy-tabs" role="tablist" aria-label="bunqueue deployment modes">
+      {modes.map((m, i) => (
+        <button
+          type="button"
+          role="tab"
+          class="hm-deploy-tab"
+          aria-selected={i === 0 ? 'true' : 'false'}
+          data-deploy-tab={m.id}
+        >
+          {m.label}
+        </button>
+      ))}
+    </div>
+
+    <div style="margin-top: 0.9rem;">
+      {modes.map((m, i) => (
+        <div class="hm-deploy-panel" hidden={i !== 0} data-deploy-panel={m.id}>
+          <div class="hm-deploy-flow" aria-label={`Topology: ${m.nodes.join(' to ')}`}>
+            <span class="hm-flow-node">{m.nodes[0]}</span>
+            <span class="hm-flow-arrow" aria-hidden="true">→</span>
+            <span class="hm-flow-node">{m.nodes[1]}</span>
+            <span class="hm-flow-arrow" aria-hidden="true">→</span>
+            <span class="hm-flow-node is-store">{m.nodes[2]}</span>
+          </div>
+          <pre class="hm-mini-code"><code>{m.code}</code></pre>
+          <p class="hm-deploy-note">{m.note}</p>
+        </div>
+      ))}
+    </div>
+  </div>
+
+  <div class="hm-tile-foot">
+    <span>Same API across RAM, SQLite WAL, and PostgreSQL 16-19</span>
+    <a class="hm-link" href="/guide/databases/">Storage trade-offs →</a>
+  </div>
+</article>
+
+<script>
+  const deployRoot = document.querySelector<HTMLElement>('[data-deploy-switcher]');
+  if (deployRoot) {
+    const dTabs = Array.from(deployRoot.querySelectorAll<HTMLButtonElement>('[data-deploy-tab]'));
+    const dPanels = Array.from(deployRoot.querySelectorAll<HTMLElement>('[data-deploy-panel]'));
+    const activate = (id: string) => {
+      dTabs.forEach((t) => t.setAttribute('aria-selected', t.dataset.deployTab === id ? 'true' : 'false'));
+      dPanels.forEach((p) => {
+        p.hidden = p.dataset.deployPanel !== id;
+      });
+    };
+    dTabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        if (tab.dataset.deployTab) activate(tab.dataset.deployTab);
+      });
+    });
+  }
+</script>

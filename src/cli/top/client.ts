@@ -19,6 +19,7 @@ import type {
   QueueInspectData,
   TopDataSource,
   TopSnapshot,
+  TopWorkflowBackend,
 } from './types';
 
 export interface TopTcpClientOptions {
@@ -47,8 +48,19 @@ export class TopTcpClient implements TopDataSource {
   private chain: Promise<unknown> = Promise.resolve();
   private closed = false;
 
+  fetchWorkflows?: TopWorkflowBackend['fetchWorkflows'];
+  fetchWorkflowDetail?: TopWorkflowBackend['fetchWorkflowDetail'];
+  signalWorkflow?: TopWorkflowBackend['signalWorkflow'];
+
   constructor(options: TopTcpClientOptions) {
     this.options = options;
+  }
+
+  /** Attach a CLI-only zero-DDL workflow backend to this TCP broker client. */
+  setWorkflowBackend(backend: TopWorkflowBackend): void {
+    this.fetchWorkflows = (limit) => backend.fetchWorkflows(limit);
+    this.fetchWorkflowDetail = (id) => backend.fetchWorkflowDetail(id);
+    this.signalWorkflow = (id, event, payload) => backend.signalWorkflow(id, event, payload);
   }
 
   close(): void {
@@ -68,7 +80,7 @@ export class TopTcpClient implements TopDataSource {
     try {
       current.close();
     } catch {
-      // Socket already closed.
+      /* Socket already closed. */
     }
   }
 
@@ -96,7 +108,7 @@ export class TopTcpClient implements TopDataSource {
       try {
         sock.close();
       } catch {
-        // Socket already closed.
+        /* Socket already closed. */
       }
       throw new Error('Client closed');
     }
@@ -203,22 +215,13 @@ export class TopTcpClient implements TopDataSource {
     const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.floor(limit)) : 200;
     return this.runSerialized(async () => {
       const stats = parseDlqStatsReply(await this.command({ cmd: 'GetDlqStats', queue }));
-      if (stats.total === 0) {
-        return {
-          queue,
-          totalInDlq: 0,
-          analyzed: 0,
-          byReason: stats.byReason,
-          oldestEntry: stats.oldestEntry,
-          newestEntry: stats.newestEntry,
-          clusters: [],
-          loadedAt: Date.now(),
-        };
-      }
       const offset = Math.max(0, stats.total - safeLimit);
-      const records = parseDlqEntries(
-        await this.command({ cmd: 'Dlq', queue, filter: { offset, limit: safeLimit } })
-      );
+      const records =
+        stats.total === 0
+          ? []
+          : parseDlqEntries(
+              await this.command({ cmd: 'Dlq', queue, filter: { offset, limit: safeLimit } })
+            );
       return {
         queue,
         totalInDlq: stats.total,
@@ -226,7 +229,7 @@ export class TopTcpClient implements TopDataSource {
         byReason: stats.byReason,
         oldestEntry: stats.oldestEntry,
         newestEntry: stats.newestEntry,
-        clusters: clusterDlqForTop(records),
+        clusters: records.length === 0 ? [] : clusterDlqForTop(records),
         loadedAt: Date.now(),
       };
     });
@@ -248,6 +251,12 @@ export class TopTcpClient implements TopDataSource {
   pushJob(queue: string, data: unknown): Promise<string> {
     return this.runSerialized(async () => {
       const reply = await this.command({ cmd: 'PUSH', queue, data });
+      return typeof reply.id === 'string' ? reply.id : '';
+    });
+  }
+  pushWorkflowStep(queue: string, name: string, data: Record<string, unknown>): Promise<string> {
+    return this.runSerialized(async () => {
+      const reply = await this.command({ cmd: 'PUSH', queue, name, data, removeOnComplete: true });
       return typeof reply.id === 'string' ? reply.id : '';
     });
   }

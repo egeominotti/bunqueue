@@ -123,9 +123,9 @@ export function renderActivityPane(
 export function renderHelpPane(cols: number, height: number, p: Palette): string[] {
   const rows = [
     `  ${p.accent}${p.bold}Navigation & Views${p.reset}`,
-    `  ${padRight('1..6 / Tab', 22)}Switch: Queues, Workers, Crons, DLQ, Webhooks, Activity`,
+    `  ${padRight('1..7 / Tab', 22)}Switch: Queues, Workers, Crons, DLQ, Webhooks, Activity, Workflows`,
     `  ${padRight('↑↓ / j k / PgUp/Dn', 22)}Move selection (g/G jump top/bottom)`,
-    `  ${padRight('Enter / Esc', 22)}Drill down (Queue -> Job + Logs) / go back`,
+    `  ${padRight('Enter / Esc', 22)}Drill down (Queue/Job or Workflow steps) / go back`,
     `  ${padRight(':  /  s / S', 22)}k9s command palette / live filter / sort queues`,
     `  ${padRight('t / v / + - / Space', 22)}Cycle theme / split preview / speed / freeze polling`,
     '',
@@ -133,6 +133,7 @@ export function renderHelpPane(cols: number, height: number, p: Palette): string
     `  ${padRight('p / l / c / n / D', 22)}Pause/resume, rate limit, concurrency, push job, drain [y/N]`,
     `  ${padRight('d  (then R / A / P)', 22)}DLQ clusters -> canary retry / retry all / purge [y/N]`,
     `  ${padRight('x / m / X (in Job)', 22)}Cancel [y/N] / promote delayed / discard to DLQ [y/N]`,
+    `  ${padRight('s (in Workflows)', 22)}Deliver signal (event or event={json}) to workflow execution`,
     `  ${padRight('e / X (Hooks/Crons)', 22)}Toggle webhook enabled / delete cron or webhook [y/N]`,
     `  ${padRight('M / r / q / Ctrl+C', 22)}Compact memory [y/N] / refresh now / quit cleanly`,
   ];

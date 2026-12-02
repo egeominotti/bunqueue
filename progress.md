@@ -17,6 +17,35 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ### What's Done
 
+- `release-2.9.24` (`in-progress`, branch `release-2.9.24`, working on `main`
+  from `3dd00b0a` per explicit user authorization to release `v2.9.24`, verify
+  live artifacts, and dispatch npm `2.9.24`): Prepared complete `v2.9.24`
+  release (`package.json` `2.9.24`, `docs:api` `BROKEN_DEFINED_IN=0`, pinned
+  Docker tags `2.9.24`, dated `changelog.md` + hand-written `bunqueue-v2-9-24.md`
+  with 0 em dashes), production single-binary installers (`docs/public/install.sh`
+  + `install.ps1` + `vercel.json`, `test/installer-scripts.test.ts` 9/9),
+  full-width dual-theme Mission Control homepage + full docs UX audit (0 broken
+  pages, 0 broken anchors across 392 HTML pages, Chrome Dark/Light/1024/390
+  verified, `bq-changelog.js` UTC today fix), `bunqueue top [7] Workflows` +
+  browser simulator (`test/cli-top-workflows.test.ts` 7/7 incl. real SQLite
+  `Engine` + TCP broker wake-up), `bunqueue doctor --deep`
+  (`test/cli-doctor-deep.test.ts` 6/6 + 5,000-run fast-check unchanged), and
+  Homebrew/Scoop/Winget manifest automation (`scripts/generate-package-manifests.ts`
+  + `.github/workflows/ci.yml` `release` & `publish-homebrew-tap`,
+  `test/package-manifests.test.ts` 3/3 + 58/58 CI workflow suites). Remediated
+  all 9 Skeptic Round 1 findings with regression tests and re-gated frozen tree
+  `3a309575` (`sdk/` + broker core byte-identical to `4dc8e689`): `test:sandbox`
+  PASS (`unit 12209/0/441`, `tcp 553/0`, `embedded 349/0`;
+  `artifacts/test-sandbox/2026-12-02T18-51-00.488Z/summary.md`),
+  `test:sandbox:sdk` PASS on `4dc8e689` (all 6 SDKs PASS, 18/18 SQLite+PG
+  conformance, 18/18 `workerd`, 0 survivors;
+  `artifacts/test-sandbox-sdk/2026-12-02T17-50-27.500Z/summary.md`), and OrbStack
+  Machine gate Ubuntu 24.04.5 + Debian 13 exit 0 on `3a309575` (`unit
+  12340/0/441`, `tcp 553/553`, `embedded 349/349`, `typecheck`/`format`/`tinyfs`
+  PASS, both Machines deleted; `artifacts/machines/20261202T185106Z/manifest.md`).
+  Next: Pre-Commit Release Skeptic Round 2 PASS, commit, Pre-Push Skeptic PASS,
+  push to `main`, watch CI green, prove live artifacts, and dispatch npm `2.9.24`.
+
 - `cli-top-tui` (`in-progress`, branch `cli-top-tui`, working directly on `main`
   from `8ab888ba` per explicit user request): Built zero-dependency live
   terminal dashboard `bunqueue top` (`src/cli/top/`, 29 modules all `<= 294`
@@ -342,6 +371,20 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-12-02 — Release `v2.9.24` preparation, installers, homepage & docs UX audit, `top [7] Workflows`, `doctor --deep`, package manifests (`release-2.9.24`)
+
+- Shipped three additional operator capabilities inside `v2.9.24` alongside the production single-binary installers (`install.sh` POSIX `sh` + `install.ps1` PowerShell + Linux `--systemd` + Sigstore) and redesigned full-width Mission Control homepage:
+  1. `bunqueue top [7] Workflows` (`src/cli/top/{workflowTypes,workflowSource,demoWorkflows,renderWorkflows}.ts` + browser simulator `TopTuiWorkflowsPane.tsx`): zero-DDL SQLite (`--workflow-db`) and PostgreSQL 16-19 (`--workflow-pg` / `--workflow-ns`) execution inspection, step-timeline drill-down with secret scrubbing, and transactional `waitFor` signal wake-up (`s`, `:wf`). Covered by `test/cli-top-workflows.test.ts` (5/5, including real SQLite `Engine` + TCP broker wake-up E2E).
+  2. `bunqueue doctor --deep` (`src/cli/commands/{doctorArgs,doctorChecks,doctorStoreChecks}.ts` + `doctor.ts`): opt-in TCP/TLS+Auth+Ping probe (`--tcp`), read-only SQLite WAL/integrity/disk audit (`--sqlite`), bounded PostgreSQL 16+ schema probe (`--pg`), Linux `systemd` & `bunqueue.env` permission audit (`--systemd`), `--http-port`, and `doctor --help` while preserving 100% of default `evaluateDoctor` behavior. Covered by `test/cli-doctor-deep.test.ts` (5/5) and `test/cli-doctor-logic.test.ts` (5,000 fast-check runs).
+  3. Homebrew (`bunqueue.rb`), Scoop (`bunqueue.json`), and Winget v1.9.0 manifests generated fail-closed from `SHA256SUMS` via `scripts/generate-package-manifests.ts` and wired into `.github/workflows/ci.yml` (`release` attaches `bunqueue.rb` + `bunqueue.json`; non-blocking `publish-homebrew-tap` syncs `egeominotti/homebrew-tap` when `HOMEBREW_TAP_TOKEN` is set). Covered by `test/package-manifests.test.ts` (3/3), `ruby -c` (`Syntax OK`), and all 8 CI workflow suites (58/58).
+- Completed full UX audit across Home and Docs (`392` HTML pages scanned: `0` broken pages, `0` broken anchors after fixing `/guide/workflow/steps/#nested-workflows-subworkflow`; fixed `bq-changelog.js` UTC `yesterday` -> `today` bug; styled shared `.tt-preset-btn` and 2-column compact `.tt-bento` on `/guide/top/` and `/blog/bunqueue-top/`; promoted single-binary installer in `Quick Start` and `Installation`; updated `Header.astro`, `Footer.astro`, and `Production Readiness` checklist; Chrome-verified Dark, Light, `1024px`, and `390px` with Pagefind Search and mobile drawer).
+- Remediated all 9 Pre-Commit Skeptic Round 1 findings (`failSocket` onDrop/onTimeout in `doctorChecks.ts`, `scrubPgError` + `PRAGMA busy_timeout` + `db.close(true)` + guarded `statSync` in `doctorStoreChecks.ts`, `systemctl enable` + `restart` + dynamic env healthcheck + `0755` `$BIN_DIR` + non-symlink guard in `install.sh`, `-TimeoutSec 60` + `..` guard in `install.ps1`, Homebrew `post_install` `(var/"bunqueue").mkpath`, `http.extraheader` + `continue-on-error: true` in `publish-homebrew-tap`, `:dlq` workflow overlay clear, workflow poll error keeping broker `LIVE`, explicit `--workflow-*` precedence & empty-value rejection, `pollActiveDetail` split keeping all `src/cli/top/` modules `<= 296` lines, doc/changelog drift fixes) with dedicated regression tests (`test/cli-doctor-deep.test.ts` 6/6, `test/cli-top-workflows.test.ts` 7/7, `test/installer-scripts.test.ts` 9/9, `test/package-manifests.test.ts` 3/3).
+- All 3 mandatory release gates PASS on the post-remediation frozen tree `3a309575` (`sdk/` + broker core byte-identical to `4dc8e689`):
+  - `bun run test:sandbox` on `3a309575` (`artifacts/test-sandbox/2026-12-02T18-51-00.488Z/summary.md`): `unit 12209/0/441`, `tcp 553/0`, `embedded 349/0`.
+  - `bun run test:sandbox:sdk` on `4dc8e689` (`artifacts/test-sandbox-sdk/2026-12-02T17-50-27.500Z/summary.md`): all 6 SDKs PASS, 18/18 SQLite+PG conformance, 18/18 `workerd`, 0 survivors.
+  - OrbStack Machine gate on `3a309575` (`artifacts/machines/20261202T185106Z/manifest.md`): Ubuntu 24.04.5 + Debian 13 both exit `0` (`unit 12340/0/441`, `tcp 553/553`, `embedded 349/349`, `typecheck`, `format`, `tinyfs 9/0`, both Machines deleted).
+- Next: Pre-Commit Release Skeptic Round 2 PASS, commit, Pre-Push Skeptic PASS, push to `main`, watch CI green, prove live `v2.9.24` artifacts, and dispatch npm `2.9.24`.
 
 ### 2026-12-02 — Live terminal UI (`bunqueue top`), browser homepage simulator, and `/guide/top/` (`cli-top-tui`)
 

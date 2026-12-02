@@ -18,6 +18,7 @@ const VALID_VIEWS: readonly TopView[] = [
   'dlq',
   'webhooks',
   'activity',
+  'workflows',
 ];
 
 function parseBoundedInt(
@@ -68,6 +69,10 @@ export function parseTopArgs(args: string[]): TopCliOptions {
         view: { type: 'string' },
         theme: { type: 'string' },
         limit: { type: 'string' },
+        'workflow-db': { type: 'string' },
+        'workflow-pg': { type: 'string' },
+        'workflow-ns': { type: 'string' },
+        'workflow-queue': { type: 'string' },
       },
       allowPositionals: true,
       strict: true,
@@ -106,6 +111,58 @@ export function parseTopArgs(args: string[]): TopCliOptions {
   if (queueRaw !== undefined && !queue) {
     throw new CommandError('Queue name must not be empty');
   }
+  const wfDbRaw = values['workflow-db'] as string | undefined;
+  const wfPgRaw = values['workflow-pg'] as string | undefined;
+  const wfNsRaw = values['workflow-ns'] as string | undefined;
+  const wfQueueRaw = values['workflow-queue'] as string | undefined;
+  if (wfDbRaw !== undefined && !wfDbRaw.trim()) {
+    throw new CommandError('--workflow-db must not be empty');
+  }
+  if (wfPgRaw !== undefined && !wfPgRaw.trim()) {
+    throw new CommandError('--workflow-pg must not be empty');
+  }
+  if (wfNsRaw !== undefined && !wfNsRaw.trim()) {
+    throw new CommandError('--workflow-ns must not be empty');
+  }
+  if (wfQueueRaw !== undefined && !wfQueueRaw.trim()) {
+    throw new CommandError('--workflow-queue must not be empty');
+  }
+  const explicitDb = wfDbRaw?.trim() || undefined;
+  const explicitPg = wfPgRaw?.trim() || undefined;
+  if (explicitDb && explicitPg) {
+    throw new CommandError(
+      'Cannot configure both --workflow-db (SQLite) and --workflow-pg (PostgreSQL) at the same time'
+    );
+  }
+  const workflowDb =
+    explicitDb ??
+    (explicitPg
+      ? undefined
+      : process.env.BUNQUEUE_WORKFLOW_DB?.trim() ||
+        process.env.BUNQUEUE_MCP_WORKFLOW_DB?.trim() ||
+        undefined);
+  const workflowPg =
+    explicitPg ??
+    (explicitDb
+      ? undefined
+      : process.env.BUNQUEUE_WORKFLOW_POSTGRES_URL?.trim() ||
+        process.env.BUNQUEUE_MCP_WORKFLOW_POSTGRES_URL?.trim() ||
+        undefined);
+  const workflowNs =
+    wfNsRaw?.trim() ||
+    process.env.BUNQUEUE_WORKFLOW_POSTGRES_NAMESPACE?.trim() ||
+    process.env.BUNQUEUE_MCP_WORKFLOW_POSTGRES_NAMESPACE?.trim() ||
+    undefined;
+  const workflowQueue =
+    wfQueueRaw?.trim() ||
+    process.env.BUNQUEUE_WORKFLOW_QUEUE?.trim() ||
+    process.env.BUNQUEUE_MCP_WORKFLOW_QUEUE?.trim() ||
+    undefined;
+  if (workflowDb && workflowPg) {
+    throw new CommandError(
+      'Cannot configure both --workflow-db (SQLite) and --workflow-pg (PostgreSQL) at the same time'
+    );
+  }
 
   return {
     intervalMs,
@@ -115,6 +172,10 @@ export function parseTopArgs(args: string[]): TopCliOptions {
     theme,
     queue,
     dlqLimit,
+    workflowDb,
+    workflowPg,
+    workflowNs,
+    workflowQueue,
   };
 }
 
@@ -128,9 +189,13 @@ Live terminal dashboard (TUI) for monitoring and operating a running bunqueue se
 Options:
   -i, --interval <ms>     Refresh interval in milliseconds (default: 1000, range: 200-60000)
   -q, --queue <name>      Focus or pre-select a queue on startup
-  --view <tab>            Initial view: queues, workers, crons, dlq, webhooks, activity
+  --view <tab>            Initial view: queues, workers, crons, dlq, webhooks, activity, workflows
   --theme <name>          Color theme: cyber, tokyo, amber, mono (default: cyber)
   --limit <n>             Max DLQ entries clustered in DLQ triage (default: 200, max: 1000)
+  --workflow-db <path>    Workflow Engine SQLite dataPath for [7] Workflows (read + signal)
+  --workflow-pg <url>     Workflow Engine PostgreSQL URL for [7] Workflows (read + signal)
+  --workflow-ns <ns>      Workflow PostgreSQL namespace (default: default)
+  --workflow-queue <q>    Workflow Engine step queue name (default: __wf:steps)
   --demo                  Run interactive built-in simulator (no server required)
   --once                  Render one snapshot frame and exit (non-interactive)
   --json                  Output one live snapshot as JSON and exit
@@ -141,16 +206,17 @@ Options:
   --help                  Show this help
 
 Interactive keys:
-  1..6 or Tab/Shift+Tab   Switch views: Queues, Workers, Crons, DLQ, Webhooks, Activity
+  1..7 or Tab/Shift+Tab   Switch views: Queues, Workers, Crons, DLQ, Webhooks, Activity, Workflows
   ↑/↓ or j/k              Move selection (PgUp/PgDn, g/G for top/bottom)
-  Enter / Esc             Drill into queue -> job + logs / go back
+  Enter / Esc             Drill into queue/job or workflow execution / go back
   p / l / c / n / D       Pause, rate-limit, concurrency, quick push, drain [y/N]
   d                       Open DLQ triage clusters for selected queue
   R / A / P (in DLQ)      Canary retry / retry all / purge DLQ [y/N]
   x / m / X (in Job)      Cancel / promote delayed / discard job to DLQ [y/N]
+  s (in Workflows)        Deliver workflow signal (event or event={json})
   e / X (Webhooks/Crons)  Toggle webhook enabled / delete cron or webhook [y/N]
   M                       Compact broker memory [y/N]
-  :                       Open k9s-style command palette (:dlq, :theme, :pause, :compact)
+  :                       Open k9s-style command palette (:dlq, :workflows, :theme, :pause)
   / / s / S               Live filter / cycle queue sort / reverse sort
   t / v / +/- / Space     Cycle theme / toggle split preview / speed / freeze polling
   r / ? / q / Ctrl+C      Refresh now / help overlay / quit cleanly

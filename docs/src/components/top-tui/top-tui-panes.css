@@ -31,39 +31,57 @@
   -webkit-overflow-scrolling: touch;
 }
 
-.tt-table {
-  width: 100%;
-  border-collapse: collapse;
+.tt-window table.tt-table {
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  border-collapse: collapse !important;
+  table-layout: auto !important;
+  display: table !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  overflow: visible !important;
   font-size: 0.76rem;
 }
 
-.tt-table th,
-.tt-table td {
-  padding: 5px 8px;
+.tt-window .tt-table th,
+.tt-window .tt-table td {
+  padding: 5px 8px !important;
   text-align: left;
-  white-space: nowrap;
-  border: 0;
+  vertical-align: middle !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+  background: transparent !important;
+  color: var(--tt-text);
+  word-wrap: normal !important;
 }
 
-.tt-table thead th {
-  color: var(--tt-gray);
-  font-weight: 600;
-  font-size: 0.71rem;
-  letter-spacing: 0.03em;
-  border-bottom: 1px solid color-mix(in srgb, var(--tt-border) 55%, transparent);
+.tt-window .tt-table thead th {
+  color: var(--tt-gray) !important;
+  font-weight: 600 !important;
+  font-size: 0.71rem !important;
+  letter-spacing: 0.03em !important;
+  text-transform: uppercase !important;
+  border-bottom: 1px solid color-mix(in srgb, var(--tt-border) 55%, transparent) !important;
 }
 
-.tt-table tbody tr {
+.tt-window .tt-table tbody tr {
   cursor: pointer;
 }
 
-.tt-table tbody tr:hover {
-  background: color-mix(in srgb, var(--tt-row-sel) 55%, transparent);
+.tt-window .tt-table tbody tr:hover {
+  background: color-mix(in srgb, var(--tt-row-sel) 55%, transparent) !important;
 }
 
-.tt-table tbody tr.tt-selected,
+.tt-window .tt-table tbody tr.tt-selected,
 .tt-selected {
-  background: var(--tt-row-sel);
+  background: var(--tt-row-sel) !important;
+}
+
+.tt-window .tt-table .tt-num {
+  text-align: right !important;
+  font-variant-numeric: tabular-nums;
 }
 
 .tt-col-ptr {
@@ -177,19 +195,20 @@
   font-size: 0.73rem;
 }
 
-.tt-payload,
+.tt-window pre.tt-payload,
 .tt-logs {
   margin: 0;
   padding: 8px 10px;
-  border: 1px solid var(--tt-border);
-  border-radius: 6px;
-  background: var(--tt-surface);
-  color: var(--tt-text);
+  border: 1px solid var(--tt-border) !important;
+  border-radius: 6px !important;
+  background: var(--tt-surface) !important;
+  box-shadow: none !important;
+  color: var(--tt-text) !important;
   font: inherit;
   font-size: 0.72rem;
 }
 
-.tt-payload {
+.tt-window pre.tt-payload {
   overflow-x: auto;
 }
 

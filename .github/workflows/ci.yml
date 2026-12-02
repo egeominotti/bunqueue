@@ -960,6 +960,10 @@ jobs:
         with:
           ref: ${{ needs.version-gate.outputs.source_sha }}
 
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
       - name: Resolve version
         id: version
         env:
@@ -1006,6 +1010,25 @@ jobs:
           sha256sum bunqueue-* > SHA256SUMS
           ls -la
 
+      - name: Generate package manager manifests
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          bun scripts/generate-package-manifests.ts \
+            --version "$VERSION" \
+            --checksums release/SHA256SUMS \
+            --out release/manifests \
+            --repo "$REPO"
+
+      - name: Upload Homebrew formula artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: homebrew-formula
+          path: release/manifests/homebrew/bunqueue.rb
+          if-no-files-found: error
+          retention-days: 7
+
       # Build provenance (SLSA) for every published archive, bound to its
       # SHA-256 digest.
       - name: Attest the release archives
@@ -1039,10 +1062,22 @@ jobs:
             release/bunqueue-windows-x64.zip
             release/bunqueue-windows-arm64.zip
             release/SHA256SUMS
+            release/manifests/homebrew/bunqueue.rb
+            release/manifests/scoop/bunqueue.json
           body: |
             ### [Read bunqueue v${{ steps.version.outputs.version }}'s release notes on the blog](https://bunqueue.dev/blog/${{ steps.version.outputs.post }}/)
 
             ## Installation
+
+            ### One-line Installer (macOS / Linux / Windows)
+
+            ```bash
+            curl -fsSL https://bunqueue.dev/install.sh | sh
+            ```
+
+            ```powershell
+            irm https://bunqueue.dev/install.ps1 | iex
+            ```
 
             ### Docker (recommended)
 
@@ -1080,3 +1115,44 @@ jobs:
             chmod +x bunqueue-linux-x64
             ./bunqueue-linux-x64
             ```
+
+  # Optional non-blocking Homebrew tap update (never blocks release or npm)
+  publish-homebrew-tap:
+    name: Update Homebrew Tap
+    runs-on: ubuntu-latest
+    needs: [version-gate, release]
+    if: needs.release.result == 'success'
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - name: Download generated Homebrew formula
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: homebrew-formula
+          path: formula/
+
+      - name: Sync Formula/bunqueue.rb to egeominotti/homebrew-tap
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ needs.version-gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TAP_TOKEN" ]; then
+            echo "::notice::HOMEBREW_TAP_TOKEN secret is not configured; skipping automatic tap push (bunqueue.rb is attached to the GitHub Release)."
+            exit 0
+          fi
+          AUTH_HEADER="Authorization: Basic $(printf 'x-access-token:%s' "$TAP_TOKEN" | base64 | tr -d '\n')"
+          git -c http.extraheader="$AUTH_HEADER" clone "https://github.com/egeominotti/homebrew-tap.git" tap
+          mkdir -p tap/Formula
+          cp formula/bunqueue.rb tap/Formula/bunqueue.rb
+          cd tap
+          if git diff --quiet -- Formula/bunqueue.rb && [ -z "$(git ls-files --others --exclude-standard -- Formula/bunqueue.rb)" ]; then
+            echo "Formula/bunqueue.rb is already up to date for v${VERSION}"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/bunqueue.rb
+          git commit -m "bunqueue ${VERSION}"
+          git -c http.extraheader="$AUTH_HEADER" push origin HEAD

@@ -2,6 +2,7 @@
 
 import { buildDemoJobDetail, buildDemoQueueDetail } from './demoDetails';
 import { seedDemoCrons, seedDemoQueues, seedDemoWebhooks } from './demoSeed';
+import { createDemoWorkflowController } from './demoWorkflows';
 import { clusterDlqForTop } from './dlqCluster';
 import type {
   DlqTriageSummary,
@@ -28,6 +29,7 @@ export function createDemoDataSource(serverVersion = 'demo'): TopDataSource {
   const queues = seedDemoQueues(bootNow);
   let crons = seedDemoCrons(bootNow);
   let webhooks = seedDemoWebhooks(bootNow);
+  const workflows = createDemoWorkflowController(bootNow);
 
   const findDlq = (jobId: string): { queue: string; record: RawDlqRecord } | null => {
     for (const [queue, q] of queues) {
@@ -274,6 +276,15 @@ export function createDemoDataSource(serverVersion = 'demo'): TopDataSource {
     },
     async deleteCron(name: string) {
       crons = crons.filter((c) => c.name !== name);
+    },
+    async fetchWorkflows(limit: number) {
+      return workflows.fetchWorkflows(limit);
+    },
+    async fetchWorkflowDetail(executionId: string) {
+      return workflows.fetchWorkflowDetail(executionId);
+    },
+    async signalWorkflow(executionId: string, event: string, payload?: unknown) {
+      return workflows.signalWorkflow(executionId, event, payload);
     },
     async compactMemory() {
       heapUsed = Math.max(20, heapUsed - 12);

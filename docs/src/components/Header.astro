@@ -17,12 +17,12 @@ import ThemeSelect from 'virtual:starlight/components/ThemeSelect';
 const shouldRenderSearch =
 	config.pagefind || config.components.Search !== '@astrojs/starlight/components/Search.astro';
 
-// Four destinations people come for. vs BullMQ and the simulator live in the sidebar
-// and the footer; llms.txt, which is for AI tools, lives in the footer.
+// Five high-intent destinations across docs, live operations, learning, AI agents, and releases.
 const navLinks = [
+	{ label: 'Docs', href: '/guide/introduction/' },
+	{ label: 'Terminal UI', href: '/guide/top/' },
 	{ label: 'Academy', href: '/academy/' },
 	{ label: 'AI Agents', href: '/guide/mcp/' },
-	{ label: 'Dashboard', href: '/guide/dashboard/' },
 	{ label: 'Blog', href: '/blog/' },
 ];
 

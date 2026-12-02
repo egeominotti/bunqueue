@@ -3,7 +3,8 @@
 import { stdoutColorEnabled } from '../shared/colorSupport';
 import { executeCommand } from './client';
 import { executeBackupCommand, isBackupCommand } from './commands/backup';
-import { formatDoctorText, runDoctor } from './commands/doctor';
+import { runDoctorCommand } from './commands/doctor';
+import { renderDoctorHelp } from './commands/doctorArgs';
 import { runServer } from './commands/server';
 import { runHealthcheck } from './commands/healthcheck';
 import { renderTopHelp } from './top/args';
@@ -35,6 +36,7 @@ function helpFor(command: string | undefined, color: boolean): string {
   if (command === 'start') return renderServerHelp();
   if (command === 'push') return renderPushHelp();
   if (command === 'cron') return renderCronAddHelp();
+  if (command === 'doctor') return renderDoctorHelp();
   if (command === 'top') return renderTopHelp();
   return renderHelp(color);
 }
@@ -67,15 +69,7 @@ async function executeLocalCommand(
   }
 
   if (command === 'doctor') {
-    const report = await runDoctor(host, port + 1);
-    finish(
-      {
-        exitCode: report.exitCode,
-        json: { ok: report.exitCode === 0, ...report },
-        text: formatDoctorText(report),
-      },
-      json
-    );
+    process.exit(await runDoctorCommand(args, options));
   }
 
   if (!isBackupCommand(command)) return false;

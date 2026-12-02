@@ -1,0 +1,226 @@
+/* Section 3: Production-Grade Installer Deck (`#installer`). */
+
+.hm-inst-section {
+  background:
+    radial-gradient(56% 52% at 86% 24%, color-mix(in srgb, var(--hm-indigo) 10%, transparent), transparent 72%);
+}
+
+.hm-inst-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  gap: 1.5rem;
+  align-items: stretch;
+}
+
+.hm-inst-card,
+.hm-inst-term {
+  border-radius: 16px;
+  border: 1px solid var(--hm-line-strong);
+  background: var(--hm-surface);
+  box-shadow: var(--hm-shadow);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.hm-inst-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  padding: 0.72rem 0.95rem;
+  border-bottom: 1px solid var(--hm-line);
+  background: var(--hm-surface-2);
+}
+
+.hm-inst-tab {
+  min-height: 36px;
+  padding: 0 0.88rem;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--hm-muted);
+  font-family: var(--hm-mono);
+  font-size: 0.86rem;
+  font-weight: 620;
+  cursor: pointer;
+}
+
+.hm-inst-tab:hover {
+  color: var(--hm-ink);
+}
+
+.hm-inst-tab[aria-selected='true'] {
+  color: var(--hm-ink);
+  background: var(--hm-accent-soft);
+  border-color: color-mix(in srgb, var(--hm-accent) 45%, transparent);
+}
+
+.hm-inst-body {
+  padding: 1.5rem 1.65rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+  flex: 1;
+}
+
+.hm-inst-panel[hidden] {
+  display: none;
+}
+
+.hm-inst-cmdbox {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.75rem 0.8rem 0.75rem 1.05rem;
+  border-radius: 12px;
+  border: 1px solid var(--hm-line-strong);
+  background: var(--hm-code-bg);
+}
+
+.hm-inst-cmdbox code {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  white-space: nowrap;
+  font-family: var(--hm-mono);
+  font-size: 0.92rem;
+  color: var(--hm-ink);
+  scrollbar-width: none;
+}
+
+.hm-inst-cmdbox code::-webkit-scrollbar {
+  display: none;
+}
+
+.hm-inst-copy {
+  flex-shrink: 0;
+  min-height: 36px;
+  padding: 0 0.9rem;
+  border-radius: 8px;
+  border: 1px solid var(--hm-line-strong);
+  background: var(--hm-surface-2);
+  color: var(--hm-ink);
+  font-family: var(--hm-sans);
+  font-size: 0.86rem;
+  font-weight: 640;
+  cursor: pointer;
+}
+
+.hm-inst-copy:hover {
+  border-color: var(--hm-accent);
+}
+
+.hm-inst-copy.is-copied {
+  border-color: var(--hm-teal);
+  color: var(--hm-teal);
+}
+
+.hm-inst-desc {
+  margin: 0.85rem 0 0;
+  font-size: 1rem;
+  line-height: 1.6;
+  color: var(--hm-muted);
+}
+
+.hm-inst-checks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.65rem 1rem;
+  margin-top: auto;
+  padding-top: 1.1rem;
+  border-top: 1px solid var(--hm-line);
+}
+
+.hm-inst-check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-family: var(--hm-mono);
+  font-size: 0.86rem;
+  color: var(--hm-ink-2);
+}
+
+.hm-inst-check span {
+  color: var(--hm-teal);
+  font-weight: 700;
+}
+
+/* Right terminal output preview — always-dark terminal chrome for contrast in both themes */
+.hm-inst-term {
+  background: #0b0d14;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.hm-inst-termbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.75rem 1.1rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: #121521;
+  font-family: var(--hm-mono);
+  font-size: 0.84rem;
+  color: #9ba3b8;
+}
+
+.hm-inst-dots {
+  display: inline-flex;
+  gap: 7px;
+}
+
+.hm-inst-dots i {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+}
+
+.hm-inst-dots i.is-red { background: #ff5f56; }
+.hm-inst-dots i.is-yellow { background: #ffbd2e; }
+.hm-inst-dots i.is-green { background: #27c93f; }
+
+:is(:root, :root[data-theme]) .bq-home pre.hm-inst-pre {
+  margin: 0 !important;
+  padding: 1.35rem 1.5rem !important;
+  flex: 1;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: #0b0d14 !important;
+  box-shadow: none !important;
+  font-family: var(--hm-mono);
+  font-size: 0.9rem;
+  line-height: 1.72;
+  color: #e2e8f0 !important;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-x: hidden;
+}
+
+:is(:root, :root[data-theme]) .bq-home pre.hm-inst-pre code {
+  color: inherit !important;
+  font-size: inherit !important;
+  line-height: inherit !important;
+}
+
+.hm-t-ok {
+  color: #5eead4;
+}
+
+.hm-t-info {
+  color: #f472b6;
+}
+
+.hm-t-dim {
+  color: #8b93a7;
+}
+
+@media (max-width: 920px) {
+  .hm-inst-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 520px) {
+  .hm-inst-checks {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

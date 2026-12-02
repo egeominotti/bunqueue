@@ -1,0 +1,124 @@
+---
+import '../../styles/home-v2-footer.css';
+
+const guarantees = [
+  {
+    label: 'License',
+    title: '100% MIT Open Source',
+    body: 'Server, embedded engine, Workflow Engine, CLI TUI, MCP server, and all 6 SDKs.',
+  },
+  {
+    label: 'Infrastructure',
+    title: 'Zero Redis Required',
+    body: 'Eliminate managed Redis bills, Lua script limits, and cluster failover headaches.',
+  },
+  {
+    label: 'Distribution',
+    title: '8 Standalone Binaries',
+    body: 'Linux glibc/musl, macOS, Windows plus Alpine, Debian, Slim, and Distroless Docker.',
+  },
+  {
+    label: 'Supply Chain',
+    title: 'Signed Releases & SBOM',
+    body: 'SHA256SUMS, CycloneDX SBOMs, Sigstore attestations, and OIDC npm provenance.',
+  },
+];
+
+// Public repositories importing bunqueue in source (GitHub API snapshot 2026-10-01).
+const projects = [
+  {
+    repo: 'context-labs/HALO',
+    stars: 1180,
+    summary: 'Hierarchical Agent Loop Optimizer.',
+    usage: 'Runs Langfuse, Phoenix, file imports, and HALO analysis tasks as bunqueue jobs.',
+  },
+  {
+    repo: 'MagicCube/agentara',
+    stars: 515,
+    summary: '24/7 personal assistant on Claude Code and Codex.',
+    usage: 'Dispatches per-session serial agent jobs and recurring cron schedules.',
+  },
+  {
+    repo: 'dosco/aithy',
+    stars: 107,
+    summary: 'Local-first personal AI agent.',
+    usage: 'Embedded queues for agent dispatch, memory consolidation, and automations.',
+  },
+  {
+    repo: 'phuctm97/openkitten',
+    stars: 34,
+    summary: 'Telegram-first AI agent.',
+    usage: 'Schedules recurring jobs and exposes queue inspection through MCP tools.',
+  },
+];
+
+const formatStars = (stars: number) =>
+  stars >= 1000 ? `${Math.floor(stars / 100) / 10}k` : String(stars);
+---
+
+<section class="hm-section" aria-labelledby="trust-title">
+  <div class="hm-container">
+    <div class="hm-specs-bar" role="list" aria-label="Production guarantees">
+      {guarantees.map((item) => (
+        <div class="hm-spec-cell" role="listitem">
+          <span class="hm-spec-label">{item.label}</span>
+          <strong>{item.title}</strong>
+          <p>{item.body}</p>
+        </div>
+      ))}
+    </div>
+
+    <div class="hm-section-head">
+      <div>
+        <span class="hm-eyebrow">
+          <span class="hm-eyebrow-dot" aria-hidden="true"></span>
+          05 · In The Open
+        </span>
+        <h2 id="trust-title">Already running in open-source stacks.</h2>
+        <p>Public repositories using bunqueue for background workers, agent loops, and crons.</p>
+      </div>
+      <a class="hm-link" href="https://github.com/egeominotti/bunqueue/network/dependents">
+        All public dependents on GitHub ↗
+      </a>
+    </div>
+
+    <ul class="hm-adopters-grid" role="list">
+      {projects.map(({ repo, stars, summary, usage }) => (
+        <li class="hm-adopter-card">
+          <div class="hm-adopter-top">
+            <a class="hm-adopter-repo" href={`https://github.com/${repo}`}>
+              <span>{repo.split('/')[0]}/</span>{repo.split('/')[1]}
+            </a>
+            <span class="hm-adopter-stars" title={`${stars.toLocaleString('en-US')} GitHub stars`}>
+              <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                <path
+                  fill="currentColor"
+                  d="M8 .25a.75.75 0 0 1 .673.418l1.882 3.815 4.21.612a.75.75 0 0 1 .416 1.279l-3.046 2.97.719 4.192a.751.751 0 0 1-1.088.791L8 12.347l-3.766 1.98a.75.75 0 0 1-1.088-.79l.72-4.194L.818 6.374a.75.75 0 0 1 .416-1.28l4.21-.611L7.327.668A.75.75 0 0 1 8 .25Z"
+                />
+              </svg>
+              {formatStars(stars)}
+              <span class="hm-sr-only"> GitHub stars</span>
+            </span>
+          </div>
+          <p class="hm-adopter-summary">{summary}</p>
+          <p class="hm-adopter-usage">{usage}</p>
+        </li>
+      ))}
+    </ul>
+
+    <div class="hm-cta-band">
+      <div>
+        <h2>Drop Redis. Ship your queue today.</h2>
+        <p>
+          Start embedded in one file, launch the standalone server in Docker, or test
+          <code>bunx bunqueue top --demo</code> right now.
+        </p>
+      </div>
+      <div class="hm-cta-actions">
+        <a class="hm-btn-primary" href="/guide/quickstart/">Read the Quickstart →</a>
+        <a class="hm-btn-secondary" href="/guide/top/">Terminal UI Guide</a>
+        <a class="hm-btn-secondary" href="/guide/workflow/">Workflow Engine</a>
+      </div>
+    </div>
+  </div>
+</section>

@@ -1,0 +1,48 @@
+---
+import '../../styles/home-v2-bento.css';
+import '../../styles/home-v2-bento-bench.css';
+import HomeBentoBench from './HomeBentoBench.astro';
+import HomeBentoDeploy from './HomeBentoDeploy.astro';
+import HomeBentoPolyglot from './HomeBentoPolyglot.astro';
+import HomeBentoWorkflow from './HomeBentoWorkflow.astro';
+---
+
+<section class="hm-section" id="architecture" aria-labelledby="bento-title">
+  <div class="hm-container">
+    <div class="hm-section-head">
+      <div>
+        <span class="hm-eyebrow">
+          <span class="hm-eyebrow-dot" aria-hidden="true"></span>
+          02 · Architecture
+        </span>
+        <h2 id="bento-title">One engine. Every layer included.</h2>
+        <p>
+          Priority queues, delayed jobs, cron schedulers, rate limits, DLQ auto-retry, parent-child
+          flows, durable sagas, and MCP tools with zero external message broker to run.
+        </p>
+      </div>
+      <a class="hm-link" href="/guide/comparison/">Compare with BullMQ &amp; Temporal →</a>
+    </div>
+
+    <div class="hm-bento-grid" data-bento-grid>
+      <HomeBentoDeploy />
+      <HomeBentoWorkflow />
+      <HomeBentoPolyglot />
+      <HomeBentoBench />
+    </div>
+  </div>
+</section>
+
+<script>
+  const grid = document.querySelector<HTMLElement>('[data-bento-grid]');
+  if (grid && window.matchMedia('(pointer: fine)').matches) {
+    const tiles = Array.from(grid.querySelectorAll<HTMLElement>('.hm-tile'));
+    tiles.forEach((tile) => {
+      tile.addEventListener('pointermove', (e) => {
+        const rect = tile.getBoundingClientRect();
+        tile.style.setProperty('--mx', `${Math.round(e.clientX - rect.left)}px`);
+        tile.style.setProperty('--my', `${Math.round(e.clientY - rect.top)}px`);
+      });
+    });
+  }
+</script>

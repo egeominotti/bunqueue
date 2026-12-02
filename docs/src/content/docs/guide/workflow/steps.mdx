@@ -133,7 +133,7 @@ const flow = new Workflow<{ tier: string }>('support-ticket')
 The selected path is persisted in `execution.decisions` before any path effect runs, so recovery never re-evaluates a non-deterministic branch condition. Returning an undeclared path fails explicitly, and declaring duplicate path names throws at build time.
 
 :::caution[Inline blocks accept `.step()` nodes only]
-`.path()`, `.parallel()`, `.doUntil()`, and `.doWhile()` execute inline inside one node job and reject non-step nodes (such as `waitFor`, `sleep`, or nested `branch`) at build time rather than silently dropping them. Compose richer sub-graphs with [`.subWorkflow()`](/guide/workflow/rollback/#nested-workflows).
+`.path()`, `.parallel()`, `.doUntil()`, and `.doWhile()` execute inline inside one node job and reject non-step nodes (such as `waitFor`, `sleep`, or nested `branch`) at build time rather than silently dropping them. Compose richer sub-graphs with [`.subWorkflow()`](/guide/workflow/rollback/#nested-workflows-subworkflow).
 :::
 
 ## Parallel steps

@@ -10,39 +10,29 @@ import {
   visibleDlqClusters,
   visibleQueues,
   visibleWebhooks,
+  visibleWorkflows,
 } from './selectors';
-import type { KeyEvent, TopState } from './types';
+import type { KeyEvent, TopAction, TopState } from './types';
 
 const PAGE_STEP = 10;
+
+function confirmAction(state: TopState, message: string, action: TopAction): ReduceResult {
+  return { state: { ...state, confirm: { message, action } }, action: null };
+}
 
 export function handleJobInspectKey(state: TopState, key: KeyEvent): ReduceResult | null {
   const jobId = state.inspectJobId;
   if (!jobId || key.name !== 'char') return null;
   const displayId = safeLabel(jobId);
   if (key.char === 'x') {
-    return {
-      state: {
-        ...state,
-        confirm: {
-          message: `Cancel job "${displayId}"? [y/N]`,
-          action: { type: 'cancel-job', jobId },
-        },
-      },
-      action: null,
-    };
+    return confirmAction(state, `Cancel job "${displayId}"? [y/N]`, { type: 'cancel-job', jobId });
   }
   if (key.char === 'm') return { state, action: { type: 'promote-job', jobId } };
   if (key.char === 'X') {
-    return {
-      state: {
-        ...state,
-        confirm: {
-          message: `Discard job "${displayId}" to DLQ? [y/N]`,
-          action: { type: 'discard-job', jobId },
-        },
-      },
-      action: null,
-    };
+    return confirmAction(state, `Discard job "${displayId}" to DLQ? [y/N]`, {
+      type: 'discard-job',
+      jobId,
+    });
   }
   return null;
 }
@@ -156,16 +146,10 @@ export function handleQueueKey(state: TopState, key: KeyEvent): ReduceResult | n
     };
   }
   if (key.char === 'D') {
-    return {
-      state: {
-        ...state,
-        confirm: {
-          message: `Drain ALL waiting jobs in "${displayTarget}"? [y/N]`,
-          action: { type: 'drain-queue', queue: target },
-        },
-      },
-      action: null,
-    };
+    return confirmAction(state, `Drain ALL waiting jobs in "${displayTarget}"? [y/N]`, {
+      type: 'drain-queue',
+      queue: target,
+    });
   }
   return null;
 }
@@ -185,40 +169,25 @@ export function handleViewActionKey(state: TopState, key: KeyEvent): ReduceResul
     }
     if (key.name === 'char' && key.char === 'R' && cluster?.sampleJobIds[0]) {
       const jobId = cluster.sampleJobIds[0];
-      return {
-        state: {
-          ...state,
-          confirm: {
-            message: `Retry canary DLQ job "${safeLabel(jobId)}" in "${displayQueue}"? [y/N]`,
-            action: { type: 'retry-dlq-job', queue: state.dlqQueue, jobId },
-          },
-        },
-        action: null,
-      };
+      return confirmAction(
+        state,
+        `Retry canary DLQ job "${safeLabel(jobId)}" in "${displayQueue}"? [y/N]`,
+        { type: 'retry-dlq-job', queue: state.dlqQueue, jobId }
+      );
     }
     if (key.name === 'char' && key.char === 'A' && triage.totalInDlq > 0) {
-      return {
-        state: {
-          ...state,
-          confirm: {
-            message: `Retry ALL ${triage.totalInDlq} DLQ jobs in "${displayQueue}"? [y/N]`,
-            action: { type: 'retry-dlq-all', queue: state.dlqQueue },
-          },
-        },
-        action: null,
-      };
+      return confirmAction(
+        state,
+        `Retry ALL ${triage.totalInDlq} DLQ jobs in "${displayQueue}"? [y/N]`,
+        { type: 'retry-dlq-all', queue: state.dlqQueue }
+      );
     }
     if (key.name === 'char' && key.char === 'P' && triage.totalInDlq > 0) {
-      return {
-        state: {
-          ...state,
-          confirm: {
-            message: `PERMANENTLY PURGE all ${triage.totalInDlq} DLQ jobs in "${displayQueue}"? [y/N]`,
-            action: { type: 'purge-dlq', queue: state.dlqQueue },
-          },
-        },
-        action: null,
-      };
+      return confirmAction(
+        state,
+        `PERMANENTLY PURGE all ${triage.totalInDlq} DLQ jobs in "${displayQueue}"? [y/N]`,
+        { type: 'purge-dlq', queue: state.dlqQueue }
+      );
     }
   }
   if (state.view === 'webhooks' && key.name === 'char') {
@@ -227,27 +196,43 @@ export function handleViewActionKey(state: TopState, key: KeyEvent): ReduceResul
       return { state, action: { type: 'toggle-webhook', id: wh.id, enabled: !wh.enabled } };
     }
     if (wh && key.char === 'X') {
-      return {
-        state: {
-          ...state,
-          confirm: {
-            message: `Remove webhook "${safeLabel(wh.id)}"? [y/N]`,
-            action: { type: 'remove-webhook', id: wh.id },
-          },
-        },
-        action: null,
-      };
+      return confirmAction(state, `Remove webhook "${safeLabel(wh.id)}"? [y/N]`, {
+        type: 'remove-webhook',
+        id: wh.id,
+      });
     }
   }
   if (state.view === 'crons' && key.name === 'char' && key.char === 'X') {
     const cron = visibleCrons(state)[state.selectedIndex];
     if (cron) {
+      return confirmAction(state, `Delete cron "${safeLabel(cron.name)}"? [y/N]`, {
+        type: 'delete-cron',
+        name: cron.name,
+      });
+    }
+  }
+  if (state.view === 'workflows') {
+    const wf = state.inspectWorkflowId
+      ? (state.inspectWorkflowData?.execution ??
+        visibleWorkflows(state).find((r) => r.id === state.inspectWorkflowId))
+      : visibleWorkflows(state)[state.selectedIndex];
+    if (!wf) return null;
+    if (!state.inspectWorkflowId && key.name === 'enter') {
+      return {
+        state: { ...state, inspectWorkflowId: wf.id, inspectWorkflowData: null },
+        action: { type: 'inspect-workflow', executionId: wf.id },
+      };
+    }
+    if (key.name === 'char' && key.char === 's') {
+      const prefill = wf.waitEvent ? `${wf.waitEvent}={}` : '';
       return {
         state: {
           ...state,
-          confirm: {
-            message: `Delete cron "${safeLabel(cron.name)}"? [y/N]`,
-            action: { type: 'delete-cron', name: cron.name },
+          inputPrompt: {
+            kind: 'signal-workflow',
+            label: `Signal "${safeLabel(wf.id)}" (event or event={json})`,
+            value: prefill,
+            executionId: wf.id,
           },
         },
         action: null,

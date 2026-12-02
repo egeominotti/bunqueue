@@ -97,7 +97,7 @@ MONITORING:
   healthcheck [url]               HTTP container probe (defaults to HTTP_PORT)
   ping                            Check TCP connectivity
   version                         Show client and server version
-  doctor                          Run diagnostics (version, health, queues)
+  doctor [options]                Run diagnostics (--deep, --tcp, --sqlite, --pg, --systemd)
   top [options]                   Live terminal dashboard (TUI)
 
 BACKUP (S3):

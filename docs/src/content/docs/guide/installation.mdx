@@ -20,6 +20,59 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 The [Quick Start](/guide/quickstart/) installs bunqueue, starts the server if your language needs it, and runs a first job in about a minute. This page lists every install option.
 :::
 
+## Single binary (no Bun required)
+
+Install the verified standalone `bunqueue` executable (broker + CLI + `bunqueue top` + `bunqueue doctor`) with zero runtime prerequisites. Every download verifies `SHA256SUMS` fail-closed, guards archive extraction, smoke-tests `--version`, and swaps atomically with automatic rollback:
+
+<Tabs syncKey="installer-os">
+<TabItem label="macOS & Linux">
+
+```bash
+curl -fsSL https://bunqueue.dev/install.sh | sh
+```
+
+Auto-detects macOS arm64/x64 (including Rosetta 2) and Linux glibc or musl/Alpine (`apk add --no-cache libgcc libstdc++` on minimal Alpine containers).
+
+</TabItem>
+<TabItem label="Linux systemd">
+
+```bash
+curl -fsSL https://bunqueue.dev/install.sh | sudo sh -s -- --systemd
+```
+
+Provisions a dedicated `bunqueue` user, `/var/lib/bunqueue` (`0750`), `/etc/bunqueue/bunqueue.env` (`0640`, generated 32-byte `AUTH_TOKENS` preserved across upgrades), a hardened `bunqueue.service` unit (`ProtectSystem=strict`, `NoNewPrivileges=true`), and a live `bunqueue healthcheck`.
+
+</TabItem>
+<TabItem label="Windows (PowerShell)">
+
+```powershell
+irm https://bunqueue.dev/install.ps1 | iex
+```
+
+Works in Windows PowerShell 5.1+ and PowerShell 7+, enforcing TLS 1.2, `SHA256SUMS` verification, zip-slip guards, atomic swap, and idempotent user `PATH` registration.
+
+</TabItem>
+<TabItem label="Sigstore + Pin">
+
+```bash
+curl -fsSL https://bunqueue.dev/install.sh | sh -s -- --version 2.9.24 --verify-attestation
+```
+
+Pins an immutable release tag and verifies GitHub Sigstore SLSA build provenance (`gh attestation verify`) before extracting.
+
+</TabItem>
+</Tabs>
+
+Key flags (`install.sh` / `install.ps1`): `--version` (`-Version`), `--bin-dir` (`-InstallDir`), `--no-modify-path` (`-NoModifyPath`), `--verify-attestation` (`-VerifyAttestation`), `--systemd` (Linux only), `--uninstall` (`-Uninstall`), and `--dry-run` (`-DryRun`).
+
+### Package manager manifests (Homebrew, Scoop, Winget)
+
+Every GitHub Release starting with `v2.9.24` attaches deterministic, checksum-verified package manager manifests generated from `SHA256SUMS` (`scripts/generate-package-manifests.ts`):
+
+- **Homebrew (`bunqueue.rb`)**: multi-platform macOS (`arm64`/`x64`) and Linux (`arm64`/`x64`) formula with a `service` block (`brew services start bunqueue`).
+- **Scoop (`bunqueue.json`)**: Windows `64bit` and `arm64` portable manifest with `SHA256SUMS` autoupdate.
+- **Winget (`egeominotti.bunqueue*.yaml`)**: Winget v1.9.0 portable-zip manifest set for `x64` and `arm64`.
+
 ## Requirements
 
 - The `bunqueue` server and embedded runtime require [Bun](https://bun.sh)
@@ -251,7 +304,7 @@ images under the same tag; Docker selects the appropriate architecture.
 docker run -d --name bunqueue \
   -p 6789:6789 -p 6790:6790 \
   -v bunqueue-data:/app/data \
-  egeominotti/bunqueue:2.9.23
+  egeominotti/bunqueue:2.9.24
 
 curl http://localhost:6790/health
 ```
@@ -260,21 +313,19 @@ Four base-image variants are published on both registries with identical server 
 
 | Variant | Version tag | Moving tag | Runtime base |
 |---|---|---|---|
-| Alpine (default) | `2.9.23-alpine` | `alpine`, `latest` | Alpine 3.22, musl |
-| Debian | `2.9.23-debian` | `debian` | Debian 13 |
-| Debian slim | `2.9.23-slim` | `slim` | Debian 13 slim |
-| Distroless | `2.9.23-distroless` | `distroless` | Debian 13, no shell or package manager |
+| Alpine (default) | `2.9.24-alpine` | `alpine`, `latest` | Alpine 3.22, musl |
+| Debian | `2.9.24-debian` | `debian` | Debian 13 |
+| Debian slim | `2.9.24-slim` | `slim` | Debian 13 slim |
+| Distroless | `2.9.24-distroless` | `distroless` | Debian 13, no shell or package manager |
 
-Unsuffixed tags such as `2.9.23` stay on Alpine. The named volume persists SQLite
+Unsuffixed tags such as `2.9.24` stay on Alpine. The named volume persists SQLite
 data at `/app/data`. TCP clients connect to port 6789; HTTP endpoints use port 6790.
 Use a version tag or digest for deployments; `latest` follows the most recently
 published release.
 
-## Single binary (no Bun required)
+## Manual archive download
 
-Each release ships self-contained executables, useful on servers and edge devices (Raspberry Pi, ARM64 boxes) where you don't want to install a runtime:
-
-Starting with 2.9.5, choose one of eight archives from
+Starting with 2.9.5, you can also download one of the eight standalone archives directly from
 [GitHub releases](https://github.com/egeominotti/bunqueue/releases):
 
 | Operating system | Architecture | Archive |

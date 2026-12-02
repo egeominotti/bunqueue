@@ -1,0 +1,118 @@
+/* Measured BullMQ benchmark bar chart styles inside the Architecture Bento Grid. */
+
+.hm-bench-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 1.05rem;
+}
+
+.hm-bench-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.42rem;
+}
+
+.hm-bench-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 1rem;
+}
+
+.hm-bench-meta strong {
+  color: var(--hm-ink);
+  font-weight: 640;
+}
+
+.hm-bench-ratio {
+  font-family: var(--hm-mono);
+  font-size: 0.96rem;
+  font-weight: 720;
+  color: var(--hm-teal);
+}
+
+.hm-bench-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hm-bar-line {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr) 90px;
+  align-items: center;
+  gap: 0.65rem;
+  font-family: var(--hm-mono);
+  font-size: 0.88rem;
+  color: var(--hm-muted);
+}
+
+.hm-bar-track {
+  height: 10px;
+  border-radius: 999px;
+  background: var(--hm-surface-2);
+  overflow: hidden;
+}
+
+.hm-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+}
+
+.hm-bar-fill.is-bq {
+  background: linear-gradient(90deg, var(--hm-accent), var(--hm-teal));
+}
+
+.hm-bar-fill.is-bull {
+  background: var(--hm-line-strong);
+}
+
+.hm-bar-val {
+  text-align: right;
+  font-weight: 600;
+  color: var(--hm-ink-2);
+}
+
+@media (max-width: 540px) {
+  .hm-bar-line {
+    grid-template-columns: 72px minmax(0, 1fr) 74px;
+    font-size: 0.8rem;
+  }
+}
+
+.hm-wf-head-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+}
+
+.hm-wf-toggle {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  border: 1px solid var(--hm-line);
+  background: var(--hm-surface-2);
+}
+
+.hm-wf-btn {
+  min-height: 32px;
+  padding: 0 0.78rem;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--hm-muted);
+  font-family: var(--hm-mono);
+  font-size: 0.82rem;
+  font-weight: 620;
+  cursor: pointer;
+}
+
+.hm-wf-btn[aria-pressed='true'] {
+  background: var(--hm-accent-soft);
+  color: var(--hm-ink);
+}

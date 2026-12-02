@@ -5,6 +5,7 @@ import { VERSION } from '../../shared/version';
 import { CommandError } from '../commands/types';
 import type { GlobalOptions } from '../globalOptions';
 import { emitLocalOutput } from '../localOutput';
+import { unconfiguredWorkflowSnapshot } from './actions';
 import { parseTopArgs } from './args';
 import { TopTcpClient } from './client';
 import { createDemoDataSource } from './demo';
@@ -12,6 +13,7 @@ import { loadInitialTopState, runInteractiveTui } from './interactive';
 import { renderFrame } from './render';
 import { visibleQueues } from './state';
 import type { TopCliOptions, TopDataSource } from './types';
+import { createTopWorkflowBackend } from './workflowSource';
 
 function terminalSize(): { cols: number; rows: number } {
   return { cols: process.stdout.columns || 110, rows: process.stdout.rows || 30 };
@@ -34,12 +36,23 @@ async function runSingleSnapshot(
     const dlqTriage = await source.fetchDlqTriage(dlqTarget, cliOpts.dlqLimit);
     state = { ...state, dlqQueue: dlqTarget, dlqTriage };
   }
+  if (cliOpts.view === 'workflows') {
+    const workflows = source.fetchWorkflows
+      ? await source.fetchWorkflows(cliOpts.dlqLimit)
+      : unconfiguredWorkflowSnapshot();
+    state = { ...state, workflows };
+  }
 
   if (json) {
     emitLocalOutput(
       {
         exitCode: 0,
-        json: { ok: true, snapshot, ...(state.dlqTriage ? { dlqTriage: state.dlqTriage } : {}) },
+        json: {
+          ok: true,
+          snapshot,
+          ...(state.dlqTriage ? { dlqTriage: state.dlqTriage } : {}),
+          ...(state.workflows ? { workflows: state.workflows } : {}),
+        },
         text: '',
       },
       true
@@ -71,16 +84,30 @@ export async function runTopCommand(args: string[], options: GlobalOptions): Pro
     return err instanceof CommandError ? 2 : 1;
   }
 
-  const source: TopDataSource = cliOpts.demo
-    ? createDemoDataSource(`${VERSION}-demo`)
-    : new TopTcpClient({
+  let source: TopDataSource | null = null;
+  try {
+    if (cliOpts.demo) {
+      source = createDemoDataSource(`${VERSION}-demo`);
+    } else {
+      const client = new TopTcpClient({
         host: options.host,
         port: options.port,
         token: options.token,
         tls: options.tls,
       });
+      source = client;
+      const wf = createTopWorkflowBackend(
+        {
+          sqlitePath: cliOpts.workflowDb,
+          postgresUrl: cliOpts.workflowPg,
+          postgresNamespace: cliOpts.workflowNs,
+          queueName: cliOpts.workflowQueue,
+        },
+        (queue, name, data) => client.pushWorkflowStep(queue, name, data)
+      );
+      if (wf) client.setWorkflowBackend(wf);
+    }
 
-  try {
     const interactive =
       !cliOpts.once &&
       !options.json &&
@@ -102,6 +129,6 @@ export async function runTopCommand(args: string[], options: GlobalOptions): Pro
     );
     return 1;
   } finally {
-    source.close();
+    source?.close();
   }
 }

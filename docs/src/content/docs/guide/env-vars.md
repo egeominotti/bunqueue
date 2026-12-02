@@ -386,7 +386,7 @@ S3_BACKUP_PREFIX=production/
 ```yaml
 services:
   bunqueue:
-    image: egeominotti/bunqueue:2.9.23
+    image: egeominotti/bunqueue:2.9.24
     ports:
       - '6789:6789'
       - '6790:6790'

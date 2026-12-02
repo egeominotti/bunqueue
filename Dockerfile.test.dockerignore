@@ -61,6 +61,9 @@
 !docs/src/components/examples/
 !docs/src/components/examples/**
 !docs/vercel.json
+!docs/public/
+!docs/public/install.sh
+!docs/public/install.ps1
 !.github/
 !.github/workflows/
 !.github/workflows/ci.yml

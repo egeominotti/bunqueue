@@ -37,6 +37,7 @@ const OUTSIDE_IMAGE = [
   'docs/src/components/AiAgentWorkflow.astro',
   'docs/src/components/McpArchitecture.astro',
   'docs/src/components/home/HomeAgents.astro',
+  'docs/src/components/home/HomeBentoPolyglot.astro',
   'skills/bunqueue/mcp.md',
   'skills/bunqueue/queue-patterns.md',
   'agents/bunqueue-assistant.md',

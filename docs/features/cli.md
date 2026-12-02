@@ -156,15 +156,27 @@ document on exactly one stream, with the historical exit code preserved.
 
 Parse CLI flags (`parseCliFlags`) → `loadConfigFile(configPath)` → `applyCliFlags` (CLI wins over file config) → `resolveServerConfig` → `bootServer`. Port flags are parsed by `parsePortFlagLeniently` (`src/config/cliFlags.ts`) with the rule of their env var and config key (`SETTINGS`, `src/config/settings.ts`). As in 2.9.10, a value that is not a port (`abc`, `70000`, `-5`, no value) prints `Warning: Invalid TCP port "abc" (--tcp-port: expected a whole number between 0 and 65535). Using default 6789.` and uses 6789 / 6790 (over the env and the file); a misread (`1e4`, which `parseInt` read as port 1; `6789abc`) stops startup naming the flag. String flags go through `requireFlagValue`, and `--auth-tokens` then through `parseTokenList` (`src/config/auth.ts`, the `AUTH_TOKENS` rule); a string flag given without a value (`parseArgs` yields `true`) stops startup. Before, `--completed-retention-ms` without a value became a 1 ms retention (`Number(true)`). The four numeric storage flags (`--max-completed-jobs`, `--completed-retention-ms`, `--removed-result-retention-ms`, and `--max-removed-results`) keep their 2.9.10 reading (`storageFlag`): `Number()` (`1e5` is 100000). `0` is rejected only for `--max-completed-jobs` (`min: 1`), while `>= 0` applies to `--completed-retention-ms`, `--removed-result-retention-ms`, and `--max-removed-results`; an invalid value (such as `-1` or `abc`, or `0` on `--max-completed-jobs`) prints a warning (for example `Warning: Invalid completed-job retention "-1" (--completed-retention-ms: expected a whole number >= 0). Ignoring it.`) and the file or env value applies. An empty value (`--tcp-port=`, `--http-port=`, `--host=`, `--config=`, `--max-completed-jobs=`, `--completed-retention-ms=`, `--removed-result-retention-ms=`, `--max-removed-results=`) means "not given", as in 2.9.10; `--data-path=`, `--auth-tokens=`, `--tls-cert=` and `--tls-key=` stay errors (an empty value would silently open other data or weaken security).
 
-### 6. Doctor (`src/cli/commands/doctor.ts`)
+### 6. Doctor (`src/cli/commands/doctor.ts`, `doctorArgs.ts`, `doctorChecks.ts`, `doctorStoreChecks.ts`)
 
 `fetchDoctorHealth` owns HTTP I/O, `evaluateDoctor` is pure deterministic
-business logic, and `formatDoctorText` owns the ANSI view. The report covers
-reachability, version mismatch, status, uptime, connections, DLQ, and RSS; the
-dispatcher chooses text or JSON and applies its exit code.
+business logic (unchanged default issue formula: version mismatch, non-healthy
+status, DLQ > 0, RSS > 512 MB), and `formatDoctorText` owns the ANSI view.
+`runDoctorCommand` parses optional production deep-check flags via
+`parseDoctorArgs` (with dedicated `bunqueue doctor --help` via `renderDoctorHelp`
+and exit code `2` on invalid flags): `--deep`, `--tcp` (real TCP/TLS + `Auth` +
+`Hello` + `Ping` RTT probe reusing `src/cli/top/socket.ts`), `--sqlite <path>`
+(read-only access, WAL mode, WAL size, `PRAGMA quick_check`, and `statfs` disk
+headroom), `--pg <url>` (bounded `Bun.SQL` connectivity, PostgreSQL 16+ version,
+and `bunqueue_jobs` / `bunqueue_workflow_executions` / replay index check with
+credentials stripped from diagnostics), `--systemd` (Linux `bunqueue.service`,
+`/etc/bunqueue/bunqueue.env` permission audit, and `/var/lib/bunqueue`
+writability), and `--http-port <port>`. When no deep flags are supplied, behavior
+and JSON shape match the historical default.
 Doctor and version health URLs bracket a bare IPv6 host such as `::1`; already
 bracketed literals remain usable. Endpoint display and transport URL construction
 are separate, so a healthy IPv6 listener is not misreported as unreachable.
+Tests: `test/cli-doctor-logic.test.ts`, `test/cli-doctor-deep.test.ts`,
+`test/cli-invariants-local-e2e.test.ts`.
 
 ### 7. Backup (`executeBackupCommand`, `src/cli/commands/backup.ts:26`)
 
@@ -219,7 +231,8 @@ See [Docker images](./docker-images.md) for the packaging and publication gates.
 - `Hello`, `DashboardOverview`, `DashboardQueues`, and `ListWebhooks` for the 4-row 2x4 subpixel Unicode Braille throughput area graph (`MAX_SPARKLINE_HISTORY = 80`, `src/cli/top/braille.ts`), truecolor RGB themes (`cyber`, `tokyo`, `amber`, `mono`, `src/cli/top/themes.ts`), latency percentiles (`p50`/`p95`/`p99`), heap/RSS heat bar, success-rate percentage, per-queue live deltas (`src/cli/top/activity.ts`), queues, workers, crons, webhooks (with credential scrubbing), and a live timestamped Activity feed.
 - `DashboardQueue` (`includeJobs: true`) + `GetQueueLimits` for interactive queue drill-down inspection (`Enter`), and `GetJob` + `GetLogs` for single-job inspection with redacted payload preview and live job logs (`Enter` on a job or DLQ cluster sample), plus `Cancel` (`x`), `Promote` (`m`), and `Discard` (`X`).
 - `GetDlqStats` + newest-tail `Dlq` (`filter: { offset: Math.max(0, total - limit), limit }`) fed into deterministic in-TUI error normalization and inline secret/ANSI scrubbing (`src/cli/top/dlqCluster.ts`) for the DLQ Triage view (`4` / `d`).
-- Live broker controls: `Pause`/`Resume` (`p`), `RateLimit`/`RateLimitClear` (`l`), `SetConcurrency`/`ClearConcurrency` (`c`), `PUSH` quick test job (`n`), `Drain` (`D`), `RetryDlq` (`R` canary single job / `A` full queue DLQ), `PurgeDlq` (`P`), `SetWebhookEnabled` (`e`), `RemoveWebhook`/`CronDelete` (`X`), `CompactMemory` (`M`), and a `k9s`-style `:` command palette (`src/cli/top/commandPalette.ts`). Destructive and bulk mutations are gated behind an explicit interactive `y/N` confirmation prompt (`src/cli/top/state.ts`, `src/cli/top/viewKeys.ts`).
+- `[7] Workflows` (`src/cli/top/workflowTypes.ts`, `workflowSource.ts`, `demoWorkflows.ts`, `renderWorkflows.ts`): optional zero-DDL Workflow Engine execution inspector and signal sender reusing `WorkflowDb` (SQLite via `--workflow-db` / `BUNQUEUE_WORKFLOW_DB`) and `PostgresWorkflowDb` (PostgreSQL 16-19 via `--workflow-pg` / `BUNQUEUE_WORKFLOW_PG` + `--workflow-ns`). Supports step-by-step execution drill-down (`Enter`) with secret scrubbing and transactional `waitFor` signal delivery (`s`, enqueuing `wf:step` over `TopTcpClient.pushWorkflowStep` with `restoreSignalWait` rollback on enqueue error; fails closed on missing DB, conflicting flags, or embedded DBs holding `jobs`).
+- Live broker controls: `Pause`/`Resume` (`p`), `RateLimit`/`RateLimitClear` (`l`), `SetConcurrency`/`ClearConcurrency` (`c`), `PUSH` quick test job (`n`), `Drain` (`D`), `RetryDlq` (`R` canary single job / `A` full queue DLQ), `PurgeDlq` (`P`), `SetWebhookEnabled` (`e`), `RemoveWebhook`/`CronDelete` (`X`), `CompactMemory` (`M`), workflow signal delivery (`s`), and a `k9s`-style `:` command palette (`src/cli/top/commandPalette.ts`, including `:wf`/`:workflows`). Destructive and bulk mutations are gated behind an explicit interactive `y/N` confirmation prompt (`src/cli/top/state.ts`, `src/cli/top/viewKeys.ts`).
 
 The interactive loop (`src/cli/top/interactive.ts`, launched from `src/cli/top/runner.ts`) enters the alternate screen buffer (`\x1b[?1049h\x1b[?25l`), enables raw mode inside a guarded startup block, redraws flicker-free with cursor-home + clear-to-EOL (`toInteractiveFrame`), preserves concurrent user keystrokes across async polls, queues follow-up force refreshes, guards stale async detail/triage replies against active view targets, handles `SIGWINCH`, adjusts polling speed live (`+`/`-`), cycles themes (`t`), toggles the bottom split queue preview (`v`), freezes polling on `Space`, renders a compact resize notice below `60x14`, and restores terminal state idempotently (even on startup failure or `EPIPE`) on `q`, `Ctrl+C`, `SIGINT`, `SIGTERM`, `SIGHUP`, and `stdin` EOF. All server-supplied labels, prompt labels, webhook URLs (credentials + sensitive query params), payloads, and errors are stripped of CSI/OSC/DCS/APC ANSI escapes and control sequences before rendering (`safeLabel` / `scrubTerminalText`).
 
@@ -227,10 +240,10 @@ Non-interactive & demo modes:
 
 - `--demo`: runs an interactive built-in simulator with live waves, queues, workers, crons, webhooks, and DLQ clusters without starting a server (also embedded live in the docs site homepage and `/guide/top/`).
 - `--once` (or non-TTY stdout): captures one live snapshot (plus DLQ triage if `--view dlq`), renders one frame honoring `stdoutColorEnabled()`, and exits `0` (or `1` on connection/auth failure).
-- `--json`: emits one parseable ANSI-free JSON document `{ ok: true, snapshot, dlqTriage? }` on stdout (`exit 0`) or `{ ok: false, error }` on stderr (`exit 1` or `2` on invalid flags).
-- Flags: `-i/--interval <ms>` (`200..60000`, default `1000`), `-q/--queue <name>`, `--view <queues|workers|crons|dlq|webhooks|activity>`, `--theme <cyber|tokyo|amber|mono>`, `--limit <n>` (`1..1000`, default `200`), `--demo`, `--once`, plus all global TCP/TLS/auth/JSON flags and dedicated `bunqueue top --help` (`renderTopHelp`).
+- `--json`: emits one parseable ANSI-free JSON document `{ ok: true, snapshot, dlqTriage?, workflows? }` on stdout (`exit 0`) or `{ ok: false, error }` on stderr (`exit 1` or `2` on invalid flags).
+- Flags: `-i/--interval <ms>` (`200..60000`, default `1000`), `-q/--queue <name>`, `--view <queues|workers|crons|dlq|webhooks|activity|workflows>`, `--theme <cyber|tokyo|amber|mono>`, `--limit <n>` (`1..1000`, default `200`), `--workflow-db <path>`, `--workflow-pg <url>`, `--workflow-ns <ns>`, `--workflow-queue <name>`, `--demo`, `--once`, plus all global TCP/TLS/auth/JSON flags and dedicated `bunqueue top --help` (`renderTopHelp`).
 
-Tests: `test/cli-top-core.test.ts`, `test/cli-top-render.test.ts`, `test/cli-top-pro.test.ts`, `test/cli-top-client.test.ts`, `test/cli-top-interactive.test.ts`, `test/cli-top-e2e.test.ts`, `test/cli-top-realistic.test.ts`.
+Tests: `test/cli-top-core.test.ts`, `test/cli-top-render.test.ts`, `test/cli-top-pro.test.ts`, `test/cli-top-client.test.ts`, `test/cli-top-interactive.test.ts`, `test/cli-top-e2e.test.ts`, `test/cli-top-realistic.test.ts`, `test/cli-top-workflows.test.ts`.
 
 ## Executable CLI invariant register
 

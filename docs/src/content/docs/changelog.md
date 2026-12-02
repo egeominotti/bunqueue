@@ -18,7 +18,18 @@ head:
   <p class="bq-hero-sub">All notable changes to bunqueue: features, fixes, performance work and breaking changes, newest first.</p>
 </div>
 
-## [Unreleased]
+## [2.9.24] - 2026-12-02
+
+### Upgrade notes
+
+- **Remote `ExtendLock`, `ExtendLocks`, and duration-bearing `JobHeartbeat` require a non-empty lock `token`.** Missing or empty lock tokens now fail on `ExtendLock` and duration-bearing `JobHeartbeat` (`Lock token required for job <id>`), and are skipped in `ExtendLocks`, instead of extending locks without token verification. Tokenless `JobHeartbeat` calls without a `duration` remain accepted for backward compatibility. On PostgreSQL, `JobHeartbeat` with `duration: 0` now preserves `leaseDurationMs` instead of shrinking the lease to `1 ms`.
+- **Active lease fencing inside `processingLocks` and stall-retry token validation.** `ack`, `fail`, `ackBatch`, `moveJobToDelayed`, `moveActiveToWait`, `moveToWaitingChildren`, `discardJob`, and `updateJobProgress` now re-validate active ownership and lease tokens atomically inside `processingLocks`, throwing `Lock token required for job <id>` or `Invalid or expired lock token for job <id>` if a stale worker races a successor delivery. Bogus or retired non-empty lease tokens passed against unlocked stall-retried jobs are now rejected, while tokenless late-ACK compatibility for unlocked stall-retried jobs is preserved.
+- **Workflow Engine Schema v2 automatic migration (SQLite and PostgreSQL).** On startup, `workflow_executions` (SQLite) and `bunqueue_workflow_executions` (PostgreSQL, advisory-locked with transactional backfill) automatically migrate to schema v2, adding `needs_rollback`, `idempotency_key`, and `definition_hash` columns plus O(active) partial indexes (`idx_wf_recoverable` / `idx_wf_pg_recoverable`, `idx_wf_active_by_name` / `idx_wf_pg_active_by_name`, and unique `idx_wf_idempotency_key` / `idx_wf_pg_idempotency_key`). No manual DDL is required; rollbacks to earlier releases will ignore the new columns.
+- **Workflow Engine `inputSchema` fail-fast and interrupted-step retry errors.** `StepOptions.inputSchema` validation failures now terminate on attempt 1 instead of burning remaining retry attempts on immutable step input. Interrupted steps that exhaust their cumulative `retry` budget now report an explicit attempt diagnostic instead of the generic `'Step failed'` fallback.
+- **Workflow Engine PostgreSQL backend exclusivity and async inspection methods.** Configuring both `EngineOptions.postgres` and `dataPath` on `Engine` now throws `Cannot configure both "postgres" and "dataPath" on Engine`. When backed by PostgreSQL, synchronous inspection/maintenance methods (`getExecution()`, `listExecutions()`, `cleanup()`, `archive()`, `getArchivedCount()`) throw and instruct callers to use their async equivalents (`getExecutionAsync()`, `listExecutionsAsync()`, `cleanupAsync()`, `archiveAsync()`, `getArchivedCountAsync()`). Existing SQLite synchronous callers are unaffected.
+- **MCP workflow PostgreSQL configuration is mutually exclusive with SQLite and zero-DDL fail-closed.** Setting both `BUNQUEUE_MCP_WORKFLOW_DB` and `BUNQUEUE_MCP_WORKFLOW_POSTGRES_URL` throws at startup. When configured with `BUNQUEUE_MCP_WORKFLOW_POSTGRES_URL` (and optional `BUNQUEUE_MCP_WORKFLOW_POSTGRES_NAMESPACE`, default `'default'`), the MCP server never executes DDL and fails closed if `bunqueue_workflow_executions` does not exist; initialize the schema with the application `Engine` first.
+- **Bun runtime pin upgraded to `1.4.5` and PostgreSQL 19 (`19.0`) added.** Official Docker images and CI now build and test on Bun `1.4.5` (up from `1.4.4`), and the supported PostgreSQL matrix spans PostgreSQL `16` through `19` (`19.0`).
+- **New `bunqueue top` CLI command and deep `bunqueue doctor` flags.** Adds `bunqueue top` (`--demo`, `--once`, `--json`, `-i`/`--interval`, `-q`/`--queue`, `--view`, `--theme`, `--limit`, `--workflow-db`, `--workflow-pg`, `--workflow-ns`, `--workflow-queue`) over existing TCP wire commands with no broker protocol or schema changes (`--workflow-db` and `--workflow-pg` are mutually exclusive and zero-DDL fail-closed); exits `0` on clean quit or snapshot, `1` on broker/auth/transport error, and `2` on invalid flags. `bunqueue doctor` preserves its default HTTP `/health` behavior and adds opt-in deep probes (`--deep`, `--tcp`, `--sqlite <path>`, `--pg <url>`, `--systemd`, `--http-port <port>`, `doctor --help`), exiting `2` on invalid flags.
 
 ### Features
 
@@ -32,14 +43,59 @@ head:
   `RemoveWebhook`, `CronDelete`, and `CompactMemory` commands (no broker
   hot-path or protocol changes). Features a 4-row truecolor
   Braille throughput area chart, 4 live color themes (`cyber`, `tokyo`, `amber`,
-  `mono`), `p50`/`p95`/`p99` latency percentiles, heap/RSS gauge, 6 interactive
+  `mono`), `p50`/`p95`/`p99` latency percentiles, heap/RSS gauge, 7 interactive
   views (Queues with live deltas and heat load bars, Workers, Crons, DLQ Triage
-  with deterministic clustering and inline secret/ANSI scrubbing, Webhooks, and
-  a live Activity feed), Queue -> Job + Logs drill-down, live broker controls
-  with `y/N` confirmation on destructive actions, a `k9s`-style `:` command
-  palette, bottom split preview (`v`), live speed control (`+`/`-`), a zero-setup
-  interactive `--demo` simulator (also embedded live on the documentation
-  homepage, in `/guide/top/`, and in the [dedicated launch blog post](/blog/bunqueue-top/)), and scriptable `--once` and `--json` modes.
+  with deterministic clustering and inline secret/ANSI scrubbing, Webhooks, a
+  live Activity feed, and `[7] Workflows` over zero-DDL SQLite `--workflow-db`
+  or PostgreSQL 16-19 `--workflow-pg` with step-timeline inspection and live
+  transactional `waitFor` signal delivery via `s` and `:wf`), Queue -> Job +
+  Logs drill-down, live broker controls with `y/N` confirmation on destructive
+  actions, a `k9s`-style `:` command palette, bottom split preview (`v`), live
+  speed control (`+`/`-`), a zero-setup interactive `--demo` simulator (also
+  embedded live on the documentation homepage with six guided scenario presets,
+  in `/guide/top/`, and in the [dedicated launch blog post](/blog/bunqueue-top/)),
+  and scriptable `--once` and `--json` modes.
+- **Production deep diagnostics (`bunqueue doctor --deep`)**: Extended
+  `bunqueue doctor` (`src/cli/commands/doctorArgs.ts`, `doctorChecks.ts`,
+  `doctorStoreChecks.ts`) with opt-in production readiness probes while keeping
+  default `bunqueue doctor` output and `evaluateDoctor` semantics unchanged:
+  `--tcp` (real TCP/TLS + `Auth` + `Hello` + `Ping` latency probe), `--sqlite
+  <path>` (read-only access, `journal_mode=wal`, WAL size, `PRAGMA quick_check`,
+  and disk headroom via `statfs`), `--pg <url>` (bounded `Bun.SQL` connectivity,
+  PostgreSQL 16+ version, and `bunqueue_jobs`/`bunqueue_workflow_executions`/replay
+  index check with credentials stripped), `--systemd` (Linux `bunqueue.service`,
+  `/etc/bunqueue/bunqueue.env` permission audit, and `/var/lib/bunqueue`
+  writability), `--http-port <port>`, `--deep` (all checks plus Bun runtime and
+  `ulimit -n`), dedicated `bunqueue doctor --help`, and structured `--json`
+  output (`test/cli-doctor-deep.test.ts`).
+- **Homebrew, Scoop, and Winget release manifests (`scripts/generate-package-manifests.ts`)**:
+  Added a fail-closed manifest generator that converts release `SHA256SUMS` into
+  a multi-platform macOS/Linux Homebrew formula (`homebrew/bunqueue.rb` with a
+  `service` block), a Windows Scoop manifest (`scoop/bunqueue.json` with
+  `SHA256SUMS` autoupdate), and Winget v1.9.0 portable manifests
+  (`winget/egeominotti.bunqueue*.yaml`). Wired into `.github/workflows/ci.yml`
+  so every GitHub Release attaches `bunqueue.rb` and `bunqueue.json`, plus a
+  non-blocking `publish-homebrew-tap` job that syncs `Formula/bunqueue.rb` to
+  `egeominotti/homebrew-tap` when `HOMEBREW_TAP_TOKEN` is configured
+  (`test/package-manifests.test.ts`).
+- **Production-grade cross-platform single-binary installers (`install.sh` and
+  `install.ps1`)**: Added zero-prerequisite standalone binary installers at
+  `docs/public/install.sh` (`https://bunqueue.dev/install.sh`, strictly POSIX
+  `sh` for macOS arm64/x64 with Rosetta 2 detection and Linux glibc/musl) and
+  `docs/public/install.ps1` (`https://bunqueue.dev/install.ps1`, Windows
+  PowerShell 5.1+ and 7+), served with `Content-Type: text/plain; charset=utf-8`
+  and `X-Content-Type-Options: nosniff` via `docs/vercel.json`. Both installers
+  enforce HTTPS + TLS 1.2, mandatory fail-closed `SHA256SUMS` verification,
+  tar-slip and zip-slip path guards, pre-swap `--version` smoke checks with
+  automatic rollback (plus actionable `libstdc++`/`libgcc` runtime library
+  guidance on minimal musl containers), optional GitHub Sigstore build
+  attestation verification (`--verify-attestation` / `-VerifyAttestation`),
+  idempotent PATH setup, `--dry-run`, and `--uninstall`. On Linux,
+  `install.sh --systemd` provisions a hardened production service (`bunqueue`
+  system user, `/var/lib/bunqueue` `0750`, `/etc/bunqueue/bunqueue.env` `0640`
+  with generated 32-byte `AUTH_TOKENS` preserved across upgrades,
+  `ProtectSystem=strict`, `NoNewPrivileges=true`, and live
+  `bunqueue healthcheck`). Covered by `test/installer-scripts.test.ts` (9 tests).
 - **PostgreSQL 19 (`19.0`) support**: Added PostgreSQL 19 (`postgres:19.0-alpine`
   and native Debian 13 `postgresql-19`) across the CI PostgreSQL matrix (`19.0`,
   `18.6`, `17.x`, `16.x`), SDK conformance sandbox, Docker Compose examples,
@@ -90,8 +146,8 @@ head:
     seven Workflow Engine guides (`Overview`, `Quick Start`, `Steps & Control Flow`,
     `Rollback (Saga)`, `Durability & Idempotency`, `Human Approval`, and
     `API Reference`) with interactive 3D isometric architectural diagrams and
-    added a top-of-homepage Workflow Engine showcase linking directly to all
-    seven guides.
+    added an interactive Workflow Engine showcase on the homepage linking
+    directly to all seven guides.
 
 - **PostgreSQL multi-pod storage for the Workflow Engine** ([#196](https://github.com/egeominotti/bunqueue/issues/196)):
   Added native `Bun.SQL` PostgreSQL 16–19 persistence and multi-pod coordination
@@ -226,15 +282,19 @@ head:
   TCP fault proxy and split-brain zombie fencing diagram, and before/after
   latency bars), and removed em dashes from both the 2.9.23 release post and
   the [stability hardening engineering post](/blog/stability-hardening-45-bugs/).
-- Redesigned the documentation homepage around developer onboarding: added a
-  two-column hero with a synced copyable install bar, interactive
-  Bun/Node.js/Python/Go code preview card, and four-mode installation and
-  storage matrix (Embedded Memory, Embedded SQLite, Server + SQLite, and Server
-  + PostgreSQL), interactive 3D isometric SVG architecture blueprints for
-  Standalone Server, Embedded in Bun, and Multi-Broker PostgreSQL plus
-  isometric storage sculptures, an interactive six-pillar capability explorer
-  with verified code examples, and promoted `#quickstart` ahead of benchmarks
-  and ecosystem sections.
+- Redesigned the documentation homepage (`docs/src/content/docs/index.mdx`) as a
+  full-width, dual-theme "Live Mission Control" showcase: added a two-column hero
+  with a multi-mode copyable install deck (`macOS / Linux`, `Bun`, `Docker`,
+  `Windows`), an interactive Bun/Node.js/Python/Go code stage with live job
+  lifecycle trace, and a measured BullMQ proof ribbon; embedded the live
+  `bunqueue top` terminal simulator with six guided scenario presets and isolated
+  `.tt-table` styles from global docs table rules (`top-tui-panes.css`,
+  `top-tui-footer.css`) for dark and light theme parity; added a 4-tile
+  architecture Bento grid (interactive 4-mode deployment spectrum switcher,
+  interactive Saga Rollback workflow diagram, 8 runtimes + 79 MCP tools, and
+  measured benchmark bars), an interactive production installer deck with live
+  verified transcript, the 3-step `#quickstart` for all 8 runtimes, and a
+  guarantees, adopters, and CTA footer.
 - Audited public guides, API references, wire protocol docs, all six SDK
   READMEs (updated Go, PHP, and Python), and internal technical reference docs
   under `/docs` against the live source tree, resolving over 440 accuracy,

@@ -1,0 +1,227 @@
+/* Section 5: Production guarantees, real OSS adopters, and closing CTA. */
+
+.hm-specs-bar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-radius: 18px;
+  border: 1px solid var(--hm-line);
+  background: var(--hm-surface);
+  box-shadow: var(--hm-shadow);
+  overflow: hidden;
+  margin-bottom: clamp(2.5rem, 4.5vw, 3.75rem);
+}
+
+.hm-spec-cell {
+  padding: 1.55rem 1.7rem;
+  border-right: 1px solid var(--hm-line);
+}
+
+.hm-spec-cell:last-child {
+  border-right: 0;
+}
+
+.hm-spec-label {
+  display: block;
+  font-family: var(--hm-mono);
+  font-size: 0.82rem;
+  font-weight: 680;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--hm-teal);
+}
+
+.hm-spec-cell strong {
+  display: block;
+  margin-top: 0.42rem;
+  font-size: 1.22rem;
+  font-weight: 700;
+  color: var(--hm-ink);
+}
+
+.hm-spec-cell p {
+  margin: 0.45rem 0 0;
+  font-size: 0.96rem;
+  line-height: 1.55;
+  color: var(--hm-muted);
+}
+
+.hm-adopters-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1.15rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hm-adopter-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 1.35rem 1.45rem;
+  border-radius: 16px;
+  border: 1px solid var(--hm-line);
+  background: var(--hm-surface);
+  box-shadow: var(--hm-shadow);
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.hm-adopter-card:hover {
+  border-color: var(--hm-line-strong);
+  transform: translateY(-1px);
+}
+
+.hm-adopter-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.hm-adopter-repo {
+  font-family: var(--hm-mono);
+  font-size: 0.96rem;
+  font-weight: 660;
+  color: var(--hm-ink);
+  text-decoration: none;
+  word-break: break-word;
+}
+
+.hm-adopter-repo span {
+  color: var(--hm-muted);
+  font-weight: 500;
+}
+
+.hm-adopter-repo:hover {
+  color: var(--hm-accent);
+}
+
+.hm-adopter-stars {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-shrink: 0;
+  font-family: var(--hm-mono);
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--hm-amber);
+}
+
+.hm-adopter-summary {
+  margin: 0;
+  font-size: 0.98rem;
+  font-weight: 580;
+  color: var(--hm-ink-2);
+}
+
+.hm-adopter-usage {
+  margin: 0;
+  font-size: 0.94rem;
+  line-height: 1.56;
+  color: var(--hm-muted);
+}
+
+/* Final editorial CTA band */
+.hm-cta-band {
+  margin-top: clamp(3rem, 5vw, 4.5rem);
+  padding: clamp(2.2rem, 4vw, 3.5rem);
+  border-radius: 22px;
+  border: 1px solid color-mix(in srgb, var(--hm-accent) 34%, var(--hm-line));
+  background:
+    radial-gradient(56% 120% at 88% 0%, color-mix(in srgb, var(--hm-accent) 16%, transparent), transparent 68%),
+    radial-gradient(50% 100% at 10% 100%, color-mix(in srgb, var(--hm-teal) 10%, transparent), transparent 72%),
+    var(--hm-surface);
+  box-shadow: var(--hm-shadow);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.75rem 2.75rem;
+}
+
+.hm-cta-band > div:first-child {
+  flex: 1 1 28rem;
+}
+
+.hm-cta-band h2 {
+  margin: 0;
+  font-size: clamp(1.95rem, 3vw, 2.75rem);
+  font-weight: 750;
+  line-height: 1.08;
+  letter-spacing: -0.036em;
+  color: var(--hm-ink);
+}
+
+.hm-cta-band p {
+  margin: 0.65rem 0 0;
+  max-width: 54ch;
+  font-size: 1.12rem;
+  line-height: 1.58;
+  color: var(--hm-muted);
+}
+
+.hm-cta-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.85rem;
+}
+
+/* Align Starlight site footer seamlessly with the full-width homepage canvas */
+main:has(.bq-home) .bq-footer {
+  max-width: 1920px;
+  margin-inline: auto;
+  padding-inline: clamp(1.25rem, 3.2vw, 3.75rem);
+}
+
+main:has(.bq-home) .bq-footer-name {
+  font-size: 1.2rem;
+}
+
+main:has(.bq-home) .bq-footer-tag,
+main:has(.bq-home) .bq-footer nav a {
+  font-size: 0.96rem;
+}
+
+main:has(.bq-home) .bq-footer nav p {
+  font-size: 0.8rem;
+}
+
+main:has(.bq-home) .bq-footer-legal {
+  font-size: 0.88rem;
+}
+
+@media (max-width: 1024px) {
+  .hm-specs-bar,
+  .hm-adopters-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .hm-spec-cell {
+    border-bottom: 1px solid var(--hm-line);
+  }
+
+  .hm-spec-cell:nth-child(2n) {
+    border-right: 0;
+  }
+
+  .hm-spec-cell:nth-last-child(-n + 2) {
+    border-bottom: 0;
+  }
+}
+
+@media (max-width: 600px) {
+  .hm-specs-bar,
+  .hm-adopters-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hm-spec-cell {
+    border-right: 0;
+    border-bottom: 1px solid var(--hm-line);
+  }
+
+  .hm-spec-cell:last-child {
+    border-bottom: 0;
+  }
+}

@@ -1,6 +1,7 @@
 /** Core telemetry and view data types for `bunqueue top`. */
 
-export type TopView = 'queues' | 'workers' | 'crons' | 'dlq' | 'webhooks' | 'activity';
+export type TopView =
+  'queues' | 'workers' | 'crons' | 'dlq' | 'webhooks' | 'activity' | 'workflows';
 
 export type TopTheme = 'cyber' | 'tokyo' | 'amber' | 'mono';
 
@@ -14,6 +15,10 @@ export interface TopCliOptions {
   readonly theme: TopTheme;
   readonly queue?: string;
   readonly dlqLimit: number;
+  readonly workflowDb?: string;
+  readonly workflowPg?: string;
+  readonly workflowNs?: string;
+  readonly workflowQueue?: string;
 }
 
 export interface LatencyPercentiles {
@@ -243,3 +248,15 @@ export type {
   TopNotice,
   TopState,
 } from './stateTypes';
+
+export type {
+  TopWorkflowBackend,
+  WorkflowExecutionRow,
+  WorkflowInspectData,
+  WorkflowSignalResult,
+  WorkflowSignalRow,
+  WorkflowSnapshot,
+  WorkflowStateName,
+  WorkflowStepRow,
+  WorkflowSummaryCounts,
+} from './workflowTypes';

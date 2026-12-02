@@ -31,6 +31,11 @@ export function TopTuiHeader({ state, focused, onTheme, onKey, onReset }: Header
     [state.history.push, state.history.fail, state.theme]
   );
 
+  const wfLabel =
+    state.workflows?.configured && state.workflows.summary.total > 0
+      ? `Workflows(${state.workflows.summary.total})`
+      : 'Workflows';
+
   const tabs: readonly { id: TopView; num: string; label: string }[] = [
     { id: 'queues', num: '1', label: `Queues(${snap?.queues.length ?? 0})` },
     { id: 'workers', num: '2', label: `Workers(${snap?.workers.total ?? 0})` },
@@ -38,6 +43,7 @@ export function TopTuiHeader({ state, focused, onTheme, onKey, onReset }: Header
     { id: 'dlq', num: '4', label: s && s.dlq > 0 ? `DLQ(${fmtCount(s.dlq)})` : 'DLQ' },
     { id: 'webhooks', num: '5', label: `Hooks(${snap?.webhooks.length ?? 0})` },
     { id: 'activity', num: '6', label: `Activity(${state.activity.length})` },
+    { id: 'workflows', num: '7', label: wfLabel },
   ];
 
   return (
@@ -228,7 +234,11 @@ export function TopTuiHeader({ state, focused, onTheme, onKey, onReset }: Header
       <div className="tt-tabbar" role="tablist" aria-label="Dashboard views">
         <div className="tt-tabs">
           {tabs.map((tab) => {
-            const active = state.view === tab.id && !state.inspectQueue && !state.inspectJobId;
+            const active =
+              state.view === tab.id &&
+              !state.inspectQueue &&
+              !state.inspectJobId &&
+              !state.inspectWorkflowId;
             return (
               <button
                 key={tab.id}

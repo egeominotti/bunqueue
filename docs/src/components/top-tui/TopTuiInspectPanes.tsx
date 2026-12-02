@@ -13,10 +13,10 @@ interface InspectProps {
 }
 
 const HELP_BINDINGS: readonly [string, string][] = [
-  ['1..6 / Tab', 'Switch: Queues, Workers, Crons, DLQ, Webhooks, Activity'],
+  ['1..7 / Tab', 'Switch: Queues, Workers, Crons, DLQ, Hooks, Activity, Workflows'],
   ['↑↓ / j k', 'Move selection (g / G jump top / bottom)'],
-  ['Enter / Esc', 'Drill down (Queue -> Job + Logs) / go back'],
-  [':  /  s / S', 'k9s command palette / live filter / sort queues'],
+  ['Enter / Esc', 'Drill down (Queue -> Job+Logs, Workflow -> Steps) / go back'],
+  [':  /  s / S', 'k9s command palette / live filter / sort queues or signal workflow'],
   ['t / v / + - / Space', 'Cycle theme / split preview / speed / freeze polling'],
   ['p / l / c / n / D', 'Pause/resume, rate limit, concurrency, push job, drain [y/N]'],
   ['d (then R / A / P)', 'DLQ clusters -> canary retry / retry all / purge [y/N]'],

@@ -1,0 +1,116 @@
+---
+// Interactive Workflow Engine & Durable Sagas Bento Tile with live Happy Path / Rollback toggle.
+---
+
+<article class="hm-tile hm-span-5" id="workflow-engine" data-wf-card>
+  <div>
+    <div class="hm-wf-head-row">
+      <span class="hm-tile-kicker">
+        <i style="background: var(--hm-indigo)"></i>
+        Workflow Engine
+      </span>
+      <div class="hm-wf-toggle" role="group" aria-label="Workflow path simulation">
+        <button type="button" class="hm-wf-btn" aria-pressed="false" data-wf-mode="happy">
+          Happy path
+        </button>
+        <button type="button" class="hm-wf-btn" aria-pressed="true" data-wf-mode="rollback">
+          Saga rollback
+        </button>
+      </div>
+    </div>
+    <h3>Durable sagas without Temporal.</h3>
+    <p class="hm-tile-sub">
+      Chain multi-step flows with automatic reverse compensation, durable timers, human approval
+      signals, and multi-pod PostgreSQL 16-19 coordination.
+    </p>
+  </div>
+
+  <div class="hm-wf-diagram">
+    <svg
+      viewBox="0 0 420 132"
+      width="100%"
+      role="img"
+      aria-labelledby="hm-wf-svg-title"
+      style="display: block; font-family: var(--hm-mono);"
+    >
+      <title id="hm-wf-svg-title">
+        Interactive workflow pipeline showing forward execution and automatic reverse saga compensation
+      </title>
+      <line x1="92" y1="42" x2="114" y2="42" stroke="var(--hm-teal)" stroke-width="1.6" class="hm-svg-flow" />
+      <line x1="196" y1="42" x2="218" y2="42" stroke="var(--hm-teal)" stroke-width="1.6" class="hm-svg-flow" />
+      <line x1="300" y1="42" x2="322" y2="42" stroke="var(--hm-indigo)" stroke-width="1.6" class="hm-svg-flow" />
+
+      <rect x="8" y="18" width="84" height="48" rx="9" fill="var(--hm-surface)" stroke="var(--hm-amber)" stroke-width="1.5" data-wf-box="1" />
+      <text x="50" y="39" text-anchor="middle" fill="var(--hm-ink)" font-size="11.5" font-weight="650">charge</text>
+      <text x="50" y="55" text-anchor="middle" fill="var(--hm-amber)" font-size="9.4" data-wf-status="1">refunded ✓</text>
+
+      <rect x="114" y="18" width="82" height="48" rx="9" fill="var(--hm-surface)" stroke="var(--hm-amber)" stroke-width="1.5" data-wf-box="2" />
+      <text x="155" y="39" text-anchor="middle" fill="var(--hm-ink)" font-size="11.5" font-weight="650">reserve</text>
+      <text x="155" y="55" text-anchor="middle" fill="var(--hm-amber)" font-size="9.4" data-wf-status="2">released ✓</text>
+
+      <rect x="218" y="18" width="82" height="48" rx="9" fill="var(--hm-surface)" stroke="var(--hm-indigo)" stroke-width="1.5" />
+      <text x="259" y="39" text-anchor="middle" fill="var(--hm-ink)" font-size="11.2" font-weight="650">sleep / gate</text>
+      <text x="259" y="55" text-anchor="middle" fill="var(--hm-indigo)" font-size="9.4">durable</text>
+
+      <rect x="322" y="18" width="90" height="48" rx="9" fill="var(--hm-surface)" stroke="var(--hm-rose)" stroke-width="1.6" data-wf-box="4" />
+      <text x="367" y="39" text-anchor="middle" fill="var(--hm-ink)" font-size="11.5" font-weight="650">ship()</text>
+      <text x="367" y="55" text-anchor="middle" fill="var(--hm-rose)" font-size="9.4" data-wf-status="4">fails -> undo</text>
+
+      <g data-wf-rollback-arc>
+        <path
+          d="M 367 68 C 367 110, 50 110, 50 70"
+          fill="none"
+          stroke="var(--hm-amber)"
+          stroke-width="1.8"
+          class="hm-svg-flow"
+        />
+        <polygon points="45,73 55,73 50,66" fill="var(--hm-amber)" />
+        <rect x="114" y="96" width="192" height="24" rx="12" fill="var(--hm-surface)" stroke="var(--hm-amber)" stroke-width="1.3" />
+        <text x="210" y="111.5" text-anchor="middle" fill="var(--hm-amber)" font-size="9.8" font-weight="660">
+          reverse saga compensate()
+        </text>
+      </g>
+    </svg>
+  </div>
+
+  <div class="hm-wf-tags">
+    <span class="hm-wf-tag">idempotencyKey</span>
+    <span class="hm-wf-tag">sleep / sleepUntil</span>
+    <span class="hm-wf-tag">AbortSignal</span>
+    <span class="hm-wf-tag">Schema v2</span>
+    <span class="hm-wf-tag">Rolling Deploys</span>
+  </div>
+
+  <div class="hm-tile-foot">
+    <span>SQLite + Multi-pod PostgreSQL</span>
+    <a class="hm-link" href="/guide/workflow/">Workflow docs →</a>
+  </div>
+</article>
+
+<script>
+  const wfCard = document.querySelector<HTMLElement>('[data-wf-card]');
+  if (wfCard) {
+    const btns = Array.from(wfCard.querySelectorAll<HTMLButtonElement>('[data-wf-mode]'));
+    const s1 = wfCard.querySelector<SVGTextElement>('[data-wf-status="1"]');
+    const s2 = wfCard.querySelector<SVGTextElement>('[data-wf-status="2"]');
+    const s4 = wfCard.querySelector<SVGTextElement>('[data-wf-status="4"]');
+    const b1 = wfCard.querySelector<SVGRectElement>('[data-wf-box="1"]');
+    const b2 = wfCard.querySelector<SVGRectElement>('[data-wf-box="2"]');
+    const b4 = wfCard.querySelector<SVGRectElement>('[data-wf-box="4"]');
+    const arc = wfCard.querySelector<SVGGElement>('[data-wf-rollback-arc]');
+
+    const applyMode = (mode: string) => {
+      const isRollback = mode === 'rollback';
+      btns.forEach((b) => b.setAttribute('aria-pressed', b.dataset.wfMode === mode ? 'true' : 'false'));
+      if (arc) arc.style.opacity = isRollback ? '1' : '0.14';
+      if (s1) { s1.textContent = isRollback ? 'refunded ✓' : 'completed ✓'; s1.setAttribute('fill', isRollback ? 'var(--hm-amber)' : 'var(--hm-teal)'); }
+      if (s2) { s2.textContent = isRollback ? 'released ✓' : 'completed ✓'; s2.setAttribute('fill', isRollback ? 'var(--hm-amber)' : 'var(--hm-teal)'); }
+      if (s4) { s4.textContent = isRollback ? 'fails -> undo' : 'completed ✓'; s4.setAttribute('fill', isRollback ? 'var(--hm-rose)' : 'var(--hm-teal)'); }
+      if (b1) b1.setAttribute('stroke', isRollback ? 'var(--hm-amber)' : 'var(--hm-teal)');
+      if (b2) b2.setAttribute('stroke', isRollback ? 'var(--hm-amber)' : 'var(--hm-teal)');
+      if (b4) b4.setAttribute('stroke', isRollback ? 'var(--hm-rose)' : 'var(--hm-teal)');
+    };
+
+    btns.forEach((b) => b.addEventListener('click', () => applyMode(b.dataset.wfMode ?? 'rollback')));
+  }
+</script>

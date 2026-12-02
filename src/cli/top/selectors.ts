@@ -10,6 +10,7 @@ import type {
   TopState,
   WebhookRow,
   WorkerRow,
+  WorkflowExecutionRow,
 } from './types';
 
 function compareQueues(a: QueueRow, b: QueueRow, field: QueueSortField, desc: boolean): number {
@@ -81,6 +82,20 @@ export function visibleActivity(state: TopState): readonly ActivityEvent[] {
   return needle ? rows.filter((e) => e.message.toLowerCase().includes(needle)) : rows;
 }
 
+export function visibleWorkflows(state: TopState): readonly WorkflowExecutionRow[] {
+  const rows = state.workflows?.executions ?? [];
+  const needle = state.filterText.trim().toLowerCase();
+  return needle
+    ? rows.filter(
+        (w) =>
+          w.id.toLowerCase().includes(needle) ||
+          w.workflowName.toLowerCase().includes(needle) ||
+          w.state.toLowerCase().includes(needle) ||
+          (w.waitEvent ?? '').toLowerCase().includes(needle)
+      )
+    : rows;
+}
+
 export interface InspectJobRow extends QueueJobPreview {
   readonly stateLabel: 'active' | 'waiting' | 'paused' | 'delayed' | 'dlq';
 }
@@ -111,6 +126,7 @@ export function currentListLength(state: TopState): number {
   if (state.view === 'crons') return visibleCrons(state).length;
   if (state.view === 'dlq') return visibleDlqClusters(state).length;
   if (state.view === 'webhooks') return visibleWebhooks(state).length;
+  if (state.view === 'workflows') return visibleWorkflows(state).length;
   return visibleActivity(state).length;
 }
 

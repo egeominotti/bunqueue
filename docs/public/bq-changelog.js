@@ -43,7 +43,13 @@
   const relFmt = new Intl.RelativeTimeFormat('en-US', { numeric: 'auto' });
   const DAY = 86400000;
   const relative = (time, now) => {
-    const days = Math.round((time - now) / DAY);
+    const nowDate = new Date(now);
+    const todayUtc = Date.UTC(
+      nowDate.getUTCFullYear(),
+      nowDate.getUTCMonth(),
+      nowDate.getUTCDate()
+    );
+    const days = Math.round((time - todayUtc) / DAY);
     if (Math.abs(days) < 31) return relFmt.format(days, 'day');
     if (Math.abs(days) < 365) return relFmt.format(Math.round(days / 30), 'month');
     return relFmt.format(Math.round(days / 365), 'year');

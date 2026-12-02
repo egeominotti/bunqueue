@@ -1,6 +1,11 @@
 import { stdoutColorEnabled } from '../../shared/colorSupport';
 import { VERSION } from '../../shared/version';
+import type { GlobalOptions } from '../globalOptions';
 import { healthEndpoint } from '../healthEndpoint';
+import { emitLocalOutput } from '../localOutput';
+import { hasDeepDoctorFlags, parseDoctorArgs } from './doctorArgs';
+import { type DoctorCheck, runDeepDoctorChecks } from './doctorChecks';
+import { CommandError } from './types';
 
 const ANSI = {
   green: '\x1b[32m',
@@ -41,6 +46,7 @@ export interface DoctorReport {
   endpoint: string;
   reachable: boolean;
   health?: HealthData;
+  checks?: readonly DoctorCheck[];
   error?: string;
   issues: number;
   fatal: boolean;
@@ -121,6 +127,26 @@ function formatUptime(uptime: number): string {
   return parts.join(' ');
 }
 
+function appendDeepChecksText(lines: string[], checks: readonly DoctorCheck[] | undefined): void {
+  if (!checks || checks.length === 0) return;
+  lines.push('', `${style.bold}Deep Checks${style.reset}`);
+  for (const check of checks) {
+    const rtt = check.latencyMs !== undefined ? ` (${check.latencyMs}ms)` : '';
+    lines.push(mark(check.status, `${check.summary}${rtt}`));
+    if (check.detail) lines.push(`    ${style.dim}${check.detail}${style.reset}`);
+  }
+}
+
+export function mergeDoctorChecks(
+  base: DoctorReport,
+  checks: readonly DoctorCheck[]
+): DoctorReport {
+  if (checks.length === 0) return base;
+  const extraIssues = checks.filter((c) => c.status !== 'pass').length;
+  const issues = base.issues + extraIssues;
+  return { ...base, checks, issues, exitCode: issues > 0 ? 1 : 0 };
+}
+
 export function formatDoctorText(report: DoctorReport): string {
   const lines = [
     '',
@@ -138,6 +164,7 @@ export function formatDoctorText(report: DoctorReport): string {
       lines.push(mark('fail', `Not reachable at ${report.endpoint}`));
       if (report.error) lines.push(`  ${style.dim}${report.error}${style.reset}`);
     }
+    appendDeepChecksText(lines, report.checks);
     lines.push(
       '',
       `${style.red}${style.bold}Cannot continue without server connection.${style.reset}`,
@@ -196,6 +223,8 @@ export function formatDoctorText(report: DoctorReport): string {
     if (rss > 512) lines.push(mark('warn', `High memory usage (${rss}MB RSS)`));
   }
 
+  appendDeepChecksText(lines, report.checks);
+
   lines.push(
     '',
     report.issues === 0
@@ -208,4 +237,40 @@ export function formatDoctorText(report: DoctorReport): string {
 
 export async function runDoctor(host: string, httpPort: number): Promise<DoctorReport> {
   return evaluateDoctor(await fetchDoctorHealth(host, httpPort));
+}
+
+/** CLI runner for `bunqueue doctor [options]` supporting optional deep production checks. */
+export async function runDoctorCommand(args: string[], options: GlobalOptions): Promise<number> {
+  let cliOpts;
+  try {
+    cliOpts = parseDoctorArgs(args);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const code = err instanceof CommandError ? 2 : 1;
+    emitLocalOutput(
+      {
+        exitCode: code,
+        json: { ok: false, error: message },
+        text: `Error: ${message}`,
+        stream: 'stderr',
+      },
+      options.json
+    );
+    return code;
+  }
+
+  const httpPort = cliOpts.httpPort ?? options.port + 1;
+  const base = await runDoctor(options.host, httpPort);
+  const report = hasDeepDoctorFlags(cliOpts)
+    ? mergeDoctorChecks(base, await runDeepDoctorChecks(cliOpts, options))
+    : base;
+  emitLocalOutput(
+    {
+      exitCode: report.exitCode,
+      json: { ok: report.exitCode === 0, ...report },
+      text: formatDoctorText(report),
+    },
+    options.json
+  );
+  return report.exitCode;
 }

@@ -1,4 +1,4 @@
-/** Header Braille telemetry box, 6-tab bar, and smart footer for `bunqueue top`. */
+/** Header Braille telemetry box, 7-tab bar, and smart footer for `bunqueue top`. */
 
 import { VERSION } from '../../shared/version';
 import {
@@ -144,13 +144,14 @@ export function renderHeader(state: TopState, cols: number, color: boolean, p: P
   return lines;
 }
 
-/** Render 6-view tab strip with sort and filter indicators (1 line). */
+/** Render 7-view tab strip with sort and filter indicators (1 line). */
 export function renderTabBar(state: TopState, cols: number, p: Palette): string {
   const snap = state.snapshot;
   const narrow = cols < 92;
   const compact = cols < 112;
   const tab = (id: TopView, key: string, label: string) => {
-    const active = state.view === id && !state.inspectQueue && !state.inspectJobId;
+    const active =
+      state.view === id && !state.inspectQueue && !state.inspectJobId && !state.inspectWorkflowId;
     const text = narrow ? `${key}:${label}` : `[${key}] ${label}`;
     return active ? `${p.accent}${p.bold}${text}${p.reset}` : `${p.dim}${text}${p.reset}`;
   };
@@ -160,6 +161,15 @@ export function renderTabBar(state: TopState, cols: number, p: Palette): string 
   const dlqTotal = snap?.stats.dlq ?? 0;
   const whCount = snap?.webhooks.length ?? 0;
   const actCount = state.activity.length;
+  const wfCount = state.workflows?.configured ? state.workflows.summary.total : null;
+  const wfLabel =
+    wfCount !== null
+      ? compact
+        ? `Wf(${wfCount})`
+        : `Workflows(${wfCount})`
+      : compact
+        ? 'Wf'
+        : 'Workflows';
 
   const left = [
     tab('queues', '1', `Queues(${qCount})`),
@@ -168,6 +178,7 @@ export function renderTabBar(state: TopState, cols: number, p: Palette): string 
     tab('dlq', '4', dlqTotal > 0 ? `DLQ(${formatCount(dlqTotal)})` : 'DLQ'),
     tab('webhooks', '5', compact ? `Hooks(${whCount})` : `Webhooks(${whCount})`),
     tab('activity', '6', compact ? `Log(${actCount})` : `Activity(${actCount})`),
+    tab('workflows', '7', wfLabel),
   ].join(compact ? ' ' : '  ');
 
   const arrow = state.sortDesc ? '▼' : '▲';
@@ -230,6 +241,8 @@ export function renderFooter(state: TopState, cols: number, p: Palette): string 
     'Enter inspect · p pause · d DLQ · l rate · c conc · n push · D drain · : cmd · t theme · +/- speed · ? help · q quit';
   if (state.inspectJobId) {
     hints = 'Esc back · x cancel [y/N] · m promote delayed · X discard [y/N] · r refresh · q quit';
+  } else if (state.inspectWorkflowId) {
+    hints = 'Esc back · s send signal (event={json}) · r refresh · t theme · q quit';
   } else if (state.inspectQueue) {
     hints =
       '↑↓/jk select job · Enter job detail · p pause · d DLQ · l rate · c conc · n push · D drain · Esc back';
@@ -240,6 +253,8 @@ export function renderFooter(state: TopState, cols: number, p: Palette): string 
     hints = '↑↓/jk select · e enable/disable · X remove [y/N] · : cmd · t theme · q quit';
   } else if (state.view === 'crons') {
     hints = '↑↓/jk select · X delete cron [y/N] · : cmd · t theme · q quit';
+  } else if (state.view === 'workflows') {
+    hints = '↑↓/jk select · Enter inspect steps · s send signal · / filter · r refresh · q quit';
   } else if (state.view === 'activity') {
     hints = '↑↓/jk scroll · M compact memory [y/N] · / filter · Space freeze · t theme · q quit';
   }

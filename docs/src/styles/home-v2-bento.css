@@ -1,0 +1,288 @@
+/* Section 3: Asymmetric 12-column Precision Architecture Bento Grid. */
+
+.hm-bento-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 1.35rem;
+}
+
+.hm-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 1.3rem;
+  min-width: 0;
+  padding: clamp(1.5rem, 2.5vw, 2.1rem);
+  border-radius: 18px;
+  border: 1px solid var(--hm-line);
+  background:
+    radial-gradient(
+      460px circle at var(--mx, 50%) var(--my, 0%),
+      color-mix(in srgb, var(--hm-accent) 9%, transparent),
+      transparent 65%
+    ),
+    var(--hm-surface);
+  box-shadow: var(--hm-shadow);
+  overflow: hidden;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+}
+
+.hm-tile::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--hm-line-strong), transparent);
+  pointer-events: none;
+}
+
+.hm-tile:hover {
+  border-color: var(--hm-line-strong);
+}
+
+.hm-svg-flow {
+  stroke-dasharray: 6 8;
+  animation: hm-flow-dash 1.4s linear infinite;
+}
+
+.hm-span-7 {
+  grid-column: span 7;
+}
+
+.hm-span-5 {
+  grid-column: span 5;
+}
+
+.hm-tile-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-family: var(--hm-mono);
+  font-size: 0.82rem;
+  font-weight: 660;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--hm-muted);
+}
+
+.hm-tile-kicker i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+}
+
+.hm-tile h3 {
+  margin: 0.5rem 0 0;
+  font-size: clamp(1.38rem, 1.85vw, 1.72rem);
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.18;
+  color: var(--hm-ink);
+}
+
+.hm-tile-sub {
+  margin: 0.55rem 0 0;
+  font-size: 1.04rem;
+  line-height: 1.58;
+  color: var(--hm-muted);
+}
+
+.hm-tile-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--hm-line);
+  font-size: 0.94rem;
+  color: var(--hm-muted);
+}
+
+/* Tile 1: 4-mode interactive deploy switcher */
+.hm-deploy-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.hm-deploy-tab {
+  min-height: 38px;
+  padding: 0 0.92rem;
+  border-radius: 9px;
+  border: 1px solid var(--hm-line);
+  background: var(--hm-surface-2);
+  color: var(--hm-muted);
+  font-family: var(--hm-mono);
+  font-size: 0.86rem;
+  font-weight: 620;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.hm-deploy-tab:hover {
+  color: var(--hm-ink);
+}
+
+.hm-deploy-tab[aria-selected='true'] {
+  border-color: color-mix(in srgb, var(--hm-accent) 55%, transparent);
+  background: var(--hm-accent-soft);
+  color: var(--hm-ink);
+}
+
+.hm-deploy-panel[hidden] {
+  display: none;
+}
+
+.hm-deploy-flow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.9rem;
+  font-family: var(--hm-mono);
+  font-size: 0.86rem;
+}
+
+.hm-flow-node {
+  padding: 0.3rem 0.72rem;
+  border-radius: 7px;
+  border: 1px solid var(--hm-line-strong);
+  background: var(--hm-surface-2);
+  color: var(--hm-ink-2);
+}
+
+.hm-flow-node.is-store {
+  border-color: color-mix(in srgb, var(--hm-teal) 45%, transparent);
+  background: var(--hm-teal-soft);
+  color: var(--hm-teal);
+}
+
+.hm-flow-arrow {
+  color: var(--hm-muted);
+}
+
+:is(:root, :root[data-theme]) .bq-home pre.hm-mini-code {
+  margin: 0 !important;
+  padding: 1rem 1.15rem !important;
+  border-radius: 11px !important;
+  border: 1px solid var(--hm-line) !important;
+  background: var(--hm-code-bg) !important;
+  box-shadow: none !important;
+  color: var(--hm-ink-2) !important;
+  font-family: var(--hm-mono);
+  font-size: 0.9rem;
+  line-height: 1.62;
+  overflow-x: auto;
+}
+
+:is(:root, :root[data-theme]) .bq-home pre.hm-mini-code code {
+  color: inherit !important;
+  font-size: inherit !important;
+  line-height: inherit !important;
+}
+
+.hm-deploy-note {
+  margin: 0.75rem 0 0;
+  font-size: 0.96rem;
+  color: var(--hm-muted);
+}
+
+/* Tile 2: Workflow Engine & Sagas SVG */
+.hm-wf-diagram {
+  padding: 1rem 0.85rem;
+  border-radius: 13px;
+  border: 1px solid var(--hm-line);
+  background: var(--hm-surface-2);
+}
+
+.hm-wf-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.hm-wf-tag {
+  padding: 0.28rem 0.68rem;
+  border-radius: 7px;
+  border: 1px solid var(--hm-line);
+  background: var(--hm-surface-2);
+  font-family: var(--hm-mono);
+  font-size: 0.84rem;
+  color: var(--hm-ink-2);
+}
+
+/* Tile 3: Polyglot 8 runtimes + MCP AI */
+.hm-lang-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.55rem;
+}
+
+.hm-lang-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0.72rem 0.78rem;
+  border-radius: 10px;
+  border: 1px solid var(--hm-line);
+  background: var(--hm-surface-2);
+  text-decoration: none;
+  transition: border-color 0.14s ease, transform 0.14s ease;
+}
+
+.hm-lang-chip:hover {
+  border-color: var(--hm-accent);
+  transform: translateY(-1px);
+}
+
+.hm-lang-chip strong {
+  font-size: 0.96rem;
+  font-weight: 660;
+  color: var(--hm-ink);
+  white-space: nowrap;
+}
+
+.hm-lang-chip span {
+  font-family: var(--hm-mono);
+  font-size: 0.76rem;
+  color: var(--hm-muted);
+  white-space: nowrap;
+}
+
+.hm-mcp-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 1rem 1.15rem;
+  border-radius: 13px;
+  border: 1px solid color-mix(in srgb, var(--hm-indigo) 32%, var(--hm-line));
+  background: var(--hm-indigo-soft);
+}
+
+.hm-mcp-box strong {
+  font-size: 1.02rem;
+  color: var(--hm-ink);
+}
+
+.hm-mcp-box p {
+  margin: 0;
+  font-size: 0.95rem;
+  line-height: 1.56;
+  color: var(--hm-ink-2);
+}
+
+@media (max-width: 980px) {
+  .hm-span-7,
+  .hm-span-5 {
+    grid-column: span 12;
+  }
+}
+
+@media (max-width: 540px) {
+  .hm-lang-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

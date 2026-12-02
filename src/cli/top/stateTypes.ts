@@ -10,6 +10,7 @@ import type {
   TopTheme,
   TopView,
 } from './types';
+import type { WorkflowInspectData, WorkflowSignalResult, WorkflowSnapshot } from './workflowTypes';
 
 export interface SparklineHistory {
   readonly push: readonly number[];
@@ -64,6 +65,14 @@ export type TopAction =
   | { readonly type: 'toggle-webhook'; readonly id: string; readonly enabled: boolean }
   | { readonly type: 'remove-webhook'; readonly id: string }
   | { readonly type: 'delete-cron'; readonly name: string }
+  | { readonly type: 'load-workflows' }
+  | { readonly type: 'inspect-workflow'; readonly executionId: string }
+  | {
+      readonly type: 'signal-workflow';
+      readonly executionId: string;
+      readonly event: string;
+      readonly payload?: unknown;
+    }
   | { readonly type: 'compact-memory' };
 
 export interface ConfirmPrompt {
@@ -71,13 +80,15 @@ export interface ConfirmPrompt {
   readonly action: TopAction;
 }
 
-export type InputPromptKind = 'command' | 'rate-limit' | 'concurrency' | 'push-job';
+export type InputPromptKind =
+  'command' | 'rate-limit' | 'concurrency' | 'push-job' | 'signal-workflow';
 
 export interface InputPrompt {
   readonly kind: InputPromptKind;
   readonly label: string;
   readonly value: string;
   readonly queue?: string;
+  readonly executionId?: string;
 }
 
 export interface TopNotice {
@@ -110,6 +121,9 @@ export interface TopState {
   readonly inspectData: QueueInspectData | null;
   readonly inspectJobId: string | null;
   readonly inspectJobData: JobInspectData | null;
+  readonly workflows: WorkflowSnapshot | null;
+  readonly inspectWorkflowId: string | null;
+  readonly inspectWorkflowData: WorkflowInspectData | null;
   readonly dlqQueue: string | null;
   readonly dlqTriage: DlqTriageSummary | null;
   readonly inputPrompt: InputPrompt | null;
@@ -139,6 +153,13 @@ export interface TopDataSource {
   toggleWebhook(id: string, enabled: boolean): Promise<void>;
   removeWebhook(id: string): Promise<void>;
   deleteCron(name: string): Promise<void>;
+  fetchWorkflows?(limit: number): Promise<WorkflowSnapshot>;
+  fetchWorkflowDetail?(executionId: string): Promise<WorkflowInspectData>;
+  signalWorkflow?(
+    executionId: string,
+    event: string,
+    payload?: unknown
+  ): Promise<WorkflowSignalResult>;
   compactMemory(): Promise<void>;
   close(): void;
 }
