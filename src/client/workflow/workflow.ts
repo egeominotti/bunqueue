@@ -1,5 +1,5 @@
 /**
- * Workflow - DSL builder for defining workflow step graphs
+ * Workflow - DSL builder for defining workflow step graphs.
  * Pure data structure, no side effects.
  *
  * Supports type-safe step chaining: each .step() narrows the return type
@@ -12,9 +12,7 @@
 import type {
   WorkflowNode,
   StepHandler,
-  CompensateHandler,
   StepOptions,
-  StepDefinition,
   StepContext,
   BranchCondition,
   SubWorkflowInputMapper,
@@ -22,13 +20,16 @@ import type {
   LoopCondition,
   ForEachItemsExtractor,
   MapTransformFn,
+  SleepResult,
+  SleepUntilResolver,
   TypedStepHandler,
 } from './types';
 import {
   assertPositiveDuration,
   assertUsableIterations,
-  assertUsableRetry,
+  assertUsableSleepDuration,
   assertUsableTimeout,
+  buildStepDefinition,
   onlySteps,
 } from './workflowValidation';
 import { sealWorkflowDefinition } from './workflowDefinition';
@@ -78,27 +79,11 @@ export class Workflow<
   step<TName extends string, TResult>(
     name: TName,
     handler: TypedStepHandler<TInput, TSteps, TResult>,
-    // The compensate handler in `options` sees this step's OWN result too, which the
-    // runtime already provides (compensationContext binds it) but the type used to
-    // omit, so `ctx.steps.charge` inside charge's own rollback was a type error while
-    // working perfectly at run time.
     options?: StepOptions<TInput, TSteps & Record<TName, Awaited<TResult>>>
   ): Workflow<TInput, TSteps & Record<TName, Awaited<TResult>>> {
     this.assertMutable();
-    assertUsableRetry(name, options?.retry);
-    assertUsableTimeout(`Step "${name}"`, options?.timeout);
-    this.nodes.push({
-      type: 'step',
-      def: {
-        name,
-        handler: handler as StepHandler,
-        compensate: options?.compensate as CompensateHandler | undefined,
-        retry: options?.retry ?? 3,
-        timeout: options?.timeout ?? 30_000,
-        inputSchema: options?.inputSchema,
-        outputSchema: options?.outputSchema,
-      },
-    });
+    const def = buildStepDefinition(name, handler as StepHandler, options, `Step "${name}"`);
+    this.nodes.push({ type: 'step', def });
     return this as any;
   }
 
@@ -136,9 +121,7 @@ export class Workflow<
     const sub = new Workflow<TInput, TSteps>(`${this.name}:parallel`);
     builder(sub);
     const steps = onlySteps(sub, 'parallel()');
-    if (steps.length === 0) {
-      throw new Error('parallel() requires at least one step');
-    }
+    if (steps.length === 0) throw new Error('parallel() requires at least one step');
     this.nodes.push({ type: 'parallel', def: { steps } });
     return this as any;
   }
@@ -224,21 +207,13 @@ export class Workflow<
     options?: StepOptions<TInput, TSteps> & { maxIterations?: number }
   ): Workflow<TInput, TSteps & Record<TName, Awaited<TResult>>> {
     this.assertMutable();
-    // `forEach` builds its step definition here rather than going through `step()`, so it
-    // needs the same guard: without it, `forEach(..., { retry: 0 })` was accepted and the
-    // per-iteration mirror recorded a `failed` record for a handler that never ran.
-    assertUsableRetry(name, options?.retry);
-    assertUsableTimeout(`forEach step "${name}"`, options?.timeout);
     assertUsableIterations('forEach()', options?.maxIterations);
-    const step: StepDefinition = {
+    const step = buildStepDefinition(
       name,
-      handler: handler as StepHandler,
-      compensate: options?.compensate as CompensateHandler | undefined,
-      retry: options?.retry ?? 3,
-      timeout: options?.timeout ?? 30_000,
-      inputSchema: options?.inputSchema,
-      outputSchema: options?.outputSchema,
-    };
+      handler as StepHandler,
+      options,
+      `forEach step "${name}"`
+    );
     this.nodes.push({
       type: 'forEach',
       def: {
@@ -263,24 +238,40 @@ export class Workflow<
     return this as any;
   }
 
-  /**
-   * Mark the point of no return.
-   *
-   * Everything before it stays compensatable; everything after is committed and is
-   * never rolled back, however the run ends. Past the pivot the only correct
-   * recovery is forward — retry, alert, fix — because there is no semantic inverse
-   * for "the welcome email was sent". Declare it explicitly; it is never inferred.
-   */
+  /** Durable timer: park without holding a worker slot and resume after `durationMs`. */
+  sleep<TName extends string>(
+    name: TName,
+    durationMs: number
+  ): Workflow<TInput, TSteps & Record<TName, SleepResult>> {
+    this.assertMutable();
+    assertUsableSleepDuration(name, durationMs);
+    this.nodes.push({ type: 'sleep', name, durationMs });
+    return this as any;
+  }
+
+  /** Durable timer: park without holding a worker slot until the target timestamp/Date. */
+  sleepUntil<TName extends string>(
+    name: TName,
+    target: Date | number | SleepUntilResolver<TInput, TSteps>
+  ): Workflow<TInput, TSteps & Record<TName, SleepResult>> {
+    this.assertMutable();
+    if (typeof name !== 'string' || name.trim().length === 0) {
+      throw new Error('sleepUntil() requires a non-empty step name');
+    }
+    const resolver: SleepUntilResolver<any, any> =
+      typeof target === 'function' ? target : () => target;
+    this.nodes.push({ type: 'sleepUntil', name, target: resolver });
+    return this as any;
+  }
+
+  /** Mark the point of no return: past pivot(), rollback is disabled. */
   pivot(): this {
     this.assertMutable();
     this.nodes.push({ type: 'pivot' });
     return this;
   }
 
-  /**
-   * Step names that generate indexed per-iteration records (`name:0`, `name:1`, ...).
-   * Loop bodies and forEach steps both do; a plain step never does.
-   */
+  /** Step names that generate indexed per-iteration records (`name:0`, `name:1`, ...). */
   getIndexedStepNames(): string[] {
     return indexedStepNames(this.nodes);
   }

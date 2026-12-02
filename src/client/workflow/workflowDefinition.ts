@@ -65,6 +65,9 @@ function nodeShape(node: WorkflowNode): Record<string, unknown> {
     };
   }
   if (node.type === 'map') return { type: node.type, name: node.def.name };
+  if (node.type === 'sleep')
+    return { type: node.type, name: node.name, durationMs: node.durationMs };
+  if (node.type === 'sleepUntil') return { type: node.type, name: node.name };
   return { type: 'pivot' };
 }
 

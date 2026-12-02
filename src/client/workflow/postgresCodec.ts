@@ -27,6 +27,9 @@ export interface PostgresExecutionRow {
   lease_token?: string | null;
   lease_node_index?: number | string | bigint | null;
   lease_until?: number | string | bigint | null;
+  needs_rollback?: boolean | null;
+  idempotency_key?: string | null;
+  definition_hash?: string | null;
   created_at: number | string | bigint;
   updated_at: number | string | bigint;
 }
@@ -53,6 +56,8 @@ export function packNullable(value: unknown): Uint8Array | null {
 export function decodePostgresExecution(row: PostgresExecutionRow): Execution {
   const meta = (unpack(row.meta) as ExecutionMeta | null) ?? {};
   const parentExecutionId = meta.parentExecutionId ?? row.parent_execution_id ?? undefined;
+  const idempotencyKey = meta.idempotencyKey ?? row.idempotency_key ?? undefined;
+  const definitionHash = meta.definitionHash ?? row.definition_hash ?? undefined;
   return {
     id: row.id,
     workflowName: row.workflow_name,
@@ -66,5 +71,7 @@ export function decodePostgresExecution(row: PostgresExecutionRow): Execution {
     updatedAt: pgRequiredInt(row.updated_at),
     ...meta,
     ...(parentExecutionId !== undefined ? { parentExecutionId } : {}),
+    ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+    ...(definitionHash !== undefined ? { definitionHash } : {}),
   };
 }

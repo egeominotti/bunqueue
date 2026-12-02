@@ -22,8 +22,61 @@ head:
 
 ### Features
 
+- **PostgreSQL 19 (`19.0`) support**: Added PostgreSQL 19 (`postgres:19.0-alpine`
+  and native Debian 13 `postgresql-19`) across the CI PostgreSQL matrix (`19.0`,
+  `18.6`, `17.x`, `16.x`), SDK conformance sandbox, Docker Compose examples,
+  test harness defaults, and public/internal documentation (PostgreSQL 16–19).
+- **Workflow Engine production-readiness hardening (SQLite and PostgreSQL 16–19)**:
+  - **Schema v2 & O(active) partial indexes**: Upgraded SQLite (`workflow_executions`)
+    and PostgreSQL (`bunqueue_workflow_executions`, advisory-locked v1-to-v2
+    migration with transactional backfill) to add `needs_rollback`,
+    `idempotency_key`, and `definition_hash` columns plus O(active) partial indexes
+    (`idx_wf_recoverable` / `idx_wf_pg_recoverable`, `idx_wf_active_by_name` /
+    `idx_wf_pg_active_by_name`, and unique `idx_wf_idempotency_key` /
+    `idx_wf_pg_idempotency_key`) so recovery and registration verification scan
+    only live or rollback-owed executions instead of historical settled failures.
+  - **Idempotent start, execution deadlines, and completion waiting**: Extended
+    `engine.start(name, input?, { idempotencyKey?, executionId?, timeoutMs? })`
+    with atomic deduplication across SQLite and multi-pod PostgreSQL
+    (`RunHandle.deduplicated`), durable execution-level deadlines (`deadlineAt`)
+    enforced across nodes and waits, and `engine.waitForCompletion(id, { timeoutMs?,
+    pollIntervalMs? })` (waiting for both forward completion and any owed saga
+    compensation to settle).
+  - **Cancellation, retry controls, and lease-loss abort**: Added
+    `engine.cancel(id, { reason?, compensate? })` with terminal `'cancelled'`
+    state, `'workflow:cancelled'` event (16 workflow events total), cooperative
+    `AbortSignal` (`ctx.signal`) cancellation across steps, parallel blocks,
+    branches, loops, `forEach`, `map`, sub-workflows, and compensations on local
+    `cancel()`, PostgreSQL lease loss, or silent TCP blackhole past lease expiry
+    (independent local deadline watchdog timer in `postgresLeaseWait.ts`), plus
+    prompt parent failure when a child sub-workflow is cancelled. Added
+    `NonRetryableError`, configurable `StepOptions.backoff`
+    (`number | RetryBackoffOptions`), `StepOptions.retryIf`, and exported
+    `WorkflowLeaseLostError` and `WorkflowDefinitionMismatchError`.
+  - **Durable timers**: Added `Workflow.sleep(name, durationMs)` and
+    `Workflow.sleepUntil(name, target)` nodes that park in `state='waiting'`
+    with an indexed `wait_deadline_at`, freeing Worker concurrency slots and
+    PostgreSQL leases and resuming across process restarts and pod evictions.
+  - **Multi-pod operations, rolling deploys, and MCP PostgreSQL support**:
+    Added `EngineOptions.autoStart` (`false` defers Worker/sweeper startup until
+    `await engine.ready()`), `engine.register(wf, { legacy: true })` for
+    zero-downtime multi-version rolling deploys, `PostgresRecoverySweeper`
+    (`recoverySweepIntervalMs`, `orphanGraceMs`) to auto-heal expired-lease
+    running executions and orphaned compensations across pods, `EngineOptions.retention`
+    for periodic background cleanup/archival, `engine.getHealth()`,
+    `engine.getStats()` / `engine.getStatsAsync()`, and PostgreSQL support for
+    the opt-in MCP workflow tools via `BUNQUEUE_MCP_WORKFLOW_POSTGRES_URL` and
+    `BUNQUEUE_MCP_WORKFLOW_POSTGRES_NAMESPACE` (fail-closed, zero DDL, never
+    creates tables).
+  - **Rewritten Workflow Engine documentation & homepage showcase**: Rewrote all
+    seven Workflow Engine guides (`Overview`, `Quick Start`, `Steps & Control Flow`,
+    `Rollback (Saga)`, `Durability & Idempotency`, `Human Approval`, and
+    `API Reference`) with interactive 3D isometric architectural diagrams and
+    added a top-of-homepage Workflow Engine showcase linking directly to all
+    seven guides.
+
 - **PostgreSQL multi-pod storage for the Workflow Engine** ([#196](https://github.com/egeominotti/bunqueue/issues/196)):
-  Added native `Bun.SQL` PostgreSQL 16-18 persistence and multi-pod coordination
+  Added native `Bun.SQL` PostgreSQL 16–19 persistence and multi-pod coordination
   to `bunqueue/workflow` via `EngineOptions.postgres` (accepting a `postgres://`
   URL or `WorkflowPostgresOptions` with `namespace`, `poolSize`, timeouts,
   `leaseDurationMs`, and `waitSweepIntervalMs`, mutually exclusive with
@@ -42,6 +95,31 @@ head:
   existing synchronous SQLite callers.
 
 ### Bug fixes
+
+- **PostgreSQL workflow lease self-fencing under silent TCP blackhole**: Added
+  an independent local deadline watchdog (`startLeaseRenewalWithWatchdog` in
+  `src/client/workflow/postgresLeaseWait.ts`) to both PostgreSQL node leases
+  and compensation leases, and wired compensation claim `AbortSignal` through
+  `compensator.ts` and `compensationPass.ts`. Previously, if a pod suffered a
+  silent network partition (`iptables -j DROP`) while `renewLeaseToken()` was
+  in flight, `ctx.signal` did not abort until TCP retransmit timed out or the
+  network healed; now the partitioned pod self-fences when `leaseExpiresAt`
+  elapses, before a surviving replica can take over.
+- **PostgreSQL event journal replay cursor index bound** ([#199](https://github.com/egeominotti/bunqueue/issues/199)):
+  Added `AND journal.commit_seq >= ${cursor.commitSeq}` alongside the tuple
+  predicate `(journal.commit_seq, event.id) > (cursor.commitSeq, cursor.id)` in
+  `loadPostgresJournalEventsAfter` (`src/infrastructure/persistence/postgres/eventJournal.ts`)
+  so PostgreSQL 16–19 seeks directly into `bunqueue_event_commits_replay_idx` at
+  the cursor instead of sequentially scanning retained commits (measured on
+  PostgreSQL 18.7 over 3,000 commits: idle/tail polls drop from `Seq Scan` +
+  `Hash Join` reading 449 shared blocks to `Index Only Scan` reading 6-86 shared
+  blocks in 0.01-0.05 ms).
+- **Deterministic `inputSchema` fail-fast in Workflow Engine**: Failed
+  `StepOptions.inputSchema` validation now fails on attempt 1 without burning
+  remaining retry attempts, since step input is immutable across retries.
+- **Upgrade Bun runtime pin to 1.4.5**: Updated active CI workflows, Dockerfiles,
+  compose examples, release-gate tests, and contributor/deployment guides from
+  Bun `1.4.4` to `1.4.5`.
 
 - **Core lease fencing and stall recovery**: Re-validated job lease tokens
   atomically inside `processingLocks` (`assertProcessingLease` in

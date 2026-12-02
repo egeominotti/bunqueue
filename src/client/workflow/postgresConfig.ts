@@ -18,6 +18,8 @@ export interface ResolvedWorkflowPostgresOptions {
   readonly idleTransactionTimeoutMs: number;
   readonly leaseDurationMs: number;
   readonly waitSweepIntervalMs: number;
+  readonly recoverySweepIntervalMs: number;
+  readonly orphanGraceMs: number;
 }
 
 const DEFAULT_NAMESPACE = 'default';
@@ -27,6 +29,7 @@ const DEFAULT_LOCK_TIMEOUT_MS = 10_000;
 const DEFAULT_IDLE_TX_TIMEOUT_MS = 30_000;
 const DEFAULT_LEASE_DURATION_MS = 30_000;
 const DEFAULT_WAIT_SWEEP_INTERVAL_MS = 1_000;
+const DEFAULT_RECOVERY_SWEEP_INTERVAL_MS = 5_000;
 
 const MAX_TX_ATTEMPTS = 3;
 const RETRYABLE_SQL_STATES = new Set(['40001', '40P01', '55P03']);
@@ -85,6 +88,13 @@ export function resolveWorkflowPostgresOptions(
     );
   }
   const opts: WorkflowPostgresOptions = typeof input === 'string' ? { url: input } : input;
+  const leaseDurationMs = positiveInt(
+    opts.leaseDurationMs,
+    DEFAULT_LEASE_DURATION_MS,
+    'leaseDurationMs',
+    250,
+    600_000
+  );
   return {
     url: validateUrl(opts.url),
     namespace: validateNamespace(opts.namespace),
@@ -111,18 +121,26 @@ export function resolveWorkflowPostgresOptions(
       100,
       600_000
     ),
-    leaseDurationMs: positiveInt(
-      opts.leaseDurationMs,
-      DEFAULT_LEASE_DURATION_MS,
-      'leaseDurationMs',
-      250,
-      600_000
-    ),
+    leaseDurationMs,
     waitSweepIntervalMs: positiveInt(
       opts.waitSweepIntervalMs,
       DEFAULT_WAIT_SWEEP_INTERVAL_MS,
       'waitSweepIntervalMs',
       0,
+      600_000
+    ),
+    recoverySweepIntervalMs: positiveInt(
+      opts.recoverySweepIntervalMs,
+      DEFAULT_RECOVERY_SWEEP_INTERVAL_MS,
+      'recoverySweepIntervalMs',
+      0,
+      600_000
+    ),
+    orphanGraceMs: positiveInt(
+      opts.orphanGraceMs,
+      Math.min(leaseDurationMs, 5_000),
+      'orphanGraceMs',
+      250,
       600_000
     ),
   };

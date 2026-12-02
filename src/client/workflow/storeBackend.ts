@@ -7,9 +7,13 @@
 
 import { decideAdmission } from './admission';
 import { acquireCompensationClaim as acquireLocalCompensationClaim } from './compensationClaim';
-import { isWorkflowExecutionClosed } from './executionFence';
 import type { WorkflowStore } from './store';
-import type { ParkOptions } from './storeSignals';
+import {
+  cancelSqliteExecution,
+  getSqliteWorkflowStats,
+  probeSqliteStore,
+  type StoreCancelOutcome,
+} from './storeControls';
 import type { WaitExpiryOutcome } from './storeWaitExpiry';
 import type {
   Execution,
@@ -17,138 +21,18 @@ import type {
   ExecutionState,
   ParkOutcome,
   SignalOutcome,
+  WorkflowEngineStats,
 } from './types';
+import type {
+  NodeClaimOutcome,
+  StoreCompensationClaim,
+  StoreParkOptions,
+  StoreSleepParkOptions,
+  WorkflowStoreBackend,
+  WorkflowStoreLike,
+} from './storeBackendTypes';
 
-export type StoreResult<T> = T | Promise<T>;
-
-/** Execution persistence callback accepted by sync/async runners and existing test stubs. */
-export type ExecutionUpdateFn = (exec: Execution) => unknown;
-
-/** Internal control-flow signal raised when another pod legitimately took over a lease. */
-export class WorkflowLeaseLostError extends Error {
-  constructor(executionId: string) {
-    super(`Workflow execution lease lost for "${executionId}"`);
-    this.name = 'WorkflowLeaseLostError';
-  }
-}
-
-export function isWorkflowLeaseLost(error: unknown): boolean {
-  return (
-    error instanceof WorkflowLeaseLostError ||
-    (error instanceof AggregateError && error.errors.some(isWorkflowLeaseLost))
-  );
-}
-
-/** True when a local force-close or a remote lease takeover requires this driver to stand down. */
-export function isWorkflowExecutionInterrupted(error: unknown): boolean {
-  return isWorkflowExecutionClosed(error) || isWorkflowLeaseLost(error);
-}
-
-export interface StoreParkOptions extends ParkOptions {
-  /** Absolute epoch ms deadline when the waitFor gate expires (PostgreSQL sweeper index). */
-  waitDeadlineAt?: number | null;
-  /** Active node lease token owned by the caller (PostgreSQL fencing). */
-  leaseToken?: string;
-}
-
-export interface StoreExpireWaitOptions {
-  /** Active node lease token owned by the caller (PostgreSQL fencing). */
-  leaseToken?: string;
-}
-
-export interface NodeExecutionLease {
-  readonly token?: string;
-  update(exec: Execution): StoreResult<void>;
-  advanceAndRelease(exec: Execution): StoreResult<void>;
-  failAndRelease(exec: Execution): StoreResult<void>;
-  markReleased?(): void;
-  release(): StoreResult<void>;
-}
-
-export type NodeClaimOutcome =
-  | { readonly kind: 'acquired'; readonly exec: Execution; readonly lease: NodeExecutionLease }
-  | {
-      readonly kind: 'reject';
-      readonly reason: 'missing' | 'not-live' | 'stale-cursor' | 'already-in-flight';
-    };
-
-export interface AcquiredStoreCompensationClaim {
-  readonly kind: 'acquired';
-  update(exec: Execution): StoreResult<void>;
-  release(): StoreResult<void>;
-}
-
-export interface LostStoreCompensationClaim {
-  readonly kind: 'claim-lost';
-  readonly sameOwner: boolean;
-  /** True when another live remote pod currently holds an active compensation lease. */
-  readonly remoteActive?: boolean;
-  readonly settled: Promise<void>;
-}
-
-export interface NotCompensatableClaim {
-  readonly kind: 'not-compensatable';
-  readonly state: ExecutionState;
-}
-
-export type StoreCompensationClaim =
-  AcquiredStoreCompensationClaim | LostStoreCompensationClaim | NotCompensatableClaim;
-
-export interface ExpiredWaitCandidate {
-  readonly executionId: string;
-  readonly workflowName: string;
-  readonly nodeIndex: number;
-}
-
-export interface WorkflowStoreBackend {
-  readonly isAsync: boolean;
-  ensureReady(): StoreResult<void>;
-  save(exec: Execution): StoreResult<void>;
-  get(id: string): StoreResult<Execution | null>;
-  findChild(parentExecutionId: string, workflowName: string): StoreResult<Execution | null>;
-  remove(id: string): StoreResult<boolean>;
-  update(exec: Execution): StoreResult<void>;
-  updateIfUnleased(
-    exec: Execution,
-    expectedState: ExecutionState,
-    expectedNodeIndex: number
-  ): StoreResult<boolean>;
-  wakeWaiting(exec: Execution, expectedNodeIndex: number): StoreResult<boolean>;
-  recordSignal(
-    id: string,
-    event: string,
-    payload: unknown,
-    shouldResume?: (workflowName: string, currentNodeIndex: number) => boolean
-  ): StoreResult<SignalOutcome>;
-  restoreSignalWait(id: string, event: string, nodeIndex: number): StoreResult<boolean>;
-  parkForSignal(id: string, event: string, options?: StoreParkOptions): StoreResult<ParkOutcome>;
-  expireWait(
-    failed: Execution,
-    event: string,
-    nodeIndex: number,
-    options?: StoreExpireWaitOptions
-  ): StoreResult<WaitExpiryOutcome>;
-  list(
-    workflowName?: string,
-    state?: ExecutionState,
-    options?: ExecutionListOptions
-  ): StoreResult<Execution[]>;
-  listActive(workflowName: string): StoreResult<Execution[]>;
-  listRecoverable(opts?: { includeOwnedWaits?: boolean }): StoreResult<Execution[]>;
-  cleanup(maxAgeMs: number, states?: string[]): StoreResult<number>;
-  archive(maxAgeMs: number, states?: string[]): StoreResult<number>;
-  getArchivedCount(): StoreResult<number>;
-  acquireNodeClaim(executionId: string, nodeIndex: number): StoreResult<NodeClaimOutcome>;
-  acquireCompensationClaim(executionId: string): StoreResult<StoreCompensationClaim>;
-  claimExpiredWaits?(
-    workflowNames: readonly string[],
-    recheckDelayMs: number,
-    limit: number
-  ): Promise<ExpiredWaitCandidate[]>;
-  close(): StoreResult<void>;
-}
-
-export type WorkflowStoreLike = WorkflowStore | WorkflowStoreBackend;
+export * from './storeBackendTypes';
 
 const EMPTY_IN_FLIGHT: ReadonlySet<string> = new Set();
 
@@ -166,6 +50,10 @@ export class SqliteWorkflowStoreAdapter implements WorkflowStoreBackend {
 
   save(exec: Execution): void {
     this.store.save(exec);
+  }
+
+  saveIdempotent(exec: Execution): { id: string; deduplicated: boolean } {
+    return this.store.saveIdempotent(exec);
   }
 
   get(id: string): Execution | null {
@@ -199,7 +87,11 @@ export class SqliteWorkflowStoreAdapter implements WorkflowStoreBackend {
     id: string,
     event: string,
     payload: unknown,
-    shouldResume?: (workflowName: string, currentNodeIndex: number) => boolean
+    shouldResume?: (
+      workflowName: string,
+      currentNodeIndex: number,
+      definitionHash?: string
+    ) => boolean
   ): SignalOutcome {
     return this.store.recordSignal(id, event, payload, shouldResume);
   }
@@ -210,6 +102,26 @@ export class SqliteWorkflowStoreAdapter implements WorkflowStoreBackend {
 
   parkForSignal(id: string, event: string, options?: StoreParkOptions): ParkOutcome {
     return this.store.parkForSignal(id, event, options);
+  }
+
+  parkForSleep(id: string, options: StoreSleepParkOptions): boolean {
+    return this.store.parkForSleep(id, options);
+  }
+
+  cancelExecution(
+    id: string,
+    reason: string,
+    willCompensate: (exec: Execution) => boolean
+  ): StoreCancelOutcome {
+    return cancelSqliteExecution(this.store.getDatabase(), id, reason, willCompensate);
+  }
+
+  getStats(workflowName?: string): WorkflowEngineStats {
+    return getSqliteWorkflowStats(this.store.getDatabase(), workflowName);
+  }
+
+  ping(): void {
+    probeSqliteStore(this.store.getDatabase());
   }
 
   expireWait(failed: Execution, event: string, nodeIndex: number): WaitExpiryOutcome {

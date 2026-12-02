@@ -37,7 +37,28 @@ function hasTable(db: Database, name: string): boolean {
   );
 }
 
-export class WorkflowDb {
+/** Storage-agnostic workflow inspection & signal store shared by SQLite and PostgreSQL MCP backends. */
+export interface WorkflowInspectionStore {
+  get(id: string): Execution | null | Promise<Execution | null>;
+  list(
+    workflowName?: string,
+    state?: ExecutionState,
+    options?: ExecutionListOptions
+  ): Execution[] | Promise<Execution[]>;
+  recordSignal(
+    id: string,
+    event: string,
+    payload: unknown,
+    shouldResume?: (
+      workflowName: string,
+      currentNodeIndex: number,
+      definitionHash?: string
+    ) => boolean
+  ): SignalOutcome | Promise<SignalOutcome>;
+  restoreSignalWait(id: string, event: string, nodeIndex: number): boolean | Promise<boolean>;
+}
+
+export class WorkflowDb implements WorkflowInspectionStore {
   constructor(readonly path: string) {}
 
   /**
@@ -83,8 +104,17 @@ export class WorkflowDb {
   }
 
   /** WorkflowStore.recordSignal(): first writer wins, claims the single resume. */
-  recordSignal(id: string, event: string, payload: unknown): SignalOutcome {
-    return this.use((db) => new SignalCoordinator(db).record(id, event, payload));
+  recordSignal(
+    id: string,
+    event: string,
+    payload: unknown,
+    shouldResume?: (
+      workflowName: string,
+      currentNodeIndex: number,
+      definitionHash?: string
+    ) => boolean
+  ): SignalOutcome {
+    return this.use((db) => new SignalCoordinator(db).record(id, event, payload, shouldResume));
   }
 
   /** WorkflowStore.restoreSignalWait(): release the resume claim, keep the signal. */

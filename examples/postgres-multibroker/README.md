@@ -1,7 +1,7 @@
 # PostgreSQL multi-broker example
 
 This executable example runs three active bunqueue brokers against one
-PostgreSQL 18.6 database, then verifies realistic SDK behavior from a separate
+PostgreSQL 19.0 database, then verifies realistic SDK behavior from a separate
 client container.
 
 ## What it proves

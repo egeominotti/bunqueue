@@ -67,7 +67,7 @@ function decodeOwner(row: OwnerRow): Owner {
     parentExecutionId: meta?.parentExecutionId ?? row.parent_execution_id ?? undefined,
     rollbackClosed:
       meta?.committedAt !== undefined ||
-      (row.state === 'failed' && meta?.rollbackStatus !== undefined),
+      ((row.state === 'failed' || row.state === 'cancelled') && meta?.rollbackStatus !== undefined),
     children,
   };
 }
@@ -90,7 +90,12 @@ function createRetentionCheck(tx: TransactionSQL, namespace: string) {
 
   return async (row: CandidateRow): Promise<boolean> => {
     const meta = unpack(row.meta) as ExecutionMeta | null;
-    if (row.state === 'failed' && meta?.rollbackStatus === undefined) return true;
+    if (
+      (row.state === 'failed' || row.state === 'cancelled') &&
+      meta?.rollbackStatus === undefined
+    ) {
+      return true;
+    }
     let parentId = meta?.parentExecutionId ?? row.parent_execution_id ?? undefined;
     let name = row.workflow_name;
     const visited = new Set<string>();
@@ -149,7 +154,7 @@ export async function cleanupPostgresExecutions(
   sql: SQL,
   namespace: string,
   maxAgeMs: number,
-  states: string[] = ['completed', 'failed']
+  states: string[] = ['completed', 'failed', 'cancelled']
 ): Promise<number> {
   if (states.length === 0) return 0;
   const now = clock().now();
@@ -194,7 +199,7 @@ export async function archivePostgresExecutions(
   sql: SQL,
   namespace: string,
   maxAgeMs: number,
-  states: string[] = ['completed', 'failed']
+  states: string[] = ['completed', 'failed', 'cancelled']
 ): Promise<number> {
   if (states.length === 0) return 0;
   const now = clock().now();
@@ -225,11 +230,13 @@ export async function archivePostgresExecutions(
       await tx`
         INSERT INTO bunqueue_workflow_executions_archive (
           namespace, id, workflow_name, state, input, steps, current_node_index,
-          resolved_steps, signals, meta, parent_execution_id, created_at, updated_at, archived_at
+          resolved_steps, signals, meta, parent_execution_id, idempotency_key,
+          definition_hash, created_at, updated_at, archived_at
         )
         SELECT
           namespace, id, workflow_name, state, input, steps, current_node_index,
-          resolved_steps, signals, meta, parent_execution_id, created_at, updated_at, ${now}
+          resolved_steps, signals, meta, parent_execution_id, idempotency_key,
+          definition_hash, created_at, updated_at, ${now}
         FROM bunqueue_workflow_executions
         WHERE namespace = ${namespace} AND id = ANY(${tx.array(selected, 'TEXT')})
         ON CONFLICT (namespace, id) DO UPDATE SET
@@ -242,6 +249,8 @@ export async function archivePostgresExecutions(
           signals = EXCLUDED.signals,
           meta = EXCLUDED.meta,
           parent_execution_id = EXCLUDED.parent_execution_id,
+          idempotency_key = EXCLUDED.idempotency_key,
+          definition_hash = EXCLUDED.definition_hash,
           created_at = EXCLUDED.created_at,
           updated_at = EXCLUDED.updated_at,
           archived_at = EXCLUDED.archived_at

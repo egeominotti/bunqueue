@@ -88,7 +88,7 @@ export async function startSdkPostgresInfrastructure(
         `POSTGRES_PASSWORD=${POSTGRES_PASSWORD}`,
         '--env',
         `POSTGRES_DB=${POSTGRES_DATABASE}`,
-        'postgres:18.6-alpine',
+        'postgres:19.0-alpine',
       ],
       cwd
     );
@@ -116,7 +116,7 @@ export async function startSdkPostgresInfrastructure(
       }
       await Bun.sleep(200);
     }
-    throw new Error('PostgreSQL 18.6 did not become ready within 30 seconds');
+    throw new Error('PostgreSQL 19.0 did not become ready within 30 seconds');
   } catch (error) {
     const startupError = asError(error);
     try {

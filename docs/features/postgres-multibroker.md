@@ -1,4 +1,4 @@
-# PostgreSQL 16–18 Multi-Broker Persistence
+# PostgreSQL 16–19 Multi-Broker Persistence
 
 > **Category:** Persistence · **Source:** `src/infrastructure/persistence/postgres.ts`, `src/infrastructure/persistence/postgres/`, `src/application/postgresQueueManager.ts`, `src/application/postgres-queue-manager/`, `src/infrastructure/server/storageAdapter.ts`, `src/infrastructure/server/storageManager.ts`, `src/infrastructure/cloud/queueAdapter/`, `docker-compose.postgres.yml`
 
@@ -6,8 +6,8 @@
 
 The PostgreSQL backend is an optional, database-authoritative server runtime for
 deployments that need more than one bunqueue broker. Every broker connects to the
-same PostgreSQL database and namespace. CI validates majors 16, 17, and the
-pinned/recommended 18.6 release; the minimum supported version is 16.
+same PostgreSQL database and namespace. CI validates majors 16, 17, 18.6, and the
+pinned/recommended 19.0 release; the minimum supported version is 16.
 PostgreSQL transactions, row locks,
 advisory locks, lease fencing, and `FOR UPDATE SKIP LOCKED` coordinate job
 admission and delivery so one job generation is owned by at most one live lease.
@@ -251,9 +251,9 @@ coordinated restore of the pre-upgrade database and old binaries. Any
 zero-downtime mixed-version rollout needs explicit compatibility evidence for
 the exact source/target pair.
 
-The primary client/runtime pair is Bun 1.4.4 (`>=1.4.0` supported) with its built-in `SQL` API and
-PostgreSQL 18.6; the same integration suite also validates PostgreSQL 16 and
-17. PostgreSQL 15 is no longer tested, and the minimum supported version is 16.
+The primary client/runtime pair is Bun 1.4.5 (`>=1.4.0` supported) with its built-in `SQL` API and
+PostgreSQL 19.0; the same integration suite also validates PostgreSQL 16, 17, and
+18.6. PostgreSQL 15 is no longer tested, and the minimum supported version is 16.
 Nothing in the runtime reads the server version or rejects PostgreSQL 15, and
 the engine has no code path that depends on the server major: an existing
 PostgreSQL 15 deployment keeps running exactly as before, without CI coverage.
@@ -1371,7 +1371,12 @@ Intentional boundaries:
   diagnostic while the runtime retains it for local logs and debugging.
 - Lost or malformed NOTIFY messages only delay a wake-up. Durable
   `(commit_seq, id)` polling catches every committed transaction, including a
-  lower physical ID that commits after a higher one.
+  lower physical ID that commits after a higher one. `loadPostgresJournalEventsAfter`
+  (`src/infrastructure/persistence/postgres/eventJournal.ts`) pairs the exact
+  tuple predicate `(journal.commit_seq, event.id) > (cursor.commitSeq, cursor.id)`
+  with the explicit lower bound `journal.commit_seq >= cursor.commitSeq` so
+  PostgreSQL can seek directly into `bunqueue_event_commits_replay_idx` at the
+  cursor instead of scanning retained commit history (issue #199).
 - Bun reconnects the SQL pool, LISTEN subscription, and durable polling after
   backend termination. A command already using a terminated connection may
   still fail because its commit outcome is not safe to guess; the store never
@@ -1570,7 +1575,7 @@ then sends `SIGKILL` to a broker holding 24 leases: the three survivors must
 recover and complete all 120 jobs exactly once, while PostgreSQL fencing rejects
 the crashed generation's stale batch ACK. The dedicated GitHub Actions matrix
 runs the complete `test/postgres-*.test.ts` and `test/repro-postgres-*.test.ts`
-set against `postgres:18.6-alpine`, `postgres:17-alpine`, and `postgres:16-alpine`.
+set against `postgres:19.0-alpine`, `postgres:18.6-alpine`, `postgres:17-alpine`, and `postgres:16-alpine`.
 The `postgres:15-alpine` entry was removed: PostgreSQL 15 is no longer tested.
 
 A separate manual Kubernetes campaign on 2026-08-27 used a fresh kind v0.33.0

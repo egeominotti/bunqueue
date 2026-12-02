@@ -23,6 +23,9 @@ import '../../require-bun';
 export { Workflow } from './workflow';
 export { Engine } from './engine';
 export { WorkflowEmitter } from './emitter';
+export { NonRetryableError } from './errors';
+export { WorkflowLeaseLostError } from './storeBackend';
+export { WorkflowDefinitionMismatchError } from './definitionGuard';
 export type {
   StepContext,
   StepHandler,
@@ -30,6 +33,10 @@ export type {
   CompensateHandler,
   TypedCompensateHandler,
   StepOptions,
+  RetryBackoffOptions,
+  SleepResult,
+  SleepUntilResolver,
+  RegisterOptions,
   SchemaLike,
   Execution,
   ExecutionState,
@@ -46,7 +53,15 @@ export type {
   WorkflowNode,
   EngineOptions,
   WorkflowPostgresOptions,
+  WorkflowRetentionOptions,
+  StartOptions,
   RunHandle,
+  CancelOptions,
+  CancelResult,
+  WaitForCompletionOptions,
+  WorkflowEngineStats,
+  WorkflowSweeperHealth,
+  WorkflowEngineHealth,
   ParallelDefinition,
   SubWorkflowInputMapper,
   SubWorkflowOptions,

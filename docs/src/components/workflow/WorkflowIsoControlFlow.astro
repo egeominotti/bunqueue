@@ -1,0 +1,284 @@
+---
+import WorkflowIsoFrame, { type IsoLayerSpec } from './WorkflowIsoFrame.astro';
+import {
+  isoBox,
+  isoFaceBar,
+  isoGrid,
+  isoPath,
+  isoPlate,
+  type IsoConfig,
+} from '../../lib/iso';
+
+const cfg: IsoConfig = { ox: 500, oy: 196, unit: 17.4 };
+const grid = isoGrid(cfg, -11.2, 11.2, -9.2, 9.2, 1.8, -4.0);
+
+// Journal Foundation Plate
+const deckShadow = isoPlate(cfg, -8.8, -4.8, -4.0, 17.6, 9.6);
+const deckSlab = isoBox(cfg, -8.4, -4.4, -3.8, 16.8, 8.8, 0.65);
+
+// 1. Step + Retry/Schema Guard (left-back)
+const stepBox = isoBox(cfg, -7.6, -1.2, -2.5, 2.5, 2.4, 2.2);
+const retryLoop = isoPath(cfg, [
+  [-6.35, -1.2, -0.3],
+  [-6.35, -3.5, -0.3],
+  [-4.4, -3.5, -0.3],
+  [-4.4, -1.2, -1.2],
+]);
+
+// 2. Branch Router + Paths (upper-center)
+const branchRouter = isoBox(cfg, -3.6, -2.2, -2.5, 2.0, 2.0, 1.9);
+const pathHigh = isoBox(cfg, -0.7, -3.7, -2.5, 2.1, 1.6, 1.75);
+const pathLow = isoBox(cfg, -0.7, -1.4, -2.5, 2.1, 1.6, 1.4);
+
+// 3. Parallel Fan-Out Twin Towers (center-right)
+const parA = isoBox(cfg, 2.5, -3.6, -2.5, 2.0, 1.65, 2.3);
+const parB = isoBox(cfg, 2.5, -1.2, -2.5, 2.0, 1.65, 2.3);
+const parLedA = isoFaceBar(cfg, 'left', 2.8, -1.95, -1.4, 1.3, 0.14);
+const parLedB = isoFaceBar(cfg, 'left', 2.8, 0.45, -1.4, 1.3, 0.14);
+
+// 4. Memoised Loop Ring (front-left/center)
+const loopIter0 = isoBox(cfg, -3.8, 1.6, -2.5, 1.65, 1.75, 1.35);
+const loopIter1 = isoBox(cfg, -1.65, 1.6, -2.5, 1.65, 1.75, 1.75);
+const loopIter2 = isoBox(cfg, 0.5, 1.6, -2.5, 1.65, 1.75, 2.15);
+
+// 5. Durable Sleep Tower (front-right, parked off worker slot)
+const sleepBox = isoBox(cfg, 4.9, 0.8, -2.5, 2.5, 2.4, 2.65);
+const sleepLed = isoFaceBar(cfg, 'left', 5.25, 3.2, -1.1, 1.75, 0.16);
+
+// Connecting Rails
+const railStepToBranch = isoPath(cfg, [
+  [-5.1, -0.2, -1.2],
+  [-3.6, -1.2, -1.2],
+]);
+const railBranchHigh = isoPath(cfg, [
+  [-1.6, -1.6, -1.3],
+  [-0.7, -2.9, -1.3],
+]);
+const railBranchLow = isoPath(cfg, [
+  [-1.6, -0.8, -1.3],
+  [-0.7, -0.6, -1.3],
+]);
+const railToPar = isoPath(cfg, [
+  [1.4, -2.9, -1.3],
+  [2.5, -2.8, -1.3],
+]);
+const railToParB = isoPath(cfg, [
+  [1.4, -0.6, -1.3],
+  [2.5, -0.4, -1.3],
+]);
+const railToSleep = isoPath(cfg, [
+  [4.5, -0.4, -1.3],
+  [6.15, -0.4, -1.3],
+  [6.15, 0.8, -1.3],
+]);
+const railLoopBack = isoPath(cfg, [
+  [2.15, 2.5, -1.2],
+  [3.4, 2.5, -1.2],
+  [3.4, 4.0, -1.2],
+  [-4.4, 4.0, -1.2],
+  [-4.4, 2.5, -1.2],
+  [-3.8, 2.5, -1.2],
+]);
+const railStepToLoop = isoPath(cfg, [
+  [-6.35, 1.2, -1.2],
+  [-6.35, 2.5, -1.2],
+  [-3.8, 2.5, -1.2],
+]);
+
+const layers: IsoLayerSpec[] = [
+  {
+    id: 'all',
+    label: 'All Primitives',
+    tone: 'pink',
+    title: 'Every control-flow decision is journaled before side effects run.',
+    body: 'Steps, branches, parallel fan-outs, loops, and durable timers share one durable execution store so restarts skip finished work and replay only interrupted records.',
+    specs: ['Typed accumulation', 'Journaled decisions', 'Build-time validation'],
+  },
+  {
+    id: 'retry',
+    label: 'Step, Schemas & Backoff',
+    tone: 'pink',
+    title: 'Cumulative retry budgets, custom backoff, and NonRetryableError.',
+    body: 'inputSchema failures and NonRetryableError fail fast on attempt 1 without burning retries. Transient failures back off exponentially with jitter and cooperative AbortSignal.',
+    specs: ['NonRetryableError', 'retryIf + backoff', 'ctx.signal abort'],
+  },
+  {
+    id: 'branch',
+    label: 'branch() & path()',
+    tone: 'amber',
+    title: 'Branch selection is persisted once so crash recovery never flips paths.',
+    body: 'The condition runs once, writes its chosen path into decisions, and executes only that path. Undeclared or duplicate paths fail explicitly.',
+    specs: ['Journaled choice', 'Steps-only paths', 'Explicit failure on miss'],
+  },
+  {
+    id: 'parallel',
+    label: 'parallel() Fan-Out',
+    tone: 'teal',
+    title: 'Concurrent siblings join cleanly and report every failure via AggregateError.',
+    body: 'All parallel steps settle before rollback starts so no late sibling completes after unwind begins. Completed siblings short-circuit on replay.',
+    specs: ['Concurrent execution', 'AggregateError join', 'Reverse-start unwind'],
+  },
+  {
+    id: 'loops',
+    label: 'doUntil / doWhile / forEach',
+    tone: 'teal',
+    title: 'Indexed step records (name:0, name:1) memoise every completed turn.',
+    body: 'Crashed loops resume at the exact interrupted iteration, keep full history in ctx.steps, and bound runaway cycles via maxIterations.',
+    specs: ['Indexed memoisation', 'forEach __item / __index', 'Bounded maxIterations'],
+  },
+  {
+    id: 'sleep',
+    label: 'Durable sleep() & sleepUntil()',
+    tone: 'indigo',
+    title: 'Park for minutes or days without holding a worker slot or PG lease.',
+    body: 'sleep() and sleepUntil() persist wakeAt, park in waiting, and resume on any healthy pod via PostgresWaitSweeper (or local timer + recover() on SQLite).',
+    specs: ['Zero worker slot held', 'Survives pod restarts', 'Chunked >24.8d timers'],
+  },
+];
+---
+
+<WorkflowIsoFrame
+  id="wf-control-flow"
+  eyebrow="3D Control-Flow Topology"
+  title="Steps, Branching, Parallel Fan-Out, Memoised Loops, and Durable Sleep"
+  layers={layers}
+>
+  <svg
+    class="wf-iso-svg"
+    viewBox="0 0 1000 420"
+    role="group"
+    aria-labelledby="wf-iso-cf-title"
+    data-wf-svg="control-flow"
+  >
+    <title id="wf-iso-cf-title">
+      3D isometric diagram of workflow control flow primitives: step with retry/backoff, branch with paths, parallel fan-out, memoised loops, and durable sleep timer
+    </title>
+
+    <g aria-hidden="true">
+      {grid.map((d) => <path class="iso-grid-line" d={d} />)}
+      <polygon class="iso-shadow" points={deckShadow} />
+      <polygon class="iso-face" points={deckSlab.left} style="fill:var(--iso-base-left)" />
+      <polygon class="iso-face" points={deckSlab.right} style="fill:var(--iso-base-right)" />
+      <polygon class="iso-face" points={deckSlab.top} style="fill:var(--iso-base-top)" />
+      <path class="iso-ridge" d={deckSlab.ridge} />
+    </g>
+
+    {/* Connecting rails */}
+    <g aria-hidden="true">
+      <path class="iso-rail is-dashed" d={retryLoop} />
+      <path class="iso-pulse is-amber" d={retryLoop} />
+      <path class="iso-rail" d={railStepToBranch} />
+      <path class="iso-pulse" d={railStepToBranch} />
+      <path class="iso-rail" d={railBranchHigh} />
+      <path class="iso-pulse is-amber" d={railBranchHigh} />
+      <path class="iso-rail is-dashed" d={railBranchLow} />
+      <path class="iso-rail" d={railToPar} />
+      <path class="iso-pulse is-teal" d={railToPar} />
+      <path class="iso-rail" d={railToParB} />
+      <path class="iso-pulse is-teal" d={railToParB} />
+      <path class="iso-rail" d={railToSleep} />
+      <path class="iso-pulse is-indigo" d={railToSleep} />
+      <path class="iso-rail" d={railStepToLoop} />
+      <path class="iso-pulse is-teal" d={railStepToLoop} />
+      <path class="iso-rail is-dashed" d={railLoopBack} />
+      <path class="iso-pulse is-teal" d={railLoopBack} />
+    </g>
+
+    {/* Step + Retry + Schema */}
+    <g class="iso-node-group" data-layer="retry">
+      <polygon class="iso-face" points={stepBox.left} style="fill:var(--iso-pink-left)" />
+      <polygon class="iso-face" points={stepBox.right} style="fill:var(--iso-pink-right)" />
+      <polygon class="iso-face" points={stepBox.top} style="fill:var(--iso-pink-top)" />
+      <path class="iso-ridge" d={stepBox.ridge} />
+      <text x={stepBox.topCenter[0]} y={stepBox.topCenter[1] + 3.5} text-anchor="middle" class="iso-tag-dark">step()</text>
+    </g>
+
+    {/* Branch + Paths */}
+    <g class="iso-node-group" data-layer="branch">
+      <polygon class="iso-face" points={branchRouter.left} style="fill:var(--iso-amber-left)" />
+      <polygon class="iso-face" points={branchRouter.right} style="fill:var(--iso-amber-right)" />
+      <polygon class="iso-face" points={branchRouter.top} style="fill:var(--iso-amber-top)" />
+      <path class="iso-ridge" d={branchRouter.ridge} />
+      <text x={branchRouter.topCenter[0]} y={branchRouter.topCenter[1] + 3} text-anchor="middle" class="iso-tag-dark" style="font-size:8.6px">branch</text>
+
+      <polygon class="iso-face" points={pathHigh.left} style="fill:var(--iso-amber-left)" />
+      <polygon class="iso-face" points={pathHigh.right} style="fill:var(--iso-amber-right)" />
+      <polygon class="iso-face" points={pathHigh.top} style="fill:var(--iso-amber-top)" />
+      <path class="iso-ridge" d={pathHigh.ridge} />
+      <text x={pathHigh.topCenter[0]} y={pathHigh.topCenter[1] + 3} text-anchor="middle" class="iso-tag-dark" style="font-size:8.4px">path:hi</text>
+
+      <polygon class="iso-face" points={pathLow.left} style="fill:var(--iso-slab-left)" />
+      <polygon class="iso-face" points={pathLow.right} style="fill:var(--iso-slab-right)" />
+      <polygon class="iso-face" points={pathLow.top} style="fill:var(--iso-slab-top)" />
+      <path class="iso-ridge" d={pathLow.ridge} />
+      <text x={pathLow.topCenter[0]} y={pathLow.topCenter[1] + 3} text-anchor="middle" class="iso-tag" style="font-size:8.4px">path:lo</text>
+    </g>
+
+    {/* Parallel Twin Towers */}
+    <g class="iso-node-group" data-layer="parallel">
+      <polygon class="iso-face" points={parA.left} style="fill:var(--iso-teal-left)" />
+      <polygon class="iso-face" points={parA.right} style="fill:var(--iso-teal-right)" />
+      <polygon class="iso-face" points={parA.top} style="fill:var(--iso-teal-top)" />
+      <path class="iso-ridge" d={parA.ridge} />
+      <polygon points={parLedA} style="fill:#ccfbf1" />
+      <text x={parA.topCenter[0]} y={parA.topCenter[1] + 3} text-anchor="middle" class="iso-tag-dark" style="font-size:8.8px">par A</text>
+
+      <polygon class="iso-face" points={parB.left} style="fill:var(--iso-teal-left)" />
+      <polygon class="iso-face" points={parB.right} style="fill:var(--iso-teal-right)" />
+      <polygon class="iso-face" points={parB.top} style="fill:var(--iso-teal-top)" />
+      <path class="iso-ridge" d={parB.ridge} />
+      <polygon points={parLedB} style="fill:#ccfbf1" />
+      <text x={parB.topCenter[0]} y={parB.topCenter[1] + 3} text-anchor="middle" class="iso-tag-dark" style="font-size:8.8px">par B</text>
+    </g>
+
+    {/* Memoised Loop Iterations */}
+    <g class="iso-node-group" data-layer="loops">
+      {[
+        { box: loopIter0, label: 'i:0' },
+        { box: loopIter1, label: 'i:1' },
+        { box: loopIter2, label: 'i:2' },
+      ].map(({ box, label }) => (
+        <g>
+          <polygon class="iso-face" points={box.left} style="fill:var(--iso-slab-left)" />
+          <polygon class="iso-face" points={box.right} style="fill:var(--iso-slab-right)" />
+          <polygon class="iso-face" points={box.top} style="fill:var(--iso-slab-top)" />
+          <path class="iso-ridge" d={box.ridge} />
+          <text x={box.topCenter[0]} y={box.topCenter[1] + 3} text-anchor="middle" class="iso-tag" style="font-size:8.6px">{label}</text>
+        </g>
+      ))}
+    </g>
+
+    {/* Durable Sleep Tower */}
+    <g class="iso-node-group" data-layer="sleep">
+      <polygon class="iso-face" points={sleepBox.left} style="fill:var(--iso-indigo-left)" />
+      <polygon class="iso-face" points={sleepBox.right} style="fill:var(--iso-indigo-right)" />
+      <polygon class="iso-face" points={sleepBox.top} style="fill:var(--iso-indigo-top)" />
+      <path class="iso-ridge" d={sleepBox.ridge} />
+      <polygon points={sleepLed} style="fill:#e0e7ff" />
+      <text x={sleepBox.topCenter[0]} y={sleepBox.topCenter[1] + 3.5} text-anchor="middle" class="iso-tag-light">sleep()</text>
+    </g>
+
+    {/* Callout Badges */}
+    <g aria-hidden="true">
+      <rect class="iso-badge-bg" x="20" y="18" width="236" height="40" rx="8" />
+      <text class="iso-tag" x="32" y="35">Retry + Schema Guard</text>
+      <text class="iso-sub" x="32" y="50">NonRetryableError · backoff · retryIf</text>
+
+      <rect class="iso-badge-bg" x="366" y="18" width="268" height="40" rx="8" />
+      <text class="iso-tag" x="500" y="35" text-anchor="middle">Branch + Parallel Fan-Out</text>
+      <text class="iso-sub" x="500" y="50" text-anchor="middle">Journaled path · AggregateError join</text>
+
+      <rect class="iso-badge-bg" x="742" y="18" width="238" height="40" rx="8" />
+      <text class="iso-tag" x="754" y="35">Durable Timer Node</text>
+      <text class="iso-sub" x="754" y="50">.sleep() / .sleepUntil() · 0 slots held</text>
+
+      <rect class="iso-badge-bg" x="20" y="362" width="320" height="40" rx="8" />
+      <text class="iso-tag" x="32" y="379">Memoised Loops (doUntil / doWhile / forEach)</text>
+      <text class="iso-sub" x="32" y="394">Each turn stored as name:0, name:1 for replay safety</text>
+
+      <rect class="iso-badge-bg" x="652" y="362" width="328" height="40" rx="8" />
+      <text class="iso-tag" x="816" y="379" text-anchor="middle">Cooperative Cancellation (ctx.signal)</text>
+      <text class="iso-sub" x="816" y="394" text-anchor="middle">Aborts on timeout, cancel(), or PG lease loss</text>
+    </g>
+  </svg>
+</WorkflowIsoFrame>

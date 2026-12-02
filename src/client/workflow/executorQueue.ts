@@ -5,6 +5,7 @@ import type { Queue } from '../queue/queue';
 import { clock, type TimerHandle } from './clock';
 import type { WorkflowEmitter } from './emitter';
 import type { NodeExecutionLease, StoreResult, WorkflowStoreBackend } from './storeBackend';
+import type { SleepNodeDeps } from './sleepNode';
 import type { Execution, RunHandle, StepJobData } from './types';
 import type { WaitForDeps } from './waitFor';
 import type { Workflow } from './workflow';
@@ -144,6 +145,7 @@ export interface NodeDepsBuilderInput {
   compensate: (exec: Execution, wf: Workflow) => Promise<void>;
   recoverChildCompensation: (child: Execution) => Promise<void>;
   scheduleTimeoutCheck: (execId: string, wfName: string, nodeIdx: number, ms: number) => void;
+  abortSignal?: AbortSignal;
 }
 
 /** Assemble per-node execution dependencies bound to one acquired execution lease. */
@@ -155,17 +157,18 @@ export function buildExecutorNodeDeps(input: NodeDepsBuilderInput) {
       emitter: input.emitter,
       assertActive: input.assertActive,
     });
-  const waitFor: WaitForDeps = {
+  const sharedPark = {
     store: input.store,
     emitter: input.emitter,
     advance,
-    compensate: input.compensate,
     updateFn: input.updateFn,
     ...(input.lease.token ? { leaseToken: input.lease.token } : {}),
     onLeaseReleased: () => input.lease.markReleased?.(),
     assertActive: input.assertActive,
     scheduleTimeoutCheck: input.scheduleTimeoutCheck,
   };
+  const waitFor: WaitForDeps = { ...sharedPark, compensate: input.compensate };
+  const sleep: SleepNodeDeps = sharedPark;
   return {
     store: input.store,
     emitter: input.emitter,
@@ -175,6 +178,8 @@ export function buildExecutorNodeDeps(input: NodeDepsBuilderInput) {
     enqueue: (exec: Execution) => enqueueWorkflowStep(input.queue, exec, input.assertActive),
     recoverChildCompensation: input.recoverChildCompensation,
     waitFor,
+    sleep,
+    abortSignal: input.abortSignal,
     assertActive: input.assertActive,
   };
 }

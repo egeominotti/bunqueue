@@ -125,7 +125,7 @@ BUNQUEUE_POSTGRES_URL='postgres://bunqueue:secret@localhost:5432/bunqueue' \
   bunx bunqueue start
 ```
 
-PostgreSQL 16–18 are supported and tested; 18.6 is recommended. Storage is
+PostgreSQL 16–19 are supported and tested; 19.0 is recommended. Storage is
 configured only on the bunqueue server. Every SDK still connects to port 6789
 and does not need a PostgreSQL driver, URL, or database credentials. Multiple
 server instances may share that one database and namespace.
@@ -1691,7 +1691,7 @@ point its runner at your client and it tells you exactly what to fix. The
 official SDKs are built and certified the same way.
 
 CI and the isolated release gate execute all 18 conformance checks for every
-official SDK against both SQLite and PostgreSQL 18.6. The matrix therefore
+official SDK against both SQLite and PostgreSQL 19.0. The matrix therefore
 proves the real producer, worker, retry/DLQ, scheduler, wait-for-result,
 pause/resume, bulk, Unicode, authentication, and atomic FlowProducer paths
 through each language driver; it does not infer PostgreSQL compatibility from

@@ -22,7 +22,7 @@ Be respectful and inclusive. We welcome contributors of all backgrounds and expe
 
 ### Prerequisites
 
-- [Bun](https://bun.sh) v1.4.0+ (CI is pinned to `1.4.4`)
+- [Bun](https://bun.sh) v1.4.0+ (CI is pinned to `1.4.5`)
 - Git
 - Docker or OrbStack (required for `bun run test:sandbox` and `bun run test:sandbox:sdk`)
 - A GitHub account

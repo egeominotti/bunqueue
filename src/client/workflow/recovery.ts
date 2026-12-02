@@ -12,18 +12,20 @@ import type { Workflow } from './workflow';
 import { isWorkflowLeaseLost, type WorkflowStoreBackend } from './storeBackend';
 import type { WorkflowEmitter } from './emitter';
 import type { Execution, RecoverResult, WorkflowNode } from './types';
+import type { WorkflowResolver } from './compensationChild';
 import { runCompensation, type UnwindOutcome } from './compensator';
 import { hasSignal } from './storeSignals';
 import { clock, type TimerHandle } from './clock';
 import { decideAdmission } from './admission';
 import { bindExecutionDefinition } from './definitionGuard';
 import { enqueueWorkflowStep } from './executorQueue';
-import { parentDrivesChild } from './storeExecutionCodec';
+import { executionNeedsRollback, parentDrivesChild } from './storeExecutionCodec';
 
 export interface RecoverDeps {
   store: WorkflowStoreBackend;
   queue: Queue;
   workflows: Map<string, Workflow>;
+  resolveWorkflow?: WorkflowResolver;
   emitter: WorkflowEmitter | null;
   timeoutTimers: Map<string, TimerHandle>;
   scheduleTimeoutCheck: (id: string, wfName: string, nodeIdx: number, ms: number) => void;
@@ -49,20 +51,11 @@ export async function recoverExecutions(deps: RecoverDeps): Promise<RecoverResul
 
   for (const snapshot of executions) {
     deps.assertActive();
-    const wf = workflows.get(snapshot.workflowName);
-    if (!wf) continue;
-
-    // Re-read before driving it. The list above is a single snapshot taken before the
-    // loop, and each iteration awaits: driving a parent runs its sub-workflow's unwind
-    // and settles the CHILD's records in the store, but this loop still holds the
-    // child's pre-unwind copy. Using that copy, every `if (record.compensation)`
-    // guard reads an unsettled snapshot and dispatches the same handlers a second
-    // time, issuing a duplicate refund and leaving no trace: both rows end `failed`
-    // with `rollbackStatus: 'completed'`. The in-flight `inFlight` claim does not
-    // help here, because the two unwinds are sequential, not concurrent.
     const exec = await store.get(snapshot.id);
     deps.assertActive();
     if (!exec) continue;
+    const wf = deps.resolveWorkflow?.(exec) ?? workflows.get(exec.workflowName);
+    if (!wf) continue;
     const node = wf.nodes[exec.currentNodeIndex] as WorkflowNode | undefined;
     const parent =
       exec.parentExecutionId !== undefined ? await store.get(exec.parentExecutionId) : null;
@@ -70,14 +63,18 @@ export async function recoverExecutions(deps: RecoverDeps): Promise<RecoverResul
     if (parent !== null && parentDrivesChild(parent, exec)) continue;
     const owned = parent !== null;
     if (owned && exec.state === 'waiting') {
-      // Only the gate belongs to recovery. The parent owns forward execution
+      // Only the gate/sleep timer belongs to recovery. The parent owns forward execution
       // and unwind, including if the child moved on since the snapshot.
-      if (node?.type !== 'waitFor') continue;
-      if (
-        !hasSignal(exec.signals, node.event) &&
-        (node.timeout === undefined || deps.timeoutTimers.has(exec.id))
-      )
-        continue;
+      if (node?.type === 'sleep' || node?.type === 'sleepUntil') {
+        if (deps.timeoutTimers.has(exec.id)) continue;
+      } else {
+        if (node?.type !== 'waitFor') continue;
+        if (
+          !hasSignal(exec.signals, node.event) &&
+          (node.timeout === undefined || deps.timeoutTimers.has(exec.id))
+        )
+          continue;
+      }
     }
     if (exec.state === 'running') {
       const bound = await bindForRecovery(exec, wf, node, store);
@@ -99,10 +96,7 @@ export async function recoverExecutions(deps: RecoverDeps): Promise<RecoverResul
         deps.assertActive();
         result.waiting++;
       }
-    } else if (
-      exec.state === 'compensating' ||
-      (exec.state === 'failed' && exec.rollbackStatus === undefined)
-    ) {
+    } else if (exec.state === 'compensating' || executionNeedsRollback(exec)) {
       // `runNode` persists the failure before it starts the unwind. A hard kill in
       // between leaves a terminal-looking row with rollback still owed. Such rows are
       // recoverable until runCompensation writes an explicit rollbackStatus.
@@ -122,6 +116,7 @@ export async function recoverExecutions(deps: RecoverDeps): Promise<RecoverResul
 export interface CompensationRecoveryDeps {
   store: WorkflowStoreBackend;
   workflows: Map<string, Workflow>;
+  resolveWorkflow?: WorkflowResolver;
   emitter: WorkflowEmitter | null;
   assertActive: () => void;
 }
@@ -135,17 +130,14 @@ export async function recoverExecutionCompensation(
     deps.assertActive();
     const exec = await deps.store.get(executionId);
     deps.assertActive();
-    if (
-      !exec ||
-      (exec.state !== 'compensating' &&
-        !(exec.state === 'failed' && exec.rollbackStatus === undefined))
-    ) {
+    if (!exec || (exec.state !== 'compensating' && !executionNeedsRollback(exec))) {
       return false;
     }
     let outcome: UnwindOutcome;
     try {
       outcome = await runCompensation(exec, wf, deps.store, deps.emitter, deps.workflows, {
         bindDefinition: true,
+        resolveWorkflow: deps.resolveWorkflow,
         assertActive: deps.assertActive,
       });
     } catch (err) {
@@ -222,6 +214,22 @@ async function recoverWaiting(
   deps: RecoverDeps,
   owned: boolean
 ): Promise<boolean> {
+  if (node?.type === 'sleep' || node?.type === 'sleepUntil') {
+    if (deps.timeoutTimers.has(exec.id)) return true;
+    const now = clock().now();
+    const wakeAt = exec.steps[node.name]?.wakeAt;
+    let remaining = wakeAt !== undefined ? wakeAt - now : 0;
+    if (exec.deadlineAt !== undefined) {
+      remaining = Math.min(remaining, exec.deadlineAt - now);
+    }
+    if (!Number.isFinite(remaining) || remaining <= 0) {
+      return await wakeWaiting(exec, deps, owned);
+    }
+    deps.assertActive();
+    deps.scheduleTimeoutCheck(exec.id, exec.workflowName, exec.currentNodeIndex, remaining);
+    return true;
+  }
+
   if (node?.type !== 'waitFor') {
     await enqueueWorkflowStep(deps.queue, exec, deps.assertActive);
     deps.assertActive();
@@ -235,20 +243,27 @@ async function recoverWaiting(
     return await wakeWaiting(exec, deps, owned);
   }
 
-  // Re-arm timeout if configured
-  if (node.timeout !== undefined) {
+  // Re-arm timeout if waitFor has a timeout OR the execution has a total deadline
+  if (node.timeout !== undefined || exec.deadlineAt !== undefined) {
     if (deps.timeoutTimers.has(exec.id)) return true;
 
-    const waitKey = `__waitFor:${node.event}`;
-    const waitingSince = exec.steps[waitKey]?.startedAt ?? exec.updatedAt;
-    const elapsed = clock().now() - waitingSince;
-    const remaining = node.timeout - elapsed;
+    const now = clock().now();
+    let remaining: number | null = null;
+    if (node.timeout !== undefined) {
+      const waitKey = `__waitFor:${node.event}`;
+      const waitingSince = exec.steps[waitKey]?.startedAt ?? exec.updatedAt;
+      remaining = node.timeout - (now - waitingSince);
+    }
+    if (exec.deadlineAt !== undefined) {
+      const execRemaining = exec.deadlineAt - now;
+      remaining = remaining === null ? execRemaining : Math.min(remaining, execRemaining);
+    }
 
     // A remaining budget that is not a finite number (a corrupted start time) cannot be
     // armed; the node re-runs now and runWaitFor fails the gate cleanly.
-    if (!Number.isFinite(remaining) || remaining <= 0) {
+    if (remaining !== null && (!Number.isFinite(remaining) || remaining <= 0)) {
       return await wakeWaiting(exec, deps, owned);
-    } else {
+    } else if (remaining !== null) {
       deps.assertActive();
       deps.scheduleTimeoutCheck(exec.id, exec.workflowName, exec.currentNodeIndex, remaining);
     }

@@ -18,7 +18,8 @@ export async function executeForEach(
   exec: Execution,
   emitter: WorkflowEmitter | null,
   updateFn: ExecutionUpdateFn,
-  assertActive: () => void = assertWorkflowActive
+  assertActive: () => void = assertWorkflowActive,
+  abortSignal?: AbortSignal
 ): Promise<void> {
   assertActive();
   const items = await resolveDecision(
@@ -88,7 +89,7 @@ export async function executeForEach(
         indexedStep,
         buildContext(exec),
         exec,
-        { emitter, updateFn: mirrorUpdate, assertActive },
+        { emitter, updateFn: mirrorUpdate, assertActive, abortSignal },
         i
       );
       assertActive();

@@ -12,6 +12,7 @@ export type WorkflowEventType =
   | 'workflow:started'
   | 'workflow:completed'
   | 'workflow:failed'
+  | 'workflow:cancelled'
   | 'workflow:compensating'
   | 'workflow:waiting'
   | 'signal:received'
@@ -75,10 +76,33 @@ export interface WorkflowPostgresOptions {
    */
   leaseDurationMs?: number;
   /**
-   * Background interval in milliseconds for sweeping expired `waitFor` gates
-   * across pods (default: 1_000). Set to `0` to disable background sweeps.
+   * Background interval in milliseconds for sweeping expired `waitFor` / `sleep` gates
+   * across pods (default: 1_000). Set to `0` to disable background wait sweeps.
    */
   waitSweepIntervalMs?: number;
+  /**
+   * Background interval in milliseconds for automatically recovering orphaned executions
+   * with expired leases or interrupted compensations across pods (default: 5_000).
+   * Set to `0` to disable automatic orphan recovery sweeps.
+   */
+  recoverySweepIntervalMs?: number;
+  /**
+   * Minimum age in milliseconds before an unleased `running` execution is considered
+   * orphaned by the background recovery sweeper (default: min(leaseDurationMs, 5_000)).
+   */
+  orphanGraceMs?: number;
+}
+
+/** Optional periodic cleanup/archival schedule for terminal executions. */
+export interface WorkflowRetentionOptions {
+  /** Maintenance interval in milliseconds (minimum 50). */
+  intervalMs: number;
+  /** Minimum age in milliseconds before a terminal execution is removed or archived. */
+  maxAgeMs: number;
+  /** Permanently delete ('cleanup', default) or move to archive table ('archive'). */
+  mode?: 'cleanup' | 'archive';
+  /** Terminal states eligible for retention (default: ['completed', 'failed', 'cancelled']). */
+  states?: ExecutionState[];
 }
 
 /** Engine configuration */
@@ -96,6 +120,15 @@ export interface EngineOptions {
   queueName?: string;
   /** Worker concurrency (default: 5) */
   concurrency?: number;
+  /**
+   * Start consuming step jobs and running background sweepers immediately in the
+   * constructor (default: true). Set to `false` in production/Kubernetes so the
+   * worker and sweepers start only when `await engine.ready()` is called after all
+   * `engine.register()` calls complete.
+   */
+  autoStart?: boolean;
+  /** Optional periodic background retention (cleanup or archive) of old terminal runs. */
+  retention?: WorkflowRetentionOptions;
   /** Global event listener for observability */
   onEvent?: WorkflowEventListener;
 }

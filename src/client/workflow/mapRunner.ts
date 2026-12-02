@@ -12,7 +12,8 @@ export async function executeMap(
   exec: Execution,
   emitter: WorkflowEmitter | null,
   updateFn: ExecutionUpdateFn,
-  assertActive: () => void = assertWorkflowActive
+  assertActive: () => void = assertWorkflowActive,
+  abortSignal?: AbortSignal
 ): Promise<void> {
   assertActive();
   if (exec.steps[def.name]?.status === 'completed') return;
@@ -26,7 +27,14 @@ export async function executeMap(
 
   let result: unknown;
   try {
-    result = await def.transform(buildContext(exec));
+    if (abortSignal?.aborted) {
+      throw abortSignal.reason ?? new Error(`Map step "${def.name}" aborted`);
+    }
+    const ctx = buildContext(exec);
+    result = await def.transform(abortSignal ? { ...ctx, signal: abortSignal } : ctx);
+    if (abortSignal?.aborted && isWorkflowExecutionInterrupted(abortSignal.reason)) {
+      throw abortSignal.reason;
+    }
     assertActive();
   } catch (error) {
     if (isWorkflowExecutionInterrupted(error)) throw error;

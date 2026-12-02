@@ -1,12 +1,60 @@
-/** Read and recovery listing queries for PostgreSQL workflow executions. */
+/** Read, lookup, and recovery listing queries for PostgreSQL workflow executions. */
 
 import type { SQL } from 'bun';
 import { clock } from './clock';
 import { decodePostgresExecution, type PostgresExecutionRow } from './postgresCodec';
 import { pack } from './storeCodec';
-import { packExecutionMeta, parentDrivesChild } from './storeExecutionCodec';
+import {
+  executionNeedsRollback,
+  packExecutionMeta,
+  parentDrivesChild,
+} from './storeExecutionCodec';
 import { pageBounds } from './storeListing';
 import type { Execution, ExecutionListOptions, ExecutionState } from './types';
+
+export async function getPostgresExecution(
+  sql: SQL,
+  namespace: string,
+  id: string
+): Promise<Execution | null> {
+  const [row] = await sql<PostgresExecutionRow[]>`
+    SELECT *
+    FROM bunqueue_workflow_executions
+    WHERE namespace = ${namespace} AND id = ${id}
+  `;
+  return row ? decodePostgresExecution(row) : null;
+}
+
+export async function findPostgresChildExecution(
+  sql: SQL,
+  namespace: string,
+  parentExecutionId: string,
+  workflowName: string
+): Promise<Execution | null> {
+  const [row] = await sql<PostgresExecutionRow[]>`
+    SELECT *
+    FROM bunqueue_workflow_executions
+    WHERE namespace = ${namespace}
+      AND parent_execution_id = ${parentExecutionId}
+      AND workflow_name = ${workflowName}
+    ORDER BY created_at ASC, id ASC
+    LIMIT 1
+  `;
+  return row ? decodePostgresExecution(row) : null;
+}
+
+export async function removePostgresExecution(
+  sql: SQL,
+  namespace: string,
+  id: string
+): Promise<boolean> {
+  const deleted = await sql<Array<{ id: string }>>`
+    DELETE FROM bunqueue_workflow_executions
+    WHERE namespace = ${namespace} AND id = ${id}
+    RETURNING id
+  `;
+  return deleted.length === 1;
+}
 
 export async function listPostgresExecutions(
   sql: SQL,
@@ -62,11 +110,17 @@ export async function listActivePostgresExecutions(
     SELECT * FROM bunqueue_workflow_executions
     WHERE namespace = ${namespace}
       AND workflow_name = ${workflowName}
-      AND state IN ('running', 'waiting', 'compensating', 'compensation-stuck', 'failed')
+      AND (
+        state IN ('running', 'waiting', 'compensating', 'compensation-stuck')
+        OR (state IN ('failed', 'cancelled') AND needs_rollback = TRUE)
+      )
   `;
   return rows
     .map(decodePostgresExecution)
-    .filter((exec) => exec.state !== 'failed' || exec.rollbackStatus === undefined);
+    .filter(
+      (exec) =>
+        (exec.state !== 'failed' && exec.state !== 'cancelled') || exec.rollbackStatus === undefined
+    );
 }
 
 export async function listRecoverablePostgresExecutions(
@@ -79,7 +133,10 @@ export async function listRecoverablePostgresExecutions(
   const rows = await sql<PostgresExecutionRow[]>`
     SELECT * FROM bunqueue_workflow_executions
     WHERE namespace = ${namespace}
-      AND state IN ('running', 'waiting', 'compensating', 'failed')
+      AND (
+        state IN ('running', 'waiting', 'compensating')
+        OR (state IN ('failed', 'cancelled') AND needs_rollback = TRUE)
+      )
       AND (lease_until IS NULL OR lease_until <= ${now})
     ORDER BY updated_at ASC, id ASC
   `;
@@ -88,7 +145,12 @@ export async function listRecoverablePostgresExecutions(
   const result: Execution[] = [];
 
   for (const execution of all) {
-    if (execution.state === 'failed' && execution.rollbackStatus !== undefined) continue;
+    if (
+      (execution.state === 'failed' || execution.state === 'cancelled') &&
+      execution.rollbackStatus !== undefined
+    ) {
+      continue;
+    }
     if (!execution.parentExecutionId) {
       result.push(execution);
       continue;
@@ -119,10 +181,13 @@ export async function updateUnleasedPostgresExecution(
   expectedNodeIndex: number
 ): Promise<boolean> {
   const now = clock().now();
+  const needsRollback = executionNeedsRollback(exec);
   const rows = await sql<Array<{ id: string }>>`
     UPDATE bunqueue_workflow_executions
     SET steps = ${pack(exec.steps)},
         meta = ${packExecutionMeta(exec)},
+        needs_rollback = ${needsRollback},
+        definition_hash = ${exec.definitionHash ?? null},
         updated_at = ${now}
     WHERE namespace = ${namespace}
       AND id = ${exec.id}

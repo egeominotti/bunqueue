@@ -29,13 +29,24 @@ export function awaitedEvent(exec: Execution): string | null {
   return open.length === 1 ? open[0] : null;
 }
 
+/** Wake timestamp (epoch ms) when a parked execution is currently at a durable sleep node. */
+export function sleepingWakeAt(exec: Execution): number | null {
+  if (exec.state !== 'waiting') return null;
+  for (const record of Object.values(exec.steps)) {
+    if (record.status === 'running' && record.wakeAt !== undefined) return record.wakeAt;
+  }
+  return null;
+}
+
 function base(exec: Execution) {
+  const sleepWake = sleepingWakeAt(exec);
   return {
     id: exec.id,
     workflowName: exec.workflowName,
     state: exec.state,
     currentNodeIndex: exec.currentNodeIndex,
     ...(exec.state === 'waiting' ? { waitingFor: awaitedEvent(exec) } : {}),
+    ...(sleepWake !== null ? { sleepingUntil: isoTime(sleepWake) } : {}),
     failureReason: exec.failureReason,
     rollbackStatus: exec.rollbackStatus,
     parentExecutionId: exec.parentExecutionId,

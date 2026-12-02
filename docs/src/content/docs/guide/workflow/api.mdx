@@ -1,0 +1,262 @@
+---
+title: "Workflow Engine API Reference"
+description: "Complete reference for bunqueue/workflow: Workflow builder, Engine options and methods, Execution and StepRecord shapes, 7 execution states, 16 events, health/stats, and explicit architectural boundaries."
+head:
+  - tag: meta
+    attrs:
+      property: og:image
+      content: https://bunqueue.dev/og/guide/workflow/api.png
+  - tag: meta
+    attrs:
+      name: keywords
+      content: "workflow engine api, engine reference, workflow events, execution state, rollbackStatus, resumeCompensation, waitForCompletion, cancel, getHealth, typescript workflow api"
+---
+
+import WorkflowIsoLifecycle from '@components/workflow/WorkflowIsoLifecycle.astro';
+
+<div class="bq-wrap bq-hero">
+  <span class="bq-eyebrow">guide · workflow engine</span>
+  <h1 class="bq-hero-h1 bq-bench-h1">Every method, <em>every field.</em></h1>
+  <p class="bq-hero-sub">Complete reference for the `Workflow` builder, `Engine` facade, execution record schema, seven execution states, sixteen events, health/stats probes, and explicit engineering boundaries.</p>
+</div>
+
+<WorkflowIsoLifecycle />
+
+## Exports (`bunqueue/workflow`)
+
+Runtime exports:
+
+- `Workflow`: typed workflow graph builder
+- `Engine`: execution runtime, store facade, sweepers, retention scheduler, and health probes
+- `WorkflowEmitter`: typed in-process event emitter
+- `NonRetryableError`: error subclass that bypasses remaining step retries and starts compensation immediately
+- `WorkflowLeaseLostError`: thrown when a fenced PostgreSQL lease is lost or invalidated
+- `WorkflowDefinitionMismatchError`: thrown when an active persisted execution does not match any registered primary or `{ legacy: true }` definition
+
+All TypeScript interfaces and union types (`StepContext`, `StepOptions`, `RetryBackoffOptions`, `SleepResult`, `SleepUntilResolver`, `RegisterOptions`, `EngineOptions`, `WorkflowPostgresOptions`, `WorkflowRetentionOptions`, `StartOptions`, `RunHandle`, `CancelOptions`, `CancelResult`, `WaitForCompletionOptions`, `Execution`, `ExecutionState`, `StepRecord`, `RollbackStatus`, `CompensationStatus`, `CompensationOutcome`, `WorkflowEngineStats`, `WorkflowEngineHealth`, `WorkflowSweeperHealth`, `RecoverResult`, `WorkflowEvent`, `WorkflowEventType`, and more) are exported from `bunqueue/workflow`.
+
+## `Workflow<TInput, TSteps>`
+
+Construct with `new Workflow<TInput>(name, { revision? })` (`revision` defaults to `"1"`). Registration seals the graph and revision into a deterministic SHA-256 `definitionHash`.
+
+| Method | Signature / Behavior |
+|---|---|
+| `step(name, handler, options?)` | `options`: `retry` (default `3`, integer `>= 1`), `timeout` (default `30_000` ms, `0` disables forward timeout), `backoff` (`number \| RetryBackoffOptions`), `retryIf` (`(error, attempt) => boolean`), `compensate`, `inputSchema`, `outputSchema`. `inputSchema` failures and `NonRetryableError` fail fast on attempt 1. |
+| `branch(condition)` | Evaluates `(ctx) => string` once, journals the choice, and runs the matching `.path()`. |
+| `path(name, builder)` | Declares one branch arm (steps only; duplicate path names throw at build time). |
+| `parallel(builder)` | Runs declared steps concurrently and joins all results; failures combine into `AggregateError`. |
+| `subWorkflow(name, inputMapper, options?)` | Runs another registered workflow; results land at `ctx.steps['sub:<name>']`. `options`: `{ timeout?: 300_000, pollInterval?: 100 }`. Cancelled children fail parents promptly. |
+| `waitFor(event, options?)` | Parks in `waiting` until `engine.signal(id, event, payload?)` arrives or `options.timeout` expires. Omit `timeout` to wait indefinitely (`0` expires immediately). |
+| `sleep(name, durationMs)` | Durable timer node. Parks in `waiting` with zero worker slots held and resolves to `{ sleptMs, wakeAt }`. |
+| `sleepUntil(name, target)` | Durable timer node accepting `Date`, epoch ms number, or `(ctx) => Date \| number` (journaled on first evaluation). |
+| `doUntil(condition, builder, { maxIterations? })` | Post-check loop (default cap `100`). Steps-only body; `condition` must return a boolean. |
+| `doWhile(condition, builder, { maxIterations? })` | Pre-check loop (default cap `100`). Steps-only body; `condition` must return a boolean. |
+| `forEach(items, name, handler, options?)` | Sequential per-item step exposing `ctx.steps.__item` and `ctx.steps.__index`. `items` must return a real array; accepts all `StepOptions` plus `maxIterations` (default `1000`). |
+| `map(name, fn)` | Pure sync or async transform with full durable step records and events; no retry or timeout. |
+| `pivot()` | Commits the saga; past this node nothing rolls back (`rollbackStatus: 'not-applicable'`). |
+| `revision` | Read-only string revision declared in the constructor. |
+| `seal()` | Seals the workflow definition and returns its structural SHA-256 hash. |
+| `getStepNames()` | Returns all declared step names. |
+| `getIndexedStepNames()` | Returns step names producing per-iteration indexed keys (`name:0`, `name:1`, ...). |
+
+### Registration guards (`engine.register(workflow, options?)`)
+
+`register()` fails fast on:
+
+- duplicate primary workflow name on the same engine (use `{ legacy: true }` for previous revisions during rolling deploys)
+- workflow containing zero executable nodes
+- active executions in storage whose `definitionHash` matches neither the primary nor any `{ legacy: true }` definition (`WorkflowDefinitionMismatchError`)
+- duplicate step names, names colliding with `name:index` loop records, or names using reserved `__` or `sub:` prefixes
+- duplicate `waitFor` event names within a workflow, empty event names, or `__proto__`
+
+## `Engine`
+
+```typescript
+// Local SQLite WAL (single process)
+const sqliteEngine = new Engine({
+  embedded: true,
+  dataPath: './data/wf.db',        // omit for in-memory store (tests only)
+  autoStart: false,                // register workflows before starting worker
+  concurrency: 10,                 // default: 5
+  queueName: '__wf:steps',         // default: '__wf:steps'
+  onEvent: (event) => {},          // global live listener
+});
+
+// Multi-pod PostgreSQL 16–19 (Kubernetes / active-active replicas)
+const pgEngine = new Engine({
+  embedded: false,
+  autoStart: false,
+  connection: { host: 'bunqueue.internal', port: 6789 },
+  postgres: {
+    url: process.env.DATABASE_URL!,
+    namespace: 'production',       // default: 'default'
+    poolSize: 10,                  // default: 10
+    leaseDurationMs: 30_000,       // default: 30_000 (auto-renewed + local watchdog)
+    waitSweepIntervalMs: 1_000,    // default: 1_000 (0 disables)
+    recoverySweepIntervalMs: 5_000, // default: 5_000 (0 disables)
+    orphanGraceMs: 5_000,          // default: min(leaseDurationMs, 5_000)
+    statementTimeoutMs: 30_000,    // default: 30_000
+    lockTimeoutMs: 10_000,         // default: 10_000
+    idleTransactionTimeoutMs: 30_000, // default: 30_000
+  },
+  retention: {
+    intervalMs: 60_000,            // periodic sweep interval
+    maxAgeMs: 7 * 24 * 60 * 60 * 1000,
+    mode: 'archive',               // 'archive' | 'cleanup'
+    states: ['completed', 'failed', 'cancelled'],
+  },
+  concurrency: 10,
+});
+```
+
+`postgres` also accepts a plain `postgres://` or `postgresql://` URL string and is mutually exclusive with `dataPath`.
+
+### Engine methods
+
+| Method | Returns | Description |
+|---|---|---|
+| `register(workflow, options?)` | `this` | Register primary definition or `{ legacy: true }` revision for rolling deploys |
+| `ready()` | `Promise<void>` | Initialize storage/schema, validate definitions against active runs, and start Worker/sweepers/retention when `autoStart: false` |
+| `start(name, input?, options?)` | `Promise<RunHandle>` | Start an execution (`options`: `{ idempotencyKey?, executionId?, timeoutMs? }`; returns `{ id, workflowName, deduplicated? }`) |
+| `waitForCompletion(id, options?)` | `Promise<Execution>` | Wait until execution settles (`completed`, `compensation-stuck`, or `failed`/`cancelled` after compensation finishes; `options`: `{ timeoutMs?, pollIntervalMs? }`) |
+| `cancel(id, options?)` | `Promise<CancelResult>` | Atomically cancel a live run (`running`/`waiting`), abort local `ctx.signal`, clear PG leases, and compensate by default (`options`: `{ reason?, compensate? }`) |
+| `getExecution(id)` / `getExecutionAsync(id)` | `Execution \| null` / `Promise<...>` | Fetch execution state (sync is SQLite-only; `*Async` works on SQLite and PostgreSQL) |
+| `listExecutions(name?, state?, opts?)` / `listExecutionsAsync(...)` | `Execution[]` / `Promise<...>` | Paginated query ordered `createdAt DESC, id DESC` (`limit` 1..1000 default 100, `offset`) |
+| `getStats(name?)` / `getStatsAsync(name?)` | `WorkflowEngineStats` / `Promise<...>` | Counts by state plus `needsRollback`, `archived`, and `total` |
+| `getHealth()` | `Promise<WorkflowEngineHealth>` | Readiness, storage ping, active in-flight node & timer counts, and sweeper telemetry |
+| `signal(id, event, payload?)` | `Promise<void>` | First-writer-wins signal delivery to live runs (`running` or `waiting`) |
+| `recover()` | `Promise<RecoverResult>` | Resume orphaned runs (`{ running, waiting, compensating, total }`); skips actively leased PG runs |
+| `resumeCompensation(id)` | `Promise<void>` | Retry the failed compensator on a `compensation-stuck` run (forwards into parked children) |
+| `abandonCompensation(id)` | `Promise<void>` | Mark remaining compensations `compensation-skipped` and transition to terminal state |
+| `on(type, cb)` / `onAny(cb)` / `off(...)` | `this` | Subscribe or detach global live event listeners |
+| `subscribe(id, cb)` | `() => void` | Subscribe to events for a single execution; returns unsubscribe function |
+| `cleanup(maxAgeMs, states?)` / `cleanupAsync(...)` | `number` / `Promise<number>` | Delete settled terminal rows older than `maxAgeMs` (`states` defaults to `['completed', 'failed', 'cancelled']`) |
+| `archive(maxAgeMs, states?)` / `archiveAsync(...)` | `number` / `Promise<number>` | Move up to 1,000 settled terminal rows to the archive table per call |
+| `getArchivedCount()` / `getArchivedCountAsync()` | `number` / `Promise<number>` | Count archived executions |
+| `close(force?)` | `Promise<void>` | Stop retention scheduler, sweepers, Worker, Queue, and store cleanly (or abort generation when `force: true`) |
+
+:::caution[Stopping embedded scripts cleanly]
+In embedded mode, pair `await engine.close()` with `shutdownManager()` from `bunqueue/client` so process-wide maintenance timers do not keep a short-lived script alive.
+:::
+
+## Data structures
+
+### `Execution`
+
+```typescript
+interface Execution {
+  id: string;
+  workflowName: string;
+  state: ExecutionState;
+  input: unknown;
+  steps: Record<string, StepRecord>;
+  currentNodeIndex: number;
+  resolvedSteps?: string[];
+  decisions?: Record<string, unknown>;
+  definitionHash?: string;
+  idempotencyKey?: string;
+  deadlineAt?: number;
+  cancelled?: boolean;
+  rollbackStatus?: RollbackStatus;
+  failureReason?: string;
+  committedAt?: number;
+  signals: Record<string, unknown>;
+  parentExecutionId?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+```
+
+### `ExecutionState` (7 states)
+
+| State | Terminal? | Meaning |
+|---|---|---|
+| `running` | No | Actively progressing through nodes |
+| `waiting` | No | Parked on `waitFor`, `sleep`, or `sleepUntil` (zero worker slots held) |
+| `compensating` | No | Running reverse-start-order saga rollback |
+| `compensation-stuck` | No | A compensation failed or timed out; awaiting `resumeCompensation` or `abandonCompensation` |
+| `completed` | Yes | All nodes finished successfully |
+| `failed` | Yes | Unwind completed, skipped via `.pivot()`, or abandoned (`rollbackStatus: 'stuck'`) |
+| `cancelled` | Yes | Stopped via `engine.cancel()` (compensated unless `{ compensate: false }`) |
+
+### `StepRecord`
+
+```typescript
+interface StepRecord {
+  status: 'pending' | 'running' | 'completed' | 'failed';
+  result?: unknown;
+  error?: string;
+  startedAt?: number;
+  completedAt?: number;
+  attempts?: number;
+  compensatable?: boolean;
+  idempotencyKey?: string;
+  occurrence?: number;
+  loopItem?: unknown;
+  loopIndex?: number;
+  childExecutionId?: string;
+  wakeAt?: number;
+  compensation?: {
+    status: 'compensated' | 'compensation-failed' | 'compensation-skipped';
+    at: number;
+    error?: string;
+  };
+}
+```
+
+### `WorkflowEngineHealth` and `WorkflowEngineStats`
+
+```typescript
+interface WorkflowEngineHealth {
+  healthy: boolean;
+  backend: 'sqlite' | 'postgres';
+  ready: boolean;
+  closed: boolean;
+  workerRunning: boolean;
+  registeredWorkflows: string[];
+  inFlightNodes: number;
+  activeTimers: number;
+  storageOk: boolean;
+  storageError: string | null;
+  waitSweeper: WorkflowSweeperHealth;
+  recoverySweeper: WorkflowSweeperHealth;
+}
+
+interface WorkflowEngineStats {
+  running: number;
+  waiting: number;
+  completed: number;
+  failed: number;
+  cancelled: number;
+  compensating: number;
+  compensationStuck: number;
+  needsRollback: number;
+  archived: number;
+  total: number;
+}
+```
+
+## Event catalogue (16 events)
+
+Subscribe via `on()`, `onAny()`, `subscribe()`, or `EngineOptions.onEvent`. Events are live in-process notifications (not a persisted replay log); listener errors are isolated so one faulty subscriber cannot disrupt execution.
+
+| Group | Event types |
+|---|---|
+| Lifecycle (6) | `workflow:started`, `workflow:completed`, `workflow:failed`, `workflow:cancelled`, `workflow:waiting`, `workflow:compensating` |
+| Steps (4) | `step:started`, `step:completed`, `step:failed`, `step:retry` |
+| Signals (2) | `signal:received`, `signal:timeout` |
+| Rollback (4) | `compensation:started`, `compensation:completed`, `compensation:failed`, `compensation:skipped` |
+
+## Explicit engineering boundaries
+
+| Boundary | Details |
+|---|---|
+| **At-least-once step execution** | A crash after an external API commits but before the checkpoint persists replays the step. Use `ctx.idempotencyKey` and `ctx.signal`. |
+| **Failed steps are treated as possibly committed** | There is no separate `indeterminate` flag; a failed compensatable step is included in rollback so lost-response charges are reconciled via `ctx.forwardIdempotencyKey`. |
+| **Compensations run once per attempt** | Compensations do not auto-retry on transient failure; they park cleanly in `compensation-stuck` for explicit `resumeCompensation()` or `abandonCompensation()`. |
+| **No cross-saga isolation (ACD, not ACID)** | Sagas provide atomicity, consistency, and durability, not multi-service snapshot isolation. |
+| **One embedded SQLite Engine per process** | Single-process SQLite mode has no cross-process lock coordination; switch to `postgres` + TCP `connection` for multi-pod deployments. |
+| **Sub-workflow parents poll** | A `.subWorkflow()` parent holds one worker slot while polling its child; size `concurrency` above your concurrent nested depth. |
+| **Offset pagination is not snapshot-isolated** | `listExecutionsAsync` orders deterministically by `(createdAt DESC, id DESC)`, but concurrent inserts can shift page offsets. |
+
+For multi-region geo-replicated workflows across heterogeneous non-Bun runtimes, reach for [Temporal](https://temporal.io). For parent/child job fan-out without saga rollback, bunqueue's [Flow Producer](/guide/flow/) is lighter.

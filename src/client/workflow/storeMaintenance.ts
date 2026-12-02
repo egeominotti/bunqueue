@@ -39,7 +39,7 @@ function decodeOwner(row: OwnerRow): Owner {
     parentExecutionId: meta?.parentExecutionId,
     rollbackClosed:
       meta?.committedAt !== undefined ||
-      (row.state === 'failed' && meta?.rollbackStatus !== undefined),
+      ((row.state === 'failed' || row.state === 'cancelled') && meta?.rollbackStatus !== undefined),
     children,
   };
 }
@@ -60,8 +60,13 @@ function retentionCheck(db: Database) {
 
   return (row: Candidate): boolean => {
     const meta = unpack(row.meta) as ExecutionMeta | null;
-    // A failure persisted just before its unwind is recoverable in its own right.
-    if (row.state === 'failed' && meta?.rollbackStatus === undefined) return true;
+    // A failure or cancel persisted just before its unwind is recoverable in its own right.
+    if (
+      (row.state === 'failed' || row.state === 'cancelled') &&
+      meta?.rollbackStatus === undefined
+    ) {
+      return true;
+    }
     let parentId = meta?.parentExecutionId;
     let name = row.workflow_name;
     const visited = new Set<string>();
@@ -91,7 +96,7 @@ function criteria(states: string[]): string {
 export function cleanupExecutions(
   db: Database,
   maxAgeMs: number,
-  states: string[] = ['completed', 'failed']
+  states: string[] = ['completed', 'failed', 'cancelled']
 ): number {
   const cutoff = clock().now() - maxAgeMs;
   const where = criteria(states);
@@ -117,7 +122,7 @@ export function cleanupExecutions(
 export function archiveExecutions(
   db: Database,
   maxAgeMs: number,
-  states: string[] = ['completed', 'failed']
+  states: string[] = ['completed', 'failed', 'cancelled']
 ): number {
   const now = clock().now();
   return db
@@ -139,9 +144,10 @@ export function archiveExecutions(
       db.prepare(
         `INSERT OR REPLACE INTO workflow_executions_archive
        (id, workflow_name, state, input, steps, current_node_index, resolved_steps,
-        signals, created_at, updated_at, meta, archived_at)
+        signals, created_at, updated_at, meta, idempotency_key, definition_hash, archived_at)
        SELECT id, workflow_name, state, input, steps, current_node_index, resolved_steps,
-              signals, created_at, updated_at, meta, ? FROM workflow_executions WHERE ${where}`
+              signals, created_at, updated_at, meta, idempotency_key, definition_hash, ?
+       FROM workflow_executions WHERE ${where}`
       ).run(now, ids);
       return db.prepare(`DELETE FROM workflow_executions WHERE ${where}`).run(ids).changes;
     })

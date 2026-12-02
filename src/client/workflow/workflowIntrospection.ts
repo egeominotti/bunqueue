@@ -32,6 +32,8 @@ export function stepNames(nodes: readonly WorkflowNode[]): string[] {
       names.push(node.def.step.name);
     } else if (node.type === 'map') {
       names.push(node.def.name);
+    } else if (node.type === 'sleep' || node.type === 'sleepUntil') {
+      names.push(node.name);
     }
   }
   return names;

@@ -9,7 +9,7 @@
 
 import { isLive } from './admission';
 import { unwind } from './compensationPass';
-import { AbandonedCompensationError } from './compensationChild';
+import { AbandonedCompensationError, type WorkflowResolver } from './compensationChild';
 import { settle, unwindSet } from './compensationSupport';
 import { bindExecutionDefinition } from './definitionGuard';
 import type { WorkflowEmitter } from './emitter';
@@ -59,6 +59,7 @@ export interface RunCompensationOptions {
   rejectLive?: boolean;
   /** Bind missing legacy `definitionHash` under the acquired compensation lease. */
   bindDefinition?: boolean;
+  resolveWorkflow?: WorkflowResolver;
   assertActive?: () => void;
 }
 
@@ -106,9 +107,12 @@ export async function runCompensation(
     assertActive();
     if (!target) return 'already-settled';
 
-    // `failed` + `stuck` is the durable terminal form written by an explicit
+    // `failed`/`cancelled` + `stuck` is the durable terminal form written by an explicit
     // abandon. No caller, including an ancestor retry, may reopen that decision.
-    if (target.state === 'failed' && target.rollbackStatus === 'stuck') {
+    if (
+      (target.state === 'failed' || target.state === 'cancelled') &&
+      target.rollbackStatus === 'stuck'
+    ) {
       if (opts.requireParked) {
         throw new Error(
           `Execution "${target.id}" is "${target.state}", not a parked unwind ("compensation-stuck")`
@@ -118,7 +122,7 @@ export async function runCompensation(
     }
 
     if (
-      target.state === 'failed' &&
+      (target.state === 'failed' || target.state === 'cancelled') &&
       (target.rollbackStatus === 'completed' || target.rollbackStatus === 'not-applicable')
     ) {
       if (target !== exec) Object.assign(exec, target);
@@ -150,8 +154,14 @@ export async function runCompensation(
     if (eligible.length === 0) {
       assertActive();
       target.rollbackStatus = 'not-applicable';
-      if (target.state !== 'failed' && target.state !== 'completed') target.state = 'failed';
-      const writeRes = claim.update(target);
+      if (
+        target.state !== 'failed' &&
+        target.state !== 'cancelled' &&
+        target.state !== 'completed'
+      ) {
+        target.state = target.cancelled ? 'cancelled' : 'failed';
+      }
+      const writeRes = claim.update(target, true);
       if (writeRes instanceof Promise) await writeRes;
       if (target !== exec) Object.assign(exec, target);
       return 'ran';
@@ -162,7 +172,8 @@ export async function runCompensation(
         exec: target,
         wf,
         store: backend,
-        updateFn: (value) => claim.update(value),
+        updateFn: (value, releaseLease) => claim.update(value, releaseLease),
+        leaseSignal: claim.signal,
         emitter,
         eligible,
         workflows,
@@ -175,12 +186,14 @@ export async function runCompensation(
         store: childStore,
         emitter: childEmitter,
         workflows: wfs,
+        resolveWorkflow: childResolve,
         retryFailed,
         assertActive: childAssert,
       }) =>
         runCompensation(childExec, workflow, childStore, childEmitter, wfs, {
           retryFailed,
           rejectLive: true,
+          resolveWorkflow: childResolve,
           assertActive: childAssert,
         })
     );
@@ -214,7 +227,7 @@ export function abandonCompensation(
     assertActive();
   }
   assertActive();
-  exec.state = 'failed';
+  exec.state = exec.cancelled ? 'cancelled' : 'failed';
   exec.rollbackStatus = 'stuck';
   return updateFn ? updateFn(exec) : backend.update(exec);
 }

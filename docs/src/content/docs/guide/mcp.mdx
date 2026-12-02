@@ -362,7 +362,7 @@ On loopback or `0.0.0.0` the server accepts `localhost`, `127.0.0.1` and `[::1]`
 
 ## Workflow approvals
 
-If your application uses the [workflow engine](/guide/workflow/), an agent can see its runs and approve the ones waiting for a [human signal](/guide/workflow/approval/): *"approve expense run 4f1c..."*. Point `BUNQUEUE_MCP_WORKFLOW_DB` at the Engine's `dataPath` file and three tools appear:
+If your application uses the [workflow engine](/guide/workflow/), an agent can see its runs and approve the ones waiting for a [human signal](/guide/workflow/approval/): *"approve expense run 4f1c..."*. Point `BUNQUEUE_MCP_WORKFLOW_DB` (SQLite) or `BUNQUEUE_MCP_WORKFLOW_POSTGRES_URL` (multi-pod PostgreSQL) at your Engine's store and three tools appear:
 
 | Tool | What it does |
 |------|--------------|
@@ -514,7 +514,9 @@ Set them in the `env` block of the server config. An invalid `BUNQUEUE_MCP_*` va
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `BUNQUEUE_MCP_WORKFLOW_DB` | none | The Engine's existing `dataPath` file; turns the workflow tools on |
+| `BUNQUEUE_MCP_WORKFLOW_DB` | none | The Engine's existing SQLite `dataPath` file; turns the workflow tools on (mutually exclusive with `BUNQUEUE_MCP_WORKFLOW_POSTGRES_URL`) |
+| `BUNQUEUE_MCP_WORKFLOW_POSTGRES_URL` | none | PostgreSQL connection URL matching `EngineOptions.postgres.url`; turns the workflow tools on for multi-pod PostgreSQL workflows (never creates tables) |
+| `BUNQUEUE_MCP_WORKFLOW_POSTGRES_NAMESPACE` | `default` | PostgreSQL workflow namespace matching `EngineOptions.postgres.namespace` |
 | `BUNQUEUE_MCP_WORKFLOW_QUEUE` | `__wf:steps` | The Engine's `queueName`, if you changed it |
 
 ## Troubleshooting

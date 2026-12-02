@@ -52,12 +52,24 @@ export async function runWaitFor(
   }
 
   const waitKey = `__waitFor:${node.event}`;
-  let remaining = 0;
+  const now = clock().now();
+  let remaining: number | null = null;
   let waitDeadlineAt: number | null = null;
   let wroteWaitRecord = false;
+  if (exec.deadlineAt !== undefined && now >= exec.deadlineAt) {
+    const waitingSince =
+      (exec.steps[waitKey] as { startedAt?: number } | undefined)?.startedAt ?? now;
+    await expireGate(deps, exec, wf, {
+      node,
+      idx,
+      waitingSince,
+      reason: `Workflow execution "${exec.id}" timed out after deadline`,
+    });
+    return;
+  }
   if (node.timeout !== undefined) {
     const existing = exec.steps[waitKey] as { startedAt?: number } | undefined;
-    const waitingSince = existing?.startedAt ?? clock().now();
+    const waitingSince = existing?.startedAt ?? now;
     if (!existing) {
       exec.steps[waitKey] = { status: 'running', startedAt: waitingSince };
       wroteWaitRecord = true;
@@ -75,6 +87,12 @@ export async function runWaitFor(
     remaining = node.timeout - (clock().now() - waitingSince);
     const computedDeadline = waitingSince + node.timeout;
     waitDeadlineAt = Number.isSafeInteger(computedDeadline) ? computedDeadline : null;
+  }
+  if (exec.deadlineAt !== undefined && Number.isSafeInteger(exec.deadlineAt)) {
+    const execRemaining = Math.max(0, exec.deadlineAt - clock().now());
+    remaining = remaining === null ? execRemaining : Math.min(remaining, execRemaining);
+    waitDeadlineAt =
+      waitDeadlineAt === null ? exec.deadlineAt : Math.min(waitDeadlineAt, exec.deadlineAt);
   }
 
   // Park transactionally so a signal landing between the check above and the write
@@ -98,7 +116,7 @@ export async function runWaitFor(
   deps.onLeaseReleased?.();
 
   exec.state = 'waiting';
-  if (node.timeout !== undefined) {
+  if (remaining !== null) {
     deps.assertActive();
     deps.scheduleTimeoutCheck(exec.id, exec.workflowName, idx, remaining);
   }

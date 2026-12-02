@@ -15,7 +15,9 @@ import {
   type StoreResult,
   type WorkflowStoreBackend,
 } from './storeBackend';
+import { executionNeedsRollback } from './storeExecutionCodec';
 import type { Execution, RunHandle, WorkflowNode } from './types';
+import { runSleepNode, type SleepNodeDeps } from './sleepNode';
 import { runWaitFor, type WaitForDeps } from './waitFor';
 import type { Workflow } from './workflow';
 import {
@@ -33,6 +35,8 @@ interface NodeExecutionDeps {
   enqueue: (exec: Execution) => Promise<void>;
   recoverChildCompensation: (child: Execution) => Promise<void>;
   waitFor: WaitForDeps;
+  sleep: SleepNodeDeps;
+  abortSignal?: AbortSignal;
   assertActive: () => void;
 }
 
@@ -49,6 +53,7 @@ export async function executeWorkflowNode(
       emitter: deps.emitter,
       updateFn: deps.updateFn,
       assertActive: deps.assertActive,
+      abortSignal: deps.abortSignal,
     });
   } else if (node.type === 'branch') {
     await runBranch(deps, exec, node, idx);
@@ -57,17 +62,49 @@ export async function executeWorkflowNode(
       emitter: deps.emitter,
       updateFn: deps.updateFn,
       assertActive: deps.assertActive,
+      abortSignal: deps.abortSignal,
     });
   } else if (node.type === 'subWorkflow') {
     await runSubWorkflow(deps, exec, node, idx);
   } else if (node.type === 'doUntil') {
-    await executeDoUntil(node.def, exec, deps.emitter, deps.updateFn, deps.assertActive);
+    await executeDoUntil(
+      node.def,
+      exec,
+      deps.emitter,
+      deps.updateFn,
+      deps.assertActive,
+      deps.abortSignal
+    );
   } else if (node.type === 'doWhile') {
-    await executeDoWhile(node.def, exec, deps.emitter, deps.updateFn, deps.assertActive);
+    await executeDoWhile(
+      node.def,
+      exec,
+      deps.emitter,
+      deps.updateFn,
+      deps.assertActive,
+      deps.abortSignal
+    );
   } else if (node.type === 'forEach') {
-    await executeForEach(node.def, exec, deps.emitter, deps.updateFn, deps.assertActive);
+    await executeForEach(
+      node.def,
+      exec,
+      deps.emitter,
+      deps.updateFn,
+      deps.assertActive,
+      deps.abortSignal
+    );
   } else if (node.type === 'map') {
-    await executeMap(node.def, exec, deps.emitter, deps.updateFn, deps.assertActive);
+    await executeMap(
+      node.def,
+      exec,
+      deps.emitter,
+      deps.updateFn,
+      deps.assertActive,
+      deps.abortSignal
+    );
+  } else if (node.type === 'sleep' || node.type === 'sleepUntil') {
+    await runSleepNode(deps.sleep, exec, node, idx, wf, buildContext);
+    return;
   } else if (node.type === 'pivot') {
     // A pivot commits the saga before the cursor moves beyond it.
     exec.committedAt = idx;
@@ -119,6 +156,7 @@ async function runBranch(
       emitter: deps.emitter,
       updateFn: deps.updateFn,
       assertActive: deps.assertActive,
+      abortSignal: deps.abortSignal,
     });
     deps.assertActive();
   }
@@ -165,6 +203,7 @@ async function runSubWorkflow(
         maxWaitMs: node.timeout,
         existingChildId: childExecutionId,
         assertActive: deps.assertActive,
+        abortSignal: deps.abortSignal,
       }
     );
     deps.assertActive();
@@ -211,10 +250,7 @@ async function adoptExistingChild(
   if (child.state === 'running') {
     await deps.enqueue(child);
     deps.assertActive();
-  } else if (
-    child.state === 'compensating' ||
-    (child.state === 'failed' && child.rollbackStatus === undefined)
-  ) {
+  } else if (child.state === 'compensating' || executionNeedsRollback(child)) {
     // Recovery skips owned children so the parent drives their unwind; resume an
     // interrupted child compensation before polling so the parent does not time out.
     await deps.recoverChildCompensation(child);

@@ -1,6 +1,7 @@
 import { clampTimerDelay } from '../../shared/timers';
 import { clock } from './clock';
 import { assertWorkflowActive } from './executionFence';
+import { sleepAbortable } from './runnerTiming';
 import type { StoreResult } from './storeBackend';
 import type { Execution } from './types';
 
@@ -9,6 +10,7 @@ export interface SubWorkflowRunOptions {
   maxWaitMs?: number;
   existingChildId?: string;
   assertActive?: () => void;
+  abortSignal?: AbortSignal;
 }
 
 /** Start or resume a child execution and poll its durable terminal state. */
@@ -40,6 +42,9 @@ export async function executeSubWorkflow(
 
   for (;;) {
     assertActive();
+    if (options.abortSignal?.aborted) {
+      throw options.abortSignal.reason ?? new Error(`Sub-workflow "${workflowName}" aborted`);
+    }
     const subExec = await getFn(handle.id);
     assertActive();
     if (subExec?.state === 'completed') {
@@ -51,6 +56,9 @@ export async function executeSubWorkflow(
     }
     if (subExec?.state === 'failed') {
       throw new Error(`Sub-workflow "${workflowName}" (${handle.id}) failed`);
+    }
+    if (subExec?.state === 'cancelled') {
+      throw new Error(`Sub-workflow "${workflowName}" (${handle.id}) was cancelled`);
     }
     if (subExec?.state === 'compensation-stuck') {
       throw new Error(
@@ -72,9 +80,7 @@ export async function executeSubWorkflow(
       );
     }
     // A poll longer than one native timer wakes early; the loop re-checks `remaining`.
-    await new Promise<void>((resolve) =>
-      clock().setTimeout(() => resolve(), clampTimerDelay(Math.min(pollIntervalMs, remaining)))
-    );
+    await sleepAbortable(clampTimerDelay(Math.min(pollIntervalMs, remaining)), options.abortSignal);
     assertActive();
   }
 }

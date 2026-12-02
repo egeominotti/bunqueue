@@ -3,14 +3,15 @@
  */
 
 import type { StepDefinition, StepContext, Execution } from './types';
-import { idempotencyKey, isIterationOf, describeError } from './identity';
-import type { Workflow } from './workflow';
+import { idempotencyKey, describeError } from './identity';
 import type { WorkflowEmitter } from './emitter';
 import { clock } from './clock';
-import { retryBackoffDelay, runWithTimeout } from './runnerTiming';
+import { isNonRetryableError } from './errors';
+import { retryBackoffDelay, runWithTimeout, sleepAbortable } from './runnerTiming';
 import { assertWorkflowActive } from './executionFence';
 import { isWorkflowExecutionInterrupted, type ExecutionUpdateFn } from './storeBackend';
 
+export { buildContext, findStepDef } from './runnerContext';
 export { runWithTimeout } from './runnerTiming';
 export { executeSubWorkflow } from './subWorkflowRunner';
 
@@ -19,6 +20,8 @@ export interface StepHooks {
   emitter: WorkflowEmitter | null;
   updateFn: ExecutionUpdateFn;
   assertActive?: () => void;
+  /** Cooperative abort signal triggered on PostgreSQL lease loss or execution cancel(). */
+  abortSignal?: AbortSignal;
 }
 
 export { isWorkflowExecutionClosed, WorkflowExecutionClosedError } from './executionFence';
@@ -89,14 +92,29 @@ export async function executeStepWithRetry(
         assertActive();
       }
       if (inputValidationError) throw inputValidationError;
+      if (hooks.abortSignal?.aborted) {
+        throw hooks.abortSignal.reason ?? new Error(`Step "${def.name}" aborted`);
+      }
       const controller = new AbortController();
+      const forwardAbort = (): void => {
+        controller.abort(hooks.abortSignal?.reason ?? new Error(`Step "${def.name}" aborted`));
+      };
+      hooks.abortSignal?.addEventListener('abort', forwardAbort, { once: true });
       const handlerCtx: StepContext = {
         ...stepCtx,
         input: validatedInput,
         signal: controller.signal,
       };
       assertActive();
-      let result = await runWithTimeout(def.handler(handlerCtx), def.timeout, controller);
+      let result: unknown;
+      try {
+        result = await runWithTimeout(def.handler(handlerCtx), def.timeout, controller);
+      } finally {
+        hooks.abortSignal?.removeEventListener('abort', forwardAbort);
+      }
+      if (hooks.abortSignal?.aborted && isWorkflowExecutionInterrupted(hooks.abortSignal.reason)) {
+        throw hooks.abortSignal.reason;
+      }
       assertActive();
       if (def.outputSchema) {
         try {
@@ -130,19 +148,33 @@ export async function executeStepWithRetry(
       return;
     } catch (err) {
       if (isWorkflowExecutionInterrupted(err)) throw err;
+      if (hooks.abortSignal?.aborted && isWorkflowExecutionInterrupted(hooks.abortSignal.reason)) {
+        throw hooks.abortSignal.reason;
+      }
       assertActive();
       lastError = err instanceof Error ? err : new Error(describeError(err));
-      if (attempt < maxAttempts) {
+      const deterministicStop =
+        inputValidationError !== undefined ||
+        isNonRetryableError(err) ||
+        hooks.abortSignal?.aborted === true ||
+        (def.retryIf !== undefined && !def.retryIf(lastError, attempt));
+      if (!deterministicStop && attempt < maxAttempts) {
         emitter?.emitStep('step:retry', exec.id, exec.workflowName, def.name, {
           error: lastError.message,
           attempt,
           maxAttempts,
         });
         assertActive();
-        await new Promise<void>((r) => clock().setTimeout(() => r(), retryBackoffDelay(attempt)));
+        await sleepAbortable(retryBackoffDelay(attempt, def.backoff), hooks.abortSignal);
+        if (hooks.abortSignal?.aborted) {
+          const reason = hooks.abortSignal.reason;
+          if (isWorkflowExecutionInterrupted(reason)) throw reason;
+          break;
+        }
         assertActive();
         continue;
       }
+      break;
     }
   }
 
@@ -203,7 +235,14 @@ export async function executeParallelSteps(
   const assertActive = hooks.assertActive ?? assertWorkflowActive;
   assertActive();
   const results = await Promise.allSettled(
-    steps.map((def) => executeStepWithRetry(def, ctx, exec, { emitter, updateFn, assertActive }))
+    steps.map((def) =>
+      executeStepWithRetry(def, ctx, exec, {
+        emitter,
+        updateFn,
+        assertActive,
+        abortSignal: hooks.abortSignal,
+      })
+    )
   );
   assertActive();
   const failed = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
@@ -213,57 +252,4 @@ export async function executeParallelSteps(
     );
     throw new AggregateError(errors, errors[0].message);
   }
-}
-
-/** Find a step definition by name across all node types */
-export function findStepDef(wf: Workflow, name: string): StepDefinition | null {
-  for (const node of wf.nodes) {
-    if (node.type === 'step' && node.def.name === name) return node.def;
-    if (node.type === 'branch') {
-      for (const steps of node.def.paths.values()) {
-        const found = steps.find((s) => s.name === name);
-        if (found) return found;
-      }
-    }
-    if (node.type === 'parallel') {
-      const found = node.def.steps.find((s) => s.name === name);
-      if (found) return found;
-    }
-    if (node.type === 'doUntil' || node.type === 'doWhile') {
-      const found = node.def.steps.find((s) => s.name === name);
-      if (found) return found;
-    }
-    if (node.type === 'forEach') {
-      if (node.def.step.name === name) return node.def.step;
-    }
-  }
-  // Only now consider iteration records. Two passes, not one: a loop body named
-  // `charge` and a separate step named `charge:extra` both "start with charge:", so a
-  // single prefix pass resolved `charge:extra` to the LOOP's definition. Its own
-  // rollback never ran and the loop's ran twice. Exact names win outright, and an
-  // iteration suffix must be numeric — the only suffix this engine generates.
-  for (const node of wf.nodes) {
-    if (node.type === 'doUntil' || node.type === 'doWhile') {
-      const found = node.def.steps.find((s) => isIterationOf(name, s.name));
-      if (found) return found;
-    }
-    if (node.type === 'forEach' && isIterationOf(name, node.def.step.name)) {
-      return node.def.step;
-    }
-  }
-  return null;
-}
-
-/** Build a StepContext from the current execution state */
-export function buildContext(exec: Execution): StepContext {
-  const stepResults: Record<string, unknown> = {};
-  for (const [name, record] of Object.entries(exec.steps)) {
-    if (record.status === 'completed') stepResults[name] = record.result;
-  }
-  return {
-    input: exec.input,
-    steps: stepResults,
-    signals: exec.signals,
-    executionId: exec.id,
-  };
 }

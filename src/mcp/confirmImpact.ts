@@ -7,12 +7,12 @@
 import type { McpBackend } from './adapter';
 import type { JobCounts } from './types/adapter';
 import { describeSignalImpact } from './workflow/signal';
-import type { WorkflowDb } from './workflow/workflowDb';
+import type { WorkflowInspectionStore } from './workflow/workflowDb';
 
 /** Sources beyond the queue backend that an impact description can read. */
 export interface ImpactContext {
-  /** The workflow store, when the workflow tools are enabled (BUNQUEUE_MCP_WORKFLOW_DB). */
-  workflows?: WorkflowDb;
+  /** The workflow store, when workflow tools are enabled (SQLite or PostgreSQL). */
+  workflows?: WorkflowInspectionStore;
 }
 
 /** Ready jobs of a paused queue are counted under `paused`, not waiting/prioritized. */
@@ -78,7 +78,7 @@ async function describe(
       return `Remove webhook ${id}${hook ? ` (${hook.url})` : ' (not found)'}; it will stop receiving job events.`;
     }
     case 'bunqueue_signal_workflow':
-      return context.workflows ? describeSignalImpact(context.workflows, args) : null;
+      return context.workflows ? await describeSignalImpact(context.workflows, args) : null;
     default:
       return null;
   }

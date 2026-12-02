@@ -6,6 +6,7 @@ export type ExecutionState =
   | 'waiting'
   | 'completed'
   | 'failed'
+  | 'cancelled'
   | 'compensating'
   /**
    * A compensation failed definitively and the unwind stopped. Deliberately NOT
@@ -60,6 +61,8 @@ export interface StepRecord {
   childExecutionId?: string;
   /** Occurrence of this step name within the run — loops reuse a single name. */
   occurrence?: number;
+  /** Absolute epoch ms timestamp when a durable sleep node wakes. */
+  wakeAt?: number;
 }
 
 /** Full persisted execution state */
@@ -76,6 +79,12 @@ export interface Execution {
   decisions?: Record<string, unknown>;
   /** Structural identity of the sealed workflow definition that started this run. */
   definitionHash?: string;
+  /** Caller-supplied idempotency key for deduplicating start() calls. */
+  idempotencyKey?: string;
+  /** Absolute epoch ms deadline for total execution lifetime (StartOptions.timeoutMs). */
+  deadlineAt?: number;
+  /** True when cancellation initiated rollback so terminal state remains `cancelled`. */
+  cancelled?: boolean;
   /** What happened to the rollback. Independent of `failureReason`. */
   rollbackStatus?: RollbackStatus;
   /** Why the run failed. Independent of `rollbackStatus`. */
@@ -92,10 +101,84 @@ export interface Execution {
   updatedAt: number;
 }
 
+/** Options for starting a workflow execution. */
+export interface StartOptions {
+  /** Deduplicate start() calls per workflow/namespace; returns existing handle with deduplicated: true. */
+  idempotencyKey?: string;
+  /** Optional caller-supplied execution ID (1–128 non-whitespace chars). */
+  executionId?: string;
+  /** Maximum total execution lifetime in milliseconds before automatic timeout and compensation. */
+  timeoutMs?: number;
+}
+
 /** Handle returned from engine.start() */
 export interface RunHandle {
   id: string;
   workflowName: string;
+  /** True when an existing execution matched `StartOptions.idempotencyKey`. */
+  deduplicated?: boolean;
+}
+
+/** Options for cancelling a live execution. */
+export interface CancelOptions {
+  /** Human-readable reason stored in `execution.failureReason`. */
+  reason?: string;
+  /** Run saga compensation for completed pre-pivot steps (default: true). */
+  compensate?: boolean;
+}
+
+/** Result of engine.cancel(). */
+export interface CancelResult {
+  /** True when this call transitioned a live run (`running`/`waiting`) to `cancelled`. */
+  cancelled: boolean;
+  /** Execution state observed after the call. */
+  state: ExecutionState;
+}
+
+/** Options for engine.waitForCompletion(). */
+export interface WaitForCompletionOptions {
+  /** Maximum milliseconds to wait before rejecting with timeout (default: 300_000; 0 disables). */
+  timeoutMs?: number;
+  /** Fallback store polling interval in milliseconds for cross-pod updates (default: 100). */
+  pollIntervalMs?: number;
+}
+
+/** Aggregate execution counts returned by engine.getStats() / engine.getStatsAsync(). */
+export interface WorkflowEngineStats {
+  running: number;
+  waiting: number;
+  completed: number;
+  failed: number;
+  cancelled: number;
+  compensating: number;
+  compensationStuck: number;
+  needsRollback: number;
+  archived: number;
+  total: number;
+}
+
+/** Status of a background workflow sweeper loop. */
+export interface WorkflowSweeperHealth {
+  enabled: boolean;
+  lastRunAt: number | null;
+  lastError: string | null;
+  processedCount: number;
+}
+
+/** Health snapshot returned by engine.getHealth() for K8s probes and observability. */
+export interface WorkflowEngineHealth {
+  healthy: boolean;
+  backend: 'sqlite' | 'postgres';
+  ready: boolean;
+  closed: boolean;
+  workerRunning: boolean;
+  registeredWorkflows: string[];
+  inFlightNodes: number;
+  activeTimers: number;
+  storageOk: boolean;
+  storageError: string | null;
+  waitSweeper: WorkflowSweeperHealth;
+  recoverySweeper: WorkflowSweeperHealth;
 }
 
 /** Stable, bounded pagination for execution listings. */

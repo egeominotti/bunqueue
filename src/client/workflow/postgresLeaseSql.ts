@@ -5,7 +5,7 @@ import { clock } from './clock';
 import { packNullable, pgInt } from './postgresCodec';
 import { WorkflowLeaseLostError, type NodeExecutionLease } from './storeBackend';
 import { pack } from './storeCodec';
-import { packExecutionMeta } from './storeExecutionCodec';
+import { executionNeedsRollback, packExecutionMeta } from './storeExecutionCodec';
 import type { Execution } from './types';
 
 export async function updateExecutionFenced(
@@ -21,6 +21,8 @@ export async function updateExecutionFenced(
   const metaBlob = packExecutionMeta(exec);
   const parentId = exec.parentExecutionId ?? null;
   const clearDeadline = exec.state !== 'waiting';
+  const needsRollback = executionNeedsRollback(exec);
+  const defHash = exec.definitionHash ?? null;
 
   const rows = clearLease
     ? await sql<Array<{ id: string }>>`
@@ -31,6 +33,8 @@ export async function updateExecutionFenced(
             resolved_steps = ${resolvedBlob},
             meta = ${metaBlob},
             parent_execution_id = ${parentId},
+            needs_rollback = ${needsRollback},
+            definition_hash = ${defHash},
             wait_deadline_at = CASE WHEN ${clearDeadline} THEN NULL ELSE wait_deadline_at END,
             lease_kind = NULL,
             lease_owner = NULL,
@@ -51,6 +55,8 @@ export async function updateExecutionFenced(
             resolved_steps = ${resolvedBlob},
             meta = ${metaBlob},
             parent_execution_id = ${parentId},
+            needs_rollback = ${needsRollback},
+            definition_hash = ${defHash},
             wait_deadline_at = CASE WHEN ${clearDeadline} THEN NULL ELSE wait_deadline_at END,
             updated_at = ${exec.updatedAt}
         WHERE namespace = ${namespace}
@@ -70,57 +76,37 @@ export async function failReleasedExecution(
   sql: SQL,
   namespace: string,
   exec: Execution,
-  expectedUpdatedAt?: number | null
+  expectedUpdatedAt: number
 ): Promise<void> {
   exec.updatedAt = clock().now();
   const now = exec.updatedAt;
-  const rows =
-    expectedUpdatedAt != null
-      ? await sql<Array<{ id: string }>>`
-          UPDATE bunqueue_workflow_executions
-          SET state = ${exec.state},
-              steps = ${pack(exec.steps)},
-              current_node_index = ${exec.currentNodeIndex},
-              resolved_steps = ${packNullable(exec.resolvedSteps)},
-              meta = ${packExecutionMeta(exec)},
-              parent_execution_id = ${exec.parentExecutionId ?? null},
-              wait_deadline_at = NULL,
-              lease_kind = NULL,
-              lease_owner = NULL,
-              lease_token = NULL,
-              lease_node_index = NULL,
-              lease_until = NULL,
-              updated_at = ${now}
-          WHERE namespace = ${namespace}
-            AND id = ${exec.id}
-            AND state = 'running'
-            AND current_node_index = ${exec.currentNodeIndex}
-            AND lease_token IS NULL
-            AND updated_at = ${expectedUpdatedAt}
-          RETURNING id
-        `
-      : await sql<Array<{ id: string }>>`
-          UPDATE bunqueue_workflow_executions
-          SET state = ${exec.state},
-              steps = ${pack(exec.steps)},
-              current_node_index = ${exec.currentNodeIndex},
-              resolved_steps = ${packNullable(exec.resolvedSteps)},
-              meta = ${packExecutionMeta(exec)},
-              parent_execution_id = ${exec.parentExecutionId ?? null},
-              wait_deadline_at = NULL,
-              lease_kind = NULL,
-              lease_owner = NULL,
-              lease_token = NULL,
-              lease_node_index = NULL,
-              lease_until = NULL,
-              updated_at = ${now}
-          WHERE namespace = ${namespace}
-            AND id = ${exec.id}
-            AND state = 'running'
-            AND current_node_index = ${exec.currentNodeIndex}
-            AND lease_token IS NULL
-          RETURNING id
-        `;
+  const needsRollback = executionNeedsRollback(exec);
+  const defHash = exec.definitionHash ?? null;
+  const rows = await sql<Array<{ id: string }>>`
+    UPDATE bunqueue_workflow_executions
+    SET state = ${exec.state},
+        steps = ${pack(exec.steps)},
+        current_node_index = ${exec.currentNodeIndex},
+        resolved_steps = ${packNullable(exec.resolvedSteps)},
+        meta = ${packExecutionMeta(exec)},
+        parent_execution_id = ${exec.parentExecutionId ?? null},
+        needs_rollback = ${needsRollback},
+        definition_hash = ${defHash},
+        wait_deadline_at = NULL,
+        lease_kind = NULL,
+        lease_owner = NULL,
+        lease_token = NULL,
+        lease_node_index = NULL,
+        lease_until = NULL,
+        updated_at = ${now}
+    WHERE namespace = ${namespace}
+      AND id = ${exec.id}
+      AND state = 'running'
+      AND current_node_index = ${exec.currentNodeIndex}
+      AND lease_token IS NULL
+      AND updated_at = ${expectedUpdatedAt}
+    RETURNING id
+  `;
   if (rows.length !== 1) throw new WorkflowLeaseLostError(exec.id);
 }
 
@@ -143,21 +129,37 @@ export interface PostgresNodeLeaseDeps {
   namespace: string;
   executionId: string;
   token: string;
-  startRenewal: (isReleased: () => boolean) => () => void;
+  startRenewal: (isReleased: () => boolean, onLeaseLost: () => void) => () => void;
   releaseToken: () => Promise<void>;
 }
 
 /**
  * Create a per-node lease whose mutations are strictly serialized in arrival order,
- * preventing concurrent parallel branches from committing out-of-order snapshots and
- * keeping the lease active until fenced writes succeed or lose ownership.
+ * preventing concurrent parallel branches from committing out-of-order snapshots,
+ * aborting `signal` immediately when lease ownership is lost, and keeping the lease
+ * active until fenced writes succeed or lose ownership.
  */
 export function createPostgresNodeLease(deps: PostgresNodeLeaseDeps): NodeExecutionLease {
   const { sql, namespace, executionId, token } = deps;
   let released = false;
   let advancedUpdatedAt: number | null = null;
   let writeTail: Promise<void> = Promise.resolve();
-  const stopHeartbeat = deps.startRenewal(() => released);
+  const leaseAbort = new AbortController();
+
+  const finalizeReleased = (): void => {
+    if (released) return;
+    released = true;
+    stopHeartbeat();
+  };
+
+  const handleLeaseLost = (): void => {
+    finalizeReleased();
+    if (!leaseAbort.signal.aborted) {
+      leaseAbort.abort(new WorkflowLeaseLostError(executionId));
+    }
+  };
+
+  const stopHeartbeat = deps.startRenewal(() => released, handleLeaseLost);
 
   const enqueueWrite = (op: () => Promise<void>): Promise<void> => {
     const run = writeTail.then(op, op);
@@ -168,21 +170,16 @@ export function createPostgresNodeLease(deps: PostgresNodeLeaseDeps): NodeExecut
     return run;
   };
 
-  const finalizeReleased = (): void => {
-    if (released) return;
-    released = true;
-    stopHeartbeat();
-  };
-
   return {
     token,
+    signal: leaseAbort.signal,
     update: (exec: Execution) =>
       enqueueWrite(async () => {
         if (released) throw new WorkflowLeaseLostError(executionId);
         try {
           await updateExecutionFenced(sql, namespace, exec, token, false);
         } catch (err) {
-          if (err instanceof WorkflowLeaseLostError) finalizeReleased();
+          if (err instanceof WorkflowLeaseLostError) handleLeaseLost();
           throw err;
         }
       }),
@@ -194,7 +191,7 @@ export function createPostgresNodeLease(deps: PostgresNodeLeaseDeps): NodeExecut
           advancedUpdatedAt = exec.updatedAt;
           finalizeReleased();
         } catch (err) {
-          if (err instanceof WorkflowLeaseLostError) finalizeReleased();
+          if (err instanceof WorkflowLeaseLostError) handleLeaseLost();
           throw err;
         }
       }),
@@ -206,9 +203,12 @@ export function createPostgresNodeLease(deps: PostgresNodeLeaseDeps): NodeExecut
             finalizeReleased();
             return;
           } catch (err) {
-            if (err instanceof WorkflowLeaseLostError) finalizeReleased();
+            if (err instanceof WorkflowLeaseLostError) handleLeaseLost();
             throw err;
           }
+        }
+        if (leaseAbort.signal.aborted || advancedUpdatedAt === null) {
+          throw new WorkflowLeaseLostError(executionId);
         }
         await failReleasedExecution(sql, namespace, exec, advancedUpdatedAt);
       }),

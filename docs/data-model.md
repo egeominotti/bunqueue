@@ -1496,7 +1496,7 @@ See [Persistence](./features/persistence.md).
 
 ---
 
-## PostgreSQL 16–18 Schema
+## PostgreSQL 16–19 Schema
 
 Source: `src/infrastructure/persistence/postgres/schema.ts`. This normalized
 schema belongs to the optional server-only multi-broker engine. It is separate
@@ -1505,8 +1505,8 @@ SQLite file. Every tenant-visible primary/unique key includes `namespace`, whose
 default is `default`; all brokers intended to share work must use the same
 namespace.
 
-CI validates this schema on PostgreSQL 16, 17, and the pinned/recommended
-18.6 release. PostgreSQL 15 is no longer tested; the minimum supported version
+CI validates this schema on PostgreSQL 16, 17, 18.6, and the pinned/recommended
+19.0 release. PostgreSQL 15 is no longer tested; the minimum supported version
 is 16. The bunqueue schema version below is independent from the PostgreSQL
 server major.
 
@@ -1802,7 +1802,7 @@ columns. A same-name weaker index is rebuilt transactionally. Existing duplicate
 live keys make initialization fail and roll back without deleting or merging
 rows, preserving a fail-closed operator recovery boundary.
 
-See [PostgreSQL 16–18 Multi-Broker Persistence](./features/postgres-multibroker.md)
+See [PostgreSQL 16–19 Multi-Broker Persistence](./features/postgres-multibroker.md)
 for transaction boundaries, lease fencing, recovery, runtime configuration, and
 the dedicated PostgreSQL validation suite.
 
@@ -1967,25 +1967,31 @@ or compensation handler.
 
 `workflow_executions`:
 
-| Column               | Type               | Meaning                                  |
-| -------------------- | ------------------ | ---------------------------------------- |
-| `id`                 | `TEXT PRIMARY KEY` | Opaque execution ID                      |
-| `workflow_name`      | `TEXT NOT NULL`    | Registered definition name               |
-| `state`              | `TEXT NOT NULL`    | `ExecutionState`                         |
-| `input`              | `BLOB`             | MessagePack workflow input               |
-| `steps`              | `BLOB`             | MessagePack `Record<string, StepRecord>` |
-| `current_node_index` | `INTEGER NOT NULL` | Durable graph cursor                     |
-| `resolved_steps`     | `BLOB`             | Selected branch step names               |
-| `signals`            | `BLOB`             | First-writer-wins signal payload map     |
-| `created_at`         | `INTEGER NOT NULL` | Creation time in milliseconds            |
-| `updated_at`         | `INTEGER NOT NULL` | Last persisted transition                |
-| `meta`               | `BLOB NULL`        | Version-tolerant lifecycle metadata      |
+| Column               | Type                      | Meaning                                                                  |
+| -------------------- | ------------------------- | ------------------------------------------------------------------------ |
+| `id`                 | `TEXT PRIMARY KEY`        | Opaque execution ID (or caller-supplied custom ID)                       |
+| `workflow_name`      | `TEXT NOT NULL`           | Registered definition name                                               |
+| `state`              | `TEXT NOT NULL`           | `ExecutionState` (includes `'cancelled'`)                                |
+| `input`              | `BLOB`                    | MessagePack workflow input                                               |
+| `steps`              | `BLOB`                    | MessagePack `Record<string, StepRecord>`                                 |
+| `current_node_index` | `INTEGER NOT NULL`        | Durable graph cursor                                                     |
+| `resolved_steps`     | `BLOB`                    | Selected branch step names                                               |
+| `signals`            | `BLOB`                    | First-writer-wins signal payload map                                     |
+| `created_at`         | `INTEGER NOT NULL`        | Creation time in milliseconds                                            |
+| `updated_at`         | `INTEGER NOT NULL`        | Last persisted transition                                                |
+| `meta`               | `BLOB NULL`               | Version-tolerant lifecycle metadata                                      |
+| `needs_rollback`     | `INTEGER NOT NULL DEFAULT 0` | `1` when a `failed`/`cancelled` run still owes compensation (`rollbackStatus === undefined`) |
+| `idempotency_key`    | `TEXT NULL`               | Optional per-workflow start deduplication key (`StartOptions.idempotencyKey`) |
+| `definition_hash`    | `TEXT NULL`               | Sealed workflow structural SHA-256 hash (supports multi-version rolling deploys) |
 
 `meta` currently packs `rollbackStatus`, `failureReason`, `committedAt`,
-`parentExecutionId`, `decisions`, and `definitionHash`. It was added with a
-guarded `ALTER TABLE` so pre-meta databases remain readable.
+`parentExecutionId`, `decisions`, `definitionHash`, `deadlineAt`,
+`idempotencyKey`, and `cancelled`. The v2 columns (`needs_rollback`,
+`idempotency_key`, `definition_hash`) are added with guarded `ALTER TABLE`
+statements and backfilled transactionally from `meta` so v1 databases upgrade
+in place.
 
-`workflow_executions_archive` has the same columns plus
+`workflow_executions_archive` has the same data columns plus
 `archived_at INTEGER NOT NULL`. Archive copies and deletes up to 1000 rows in
 one transaction, ordered by `updated_at ASC, id ASC`.
 
@@ -1998,6 +2004,9 @@ Indexes on the live table:
 - `idx_wf_state_created(state, created_at DESC, id DESC)`
 - `idx_wf_name_state_created(workflow_name, state, created_at DESC, id DESC)`
 - `idx_wf_state_updated(state, updated_at ASC, id ASC)`
+- `idx_wf_recoverable(updated_at ASC, id ASC) WHERE state IN ('running', 'waiting', 'compensating') OR (state IN ('failed', 'cancelled') AND needs_rollback = 1)`
+- `idx_wf_active_by_name(workflow_name, created_at DESC, id DESC) WHERE state IN ('running', 'waiting', 'compensating', 'compensation-stuck') OR (state IN ('failed', 'cancelled') AND needs_rollback = 1)`
+- `idx_wf_idempotency_key(workflow_name, idempotency_key) UNIQUE WHERE idempotency_key IS NOT NULL`
 
 All execution-list filter combinations apply `WHERE`, then the total order
 `created_at DESC, id DESC`, then `LIMIT/OFFSET`. The ID tie-breaker makes a
@@ -2012,21 +2021,21 @@ acceptance is first-writer-wins, and payload insertion plus the
 ### Workflow PostgreSQL tables
 
 When `EngineOptions.postgres` is configured, `PostgresWorkflowStore`
-(`src/client/workflow/postgresStore.ts`) initializes three PostgreSQL 16–18
+(`src/client/workflow/postgresStore.ts`) initializes three PostgreSQL 16–19
 tables under a transaction-scoped advisory lock
 (`bunqueue:workflow:6:schema`, produced by `postgresAdvisoryLockName('workflow', 'schema')`)
 in `src/client/workflow/postgresSchema.ts`:
 
-`bunqueue_workflow_schema_migrations`: `version INTEGER PRIMARY KEY`, `applied_at BIGINT NOT NULL` (current version `1`).
+`bunqueue_workflow_schema_migrations`: `version INTEGER PRIMARY KEY`, `applied_at BIGINT NOT NULL` (current version `2`; v1→v2 adds and backfills `needs_rollback`, `idempotency_key`, `definition_hash`, and O(active) partial indexes under the same advisory lock).
 
 `bunqueue_workflow_executions` (`PRIMARY KEY (namespace, id)`):
 
 | Column                | Type                 | Meaning                                                                  |
 | --------------------- | -------------------- | ------------------------------------------------------------------------ |
 | `namespace`           | `TEXT NOT NULL`      | Logical tenant/environment isolation key (default `'default'`)           |
-| `id`                  | `TEXT NOT NULL`      | Opaque execution ID                                                      |
+| `id`                  | `TEXT NOT NULL`      | Opaque execution ID (or caller-supplied custom ID)                       |
 | `workflow_name`       | `TEXT NOT NULL`      | Registered definition name                                               |
-| `state`               | `TEXT NOT NULL`      | `ExecutionState`                                                         |
+| `state`               | `TEXT NOT NULL`      | `ExecutionState` (includes `'cancelled'`)                                |
 | `input`               | `BYTEA`              | MessagePack workflow input                                               |
 | `steps`               | `BYTEA`              | MessagePack `Record<string, StepRecord>`                                 |
 | `current_node_index`  | `INTEGER NOT NULL`   | Durable graph cursor                                                     |
@@ -2034,12 +2043,15 @@ in `src/client/workflow/postgresSchema.ts`:
 | `signals`             | `BYTEA`              | First-writer-wins signal payload map (`PostgresSignalCoordinator` only)  |
 | `meta`                | `BYTEA`              | Version-tolerant lifecycle metadata (`ExecutionMeta`)                    |
 | `parent_execution_id` | `TEXT`               | Indexed parent ID for O(log N) child adoption and retention checks       |
-| `wait_deadline_at`    | `BIGINT`             | Epoch ms deadline indexed for multi-pod `waitFor` timeout sweeping       |
+| `wait_deadline_at`    | `BIGINT`             | Epoch ms deadline indexed for multi-pod `waitFor` / `sleep` sweeping     |
 | `lease_kind`          | `TEXT`               | `'node'` or `'compensation'` while a replica holds an active lease       |
 | `lease_owner`         | `TEXT`               | Owning replica identifier (`wf:<pid>:<uuid>`)                            |
 | `lease_token`         | `TEXT`               | Fencing token required by every leased execution/compensation `UPDATE`   |
 | `lease_node_index`    | `INTEGER`            | Node index currently leased (cleared atomically on `advance`)            |
 | `lease_until`         | `BIGINT`             | Epoch ms lease expiry renewed every `leaseDurationMs / 3`                |
+| `needs_rollback`      | `BOOLEAN NOT NULL DEFAULT FALSE` | `TRUE` when a `failed`/`cancelled` run still owes compensation (`rollbackStatus === undefined`) |
+| `idempotency_key`     | `TEXT`               | Optional per-(namespace, workflow) start deduplication key               |
+| `definition_hash`     | `TEXT`               | Sealed workflow structural SHA-256 hash (multi-version rolling deploys)  |
 | `created_at`          | `BIGINT NOT NULL`    | Creation time in milliseconds                                            |
 | `updated_at`          | `BIGINT NOT NULL`    | Last persisted transition                                                |
 
@@ -2055,6 +2067,9 @@ Indexes on `bunqueue_workflow_executions`:
 - `idx_wf_pg_state_updated(namespace, state, updated_at ASC, id ASC)`
 - `idx_wf_pg_parent(namespace, parent_execution_id, workflow_name, created_at ASC, id ASC) WHERE parent_execution_id IS NOT NULL`
 - `idx_wf_pg_wait_deadline(namespace, wait_deadline_at ASC, id ASC) WHERE state = 'waiting' AND wait_deadline_at IS NOT NULL`
+- `idx_wf_pg_recoverable(namespace, updated_at ASC, id ASC) WHERE state IN ('running', 'waiting', 'compensating') OR (state IN ('failed', 'cancelled') AND needs_rollback = TRUE)`
+- `idx_wf_pg_active_by_name(namespace, workflow_name, created_at DESC, id DESC) WHERE state IN ('running', 'waiting', 'compensating', 'compensation-stuck') OR (state IN ('failed', 'cancelled') AND needs_rollback = TRUE)`
+- `idx_wf_pg_idempotency_key(namespace, workflow_name, idempotency_key) UNIQUE WHERE idempotency_key IS NOT NULL`
 
 ## Serialization
 

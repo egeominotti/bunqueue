@@ -93,7 +93,7 @@ async function runIteration(
       step,
       buildContext(exec),
       exec,
-      { emitter, updateFn: mirrorUpdate, assertActive },
+      { emitter, updateFn: mirrorUpdate, assertActive, abortSignal: hooks.abortSignal },
       iteration
     );
     assertActive();
@@ -158,7 +158,8 @@ export async function executeDoUntil(
   exec: Execution,
   emitter: WorkflowEmitter | null,
   updateFn: ExecutionUpdateFn,
-  assertActive: () => void = assertWorkflowActive
+  assertActive: () => void = assertWorkflowActive,
+  abortSignal?: AbortSignal
 ): Promise<void> {
   assertActive();
   let iteration = 0;
@@ -170,7 +171,7 @@ export async function executeDoUntil(
       throw new Error(`doUntil exceeded maxIterations (${def.maxIterations})`);
     }
     for (const step of def.steps) {
-      await runIteration(step, exec, iteration, { emitter, updateFn, assertActive });
+      await runIteration(step, exec, iteration, { emitter, updateFn, assertActive, abortSignal });
       assertActive();
     }
     iteration++;
@@ -195,7 +196,8 @@ export async function executeDoWhile(
   exec: Execution,
   emitter: WorkflowEmitter | null,
   updateFn: ExecutionUpdateFn,
-  assertActive: () => void = assertWorkflowActive
+  assertActive: () => void = assertWorkflowActive,
+  abortSignal?: AbortSignal
 ): Promise<void> {
   assertActive();
   for (let iteration = 0; ; iteration++) {
@@ -217,7 +219,7 @@ export async function executeDoWhile(
       throw new Error(`doWhile exceeded maxIterations (${def.maxIterations})`);
     }
     for (const step of def.steps) {
-      await runIteration(step, exec, iteration, { emitter, updateFn, assertActive });
+      await runIteration(step, exec, iteration, { emitter, updateFn, assertActive, abortSignal });
       assertActive();
     }
   }

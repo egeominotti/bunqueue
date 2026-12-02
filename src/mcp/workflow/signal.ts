@@ -15,16 +15,16 @@
 
 import { unusableEventName } from '../../client/workflow/workflowValidation';
 import type { McpBackend } from '../types/adapter';
-import { toJsonSafe } from './jsonSafe';
-import { awaitedEvent } from './views';
-import type { WorkflowDb } from './workflowDb';
+import { isoTime, toJsonSafe } from './jsonSafe';
+import { awaitedEvent, sleepingWakeAt } from './views';
+import type { WorkflowInspectionStore } from './workflowDb';
 
 /** Job name the Engine's worker consumes (executorQueue.ts / executorLifecycle.ts). */
 const STEP_JOB_NAME = 'wf:step';
 const PAYLOAD_PREVIEW_CHARS = 500;
 
 export interface SignalContext {
-  db: WorkflowDb;
+  db: WorkflowInspectionStore;
   backend: McpBackend;
   /** The Engine's step queue (EngineOptions.queueName). */
   queue: string;
@@ -51,7 +51,7 @@ export async function deliverSignal(ctx: SignalContext, req: SignalRequest): Pro
   const bad = unusableEventName(event);
   if (bad) throw new Error(`Cannot signal an event ${bad}`);
 
-  const current = ctx.db.get(executionId);
+  const current = await ctx.db.get(executionId);
   if (!current) throw new Error(`Workflow execution "${executionId}" not found`);
   const awaited = awaitedEvent(current);
   if (awaited !== null && awaited !== event) {
@@ -62,7 +62,7 @@ export async function deliverSignal(ctx: SignalContext, req: SignalRequest): Pro
     );
   }
 
-  const outcome = ctx.db.recordSignal(executionId, event, payload);
+  const outcome = await ctx.db.recordSignal(executionId, event, payload);
   if (!outcome.found) throw new Error(`Workflow execution "${executionId}" not found`);
   const recorded = { executionId, workflowName: outcome.workflowName, event, recorded: true };
   if (!outcome.resumed) {
@@ -92,7 +92,7 @@ export async function deliverSignal(ctx: SignalContext, req: SignalRequest): Pro
   } catch (err) {
     let restored = false;
     try {
-      restored = ctx.db.restoreSignalWait(executionId, event, nodeIndex);
+      restored = await ctx.db.restoreSignalWait(executionId, event, nodeIndex);
     } catch {
       // The row stays running with its signal; the application's recover() re-drives it.
     }
@@ -116,18 +116,26 @@ function preview(payload: unknown): string {
 }
 
 /** Confirmation text for bunqueue_signal_workflow (see confirmImpact.ts). */
-export function describeSignalImpact(db: WorkflowDb, args: Record<string, unknown>): string {
+export async function describeSignalImpact(
+  db: WorkflowInspectionStore,
+  args: Record<string, unknown>
+): Promise<string> {
   const executionId = String(args.executionId ?? '');
   const event = String(args.event ?? '');
   const head = `Deliver signal "${event}" with ${preview(args.payload)} to workflow execution ${executionId}`;
-  const exec = db.get(executionId);
+  const exec = await db.get(executionId);
   if (!exec) return `${head} (not found).`;
 
   let where: string;
   if (exec.state === 'waiting') {
-    const awaited = awaitedEvent(exec);
-    const gate = awaited ? `waiting for "${awaited}"` : 'parked at a waitFor';
-    where = `${gate} at node #${exec.currentNodeIndex}; it resumes and runs the steps after the gate`;
+    const sleepWake = sleepingWakeAt(exec);
+    if (sleepWake !== null) {
+      where = `sleeping until ${isoTime(sleepWake)} at node #${exec.currentNodeIndex}; the signal is stored without waking the sleep timer and opens waitFor("${event}") when the run reaches it`;
+    } else {
+      const awaited = awaitedEvent(exec);
+      const gate = awaited ? `waiting for "${awaited}"` : 'parked at a waitFor';
+      where = `${gate} at node #${exec.currentNodeIndex}; it resumes and runs the steps after the gate`;
+    }
   } else if (exec.state === 'running') {
     where = `still running at node #${exec.currentNodeIndex}; the signal is stored and opens waitFor("${event}") when the run reaches it`;
   } else {

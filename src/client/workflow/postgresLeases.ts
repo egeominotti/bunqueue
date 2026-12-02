@@ -3,7 +3,8 @@
  *
  * Prevents two Kubernetes pods from executing the same workflow node or running
  * the same saga compensation concurrently, fences stale writes after a lease
- * takeover with `WorkflowLeaseLostError`, and renews active leases automatically.
+ * takeover with `WorkflowLeaseLostError`, and renews active leases with an
+ * independent local expiry watchdog that self-fences even on TCP blackholes.
  */
 
 import type { SQL } from 'bun';
@@ -19,11 +20,14 @@ import { runWorkflowPgTx, type ResolvedWorkflowPostgresOptions } from './postgre
 import {
   clearLeaseToken,
   createPostgresNodeLease,
-  readLeaseUntil,
-  renewLeaseToken,
   updateExecutionFenced,
 } from './postgresLeaseSql';
-import type { NodeClaimOutcome, StoreCompensationClaim } from './storeBackend';
+import { startLeaseRenewalWithWatchdog, waitForRemoteLeaseClear } from './postgresLeaseWait';
+import {
+  WorkflowLeaseLostError,
+  type NodeClaimOutcome,
+  type StoreCompensationClaim,
+} from './storeBackend';
 import type { Execution, ExecutionState } from './types';
 
 interface LocalActiveClaim {
@@ -32,7 +36,7 @@ interface LocalActiveClaim {
 }
 
 type CompensationTxOutcome =
-  | { readonly kind: 'acquired' }
+  | { readonly kind: 'acquired'; readonly leaseUntil: number }
   | { readonly kind: 'busy' }
   | { readonly kind: 'not-compensatable'; readonly state: ExecutionState };
 
@@ -97,7 +101,7 @@ export class PostgresLeaseCoordinator {
         WHERE namespace = ${this.config.namespace} AND id = ${executionId}
         RETURNING *
       `;
-      return { kind: 'acquired' as const, exec: decodePostgresExecution(updated) };
+      return { kind: 'acquired' as const, exec: decodePostgresExecution(updated), leaseUntil };
     });
 
     if (claimed.kind === 'reject') return claimed;
@@ -109,7 +113,19 @@ export class PostgresLeaseCoordinator {
         namespace: this.config.namespace,
         executionId,
         token,
-        startRenewal: (isReleased) => this.startRenewal(executionId, token, isReleased),
+        startRenewal: (isReleased, onLeaseLost) =>
+          startLeaseRenewalWithWatchdog({
+            sql: this.sql,
+            namespace: this.config.namespace,
+            executionId,
+            token,
+            leaseDurationMs: this.config.leaseDurationMs,
+            initialLeaseUntil: claimed.leaseUntil,
+            isClosed: () => this.closed,
+            isReleased,
+            timers: this.timers,
+            onLeaseLost,
+          }),
         releaseToken: () => this.releaseToken(executionId, token),
       }),
     };
@@ -162,7 +178,7 @@ export class PostgresLeaseCoordinator {
               lease_until = ${leaseUntil}
           WHERE namespace = ${this.config.namespace} AND id = ${executionId}
         `;
-        return { kind: 'acquired' };
+        return { kind: 'acquired', leaseUntil };
       });
     } catch (error) {
       releaseLocal();
@@ -177,7 +193,18 @@ export class PostgresLeaseCoordinator {
     if (outcome.kind === 'busy') {
       releaseLocal();
       let settledPromise: Promise<void> | null = null;
-      const waitForClear = () => this.waitForRemoteLeaseClear(executionId);
+      const waitForClear = () =>
+        waitForRemoteLeaseClear(
+          {
+            sql: this.sql,
+            namespace: this.config.namespace,
+            leaseDurationMs: this.config.leaseDurationMs,
+            isClosed: () => this.closed,
+            timers: this.timers,
+            pendingWaiters: this.pendingWaiters,
+          },
+          executionId
+        );
       return {
         kind: 'claim-lost',
         sameOwner: false,
@@ -190,58 +217,53 @@ export class PostgresLeaseCoordinator {
     }
 
     let released = false;
-    const stopHeartbeat = this.startRenewal(executionId, token, () => released);
+    let dbLeaseCleared = false;
+    const leaseAbort = new AbortController();
+    const handleLeaseLost = (): void => {
+      if (!leaseAbort.signal.aborted) {
+        leaseAbort.abort(new WorkflowLeaseLostError(executionId));
+      }
+    };
+    const stopHeartbeat = startLeaseRenewalWithWatchdog({
+      sql: this.sql,
+      namespace: this.config.namespace,
+      executionId,
+      token,
+      leaseDurationMs: this.config.leaseDurationMs,
+      initialLeaseUntil: outcome.leaseUntil,
+      isClosed: () => this.closed,
+      isReleased: () => released,
+      timers: this.timers,
+      onLeaseLost: handleLeaseLost,
+    });
 
     return {
       kind: 'acquired',
-      update: async (exec: Execution) => {
-        await updateExecutionFenced(this.sql, this.config.namespace, exec, token, false);
+      signal: leaseAbort.signal,
+      update: async (exec: Execution, releaseLease = false) => {
+        if (leaseAbort.signal.aborted) throw leaseAbort.signal.reason;
+        if (released || dbLeaseCleared) throw new WorkflowLeaseLostError(executionId);
+        try {
+          await updateExecutionFenced(this.sql, this.config.namespace, exec, token, releaseLease);
+          if (releaseLease) {
+            dbLeaseCleared = true;
+            stopHeartbeat();
+          }
+        } catch (err) {
+          if (err instanceof WorkflowLeaseLostError) handleLeaseLost();
+          throw err;
+        }
       },
       release: async () => {
         if (released) return;
         released = true;
         stopHeartbeat();
         try {
-          await this.releaseToken(executionId, token);
+          if (!dbLeaseCleared) await this.releaseToken(executionId, token);
         } finally {
           releaseLocal();
         }
       },
-    };
-  }
-
-  private startRenewal(executionId: string, token: string, isReleased: () => boolean): () => void {
-    const intervalMs = Math.max(100, Math.floor(this.config.leaseDurationMs / 3));
-    let timer: TimerHandle | null = null;
-    let stopped = false;
-
-    const schedule = (): void => {
-      if (stopped || this.closed || isReleased()) return;
-      timer = clock().setTimeout(() => {
-        if (timer) this.timers.delete(timer);
-        timer = null;
-        if (stopped || this.closed || isReleased()) return;
-        const nextUntil = clock().now() + this.config.leaseDurationMs;
-        renewLeaseToken(this.sql, this.config.namespace, executionId, token, nextUntil)
-          .then((renewed) => {
-            if (renewed) schedule();
-          })
-          .catch(() => {
-            if (!stopped && !this.closed && !isReleased()) schedule();
-          });
-      }, intervalMs);
-      timer.unref?.();
-      this.timers.add(timer);
-    };
-
-    schedule();
-    return () => {
-      stopped = true;
-      if (timer) {
-        clock().clearTimeout(timer);
-        this.timers.delete(timer);
-        timer = null;
-      }
     };
   }
 
@@ -252,43 +274,5 @@ export class PostgresLeaseCoordinator {
     } catch {
       // Best-effort cleanup during shutdown; lease_until bounds recovery otherwise.
     }
-  }
-
-  private async waitForRemoteLeaseClear(executionId: string): Promise<void> {
-    const basePollMs = Math.min(100, Math.max(25, Math.floor(this.config.leaseDurationMs / 10)));
-    let errorBackoffMs = basePollMs;
-    while (!this.closed) {
-      let state: { exists: boolean; until: number | null };
-      try {
-        state = await readLeaseUntil(this.sql, this.config.namespace, executionId);
-        errorBackoffMs = basePollMs;
-      } catch {
-        if (this.closed) return;
-        await this.sleepInterruptible(errorBackoffMs);
-        errorBackoffMs = Math.min(1_000, errorBackoffMs * 2);
-        continue;
-      }
-      if (!state.exists || state.until === null || state.until <= clock().now()) return;
-      await this.sleepInterruptible(basePollMs);
-    }
-  }
-
-  private sleepInterruptible(ms: number): Promise<void> {
-    if (this.closed) return Promise.resolve();
-    return new Promise<void>((resolve) => {
-      let done = false;
-      const finish = (): void => {
-        if (done) return;
-        done = true;
-        this.pendingWaiters.delete(finish);
-        this.timers.delete(timer);
-        clock().clearTimeout(timer);
-        resolve();
-      };
-      const timer = clock().setTimeout(finish, ms);
-      timer.unref?.();
-      this.timers.add(timer);
-      this.pendingWaiters.add(finish);
-    });
   }
 }

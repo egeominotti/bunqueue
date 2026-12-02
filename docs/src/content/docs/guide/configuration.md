@@ -1,6 +1,6 @@
 ---
 title: 'bunqueue.config.ts: Typed Server Configuration File'
-description: 'Centralize every bunqueue server setting in one typed bunqueue.config.ts: ports, auth, SQLite or PostgreSQL 16–18 storage, CORS, backups, and timeouts.'
+description: 'Centralize every bunqueue server setting in one typed bunqueue.config.ts: ports, auth, SQLite or PostgreSQL 16–19 storage, CORS, backups, and timeouts.'
 head:
   - tag: meta
     attrs:
@@ -222,7 +222,7 @@ defineConfig({
 ```
 
 Do not combine `url` with `dataPath`. PostgreSQL support is server-only and is
-validated against PostgreSQL 16, 17, and 18.6; PostgreSQL 15 is no longer
+validated against PostgreSQL 16, 17, 18.6, and 19.0; PostgreSQL 15 is no longer
 tested and the minimum supported version is 16. Embedded queues continue to
 use memory/SQLite. MySQL is not supported. See
 [Storage backends](/guide/databases/).

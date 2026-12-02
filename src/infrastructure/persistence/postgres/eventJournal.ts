@@ -62,6 +62,7 @@ export async function loadPostgresJournalEventsAfter(
      AND event.transaction_id = journal.transaction_id
     WHERE journal.namespace = ${ctx.config.namespace}
       AND journal.commit_seq IS NOT NULL
+      AND journal.commit_seq >= ${cursor.commitSeq}
       AND (journal.commit_seq, event.id) > (${cursor.commitSeq}, ${cursor.eventId})
     ORDER BY journal.commit_seq, event.id
     LIMIT ${Math.max(1, limit)}

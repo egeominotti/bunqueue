@@ -1,0 +1,258 @@
+---
+import WorkflowIsoFrame, { type IsoLayerSpec } from './WorkflowIsoFrame.astro';
+import {
+  isoBox,
+  isoFaceBar,
+  isoGrid,
+  isoPath,
+  isoPlate,
+  isoWireBox,
+  type IsoConfig,
+} from '../../lib/iso';
+
+const cfg: IsoConfig = { ox: 500, oy: 198, unit: 17.6 };
+const grid = isoGrid(cfg, -11, 11, -9.2, 9.2, 1.8, -4.0);
+
+// PostgreSQL Schema v2 O(active) Foundation
+const pgShadow = isoPlate(cfg, -5.6, -4.2, -4.0, 11.2, 8.6);
+const pgBase = isoBox(cfg, -5.2, -3.8, -3.8, 10.4, 7.8, 1.0);
+const pgIdx1 = isoFaceBar(cfg, 'left', -4.5, 4.0, -3.28, 2.6, 0.16);
+const pgIdx2 = isoFaceBar(cfg, 'left', -1.3, 4.0, -3.28, 2.6, 0.16);
+const pgIdx3 = isoFaceBar(cfg, 'left', 1.9, 4.0, -3.28, 2.6, 0.16);
+
+// Pod A (Partitioned / Blackholed with Local Expiry Watchdog)
+const podAWire = isoWireBox(cfg, -9.8, -3.2, -2.9, 3.3, 3.3, 3.6);
+const podABox = isoBox(cfg, -9.3, -2.7, -2.5, 2.3, 2.3, 2.45);
+const podALed = isoFaceBar(cfg, 'left', -9.0, -0.4, -1.2, 1.6, 0.16);
+
+// Pod B (Healthy Survivor + Lease Takeover)
+const podBBox = isoBox(cfg, -1.8, -2.4, -1.45, 2.5, 2.5, 2.6);
+const podBLease = isoBox(cfg, -1.5, -2.1, 1.2, 1.9, 1.9, 0.48);
+const podBLed = isoFaceBar(cfg, 'left', -1.45, 0.1, -0.25, 1.7, 0.16);
+
+// External Provider Dedupe Pad (top-right)
+const providerBox = isoBox(cfg, 6.2, -3.2, -2.5, 2.6, 2.4, 2.1);
+
+// Recovery Sweeper Tower (right-center)
+const sweeperBox = isoBox(cfg, 2.1, -2.4, -1.45, 2.2, 2.2, 2.1);
+
+// Rolling Deploy Deck: v1 legacy + v2 primary (front)
+const deployV1 = isoBox(cfg, -3.8, 1.1, -1.45, 2.3, 1.9, 1.55);
+const deployV2 = isoBox(cfg, -0.8, 1.1, -1.45, 2.5, 1.9, 2.05);
+
+// Rails
+const railBlackhole = isoPath(cfg, [
+  [-7.0, -1.55, -1.4],
+  [-5.2, -1.55, -1.4],
+]);
+const railSweepToPodB = isoPath(cfg, [
+  [2.1, -1.3, -0.4],
+  [0.7, -1.3, -0.4],
+]);
+const railPodBToDb = isoPath(cfg, [
+  [-0.55, -1.15, -1.45],
+  [-0.55, -1.15, -2.8],
+]);
+const railSweeperToDb = isoPath(cfg, [
+  [3.2, -1.3, -1.45],
+  [3.2, -1.3, -2.8],
+]);
+const railPodBToProvider = isoPath(cfg, [
+  [0.7, -1.8, 0.4],
+  [3.5, -1.8, 0.4],
+  [3.5, -2.0, -1.2],
+  [6.2, -2.0, -1.2],
+]);
+const railDeployDb = [
+  isoPath(cfg, [[-2.65, 2.05, -1.45], [-2.65, 2.05, -2.8]]),
+  isoPath(cfg, [[0.45, 2.05, -1.45], [0.45, 2.05, -2.8]]),
+];
+
+const layers: IsoLayerSpec[] = [
+  {
+    id: 'all',
+    label: 'Full Resilience Model',
+    tone: 'indigo',
+    title: 'At-least-once safety across SIGKILLs, TCP blackholes, and rolling deploys.',
+    body: 'Stable idempotency keys protect external providers, local expiry watchdogs fence blackholed pods before takeover, and schema v2 partial indexes stay O(active).',
+    specs: ['run:step#occ:direction', 'Local lease watchdog', 'O(active) schema v2'],
+  },
+  {
+    id: 'fencing',
+    label: 'Blackhole Lease Fencing',
+    tone: 'rose',
+    title: 'Partitioned Pod A aborts ctx.signal before Pod B can take over.',
+    body: 'An independent local expiryTimer fires when leaseExpiresAt passes, even if TCP packets to PostgreSQL are silently dropped and lease renewal hangs.',
+    specs: ['Node & comp watchdogs', 'Self-fence before takeover', 'WorkflowLeaseLostError'],
+  },
+  {
+    id: 'sweeper',
+    label: 'Recovery Sweeper + Pod B',
+    tone: 'teal',
+    title: 'Surviving pods reclaim expired leases and finish work automatically.',
+    body: 'PostgresRecoverySweeper scans expired-lease running rows and interrupted compensations via partial indexes and re-enqueues them to healthy replicas.',
+    specs: ['recoverySweepIntervalMs', 'orphanGraceMs', 'Zero manual recover()'],
+  },
+  {
+    id: 'idempotency',
+    label: 'Invariant Provider Keys',
+    tone: 'pink',
+    title: 'Retries and pod failover present the exact same idempotency key.',
+    body: 'Keys follow run:step#occurrence:direction and never include the attempt number, so payment APIs deduplicate replays after a crash.',
+    specs: ['Invariant across retries', 'forwardIdempotencyKey', 'StartOptions.idempotencyKey'],
+  },
+  {
+    id: 'indexes',
+    label: 'Schema v2 Partial Indexes',
+    tone: 'indigo',
+    title: 'Sub-millisecond recovery queries even with 50,000+ historical rows.',
+    body: 'idx_wf_pg_recoverable, idx_wf_pg_active_by_name, idx_wf_pg_wait_deadline, and idx_wf_pg_idempotency_key keep hot paths O(active) with zero Seq Scans.',
+    specs: ['0.014ms at 50k rows', 'Advisory-locked v1→v2', 'Periodic retention'],
+  },
+  {
+    id: 'rolling',
+    label: 'Multi-Version Rolling Deploys',
+    tone: 'amber',
+    title: 'Drain v1 runs safely while new starts launch on v2.',
+    body: 'Register previous revisions with { legacy: true } alongside the primary definition. In-flight v1 executions match by SHA-256 definitionHash.',
+    specs: ['register(v1, { legacy: true })', 'SHA-256 definitionHash', 'Fail-closed guard'],
+  },
+];
+---
+
+<WorkflowIsoFrame
+  id="wf-durability"
+  eyebrow="3D Distributed Durability & Fencing"
+  title="Lease Fencing Under TCP Blackhole, Partial Indexes, and Rolling Deploys"
+  layers={layers}
+>
+  <svg
+    class="wf-iso-svg"
+    viewBox="0 0 1000 426"
+    role="group"
+    aria-labelledby="wf-iso-dur-title"
+    data-wf-svg="durability"
+  >
+    <title id="wf-iso-dur-title">
+      3D isometric diagram of workflow durability: partitioned Pod A self-fencing via local lease watchdog, healthy Pod B taking over via PostgresRecoverySweeper, provider idempotency deduplication, schema v2 partial indexes, and v1/v2 rolling deploy
+    </title>
+
+    <g aria-hidden="true">
+      {grid.map((d) => <path class="iso-grid-line" d={d} />)}
+      <polygon class="iso-shadow" points={pgShadow} />
+    </g>
+
+    {/* PostgreSQL Schema v2 Foundation */}
+    <g class="iso-node-group" data-layer="indexes">
+      <polygon class="iso-face" points={pgBase.left} style="fill:var(--iso-indigo-left)" />
+      <polygon class="iso-face" points={pgBase.right} style="fill:var(--iso-indigo-right)" />
+      <polygon class="iso-face" points={pgBase.top} style="fill:var(--iso-indigo-top)" />
+      <path class="iso-ridge" d={pgBase.ridge} />
+      <polygon points={pgIdx1} style="fill:#e0e7ff" />
+      <polygon points={pgIdx2} style="fill:#e0e7ff" />
+      <polygon points={pgIdx3} style="fill:#e0e7ff" />
+    </g>
+
+    {/* Rails */}
+    <g aria-hidden="true">
+      <path class="iso-rail is-dashed" d={railBlackhole} />
+      <path class="iso-pulse is-rose" d={railBlackhole} />
+      <path class="iso-rail" d={railSweepToPodB} />
+      <path class="iso-pulse is-teal" d={railSweepToPodB} />
+      <path class="iso-rail" d={railPodBToDb} />
+      <path class="iso-pulse is-indigo" d={railPodBToDb} />
+      <path class="iso-rail" d={railSweeperToDb} />
+      <path class="iso-pulse is-amber" d={railSweeperToDb} />
+      <path class="iso-rail" d={railPodBToProvider} />
+      <path class="iso-pulse" d={railPodBToProvider} />
+      {railDeployDb.map((d) => (
+        <g>
+          <path class="iso-rail" d={d} />
+          <path class="iso-pulse is-amber" d={d} />
+        </g>
+      ))}
+    </g>
+
+    {/* Partitioned Pod A (left, fenced in wireframe) */}
+    <g class="iso-node-group" data-layer="fencing">
+      <polygon class="iso-glass-plate is-amber" points={podAWire.bottom} />
+      <polygon class="iso-face" points={podABox.left} style="fill:var(--iso-rose-left)" />
+      <polygon class="iso-face" points={podABox.right} style="fill:var(--iso-rose-right)" />
+      <polygon class="iso-face" points={podABox.top} style="fill:var(--iso-rose-top)" />
+      <path class="iso-ridge" d={podABox.ridge} />
+      <polygon points={podALed} style="fill:#ffe4e6" />
+      <text x={podABox.topCenter[0]} y={podABox.topCenter[1] + 3} text-anchor="middle" class="iso-tag-light" style="font-size:8.6px">Pod A</text>
+      {podAWire.pillars.map((d) => <path class="iso-wire is-amber" d={d} />)}
+      <polygon class="iso-wire is-amber" points={podAWire.top} />
+    </g>
+
+    {/* Healthy Pod B + Fenced Lease Crown */}
+    <g class="iso-node-group" data-layer="sweeper">
+      <polygon class="iso-face" points={podBBox.left} style="fill:var(--iso-teal-left)" />
+      <polygon class="iso-face" points={podBBox.right} style="fill:var(--iso-teal-right)" />
+      <polygon class="iso-face" points={podBBox.top} style="fill:var(--iso-teal-top)" />
+      <path class="iso-ridge" d={podBBox.ridge} />
+      <polygon points={podBLed} style="fill:#ccfbf1" />
+
+      <polygon class="iso-face" points={podBLease.left} style="fill:var(--iso-pink-left)" />
+      <polygon class="iso-face" points={podBLease.right} style="fill:var(--iso-pink-right)" />
+      <polygon class="iso-face" points={podBLease.top} style="fill:var(--iso-pink-top)" />
+      <path class="iso-ridge" d={podBLease.ridge} />
+      <text x={podBLease.topCenter[0]} y={podBLease.topCenter[1] + 3} text-anchor="middle" class="iso-tag-dark" style="font-size:8.6px">Pod B</text>
+
+      {/* Recovery Sweeper */}
+      <polygon class="iso-face" points={sweeperBox.left} style="fill:var(--iso-slab-left)" />
+      <polygon class="iso-face" points={sweeperBox.right} style="fill:var(--iso-slab-right)" />
+      <polygon class="iso-face" points={sweeperBox.top} style="fill:var(--iso-slab-top)" />
+      <path class="iso-ridge" d={sweeperBox.ridge} />
+      <text x={sweeperBox.topCenter[0]} y={sweeperBox.topCenter[1] + 3} text-anchor="middle" class="iso-tag" style="font-size:8.5px">Sweeper</text>
+    </g>
+
+    {/* External Provider Idempotency Pad */}
+    <g class="iso-node-group" data-layer="idempotency">
+      <polygon class="iso-face" points={providerBox.left} style="fill:var(--iso-pink-left)" />
+      <polygon class="iso-face" points={providerBox.right} style="fill:var(--iso-pink-right)" />
+      <polygon class="iso-face" points={providerBox.top} style="fill:var(--iso-pink-top)" />
+      <path class="iso-ridge" d={providerBox.ridge} />
+      <text x={providerBox.topCenter[0]} y={providerBox.topCenter[1] + 3} text-anchor="middle" class="iso-tag-dark" style="font-size:8.6px">Provider</text>
+    </g>
+
+    {/* Rolling Deploy Deck (v1 legacy + v2 primary) */}
+    <g class="iso-node-group" data-layer="rolling">
+      <polygon class="iso-face" points={deployV1.left} style="fill:var(--iso-slab-left)" />
+      <polygon class="iso-face" points={deployV1.right} style="fill:var(--iso-slab-right)" />
+      <polygon class="iso-face" points={deployV1.top} style="fill:var(--iso-slab-top)" />
+      <path class="iso-ridge" d={deployV1.ridge} />
+      <text x={deployV1.topCenter[0]} y={deployV1.topCenter[1] + 3} text-anchor="middle" class="iso-tag" style="font-size:8.4px">v1 leg.</text>
+
+      <polygon class="iso-face" points={deployV2.left} style="fill:var(--iso-amber-left)" />
+      <polygon class="iso-face" points={deployV2.right} style="fill:var(--iso-amber-right)" />
+      <polygon class="iso-face" points={deployV2.top} style="fill:var(--iso-amber-top)" />
+      <path class="iso-ridge" d={deployV2.ridge} />
+      <text x={deployV2.topCenter[0]} y={deployV2.topCenter[1] + 3} text-anchor="middle" class="iso-tag-dark" style="font-size:8.4px">v2 pri.</text>
+    </g>
+
+    {/* Badges */}
+    <g aria-hidden="true">
+      <rect class="iso-badge-bg" x="20" y="18" width="248" height="40" rx="8" />
+      <text class="iso-tag" x="32" y="35">Pod A: TCP Blackhole</text>
+      <text class="iso-sub" x="32" y="50">Watchdog aborts ctx.signal pre-handover</text>
+
+      <rect class="iso-badge-bg" x="358" y="18" width="284" height="40" rx="8" />
+      <text class="iso-tag" x="500" y="35" text-anchor="middle">Pod B + Recovery Sweeper</text>
+      <text class="iso-sub" x="500" y="50" text-anchor="middle">New lease token · automatic takeover</text>
+
+      <rect class="iso-badge-bg" x="742" y="18" width="238" height="40" rx="8" />
+      <text class="iso-tag" x="754" y="35">Idempotent External API</text>
+      <text class="iso-sub" x="754" y="50">Same run:step#0:forward key</text>
+
+      <rect class="iso-badge-bg" x="20" y="366" width="320" height="40" rx="8" />
+      <text class="iso-tag" x="32" y="383">Zero-Downtime Rolling Deploy</text>
+      <text class="iso-sub" x="32" y="398">v1 legacy drains in-flight · v2 starts new runs</text>
+
+      <rect class="iso-badge-bg" x="618" y="366" width="362" height="40" rx="8" />
+      <text class="iso-tag" x="799" y="383" text-anchor="middle">PostgreSQL Schema v2 Partial Indexes</text>
+      <text class="iso-sub" x="799" y="398" text-anchor="middle">idx_wf_pg_recoverable · idx_wf_pg_idempotency_key</text>
+    </g>
+  </svg>
+</WorkflowIsoFrame>

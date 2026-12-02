@@ -92,10 +92,10 @@ test('every SDK job bounds its own runtime instead of inheriting 360 minutes', (
   }
 });
 
-test('every official SDK runs conformance against SQLite and PostgreSQL 18.6', () => {
+test('every official SDK runs conformance against SQLite and PostgreSQL 19.0', () => {
   for (const name of ['typescript', 'python', 'php', 'go', 'rust', 'elixir']) {
     const job = parsedWorkflow.jobs[name];
-    expect(job?.services?.postgres?.image, name).toBe('postgres:18.6-alpine');
+    expect(job?.services?.postgres?.image, name).toBe('postgres:19.0-alpine');
     const step = job?.steps.find(({ name: stepName }) => stepName === 'Protocol conformance');
     expect(step?.run, name).toContain('env -u BUNQUEUE_CONFORMANCE_POSTGRES_URL');
     expect(step?.run?.match(/bun runner\.ts --driver/g)?.length, name).toBe(2);

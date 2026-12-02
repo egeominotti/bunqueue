@@ -11,12 +11,17 @@ import {
 import type { Execution, StepRecord } from './types';
 import type { Workflow } from './workflow';
 
+export type WorkflowResolver = (
+  exec: Pick<Execution, 'workflowName' | 'definitionHash'>
+) => Workflow | undefined;
+
 export interface ChildUnwindRequest {
   exec: Execution;
   workflow: Workflow;
   store: WorkflowStoreBackend;
   emitter: WorkflowEmitter | null;
   workflows?: Map<string, Workflow>;
+  resolveWorkflow?: WorkflowResolver;
   retryFailed?: boolean;
   assertActive: () => void;
 }
@@ -31,6 +36,7 @@ export interface UnwindChildRequest {
   store: WorkflowStoreBackend;
   emitter: WorkflowEmitter | null;
   workflows?: Map<string, Workflow>;
+  resolveWorkflow?: WorkflowResolver;
   runChild: ChildUnwind;
   retryFailed?: boolean;
   assertActive: () => void;
@@ -38,25 +44,39 @@ export interface UnwindChildRequest {
 
 /** Run the child workflow's own unwind and propagate every uncertain outcome. */
 export async function unwindChild(request: UnwindChildRequest): Promise<void> {
-  const { parentId, record, store, emitter, workflows, runChild, retryFailed, assertActive } =
-    request;
+  const {
+    parentId,
+    record,
+    store,
+    emitter,
+    workflows,
+    resolveWorkflow,
+    runChild,
+    retryFailed,
+    assertActive,
+  } = request;
   assertActive();
   const childId = record.childExecutionId;
   if (!childId) throw new Error('sub-workflow record carries no child execution id');
   if (parentId && childId === parentId) {
     throw new Error(`sub-workflow record references its own execution "${childId}"`);
   }
-  if (!workflows) throw new Error('workflow registry unavailable to unwind a sub-workflow');
+  if (!workflows && !resolveWorkflow) {
+    throw new Error('workflow registry unavailable to unwind a sub-workflow');
+  }
 
   while (true) {
     assertActive();
     const child = await store.get(childId);
     assertActive();
     if (!child) throw new Error(`child execution "${childId}" not found`);
-    const childWf = workflows.get(child.workflowName);
+    const childWf = resolveWorkflow?.(child) ?? workflows?.get(child.workflowName);
     if (!childWf) throw new Error(`child workflow "${child.workflowName}" is not registered`);
 
-    if (child.state === 'failed' && child.rollbackStatus === 'stuck') {
+    if (
+      (child.state === 'failed' || child.state === 'cancelled') &&
+      child.rollbackStatus === 'stuck'
+    ) {
       throw new AbandonedCompensationError(child.workflowName, childId);
     }
 
@@ -76,7 +96,7 @@ export async function unwindChild(request: UnwindChildRequest): Promise<void> {
       throw new CommittedChildError(child.workflowName, childId);
     }
     if (
-      child.state === 'failed' &&
+      (child.state === 'failed' || child.state === 'cancelled') &&
       (child.rollbackStatus === 'completed' || child.rollbackStatus === 'not-applicable')
     ) {
       return;
@@ -90,14 +110,12 @@ export async function unwindChild(request: UnwindChildRequest): Promise<void> {
         store,
         emitter,
         workflows,
+        resolveWorkflow,
         retryFailed,
         assertActive,
       });
     } catch (err) {
       if (isWorkflowLeaseLost(err)) {
-        // Another pod took over only the child's compensation lease. Re-enter the
-        // loop to observe the settled child or await the remote claim without
-        // abandoning this parent's valid compensation lease.
         assertActive();
         continue;
       }
@@ -109,12 +127,13 @@ export async function unwindChild(request: UnwindChildRequest): Promise<void> {
       continue;
     }
 
-    // The recursive unwind may have crossed an async boundary or been driven by
-    // another engine. Interpret the authoritative row, not the snapshot passed in.
     const settledChild = await store.get(childId);
     assertActive();
     if (!settledChild) throw new Error(`child execution "${childId}" disappeared during rollback`);
-    if (settledChild.state === 'failed' && settledChild.rollbackStatus === 'stuck') {
+    if (
+      (settledChild.state === 'failed' || settledChild.state === 'cancelled') &&
+      settledChild.rollbackStatus === 'stuck'
+    ) {
       throw new AbandonedCompensationError(settledChild.workflowName, childId);
     }
     if (settledChild.rollbackStatus === 'stuck') {

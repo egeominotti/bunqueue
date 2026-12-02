@@ -1,7 +1,7 @@
 /** One checkpointed compensation pass. */
 
 import { compensationContext, settle } from './compensationSupport';
-import { unwindChild, type ChildUnwind } from './compensationChild';
+import { unwindChild, type ChildUnwind, type WorkflowResolver } from './compensationChild';
 import type { WorkflowEmitter } from './emitter';
 import { describeError } from './identity';
 import { buildContext, findStepDef, runWithTimeout } from './runner';
@@ -18,17 +18,29 @@ export interface UnwindPass {
   exec: Execution;
   wf: Workflow;
   store: WorkflowStoreBackend;
-  updateFn: (exec: Execution) => StoreResult<void>;
+  updateFn: (exec: Execution, releaseLease?: boolean) => StoreResult<void>;
+  leaseSignal?: AbortSignal;
   emitter: WorkflowEmitter | null;
   eligible: [string, StepRecord][];
   workflows?: Map<string, Workflow>;
+  resolveWorkflow?: WorkflowResolver;
   retryFailed?: boolean;
   assertActive: () => void;
 }
 
 export async function unwind(pass: UnwindPass, runChild: ChildUnwind): Promise<void> {
-  const { exec, wf, store, updateFn, emitter, eligible, workflows, retryFailed, assertActive } =
-    pass;
+  const {
+    exec,
+    wf,
+    store,
+    updateFn,
+    emitter,
+    eligible,
+    workflows,
+    resolveWorkflow,
+    retryFailed,
+    assertActive,
+  } = pass;
   const baseCtx = buildContext(exec);
   let haltedAt: string | null = null;
   let writeFailure: unknown;
@@ -81,18 +93,27 @@ export async function unwind(pass: UnwindPass, runChild: ChildUnwind): Promise<v
           store,
           emitter,
           workflows,
+          resolveWorkflow,
           runChild,
           retryFailed,
           assertActive,
         });
       } else {
+        if (pass.leaseSignal?.aborted) throw pass.leaseSignal.reason;
         const def = findStepDef(wf, name);
         const controller = new AbortController();
+        const forwardLeaseAbort = (): void => controller.abort(pass.leaseSignal?.reason);
+        pass.leaseSignal?.addEventListener('abort', forwardLeaseAbort, { once: true });
         const context = {
           ...compensationContext(exec, baseCtx, name, record),
           signal: controller.signal,
         };
-        await runWithTimeout(def?.compensate?.(context), action.timeoutMs, controller);
+        try {
+          await runWithTimeout(def?.compensate?.(context), action.timeoutMs, controller);
+        } finally {
+          pass.leaseSignal?.removeEventListener('abort', forwardLeaseAbort);
+        }
+        if (pass.leaseSignal?.aborted) throw pass.leaseSignal.reason;
       }
       settle(record, 'compensated');
       emitter?.emitStep('compensation:completed', exec.id, exec.workflowName, name);
@@ -122,11 +143,11 @@ export async function unwind(pass: UnwindPass, runChild: ChildUnwind): Promise<v
     exec.state = 'compensation-stuck';
     exec.rollbackStatus = 'stuck';
   } else {
-    exec.state = 'failed';
+    exec.state = exec.cancelled ? 'cancelled' : 'failed';
     exec.rollbackStatus = 'completed';
   }
   try {
-    await updateFn(exec);
+    await updateFn(exec, true);
   } catch (error) {
     if (isWorkflowExecutionInterrupted(error)) throw error;
     if (writeFailure === undefined) throw error;
