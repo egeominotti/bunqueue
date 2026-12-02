@@ -1,0 +1,395 @@
+---
+import WorkflowIsoFrame, { type IsoLayerSpec, type IsoModeTab } from './WorkflowIsoFrame.astro';
+import {
+  isoBox,
+  isoFaceBar,
+  isoGrid,
+  isoPath,
+  isoPlate,
+  isoWireBox,
+  type IsoConfig,
+} from '../../lib/iso';
+
+const cfg: IsoConfig = { ox: 500, oy: 196, unit: 17.8 };
+const grid = isoGrid(cfg, -10.8, 10.8, -9.6, 9.6, 1.8, -4.1);
+
+// ── Scene 1: Multi-Pod PostgreSQL 16-19 ──
+const pgShadow = isoPlate(cfg, -4.6, -4.6, -4.1, 9.2, 9.2);
+const pgBase = isoBox(cfg, -4.2, -4.2, -3.9, 8.4, 8.4, 1.05);
+const pgSlab = isoBox(cfg, -3.85, -3.85, -2.8, 7.7, 7.7, 0.42);
+const pgIndexBars = [
+  isoFaceBar(cfg, 'left', -3.3, 4.2, -3.35, 1.85, 0.16),
+  isoFaceBar(cfg, 'left', -0.95, 4.2, -3.35, 1.85, 0.16),
+  isoFaceBar(cfg, 'left', 1.4, 4.2, -3.35, 1.85, 0.16),
+];
+
+const pods = [
+  { id: 'Pod A', x: -3.2, y: -3.2 },
+  { id: 'Pod B', x: 1.0, y: -3.2 },
+  { id: 'Pod C', x: -3.2, y: 1.0 },
+].map((p) => ({
+  ...p,
+  body: isoBox(cfg, p.x, p.y, -0.65, 2.2, 2.2, 2.1),
+  leaseRing: isoBox(cfg, p.x + 0.15, p.y + 0.15, 1.5, 1.9, 1.9, 0.45),
+  cap: isoBox(cfg, p.x + 0.4, p.y + 0.4, 2.0, 1.4, 1.4, 0.28),
+  led: isoFaceBar(cfg, 'left', p.x + 0.3, p.y + 2.2, 0.4, 1.25, 0.15),
+  dbRail: isoPath(cfg, [
+    [p.x + 1.1, p.y + 1.1, -0.65],
+    [p.x + 1.1, p.y + 1.1, -2.38],
+  ]),
+}));
+
+// Left: Broker / __wf:steps queue dispatch deck
+const queueDeck = isoBox(cfg, -10.2, -2.4, -3.9, 2.6, 5.4, 0.45);
+const queueTower = isoBox(cfg, -9.85, -1.9, -3.42, 1.9, 1.9, 2.2);
+const queueCap = isoBox(cfg, -9.6, -1.65, -1.18, 1.4, 1.4, 0.42);
+const mcpTower = isoBox(cfg, -9.85, 0.85, -3.42, 1.9, 1.7, 1.45);
+const queueRails = [
+  isoPath(cfg, [
+    [-7.95, -0.95, -2.1],
+    [-5.6, -0.95, -2.1],
+    [-5.6, -2.1, 0.4],
+    [-3.2, -2.1, 0.4],
+  ]),
+  isoPath(cfg, [
+    [-7.95, -0.95, -2.4],
+    [-5.8, -0.95, -2.4],
+    [-5.8, 2.1, 0.4],
+    [-3.2, 2.1, 0.4],
+  ]),
+  isoPath(cfg, [
+    [-7.95, 1.7, -2.6],
+    [-4.2, 1.7, -2.6],
+  ]),
+];
+
+// Right: Background Sweepers (WaitSweeper + RecoverySweeper)
+const sweepDeck = isoBox(cfg, 7.2, -2.7, -3.9, 2.7, 5.8, 0.45);
+const waitSweeper = isoBox(cfg, 7.55, -2.2, -3.42, 2.0, 2.1, 1.95);
+const recSweeper = isoBox(cfg, 7.55, 0.55, -3.42, 2.0, 2.1, 1.95);
+const sweepRails = [
+  isoPath(cfg, [
+    [7.55, -1.15, -2.5],
+    [4.2, -1.15, -2.5],
+  ]),
+  isoPath(cfg, [
+    [7.55, 1.6, -2.5],
+    [4.2, 1.6, -2.5],
+  ]),
+];
+
+// ── Scene 2: Embedded SQLite (Single Bun Process) ──
+const procWire = isoWireBox(cfg, -6.2, -4.6, -3.9, 12.4, 9.2, 6.9);
+const procShadow = isoPlate(cfg, -6.4, -4.8, -4.1, 12.8, 9.6);
+const sqBase = isoBox(cfg, -4.6, -3.6, -3.85, 9.2, 7.2, 1.0);
+const sqWal = isoBox(cfg, -4.2, -3.2, -2.8, 8.4, 6.4, 0.38);
+const sqLed1 = isoFaceBar(cfg, 'left', -3.6, 3.6, -3.32, 2.2, 0.16);
+const sqLed2 = isoFaceBar(cfg, 'left', -0.6, 3.6, -3.32, 2.2, 0.16);
+
+const embEngine = isoBox(cfg, -3.8, -2.2, -1.15, 2.6, 2.6, 2.45);
+const embWorker = isoBox(cfg, 0.4, -2.2, -1.15, 2.6, 2.6, 2.2);
+const embRecover = isoBox(cfg, -1.6, 0.9, -1.15, 2.8, 1.9, 1.65);
+
+const embRails = [
+  isoPath(cfg, [
+    [-1.2, -0.9, 0.1],
+    [0.4, -0.9, 0.1],
+  ]),
+  isoPath(cfg, [
+    [-2.5, -0.9, -1.15],
+    [-2.5, -0.9, -2.42],
+  ]),
+  isoPath(cfg, [
+    [1.7, -0.9, -1.15],
+    [1.7, -0.9, -2.42],
+  ]),
+  isoPath(cfg, [
+    [-0.2, 1.85, -1.15],
+    [-0.2, 1.85, -2.42],
+  ]),
+];
+
+const modes: IsoModeTab[] = [
+  { id: 'postgres', label: 'Multi-Pod PostgreSQL 16–19' },
+  { id: 'sqlite', label: 'Embedded SQLite (Bun)' },
+];
+
+const layers: IsoLayerSpec[] = [
+  {
+    id: 'all',
+    label: 'Full Architecture',
+    tone: 'pink',
+    title: 'One Workflow API from a single SQLite file to multi-pod Kubernetes.',
+    body: 'Every top-level node dispatches through bunqueue while execution state, saga history, signals, and leases live in SQLite WAL or shared PostgreSQL 16–19.',
+    specs: ['bunqueue/workflow', 'SQLite WAL or PG 16–19', 'Zero external orchestrator'],
+  },
+  {
+    id: 'pods',
+    label: 'Engine Pods & Leases',
+    tone: 'pink',
+    title: 'Active-active Engine replicas fenced by renewed PostgreSQL leases.',
+    body: 'Pods register definitions with autoStart: false, wait for ready(), and hold renewed token-fenced leases per node and compensation with an independent local expiry watchdog.',
+    specs: ['autoStart: false + ready()', 'Token-fenced leases', 'Blackhole self-fencing'],
+  },
+  {
+    id: 'queue',
+    label: '__wf:steps Queue & MCP',
+    tone: 'teal',
+    title: 'Durable node delivery via bunqueue plus operator control through MCP.',
+    body: 'Each top-level node runs as a job on __wf:steps for concurrency, retries, and backpressure. AI agents and operators can inspect or signal parked runs over MCP.',
+    specs: ['Internal __wf:steps queue', 'Concurrency limits', 'MCP SQLite & PG support'],
+  },
+  {
+    id: 'sweepers',
+    label: 'Wait & Recovery Sweepers',
+    tone: 'amber',
+    title: 'Autonomous pod-crash healing without manual intervention.',
+    body: 'PostgresWaitSweeper fires due .sleep(), .sleepUntil(), and waitFor timeouts via SKIP LOCKED; PostgresRecoverySweeper reclaims orphaned runs and interrupted sagas automatically.',
+    specs: ['PostgresWaitSweeper (1s)', 'PostgresRecoverySweeper (5s)', 'FOR UPDATE SKIP LOCKED'],
+  },
+  {
+    id: 'storage',
+    label: 'Durable Execution Store',
+    tone: 'indigo',
+    title: 'Schema v2 with O(active) partial indexes and atomic archive/cleanup.',
+    body: 'Active recovery, wait deadlines, and start() idempotency keys stay O(active) via partial indexes even with tens of thousands of completed rows.',
+    specs: ['Schema v2 advisory DDL', 'Partial O(active) indexes', 'Built-in retention scheduler'],
+  },
+];
+---
+
+<WorkflowIsoFrame
+  id="wf-arch"
+  eyebrow="3D Architecture Blueprint"
+  title="Workflow Engine Topology: Multi-Pod PostgreSQL vs Embedded SQLite"
+  modes={modes}
+  layers={layers}
+>
+  {/* Mode 1: Multi-Pod PostgreSQL 16-19 */}
+  <div class="wf-iso-scene" role="tabpanel" id="wf-arch-scene-postgres" aria-labelledby="wf-arch-tab-postgres" data-wf-panel="postgres">
+    <svg
+      class="wf-iso-svg"
+      viewBox="0 0 1000 426"
+      role="group"
+      aria-labelledby="wf-iso-arch-pg-title"
+      data-wf-svg="postgres"
+    >
+      <title id="wf-iso-arch-pg-title">
+        3D isometric diagram of multi-pod bunqueue Workflow Engine on PostgreSQL 16 to 19: three Engine pods coordinate via __wf:steps queue, renewed leases, wait and recovery sweepers, and PostgreSQL schema v2
+      </title>
+
+      <g aria-hidden="true">
+        {grid.map((d) => <path class="iso-grid-line" d={d} />)}
+        <polygon class="iso-shadow" points={pgShadow} />
+      </g>
+
+      <g aria-hidden="true">
+        {queueRails.map((d, i) => (
+          <g>
+            <path class="iso-rail" d={d} />
+            <path class={`iso-pulse ${i === 2 ? 'is-indigo' : 'is-teal'}`} d={d} />
+          </g>
+        ))}
+        {sweepRails.map((d) => (
+          <g>
+            <path class="iso-rail" d={d} />
+            <path class="iso-pulse is-amber" d={d} />
+          </g>
+        ))}
+      </g>
+
+      {/* PostgreSQL 16-19 Foundation */}
+      <g class="iso-node-group" data-layer="storage">
+        <polygon class="iso-face" points={pgBase.left} style="fill:var(--iso-indigo-left)" />
+        <polygon class="iso-face" points={pgBase.right} style="fill:var(--iso-indigo-right)" />
+        <polygon class="iso-face" points={pgBase.top} style="fill:var(--iso-indigo-top)" />
+        <path class="iso-ridge" d={pgBase.ridge} />
+        {pgIndexBars.map((bar) => <polygon points={bar} style="fill:#e0e7ff" />)}
+
+        <polygon class="iso-face" points={pgSlab.left} style="fill:var(--iso-base-left)" />
+        <polygon class="iso-face" points={pgSlab.right} style="fill:var(--iso-base-right)" />
+        <polygon class="iso-face" points={pgSlab.top} style="fill:var(--iso-base-top)" />
+        <path class="iso-ridge" d={pgSlab.ridge} />
+      </g>
+
+      {/* Queue Broker + MCP */}
+      <g class="iso-node-group" data-layer="queue">
+        <polygon class="iso-face" points={queueDeck.left} style="fill:var(--iso-base-left)" />
+        <polygon class="iso-face" points={queueDeck.right} style="fill:var(--iso-base-right)" />
+        <polygon class="iso-face" points={queueDeck.top} style="fill:var(--iso-base-top)" />
+
+        <polygon class="iso-face" points={queueTower.left} style="fill:var(--iso-teal-left)" />
+        <polygon class="iso-face" points={queueTower.right} style="fill:var(--iso-teal-right)" />
+        <polygon class="iso-face" points={queueTower.top} style="fill:var(--iso-teal-top)" />
+        <path class="iso-ridge" d={queueTower.ridge} />
+
+        <polygon class="iso-face" points={queueCap.left} style="fill:var(--iso-slab-left)" />
+        <polygon class="iso-face" points={queueCap.right} style="fill:var(--iso-slab-right)" />
+        <polygon class="iso-face" points={queueCap.top} style="fill:var(--iso-slab-top)" />
+        <text x={queueCap.topCenter[0]} y={queueCap.topCenter[1] + 3} text-anchor="middle" class="iso-tag" style="font-size:8.5px">__wf</text>
+
+        <polygon class="iso-face" points={mcpTower.left} style="fill:var(--iso-slab-left)" />
+        <polygon class="iso-face" points={mcpTower.right} style="fill:var(--iso-slab-right)" />
+        <polygon class="iso-face" points={mcpTower.top} style="fill:var(--iso-slab-top)" />
+        <path class="iso-ridge" d={mcpTower.ridge} />
+        <text x={mcpTower.topCenter[0]} y={mcpTower.topCenter[1] + 3.5} text-anchor="middle" class="iso-tag">MCP</text>
+      </g>
+
+      {/* 3 Active Engine Pods */}
+      <g class="iso-node-group" data-layer="pods">
+        {pods.map(({ id, body, leaseRing, cap, led, dbRail }) => (
+          <g>
+            <path class="iso-rail" d={dbRail} />
+            <path class="iso-pulse is-indigo" d={dbRail} />
+
+            <polygon class="iso-face" points={body.left} style="fill:var(--iso-slab-left)" />
+            <polygon class="iso-face" points={body.right} style="fill:var(--iso-slab-right)" />
+            <polygon class="iso-face" points={body.top} style="fill:var(--iso-slab-top)" />
+            <path class="iso-ridge" d={body.ridge} />
+            <polygon points={led} style="fill:var(--wf-pink)" />
+
+            <polygon class="iso-face" points={leaseRing.left} style="fill:var(--iso-pink-left)" />
+            <polygon class="iso-face" points={leaseRing.right} style="fill:var(--iso-pink-right)" />
+            <polygon class="iso-face" points={leaseRing.top} style="fill:var(--iso-pink-top)" />
+            <path class="iso-ridge" d={leaseRing.ridge} />
+
+            <polygon class="iso-face" points={cap.left} style="fill:var(--iso-base-left)" />
+            <polygon class="iso-face" points={cap.right} style="fill:var(--iso-base-right)" />
+            <polygon class="iso-face" points={cap.top} style="fill:var(--iso-base-top)" />
+            <text x={cap.topCenter[0]} y={cap.topCenter[1] + 3} text-anchor="middle" class="iso-tag" style="font-size:8.8px">{id}</text>
+          </g>
+        ))}
+      </g>
+
+      {/* Right Sweepers */}
+      <g class="iso-node-group" data-layer="sweepers">
+        <polygon class="iso-face" points={sweepDeck.left} style="fill:var(--iso-base-left)" />
+        <polygon class="iso-face" points={sweepDeck.right} style="fill:var(--iso-base-right)" />
+        <polygon class="iso-face" points={sweepDeck.top} style="fill:var(--iso-base-top)" />
+
+        <polygon class="iso-face" points={waitSweeper.left} style="fill:var(--iso-amber-left)" />
+        <polygon class="iso-face" points={waitSweeper.right} style="fill:var(--iso-amber-right)" />
+        <polygon class="iso-face" points={waitSweeper.top} style="fill:var(--iso-amber-top)" />
+        <path class="iso-ridge" d={waitSweeper.ridge} />
+        <text x={waitSweeper.topCenter[0]} y={waitSweeper.topCenter[1] + 3.5} text-anchor="middle" class="iso-tag-dark">Wait</text>
+
+        <polygon class="iso-face" points={recSweeper.left} style="fill:var(--iso-amber-left)" />
+        <polygon class="iso-face" points={recSweeper.right} style="fill:var(--iso-amber-right)" />
+        <polygon class="iso-face" points={recSweeper.top} style="fill:var(--iso-amber-top)" />
+        <path class="iso-ridge" d={recSweeper.ridge} />
+        <text x={recSweeper.topCenter[0]} y={recSweeper.topCenter[1] + 3.5} text-anchor="middle" class="iso-tag-dark">Heal</text>
+      </g>
+
+      {/* Callout Badges */}
+      <g aria-hidden="true">
+        <rect class="iso-badge-bg" x="20" y="18" width="232" height="40" rx="8" />
+        <text class="iso-tag" x="32" y="35">Broker Queue + MCP</text>
+        <text class="iso-sub" x="32" y="50">__wf:steps TCP :6789 · live signals</text>
+
+        <rect class="iso-badge-bg" x="364" y="18" width="272" height="40" rx="8" />
+        <text class="iso-tag" x="500" y="35" text-anchor="middle">Kubernetes Engine Pods (A–C)</text>
+        <text class="iso-sub" x="500" y="50" text-anchor="middle">Token-fenced leases · blackhole watchdog</text>
+
+        <rect class="iso-badge-bg" x="748" y="18" width="232" height="40" rx="8" />
+        <text class="iso-tag" x="760" y="35">Autonomous Sweepers</text>
+        <text class="iso-sub" x="760" y="50">SKIP LOCKED timers + orphan heal</text>
+
+        <rect class="iso-badge-bg" x="300" y="368" width="400" height="40" rx="8" />
+        <text class="iso-tag" x="500" y="385" text-anchor="middle">Authoritative PostgreSQL 16–19 (Schema v2)</text>
+        <text class="iso-sub" x="500" y="400" text-anchor="middle">O(active) partial indexes · FOR UPDATE signals · archive</text>
+      </g>
+    </svg>
+  </div>
+
+  {/* Mode 2: Embedded SQLite */}
+  <div class="wf-iso-scene" role="tabpanel" id="wf-arch-scene-sqlite" aria-labelledby="wf-arch-tab-sqlite" data-wf-panel="sqlite" hidden>
+    <svg
+      class="wf-iso-svg"
+      viewBox="0 0 1000 426"
+      role="group"
+      aria-labelledby="wf-iso-arch-sq-title"
+      data-wf-svg="sqlite"
+    >
+      <title id="wf-iso-arch-sq-title">
+        3D isometric diagram of embedded bunqueue Workflow Engine on SQLite WAL inside a single Bun process
+      </title>
+
+      <g aria-hidden="true">
+        {grid.map((d) => <path class="iso-grid-line" d={d} />)}
+        <polygon class="iso-shadow" points={procShadow} />
+        <polygon class="iso-glass-plate" points={procWire.bottom} />
+      </g>
+
+      {/* SQLite WAL Base */}
+      <g class="iso-node-group" data-layer="storage">
+        <polygon class="iso-face" points={sqBase.left} style="fill:var(--iso-teal-left)" />
+        <polygon class="iso-face" points={sqBase.right} style="fill:var(--iso-teal-right)" />
+        <polygon class="iso-face" points={sqBase.top} style="fill:var(--iso-teal-top)" />
+        <path class="iso-ridge" d={sqBase.ridge} />
+        <polygon points={sqLed1} style="fill:#ccfbf1" />
+        <polygon points={sqLed2} style="fill:#ccfbf1" />
+
+        <polygon class="iso-face" points={sqWal.left} style="fill:var(--iso-base-left)" />
+        <polygon class="iso-face" points={sqWal.right} style="fill:var(--iso-base-right)" />
+        <polygon class="iso-face" points={sqWal.top} style="fill:var(--iso-base-top)" />
+        <path class="iso-ridge" d={sqWal.ridge} />
+      </g>
+
+      <g aria-hidden="true">
+        {embRails.map((d, i) => (
+          <g>
+            <path class="iso-rail" d={d} />
+            <path class={`iso-pulse ${i === 0 ? '' : i === 3 ? 'is-amber' : 'is-teal'}`} d={d} />
+          </g>
+        ))}
+      </g>
+
+      {/* In-Process Engine */}
+      <g class="iso-node-group" data-layer="pods">
+        <polygon class="iso-face" points={embEngine.left} style="fill:var(--iso-pink-left)" />
+        <polygon class="iso-face" points={embEngine.right} style="fill:var(--iso-pink-right)" />
+        <polygon class="iso-face" points={embEngine.top} style="fill:var(--iso-pink-top)" />
+        <path class="iso-ridge" d={embEngine.ridge} />
+        <text x={embEngine.topCenter[0]} y={embEngine.topCenter[1] + 3.5} text-anchor="middle" class="iso-tag-dark">Engine</text>
+      </g>
+
+      {/* Embedded __wf:steps Worker */}
+      <g class="iso-node-group" data-layer="queue">
+        <polygon class="iso-face" points={embWorker.left} style="fill:var(--iso-slab-left)" />
+        <polygon class="iso-face" points={embWorker.right} style="fill:var(--iso-slab-right)" />
+        <polygon class="iso-face" points={embWorker.top} style="fill:var(--iso-slab-top)" />
+        <path class="iso-ridge" d={embWorker.ridge} />
+        <text x={embWorker.topCenter[0]} y={embWorker.topCenter[1] + 3.5} text-anchor="middle" class="iso-tag">Worker</text>
+      </g>
+
+      {/* Startup recover() */}
+      <g class="iso-node-group" data-layer="sweepers">
+        <polygon class="iso-face" points={embRecover.left} style="fill:var(--iso-amber-left)" />
+        <polygon class="iso-face" points={embRecover.right} style="fill:var(--iso-amber-right)" />
+        <polygon class="iso-face" points={embRecover.top} style="fill:var(--iso-amber-top)" />
+        <path class="iso-ridge" d={embRecover.ridge} />
+        <text x={embRecover.topCenter[0]} y={embRecover.topCenter[1] + 3.5} text-anchor="middle" class="iso-tag-dark">recover()</text>
+      </g>
+
+      {/* Process wireframe cage */}
+      <g aria-hidden="true">
+        {procWire.pillars.map((d) => <path class="iso-wire" d={d} />)}
+        <polygon class="iso-wire" points={procWire.top} />
+      </g>
+
+      <g aria-hidden="true">
+        <rect class="iso-badge-bg" x="24" y="18" width="268" height="40" rx="8" />
+        <text class="iso-tag" x="36" y="35">Single Bun Process (embedded: true)</text>
+        <text class="iso-sub" x="36" y="50">Zero network hops · zero external broker</text>
+
+        <rect class="iso-badge-bg" x="708" y="18" width="268" height="40" rx="8" />
+        <text class="iso-tag" x="720" y="35">Startup Crash Recovery</text>
+        <text class="iso-sub" x="720" y="50">Call recover() once after register()</text>
+
+        <rect class="iso-badge-bg" x="320" y="368" width="360" height="40" rx="8" />
+        <text class="iso-tag" x="500" y="385" text-anchor="middle">Local SQLite WAL (./data/wf.db)</text>
+        <text class="iso-sub" x="500" y="400" text-anchor="middle">One Engine per process · O(active) indexes</text>
+      </g>
+    </svg>
+  </div>
+</WorkflowIsoFrame>

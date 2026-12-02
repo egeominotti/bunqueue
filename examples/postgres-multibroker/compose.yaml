@@ -30,7 +30,7 @@ x-broker: &broker
 
 services:
   postgres:
-    image: postgres:18.6-alpine
+    image: postgres:19.0-alpine
     environment:
       POSTGRES_DB: bunqueue
       POSTGRES_USER: bunqueue

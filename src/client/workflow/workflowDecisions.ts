@@ -1,5 +1,6 @@
 /** Durable control-flow decision journal. */
 
+import type { ExecutionUpdateFn } from './storeBackend';
 import type { Execution } from './types';
 
 const hasOwn = (value: object, key: PropertyKey): boolean => Object.hasOwn(value, key);
@@ -12,7 +13,7 @@ export async function resolveDecision<T>(
   exec: Execution,
   key: string,
   evaluate: () => T | Promise<T>,
-  updateFn: (exec: Execution) => void,
+  updateFn: ExecutionUpdateFn,
   assertActive: () => void
 ): Promise<T> {
   assertActive();
@@ -22,7 +23,8 @@ export async function resolveDecision<T>(
   const value = await evaluate();
   assertActive();
   decisions[key] = value;
-  updateFn(exec);
+  await updateFn(exec);
+  assertActive();
   return value;
 }
 

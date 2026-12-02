@@ -14,53 +14,21 @@ import type {
   SignalOutcome,
 } from './types';
 import { clock } from './clock';
-import { decodeExecution, packExecutionMeta, parentDrivesChild } from './storeExecutionCodec';
+import {
+  decodeExecution,
+  executionNeedsRollback,
+  packExecutionMeta,
+  parentDrivesChild,
+} from './storeExecutionCodec';
 import { archivedExecutionCount, archiveExecutions, cleanupExecutions } from './storeMaintenance';
 import { ExecutionListing } from './storeListing';
-
-const CREATE_TABLE = `
-CREATE TABLE IF NOT EXISTS workflow_executions (
-  id TEXT PRIMARY KEY,
-  workflow_name TEXT NOT NULL,
-  state TEXT NOT NULL DEFAULT 'running',
-  input BLOB,
-  steps BLOB,
-  current_node_index INTEGER NOT NULL DEFAULT 0,
-  resolved_steps BLOB,
-  signals BLOB,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
-)`;
-
-const CREATE_ARCHIVE_TABLE = `
-CREATE TABLE IF NOT EXISTS workflow_executions_archive (
-  id TEXT PRIMARY KEY,
-  workflow_name TEXT NOT NULL,
-  state TEXT NOT NULL,
-  input BLOB,
-  steps BLOB,
-  current_node_index INTEGER NOT NULL DEFAULT 0,
-  resolved_steps BLOB,
-  signals BLOB,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL,
-  archived_at INTEGER NOT NULL
-)`;
-
-const CREATE_IDX_NAME = `CREATE INDEX IF NOT EXISTS idx_wf_name ON workflow_executions(workflow_name)`;
-const CREATE_IDX_STATE = `CREATE INDEX IF NOT EXISTS idx_wf_state ON workflow_executions(state)`;
-const CREATE_LIST_INDEXES = [
-  `CREATE INDEX IF NOT EXISTS idx_wf_created ON workflow_executions(created_at DESC, id DESC)`,
-  `CREATE INDEX IF NOT EXISTS idx_wf_name_created ON workflow_executions(workflow_name, created_at DESC, id DESC)`,
-  `CREATE INDEX IF NOT EXISTS idx_wf_state_created ON workflow_executions(state, created_at DESC, id DESC)`,
-  `CREATE INDEX IF NOT EXISTS idx_wf_name_state_created ON workflow_executions(workflow_name, state, created_at DESC, id DESC)`,
-  `CREATE INDEX IF NOT EXISTS idx_wf_state_updated ON workflow_executions(state, updated_at ASC, id ASC)`,
-];
+import { initSqliteWorkflowSchema } from './storeSchema';
 
 export class WorkflowStore {
   private readonly db: Database;
   private readonly stmts: {
     upsert: ReturnType<Database['prepare']>;
+    findByIdempotencyKey: ReturnType<Database['prepare']>;
     get: ReturnType<Database['prepare']>;
     updateState: ReturnType<Database['prepare']>;
     childrenByName: ReturnType<Database['prepare']>;
@@ -75,41 +43,25 @@ export class WorkflowStore {
 
   constructor(dbPath?: string) {
     this.db = new Database(dbPath ?? ':memory:', { create: true });
-    this.db.run('PRAGMA journal_mode = WAL');
-    // The Engine hands the SAME dataPath to this store and to its embedded
-    // Queue/Worker, so two connections share one file. Without a busy timeout a
-    // read-then-upgrade inside signal()/parkForSignal() can surface SQLITE_BUSY
-    // straight to the caller, with no retry, the moment the queue happens to be
-    // writing. Five seconds matches the server's own persistence layer.
-    this.db.run('PRAGMA busy_timeout = 5000');
-    this.db.run(CREATE_TABLE);
-    this.db.run(CREATE_ARCHIVE_TABLE);
-    this.db.run(CREATE_IDX_NAME);
-    this.db.run(CREATE_IDX_STATE);
-    for (const statement of CREATE_LIST_INDEXES) this.db.run(statement);
-    // Rollback bookkeeping arrived after the original schema. One nullable blob
-    // rather than three columns keeps the migration to a single guarded statement
-    // per table; SQLite has no ADD COLUMN IF NOT EXISTS, so the throw IS the check.
-    for (const table of ['workflow_executions', 'workflow_executions_archive']) {
-      try {
-        this.db.run(`ALTER TABLE ${table} ADD COLUMN meta BLOB`);
-      } catch {
-        /* already migrated */
-      }
-    }
+    initSqliteWorkflowSchema(this.db);
 
     this.stmts = {
       upsert: this.db.prepare(`
         INSERT INTO workflow_executions
-        (id, workflow_name, state, input, steps, current_node_index, resolved_steps, signals, created_at, updated_at, meta)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, workflow_name, state, input, steps, current_node_index, resolved_steps, signals,
+         created_at, updated_at, meta, needs_rollback, idempotency_key, definition_hash)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `),
+      findByIdempotencyKey: this.db.prepare(
+        `SELECT id FROM workflow_executions WHERE workflow_name = ? AND idempotency_key = ?`
+      ),
       get: this.db.prepare(`SELECT * FROM workflow_executions WHERE id = ?`),
       // NOTE: `signals` is deliberately absent. That column is owned exclusively by
       // recordSignal()/parkForSignal() — see the comment on `update()`.
       updateState: this.db.prepare(`
         UPDATE workflow_executions
-        SET state = ?, steps = ?, current_node_index = ?, resolved_steps = ?, updated_at = ?, meta = ?
+        SET state = ?, steps = ?, current_node_index = ?, resolved_steps = ?, updated_at = ?,
+            meta = ?, needs_rollback = ?, definition_hash = ?
         WHERE id = ?
       `),
       childrenByName: this.db.prepare(
@@ -118,11 +70,13 @@ export class WorkflowStore {
       listActiveByName: this.db.prepare(
         `SELECT * FROM workflow_executions
          WHERE workflow_name = ?
-           AND state IN ('running', 'waiting', 'compensating', 'compensation-stuck', 'failed')`
+           AND (state IN ('running', 'waiting', 'compensating', 'compensation-stuck')
+                OR (state IN ('failed', 'cancelled') AND needs_rollback = 1))`
       ),
       listRecoverable: this.db.prepare(
         `SELECT * FROM workflow_executions
-         WHERE state IN ('running', 'waiting', 'compensating', 'failed')
+         WHERE state IN ('running', 'waiting', 'compensating')
+            OR (state IN ('failed', 'cancelled') AND needs_rollback = 1)
          ORDER BY updated_at ASC, id ASC`
       ),
       remove: this.db.prepare(`DELETE FROM workflow_executions WHERE id = ?`),
@@ -155,8 +109,32 @@ export class WorkflowStore {
       pack(exec.signals),
       exec.createdAt,
       exec.updatedAt,
-      packExecutionMeta(exec)
+      packExecutionMeta(exec),
+      executionNeedsRollback(exec) ? 1 : 0,
+      exec.idempotencyKey ?? null,
+      exec.definitionHash ?? null
     );
+  }
+
+  /**
+   * Atomically insert an execution carrying `idempotencyKey`, or return the existing
+   * execution ID if `(workflowName, idempotencyKey)` was already created.
+   */
+  saveIdempotent(exec: Execution): { id: string; deduplicated: boolean } {
+    if (!exec.idempotencyKey) {
+      this.save(exec);
+      return { id: exec.id, deduplicated: false };
+    }
+    const key = exec.idempotencyKey;
+    const tx = this.db.transaction((): { id: string; deduplicated: boolean } => {
+      const existing = this.stmts.findByIdempotencyKey.get(exec.workflowName, key) as {
+        id: string;
+      } | null;
+      if (existing) return { id: existing.id, deduplicated: true };
+      this.save(exec);
+      return { id: exec.id, deduplicated: false };
+    });
+    return tx.immediate();
   }
 
   get(id: string): Execution | null {
@@ -181,13 +159,8 @@ export class WorkflowStore {
   /**
    * Persist the step-level columns of an execution.
    *
-   * Deliberately does NOT write `signals`. A worker holds one in-memory `Execution`
-   * for the whole duration of a node, so its `signals` snapshot goes stale as soon as
-   * `recordSignal()` writes to the row. Rewriting the column from that stale snapshot
-   * silently destroyed signals delivered mid-step and parked the run forever
-   * (`test/repro-workflow-signal-lost-update.test.ts`). Signal payloads are owned
-   * exclusively by `recordSignal()`/`parkForSignal()`, which read-modify-write the
-   * column inside a transaction.
+   * Deliberately does NOT write `signals`. Signal payloads are owned exclusively by
+   * `recordSignal()`/`parkForSignal()` inside immediate transactions.
    */
   update(exec: Execution): void {
     exec.updatedAt = clock().now();
@@ -198,44 +171,42 @@ export class WorkflowStore {
       exec.resolvedSteps ? pack(exec.resolvedSteps) : null,
       exec.updatedAt,
       packExecutionMeta(exec),
+      executionNeedsRollback(exec) ? 1 : 0,
+      exec.definitionHash ?? null,
       exec.id
     );
   }
 
-  /**
-   * Record a signal payload and, if the run is parked at a `waitFor`, atomically
-   * claim the single resume for this caller.
-   */
+  /** Record a signal payload and atomically claim the single resume for a parked run. */
   recordSignal(
     id: string,
     event: string,
     payload: unknown,
-    shouldResume?: (workflowName: string, currentNodeIndex: number) => boolean
+    shouldResume?: (
+      workflowName: string,
+      currentNodeIndex: number,
+      definitionHash?: string
+    ) => boolean
   ): SignalOutcome {
     return this.signals.record(id, event, payload, shouldResume);
   }
 
-  /**
-   * Restore the wait claim if publishing its resume job failed.
-   *
-   * The signal remains durable, so recover() can publish the resume again.
-   */
+  /** Restore the wait claim if publishing its resume job failed. */
   restoreSignalWait(id: string, event: string, nodeIndex: number): boolean {
     return this.signals.restoreWaiting(id, event, nodeIndex);
   }
 
-  /**
-   * Park a running execution at a `waitFor`, unless the awaited signal has already
-   * been recorded (in which case the caller must advance instead).
-   */
+  /** Park a running execution at a `waitFor`, unless the awaited signal is already present. */
   parkForSignal(id: string, event: string, options?: ParkOptions): ParkOutcome {
     return this.signals.park(id, event, options);
   }
 
-  /**
-   * Fail a timed-out `waitFor` only while its signal is still absent, in one claim
-   * that record() cannot interleave with — see storeWaitExpiry.ts.
-   */
+  /** Park a running execution at a durable `.sleep()` / `.sleepUntil()` node. */
+  parkForSleep(id: string, options: { nodeIndex: number; steps: Execution['steps'] }): boolean {
+    return this.signals.parkSleep(id, options);
+  }
+
+  /** Fail a timed-out `waitFor` only while its signal is still absent. */
   expireWait(failed: Execution, event: string, nodeIndex: number): WaitExpiryOutcome {
     return this.waitExpiry.claim(failed, event, nodeIndex);
   }
@@ -249,19 +220,24 @@ export class WorkflowStore {
     const rows = this.stmts.listActiveByName.all(workflowName) as Record<string, unknown>[];
     return rows
       .map(decodeExecution)
-      .filter((exec) => exec.state !== 'failed' || exec.rollbackStatus === undefined);
+      .filter(
+        (exec) =>
+          (exec.state !== 'failed' && exec.state !== 'cancelled') ||
+          exec.rollbackStatus === undefined
+      );
   }
 
-  /**
-   * Root and orphan executions that recovery may drive. Owned children resume
-   * through their parent. Recovery can also request parked children to restore
-   * their signal gates, whose timers belonged to the previous process.
-   */
+  /** Root and orphan executions that recovery may drive. */
   listRecoverable({ includeOwnedWaits = false } = {}): Execution[] {
     const rows = this.stmts.listRecoverable.all() as Record<string, unknown>[];
     const all = rows.map(decodeExecution);
     return all.filter((execution) => {
-      if (execution.state === 'failed' && execution.rollbackStatus !== undefined) return false;
+      if (
+        (execution.state === 'failed' || execution.state === 'cancelled') &&
+        execution.rollbackStatus !== undefined
+      ) {
+        return false;
+      }
       if (!execution.parentExecutionId) return true;
       const parent = this.get(execution.parentExecutionId);
       if (execution.state === 'waiting') return includeOwnedWaits || parent === null;
@@ -269,26 +245,24 @@ export class WorkflowStore {
     });
   }
 
-  /**
-   * Delete executions at least `maxAgeMs` old in terminal states.
-   *
-   * The cutoff is INCLUSIVE. A strict `<` makes `cleanup(0)`, the documented way to
-   * flush everything terminal right now, skip every row whose `updated_at` lands on
-   * the current millisecond, which is precisely where a run that just finished lands
-   * (`test/repro-workflow-archive-boundary.test.ts`).
-   */
-  cleanup(maxAgeMs: number, states: string[] = ['completed', 'failed']): number {
+  /** Delete executions at least `maxAgeMs` old in terminal states (cutoff inclusive). */
+  cleanup(maxAgeMs: number, states: string[] = ['completed', 'failed', 'cancelled']): number {
     return cleanupExecutions(this.db, maxAgeMs, states);
   }
 
-  /** Archive executions at least `maxAgeMs` old to the archive table. Cutoff inclusive, as in `cleanup`. */
-  archive(maxAgeMs: number, states: string[] = ['completed', 'failed']): number {
+  /** Archive executions at least `maxAgeMs` old to the archive table (cutoff inclusive). */
+  archive(maxAgeMs: number, states: string[] = ['completed', 'failed', 'cancelled']): number {
     return archiveExecutions(this.db, maxAgeMs, states);
   }
 
   /** Get archived execution count */
   getArchivedCount(): number {
     return archivedExecutionCount(this.db);
+  }
+
+  /** Expose underlying Database handle for internal SQLite control/stats helpers. */
+  getDatabase(): Database {
+    return this.db;
   }
 
   close(): void {

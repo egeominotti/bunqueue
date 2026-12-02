@@ -1,114 +1,36 @@
 /**
- * waitFor node execution — parking a run for a human/external signal, and the
- * timeout timers that bound the wait.
+ * waitFor node execution — parking a run for a human/external signal and expiring
+ * timed-out gates atomically via the store backend.
  *
- * Split out of the executor because parking is the one node type with a genuinely
- * concurrent counterpart: `signal()` mutates the same row from outside the worker,
- * so every transition here has to be expressed as a claim against the store rather
- * than an in-memory state change. See storeSignals.ts for the ownership rules.
+ * Split out of the executor because parking has a genuinely concurrent counterpart
+ * (`signal()`), so every transition is expressed as an atomic store claim.
  */
 
-import type { Queue } from '../queue/queue';
 import type { Workflow } from './workflow';
-import type { WorkflowStore } from './store';
+import {
+  isWorkflowExecutionInterrupted,
+  type StoreResult,
+  type WorkflowStoreBackend,
+} from './storeBackend';
 import type { WorkflowEmitter } from './emitter';
-import type { Execution, StepJobData, WorkflowNode } from './types';
-import { WaitForSignalError } from './compensator';
+import type { Execution, WorkflowNode } from './types';
+import { WaitExpiryCompensationError, WaitForSignalError } from './compensator';
+import { unwindSet } from './compensationSupport';
 import { hasSignal } from './storeSignals';
-import { clock, type TimerHandle } from './clock';
-import { clampTimerDelay } from '../../shared/timers';
+import { clock } from './clock';
 
-const TIMEOUT_ENQUEUE_RETRY_MS = 5_000;
-
-export interface TimerDeps {
-  queue: Queue;
-  timers: Map<string, TimerHandle>;
-  assertActive: () => void;
-  isActive: () => boolean;
-}
+export { clearTimers, scheduleTimeoutCheck, type TimerDeps } from './executorQueue';
 
 export interface WaitForDeps {
-  store: WorkflowStore;
+  store: WorkflowStoreBackend;
   emitter: WorkflowEmitter | null;
   advance: (exec: Execution, nextIdx: number, wf: Workflow) => Promise<void>;
   compensate: (exec: Execution, wf: Workflow) => Promise<void>;
   scheduleTimeoutCheck: (execId: string, workflowName: string, nodeIdx: number, ms: number) => void;
-  updateFn: (exec: Execution) => void;
+  updateFn: (exec: Execution) => StoreResult<void>;
+  leaseToken?: string;
+  onLeaseReleased?: () => void;
   assertActive: () => void;
-}
-
-/**
- * Arm the timer that re-enters a parked node once its wait budget elapses.
- *
- * setTimeout takes a 32-bit signed delay; anything larger wraps to 1ms and fires
- * immediately (`TimeoutOverflowWarning`). Clamping (`clampTimerDelay`, shared/timers.ts)
- * and letting the re-check job re-arm for whatever remains is what makes multi-week
- * approval windows survive (test/repro-workflow-timeout-overflow.test.ts). The timer
- * goes through the engine clock, so a simulated clock still drives it.
- */
-export function scheduleTimeoutCheck(
-  deps: TimerDeps,
-  execId: string,
-  workflowName: string,
-  nodeIdx: number,
-  ms: number
-): void {
-  const arm = (requestedDelay: number): void => {
-    deps.assertActive();
-    // NaN (a wait start that is not a number) re-checks at once, and runWaitFor then
-    // fails the gate; clampTimerDelay would throw out of recovery or a timer callback.
-    const delay = requestedDelay > 0 ? clampTimerDelay(requestedDelay) : 0;
-    // Replacing a live timer for the same execution — re-entering a waitFor node used
-    // to leak the previous one, which then fired against a node the run had left.
-    const previous = deps.timers.get(execId);
-    if (previous) clock().clearTimeout(previous);
-
-    const timer = clock().setTimeout(() => {
-      if (!deps.isActive()) {
-        if (deps.timers.get(execId) === timer) deps.timers.delete(execId);
-        return;
-      }
-      const jobData: StepJobData = { executionId: execId, workflowName, nodeIndex: nodeIdx };
-      const published = (): void => {
-        // Keep the handle in the map while add() is pending. signal() and close() use
-        // deletion as cancellation; a late rejection must not resurrect their timer.
-        if (deps.timers.get(execId) === timer) deps.timers.delete(execId);
-      };
-      const failed = (): void => {
-        if (deps.timers.get(execId) !== timer) return;
-        if (!deps.isActive()) {
-          deps.timers.delete(execId);
-          return;
-        }
-        arm(TIMEOUT_ENQUEUE_RETRY_MS);
-      };
-
-      try {
-        deps.queue
-          .add('wf:step', jobData as unknown as Record<string, unknown>)
-          .then(published, failed);
-      } catch {
-        failed();
-      }
-    }, delay);
-    // A parked approval gate is a normal steady state. unref keeps its timer
-    // functional without making it the reason the process remains alive.
-    timer.unref?.();
-    deps.timers.set(execId, timer);
-  };
-
-  arm(ms);
-}
-
-/**
- * Cancel every armed wait timer. Called on engine shutdown: `unref` alone lets a
- * process exit, but a still-armed timer can also fire into a queue that is closing,
- * and a caller that shuts one engine down while keeping the process alive has no
- * other way to release them.
- */
-export function clearTimers(timers: Map<string, TimerHandle>): void {
-  for (const timer of timers.values()) clock().clearTimeout(timer);
-  timers.clear();
 }
 
 /**
@@ -130,11 +52,24 @@ export async function runWaitFor(
   }
 
   const waitKey = `__waitFor:${node.event}`;
-  let remaining = 0;
+  const now = clock().now();
+  let remaining: number | null = null;
+  let waitDeadlineAt: number | null = null;
   let wroteWaitRecord = false;
+  if (exec.deadlineAt !== undefined && now >= exec.deadlineAt) {
+    const waitingSince =
+      (exec.steps[waitKey] as { startedAt?: number } | undefined)?.startedAt ?? now;
+    await expireGate(deps, exec, wf, {
+      node,
+      idx,
+      waitingSince,
+      reason: `Workflow execution "${exec.id}" timed out after deadline`,
+    });
+    return;
+  }
   if (node.timeout !== undefined) {
     const existing = exec.steps[waitKey] as { startedAt?: number } | undefined;
-    const waitingSince = existing?.startedAt ?? clock().now();
+    const waitingSince = existing?.startedAt ?? now;
     if (!existing) {
       exec.steps[waitKey] = { status: 'running', startedAt: waitingSince };
       wroteWaitRecord = true;
@@ -142,9 +77,6 @@ export async function runWaitFor(
 
     const elapsed = clock().now() - waitingSince;
     if (!Number.isFinite(elapsed) || elapsed >= node.timeout) {
-      // A start that is not a finite number (a corrupted row) leaves the budget
-      // unmeasurable: fail the gate through the same claim rather than park it behind
-      // a NaN timer that would re-check forever.
       const reason = Number.isFinite(elapsed)
         ? undefined
         : `Signal "${node.event}" wait has an invalid start time (${String(waitingSince)}); ` +
@@ -153,30 +85,38 @@ export async function runWaitFor(
       return;
     }
     remaining = node.timeout - (clock().now() - waitingSince);
+    const computedDeadline = waitingSince + node.timeout;
+    waitDeadlineAt = Number.isSafeInteger(computedDeadline) ? computedDeadline : null;
+  }
+  if (exec.deadlineAt !== undefined && Number.isSafeInteger(exec.deadlineAt)) {
+    const execRemaining = Math.max(0, exec.deadlineAt - clock().now());
+    remaining = remaining === null ? execRemaining : Math.min(remaining, execRemaining);
+    waitDeadlineAt =
+      waitDeadlineAt === null ? exec.deadlineAt : Math.min(waitDeadlineAt, exec.deadlineAt);
   }
 
-  // Park transactionally. Between the in-memory check above and this point a signal
-  // can land: it would be recorded with no parked run left to claim the resume,
-  // hanging the execution forever. parkForSignal() re-reads the persisted signals
-  // and only transitions 'running' -> 'waiting' when none has arrived.
+  // Park transactionally so a signal landing between the check above and the write
+  // is never missed.
   deps.assertActive();
-  const park = deps.store.parkForSignal(exec.id, node.event, {
+  const park = await deps.store.parkForSignal(exec.id, node.event, {
     nodeIndex: idx,
     ...(wroteWaitRecord ? { steps: exec.steps } : {}),
+    waitDeadlineAt,
+    ...(deps.leaseToken ? { leaseToken: deps.leaseToken } : {}),
   });
+  deps.assertActive();
   if (park.signalPresent) {
     exec.signals = park.signals;
     await deps.advance(exec, idx + 1, wf);
     return;
   }
   if (!park.parked) {
-    // Another job already moved this execution off 'running'; don't advance or emit
-    // a second waiting event for the same node.
     throw new WaitForSignalError(node.event);
   }
+  deps.onLeaseReleased?.();
 
   exec.state = 'waiting';
-  if (node.timeout !== undefined) {
+  if (remaining !== null) {
     deps.assertActive();
     deps.scheduleTimeoutCheck(exec.id, exec.workflowName, idx, remaining);
   }
@@ -197,29 +137,10 @@ interface ExpiredGate {
 /**
  * Fail a gate whose budget is spent, unless its signal won the race.
  *
- * The signal check and the failing write are ONE claim (`expireWait`, see
- * storeWaitExpiry.ts), not a re-read followed by a write. The signaller may be another
- * connection that records the signal while this node runs; between a separate re-read
- * and the write it was accepted with `resumed: true` and its resume job published, and
- * then this run was failed and compensated anyway
- * (test/repro-workflow-signal-timeout-race.test.ts). Each outcome of the claim:
- *
- * - `expired`: the row is durably `failed`, so any later signal is rejected as
- *   "cannot receive the signal". Only now is the timeout a fact, so only now is
- *   `signal:timeout` emitted; emitting it first told listeners about a timeout the
- *   signal could still win, and a listener that signalled from inside the event was
- *   told the run resumed.
- * - `signalled`: nothing was written. Advance, exactly like a signal found on entry.
- *   If the signaller claimed the resume it also published a job for this node; that
- *   duplicate is dropped by admission (admission.ts), because this job holds the
- *   in-flight claim for the node until `advance` has already moved the cursor, after
- *   which the duplicate is `stale-cursor`. Standing down instead would be unsafe: a
- *   duplicate that arrives while the claim is held is discarded, and the run would
- *   then be advanced by nobody. When the signal was recorded on a `running` row
- *   (nobody claimed a resume), this advance is the only one there is. The in-flight
- *   claim is process-local, as it is for every duplicate node job (executor.ts).
- * - `moved`: another driver already advanced or finished this run. Neither fail nor
- *   advance it, the same stand-down as a lost park claim below.
+ * The signal check and the failing write are ONE atomic claim (`expireWait`):
+ * - `expired`: the row is durably `failed` (and any PostgreSQL node lease cleared).
+ * - `signalled`: nothing was written; advance immediately.
+ * - `moved`: another driver already advanced or finished this run; stand down.
  */
 async function expireGate(
   deps: WaitForDeps,
@@ -229,12 +150,12 @@ async function expireGate(
 ): Promise<void> {
   const { node, idx, waitingSince } = gate;
   const timeoutReason = gate.reason ?? `Signal "${node.event}" timed out after ${node.timeout}ms`;
-  // Applied to a copy: on `signalled` the caller advances from `exec`, and a failure
-  // left in it would be persisted by the very write that moves the cursor on.
+  const noEligible = unwindSet(exec, wf).length === 0;
   const failed: Execution = {
     ...exec,
     state: 'failed',
     failureReason: timeoutReason,
+    ...(noEligible ? { rollbackStatus: 'not-applicable' as const } : {}),
     steps: {
       ...exec.steps,
       [`__waitFor:${node.event}`]: {
@@ -245,11 +166,15 @@ async function expireGate(
       },
     },
   };
-  // Persist failure before starting rollback. If force-close won, the fence throws
-  // here, the durable row stays live, and replacement recovery re-evaluates the same
-  // elapsed deadline through this same claim without the old executor compensating.
   deps.assertActive();
-  const expiry = deps.store.expireWait(failed, node.event, idx);
+  const expiryOrPromise = deps.store.expireWait(
+    failed,
+    node.event,
+    idx,
+    deps.leaseToken ? { leaseToken: deps.leaseToken } : undefined
+  );
+  const expiry = expiryOrPromise instanceof Promise ? await expiryOrPromise : expiryOrPromise;
+  deps.assertActive();
   if (expiry.kind === 'moved') throw new WaitForSignalError(node.event);
   if (expiry.kind === 'signalled') {
     deps.assertActive();
@@ -258,17 +183,25 @@ async function expireGate(
     return;
   }
 
+  deps.onLeaseReleased?.();
   exec.state = failed.state;
   exec.steps = failed.steps;
   exec.failureReason = failed.failureReason;
+  if (failed.rollbackStatus !== undefined) exec.rollbackStatus = failed.rollbackStatus;
   exec.updatedAt = failed.updatedAt;
   deps.assertActive();
   deps.emitter?.emitSignal('signal:timeout', exec.id, exec.workflowName, node.event);
-  // Compensate here, then signal completion via the WaitForSignalError sentinel so
-  // processStep short-circuits (return null) instead of re-running compensation
-  // through its generic catch path.
+  // Compensate here, then throw WaitForSignalError so processStep returns null
+  // instead of re-failing or re-compensating the already-failed row.
   deps.assertActive();
-  await deps.compensate(exec, wf);
+  if (exec.rollbackStatus === undefined) {
+    try {
+      await deps.compensate(exec, wf);
+    } catch (compErr) {
+      if (isWorkflowExecutionInterrupted(compErr)) throw compErr;
+      throw new WaitExpiryCompensationError(compErr);
+    }
+  }
   deps.assertActive();
   deps.emitter?.emitWorkflow('workflow:failed', exec.id, exec.workflowName, 'failed');
   throw new WaitForSignalError(node.event);

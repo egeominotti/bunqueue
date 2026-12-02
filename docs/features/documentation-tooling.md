@@ -675,3 +675,12 @@ Expressive Code and Pagefind generate (`sl-*`, `ec-*`, `pagefind-ui__*`, `hero`,
   release snapshot must never rely on an ignored local lockfile.
 - The executable guide contract is mapped in
   [Documented Feature Verification](./documented-feature-verification.md).
+- Interactive 3D isometric architecture diagrams built with `docs/src/lib/iso.ts`
+  live under `docs/src/components/home/` (`HomeIsoBlueprint`, `HomeIsoServer`,
+  `HomeIsoEmbedded`, `HomeIsoCluster`, `HomeIsoStorage`, and the top-of-homepage
+  `HomeWorkflowBanner` with `docs/src/styles/home-workflow.css`) and under
+  `docs/src/components/workflow/` (`WorkflowIsoFrame` + `WorkflowIsoArchitecture`,
+  `WorkflowIsoPipeline`, `WorkflowIsoControlFlow`, `WorkflowIsoSaga`,
+  `WorkflowIsoDurability`, `WorkflowIsoApproval`, and `WorkflowIsoLifecycle`,
+  styled by `docs/src/styles/workflow-iso.css` for dark and light themes on all
+  seven `/guide/workflow/*` MDX pages).

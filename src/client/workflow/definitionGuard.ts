@@ -1,5 +1,6 @@
 /** Runtime guard binding persisted executions to one sealed workflow graph. */
 
+import type { StoreResult } from './storeBackend';
 import type { Execution } from './types';
 import type { Workflow } from './workflow';
 
@@ -25,11 +26,11 @@ export function assertExecutionDefinition(exec: Execution, workflow: Workflow): 
 export function bindExecutionDefinition(
   exec: Execution,
   workflow: Workflow,
-  update: (exec: Execution) => void
-): void {
+  update: (exec: Execution) => StoreResult<void>
+): StoreResult<void> {
   assertExecutionDefinition(exec, workflow);
   if (exec.definitionHash === undefined) {
     exec.definitionHash = workflow.seal();
-    update(exec);
+    return update(exec);
   }
 }

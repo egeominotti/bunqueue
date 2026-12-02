@@ -1,4 +1,10 @@
-import type { StepDefinition, WorkflowNode } from './types';
+import type {
+  CompensateHandler,
+  StepDefinition,
+  StepHandler,
+  StepOptions,
+  WorkflowNode,
+} from './types';
 
 /**
  * Extract step definitions from an inline builder. Inline nodes run inside one
@@ -117,6 +123,7 @@ function userStepNames(nodes: readonly WorkflowNode[]): string[] {
       for (const step of node.def.steps) names.push(step.name);
     } else if (node.type === 'forEach') names.push(node.def.step.name);
     else if (node.type === 'map') names.push(node.def.name);
+    else if (node.type === 'sleep' || node.type === 'sleepUntil') names.push(node.name);
   }
   return names;
 }
@@ -160,4 +167,64 @@ export function assertUsableIterations(where: string, maxIterations: number | un
   if (!Number.isSafeInteger(maxIterations) || maxIterations < 1) {
     throw new Error(`${where} maxIterations must be an integer of 1 or more`);
   }
+}
+
+/** Sleep durations must be finite non-negative milliseconds. */
+export function assertUsableSleepDuration(name: string, durationMs: number): void {
+  if (typeof name !== 'string' || name.trim().length === 0) {
+    throw new Error('sleep() requires a non-empty step name');
+  }
+  if (!Number.isFinite(durationMs) || durationMs < 0) {
+    throw new Error(`sleep("${name}") duration must be a finite number of milliseconds >= 0`);
+  }
+}
+
+/** Validate optional custom retry backoff configuration. */
+export function assertUsableBackoff(
+  step: string,
+  backoff: number | { baseMs?: number; maxMs?: number; jitter?: boolean } | undefined
+): void {
+  if (backoff === undefined) return;
+  if (typeof backoff === 'number') {
+    if (!Number.isFinite(backoff) || backoff < 0) {
+      throw new Error(`Step "${step}" backoff must be a finite number >= 0`);
+    }
+    return;
+  }
+  if (backoff.baseMs !== undefined && (!Number.isFinite(backoff.baseMs) || backoff.baseMs < 0)) {
+    throw new Error(`Step "${step}" backoff.baseMs must be a finite number >= 0`);
+  }
+  if (backoff.maxMs !== undefined && (!Number.isFinite(backoff.maxMs) || backoff.maxMs < 0)) {
+    throw new Error(`Step "${step}" backoff.maxMs must be a finite number >= 0`);
+  }
+  if (
+    backoff.baseMs !== undefined &&
+    backoff.maxMs !== undefined &&
+    backoff.maxMs < backoff.baseMs
+  ) {
+    throw new Error(`Step "${step}" backoff.maxMs must be >= backoff.baseMs`);
+  }
+}
+
+/** Validate and construct a normalized StepDefinition for `step()` and `forEach()`. */
+export function buildStepDefinition(
+  name: string,
+  handler: StepHandler,
+  options: StepOptions<any, any> | undefined,
+  timeoutLabel: string
+): StepDefinition {
+  assertUsableRetry(name, options?.retry);
+  assertUsableTimeout(timeoutLabel, options?.timeout);
+  assertUsableBackoff(name, options?.backoff);
+  return {
+    name,
+    handler,
+    compensate: options?.compensate as CompensateHandler | undefined,
+    retry: options?.retry ?? 3,
+    timeout: options?.timeout ?? 30_000,
+    ...(options?.backoff !== undefined ? { backoff: options.backoff } : {}),
+    ...(options?.retryIf !== undefined ? { retryIf: options.retryIf } : {}),
+    inputSchema: options?.inputSchema,
+    outputSchema: options?.outputSchema,
+  };
 }

@@ -1,0 +1,223 @@
+---
+title: "Durability: Idempotency Keys, Lease Fencing & Recovery"
+description: "How the bunqueue workflow engine survives SIGKILLs, TCP network partitions, and rolling deploys on SQLite WAL and PostgreSQL 16–19 with Schema v2 partial indexes and invariant idempotency keys."
+head:
+  - tag: meta
+    attrs:
+      property: og:image
+      content: https://bunqueue.dev/og/guide/workflow/durability.png
+  - tag: meta
+    attrs:
+      name: keywords
+      content: "durable execution bun, idempotency key, crash recovery workflow, postgresql lease fencing, network partition watchdog, rolling deploy workflow, schema v2 partial indexes"
+---
+
+import WorkflowIsoDurability from '@components/workflow/WorkflowIsoDurability.astro';
+
+<div class="bq-wrap bq-hero">
+  <span class="bq-eyebrow">guide · workflow engine</span>
+  <h1 class="bq-hero-h1 bq-bench-h1">Survive the crash, <em>and the partition.</em></h1>
+  <p class="bq-hero-sub">Invariant provider idempotency keys, token-fenced PostgreSQL leases with silent-blackhole watchdogs, O(active) Schema v2 indexes, and zero-downtime rolling deployments.</p>
+</div>
+
+<WorkflowIsoDurability />
+
+## Idempotency keys
+
+### 1. Caller-level start deduplication (`StartOptions.idempotencyKey`)
+
+Deduplicate HTTP retries, webhook replays, or concurrent multi-pod requests before a duplicate execution is even created:
+
+```typescript
+const run = await engine.start(
+  'checkout',
+  { orderId: 'ORD-42', amount: 4900 },
+  {
+    idempotencyKey: 'checkout:ORD-42',
+    timeoutMs: 180_000, // execution-wide deadline
+  },
+);
+
+if (run.deduplicated) {
+  console.log(`Attached to existing run ${run.id}`);
+}
+```
+
+Both SQLite (`idx_wf_idempotency_key`) and PostgreSQL (`idx_wf_pg_idempotency_key`) enforce uniqueness per `(namespace, workflow_name, idempotency_key)` atomically. Concurrent `start()` calls across multiple pods linearize cleanly: one pod creates the execution (`deduplicated` omitted), and every other caller receives the same run ID (`deduplicated: true`).
+
+### 2. Step-level provider keys (`ctx.idempotencyKey`)
+
+Every step attempt receives a key that is **invariant across retries and crash-resume**, and distinct across runs and loop iterations:
+
+```typescript
+.step('charge', async (ctx) => {
+  return stripe.charges.create(
+    { customer: ctx.steps.validate.customerId, amount: 4900 },
+    { idempotencyKey: ctx.idempotencyKey },
+  );
+}, {
+  compensate: async (ctx) => {
+    // Reconcile via forwardIdempotencyKey in case the forward response was lost mid-flight.
+    const charge = ctx.steps.charge
+      ?? await stripe.charges.retrieveByIdempotencyKey(ctx.forwardIdempotencyKey);
+    if (charge) {
+      await stripe.refunds.create(
+        { charge: charge.id },
+        { idempotencyKey: ctx.idempotencyKey },
+      );
+    }
+  },
+})
+```
+
+Format: `run:step#occurrence:direction` (for example `wf_7ad3...c910:charge#0:forward`). Run IDs use `wf_` plus 128 bits of cryptographic entropy.
+
+| Segment | Purpose |
+|---|---|
+| `run` | Separates distinct logical workflow executions |
+| `step` | Separates steps within the workflow |
+| `occurrence` | Separates loop iterations (`0`, `1`, `2`, ...) deterministically on replay |
+| `direction` | `forward` or `compensate`, keeping charges and refunds distinct |
+
+:::danger[Never include the attempt number in a provider key]
+Including `attempt` causes every retry to create a brand-new external charge instead of deduplicating into the first request. `ctx.idempotencyKey` intentionally excludes the attempt number.
+:::
+
+## What resumes vs what replays
+
+bunqueue journals top-level nodes, control-flow decisions, and individual inline step outcomes. This is the exact replay contract after a `SIGKILL` or pod eviction:
+
+| Construct | Behavior after crash recovery |
+|---|---|
+| Chain of `.step()` nodes | **Resumes** at the first unfinished node; completed steps never re-run |
+| Loops (`doUntil`, `doWhile`, `forEach`) | **Resumes** at the interrupted iteration; completed iterations (`name:0`, `name:1`) are memoised and skipped |
+| Interrupted in-flight step | **Replays** within its remaining cumulative `retry` budget (if `retry: 1` has 0 attempts left, fails explicitly instead of exceeding the limit) |
+| `branch` / `parallel` / `map` | **Resumes** from journaled choices; completed siblings short-circuit, only records left `running` replay |
+| Compensations | **Resumes** from last persisted outcome; `compensated` and `compensation-skipped` steps never re-run, while `compensation-failed` halts again until `resumeCompensation()` |
+| `waitFor` / `sleep` / `sleepUntil` | **Survives** intact; remaining wait/sleep time is reconstructed from the original persisted deadline |
+
+Because an in-flight step can commit to a third-party API milliseconds before `SIGKILL` prevents persisting the step record, the durability guarantee is **at-least-once step execution**:
+
+> Every externally visible step and compensation must be idempotent, either via `ctx.idempotencyKey` or natural idempotency (deterministic IDs, upserts, check-before-create).
+
+## Multi-pod PostgreSQL 16–19 architecture
+
+Pass `postgres` alongside a TCP `connection` to coordinate active-active pods without shared filesystems:
+
+```typescript
+const engine = new Engine({
+  embedded: false,
+  autoStart: false,
+  connection: { host: 'bunqueue.internal', port: 6789 },
+  postgres: {
+    url: process.env.DATABASE_URL!,
+    namespace: 'orders',
+    poolSize: 10,
+    leaseDurationMs: 30_000,         // auto-renewed node & compensation lease
+    waitSweepIntervalMs: 1_000,      // SKIP LOCKED timer & waitFor sweeper
+    recoverySweepIntervalMs: 5_000,  // autonomous orphan & compensation healer
+    orphanGraceMs: 5_000,            // grace window before reclaiming unleased running rows
+  },
+  retention: {
+    intervalMs: 60_000,
+    maxAgeMs: 7 * 24 * 60 * 60 * 1000,
+    mode: 'archive',
+  },
+});
+
+engine.register(orderFlowV1, { legacy: true }).register(orderFlowV2);
+await engine.ready();
+```
+
+### Lease fencing and silent TCP blackhole protection
+
+Every active node execution and compensation pass acquires a unique, token-fenced PostgreSQL lease (`lease_owner`, `lease_token`, `lease_until`). While work runs, the engine renews the lease automatically before expiry:
+
+- **Fenced writes**: every checkpoint update checks `lease_token`, so a stale pod that wakes up after GC pause or network recovery fails with `WorkflowLeaseLostError` and can never overwrite a newer pod's progress.
+- **Silent blackhole self-fencing**: if a pod suffers a silent network partition (dropped packets to PostgreSQL with no TCP `RST`), an in-flight renewal query can stall waiting on TCP retransmit. Both node leases and compensation leases therefore run an independent local deadline watchdog timer armed to `leaseExpiresAt` (re-armed on every confirmed renewal). If the local deadline passes without a confirmed renewal, the watchdog aborts `ctx.signal` **before** any surviving pod can claim the expired lease.
+- **Clock sync**: keep pod clocks synchronized via NTP or `chrony` when tuning `leaseDurationMs` below the 30-second default.
+
+### Autonomous background sweepers
+
+Two pod-independent sweepers run on every PostgreSQL `Engine` instance and coordinate via `FOR UPDATE SKIP LOCKED`:
+
+1. **`PostgresWaitSweeper`** (`waitSweepIntervalMs`, default `1_000` ms): wakes due `.sleep()` / `.sleepUntil()` timers and expires overdue `.waitFor()` approval gates and `StartOptions.timeoutMs` deadlines, even if the pod that parked the run was killed.
+2. **`PostgresRecoverySweeper`** (`recoverySweepIntervalMs`, default `5_000` ms): reclaims orphaned `running` executions whose lease expired (or unleased rows older than `orphanGraceMs`) and resumes interrupted compensations automatically, without waiting for a manual `recover()` call.
+
+### Schema v2 and O(active) partial indexes
+
+Schema bootstrap runs inside a PostgreSQL `pg_advisory_xact_lock`, so dozens of pods booting simultaneously never race on DDL or migrations. Schema v2 adds `needs_rollback`, `idempotency_key`, and `definition_hash` alongside four partial indexes:
+
+- `idx_wf_pg_recoverable` (`WHERE state IN ('running', 'waiting', 'compensating') OR (state IN ('failed', 'cancelled') AND needs_rollback = TRUE)`)
+- `idx_wf_pg_active_by_name` (keeps `register()` definition checks O(active))
+- `idx_wf_pg_wait_deadline` (`WHERE state = 'waiting' AND wait_deadline_at IS NOT NULL`)
+- `idx_wf_pg_idempotency_key` (`UNIQUE ... WHERE idempotency_key IS NOT NULL`)
+
+Even with 50,000+ settled historical rows in `bunqueue_workflow_executions`, recovery and sweeper queries remain sub-millisecond index scans with zero sequential scans.
+
+## Local SQLite WAL and `recover()`
+
+In single-process SQLite mode (`new Engine({ embedded: true, dataPath: './data/wf.db', autoStart: false })`):
+
+```typescript
+engine.register(orderFlow);
+await engine.ready();
+
+const recovered = await engine.recover();
+console.log(`Recovered ${recovered.total} executions`, recovered);
+// { running, waiting, compensating, total }
+```
+
+| Persisted state | Action performed by `recover()` |
+|---|---|
+| `running` | Re-enqueues the current top-level node |
+| `waiting` | Re-arms remaining `waitFor` timeout or `.sleep()` timer (or resumes immediately if signal already arrived) |
+| `compensating` | Resumes reverse unwind; skips already settled steps and re-parks on unresolved `compensation-failed` |
+| `failed` / `cancelled` with `rollbackStatus === undefined` | Drives owed rollback and counts it under `compensating` |
+
+:::caution[One SQLite engine per process]
+Embedded SQLite mode has no cross-process lock coordination. `getSharedManager()` also rejects opening two embedded `Engine` instances against different `dataPath` files inside the same process to prevent two workflow stores from sharing one internal `__wf:steps` queue. Register all workflows on one `Engine`, or switch to `postgres` + TCP `connection` for multi-process scaling.
+:::
+
+## Zero-downtime rolling deployments
+
+Every workflow definition seals its node graph and explicit `revision` into a SHA-256 `definitionHash`. Active executions refuse to run under a mismatched definition (`WorkflowDefinitionMismatchError`), preventing a deploy from silently corrupting in-flight runs.
+
+To roll out a breaking graph change with zero downtime:
+
+1. Bump `revision` on your new workflow definition (`new Workflow('orders', { revision: 2 })`).
+2. Keep the previous definition registered with `{ legacy: true }` alongside the new primary definition:
+
+```typescript
+engine
+  .register(ordersV1, { legacy: true }) // finishes & compensates existing v1 runs
+  .register(ordersV2);                  // primary: used for all new start() calls
+
+await engine.ready();
+```
+
+3. Once `listExecutionsAsync('orders', 'running')` and `'waiting'` show zero v1 runs remaining, remove `ordersV1` in the next release.
+
+## Retention: archive and cleanup
+
+Keep the active execution table lean with `EngineOptions.retention` or explicit calls:
+
+```typescript
+// Automated periodic retention (runs on SQLite or PostgreSQL):
+const engine = new Engine({
+  // ...
+  retention: {
+    intervalMs: 60_000,
+    maxAgeMs: 7 * 24 * 60 * 60 * 1000,
+    mode: 'archive', // 'archive' | 'cleanup'
+    states: ['completed', 'failed', 'cancelled'],
+  },
+});
+
+// Or run on demand (storage-agnostic *Async works on both SQLite and PostgreSQL):
+await engine.archiveAsync(30 * 24 * 60 * 60 * 1000);
+await engine.cleanupAsync(7 * 24 * 60 * 60 * 1000, ['completed']);
+const archivedTotal = await engine.getArchivedCountAsync();
+```
+
+Retention operates in 1,000-row batches (`FOR UPDATE SKIP LOCKED` on PostgreSQL) and automatically skips actively leased executions, runs that still owe rollback (`needs_rollback = TRUE`), and child executions whose parent or grandparent is still non-terminal.

@@ -1,6 +1,6 @@
 # Reproducible, disposable test environment. This image is intentionally
 # separate from the production image: it contains source, tests, and tooling.
-ARG BUN_VERSION=1.4.4
+ARG BUN_VERSION=1.4.5
 FROM oven/bun:${BUN_VERSION}
 
 USER root
@@ -50,7 +50,6 @@ COPY --chown=bun:bun docs/src/lib/rehypeTableLabels.ts ./docs/src/lib/rehypeTabl
 COPY --chown=bun:bun docs/src/styles/docs-theme.css docs/src/styles/docs-reading.css ./docs/src/styles/
 COPY --chown=bun:bun docs/vercel.json ./docs/vercel.json
 COPY --chown=bun:bun .github/workflows/ci.yml ./.github/workflows/ci.yml
-COPY --chown=bun:bun .github/workflows/claude-code-review.yml ./.github/workflows/claude-code-review.yml
 COPY --chown=bun:bun .github/workflows/claude.yml ./.github/workflows/claude.yml
 COPY --chown=bun:bun .github/workflows/sdk.yml ./.github/workflows/sdk.yml
 COPY --chown=bun:bun .github/workflows/sdk-release.yml ./.github/workflows/sdk-release.yml

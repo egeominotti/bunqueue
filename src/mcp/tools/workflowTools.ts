@@ -17,6 +17,7 @@ const EXECUTION_STATES = [
   'waiting',
   'completed',
   'failed',
+  'cancelled',
   'compensating',
   'compensation-stuck',
 ] as const;
@@ -54,7 +55,7 @@ export function registerWorkflowTools(
     withErrorHandler(
       'bunqueue_list_workflow_executions',
       async ({ workflowName, state, limit = DEFAULT_LIST_LIMIT, offset = 0 }) => {
-        const rows = ctx.db.list(workflowName, state, { limit, offset });
+        const rows = await ctx.db.list(workflowName, state, { limit, offset });
         return text({
           executions: rows.map(executionSummary),
           count: rows.length,
@@ -71,7 +72,7 @@ export function registerWorkflowTools(
     'Get one workflow engine execution by id: state, workflow name, current node index, the event a waiting run waits for (known only for waitFor gates with a timeout), every step record (status, attempts, error, result, start/end time, compensation outcome; engine bookkeeping records start with "__" or "sub:"), the signals received with their payloads, input, failure reason, rollback status and timestamps. Values the JSON format cannot carry are converted (BigInt to string, Date to ISO string, Map/Set/bytes/Error to tagged objects).',
     { executionId: z.string().min(1).describe('Workflow execution id (engine.start() result)') },
     withErrorHandler('bunqueue_get_workflow_execution', async ({ executionId }) => {
-      const exec = ctx.db.get(executionId);
+      const exec = await ctx.db.get(executionId);
       if (!exec) return text({ error: `Workflow execution "${executionId}" not found` }, true);
       return text(executionDetail(exec));
     })

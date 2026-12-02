@@ -1,17 +1,21 @@
 # Workflow Engine (saga orchestration)
 
 > **Category:** Orchestration · **Source:** `src/client/workflow/`. The facade and
-> graph live in `engine.ts`/`workflow.ts`; lifecycle dispatch is split across
-> `executor*.ts`, `executionFence.ts`, `runner*.ts`, `loops.ts`,
+> graph live in `engine.ts`, `engineBootstrap.ts`, `engineRuntime.ts`, and
+> `workflow.ts`; lifecycle dispatch is split across
+> `executor*.ts`, `executionFence.ts`, `cancelExecution.ts`, `waitCompletion.ts`,
+> `sleepNode.ts`, `errors.ts`, `runner*.ts`, `loops.ts`,
 > `forEachRunner.ts`, `mapRunner.ts`,
 > `subWorkflowRunner.ts`, `waitFor.ts` and `workflowDecisions.ts`; durability is
-> split across `store*.ts`, `definitionGuard.ts` and `workflowDefinition.ts`;
+> split across `storeBackend*.ts`, `store*.ts` (SQLite), `postgres*.ts`
+> (PostgreSQL 16–19 multi-pod store, leases, signals, orphan/wait sweepers, and
+> maintenance), `definitionGuard.ts` and `workflowDefinition.ts`;
 > rollback is split across `compensator.ts`, `compensation*.ts`,
 > `compensationClaim.ts`, `unwindPlan.ts` and `rollbackControl.ts`.
 
 ## Purpose
 
-A lightweight multi-step orchestration layer built on top of a bunqueue `Queue`/`Worker` pair. A `Workflow` is a pure DSL builder that produces an ordered array of typed nodes (steps, branches, parallel groups, sub-workflows, signal waits, loops, maps). The `Engine` drives those nodes node-by-node by enqueuing one job per node onto an internal queue; each job advances the execution exactly one node forward. State is persisted in a dedicated SQLite table so executions survive crashes, and saga-style compensation rolls back completed steps in reverse order on failure. It exists to give bunqueue users orchestration primitives (retries, parallelism, human-in-the-loop signals, nested workflows) without pulling in an external workflow runtime.
+A lightweight multi-step orchestration layer built on top of a bunqueue `Queue`/`Worker` pair. A `Workflow` is a pure DSL builder that produces an ordered array of typed nodes (steps, branches, parallel groups, sub-workflows, signal waits, loops, maps). The `Engine` drives those nodes node-by-node by enqueuing one job per node onto an internal queue; each job advances the execution exactly one node forward. State is persisted either in a dedicated local SQLite database (`dataPath`) or in shared PostgreSQL (`postgres`, using Bun's built-in `SQL` driver for multi-pod Kubernetes deployments), and saga-style compensation rolls back completed steps in reverse order on failure. It exists to give bunqueue users orchestration primitives (retries, parallelism, human-in-the-loop signals, nested workflows) without pulling in an external workflow runtime.
 
 ## Responsibilities & Scope
 
@@ -24,8 +28,9 @@ Owns:
 - **Loops & transforms**: `doUntil`/`doWhile` (`loops.ts`), `forEach`
   (`forEachRunner.ts`) and durable `map` lifecycle handling (`mapRunner.ts`).
 - **Crash recovery** of orphaned executions (`recovery.ts`).
-- **Persistence** of execution rows + archival/cleanup (`store.ts`, its own SQLite DB).
-- **Typed observability events** (`emitter.ts`, 15 event types, including four `compensation:*`).
+- **Persistence** of execution rows + archival/cleanup (`store.ts` for local SQLite, or `postgresStore.ts` + `postgres*.ts` for shared multi-pod PostgreSQL behind `storeBackend.ts`).
+- **Typed observability events** (`emitter.ts`, 16 event types, including `workflow:cancelled` and four `compensation:*`).
+- **Operational controls & durability** (`cancelExecution.ts`, `waitCompletion.ts`, `sleepNode.ts`, `engineRuntime.ts`, `postgresRecoverySweeper.ts`): idempotent starts, execution-level deadlines, explicit cancellation with optional saga compensation, durable `.sleep()` / `.sleepUntil()` timers, multi-version rolling-deploy registration (`{ legacy: true }`), background orphaned-run and compensation auto-recovery on PostgreSQL, periodic retention, health probes (`getHealth()`), and aggregate stats (`getStats()` / `getStatsAsync()`).
 - **Idempotency identity** per step and direction (`identity.ts`).
 - **Operator control of a parked unwind** (`rollbackControl.ts`).
 
@@ -47,60 +52,83 @@ Internal:
 External / runtime:
 
 - `bun:sqlite` (`Database`): the `WorkflowStore` opens its own connection in WAL
-  mode (`store.ts`). In Embedded mode the Engine passes the same `dataPath` to
-  the store and Queue/Worker, so two connections share one file. In TCP mode
-  `dataPath` is client-local workflow state and the broker owns a different
-  persistence file.
+  mode (`store.ts`) when `postgres` is not configured. In Embedded mode the Engine
+  passes the same `dataPath` to the store and Queue/Worker, so two connections share
+  one file. In TCP mode `dataPath` is client-local workflow state and the broker owns
+  a different persistence file.
+- `bun` (`SQL`): `PostgresWorkflowStore` (`postgresStore.ts`) connects directly to
+  PostgreSQL 16–19 when `EngineOptions.postgres` is set, initializing the
+  `bunqueue_workflow_*` schema under an advisory transaction lock (`postgresSchema.ts`)
+  and coordinating multi-pod execution leases, signals, wait expiries, and maintenance.
 - `msgpackr` (`Packr`/`Unpackr`, `structuredClone: true`): serializes
-  `input`/`steps`/`signals` blobs (`storeCodec.ts`).
-- Bun/JS `setTimeout` for backoff, step timeouts, and signal-timeout timers.
+  `input`/`steps`/`signals`/`meta` blobs (`storeCodec.ts`) identically for both SQLite
+  `BLOB` and PostgreSQL `BYTEA` columns.
+- Bun/JS `setTimeout` for backoff, step timeouts, lease renewals, wait sweeper ticks,
+  and signal-timeout timers.
 
 ## Public Interface
 
-Exported from `bunqueue/workflow` (`index.ts`): classes `Workflow`, `Engine`, `WorkflowEmitter`, plus the types below.
+Exported from `bunqueue/workflow` (`index.ts`): classes `Workflow`, `Engine`, `WorkflowEmitter`, `NonRetryableError`, `WorkflowLeaseLostError`, `WorkflowDefinitionMismatchError`, plus the types below.
 
 ### `Workflow<TInput, TSteps>` builder (`workflow.ts`)
 
 Each method mutates `this.nodes` and returns a re-typed `this` so step results accumulate into `TSteps`:
 
-- `step(name, handler, options?)`: `options`: `retry` (default `3`), `timeout` (default `30_000` ms), `compensate`, `inputSchema`, `outputSchema` (`workflow.ts:78-103`).
-- `branch(condition)` then `path(name, builder)`: `path()` throws `"path() must follow a branch() call"` if not preceded by a branch (`workflow.ts:106-129`).
-- `parallel(builder)`: requires ≥1 step or throws (`workflow.ts:132-144`).
+- `step(name, handler, options?)`: `options`: `retry` (default `3`), `timeout` (default `30_000` ms), `backoff` (`number | RetryBackoffOptions` overriding exponential base/max/jitter), `retryIf` (`(error, attempt) => boolean` predicate), `compensate`, `inputSchema`, `outputSchema`. Throwing `NonRetryableError` or failing `inputSchema` validation fails fast on attempt 1 without wasting retries.
+- `branch(condition)` then `path(name, builder)`: `path()` throws `"path() must follow a branch() call"` if not preceded by a branch.
+- `parallel(builder)`: requires ≥1 step or throws.
 - `subWorkflow(name, inputMapper, { timeout?, pollInterval? })`: result stored
-  under key `sub:<name>`; defaults are five minutes and 100 ms (`workflow.ts:147-163`).
-- `waitFor(event, { timeout? })` (`workflow.ts:166-171`).
-- `doUntil(condition, builder, { maxIterations? })`: default `maxIterations` `100` (`workflow.ts:174-194`).
-- `doWhile(condition, builder, { maxIterations? })`: default `100` (`workflow.ts:197-217`).
-- `forEach(items, name, handler, options?)`: default `maxIterations` `1000` (`workflow.ts:220-251`).
-- `pivot()`: marks the point of no return (`workflow.ts:274-278`). Once passed, `committedAt` is set and NOTHING is eligible for rollback, including steps before it.
+  under key `sub:<name>`; defaults are five minutes and 100 ms. A cancelled child
+  fails the parent promptly instead of waiting for `timeout`.
+- `waitFor(event, { timeout? })`.
+- `sleep(name, durationMs)` / `sleepUntil(name, target)`: durable timer nodes that
+  park the execution in `state='waiting'` with an indexed `wait_deadline_at`,
+  releasing the Worker concurrency slot and PostgreSQL lease until the wake time
+  arrives (returning `{ sleptMs, wakeAt }` as `ctx.steps[name]`).
+- `doUntil(condition, builder, { maxIterations? })`: default `maxIterations` `100`.
+- `doWhile(condition, builder, { maxIterations? })`: default `100`.
+- `forEach(items, name, handler, options?)`: default `maxIterations` `1000`.
+- `pivot()`: marks the point of no return. Once passed, `committedAt` is set and NOTHING is eligible for rollback, including steps before it.
 
 `path()`, `parallel()`, `doUntil()` and `doWhile()` reject any non-step node
 their builder produced (`onlySteps`). A branch path name can be declared once;
 redeclaring it is an error rather than a silent `Map.set()` replacement.
 Registration rejects duplicate names, the reserved `__*` and `sub:*`
 namespaces, loop `name:index` collisions, and duplicate `waitFor` events.
-`retry` and iteration limits must be positive safe integers. Timeouts must be
-finite and non-negative; child timeout/poll intervals must be greater than zero.
-- `map(name, transform)`: synchronous/async transform stored under `name` (`workflow.ts:254-264`).
-- `getStepNames()`: flat list used for duplicate detection (`workflow.ts:289-291`).
+`retry` and iteration limits must be positive safe integers. Timeouts and
+`sleep()` durations must be finite and non-negative; child timeout/poll intervals
+must be greater than zero.
+- `map(name, transform)`: synchronous/async transform stored under `name`.
+- `getStepNames()`: flat list used for duplicate detection.
 
 ### `Engine` facade (`engine.ts`)
 
 ```ts
 constructor(opts: EngineOptions = {})
-register(workflow: Workflow): this
-start(workflowName: string, input?: unknown): Promise<RunHandle>
-getExecution(id: string): Execution | null
+register(workflow: Workflow, options?: RegisterOptions): this  // `{ legacy: true }` for rolling deploys
+ready(): Promise<void>                                          // initializes storage, verifies definitions, starts worker when `autoStart: false`
+start(workflowName: string, input?: unknown, options?: StartOptions): Promise<RunHandle>
+waitForCompletion(executionId: string, options?: WaitForCompletionOptions): Promise<Execution>
+cancel(executionId: string, options?: CancelOptions): Promise<CancelResult>
+getExecution(id: string): Execution | null                    // SQLite only (throws on PostgreSQL)
+getExecutionAsync(id: string): Promise<Execution | null>      // SQLite & PostgreSQL
 listExecutions(workflowName?, state?, { limit?, offset? }): Execution[]
+listExecutionsAsync(workflowName?, state?, { limit?, offset? }): Promise<Execution[]>
+getStats(workflowName?: string): WorkflowEngineStats          // SQLite only
+getStatsAsync(workflowName?: string): Promise<WorkflowEngineStats>
+getHealth(): Promise<WorkflowEngineHealth>
 signal(executionId: string, event: string, payload?: unknown): Promise<void>
 recover(): Promise<RecoverResult>
 resumeCompensation(executionId: string): Promise<void>
 abandonCompensation(executionId: string): Promise<void>
 on(type, listener) / onAny(listener) / off(type, listener) / offAny(listener): this
 subscribe(executionId: string, callback): () => void   // per-execution unsubscribe fn
-cleanup(maxAgeMs: number, states?): number
-archive(maxAgeMs: number, states?): number
+cleanup(maxAgeMs: number, states?): number             // default states: ['completed', 'failed', 'cancelled']
+cleanupAsync(maxAgeMs: number, states?): Promise<number>
+archive(maxAgeMs: number, states?): number             // default states: ['completed', 'failed', 'cancelled']
+archiveAsync(maxAgeMs: number, states?): Promise<number>
 getArchivedCount(): number
+getArchivedCountAsync(): Promise<number>
 close(force = false): Promise<void>
 ```
 
@@ -108,11 +136,13 @@ Execution pages default to 100 rows, accept 1–1000 rows, and order by
 `created_at DESC, id DESC`. Offset pagination is deterministic for a stable
 dataset; it is not a snapshot/cursor guarantee while rows are being inserted.
 
-`EngineOptions`: `embedded?`, `dataPath?`, `connection?`, `queueName?` (default `__wf:steps`), `concurrency?` (default `5`), `onEvent?`.
+`EngineOptions`: `embedded?`, `dataPath?`, `postgres?` (`string | WorkflowPostgresOptions`, mutually exclusive with `dataPath`), `connection?`, `queueName?` (default `__wf:steps`), `concurrency?` (default `5`), `autoStart?` (default `true`; `false` defers Worker and sweeper startup until `await engine.ready()`), `retention?` (`WorkflowRetentionOptions` for periodic background `cleanup` or `archive`), `onEvent?`.
+
+`WorkflowPostgresOptions`: `url`, `namespace?` (default `'default'`), `poolSize?` (default `10`), `statementTimeoutMs?` (default `30_000`), `lockTimeoutMs?` (default `10_000`), `idleTransactionTimeoutMs?` (default `30_000`), `leaseDurationMs?` (default `30_000`), `waitSweepIntervalMs?` (default `1_000`; `0` disables), `recoverySweepIntervalMs?` (default `5_000`; `0` disables background orphaned-run and compensation auto-recovery), `orphanGraceMs?` (default `min(leaseDurationMs, 5_000)`).
 
 ### Internal queue/job names
 
-- Queue name: `__wf:steps` (`DEFAULT_QUEUE_NAME`, `engine.ts:26`).
+- Queue name: `__wf:steps` (`DEFAULT_QUEUE_NAME`, `engineBootstrap.ts`).
 - Every top-level node is enqueued as job name `wf:step` with `StepJobData`
   payload. Inline branch, parallel and loop steps run within that node job.
 - The internal Queue sets `defaultJobOptions.removeOnComplete = true`. Successful
@@ -122,10 +152,10 @@ dataset; it is not a snapshot/cursor guarantee while rows are being inserted.
   resumes and timeout resumes in both embedded and TCP modes. Failed queue jobs
   retain the standard queue policy because `removeOnFail` is not enabled.
 
-### Events emitted (`WorkflowEventType`, 15 total)
+### Events emitted (`WorkflowEventType`, 16 total)
 
 `step:started`, `step:completed`, `step:failed`, `step:retry`,
-`workflow:started`, `workflow:completed`, `workflow:failed`,
+`workflow:started`, `workflow:completed`, `workflow:failed`, `workflow:cancelled`,
 `workflow:compensating`, `workflow:waiting`, `signal:received`,
 `signal:timeout`, and `compensation:started|completed|failed|skipped`. See
 [Webhooks, Events & Job Logs](./webhooks-and-events.md) for the independent
@@ -149,15 +179,17 @@ See [data-model](../data-model.md) for full definitions. Key shapes (`types.ts`)
 
 - `Execution`: `{ id, workflowName, state, input, steps, currentNodeIndex,
   resolvedSteps?, decisions?, definitionHash?, rollbackStatus?, failureReason?,
-  committedAt?, signals, parentExecutionId?, createdAt, updatedAt }`.
-  `decisions` journals branch, loop, item-extraction and child-input choices so
-  re-entry does not re-evaluate non-deterministic control flow.
-  `definitionHash` binds the row to the sealed structural graph and explicit
-  workflow `revision`.
-- `ExecutionState`: `running` | `waiting` | `completed` | `failed` | `compensating` | `compensation-stuck`. The last is deliberately **non-terminal**: a definitive compensation failure parks the run for an operator.
-- `StepRecord` (`executionTypes.ts:39-63`): `{ status, result?, error?, startedAt?, completedAt?, attempts?, compensatable?, loopItem?, loopIndex?, compensation?, idempotencyKey?, childExecutionId?, occurrence? }`.
-  - `loopItem`/`loopIndex` persist a loop iteration's `__item`/`__index` so compensation reconstructs per-iteration context. Written in `forEachRunner.ts:60-93` on both success and failure after a guarded `try`/`catch` (not a `finally`): the step error is captured first, the in-memory fields are stamped unconditionally, and `updateFn` runs inside its own `try`/`catch` that swallows non-close storage errors when the step already threw, so a SQLite failure cannot replace the step error in `failureReason` while a failed iteration still carries its item context for rollback.
-  - `doUntil`/`doWhile` write the per-iteration mirror `name:N` (`loops.ts:63-121`) with the same guarded post-`catch` pattern rather than a `finally` so a store error cannot mask the step error. `unwindSet` drops the bare `name` mirror whenever a `name:0` sibling exists, because that mirror is a copy of the LAST iteration and compensating it too would undo that iteration twice. Written only on success, the iteration that *threw* existed under the bare name alone and the two rules combined to lose it entirely: a loop that charged every turn and failed on turn 2 refunded turns 0 and 1, left turn 2 standing, and still reported `rollbackStatus: 'completed'`. That record was unreachable even by `abandonCompensation`, which walks the same set.
+  committedAt?, deadlineAt?, idempotencyKey?, cancelled?, signals,
+  parentExecutionId?, createdAt, updatedAt }`.
+  `decisions` journals branch, loop, item-extraction, `sleepUntil`, and
+  child-input choices so re-entry does not re-evaluate non-deterministic control
+  flow. `definitionHash` binds the row to the sealed structural graph and
+  explicit workflow `revision`. `deadlineAt` enforces an execution-wide timeout
+  from `StartOptions.timeoutMs`.
+- `ExecutionState`: `running` | `waiting` | `completed` | `failed` | `cancelled` | `compensating` | `compensation-stuck`. `compensation-stuck` is deliberately **non-terminal**: a definitive compensation failure parks the run for an operator.
+- `StepRecord` (`executionTypes.ts`): `{ status, result?, error?, startedAt?, completedAt?, attempts?, compensatable?, loopItem?, loopIndex?, compensation?, idempotencyKey?, childExecutionId?, occurrence?, wakeAt? }`.
+  - `loopItem`/`loopIndex` persist a loop iteration's `__item`/`__index` so compensation reconstructs per-iteration context. Written in `forEachRunner.ts:72-118` on both success and failure after a guarded `try`/`catch` (not a `finally`): the step error is captured first, the in-memory fields are stamped unconditionally, and `updateFn` runs inside its own `try`/`catch` that swallows non-close storage errors when the step already threw, so a SQLite failure cannot replace the step error in `failureReason` while a failed iteration still carries its item context for rollback.
+  - `doUntil`/`doWhile` write the per-iteration mirror `name:N` (`loops.ts:79-152`) with the same guarded post-`catch` pattern rather than a `finally` so a store error cannot mask the step error. `unwindSet` drops the bare `name` mirror whenever a `name:0` sibling exists, because that mirror is a copy of the LAST iteration and compensating it too would undo that iteration twice. Written only on success, the iteration that *threw* existed under the bare name alone and the two rules combined to lose it entirely: a loop that charged every turn and failed on turn 2 refunded turns 0 and 1, left turn 2 standing, and still reported `rollbackStatus: 'completed'`. That record was unreachable even by `abandonCompensation`, which walks the same set.
   - `compensation` is `{ status: 'compensated' | 'compensation-failed' | 'compensation-skipped', at, error? }`. Exactly one per eligible step, discharged when the run terminates.
   - `idempotencyKey` is `run:step#occurrence:direction` (`identity.ts`), persisted with the START record so a rollback can reconcile even when the body never got to write an output.
   - `childExecutionId` on a `sub:<name>` record is the handle used to run the child's own unwind. The record is written `running` as soon as the child is claimed and settled `completed` or `failed` when the child ends. Settling on failure is load-bearing: `unwindSet` drops anything that is neither `completed` nor `failed` before the `sub:` branch can admit it, so a record left `running` took the child out of the parent's unwind and the parent reported `rollbackStatus: 'completed'` over a child parked with resources still held.
@@ -166,17 +198,20 @@ See [data-model](../data-model.md) for full definitions. Key shapes (`types.ts`)
   signal?, idempotencyKey?, forwardIdempotencyKey? }`; `steps` contains only
   **completed** step results.
 - `WorkflowNode` discriminated union (`stepTypes.ts`): `step | branch |
-  waitFor | parallel | subWorkflow | doUntil | doWhile | forEach | map |
-  pivot`.
+  waitFor | sleep | sleepUntil | parallel | subWorkflow | doUntil | doWhile |
+  forEach | map | pivot`.
 - `StepJobData` (`executionTypes.ts:109-114`):
   `{ executionId, workflowName, nodeIndex }`, the on-the-wire job payload.
 
-SQLite table `workflow_executions` (id PK, workflow_name, state,
+SQLite tables `workflow_executions` (id PK, workflow_name, state,
 input/steps/resolved_steps/signals/meta BLOBs, current_node_index, created_at,
 updated_at) plus `workflow_executions_archive` (same + `archived_at`).
+PostgreSQL tables `bunqueue_workflow_executions` (PK `(namespace, id)`, plus
+indexed `parent_execution_id`, `wait_deadline_at`, and `lease_*` columns),
+`bunqueue_workflow_executions_archive`, and `bunqueue_workflow_schema_migrations`.
 `meta` contains rollback state, failure reason, pivot, parent, decision journal
-and definition hash. Composite indexes cover every filtered list order and
-recoverable-state ordering.
+and definition hash. Composite indexes cover every filtered list order,
+parent-child lookups, wait-deadline sweeps, and recoverable-state ordering.
 
 ## Business Logic / Control Flow
 
@@ -188,9 +223,9 @@ opaque `wf_` plus 16 CSPRNG bytes, persists the execution and its definition
 hash, then publishes the first job. If publication fails, the new row is
 removed so the caller is not handed an unreachable execution.
 
-**Per-node loop** (`processStep`/`runNode`, `executor.ts:105-155`): the worker handler calls `processStep(data)`. It loads the execution; if it is absent or not in `running`/`waiting` it returns `null` (execution-level idempotency guard: re-delivered jobs for terminal executions are no-ops). A `waiting` execution is flipped back to `running` so the `waitFor` node re-checks its timeout. `runNode` dispatches the node via `executeWorkflowNode` (`executorNodes.ts:36-79`), which calls `advance(idx+1)` after every non-`waitFor` node (`runWaitFor` owns advancing when a signal is already present).
+**Per-node loop** (`processStep`/`runNode`, `executor.ts`): the worker handler calls `processStep(data)`. It loads the execution; if it is absent or not in `running`/`waiting` it returns `null` (execution-level idempotency guard: re-delivered jobs for terminal executions are no-ops). A `waiting` execution is flipped back to `running` so the `waitFor` node re-checks its timeout. `runNode` dispatches the node via `executeWorkflowNode` (`executorNodes.ts`), which calls `advance(idx+1)` after every non-`waitFor` node (`runWaitFor` owns advancing when a signal is already present).
 
-**advance** (`executor.ts:220-231`): bumps `currentNodeIndex`, persists, and if past the last node sets `completed` + emits `workflow:completed`; otherwise `enqueue()`s the next job. This is what serializes a single execution into a chain of one-node-at-a-time jobs.
+**advance** (`advanceWorkflowExecution`, `executorQueue.ts`): bumps `currentNodeIndex`, persists, and if past the last node sets `completed` + emits `workflow:completed`; otherwise `enqueue()`s the next job. This is what serializes a single execution into a chain of one-node-at-a-time jobs.
 
 **Step** (`executeStepWithRetry`, `runner.ts`): attempt count is cumulative
 across re-entry, and a completed occurrence is not dispatched again. The
@@ -205,13 +240,13 @@ fails.
 journaled before its effects run. A non-string or undeclared path fails
 explicitly; it is never treated as an empty branch.
 
-**Parallel** (`executeParallelSteps`, `runner.ts:186-206`): runs all steps via `Promise.allSettled`; if any rejected, throws an `AggregateError` of the collected errors.
+**Parallel** (`executeParallelSteps`, `runner.ts:196-216`): runs all steps via `Promise.allSettled`; if any rejected, throws an `AggregateError` of the collected errors.
 
 **Sub-workflow** (`executorNodes.ts`, `subWorkflowRunner.ts`): mapped input is
 journaled. The parent claims the child ID before polling and adopts an existing
 child inside `runSubWorkflow`'s failure handler on re-entry; a durable running
 child whose first queue publication was lost is republished, and an owned child
-found in `compensating` or uncompensated `failed` state
+found in `compensating` or uncompensated `failed`/`cancelled` state
 (`rollbackStatus === undefined`) has its owed compensation resumed via
 `recoverExecutionCompensation` before polling so a restarted parent does not
 time out waiting for a skipped child unwind (and any non-close error during
@@ -320,28 +355,102 @@ as a top-level execution.
 
 ## Concurrency & Locking
 
-There is no cross-process workflow lock. Inside one executor,
+**SQLite mode:** There is no cross-process workflow lock. Inside one executor,
 `nodesInFlight` holds a claim for `<executionId>:<nodeIndex>` while the node is
 running. Together with state and cursor admission checks, this rejects
 overlapping duplicate deliveries without using a queue deduplication ID that
-could suppress a legitimate later re-enqueue.
+could suppress a legitimate later re-enqueue. Compensation uses a process-global
+`Map<executionId, claim>` (`compensationClaim.ts`) so a forced Engine close and
+a replacement Engine in the same process coordinate handoff through a completion
+latch.
 
-Compensation uses a process-global `Map<executionId, claim>` because a forced
-Engine close can overlap a replacement Engine using the same durable store.
-Claim acquisition is atomic in the JavaScript process. The owner releases an
-identity-checked, non-rejecting completion latch in `finally`; a recovery path
-that loses the claim compares the owning `WorkflowStore` identity. The same
-Engine returns without waiting or counting work; a replacement Engine waits for
-the latch, reloads the row, and either stops on the persisted outcome or resumes
-the still-owed unwind. This is local coordination only: compensations must
-remain idempotent at the external provider boundary for crash and multi-process
-safety.
+**PostgreSQL multi-pod mode:** Multiple Kubernetes pods share one PostgreSQL
+namespace and one TCP bunqueue step queue (`__wf:steps`, typically backed by
+multi-broker PostgreSQL servers):
 
-Within a single execution, nodes are serialized because each `advance()` enqueues exactly one successor job, and a single in-flight job mutates the in-memory `Execution` object then persists it via `WorkflowStore.update` (`store.ts:192-203`, a single `UPDATE` statement). A `parallel` node is the only intra-node concurrency, fanning out via `Promise.allSettled` inside one job.
+- **Schema bootstrap (`postgresSchema.ts`)**: Concurrent pod startups serialize
+  DDL under `pg_advisory_xact_lock(hashtextextended(postgresAdvisoryLockName('workflow', 'schema'), 0))`
+  (`bunqueue:workflow:6:schema`), fast-path returning when version `2` and its
+  tables are already present, and otherwise creating/migrating the schema
+  (backfilling `needs_rollback`, `idempotency_key`, `definition_hash`, and
+  O(active) partial indexes on v1→v2 upgrade) and recording version `2` in
+  `bunqueue_workflow_schema_migrations`.
+- **Node execution leases (`postgresLeases.ts`, `postgresLeaseSql.ts`)**:
+  `acquireNodeClaim` locks the row `FOR UPDATE`, verifies liveness, cursor, and
+  that no unexpired lease holds the row, then stamps `lease_kind='node'`,
+  `lease_owner`, `lease_token`, `lease_node_index`, and `lease_until`. A
+  background heartbeat renews `lease_until` every `leaseDurationMs / 3` and
+  aborts the cooperative `AbortSignal` (`ctx.signal`) immediately if renewal
+  returns `false` (takeover or cross-pod `cancel()`) or if a sustained network
+  partition pushes `clock().now()` past the lease's last renewed expiry. Every
+  step/decision write is serialized per lease (so concurrent `parallel` branches
+  cannot commit out-of-order snapshots) and fenced by `WHERE lease_token = $token`;
+  a stalled pod that loses its lease raises `WorkflowLeaseLostError` and stands
+  down without failing or clobbering the new owner. `advanceWorkflowExecution`
+  persists the next cursor and clears the lease atomically before enqueuing the
+  successor job so any replica can claim the next node immediately; a failed
+  enqueue only marks the row failed while `lease_token IS NULL`.
+- **Compensation leases (`postgresLeases.ts`, `compensator.ts`)**:
+  `acquireCompensationClaim` combines an instance-local claim map with a
+  PostgreSQL `lease_kind='compensation'` lease and rejects live (`running`/
+  `waiting`) rows. `runCompensation` acquires the claim before reloading the
+  authoritative row so stale pre-claim snapshots can never double-compensate or
+  reopen an abandoned rollback. A second pod attempting `resumeCompensation` or
+  `abandonCompensation` while the first pod holds an active lease fails fast
+  without spawning background pollers; `recover()` skips rows whose
+  `lease_until > now` and uses conditional unleased updates (`wakeWaiting`,
+  `updateIfUnleased`) so live work is never disrupted. `unwindChild` lazily
+  awaits remote lease clearance (`settled`, interruptible on `close()`) before
+  reloading the authoritative child row. Final compensation settlement
+  (`compensation-stuck`, `failed`, or `cancelled` via `claim.update(exec, true)`)
+  clears the PostgreSQL compensation lease atomically in the same fenced
+  `UPDATE`, eliminating any cross-pod window where a parked run appears
+  `compensation-stuck` while still carrying a non-null `lease_until`.
+- **Signals, parking, and expiry (`postgresSignals.ts`)**: `recordSignal`,
+  `restoreSignalWait`, `parkForSignal`, `parkForSleep`, and `expireWait` each lock `(namespace, id)`
+  with `SELECT ... FOR UPDATE` inside a rollback-certain retry transaction
+  (`40001`/`40P01`/`55P03`). `restoreSignalWait` requires `lease_token IS NULL`
+  so a late rollback cannot revert a row already claimed by another pod.
+  `parkForSignal` and `parkForSleep` persist `wait_deadline_at` and clear the node lease so any
+  pod can claim a signal resume or wake timer immediately.
+- **Distributed `waitFor` / `sleep` sweeper (`postgresWaitSweeper.ts`)**:
+  Every `waitSweepIntervalMs` (default `1_000` ms), each replica claims up to 50
+  due waiting rows for its registered workflows with `FOR UPDATE SKIP LOCKED`,
+  advances `wait_deadline_at` by a 5 s re-check backoff (leaving the true
+  `__waitFor:<event>.startedAt` / `wakeAt` budget untouched), and enqueues `wf:step`
+  (breaking early on broker outage so sweeps do not stall sequentially). Even
+  if the pod that parked a `waitFor` or `.sleep()` is `SIGKILL`'d, a surviving
+  pod expires or resumes the node automatically without manual `recover()`.
+- **Distributed auto-recovery sweeper (`postgresRecoverySweeper.ts`)**:
+  Every `recoverySweepIntervalMs` (default `5_000` ms; `0` disables), each
+  replica claims up to 50 expired-lease or unleased-past-`orphanGraceMs`
+  `running` rows with `FOR UPDATE SKIP LOCKED`, clears stale lease columns and
+  re-enqueues `wf:step`, and drives orphaned `compensating` or `needs_rollback`
+  executions via `recoverOrphanedCompensation` (skipping parent-owned children).
+  Both sweepers expose live telemetry (`enabled`, `lastRunAt`, `lastError`,
+  `processedCount`) via `engine.getHealth()`.
+- **Multi-version rolling deploy (`executorRegistry.ts`)**:
+  Registering previous workflow revisions with `engine.register(v1, { legacy: true })`
+  alongside the primary `v2` allows in-flight `v1` executions to finish steps,
+  signals, and compensations by matching `definitionHash` while all new
+  `engine.start()` calls use `v2`.
+- **Maintenance (`postgresMaintenance.ts`)**: `cleanupAsync` and `archiveAsync`
+  validate finite `maxAgeMs`, scan eligible terminal rows (`['completed', 'failed', 'cancelled']`
+  by default) in 1,000-row keyset batches locked with `FOR UPDATE SKIP LOCKED`,
+  skip rows with active leases, and enforce the exact same parent/child and
+  uncompensated-failure retention rules as SQLite. Optional `EngineOptions.retention`
+  schedules periodic `cleanup` or `archive` ticks automatically.
 
-Signal-timeout timers live in an in-memory `Map<execId, timer>`. Scheduling a
-replacement clears the previous handle; `Engine.close()` clears the map before
-closing the worker and queue.
+Within a single execution, nodes are serialized because each `advance()` enqueues
+exactly one successor job, and a single in-flight job mutates the in-memory
+`Execution` object then persists it via `WorkflowStore.update` (`store.ts:192-203`)
+or its fenced PostgreSQL lease update (`postgresLeaseSql.ts`). A `parallel` node
+is the only intra-node concurrency, fanning out via `Promise.allSettled` inside
+one job.
+
+Local signal-timeout timers live in an in-memory `Map<execId, timer>`. Scheduling
+a replacement clears the previous handle; `Engine.close()` stops the PostgreSQL
+wait sweeper and clears the timer map before closing the worker, queue, and store.
 
 ## Edge Cases & Failure Modes
 
@@ -427,7 +536,8 @@ closing the worker and queue.
   rows survive. It does not depend on completing SQLite work within one
   wall-clock millisecond.
 - **Listener safety:** emitter dispatch wraps each listener in try/catch so a throwing observer cannot break event delivery (`emitter.ts:121-139`).
-- **Duplicate step names** across the whole node graph are rejected at `register()` (`executor.ts:65-69`).
+- **Duplicate step names** across the whole node graph are rejected at `register()` (`executorRegistry.ts`).
+- **PostgreSQL lease self-fencing under silent TCP blackholes** (`postgresLeaseWait.ts`, `postgresLeases.ts`, `compensator.ts`, `compensationPass.ts`): both node leases and compensation leases run `startLeaseRenewalWithWatchdog`, which arms an independent local deadline timer (`expiryTimer` via `clampTimerDelay`) alongside the renewal loop and re-arms it on every confirmed renewal. If packets to PostgreSQL are silently dropped while `renewLeaseToken` hangs, the watchdog aborts `claim.signal` when `leaseExpiresAt` elapses so handlers and compensators self-fence before any surviving pod can take over (`test/repro-postgres-workflow-lease-blackhole.test.ts`).
 
 ## Configuration
 
@@ -436,10 +546,13 @@ The engine is configured via `EngineOptions` (no dedicated env vars):
 | Option | Default | Effect |
 | ------ | ------- | ------ |
 | `embedded` | `undefined` | Run the internal `Queue`/`Worker` in-process vs. against a TCP server. |
-| `dataPath` | `undefined` | SQLite path for both the queue and the `WorkflowStore`; **omit → `:memory:`** for the store (no persistence). |
+| `dataPath` | `undefined` | SQLite path for both the queue and `WorkflowStore`; **omit → `:memory:`** when `postgres` is unset. Mutually exclusive with `postgres`. |
+| `postgres` | `undefined` | PostgreSQL connection URL or `WorkflowPostgresOptions` (`url`, `namespace`, `poolSize`, `statementTimeoutMs`, `lockTimeoutMs`, `idleTransactionTimeoutMs`, `leaseDurationMs`, `waitSweepIntervalMs`, `recoverySweepIntervalMs`, `orphanGraceMs`) for multi-pod persistence and coordination. Mutually exclusive with `dataPath`. |
 | `connection` | `undefined` | `ConnectionOptions` for TCP mode (host/port/tls). |
 | `queueName` | `__wf:steps` | Internal queue name for step jobs. |
 | `concurrency` | `5` | Worker concurrency for `wf:step` jobs. |
+| `autoStart` | `true` | Start the Worker and background sweepers/retention immediately. Set `false` to register workflows and await `engine.ready()` before pulling jobs. |
+| `retention` | `undefined` | Optional `WorkflowRetentionOptions` (`intervalMs`, `maxAgeMs`, `mode?: 'cleanup' | 'archive'`, `states?`) for periodic background retention. |
 | `onEvent` | `undefined` | Catch-all listener registered via `emitter.onAny`. |
 
 The internal `Queue`/`Worker` inherit standard bunqueue connection/persistence behavior; see [Configuration & Entrypoint](./configuration.md) for the global env vars that affect the underlying server (e.g. `BUNQUEUE_DATA_PATH`, `TCP_PORT`).
@@ -618,5 +731,5 @@ integrity totals.
 - [Concurrency & Locking](./concurrency-and-locking.md), [Rate Limiting & Concurrency Control](./rate-limiting-and-concurrency.md): worker concurrency model.
 - [Webhooks, Events & Job Logs](./webhooks-and-events.md): queue-level events (distinct from workflow events).
 - [Benchmarking and Performance Evidence](./benchmarks.md): benchmark contract and maintained runner catalogue.
-- [Native MCP Server](./mcp-server.md): opt-in workflow tools (`BUNQUEUE_MCP_WORKFLOW_DB`) that list and inspect executions and deliver signals through the same `SignalCoordinator` transaction.
+- [Native MCP Server](./mcp-server.md): opt-in workflow tools (`BUNQUEUE_MCP_WORKFLOW_DB` for SQLite or `BUNQUEUE_MCP_WORKFLOW_POSTGRES_URL` for PostgreSQL) that list and inspect executions and deliver signals through the same transactional signal coordinator.
 - [architecture](../architecture.md), [data-model](../data-model.md).

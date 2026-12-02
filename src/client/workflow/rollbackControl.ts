@@ -10,14 +10,16 @@
 
 import type { Execution } from './types';
 import type { Workflow } from './workflow';
-import type { WorkflowStore } from './store';
+import type { StoreResult, WorkflowStoreBackend } from './storeBackend';
 import type { WorkflowEmitter } from './emitter';
+import type { WorkflowResolver } from './compensationChild';
 import { abandonCompensation, runCompensation, type UnwindOutcome } from './compensator';
 
 export interface RollbackDeps {
-  store: WorkflowStore;
+  store: WorkflowStoreBackend;
   emitter: WorkflowEmitter | null;
   workflows: Map<string, Workflow>;
+  resolveWorkflow?: WorkflowResolver;
   assertActive: () => void;
 }
 
@@ -38,9 +40,10 @@ export interface RollbackDeps {
  * the parked run exactly as the operator found it.
  */
 export async function resumeCompensation(deps: RollbackDeps, executionId: string): Promise<void> {
+  await deps.store.ensureReady();
   while (true) {
     deps.assertActive();
-    const { exec, wf } = parked(deps, executionId);
+    const { exec, wf } = await parked(deps, executionId);
 
     const outcome: UnwindOutcome = await runCompensation(
       exec,
@@ -48,20 +51,25 @@ export async function resumeCompensation(deps: RollbackDeps, executionId: string
       deps.store,
       deps.emitter,
       deps.workflows,
-      { retryFailed: true, assertActive: deps.assertActive }
+      {
+        retryFailed: true,
+        requireParked: true,
+        resolveWorkflow: deps.resolveWorkflow,
+        assertActive: deps.assertActive,
+      }
     );
 
-    if (outcome === 'ran') return;
-    if (outcome.sameOwner) {
+    if (outcome === 'ran' || outcome === 'already-settled') return;
+    if (outcome.sameOwner || outcome.remoteActive) {
       // Nothing was mutated: `runCompensation` returns this before the unwind begins.
       throw new Error(`execution "${executionId}" is already being rolled back by another driver`);
     }
 
     await outcome.settled;
     deps.assertActive();
-    const settled = deps.store.get(executionId);
+    const settled = await deps.store.get(executionId);
     if (
-      settled?.state === 'failed' &&
+      (settled?.state === 'failed' || settled?.state === 'cancelled') &&
       (settled.rollbackStatus === 'completed' || settled.rollbackStatus === 'not-applicable')
     ) {
       return;
@@ -70,22 +78,72 @@ export async function resumeCompensation(deps: RollbackDeps, executionId: string
 }
 
 /** Accept a partial rollback: the outstanding steps are recorded as skipped. */
-export function abandonParkedCompensation(deps: RollbackDeps, executionId: string): void {
+export function abandonParkedCompensation(
+  deps: RollbackDeps,
+  executionId: string
+): StoreResult<void> {
   deps.assertActive();
-  const { exec, wf } = parked(deps, executionId);
-  abandonCompensation(exec, wf, deps.store, deps.emitter, deps.assertActive);
+  if (!deps.store.isAsync) {
+    const { exec, wf } = validateParked(
+      deps,
+      executionId,
+      deps.store.get(executionId) as Execution | null
+    );
+    abandonCompensation(exec, wf, deps.store, deps.emitter, deps.assertActive);
+    return;
+  }
+  return abandonParkedCompensationAsync(deps, executionId);
 }
 
-function parked(deps: RollbackDeps, executionId: string): { exec: Execution; wf: Workflow } {
+async function abandonParkedCompensationAsync(
+  deps: RollbackDeps,
+  executionId: string
+): Promise<void> {
   deps.assertActive();
-  const exec = deps.store.get(executionId);
+  await deps.store.ensureReady();
+  await parked(deps, executionId);
+
+  const claim = await deps.store.acquireCompensationClaim(executionId);
+  if (claim.kind === 'claim-lost') {
+    throw new Error(`execution "${executionId}" is already being rolled back by another driver`);
+  }
+  if (claim.kind === 'not-compensatable') {
+    throw new Error(
+      `Execution "${executionId}" is "${claim.state}", not a parked unwind ("compensation-stuck")`
+    );
+  }
+  try {
+    const { exec, wf } = await parked(deps, executionId);
+    await abandonCompensation(exec, wf, deps.store, deps.emitter, deps.assertActive, (value) =>
+      claim.update(value, true)
+    );
+  } finally {
+    await claim.release();
+  }
+}
+
+async function parked(
+  deps: RollbackDeps,
+  executionId: string
+): Promise<{ exec: Execution; wf: Workflow }> {
+  deps.assertActive();
+  const exec = await deps.store.get(executionId);
+  deps.assertActive();
+  return validateParked(deps, executionId, exec);
+}
+
+function validateParked(
+  deps: RollbackDeps,
+  executionId: string,
+  exec: Execution | null
+): { exec: Execution; wf: Workflow } {
   if (!exec) throw new Error(`Execution "${executionId}" not found`);
   if (exec.state !== 'compensation-stuck') {
     throw new Error(
       `Execution "${executionId}" is "${exec.state}", not a parked unwind ("compensation-stuck")`
     );
   }
-  const wf = deps.workflows.get(exec.workflowName);
+  const wf = deps.resolveWorkflow?.(exec) ?? deps.workflows.get(exec.workflowName);
   if (!wf) throw new Error(`Workflow "${exec.workflowName}" not registered`);
   return { exec, wf };
 }

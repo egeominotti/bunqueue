@@ -7,11 +7,51 @@
 import { clampTimerDelay } from '../../shared/timers';
 import { clock, type TimerHandle } from './clock';
 import { describeError } from './identity';
+import type { RetryBackoffOptions } from './types';
 
-/** Exponential retry backoff with jitter. */
-export function retryBackoffDelay(attempt: number, baseMs = 500, maxMs = 30_000): number {
+const DEFAULT_BACKOFF_BASE_MS = 500;
+const DEFAULT_BACKOFF_MAX_MS = 30_000;
+
+/** Exponential retry backoff with optional custom base/max/jitter. */
+export function retryBackoffDelay(
+  attempt: number,
+  backoffOrBaseMs?: number | RetryBackoffOptions,
+  legacyMaxMs?: number
+): number {
+  let baseMs = DEFAULT_BACKOFF_BASE_MS;
+  let maxMs = legacyMaxMs ?? DEFAULT_BACKOFF_MAX_MS;
+  let jitter = true;
+
+  if (typeof backoffOrBaseMs === 'number') {
+    baseMs = backoffOrBaseMs;
+    if (legacyMaxMs === undefined) maxMs = Math.max(DEFAULT_BACKOFF_MAX_MS, backoffOrBaseMs);
+  } else if (backoffOrBaseMs !== undefined) {
+    baseMs = backoffOrBaseMs.baseMs ?? DEFAULT_BACKOFF_BASE_MS;
+    maxMs = backoffOrBaseMs.maxMs ?? Math.max(DEFAULT_BACKOFF_MAX_MS, baseMs);
+    jitter = backoffOrBaseMs.jitter ?? true;
+  }
+
   const delay = Math.min(baseMs * 2 ** (attempt - 1), maxMs);
-  return delay + delay * 0.5 * clock().random();
+  return jitter ? delay + delay * 0.5 * clock().random() : delay;
+}
+
+/** Sleep for `ms` milliseconds, resolving early if `signal` aborts. */
+export function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  if (!(ms > 0) || !Number.isFinite(ms)) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    let done = false;
+    const finish = (): void => {
+      if (done) return;
+      done = true;
+      signal?.removeEventListener('abort', onAbort);
+      clock().clearTimeout(timer);
+      resolve();
+    };
+    const onAbort = (): void => finish();
+    const timer = clock().setTimeout(finish, clampTimerDelay(ms));
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 /**

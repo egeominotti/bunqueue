@@ -1129,7 +1129,7 @@ per-attempt floors.
 
 The environment is reproducible:
 
-- Bun is pinned to 1.4.4, matching CI, the SDK gates, and the release build environment.
+- Bun is pinned to 1.4.5, matching CI, the SDK gates, and the release build environment.
 - Dependencies use `bun install --frozen-lockfile --ignore-scripts`.
 - Timezone is UTC and the process runs as the image's non-root `bun` user.
 - OpenSSL is installed because the TLS regression suites generate certificates.
@@ -1335,25 +1335,13 @@ the isolation equivalent of one local suite container. The unit job runs
 `bun test --parallel=4`, matching both `bun run test` and the sandbox unit
 container.
 
-Two workflows run Claude Code on pull requests and issues. They need the
-`CLAUDE_CODE_OAUTH_TOKEN` repository secret and the Claude GitHub App.
-`claude-code-review.yml` runs the `code-review` plugin, with comments enabled, on
-same-repository pull requests that are opened, updated, reopened or marked ready.
-Fork pull requests (no secrets), drafts and bot-authored events are skipped, and a
-new human push cancels a review still running for the same pull request (a bot
-push waits instead). The plugin
-reviews a pull request once: when Claude has already commented, later runs stop
-after a short eligibility check. The review is told to follow `CLAUDE.md`, never
-to propose test changes, and to focus on correctness and observable behavior.
-The plugin marketplace is cloned from `anthropics/claude-code` at its default
-branch on every run; only the action itself is pinned. `claude.yml` answers
-`@claude` mentions in issues, pull requests and reviews from repository owners,
-members and collaborators only, because the job spends the maintainer's Claude
-quota; review mentions on fork pull requests are skipped, and runs for the same
-issue or pull request never overlap (GitHub keeps at most one waiting run per
-issue or pull request, so a mention made while two are pending replaces the
-waiting one). Both pin `actions/checkout` and
-`anthropics/claude-code-action` to commit SHAs, as
+`claude.yml` runs Claude Code when repository owners, members, or collaborators
+mention `@claude` in issues, pull requests, or reviews (requiring the
+`CLAUDE_CODE_OAUTH_TOKEN` repository secret and the Claude GitHub App). Review
+mentions on fork pull requests are skipped, and runs for the same issue or pull
+request never overlap (GitHub keeps at most one waiting run per issue or pull
+request, so a mention made while two are pending replaces the waiting one). It
+pins `actions/checkout` and `anthropics/claude-code-action` to commit SHAs, as
 `test/repro-workflow-action-pinning.test.ts` requires for every workflow.
 
 `test-core-e2e` runs `bun run test:core-e2e` as a distinct required job. Its

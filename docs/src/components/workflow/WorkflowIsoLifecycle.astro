@@ -1,0 +1,237 @@
+---
+import WorkflowIsoFrame, { type IsoLayerSpec } from './WorkflowIsoFrame.astro';
+import {
+  isoBox,
+  isoFaceBar,
+  isoGrid,
+  isoPath,
+  isoPlate,
+  type IsoConfig,
+} from '../../lib/iso';
+
+const cfg: IsoConfig = { ox: 500, oy: 196, unit: 17.5 };
+const grid = isoGrid(cfg, -11.2, 11.2, -9.0, 9.0, 1.8, -4.0);
+
+const deckShadow = isoPlate(cfg, -8.8, -4.5, -4.0, 17.6, 9.2);
+const deckSlab = isoBox(cfg, -8.4, -4.1, -3.8, 16.8, 8.4, 0.65);
+
+// 7 Execution States arranged on isometric plateau (back-to-front painter order)
+// 1. waiting (back-left)
+const stWaiting = isoBox(cfg, -6.2, -3.4, -2.5, 2.3, 2.0, 1.95);
+// 2. completed (back-right, terminal)
+const stCompleted = isoBox(cfg, 4.4, -3.4, -2.5, 2.4, 2.0, 2.25);
+// 3. running (center-left hub)
+const stRunning = isoBox(cfg, -2.4, -1.2, -2.5, 2.5, 2.3, 2.7);
+const runLed = isoFaceBar(cfg, 'left', -2.0, 1.1, -1.0, 1.7, 0.16);
+// 4. compensating (center-right)
+const stCompensating = isoBox(cfg, 1.4, -0.6, -2.5, 2.4, 2.1, 2.15);
+// 5. cancelled (front-left, terminal)
+const stCancelled = isoBox(cfg, -6.4, 1.4, -2.5, 2.4, 2.0, 1.7);
+// 6. compensation-stuck (front-center, non-terminal)
+const stStuck = isoBox(cfg, 0.4, 2.2, -2.5, 2.6, 1.9, 1.95);
+const stuckLed = isoFaceBar(cfg, 'left', 0.85, 4.1, -1.35, 1.7, 0.16);
+// 7. failed (front-right, terminal)
+const stFailed = isoBox(cfg, 4.8, 1.2, -2.5, 2.3, 2.0, 1.85);
+
+// Observability Rail & Health/Stats Deck (far-left edge)
+const obsDeck = isoBox(cfg, -8.0, -0.8, -2.5, 1.35, 2.0, 1.35);
+
+// State Transition Rails
+const rRunToWait = isoPath(cfg, [[-2.4, -0.8, -1.2], [-3.9, -2.4, -1.2]]);
+const rRunToComplete = isoPath(cfg, [[0.1, -0.8, -1.1], [2.4, -2.4, -1.1], [4.4, -2.4, -1.1]]);
+const rRunToComp = isoPath(cfg, [[0.1, 0.3, -1.2], [1.4, 0.3, -1.2]]);
+const rRunToCancel = isoPath(cfg, [[-2.4, 0.6, -1.3], [-4.0, 2.3, -1.3]]);
+const rCompToFailed = isoPath(cfg, [[3.8, 0.5, -1.3], [4.8, 2.0, -1.3]]);
+const rCompToStuck = isoPath(cfg, [[2.1, 1.5, -1.3], [1.7, 2.2, -1.3]]);
+const rStuckToFailed = isoPath(cfg, [[3.0, 3.1, -1.4], [4.8, 2.4, -1.4]]);
+
+const layers: IsoLayerSpec[] = [
+  {
+    id: 'all',
+    label: 'All 7 States',
+    tone: 'pink',
+    title: 'Explicit 7-state execution machine with 16 live events.',
+    body: 'Non-terminal states (running, waiting, compensating, compensation-stuck) remain visible to recovery and operators; terminal states (completed, failed, cancelled) are eligible for retention.',
+    specs: ['7 ExecutionState values', '16 WorkflowEventType events', 'Separate rollbackStatus'],
+  },
+  {
+    id: 'active',
+    label: 'running Hub',
+    tone: 'pink',
+    title: 'Active execution driving top-level nodes on __wf:steps.',
+    body: 'start() creates a running row and dispatches node 0. Cancellation, timeout, or step failure transitions cleanly without losing step history.',
+    specs: ['start(name, input, opts)', 'waitForCompletion(id)', 'cancel(id, opts)'],
+  },
+  {
+    id: 'waiting',
+    label: 'waiting (Signals & Sleep)',
+    tone: 'indigo',
+    title: 'Parked on waitFor(), sleep(), or sleepUntil().',
+    body: 'Holds zero worker slots. Signals resume waitFor gates via first-writer-wins locks; timers wake via PostgresWaitSweeper or SQLite recover().',
+    specs: ['signal(id, event, data)', 'waitFor / sleep / sleepUntil', 'signal:received / timeout'],
+  },
+  {
+    id: 'compensating',
+    label: 'compensating & stuck',
+    tone: 'amber',
+    title: 'Saga unwind transitions to failed/cancelled or parks in compensation-stuck.',
+    body: 'compensation-stuck is intentionally non-terminal until an operator invokes resumeCompensation(id) or abandonCompensation(id).',
+    specs: ['compensation:* events', 'resumeCompensation(id)', 'abandonCompensation(id)'],
+  },
+  {
+    id: 'terminal',
+    label: 'Terminal States',
+    tone: 'teal',
+    title: 'completed, failed, and cancelled settle waitForCompletion() and retention.',
+    body: 'cancel() runs compensation by default (unless compensate: false) and settles as cancelled with workflow:cancelled emitted.',
+    specs: ['completed / failed / cancelled', 'cleanupAsync / archiveAsync', 'EngineOptions.retention'],
+  },
+  {
+    id: 'observability',
+    label: 'Health, Stats & Events',
+    tone: 'indigo',
+    title: 'First-class Kubernetes probes, O(1) aggregates, and live subscribers.',
+    body: 'Use getHealth() for /healthz & /readyz, getStatsAsync() for Prometheus gauges, and on()/onAny()/subscribe() for live notifications.',
+    specs: ['getHealth()', 'getStats() / getStatsAsync()', 'on() / onAny() / subscribe()'],
+  },
+];
+---
+
+<WorkflowIsoFrame
+  id="wf-lifecycle"
+  eyebrow="3D Execution State Machine"
+  title="Seven Execution States, Transitions, Events, and Observability Probes"
+  layers={layers}
+>
+  <svg
+    class="wf-iso-svg"
+    viewBox="0 0 1000 426"
+    role="group"
+    aria-labelledby="wf-iso-life-title"
+    data-wf-svg="lifecycle"
+  >
+    <title id="wf-iso-life-title">
+      3D isometric diagram of the seven ExecutionState values (running, waiting, compensating, compensation-stuck, completed, failed, cancelled), transition rails, and observability deck
+    </title>
+
+    <g aria-hidden="true">
+      {grid.map((d) => <path class="iso-grid-line" d={d} />)}
+      <polygon class="iso-shadow" points={deckShadow} />
+      <polygon class="iso-face" points={deckSlab.left} style="fill:var(--iso-base-left)" />
+      <polygon class="iso-face" points={deckSlab.right} style="fill:var(--iso-base-right)" />
+      <polygon class="iso-face" points={deckSlab.top} style="fill:var(--iso-base-top)" />
+      <path class="iso-ridge" d={deckSlab.ridge} />
+    </g>
+
+    {/* Transition Rails */}
+    <g aria-hidden="true">
+      <path class="iso-rail" d={rRunToWait} />
+      <path class="iso-pulse is-indigo" d={rRunToWait} />
+      <path class="iso-rail" d={rRunToComplete} />
+      <path class="iso-pulse is-teal" d={rRunToComplete} />
+      <path class="iso-rail" d={rRunToComp} />
+      <path class="iso-pulse is-amber" d={rRunToComp} />
+      <path class="iso-rail is-dashed" d={rRunToCancel} />
+      <path class="iso-pulse is-rose" d={rRunToCancel} />
+      <path class="iso-rail" d={rCompToFailed} />
+      <path class="iso-pulse is-amber" d={rCompToFailed} />
+      <path class="iso-rail is-dashed" d={rCompToStuck} />
+      <path class="iso-pulse is-rose" d={rCompToStuck} />
+      <path class="iso-rail is-dashed" d={rStuckToFailed} />
+      <path class="iso-pulse is-teal" d={rStuckToFailed} />
+    </g>
+
+    {/* Back Row: waiting + completed */}
+    <g class="iso-node-group" data-layer="waiting">
+      <polygon class="iso-face" points={stWaiting.left} style="fill:var(--iso-indigo-left)" />
+      <polygon class="iso-face" points={stWaiting.right} style="fill:var(--iso-indigo-right)" />
+      <polygon class="iso-face" points={stWaiting.top} style="fill:var(--iso-indigo-top)" />
+      <path class="iso-ridge" d={stWaiting.ridge} />
+      <text x={stWaiting.topCenter[0]} y={stWaiting.topCenter[1] + 3} text-anchor="middle" class="iso-tag-light" style="font-size:8.6px">waiting</text>
+    </g>
+
+    <g class="iso-node-group" data-layer="terminal">
+      <polygon class="iso-face" points={stCompleted.left} style="fill:var(--iso-teal-left)" />
+      <polygon class="iso-face" points={stCompleted.right} style="fill:var(--iso-teal-right)" />
+      <polygon class="iso-face" points={stCompleted.top} style="fill:var(--iso-teal-top)" />
+      <path class="iso-ridge" d={stCompleted.ridge} />
+      <text x={stCompleted.topCenter[0]} y={stCompleted.topCenter[1] + 3} text-anchor="middle" class="iso-tag-dark" style="font-size:8.2px">completed</text>
+    </g>
+
+    {/* Observability Deck */}
+    <g class="iso-node-group" data-layer="observability">
+      <polygon class="iso-face" points={obsDeck.left} style="fill:var(--iso-slab-left)" />
+      <polygon class="iso-face" points={obsDeck.right} style="fill:var(--iso-slab-right)" />
+      <polygon class="iso-face" points={obsDeck.top} style="fill:var(--iso-slab-top)" />
+      <path class="iso-ridge" d={obsDeck.ridge} />
+      <text x={obsDeck.topCenter[0]} y={obsDeck.topCenter[1] + 3} text-anchor="middle" class="iso-tag" style="font-size:8px">obs</text>
+    </g>
+
+    {/* Center Hub: running + compensating */}
+    <g class="iso-node-group" data-layer="active">
+      <polygon class="iso-face" points={stRunning.left} style="fill:var(--iso-pink-left)" />
+      <polygon class="iso-face" points={stRunning.right} style="fill:var(--iso-pink-right)" />
+      <polygon class="iso-face" points={stRunning.top} style="fill:var(--iso-pink-top)" />
+      <path class="iso-ridge" d={stRunning.ridge} />
+      <polygon points={runLed} style="fill:#fce7f3" />
+      <text x={stRunning.topCenter[0]} y={stRunning.topCenter[1] + 3} text-anchor="middle" class="iso-tag-dark" style="font-size:8.8px">running</text>
+    </g>
+
+    <g class="iso-node-group" data-layer="compensating">
+      <polygon class="iso-face" points={stCompensating.left} style="fill:var(--iso-amber-left)" />
+      <polygon class="iso-face" points={stCompensating.right} style="fill:var(--iso-amber-right)" />
+      <polygon class="iso-face" points={stCompensating.top} style="fill:var(--iso-amber-top)" />
+      <path class="iso-ridge" d={stCompensating.ridge} />
+      <text x={stCompensating.topCenter[0]} y={stCompensating.topCenter[1] + 3} text-anchor="middle" class="iso-tag-dark" style="font-size:7.8px">compensat.</text>
+    </g>
+
+    {/* Front Row: cancelled, compensation-stuck, failed */}
+    <g class="iso-node-group" data-layer="terminal">
+      <polygon class="iso-face" points={stCancelled.left} style="fill:var(--iso-slab-left)" />
+      <polygon class="iso-face" points={stCancelled.right} style="fill:var(--iso-slab-right)" />
+      <polygon class="iso-face" points={stCancelled.top} style="fill:var(--iso-slab-top)" />
+      <path class="iso-ridge" d={stCancelled.ridge} />
+      <text x={stCancelled.topCenter[0]} y={stCancelled.topCenter[1] + 3} text-anchor="middle" class="iso-tag" style="font-size:8.2px">cancelled</text>
+    </g>
+
+    <g class="iso-node-group" data-layer="compensating">
+      <polygon class="iso-face" points={stStuck.left} style="fill:var(--iso-rose-left)" />
+      <polygon class="iso-face" points={stStuck.right} style="fill:var(--iso-rose-right)" />
+      <polygon class="iso-face" points={stStuck.top} style="fill:var(--iso-rose-top)" />
+      <path class="iso-ridge" d={stStuck.ridge} />
+      <polygon points={stuckLed} style="fill:#ffe4e6" />
+      <text x={stStuck.topCenter[0]} y={stStuck.topCenter[1] + 3} text-anchor="middle" class="iso-tag-light" style="font-size:8px">comp-stuck</text>
+    </g>
+
+    <g class="iso-node-group" data-layer="terminal">
+      <polygon class="iso-face" points={stFailed.left} style="fill:var(--iso-slab-left)" />
+      <polygon class="iso-face" points={stFailed.right} style="fill:var(--iso-slab-right)" />
+      <polygon class="iso-face" points={stFailed.top} style="fill:var(--iso-slab-top)" />
+      <path class="iso-ridge" d={stFailed.ridge} />
+      <text x={stFailed.topCenter[0]} y={stFailed.topCenter[1] + 3} text-anchor="middle" class="iso-tag" style="font-size:8.6px">failed</text>
+    </g>
+
+    {/* Badges */}
+    <g aria-hidden="true">
+      <rect class="iso-badge-bg" x="20" y="18" width="234" height="40" rx="8" />
+      <text class="iso-tag" x="32" y="35">Non-Terminal States</text>
+      <text class="iso-sub" x="32" y="50">running · waiting · compensating · stuck</text>
+
+      <rect class="iso-badge-bg" x="364" y="18" width="272" height="40" rx="8" />
+      <text class="iso-tag" x="500" y="35" text-anchor="middle">16 Live Workflow Events</text>
+      <text class="iso-sub" x="500" y="50" text-anchor="middle">Lifecycle · Step · Signal · Compensation</text>
+
+      <rect class="iso-badge-bg" x="742" y="18" width="238" height="40" rx="8" />
+      <text class="iso-tag" x="754" y="35">Terminal States</text>
+      <text class="iso-sub" x="754" y="50">completed · failed · cancelled</text>
+
+      <rect class="iso-badge-bg" x="20" y="366" width="320" height="40" rx="8" />
+      <text class="iso-tag" x="32" y="383">Probes &amp; Metrics</text>
+      <text class="iso-sub" x="32" y="398">getHealth() · getStatsAsync() · retention</text>
+
+      <rect class="iso-badge-bg" x="620" y="366" width="360" height="40" rx="8" />
+      <text class="iso-tag" x="800" y="383" text-anchor="middle">Operator Recovery Transitions</text>
+      <text class="iso-sub" x="800" y="398" text-anchor="middle">resumeCompensation() / abandonCompensation() → failed</text>
+    </g>
+  </svg>
+</WorkflowIsoFrame>

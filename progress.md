@@ -11,33 +11,56 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ## Current State
 
-**Last Updated:** 2026-11-30
+**Last Updated:** 2026-12-02
 **Active items:** many sessions run at once; the items in progress are the
 `in-progress` entries of `feature_list.json`, each with its owning `branch`.
 
 ### What's Done
 
-- `tla-formal-hardening` (`in-progress`, branch `tla-formal-hardening`, staged
-  after Skeptic round-1 remediation and re-gating, awaiting Skeptic round-2
-  `PASS` before user-authorized commit/push without release; also resolves
-  `custom-id-cache-eviction-live-reuse`): Remediated all 27 verified TLA+/TLC
-  protocol defects across 5 waves (Core Lease & Fencing `P1-1..P1-5`, SQLite
-  Durability & Recovery `P5-1..P5-5`, Parent-Child Flows `P4-1..P4-5`,
+- `workflow-production-readiness-and-pg-journal` (`in-progress`, issue #199,
+  branch `workflow-postgres-engine`, source commit `ac0ff562`, PR #198 CI run
+  [46797617834](https://github.com/egeominotti/bunqueue/actions/runs/46797617834)
+  attempt 2 GREEN across all 27 CI jobs; follow-up removal of
+  `.github/workflows/claude-code-review.yml` gated on `4bbc2b13`, awaiting
+  commit/push/CI green before marking `done`):
+  Resolved GitHub issue #199 (`AND journal.commit_seq >= ${cursor.commitSeq}`),
+  upgraded active Bun pins to `1.4.5`, added PostgreSQL 19 (`19.0`) support
+  across CI/SDK/compose/tests/docs, hardened the Workflow Engine across SQLite
+  and PostgreSQL 16–19, validated on Proxmox multi-VM + real 5-node 20-pod
+  Kubernetes (`k3s v1.37.2`, PG 19.0, Bun 1.4.5; 7/7 PASS in 68.8s), rewrote
+  all 7 Workflow Engine guides with interactive 3D isometric diagrams +
+  top-of-homepage showcase, and removed `.github/workflows/claude-code-review.yml`
+  per user request (`test:sandbox` PASS on `4bbc2b13`: `unit 12127/0/441`,
+  `tcp 553/0`, `embedded 349/0`, 0 anomalies;
+  `artifacts/test-sandbox/2026-12-02T02-59-53.582Z/summary.md`; post-gate
+  `gate-delta.sh --gated 4bbc2b13` exit 3 docs-only `feature_list.json` +
+  `progress.md`, all readers + `typecheck` + `format:check` + `actionlint`
+  clean).
+
+- `workflow-postgres-storage` (`done`, issue #196, commit `528ea49b`, branch
+  `workflow-postgres-engine`, PR #198 CI run `46398251671` GREEN 26/26 executed
+  jobs): Added native `Bun.SQL` PostgreSQL 16–18 storage and multi-pod
+  Kubernetes coordination for `bunqueue/workflow` via `EngineOptions.postgres`
+  plus storage-agnostic async methods while preserving 100% backwards
+  compatibility for synchronous SQLite callers.
+
+- `tla-formal-hardening` (`done`, branch `tla-formal-hardening`, PR #197
+  squash-merged to `main` as `39f29c4b390ec9a0948cc34c8c47e3cca5dcb1c4`; also
+  resolved `custom-id-cache-eviction-live-reuse`): Remediated all 27 verified
+  TLA+/TLC protocol defects across 5 waves (Core Lease & Fencing `P1-1..P1-5`,
+  SQLite Durability & Recovery `P5-1..P5-5`, Parent-Child Flows `P4-1..P4-5`,
   PostgreSQL Multi-Broker `P2-1..P2-5` + grouped `claims.ts` `FOR UPDATE`,
   Workflow Engine & Saga `P3-1..P3-6`) without altering documented business
   logic. Added 5 reproduce-first regression suites (33/33 RED before fix, 34/34
   GREEN after fix including `P1-2c` lock-expiry admin/customId-reuse guard),
   updated internal `/docs` references, public guides, and `[Unreleased]`
-  changelog. Gated on tree `0961f691d60d95b6afd1df2aeace0ba677dc904a`:
-  `bun run typecheck` (896 + 2,194 files), `bun run format:check` (2,404 files),
-  `bun run check:docs-data` (77 assets), `bun run --cwd docs build` (393 pages,
-  920 HTML), `test/source-architecture.test.ts` (4/4),
-  `test/postgres-runner-coverage.test.ts` (5/5), `bun run test:model` (12/12,
-  97,664 `expect()`), real PostgreSQL 18.6 full suite (532 pass / 0 fail / 1
-  skip soak across 116 files, 12,549 `expect()`; 36/36 re-verified after
-  round-1 PG edits), and `bun run test:sandbox` PASS in 7.02 min
-  (`unit 12077/0/411`, `tcp 553/0/0`, `embedded 349/0/0`, 0 anomalies;
-  `artifacts/test-sandbox/2026-11-30T00-39-18.940Z/summary.md`).
+  changelog. Pre-commit Skeptic round 2 `PASS`, Pre-push Skeptic `PASS`, PR #197
+  CI run [46333531918](https://github.com/egeominotti/bunqueue/actions/runs/46333531918)
+  attempt 5 GREEN (26/26 executed jobs; 4 unrelated pre-existing Unit Tests
+  flakes on attempts 1–4 recorded as `not-started` items in `feature_list.json`),
+  and `main` CI run
+  [46338760184](https://github.com/egeominotti/bunqueue/actions/runs/46338760184)
+  attempt 1 GREEN (27/27 executed jobs, 8 expected release skips).
 
 - `docs-comprehensive-polish` (`in-progress`, branch `main`, awaiting push and
   green CI): Audited public guides, API references, wire protocol
@@ -304,6 +327,188 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-12-02 — PR #198 CI GREEN (`46797617834`) & removal of `claude-code-review.yml` (`workflow-production-readiness-and-pg-journal`)
+
+- Source commit `ac0ff562` passed PR #198 CI run `46797617834` (attempt 2 GREEN across all CI jobs: PG 16/17/18.6/19.0, all 6 SDKs, Unit/TCP/Embedded/Core E2E/WebSocket/SSE, Docs Build, Type Check, Lint & Format, Quality gate; attempt 1 hit pre-existing `agent-skills-evals-cancellation-ci-flake`).
+- Removed `.github/workflows/claude-code-review.yml` per user request and updated `test/repro-workflow-action-pinning.test.ts`, `Dockerfile.test`, `Dockerfile.test.dockerignore`, `docs/testing.md`, and `docs/src/content/docs/changelog.md`. Gated on `4bbc2b13`: `actionlint@v1.7.12` clean, `bun run typecheck` (924+2,234), `bun run format:check` (2,444), `test/repro-workflow-action-pinning.test.ts` 5/5, `test/agent-harness-state.test.ts` + `instructions` 28/28, `test/agent-skills` + `test/docs-*.test.ts` + `test/documented-feature-coverage.test.ts` clean, `generate-release-posts.ts --check` (260), `check:docs-data` (81), and `bun run test:sandbox` PASS (`unit 12127/0/441`, `tcp 553/0`, `embedded 349/0`, 0 anomalies; `artifacts/test-sandbox/2026-12-02T02-59-53.582Z/summary.md`). Post-gate delta from `4bbc2b13` is docs-only (`gate-delta.sh` exit 3: `feature_list.json`, `progress.md`). Host diagnostic note: macOS TTY `./init.sh` hits pre-existing `ci-watch-init-macos-parallel-flake` (occurs on Bun 1.4.4/1.4.5 under TTY `FORCE_COLOR=1`; passes 14/14 standalone, `./init.sh </dev/null` green in 11s, and passes inside Linux Docker sandbox). Item remains `in-progress` until pushed and PR #198 CI is green.
+
+### 2026-12-02 — Skeptic Round 2 & atomic PG compensation-lease release remediation, final gates (`workflow-production-readiness-and-pg-journal`)
+
+- **Skeptic Round 2 (`FAIL`) & discovered multi-pod compensation race remediation (both reproduced RED → GREEN)**:
+  - `src/client/workflow/executorNodes.ts`: updated `adoptExistingChild` to check `executionNeedsRollback(child)` instead of `(child.state === 'failed' && child.rollbackStatus === undefined)` so a post-pivot parent recovering a cancelled child drives its owed compensation cleanly (`test/repro-workflow-skeptic-fixes.test.ts` 5/5).
+  - `src/client/workflow/postgresLeases.ts`, `storeBackendTypes.ts`, `compensator.ts`, `compensationPass.ts`, `rollbackControl.ts`: added `releaseLease?: boolean` to `AcquiredStoreCompensationClaim.update()` and passed `true` on every final compensation settlement (`compensation-stuck`, `failed`, `cancelled`), atomically clearing PostgreSQL `lease_*` columns in the same fenced `UPDATE` so remote pods polling `compensation-stuck` can never hit a stale `remoteActive` lease (`test/postgres-workflow-production-wave2.test.ts` 3/3; `postgres-workflow-engine.test.ts` + `wave2` `--rerun-each 3` 51/51).
+  - Fixed all 3 minor doc inaccuracies in `docs/data-model.md`, `docs/features/workflow-engine.md`, and `docs/features/postgres-multibroker.md`.
+- **Re-gated frozen tree `f5c9ac4e4dde2b3b812162736c1ca49a773b5d47`**: `typecheck` (924+2,234), `format:check` (2,444), `check:client-parity` (0 diffs), `sdk/typescript check`, `source-architecture` (4/4), `test:model` (`12/12`, `101,062 expect()`), PG 19.0 3x stress rerun (`51/51`) + workflow/#199/Skeptic (`18/18`), and `test:sandbox` PASS (`unit 12127/0/441`, `tcp 553/0`, `embedded 349/0`, 0 anomalies; `artifacts/test-sandbox/2026-12-02T02-20-53.009Z/summary.md`). Ready for Pre-Commit Skeptic Round 3.
+
+### 2026-12-02 — Skeptic Round 1 remediation, 5-node 20-pod K8s monster torture suite 7/7 PASS & post-Skeptic full gates (`workflow-production-readiness-and-pg-journal`)
+
+- **Skeptic Round 1 (`FAIL`) remediation (reproduce-first `7/7 RED -> 11/11 GREEN`)**:
+  - `src/client/workflow/postgresLeaseSql.ts`: fenced `failAndRelease` so it rejects with `WorkflowLeaseLostError` whenever `leaseAbort.signal.aborted || advancedUpdatedAt === null` and removed the unfenced `expectedUpdatedAt == null` SQL branch in `failReleasedExecution`.
+  - `src/client/workflow/rollbackControl.ts`: accepted `(settled?.state === 'failed' || settled?.state === 'cancelled')` after awaiting a concurrent driver's `outcome.settled` on a `compensation-stuck` run.
+  - `src/client/workflow/postgresSchema.ts`: widened `backfillV2Columns` to `WHERE meta IS NOT NULL OR state IN ('failed', 'cancelled')` so legacy v1 rows with `meta IS NULL` still receive `needs_rollback = TRUE`.
+  - `src/client/workflow/storeSignals.ts`, `src/client/workflow/postgresSignals.ts`, `src/mcp/workflow/signal.ts`: enforced `!hasActiveSleep(row.steps)` atomically inside SQLite `IMMEDIATE` and PostgreSQL `FOR UPDATE` signal transactions, and updated `describeSignalImpact` to report sleeping executions accurately without claiming auto-resume.
+  - Aligned `storeMaintenance.ts` default states (`['completed', 'failed', 'cancelled']`), `eventTypes.ts` JSDoc (`minimum 50`), and removed stale doc claims (`isNonRetryableError` export, `recoverySweepIntervalMs`/`orphanGraceMs`/`lockTimeoutMs`, `deduplicated` omission, PG 16–19 "three other majors").
+- **5-node 20-pod Proxmox Kubernetes (`k3s v1.37.2+k3s1`, PG 19.0, Bun 1.4.5) Monster Chaos Suite on post-Skeptic code**: **7/7 PASS in 68.8s** across 5 Debian 13 VMs (`10.30.0.50`–`54`, 4 brokers + 5 queue workers + 10 workflow workers + `postgres:19.0-alpine`), proving Queue/Worker/Flow/DLQ/Groups (`1100/1100`, `100/100` groups, `50/50` flows) + `600/600` complex workflows (`784` total executions, `200/200` idempotency dedup) surviving 7 live pod SIGKILLs with 100% PG double-entry ledger conservation, simultaneous 2-pod silent TCP blackhole self-fence (`+2,384ms`/`+2,388ms`), `pg_terminate_backend` shock + 10-pod RollingUpdate `v1->v2` (`50+50`, 0 errors), MCP PG K8s Job, and post-storm `0.043ms` `idx_wf_pg_recoverable` `EXPLAIN ANALYZE`.
+- **Re-gated frozen tree `868cf432f7cd84a3c24c2d31544d0707625c75c0`**: `typecheck` (924+2,234), `format:check` (2,444), `check:client-parity` (0 diffs), `sdk/typescript check`, `check:docs-data` (81), `generate-release-posts --check` (260), `docs build` (393 pages, 0 warnings), `test:model` (`12/12`, `102,754 expect()`), full 133-file `test:postgres` PG 19.0 (`607/607`, 1 opt-in soak skip), and `test:sandbox` PASS (`unit 12126/0/440`, `tcp 553/0`, `embedded 349/0`, 0 anomalies; `artifacts/test-sandbox/2026-12-02T01-57-04.566Z/summary.md`). `sdk/` unchanged since `test:sandbox:sdk` PASS (`artifacts/test-sandbox-sdk/2026-12-02T01-26-23.628Z/summary.md`). Ready for Pre-Commit Skeptic Round 2.
+
+### 2026-12-02 — PostgreSQL 19, blackhole lease watchdog, Proxmox + 2-node K8s E2E, 3D isometric Workflow docs & full gates (`workflow-production-readiness-and-pg-journal`)
+
+- **Proxmox & Real 2-Node Kubernetes (`k3s v1.37.2+k3s1`) validation**:
+  - Experiment B (`iptables -j DROP` silent TCP blackhole VM 100 → VM 101:5433)
+    exposed that `renewLeaseToken()` hung on TCP retransmit so `ctx.signal` did
+    not abort until after the network healed. Added reproduce-first regression
+    `test/repro-postgres-workflow-lease-blackhole.test.ts` (RED 0/2 → GREEN 2/2)
+    and implemented independent local expiry deadline watchdog
+    `startLeaseRenewalWithWatchdog` in `src/client/workflow/postgresLeaseWait.ts`
+    for both node leases and compensation leases (wiring compensation `signal`
+    through `compensator.ts` and `compensationPass.ts`). Re-verified on Proxmox
+    VM 100/101 (self-fenced at 1,494 ms, 601 ms before takeover) and across a
+    real 2-node Kubernetes cluster (5/5 scenarios PASS: 2 brokers + 4 workers
+    across 2 Debian 13 nodes with PG 19.0 + K8s `/healthz`/`/readyz` probes,
+    120/120 workflows + 80/80 idempotency burst surviving live `kubectl delete
+    pod --force` of 2 workers + 1 broker with 100% ledger conservation,
+    NetworkPolicy + FORWARD blackhole self-fence at +2,357 ms 6,241 ms before
+    cross-node takeover, zero-downtime `RollingUpdate` v1→v2 30+30, and MCP PG
+    K8s Job approval + `.sleep()` guard).
+- **PostgreSQL 19 (`19.0`) support**: Added `postgres:19.0-alpine` across CI
+  matrix (`19.0`, `18.6`, `17.x`, `16.x`), SDK conformance (`sdk.yml`,
+  `scripts/sdk-sandbox-postgres.ts`), compose/examples, tests, and docs (`16–19`).
+- **3D Isometric Workflow Docs & Homepage Showcase**: Created `workflow-iso.css`,
+  `WorkflowIsoFrame.astro`, and 7 interactive 3D isometric SVG diagrams under
+  `docs/src/components/workflow/`; rewrote all 7 `/guide/workflow/*` guides from
+  `.md` → `.mdx` (keeping `agent-sdks.md` untouched, 0 em dashes); added
+  `HomeWorkflowBanner.astro` + `home-workflow.css` at top of homepage linking to
+  all 7 guides; updated `test/core-e2e/contracts/workflow-contract.ts` for all 7
+  new public `Engine`/`Workflow` methods (`647/647`).
+- **Final Gates (gated tree `f6016f41`)**: `typecheck` (924 + 2,233), `format:check`
+  (2,443), `check:client-parity` (0 diffs), `sdk/typescript check`, `check:docs-data`,
+  `generate-release-posts --check`, `docs build` (393 pages, 920 HTML, 0 warnings),
+  `test:model` (12/12, 102,715 expect()), `test:postgres` PG 19.0 (604/604, 1 skip),
+  `test:sandbox` PASS (`unit 12122/0/437`, `tcp 553/0`, `embedded 349/0`, 0 anomalies;
+  `artifacts/test-sandbox/2026-12-02T01-18-52.992Z/summary.md`), `test:sandbox:sdk`
+  PASS across all 6 SDKs on SQLite + PG 19.0 + Bun 1.4.5 (0 anomalies;
+  `artifacts/test-sandbox-sdk/2026-12-02T01-26-23.628Z/summary.md`).
+
+### 2026-12-02 — Workflow production readiness, PG journal cursor index (#199), Bun 1.4.5 (`workflow-production-readiness-and-pg-journal`)
+
+- Marked `workflow-postgres-storage` (`issue: 196`, commit `528ea49b`, PR #198
+  CI run `46398251671` GREEN 26/26) `done` and opened
+  `workflow-production-readiness-and-pg-journal` (`issue: 199`) on branch
+  `workflow-postgres-engine`.
+- **Issue #199**: Added `test/repro-postgres-issue-199-journal-cursor-index.test.ts`
+  (RED on Postgres 18.7: `Seq Scan` + `Hash Join`, 449 shared blocks), added
+  `AND journal.commit_seq >= ${cursor.commitSeq}` in
+  `src/infrastructure/persistence/postgres/eventJournal.ts`, verified GREEN
+  (`Index Only Scan using bunqueue_event_commits_replay_idx`, 6–86 shared blocks,
+  0.01–0.05 ms, `GENERIC_PLAN` verified, 40/40 across neighbouring PG suites).
+- **Bun 1.4.5**: Updated all 20 active `1.4.4` pins across CI workflows,
+  Dockerfiles, compose examples, `test/repro-release-sdk-gate.test.ts`, and
+  contributor/deployment guides to `1.4.5`.
+- **Workflow Engine production-readiness Waves 1–3**:
+  - Wave 1: Schema v2 (SQLite + advisory-locked PostgreSQL v1→v2 migration with
+    transactional backfill) adding `needs_rollback`, `idempotency_key`,
+    `definition_hash`, and O(active) partial indexes; idempotent `start()` +
+    execution-wide `timeoutMs` deadlines; `waitForCompletion()`.
+  - Wave 2: `NonRetryableError`, `backoff`, `retryIf`, deterministic
+    `inputSchema` fail-fast; `cancel()` + `'cancelled'` state +
+    `'workflow:cancelled'` event; cooperative `AbortSignal` propagation across
+    all node types (steps, parallel, branch, loops, `forEach`, `map`,
+    sub-workflows) on local `cancel()`, PostgreSQL lease loss, and sustained
+    network partition past lease expiry; prompt parent failure when a child
+    sub-workflow is cancelled; durable `.sleep()` / `.sleepUntil()` timers.
+  - Wave 3: `PostgresRecoverySweeper` auto-recovery of orphaned running runs and
+    interrupted compensations; `autoStart: false`; multi-version rolling deploy
+    `register(wf, { legacy: true })`; periodic `retention`; `getHealth()`,
+    `getStats()`, `getStatsAsync()`; MCP PostgreSQL workflow support
+    (`BUNQUEUE_MCP_WORKFLOW_POSTGRES_URL`, `BUNQUEUE_MCP_WORKFLOW_POSTGRES_NAMESPACE`,
+    fail-closed without DDL, sleep-aware signalling).
+- Split all runtime modules cleanly so every `src/**/*.{ts,tsx}` file stays
+  `<= 300` lines (`test/source-architecture.test.ts` 4/4 PASS). Updated
+  `/docs`, public guides, and `[Unreleased]` changelog. Running full mandatory
+  gates and Skeptic review prior to user-authorized commit/push.
+
+### 2026-11-30 — PostgreSQL multi-pod storage for Workflow Engine (`workflow-postgres-storage`, #196)
+
+- Merged PR #197 (`tla-formal-hardening`, `39f29c4b`), verified `main` CI run
+  [46338760184](https://github.com/egeominotti/bunqueue/actions/runs/46338760184)
+  attempt 1 GREEN (27/27), closed `tla-formal-hardening` and
+  `custom-id-cache-eviction-live-reuse` to `done`, and recorded the 4 unrelated
+  pre-existing Unit Tests flakes from run `46333531918` attempts 1–4 as
+  `not-started` items (`agent-skills-evals-cancellation-ci-flake`,
+  `chaos-crash-recovery-port-flake`, `mcp-http-transport-timeout-flake`,
+  `worker-close-heartbeat-running-error-flake`).
+- Provisioned Proxmox Debian 13 `amd64` VM 101 (`bunqueue-workflow-pg`,
+  `10.30.0.51`, 8 vCPU, 16 GiB RAM, Bun `1.4.4`, PostgreSQL `17.12`) for real
+  Linux + PostgreSQL testing.
+- Designed and implemented PostgreSQL 16–18 multi-pod storage and coordination
+  for `bunqueue/workflow` (GitHub issue #196) on branch
+  `workflow-postgres-engine`:
+  - Added `WorkflowStoreBackend` + `SqliteWorkflowStoreAdapter` (`storeBackend.ts`),
+    keeping `WorkflowStore` and all synchronous SQLite APIs 100% backwards
+    compatible (including prototype-wrapping tests and sync `abandonCompensation`
+    fast path).
+  - Added `EngineOptions.postgres` (`string | WorkflowPostgresOptions`),
+    `ready()`, `getExecutionAsync()`, `listExecutionsAsync()`, `cleanupAsync()`,
+    `archiveAsync()`, and `getArchivedCountAsync()`.
+  - Added native `Bun.SQL` PostgreSQL modules (`postgresConfig.ts`,
+    `postgresSchema.ts`, `postgresCodec.ts`, `postgresQueries.ts`,
+    `postgresSignals.ts`, `postgresLeases.ts`, `postgresLeaseSql.ts`,
+    `postgresMaintenance.ts`, `postgresStore.ts`, `postgresWaitSweeper.ts`) and
+    `executorRegistry.ts`, keeping every `src/` file `<= 297` lines.
+  - Updated Core Public API E2E contract (`test/core-e2e/contracts/workflow-contract.ts`),
+    added `test/workflow-postgres-config.test.ts` (6 tests),
+    `test/postgres-workflow-engine.test.ts` (14 real multi-pod + multi-broker
+    PostgreSQL tests), and `test/repro-model-workflow-pivot-atomic-fail.test.ts`,
+    updated internal docs (`workflow-engine.md`, `data-model.md`,
+    `architecture.md`), public guides (`guide/workflow/api.md`,
+    `guide/workflow/durability.md`), and `[Unreleased]` changelog.
+- Skeptic rounds 1–3 (`FAIL` -> `CONDITIONAL` -> `CONDITIONAL`) and
+  `test:model` seed `756118303` remediations:
+  - Fenced all recovery updates (`wakeWaiting`, `updateIfUnleased`), removed
+    the `state = 'waiting'` lease exemption from `listRecoverablePostgresExecutions`,
+    and caught `isWorkflowLeaseLost` in `recoverExecutionCompensation` so a
+    remotely stolen compensation lease neither aborts `recover()` batches nor
+    strands a forward parent adopting a compensating child.
+  - Reloaded authoritative row after acquiring compensation lease in
+    `runCompensation`, rejected live rows in `acquireCompensationClaim`, bound
+    legacy `definitionHash` under the compensation claim, handled isolated
+    child `WorkflowLeaseLostError` inside `unwindChild`, and threw directly on
+    `not-compensatable` in `abandonParkedCompensationAsync`.
+  - Computed `now` / `leaseUntil` / `nextRecheckAt` inside `runWorkflowPgTx`
+    after `SELECT ... FOR UPDATE` lock acquisition (`postgresLeases.ts`,
+    `postgresSignals.ts`), serialized per-node lease writes (`writeTail`),
+    deferred `released = true` until fenced write succeeds or loses lease,
+    restored `exec` cursor/state on `advanceAndRelease` throw, and restricted
+    `failReleasedExecution` to `lease_token IS NULL` and `updated_at =
+    advancedUpdatedAt`.
+  - Made `LostStoreCompensationClaim.settled` lazy, tracked `pendingWaiters`
+    for clean resolution on `close()`, and added backoff on transient SQL
+    errors.
+  - Guarded `restoreWaiting` with `lease_token IS NULL`, rejected any unexpired
+    lease in `acquireNodeClaim`, added finite `maxAgeMs` validation and
+    1,000-row keyset cursor batching in `postgresMaintenance.ts`, cleaned up
+    `Engine` constructor resources on throw, guarded `processStep`
+    (`ensureReady`/`acquireNodeClaim`/`runNode`) interruption stand-down and
+    `WaitExpiryCompensationError`, broke `PostgresWaitSweeper` batch on broker
+    outage, added `executor.ts` sync guards and schema v1 fast-path, fixed
+    `bunqueue:workflow:6:schema` lock name and shifted line pins in internal
+    docs, and fixed model seed `756118303` (atomic
+    `rollbackStatus='not-applicable'` for zero-eligible/post-pivot failures +
+    zero-yield SQLite sync path).
+- Validation on gated tree `ada41c21eb62af1853f10980084854cf2af53c35`:
+  `bun run format:check` clean (2,419 files), `bun run typecheck` clean
+  (908 + 2,209 files), `sdk/typescript check` clean (107 formatted, 548 + 50
+  files), `bun run check:client-parity` 0 diffs (client 91, workflow 40),
+  `test/source-architecture.test.ts` 4/4 (all `src/` files `<= 297` lines),
+  `test/postgres-runner-coverage.test.ts` 5/5, `bun run check:docs-data` OK,
+  `generate-release-posts.ts --check` OK (260 posts), `bun run test:model`
+  12/12 (98,824 `expect()`), Proxmox VM 101 (`PostgreSQL 17.12`):
+  `test/postgres-workflow-engine.test.ts` 3/3 runs 42/42 PASS + full 128-file
+  `bun run test:postgres` 592/592 (1 opt-in soak skip, 12,975 `expect()`), and
+  `bun run test:sandbox` PASS in 6.93 min (`unit 12096/0/425`, `430,896
+  expect()`; `tcp 553/0/0`; `embedded 349/0/0`; 0 anomalies;
+  `artifacts/test-sandbox/2026-11-30T05-23-16.953Z/summary.md`).
 
 ### 2026-11-30 — Five-wave TLA+ protocol hardening (`tla-formal-hardening`)
 

@@ -4,8 +4,9 @@
 
 import type { StepDefinition, StepRecord, Execution, LoopDefinition } from './types';
 import type { WorkflowEmitter } from './emitter';
-import { assertWorkflowActive, isWorkflowExecutionClosed } from './executionFence';
+import { assertWorkflowActive } from './executionFence';
 import { executeStepWithRetry, buildContext, type StepHooks } from './runner';
+import { isWorkflowExecutionInterrupted, type ExecutionUpdateFn } from './storeBackend';
 import { loopDecisionKey, resolveDecision } from './workflowDecisions';
 
 export { executeMap } from './mapRunner';
@@ -67,7 +68,8 @@ async function runIteration(
     // Restore the base name so the loop condition and downstream steps see this
     // iteration's result without the body running a second time.
     exec.steps[step.name] = { ...already };
-    updateFn(exec);
+    await updateFn(exec);
+    assertActive();
     return;
   }
   if (already !== undefined) {
@@ -75,13 +77,13 @@ async function runIteration(
   }
 
   let mirroredSource: StepRecord | undefined;
-  const mirrorUpdate = (e: Execution): void => {
+  const mirrorUpdate: ExecutionUpdateFn = (e: Execution) => {
     const rec = e.steps[step.name];
     if (rec && (rec.occurrence ?? 0) === iteration) {
       e.steps[indexed] = { ...rec };
       mirroredSource = rec;
     }
-    updateFn(e);
+    return updateFn(e);
   };
 
   let thrown: unknown;
@@ -91,12 +93,12 @@ async function runIteration(
       step,
       buildContext(exec),
       exec,
-      { emitter, updateFn: mirrorUpdate, assertActive },
+      { emitter, updateFn: mirrorUpdate, assertActive, abortSignal: hooks.abortSignal },
       iteration
     );
     assertActive();
   } catch (error) {
-    if (isWorkflowExecutionClosed(error)) throw error;
+    if (isWorkflowExecutionInterrupted(error)) throw error;
     assertActive();
     // Caught rather than left to a `finally`, because the mirror write below must not be
     // able to REPLACE this error. An exception thrown from a `finally` supersedes the one
@@ -138,9 +140,10 @@ async function runIteration(
       // iteration whose record never reached disk is one whose reversal runs again.
       exec.steps[indexed] = { ...record };
       try {
-        updateFn(exec);
+        await updateFn(exec);
+        assertActive();
       } catch (writeError) {
-        if (isWorkflowExecutionClosed(writeError)) throw writeError;
+        if (isWorkflowExecutionInterrupted(writeError)) throw writeError;
         if (!threw) throw writeError;
       }
     }
@@ -154,8 +157,9 @@ export async function executeDoUntil(
   def: LoopDefinition,
   exec: Execution,
   emitter: WorkflowEmitter | null,
-  updateFn: (exec: Execution) => void,
-  assertActive: () => void = assertWorkflowActive
+  updateFn: ExecutionUpdateFn,
+  assertActive: () => void = assertWorkflowActive,
+  abortSignal?: AbortSignal
 ): Promise<void> {
   assertActive();
   let iteration = 0;
@@ -167,7 +171,7 @@ export async function executeDoUntil(
       throw new Error(`doUntil exceeded maxIterations (${def.maxIterations})`);
     }
     for (const step of def.steps) {
-      await runIteration(step, exec, iteration, { emitter, updateFn, assertActive });
+      await runIteration(step, exec, iteration, { emitter, updateFn, assertActive, abortSignal });
       assertActive();
     }
     iteration++;
@@ -191,8 +195,9 @@ export async function executeDoWhile(
   def: LoopDefinition,
   exec: Execution,
   emitter: WorkflowEmitter | null,
-  updateFn: (exec: Execution) => void,
-  assertActive: () => void = assertWorkflowActive
+  updateFn: ExecutionUpdateFn,
+  assertActive: () => void = assertWorkflowActive,
+  abortSignal?: AbortSignal
 ): Promise<void> {
   assertActive();
   for (let iteration = 0; ; iteration++) {
@@ -214,7 +219,7 @@ export async function executeDoWhile(
       throw new Error(`doWhile exceeded maxIterations (${def.maxIterations})`);
     }
     for (const step of def.steps) {
-      await runIteration(step, exec, iteration, { emitter, updateFn, assertActive });
+      await runIteration(step, exec, iteration, { emitter, updateFn, assertActive, abortSignal });
       assertActive();
     }
   }

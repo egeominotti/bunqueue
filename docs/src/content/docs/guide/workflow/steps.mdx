@@ -1,0 +1,206 @@
+---
+title: "Steps & Control Flow"
+description: "Step context, custom exponential backoff, NonRetryableError, schema validation, branching, parallel fan-out, memoised loops, and durable sleep() / sleepUntil() timers."
+head:
+  - tag: meta
+    attrs:
+      property: og:image
+      content: https://bunqueue.dev/og/guide/workflow/steps.png
+  - tag: meta
+    attrs:
+      name: keywords
+      content: "workflow steps typescript, step retry backoff, NonRetryableError, durable sleep, branching workflow, parallel steps, doUntil, doWhile, forEach, zod step validation"
+---
+
+import WorkflowIsoControlFlow from '@components/workflow/WorkflowIsoControlFlow.astro';
+
+<div class="bq-wrap bq-hero">
+  <span class="bq-eyebrow">guide · workflow engine</span>
+  <h1 class="bq-hero-h1 bq-bench-h1">The shapes a <em>process</em> can take.</h1>
+  <p class="bq-hero-sub">Typed steps, selective retries, branching, concurrent fan-out, memoised loops, and durable timers. Every control-flow decision is journaled before side effects run so restarts skip completed work cleanly.</p>
+</div>
+
+<WorkflowIsoControlFlow />
+
+## Step context
+
+Every step and compensation handler receives one context object:
+
+| Property | Type | Description |
+|---|---|---|
+| `ctx.input` | `TInput` | Input passed to `engine.start()` (or coerced by the step's `inputSchema`) |
+| `ctx.steps` | `TSteps` | Completed step results keyed by step name, accumulated automatically by TypeScript |
+| `ctx.signals` | `Record<string, unknown>` | Payloads delivered by `engine.signal()` |
+| `ctx.executionId` | `string` | Unique run identifier (`wf_...` or caller `StartOptions.executionId`) |
+| `ctx.signal` | `AbortSignal \| undefined` | Step and compensation attempts: aborted on step timeout, `engine.cancel()`, or PostgreSQL lease loss / blackhole expiry |
+| `ctx.idempotencyKey` | `string \| undefined` | Step and compensation attempts: invariant effect key (`run:step#occurrence:direction`) |
+| `ctx.forwardIdempotencyKey` | `string \| undefined` | Compensation handlers only: the forward step's idempotency key for provider reconciliation |
+
+Use `ctx.steps['step-name']` for hyphenated step names. Branch conditions, loop conditions, `forEach` extractors, `sleepUntil` resolvers, `subWorkflow` input mappers, and `map` transforms receive the durable data fields (`input`, `steps`, `signals`, `executionId`) and do not receive per-attempt provider keys.
+
+## Retries, custom backoff, and `NonRetryableError`
+
+```typescript
+import { Workflow, NonRetryableError } from 'bunqueue/workflow';
+
+const flow = new Workflow<{ url: string }>('webhook-sync')
+  .step('deliver', async (ctx) => {
+    const res = await fetch(ctx.input.url, {
+      method: 'POST',
+      signal: ctx.signal,
+      headers: { 'Idempotency-Key': ctx.idempotencyKey ?? '' },
+    });
+
+    // Permanent 4xx errors should never burn remaining attempts.
+    if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+      throw new NonRetryableError(`Rejected with HTTP ${res.status}`);
+    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  }, {
+    retry: 5,        // total attempts (default: 3; 1 = no retries)
+    timeout: 10_000, // per-attempt timeout in ms (default: 30_000; 0 = unbounded forward)
+    backoff: { baseMs: 250, maxMs: 15_000, jitter: true }, // or a fixed ms number
+    retryIf: (err, attempt) => attempt < 5 && !err.message.includes('FATAL'),
+  });
+```
+
+- **Default backoff**: `min(500ms × 2^(attempt - 1), 30_000ms)` plus up to 50% jitter. Pass a number (`backoff: 1000`) to set `baseMs` directly, or a `RetryBackoffOptions` object (`{ baseMs?, maxMs?, jitter? }`).
+- **Fail fast**: throwing `NonRetryableError` or returning `false` from `retryIf(error, attempt)` stops retries immediately and starts saga compensation.
+- **Cumulative retry budget**: persisted `attempts` survive restarts. If a pod crashes after attempt 2 of 3, recovery resumes at attempt 3 instead of granting a fresh budget.
+
+:::caution[Cooperative cancellation via `ctx.signal`]
+`ctx.signal` aborts when a step's `timeout` expires, when `engine.cancel()` is called, when a PostgreSQL pod loses its node lease to another replica, or when the local lease-expiry watchdog trips during a TCP blackhole. Always wire `ctx.signal` into `fetch`, database clients, and cancellable loops. Because JavaScript cannot forcibly preempt an uncooperative function, external side effects still require idempotency keys.
+:::
+
+## Schema validation
+
+Any schema library exposing `.parse()` works with zero runtime dependencies (Zod, Valibot, ArkType, or a custom parser):
+
+```typescript
+import { z } from 'zod';
+
+.step('charge', async (ctx) => ({ transactionId: 'tx_123', charged: ctx.input.amount }), {
+  inputSchema: z.object({ orderId: z.string(), amount: z.number().positive() }),
+  outputSchema: z.object({ transactionId: z.string(), charged: z.number() }),
+})
+```
+
+- **Coercion is preserved**: `.default()`, `.transform()`, and `z.coerce.date()` pass the parsed value forward. A validator that returns `undefined` keeps the original value.
+- **`inputSchema` fails fast on attempt 1**: because `ctx.input` is immutable for that step, an input validation error is deterministic and never burns retries. Coercion from `inputSchema` is scoped to that step only.
+- **`outputSchema` follows the step's retry policy**: its coerced output is persisted in the step record and read by downstream steps and compensation handlers. Validation failures record `Input validation failed for "<step>": ...` or `Output validation failed for "<step>": ...` in `exec.failureReason`.
+
+## Durable `.sleep()` and `.sleepUntil()`
+
+Pause a workflow for seconds, hours, or months without holding a worker concurrency slot or a PostgreSQL lease:
+
+```typescript
+const trialFlow = new Workflow<{ userId: string; reminderAt: string }>('trial-onboarding')
+  .step('send-welcome', async (ctx) => sendEmail(ctx.input.userId, 'welcome'))
+  .sleep('wait-3-days', 3 * 24 * 60 * 60 * 1000)
+  .step('send-tips', async (ctx) => sendEmail(ctx.input.userId, 'tips'))
+  .sleepUntil('wait-trial-end', (ctx) => new Date(ctx.input.reminderAt))
+  .step('send-upgrade', async (ctx) => sendEmail(ctx.input.userId, 'upgrade'));
+```
+
+- Both methods park the execution in `state: 'waiting'` with `wakeAt` persisted on the step record (and indexed in `wait_deadline_at` on PostgreSQL).
+- When the wake time arrives, the step completes with `{ sleptMs, wakeAt }` (`SleepResult`) and advances to the next node.
+- **Pod-death safe**: on PostgreSQL, `PostgresWaitSweeper` claims due sleeps via `FOR UPDATE SKIP LOCKED` on any surviving pod. On SQLite, `engine.recover()` re-arms remaining sleep durations on startup.
+- **Safe past 24.8 days**: long sleeps automatically chunk timers so JavaScript's 32-bit `setTimeout` limit never wraps around.
+- **Signals never hijack a sleep**: `sleep()` and `sleepUntil()` are timer nodes, not `waitFor()` gates; external signals (including MCP workflow tools) cannot prematurely wake a sleeping execution.
+- `sleepUntil()` accepts a `Date`, an epoch millisecond number, or a `(ctx) => Date | number` resolver whose computed timestamp is journaled so crash recovery never recomputes a moving target.
+
+## Branching
+
+Return a string from `.branch()`; only the matching `.path()` runs, and steps after the branch block always run:
+
+```typescript
+const flow = new Workflow<{ tier: string }>('support-ticket')
+  .step('classify', async (ctx) => ({ priority: await scoreTicket(ctx.input) }))
+  .branch((ctx) => ctx.steps.classify.priority)
+  .path('high', (w) =>
+    w.step('assign-senior', async () => ({ assignedTo: await roster.senior() }))
+  )
+  .path('low', (w) =>
+    w.step('auto-reply', async (ctx) => {
+      await mailer.sendTemplate('auto-reply', ctx.input);
+      return { assignedTo: 'bot' };
+    })
+  )
+  .step('log-ticket', async () => ({ logged: true }));
+```
+
+The selected path is persisted in `execution.decisions` before any path effect runs, so recovery never re-evaluates a non-deterministic branch condition. Returning an undeclared path fails explicitly, and declaring duplicate path names throws at build time.
+
+:::caution[Inline blocks accept `.step()` nodes only]
+`.path()`, `.parallel()`, `.doUntil()`, and `.doWhile()` execute inline inside one node job and reject non-step nodes (such as `waitFor`, `sleep`, or nested `branch`) at build time rather than silently dropping them. Compose richer sub-graphs with [`.subWorkflow()`](/guide/workflow/rollback/#nested-workflows).
+:::
+
+## Parallel steps
+
+Steps declared inside `.parallel()` run concurrently and settle before the workflow advances:
+
+```typescript
+.parallel((w) => w
+  .step('fetch-orders', async (ctx) => db.orders.findByUser(ctx.input.userId, { signal: ctx.signal }))
+  .step('fetch-preferences', async (ctx) => db.preferences.get(ctx.input.userId, { signal: ctx.signal }))
+)
+.step('merge', async (ctx) => ({
+  orders: ctx.steps['fetch-orders'],
+  prefs: ctx.steps['fetch-preferences'],
+}))
+```
+
+If one or more parallel siblings fail, the engine waits for all in-flight siblings to settle, combines every error into an `AggregateError` (recorded in `failureReason` as `2 failures: ...`), and unwinds all eligible siblings in reverse builder start order. Waiting for siblings prevents a late step from completing after rollback has already begun.
+
+## Loops and transforms
+
+| Method | Behavior |
+|---|---|
+| `.doUntil(condition, builder, { maxIterations? })` | Runs the body, then evaluates `condition(ctx, iteration)`. Always runs at least once (default cap: `100`). |
+| `.doWhile(condition, builder, { maxIterations? })` | Evaluates `condition(ctx, iteration)` first. May run zero times (default cap: `100`). |
+| `.forEach(itemsFn, name, handler, options?)` | Runs `handler` sequentially once per array element with `ctx.steps.__item` and `ctx.steps.__index` (default cap: `1000`). Accepts full `StepOptions`. |
+| `.map(name, fn)` | Pure sync or async transform of prior step outputs. Persists `running` / `completed` / `failed` records and emits step events; no retry or timeout. |
+
+```typescript
+// Poll until a deploy is ready, at most 60 checks
+.doUntil(
+  (ctx) => (ctx.steps.check as { ready: boolean })?.ready === true,
+  (w) => w.step('check', async (ctx) => ({ ready: await deploy.isReady({ signal: ctx.signal }) })),
+  { maxIterations: 60 },
+)
+
+// One idempotent notification per user
+.forEach(
+  (ctx) => (ctx.input as { userIds: string[] }).userIds,
+  'notify',
+  async (ctx) => {
+    const userId = ctx.steps.__item as string;
+    await sendNotification(userId, { idempotencyKey: ctx.idempotencyKey, signal: ctx.signal });
+    return { notified: userId };
+  },
+  { retry: 3 },
+)
+```
+
+### Memoised per-iteration history
+
+Every loop turn persists its own indexed record (`notify:0`, `notify:1`, `notify:2`), while the bare name (`notify`) always resolves to the latest turn for downstream steps. Loop bodies can read their full history from `ctx.steps`, and a crash mid-loop resumes at the interrupted iteration without re-executing earlier turns:
+
+```typescript
+.doUntil(
+  (_ctx, iteration) => iteration >= 5,
+  (w) => w.step('turn', async (ctx) => {
+    const history = [];
+    for (let i = 0; ctx.steps[`turn:${i}`]; i++) history.push(ctx.steps[`turn:${i}`]);
+    return await runAgentTurn(history, { signal: ctx.signal });
+  }),
+)
+```
+
+### Build-time and runtime bounds
+
+- `forEach` requires its extractor to return a real `Array.isArray()` value (preventing strings or array-like values from iterating character by character) and throws if length exceeds `maxIterations`.
+- `doUntil` and `doWhile` require boolean returns from `condition` and fail the execution (triggering rollback) if `maxIterations` is exceeded.
+- All numeric bounds (`retry`, `timeout`, `maxIterations`, `sleep`, `subWorkflow` options) are validated when declared, so invalid configurations throw at startup before creating any execution row.
+- Step names colliding with a loop's `name:index` namespace or reserved `__` / `sub:` prefixes are rejected at `register()`.

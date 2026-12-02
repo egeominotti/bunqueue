@@ -59,6 +59,38 @@ export interface SchemaLike {
   parse(data: unknown): unknown;
 }
 
+/** Configurable exponential retry backoff for a step. */
+export interface RetryBackoffOptions {
+  /** Base delay in ms before exponential scaling (default: 500). */
+  baseMs?: number;
+  /** Maximum delay cap in ms (default: 30_000). */
+  maxMs?: number;
+  /** Add random jitter (0..+50% of computed delay; default: true). */
+  jitter?: boolean;
+}
+
+/** Result stored under a completed `.sleep()` or `.sleepUntil()` step record. */
+export interface SleepResult {
+  readonly sleptMs: number;
+  readonly wakeAt: number;
+}
+
+/** Resolver computing the wake timestamp for `.sleepUntil()`. */
+export type SleepUntilResolver<
+  TInput = unknown,
+  TSteps extends Record<string, unknown> = Record<string, unknown>,
+> = (ctx: StepContext<TInput, TSteps>) => Date | number;
+
+/** Options for Engine.register(). */
+export interface RegisterOptions {
+  /**
+   * Register a previous workflow revision so in-flight executions created by that
+   * revision can finish and compensate cleanly during rolling deployments without
+   * replacing the primary definition used for new start() calls.
+   */
+  legacy?: boolean;
+}
+
 /**
  * Options for a single step.
  *
@@ -81,6 +113,10 @@ export interface StepOptions<
 > {
   retry?: number;
   timeout?: number;
+  /** Custom retry backoff delay in ms (base) or full backoff options. */
+  backoff?: number | RetryBackoffOptions;
+  /** Optional predicate deciding whether a failed attempt should retry (return false to fail fast). */
+  retryIf?: (error: Error, attempt: number) => boolean;
 
   /**
    * A METHOD taking a permissively-typed context, and every part of that is load
@@ -124,6 +160,8 @@ export interface StepDefinition {
   compensate?: CompensateHandler;
   retry: number;
   timeout: number;
+  backoff?: number | RetryBackoffOptions;
+  retryIf?: (error: Error, attempt: number) => boolean;
   inputSchema?: SchemaLike;
   outputSchema?: SchemaLike;
 }
@@ -214,4 +252,6 @@ export type WorkflowNode =
   | { type: 'doWhile'; def: LoopDefinition }
   | { type: 'forEach'; def: ForEachDefinition }
   | { type: 'map'; def: MapDefinition }
+  | { type: 'sleep'; name: string; durationMs: number }
+  | { type: 'sleepUntil'; name: string; target: SleepUntilResolver<any, any> }
   | { type: 'pivot' };

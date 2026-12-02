@@ -9,6 +9,7 @@ import { Code } from '@astrojs/starlight/components';
 import { getCollection } from 'astro:content';
 import { EMBEDDED_RUNTIME, FIRST_JOB_OUTPUT, firstJobRuntime } from '../../data/firstJob';
 import HomeSetupMatrix from './HomeSetupMatrix.astro';
+import HomeWorkflowBanner from './HomeWorkflowBanner.astro';
 
 const releases = await getCollection('docs', (e) => /^blog\/bunqueue-v\d+-\d+-\d+$/.test(e.id));
 const versionOf = (id: string) => id.replace('blog/bunqueue-v', '').split('-').map(Number);
@@ -61,6 +62,9 @@ const heroTabs = [
             <span class="home-announce-tag">New</span> {latestRelease.data.title} is out <span aria-hidden="true">→</span>
           </a>
         )}
+        <a class="home-announce" href="#workflow-engine">
+          <span class="home-announce-tag">Workflows</span> Durable sagas on SQLite &amp; PG 16–19 <span aria-hidden="true">→</span>
+        </a>
       </div>
 
       <h1 id="home-title">
@@ -70,7 +74,7 @@ const heroTabs = [
 
       <p class="home-hero-sub">
         Run embedded inside a Bun app (in-memory or SQLite), or deploy the standalone server with
-        SQLite or PostgreSQL 16–18 and connect from Node.js, Deno, Python, PHP, Go, Rust, or Elixir.
+        SQLite or PostgreSQL 16–19 and connect from Node.js, Deno, Python, PHP, Go, Rust, or Elixir.
       </p>
 
       <div class="home-install-bar" data-hero-install-wrap>
@@ -142,6 +146,8 @@ const heroTabs = [
     </div>
   </div>
 </section>
+
+<HomeWorkflowBanner />
 
 <HomeSetupMatrix />
 

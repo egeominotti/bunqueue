@@ -30,7 +30,7 @@
 import type { Database } from 'bun:sqlite';
 import { isLive } from './admission';
 import { pack, unpack } from './storeCodec';
-import { packExecutionMeta } from './storeExecutionCodec';
+import { executionNeedsRollback, packExecutionMeta } from './storeExecutionCodec';
 import { hasSignal } from './storeSignals';
 import type { Execution } from './types';
 import { clock } from './clock';
@@ -56,7 +56,8 @@ export class WaitExpiry {
     // rather than a write that is only safe because of the code around it.
     this.fail = db.prepare(
       `UPDATE workflow_executions
-       SET state = 'failed', steps = ?, resolved_steps = ?, updated_at = ?, meta = ?
+       SET state = 'failed', steps = ?, resolved_steps = ?, updated_at = ?, meta = ?,
+           needs_rollback = ?
        WHERE id = ? AND state IN ('running', 'waiting') AND current_node_index = ?`
     );
   }
@@ -88,6 +89,7 @@ export class WaitExpiry {
         failed.resolvedSteps ? pack(failed.resolvedSteps) : null,
         failed.updatedAt,
         packExecutionMeta(failed),
+        executionNeedsRollback(failed) ? 1 : 0,
         failed.id,
         nodeIndex
       ) as { changes: number };

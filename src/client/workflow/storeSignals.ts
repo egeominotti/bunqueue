@@ -67,6 +67,16 @@ export function hasSignal(signals: Record<string, unknown>, event: string): bool
   return Object.hasOwn(signals, event);
 }
 
+/** True when a parked execution's steps blob carries an active durable `.sleep()` timer. */
+export function hasActiveSleep(stepsBlob: Uint8Array | null | undefined): boolean {
+  const steps = unpack(stepsBlob) as Execution['steps'] | null;
+  if (!steps || typeof steps !== 'object') return false;
+  for (const record of Object.values(steps)) {
+    if (record?.status === 'running' && record.wakeAt !== undefined) return true;
+  }
+  return false;
+}
+
 export class SignalCoordinator {
   private readonly read: ReturnType<Database['prepare']>;
   private readonly write: ReturnType<Database['prepare']>;
@@ -79,7 +89,7 @@ export class SignalCoordinator {
 
   constructor(private readonly db: Database) {
     this.read = db.prepare(
-      `SELECT workflow_name, state, current_node_index, signals FROM workflow_executions WHERE id = ?`
+      `SELECT workflow_name, state, current_node_index, signals, steps, definition_hash FROM workflow_executions WHERE id = ?`
     );
     this.write = db.prepare(
       `UPDATE workflow_executions SET signals = ?, updated_at = ? WHERE id = ?`
@@ -117,7 +127,11 @@ export class SignalCoordinator {
     id: string,
     event: string,
     payload: unknown,
-    shouldResume?: (workflowName: string, currentNodeIndex: number) => boolean
+    shouldResume?: (
+      workflowName: string,
+      currentNodeIndex: number,
+      definitionHash?: string
+    ) => boolean
   ): SignalOutcome {
     const tx = this.db.transaction((): SignalOutcome => {
       const row = this.read.get(id) as Record<string, unknown> | null;
@@ -138,7 +152,12 @@ export class SignalCoordinator {
 
       const workflowName = row.workflow_name as string;
       const currentNodeIndex = row.current_node_index as number;
-      const canResume = !shouldResume || shouldResume(workflowName, currentNodeIndex);
+      const definitionHash =
+        typeof row.definition_hash === 'string' ? row.definition_hash : undefined;
+      const canResume =
+        state === 'waiting' &&
+        !hasActiveSleep(row.steps as Uint8Array | null) &&
+        (!shouldResume || shouldResume(workflowName, currentNodeIndex, definitionHash));
       const claimed = canResume
         ? (this.claimResume.run(now, id) as { changes: number })
         : { changes: 0 };
@@ -200,6 +219,20 @@ export class SignalCoordinator {
     });
     // Serialize the signal check with record(): a deferred transaction can let both
     // sides read first and then surface SQLITE_BUSY while upgrading their locks.
+    return tx.immediate();
+  }
+
+  /** Park a running execution at a durable sleep node without checking signals. */
+  parkSleep(id: string, options: { nodeIndex: number; steps: Execution['steps'] }): boolean {
+    const tx = this.db.transaction((): boolean => {
+      const row = this.read.get(id) as Record<string, unknown> | null;
+      if (!row) return false;
+      const state = row.state as string;
+      if (state !== 'running' && state !== 'waiting') return false;
+      if (row.current_node_index !== options.nodeIndex) return false;
+      const claimed = this.runClaimPark(id, clock().now(), options);
+      return claimed.changes === 1;
+    });
     return tx.immediate();
   }
 

@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 ARG VARIANT=alpine
-FROM --platform=$BUILDPLATFORM oven/bun:1.4.4 AS builder
+FROM --platform=$BUILDPLATFORM oven/bun:1.4.5 AS builder
 ARG TARGETARCH
 ARG VARIANT
 WORKDIR /app

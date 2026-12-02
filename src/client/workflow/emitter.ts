@@ -75,6 +75,7 @@ export class WorkflowEmitter {
       | 'workflow:started'
       | 'workflow:completed'
       | 'workflow:failed'
+      | 'workflow:cancelled'
       | 'workflow:compensating'
       | 'workflow:waiting',
     executionId: string,

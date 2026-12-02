@@ -92,6 +92,10 @@ export async function runWorkflowContract(mode: CoreE2eMode): Promise<CoverageTr
       }))
     );
     tracker.call('Workflow', 'waitFor', () => workflow.waitFor('approval', { timeout: 20_000 }));
+    tracker.call('Workflow', 'sleep', () => workflow.sleep('nap', 15));
+    tracker.call('Workflow', 'sleepUntil', () =>
+      workflow.sleepUntil('nap-until', () => Date.now() + 15)
+    );
     tracker.call('Workflow', 'pivot', () => workflow.pivot());
     workflow.step('finish', (ctx) => ({ approved: ctx.signals.approval }));
     const stepNames = tracker.call('Workflow', 'getStepNames', () => workflow.getStepNames());
@@ -111,6 +115,7 @@ export async function runWorkflowContract(mode: CoreE2eMode): Promise<CoverageTr
 
     tracker.call('Engine', 'register', () => engine.register(child));
     engine.register(workflow);
+    await tracker.invoke('Engine', 'ready', () => engine.ready());
     const typedEvents: string[] = [];
     const anyEvents: string[] = [];
     const typedListener = (event: { type: string }): void => {
@@ -137,12 +142,27 @@ export async function runWorkflowContract(mode: CoreE2eMode): Promise<CoverageTr
     await tracker.invoke('Engine', 'signal', () =>
       engine.signal(run.id, 'approval', { approved: true })
     );
-    await waitForExecution(engine, run.id, ['completed']);
+    const waited = await tracker.invoke('Engine', 'waitForCompletion', () =>
+      engine.waitForCompletion(run.id, { timeoutMs: 20_000, pollIntervalMs: 25 })
+    );
+    ensure(waited.state === 'completed', `Engine.waitForCompletion returned ${waited.state}`);
     unsubscribe();
     const execution = tracker.call('Engine', 'getExecution', () => engine.getExecution(run.id));
     ensure(
+      execution?.steps.nap?.status === 'completed' &&
+        execution?.steps['nap-until']?.status === 'completed',
+      'Workflow.sleep / sleepUntil did not complete'
+    );
+    ensure(
       execution?.steps.finish?.status === 'completed',
       'workflow did not execute after signal'
+    );
+    const executionAsync = await tracker.invoke('Engine', 'getExecutionAsync', () =>
+      engine.getExecutionAsync(run.id)
+    );
+    ensure(
+      executionAsync?.id === run.id && executionAsync.steps.finish?.status === 'completed',
+      'Engine.getExecutionAsync did not return completed execution'
     );
     ensure(
       untilCount === 2 && whileCount === 2,
@@ -163,6 +183,52 @@ export async function runWorkflowContract(mode: CoreE2eMode): Promise<CoverageTr
     ensure(
       listed.some((item) => item.id === run.id),
       'Engine.listExecutions missed run'
+    );
+    const listedAsync = await tracker.invoke('Engine', 'listExecutionsAsync', () =>
+      engine.listExecutionsAsync(workflowName, 'completed', { limit: 10, offset: 0 })
+    );
+    ensure(
+      listedAsync.some((item) => item.id === run.id),
+      'Engine.listExecutionsAsync missed run'
+    );
+    const stats = tracker.call('Engine', 'getStats', () => engine.getStats(workflowName));
+    ensure(
+      stats.completed >= 1 && stats.total >= 1,
+      `Engine.getStats returned ${JSON.stringify(stats)}`
+    );
+    const statsAsync = await tracker.invoke('Engine', 'getStatsAsync', () =>
+      engine.getStatsAsync(workflowName)
+    );
+    ensure(
+      statsAsync.completed >= 1 && statsAsync.total >= 1,
+      `Engine.getStatsAsync returned ${JSON.stringify(statsAsync)}`
+    );
+    const health = await tracker.invoke('Engine', 'getHealth', () => engine.getHealth());
+    ensure(
+      health.healthy && health.ready && health.storageOk && !health.closed,
+      `Engine.getHealth returned ${JSON.stringify(health)}`
+    );
+
+    let cancelCompensated = false;
+    const cancelName = harness.unique('cancel-flow');
+    engine.register(
+      new Workflow(cancelName)
+        .step('init', () => ({ ok: true }), {
+          retry: 1,
+          compensate: () => {
+            cancelCompensated = true;
+          },
+        })
+        .waitFor('never', { timeout: 30_000 })
+    );
+    const cancelRun = await engine.start(cancelName);
+    await waitForExecution(engine, cancelRun.id, ['waiting']);
+    const cancelOutcome = await tracker.invoke('Engine', 'cancel', () =>
+      engine.cancel(cancelRun.id, { reason: 'contract cancel', compensate: true })
+    );
+    ensure(
+      cancelOutcome.cancelled && cancelOutcome.state === 'cancelled' && cancelCompensated,
+      `Engine.cancel returned ${JSON.stringify(cancelOutcome)}, compensated=${cancelCompensated}`
     );
 
     let resumeRefusals = 0;
@@ -222,8 +288,22 @@ export async function runWorkflowContract(mode: CoreE2eMode): Promise<CoverageTr
       tracker.call('Engine', 'getArchivedCount', () => engine.getArchivedCount()) >= 1,
       'archive count'
     );
+    const childRun = await engine.start(childName, { value: 3 });
+    await waitForExecution(engine, childRun.id, ['completed']);
+    const archivedAsync = await tracker.invoke('Engine', 'archiveAsync', () =>
+      engine.archiveAsync(0, ['completed'])
+    );
+    ensure(archivedAsync >= 1, `Engine.archiveAsync returned ${archivedAsync}`);
+    const archivedCountAsync = await tracker.invoke('Engine', 'getArchivedCountAsync', () =>
+      engine.getArchivedCountAsync()
+    );
+    ensure(archivedCountAsync >= archived + archivedAsync, 'async archive count');
     const cleaned = tracker.call('Engine', 'cleanup', () => engine.cleanup(0, ['failed']));
     ensure(cleaned >= 2, `Engine.cleanup returned ${cleaned}`);
+    const cleanedAsync = await tracker.invoke('Engine', 'cleanupAsync', () =>
+      engine.cleanupAsync(0, ['failed'])
+    );
+    ensure(cleanedAsync === 0, `Engine.cleanupAsync returned ${cleanedAsync}`);
     await tracker.invoke('Engine', 'close', () => engine.close(true));
   } finally {
     await harness.close();
