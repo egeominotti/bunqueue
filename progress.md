@@ -18,34 +18,24 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 ### What's Done
 
 - `workflow-production-readiness-and-pg-journal` (`in-progress`, issue #199,
-  branch `workflow-postgres-engine`, base `528ea49b`, gated tree `f5c9ac4e`,
-  awaiting Pre-Commit Skeptic Round 3 PASS + authorized commit/push/CI/merge to `main`):
+  branch `workflow-postgres-engine`, source commit `ac0ff562`, PR #198 CI run
+  [46797617834](https://github.com/egeominotti/bunqueue/actions/runs/46797617834)
+  attempt 2 GREEN across all 27 CI jobs; follow-up removal of
+  `.github/workflows/claude-code-review.yml` gated on `4bbc2b13`, awaiting
+  commit/push/CI green before marking `done`):
   Resolved GitHub issue #199 (`AND journal.commit_seq >= ${cursor.commitSeq}`),
   upgraded active Bun pins to `1.4.5`, added PostgreSQL 19 (`19.0`) support
   across CI/SDK/compose/tests/docs, hardened the Workflow Engine across SQLite
-  and PostgreSQL 16–19 (Schema v2 + O(active) partial indexes, idempotent
-  `start()` + deadlines, `waitForCompletion()`, `cancel()` + `'cancelled'` +
-  cooperative `AbortSignal` + silent TCP blackhole local expiry watchdog for
-  both node and compensation leases, `NonRetryableError`/`backoff`/`retryIf`/
-  deterministic `inputSchema` fail-fast, durable `.sleep()`/`.sleepUntil()`,
-  `PostgresRecoverySweeper`, `autoStart`, rolling deploys `{ legacy: true }`,
-  periodic `retention`, `getHealth()`/`getStats()`/`getStatsAsync()`, fail-closed
-  MCP PG workflow tools), remediated all Skeptic R1 & R2 findings plus an atomic
-  PostgreSQL compensation-lease release race (`claim.update(exec, true)` on final
-  settlement so parked `compensation-stuck` rows clear `lease_until` in the same
-  fenced `UPDATE`) with reproduce-first regressions (`RED -> GREEN`), validated
-  on Proxmox multi-VM (Experiments A–E PASS), 2-node K8s (5/5 PASS), and a
-  5-node 20-pod Proxmox Kubernetes (`k3s v1.37.2+k3s1`, PG 19.0, Bun 1.4.5)
-  monster chaos suite (7/7 PASS in 68.8s), and rewrote all 7 Workflow Engine
-  guides with interactive 3D isometric diagrams + top-of-homepage showcase. All
-  mandatory gates green on `f5c9ac4e`: `test:model` 12/12 (`101,062 expect()`),
-  PG 19.0 3x stress rerun 51/51 + workflow/#199/Skeptic 18/18 (full 133-file
-  `test:postgres` PG 19.0 607/607), `test:sandbox` PASS (`unit 12127/0/441`,
+  and PostgreSQL 16–19, validated on Proxmox multi-VM + real 5-node 20-pod
+  Kubernetes (`k3s v1.37.2`, PG 19.0, Bun 1.4.5; 7/7 PASS in 68.8s), rewrote
+  all 7 Workflow Engine guides with interactive 3D isometric diagrams +
+  top-of-homepage showcase, and removed `.github/workflows/claude-code-review.yml`
+  per user request (`test:sandbox` PASS on `4bbc2b13`: `unit 12127/0/441`,
   `tcp 553/0`, `embedded 349/0`, 0 anomalies;
-  `artifacts/test-sandbox/2026-12-02T02-20-53.009Z/summary.md`), unchanged-SDK
-  `test:sandbox:sdk` PASS across all 6 SDKs on SQLite + PG 19.0 + Bun 1.4.5
-  (0 anomalies; `artifacts/test-sandbox-sdk/2026-12-02T01-26-23.628Z/summary.md`),
-  `docs build` 393 pages / 0 warnings.
+  `artifacts/test-sandbox/2026-12-02T02-59-53.582Z/summary.md`; post-gate
+  `gate-delta.sh --gated 4bbc2b13` exit 3 docs-only `feature_list.json` +
+  `progress.md`, all readers + `typecheck` + `format:check` + `actionlint`
+  clean).
 
 - `workflow-postgres-storage` (`done`, issue #196, commit `528ea49b`, branch
   `workflow-postgres-engine`, PR #198 CI run `46398251671` GREEN 26/26 executed
@@ -337,6 +327,11 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-12-02 — PR #198 CI GREEN (`46797617834`) & removal of `claude-code-review.yml` (`workflow-production-readiness-and-pg-journal`)
+
+- Source commit `ac0ff562` passed PR #198 CI run `46797617834` (attempt 2 GREEN across all CI jobs: PG 16/17/18.6/19.0, all 6 SDKs, Unit/TCP/Embedded/Core E2E/WebSocket/SSE, Docs Build, Type Check, Lint & Format, Quality gate; attempt 1 hit pre-existing `agent-skills-evals-cancellation-ci-flake`).
+- Removed `.github/workflows/claude-code-review.yml` per user request and updated `test/repro-workflow-action-pinning.test.ts`, `Dockerfile.test`, `Dockerfile.test.dockerignore`, `docs/testing.md`, and `docs/src/content/docs/changelog.md`. Gated on `4bbc2b13`: `actionlint@v1.7.12` clean, `bun run typecheck` (924+2,234), `bun run format:check` (2,444), `test/repro-workflow-action-pinning.test.ts` 5/5, `test/agent-harness-state.test.ts` + `instructions` 28/28, `test/agent-skills` + `test/docs-*.test.ts` + `test/documented-feature-coverage.test.ts` clean, `generate-release-posts.ts --check` (260), `check:docs-data` (81), and `bun run test:sandbox` PASS (`unit 12127/0/441`, `tcp 553/0`, `embedded 349/0`, 0 anomalies; `artifacts/test-sandbox/2026-12-02T02-59-53.582Z/summary.md`). Post-gate delta from `4bbc2b13` is docs-only (`gate-delta.sh` exit 3: `feature_list.json`, `progress.md`). Host diagnostic note: macOS TTY `./init.sh` hits pre-existing `ci-watch-init-macos-parallel-flake` (occurs on Bun 1.4.4/1.4.5 under TTY `FORCE_COLOR=1`; passes 14/14 standalone, `./init.sh </dev/null` green in 11s, and passes inside Linux Docker sandbox). Item remains `in-progress` until pushed and PR #198 CI is green.
 
 ### 2026-12-02 — Skeptic Round 2 & atomic PG compensation-lease release remediation, final gates (`workflow-production-readiness-and-pg-journal`)
 

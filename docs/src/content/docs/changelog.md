@@ -120,6 +120,10 @@ head:
 - **Upgrade Bun runtime pin to 1.4.5**: Updated active CI workflows, Dockerfiles,
   compose examples, release-gate tests, and contributor/deployment guides from
   Bun `1.4.4` to `1.4.5`.
+- **Remove automatic PR Claude Code Review workflow**: Removed
+  `.github/workflows/claude-code-review.yml` and updated workflow-pinning tests
+  and CI documentation (`claude.yml` remains available for explicit `@claude`
+  mentions).
 
 - **Core lease fencing and stall recovery**: Re-validated job lease tokens
   atomically inside `processingLocks` (`assertProcessingLease` in
