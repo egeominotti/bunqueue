@@ -1,0 +1,167 @@
+---
+title: 'Terminal UI (bunqueue top): Live Dashboard & DLQ Triage'
+description: 'Zero-dependency live terminal UI for bunqueue: Braille throughput charts, latency percentiles, 6 interactive views, DLQ root-cause clustering, live broker controls, and k9s command palette.'
+head:
+  - tag: meta
+    attrs:
+      property: og:image
+      content: https://bunqueue.dev/og/guide/top.png
+  - tag: meta
+    attrs:
+      name: keywords
+      content: bunqueue top, terminal ui, tui, job queue monitor, dlq triage, k9s, btop, bun cli dashboard, queue observability, dead letter queue clustering
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import TopTuiSimulator from '../../../components/top-tui/TopTuiSimulator';
+
+<div class="bq-wrap bq-hero">
+  <span class="bq-eyebrow">operations · terminal ui</span>
+  <h1 class="bq-hero-h1 bq-bench-h1">Monitor and triage queues <em>without leaving your shell.</em></h1>
+  <p class="bq-hero-sub"><code>bunqueue top</code> is a zero-dependency live terminal dashboard built straight into the CLI. Watch Braille throughput waves, inspect jobs and logs, cluster dead letters by root cause, and pause or rate-limit queues over a single persistent TCP+TLS connection.</p>
+</div>
+
+## Try it live
+
+This interactive terminal runs the exact same TypeScript engine as `bunqueue top --demo`. Click any row or focus the terminal to drive it with real hotkeys (`1` to `6`, `j`/`k`, `Enter`, `Esc`, `p`, `d`, `R`, `t`, `:`, `Space`, `?`).
+
+<div class="not-content" style="margin: 1.5rem 0 2rem;">
+  <TopTuiSimulator client:visible />
+</div>
+
+## Quick start
+
+Try the built-in interactive simulator with no running server:
+
+```bash
+bunx bunqueue top --demo
+```
+
+Connect to a local broker on `localhost:6789`:
+
+```bash
+bunx bunqueue top
+```
+
+Connect to a remote broker with authentication and native TLS:
+
+```bash
+bunx bunqueue top \
+  --host queues.internal \
+  --port 6789 \
+  --token "$BQ_TOKEN" \
+  --tls \
+  --interval 500 \
+  --theme tokyo
+```
+
+Jump straight into DLQ triage for a specific queue:
+
+```bash
+bunx bunqueue top --view dlq --queue billing-webhooks
+```
+
+<Aside type="note" title="Zero broker overhead">
+`bunqueue top` opens a single persistent, serialized MessagePack TCP socket and reuses existing broker commands (`DashboardOverview`, `DashboardQueues`, `DashboardQueue`, `GetQueueLimits`, `GetJob`, `GetLogs`, `GetDlqStats`, `Dlq`, `ListWebhooks`, and standard queue control commands). It requires no plugins, extra ports, or server configuration.
+</Aside>
+
+## CLI options
+
+`bunqueue top` honors all global connection flags (`-H/--host`, `-p/--port`, `-t/--token`, `--tls`, `--tls-ca`, `--tls-no-verify`, `--json`) plus its own view and sampling flags:
+
+| Flag | Short | Default | Description |
+| --- | --- | --- | --- |
+| `--interval <ms>` | `-i` | `1000` | Refresh interval in milliseconds (`200` to `60000`). Adjustable live with `+` / `-`. |
+| `--view <name>` | | `queues` | Initial view: `queues`, `workers`, `crons`, `dlq`, `webhooks`, or `activity`. |
+| `--queue <name>` | `-q` | highest DLQ | Pre-select a queue (used as the initial target for `--view dlq`). |
+| `--theme <name>` | | `cyber` | Color theme: `cyber`, `tokyo`, `amber`, or `mono`. Cycle live with `t`. |
+| `--limit <n>` | | `200` | Maximum recent DLQ entries analyzed per triage query (`1` to `1000`). |
+| `--demo` | | `false` | Run the built-in live simulator without connecting to a broker. |
+| `--once` | | `false` | Render one frame and exit (also automatic when stdout is not a TTY). |
+| `--json` | | `false` | Emit one ANSI-free JSON snapshot (plus `dlqTriage` when `--view dlq`) and exit. |
+
+## Views and drill-down
+
+Switch views with `1` through `6`, `Tab` / `Shift+Tab`, or the `:` command palette:
+
+1. **Queues (`1`)**: live state (`RUNNING` / `PAUSED`), `WAIT`, per-tick backlog delta (`Δ`), `PRIO`, `ACTIVE`, `DELAY`, `DLQ`, and a proportional heat-gradient `LOAD` bar. Press `s` to cycle sort field (`dlq`, `waiting`, `active`, `delayed`, `name`) and `S` to invert sort order. Toggle the bottom live mix preview bar with `v`.
+2. **Workers (`2`)**: active vs stale workers (30s heartbeat threshold), subscribed queues, active job count, processed/failed totals, success rate, and last-seen age.
+3. **Crons (`3`)**: cron expression or repeat interval, target queue, countdown to next run, execution count, and safe deletion (`X`).
+4. **DLQ Triage (`4` or `d`)**: fetches the newest tail of a queue's dead letter queue, normalizes dynamic noise, and groups entries into ranked root-cause clusters with attempt chains and sample job IDs.
+5. **Webhooks (`5`)**: endpoint ID, enabled/disabled state (`e` to toggle), queue scope, credential-scrubbed URL, delivery counters, and safe removal (`X`).
+6. **Activity (`6`)**: real-time diff log of operational changes observed between polls (DLQ spikes, queue pauses/resumes, worker joins/drops, disk-full alerts, and operator actions).
+
+### Queue and Job + Logs drill-down
+
+- Press **`Enter`** on a queue to open **Queue Inspect**: view live rate-limit and concurrency caps, stacked state mix bar, and preview jobs across active, waiting, paused, delayed, and DLQ states.
+- Press **`Enter`** on any job (inside Queue Inspect or on a DLQ cluster sample) to open **Job Inspect**: inspect metadata, a redacted JSON payload preview, and the latest job logs. Inside Job Inspect you can promote a delayed job (`m`), cancel (`x`), or discard to DLQ (`X`).
+- Press **`Esc`** or **`Backspace`** to step back up one level.
+
+## DLQ clustering and secret scrubbing
+
+Production dead-letter errors often contain per-request IDs, timestamps, UUIDs, IP addresses, or accidental credentials. Before rendering or clustering, `bunqueue top` runs a deterministic scrubber:
+
+- **Terminal safety**: strips CSI, OSC (`\x1b]...BEL`/`ST`), DCS/APC/PM/SOS escape sequences, and control characters from every broker-supplied label, error message, prompt label, and payload string.
+- **Inline secret redaction**: masks Bearer tokens, JWTs, `password`/`secret`/`token`/`api_key`/`authorization`/`cookie` key-value pairs, provider keys (`sk_live_*`, `pk_live_*`), email addresses, webhook URL credentials (`user:pass@`), and sensitive webhook query parameters (`?token=...`, `?api_key=...`).
+- **Root-cause normalization**: replaces UUIDs, ISO timestamps, IPv4 addresses, `req_*`/`evt_*`/`job_*` IDs, hex strings, and numbers with stable placeholders so thousands of noisy retries collapse into a handful of actionable clusters.
+- **Canary retry**: press **`R`** on a cluster to retry a single sample job first (confirming a fix before pressing **`A`** to retry the entire queue DLQ or **`P`** to purge).
+
+## Keybindings and command palette
+
+Every destructive or bulk broker mutation (`D` drain, `R` canary retry, `A` retry all DLQ, `P` purge DLQ, `x` cancel job, `X` discard job / delete cron / remove webhook, `M` compact memory) requires an explicit **`y/N`** confirmation before any command is sent.
+
+| Keys | Action |
+| --- | --- |
+| `1`..`6` / `Tab` / `Shift+Tab` | Switch between the 6 views |
+| `↑` `↓` / `j` `k` / `PgUp` `PgDn` / `g` `G` | Navigate lists and jump top/bottom |
+| `Enter` / `Esc` | Drill down (Queue -> Job + Logs) / step back |
+| `/` | Live filter on the current view (`Enter` locks, `Esc` clears) |
+| `:` | Open `k9s`-style command palette |
+| `s` / `S` | Cycle queue sort column / toggle ascending or descending |
+| `p` | Pause or resume the selected queue |
+| `d` | Jump to DLQ Triage for the selected queue |
+| `l` / `c` | Set or clear (`0`) rate limit (jobs/s) or concurrency limit |
+| `n` | Quick-push a JSON job (`Enter` on empty pushes `{}`) |
+| `D` | Drain all waiting jobs in the selected queue (`y/N`) |
+| `R` / `A` / `P` | In DLQ: canary retry 1 sample / retry all / purge (`y/N`) |
+| `x` / `m` / `X` | In Job Inspect: cancel (`y/N`) / promote delayed / discard (`y/N`) |
+| `e` / `X` | In Webhooks/Crons: toggle enabled / remove (`y/N`) |
+| `M` | Compact broker memory (`y/N`) |
+| `t` / `v` / `+` `-` / `Space` / `r` | Cycle theme / toggle split bar / speed / freeze / refresh now |
+| `?` / `q` / `Ctrl+C` | Toggle help overlay / quit and restore terminal |
+
+### Command palette (`:`)
+
+Press `:` from any view to jump or run operations by name:
+
+- Views: `:queues` (`:queue`), `:workers` (`:w`), `:crons` (`:c`), `:dlq [queue]` (`:triage [queue]`), `:webhooks` (`:wh`), `:activity` (`:act`, `:events`, `:log`)
+- Operations: `:pause <queue>`, `:resume <queue>`, `:drain <queue>` (`y/N`), `:compact` (`:gc`, `y/N`)
+- Appearance & session: `:theme <cyber|tokyo|amber|mono>`, `:help`, `:q` / `:quit` / `:exit`
+
+## Scripting, CI, and color policy
+
+Use `--once` or `--json` for scripts, cron alerts, and CI health snapshots:
+
+```bash
+# Plain text snapshot for logs (ANSI auto-disabled on pipes)
+bunx bunqueue top --once --host 127.0.0.1 --port 6789
+
+# Force ANSI color into a capture file or pager
+FORCE_COLOR=1 bunx bunqueue top --once --theme cyber
+
+# Machine-readable JSON snapshot with DLQ cluster summary
+bunx bunqueue top --json --view dlq --queue billing-webhooks | jq '.dlqTriage.clusters'
+```
+
+Exit codes:
+
+- `0`: clean exit (interactive quit, signal termination, `--help`, `--once`, or `--json` success).
+- `1`: connection failure, authentication rejection, or runtime broker error.
+- `2`: invalid CLI flag or value (validated before connecting).
+
+Color output follows standard `FORCE_COLOR`, `NO_COLOR`, and `TERM=dumb` conventions, and `--json` output is always strictly ANSI-free. Terminals smaller than `60x14` render a compact resize notice fitted strictly to the viewport instead of wrapping.
+
+## Next steps
+
+- Read the launch deep dive in [Introducing `bunqueue top`](/blog/bunqueue-top/).
+- Explore all CLI commands in the [CLI Reference](/guide/cli/) and production transport security in the [TLS Encryption guide](/guide/tls/).

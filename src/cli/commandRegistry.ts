@@ -40,5 +40,6 @@ export const CLI_LOCAL_COMMAND_SURFACE = {
   version: [],
   doctor: [],
   healthcheck: [],
+  top: [],
   backup: ['now', 'create', 'list', 'restore', 'status'],
 } as const;

@@ -6,6 +6,8 @@ import { executeBackupCommand, isBackupCommand } from './commands/backup';
 import { formatDoctorText, runDoctor } from './commands/doctor';
 import { runServer } from './commands/server';
 import { runHealthcheck } from './commands/healthcheck';
+import { renderTopHelp } from './top/args';
+import { runTopCommand } from './top/runner';
 import {
   renderCronAddHelp,
   renderHelp,
@@ -13,7 +15,7 @@ import {
   renderServerHelp,
   renderVersion,
 } from './help';
-import { parseGlobalOptions } from './globalOptions';
+import { parseGlobalOptions, type GlobalOptions } from './globalOptions';
 import {
   collectVersionInfo,
   emitLocalOutput,
@@ -33,18 +35,23 @@ function helpFor(command: string | undefined, color: boolean): string {
   if (command === 'start') return renderServerHelp();
   if (command === 'push') return renderPushHelp();
   if (command === 'cron') return renderCronAddHelp();
+  if (command === 'top') return renderTopHelp();
   return renderHelp(color);
 }
 
 async function executeLocalCommand(
   command: string,
   args: string[],
-  host: string,
-  port: number,
-  json: boolean
+  options: GlobalOptions
 ): Promise<boolean> {
+  const { host, port, json } = options;
+
   if (command === 'healthcheck') {
     process.exit(await runHealthcheck(args, json));
+  }
+
+  if (command === 'top') {
+    process.exit(await runTopCommand(args, options));
   }
 
   if (command === 'version') {
@@ -131,15 +138,7 @@ export async function main(): Promise<void> {
     return;
   }
 
-  if (
-    await executeLocalCommand(
-      command,
-      commandArgs.slice(1),
-      options.host,
-      options.port,
-      options.json
-    )
-  ) {
+  if (await executeLocalCommand(command, commandArgs.slice(1), options)) {
     return;
   }
 

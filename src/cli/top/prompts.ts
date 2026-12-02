@@ -1,0 +1,190 @@
+/** Inline prompt and k9s-style `:` command palette submission logic for `bunqueue top`. */
+
+import { parsePaletteCommand } from './commandPalette';
+import { safeLabel } from './dlqCluster';
+import { clampSelection, visibleQueues } from './selectors';
+import type { KeyEvent, TopAction, TopState } from './types';
+
+export type ReduceResult = { state: TopState; action: TopAction | null };
+
+function notice(level: 'info' | 'ok' | 'warn' | 'error', text: string) {
+  return { level, text, at: Date.now() };
+}
+
+function submitPalette(state: TopState, raw: string): ReduceResult {
+  const parsed = parsePaletteCommand(raw);
+  const base: TopState = { ...state, inputPrompt: null };
+
+  if (parsed.kind === 'quit') return { state: base, action: { type: 'quit' } };
+  if (parsed.kind === 'help') return { state: { ...base, showHelp: true }, action: null };
+  if (parsed.kind === 'error') {
+    return { state: { ...base, notice: notice('warn', parsed.message) }, action: null };
+  }
+  if (parsed.kind === 'theme') {
+    return {
+      state: { ...base, theme: parsed.theme, notice: notice('info', `Theme: ${parsed.theme}`) },
+      action: null,
+    };
+  }
+  if (parsed.kind === 'view') {
+    return {
+      state: clampSelection(
+        {
+          ...base,
+          view: parsed.view,
+          inspectQueue: null,
+          inspectData: null,
+          inspectJobId: null,
+          inspectJobData: null,
+          selectedIndex: 0,
+        },
+        0
+      ),
+      action: null,
+    };
+  }
+  if (parsed.kind === 'dlq') {
+    const queue = parsed.queue ?? base.selectedQueueName ?? visibleQueues(base)[0]?.name ?? null;
+    if (!queue) {
+      return {
+        state: { ...base, notice: notice('warn', 'No queue available for DLQ triage') },
+        action: null,
+      };
+    }
+    return {
+      state: {
+        ...base,
+        view: 'dlq',
+        inspectQueue: null,
+        inspectData: null,
+        inspectJobId: null,
+        inspectJobData: null,
+        dlqQueue: queue,
+        dlqTriage: base.dlqTriage?.queue === queue ? base.dlqTriage : null,
+        selectedQueueName: queue,
+        selectedIndex: 0,
+      },
+      action: { type: 'load-dlq', queue },
+    };
+  }
+  if (parsed.kind === 'pause') {
+    return {
+      state: base,
+      action: { type: 'toggle-pause', queue: parsed.queue, pause: parsed.pause },
+    };
+  }
+  if (parsed.kind === 'drain') {
+    return {
+      state: {
+        ...base,
+        confirm: {
+          message: `Drain ALL waiting jobs from "${safeLabel(parsed.queue)}"? [y/N]`,
+          action: { type: 'drain-queue', queue: parsed.queue },
+        },
+      },
+      action: null,
+    };
+  }
+  if (parsed.kind === 'compact') {
+    return {
+      state: {
+        ...base,
+        confirm: {
+          message: 'Run CompactMemory on broker now? [y/N]',
+          action: { type: 'compact-memory' },
+        },
+      },
+      action: null,
+    };
+  }
+  return { state: base, action: null };
+}
+
+function submitNumericLimit(
+  state: TopState,
+  kind: 'rate-limit' | 'concurrency',
+  queue: string,
+  raw: string
+): ReduceResult {
+  const base: TopState = { ...state, inputPrompt: null };
+  const trimmed = raw.trim();
+  if (!trimmed || !queue) return { state: base, action: null };
+  const num = /^\d+$/.test(trimmed) ? Number.parseInt(trimmed, 10) : Number.NaN;
+  if (!Number.isInteger(num) || num < 0 || num > 1_000_000) {
+    return {
+      state: {
+        ...base,
+        notice: notice(
+          'error',
+          `Invalid ${kind}: "${trimmed}" (enter 0 to clear or a positive integer)`
+        ),
+      },
+      action: null,
+    };
+  }
+  const limit = num === 0 ? null : num;
+  return {
+    state: base,
+    action:
+      kind === 'rate-limit'
+        ? { type: 'set-rate-limit', queue, limit }
+        : { type: 'set-concurrency', queue, limit },
+  };
+}
+
+function submitPushJob(state: TopState, queue: string, raw: string): ReduceResult {
+  const base: TopState = { ...state, inputPrompt: null };
+  if (!queue) return { state: base, action: null };
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { state: base, action: { type: 'push-job', queue, data: {} } };
+  }
+  try {
+    const data: unknown = JSON.parse(trimmed);
+    return { state: base, action: { type: 'push-job', queue, data } };
+  } catch {
+    return {
+      state: { ...base, notice: notice('error', 'Invalid JSON payload for quick push') },
+      action: null,
+    };
+  }
+}
+
+/** Handle keyboard input while an inline prompt (`:`, `l`, `c`, `n`) is active. */
+export function handleInputPromptKey(state: TopState, key: KeyEvent): ReduceResult {
+  const prompt = state.inputPrompt;
+  if (!prompt) return { state, action: null };
+
+  if (key.name === 'escape') {
+    return { state: { ...state, inputPrompt: null }, action: null };
+  }
+  if (key.name === 'backspace') {
+    return {
+      state: { ...state, inputPrompt: { ...prompt, value: prompt.value.slice(0, -1) } },
+      action: null,
+    };
+  }
+  if (key.name === 'char') {
+    if (prompt.value.length >= 512) return { state, action: null };
+    return {
+      state: { ...state, inputPrompt: { ...prompt, value: `${prompt.value}${key.char}` } },
+      action: null,
+    };
+  }
+  if (key.name === 'space') {
+    if (prompt.value.length >= 512) return { state, action: null };
+    return {
+      state: { ...state, inputPrompt: { ...prompt, value: `${prompt.value} ` } },
+      action: null,
+    };
+  }
+  if (key.name === 'enter') {
+    if (prompt.kind === 'command') return submitPalette(state, prompt.value);
+    const queue = prompt.queue ?? '';
+    if (prompt.kind === 'rate-limit' || prompt.kind === 'concurrency') {
+      return submitNumericLimit(state, prompt.kind, queue, prompt.value);
+    }
+    return submitPushJob(state, queue, prompt.value);
+  }
+  return { state, action: null };
+}

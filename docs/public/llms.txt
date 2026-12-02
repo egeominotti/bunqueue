@@ -108,6 +108,7 @@ How to read these docs:
 
 - [bunqueue in Production](https://bunqueue.dev/guide/production/): What survives a crash: at-least-once delivery, durable writes, backups, monitoring, go-live checklist
 - [Deployment Guide](https://bunqueue.dev/guide/deployment/): Docker, systemd, PM2, health checks, resource limits
+- [Terminal UI (bunqueue top)](https://bunqueue.dev/guide/top/): Zero-dependency live terminal dashboard (TUI) with Braille throughput graphs, DLQ root-cause clustering, job/log inspection, live broker controls, k9s command palette, and `--demo`/`--json` modes
 - [Web Dashboard](https://bunqueue.dev/guide/dashboard/): Open-source operator console for jobs, DLQ, cron, workers, workflows and server control
 - [Monitoring](https://bunqueue.dev/guide/monitoring/): Prometheus metrics, Grafana dashboards, DLQ alerts
 - [Telemetry](https://bunqueue.dev/guide/telemetry/): Built-in Prometheus latency histograms, live throughput rates, and structured logs (OpenTelemetry via Prometheus receiver)
@@ -164,6 +165,7 @@ How to read these docs:
 - [Interactive Simulator](https://bunqueue.dev/simulator/): Try bunqueue in the browser
 - [Blog Index](https://bunqueue.dev/blog/): Release notes for every version (one post each, newest first) and all articles
 - [Blog: bunqueue v2.9.23](https://bunqueue.dev/blog/bunqueue-v2-9-23/): 45 stability fixes, faster multi-queue monitoring and MessagePack decode, and six-layer torture validation
+- [Blog: Introducing bunqueue top](https://bunqueue.dev/blog/bunqueue-top/): Zero-dependency k9s/btop-style live terminal dashboard, Braille charts, deterministic DLQ clustering, and interactive browser simulator
 - [Blog: Hardening bunqueue (45 Stability Bugs)](https://bunqueue.dev/blog/stability-hardening-45-bugs/): Four-wave root-cause audit across transport, core queue, SQLite, PostgreSQL, workers, and workflows
 - [Blog: Faster Monitoring and MessagePack](https://bunqueue.dev/blog/faster-monitoring-and-msgpack/): Controlled A/B benchmarks for batch queue stats and MessagePack decoding
 - [Blog: Why bunqueue](https://bunqueue.dev/blog/why-bunqueue/): SQLite instead of Redis, design rationale

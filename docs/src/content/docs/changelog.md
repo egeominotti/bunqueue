@@ -22,6 +22,24 @@ head:
 
 ### Features
 
+- **Live terminal dashboard (`bunqueue top`)**: Added a zero-dependency live
+  terminal UI (`src/cli/top/`) inspired by `k9s`/`btop` over a single persistent
+  TCP+TLS+Auth connection using existing `Auth`, `Hello`, `DashboardOverview`,
+  `DashboardQueues`, `DashboardQueue`, `GetQueueLimits`, `GetJob`, `GetLogs`,
+  `GetDlqStats`, `Dlq`, `ListWebhooks`, `Pause`, `Resume`, `RateLimit`,
+  `RateLimitClear`, `SetConcurrency`, `ClearConcurrency`, `PUSH`, `Drain`,
+  `Cancel`, `Promote`, `Discard`, `RetryDlq`, `PurgeDlq`, `SetWebhookEnabled`,
+  `RemoveWebhook`, `CronDelete`, and `CompactMemory` commands (no broker
+  hot-path or protocol changes). Features a 4-row truecolor
+  Braille throughput area chart, 4 live color themes (`cyber`, `tokyo`, `amber`,
+  `mono`), `p50`/`p95`/`p99` latency percentiles, heap/RSS gauge, 6 interactive
+  views (Queues with live deltas and heat load bars, Workers, Crons, DLQ Triage
+  with deterministic clustering and inline secret/ANSI scrubbing, Webhooks, and
+  a live Activity feed), Queue -> Job + Logs drill-down, live broker controls
+  with `y/N` confirmation on destructive actions, a `k9s`-style `:` command
+  palette, bottom split preview (`v`), live speed control (`+`/`-`), a zero-setup
+  interactive `--demo` simulator (also embedded live on the documentation
+  homepage, in `/guide/top/`, and in the [dedicated launch blog post](/blog/bunqueue-top/)), and scriptable `--once` and `--json` modes.
 - **PostgreSQL 19 (`19.0`) support**: Added PostgreSQL 19 (`postgres:19.0-alpine`
   and native Debian 13 `postgresql-19`) across the CI PostgreSQL matrix (`19.0`,
   `18.6`, `17.x`, `16.x`), SDK conformance sandbox, Docker Compose examples,

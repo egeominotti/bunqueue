@@ -1,6 +1,6 @@
 # CLI
 
-> **Category:** Interface · **Source:** `src/cli/index.ts`, `src/cli/globalOptions.ts`, `src/cli/localOutput.ts`, `src/cli/client.ts`, `src/cli/commandRegistry.ts`, `src/cli/commandRouter.ts`, `src/cli/output.ts`, `src/cli/help.ts`, `src/cli/commands/*.ts`
+> **Category:** Interface · **Source:** `src/cli/index.ts`, `src/cli/globalOptions.ts`, `src/cli/localOutput.ts`, `src/cli/client.ts`, `src/cli/commandRegistry.ts`, `src/cli/commandRouter.ts`, `src/cli/output.ts`, `src/cli/help.ts`, `src/cli/commands/*.ts`, `src/cli/top/*.ts`
 
 ## Purpose
 
@@ -16,7 +16,7 @@ Owns:
   of network verbs/subcommands; `commandRouter.ts` gates and dispatches builders.
 - **TCP client transport for the one-shot CLI**: connect, optional `Auth`, send one command, await one framed msgpack response, close (`src/cli/client.ts:189-266`).
 - **Output formatting**: colorized tables/objects and error rendering, plus a JSON pass-through (`src/cli/output.ts`). `localOutput.ts` is the single writer for local commands.
-- **Local (non-TCP) commands**: `version`, `doctor`, `healthcheck`, and `backup` run client-side against HTTP/health or S3 directly. Doctor separates HTTP collection, pure evaluation, and rendering.
+- **Local (non-one-shot) commands**: `version`, `doctor`, `healthcheck`, `top`, and `backup` run client-side handlers (`src/cli/index.ts`). `doctor` separates HTTP collection, pure evaluation, and rendering; `top` runs a persistent TCP+TLS+Auth live terminal dashboard (TUI) over existing dashboard/DLQ/control wire commands.
 - **Help text** (`src/cli/help.ts`), including the polyglot product line
   `One queue. Any language.` shared with the startup banner.
 
@@ -87,13 +87,14 @@ The CLI itself emits no HTTP; it maps verbs to TCP commands (`src/cli/commandRou
 
 `health` reuses `Stats` and lets the formatter render it (`src/cli/commands/monitor.ts:13`). When a `--token` is set, an `Auth` command is sent first on the same socket (`src/cli/client.ts:208-219`).
 
-### Commands handled locally (no TCP `cmd`)
+### Commands handled locally (not via single-command `executeCommand`)
 
-- `healthcheck [url]` → shell-free HTTP `/health` probe (`src/cli/index.ts:46-48` → `runHealthcheck`).
-- `version` → client version + HTTP `/health` probe at TCP-port + 1 (`src/cli/index.ts:50-60`).
-- `doctor` → HTTP `/health` diagnostics (`src/cli/index.ts:62-72` → `runDoctor`).
-- `backup now|create|list|restore|status` → `S3BackupManager` directly (`src/cli/index.ts:74-98`).
-- bare `bunqueue` / `start` / a leading `-flag` → server mode via `runServer` (`src/cli/index.ts:128-132`).
+- `healthcheck [url]` → shell-free HTTP `/health` probe (`src/cli/index.ts` → `runHealthcheck`).
+- `top [options]` → live terminal dashboard TUI over a persistent TCP+TLS+Auth connection (`src/cli/index.ts` → `runTopCommand` in `src/cli/top/runner.ts`).
+- `version` → client version + HTTP `/health` probe at TCP-port + 1 (`src/cli/index.ts`).
+- `doctor` → HTTP `/health` diagnostics (`src/cli/index.ts` → `runDoctor`).
+- `backup now|create|list|restore|status` → `S3BackupManager` directly (`src/cli/index.ts`).
+- bare `bunqueue` / `start` / a leading `-flag` → server mode via `runServer` (`src/cli/index.ts`).
 
 ## Data Models
 
@@ -131,7 +132,7 @@ Done by hand (not `parseArgs`) so unknown/subcommand flags survive into `command
 
 ### 2. Dispatch (`main`, `src/cli/index.ts`)
 
-`--version`/`--help` short-circuit first. Then: server mode → `runServer`; `healthcheck`/`version`/`doctor`/`backup` → local handlers; otherwise → `executeCommand`. `helpFor` (`src/cli/index.ts:32-37`) prints command-specific help for `start`, `push`, and `cron` when `--help` follows the verb. Top-level `main().catch` (`src/cli/index.ts:156-169`) prints `Fatal error: <message>` (or `{ ok: false, error }` under `--json` via `emitLocalOutput`) and exits 1.
+`--version`/`--help` short-circuit first. Then: server mode → `runServer`; `healthcheck`/`version`/`doctor`/`top`/`backup` → local handlers (`executeLocalCommand`, receiving `GlobalOptions`); otherwise → `executeCommand`. `helpFor` (`src/cli/index.ts`) prints command-specific help for `start`, `push`, `cron`, and `top` when `--help` follows the verb. Top-level `main().catch` prints `Fatal error: <message>` (or `{ ok: false, error }` under `--json` via `emitLocalOutput`) and exits 1.
 
 With `--json`, global/command help, both version forms, doctor, healthcheck, backup, and
 fatal local errors all pass through `emitLocalOutput`: one ANSI-free JSON
@@ -210,6 +211,26 @@ Because this probe uses HTTP only, global TCP host/port/token/TLS settings and
 their parser warnings are ignored for `healthcheck`, including malformed unused
 TCP environment values. They cannot precede or contaminate its JSON result.
 See [Docker images](./docker-images.md) for the packaging and publication gates.
+
+### 9. Live Terminal Dashboard (`runTopCommand`, `src/cli/top/*.ts`)
+
+`bunqueue top [options]` is a zero-dependency live terminal dashboard (TUI) modeled on `k9s`/`btop`. It opens one persistent, serialized TCP+TLS+Auth msgpack socket (`src/cli/top/socket.ts`, `src/cli/top/client.ts`) and implements a `TopDataSource` contract shared with the built-in `--demo` simulator (`src/cli/top/demo.ts`), composing existing broker commands without server or protocol changes:
+
+- `Hello`, `DashboardOverview`, `DashboardQueues`, and `ListWebhooks` for the 4-row 2x4 subpixel Unicode Braille throughput area graph (`MAX_SPARKLINE_HISTORY = 80`, `src/cli/top/braille.ts`), truecolor RGB themes (`cyber`, `tokyo`, `amber`, `mono`, `src/cli/top/themes.ts`), latency percentiles (`p50`/`p95`/`p99`), heap/RSS heat bar, success-rate percentage, per-queue live deltas (`src/cli/top/activity.ts`), queues, workers, crons, webhooks (with credential scrubbing), and a live timestamped Activity feed.
+- `DashboardQueue` (`includeJobs: true`) + `GetQueueLimits` for interactive queue drill-down inspection (`Enter`), and `GetJob` + `GetLogs` for single-job inspection with redacted payload preview and live job logs (`Enter` on a job or DLQ cluster sample), plus `Cancel` (`x`), `Promote` (`m`), and `Discard` (`X`).
+- `GetDlqStats` + newest-tail `Dlq` (`filter: { offset: Math.max(0, total - limit), limit }`) fed into deterministic in-TUI error normalization and inline secret/ANSI scrubbing (`src/cli/top/dlqCluster.ts`) for the DLQ Triage view (`4` / `d`).
+- Live broker controls: `Pause`/`Resume` (`p`), `RateLimit`/`RateLimitClear` (`l`), `SetConcurrency`/`ClearConcurrency` (`c`), `PUSH` quick test job (`n`), `Drain` (`D`), `RetryDlq` (`R` canary single job / `A` full queue DLQ), `PurgeDlq` (`P`), `SetWebhookEnabled` (`e`), `RemoveWebhook`/`CronDelete` (`X`), `CompactMemory` (`M`), and a `k9s`-style `:` command palette (`src/cli/top/commandPalette.ts`). Destructive and bulk mutations are gated behind an explicit interactive `y/N` confirmation prompt (`src/cli/top/state.ts`, `src/cli/top/viewKeys.ts`).
+
+The interactive loop (`src/cli/top/interactive.ts`, launched from `src/cli/top/runner.ts`) enters the alternate screen buffer (`\x1b[?1049h\x1b[?25l`), enables raw mode inside a guarded startup block, redraws flicker-free with cursor-home + clear-to-EOL (`toInteractiveFrame`), preserves concurrent user keystrokes across async polls, queues follow-up force refreshes, guards stale async detail/triage replies against active view targets, handles `SIGWINCH`, adjusts polling speed live (`+`/`-`), cycles themes (`t`), toggles the bottom split queue preview (`v`), freezes polling on `Space`, renders a compact resize notice below `60x14`, and restores terminal state idempotently (even on startup failure or `EPIPE`) on `q`, `Ctrl+C`, `SIGINT`, `SIGTERM`, `SIGHUP`, and `stdin` EOF. All server-supplied labels, prompt labels, webhook URLs (credentials + sensitive query params), payloads, and errors are stripped of CSI/OSC/DCS/APC ANSI escapes and control sequences before rendering (`safeLabel` / `scrubTerminalText`).
+
+Non-interactive & demo modes:
+
+- `--demo`: runs an interactive built-in simulator with live waves, queues, workers, crons, webhooks, and DLQ clusters without starting a server (also embedded live in the docs site homepage and `/guide/top/`).
+- `--once` (or non-TTY stdout): captures one live snapshot (plus DLQ triage if `--view dlq`), renders one frame honoring `stdoutColorEnabled()`, and exits `0` (or `1` on connection/auth failure).
+- `--json`: emits one parseable ANSI-free JSON document `{ ok: true, snapshot, dlqTriage? }` on stdout (`exit 0`) or `{ ok: false, error }` on stderr (`exit 1` or `2` on invalid flags).
+- Flags: `-i/--interval <ms>` (`200..60000`, default `1000`), `-q/--queue <name>`, `--view <queues|workers|crons|dlq|webhooks|activity>`, `--theme <cyber|tokyo|amber|mono>`, `--limit <n>` (`1..1000`, default `200`), `--demo`, `--once`, plus all global TCP/TLS/auth/JSON flags and dedicated `bunqueue top --help` (`renderTopHelp`).
+
+Tests: `test/cli-top-core.test.ts`, `test/cli-top-render.test.ts`, `test/cli-top-pro.test.ts`, `test/cli-top-client.test.ts`, `test/cli-top-interactive.test.ts`, `test/cli-top-e2e.test.ts`, `test/cli-top-realistic.test.ts`.
 
 ## Executable CLI invariant register
 
@@ -290,7 +311,7 @@ handoff so a later one-shot CLI invocation can `ack`/`fail` that delivered job.
 - **DLQ metadata**: text listing prefers each authoritative DLQ entry's `error`
   and `enteredAt` over the raw job's fields, keeping the original failure and its
   timestamp visible. Legacy jobs-only replies retain their existing fallback.
-- **Exit codes**: `0` success; `1` generic failure (unknown command, `!ok`, auth fail, timeout, `WaitJob` not completed, `GetState` unknown); `2` when a `CommandError` (bad arguments/JSON) escapes TCP command execution (`src/cli/client.ts:262`). For local commands, `healthcheck` exits `0` when healthy and `1` on failure (`src/cli/commands/healthcheck.ts:43,59`), `backup` errors (including `CommandError`) exit `1` (`src/cli/index.ts:74-98`), and `doctor` computes its own exit code.
+- **Exit codes**: `0` success; `1` generic failure (unknown command, `!ok`, auth fail, timeout, `WaitJob` not completed, `GetState` unknown); `2` when a `CommandError` (bad arguments/JSON) escapes TCP command execution (`src/cli/client.ts:262`). For local commands, `healthcheck` exits `0` when healthy and `1` on failure (`src/cli/commands/healthcheck.ts:43,59`), `top` exits `0` on clean exit/snapshot, `1` on connection/auth/runtime failure, and `2` on invalid flags (`src/cli/top/runner.ts`), `backup` errors (including `CommandError`) exit `1` (`src/cli/index.ts`), and `doctor` computes its own exit code.
 - **TLS mismatch hint**: a plaintext client reading a TLS handshake parses garbage as an absurd frame size; `FrameSizeError` is caught and rephrased to suggest `--tls`/`--tls-ca`/`--tls-no-verify` (`src/cli/client.ts:105-119`).
 - **Connect rejection path**: `Bun.connect` may reject directly (TLS handshake refused) instead of firing `connectError`; that promise rejection is surfaced rather than waiting out the 5s timeout (`:172-177`).
 - **Long-poll deadline**: only `PULL`/`WaitJob` extend the client timeout; for other commands a `timeout` field means something else (e.g. job execution timeout) and must not stretch the client wait (`:47-56`).

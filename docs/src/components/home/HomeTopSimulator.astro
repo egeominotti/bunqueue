@@ -1,0 +1,63 @@
+---
+import '../../styles/home-top.css';
+import TopTuiSimulator from '../top-tui/TopTuiSimulator';
+
+const highlights = [
+  {
+    title: 'Braille live telemetry',
+    body: '2x4 subpixel Unicode area graph, p50/p95/p99 latency, heap heat bar and per-queue backlog deltas.',
+  },
+  {
+    title: 'DLQ root-cause clusters',
+    body: 'Scrubs inline tokens and groups hundreds of failed jobs into root causes with one-key canary retry.',
+  },
+  {
+    title: 'Live broker controls',
+    body: 'Pause, rate-limit, cap concurrency, push jobs, inspect payloads and logs, or toggle webhooks safely.',
+  },
+  {
+    title: 'k9s command palette',
+    body: 'Jump with :dlq, :workers, :pause or :theme, cycle 4 truecolor themes, or export snapshots with --json.',
+  },
+];
+---
+
+<section class="home-section home-top" id="top-tui" aria-labelledby="top-tui-title">
+  <div class="home-top-head">
+    <div class="home-top-copy">
+      <span class="home-top-badge">Terminal UI <span>bunqueue top · Zero setup</span></span>
+      <h2 id="top-tui-title">Monitor and triage straight from your terminal.</h2>
+      <p>
+        One built-in command gives you live queues, throughput waves, workers, crons, webhooks, and
+        DLQ root-cause triage in a single zero-dependency TUI. Try the exact same
+        <code>--demo</code> engine live right here: click any row, press <code>d</code> for DLQ
+        clusters, <code>Enter</code> to inspect jobs, or <code>:</code> for the command palette.
+      </p>
+    </div>
+
+    <div class="home-top-cta">
+      <pre class="home-top-command"><code><span aria-hidden="true">$ </span>bunx bunqueue top --demo</code></pre>
+      <p class="home-note">
+        Drop <code>--demo</code> to connect live to your broker on <code>localhost:6789</code> (TLS
+        and auth supported).
+      </p>
+      <div class="home-top-actions">
+        <a class="home-button" href="/guide/top/">Terminal UI guide</a>
+        <a class="home-text-link" href="/guide/cli/">Full CLI reference</a>
+      </div>
+    </div>
+  </div>
+
+  <div class="home-top-stage">
+    <TopTuiSimulator client:visible />
+  </div>
+
+  <ul class="home-top-list" role="list">
+    {highlights.map(({ title, body }) => (
+      <li>
+        <h3>{title}</h3>
+        <p>{body}</p>
+      </li>
+    ))}
+  </ul>
+</section>

@@ -1,0 +1,175 @@
+/* Split preview bar, footer actions, confirm/prompt bars, color tokens, and responsive rules. */
+.tt-split {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 6px 12px;
+  border: 1px solid var(--tt-border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--tt-surface) 45%, var(--tt-bg));
+  font-size: 0.75rem;
+}
+
+.tt-split-left,
+.tt-split-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.tt-footer {
+  padding-top: 2px;
+  min-height: 30px;
+}
+
+.tt-footer-normal {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tt-action-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.tt-action-btn {
+  padding: 3px 8px;
+  border: 1px solid var(--tt-border);
+  border-radius: 5px;
+  background: var(--tt-surface);
+  color: var(--tt-text);
+  font: inherit;
+  font-size: 0.71rem;
+  cursor: pointer;
+}
+
+.tt-action-btn:hover {
+  border-color: var(--tt-accent);
+  color: var(--tt-accent);
+}
+
+.tt-action-danger {
+  border-color: var(--tt-red);
+  color: var(--tt-red);
+}
+
+.tt-action-danger:hover {
+  background: color-mix(in srgb, var(--tt-red) 18%, transparent);
+  color: #fff;
+}
+
+.tt-notice {
+  font-weight: 600;
+  font-size: 0.74rem;
+}
+
+.tt-confirm-bar,
+.tt-prompt-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 1px solid var(--tt-border);
+  border-radius: 6px;
+  background: var(--tt-surface);
+}
+
+.tt-confirm-badge {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #dc2626;
+  color: #fff;
+  font-weight: 700;
+  font-size: 0.7rem;
+}
+
+.tt-confirm-btns {
+  display: inline-flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.tt-prompt-input {
+  flex: 1 1 200px;
+  min-width: 120px;
+  padding: 3px 6px;
+  border: 1px solid var(--tt-border);
+  border-radius: 4px;
+  background: var(--tt-bg);
+  color: var(--tt-text);
+  font: inherit;
+  font-size: 0.75rem;
+}
+
+.tt-prompt-input:focus {
+  outline: none;
+  border-color: var(--tt-accent);
+}
+
+.tt-bold {
+  font-weight: 700;
+}
+.tt-dim {
+  color: var(--tt-gray);
+}
+.tt-accent {
+  color: var(--tt-accent);
+}
+.tt-brand {
+  color: var(--tt-brand);
+}
+.tt-cyan {
+  color: var(--tt-cyan);
+}
+.tt-magenta {
+  color: var(--tt-magenta);
+}
+.tt-green {
+  color: var(--tt-green);
+}
+.tt-yellow {
+  color: var(--tt-yellow);
+}
+.tt-red {
+  color: var(--tt-red);
+}
+
+@container (max-width: 820px) {
+  .tt-bento {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tt-panel + .tt-panel {
+    border-left: 0;
+    border-top: 1px solid var(--tt-border);
+  }
+  .tt-detail-cols,
+  .tt-help-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container (max-width: 560px) {
+  .tt-window {
+    font-size: 0.73rem;
+  }
+  .tt-header-box {
+    margin: 10px 10px 0;
+  }
+  .tt-tabbar {
+    padding: 8px 12px 0;
+  }
+  .tt-screen {
+    padding: 8px 10px 10px;
+  }
+  .tt-chrome-hint {
+    display: none;
+  }
+}

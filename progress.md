@@ -17,6 +17,21 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ### What's Done
 
+- `cli-top-tui` (`in-progress`, branch `cli-top-tui`, working directly on `main`
+  from `8ab888ba` per explicit user request): Built zero-dependency live
+  terminal dashboard `bunqueue top` (`src/cli/top/`, 29 modules all `<= 294`
+  lines), realistic live TCP+SQLite+PTY test suite (`test/cli-top-*.test.ts`,
+  57/57 pass, 584 assertions), identical interactive browser simulator on the
+  docs homepage, dedicated `/guide/top/` guide, and dedicated `/blog/bunqueue-top/`
+  launch post (`docs/src/components/top-tui/`, all `<= 296` lines). Gated tree
+  `d83cc72d0bf6faabd48f6c810a540ea1b7069a50`: `bun run test:sandbox` PASS in
+  `6.96 min` (`unit 12184/0/441`, `tcp 553/0`, `embedded 349/0`, 0 anomalies;
+  `artifacts/test-sandbox/2026-12-02T14-45-32.798Z/summary.md`), post-gate docs
+  tree `a08ade855a880ef7111a31e0cbf77e96e8f3f0a5` (plus state update) proven
+  docs-only (`gate-delta.sh` exit 3, 412/412 reader tests, 395 built docs pages,
+  `Discovery outputs OK`, `check:docs-data` OK, `./init.sh` green); ready for
+  final Skeptic PASS and commit before preparing `release-2.9.24`.
+
 - `workflow-production-readiness-and-pg-journal` (`in-progress`, issue #199,
   branch `workflow-postgres-engine`, source commit `ac0ff562`, PR #198 CI run
   [46797617834](https://github.com/egeominotti/bunqueue/actions/runs/46797617834)
@@ -327,6 +342,13 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-12-02 — Live terminal UI (`bunqueue top`), browser homepage simulator, and `/guide/top/` (`cli-top-tui`)
+
+- Implemented `bunqueue top` (`src/cli/top/*`, 29 modules `<= 294` lines; CLI wiring in `src/cli/{commandRegistry,help,index}.ts`) over existing broker TCP+TLS+Auth commands with zero broker hot-path or protocol changes: 4-row truecolor Unicode Braille throughput graph, 4 themes (`cyber`, `tokyo`, `amber`, `mono`), latency percentiles, 6 interactive views, Queue -> Job + Logs drill-down, deterministic DLQ root-cause clustering with CSI/OSC/DCS/secret/query-param scrubbing, live broker controls with `y/N` confirmation, `k9s`-style `:` command palette, bottom split preview, `--demo`, `--once`, and `--json`.
+- Embedded the exact same demo engine + state machine live on the documentation homepage (`HomeTopSimulator.astro`, `docs/src/components/top-tui/*`, `@container`-responsive, WCAG-compliant keyboard/button handling, zero root `package.json` bundle leak) and created dedicated `/guide/top/` docs (`docs/src/content/docs/guide/top.mdx`), updated `docs/features/cli.md`, `docs/architecture.md`, `docs/public/llms.txt`, `docs/astro.config.mjs`, and `docs/src/content/docs/changelog.md`.
+- Resolved all 13 Skeptic Round 1 findings and all 8 Skeptic Round 2 findings with TDD regression tests (`test/cli-top-{core,render,pro,client,interactive,e2e,realistic}.test.ts`: 56/56 pass including live TCP broker + SQLite + `Queue`/`Worker` + real OS PTY tests).
+- Gates on tree `d2e9b220c2287dbefb1a2a23f2e4f2776994a582`: `bun run test:sandbox` PASS (`unit 12183/0/441`, `tcp 553/0`, `embedded 349/0`, 0 anomalies; `artifacts/test-sandbox/2026-12-02T14-21-18.095Z/summary.md`), `bun run --cwd docs build` PASS (`394` pages, `116` full-text pages, `393` sitemap URLs), `bun run check:docs-data` PASS (`101` assets), `bun run typecheck` PASS (`953` + `2,270` files), `bun run format:check` PASS (`2,480` files). Post-gate delta from `d2e9b220` is state-only (`feature_list.json`, `progress.md`). Next: Skeptic Round 3 PASS, commit `cli-top-tui`, then prepare and ship `release-2.9.24` (authorized by user).
 
 ### 2026-12-02 — PR #198 CI GREEN (`46797617834`) & removal of `claude-code-review.yml` (`workflow-production-readiness-and-pg-journal`)
 

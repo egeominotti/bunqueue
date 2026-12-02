@@ -98,6 +98,7 @@ MONITORING:
   ping                            Check TCP connectivity
   version                         Show client and server version
   doctor                          Run diagnostics (version, health, queues)
+  top [options]                   Live terminal dashboard (TUI)
 
 BACKUP (S3):
   backup now                      Create backup immediately

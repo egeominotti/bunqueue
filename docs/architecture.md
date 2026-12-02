@@ -292,9 +292,11 @@ do not re-poll in a tight loop.
   formatter `describeValue`), used by server and client alike.
   → [Shared Timers & Durations](./features/shared-timers.md).
 - **`cli/`** — `bunqueue` executable: server boot detection + thin TCP client that
-  maps verbs to protocol commands. `commands/types.ts` owns safe boolean values
-  and direct-positional terminator handling; `healthEndpoint.ts` formats shared
-  IPv4/IPv6 health probe authorities for doctor and version.
+  maps verbs to protocol commands, plus `top/` for the zero-dependency live
+  terminal dashboard (TUI) over a persistent TCP+TLS+Auth connection.
+  `commands/types.ts` owns safe boolean values and direct-positional terminator
+  handling; `healthEndpoint.ts` formats shared IPv4/IPv6 health probe authorities
+  for doctor and version.
   → [CLI](./features/cli.md).
 - **`mcp/`** — `bunqueue-mcp` binary exposing the queue to AI agents over MCP:
   stdio by default, or the opt-in Streamable HTTP transport with one `McpServer`

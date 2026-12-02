@@ -252,6 +252,7 @@ bunqueue health                 # alias of stats over TCP
 bunqueue healthcheck            # shell-free HTTP container probe (defaults to HTTP_PORT)
 bunqueue healthcheck https://queue.internal:6790/health
 bunqueue version                # client + server version, warns on mismatch
+bunqueue top                    # live terminal dashboard (TUI)
 ```
 
 `bunqueue healthcheck [url]` performs a shell-free HTTP/HTTPS health probe intended for container health checks (never starts a broker). With no argument it probes `http://127.0.0.1:$HTTP_PORT/health` (defaulting to port 6790), times out after 5 seconds, rejects redirects, requires an HTTP 2xx response with `"status": "healthy"`, supports `--json`, and exits `0` when healthy or `1` otherwise.
@@ -259,6 +260,37 @@ bunqueue version                # client + server version, warns on mismatch
 For a JSON health payload (status, version, memory, connections), use the HTTP endpoint: `curl http://localhost:6790/health`.
 
 `bunqueue doctor` runs a full diagnostic: client and server version, reachability, health status, uptime, connections, queue counts, and memory. It prints a check-by-check report and `All checks passed.` when healthy. Both `bunqueue doctor` and `bunqueue version` take the TCP `--port` (default 6789) and probe `http://<host>:<port + 1>/health` over plain HTTP (for example, `--port 6790` probes port 6791; `--tls` and non-adjacent `HTTP_PORT` values are not applied). For HTTPS or a non-adjacent HTTP port, query `/health` directly or run `bunqueue healthcheck <url>`.
+
+## Live Terminal Dashboard (`bunqueue top`)
+
+`bunqueue top` opens a live terminal UI over a single persistent TCP connection (supporting `--host`, `--port`, `--token`, and `--tls*`) with a 4-row truecolor Braille throughput area graph, 4 live color themes (`cyber`, `tokyo`, `amber`, `mono`), latency percentiles (`p50`/`p95`/`p99`), heap/RSS gauge, 6 interactive views, queue and job+logs drill-down, instant deterministic DLQ error clustering, live broker controls, a `k9s`-style `:` command palette, and a zero-setup `--demo` simulator.
+
+```bash
+bunqueue top                                       # interactive TUI (1000ms refresh)
+bunqueue top --demo                                # interactive built-in simulator (no server needed)
+bunqueue top --interval 500 --theme tokyo          # faster refresh + Tokyo Night theme
+bunqueue top --queue billing --view dlq            # jump straight into DLQ triage
+bunqueue top --host 10.0.0.5 -p 6789 --tls -t tok  # remote TLS + auth server
+bunqueue top --once                                # render a single frame and exit
+bunqueue top --json                                # emit one live snapshot as JSON
+```
+
+| Key | Action |
+| --- | --- |
+| `1`..`6` or `Tab`/`Shift+Tab` | Switch views: Queues, Workers, Crons, DLQ Triage, Webhooks, Activity |
+| `Up`/`Down` or `j`/`k` | Move selection (`PgUp`/`PgDn`, `g`/`G` for top/bottom) |
+| `Enter` / `Esc` | Drill down (Queue -> Job + Logs, or DLQ cluster sample) / go back |
+| `p` / `l` / `c` / `n` / `D` | Pause/resume, rate limit, concurrency, quick push job, drain (`y/N`) |
+| `d` | Open deterministic DLQ triage clusters for the selected queue |
+| `R` / `A` / `P` (in DLQ view) | Retry canary job / retry all / purge DLQ (all ask `y/N`) |
+| `x` / `m` / `X` (in Job view) | Cancel (`y/N`) / promote delayed / discard to DLQ (`y/N`) |
+| `e` / `X` (Webhooks / Crons) | Toggle webhook enabled / delete cron or webhook (`y/N`) |
+| `:` | Open `k9s`-style command palette (`:dlq`, `:theme`, `:pause`, `:compact`) |
+| `/` / `s` / `S` | Live filter / cycle queue sort column / reverse sort |
+| `t` / `v` / `+`/`-` / `Space` | Cycle theme / toggle split preview / change speed / freeze polling |
+| `M` / `r` / `?` / `q` / `Ctrl+C` | Compact memory (`y/N`) / refresh / help overlay / quit cleanly |
+
+See the dedicated [Terminal UI (`bunqueue top`) guide](/guide/top/) to try the live browser simulator and explore the full command palette, DLQ clustering, and CI snapshot options.
 
 ## Workers and Webhooks
 

@@ -1,0 +1,148 @@
+/* Live Terminal UI (`bunqueue top`) interactive showcase section on the homepage. */
+.bq-home .home-top {
+  display: flex;
+  flex-direction: column;
+  gap: 36px;
+}
+
+.bq-home .home-top-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  align-items: end;
+  gap: 32px 56px;
+}
+
+.bq-home .home-top-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 18px;
+  color: var(--home-accent);
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.home-top-badge span {
+  padding-left: 12px;
+  border-left: 1px solid var(--home-line);
+  color: var(--home-muted);
+  font-weight: 400;
+}
+
+.bq-home .home-top-copy h2 + p {
+  max-width: 58ch;
+  margin-top: 18px;
+  font-size: 1.02rem;
+  line-height: 1.62;
+}
+
+.bq-home .home-top-copy code,
+.bq-home .home-top-cta .home-note code {
+  padding: 1px 6px;
+  border: 1px solid var(--home-line);
+  border-radius: 5px;
+  background: var(--home-surface);
+  color: var(--sl-color-text);
+  font: 0.88em var(--bq-mono);
+}
+
+.bq-home .home-top-command {
+  margin: 0;
+  padding: 14px 18px;
+  overflow-x: auto;
+  border: 1px solid var(--home-line);
+  border-radius: 8px;
+  background: var(--home-surface);
+  color: var(--sl-color-text);
+  font: 0.95rem var(--bq-mono);
+}
+
+.home-top-command span {
+  color: var(--home-muted);
+  user-select: none;
+}
+
+.bq-home .home-top-command code {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+}
+
+.bq-home .home-top-cta .home-note {
+  margin-top: 12px;
+  font-size: 0.9rem;
+  line-height: 1.55;
+}
+
+.bq-home .home-top-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+  margin-top: 20px;
+}
+
+.bq-home .home-top-actions .home-text-link {
+  margin-top: 0;
+}
+
+.bq-home .home-top-stage {
+  width: 100%;
+  min-width: 0;
+}
+
+.home-top-list {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--home-line);
+}
+
+.bq-home .home-top-list li {
+  margin: 0;
+  padding: 24px 28px 0 0;
+}
+
+.bq-home .home-top-list li + li {
+  padding-left: 28px;
+  border-left: 1px solid var(--home-line);
+}
+
+.bq-home .home-top-list p {
+  margin-top: 8px;
+  color: var(--home-muted);
+  font-size: 0.93rem;
+  line-height: 1.6;
+}
+
+@media (max-width: 1024px) {
+  .bq-home .home-top-head {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+  }
+  .home-top-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 8px;
+  }
+  .bq-home .home-top-list li:nth-child(odd) {
+    padding-left: 0;
+    border-left: 0;
+  }
+}
+
+@media (max-width: 767px) {
+  .bq-home .home-top {
+    gap: 28px;
+  }
+  .home-top-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .bq-home .home-top-list li,
+  .bq-home .home-top-list li + li {
+    padding: 20px 0 0;
+    border-left: 0;
+  }
+}

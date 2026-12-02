@@ -318,6 +318,11 @@ export default defineConfig({
             { label: 'Environment Variables', link: '/guide/env-vars/' },
             { label: 'SQLite / PostgreSQL', link: '/guide/databases/' },
             { label: 'Native TLS', link: '/guide/tls/' },
+            {
+              label: 'Terminal UI (top)',
+              link: '/guide/top/',
+              badge: { text: 'New', variant: 'tip' },
+            },
             { label: 'Web Dashboard', link: '/guide/dashboard/' },
             { label: 'Monitoring', link: '/guide/monitoring/' },
             { label: 'Telemetry', link: '/guide/telemetry/' },
