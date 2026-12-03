@@ -149,8 +149,8 @@ head:
   `bunqueue_jobs_fifo_ready_idx` (registered in the v22 schema fingerprint) and
   added a pure index-ordered FIFO path in `selectUngroupedCandidates` when no
   ready LIFO job exists in the queue, eliminating cold-start temp-disk spills
-  and full-queue sorts on `PULLB` (with deterministic `EXPLAIN` plan coverage
-  under grouped-job noise across PostgreSQL 16-19).
+  and full-queue sorts on `PULLB` (with sort-free index-scan `EXPLAIN`
+  coverage across PostgreSQL 16-19).
 
 ### Documentation
 

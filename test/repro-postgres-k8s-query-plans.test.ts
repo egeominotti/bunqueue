@@ -109,8 +109,12 @@ describe('PostgreSQL K8s production indexes and FIFO/LIFO claim semantics', () =
           FOR UPDATE OF job SKIP LOCKED
         `;
         const planText = planRows.map((r) => r['QUERY PLAN']).join('\n');
-        expect(planText).toContain('bunqueue_jobs_fifo_ready_idx');
+        // Both partial ready indexes share the exact FIFO sort key (namespace, queue, priority DESC,
+        // run_at ASC, id ASC); PG 16-19 picks whichever has lower LIMIT cost under shared-table stats,
+        // whereas the old CASE-based query always forced a Sort node.
+        expect(planText).toMatch(/Index Scan using bunqueue_jobs_(fifo_)?ready_idx/);
         expect(planText).not.toContain('Sort  (');
+        expect(planText).not.toContain('Seq Scan');
 
         // 3. Mixed LIFO + FIFO + priority queue: exact ordering preserved!
         //    At same priority: LIFO sorts before FIFO (LIFO id DESC), then FIFO run_at ASC.
