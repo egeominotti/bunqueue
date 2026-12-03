@@ -1512,9 +1512,12 @@ server major.
 
 Schema initialization runs inside a transaction guarded by a domain-separated
 64-bit `hashtextextended` advisory key. The current
-`POSTGRES_SCHEMA_VERSION` is **21**. Additive `ALTER TABLE ... ADD COLUMN IF NOT
+`POSTGRES_SCHEMA_VERSION` is **22**. Additive `ALTER TABLE ... ADD COLUMN IF NOT
 EXISTS` statements upgrade earlier development schemas before version insertion.
-The v21 journal-retention repair and v19 group-schema repair also fingerprint
+The v22 migration adds three partial `bunqueue_jobs` indexes
+(`bunqueue_jobs_completed_recent_idx`, `bunqueue_jobs_non_completed_idx`, and
+`bunqueue_jobs_fifo_ready_idx`) and includes all three in the catalog
+fingerprint. The v21 journal-retention repair and v19 group-schema repair also fingerprint
 catalog semantics after the version marker is current: sequence configuration,
 column types/nullability/defaults, exact primary keys, index columns/order,
 trigger transition tables, and function bodies.
@@ -1575,12 +1578,16 @@ Indexes:
 run_at, group_order, id)` and `bunqueue_jobs_group_active_idx` for durable
   grouped priority/FIFO candidates and active capacity;
 - partial `bunqueue_jobs_lifo_ready_idx` for the mixed-order probe;
+- partial `bunqueue_jobs_fifo_ready_idx(namespace, queue, priority DESC, run_at ASC, id ASC)` where `group_id IS NULL AND NOT lifo AND state IN ('waiting', 'prioritized', 'delayed')` for the sort-free FIFO claim fast path;
+- partial `bunqueue_jobs_completed_recent_idx(namespace, completed_at DESC NULLS LAST, id DESC)` where `state = 'completed'` for sort-free bounded startup snapshot loads;
+- partial `bunqueue_jobs_non_completed_idx(namespace, created_at, id)` where `state <> 'completed'` for fast live-row startup scans;
 - partial `bunqueue_jobs_ttl_pending_idx` for pending-expiry scans; and
 - unique partial `bunqueue_jobs_live_unique_key_idx(namespace, queue,
 unique_key)` for live states.
 
-The common ungrouped FIFO claim follows `bunqueue_jobs_ready_idx` ordering
-directly and locks narrow ID/order tuples before payload retrieval. Grouped
+The common ungrouped FIFO claim checks `bunqueue_jobs_lifo_ready_idx` first;
+when no ready LIFO job exists, it follows `bunqueue_jobs_fifo_ready_idx` ordering
+directly with no sort and locks narrow ID/order tuples before payload retrieval. Grouped
 candidate windows partition by `group_id` and order by `priority`, `run_at`,
 `group_order`, then `id`; round-robin `last_served` chooses among lane heads. All paths use
 `FOR UPDATE SKIP LOCKED` and recheck current-row eligibility.

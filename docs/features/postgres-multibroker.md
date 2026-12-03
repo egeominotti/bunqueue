@@ -205,13 +205,46 @@ broker registration, LISTEN/NOTIFY event stream, health state, and periodic
 maintenance. Health failures are keyed by lifecycle, event stream, queue
 refresh, heartbeat, recovery, DLQ/worker/event pruning, and cron subsystem. A
 success clears only its own key, so an unrelated timer cannot make a persistently
-failed subsystem appear healthy. Schema creation is serialized with the
+failed subsystem appear healthy. Periodic sweeps (`dlq`, `event-retention`,
+`completion-retention`, `group-state-retention`), expired-lease `recovery`, and
+periodic `flow-failure-recovery` ticks (`flowFailureMaintenance.ts`) run through
+`PostgresPostCommitMaintenance` (`runtimeMaintenance.ts`), transient non-fenced
+`heartbeat` errors schedule a `postgresRetryDelayMs` retry, and PostgreSQL pool
+`connectionTimeout` is bounded to `5` seconds (`connection.ts`), so `/ready`
+clears within seconds after a brief PostgreSQL restart (staying inside standard
+Kubernetes readiness probe windows) instead of waiting for the next 15-second or
+60-second sweep tick; `PostgresBrokerSessionFencedError` still stops maintenance
+immediately. Schema creation is serialized with the
 transaction-scoped 64-bit advisory identity `bunqueue:schema`. While holding
 that lock, a broker first checks `bunqueue_schema_migrations` and the semantic
 catalog fingerprint. It skips all DDL only when its own
-`POSTGRES_SCHEMA_VERSION` is already present (21 in this release) and every
+`POSTGRES_SCHEMA_VERSION` is already present (22 in this release) and every
 guarded object matches, so a broker joining a healthy live cluster does not
 request locks on active job tables.
+The v22 migration adds three partial indexes on `bunqueue_jobs`
+(`bunqueue_jobs_completed_recent_idx`, `bunqueue_jobs_non_completed_idx`, and
+`bunqueue_jobs_fifo_ready_idx`) to eliminate startup temp-disk sorts and allow
+`selectUngroupedCandidates` (`claimSelection.ts`) to run a pure index-ordered
+FIFO claim path whenever no ready LIFO job exists in the queue. Completed-row
+and unpinned completion-result caches in `PostgresQueueSnapshot` (`snapshot.ts`,
+`snapshotBytes.ts`), `loadAllPostgresJobs`, `loadQueuePostgresJobs`,
+`loadPostgresCompletionResults`, and `assertPostgresSnapshotBudget` are bounded
+by both count (`maxCompletedJobs` / `maxJobResults`) and payload bytes
+(`maxCompletedPayloadBytes = min(16 MiB, floor(maxSnapshotPayloadBytes / 4))`)
+while keeping per-queue completed totals exact via `evictedCompleted` and
+`completedCount`. During graceful broker shutdown (`bootstrap.ts`,
+`shutdownCoordinator.ts`, `queries.ts`, `leaseRenewal.ts`, `leaseRelease.ts`),
+`beginDrain()` prevents heartbeats on open sockets from stealing `lease_broker_id`
+onto the draining broker, `countOwnedActiveLeases()` drains only this broker
+session's active leases via `bunqueue_jobs_broker_session_lease_idx`, and
+`releasePostgresBrokerLeases()` preserves actively renewed unexpired leases
+(`lease_renewals > 0 AND lease_until > now`) after graceful drain so live workers
+finish cleanly via surviving brokers. `PostgresQueueManagerState` (`state.ts`,
+`batchSnapshot.ts`, `terminalDelivery.ts`, `operations.ts`) also calls
+`detachClientJob` whenever a job's lease token is forgotten, terminals commit, or
+projections/queue reloads report the job inactive, preventing unbounded
+`clientJobs` / `clientJobOwners` retention across pooled connections and multiple
+brokers.
 The v17 migration upgrades the shared commit sequencer to the same
 domain-separated lock encoding as runtime writers. The additive v16 migration
 adds broker-session fencing to broker, lease, and
@@ -905,7 +938,15 @@ live consumer are retained newest-first up to `maxCompletedJobs`, while live
 dependency proofs are pinned outside that cap. The compatibility snapshot keeps
 at most `maxCompletedJobs` completed job rows and an independent
 `maxJobResults` LRU result cache; durable child-result reads still query
-PostgreSQL when that cache is zero or an entry was evicted.
+PostgreSQL when that cache is zero or an entry was evicted. To keep job counts
+accurate past `maxCompletedJobs`, `loadPostgresManagerSnapshot` reads
+`countPostgresCompletedByQueue` inside the same repeatable-read snapshot,
+`PostgresQueueSnapshot` tracks `evictedCompleted` per queue across hot-cache
+evictions (cleared on queue replacement/removal/completed-state purge), and
+authoritative count queries (`GetJobCounts`, `Stats`, `DashboardOverview`,
+`DashboardQueue`, HTTP `/health`, `/stats`, `/dashboard`, `/dashboard/queues/:q`,
+and WS/SSE `buildStatsSnapshot`) use `getQueueJobCountsDurable` and
+`getStatsDurable` against `bunqueue_jobs` while reconciling the local snapshot.
 
 Tombstone pruning commits at most 1,000 removals per transaction and repeats
 until the configured bound is reached. The broker performs this convergent sweep

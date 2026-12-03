@@ -11,11 +11,33 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ## Current State
 
-**Last Updated:** 2026-12-02
+**Last Updated:** 2026-12-03
 **Active items:** many sessions run at once; the items in progress are the
 `in-progress` entries of `feature_list.json`, each with its owning `branch`.
 
 ### What's Done
+
+- `k8s-prod-postgres-counts-and-worker-ack` (`in-progress`, branch
+  `k8s-prod-bugs`, branched from `0623a627`, gated tree
+  `75eb69b2a91c63720af20b5f4f7edc924ab10fa4`): Hardened PostgreSQL multi-broker
+  and high-concurrency TCP workers for Kubernetes production across 10 verified
+  defects plus all Pre-Commit Skeptic Round 1 (9 findings), Round 2 (4 findings),
+  and Round 3 (2 findings: replaced `generations` with zero-leak `knownByQueue`
+  index cleared on `resetQueue`/`decrement`-to-0, guarded `reconcileCompletedCount`
+  with `knownQueues.has(queue)`). Verified with 4 TLA+/TLC models (0 errors), 7
+  RED->GREEN regression files, `bun run test:model` (12/0, 101,739 expects),
+  `bun run test:postgres` PG 19.0 full 139-file suite (615/0/1) + final-tree
+  18-file PG snapshot/result/completion/refresh/K8s check (80/0, 454 expects),
+  `bun run test:sandbox` PASS (`unit 12144/0/448`, `tcp 553/0/0`, `embedded
+  349/0/0`, 0 anomalies;
+  `artifacts/test-sandbox/2026-12-03T05-29-02.178Z/summary.md`), and full live
+  Proxmox VE 9.2 + k3s v1.37.2 + PG 19.0 cluster torture suite (Test C 480s
+  chaos 143,820/143,820 with 0 lost/0 dup/4s drain/8s Recreate/171-183 MiB/
+  `clientJobs=0`, Test D 60k PG 39.68s, Test E 60k SQLite 11.32s, Exp 2-7 incl.
+  hard `qm stop 203` power-off and 2x `postgres-0` restart probe with max 503=5s
+  and 4/4 brokers staying `1/1 Ready`). Pre-Commit Skeptic Round 4 **PASS**
+  (`304b5c42`, 0 SEVERE, 0 MEDIUM, 70k fuzz ops clean). Ready for explicit user
+  authorization to commit and push.
 
 - `docs-simplification-redesign` (`in-progress`, branch `docs-redesign-v2`,
   branched from `b0785bd2`, zero `src/` or `sdk/` changes): Simplified and
@@ -407,6 +429,25 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-12-03 — Kubernetes + PostgreSQL 19 production hardening & live Proxmox chaos validation (`k8s-prod-postgres-counts-and-worker-ack`)
+
+- **Scope & worktree:** Isolated worktree `k8s-prod-bugs` (branch `k8s-prod-bugs`, base `0623a627`). Fixed 10 production flaws exposed by live Proxmox VE 9.2 + k3s v1.37.2 + PostgreSQL 19.0 testing across Wave 1, Wave 2, and a final live-probe follow-up:
+  1. Authoritative PostgreSQL `completed` counts past `maxCompletedJobs` (50,000) across snapshot eviction, `GetJobCounts`, `Stats`, Dashboard, HTTP `/health`/`/stats`/`/dashboard`, and WS/SSE.
+  2. High-concurrency TCP worker stability: background `TcpConnectionPool.warmPool()`, `WorkerBuffer` scoping heartbeats to newly pulled jobs, TCP server exempting authenticated lease-settlement/heartbeat commands from rate limiting + ignoring null msgpack frames, `AckBatcher` 10-attempt failover retry with permanent-error fail-fast and per-item fallback isolating single expired lock tokens from valid batch siblings.
+  3. Zero `clientJobs` / `clientJobOwners` leak across cross-connection and cross-broker terminal deliveries, token evictions, cancellations, discards, and queue reloads (preserving W3-11 newer-token fencing and W3-12 stub guards).
+  4. Safe multi-broker graceful shutdown: `beginDrain()` stops open-socket heartbeats from transferring `lease_broker_id`, `countOwnedActiveLeases()` drains only locally owned active leases via `bunqueue_jobs_broker_session_lease_idx` (30s hang -> 4s drain), and `releasePostgresBrokerLeases()` preserves actively renewed unexpired leases after graceful drain.
+  5. Bounded broker memory (`maxCompletedPayloadBytes = min(16 MiB, floor(maxSnapshotPayloadBytes / 4))` across `PostgresQueueSnapshot`, `loadAllPostgresJobs`, `loadQueuePostgresJobs`, `loadPostgresCompletionResults`, `assertPostgresSnapshotBudget`, and `BoundedResultCache`) + removing static `BUNQUEUE_BROKER_ID=$(POD_NAME)` from `guide/deployment.mdx` (preventing 512 MiB OOMKills and 30s restart lockouts).
+  6. PostgreSQL schema v22 partial indexes (`bunqueue_jobs_completed_recent_idx`, `bunqueue_jobs_non_completed_idx`, `bunqueue_jobs_fifo_ready_idx` registered in the v22 semantic catalog fingerprint) + pure index-ordered FIFO fast path in `selectUngroupedCandidates` (eliminating 390 MB startup temp spills and reducing Test C claim tuple fetches from 326M to 303k).
+  7. Fast `/ready` recovery after PostgreSQL restarts: periodic `dlq`, `event-retention`, `completion-retention`, `group-state-retention`, `recovery`, and `flow-failure-recovery` ticks routed through `PostgresPostCommitMaintenance`, `heartbeatRetryTimer` for non-fenced heartbeat errors, and `connectionTimeout: 5` in `connection.ts` (cutting `/ready` 503 after a 1s PG restart from 55–60s to 5s so 4/4 brokers stay `1/1 Ready`).
+- **Skeptic Round 1, 2 & 3 remediation:** Remediated all 9 Round 1 findings (5 RED->GREEN tests), all 4 Round 2 findings (4 RED->GREEN cases), and both Round 3 findings (replaced `generations` with zero-leak `knownByQueue` index cleared on `resetQueue`/`decrement`-to-0, guarded `reconcileCompletedCount` with `knownQueues.has(queue)`, 2 RED->GREEN cases).
+- **Verification & live Proxmox proof (gated tree `75eb69b2a91c63720af20b5f4f7edc924ab10fa4`):**
+  - TLA+/TLC: 4 models, 0 errors (`PgCompletedCounts` 34,666 states, `AckBatcherPool` 4,443 states, `BrokerDrainLeaseOwnership` 81,175 states, `AckBatcherFallback` 3,493 states).
+  - Repository gates: `bun run format:check` (2,501 files), `bun run typecheck` (962 + 2,293 files, 0 errors), `git diff --check` clean, `test/source-architecture.test.ts` + shutdown + worker-ack + snapshot-budget 26/0 (1 PG-env skip), harness/skills 180/0 (`./init.sh` hits pre-existing tracked `ci-watch-init-macos-parallel-flake` on macOS host PTY; passes inside Linux Docker sandbox), docs contracts 83/0 + `check:docs-data` OK + `generate-release-posts.ts --check` OK, `bun run test:model` PASS (12/0, 101,739 expects in 78.83s), `bun run test:postgres` PG 19.0 full 139-file suite (615/0/1) + final-tree 18-file PG snapshot/result/completion/refresh/K8s check (80/0, 454 expects), `bun run test:sandbox` PASS in 7.16 min (`unit 12144/0/448`, `tcp 553/0/0`, `embedded 349/0/0`, 0 anomalies; `artifacts/test-sandbox/2026-12-03T05-29-02.178Z/summary.md`).
+  - Live Proxmox VE 9.2 + k3s v1.37.2 + PG 19.0 cluster (4 brokers, 512 MiB limit): cold v21->v22 upgrade on 171,955-row/242 MB DB (4/4 Ready in 7s, 91–95 MiB, `loadAllPostgresJobs` 112.7 ms), Test E SQLite 60k `conc=200` (11.317s, 0 dup), Test D PG 60k `conc=200` (39.677s, 0 dup, exact `completed=60000`), Test C 480s production chaos (143,820/143,820, 0 lost, 0 dup, 0 delay violations, 0 lost ACKs, exact counts `100675/41707/1438`, drain 4s, `Recreate` 8s, `clientJobs=0`, RAM 171–183 MiB), Exp 2–7 (FIFO groups+limits+SIGKILL, 120× 3-level FlowProducer DAG + hard `qm stop 203` power-off, 800×128 KB payloads + 20×42s long jobs + cold pod replace at 92–142 MiB, thundering herd + pause/resume + cron, 20k burst ceiling PG 5,517 push/s / SQLite 11,383 push/s), and `bunqueue:k8s-fix-v3` 2× `postgres-0` restart probe (rollout 5s, max `/ready` 503 = 5s, `4/4` `200 OK` at `t=6s`, `min_k8s_ready_brokers=4/4` both rounds).
+- **Pre-Commit Skeptic Round 4:** **PASS** (`304b5c42` on staged tree `2e78e9b44084d9e73889d646394004f4763155d2`; 0 SEVERE, 0 MEDIUM, 70,000 randomized fuzz ops clean).
+- **Explicit authorizations so far:** `/goal` authorized full Proxmox testing and fixing all K8s + PostgreSQL production defects. No explicit authorization yet to commit or push `k8s-prod-bugs` (separate authorization exists for `sdk-ts-hardening` / `bunqueue-client 0.2.4`).
+- **Next:** Await explicit user authorization to commit and push `k8s-prod-bugs` (and watch CI green).
 
 ### 2026-12-02 — Radical documentation simplification, Core Guides consolidation, and unified 2D diagram system (`docs-simplification-redesign`)
 

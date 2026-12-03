@@ -76,3 +76,15 @@ export function applyPostgresEventMetrics(
   }
   perQueue.set(event.queue, totals);
 }
+
+export function buildPostgresBroadcastEvent(event: PostgresStoreEvent, mapped: EventType) {
+  return {
+    eventType: mapped,
+    queue: event.queue,
+    jobId: event.jobId,
+    timestamp: event.occurredAt,
+    ...(Object.hasOwn(event, 'result') && { data: event.result }),
+    ...(event.error !== undefined && { error: event.error }),
+    ...(mapped === 'failed' && { terminal: event.state === 'failed' }),
+  };
+}

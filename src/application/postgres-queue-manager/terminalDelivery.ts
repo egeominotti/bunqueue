@@ -74,6 +74,7 @@ export class PostgresQueueManagerTerminalDelivery extends PostgresQueueManagerQu
       options.removeOnComplete
     );
     if (this.activeTokens.get(id) === usedToken) this.forgetToken(id);
+    else if (transition.applied && !this.activeTokens.has(id)) this.detachClient(id);
     await this.refreshJob(id, transition.job?.queue, transition.applied);
     if (transition.applied) return;
     if (transition.alreadyFinalized) return { applied: false, reason: 'already-finalized' };
@@ -120,6 +121,7 @@ export class PostgresQueueManagerTerminalDelivery extends PostgresQueueManagerQu
         const transition = transitions[index];
         const item = items[index];
         if (this.activeTokens.get(item.id) === inputs[index].token) this.forgetToken(item.id);
+        else if (transition.applied && !this.activeTokens.has(item.id)) this.detachClient(item.id);
         const ticket = tickets.get(item.id);
         const queue = transition.job?.queue ?? this.postgresSnapshot.get(item.id)?.job.queue;
         if (transition.applied && ticket && this.projectionRefreshes.consumeDirect(ticket, queue)) {
@@ -183,6 +185,7 @@ export class PostgresQueueManagerTerminalDelivery extends PostgresQueueManagerQu
       ...options,
     });
     if (this.activeTokens.get(id) === usedToken) this.forgetToken(id);
+    else if (transition.applied && !this.activeTokens.has(id)) this.detachClient(id);
     await this.refreshJob(id, transition.job?.queue, transition.applied);
     if (transition.applied) return;
     if (transition.alreadyFinalized) return { applied: false, reason: 'already-finalized' };

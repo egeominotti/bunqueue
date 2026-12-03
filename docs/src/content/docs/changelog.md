@@ -20,6 +20,76 @@ head:
 
 ## [Unreleased]
 
+### Bug fixes
+
+- **PostgreSQL `completed` job counts no longer cap at `maxCompletedJobs` (50,000)**:
+  In PostgreSQL mode, `getJobCountsAsync()`, `Stats`, dashboard endpoints, and
+  `getStats()` previously counted only the in-memory `PostgresQueueSnapshot` hot
+  cache, which evicts completed rows past `maxCompletedJobs` (default `50,000`
+  globally across all queues) even though PostgreSQL retains every completed row
+  in `bunqueue_jobs`. `loadPostgresManagerSnapshot` now loads per-queue completed
+  counts inside the same repeatable-read transaction, `PostgresQueueSnapshot`
+  tracks evicted completed counts per queue while keeping its hot cache bounded,
+  and TCP/HTTP/WS count and stats surfaces query PostgreSQL authoritatively via
+  `getQueueJobCountsDurable()` / `getStatsDurable()` and reconcile the local
+  snapshot.
+- **High-concurrency TCP workers no longer lose ACKs, stall, or duplicate-run jobs under protocol rate limits or transient failovers**:
+  Fixed five interacting defects exposed by high-concurrency workers (`concurrency: 200`)
+  and Kubernetes PostgreSQL/broker restarts: (1) lazy `TcpConnectionPool` now
+  warms remaining connections (`1..poolSize-1`) in the background once the first
+  connection succeeds instead of funneling all traffic over connection `0`;
+  (2) `WorkerBuffer.bufferPulledJobs()` now renews locks only for the newly
+  pulled delivery IDs instead of re-heartbeating every active job on every pull;
+  (3) the TCP server no longer rejects authenticated lease-settlement and
+  heartbeat commands (`ACK`, `ACKB`, `FAIL`, `JobHeartbeat`, `JobHeartbeatB`,
+  `Heartbeat`, `ExtendLock`, `ExtendLocks`, `MoveToWait`, `UnregisterWorker`)
+  with `Rate limit exceeded` while keeping intake/query commands and
+  unauthenticated connections rate-limited (and safely ignoring `null` frames);
+  (4) `AckBatcher` now fails fast on permanent connection/auth errors while
+  retrying transient outages up to 10 times (2s capped backoff, cancellable
+  immediately on `stop()`) to bridge multi-second PostgreSQL and broker
+  failovers; and (5) when a multi-item `ACKB` fails with an item-scoped
+  permanent error (such as one expired lock token), `AckBatcher` now falls back
+  to per-item `ACK` delivery so one stale job never poisons valid siblings in
+  the same batch.
+- **PostgreSQL Kubernetes multi-broker production stability, memory bounds, drain safety, and query plans (schema v22)**:
+  Fixed five production flaws found under live Kubernetes multi-broker chaos and
+  large-payload workloads:
+  (1) **Bounded broker snapshot memory**: `PostgresQueueSnapshot`,
+  `loadAllPostgresJobs`, `loadQueuePostgresJobs`, `loadPostgresCompletionResults`,
+  and `assertPostgresSnapshotBudget` now cap cached completed rows and unpinned
+  completion results by bytes (`maxCompletedPayloadBytes = min(16 MiB,
+  floor(maxSnapshotPayloadBytes / 4))`) as well as count while keeping
+  per-queue `completed` counts exact, preventing OOMKills on 512 MiB broker pods
+  and `maxSnapshotJobs` errors during queue refreshes with large completed
+  histories; the Kubernetes deployment guide also omits static
+  `BUNQUEUE_BROKER_ID=$(POD_NAME)` so restarted containers acquire a fresh
+  `<pod>:<pid>:<uuid>` broker identity immediately instead of waiting 30s.
+  (2) **Safe multi-broker graceful shutdown**: `bootstrap.ts` now drains only
+  each broker's own active leases via `countOwnedActiveLeases()` instead of
+  cluster-wide `getStats().active` (eliminating 30s drain hangs), `beginDrain()`
+  prevents heartbeats on open sockets from transferring `lease_broker_id` onto a
+  draining broker, and `releasePostgresBrokerLeases()` preserves actively
+  renewed unexpired leases after graceful drain so healthy workers finish via
+  surviving brokers without duplicate execution.
+  (3) **Zero `clientJobs` memory leak**: `PostgresQueueManagerState` now detaches
+  `clientJobs` / `clientJobOwners` entries whenever a lease token is forgotten,
+  a terminal ACK/FAIL/discard/cancel commits, or a journal projection/queue
+  reload observes the job inactive.
+  (4) **Fast `/ready` recovery after PostgreSQL restarts**: periodic `dlq`,
+  `event-retention`, `completion-retention`, `group-state-retention`, `recovery`,
+  and `flow-failure-recovery` sweeps now retry via `PostgresPostCommitMaintenance`,
+  transient non-fenced `heartbeat` errors schedule a `postgresRetryDelayMs` retry,
+  and PostgreSQL pool `connectionTimeout` is bounded to `5` seconds, clearing
+  `/ready` within ~5–6 seconds after a brief PostgreSQL restart instead of staying
+  503 for 18–60 seconds and tripping Kubernetes readiness probes.
+  (5) **PostgreSQL schema v22 partial indexes and sort-free FIFO claims**: added
+  `bunqueue_jobs_completed_recent_idx`, `bunqueue_jobs_non_completed_idx`, and
+  `bunqueue_jobs_fifo_ready_idx` (registered in the v22 schema fingerprint) and
+  added a pure index-ordered FIFO path in `selectUngroupedCandidates` when no
+  ready LIFO job exists in the queue, eliminating cold-start temp-disk spills
+  and full-queue sorts on `PULLB`.
+
 ### Documentation
 
 - **Complete documentation simplification and unified 2D visual system**:

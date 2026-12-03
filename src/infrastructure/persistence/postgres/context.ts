@@ -16,6 +16,7 @@ export type PostgresReadSql = SQL | TransactionSQL;
 export interface PostgresContext {
   readonly sql: SQL;
   readonly config: ResolvedPostgresStorageConfig;
+  readonly isDraining?: () => boolean;
   readonly postCommitMaintenance?: (
     subsystem: string,
     operation: () => Promise<unknown>

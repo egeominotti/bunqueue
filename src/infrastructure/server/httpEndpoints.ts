@@ -45,14 +45,19 @@ export function corsResponse(corsOrigins: Set<string>): Response {
   });
 }
 
+type DurableStatsManager = QueueManager & {
+  getStatsDurable?: () => Promise<ReturnType<QueueManager['getStats']>>;
+};
+
 /** Health check endpoint */
 export function healthEndpoint(
   queueManager: QueueManager,
   wsCount: number,
   sseCount: number,
-  tcpCount = 0
+  tcpCount = 0,
+  statsOverride?: ReturnType<QueueManager['getStats']>
 ): Response {
-  const stats = queueManager.getStats();
+  const stats = statsOverride ?? queueManager.getStats();
   const uptime = process.uptime();
   const memoryUsage = process.memoryUsage();
   const storageStatus = queueManager.getStorageStatus();
@@ -178,9 +183,30 @@ export async function heapStatsEndpoint(queueManager: QueueManager): Promise<Res
   });
 }
 
+/** Health check with authoritative database counts on durable stores. */
+export function healthEndpointDurable(
+  queueManager: QueueManager,
+  wsCount: number,
+  sseCount: number,
+  tcpCount = 0
+): Response | Promise<Response> {
+  const manager = queueManager as DurableStatsManager;
+  if (manager.getStatsDurable) {
+    return manager
+      .getStatsDurable()
+      .then((stats) => healthEndpoint(queueManager, wsCount, sseCount, tcpCount, stats))
+      .catch(() => healthEndpoint(queueManager, wsCount, sseCount, tcpCount));
+  }
+  return healthEndpoint(queueManager, wsCount, sseCount, tcpCount);
+}
+
 /** Stats endpoint */
-export function statsEndpoint(queueManager: QueueManager, corsOrigins?: Set<string>): Response {
-  const stats = queueManager.getStats();
+export function statsEndpoint(
+  queueManager: QueueManager,
+  corsOrigins?: Set<string>,
+  statsOverride?: ReturnType<QueueManager['getStats']>
+): Response {
+  const stats = statsOverride ?? queueManager.getStats();
   const memStats = queueManager.getMemoryStats();
   const mem = process.memoryUsage();
   const rates = throughputTracker.getRates();
@@ -211,6 +237,20 @@ export function statsEndpoint(queueManager: QueueManager, corsOrigins?: Set<stri
     200,
     corsOrigins
   );
+}
+
+/** Stats endpoint with authoritative database counts on durable stores. */
+export function statsEndpointDurable(
+  queueManager: QueueManager,
+  corsOrigins?: Set<string>
+): Response | Promise<Response> {
+  const manager = queueManager as DurableStatsManager;
+  if (manager.getStatsDurable) {
+    return manager
+      .getStatsDurable()
+      .then((stats) => statsEndpoint(queueManager, corsOrigins, stats));
+  }
+  return statsEndpoint(queueManager, corsOrigins);
 }
 
 /** Metrics endpoint */

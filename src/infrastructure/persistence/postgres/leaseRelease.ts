@@ -111,8 +111,21 @@ export async function releasePostgresClientLease(
   });
 }
 
-/** Return or discard every active lease currently coordinated by this broker. */
+/** Count active leases currently owned by this broker session (uses broker-session partial index). */
+export async function countPostgresBrokerActiveLeases(ctx: PostgresContext): Promise<number> {
+  const [row] = await ctx.sql<{ count: number | string | bigint }[]>`
+    SELECT COUNT(*)::int AS count FROM bunqueue_jobs
+    WHERE namespace = ${ctx.config.namespace}
+      AND state = 'active'
+      AND lease_broker_id = ${ctx.config.brokerId}
+      AND lease_broker_session_id = ${ctx.config.brokerSessionId}
+  `;
+  return Number(row?.count ?? 0);
+}
+
+/** Return or discard active leases coordinated by this broker; preserve live renewed leases after graceful drain. */
 export async function releasePostgresBrokerLeases(ctx: PostgresContext): Promise<number> {
+  const draining = ctx.isDraining?.() ?? false;
   return await ctx.sql.begin(async (tx) => {
     const now = await databaseNow(tx);
     const candidates = await tx<{ id: string }[]>`
@@ -121,6 +134,7 @@ export async function releasePostgresBrokerLeases(ctx: PostgresContext): Promise
         AND state = 'active'
         AND lease_broker_id = ${ctx.config.brokerId}
         AND lease_broker_session_id = ${ctx.config.brokerSessionId}
+        AND (NOT ${draining} OR lease_renewals = 0 OR lease_until <= ${now})
       ORDER BY id
     `;
     const ids = candidates.map((row) => jobId(row.id));
@@ -132,6 +146,7 @@ export async function releasePostgresBrokerLeases(ctx: PostgresContext): Promise
         AND state = 'active'
         AND lease_broker_id = ${ctx.config.brokerId}
         AND lease_broker_session_id = ${ctx.config.brokerSessionId}
+        AND (NOT ${draining} OR lease_renewals = 0 OR lease_until <= ${now})
         AND id = ANY(${tx.array(ids.map(String), 'TEXT')})
       ORDER BY id
       FOR UPDATE

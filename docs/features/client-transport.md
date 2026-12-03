@@ -159,7 +159,7 @@ Key shapes defined by this layer:
 ## Business Logic / Control Flow
 
 ### Send path (pipelined)
-1. `TcpConnectionPool.send` rejects if closed, else picks a client via `getNextClient` (`getNextClient`, `tcpPool.ts`): scans from `currentIndex` for the first `isConnected()` client (advancing `currentIndex`); if all are down it falls back to plain round-robin so the chosen client triggers its own reconnect.
+1. `TcpConnectionPool.send` rejects if closed, else picks a client via `getNextClient` (`getNextClient`, `tcpPool.ts`): scans from `currentIndex` for the first `isConnected()` client (advancing `currentIndex`); once a connected slot is found on a lazy multi-connection pool (`poolSize > 1`), `warmPool()` opens the remaining idle slots in the background so traffic fans out across all pooled sockets instead of sticking to slot `0`. If all clients are down it falls back to plain round-robin so the chosen client triggers its own reconnect.
 2. `TcpClient.send` (`tcp/runtime/commands.ts`) assigns a monotonic `id` and a wrapped `reqId` (`generateReqId` masks to 31 bits, `tcp/runtime/health.ts`), enqueues the `PendingCommand` with its own timeout when `options.timeout` is set, then: if disconnected and not connecting it kicks off `connect().catch(()=>{})`; if connected it calls `processQueue`.
 3. `processQueue` drains the command queue while `hasPending()` and
    `canSendMore(maxInFlight)`, (re)arms the timeout (the command's own

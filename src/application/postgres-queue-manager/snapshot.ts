@@ -10,38 +10,63 @@ import type {
   PostgresStoredJob,
   PostgresStoreEvent,
 } from '../../infrastructure/persistence/postgres';
-import { processingShardIndex, shardIndex } from '../../shared/hash';
-import { LRUMap } from '../../shared/lru';
+import { buildAppliedEventRow, buildClaimedSnapshotRow } from './batchSnapshot';
 import {
+  BoundedResultCache,
+  EvictedCompletedTracker,
+  estimateStoredJobBytes,
+} from './snapshotBytes';
+import {
+  buildSnapshotLocations,
   countSnapshotJobs,
   countSnapshotJobsByQueue,
   countSnapshotPriorities,
   findSnapshotJob,
   listSnapshotDlq,
   listSnapshotJobs,
+  reconcileAllEvictedCompleted,
+  reconcileEvictedCompleted,
   snapshotJobIds,
 } from './snapshotViews';
 
 /** Eventually-consistent read model; PostgreSQL remains authoritative for every transition. */
 export class PostgresQueueSnapshot {
   private readonly jobs = new Map<JobId, PostgresStoredJob>();
-  private readonly results: LRUMap<JobId, { queue: string; result: unknown }>;
+  private readonly results: BoundedResultCache;
   private readonly queues = new Map<string, PostgresQueueState>();
   private readonly knownQueues = new Set<string>();
-  private readonly completedOrder = new Map<JobId, true>();
+  private readonly completedOrder = new Map<JobId, number>();
+  private readonly evicted: EvictedCompletedTracker;
+  private completedBytes = 0;
 
   constructor(
     private readonly maxCompletedJobs: number,
-    private readonly maxJobResults: number
+    maxJobResults: number,
+    private readonly maxCompletedPayloadBytes = 16 * 1024 * 1024
   ) {
-    this.results = new LRUMap(maxJobResults);
+    this.results = new BoundedResultCache(maxJobResults, maxCompletedPayloadBytes);
+    this.evicted = new EvictedCompletedTracker(maxCompletedJobs);
   }
 
-  hydrate(rows: readonly PostgresStoredJob[]): void {
+  hydrate(
+    rows: readonly PostgresStoredJob[],
+    completedCountsByQueue?: ReadonlyMap<string, number>
+  ): void {
     this.jobs.clear();
     this.completedOrder.clear();
     this.knownQueues.clear();
+    this.evicted.clear();
+    this.completedBytes = 0;
     for (const row of rows) this.put(row);
+    if (completedCountsByQueue) {
+      reconcileAllEvictedCompleted(
+        this.jobs,
+        this.evicted.counts,
+        this.knownQueues,
+        completedCountsByQueue
+      );
+      this.evicted.captureAllFloors(this.jobs);
+    }
   }
 
   /** Install a queue's read model; jobs `keep` selects keep their local rows and results. */
@@ -50,26 +75,35 @@ export class PostgresQueueSnapshot {
     rows: readonly PostgresStoredJob[],
     state: PostgresQueueState,
     completions: readonly PostgresCompletionResult[] = [],
-    keep: (id: JobId) => boolean = () => false
+    keep: (id: JobId) => boolean = () => false,
+    completedCount?: number
   ): void {
+    this.evicted.resetQueue(queue);
     for (const [id, row] of this.jobs) {
       if (row.job.queue === queue && !keep(id)) this.remove(id);
     }
-    this.removeQueueResults(queue, keep);
+    this.results.deleteQueue(queue, keep);
     for (const row of rows) if (!keep(row.job.id)) this.put(row);
-    for (const entry of completions) if (!keep(entry.jobId)) this.putCompletion(entry);
+    for (const entry of completions) {
+      if (!keep(entry.jobId)) this.results.set(entry.jobId, entry.queue, entry.result);
+    }
     this.queues.set(queue, state);
     this.knownQueues.add(queue);
+    if (completedCount !== undefined) {
+      this.reconcileCompletedCount(queue, completedCount);
+      this.evicted.captureQueueFloor(this.jobs, queue);
+    }
   }
 
   removeQueue(queue: string, keep: (id: JobId) => boolean = () => false): JobId[] {
     const removed: JobId[] = [];
+    this.evicted.resetQueue(queue);
     for (const [id, row] of this.jobs) {
       if (row.job.queue !== queue || keep(id)) continue;
       this.remove(id);
       removed.push(id);
     }
-    this.removeQueueResults(queue, keep);
+    this.results.deleteQueue(queue, keep);
     this.queues.delete(queue);
     if (this.ids(queue).length === 0) this.knownQueues.delete(queue);
     return removed;
@@ -77,42 +111,42 @@ export class PostgresQueueSnapshot {
 
   hydrateResults(entries: readonly PostgresCompletionResult[]): void {
     this.results.clear();
-    for (const entry of entries) this.putCompletion(entry);
+    for (const entry of entries) this.results.set(entry.jobId, entry.queue, entry.result);
   }
 
   put(row: PostgresStoredJob): void {
     this.knownQueues.add(row.job.queue);
-    this.completedOrder.delete(row.job.id);
+    const wasTracked = this.jobs.has(row.job.id);
+    this.untrackCompleted(row.job.id);
+    if (row.state === 'completed') {
+      this.results.delete(row.job.id);
+      this.results.set(row.job.id, row.job.queue, row.result);
+      const bytes = estimateStoredJobBytes(row);
+      if (this.maxCompletedJobs <= 0 || bytes > this.maxCompletedPayloadBytes) {
+        this.jobs.delete(row.job.id);
+        this.evicted.recordOversized(row, wasTracked);
+        return;
+      }
+      if (!wasTracked) this.evicted.consumeIfEvicted(row);
+      this.jobs.set(row.job.id, row);
+      this.completedOrder.set(row.job.id, bytes);
+      this.completedBytes += bytes;
+      this.trimCompletedJobs();
+      return;
+    }
+    this.evicted.consumeById(row.job.id);
     this.jobs.set(row.job.id, row);
     this.results.delete(row.job.id);
-    if (row.state === 'completed') {
-      this.putResult(row.job.id, row.job.queue, row.result);
-      this.completedOrder.set(row.job.id, true);
-      this.trimCompletedJobs();
-    }
   }
 
   claim(claimed: ClaimedPostgresJob): void {
-    const current = this.jobs.get(claimed.job.id);
-    this.put({
-      job: claimed.job,
-      state: 'active',
-      result: current?.result,
-      error: null,
-      dlqEntry: null,
-      dlqRetryState: current?.dlqRetryState ?? null,
-      token: claimed.token,
-      leaseOwner: claimed.owner,
-      leaseBrokerId: claimed.brokerId,
-      leaseUntil: claimed.leaseUntil,
-      leaseRenewals: 0,
-      version: (current?.version ?? 0) + 1,
-    });
+    this.put(buildClaimedSnapshotRow(claimed, this.jobs.get(claimed.job.id)));
   }
 
   remove(id: JobId): void {
     this.jobs.delete(id);
-    this.completedOrder.delete(id);
+    this.untrackCompleted(id);
+    this.evicted.consumeById(id);
     this.results.delete(id);
   }
 
@@ -121,12 +155,9 @@ export class PostgresQueueSnapshot {
     row: PostgresStoredJob | null,
     completion: PostgresCompletionResult | null
   ): void {
-    if (row) {
-      this.put(row);
-      return;
-    }
+    if (row) return this.put(row);
     this.remove(id);
-    if (completion) this.putCompletion(completion);
+    if (completion) this.results.set(completion.jobId, completion.queue, completion.result);
   }
 
   setQueueState(state: PostgresQueueState): void {
@@ -142,31 +173,13 @@ export class PostgresQueueSnapshot {
         event.state === 'completed' &&
         Object.hasOwn(event, 'result')
       ) {
-        this.putResult(event.jobId, event.queue, event.result);
+        this.results.set(event.jobId, event.queue, event.result);
       }
       return;
     }
-    if (Object.hasOwn(event, 'result')) this.putResult(event.jobId, event.queue, event.result);
-    if (!event.job || !event.state) return;
-    const current = this.jobs.get(event.jobId);
-    this.put({
-      job: event.job,
-      state: event.state,
-      result: Object.hasOwn(event, 'result') ? event.result : current?.result,
-      error: event.error ?? current?.error ?? null,
-      dlqEntry: Object.hasOwn(event, 'dlqEntry')
-        ? (event.dlqEntry ?? null)
-        : (current?.dlqEntry ?? null),
-      dlqRetryState: Object.hasOwn(event, 'dlqRetryState')
-        ? (event.dlqRetryState ?? null)
-        : (current?.dlqRetryState ?? null),
-      token: event.state === 'active' ? (current?.token ?? null) : null,
-      leaseOwner: event.state === 'active' ? (current?.leaseOwner ?? null) : null,
-      leaseBrokerId: event.state === 'active' ? (current?.leaseBrokerId ?? null) : null,
-      leaseUntil: event.state === 'active' ? (current?.leaseUntil ?? null) : null,
-      leaseRenewals: event.state === 'active' ? (current?.leaseRenewals ?? 0) : 0,
-      version: (current?.version ?? 0) + 1,
-    });
+    if (Object.hasOwn(event, 'result')) this.results.set(event.jobId, event.queue, event.result);
+    const next = buildAppliedEventRow(event, this.jobs.get(event.jobId));
+    if (next) this.put(next);
   }
 
   get(id: JobId): PostgresStoredJob | null {
@@ -174,7 +187,7 @@ export class PostgresQueueSnapshot {
   }
 
   getResult(id: JobId): unknown {
-    return this.results.get(id)?.result;
+    return this.results.get(id);
   }
 
   hasResult(id: JobId): boolean {
@@ -182,27 +195,7 @@ export class PostgresQueueSnapshot {
   }
 
   locations(): Map<JobId, JobLocation> {
-    const locations = new Map<JobId, JobLocation>();
-    for (const [id, row] of this.jobs) {
-      if (row.state === 'active') {
-        locations.set(id, {
-          type: 'processing',
-          shardIdx: processingShardIndex(id),
-          queueName: row.job.queue,
-        });
-      } else if (row.state === 'completed') {
-        locations.set(id, { type: 'completed', queueName: row.job.queue });
-      } else if (row.state === 'failed') {
-        locations.set(id, { type: 'dlq', queueName: row.job.queue });
-      } else {
-        locations.set(id, {
-          type: 'queue',
-          shardIdx: shardIndex(row.job.queue),
-          queueName: row.job.queue,
-        });
-      }
-    }
-    return locations;
+    return buildSnapshotLocations(this.jobs);
   }
 
   completedIds(): Set<JobId> {
@@ -215,28 +208,33 @@ export class PostgresQueueSnapshot {
     return new Set([...this.completedIds(), ...this.results.keys()]);
   }
 
-  private putCompletion(entry: PostgresCompletionResult): void {
-    this.putResult(entry.jobId, entry.queue, entry.result);
-  }
-
-  private putResult(id: JobId, queue: string, result: unknown): void {
-    if (this.maxJobResults === 0) return;
-    this.results.set(id, { queue, result });
-  }
-
-  private removeQueueResults(queue: string, keep: (id: JobId) => boolean): void {
-    for (const [id, entry] of this.results) {
-      if (entry.queue === queue && !keep(id)) this.results.delete(id);
-    }
+  private untrackCompleted(id: JobId): void {
+    const prev = this.completedOrder.get(id);
+    if (prev === undefined) return;
+    this.completedOrder.delete(id);
+    this.completedBytes = Math.max(0, this.completedBytes - prev);
   }
 
   private trimCompletedJobs(): void {
-    while (this.completedOrder.size > this.maxCompletedJobs) {
+    while (
+      this.completedOrder.size > this.maxCompletedJobs ||
+      this.completedBytes > this.maxCompletedPayloadBytes
+    ) {
       const oldest = this.completedOrder.keys().next().value;
       if (oldest === undefined) return;
-      this.completedOrder.delete(oldest);
+      const evicted = this.jobs.get(oldest);
+      this.untrackCompleted(oldest);
       this.jobs.delete(oldest);
+      if (evicted?.state === 'completed') {
+        this.evicted.markEvicted(oldest, evicted.job.queue);
+      }
     }
+  }
+
+  reconcileCompletedCount(queue: string, dbTotal: number): void {
+    if (!this.knownQueues.has(queue)) return;
+    reconcileEvictedCompleted(this.jobs, this.evicted.counts, this.knownQueues, queue, dbTotal);
+    if (!this.evicted.counts.has(queue)) this.evicted.resetQueue(queue);
   }
 
   getByCustomId(customId: string): Job | null {
@@ -252,6 +250,7 @@ export class PostgresQueueSnapshot {
   }
 
   removeStates(queue: string, states: readonly PostgresJobState[]): number {
+    if (states.includes('completed')) this.evicted.resetQueue(queue);
     let count = 0;
     for (const [id, row] of this.jobs) {
       if (row.job.queue !== queue || !states.includes(row.state)) continue;
@@ -277,11 +276,11 @@ export class PostgresQueueSnapshot {
   }
 
   counts(queue?: string): PostgresCounts {
-    return countSnapshotJobs(this.jobs, queue);
+    return countSnapshotJobs(this.jobs, queue, this.evicted.counts);
   }
 
   countsByQueue(): ReadonlyMap<string, PostgresCounts> {
-    return countSnapshotJobsByQueue(this.jobs, this.knownQueues);
+    return countSnapshotJobsByQueue(this.jobs, this.knownQueues, this.evicted.counts);
   }
 
   priorities(queue: string): Record<number, number> {

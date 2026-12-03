@@ -4,7 +4,7 @@ import type { ResolvedPostgresStorageConfig } from './types';
 export function createPostgresConnection(config: ResolvedPostgresStorageConfig): SQL {
   return new SQL(config.url, {
     max: config.poolSize,
-    connectionTimeout: 10,
+    connectionTimeout: 5,
     idleTimeout: 30,
     maxLifetime: 3600,
     connection: {

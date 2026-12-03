@@ -64,6 +64,15 @@ export function resolvePostgresRuntimeConfig(config: PostgresStorageConfig) {
   }
   const poolSize = integerAtLeast(config.poolSize, 4, 2);
   const maxConcurrentOperations = integerAtLeast(config.maxConcurrentOperations, 16, 1);
+  const maxSnapshotPayloadBytes = integerAtLeast(
+    config.maxSnapshotPayloadBytes,
+    256 * 1024 * 1024,
+    1
+  );
+  const maxCompletedPayloadBytes = Math.min(
+    16 * 1024 * 1024,
+    Math.floor(maxSnapshotPayloadBytes / 4)
+  );
   return {
     url: config.url,
     namespace: config.namespace?.trim() || 'default',
@@ -91,7 +100,8 @@ export function resolvePostgresRuntimeConfig(config: PostgresStorageConfig) {
     maxConcurrentOperations,
     maxQueuedOperations: integerAtLeast(config.maxQueuedOperations, 128, 0),
     maxSnapshotJobs: integerAtLeast(config.maxSnapshotJobs, 100_000, 1),
-    maxSnapshotPayloadBytes: integerAtLeast(config.maxSnapshotPayloadBytes, 256 * 1024 * 1024, 1),
+    maxSnapshotPayloadBytes,
+    maxCompletedPayloadBytes,
     maxQueueEvents: integerAtLeast(config.maxQueueEvents, 10_000, 1),
     maxMetricDataPoints: integerAtLeast(config.maxMetricDataPoints, 20_160, 0),
     maxCompletedJobs: integerAtLeast(config.maxCompletedJobs, 50_000, 1),

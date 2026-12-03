@@ -1,11 +1,19 @@
-import type { DlqEntry, DlqFilter } from '../../domain/types/dlq';
+import {
+  FailureReason,
+  type DlqEntry,
+  type DlqFilter,
+  type DlqStats,
+} from '../../domain/types/dlq';
 import type { Job, JobId } from '../../domain/types/job';
+import type { JobLocation } from '../../domain/types/queue';
 import type {
   PostgresCounts,
   PostgresJobState,
   PostgresQueueState,
   PostgresStoredJob,
 } from '../../infrastructure/persistence/postgres';
+import { maxOf, minOf } from '../../shared/arrays';
+import { processingShardIndex, shardIndex } from '../../shared/hash';
 
 const EMPTY_COUNTS: PostgresCounts = {
   waiting: 0,
@@ -16,6 +24,115 @@ const EMPTY_COUNTS: PostgresCounts = {
   failed: 0,
   waitingChildren: 0,
 };
+
+export function formatPostgresJobCounts(
+  counts: PostgresCounts,
+  totals?: { totalCompleted: bigint; totalFailed: bigint }
+) {
+  return {
+    waiting: counts.waiting,
+    prioritized: counts.prioritized,
+    delayed: counts.delayed,
+    active: counts.active,
+    completed: counts.completed,
+    failed: counts.failed,
+    'waiting-children': counts.waitingChildren,
+    totalCompleted: Number(totals?.totalCompleted ?? 0n),
+    totalFailed: Number(totals?.totalFailed ?? 0n),
+  };
+}
+
+export function buildSnapshotLocations(
+  jobs: ReadonlyMap<JobId, PostgresStoredJob>
+): Map<JobId, JobLocation> {
+  const locations = new Map<JobId, JobLocation>();
+  for (const [id, row] of jobs) {
+    if (row.state === 'active') {
+      locations.set(id, {
+        type: 'processing',
+        shardIdx: processingShardIndex(id),
+        queueName: row.job.queue,
+      });
+    } else if (row.state === 'completed') {
+      locations.set(id, { type: 'completed', queueName: row.job.queue });
+    } else if (row.state === 'failed') {
+      locations.set(id, { type: 'dlq', queueName: row.job.queue });
+    } else {
+      locations.set(id, {
+        type: 'queue',
+        shardIdx: shardIndex(row.job.queue),
+        queueName: row.job.queue,
+      });
+    }
+  }
+  return locations;
+}
+
+export function buildPostgresDlqStats(entries: readonly DlqEntry[], queue: string): DlqStats {
+  const now = Date.now();
+  const byReason: Record<FailureReason, number> = {
+    [FailureReason.ExplicitFail]: 0,
+    [FailureReason.MaxAttemptsExceeded]: 0,
+    [FailureReason.Timeout]: 0,
+    [FailureReason.Stalled]: 0,
+    [FailureReason.TtlExpired]: 0,
+    [FailureReason.WorkerLost]: 0,
+    [FailureReason.Unknown]: 0,
+  };
+  for (const entry of entries) byReason[entry.reason]++;
+  return {
+    total: entries.length,
+    byReason,
+    byQueue: { [queue]: entries.length },
+    pendingRetry: entries.filter((entry) => entry.nextRetryAt !== null && entry.nextRetryAt <= now)
+      .length,
+    expired: entries.filter((entry) => entry.expiresAt !== null && entry.expiresAt <= now).length,
+    oldestEntry: entries.length === 0 ? null : minOf(entries.map((entry) => entry.enteredAt)),
+    newestEntry: entries.length === 0 ? null : maxOf(entries.map((entry) => entry.enteredAt)),
+  };
+}
+
+export function reconcileEvictedCompleted(
+  jobs: ReadonlyMap<JobId, PostgresStoredJob>,
+  evictedCompleted: Map<string, number>,
+  knownQueues: Set<string>,
+  queue: string,
+  dbTotal: number,
+  registerQueue = false
+): void {
+  if (!registerQueue && !knownQueues.has(queue)) return;
+  let retained = 0;
+  for (const row of jobs.values()) {
+    if (row.job.queue === queue && row.state === 'completed') retained++;
+  }
+  const extra = Math.max(0, dbTotal - retained);
+  if (extra > 0) {
+    evictedCompleted.set(queue, extra);
+    if (registerQueue) knownQueues.add(queue);
+  } else {
+    evictedCompleted.delete(queue);
+  }
+}
+
+export function reconcileAllEvictedCompleted(
+  jobs: ReadonlyMap<JobId, PostgresStoredJob>,
+  evictedCompleted: Map<string, number>,
+  knownQueues: Set<string>,
+  dbCountsByQueue: ReadonlyMap<string, number>
+): void {
+  const retainedByQueue = new Map<string, number>();
+  for (const row of jobs.values()) {
+    if (row.state === 'completed') {
+      retainedByQueue.set(row.job.queue, (retainedByQueue.get(row.job.queue) ?? 0) + 1);
+    }
+  }
+  evictedCompleted.clear();
+  for (const [queue, dbTotal] of dbCountsByQueue) {
+    if (dbTotal > 0) knownQueues.add(queue);
+    const extra = Math.max(0, dbTotal - (retainedByQueue.get(queue) ?? 0));
+    if (extra > 0) evictedCompleted.set(queue, extra);
+  }
+}
 
 function stateMatches(
   state: PostgresJobState,
@@ -83,7 +200,8 @@ export function listSnapshotJobs(
 
 export function countSnapshotJobs(
   jobs: ReadonlyMap<JobId, PostgresStoredJob>,
-  queue?: string
+  queue?: string,
+  evictedCompleted?: ReadonlyMap<string, number>
 ): PostgresCounts {
   const counts = { ...EMPTY_COUNTS };
   for (const row of jobs.values()) {
@@ -91,12 +209,20 @@ export function countSnapshotJobs(
     if (row.state === 'waiting-children') counts.waitingChildren++;
     else counts[row.state]++;
   }
+  if (evictedCompleted) {
+    if (queue) {
+      counts.completed += evictedCompleted.get(queue) ?? 0;
+    } else {
+      for (const extra of evictedCompleted.values()) counts.completed += extra;
+    }
+  }
   return counts;
 }
 
 export function countSnapshotJobsByQueue(
   jobs: ReadonlyMap<JobId, PostgresStoredJob>,
-  knownQueues: ReadonlySet<string>
+  knownQueues: ReadonlySet<string>,
+  evictedCompleted?: ReadonlyMap<string, number>
 ): Map<string, PostgresCounts> {
   const counts = new Map([...knownQueues].map((queue) => [queue, { ...EMPTY_COUNTS }]));
   for (const row of jobs.values()) {
@@ -107,6 +233,17 @@ export function countSnapshotJobsByQueue(
     }
     if (row.state === 'waiting-children') queueCounts.waitingChildren++;
     else queueCounts[row.state]++;
+  }
+  if (evictedCompleted) {
+    for (const [queue, extra] of evictedCompleted) {
+      if (extra <= 0) continue;
+      let queueCounts = counts.get(queue);
+      if (!queueCounts) {
+        queueCounts = { ...EMPTY_COUNTS };
+        counts.set(queue, queueCounts);
+      }
+      queueCounts.completed += extra;
+    }
   }
   return new Map([...counts].sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)));
 }

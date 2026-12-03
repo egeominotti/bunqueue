@@ -130,9 +130,14 @@ export function handleDrain(
   return { ok: true, count: manager.drain(cmd.queue), reqId };
 }
 
-/** Handle Stats command */
-export function handleStats(ctx: HandlerContext, reqId?: string): Response {
-  const s = ctx.queueManager.getStats();
+type DurableStatsManager = HandlerContext['queueManager'] & {
+  getStatsDurable?: () => Promise<ReturnType<HandlerContext['queueManager']['getStats']>>;
+};
+
+function buildStatsResponse(
+  s: ReturnType<HandlerContext['queueManager']['getStats']>,
+  reqId?: string
+): Response {
   const rates = throughputTracker.getRates();
   return resp.stats(
     {
@@ -148,6 +153,23 @@ export function handleStats(ctx: HandlerContext, reqId?: string): Response {
     },
     reqId
   );
+}
+
+/** Handle Stats command */
+export function handleStats(ctx: HandlerContext, reqId?: string): Response {
+  return buildStatsResponse(ctx.queueManager.getStats(), reqId);
+}
+
+/** Handle Stats with authoritative database counts on durable stores. */
+export function handleStatsDurable(
+  ctx: HandlerContext,
+  reqId?: string
+): Response | Promise<Response> {
+  const manager = ctx.queueManager as DurableStatsManager;
+  if (manager.getStatsDurable) {
+    return manager.getStatsDurable().then((stats) => buildStatsResponse(stats, reqId));
+  }
+  return handleStats(ctx, reqId);
 }
 
 /** Handle StorageStatus command - get real disk/storage health */

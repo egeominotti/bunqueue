@@ -33,13 +33,15 @@ export class PostgresFlowFailureMaintenance {
 
   constructor(
     private readonly ctx: PostgresContext,
-    private readonly run: PostgresMaintenanceRunner
+    private readonly run: PostgresMaintenanceRunner,
+    private readonly runTick: PostgresMaintenanceRunner = run
   ) {}
 
   /** The recovery sweep; at startup the first repair slice runs before it. */
   recover(startup: boolean): Promise<void> {
     const phase = startup ? 'startup' : 'tick';
-    return this.run(() => recoverPostgresFlowFailures(this.ctx, phase), 'flow-failure-recovery');
+    const runner = startup ? this.run : this.runTick;
+    return runner(() => recoverPostgresFlowFailures(this.ctx, phase), 'flow-failure-recovery');
   }
 
   /** Continue the repair pass in the background until it completes cleanly. */

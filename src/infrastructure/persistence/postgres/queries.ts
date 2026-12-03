@@ -108,17 +108,63 @@ export async function loadAllPostgresJobs(
   sql: PostgresReadSql = ctx.sql
 ): Promise<PostgresStoredJob[]> {
   const rows = await sql<PostgresJobRow[]>`
-    WITH retained_completed AS MATERIALIZED (
-      SELECT * FROM bunqueue_jobs
-      WHERE namespace = ${ctx.config.namespace} AND state = 'completed'
-      ORDER BY completed_at DESC NULLS LAST, id DESC
-      LIMIT ${ctx.config.maxCompletedJobs}
+    WITH recent_completed AS (
+      SELECT id, completed_at,
+        SUM(octet_length(payload) + COALESCE(octet_length(result), 0))
+          OVER (ORDER BY completed_at DESC NULLS LAST, id DESC) AS cumulative_bytes
+      FROM (
+        SELECT id, completed_at, payload, result
+        FROM bunqueue_jobs
+        WHERE namespace = ${ctx.config.namespace} AND state = 'completed'
+        ORDER BY completed_at DESC NULLS LAST, id DESC
+        LIMIT ${ctx.config.maxCompletedJobs}
+      ) AS top_completed
+    ), retained_completed_ids AS MATERIALIZED (
+      SELECT id FROM recent_completed
+      WHERE cumulative_bytes <= ${ctx.config.maxCompletedPayloadBytes}
     )
     SELECT * FROM (
       SELECT * FROM bunqueue_jobs
       WHERE namespace = ${ctx.config.namespace} AND state <> 'completed'
       UNION ALL
-      SELECT * FROM retained_completed
+      SELECT job.* FROM bunqueue_jobs AS job
+      JOIN retained_completed_ids AS kept ON kept.id = job.id
+      WHERE job.namespace = ${ctx.config.namespace}
+    ) AS retained_jobs
+    ORDER BY created_at, id
+  `;
+  return rows.map(decodePostgresJob);
+}
+
+/** Load all non-completed jobs plus byte-bounded recent completed jobs for one queue. */
+export async function loadQueuePostgresJobs(
+  ctx: PostgresContext,
+  queue: string,
+  sql: PostgresReadSql = ctx.sql
+): Promise<PostgresStoredJob[]> {
+  const rows = await sql<PostgresJobRow[]>`
+    WITH recent_completed AS (
+      SELECT id, completed_at,
+        SUM(octet_length(payload) + COALESCE(octet_length(result), 0))
+          OVER (ORDER BY completed_at DESC NULLS LAST, id DESC) AS cumulative_bytes
+      FROM (
+        SELECT id, completed_at, payload, result
+        FROM bunqueue_jobs
+        WHERE namespace = ${ctx.config.namespace} AND queue = ${queue} AND state = 'completed'
+        ORDER BY completed_at DESC NULLS LAST, id DESC
+        LIMIT ${ctx.config.maxCompletedJobs}
+      ) AS top_completed
+    ), retained_completed_ids AS MATERIALIZED (
+      SELECT id FROM recent_completed
+      WHERE cumulative_bytes <= ${ctx.config.maxCompletedPayloadBytes}
+    )
+    SELECT * FROM (
+      SELECT * FROM bunqueue_jobs
+      WHERE namespace = ${ctx.config.namespace} AND queue = ${queue} AND state <> 'completed'
+      UNION ALL
+      SELECT job.* FROM bunqueue_jobs AS job
+      JOIN retained_completed_ids AS kept ON kept.id = job.id
+      WHERE job.namespace = ${ctx.config.namespace}
     ) AS retained_jobs
     ORDER BY created_at, id
   `;
@@ -127,16 +173,17 @@ export async function loadAllPostgresJobs(
 
 export async function getPostgresCounts(
   ctx: PostgresContext,
-  queue?: string
+  queue?: string,
+  sql: PostgresReadSql = ctx.sql
 ): Promise<PostgresCounts> {
   const rows = queue
-    ? await ctx.sql<{ state: PostgresJobState; count: number | string | bigint }[]>`
+    ? await sql<{ state: PostgresJobState; count: number | string | bigint }[]>`
         SELECT state, COUNT(*)::bigint AS count
         FROM bunqueue_jobs
         WHERE namespace = ${ctx.config.namespace} AND queue = ${queue}
         GROUP BY state
       `
-    : await ctx.sql<{ state: PostgresJobState; count: number | string | bigint }[]>`
+    : await sql<{ state: PostgresJobState; count: number | string | bigint }[]>`
         SELECT state, COUNT(*)::bigint AS count
         FROM bunqueue_jobs
         WHERE namespace = ${ctx.config.namespace}
@@ -152,6 +199,19 @@ export async function getPostgresCounts(
     prioritized: byState.get('prioritized') ?? 0,
     waitingChildren: byState.get('waiting-children') ?? 0,
   };
+}
+
+export async function countPostgresCompletedByQueue(
+  ctx: PostgresContext,
+  sql: PostgresReadSql = ctx.sql
+): Promise<Map<string, number>> {
+  const rows = await sql<{ queue: string; count: number | string | bigint }[]>`
+    SELECT queue, COUNT(*)::bigint AS count
+    FROM bunqueue_jobs
+    WHERE namespace = ${ctx.config.namespace} AND state = 'completed'
+    GROUP BY queue
+  `;
+  return new Map(rows.map((row) => [row.queue, Number(row.count)]));
 }
 
 export async function listPostgresQueues(

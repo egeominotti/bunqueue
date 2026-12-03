@@ -1,12 +1,12 @@
 import { recoverExpiredPostgresLeases } from './recovery';
 import { PostgresFlowFailureMaintenance } from './flowFailureMaintenance';
-import { releasePostgresBrokerLeases } from './leaseRelease';
+import { countPostgresBrokerActiveLeases, releasePostgresBrokerLeases } from './leaseRelease';
 import { PostgresEventStream } from './events';
 import { prunePostgresEventCommits } from './eventJournal';
-import { maintainPostgresDlq, repairPostgresDlq } from './dlqMaintenance';
-import { listPostgresCrons, processPostgresCrons, reconcilePostgresCronsOnStartup } from './crons';
-import { purgeStalePostgresWorkers, removePostgresBrokerWorkers } from './workers';
+import { processPostgresCrons } from './crons';
+import { removePostgresBrokerWorkers } from './workers';
 import { initializePostgresSchema } from './schemaInitialization';
+import { safeTimeout, type SafeTimer } from '../../../shared/timers';
 import type { PostgresContext } from './context';
 import type {
   PostgresDeliveredStoreEvent,
@@ -14,9 +14,6 @@ import type {
   PostgresStorageHealth,
 } from './types';
 import { PostgresPostCommitMaintenance } from './postCommitMaintenance';
-import { sweepPostgresEventRetention } from './telemetry';
-import { prunePostgresCompletionTombstones } from './completionLifecycle';
-import { prunePostgresGroupStates } from './groupStateRetention';
 import { PostgresMaintenanceFlights } from './maintenanceFlights';
 import { resolvePostgresRuntimeConfig } from './runtimeConfig';
 import { PostgresEventCommitGc } from './eventCommitGc';
@@ -24,9 +21,13 @@ import { createPostgresConnection } from './connection';
 import { PostgresStorageHealthTracker } from './storageHealth';
 import { PostgresMaintenanceSchedule, postgresRetryDelayMs } from './maintenanceSchedule';
 import {
+  runPostgresPeriodicSweeps,
+  runPostgresStartupMaintenance,
+  warmPostgresCronTable,
+} from './runtimeMaintenance';
+import {
   heartbeatPostgresBroker,
   PostgresBrokerSessionFencedError,
-  purgeStalePostgresBrokers,
   registerPostgresBroker,
   unregisterPostgresBroker,
 } from './brokerSessions';
@@ -36,6 +37,7 @@ export class PostgresQueueStoreRuntime {
   readonly events: PostgresEventStream;
   private readonly maintenanceSchedule = new PostgresMaintenanceSchedule();
   private readyPromise: Promise<void> | null = null;
+  private draining = false;
   private closing = false;
   private closed = false;
   private closeAttempt: Promise<void> | null = null;
@@ -46,6 +48,7 @@ export class PostgresQueueStoreRuntime {
   private eventStatusUnsubscribed = false;
   private sqlClosed = false;
   private brokerRegistrationStarted = false;
+  private heartbeatRetryTimer: SafeTimer | null = null;
   private readonly healthTracker: PostgresStorageHealthTracker;
   private readonly unsubscribeEventStatus: () => void;
   private readonly postCommitMaintenance: PostgresPostCommitMaintenance;
@@ -67,6 +70,7 @@ export class PostgresQueueStoreRuntime {
     this.context = {
       sql,
       config: resolved,
+      isDraining: () => this.draining,
       postCommitMaintenance: (subsystem, operation) =>
         this.postCommitMaintenance.run(subsystem, operation),
     };
@@ -74,8 +78,10 @@ export class PostgresQueueStoreRuntime {
       (batchSize, maxBatches) => prunePostgresEventCommits(this.context, batchSize, maxBatches),
       (subsystem, error) => this.reportMaintenance(subsystem, error)
     );
-    this.flowFailures = new PostgresFlowFailureMaintenance(this.context, (operation, subsystem) =>
-      this.runMaintenance(operation, subsystem)
+    this.flowFailures = new PostgresFlowFailureMaintenance(
+      this.context,
+      (operation, subsystem) => this.runMaintenance(operation, subsystem),
+      (operation, subsystem) => this.postCommitMaintenance.run(subsystem, operation)
     );
     this.events = new PostgresEventStream(this.context);
     this.unsubscribeEventStatus = this.events.subscribeDrainStatus((error) => {
@@ -105,7 +111,17 @@ export class PostgresQueueStoreRuntime {
     return attempt;
   }
 
+  beginDrain(): void {
+    this.draining = true;
+  }
+
+  countOwnedActiveLeases(): Promise<number> {
+    return countPostgresBrokerActiveLeases(this.context);
+  }
+
   private stopMaintenance(): void {
+    this.heartbeatRetryTimer?.clear();
+    this.heartbeatRetryTimer = null;
     this.postCommitMaintenance.close();
     this.maintenanceFlights.close();
     this.eventCommitGc.close();
@@ -138,9 +154,7 @@ export class PostgresQueueStoreRuntime {
       );
       this.brokerUnregistered = await this.tryCloseStep(
         this.brokerUnregistered,
-        async () => {
-          await unregisterPostgresBroker(this.context);
-        },
+        () => unregisterPostgresBroker(this.context),
         errors
       );
     }
@@ -191,20 +205,14 @@ export class PostgresQueueStoreRuntime {
 
   reportQueueRefresh(queue: string, error: unknown): void {
     const key = `queue-refresh:${queue}`;
-    if (error === null) {
-      this.healthTracker.clear(key);
-      return;
-    }
-    this.healthTracker.record(key, error, `Queue refresh ${queue}: `);
+    if (error === null) this.healthTracker.clear(key);
+    else this.healthTracker.record(key, error, `Queue refresh ${queue}: `);
   }
 
   reportProjectionRefresh(queue: string, id: string, error: unknown): void {
     const key = `projection-refresh:${id}`;
-    if (error === null) {
-      this.healthTracker.clear(key);
-      return;
-    }
-    this.healthTracker.record(key, error, `Projection refresh ${queue}/${id}: `);
+    if (error === null) this.healthTracker.clear(key);
+    else this.healthTracker.record(key, error, `Projection refresh ${queue}/${id}: `);
   }
 
   private reportMaintenance(subsystem: string, error: unknown): void {
@@ -229,18 +237,10 @@ export class PostgresQueueStoreRuntime {
     try {
       await this.context.sql.connect();
       await initializePostgresSchema(this.context);
-      await listPostgresCrons(this.context);
+      await warmPostgresCronTable(this.context);
       await registerPostgresBroker(this.context);
       this.brokerRegistrationStarted = true;
-      await reconcilePostgresCronsOnStartup(this.context);
-      await recoverExpiredPostgresLeases(this.context);
-      // Reported, not fatal: one bad record must not keep the broker from starting.
-      await this.flowFailures.recover(true);
-      await repairPostgresDlq(this.context);
-      await prunePostgresCompletionTombstones(this.context);
-      await prunePostgresGroupStates(this.context);
-      await sweepPostgresEventRetention(this.context);
-      await prunePostgresEventCommits(this.context);
+      await runPostgresStartupMaintenance(this.context, this.flowFailures);
       await this.events.start();
       if (!this.closing) this.startMaintenance();
       this.healthTracker.clear('lifecycle');
@@ -255,7 +255,9 @@ export class PostgresQueueStoreRuntime {
     this.maintenanceSchedule.start(this.config, {
       heartbeat: () => void this.runMaintenance(() => this.heartbeatBroker(), 'heartbeat'),
       recovery: () => {
-        void this.runMaintenance(() => recoverExpiredPostgresLeases(this.context), 'recovery');
+        void this.postCommitMaintenance.run('recovery', () =>
+          recoverExpiredPostgresLeases(this.context)
+        );
         void this.flowFailures.recover(false);
       },
       sweeps: () => this.runPeriodicSweeps(),
@@ -265,18 +267,7 @@ export class PostgresQueueStoreRuntime {
   }
 
   private runPeriodicSweeps(): void {
-    void this.runMaintenance(async () => {
-      await maintainPostgresDlq(this.context);
-      await purgeStalePostgresWorkers(this.context);
-      await purgeStalePostgresBrokers(this.context);
-    }, 'dlq');
-    void this.runMaintenance(() => sweepPostgresEventRetention(this.context), 'event-retention');
-    void this.postCommitMaintenance.run('completion-retention', () =>
-      prunePostgresCompletionTombstones(this.context)
-    );
-    void this.postCommitMaintenance.run('group-state-retention', () =>
-      prunePostgresGroupStates(this.context)
-    );
+    runPostgresPeriodicSweeps(this.context, this.postCommitMaintenance);
   }
 
   private async runMaintenance(
@@ -289,8 +280,16 @@ export class PostgresQueueStoreRuntime {
   private async heartbeatBroker(): Promise<void> {
     try {
       await heartbeatPostgresBroker(this.context);
+      this.heartbeatRetryTimer?.clear();
+      this.heartbeatRetryTimer = null;
     } catch (error) {
       if (error instanceof PostgresBrokerSessionFencedError) this.stopMaintenance();
+      else if (!this.closing && !this.heartbeatRetryTimer) {
+        this.heartbeatRetryTimer = safeTimeout(() => {
+          this.heartbeatRetryTimer = null;
+          if (!this.closing) void this.runMaintenance(() => this.heartbeatBroker(), 'heartbeat');
+        }, postgresRetryDelayMs(this.config));
+      }
       throw error;
     }
   }

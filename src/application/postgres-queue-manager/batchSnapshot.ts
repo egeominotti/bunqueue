@@ -1,8 +1,10 @@
 import type { Job, JobId } from '../../domain/types/job';
 import type {
+  ClaimedPostgresJob,
   PostgresCompletionResult,
   PostgresJobState,
   PostgresQueueState,
+  PostgresStoreEvent,
   PostgresStoredJob,
 } from '../../infrastructure/persistence/postgres';
 import type { PostgresJobProjection } from '../../infrastructure/persistence/postgres/readModels';
@@ -24,12 +26,17 @@ export function applyPostgresJobProjection(
   snapshot: PostgresQueueSnapshot,
   activeTokens: Map<JobId, string>,
   id: JobId,
-  projection: PostgresJobProjection
+  projection: PostgresJobProjection,
+  onDetachClient?: (id: JobId) => void
 ): void {
   snapshot.reconcile(id, projection.row, projection.completion);
   const token = activeTokens.get(id);
-  if (token && (projection.row?.state !== 'active' || projection.row.token !== token)) {
+  const inactive = projection.row?.state !== 'active';
+  if (token && (inactive || projection.row.token !== token)) {
     activeTokens.delete(id);
+    onDetachClient?.(id);
+  } else if (inactive) {
+    onDetachClient?.(id);
   }
 }
 
@@ -41,22 +48,77 @@ export function replacePostgresQueueSnapshot(
   rows: readonly PostgresStoredJob[],
   state: PostgresQueueState,
   results: readonly PostgresCompletionResult[],
-  keep: (id: JobId) => boolean
+  keep: (id: JobId) => boolean,
+  onDetachClient?: (id: JobId) => void,
+  completedCount?: number
 ): void {
-  const priorQueueTokens: JobId[] = [];
+  const priorQueueIds = new Set<JobId>();
   for (const id of activeTokens.keys()) {
-    if (snapshot.get(id)?.job.queue === queue) priorQueueTokens.push(id);
+    if (snapshot.get(id)?.job.queue === queue) priorQueueIds.add(id);
   }
-  snapshot.replaceQueue(queue, rows, state, results, keep);
+  for (const id of snapshot.ids(queue, ['active'])) priorQueueIds.add(id);
+  snapshot.replaceQueue(queue, rows, state, results, keep, completedCount);
   const pruneIfStale = (id: JobId, row: PostgresStoredJob | null): void => {
     if (keep(id)) return;
     const token = activeTokens.get(id);
-    if (token && (row?.state !== 'active' || row.token !== token)) {
+    const inactive = row?.state !== 'active';
+    if (token && (inactive || row.token !== token)) {
       activeTokens.delete(id);
+      onDetachClient?.(id);
+    } else if (inactive) {
+      onDetachClient?.(id);
     }
   };
-  for (const id of priorQueueTokens) pruneIfStale(id, snapshot.get(id));
+  for (const id of priorQueueIds) pruneIfStale(id, snapshot.get(id));
   for (const row of rows) pruneIfStale(row.job.id, row);
+}
+
+/** Build the active snapshot row for a newly claimed job. */
+export function buildClaimedSnapshotRow(
+  claimed: ClaimedPostgresJob,
+  current: PostgresStoredJob | undefined
+): PostgresStoredJob {
+  return {
+    job: claimed.job,
+    state: 'active',
+    result: current?.result,
+    error: null,
+    dlqEntry: null,
+    dlqRetryState: current?.dlqRetryState ?? null,
+    token: claimed.token,
+    leaseOwner: claimed.owner,
+    leaseBrokerId: claimed.brokerId,
+    leaseUntil: claimed.leaseUntil,
+    leaseRenewals: 0,
+    version: (current?.version ?? 0) + 1,
+  };
+}
+
+/** Build the updated stored-job snapshot row from a journal event. */
+export function buildAppliedEventRow(
+  event: PostgresStoreEvent,
+  current: PostgresStoredJob | undefined
+): PostgresStoredJob | null {
+  if (!event.job || !event.state) return null;
+  const active = event.state === 'active';
+  return {
+    job: event.job,
+    state: event.state,
+    result: Object.hasOwn(event, 'result') ? event.result : current?.result,
+    error: event.error ?? current?.error ?? null,
+    dlqEntry: Object.hasOwn(event, 'dlqEntry')
+      ? (event.dlqEntry ?? null)
+      : (current?.dlqEntry ?? null),
+    dlqRetryState: Object.hasOwn(event, 'dlqRetryState')
+      ? (event.dlqRetryState ?? null)
+      : (current?.dlqRetryState ?? null),
+    token: active ? (current?.token ?? null) : null,
+    leaseOwner: active ? (current?.leaseOwner ?? null) : null,
+    leaseBrokerId: active ? (current?.leaseBrokerId ?? null) : null,
+    leaseUntil: active ? (current?.leaseUntil ?? null) : null,
+    leaseRenewals: active ? (current?.leaseRenewals ?? 0) : 0,
+    version: (current?.version ?? 0) + 1,
+  };
 }
 
 /** Apply an authoritative batch result without reloading every job in its queue. */

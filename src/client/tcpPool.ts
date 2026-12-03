@@ -26,6 +26,8 @@ export class TcpConnectionPool {
   private readonly options: ResolvedPoolOptions;
   private currentIndex = 0;
   private closed = false;
+  private warmed = false;
+  private warmCooldownUntil = 0;
   private refCount = 0; // Reference counting for shared pools
   private poolKey: string | null = null; // Track key for cleanup from sharedPools
   private readonly longPolls = new LongPollRouter();
@@ -53,7 +55,32 @@ export class TcpConnectionPool {
 
   /** Connect all clients in pool */
   async connect(): Promise<void> {
-    await Promise.all(this.clients.map((c) => c.connect()));
+    this.warmed = true;
+    try {
+      await Promise.all(this.clients.map((c) => c.connect()));
+    } catch (err) {
+      if (!this.closed) {
+        this.warmed = false;
+        this.warmCooldownUntil = Date.now() + 5_000;
+      }
+      throw err;
+    }
+  }
+
+  /** Eagerly open remaining lazy pool slots once the broker is known reachable. */
+  private warmPool(): void {
+    if (this.closed || this.warmed || Date.now() < this.warmCooldownUntil) return;
+    this.warmed = true;
+    for (const client of this.clients) {
+      if (!client.isConnected() && client.getState() !== 'connecting') {
+        void client.connect().catch(() => {
+          if (!this.closed) {
+            this.warmed = false;
+            this.warmCooldownUntil = Date.now() + 5_000;
+          }
+        });
+      }
+    }
   }
 
   /** Get next client with load-aware selection */
@@ -66,6 +93,7 @@ export class TcpConnectionPool {
       const client = this.clients[idx];
       if (client.isConnected()) {
         this.currentIndex = (idx + 1) % len;
+        if (!this.warmed && len > 1) this.warmPool();
         return client;
       }
     }

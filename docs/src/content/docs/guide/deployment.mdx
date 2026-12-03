@@ -188,7 +188,7 @@ POSTGRES_PASSWORD='replace-me' \
   </TabItem>
   <TabItem label="Kubernetes">
 
-Use a managed PostgreSQL 16-19 service (or operator) with automated PITR and failover. Each Pod receives a unique `BUNQUEUE_BROKER_ID` from its Pod name, clears the container's default `DATA_PATH`, and waits for PostgreSQL via an init container before starting.
+Use a managed PostgreSQL 16-19 service (or operator) with automated PITR and failover. Leave `BUNQUEUE_BROKER_ID` unset so each container start generates a fresh `<pod>:<pid>:<uuid>` broker identity (preventing a 30-second lockout if Kubernetes restarts a crashed container in the same Pod), clear the container's default `DATA_PATH`, and wait for PostgreSQL via an init container before starting.
 
 ```yaml
 apiVersion: v1
@@ -249,9 +249,6 @@ spec:
             - name: BUNQUEUE_POSTGRES_URL
               valueFrom: { secretKeyRef: { name: bunqueue, key: postgres-url } }
             - { name: BUNQUEUE_POSTGRES_NAMESPACE, value: production }
-            - name: POD_NAME
-              valueFrom: { fieldRef: { fieldPath: metadata.name } }
-            - { name: BUNQUEUE_BROKER_ID, value: '$(POD_NAME)' }
             - { name: BUNQUEUE_POSTGRES_POOL_SIZE, value: '4' }
             - { name: SHUTDOWN_TIMEOUT_MS, value: '30000' }
             - name: AUTH_TOKENS

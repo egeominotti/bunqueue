@@ -111,7 +111,18 @@ async function hasCurrentSchema(tx: TransactionSQL): Promise<boolean> {
         ('bunqueue_jobs_live_unique_key_idx', 'bunqueue_jobs',
          ARRAY['namespace', 'queue', 'unique_key'], ARRAY[FALSE, FALSE, FALSE],
          'unique_keyisnotnullandstate=anyarray[''waiting''::text,''prioritized''::text,' ||
-         '''delayed''::text,''waiting-children''::text,''active''::text]', TRUE, FALSE)
+         '''delayed''::text,''waiting-children''::text,''active''::text]', TRUE, FALSE),
+        ('bunqueue_jobs_completed_recent_idx', 'bunqueue_jobs',
+         ARRAY['namespace', 'completed_at', 'id'], ARRAY[FALSE, TRUE, TRUE],
+         'state=''completed''::text', FALSE, FALSE),
+        ('bunqueue_jobs_non_completed_idx', 'bunqueue_jobs',
+         ARRAY['namespace', 'created_at', 'id'], ARRAY[FALSE, FALSE, FALSE],
+         'state<>''completed''::text', FALSE, FALSE),
+        ('bunqueue_jobs_fifo_ready_idx', 'bunqueue_jobs',
+         ARRAY['namespace', 'queue', 'priority', 'run_at', 'id'],
+         ARRAY[FALSE, FALSE, TRUE, FALSE, FALSE],
+         'group_idisnullandnotlifoandstate=anyarray[''waiting''::text,''prioritized''::text,' ||
+         '''delayed''::text]', FALSE, FALSE)
     ), expected_triggers(
       trigger_name, table_name, function_name, trigger_type, new_table, old_table,
       is_constraint, is_deferrable

@@ -43,6 +43,45 @@ async function selectUngroupedCandidates(
   now: number,
   capacity: number
 ): Promise<PostgresJobRow[]> {
+  // Fast index-ordered FIFO path when the queue has no ready LIFO jobs (avoids full-queue sort).
+  const [lifoProbe] = await tx<{ exists: boolean }[]>`
+    SELECT EXISTS (
+      SELECT 1 FROM bunqueue_jobs AS job
+      WHERE job.namespace = ${ctx.config.namespace} AND job.queue = ${queue}
+        AND job.group_id IS NULL AND job.lifo
+        AND job.state IN ('waiting', 'prioritized', 'delayed')
+        AND job.run_at <= ${now}
+    ) AS exists
+  `;
+  if (!lifoProbe.exists) {
+    return await tx<PostgresJobRow[]>`
+      WITH selected AS (
+        SELECT job.id, job.priority, job.run_at
+        FROM bunqueue_jobs AS job
+        WHERE job.namespace = ${ctx.config.namespace} AND job.queue = ${queue}
+          AND job.group_id IS NULL AND NOT job.lifo
+          AND job.state IN ('waiting', 'prioritized', 'delayed')
+          AND job.run_at <= ${now}
+          AND (job.ttl IS NULL OR job.created_at + job.ttl >= ${now})
+          AND NOT EXISTS (
+            SELECT 1 FROM bunqueue_dependencies AS dependency
+            WHERE dependency.namespace = job.namespace AND dependency.job_id = job.id
+              AND NOT EXISTS (
+                SELECT 1 FROM bunqueue_completions AS completion
+                WHERE completion.namespace = dependency.namespace
+                  AND completion.job_id = dependency.dependency_id
+              )
+          )
+        ORDER BY job.priority DESC, job.run_at ASC, job.id ASC
+        LIMIT ${capacity}
+        FOR UPDATE OF job SKIP LOCKED
+      )
+      SELECT job.* FROM bunqueue_jobs AS job
+      JOIN selected ON selected.id = job.id
+      WHERE job.namespace = ${ctx.config.namespace}
+      ORDER BY selected.priority DESC, selected.run_at ASC, selected.id ASC
+    `;
+  }
   return await tx<PostgresJobRow[]>`
     WITH selected AS (
       SELECT job.id, job.priority, job.lifo, job.run_at

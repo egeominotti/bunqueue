@@ -10,7 +10,7 @@ import {
   dashboardQueuesEndpoint,
   jsonResponse,
   metricsEndpoint,
-  statsEndpoint,
+  statsEndpointDurable,
 } from './httpEndpoints';
 import { routeJobRoutes } from './httpRouteJobs';
 import { routeQueueConfigRoutes } from './httpRouteQueueConfig';
@@ -29,7 +29,7 @@ export async function routeHttpRequest(
   const method = req.method;
 
   if (path === '/stats' && method === 'GET') {
-    return statsEndpoint(ctx.queueManager, corsOrigins);
+    return statsEndpointDurable(ctx.queueManager, corsOrigins);
   }
   if (path === '/metrics' && method === 'GET') {
     return metricsEndpoint(ctx.queueManager, corsOrigins);

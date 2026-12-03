@@ -1,3 +1,7 @@
+import { jobId } from '../../domain/types/job';
+import { getSharedManager } from '../manager';
+import type { PendingAck, TcpConnection } from './types';
+
 interface AckEntry {
   readonly id: string;
 }
@@ -56,4 +60,121 @@ export function outcomeWasApplied(data: unknown): boolean {
   const payload = record(data);
   if (payload?.applied === false && payload.reason === 'already-finalized') return false;
   throw new Error('Invalid ACK response data');
+}
+
+/** Connection-wide permanent rejections affect every item in the batch identically. */
+export function isConnectionPermanentAckError(message: string): boolean {
+  return (
+    message.includes('AckBatcher stopped') ||
+    message.includes('Not authenticated') ||
+    message.includes('Authentication required') ||
+    message.includes('Authentication failed')
+  );
+}
+
+/** Item-scoped ownership/terminal rejections should isolate the bad job instead of poisoning siblings. */
+export function isItemPermanentAckError(message: string): boolean {
+  return (
+    message.includes('Job not found') ||
+    message.includes('Lock token required') ||
+    message.includes('Invalid lock token') ||
+    message.includes('Invalid or expired lock token') ||
+    message.includes('Job is not active')
+  );
+}
+
+/** Ownership/terminal rejections will not succeed on retry and must fail fast. */
+export function isPermanentAckError(message: string): boolean {
+  return isConnectionPermanentAckError(message) || isItemPermanentAckError(message);
+}
+
+/** Execute one batch ACK request over embedded or TCP transport and return ignored indices. */
+export async function executeAckBatchRequest(
+  batch: readonly PendingAck[],
+  embedded: boolean,
+  tcp: TcpConnection | null
+): Promise<ReadonlySet<number>> {
+  if (embedded) {
+    const items = batch.map((a) => ({
+      id: jobId(a.id),
+      result: a.result,
+      token: a.token,
+      removeOnComplete: a.removeOnComplete,
+    }));
+    const outcome = await getSharedManager().ackBatchWithResults(items);
+    return ignoredAckIndices(outcome, batch);
+  }
+  if (!tcp) return new Set();
+  const removeOnCompletes = batch.map((a) => a.removeOnComplete ?? null);
+  const response = await tcp.send({
+    cmd: 'ACKB',
+    ids: batch.map((a) => a.id),
+    results: batch.map((a) => a.result),
+    tokens: batch.map((a) => a.token ?? ''),
+    ...(removeOnCompletes.some((value) => value === true) ? { removeOnCompletes } : {}),
+  });
+  if (!response.ok) {
+    throw new Error((response.error as string | undefined) ?? 'Batch ACK failed');
+  }
+  return ignoredAckIndices(response.data, batch);
+}
+
+/** Send one ACK with bounded retries; returns a batch-abort error if transport/auth fails fatally. */
+export async function sendSingleAckWithRetry(
+  ack: PendingAck,
+  deps: {
+    embedded: boolean;
+    getTcp: () => TcpConnection | null;
+    maxRetries: number;
+    baseDelay: number;
+    maxRetryDelayMs: number;
+    isStopped: () => boolean;
+    sleepRetry: (ms: number) => Promise<void>;
+  }
+): Promise<Error | null> {
+  let lastError: Error | null = null;
+  for (let attempt = 0; attempt <= deps.maxRetries; attempt++) {
+    if (deps.isStopped()) {
+      const stopErr = new Error('AckBatcher stopped');
+      ack.reject(stopErr);
+      return stopErr;
+    }
+    try {
+      let applied = true;
+      const tcp = deps.getTcp();
+      if (deps.embedded) {
+        const outcome = await getSharedManager().ack(jobId(ack.id), ack.result, ack.token, {
+          removeOnComplete: ack.removeOnComplete,
+        });
+        applied = outcome === undefined;
+      } else if (tcp) {
+        const response = await tcp.send({
+          cmd: 'ACK',
+          id: ack.id,
+          result: ack.result,
+          ...(ack.token !== undefined ? { token: ack.token } : {}),
+          ...(ack.removeOnComplete === true ? { removeOnComplete: true } : {}),
+        });
+        if (!response.ok) {
+          throw new Error((response.error as string | undefined) ?? 'ACK failed');
+        }
+        applied = outcomeWasApplied(response.data);
+      }
+      ack.resolve(applied);
+      return null;
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error(String(err));
+      if (isPermanentAckError(lastError.message)) break;
+      if (attempt < deps.maxRetries) {
+        const delay = Math.min(deps.baseDelay * Math.pow(2, attempt), deps.maxRetryDelayMs);
+        await deps.sleepRetry(delay);
+      }
+    }
+  }
+  const finalErr = deps.isStopped()
+    ? new Error('AckBatcher stopped')
+    : (lastError ?? new Error('Unknown error'));
+  ack.reject(finalErr);
+  // Item-scoped permanent errors stay isolated to this job; stop/auth/exhausted outages abort the rest.
+  return isItemPermanentAckError(finalErr.message) ? null : finalErr;
 }

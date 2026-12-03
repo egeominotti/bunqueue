@@ -42,7 +42,8 @@ function prepareRenewal(
   ctx: PostgresContext,
   row: PostgresJobRow,
   input: PostgresLeaseRenewalInput,
-  now: number
+  now: number,
+  draining: boolean
 ): PreparedLeaseRenewal {
   const stored = decodePostgresJob(row);
   stored.job.lastHeartbeat = now;
@@ -60,7 +61,7 @@ function prepareRenewal(
     leaseUntil,
     row: {
       ...stored,
-      leaseBrokerId: ctx.config.brokerId,
+      leaseBrokerId: draining ? row.lease_broker_id : ctx.config.brokerId,
       leaseUntil,
       leaseRenewals: row.lease_renewals + 1,
       version: stored.version + 1,
@@ -109,15 +110,22 @@ export async function renewPostgresLeases(
       ORDER BY job.id
       FOR UPDATE OF job
     `;
+    const draining = ctx.isDraining?.() ?? false;
     const byKey = new Map(requested.map((input) => [renewalKey(input.id, input.token), input]));
-    const prepared = rows.map((row) => prepareRenewal(ctx, row, inputForRow(byKey, row), now));
+    const prepared = rows.map((row) =>
+      prepareRenewal(ctx, row, inputForRow(byKey, row), now, draining)
+    );
     if (prepared.length === 0) return [];
     const updated = await tx<{ id: string }[]>`
       UPDATE bunqueue_jobs AS job
       SET payload = decode(batch.payload_base64, 'base64'),
           lease_until = batch.lease_until,
-          lease_broker_id = ${ctx.config.brokerId},
-          lease_broker_session_id = ${ctx.config.brokerSessionId},
+          lease_broker_id = CASE
+            WHEN ${draining} THEN job.lease_broker_id ELSE ${ctx.config.brokerId}
+          END,
+          lease_broker_session_id = CASE
+            WHEN ${draining} THEN job.lease_broker_session_id ELSE ${ctx.config.brokerSessionId}
+          END,
           lease_renewals = job.lease_renewals + 1,
           version = job.version + 1
       FROM unnest(

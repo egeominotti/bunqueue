@@ -3,10 +3,12 @@ import { PostgresQueueStore } from '../../infrastructure/persistence/postgres';
 import type { PostgresDeliveredStoreEvent } from '../../infrastructure/persistence/postgres';
 import { QueueManager } from '../queueManager';
 import { stopBackgroundTasks } from '../backgroundTasks';
+import { detachClientJob } from '../clientOwnership';
 import type { PostgresQueueManagerConfig } from './config';
 import { PostgresDeferredWriteQueue, throwDeferredWriteErrors } from './deferredWrites';
 import {
   applyPostgresEventMetrics,
+  buildPostgresBroadcastEvent,
   hydratePostgresLifetimeMetrics,
   postgresEventType,
 } from './lifetimeMetrics';
@@ -43,10 +45,6 @@ export abstract class PostgresQueueManagerState extends QueueManager {
     const { postgres, ...baseConfig } = config;
     super(baseConfig);
     if (this.backgroundTaskHandles) stopBackgroundTasks(this.backgroundTaskHandles);
-    this.postgresSnapshot = new PostgresQueueSnapshot(
-      this.config.maxCompletedJobs,
-      this.config.maxJobResults
-    );
     this.postgresStore = new PostgresQueueStore({
       ...postgres,
       maxQueueEvents: this.config.maxQueueEvents,
@@ -54,6 +52,11 @@ export abstract class PostgresQueueManagerState extends QueueManager {
       maxCompletedJobs: this.config.maxCompletedJobs,
       maxJobResults: this.config.maxJobResults,
     });
+    this.postgresSnapshot = new PostgresQueueSnapshot(
+      this.config.maxCompletedJobs,
+      this.config.maxJobResults,
+      this.postgresStore.config.maxCompletedPayloadBytes
+    );
     this.operations = new PostgresOperationGate(
       this.postgresStore.config.maxConcurrentOperations,
       this.postgresStore.config.maxQueuedOperations
@@ -135,7 +138,13 @@ export abstract class PostgresQueueManagerState extends QueueManager {
   }
 
   protected forgetToken(id: JobId): void {
-    this.activeTokens.delete(id);
+    this.activeTokens?.delete(id);
+    this.detachClient(id);
+  }
+
+  protected detachClient(id: JobId): void {
+    if (!this.clientJobs || !this.clientJobOwners) return;
+    detachClientJob(id, { clientJobs: this.clientJobs, clientJobOwners: this.clientJobOwners });
   }
 
   protected runPostgresOperation<T>(operation: () => Promise<T>): Promise<T> {
@@ -151,7 +160,7 @@ export abstract class PostgresQueueManagerState extends QueueManager {
   protected async refreshQueue(queue: string): Promise<void> {
     const fence = this.queueLoads.begin(queue);
     try {
-      const { rows, state, exists, results, horizon } =
+      const { rows, state, exists, results, horizon, completedCount } =
         await this.postgresStore.loadQueueReadModel(queue);
       const claim = this.queueLoads.claim(fence, horizon);
       if (claim === 'reload') this.scheduleQueueRefresh(queue);
@@ -166,7 +175,9 @@ export abstract class PostgresQueueManagerState extends QueueManager {
           rows,
           state,
           results,
-          keep
+          keep,
+          (id) => this.detachClient(id),
+          completedCount
         );
       } else {
         for (const id of this.postgresSnapshot.removeQueue(queue, keep)) this.forgetToken(id);
@@ -196,10 +207,11 @@ export abstract class PostgresQueueManagerState extends QueueManager {
       const buffer = this.snapshotEventBuffer;
       if (!buffer) return;
       buffer.reset();
-      const { rows, results, crons, states } = await this.postgresStore.loadManagerSnapshot();
+      const { rows, results, crons, states, completedCountsByQueue } =
+        await this.postgresStore.loadManagerSnapshot();
       const events = buffer.take();
       if (!events && attempt === 0) continue;
-      this.postgresSnapshot.hydrate(rows);
+      this.postgresSnapshot.hydrate(rows, completedCountsByQueue);
       this.postgresSnapshot.hydrateResults(results);
       this.cronScheduler.load([...crons]);
       for (const state of states) this.postgresSnapshot.setQueueState(state);
@@ -234,10 +246,11 @@ export abstract class PostgresQueueManagerState extends QueueManager {
   }
 
   private applyProjection(id: JobId, projection: PostgresJobProjection, queue: string): void {
-    // Any install, own write or not, may hold a commit newer than a refresh still loading.
     const queues = [queue, this.postgresSnapshot.get(id)?.job.queue, projection.row?.job.queue];
     this.queueLoads.projectionInstalled([...queues, projection.completion?.queue], id, projection);
-    applyPostgresJobProjection(this.postgresSnapshot, this.activeTokens, id, projection);
+    applyPostgresJobProjection(this.postgresSnapshot, this.activeTokens, id, projection, (j) =>
+      this.detachClient(j)
+    );
   }
 
   private onStoreEvent(event: PostgresDeliveredStoreEvent): void {
@@ -257,15 +270,7 @@ export abstract class PostgresQueueManagerState extends QueueManager {
         event.commitSeq > this.terminalMetricBaselineCommitSeq
       );
     }
-    this.eventsManager.broadcast({
-      eventType: mapped,
-      queue: event.queue,
-      jobId: event.jobId,
-      timestamp: event.occurredAt,
-      ...(Object.hasOwn(event, 'result') && { data: event.result }),
-      ...(event.error !== undefined && { error: event.error }),
-      ...(mapped === 'failed' && { terminal: event.state === 'failed' }),
-    });
+    this.eventsManager.broadcast(buildPostgresBroadcastEvent(event, mapped));
   }
 
   /**

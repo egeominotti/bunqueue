@@ -10,10 +10,12 @@ import {
   type PostgresLifetimeMetricsSnapshot,
 } from './lifetimeMetrics';
 import {
+  countPostgresCompletedByQueue,
+  getPostgresCounts,
   getPostgresJobs,
-  listPostgresJobs,
   listPostgresQueues,
   loadAllPostgresJobs,
+  loadQueuePostgresJobs,
 } from './queries';
 import type { PostgresCompletionResult, PostgresQueueState, PostgresStoredJob } from './types';
 import { assertPostgresSnapshotBudget } from './snapshotBudget';
@@ -24,6 +26,7 @@ export interface PostgresManagerSnapshot {
   readonly crons: readonly CronJob[];
   readonly states: readonly PostgresQueueState[];
   readonly lifetimeMetrics: PostgresLifetimeMetricsSnapshot;
+  readonly completedCountsByQueue: ReadonlyMap<string, number>;
 }
 
 export interface PostgresQueueReadModel {
@@ -37,6 +40,7 @@ export interface PostgresQueueReadModel {
    * visible, so the snapshot holds every journaled commit up to it and none after it.
    */
   readonly horizon: number;
+  readonly completedCount: number;
 }
 
 export interface PostgresProjectionRequest {
@@ -55,15 +59,17 @@ export async function loadPostgresManagerSnapshot(
 ): Promise<PostgresManagerSnapshot> {
   return await ctx.sql.begin('isolation level repeatable read read only', async (tx) => {
     await assertPostgresSnapshotBudget(ctx, tx);
-    const [rows, results, crons, queues, lifetimeMetrics] = await Promise.all([
-      loadAllPostgresJobs(ctx, tx),
-      loadPostgresCompletionResults(ctx, undefined, tx),
-      listPostgresCrons(ctx, tx),
-      listPostgresQueues(ctx, tx),
-      loadPostgresLifetimeMetrics(ctx, tx),
-    ]);
+    const [rows, results, crons, queues, lifetimeMetrics, completedCountsByQueue] =
+      await Promise.all([
+        loadAllPostgresJobs(ctx, tx),
+        loadPostgresCompletionResults(ctx, undefined, tx),
+        listPostgresCrons(ctx, tx),
+        listPostgresQueues(ctx, tx),
+        loadPostgresLifetimeMetrics(ctx, tx),
+        countPostgresCompletedByQueue(ctx, tx),
+      ]);
     const states = await Promise.all(queues.map((queue) => getPostgresQueueState(ctx, queue, tx)));
-    return { rows, results, crons, states, lifetimeMetrics };
+    return { rows, results, crons, states, lifetimeMetrics, completedCountsByQueue };
   });
 }
 
@@ -74,8 +80,8 @@ export async function loadPostgresQueueReadModel(
 ): Promise<PostgresQueueReadModel> {
   return await ctx.sql.begin('isolation level repeatable read read only', async (tx) => {
     await assertPostgresSnapshotBudget(ctx, tx, queue);
-    const [rows, results, state, [presence], [journal]] = await Promise.all([
-      listPostgresJobs(ctx, queue, { limit: 2_147_483_647, asc: true }, tx),
+    const [rows, results, state, [presence], [journal], queueCounts] = await Promise.all([
+      loadQueuePostgresJobs(ctx, queue, tx),
       loadPostgresCompletionResults(ctx, queue, tx),
       getPostgresQueueState(ctx, queue, tx),
       tx<{ exists: boolean }[]>`
@@ -91,9 +97,17 @@ export async function loadPostgresQueueReadModel(
         SELECT MAX(commit_seq) AS horizon FROM bunqueue_event_commits
         WHERE namespace = ${ctx.config.namespace} AND commit_seq IS NOT NULL
       `,
+      getPostgresCounts(ctx, queue, tx),
     ]);
     const horizon = numeric(journal.horizon) ?? 0;
-    return { rows, results, state, exists: presence.exists, horizon };
+    return {
+      rows,
+      results,
+      state,
+      exists: presence.exists,
+      horizon,
+      completedCount: queueCounts.completed,
+    };
   });
 }
 

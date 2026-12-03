@@ -41,7 +41,7 @@ import {
   handleGetCountsPerPriority,
   handleGetJob,
   handleGetJobByCustomId,
-  handleGetJobCounts,
+  handleGetJobCountsDurable,
   handleGetJobs,
   handleGetResult,
   handleGetState,
@@ -88,7 +88,7 @@ export async function routeQueryCommand(
     case 'GetResult':
       return handleGetResult(command, context, requestId);
     case 'GetJobCounts':
-      return handleGetJobCounts(command, context, requestId);
+      return handleGetJobCountsDurable(command, context, requestId);
     case 'GetCountsPerPriority':
       return handleGetCountsPerPriority(command, context, requestId);
     case 'GetJobByCustomId':

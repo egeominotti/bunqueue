@@ -8,7 +8,7 @@ import {
 import {
   handleMetrics,
   handleQueueMetrics,
-  handleStats,
+  handleStatsDurable,
   handleStorageStatus,
   handleTrimEvents,
 } from '../handlers/management';
@@ -40,7 +40,7 @@ export function routeMonitoringCommand(
 ): Response | Promise<Response> | null {
   switch (command.cmd) {
     case 'Stats':
-      return handleStats(context, requestId);
+      return handleStatsDurable(context, requestId);
     case 'Metrics':
       return command.queue !== undefined || command.type !== undefined
         ? handleQueueMetrics(command, context, requestId)

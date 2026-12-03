@@ -4,10 +4,13 @@
  */
 
 import type { PendingAck, TcpConnection } from './types';
-import { getSharedManager } from '../manager';
-import { jobId } from '../../domain/types/job';
 import { safeTimeout, type SafeTimer } from '../../shared/timers';
-import { ignoredAckIndices } from './ackOutcome';
+import {
+  executeAckBatchRequest,
+  isItemPermanentAckError,
+  isPermanentAckError,
+  sendSingleAckWithRetry,
+} from './ackOutcome';
 
 /** ACK batcher configuration */
 export interface AckBatcherConfig {
@@ -21,8 +24,9 @@ export interface AckBatcherConfig {
   retryDelayMs?: number;
 }
 
-const DEFAULT_MAX_RETRIES = 3;
+const DEFAULT_MAX_RETRIES = 10;
 const DEFAULT_RETRY_DELAY_MS = 100;
+const MAX_RETRY_DELAY_MS = 2_000;
 
 /**
  * Batches ACK operations for efficient processing
@@ -36,6 +40,7 @@ export class AckBatcher {
   private stopped = false;
   // Track in-flight flush operations to ensure all complete before close
   private readonly inFlightFlushes: Set<Promise<void>> = new Set();
+  private readonly retryCancels: Set<() => void> = new Set();
 
   constructor(config: AckBatcherConfig) {
     this.config = config;
@@ -122,6 +127,7 @@ export class AckBatcher {
     const maxRetries = this.config.maxRetries ?? DEFAULT_MAX_RETRIES;
     const baseDelay = this.config.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
     let lastError: Error | null = null;
+    let attempts = 0;
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       if (this.stopped) {
@@ -133,61 +139,82 @@ export class AckBatcher {
         return;
       }
 
+      attempts++;
       try {
-        let ignoredIndices: ReadonlySet<number> = new Set();
-        if (this.config.embedded) {
-          const manager = getSharedManager();
-          // Include tokens for lock verification
-          const items = batch.map((a) => ({
-            id: jobId(a.id),
-            result: a.result,
-            token: a.token,
-            removeOnComplete: a.removeOnComplete,
-          }));
-          const outcome = await manager.ackBatchWithResults(items);
-          ignoredIndices = ignoredAckIndices(outcome, batch);
-        } else if (this.tcp) {
-          // Include tokens for lock verification
-          const removeOnCompletes = batch.map((a) => a.removeOnComplete ?? null);
-          const response = await this.tcp.send({
-            cmd: 'ACKB',
-            ids: batch.map((a) => a.id),
-            results: batch.map((a) => a.result),
-            tokens: batch.map((a) => a.token ?? ''),
-            ...(removeOnCompletes.some((value) => value === true) ? { removeOnCompletes } : {}),
-          });
-
-          if (!response.ok) {
-            throw new Error((response.error as string | undefined) ?? 'Batch ACK failed');
-          }
-          ignoredIndices = ignoredAckIndices(response.data, batch);
-        }
-
-        // Success
+        const ignoredIndices = await executeAckBatchRequest(batch, this.config.embedded, this.tcp);
         for (let index = 0; index < batch.length; index++) {
           batch[index].resolve(!ignoredIndices.has(index));
         }
         return;
       } catch (err) {
         lastError = err instanceof Error ? err : new Error(String(err));
+        if (batch.length > 1 && isItemPermanentAckError(lastError.message)) {
+          await this.sendItemsIndividually(batch, maxRetries, baseDelay);
+          return;
+        }
+        if (isPermanentAckError(lastError.message)) {
+          break;
+        }
 
         if (attempt < maxRetries) {
-          // Exponential backoff: 100ms, 200ms, 400ms
-          const delay = baseDelay * Math.pow(2, attempt);
-          await Bun.sleep(delay);
+          // Capped exponential backoff bridges multi-second broker/DB failovers.
+          const delay = Math.min(baseDelay * Math.pow(2, attempt), MAX_RETRY_DELAY_MS);
+          await this.sleepRetry(delay);
         }
       }
     }
 
-    // All retries exhausted
+    if (this.stopped) {
+      const error = new Error('AckBatcher stopped');
+      for (const ack of batch) ack.reject(error);
+      return;
+    }
+
+    // All retries exhausted or permanent error
     console.error(
-      `[AckBatcher] Flush failed after ${maxRetries + 1} attempts:`,
+      `[AckBatcher] Flush failed after ${attempts} ${attempts === 1 ? 'attempt' : 'attempts'}:`,
       lastError?.message,
       `(${batch.length} acks lost)`
     );
+    for (const ack of batch) ack.reject(lastError ?? new Error('Unknown error'));
+  }
+
+  /** Isolate an item-scoped batch error (e.g. one expired lock token) without poisoning siblings. */
+  private async sendItemsIndividually(
+    batch: PendingAck[],
+    maxRetries: number,
+    baseDelay: number
+  ): Promise<void> {
+    const deps = {
+      embedded: this.config.embedded,
+      getTcp: () => this.tcp,
+      maxRetries,
+      baseDelay,
+      maxRetryDelayMs: MAX_RETRY_DELAY_MS,
+      isStopped: () => this.stopped,
+      sleepRetry: (ms: number) => this.sleepRetry(ms),
+    };
+    let fatalError: Error | null = null;
     for (const ack of batch) {
-      ack.reject(lastError ?? new Error('Unknown error'));
+      if (fatalError) {
+        ack.reject(fatalError);
+        continue;
+      }
+      fatalError = await sendSingleAckWithRetry(ack, deps);
     }
+  }
+
+  private sleepRetry(delayMs: number): Promise<void> {
+    if (this.stopped) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const cancel = () => {
+        timer.clear();
+        this.retryCancels.delete(cancel);
+        resolve();
+      };
+      const timer = safeTimeout(cancel, delayMs);
+      this.retryCancels.add(cancel);
+    });
   }
 
   /** Stop and cleanup - clears pending acks without processing */
@@ -195,6 +222,7 @@ export class AckBatcher {
     this.stopped = true;
     this.ackTimer?.clear();
     this.ackTimer = null;
+    for (const cancel of [...this.retryCancels]) cancel();
     // Clear any pending acks (they should have been flushed before stop)
     this.pendingAcks.length = 0;
   }
@@ -206,8 +234,9 @@ export class AckBatcher {
 
   /** Wait for all in-flight flush operations to complete */
   async waitForInFlight(): Promise<void> {
-    if (this.inFlightFlushes.size === 0) return;
-    await Promise.all(this.inFlightFlushes);
+    while (this.inFlightFlushes.size > 0) {
+      await Promise.all([...this.inFlightFlushes]);
+    }
   }
 
   /**

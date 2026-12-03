@@ -2,7 +2,7 @@ import { POSTGRES_EVENT_JOURNAL_SCHEMA } from './eventJournalSchema';
 import { POSTGRES_EVENT_RETENTION_SCHEMA } from './eventRetentionSchema';
 import { POSTGRES_GROUP_SCHEMA } from './groupSchema';
 
-export const POSTGRES_SCHEMA_VERSION = 21;
+export const POSTGRES_SCHEMA_VERSION = 22;
 
 /** PostgreSQL schema for the database-authoritative distributed queue engine. */
 export const POSTGRES_SCHEMA = `
@@ -68,6 +68,15 @@ CREATE INDEX IF NOT EXISTS bunqueue_jobs_group_active_idx
 CREATE INDEX IF NOT EXISTS bunqueue_jobs_lifo_ready_idx
   ON bunqueue_jobs(namespace, queue, priority DESC, id DESC)
   WHERE group_id IS NULL AND lifo AND state IN ('waiting', 'prioritized', 'delayed');
+CREATE INDEX IF NOT EXISTS bunqueue_jobs_fifo_ready_idx
+  ON bunqueue_jobs(namespace, queue, priority DESC, run_at ASC, id ASC)
+  WHERE group_id IS NULL AND NOT lifo AND state IN ('waiting', 'prioritized', 'delayed');
+CREATE INDEX IF NOT EXISTS bunqueue_jobs_completed_recent_idx
+  ON bunqueue_jobs(namespace, completed_at DESC NULLS LAST, id DESC)
+  WHERE state = 'completed';
+CREATE INDEX IF NOT EXISTS bunqueue_jobs_non_completed_idx
+  ON bunqueue_jobs(namespace, created_at, id)
+  WHERE state <> 'completed';
 CREATE INDEX IF NOT EXISTS bunqueue_jobs_ttl_pending_idx
   ON bunqueue_jobs(namespace, queue, created_at, id)
   WHERE ttl IS NOT NULL AND state IN ('waiting', 'prioritized', 'delayed');

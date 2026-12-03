@@ -4,8 +4,16 @@ import type { WorkerDelivery } from './state';
 
 export abstract class WorkerBuffer<T = unknown, R = unknown> extends WorkerLifecycle<T, R> {
   protected bufferPulledJobs(deliveries: WorkerDelivery[]): void {
-    if (this.opts.useLocks && this.tcpPool && this.tcpPool.getPoolSize() > 1) {
-      void sendHeartbeat(this.getHeartbeatDeps());
+    if (
+      this.opts.useLocks &&
+      deliveries.length > 0 &&
+      this.tcpPool &&
+      this.tcpPool.getPoolSize() > 1
+    ) {
+      void sendHeartbeat(
+        this.getHeartbeatDeps(),
+        deliveries.map((delivery) => String(delivery.job.id))
+      );
     }
     this.pendingJobs =
       this.pendingJobsHead >= this.pendingJobs.length

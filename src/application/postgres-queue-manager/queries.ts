@@ -1,31 +1,9 @@
-import {
-  FailureReason,
-  type DlqEntry,
-  type DlqFilter,
-  type DlqStats,
-} from '../../domain/types/dlq';
-import { maxOf, minOf } from '../../shared/arrays';
+import type { DlqEntry, DlqFilter, DlqStats } from '../../domain/types/dlq';
 import type { Job, JobId } from '../../domain/types/job';
 import type { PostgresCounts } from '../../infrastructure/persistence/postgres';
 import { PostgresQueueManagerGroupQueries } from './groupQueries';
+import { buildPostgresDlqStats, formatPostgresJobCounts } from './snapshotViews';
 import { waitForPostgresJobCompletion } from './waitCompletion';
-
-function jobCounts(
-  counts: PostgresCounts,
-  totals?: { totalCompleted: bigint; totalFailed: bigint }
-) {
-  return {
-    waiting: counts.waiting,
-    prioritized: counts.prioritized,
-    delayed: counts.delayed,
-    active: counts.active,
-    completed: counts.completed,
-    failed: counts.failed,
-    'waiting-children': counts.waitingChildren,
-    totalCompleted: Number(totals?.totalCompleted ?? 0n),
-    totalFailed: Number(totals?.totalFailed ?? 0n),
-  };
-}
 
 export class PostgresQueueManagerQueries extends PostgresQueueManagerGroupQueries {
   override getJobIndex() {
@@ -136,29 +114,7 @@ export class PostgresQueueManagerQueries extends PostgresQueueManagerGroupQuerie
   }
 
   override getDlqStats(queue: string): DlqStats {
-    const entries = this.postgresSnapshot.dlq(queue);
-    const now = Date.now();
-    const byReason: Record<FailureReason, number> = {
-      [FailureReason.ExplicitFail]: 0,
-      [FailureReason.MaxAttemptsExceeded]: 0,
-      [FailureReason.Timeout]: 0,
-      [FailureReason.Stalled]: 0,
-      [FailureReason.TtlExpired]: 0,
-      [FailureReason.WorkerLost]: 0,
-      [FailureReason.Unknown]: 0,
-    };
-    for (const entry of entries) byReason[entry.reason]++;
-    return {
-      total: entries.length,
-      byReason,
-      byQueue: { [queue]: entries.length },
-      pendingRetry: entries.filter(
-        (entry) => entry.nextRetryAt !== null && entry.nextRetryAt <= now
-      ).length,
-      expired: entries.filter((entry) => entry.expiresAt !== null && entry.expiresAt <= now).length,
-      oldestEntry: entries.length === 0 ? null : minOf(entries.map((entry) => entry.enteredAt)),
-      newestEntry: entries.length === 0 ? null : maxOf(entries.map((entry) => entry.enteredAt)),
-    };
+    return buildPostgresDlqStats(this.postgresSnapshot.dlq(queue), queue);
   }
 
   override isPaused(queue: string): boolean {
@@ -205,7 +161,19 @@ export class PostgresQueueManagerQueries extends PostgresQueueManagerGroupQuerie
   }
 
   override getQueueJobCounts(queueName: string) {
-    return jobCounts(this.postgresSnapshot.counts(queueName), this.perQueueMetrics.get(queueName));
+    return formatPostgresJobCounts(
+      this.postgresSnapshot.counts(queueName),
+      this.perQueueMetrics.get(queueName)
+    );
+  }
+
+  async getQueueJobCountsDurable(queueName: string) {
+    const counts = await this.runPostgresOperation(async () => {
+      await this.postgresReady;
+      return await this.postgresStore.getCounts(queueName);
+    });
+    this.postgresSnapshot.reconcileCompletedCount(queueName, counts.completed);
+    return formatPostgresJobCounts(counts, this.perQueueMetrics.get(queueName));
   }
 
   override getQueueJobCountsBatch(queueNames: Iterable<string>) {
@@ -216,7 +184,7 @@ export class PostgresQueueManagerQueries extends PostgresQueueManagerGroupQuerie
     return new Map(
       [...this.postgresSnapshot.countsByQueue()].map(([queue, counts]) => [
         queue,
-        jobCounts(counts, this.perQueueMetrics.get(queue)),
+        formatPostgresJobCounts(counts, this.perQueueMetrics.get(queue)),
       ])
     );
   }
@@ -237,7 +205,18 @@ export class PostgresQueueManagerQueries extends PostgresQueueManagerGroupQuerie
   }
 
   override getStats() {
-    const counts = this.postgresSnapshot.counts();
+    return this.buildStats(this.postgresSnapshot.counts());
+  }
+
+  async getStatsDurable() {
+    const counts = await this.runPostgresOperation(async () => {
+      await this.postgresReady;
+      return await this.postgresStore.getCounts();
+    });
+    return this.buildStats(counts);
+  }
+
+  private buildStats(counts: PostgresCounts) {
     const cron = this.cronScheduler.getStats();
     return {
       waiting: counts.waiting,
@@ -289,5 +268,16 @@ export class PostgresQueueManagerQueries extends PostgresQueueManagerGroupQuerie
 
   override flushPendingWrites(): number {
     return 0;
+  }
+
+  /** Mark this broker as gracefully draining so heartbeats stop taking over remote leases. */
+  beginDrain(): void {
+    this.postgresStore.beginDrain();
+  }
+
+  /** Authoritative count of active leases owned by this broker session (for shutdown drain). */
+  async countOwnedActiveLeases(): Promise<number> {
+    await this.postgresReady;
+    return await this.postgresStore.countOwnedActiveLeases();
   }
 }

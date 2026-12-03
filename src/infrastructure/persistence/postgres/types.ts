@@ -40,6 +40,7 @@ export interface ResolvedPostgresStorageConfig {
   readonly maxQueuedOperations: number;
   readonly maxSnapshotJobs: number;
   readonly maxSnapshotPayloadBytes: number;
+  readonly maxCompletedPayloadBytes: number;
   readonly maxQueueEvents: number;
   readonly maxMetricDataPoints: number;
   readonly maxCompletedJobs: number;

@@ -5,6 +5,7 @@
  * agent, stats interval, crash handlers and graceful shutdown are always on.
  */
 
+import { PostgresQueueManager } from '../../application/postgresQueueManager';
 import { QueueManager } from '../../application/queueManager';
 import { createTcpServer } from './tcp';
 import { createHttpServer } from './http';
@@ -256,9 +257,15 @@ export async function bootServer(
     stopStats: () => statsTimer.clear(),
     stopTcpIntake: () => tcpServer.beginDrain(),
     stopHttpIntake: () => httpServer.beginDrain(),
+    ...(queueManager instanceof PostgresQueueManager && {
+      beginStorageDrain: () => queueManager.beginDrain(),
+    }),
     stopTcp: () => tcpServer.stop(),
     stopHttp: () => httpServer.stop(),
-    getActiveJobs: () => queueManager.getStats().active,
+    getActiveJobs: () =>
+      queueManager instanceof PostgresQueueManager
+        ? queueManager.countOwnedActiveLeases()
+        : queueManager.getStats().active,
     ...(backupManager && { stopBackup: () => backupManager.stop() }),
     emitShutdown: (signal) => queueManager.emitDashboardEvent('server:shutdown', { signal }),
     ...(cloudAgent && { stopCloud: () => cloudAgent.stop() }),

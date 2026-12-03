@@ -18,6 +18,25 @@ import type { TcpConnectionData, TcpServerConfig } from './types/tcpServer';
 
 export type { TcpServerConfig } from './types/tcpServer';
 
+/**
+ * Lease-settlement and heartbeat commands for already-owned work. Rejecting these
+ * under protocol rate limiting causes lock expiry, stalls, and duplicate execution
+ * rather than shedding intake load, so authenticated connections bypass the rate cap
+ * for these commands while intake/query commands stay rate-limited.
+ */
+const SETTLEMENT_COMMANDS = new Set<string>([
+  'ACK',
+  'ACKB',
+  'FAIL',
+  'JobHeartbeat',
+  'JobHeartbeatB',
+  'Heartbeat',
+  'ExtendLock',
+  'ExtendLocks',
+  'MoveToWait',
+  'UnregisterWorker',
+]);
+
 /** Bun.listen supports `reusePort` at runtime; bun-types only declares it for connect. */
 interface ReusableTcpListenOptions extends TCPSocketListenOptions<TcpConnectionData> {
   reusePort?: boolean;
@@ -103,7 +122,15 @@ export function createTcpServer(queueManager: QueueManager, config: TcpServerCon
         }
 
         const requestId = typeof command?.reqId === 'string' ? command.reqId : undefined;
-        if (!rateLimiter.isAllowed(state.clientId)) {
+        const isAuthenticated = ctx.authTokens.size === 0 || ctx.authenticated;
+        const isExemptSettlement =
+          isAuthenticated &&
+          command !== null &&
+          command !== undefined &&
+          typeof command === 'object' &&
+          typeof command.cmd === 'string' &&
+          SETTLEMENT_COMMANDS.has(command.cmd);
+        if (!isExemptSettlement && !rateLimiter.isAllowed(state.clientId)) {
           ctx.queueManager.emitDashboardEvent('ratelimit:hit', { clientId: state.clientId });
           safeWrite(() => tcpErrorResponse('Rate limit exceeded', requestId));
           return;

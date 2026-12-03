@@ -15,6 +15,11 @@ import { workerTimeoutMs } from '../../shared/workerTimeouts';
 type DurableDashboardManager = QueueManager & {
   listWorkersDurable?: () => Promise<Worker[]>;
   listCronsDurable?: () => Promise<CronJob[]>;
+  getStatsDurable?: () => Promise<ReturnType<QueueManager['getStats']>>;
+  getQueueJobCountsDurable?: (
+    queue: string
+  ) => Promise<ReturnType<QueueManager['getQueueJobCounts']>>;
+  isPausedDurable?: (queue: string) => Promise<boolean>;
 };
 
 /** Dashboard overview endpoint - aggregates all dashboard data in a single call */
@@ -23,18 +28,22 @@ export function dashboardOverviewEndpoint(
   corsOrigins?: Set<string>
 ): Response | Promise<Response> {
   const manager = queueManager as DurableDashboardManager;
-  if (manager.listWorkersDurable || manager.listCronsDurable) {
+  if (manager.listWorkersDurable || manager.listCronsDurable || manager.getStatsDurable) {
     return Promise.all([
       manager.listWorkersDurable
         ? manager.listWorkersDurable()
         : Promise.resolve(manager.workerManager.list()),
       manager.listCronsDurable ? manager.listCronsDurable() : Promise.resolve(manager.listCrons()),
-    ]).then(([workers, crons]) => dashboardOverviewResponse(manager, workers, crons, corsOrigins));
+      manager.getStatsDurable ? manager.getStatsDurable() : Promise.resolve(manager.getStats()),
+    ]).then(([workers, crons, stats]) =>
+      dashboardOverviewResponse(manager, workers, crons, stats, corsOrigins)
+    );
   }
   return dashboardOverviewResponse(
     manager,
     manager.workerManager.list(),
     manager.listCrons(),
+    manager.getStats(),
     corsOrigins
   );
 }
@@ -43,9 +52,9 @@ function dashboardOverviewResponse(
   queueManager: QueueManager,
   workers: Worker[],
   crons: CronJob[],
+  stats: ReturnType<QueueManager['getStats']>,
   corsOrigins?: Set<string>
 ): Response {
-  const stats = queueManager.getStats();
   const rates = throughputTracker.getRates();
   const latencies = latencyTracker.getPercentiles();
   const avgLatencies = latencyTracker.getAverages();
@@ -176,9 +185,36 @@ export function dashboardQueueDetailEndpoint(
   queue: string,
   includeJobs: boolean,
   corsOrigins?: Set<string>
+): Response | Promise<Response> {
+  const manager = queueManager as DurableDashboardManager;
+  if (manager.getQueueJobCountsDurable) {
+    return Promise.all([
+      manager.getQueueJobCountsDurable(queue),
+      manager.isPausedDurable
+        ? manager.isPausedDurable(queue)
+        : Promise.resolve(manager.isPaused(queue)),
+    ]).then(([rawCounts, paused]) =>
+      dashboardQueueDetailResponse(queueManager, queue, includeJobs, rawCounts, paused, corsOrigins)
+    );
+  }
+  return dashboardQueueDetailResponse(
+    queueManager,
+    queue,
+    includeJobs,
+    queueManager.getQueueJobCounts(queue),
+    queueManager.isPaused(queue),
+    corsOrigins
+  );
+}
+
+function dashboardQueueDetailResponse(
+  queueManager: QueueManager,
+  queue: string,
+  includeJobs: boolean,
+  rawCounts: ReturnType<QueueManager['getQueueJobCounts']>,
+  paused: boolean,
+  corsOrigins?: Set<string>
 ): Response {
-  const rawCounts = queueManager.getQueueJobCounts(queue);
-  const paused = queueManager.isPaused(queue);
   const pv = pausedView(rawCounts.waiting, rawCounts.prioritized, paused);
   const counts = {
     ...rawCounts,

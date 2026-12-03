@@ -19,6 +19,11 @@ import { workerTimeoutMs } from '../../../shared/workerTimeouts';
 type DurableDashboardManager = HandlerContext['queueManager'] & {
   listWorkersDurable?: () => Promise<Worker[]>;
   listCronsDurable?: () => Promise<CronJob[]>;
+  getStatsDurable?: () => Promise<ReturnType<HandlerContext['queueManager']['getStats']>>;
+  getQueueJobCountsDurable?: (
+    queue: string
+  ) => Promise<ReturnType<HandlerContext['queueManager']['getQueueJobCounts']>>;
+  isPausedDurable?: (queue: string) => Promise<boolean>;
 };
 
 /** Dashboard overview - single call for all dashboard data */
@@ -28,18 +33,22 @@ export function handleDashboardOverview(
   reqId?: string
 ): Response | Promise<Response> {
   const manager = ctx.queueManager as DurableDashboardManager;
-  if (manager.listWorkersDurable || manager.listCronsDurable) {
+  if (manager.listWorkersDurable || manager.listCronsDurable || manager.getStatsDurable) {
     return Promise.all([
       manager.listWorkersDurable
         ? manager.listWorkersDurable()
         : Promise.resolve(manager.workerManager.list()),
       manager.listCronsDurable ? manager.listCronsDurable() : Promise.resolve(manager.listCrons()),
-    ]).then(([workers, crons]) => dashboardOverviewResponse(manager, workers, crons, reqId));
+      manager.getStatsDurable ? manager.getStatsDurable() : Promise.resolve(manager.getStats()),
+    ]).then(([workers, crons, stats]) =>
+      dashboardOverviewResponse(manager, workers, crons, stats, reqId)
+    );
   }
   return dashboardOverviewResponse(
     manager,
     manager.workerManager.list(),
     manager.listCrons(),
+    manager.getStats(),
     reqId
   );
 }
@@ -48,9 +57,9 @@ function dashboardOverviewResponse(
   queueManager: HandlerContext['queueManager'],
   workers: Worker[],
   crons: CronJob[],
+  stats: ReturnType<HandlerContext['queueManager']['getStats']>,
   reqId?: string
 ): Response {
-  const stats = queueManager.getStats();
   const rates = throughputTracker.getRates();
   const latencies = latencyTracker.getPercentiles();
   const avgLatencies = latencyTracker.getAverages();
@@ -149,10 +158,33 @@ export function handleDashboardQueue(
   cmd: Extract<Command, { cmd: 'DashboardQueue' }>,
   ctx: HandlerContext,
   reqId?: string
+): Response | Promise<Response> {
+  const manager = ctx.queueManager as DurableDashboardManager;
+  if (manager.getQueueJobCountsDurable) {
+    return Promise.all([
+      manager.getQueueJobCountsDurable(cmd.queue),
+      manager.isPausedDurable
+        ? manager.isPausedDurable(cmd.queue)
+        : Promise.resolve(manager.isPaused(cmd.queue)),
+    ]).then(([rawCounts, paused]) => dashboardQueueResponse(cmd, ctx, rawCounts, paused, reqId));
+  }
+  return dashboardQueueResponse(
+    cmd,
+    ctx,
+    manager.getQueueJobCounts(cmd.queue),
+    manager.isPaused(cmd.queue),
+    reqId
+  );
+}
+
+function dashboardQueueResponse(
+  cmd: Extract<Command, { cmd: 'DashboardQueue' }>,
+  ctx: HandlerContext,
+  rawCounts: ReturnType<HandlerContext['queueManager']['getQueueJobCounts']>,
+  paused: boolean,
+  reqId?: string
 ): Response {
   const queue = cmd.queue;
-  const rawCounts = ctx.queueManager.getQueueJobCounts(queue);
-  const paused = ctx.queueManager.isPaused(queue);
   // Keep the counts consistent with the per-state lists below (#92): a paused
   // queue reports ready jobs under `paused`, not `waiting`/`prioritized`.
   const pv = pausedView(rawCounts.waiting, rawCounts.prioritized, paused);

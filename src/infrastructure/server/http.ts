@@ -15,7 +15,7 @@ import { WsHandler, type WsData } from './wsHandler';
 import {
   jsonResponse,
   corsResponse,
-  healthEndpoint,
+  healthEndpointDurable,
   readinessEndpoint,
   gcEndpoint,
   heapStatsEndpoint,
@@ -98,7 +98,7 @@ export function createHttpServer(queueManager: QueueManager, config: HttpServerC
     // Health endpoints (no auth, no rate limit)
     if (path === '/health') {
       return withCors(
-        healthEndpoint(
+        healthEndpointDurable(
           queueManager,
           wsHandler.size,
           sseHandler.size,

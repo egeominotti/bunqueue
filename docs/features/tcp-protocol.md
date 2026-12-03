@@ -230,8 +230,15 @@ limit is a separate transport bound.
    `abortController.signal` is already aborted, decodes MessagePack through
    `src/shared/msgpack.ts`, normalizes `reqId` to a string (discarding
    non-string/unencodable wire values before routing to `handleCommand`,
-   `handleEventSubscription`, or `tcpErrorResponse`), and then consumes exactly
-   one protocol-rate token. Ordinary frames use msgpackr's fast decoder. Frames
+   `handleEventSubscription`, or `tcpErrorResponse`), and then checks protocol
+   rate limiting. Authenticated connections (or servers with no `authTokens`)
+   bypass the per-connection rate cap for lease-settlement and heartbeat
+   commands (`SETTLEMENT_COMMANDS`: `ACK`, `ACKB`, `FAIL`, `JobHeartbeat`,
+   `JobHeartbeatB`, `Heartbeat`, `ExtendLock`, `ExtendLocks`, `MoveToWait`,
+   `UnregisterWorker`) so already-owned work can always complete instead of
+   stalling and duplicating; intake/query commands (`PUSH`, `PULL`, `Ping`, etc.)
+   and all unauthenticated connections still consume one protocol-rate token per
+   frame. Ordinary frames use msgpackr's fast decoder. Frames
    containing the byte sequence `__proto__` take a safe Map materialization path
    that defines own properties without invoking the JavaScript prototype setter.
    An overload emits `ratelimit:hit` and writes `Rate limit exceeded` with that

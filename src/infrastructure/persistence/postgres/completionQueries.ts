@@ -48,17 +48,27 @@ async function loadCompletionRows(
         ON consumer.namespace = dependency.namespace AND consumer.id = dependency.job_id
       WHERE dependency.namespace = ${ctx.config.namespace}
         AND consumer.state = ANY(${ctx.sql.array([...LIVE_CONSUMER_STATES], 'TEXT')})
-    ), recent AS MATERIALIZED (
+    ), recent_ranked AS (
       SELECT completion.job_id, completion.queue, completion.result,
-             FALSE AS pinned, completion.completed_at
-      FROM bunqueue_completions AS completion
-      WHERE completion.namespace = ${ctx.config.namespace}
-        AND (${queueFilter}::text IS NULL OR completion.queue = ${queueFilter})
-        AND NOT EXISTS (
-          SELECT 1 FROM pinned WHERE pinned.job_id = completion.job_id
-        )
-      ORDER BY completion.completed_at DESC, completion.job_id DESC
-      LIMIT ${ctx.config.maxJobResults}
+             FALSE AS pinned,
+             SUM(COALESCE(octet_length(completion.result), 0))
+               OVER (ORDER BY completion.completed_at DESC, completion.job_id DESC)
+               AS cumulative_bytes
+      FROM (
+        SELECT completion.job_id, completion.queue, completion.result, completion.completed_at
+        FROM bunqueue_completions AS completion
+        WHERE completion.namespace = ${ctx.config.namespace}
+          AND (${queueFilter}::text IS NULL OR completion.queue = ${queueFilter})
+          AND NOT EXISTS (
+            SELECT 1 FROM pinned WHERE pinned.job_id = completion.job_id
+          )
+        ORDER BY completion.completed_at DESC, completion.job_id DESC
+        LIMIT ${ctx.config.maxJobResults}
+      ) AS completion
+    ), recent AS MATERIALIZED (
+      SELECT job_id, queue, result, pinned
+      FROM recent_ranked
+      WHERE cumulative_bytes <= ${ctx.config.maxCompletedPayloadBytes}
     )
     SELECT completion.job_id, completion.queue, completion.result, TRUE AS pinned
     FROM bunqueue_completions AS completion

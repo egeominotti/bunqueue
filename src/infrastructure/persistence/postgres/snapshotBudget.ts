@@ -13,22 +13,29 @@ export async function assertPostgresSnapshotBudget(
 ): Promise<void> {
   const queueFilter = queue ?? null;
   const [weight] = await sql<SnapshotWeightRow[]>`
-    WITH retained_jobs AS MATERIALIZED (
+    WITH ranked_completed AS (
+      SELECT payload, result, dlq_entry, dlq_retry_state,
+        SUM(octet_length(payload) + COALESCE(octet_length(result), 0))
+          OVER (ORDER BY completed_at DESC NULLS LAST, id DESC) AS cumulative_bytes
+      FROM (
+        SELECT payload, result, dlq_entry, dlq_retry_state, completed_at, id
+        FROM bunqueue_jobs
+        WHERE namespace = ${ctx.config.namespace}
+          AND (${queueFilter}::text IS NULL OR queue = ${queueFilter})
+          AND state = 'completed'
+        ORDER BY completed_at DESC NULLS LAST, id DESC
+        LIMIT ${ctx.config.maxCompletedJobs}
+      ) AS top_completed
+    ), retained_jobs AS MATERIALIZED (
       SELECT payload, result, dlq_entry, dlq_retry_state
       FROM bunqueue_jobs
       WHERE namespace = ${ctx.config.namespace}
         AND (${queueFilter}::text IS NULL OR queue = ${queueFilter})
-        AND (${queueFilter}::text IS NOT NULL OR state <> 'completed')
+        AND state <> 'completed'
       UNION ALL
-      (
-        SELECT payload, result, dlq_entry, dlq_retry_state
-        FROM bunqueue_jobs
-        WHERE namespace = ${ctx.config.namespace}
-          AND ${queueFilter}::text IS NULL
-          AND state = 'completed'
-        ORDER BY completed_at DESC NULLS LAST, id DESC
-        LIMIT ${ctx.config.maxCompletedJobs}
-      )
+      SELECT payload, result, dlq_entry, dlq_retry_state
+      FROM ranked_completed
+      WHERE cumulative_bytes <= ${ctx.config.maxCompletedPayloadBytes}
     ), pinned AS MATERIALIZED (
       SELECT DISTINCT dependency.dependency_id AS job_id
       FROM bunqueue_dependencies AS dependency
@@ -39,16 +46,24 @@ export async function assertPostgresSnapshotBudget(
           ['waiting', 'prioritized', 'delayed', 'waiting-children', 'active'],
           'TEXT'
         )})
+    ), ranked_completions AS (
+      SELECT completion.job_id, completion.result,
+        SUM(COALESCE(octet_length(completion.result), 0))
+          OVER (ORDER BY completion.completed_at DESC, completion.job_id DESC) AS cumulative_bytes
+      FROM (
+        SELECT completion.job_id, completion.result, completion.completed_at
+        FROM bunqueue_completions AS completion
+        WHERE completion.namespace = ${ctx.config.namespace}
+          AND (${queueFilter}::text IS NULL OR completion.queue = ${queueFilter})
+          AND NOT EXISTS (
+            SELECT 1 FROM pinned WHERE pinned.job_id = completion.job_id
+          )
+        ORDER BY completion.completed_at DESC, completion.job_id DESC
+        LIMIT ${ctx.config.maxJobResults}
+      ) AS completion
     ), recent_completions AS MATERIALIZED (
-      SELECT completion.job_id, completion.result
-      FROM bunqueue_completions AS completion
-      WHERE completion.namespace = ${ctx.config.namespace}
-        AND (${queueFilter}::text IS NULL OR completion.queue = ${queueFilter})
-        AND NOT EXISTS (
-          SELECT 1 FROM pinned WHERE pinned.job_id = completion.job_id
-        )
-      ORDER BY completion.completed_at DESC, completion.job_id DESC
-      LIMIT ${ctx.config.maxJobResults}
+      SELECT job_id, result FROM ranked_completions
+      WHERE cumulative_bytes <= ${ctx.config.maxCompletedPayloadBytes}
     ), selected_completions AS MATERIALIZED (
       SELECT completion.job_id, completion.result
       FROM bunqueue_completions AS completion

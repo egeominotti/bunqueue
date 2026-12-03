@@ -23,6 +23,7 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
       if (queue === null) return false;
       this.invalidateQueueRefreshes(queue, id); // the committed row's queue, even if not local
       this.projectionRefreshes.supersede(id);
+      this.forgetToken(id);
       this.postgresSnapshot.remove(id);
       return true;
     });
@@ -147,6 +148,8 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
       if (removed) {
         if (usedToken !== undefined && this.activeTokens.get(id) === usedToken) {
           this.forgetToken(id);
+        } else if (!this.activeTokens.has(id)) {
+          this.detachClient(id);
         }
         await this.refreshJob(id);
       }

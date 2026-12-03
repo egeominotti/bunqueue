@@ -8,29 +8,36 @@ import { workerTimeoutMs } from '../../../shared/workerTimeouts';
 type DurableSnapshotManager = QueueManager & {
   listWorkersDurable?: () => Promise<Worker[]>;
   listCronsDurable?: () => Promise<CronJob[]>;
+  getStatsDurable?: () => Promise<ReturnType<QueueManager['getStats']>>;
 };
 
 export function buildStatsSnapshot(
   queueManager: QueueManager
 ): Record<string, unknown> | Promise<Record<string, unknown>> {
   const manager = queueManager as DurableSnapshotManager;
-  if (manager.listWorkersDurable || manager.listCronsDurable) {
+  if (manager.listWorkersDurable || manager.listCronsDurable || manager.getStatsDurable) {
     return Promise.all([
       manager.listWorkersDurable
         ? manager.listWorkersDurable()
         : Promise.resolve(manager.workerManager.list()),
       manager.listCronsDurable ? manager.listCronsDurable() : Promise.resolve(manager.listCrons()),
-    ]).then(([workers, crons]) => statsSnapshot(manager, workers, crons.length));
+      manager.getStatsDurable ? manager.getStatsDurable() : Promise.resolve(manager.getStats()),
+    ]).then(([workers, crons, stats]) => statsSnapshot(manager, workers, crons.length, stats));
   }
-  return statsSnapshot(manager, manager.workerManager.list(), manager.listCrons().length);
+  return statsSnapshot(
+    manager,
+    manager.workerManager.list(),
+    manager.listCrons().length,
+    manager.getStats()
+  );
 }
 
 function statsSnapshot(
   queueManager: QueueManager,
   workers: Worker[],
-  cronJobs: number
+  cronJobs: number,
+  stats: ReturnType<QueueManager['getStats']>
 ): Record<string, unknown> {
-  const stats = queueManager.getStats();
   const rates = throughputTracker.getRates();
   const perQueue = queueManager.getPerQueueStats();
   const now = Date.now();

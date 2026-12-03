@@ -61,15 +61,18 @@ export async function handleGetResult(
   return { ok: true, id: cmd.id, result, reqId };
 }
 
-/** Handle GetJobCounts command */
-export function handleGetJobCounts(
-  cmd: Extract<Command, { cmd: 'GetJobCounts' }>,
-  ctx: HandlerContext,
+type DurableCountsManager = HandlerContext['queueManager'] & {
+  getQueueJobCountsDurable?: (
+    queue: string
+  ) => Promise<ReturnType<HandlerContext['queueManager']['getQueueJobCounts']>>;
+  isPausedDurable?: (queue: string) => Promise<boolean>;
+};
+
+function buildJobCountsResponse(
+  counts: ReturnType<HandlerContext['queueManager']['getQueueJobCounts']>,
+  isPaused: boolean,
   reqId?: string
 ): Response {
-  // Get queue-specific counts
-  const counts = ctx.queueManager.getQueueJobCounts(cmd.queue);
-  const isPaused = ctx.queueManager.isPaused(cmd.queue);
   // When paused, ready jobs (waiting + prioritized) are reported under `paused` —
   // not in their own buckets, which would double-count (#92, BullMQ semantics).
   const pv = pausedView(counts.waiting, counts.prioritized, isPaused);
@@ -86,6 +89,35 @@ export function handleGetJobCounts(
     },
     reqId
   );
+}
+
+/** Handle GetJobCounts command */
+export function handleGetJobCounts(
+  cmd: Extract<Command, { cmd: 'GetJobCounts' }>,
+  ctx: HandlerContext,
+  reqId?: string
+): Response {
+  const counts = ctx.queueManager.getQueueJobCounts(cmd.queue);
+  const isPaused = ctx.queueManager.isPaused(cmd.queue);
+  return buildJobCountsResponse(counts, isPaused, reqId);
+}
+
+/** Handle GetJobCounts with authoritative database counts on durable stores. */
+export function handleGetJobCountsDurable(
+  cmd: Extract<Command, { cmd: 'GetJobCounts' }>,
+  ctx: HandlerContext,
+  reqId?: string
+): Response | Promise<Response> {
+  const manager = ctx.queueManager as DurableCountsManager;
+  if (manager.getQueueJobCountsDurable) {
+    return Promise.all([
+      manager.getQueueJobCountsDurable(cmd.queue),
+      manager.isPausedDurable
+        ? manager.isPausedDurable(cmd.queue)
+        : Promise.resolve(manager.isPaused(cmd.queue)),
+    ]).then(([counts, isPaused]) => buildJobCountsResponse(counts, isPaused, reqId));
+  }
+  return handleGetJobCounts(cmd, ctx, reqId);
 }
 
 /** Handle GetCountsPerPriority command */
