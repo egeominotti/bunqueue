@@ -63,10 +63,10 @@ Pin the version tag so server and client rollouts stay aligned:
 docker run -d --name bunqueue \
   -p 6789:6789 -p 6790:6790 \
   -v bunqueue-data:/app/data \
-  ghcr.io/egeominotti/bunqueue:2.9.24
+  ghcr.io/egeominotti/bunqueue:2.9.25
 ```
 
-The multi-arch image (`linux/amd64` and `linux/arm64`) is published to both GHCR (`ghcr.io/egeominotti/bunqueue:2.9.24`) and Docker Hub (`egeominotti/bunqueue:2.9.24`). For Kubernetes, Compose, systemd, PM2, and distroless variants, see the [Deployment Guide](/guide/deployment/).
+The multi-arch image (`linux/amd64` and `linux/arm64`) is published to both GHCR (`ghcr.io/egeominotti/bunqueue:2.9.25`) and Docker Hub (`egeominotti/bunqueue:2.9.25`). For Kubernetes, Compose, systemd, PM2, and distroless variants, see the [Deployment Guide](/guide/deployment/).
 
 ## Connect from your app
 

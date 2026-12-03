@@ -167,7 +167,7 @@ The named `GroupJobOptions` and `GroupWorkerOptions` types are exported from the
 
 ## PostgreSQL multi-broker scheduling
 
-PostgreSQL schema v20+ (current `POSTGRES_SCHEMA_VERSION = 21`) makes the
+PostgreSQL schema v20+ (current `POSTGRES_SCHEMA_VERSION = 22`) makes the
 database authoritative across brokers:
 
 - `bunqueue_group_order_seq` is a `BIGINT CACHE 1` admission sequence;
@@ -204,7 +204,7 @@ live effective rate window still needs the state (`groupStateRetention.ts:24-48,
 It runs after terminal transitions and override removal, at startup, and
 periodically; queue destruction removes all group rows transactionally. Schema
 startup fingerprints the sequence, columns, nullability/defaults, exact primary
-key, indexes, and predicates even when the version marker is already 21
+key, indexes, and predicates even when the version marker is already 22
 (`POSTGRES_SCHEMA_VERSION`), repairing drift under the schema lock. Limit, count,
 and concurrency columns use `BIGINT`, preserving the same safe-integer range as
 embedded mode.

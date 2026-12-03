@@ -171,7 +171,7 @@ All optional; see the [MCP Server Guide](/guide/mcp/) for usage.
 ```yaml
 services:
   bunqueue:
-    image: egeominotti/bunqueue:2.9.24
+    image: egeominotti/bunqueue:2.9.25
     ports:
       - '6789:6789'
       - '6790:6790'

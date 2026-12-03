@@ -20,80 +20,35 @@ head:
 
 ## [Unreleased]
 
-### SDKs
+## [2.9.25] - 2026-12-03
 
-- **TypeScript SDK (`bunqueue-client` 0.2.4) production hardening and full `v2.9.24`
-  coverage**:
-  - **Node.js 20, Windows, TLS/mTLS/SNI, Unix sockets, and packaging**:
-    Replaced ES2024 `Promise.withResolvers()` and unguarded `AbortSignal.any()`
-    in `BatchExecution` with an ES2022 fallback for Node.js 20; added full
-    inline PEM `ca`/`cert`/`key`, `certFile`/`keyFile`, `passphrase`, automatic
-    SNI `servername`, and Unix domain `socketPath` across both native
-    `src/client/tcp/` and portable `bunqueue-client` transports (hashing inline
-    PEM material in shared pool keys); fixed an `Auth` failure race in
-    `TcpClient` where socket release masked `'Authentication failed'` as
-    `'Connection lost'`; hardened `SandboxedWorker` for Windows paths and V8
-    `maxMemory` limits; pruned broken `"src"` from `sdk/typescript/package.json`
-    `files`, dropped the server config loader from the client bundle, switched
-    portable UUIDv7 to RFC 9562 monotonic generation, buffered early
-    `onSharedManagerShutdown` listeners, and enforced `package.json` and
-    `__version__` parity in `check-client-parity`.
-  - **`BrokerAdmin` and low-level / legacy transport hardening**: Added
-    `BrokerAdmin` mapping all 22 broker-wide `v2.9.24` TCP commands (`ping`,
-    `hello`, `getStats`, `getMetrics`, `getPrometheusMetrics`,
-    `getStorageStatus`, `compactMemory`, `listQueues`, `listWorkers`, cron CRUD,
-    webhook CRUD, dashboard endpoints, `getJobByCustomId`, `getProgress`);
-    hardened `Connection`, `ConnectionPool`, `FrameParser`, `Backpressure`, and
-    `Serialization` (ES private `#token`, Auth barrier, 64 MiB outbound
-    write-queue cap, O(1) deadline semaphore, bounded DAG validation, isolated
-    `Unpackr`, prototype-pollution-safe `Bunqueue` maps, re-entrant `sanitize`
-    guard); hardened `AckBatcher` (void/null preservation and per-job `ACK`
-    fallback on `v2.9.24` lease-fencing and serialization errors), `Worker`
-    (per-delivery heartbeat tracking, immediate `close(force)` interrupt,
-    post-reconnect re-registration), `Queue`/`Job` (all 13 `QueueGroupsApi`
-    methods, `v2.9.24` non-empty lock-token enforcement in `extendLock`,
-    dedup/DLQ/limits helpers), `FlowProducer`, and Simple Mode (`Bunqueue`).
-    Added `tests/canonical-e2e.mjs`, 20 Cloudflare Workers `workerd` routes,
-    and hardened `.github/workflows/{sdk,sdk-release,sdk-mutation,sdk-security}.yml`
-    (fixing a `shellcheck` `SC2016` single-quoted template expansion in `sdk-release.yml`).
-  - **TLA+ / TLC formal verification fixes and hot-path optimizations**:
-    Model-checked 5 concurrent SDK state machines with TLA+ / TLC (232,838
-    states, 0 errors after fixes), reproducing and fixing 4 real races:
-    `Connection` stale `bpEpoch` fencing after teardown+reconnect,
-    `AddBatcher` overlapping `activeFlushes` / `waitForInFlight` loop / short
-    response guard, and Simple Mode `WorkerCircuitBreaker` monotonic `epoch`
-    fencing plus post-`destroy()` guard. Optimized `serialization.ts`
-    (single-pass copy-on-write + ancestor stack, 1.21x to 1.42x faster),
-    zero-copy `FrameParser.forEachFrame()`, single-timer `TcpClient.send()`
-    fast path, single-pass `AckBatcher` packing with `waitForInFlight()` drain
-    loop, prototype-backed `PublicJob` instances (with private `#ctx` and
-    `returnvalue` JSON parity) plus cached stateless Worker handlers,
-    batch-draining `WorkerPolling.tryProcess()`, and a single-delivery fast
-    path in `WorkerExecution` (+23.2% canonical Worker throughput on Node.js,
-    7,319 to 9,019 jobs/s). Saved TLA+ / TLC formal verification rules across
-    the repository agent harness (`CLAUDE.md`, `AGENTS.md`, `docs/testing.md`,
-    `sdk/CLAUDE.md`).
-- **Focused official SDK lineup (TypeScript, Python, Go, Rust)**: Removed the
-  PHP (`sdk/php`) and Elixir (`sdk/elixir`) SDKs, their conformance drivers,
-  Docker test targets, CI/mutation/security workflows, Dependabot entries, and
-  documentation pages (with `308` redirects from `/guide/sdks/php/` and
-  `/guide/sdks/elixir/` to `/guide/sdks/`). Official SDK support now focuses on
-  TypeScript (`bunqueue-client` for Bun, Node.js, Deno, and Cloudflare Workers),
-  Python, Go, and Rust.
+### Upgrade notes
+
+- **Automatic PostgreSQL Schema v22 migration and partial indexes.** Startup automatically upgrades `POSTGRES_SCHEMA_VERSION` from `21` to `22` inside an advisory-locked transaction and creates three partial B-tree indexes on `bunqueue_jobs` (`bunqueue_jobs_fifo_ready_idx`, `bunqueue_jobs_completed_recent_idx`, and `bunqueue_jobs_non_completed_idx`), registering all three in the catalog fingerprint. No manual DDL is required; on large existing tables, allow a brief one-time index creation window on first startup (measured `7 s` cold upgrade on a `171,955`-row / `242 MB` PostgreSQL `19.0` table).
+- **PostgreSQL broker snapshot byte cap (`maxCompletedPayloadBytes`) and authoritative completed counts.** `PostgresQueueSnapshot`, `loadAllPostgresJobs`, `loadQueuePostgresJobs`, `loadPostgresCompletionResults`, and `assertPostgresSnapshotBudget` now bound cached completed rows and unpinned completion results to `min(16 MiB, floor(maxSnapshotPayloadBytes / 4))` (default `16 MiB` for the default `256 MiB` snapshot budget) in addition to `maxCompletedJobs` (`50,000`). Per-queue `completed` counts on `getJobCountsAsync()`, `Stats`, HTTP/WS dashboards, and `getStats()` now read authoritative PostgreSQL counts (`getQueueJobCountsDurable()` / `getStatsDurable()`) instead of capping at `50,000`.
+- **Kubernetes `BUNQUEUE_BROKER_ID` and multi-broker graceful drain semantics.** Omit static `BUNQUEUE_BROKER_ID=$(POD_NAME)` in Kubernetes manifests so each container start generates a fresh `<pod>:<pid>:<uuid>` broker identity and avoids a 30-second fencing lockout after an in-place container restart. During graceful shutdown (`SIGTERM`), `bootstrap.ts` now waits only for each broker's own active leases (`countOwnedActiveLeases()`) instead of cluster-wide active jobs, `beginDrain()` stops heartbeat renewals from reassigning `lease_broker_id` onto a draining broker, and `releasePostgresBrokerLeases()` leaves actively renewed unexpired leases (`lease_renewals > 0 AND lease_until > now`) intact so healthy workers finish on surviving brokers without duplicate execution.
+- **PostgreSQL pool `connectionTimeout` reduced from `10 s` to `5 s`.** `createPostgresConnection()` now bounds connection acquisition at `5` seconds (previously `10` s), and transient background maintenance and non-fenced heartbeat failures schedule bounded retries on `postgresRetryDelayMs` so `/ready` recovers in `5-6 s` after a PostgreSQL restart instead of staying `503` for `18-60 s`.
+- **TCP protocol rate-limit exemption for authenticated lease settlement and heartbeats.** Authenticated connections now bypass `RATE_LIMIT_MAX_REQUESTS` (default `10,000` requests per `60,000 ms` `RATE_LIMIT_WINDOW_MS`, returning `Rate limit exceeded`) for the `10` lease-settlement and heartbeat commands (`ACK`, `ACKB`, `FAIL`, `JobHeartbeat`, `JobHeartbeatB`, `Heartbeat`, `ExtendLock`, `ExtendLocks`, `MoveToWait`, `UnregisterWorker`). Unauthenticated connections and all intake/query commands (`PUSH`, `PUSHB`, `PULL`, `PULLB`, etc.) stay rate-limited.
+- **`AckBatcher` failover retries and per-item isolation.** Default `maxRetries` increases from `3` to `10` with exponential backoff capped at `2,000 ms` (cancellable immediately on `stop()`), permanent connection/auth errors fail fast on attempt `1`, and item-scoped permanent rejections on multi-item `ACKB` batches fall back to individual `ACK` delivery so one stale lock token never poisons valid siblings.
+- **Client `socketPath`, inline PEM TLS, SNI, `Auth` errors, `AddBatcher`, and `PublicJob` shape.** `ConnectionOptions.socketPath` is now validated as a non-empty string when set (`TypeError` / `RangeError` on invalid input); `ClientTlsOptions` adds inline `ca`/`cert`/`key`, `certFile`/`keyFile`, `passphrase`, and `servername` (automatic SNI from DNS `host` when omitted); shared pool keys hash inline PEM material so differing TLS credentials never collide. `TcpClient` surfaces `'Authentication failed'` directly instead of masking it as `'Connection lost'`. `AddBatcher` throws `AddBatcher response length mismatch: expected <n>, got <m>` on short broker responses instead of resolving `undefined`. `createPublicJob` and `toPublicJob` now return prototype-backed `PublicJob` instances with ES private `#ctx` (methods live on the prototype rather than own enumerable properties; `{ ...job }`, `toJSON()`, and `asJSON()` keep all job data fields including mutated `returnvalue`).
+- **Official SDK lineup focused on TypeScript, Python, Go, and Rust.** The PHP (`sdk/php`) and Elixir (`sdk/elixir`) SDKs, their conformance drivers, Docker targets, CI workflows, and documentation pages have been removed (with permanent `308` redirects from `/guide/sdks/php/` and `/guide/sdks/elixir/` to `/guide/sdks/`). TypeScript SDK `bunqueue-client` is updated to `0.2.4` (published separately through `sdk-release.yml`).
 
 ### Bug fixes
 
-- **PostgreSQL `completed` job counts no longer cap at `maxCompletedJobs` (50,000)**:
+- **PostgreSQL `completed` job counts no longer cap at `maxCompletedJobs` (`50,000`)**:
   In PostgreSQL mode, `getJobCountsAsync()`, `Stats`, dashboard endpoints, and
   `getStats()` previously counted only the in-memory `PostgresQueueSnapshot` hot
   cache, which evicts completed rows past `maxCompletedJobs` (default `50,000`
   globally across all queues) even though PostgreSQL retains every completed row
   in `bunqueue_jobs`. `loadPostgresManagerSnapshot` now loads per-queue completed
   counts inside the same repeatable-read transaction, `PostgresQueueSnapshot`
-  tracks evicted completed counts per queue while keeping its hot cache bounded,
-  and TCP/HTTP/WS count and stats surfaces query PostgreSQL authoritatively via
-  `getQueueJobCountsDurable()` / `getStatsDurable()` and reconcile the local
-  snapshot.
+  tracks evicted completed counts per queue with a zero-leak `knownByQueue`
+  index while keeping its hot cache bounded, and TCP/HTTP/WS count and stats
+  surfaces query PostgreSQL authoritatively via `getQueueJobCountsDurable()` and
+  `getStatsDurable()` and reconcile the local snapshot. Verified on live
+  PostgreSQL `19.0`: a `60,000`-job burst (`concurrency: 200`) completed in
+  `39.68 s` (`39.677 s`) with `0` duplicates and exact `completed = 60,000`
+  (previously capped at `50,000`).
 - **High-concurrency TCP workers no longer lose ACKs, stall, or duplicate-run jobs under protocol rate limits or transient failovers**:
   Fixed five interacting defects exposed by high-concurrency workers (`concurrency: 200`)
   and Kubernetes PostgreSQL/broker restarts: (1) lazy `TcpConnectionPool` now
@@ -107,76 +62,160 @@ head:
   with `Rate limit exceeded` while keeping intake/query commands and
   unauthenticated connections rate-limited (and safely ignoring `null` frames);
   (4) `AckBatcher` now fails fast on permanent connection/auth errors while
-  retrying transient outages up to 10 times (2s capped backoff, cancellable
-  immediately on `stop()`) to bridge multi-second PostgreSQL and broker
-  failovers; and (5) when a multi-item `ACKB` fails with an item-scoped
+  retrying transient outages up to `10` times (`2,000 ms` capped backoff,
+  cancellable immediately on `stop()`) to bridge multi-second PostgreSQL and
+  broker failovers; and (5) when a multi-item `ACKB` fails with an item-scoped
   permanent error (such as one expired lock token), `AckBatcher` now falls back
   to per-item `ACK` delivery so one stale job never poisons valid siblings in
-  the same batch.
+  the same batch. Verified on a `60,000`-job SQLite TCP burst (`concurrency: 200`):
+  completed in `11.32 s` (`11.317 s`) with `0` duplicates and `0` lost ACKs
+  (down from a ~`50 s` stall with `60` duplicate executions).
 - **PostgreSQL Kubernetes multi-broker production stability, memory bounds, drain safety, and query plans (schema v22)**:
-  Fixed five production flaws found under live Kubernetes multi-broker chaos and
-  large-payload workloads:
-  (1) **Bounded broker snapshot memory**: `PostgresQueueSnapshot`,
-  `loadAllPostgresJobs`, `loadQueuePostgresJobs`, `loadPostgresCompletionResults`,
-  and `assertPostgresSnapshotBudget` now cap cached completed rows and unpinned
-  completion results by bytes (`maxCompletedPayloadBytes = min(16 MiB,
-  floor(maxSnapshotPayloadBytes / 4))`) as well as count while keeping
-  per-queue `completed` counts exact, preventing OOMKills on 512 MiB broker pods
-  and `maxSnapshotJobs` errors during queue refreshes with large completed
-  histories; the Kubernetes deployment guide also omits static
-  `BUNQUEUE_BROKER_ID=$(POD_NAME)` so restarted containers acquire a fresh
-  `<pod>:<pid>:<uuid>` broker identity immediately instead of waiting 30s.
-  (2) **Safe multi-broker graceful shutdown**: `bootstrap.ts` now drains only
-  each broker's own active leases via `countOwnedActiveLeases()` instead of
-  cluster-wide `getStats().active` (eliminating 30s drain hangs), `beginDrain()`
-  prevents heartbeats on open sockets from transferring `lease_broker_id` onto a
-  draining broker, and `releasePostgresBrokerLeases()` preserves actively
-  renewed unexpired leases after graceful drain so healthy workers finish via
-  surviving brokers without duplicate execution.
-  (3) **Zero `clientJobs` memory leak**: `PostgresQueueManagerState` now detaches
-  `clientJobs` / `clientJobOwners` entries whenever a lease token is forgotten,
-  a terminal ACK/FAIL/discard/cancel commits, or a journal projection/queue
-  reload observes the job inactive.
-  (4) **Fast `/ready` recovery after PostgreSQL restarts**: periodic `dlq`,
-  `event-retention`, `completion-retention`, `group-state-retention`, `recovery`,
-  and `flow-failure-recovery` sweeps now retry via `PostgresPostCommitMaintenance`,
-  transient non-fenced `heartbeat` errors schedule a `postgresRetryDelayMs` retry,
-  and PostgreSQL pool `connectionTimeout` is bounded to `5` seconds, clearing
-  `/ready` within ~5–6 seconds after a brief PostgreSQL restart instead of staying
-  503 for 18–60 seconds and tripping Kubernetes readiness probes.
-  (5) **PostgreSQL schema v22 partial indexes and sort-free FIFO claims**: added
-  `bunqueue_jobs_completed_recent_idx`, `bunqueue_jobs_non_completed_idx`, and
-  `bunqueue_jobs_fifo_ready_idx` (registered in the v22 schema fingerprint) and
-  added a pure index-ordered FIFO path in `selectUngroupedCandidates` when no
-  ready LIFO job exists in the queue, eliminating cold-start temp-disk spills
-  and full-queue sorts on `PULLB` (with sort-free index-scan `EXPLAIN`
-  coverage across PostgreSQL 16-19).
+  Fixed five production flaws uncovered under live Kubernetes multi-broker chaos
+  and large-payload workloads:
+  1. **Bounded broker snapshot memory**: `PostgresQueueSnapshot`,
+     `loadAllPostgresJobs`, `loadQueuePostgresJobs`, `loadPostgresCompletionResults`,
+     and `assertPostgresSnapshotBudget` now cap cached completed rows and unpinned
+     completion results by bytes (`maxCompletedPayloadBytes = min(16 MiB, floor(maxSnapshotPayloadBytes / 4))`)
+     as well as count while keeping per-queue `completed` counts exact, preventing
+     OOMKills on `512 MiB` broker pods and `maxSnapshotJobs` errors during queue
+     refreshes with large completed histories; the Kubernetes deployment guide
+     omits static `BUNQUEUE_BROKER_ID=$(POD_NAME)` so restarted containers acquire
+     a fresh `<pod>:<pid>:<uuid>` broker identity immediately instead of waiting `30 s`.
+  2. **Safe multi-broker graceful shutdown**: `bootstrap.ts` now drains only
+     each broker's own active leases via `countOwnedActiveLeases()` instead of
+     cluster-wide `getStats().active` (dropping drain from a `30 s` hang to `4 s`),
+     `beginDrain()` prevents heartbeats on open sockets from transferring
+     `lease_broker_id` onto a draining broker, and `releasePostgresBrokerLeases()`
+     preserves actively renewed unexpired leases after graceful drain so healthy
+     workers finish via surviving brokers without duplicate execution.
+  3. **Zero `clientJobs` memory leak**: `PostgresQueueManagerState` now detaches
+     `clientJobs` / `clientJobOwners` entries whenever a lease token is forgotten,
+     a terminal ACK/FAIL/discard/cancel commits, or a journal projection/queue
+     reload observes the job inactive (`clientJobs = 0` after drain).
+  4. **Fast `/ready` recovery after PostgreSQL restarts**: periodic `dlq`,
+     `event-retention`, `completion-retention`, `group-state-retention`, `recovery`,
+     and `flow-failure-recovery` sweeps now retry via `PostgresPostCommitMaintenance`,
+     transient non-fenced `heartbeat` errors schedule a `postgresRetryDelayMs` retry,
+     and PostgreSQL pool `connectionTimeout` is bounded to `5 s`, clearing
+     `/ready` within `5-6 s` after a brief PostgreSQL restart (down from `18-60 s`
+     of `503` responses; `4/4` Kubernetes `Ready` brokers maintained across `2`
+     consecutive `postgres-0` restarts with `5 s` rollout and `4/4` `200 OK` at `t = 6 s`).
+  5. **PostgreSQL schema v22 partial indexes and sort-free FIFO claims**: added
+     `bunqueue_jobs_completed_recent_idx`, `bunqueue_jobs_non_completed_idx`, and
+     `bunqueue_jobs_fifo_ready_idx` (registered in the v22 schema fingerprint) and
+     added a pure index-ordered FIFO path in `selectUngroupedCandidates` when no
+     ready LIFO job exists in the queue, eliminating cold-start temp-disk spills
+     and dropping PostgreSQL heap fetches during high-throughput `PULLB` chaos
+     from `326,000,000` (`326M`) to `303,000` (`303k`).
+
+### SDKs
+
+- **TypeScript SDK (`bunqueue-client` `0.2.4`) production hardening, hot-path performance, and full `v2.9.24` coverage**:
+  - **Node.js `20`, Windows, TLS/mTLS/SNI, Unix sockets, and packaging**:
+    Replaced ES2024 `Promise.withResolvers()` and unguarded `AbortSignal.any()`
+    in `BatchExecution` with an ES2022 fallback for Node.js `20`; added full
+    inline PEM `ca`/`cert`/`key`, `certFile`/`keyFile`, `passphrase`, automatic
+    SNI `servername`, and Unix domain `socketPath` across both native
+    `src/client/tcp/` and portable `bunqueue-client` transports (hashing inline
+    PEM material in shared pool keys); fixed an `Auth` failure race in
+    `TcpClient` where socket release masked `'Authentication failed'` as
+    `'Connection lost'`; hardened `SandboxedWorker` for Windows paths and V8
+    `maxMemory` limits; pruned broken `"src"` from `sdk/typescript/package.json`
+    `files`, dropped the server config loader from the client bundle, switched
+    portable UUIDv7 to RFC 9562 monotonic generation, buffered early
+    `onSharedManagerShutdown` listeners, and enforced `package.json` and
+    `__version__` parity in `check-client-parity`.
+  - **`BrokerAdmin`, `QueueGroupsApi`, and low-level / legacy transport hardening**:
+    Added `BrokerAdmin` mapping all `22` broker-wide `v2.9.24` TCP commands (`ping`,
+    `hello`, `getStats`, `getMetrics`, `getPrometheusMetrics`,
+    `getStorageStatus`, `compactMemory`, `listQueues`, `listWorkers`, cron CRUD,
+    webhook CRUD, dashboard endpoints, `getJobByCustomId`, `getProgress`);
+    hardened `Connection`, `ConnectionPool`, `FrameParser`, `Backpressure`, and
+    `Serialization` (ES private `#token`, Auth barrier, `64 MiB` outbound
+    write-queue cap, O(1) deadline semaphore, bounded DAG validation, isolated
+    `Unpackr`, prototype-pollution-safe `Bunqueue` maps, cross-realm `Date` and
+    re-entrant `sanitize` guard); hardened `AckBatcher` (void/null preservation
+    and per-job `ACK` fallback on `v2.9.24` lease-fencing and serialization
+    errors), `Worker` (per-delivery heartbeat tracking, immediate `close(force)`
+    interrupt, post-reconnect re-registration), `Queue`/`Job` (all `13`
+    `QueueGroupsApi` methods, `v2.9.24` non-empty lock-token enforcement in
+    `extendLock`, dedup/DLQ/limits helpers), `FlowProducer`, and Simple Mode
+    (`Bunqueue`). Added `tests/canonical-e2e.mjs`, `20` Cloudflare Workers
+    `workerd` routes (`20/20` passing), and hardened
+    `.github/workflows/{sdk,sdk-release,sdk-mutation,sdk-security}.yml`.
+  - **TLA+ / TLC formal verification fixes and native A/B hot-path optimizations**:
+    Model-checked `5` concurrent SDK state machines with TLA+ / TLC (`232,838`
+    generated / `85,439` distinct states, `0` errors after fixes), reproducing
+    and fixing `4` real concurrency races: `Connection` stale `bpEpoch` fencing
+    after teardown+reconnect, `AddBatcher` overlapping `activeFlushes` /
+    `waitForInFlight` loop / short-response guard, and Simple Mode
+    `WorkerCircuitBreaker` monotonic `epoch` fencing plus post-`destroy()` guard.
+    Optimized `serialization.ts` (single-pass copy-on-write + ancestor stack,
+    `1.21x-1.42x` faster), zero-copy `FrameParser.forEachFrame()`, single-timer
+    `TcpClient.send()` fast path, single-pass `ACKB` packing with
+    `waitForInFlight()` drain loop, prototype-backed `PublicJob` instances
+    (`100,000` jobs in `13.8 ms`, with ES private `#ctx` and `returnvalue` JSON
+    parity) plus cached stateless Worker handlers, batch-draining
+    `WorkerPolling.tryProcess()`, and a single-delivery fast path in
+    `WorkerExecution` (`+23.2%` canonical Worker throughput on Node.js, from
+    `7,319` to `9,019` jobs/s). Saved mandatory TLA+ / TLC formal verification
+    rules across the repository agent harness (`CLAUDE.md`, `AGENTS.md`,
+    `docs/testing.md`, `sdk/CLAUDE.md`).
+- **Focused official SDK lineup (`4` official SDKs: TypeScript, Python, Go, Rust)**:
+  Removed the PHP (`sdk/php`) and Elixir (`sdk/elixir`) SDKs, their conformance
+  drivers, Docker test targets, CI/mutation/security workflows, Dependabot
+  entries, and documentation pages (with permanent `308` redirects from
+  `/guide/sdks/php/` and `/guide/sdks/elixir/` to `/guide/sdks/`). Official SDK
+  support now focuses on TypeScript (`bunqueue-client` for Bun, Node.js, Deno,
+  and Cloudflare Workers), Python, Go, and Rust.
 
 ### Documentation
 
 - **Complete documentation simplification and unified 2D visual system**:
-  Consolidated 38 fragmented Queue, Worker, Cron, DLQ, and Flow guides into 12
-  scannable canonical pages (adding permanent `308` redirects in
-  `docs/vercel.json` so all legacy URLs continue to resolve), split the 2,543-line
-  HTTP API reference into an overview with an endpoint index at the top plus 5
-  focused sub-pages, split the monolithic SDK guide into `/guide/sdks/` plus
-  dedicated language guides (`typescript`, `python`, `go`, `rust`), merged `telemetry.md` into `monitoring.mdx`, and streamlined all
+  Consolidated `38` fragmented Queue, Worker, Cron, DLQ, and Flow guides into
+  `12` scannable canonical pages (adding `32` permanent `308` redirects in
+  `docs/vercel.json` so all legacy URLs continue to resolve), split the
+  `2,543`-line HTTP API reference into an overview with an endpoint index at the
+  top plus `5` focused sub-pages, split the monolithic SDK guide into
+  `/guide/sdks/` plus `4` dedicated language guides (`typescript`, `python`,
+  `go`, `rust`), merged `telemetry.md` into `monitoring.mdx`, and streamlined all
   onboarding, examples, production, TCP reference, architecture internals, and
   engineering blog pages (removing stub language tabs, broken `.bq-sim` loops,
   and stale version leaks while preserving every executable snippet contract).
 - **Unified 2D diagrams, chrome polish, and WCAG AA accessibility**: Replaced
   all legacy 3D isometric workflow cubes, `.bq-diag` boxes, ASCII trees, and
-  unused v1 homepage assets (65+ dead files removed) with a unified set of 8
+  unused v1 homepage assets (`65+` dead files removed) with a unified set of `8`
   theme-aware, container-queried 2D primitives (`TldrCard`, `DecisionGrid`,
   `DiagramFrame`, `ArchDiagram`, `FlowDiagram`, `StateDiagram`,
-  `SequenceDiagram`, `MetricBars`). Simplified the sidebar from 11 sections to
-  6, unified desktop and mobile navigation (`docs/src/lib/siteNav.ts`), added
+  `SequenceDiagram`, `MetricBars`). Simplified the sidebar from `11` sections to
+  `6`, unified desktop and mobile navigation (`docs/src/lib/siteNav.ts`), added
   clickable breadcrumbs and a one-click `Copy Markdown` button in
   `DocsContext.astro`, defaulted `/blog/` to engineering `Articles` ahead of
   release notes, moved table scroll wrapping to build time in
   `docs/src/lib/rehypeTableLabels.ts`, fixed Expressive Code double borders and
   sawtooth content measure (`--sl-content-width: 56rem`, `70ch` prose), and
   raised button/selection contrast to WCAG AA (`>= 4.5:1`).
+
+### Verification
+
+- **Scope & regression suite (`v2.9.24..v2.9.25`)**: `80` runtime source files
+  changed under `src/` (`+2,255 / -780` lines), `68` files under
+  `sdk/typescript/` (`+5,401 / -1,221` lines), and `17` new regression suites
+  (`3,975` lines: `7` Kubernetes/PostgreSQL suites totaling `1,346` lines plus
+  `10` TypeScript SDK hardening/TLA+/E2E suites totaling `2,629` lines).
+- **Formal verification (`9` TLA+ / TLC models, `356,615` states, `0` errors)**:
+  Verified `4` broker/worker concurrency models (`PgCompletedCounts` `34,666`
+  states, `AckBatcherPool` `4,443` states, `BrokerDrainLeaseOwnership` `81,175`
+  states, `AckBatcherFallback` `3,493` states; `123,777` states) plus `5`
+  TypeScript SDK models (`232,838` generated / `85,439` distinct states), all
+  with `0` invariant violations.
+- **Live Proxmox VE `9.2` + k3s `v1.37.2` + PostgreSQL `19.0` torture suite (`4` broker pods, `512 MiB` limit)**:
+  - Cold v21 -> v22 upgrade on `171,955` rows / `242 MB`: `4/4` brokers `1/1 Ready` in `7 s` at `91-95 MiB` RAM (`loadAllPostgresJobs` `112.7 ms`).
+  - `480 s` multi-broker chaos (`Test C`): `143,820 / 143,820` jobs completed with `0` lost, `0` duplicates, `0` delay violations, `0` lost ACKs, exact per-queue counts (`100,675` / `41,707` / `1,438`), `4 s` graceful drain, `8 s` rolling `Recreate`, `clientJobs = 0`, steady pod RAM `171-183 MiB`, and `303,000` (`303k`) heap fetches vs `326,000,000` (`326M`) before v22.
+  - `60,000`-job bursts (`concurrency: 200`): PostgreSQL in `39.68 s` (`completed = 60,000`, `0` duplicates) and SQLite TCP in `11.32 s` (`0` duplicates, `0` lost ACKs).
+  - Cluster resilience experiments (`Exp 2-7`): FIFO groups + rate limits + `SIGKILL`, `120` three-level `FlowProducer` DAGs surviving hard VM power-off (`qm stop 203`), `800` x `128 KiB` payloads + `20` x `42 s` long jobs + cold pod replacement at `92-142 MiB` RAM, thundering herd + pause/resume + cron, `20,000`-job burst ceiling (`5,517` push/s on PostgreSQL, `11,383` push/s on SQLite), and `2` live `postgres-0` restarts keeping `4/4` brokers `1/1 Ready` with `5 s` max `/ready` `503` and `4/4` `200 OK` at `t = 6 s`.
+  - Isolated SDK sandbox conformance: `1,071 / 0` TypeScript tests (Bun, Node.js `22`, Node.js `20`, Deno, `workerd` `20/20`, SQLite + PostgreSQL `18/18` conformance), `219 / 0` Python, `114 / 0` Go, and `92 / 0` Rust (`0` anomalies, `0` surviving processes).
 
 ## [2.9.24] - 2026-12-02
 

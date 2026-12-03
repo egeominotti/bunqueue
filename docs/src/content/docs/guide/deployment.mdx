@@ -24,7 +24,7 @@ import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
     'Start with embedded SQLite if one Bun app owns both producers and workers on one host.',
     'Move to a single SQLite server when APIs, workers, or polyglot SDKs run in separate processes.',
     'Opt into PostgreSQL 16-19 (19.0 recommended) when you need multiple active brokers sharing one authoritative queue.',
-    'Pin container tags (egeominotti/bunqueue:2.9.24), set AUTH_TOKENS, and configure backups before go-live.',
+    'Pin container tags (egeominotti/bunqueue:2.9.25), set AUTH_TOKENS, and configure backups before go-live.',
   ]}
 />
 
@@ -126,25 +126,25 @@ new Worker('emails', async (job) => sendEmail(job.data), {
 Run the official multi-arch image (`linux/amd64`, `linux/arm64`, UID/GID `1001:1001`) from Docker Hub or GHCR:
 
 ```bash
-# Single SQLite broker (Docker Hub or ghcr.io/egeominotti/bunqueue:2.9.24)
+# Single SQLite broker (Docker Hub or ghcr.io/egeominotti/bunqueue:2.9.25)
 docker run -d --name bunqueue \
   -p 6789:6789 -p 6790:6790 \
   -v bunqueue-data:/app/data \
   -e AUTH_TOKENS=replace-with-random-token \
-  egeominotti/bunqueue:2.9.24
+  egeominotti/bunqueue:2.9.25
 ```
 
-Available pinned variants: `2.9.24-alpine` (default), `2.9.24-debian`, `2.9.24-slim`, and `2.9.24-distroless` (no shell). Built-in health checks run `/app/bunqueue healthcheck` against `http://127.0.0.1:$HTTP_PORT/health`; override the URL in a derived image if you enable HTTPS:
+Available pinned variants: `2.9.25-alpine` (default), `2.9.25-debian`, `2.9.25-slim`, and `2.9.25-distroless` (no shell). Built-in health checks run `/app/bunqueue healthcheck` against `http://127.0.0.1:$HTTP_PORT/health`; override the URL in a derived image if you enable HTTPS:
 
 ```dockerfile
-FROM egeominotti/bunqueue:2.9.24-distroless
+FROM egeominotti/bunqueue:2.9.25-distroless
 HEALTHCHECK CMD ["/app/bunqueue", "healthcheck", "https://broker.example:8443/health"]
 ```
 
 Verify CI build provenance and CycloneDX SBOM attestations before rollout:
 
 ```bash
-gh attestation verify oci://ghcr.io/egeominotti/bunqueue:2.9.24 --repo egeominotti/bunqueue
+gh attestation verify oci://ghcr.io/egeominotti/bunqueue:2.9.25 --repo egeominotti/bunqueue
 ```
 
 For Docker Compose with SQLite:
@@ -153,7 +153,7 @@ For Docker Compose with SQLite:
 # docker-compose.yml
 services:
   bunqueue:
-    image: ghcr.io/egeominotti/bunqueue:2.9.24
+    image: ghcr.io/egeominotti/bunqueue:2.9.25
     ports:
       - '6789:6789'
       - '6790:6790'
@@ -239,7 +239,7 @@ spec:
           securityContext: { allowPrivilegeEscalation: false, runAsNonRoot: true, runAsUser: 70, runAsGroup: 70, capabilities: { drop: ['ALL'] } }
       containers:
         - name: bunqueue
-          image: ghcr.io/egeominotti/bunqueue:2.9.24
+          image: ghcr.io/egeominotti/bunqueue:2.9.25
           ports:
             - { name: tcp, containerPort: 6789 }
             - { name: http, containerPort: 6790 }

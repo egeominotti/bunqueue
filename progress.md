@@ -17,9 +17,37 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ### What's Done
 
-- `sdk-typescript-hardening-and-sdk-pruning` (`in-progress`, branch
-  `sdk-ts-hardening-v2`, rebased onto `946190cf`, gated tree
-  `947fc49a5666e894bcc0403a54a7efba44a2cdf6`): Completed all 4 waves of
+- `release-2.9.25` (`in-progress`, branch `release-2.9.25-final`, branched from
+  `06b34bac`, gated tree `07318957e631cee6b3a598aec4b4721fa4aa3862`):
+  Prepared user-authorized release `bunqueue v2.9.25`: bumped root `package.json`
+  `2.9.24 -> 2.9.25`, regenerated TypeDoc API reference from a full clone (`0`
+  dropped `Defined in` links, `check:docs-data` OK), aligned all pinned Docker
+  tags in `README.md` and the 4 guides (`test/docs-docker-tags-version.test.ts`
+  PASS), fixed stale `POSTGRES_SCHEMA_VERSION = 21 -> 22` in
+  `docs/features/job-groups.md`, dated `docs/src/content/docs/changelog.md`
+  (`## [2.9.25] - 2026-12-03`) with 8 Upgrade notes audited against
+  `git diff v2.9.24..HEAD -- src/`, and wrote the hand-written release post
+  `docs/src/content/docs/blog/bunqueue-v2-9-25.md` (`0` em dashes, 100% traced
+  numbers, 2 custom SVGs; `generate-release-posts --check` OK `262` posts,
+  `docs build` OK `379` pages). All 3 mandatory release gates PASSED on frozen
+  tree `07318957e631cee6b3a598aec4b4721fa4aa3862`: `bun run test:sandbox` (`7.58 min`,
+  `unit 12169/0/448`, `tcp 553/0/0`, `embedded 349/0/0`;
+  `artifacts/test-sandbox/2026-12-03T12-24-35.297Z/summary.md`),
+  `bun run test:sandbox:sdk` (`8.73 min`, `typescript 1071/0/0`, `python 219/0/0`,
+  `go 114/0/1`, `rust 92/0/1`, anomalies `none`, survivors `none`;
+  `artifacts/test-sandbox-sdk/2026-12-03T12-32-15.561Z/summary.md`), and
+  **OrbStack Machines** (`machine-gate.sh` exit `0`, Ubuntu 24.04 & Debian 13,
+  `unit 12332/0/448`, `tcp 69/69 553/553`, `embedded 43/43 349/349`,
+  `typecheck`, `format`, `tinyfs 9/0` on both, Machines deleted;
+  `artifacts/machines/20261203T124059Z/manifest.md`). Next: Pre-Commit Release
+  Skeptic `PASS`, commit, ff-merge `main`, Pre-Push Release Skeptic `PASS`,
+  push `origin/main`, watch release CI green, and verify tag/release/Docker.
+
+- `sdk-typescript-hardening-and-sdk-pruning` (`done`, branch
+  `sdk-ts-hardening-v2`, merged and pushed to `origin/main` as `3c4b92f8` +
+  CI fixes `a92886c4`, `06b34bac`, CI run
+  [`47103784299`](https://github.com/egeominotti/bunqueue/actions/runs/47103784299)
+  attempt 1 GREEN): Completed all 4 waves of
   `bunqueue-client` (`sdk/typescript`, bumped to `0.2.4` on user authorization)
   production hardening and full `v2.9.24` mapping, Skeptic Round 1 (4 bugs + 3
   minors) and Round 2 (all 9 findings: `execution.ts` `.then(onSettled, onSettled)`,
@@ -463,6 +491,12 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-12-03 — Release `v2.9.25` preparation (`release-2.9.25`)
+
+- Preparing user-authorized release `bunqueue v2.9.25` from `main` (`06b34bac`):
+  - Bumped root `package.json` `2.9.24 -> 2.9.25`, regenerated `docs/public/reference/v2.9/` from a full clone (`BROKEN_DEFINED_IN_LINKS=0`, `RSYNC_DIFF_EMPTY_OK`, `check:docs-data` OK), aligned all Docker tags (`README.md`, `deployment.mdx`, `env-vars.md`, `installation.mdx`, `server.md`; `test/docs-docker-tags-version.test.ts` 2/2), and updated `docs/features/job-groups.md:170,207` `21 -> 22`.
+  - Audited `git diff v2.9.24..HEAD -- src/` (`80` files, `+2,255/-780`) and `sdk/typescript/` (`68` files, `+5,401/-1,221`), wrote `## [2.9.25] - 2026-12-03` with all `8` Upgrade notes and full verified chaos/TLA+/SDK numbers, and hand-wrote `docs/src/content/docs/blog/bunqueue-v2-9-25.md` (`0` em dashes, 100% traced numbers, 2 custom inline SVGs, `generate-release-posts --check` OK `262` posts, `docs build` OK `379` pages).
 
 ### 2026-12-03 — Production hardening of `bunqueue-client` (`v2.9.24` full mapping) and removal of PHP & Elixir SDKs (`sdk-typescript-hardening-and-sdk-pruning`)
 
