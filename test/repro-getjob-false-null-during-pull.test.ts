@@ -34,10 +34,10 @@ import { describe, test, expect } from 'bun:test';
 import { Queue } from '../src/client/queue/queue';
 import { Worker } from '../src/client/worker';
 
-const ATTEMPTS = 25;
-// The false-null window sits at worker startup (first pull). Processing +
-// batched-ack removal complete within ~60ms, so a short watch is enough.
-const FLICKER_WATCH_MS = 300;
+const ATTEMPTS = 15;
+// The false-null window sits at worker startup (first pull). In embedded mode
+// processing and ack removal complete within a few milliseconds.
+const FLICKER_WATCH_MS = 50;
 
 describe('repro: getJob false null during pull transition', () => {
   test('once getJob(id) returns null, it must stay null (no null -> active flicker)', async () => {

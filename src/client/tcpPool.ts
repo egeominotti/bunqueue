@@ -105,12 +105,9 @@ export class TcpConnectionPool {
   }
 
   /** Send command using next available connection; `options.timeout` overrides `commandTimeout`. */
-  async send(
-    command: Record<string, unknown>,
-    options?: SendOptions
-  ): Promise<Record<string, unknown>> {
+  send(command: Record<string, unknown>, options?: SendOptions): Promise<Record<string, unknown>> {
     if (this.closed) {
-      throw new Error('Connection pool is closed');
+      return Promise.reject(new Error('Connection pool is closed'));
     }
     return this.getNextClient().send(command, options);
   }

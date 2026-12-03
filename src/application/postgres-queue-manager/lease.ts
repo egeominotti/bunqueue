@@ -15,7 +15,7 @@ import type { PostgresDirectProjectionTicket } from './projectionRefreshes';
 interface LeaseRenewalRequest {
   readonly id: JobId;
   readonly token: string;
-  readonly durationMs: number;
+  readonly durationMs?: number;
 }
 
 function leaseKey(id: JobId, token: string): string {
@@ -43,13 +43,16 @@ export class PostgresQueueManagerLease extends PostgresQueueManagerDelivery {
   }
 
   async heartbeatDurable(id: JobId, token?: string, duration?: number): Promise<boolean> {
-    const leaseToken = this.tokenFor(id, token);
-    if (!leaseToken) return false;
-    const leaseDuration =
-      duration === undefined || duration === 0
-        ? this.postgresStore.config.leaseDurationMs
-        : duration;
-    return await this.extendLock(id, leaseToken, leaseDuration);
+    if (duration !== undefined && duration !== 0) {
+      return await this.extendLock(id, token ?? null, duration);
+    }
+    return await this.runPostgresOperation(async () => {
+      await this.postgresReady;
+      const target = jobId(String(id));
+      const leaseToken = this.tokenFor(target, token);
+      if (!leaseToken) return false;
+      return (await this.renewLeaseBatch([{ id: target, token: leaseToken }])) === 1;
+    });
   }
 
   async heartbeatBatchDurable(ids: JobId[], tokens?: string[]): Promise<number> {
@@ -57,7 +60,7 @@ export class PostgresQueueManagerLease extends PostgresQueueManagerDelivery {
       await this.postgresReady;
       const requests = ids.flatMap((id, index) => {
         const token = this.tokenFor(id, tokens?.[index]);
-        return token ? [{ id, token, durationMs: this.postgresStore.config.leaseDurationMs }] : [];
+        return token ? [{ id, token }] : [];
       });
       return await this.renewLeaseBatch(requests);
     });
@@ -69,9 +72,7 @@ export class PostgresQueueManagerLease extends PostgresQueueManagerDelivery {
       const row = this.postgresSnapshot.get(id);
       if (!leaseToken || row?.state !== 'active') return false;
       this.enqueueWrite(() =>
-        this.renewLeaseBatch([
-          { id, token: leaseToken, durationMs: this.postgresStore.config.leaseDurationMs },
-        ]).then(() => undefined)
+        this.renewLeaseBatch([{ id, token: leaseToken }]).then(() => undefined)
       );
       return true;
     });
@@ -81,9 +82,7 @@ export class PostgresQueueManagerLease extends PostgresQueueManagerDelivery {
     return this.operations.runSync(() => {
       const requests = ids.flatMap((id, index) => {
         const token = this.tokenFor(id, tokens?.[index]);
-        return token && this.postgresSnapshot.get(id)?.state === 'active'
-          ? [{ id, token, durationMs: this.postgresStore.config.leaseDurationMs }]
-          : [];
+        return token && this.postgresSnapshot.get(id)?.state === 'active' ? [{ id, token }] : [];
       });
       if (requests.length > 0) {
         this.enqueueWrite(() => this.renewLeaseBatch(requests).then(() => undefined));

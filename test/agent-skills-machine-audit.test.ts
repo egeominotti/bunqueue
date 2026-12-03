@@ -27,16 +27,16 @@ describe('Machine gate audit: uncertain creation and ownership', () => {
       orb,
       text(orb).replace(
         'else touch "$state/machines/$name" "$state/started-$name"; fi',
-        'else daemon_create "$name" 2; touch "$state/started-$name"; exit 1; fi'
+        'else daemon_create "$name" 0.4; touch "$state/started-$name"; exit 1; fi'
       )
     );
     const gate = Bun.spawn(['bash', bed.gate, '--run-id', 'failed', '--distros', 'ubuntu:24.04'], {
-      env: env(bed, { BUNQUEUE_MACHINE_SETTLE_SECONDS: '4' }),
+      env: env(bed, { BUNQUEUE_MACHINE_SETTLE_SECONDS: '2' }),
       stdout: 'ignore',
       stderr: 'ignore',
     });
     const code = await gate.exited;
-    await Bun.sleep(2300); // The fake daemon must have accepted and finished the request.
+    await Bun.sleep(600); // The fake daemon must have accepted and finished the request.
     expect(code).toBe(4);
     expect(bed.machines()).toEqual([]);
     expect(bed.deleted()).toEqual(['bunqueue-ci-failed']);
@@ -64,7 +64,7 @@ esac\n`;
       fake(join(path, 'fakes/orb'), orb);
       fake(
         join(path, 'fakes/ssh'),
-        `for last; do :; done\n[ "$last" != true ] || exit 0\ntouch '${shared}/ssh.'"$ACTOR"\nsleep 3\nexit 1\n`
+        `for last; do :; done\n[ "$last" != true ] || exit 0\ntouch '${shared}/ssh.'"$ACTOR"\nwhile [ ! -e '${shared}/release-a' ]; do sleep 0.05; done\nexit 1\n`
       );
       return { actor, ...worker };
     });
@@ -101,6 +101,7 @@ esac\n`;
         existsSync(join(shared, 'deleted')) ? text(join(shared, 'deleted')) : ''
       ).not.toContain('b:a');
     } finally {
+      writeFileSync(join(shared, 'release-a'), '');
       await a.exited;
       writeFileSync(join(shared, 'cleanup.a'), '');
       clean(workers[0]!);

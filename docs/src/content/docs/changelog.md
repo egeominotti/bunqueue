@@ -20,6 +20,51 @@ head:
 
 ## [Unreleased]
 
+### Bug fixes
+
+- **PostgreSQL durationless heartbeats preserve the job's active lease span**:
+  In PostgreSQL mode, durationless `JobHeartbeat` / `JobHeartbeatB` renewals
+  previously overwrote `lease_until` with the broker's `leaseDurationMs`, which
+  could shorten a longer active worker lease (for example a `30 s` `lockDuration`
+  on a broker with a `1 s` `leaseDurationMs`) and trigger premature recovery and
+  duplicate execution. `renewPostgresLeases()` and `PostgresQueueManagerLease`
+  now preserve the job's claimed lease span on durationless heartbeats (floored
+  at `leaseDurationMs` and capped at `job.timeout`, matching SQLite semantics),
+  while explicit `ExtendLock` / positive-duration `JobHeartbeat` calls continue
+  to apply the requested duration (`test/repro-postgres-heartbeat-preserves-lease.test.ts`).
+- **Faster embedded `Worker.close()` and cleaner `TcpConnectionPool.send()` settlement**:
+  `WorkerLifecycle._doClose()` now skips the 100 ms TCP response-settle delay in
+  embedded mode (where embedded pulls already drain via `returningBatches` /
+  `pendingPull`), and `TcpConnectionPool.send()` returns the underlying client
+  promise directly without an extra `async` wrapper tick.
+- **Plain stdout clock output in `scripts/agents/bounded-command.ts`**:
+  `bounded-command.ts --now` now writes via `process.stdout.write` instead of
+  `console.log(number)`, preventing `FORCE_COLOR=1` (injected by `bun test --parallel`
+  on a PTY) from wrapping timestamps in ANSI escapes and breaking `ci-watch.sh`,
+  and adds `--timeout <seconds>` so `machine-process.sh` bounds commands with a
+  single Bun invocation.
+
+### Testing and CI
+
+- **Parallelized TCP, embedded, and PostgreSQL integration runners**:
+  `scripts/tcp/run-all-tests.ts` (`BUNQUEUE_TCP_CONCURRENCY=4`),
+  `scripts/embedded/run-all-tests.ts` (`BUNQUEUE_EMBEDDED_CONCURRENCY=4`, stripping
+  inherited SQLite path overrides), and `scripts/test-postgres.ts`
+  (`BUNQUEUE_POSTGRES_PARALLEL=3` with 3-phase light/cluster/serial batching
+  respecting stock `max_connections = 100`) now execute isolated suites in
+  parallel while preserving exact telemetry markers and 100% file coverage.
+- **Unit test suite speedup and recurring CI flake fixes**:
+  Removed the unconditional `150 ms` per-test teardown sleep in `closeHarness`
+  (using bounded graceful worker close in `CoreE2eHarness`), fixed a hidden 20 s
+  timeout bug in `test/repro-workflow-orphan-child.test.ts` (`retry: 2` and
+  asserting `state === 'completed'`), eliminated oversized fixed sleeps and debug
+  `console.log` spam across slow unit tests, and resolved recurring CI flakes in
+  `repro-durability-gaps`, `repro-upgrade-restart`, `repro-chaos-crash-recovery`
+  (via shared `test/support/sqlite-process-broker.ts`),
+  `repro-worker-close-heartbeat-error`, `mcp-http-transport`,
+  `agent-skills-evals-cancellation` (atomic per-call files), and
+  `agent-skills-ci-watch`.
+
 ## [2.9.25] - 2026-12-03
 
 ### Upgrade notes

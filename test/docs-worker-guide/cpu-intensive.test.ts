@@ -78,7 +78,7 @@ describe('worker guide · CPU-intensive workers [tcp, broker in another process]
       queue.name,
       async () => {
         if (seenAfterBlock.length === 0) {
-          blockFor(3_000); // 15 x stallInterval, no yield point
+          blockFor(800); // 4 x stallInterval across ~8 fast sweeps, no yield point
           // Still inside the stale processor: ask the broker what it did meanwhile.
           const state = await queue.getJobState(jobId);
           const attemptsMade = (await queue.getJob(jobId))?.attemptsMade ?? -1;
@@ -113,23 +113,23 @@ describe('worker guide · CPU-intensive workers [tcp, broker in another process]
 for (const mode of MODES) {
   describe(`worker guide · CPU-intensive workers [${mode}]`, () => {
     test('the same work with cooperative yields keeps the lease alive', async () => {
-      harness = await startHarness('cpu-intensive', mode);
+      harness = await startHarness('cpu-intensive', mode, FAST_STALL_SWEEP);
       const queue = harness.queue('yielding');
       const stalled: string[] = [];
 
       await queue.setStallConfigAsync({
         enabled: true,
-        stallInterval: 400,
+        stallInterval: 200,
         maxStalls: 5,
         gracePeriod: 0,
       });
       const worker = harness.worker(
         queue.name,
         async () => {
-          await blockWithYields(3_000);
+          await blockWithYields(700);
           return true;
         },
-        { heartbeatInterval: 50, useLocks: true }
+        { heartbeatInterval: 40, useLocks: true }
       );
       worker.on('error', () => undefined);
       worker.on('stalled', (jobId: string) => stalled.push(jobId));
@@ -141,7 +141,7 @@ for (const mode of MODES) {
     }, 60_000);
 
     test('sizing lockDuration and stallInterval above the blocking window avoids recovery', async () => {
-      harness = await startHarness('cpu-intensive', mode);
+      harness = await startHarness('cpu-intensive', mode, FAST_STALL_SWEEP);
       const queue = harness.queue('sized');
       const stalled: string[] = [];
 
@@ -155,7 +155,7 @@ for (const mode of MODES) {
       const worker = harness.worker(
         queue.name,
         async () => {
-          blockFor(1_500);
+          blockFor(400);
           return true;
         },
         { heartbeatInterval: 10_000, lockDuration: 120_000, useLocks: true }
@@ -220,7 +220,7 @@ for (const mode of MODES) {
         worker.on('error', () => undefined);
       }
 
-      const job = await queue.add('heavy', {}, { attempts: 10, durable: true });
+      const job = await queue.add('heavy', {}, { attempts: 10, backoff: 10, durable: true });
       await waitUntil(
         () => deliveries.filter((id) => id === job.id).length >= 2,
         'the job to be delivered a second time',

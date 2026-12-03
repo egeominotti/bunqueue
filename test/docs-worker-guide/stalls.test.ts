@@ -24,23 +24,23 @@ afterEach(async () => {
 for (const mode of MODES) {
   describe(`worker guide · heartbeats and locks [${mode}]`, () => {
     test('automatic heartbeats keep a long job alive well past stallInterval', async () => {
-      harness = await startHarness('worker-stalls', mode);
+      harness = await startHarness('worker-stalls', mode, FAST_STALL_SWEEP);
       const queue = harness.queue('heartbeating');
       const stalled: string[] = [];
 
       await queue.setStallConfigAsync({
         enabled: true,
-        stallInterval: 400,
+        stallInterval: 200,
         maxStalls: 2,
         gracePeriod: 0,
       });
       const worker = harness.worker(
         queue.name,
         async () => {
-          await Bun.sleep(3_000);
+          await Bun.sleep(600);
           return true;
         },
-        { heartbeatInterval: 50, useLocks: true }
+        { heartbeatInterval: 40, useLocks: true }
       );
       worker.on('error', () => undefined);
       worker.on('stalled', (jobId: string) => stalled.push(jobId));
@@ -140,7 +140,7 @@ for (const mode of MODES) {
 
       const job = await queue.add('single', {}, { durable: true });
       await waitForState(queue, job.id, 'active', 10_000);
-      await Bun.sleep(500);
+      await Bun.sleep(150);
 
       expect(deliveries).toEqual([job.id]);
       release();
@@ -170,7 +170,7 @@ for (const mode of MODES) {
       );
       worker.on('error', () => undefined);
 
-      const job = await queue.add('stuck', {}, { attempts: 20, durable: true });
+      const job = await queue.add('stuck', {}, { attempts: 20, backoff: 10, durable: true });
       await waitForState(queue, job.id, 'active', 10_000);
 
       await waitUntil(() => deliveries >= 2, 'the recovered processing generation', 25_000);

@@ -91,13 +91,16 @@ test('holds take at most half of a connection send window', async () => {
   const jobs = await queue.addBulk(
     Array.from({ length: 10 }, (_, i) => ({ name: 'job', data: { i } }))
   );
-  // No worker: the jobs never finish, so every wait holds WaitJob as long as it may.
+  // No worker: the jobs stay waiting while holds are active, then complete via manager.
   const waits = jobs.map((job) => job.waitUntilFinished(null, 15_000).catch(() => undefined));
-  await Bun.sleep(3_500);
+  await Bun.sleep(1_500);
 
   const started = performance.now();
   await queue.getJobCounts();
   expect(performance.now() - started).toBeLessThan(500);
+  // Complete all waiting jobs so the waits wake immediately instead of idling until TTL.
+  const pulled = await manager!.pullBatch('window', jobs.length, 0);
+  for (const job of pulled) await manager!.ack(job.id, 'done');
   await Promise.all(waits);
 });
 

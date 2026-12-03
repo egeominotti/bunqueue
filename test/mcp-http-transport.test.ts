@@ -5,7 +5,7 @@
  * (404/400/DELETE/cap/idle TTL), config validation and the real bin over HTTP.
  */
 
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -28,6 +28,8 @@ import {
   isLoopbackHost,
   transportConfigFromEnv,
 } from '../src/mcp/transportConfig';
+
+setDefaultTimeout(15_000);
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
@@ -66,6 +68,7 @@ function startHttp(options: StartOptions = {}) {
   const http = startHttpTransport({
     host: '127.0.0.1',
     port: 0,
+    stopGraceMs: 1_000,
     createServer: () => createMcpServer(backend, handlers, { env }),
     ...rest,
   });

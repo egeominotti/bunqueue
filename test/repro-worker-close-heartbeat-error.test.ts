@@ -121,10 +121,14 @@ describe('Worker.close() with a heartbeat in flight', () => {
     await waitFor(() => broker.received('Heartbeat').length > 0);
     // The pool is closed from outside the Worker: close() has not started.
     (worker as unknown as { tcpPool: { close(): void } }).tcpPool.close();
-    await waitFor(() => errors.some((error) => error.context === 'worker-heartbeat'));
+    await waitFor(() =>
+      errors.some(
+        (error) => error.context === 'worker-heartbeat' && error.name === 'ClientClosedError'
+      )
+    );
 
-    const failure = errors.find((error) => error.context === 'worker-heartbeat');
-    expect(failure?.name).toBe('ClientClosedError');
+    const heartbeatErrors = errors.filter((error) => error.context === 'worker-heartbeat');
+    expect(heartbeatErrors.map((error) => error.name)).toContain('ClientClosedError');
   });
 
   test('a heartbeat that fails while the Worker runs still emits error', async () => {

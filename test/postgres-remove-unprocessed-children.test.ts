@@ -98,7 +98,8 @@ describe('PostgreSQL removeUnprocessedChildren', () => {
       } finally {
         await Promise.allSettled([broker.shutdownPostgres(), verifier.close()]);
       }
-    }
+    },
+    15_000
   );
 
   test.skipIf(!postgresUrl)(
@@ -150,7 +151,8 @@ describe('PostgreSQL removeUnprocessedChildren', () => {
       } finally {
         await Promise.allSettled([broker.shutdownPostgres(), verifier.close()]);
       }
-    }
+    },
+    15_000
   );
 
   test.skipIf(!postgresUrl)(
@@ -200,6 +202,7 @@ describe('PostgreSQL removeUnprocessedChildren', () => {
       } finally {
         await Promise.allSettled([broker.shutdownPostgres(), verifier.close()]);
       }
-    }
+    },
+    15_000
   );
 });

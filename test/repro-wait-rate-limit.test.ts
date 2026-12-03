@@ -119,7 +119,7 @@ test('waits started together spread their safety-net reads within a per-connecti
   const tcp = scriptedTransport([waiting]);
   const events = fakeEvents();
   const waits = Array.from({ length: 300 }, (_, i) =>
-    outcome(waitJobUntilFinished({ tcp }, `job-${i}`, events, 9_000))
+    outcome(waitJobUntilFinished({ tcp }, `job-${i}`, events, 7_500))
   );
   await Bun.sleep(50);
   const started = Date.now();
@@ -150,7 +150,7 @@ describe('event-driven waits against the broker rate limiter', () => {
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
-  test('4,000 QueueEvents waits on one connection reach their TTL and leave room for traffic', async () => {
+  test('6,000 QueueEvents waits on one connection reach their TTL and leave room for traffic', async () => {
     dir = mkdtempSync(join(tmpdir(), 'wait-rate-limit-'));
     manager = new QueueManager({ dataPath: join(dir, 'q.db') });
     server = createTcpServer(manager, { hostname: '127.0.0.1', port: 0 });
@@ -164,12 +164,14 @@ describe('event-driven waits against the broker rate limiter', () => {
     const events = new QueueEvents('rate-limited', { embedded: false, connection });
     try {
       await events.waitUntilReady();
+      // 6,000 initial reads + 6,000 unbudgeted reads at the first 5 s safety-net tick
+      // would exceed the 10,000/60 s broker rate limit; budgeted reads stay well below it.
       const jobs = await queue.addBulk(
-        Array.from({ length: 4_000 }, (_, i) => ({ name: 'job', data: { i } }))
+        Array.from({ length: 6_000 }, (_, i) => ({ name: 'job', data: { i } }))
       );
 
       const outcomes = await Promise.all(
-        jobs.map((job) => outcome(queue.waitJobUntilFinished(job.id, events, 16_000)))
+        jobs.map((job) => outcome(queue.waitJobUntilFinished(job.id, events, 7_000)))
       );
 
       const summary: Record<string, number> = {};
@@ -177,7 +179,7 @@ describe('event-driven waits against the broker rate limiter', () => {
         const key = 'error' in result ? result.error.replace(/Job \S+ /, 'Job <id> ') : 'value';
         summary[key] = (summary[key] ?? 0) + 1;
       }
-      expect(summary).toEqual({ 'Job <id> timed out after 16000ms': 4_000 });
+      expect(summary).toEqual({ 'Job <id> timed out after 7000ms': 6_000 });
       expect((await queue.add('after', {})).id).toBeString();
     } finally {
       events.close();

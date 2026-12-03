@@ -55,6 +55,66 @@ async function exitsOnItsOwn(script: string, budgetMs: number): Promise<boolean>
   return exited;
 }
 
+/** Spawn a child and report whether it stays alive for `stayAliveMs` after printing `marker`. */
+async function exitsAfterMarker(
+  script: string,
+  marker: string,
+  readyBudgetMs: number,
+  stayAliveMs: number
+): Promise<boolean> {
+  const path = join(dir, `child-${Math.random().toString(36).slice(2)}.ts`);
+  writeFileSync(path, script);
+  const proc = Bun.spawn(['bun', path, dir], { stdout: 'pipe', stderr: 'pipe' });
+
+  const reader = proc.stdout.getReader();
+  const decoder = new TextDecoder();
+  let seen = '';
+  const waitForMarker = (async () => {
+    try {
+      while (!seen.includes(marker)) {
+        const chunk = await reader.read();
+        if (chunk.done) return false;
+        seen += decoder.decode(chunk.value, { stream: true });
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+
+  let readyTimer: ReturnType<typeof setTimeout> | undefined;
+  const ready = await Promise.race([
+    waitForMarker,
+    new Promise<boolean>((resolve) => {
+      readyTimer = setTimeout(() => resolve(false), readyBudgetMs);
+    }),
+  ]).finally(() => {
+    if (readyTimer !== undefined) clearTimeout(readyTimer);
+  });
+  if (!ready) {
+    proc.kill('SIGKILL');
+    await reader.cancel().catch(() => {});
+    await waitForMarker;
+    await proc.exited;
+    throw new Error(`child never emitted ${marker} within ${readyBudgetMs}ms`);
+  }
+
+  let stayTimer: ReturnType<typeof setTimeout> | undefined;
+  const exited = await Promise.race([
+    proc.exited.then(() => true),
+    new Promise<boolean>((resolve) => {
+      stayTimer = setTimeout(() => resolve(false), stayAliveMs);
+    }),
+  ]).finally(() => {
+    if (stayTimer !== undefined) clearTimeout(stayTimer);
+  });
+  if (!exited) proc.kill('SIGKILL');
+  await reader.cancel().catch(() => {});
+  await waitForMarker;
+  await proc.exited;
+  return exited;
+}
+
 describe('embedded shutdown contract', () => {
   test('close() + shutdownManager() lets a Queue/Worker script terminate', async () => {
     const script = `
@@ -63,12 +123,17 @@ const dir = Bun.argv[2];
 const dataPath = dir + '/q.db';
 
 const queue = new Queue('tasks', { embedded: true, dataPath });
-const worker = new Worker('tasks', async () => ({ ok: true }), { embedded: true, dataPath });
+const done = new Promise<void>((resolve) => {
+  const worker = new Worker('tasks', async () => ({ ok: true }), { embedded: true, dataPath });
+  worker.on('completed', async () => {
+    await worker.close(true);
+    resolve();
+  });
+});
 
 await queue.add('job', { n: 1 });
-await Bun.sleep(500);
+await done;
 
-await worker.close(true);
 queue.close();
 shutdownManager();   // stops the process-wide maintenance timers AND flushes
 // No process.exit(): reaching the end of the module must be enough.
@@ -103,11 +168,11 @@ import { Queue } from ${JSON.stringify(CLIENT_SRC)};
 const dir = Bun.argv[2];
 const queue = new Queue('tasks', { embedded: true, dataPath: dir + '/q2.db' });
 await queue.add('job', { n: 1 });
-await Bun.sleep(300);
 queue.close();   // deliberately WITHOUT shutdownManager()
+console.log('CLOSED_READY');
 `;
     // Pinned so the day this becomes true, whoever changed it notices that the
     // guides' shutdown snippets can be simplified — rather than it drifting silently.
-    expect(await exitsOnItsOwn(script, 8_000)).toBe(false);
+    expect(await exitsAfterMarker(script, 'CLOSED_READY', 10_000, 600)).toBe(false);
   }, 60_000);
 });

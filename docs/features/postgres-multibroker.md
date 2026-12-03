@@ -1004,15 +1004,20 @@ with `numeric()`, which rejects anything beyond `Number.MAX_SAFE_INTEGER`.
 
 - A claim (`postgresClaimLeaseUntil`) shortens the requested `lockTtl`
   (`leaseDurationMs` when none is given) to the job's `stallTimeout`, since the job
-  must heartbeat within it; a renewal (`postgresLeaseUntil`, ExtendLock or a
-  JobHeartbeat with a positive duration; `JobHeartbeat` with `duration: 0`
-  normalizes to `undefined` in `health.ts` and `postgres-queue-manager/lease.ts`
-  so the default `leaseDurationMs` is preserved rather than clamping to 1 ms)
-  grants the requested duration, not shortened to the
-  `stallTimeout`, as on 2.9.10, so a Worker whose heartbeat interval exceeds the
-  job's `stallTimeout` keeps its lease. Neither outlives the job's processing
-  deadline. A claim's lease is never less than 1 ms; a renewal of a job whose
-  deadline is already due is not extended.
+  must heartbeat within it; an explicit renewal (`postgresLeaseUntil`, `ExtendLock`
+  or `JobHeartbeat` with a positive duration) grants the requested duration, not
+  shortened to `stallTimeout`, as on 2.9.10, so a Worker whose heartbeat interval
+  exceeds the job's `stallTimeout` keeps its lease. A durationless heartbeat
+  (`JobHeartbeat` with omitted or `0` duration, `JobHeartbeatB`, `jobHeartbeat`,
+  `jobHeartbeatBatch`) preserves the job's active lease span (floored at
+  `leaseDurationMs` so `stallTimeout`-capped claims expand to at least
+  `leaseDurationMs`; when `stallTimeout < leaseDurationMs < lockDuration`,
+  a durationless heartbeat expands the stall-capped claim only to `leaseDurationMs`
+  rather than the original larger `lockDuration`, and never shrinks `lease_until`
+  below the current lease within `job.timeout`, matching SQLite lock renewal
+  semantics; `test/repro-postgres-heartbeat-preserves-lease.test.ts`). Neither outlives the
+  job's processing deadline. A claim's lease is never less than 1 ms; a renewal
+  of a job whose deadline is already due is not extended.
 - The processing deadline is the shared rule of the SQLite scheduler and the
   Worker, `processingDeadline(job)` in `src/domain/job/timeoutRule.ts`, so the
   engines cannot drift: an absent, `0` or `NaN` timeout is no timeout, the

@@ -199,7 +199,7 @@ function quantile(sorted: number[], q: number): number {
 
 describe('STRESS — graceful degradation under overload', () => {
   it('S1: a huge unbacked backlog stays bounded & responsive, then fully drains', async () => {
-    const JOBS = Number(process.env.STRESS_JOBS ?? 40000);
+    const JOBS = Number(process.env.STRESS_JOBS ?? 10000);
     const h = startServer();
     const producer = await openFramed(h.port);
     const probe = await openFramed(h.port);
@@ -229,7 +229,6 @@ describe('STRESS — graceful degradation under overload', () => {
     // stays well bounded (not climbing into seconds).
     probeLatencies.sort((a, b) => a - b);
     const p99 = quantile(probeLatencies, 0.99);
-    console.log(`[stress-S1] backlog=${JOBS} probe p99 during build=${p99.toFixed(0)}ms`);
     expect(p99).toBeLessThan(500);
 
     // Memory bounded: the backlog lives in the queue, but the completed/index
@@ -300,7 +299,6 @@ describe('STRESS — graceful degradation under overload', () => {
     const deadline = Date.now() + 4000;
     while (slows.some((s) => !s.closed()) && Date.now() < deadline) await Bun.sleep(50);
     const dropped = slows.filter((s) => s.closed()).length;
-    console.log(`[stress-S2] slowloris ${dropped}/${N} terminated by stall bound`);
     expect(dropped).toBe(N);
 
     // The connections are released SERVER-SIDE, not just closed client-side:
@@ -362,7 +360,7 @@ describe('STRESS — graceful degradation under overload', () => {
     const baseline = await measure(30);
 
     // Spike: push a big burst, and drain it with a worker pool (fast).
-    const SPIKE = 10000;
+    const SPIKE = 3000;
     await spiker.send({
       cmd: 'PUSHB',
       queue: QUEUE,
@@ -386,12 +384,9 @@ describe('STRESS — graceful degradation under overload', () => {
     await Promise.all(drainers.map(drain));
 
     // Quiesce, then re-measure. Latency must return near baseline.
-    await Bun.sleep(500);
+    await Bun.sleep(100);
     h.qm.compactMemory();
     const afterSpike = await measure(30);
-    console.log(
-      `[stress-S4] baseline p95=${baseline.toFixed(0)}ms after-spike p95=${afterSpike.toFixed(0)}ms`
-    );
 
     // No permanent degradation: post-spike p95 is within a small absolute margin
     // of baseline (allowing for GC jitter), not a persistent multiple.

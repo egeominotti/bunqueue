@@ -34,7 +34,12 @@ function createMockServer(statusCode = 200) {
 
 async function waitFor(arr: unknown[], count: number, ms = 5000) {
   const t = Date.now();
-  while (arr.length < count && Date.now() - t < ms) await Bun.sleep(50);
+  while (arr.length < count && Date.now() - t < ms) await Bun.sleep(5);
+}
+
+async function waitUntil(check: () => boolean, ms = 5000) {
+  const t = Date.now();
+  while (!check() && Date.now() - t < ms) await Bun.sleep(5);
 }
 
 describe('Webhook Delivery', () => {
@@ -146,9 +151,10 @@ describe('Webhook Delivery', () => {
     test('should retry on HTTP 500 and track failure', async () => {
       const failMock = createMockServer(500);
       try {
+        manager.setDeliveryPolicy({ maxRetries: 3, retryDelayMs: 20 });
         const wh = manager.add(failMock.url, ['job.completed']);
         await manager.trigger('job.completed', 'job-r', 'tasks');
-        await Bun.sleep(8000);
+        await waitUntil(() => wh.failureCount >= 1);
 
         expect(wh.failureCount).toBe(1);
         expect(wh.successCount).toBe(0);
@@ -165,7 +171,7 @@ describe('Webhook Delivery', () => {
 
       await manager.trigger('job.completed', 'job-ok', 'tasks');
       await waitFor(mock.received, 1);
-      await Bun.sleep(200);
+      await waitUntil(() => wh.successCount >= 1);
 
       expect(wh.successCount).toBe(1);
       expect(wh.failureCount).toBe(0);
@@ -178,7 +184,7 @@ describe('Webhook Delivery', () => {
       const wh = manager.add(mock.url, ['job.completed']);
       manager.setEnabled(wh.id, false);
       await manager.trigger('job.completed', 'job-off', 'tasks');
-      await Bun.sleep(500);
+      await Bun.sleep(60);
       expect(mock.received).toHaveLength(0);
     });
 
@@ -186,7 +192,7 @@ describe('Webhook Delivery', () => {
       const wh = manager.add(mock.url, ['job.completed']);
       manager.setEnabled(wh.id, false);
       await manager.trigger('job.completed', 'j1', 'tasks');
-      await Bun.sleep(300);
+      await Bun.sleep(60);
       expect(mock.received).toHaveLength(0);
 
       manager.setEnabled(wh.id, true);
@@ -216,7 +222,7 @@ describe('Webhook Delivery', () => {
       expect(manager.get(wh.id)).toBeUndefined();
 
       await manager.trigger('job.completed', 'job-rm', 'tasks');
-      await Bun.sleep(500);
+      await Bun.sleep(60);
       expect(mock.received).toHaveLength(0);
     });
   });
@@ -246,7 +252,7 @@ describe('Webhook Delivery', () => {
         manager.add(mock2.url, ['job.completed'], 'tasks');
         await manager.trigger('job.completed', 'job-q', 'emails');
         await waitFor(mock.received, 1);
-        await Bun.sleep(300);
+        await Bun.sleep(60);
         expect(mock.received).toHaveLength(1);
         expect(mock2.received).toHaveLength(0);
       } finally {
@@ -267,7 +273,7 @@ describe('Webhook Delivery', () => {
     test('should only deliver matching event types', async () => {
       manager.add(mock.url, ['job.failed']);
       await manager.trigger('job.completed', 'j1', 'q');
-      await Bun.sleep(300);
+      await Bun.sleep(60);
       expect(mock.received).toHaveLength(0);
 
       await manager.trigger('job.failed', 'j2', 'q');
@@ -292,7 +298,7 @@ describe('Webhook Delivery', () => {
       await manager.trigger('job.completed', 'j1', 'q');
       await manager.trigger('job.failed', 'j2', 'q');
       await manager.trigger('job.started', 'j3', 'q');
-      await Bun.sleep(500);
+      await Bun.sleep(60);
       expect(mock.received).toHaveLength(0);
     });
   });

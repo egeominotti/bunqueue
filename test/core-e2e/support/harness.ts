@@ -98,7 +98,7 @@ export class CoreE2eHarness {
 
   queue<T = unknown>(label: string, options: QueueOptions = {}): Queue<T> {
     const queue = new Queue<T>(this.unique(label), this.queueOptions(options));
-    this.cleanups.push(() => queue.close());
+    this.cleanups.push(() => queue.disconnect());
     return queue;
   }
 
@@ -108,7 +108,21 @@ export class CoreE2eHarness {
     options: WorkerOptions = {}
   ): Worker<T, R> {
     const worker = new Worker<T, R>(queueName, processor, this.workerOptions(options));
-    this.cleanups.push(() => worker.close(true));
+    this.cleanups.push(async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          worker.close(false),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(() => {
+              void worker.close(true).then(resolve, resolve);
+            }, 50);
+          }),
+        ]);
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    });
     return worker;
   }
 

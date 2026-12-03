@@ -85,7 +85,7 @@ export interface Bed {
 }
 
 /** A scratch repository plus fake orb, ssh, rsync, git and uname (Darwin) on PATH. */
-export function machineBed(dir: string, createSleep: number, daemonDelay = 1): Bed {
+export function machineBed(dir: string, createSleep: number, daemonDelay = 0.2): Bed {
   const repo = join(dir, 'repo');
   const orb = join(dir, 'orb');
   const fakes = join(dir, 'fakes');
@@ -125,7 +125,7 @@ esac\n`
   // sleep, so that pid is the one process a stopped create must not leave behind.
   // Its delayed daemon has a separate session, like real OrbStack's external daemon;
   // it is not an owned descendant to kill when the create CLI exits.
-  const prone = `[ ! -e "${orb}/signal-prone" ] || perl -e '$SIG{INT} = $SIG{TERM} = "DEFAULT"; select(undef, undef, undef, 1)' || exit 130\n`;
+  const prone = `[ ! -e "${orb}/signal-prone" ] || perl -e '$SIG{INT} = $SIG{TERM} = "DEFAULT"; select(undef, undef, undef, 0.25)' || exit 130\n`;
   script(
     join(fakes, 'orb'),
     `state="${orb}"
@@ -139,7 +139,7 @@ case "$1" in
   list) count=$(($(cat "$state/list-count" 2>/dev/null || echo 0) + 1)); echo $count > "$state/list-count"
     [ ! -e "$state/list-fail-from" ] || [ $count -lt "$(cat "$state/list-fail-from")" ] || exit 1
     ls "$state/machines"
-    if [ -e "$state/list-slow" ]; then sleep 1; echo zz-another-machine || exit 141; fi ;;
+    if [ -e "$state/list-slow" ]; then sleep 0.1; echo zz-another-machine || exit 141; fi ;;
   version) echo 'Version: fake' ;;
   info) [ -e "$state/machines/$4" ] || exit 1
     printf '{\\n  "record": {\\n    "name": "%s",\\n    "config": {\\n      "isolated": true,\\n      "forward_ssh_agent": false,\\n      "isolate_network": true\\n    }\\n  }\\n}\\n' "$4" ;;

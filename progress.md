@@ -17,6 +17,44 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ### What's Done
 
+- `ci-speedup-and-flake-elimination` (`in-progress`, branch `ci-test-speedup`,
+  branched from `3038aeea`, frozen gated tree
+  `203f93743d6e9bcf1385e1e4a5f1e1fe412ea49f`; resolves the 7 recurring CI flake
+  items tracked in `feature_list.json`):
+  Parallelized TCP (`scripts/tcp/run-all-tests.ts`, `BUNQUEUE_TCP_CONCURRENCY=4`),
+  embedded (`scripts/embedded/run-all-tests.ts`, `BUNQUEUE_EMBEDDED_CONCURRENCY=4`),
+  and PostgreSQL (`scripts/test-postgres.ts`, `BUNQUEUE_POSTGRES_PARALLEL=3` with
+  3-phase `parallel` / interleaved `cluster` / `serial` batching, `--timeout=30000`,
+  and `SIGINT`/`SIGTERM` forwarding) via side-effect-free
+  `scripts/shared/runner-utils.ts` and `test/runner-parallel-contracts.test.ts`.
+  Removed wasteful teardown/polling sleeps (`test/docs-guide-support.ts`,
+  `test/core-e2e/support/harness.ts`, `src/client/worker/runtime/lifecycle.ts`
+  TCP-only `100 ms` close settle guard, 20 slow unit tests, single-spawn
+  `machine-process.sh`) and noisy `console.log` spam, and fixed a hidden 20 s
+  timeout bug in `test/repro-workflow-orphan-child.test.ts`. Fixed all 7
+  recurring CI flakes (including the real `FORCE_COLOR=1` ANSI escape bug in
+  `scripts/agents/bounded-command.ts` with RED->GREEN regression test) plus a
+  real PostgreSQL engine bug where durationless heartbeats shortened active
+  worker leases down to broker `leaseDurationMs`
+  (`src/infrastructure/persistence/postgres/leaseRenewal.ts`,
+  `src/application/postgres-queue-manager/lease.ts`; RED->GREEN in
+  `test/repro-postgres-heartbeat-preserves-lease.test.ts`; TLA+/TLC
+  `PgLeaseHeartbeat.tla` `431,761` generated / `154,998` distinct states, `0`
+  errors). Remediated all Pre-Commit Skeptic Round 1 findings (2 SEVERE,
+  4 MEDIUM, 6 MINOR) and re-gated cleanly on frozen tree
+  `203f93743d6e9bcf1385e1e4a5f1e1fe412ea49f`: `bun run typecheck` PASS,
+  `bun run format:check` PASS (`2,509` files), `bun run test:model` PASS
+  (`12/0`, `95,964` expects, `68.44 s` on identical `src/` `69cb8bf0`),
+  `bun run test:postgres` on PG 19.0 PASS (`140` files: `624/0/1`, `13,346`
+  expects in **`186.82 s`** vs `343-383 s` CI baseline), and
+  `bun run test:sandbox` PASS in **`5.43 min`** (`325.8 s` vs `7.58 min`
+  baseline: `unit 12177/0/450` in `5.42 min` [`324.12 s` vs `454.2 s`],
+  `tcp 553/0/0` in **`1.62 min`** [`97.2 s` vs `360.6 s`], `embedded 349/0/0`
+  in **`26.90 s`** [vs `99.6 s`], anomalies `none`;
+  `artifacts/test-sandbox/2026-12-03T15-18-25.642Z/summary.md`). Next:
+  Pre-Commit Skeptic Round 2 `PASS`, user-authorized commit, Pre-Push Skeptic
+  `PASS`, push, and watch CI green.
+
 - `release-2.9.25` (`in-progress`, branch `release-2.9.25-final`, branched from
   `06b34bac`, gated tree `07318957e631cee6b3a598aec4b4721fa4aa3862`):
   Prepared user-authorized release `bunqueue v2.9.25`: bumped root `package.json`
@@ -491,6 +529,25 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-12-03 — CI & sandbox test speedup + recurring flake elimination (`ci-speedup-and-flake-elimination`)
+
+- **Branch / Worktree**: `ci-test-speedup` (`/Users/kernelvoid/Desktop/bunqueue-main/ci-test-speedup`), branched from `3038aeea`.
+- **Frozen gated tree**: `203f93743d6e9bcf1385e1e4a5f1e1fe412ea49f`.
+- **Changes**:
+  - Parallelized `scripts/tcp/run-all-tests.ts`, `scripts/embedded/run-all-tests.ts`, and `scripts/test-postgres.ts` (`parallel` / interleaved `cluster` / `serial` batches respecting stock `max_connections = 100`, `--timeout=30000`, and `SIGINT`/`SIGTERM` forwarding) via side-effect-free `scripts/shared/runner-utils.ts` and `test/runner-parallel-contracts.test.ts`.
+  - Removed wasteful teardown/polling sleeps (`test/docs-guide-support.ts`, `test/core-e2e/support/harness.ts`, `src/client/worker/runtime/lifecycle.ts` TCP-only `100 ms` close settle guard, 20 slow unit tests, single-spawn `.agents/skills/bunqueue-running-machine-gates/scripts/machine-process.sh`), stripped debug `console.log` spam in 5 noisy test files, and fixed a hidden 20 s timeout bug in `test/repro-workflow-orphan-child.test.ts`.
+  - Eliminated all 7 tracked CI flakes (`ci-watch-init-macos-parallel-flake`, `agent-skills-evals-cancellation-ci-flake`, `durability-gaps-port-flake`, `upgrade-restart-u2-ci-flake`, `chaos-crash-recovery-port-flake`, `worker-close-heartbeat-running-error-flake`, `mcp-http-transport-timeout-flake`), including real `FORCE_COLOR=1` ANSI escape fix in `scripts/agents/bounded-command.ts`, shared `test/support/sqlite-process-broker.ts`, and synchronous `TcpConnectionPool.send()` in `src/client/tcpPool.ts`.
+  - Fixed real PostgreSQL bug where durationless heartbeats shortened active worker leases down to broker `leaseDurationMs` (`src/infrastructure/persistence/postgres/leaseRenewal.ts`, `src/application/postgres-queue-manager/lease.ts`), proven RED->GREEN in `test/repro-postgres-heartbeat-preserves-lease.test.ts` and formally verified in TLA+/TLC (`PgLeaseHeartbeat.tla`, capped + uncapped: `431,761` generated / `154,998` distinct states, `0` errors).
+  - Updated `docs/testing.md`, `docs/features/client-worker-sdk.md`, `docs/features/postgres-multibroker.md`, and `docs/src/content/docs/changelog.md` `[Unreleased]`.
+  - Remediated all Pre-Commit Skeptic Round 1 findings (2 SEVERE, 4 MEDIUM, 6 MINOR), restored unrelated collateral markdown/JSON diffs cleanly from `HEAD`, and added regression tests for import-side-effect isolation, `SIGTERM` exit-code/cleanup preservation, `runWorkerPool` clamping, `bounded-command` empty `--until`, and `heartbeatDurable` non-finite duration validation.
+- **Validation (on frozen tree `203f93743d6e9bcf1385e1e4a5f1e1fe412ea49f`)**:
+  - `bun run typecheck`: PASS (`962` + `2,301` files, `0` errors)
+  - `bun run format:check`: PASS (`2,509` files)
+  - `bun run test:model`: PASS (`12/0`, `95,964` expects, `68.44 s` on identical `src/` `69cb8bf0`)
+  - `bun run test:postgres` (PG 19.0, `140` files): PASS (`624/0/1`, `13,346` expects in **`186.82 s`** vs `343-383 s` CI baseline)
+  - `bun run test:sandbox`: PASS in **`5.43 min`** (`325.8 s` vs `7.58 min` baseline: `unit 12177/0/450` in `5.42 min`, `tcp 553/0/0` in `1.62 min`, `embedded 349/0/0` in `26.90 s`, anomalies `none`; `artifacts/test-sandbox/2026-12-03T15-18-25.642Z/summary.md`)
+- **Next**: Prove state-only post-gate delta with `gate-delta.sh`, verify `./init.sh` green, run Pre-Commit Skeptic Round 2 until `PASS`, report complete A/B benchmarks, and proceed to `drop-postgres-16`.
 
 ### 2026-12-03 — Release `v2.9.25` preparation (`release-2.9.25`)
 

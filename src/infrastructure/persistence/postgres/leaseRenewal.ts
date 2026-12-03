@@ -8,7 +8,7 @@ import { postgresLeaseUntil, postgresRequestedLeaseMs } from './leaseDeadline';
 export interface PostgresLeaseRenewalInput {
   readonly id: JobId;
   readonly token: string;
-  readonly durationMs: number;
+  readonly durationMs?: number;
 }
 
 export interface PostgresLeaseRenewalResult {
@@ -28,12 +28,23 @@ function renewalKey(id: JobId, token: string): string {
   return `${String(id)}\0${token}`;
 }
 
+function isExplicitDuration(durationMs: number | undefined): durationMs is number {
+  return typeof durationMs === 'number' && !Number.isNaN(durationMs);
+}
+
 function uniqueRenewals(inputs: readonly PostgresLeaseRenewalInput[]): PostgresLeaseRenewalInput[] {
   const unique = new Map<string, PostgresLeaseRenewalInput>();
   for (const input of inputs) {
     const key = renewalKey(input.id, input.token);
     const current = unique.get(key);
-    if (!current || input.durationMs > current.durationMs) unique.set(key, input);
+    const nextExplicit = isExplicitDuration(input.durationMs);
+    const currentExplicit = current !== undefined && isExplicitDuration(current.durationMs);
+    if (
+      !current ||
+      (nextExplicit && (!currentExplicit || input.durationMs! > current.durationMs!))
+    ) {
+      unique.set(key, input);
+    }
   }
   return [...unique.values()];
 }
@@ -46,11 +57,26 @@ function prepareRenewal(
   draining: boolean
 ): PreparedLeaseRenewal {
   const stored = decodePostgresJob(row);
+  const previousHeartbeat =
+    stored.job.lastHeartbeat > 0 ? stored.job.lastHeartbeat : Number(row.started_at ?? now);
+  const previousLeaseUntil = Number(row.lease_until ?? 0);
   stored.job.lastHeartbeat = now;
+  let requestedLeaseMs: number;
+  if (!isExplicitDuration(input.durationMs)) {
+    // Durationless heartbeat: preserve the job's claimed lease span (SQLite parity) and
+    // never shorten an active lease down to a smaller broker `leaseDurationMs`, while
+    // still expanding a stallTimeout-capped initial claim up to `leaseDurationMs`.
+    const existingSpan =
+      previousLeaseUntil > previousHeartbeat ? previousLeaseUntil - previousHeartbeat : 0;
+    const remainingSpan = previousLeaseUntil > now ? previousLeaseUntil - now : 0;
+    requestedLeaseMs = Math.max(existingSpan, remainingSpan, ctx.config.leaseDurationMs);
+  } else {
+    requestedLeaseMs = postgresRequestedLeaseMs(input.durationMs, ctx.config.leaseDurationMs);
+  }
   // Never past the job timeout; not shortened to the stall timeout (2.9.10's renewal).
   const leaseUntil = postgresLeaseUntil(
     now,
-    postgresRequestedLeaseMs(input.durationMs, ctx.config.leaseDurationMs),
+    requestedLeaseMs,
     Number(row.started_at ?? now),
     stored.job
   );

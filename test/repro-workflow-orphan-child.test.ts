@@ -61,10 +61,10 @@ describe('a restarted parent resumes its child instead of starting another', () 
           async () => {
             provisioned++;
             // Long enough to still be in flight across the restart.
-            await Bun.sleep(3000);
+            await Bun.sleep(300);
             return { id: 'res-1' };
           },
-          { retry: 1, timeout: 60_000 }
+          { retry: 2, timeout: 60_000 }
         ),
         new Workflow('parent-svc').subWorkflow('child-svc', () => ({})),
       ] as const;
@@ -73,7 +73,8 @@ describe('a restarted parent resumes its child instead of starting another', () 
     engine = new Engine({ embedded: true, dataPath });
     for (const wf of build()) engine.register(wf);
     const run = await engine.start('parent-svc');
-    await Bun.sleep(400);
+    const startedDeadline = Date.now() + 5_000;
+    while (provisioned < 1 && Date.now() < startedDeadline) await Bun.sleep(5);
     expect(provisioned, 'the child should have started exactly once').toBe(1);
     await engine.close(true);
 
@@ -81,7 +82,10 @@ describe('a restarted parent resumes its child instead of starting another', () 
     engine = new Engine({ embedded: true, dataPath });
     for (const wf of build()) engine.register(wf);
     await engine.recover();
-    await Bun.sleep(900);
+
+    // And the run still finishes.
+    const completed = await waitForWorkflowState(engine, run.id, 'completed', 10_000);
+    expect(completed?.state).toBe('completed');
 
     const store = (engine as unknown as { store: Store }).store;
     const children = store.list().filter((e) => e.workflowName === 'child-svc');
@@ -92,13 +96,8 @@ describe('a restarted parent resumes its child instead of starting another', () 
     ).toBe(1);
     // Deliberately NOT asserting `provisioned === 1` here: the load-bearing claim is
     // that only one child EXISTS, and the engine documents at-least-once, so a step
-    // that re-runs after a restart is within contract. Asserting exactly-once would
-    // read as a guarantee this engine does not make, and it only passed because it was
-    // measured before the resumed child reached its handler again.
-    expect(children[0]?.state).not.toBe(undefined);
-
-    // And the run still finishes.
-    expect(await waitForWorkflowState(engine, run.id, 'completed', 20_000)).toBeTruthy();
+    // that re-runs after a restart is within contract.
+    expect(children[0]?.state).toBe('completed');
   }, 90_000);
 
   test('a sub-workflow still runs normally without any restart', async () => {

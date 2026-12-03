@@ -134,7 +134,7 @@ describe('evaluation discovery, attribution and process audit regressions', () =
         stdout: 'ignore',
         stderr: 'ignore',
       });
-      const r = await f.run().finally(async () => {
+      const r = await f.run(2).finally(async () => {
         expect(unrelated.exitCode).toBeNull();
         unrelated.kill('SIGKILL');
         await unrelated.exited;

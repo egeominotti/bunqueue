@@ -5,17 +5,29 @@ import { spawn, type Subprocess } from 'bun';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import {
+  createSignalShutdown,
+  parseConcurrency,
+  parsePositiveInt,
+  runTimedProcess,
+  runWorkerPool,
+  safeBaseEnv,
+  stopProcess,
+} from '../shared/runner-utils';
 import { parseTestSummary } from '../shared/test-summary';
 
 const SCRIPTS_DIR = import.meta.dir;
 const PROJECT_ROOT = `${SCRIPTS_DIR}/../..`;
-const FILE_TIMEOUT_MS = Number(Bun.env.BUNQUEUE_TEST_FILE_TIMEOUT_MS ?? 180_000);
+const FILE_TIMEOUT_MS = parsePositiveInt(Bun.env.BUNQUEUE_TEST_FILE_TIMEOUT_MS, 180_000);
+const SERVER_START_ATTEMPTS = 3;
 
 interface ServerHandle {
   process: Subprocess;
+  stderr: Promise<string>;
   tempDir: string;
   tcpPort: number;
   httpPort: number;
+  stopPromise?: Promise<void>;
 }
 
 interface TestResult {
@@ -28,85 +40,89 @@ interface TestResult {
   durationMs: number;
 }
 
-let activeServer: ServerHandle | null = null;
-let activeTest: Subprocess | null = null;
-let stopping = false;
+const activeServers = new Set<ServerHandle>();
+const activeTests = new Set<Subprocess>();
+const reservedPorts = new Set<number>();
 
-function safeBaseEnv(): Record<string, string> {
-  const result: Record<string, string> = {};
-  for (const key of [
-    'PATH',
-    'HOME',
-    'TMPDIR',
-    'TMP',
-    'TEMP',
-    'CI',
-    'TERM',
-    'TZ',
-    'LANG',
-    'LC_ALL',
-  ]) {
-    const value = Bun.env[key];
-    if (value !== undefined) result[key] = value;
-  }
-  return result;
-}
+const shutdown = createSignalShutdown(async () => {
+  await Promise.all([...activeTests].map((proc) => stopProcess(proc)));
+  activeTests.clear();
+  await Promise.all([...activeServers].map((server) => stopServer(server)));
+});
 
-function getFreePort(): number {
-  const listener = Bun.listen({
-    hostname: '127.0.0.1',
-    port: 0,
-    socket: {
-      data() {
-        // Port reservation only; no payload is expected.
+export { parseConcurrency };
+
+function reserveFreePort(): number {
+  for (let attempt = 0; attempt < 32; attempt++) {
+    const listener = Bun.listen({
+      hostname: '127.0.0.1',
+      port: 0,
+      socket: {
+        data() {
+          // Port reservation only; no payload is expected.
+        },
       },
-    },
-  });
-  const port = listener.port;
-  listener.stop(true);
-  return port;
+    });
+    const port = listener.port;
+    listener.stop(true);
+    if (!reservedPorts.has(port)) {
+      reservedPorts.add(port);
+      return port;
+    }
+  }
+  throw new Error('unable to reserve a distinct ephemeral port');
 }
 
-async function waitForServer(httpPort: number, maxWaitMs = 15_000): Promise<void> {
+async function waitForServer(
+  httpPort: number,
+  proc: Subprocess,
+  maxWaitMs = 15_000
+): Promise<void> {
+  let exitedCode: number | null = null;
+  void proc.exited.then((code) => {
+    exitedCode = code;
+  });
   const startedAt = Date.now();
   while (Date.now() - startedAt < maxWaitMs) {
+    if (exitedCode !== null) {
+      throw new Error(
+        `server exited early with code ${exitedCode} before listening on ${httpPort}`
+      );
+    }
     try {
       const response = await fetch(`http://127.0.0.1:${httpPort}/health`);
       if (response.ok) return;
     } catch {
       // Server has not bound the port yet.
     }
-    await Bun.sleep(100);
+    await Bun.sleep(50);
   }
   throw new Error(`server failed to start on HTTP port ${httpPort}`);
 }
 
-async function stopProcess(process: Subprocess | null): Promise<void> {
-  if (!process) return;
-  try {
-    process.kill();
-  } catch {
-    return;
-  }
-  const exited = await Promise.race([
-    process.exited.then(() => true),
-    Bun.sleep(5_000).then(() => false),
-  ]);
-  if (!exited) {
-    try {
-      process.kill(9);
-      await process.exited;
-    } catch {
-      // It exited between the timeout and SIGKILL.
-    }
-  }
+async function stopServer(server: ServerHandle | null): Promise<void> {
+  if (!server) return;
+  server.stopPromise ??= (async () => {
+    activeServers.delete(server);
+    await stopProcess(server.process);
+    reservedPorts.delete(server.tcpPort);
+    reservedPorts.delete(server.httpPort);
+    await rm(server.tempDir, { recursive: true, force: true });
+  })();
+  await server.stopPromise;
 }
 
-async function startServer(testFile: string): Promise<ServerHandle> {
+async function startServerOnce(testFile: string): Promise<ServerHandle> {
   const tempDir = await mkdtemp(join(tmpdir(), 'bunqueue-tcp-'));
-  const tcpPort = getFreePort();
-  let httpPort = getFreePort();
-  while (httpPort === tcpPort) httpPort = getFreePort();
+  const tcpPort = reserveFreePort();
+  let httpPort: number;
+  try {
+    httpPort = reserveFreePort();
+  } catch (error) {
+    reservedPorts.delete(tcpPort);
+    await rm(tempDir, { recursive: true, force: true });
+    throw error;
+  }
 
   const env = {
     ...safeBaseEnv(),
@@ -121,32 +137,48 @@ async function startServer(testFile: string): Promise<ServerHandle> {
       TEST_TOKEN: 'valid-token-1',
     }),
   };
-  const proc = spawn([process.execPath, 'run', 'src/main.ts'], {
-    cwd: PROJECT_ROOT,
-    stdout: 'ignore',
-    stderr: 'inherit',
-    env,
-  });
-  const handle = { process: proc, tempDir, tcpPort, httpPort };
-  activeServer = handle;
+  let proc: Subprocess<'ignore', 'ignore', 'pipe'>;
+  try {
+    proc = spawn([process.execPath, 'run', 'src/main.ts'], {
+      cwd: PROJECT_ROOT,
+      stdout: 'ignore',
+      stderr: 'pipe',
+      env,
+    });
+  } catch (error) {
+    reservedPorts.delete(tcpPort);
+    reservedPorts.delete(httpPort);
+    await rm(tempDir, { recursive: true, force: true });
+    throw error;
+  }
+  const stderr = new Response(proc.stderr).text().catch(() => '');
+  const handle: ServerHandle = { process: proc, stderr, tempDir, tcpPort, httpPort };
+  activeServers.add(handle);
 
   try {
-    await waitForServer(httpPort);
+    await waitForServer(httpPort, proc);
     return handle;
   } catch (error) {
-    await stopProcess(proc);
-    await rm(tempDir, { recursive: true, force: true });
-    activeServer = null;
-    throw error;
+    await stopServer(handle);
+    const serverStderr = (await stderr).trim();
+    throw new Error(
+      serverStderr ? `${String(error)}\nSERVER STDERR:\n${serverStderr}` : String(error)
+    );
   }
 }
 
-async function stopServer(): Promise<void> {
-  const server = activeServer;
-  activeServer = null;
-  if (!server) return;
-  await stopProcess(server.process);
-  await rm(server.tempDir, { recursive: true, force: true });
+async function startServer(testFile: string): Promise<ServerHandle> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= SERVER_START_ATTEMPTS; attempt++) {
+    if (shutdown.isStopping()) throw new Error('runner stopping');
+    try {
+      return await startServerOnce(testFile);
+    } catch (error) {
+      lastError = error;
+      if (attempt < SERVER_START_ATTEMPTS) await Bun.sleep(100);
+    }
+  }
+  throw lastError;
 }
 
 async function runTest(testFile: string, server: ServerHandle): Promise<TestResult> {
@@ -160,112 +192,102 @@ async function runTest(testFile: string, server: ServerHandle): Promise<TestResu
     TCP_PORT: String(server.tcpPort),
     ...(testFile === 'test-authentication.ts' && { TEST_TOKEN: 'valid-token-1' }),
   };
-  const proc = spawn([process.execPath, 'run', testFile], {
-    cwd: SCRIPTS_DIR,
-    stdout: 'pipe',
-    stderr: 'pipe',
-    env,
-  });
-  activeTest = proc;
-  let timedOut = false;
-  const timeout = setTimeout(() => {
-    timedOut = true;
-    try {
-      proc.kill(9);
-    } catch {
-      // The test finished at the timeout boundary.
-    }
-  }, FILE_TIMEOUT_MS);
-
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  clearTimeout(timeout);
-  activeTest = null;
+  const { stdout, stderr, exitCode, timedOut } = await runTimedProcess(
+    [process.execPath, 'run', testFile],
+    { cwd: SCRIPTS_DIR, env, timeoutMs: FILE_TIMEOUT_MS, active: activeTests }
+  );
   const output = stdout + (stderr ? `\nSTDERR:\n${stderr}` : '');
-  const { passed, failed } = parseTestSummary(output, exitCode);
+  const success = exitCode === 0 && !timedOut;
+  const summary = parseTestSummary(output, success ? 0 : 1);
   return {
     name,
-    success: exitCode === 0 && !timedOut,
+    success,
     output,
-    passed,
-    failed,
+    passed: summary.passed,
+    failed: success ? summary.failed : Math.max(1, summary.failed),
     timedOut,
     durationMs: performance.now() - startedAt,
   };
 }
 
-function printResult(testFile: string, result: TestResult): void {
+function printResult(testFile: string, result: TestResult, serverStderr = ''): void {
+  const block: string[] = [];
   const lines = result.output.split('\n');
   const summaryStart = lines.findIndex((line) => line.includes('=== Summary ==='));
-  if (result.success && summaryStart >= 0) console.log(lines.slice(summaryStart).join('\n'));
+  if (result.success && summaryStart >= 0) block.push(lines.slice(summaryStart).join('\n'));
   if (!result.success) {
-    console.log(result.output.trim() || '(no test output)');
-    if (result.timedOut) console.log(`Timed out after ${FILE_TIMEOUT_MS}ms`);
+    block.push(result.output.trim() || '(no test output)');
+    if (serverStderr.trim()) block.push(`SERVER STDERR:\n${serverStderr.trim()}`);
+    if (result.timedOut) block.push(`Timed out after ${FILE_TIMEOUT_MS}ms`);
   }
-  console.log(
+  block.push(
     `TEST_FILE_RESULT ${JSON.stringify({ file: testFile, passed: result.passed, failed: result.failed, durationMs: Math.round(result.durationMs) })}`
   );
-  console.log(`\n${result.success ? 'PASSED' : 'FAILED'}: ${testFile}`);
-  console.log('-'.repeat(60));
+  block.push(`\n${result.success ? 'PASSED' : 'FAILED'}: ${testFile}`);
+  block.push('-'.repeat(60));
+  console.log(block.join('\n'));
 }
 
-async function cleanupAndExit(code: number): Promise<never> {
-  if (stopping) process.exit(code);
-  stopping = true;
-  await stopProcess(activeTest);
-  activeTest = null;
-  await stopServer();
-  process.exit(code);
+async function runSingleFile(testFile: string): Promise<TestResult> {
+  let server: ServerHandle | null = null;
+  let serverStderr = '';
+  let result: TestResult;
+  try {
+    server = await startServer(testFile);
+    result = await runTest(testFile, server);
+  } catch (error) {
+    result = {
+      name: testFile.replace('.ts', '').replace('test-', ''),
+      success: false,
+      output: String(error),
+      passed: 0,
+      failed: 1,
+      timedOut: false,
+      durationMs: 0,
+    };
+  } finally {
+    if (server) {
+      await stopServer(server);
+      serverStderr = await server.stderr;
+    }
+  }
+  printResult(testFile, result, serverStderr);
+  return result;
 }
-
-process.on('SIGINT', () => void cleanupAndExit(130));
-process.on('SIGTERM', () => void cleanupAndExit(143));
 
 async function main(): Promise<void> {
-  console.log('bunqueue TCP functional tests (fresh server + SQLite per file)\n');
+  const concurrency = parseConcurrency(Bun.env.BUNQUEUE_TCP_CONCURRENCY);
+  console.log(
+    `bunqueue TCP functional tests (fresh server + SQLite per file, concurrency=${concurrency})\n`
+  );
   const testFiles = (await readdir(SCRIPTS_DIR))
     .filter((file) => file.startsWith('test-') && file.endsWith('.ts'))
     .sort();
   console.log(`Found ${testFiles.length} test files.\n`);
 
-  const results: TestResult[] = [];
-  for (const testFile of testFiles) {
-    console.log(`Running ${testFile}...`);
-    try {
-      const server = await startServer(testFile);
-      const result = await runTest(testFile, server);
-      results.push(result);
-      printResult(testFile, result);
-    } catch (error) {
-      const result: TestResult = {
-        name: testFile.replace('.ts', '').replace('test-', ''),
-        success: false,
-        output: String(error),
-        passed: 0,
-        failed: 1,
-        timedOut: false,
-        durationMs: 0,
-      };
-      results.push(result);
-      printResult(testFile, result);
-    } finally {
-      await stopServer();
-    }
-  }
-
-  const failed = results.filter((result) => !result.success);
-  const passedAssertions = results.reduce((sum, result) => sum + result.passed, 0);
-  const failedAssertions = results.reduce((sum, result) => sum + result.failed, 0);
+  const completed = await runWorkerPool(
+    testFiles,
+    concurrency,
+    () => shutdown.isStopping(),
+    runSingleFile
+  );
+  if (shutdown.signalExitCode() !== null) return;
+  const failed = completed.filter((result) => !result.success);
+  const passedAssertions = completed.reduce((sum, result) => sum + result.passed, 0);
+  const failedAssertions = completed.reduce((sum, result) => sum + result.failed, 0);
   console.log('\nTCP FINAL SUMMARY');
-  console.log(`Suites: ${results.length - failed.length}/${results.length} passed`);
+  console.log(`Suites: ${completed.length - failed.length}/${completed.length} passed`);
   console.log(`Assertions: ${passedAssertions}/${passedAssertions + failedAssertions} passed`);
   if (failed.length > 0) {
     console.log(`Failed suites: ${failed.map((result) => result.name).join(', ')}`);
   }
-  await cleanupAndExit(failed.length > 0 ? 1 : 0);
+  await shutdown.finish(failed.length > 0 ? 1 : 0);
 }
 
-void main();
+if (import.meta.main) {
+  shutdown.install();
+  main().catch((error) => {
+    console.error(error);
+    void shutdown.finish(1);
+  });
+}

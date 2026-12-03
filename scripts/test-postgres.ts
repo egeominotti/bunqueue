@@ -1,6 +1,12 @@
 #!/usr/bin/env bun
 
+import type { Subprocess } from 'bun';
+import { createSignalShutdown, stopProcess } from './shared/runner-utils';
+
 const ROOT = `${import.meta.dir}/..`;
+const DEFAULT_PARALLEL = 3;
+const MAX_PARALLEL = 4;
+const MAX_CLUSTER_PARALLEL = 2;
 
 /**
  * The selection rule of `bun run test:postgres`: every top-level test file whose name
@@ -12,6 +18,65 @@ export const postgresTestPatterns = [
   'test/postgres-*.test.ts',
   'test/repro-postgres-*.test.ts',
 ] as const;
+
+/**
+ * Files that must run sequentially: shared-table trigger DDL, `CREATE DATABASE`
+ * (`template1` lock contention), explicit `LOCK TABLE` + readiness latency checks,
+ * planner `ANALYZE`/`EXPLAIN` assertions on shared tables, database-wide
+ * `pg_stat_database` assertions, or 50+-connection clusters.
+ */
+export const POSTGRES_SERIAL_FILES = [
+  'test/postgres-batch-performance.test.ts',
+  'test/postgres-completion-prune-plan.test.ts',
+  'test/postgres-concurrency-regressions.test.ts',
+  'test/postgres-connection-recovery.test.ts',
+  'test/postgres-destructive-dependency-locking.test.ts',
+  'test/postgres-dlq-generation-race.test.ts',
+  'test/postgres-four-processes.test.ts',
+  'test/postgres-multibroker.test.ts',
+  'test/postgres-postcommit-maintenance-regressions.test.ts',
+  'test/postgres-schema-dedup-guard.test.ts',
+  'test/postgres-schema-guard.test.ts',
+  'test/postgres-ten-processes.test.ts',
+  'test/postgres-workflow-production-wave1.test.ts',
+  'test/repro-postgres-issue-199-journal-cursor-index.test.ts',
+  'test/repro-postgres-k8s-query-plans.test.ts',
+] as const;
+
+/**
+ * Multi-broker cluster suites (16-32 connections each) and high-throughput
+ * fast-check property suites. Bounded to `--parallel=2` (with cluster and
+ * fast-check files interleaved) so concurrent connections stay comfortably
+ * below stock PostgreSQL `max_connections = 100` and sustained WAL write bursts
+ * do not starve shorter tests.
+ */
+export const POSTGRES_CLUSTER_FILES = [
+  'test/postgres-fast-check-admission.test.ts',
+  'test/postgres-fast-check-destruction.test.ts',
+  'test/postgres-fast-check-distributed.test.ts',
+  'test/postgres-fast-check-events.test.ts',
+  'test/postgres-fast-check-generation.test.ts',
+  'test/postgres-fast-check-lifecycle.test.ts',
+  'test/postgres-flow-coverage-concurrent-siblings.test.ts',
+  'test/postgres-flow-coverage-cross-queue.test.ts',
+  'test/postgres-flow-fail-parent-propagation.test.ts',
+  'test/postgres-flow-fail-parent-propagation-multibroker.test.ts',
+  'test/postgres-flow-propagation-stale-record.test.ts',
+  'test/postgres-public-api-extreme.test.ts',
+  'test/postgres-public-api-flow.test.ts',
+  'test/postgres-public-api-queue-worker.test.ts',
+  'test/postgres-workflow-engine.test.ts',
+  'test/repro-postgres-public-progress-retry.test.ts',
+] as const;
+
+const SERIAL_SET = new Set<string>(POSTGRES_SERIAL_FILES);
+const CLUSTER_SET = new Set<string>(POSTGRES_CLUSTER_FILES);
+
+export interface PostgresTestBatch {
+  label: 'parallel' | 'cluster' | 'serial';
+  parallel: number;
+  files: string[];
+}
 
 export const postgresTestProfiles = {
   smoke: [
@@ -57,6 +122,16 @@ export const postgresTestProfiles = {
   battle: postgresTestPatterns,
 } as const;
 
+export function parsePostgresParallel(
+  raw: string | undefined,
+  fallback = DEFAULT_PARALLEL
+): number {
+  if (!raw?.trim()) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < 1) return fallback;
+  return Math.min(parsed, MAX_PARALLEL);
+}
+
 function profileFiles(files: readonly string[]): readonly string[] {
   if (files.length !== 1 || !files[0].startsWith('--profile=')) return files;
   const profile = files[0].slice('--profile='.length) as keyof typeof postgresTestProfiles;
@@ -87,19 +162,104 @@ export function postgresTestCommand(
   return [process.execPath, 'test', ...expandTestFiles(files, root)];
 }
 
-if (import.meta.main) {
-  try {
-    const command = postgresTestCommand(Bun.env.BUNQUEUE_TEST_POSTGRES_URL, Bun.argv.slice(2));
-    const child = Bun.spawn(command, {
-      cwd: ROOT,
-      env: Bun.env,
-      stdin: 'inherit',
-      stdout: 'inherit',
-      stderr: 'inherit',
+function interleaveClusterFiles(files: readonly string[]): string[] {
+  const fastCheck = files.filter((file) => file.startsWith('test/postgres-fast-check-'));
+  const multiBroker = files.filter((file) => !file.startsWith('test/postgres-fast-check-'));
+  const ordered: string[] = [];
+  const count = Math.max(fastCheck.length, multiBroker.length);
+  for (let i = 0; i < count; i++) {
+    if (i < multiBroker.length) ordered.push(multiBroker[i]);
+    if (i < fastCheck.length) ordered.push(fastCheck[i]);
+  }
+  return ordered;
+}
+
+export function planPostgresTestBatches(
+  files: readonly string[],
+  parallel = DEFAULT_PARALLEL
+): PostgresTestBatch[] {
+  if (parallel <= 1 || files.length <= 1) {
+    return [{ label: 'serial', parallel: 1, files: [...files] }];
+  }
+  const parallelFiles: string[] = [];
+  const clusterFiles: string[] = [];
+  const serialFiles: string[] = [];
+  for (const file of files) {
+    if (SERIAL_SET.has(file)) serialFiles.push(file);
+    else if (CLUSTER_SET.has(file)) clusterFiles.push(file);
+    else parallelFiles.push(file);
+  }
+  const batches: PostgresTestBatch[] = [];
+  if (parallelFiles.length > 0) {
+    batches.push({
+      label: 'parallel',
+      parallel: Math.min(parallel, parallelFiles.length),
+      files: parallelFiles,
     });
-    process.exit(await child.exited);
+  }
+  if (clusterFiles.length > 0) {
+    batches.push({
+      label: 'cluster',
+      parallel: Math.min(parallel, MAX_CLUSTER_PARALLEL, clusterFiles.length),
+      files: interleaveClusterFiles(clusterFiles),
+    });
+  }
+  if (serialFiles.length > 0) {
+    batches.push({ label: 'serial', parallel: 1, files: serialFiles });
+  }
+  return batches;
+}
+
+function batchCommand(batch: PostgresTestBatch, extraFlags: readonly string[] = []): string[] {
+  const args = [process.execPath, 'test'];
+  if (batch.parallel > 1) args.push(`--parallel=${batch.parallel}`, '--timeout=30000');
+  args.push(...extraFlags, ...batch.files);
+  return args;
+}
+
+if (import.meta.main) {
+  let activeChild: Subprocess | null = null;
+  const shutdown = createSignalShutdown(async () => {
+    const child = activeChild;
+    activeChild = null;
+    await stopProcess(child);
+  });
+  shutdown.install();
+
+  try {
+    const rawArgs = Bun.argv.slice(2);
+    const extraFlags = rawArgs.filter(
+      (arg) => arg.startsWith('-') && !arg.startsWith('--profile=')
+    );
+    const fileArgs = rawArgs.filter((arg) => !arg.startsWith('-') || arg.startsWith('--profile='));
+    const command = postgresTestCommand(Bun.env.BUNQUEUE_TEST_POSTGRES_URL, fileArgs);
+    const files = command.slice(2);
+    const parallel = parsePostgresParallel(Bun.env.BUNQUEUE_POSTGRES_PARALLEL);
+    const batches = planPostgresTestBatches(files, parallel);
+    let exitCode = 0;
+    for (const batch of batches) {
+      if (shutdown.isStopping()) break;
+      if (batches.length > 1) {
+        console.log(
+          `\n=== PostgreSQL batch: ${batch.label} (${batch.files.length} files, parallel=${batch.parallel}) ===`
+        );
+      }
+      const child = Bun.spawn(batchCommand(batch, extraFlags), {
+        cwd: ROOT,
+        env: Bun.env,
+        stdin: 'inherit',
+        stdout: 'inherit',
+        stderr: 'inherit',
+      });
+      activeChild = child;
+      const code = await child.exited;
+      if (activeChild === child) activeChild = null;
+      if (shutdown.isStopping()) break;
+      if (code !== 0 && exitCode === 0) exitCode = code;
+    }
+    if (shutdown.signalExitCode() === null) await shutdown.finish(exitCode);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
-    process.exit(1);
+    if (shutdown.signalExitCode() === null) await shutdown.finish(1);
   }
 }

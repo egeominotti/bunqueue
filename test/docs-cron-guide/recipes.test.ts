@@ -37,14 +37,14 @@ for (const mode of MODES) {
       });
       await queue.upsertJobScheduler(
         schedulerId('heartbeat'),
-        { every: 300 },
+        { every: 150 },
         { data: { check: 'health' } }
       );
 
       await waitUntil(() => starts.length >= 3, 'three fixed-rate slots', 30_000);
       const firstGap = starts[1] - starts[0];
       const secondGap = starts[2] - starts[1];
-      expect(firstGap).toBeGreaterThan(100);
+      expect(firstGap).toBeGreaterThan(60);
       expect(firstGap).toBeLessThan(1_500);
       expect(secondGap).toBeLessThan(1_500);
     }, 60_000);
@@ -61,7 +61,7 @@ for (const mode of MODES) {
       const id = schedulerId('capped');
       const info = await queue.upsertJobScheduler(
         id,
-        { every: 200, limit: 2 },
+        { every: 100, limit: 2 },
         { data: { check: 'health' } }
       );
       expect(info?.limit).toBe(2);
@@ -73,7 +73,7 @@ for (const mode of MODES) {
         30_000
       );
       const after = runs;
-      await Bun.sleep(600);
+      await Bun.sleep(300);
       expect(runs).toBe(after);
     }, 60_000);
 
@@ -93,12 +93,12 @@ for (const mode of MODES) {
       });
       await queue.upsertJobScheduler(
         schedulerId('overlapping'),
-        { every: 150 },
+        { every: 100 },
         { data: { check: 'health' } }
       );
 
       await waitUntil(() => started === 1, 'the first generation to start', 20_000);
-      await Bun.sleep(1_200); // several ticks pass while the first job is active
+      await Bun.sleep(450); // several ticks pass while the first job is active
 
       expect(started).toBe(1);
       const counts = await queue.getJobCountsAsync();
@@ -141,7 +141,7 @@ for (const mode of MODES) {
 
       // total executions = initial job + at most `limit` repeats
       await waitUntil(() => runs >= 3, `initial run plus two repeats (saw ${runs})`, 30_000);
-      await Bun.sleep(800);
+      await Bun.sleep(300);
       expect(runs).toBe(3);
     }, 60_000);
 
@@ -162,7 +162,7 @@ for (const mode of MODES) {
 
       await waitForState(queue, job.id, 'failed', 20_000);
       const after = runs;
-      await Bun.sleep(800);
+      await Bun.sleep(300);
       expect(runs).toBe(after);
       expect(runs).toBe(1);
     }, 60_000);

@@ -756,7 +756,10 @@ Crashed threads (`thread.ts`, `recovery.ts`):
   polling and returns unstarted leases, including deliveries received from
   outstanding pulls while closing. Job and worker heartbeats continue until
   active processors and their terminal acknowledgments settle. The worker then
-  stops both timers, unregisters and closes the pool. `close(true)` stops
+  stops both timers, unregisters and closes the pool. Embedded workers skip the
+  100 ms TCP response-settle delay in `_doClose()` because embedded pulls have
+  no socket responses and already drain through the `returningBatches` /
+  `pendingPull` loop. `close(true)` stops
   renewals immediately, including during an in-progress graceful drain. Shutdown state is monotonic from the
   first call, so stale `run()`/`resume()` calls cannot pull a batch after close
   begins. It cannot cancel arbitrary user code,
@@ -773,7 +776,9 @@ Crashed threads (`thread.ts`, `recovery.ts`):
   shutdown, and a Worker without an `error` listener turned it into an unhandled
   error (seen in a PostgreSQL stress run). Any other heartbeat failure, and a
   `ClientClosedError` while the Worker is running (its pool closed from outside, for
-  example), is emitted as before. `test/repro-worker-close-heartbeat-error.test.ts`.
+  example), is emitted as before (`TcpConnectionPool.send()` returns the underlying
+  client promise directly without an extra `async` wrapper tick so an in-flight
+  `ClientClosedError` settles immediately). `test/repro-worker-close-heartbeat-error.test.ts`.
 - **RegisterWorker in flight at close** (`runtime/execution.ts` `registerWithServer`):
   `RegisterWorker` is sent fire-and-forget from `run()` and again after a reconnect,
   and a rejection is emitted as `error` with `context` `worker-register`. One still

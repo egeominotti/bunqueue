@@ -52,7 +52,7 @@ export abstract class WorkerLifecycle<T = unknown, R = unknown> extends WorkerMa
       this.registered = false;
     }
 
-    await Bun.sleep(100);
+    if (!this.embedded) await Bun.sleep(100);
     // An unanswered TCP long poll is cancelled by closing its connection. Finish
     // returning any deliveries we already received before closing that connection.
     // Embedded pulls have no disconnect recovery and must finish handing back jobs.

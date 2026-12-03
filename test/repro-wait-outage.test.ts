@@ -55,7 +55,14 @@ test('a wait without a TTL survives an outage longer than the command timeout', 
   dir = mkdtempSync(join(tmpdir(), 'wait-outage-'));
   const dataPath = join(dir, 'q.db');
   const port = startBroker(dataPath);
-  const connection = { host: '127.0.0.1', port, poolSize: 1, commandTimeout: 1_000 };
+  const connection = {
+    host: '127.0.0.1',
+    port,
+    poolSize: 1,
+    commandTimeout: 1_000,
+    reconnectDelay: 50,
+    maxReconnectDelay: 200,
+  };
   const queue = new Queue('outage', { embedded: false, connection, autoBatch: { enabled: false } });
   const events = new QueueEvents('outage', { embedded: false, connection });
   cleanups.push(
@@ -66,13 +73,13 @@ test('a wait without a TTL survives an outage longer than the command timeout', 
   const job = await queue.add('job', {}, { durable: true });
   const started = Date.now();
   const wait = outcome(job.waitUntilFinished(events));
-  await Bun.sleep(300);
+  await Bun.sleep(50);
 
-  // Down long enough for the first safety-net re-read (5 s, jittered) to fail.
+  // Down long enough for the first safety-net re-read (5 s, jittered up to 6.25 s + 1 s timeout) to fail.
   stopBroker();
-  await Bun.sleep(8_000);
+  await Bun.sleep(7_300);
   startBroker(dataPath, port);
-  await Bun.sleep(1_500);
+  await events.waitUntilReady();
   const pulled = await manager!.pull('outage');
   expect(String(pulled?.id)).toBe(job.id);
   await manager!.ack(pulled!.id, 'done');
@@ -80,7 +87,7 @@ test('a wait without a TTL survives an outage longer than the command timeout', 
   expect(await Promise.race([wait, Bun.sleep(20_000).then(() => 'pending')])).toEqual({
     value: 'done',
   });
-  expect(Date.now() - started).toBeGreaterThan(9_000);
+  expect(Date.now() - started).toBeGreaterThan(7_200);
 });
 
 test('a TTL bounds a wait even while the broker is unreachable', async () => {
@@ -96,13 +103,13 @@ test('a TTL bounds a wait even while the broker is unreachable', async () => {
   const job = await queue.add('job', {}, { durable: true });
   stopBroker();
   // The pool has seen the connection close: commands now queue until it reconnects.
-  await Bun.sleep(500);
+  await Bun.sleep(100);
 
   const started = Date.now();
-  const waits = [outcome(job.waitUntilFinished(null, 2_000))];
+  const waits = [outcome(job.waitUntilFinished(null, 600))];
 
   expect(await Promise.race([Promise.all(waits), Bun.sleep(8_000).then(() => 'pending')])).toEqual([
-    { error: 'waitUntilFinished timed out after 2000ms' },
+    { error: 'waitUntilFinished timed out after 600ms' },
   ]);
-  expect(Date.now() - started).toBeLessThan(4_500);
+  expect(Date.now() - started).toBeLessThan(2_500);
 });

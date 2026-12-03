@@ -48,14 +48,14 @@ import { pack, unpack } from 'msgpackr';
 import { FrameParser } from '../src/infrastructure/server/protocol';
 import { TcpClient } from '../src/client/tcp/client';
 import { AckBatcher } from '../src/client/worker/ackBatcher';
+import {
+  pickNonEphemeralPort,
+  spawnSqliteBroker,
+  spawnSqliteBrokerTolerant,
+  type SqliteBrokerHandle,
+} from './support/sqlite-process-broker';
 
-type Subprocess = ReturnType<typeof Bun.spawn>;
-
-interface Server {
-  proc: Subprocess;
-  port: number;
-  db: string;
-}
+type Server = SqliteBrokerHandle;
 
 /** Every state string GetState may legally return. Anything else is garbage. */
 const VALID_STATES = new Set([
@@ -75,102 +75,44 @@ const rawConns: RawConn[] = [];
 const tcpClients: TcpClient[] = [];
 
 function randomPort(): number {
-  return 20000 + Math.floor(Math.random() * 20000);
+  return pickNonEphemeralPort();
 }
 
-/** A port confirmed free right now (bind+close), to avoid cross-test collisions. */
 function getFreePort(): number {
-  for (let i = 0; i < 50; i++) {
-    const port = randomPort();
-    try {
-      const l = Bun.listen({ hostname: '127.0.0.1', port, socket: { data() {} } });
-      l.stop();
-      return port;
-    } catch {
-      /* taken — try another */
-    }
-  }
-  throw new Error('no free port found');
+  return pickNonEphemeralPort();
 }
 
-// 60s: CI runners cold-start the real server binary much slower than a dev machine
-async function waitPort(port: number, timeoutMs = 60000): Promise<void> {
-  const t0 = Date.now();
-  while (Date.now() - t0 < timeoutMs) {
-    try {
-      const s = await Bun.connect({ hostname: '127.0.0.1', port, socket: { data() {} } });
-      s.end();
-      return;
-    } catch {
-      await Bun.sleep(100);
-    }
-  }
-  throw new Error(`server not ready on :${port}`);
-}
-
-function serverEnv(db: string, port: number): Record<string, string> {
-  return {
-    ...process.env,
-    BUNQUEUE_EMBEDDED: '',
-    TCP_PORT: String(port),
-    HTTP_PORT: String(port + 1),
-    BUNQUEUE_DATA_PATH: db,
-    LOG_LEVEL: 'error',
-  } as Record<string, string>;
-}
-
-/** Spawn the real server against a given db + port. Waits until it accepts TCP. */
+/** Spawn the real server against a given db + port. Waits until it answers Hello. */
 async function spawnServer(db: string, port: number): Promise<Server> {
-  const proc = Bun.spawn([process.execPath, 'run', 'src/main.ts'], {
-    cwd: process.cwd(),
-    env: serverEnv(db, port),
-    stdout: 'ignore',
-    stderr: 'ignore',
+  return await spawnSqliteBroker({
+    db,
+    preferredPort: port,
+    onTrack: (handle) => servers.push(handle),
   });
-  await waitPort(port);
-  const s: Server = { proc, port, db };
-  servers.push(s);
-  return s;
 }
 
 /**
  * Spawn where startup MAY legitimately fail (corrupted main db, W3). Resolves
- * once the server either accepts TCP or exits on its own. A server that does
- * neither within the window is wedged — that is always a failure.
+ * once the server either answers Hello or exits on its own (retrying bind collisions).
  */
 async function spawnServerTolerant(
   db: string,
   port: number,
   windowMs = 45000
 ): Promise<{ server: Server; started: boolean }> {
-  const proc = Bun.spawn([process.execPath, 'run', 'src/main.ts'], {
-    cwd: process.cwd(),
-    env: serverEnv(db, port),
-    stdout: 'ignore',
-    stderr: 'ignore',
+  return await spawnSqliteBrokerTolerant({
+    db,
+    preferredPort: port,
+    timeoutMs: windowMs,
+    onTrack: (handle) => servers.push(handle),
   });
-  const s: Server = { proc, port, db };
-  servers.push(s);
-  const deadline = Date.now() + windowMs;
-  while (Date.now() < deadline) {
-    if (proc.exitCode !== null) return { server: s, started: false };
-    try {
-      const c = await Bun.connect({ hostname: '127.0.0.1', port, socket: { data() {} } });
-      c.end();
-      return { server: s, started: true };
-    } catch {
-      await Bun.sleep(150);
-    }
-  }
-  throw new Error(`server on :${port} neither started nor exited within ${windowMs}ms (wedged)`);
 }
 
 /** SIGKILL the server and wait for the OS to reap it (no graceful shutdown). */
 async function hardKill(s: Server): Promise<void> {
   s.proc.kill(9); // SIGKILL — violent, no flush, no WAL checkpoint
   await s.proc.exited;
-  // Small settle so the OS releases the listening port for the restart.
-  await Bun.sleep(200);
+  await Bun.sleep(20);
 }
 
 function cleanDb(db: string): void {
@@ -371,10 +313,10 @@ describe('DURABILITY — buffered ACKs lost at disconnect never produce a false 
     const QUEUE = 'd1';
     const N = 10;
 
-    await spawnServer(db, port);
+    const s = await spawnServer(db, port);
 
     // --- Connection A: the "worker" whose ack buffer will be lost ---------
-    const a = await RawConn.open(port);
+    const a = await RawConn.open(s.port);
     const ids = await pushDurable(a, QUEUE, N);
 
     // Lease all N with a SHORT lock so even without the connection-release
@@ -403,7 +345,7 @@ describe('DURABILITY — buffered ACKs lost at disconnect never produce a false 
     a.destroy();
 
     // --- Connection B: a second worker takes over --------------------------
-    const b = await RawConn.open(port);
+    const b = await RawConn.open(s.port);
 
     // FLUSHED ACKS STICK: the disconnect (and its releaseClientJobs sweep)
     // must not resurrect jobs whose ACKB already reached the server.
@@ -456,7 +398,7 @@ describe('DURABILITY — buffered ACKs lost at disconnect never produce a false 
 
     const s = await spawnServer(db, port);
 
-    const a = await RawConn.open(port);
+    const a = await RawConn.open(s.port);
     const [id] = await pushDurable(a, QUEUE, 1);
     const leased = await pullSet(a, QUEUE, 'worker-A', 1, 10000, 1500);
     const token = leased.get(id as string) as string;
@@ -480,7 +422,7 @@ describe('DURABILITY — buffered ACKs lost at disconnect never produce a false 
     // Server did not crash and stays responsive on a fresh connection.
     await Bun.sleep(300);
     expect(s.proc.exitCode).toBeNull(); // still running
-    const b = await RawConn.open(port);
+    const b = await RawConn.open(s.port);
     const ping = await b.send({ cmd: 'Ping' });
     expect(ping['ok']).toBe(true);
 
@@ -506,14 +448,14 @@ describe('DURABILITY — buffered ACKs lost at disconnect never produce a false 
     const QUEUE = 'd3';
     const N = 8;
 
-    await spawnServer(db, port);
+    const s = await spawnServer(db, port);
 
     // Worker #1's connection + its ACK batcher (the real SDK classes the
     // Worker wires together — batchSize/interval chosen so nothing flushes
     // unless we say so, exactly modeling "buffered at disconnect").
     const c1 = new TcpClient({
       host: '127.0.0.1',
-      port,
+      port: s.port,
       autoReconnect: false,
       pingInterval: 0,
       commandTimeout: 5000,
@@ -576,7 +518,7 @@ describe('DURABILITY — buffered ACKs lost at disconnect never produce a false 
       // Worker #2 takes over on a fresh connection.
       const c2 = new TcpClient({
         host: '127.0.0.1',
-        port,
+        port: s.port,
         autoReconnect: false,
         pingInterval: 0,
         commandTimeout: 5000,
@@ -642,7 +584,7 @@ describe('DURABILITY — damaged WAL/db at startup: clean recovery or explicit r
     const M = 100;
 
     const s1 = await spawnServer(db, port);
-    const a = await RawConn.open(port);
+    const a = await RawConn.open(s1.port);
     // Payload padding keeps job frames dominant in the WAL, so truncating at
     // half lands well inside the job-commit region (schema frames are at the
     // head and tiny by comparison).
@@ -660,8 +602,8 @@ describe('DURABILITY — damaged WAL/db at startup: clean recovery or explicit r
     truncateSync(wal, Math.floor(walSize / 2));
 
     // Restart on the same damaged DB: must start and serve.
-    await spawnServer(db, port);
-    const b = await RawConn.open(port);
+    const s2 = await spawnServer(db, port);
+    const b = await RawConn.open(s2.port);
     expect((await b.send({ cmd: 'Ping' }))['ok']).toBe(true);
 
     // Survivors form a strict PREFIX of push order: durable pushes were
@@ -725,7 +667,7 @@ describe('DURABILITY — damaged WAL/db at startup: clean recovery or explicit r
     // db from the test side (the server only checkpoints on graceful close,
     // which SIGKILL denies it).
     const s1 = await spawnServer(db, port);
-    const a = await RawConn.open(port);
+    const a = await RawConn.open(s1.port);
     const checkpointedIds = await pushDurable(a, QUEUE, 25);
     a.destroy();
     await hardKill(s1);
@@ -737,7 +679,7 @@ describe('DURABILITY — damaged WAL/db at startup: clean recovery or explicit r
 
     // Phase 2: 15 more durable jobs — these live ONLY in the fresh WAL.
     const s2 = await spawnServer(db, port);
-    const b = await RawConn.open(port);
+    const b = await RawConn.open(s2.port);
     const walOnlyIds = await pushDurable(b, QUEUE, 15);
     b.destroy();
     await hardKill(s2);
@@ -756,8 +698,8 @@ describe('DURABILITY — damaged WAL/db at startup: clean recovery or explicit r
     closeSync(fd);
 
     // Restart: must come up and serve.
-    await spawnServer(db, port);
-    const c = await RawConn.open(port);
+    const s3 = await spawnServer(db, port);
+    const c = await RawConn.open(s3.port);
     expect((await c.send({ cmd: 'Ping' }))['ok']).toBe(true);
 
     // Main-db content is intact: every checkpointed job is still known.
@@ -819,7 +761,7 @@ describe('DURABILITY — damaged WAL/db at startup: clean recovery or explicit r
     const M = 30;
 
     const s1 = await spawnServer(db, port);
-    const a = await RawConn.open(port);
+    const a = await RawConn.open(s1.port);
     const ids = await pushDurable(a, QUEUE, M, 'y'.repeat(150));
     a.destroy();
     await hardKill(s1);
@@ -866,7 +808,7 @@ describe('DURABILITY — damaged WAL/db at startup: clean recovery or explicit r
     }
 
     // Outcome B — it started: then it must NOT serve garbage.
-    const c = await RawConn.open(port);
+    const c = await RawConn.open(server.port);
     const ping = await c.send({ cmd: 'Ping' });
     expect(ping['ok']).toBe(true);
 

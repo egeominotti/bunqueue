@@ -42,7 +42,7 @@ async function interrupt(bed: Bed, id: string, signal: 'SIGTERM' | 'SIGINT', env
     ['ci', 'debian'].every((distro) =>
       existsSync(join(bed.orb, `started-bunqueue-${distro}-${id}`))
     );
-  for (let tick = 0; tick < 200 && !started(); tick++) await Bun.sleep(100);
+  for (let tick = 0; tick < 800 && !started(); tick++) await Bun.sleep(25);
   expect(started()).toBe(true);
   const tree = descendants(gate.pid);
   expect(tree.length).toBeGreaterThan(2);
@@ -71,8 +71,8 @@ describe('Machine gate: interrupts', () => {
   }
 
   test('a create that appears after the settle window is reported as not deleted', async () => {
-    const bed = machineBed(join(scratch, 'bed-late'), 60, 6);
-    const code = await interrupt(bed, 'late', 'SIGTERM', { BUNQUEUE_MACHINE_SETTLE_SECONDS: '2' });
+    const bed = machineBed(join(scratch, 'bed-late'), 60, 2.2);
+    const code = await interrupt(bed, 'late', 'SIGTERM', { BUNQUEUE_MACHINE_SETTLE_SECONDS: '1' });
     expect(code).toBe(4);
     const env = text(runDir(bed, 'late'), 'run.env');
     expect(env).toContain('cleanup=not-deleted');
@@ -80,7 +80,7 @@ describe('Machine gate: interrupts', () => {
     expect(env).toContain('interrupted=yes');
     expect(text(runDir(bed, 'late'), 'manifest.md')).toContain('Machines not deleted');
     // The fake daemon then really finishes: the report was right not to claim "deleted".
-    for (let tick = 0; tick < 100 && bed.machines().length < 2; tick++) await Bun.sleep(100);
+    for (let tick = 0; tick < 400 && bed.machines().length < 2; tick++) await Bun.sleep(25);
     expect(bed.machines()).toEqual(['bunqueue-ci-late', 'bunqueue-debian-late']);
   }, 60_000);
 });
@@ -100,7 +100,7 @@ describe('Machine gate: cleanup under repeated signals and failing deletes', () 
       const exited = new Promise<number | null>((resolve) => gate.on('exit', resolve));
       const started = () =>
         ['ci', 'debian'].every((d) => existsSync(join(bed.orb, `started-bunqueue-${d}-burst`)));
-      for (let tick = 0; tick < 200 && !started(); tick++) await Bun.sleep(100);
+      for (let tick = 0; tick < 800 && !started(); tick++) await Bun.sleep(25);
       expect(started()).toBe(true);
       let over = false;
       void exited.then(() => (over = true));

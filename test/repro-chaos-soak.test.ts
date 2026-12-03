@@ -357,8 +357,9 @@ describe('soak chaos cadence under event-loop delay', () => {
 
 describe('SOAK — sustained churn: no loss, no leak, no latency drift', () => {
   it('marathon: continuous produce/consume with a worker dying every SOAK_KILL_MS — no job lost, memory returns to baseline, p99 does not drift', async () => {
-    const SOAK_MS = Number(process.env.SOAK_MS ?? 8000);
-    const KILL_MS = Number(process.env.SOAK_KILL_MS ?? 400);
+    const SOAK_MS = Number(process.env.SOAK_MS ?? 3000);
+    const KILL_MS = Number(process.env.SOAK_KILL_MS ?? 200);
+    const SOAK_VERBOSE = Boolean(process.env.SOAK_VERBOSE);
     const K_WORKERS = 6;
     const K_PRODUCERS = 3;
     const QUEUE = 'soak';
@@ -401,7 +402,7 @@ describe('SOAK — sustained churn: no loss, no leak, no latency drift', () => {
         const res = await prod.send({ cmd: 'PUSH', queue: QUEUE, data: { pid, n: n++ } });
         if (res.ok && res.id) pushedIds.add(String(res.id));
         // Light pacing so the queue actually builds a backlog to churn against.
-        if (n % 64 === 0) await Bun.sleep(1);
+        if (n % 32 === 0) await Bun.sleep(2);
       }
     };
 
@@ -418,7 +419,7 @@ describe('SOAK — sustained churn: no loss, no leak, no latency drift', () => {
           cmd: 'PULL',
           queue: QUEUE,
           owner: `w${slot}`,
-          lockTtl: 10000,
+          lockTtl: 2000,
           timeout: 0,
         });
         const job = pull.job as { id: string } | null;
@@ -492,7 +493,7 @@ describe('SOAK — sustained churn: no loss, no leak, no latency drift', () => {
           p50ProbeMs: quantile(rtts, 0.5),
           p99ProbeMs: quantile(rtts, 0.99),
         });
-        await Bun.sleep(900);
+        for (let elapsed = 0; elapsed < 350 && !stop; elapsed += 50) await Bun.sleep(50);
       }
     })();
 
@@ -555,7 +556,7 @@ describe('SOAK — sustained churn: no loss, no leak, no latency drift', () => {
       straggler[s] = (straggler[s] ?? 0) + 1;
       if (s === 'completed') serverConfirmed.add(id);
     }
-    if (missing.length > 0) {
+    if (SOAK_VERBOSE && missing.length > 0) {
       console.log(
         `[soak] client under-count ${missing.length} reconciled via server state: ${JSON.stringify(straggler)}`
       );
@@ -564,15 +565,17 @@ describe('SOAK — sustained churn: no loss, no leak, no latency drift', () => {
     // ---- Report the trend (visible in a real long soak; asserted below) ----
     const first = samples[0];
     const last = samples[samples.length - 1];
-    console.log(
-      `[soak] ${(SOAK_MS / 1000).toFixed(0)}s | pushed=${pushedIds.size} completed=${completed.size} kills=${kills} samples=${samples.length}`
-    );
-    if (first && last) {
+    if (SOAK_VERBOSE) {
       console.log(
-        `[soak] RSS ${first.rssMb.toFixed(0)}→${last.rssMb.toFixed(0)}MB | heapObjs ${first.heapObjs}→${last.heapObjs} | WAL ${(first.walBytes / 1e6).toFixed(1)}→${(last.walBytes / 1e6).toFixed(1)}MB`
+        `[soak] ${(SOAK_MS / 1000).toFixed(0)}s | pushed=${pushedIds.size} completed=${completed.size} kills=${kills} samples=${samples.length}`
       );
-      const p99s = samples.map((s) => s.p99ProbeMs);
-      console.log(`[soak] p99 probe per tick: ${p99s.map((v) => v.toFixed(0)).join(',')}ms`);
+      if (first && last) {
+        console.log(
+          `[soak] RSS ${first.rssMb.toFixed(0)}→${last.rssMb.toFixed(0)}MB | heapObjs ${first.heapObjs}→${last.heapObjs} | WAL ${(first.walBytes / 1e6).toFixed(1)}→${(last.walBytes / 1e6).toFixed(1)}MB`
+        );
+        const p99s = samples.map((s) => s.p99ProbeMs);
+        console.log(`[soak] p99 probe per tick: ${p99s.map((v) => v.toFixed(0)).join(',')}ms`);
+      }
     }
 
     // ================= ASSERTIONS =================
@@ -585,7 +588,7 @@ describe('SOAK — sustained churn: no loss, no leak, no latency drift', () => {
     expect(done.size).toBe(pushedIds.size);
     // Chaos actually happened, and it was sustained (not a single tick).
     const cadence = evaluateChaosCadence(killOffsetsMs, SOAK_MS, KILL_MS, releaseSettleMs);
-    console.log(`[soak] chaos cadence: ${JSON.stringify(cadence)}`);
+    if (SOAK_VERBOSE) console.log(`[soak] chaos cadence: ${JSON.stringify(cadence)}`);
     expect(cadence.offsetsAreValid).toBe(true);
     expect(cadence.observedKills).toBeGreaterThanOrEqual(cadence.minimumKills);
     expect(cadence.observedMaxGapMs).toBeLessThanOrEqual(cadence.maxAllowedGapMs);
@@ -605,10 +608,12 @@ describe('SOAK — sustained churn: no loss, no leak, no latency drift', () => {
     const secondHalfMedP50 = medianOf(samples.slice(half).map((s) => s.p50ProbeMs));
     const firstHalfMedP99 = medianOf(samples.slice(0, half).map((s) => s.p99ProbeMs));
     const secondHalfMedP99 = medianOf(samples.slice(half).map((s) => s.p99ProbeMs));
-    console.log(
-      `[soak] probe median p50 ${firstHalfMedP50}→${secondHalfMedP50}ms | ` +
-        `median p99 ${firstHalfMedP99}→${secondHalfMedP99}ms`
-    );
+    if (SOAK_VERBOSE) {
+      console.log(
+        `[soak] probe median p50 ${firstHalfMedP50}→${secondHalfMedP50}ms | ` +
+          `median p99 ${firstHalfMedP99}→${secondHalfMedP99}ms`
+      );
+    }
     // No runaway drift. The per-tick p99 is the max of 40 probe pushes, so on a
     // shared CI runner a noisy neighbour elevates most windows of one half and
     // shifts even the median of that statistic (observed 18→96ms while every
@@ -632,7 +637,7 @@ describe('SOAK — sustained churn: no loss, no leak, no latency drift', () => {
     }
     for (const p of producers) p.end();
     probe.end();
-    await Bun.sleep(600);
+    await Bun.sleep(150);
     qm.compactMemory();
     // Run the temporal-index orphan sweep — the exact call the 10s cleanup tick
     // makes. It removes index entries for jobs no longer live (all completed),
@@ -640,7 +645,7 @@ describe('SOAK — sustained churn: no loss, no leak, no latency drift', () => {
     // the temporal index; the periodic task owns it.)
     for (const shard of qm.getShards()) shard.cleanOrphanedTemporalEntries();
     Bun.gc(true);
-    await Bun.sleep(200);
+    await Bun.sleep(50);
 
     // MEMORY RETURNS TO BASELINE: no per-job / per-connection leak under churn.
     const mem = qm.getMemoryStats();

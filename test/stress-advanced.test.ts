@@ -43,9 +43,9 @@ describe('Stress Advanced - Embedded', () => {
     }
 
     // Wait for all 500 to complete
-    for (let i = 0; i < 300; i++) {
+    for (let i = 0; i < 3000; i++) {
       if (completedIndices.length >= 500) break;
-      await Bun.sleep(100);
+      await Bun.sleep(10);
     }
 
     // Close all workers
@@ -102,9 +102,9 @@ describe('Stress Advanced - Embedded', () => {
     });
 
     // Wait for all jobs to settle
-    for (let i = 0; i < 300; i++) {
+    for (let i = 0; i < 3000; i++) {
       if (completedCount + failedCount >= 200) break;
-      await Bun.sleep(100);
+      await Bun.sleep(10);
     }
 
     await worker.close();
@@ -151,10 +151,10 @@ describe('Stress Advanced - Embedded', () => {
 
     // Wait for all 300 jobs
     const totalTarget = 300;
-    for (let i = 0; i < 300; i++) {
+    for (let i = 0; i < 3000; i++) {
       const total = Object.values(counts).reduce((a, b) => a + b, 0);
       if (total >= totalTarget) break;
-      await Bun.sleep(100);
+      await Bun.sleep(10);
     }
 
     for (const w of workers) {
@@ -194,16 +194,16 @@ describe('Stress Advanced - Embedded', () => {
     }));
     await queue.addBulk(burstJobs);
 
-    // Steady: push 1 job every 50ms for 50 more
+    // Steady: push 1 job every 10ms for 50 more
     for (let i = 100; i < 150; i++) {
       await queue.add(`steady-${i}`, { index: i });
-      await Bun.sleep(50);
+      await Bun.sleep(10);
     }
 
     // Wait for all 150 to complete
-    for (let i = 0; i < 300; i++) {
+    for (let i = 0; i < 3000; i++) {
       if (completedIndices.length >= 150) break;
-      await Bun.sleep(100);
+      await Bun.sleep(10);
     }
 
     await worker.close();
@@ -239,16 +239,16 @@ describe('Stress Advanced - Embedded', () => {
       async (job) => {
         const data = job.data as { index: number };
         completedByWorker1.push(data.index);
-        await Bun.sleep(200);
+        await Bun.sleep(40);
         return { worker: 1 };
       },
       { embedded: true, concurrency: 2 }
     );
 
     // Wait for worker1 to complete at least 10 jobs
-    for (let i = 0; i < 300; i++) {
+    for (let i = 0; i < 3000; i++) {
       if (completedByWorker1.length >= 10) break;
-      await Bun.sleep(100);
+      await Bun.sleep(10);
     }
 
     // Close worker1
@@ -267,10 +267,10 @@ describe('Stress Advanced - Embedded', () => {
     );
 
     // Wait for all 50 to be done
-    for (let i = 0; i < 300; i++) {
+    for (let i = 0; i < 3000; i++) {
       const total = completedByWorker1.length + completedByWorker2.length;
       if (total >= 50) break;
-      await Bun.sleep(100);
+      await Bun.sleep(10);
     }
 
     await worker2.close();
@@ -330,9 +330,9 @@ describe('Stress Advanced - Embedded', () => {
     );
 
     // Wait for all chains to complete
-    for (let i = 0; i < 300; i++) {
+    for (let i = 0; i < 3000; i++) {
       if (completedChains >= CHAIN_COUNT) break;
-      await Bun.sleep(100);
+      await Bun.sleep(10);
     }
 
     await worker.close();

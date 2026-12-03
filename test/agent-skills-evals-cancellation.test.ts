@@ -54,19 +54,16 @@ describe('evaluation cancellation and shell path regressions', () => {
             } catch {
               /* Already exited. */
             }
-          }, 4000);
+          }, 8000);
           child.on('close', (code) => {
             clearTimeout(watchdog);
             resolve({ code, killed });
           });
         });
         const wanted = phase === 'version' ? '--version' : phase === 'discovery' ? 'debug' : 'exec';
-        const deadline = Date.now() + 2000;
+        const deadline = Date.now() + 5000;
         while (Date.now() < deadline) {
-          if (
-            existsSync(join(f.dir, 'calls')) &&
-            f.calls().filter((a) => a[0] === wanted).length >= (phase === 'session' ? 2 : 1)
-          )
+          if (f.calls().filter((a) => a[0] === wanted).length >= (phase === 'session' ? 2 : 1))
             break;
           await Bun.sleep(5);
         }

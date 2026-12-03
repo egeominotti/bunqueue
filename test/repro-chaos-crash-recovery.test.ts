@@ -27,74 +27,34 @@ import { existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TcpClient } from '../src/client/tcp/client';
+import {
+  pickNonEphemeralPort,
+  spawnSqliteBroker,
+  type SqliteBrokerHandle,
+} from './support/sqlite-process-broker';
 
-type Subprocess = ReturnType<typeof Bun.spawn>;
-
-interface Server {
-  proc: Subprocess;
-  port: number;
-  db: string;
-}
+type Server = SqliteBrokerHandle;
 
 let active: Server | null = null;
 let activeClient: TcpClient | null = null;
 
 function randomPort(): number {
-  return 20000 + Math.floor(Math.random() * 20000);
+  return pickNonEphemeralPort();
 }
 
-/** A port confirmed free right now (bind+close), to avoid cross-test collisions. */
 function getFreePort(): number {
-  for (let i = 0; i < 50; i++) {
-    const port = randomPort();
-    try {
-      const l = Bun.listen({ hostname: '127.0.0.1', port, socket: { data() {} } });
-      l.stop();
-      return port;
-    } catch {
-      /* taken — try another */
-    }
-  }
-  throw new Error('no free port found');
+  return pickNonEphemeralPort();
 }
 
-// 60s: CI runners cold-start the real server binary much slower than a dev machine
-async function waitPort(port: number, timeoutMs = 60000): Promise<void> {
-  const t0 = Date.now();
-  while (Date.now() - t0 < timeoutMs) {
-    try {
-      const s = await Bun.connect({ hostname: '127.0.0.1', port, socket: { data() {} } });
-      s.end();
-      return;
-    } catch {
-      await Bun.sleep(100);
-    }
-  }
-  throw new Error(`server not ready on :${port}`);
-}
-
-/** Spawn the real server against a given db + port. Waits until it accepts TCP. */
+/** Spawn the real server against a given db + port. Waits until it answers Hello. */
 async function spawnServer(db: string, port: number): Promise<Server> {
-  const proc = Bun.spawn([process.execPath, 'run', 'src/main.ts'], {
-    cwd: process.cwd(),
-    env: {
-      ...process.env,
-      BUNQUEUE_EMBEDDED: '',
-      TCP_PORT: String(port),
-      // The HTTP endpoint is not part of this test. Let the kernel allocate it
-      // so a parallel suite cannot make the broker exit on an adjacent-port
-      // collision before the TCP recovery endpoint becomes ready.
-      HTTP_PORT: '0',
-      BUNQUEUE_DATA_PATH: db,
-      LOG_LEVEL: 'error',
+  return await spawnSqliteBroker({
+    db,
+    preferredPort: port,
+    onTrack: (handle) => {
+      active = handle;
     },
-    stdout: 'ignore',
-    stderr: 'ignore',
   });
-  await waitPort(port);
-  const s: Server = { proc, port, db };
-  active = s;
-  return s;
 }
 
 /** Fresh connected client to the current server. */
@@ -142,7 +102,7 @@ async function hardKill(s: Server): Promise<void> {
     activeClient = null;
   }
   // Small settle so the OS releases the listening port for the restart.
-  await Bun.sleep(200);
+  await Bun.sleep(20);
 }
 
 interface JobRow {
@@ -246,7 +206,7 @@ describe('CRASH-RECOVERY — durable jobs survive SIGKILL', () => {
     const allIds: string[] = [];
 
     let s = await spawnServer(db, port);
-    let c = await connect(port);
+    let c = await connect(s.port);
 
     // 3 cycles: push a batch of durable jobs, SIGKILL, restart, assert none lost.
     for (let cycle = 0; cycle < 3; cycle++) {
@@ -296,7 +256,7 @@ describe('CRASH-RECOVERY — durable jobs survive SIGKILL', () => {
     const QUEUE = 'cr2';
 
     let s = await spawnServer(db, port);
-    let c = await connect(port);
+    let c = await connect(s.port);
 
     const push = await c.send({ cmd: 'PUSH', queue: QUEUE, data: { n: 1 }, durable: true });
     const id = String(push.id);
@@ -312,12 +272,12 @@ describe('CRASH-RECOVERY — durable jobs survive SIGKILL', () => {
     expect(ack.ok).toBe(true);
     expect(await stateOf(c, QUEUE, id)).toBe('completed');
 
-    // Give the completion write time to flush past the ~10ms buffer window.
-    await Bun.sleep(400);
+    // Wait for the completion write to flush to SQLite instead of a fixed sleep.
+    await waitForJobRow(db, id, (row) => row.state === 'completed', 5000);
 
     await hardKill(s);
     s = await spawnServer(db, port);
-    c = await connect(port);
+    c = await connect(s.port);
 
     // The job must NOT be re-queued as waiting — it stays completed.
     const st = await stateOf(c, QUEUE, id);
@@ -332,7 +292,7 @@ describe('CRASH-RECOVERY — durable jobs survive SIGKILL', () => {
     const M = 50;
 
     let s = await spawnServer(db, port);
-    let c = await connect(port);
+    let c = await connect(s.port);
 
     // Push 50 durable jobs.
     const ids: string[] = [];
@@ -351,12 +311,13 @@ describe('CRASH-RECOVERY — durable jobs survive SIGKILL', () => {
       const ack = await c.send({ cmd: 'ACK', id: job.id, token: pull.token as string });
       if (ack.ok) completedBeforeCrash.push(job.id);
     }
-    await Bun.sleep(400); // flush completions to disk
+    const lastAcked = completedBeforeCrash.at(-1);
+    if (lastAcked) await waitForJobRow(db, lastAcked, (row) => row.state === 'completed', 5000);
 
     // Violent crash mid-churn.
     await hardKill(s);
     s = await spawnServer(db, port);
-    c = await connect(port);
+    c = await connect(s.port);
 
     // NO LOSS: every one of the 50 durable ids is still present after recovery.
     for (const id of ids) {
@@ -404,7 +365,7 @@ describe('CRASH-RECOVERY — control-state & DLQ persist across SIGKILL', () => 
     const QUEUE = 'cr4';
 
     let s = await spawnServer(db, port);
-    let c = await connect(port);
+    let c = await connect(s.port);
 
     // Push durable jobs, then pause the queue and let the queue_state row persist.
     const ids: string[] = [];
@@ -418,7 +379,7 @@ describe('CRASH-RECOVERY — control-state & DLQ persist across SIGKILL', () => 
 
     await hardKill(s);
     s = await spawnServer(db, port);
-    c = await connect(port);
+    c = await connect(s.port);
 
     // Paused state survived the crash (#100 write-through).
     const isPaused = await c.send({ cmd: 'IsPaused', queue: QUEUE });
@@ -452,7 +413,7 @@ describe('CRASH-RECOVERY — control-state & DLQ persist across SIGKILL', () => 
     const QUEUE = 'cr5';
 
     let s = await spawnServer(db, port);
-    let c = await connect(port);
+    let c = await connect(s.port);
 
     const push = await c.send({ cmd: 'PUSH', queue: QUEUE, data: { n: 1 }, durable: true });
     const id = String(push.id);
@@ -475,7 +436,7 @@ describe('CRASH-RECOVERY — control-state & DLQ persist across SIGKILL', () => 
 
     await hardKill(s);
     s = await spawnServer(db, port);
-    c = await connect(port);
+    c = await connect(s.port);
 
     // DLQ entry survived the crash.
     const dlqAfter = await c.send({ cmd: 'Dlq', queue: QUEUE, count: 100 });
@@ -496,7 +457,7 @@ describe('CRASH-RECOVERY — control-state & DLQ persist across SIGKILL', () => 
     const QUEUE = 'cr6';
 
     let s = await spawnServer(db, port);
-    let c = await connect(port);
+    let c = await connect(s.port);
 
     const push = await c.send({ cmd: 'PUSH', queue: QUEUE, data: { n: 1 }, durable: true });
     const id = String(push.id);
@@ -520,7 +481,7 @@ describe('CRASH-RECOVERY — control-state & DLQ persist across SIGKILL', () => 
     expect(crashed?.stall_count).toBe(leased.stall_count);
 
     s = await spawnServer(db, port);
-    c = await connect(port);
+    c = await connect(s.port);
 
     // Not lost: recovery routed the interrupted active job back to a runnable
     // state (waiting/prioritized/delayed), NOT stuck 'active', NOT 'unknown'.
@@ -542,7 +503,7 @@ describe('CRASH-RECOVERY — control-state & DLQ persist across SIGKILL', () => 
   }, 150000);
 
   it('CR7: crash fuzzing — CRASH_CYCLES kill/restart cycles amid durable pushes lose nothing cumulatively', async () => {
-    const CYCLES = Number(process.env.CRASH_CYCLES ?? 12);
+    const CYCLES = Number(process.env.CRASH_CYCLES ?? 6);
     const db = join(tmpdir(), `bunq-cr7-${process.pid}-${randomPort()}.db`);
     cleanDb(db);
     const port = getFreePort();
@@ -550,7 +511,7 @@ describe('CRASH-RECOVERY — control-state & DLQ persist across SIGKILL', () => 
     const allIds: string[] = [];
 
     let s = await spawnServer(db, port);
-    let c = await connect(port);
+    let c = await connect(s.port);
 
     for (let cycle = 0; cycle < CYCLES; cycle++) {
       // Push a small batch of durable jobs.

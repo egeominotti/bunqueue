@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import {
   chmodSync,
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -114,10 +115,15 @@ export function evalFixture(mode: string) {
   executable(
     agent,
     `#!${process.execPath}
-import { appendFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 const root = import.meta.dir, mode = ${JSON.stringify(mode)}, args = process.argv.slice(2);
-appendFileSync(join(root, 'calls'), JSON.stringify(args) + '\\n');
+const callsDir = join(root, 'calls');
+mkdirSync(callsDir, { recursive: true });
+const callName = String(Math.round((performance.timeOrigin + performance.now()) * 1000)).padStart(20, '0') + '-' + String(process.pid);
+const tmpCall = join(callsDir, callName + '.tmp');
+writeFileSync(tmpCall, JSON.stringify(args));
+renameSync(tmpCall, join(callsDir, callName + '.json'));
 if ((mode === 'cancel-version' && args[0] === '--version') ||
     (mode === 'cancel-discovery' && args[0] === 'debug') ||
     (mode === 'cancel-session' && args[0] === 'exec')) {
@@ -156,7 +162,7 @@ if (mode === 'ignore-term' || mode === 'descendant') {
 }
 `
   );
-  const run = () =>
+  const run = (concurrency = 1) =>
     bounded(
       [
         process.execPath,
@@ -168,18 +174,21 @@ if (mode === 'ignore-term' || mode === 'descendant') {
         '--limit',
         '1',
         '--concurrency',
-        '1',
+        String(concurrency),
         '--timeout',
         '1',
       ],
       f.dir,
       { ...f.env, SKILL_EVALS_CODEX_BIN: agent }
     );
-  const calls = () =>
-    readFileSync(join(f.dir, 'calls'), 'utf8')
-      .trim()
-      .split('\n')
-      .map((line) => JSON.parse(line) as string[]);
+  const calls = () => {
+    const callsDir = join(f.dir, 'calls');
+    if (!existsSync(callsDir)) return [];
+    return readdirSync(callsDir)
+      .filter((name) => name.endsWith('.json'))
+      .sort()
+      .map((name) => JSON.parse(readFileSync(join(callsDir, name), 'utf8')) as string[]);
+  };
   const report = () => {
     const base = join(f.dir, 'artifacts/skill-evals');
     const name = readdirSync(base).sort().at(-1)!;

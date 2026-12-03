@@ -73,7 +73,7 @@ describe('PostgreSQL fast-check lifecycle invariants', () => {
             );
             for (let attempt = 1; attempt <= maxAttempts; attempt++) {
               const store = attempt % 2 === 0 ? b : a;
-              const [claim] = await store.claim(name, 1, `retry-${attempt}`);
+              const [claim] = await store.claim(name, 1, `retry-${attempt}`, 30_000);
               expect(claim.job.id).toBe(id);
               const outcome = await store.fail({
                 id,
@@ -234,7 +234,7 @@ describe('PostgreSQL fast-check lifecycle invariants', () => {
               const name = queue('payloads', run++);
               const id = jobId(`${name}-job`);
               await a.insert(createJob(id, name, { data: {} }));
-              const [claim] = await b.claim(name, 1, 'payload-worker');
+              const [claim] = await b.claim(name, 1, 'payload-worker', 30_000);
               expect(await a.updateProgress(id, progress, `progress-${progress}`)).toBe(true);
               for (const entry of logs) {
                 expect(await b.addLog(id, entry.message, entry.level)).toBe(true);

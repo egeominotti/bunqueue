@@ -50,8 +50,8 @@ test('100 waits without QueueEvents leave the connection usable and all complete
       (error: unknown) => ({ error: (error as Error).message })
     )
   );
-  // Once holds are 8 s long, a command on the same pool must not queue behind them.
-  await Bun.sleep(9_000);
+  // Once holds reach the 4 s step, a command on the same pool must not queue behind them.
+  await Bun.sleep(3_500);
   const probeStarted = performance.now();
   await queue.getJobCounts();
   const probeMs = performance.now() - probeStarted;

@@ -5,6 +5,7 @@ describe('job-list benchmark lifecycle', () => {
   test('the benchmark releases the embedded manager and exits on its own', async () => {
     const child = Bun.spawn([process.execPath, 'run', 'bench/job-list-perf.ts'], {
       cwd: join(import.meta.dir, '..'),
+      env: { ...process.env, BENCH_SIZES: '200', BENCH_RUNS: '5' },
       stdout: 'pipe',
       stderr: 'pipe',
     });
@@ -23,6 +24,6 @@ describe('job-list benchmark lifecycle', () => {
 
     expect(exited?.exitCode).toBe(0);
     expect(stderr).toBe('');
-    expect(stdout).toContain('--- 20000 total jobs');
+    expect(stdout).toContain('--- 200 total jobs');
   }, 30_000);
 });

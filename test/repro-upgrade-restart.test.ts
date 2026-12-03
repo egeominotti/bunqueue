@@ -22,71 +22,34 @@ import { existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TcpClient } from '../src/client/tcp/client';
+import {
+  pickNonEphemeralPort,
+  spawnSqliteBroker,
+  type SqliteBrokerHandle,
+} from './support/sqlite-process-broker';
 
-type Subprocess = ReturnType<typeof Bun.spawn>;
-
-interface Server {
-  proc: Subprocess;
-  port: number;
-  db: string;
-}
+type Server = SqliteBrokerHandle;
 
 let active: Server | null = null;
 let activeClient: TcpClient | null = null;
 
 function randomPort(): number {
-  return 20000 + Math.floor(Math.random() * 20000);
+  return pickNonEphemeralPort();
 }
 
-/** A port confirmed free right now (bind+close), to avoid cross-test collisions. */
 function getFreePort(): number {
-  for (let i = 0; i < 50; i++) {
-    const port = randomPort();
-    try {
-      const l = Bun.listen({ hostname: '127.0.0.1', port, socket: { data() {} } });
-      l.stop();
-      return port;
-    } catch {
-      /* taken — try another */
-    }
-  }
-  throw new Error('no free port found');
-}
-
-// 60s: CI runners cold-start the real server binary much slower than a dev machine
-async function waitPort(port: number, timeoutMs = 60000): Promise<void> {
-  const t0 = Date.now();
-  while (Date.now() - t0 < timeoutMs) {
-    try {
-      const s = await Bun.connect({ hostname: '127.0.0.1', port, socket: { data() {} } });
-      s.end();
-      return;
-    } catch {
-      await Bun.sleep(100);
-    }
-  }
-  throw new Error(`server not ready on :${port}`);
+  return pickNonEphemeralPort();
 }
 
 async function spawnServer(db: string, port: number): Promise<Server> {
-  const proc = Bun.spawn([process.execPath, 'run', 'src/main.ts'], {
-    cwd: process.cwd(),
-    env: {
-      ...process.env,
-      BUNQUEUE_EMBEDDED: '',
-      TCP_PORT: String(port),
-      HTTP_PORT: String(port + 1),
-      BUNQUEUE_DATA_PATH: db,
-      LOG_LEVEL: 'error',
-      SHUTDOWN_TIMEOUT_MS: '5000',
+  return await spawnSqliteBroker({
+    db,
+    preferredPort: port,
+    extraEnv: { SHUTDOWN_TIMEOUT_MS: '5000' },
+    onTrack: (handle) => {
+      active = handle;
     },
-    stdout: 'ignore',
-    stderr: 'ignore',
   });
-  await waitPort(port);
-  const s: Server = { proc, port, db };
-  active = s;
-  return s;
 }
 
 async function connect(port: number): Promise<TcpClient> {
@@ -181,7 +144,7 @@ describe('UPGRADE/RESTART — graceful restart continuity', () => {
     const N = 200;
 
     let s = await spawnServer(db, port);
-    let c = await connect(port);
+    let c = await connect(s.port);
 
     // Push NON-durable jobs. Their ok returns before the disk write; only the
     // write-buffer flush (periodic OR on graceful shutdown) persists them.
@@ -195,7 +158,7 @@ describe('UPGRADE/RESTART — graceful restart continuity', () => {
     // Graceful restart. The shutdown path MUST flush the buffer → no loss.
     await gracefulStop(s);
     s = await spawnServer(db, port);
-    c = await connect(port);
+    c = await connect(s.port);
 
     // Every buffered job survived.
     let present = 0;
@@ -226,7 +189,7 @@ describe('UPGRADE/RESTART — graceful restart continuity', () => {
     const port = getFreePort();
 
     let s = await spawnServer(db, port);
-    let c = await connect(port);
+    let c = await connect(s.port);
 
     // (a) a waiting durable job
     const waitId = String(
@@ -268,7 +231,7 @@ describe('UPGRADE/RESTART — graceful restart continuity', () => {
     await Bun.sleep(300); // let all state persist
     await gracefulStop(s);
     s = await spawnServer(db, port);
-    c = await connect(port);
+    c = await connect(s.port);
 
     // (a) waiting job still waiting
     expect(['waiting', 'prioritized', 'delayed']).toContain(await stateOf(c, 'u2-wait', waitId));
@@ -295,7 +258,7 @@ describe('UPGRADE/RESTART — graceful restart continuity', () => {
     const allIds: string[] = [];
 
     let s = await spawnServer(db, port);
-    let c = await connect(port);
+    let c = await connect(s.port);
 
     for (let cycle = 0; cycle < CYCLES; cycle++) {
       // Push a batch (mix durable + buffered — graceful flush covers both).

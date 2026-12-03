@@ -35,7 +35,6 @@ describe('Fix Verification: Lost Notification TOCTOU (pull.ts:185-199)', () => {
 
     // Track timing
     let pullStarted = 0;
-    let pushCompleted = 0;
     let pullReturned = 0;
 
     // Start pull in background - will check empty queue, then wait
@@ -54,34 +53,13 @@ describe('Fix Verification: Lost Notification TOCTOU (pull.ts:185-199)', () => {
     // With the fix: even if notify() fires before waitForJob() is called,
     // the pendingNotification flag ensures waitForJob() returns immediately
     await qm.push(QUEUE, { data: { test: 'lost-notification' } });
-    pushCompleted = Date.now();
 
     // Wait for pull to complete
     const job = await pullPromise;
     const pullDuration = pullReturned - pullStarted;
 
-    console.log('\n--- Fix Verification Results ---');
-    console.log(`Pull started at: ${pullStarted}`);
-    console.log(`Push completed at: ${pushCompleted}`);
-    console.log(`Pull returned at: ${pullReturned}`);
-    console.log(`Pull duration: ${pullDuration}ms`);
-    console.log(`Job received: ${job !== null}`);
-
-    // FIX VERIFICATION:
-    // With the fix, the pull should receive the job quickly (not timeout)
-    // because either:
-    // 1. The worker was already waiting when notify() was called, OR
-    // 2. The pendingNotification flag was set, so waitForJob() returned immediately
-
-    // The job should be received
     expect(job).not.toBeNull();
-    console.log('\nFIX VERIFIED: Pull received job successfully');
-    console.log(`Job received in ${pullDuration}ms`);
-
-    // Pull should complete quickly, not wait the full timeout
-    // Allow some margin for slow CI environments
     expect(pullDuration).toBeLessThan(TIMEOUT_MS - 50);
-    console.log('FIX VERIFIED: Pull did not timeout');
   });
 
   test('VERIFIES FIX AT SHARD LEVEL: notify before wait returns immediately', async () => {
@@ -110,13 +88,7 @@ describe('Fix Verification: Lost Notification TOCTOU (pull.ts:185-199)', () => {
     await shard.waitForJob(WAIT_TIMEOUT);
     const waitDuration = Date.now() - startWait;
 
-    console.log('\n--- Fix Verification at Shard Level ---');
-    console.log(`Wait timeout: ${WAIT_TIMEOUT}ms`);
-    console.log(`Actual wait: ${waitDuration}ms`);
-
-    // FIX VERIFIED: should return almost immediately (< 10ms), not wait the full timeout
     expect(waitDuration).toBeLessThan(10);
-    console.log('FIX VERIFIED: waitForJob returned immediately due to pendingNotification flag');
   });
 
   test('notifications without waiters coalesce into one retry hint', async () => {
@@ -134,10 +106,6 @@ describe('Fix Verification: Lost Notification TOCTOU (pull.ts:185-199)', () => {
     const start2 = Date.now();
     await shard.waitForJob(WAIT_TIMEOUT);
     const duration2 = Date.now() - start2;
-
-    console.log('\n--- Coalesced Notification Consumption Test ---');
-    console.log(`First wait duration: ${duration1}ms (expected: <10ms)`);
-    console.log(`Second wait duration: ${duration2}ms (expected: ~${WAIT_TIMEOUT}ms)`);
 
     expect(duration1).toBeLessThan(10);
     expect(duration2).toBeGreaterThanOrEqual(WAIT_TIMEOUT - 10);
@@ -170,21 +138,10 @@ describe('Fix Verification: Lost Notification TOCTOU (pull.ts:185-199)', () => {
 
     const results = await Promise.all(pullPromises);
 
-    const timedOut = results.filter((r) => r.timedOut);
     const received = results.filter((r) => !r.timedOut);
 
-    console.log('\n--- Stress Test Results ---');
-    console.log(`Workers: ${WORKERS}, Jobs pushed: ${JOBS}`);
-    console.log(`Jobs received: ${received.length}`);
-    console.log(`Timed out: ${timedOut.length}`);
-
-    // With the fix, all jobs should be consumed (no lost notifications)
-    // Since WORKERS == JOBS, all jobs should be received
     expect(received.length).toBe(JOBS);
-
-    // Verify no jobs remain in queue
     const stats = qm.getStats();
     expect(stats.waiting).toBe(0);
-    console.log('FIX VERIFIED: All jobs consumed, no lost notifications');
   });
 });

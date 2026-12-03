@@ -89,14 +89,12 @@ readonly bounded_helper="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pw
 # exits. It also removes silent descendants before returning. Keep the helper as an
 # owned child so worker/preflight/cleanup signal handlers can stop and reap it.
 bounded() {
-  local limit=$1 deadline pid rc=0
+  local limit=$1 pid rc=0
   shift
-  deadline=$(bun "$bounded_helper" --now) || return 125
-  deadline=$((deadline + limit * 1000))
   if [ -n "${bounded_log:-}" ]; then
-    detached bun "$bounded_helper" --until "$deadline" "$@" >>"$bounded_log" 2>&1 </dev/null &
+    detached bun "$bounded_helper" --timeout "$limit" "$@" >>"$bounded_log" 2>&1 </dev/null &
   else
-    detached bun "$bounded_helper" --until "$deadline" "$@" </dev/null &
+    detached bun "$bounded_helper" --timeout "$limit" "$@" </dev/null &
   fi
   pid=$! current_pid=$!
   wait "$pid" 2>/dev/null || rc=$?

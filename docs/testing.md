@@ -1310,22 +1310,42 @@ same manual clock to verify that rate limits, lock timeouts, and internal-error
 refusals stay silent across eight actual pull cycles each, with exact 50 ms waits,
 no early polls, and callbacks delivered on time or 50 ms late.
 
-## TCP suite isolation
+## TCP, embedded, and PostgreSQL suite isolation and parallelism
 
 `scripts/tcp/run-all-tests.ts` is safe to run either natively or inside the
-sandbox. For every `test-*.ts` file it:
+sandbox. It runs `test-*.ts` files across a bounded worker pool
+(`BUNQUEUE_TCP_CONCURRENCY`, default `4`, max `16`, shared pool helpers in
+`scripts/shared/runner-utils.ts`). For every `test-*.ts` file it:
 
-1. allocates fresh TCP and HTTP ports;
+1. reserves distinct loopback TCP and HTTP ports (retried on bind collision);
 2. creates a unique temporary directory and SQLite database;
-3. starts a new server with a small allowlist of inherited environment values;
+3. starts a new server with a small allowlist of inherited environment values
+   and piped stderr (attached on failure so parallel logs never interleave);
 4. runs one test file with an explicit timeout;
-5. emits a structured duration/result marker for telemetry;
-6. terminates the test and server, then removes the whole temporary directory.
+5. prints the summary and structured `TEST_FILE_RESULT` marker atomically;
+6. terminates the test and server, releases reserved ports, and removes the
+   whole temporary directory (also cleaning all active tests/servers on
+   `SIGINT`/`SIGTERM`).
 
 This prevents queue state, completed-job caches, timers, environment variables,
 or a server shutdown in one file from affecting another file. Authentication is
 enabled only for the authentication suite. `BUNQUEUE_TEST_FILE_TIMEOUT_MS`
 overrides the default three-minute per-file bound.
+
+`scripts/embedded/run-all-tests.ts` runs its `test-*.ts` files with the same
+bounded worker pool (`BUNQUEUE_EMBEDDED_CONCURRENCY`, default `4`, max `16`),
+strips `BUNQUEUE_DATA_PATH`, `BQ_DATA_PATH`, `DATA_PATH`, and `SQLITE_PATH`
+from child environments (`safeEmbeddedEnv`) so parallel in-memory suites cannot
+collide on a shared SQLite file, prints each `TEST_FILE_RESULT` block
+atomically, and keeps the final summary table sorted alphabetically.
+
+Standalone SQLite broker subprocess tests (`test/repro-durability-gaps.test.ts`,
+`test/repro-upgrade-restart.test.ts`, `test/repro-chaos-crash-recovery.test.ts`)
+share `test/support/sqlite-process-broker.ts`, which picks ports strictly below
+Linux's default ephemeral range (`10_000..31_999`), binds `HOST=127.0.0.1` and
+`HTTP_PORT=0`, verifies readiness with a framed `Hello` handshake while
+checking `proc.exitCode`, and retries confirmed bind collisions via
+`test/support/bind-collision.ts`.
 
 Both functional runners read per-file assertion counts for their
 `TEST_FILE_RESULT` markers with `parseTestSummary` (`scripts/shared/test-summary.ts`).
@@ -1389,7 +1409,21 @@ set; the unit job has no database, so its PostgreSQL cases skip. The runner
 (`scripts/test-postgres.ts`, `postgresTestPatterns`) selects every top-level
 `test/postgres-*.test.ts` and `test/repro-postgres-*.test.ts` file, so a test
 that skips without the URL must live in a file with one of those names (database-free
-files with those names run in both jobs). `test/postgres-runner-coverage.test.ts`
+files with those names run in both jobs). When running multiple files with
+`BUNQUEUE_POSTGRES_PARALLEL` (default `3`, max `4`, `1` for strictly serial),
+`planPostgresTestBatches` partitions execution into three phases while preserving
+100% file conservation (`test/runner-parallel-contracts.test.ts`): (1) a parallel
+batch (`--parallel=3 --timeout=30000`) for namespace-isolated light suites, (2) a
+bounded cluster batch (`--parallel=2 --timeout=30000`) for multi-broker suites
+(16-32 connections each) interleaved with high-throughput `postgres-fast-check-*`
+suites (`POSTGRES_CLUSTER_FILES`) so total connections stay safely under
+PostgreSQL's default `max_connections = 100` and sustained WAL bursts do not
+starve shorter suites, and (3) a sequential batch (`POSTGRES_SERIAL_FILES`) for
+shared-table trigger DDL, `CREATE DATABASE` (`template1` lock), explicit
+`LOCK TABLE`, `ANALYZE`/`EXPLAIN` planner assertions, database-wide
+`pg_stat_database` checks, and 50+-connection clusters. `postgresTestCommand()`
+continues to return the flat `[execPath, 'test', ...files]` list checked by
+`test/postgres-ci-quality-gate.test.ts`. `test/postgres-runner-coverage.test.ts`
 fails when a test file mentions `BUNQUEUE_TEST_POSTGRES_URL` (any read, including
 `const { BUNQUEUE_TEST_POSTGRES_URL } = process.env`), or imports, directly or
 through other test modules such as `test/support/` helpers, a module that mentions

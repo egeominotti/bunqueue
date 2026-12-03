@@ -96,13 +96,12 @@ export function startHarness(
 }
 
 /**
- * Close a harness after letting in-flight worker acknowledgements settle.
- * Tearing the connection pool down under a pending ACK/FAIL surfaces as an
- * unhandled rejection that the runner charges to whichever test runs next.
+ * Close a harness cleanly. Workers created via the harness perform a bounded
+ * graceful close before the shared connection pool tears down, so in-flight
+ * acknowledgements settle without an unconditional per-test sleep.
  */
 export async function closeHarness(active: CoreE2eHarness | null): Promise<void> {
   if (!active) return;
-  await Bun.sleep(150);
   await active.close();
 }
 

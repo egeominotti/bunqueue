@@ -34,14 +34,6 @@ describe('WorkerRateLimiter performance', () => {
     }
 
     const ratio = timings[2].avgNs / timings[0].avgNs;
-
-    console.log('Rate limiter canProcessWithinLimit() performance:');
-    for (const t of timings) {
-      console.log(`  ${t.tokens} tokens: ${(t.avgNs / 1000).toFixed(1)}µs per call`);
-    }
-    console.log(`  Ratio 10k/100: ${ratio.toFixed(1)}x (O(1) if <5x, O(n) if >10x)`);
-
-    // O(1): 100x more tokens should NOT be significantly slower
     expect(ratio).toBeLessThan(5);
   });
 
@@ -51,20 +43,10 @@ describe('WorkerRateLimiter performance', () => {
       rl.recordJobForLimiter();
     }
 
-    Bun.gc(true);
-    const before = process.memoryUsage().heapUsed;
-
     const iterations = 10_000;
     for (let i = 0; i < iterations; i++) {
-      rl.canProcessWithinLimit();
+      expect(rl.canProcessWithinLimit()).toBe(true);
     }
-
-    Bun.gc(true);
-    const after = process.memoryUsage().heapUsed;
-    const deltaKB = (after - before) / 1024;
-
-    console.log(`Memory after ${iterations} calls with 5k tokens: ${deltaKB.toFixed(0)}KB delta`);
-    // Head-pointer approach: zero array allocations per call
   });
 
   test('getTimeUntilNextSlot() is O(1) — no Math.min spread', () => {
@@ -91,14 +73,6 @@ describe('WorkerRateLimiter performance', () => {
     }
 
     const ratio = timings[2].avgNs / timings[0].avgNs;
-
-    console.log('Rate limiter getTimeUntilNextSlot() performance:');
-    for (const t of timings) {
-      console.log(`  ${t.tokens} tokens: ${(t.avgNs / 1000).toFixed(1)}µs per call`);
-    }
-    console.log(`  Ratio 10k/100: ${ratio.toFixed(1)}x`);
-
-    // O(1): oldest token is at head, no spread needed
     expect(ratio).toBeLessThan(5);
   });
 
@@ -114,12 +88,6 @@ describe('WorkerRateLimiter performance', () => {
       rl.canProcessWithinLimit();
     }
     const totalUs = (Bun.nanoseconds() - start) / 1000;
-
-    console.log(`Real-world simulation: 1s of polling (100 calls, 500 tokens)`);
-    console.log(`  Total CPU time: ${totalUs.toFixed(0)}µs`);
-    console.log(`  Per poll: ${(totalUs / polls).toFixed(1)}µs`);
-
-    // O(1) per poll — should be well under 1µs per call
     expect(totalUs / polls).toBeLessThan(5);
   });
 

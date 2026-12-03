@@ -6,7 +6,15 @@
 
 import { Queue, shutdownManager } from '../src/client';
 
-const SIZES = [1000, 5000, 10000, 20000];
+const DEFAULT_SIZES = [1000, 5000, 10000, 20000];
+const parsedSizes = Bun.env.BENCH_SIZES
+  ? Bun.env.BENCH_SIZES.split(',')
+      .map((s) => Number.parseInt(s.trim(), 10))
+      .filter((n) => Number.isFinite(n) && n > 0)
+  : [];
+const SIZES = parsedSizes.length > 0 ? parsedSizes : DEFAULT_SIZES;
+const parsedRuns = Number.parseInt(Bun.env.BENCH_RUNS ?? '', 10);
+const RUNS = Number.isFinite(parsedRuns) && parsedRuns > 0 ? parsedRuns : 500;
 const QUEUES_COUNT = 4;
 const PAGE_SIZE = 50;
 
@@ -66,7 +74,6 @@ async function bench() {
       console.log(`--- ${size} total jobs (${perQueue}/queue × ${QUEUES_COUNT} queues) ---`);
 
       for (const t of tests) {
-        const RUNS = 500;
         const start = performance.now();
         for (let r = 0; r < RUNS; r++) {
           targetQueue.getJobs(t.opts);

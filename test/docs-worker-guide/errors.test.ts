@@ -74,19 +74,19 @@ for (const mode of MODES) {
         {},
         // A wide base keeps the doubling above the pull/scheduling noise that
         // rides on every measured gap.
-        { attempts: 3, backoff: { type: 'exponential', delay: 500 }, durable: true }
+        { attempts: 3, backoff: { type: 'exponential', delay: 200 }, durable: true }
       );
 
       await waitForState(queue, job.id, 'failed', 30_000);
       await waitUntil(() => starts.length === 3, 'three attempts', 10_000);
 
       // calculateBackoff: base = delay * 2^attempts, jitter in [0.5, 1.5).
-      // Consecutive draws overlap ([500,1500) then [1000,3000)), so compare each
+      // Consecutive draws overlap ([200,600) then [400,1200)), so compare each
       // gap with its guaranteed floor instead of with the other sample.
       const firstGap = starts[1] - starts[0];
       const secondGap = starts[2] - starts[1];
-      expect(firstGap).toBeGreaterThanOrEqual(450);
-      expect(secondGap).toBeGreaterThanOrEqual(900);
+      expect(firstGap).toBeGreaterThanOrEqual(180);
+      expect(secondGap).toBeGreaterThanOrEqual(360);
     }, 60_000);
 
     test('a fixed backoff keeps a roughly constant wait', async () => {
@@ -101,7 +101,7 @@ for (const mode of MODES) {
       const job = await queue.add(
         'doomed',
         {},
-        { attempts: 3, backoff: { type: 'fixed', delay: 300 }, durable: true }
+        { attempts: 3, backoff: { type: 'fixed', delay: 150 }, durable: true }
       );
 
       await waitForState(queue, job.id, 'failed', 30_000);
@@ -149,16 +149,16 @@ for (const mode of MODES) {
       const job = await queue.add(
         'daily',
         { day: '2026-10-01' },
-        { backoff: { type: 'fixed', delay: 60_000, maxDelay: 1_000 }, durable: true }
+        { backoff: { type: 'fixed', delay: 60_000, maxDelay: 300 }, durable: true }
       );
       await waitForState(queue, job.id, 'completed', 20_000);
 
       expect(starts).toHaveLength(2);
       // Uncapped, the job would stay delayed for 60 s. The cap bounds the wait
-      // from above, and runAt was set after the first start, so 1 s bounds it
+      // from above, and runAt was set after the first start, so 300 ms bounds it
       // from below.
       const gap = starts[1] - starts[0];
-      expect(gap).toBeGreaterThanOrEqual(1_000);
+      expect(gap).toBeGreaterThanOrEqual(300);
       expect(gap).toBeLessThan(10_000);
       expect(attemptsSeen).toEqual([0, 0]);
       expect(failedEvents).toBe(0);
@@ -168,7 +168,7 @@ for (const mode of MODES) {
     test('maxDelay 0 does not make a DelayedError job ready immediately', async () => {
       harness = await startHarness('worker-errors', mode);
       const queue = harness.queue('delayed-error-zero');
-      const baseDelay = 1_200;
+      const baseDelay = 300;
       const starts: number[] = [];
 
       harness.worker(queue.name, async () => {

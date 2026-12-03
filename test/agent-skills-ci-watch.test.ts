@@ -231,6 +231,14 @@ describe('ci-watch.sh', () => {
     expectReadOnly(ci.calls());
   });
 
+  test('a green first attempt is exit 0 even when FORCE_COLOR=1 is set', () => {
+    const ci = bed();
+    ci.fixture('run-11.json', run(11, 'completed', 'success'));
+    const result = runBash(WATCH, ['--run', '11'], { ...ci.env, FORCE_COLOR: '1' });
+    expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: '' });
+    expect(result.stdout).toMatch(/^GREEN {7}CI run 11 \(attempt 1, commit 7bc922db\): https:/);
+  });
+
   test('usage errors are exit 2 before any gh call', () => {
     const ci = bed();
     for (const args of [
