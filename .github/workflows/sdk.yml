@@ -20,6 +20,9 @@ on:
         type: boolean
         default: false
 
+permissions:
+  contents: read
+
 # Soaks exceed the anti-abuse default on disposable brokers, so the limit and the
 # soak gate must be derived from the SAME condition: a manual soak run with the
 # push-level limit would measure the throttle instead of the client.
@@ -67,11 +70,11 @@ jobs:
         with:
           deno-version: v2.9.6
       - name: Install server deps (for bun src/main.ts)
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
       - name: Install + build SDK
         working-directory: sdk/typescript
         run: |
-          bun install --frozen-lockfile
+          bun install --frozen-lockfile --ignore-scripts
           bun run build
       - name: Format and type check (bun fmt, bun check)
         working-directory: sdk/typescript
@@ -80,7 +83,7 @@ jobs:
         if: matrix.runtime == 'bun'
         working-directory: sdk/typescript
         run: |
-          bun run test:parity
+          BUNQUEUE_REQUIRE_SDK_TYPES=1 bun run test:parity
           bun run test:shared-contract
           bun run test:canonical
       - name: Canonical package in Node
@@ -89,12 +92,14 @@ jobs:
         run: |
           node tests/canonical-queue.mjs
           node tests/canonical-worker.mjs
+          node tests/canonical-e2e.mjs
       - name: Canonical package in Deno
         if: matrix.runtime == 'deno'
         working-directory: sdk/typescript
         run: |
           deno run -A tests/canonical-queue.mjs
           deno run -A tests/canonical-worker.mjs
+          deno run -A tests/canonical-e2e.mjs
       - name: Flow planner properties (fast-check)
         if: matrix.runtime == 'bun'
         working-directory: sdk/typescript
@@ -102,7 +107,27 @@ jobs:
       - name: Validate package contents
         if: matrix.runtime == 'bun'
         working-directory: sdk/typescript
-        run: mkdir -p /tmp/typescript-package && bun pm pack --destination /tmp/typescript-package
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/typescript-package
+          bun pm pack --destination /tmp/typescript-package
+          VERSION=$(bun -p "require('./package.json').version")
+          tarball="/tmp/typescript-package/bunqueue-client-$VERSION.tgz"
+          test -f "$tarball"
+          entries=$(tar -tzf "$tarball")
+          for required in \
+            package/dist/index.js \
+            package/dist/index.d.ts \
+            package/dist/legacy.js \
+            package/dist/legacy.d.ts \
+            package/dist/embedded.js \
+            package/LICENSE; do
+            grep -Fxq "$required" <<< "$entries" || { echo "::error::Missing $required in $tarball"; exit 1; }
+          done
+          if grep -Fxq 'package/src/index.ts' <<< "$entries"; then
+            echo "::error::Unexpected package/src/index.ts in $tarball"
+            exit 1
+          fi
       - name: Integration + e2e (bun)
         if: matrix.runtime == 'bun'
         working-directory: sdk/typescript
@@ -173,7 +198,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Install server deps (for bun src/main.ts)
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
       - name: Set up SDK environment
         working-directory: sdk/python
         run: |
@@ -205,51 +230,6 @@ jobs:
           BUNQUEUE_SDK_SOAK_BATCH: '100'
         run: .venv/bin/python tests/soak.py
 
-  php:
-    name: PHP ${{ matrix.php }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    services: *postgres-service
-    strategy:
-      fail-fast: false
-      matrix:
-        php: ['8.1', '8.4']
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.5
-      - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
-        with:
-          php-version: ${{ matrix.php }}
-          tools: composer
-      - name: Install server dependencies
-        run: bun install --frozen-lockfile
-      - name: Install SDK dependencies
-        working-directory: sdk/php
-        run: composer install --no-interaction --no-progress
-      - name: Syntax and e2e
-        working-directory: sdk/php
-        run: |
-          composer validate --strict --no-check-publish
-          find src tests -name '*.php' -print0 | xargs -0 -n1 php -l
-          composer test:property
-          php tests/run-e2e.php
-      - name: Protocol conformance
-        working-directory: sdk/conformance
-        env:
-          BUNQUEUE_CONFORMANCE_POSTGRES_URL: ${{ env.SDK_POSTGRES_URL }}
-        run: |
-          env -u BUNQUEUE_CONFORMANCE_POSTGRES_URL bun runner.ts --driver "php drivers/php.php"
-          bun runner.ts --driver "php drivers/php.php"
-      - name: Weekly sustained SDK soak
-        if: env.RUN_SOAK == 'true' && matrix.php == '8.4'
-        working-directory: sdk/php
-        env:
-          BUNQUEUE_SDK_SOAK_SECONDS: '900'
-          BUNQUEUE_SDK_SOAK_BATCH: '100'
-        run: php tests/soak.php
-
   go:
     name: Go 1.26.10
     runs-on: ubuntu-latest
@@ -266,7 +246,7 @@ jobs:
           go-version: 1.26.10
           cache-dependency-path: sdk/go/go.sum
       - name: Install server dependencies
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
       - name: Format, vet, and test
         working-directory: sdk/go
         run: |
@@ -323,7 +303,7 @@ jobs:
           toolchain: 1.85.0
           components: rustfmt, clippy
       - name: Install server dependencies
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
       - name: Format, lint, and test
         working-directory: sdk/rust
         run: |
@@ -346,83 +326,23 @@ jobs:
           BUNQUEUE_SDK_SOAK_BATCH: '100'
         run: cargo test --locked --test soak -- --ignored
 
-  elixir:
-    name: Elixir ${{ matrix.elixir }} / OTP ${{ matrix.otp }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    services: *postgres-service
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - elixir: '1.15.8'
-            otp: '26.2'
-          - elixir: '1.20.1'
-            otp: '28.0'
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.5
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          elixir-version: ${{ matrix.elixir }}
-          otp-version: ${{ matrix.otp }}
-      - name: Install server dependencies
-        run: bun install --frozen-lockfile
-      - name: Install, format, compile, and test
-        working-directory: sdk/elixir
-        run: |
-          mix local.hex --force
-          mix local.rebar --force
-          mix deps.get
-          mix deps.compile
-          mix format --check-formatted
-          mix compile --warnings-as-errors
-          mix test --slowest 20
-          mix hex.build
-      - name: Protocol conformance
-        working-directory: sdk/conformance
-        env:
-          BUNQUEUE_CONFORMANCE_POSTGRES_URL: ${{ env.SDK_POSTGRES_URL }}
-        run: |
-          env -u BUNQUEUE_CONFORMANCE_POSTGRES_URL bun runner.ts --driver "cd ../elixir && mix run ../conformance/drivers/elixir.exs"
-          bun runner.ts --driver "cd ../elixir && mix run ../conformance/drivers/elixir.exs"
-      - name: Weekly sustained SDK soak
-        if: env.RUN_SOAK == 'true' && matrix.elixir == '1.20.1'
-        working-directory: sdk/elixir
-        env:
-          BUNQUEUE_SDK_SOAK_SECONDS: '900'
-          BUNQUEUE_SDK_SOAK_BATCH: '100'
-        # ExUnit kills a test at 60s by default, well under the soak duration.
-        # Same derivation and preconditions as the Go soak, in milliseconds.
-        run: |
-          : "${BUNQUEUE_SDK_SOAK_SECONDS:?soak duration must be set}"
-          case $BUNQUEUE_SDK_SOAK_SECONDS in
-            ''|*[!0-9]*) echo "BUNQUEUE_SDK_SOAK_SECONDS must be integer seconds" >&2; exit 1 ;;
-          esac
-          mix test --include soak \
-            --timeout "$(((BUNQUEUE_SDK_SOAK_SECONDS + 300) * 1000))" test/soak_test.exs
-
   sdk-gate:
     name: SDK gate
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: [typescript, python, php, go, rust, elixir]
+    needs: [typescript, python, go, rust]
     if: ${{ always() }}
     steps:
       - name: Require every official SDK
         env:
           TYPESCRIPT_RESULT: ${{ needs.typescript.result }}
           PYTHON_RESULT: ${{ needs.python.result }}
-          PHP_RESULT: ${{ needs.php.result }}
           GO_RESULT: ${{ needs.go.result }}
           RUST_RESULT: ${{ needs.rust.result }}
-          ELIXIR_RESULT: ${{ needs.elixir.result }}
         run: |
           set -euo pipefail
           for result in \
-            "$TYPESCRIPT_RESULT" "$PYTHON_RESULT" "$PHP_RESULT" \
-            "$GO_RESULT" "$RUST_RESULT" "$ELIXIR_RESULT"; do
+            "$TYPESCRIPT_RESULT" "$PYTHON_RESULT" \
+            "$GO_RESULT" "$RUST_RESULT"; do
             test "$result" = success
           done

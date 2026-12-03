@@ -3,7 +3,7 @@
  * Sends periodic heartbeats to keep locks alive and prevent stall detection
  */
 
-import type { EventEmitter } from 'events';
+import type { EventEmitter } from 'node:events';
 import { safeInterval, type SafeTimer } from '../../shared/timers';
 import type { TcpConnection } from './types';
 

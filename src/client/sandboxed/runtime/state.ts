@@ -1,4 +1,4 @@
-import { EventEmitter } from 'events';
+import { EventEmitter } from 'node:events';
 import type { SafeTimer } from '../../../shared/timers';
 import type { ConnectionOptions, Job } from '../../types';
 import { rejectLegacyConnectionOptions } from '../../legacyConnectionOptions';

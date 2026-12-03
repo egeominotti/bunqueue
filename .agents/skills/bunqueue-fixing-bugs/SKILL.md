@@ -66,9 +66,12 @@ git diff --check
 ```
 
 Run `bun run test:model` first when the change touches anything on its trigger list
-in [CLAUDE.md](../../../CLAUDE.md#mandatory-gates). Iterate in an isolated OrbStack
-development Machine where you can; a macOS-host run is diagnostic only, and the gates
-are the sandbox and the Machine gate (step 5).
+in [CLAUDE.md](../../../CLAUDE.md#mandatory-gates), and model-check concurrent state
+machines or protocols in `src/` or `sdk/` with TLA+ / TLC
+([docs/testing.md](../../../docs/testing.md#tla-formal-verification-rules)) when
+fixing races, deadlocks, fencing, batching, or reconnect bugs. Iterate in an isolated
+OrbStack development Machine where you can; a macOS-host run is diagnostic only, and
+the gates are the sandbox and the Machine gate (step 5).
 
 ## 4. Docs and changelog in the same change
 

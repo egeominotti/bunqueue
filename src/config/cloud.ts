@@ -5,7 +5,7 @@
  * configured; BUNQUEUE_CLOUD_INTERVAL_MS never does (it is not applied).
  */
 
-import { hostname } from 'os';
+import { hostname } from 'node:os';
 import type { CloudConfig } from '../infrastructure/cloud/types';
 import { ConfigIssues, type Env } from './numbers';
 import { normalizeConfigSection } from './schema';

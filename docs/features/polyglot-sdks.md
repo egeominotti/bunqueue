@@ -1,8 +1,11 @@
 # Polyglot SDK quality contract
 
-The six official network clients under `sdk/` share one production contract.
+The four official network clients under `sdk/` share one production contract.
 Language APIs remain idiomatic, while transport, delivery, safety, and
-observability behavior must agree with `docs/protocol.md`.
+observability behavior must agree with `docs/protocol.md`. Concurrent transport,
+batching, worker settlement, and circuit-breaker state machines are additionally
+model-checked with TLA+ / TLC under
+[TLA+ formal verification rules](../testing.md#tla-formal-verification-rules).
 
 ## Official clients
 
@@ -10,10 +13,8 @@ observability behavior must agree with `docs/protocol.md`.
 | --- | --- | --- | --- | --- | --- |
 | TypeScript | yes | concurrent | yes | yes | callback + lifecycle events |
 | Python | yes | concurrent | yes | yes | callback |
-| PHP | yes | sequential | yes | yes | callback |
 | Go | yes | concurrent | yes | yes | callback |
 | Rust | yes | bounded threads | yes | yes | callback |
-| Elixir | yes | `Task.async_stream` | yes | yes | callback |
 
 The TypeScript SDK (`bunqueue-client` 0.2.0) ships the canonical
 `bunqueue/client` API as its default entry, a breaking change from 0.1.x; the
@@ -35,20 +36,23 @@ for the portable transport, embedded loader, and declaration gates.
 ### Release state
 
 Protocol v3 (`separate-job-name`) clients were released with server 2.9.7 on
-2026-10-02: TypeScript 0.2.1 (npm, `sdk-release.yml`), PHP 0.2.0 (Packagist reads
-the `egeominotti/bunqueue-php` mirror) and Go `sdk/go/v0.2.0` (a git tag; the Go
-proxy serves it). TypeScript 0.2.2 followed on 2026-10-03 with the canonical
-client's job-wait fix (`src/client/jobWait.ts`) and the rewritten README.
-TypeScript 0.2.3 followed on 2026-10-05 with server 2.9.11: duration and
-count validation, shared timers in both entries, and pool keys that cover
-every connection option and the full token hash.
+2026-10-02: TypeScript 0.2.1 (npm, `sdk-release.yml`) and Go `sdk/go/v0.2.0`
+(a git tag; the Go proxy serves it). TypeScript 0.2.2 followed on 2026-10-03
+with the canonical client's job-wait fix (`src/client/jobWait.ts`) and the
+rewritten README. TypeScript 0.2.3 followed on 2026-10-05 with server 2.9.11:
+duration and count validation, shared timers in both entries, and pool keys that
+cover every connection option and the full token hash. In-repo TypeScript is
+bumped to `0.2.4` (2026-12-03, pending npm trusted publication via
+`sdk-release.yml`) with full `v2.9.24` coverage (`BrokerAdmin`, `QueueGroupsApi`,
+lease fencing), TLS/mTLS/SNI & Unix socket support, Node 20 compatibility, TLA+
+concurrency fixes, and hot-path worker/serialization optimizations.
 In-repo Python is at `0.2.1` (`sdk/python/pyproject.toml`, with
 `requires-python = ">=3.10"` pending the next release), while PyPI still serves
 `0.1.5`; Python and Rust (`0.2.0`) releases are published by hand to PyPI and
 crates.io by the maintainer, who holds those credentials. The previous registry
-releases (Python 0.1.5, PHP 0.1.1, Go v0.1.0, Rust 0.1.1, 2026-07-20) speak
+releases (Python 0.1.5, Go v0.1.0, Rust 0.1.1, 2026-07-20) speak
 protocol v2 and lose the job name against servers 2.8.57 and later; the SDK
-guide states the minimum versions. The Elixir SDK is not on Hex. Only the
+guide states the minimum versions. Only the
 TypeScript SDK has an automated publication workflow (`sdk-release.yml`); the
 other registries are published by hand, so a source change is not live until its
 registry release, and the sandbox SDK gate tests source, not the published
@@ -57,90 +61,84 @@ packages.
 ## Core feature parity audit
 
 The source-level audit on **2026-08-01** compared the public Bun client with
-the six TCP SDKs as they stood before `bunqueue-client` 0.2.0 switched its
+the TCP SDKs as they stood before `bunqueue-client` 0.2.0 switched its
 default entry to the canonical `src/client/index.js` client. Default TypeScript
 (`bunqueue-client` 0.2.x, now 0.2.3) now re-exports the canonical client with
 full core TCP parity (see [Canonical client parity](client-runtime-parity.md)),
-whereas `bunqueue-client/legacy` (0.1.x) and the five non-TypeScript SDKs do
+whereas `bunqueue-client/legacy` (0.1.x) and the three non-TypeScript SDKs do
 not yet expose the complete core feature surface. “Full” below means that the
 typed SDK exposes the core behavior with the same selectors and queue scoping;
 “partial” means that a subset exists or an exposed option has different
 semantics. A hyphen (`-`) means there is no typed helper, even if an application
 could issue a raw protocol command itself.
 
-| Core surface | TypeScript (default 0.2.x) | TypeScript (legacy 0.1.x) | Python | PHP | Go | Rust | Elixir |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Producer, bulk add, job options | Full | Full | Full | Full | Full | Full | Full |
-| Worker delivery, leases, heartbeat, ACK/FAIL | Full | Full | Full | Full¹ | Full | Full | Full |
-| State queries and exhaustive pagination | Full | Partial² | Partial² | Partial² | Partial² | Partial² | Partial² |
-| Non-serialization `Job` operations | 32/32 | 13/32 | 13/32 | 4/32 | 4/32 | 3/32 | 2/32 |
-| Dedup owner lookup and key release | Full | Partial³ | Partial³ | - | - | - | - |
-| Dependency pagination/counts and waiting-children transition | Full | Partial | Partial | Partial | Partial | - | - |
-| Rate/concurrency mutation | Full | Full | Full | Partial⁴ | Partial⁴ | Partial⁴ | Full |
-| Rate/concurrency readback and max/TTL status | Full | - | - | - | - | - | - |
-| Rich DLQ entries, statistics, filtered retry | Full | - | - | - | - | - | - |
-| Bulk retry with state/count/timestamp selectors | Full | Partial⁵ | Partial⁵ | - | - | - | - |
-| Atomic flow tree and chain creation | Full | Full | Full | Full | Full | Full | Full |
-| Flow bulk, fan-in, and tree readback | Full | Full | Full | Read only | Read only | - | - |
-| Queue-scoped worker discovery | Full | Partial⁶ | Partial⁶ | Partial⁶ | Partial⁶ | - | - |
-| Scheduler CRUD and queue-scoped list | Full | Full | Full | Partial⁷ | Partial⁷ | Partial | Partial⁷ |
-| Stats, metrics, and webhooks | Full | Full | Full | Partial⁸ | Partial⁸ | - | - |
-| Queue groups and store-and-forward | Full | - | - | - | - | - | - |
-| Simple all-in-one mode | Full | Full | Full | - | - | - | - |
-| Workflow/saga engine | Bun-only | - | - | - | - | - | - |
-| Authentication, verified TLS, telemetry | Full | Full | Full | Full | Full | Full | Full |
-| Embedded SQLite, queue events, sandboxed workers | TCP `QueueEvents` + `SandboxedWorker` (embedded Bun-only) | Bun-only | Bun-only | Bun-only | Bun-only | Bun-only | Bun-only |
+| Core surface | TypeScript (default 0.2.x) | TypeScript (legacy 0.1.x) | Python | Go | Rust |
+| --- | --- | --- | --- | --- | --- |
+| Producer, bulk add, job options | Full | Full | Full | Full | Full |
+| Worker delivery, leases, heartbeat, ACK/FAIL | Full | Full | Full | Full | Full |
+| State queries and exhaustive pagination | Full | Partial¹ | Partial¹ | Partial¹ | Partial¹ |
+| Non-serialization `Job` operations | 32/32 | 15/32 | 13/32 | 4/32 | 3/32 |
+| Dedup owner lookup and key release | Full | Full | Partial² | - | - |
+| Dependency pagination/counts and waiting-children transition | Full | Partial | Partial | Partial | - |
+| Rate/concurrency mutation | Full | Full | Full | Partial³ | Partial³ |
+| Rate/concurrency readback and max/TTL status | Full | Full (`getQueueLimits`) | - | - | - |
+| Rich DLQ entries, statistics, filtered retry | Full | Partial (`getDlqStats`, `removeDlqJob`) | - | - | - |
+| Bulk retry with state/count/timestamp selectors | Full | Partial⁴ | Partial⁴ | - | - |
+| Atomic flow tree and chain creation | Full | Full | Full | Full | Full |
+| Flow bulk, fan-in, and tree readback | Full | Full | Full | Read only | - |
+| Queue-scoped worker discovery | Full | Partial⁵ | Partial⁵ | Partial⁵ | - |
+| Scheduler CRUD and queue-scoped list | Full | Full | Full | Partial⁶ | Partial |
+| Stats, metrics, Prometheus, dashboard, webhooks | Full (`BrokerAdmin`) | Full (`BrokerAdmin`) | Full | Partial⁷ | - |
+| Job groups / queue groups and store-and-forward | Full | Job groups (`QueueGroupsApi`, 13 ops) | - | - | - |
+| Simple all-in-one mode | Full | Full | Full | - | - |
+| Workflow/saga engine | Bun-only | - | - | - | - |
+| Authentication, verified TLS/mTLS/SNI, Unix sockets, telemetry | Full | Full | Full | Full | Full |
+| Embedded SQLite, queue events, sandboxed workers | TCP `QueueEvents` + `SandboxedWorker` (embedded Bun-only) | Bun-only | Bun-only | Bun-only | Bun-only |
 
-Audit notes (for `bunqueue-client/legacy` and the five non-TypeScript SDKs):
+Audit notes (for `bunqueue-client/legacy` and the three non-TypeScript SDKs):
 
-1. PHP intentionally processes sequentially; this is a worker model choice,
-   not a delivery-correctness gap (Python uses concurrent worker execution).
-2. Legacy TypeScript and the five non-TypeScript SDKs can request finite
-   offset/limit pages, but none mirrors the canonical client's exhaustive
-   `end=-1` contract: legacy TypeScript substitutes a 1,000-row cap, Python
-   converts it to a zero limit, and the other clients expose only a finite
-   limit. Applications must paginate explicitly.
-3. Legacy TypeScript and Python expose an owner lookup but route it through
-   `GetJobByCustomId`. Custom IDs and deduplication keys are separate indexes,
-   so this can return the wrong answer; neither exposes key release.
-4. PHP, Go, and Rust preserve rate duration/TTL but expose no global
+1. Legacy TypeScript supports arbitrary `start` offsets (`end = start + 1000`
+   fallback when `end < 0`), while the three non-TypeScript SDKs request finite
+   offset/limit pages; none mirrors the canonical client's unbounded `end=-1`
+   contract, so applications paginate explicitly.
+2. Python exposes an owner lookup routed through `GetJobByCustomId` without key
+   release. Legacy TypeScript now uses `GetDeduplicationJobId`,
+   `removeDeduplicationKey`, and `removeJobDeduplicationKey`.
+3. Go and Rust preserve rate duration/TTL but expose no global
    concurrency mutation helper.
-5. Failed-job count works. Completed retry drops `count`, neither client
-   exposes the terminal `timestamp` cutoff, and legacy TypeScript discards the
-   applied count from its return type.
-6. These SDKs decode `ListWorkers` but return the server-wide registry rather
+4. Failed-job count works. Legacy TypeScript forwards `count` on completed retry;
+   Python drops `count` on completed retry, and neither exposes the terminal
+   `timestamp` cutoff.
+5. These SDKs decode `ListWorkers` but return the server-wide registry rather
    than filtering it to `queue.name`; their count helpers are global too.
-7. PHP, Go, and Elixir return every server scheduler from `CronList`, not just
+6. Go returns every server scheduler from `CronList`, not just
    the current queue. Rust has create/get/remove but no list helper and lacks
    some scheduler flags.
-8. PHP and Go expose stats and webhooks but not metrics; Rust and Elixir expose
+7. Go exposes stats and webhooks but not metrics; Rust exposes
    none of the three typed surfaces.
 
 The full 32-method Bun `Job` denominator excludes `toJSON` and `asJSON`.
 Default TypeScript (0.2.x) re-exports the full canonical `Job` surface; legacy
 TypeScript and Python cover progress, logging, state, remove/retry, child values,
 data/priority/delay mutation, promote, lock extension, delayed transition, and
-discard. PHP/Go cover progress, logging, state, and lock extension; Rust covers
-progress, logging, and lock extension; Elixir covers progress and logging.
+discard. Go covers progress, logging, state, and lock extension; Rust covers
+progress, logging, and lock extension.
 
 As a secondary transport diagnostic during the 2026-08-01 snapshot, the broker
 command union contained 89 literal commands (the current `Command` union in
 `src/domain/types/commands/union.ts` contains 107 literal commands). At that
 snapshot the production source trees referenced 74 in legacy TypeScript, 74 in
-Python, 56 in PHP, 56 in Go, 44 in Rust, and 51 in Elixir. These are **not
+Python, 56 in Go, and 44 in Rust. These are **not
 parity percentages**: the union includes dashboard, maintenance, and alternate
 primitive commands, while one higher-level feature can compose several
 commands. The method/semantics matrix above is the authoritative audit.
 
 The TypeScript and Python duration gap found by this audit is closed by a
 real-broker regression that reads the applied window through `GetQueueLimits`.
-The Elixir `deduplication` gap is closed too: its `id` now becomes `uniqueKey`
-and only `ttl`/`extend`/`replace` travel as `dedup`, proven against a real
-broker by `sdk/elixir/test/deduplication_options_test.exs`.
 The remaining gaps require separate per-SDK TDD changes and the mandatory
 `bun run test:sandbox:sdk` gate.
 
-WebAssembly is not treated as a seventh runtime yet. Browser WASM has no
+WebAssembly is not treated as a fifth runtime yet. Browser WASM has no
 portable raw-TCP primitive, while WASI socket and TLS support depends on the
 host. A future WASM client must either target an authenticated HTTP/WebSocket
 bridge or a capability-enabled WASI host and pass the same conformance and
@@ -223,8 +221,7 @@ thread instead freed the descriptor while OpenSSL could still write a TLS alert
 through it, into whatever socket or file reused the number.
 
 The other SDKs never close a socket while another thread is blocked reading it.
-Rust and Go read and close under the connection mutex, an Elixir connection is
-one process that owns its socket, and PHP is single-threaded. TypeScript has no
+Rust and Go read and close under the connection mutex. TypeScript has no
 blocked reader: its socket is event-driven and closed with `socket.destroy()`.
 
 ## Saturated worker wake-up
@@ -245,13 +242,10 @@ median TypeScript Worker phase fell from 8,164.67 ms to 4,219.41 ms (-48.3%;
 0.73 s to 0.65 s for TypeScript and from 1.44 s to 1.09 s for Python.
 
 Equivalent candidates were rejected when the same A/B did not justify a code
-change: the Go wake signal made its Worker phase 3.1% slower; suppressing Rust's
-per-job heartbeat thread changed Worker time by only -0.4%; and caching Elixir
-worker registration saved only 0.7% while increasing retired instructions.
-PHP's sampled profile was dominated by socket polling and exposed no
-application self-time hotspot. These clients therefore retain their existing
-lifecycle behavior until a separately measured optimization clears the same
-bar.
+change: the Go wake signal made its Worker phase 3.1% slower, and suppressing
+Rust's per-job heartbeat thread changed Worker time by only -0.4%. These clients
+therefore retain their existing lifecycle behavior until a separately measured
+optimization clears the same bar.
 
 ## Duration validation
 
@@ -265,7 +259,7 @@ Each SDK keeps every value its previous release handled as intended. It
 rejects or normalizes only values that release turned into a hot loop, a
 ~1 ms timer or lease, a hang, a crash, a request the broker always refused,
 or an integer wrap. The previous releases differ, so the per-SDK results for
-`null`/`None`/`nil`, non-numbers and fractions differ on purpose.
+`null`/`None`, non-numbers and fractions differ on purpose.
 
 ### The four SDK clamps
 
@@ -291,30 +285,6 @@ Per SDK:
     second.
   - A bool poll timeout raises `TypeError`; 0.2.0 sent it and the broker
     refused it. Any other non-number raises `TypeError` naming the option.
-- PHP (`src/OptionGuard.php`) keeps every working 0.2.0 setting. None of the
-  four throws, and an omitted or `null` key means the default:
-  - `batchSize`: an int is clamped. Any other value, a float or a string
-    included, means 10.
-  - `pollTimeoutMs`: an int, a float or a numeric string such as `'5000'` is
-    clamped before the int cast, and `NAN` means 5000. Any other value means
-    0, a non-blocking pull.
-  - `heartbeatIntervalS` is converted with `(float)`: `'10'` is 10 s, and
-    `false` disables heartbeats.
-  - `waitForJob()` takes `int|float|null`: `null` or `NAN` means 30000, and
-    `INF` holds for 600000.
-  - The poll timeout and the wait truncate a fraction after clamping.
-- Elixir (`Worker.new/3`, `Queue.wait_for_job/2,3`) is compatible with
-  0.1.1. BEAM floats cannot be NaN or Infinity.
-  - `nil` and non-numbers mean `batch_size` 1, `poll_timeout` 0, a
-    `wait_for_job` 0 ms hold, and disabled heartbeats for `nil`, `false` or
-    another atom.
-  - Only `heartbeat_interval: true` or another non-atom non-number raises
-    `ArgumentError`.
-  - Fractions of the heartbeat interval, poll timeout and wait are truncated,
-    but a non-integer `batch_size` is 1, as in 0.1.1. A positive heartbeat
-    interval is at least 1 ms.
-  - An omitted `batch_size` follows `concurrency`, and an omitted wait
-    (`wait_for_job/2`) is 30000.
 - The legacy TypeScript entry (`sdk/typescript/src/sdk-clamps.ts`) keeps
   every working 0.2.2 result:
   - An omitted or `null` value means the default, except a `null` ttl, which
@@ -335,7 +305,6 @@ Per SDK:
 The runtime caps on a positive heartbeat interval are:
 
 - Go: [1 ms, maximum `time.Duration`];
-- Elixir: [1, 2^32 - 1] ms;
 - Python: `threading.TIMEOUT_MAX`.
 
 Without these caps the value would panic, crash a timer process, or become a
@@ -354,17 +323,12 @@ accept a value the main client (`src/shared/durations.ts`) rejects.
   - 50 ms, the default `drainDelay`, after an empty non-blocking pull
     (timeout 0).
 
-  One-shot APIs (`run_once`, `runOnce`) return at once.
+  One-shot APIs (`run_once`) return at once.
 - The lock TTL is at least 1 ms, because a lease of 0 or less is already
   expired when it is granted:
   - Python takes a finite number >= 1, capped at 2^53 - 1, or `None`. `None`
     sends `lockTtl: null`, and the broker leases for its 30000 ms default.
     NaN, infinity, a value below 1, a bool or a string raises at construction.
-  - PHP takes an int >= 1 and throws `\InvalidArgumentException` for any
-    other value. An omitted or `null` key means 30000.
-  - Elixir: `nil` means 30000, a positive float is rounded up, and a value
-    above 2^53 - 1 is capped. Zero, negative and non-number values raise
-    `ArgumentError` before any worker process starts.
   - Go and Rust, whose constructors are infallible and already default zero
     values, use 30000 for zero or less.
 - Connect and command timeouts are positive:
@@ -373,22 +337,8 @@ accept a value the main client (`src/shared/durations.ts`) rejects.
     non-number). `True` still means 1 s. `command_timeout=None` or
     `math.inf` means no client deadline, and `connect_timeout=None` keeps
     0.2.0's blocking connect, with no client deadline.
-  - PHP throws `\InvalidArgumentException` on construction for a zero,
-    negative, non-finite or non-number timeout. An omitted or `null` one
-    means the default.
   - Go treats a value of zero or less as the default.
   - Rust returns `Error::Connection` before any socket opens.
-  - Elixir: a configured timeout below 1 ms, or a non-number, falls back to
-    the 30 s default. A per-call timeout of at least 0 but below 1 ms, `nil`
-    or `false` uses the connection's timeout, and a negative or non-number
-    one the 30 s default. Both cap at 2^32 - 1 - 2000 ms.
-  - PHP caps at 2,147,482 s (about 24.85 days). Above that, `php_tvtoto()`
-    turns a stream timeout into an infinite poll, and beyond `PHP_INT_MAX` the
-    `(int)` cast wraps.
-- Elixir's `Worker.stop/1` always returns. The lifecycle barrier monitors every
-  admitted run and every stopper. A run whose process dies without leaving
-  (a linked crash) is released by its `:DOWN`, while a live run is still
-  waited for. If the stop owner dies, a waiting stopper takes over.
 - Go's `Stop` interrupts every pull-loop wait: the empty-pull pause, the error
   backoff and the busy-slot wait each select on a per-`Run` stop channel.
   `Run` used to wait them out, measured at 47 ms in an empty-pull pause and
@@ -418,39 +368,22 @@ accept a value the main client (`src/shared/durations.ts`) rejects.
 
 The regressions that motivated these rules were measured before the fix:
 
-- At poll timeout 0, Python, Go, Rust and PHP sent about 10,000 PULLB per
+- At poll timeout 0, Python, Go, and Rust sent about 10,000 PULLB per
   second until the broker's anti-abuse rate limit cut them off; the legacy
-  TypeScript entry sent 8,244 and Elixir 5,000. Each fixed SDK now sends
-  about 20.
+  TypeScript entry sent 8,244. Each fixed SDK now sends about 20.
 - At a 1 ms poll timeout, the SDKs sent 324 to 734 PULLB per second. They
   now send 65 to 77, within the 10 ms rule's bound of about 90.
 - The four rule-4 options:
   - Python sent a NaN or negative poll timeout to the broker, which rejected
     the PULLB and shut the worker down. A `None` batch size or wait raised,
     and a `None` heartbeat killed the loop with `TypeError`.
-  - PHP's int cast turned a `NAN` or `INF` poll timeout into 0 and wrapped a
-    float beyond the int range (`1e19` became 0, `2^64 + 8192` became 8192).
-    A `null` or non-finite `waitForJob` ttl threw PHP's own `TypeError`.
-  - Elixir silently disabled heartbeats the caller asked for (`true`, a
-    string); it now raises `ArgumentError`. Its other `nil` and non-number
-    mappings are kept for 0.1.1 compatibility: 0, 1, disabled heartbeats,
-    and a 0 ms wait.
-- Elixir turned `nil`, every float, and zero, negative or non-number
-  `lock_ttl` values into a 1 ms lease that expired mid-job. Python, PHP, Go
-  and Rust sent a lock TTL below 1 to the broker as given.
+- Python, Go, and Rust sent a lock TTL below 1 to the broker as given.
 - A Python priority-aging interval of NaN ran about 27,000 aging ticks per
   second.
 - Python raised `OverflowError` after about 1,025 failed reconnects, and a
   transient broker refusal (the rate limit, a lock timeout,
   `Internal server error`) ended its Worker loop for good.
 - Go panicked on sub-nanosecond heartbeat intervals.
-- Elixir truncated a heartbeat interval below 1 ms to 0, a `JobHeartbeatB`
-  loop per job, and raised `:timeout_value` for heartbeat intervals and
-  timeouts above 2^32 - 1 ms.
-- A NaN or infinite `commandTimeout` made PHP busy-spin socket reads. A finite
-  one above `PHP_INT_MAX` seconds wrapped in the `(int)` cast: `1e300`
-  busy-spun, `1e19` never timed out, and `2^64 + 8192` timed out after 8192 s.
-- A linked crash in a handler could leave Elixir's `stop/1` waiting forever.
 
 Each SDK covers these cases in its native suite:
 
@@ -460,12 +393,6 @@ Each SDK covers these cases in its native suite:
   `sdk/python/tests/test_compat_*.py`
 - Go: `sdk/go/duration_validation_test.go` and `sdk/go/stop_latency_test.go`
 - Rust: `sdk/rust/tests/duration_validation.rs`
-- PHP: `sdk/php/tests/e2e-durations.php`, `sdk/php/tests/e2e-clamps.php` and
-  `sdk/php/tests/e2e-compat.php`
-- Elixir: `sdk/elixir/test/duration_validation_test.exs`,
-  `sdk/elixir/test/option_clamps_test.exs`,
-  `sdk/elixir/test/option_compat_test.exs` and
-  `sdk/elixir/test/worker_stop_test.exs`
 - TypeScript legacy entry: `sdk/typescript/tests/legacy-*-durations.test.ts`,
   `sdk/typescript/tests/legacy-compat-*.test.ts`,
   `sdk/typescript/tests/e2e-durations.ts` and
@@ -506,13 +433,12 @@ accounting, result cross-talk, and lease regressions beyond command-level
 conformance. Every language now has deterministic generated-payload corpora,
 concurrent custom-id idempotency and single-lease races across independent
 live connections, malformed-input recovery, and a bounded producer spike. Go
-adds the native race detector plus a first-class fuzz target. Rust and Elixir
-use hard broker termination to prove durable jobs remain visible through
-restart; the TypeScript, Python, PHP, and Go suites retain their equivalent
-restart coverage.
+adds the native race detector plus a first-class fuzz target. Rust uses hard
+broker termination to prove durable jobs remain visible through restart; the
+TypeScript, Python, and Go suites retain their equivalent restart coverage.
 
 Each SDK additionally runs native property-based tests over its pure flow
-planner. TypeScript uses fast-check; Python, PHP, Go, Rust, and Elixir use their
+planner. TypeScript uses fast-check; Python, Go, and Rust use their
 ecosystem equivalents so generated values and shrinking integrate with the
 native runner. Shared invariants cover conservation, unique IDs, reciprocal
 edges, acyclicity, ordering semantics, reserved metadata, option preservation,
@@ -525,8 +451,7 @@ to the planner and its properties. Surviving mutations are either killed with a 
 or documented as equivalent; mutation is not placed inside the ordinary
 test-driven edit loop or the offline release sandbox. The workflow may make a
 ratchet stricter than the tool configuration, but it may not override it with a
-lower value; in particular, PHP's Infection gate enforces the checked-in 99%
-MSI and covered-MSI floor.
+lower value.
 
 A mutation job must provision every toolchain its SDK suite spawns, not only
 the mutation engine. The Go campaign gathers baseline coverage by running
@@ -544,7 +469,7 @@ GHSA-7p8r-x3mc-p8w7), and neither package was ever reachable from the
 published client. Pinning overrides for a development-only mutation engine
 traded recurring audit noise for no user-visible safety, so the engine was
 removed instead. The TypeScript planners keep their generated-property coverage
-via fast-check in `bun run test:property`, and the other five SDKs still mutate
+via fast-check in `bun run test:property`, and the other three SDKs still mutate
 the same planner and snapshot-validator surface.
 
 The manual TypeScript SDK publisher accepts only the current `origin/main`
@@ -568,7 +493,7 @@ repeatedly adding, querying, and resetting configurable batches. Weekly CI runs
 these profiles for 15 minutes, runs the compatibility matrix, and checks live
 dependency advisories. The normal sandbox remains bounded and reproducible.
 
-`bun run test:sandbox:sdk` is the authoritative gate. It builds six pinned
+`bun run test:sandbox:sdk` is the authoritative gate. It builds four pinned
 toolchain images and runs format/static checks, package-manifest builds, native
 tests, and conformance in parallel. Suite containers and one disposable
 PostgreSQL 18.6 container share a dedicated Docker-internal network with no
@@ -586,7 +511,7 @@ Any change below `sdk/` must pass this gate in addition to the core
 `bun run test:sandbox` gate.
 
 The GitHub release graph calls `.github/workflows/sdk.yml` as a reusable
-workflow. Its six language jobs converge on `sdk-gate`; the root `quality-gate`
+workflow. Its four language jobs converge on `sdk-gate`; the root `quality-gate`
 requires that result together with every core/docs suite, and all binary,
 container, GitHub-release, and npm publication paths are downstream. The SDK
 workflow has no separate push trigger, avoiding a race where publishing could

@@ -51,6 +51,8 @@ Object.defineProperty(filterClientClosedRejection, FILTER_BRAND, { value: true }
 
 /** Install the process filter for synthetic close rejections if none is active. */
 export function installClientClosedFilter(): void {
-  if (process.listeners('unhandledRejection').some(isClientClosedFilter)) return;
-  process.on('unhandledRejection', filterClientClosedRejection);
+  const proc = globalThis.process;
+  if (typeof proc?.listeners !== 'function' || typeof proc?.on !== 'function') return;
+  if (proc.listeners('unhandledRejection').some(isClientClosedFilter)) return;
+  proc.on('unhandledRejection', filterClientClosedRejection);
 }

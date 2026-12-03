@@ -33,8 +33,6 @@ export const queryMethods = {
       const response = await this.call<JobResponse>({ cmd: 'GetJob', id });
       return response.job ? new Job<T>(response.job, this.connection) : null;
     } catch (err) {
-      // Only the server's 'Job not found' maps to null; connection loss,
-      // timeouts and other server errors must surface.
       if (err instanceof CommandError && /not found/i.test(err.message)) return null;
       throw err;
     }
@@ -52,31 +50,39 @@ export const queryMethods = {
 
   /** BullMQ v5: resolve the job id registered under a deduplication id. */
   async getDeduplicationJobId(this: Ctx, deduplicationId: string): Promise<string | null> {
+    const response = await this.call<DataResponse<{ jobId?: string | null }>>({
+      cmd: 'GetDeduplicationJobId',
+      queue: this.name,
+      deduplicationId,
+    });
+    const dedupJobId =
+      response.data?.jobId ?? (response.jobId as string | null | undefined) ?? null;
+    if (dedupJobId !== null) return String(dedupJobId);
+    // Preserve customId fallback for callers that registered via jobId.
     const job = await this.getJobByCustomId(deduplicationId);
-    return job ? job.id : null;
+    return job && job.queue === this.name ? job.id : null;
   },
 
   async getJobs<T = unknown>(
     this: Ctx,
-    opts: { state?: string | string[]; start?: number; end?: number } = {}
+    opts: { state?: string | string[]; start?: number; end?: number; asc?: boolean } = {}
   ): Promise<Job<T>[]> {
-    const start = opts.start ?? 0;
-    const end = opts.end !== undefined && opts.end >= 0 ? opts.end : 1000;
+    const start = Math.max(0, opts.start ?? 0);
+    const limit = opts.end === undefined || opts.end < 0 ? 1000 : Math.max(0, opts.end - start);
     const response = await this.call<JobsResponse>(
       compact({
         cmd: 'GetJobs',
         queue: this.name,
         state: opts.state,
         offset: start,
-        limit: end - start,
+        limit,
+        asc: opts.asc,
       }) as { cmd: string }
     );
     return (response.jobs ?? []).map((raw) => new Job<T>(raw, this.connection));
   },
 
   getWaiting<T = unknown>(this: Ctx, start?: number, end?: number): Promise<Job<T>[]> {
-    // Only the 'waiting' bucket — prioritized jobs live in a separate bucket
-    // (getPrioritized), matching BullMQ and the Python SDK / reference client.
     return this.getJobs({ state: 'waiting', start, end });
   },
 
@@ -140,14 +146,10 @@ export const queryMethods = {
 
   /**
    * Block until the job completes; returns its result.
-   * The server's WaitJob waiter resolves only on completion, replying
-   * `{ok:true, completed:false}` (no result) otherwise — so returning undefined
-   * would be indistinguishable from a genuine undefined result. On
-   * non-completion we probe the state: a `failed` job throws CommandError (it
-   * will not complete), everything else throws CommandTimeoutError.
+   * On non-completion we probe the state: `completed` fetches the result,
+   * `failed` or `unknown` throws CommandError, anything else throws CommandTimeoutError.
    */
   async waitForJob<R = unknown>(this: Ctx, id: string, ttlMs?: number): Promise<R> {
-    // The server validates 0 <= timeout <= 600000: clamp instead of erroring (NaN: default).
     const ttl = waitJobTtl(ttlMs);
     const response = await this.call<WaitJobResponse<R>>(
       { cmd: 'WaitJob', id, timeout: ttl },
@@ -160,7 +162,9 @@ export const queryMethods = {
       } catch {
         /* ignore probe failure; fall through to timeout */
       }
+      if (state === 'completed') return this.getResult<R>(id);
       if (state === 'failed') throw new CommandError(`job ${id} failed before completion`);
+      if (state === 'unknown') throw new CommandError(`job ${id} does not exist`);
       throw new CommandTimeoutError(`waitUntilFinished timed out after ${ttl}ms`);
     }
     return response.result as R;

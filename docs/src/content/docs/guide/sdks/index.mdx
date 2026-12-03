@@ -1,6 +1,6 @@
 ---
-title: 'Client SDKs: TypeScript, Python, PHP, Go, Rust & Elixir'
-description: 'Six official polyglot SDKs for Bun, Node.js, Deno, Cloudflare Workers, Python, PHP, Go, Rust, and Elixir over bunqueue TCP protocol v3.'
+title: 'Client SDKs: TypeScript, Python, Go & Rust'
+description: 'Four official polyglot SDKs for Bun, Node.js, Deno, Cloudflare Workers, Python, Go, and Rust over bunqueue TCP protocol v3.'
 head:
   - tag: meta
     attrs:
@@ -20,8 +20,8 @@ import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
 
 <TldrCard
   items={[
-    'Six official SDKs speaking versioned binary MessagePack TCP protocol v3 (port 6789) with native TLS and token auth.',
-    'Produce from Node.js, Deno, Cloudflare Workers, PHP, or Go and process in Python, Rust, Elixir, or Bun against the same queue.',
+    'Four official SDKs speaking versioned binary MessagePack TCP protocol v3 (port 6789) with native TLS and token auth.',
+    'Produce from Node.js, Deno, Cloudflare Workers, or Go and process in Python, Rust, or Bun against the same queue.',
     'Every SDK passes all 18 protocol conformance checks against both SQLite and PostgreSQL 19.0 in CI.',
     'Need embedded zero-server storage inside a single Bun process? Use the core bunqueue package (see Quick Start).',
   ]}
@@ -31,7 +31,7 @@ import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
 
 <ArchDiagram
   eyebrow="wire architecture"
-  title="Six language SDKs sharing one binary TCP wire protocol"
+  title="Four language SDKs sharing one binary TCP wire protocol"
   caption="Every frame uses a 4-byte big-endian length prefix + MessagePack map, pipelined via reqId with Auth guaranteed first on reconnect."
   connectors={['4-byte MsgPack TCP :6789 + TLS', 'Authoritative storage']}
   zones={[
@@ -41,8 +41,8 @@ import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
       tone: 'indigo',
       nodes: [
         { title: 'TypeScript', badge: 'Node · Deno · Bun · CF', sub: 'bunqueue-client (canonical API)', tone: 'pink' },
-        { title: 'Python & PHP', badge: 'PyPI · Packagist', sub: 'bunqueue-client · bunqueue/client' },
-        { title: 'Go, Rust & Elixir', badge: 'go · crates · OTP', sub: 'Native concurrent workers & rustls/:ssl' },
+        { title: 'Python', badge: 'PyPI', sub: 'bunqueue-client (threaded + Simple Mode)' },
+        { title: 'Go & Rust', badge: 'go · crates.io', sub: 'Native concurrent workers & TLS/rustls' },
       ],
     },
     {
@@ -71,13 +71,11 @@ import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
 | --- | --- | --- | --- | --- | --- |
 | **TypeScript** (Bun, Node 20+, Deno 2+, CF Workers) | `npm i bunqueue-client` | Async concurrent + pool | Yes | Tree, chain, fan-in | [TypeScript SDK ->](/guide/sdks/typescript/) |
 | **Python** (3.10+) | `pip install bunqueue-client` | Threaded concurrent + `ack_batch` | Yes | Tree, chain, fan-in | [Python SDK ->](/guide/sdks/python/) |
-| **PHP** (8.1+) | `composer require bunqueue/client` | Sequential (`run` / `runOnce`) | No | Tree, chain | [PHP SDK ->](/guide/sdks/php/) |
 | **Go** (1.26.5+) | `go get github.com/egeominotti/bunqueue/sdk/go` | Goroutine pool | No | Tree, chain | [Go SDK ->](/guide/sdks/go/) |
 | **Rust** (1.85+) | `cargo add bunqueue-client` | Bounded thread pool | No | Tree, chain | [Rust SDK ->](/guide/sdks/rust/) |
-| **Elixir** (1.15+) | `bunqueue_client` (path / Hex upcoming) | OTP GenServer + concurrency | No | Tree, chain | [Elixir SDK ->](/guide/sdks/elixir/) |
 
 <Aside type="caution" title="Minimum SDK versions (Protocol v3)">
-  Against bunqueue server 2.8.57+, use at least `0.2.0` for TypeScript, Python, PHP, Go, and Rust (and `main` / post-0.1.1 for Elixir). Protocol v3 carries `job.name` separately from `job.data` (`separate-job-name`) and submits flows atomically via `PUSHF`.
+  Against bunqueue server 2.8.57+, use at least `0.2.0` for TypeScript, Python, Go, and Rust. Protocol v3 carries `job.name` separately from `job.data` (`separate-job-name`) and submits flows atomically via `PUSHF`.
 </Aside>
 
 ## Start the server
@@ -96,12 +94,12 @@ See [Running the Server](/guide/server/) and [Deployment Guide](/guide/deploymen
 
 ## Connection options
 
-Every SDK defaults to `localhost:6789` (`127.0.0.1:6789` in Elixir), enforces TLS certificate verification by default, and guarantees `Auth` is sent first on every connect and reconnect.
+Every SDK defaults to `localhost:6789`, enforces TLS certificate verification by default, and guarantees `Auth` is sent first on every connect and reconnect.
 
 | Behavior | Cross-SDK guarantee |
 | --- | --- |
 | **Lazy reconnect** | Lost sockets reconnect on the next command; workers re-register after each socket generation. |
-| **Auth ordering** | No command can race ahead of `Auth` after reconnect in any of the six SDKs. |
+| **Auth ordering** | No command can race ahead of `Auth` after reconnect in any of the four SDKs. |
 | **Timeout teardown** | Ambiguous framing state discards the socket instead of desynchronizing responses. |
 | **Framing & size caps** | 64 MiB max frame; 10 MiB JSON string cap on new job admissions. |
 | **Numeric precision** | Integers outside int32 serialize as IEEE 754 float64 (exact up to `2^53`). Pass 64-bit snowflake IDs as strings. |
@@ -110,7 +108,7 @@ See each language guide for exact constructor options, timeouts, and TLS paramet
 
 ## Job options
 
-Every SDK forwards the same server-validated job options using idiomatic naming (camelCase in TypeScript/PHP/Go, snake_case in Python/Rust, keyword/map in Elixir):
+Every SDK forwards the same server-validated job options using idiomatic naming (camelCase in TypeScript and Go, snake_case in Python and Rust):
 
 | Option | Type | Default | Notes |
 | --- | --- | --- | --- |
@@ -131,36 +129,36 @@ Every SDK forwards the same server-validated job options using idiomatic naming 
 
 ## Worker options
 
-Canonical TypeScript (`bunqueue-client`) shares the exact Bun `Worker` option set ([Worker Options](/guide/worker/#worker-options)). The other five SDKs expose these defaults:
+Canonical TypeScript (`bunqueue-client`) shares the exact Bun `Worker` option set ([Worker Options](/guide/worker/#worker-options)). The other three SDKs expose these defaults:
 
-| Option | Defaults across Python / PHP / Go / Rust / Elixir | Notes |
+| Option | Defaults across Python / Go / Rust | Notes |
 | --- | --- | --- |
-| `concurrency` | `4` (Python, Go, Rust), `1` (Elixir), sequential (PHP) | Parallel jobs per worker process |
-| `batchSize` | `10` (Python, PHP, Go, Rust), equals `concurrency` (Elixir) | Jobs fetched per `PULLB` (capped at `1000` and free slots) |
-| `pollTimeout` | `5000` ms (`1000` ms Elixir) | Server-side long-poll wait (max `30000` ms) |
-| `lockTtl` | `30000` ms | Lease TTL renewed automatically via heartbeats (PHP calls `$job->extendLock()` for long jobs) |
-| `heartbeatInterval` | `10` s (`10000` ms Elixir; Go opt-in/off by default) | Renews worker registration and active job leases |
+| `concurrency` | `4` (Python, Go, Rust) | Parallel jobs per worker process |
+| `batchSize` | `10` (Python, Go, Rust) | Jobs fetched per `PULLB` (capped at `1000` and free slots) |
+| `pollTimeout` | `5000` ms | Server-side long-poll wait (max `30000` ms) |
+| `lockTtl` | `30000` ms | Lease TTL renewed automatically via heartbeats |
+| `heartbeatInterval` | `10` s (Go opt-in/off by default) | Renews worker registration and active job leases |
 
 ## Worker events
 
-- **TypeScript, Python, PHP, and Go** expose `worker.on('completed' | 'failed' | 'error', ...)` listeners. In TypeScript, always attach an `'error'` listener (Node `EventEmitter` throws on unhandled `'error'`).
-- **Rust and Elixir** handle per-job outcomes directly in the processor return value and expose transport/command telemetry callbacks (`telemetry` / `event_handler`).
-- **Broker-authoritative completion:** Across all six SDKs, if a job timeout or retired lease finalizes a job before the worker's ACK arrives, the `already-finalized` response settles quietly without emitting contradictory `completed`/`failed` events.
+- **TypeScript, Python, and Go** expose `worker.on('completed' | 'failed' | 'error', ...)` listeners. In TypeScript, always attach an `'error'` listener (Node `EventEmitter` throws on unhandled `'error'`).
+- **Rust** handles per-job outcomes directly in the processor return value and exposes a transport/command telemetry callback (`telemetry`).
+- **Broker-authoritative completion:** Across all four SDKs, if a job timeout or retired lease finalizes a job before the worker's ACK arrives, the `already-finalized` response settles quietly without emitting contradictory `completed`/`failed` events.
 
 ## Flows
 
-All six SDKs compile parent/child trees (`add`) and sequential pipelines (`addChain` / `add_chain`) locally and transmit one atomic `PUSHF` command so either the entire graph commits or nothing does. Fan-in (`addBulkThen` / `add_bulk_then`) is available in TypeScript and Python. See the [Flow Producer Guide](/guide/flow/) and each language guide for examples.
+All four SDKs compile parent/child trees (`add`) and sequential pipelines (`addChain` / `add_chain`) locally and transmit one atomic `PUSHF` command so either the entire graph commits or nothing does. Fan-in (`addBulkThen` / `add_bulk_then`) is available in TypeScript and Python. See the [Flow Producer Guide](/guide/flow/) and each language guide for examples.
 
 ## Feature parity overview
 
-| Capability | TypeScript | Python | PHP | Go | Rust | Elixir |
-| --- | --- | --- | --- | --- | --- | --- |
-| Queue + Worker + Auth + TLS | Full | Full | Full (sequential) | Full | Full | Full |
-| Job handle methods | Full (32) | 13 | 4 | 4 | 3 | 2 |
-| Flows (`PUSHF` + readback) | Full | Full | Read only | Read only | Create only | Create only |
-| QueueGroup & `forward()` | Full | - | - | - | - | - |
-| Simple Mode (`Bunqueue`) | Full | Full | - | - | - | - |
-| Opt-in SDK telemetry | Worker/QueueEvents | `on_telemetry` | `onEvent` | `OnEvent` | `telemetry` | `event_handler` |
+| Capability | TypeScript | Python | Go | Rust |
+| --- | --- | --- | --- | --- |
+| Queue + Worker + Auth + TLS | Full | Full | Full | Full |
+| Job handle methods | Full (32) | 13 | 4 | 3 |
+| Flows (`PUSHF` + readback) | Full | Full | Read only | Create only |
+| QueueGroup & `forward()` | Full | - | - | - |
+| Simple Mode (`Bunqueue`) | Full | Full | - | - |
+| Opt-in SDK telemetry | Worker/QueueEvents | `on_telemetry` | `OnEvent` | `telemetry` |
 
 ## Write your own client
 

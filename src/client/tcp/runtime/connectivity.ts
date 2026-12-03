@@ -34,6 +34,9 @@ export abstract class TcpClientConnectivity extends TcpClientState {
       if (generation === this.generation) {
         this.connecting = false;
         const failure = error instanceof Error ? error : new Error(String(error));
+        if (failure.message === 'Authentication failed') {
+          this.commands.rejectAll(failure);
+        }
         for (const rejectWaiter of [...this.connectWaiters]) rejectWaiter(failure);
         this.connectWaiters.clear();
         if (this.reconnect.canReconnect()) {
@@ -70,11 +73,13 @@ export abstract class TcpClientConnectivity extends TcpClientState {
   private async doConnect(generation: number): Promise<void> {
     // Events of a socket whose generation was retired never reach the client: a late
     // close cannot tear down a newer connection, nor late data answer its commands.
-    const current = () => generation === this.generation;
+    let released = false;
+    const current = () => generation === this.generation && !released;
     const { socket } = await createConnection(
       {
         host: this.options.host,
         port: this.options.port,
+        socketPath: this.options.socketPath || undefined,
         tls: this.options.tls,
       },
       this.options.connectTimeout,
@@ -98,8 +103,10 @@ export abstract class TcpClientConnectivity extends TcpClientState {
       try {
         await this.authenticate();
       } catch (error) {
+        const stillCurrent = current();
+        released = true;
         this.release(socket);
-        throw current() ? error : this.retiredError();
+        throw stillCurrent ? error : this.retiredError();
       }
       if (!current()) this.abandon(socket);
     }

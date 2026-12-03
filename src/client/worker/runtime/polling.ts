@@ -70,10 +70,31 @@ export abstract class WorkerPolling<T = unknown, R = unknown> extends WorkerBuff
           this.schedulePoll(10);
           return;
         }
-        this.rateLimitWaitSlots = 1;
-        if (!this.startJob(item)) {
-          this.requeueItem(item);
-          this.scheduleRateLimitPoll();
+        // Drain ready buffered jobs up to concurrency in one tick instead of
+        // paying one setImmediate event-loop turn per buffered job.
+        while (this.running && !this._closing && this.activeJobs < this.opts.concurrency) {
+          if (!item) {
+            item = this.getNextEligibleJob();
+            if (!item) break;
+          }
+          this.rateLimitWaitSlots = 1;
+          const beforeActive = this.activeJobs;
+          if (!this.startJob(item)) {
+            this.requeueItem(item);
+            this.scheduleRateLimitPoll();
+            return;
+          }
+          item = null;
+          // Native batch mode may hold items while refilling to minSize.
+          if (this.activeJobs === beforeActive) {
+            if (this.opts.batch) return;
+            continue;
+          }
+        }
+        if (this.activeJobs >= this.opts.concurrency) {
+          this.schedulePoll(10);
+        } else if (this.running && !this._closing) {
+          this.scheduleProcessing();
         }
       } else {
         const hasBuffered = this.pendingJobsHead < this.pendingJobs.length;

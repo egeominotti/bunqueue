@@ -27,7 +27,7 @@ async function seedDlq(
   count: number
 ): Promise<Queue<unknown>> {
   const queue = active.queue(label);
-  active.worker(queue.name, async () => {
+  const worker = active.worker(queue.name, async () => {
     throw new Error('boom');
   });
   for (let i = 0; i < count; i++) {
@@ -38,6 +38,8 @@ async function seedDlq(
     `${count} DLQ entries`,
     30_000
   );
+  // Stop the seeding worker so retried DLQ jobs are not immediately re-failed back into DLQ.
+  await worker.close(true);
   return queue as Queue<unknown>;
 }
 

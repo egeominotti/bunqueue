@@ -62,8 +62,5 @@ describe('Queue guide snippets', () => {
     expect(source).toContain('removeDeduplicationKey');
     expect(source).not.toContain('Deduplication ids are stored as custom ids on the broker.');
     expect(source).toContain('## Custom ID limits');
-
-    const elixirSdk = readFileSync(join(DOCS_ROOT, 'sdks/elixir.mdx'), 'utf8');
-    expect(elixirSdk).toContain('deduplication:');
   });
 });

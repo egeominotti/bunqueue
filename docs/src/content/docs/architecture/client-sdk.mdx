@@ -108,7 +108,7 @@ In TCP mode, concurrent `queue.add()` calls are coalesced automatically into a s
 
 ### Atomic Flow Admission (`FlowProducer`)
 
-`FlowProducer` validates and commits the entire dependency tree in a single `PUSHF` command across both embedded and TCP modes (and across all six official external SDKs). SQLite commits all rows in one transaction under shard locks before waking workers; PostgreSQL commits the graph and edges in one database transaction. Legacy `PUSH` + `UpdateParent` calls remain compatible as child-only back-patches.
+`FlowProducer` validates and commits the entire dependency tree in a single `PUSHF` command across both embedded and TCP modes (and across all four official external SDKs). SQLite commits all rows in one transaction under shard locks before waking workers; PostgreSQL commits the graph and edges in one database transaction. Legacy `PUSH` + `UpdateParent` calls remain compatible as child-only back-patches.
 
 ## Graceful Shutdown (`worker.close()`)
 

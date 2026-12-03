@@ -1,10 +1,10 @@
 /**
  * Bunqueue Simple Mode — DLQ and rate limit helpers.
- * Port of src/client/bunqueue/dlqRateLimit.ts. Delegates to the TCP Queue;
- * the DLQ filter and stats are computed client-side from the fetched entries
- * (the embedded original reads them in-process).
+ * Delegates to the broker's GetDlqStats and Dlq commands, using structured
+ * entries (`response.entries`) when provided.
  */
 
+import { compact } from '../frame.js';
 import type { Queue } from '../queue.js';
 import type { BunqueueDlqConfig } from './types.js';
 
@@ -28,8 +28,13 @@ function entryReason(entry: Raw): string {
 }
 
 function entryName(entry: Raw): string | undefined {
+  const job = entry.job as Raw | undefined;
+  if (job?.name !== undefined && job.name !== null) return String(job.name);
+  if (entry.name !== undefined && entry.name !== null) return String(entry.name);
+  const jobData = job?.data as Raw | undefined;
+  if (jobData?.name !== undefined && jobData.name !== null) return String(jobData.name);
   const data = (entry.data ?? (entry.entry as Raw | undefined)?.data) as Raw | undefined;
-  return data?.name === undefined ? undefined : String(data.name);
+  return data?.name === undefined || data.name === null ? undefined : String(data.name);
 }
 
 export class DlqRateLimitManager<T = unknown> {
@@ -46,7 +51,20 @@ export class DlqRateLimitManager<T = unknown> {
   }
 
   async getDlq(filter?: DlqFilter): Promise<Raw[]> {
-    const entries = await this.queue.getDlq();
+    const wireFilter = filter
+      ? compact({
+          reason: filter.reason,
+          since: filter.since,
+        })
+      : undefined;
+    const response = await this.queue.call(
+      compact({
+        cmd: 'Dlq',
+        queue: this.queue.name,
+        filter: wireFilter && Object.keys(wireFilter).length > 0 ? wireFilter : undefined,
+      }) as { cmd: string }
+    );
+    const entries = (response.entries ?? response.jobs ?? response.data ?? []) as Raw[];
     if (!filter) return entries;
     return entries.filter((entry) => {
       if (filter.reason && entryReason(entry) !== filter.reason) return false;
@@ -60,13 +78,11 @@ export class DlqRateLimitManager<T = unknown> {
   }
 
   async getDlqStats(): Promise<DlqStats> {
-    const entries = await this.queue.getDlq();
-    const byReason: Record<string, number> = {};
-    for (const entry of entries) {
-      const reason = entryReason(entry);
-      byReason[reason] = (byReason[reason] ?? 0) + 1;
-    }
-    return { total: entries.length, byReason };
+    const stats = await this.queue.getDlqStats();
+    return {
+      total: Number(stats.total ?? 0),
+      byReason: (stats.byReason ?? {}) as Record<string, number>,
+    };
   }
 
   retryDlq(id?: string): Promise<number> {

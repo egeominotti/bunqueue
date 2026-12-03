@@ -1,4 +1,4 @@
-import { EventEmitter } from 'events';
+import { EventEmitter } from 'node:events';
 import type { Job as InternalJob } from '../../../domain/types/job';
 import type { SafeTimer } from '../../../shared/timers';
 import type { Job, Processor, WorkerOptions } from '../../types';

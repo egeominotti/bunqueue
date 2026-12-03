@@ -21,7 +21,7 @@ jobs:
   # weekly audit kept reporting (GHSA-q8mj-m7cp-5q26 via typed-rest-client → qs,
   # then GHSA-7p8r-x3mc-p8w7 via ajv → fast-uri), none of which ever reached the
   # published client. The TypeScript planners keep their generated-property
-  # coverage in `bun run test:property`; the other five SDKs still mutate the
+  # coverage in `bun run test:property`; the other three SDKs still mutate the
   # same planner and snapshot-validator surface.
   python:
     name: Python / mutmut
@@ -74,44 +74,6 @@ jobs:
           path: |
             sdk/python/mutmut.log
             sdk/python/mutants/
-          if-no-files-found: ignore
-
-  php:
-    name: PHP / Infection
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
-        with:
-          php-version: '8.4'
-          coverage: pcov
-          tools: composer
-      - name: Install SDK dependencies
-        working-directory: sdk/php
-        run: composer install --no-interaction --no-progress
-      - name: Install pinned Infection PHAR
-        run: |
-          curl --fail --location --silent --show-error \
-            https://github.com/infection/infection/releases/download/0.34.1/infection.phar \
-            --output /tmp/infection.phar
-          echo '4e8f4235742784f45f2b883a64767a1533c58efcb9f5bd60c62cc6f50fd14035  /tmp/infection.phar' \
-            | sha256sum --check
-          chmod +x /tmp/infection.phar
-      - name: Mutate flow planners and snapshot validator
-        working-directory: sdk/php
-        run: >-
-          php /tmp/infection.phar
-          --configuration=infection.json5
-          --threads=4
-          --min-msi=99
-          --min-covered-msi=99
-          --no-progress
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: ${{ always() }}
-        with:
-          name: mutation-php
-          path: sdk/php/build/
           if-no-files-found: ignore
 
   go:
@@ -174,34 +136,4 @@ jobs:
           path: |
             sdk/rust/cargo-mutants.log
             sdk/rust/mutants.out/
-          if-no-files-found: ignore
-
-  elixir:
-    name: Elixir / Muex
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
-        with:
-          elixir-version: '1.20.1'
-          otp-version: '28.0'
-      - name: Install pinned dependencies
-        working-directory: sdk/elixir
-        run: |
-          mix local.hex --force
-          mix local.rebar --force
-          mix deps.get
-          mix deps.compile
-      - name: Mutate flow planners and snapshot validator
-        working-directory: sdk/elixir
-        run: |
-          set -o pipefail
-          mkdir -p build
-          mix mutants 2>&1 | tee build/muex.log
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: ${{ always() }}
-        with:
-          name: mutation-elixir
-          path: sdk/elixir/build/muex.log
           if-no-files-found: ignore

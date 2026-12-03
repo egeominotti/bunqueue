@@ -38,7 +38,7 @@ async function isListening(port) {
  * `beforeStart` runs against the reserved address before the broker listens;
  * its result is passed to `run` as the second argument.
  */
-export async function withBroker(run, { beforeStart } = {}) {
+export async function withBroker(run, { beforeStart, env = {} } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'bunqueue-canonical-'));
   let broker;
   let exited;
@@ -56,6 +56,7 @@ export async function withBroker(run, { beforeStart } = {}) {
         BUNQUEUE_EMBEDDED: '0',
         BUNQUEUE_DATA_PATH: join(directory, 'broker.db'),
         LOG_LEVEL: 'error',
+        ...env,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });

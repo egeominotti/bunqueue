@@ -282,8 +282,8 @@ paths, each laid out as three numbered steps joined by a connector line: the
 explanation sits in a left column (sticky on wide screens) and the commands and
 code on the right. The server path is "Start the server" (Docker or Bun CLI,
 explicit loopback TCP/HTTP ports), "Connect your app and worker" with a complete
-program for every official SDK (Node.js, Bun, Deno, Python, PHP, Go, Rust and
-Elixir) that connects to `127.0.0.1:6789`, adds one job and prints it from the
+program for every official SDK (Node.js, Bun, Deno, Python, Go, and Rust)
+that connects to `127.0.0.1:6789`, adds one job and prints it from the
 worker, and "See it work" with the expected worker output. The Bun embedded path
 sets `embedded: true` on both clients. The SQLite server example binds to
 loopback and explicitly enables persistence; the embedded example describes its
@@ -295,8 +295,7 @@ builds its Docker variants from the same module. `/guide/quickstart/` renders th
 same examples at its top, so the header's "Get started" and the homepage's "Run
 your first job" lead to identical, tested files, and the README's quickstart
 repeats them verbatim. The SDK programs target the released SDK packages
-(constructor options, job data access, blocking `run`), except Elixir, which
-uses a path dependency on a bunqueue checkout until its Hex release. Every Go
+(constructor options, job data access, blocking `run`). Every Go
 example on the site that indexes job data does it through
 `any(job.Data()).(map[string]any)`, which compiles against both `sdk/go`
 v0.1.0 (`Data() map[string]any`) and v0.2.0 (`Data() any`); examples that pass
@@ -546,9 +545,9 @@ The sidebar (`docs/astro.config.mjs`) is organized into 6 top-level groups:
 Get Started (Quick Start with a "1 min" badge, Introduction, Installation,
 Simple Mode, Migrate from BullMQ, vs BullMQ, FAQ), Core Guides (Queue, Worker,
 Cron, Dead Letter Queue, and Flow Producer consolidated into 12 canonical pages,
-with 30 permanent `308` redirects in `docs/vercel.json` preserving retired
+with 32 permanent `308` redirects in `docs/vercel.json` preserving retired
 routes), Workflows & AI Agents (Workflow Engine + MCP Server + AI Agent
-Integrations), SDKs, Recipes & Learning (SDK index + 6 dedicated language guides,
+Integrations), SDKs, Recipes & Learning (SDK index + 4 dedicated language guides,
 Web Frameworks, Examples & Use Cases, Video Course, Queue Simulator), Production
 & Operations (Production, Server, Configuration, Env Vars, Databases,
 Deployment, Monitoring & Telemetry, CLI, `bunqueue top`, Webhooks, TLS, S3

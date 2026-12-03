@@ -26,7 +26,7 @@ For default single-node deployments, SQLite removes an entire external service t
 
 ### Does it run on Node.js or other languages?
 
-The broker and embedded runtime require Bun (for `bun:sqlite`, `Bun.serve`, and `Bun.listen`), but producers and workers run anywhere. Official TCP SDKs ship for [TypeScript (Node.js, Deno, Bun, Cloudflare Workers), Python, PHP, Go, Rust, and Elixir](/guide/sdks/).
+The broker and embedded runtime require Bun (for `bun:sqlite`, `Bun.serve`, and `Bun.listen`), but producers and workers run anywhere. Official TCP SDKs ship for [TypeScript (Node.js, Deno, Bun, Cloudflare Workers), Python, Go, and Rust](/guide/sdks/).
 
 `bunqueue-client` shares the same TypeScript API as `bunqueue/client` (including `Queue`, `Worker`, `QueueEvents`, `FlowProducer`, and Simple Mode). On Node.js and Deno, pass `embedded: false` with `connection` options and await the `*Async` queue methods.
 

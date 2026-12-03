@@ -95,19 +95,6 @@ export const SERVER_RUNTIMES: FirstJobRuntime[] = [
     run: 'python jobs.py',
   },
   {
-    id: 'php',
-    label: 'PHP',
-    install: 'composer require bunqueue/client   # PHP 8.1+ and Composer',
-    files: [
-      {
-        name: 'jobs.php',
-        lang: 'php',
-        code: "<?php\nrequire __DIR__ . '/vendor/autoload.php';\n\nuse Bunqueue\\Job;\nuse Bunqueue\\Queue;\nuse Bunqueue\\Worker;\n\n$connection = ['host' => '127.0.0.1', 'port' => 6789];\n\n$queue = new Queue('emails', $connection);\n$queue->add('welcome', ['to' => 'hello@example.com']);\n$queue->close();\n\n$worker = new Worker('emails', function (Job $job) {\n    echo 'Processing: ', $job->data()['to'], PHP_EOL;\n    return ['sent' => true];\n}, $connection);\n$worker->run();",
-      },
-    ],
-    run: 'php jobs.php',
-  },
-  {
     id: 'go',
     label: 'Go',
     install: 'go mod init jobs && go get github.com/egeominotti/bunqueue/sdk/go   # Go 1.26.5+',
@@ -132,25 +119,6 @@ export const SERVER_RUNTIMES: FirstJobRuntime[] = [
       },
     ],
     run: 'cargo run',
-  },
-  {
-    id: 'elixir',
-    label: 'Elixir',
-    install:
-      'git clone --depth 1 https://github.com/egeominotti/bunqueue && mix new jobs && cd jobs',
-    files: [
-      {
-        name: 'mix.exs',
-        lang: 'elixir',
-        code: '# Replace the generated deps/0. Hex release upcoming: until then, use the\n# bunqueue checkout next to this project as a path dependency.\ndefp deps do\n  [{:bunqueue_client, path: "../bunqueue/sdk/elixir"}]\nend',
-      },
-      {
-        name: 'jobs.exs',
-        lang: 'elixir',
-        code: 'connection = [host: "127.0.0.1", port: 6789]\n\nqueue = Bunqueue.queue("emails", connection)\n{:ok, _job} = Bunqueue.Queue.add(queue, "welcome", %{to: "hello@example.com"})\n\nworker =\n  Bunqueue.Worker.new(\n    "emails",\n    fn job ->\n      IO.puts("Processing: #{job.data["to"]}")\n      {:ok, %{sent: true}}\n    end,\n    connection: connection\n  )\n\nBunqueue.Worker.run(worker)',
-      },
-    ],
-    run: 'mix local.hex --force && mix deps.get && mix run jobs.exs',
   },
 ];
 

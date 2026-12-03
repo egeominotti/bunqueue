@@ -1,4 +1,4 @@
-import { hostname } from 'os';
+import { hostname } from 'node:os';
 import { processingTimeoutDelay } from '../../../domain/job/timeoutRule';
 import { safeInterval, safeTimeout, type SafeTimer } from '../../../shared/timers';
 import { isClientClosedError } from '../../tcp/errors';
@@ -112,65 +112,80 @@ export class WorkerExecution<T = unknown, R = unknown> extends WorkerPolling<T, 
       });
   }
 
+  private runDelivery(
+    delivery: WorkerDelivery,
+    processor: Processor<T, R>
+  ): { jobId: string; controller: AbortController; timer: SafeTimer | null; done: Promise<void> } {
+    const jobId = String(delivery.job.id);
+    const controller = this.createAbortController(jobId);
+    let timedOut = false;
+    // Abort (and abandon the outcome) only on a deadline the broker enforces too.
+    const timeoutMs = processingTimeoutDelay(delivery.job);
+    const timer =
+      timeoutMs !== null
+        ? safeTimeout(() => {
+            timedOut = true;
+            controller.abort(new Error(`Job ${jobId} timed out after ${delivery.job.timeout}ms`));
+          }, timeoutMs)
+        : null;
+    const done = processJob(delivery.job, {
+      name: this.queueKey,
+      processor,
+      embedded: this.embedded,
+      tcp: this.tcp,
+      ackBatcher: this.ackBatcher,
+      emitter: this,
+      token: this.opts.useLocks ? delivery.token : undefined,
+      removeOnComplete: this.opts.removeOnComplete === true ? true : undefined,
+      removeOnFail: this.opts.removeOnFail === true ? true : undefined,
+      onAckQueued: () => this.queueAckCandidate(delivery),
+      onAckUnavailable: () => this.retireAckCandidate(delivery),
+      shouldAbandonOutcome: () => timedOut || this._forceClose || !this.isCurrentDelivery(delivery),
+      abortController: controller,
+      onOutcome: (ok) => {
+        if (ok) this.processedCount++;
+        else this.failedCount++;
+      },
+    }).finally(() => this.retireAckCandidate(delivery));
+    return { jobId, controller, timer, done };
+  }
+
   private startDeliveries(
     deliveries: WorkerDelivery[],
     processor: Processor<T, R> | BatchExecution<T, R>
   ): void {
-    const abortControllers: Array<{ id: string; controller: AbortController }> = [];
-    const timers: SafeTimer[] = [];
-
     this.activeJobs++;
-    for (const delivery of deliveries) this.beginDelivery(delivery);
+    if (deliveries.length === 1 && !(processor instanceof BatchExecution)) {
+      const delivery = deliveries[0];
+      this.beginDelivery(delivery);
+      const run = this.runDelivery(delivery, processor);
+      const onSettled = () => {
+        run.timer?.clear();
+        this.releaseAbortController(run.jobId, run.controller);
+        this.activeJobs--;
+        this.finishDelivery(delivery);
+        if (this.running && !this._closing) this.scheduleProcessing();
+      };
+      void run.done.then(onSettled, onSettled);
+      return;
+    }
 
-    void Promise.allSettled(
-      deliveries.map((delivery, index) => {
-        const jobId = String(delivery.job.id);
-        const controller = this.createAbortController(jobId);
-        let timedOut = false;
-        abortControllers.push({ id: jobId, controller });
-        // Abort (and abandon the outcome) only on a deadline the broker enforces too:
-        // its timeout transition then fails or retries the job (domain/job/timeoutRule.ts).
-        const timeoutMs = processingTimeoutDelay(delivery.job);
-        if (timeoutMs !== null) {
-          timers.push(
-            safeTimeout(() => {
-              timedOut = true;
-              controller.abort(new Error(`Job ${jobId} timed out after ${delivery.job.timeout}ms`));
-            }, timeoutMs)
-          );
-        }
-        return processJob(delivery.job, {
-          name: this.queueKey,
-          processor: processor instanceof BatchExecution ? processor.handler(index) : processor,
-          embedded: this.embedded,
-          tcp: this.tcp,
-          ackBatcher: this.ackBatcher,
-          emitter: this,
-          token: this.opts.useLocks ? delivery.token : undefined,
-          removeOnComplete: this.opts.removeOnComplete === true ? true : undefined,
-          removeOnFail: this.opts.removeOnFail === true ? true : undefined,
-          onAckQueued: () => this.queueAckCandidate(delivery),
-          onAckUnavailable: () => this.retireAckCandidate(delivery),
-          shouldAbandonOutcome: () =>
-            timedOut || this._forceClose || !this.isCurrentDelivery(delivery),
-          abortController: controller,
-          onOutcome: (ok) => {
-            if (ok) this.processedCount++;
-            else this.failedCount++;
-          },
-        }).finally(() => this.retireAckCandidate(delivery));
-      })
-    ).then(() => {
-      for (const timer of timers) timer.clear();
-      for (const { id, controller } of abortControllers) {
-        this.releaseAbortController(id, controller);
+    for (const delivery of deliveries) this.beginDelivery(delivery);
+    const runs = deliveries.map((delivery, index) =>
+      this.runDelivery(
+        delivery,
+        processor instanceof BatchExecution ? processor.handler(index) : processor
+      )
+    );
+    void Promise.allSettled(runs.map((r) => r.done)).then(() => {
+      for (const r of runs) {
+        r.timer?.clear();
+        this.releaseAbortController(r.jobId, r.controller);
       }
       this.activeJobs--;
       for (const delivery of deliveries) this.finishDelivery(delivery);
       if (this.running && !this._closing) this.scheduleProcessing();
     });
-
-    if (this.activeJobs < this.opts.concurrency && !this._closing) this.scheduleProcessing();
   }
 
   protected registerWithServer(): void {

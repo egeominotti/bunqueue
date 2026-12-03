@@ -105,14 +105,25 @@ export async function executeAckBatchRequest(
     return ignoredAckIndices(outcome, batch);
   }
   if (!tcp) return new Set();
-  const removeOnCompletes = batch.map((a) => a.removeOnComplete ?? null);
-  const response = await tcp.send({
-    cmd: 'ACKB',
-    ids: batch.map((a) => a.id),
-    results: batch.map((a) => a.result),
-    tokens: batch.map((a) => a.token ?? ''),
-    ...(removeOnCompletes.some((value) => value === true) ? { removeOnCompletes } : {}),
-  });
+  const len = batch.length;
+  const ids = new Array<string>(len);
+  const results = new Array<unknown>(len);
+  const tokens = new Array<string>(len);
+  let hasRemoveOnComplete = false;
+  for (let i = 0; i < len; i++) {
+    const a = batch[i];
+    ids[i] = a.id;
+    results[i] = a.result;
+    tokens[i] = a.token ?? '';
+    if (a.removeOnComplete === true) hasRemoveOnComplete = true;
+  }
+  const cmd: Record<string, unknown> = { cmd: 'ACKB', ids, results, tokens };
+  if (hasRemoveOnComplete) {
+    const removeOnCompletes = new Array<boolean | null>(len);
+    for (let i = 0; i < len; i++) removeOnCompletes[i] = batch[i].removeOnComplete ?? null;
+    cmd.removeOnCompletes = removeOnCompletes;
+  }
+  const response = await tcp.send(cmd);
   if (!response.ok) {
     throw new Error((response.error as string | undefined) ?? 'Batch ACK failed');
   }

@@ -65,4 +65,4 @@ They answer different questions, and the reference is the wrong place to start.
 
 bunqueue follows semver: a breaking change to anything reachable from the entry points above means a major release. Anything reached by deep-importing a path not in the `exports` map is internal, may change in any release, and is not covered by the reference.
 
-The workflow engine is a Bun, in-process API. It is not part of the wire protocol and is not implemented in the Python, PHP, Go, Rust or Elixir clients, so it does not appear in their references. See [the workflow guide](/guide/workflow/) for what that means in practice.
+The workflow engine is a Bun, in-process API. It is not part of the wire protocol and is not implemented in the Python, Go, or Rust clients, so it does not appear in their references. See [the workflow guide](/guide/workflow/) for what that means in practice.

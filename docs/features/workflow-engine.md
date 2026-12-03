@@ -565,7 +565,7 @@ Step-level knobs are set per `.step()`: `retry` (default `3`), `timeout`
 
 ## Why this is Bun-only, and what porting it would take
 
-The engine is not exposed over the wire protocol and is not implemented in any of the six clients (verified: zero files matching `workflow` or `compensate` under `sdk/*`). That is a consequence of the DSL, not an oversight:
+The engine is not exposed over the wire protocol and is not implemented in any of the four clients (verified: zero files matching `workflow` or `compensate` under `sdk/*`). That is a consequence of the DSL, not an oversight:
 
 ```ts
 BranchCondition = (ctx) => string              // arbitrary closure

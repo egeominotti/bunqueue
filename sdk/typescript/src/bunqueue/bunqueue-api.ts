@@ -24,12 +24,12 @@ export const bunqueueApi = {
     data?: unknown,
     opts?: { timezone?: string; limit?: number; jobOpts?: JobOptions }
   ): Promise<Raw | null> {
-    await this.queue.upsertJobScheduler(
+    const upserted = await this.queue.upsertJobScheduler(
       id,
       { pattern, tz: opts?.timezone, limit: opts?.limit },
       { name: id, data, opts: opts?.jobOpts }
     );
-    return this.queue.getJobScheduler(id);
+    return upserted ?? this.queue.getJobScheduler(id);
   },
 
   async every(
@@ -39,12 +39,12 @@ export const bunqueueApi = {
     data?: unknown,
     opts?: { limit?: number; jobOpts?: JobOptions }
   ): Promise<Raw | null> {
-    await this.queue.upsertJobScheduler(
+    const upserted = await this.queue.upsertJobScheduler(
       id,
       { every: intervalMs, limit: opts?.limit },
       { name: id, data, opts: opts?.jobOpts }
     );
-    return this.queue.getJobScheduler(id);
+    return upserted ?? this.queue.getJobScheduler(id);
   },
 
   removeCron(this: Ctx, id: string): Promise<void> {
@@ -56,12 +56,6 @@ export const bunqueueApi = {
 
   // ------------------------------------------------------------- cancellation
 
-  /**
-   * Cancel a running job: at once (the default, `0`, `null`, a negative or NaN grace,
-   * as in 0.2.2), or after `gracePeriodMs` (a numeric string is its number). Any finite
-   * grace is honoured, even beyond 24.8 days; Infinity throws a RangeError and a
-   * non-number a TypeError.
-   */
   cancel(this: Ctx, jobId: string, gracePeriodMs?: number): void {
     const grace = legacyDelay(gracePeriodMs ?? 0, 'Bunqueue: cancel() gracePeriodMs');
     this.cancellation.cancel(jobId, grace);
@@ -146,21 +140,30 @@ export const bunqueueApi = {
   // ------------------------------------------------------------------ control
 
   pause(this: Ctx): void {
-    void this.queue.pause().catch(() => {});
     this.worker.pause();
+    void this.queue.pause().catch((err: unknown) => {
+      this.emitWorkerError(err);
+    });
   },
   resume(this: Ctx): void {
-    void this.queue.resume().catch(() => {});
     this.worker.resume();
+    void this.queue.resume().catch((err: unknown) => {
+      this.emitWorkerError(err);
+    });
   },
 
   async close(this: Ctx, force = false): Promise<void> {
     this.ager?.destroy();
     this.cb?.destroy();
+    this.rateGate?.destroy();
     this.batchAcc?.destroy();
-    this.cancellation.destroyAll();
-    await this.worker.close(force);
-    this.queue.close();
+    if (force) this.cancellation.destroyAll();
+    try {
+      await this.worker.close(force);
+    } finally {
+      if (!force) this.cancellation.destroyAll();
+      this.queue.close();
+    }
   },
 
   isRunning(this: Ctx): boolean {

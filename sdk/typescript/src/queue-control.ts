@@ -1,16 +1,22 @@
 /**
- * Queue control surface: pause/drain/clean, promotion, retry and per-job
- * mutations. Methods are merged onto Queue.prototype by queue.ts.
+ * Queue control surface: pause/drain/clean, promotion, retry, per-job
+ * mutations, deduplication/DLQ controls and limits. Merged onto Queue.prototype.
  */
 
-import { UnrecoverableError } from './errors.js';
 import { compact } from './frame.js';
 import type { Queue } from './queue.js';
 import type { CountResponse, PausedResponse } from './responses.js';
 import type { JobStateName } from './types.js';
-import { MAX_STACK_LINES } from './worker-types.js';
+import { isUnrecoverableError, MAX_STACK_LINES } from './worker-types.js';
 
 type Ctx = Queue<unknown>;
+type Raw = Record<string, unknown>;
+
+export interface ExtendLockEntry {
+  id: string;
+  token: string;
+  duration: number;
+}
 
 export const controlMethods = {
   async pause(this: Ctx): Promise<void> {
@@ -47,8 +53,8 @@ export const controlMethods = {
     await this.call({ cmd: 'Cancel', id });
   },
 
-  async discard(this: Ctx, id: string): Promise<void> {
-    await this.call({ cmd: 'Discard', id });
+  async discard(this: Ctx, id: string, token?: string): Promise<void> {
+    await this.call(compact({ cmd: 'Discard', id, token }) as { cmd: string });
   },
 
   async promoteJob(this: Ctx, id: string): Promise<void> {
@@ -73,11 +79,11 @@ export const controlMethods = {
     opts: { state?: 'failed' | 'completed'; count?: number } = {}
   ): Promise<void> {
     if (opts.state === 'completed') {
-      await this.call({ cmd: 'RetryCompleted', queue: this.name });
+      await this.call(
+        compact({ cmd: 'RetryCompleted', queue: this.name, count: opts.count }) as { cmd: string }
+      );
       return;
     }
-    // `count` caps how many DLQ entries are retried (server >= 2.8.29). Older
-    // servers ignore the field and retry the whole DLQ — forward-compatible.
     await this.call(
       compact({ cmd: 'RetryDlq', queue: this.name, count: opts.count }) as { cmd: string }
     );
@@ -92,7 +98,7 @@ export const controlMethods = {
   async updateJobProgress(
     this: Ctx,
     id: string,
-    progress: number,
+    progress: number | object,
     message?: string
   ): Promise<void> {
     await this.call(compact({ cmd: 'Progress', id, progress, message }) as { cmd: string });
@@ -107,7 +113,11 @@ export const controlMethods = {
     id: string,
     opts: { priority: number; lifo?: boolean }
   ): Promise<void> {
-    await this.call({ cmd: 'ChangePriority', id, priority: opts.priority, lifo: opts.lifo });
+    await this.call(
+      compact({ cmd: 'ChangePriority', id, priority: opts.priority, lifo: opts.lifo }) as {
+        cmd: string;
+      }
+    );
   },
 
   async changeJobDelay(this: Ctx, id: string, delayMs: number, token?: string): Promise<void> {
@@ -124,8 +134,23 @@ export const controlMethods = {
     );
   },
 
+  async moveJobToWaitingChildren(this: Ctx, id: string, token?: string): Promise<void> {
+    await this.call(compact({ cmd: 'MoveToWaitingChildren', id, token }) as { cmd: string });
+  },
+
   async extendJobLock(this: Ctx, id: string, token: string, durationMs: number): Promise<void> {
     await this.call({ cmd: 'ExtendLock', id, token, duration: durationMs });
+  },
+
+  async extendJobLocks(this: Ctx, entries: ExtendLockEntry[]): Promise<number> {
+    if (entries.length === 0) return 0;
+    const response = await this.call<CountResponse>({
+      cmd: 'ExtendLocks',
+      ids: entries.map((e) => e.id),
+      tokens: entries.map((e) => e.token),
+      durations: entries.map((e) => e.duration),
+    });
+    return Number(response.count ?? 0);
   },
 
   async moveJobToCompleted(
@@ -137,11 +162,6 @@ export const controlMethods = {
     await this.call(compact({ cmd: 'ACK', id, result: returnValue, token }) as { cmd: string });
   },
 
-  /**
-   * Explicit failure path: mirrors the worker's FAIL wire so the stacktrace
-   * and the UnrecoverableError "do not retry" intent are persisted (#111
-   * silent-loss class), not just the message.
-   */
   async moveJobToFailed(
     this: Ctx,
     id: string,
@@ -150,7 +170,6 @@ export const controlMethods = {
   ): Promise<void> {
     const err = typeof error === 'string' ? undefined : error;
     const message = err ? err.message || err.name : (error as string);
-    // Keep the FIRST lines (message + throw site), like the worker path.
     const stack = err
       ? (err.stack ?? err.message).split('\n').slice(0, MAX_STACK_LINES)
       : undefined;
@@ -160,10 +179,54 @@ export const controlMethods = {
         id,
         error: message,
         stack,
-        unrecoverable: err instanceof UnrecoverableError ? true : undefined,
+        unrecoverable: isUnrecoverableError(err) ? true : undefined,
         token,
       }) as { cmd: string }
     );
+  },
+
+  // ------------------------------------------------ v2.9.24 queue controls
+
+  async removeDeduplicationKey(this: Ctx, dedupId: string): Promise<number> {
+    const response = await this.call({
+      cmd: 'RemoveDeduplicationKey',
+      queue: this.name,
+      deduplicationId: dedupId,
+    });
+    const data = (response.data ?? {}) as Raw;
+    return Number(data.count ?? response.count ?? 0);
+  },
+
+  async removeJobDeduplicationKey(this: Ctx, id: string): Promise<boolean> {
+    const response = await this.call({ cmd: 'RemoveJobDeduplicationKey', id });
+    const data = (response.data ?? {}) as Raw;
+    return Boolean(data.removed ?? response.removed ?? false);
+  },
+
+  async removeDlqJob(this: Ctx, id: string): Promise<boolean> {
+    const response = await this.call({ cmd: 'RemoveDlqJob', queue: this.name, jobId: id });
+    const data = (response.data ?? {}) as Raw;
+    return Boolean(data.removed ?? response.removed ?? false);
+  },
+
+  async getDlqStats(this: Ctx): Promise<Raw> {
+    const response = await this.call({ cmd: 'GetDlqStats', queue: this.name });
+    const data = (response.data ?? {}) as Raw;
+    return (data.stats ?? response.stats ?? data) as Raw;
+  },
+
+  async getQueueLimits(this: Ctx, maxJobs?: number): Promise<Raw> {
+    const response = await this.call(
+      compact({ cmd: 'GetQueueLimits', queue: this.name, maxJobs }) as { cmd: string }
+    );
+    const data = (response.data ?? {}) as Raw;
+    return (data.limits ?? response.limits ?? data) as Raw;
+  },
+
+  async trimEvents(this: Ctx, maxLength: number): Promise<number> {
+    const response = await this.call({ cmd: 'TrimEvents', queue: this.name, maxLength });
+    const data = (response.data ?? {}) as Raw;
+    return Number(data.removed ?? response.removed ?? 0);
   },
 };
 

@@ -5,8 +5,8 @@
 
 import { createInterface } from 'node:readline';
 import {
+  BrokerAdmin,
   CommandError,
-  Connection,
   FlowProducer,
   Queue,
   UnrecoverableError,
@@ -18,10 +18,10 @@ type Req = { id: number; op: string } & Record<string, unknown>;
 let connection: { host: string; port: number; token?: string } = { host: '127.0.0.1', port: 6789 };
 const queues = new Map<string, Queue>();
 const schedulerQueues = new Map<string, string>();
-let protocol: Connection | undefined;
+let admin: BrokerAdmin | undefined;
 
-function protocolConnection(): Connection {
-  return (protocol ??= new Connection(connection));
+function brokerAdmin(): BrokerAdmin {
+  return (admin ??= new BrokerAdmin(connection));
 }
 
 function queueFor(name: string): Queue {
@@ -150,13 +150,10 @@ async function handle(req: Req): Promise<Record<string, unknown>> {
       };
     }
     case 'getJobByCustomId': {
-      // This protocol primitive has no canonical Queue convenience method.
       try {
-        const response = await protocolConnection().call({
-          cmd: 'GetJobByCustomId',
-          customId: String(req.customId),
-        });
-        const job = response.job as { id: string } | undefined;
+        const job = (await brokerAdmin().getJobByCustomId(String(req.customId))) as {
+          id: string;
+        } | null;
         return { job: job ? { id: job.id } : null };
       } catch (error) {
         if (error instanceof CommandError && /job not found/i.test(error.message))
@@ -212,19 +209,19 @@ async function handle(req: Req): Promise<Record<string, unknown>> {
       schedulerQueues.delete(String(req.schedulerId));
       return {};
     case 'waitForJob': {
-      const timeout = Math.min(600000, Math.max(0, Number(req.timeoutMs)));
-      const response = await protocolConnection().call(
-        { cmd: 'WaitJob', id: String(req.jobId), timeout },
-        timeout + 1000
+      const result = await queueFor('conf-lookup').waitJobUntilFinished(
+        String(req.jobId),
+        null,
+        Number(req.timeoutMs)
       );
-      return { result: response.completed ? response.result : null };
+      return { result: result ?? null };
     }
     case 'getDlqCount':
       return { count: (await queueFor(String(req.queue)).getDlqAsync()).length };
     case 'retryDlq':
       return { count: await queueFor(String(req.queue)).retryDlqAsync() };
     case 'hello': {
-      const hello = (await protocolConnection().hello()) as {
+      const hello = (await brokerAdmin().hello()) as {
         protocolVersion?: number;
         capabilities?: string[];
       };
@@ -234,8 +231,8 @@ async function handle(req: Req): Promise<Record<string, unknown>> {
       await processUntil(req);
       return {};
     case 'close':
-      for (const queue of queues.values()) queue.close();
-      protocol?.close();
+      await Promise.all([...queues.values()].map((queue) => queue.disconnect()));
+      admin?.close();
       setTimeout(() => process.exit(0), 50);
       return {};
     default:

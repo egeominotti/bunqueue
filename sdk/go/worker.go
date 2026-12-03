@@ -15,7 +15,7 @@ import (
 type Processor func(job *Job) (any, error)
 
 // WorkerOptions configures a Worker. Concurrency > 1 runs jobs on a bounded
-// goroutine pool (Go, unlike PHP, has real in-process concurrency).
+// goroutine pool.
 type WorkerOptions struct {
 	Host               string
 	Port               int

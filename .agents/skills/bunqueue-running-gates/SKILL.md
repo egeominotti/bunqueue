@@ -19,6 +19,7 @@ them so the result is evidence for the tree you commit.
 | --- | --- |
 | Any code: `src/`, `test/`, `scripts/`, `bench/`, `examples/`, config, Dockerfiles, workflows | `bun run test:sandbox` |
 | Lifecycle, persistence/recovery, scheduling, dependencies, dedup, leases, limits, counters, temporal indexes, `jobIndex` | `bun run test:model` first, then the sandbox |
+| Concurrent state machines or protocols in `src/` or `sdk/` (locks, leases, reconnect/auth/backpressure, batchers, worker loops, circuit breakers) | TLA+ / TLC formal check ([docs/testing.md](../../../docs/testing.md#tla-formal-verification-rules)), then the required sandboxes |
 | Anything under `sdk/` | `bun run test:sandbox:sdk` as well as the sandbox |
 | Always | `bun run typecheck`, `bun run format:check`, `git diff --check` and `git diff --cached --check` |
 | Final Linux validation of a candidate | a fresh Ubuntu 24.04 OrbStack Machine on the native architecture, plus Debian 13 for every release (bunqueue-running-machine-gates) |

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 const root = `${import.meta.dir}/..`;
-const sdkNames = ['typescript', 'python', 'php', 'go', 'rust', 'elixir'] as const;
+const sdkNames = ['typescript', 'python', 'go', 'rust'] as const;
 const qualityJobs = [
   'lint',
   'typecheck',
@@ -121,7 +121,7 @@ describe('release graph SDK gate', () => {
     expect(sdk.on.pull_request).toBeUndefined();
   });
 
-  test('all six SDK results converge on an explicit fail-closed gate', () => {
+  test('all four SDK results converge on an explicit fail-closed gate', () => {
     expect(dependencies(sdk.jobs['sdk-gate'])).toEqual([...sdkNames]);
     expect(sdk.jobs['sdk-gate']?.if).toBe('${{ always() }}');
     const gate = jobBlock(sdkText, 'sdk-gate');

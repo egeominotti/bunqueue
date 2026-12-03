@@ -61,7 +61,7 @@ const worker = new Worker(
 );
 ```
 
-In other runtimes: use `ProcessPoolExecutor` in Python (to bypass the GIL), a subprocess polling loop with `extendLock()` in sequential PHP, `HeartbeatIntervalS > 0` (plus subprocesses for blocking cgo) in Go, OS threads/subprocesses in Rust, and dirty schedulers or external ports for blocking NIFs in Elixir.
+In other runtimes: use `ProcessPoolExecutor` in Python (to bypass the GIL), `HeartbeatIntervalS > 0` (plus subprocesses for blocking cgo) in Go, and OS threads or subprocesses in Rust.
 
 ### 2. Yield cooperatively inside loops you own
 

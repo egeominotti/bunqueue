@@ -1,11 +1,12 @@
 /**
  * Queue admin surface: DLQ, stall/DLQ configs, rate limits, schedulers,
- * monitoring and webhooks. Merged onto Queue.prototype by queue.ts.
+ * monitoring, dashboard and webhooks. Merged onto Queue.prototype by queue.ts.
  */
 
 import { CommandError } from './errors.js';
 import { compact } from './frame.js';
 import type { Queue } from './queue.js';
+import { monitoringMethods } from './queue-monitoring.js';
 import { type JobOptions, wireJobOptions } from './types.js';
 
 type Ctx = Queue<unknown>;
@@ -71,7 +72,9 @@ export const adminMethods = {
   // -------------------------------------------------- rate limit / concurrency
 
   async setGlobalRateLimit(this: Ctx, max: number, duration?: number): Promise<void> {
-    await this.call({ cmd: 'RateLimit', queue: this.name, limit: max, duration });
+    await this.call(
+      compact({ cmd: 'RateLimit', queue: this.name, limit: max, duration }) as { cmd: string }
+    );
   },
 
   async removeGlobalRateLimit(this: Ctx): Promise<void> {
@@ -94,12 +97,9 @@ export const adminMethods = {
     schedulerId: string,
     repeat: SchedulerOptions,
     template: { name?: string; data?: unknown; opts?: JobOptions } = {}
-  ): Promise<void> {
-    // Priority and deduplication of spawned jobs travel as TOP-LEVEL Cron
-    // fields (the handler reads cmd.priority/uniqueKey/dedup); inside
-    // jobOptions the server's CronJobOptions silently ignores them.
+  ): Promise<Raw | null> {
     const dedup = template.opts?.deduplication;
-    await this.call(
+    const response = await this.call(
       compact({
         cmd: 'Cron',
         name: schedulerId,
@@ -122,6 +122,7 @@ export const adminMethods = {
         jobOptions: template.opts ? wireJobOptions(template.opts) : undefined,
       }) as { cmd: string }
     );
+    return (response.cron ?? response.data ?? null) as Raw | null;
   },
 
   async removeJobScheduler(this: Ctx, schedulerId: string): Promise<void> {
@@ -133,8 +134,6 @@ export const adminMethods = {
       const response = await this.call({ cmd: 'CronGet', name: schedulerId });
       return (response.cron ?? response.data ?? null) as Raw | null;
     } catch (err) {
-      // Only 'Cron job not found' maps to null; connection loss, timeouts and
-      // real server errors must surface, not masquerade as a missing scheduler.
       if (err instanceof CommandError && /not found/i.test(err.message)) return null;
       throw err;
     }
@@ -160,68 +159,7 @@ export const adminMethods = {
     return this.upsertJobScheduler(name, { every: intervalMs }, { name, data, opts });
   },
 
-  // --------------------------------------------------------------- monitoring
-
-  async getWorkers(this: Ctx): Promise<Raw[]> {
-    const response = await this.call({ cmd: 'ListWorkers' });
-    const data = (response.data ?? {}) as Raw;
-    return (data.workers ?? response.workers ?? []) as Raw[];
-  },
-
-  async getWorkersCount(this: Ctx): Promise<number> {
-    return (await this.getWorkers()).length;
-  },
-
-  async getStats(this: Ctx): Promise<Raw> {
-    const response = await this.call({ cmd: 'Stats' });
-    return (response.stats ?? {}) as Raw;
-  },
-
-  async getMetrics(this: Ctx): Promise<Raw> {
-    const response = await this.call({ cmd: 'Metrics' });
-    return (response.metrics ?? {}) as Raw;
-  },
-
-  /** Server returns queue NAMES (strings). */
-  async listQueues(this: Ctx): Promise<string[]> {
-    const response = await this.call({ cmd: 'ListQueues' });
-    const queues = (response.queues ?? []) as unknown[];
-    return queues.map((q) => (typeof q === 'string' ? q : String((q as Raw).name)));
-  },
-
-  // ----------------------------------------------------------------- webhooks
-
-  async addWebhook(
-    this: Ctx,
-    opts: { url: string; events: string[]; queue?: string; secret?: string }
-  ): Promise<Raw> {
-    const response = await this.call(
-      compact({
-        cmd: 'AddWebhook',
-        url: opts.url,
-        events: opts.events,
-        queue: opts.queue ?? this.name,
-        secret: opts.secret,
-      }) as { cmd: string }
-    );
-    const data = (response.data ?? {}) as Raw;
-    return (data.webhook ?? data) as Raw;
-  },
-
-  async removeWebhook(this: Ctx, webhookId: string): Promise<void> {
-    await this.call({ cmd: 'RemoveWebhook', webhookId });
-  },
-
-  async listWebhooks(this: Ctx): Promise<Raw[]> {
-    const response = await this.call({ cmd: 'ListWebhooks' });
-    const data = (response.data ?? {}) as Raw;
-    return (data.webhooks ?? response.webhooks ?? []) as Raw[];
-  },
-
-  async setWebhookEnabled(this: Ctx, webhookId: string, enabled: boolean): Promise<void> {
-    // wire field is `id` (SetWebhookEnabledCommand), unlike RemoveWebhook's `webhookId`
-    await this.call({ cmd: 'SetWebhookEnabled', id: webhookId, enabled });
-  },
+  ...monitoringMethods,
 };
 
 export type QueueAdminApi = typeof adminMethods;

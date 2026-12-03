@@ -93,15 +93,8 @@
 !sdk/typescript/src/**
 !sdk/python/
 !sdk/python/pyproject.toml
-!sdk/php/
-!sdk/php/infection.json5
-!sdk/php/src/
-!sdk/php/src/Flow/
-!sdk/php/src/Flow/SnapshotValidator.php
 !sdk/go/
 !sdk/go/.gremlins.yaml
 !sdk/rust/
 !sdk/rust/.cargo/
 !sdk/rust/.cargo/mutants.toml
-!sdk/elixir/
-!sdk/elixir/mix.exs

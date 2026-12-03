@@ -99,7 +99,7 @@ export class AddBatcher<T> {
   private readonly config: AddBatcherConfig;
   private readonly flushCb: FlushCallback<T>;
   private stopped = false;
-  private flushing = false;
+  private activeFlushes = 0;
   private readonly inFlightFlushes: Set<Promise<void>> = new Set();
 
   constructor(config: AddBatcherConfig, flushCb: FlushCallback<T>) {
@@ -129,7 +129,7 @@ export class AddBatcher<T> {
       if (this.pending.length >= this.config.maxSize) {
         // Size threshold reached - flush now
         this.triggerFlush();
-      } else if (!this.flushing) {
+      } else if (this.activeFlushes === 0) {
         // No flush in-flight - flush immediately (zero latency for sequential)
         this.triggerFlush();
       } else {
@@ -159,20 +159,26 @@ export class AddBatcher<T> {
   /** Flush pending adds, then drain any items that accumulated during flush */
   private async doFlush(): Promise<void> {
     if (this.pending.length === 0) return;
-    this.flushing = true;
+    this.activeFlushes += 1;
 
     try {
       while (this.pending.length > 0 && !this.stopped) {
         await this.flushOnce();
       }
     } finally {
-      this.flushing = false;
+      this.activeFlushes -= 1;
     }
   }
 
   /** Flush all pending adds as a single addBulk call */
   async flush(): Promise<void> {
-    await this.doFlush();
+    const task = this.doFlush();
+    this.inFlightFlushes.add(task);
+    try {
+      await task;
+    } finally {
+      this.inFlightFlushes.delete(task);
+    }
   }
 
   /** Send one batch */
@@ -189,6 +195,11 @@ export class AddBatcher<T> {
       const jobs = await this.flushCb(
         batch.map((entry) => ({ name: entry.name, data: entry.data, opts: entry.opts }))
       );
+      if (!Array.isArray(jobs) || jobs.length !== batch.length) {
+        throw new Error(
+          `AddBatcher response length mismatch: expected ${batch.length}, got ${Array.isArray(jobs) ? jobs.length : 'invalid'}`
+        );
+      }
 
       for (let i = 0; i < batch.length; i++) {
         batch[i].resolve(jobs[i]);
@@ -217,8 +228,9 @@ export class AddBatcher<T> {
 
   /** Wait for all in-flight flush operations to complete */
   async waitForInFlight(): Promise<void> {
-    if (this.inFlightFlushes.size === 0) return;
-    await Promise.all(this.inFlightFlushes);
+    while (this.inFlightFlushes.size > 0) {
+      await Promise.all([...this.inFlightFlushes]);
+    }
   }
 
   /** Check if there are pending adds */

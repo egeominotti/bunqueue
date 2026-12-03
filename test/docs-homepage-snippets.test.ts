@@ -30,10 +30,8 @@ test('every first-job runtime has an install command, its files and a run comman
     'bun',
     'deno',
     'python',
-    'php',
     'go',
     'rust',
-    'elixir',
     'embedded',
   ]);
   for (const runtime of runtimes) {

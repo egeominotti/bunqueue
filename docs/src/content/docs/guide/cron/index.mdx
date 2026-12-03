@@ -88,23 +88,6 @@ Worker("reports", lambda job: print("Running report:", job.data["type"])).run()
 ```
 
 </TabItem>
-<TabItem label="PHP">
-
-```php
-use Bunqueue\Queue;
-use Bunqueue\Worker;
-
-$queue = new Queue('reports');
-$queue->upsertJobScheduler(
-    'daily-report',
-    ['pattern' => '0 9 * * *', 'tz' => 'UTC'],
-    ['name' => 'daily-report', 'data' => ['type' => 'sales']]
-);
-
-(new Worker('reports', fn ($job) => $job->data()))->run();
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -128,16 +111,6 @@ queue.upsert_job_scheduler(
     SchedulerRepeat { pattern: Some("0 9 * * *".into()), timezone: Some("UTC".into()), ..Default::default() },
     SchedulerTemplate { name: Some("daily-report".into()), data: Value::Nil, ..Default::default() },
 )?;
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-queue = Bunqueue.queue("reports")
-:ok = Bunqueue.Queue.upsert_scheduler(queue, "daily-report",
-  %{pattern: "0 9 * * *", timezone: "UTC"},
-  %{name: "daily-report", data: %{type: "sales"}})
 ```
 
 </TabItem>
@@ -251,7 +224,7 @@ Options accepted on the repeat argument of `upsertJobScheduler(id, repeatOpts, j
 | --- | --- | --- |
 | `pattern` | - | 5-field, 6-field (leading seconds), or `@shortcut` cron expression (takes precedence if both `pattern` and `every` are passed) |
 | `every` | - | Fixed interval in ms (positive safe integer up to `4,320,000,000,000,000` ms) |
-| `timezone` | `'UTC'` (embedded) / server local timezone (TCP) | IANA timezone for `pattern` evaluation (`tz` in Python/PHP; `tz` or `timezone` in Elixir) |
+| `timezone` | `'UTC'` (embedded) / server local timezone (TCP) | IANA timezone for `pattern` evaluation (`tz` in Python) |
 | `limit` | unlimited | Max executions before stopping (`<= 0` means unlimited); persisted row remains until deleted and re-upserting preserves `executions` |
 | `immediately` | `false` | Fire one run immediately on initial creation |
 | `preventOverlap` | `true` | Deduplicates across waiting, delayed, and active ticks via `cron:<name>` (unless a custom dedup key is set); discards stalled/disconnected active ticks |
@@ -263,7 +236,7 @@ Options accepted on the repeat argument of `upsertJobScheduler(id, repeatOpts, j
 
 - **Error handling on invalid schedules:** At least one of `pattern` or `every` is required; template job options validate with the same rules as `queue.add()`. On rejected options, `upsertJobScheduler()` throws an `Error` in embedded mode and resolves to `null` in TCP mode without mutating an existing scheduler. BullMQ-compat fields `count`, `prevMillis`, `offset`, and `jobId` on `RepeatOpts` are ignored by `upsertJobScheduler`.
 - **`preventOverlap` counters:** When an overlapping tick is skipped, local/SQLite brokers still increment `executions`, whereas PostgreSQL skips without incrementing `executions`.
-- **Per-SDK field names:** Python uses `tz`, `skip_if_no_worker`, `skip_missed_on_restart`, `prevent_overlap`; Go uses `EveryMs`, `Timezone`, `SkipIfNoWorker`, pointer booleans `SkipMissedOnRestart`/`PreventOverlap`; Rust uses `every_ms`, `timezone`, `skip_if_no_worker` (server defaults `true` for overlap/missed policies); PHP and Elixir use camelCase (`tz` in PHP; `tz` or `timezone` in Elixir).
+- **Per-SDK field names:** Python uses `tz`, `skip_if_no_worker`, `skip_missed_on_restart`, `prevent_overlap`; Go uses `EveryMs`, `Timezone`, `SkipIfNoWorker`, pointer booleans `SkipMissedOnRestart`/`PreventOverlap`; Rust uses `every_ms`, `timezone`, `skip_if_no_worker` (server defaults `true` for overlap/missed policies).
 
 </details>
 

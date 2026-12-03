@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const DOCS_ROOT = join(import.meta.dir, '../docs/src/content/docs/guide');
-const LANGUAGE_LABELS = ['TypeScript', 'Python', 'PHP', 'Go', 'Rust', 'Elixir'];
+const LANGUAGE_LABELS = ['TypeScript', 'Python', 'Go', 'Rust'];
 const GUIDE_PATTERNS = [
   'queue/*.{md,mdx}',
   'worker/*.{md,mdx}',
@@ -46,13 +46,13 @@ describe('documented SDK language tabs', () => {
     languageGroupCount += groups.length;
 
     if (QUICKSTART_HUBS.includes(file)) {
-      test(`${file} provides one clean 6-language Quick Start tab group`, () => {
+      test(`${file} provides one clean 4-language Quick Start tab group`, () => {
         expect(groups).toHaveLength(1);
       });
     }
 
     for (const [index, group] of groups.entries()) {
-      test(`${file} language group ${index + 1} lists all 6 SDKs with zero dead stub tabs`, () => {
+      test(`${file} language group ${index + 1} lists all 4 SDKs with zero dead stub tabs`, () => {
         const tabs = [
           ...group[1].matchAll(/<TabItem\b[^>]*label=["']([^"']+)["'][^>]*>([\s\S]*?)<\/TabItem>/g),
         ];

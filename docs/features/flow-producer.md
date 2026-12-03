@@ -41,7 +41,7 @@ The Bun client has a strong creation contract:
   dependency) rejects the complete request. Existing topology is never rewritten
   implicitly.
 
-This is implemented by the `PUSHF` command. The Bun client and all six official
+This is implemented by the `PUSHF` command. The Bun client and all four official
 external SDKs plan the complete graph locally and submit that single command.
 After whole-graph validation, the broker reference-counts every unique target
 queue before registering any of them or awaiting the flow locks. Cleanup cannot

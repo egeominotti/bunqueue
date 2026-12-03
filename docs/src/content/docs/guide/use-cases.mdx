@@ -23,7 +23,7 @@ import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
   items={[
     'Every snippet uses TypeScript with embedded: true (Bun) so you can paste and run immediately.',
     'Running on Node.js, Deno, or separate worker processes? Import from bunqueue-client with embedded: false and use *Async methods.',
-    'Building in Python, PHP, Go, Rust, or Elixir? The same Queue, Worker, Scheduler, and FlowProducer primitives exist in every client (see the SDK Guide).',
+    'Building in Python, Go, or Rust? The same Queue, Worker, Scheduler, and FlowProducer primitives exist in every client (see the SDK Guide).',
   ]}
 />
 
@@ -336,4 +336,4 @@ Need conditional branching, LLM tool loops, rollback compensation, or `waitFor()
 - **Let retryable errors throw:** catching an error and returning normally marks the job completed.
 - **Keep payloads lean:** store blobs in object storage and pass URLs or IDs in `job.data`.
 - **Drain on shutdown:** call `await worker.close()` on `SIGTERM`/`SIGINT` so active jobs finish cleanly.
-- **Using another language?** Every pattern above maps directly to the [Python, PHP, Go, Rust, and Elixir SDKs](/guide/sdks/).
+- **Using another language?** Every pattern above maps directly to the [Python, Go, and Rust SDKs](/guide/sdks/).

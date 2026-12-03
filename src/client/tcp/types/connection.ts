@@ -3,6 +3,7 @@ import type { ClientTlsOptions } from './tls';
 export interface ConnectionOptions {
   host: string;
   port: number;
+  socketPath?: string;
   token?: string;
   tls?: boolean | ClientTlsOptions;
   maxReconnectAttempts?: number;
@@ -34,6 +35,7 @@ export interface ConnectionHealth {
 export const DEFAULT_CONNECTION: Required<ConnectionOptions> = {
   host: 'localhost',
   port: 6789,
+  socketPath: '',
   token: '',
   tls: false,
   maxReconnectAttempts: Infinity,

@@ -15,7 +15,7 @@
  * Downstream effects must tolerate at-least-once delivery.
  */
 
-import { EventEmitter } from 'events';
+import { EventEmitter } from 'node:events';
 import { Worker } from './worker';
 import type { ConnectionOptions, Job, QueueOptions } from './types';
 

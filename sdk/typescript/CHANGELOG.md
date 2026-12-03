@@ -7,6 +7,131 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-03
+
+### Added
+
+- **`BrokerAdmin` (`bunqueue-client` and `bunqueue-client/legacy`)**: Added a
+  typed broker-wide administration client mapping all 22 broker-wide `v2.9.24`
+  TCP commands (`ping`, `hello`, `getStats`, `getMetrics`,
+  `getPrometheusMetrics`, `getStorageStatus`, `compactMemory`, `listQueues`,
+  `listWorkers`, `listCrons`, `getCron`, `addCron`, `deleteCron`, `addWebhook`,
+  `removeWebhook`, `listWebhooks`, `setWebhookEnabled`, `getDashboardOverview`,
+  `getDashboardQueues`, `getDashboardQueue`, `getJobByCustomId`, `getProgress`).
+- **Full TLS/mTLS/SNI and Unix domain socket support (`socketPath`)**: Both the
+  canonical entry (`ConnectionOptions`) and the low-level/legacy transport
+  (`LowLevelConnectionOptions`, `TlsConfig`) now support inline PEM `ca`, `cert`,
+  `key`, `certFile`, `keyFile`, `passphrase`, explicit/automatic SNI
+  `servername`, and local Unix domain sockets via `socketPath`. Shared pool keys
+  hash inline PEM material without storing raw secrets.
+- **Full `v2.9.24` legacy entry coverage (`bunqueue-client/legacy`)**: Added
+  `QueueGroupsApi` (all 13 broker Job Group commands + `groupMaxSize`),
+  `Queue.removeDeduplicationKey`, `Queue.removeJobDeduplicationKey`,
+  `Queue.removeDlqJob`, `Queue.getDlqStats`, `Queue.getQueueLimits`,
+  `Queue.trimEvents`, `Queue.compactMemory`, `Queue.getStorageStatus`,
+  `Queue.getPrometheusMetrics`, `Queue.getDashboardOverview`,
+  `Queue.getDashboardQueues`, `Queue.getDashboardQueue`, `Queue.extendJobLocks`,
+  `Queue.discard(id, token?)`, `Job.heartbeat(opts?)`, and
+  `Job.moveToWaitingChildren(token?)`. Exported `isUnrecoverableError` and
+  `UNRECOVERABLE_ERROR_BRAND` for cross-entry unrecoverable error detection.
+
+### Fixed
+
+Default entry (`bunqueue-client`, compiled from the canonical `bunqueue/client`):
+
+- **Node.js 20 batch execution compatibility**: Replaced ES2024
+  `Promise.withResolvers()` and unguarded `AbortSignal.any()` in
+  `BatchExecution` with an ES2022 deferred helper and abort-signal fallback so
+  batch workers run cleanly on Node.js 20 as well as Node.js 22+, Bun, and Deno.
+- **Authentication failure propagation**: Fixed a race in TCP connect/auth
+  where socket teardown on `Auth` rejection masked `'Authentication failed'` as
+  `'Connection lost'` for queued commands.
+- **Portable transport and socket lifecycle hardening**: Added an explicit
+  attempt state machine (`pending | open | failed`), guarded `setNoDelay` /
+  `setKeepAlive` errors before settling, enforced the 64 MiB outbound frame cap
+  and `writableEnded` checks before writing, and guarded `installClientClosedFilter`
+  for runtimes without `process.listeners`/`process.on`.
+- **Windows and cross-runtime `SandboxedWorker` hardening**: Normalized Windows
+  paths with `isAbsolute`, `pathToFileURL`, and `os.tmpdir()`, guarded temp-file
+  `rmSync`, lazy-loaded `node:worker_threads`, and forwarded `maxMemory` to
+  `resourceLimits.maxOldGenerationSizeMb`.
+- **Runtime portability and packaging cleanup**: Replaced bare `'os'`/`'events'`
+  imports with `'node:os'`/`'node:events'`, removed the server config loader
+  (`s3BackupDefaults`) from the client bundle, switched `canonical-transport`
+  UUIDv7 generation to RFC 9562 monotonic sequence with rollback protection,
+  buffered early `onSharedManagerShutdown` listeners before embedded engine load,
+  pruned broken `"src"` from published `package.json` `files`, added
+  `typesVersions` for legacy TypeScript resolution, and pinned package/entry
+  `__version__` parity in `check-client-parity`.
+- **Includes canonical `bunqueue/client` fixes landed since `0.2.3`**: Suppressed
+  spurious `ClientClosedError` emissions from in-flight heartbeats and
+  `RegisterWorker` calls after `worker.close()` starts; isolated `TcpClient`
+  encoding/framing/write throws per command; rejected pending `connectWaiters`
+  on connect failure or `forceReconnect()`; cleared the outbound write queue on
+  `FrameSizeError`; isolated auto-ACK failures and throwing `completed`
+  listeners from `handleJobFailure`; immediately rejected `AckBatcher.queue()`
+  after `stop()`; enforced `limiter` and `groupLimiter` across native batches;
+  switched Worker event subscriptions to `stalled`-only; fixed `BatchAccumulator`
+  synchronous throws and `Bunqueue` abort handling; and preserved removed job
+  results for late `WaitJob` holds.
+
+Low-level transport and legacy entry (`bunqueue-client/legacy`):
+
+- **TLA+ / TLC formal concurrency fixes**:
+  - **Stale backpressure epoch fencing (`Connection`)**: Checked
+    `bpEpoch !== this.backpressure.epoch` after `Backpressure.acquire()` and
+    `DrainController.wait()` resumes so a microtask awakened across `teardown()`
+    and reconnect rejects instead of bypassing `maxInFlight` on the new socket.
+  - **`AddBatcher` concurrent flush & short-response safety**: Replaced the
+    boolean `flushing` flag with an `activeFlushes` counter, tracked manual
+    `flush()` calls in `inFlightFlushes`, looped `waitForInFlight()` until
+    drained, and rejected callers if the broker returns fewer IDs than batched.
+  - **Simple Mode `WorkerCircuitBreaker` epoch fencing & post-destroy guard**:
+    Fenced `onSuccess`/`onFailure` by monotonic `epoch` (`acquireEpoch()`) so
+    stale `closed`-era or pre-`reset()` jobs cannot hijack an active `half-open`
+    probe, and rejected admissions after `destroy()`.
+  - **`getGroupRateLimitTtl` fallback parity**: Aligned missing-TTL fallback to
+    `-2` to match canonical `src/client/queue/operations/groups.ts`.
+- **Hot-path performance optimizations (A/B verified on native macOS)**:
+  - Reworked `serialization.ts` to single-pass command preparation, copy-on-write
+    nested traversal, fast-path array/plain-object checks, and a zero-allocation
+    ancestor stack (preserving all security guards; `1.21x–1.42x` faster
+    `serializeCommand`).
+  - Added zero-copy `FrameParser.forEachFrame()` for `ConnectionBase.handleData`,
+    a single-timer fast path in `TcpClient.send()`, single-pass `AckBatcher`
+    payload packing (with `waitForInFlight()` drain loop), prototype-backed
+    `PublicJob` instances with cached stateless Worker handlers, batch-draining
+    `WorkerPolling.tryProcess()`, and a single-delivery fast path in
+    `WorkerExecution.startDeliveries()` (`+23.2%` canonical Worker throughput on
+    Node.js, `7,319 → 9,019 jobs/s`).
+- **Transport, framing, backpressure, and serialization hardening**: Stored auth
+  tokens in ES private `#token` fields; aborted in-flight connect/auth
+  handshakes on `close()`; serialized auth before commands under
+  `connectTimeoutMs`; tightened `FrameParser` with amortized doubling, zero/oversize
+  frame rejection, isolated `Unpackr({ copyBuffers: true })`, and null-prototype
+  `compact()`; replaced backpressure waiting with an O(1) counting semaphore
+  supporting deadlines; added pre-serialize backpressure and a 64 MiB write-queue
+  cap with shared `'drain'` waiting; prevented `reqCounter` wraparound; made
+  `ConnectionPool` health-aware with full partial-connect cleanup and listener
+  teardown; enforced DAG/node/byte/depth budgets in serialization; and preserved
+  error `{ cause }` chains.
+- **`AckBatcher`, `Worker`, `Queue`, `Job`, `FlowProducer`, and Simple Mode
+  (`Bunqueue`) hardening**: Omitted `results` on undefined-only `ACKB` batches,
+  split mixed void/valued batches, fell back to per-job `ACK` on `v2.9.24`
+  lease-fencing `CommandError`s, and tracked in-flight flushes on shutdown;
+  preserved `null` processor results; tracked active deliveries per lease token
+  so stall redelivery never drops live heartbeats; made `Worker.close(force)`
+  idempotent with immediate force interrupt; isolated processor failures from
+  `ACK`/`FAIL`/event emitters; re-registered workers after reconnect and returned
+  jobs pulled while paused/stopped via `MoveToWait`; enforced `v2.9.24`
+  non-empty lock tokens in `Job.extendLock`; fixed `getDeduplicationJobId`,
+  `getJobs(start >= 1000)`, `addBulk([])`, `data: undefined`, `waitForJob`,
+  `retryJobs` completed `count`, `FlowProducer` diamond DAG backtracking and
+  `ConnectionLike` support, and Simple Mode `getDlqStats`/`getDlq`,
+  `BatchAccumulator`, `TriggerManager`, middleware double-`next()` guards,
+  `CircuitBreaker` single half-open probing, abortable `RateGate`, `PriorityAger`
+  scan caps, and `DedupDebounceMerger` binary/Map keys.
+
 ### Changed
 
 - The legacy `Job.updateProgress` (from `bunqueue-client/legacy`) and its
@@ -32,6 +157,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Testing
 
+- Added `tests/canonical-e2e.mjs` (Auth rejection, `BrokerAdmin`, `QueueEvents`,
+  `autoBatch` flush on `disconnect()`, Simple Mode, and `v2.9.24` lease fencing /
+  `ExtendLock` / `JobHeartbeat` token enforcement on Bun, Node 20/22, and Deno),
+  Node 20 batch-worker coverage in `tests/canonical-worker.mjs`, 20 total
+  Cloudflare Workers `workerd` routes (adding `/canonical-auth` and
+  `/canonical-admin`), and hardening regression suites
+  `tests/transport-hardening.test.ts`, `tests/worker-queue-hardening.test.ts`,
+  and `tests/bunqueue-hardening.test.ts`.
 - The cooperative-cancel e2e test waits until both jobs run in the worker, not
   only until the broker counts them active: `cancelAllJobs` cancels jobs the
   worker holds, and a pull reply still in flight made it cancel one job instead

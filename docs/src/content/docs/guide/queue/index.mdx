@@ -64,7 +64,7 @@ import StateDiagram from '@components/diagrams/StateDiagram.astro';
 
 ## Quick Start
 
-Create a queue and enqueue your first job. For full language guides and connection details across all six runtimes, see the [SDK Guide](/guide/sdks/).
+Create a queue and enqueue your first job. For full language guides and connection details across all four SDKs, see the [SDK Guide](/guide/sdks/).
 
 <Tabs syncKey="lang">
 <TabItem label="TypeScript">
@@ -89,16 +89,6 @@ queue.add("welcome", {"to": "user@example.com"})
 ```
 
 </TabItem>
-<TabItem label="PHP">
-
-```php
-use Bunqueue\Queue;
-
-$queue = new Queue('emails'); // connects to localhost:6789
-$queue->add('welcome', ['to' => 'user@example.com']);
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -117,14 +107,6 @@ use bunqueue_client::{ConnectionOptions, JobOptions, Queue, Value};
 let queue = Queue::new("emails", ConnectionOptions::default()); // localhost:6789
 let data = Value::Map(vec![(Value::from("to"), Value::from("user@example.com"))]);
 queue.add("welcome", data, JobOptions::default())?;
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-queue = Bunqueue.queue("emails") # connects to localhost:6789
-{:ok, _job} = Bunqueue.Queue.add(queue, "welcome", %{to: "user@example.com"})
 ```
 
 </TabItem>

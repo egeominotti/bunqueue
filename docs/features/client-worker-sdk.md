@@ -10,15 +10,16 @@ The Worker SDK is the consumer side of bunqueue: a BullMQ-style polling worker t
 
 Owns:
 
-- Job pull loop, concurrency gate, batch pulling, long-poll and pull-error backoff (`runtime/polling.ts`).
-- Lease accounting and buffered-job selection (`runtime/state.ts`, `runtime/buffer.ts`, `runtime/execution.ts`).
+- Job pull loop, concurrency gate, batch pulling, long-poll and pull-error backoff (`runtime/polling.ts`: `tryProcess()` drains ready buffered jobs up to `concurrency` in a single tick instead of scheduling one `setImmediate` per buffered job).
+- Lease accounting and buffered-job selection (`runtime/state.ts`, `runtime/buffer.ts`, `runtime/execution.ts`: single-delivery fast path avoids `Promise.allSettled` wrapper allocations for non-batch jobs).
 - Processor invocation, auto-ack on success, fail/retry dispatch,
   `DelayedError`/`UnrecoverableError` handling, and processor-owned terminal or
-  nonterminal transitions (`processor.ts`, `processorOutcome.ts`).
+  nonterminal transitions (`processor.ts` caches stateless `(embedded, tcp)` handlers per connection and constructs prototype-backed `PublicJob` instances via `src/client/jobConversion.ts`, `processorOutcome.ts`).
 - One-invocation native batch processing with per-member outcomes
   (`batchExecution.ts`), structural Observable completion (`processorResult.ts`),
   and AbortSignal cancellation for active delivery generations.
-- ACK batching with backpressure, retry, and a reachable-outcome frontier
+- ACK batching with backpressure, retry, single-pass `ACKB` payload assembly,
+  cascading `waitForInFlight()` drain loop, and a reachable-outcome frontier
   (`ackBatcher.ts`, `ackFrontier.ts`).
 - Job and worker heartbeats / lock renewal (`workerHeartbeat.ts`,
   `runtime/control.ts`, `runtime/execution.ts`).

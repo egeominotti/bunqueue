@@ -70,7 +70,7 @@ import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
 />
 
 :::note[Runtime: Bun in-process handlers]
-`bunqueue/workflow` is a Bun-native orchestration engine. Because step and compensation handlers are TypeScript functions invoked directly by your service, there is no separate workflow wire protocol for Python, PHP, Go, Rust, or Elixir clients. Polyglot services drive workflows by enqueuing a trigger job to a bunqueue queue that a Bun workflow service consumes, or by calling an HTTP/RPC endpoint hosted by your Bun service.
+`bunqueue/workflow` is a Bun-native orchestration engine. Because step and compensation handlers are TypeScript functions invoked directly by your service, there is no separate workflow wire protocol for Python, Go, or Rust clients. Polyglot services drive workflows by enqueuing a trigger job to a bunqueue queue that a Bun workflow service consumes, or by calling an HTTP/RPC endpoint hosted by your Bun service.
 :::
 
 ## What makes it production-ready
@@ -150,7 +150,7 @@ Your `Workflow` definition stays identical across deployments. See [Quick Start]
       title: 'FlowProducer (bunqueue/client)',
       tone: 'indigo',
       summary: 'Lightweight parent-child job dependency trees where children fan out in parallel and the parent reads their results.',
-      bestFor: 'Map/reduce pipelines, report fan-out, and polyglot workers in TypeScript, Python, Go, PHP, Rust, or Elixir.',
+      bestFor: 'Map/reduce pipelines, report fan-out, and polyglot workers in TypeScript, Python, Go, or Rust.',
       avoidWhen: 'You need saga compensation, durable waitFor() approval gates, or conditional branches.',
       href: '/guide/flow/',
       cta: 'Read Flow Producer guide',

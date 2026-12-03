@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { compareApis, declarationProgram, publicApi } from './client-parity/declarations';
 import { verifyManifest } from './client-parity/manifest';
@@ -36,4 +37,19 @@ const missing = compareApis(
 );
 for (const difference of missing) console.error(`published package: ${difference}`);
 failures += missing.length;
+
+const sdkPkg = JSON.parse(readFileSync(resolve(root, 'sdk/typescript/package.json'), 'utf8')) as {
+  version: string;
+};
+for (const rel of ['sdk/typescript/src/index.ts', 'sdk/typescript/src/legacy.ts']) {
+  const source = readFileSync(resolve(root, rel), 'utf8');
+  const match = source.match(/export\s+const\s+__version__\s*=\s*['"]([^'"]+)['"]/);
+  if (!match || match[1] !== sdkPkg.version) {
+    console.error(
+      `version parity: ${rel} exports __version__=${match?.[1] ?? '<missing>'}, expected ${sdkPkg.version}`
+    );
+    failures++;
+  }
+}
+
 if (failures) process.exit(1);

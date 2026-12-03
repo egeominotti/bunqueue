@@ -119,29 +119,6 @@ Worker("reports", process).run()
 ```
 
 </TabItem>
-<TabItem label="PHP">
-
-```php
-use Bunqueue\FlowProducer;
-use Bunqueue\Queue;
-use Bunqueue\Worker;
-
-$flow = new FlowProducer();
-$flow->add([
-    'name' => 'build-report', 'queueName' => 'reports', 'data' => ['month' => '2026-01'],
-    'children' => [
-        ['name' => 'fetch-sales', 'queueName' => 'reports', 'data' => ['source' => 'sales']],
-        ['name' => 'fetch-costs', 'queueName' => 'reports', 'data' => ['source' => 'costs']],
-    ],
-]);
-
-$queue = new Queue('reports');
-(new Worker('reports', fn ($job) => $job->name() === 'build-report'
-    ? ['report' => array_values($queue->getChildrenValues($job->id()))]
-    : ['rows' => fetchData($job->data()['source'])]))->run();
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -176,23 +153,9 @@ let node = flow.add(FlowJob {
 ```
 
 </TabItem>
-<TabItem label="Elixir">
-
-```elixir
-flow = Bunqueue.FlowProducer.new()
-{:ok, _node} = Bunqueue.FlowProducer.add(flow, %{
-  name: "build-report", queue: "reports", data: %{month: "2026-01"},
-  children: [
-    %{name: "fetch-sales", queue: "reports", data: %{source: "sales"}},
-    %{name: "fetch-costs", queue: "reports", data: %{source: "costs"}}
-  ]
-})
-```
-
-</TabItem>
 </Tabs>
 
-*`getChildrenValues` is available in TypeScript, Python, PHP (`Queue`), and Go (`Queue`).*
+*`getChildrenValues` is available in TypeScript, Python, and Go (`Queue`).*
 
 <details>
 <summary>Atomic admission guarantees, limits, and removeOnComplete proofs</summary>

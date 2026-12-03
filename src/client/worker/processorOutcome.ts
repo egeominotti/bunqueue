@@ -1,4 +1,4 @@
-import type { EventEmitter } from 'events';
+import type { EventEmitter } from 'node:events';
 import { calculateDelayedErrorDelay } from '../../domain/job/state';
 import type { Job as InternalJob } from '../../domain/types/job';
 import { DelayedError, UnrecoverableError } from '../errors';

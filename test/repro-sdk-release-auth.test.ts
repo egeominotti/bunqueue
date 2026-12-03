@@ -101,7 +101,13 @@ describe('SDK release authentication', () => {
     expect(validate).toBeGreaterThan(pack);
     expect(upload).toBeGreaterThan(validate);
     expect(packSteps[upload].with?.['if-no-files-found']).toBe('error');
-    expect(steps[download]?.with?.name).toBe(packSteps[upload].with?.name);
+    expect(packJob.outputs?.version).toBe('${{ steps.validate.outputs.version }}');
+    expect(packSteps[upload].with?.name).toBe(
+      'npm-bunqueue-client-${{ steps.validate.outputs.version }}'
+    );
+    expect(steps[download]?.with?.name).toBe(
+      'npm-bunqueue-client-${{ needs.pack.outputs.version }}'
+    );
     expect(dryRun).toBeGreaterThan(download);
     expect(publish).toBeGreaterThan(dryRun);
     expect(tag).toBeGreaterThan(publish);

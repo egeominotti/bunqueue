@@ -23,7 +23,7 @@ import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
   items={[
     'Convenience API for TypeScript (bunqueue/client and bunqueue-client) and Python (bunqueue) when producer and consumer live in the same process.',
     'All subsystems (middleware, in-process retry, circuit breaker, TTL, priority aging, triggers) stay off with zero overhead until you enable them.',
-    'For distributed services or PHP, Go, Rust, and Elixir apps, compose Queue and Worker directly (see the SDK Guide).',
+    'For distributed services or Go and Rust apps, compose Queue and Worker directly (see the SDK Guide).',
   ]}
 />
 
@@ -346,5 +346,5 @@ payments.reset_circuit()
 :::tip[Next steps]
 - [Queue Guide](/guide/queue/) and [Worker Guide](/guide/worker/): full API for multi-process architectures
 - [Workflow Engine](/guide/workflow/): durable multi-step orchestration with rollback and approvals
-- [SDK Guide](/guide/sdks/): compose `Queue` + `Worker` in PHP, Go, Rust, and Elixir
+- [SDK Guide](/guide/sdks/): compose `Queue` + `Worker` in Go and Rust
 :::

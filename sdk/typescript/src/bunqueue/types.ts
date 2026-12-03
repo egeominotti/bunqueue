@@ -13,6 +13,7 @@ import type { Processor } from '../worker-types.js';
 export interface BunqueueConnection {
   host?: string;
   port?: number;
+  socketPath?: string;
   token?: string;
   tls?: TlsOption;
 }

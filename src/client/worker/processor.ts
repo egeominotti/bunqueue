@@ -3,7 +3,7 @@
  * Handles job execution and result reporting
  */
 
-import type { EventEmitter } from 'events';
+import type { EventEmitter } from 'node:events';
 import type { Job, FlowJobData } from '../types';
 import { createPublicJob } from '../types';
 import type { Job as InternalJob } from '../../domain/types/job';
@@ -38,10 +38,45 @@ import {
   createRemoveDeduplicationKeyHandler,
 } from './processorHandlers';
 import { handleJobFailure, handleManualMove, isJobNotFoundError } from './processorOutcome';
-import type { ManualMove } from './types';
+import type { ManualMove, TcpConnection } from './types';
 import { resolveProcessorResult } from './processorResult';
 
 export type { ProcessorConfig } from './types';
+
+function buildStatelessHandlers(embedded: boolean, tcp: TcpConnection | null) {
+  return {
+    getState: createGetStateHandler(embedded, tcp),
+    getChildrenValues: createGetChildrenValuesHandler(embedded, tcp),
+    getFailedChildrenValues: createGetFailedChildrenValuesHandler(embedded, tcp),
+    getIgnoredChildrenFailures: createGetIgnoredChildrenFailuresHandler(embedded, tcp),
+    removeChildDependency: createRemoveChildDependencyHandler(embedded, tcp),
+    removeUnprocessedChildren: createRemoveUnprocessedChildrenHandler(embedded, tcp),
+    remove: createRemoveHandler(embedded, tcp),
+    updateData: createUpdateDataHandler(embedded, tcp),
+    promote: createPromoteHandler(embedded, tcp),
+    changePriority: createChangePriorityHandler(embedded, tcp),
+    extendLock: createExtendLockHandler(embedded, tcp),
+    clearLogs: createClearLogsHandler(embedded, tcp),
+    waitUntilFinished: createWaitUntilFinishedHandler(embedded, tcp),
+    removeDeduplicationKey: createRemoveDeduplicationKeyHandler(embedded, tcp),
+  };
+}
+
+type StatelessHandlers = ReturnType<typeof buildStatelessHandlers>;
+const embeddedStatelessHandlers = buildStatelessHandlers(true, null);
+const nullTcpStatelessHandlers = buildStatelessHandlers(false, null);
+const tcpStatelessHandlersCache = new WeakMap<TcpConnection, StatelessHandlers>();
+
+function getStatelessHandlers(embedded: boolean, tcp: TcpConnection | null): StatelessHandlers {
+  if (embedded) return embeddedStatelessHandlers;
+  if (!tcp) return nullTcpStatelessHandlers;
+  let cached = tcpStatelessHandlersCache.get(tcp);
+  if (!cached) {
+    cached = buildStatelessHandlers(false, tcp);
+    tcpStatelessHandlersCache.set(tcp, cached);
+  }
+  return cached;
+}
 
 function withErrorContext(
   errorValue: unknown,
@@ -125,37 +160,36 @@ export async function processJob<T, R>(
     },
   });
 
+  const stateless = getStatelessHandlers(embedded, tcp);
   const job = createPublicJob<JobData>({
     job: internalJob,
     name: jobName,
     updateProgress: createProgressHandler(embedded, tcp, emitter, jobHolder),
     log: createLogHandler(embedded, tcp, emitter, jobHolder),
-    getState: createGetStateHandler(embedded, tcp),
-    getChildrenValues: createGetChildrenValuesHandler(embedded, tcp),
-    getFailedChildrenValues: createGetFailedChildrenValuesHandler(embedded, tcp),
-    getIgnoredChildrenFailures: createGetIgnoredChildrenFailuresHandler(embedded, tcp),
-    removeChildDependency: createRemoveChildDependencyHandler(embedded, tcp),
-    removeUnprocessedChildren: createRemoveUnprocessedChildrenHandler(embedded, tcp),
+    getState: stateless.getState,
+    getChildrenValues: stateless.getChildrenValues,
+    getFailedChildrenValues: stateless.getFailedChildrenValues,
+    getIgnoredChildrenFailures: stateless.getIgnoredChildrenFailures,
+    removeChildDependency: stateless.removeChildDependency,
+    removeUnprocessedChildren: stateless.removeUnprocessedChildren,
     moveToFailed: moveToFailedHandler,
     moveToCompleted: moveToCompletedHandler,
-    // Issue #82 follow-up: wire all remaining mutation/query methods so they
-    // no longer silently no-op inside the Worker processor.
-    remove: createRemoveHandler(embedded, tcp),
+    remove: stateless.remove,
     retry: createRetryHandler(embedded, tcp, {
       internalJob,
       token: token ?? undefined,
       onTransitionApplied,
     }),
-    updateData: createUpdateDataHandler(embedded, tcp),
-    promote: createPromoteHandler(embedded, tcp),
+    updateData: stateless.updateData,
+    promote: stateless.promote,
     changeDelay: createChangeDelayHandler(embedded, tcp, token ?? undefined, onTransitionApplied),
-    changePriority: createChangePriorityHandler(embedded, tcp),
-    extendLock: createExtendLockHandler(embedded, tcp),
-    clearLogs: createClearLogsHandler(embedded, tcp),
+    changePriority: stateless.changePriority,
+    extendLock: stateless.extendLock,
+    clearLogs: stateless.clearLogs,
     moveToWait: createMoveToWaitHandler(embedded, tcp, onTransitionApplied),
     moveToDelayed: createMoveToDelayedHandler(embedded, tcp, onTransitionApplied),
     moveToWaitingChildren: createMoveToWaitingChildrenHandler(embedded, tcp, onTransitionApplied),
-    waitUntilFinished: createWaitUntilFinishedHandler(embedded, tcp),
+    waitUntilFinished: stateless.waitUntilFinished,
     discard: createDiscardHandler(embedded, tcp, {
       token: token ?? undefined,
       onPending: (pending) => {
@@ -166,7 +200,7 @@ export async function processJob<T, R>(
     }),
     getDependencies: createGetDependenciesHandler(embedded, tcp, internalJob),
     getDependenciesCount: createGetDependenciesCountHandler(embedded, tcp, internalJob),
-    removeDeduplicationKey: createRemoveDeduplicationKeyHandler(embedded, tcp),
+    removeDeduplicationKey: stateless.removeDeduplicationKey,
     token: token ?? undefined,
   });
 

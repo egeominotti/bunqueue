@@ -110,12 +110,24 @@ export function assertConnectionOptions(
  * retried that forever with Bun's own message; a numeric token broke the sharing key.
  */
 function assertTarget(owner: string, options: Partial<ConnectionOptions>): void {
-  const { host, port, token } = options;
+  const { host, port, socketPath, token } = options;
   if (isSet(host) && (typeof host !== 'string' || host.trim() === '')) {
     const message = `${owner}: host must be a non-empty hostname or IP address (got ${describeValue(host)})`;
     throw typeof host === 'string' ? new RangeError(message) : new TypeError(message);
   }
   if (isSet(port)) assertInteger(port, `${owner}: port`, { min: 1, max: MAX_PORT });
+  if (isSet(socketPath)) {
+    if (typeof socketPath !== 'string') {
+      throw new TypeError(
+        `${owner}: socketPath must be a string (got ${describeValue(socketPath)})`
+      );
+    }
+    if (socketPath.length > 0 && socketPath.trim() === '') {
+      throw new RangeError(
+        `${owner}: socketPath must be a non-empty path (got ${describeValue(socketPath)})`
+      );
+    }
+  }
   if (isSet(token) && typeof token !== 'string') {
     throw new TypeError(`${owner}: token must be a string (got ${describeValue(token)})`);
   }

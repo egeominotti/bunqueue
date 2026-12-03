@@ -74,6 +74,8 @@ const SHARED_RULES = [
   'heap membership',
   'transition exactly once',
   'before the sandbox',
+  'TLA+ / TLC',
+  'docs/testing.md#tla-formal-verification-rules',
   'Do not create commits, push',
 ] as const;
 

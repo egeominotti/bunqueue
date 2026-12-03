@@ -2,7 +2,7 @@
  * QueueEvents - BullMQ-style event listener
  */
 
-import { EventEmitter } from 'events';
+import { EventEmitter } from 'node:events';
 import { rejectLegacyConnectionOptions } from './legacyConnectionOptions';
 import { getSharedManager } from './manager';
 import { EventType, type JobEvent } from '../domain/types/queue';

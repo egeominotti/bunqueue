@@ -128,7 +128,7 @@ The server decodes msgpack with `msgpackr` under a JavaScript engine:
   and Maps.
 
 This is the single most common way to write a broken client. The reference
-implementations name the guard `jsSafe` (PHP/TS) / `_js_safe` (Python); it
+implementations name the guard `jsSafe` (TS) / `_js_safe` (Python); it
 is applied recursively to every outgoing frame.
 
 ## 5. The job payload contract
@@ -332,7 +332,7 @@ duration: positiveSafeInteger}}`. Omission means unlimited group concurrency
 - **Stack truncation direction.** The server persists the FIRST
   `stackTraceLimit` lines (default 10) of the `stack` array. A client MUST
   order the array so the exception message and throw site are within those
-  first lines (JS/PHP/Go traces lead with the throw site; Python tracebacks
+  first lines (JS/Go traces lead with the throw site; Python tracebacks
   end with it, so send the LAST lines, at most as many as the server keeps).
 - `unrecoverable: true` skips remaining retries and dead-letters the job.
 - A heartbeat interval of `0` (or negative/non-finite) at the SDK surface
@@ -597,7 +597,7 @@ The machine-checkable version of this document is the conformance suite in
 [`sdk/conformance/`](../sdk/conformance/). A client is **conformant** when
 its driver passes every check against a real server. The suite is the
 gatekeeper for calling a client "official": reference SDKs (TypeScript,
-Python, PHP, Go, Rust, Elixir) are kept green in CI-style runs before every
+Python, Go, Rust) are kept green in CI-style runs before every
 release.
 
 ## 12. Versioning

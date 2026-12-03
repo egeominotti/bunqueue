@@ -8,10 +8,8 @@ that keeps them honest. Language-specific rules live in each SDK's own
 sdk/
 ├── typescript/    bunqueue-client (npm) — Node, Bun, Deno, Cloudflare Workers
 ├── python/        bunqueue-client (PyPI) — sync + threads
-├── php/           bunqueue/client (Composer) — sync + sequential worker
 ├── go/            github.com/egeominotti/bunqueue/sdk/go — goroutine worker
 ├── rust/          bunqueue-client — bounded threaded worker + rustls
-├── elixir/        bunqueue_client — BEAM processes + OTP TCP/SSL
 └── conformance/   the conformance suite: runner + one driver per SDK
 ```
 
@@ -38,9 +36,8 @@ sdk/
    name-inside-data contract (§5), the response wrapping table (§6.8) and
    the worker semantics (§6.3) are where every past client bug lived.
 2. Copy the structure of the closest existing SDK: `python/` for sync
-   runtimes, `typescript/`/`go/` for concurrent ones, `php/` for
-   request-scoped runtimes. One concern per file, ≤300 lines per file,
-   single msgpack runtime dependency.
+   runtimes, `typescript/`/`go/` for concurrent ones. One concern per file,
+   ≤300 lines per file, single msgpack runtime dependency.
 3. Implement the `jsSafe` guard FIRST (ints outside int32 → float64,
    applied recursively to every outgoing frame) and configure the msgpack
    library for smallest-form integers and ext-0 tolerance (§1, §4). This is
@@ -50,7 +47,7 @@ sdk/
    `<= 0` (or non-finite) = disabled. Clamp with finite-guards in languages
    where NaN exists.
 5. Every public method needs an e2e test against a real spawned server, in
-   the SDK's own suite (mirror `php/tests/` if starting fresh).
+   the SDK's own suite.
 6. Write the conformance driver (100-200 lines, references in
    `conformance/drivers/`) and iterate until 18/18.
 7. Docs: SDK README with the standard header (logo, badges, link row),
@@ -73,6 +70,14 @@ sdk/
   changelogs in each SDK's `CHANGELOG.md`. The core package version never
   bumps for SDK-only changes.
 - Everything (code, comments, docs, commit fragments) in English.
+- **TLA+ / TLC formal verification (mandatory for concurrent protocols)**:
+  whenever changing an SDK's transport/reconnect/Auth barrier, backpressure
+  semaphore, write-queue drain, request pipelining, batchers (`AddBatcher`,
+  `AckBatcher`), worker pull/heartbeat/settlement loops, or circuit breaker /
+  rate gates, model-check safety & liveness invariants with TLA+ / TLC in a
+  disposable container (`docs/testing.md#tla-formal-verification-rules`),
+  reproduce every real counterexample as a failing test first, and re-verify
+  0 errors before gating.
 - Every official SDK keeps bounded race/idempotency, generated-property,
   malformed-input fuzz, crash/reconnect, and spike coverage in its native
   suite. Each also exposes an opt-in `BUNQUEUE_SDK_SOAK_SECONDS` profile.
@@ -83,9 +88,11 @@ sdk/
 
 1. The SDK's own e2e suite green (every supported runtime for TS).
 2. `bun runner.ts --driver ...` → CONFORMANT for every SDK you touched.
-3. Lint/format clean (`bun run check` / `php -l` / `go vet` + `gofmt`).
-4. `bun run test:sandbox:sdk` passes every official SDK in isolated containers;
+3. TLA+ / TLC formal model check green (0 errors) when concurrent state
+   machines or transport protocols changed (`docs/testing.md#tla-formal-verification-rules`).
+4. Lint/format clean (`bun run check` / `go vet` + `gofmt`).
+5. `bun run test:sandbox:sdk` passes every official SDK in isolated containers;
    review `artifacts/test-sandbox-sdk/<timestamp>/summary.md`, not only the exit
    code.
-5. The repository-wide `bun run test:sandbox` gate is also green.
-6. Skeptic agent review (repo rule — no exceptions).
+6. The repository-wide `bun run test:sandbox` gate is also green.
+7. Skeptic agent review (repo rule — no exceptions).

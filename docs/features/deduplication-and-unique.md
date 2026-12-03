@@ -136,8 +136,7 @@ Wire/job fields relevant here (full definitions in [data-model](../data-model.md
 Client → wire mapping (`src/client/queue/operations/add/payload.ts:37-86`): `uniqueKey = deduplication?.id`, `customId = jobId` (only an **explicit** `jobId`), `dedup = { ttl, extend, replace }`. The dedup id is carried solely by `uniqueKey` into `handleDeduplication` and is deliberately **not** mirrored into `customId`: doing so made `handleCustomId` short-circuit a same-key re-add as an idempotent no-op _before_ `handleDeduplication`'s suppress/replace/extend logic could run, silently dropping `replace`/`extend` in **embedded** mode. The TCP single-push (`core.ts:50` → `customId: cmd.jobId`) and bulk paths already send `customId = jobId` only, so this aligns embedded with the (correct) TCP behavior.
 
 The polyglot SDKs apply the same `deduplication` → `uniqueKey` + `dedup` split
-before the TCP `PUSH`/`PUSHB` (for example `sdk/python/bunqueue/options.py` and
-`sdk/elixir/lib/bunqueue/options.ex`). A client that sent only `dedup` would be
+before the TCP `PUSH`/`PUSHB` (for example `sdk/python/bunqueue/options.py`). A client that sent only `dedup` would be
 silently ignored by `handleDeduplication`, which returns early without a
 `uniqueKey`.
 

@@ -4,22 +4,34 @@
  */
 
 import type { ConnectionLike, Response } from './connection-types.js';
+import { CommandError } from './errors.js';
+import { compact } from './frame.js';
+import { type JobRaw, readJobData, readJobName } from './job-helpers.js';
 
-export type JobRaw = Record<string, unknown>;
+export type { JobRaw } from './job-helpers.js';
 
 export type ProgressHook = (job: Job, progress: number | object) => void;
+export type ExternalTransitionHook = () => void;
 
 export class Job<T = unknown> {
   readonly raw: JobRaw;
   readonly token: string | undefined;
   private readonly conn: ConnectionLike | undefined;
   private readonly onProgress: ProgressHook | undefined;
+  private readonly onExternalTransition: ExternalTransitionHook | undefined;
 
-  constructor(raw: JobRaw, connection?: ConnectionLike, token?: string, onProgress?: ProgressHook) {
+  constructor(
+    raw: JobRaw,
+    connection?: ConnectionLike,
+    token?: string,
+    onProgress?: ProgressHook,
+    onExternalTransition?: ExternalTransitionHook
+  ) {
     this.raw = raw;
     this.conn = connection;
     this.token = token;
     this.onProgress = onProgress;
+    this.onExternalTransition = onExternalTransition;
   }
 
   // ------------------------------------------------------------- properties
@@ -33,33 +45,12 @@ export class Job<T = unknown> {
   }
 
   get data(): T {
-    const data = this.raw.data;
-    if (this.topLevelName() !== undefined) return data as T;
-    if (data && typeof data === 'object' && !Array.isArray(data)) {
-      const record = data as Record<string, unknown>;
-      if (typeof record.name === 'string') {
-        const { name: _legacyName, ...userData } = record;
-        return userData as T;
-      }
-    }
-    return data as T;
+    return readJobData<T>(this.raw);
   }
 
   /** Job name, with compatibility for pre-name-field data envelopes. */
   get name(): string | undefined {
-    const modern = this.topLevelName();
-    if (modern !== undefined) return modern;
-    const data = this.raw.data;
-    if (data && typeof data === 'object' && !Array.isArray(data) && 'name' in data) {
-      const name = (data as Record<string, unknown>).name;
-      return typeof name === 'string' ? name : undefined;
-    }
-    return undefined;
-  }
-
-  private topLevelName(): string | undefined {
-    const name = this.raw.name;
-    return name === undefined || name === null ? undefined : String(name);
+    return readJobName(this.raw);
   }
 
   get priority(): number {
@@ -144,27 +135,36 @@ export class Job<T = unknown> {
     return this.conn.call(command);
   }
 
-  /**
-   * Report processing progress (0-100) to the server. An object is accepted as by
-   * the main client: the broker stores 0 with the object's JSON as the message.
-   */
+  /** Report processing progress (0-100 or object) and refresh local raw.progress. */
   async updateProgress(progress: number | object, message?: string): Promise<void> {
-    await this.call({ cmd: 'Progress', id: this.id, progress, message });
+    await this.call(
+      compact({ cmd: 'Progress', id: this.id, progress, message }) as { cmd: string }
+    );
+    this.raw.progress = typeof progress === 'number' ? progress : 0;
     this.onProgress?.(this, progress);
   }
 
   /** Append a log row to the job. */
   async log(message: string, level?: 'info' | 'warn' | 'error'): Promise<void> {
-    await this.call({ cmd: 'AddLog', id: this.id, message, level });
+    await this.call(compact({ cmd: 'AddLog', id: this.id, message, level }) as { cmd: string });
   }
 
-  /** Renew this job's lock (stall detection). */
-  async heartbeat(): Promise<void> {
-    await this.call({ cmd: 'JobHeartbeat', id: this.id, token: this.token });
+  /** Renew this job's lock (stall detection), optionally specifying duration/token. */
+  async heartbeat(opts?: { duration?: number; token?: string }): Promise<void> {
+    const token = opts?.token ?? this.token;
+    await this.call(
+      compact({ cmd: 'JobHeartbeat', id: this.id, token, duration: opts?.duration }) as {
+        cmd: string;
+      }
+    );
   }
 
-  async extendLock(durationMs: number): Promise<void> {
-    await this.call({ cmd: 'ExtendLock', id: this.id, token: this.token, duration: durationMs });
+  async extendLock(durationMs: number, token?: string): Promise<void> {
+    const resolvedToken = token ?? this.token;
+    if (!resolvedToken) {
+      throw new CommandError('Lock token is required to extend lock');
+    }
+    await this.call({ cmd: 'ExtendLock', id: this.id, token: resolvedToken, duration: durationMs });
   }
 
   async getState(): Promise<string> {
@@ -183,11 +183,8 @@ export class Job<T = unknown> {
   }
 
   async discard(): Promise<void> {
-    await this.call({
-      cmd: 'Discard',
-      id: this.id,
-      ...(this.token === undefined ? {} : { token: this.token }),
-    });
+    await this.call(compact({ cmd: 'Discard', id: this.id, token: this.token }) as { cmd: string });
+    this.onExternalTransition?.();
   }
 
   async promote(): Promise<void> {
@@ -196,41 +193,49 @@ export class Job<T = unknown> {
 
   /** Move the job back to waiting, forwarding a Worker-owned lease when present. */
   async retry(): Promise<void> {
-    await this.call({
-      cmd: 'MoveToWait',
-      id: this.id,
-      ...(this.token === undefined ? {} : { token: this.token }),
-    });
+    await this.call(
+      compact({ cmd: 'MoveToWait', id: this.id, token: this.token }) as { cmd: string }
+    );
+    this.onExternalTransition?.();
   }
 
   async updateData(data: unknown): Promise<void> {
     await this.call({ cmd: 'Update', id: this.id, data });
+    this.raw.data = data;
   }
 
   async changePriority(opts: { priority: number; lifo?: boolean }): Promise<void> {
-    await this.call({
-      cmd: 'ChangePriority',
-      id: this.id,
-      priority: opts.priority,
-      lifo: opts.lifo,
-    });
+    await this.call(
+      compact({ cmd: 'ChangePriority', id: this.id, priority: opts.priority, lifo: opts.lifo }) as {
+        cmd: string;
+      }
+    );
   }
 
   async changeDelay(delayMs: number): Promise<void> {
-    await this.call({
-      cmd: 'ChangeDelay',
-      id: this.id,
-      delay: delayMs,
-      ...(this.token === undefined ? {} : { token: this.token }),
-    });
+    await this.call(
+      compact({ cmd: 'ChangeDelay', id: this.id, delay: delayMs, token: this.token }) as {
+        cmd: string;
+      }
+    );
   }
 
   async moveToDelayed(delayMs: number): Promise<void> {
-    await this.call({
-      cmd: 'MoveToDelayed',
-      id: this.id,
-      delay: delayMs,
-      ...(this.token === undefined ? {} : { token: this.token }),
-    });
+    await this.call(
+      compact({ cmd: 'MoveToDelayed', id: this.id, delay: delayMs, token: this.token }) as {
+        cmd: string;
+      }
+    );
+    this.onExternalTransition?.();
+  }
+
+  async moveToWaitingChildren(token?: string): Promise<void> {
+    const resolvedToken = token ?? this.token;
+    await this.call(
+      compact({ cmd: 'MoveToWaitingChildren', id: this.id, token: resolvedToken }) as {
+        cmd: string;
+      }
+    );
+    this.onExternalTransition?.();
   }
 }

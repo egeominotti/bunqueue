@@ -5,7 +5,9 @@
 
 import { mkdir, unlink, realpath } from 'node:fs/promises';
 import { closeSync, fsyncSync, openSync, writeSync } from 'node:fs';
-import { join, normalize } from 'node:path';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join, normalize } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 /**
  * Serialize a filesystem path into a safe JS string literal for dynamic import().
@@ -29,7 +31,7 @@ export async function createWrapperScript(
   // import resolver. Then resolve symlinks (e.g. macOS `/var` → `/private/var`)
   // so the import target matches what Bun's module loader will see.
   const normalized = normalize(
-    processorPath.startsWith('/') ? processorPath : `${process.cwd()}/${processorPath}`
+    isAbsolute(processorPath) ? processorPath : join(process.cwd(), processorPath)
   );
 
   // Verify the processor file is visible on disk before generating a wrapper
@@ -60,7 +62,7 @@ export async function createWrapperScript(
     fullPath = normalized;
   }
 
-  const serializedPath = serializeImportSpecifier(fullPath);
+  const serializedPath = serializeImportSpecifier(pathToFileURL(fullPath).href);
 
   // The message handler is installed before the processor loads: a message that reaches
   // a thread with none is lost. A job that arrives while the processor loads waits for
@@ -111,7 +113,7 @@ self.postMessage({ type: 'ready' });
 `;
 
   // path.join normalizes double slashes ($TMPDIR often ends in '/').
-  const tempDir = join(Bun.env.TMPDIR ?? '/tmp', 'bunqueue-workers');
+  const tempDir = join(Bun.env.TMPDIR ?? tmpdir(), 'bunqueue-workers');
   await mkdir(tempDir, { recursive: true });
 
   const wrapperPath = join(

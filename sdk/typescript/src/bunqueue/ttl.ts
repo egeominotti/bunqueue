@@ -1,7 +1,7 @@
 /**
  * Bunqueue Simple Mode — job TTL (time to live).
- * 1:1 port of src/client/bunqueue/ttl.ts: expire unprocessed jobs, checked
- * when the worker picks the job up. Resolution: perName -> defaultTtl -> 0.
+ * Expire unprocessed jobs, checked when the worker picks the job up.
+ * Resolution: perName -> defaultTtl -> 0.
  */
 
 import type { JobTtlConfig } from './types.js';
@@ -10,7 +10,13 @@ export class TtlChecker {
   private readonly config: JobTtlConfig;
 
   constructor(config: JobTtlConfig) {
-    this.config = config;
+    // Shallow-copy caller config into a null-prototype map so Object.prototype keys never match.
+    this.config = {
+      defaultTtl: config.defaultTtl,
+      perName: config.perName
+        ? Object.assign(Object.create(null) as Record<string, number>, config.perName)
+        : undefined,
+    };
   }
 
   /** Get TTL for a specific job name. */
@@ -32,7 +38,7 @@ export class TtlChecker {
 
   /** Set TTL for a specific job name. */
   setNameTtl(jobName: string, ttlMs: number): void {
-    this.config.perName ??= {};
+    this.config.perName ??= Object.create(null) as Record<string, number>;
     this.config.perName[jobName] = ttlMs;
   }
 }

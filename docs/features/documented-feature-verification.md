@@ -11,14 +11,15 @@ cannot disappear silently, while the Flow guides are proved by
 
 For the consolidated canonical Core Guides (12 pages across `guide/queue/`,
 `guide/worker/`, `guide/cron/`, `guide/dlq/`, `guide/flow/`,
-`guide/rate-limiting.mdx`, and `guide/cpu-intensive-workers.mdx`, with 30
-permanent `308` redirects in `docs/vercel.json` preserving retired slugs),
+`guide/rate-limiting.mdx`, and `guide/cpu-intensive-workers.mdx`, with 32
+permanent `308` redirects in `docs/vercel.json` preserving retired guide and SDK
+slugs),
 `test/docs-queue-snippets.test.ts` verifies that all TypeScript fences in the
 canonical Queue guides are lexically valid and guard the documented distinction
 between custom job IDs and TTL deduplication keys, while
-`test/docs-language-tabs.test.ts` guards the 6-language Quick Start and SDK hubs
+`test/docs-language-tabs.test.ts` guards the 4-language Quick Start and SDK hubs
 and rejects placeholder stub tabs across `docs/src/content/docs/guide/`. Native
-parser checks cover the exact TypeScript, Python, PHP, Go, Rust, Elixir, and
+parser checks cover the exact TypeScript, Python, Go, Rust, and
 shell fences during the documentation audit; the functional suites below remain
 the real-broker proof.
 

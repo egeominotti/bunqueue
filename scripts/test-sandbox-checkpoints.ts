@@ -5,7 +5,7 @@
  * tests, conformance runner + broker + driver). Its first and last `docker stats`
  * samples land in whichever phases happen to be running ~2 s after start and just
  * before exit, so "end minus start" compares two different workloads, and the first
- * sample's position alone swung the Elixir delta between +45 and +341 MiB.
+ * sample's position alone could swing a suite delta by hundreds of MiB.
  *
  * The wrapper reads the container's own cgroup v2 files from inside the container at
  * two equivalent, idle points: before the suite command starts, and after it AND every

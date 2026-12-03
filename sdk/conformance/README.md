@@ -35,12 +35,9 @@ format remain unchanged.
 # from this directory (needs bun; the server is spawned from the repo root)
 bun runner.ts --driver "bun drivers/typescript.ts"          # TypeScript SDK
 bun runner.ts --driver "../python/.venv/bin/python drivers/python.py"  # Python SDK
-bun runner.ts --driver "php drivers/php.php"                # PHP SDK
 bun runner.ts --driver "go -C drivers/go run ."             # Go SDK
 bun runner.ts --driver \
   "cargo run --quiet --manifest-path ../rust/Cargo.toml --example conformance-driver" # Rust
-bun runner.ts --driver \
-  "cd ../elixir && mix run ../conformance/drivers/elixir.exs" # Elixir
 ```
 
 Driver commands always start with `sdk/conformance` as their working directory.
@@ -79,7 +76,7 @@ sandbox waits for every started suite, checks every Docker teardown result,
 retains failed ownership for a retry, never force-removes an unconfirmed
 container name, and reports startup plus cleanup failures together.
 Official SDK CI and `bun run test:sandbox:sdk` execute all 18 checks on both
-SQLite and PostgreSQL 18.6 for TypeScript, Python, PHP, Go, Rust, and Elixir.
+SQLite and PostgreSQL 18.6 for TypeScript, Python, Go, and Rust.
 
 ## Driver contract
 

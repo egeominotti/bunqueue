@@ -3,6 +3,7 @@
  */
 
 import { Connection } from './connection.js';
+import type { ConnectionLike } from './connection-types.js';
 import { CommandError } from './errors.js';
 import { commitFlow } from './flow-commit.js';
 import { type PlannedFlowNode, planFlows } from './flow-plan.js';
@@ -19,7 +20,7 @@ import { Job } from './job.js';
 import type { JobResponse } from './responses.js';
 
 export class FlowProducer {
-  readonly connection: Connection;
+  readonly connection: ConnectionLike;
   private readonly ownsConnection: boolean;
 
   constructor(opts: FlowProducerOptions = {}) {
@@ -28,8 +29,10 @@ export class FlowProducer {
       new Connection({
         host: opts.host,
         port: opts.port,
+        socketPath: opts.socketPath,
         token: opts.token,
         tls: opts.tls,
+        commandTimeoutMs: opts.commandTimeoutMs,
         logger: opts.logger,
         onTelemetry: opts.onTelemetry,
       });
@@ -51,11 +54,13 @@ export class FlowProducer {
 
   /** Fetch a flow tree starting from a job id (recursive over childrenIds). */
   getFlow<T = unknown>(opts: GetFlowOptions): Promise<JobNode<T> | null> {
+    const maxChildren = opts.maxChildren === undefined ? undefined : Math.max(0, opts.maxChildren);
     return this.fetchNode<T>(
       opts.id,
       opts.depth ?? Number.POSITIVE_INFINITY,
-      opts.maxChildren,
-      new Set()
+      maxChildren,
+      new Set(),
+      opts.queueName
     );
   }
 
@@ -100,33 +105,35 @@ export class FlowProducer {
     id: string,
     depth: number,
     maxChildren: number | undefined,
-    visited: Set<string>
+    visited: Set<string>,
+    expectedQueue?: string
   ): Promise<JobNode<T> | null> {
-    if (visited.has(id)) return null; // cycle guard: id already on the current path
+    if (visited.has(id)) return null; // cycle guard on the current DFS path
     visited.add(id);
-    // A missing job — the root, or a child removed via removeOnComplete/cancel
-    // (childrenIds is a static push-time list, never pruned) — yields null and
-    // is skipped, returning the surviving partial tree instead of throwing.
-    let response: JobResponse;
     try {
-      response = await this.connection.call<JobResponse>({ cmd: 'GetJob', id });
-    } catch (err) {
-      // Only 'Job not found' means a removed node; a real server error must not
-      // masquerade as a missing child and yield a misleading partial tree.
-      if (err instanceof CommandError && /not found/i.test(err.message)) return null;
-      throw err;
-    }
-    const raw = response.job;
-    if (!raw) return null;
-    const job = new Job<T>(raw, this.connection);
-    if (depth <= 0 || job.childrenIds.length === 0) return { job };
+      let response: JobResponse;
+      try {
+        response = await this.connection.call<JobResponse>({ cmd: 'GetJob', id });
+      } catch (err) {
+        if (err instanceof CommandError && /not found/i.test(err.message)) return null;
+        throw err;
+      }
+      const raw = response.job;
+      if (!raw) return null;
+      const job = new Job<T>(raw, this.connection);
+      if (expectedQueue !== undefined && job.queue !== expectedQueue) return null;
+      if (depth <= 0 || job.childrenIds.length === 0) return { job };
 
-    const limit = maxChildren ?? job.childrenIds.length;
-    const children: JobNode<T>[] = [];
-    for (const childId of job.childrenIds.slice(0, limit)) {
-      const child = await this.fetchNode<T>(childId, depth - 1, maxChildren, visited);
-      if (child) children.push(child);
+      const limit = maxChildren ?? job.childrenIds.length;
+      const children: JobNode<T>[] = [];
+      for (const childId of job.childrenIds.slice(0, limit)) {
+        const child = await this.fetchNode<T>(childId, depth - 1, maxChildren, visited);
+        if (child) children.push(child);
+      }
+      return { job, children: children.length > 0 ? children : undefined };
+    } finally {
+      // Backtrack so diamond DAGs (shared child across sibling branches) resolve fully.
+      visited.delete(id);
     }
-    return { job, children: children.length > 0 ? children : undefined };
   }
 }

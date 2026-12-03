@@ -1,8 +1,13 @@
-/** Worker option types and shared constants. */
+/** Worker option types, command builders and shared constants. */
 
+import { hostname } from 'node:os';
 import type { TlsOption } from './connection.js';
+import { isUnrecoverableError } from './errors.js';
+import { compact } from './frame.js';
 import type { Job } from './job.js';
 import type { Observability } from './observability.js';
+
+export { isUnrecoverableError };
 
 export type Processor<T = unknown, R = unknown> = (job: Job<T>) => R | Promise<R>;
 
@@ -12,78 +17,118 @@ export type Processor<T = unknown, R = unknown> = (job: Job<T>) => R | Promise<R
  * names fall back to a generic `(...args: unknown[])` overload.
  */
 export interface WorkerEventMap<T = unknown, R = unknown> {
-  /** Worker registered and pull loop started (replayed to late listeners). */
   ready: () => void;
-  /** A job was pulled and handed to the processor. */
   active: (job: Job<T>) => void;
-  /** Processor resolved AND the ACK reached the server. */
   completed: (job: Job<T>, result: R) => void;
-  /** Processor threw AND the FAIL reached the server. */
   failed: (job: Job<T>, error: Error) => void;
-  /** job.updateProgress() was called from the processor. */
-  progress: (job: Job<T>, progress: number) => void;
-  /** Connection/command error (pull loop, ACK/FAIL, heartbeat, ...). */
+  progress: (job: Job<T>, progress: number | object) => void;
   error: (error: Error) => void;
-  /** The queue went from busy to empty (no active jobs, nothing pulled). */
   drained: () => void;
-  /** Cooperative cancel was requested for a locally active job. */
   cancelled: (info: { jobId: string; reason: string }) => void;
-  /** close() finished. */
   closed: () => void;
 }
 
 export interface AckBatchOptions {
-  /** Batch ACKs into ACKB round-trips (default false; opt-in for throughput). */
   enabled?: boolean;
-  /** Max ACKs per batch (default 50); 0 or below sends every ACK at once. */
   maxSize?: number;
-  /**
-   * Max ms to hold a partial batch before flushing (default 5): finite; NaN or negative
-   * flushes on the next timer tick.
-   */
   maxDelayMs?: number;
 }
 
 export interface WorkerOptions extends Observability {
   host?: string;
   port?: number;
+  socketPath?: string;
   token?: string;
   tls?: TlsOption;
-  /**
-   * Batch completed-job ACKs into ACKB commands for higher throughput under
-   * load. Opt-in: the default (individual ACK per job) is unchanged.
-   */
   ackBatch?: AckBatchOptions;
-  /** Max jobs processed in parallel (default 4): a whole number >= 1. */
   concurrency?: number;
-  /**
-   * Max jobs fetched per PULLB (default 10, capped by free slots): clamped to [1, 1000]
-   * (the server max); a non-finite or non-number value means the default.
-   */
   batchSize?: number;
-  /**
-   * Server-side long-poll timeout in ms (default 5000): clamped to [0, 30000]; NaN means
-   * the default. After an empty pull the worker pauses 50 ms with 0, 10 ms after a long poll.
-   */
   pollTimeoutMs?: number;
-  /** Job lock TTL in ms (default 30000): finite, >= 1. */
   lockTtlMs?: number;
-  /**
-   * Worker + job heartbeat interval in seconds (default 10). 0, negative, non-finite or
-   * a non-number disables heartbeats (SDK rule); periods beyond the runtime timer limit
-   * (about 24.8 days) are honoured.
-   */
   heartbeatIntervalS?: number;
-  /** Start the loop at construction (default true, mirrors the TS client). */
   autorun?: boolean;
   name?: string;
 }
 
+export interface ActiveDelivery {
+  readonly id: string;
+  readonly token: string;
+  cancelled: boolean;
+  handledExternally: boolean;
+}
+
+/** Build a FAIL command preserving leading stack lines and unrecoverable intent. */
+export function buildFailCommand(
+  id: string,
+  token: string,
+  processorError: unknown
+): { error: Error; command: Record<string, unknown> & { cmd: string } } {
+  const isCrossRealmError =
+    typeof processorError === 'object' &&
+    processorError !== null &&
+    Object.prototype.toString.call(processorError) === '[object Error]';
+  const error =
+    processorError instanceof Error
+      ? processorError
+      : isCrossRealmError
+        ? Object.assign(
+            new Error(String((processorError as { message?: unknown }).message ?? '')),
+            {
+              name: String((processorError as { name?: unknown }).name ?? 'Error'),
+              stack:
+                typeof (processorError as { stack?: unknown }).stack === 'string'
+                  ? (processorError as { stack: string }).stack
+                  : undefined,
+            }
+          )
+        : new Error(String(processorError));
+  const stack = (error.stack ?? error.message).split('\n').slice(0, MAX_STACK_LINES);
+  const command = compact({
+    cmd: 'FAIL',
+    id,
+    token,
+    error: error.message || error.name,
+    stack,
+    unrecoverable: isUnrecoverableError(processorError) ? true : undefined,
+  }) as Record<string, unknown> & { cmd: string };
+  return { error, command };
+}
+
+/** Build a RegisterWorker command for a worker instance. */
+export function buildRegisterCommand(info: {
+  name: string;
+  queue: string;
+  concurrency: number;
+  workerId: string;
+}): Record<string, unknown> & { cmd: string } {
+  return {
+    cmd: 'RegisterWorker',
+    name: info.name,
+    queues: [info.queue],
+    concurrency: info.concurrency,
+    workerId: info.workerId,
+    hostname: hostname(),
+    pid: process.pid,
+    startedAt: Date.now(),
+  };
+}
+
+/** Build a PULLB command for a worker instance. */
+export function buildPullCommand(
+  info: { queue: string; pollTimeoutMs: number; workerId: string; lockTtlMs: number },
+  count: number
+): Record<string, unknown> & { cmd: string } {
+  return {
+    cmd: 'PULLB',
+    queue: info.queue,
+    count,
+    timeout: info.pollTimeoutMs,
+    owner: info.workerId,
+    lockTtl: info.lockTtlMs,
+  };
+}
+
 export const MAX_POLL_TIMEOUT_MS = 30_000;
-/**
- * Pause after an empty pull, as the main client's polling loop: its `drainDelay`
- * default without a long poll (pollTimeoutMs 0), 10 ms after a long poll.
- */
 export const EMPTY_PULL_DELAY_MS = 50;
 export const LONG_POLL_REPOLL_MS = 10;
 export const MAX_STACK_LINES = 20;

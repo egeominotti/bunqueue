@@ -136,6 +136,63 @@ export abstract class TcpClientCommands extends TcpClientHealth {
     const commandWithReqId = { ...command, reqId };
     const id = this.commands.nextId();
     const timeoutMs = commandTimeoutOverride(options);
+    const effectiveTimeout = timeoutMs ?? this.options.commandTimeout;
+
+    // Fast path: connected, no queued backlog, and in-flight budget available —
+    // encode, arm a single timer, and write directly without a throwaway queue timer.
+    if (
+      this.connected &&
+      this.socket &&
+      !this.commands.hasPending() &&
+      this.commands.canSendMore(this.options.maxInFlight)
+    ) {
+      let frame: Uint8Array;
+      try {
+        frame = FrameParser.frame(encodeMessagePack(commandWithReqId));
+      } catch (error) {
+        this.health.recordError();
+        return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+      }
+
+      let pendingRef!: PendingCommand;
+      const promise = new Promise<Record<string, unknown>>((resolve, reject) => {
+        const timeout = safeTimeout(() => {
+          if (this.commands.removeByReqId(reqId)) {
+            this.health.recordError();
+            reject(new Error('Command timeout'));
+            this.handleCommandTimeout();
+          }
+        }, effectiveTimeout);
+
+        pendingRef = {
+          id,
+          reqId,
+          command: commandWithReqId,
+          timeoutMs,
+          resolve: (result: Record<string, unknown>) => {
+            this.health.recordSuccess(Date.now() - startTime);
+            resolve(result);
+          },
+          reject: (error: Error) => {
+            this.health.recordError();
+            reject(error);
+          },
+          timeout,
+        };
+      });
+
+      pendingRef.promise = promise;
+      this.commands.addInFlight(pendingRef);
+      try {
+        this.socket.write(frame);
+      } catch (error) {
+        pendingRef.timeout.clear();
+        if (this.commands.removeByReqId(reqId)) {
+          pendingRef.reject(error instanceof Error ? error : new Error(String(error)));
+        }
+      }
+      return promise;
+    }
 
     let pendingRef!: PendingCommand;
     const promise = new Promise<Record<string, unknown>>((resolve, reject) => {
@@ -153,7 +210,7 @@ export abstract class TcpClientCommands extends TcpClientHealth {
           reject(new Error('Command timeout'));
           this.handleCommandTimeout();
         }
-      }, timeoutMs ?? this.options.commandTimeout);
+      }, effectiveTimeout);
 
       pendingRef = {
         id,

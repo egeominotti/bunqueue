@@ -63,9 +63,17 @@ const queue = new Queue('jobs', {
   connection: { host: 'queue.example.com', port: 6789, tls: true },
 });
 
-// Private CA or self-signed cert
+// Private CA (file path or inline PEM string/Buffer) + optional mTLS and SNI
 const privateQueue = new Queue('jobs', {
-  connection: { host: '10.0.0.5', port: 6789, tls: { caFile: './ca.pem' } },
+  connection: {
+    host: '10.0.0.5',
+    port: 6789,
+    tls: {
+      caFile: './ca.pem', // or inline PEM: ca: process.env.BQ_CA_PEM
+      // cert / certFile, key / keyFile, passphrase for mTLS; servername for SNI
+      servername: 'queue.internal',
+    },
+  },
 });
 
 // Dev only: skip verification
@@ -98,12 +106,7 @@ privateQueue := bunqueue.NewQueue("jobs", bunqueue.Options{
 ```
 
 </TabItem>
-<TabItem label="PHP / Rust / Elixir">
-
-```php
-// PHP
-$queue = new \Bunqueue\Queue('jobs', ['host' => '10.0.0.5', 'port' => 6789, 'tls' => ['caFile' => './ca.pem']]);
-```
+<TabItem label="Rust">
 
 ```rust
 // Rust (always verifies; trust self-signed certs via ca_file)
@@ -112,11 +115,6 @@ let queue = Queue::new("jobs", ConnectionOptions {
     tls: Some(TlsOptions { ca_file: Some("./ca.pem".into()) }),
     ..Default::default()
 });
-```
-
-```elixir
-# Elixir
-queue = Bunqueue.queue("jobs", host: "10.0.0.5", port: 6789, tls: true, ca_file: "./ca.pem")
 ```
 
 </TabItem>

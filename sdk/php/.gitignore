@@ -1,4 +1,0 @@
-vendor/
-.phpunit.cache/
-build/
-infection.phar

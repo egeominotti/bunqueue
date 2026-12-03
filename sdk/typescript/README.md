@@ -124,8 +124,11 @@ console.log(await queue.waitJobUntilFinished(job.id, events, 30_000)); // { sent
 
 await worker.close();
 events.close();
-await queue.close();
+await queue.disconnect();
 ```
+
+Call `await queue.disconnect()` to flush any pending `autoBatch` jobs and close
+the TCP connection cleanly (`queue.close()` only releases local state synchronously).
 
 ## Runtime support
 
@@ -167,9 +170,14 @@ The client is the canonical bunqueue API. Follow the
 [Flow](https://bunqueue.dev/guide/flow/) guides, importing from
 `bunqueue-client` instead of `bunqueue/client`.
 
-- **Connection.** Pass `connection: { host, port, token, tls }`. `token`
-  authenticates against a broker started with `AUTH_TOKENS`; `tls: true`
-  connects over TLS with the system certificate authorities.
+- **Connection.** Pass `connection: { host, port, token, tls, socketPath }`.
+  TCP mode (`embedded: false`) is the default whenever you pass `connection`
+  (passing `embedded: false` explicitly keeps snippets portable with Bun).
+  `token` authenticates against a broker started with `AUTH_TOKENS`; `tls: true`
+  uses system certificate authorities, or pass `{ ca, caFile, cert, certFile,
+  key, keyFile, passphrase, servername, rejectUnauthorized }` for custom CAs
+  and mutual TLS (SNI is derived automatically for DNS hostnames). Use
+  `socketPath` to connect over a local Unix domain socket.
 - **Await the `*Async` methods over TCP.** The synchronous reads and admin
   calls (`isPaused()`, `count()`, `getJobs()`, `getDlq()`, `pause()`,
   `obliterate()` and the rest) serve embedded mode. Over TCP the reads return
@@ -178,18 +186,27 @@ The client is the canonical bunqueue API. Follow the
   `getJobsAsync()`, `getDlqAsync()`, `pauseAsync()`, `obliterateAsync()` and
   the other `*Async` variants; [the migration tables](#3-await-the-async-control-methods-in-tcp-mode)
   list them all.
+- **Broker-wide administration.** `BrokerAdmin` maps all broker-wide `v2.9.24`
+  TCP operations: `ping`, `hello`, `getStats`, `getMetrics`,
+  `getPrometheusMetrics`, `getStorageStatus`, `compactMemory`, `listQueues`,
+  `listWorkers`, cron CRUD (`listCrons`, `getCron`, `addCron`, `deleteCron`),
+  webhook CRUD (`addWebhook`, `removeWebhook`, `listWebhooks`,
+  `setWebhookEnabled`), dashboard views (`getDashboardOverview`,
+  `getDashboardQueues`, `getDashboardQueue`), `getJobByCustomId`, and
+  `getProgress`.
 - **Same contract everywhere.** Constructor defaults, per-job defaults, return
   shapes, errors and events follow the canonical client. `QueueEvents`,
   `FlowProducer`, `QueueGroup`, Simple Mode (`Bunqueue`), job groups,
-  processor batches and the `QueuePro`, `WorkerPro` and `QueueEventsPro`
-  aliases share the same implementation.
+  Node 20+ processor batches and the `QueuePro`, `WorkerPro` and
+  `QueueEventsPro` aliases share the same implementation.
 - **Sandboxed workers.** `SandboxedWorker` runs processors in worker threads
-  through a portable adapter. It is experimental execution isolation, not a
-  security boundary, and the processor module must be executable by the host
-  runtime.
-- **Low-level access.** `Connection`, `ConnectionPool` and the telemetry
-  helpers are additional exports; they do not change the Queue or Worker
-  types.
+  through a portable adapter (including `maxMemory` mapped to V8 heap limits
+  and cross-platform Windows/POSIX path handling). It is experimental execution
+  isolation, not a security boundary, and the processor module must be
+  executable by the host runtime.
+- **Low-level access.** `Connection`, `ConnectionPool`, `BrokerAdmin`,
+  `isUnrecoverableError`, and the telemetry helpers are additional exports;
+  they do not change the Queue or Worker types.
 
 ## TypeScript
 
@@ -215,6 +232,7 @@ const worker = new Worker<Email, { sent: boolean }>(
   options
 );
 worker.on('completed', (job, result) => console.log(job.id, result.sent));
+worker.on('error', (error) => console.error(error));
 
 await queue.add('welcome', { to: 'hello@example.com' });
 ```

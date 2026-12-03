@@ -49,23 +49,29 @@
  * `toJSON` or getter on an opaque value inside it runs twice.
  */
 
-import { pack } from 'msgpackr';
+import { pack, type Packr } from 'msgpackr';
 import { mayContainNonByteView, toByteViews } from './msgpackByteViewRewrite';
-import { moreTypesReadCount, probe } from './msgpackProbe';
+import * as msgpackProbe from './msgpackProbe';
+
+function resolveProbe(): Packr | null {
+  if (typeof msgpackProbe.getProbe === 'function') return msgpackProbe.getProbe();
+  return (msgpackProbe as { probe?: Packr | null }).probe ?? null;
+}
 
 /** msgpackr's default `pack`, except that a non-byte view is a `bin` of its own bytes. */
 export function packWithByteViews(value: unknown): Uint8Array {
+  const probe = resolveProbe();
   if (probe === null) return pack(toByteViews(value));
-  const before = moreTypesReadCount();
+  const before = msgpackProbe.moreTypesReadCount();
   let bytes: Uint8Array;
   try {
     bytes = probe.pack(value);
   } catch (error) {
     // A BigInt64Array makes msgpackr throw; any other failure repeats below unchanged.
-    if (moreTypesReadCount() === before) throw error;
+    if (msgpackProbe.moreTypesReadCount() === before) throw error;
     return pack(toByteViews(value));
   }
-  if (moreTypesReadCount() === before || !mayContainNonByteView(value)) return bytes;
+  if (msgpackProbe.moreTypesReadCount() === before || !mayContainNonByteView(value)) return bytes;
   const rewritten = toByteViews(value);
   return rewritten === value ? bytes : pack(rewritten);
 }

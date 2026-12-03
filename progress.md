@@ -17,9 +17,40 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ### What's Done
 
-- `k8s-prod-postgres-counts-and-worker-ack` (`in-progress`, branch
-  `k8s-prod-bugs`, branched from `0623a627`, gated tree
-  `75eb69b2a91c63720af20b5f4f7edc924ab10fa4`): Hardened PostgreSQL multi-broker
+- `sdk-typescript-hardening-and-sdk-pruning` (`in-progress`, branch
+  `sdk-ts-hardening-v2`, rebased onto `946190cf`, gated tree
+  `947fc49a5666e894bcc0403a54a7efba44a2cdf6`): Completed all 4 waves of
+  `bunqueue-client` (`sdk/typescript`, bumped to `0.2.4` on user authorization)
+  production hardening and full `v2.9.24` mapping, Skeptic Round 1 (4 bugs + 3
+  minors) and Round 2 (all 9 findings: `execution.ts` `.then(onSettled, onSettled)`,
+  `serialization.ts` cross-realm `Date` + re-entrancy guard, `backpressure.ts`
+  post-enqueue `onWait` + `connection-base.ts` socket-identity check, null-prototype
+  `Bunqueue` route/TTL maps, `ack-batcher.ts` `SerializationError` individual fallback,
+  `PublicJob` private `#ctx` + `returnvalue` JSON parity, `polling.ts` batch break,
+  `admin.ts` `cmd` last, `frame.ts` `maybeShrink()` in `drainBuffered`), TLA+ / TLC
+  formal verification of 5 concurrent SDK state machines (`232,838` generated /
+  `85,439` distinct states, `0` errors), exhaustive live torture suite (4/4 PASS),
+  native macOS A/B hot-path optimizations, TLA+ / TLC harness rules, complete
+  removal of PHP (`sdk/php`) and Elixir (`sdk/elixir`) SDKs, and closing the
+  seeding worker in `test/docs-dlq-guide/operations.test.ts` (`seedDlq`). Final
+  gates PASSED on frozen tree `947fc49a5666e894bcc0403a54a7efba44a2cdf6`:
+  `bun run test:model` (12/0), `bun run test:sandbox` in `7.60 min` (`unit
+  12169/0/448` peak `1.75 GiB`, `tcp 553/0/0` peak `121.3 MiB`, `embedded
+  349/0/0` peak `57.1 MiB`, anomalies `none`;
+  `artifacts/test-sandbox/2026-12-03T10-43-34.316Z/summary.md`), and
+  `bun run test:sandbox:sdk` in `8.68 min` (`typescript 1071/0/0` peak `1.32 GiB`
+  retained `840.0 KiB`, `python 219/0/0` peak `189.8 MiB` retained `500.0 KiB`,
+  `go 114/0/1` peak `1.40 GiB` retained `48.0 KiB`, `rust 92/0/1` peak
+  `940.4 MiB` retained `32.0 KiB`, anomalies `none`, survivors `none`;
+  `artifacts/test-sandbox-sdk/2026-12-03T10-51-34.156Z/summary.md`). Next:
+  Pre-Commit Skeptic `PASS`, commit, ff-merge into `main`, Pre-Push Skeptic
+  `PASS`, push `origin/main`, watch CI green.
+
+- `k8s-prod-postgres-counts-and-worker-ack` (`done`, branch
+  `k8s-prod-bugs`, merged and pushed to `origin/main` as
+  `946190cf953a69951a4a0414818fbf20505a46a7`, CI run
+  [`47086036122`](https://github.com/egeominotti/bunqueue/actions/runs/47086036122)
+  attempt 1 GREEN): Hardened PostgreSQL multi-broker
   and high-concurrency TCP workers for Kubernetes production across 10 verified
   defects plus all Pre-Commit Skeptic Round 1 (9 findings), Round 2 (4 findings),
   and Round 3 (2 findings: replaced `generations` with zero-leak `knownByQueue`
@@ -36,12 +67,15 @@ overview: [docs/agents/README.md](docs/agents/README.md).
   `clientJobs=0`, Test D 60k PG 39.68s, Test E 60k SQLite 11.32s, Exp 2-7 incl.
   hard `qm stop 203` power-off and 2x `postgres-0` restart probe with max 503=5s
   and 4/4 brokers staying `1/1 Ready`). Pre-Commit Skeptic Round 4 **PASS**
-  (`304b5c42`, 0 SEVERE, 0 MEDIUM, 70k fuzz ops clean). Ready for explicit user
-  authorization to commit and push.
+  (`304b5c42`); Pre-Push Skeptic **PASS** (`b06c0f11`).
 
-- `docs-simplification-redesign` (`in-progress`, branch `docs-redesign-v2`,
-  branched from `b0785bd2`, zero `src/` or `sdk/` changes): Simplified and
-  redesigned the full documentation site independent of the `v2.9.24` release.
+- `docs-simplification-redesign` (`done`, branch `docs-redesign-v2`, merged and
+  pushed to `origin/main` as `0623a627f10b9be6868dc42b412ba7d225baefd2`, CI run
+  [`46983184453`](https://github.com/egeominotti/bunqueue/actions/runs/46983184453)
+  attempt 2 GREEN; attempt 1 pre-existing flake in
+  `test/repro-upgrade-restart.test.ts` U2 recorded as
+  `upgrade-restart-u2-ci-flake`): Simplified and redesigned the full
+  documentation site independent of the `v2.9.24` release.
   Deleted 54+ dead v1 homepage/diagram/CSS files and 9 `WorkflowIso*` 3D cube
   files; unified Dark/Light WCAG AA tokens, `--sl-content-width: 56rem` /
   `70ch` prose measure, Expressive Code framing, build-time `.docs-table-scroll`
@@ -429,6 +463,16 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-12-03 — Production hardening of `bunqueue-client` (`v2.9.24` full mapping) and removal of PHP & Elixir SDKs (`sdk-typescript-hardening-and-sdk-pruning`)
+
+- Executed a 4-wave production hardening campaign for `sdk/typescript` (`bunqueue-client` `0.2.4`) and complete PHP/Elixir SDK removal, rebased cleanly onto `946190cf` (`k8s-prod-bugs`) in `sdk-ts-hardening-v2`:
+  1. **Wave 1 (Canonical Entry, Node 20, TLS/mTLS/SNI & Unix `socketPath`, Windows `SandboxedWorker`, Packaging):** ES2022 `createDeferred()` + `AbortSignal.any()` fallback; inline PEM TLS (`ca`/`cert`/`key`/`passphrase`/automatic SNI) and Unix `socketPath` across native & portable transports with hashed inline PEM pool keys; fixed `TcpClient` `Auth` rejection race; hardened Windows paths & V8 `maxMemory` in `SandboxedWorker` & `thread-worker.ts`; dropped server config loader from client bundle, RFC 9562 monotonic UUIDv7, buffered early `onSharedManagerShutdown` listeners, pruned `"src"` from `sdk/typescript/package.json`, enforced package/`__version__` parity.
+  2. **Wave 2 (Low-Level Transport, Framing, Backpressure, Security & `BrokerAdmin`):** Hardened `socket-factory.ts`, `connection-base.ts`, `connection.ts`, `connection-pool.ts`, `frame.ts`, `backpressure.ts`, `serialization.ts`, and `errors.ts`; added `sdk/typescript/src/admin.ts` (`BrokerAdmin`, 22 broker-wide `v2.9.24` TCP ops).
+  3. **Wave 3 (`AckBatcher`, `Worker`, `Queue`, `Job`, `FlowProducer`, Simple Mode & All `v2.9.24` Commands):** Hardened `ack-batcher.ts`, `worker*.ts`, `queue*.ts` + `queue-groups.ts` (all 13 Job Group ops), `job.ts`, `flow*.ts`, and `bunqueue/*` Simple Mode.
+  4. **Wave 4 & PHP/Elixir Removal:** Deleted `sdk/php`, `sdk/elixir`, conformance drivers, Docker targets, CI/mutation/security workflows, Dependabot entries, and docs (`308` redirects in `docs/vercel.json`, regenerated `docs/public/og/client-sdk.png`, 3x2 homepage bento grid). Hardened `.github/workflows/{sdk,sdk-release,sdk-mutation,sdk-security}.yml` (`actionlint` 0 errors), added `tests/canonical-e2e.mjs`, expanded `tests/workers` to 20 routes, enforced `BUNQUEUE_REQUIRE_SDK_TYPES=1`.
+  5. **TLA+ / TLC Formal Verification, A/B Optimizations, Harness Rules & Skeptic Rounds 1-2:** Verified 5 concurrent SDK protocols with official TLA+ / TLC (`232,838` generated / `85,439` distinct states, `0` errors), reproducing RED -> GREEN 4 concurrency bugs (`sdk/typescript/tests/tla-sdk-repro.test.ts`, `test/repro-tla-add-batcher.test.ts`); applied native macOS A/B verified hot-path optimizations (`serialization.ts` `1.21x-1.42x`, Node.js Canonical Worker `+23.2%`, `PublicJob` 100k in `13.8 ms`); saved mandatory TLA+ / TLC formal verification rules across the harness (`CLAUDE.md`, `AGENTS.md`, `docs/testing.md`, `sdk/CLAUDE.md`); remediated all Skeptic Round 1 (4 bugs + 3 minors) and Round 2 (all 9 findings with 8 new RED -> GREEN tests) findings, and merged cleanly with `946190cf` (`ackOutcome.ts` single-pass `ACKB` builder preserving 10-attempt failover and per-item isolation).
+  6. Closed `docs-simplification-redesign` (`done`, `0623a627`, CI run `46983184453` attempt 2 GREEN) and recorded `tcp-server-unix-socket-path` and `upgrade-restart-u2-ci-flake` (`not-started`).
 
 ### 2026-12-03 — Kubernetes + PostgreSQL 19 production hardening & live Proxmox chaos validation (`k8s-prod-postgres-counts-and-worker-ack`)
 

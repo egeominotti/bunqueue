@@ -122,7 +122,7 @@ const job = ownerId ? await queue.getJob(ownerId) : null;
 const released = await job?.removeDeduplicationKey();
 ```
 
-In external SDKs (Python, PHP, Go, Rust, Elixir), use `jobId` with `getJobByCustomId` (or language equivalent) when later key-based lookup is needed; see the [SDK Guide](/guide/sdks/).
+In external SDKs (Python, Go, Rust), use `jobId` with `getJobByCustomId` (or language equivalent) when later key-based lookup is needed; see the [SDK Guide](/guide/sdks/).
 
 ## Custom ID limits
 

@@ -21,3 +21,40 @@ export class SlotSignal {
     this.waiter?.();
   }
 }
+
+/** One-shot worker readiness gate: settles once on registration or rejects cleanly on pre-ready close. */
+export class ReadyGate {
+  readonly promise: Promise<void>;
+  private resolveFn: (() => void) | null = null;
+  private rejectFn: ((err: Error) => void) | null = null;
+  private ready = false;
+
+  constructor() {
+    this.promise = new Promise<void>((resolve, reject) => {
+      this.resolveFn = resolve;
+      this.rejectFn = reject;
+    });
+    // Suppress unhandled rejection when no caller awaits waitUntilReady().
+    this.promise.catch(() => {});
+  }
+
+  get isReady(): boolean {
+    return this.ready;
+  }
+
+  markReady(): boolean {
+    if (this.ready) return false;
+    this.ready = true;
+    this.resolveFn?.();
+    this.resolveFn = null;
+    this.rejectFn = null;
+    return true;
+  }
+
+  failIfPending(err: Error): void {
+    if (this.ready) return;
+    this.rejectFn?.(err);
+    this.resolveFn = null;
+    this.rejectFn = null;
+  }
+}

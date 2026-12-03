@@ -40,7 +40,7 @@ bun run format:check
 
 ## Tooling and test suites
 
-bunqueue uses **Bun's built-in tools exclusively** for JavaScript and TypeScript: `bun check` for type checking and `bun fmt` (configured in `bunfig.toml`) for formatting. Do not add ESLint, Prettier, Biome, oxlint, or `tsc --noEmit`. External SDKs keep their own language toolchains (`gofmt`, `go vet`, `cargo fmt`, `cargo clippy`, `mix format`, `php -l`).
+bunqueue uses **Bun's built-in tools exclusively** for JavaScript and TypeScript: `bun check` for type checking and `bun fmt` (configured in `bunfig.toml`) for formatting. Do not add ESLint, Prettier, Biome, oxlint, or `tsc --noEmit`. External SDKs keep their own language toolchains (`gofmt`, `go vet`, `cargo fmt`, `cargo clippy`).
 
 | Command | Purpose |
 | --- | --- |

@@ -1,4 +1,4 @@
-import { hostname } from 'os';
+import { hostname } from 'node:os';
 import { jobId } from '../../../domain/types/job';
 import { EventType } from '../../../domain/types/queue';
 import { assertDuration } from '../../../shared/durations';

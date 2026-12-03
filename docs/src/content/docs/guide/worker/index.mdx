@@ -24,7 +24,7 @@ import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 </div>
 
 <TldrCard title="In 30 seconds">
-- **Automatic loop:** TypeScript and Python workers start pulling immediately (`autorun: true`); PHP, Go, Rust, and Elixir workers start when you call their run method.
+- **Automatic loop:** TypeScript and Python workers start pulling immediately (`autorun: true`); Go and Rust workers start when you call their run method.
 - **Scale cleanly:** raise `concurrency` alongside `batchSize` and `pollTimeout` for high throughput, or enable native `batch` processing to handle up to 1,000 jobs per callback.
 - **Same mode as Queue:** pass `embedded: true` for in-process Bun storage, or connect over TCP (`localhost:6789`). BullMQ Pro aliases (`WorkerPro`, `QueuePro`, `QueueEventsPro`, `JobPro`) point to the same classes.
 </TldrCard>
@@ -73,18 +73,6 @@ worker = Worker("emails", process)
 ```
 
 </TabItem>
-<TabItem label="PHP">
-
-```php
-use Bunqueue\Worker;
-
-$worker = new Worker('emails', function (Bunqueue\Job $job) {
-    return ['success' => true, 'id' => $job->id()];
-});
-$worker->run(); // blocking loop (or runOnce() per cron tick)
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -102,14 +90,6 @@ use bunqueue_client::{Value, Worker, WorkerOptions};
 
 let worker = Worker::new("emails", |_job| Ok(Value::from(true)), WorkerOptions::default());
 worker.run()?;
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-worker = Bunqueue.Worker.new("emails", fn _job -> {:ok, %{success: true}} end)
-Bunqueue.Worker.run(worker)
 ```
 
 </TabItem>
@@ -225,7 +205,7 @@ if (job) {
 
 ## Worker Options
 
-The table below covers the shared TypeScript `WorkerOptions` (`bunqueue/client` and `bunqueue-client`). Options for Python, PHP, Go, Rust, and Elixir are listed in [SDKs](/guide/sdks/#worker-options).
+The table below covers the shared TypeScript `WorkerOptions` (`bunqueue/client` and `bunqueue-client`). Options for Python, Go, and Rust are listed in [SDKs](/guide/sdks/#worker-options).
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |

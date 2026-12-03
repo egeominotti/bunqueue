@@ -41,11 +41,31 @@ export function hash(value: string): bigint {
   return createHash('sha256').update(value).digest().readBigUInt64BE(0);
 }
 
-/** RFC 9562 UUIDv7, retaining the canonical public ID format. */
+let lastUuidMs = -1;
+let uuidSeq = 0;
+
+/** RFC 9562 UUIDv7, monotonic within the same millisecond (12-bit sequence counter). */
 export function uuid(): string {
+  let now = Date.now();
+  if (now < lastUuidMs) {
+    // Clock moved backward: hold last timestamp so IDs stay strictly monotonic.
+    now = lastUuidMs;
+  }
+  if (now === lastUuidMs) {
+    uuidSeq = (uuidSeq + 1) & 0x0fff;
+    if (uuidSeq === 0) {
+      // 12-bit sequence rolled over within 1 ms: advance virtual millisecond.
+      now = lastUuidMs + 1;
+    }
+  } else {
+    uuidSeq = 0;
+  }
+  lastUuidMs = now;
+
   const bytes = randomBytes(16);
-  bytes.writeUIntBE(Date.now(), 0, 6);
-  bytes[6] = 0x70 | (bytes[6] & 0x0f);
+  bytes.writeUIntBE(now, 0, 6);
+  bytes[6] = 0x70 | ((uuidSeq >>> 8) & 0x0f);
+  bytes[7] = uuidSeq & 0xff;
   bytes[8] = 0x80 | (bytes[8] & 0x3f);
   const hex = bytes.toString('hex');
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;

@@ -1,12 +1,57 @@
 import type { FlowJobData, Job, Processor } from '../types';
 import { resolveProcessorResult } from './processorResult';
 
+/** ES2022 deferred helper (avoids Node 22+ Promise.withResolvers). */
+function createDeferred<T>(): {
+  promise: Promise<T>;
+  resolve: (value: T | PromiseLike<T>) => void;
+} {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+/** Combine AbortSignals with a safe fallback when AbortSignal.any is absent (Node 20.0-20.2). */
+function combineAbortSignals(signals: AbortSignal[]): {
+  signal: AbortSignal;
+  cleanup: () => void;
+} {
+  if (typeof AbortSignal.any === 'function') {
+    return { signal: AbortSignal.any(signals), cleanup: () => {} };
+  }
+  const controller = new AbortController();
+  for (const sig of signals) {
+    if (sig.aborted) {
+      controller.abort(sig.reason);
+      return { signal: controller.signal, cleanup: () => {} };
+    }
+  }
+  const listeners: Array<{ sig: AbortSignal; handler: () => void }> = [];
+  const cleanup = () => {
+    for (const { sig, handler } of listeners) {
+      sig.removeEventListener('abort', handler);
+    }
+    listeners.length = 0;
+  };
+  for (const sig of signals) {
+    const handler = () => {
+      cleanup();
+      controller.abort(sig.reason);
+    };
+    listeners.push({ sig, handler });
+    sig.addEventListener('abort', handler, { once: true });
+  }
+  return { signal: controller.signal, cleanup };
+}
+
 /** Coordinates one processor invocation across independently acknowledged jobs. */
 export class BatchExecution<T, R> {
   private readonly jobs: Array<Job<T & FlowJobData> | undefined>;
   private readonly failures: Array<Error | undefined>;
   private readonly signals: AbortSignal[];
-  private readonly ready = Promise.withResolvers<undefined>();
+  private readonly ready = createDeferred<undefined>();
   private registered = 0;
   private outcome: Promise<R> | null = null;
 
@@ -33,10 +78,15 @@ export class BatchExecution<T, R> {
 
       if (!this.outcome) {
         const leader = this.jobs[0] as Job<T & FlowJobData>;
-        this.outcome = Promise.resolve().then(() => {
-          const signal = AbortSignal.any(this.signals);
-          this.signals.length = 0;
-          return resolveProcessorResult(this.processor(leader, { signal }), signal);
+        const signals = this.signals.slice();
+        this.signals.length = 0;
+        this.outcome = Promise.resolve().then(async () => {
+          const { signal, cleanup } = combineAbortSignals(signals);
+          try {
+            return await resolveProcessorResult(this.processor(leader, { signal }), signal);
+          } finally {
+            cleanup();
+          }
         });
       }
       const result = await this.outcome;

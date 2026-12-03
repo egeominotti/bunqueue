@@ -109,8 +109,7 @@ On scheduled runs the workflow therefore sets
 pull-request CI retain the `10000` production default. This prevents the
 anti-abuse boundary from terminating a soak without weakening ordinary
 validation or changing the broker default. SDK control operations must still
-assert their public return contract; for example, Elixir
-`Queue.obliterate/1` returns `:ok`.
+assert their public return contract during sustained soak runs.
 
 Dependency advisory checks run on the same weekly cadence in the separate
 `SDK Security` workflow, isolating weekly advisory audits from per-commit and

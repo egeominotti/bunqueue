@@ -116,7 +116,7 @@ node jobs.mjs
 # Processing: hello@example.com
 ```
 
-Deno, Python, PHP, Go, Rust and Elixir take the same three steps: see the
+Deno, Python, Go, and Rust take the same three steps: see the
 [Quick Start](https://bunqueue.dev/guide/quickstart/) for each language.
 
 For multiple active brokers, the repository includes a topology pinned to
@@ -249,7 +249,7 @@ await queue.add('welcome', { to: 'user@example.com' });
 new Worker('emails', async (job) => ({ sent: true }), { concurrency: 10 });
 ```
 
-Python, PHP, Go, Rust and Elixir clients speak the same protocol: see
+Python, Go, and Rust clients speak the same protocol: see
 [One Queue, Any Language](#one-queue-any-language-sdks).
 
 > Only the server and embedded mode are **Bun-only** (`bun >= 1.4.0`,
@@ -428,10 +428,8 @@ from Python. Language-specific capabilities are tracked in the
 | --------------------------------------------------- | -------------------------------------------------------------------------------------- |
 | **Node.js ≥ 20, Deno ≥ 2, Bun, Cloudflare Workers** | [`npm install bunqueue-client`](https://www.npmjs.com/package/bunqueue-client)         |
 | **Python ≥ 3.10**                                   | [`pip install bunqueue-client`](https://pypi.org/project/bunqueue-client/)             |
-| **PHP ≥ 8.1**                                       | [`composer require bunqueue/client`](https://packagist.org/packages/bunqueue/client)   |
 | **Go ≥ 1.26.5**                                     | `go get github.com/egeominotti/bunqueue/sdk/go`                                        |
 | **Rust ≥ 1.85**                                     | [`cargo add bunqueue-client`](https://crates.io/crates/bunqueue-client)                |
-| **Elixir ≥ 1.15**                                   | Hex coming soon; today, use [`sdk/elixir`](./sdk/elixir) as a path dependency          |
 
 ```typescript
 // Node.js / Deno / Cloudflare Workers
@@ -491,10 +489,8 @@ implementation:
 | ---------------------------------------- | ------------------------------------------ | --------------- | --------------- |
 | [TypeScript](./sdk/typescript/README.md) | [contract](./sdk/typescript/INVARIANTS.md) | fast-check      | none¹           |
 | [Python](./sdk/python/README.md)         | [contract](./sdk/python/INVARIANTS.md)     | Hypothesis      | mutmut          |
-| [PHP](./sdk/php/README.md)               | [contract](./sdk/php/INVARIANTS.md)        | Eris            | Infection       |
 | [Go](./sdk/go/README.md)                 | [contract](./sdk/go/INVARIANTS.md)         | Rapid           | Gremlins        |
 | [Rust](./sdk/rust/README.md)             | [contract](./sdk/rust/INVARIANTS.md)       | proptest        | cargo-mutants   |
-| [Elixir](./sdk/elixir/README.md)         | [contract](./sdk/elixir/INVARIANTS.md)     | StreamData      | Muex            |
 
 ¹ The TypeScript SDK has no mutation engine. StrykerJS was removed because its
 dependency graph produced every advisory the weekly audit had to answer for,
@@ -507,7 +503,7 @@ snapshot validators. Contributors can reproduce the complete isolated SDK
 gate with `bun run test:sandbox:sdk`; language-specific commands live in each
 SDK README and `AGENTS.md`.
 
-[SDK guide (all six languages) →](https://bunqueue.dev/guide/sdks/)
+[SDK guide (all four languages) →](https://bunqueue.dev/guide/sdks/)
 
 ## Simple Mode
 
@@ -699,7 +695,7 @@ SQLite or public-API claim. Run `bun run bench`, `bun run bench:tcp`, or
 - [Queue API](https://bunqueue.dev/guide/queue/) · [Worker API](https://bunqueue.dev/guide/worker/): every option explained
 - [Simple Mode](https://bunqueue.dev/guide/simple-mode/): routes, middleware, triggers, TTL, dedup
 - [Workflow Engine](https://bunqueue.dev/guide/workflow/): sagas, branching, signals
-- [SDKs](https://bunqueue.dev/guide/sdks/): TypeScript, Python, PHP, Go, Rust, Elixir
+- [SDKs](https://bunqueue.dev/guide/sdks/): TypeScript, Python, Go, Rust
 - [MCP Server](https://bunqueue.dev/guide/mcp/): AI agent integration
 - [Server & Deployment](https://bunqueue.dev/guide/deployment/): Docker, TLS, auth, monitoring
 - [CLI Reference](https://bunqueue.dev/guide/cli/): run and manage from the terminal

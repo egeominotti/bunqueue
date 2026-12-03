@@ -1,4 +1,4 @@
-import type { EventEmitter } from 'events';
+import type { EventEmitter } from 'node:events';
 import { jobId } from '../../../domain/types/job';
 import { getSharedManager } from '../../manager';
 import type { FlowJobData, Job, JobStateType } from '../../types';

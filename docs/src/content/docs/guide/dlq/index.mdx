@@ -83,19 +83,6 @@ queue.retry_dlq()
 ```
 
 </TabItem>
-<TabItem label="PHP">
-
-```php
-use Bunqueue\Queue;
-
-$queue = new Queue('emails');
-foreach ($queue->getDlq() as $job) {
-    echo $job['id'], PHP_EOL;
-}
-$queue->retryDlq();
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -118,15 +105,6 @@ queue.retry_dlq(None, None)?;
 ```
 
 </TabItem>
-<TabItem label="Elixir">
-
-```elixir
-queue = Bunqueue.queue("emails")
-{:ok, jobs} = Bunqueue.Queue.dlq(queue)
-{:ok, _count} = Bunqueue.Queue.retry_dlq(queue)
-```
-
-</TabItem>
 </Tabs>
 
 ## Inspecting and Filtering DLQ Jobs
@@ -146,7 +124,7 @@ console.log(stats.total, stats.byReason, stats.pendingRetry);
 ```
 
 - **Filter notes:** `retriable: true` selects entries whose `nextRetryAt` is already due (not merely entries with retry budget left). On memory/SQLite brokers, `retriable` and `expired` filter only when `true` (`false` is ignored); PostgreSQL snapshots do not currently filter by `retriable`.
-- **Non-TypeScript SDKs:** `getDlq()` in Python, PHP, Go, Rust, and Elixir returns plain job objects without failure-reason metadata. Read full entries and stats via HTTP (`GET /queues/:queue/dlq?limit=100&offset=0` and `GET /queues/:queue/dlq/stats`, adding `Authorization: Bearer <token>` when `AUTH_TOKENS` is set).
+- **Non-TypeScript SDKs:** `getDlq()` in Python, Go, and Rust returns plain job objects without failure-reason metadata. Read full entries and stats via HTTP (`GET /queues/:queue/dlq?limit=100&offset=0` and `GET /queues/:queue/dlq/stats`, adding `Authorization: Bearer <token>` when `AUTH_TOKENS` is set).
 
 ## Retrying and Purging
 

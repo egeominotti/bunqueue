@@ -1,17 +1,6 @@
 /**
  * Bunqueue Simple Mode — priority aging.
- * Port of src/client/bunqueue/aging.ts: automatically boosts the priority of
- * old waiting jobs. Same semantics; the job scan goes over TCP (GetJobs on
- * the waiting and prioritized states) instead of the embedded manager.
- *
- * The tick is a `safeInterval`: an interval longer than the runtime's timer limit
- * (about 24.8 days) is re-armed in chunks instead of ticking every millisecond. At most
- * one tick runs at a time: a firing that finds the previous tick still waiting on its
- * queries or updates is dropped, not queued. Aging is best-effort: a tick whose job
- * queries fail is skipped (the next tick retries), so a transient error never surfaces
- * as an unhandled rejection. As in 0.2.2, `minAge`, `boost`, `maxPriority` and
- * `maxScan` are used as given (a `boost` of 0 changes no priority, a `maxScan` of 0
- * scans no job), and a numeric string `interval` is its number.
+ * Automatically boosts the priority of old waiting/prioritized jobs over TCP.
  */
 
 import { numericString } from '../legacy-coercion.js';
@@ -47,16 +36,9 @@ export class PriorityAger<T = unknown> {
   start(): void {
     if (this.timer !== null) return;
     const generation = ++this.generation;
-    // unref: aging never keeps the process alive on its own.
     this.timer = safeInterval(() => this.runTick(generation), this.interval).unref();
   }
 
-  /**
-   * Start a tick unless one is still in flight. A firing that finds one is dropped, so
-   * slow queries never overlap ticks (each would re-read and boost the same jobs again)
-   * and dropped firings cannot burst once it settles. A tick left over from before
-   * destroy() begins no new priority change after its pending call returns.
-   */
   private runTick(generation: number): void {
     if (generation !== this.generation || this.inFlight !== null) return;
     const run: Promise<void> = this.tick(generation)
@@ -70,6 +52,7 @@ export class PriorityAger<T = unknown> {
   private async tick(generation: number): Promise<void> {
     if (generation !== this.generation) return;
     const { minAge, boost, maxPriority, maxScan } = this;
+    if (maxScan < 0 || Number.isNaN(maxScan) || boost < 0 || Number.isNaN(boost)) return;
 
     // Both waiting and prioritized jobs (priority > 0 means "prioritized")
     const [waiting, prioritized] = await Promise.all([
@@ -77,7 +60,8 @@ export class PriorityAger<T = unknown> {
       this.queue.getJobs({ state: 'prioritized', start: 0, end: maxScan }),
     ]);
     if (generation !== this.generation) return;
-    const jobs = [...waiting, ...prioritized];
+    const combined = [...waiting, ...prioritized];
+    const jobs = maxScan > 0 ? combined.slice(0, maxScan) : combined;
     const now = Date.now();
 
     for (const job of jobs) {
@@ -85,6 +69,8 @@ export class PriorityAger<T = unknown> {
       const age = now - job.timestamp;
       if (age >= minAge && job.priority < maxPriority) {
         const newPriority = Math.min(job.priority + boost, maxPriority);
+        if (!Number.isFinite(newPriority) || newPriority < job.priority) continue;
+        if (boost > 0 && newPriority === job.priority) continue;
         try {
           await this.queue.changeJobPriority(job.id, { priority: newPriority });
         } catch {

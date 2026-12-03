@@ -191,7 +191,7 @@ advisories the weekly audit reported, and none of those packages was reachable
 from the published client. Carrying pinned overrides for a development-only
 tool bought recurring audit noise and no user-visible safety, so the engine was
 removed. The same surface stays covered by the fast-check campaigns above; the
-other five SDKs still run mutation against their equivalents.
+other three SDKs still run mutation against their equivalents.
 
 Public behavior requires real-server evidence and cross-runtime evidence:
 

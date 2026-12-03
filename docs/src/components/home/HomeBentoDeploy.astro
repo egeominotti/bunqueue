@@ -27,13 +27,13 @@ const modes = [
   {
     id: 'server',
     label: 'Server + SQLite',
-    nodes: ['8 SDK Clients', 'TCP :6789 · HTTP :6790', 'bunqueue.db'],
+    nodes: ['4 Official SDKs', 'TCP :6789 · HTTP :6790', 'bunqueue.db'],
     code: [
       'docker run -d -p 6789:6789 -p 6790:6790 \\',
       '  -v bunqueue-data:/app/data \\',
       '  ghcr.io/egeominotti/bunqueue:latest',
     ].join('\n'),
-    note: 'One container or standalone binary serving Node.js, Python, Go, PHP, Rust, and Elixir.',
+    note: 'One container or standalone binary serving Bun, Node.js, Deno, Python, Go, and Rust.',
   },
   {
     id: 'postgres',

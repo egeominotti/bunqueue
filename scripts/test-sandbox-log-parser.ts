@@ -96,8 +96,8 @@ export function parseSdkCounts(
     passed = sumMatches(log, /^\s*(\d+) pass$/gm, 1);
     failed = sumMatches(log, /^\s*(\d+) fail$/gm, 1);
     skipped = sumMatches(log, /^\s*(\d+) skip$/gm, 1);
-  } else if (suite === 'python' || suite === 'php') {
-    // Their native harnesses use the common "passed/total passed" marker below.
+  } else if (suite === 'python') {
+    // The native harness uses the common "passed/total passed" marker below.
   } else if (suite === 'go') {
     passed = countMatches(log, /^--- PASS: /gm);
     failed = countMatches(log, /^--- FAIL: /gm);
@@ -109,24 +109,6 @@ export function parseSdkCounts(
       passed += Number(match[1]);
       failed += Number(match[2]);
       skipped += Number(match[3]);
-    }
-  } else if (suite === 'elixir') {
-    const results = [...log.matchAll(/^Result:\s*(.+)$/gm)];
-    if (results.length > 0) {
-      for (const result of results) {
-        for (const count of result[1].matchAll(/(\d+) (passed|failed|skipped|excluded)/g)) {
-          const value = Number(count[1]);
-          if (count[2] === 'passed') passed += value;
-          else if (count[2] === 'failed') failed += value;
-          else skipped += value;
-        }
-      }
-    } else {
-      for (const match of log.matchAll(/^(\d+) tests, (\d+) failures(?:, (\d+) excluded)?$/gm)) {
-        passed += Number(match[1]) - Number(match[2]) - Number(match[3] ?? 0);
-        failed += Number(match[2]);
-        skipped += Number(match[3] ?? 0);
-      }
     }
   } else {
     return null;

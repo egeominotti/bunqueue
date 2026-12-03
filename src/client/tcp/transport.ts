@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { isIP } from 'node:net';
 import type { Socket } from 'bun';
 import { FrameParser, FrameSizeError } from '../../infrastructure/server/protocol';
 import { SocketWriteQueue } from '../../infrastructure/server/socketWriteQueue';
@@ -27,17 +28,39 @@ export interface ConnectionResult {
 export interface ConnectionTarget {
   host?: string;
   port?: number;
+  socketPath?: string;
   tls?: boolean | ClientTlsOptions;
 }
 
 export function buildClientTls(
-  tls: boolean | ClientTlsOptions | undefined
+  tls: boolean | ClientTlsOptions | undefined,
+  host?: string
 ): true | Record<string, unknown> | undefined {
   if (!tls) return undefined;
-  if (tls === true) return true;
+  const defaultServerName = host && isIP(host) === 0 ? host : undefined;
+  if (tls === true) return defaultServerName ? { serverName: defaultServerName } : true;
+  const serverName = tls.servername ?? defaultServerName;
+  const ca =
+    tls.ca !== undefined ? tls.ca : tls.caFile !== undefined ? readFileSync(tls.caFile) : undefined;
+  const cert =
+    tls.cert !== undefined
+      ? tls.cert
+      : tls.certFile !== undefined
+        ? readFileSync(tls.certFile)
+        : undefined;
+  const key =
+    tls.key !== undefined
+      ? tls.key
+      : tls.keyFile !== undefined
+        ? readFileSync(tls.keyFile)
+        : undefined;
   return {
     ...(tls.rejectUnauthorized !== undefined && { rejectUnauthorized: tls.rejectUnauthorized }),
-    ...(tls.caFile !== undefined && { ca: readFileSync(tls.caFile) }),
+    ...(ca !== undefined && { ca }),
+    ...(cert !== undefined && { cert }),
+    ...(key !== undefined && { key }),
+    ...(tls.passphrase !== undefined && { passphrase: tls.passphrase }),
+    ...(serverName !== undefined && { serverName }),
   };
 }
 
@@ -82,7 +105,10 @@ export function createConnection(
     // TCP opened while the attempt was pending: only such a socket reports its close.
     let tcpOpened = false;
     let connectTimer: SafeTimer | null = null;
-    const tlsValue = buildClientTls(target.tls);
+    const socketPath = target.socketPath || undefined;
+    const host = target.host ?? 'localhost';
+    const port = target.port ?? 6789;
+    const tlsValue = buildClientTls(target.tls, socketPath ? undefined : host);
     const isTls = tlsValue !== undefined;
     const verifyTls = tlsRequiresVerification(target.tls);
     let handshakeOk = !isTls;
@@ -109,7 +135,7 @@ export function createConnection(
       }
     };
 
-    const targetDescription = `${target.host}:${target.port}`;
+    const targetDescription = socketPath ? `unix:${socketPath}` : `${host}:${port}`;
     // Armed before the socket, so a delay safeTimeout refuses (NaN) throws before
     // anything opens; it honours a connectTimeout above 2^31 - 1 ms.
     connectTimer = safeTimeout(() => {
@@ -208,12 +234,19 @@ export function createConnection(
     };
 
     try {
-      void (Bun.connect as (opts: unknown) => Promise<Socket<unknown>>)({
-        hostname: target.host ?? 'localhost',
-        port: target.port ?? 6789,
-        ...(tlsValue !== undefined && { tls: tlsValue }),
-        socket: socketHandlers,
-      }).then(
+      const connectOptions = socketPath
+        ? {
+            unix: socketPath,
+            ...(tlsValue !== undefined && { tls: tlsValue }),
+            socket: socketHandlers,
+          }
+        : {
+            hostname: host,
+            port,
+            ...(tlsValue !== undefined && { tls: tlsValue }),
+            socket: socketHandlers,
+          };
+      void (Bun.connect as (opts: unknown) => Promise<Socket<unknown>>)(connectOptions).then(
         (socket) => {
           rawSocket ??= socket;
           if (state === 'failed') terminate(socket);

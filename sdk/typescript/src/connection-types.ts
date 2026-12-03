@@ -3,11 +3,25 @@
 import type { Observability } from './observability.js';
 import type { SafeTimer } from './timing.js';
 
-export type TlsOption = boolean | { caFile?: string; rejectUnauthorized?: boolean } | undefined;
+export interface TlsConfig {
+  ca?: string | Buffer;
+  caFile?: string;
+  cert?: string | Buffer;
+  certFile?: string;
+  key?: string | Buffer;
+  keyFile?: string;
+  passphrase?: string;
+  servername?: string;
+  rejectUnauthorized?: boolean;
+}
+
+export type TlsOption = boolean | TlsConfig | undefined;
 
 export interface ConnectionOptions extends Observability {
   host?: string;
   port?: number;
+  /** Unix domain socket path; when set, connects via IPC instead of host/port. */
+  socketPath?: string;
   token?: string;
   tls?: TlsOption;
   /** Connect timeout in ms (default 5000): finite, >= 1. */
@@ -20,6 +34,8 @@ export interface ConnectionOptions extends Observability {
    * Bounds memory under load.
    */
   maxInFlight?: number;
+  /** Hard cap on buffered outbound socket bytes (default 64 MiB). */
+  maxWriteQueueBytes?: number;
 }
 
 export type Command = Record<string, unknown> & { cmd: string };
@@ -44,4 +60,8 @@ export interface Pending {
   resolve: (response: Response) => void;
   reject: (error: Error) => void;
   timer: SafeTimer;
+  /** Whether this pending entry holds a backpressure semaphore slot. */
+  counted: boolean;
+  /** Backpressure epoch active when the slot was acquired. */
+  bpEpoch: number;
 }

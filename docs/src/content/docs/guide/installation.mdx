@@ -1,6 +1,6 @@
 ---
 title: 'Install bunqueue: Server and Clients for Your Runtime'
-description: 'Install the free bunqueue server binary, Docker image, or client SDK for Bun, Node.js, Deno, Python, PHP, Go, Rust, or Elixir.'
+description: 'Install the free bunqueue server binary, Docker image, or client SDK for Bun, Node.js, Deno, Python, Go, or Rust.'
 head:
   - tag: meta
     attrs:
@@ -59,10 +59,8 @@ import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
 | **Node.js 20+** | `bunqueue-client` | `npm install bunqueue-client` | TCP client |
 | **Deno 2+** | `bunqueue-client` | `deno add npm:bunqueue-client` | TCP client |
 | **Python** | `bunqueue-client` | `pip install bunqueue-client` | TCP client |
-| **PHP 8.1+** | `bunqueue/client` | `composer require bunqueue/client` | TCP client |
 | **Go 1.26.5+** | `sdk/go` | `go get github.com/egeominotti/bunqueue/sdk/go` | TCP client |
 | **Rust** | `bunqueue-client` | `cargo add bunqueue-client` | TCP client |
-| **Elixir** | `bunqueue_client` | `{:bunqueue_client, path: "../bunqueue/sdk/elixir"}` | TCP client (Hex release upcoming) |
 
 The `bunqueue` Bun package has one runtime dependency (`msgpackr`); SQLite, PostgreSQL connectivity, cron parsing, HTTP, WebSocket, and S3 all use Bun's native APIs. All other SDKs are lightweight TCP clients that connect to a running server (see [SDK Guide](/guide/sdks/)).
 

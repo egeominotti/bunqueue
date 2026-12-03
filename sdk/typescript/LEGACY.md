@@ -38,11 +38,11 @@ The bunqueue server runs on Bun, distributed as a binary or a Docker image. This
 
 | Runtime | Status | Notes |
 |---|---|---|
-| Node.js 20 or later | Supported, 116/116 e2e and 10/10 integration tests | ESM. TypeScript files run directly on Node 22 or later via `--experimental-strip-types` |
-| Bun | Supported, 116/116 e2e and 10/10 integration tests | No additional configuration required |
-| Deno 2 or later | Supported, 116/116 e2e and 10/10 integration tests | Uses `node:` builtins and the npm `msgpackr` package |
+| Node.js 20 or later | Supported, 131/131 e2e and 10/10 integration tests | ESM. TypeScript files run directly on Node 22 or later via `--experimental-strip-types` |
+| Bun | Supported, 131/131 e2e and 10/10 integration tests | No additional configuration required |
+| Deno 2 or later | Supported, 131/131 e2e and 10/10 integration tests | Uses `node:` builtins and the npm `msgpackr` package |
 | tsx, ts-node, vitest, jest | Supported | These environments execute on Node.js |
-| Cloudflare Workers | Supported, 16/16 e2e tests inside workerd, including Simple Mode and the full API surface | Requires the `nodejs_compat` compatibility flag. The runtime is request scoped, so long lived worker loops are not available: consume in batches from Cron Triggers or Durable Object alarms, a pattern covered by the test suite. TLS connections require a publicly trusted certificate |
+| Cloudflare Workers | Supported, 20/20 e2e tests inside workerd, including canonical entry, Simple Mode, and the full API surface | Requires the `nodejs_compat` compatibility flag. The runtime is request scoped, so long lived worker loops are not available: consume in batches from Cron Triggers or Durable Object alarms, a pattern covered by the test suite. TLS connections require a publicly trusted certificate |
 | Browser | Not supported | Raw TCP sockets are unavailable. Use the server HTTP API instead |
 
 Portability is guaranteed by design: the client relies exclusively on `node:*` builtins (`net`, `tls`, `events`, `crypto`, `os`), uses no `Bun.*` globals and no runtime specific imports, and carries a single runtime dependency, `msgpackr`.
@@ -93,6 +93,7 @@ const worker = new Worker('hello', async (job) => {
   console.log('processing', job.data);
   return { greeted: job.data.name };
 });
+worker.on('error', (err) => console.error('worker error', err));
 worker.on('completed', (job, result) => {
   console.log('completed', job.id, result);
   worker.close();
@@ -143,7 +144,8 @@ The worker is a long running process:
 ```typescript
 // worker-service: processes jobs, no HTTP
 import { Worker } from 'bunqueue-client/legacy';
-new Worker('emails', sendEmail, { host: 'queue.internal', port: 6789, concurrency: 10 });
+const worker = new Worker('emails', sendEmail, { host: 'queue.internal', port: 6789, concurrency: 10 });
+worker.on('error', (err) => console.error('worker error', err));
 ```
 
 The [Python client](https://github.com/egeominotti/bunqueue/tree/main/sdk/python) speaks the same protocol against the same queue, so the worker can be a Python service instead.
@@ -207,6 +209,7 @@ const worker = new Worker(
 
 worker.on('completed', (job, result) => console.log(job.id, result));
 worker.on('failed', (job, err) => console.error(job.id, err.message));
+worker.on('error', (err) => console.error('worker error', err));
 
 // later: await worker.close();  // graceful shutdown, waits for in flight jobs
 ```
@@ -470,7 +473,9 @@ The default entry (`bunqueue-client`) follows `bunqueue/client`: it keeps every 
 Malformed or oversized commands reject with `SerializationError` before they
 occupy an in-flight slot or write to the socket. This keeps bounded connections
 usable after a local MessagePack encoding failure. Payloads may contain plain
-objects, arrays, string-keyed maps, valid dates, and binary values; `BigInt`,
+objects, arrays, string-keyed maps, valid dates, and binary values (`Uint8Array`,
+`Buffer`, any `TypedArray`, or `DataView` — non-byte views and `DataView`
+encode as raw msgpack `bin` bytes and decode as `Uint8Array`); `BigInt`,
 cycles, non-string map keys, symbols, functions, accessors, non-finite numbers,
 and custom object types are rejected as non-portable.
 
@@ -482,12 +487,13 @@ and custom object types are rejected as non-portable.
 
 | Area | Capabilities |
 |---|---|
-| Queue | `add`, `addBulk`, full `JobOptions`: priority, delay, attempts, backoff, ttl, timeout, jobId, deduplication, dependsOn, tags, groupId, lifo, removeOnComplete, removeOnFail, durable, repeat, debounce |
-| Query | `getJob`, `getJobByCustomId`, `getJobs` with per state helpers, state, result, progress, `waitForJob` (throws on timeout, BullMQ contract), counts, counts per priority, children values, job logs |
-| Control | pause, resume, drain, obliterate, clean, remove, discard, promote, `retryJob`, `retryJobs`, move to wait or delayed, change priority or delay, update data, extend lock |
-| Dead letter queue | `getDlq`, `retryDlq`, `purgeDlq`, DLQ configuration |
-| Administration | rate limiting with custom windows (`setGlobalRateLimit(max, duration)`), global concurrency, stall configuration, webhooks, stats, metrics, `listQueues`, `getWorkers` |
-| Worker events | `ready`, `active`, `completed`, `failed`, `progress`, `drained`, `error`, `closed`, with automatic lock heartbeats so that jobs longer than the lock TTL survive |
+| Queue | `add`, `addBulk`, full `JobOptions`: priority, delay, attempts, backoff, ttl, timeout, jobId, deduplication, dependsOn, tags, groupId, groupMaxSize, lifo, removeOnComplete, removeOnFail, durable, repeat, debounce |
+| Query | `getJob`, `getJobByCustomId`, `getDeduplicationJobId`, `getJobs` with per state helpers, state, result, progress, `waitForJob` (throws on timeout, BullMQ contract), counts, counts per priority, children values, job logs |
+| Control | pause, resume, drain, obliterate, clean, remove, `discard(id, token?)`, promote, `retryJob`, `retryJobs`, move to wait or delayed, `moveToWaitingChildren`, change priority or delay, update data, `extendLock` (requires non-empty `v2.9.24` lock token), `extendJobLocks`, `Job.heartbeat`, `removeDeduplicationKey`, `removeJobDeduplicationKey` |
+| Job groups | `QueueGroupsApi` covering all 13 broker Job Group commands (list/pause/resume/remove/status/drain/limits/fairness/FIFO group operations) |
+| Dead letter queue | `getDlq`, `getDlqStats`, `retryDlq`, `removeDlqJob`, `purgeDlq`, DLQ configuration |
+| Administration | `BrokerAdmin` (22 broker-wide `v2.9.24` ops), rate limiting with custom windows (`setGlobalRateLimit(max, duration)`), global concurrency, `getQueueLimits`, `trimEvents`, `compactMemory`, `getStorageStatus`, `getPrometheusMetrics`, `getDashboardOverview`/`Queues`/`Queue`, stall configuration, webhooks, stats, metrics, `listQueues`, `getWorkers` |
+| Worker events | `ready`, `active`, `completed`, `failed`, `progress`, `drained`, `error`, `closed`, with per-delivery lock heartbeats so that jobs longer than the lock TTL survive |
 | Simple Mode | `Bunqueue`: routes, middleware, in process retry (fixed, exponential, jitter, fibonacci, custom), circuit breaker, batch accumulation, triggers, TTL, priority aging, cancellation via `getSignal`, dedup and debounce defaults, cron shorthands |
 
 The following features require the in process Bun runtime and are intentionally out of scope for this client: embedded mode, sandboxed workers, and `QueueEvents`. Use webhooks or the HTTP SSE and WebSocket endpoints for event streaming.
@@ -500,7 +506,7 @@ Every release is validated against a real bunqueue server, spawned fresh for eac
 
 ```bash
 bun install
-bun run build          # tsc, emits dist/
+bun run build          # bundles dist/ via ../../scripts/build-portable-client.ts
 bun run check          # bun fmt and bun check verification
 BUNQUEUE_FLOW_PBT_SEED=20260730 bun run test:property
 

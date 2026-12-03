@@ -214,10 +214,10 @@
   color: var(--hm-ink-2);
 }
 
-/* Tile 3: Polyglot 8 runtimes + MCP AI */
+/* Tile 3: Polyglot 6 runtimes + MCP AI */
 .hm-lang-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 0.55rem;
 }
 

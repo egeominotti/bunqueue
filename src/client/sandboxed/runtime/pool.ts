@@ -40,7 +40,8 @@ export abstract class SandboxedPool<T = unknown> extends SandboxedLifecycle<T> {
    */
   protected spawnWorker(index: number): Promise<void> {
     if (!this.wrapperPath) return Promise.resolve();
-    const worker = new Worker(this.wrapperPath, { smol: this.options.maxMemory <= 64 });
+    const workerOpts = { smol: this.options.maxMemory <= 64, maxMemory: this.options.maxMemory };
+    const worker = new Worker(this.wrapperPath, workerOpts as WorkerOptions);
     const workerProcess: WorkerProcess = {
       worker,
       busy: false,

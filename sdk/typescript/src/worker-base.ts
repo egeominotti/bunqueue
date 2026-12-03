@@ -8,9 +8,24 @@ import { EventEmitter } from 'node:events';
 import { hostname } from 'node:os';
 import { Connection } from './connection.js';
 import type { Response } from './connection-types.js';
+import { ConnectionClosedError } from './errors.js';
 import type { SafeTimer } from './timing.js';
 import { type ResolvedWorkerOptions, resolveWorkerOptions } from './validation.js';
-import { sleep, type WorkerEventMap, type WorkerOptions } from './worker-types.js';
+import {
+  emitWorkerError,
+  emitWorkerEvent,
+  hasCancelledDelivery,
+  markAllCancelled,
+  markJobCancelled,
+  waitOrStop,
+} from './worker-heartbeat.js';
+import { ReadyGate } from './worker-slot-signal.js';
+import {
+  type ActiveDelivery,
+  sleep,
+  type WorkerEventMap,
+  type WorkerOptions,
+} from './worker-types.js';
 
 export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
   readonly queue: string;
@@ -23,8 +38,8 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
   readonly name: string;
   readonly connection: Connection;
 
-  protected readonly active = new Map<string, string>(); // job id -> lock token
-  protected readonly cancelledJobs = new Set<string>();
+  /** Unique per-delivery records (NOT keyed by jobId, so redeliveries never collide). */
+  protected readonly activeDeliveries = new Set<ActiveDelivery>();
   protected stopped = false;
   protected paused = false;
   protected closedFlag = false;
@@ -32,20 +47,19 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
   protected wasBusy = false;
   protected processed = 0;
   protected failedCount = 0;
-  protected readyPromise: Promise<void>;
-  protected readyResolve: (() => void) | null = null;
-  protected readyFired = false;
+  protected readonly readyGate = new ReadyGate();
   protected loopPromise: Promise<void> | null = null;
   protected heartbeatTimer: SafeTimer | null = null;
-  /** Validated ACK batching settings; null when batching is off. */
   protected readonly ackBatchOptions: ResolvedWorkerOptions['ackBatch'];
   protected registeredGeneration = -1;
+  protected registeredOnConnected = false;
+  protected needsReregister = false;
+  protected closingPromise: Promise<void> | null = null;
+  protected forceCloseRequested = false;
+  protected stopController = new AbortController();
 
   constructor(queue: string, opts: WorkerOptions = {}) {
     super();
-    // Validated before anything exists: a bad value throws a TypeError or RangeError
-    // naming the option (see validation.ts) instead of becoming a hot loop. The server
-    // rejects a PULLB count above 1000, so batchSize is clamped to [1, 1000].
     const resolved = resolveWorkerOptions(opts);
     this.queue = queue;
     this.concurrency = resolved.concurrency;
@@ -59,13 +73,11 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
     this.connection = new Connection({
       host: opts.host,
       port: opts.port,
+      socketPath: opts.socketPath,
       token: opts.token,
       tls: opts.tls,
       logger: opts.logger,
       onTelemetry: opts.onTelemetry,
-    });
-    this.readyPromise = new Promise((resolve) => {
-      this.readyResolve = resolve;
     });
   }
 
@@ -90,24 +102,21 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
   }
 
   async waitUntilReady(): Promise<void> {
-    await this.readyPromise;
+    await this.readyGate.promise;
   }
 
-  /**
-   * 'ready' is replayed to listeners attached after it fired: with autorun the
-   * loop starts inside the constructor, so a plain once-only event could be
-   * missed by `new Worker(...).on('ready', ...)` patterns.
-   *
-   * The overloads give the known worker events typed parameters (see
-   * WorkerEventMap); unknown event names keep the generic signature.
-   */
   override on<E extends keyof WorkerEventMap<T, R>>(
     event: E,
     listener: WorkerEventMap<T, R>[E]
   ): this;
   override on(event: string | symbol, listener: (...args: unknown[]) => void): this;
   override on(event: string | symbol, listener: (...args: never[]) => void): this {
-    if (event === 'ready' && this.readyFired) (listener as () => void)();
+    if (event === 'ready' && this.readyGate.isReady) {
+      // 'ready' fires once per worker lifecycle: replay immediately without
+      // attaching a dead listener to the emitter.
+      (listener as () => void)();
+      return this;
+    }
     return super.on(event, listener as (...args: unknown[]) => void);
   }
 
@@ -117,7 +126,7 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
   ): this;
   override once(event: string | symbol, listener: (...args: unknown[]) => void): this;
   override once(event: string | symbol, listener: (...args: never[]) => void): this {
-    if (event === 'ready' && this.readyFired) {
+    if (event === 'ready' && this.readyGate.isReady) {
       (listener as () => void)();
       return this;
     }
@@ -133,57 +142,88 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
     return super.off(event, listener as (...args: unknown[]) => void);
   }
 
-  /**
-   * Cooperative cancel of a locally active job (mirrors the official client):
-   * marks the job and emits 'cancelled'; the processor is expected to check
-   * isJobCancelled() and abort. Returns false if the job is not active here.
-   */
+  /** Cooperative cancel of locally active deliveries matching `jobId`. */
   cancelJob(jobId: string, reason?: string): boolean {
-    if (this.active.has(jobId)) {
-      this.cancelledJobs.add(jobId);
-      this.emit('cancelled', { jobId, reason: reason ?? 'Job cancelled by worker' });
-      return true;
-    }
-    return false;
+    const matched = markJobCancelled(this.activeDeliveries, jobId);
+    if (matched) this.safeEmit('cancelled', { jobId, reason: reason ?? 'Job cancelled by worker' });
+    return matched;
   }
 
   cancelAllJobs(reason?: string): void {
-    for (const jobId of this.active.keys()) {
-      this.cancelledJobs.add(jobId);
-      this.emit('cancelled', { jobId, reason: reason ?? 'All jobs cancelled' });
+    for (const jobId of markAllCancelled(this.activeDeliveries)) {
+      this.safeEmit('cancelled', { jobId, reason: reason ?? 'All jobs cancelled' });
     }
   }
 
   isJobCancelled(jobId: string): boolean {
-    return this.cancelledJobs.has(jobId);
+    return hasCancelledDelivery(this.activeDeliveries, jobId);
   }
 
-  /** Graceful shutdown: stop pulling, wait for in-flight jobs.
-   * With `force` the wait for in-flight jobs is skipped (parity with the
-   * official client's `close(force)`). */
-  async close(force = false): Promise<void> {
-    if (this.closedFlag) return;
-    this.stopped = true;
-    if (this.loopPromise) await this.loopPromise;
-    await this.beforeClose(); // flush any batched ACKs before draining
-    while (!force && this.active.size > 0) await sleep(20);
-    if (this.heartbeatTimer) {
-      this.heartbeatTimer.clear();
-      this.heartbeatTimer = null;
+  /**
+   * Idempotent shutdown. Concurrent callers share one promise; calling
+   * `close(true)` while a graceful close is draining escalates immediately.
+   */
+  close(force = false): Promise<void> {
+    if (this.closedFlag) return Promise.resolve();
+    if (force && !this.forceCloseRequested) {
+      this.forceCloseRequested = true;
+      this.stopped = true;
+      this.stopController.abort();
+      this.clearHeartbeat();
+      this.onStopRequested();
+      this.connection.close();
     }
-    // Only unregister when the loop actually registered (autorun: false and
-    // never run() means the server does not know this worker).
-    if (this.registeredGeneration >= 0) {
+    if (this.closingPromise) return this.closingPromise;
+    this.closingPromise = this.performClose();
+    return this.closingPromise;
+  }
+
+  private async performClose(): Promise<void> {
+    this.stopped = true;
+    this.stopController.abort();
+    this.onStopRequested();
+    if (this.loopPromise) await this.loopPromise;
+    while (!this.forceCloseRequested && this.activeDeliveries.size > 0) {
+      await this.flushAckBatcher(false);
+      if (!this.forceCloseRequested && this.activeDeliveries.size > 0) await sleep(10);
+    }
+    if (!this.forceCloseRequested) {
+      await this.flushAckBatcher(true);
+    }
+    this.clearHeartbeat();
+    if (!this.forceCloseRequested && this.registeredGeneration >= 0) {
       await this.safeCall({ cmd: 'UnregisterWorker', workerId: this.workerId });
     }
     this.connection.close();
     this.closedFlag = true;
     this.running = false;
-    this.emit('closed');
+    this.readyGate.failIfPending(new ConnectionClosedError('worker closed before ready'));
+    this.safeEmit('closed');
   }
 
-  /** Dispatch a command and route failures to 'error'. The optional outcome
-   * parser decides whether a successful response authorizes local effects. */
+  protected clearHeartbeat(): void {
+    if (this.heartbeatTimer) {
+      this.heartbeatTimer.clear();
+      this.heartbeatTimer = null;
+    }
+  }
+
+  /** Sleep that resolves early when stop/close is requested. */
+  protected sleepOrStop(ms: number): Promise<void> {
+    return waitOrStop(this.stopped, this.stopController.signal, ms);
+  }
+
+  /** Safely emit an error only when listened, preventing uncaught EventEmitter throws. */
+  protected emitError(err: unknown): void {
+    emitWorkerError(this, err);
+  }
+
+  /** Emit a non-error event while isolating throwing user listeners. */
+  protected safeEmit(event: string, ...args: unknown[]): void {
+    emitWorkerEvent(this, event, args);
+  }
+
+  /** Dispatch a command and route failures to 'error'. */
   protected async safeCall(
     command: Record<string, unknown> & { cmd: string },
     outcome: (response: Response) => boolean = () => true
@@ -192,11 +232,14 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
       const response = await this.connection.call(command);
       return outcome(response);
     } catch (err) {
-      this.emit('error', err instanceof Error ? err : new Error(String(err)));
+      this.emitError(err);
       return false;
     }
   }
 
-  /** Hook run during close() before draining in-flight jobs (see Worker). */
-  protected async beforeClose(): Promise<void> {}
+  /** Hook called when shutdown starts to wake slot waits. */
+  protected onStopRequested(): void {}
+
+  /** Hook called during graceful close() to flush buffered/in-flight ACKs. */
+  protected async flushAckBatcher(_waitAll: boolean): Promise<void> {}
 }

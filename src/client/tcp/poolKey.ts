@@ -46,8 +46,24 @@ function tokenFingerprint(token: string): string {
   return token ? String(Bun.hash(token)) : '';
 }
 
+function secretFingerprint(value: string | Buffer | undefined): string | null {
+  if (value === undefined) return null;
+  const text = typeof value === 'string' ? value : value.toString('latin1');
+  return String(Bun.hash(text));
+}
+
 function tlsIdentity(tls: boolean | ClientTlsOptions): string {
   if (!tls) return '';
   if (tls === true) return 'tls';
-  return JSON.stringify([tls.caFile ?? null, tls.rejectUnauthorized ?? null]);
+  return JSON.stringify([
+    secretFingerprint(tls.ca),
+    tls.caFile ?? null,
+    secretFingerprint(tls.cert),
+    tls.certFile ?? null,
+    secretFingerprint(tls.key),
+    tls.keyFile ?? null,
+    secretFingerprint(tls.passphrase),
+    tls.servername ?? null,
+    tls.rejectUnauthorized ?? null,
+  ]);
 }

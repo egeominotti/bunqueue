@@ -1,5 +1,5 @@
 /** Canonical public entry: these routes must never use the legacy subpath. */
-import { FlowProducer, Queue, QueueGroup, TcpConnectionPool } from 'bunqueue-client';
+import { BrokerAdmin, FlowProducer, Queue, QueueGroup, TcpConnectionPool } from 'bunqueue-client';
 import type { Env } from './routes-basic.ts';
 
 function options(env: Env) {
@@ -119,5 +119,55 @@ export async function canonicalFlow(env: Env): Promise<Record<string, unknown>> 
   } finally {
     await flow.close();
     await queue.disconnect();
+  }
+}
+
+export async function canonicalAuth(env: Env): Promise<Record<string, unknown>> {
+  const name = `canonical-auth-${crypto.randomUUID()}`;
+  const authed = new Queue(name, {
+    embedded: false,
+    connection: {
+      host: env.BQ_HOST,
+      port: Number(env.BQ_AUTH_PORT),
+      token: env.BQ_AUTH_TOKEN,
+      poolSize: 1,
+    },
+  });
+  const unauthed = new Queue(name, {
+    embedded: false,
+    connection: { host: env.BQ_HOST, port: Number(env.BQ_AUTH_PORT), poolSize: 1 },
+  });
+  try {
+    const job = await authed.add('ok', { cf: true });
+    let unauthedRejected = false;
+    try {
+      await unauthed.add('bad', { cf: false });
+    } catch {
+      unauthedRejected = true;
+    }
+    return { authedAdd: Boolean(job.id), unauthedRejected };
+  } finally {
+    await authed.disconnect();
+    await unauthed.disconnect();
+  }
+}
+
+export async function canonicalAdmin(env: Env): Promise<Record<string, unknown>> {
+  const admin = new BrokerAdmin({ host: env.BQ_HOST, port: Number(env.BQ_PORT) });
+  try {
+    const pong = await admin.ping();
+    const stats = await admin.getStats();
+    const storage = await admin.getStorageStatus();
+    const overview = await admin.getDashboardOverview();
+    const prom = await admin.getPrometheusMetrics();
+    return {
+      pong,
+      hasStats: Boolean(stats && typeof stats === 'object'),
+      hasStorage: Boolean(storage && typeof storage === 'object'),
+      hasOverview: Boolean(overview && typeof overview === 'object'),
+      hasProm: typeof prom === 'string' && prom.length > 0,
+    };
+  } finally {
+    admin.close();
   }
 }

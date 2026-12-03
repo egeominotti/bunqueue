@@ -5,7 +5,13 @@
  * rewritten once, so the cost stays linear in the size of the value.
  */
 
-import { moreTypesReadCount, probe } from './msgpackProbe';
+import type { Packr } from 'msgpackr';
+import * as msgpackProbe from './msgpackProbe';
+
+function resolveProbe(): Packr | null {
+  if (typeof msgpackProbe.getProbe === 'function') return msgpackProbe.getProbe();
+  return (msgpackProbe as { probe?: Packr | null }).probe ?? null;
+}
 
 type PlainRecord = Record<PropertyKey, unknown>;
 
@@ -166,18 +172,19 @@ function encodedNatively(
   sample: () => object,
   expected: Uint8Array | typeof THROWS
 ): boolean {
+  const probe = resolveProbe();
   if (probe === null) return true; // no probe to ask: the rewrite always applies
   const cache = (nativeTypes ??= new Map());
   let native = cache.get(constructor);
   if (native === undefined) {
-    const before = moreTypesReadCount();
+    const before = msgpackProbe.moreTypesReadCount();
     let bytes: Uint8Array | null = null;
     try {
       bytes = probe.pack(sample());
     } catch {
       bytes = null;
     }
-    const read = moreTypesReadCount() !== before;
+    const read = msgpackProbe.moreTypesReadCount() !== before;
     native =
       read &&
       (bytes === null ? expected === THROWS : expected !== THROWS && sameBytes(bytes, expected));

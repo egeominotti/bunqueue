@@ -10,7 +10,13 @@ export interface ConnectionOptions {
   tls?: boolean | ClientTlsOptions;
   token?: string;
   poolSize?: number;
+  connectTimeout?: number;
+  autoReconnect?: boolean;
+  maxReconnectAttempts?: number;
+  reconnectDelay?: number;
+  maxReconnectDelay?: number;
   pingInterval?: number;
+  maxPingFailures?: number;
   commandTimeout?: number;
   maxCommandTimeouts?: number;
   pipelining?: boolean;

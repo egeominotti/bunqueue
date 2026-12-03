@@ -48,4 +48,33 @@ await withBroker(async (connection) => {
     events.close();
     await queue.disconnect();
   }
+
+  // Batch worker test (exercises BatchExecution on Node 20+ without Promise.withResolvers)
+  const batchName = `canonical-batch-worker-${randomUUID()}`;
+  const batchQueue = new Queue(batchName, { embedded: false, connection });
+  let batchWorker;
+  const seenBatches = [];
+  try {
+    await batchQueue.addBulk([
+      { name: 'item', data: { n: 10 } },
+      { name: 'item', data: { n: 20 } },
+    ]);
+    batchWorker = new Worker(
+      batchName,
+      async (leader) => {
+        const members = leader.getBatch?.() ?? [leader];
+        const sum = members.reduce((acc, item) => acc + item.data.n, 0);
+        seenBatches.push(members.length);
+        return { sum, count: members.length };
+      },
+      { embedded: false, connection, batch: { size: 2, minSize: 2, timeout: 1000 } }
+    );
+    await batchWorker.waitUntilReady();
+    await waitFor(async () => (await batchQueue.getJobCountsAsync()).completed === 2);
+    assert.deepEqual(seenBatches, [2]);
+    console.log('PASS canonical Worker batch: Node 20 compatible batch execution');
+  } finally {
+    if (batchWorker) await batchWorker.close();
+    await batchQueue.disconnect();
+  }
 });

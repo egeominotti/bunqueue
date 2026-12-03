@@ -1,4 +1,4 @@
-import { EventEmitter } from 'events';
+import { EventEmitter } from 'node:events';
 import { CommandQueue } from '../connection';
 import { HealthTracker } from '../health';
 import { resolveConnectionOptions } from '../options';

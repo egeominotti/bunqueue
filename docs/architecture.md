@@ -516,7 +516,7 @@ IoT/edge that must tolerate intermittent connectivity. See
 
 1. The client preallocates every ID and compiles all roots into one fully
    resolved graph; embedded mode calls `QueueManager.pushFlow`, while the Bun
-   TCP client and all six official external SDKs send one `PUSHF` frame.
+   TCP client and all four official external SDKs send one `PUSHF` frame.
 2. The broker validates the complete graph before mutation, including numeric
    bounds, IDs, queues, option compatibility, edge symmetry, and cycles.
 3. In memory/SQLite mode, it acquires the custom-ID lock when needed and every affected queue-shard
@@ -1174,8 +1174,8 @@ The fast development loop runs targeted tests natively. The authoritative local
 gate, `bun run test:sandbox`, builds the current worktree once and runs unit,
 TCP, and embedded suites in three disposable non-root containers without host
 mounts or external networking. CI provides an equivalent fresh VM per suite.
-The companion `bun run test:sandbox:sdk` gate builds six language-specific
-images and runs TypeScript, Python, PHP, Go, Rust, and Elixir
+The companion `bun run test:sandbox:sdk` gate builds four language-specific
+images and runs TypeScript, Python, Go, and Rust
 native suites with the same containment and telemetry format. Each SDK runs the
 18 shared protocol checks against both a temporary SQLite broker and an
 isolated namespace on one disposable PostgreSQL 18.6 service. The containers
@@ -1260,7 +1260,7 @@ against on-disk SQLite) and asserts hard invariants — not just "it ran".
 - [Documented Guide and Core Engine Audit](./features/documented-guide-audit.md): Executable contracts across the 42 Queue, Worker, Cron, DLQ, and Flow guide suites (backing the 12 consolidated canonical guide pages) run against real embedded SQLite and dynamic-port TCP SQLite brokers.
 - [Agent Harness](./agents/README.md) — How coding agents work in the repository: `CLAUDE.md`/`AGENTS.md` routing pages with the mandatory gates, the `feature_list.json`/`progress.md` state files, the `session-handoff.md` template, the `./init.sh` startup check, the `test/agent-harness-*.test.ts` contract (which also checks that the sandbox test image carries the harness files), and the agent reference pages under `docs/agents/`.
 - [Agent Harness Reliability](./features/agent-harness.md): Contributor gate verdicts, sandbox reporting and cleanup, CI watching, and OrbStack Machine process/resource ownership helpers.
-- [Documentation Tooling](./features/documentation-tooling.md) — Shared docs UI (`siteNav.ts`, `DocsContext.astro` breadcrumbs + Copy Markdown, `BlogIndex.astro` Articles default), unified 2D diagram primitives (`docs/src/components/diagrams/`), the Mission Control homepage (`HomeHero`, `HomeTopShowcase`, `HomeBento*`, `HomeInstaller`, `HomeDockerQuickstart`, `HomeTrustFooter`), Astro data checks, current API-reference SEO and sitemap generation, 6-section sidebar with 30 permanent redirects, and the Open Graph rendering pipeline.
+- [Documentation Tooling](./features/documentation-tooling.md) — Shared docs UI (`siteNav.ts`, `DocsContext.astro` breadcrumbs + Copy Markdown, `BlogIndex.astro` Articles default), unified 2D diagram primitives (`docs/src/components/diagrams/`), the Mission Control homepage (`HomeHero`, `HomeTopShowcase`, `HomeBento*`, `HomeInstaller`, `HomeDockerQuickstart`, `HomeTrustFooter`), Astro data checks, current API-reference SEO and sitemap generation, 6-section sidebar with 32 permanent redirects, and the Open Graph rendering pipeline.
 - [Core Public API End-to-End Matrix](./features/core-public-api-e2e.md) — Compiler-discovered exact coverage of every callable Queue/Worker/Job/Cron/DLQ/Flow/Workflow facade method in every applicable mode, plus the TCP-only connection pool, without test doubles.
 - [Benchmarking and Performance Evidence](./features/benchmarks.md) — Native measurement contract, evidence levels, runner catalogue, Workflow Engine single/scale harnesses, persistence labels, protocol-cap handling, integrity requirements, and publication checklist.
 - [Model-Based Queue Verification](./features/model-based-testing.md) — `fast-check` command model against a real broker and SQLite, with layered invariants, shrinking, deterministic replay, dependency flows, limiters, and crash recovery.
@@ -1310,9 +1310,8 @@ against on-disk SQLite) and asserts hard invariants — not just "it ran".
 - [Client SDK: Worker (& sandboxed)](./features/client-worker-sdk.md) — BullMQ-style consumer worker that pulls jobs (embedded or TCP), runs the user processor, and reports ack/fail — plus a process-isolated SandboxedWorker variant.
 - [Public API Completeness](./features/public-api-completeness.md) — Exact audit of missing and partial public methods, embedded/TCP parity boundaries, DLQ Job factory wiring, and the per-method regression/E2E contract.
 - [Canonical Client Parity](./features/client-runtime-parity.md): Shared `src/client` build for `bunqueue-client` across Bun, Node, and Deno, with manifest verification, exact declaration checks, and differential history tests.
-- [Polyglot SDK Quality Contract](./features/polyglot-sdks.md) — Shared production invariants, audited core-feature parity matrix, known semantic gaps, telemetry contract, and isolated six-language release gate.
+- [Polyglot SDK Quality Contract](./features/polyglot-sdks.md) — Shared production invariants, audited core-feature parity matrix, known semantic gaps, telemetry contract, and isolated four-language release gate.
 - [Rust Client SDK](./features/rust-sdk.md) — Standalone synchronous Queue, bounded-thread Worker, FlowProducer, rustls transport, and shared conformance driver.
-- [Elixir Client SDK](./features/elixir-sdk.md) — OTP-native Queue, concurrent Worker, FlowProducer, verified TLS transport, structured telemetry, and shared conformance driver.
 - [Simple Mode (Bunqueue all-in-one)](./features/simple-mode.md) — Thin all-in-one wrapper pairing a Queue and Worker with opt-in conveniences (routes, middleware, retry, circuit breaker, batching, aging, TTL, triggers, dedup, DLQ).
 - [Store-and-Forward & BullMQ Compatibility](./features/store-and-forward.md) — Client-side edge store-and-forward (drain a local queue to a remote bunqueue server, idempotently) plus partial BullMQ v5 read-API shims on Queue.
 

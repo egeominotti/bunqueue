@@ -55,29 +55,29 @@ test('a reusable caller can enable the same soak profile', () => {
 });
 
 test('every soak and fuzz step is gated on the same RUN_SOAK flag', () => {
-  expect(soakSteps.length).toBe(7); // six SDK soaks + Go native fuzzing
+  expect(soakSteps.length).toBe(5); // four SDK soaks + Go native fuzzing
   for (const { job, step } of soakSteps) {
     expect(step.if, `${job}/${step.name}`).toContain("env.RUN_SOAK == 'true'");
   }
 });
 
 /**
- * `go test` panics at 10m and ExUnit kills a test at 60s, both far below the soak
- * profile: those two runners must derive an explicit bound from the soak duration,
- * and must refuse to run at all if the variable is unset or non-numeric (under
- * GitHub's default `bash -e` the arithmetic would otherwise silently yield a
- * 300-second bound, tighter than the default it replaces).
+ * `go test` panics at 10m, far below the soak profile: that runner must derive
+ * an explicit bound from the soak duration, and must refuse to run at all if the
+ * variable is unset or non-numeric (under GitHub's default `bash -e` the
+ * arithmetic would otherwise silently yield a 300-second bound, tighter than the
+ * default it replaces).
  */
-test('the Go and Elixir soaks bound themselves from the soak duration', () => {
+test('the Go soak bounds itself from the soak duration', () => {
   const commands = Object.fromEntries(
     soakSteps
-      .filter(({ job }) => job === 'go' || job === 'elixir')
+      .filter(({ job }) => job === 'go')
       .map(({ job, step }) => [`${job}:${step.name}`, step.run ?? ''])
   );
   const soakCommands = Object.entries(commands).filter(([, run]) =>
-    /go test -run '\^TestSDKSoak\$'|mix test --include soak/.test(run)
+    /go test -run '\^TestSDKSoak\$'/.test(run)
   );
-  expect(soakCommands.length).toBe(2);
+  expect(soakCommands.length).toBe(1);
   for (const [label, run] of soakCommands) {
     expect(run, label).toContain('${BUNQUEUE_SDK_SOAK_SECONDS:?');
     expect(run, label).toContain('*[!0-9]*');
@@ -93,7 +93,7 @@ test('every SDK job bounds its own runtime instead of inheriting 360 minutes', (
 });
 
 test('every official SDK runs conformance against SQLite and PostgreSQL 19.0', () => {
-  for (const name of ['typescript', 'python', 'php', 'go', 'rust', 'elixir']) {
+  for (const name of ['typescript', 'python', 'go', 'rust']) {
     const job = parsedWorkflow.jobs[name];
     expect(job?.services?.postgres?.image, name).toBe('postgres:19.0-alpine');
     const step = job?.steps.find(({ name: stepName }) => stepName === 'Protocol conformance');

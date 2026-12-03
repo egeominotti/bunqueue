@@ -103,23 +103,6 @@ worker.run()  # blocks while the background loop processes jobs
 ```
 
 </TabItem>
-<TabItem label="PHP">
-
-```php
-use Bunqueue\Queue;
-use Bunqueue\Worker;
-
-$queue = new Queue('tasks'); // connects to localhost:6789
-$queue->add('hello', ['message' => 'world']);
-
-$worker = new Worker('tasks', function (Bunqueue\Job $job) {
-    print_r($job->data());
-    return ['done' => true];
-});
-$worker->run(); // blocking loop
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -155,22 +138,6 @@ let worker = Worker::new(
     WorkerOptions { concurrency: 5, ..Default::default() },
 );
 worker.run()?;
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-queue = Bunqueue.queue("tasks")  # connects to localhost:6789
-{:ok, _job} = Bunqueue.Queue.add(queue, "hello", %{message: "world"})
-
-worker =
-  Bunqueue.Worker.new("tasks", fn job ->
-    IO.inspect(job.data, label: "processing")
-    {:ok, %{done: true}}
-  end, concurrency: 5)
-
-Bunqueue.Worker.run(worker)
 ```
 
 </TabItem>
@@ -243,20 +210,6 @@ queue.retry_dlq()          # send everything back for another run
 ```
 
 </TabItem>
-<TabItem label="PHP">
-
-```php
-$queue->add('flaky-call', ['url' => 'https://api.example.com'], [
-    'attempts' => 5,   // try up to 5 times
-    'backoff' => 2000, // wait ~4s, ~8s, ~16s... between tries
-]);
-
-// After all attempts fail:
-$failed = $queue->getDlq();  // inspect what died and why
-$queue->retryDlq();          // send everything back for another run
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -285,21 +238,6 @@ queue.add("flaky-call", data, JobOptions {
 // After all attempts fail:
 let failed = queue.get_dlq(None)?;  // inspect what died and why
 queue.retry_dlq(None, None)?;       // send everything back for another run
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-{:ok, _job} =
-  Bunqueue.Queue.add(queue, "flaky-call", %{url: "https://api.example.com"},
-    attempts: 5,   # try up to 5 times
-    backoff: 2000  # wait ~4s, ~8s, ~16s... between tries
-  )
-
-# After all attempts fail:
-{:ok, failed} = Bunqueue.Queue.dlq(queue)        # inspect what died and why
-{:ok, _count} = Bunqueue.Queue.retry_dlq(queue)  # send everything back for another run
 ```
 
 </TabItem>
@@ -391,23 +329,6 @@ queue.upsert_job_scheduler("cleanup", {"pattern": "0 3 * * *"},
 ```
 
 </TabItem>
-<TabItem label="PHP">
-
-```php
-// Cron expression: every day at 6 AM
-$queue->add('daily-report', ['type' => 'sales'], ['repeat' => ['pattern' => '0 6 * * *']]);
-
-// Plain interval: every 30 minutes
-$queue->add('health-check', [], ['repeat' => ['every' => 1800000]]);
-
-// Named, updatable schedule
-$queue->upsertJobScheduler('cleanup',
-    ['pattern' => '0 3 * * *'],
-    ['data' => ['olderThanDays' => 30]],
-);
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -449,27 +370,6 @@ queue.upsert_job_scheduler(
         ..Default::default()
     },
 )?;
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-# Cron expression: every day at 6 AM
-{:ok, _} =
-  Bunqueue.Queue.add(queue, "daily-report", %{type: "sales"},
-    repeat: %{pattern: "0 6 * * *"}
-  )
-
-# Plain interval: every 30 minutes
-{:ok, _} = Bunqueue.Queue.add(queue, "health-check", %{}, repeat: %{every: 1_800_000})
-
-# Named, updatable schedule
-:ok =
-  Bunqueue.Queue.upsert_scheduler(queue, "cleanup",
-    %{pattern: "0 3 * * *"},
-    %{data: %{olderThanDays: 30}}
-  )
 ```
 
 </TabItem>
@@ -518,16 +418,6 @@ print(a.id == b.id)  # True, same job
 ```
 
 </TabItem>
-<TabItem label="PHP">
-
-```php
-$a = $queue->add('notify', ['userId' => 'u1'], ['jobId' => 'welcome-u1']);
-$b = $queue->add('notify', ['userId' => 'u1'], ['jobId' => 'welcome-u1']);
-
-var_dump($a->id() === $b->id()); // true, same job
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -546,16 +436,6 @@ let a = queue.add("notify", data.clone(), opts())?;
 let b = queue.add("notify", data, opts())?;
 
 assert_eq!(a.id(), b.id()); // same job
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-{:ok, a} = Bunqueue.Queue.add(queue, "notify", %{user_id: "u1"}, jobId: "welcome-u1")
-{:ok, b} = Bunqueue.Queue.add(queue, "notify", %{user_id: "u1"}, jobId: "welcome-u1")
-
-a.id == b.id  # true, same job
 ```
 
 </TabItem>
@@ -633,19 +513,6 @@ Worker("tasks", lambda job: {"processed": job.data["id"]}, concurrency=50).run()
 ```
 
 </TabItem>
-<TabItem label="PHP">
-
-```php
-// producer.php
-$queue = new Bunqueue\Queue('tasks', ['host' => 'localhost', 'port' => 6789]);
-$queue->addBulk(array_map(fn ($i) => ['name' => 'process', 'data' => $i], $items));
-
-// worker.php (run as many copies as you want)
-$worker = new Bunqueue\Worker('tasks', fn (Bunqueue\Job $job) => ['processed' => $job->data()['id']]);
-$worker->run();
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -684,24 +551,6 @@ let worker = Worker::new("tasks", |job| process(job), WorkerOptions {
     ..Default::default()
 });
 worker.run()?;
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-# producer
-queue = Bunqueue.queue("tasks", host: "localhost", port: 6789)
-{:ok, _ids} =
-  Bunqueue.Queue.add_bulk(queue, Enum.map(items, &%{name: "process", data: &1}))
-
-# worker (run as many copies as you want)
-worker =
-  Bunqueue.Worker.new("tasks", fn job ->
-    {:ok, %{processed: job.data["id"]}}
-  end, concurrency: 50)
-
-Bunqueue.Worker.run(worker)
 ```
 
 </TabItem>
@@ -752,15 +601,6 @@ worker.on("progress", lambda job, progress: print("progress", job.id, progress))
 ```
 
 </TabItem>
-<TabItem label="PHP">
-
-```php
-$worker->on('completed', fn ($job, $result) => print("worker finished {$job->id()}\n"));
-$worker->on('failed', fn ($job, $err) => print("worker error {$job->id()}\n"));
-$worker->on('error', fn ($err) => print($err->getMessage() . "\n"));
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -781,15 +621,6 @@ let options = ConnectionOptions {
     telemetry: Some(Arc::new(|event| println!("{event:?}"))),
     ..Default::default()
 };
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-# Elixir has no worker event emitter. Per-job outcomes are the handler's return
-# value; transport lifecycle arrives on the connection `:event_handler` callback.
-queue = Bunqueue.queue("emails", event_handler: &IO.inspect/1)
 ```
 
 </TabItem>
@@ -847,15 +678,6 @@ except KeyboardInterrupt:
 ```
 
 </TabItem>
-<TabItem label="PHP">
-
-```php
-$worker->installSignalHandlers(); // SIGTERM / SIGINT -> graceful stop
-$worker->run();                   // returns after the in-flight job finishes
-$worker->close();                 // unregister and close the connection
-```
-
-</TabItem>
 <TabItem label="Go">
 
 ```go
@@ -877,14 +699,6 @@ worker.Close() // unregister and close the connection
 worker.stop();  // ask the pull loop to exit; run() returns after draining
 worker.close(); // unregister and close the connection
 queue.close();
-```
-
-</TabItem>
-<TabItem label="Elixir">
-
-```elixir
-Bunqueue.Worker.stop(worker)  # drain, unregister and close
-Bunqueue.Queue.close(queue)
 ```
 
 </TabItem>

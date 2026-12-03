@@ -1,6 +1,7 @@
 /** FlowProducer types. */
 
-import type { Connection, TlsOption } from './connection.js';
+import type { TlsOption } from './connection.js';
+import type { ConnectionLike } from './connection-types.js';
 import type { Job } from './job.js';
 import type { Observability } from './observability.js';
 import type { JobOptions } from './types.js';
@@ -32,9 +33,11 @@ export interface FlowStep<T = unknown> {
 export interface FlowProducerOptions extends Observability {
   host?: string;
   port?: number;
+  socketPath?: string;
   token?: string;
   tls?: TlsOption;
-  connection?: Connection;
+  connection?: ConnectionLike;
+  commandTimeoutMs?: number;
 }
 
 export interface GetFlowOptions {

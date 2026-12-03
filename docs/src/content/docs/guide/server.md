@@ -94,7 +94,7 @@ const worker = new Worker(
 await queue.add('sync', { accountId: 'acc_42' });
 ```
 
-Using Node.js, Deno, Cloudflare Workers, Python, PHP, Go, Rust, or Elixir? See the [Client SDKs](/guide/sdks/).
+Using Node.js, Deno, Cloudflare Workers, Python, Go, or Rust? See the [Client SDKs](/guide/sdks/).
 
 ## Authentication and config file
 

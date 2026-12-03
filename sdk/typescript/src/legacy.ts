@@ -24,17 +24,20 @@ export type {
   RetryStrategy,
   TriggerRule,
 } from './bunqueue/types.js';
+export { BrokerAdmin } from './admin.js';
 export type { Command, ConnectionOptions, Response, TlsOption } from './connection.js';
 export { Connection } from './connection.js';
 export { ConnectionPool } from './connection-pool.js';
-export type { ConnectionLike } from './connection-types.js';
+export type { ConnectionLike, TlsConfig } from './connection-types.js';
 export {
   AuthError,
   BunqueueError,
   CommandError,
   CommandTimeoutError,
   ConnectionClosedError,
+  isUnrecoverableError,
   SerializationError,
+  UNRECOVERABLE_ERROR_BRAND,
   UnrecoverableError,
 } from './errors.js';
 export { FlowProducer } from './flow.js';
@@ -61,6 +64,7 @@ export { consoleLogger, noopLogger } from './observability.js';
 export type { BulkJobEntry, QueueOptions } from './queue.js';
 export { Queue } from './queue.js';
 export type { SchedulerOptions } from './queue-admin.js';
+export type { QueueGroupsApi } from './queue-groups.js';
 export type {
   BatchResponse,
   CountResponse,
@@ -88,4 +92,4 @@ export type {
 export { Worker } from './worker.js';
 export type { AckBatchOptions, Processor, WorkerEventMap, WorkerOptions } from './worker-types.js';
 
-export const __version__ = '0.2.3';
+export const __version__ = '0.2.4';

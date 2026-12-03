@@ -19,14 +19,16 @@ synchronous embedded-only method into a network query.
 
 The portable build substitutes only the following boundaries:
 
-- `client/tcp/transport.ts`: Node-compatible sockets, TLS, byte framing,
-  backpressure, and socket lifecycle. Reconnection, command ownership,
-  responses, subscriptions, and public health state remain canonical. Close
-  semantics match Bun's socket handlers: `onClose` fires only for a socket
-  whose TCP connection opened during the attempt (including one whose TLS
-  verification then failed). A refused attempt, or one abandoned before TCP
-  opened, only rejects the connect, so queued commands wait for the canonical
-  reconnect instead of failing with `Connection lost`.
+- `client/tcp/transport.ts`: Node-compatible sockets, full TLS/mTLS/SNI
+  (`ca`, `caFile`, `cert`, `certFile`, `key`, `keyFile`, `passphrase`,
+  `servername`, `rejectUnauthorized`), Unix domain `socketPath`, byte framing
+  with a 64 MiB pre-write cap, `AttemptState` lifecycle, and backpressure.
+  Reconnection, command ownership, responses, subscriptions, and public health
+  state remain canonical. Close semantics match Bun's socket handlers: `onClose`
+  fires only for a socket whose TCP connection opened during the attempt
+  (including one whose TLS verification then failed). A refused attempt, or one
+  abandoned before TCP opened, only rejects the connect, so queued commands wait
+  for the canonical reconnect instead of failing with `Connection lost`.
 - `client/manager.ts` and `application/dlqManager.ts`: delegates to the actual
   embedded backend when running on Bun. `canonical-transport/embedded.ts`
   loads the separately bundled `dist/embedded.js` synchronously on first
@@ -34,12 +36,19 @@ The portable build substitutes only the following boundaries:
   so the published output has no top-level `await` and CommonJS re-bundles
   succeed. Node, Deno, and Workers never evaluate it and keep `bun:sqlite` out
   of startup. `shutdownManager()`, `peekSharedManager()` and
-  `onSharedManagerShutdown()` never load the engine: no shared manager can
-  exist before `getSharedManager()` loaded it, so the shim registers a shutdown
-  listener only with an engine that is already loaded.
+  `onSharedManagerShutdown()` never load the engine; `onSharedManagerShutdown()`
+  buffers early listeners registered before `getSharedManager()` runs and
+  attaches them once the engine loads.
   A CommonJS re-bundle without the engine file reports a clear error. Embedded
   mode retains its Bun requirement; the network client does not pretend to
   emulate SQLite.
+- `canonical-transport/runtime.ts`: supplies RFC 9562 monotonic UUIDv7
+  generation (12-bit monotonic sequence with rollback protection), hashing, and
+  portable runtime helpers.
+- `src/client/worker/batchExecution.ts`: uses an ES2022 `createDeferred()`
+  helper and `AbortSignal.any()` fallback instead of ES2024
+  `Promise.withResolvers()`, so batch workers execute cleanly on Node.js 20 as
+  well as Node.js 22+, Bun, and Deno.
 - A closed AST transform maps environment, timer, file, hashing, UUIDv7,
   hardware-concurrency, and worker-thread primitives. Every remaining `Bun`
   identifier fails the build, including computed access, destructuring and
@@ -50,8 +59,17 @@ The portable build substitutes only the following boundaries:
   Comments and ordinary strings are preserved; application processor paths
   remain dynamically importable.
 - SandboxedWorker keeps its canonical pool and lifecycle; a worker-thread
-  bridge executes the unchanged generated wrapper. This remains execution
-  isolation rather than a security boundary.
+  bridge (`canonical-transport/thread-worker.ts`) lazy-loads
+  `node:worker_threads`, normalizes Windows/POSIX paths via `isAbsolute` and
+  `pathToFileURL`, places temporary wrappers in `os.tmpdir()`, and forwards
+  `maxMemory` to `resourceLimits.maxOldGenerationSizeMb`. This remains
+  execution isolation rather than a security boundary.
+- Additive low-level exports in `sdk/typescript/src/index.ts` include
+  `BrokerAdmin` (mapping all 22 broker-wide `v2.9.24` TCP operations),
+  `Connection`, `ConnectionPool`, `LowLevelConnectionOptions`, `TlsConfig`,
+  `isUnrecoverableError`, `UNRECOVERABLE_ERROR_BRAND`, and telemetry helpers.
+  `scripts/check-client-parity.ts` also verifies that `package.json` `version`,
+  `index.__version__`, and `legacy.__version__` match.
 
 Portable runtime files live under
 `sdk/typescript/src/canonical-transport/`. They must not acquire queue-policy,
@@ -103,13 +121,22 @@ worktree before any parity tests run.
   exports (`export function`, `export async function`, `export const`, ...),
   each taken from `dist/embedded.js`; a name the built engine lacks fails the
   run with an error naming it, instead of every suite failing to import.
-- `sdk/typescript/tests/canonical-{queue,worker}.mjs` (with `canonical-worker.mjs`
-  importing `sdk/typescript/tests/canonical-sandboxed.mjs` to cover
-  `SandboxedWorker`): identical public scenarios run in Bun, Node, and Deno with
-  disposable brokers and databases.
-- Protocol conformance uses the default package entry. Workers exercises
-  canonical Queue/QueueGroup/Flow routes. Historical SDK tests explicitly
-  import `/legacy` and are additional compatibility evidence.
+- `sdk/typescript/tests/canonical-{queue,worker,e2e}.mjs` (with `canonical-worker.mjs`
+  importing `sdk/typescript/tests/canonical-sandboxed.mjs` and covering Node 20
+  batch execution, and `canonical-e2e.mjs` covering Auth rejection, `BrokerAdmin`,
+  `QueueEvents`, `autoBatch` `disconnect()`, Simple Mode, and `v2.9.24` lease
+  fencing / `ExtendLock` / `JobHeartbeat` token enforcement): identical public
+  scenarios run in Bun, Node 20/22, and Deno with disposable brokers and databases.
+- Protocol conformance uses the default package entry (`Queue.waitJobUntilFinished`,
+  `BrokerAdmin` for `hello`/`getJobByCustomId`, and `queue.disconnect()`). Workers
+  exercises 20 routes including canonical Queue/QueueGroup/Flow/Auth/Admin routes.
+  Historical SDK tests explicitly import `/legacy` and are additional compatibility
+  evidence.
+- `test/client-parity-consumer-types.test.ts` fails closed when
+  `BUNQUEUE_REQUIRE_SDK_TYPES=1` is set (as in CI and `test:sandbox:sdk`) and
+  verifies consumer compilation for `BrokerAdmin`, `Bunqueue`, `QueueGroup`,
+  `Connection`, `ConnectionPool`, and `bunqueue-client/legacy` against both
+  `@types/node` 20 and `@types/node` 22 with `skipLibCheck: false`.
 
 ## Required commands
 

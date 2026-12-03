@@ -2,6 +2,7 @@
 import type * as Backend from '../../../../scripts/client-portable/embedded-entry.js';
 
 type EmbeddedBackend = typeof Backend;
+type ShutdownListener = Parameters<EmbeddedBackend['onSharedManagerShutdown']>[0];
 
 // A non-literal specifier keeps bundlers from inlining the Bun-only engine.
 const backendPath = './embedded.js';
@@ -10,6 +11,8 @@ const REBUNDLED =
   'Embedded mode could not load the bunqueue-client engine: this copy was re-bundled ' +
   'without its ESM files. Import the published package, or use a TCP connection.';
 let backend: EmbeddedBackend | undefined;
+const pendingShutdownListeners = new Set<ShutdownListener>();
+const attachedUnsubscribers = new Map<ShutdownListener, () => void>();
 
 /**
  * Bun's require() loads the ESM engine synchronously on first embedded use.
@@ -31,13 +34,17 @@ function loadBackend(): EmbeddedBackend {
     if ((error as { code?: unknown } | null)?.code !== 'MODULE_NOT_FOUND') throw error;
     throw new Error(REBUNDLED, { cause: error });
   }
+  for (const listener of pendingShutdownListeners) {
+    attachedUnsubscribers.set(listener, backend.onSharedManagerShutdown(listener));
+  }
+  pendingShutdownListeners.clear();
   return backend;
 }
 
 export function getSharedManager(
-  dataPath?: string
+  ...args: Parameters<EmbeddedBackend['getSharedManager']>
 ): ReturnType<EmbeddedBackend['getSharedManager']> {
-  return loadBackend().getSharedManager(dataPath);
+  return loadBackend().getSharedManager(...args);
 }
 
 // A shared manager exists only after getSharedManager() loaded the engine, so
@@ -50,11 +57,19 @@ export function peekSharedManager(): ReturnType<EmbeddedBackend['peekSharedManag
   return backend?.peekSharedManager() ?? null;
 }
 
-// Only a loaded engine owns a manager that shutdownManager() could stop.
-export function onSharedManagerShutdown(
-  listener: Parameters<EmbeddedBackend['onSharedManagerShutdown']>[0]
-): () => void {
-  return backend?.onSharedManagerShutdown(listener) ?? (() => undefined);
+// Buffer listeners registered before the embedded engine loads so early waits
+// are still notified when shutdownManager() stops a later-loaded manager.
+export function onSharedManagerShutdown(listener: ShutdownListener): () => void {
+  if (backend) return backend.onSharedManagerShutdown(listener);
+  pendingShutdownListeners.add(listener);
+  return () => {
+    pendingShutdownListeners.delete(listener);
+    const unsubscribe = attachedUnsubscribers.get(listener);
+    if (unsubscribe) {
+      attachedUnsubscribers.delete(listener);
+      unsubscribe();
+    }
+  };
 }
 
 export function embeddedDlq(): EmbeddedBackend['dlq'] {

@@ -42,4 +42,12 @@ function createProbe(): Packr | null {
   }
 }
 
-export const probe = createProbe();
+let cachedProbe: Packr | null | undefined;
+
+/** Lazily initialize the probe packer on first use instead of at module load time. */
+export function getProbe(): Packr | null {
+  if (cachedProbe === undefined) {
+    cachedProbe = createProbe();
+  }
+  return cachedProbe;
+}

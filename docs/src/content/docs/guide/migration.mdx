@@ -49,7 +49,7 @@ import TldrCard from '@components/diagrams/TldrCard.astro';
 ```
 
 - **Staying on Node.js or Deno?** Install `bunqueue-client`, start a bunqueue server (`bunqueue start`), and replace `storage` with `{ embedded: false, connection: { host: '127.0.0.1', port: 6789 } }`.
-- **Migrating to Python, PHP, Go, Rust, or Elixir?** See the [SDK Guide](/guide/sdks/).
+- **Migrating to Python, Go, or Rust?** See the [SDK Guide](/guide/sdks/).
 
 :::caution[Always set dataPath in production]
 Embedded mode without `dataPath` (or `BUNQUEUE_DATA_PATH`) runs in memory and loses jobs on restart. Never point two separate processes at the same SQLite file; use server mode (or [PostgreSQL 16-19](/guide/databases/) for multiple brokers) when scaling out.

@@ -22,8 +22,8 @@
 // Bun-only runtime guard — must evaluate before any module touching Bun.* globals.
 import '../require-bun';
 
-export { defineConfig } from '../config';
-export type { BunqueueConfig } from '../config';
+export { defineConfig } from '../config/types';
+export type { BunqueueConfig } from '../config/types';
 export { Queue } from './queue';
 export { Worker } from './worker';
 export type { ManualJob } from './worker/types';

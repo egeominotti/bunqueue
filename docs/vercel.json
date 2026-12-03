@@ -32,7 +32,9 @@
     { "source": "/guide/flow/patterns/", "destination": "/guide/flow/#flow-patterns", "permanent": true },
     { "source": "/guide/flow/failures/", "destination": "/guide/flow/#child-failure-policies", "permanent": true },
     { "source": "/guide/flow/reference/", "destination": "/guide/flow/#inspecting-and-managing-flows", "permanent": true },
-    { "source": "/guide/telemetry/", "destination": "/guide/monitoring/", "permanent": true }
+    { "source": "/guide/telemetry/", "destination": "/guide/monitoring/", "permanent": true },
+    { "source": "/guide/sdks/php/", "destination": "/guide/sdks/", "permanent": true },
+    { "source": "/guide/sdks/elixir/", "destination": "/guide/sdks/", "permanent": true }
   ],
   "headers": [
     {

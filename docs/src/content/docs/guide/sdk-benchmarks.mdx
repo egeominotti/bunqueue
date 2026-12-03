@@ -1,6 +1,6 @@
 ---
-title: 'SDK Performance: TS, Python, PHP, Go, Rust & Elixir'
-description: 'Historical native v2.8.43 benchmark comparing all six official bunqueue SDKs on bulk producer throughput, latency, memory footprint, and worker drain.'
+title: 'SDK Performance: TS, Python, Go & Rust'
+description: 'Historical native v2.8.43 benchmark comparing all four official bunqueue SDKs on bulk producer throughput, latency, memory footprint, and worker drain.'
 head:
   - tag: meta
     attrs:
@@ -14,8 +14,8 @@ import MetricBars from '@components/diagrams/MetricBars.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">benchmarks · polyglot sdks</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Six SDKs, <em>one broker plateau.</em></h1>
-  <p class="bq-hero-sub">Native Apple M1 Max measurements of every official bunqueue SDK on bulk production (60K-64K jobs/s across all six languages) and worker drain.</p>
+  <h1 class="bq-hero-h1 bq-bench-h1">Four SDKs, <em>one broker plateau.</em></h1>
+  <p class="bq-hero-sub">Native Apple M1 Max measurements of every official bunqueue SDK on bulk production (60K-64K jobs/s across all four languages) and worker drain.</p>
 </div>
 
 <Aside type="caution" title="Historical v2.8.43 snapshot">
@@ -24,70 +24,64 @@ import MetricBars from '@components/diagrams/MetricBars.astro';
 
 <TldrCard
   items={[
-    'Producer throughput converges between 60,429 and 63,735 jobs/s across all six SDKs (5.5% spread): the broker and SQLite dominate once you use addBulk().',
+    'Producer throughput converges between 60,701 and 63,735 jobs/s across all four SDKs (5.0% spread): the broker and SQLite dominate once you use addBulk().',
     'Rust leads producer throughput (63,735 jobs/s), lowest p99 (18.8 ms), and lowest client RSS (8.0 MiB).',
-    'In the historical v2.8.43 worker loop, Rust (2,178 jobs/s) and Elixir (2,137 jobs/s) led because they looped immediately on batch completion rather than waiting on fixed timers.',
-    'Every sample ran natively on Apple M1 Max (no Docker) with exact server-side job-count verification across 600K produced and 150K processed jobs.',
+    'In the historical v2.8.43 worker loop, Rust (2,178 jobs/s) led because it looped immediately on batch completion rather than waiting on fixed timers.',
+    'Every sample ran natively on Apple M1 Max (no Docker) with exact server-side job-count verification across 20,000 produced and 5,000 drained jobs per run (5 fresh runs per SDK).',
   ]}
 />
 
-## Producer throughput (all 6 SDKs)
+## Producer throughput (all 4 SDKs)
 
 Each sample submitted 20,000 jobs (~256-byte payloads) using 8 concurrent connections and `addBulk` batches of 50 jobs (median of 5 fresh runs).
 
 <MetricBars
   eyebrow="producer bulk throughput · 8 connections · batch 50"
-  title="All six languages saturate the same 60K-64K jobs/s broker plateau"
-  caption="Changing producer language alters throughput by at most 5.5%; batching with addBulk() is the primary lever."
+  title="All four languages saturate the same 60K-64K jobs/s broker plateau"
+  caption="Changing producer language alters throughput by at most 5.0%; batching with addBulk() is the primary lever."
   unit="jobs/s (higher is better)"
   max={70000}
   rows={[
     { label: 'Rust (release)', sub: 'p50 3.94 ms · p99 18.80 ms · 8.0 MiB RSS', value: 63735, display: '63,735 jobs/s', highlight: true, tone: 'pink' },
-    { label: 'PHP (8 processes)', sub: 'p50 4.37 ms · p99 19.44 ms · 73.2 MiB RSS', value: 62053, display: '62,053 jobs/s', tone: 'indigo' },
     { label: 'Go', sub: 'p50 4.24 ms · p99 19.29 ms · 17.3 MiB RSS · CV 0.73%', value: 61665, display: '61,665 jobs/s', tone: 'emerald' },
     { label: 'TypeScript / Bun (legacy)', sub: 'p50 4.40 ms · p99 20.27 ms · 79.4 MiB RSS', value: 61511, display: '61,511 jobs/s', tone: 'emerald' },
     { label: 'Python', sub: 'p50 4.25 ms · p99 19.60 ms · 29.2 MiB RSS', value: 60701, display: '60,701 jobs/s', tone: 'indigo' },
-    { label: 'Elixir / OTP', sub: 'p50 4.42 ms · p99 23.83 ms · 109.7 MiB RSS', value: 60429, display: '60,429 jobs/s', tone: 'neutral' },
   ]}
 />
 
 | SDK | Median jobs/s | Min-max jobs/s | CV | p50 | p95 | p99 | Peak client RSS |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Rust release | **63,735** | 61,347-63,859 | 1.63% | **3.936 ms** | 15.734 ms | **18.800 ms** | **8.0 MiB** |
-| PHP (8 proc) | 62,053 | 60,464-62,675 | 1.22% | 4.365 ms | **15.274 ms** | 19.443 ms | 73.2 MiB |
-| Go | 61,665 | 60,664-61,966 | **0.73%** | 4.243 ms | 15.698 ms | 19.292 ms | 17.3 MiB |
+| Go | 61,665 | 60,664-61,966 | **0.73%** | 4.243 ms | **15.698 ms** | 19.292 ms | 17.3 MiB |
 | TypeScript/Bun | 61,511 | 60,254-62,570 | 1.39% | 4.404 ms | 17.048 ms | 20.271 ms | 79.4 MiB |
 | Python | 60,701 | 60,325-61,960 | 1.07% | 4.252 ms | 16.508 ms | 19.604 ms | 29.2 MiB |
-| Elixir/OTP | 60,429 | 58,046-61,178 | 1.86% | 4.423 ms | 16.829 ms | 23.829 ms | 109.7 MiB |
 
 ## Historical v2.8.43 worker drain
 
-Each sample drained 5,000 preloaded jobs with a 1 ms simulated I/O handler, total concurrency 16, and individual ACKs (ACK batching disabled for apples-to-apples comparison; PHP ran 16 sequential CLI processes).
+Each sample drained 5,000 preloaded jobs with a 1 ms simulated I/O handler, total concurrency 16, and individual ACKs (ACK batching disabled for apples-to-apples comparison).
 
 <MetricBars
   eyebrow="worker drain · v2.8.43 historical snapshot · 1 ms i/o handler · concurrency 16"
   title="Worker drain throughput (pre-event-driven slot refill)"
-  caption="Rust and Elixir immediately pulled the next batch upon completion; v2.8.43 TS/Python/Go used 20-50 ms fixed full-slot timers (fixed in TS & Python since)."
+  caption="Rust immediately pulled the next batch upon completion; v2.8.43 TS/Python/Go used 20-50 ms fixed full-slot timers (fixed in TS & Python since)."
   unit="jobs/s (higher is better)"
   rows={[
     { label: 'Rust (release)', sub: 'CV 1.88% · 8.8 MiB RSS', value: 2178.2, display: '2,178.2 jobs/s', highlight: true, tone: 'pink' },
-    { label: 'Elixir / OTP', sub: 'CV 0.74% · 109.8 MiB RSS', value: 2136.9, display: '2,136.9 jobs/s', highlight: true, tone: 'emerald' },
-    { label: 'PHP (16 sequential processes)', sub: 'CV 0.98% · 132.5 MiB aggregate RSS', value: 1297.9, display: '1,297.9 jobs/s', tone: 'indigo' },
     { label: 'Go (20 ms refill timer)', sub: 'CV 0.50% · 17.9 MiB RSS', value: 662.2, display: '662.2 jobs/s', tone: 'amber' },
     { label: 'TypeScript legacy (v2.8.43 timer)', sub: 'Event-driven refill added post-2.8.43', value: 657.9, display: '657.9 jobs/s', tone: 'neutral' },
     { label: 'Python (v2.8.43 50 ms timer)', sub: 'Event-driven refill added post-2.8.43', value: 268.0, display: '268.0 jobs/s', tone: 'neutral' },
   ]}
 />
 
-**Why the v2.8.43 worker loop diverged:** With 1 ms handlers, the loop speed was governed by how quickly free concurrency slots triggered a fresh `PULLB`. Rust and Elixir refilled immediately upon batch completion (~2.1K jobs/s), whereas v2.8.43 TypeScript, Go, and Python slept 20-50 ms when full before re-polling. TypeScript and Python have since moved to event-driven slot wakeups on ACK/FAIL (Go retains a 20 ms fallback timer); long-running or CPU-bound production handlers are dominated by handler time rather than loop wakeups.
+**Why the v2.8.43 worker loop diverged:** With 1 ms handlers, the loop speed was governed by how quickly free concurrency slots triggered a fresh `PULLB`. Rust refilled immediately upon batch completion (~2.2K jobs/s), whereas v2.8.43 TypeScript, Go, and Python slept 20-50 ms when full before re-polling. TypeScript and Python have since moved to event-driven slot wakeups on ACK/FAIL (Go retains a 20 ms fallback timer); long-running or CPU-bound production handlers are dominated by handler time rather than loop wakeups.
 
 ## Environment & correctness gate
 
 <details>
 <summary>Host versions and isolated SDK correctness gate run prior to measurement</summary>
 
-- **Host:** Apple M1 Max (10 cores, 32 GiB RAM, macOS 26.5.2), Bun 1.3.14, CPython 3.14.3, PHP 8.5.8 NTS, Go 1.26.5, Rust 1.97.0 (release), Elixir 1.20.2 / OTP 29.
-- **Pre-benchmark correctness gate (all 6 SDKs passed 17/17 protocol conformance at v2.8.43; current releases pass 18/18):** TypeScript (159 native tests), Python (137), PHP (65), Go (72), Rust (45), Elixir (49).
+- **Host:** Apple M1 Max (10 cores, 32 GiB RAM, macOS 26.5.2), Bun 1.3.14, CPython 3.14.3, Go 1.26.5, Rust 1.97.0 (release).
+- **Pre-benchmark correctness gate (all 4 SDKs passed 17/17 protocol conformance at v2.8.43; current releases pass 18/18):** TypeScript (159 native tests), Python (137), Go (72), Rust (45).
 - **Scope note:** These local benchmarks do not model WAN latency, large payloads, `durable: true` per job, or multi-broker PostgreSQL clusters.
 
 </details>
@@ -95,5 +89,5 @@ Each sample drained 5,000 preloaded jobs with a 1 ms simulated I/O handler, tota
 ## See also
 
 - [Engineering Benchmarks](/guide/benchmarks/): core SQLite, PostgreSQL multi-broker, and Workflow Engine
-- [Client SDKs](/guide/sdks/): install and API guides for all six languages
+- [Client SDKs](/guide/sdks/): install and API guides for all four languages
 - [Client SDK Architecture](/architecture/client-sdk/): transport and worker design

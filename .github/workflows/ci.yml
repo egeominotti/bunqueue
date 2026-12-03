@@ -335,7 +335,7 @@ jobs:
       - name: Run WebSocket/SSE integration tests
         run: bun scripts/websocket/run-all-tests.ts
 
-  # Every release-capable CI run executes the same six-language SDK workflow.
+  # Every release-capable CI run executes the same four-language SDK workflow.
   # Keeping this in the release graph avoids the race where the independent SDK
   # workflow reports a failure only after artifacts have already been published.
   sdk:

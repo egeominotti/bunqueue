@@ -67,11 +67,8 @@ COPY --chown=bun:bun sdk/typescript/bun.lock ./sdk/typescript/bun.lock
 COPY --chown=bun:bun sdk/typescript/tests/harness.ts sdk/typescript/tests/e2e-edge.ts ./sdk/typescript/tests/
 COPY --chown=bun:bun sdk/typescript/tests/workers/run.mjs ./sdk/typescript/tests/workers/run.mjs
 COPY --chown=bun:bun sdk/python/pyproject.toml ./sdk/python/pyproject.toml
-COPY --chown=bun:bun sdk/php/infection.json5 ./sdk/php/infection.json5
-COPY --chown=bun:bun sdk/php/src/Flow/SnapshotValidator.php ./sdk/php/src/Flow/SnapshotValidator.php
 COPY --chown=bun:bun sdk/go/.gremlins.yaml ./sdk/go/.gremlins.yaml
 COPY --chown=bun:bun sdk/rust/.cargo/mutants.toml ./sdk/rust/.cargo/mutants.toml
-COPY --chown=bun:bun sdk/elixir/mix.exs ./sdk/elixir/mix.exs
 
 RUN bun scripts/build-portable-client.ts
 

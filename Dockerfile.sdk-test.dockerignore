@@ -25,7 +25,5 @@ docs/.astro
 sdk/**/node_modules
 sdk/**/.venv
 sdk/**/target
-sdk/**/_build
-sdk/**/deps
 sdk/**/dist
 sdk/typescript/tests/workers/*.tgz

@@ -33,17 +33,6 @@ WORKDIR /workspace
 RUN pip install --no-cache-dir build hatchling \
     && pip install --no-cache-dir -e 'sdk/python[test]'
 
-FROM composer:2 AS composer
-FROM php:8.4-cli-bookworm AS php-sdk
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git openssl unzip \
-    && rm -rf /var/lib/apt/lists/*
-COPY --from=composer /usr/bin/composer /usr/local/bin/composer
-COPY --from=worktree /usr/local/bin/bun /usr/local/bin/bun
-COPY --from=worktree /workspace /workspace
-WORKDIR /workspace/sdk/php
-RUN composer install --no-interaction --no-progress
-WORKDIR /workspace
-
 FROM golang:1.26.10-bookworm AS go-sdk
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates openssl \
     && rm -rf /var/lib/apt/lists/*
@@ -62,14 +51,4 @@ COPY --from=worktree /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=worktree /workspace /workspace
 WORKDIR /workspace/sdk/rust
 RUN cargo fetch --locked
-WORKDIR /workspace
-
-FROM elixir:1.20.1-otp-28-slim AS elixir-sdk
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates openssl \
-    && rm -rf /var/lib/apt/lists/*
-COPY --from=worktree /usr/local/bin/bun /usr/local/bin/bun
-COPY --from=worktree /workspace /workspace
-WORKDIR /workspace/sdk/elixir
-RUN mix local.hex --force && mix local.rebar --force && mix deps.get \
-    && mix deps.compile && mix compile --warnings-as-errors
 WORKDIR /workspace

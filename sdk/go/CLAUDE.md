@@ -2,7 +2,7 @@
 
 Go client SDK for the bunqueue server. Speaks ONLY the native TCP protocol
 (msgpack). Parity references: the official TypeScript client in
-`../../src/client/` (TCP mode) and the sibling SDKs in `../python/`, `../php/`
+`../../src/client/` (TCP mode) and the sibling SDKs in `../python/`
 and `../typescript/`.
 The cross-module correctness checklist is [`INVARIANTS.md`](INVARIANTS.md).
 

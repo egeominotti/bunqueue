@@ -1,11 +1,10 @@
 /**
  * Bunqueue — simplified all-in-one Queue + Worker (Simple Mode).
- * 1:1 port of src/client/bunqueue.ts from the official client, TCP mode only
- * (the embedded mode requires the in-process Bun runtime). The delegation
- * API (cron, DLQ, events, control, …) lives in bunqueue-api.ts and is merged
- * onto the prototype below.
+ * 1:1 port of src/client/bunqueue.ts from the official client, TCP mode only.
+ * The delegation API (cron, DLQ, events, control, …) lives in bunqueue-api.ts.
  */
 
+import { UnrecoverableError } from '../errors.js';
 import type { Job } from '../job.js';
 import { Queue } from '../queue.js';
 import type { JobOptions } from '../types.js';
@@ -38,11 +37,11 @@ export class Bunqueue<T = unknown, R = unknown> {
   /** @internal */ readonly ttlChecker: TtlChecker | null;
   /** @internal */ readonly batchAcc: BatchAccumulator<T, R> | null;
   /** @internal */ readonly dlqrl: DlqRateLimitManager<T>;
+  /** @internal */ readonly rateGate: RateGate | null;
   private readonly middlewares: BunqueueMiddleware<T, R>[] = [];
   private readonly baseProcessor: Processor<T, R>;
   private readonly retryConfig: BunqueueOptions<T, R>['retry'] | null;
   private readonly merger: DedupDebounceMerger;
-  private readonly rateGate: RateGate | null;
   private readonly defaultJobOptions: JobOptions | undefined;
 
   constructor(name: string, opts: BunqueueOptions<T, R>) {
@@ -54,11 +53,9 @@ export class Bunqueue<T = unknown, R = unknown> {
     const modes = [opts.processor, opts.routes, opts.batch].filter(Boolean).length;
     if (modes === 0) throw new Error('Bunqueue requires "processor", "routes", or "batch"');
     if (modes > 1) throw new Error('Bunqueue: use only one of "processor", "routes", or "batch"');
-    // Before the Queue and Worker exist: a rejected option must leave nothing running.
     validateBunqueueOptions(opts);
 
     this.name = (opts.prefixKey ?? '') + name;
-    // The caller's object, read at each job as in 0.2.2; executeWithRetry normalizes it.
     this.retryConfig = opts.retry ?? null;
     this.ttlChecker = opts.ttl ? new TtlChecker(opts.ttl) : null;
     this.merger = new DedupDebounceMerger(opts.deduplication ?? null, opts.debounce ?? null);
@@ -66,7 +63,6 @@ export class Bunqueue<T = unknown, R = unknown> {
     this.rateGate = limiter ? new RateGate(limiter) : null;
     this.defaultJobOptions = this.buildDefaultJobOptions(opts);
 
-    // Build base processor
     if (opts.batch) {
       this.batchAcc = new BatchAccumulator<T, R>(opts.batch);
       this.baseProcessor = this.batchAcc.buildProcessor();
@@ -85,40 +81,45 @@ export class Bunqueue<T = unknown, R = unknown> {
       ...conn,
       concurrency: opts.concurrency,
       autorun: opts.autorun,
-      // As in 0.2.2: null / 1000 is 0, which disables heartbeats, and a numeric string
-      // is its number; 0, negative, non-finite and NaN disable (sdk-clamps.ts).
       heartbeatIntervalS:
         opts.heartbeatInterval !== undefined ? opts.heartbeatInterval / 1000 : undefined,
       batchSize: opts.batchSize,
       pollTimeoutMs: opts.pollTimeout,
     });
 
-    // DLQ & rate limit manager
     this.dlqrl = new DlqRateLimitManager<T>(this.queue);
-    // Fire-and-forget config push: without the catch, an unreachable server at
-    // construction time becomes an unhandled rejection that kills the process.
-    // Route the failure to the worker's 'error' event (the channel every other
-    // background command failure uses); with no listener attached, swallow it
-    // like pause()/resume() do — an unlistened 'error' emit would itself throw.
     if (opts.dlq) {
       void this.dlqrl.setDlqConfig(opts.dlq).catch((err: unknown) => {
-        if (this.worker.listenerCount('error') > 0) {
-          this.worker.emit('error', err instanceof Error ? err : new Error(String(err)));
-        }
+        this.emitWorkerError(err);
       });
     }
 
-    // Subsystems
     this.cb = opts.circuitBreaker
       ? new WorkerCircuitBreaker(opts.circuitBreaker, this.worker)
       : null;
-    this.triggerMgr = new TriggerManager<T, R>(this.queue, this.worker);
+    this.triggerMgr = new TriggerManager<T, R>(this.queue, this.worker, (n, d, o) =>
+      this.add(n, d, o)
+    );
     this.ager = opts.priorityAging ? new PriorityAger<T>(opts.priorityAging, this.queue) : null;
     this.ager?.start();
   }
 
+  /** @internal */
+  emitWorkerError(err: unknown): void {
+    if (this.worker.listenerCount('error') === 0) return;
+    const error = err instanceof Error ? err : new Error(String(err));
+    try {
+      this.worker.emit('error', error);
+    } catch {
+      // Never let a throwing error listener crash background operations.
+    }
+  }
+
   private buildRouteProcessor(routes: Record<string, Processor<T, R>>): Processor<T, R> {
-    const routeMap: Partial<Record<string, Processor<T, R>>> = routes;
+    const routeMap = Object.assign(
+      Object.create(null) as Record<string, Processor<T, R> | undefined>,
+      routes
+    );
     return (job: Job<T>): Promise<R> | R => {
       const handler = routeMap[job.name ?? ''];
       if (!handler) throw new Error(`No route for job "${job.name}" in queue "${this.name}"`);
@@ -136,69 +137,65 @@ export class Bunqueue<T = unknown, R = unknown> {
   // ------------------------------------------------- core processing pipeline
 
   private async processJob(job: Job<T>): Promise<R> {
-    if (this.rateGate) {
-      this.rateGate.prune(); // evict fully-expired groups (high-cardinality groupKey)
-      await this.rateGate.acquire(this.rateGate.groupFor(job.data));
-    }
-    // Circuit breaker check
-    if (this.cb?.isOpen()) {
-      throw new Error('Circuit breaker is open');
-    }
-    // TTL check
-    if (this.ttlChecker?.isExpired(job.name ?? '', job.timestamp)) {
-      throw new Error(`Job expired (age: ${Date.now() - job.timestamp}ms)`);
-    }
-    // Register cancellation
     const ac = this.cancellation.register(job.id);
-    const runChain = () => this.runMiddlewareChain(job, ac);
-    // A processor or middleware that throws before returning a Promise becomes a
-    // rejection, so the breaker counts it and the registration below is released. The
-    // signal ends a pending retry wait on cancel() or close() ('Job cancelled').
-    let execute: Promise<R>;
+    let cbEpoch: number | null = null;
     try {
-      execute = this.retryConfig
-        ? executeWithRetry(runChain, this.retryConfig, ac.signal)
-        : runChain();
-    } catch (error) {
-      execute = Promise.reject(error);
-    }
-
-    // finally: a throwing breaker hook (onOpen, onClose) cannot skip the release.
-    return execute.then(
-      (result) => {
-        try {
-          this.cb?.onSuccess();
-          return result;
-        } finally {
-          this.cancellation.unregister(job.id, ac);
-        }
-      },
-      (err: unknown) => {
-        try {
-          this.cb?.onFailure();
-          throw err;
-        } finally {
-          this.cancellation.unregister(job.id, ac);
+      if (this.rateGate) {
+        this.rateGate.prune();
+        await this.rateGate.acquire(this.rateGate.groupFor(job.data), ac.signal);
+      }
+      if (this.ttlChecker?.isExpired(job.name ?? '', job.timestamp)) {
+        throw new UnrecoverableError(`Job expired (age: ${Date.now() - job.timestamp}ms)`);
+      }
+      if (this.cb) {
+        cbEpoch = this.cb.acquireEpoch();
+        if (cbEpoch === null) {
+          throw new Error(
+            this.cb.isOpen()
+              ? 'Circuit breaker is open'
+              : 'Circuit breaker is half-open (probe in flight)'
+          );
         }
       }
-    );
+
+      const runChain = () => this.runMiddlewareChain(job, ac);
+      const execute = this.retryConfig
+        ? executeWithRetry(runChain, this.retryConfig, ac.signal)
+        : runChain();
+      const result = await execute;
+      if (cbEpoch !== null) this.cb?.onSuccess(cbEpoch);
+      return result;
+    } catch (err) {
+      if (cbEpoch !== null) this.cb?.onFailure(cbEpoch);
+      throw err;
+    } finally {
+      this.cancellation.unregister(job.id, ac);
+    }
   }
 
   private runMiddlewareChain(job: Job<T>, ac: AbortController): Promise<R> {
-    if (this.middlewares.length === 0) {
-      const result = this.baseProcessor(job);
-      return result instanceof Promise ? result : Promise.resolve(result);
-    }
-    let index = 0;
-    const mws = this.middlewares;
+    const mws = this.middlewares.slice();
     const base = this.baseProcessor;
-    const next = (): Promise<R> => {
+    if (mws.length === 0) {
       if (ac.signal.aborted) return Promise.reject(new Error('Job cancelled'));
-      if (index < mws.length) return mws[index++](job, next);
-      const result = base(job);
-      return result instanceof Promise ? result : Promise.resolve(result);
+      try {
+        return Promise.resolve(base(job));
+      } catch (err) {
+        return Promise.reject(err);
+      }
+    }
+    let lastIndex = -1;
+    const dispatch = (i: number): Promise<R> => {
+      if (i <= lastIndex) return Promise.reject(new Error('next() called multiple times'));
+      lastIndex = i;
+      if (ac.signal.aborted) return Promise.reject(new Error('Job cancelled'));
+      try {
+        return Promise.resolve(i < mws.length ? mws[i](job, () => dispatch(i + 1)) : base(job));
+      } catch (err) {
+        return Promise.reject(err);
+      }
     };
-    return next();
+    return dispatch(0);
   }
 
   // --------------------------------------------------------------- middleware
@@ -241,7 +238,6 @@ export class Bunqueue<T = unknown, R = unknown> {
   }
 }
 
-// Declaration merging exposes the BunqueueApi methods installed below.
 export interface Bunqueue<T = unknown, R = unknown> extends BunqueueApi<T, R> {}
 
 Object.assign(Bunqueue.prototype, bunqueueApi);

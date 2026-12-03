@@ -86,6 +86,43 @@ counterexample, and replay path. Distinguish a model error from an engine
 divergence; for a confirmed engine bug, preserve the minimized sequence as a
 deterministic `test/repro-model-*.test.ts` regression before fixing it.
 
+### TLA+ formal verification rules
+
+**MANDATORY: Model-check with TLA+ / TLC (official `tla2tools.jar` in a disposable
+`eclipse-temurin:21-jre` container) whenever changing concurrent state machines or
+protocols anywhere in bunqueue core (`src/`) or any official SDK (`sdk/`).**
+
+Trigger scope (core and every official SDK):
+
+- Job lifecycle transitions, lock/shard ordering, lease ownership/fencing tokens,
+  stall/crash recovery, SQLite/PostgreSQL multi-broker coordination, and workflow
+  orchestration state machines in `src/`.
+- Transport reconnect/teardown/Auth barriers, backpressure semaphores, write-queue
+  drain controllers, request pipelining, batchers (`AddBatcher`, `AckBatcher`),
+  worker pull/heartbeat/settlement loops, circuit breakers, and rate gates in
+  `sdk/` (TypeScript, Python, Go, Rust).
+
+Required workflow:
+
+1. **Model the actual implementation faithfully** (every async suspension point,
+   generation/epoch check, timer callback, and error/close interleaving) in a
+   temporary scratch directory outside the tracked worktree so no JARs or `.tla`
+   scratch files pollute the repository or host.
+2. **Verify safety and liveness invariants with TLC** via a disposable container:
+   `docker run --rm -v <scratch-tla-dir>:/work:ro -w /work eclipse-temurin:21-jre java -XX:+UseParallelGC -cp /work/tla2tools.jar tlc2.TLC -workers auto -config <Spec>.cfg <Spec>.tla`.
+   Check slot/job conservation, mutual exclusion, epoch/lease fencing (no stale
+   wakeups or hijacked probes), bounded queues/retries, and deadlock/hang freedom.
+3. **Treat every real TLC counterexample trace as a bug**: reproduce it FIRST as a
+   deterministic unit/integration regression test that FAILS on the buggy code
+   (`test/repro-tla-*.test.ts` or `sdk/<lang>/tests/tla-*.test.*`), fix the root
+   cause, re-run TLC on the updated spec until **0 errors** are reported across all
+   reachable states, and verify the regression test passes.
+4. **Never weaken an invariant to silence TLC**; distinguish modeling mismatches
+   from implementation bugs with code references. Record the verified models,
+   distinct/generated state counts, and any regressions in `feature_list.json`
+   `evidence`. TLA+ / TLC supplements `bun run test:model`, `bun run test:sandbox`,
+   and `bun run test:sandbox:sdk`; it never replaces them.
+
 ### OrbStack Machine gate checklist
 
 Final Linux validation must run in a fresh, disposable OrbStack Machine. The
@@ -385,7 +422,7 @@ weakening the release gate:
    into one test image and runs the required unit, TCP, and embedded suites in
    three independent disposable containers in parallel.
 4. When an external SDK changes, also run `bun run test:sandbox:sdk`. It builds
-   dedicated TypeScript, Python, PHP, Go, Rust, and Elixir images, then runs
+   dedicated TypeScript, Python, Go, and Rust images, then runs
    each SDK's native tests and shared protocol conformance checks in parallel.
 
 The sandbox executes these exact commands:
@@ -731,7 +768,7 @@ Deno 2.9.6 (`deno`), matching CI: Wrangler's `unstable_dev` runner uses Node 22
 while the canonical runtime parity scripts exercise `bunqueue-client` across
 Bun, Node 22, Node 20, and Deno.
 
-The six SDK suites execute (`scripts/sdk-sandbox-suites.ts`):
+The four SDK suites execute (`scripts/sdk-sandbox-suites.ts`):
 
 ```bash
 # TypeScript
@@ -747,20 +784,15 @@ python -m compileall -q bunqueue tests
 python -m pytest tests/test_flow_plan_property.py -q
 python -m build --no-isolation --outdir /tmp/python-package
 python tests/test_integration.py && python tests/run_e2e.py
-# PHP / Go
-composer validate --strict --no-check-publish
-find src tests -name '*.php' -print0 | xargs -0 -n1 php -l
-composer test:property && php tests/run-e2e.php
+# Go
 test -z "$(gofmt -l .)" && go vet ./... && go list ./...
 go test -v ./...
 go test -race -run 'Hardening|Regression|Worker' ./...
-# Rust / Elixir
+# Rust
 cargo fmt --check
 cargo clippy --locked --offline --all-targets -- -D warnings
 cargo test --locked --offline
 cargo package --locked --offline --allow-dirty --no-verify
-mix format --check-formatted && mix compile --warnings-as-errors
-mix test --slowest 20 && mix hex.build
 ```
 
 Every suite then runs its language driver through all 18 shared conformance
@@ -935,21 +967,17 @@ for 900 seconds per SDK and can be reproduced natively:
 ```bash
 BUNQUEUE_SDK_SOAK_SECONDS=3600 BUNQUEUE_SDK_SOAK_BATCH=100 bun sdk/typescript/tests/soak.ts
 BUNQUEUE_SDK_SOAK_SECONDS=3600 BUNQUEUE_SDK_SOAK_BATCH=100 python sdk/python/tests/soak.py
-BUNQUEUE_SDK_SOAK_SECONDS=3600 BUNQUEUE_SDK_SOAK_BATCH=100 php sdk/php/tests/soak.php
 BUNQUEUE_SDK_SOAK_SECONDS=3600 BUNQUEUE_SDK_SOAK_BATCH=100 \
   go -C sdk/go test -run '^TestSDKSoak$' -count=1 -timeout 3900s -v
 BUNQUEUE_SDK_SOAK_SECONDS=3600 BUNQUEUE_SDK_SOAK_BATCH=100 \
   cargo test --manifest-path sdk/rust/Cargo.toml --test soak -- --ignored
-BUNQUEUE_SDK_SOAK_SECONDS=3600 BUNQUEUE_SDK_SOAK_BATCH=100 \
-  sh -c 'cd sdk/elixir && mix test --include soak --timeout 3900000 test/soak_test.exs'
 ```
 
-Go and Elixir are the two runners with a framework timeout shorter than a soak:
-`go test` panics at 10 minutes and ExUnit kills a test at 60 seconds, both
-regardless of how long the profile is asked to run. Always pass a bound larger
-than `BUNQUEUE_SDK_SOAK_SECONDS` (the examples add 300 seconds of slack for
-broker startup and teardown); the weekly CI steps derive theirs from the same
-variable. The other runners have no implicit test timeout.
+Go is the runner with a framework timeout shorter than a soak: `go test` panics
+at 10 minutes regardless of how long the profile is asked to run. Always pass a
+bound larger than `BUNQUEUE_SDK_SOAK_SECONDS` (the example adds 300 seconds of
+slack for broker startup and teardown); the weekly CI step derives its timeout
+from the same variable. The other runners have no implicit test timeout.
 
 Raise `BUNQUEUE_SDK_SOAK_BATCH` to explore client backpressure and the practical
 breaking point. That is a diagnostic stress profile, not a stable performance
@@ -962,8 +990,7 @@ suite is green.
 `.github/workflows/sdk-mutation.yml` is that campaign. It pins every mutation
 engine, retains the machine-readable/native report, and must never weaken a
 language's checked-in ratchet at the command line. The current minimums are
-97% for mutmut, 100% for Muex, 99% MSI/covered MSI for
-Infection, and 99.9% efficacy/coverage for Gremlins. `cargo-mutants` fails on
+97% for mutmut and 99.9% efficacy/coverage for Gremlins. `cargo-mutants` fails on
 every viable survivor. A score above a ratchet is not sufficient by itself:
 every survivor is classified as a missing assertion or a behaviorally
 equivalent mutation, and non-equivalent survivors require a stronger property
@@ -1151,10 +1178,10 @@ Each container has:
 - `--init`, a stop timeout, signal cleanup, and automatic removal after success.
 
 The separate SDK sandbox keeps the same no-mount, dropped-capability, resource,
-and credential boundaries. Its six suite containers join a unique
+and credential boundaries. Its four suite containers join a unique
 Docker-internal network solely to reach one disposable PostgreSQL 18.6 service;
 the network has no external route. Each language's conformance runner exercises
-SQLite and PostgreSQL sequentially with distinct broker storage, while the six
+SQLite and PostgreSQL sequentially with distinct broker storage, while the four
 languages still run in parallel. Successful completion removes the service and
 network; a failed run retains them with the logs for diagnosis.
 
@@ -1187,10 +1214,7 @@ That human-readable report also surfaces sample counts, observed tests per
 second, the complete memory profile and slope, block I/O, and network I/O; the
 JSON and NDJSON artifacts remain the authoritative machine-readable values.
 SDK summaries combine each language's native test result with shared
-conformance checks. For Elixir, the current `Result: N passed` summary is
-authoritative (including failed/skipped fields when present); the legacy
-`N tests, M failures` format is parsed only when no current summary exists, so
-mixed logs are not double-counted.
+conformance checks.
 
 The report flags non-zero exits, OOM kills, memory or PID pressure above 80%, a
 strong end-to-start memory-growth signal (measured at quiescent checkpoints for
@@ -1212,10 +1236,8 @@ checks, compilation, the native tests, then the conformance runner, its broker
 and the language driver, twice. `docker stats --no-stream` needs about two
 seconds per sample, so the first sample lands somewhere in the first steps and
 the last one in the final conformance run. Their difference compares two
-different workloads: across 21 Elixir runs the last sample stayed between 314
-and 412 MiB while the first ranged from 4 MiB to 269 MiB, so its position alone
-swung the reported delta between +45 MiB and +341 MiB (signal in 20 of 21
-runs).
+different workloads, so sampling position alone can swing the reported RAM delta
+by hundreds of MiB even when no memory leaked.
 
 `scripts/test-sandbox-checkpoints.ts` therefore wraps each SDK suite command.
 Inside the container it reads the container's own cgroup v2 `memory.stat`,
@@ -1248,12 +1270,6 @@ container always has unrelated processes that would hold the settle window. The
 sandbox never sets it. The core
 `bun run test:sandbox` suites are single long-running processes and keep the
 sample-based rule.
-
-The growth signal that motivated this was not only a measurement artifact.
-Every `mix test` run left six `bun src/main.ts` brokers running (about 136 MiB
-of anonymous memory and 108 tasks in the container, and the same six processes
-on a developer machine): see
-[the Elixir SDK test broker](./features/elixir-sdk.md#test-broker-lifecycle).
 
 The disposable container layer may be writable because a few tests generate
 temporary scripts below the repository path. It cannot write those changes back
@@ -1360,7 +1376,7 @@ a CI artifact. See
 [Core Public API End-to-End Matrix](./features/core-public-api-e2e.md).
 
 `.github/workflows/sdk.yml` is both reusable and directly schedulable. CI calls
-it once and waits for an explicit `sdk-gate` that checks the result of all six
+it once and waits for an explicit `sdk-gate` that checks the result of all four
 language jobs even when an earlier one failed or was cancelled. A root
 `quality-gate` similarly checks the public-API E2E job plus every other core,
 docs, SDK, and PostgreSQL compatibility result. `test-postgres` is both a
@@ -1471,7 +1487,7 @@ incomplete release. Cross-compilation
 alone does not establish native runtime compatibility on each target.
 `test/repro-release-sdk-gate.test.ts` locks both the version and `latest` tags.
 The TypeScript package publisher (`.github/workflows/sdk-release.yml`) is
-manual, runs the same reusable six-SDK gate, uses frozen installs and pinned
+manual, runs the same reusable four-SDK gate, uses frozen installs and pinned
 Bun, and creates its `sdk-ts-v<version>` tag only after the registry accepts the
 package. It packs `/tmp/typescript-package/bunqueue-client-<version>.tgz`,
 validates the requested version, requires Git exit status 2 for an absent tag

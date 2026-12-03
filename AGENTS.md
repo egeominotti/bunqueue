@@ -119,26 +119,24 @@ bun fmt --check --no-script src test/path-to-test.test.ts
 git diff --check
 ```
 
-- **MANDATORY:** run `bun run test:model` before the sandbox after changes affecting job
-  lifecycle, persistence/recovery, scheduling/order, dependencies, deduplication,
-  leases, rate/concurrency limits, counters, temporal indexes, or `jobIndex`. It
-  runs the `fast-check` model against a real TCP broker and SQLite; it is
-  iteration evidence, not a replacement for the sandbox. The invariants it must
-  keep enforcing are in [docs/testing.md](docs/testing.md#model-campaign-rules);
-  never weaken one. On failure record the seed, counterexample and replay path and
-  distinguish a model error from an engine divergence; for a confirmed engine bug
-  add a deterministic `test/repro-model-*.test.ts` regression before fixing it.
+- **MANDATORY:** model-check concurrent state machines and protocols anywhere in
+  bunqueue (`src/`) or any SDK (`sdk/`) with **TLA+ / TLC** (locks, leases,
+  recovery, multi-broker coordination, reconnect/auth/backpressure, batchers,
+  worker loops, circuit breakers). Reproduce real counterexamples as failing tests
+  first, re-verify 0 errors, and record state counts:
+  [docs/testing.md](docs/testing.md#tla-formal-verification-rules).
+- **MANDATORY:** run `bun run test:model` before the sandbox after changes to
+  lifecycle, persistence/recovery, scheduling, dependencies, dedup, leases,
+  limits, counters, temporal indexes, or `jobIndex` (`fast-check` against real TCP
+  and SQLite; never weaken an invariant; add failing `test/repro-model-*.test.ts`
+  for engine bugs): [docs/testing.md](docs/testing.md#model-campaign-rules).
 - **MANDATORY:** after ANY code modification run `bun run test:sandbox` before
-  committing. It builds the worktree and runs ALL THREE required suites in
-  parallel disposable containers: `bun test --parallel=4`,
-  `bun scripts/tcp/run-all-tests.ts`, `bun scripts/embedded/run-all-tests.ts`. Do
-  not commit if any suite fails or could not be run. No exceptions.
+  committing (unit `bun test --parallel=4`, TCP, embedded in parallel disposable
+  containers). Do not commit if any suite fails or could not run. No exceptions.
 - **MANDATORY:** after ANY modification under `sdk/` run `bun run test:sandbox:sdk`
-  before handoff (and again before committing after more SDK edits): native tests
-  and shared protocol conformance checks of every official external SDK. Both
-  sandbox gates are required; a targeted native SDK test is diagnostic only.
-- Without Docker the native commands are a diagnostic fallback, not proof of
-  isolation: report the unavailable sandbox as a blocker before commit.
+  before handoff (and before commit after more SDK edits): native tests and
+  conformance checks for every official SDK. Both sandbox gates are required.
+- Without Docker, native runs are diagnostic only: report as a blocker before commit.
 
 ## Definition of Done
 

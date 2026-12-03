@@ -54,7 +54,7 @@ function sample(timestamp: string, memoryUsedBytes: number): ResourceSample {
   };
 }
 
-// The historical Elixir shape: the first `docker stats` sample lands in the compile
+// Cross-phase SDK shape: the first `docker stats` sample lands in the compile
 // step, the last one in the final conformance run.
 const CROSS_PHASE = [
   sample('2026-10-13T07:07:15Z', 4 * MiB),
@@ -65,12 +65,12 @@ const FLAT = [sample('2026-10-13T07:07:15Z', 200 * MiB), sample('2026-10-13T07:0
 async function telemetryFor(lines: string[], samples: ResourceSample[]) {
   const directory = await mkdtemp(join(tmpdir(), 'bunqueue-checkpoints-'));
   directories.push(directory);
-  const logPath = join(directory, 'elixir.log');
+  const logPath = join(directory, 'rust.log');
   await Bun.write(logPath, `${lines.join('\n')}\n`);
   const telemetry = await createSuiteTelemetry({
-    suite: 'elixir',
-    command: ['bash', '-c', 'mix test'],
-    container: 'elixir-test',
+    suite: 'rust',
+    command: ['bash', '-c', 'cargo test'],
+    container: 'rust-test',
     logPath,
     startedAt: '2026-10-13T07:07:13.000Z',
     finishedAt: '2026-10-13T07:07:33.000Z',
@@ -84,7 +84,11 @@ async function telemetryFor(lines: string[], samples: ResourceSample[]) {
 describe('SDK sandbox quiescent checkpoints', () => {
   test('cross-phase samples raise no growth signal when the idle readings are flat', async () => {
     const { telemetry } = await telemetryFor(
-      [reading('before'), 'Result: 109 passed', reading('after', { shmemBytes: MiB })],
+      [
+        reading('before'),
+        'test result: ok. 109 passed; 0 failed; 0 ignored;',
+        reading('after', { shmemBytes: MiB }),
+      ],
       CROSS_PHASE
     );
 
@@ -94,7 +98,7 @@ describe('SDK sandbox quiescent checkpoints', () => {
   });
 
   test('reports retained memory and the processes that outlived the suite command', async () => {
-    // The reading taken after `mix test` before the TestBroker fix: six orphaned brokers.
+    // The reading taken after the suite exited with six orphaned brokers.
     const after = reading('after', {
       anonBytes: 141_213_696,
       shmemBytes: 1_736_704,
@@ -113,11 +117,11 @@ describe('SDK sandbox quiescent checkpoints', () => {
 
   test('a surviving process is reported even when it retains almost no memory', async () => {
     const { telemetry } = await telemetryFor(
-      [reading('before'), reading('after', { pids: 3, processes: 'epmd' })],
+      [reading('before'), reading('after', { pids: 3, processes: 'bun' })],
       FLAT
     );
 
-    expect(telemetry.anomalies).toEqual(['processes outlived the suite command: epmd']);
+    expect(telemetry.anomalies).toEqual(['processes outlived the suite command: bun']);
   });
 
   test('reclaimable page cache is excluded from retained memory', async () => {
@@ -185,14 +189,17 @@ describe('SDK sandbox quiescent checkpoints', () => {
     const markdown = await Bun.file(join(directory, 'summary.md')).text();
     expect(markdown).toContain('## Quiescent checkpoints');
     expect(markdown).toContain(
-      '| elixir | 400.0 KiB / 1.4 MiB | 1.0 MiB | 100.0 MiB | 2 / 2 | none |'
+      '| rust | 400.0 KiB / 1.4 MiB | 1.0 MiB | 100.0 MiB | 2 / 2 | none |'
     );
     const summary = await Bun.file(join(directory, 'summary.json')).json();
     expect(summary.suites[0].quiescent.retainedBytes).toBe(MiB);
   });
 
   test('a report without readings has no checkpoint section', async () => {
-    const { directory, telemetry } = await telemetryFor(['Result: 1 passed'], FLAT);
+    const { directory, telemetry } = await telemetryFor(
+      ['test result: ok. 1 passed; 0 failed; 0 ignored;'],
+      FLAT
+    );
 
     await writeRunReport({
       logDir: directory,
@@ -209,7 +216,7 @@ describe('SDK sandbox quiescent checkpoints', () => {
   });
 
   test('every SDK suite runs inside the wrapper and still reports its own command', () => {
-    expect(sdkSandboxSuites).toHaveLength(6);
+    expect(sdkSandboxSuites).toHaveLength(4);
     for (const suite of sdkSandboxSuites) {
       expect(suite.command[0]).toBe('bash');
       expect(suite.containerCommand.slice(0, 2)).toEqual(['bash', '-c']);

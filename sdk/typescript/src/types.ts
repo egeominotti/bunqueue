@@ -44,6 +44,7 @@ export interface JobOptions {
   childrenIds?: string[];
   tags?: string[];
   groupId?: string;
+  groupMaxSize?: number;
   lifo?: boolean;
   removeOnComplete?: boolean;
   removeOnFail?: boolean;
@@ -63,11 +64,18 @@ export interface JobOptions {
 
 /** Map SDK JobOptions to the PUSH/PUSHB wire fields (undefined keys dropped). */
 export function wireJobOptions(opts: JobOptions = {}): Record<string, unknown> {
+  const backoff =
+    opts.backoff && typeof opts.backoff === 'object'
+      ? compact({ ...(opts.backoff as unknown as Record<string, unknown>) })
+      : opts.backoff;
+  const repeat = opts.repeat
+    ? compact({ ...(opts.repeat as unknown as Record<string, unknown>) })
+    : undefined;
   return compact({
     priority: opts.priority,
     delay: opts.delay,
     maxAttempts: opts.attempts,
-    backoff: opts.backoff,
+    backoff,
     ttl: opts.ttl,
     timeout: opts.timeout,
     jobId: opts.jobId,
@@ -84,13 +92,14 @@ export function wireJobOptions(opts: JobOptions = {}): Record<string, unknown> {
     childrenIds: opts.childrenIds,
     tags: opts.tags,
     groupId: opts.groupId,
+    groupMaxSize: opts.groupMaxSize,
     lifo: opts.lifo,
     removeOnComplete:
       typeof opts.removeOnComplete === 'boolean' ? opts.removeOnComplete : undefined,
     removeOnFail: typeof opts.removeOnFail === 'boolean' ? opts.removeOnFail : undefined,
     stallTimeout: opts.stallTimeout,
     durable: opts.durable,
-    repeat: opts.repeat,
+    repeat,
     debounceId: opts.debounce?.id,
     debounceTtl: opts.debounce?.ttl,
     stackTraceLimit: opts.stackTraceLimit,

@@ -313,8 +313,8 @@ The Bun SQL pool uses a 10-second connection timeout, a 30-second idle timeout,
 and a 3,600-second maximum connection lifetime. These fixed lifecycle guards are
 not public configuration fields.
 
-The storage choice is entirely server-side. TypeScript, Python, PHP, Go, Rust,
-and Elixir clients continue to use the same TCP protocol and require no database
+The storage choice is entirely server-side. TypeScript, Python, Go, and Rust
+clients continue to use the same TCP protocol and require no database
 driver or PostgreSQL credentials. CI and the isolated SDK gate run all 18 shared
 conformance checks for every official SDK against both the unchanged SQLite
 backend and PostgreSQL 18.6. Each PostgreSQL run receives an isolated namespace,

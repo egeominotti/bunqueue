@@ -60,8 +60,8 @@ export const covers: readonly Cover[] = [
     l1: 'One protocol,',
     l2pre: 'every ',
     l2: 'runtime.',
-    sub: 'Queue and Worker clients for TypeScript, Python, PHP, Go, Rust and Elixir.',
-    stats: ['6 official SDKs', 'protocol v3', 'typed'],
+    sub: 'Queue and Worker clients for TypeScript, Python, Go and Rust.',
+    stats: ['4 official SDKs', 'protocol v3', 'typed'],
   },
   {
     file: 'og/api-reference',

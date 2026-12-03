@@ -1,15 +1,13 @@
 /**
  * Bunqueue Simple Mode — client-side rate limiter for the worker.
  *
- * The official client passes `rateLimit`/`limiter` to the embedded Worker,
- * which throttles job starts to `max` per `duration` window, optionally per
- * group (`groupKey` names a field of job.data). This SDK reproduces the same
- * semantics as a gate awaited before each job runs: a job whose window is
- * full waits (holding its concurrency slot) until the window frees.
+ * Throttles job starts to `max` per `duration` window, optionally per group
+ * (`groupKey`). Supports abort signals and `destroy()` so cancel() / close()
+ * interrupt sleeping jobs immediately.
  */
 
 import { numericString } from '../legacy-coercion.js';
-import { safeSleep } from '../timing.js';
+import { safeTimeout } from '../timing.js';
 import type { RateLimiterOptions } from './types.js';
 
 export class RateGate {
@@ -17,16 +15,8 @@ export class RateGate {
   private readonly duration: number;
   private readonly groupKey: string | undefined;
   private readonly windows = new Map<string, number[]>();
+  private readonly destroyController = new AbortController();
 
-  /**
-   * `max` (> 0) and `duration` (not Infinity) are validated by the Bunqueue constructor;
-   * a zero `max` or an infinite window used to wait forever on a ~1 ms poll. As in
-   * 0.2.2, `max` is compared as given (1.5 admits two starts) and a 0, negative, NaN or
-   * omitted `duration` means no limit. A numeric string `duration` is its number: 0.2.2
-   * concatenated it into the wait and then polled every millisecond. The wait is armed
-   * with `safeSleep`, so a window beyond the runtime's timer limit sleeps until it frees
-   * instead of polling every millisecond.
-   */
   constructor(options: RateLimiterOptions) {
     this.max = options.max;
     this.duration = numericString(options.duration) as number;
@@ -44,8 +34,14 @@ export class RateGate {
   }
 
   /** Wait until the group's window has room, then record the start. */
-  async acquire(group: string): Promise<void> {
+  async acquire(group: string, signal?: AbortSignal): Promise<void> {
+    if (this.destroyController.signal.aborted) throw new Error('RateGate destroyed');
+    if (signal?.aborted) throw new Error('Job cancelled');
+    if (!(this.duration > 0)) return;
+
     for (;;) {
+      if (this.destroyController.signal.aborted) throw new Error('RateGate destroyed');
+      if (signal?.aborted) throw new Error('Job cancelled');
       const now = Date.now();
       const window = this.windows.get(group) ?? [];
       const fresh = window.filter((t) => now - t < this.duration);
@@ -56,21 +52,59 @@ export class RateGate {
       }
       this.windows.set(group, fresh);
       const oldest = fresh[0];
-      await safeSleep(Math.max(oldest + this.duration - now, 10));
+      await this.sleepAbortable(Math.max(oldest + this.duration - now, 10), signal);
     }
   }
 
-  /**
-   * Drop groups whose window is fully expired. Called on each acquire cycle
-   * boundary by the owner; without it a high-cardinality groupKey (e.g. one
-   * group per user id) grows the map forever.
-   */
+  /** Drop groups whose window is fully expired. */
   prune(): void {
+    if (!(this.duration > 0)) return;
     const now = Date.now();
     for (const [group, window] of this.windows) {
       if (window.length === 0 || now - window[window.length - 1] >= this.duration) {
         this.windows.delete(group);
       }
     }
+  }
+
+  /** Abort all waiting acquirers and clear tracked windows. */
+  destroy(): void {
+    if (!this.destroyController.signal.aborted) {
+      this.destroyController.abort();
+    }
+    this.windows.clear();
+  }
+
+  private sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      if (this.destroyController.signal.aborted) {
+        reject(new Error('RateGate destroyed'));
+        return;
+      }
+      if (signal?.aborted) {
+        reject(new Error('Job cancelled'));
+        return;
+      }
+      const cleanup = () => {
+        this.destroyController.signal.removeEventListener('abort', onDestroy);
+        signal?.removeEventListener('abort', onCancel);
+      };
+      const onDestroy = () => {
+        timer.clear();
+        cleanup();
+        reject(new Error('RateGate destroyed'));
+      };
+      const onCancel = () => {
+        timer.clear();
+        cleanup();
+        reject(new Error('Job cancelled'));
+      };
+      const timer = safeTimeout(() => {
+        cleanup();
+        resolve();
+      }, ms).unref();
+      this.destroyController.signal.addEventListener('abort', onDestroy, { once: true });
+      signal?.addEventListener('abort', onCancel, { once: true });
+    });
   }
 }

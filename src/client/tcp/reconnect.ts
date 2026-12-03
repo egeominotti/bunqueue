@@ -3,7 +3,7 @@
  * Handles automatic reconnection with exponential backoff
  */
 
-import { EventEmitter } from 'events';
+import { EventEmitter } from 'node:events';
 import { safeTimeout, type SafeTimer } from '../../shared/timers';
 
 /** Reconnection configuration */

@@ -1,4 +1,4 @@
-import type { EventEmitter } from 'events';
+import type { EventEmitter } from 'node:events';
 import type { FlowJobData, Job, Processor } from '../../types';
 import type { AckBatcher } from '../ackBatcher';
 import type { TcpConnection } from './transport';

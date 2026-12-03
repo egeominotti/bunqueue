@@ -1,8 +1,9 @@
 /** E2E: edge cases — payload limits, unicode, pipelining, reconnect, isolation. */
 
 import { type ChildProcess, spawn } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
-import { connect } from 'node:net';
+import { once } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,9 +23,22 @@ import {
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 
+async function reserveFreePort(): Promise<number> {
+  const server = createServer();
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  await new Promise<void>((res, rej) => server.close((err) => (err ? rej(err) : res())));
+  return port;
+}
+
 /** Spawn a bunqueue server on a FIXED port and wait until it accepts TCP. */
-async function spawnFixedServer(port: number): Promise<ChildProcess> {
+async function spawnFixedServer(
+  port: number
+): Promise<{ proc: ChildProcess; cleanup: () => void }> {
   const dataDir = mkdtempSync(join(tmpdir(), 'bunqueue-edge-'));
+  const cleanup = () => rmSync(dataDir, { recursive: true, force: true });
   const proc = spawn('bun', ['src/main.ts'], {
     cwd: REPO_ROOT,
     env: {
@@ -48,10 +62,11 @@ async function spawnFixedServer(port: number): Promise<ChildProcess> {
         res(false);
       });
     });
-    if (up) return proc;
+    if (up) return { proc, cleanup };
     await sleep(100);
   }
   proc.kill();
+  cleanup();
   throw new Error('fixed-port bunqueue server did not start within 15s');
 }
 
@@ -147,9 +162,10 @@ test('edge: getJobs pagination is stable', async () => {
 test('edge: worker survives server crash + restart on the same port', async () => {
   // Dedicated server on a FIXED port so we can kill it and bring it back —
   // exactly what a production deploy/crash looks like to a connected client.
-  const port = 21_000 + Math.floor(Math.random() * 5_000);
+  const port = await reserveFreePort();
   const boot = () => spawnFixedServer(port);
   const first = await boot();
+  let second: { proc: ChildProcess; cleanup: () => void } | null = null;
   const name = qname('edge-restart');
   const queue = new Queue<{ n: number }>(name, { host: '127.0.0.1', port });
   const seen: number[] = [];
@@ -163,13 +179,13 @@ test('edge: worker survives server crash + restart on the same port', async () =
     { host: '127.0.0.1', port, pollTimeoutMs: 300 }
   );
   worker.on('error', () => {}); // connection errors during the outage are expected
-  await queue.add('before', { n: 1 });
-  await waitFor(() => seen.includes(1));
-
-  first.kill();
-  await sleep(500);
-  const second = await boot(); // same port: clients must reconnect lazily
   try {
+    await queue.add('before', { n: 1 });
+    await waitFor(() => seen.includes(1));
+
+    first.proc.kill();
+    await sleep(500);
+    second = await boot(); // same port: clients must reconnect lazily
     await waitFor(async () => {
       try {
         await queue.add('after', { n: 2 });
@@ -183,7 +199,12 @@ test('edge: worker survives server crash + restart on the same port', async () =
   } finally {
     await worker.close();
     queue.close();
-    second.kill();
+    first.proc.kill();
+    first.cleanup();
+    if (second) {
+      second.proc.kill();
+      second.cleanup();
+    }
   }
 });
 

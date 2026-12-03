@@ -1,11 +1,6 @@
 /**
  * Bunqueue Simple Mode — graceful job cancellation.
- * 1:1 port of src/client/bunqueue/cancellation.ts: AbortController-based
- * cancellation with optional grace period.
- *
- * Grace periods are armed with `safeTimeout` and compared on the same monotonic clock,
- * so one longer than the runtime's timer limit (about 24.8 days) aborts at its
- * deadline instead of after about 1 ms. `Bunqueue.cancel()` validates the value.
+ * AbortController-based cancellation with optional grace period.
  */
 
 import { type SafeTimer, safeTimeout } from '../timing.js';
@@ -21,8 +16,11 @@ export class CancellationManager {
   private readonly currentByJob = new Map<string, CancellationRegistration>();
   private readonly registrations = new Map<AbortController, CancellationRegistration>();
 
-  /** Register a new AbortController for a job. */
+  /** Register a new AbortController for a job, clearing any overwritten grace timer. */
   register(jobId: string): AbortController {
+    const previous = this.currentByJob.get(jobId);
+    if (previous) this.clearTimer(previous);
+
     const controller = new AbortController();
     const registration = { jobId, controller, timer: null, deadline: null };
     this.currentByJob.set(jobId, registration);

@@ -21,7 +21,7 @@ Native TCP protocol (msgpack), goroutine-based worker concurrency, one runtime d
 
 ---
 
-Go client for [bunqueue](https://github.com/egeominotti/bunqueue). Talks the native TCP protocol (4-byte length prefix + msgpack) with the same core API as the TypeScript, Python and PHP SDKs. The bunqueue server runs on Bun (binary or Docker); this client lets any Go service produce and consume jobs on it: one queue, any language.
+Go client for [bunqueue](https://github.com/egeominotti/bunqueue). Talks the native TCP protocol (4-byte length prefix + msgpack) with the same core API as the TypeScript, Python, and Rust SDKs. The bunqueue server runs on Bun (binary or Docker); this client lets any Go service produce and consume jobs on it: one queue, any language.
 
 ## Install
 

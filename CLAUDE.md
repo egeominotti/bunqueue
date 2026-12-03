@@ -73,9 +73,9 @@ lint-suppression comments. `bun run typecheck` also checks the whole test tree
 changing what a test does. Only exceptions: `typescript`/`tsc` stays where files
 must be emitted (`build:lib` and SDK `.d.ts` builds, typedoc, compiler-API tests),
 because `bun check` never writes; SDKs in languages Bun cannot format keep their
-language's own toolchain (`gofmt`/`go vet`, `cargo fmt`/`clippy`, `mix format`,
-`php -l`); the TypeScript in `sdk/conformance` still goes through `bun fmt`, and
-through `bun check` in the SDK workflow once the SDK it imports is built.
+language's own toolchain (`gofmt`/`go vet`, `cargo fmt`/`clippy`); the TypeScript
+in `sdk/conformance` still goes through `bun fmt`, and through `bun check` in the
+SDK workflow once the SDK it imports is built.
 
 **MANDATORY — after ANY code modification, run `bun run test:sandbox` before
 committing.** It builds the worktree once and runs ALL THREE required suites
@@ -84,43 +84,38 @@ concurrently in separate disposable containers: `bun test --parallel=4` (unit),
 `bun scripts/embedded/run-all-tests.ts` (embedded). Never commit without all three
 passing. No exceptions.
 
+**MANDATORY — TLA+ / TLC formal verification**: whenever changing concurrent state
+machines or protocols in bunqueue (`src/`) or any SDK (`sdk/`) — locks, leases,
+recovery, multi-broker coordination, reconnect/auth/backpressure, batchers,
+worker loops, circuit breakers — model-check invariants with TLA+ / TLC in a
+disposable container, reproduce every real counterexample as a failing test first,
+re-verify 0 errors, and record state counts:
+[docs/testing.md](docs/testing.md#tla-formal-verification-rules).
+
 **MANDATORY for core queue semantics — run `bun run test:model` before the
 sandbox** after every change to lifecycle transitions, SQLite/write buffering,
-startup or stall recovery, priority/FIFO/LIFO/delay scheduling, FIFO groups,
+startup/stall recovery, priority/FIFO/LIFO/delay scheduling, FIFO groups,
 dependencies, dedup/custom IDs, leases, limits, TTL, counters, temporal indexes,
-or `jobIndex`. The `fast-check` model runs generated command histories against a
-fresh TCP broker and SQLite database, with actual `SIGKILL` restarts, and checks
-conservation, no loss/resurrection/duplicate active lease, retry and stall
-bounds, legal transitions, ordering, resource limits, counter/index coherence,
-idempotent recovery, and DLQ exactly-once. On failure, retain the seed, minimized
-command history, and replay path. If the engine is wrong, add a deterministic
-`test/repro-model-*.test.ts` that fails before changing runtime code; if the
-specification is wrong, correct the model with evidence. Never weaken an
-invariant to make a campaign green. Replay the exact printed seed, path and size
-with `BUNQUEUE_MODEL_SEED`, `BUNQUEUE_MODEL_PATH` and `BUNQUEUE_MODEL_SIZE`.
-`BUNQUEUE_MODEL_COMMANDS` is the real bound only with `BUNQUEUE_MODEL_SIZE=max`.
-Campaign examples: [docs/testing.md](docs/testing.md#model-campaign-rules).
-Replay never replaces `bun run test:sandbox`, which runs the model again.
+or `jobIndex`. It runs the `fast-check` model against a real TCP broker and SQLite
+with `SIGKILL` restarts; never weaken an invariant. On failure keep seed/path/size,
+add a failing `test/repro-model-*.test.ts` before fixing engine bugs, and replay
+with `BUNQUEUE_MODEL_SEED`/`PATH`/`SIZE` (`BUNQUEUE_MODEL_COMMANDS` needs
+`BUNQUEUE_MODEL_SIZE=max`): [docs/testing.md](docs/testing.md#model-campaign-rules).
+Replay never replaces `bun run test:sandbox`.
 
 **MANDATORY — after ANY modification under `sdk/`, run `bun run test:sandbox:sdk`**
-before handoff (and again before committing if the SDK changed afterward): every
-official external SDK's native tests and shared protocol conformance checks in
-isolated disposable containers. SDK changes require both full gates
-(`test:sandbox` and `test:sandbox:sdk`); targeted native tests replace neither.
-Review `artifacts/test-sandbox-sdk/<timestamp>/summary.md` and its JSON/NDJSON
-artifacts before handoff.
+before handoff (and before commit after more SDK edits): all official SDK native
+tests and conformance checks in isolated containers. SDK changes require both
+`test:sandbox` and `test:sandbox:sdk`. Review `artifacts/test-sandbox-sdk/<timestamp>/summary.md`.
 
-**Test isolation** (all rules: [docs/testing.md](docs/testing.md#agent-test-rules)):
-run repository tests in isolated OrbStack Machines by default; a macOS-host run is
-diagnostic only. The Linux gate is a fresh disposable Ubuntu 24.04 Machine on the
-Mac's native architecture, plus Debian 13 for every release, created with
-`--isolated --isolate-network`, never `--mount`, a forwarded SSH agent or exposed
-secrets, with CI's Bun version and the frozen lockfile; Machine gates supplement
-the sandboxes, never replace them. Review the KPIs in
-`artifacts/test-sandbox/<timestamp>/` before handoff. Every TCP functional test
-file gets a fresh server, dynamic TCP/HTTP ports, and a unique temporary SQLite
-directory; never reuse a developer server or database. Benchmarks are native
-macOS only, never from a Machine or container.
+**Test isolation** ([docs/testing.md](docs/testing.md#agent-test-rules)):
+run repository tests in isolated OrbStack Machines by default (macOS host is
+diagnostic only). Linux gate: fresh disposable native-arch Ubuntu 24.04 Machine
+(plus Debian 13 for releases), `--isolated --isolate-network`, no `--mount` or
+secrets, CI Bun version + frozen lockfile; Machine gates supplement sandboxes.
+Review `artifacts/test-sandbox/<timestamp>/` KPIs before handoff. Each TCP test
+uses a fresh server, dynamic ports, and unique temp SQLite dir. Benchmarks are
+native macOS only.
 
 **MANDATORY — keep `/docs` in sync** in the same change-set: update the module's
 `docs/features/<slug>.md` (purpose, API, flow, edge cases, config); link new modules

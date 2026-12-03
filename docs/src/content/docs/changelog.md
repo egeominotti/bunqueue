@@ -20,6 +20,66 @@ head:
 
 ## [Unreleased]
 
+### SDKs
+
+- **TypeScript SDK (`bunqueue-client` 0.2.4) production hardening and full `v2.9.24`
+  coverage**:
+  - **Node.js 20, Windows, TLS/mTLS/SNI, Unix sockets, and packaging**:
+    Replaced ES2024 `Promise.withResolvers()` and unguarded `AbortSignal.any()`
+    in `BatchExecution` with an ES2022 fallback for Node.js 20; added full
+    inline PEM `ca`/`cert`/`key`, `certFile`/`keyFile`, `passphrase`, automatic
+    SNI `servername`, and Unix domain `socketPath` across both native
+    `src/client/tcp/` and portable `bunqueue-client` transports (hashing inline
+    PEM material in shared pool keys); fixed an `Auth` failure race in
+    `TcpClient` where socket release masked `'Authentication failed'` as
+    `'Connection lost'`; hardened `SandboxedWorker` for Windows paths and V8
+    `maxMemory` limits; pruned broken `"src"` from `sdk/typescript/package.json`
+    `files`, dropped the server config loader from the client bundle, switched
+    portable UUIDv7 to RFC 9562 monotonic generation, buffered early
+    `onSharedManagerShutdown` listeners, and enforced `package.json` and
+    `__version__` parity in `check-client-parity`.
+  - **`BrokerAdmin` and low-level / legacy transport hardening**: Added
+    `BrokerAdmin` mapping all 22 broker-wide `v2.9.24` TCP commands (`ping`,
+    `hello`, `getStats`, `getMetrics`, `getPrometheusMetrics`,
+    `getStorageStatus`, `compactMemory`, `listQueues`, `listWorkers`, cron CRUD,
+    webhook CRUD, dashboard endpoints, `getJobByCustomId`, `getProgress`);
+    hardened `Connection`, `ConnectionPool`, `FrameParser`, `Backpressure`, and
+    `Serialization` (ES private `#token`, Auth barrier, 64 MiB outbound
+    write-queue cap, O(1) deadline semaphore, bounded DAG validation, isolated
+    `Unpackr`, prototype-pollution-safe `Bunqueue` maps, re-entrant `sanitize`
+    guard); hardened `AckBatcher` (void/null preservation and per-job `ACK`
+    fallback on `v2.9.24` lease-fencing and serialization errors), `Worker`
+    (per-delivery heartbeat tracking, immediate `close(force)` interrupt,
+    post-reconnect re-registration), `Queue`/`Job` (all 13 `QueueGroupsApi`
+    methods, `v2.9.24` non-empty lock-token enforcement in `extendLock`,
+    dedup/DLQ/limits helpers), `FlowProducer`, and Simple Mode (`Bunqueue`).
+    Added `tests/canonical-e2e.mjs`, 20 Cloudflare Workers `workerd` routes,
+    and hardened `.github/workflows/{sdk,sdk-release,sdk-mutation,sdk-security}.yml`.
+  - **TLA+ / TLC formal verification fixes and hot-path optimizations**:
+    Model-checked 5 concurrent SDK state machines with TLA+ / TLC (232,838
+    states, 0 errors after fixes), reproducing and fixing 4 real races:
+    `Connection` stale `bpEpoch` fencing after teardown+reconnect,
+    `AddBatcher` overlapping `activeFlushes` / `waitForInFlight` loop / short
+    response guard, and Simple Mode `WorkerCircuitBreaker` monotonic `epoch`
+    fencing plus post-`destroy()` guard. Optimized `serialization.ts`
+    (single-pass copy-on-write + ancestor stack, 1.21x to 1.42x faster),
+    zero-copy `FrameParser.forEachFrame()`, single-timer `TcpClient.send()`
+    fast path, single-pass `AckBatcher` packing with `waitForInFlight()` drain
+    loop, prototype-backed `PublicJob` instances (with private `#ctx` and
+    `returnvalue` JSON parity) plus cached stateless Worker handlers,
+    batch-draining `WorkerPolling.tryProcess()`, and a single-delivery fast
+    path in `WorkerExecution` (+23.2% canonical Worker throughput on Node.js,
+    7,319 to 9,019 jobs/s). Saved TLA+ / TLC formal verification rules across
+    the repository agent harness (`CLAUDE.md`, `AGENTS.md`, `docs/testing.md`,
+    `sdk/CLAUDE.md`).
+- **Focused official SDK lineup (TypeScript, Python, Go, Rust)**: Removed the
+  PHP (`sdk/php`) and Elixir (`sdk/elixir`) SDKs, their conformance drivers,
+  Docker test targets, CI/mutation/security workflows, Dependabot entries, and
+  documentation pages (with `308` redirects from `/guide/sdks/php/` and
+  `/guide/sdks/elixir/` to `/guide/sdks/`). Official SDK support now focuses on
+  TypeScript (`bunqueue-client` for Bun, Node.js, Deno, and Cloudflare Workers),
+  Python, Go, and Rust.
+
 ### Bug fixes
 
 - **PostgreSQL `completed` job counts no longer cap at `maxCompletedJobs` (50,000)**:
@@ -94,12 +154,11 @@ head:
 
 - **Complete documentation simplification and unified 2D visual system**:
   Consolidated 38 fragmented Queue, Worker, Cron, DLQ, and Flow guides into 12
-  scannable canonical pages (adding 30 permanent `308` redirects in
+  scannable canonical pages (adding permanent `308` redirects in
   `docs/vercel.json` so all legacy URLs continue to resolve), split the 2,543-line
   HTTP API reference into an overview with an endpoint index at the top plus 5
-  focused sub-pages, split the monolithic SDK guide into `/guide/sdks/` plus 6
-  dedicated language guides (`typescript`, `python`, `php`, `go`, `rust`,
-  `elixir`), merged `telemetry.md` into `monitoring.mdx`, and streamlined all
+  focused sub-pages, split the monolithic SDK guide into `/guide/sdks/` plus
+  dedicated language guides (`typescript`, `python`, `go`, `rust`), merged `telemetry.md` into `monitoring.mdx`, and streamlined all
   onboarding, examples, production, TCP reference, architecture internals, and
   engineering blog pages (removing stub language tabs, broken `.bq-sim` loops,
   and stale version leaks while preserving every executable snippet contract).

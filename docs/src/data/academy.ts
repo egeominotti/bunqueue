@@ -109,8 +109,8 @@ export const academyEpisodes: readonly AcademyEpisode[] = [
   {
     number: 8,
     title: 'SDKs, CLI & MCP',
-    topic: 'Six languages, one broker',
-    summary: 'One wire protocol behind six SDKs, a command line, an MCP server and an HTTP API.',
+    topic: 'Four languages, one broker',
+    summary: 'One wire protocol behind four SDKs, a command line, an MCP server and an HTTP API.',
     guide: '/guide/sdks/',
   },
   {

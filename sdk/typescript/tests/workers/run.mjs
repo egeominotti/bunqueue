@@ -102,6 +102,13 @@ const CHECKS = {
     r.dependencies === 1 &&
     r.portableIds === true &&
     r.countAfter === 0,
+  '/canonical-auth': (r) => r.authedAdd === true && r.unauthedRejected === true,
+  '/canonical-admin': (r) =>
+    r.pong === true &&
+    r.hasStats === true &&
+    r.hasStorage === true &&
+    r.hasOverview === true &&
+    r.hasProm === true,
   '/add-query': (r) =>
     r.name === 'checkout' &&
     r.priority === 9 &&

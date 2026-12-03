@@ -20,7 +20,7 @@ head:
 | --- | --- | --- |
 | **Hono** | Typed `MiddlewareHandler<Env>`, route enqueue, job status & stats | [Hono Integration](/guide/hono/) |
 | **Elysia** | `t.Object()` edge validation, `decorate`/`derive` queue plugin | [Elysia Integration](/guide/elysia/) |
-| **Other JS / Polyglot** | Express, Fastify, Next.js, FastAPI, Laravel, Gin, Axum, Phoenix | [Client SDKs](/guide/sdks/) |
+| **Other JS / Polyglot** | Express, Fastify, Next.js, FastAPI, Gin, Axum | [Client SDKs](/guide/sdks/) |
 
 ## 1. Define queues once (`queues.ts`)
 

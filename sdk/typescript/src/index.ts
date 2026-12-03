@@ -2,16 +2,23 @@
 export * from '../../../src/client/index.js';
 
 // Transport-specific helpers are additive; core client types remain canonical.
+export { BrokerAdmin } from './admin.js';
 export { Connection } from './connection.js';
 export { ConnectionPool } from './connection-pool.js';
-export type { ConnectionLike } from './connection-types.js';
+export type {
+  ConnectionLike,
+  ConnectionOptions as LowLevelConnectionOptions,
+  TlsConfig,
+} from './connection-types.js';
 export {
   AuthError,
   BunqueueError,
   CommandError,
   CommandTimeoutError,
   ConnectionClosedError,
+  isUnrecoverableError,
   SerializationError,
+  UNRECOVERABLE_ERROR_BRAND,
 } from './errors.js';
 export { consoleLogger, noopLogger } from './observability.js';
 export type {
@@ -22,4 +29,4 @@ export type {
   TelemetryHandler,
 } from './observability.js';
 export { MAX_FRAME_SIZE, PROTOCOL_VERSION } from './frame.js';
-export const __version__ = '0.2.3';
+export const __version__ = '0.2.4';

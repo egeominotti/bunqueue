@@ -13,6 +13,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: sdk-release-ts
+  cancel-in-progress: false
+
 jobs:
   sdk:
     name: Validate every official SDK
@@ -27,6 +31,7 @@ jobs:
   pack:
     name: Pack TypeScript SDK
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs: [sdk]
     permissions:
       contents: read
@@ -52,10 +57,28 @@ jobs:
         working-directory: sdk/typescript
         run: |
           set -euo pipefail
-          bun install --frozen-lockfile
+          bun install --frozen-lockfile --ignore-scripts
+          bun audit --prod
           bun run build
           mkdir -p /tmp/typescript-package
           bun pm pack --destination /tmp/typescript-package
+          VERSION=$(bun -p "require('./package.json').version")
+          tarball="/tmp/typescript-package/bunqueue-client-$VERSION.tgz"
+          test -f "$tarball"
+          entries=$(tar -tzf "$tarball")
+          for required in \
+            package/dist/index.js \
+            package/dist/index.d.ts \
+            package/dist/legacy.js \
+            package/dist/legacy.d.ts \
+            package/dist/embedded.js \
+            package/LICENSE; do
+            grep -Fxq "$required" <<< "$entries" || { echo "::error::Missing $required in $tarball"; exit 1; }
+          done
+          if grep -Fxq 'package/src/index.ts' <<< "$entries"; then
+            echo "::error::Unexpected package/src/index.ts in $tarball"
+            exit 1
+          fi
       - name: Validate requested version and tag
         id: validate
         env:
@@ -67,6 +90,16 @@ jobs:
           case "$VERSION" in
             ''|*[!0-9A-Za-z.+-]*) echo "Invalid SDK version: $VERSION" >&2; exit 1 ;;
           esac
+          bun -e '
+            const expected = process.argv[1];
+            for (const entry of ["./sdk/typescript/dist/index.js", "./sdk/typescript/dist/legacy.js"]) {
+              const mod = await import(entry);
+              if (mod.__version__ !== expected) {
+                throw new Error(`${entry} __version__ (${String(mod.__version__)}) !== package.json version (${expected})`);
+              }
+            }
+          ' "$VERSION"
+          grep -qE "^## \[$VERSION\]" sdk/typescript/CHANGELOG.md
           TAG="sdk-ts-v$VERSION"
           # Only Git's exit status 2 means the tag is absent; a network or
           # authentication failure must not be mistaken for "not yet tagged".
@@ -89,14 +122,15 @@ jobs:
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: npm-bunqueue-client-${{ inputs.version }}
-          path: /tmp/typescript-package/bunqueue-client-${{ inputs.version }}.tgz
+          name: npm-bunqueue-client-${{ steps.validate.outputs.version }}
+          path: /tmp/typescript-package/bunqueue-client-${{ steps.validate.outputs.version }}.tgz
           if-no-files-found: error
           retention-days: 7
 
   publish:
     name: Publish TypeScript SDK
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     needs: [pack]
     # npm trusted publishing (trusted publisher: sdk-release.yml, environment
     # `npm`): npm exchanges the GitHub OIDC token for a short-lived publish
@@ -115,7 +149,7 @@ jobs:
           ref: ${{ needs.pack.outputs.commit }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: npm-bunqueue-client-${{ inputs.version }}
+          name: npm-bunqueue-client-${{ needs.pack.outputs.version }}
           path: /tmp/typescript-package
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -125,7 +159,7 @@ jobs:
       - name: Install the npm CLI used for trusted publishing
         run: |
           set -euo pipefail
-          npm install -g npm@11.6.2
+          npm install -g npm@11.6.2 --ignore-scripts
           node -e '
             const [major, minor, patch] = process.argv[1].trim().split(".").map(Number);
             if (major * 1e6 + minor * 1e3 + patch < 11005001) throw new Error("npm " + process.argv[1] + " cannot use trusted publishing");

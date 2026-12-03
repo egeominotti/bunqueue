@@ -19,7 +19,7 @@ How to read these docs:
 
 - [Quick Start](https://bunqueue.dev/guide/quickstart/): First working job in 60 seconds (Embedded Bun or Server + Client SDK)
 - [Core Concepts](https://bunqueue.dev/guide/introduction/): Embedded vs Server topologies, job lifecycle, SQLite and PostgreSQL 16-19 overview
-- [Installation](https://bunqueue.dev/guide/installation/): Bun package, standalone binaries (`install.sh`, `install.ps1`, Homebrew, Scoop, Winget), Docker, and 6 SDKs
+- [Installation](https://bunqueue.dev/guide/installation/): Bun package, standalone binaries (`install.sh`, `install.ps1`, Homebrew, Scoop, Winget), Docker, and 4 SDKs
 - [Migrate from BullMQ](https://bunqueue.dev/guide/migration/): Keep the Queue/Worker API, drop Redis
 - [bunqueue vs BullMQ](https://bunqueue.dev/guide/comparison/): Feature and measured performance comparison
 
@@ -54,13 +54,11 @@ How to read these docs:
 
 ## SDKs, Recipes & Learning
 
-- [Official SDKs](https://bunqueue.dev/guide/sdks/): Polyglot protocol overview and feature matrix across six languages
+- [Official SDKs](https://bunqueue.dev/guide/sdks/): Polyglot protocol overview and feature matrix across four languages
   - [TypeScript SDK](https://bunqueue.dev/guide/sdks/typescript/): Bun, Node.js, Deno, and Cloudflare Workers (`bunqueue/client`, `bunqueue-client`)
   - [Python SDK](https://bunqueue.dev/guide/sdks/python/): Asyncio Python client for bunqueue TCP server
-  - [PHP SDK](https://bunqueue.dev/guide/sdks/php/): PHP client for bunqueue TCP server
   - [Go SDK](https://bunqueue.dev/guide/sdks/go/): Go client for bunqueue TCP server
   - [Rust SDK](https://bunqueue.dev/guide/sdks/rust/): Tokio Rust client for bunqueue TCP server
-  - [Elixir SDK](https://bunqueue.dev/guide/sdks/elixir/): Elixir client for bunqueue TCP server
 - [CLI Reference](https://bunqueue.dev/guide/cli/): Server lifecycle, `doctor --deep`, `top`, push/pull/ack, queue, DLQ, cron, and backup commands
 - [Framework Integrations](https://bunqueue.dev/guide/integrations/): Shared embedded/server patterns and graceful shutdown for Bun frameworks
   - [Hono](https://bunqueue.dev/guide/hono/): Background jobs and typed middleware in Hono

@@ -3,7 +3,7 @@
  * BullMQ v5 compatible
  */
 
-import { EventEmitter } from 'events';
+import { EventEmitter } from 'node:events';
 import { rejectLegacyConnectionOptions } from './legacyConnectionOptions';
 import { getSharedManager } from './manager';
 import { TcpConnectionPool, getSharedPool, releaseSharedPool } from './tcpPool';
@@ -91,8 +91,15 @@ export class FlowProducer extends EventEmitter {
         this.tcp = getSharedPool({
           host: connOpts.host,
           port: connOpts.port,
+          socketPath: connOpts.socketPath,
           poolSize,
+          connectTimeout: connOpts.connectTimeout,
+          autoReconnect: connOpts.autoReconnect,
+          maxReconnectAttempts: connOpts.maxReconnectAttempts,
+          reconnectDelay: connOpts.reconnectDelay,
+          maxReconnectDelay: connOpts.maxReconnectDelay,
           pingInterval: connOpts.pingInterval,
+          maxPingFailures: connOpts.maxPingFailures,
           commandTimeout: connOpts.commandTimeout,
           maxCommandTimeouts: connOpts.maxCommandTimeouts,
           tls: connOpts.tls,
@@ -104,9 +111,16 @@ export class FlowProducer extends EventEmitter {
         this.tcp = new TcpConnectionPool({
           host: connOpts.host ?? 'localhost',
           port: connOpts.port ?? 6789,
+          socketPath: connOpts.socketPath,
           token: connOpts.token,
           poolSize,
+          connectTimeout: connOpts.connectTimeout,
+          autoReconnect: connOpts.autoReconnect,
+          maxReconnectAttempts: connOpts.maxReconnectAttempts,
+          reconnectDelay: connOpts.reconnectDelay,
+          maxReconnectDelay: connOpts.maxReconnectDelay,
           pingInterval: connOpts.pingInterval,
+          maxPingFailures: connOpts.maxPingFailures,
           commandTimeout: connOpts.commandTimeout,
           maxCommandTimeouts: connOpts.maxCommandTimeouts,
           tls: connOpts.tls,

@@ -16,9 +16,32 @@ import ts from 'typescript';
 const root = resolve(import.meta.dir, '..');
 const sdk = resolve(root, 'sdk/typescript');
 
-function consumerSource(specifier: string): string {
+function consumerSource(specifier: string, legacySpecifier?: string): string {
+  const legacyBlock = legacySpecifier
+    ? `
+import { Queue as LegacyQueue, Worker as LegacyWorker, BrokerAdmin as LegacyAdmin } from '${legacySpecifier}';
+const legacyQueue = new LegacyQueue<{ value: number }>('legacy-types', { host: 'localhost', port: 6789 });
+const legacyWorker = new LegacyWorker<{ value: number }>('legacy-types', async (job) => {
+  await job.updateProgress({ step: 1 });
+  return job.data.value;
+}, { host: 'localhost', port: 6789 });
+const legacyAdmin = new LegacyAdmin({ host: 'localhost', port: 6789 });
+void legacyQueue; void legacyWorker; void legacyAdmin;
+`
+    : '';
   return `
-import { Queue, Worker, QueueEvents, FlowProducer, SandboxedWorker } from '${specifier}';
+import {
+  BrokerAdmin,
+  Bunqueue,
+  Connection,
+  ConnectionPool,
+  FlowProducer,
+  Queue,
+  QueueEvents,
+  QueueGroup,
+  SandboxedWorker,
+  Worker,
+} from '${specifier}';
 const options = { connection: { host: 'localhost', port: 6789 } };
 const queue = new Queue<{ value: number }>('types', options);
 const worker = new Worker<{ value: number }>('types', async job => {
@@ -28,11 +51,17 @@ const worker = new Worker<{ value: number }>('types', async job => {
 const events = new QueueEvents('types', options);
 const flow = new FlowProducer(options);
 const sandbox = new SandboxedWorker('types', { ...options, processor: '/processor.mjs' });
+const group = new QueueGroup('ns');
+const simple = new Bunqueue('simple', { ...options, routes: { run: async () => true } });
+const conn = new Connection({ host: 'localhost', port: 6789 });
+const pool = new ConnectionPool(2, { host: 'localhost', port: 6789 });
+const admin = new BrokerAdmin({ host: 'localhost', port: 6789 });
 // @ts-expect-error The generated declarations must preserve payload type checking.
 void queue.add('invalid', { value: 'wrong' });
 // @ts-expect-error Bun globals must not leak into Node consumers.
 void Bun.sleep(1);
-void queue; void worker; void events; void flow; void sandbox;
+void queue; void worker; void events; void flow; void sandbox; void group; void simple; void conn; void pool; void admin;
+${legacyBlock}
 `;
 }
 
@@ -91,12 +120,14 @@ describe('published client declarations', () => {
 
   // The pinned Node type versions are SDK devDependencies, so this runs after
   // `bun install` in sdk/typescript (CI test:parity and the SDK sandbox) and
-  // skips in environments that only install the root package.
+  // skips only in environments that do not set BUNQUEUE_REQUIRE_SDK_TYPES=1.
+  const requireTypes = process.env.BUNQUEUE_REQUIRE_SDK_TYPES === '1';
   for (const major of ['20', '22']) {
     const types = resolve(sdk, `node_modules/@types/node-${major}`);
-    test.skipIf(!existsSync(types))(
+    test.skipIf(!requireTypes && !existsSync(types))(
       `the packed SDK type-checks with @types/node ${major} and no skipLibCheck`,
       async () => {
+        expect(existsSync(types)).toBe(true);
         // Outside the repository, so no ancestor node_modules can satisfy a leak.
         const directory = mkdtempSync(join(tmpdir(), `bunqueue-client-node${major}-`));
         try {
@@ -117,7 +148,7 @@ describe('published client declarations', () => {
           symlinkSync(types, resolve(directory, 'node_modules/@types/node'), 'dir');
           writeFileSync(resolve(directory, 'package.json'), '{"type":"module"}\n');
           const entry = resolve(directory, 'index.mts');
-          writeFileSync(entry, consumerSource('bunqueue-client'));
+          writeFileSync(entry, consumerSource('bunqueue-client', 'bunqueue-client/legacy'));
           const typeRoots = [resolve(directory, 'node_modules/@types')];
           // Default target libraries include DOM; Node presets such as
           // @tsconfig/node22 do not, so both must compile.

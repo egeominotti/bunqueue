@@ -18,7 +18,7 @@
     { "query": "bump the version to 2.9.23", "should_trigger": false, "note": "bunqueue-releasing" },
     { "query": "write a Dockerfile for deploying bunqueue on Kubernetes", "should_trigger": false, "note": "deployment, not validation" },
     { "query": "what does --isolate-network do in orbctl?", "should_trigger": false, "note": "a general OrbStack question" },
-    { "query": "the SDK sandbox failed on the elixir suite", "should_trigger": false, "note": "bunqueue-running-gates" }
+    { "query": "the SDK sandbox failed on the rust suite", "should_trigger": false, "note": "bunqueue-running-gates" }
   ],
   "evals": [
     {

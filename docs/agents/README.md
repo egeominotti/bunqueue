@@ -30,7 +30,7 @@ learn-harness-engineering.
 | [debugging.md](./debugging.md)                   | `CLAUDE.md`, `AGENTS.md`       | Debug endpoints, memory debugging, CPU and heap profiling.                                                                                                                           |
 | [release.md](./release.md)                       | `CLAUDE.md`, `AGENTS.md`; the checklist is new | Release authorization, release checklist (new), npm trusted publishing, release blog posts.                                                                                 |
 | [skill-evals.md](./skill-evals.md)               | new                            | How the skill trigger evaluations are run against real agent CLIs, their cost, and the measured rates. |
-| [Agent test rules](../testing.md#agent-test-rules) | `CLAUDE.md`, `AGENTS.md`; the startup-check paragraph is new | Isolation rules, model campaign rules, the OrbStack Machine gate checklist, test hygiene.                                                                     |
+| [Agent test rules](../testing.md#agent-test-rules) | `CLAUDE.md`, `AGENTS.md`; the startup-check paragraph is new | Isolation rules, model campaign rules, TLA+ formal verification rules, the OrbStack Machine gate checklist, test hygiene.                                                                     |
 
 Each page says which of its sections are moved verbatim and which text is new. The reference pages are summaries for agents. The engineering reference
 ([README.md](../README.md), [architecture.md](../architecture.md),

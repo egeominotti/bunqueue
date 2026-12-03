@@ -20,7 +20,7 @@ import TldrCard from '@components/diagrams/TldrCard.astro';
 <TldrCard
   items={[
     'bunqueue-client builds from the exact same source as bunqueue/client: identical Queue, Worker, FlowProducer, QueueEvents, and Bunqueue APIs.',
-    'Always set embedded: false on Node.js, Deno, and Cloudflare Workers (embedded SQLite requires Bun).',
+    'TCP mode (embedded: false) is the default unless embedded: true or BUNQUEUE_EMBEDDED=1 is set. Embedded SQLite requires Bun; pass embedded: false explicitly if BUNQUEUE_EMBEDDED=1 may be set in your environment.',
     'Attach worker.on("error", ...) in every worker process so Node EventEmitter errors never crash your runtime.',
     'Use *Async queue methods (getJobCountsAsync, pauseAsync, drainAsync, retryDlqAsync) for authoritative TCP calls.',
   ]}
@@ -124,15 +124,25 @@ Processor error classes (`UnrecoverableError`, `DelayedError`, `RateLimitError`)
 ## Query, control, and flows
 
 ```typescript
+import { QueueEvents } from 'bunqueue-client';
+
 // Authoritative TCP reads and mutations
 const job = await queue.getJob(id); // null when missing
 const state = await queue.getJobState(id);
-const result = await job?.waitUntilFinished(null, 30_000);
 const counts = await queue.getJobCountsAsync();
 await queue.pauseAsync();
 const dropped = await queue.drainAsync();
 const retried = await queue.retryDlqAsync();
+
+// Wait for completion using QueueEvents (recommended over polling)
+const events = new QueueEvents('emails', {
+  connection: { host: 'localhost', port: 6789, token: process.env.BUNQUEUE_TOKEN },
+});
+const result = await job?.waitUntilFinished(events, 30_000);
+events.close();
 ```
+
+Passing `null` instead of a `QueueEvents` instance to `job.waitUntilFinished(null, 30_000)` is supported as a polling fallback, but it adds repeated state/result round-trips and extra completion latency compared to subscribing with `QueueEvents`.
 
 Atomic parent/child trees, sequential pipelines, and fan-in via `FlowProducer`:
 
@@ -169,6 +179,7 @@ import { Bunqueue } from 'bunqueue-client';
 
 const app = new Bunqueue('notifications', {
   embedded: false,
+  connection: { host: 'localhost', port: 6789, token: process.env.BUNQUEUE_TOKEN },
   routes: {
     'send-email': async (job) => ({ sent: true }),
     'send-sms': async (job) => ({ sent: true }),
@@ -177,6 +188,8 @@ const app = new Bunqueue('notifications', {
   retry: { maxAttempts: 5, strategy: 'jitter' },
   circuitBreaker: { threshold: 5, resetTimeout: 30_000 },
 });
+
+app.on('error', (err) => console.error('app error:', err));
 
 app.use(async (job, next) => {
   const start = Date.now();
@@ -206,7 +219,13 @@ export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const queue = new Queue('signups', {
       embedded: false,
-      connection: { host: env.BQ_HOST, port: 6789, token: env.BQ_TOKEN, tls: true },
+      connection: {
+        host: env.BQ_HOST,
+        port: 6789,
+        token: env.BQ_TOKEN,
+        tls: true,
+        poolSize: 1, // Cloudflare Workers allow 6 concurrent outbound connections per request
+      },
     });
     try {
       const job = await queue.add('welcome', await req.json());
@@ -218,7 +237,22 @@ export default {
 };
 ```
 
+<Aside type="caution" title="Cloudflare's 6-connection limit">
+  Cloudflare Workers cap each invocation at 6 simultaneous outbound connections. Because `Queue` defaults to `poolSize: 4`, leaving the default can starve parallel `fetch()` or database calls inside the same Worker. Always set `poolSize: 1` (or `2` at most) in Cloudflare Workers and call `await queue.disconnect()` in `finally`.
+</Aside>
+
 Workers require a publicly reachable bunqueue server secured with `AUTH_TOKENS` and a publicly trusted TLS certificate.
+
+## Runtime caveats
+
+- **Default mode (`embedded: false`):** TCP mode is the default unless you pass `embedded: true` or set `BUNQUEUE_EMBEDDED=1`. On Node.js, Deno, and Cloudflare Workers, embedded mode is not available (it depends on `bun:sqlite`), so setting `embedded: false` explicitly protects against an inherited `BUNQUEUE_EMBEDDED=1` variable.
+- **ESM-only package:** `bunqueue-client` ships pure ES modules (`"type": "module"`). CommonJS Node.js apps can load it via `await import('bunqueue-client')` or bundle with esbuild, tsup, or Vite.
+- **Node.js type definitions:** Compile TypeScript projects against `@types/node` 20 or newer so `node:net`, `node:tls`, and `Buffer` types align with the package declarations.
+- **Deno dependency age and `msgpackr-extract`:** When Deno's dependency age check blocks a newly published release, install with `deno add --minimum-dependency-age=0 npm:bunqueue-client`. Deno skips optional npm lifecycle scripts for `msgpackr-extract` by default; `msgpackr` falls back to its pure-JavaScript encoder/decoder automatically with identical wire output.
+- **Inline TLS PEM, mTLS, and SNI:** `connection.tls` accepts `true` or an options object with file paths (`caFile`, `certFile`, `keyFile`) or inline PEM strings/`Buffer`s (`ca`, `cert`, `key`, `passphrase`), plus `servername` for SNI overrides and `rejectUnauthorized` (defaults to `true`). Inline PEM strings work in serverless environments without a local filesystem.
+- **Unix domain sockets:** Pass `connection: { socketPath: '/var/run/bunqueue.sock' }` instead of `host` and `port` to connect over a local Unix socket when the broker exposes one.
+- **Broker-wide administration (`BrokerAdmin`):** For broker-level TCP commands outside a single queue (stats, metrics, Prometheus text, storage status, memory compaction, queue/worker/cron/webhook management, and dashboard snapshots), use the typed `BrokerAdmin` helper alongside `Connection` or `ConnectionPool`.
+- **Legacy compatibility (`bunqueue-client/legacy`):** Existing `0.1.x` integrations can import from `bunqueue-client/legacy` during incremental migration before switching to the canonical root entrypoint.
 
 ## See also
 

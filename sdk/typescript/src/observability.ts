@@ -24,6 +24,26 @@ export const noopLogger: Logger = {
 
 const LEVELS: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
 
+/** Serialize structured log metadata without ever throwing on BigInt or cycles. */
+function safeJsonStringify(meta: Record<string, unknown>): string {
+  try {
+    const ancestors: object[] = [];
+    return JSON.stringify(meta, function (this: unknown, _key: string, value: unknown): unknown {
+      if (typeof value === 'bigint') return value.toString();
+      if (typeof value === 'object' && value !== null) {
+        while (ancestors.length > 0 && ancestors[ancestors.length - 1] !== this) {
+          ancestors.pop();
+        }
+        if (ancestors.includes(value)) return '[Circular]';
+        ancestors.push(value);
+      }
+      return value;
+    });
+  } catch {
+    return '"[unserializable]"';
+  }
+}
+
 /**
  * A console-backed logger. Levels below `min` are dropped. Opt-in — pass it as
  * `logger` when you want the SDK to log to the console.
@@ -32,7 +52,7 @@ export function consoleLogger(min: LogLevel = 'info'): Logger {
   const floor = LEVELS[min];
   const line = (lvl: LogLevel, msg: string, meta?: Record<string, unknown>) => {
     if (LEVELS[lvl] < floor) return;
-    const suffix = meta && Object.keys(meta).length > 0 ? ` ${JSON.stringify(meta)}` : '';
+    const suffix = meta && Object.keys(meta).length > 0 ? ` ${safeJsonStringify(meta)}` : '';
     const sink = lvl === 'debug' ? console.log : console[lvl];
     sink(`[bunqueue] ${lvl} ${msg}${suffix}`);
   };
