@@ -25,7 +25,7 @@ import StateDiagram from '@components/diagrams/StateDiagram.astro';
   title="Reference map"
   items={[
     '7 execution states: 4 live/parked (running, waiting, compensating, compensation-stuck) and 3 terminal (completed, failed, cancelled).',
-    'Storage-agnostic async API (*Async methods, waitForCompletion, cancel, getHealth) works identically on SQLite WAL and PostgreSQL 16-19.',
+    'Storage-agnostic async API (*Async methods, waitForCompletion, cancel, getHealth) works identically on SQLite WAL and PostgreSQL 17-19.',
     '16 typed live events across lifecycle, steps, signals, and compensation, plus explicit engineering boundaries at the bottom of this page.',
   ]}
 />
@@ -117,7 +117,7 @@ Construct with `new Workflow<TInput>(name, { revision? })` (`revision` defaults 
 
 ## `Engine`
 
-Pass `dataPath` for single-process SQLite WAL ([Quick Start](/guide/workflow/quickstart/)) or `postgres` + TCP `connection` for active-active Kubernetes pods ([Multi-pod PostgreSQL setup](/guide/workflow/durability/#multi-pod-postgresql-16-19-architecture)). `postgres` also accepts a plain `postgres://` or `postgresql://` URL string and is mutually exclusive with `dataPath`.
+Pass `dataPath` for single-process SQLite WAL ([Quick Start](/guide/workflow/quickstart/)) or `postgres` + TCP `connection` for active-active Kubernetes pods ([Multi-pod PostgreSQL setup](/guide/workflow/durability/#multi-pod-postgresql-17-19-architecture)). `postgres` also accepts a plain `postgres://` or `postgresql://` URL string and is mutually exclusive with `dataPath`.
 
 ### `EngineOptions`
 

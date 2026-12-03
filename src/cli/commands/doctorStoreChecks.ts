@@ -182,7 +182,28 @@ export function checkSqliteStore(rawPath: string): DoctorCheck[] {
   return checks;
 }
 
-/** Bounded PostgreSQL connectivity, server version (>=16), and bunqueue schema check. */
+/** Evaluate PostgreSQL major version against the supported minimum (>=17). */
+export function evaluatePostgresVersionCheck(
+  verNum: number | null | undefined,
+  verText: string | null | undefined,
+  target: string,
+  latencyMs: number
+): DoctorCheck {
+  const major = Math.floor((verNum ?? 0) / 10000);
+  const label = verText ?? major;
+  return {
+    id: 'postgres.connect',
+    category: 'postgres',
+    status: major >= 17 ? 'pass' : 'warn',
+    summary:
+      major >= 17
+        ? `PostgreSQL ${label} reachable (${target})`
+        : `PostgreSQL ${label} is older than supported 17+ (${target})`,
+    latencyMs,
+  };
+}
+
+/** Bounded PostgreSQL connectivity, server version (>=17), and bunqueue schema check. */
 export async function checkPostgresStore(url: string): Promise<DoctorCheck[]> {
   const target = sanitizePgTarget(url);
   const started = performance.now();
@@ -206,18 +227,8 @@ export async function checkPostgresStore(url: string): Promise<DoctorCheck[]> {
         to_regclass('bunqueue_event_commits_replay_idx') IS NOT NULL AS has_replay_idx
     `;
     const latencyMs = Math.round(performance.now() - started);
-    const major = Math.floor((info?.ver_num ?? 0) / 10000);
     const checks: DoctorCheck[] = [
-      {
-        id: 'postgres.connect',
-        category: 'postgres',
-        status: major >= 16 ? 'pass' : 'warn',
-        summary:
-          major >= 16
-            ? `PostgreSQL ${info?.ver_text ?? major} reachable (${target})`
-            : `PostgreSQL ${info?.ver_text ?? major} is older than supported 16+ (${target})`,
-        latencyMs,
-      },
+      evaluatePostgresVersionCheck(info?.ver_num, info?.ver_text, target, latencyMs),
     ];
     const parts: string[] = [];
     if (info?.has_jobs) parts.push('bunqueue_jobs');

@@ -1,6 +1,6 @@
 ---
 title: 'Replace BullMQ: Migrate to bunqueue in Minutes'
-description: 'Replace BullMQ with bunqueue in minutes: keep your Queue, Worker, and FlowProducer API, remove Redis, and choose SQLite or PostgreSQL 16-19 persistence.'
+description: 'Replace BullMQ with bunqueue in minutes: keep your Queue, Worker, and FlowProducer API, remove Redis, and choose SQLite or PostgreSQL 17-19 persistence.'
 head:
   - tag: meta
     attrs:
@@ -52,7 +52,7 @@ import TldrCard from '@components/diagrams/TldrCard.astro';
 - **Migrating to Python, Go, or Rust?** See the [SDK Guide](/guide/sdks/).
 
 :::caution[Always set dataPath in production]
-Embedded mode without `dataPath` (or `BUNQUEUE_DATA_PATH`) runs in memory and loses jobs on restart. Never point two separate processes at the same SQLite file; use server mode (or [PostgreSQL 16-19](/guide/databases/) for multiple brokers) when scaling out.
+Embedded mode without `dataPath` (or `BUNQUEUE_DATA_PATH`) runs in memory and loses jobs on restart. Never point two separate processes at the same SQLite file; use server mode (or [PostgreSQL 17-19](/guide/databases/) for multiple brokers) when scaling out.
 :::
 
 ## Install and switch

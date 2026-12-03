@@ -163,7 +163,7 @@ console.log(final.state, final.steps.confirm?.result);
 ```
 
 :::caution[Pass `dataPath` or `postgres` for durability]
-Omitting both `dataPath` and `postgres` creates an in-memory workflow store: any restart discards active runs and `recover()` finds nothing. Always configure `dataPath` (SQLite WAL) or `postgres` (PostgreSQL 16-19) outside throwaway tests.
+Omitting both `dataPath` and `postgres` creates an in-memory workflow store: any restart discards active runs and `recover()` finds nothing. Always configure `dataPath` (SQLite WAL) or `postgres` (PostgreSQL 17-19) outside throwaway tests.
 :::
 
 If you also want live lifecycle events while a run executes, attach `engine.onAny()` before calling `start()` (or `engine.subscribe(run.id, cb)` once the handle returns). Live listeners are non-replaying notifications; `waitForCompletion()` and `getExecutionAsync()` always read durable truth from storage.
@@ -191,8 +191,8 @@ shutdownManager(); // stops process-wide embedded timers and flushes SQLite WAL
 
 Without `shutdownManager()`, a short-lived CLI script in embedded mode stays alive because bunqueue's embedded maintenance timers are process-wide. Long-running servers call both inside their `SIGTERM` / `SIGINT` handler.
 
-:::tip[Scaling to multi-pod PostgreSQL 16-19]
-Your `orderFlow` definition does not change when moving from one Bun process to Kubernetes. Swap `dataPath` for `postgres` plus a TCP `connection`, and use the storage-agnostic async methods (`getExecutionAsync`, `listExecutionsAsync`, `getStatsAsync`, `waitForCompletion`, `cancel`). See [Multi-pod PostgreSQL architecture](/guide/workflow/durability/#multi-pod-postgresql-16-19-architecture).
+:::tip[Scaling to multi-pod PostgreSQL 17-19]
+Your `orderFlow` definition does not change when moving from one Bun process to Kubernetes. Swap `dataPath` for `postgres` plus a TCP `connection`, and use the storage-agnostic async methods (`getExecutionAsync`, `listExecutionsAsync`, `getStatsAsync`, `waitForCompletion`, `cancel`). See [Multi-pod PostgreSQL architecture](/guide/workflow/durability/#multi-pod-postgresql-17-19-architecture).
 :::
 
 ## Next steps

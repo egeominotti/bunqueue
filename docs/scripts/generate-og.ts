@@ -13,7 +13,8 @@
  * make a regen self-contained (no network, no manual download).
  */
 import { Resvg } from '@resvg/resvg-js';
-import { writeFileSync, mkdirSync } from 'fs';
+import { existsSync, mkdirSync, writeFileSync } from 'fs';
+import { join } from 'path';
 import { covers, type Cover } from './og-covers';
 
 const PINK = '#f472b6';
@@ -150,17 +151,21 @@ function svg(c: Cover): string {
 }
 
 const fontFiles = [
-  'fonts/Inter-ExtraBold.ttf', // Inter 800: title + wordmark
-  'fonts/Inter-Regular.ttf', // Inter 400: sub copy
-  'fonts/IBMPlexMono-SemiBold.ttf', // Plex 600: eyebrow, stats, url
+  join(import.meta.dir, 'fonts/Inter-ExtraBold.ttf'), // Inter 800: title + wordmark
+  join(import.meta.dir, 'fonts/Inter-Regular.ttf'), // Inter 400: sub copy
+  join(import.meta.dir, 'fonts/IBMPlexMono-SemiBold.ttf'), // Plex 600: eyebrow, stats, url
 ];
+for (const fontFile of fontFiles) {
+  if (!existsSync(fontFile)) throw new Error(`Missing OG font file: ${fontFile}`);
+}
 
-mkdirSync('out/og', { recursive: true });
+const outDir = join(import.meta.dir, 'out');
+mkdirSync(join(outDir, 'og'), { recursive: true });
 for (const c of covers) {
   const r = new Resvg(svg(c), {
     fitTo: { mode: 'width', value: 2400 },
     font: { fontFiles, loadSystemFonts: false, defaultFontFamily: 'Inter' },
   });
-  writeFileSync(`out/${c.file}.png`, r.render().asPng());
+  writeFileSync(join(outDir, `${c.file}.png`), r.render().asPng());
   console.log('ok', c.file);
 }

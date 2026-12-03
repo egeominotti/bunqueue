@@ -8,7 +8,7 @@
 > `forEachRunner.ts`, `mapRunner.ts`,
 > `subWorkflowRunner.ts`, `waitFor.ts` and `workflowDecisions.ts`; durability is
 > split across `storeBackend*.ts`, `store*.ts` (SQLite), `postgres*.ts`
-> (PostgreSQL 16–19 multi-pod store, leases, signals, orphan/wait sweepers, and
+> (PostgreSQL 17–19 multi-pod store, leases, signals, orphan/wait sweepers, and
 > maintenance), `definitionGuard.ts` and `workflowDefinition.ts`;
 > rollback is split across `compensator.ts`, `compensation*.ts`,
 > `compensationClaim.ts`, `unwindPlan.ts` and `rollbackControl.ts`.
@@ -57,7 +57,7 @@ External / runtime:
   one file. In TCP mode `dataPath` is client-local workflow state and the broker owns
   a different persistence file.
 - `bun` (`SQL`): `PostgresWorkflowStore` (`postgresStore.ts`) connects directly to
-  PostgreSQL 16–19 when `EngineOptions.postgres` is set, initializing the
+  PostgreSQL 17–19 when `EngineOptions.postgres` is set, initializing the
   `bunqueue_workflow_*` schema under an advisory transaction lock (`postgresSchema.ts`)
   and coordinating multi-pod execution leases, signals, wait expiries, and maintenance.
 - `msgpackr` (`Packr`/`Unpackr`, `structuredClone: true`): serializes

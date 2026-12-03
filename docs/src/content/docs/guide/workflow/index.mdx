@@ -1,6 +1,6 @@
 ---
 title: "Workflow Engine for Bun: Durable Multi-Step Orchestration"
-description: "Durable workflow engine for Bun on SQLite WAL or PostgreSQL 16-19: automatic saga rollback, durable sleep, human approval gates, multi-pod lease fencing, and rolling deployments."
+description: "Durable workflow engine for Bun on SQLite WAL or PostgreSQL 17-19: automatic saga rollback, durable sleep, human approval gates, multi-pod lease fencing, and rolling deployments."
 head:
   - tag: meta
     attrs:
@@ -19,7 +19,7 @@ import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · workflow engine · production-ready</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Durable multi-step workflows, <em>with a rollback plan.</em></h1>
-  <p class="bq-hero-sub">Reserve stock, charge the card, pause for a day or a human decision, and undo earlier effects in reverse order if a later step fails. Run embedded in a single Bun process on SQLite WAL, or scale active-active across Kubernetes pods on PostgreSQL 16-19.</p>
+  <p class="bq-hero-sub">Reserve stock, charge the card, pause for a day or a human decision, and undo earlier effects in reverse order if a later step fails. Run embedded in a single Bun process on SQLite WAL, or scale active-active across Kubernetes pods on PostgreSQL 17-19.</p>
 </div>
 
 <TldrCard
@@ -28,14 +28,14 @@ import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
     'Crash survival: every step, branch choice, loop turn, and timer is persisted before moving on, so restarts resume instead of repeating work.',
     'Automatic saga rollback: pair any side-effecting step with a compensate handler; failures unwind earlier steps in deterministic reverse start order.',
     'Zero-slot waits: durable .sleep(), .sleepUntil(), and .waitFor() approval gates park runs in storage for hours or weeks without holding workers.',
-    'Scales with your topology: start embedded on one SQLite WAL file and switch to multi-pod PostgreSQL 16-19 without changing workflow code.',
+    'Scales with your topology: start embedded on one SQLite WAL file and switch to multi-pod PostgreSQL 17-19 without changing workflow code.',
   ]}
 />
 
 <ArchDiagram
   eyebrow="Architecture"
   title="How a bunqueue workflow runs"
-  caption="Your Bun services execute step and compensation handlers in-process, bunqueue's step queue delivers each node reliably, and SQLite WAL or PostgreSQL 16-19 stores the durable journal."
+  caption="Your Bun services execute step and compensation handlers in-process, bunqueue's step queue delivers each node reliably, and SQLite WAL or PostgreSQL 17-19 stores the durable journal."
   direction="row"
   connectors={['enqueue / pull', 'commit & lease']}
   zones={[
@@ -63,7 +63,7 @@ import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
       tone: 'emerald',
       nodes: [
         { title: 'SQLite WAL', sub: 'Single Bun process via dataPath', badge: 'embedded', tone: 'emerald' },
-        { title: 'PostgreSQL 16-19', sub: 'Multi-pod leases, watchdogs & sweepers', badge: 'multi-pod', tone: 'emerald' },
+        { title: 'PostgreSQL 17-19', sub: 'Multi-pod leases, watchdogs & sweepers', badge: 'multi-pod', tone: 'emerald' },
       ],
     },
   ]}
@@ -84,7 +84,7 @@ Write a multi-step checkout, tenant provisioning pipeline, or long-running AI ag
 
 `bunqueue/workflow` solves all four with one TypeScript API and zero external orchestration control plane:
 
-- **Crash survival from laptop to Kubernetes**: run embedded on a single SQLite WAL file (`dataPath`) or scale active-active across pods on PostgreSQL 16-19 (`postgres` + TCP `connection`) with zero-downtime rolling deploys via `{ legacy: true }`.
+- **Crash survival from laptop to Kubernetes**: run embedded on a single SQLite WAL file (`dataPath`) or scale active-active across pods on PostgreSQL 17-19 (`postgres` + TCP `connection`) with zero-downtime rolling deploys via `{ legacy: true }`.
 - **Automatic saga rollback**: every side-effecting step pairs with a `compensate` handler, runs in deterministic reverse start order across steps, loops, parallel blocks, and nested child sagas, respects `.pivot()` commit barriers, and parks failed reversals in `compensation-stuck`.
 - **Multi-pod safety and self-healing**: PostgreSQL leases auto-renew with token fencing and a local expiry watchdog that aborts `ctx.signal` during silent network blackholes, while background sweepers wake due timers and reclaim orphaned executions automatically.
 - **Human approvals and operational controls**: zero-slot `.waitFor()` gates, caller `idempotencyKey` deduplication, `waitForCompletion()`, cooperative `cancel()`, `NonRetryableError`, retention archiving, `getHealth()`, and MCP workflow inspection/approval tools.
@@ -128,7 +128,7 @@ const handle = await engine.start(
 const final = await engine.waitForCompletion(handle.id);
 ```
 
-Your `Workflow` definition stays identical across deployments. See [Quick Start](/guide/workflow/quickstart/) for a complete runnable script and [Durability & Idempotency](/guide/workflow/durability/#multi-pod-postgresql-16-19-architecture) for the multi-pod PostgreSQL `Engine` configuration.
+Your `Workflow` definition stays identical across deployments. See [Quick Start](/guide/workflow/quickstart/) for a complete runnable script and [Durability & Idempotency](/guide/workflow/durability/#multi-pod-postgresql-17-19-architecture) for the multi-pod PostgreSQL `Engine` configuration.
 
 ## Workflow Engine vs. FlowProducer
 
@@ -164,7 +164,7 @@ Need independent background jobs? Use [Queue](/guide/queue/) + [Worker](/guide/w
 
 Before deploying a workflow service to production, wire these five controls from the start:
 
-1. **Always use durable storage**: pass `dataPath` (SQLite WAL) or `postgres` (PostgreSQL 16-19). Omitting both creates an in-memory store for tests.
+1. **Always use durable storage**: pass `dataPath` (SQLite WAL) or `postgres` (PostgreSQL 17-19). Omitting both creates an in-memory store for tests.
 2. **Start with `autoStart: false` and `await engine.ready()`**: register every workflow (including `{ legacy: true }` revisions during rolling deploys) before pulling the first job. Call `await engine.recover()` on startup in SQLite mode.
 3. **Pass `ctx.idempotencyKey` and `ctx.signal` to external calls**: the engine guarantees at-least-once step execution. Forward `ctx.idempotencyKey` for provider deduplication and `ctx.signal` for cooperative cancellation on timeout, `cancel()`, or lease loss.
 4. **Configure retention and health probes**: enable `EngineOptions.retention` so terminal history stays bounded, and wire `engine.getHealth()` to your `/readyz` and `/healthz` endpoints.

@@ -143,7 +143,7 @@ const queue = new Queue('emails', storage);
 const worker = new Worker('emails', handler, storage);
 ```
 
-In server mode, configure persistence once on the broker (`bunqueue start --data-path ./data/bunqueue.db`, or `BUNQUEUE_POSTGRES_URL` for [PostgreSQL 16-19 multi-broker](/guide/databases/)); clients need no change. On shutdown, call `await worker.close()` (plus `shutdownManager()` in embedded Bun mode) so in-flight jobs finish and SQLite flushes cleanly.
+In server mode, configure persistence once on the broker (`bunqueue start --data-path ./data/bunqueue.db`, or `BUNQUEUE_POSTGRES_URL` for [PostgreSQL 17-19 multi-broker](/guide/databases/)); clients need no change. On shutdown, call `await worker.close()` (plus `shutdownManager()` in embedded Bun mode) so in-flight jobs finish and SQLite flushes cleanly.
 
 <GuideEpisode number={1} />
 
@@ -200,7 +200,7 @@ In server mode, configure persistence once on the broker (`bunqueue start --data
     {
       badge: 'Production',
       title: 'Deployment & Scaling',
-      summary: 'Docker, systemd, native TLS, S3 backups, and PostgreSQL 16-19 multi-broker clusters.',
+      summary: 'Docker, systemd, native TLS, S3 backups, and PostgreSQL 17-19 multi-broker clusters.',
       bestFor: 'Shipping bunqueue to production',
       href: '/guide/deployment/',
       cta: 'Deploy to production',

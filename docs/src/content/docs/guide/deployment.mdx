@@ -1,6 +1,6 @@
 ---
-title: 'Deploy bunqueue: SQLite or PostgreSQL 16-19'
-description: 'Choose embedded SQLite, single-broker SQLite, or a PostgreSQL 16-19 multi-broker topology, with ready-to-run Docker, Kubernetes, systemd, and PM2 configs.'
+title: 'Deploy bunqueue: SQLite or PostgreSQL 17-19'
+description: 'Choose embedded SQLite, single-broker SQLite, or a PostgreSQL 17-19 multi-broker topology, with ready-to-run Docker, Kubernetes, systemd, and PM2 configs.'
 head:
   - tag: meta
     attrs:
@@ -23,7 +23,7 @@ import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
   items={[
     'Start with embedded SQLite if one Bun app owns both producers and workers on one host.',
     'Move to a single SQLite server when APIs, workers, or polyglot SDKs run in separate processes.',
-    'Opt into PostgreSQL 16-19 (19.0 recommended) when you need multiple active brokers sharing one authoritative queue.',
+    'Opt into PostgreSQL 17-19 (19.0 recommended) when you need multiple active brokers sharing one authoritative queue.',
     'Pin container tags (egeominotti/bunqueue:2.9.25), set AUTH_TOKENS, and configure backups before go-live.',
   ]}
 />
@@ -51,7 +51,7 @@ import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
     },
     {
       badge: 'Multi-Broker',
-      title: 'PostgreSQL 16-19 Fleet',
+      title: 'PostgreSQL 17-19 Fleet',
       summary: 'Two or more stateless brokers coordinate claims, leases, limits, and crons in PostgreSQL.',
       bestFor: 'High-availability Kubernetes clusters and horizontal broker failover.',
       avoidWhen: 'One SQLite broker already clears your throughput and RTO budget.',
@@ -65,7 +65,7 @@ import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
 <ArchDiagram
   eyebrow="deployment topology"
   title="Producers and workers talk the same TCP/HTTP wire protocol in every server mode"
-  caption="Swap one SQLite broker for a PostgreSQL 16-19 broker fleet without rewriting producer or worker code."
+  caption="Swap one SQLite broker for a PostgreSQL 17-19 broker fleet without rewriting producer or worker code."
   connectors={['TCP :6789 / HTTP :6790', 'Authoritative store']}
   zones={[
     {
@@ -93,7 +93,7 @@ import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
       tone: 'emerald',
       nodes: [
         { title: 'SQLite WAL + S3', badge: '1 broker', sub: 'Mounted volume + scheduled S3 snapshots', tone: 'emerald' },
-        { title: 'PostgreSQL 16-19', badge: 'N brokers', sub: 'SKIP LOCKED leases + provider PITR', tone: 'indigo' },
+        { title: 'PostgreSQL 17-19', badge: 'N brokers', sub: 'SKIP LOCKED leases + provider PITR', tone: 'indigo' },
       ],
     },
   ]}
@@ -188,7 +188,7 @@ POSTGRES_PASSWORD='replace-me' \
   </TabItem>
   <TabItem label="Kubernetes">
 
-Use a managed PostgreSQL 16-19 service (or operator) with automated PITR and failover. Leave `BUNQUEUE_BROKER_ID` unset so each container start generates a fresh `<pod>:<pid>:<uuid>` broker identity (preventing a 30-second lockout if Kubernetes restarts a crashed container in the same Pod), clear the container's default `DATA_PATH`, and wait for PostgreSQL via an init container before starting.
+Use a managed PostgreSQL 17-19 service (or operator) with automated PITR and failover. Leave `BUNQUEUE_BROKER_ID` unset so each container start generates a fresh `<pod>:<pid>:<uuid>` broker identity (preventing a 30-second lockout if Kubernetes restarts a crashed container in the same Pod), clear the container's default `DATA_PATH`, and wait for PostgreSQL via an init container before starting.
 
 ```yaml
 apiVersion: v1
@@ -365,7 +365,7 @@ pm2 start ecosystem.config.js && pm2 save && pm2 startup
 
 ## Where to go next
 
-- [Storage Backends](/guide/databases/): SQLite WAL tuning, PostgreSQL 16-19 failover timing, and schema upgrade steps
+- [Storage Backends](/guide/databases/): SQLite WAL tuning, PostgreSQL 17-19 failover timing, and schema upgrade steps
 - [Production Readiness](/guide/production/): crash guarantees, durability modes, and go-live checklist
 - [Configuration File](/guide/configuration/) and [Environment Variables](/guide/env-vars/): complete server configuration reference
 - [Monitoring](/guide/monitoring/) and [S3 Backup](/guide/backup/): health probes, Prometheus alerting, and restore drills

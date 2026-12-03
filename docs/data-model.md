@@ -1496,7 +1496,7 @@ See [Persistence](./features/persistence.md).
 
 ---
 
-## PostgreSQL 16–19 Schema
+## PostgreSQL 17–19 Schema
 
 Source: `src/infrastructure/persistence/postgres/schema.ts`. This normalized
 schema belongs to the optional server-only multi-broker engine. It is separate
@@ -1505,10 +1505,10 @@ SQLite file. Every tenant-visible primary/unique key includes `namespace`, whose
 default is `default`; all brokers intended to share work must use the same
 namespace.
 
-CI validates this schema on PostgreSQL 16, 17, 18.6, and the pinned/recommended
-19.0 release. PostgreSQL 15 is no longer tested; the minimum supported version
-is 16. The bunqueue schema version below is independent from the PostgreSQL
-server major.
+CI validates this schema on PostgreSQL 17, 18.6, and the pinned/recommended
+19.0 release. PostgreSQL 15 and 16 are no longer tested; the minimum supported
+version is 17. The bunqueue schema version below is independent from the
+PostgreSQL server major.
 
 Schema initialization runs inside a transaction guarded by a domain-separated
 64-bit `hashtextextended` advisory key. The current
@@ -1809,7 +1809,7 @@ columns. A same-name weaker index is rebuilt transactionally. Existing duplicate
 live keys make initialization fail and roll back without deleting or merging
 rows, preserving a fail-closed operator recovery boundary.
 
-See [PostgreSQL 16–19 Multi-Broker Persistence](./features/postgres-multibroker.md)
+See [PostgreSQL 17–19 Multi-Broker Persistence](./features/postgres-multibroker.md)
 for transaction boundaries, lease fencing, recovery, runtime configuration, and
 the dedicated PostgreSQL validation suite.
 
@@ -2028,7 +2028,7 @@ acceptance is first-writer-wins, and payload insertion plus the
 ### Workflow PostgreSQL tables
 
 When `EngineOptions.postgres` is configured, `PostgresWorkflowStore`
-(`src/client/workflow/postgresStore.ts`) initializes three PostgreSQL 16–19
+(`src/client/workflow/postgresStore.ts`) initializes three PostgreSQL 17–19
 tables under a transaction-scoped advisory lock
 (`bunqueue:workflow:6:schema`, produced by `postgresAdvisoryLockName('workflow', 'schema')`)
 in `src/client/workflow/postgresSchema.ts`:

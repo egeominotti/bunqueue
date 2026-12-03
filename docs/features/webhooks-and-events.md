@@ -33,7 +33,7 @@ metrics.
 - Persistence: webhooks and job logs are in-memory only in the memory/SQLite
   engine. PostgreSQL mode persists job logs and lifecycle events, but webhook
   definitions/delivery remain process-local. See [Persistence](./persistence.md)
-  and [PostgreSQL 16–18 Multi-Broker Persistence](./postgres-multibroker.md).
+  and [PostgreSQL 17–19 Multi-Broker Persistence](./postgres-multibroker.md).
 - Memory/SQLite disconnect release: `clientTracking` immediately releases eligible deliveries
   still owned by the disconnecting client under shard/processing locks, persisting
   the uncharged requeue. Renewed leases stay active to protect pooled workers;
@@ -385,7 +385,7 @@ Options (not env): `WebhookManager({ validateUrls })` defaults ON, wired from `c
 - [Background Tasks](./background-tasks.md): stall detector that completes `clientTracking`'s force-release recovery.
 - [Concurrency & Locking](./concurrency-and-locking.md): the shard→processing lock order used by `releaseClientJobs`.
 - [Rate Limiting & Concurrency Control](./rate-limiting-and-concurrency.md): the resources released on disconnect.
-- [PostgreSQL 16–18 Multi-Broker Persistence](./postgres-multibroker.md): durable
+- [PostgreSQL 17–19 Multi-Broker Persistence](./postgres-multibroker.md): durable
   events/logs and cross-broker lease release/fencing.
 - [bunqueue Cloud Dashboard Integration](./cloud-integration.md): consumer of `setDashboardEmit` events.
 - [architecture](../architecture.md) · [data-model](../data-model.md)

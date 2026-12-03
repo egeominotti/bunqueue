@@ -1,6 +1,6 @@
 ---
 title: 'Architecture: SQLite and PostgreSQL Queue Engines for Bun'
-description: 'Architecture overview of bunqueue: the sharded memory/SQLite engine, PostgreSQL 16-19 multi-broker manager, TCP protocol, and scheduling internals.'
+description: 'Architecture overview of bunqueue: the sharded memory/SQLite engine, PostgreSQL 17-19 multi-broker manager, TCP protocol, and scheduling internals.'
 head:
   - tag: meta
     attrs:
@@ -13,7 +13,7 @@ import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">architecture · overview</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Inside the bunqueue <em>architecture.</em></h1>
-  <p class="bq-hero-sub">One wire protocol and client SDK backed by two execution engines: a synchronous sharded memory/SQLite engine for single-node speed, and a transactional PostgreSQL 16-19 engine for multi-broker deployments.</p>
+  <p class="bq-hero-sub">One wire protocol and client SDK backed by two execution engines: a synchronous sharded memory/SQLite engine for single-node speed, and a transactional PostgreSQL 17-19 engine for multi-broker deployments.</p>
 </div>
 
 ## System Architecture
@@ -60,18 +60,18 @@ import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
       tone: 'amber',
       nodes: [
         { title: 'SQLite WAL + WriteBuffer', sub: '100-job / 10ms batches + S3 backups', tone: 'amber' },
-        { title: 'PostgreSQL 16-19 Tables', sub: 'Authoritative leases, outbox, LISTEN/NOTIFY', tone: 'emerald' },
+        { title: 'PostgreSQL 17-19 Tables', sub: 'Authoritative leases, outbox, LISTEN/NOTIFY', tone: 'emerald' },
         { title: 'Background Schedulers', sub: 'Cron, stall check, DLQ, cleanup, deps', tone: 'neutral' },
       ],
     },
   ]}
 />
 
-## SQLite / Memory vs PostgreSQL 16-19
+## SQLite / Memory vs PostgreSQL 17-19
 
 Every client API, TCP command, HTTP endpoint, and job state works identically on both engines. The difference lies in where authoritative queue state and coordination live:
 
-| Aspect | Memory / SQLite (`QueueManager`) | PostgreSQL 16-19 (`PostgresQueueManager`) |
+| Aspect | Memory / SQLite (`QueueManager`) | PostgreSQL 17-19 (`PostgresQueueManager`) |
 | --- | --- | --- |
 | **Deployment model** | Embedded in-process or single standalone broker | One or many stateless brokers sharing a PostgreSQL database |
 | **Authoritative state** | In-memory CPU-scaled shards (`N <= 64`) backed by SQLite WAL | PostgreSQL tables, indexes, and transactional locks |
@@ -128,6 +128,6 @@ Locks are always acquired in strict order and released in `finally` blocks, with
 
 :::tip[Related]
 - [Client SDK Architecture](/architecture/client-sdk/) for client pooling and batching.
-- [Storage Backends](/guide/databases/) for PostgreSQL 16-19 multi-broker configuration.
+- [Storage Backends](/guide/databases/) for PostgreSQL 17-19 multi-broker configuration.
 - [Engineering Benchmarks](/guide/benchmarks/) for measured throughput distributions.
 :::

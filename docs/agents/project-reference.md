@@ -13,7 +13,7 @@ Client APIs (Simple Mode, Workflow Engine, Client SDK, job and worker options) a
 [client-reference.md](./client-reference.md); debug endpoints and profiling in
 [debugging.md](./debugging.md); publishing and release posts in [release.md](./release.md).
 
-High-performance job queue server for Bun. Memory or SQLite persistence, optional PostgreSQL 16-18 multi-broker persistence, cron jobs, priorities, job groups, DLQ, workflows, MCP server, and S3 backups.
+High-performance job queue server for Bun. Memory or SQLite persistence, optional PostgreSQL 17-19 multi-broker persistence, cron jobs, priorities, job groups, DLQ, workflows, MCP server, and S3 backups.
 
 ## Architecture Flow
 
@@ -59,7 +59,7 @@ High-performance job queue server for Bun. Memory or SQLite persistence, optiona
 │   │  │ WriteBuffer │───►│ SQLite   │◄───│ Recovery /  │        │           │
 │   │  │ (10ms batch)│    │ WAL Mode │    │ SQL queries │        │           │
 │   │  └─────────────┘    └──────────┘    └─────────────┘        │           │
-│   │     Persistence (or PostgreSQL 16-18 multi-broker mode)    │           │
+│   │     Persistence (or PostgreSQL 17-19 multi-broker mode)    │           │
 │   └─────────────────────────────────────────────────────────────┘           │
 │                                                                             │
 │   ┌───────────────────────────────────────────────────────────┐             │

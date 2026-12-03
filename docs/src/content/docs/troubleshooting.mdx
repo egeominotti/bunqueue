@@ -83,7 +83,7 @@ Embedded mode runs in memory unless `dataPath` or `BUNQUEUE_DATA_PATH` is set **
 
 ### "SQLITE_BUSY: database is locked"
 
-Two processes are accessing the same SQLite file. Check with `lsof ./data/queue.db` and stop stale processes (`pkill -f bunqueue`). Run exactly one process per SQLite file, or switch to [server mode](/guide/server/) (or [PostgreSQL 16-19](/guide/databases/) for multiple brokers).
+Two processes are accessing the same SQLite file. Check with `lsof ./data/queue.db` and stop stale processes (`pkill -f bunqueue`). Run exactly one process per SQLite file, or switch to [server mode](/guide/server/) (or [PostgreSQL 17-19](/guide/databases/) for multiple brokers).
 
 ### "SQLITE_CORRUPT" or growing database file
 

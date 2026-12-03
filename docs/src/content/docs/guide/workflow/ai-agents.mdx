@@ -26,7 +26,7 @@ import StateDiagram from '@components/diagrams/StateDiagram.astro';
   title="In 30 seconds"
   items={[
     'Define Vercel AI SDK tools without execute so the model returns intent and bunqueue owns every durable side effect.',
-    'Each turn and tool call is journaled to SQLite WAL or PostgreSQL 16-19: a crash at turn 7 resumes at turn 7 instead of re-paying for turns 1-6.',
+    'Each turn and tool call is journaled to SQLite WAL or PostgreSQL 17-19: a crash at turn 7 resumes at turn 7 instead of re-paying for turns 1-6.',
     'Every tool the model chose rolls back in reverse start order if a later step fails or a human rejects the action.',
     'Using Claude Agent SDK, OpenAI Agents SDK, Mastra, or LangGraph? Jump to Agent SDK Integrations (/guide/workflow/agent-sdks/).',
   ]}
@@ -318,6 +318,6 @@ ANTHROPIC_API_KEY=... bun scripts/ai-sdk/saga-live-e2e.ts
 bunqueue gives you durable execution with **no external orchestration cluster or control plane to operate**:
 
 - **Single-process SQLite WAL**: call `await engine.recover()` on startup to resume interrupted runs and re-arm timers inside your own Bun process.
-- **Multi-pod PostgreSQL 16-19**: `PostgresRecoverySweeper` and `PostgresWaitSweeper` autonomously reclaim expired-lease runs, resume interrupted compensations, and fire due timers across Kubernetes replicas with token-fenced leases and blackhole watchdogs.
+- **Multi-pod PostgreSQL 17-19**: `PostgresRecoverySweeper` and `PostgresWaitSweeper` autonomously reclaim expired-lease runs, resume interrupted compensations, and fire due timers across Kubernetes replicas with token-fenced leases and blackhole watchdogs.
 
 Control-flow choices and completed inner step records are journaled in both modes, so loops resume at the interrupted iteration, branches keep their selected path, and completed parallel siblings short-circuit. Reach for Temporal only if you need multi-region geo-replicated workflows across heterogeneous non-Bun runtimes.

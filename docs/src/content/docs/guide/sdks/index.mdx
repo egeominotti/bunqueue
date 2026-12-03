@@ -59,7 +59,7 @@ import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
       tone: 'emerald',
       nodes: [
         { title: 'SQLite WAL', badge: '1 broker', sub: 'Single durable file + S3 backup', tone: 'emerald' },
-        { title: 'PostgreSQL 16-19', badge: 'N brokers', sub: 'Multi-broker SKIP LOCKED fleet', tone: 'indigo' },
+        { title: 'PostgreSQL 17-19', badge: 'N brokers', sub: 'Multi-broker SKIP LOCKED fleet', tone: 'indigo' },
       ],
     },
   ]}
@@ -80,7 +80,7 @@ import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
 
 ## Start the server
 
-SDK clients never touch SQLite or PostgreSQL directly. Start one broker (or a PostgreSQL 16-19 fleet) first:
+SDK clients never touch SQLite or PostgreSQL directly. Start one broker (or a PostgreSQL 17-19 fleet) first:
 
 ```bash
 # Quick local broker with SQLite persistence

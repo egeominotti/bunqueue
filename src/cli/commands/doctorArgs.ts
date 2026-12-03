@@ -94,7 +94,7 @@ Options:
   --deep              Run all deep checks (TCP+TLS+Auth+Ping, host limits, auto-detected SQLite/PG/systemd)
   --tcp               Verify TCP/TLS connectivity, Auth, Hello, and Ping latency
   --sqlite <path>     Inspect SQLite file permissions, WAL journal mode, quick_check, and disk headroom
-  --pg <url>          Verify PostgreSQL connectivity, version (>=16), and bunqueue schema/indexes
+  --pg <url>          Verify PostgreSQL connectivity, version (>=17), and bunqueue schema/indexes
   --systemd           Audit bunqueue.service status, /etc/bunqueue/bunqueue.env permissions, and /var/lib/bunqueue
   --http-port <port>  Override HTTP health port (default: TCP port + 1)
 

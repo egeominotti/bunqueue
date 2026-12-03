@@ -20,6 +20,19 @@ head:
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **PostgreSQL 16 is no longer tested or supported; the supported range is now PostgreSQL 17-19**:
+  The `16.x` (`postgres:16-alpine`) leg has been removed from the CI compatibility
+  matrix (`.github/workflows/ci.yml`, job `test-postgres`), leaving PostgreSQL 17.x,
+  18.6, and 19.0 (19.0 recommended); `quality-gate` continues to require the full
+  matrix. `bun run bench:postgres:versions` (`bench/postgres-versions/config.ts`)
+  now defaults to majors 17, 18, and 19, and `bunqueue doctor --pg` now checks for
+  PostgreSQL `>=17` (warning below 17). Nothing in the broker runtime reads the
+  server major version or rejects PostgreSQL 16, so existing PostgreSQL 16
+  deployments keep running without CI coverage; upgrade to PostgreSQL 17, 18, or
+  19.
+
 ### Bug fixes
 
 - **PostgreSQL durationless heartbeats preserve the job's active lease span**:

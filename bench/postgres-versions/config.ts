@@ -25,7 +25,9 @@ function postgresMemory(name: string, fallback: string): string {
   return value;
 }
 
-export const versions = integerList('BUNQUEUE_PG_BENCH_VERSIONS', [16, 17, 18]);
+export const DEFAULT_POSTGRES_BENCH_VERSIONS = [17, 18, 19] as const;
+
+export const versions = integerList('BUNQUEUE_PG_BENCH_VERSIONS', DEFAULT_POSTGRES_BENCH_VERSIONS);
 export const brokerCounts = integerList('BUNQUEUE_PG_BENCH_BROKERS', [1, 2, 4]);
 export const jobs = positiveInteger('BUNQUEUE_PG_BENCH_JOBS', 10_000);
 export const batchSize = positiveInteger('BUNQUEUE_PG_BENCH_BATCH_SIZE', 100);

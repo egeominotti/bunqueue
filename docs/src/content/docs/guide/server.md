@@ -1,6 +1,6 @@
 ---
 title: 'Server Mode: SQLite or PostgreSQL over TCP & HTTP'
-description: 'Run bunqueue as a standalone SQLite broker or a PostgreSQL 16-19 multi-broker fleet with TCP and HTTP APIs, token auth, Docker, and graceful shutdown.'
+description: 'Run bunqueue as a standalone SQLite broker or a PostgreSQL 17-19 multi-broker fleet with TCP and HTTP APIs, token auth, Docker, and graceful shutdown.'
 head:
   - tag: meta
     attrs:
@@ -30,14 +30,14 @@ bunqueue start \
   --http-port 6790 \
   --data-path ./data/queue.db
 
-# PostgreSQL 16-19 multi-broker (unique BUNQUEUE_BROKER_ID per process)
+# PostgreSQL 17-19 multi-broker (unique BUNQUEUE_BROKER_ID per process)
 BUNQUEUE_POSTGRES_URL='postgres://bunqueue:secret@postgres:5432/bunqueue' \
 BUNQUEUE_POSTGRES_NAMESPACE=production \
 BUNQUEUE_BROKER_ID=broker-a \
 bunqueue start
 ```
 
-Always configure durable storage in production: pass `--data-path` for one-file SQLite WAL persistence, or set `BUNQUEUE_POSTGRES_URL` for multi-broker PostgreSQL 16-19 (PostgreSQL 19.0 is recommended). Without either, jobs live only in memory and are lost on restart. See [Storage Backends](/guide/databases/).
+Always configure durable storage in production: pass `--data-path` for one-file SQLite WAL persistence, or set `BUNQUEUE_POSTGRES_URL` for multi-broker PostgreSQL 17-19 (PostgreSQL 19.0 is recommended). Without either, jobs live only in memory and are lost on restart. See [Storage Backends](/guide/databases/).
 
 ## Common CLI flags
 
@@ -136,7 +136,7 @@ Set `BUNQUEUE_MODE=tcp`, `BUNQUEUE_HOST`, `BUNQUEUE_PORT`, and `BUNQUEUE_TOKEN` 
 
 :::tip[Next Steps]
 - [Deployment Guide](/guide/deployment/): Docker, Kubernetes, systemd, and PM2 recipes
-- [Storage Backends](/guide/databases/): SQLite WAL vs PostgreSQL 16-19 multi-broker
+- [Storage Backends](/guide/databases/): SQLite WAL vs PostgreSQL 17-19 multi-broker
 - [Production Readiness](/guide/production/): crash guarantees and go-live checklist
 - [Monitoring](/guide/monitoring/): health probes, Prometheus metrics, and `bunqueue top`
 :::

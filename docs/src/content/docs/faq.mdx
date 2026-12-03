@@ -1,6 +1,6 @@
 ---
 title: 'bunqueue FAQ: Bun Job Queue Questions Answered'
-description: 'Common questions about bunqueue answered: SQLite, PostgreSQL 16-19 multi-broker mode, embedded vs server, performance, retries, scaling, backups, and migration.'
+description: 'Common questions about bunqueue answered: SQLite, PostgreSQL 17-19 multi-broker mode, embedded vs server, performance, retries, scaling, backups, and migration.'
 head:
   - tag: meta
     attrs:
@@ -18,11 +18,11 @@ head:
 
 ### What is bunqueue?
 
-bunqueue is a free, MIT-licensed job queue powered by Bun: producers push JSON jobs onto named queues, and workers process them with retries, priorities, delays, cron schedules, and dead letter handling. It uses memory or one-file SQLite by default and offers an optional PostgreSQL 16-19 server backend for multi-broker fleets (19.0 recommended). Its API is compatible with BullMQ. Start with the [Quick Start](/guide/quickstart/).
+bunqueue is a free, MIT-licensed job queue powered by Bun: producers push JSON jobs onto named queues, and workers process them with retries, priorities, delays, cron schedules, and dead letter handling. It uses memory or one-file SQLite by default and offers an optional PostgreSQL 17-19 server backend for multi-broker fleets (19.0 recommended). Its API is compatible with BullMQ. Start with the [Quick Start](/guide/quickstart/).
 
 ### Why SQLite instead of Redis?
 
-For default single-node deployments, SQLite removes an entire external service to install, monitor, and patch. Backups are a single snapshot or built-in [S3 backup](/guide/backup/), and Bun's native SQLite bindings keep local reads and writes fast. When brokers themselves must scale horizontally, switch server storage to PostgreSQL 16-19 (19.0 recommended). See [bunqueue vs BullMQ](/guide/comparison/).
+For default single-node deployments, SQLite removes an entire external service to install, monitor, and patch. Backups are a single snapshot or built-in [S3 backup](/guide/backup/), and Bun's native SQLite bindings keep local reads and writes fast. When brokers themselves must scale horizontally, switch server storage to PostgreSQL 17-19 (19.0 recommended). See [bunqueue vs BullMQ](/guide/comparison/).
 
 ### Does it run on Node.js or other languages?
 
@@ -38,7 +38,7 @@ The package server and embedded runtime require Bun 1.4.0+ on macOS, Linux, or W
 
 ### What is the difference between embedded and server mode?
 
-Embedded mode (`{ embedded: true }`) runs the queue inside your Bun process with memory or one-file SQLite. Server mode runs `bunqueue start` as a standalone service and connects clients over TCP port `6789`. A server runs either one SQLite broker or multiple active brokers on PostgreSQL 16-19 (19.0 recommended). Never open the same SQLite file from two processes at once.
+Embedded mode (`{ embedded: true }`) runs the queue inside your Bun process with memory or one-file SQLite. Server mode runs `bunqueue start` as a standalone service and connects clients over TCP port `6789`. A server runs either one SQLite broker or multiple active brokers on PostgreSQL 17-19 (19.0 recommended). Never open the same SQLite file from two processes at once.
 
 ### Where is my data stored?
 
@@ -47,7 +47,7 @@ Nowhere unless you configure storage. Without `dataPath` or a PostgreSQL URL, jo
 ```bash
 BUNQUEUE_DATA_PATH=./data/production.db bunqueue start
 
-# Multi-broker PostgreSQL 16-19 (19.0 recommended)
+# Multi-broker PostgreSQL 17-19 (19.0 recommended)
 BUNQUEUE_STORAGE_DRIVER=postgres \
 BUNQUEUE_POSTGRES_URL='postgres://bunqueue:secret@postgres:5432/bunqueue' \
 BUNQUEUE_BROKER_ID=broker-a \
@@ -60,7 +60,7 @@ SQLite runs in WAL mode with a typical 10 ms write buffer for high throughput. F
 
 ### Can I use PostgreSQL or MySQL instead of SQLite?
 
-**PostgreSQL 16-19 is supported in standalone server mode** (19.0 recommended) so multiple active brokers can share one database and namespace. SQLite remains the default and the only persistent embedded backend. MySQL is not supported.
+**PostgreSQL 17-19 is supported in standalone server mode** (19.0 recommended) so multiple active brokers can share one database and namespace. SQLite remains the default and the only persistent embedded backend. MySQL is not supported.
 
 ### How do I back up and restore?
 
@@ -114,7 +114,7 @@ FIFO is the default at equal priority. Set higher `priority` values to jump ahea
 
 ### Can I run multiple workers and multiple brokers?
 
-Yes. Any number of worker processes can connect over TCP to a single SQLite broker. When you also need multiple active brokers for high availability, configure server mode with PostgreSQL 16-19 (19.0 recommended): brokers share authoritative rows, leases, limits, cron state, and events. Database HA, load balancing, and backups remain operator responsibilities. See [Deployment Guide](/guide/deployment/).
+Yes. Any number of worker processes can connect over TCP to a single SQLite broker. When you also need multiple active brokers for high availability, configure server mode with PostgreSQL 17-19 (19.0 recommended): brokers share authoritative rows, leases, limits, cron state, and events. Database HA, load balancing, and backups remain operator responsibilities. See [Deployment Guide](/guide/deployment/).
 
 ### Is bunqueue production-ready?
 

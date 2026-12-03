@@ -1,6 +1,6 @@
 ---
 title: 'bunqueue Environment Variables Reference'
-description: 'Organized reference for all bunqueue environment variables: essential settings, SQLite and PostgreSQL 16-19 storage, auth and TLS, S3 backups, monitoring, MCP, and tuning.'
+description: 'Organized reference for all bunqueue environment variables: essential settings, SQLite and PostgreSQL 17-19 storage, auth and TLS, S3 backups, monitoring, MCP, and tuning.'
 head:
   - tag: meta
     attrs:
@@ -27,7 +27,7 @@ head:
 | `HOST` | string | `0.0.0.0` | Network bind address (`127.0.0.1` for local-only) |
 | `BUNQUEUE_STORAGE_DRIVER` | string | inferred | `memory`, `sqlite`, or `postgres` |
 | `BUNQUEUE_DATA_PATH` | string | (in-memory) | SQLite database file path (aliases: `BQ_DATA_PATH` > `DATA_PATH` > `SQLITE_PATH`) |
-| `BUNQUEUE_POSTGRES_URL` | string | (none) | PostgreSQL 16-19 URL; selects `postgres` when no driver is set |
+| `BUNQUEUE_POSTGRES_URL` | string | (none) | PostgreSQL 17-19 URL; selects `postgres` when no driver is set |
 | `BUNQUEUE_POSTGRES_NAMESPACE` | string | `default` | Isolates bunqueue installations sharing one PostgreSQL database |
 | `BUNQUEUE_BROKER_ID` | string | generated | Stable unique identity for each active PostgreSQL broker |
 | `AUTH_TOKENS` | string | (none) | Comma-separated non-empty auth tokens for TCP and protected HTTP routes |
@@ -46,9 +46,9 @@ head:
 | `BUNQUEUE_REMOVED_RESULT_RETENTION_MS` | integer >= 0 | `60000` | In-memory result TTL for `removeOnComplete` jobs (`0` disables; also read in embedded mode) |
 | `BUNQUEUE_MAX_REMOVED_RESULTS` | integer >= 0 | `1000` | Max retained `removeOnComplete` results in memory (`0` disables; also read in embedded mode) |
 
-### PostgreSQL 16-19 multi-broker
+### PostgreSQL 17-19 multi-broker
 
-PostgreSQL cannot be combined with a SQLite data path. Validated on PostgreSQL 16, 17, 18.6, and 19.0 (19.0 recommended).
+PostgreSQL cannot be combined with a SQLite data path. Validated on PostgreSQL 17, 18.6, and 19.0 (19.0 recommended).
 
 | Variable | Type | Default | Description |
 | --- | --- | --- | --- |

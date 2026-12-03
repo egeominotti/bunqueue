@@ -1,6 +1,6 @@
 ---
 title: 'Core Concepts & Overview: How bunqueue Works'
-description: 'Understand bunqueue core concepts, deployment topologies (embedded, SQLite broker, PostgreSQL 16-19 multi-broker), interactive job lifecycle, and built-in features.'
+description: 'Understand bunqueue core concepts, deployment topologies (embedded, SQLite broker, PostgreSQL 17-19 multi-broker), interactive job lifecycle, and built-in features.'
 head:
   - tag: meta
     attrs:
@@ -24,7 +24,7 @@ import JobJourney from '@components/examples/JobJourney.astro';
   title="Mental model in 30 seconds"
   items={[
     'Producers push typed JSON jobs onto named Queues; Workers pull jobs with heartbeats, retries, and lease fencing.',
-    'Run embedded inside a Bun process (memory or SQLite), as one standalone SQLite broker, or as N active brokers sharing PostgreSQL 16-19 (19.0 recommended).',
+    'Run embedded inside a Bun process (memory or SQLite), as one standalone SQLite broker, or as N active brokers sharing PostgreSQL 17-19 (19.0 recommended).',
     'One MIT package includes priorities, delays, cron, DLQ, job groups, FlowProducer, Workflow Engine, and 79 primary MCP tools with no Redis required.',
   ]}
 />
@@ -47,7 +47,7 @@ Explore how producers, brokers, workers, and storage fit together across bunqueu
 | --- | --- | --- | --- |
 | **Embedded (Bun only)** | In-memory or one-file SQLite (`dataPath`) | Single process | Monoliths, CLI tools, scripts, single-node apps |
 | **Single-broker server** | In-memory or SQLite (`--data-path`) | 1 broker, N workers | Multi-service apps, polyglot teams, zero-Redis ops |
-| **Multi-broker server** | PostgreSQL 16-19 (19.0 recommended) | N active brokers, N workers | High-availability broker fleets with shared transactional state |
+| **Multi-broker server** | PostgreSQL 17-19 (19.0 recommended) | N active brokers, N workers | High-availability broker fleets with shared transactional state |
 
 See [Storage Backends](/guide/databases/) for durability guarantees, backup models, and sizing guidance.
 

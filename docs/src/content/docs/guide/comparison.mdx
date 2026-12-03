@@ -21,7 +21,7 @@ import MetricBars from '@components/diagrams/MetricBars.astro';
 <TldrCard
   title="Quick decision"
   items={[
-    'Pick bunqueue if you want embedded or single-broker SQLite with zero Redis, built-in DLQ/Workflows/MCP, or PostgreSQL 16-19 multi-broker persistence (19.0 recommended).',
+    'Pick bunqueue if you want embedded or single-broker SQLite with zero Redis, built-in DLQ/Workflows/MCP, or PostgreSQL 17-19 multi-broker persistence (19.0 recommended).',
     'Pick BullMQ if Redis or Redis Cluster is already your operational standard, you need high-rate durable disk drains today, or you cannot run a Bun broker.',
   ]}
 />
@@ -77,7 +77,7 @@ Measured on one AMD Ryzen 9 7950X3D bare-metal host with the broker pinned to tw
 | Job groups (priority/FIFO, limits, pause) | Built-in (MIT) | BullMQ Pro |
 | Native processor batches & `AbortSignal` | Built-in (MIT, TS clients) | BullMQ Pro |
 | Pro telemetry / NestJS module | No (native metrics, framework-neutral) | BullMQ Pro |
-| Persistence | Memory / SQLite; optional PostgreSQL 16-19 | Redis server |
+| Persistence | Memory / SQLite; optional PostgreSQL 17-19 | Redis server |
 | Horizontal broker scaling | PostgreSQL multi-broker mode | Redis Cluster |
 | Built-in S3 backups | SQLite mode | Manual |
 | Durable Workflow Engine & MCP server | Built-in (MIT) | No |

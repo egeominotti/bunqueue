@@ -1,6 +1,6 @@
 ---
-title: 'Storage: SQLite or PostgreSQL 16-19'
-description: 'Single source of truth for bunqueue storage: embedded/single-broker SQLite WAL tuning and retention, or PostgreSQL 16-19 multi-broker setup, failover timing, and schema upgrades.'
+title: 'Storage: SQLite or PostgreSQL 17-19'
+description: 'Single source of truth for bunqueue storage: embedded/single-broker SQLite WAL tuning and retention, or PostgreSQL 17-19 multi-broker setup, failover timing, and schema upgrades.'
 head:
   - tag: meta
     attrs:
@@ -18,20 +18,20 @@ import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
     One-file SQLite. PostgreSQL for <em>many brokers.</em>
   </h1>
   <p class="bq-hero-sub">
-    Keep zero-infrastructure SQLite WAL for embedded and single-broker workloads, or opt into PostgreSQL 16-19 when multiple brokers must share one authoritative queue.
+    Keep zero-infrastructure SQLite WAL for embedded and single-broker workloads, or opt into PostgreSQL 17-19 when multiple brokers must share one authoritative queue.
   </p>
 </div>
 
 <TldrCard
   items={[
     'Default storage is in-memory; pass a data path for zero-infra SQLite WAL persistence (single broker or embedded Bun).',
-    'PostgreSQL 16-19 (19.0 recommended) unlocks multi-broker standalone servers coordinated via SKIP LOCKED and database-clock leases.',
+    'PostgreSQL 17-19 (19.0 recommended) unlocks multi-broker standalone servers coordinated via SKIP LOCKED and database-clock leases.',
     'MySQL is not supported, and SQLite S3 snapshots apply only to SQLite (PostgreSQL uses database-native backups/PITR).',
     'Treat schema upgrades on both backends as one-way: back up first and never mix old and new broker binaries against one PostgreSQL namespace.',
   ]}
 />
 
-## SQLite WAL vs PostgreSQL 16-19
+## SQLite WAL vs PostgreSQL 17-19
 
 <DecisionGrid
   columns={2}
@@ -46,7 +46,7 @@ import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
     },
     {
       badge: 'Multi-Broker · Server Only',
-      title: 'PostgreSQL 16-19',
+      title: 'PostgreSQL 17-19',
       summary: 'Database-authoritative claims, leases, limits, groups, crons, and events across two or more stateless broker processes.',
       bestFor: 'Kubernetes deployments requiring broker failover and shared transactional state.',
       avoidWhen: 'You run embedded mode or want zero external database operations.',
@@ -86,9 +86,9 @@ SQLite migrations execute automatically on startup **before** TCP and HTTP ports
 
 Do not downgrade an in-place migrated database back to an older bunqueue binary. Roll forward, or restore your pre-upgrade backup alongside the older binary.
 
-## PostgreSQL 16-19 multi-broker mode
+## PostgreSQL 17-19 multi-broker mode
 
-PostgreSQL mode runs in **standalone server mode only** (embedded `Queue`/`Worker` always uses memory or SQLite). CI validates majors **16, 17, 18.6, and 19.0**; use **PostgreSQL 19.0** for new deployments. PostgreSQL 15 is no longer tested or supported.
+PostgreSQL mode runs in **standalone server mode only** (embedded `Queue`/`Worker` always uses memory or SQLite). CI validates majors **17, 18.6, and 19.0**; use **PostgreSQL 19.0** for new deployments. PostgreSQL 15 and 16 are no longer tested or supported.
 
 ### Quick setup
 
@@ -158,7 +158,7 @@ A job's own lease is still set by the worker's `lockDuration` and renewed by hea
 - **Admission backpressure:** Each broker allows up to `16` active and `128` queued PostgreSQL operations by default before failing fast so memory stays bounded during database outages.
 - **SQL deadlines:** Default `statementTimeoutMs` (`30000`), `lockTimeoutMs` (`5000`), and `idleTransactionTimeoutMs` (`30000`) apply per pooled connection (valid range `1` to `2147483647` ms). Schema migrations honor `lockTimeoutMs` so busy rollouts fail cleanly instead of hanging indefinitely.
 
-### PostgreSQL 16-19 performance settings
+### PostgreSQL 17-19 performance settings
 
 bunqueue does not alter server-wide PostgreSQL settings. Because queue workloads are dominated by cached B-tree lookups, WAL writes, and short row locks rather than cold sequential scans:
 
@@ -187,11 +187,11 @@ If your app containers run on ephemeral filesystems, choose one of three pattern
 
 1. **Mount a persistent volume (simplest):** Attach a Fly Volume, Railway Volume, Render Persistent Disk, Docker named volume, or Kubernetes PVC to the SQLite data directory.
 2. **Store-and-forward edge spool:** On hosts with a persistent local volume but unreliable uplink, run embedded SQLite locally and forward jobs with `local.forward({ to: { host: 'central.internal', port: 6789, tls: true } })`. See [IoT & Edge](/guide/iot-edge/).
-3. **Central server with stateless clients:** Host one SQLite server (or a PostgreSQL 16-19 fleet) on durable infrastructure and connect stateless producers and workers over TCP using any [official Client SDK](/guide/sdks/).
+3. **Central server with stateless clients:** Host one SQLite server (or a PostgreSQL 17-19 fleet) on durable infrastructure and connect stateless producers and workers over TCP using any [official Client SDK](/guide/sdks/).
 
 ## Guarantees and boundaries
 
-| Capability | Memory / SQLite | PostgreSQL 16-19 |
+| Capability | Memory / SQLite | PostgreSQL 17-19 |
 | --- | --- | --- |
 | Embedded mode | Yes | No |
 | Standalone server | Yes | Yes |

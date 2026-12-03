@@ -1,9 +1,15 @@
 import { expect, test } from 'bun:test';
+import { DEFAULT_POSTGRES_BENCH_VERSIONS } from '../bench/postgres-versions/config';
 import { postgresTestCommand, postgresTestProfiles } from '../scripts/test-postgres';
 
 interface QualityGateJob {
   needs?: string[];
   steps?: Array<{ env?: Record<string, string>; run?: string }>;
+  strategy?: {
+    matrix?: {
+      postgres?: Array<{ label: string; image: string; expected: string }>;
+    };
+  };
 }
 
 test('the CI quality gate requires every PostgreSQL compatibility job', async () => {
@@ -12,10 +18,17 @@ test('the CI quality gate requires every PostgreSQL compatibility job', async ()
   };
   const gate = workflow.jobs?.['quality-gate'];
   const step = gate?.steps?.[0];
+  const pgMatrix = workflow.jobs?.['test-postgres']?.strategy?.matrix?.postgres ?? [];
 
   expect(gate?.needs).toContain('test-postgres');
   expect(step?.env?.POSTGRES_RESULT).toBe('${{ needs.test-postgres.result }}');
   expect(step?.run).toContain('"$POSTGRES_RESULT"');
+  expect(pgMatrix).toEqual([
+    { label: '19.0', image: 'postgres:19.0-alpine', expected: '19.0' },
+    { label: '18.6', image: 'postgres:18.6-alpine', expected: '18.6' },
+    { label: '17.x', image: 'postgres:17-alpine', expected: '17' },
+  ]);
+  expect(DEFAULT_POSTGRES_BENCH_VERSIONS).toEqual([17, 18, 19]);
 });
 
 test('the dedicated PostgreSQL commands cannot pass by skipping an absent database', async () => {

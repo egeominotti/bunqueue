@@ -235,7 +235,7 @@ The homepage at `docs/src/content/docs/index.mdx` uses a full-width, theme-aware
 3. `HomeBento` (`HomeBentoDeploy`, `HomeBentoWorkflow`, `HomeBentoPolyglot`,
    `HomeBentoBench`; `home-v2-bento.css`, `home-v2-bento-bench.css`): asymmetric
    12-column grid with an interactive 4-mode deployment spectrum switcher
-   (`Memory`, `Embedded SQLite`, `Server + SQLite`, `Multi-Broker PG 16-19`), an
+   (`Memory`, `Embedded SQLite`, `Server + SQLite`, `Multi-Broker PG 17-19`), an
    interactive Workflow Engine Saga SVG (`Happy path` vs `Saga rollback`), the 8
    runtimes + 79-tool MCP server card (checked by
    `test/docs-mcp-tool-count.test.ts`), and measured in-memory BullMQ comparison

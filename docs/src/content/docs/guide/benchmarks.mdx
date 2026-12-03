@@ -74,7 +74,7 @@ import MetricBars from '@components/diagrams/MetricBars.astro';
 
 ## PostgreSQL multi-broker scaling
 
-Measured natively on Apple M1 Max (Bun 1.4.0, 7 measured runs per cell, 840,000 IDs completed exactly once with zero deadlocks or temp-file spills) across PostgreSQL 15.19, 16.15, 17.11, and 18.6. PostgreSQL 15 was part of that historical matrix; the minimum supported version today is **PostgreSQL 16-19** (19.0 recommended).
+Measured natively on Apple M1 Max (Bun 1.4.0, 7 measured runs per cell, 840,000 IDs completed exactly once with zero deadlocks or temp-file spills) across PostgreSQL 15.19, 16.15, 17.11, and 18.6. PostgreSQL 15 and 16 were part of that historical matrix; the minimum supported version today is **PostgreSQL 17-19** (19.0 recommended).
 
 <MetricBars
   eyebrow="postgresql multi-broker · apple m1 max · 16 consumers"

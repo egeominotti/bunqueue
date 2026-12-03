@@ -1401,9 +1401,9 @@ language jobs even when an earlier one failed or was cancelled. A root
 `quality-gate` similarly checks the public-API E2E job plus every other core,
 docs, SDK, and PostgreSQL compatibility result. `test-postgres` is both a
 declared `needs` dependency and an explicitly checked result, so a failed or
-cancelled PostgreSQL 18.6/17/16 matrix cannot leave the release DAG green.
-PostgreSQL 15 left the matrix: it is no longer tested, and 16 is the minimum
-supported version.
+cancelled PostgreSQL 19.0/18.6/17 matrix cannot leave the release DAG green.
+PostgreSQL 15 and 16 left the matrix: they are no longer tested, and 17 is the
+minimum supported version.
 Each matrix entry runs `bun run test:postgres` with `BUNQUEUE_TEST_POSTGRES_URL`
 set; the unit job has no database, so its PostgreSQL cases skip. The runner
 (`scripts/test-postgres.ts`, `postgresTestPatterns`) selects every top-level
@@ -1576,9 +1576,9 @@ Docker Compose is reserved for functional tests that genuinely need external
 services. Use a unique Compose project name and disposable volumes; never run a
 repository-wide `down -v` against an unrelated project.
 
-### PostgreSQL 16–18 native matrix
+### PostgreSQL 17–19 native matrix
 
-`bun run bench:postgres:versions` compares native PostgreSQL 16 through 18
+`bun run bench:postgres:versions` compares native PostgreSQL 17 through 19
 across one, two, and four independent broker processes. It must not be run in a
 container or VM for documentation figures. By default it submits 10,000 jobs
 per sample with four producers, 16 fixed consumers, batch size 100, one

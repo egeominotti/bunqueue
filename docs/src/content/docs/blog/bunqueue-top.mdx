@@ -54,7 +54,7 @@ The widget below is not a mockup or a recorded GIF. It imports the exact same Ty
 
 Most terminal UIs pull in React reconcilers, Yoga layout engines, or native curses bindings. `bunqueue top` ships with **zero new runtime dependencies** and makes **zero changes** to broker hot paths, shard locks, persistence schemas, or the binary wire protocol.
 
-Instead, the entire TUI lives inside 33 focused TypeScript modules under `src/cli/top/` (every file at or below 296 lines) and speaks to any existing bunqueue server over one persistent TCP+TLS+Auth MessagePack connection using 28 already-supported wire commands (`Auth`, `Hello`, `DashboardOverview`, `DashboardQueues`, `DashboardQueue`, `GetQueueLimits`, `GetJob`, `GetLogs`, `GetDlqStats`, `Dlq`, `ListWebhooks`, `Pause`, `Resume`, `RateLimit`, `RateLimitClear`, `SetConcurrency`, `ClearConcurrency`, `PUSH`, `Drain`, `Cancel`, `Promote`, `Discard`, `RetryDlq`, `PurgeDlq`, `SetWebhookEnabled`, `RemoveWebhook`, `CronDelete`, and `CompactMemory`), plus optional zero-DDL SQLite or PostgreSQL 16-19 inspection and signal delivery for `[7] Workflows`.
+Instead, the entire TUI lives inside 33 focused TypeScript modules under `src/cli/top/` (every file at or below 296 lines) and speaks to any existing bunqueue server over one persistent TCP+TLS+Auth MessagePack connection using 28 already-supported wire commands (`Auth`, `Hello`, `DashboardOverview`, `DashboardQueues`, `DashboardQueue`, `GetQueueLimits`, `GetJob`, `GetLogs`, `GetDlqStats`, `Dlq`, `ListWebhooks`, `Pause`, `Resume`, `RateLimit`, `RateLimitClear`, `SetConcurrency`, `ClearConcurrency`, `PUSH`, `Drain`, `Cancel`, `Promote`, `Discard`, `RetryDlq`, `PurgeDlq`, `SetWebhookEnabled`, `RemoveWebhook`, `CronDelete`, and `CompactMemory`), plus optional zero-DDL SQLite or PostgreSQL 17-19 inspection and signal delivery for `[7] Workflows`.
 
 - **No extra HTTP polling loops:** One persistent TCP socket multiplexes overview, queue, worker, cron, webhook, and detail calls with automatic reconnect after broker restarts.
 - **No leaked terminal state:** Alternate screen, raw mode, and cursor visibility are torn down in guarded cleanup paths on `q`, `Ctrl+C`, `SIGTERM`, `SIGHUP`, stdin EOF, and mid-session `EPIPE` errors.
@@ -72,7 +72,7 @@ Everything on a broker is one keystroke away:
 | `4` | **DLQ Triage** | Deterministic root-cause error clusters sorted by share, attempt patterns, canary single-job retry (`R`), retry all (`A`), purge (`P`), inspect sample (`Enter`) |
 | `5` | **Webhooks** | Registered endpoints with scrubbed URL credentials and query secrets, event lists, delivery stats, enable/disable (`e`), remove (`X`) |
 | `6` | **Activity** | Live event stream automatically derived from snapshot diffs (DLQ spikes, pause/resume transitions, disk-full alerts, new queues, operator actions) |
-| `7` | **Workflows** | Zero-DDL Workflow Engine executions over SQLite (`--workflow-db`) or PostgreSQL 16-19 (`--workflow-pg`), step-by-step inspect (`Enter`), and live transactional `waitFor` signal delivery (`s`) |
+| `7` | **Workflows** | Zero-DDL Workflow Engine executions over SQLite (`--workflow-db`) or PostgreSQL 17-19 (`--workflow-pg`), step-by-step inspect (`Enter`), and live transactional `waitFor` signal delivery (`s`) |
 
 Press `v` to toggle the bottom split preview pane, `t` to cycle through four curated truecolor themes (`cyber`, `tokyo`, `amber`, `mono`), `+/-` to adjust the polling interval live from `200 ms` to `5 s`, `r` to refresh on demand, and `Space` to freeze the screen while reading stack traces.
 

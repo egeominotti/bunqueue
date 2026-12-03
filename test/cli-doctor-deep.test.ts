@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { QueueManager } from '../src/application/queueManager';
-import { parseDoctorArgs } from '../src/cli/commands/doctorArgs';
+import { parseDoctorArgs, renderDoctorHelp } from '../src/cli/commands/doctorArgs';
 import {
   checkHostRuntime,
   checkTcpBroker,
@@ -13,6 +13,7 @@ import {
 import {
   checkPostgresStore,
   checkSqliteStore,
+  evaluatePostgresVersionCheck,
   scrubPgError,
 } from '../src/cli/commands/doctorStoreChecks';
 import { createHttpServer, type HttpServer } from '../src/infrastructure/server/http';
@@ -106,6 +107,22 @@ describe('bunqueue doctor deep production checks', () => {
     expect(parsed.sqlitePath).toBe('/custom/a.db');
     expect(parsed.postgresUrl).toBe('postgres://localhost/bq');
     expect(parsed.systemd).toBe(false);
+    expect(renderDoctorHelp()).toContain('version (>=17)');
+    expect(renderDoctorHelp()).not.toContain('(>=16)');
+
+    const pg16 = evaluatePostgresVersionCheck(160004, '16.4', '127.0.0.1:5432/bq', 4);
+    expect(pg16.status).toBe('warn');
+    expect(pg16.summary).toContain('older than supported 17+');
+
+    const pg17 = evaluatePostgresVersionCheck(170000, '17.0', '127.0.0.1:5432/bq', 3);
+    expect(pg17.status).toBe('pass');
+    expect(pg17.summary).toBe('PostgreSQL 17.0 reachable (127.0.0.1:5432/bq)');
+
+    const pg19 = evaluatePostgresVersionCheck(190000, '19.0', '127.0.0.1:5432/bq', 2);
+    expect(pg19.status).toBe('pass');
+
+    const pgMissing = evaluatePostgresVersionCheck(undefined, undefined, '127.0.0.1:5432/bq', 1);
+    expect(pgMissing.status).toBe('warn');
   });
 
   test('probes live TCP broker with Auth+Hello+Ping and detects rejected tokens', async () => {

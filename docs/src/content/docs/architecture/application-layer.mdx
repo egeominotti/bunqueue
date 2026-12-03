@@ -17,7 +17,7 @@ import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
   <p class="bq-hero-sub">The application layer orchestrates PUSH, PULL, and ACK pipelines, background stall detection, microtask-coalesced dependency resolution, and real-time event fanout.</p>
 </div>
 
-At startup, the broker selects either `QueueManager` (memory/SQLite, detailed below) or `PostgresQueueManager` (transactional PostgreSQL 16-19 with `FOR UPDATE SKIP LOCKED` and a bounded compatibility projection; see [Storage Backends](/guide/databases/)).
+At startup, the broker selects either `QueueManager` (memory/SQLite, detailed below) or `PostgresQueueManager` (transactional PostgreSQL 17-19 with `FOR UPDATE SKIP LOCKED` and a bounded compatibility projection; see [Storage Backends](/guide/databases/)).
 
 ## Module Map (`src/application/`)
 

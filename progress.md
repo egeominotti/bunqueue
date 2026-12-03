@@ -17,6 +17,38 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ### What's Done
 
+- `drop-postgres-16` (`in-progress`, branch `drop-postgres-16`, branched from
+  `a3d75c0d`, frozen gated tree `e4abcd3d8824f92ab4d0d8b6e746670a0b30750b`):
+  Removed PostgreSQL 16 support per owner decision, keeping PostgreSQL 17.x,
+  18.x, and 19.x. Removed the `16.x` (`postgres:16-alpine`) leg from
+  `.github/workflows/ci.yml` (`test-postgres` matrix; `quality-gate` still
+  requires the full matrix, exact `19.0`/`18.6`/`17.x` entries and pure
+  `DEFAULT_POSTGRES_BENCH_VERSIONS=[17,18,19]` asserted in
+  `test/postgres-ci-quality-gate.test.ts`), updated
+  `bench/postgres-versions/config.ts` defaults to `[17, 18, 19]`, raised
+  `bunqueue doctor --pg` minimum-version check from `>=16` to `>=17` via pure
+  `evaluatePostgresVersionCheck()` (`src/cli/commands/doctorArgs.ts`,
+  `src/cli/commands/doctorStoreChecks.ts`; PG 16 warn / PG 17 & 19 pass tested
+  in `test/cli-doctor-deep.test.ts`), hardened `docs/scripts/generate-og.ts`
+  with `import.meta.dir` fail-closed font loading and regenerated real-font
+  `docs/public/og-image.png` (`244,243 B`) and `docs/public/og/server-mode.png`
+  (`238,423 B`), and updated `package.json`, `README.md`, internal `/docs`,
+  public Astro guides/home/architecture/llms/manifest, and `changelog.md`
+  `[Unreleased]` Upgrade notes to PostgreSQL 17–19 (preserving historical dated
+  benchmark reports, past release posts, and the v2.9.24 `llms.txt` summary).
+  Validation on frozen tree `e4abcd3d8824f92ab4d0d8b6e746670a0b30750b`:
+  `bun run typecheck` PASS (`962` + `2,302` files), `bun run format:check` PASS
+  (`2,509` files), `generate-release-posts --check` OK (`262` posts),
+  `check:docs-data` OK (`89` assets), `docs build` OK (`379` pages,
+  `Discovery outputs OK`), and `bun run test:sandbox` PASS in **`5.13 min`**
+  (`307.6 s`: `unit 12177/0/450`, `2.48 GiB` peak vs `1.71 GiB` prior run
+  within same-branch `2.55 GiB` variance and `-134.1 MiB` RAM delta;
+  `tcp 553/0/0` in `1.60 min` anomalies `none`; `embedded 349/0/0` in `24.54 s`
+  anomalies `none`; `artifacts/test-sandbox/2026-12-03T16-10-58.333Z/summary.md`),
+  plus post-gate `gate-delta.sh` exit `3` (state-only) and `./init.sh` green.
+  Next: Pre-Commit Skeptic Round 2 `PASS`, commit, ff-merge into `main`,
+  Pre-Push Skeptic `PASS`, push `origin/main`, and watch CI green.
+
 - `ci-speedup-and-flake-elimination` (`in-progress`, branch `ci-test-speedup`,
   branched from `3038aeea`, frozen gated tree
   `203f93743d6e9bcf1385e1e4a5f1e1fe412ea49f`; resolves the 7 recurring CI flake
@@ -529,6 +561,26 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-12-03 — Drop PostgreSQL 16 support (`drop-postgres-16`)
+
+- **Branch / Worktree**: `drop-postgres-16` (`/Users/kernelvoid/Desktop/bunqueue-main/drop-postgres-16`), branched from `a3d75c0d`.
+- **Frozen gated tree**: `e4abcd3d8824f92ab4d0d8b6e746670a0b30750b`.
+- **Changes**:
+  - Removed the `16.x` (`postgres:16-alpine`) leg from `.github/workflows/ci.yml` (`test-postgres` matrix), leaving `19.0`, `18.6`, and `17.x` (exact labels/images/expected prefixes enforced in `test/postgres-ci-quality-gate.test.ts`).
+  - Updated `bench/postgres-versions/config.ts` defaults from `[16, 17, 18]` to `[17, 18, 19]` (`DEFAULT_POSTGRES_BENCH_VERSIONS`).
+  - Updated `bunqueue doctor --pg` minimum-version check from `>=16` to `>=17` via pure `evaluatePostgresVersionCheck()` (`src/cli/commands/doctorArgs.ts`, `src/cli/commands/doctorStoreChecks.ts`; PG 16 warn, PG 17/19 pass, and missing-version warn tested in `test/cli-doctor-deep.test.ts`).
+  - Hardened `docs/scripts/generate-og.ts` (`import.meta.dir` + fail-closed font checks) and regenerated real-font `docs/public/og-image.png` (`244,243 B`) and `docs/public/og/server-mode.png` (`238,423 B`).
+  - Updated `package.json`, `README.md`, internal `/docs`, public Astro guides/home/architecture/`llms.txt`/`llms-full.txt.ts`/`manifest.webmanifest`/`og-covers.ts`, and `docs/src/content/docs/changelog.md` `[Unreleased]` Upgrade notes to PostgreSQL 17-19 (preserving historical dated benchmark reports, past release posts, and v2.9.24 `llms.txt` summary).
+- **Validation (on frozen tree `e4abcd3d8824f92ab4d0d8b6e746670a0b30750b`)**:
+  - `bun run typecheck`: PASS (`962` + `2,302` files, `0` errors)
+  - `bun run format:check`: PASS (`2,509` files)
+  - `bun docs/scripts/generate-release-posts.ts --check`: OK (`262` posts)
+  - `bun run check:docs-data`: OK (`89` assets)
+  - `bun run --cwd docs build`: OK (`379` pages, `Discovery outputs OK`)
+  - `bun run test:sandbox`: PASS in **`5.13 min`** (`307.6 s`: `unit 12177/0/450` [peak RAM `2.48 GiB` vs prior run `1.71 GiB`, within same-branch `2.55 GiB` variance and `-134.1 MiB` RAM delta], `tcp 553/0/0` in `1.60 min` anomalies `none`, `embedded 349/0/0` in `24.54 s` anomalies `none`; `artifacts/test-sandbox/2026-12-03T16-10-58.333Z/summary.md`)
+  - Post-gate `gate-delta.sh --gated e4abcd3d8824f92ab4d0d8b6e746670a0b30750b`: exit `3` (state-only `feature_list.json`, `progress.md`), reader suites and `./init.sh` green.
+- **Next**: Run Pre-Commit Skeptic Round 2 `PASS`, commit, ff-merge `main`, run Pre-Push Skeptic `PASS`, push `origin/main`, and watch CI green.
 
 ### 2026-12-03 — CI & sandbox test speedup + recurring flake elimination (`ci-speedup-and-flake-elimination`)
 

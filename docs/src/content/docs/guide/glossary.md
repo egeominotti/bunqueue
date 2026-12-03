@@ -30,7 +30,7 @@ A **producer** adds jobs with `queue.add()`. A **worker** pulls jobs from a queu
 
 ### Embedded mode vs server mode
 
-**Embedded mode** runs the queue inside your Bun process (in memory or backed by local SQLite). **Server mode** runs bunqueue as a standalone TCP/HTTP broker shared by multiple services and polyglot SDKs, using SQLite for one broker or PostgreSQL 16-19 for a broker fleet. See [Server Mode](/guide/server/).
+**Embedded mode** runs the queue inside your Bun process (in memory or backed by local SQLite). **Server mode** runs bunqueue as a standalone TCP/HTTP broker shared by multiple services and polyglot SDKs, using SQLite for one broker or PostgreSQL 17-19 for a broker fleet. See [Server Mode](/guide/server/).
 
 ### Ack & lease (lock)
 

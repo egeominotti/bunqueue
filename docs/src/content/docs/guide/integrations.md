@@ -50,7 +50,7 @@ Pass `embedded: true` only when one Bun process runs both your HTTP server and w
 
 ## 2. Split workers into a separate process
 
-To deploy, scale, or restart workers independently from your HTTP API, start one bunqueue server as the single SQLite owner (or a [PostgreSQL 16-19 fleet](/guide/databases/)) and connect both processes over TCP:
+To deploy, scale, or restart workers independently from your HTTP API, start one bunqueue server as the single SQLite owner (or a [PostgreSQL 17-19 fleet](/guide/databases/)) and connect both processes over TCP:
 
 ```bash
 bunqueue start --data-path ./data/bunq.db
@@ -104,4 +104,4 @@ process.on('SIGTERM', shutdown);
 ## AI agents & storage
 
 - **AI Agents (MCP):** Connect Claude, Cursor, or Windsurf to live queues with `claude mcp add bunqueue -- bunx --package=bunqueue bunqueue-mcp` (requires optional peer `@modelcontextprotocol/sdk`). See [MCP Server](/guide/mcp/).
-- **Storage & CPU safety:** See [Storage Backends](/guide/databases/) for SQLite WAL vs PostgreSQL 16-19 and [CPU-Intensive Workers](/guide/cpu-intensive-workers/) to avoid blocking your HTTP event loop.
+- **Storage & CPU safety:** See [Storage Backends](/guide/databases/) for SQLite WAL vs PostgreSQL 17-19 and [CPU-Intensive Workers](/guide/cpu-intensive-workers/) to avoid blocking your HTTP event loop.

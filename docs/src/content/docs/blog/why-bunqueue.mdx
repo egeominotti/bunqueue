@@ -122,8 +122,8 @@ bunqueue's SQLite mode is designed for **single-broker deployments**. Choose it 
 - You need reliable persistence without managing Redis
 - You're building on Bun and want native performance
 
-Choose bunqueue's PostgreSQL 16–18 server backend when several active brokers
-must share one authoritative queue; PostgreSQL 18.6 is recommended. The Queue,
+Choose bunqueue's PostgreSQL 17–19 server backend when several active brokers
+must share one authoritative queue; PostgreSQL 19.0 is recommended. The Queue,
 Worker, Flow, cron, retry, result, and DLQ contracts stay the same. BullMQ remains
 a solid choice when Redis or Redis Cluster is already your required operational
 standard. See [Storage backends](/guide/databases/) for the topology boundary.

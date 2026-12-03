@@ -37,8 +37,8 @@ const modes = [
   },
   {
     id: 'postgres',
-    label: 'Multi-Broker PG 16-19',
-    nodes: ['N Active Brokers', 'LISTEN/NOTIFY + Locks', 'PostgreSQL 16-19'],
+    label: 'Multi-Broker PG 17-19',
+    nodes: ['N Active Brokers', 'LISTEN/NOTIFY + Locks', 'PostgreSQL 17-19'],
     code: [
       'DATABASE_URL=postgres://user:pass@pg:5432/bunqueue \\',
       '  bunqueue start --host 0.0.0.0 --port 6789',
@@ -94,7 +94,7 @@ const modes = [
   </div>
 
   <div class="hm-tile-foot">
-    <span>Same API across RAM, SQLite WAL, and PostgreSQL 16-19</span>
+    <span>Same API across RAM, SQLite WAL, and PostgreSQL 17-19</span>
     <a class="hm-link" href="/guide/databases/">Storage trade-offs →</a>
   </div>
 </article>

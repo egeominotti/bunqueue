@@ -1,6 +1,6 @@
 ---
 title: 'bunqueue.config.ts: Typed Server Configuration File'
-description: 'Centralize every bunqueue standalone server setting in one typed bunqueue.config.ts: ports, auth, SQLite or PostgreSQL 16-19 storage, CORS, S3 backups, and timeouts.'
+description: 'Centralize every bunqueue standalone server setting in one typed bunqueue.config.ts: ports, auth, SQLite or PostgreSQL 17-19 storage, CORS, S3 backups, and timeouts.'
 head:
   - tag: meta
     attrs:
@@ -116,7 +116,7 @@ defineConfig({
 
 Lower `maxRemovedResults` (or set `0`) if `removeOnComplete` jobs return large payloads.
 
-#### PostgreSQL 16-19 (server only)
+#### PostgreSQL 17-19 (server only)
 
 ```typescript
 defineConfig({
@@ -238,5 +238,5 @@ The server validates the entire configuration before opening any port and report
 :::tip[Related Guides]
 - [Environment Variables](/guide/env-vars/): full env var reference and advanced tuning knobs
 - [Running the Server](/guide/server/): quick start, CLI flags, and graceful shutdown
-- [Storage Backends](/guide/databases/): SQLite WAL and PostgreSQL 16-19 configuration
+- [Storage Backends](/guide/databases/): SQLite WAL and PostgreSQL 17-19 configuration
 :::

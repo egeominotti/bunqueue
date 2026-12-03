@@ -15,7 +15,7 @@ import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · production</span>
   <h1 class="bq-hero-h1 bq-bench-h1">What survives <em>a crash.</em></h1>
-  <p class="bq-hero-sub">Plain engineering answers for worker crashes, hard kills, disk exhaustion, and deploys across SQLite and PostgreSQL 16-19.</p>
+  <p class="bq-hero-sub">Plain engineering answers for worker crashes, hard kills, disk exhaustion, and deploys across SQLite and PostgreSQL 17-19.</p>
 </div>
 
 <TldrCard
@@ -29,7 +29,7 @@ import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 
 ## If it dies, what happens?
 
-These outcomes cover the default single-broker SQLite engine. PostgreSQL 16-19 multi-broker differences follow right below.
+These outcomes cover the default single-broker SQLite engine. PostgreSQL 17-19 multi-broker differences follow right below.
 
 | Failure | What happens to the job |
 | --- | --- |
@@ -40,7 +40,7 @@ These outcomes cover the default single-broker SQLite engine. PostgreSQL 16-19 m
 | Disk fills up | The broker stays up, `/health` and `/ready` return HTTP `503` (`degraded`), and durable pushes fail explicitly instead of silently dropping work. |
 | Entire host is lost | Restore the latest verified [S3 snapshot](/guide/backup/). Data loss extends back to that snapshot timestamp. |
 
-<Aside title="PostgreSQL 16-19 multi-broker differences">
+<Aside title="PostgreSQL 17-19 multi-broker differences">
   PostgreSQL mutations commit transactionally with no 10 ms application write buffer. If a broker dies mid-job, a surviving broker recovers expired database-clock leases automatically and fences stale ACK/FAIL tokens. Back up PostgreSQL with provider snapshots and PITR rather than bunqueue's SQLite S3 tool. See [Broker failover timing](/guide/databases/#broker-failover-timing) and [PostgreSQL schema upgrades](/guide/databases/#postgresql-schema-upgrades).
 </Aside>
 
@@ -97,7 +97,7 @@ Every queue has two critical windows: **admission durability** (before the job r
       tone: 'emerald',
     },
     {
-      condition: 'PostgreSQL 16-19',
+      condition: 'PostgreSQL 17-19',
       target: 'Transactional per write',
       sub: 'No SQLite write buffer; database clock governs lease expiry across all brokers.',
       tone: 'indigo',
@@ -137,7 +137,7 @@ Jobs still active when `SHUTDOWN_TIMEOUT_MS` expires remain active in storage an
 ## Backups and disaster recovery
 
 - **SQLite:** Enable built-in S3 snapshots (`S3_BACKUP_ENABLED=1`) to upload consistent `VACUUM INTO` copies (including committed WAL frames) to AWS S3, Cloudflare R2, or MinIO. Restores verify SHA-256 checksums and SQLite integrity on a temp copy before swapping files. Stop the broker before running `bunqueue backup restore`. See [S3 Backup](/guide/backup/).
-- **PostgreSQL 16-19:** Use provider-managed backups and point-in-time recovery (PITR). Built-in S3 snapshots are SQLite-only and rejected at startup in PostgreSQL mode. Rehearse restores periodically and remember that restoring to an earlier point can replay jobs ACKed after that timestamp.
+- **PostgreSQL 17-19:** Use provider-managed backups and point-in-time recovery (PITR). Built-in S3 snapshots are SQLite-only and rejected at startup in PostgreSQL mode. Rehearse restores periodically and remember that restoring to an earlier point can replay jobs ACKed after that timestamp.
 
 ## Health probes and key alerts
 
@@ -164,5 +164,5 @@ Full Prometheus metrics, dashboards, and `bunqueue top` workflows live in [Monit
 - [ ] **Pre-cutover check:** Run `bunqueue doctor --deep` against your broker, storage (`--sqlite` or `--pg`), and host (`--systemd` on Linux), and verify live queue/DLQ visibility in [`bunqueue top`](/guide/top/).
 
 <Aside title="Honest boundaries">
-  Both storage backends provide at-least-once processing: handlers must tolerate duplicates. SQLite runs a single active broker per database file; multi-broker failover requires PostgreSQL 16-19, where database HA and backups remain operational responsibilities. Follow the [PostgreSQL schema upgrade procedure](/guide/databases/#postgresql-schema-upgrades) instead of rolling mixed binary versions.
+  Both storage backends provide at-least-once processing: handlers must tolerate duplicates. SQLite runs a single active broker per database file; multi-broker failover requires PostgreSQL 17-19, where database HA and backups remain operational responsibilities. Follow the [PostgreSQL schema upgrade procedure](/guide/databases/#postgresql-schema-upgrades) instead of rolling mixed binary versions.
 </Aside>

@@ -1,6 +1,6 @@
 ---
 title: "Durability: Idempotency Keys, Lease Fencing & Recovery"
-description: "How the bunqueue workflow engine survives SIGKILLs, TCP network partitions, and rolling deploys on SQLite WAL and PostgreSQL 16-19 with invariant idempotency keys and token-fenced leases."
+description: "How the bunqueue workflow engine survives SIGKILLs, TCP network partitions, and rolling deploys on SQLite WAL and PostgreSQL 17-19 with invariant idempotency keys and token-fenced leases."
 head:
   - tag: meta
     attrs:
@@ -26,14 +26,14 @@ import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
   items={[
     'Two layers of deduplication: StartOptions.idempotencyKey stops duplicate runs; ctx.idempotencyKey stays invariant across step retries and crash resume.',
     'At-least-once step execution: finished steps, branches, and loop iterations never re-run; interrupted in-flight steps replay within their remaining retry budget.',
-    'Multi-pod PostgreSQL 16-19 adds token-fenced leases, local blackhole watchdogs that abort ctx.signal, and autonomous wait/recovery sweepers.',
+    'Multi-pod PostgreSQL 17-19 adds token-fenced leases, local blackhole watchdogs that abort ctx.signal, and autonomous wait/recovery sweepers.',
     'Roll out breaking workflow changes with zero downtime by keeping the old revision registered with { legacy: true } until active runs drain.',
   ]}
 />
 
 <ArchDiagram
   eyebrow="Durability & Topologies"
-  title="Single-process SQLite WAL vs. multi-pod PostgreSQL 16-19"
+  title="Single-process SQLite WAL vs. multi-pod PostgreSQL 17-19"
   caption="Both topologies enforce invariant step idempotency keys and SHA-256 definition sealing. Switch Engine options without changing workflow definitions."
   direction="column"
   connectors={['scale out to Kubernetes']}
@@ -49,7 +49,7 @@ import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
       ],
     },
     {
-      label: 'Multi-Pod PostgreSQL 16-19',
+      label: 'Multi-Pod PostgreSQL 17-19',
       sub: 'Active-active replicas + TCP broker',
       tone: 'emerald',
       nodes: [
@@ -139,7 +139,7 @@ Because an in-flight step can commit to a third-party API milliseconds before `S
 
 > Every externally visible step and compensation must be idempotent, either via `ctx.idempotencyKey` or natural idempotency (deterministic IDs, upserts, check-before-create).
 
-## Multi-pod PostgreSQL 16-19 architecture
+## Multi-pod PostgreSQL 17-19 architecture
 
 Pass `postgres` alongside a TCP `connection` to coordinate active-active pods without shared filesystems:
 
