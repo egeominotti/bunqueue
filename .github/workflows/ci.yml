@@ -105,6 +105,15 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
+      - name: Cache Bun packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-typecheck-${{ runner.os }}-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock', 'docs/bun.lock') }}
+          restore-keys: |
+            bun-typecheck-${{ runner.os }}-${{ env.BUN_VERSION }}-
+            bun-docs-${{ runner.os }}-${{ env.BUN_VERSION }}-
+
       - name: Install dependencies
         run: bun install --frozen-lockfile --ignore-scripts
 
@@ -118,10 +127,15 @@ jobs:
   # Tests
   # ============================================
   test:
-    name: Unit Tests
+    name: Unit Tests (${{ matrix.shard }}/3)
     needs: [changes]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -136,7 +150,7 @@ jobs:
         run: bun run build:client
 
       - name: Run unit tests
-        run: bun test --parallel=4
+        run: bun test --parallel=4 --shard=${{ matrix.shard }}/3
 
   test-postgres:
     name: PostgreSQL ${{ matrix.postgres.label }} Integration Tests
@@ -270,6 +284,14 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Cache Bun packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-docs-${{ runner.os }}-${{ env.BUN_VERSION }}-${{ hashFiles('docs/bun.lock') }}
+          restore-keys: |
+            bun-docs-${{ runner.os }}-${{ env.BUN_VERSION }}-
 
       # Runs before the build: both failures it catches are invisible locally
       # (an ignored import resolves on the author's disk; a stale generated

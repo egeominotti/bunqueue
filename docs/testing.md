@@ -1368,8 +1368,12 @@ GitHub Actions already gives each job a fresh virtual machine, so the unit, TCP,
 and embedded jobs remain parallel rather than starting nested Docker. They use
 the same pinned Bun version and frozen lockfile as the local sandbox. A CI job is
 the isolation equivalent of one local suite container. The unit job runs
-`bun test --parallel=4`, matching both `bun run test` and the sandbox unit
-container.
+`bun test --parallel=4 --shard=${{ matrix.shard }}/3` across a 3-shard
+`fail-fast: false` matrix (`Unit Tests (1/3)`..`(3/3)`) under `quality-gate`,
+matching the four isolated Bun workers of `bun run test` and the sandbox unit
+container. `typecheck` and `docs` cache `~/.bun/install/cache` via SHA-pinned
+`actions/cache` with Bun-versioned keys (`bun.lock` + `docs/bun.lock` for
+`typecheck`, `docs/bun.lock` for `docs`).
 
 `claude.yml` runs Claude Code when repository owners, members, or collaborators
 mention `@claude` in issues, pull requests, or reviews (requiring the
@@ -1397,7 +1401,13 @@ a CI artifact. See
 
 `.github/workflows/sdk.yml` is both reusable and directly schedulable. CI calls
 it once and waits for an explicit `sdk-gate` that checks the result of all four
-language jobs even when an earlier one failed or was cancelled. A root
+language jobs even when an earlier one failed or was cancelled. The `typescript`
+job splits its Bun workload across balanced `bun` (canonical parity, property,
+package contents, conformance, and weekly soak) and `bun-e2e` (integration, e2e,
+and Cloudflare Workers e2e) matrix legs alongside `node`, `node20`, and `deno`,
+caching `~/.bun/install/cache` via SHA-pinned `actions/cache` with Bun-versioned
+keys (`bun.lock`, `sdk/typescript/bun.lock`, plus `sdk/typescript/tests/workers/bun.lock`
+for `bun-e2e`). A root
 `quality-gate` similarly checks the public-API E2E job plus every other core,
 docs, SDK, and PostgreSQL compatibility result. `test-postgres` is both a
 declared `needs` dependency and an explicitly checked result, so a failed or

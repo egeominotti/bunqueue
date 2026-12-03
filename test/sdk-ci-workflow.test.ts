@@ -32,6 +32,7 @@ const parsedWorkflow = Bun.YAML.parse(workflow) as {
     string,
     {
       'timeout-minutes'?: number;
+      strategy?: { 'fail-fast'?: boolean; matrix?: { runtime?: string[] } };
       services?: Record<string, { image?: string }>;
       steps: { name?: string; if?: string; run?: string }[];
     }
@@ -105,6 +106,17 @@ test('every official SDK runs conformance against SQLite and PostgreSQL 19.0', (
 test('weekly dependency advisories remain scheduled after the workflow split', () => {
   expect(securityWorkflow).toContain("cron: '0 2 * * 0'");
   expect(securityWorkflow).toContain('name: Weekly SDK dependency advisories');
+});
+
+test('TypeScript SDK splits Bun parity/conformance and e2e/workers across matrix legs', () => {
+  const tsJob = parsedWorkflow.jobs.typescript;
+  expect(tsJob?.strategy?.['fail-fast']).toBe(false);
+  expect(tsJob?.strategy?.matrix?.runtime).toEqual(['bun', 'bun-e2e', 'node', 'node20', 'deno']);
+  const stepIf = (name: string) => tsJob?.steps.find((step) => step.name === name)?.if;
+  expect(stepIf('Canonical API and shared behavior parity')).toBe("matrix.runtime == 'bun'");
+  expect(stepIf('Protocol conformance')).toBe("matrix.runtime == 'bun'");
+  expect(stepIf('Integration + e2e (bun)')).toBe("matrix.runtime == 'bun-e2e'");
+  expect(stepIf('Cloudflare Workers package e2e')).toBe("matrix.runtime == 'bun-e2e'");
 });
 
 test('TypeScript SDK harnesses let the OS allocate independent HTTP ports', () => {

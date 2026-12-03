@@ -15,7 +15,9 @@ const qualityJobs = [
 
 type Job = {
   strategy?: {
+    'fail-fast'?: boolean;
     matrix?: {
+      shard?: number[];
       variant?: string[];
       arch?: string[];
       include?: Array<{ target?: string; artifact?: string; arch?: string; runner?: string }>;
@@ -148,8 +150,10 @@ describe('release graph SDK gate', () => {
   test('local, sandbox, and CI unit gates use four isolated Bun workers', () => {
     expect(packageManifest.scripts.test).toBe('BUNQUEUE_EMBEDDED=1 bun test --parallel=4');
     expect(sandboxText).toContain("{ name: 'unit', command: ['bun', 'test', '--parallel=4'] }");
+    expect(ci.jobs.test?.strategy?.['fail-fast']).toBe(false);
+    expect(ci.jobs.test?.strategy?.matrix?.shard).toEqual([1, 2, 3]);
     expect(ci.jobs.test?.steps?.find((step) => step.name === 'Run unit tests')?.run).toBe(
-      'bun test --parallel=4'
+      'bun test --parallel=4 --shard=${{ matrix.shard }}/3'
     );
   });
 

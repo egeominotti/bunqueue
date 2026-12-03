@@ -77,20 +77,42 @@ describe('Worker pull refusals [tcp]', () => {
     harness = await startHarness('worker-pull-refusal', 'tcp');
     const worker = tcpWorker(harness, INVALID_QUEUE);
     const errors: PullError[] = [];
+    const errorTimes: number[] = [];
     let drained = 0;
+    const threeRefusals = Promise.withResolvers<{
+      pulls: number;
+      drained: number;
+      errors: number;
+    }>();
+    const pulls = interceptPulls(worker);
     worker.on('error', (error: PullError) => {
-      if (error.context === 'pull') errors.push(error);
+      if (error.context !== 'pull') return;
+      errors.push(error);
+      errorTimes.push(performance.now());
+      if (errors.length === 3) {
+        const snapshot = { pulls: pulls.count, drained, errors: errors.length };
+        void worker.close(true);
+        threeRefusals.resolve(snapshot);
+      }
     });
     worker.on('drained', () => drained++);
-    const pulls = interceptPulls(worker);
 
     worker.run();
-    await Bun.sleep(450);
-    const seen = { pulls: pulls.count, drained, errors: errors.length };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const seen = await Promise.race([
+      threeRefusals.promise,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), 5_000);
+      }),
+    ]).finally(() => clearTimeout(timer));
+    await worker.close(true);
 
     // Backoff 100 ms then 200 ms: pulls at about 0, 100 and 300 ms (a drainDelay of
     // 50 ms used to re-poll about 9 times).
     expect(seen).toEqual({ pulls: 3, drained: 0, errors: 3 });
+    expect(errorTimes[1] - errorTimes[0]).toBeGreaterThanOrEqual(80);
+    expect(errorTimes[2] - errorTimes[1]).toBeGreaterThanOrEqual(170);
+    expect(errorTimes[2] - errorTimes[0]).toBeGreaterThanOrEqual(270);
     expect(errors[0].message).toContain('Queue name contains invalid characters');
     expect(errors[0].name).toBe('PullRefusedError');
     expect(errors[0].transient).toBe(false);
@@ -238,14 +260,44 @@ const worker = new Worker(${JSON.stringify(INVALID_QUEUE)}, async () => 1, {
 const pool = worker as unknown as { tcp: { send: (...args: unknown[]) => Promise<unknown> } };
 const send = pool.tcp.send.bind(pool.tcp);
 let pulls = 0;
+const pullTimes: number[] = [];
+const threePulls = Promise.withResolvers<undefined>();
 pool.tcp.send = (command: { cmd?: string }, ...rest: unknown[]) => {
-  if (command.cmd === 'PULL' || command.cmd === 'PULLB') pulls++;
+  if (command.cmd === 'PULL' || command.cmd === 'PULLB') {
+    pulls++;
+    pullTimes.push(performance.now());
+    const response = send(command, ...rest);
+    if (pulls === 3) {
+      const done = () => {
+        setTimeout(() => {
+          void worker.close(true);
+          threePulls.resolve(undefined);
+        }, 10);
+      };
+      void response.then(done, done);
+    }
+    return response;
+  }
   return send(command, ...rest);
 };
 worker.run();
-await Bun.sleep(450);
-console.log(JSON.stringify({ pulls, unhandled }));
+let timer: ReturnType<typeof setTimeout> | undefined;
+const settled = await Promise.race([
+  threePulls.promise.then(() => true),
+  new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), 5_000);
+  }),
+]).finally(() => clearTimeout(timer));
 await worker.close(true);
+console.log(
+  JSON.stringify({
+    settled,
+    pulls,
+    unhandled,
+    gap1: pullTimes.length >= 2 ? pullTimes[1] - pullTimes[0] : 0,
+    gap2: pullTimes.length >= 3 ? pullTimes[2] - pullTimes[1] : 0,
+  })
+);
 server.stop();
 manager.shutdown();
 process.exit(0);
@@ -264,12 +316,19 @@ process.exit(0);
       ]);
       expect(exitCode, stderr).toBe(0);
       const result = JSON.parse(stdout.trim().split('\n').pop() ?? '{}') as {
+        settled: boolean;
         pulls: number;
         unhandled: number;
+        gap1: number;
+        gap2: number;
       };
       // No unheard `error` is emitted (it would surface as an unhandled rejection); the
       // refusal is logged once instead, and the loop keeps retrying with backoff.
-      expect(result).toEqual({ pulls: 3, unhandled: 0 });
+      expect(result.settled).toBe(true);
+      expect(result.pulls).toBe(3);
+      expect(result.unhandled).toBe(0);
+      expect(result.gap1).toBeGreaterThanOrEqual(80);
+      expect(result.gap2).toBeGreaterThanOrEqual(170);
       const logged = stderr.split('\n').filter((line) => line.includes('invalid characters'));
       expect(logged).toHaveLength(1);
     } finally {

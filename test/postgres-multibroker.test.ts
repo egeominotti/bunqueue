@@ -78,10 +78,16 @@ describe(`PostgreSQL ${expectedPostgresVersionPrefix} multi-broker persistence`,
             brokerId: 'schema-second',
           },
         });
+        let timer: ReturnType<typeof setTimeout> | undefined;
         const initializedWithoutDdlLock = await Promise.race([
-          second.waitUntilReady().then(() => true),
-          Bun.sleep(250).then(() => false),
-        ]);
+          second.waitUntilReady().then(
+            () => true,
+            () => false
+          ),
+          new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(false), 3_000);
+          }),
+        ]).finally(() => clearTimeout(timer));
         expect(initializedWithoutDdlLock).toBe(true);
       } finally {
         releaseLock.resolve(undefined);
@@ -92,7 +98,8 @@ describe(`PostgreSQL ${expectedPostgresVersionPrefix} multi-broker persistence`,
         ]);
         await blocker.close({ timeout: 5 });
       }
-    }
+    },
+    15_000
   );
 
   test.skipIf(!postgresUrl)(

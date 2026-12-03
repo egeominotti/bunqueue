@@ -77,6 +77,18 @@ head:
   `repro-worker-close-heartbeat-error`, `mcp-http-transport`,
   `agent-skills-evals-cancellation` (atomic per-call files), and
   `agent-skills-ci-watch`.
+- **CI Wave 2 sharding, SDK split, Bun package caching, and timing flake fixes**:
+  Sharded CI `Unit Tests` across 3 `fail-fast: false` matrix runners
+  (`bun test --parallel=4 --shard=${{ matrix.shard }}/3`) under `quality-gate`,
+  split `Official SDKs / TypeScript` Bun steps across balanced `bun`
+  (parity/property/package/conformance/soak) and `bun-e2e`
+  (integration/e2e/Cloudflare Workers) matrix legs under `sdk-gate`, and cached
+  `~/.bun/install/cache` via SHA-pinned `actions/cache@v4.3.0` for
+  `sdk/typescript`, `docs`, and `typecheck`. Replaced fixed-sleep timing races
+  in `test/repro-worker-pull-refusal.test.ts` (measuring real backoff intervals
+  across 3 refusals instead of `Bun.sleep(450)`) and raised the DDL-reuse race
+  margin in `test/postgres-multibroker.test.ts` from `250 ms` to `3,000 ms`
+  (below the `5,000 ms` PostgreSQL `lockTimeoutMs`, with cleared timers).
 
 ## [2.9.25] - 2026-12-03
 

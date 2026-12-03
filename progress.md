@@ -17,8 +17,45 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ### What's Done
 
-- `drop-postgres-16` (`in-progress`, branch `drop-postgres-16`, branched from
-  `a3d75c0d`, frozen gated tree `e4abcd3d8824f92ab4d0d8b6e746670a0b30750b`):
+- `ci-wave2-sharding-and-flakes` (`in-progress`, branch
+  `ci-wave2-sharding-and-flakes`, branched from `cd27ce04`, frozen gated tree
+  `6ad12d5cf5bd53b908581d3ce87dc6c11ec4c885`; fixes
+  `worker-pull-refusal-timing-flake` and
+  `postgres-multibroker-ddl-reuse-timeout-flake`):
+  Sharded CI `Unit Tests` across 3 `fail-fast: false` matrix runners
+  (`bun test --parallel=4 --shard=${{ matrix.shard }}/3`) under `quality-gate`
+  in `.github/workflows/ci.yml`; split `Official SDKs / TypeScript` Bun steps
+  across balanced `bun` (parity/property/package/conformance/soak) and
+  `bun-e2e` (integration/e2e/Cloudflare Workers) matrix legs under `sdk-gate`
+  in `.github/workflows/sdk.yml`; cached `~/.bun/install/cache` via SHA-pinned
+  `actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830` (`v4.3.0`) with
+  Bun-versioned scoped keys (`bun-sdk-ts-workers` incl.
+  `sdk/typescript/tests/workers/bun.lock` for `bun-e2e`, `bun-sdk-ts-core` for
+  other TS legs, `bun-typecheck` and `bun-docs` for CI); replaced fixed-sleep
+  races in `test/repro-worker-pull-refusal.test.ts` (70/70 `--rerun-each 10`,
+  `response.then(done, done)`) and raised the DDL-reuse race ceiling in
+  `test/postgres-multibroker.test.ts` from `250 ms` to `3,000 ms` (`< 5,000 ms`
+  `lockTimeoutMs`, cleared timer, loser rejection guard, explicit `15 s`
+  timeout; 10/10 on disposable `postgres:17-alpine`); updated workflow contract
+  tests, `docs/testing.md`, and `changelog.md` `[Unreleased]`. Also closed
+  `ci-speedup-and-flake-elimination`, `drop-postgres-16`, and the 7 resolved CI
+  flakes in `feature_list.json` with live CI run `47153205521` evidence.
+  Gates on frozen tree `6ad12d5cf5bd53b908581d3ce87dc6c11ec4c885`:
+  `bun run typecheck` PASS, `bun run format:check` PASS, `actionlint@v1.7.12`
+  PASS, `check:docs-data` + `generate-release-posts --check` OK (`262` posts),
+  and `bun run test:sandbox` PASS in **`5.06 min`** (`303.8 s`: `unit
+  12178/0/450` in `5.06 min` peak `1.75 GiB`, `tcp 553/0/0` in `1.58 min`,
+  `embedded 349/0/0` in `25.39 s`, anomalies `none`;
+  `artifacts/test-sandbox/2026-12-03T17-47-32.281Z/summary.md`). Next:
+  post-gate `gate-delta.sh` exit `3`, `./init.sh` green, Pre-Commit Skeptic
+  Round 2 `PASS`, commit/merge/Pre-Push Skeptic/push to `origin/main`, and
+  watch CI green.
+
+- `drop-postgres-16` (`done`, branch `drop-postgres-16`, commit `cd27ce04`,
+  pushed to `origin/main`, CI run
+  [`47153205521`](https://github.com/egeominotti/bunqueue/actions/runs/47153205521)
+  attempt 2 GREEN / `ci-watch.sh` exit `3`, 23/23 jobs green, PG 19.0/18.6/17.x
+  green and PG 16.x absent):
   Removed PostgreSQL 16 support per owner decision, keeping PostgreSQL 17.x,
   18.x, and 19.x. Removed the `16.x` (`postgres:16-alpine`) leg from
   `.github/workflows/ci.yml` (`test-postgres` matrix; `quality-gate` still
@@ -40,19 +77,18 @@ overview: [docs/agents/README.md](docs/agents/README.md).
   `bun run typecheck` PASS (`962` + `2,302` files), `bun run format:check` PASS
   (`2,509` files), `generate-release-posts --check` OK (`262` posts),
   `check:docs-data` OK (`89` assets), `docs build` OK (`379` pages,
-  `Discovery outputs OK`), and `bun run test:sandbox` PASS in **`5.13 min`**
-  (`307.6 s`: `unit 12177/0/450`, `2.48 GiB` peak vs `1.71 GiB` prior run
-  within same-branch `2.55 GiB` variance and `-134.1 MiB` RAM delta;
-  `tcp 553/0/0` in `1.60 min` anomalies `none`; `embedded 349/0/0` in `24.54 s`
-  anomalies `none`; `artifacts/test-sandbox/2026-12-03T16-10-58.333Z/summary.md`),
-  plus post-gate `gate-delta.sh` exit `3` (state-only) and `./init.sh` green.
-  Next: Pre-Commit Skeptic Round 2 `PASS`, commit, ff-merge into `main`,
-  Pre-Push Skeptic `PASS`, push `origin/main`, and watch CI green.
+  `Discovery outputs OK`), `bun run test:sandbox` PASS in **`5.13 min`**
+  (`artifacts/test-sandbox/2026-12-03T16-10-58.333Z/summary.md`), Pre-Commit
+  Skeptic Round 2 `PASS`, Pre-Push Skeptic `PASS`, live CI `47153205521`
+  attempt 2 GREEN.
 
-- `ci-speedup-and-flake-elimination` (`in-progress`, branch `ci-test-speedup`,
-  branched from `3038aeea`, frozen gated tree
-  `203f93743d6e9bcf1385e1e4a5f1e1fe412ea49f`; resolves the 7 recurring CI flake
-  items tracked in `feature_list.json`):
+- `ci-speedup-and-flake-elimination` (`done`, branch `ci-test-speedup`, commit
+  `a3d75c0d`, pushed to `origin/main` at `cd27ce04`, CI run
+  [`47153205521`](https://github.com/egeominotti/bunqueue/actions/runs/47153205521)
+  attempt 2 GREEN / `ci-watch.sh` exit `3`, total runner-min `61.8 -> 40.9`
+  [`-33.8%`], TCP `376s -> 108s`, Embedded `106s -> 37s`, PG 19.0 `370s -> 206s`,
+  PG 18.6 `383s -> 194s`, PG 17.x `343s -> 242s`, Unit `512s -> 419s`;
+  resolved all 7 tracked CI flake items in `feature_list.json`):
   Parallelized TCP (`scripts/tcp/run-all-tests.ts`, `BUNQUEUE_TCP_CONCURRENCY=4`),
   embedded (`scripts/embedded/run-all-tests.ts`, `BUNQUEUE_EMBEDDED_CONCURRENCY=4`),
   and PostgreSQL (`scripts/test-postgres.ts`, `BUNQUEUE_POSTGRES_PARALLEL=3` with
@@ -72,20 +108,11 @@ overview: [docs/agents/README.md](docs/agents/README.md).
   `src/application/postgres-queue-manager/lease.ts`; RED->GREEN in
   `test/repro-postgres-heartbeat-preserves-lease.test.ts`; TLA+/TLC
   `PgLeaseHeartbeat.tla` `431,761` generated / `154,998` distinct states, `0`
-  errors). Remediated all Pre-Commit Skeptic Round 1 findings (2 SEVERE,
-  4 MEDIUM, 6 MINOR) and re-gated cleanly on frozen tree
-  `203f93743d6e9bcf1385e1e4a5f1e1fe412ea49f`: `bun run typecheck` PASS,
-  `bun run format:check` PASS (`2,509` files), `bun run test:model` PASS
-  (`12/0`, `95,964` expects, `68.44 s` on identical `src/` `69cb8bf0`),
-  `bun run test:postgres` on PG 19.0 PASS (`140` files: `624/0/1`, `13,346`
-  expects in **`186.82 s`** vs `343-383 s` CI baseline), and
-  `bun run test:sandbox` PASS in **`5.43 min`** (`325.8 s` vs `7.58 min`
-  baseline: `unit 12177/0/450` in `5.42 min` [`324.12 s` vs `454.2 s`],
-  `tcp 553/0/0` in **`1.62 min`** [`97.2 s` vs `360.6 s`], `embedded 349/0/0`
-  in **`26.90 s`** [vs `99.6 s`], anomalies `none`;
-  `artifacts/test-sandbox/2026-12-03T15-18-25.642Z/summary.md`). Next:
-  Pre-Commit Skeptic Round 2 `PASS`, user-authorized commit, Pre-Push Skeptic
-  `PASS`, push, and watch CI green.
+  errors). Validated on frozen tree `203f93743d6e9bcf1385e1e4a5f1e1fe412ea49f`
+  (`test:model`, `test:postgres` PG 19.0 `186.82 s`, `test:sandbox` `5.43 min`,
+  Pre-Commit Skeptic R2 `PASS`, Pre-Push Skeptic `PASS`, live CI `47153205521`
+  attempt 2 GREEN; attempt-1 flakes tracked as `worker-pull-refusal-timing-flake`
+  and `postgres-multibroker-ddl-reuse-timeout-flake`).
 
 - `release-2.9.25` (`in-progress`, branch `release-2.9.25-final`, branched from
   `06b34bac`, gated tree `07318957e631cee6b3a598aec4b4721fa4aa3862`):
@@ -561,6 +588,46 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-12-03 — `ci-wave2-sharding-and-flakes` (branch `ci-wave2-sharding-and-flakes`, base `cd27ce04`)
+
+- **Live CI verification of pushed `a3d75c0d` + `cd27ce04`**: CI run
+  [`47153205521`](https://github.com/egeominotti/bunqueue/actions/runs/47153205521)
+  finished GREEN on attempt 2 (`ci-watch.sh` exit `3`, 23/23 jobs green, PG 16.x
+  absent; total runner-time cut from `61.8 min` / `61.4 min` down to `40.9 min`,
+  `-33.8%`; TCP `376s -> 108s`, Embedded `106s -> 37s`, PG matrix `1,464s ->
+  642s`, Unit `512s -> 419s`). Closed `ci-speedup-and-flake-elimination`,
+  `drop-postgres-16`, and the 7 resolved CI flake items in `feature_list.json`
+  and recorded the two attempt-1 flakes (`worker-pull-refusal-timing-flake`,
+  `postgres-multibroker-ddl-reuse-timeout-flake`).
+- **Wave 2 CI & flake fixes implemented**:
+  - `.github/workflows/ci.yml`: sharded `Unit Tests` across 3 `fail-fast: false`
+    matrix runners (`bun test --parallel=4 --shard=${{ matrix.shard }}/3`) under
+    `quality-gate` and cached `~/.bun/install/cache` via SHA-pinned
+    `actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830` (`v4.3.0`) for
+    `typecheck` and `docs`.
+  - `.github/workflows/sdk.yml`: split `Official SDKs / TypeScript` Bun steps
+    across `bun` (parity/property/package/conformance/soak) and `bun-e2e`
+    (integration/e2e/Cloudflare Workers) matrix legs under `sdk-gate`, caching
+    `~/.bun/install/cache` keyed on `bun.lock` + `sdk/typescript/bun.lock`.
+  - Fixed `worker-pull-refusal-timing-flake` (`test/repro-worker-pull-refusal.test.ts`,
+    70/70 `--rerun-each 10`) and `postgres-multibroker-ddl-reuse-timeout-flake`
+    (`test/postgres-multibroker.test.ts`, 10/10 against disposable
+    `postgres:17-alpine`).
+  - Updated `test/repro-release-sdk-gate.test.ts`, `test/sdk-ci-workflow.test.ts`,
+    `docs/testing.md`, and `docs/src/content/docs/changelog.md`.
+- **Gates on frozen tree `6ad12d5cf5bd53b908581d3ce87dc6c11ec4c885`** (after
+  remediating all Pre-Commit Skeptic Round 1 findings — Bun-versioned scoped
+  cache keys including `sdk/typescript/tests/workers/bun.lock`, `response.then(done, done)`,
+  explicit `15 s` PG test timeout & loser rejection guard):
+  `bun run typecheck` PASS, `bun run format:check` PASS, `actionlint@v1.7.12`
+  PASS, `check:docs-data` + `generate-release-posts --check` OK (`262` posts),
+  `bun run test:sandbox` PASS in `5.06 min` (`303.8 s`: `unit 12178/0/450`,
+  `tcp 553/0/0`, `embedded 349/0/0`, anomalies `none`;
+  `artifacts/test-sandbox/2026-12-03T17-47-32.281Z/summary.md`).
+- **Next**: post-gate `gate-delta.sh` exit `3`, `./init.sh` green, Pre-Commit
+  Skeptic Round 2 `PASS`, user-authorized commit/merge/Pre-Push Skeptic/push to
+  `origin/main`, and watch CI green.
 
 ### 2026-12-03 — Drop PostgreSQL 16 support (`drop-postgres-16`)
 
