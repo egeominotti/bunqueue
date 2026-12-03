@@ -27,12 +27,12 @@ dependencies = ["msgpack>=1.0.0"]
 
 [project.optional-dependencies]
 test = [
-  "hypothesis==6.141.1",
+  "hypothesis==6.168.5",
   # 9.0.3 fixes CVE-2025-71176 (insecure tmpdir handling).
-  "pytest==9.0.3",
+  "pytest==9.2.0",
 ]
 mutation = [
-  "mutmut==3.6.0",
+  "mutmut==3.9.0",
 ]
 
 [project.urls]
