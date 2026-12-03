@@ -17,6 +17,21 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ### What's Done
 
+- `readme-concise-quickstart` (`in-progress`, branch `readme-concise-quickstart`,
+  branched from `cd27ce04`, docs-only):
+  Rewrote root `README.md` from `715` lines to `251` lines (`-65%`) for faster
+  onboarding: 10-second setup picker, Bun embedded quickstart, Server/Docker
+  (`2.9.25-alpine`)/binary (`sudo sh -s -- --systemd`)/CLI/Node/SDKs, PostgreSQL
+  17–19 Compose, strict-TS-verified Simple Mode, Workflow Engine, MCP Server
+  (`79 primary tools`), `bunqueue top` / `doctor --deep` / `bunqueue-dashboard`,
+  verified benchmarks with boundary note, and compact docs/Academy links.
+  Remediated all Pre-Commit Skeptic Round 1 findings (1 SEVERE, 2 MEDIUM, 3
+  MINOR). Validated: 3/3 strict TS blocks 0 errors, `./init.sh` green (`180/0`),
+  README/docs/pack tests (`37/0`), `generate-release-posts --check` (`262`),
+  `check:docs-data` (`89`), `docs build` OK (`379` pages, `Discovery outputs
+  OK`). Next: Pre-Commit Skeptic Round 2 `PASS`, user-authorized commit/push,
+  and watch CI green.
+
 - `ci-wave2-sharding-and-flakes` (`in-progress`, branch
   `ci-wave2-sharding-and-flakes`, branched from `cd27ce04`, frozen gated tree
   `6ad12d5cf5bd53b908581d3ce87dc6c11ec4c885`; fixes
@@ -588,6 +603,23 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-12-03 — `readme-concise-quickstart` (branch `readme-concise-quickstart`, base `cd27ce04`)
+
+- Rewrote root `README.md` from `715` lines to `251` lines (`-65%`) to focus on
+  fast copy-paste onboarding without duplicated examples or long prose tables,
+  while keeping every README contract check green (`docs-homepage-snippets`,
+  `docs-docker-tags-version` `2.9.25`, `docs-mcp-tool-count` `79 primary tools`)
+  and all 3 TypeScript code blocks compiling with 0 strict diagnostics.
+- Remediated all Pre-Commit Skeptic Round 1 findings (1 SEVERE, 2 MEDIUM, 3
+  MINOR) and updated `docs/src/content/docs/changelog.md` `[Unreleased]`,
+  `feature_list.json`, and `progress.md`. Zero `src/`, `test/`, `scripts/`, or
+  `sdk/` changes.
+- Validated: `./init.sh` green (`180/0`), README/docs/pack tests (`37/0`),
+  `generate-release-posts --check` (`262`), `check:docs-data` (`89`), `docs
+  build` OK (`379` pages, `Discovery outputs OK`). Next: Pre-Commit Skeptic
+  Round 2 `PASS`, user-authorized commit/push to `origin/main`, and watch CI
+  green.
 
 ### 2026-12-03 — `ci-wave2-sharding-and-flakes` (branch `ci-wave2-sharding-and-flakes`, base `cd27ce04`)
 

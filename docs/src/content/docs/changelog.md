@@ -90,6 +90,15 @@ head:
   margin in `test/postgres-multibroker.test.ts` from `250 ms` to `3,000 ms`
   (below the `5,000 ms` PostgreSQL `lockTimeoutMs`, with cleared timers).
 
+### Documentation
+
+- **Concise, quickstart-first `README.md`**:
+  Trimmed root `README.md` from 715 lines to 251 lines to remove duplicated
+  examples and long prose tables, adding a 10-second setup picker, direct
+  embedded/server/SDK/PostgreSQL 17–19 copy-paste snippets, and `bunqueue top` /
+  `bunqueue doctor --deep` onboarding while keeping all automated snippet,
+  Docker tag, and MCP tool-count checks passing.
+
 ## [2.9.25] - 2026-12-03
 
 ### Upgrade notes
