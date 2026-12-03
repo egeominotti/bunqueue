@@ -154,24 +154,24 @@
     "msgpackr": "^1.11.8"
   },
   "devDependencies": {
-    "@ai-sdk/anthropic": "^4.0.22",
-    "@anthropic-ai/claude-agent-sdk": "^0.3.220",
-    "@langchain/core": "^1.2.3",
-    "@langchain/langgraph": "^1.4.8",
-    "@mastra/core": "^1.53.0",
-    "@modelcontextprotocol/sdk": "^1.26.0",
-    "@openai/agents": "^0.13.5",
-    "@types/bun": "^1.4.0",
-    "ai": "^7.0.38",
-    "bullmq": "^5.79.3",
-    "fast-check": "^4.9.0",
+    "@ai-sdk/anthropic": "^4.0.112",
+    "@anthropic-ai/claude-agent-sdk": "^0.3.332",
+    "@langchain/core": "^1.5.1",
+    "@langchain/langgraph": "^1.7.5",
+    "@mastra/core": "^1.86.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@openai/agents": "^0.22.0",
+    "@types/bun": "^1.4.5",
+    "ai": "^7.0.185",
+    "bullmq": "^5.81.6",
+    "fast-check": "^4.11.0",
     "ioredis": "^5.11.1",
     "typedoc": "^0.28.20",
     "typescript": "^5.9.3",
-    "zod": "^4.3.6"
+    "zod": "^4.6.7"
   },
   "peerDependencies": {
-    "@modelcontextprotocol/sdk": "^1.26.0"
+    "@modelcontextprotocol/sdk": "^1.32.2"
   },
   "peerDependenciesMeta": {
     "@modelcontextprotocol/sdk": {
