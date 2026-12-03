@@ -68,7 +68,10 @@ describe('PostgreSQL K8s production indexes and FIFO/LIFO claim semantics', () =
         ]);
 
         // 2b. Verify EXPLAIN on FIFO claim uses bunqueue_jobs_fifo_ready_idx with no Sort node
-        //     even when hundreds of completed and future delayed rows exist.
+        //     even when hundreds of completed, grouped, and future delayed rows exist.
+        //     Grouped waiting rows live in bunqueue_jobs_ready_idx (state IN ...) but are
+        //     excluded by bunqueue_jobs_fifo_ready_idx (group_id IS NULL AND NOT lifo), so
+        //     PostgreSQL 16-19 deterministically prefers bunqueue_jobs_fifo_ready_idx.
         const bulkCompleted = Array.from({ length: 400 }, (_, i) =>
           createJob(generateJobId(), 'plan-q', { data: { i } }, now)
         );
@@ -78,6 +81,14 @@ describe('PostgreSQL K8s production indexes and FIFO/LIFO claim semantics', () =
           WHERE namespace = ${ns} AND queue = 'plan-q'
         `;
         await store.insertMany([
+          ...Array.from({ length: 400 }, (_, i) =>
+            createJob(
+              generateJobId(),
+              'plan-q',
+              { data: { g: i }, groupId: `noise-group-${i % 10}`, priority: 50 },
+              now
+            )
+          ),
           ...Array.from({ length: 50 }, (_, i) =>
             createJob(generateJobId(), 'plan-q', { data: { d: i }, delay: 60_000 }, now)
           ),

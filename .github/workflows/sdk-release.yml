@@ -95,7 +95,9 @@ jobs:
             for (const entry of ["./sdk/typescript/dist/index.js", "./sdk/typescript/dist/legacy.js"]) {
               const mod = await import(entry);
               if (mod.__version__ !== expected) {
-                throw new Error(`${entry} __version__ (${String(mod.__version__)}) !== package.json version (${expected})`);
+                throw new Error(
+                  entry + " __version__ (" + String(mod.__version__) + ") !== package.json version (" + expected + ")"
+                );
               }
             }
           ' "$VERSION"

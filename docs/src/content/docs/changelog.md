@@ -54,7 +54,8 @@ head:
     methods, `v2.9.24` non-empty lock-token enforcement in `extendLock`,
     dedup/DLQ/limits helpers), `FlowProducer`, and Simple Mode (`Bunqueue`).
     Added `tests/canonical-e2e.mjs`, 20 Cloudflare Workers `workerd` routes,
-    and hardened `.github/workflows/{sdk,sdk-release,sdk-mutation,sdk-security}.yml`.
+    and hardened `.github/workflows/{sdk,sdk-release,sdk-mutation,sdk-security}.yml`
+    (fixing a `shellcheck` `SC2016` single-quoted template expansion in `sdk-release.yml`).
   - **TLA+ / TLC formal verification fixes and hot-path optimizations**:
     Model-checked 5 concurrent SDK state machines with TLA+ / TLC (232,838
     states, 0 errors after fixes), reproducing and fixing 4 real races:
@@ -148,7 +149,8 @@ head:
   `bunqueue_jobs_fifo_ready_idx` (registered in the v22 schema fingerprint) and
   added a pure index-ordered FIFO path in `selectUngroupedCandidates` when no
   ready LIFO job exists in the queue, eliminating cold-start temp-disk spills
-  and full-queue sorts on `PULLB`.
+  and full-queue sorts on `PULLB` (with deterministic `EXPLAIN` plan coverage
+  under grouped-job noise across PostgreSQL 16-19).
 
 ### Documentation
 
