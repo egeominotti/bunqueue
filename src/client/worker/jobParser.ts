@@ -28,7 +28,8 @@ function parseBackoffConfig(value: unknown): BackoffConfig | null {
  */
 export function parseJobFromResponse(
   jobData: Record<string, unknown>,
-  queueName: string
+  queueName: string,
+  now: number = Date.now()
 ): InternalJob {
   const payload = normalizeLegacyJobPayload({ name: jobData.name, data: jobData.data });
   return {
@@ -37,9 +38,9 @@ export function parseJobFromResponse(
     name: payload.name,
     data: payload.data,
     priority: (jobData.priority as number | undefined) ?? 0,
-    createdAt: (jobData.createdAt as number | undefined) ?? Date.now(),
-    runAt: (jobData.runAt as number | undefined) ?? Date.now(),
-    startedAt: (jobData.startedAt as number | undefined) ?? Date.now(),
+    createdAt: (jobData.createdAt as number | undefined) ?? now,
+    runAt: (jobData.runAt as number | undefined) ?? now,
+    startedAt: (jobData.startedAt as number | undefined) ?? now,
     completedAt: null,
     attempts: (jobData.attempts as number | undefined) ?? 0,
     maxAttempts: (jobData.maxAttempts as number | undefined) ?? 3,
@@ -62,7 +63,7 @@ export function parseJobFromResponse(
     removeOnFail: false,
     stallCount: 0,
     stallTimeout: null,
-    lastHeartbeat: Date.now(),
+    lastHeartbeat: now,
     repeat: null,
   } as InternalJob;
 }

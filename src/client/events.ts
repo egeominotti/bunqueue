@@ -180,9 +180,13 @@ export class QueueEvents<R = unknown, P = unknown> extends EventEmitter {
     if (this.running || this.unsubscribe || this.subscription) return;
     this.running = true;
 
+    const allowed = this.options.eventTypes?.length
+      ? new Set<string>(this.options.eventTypes)
+      : null;
     const handler = (event: JobEvent) => {
       try {
         if (event.queue !== this.queueKey) return;
+        if (allowed && !allowed.has(event.eventType)) return;
         this.dispatchEvent(event);
       } catch (err) {
         this.emitTransportError(err instanceof Error ? err : new Error(String(err)));
@@ -199,6 +203,7 @@ export class QueueEvents<R = unknown, P = unknown> extends EventEmitter {
     this.subscription = new TcpEventSubscription({
       connection: this.options.connection,
       queue: this.queueKey,
+      eventTypes: this.options.eventTypes as readonly EventType[] | undefined,
       onEvent: handler,
       onError: (error) => this.emitTransportError(error),
       onResubscribed: () => signalEventStream(this, 'resubscribed'),

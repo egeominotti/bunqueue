@@ -51,6 +51,12 @@ export async function runBunqueueContract(mode: CoreE2eMode): Promise<CoverageTr
     tracker.call('Bunqueue', 'off', () => app.off('active', activeListener));
     app.on('active', activeListener);
 
+    await tracker.invoke('Bunqueue', 'waitUntilReady', () => app.waitUntilReady());
+    const appHealth = tracker.call('Bunqueue', 'getHealth', () => app.getHealth());
+    ensure(
+      mode === 'embedded' ? appHealth === null : appHealth !== null,
+      'Bunqueue health mismatch'
+    );
     const first = await tracker.invoke('Bunqueue', 'add', () =>
       app.add('source', { value: 5 }, { durable: true })
     );

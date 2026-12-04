@@ -134,12 +134,17 @@ await queue.pauseAsync();
 const dropped = await queue.drainAsync();
 const retried = await queue.retryDlqAsync();
 
-// Wait for completion using QueueEvents (recommended over polling)
+// Wait for completion using QueueEvents (filter broker stream with eventTypes)
 const events = new QueueEvents('emails', {
   connection: { host: 'localhost', port: 6789, token: process.env.BUNQUEUE_TOKEN },
+  eventTypes: ['completed', 'failed'],
 });
+await events.waitUntilReady();
 const result = await job?.waitUntilFinished(events, 30_000);
 events.close();
+
+// Readiness / health probe on Queue, Worker, FlowProducer, or Bunqueue
+const health = queue.getHealth(); // PoolHealth | null (null in embedded mode)
 ```
 
 Passing `null` instead of a `QueueEvents` instance to `job.waitUntilFinished(null, 30_000)` is supported as a polling fallback, but it adds repeated state/result round-trips and extra completion latency compared to subscribing with `QueueEvents`.
@@ -202,6 +207,26 @@ await app.add('send-email', { to: 'alice@example.com' });
 await app.cron('daily-digest', '0 9 * * *', { to: 'all' });
 ```
 
+## Broker administration (`BrokerAdmin`)
+
+Use `BrokerAdmin` for typed broker-wide stats, Prometheus metrics, queue limits, crons, webhooks, and dashboard snapshots. It accepts canonical `{ connection }` options (or flat connection options) and automatically reads `BQ_TOKEN` / `BUNQUEUE_TOKEN` when `token` is omitted:
+
+```typescript
+import { BrokerAdmin } from 'bunqueue-client';
+
+const admin = new BrokerAdmin({
+  connection: { host: 'localhost', port: 6789, token: process.env.BUNQUEUE_TOKEN },
+});
+await admin.waitUntilReady();
+
+const stats = await admin.getStats();
+const queues = await admin.listQueues();
+const limits = await admin.getQueueLimits('emails');
+const prometheus = await admin.getPrometheusMetrics();
+
+admin.close();
+```
+
 ## Cloudflare Workers
 
 Enable Node.js compatibility in `wrangler.toml`, enqueue inside `fetch` handlers (calling `disconnect()` in `finally`), and consume in batches from Cron Triggers:
@@ -251,7 +276,8 @@ Workers require a publicly reachable bunqueue server secured with `AUTH_TOKENS` 
 - **Deno dependency age and `msgpackr-extract`:** When Deno's dependency age check blocks a newly published release, install with `deno add --minimum-dependency-age=0 npm:bunqueue-client`. Deno skips optional npm lifecycle scripts for `msgpackr-extract` by default; `msgpackr` falls back to its pure-JavaScript encoder/decoder automatically with identical wire output.
 - **Inline TLS PEM, mTLS, and SNI:** `connection.tls` accepts `true` or an options object with file paths (`caFile`, `certFile`, `keyFile`) or inline PEM strings/`Buffer`s (`ca`, `cert`, `key`, `passphrase`), plus `servername` for SNI overrides and `rejectUnauthorized` (defaults to `true`). Inline PEM strings work in serverless environments without a local filesystem.
 - **Unix domain sockets:** Pass `connection: { socketPath: '/var/run/bunqueue.sock' }` instead of `host` and `port` to connect over a local Unix socket when the broker exposes one.
-- **Broker-wide administration (`BrokerAdmin`):** For broker-level TCP commands outside a single queue (stats, metrics, Prometheus text, storage status, memory compaction, queue/worker/cron/webhook management, and dashboard snapshots), use the typed `BrokerAdmin` helper alongside `Connection` or `ConnectionPool`.
+- **Broker-wide administration (`BrokerAdmin`):** For broker-level TCP commands outside a single queue (stats, metrics, Prometheus text, storage status, memory compaction, queue/worker/cron/webhook management, queue limits, job inspection, and dashboard snapshots), instantiate `new BrokerAdmin({ connection: { ... } })` directly or wrap an existing `Connection` / `ConnectionPool`.
+- **Auth env fallback:** When `connection.token` is omitted, `Queue`, `Worker`, `FlowProducer`, `QueueEvents`, `SandboxedWorker`, `Bunqueue`, and `BrokerAdmin` automatically read `BQ_TOKEN` or `BUNQUEUE_TOKEN`.
 - **Legacy compatibility (`bunqueue-client/legacy`):** Existing `0.1.x` integrations can import from `bunqueue-client/legacy` during incremental migration before switching to the canonical root entrypoint.
 
 ## See also

@@ -9,7 +9,11 @@
  * Throw this error in a processor to skip all retries.
  * The job will go directly to failed/DLQ regardless of the attempts setting.
  */
+const UNRECOVERABLE_BRAND = Symbol.for('bunqueue.unrecoverable');
+
 export class UnrecoverableError extends Error {
+  readonly [UNRECOVERABLE_BRAND] = true;
+
   constructor(message?: string) {
     super(message);
     this.name = 'UnrecoverableError';

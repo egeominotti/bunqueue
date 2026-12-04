@@ -10,6 +10,8 @@ export interface PendingCommand {
   timeout: SafeTimer;
   /** This command's own timeout in ms; the connection's `commandTimeout` when absent. */
   timeoutMs?: number;
+  /** Internal health-check pings count toward ping failures, not command timeouts. */
+  skipTimeoutThreshold?: boolean;
   promise?: Promise<Record<string, unknown>>;
 }
 
@@ -22,4 +24,12 @@ export interface SendOptions {
    * applies (any length, above 2^31 - 1 ms included); anything else keeps the default.
    */
   timeout?: number;
+  /**
+   * Lower bound for the command timeout in ms. When set without `timeout`, the
+   * effective deadline is `Math.max(connection.commandTimeout, minTimeout)` so
+   * long-poll commands keep headroom without shrinking a larger user timeout.
+   */
+  minTimeout?: number;
+  /** Internal flag for health-check pings to avoid double-counting command timeouts. */
+  skipTimeoutThreshold?: boolean;
 }

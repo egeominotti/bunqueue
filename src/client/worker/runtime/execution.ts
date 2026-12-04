@@ -5,6 +5,7 @@ import { isClientClosedError } from '../../tcp/errors';
 import { getSharedManager } from '../../manager';
 import { BatchExecution } from '../batchExecution';
 import { processJob } from '../processor';
+import { safeEmitWorkerError } from '../safeEmit';
 import type { Processor } from '../../types';
 import type { HeartbeatDeps } from '../workerHeartbeat';
 import type { PullConfig } from '../workerPull';
@@ -14,6 +15,8 @@ import type { WorkerDelivery } from './state';
 export class WorkerExecution<T = unknown, R = unknown> extends WorkerPolling<T, R> {
   private batchWaitDeadline: number | null = null;
   private batchFillPending = false;
+  private registering = false;
+  private workerHeartbeatInFlight = false;
 
   protected startJob(delivery: WorkerDelivery): boolean {
     const { job } = delivery;
@@ -189,7 +192,8 @@ export class WorkerExecution<T = unknown, R = unknown> extends WorkerPolling<T, 
   }
 
   protected registerWithServer(): void {
-    if (!this.tcp || this.registered) return;
+    if (!this.tcp || this.registered || this.registering) return;
+    this.registering = true;
     void this.tcp
       .send({
         cmd: 'RegisterWorker',
@@ -201,13 +205,21 @@ export class WorkerExecution<T = unknown, R = unknown> extends WorkerPolling<T, 
         pid: process.pid,
         startedAt: this.startedAt,
       })
-      .then(() => {
-        this.registered = true;
+      .then((response) => {
+        if (response.ok !== true) {
+          throw new Error(
+            typeof response.error === 'string' ? response.error : 'RegisterWorker failed'
+          );
+        }
+        if (!this.closed && !this._closing) this.registered = true;
       })
       .catch((errorValue: unknown) => {
         if (this.isOwnCloseRejection(errorValue)) return;
         const error = errorValue instanceof Error ? errorValue : new Error(String(errorValue));
-        this.emit('error', Object.assign(error, { context: 'worker-register' }));
+        safeEmitWorkerError(this, Object.assign(error, { context: 'worker-register' }));
+      })
+      .finally(() => {
+        this.registering = false;
       });
   }
 
@@ -223,7 +235,8 @@ export class WorkerExecution<T = unknown, R = unknown> extends WorkerPolling<T, 
         });
         return;
       }
-      if (!this.tcp) return;
+      if (!this.tcp || this.workerHeartbeatInFlight) return;
+      this.workerHeartbeatInFlight = true;
       void this.tcp
         .send({
           cmd: 'Heartbeat',
@@ -235,7 +248,10 @@ export class WorkerExecution<T = unknown, R = unknown> extends WorkerPolling<T, 
         .catch((errorValue: unknown) => {
           if (this.isOwnCloseRejection(errorValue)) return;
           const error = errorValue instanceof Error ? errorValue : new Error(String(errorValue));
-          this.emit('error', Object.assign(error, { context: 'worker-heartbeat' }));
+          safeEmitWorkerError(this, Object.assign(error, { context: 'worker-heartbeat' }));
+        })
+        .finally(() => {
+          this.workerHeartbeatInFlight = false;
         });
     }, this.opts.heartbeatInterval);
   }

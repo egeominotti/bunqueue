@@ -26,7 +26,12 @@
   },
   "files": [
     "dist",
+    "!dist/canonical-manifest.json",
+    "!dist/frame.js",
+    "!dist/ack-batcher.js",
+    "!dist/types/src/client/workflow",
     "README.md",
+    "MIGRATION.md",
     "LEGACY.md",
     "CHANGELOG.md",
     "LICENSE"
@@ -73,7 +78,7 @@
     "typescript": "^5.7.0"
   },
   "author": "Egeo Minotti",
-  "homepage": "https://bunqueue.dev/guide/sdks/",
+  "homepage": "https://bunqueue.dev/guide/sdks/typescript/",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/egeominotti/bunqueue.git",

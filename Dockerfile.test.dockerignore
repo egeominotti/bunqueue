@@ -87,6 +87,7 @@
 !sdk/typescript/tests/workers/run.mjs
 !sdk/typescript/package.json
 !sdk/typescript/README.md
+!sdk/typescript/MIGRATION.md
 !sdk/typescript/tsconfig.json
 !sdk/typescript/bun.lock
 !sdk/typescript/src/

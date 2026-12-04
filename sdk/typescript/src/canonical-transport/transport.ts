@@ -30,7 +30,8 @@ export function buildClientTls(
   host?: string
 ): true | Record<string, unknown> | undefined {
   if (!tls) return undefined;
-  const defaultServername = host && isIP(host) === 0 ? host : undefined;
+  const bareHost = host && host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+  const defaultServername = bareHost && isIP(bareHost) === 0 ? bareHost : undefined;
   if (tls === true) return defaultServername ? { servername: defaultServername } : true;
   const servername = tls.servername ?? defaultServername;
   const ca =
@@ -115,12 +116,16 @@ export function createConnection(
     }
 
     const activeSocket = socket;
+    const hasWritableLength = typeof activeSocket.writableLength === 'number';
     const wrapper: SocketWrapper = {
       frameParser: parser,
       write(data) {
-        if (activeSocket.destroyed || activeSocket.writableEnded) return;
+        if (activeSocket.destroyed) return;
+        if (activeSocket.writableEnded) {
+          activeSocket.destroy(new Error('Socket write end already closed'));
+          return;
+        }
         const byteLength = typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength;
-        const hasWritableLength = typeof activeSocket.writableLength === 'number';
         const queuedBytes = hasWritableLength ? activeSocket.writableLength : fallbackQueuedBytes;
         if (queuedBytes + byteLength > MAX_WRITE_QUEUE_BYTES) {
           activeSocket.destroy(
@@ -174,10 +179,7 @@ export function createConnection(
       resolve({ socket: wrapper, cleanup });
     };
 
-    activeSocket.on('drain', () => {
-      fallbackQueuedBytes = 0;
-    });
-    // TLS sockets also emit the TCP-level `connect` before `secureConnect`.
+    // TLS sockets also emit TCP-level 'connect' before 'secureConnect' (matches Bun `open`).
     activeSocket.on('connect', () => {
       if (state === 'pending') tcpOpened = true;
       if (tls === undefined) open();
@@ -185,9 +187,11 @@ export function createConnection(
     if (tls !== undefined) activeSocket.on('secureConnect', open);
     activeSocket.on('data', (data: Buffer) => {
       if (state === 'failed') return;
-      let frames: Uint8Array[];
       try {
-        frames = parser.addData(data);
+        parser.forEachFrame(data, (frame) => {
+          if (state !== 'open' || activeSocket.destroyed) return false;
+          events.onData(frame);
+        });
       } catch (error) {
         const reason =
           error instanceof FrameSizeError
@@ -198,7 +202,7 @@ export function createConnection(
               ? error
               : new Error(String(error));
         if (state === 'pending') {
-          fail(reason);
+          fail(reason, true);
           return;
         }
         try {
@@ -206,14 +210,12 @@ export function createConnection(
         } finally {
           activeSocket.destroy();
         }
-        return;
       }
-      for (const frame of frames) events.onData(frame);
     });
     activeSocket.on('error', (error: Error) => {
       if (state === 'failed') return;
       if (state === 'pending') {
-        fail(new Error(`Failed to connect to ${description}: ${error.message}`));
+        fail(new Error(`Failed to connect to ${description}: ${error.message}`), true);
       } else {
         events.onError(error);
       }
@@ -222,10 +224,6 @@ export function createConnection(
       fallbackQueuedBytes = 0;
       fail(new Error('Connection closed'));
       cleanup();
-      // Like Bun, only a socket whose TCP connection opened reports a close. A
-      // refused attempt, or one abandoned before TCP opened, only fails the
-      // connect: the canonical client keeps queued commands and retries instead
-      // of running its lost-connection path.
       if (tcpOpened) events.onClose();
     });
   });

@@ -20,6 +20,8 @@ export function getSharedTcpClient(options?: Partial<ConnectionOptions>): TcpCli
   let client = sharedClients.get(key);
   if (!client) {
     client = new TcpClient(options);
+    // Prevent uncaught EventEmitter 'error' crashes when callers only await commands.
+    client.on('error', () => {});
     sharedClients.set(key, client);
   }
   return client;

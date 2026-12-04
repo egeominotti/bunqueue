@@ -1,6 +1,7 @@
 import { assertDuration } from '../shared/durations';
 import { coerceNumericString } from './tcp/numeric';
 import type { SchedulerInfo } from './queue/scheduler';
+import type { PoolHealth } from './tcpPool';
 import type { DlqConfig, DlqEntry, DlqFilter, DlqStats, Job, JobOptions } from './types';
 import { BunqueueRuntime } from './bunqueue/runtime';
 import type { CircuitState, TriggerRule } from './bunqueue/types';
@@ -243,13 +244,23 @@ export class Bunqueue<T = unknown, R = unknown> extends BunqueueRuntime<T, R> {
     this.worker.resume();
   }
 
+  /** Wait until both queue and worker connections are ready. */
+  async waitUntilReady(): Promise<void> {
+    await Promise.all([this.queue.waitUntilReady(), this.worker.waitUntilReady()]);
+  }
+
+  /** Return aggregated TCP connection pool health, or null in embedded mode. */
+  getHealth(): PoolHealth | null {
+    return this.queue.getHealth();
+  }
+
   async close(force = false): Promise<void> {
     this.ager?.destroy();
     this.cb?.destroy();
     this.batchAcc?.destroy();
     this.cancellation.destroyAll();
     await this.worker.close(force);
-    this.queue.close();
+    await this.queue.disconnect();
   }
 
   isRunning(): boolean {

@@ -1,9 +1,12 @@
 /** Safe command serialization for the bunqueue wire protocol. */
 
-import { pack } from 'msgpackr';
+import { Packr, RESERVE_START_SPACE } from 'msgpackr';
 import type { Command } from './connection-types.js';
 import { SerializationError } from './errors.js';
-import { frame, MAX_FRAME_SIZE } from './frame.js';
+import { MAX_FRAME_SIZE, stampFrameHeader } from './frame.js';
+
+const framedPackr = new Packr({ useRecords: false });
+const RESERVE_FRAME_HEADER = RESERVE_START_SPACE | 4;
 
 const MAX_WIRE_NODES = 500_000;
 const MAX_WIRE_BYTES = MAX_FRAME_SIZE;
@@ -227,16 +230,10 @@ function prepareCommand(command: Command, reqId: string): Record<string, unknown
   }
 }
 
-/**
- * Encode and frame a command before it occupies an in-flight request slot.
- *
- * MessagePack may reject values such as cyclic objects. Normalize every such
- * encoder failure to the public SDK error hierarchy; `frame()` already uses
- * the same typed error for an oversized encoded body.
- */
+/** Encode and frame a command before it occupies an in-flight request slot. */
 export function serializeCommand(command: Command, reqId: string): Buffer {
   try {
-    return frame(pack(prepareCommand(command, reqId)));
+    return stampFrameHeader(framedPackr.pack(prepareCommand(command, reqId), RESERVE_FRAME_HEADER));
   } catch (error) {
     if (error instanceof SerializationError) throw error;
     throw new SerializationError('cannot serialize command as MessagePack', { cause: error });

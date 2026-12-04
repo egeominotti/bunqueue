@@ -1,6 +1,6 @@
 /** Runtime primitives only: job and scheduling logic stays in the canonical client. */
 import { access, unlink } from 'node:fs/promises';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomFillSync } from 'node:crypto';
 import { availableParallelism } from 'node:os';
 import { safeTimeout } from '../../../../src/shared/timers.js';
 export { ThreadWorker } from './thread-worker.js';
@@ -43,6 +43,10 @@ export function hash(value: string): bigint {
 
 let lastUuidMs = -1;
 let uuidSeq = 0;
+const HEX: string[] = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'));
+const RAND_POOL_SIZE = 4096;
+const randPool = new Uint8Array(RAND_POOL_SIZE);
+let randOffset = RAND_POOL_SIZE;
 
 /** RFC 9562 UUIDv7, monotonic within the same millisecond (12-bit sequence counter). */
 export function uuid(): string {
@@ -62,13 +66,46 @@ export function uuid(): string {
   }
   lastUuidMs = now;
 
-  const bytes = randomBytes(16);
-  bytes.writeUIntBE(now, 0, 6);
-  bytes[6] = 0x70 | ((uuidSeq >>> 8) & 0x0f);
-  bytes[7] = uuidSeq & 0xff;
-  bytes[8] = 0x80 | (bytes[8] & 0x3f);
-  const hex = bytes.toString('hex');
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  if (randOffset + 8 > RAND_POOL_SIZE) {
+    randomFillSync(randPool);
+    randOffset = 0;
+  }
+  const r = randOffset;
+  randOffset += 8;
+
+  const hi = Math.floor(now / 0x10000);
+  const lo = now & 0xffff;
+  const b0 = (hi >>> 24) & 0xff;
+  const b1 = (hi >>> 16) & 0xff;
+  const b2 = (hi >>> 8) & 0xff;
+  const b3 = hi & 0xff;
+  const b4 = (lo >>> 8) & 0xff;
+  const b5 = lo & 0xff;
+  const b6 = 0x70 | ((uuidSeq >>> 8) & 0x0f);
+  const b7 = uuidSeq & 0xff;
+  const b8 = 0x80 | (randPool[r] & 0x3f);
+  return (
+    HEX[b0] +
+    HEX[b1] +
+    HEX[b2] +
+    HEX[b3] +
+    '-' +
+    HEX[b4] +
+    HEX[b5] +
+    '-' +
+    HEX[b6] +
+    HEX[b7] +
+    '-' +
+    HEX[b8] +
+    HEX[randPool[r + 1]] +
+    '-' +
+    HEX[randPool[r + 2]] +
+    HEX[randPool[r + 3]] +
+    HEX[randPool[r + 4]] +
+    HEX[randPool[r + 5]] +
+    HEX[randPool[r + 6]] +
+    HEX[randPool[r + 7]]
+  );
 }
 
 export function file(path: string): { exists(): Promise<boolean>; delete(): Promise<void> } {

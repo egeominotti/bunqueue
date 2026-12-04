@@ -10,6 +10,8 @@ import { safeTimeout } from './timing.js';
 export interface OpenSocketExtra {
   socketPath?: string;
   signal?: AbortSignal;
+  /** Invoked synchronously on socket ready before temporary error/close listeners detach. */
+  onOpen?: (socket: Socket) => void;
 }
 
 export function destroySocket(socket: Socket | undefined): void {
@@ -35,7 +37,9 @@ export function configureSocket(socket: Socket): void {
 function buildTlsOptions(host: string, port: number, tls: TlsOption, socketPath?: string) {
   const tlsOpts: TlsConnectOptions = socketPath ? { path: socketPath } : { host, port };
   const explicitServername = typeof tls === 'object' ? tls.servername : undefined;
-  const servername = explicitServername ?? (!socketPath && isIP(host) === 0 ? host : undefined);
+  const bareHost = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+  const servername =
+    explicitServername ?? (!socketPath && isIP(bareHost) === 0 ? bareHost : undefined);
   if (servername !== undefined) tlsOpts.servername = servername;
 
   if (typeof tls === 'object') {
@@ -106,6 +110,16 @@ export function openSocket(
         return;
       }
       settled = true;
+      // Hand off synchronously BEFORE removing error/close listeners (zero-gap handoff).
+      try {
+        extra?.onOpen?.(socket!);
+      } catch (err) {
+        cleanup();
+        destroySocket(socket);
+        const msg = err instanceof Error ? err.message : String(err);
+        reject(new ConnectionClosedError(`connect failed: ${msg}`, { cause: err }));
+        return;
+      }
       cleanup();
       resolve(socket!);
     };

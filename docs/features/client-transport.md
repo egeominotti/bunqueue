@@ -131,7 +131,7 @@ Helpers: `createConnection(target, connectTimeout, events): Promise<ConnectionRe
 - `Hello`: explicit protocol-version and capability negotiation via `hello()` (`tcp/runtime/commands.ts:19-30`).
 - `Auth`: sent via `sendDirect` during `doConnect` when a `token` is configured (`tcp/runtime/connectivity.ts`).
 - `Ping`: sent by the health timer and by the Worker heartbeat path.
-- `SubscribeEvents`: selects the queue event stream (with optional `eventTypes`) on a dedicated connection; teardown closes that socket directly (`UnsubscribeEvents` is only used by raw protocol clients).
+- `SubscribeEvents` / `UnsubscribeEvents`: selects the queue event stream (with optional `eventTypes`) on a dedicated connection, retries transient subscribe errors with bounded backoff on an open connection, and sends best-effort `UnsubscribeEvents` before teardown on `close()`.
 - All other commands (`PUSH`, `PUSHB`, `PULL`, `ACK`, `FAIL`, queries, control, …) pass through opaquely as `Record<string, unknown>`; the transport adds a `reqId` field and reads `response.reqId`.
 
 ### Events emitted (`TcpClient`)
@@ -150,31 +150,38 @@ Key shapes defined by this layer:
 
 `PendingCommand` (`tcp/types/command.ts`): `{ id, reqId, command, resolve, reject, timeout, timeoutMs?, promise? }`; `timeout` is the `SafeTimer` returned by `safeTimeout` (cancelled with `timeout.clear()`), `timeoutMs` is the command's own timeout.
 
-`SendOptions` (`tcp/types/command.ts`): `{ timeout?: number }`. A positive finite `timeout` replaces `commandTimeout` for that command only (of any length: one above 2^31 - 1 ms is honoured, it no longer fires after ~1 ms); anything else keeps the connection default. Long-poll commands use it: the job wait sends `WaitJob` with its hold plus 5 s (`client/job-wait/brokerWait.ts`), so a deliberate hold the broker answers within that margin is never reported as `Command timeout` (see [Client SDK: Queue](./client-queue-sdk.md)).
+`SendOptions` (`tcp/types/command.ts`): `{ timeout?: number; minTimeout?: number }`. A positive finite `timeout` replaces `commandTimeout` for that command only (of any length: one above 2^31 - 1 ms is honoured, it no longer fires after ~1 ms); `minTimeout` guarantees a floor without shrinking a larger `commandTimeout` (used by Worker TCP `PULL`/`PULLB` long-polls so `pollTimeout + 10_000` headroom always protects against short `commandTimeout`). Long-poll job waits send `WaitJob` with hold plus 5 s (`client/job-wait/brokerWait.ts`).
 
-`ConnectionHealth` (`tcp/types/connection.ts:21-32`): `{ healthy, state, lastSuccessAt, lastErrorAt, avgLatencyMs, consecutivePingFailures, consecutiveCommandTimeouts, totalCommands, totalErrors, uptimeMs }`.
+`ConnectionHealth` (`tcp/types/connection.ts`): `{ healthy, state, lastSuccessAt, lastErrorAt, avgLatencyMs, consecutivePingFailures, consecutiveCommandTimeouts, totalCommands, totalErrors, uptimeMs }`. `PoolHealth` (`tcp/types/connection.ts`) aggregates pool health (`{ healthy, connectedCount, totalCount, clients, avgLatencyMs, totalCommands, totalErrors }`) and is exposed via `getHealth()` on `TcpConnectionPool`, `Queue`, `Worker`, `FlowProducer`, and `Bunqueue`.
 
-`AutoBatchOptions` (`client/types/connection.ts:20-24`): `{ enabled?: boolean; maxSize?=50; maxDelayMs?=5 }`. `AddBatcherConfig` (`queue/addBatcher.ts:26-33`) adds internal `maxPending?` (default 10000).
+`AutoBatchOptions` (`client/types/connection.ts:20-24`): `{ enabled?: boolean; maxSize?=50; maxDelayMs?=5 }`. `AddBatcherConfig` (`queue/addBatcher.ts`) adds internal `maxPending?` (default 10000) and `maxConcurrentFlushes?` (default 4) so backpressure bounds memory under slow/stalled brokers.
 
 ## Business Logic / Control Flow
 
 ### Send path (pipelined)
-1. `TcpConnectionPool.send` rejects if closed, else picks a client via `getNextClient` (`getNextClient`, `tcpPool.ts`): scans from `currentIndex` for the first `isConnected()` client (advancing `currentIndex`); once a connected slot is found on a lazy multi-connection pool (`poolSize > 1`), `warmPool()` opens the remaining idle slots in the background so traffic fans out across all pooled sockets instead of sticking to slot `0`. If all clients are down it falls back to plain round-robin so the chosen client triggers its own reconnect.
-2. `TcpClient.send` (`tcp/runtime/commands.ts`) assigns a monotonic `id` and a wrapped `reqId` (`generateReqId` masks to 31 bits, `tcp/runtime/health.ts`), enqueues the `PendingCommand` with its own timeout when `options.timeout` is set, then: if disconnected and not connecting it kicks off `connect().catch(()=>{})`; if connected it calls `processQueue`.
+1. `TcpConnectionPool.send` rejects if closed, else picks a client via `getNextClient` (`tcpPool.ts`): scans connected slots from `currentIndex` to pick the lowest `getInFlightCount()` (round-robin tie-breaking, early exit on `0`); on a lazy multi-connection pool (`poolSize > 1`), `warmPool()` opens the remaining idle slots in the background so traffic fans out across all pooled sockets. `sendParallel` warms the pool and routes via `getNextClient`. If all clients are down it falls back to round-robin so the chosen client triggers reconnect.
+2. `TcpClient.send` (`tcp/runtime/commands.ts`) assigns a monotonic `id` and a wrapped `reqId` (`generateReqId` masks to 31 bits, `tcp/runtime/health.ts`), enqueues the `PendingCommand` in an O(1) head-index `CommandQueue` with its own `timeout`/`minTimeout`, then: if disconnected and not connecting it kicks off `connect().catch(()=>{})`; if connected it calls `processQueue`. When `autoReconnect: false` and initial connect fails, queued commands fail fast immediately.
 3. `processQueue` drains the command queue while `hasPending()` and
-   `canSendMore(maxInFlight)`, (re)arms the timeout (the command's own
-   `timeoutMs`, else `commandTimeout`) with `safeTimeout`, moves the command to
-   in-flight, and frames it. `send` arms the queued-phase timeout the same way. Up to
-   2^31 - 1 ms that is one native `setTimeout` plus a small wrapper (the hot path: no
-   clock read, nothing else allocated); a longer timeout is armed in chunks and
-   `Infinity` (no client-side deadline) arms nothing. `createConnection` sends the bytes through one
-   `SocketWriteQueue` owned by that physical socket. A short write retains the
-   exact tail; later frames wait behind it until Bun invokes `drain`.
-4. On inbound data, the socket feeds bytes to `frameParser.addData(data)` and
-   dispatches each complete frame to `handleData`. A validated `type:'event'`
-   envelope emits `queueEvent` and returns immediately. Every other frame
-   follows request correlation: match `response.reqId` against in-flight,
-   clear its timeout, resolve, and re-run `processQueue` to send more.
+   `canSendMore(effectiveMaxInFlight)` (`1` when `pipelining: false`, else `maxInFlight`),
+   (re)arms the timeout with `safeTimeout`, moves the command to in-flight, and
+   encodes directly into a 4-byte length-prefixed wire frame via
+   `encodeFramedMessagePack` (`src/shared/msgpack.ts`, using `msgpackr`
+   `RESERVE_START_SPACE | 4` with zero intermediate copy). `createConnection` sends
+   the bytes through one O(1) head-index `SocketWriteQueue` owned by that physical
+   socket. A short write retains the exact tail; later frames wait behind it until
+   `drain`.
+4. On inbound data, the socket feeds bytes to `frameParser.forEachFrame(data, ...)`
+   (zero-copy plain `Uint8Array` views decoded synchronously with `copyBuffers: true`)
+   and dispatches each complete frame to `handleData`. A validated `type:'event'`
+   envelope emits `queueEvent` isolated from `decodeMessagePack` error handling so a
+   throwing listener never tears down the socket. Every other frame follows request
+   correlation: match `response.reqId` against in-flight, clear its timeout, resolve,
+   and re-run `processQueue` to send more. `HealthTracker` uses a fixed 10-slot
+   `Float64Array` ring buffer, guards `startPing` as single-flight, and counts
+   commands once (`recordCommandSent` without double-counting in `recordSuccess`).
+   `forceReconnect()` emits `'disconnected'` when the socket was previously connected
+   so subscriptions (`QueueEvents`, `Worker.stalledSubscription`) resubscribe after
+   half-open recovery.
 
 ### Dedicated event subscription
 
@@ -281,12 +288,12 @@ All knobs come through `ConnectionOptions` / `PoolOptions` (programmatic; no env
 | `pingInterval` | 30000 ms (0 = off) | health ping cadence; 0, a negative value or `Infinity` = off, otherwise ≥ 1 ms |
 | `maxPingFailures` | 3 | consecutive ping fails → reconnect; > 0 (a fraction rounds up) or `Infinity` (never; also above `Number.MAX_SAFE_INTEGER`) |
 | `maxCommandTimeouts` | 3 (0 = off) | consecutive timeouts → reconnect (#94); ≥ 0 (a negative value or NaN is 0, a fraction rounds up) or `Infinity` (never) |
-| `pipelining` | `true` | forwarded by the pool, but not read by the send path (see caveat below) |
+| `pipelining` | `true` | when `false`, caps per-client in-flight commands to `1` (strict request/response serialization) |
 | `maxInFlight` | 100 | pipelining window per `TcpClient` (forwarded by the pool); > 0 (a fraction rounds up) or `Infinity` (also above `Number.MAX_SAFE_INTEGER`) |
 | `autoBatch.maxSize` / `maxDelayMs` / `enabled` | 50 / 5 ms / true (TCP) | `add()` coalescing; see [Client SDK: Queue](./client-queue-sdk.md) for the accepted values |
 | `AddBatcherConfig.maxPending` (internal) | 10000 | batcher overflow bound (fixed at `10000` for `Queue`; not configurable via `QueueOptions.autoBatch`) |
 
-Caveat: the `pipelining` flag is declared, defaulted, and forwarded, but never read by `TcpClient` (the reqId send path is unconditional, so pipelining is effectively always on). `TcpConnectionPool` resolves every connection option through `resolveConnectionOptions` (the one defaults table, `DEFAULT_CONNECTION`) and hands the whole resolved object to each `TcpClient` it constructs, so no option, `maxInFlight` and `pipelining` included, can be dropped on the way (#111).
+`TcpConnectionPool` resolves every connection option through `resolveConnectionOptions` (the one defaults table, `DEFAULT_CONNECTION`) and hands the whole resolved object to each `TcpClient` it constructs, so no option, `maxInFlight` and `pipelining` included, can be dropped on the way (#111). `TcpConnectionPool.hello()` negotiates protocol version and capabilities explicitly across the pool.
 
 Shared pools are reused only when `poolSize === 4 && !token` for a Queue (`queue/runtime/state.ts`); otherwise a dedicated pool is created (a `SandboxedWorker` always uses `getSharedPool`, token included). The pool key (`getPoolKey`) is the normalized `poolSize` (`resolvePoolSize`) plus `getConnectionKey`, which `getSharedTcpClient` uses alone: every option in `DEFAULT_CONNECTION` (including `socketPath`), resolved and normalized (so missing, `undefined`, `null` and the explicit default are the same, and so are `port: '6789'` and `port: 6789`), with the token as its full 64-bit hash (never the token itself) and TLS normalized with hashed inline PEM fields (`ca`, `cert`, `key`, `passphrase`) alongside file paths, `servername`, and `rejectUnauthorized` in a fixed order. A caller therefore only ever receives a pool or client built from options equal to its own. Before, the key covered host, port, poolSize, TLS, `pipelining`/`maxInFlight` and a 16-bit token fingerprint: a later caller with other timeouts, ping or reconnect settings silently got the first caller's, and the fingerprint (`Number(Bun.hash(token)) & 0xffff`, which rounds the hash to a double before masking) took about 1,900 values, so `token-10` and `token-12` shared a pool and the second ran its commands under the first one's identity (`test/repro-tcp-client-shared-key.test.ts`). Including every option was chosen over keeping the old key and warning: two callers that need different timeouts cannot share connections correctly, and callers that pass equal options still share exactly as before. Queues with different timeouts now hold separate pools, so more connections.
 

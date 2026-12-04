@@ -1,3 +1,4 @@
+import type { PoolHealth } from '../../tcpPool';
 import type { ChangePriorityOpts } from '../../types';
 import * as controlOps from '../operations/control';
 import * as managementOps from '../operations/management';
@@ -47,6 +48,11 @@ export class QueueControl<T> extends QueueQueries<T> {
 
   waitUntilReady() {
     return controlOps.waitUntilReady(this.ctx);
+  }
+
+  /** Return aggregated TCP connection pool health, or null in embedded mode. */
+  getHealth(): PoolHealth | null {
+    return this.tcpPool ? this.tcpPool.getHealth() : null;
   }
 
   remove(id: string) {

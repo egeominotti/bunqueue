@@ -1,4 +1,5 @@
 import type { EventType, JobEvent } from '../../domain/types/queue';
+import { safeTimeout, type SafeTimer } from '../../shared/timers';
 import type { ConnectionOptions } from '../types';
 import { resolveToken } from '../resolveToken';
 import { TcpClient } from '../tcpClient';
@@ -30,6 +31,8 @@ export class TcpEventSubscription {
   private subscribedBefore = false;
   private generation = 0;
   private subscriptionPromise: Promise<void> | null = null;
+  private retryTimer: SafeTimer | null = null;
+  private retryDelayMs = 50;
 
   constructor(options: TcpEventSubscriptionOptions) {
     this.queue = options.queue;
@@ -67,6 +70,7 @@ export class TcpEventSubscription {
       this.generation++;
       this.ready = false;
       this.subscriptionPromise = null;
+      this.clearRetryTimer();
     });
     this.client.on('connected', () => {
       if (!this.closed) void this.ensureSubscribed().catch(() => undefined);
@@ -89,9 +93,32 @@ export class TcpEventSubscription {
     if (this.closed) return;
     this.closed = true;
     this.generation++;
+    const wasReady = this.ready;
     this.ready = false;
     this.subscriptionPromise = null;
+    this.clearRetryTimer();
+    if (wasReady && this.client.isConnected()) {
+      void this.client.send({ cmd: 'UnsubscribeEvents' }).catch(() => undefined);
+    }
     this.client.close();
+  }
+
+  private clearRetryTimer(): void {
+    this.retryTimer?.clear();
+    this.retryTimer = null;
+  }
+
+  private scheduleRetry(generation: number): void {
+    if (this.closed || this.ready || generation !== this.generation || this.retryTimer) return;
+    if (!this.client.isConnected()) return;
+    const delay = this.retryDelayMs;
+    this.retryDelayMs = Math.min(this.retryDelayMs * 2, 5_000);
+    this.retryTimer = safeTimeout(() => {
+      this.retryTimer = null;
+      if (this.closed || this.ready || generation !== this.generation) return;
+      if (!this.client.isConnected()) return;
+      void this.ensureSubscribed().catch(() => undefined);
+    }, delay);
   }
 
   private ensureSubscribed(): Promise<void> {
@@ -118,6 +145,8 @@ export class TcpEventSubscription {
           throw new Error('Event subscription changed while connecting');
         }
         this.ready = true;
+        this.retryDelayMs = 50;
+        this.clearRetryTimer();
         // Events sent while the connection was down are lost; listeners re-read.
         if (this.subscribedBefore) this.onResubscribed?.();
         this.subscribedBefore = true;
@@ -129,7 +158,12 @@ export class TcpEventSubscription {
       },
       (error: unknown) => {
         if (this.subscriptionPromise === operation) this.subscriptionPromise = null;
-        if (!this.closed) this.onError(error instanceof Error ? error : new Error(String(error)));
+        if (!this.closed) {
+          this.onError(error instanceof Error ? error : new Error(String(error)));
+          // If the socket stayed open after a transient SubscribeEvents refusal/timeout,
+          // schedule a bounded retry so events do not remain silently dead.
+          this.scheduleRetry(generation);
+        }
       }
     );
     return operation;

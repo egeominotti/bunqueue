@@ -3,6 +3,38 @@ export * from '../../../src/client/index.js';
 
 // Transport-specific helpers are additive; core client types remain canonical.
 export { BrokerAdmin } from './admin.js';
+export type {
+  AddCronDedup,
+  AddCronInput,
+  AddCronJobOptions,
+  AddWebhookInput,
+  BrokerAdminConnectionConfig,
+  BrokerAdminOptions,
+  BrokerMetrics,
+  BrokerQueueMetrics,
+  BrokerStats,
+  CronInfo,
+  DashboardDlqPreview,
+  DashboardJobSummary,
+  DashboardOverview,
+  DashboardQueueDetail,
+  DashboardQueuesSnapshot,
+  DashboardQueueSummary,
+  HelloInfo,
+  JobLogsResult,
+  JobProgress,
+  JobSnapshot,
+  QueueLimitsInfo,
+  StorageStatus,
+  WebhookCreated,
+  WebhookEventName,
+  WebhookInfo,
+  WebhooksListResult,
+  WebhookStats,
+  WorkerInfo,
+  WorkersListResult,
+  WorkersStats,
+} from './admin-types.js';
 export { Connection } from './connection.js';
 export { ConnectionPool } from './connection-pool.js';
 export type {

@@ -20,6 +20,7 @@ interface BufferEntry<T, R> {
 export class BatchAccumulator<T = unknown, R = unknown> {
   private readonly buffer: BufferEntry<T, R>[] = [];
   private timer: SafeTimer | null = null;
+  private destroyed = false;
   private readonly config: BatchConfig<T, R>;
   /** Validated by the Bunqueue constructor; read once so the hot path does no lookups. */
   private readonly size: number;
@@ -34,7 +35,14 @@ export class BatchAccumulator<T = unknown, R = unknown> {
   /** Build a Processor that buffers jobs into batches */
   buildProcessor(): Processor<T, R> {
     return (job: Job<T & FlowJobData>): Promise<R> => {
+      if (this.destroyed) {
+        return Promise.reject(new Error('BatchAccumulator destroyed'));
+      }
       return new Promise<R>((resolve, reject) => {
+        if (this.destroyed) {
+          reject(new Error('BatchAccumulator destroyed'));
+          return;
+        }
         this.buffer.push({ job, resolve, reject });
 
         if (this.buffer.length >= this.size) {
@@ -88,6 +96,7 @@ export class BatchAccumulator<T = unknown, R = unknown> {
   }
 
   destroy(): void {
+    this.destroyed = true;
     if (this.timer) {
       this.timer.clear();
       this.timer = null;

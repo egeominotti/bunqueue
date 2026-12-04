@@ -12,10 +12,11 @@
 import { CALLER_OPTION_NAMES, validateJobOptions } from '../../../../domain/job/options';
 import type { JobOptions } from '../../../types';
 import type { ExtendedJobOptions } from '../../types/add';
-import { resolveGroupId } from './payload';
+import { EMPTY_JOB_OPTIONS, mergeJobOptions, resolveGroupId } from './payload';
 
 /** The first invalid bounded option of one add, under its SDK name, or null. */
 export function addOptionsError(options: ExtendedJobOptions): string | null {
+  if (options === EMPTY_JOB_OPTIONS) return null;
   return validateJobOptions(
     {
       groupId: resolveGroupId(options),
@@ -42,7 +43,8 @@ export function addOptionsError(options: ExtendedJobOptions): string | null {
 
 /** Throw the first invalid option of one add (queue defaults merged under `options`). */
 export function assertAddOptions(defaults: JobOptions | undefined, options?: JobOptions): void {
-  const error = addOptionsError({ ...defaults, ...options } as ExtendedJobOptions);
+  if (!defaults && !options) return;
+  const error = addOptionsError(mergeJobOptions(defaults, options));
   if (error) throw new Error(error);
 }
 

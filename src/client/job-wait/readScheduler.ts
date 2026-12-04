@@ -109,10 +109,8 @@ export class ReadScheduler {
   }
 
   private refill(now: number): void {
-    this.tokens = Math.min(
-      this.perSecond,
-      this.tokens + ((now - this.refilledAt) * this.perSecond) / 1000
-    );
+    const elapsed = Math.max(0, now - this.refilledAt);
+    this.tokens = Math.min(this.perSecond, this.tokens + (elapsed * this.perSecond) / 1000);
     this.refilledAt = now;
   }
 

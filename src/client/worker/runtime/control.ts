@@ -6,6 +6,7 @@ import { safeInterval, safeTimeout, type SafeTimer } from '../../../shared/timer
 import { getSharedManager } from '../../manager';
 import { coerceNumericString } from '../../tcp/numeric';
 import { TcpEventSubscription } from '../../queue-events/tcpSubscription';
+import type { PoolHealth } from '../../tcpPool';
 import type { Job } from '../../types';
 import { startHeartbeat } from '../workerHeartbeat';
 import { resolveWorkerConcurrency } from './options';
@@ -33,6 +34,7 @@ export abstract class WorkerControl<T = unknown, R = unknown> extends WorkerStat
       });
       this.registered = true;
     } else if (this.tcp && !this.registered) {
+      this.wantsRegistration = true;
       this.registerWithServer();
     }
 
@@ -168,6 +170,11 @@ export abstract class WorkerControl<T = unknown, R = unknown> extends WorkerStat
     if (this.embedded) return;
     if (this.tcpPool) await this.tcpPool.send({ cmd: 'Ping' });
     if (this.stalledSubscription) await this.stalledSubscription.waitUntilReady();
+  }
+
+  /** Return aggregated TCP connection pool health, or null in embedded mode. */
+  getHealth(): PoolHealth | null {
+    return this.tcpPool ? this.tcpPool.getHealth() : null;
   }
 
   cancelJob(jobId: string, reason?: string): boolean {

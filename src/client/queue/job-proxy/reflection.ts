@@ -1,4 +1,45 @@
+import type { Job, JobJson, JobJsonRaw } from '../../types';
 import type { JobReflectionMeta, ReflectedFields } from '../types/job';
+import { serializeReturnvalue } from '../jobMetadata';
+
+export function buildJobJson<T>(job: Job<T>): JobJson<T> {
+  return {
+    id: job.id,
+    name: job.name,
+    data: job.data,
+    opts: job.opts,
+    progress: job.progress,
+    delay: job.delay,
+    timestamp: job.timestamp,
+    attemptsMade: job.attemptsMade,
+    stacktrace: job.stacktrace,
+    returnvalue: job.returnvalue,
+    failedReason: job.failedReason,
+    processedOn: job.processedOn,
+    finishedOn: job.finishedOn,
+    queueQualifiedName: `bull:${job.queueName}`,
+    parentKey: job.parentKey,
+  };
+}
+
+export function buildJobJsonRaw<T>(job: Job<T>): JobJsonRaw {
+  return {
+    id: job.id,
+    name: job.name,
+    data: JSON.stringify(job.data),
+    opts: JSON.stringify(job.opts),
+    progress: String(job.progress),
+    delay: String(job.delay),
+    timestamp: String(job.timestamp),
+    attemptsMade: String(job.attemptsMade),
+    stacktrace: job.stacktrace ? JSON.stringify(job.stacktrace) : null,
+    returnvalue: serializeReturnvalue(job.returnvalue),
+    failedReason: job.failedReason,
+    processedOn: job.processedOn === undefined ? undefined : String(job.processedOn),
+    finishedOn: job.finishedOn === undefined ? undefined : String(job.finishedOn),
+    parentKey: job.parentKey,
+  };
+}
 
 export function reflectFields(
   id: string,

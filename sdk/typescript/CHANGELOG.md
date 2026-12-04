@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Typed `BrokerAdmin` upgrade & canonical `{ connection }` support**: `BrokerAdmin` now accepts canonical `{ connection: { host, port, token, tls, socketPath, ... } }` options in addition to flat connection options and `Connection` / `ConnectionPool` instances, supports `BQ_TOKEN` / `BUNQUEUE_TOKEN` env fallback, replaces all `Record<string, unknown>` returns with strict typed interfaces (`BrokerStats`, `BrokerMetrics`, `BrokerQueueMetrics`, `QueueLimitsInfo`, `StorageStatus`, `WorkerInfo`, `WorkersListResult`, `CronInfo`, `WebhookInfo`, `WebhookCreated`, `DashboardOverview`, `DashboardQueueSummary`, `DashboardQueueDetail`, `JobProgress`), and adds `waitUntilReady()`, `getQueueMetrics()`, `getQueueLimits()`, `getJob()`, `getJobState()`, `getJobLogs()`, and `clearJobLogs()`.
+- **Canonical client feature completeness**: Added `QueueEventsOptions.eventTypes` stream filtering, `getHealth(): PoolHealth | null` on `Queue`, `Worker`, `FlowProducer`, and `Bunqueue`, `TcpConnectionPool.hello()`, `waitUntilReady()` on `Bunqueue`, `SandboxedWorker`, and `Forwarder`, `SandboxedWorker.close(force?)`, `Worker.getNextJob(token?, { block: true })`, `BQ_TOKEN`/`BUNQUEUE_TOKEN` fallback in `FlowProducer` and `SandboxedWorker`, and `UnrecoverableError` cross-entry symbol branding (`Symbol.for('bunqueue.unrecoverable')`).
+- **Focused `README.md` and dedicated `MIGRATION.md`**: Rewrote `sdk/typescript/README.md` with a quickstart-first production cookbook (strict TypeScript verified by `test/docs-sdk-typescript-readme.test.ts`) and moved the detailed 0.1.x migration tables into `sdk/typescript/MIGRATION.md`.
+
+### Fixed
+
+- **Transport, reconnection & event subscription hardening**:
+  - Emit `'disconnected'` from `TcpClient.forceReconnect()` when previously connected so `QueueEvents` and `Worker` stalled subscriptions re-subscribe after half-open recovery (verified with TLA+ / TLC).
+  - Isolate throwing `'connected'` and `'queueEvent'` user listeners so they cannot stall command queues or trigger false `malformed_frame` teardowns.
+  - Honor `pipelining: false` (`maxInFlight = 1`), fail fast on `autoReconnect: false` connect refusal, skip double reconnect on `Ping` timeout, guard `ping()` generation and single-flight execution, fix double-counting in `HealthTracker.totalCommands`, strip IPv6 brackets for TLS SNI, destroy sockets immediately on pending TLS/connect errors and `writableEnded` writes, and add bounded exponential retry + best-effort `UnsubscribeEvents` on `TcpEventSubscription`.
+  - Eliminate the zero-listener socket handoff window in legacy `openSocket` / `ConnectionBase` and roll back partial `Queue` / `Worker` / `PriorityAger` / `CircuitBreaker` setup on legacy `Bunqueue` constructor failure.
+- **Worker, batcher & Simple Mode concurrency hardening**:
+  - Grant `pollTimeout + 10_000` `minTimeout` headroom for TCP `PULL`/`PULLB` long-polls, bound `groupBlockedBuffer` under hot blocked groups, retry `RegisterWorker` after initial registration failure and reconnect, guard job/worker heartbeats as single-flight, isolate `'active'`/`'completed'`/`'failed'` listener throws (preventing `BatchExecution` deadlocks), reject buffered `pendingAcks` in `AckBatcher.stop()`, bound `AddBatcher` concurrent flushes (`maxConcurrentFlushes`), clamp backward clock jumps in `ReadScheduler`, sanitize `queueName` in `SandboxedWorker` wrapper filenames, harden `BatchAccumulator` post-destroy and `WorkerCircuitBreaker` hooks/epochs, and flush `autoBatch` via `queue.disconnect()` in `Bunqueue.close()`.
+
+### Performance
+
+- **Single-pass zero-copy framing & hot-path allocation cuts**: Added `encodeFramedMessagePack` (`RESERVE_START_SPACE | 4` zero-copy TX framing), `FrameParser.forEachFrame` zero-copy RX parsing, O(1) head-index `CommandQueue` and `SocketWriteQueue`, load-aware `TcpConnectionPool.getNextClient()`, cached `QueueState` contexts, prototype-backed `TcpJobProxy` (eliminating ~34 closures/job), direct `PUSH`/`PUSHB` payload building without `compact()`, lazy `WorkerJobContext` getters (eliminating ~20 closures/job), omitted `ACKB` `results` array on void completions, pooled CSPRNG UUIDv7 in portable runtime, and readable minification + slimmer npm package tarball (-22% JS bytes, -68 files, -21.8% unpacked size).
+
 ## [0.2.4] - 2026-12-03
 
 ### Added

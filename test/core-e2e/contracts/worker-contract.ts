@@ -28,6 +28,11 @@ export async function runWorkerContract(mode: CoreE2eMode): Promise<CoverageTrac
     lifecycle.on('active', activeListener);
 
     await tracker.invoke('Worker', 'waitUntilReady', () => lifecycle.waitUntilReady());
+    const workerHealth = tracker.call('Worker', 'getHealth', () => lifecycle.getHealth());
+    ensure(
+      mode === 'embedded' ? workerHealth === null : workerHealth !== null,
+      'worker health mismatch'
+    );
     ensure(!tracker.call('Worker', 'isRunning', () => lifecycle.isRunning()), 'autorun:false ran');
     tracker.call('Worker', 'run', () => lifecycle.run());
     ensure(lifecycle.isRunning(), 'run did not start worker');

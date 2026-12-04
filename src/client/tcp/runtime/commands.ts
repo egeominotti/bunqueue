@@ -1,17 +1,24 @@
-import { FrameParser } from '../../../infrastructure/server/protocol';
 import { PROTOCOL_CAPABILITIES, PROTOCOL_VERSION } from '../../../domain/types/protocol';
 import type { HelloResponse } from '../../../domain/types/response';
-import { encodeMessagePack } from '../../../shared/msgpack';
+import { encodeFramedMessagePack } from '../../../shared/msgpack';
 import { safeTimeout } from '../../../shared/timers';
 import type { PendingCommand, SendOptions } from '../types';
 import { TcpClientHealth } from './health';
 
 /** A positive finite per-command timeout, or undefined for the connection default. */
-function commandTimeoutOverride(options: SendOptions | undefined): number | undefined {
-  const timeout = options?.timeout;
-  return typeof timeout === 'number' && Number.isFinite(timeout) && timeout > 0
-    ? timeout
-    : undefined;
+function positiveFinite(value: number | undefined): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+function resolveCommandTimeout(
+  options: SendOptions | undefined,
+  fallback: number
+): number | undefined {
+  const override = positiveFinite(options?.timeout);
+  if (override !== undefined) return override;
+  const floor = positiveFinite(options?.minTimeout);
+  if (floor !== undefined && floor > fallback) return floor;
+  return undefined;
 }
 
 /** Command framing, queueing, pipelining, and timeout handling. */
@@ -39,7 +46,7 @@ export abstract class TcpClientCommands extends TcpClientHealth {
 
     let frame: Uint8Array;
     try {
-      frame = FrameParser.frame(encodeMessagePack(commandWithReqId));
+      frame = encodeFramedMessagePack(commandWithReqId);
     } catch (error) {
       this.health.recordError();
       return Promise.reject(error instanceof Error ? error : new Error(String(error)));
@@ -60,7 +67,8 @@ export abstract class TcpClientCommands extends TcpClientHealth {
         reqId,
         command: commandWithReqId,
         resolve: (result: Record<string, unknown>) => {
-          this.health.recordSuccess(Date.now() - startTime);
+          const now = Date.now();
+          this.health.recordSuccess(now - startTime, false, now);
           resolve(result);
         },
         reject: (error: Error) => {
@@ -86,12 +94,13 @@ export abstract class TcpClientCommands extends TcpClientHealth {
 
   protected processQueue(): void {
     if (!this.connected || !this.socket) return;
+    const maxInFlight = this.options.pipelining ? this.options.maxInFlight : 1;
 
     while (
       this.connected &&
       this.socket &&
       this.commands.hasPending() &&
-      this.commands.canSendMore(this.options.maxInFlight)
+      this.commands.canSendMore(maxInFlight)
     ) {
       const next = this.commands.dequeue();
       if (!next) break;
@@ -99,7 +108,7 @@ export abstract class TcpClientCommands extends TcpClientHealth {
       next.timeout.clear();
       let frame: Uint8Array;
       try {
-        frame = FrameParser.frame(encodeMessagePack(next.command));
+        frame = encodeFramedMessagePack(next.command);
       } catch (error) {
         next.reject(error instanceof Error ? error : new Error(String(error)));
         continue;
@@ -110,7 +119,7 @@ export abstract class TcpClientCommands extends TcpClientHealth {
         if (removed) {
           this.health.recordError();
           next.reject(new Error('Command timeout'));
-          this.handleCommandTimeout();
+          if (!next.skipTimeoutThreshold) this.handleCommandTimeout();
         }
       }, next.timeoutMs ?? this.options.commandTimeout);
       this.commands.addInFlight(next);
@@ -135,8 +144,10 @@ export abstract class TcpClientCommands extends TcpClientHealth {
     const reqId = this.generateReqId();
     const commandWithReqId = { ...command, reqId };
     const id = this.commands.nextId();
-    const timeoutMs = commandTimeoutOverride(options);
+    const timeoutMs = resolveCommandTimeout(options, this.options.commandTimeout);
     const effectiveTimeout = timeoutMs ?? this.options.commandTimeout;
+    const skipTimeoutThreshold = options?.skipTimeoutThreshold === true;
+    const maxInFlight = this.options.pipelining ? this.options.maxInFlight : 1;
 
     // Fast path: connected, no queued backlog, and in-flight budget available —
     // encode, arm a single timer, and write directly without a throwaway queue timer.
@@ -144,11 +155,11 @@ export abstract class TcpClientCommands extends TcpClientHealth {
       this.connected &&
       this.socket &&
       !this.commands.hasPending() &&
-      this.commands.canSendMore(this.options.maxInFlight)
+      this.commands.canSendMore(maxInFlight)
     ) {
       let frame: Uint8Array;
       try {
-        frame = FrameParser.frame(encodeMessagePack(commandWithReqId));
+        frame = encodeFramedMessagePack(commandWithReqId);
       } catch (error) {
         this.health.recordError();
         return Promise.reject(error instanceof Error ? error : new Error(String(error)));
@@ -160,7 +171,7 @@ export abstract class TcpClientCommands extends TcpClientHealth {
           if (this.commands.removeByReqId(reqId)) {
             this.health.recordError();
             reject(new Error('Command timeout'));
-            this.handleCommandTimeout();
+            if (!skipTimeoutThreshold) this.handleCommandTimeout();
           }
         }, effectiveTimeout);
 
@@ -169,8 +180,10 @@ export abstract class TcpClientCommands extends TcpClientHealth {
           reqId,
           command: commandWithReqId,
           timeoutMs,
+          skipTimeoutThreshold,
           resolve: (result: Record<string, unknown>) => {
-            this.health.recordSuccess(Date.now() - startTime);
+            const now = Date.now();
+            this.health.recordSuccess(now - startTime, false, now);
             resolve(result);
           },
           reject: (error: Error) => {
@@ -208,7 +221,7 @@ export abstract class TcpClientCommands extends TcpClientHealth {
         if (removed) {
           this.health.recordError();
           reject(new Error('Command timeout'));
-          this.handleCommandTimeout();
+          if (!skipTimeoutThreshold) this.handleCommandTimeout();
         }
       }, effectiveTimeout);
 
@@ -217,8 +230,10 @@ export abstract class TcpClientCommands extends TcpClientHealth {
         reqId,
         command: commandWithReqId,
         timeoutMs,
+        skipTimeoutThreshold,
         resolve: (result: Record<string, unknown>) => {
-          this.health.recordSuccess(Date.now() - startTime);
+          const now = Date.now();
+          this.health.recordSuccess(now - startTime, false, now);
           resolve(result);
         },
         reject: (error: Error) => {

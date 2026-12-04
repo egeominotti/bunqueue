@@ -61,6 +61,7 @@ COPY --chown=bun:bun .github/workflows/sdk-mutation.yml ./.github/workflows/sdk-
 COPY --chown=bun:bun sdk/conformance/harness.ts sdk/conformance/process-lifecycle.ts sdk/conformance/wire.ts ./sdk/conformance/
 COPY --chown=bun:bun sdk/typescript/package.json ./sdk/typescript/
 COPY --chown=bun:bun sdk/typescript/README.md ./sdk/typescript/README.md
+COPY --chown=bun:bun sdk/typescript/MIGRATION.md ./sdk/typescript/MIGRATION.md
 COPY --chown=bun:bun sdk/typescript/src ./sdk/typescript/src
 COPY --chown=bun:bun sdk/typescript/tsconfig.json ./sdk/typescript/tsconfig.json
 COPY --chown=bun:bun sdk/typescript/bun.lock ./sdk/typescript/bun.lock

@@ -3,11 +3,14 @@
  * Manages multiple TCP connections for parallel operations
  */
 
-import { TcpClient, type ConnectionOptions, type ConnectionHealth } from './tcpClient';
+import type { HelloResponse } from '../domain/types/response';
+import { TcpClient, type ConnectionOptions } from './tcpClient';
 import { LongPollRouter, type LongPollLease } from './tcp/longPollRouter';
 import { assertPoolOptions, resolveConnectionOptions, resolvePoolSize } from './tcp/options';
 import { getPoolKey } from './tcp/poolKey';
-import type { SendOptions } from './tcp/types';
+import type { PoolHealth, SendOptions } from './tcp/types';
+
+export type { PoolHealth } from './tcp/types';
 
 export interface PoolOptions extends Partial<ConnectionOptions> {
   /** Number of connections in pool (default: 4) */
@@ -55,6 +58,7 @@ export class TcpConnectionPool {
 
   /** Connect all clients in pool */
   async connect(): Promise<void> {
+    if (this.closed) throw new Error('Connection pool is closed');
     this.warmed = true;
     try {
       await Promise.all(this.clients.map((c) => c.connect()));
@@ -83,25 +87,42 @@ export class TcpConnectionPool {
     }
   }
 
-  /** Get next client with load-aware selection */
+  /** Get next client with load-aware selection (fewest in-flight, round-robin tie-break). */
   private getNextClient(): TcpClient {
     const len = this.clients.length;
+    let best: TcpClient | null = null;
+    let bestIdx = -1;
+    let bestLoad = Infinity;
 
-    // First pass: try to find a connected client starting from current index
     for (let i = 0; i < len; i++) {
       const idx = (this.currentIndex + i) % len;
       const client = this.clients[idx];
-      if (client.isConnected()) {
-        this.currentIndex = (idx + 1) % len;
-        if (!this.warmed && len > 1) this.warmPool();
-        return client;
+      if (!client.isConnected()) continue;
+      const load = client.getInFlightCount();
+      if (load < bestLoad) {
+        best = client;
+        bestIdx = idx;
+        bestLoad = load;
+        if (load === 0) break;
       }
+    }
+
+    if (best !== null) {
+      this.currentIndex = (bestIdx + 1) % len;
+      if (!this.warmed && len > 1) this.warmPool();
+      return best;
     }
 
     // All disconnected: fall back to round-robin (they'll reconnect)
     const client = this.clients[this.currentIndex];
     this.currentIndex = (this.currentIndex + 1) % len;
     return client;
+  }
+
+  /** Negotiate protocol version and server capabilities via Hello. */
+  hello(): Promise<HelloResponse> {
+    if (this.closed) return Promise.reject(new Error('Connection pool is closed'));
+    return this.getNextClient().hello();
   }
 
   /** Send command using next available connection; `options.timeout` overrides `commandTimeout`. */
@@ -134,26 +155,22 @@ export class TcpConnectionPool {
     if (this.closed) {
       throw new Error('Connection pool is closed');
     }
-
-    // Distribute commands across clients
-    const promises = commands.map((cmd, i) => {
-      const client = this.clients[i % this.clients.length];
-      return client.send(cmd);
-    });
-
-    return Promise.all(promises);
+    if (!this.warmed && this.clients.length > 1) this.warmPool();
+    return Promise.all(commands.map((cmd) => this.getNextClient().send(cmd)));
   }
 
   /**
-   * Invoke `cb` whenever a pooled connection (re)establishes. TcpClient emits
-   * 'connected' on every successful connect, including reconnects. Used by
-   * Worker to re-register after a reconnect (the server drops registration when
-   * the registering connection closes and each reconnect gets a fresh clientId).
+   * Invoke `cb` whenever a pooled connection (re)establishes. Returns an unsubscribe callback.
    */
-  onReconnect(cb: () => void): void {
+  onReconnect(cb: () => void): () => void {
     for (const client of this.clients) {
       client.on('connected', cb);
     }
+    return () => {
+      for (const client of this.clients) {
+        client.off('connected', cb);
+      }
+    };
   }
 
   /** Check if any connection is ready */
@@ -210,15 +227,7 @@ export class TcpConnectionPool {
   }
 
   /** Get aggregated health metrics for the pool */
-  getHealth(): {
-    healthy: boolean;
-    connectedCount: number;
-    totalCount: number;
-    clients: ConnectionHealth[];
-    avgLatencyMs: number;
-    totalCommands: number;
-    totalErrors: number;
-  } {
+  getHealth(): PoolHealth {
     const clientHealths = this.clients.map((c) => c.getHealth());
     const connectedCount = clientHealths.filter((h) => h.state === 'connected').length;
     const healthyCount = clientHealths.filter((h) => h.healthy).length;

@@ -135,7 +135,9 @@ export async function pullTcp(
     if (config.lockDuration !== undefined) cmd.lockTtl = config.lockDuration;
   }
 
-  const response = await tcp.send(cmd);
+  // Grant headroom above long-poll duration without shrinking a larger commandTimeout.
+  const sendOpts = config.pollTimeout > 0 ? { minTimeout: config.pollTimeout + 10_000 } : undefined;
+  const response = await tcp.send(cmd, sendOpts);
 
   // A refusal is a pull error, not an empty queue: reading it as one hid a
   // misconfigured Worker behind silent idle polling and false `drained` events.
@@ -152,12 +154,16 @@ export async function pullTcp(
   }
 
   const jobs = response.jobs as Array<Record<string, unknown>> | undefined;
+  if (!jobs || jobs.length === 0) return [];
   // Only expect tokens if locks are enabled
   const tokens = config.useLocks ? ((response.tokens as string[] | undefined) ?? []) : [];
-  return (
-    jobs?.map((j, i) => ({
-      job: parseJobFromResponse(j, config.name),
+  const now = Date.now();
+  const out = new Array<{ job: InternalJob; token: string | null }>(jobs.length);
+  for (let i = 0; i < jobs.length; i++) {
+    out[i] = {
+      job: parseJobFromResponse(jobs[i], config.name, now),
       token: tokens[i] || null,
-    })) ?? []
-  );
+    };
+  }
+  return out;
 }

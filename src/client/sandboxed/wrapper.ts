@@ -116,9 +116,10 @@ self.postMessage({ type: 'ready' });
   const tempDir = join(Bun.env.TMPDIR ?? tmpdir(), 'bunqueue-workers');
   await mkdir(tempDir, { recursive: true });
 
+  const safeQueueName = queueName.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 64) || 'queue';
   const wrapperPath = join(
     tempDir,
-    `worker-${queueName}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}.ts`
+    `worker-${safeQueueName}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}.ts`
   );
 
   // Write with explicit fsync so Bun's Worker spawn sees the file on macOS,

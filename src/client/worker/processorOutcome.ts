@@ -7,6 +7,7 @@ import type { FlowJobData, Job } from '../types';
 import { computeStackLines } from './processorHandlers';
 import type { FailureContext, ProcessorConfig } from './types';
 import { outcomeWasApplied } from './ackOutcome';
+import { safeEmitWorkerError, safeEmitWorkerEvent } from './safeEmit';
 import type { ManualMove } from './types';
 
 /** Settle an explicit processor-owned outcome or nonterminal transition. */
@@ -25,8 +26,8 @@ export async function handleManualMove<T extends FlowJobData>(
     const settlement = await result.pending;
     manualMove.result = { type: 'transitioned' };
     if (settlement.status === 'failed' && !config.shouldAbandonOutcome?.()) {
-      config.emitter.emit(
-        'error',
+      safeEmitWorkerError(
+        config.emitter,
         Object.assign(settlement.error, {
           context: result.context,
           jobId: String(internalJob.id),
@@ -49,13 +50,27 @@ export async function handleManualMove<T extends FlowJobData>(
       );
     }
     config.onOutcome?.(false);
-    config.emitter.emit('failed', job, err);
+    safeEmitWorkerEvent(
+      config.emitter,
+      'failed',
+      'failed-listener',
+      String(internalJob.id),
+      job,
+      err
+    );
     return true;
   }
   if (result?.type === 'completed') {
     (job as { returnvalue?: unknown }).returnvalue = result.value;
     config.onOutcome?.(true);
-    config.emitter.emit('completed', job, result.value);
+    safeEmitWorkerEvent(
+      config.emitter,
+      'completed',
+      'completed-listener',
+      String(internalJob.id),
+      job,
+      result.value
+    );
     return true;
   }
   return false;
@@ -89,8 +104,8 @@ async function handleDelayedError<T, R>(
     if (config.shouldAbandonOutcome?.()) return;
     const wrappedError = delayError instanceof Error ? delayError : new Error(String(delayError));
     if (!isJobNotFoundError(wrappedError)) {
-      emitter.emit(
-        'error',
+      safeEmitWorkerError(
+        emitter,
         Object.assign(wrappedError, { context: 'delay', jobId: context.jobIdStr })
       );
     }
@@ -150,7 +165,10 @@ export async function handleJobFailure<T, R>(
     if (config.shouldAbandonOutcome?.()) return;
     const wrappedError = failError instanceof Error ? failError : new Error(String(failError));
     if (!isJobNotFoundError(wrappedError)) {
-      emitter.emit('error', Object.assign(wrappedError, { context: 'fail', jobId: jobIdStr }));
+      safeEmitWorkerError(
+        emitter,
+        Object.assign(wrappedError, { context: 'fail', jobId: jobIdStr })
+      );
     }
     return;
   }
@@ -163,5 +181,5 @@ export async function handleJobFailure<T, R>(
     );
   }
   config.onOutcome?.(false);
-  emitter.emit('failed', job, err);
+  safeEmitWorkerEvent(emitter, 'failed', 'failed-listener', jobIdStr, job, err);
 }

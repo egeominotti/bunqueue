@@ -32,6 +32,9 @@ export async function runTcpConnectionPoolContract(
       'pool size changed after connect'
     );
 
+    const hello = await tracker.invoke('TcpConnectionPool', 'hello', () => pool.hello());
+    ensure(hello.ok === true && hello.protocolVersion >= 1, 'pool hello failed');
+
     const response = await tracker.invoke('TcpConnectionPool', 'send', () =>
       pool.send({ cmd: 'Ping' })
     );

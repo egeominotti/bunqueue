@@ -24,6 +24,7 @@ const DEFAULT_MAX_COMMAND_TIMEOUTS = 3;
  * Tracks connection health metrics
  */
 export class HealthTracker {
+  private static readonly MAX_LATENCY_HISTORY = 10;
   private consecutivePingFailures = 0;
   private consecutiveCommandTimeouts = 0;
   private lastSuccessAt: number | null = null;
@@ -31,17 +32,20 @@ export class HealthTracker {
   private connectedAt: number | null = null;
   private totalCommands = 0;
   private totalErrors = 0;
-  private readonly latencyHistory: number[] = [];
+  private readonly latencyRing = new Float64Array(HealthTracker.MAX_LATENCY_HISTORY);
+  private latencyIdx = 0;
+  private latencyCount = 0;
+  private latencySum = 0;
   private pingTimer: SafeTimer | null = null;
-
-  private static readonly MAX_LATENCY_HISTORY = 10;
+  private pingInFlight = false;
+  private pingRunId = 0;
 
   constructor(private readonly config: HealthConfig) {}
 
   /** Record successful command */
-  recordSuccess(latencyMs: number): void {
-    this.lastSuccessAt = Date.now();
-    this.totalCommands++;
+  recordSuccess(latencyMs: number, countCommand = true, now = Date.now()): void {
+    this.lastSuccessAt = now;
+    if (countCommand) this.totalCommands++;
     // A real response proves the link is alive: the prior timeouts were not a
     // sustained run, so reset the dead-link counter ("consecutive" must mean it).
     this.consecutiveCommandTimeouts = 0;
@@ -98,10 +102,7 @@ export class HealthTracker {
 
   /** Get current health metrics */
   getHealth(state: 'connected' | 'connecting' | 'disconnected' | 'closed'): ConnectionHealth {
-    const avgLatency =
-      this.latencyHistory.length > 0
-        ? this.latencyHistory.reduce((a, b) => a + b, 0) / this.latencyHistory.length
-        : 0;
+    const avgLatency = this.latencyCount > 0 ? this.latencySum / this.latencyCount : 0;
 
     return {
       healthy: state === 'connected' && this.consecutivePingFailures < this.config.maxPingFailures,
@@ -126,12 +127,19 @@ export class HealthTracker {
     if (!(this.config.pingInterval > 0)) return;
     this.stopPing();
     this.pingTimer = safeInterval(() => {
-      void pingFn();
+      if (this.pingInFlight) return;
+      this.pingInFlight = true;
+      const runId = ++this.pingRunId;
+      void pingFn().finally(() => {
+        if (runId === this.pingRunId) this.pingInFlight = false;
+      });
     }, this.config.pingInterval);
   }
 
   /** Stop ping timer */
   stopPing(): void {
+    this.pingRunId++;
+    this.pingInFlight = false;
     if (this.pingTimer) {
       this.pingTimer.clear();
       this.pingTimer = null;
@@ -140,9 +148,15 @@ export class HealthTracker {
 
   /** Record latency for averaging */
   private recordLatency(latencyMs: number): void {
-    this.latencyHistory.push(latencyMs);
-    if (this.latencyHistory.length > HealthTracker.MAX_LATENCY_HISTORY) {
-      this.latencyHistory.shift();
+    const max = HealthTracker.MAX_LATENCY_HISTORY;
+    if (this.latencyCount < max) {
+      this.latencyRing[this.latencyIdx] = latencyMs;
+      this.latencySum += latencyMs;
+      this.latencyCount++;
+    } else {
+      this.latencySum += latencyMs - this.latencyRing[this.latencyIdx];
+      this.latencyRing[this.latencyIdx] = latencyMs;
     }
+    this.latencyIdx = (this.latencyIdx + 1) % max;
   }
 }

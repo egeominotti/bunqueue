@@ -5,6 +5,7 @@
 
 import type { EventEmitter } from 'node:events';
 import { safeInterval, type SafeTimer } from '../../shared/timers';
+import { safeEmitWorkerError } from './safeEmit';
 import type { TcpConnection } from './types';
 
 export interface HeartbeatDeps {
@@ -23,7 +24,14 @@ export function startHeartbeat(
   intervalMs: number,
   jobIds?: () => Iterable<string>
 ): SafeTimer {
-  return safeInterval(() => void sendHeartbeat(deps, jobIds?.()), intervalMs);
+  let inFlight = false;
+  return safeInterval(() => {
+    if (inFlight) return;
+    inFlight = true;
+    void sendHeartbeat(deps, jobIds?.()).finally(() => {
+      inFlight = false;
+    });
+  }, intervalMs);
 }
 
 export async function sendHeartbeat(
@@ -56,6 +64,6 @@ export async function sendHeartbeat(
   } catch (err) {
     if (deps.isExpectedFailure?.(err)) return;
     const error = err instanceof Error ? err : new Error(String(err));
-    deps.emitter.emit('error', Object.assign(error, { context: 'heartbeat' }));
+    safeEmitWorkerError(deps.emitter, Object.assign(error, { context: 'heartbeat' }));
   }
 }
