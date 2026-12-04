@@ -17,10 +17,10 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ### What's Done
 
-- `postgres-broker-heartbeat-lock-convoy` (`in-progress`, branch `fix-postgres-broker-heartbeat-lock-convoy`,
-  branched from `e2e12152`, gated executable tree
-  `ed7e0fd5976c8f431005600cf85c57409b0f935b`):
-  Completed both Phase 1 (4-layer Active-Active HA verification: TLA+/TLC `193.69M` safety / `4.84M` liveness `0` errors; PG 19.0 trace validation `15/15`; `10,000`-seed DST `1,586,311` ops `0` violations; 3-AZ Proxmox `k3s v1.37.3` + `PG 19.0` Jepsen `porcupine v1.3.1` `LINEARIZABLE` on `759` ops + `10/10` chaos suites `345,990` jobs + `200` workflows `0` lost; fixed `brokerSessions.ts`, `delivery.ts`, `storageHealth.ts`/`events.ts`/`runtime.ts` RED->GREEN; published flagship HA blog post) and Phase 2 (Enterprise Network Protocol Security Hardening & Live Fuzzing across MessagePack `msgpackValidate.ts`, TCP/handlers, HTTP/Auth/RateLimiter/TLS, and Webhook SSRF DNS + redirect blocking, plus full Skeptic Round 1 & Round 2 remediations: `0x62`/`0x69`/`0x70`/`0x72` banned + trailing-value `0x65`/`0x73`/`0x78` in-stream validation + UTF-8 `str` lead-byte step alignment defeating non-native `readStringJS` cursor over-read + `pos === end` + 1..32B `0x42`, WS `Subscribe`/`Unsubscribe` `reqId` cap, `PUSHF` & `/jobs/bulk` & `ACK`/`ACKB`/`FAIL` validation, true `1e21` pagination tests, `resolveClientIp` `||` fallback). All mandatory gates GREEN on `ed7e0fd5`: `test:model` (`12/0`, `99,694` assertions), PG 19.0 `test:postgres` (`634/0/1` across `144` files), `test:sandbox` (`unit 12238/0/457` p95 `938.9 MiB` / peak `2.29 GiB` with baseline-relative memory-growth notice vs `1.73 GiB`, `tcp 553/0` anomalies none, `embedded 349/0` anomalies none, `4.96 min`, `artifacts/test-sandbox/2026-12-04T16-01-34.579Z/summary.md`), `check:client-parity` + `sdk/typescript` `workerd 20/20`, `docs build` (`382` pages), `typecheck`, `format:check`. Next: `./init.sh`, Pre-Commit Skeptic R3 `PASS`, user-authorized commit + Pre-Push Skeptic `PASS` + push to `main`, then full PostgreSQL 17.x and 18.x suites + CI watch.
+- `postgres-broker-heartbeat-lock-convoy` (`done`, branch `fix-postgres-broker-heartbeat-lock-convoy`,
+  pushed to `main` in commit `753c1970e52ec1432d30e5bbbf97f1ae0085ec34`,
+  gated executable tree `ed7e0fd5976c8f431005600cf85c57409b0f935b`):
+  Completed and landed both Phase 1 (4-layer Active-Active HA verification: TLA+/TLC `193.69M` safety / `4.84M` liveness `0` errors; PG 19.0 trace validation `15/15`; `10,000`-seed DST `1,586,311` ops `0` violations; 3-AZ Proxmox `k3s v1.37.3` + `PG 19.0` Jepsen `porcupine v1.3.1` `LINEARIZABLE` on `759` ops + `10/10` chaos suites `345,990` jobs + `200` workflows `0` lost; fixed `brokerSessions.ts`, `delivery.ts`, `storageHealth.ts`/`events.ts`/`runtime.ts` RED->GREEN; published flagship HA blog post) and Phase 2 (Enterprise Network Protocol Security Hardening & Live Fuzzing across MessagePack `msgpackValidate.ts` incl. UTF-8 `readStringJS` desync guard, TCP/handlers, HTTP/Auth/RateLimiter/TLS, and Webhook SSRF DNS + redirect blocking). All gates GREEN: `test:model` (`12/0`, `99,694` assertions), `test:sandbox` (`unit 12238/0/457` p95 `938.9 MiB` / peak `2.29 GiB` with baseline-relative memory-growth notice vs `1.73 GiB`, `tcp 553/0` anomalies none, `embedded 349/0` anomalies none, `4.96 min`, `artifacts/test-sandbox/2026-12-04T16-01-34.579Z/summary.md`), PostgreSQL 144-file matrix (local `17.12` `634/0/1` + `18.6` `634/0/1` on `753c1970`, local `19.0` `634/0/1` on `93ad47e7`, CI `17.x`/`18.6`/`19.0` `634/0/1` each on `753c1970`), Pre-Commit Skeptic R3 `PASS`, Pre-Push Skeptic `PASS`, `./init.sh` GREEN (`180/0`), and live CI run `https://github.com/egeominotti/bunqueue/actions/runs/47374851348` (`26/26` non-skipped jobs GREEN, `9` release jobs skipped, on attempt 2; attempt-1 PG 18.6 job `145187268823` `55P03` flake in `test/postgres-process-diagnostics.test.ts:35` tracked as `postgres-process-diagnostics-pushb-lock-timeout-flake`).
 
 - `release-sdk-ts-0.2.5` (`in-progress`, branch `release-sdk-ts-0.2.5`,
   branched from `48392189`, gated executable tree
@@ -680,6 +680,18 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-12-04 — `postgres-broker-heartbeat-lock-convoy` closure & post-push PostgreSQL 17.12 / 18.6 verification (commit `753c1970` on `main`)
+
+- **Goal:** Record post-push PostgreSQL 17.12 / 18.6 verification, green GitHub Actions CI (`47374851348`), and the attempt-1 PG 18.6 CI flake item; close `postgres-broker-heartbeat-lock-convoy` cleanly.
+- **Changes (docs/state-only, `gate-delta.sh` exit `3` vs gated executable tree `ed7e0fd5976c8f431005600cf85c57409b0f935b`):**
+  - `feature_list.json`: marked `postgres-broker-heartbeat-lock-convoy` `done` with commit `753c1970e52ec1432d30e5bbbf97f1ae0085ec34`, CI run `47374851348`, and full PG 17/18.6/19.0 provenance; added `not-started` item `postgres-process-diagnostics-pushb-lock-timeout-flake` (CI job `145187268823`, `sqlState: 55P03`).
+  - `progress.md` & `docs/src/content/docs/changelog.md`: recorded post-push verification results and closure.
+- **Verification:**
+  - Local Docker `postgres:17-alpine` (`PostgreSQL 17.12`) on `753c1970`: `634 pass / 0 fail / 1 skip` (`13,094` expects across `144` files).
+  - Local Docker `postgres:18.6-alpine` (`PostgreSQL 18.6`) on `753c1970`: `634 pass / 0 fail / 1 skip` (`13,167` expects across `144` files).
+  - GitHub Actions CI run `https://github.com/egeominotti/bunqueue/actions/runs/47374851348` on `753c1970`: **`26/26` non-skipped jobs GREEN** (`26` succeeded, `9` release jobs skipped; PG 17.x `634/0/1` `13,185` expects, PG 18.6 `634/0/1` `13,488` expects, PG 19.0 `634/0/1` `13,283` expects) on attempt 2 (`ci-watch.sh` exit `3`).
+  - Post-gate docs/harness checks: `gate-delta.sh` exit `3`, harness/skills/docs readers `166/0` (`839` expects), `check:docs-data` OK, `generate-release-posts --check` (`262` OK), `./init.sh` GREEN (`180/0`).
 
 ### 2026-12-04 — `postgres-broker-heartbeat-lock-convoy` Phase 2: Enterprise Network Protocol Security Hardening & Live Fuzzing (branch `fix-postgres-broker-heartbeat-lock-convoy`, base `e2e12152`)
 

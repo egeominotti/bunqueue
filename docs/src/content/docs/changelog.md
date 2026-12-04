@@ -94,6 +94,8 @@ head:
 
 ### Testing and CI
 
+- **PostgreSQL 17.12 / 18.6 / 19.0 post-push verification & CI flake tracking**:
+  Verified the full 144-file PostgreSQL integration suite across PostgreSQL 17.12 (`634/0/1` local `13,094` assertions & CI `13,185` assertions), 18.6 (`634/0/1` local `13,167` assertions & CI `13,488` assertions), and 19.0 (`634/0/1` CI `13,283` assertions on `753c1970` + local `2m42s` on `93ad47e7`) with `26/26` non-skipped CI jobs green (`9` release jobs skipped) on commit `753c1970`, closing `postgres-broker-heartbeat-lock-convoy` and tracking the attempt-1 PostgreSQL 18.6 `parallel=3` `55P03` flake in `test/postgres-process-diagnostics.test.ts:35` (`postgres-process-diagnostics-pushb-lock-timeout-flake` in `feature_list.json`).
 - **Live Network Protocol Fuzzing suite (`test/fuzz-network-protocol.test.ts`)**:
   Added a permanent `fast-check`-driven adversarial wire fuzzer exercising a real authenticated SQLite-backed TCP + HTTP + WebSocket server across four campaigns (raw binary TCP framing & MessagePack bombs, authenticated MessagePack command mutation, HTTP REST edge/encoding/JSON fuzzing with zero-500 oracle, and WebSocket fuzzing + abrupt disconnect cleanup) while continuously asserting a 100% live canary job push/pull/ack SLA and zero unhandled rejections (`test/repro-network-security-hardening.test.ts`, `test/fuzz-network-protocol.test.ts`).
 - **Deterministic Simulation Testing (DST) suite for Active-Active HA & failover (`test/dst-ha-failover.test.ts`, `test/support/dst-ha-sim.ts`)**:
