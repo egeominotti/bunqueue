@@ -101,8 +101,8 @@ head:
 
 ### Testing and CI
 
-- **Deterministic peer-eviction wait in `test/repro-postgres-completion-prune-no-queue-reload.test.ts`**:
-  Fixed a CI timing race (`PostgreSQL 19.0 Integration Tests` on `a82fc08a`) where the test only waited for the first pruned completion ID (`removedIds[0]`) instead of all three pruned IDs (`removedIds.slice(0, 3)`) on both brokers, and now confirms both brokers cache the initial three completions before pruning begins (`20/20` consecutive passes on PostgreSQL 19.0).
+- **Deterministic peer-eviction wait in `test/repro-postgres-completion-prune-no-queue-reload.test.ts` & Wave 3 CI closure**:
+  Fixed a CI timing race (`PostgreSQL 19.0 Integration Tests` on `a82fc08a`) where the test only waited for the first pruned completion ID (`removedIds[0]`) instead of all three pruned IDs (`removedIds.slice(0, 3)`) on both brokers, and now confirms both brokers cache the initial three completions before pruning begins (`20/20` consecutive passes on PostgreSQL 19.0). Verified `26/26` non-skipped CI jobs green (PostgreSQL 17.x, 18.6, and 19.0) in run `47422548694` on `75738341` (attempt 2), closing `postgres-completion-prune-reload-storm` and tracking the attempt-1 PostgreSQL 17.x `throughCommitLock` timing flake in `test/postgres-core-transaction-retry.test.ts:160` (`postgres-core-transaction-retry-claim-lock-flake`).
 - **PostgreSQL 17.12 / 18.6 / 19.0 post-push verification & CI flake tracking**:
   Verified the full 144-file PostgreSQL integration suite across PostgreSQL 17.12 (`634/0/1` local `13,094` assertions & CI `13,185` assertions), 18.6 (`634/0/1` local `13,167` assertions & CI `13,488` assertions), and 19.0 (`634/0/1` CI `13,283` assertions on `753c1970` + local `2m42s` on `93ad47e7`) with `26/26` non-skipped CI jobs green (`9` release jobs skipped) on commit `753c1970`, closing `postgres-broker-heartbeat-lock-convoy` and tracking the attempt-1 PostgreSQL 18.6 `parallel=3` `55P03` flake in `test/postgres-process-diagnostics.test.ts:35` (`postgres-process-diagnostics-pushb-lock-timeout-flake` in `feature_list.json`).
 - **Live Network Protocol Fuzzing suite (`test/fuzz-network-protocol.test.ts`)**:
