@@ -1327,7 +1327,14 @@ retain their existing host-clock behavior.
   Heartbeats run every `max(1000, floor(leaseDurationMs / 3))` milliseconds;
   stale takeover uses
   `max(leaseDurationMs, 3 × heartbeatInterval)` (10 seconds and 30 seconds at
-  defaults). Expired processing leases are scanned every
+  defaults). `listPostgresClusterBrokers()` (`brokerSessions.ts`, exposed via
+  `PostgresQueueStore.listClusterBrokers()` and `PostgresQueueManagerQueries.getClusterStatusDurable()`)
+  queries `bunqueue_brokers` with indexed `LEFT JOIN` counts from
+  `bunqueue_jobs_broker_session_lease_idx` (`state = 'active'`) and
+  `bunqueue_workers` (within `workerTimeoutMs()`) against PostgreSQL
+  `clock_timestamp()`, exposing `{ mode: 'postgres', namespace, brokerId, staleThresholdMs, nodes }`
+  on TCP `DashboardOverview` and HTTP `GET /dashboard` without schema migrations
+  (`test/postgres-top-cluster.test.ts`). Expired processing leases are scanned every
   `min(15000, max(500, floor(leaseDurationMs / 2)))` milliseconds (15 seconds
   by default), in addition to the worker generation's own `lockDuration` expiry.
   The 15 s cap (`POSTGRES_MAX_RECOVERY_SCAN_MS`) keeps a long broker lease from

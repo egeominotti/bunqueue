@@ -33,6 +33,13 @@ head:
   deployments keep running without CI coverage; upgrade to PostgreSQL 17, 18, or
   19.
 
+### Features
+
+- **Multi-node cluster support in `bunqueue top` and PostgreSQL `DashboardOverview` cluster introspection (`src/cli/top/`, `src/infrastructure/persistence/postgres/brokerSessions.ts`, `src/infrastructure/server/handlers/dashboard.ts`, `src/infrastructure/server/httpDashboardEndpoints.ts`)**:
+  - **Automatic PostgreSQL peer discovery**: TCP `DashboardOverview` and HTTP `GET /dashboard` now include an additive `cluster` object (`listPostgresClusterBrokers()` querying `bunqueue_brokers` with indexed `bunqueue_jobs` active-lease and `bunqueue_workers` counts against PostgreSQL `clock_timestamp()`, zero schema migrations). Connecting `bunqueue top` even through a single Kubernetes Service VIP immediately displays the `CLUSTER online/total` header badge and populates the new **`[8] Nodes`** view with all online and stale brokers.
+  - **Direct multi-node parallel polling (`--nodes`, `--node`, `BUNQUEUE_NODES`/`BQ_NODES`)**: `TopClusterClient` maintains persistent TCP+TLS+Auth connections to up to 64 configured endpoints (`[label@]host[:port]`, IPv6 supported), polling all nodes concurrently with per-node RTT, summing throughput and memory across distinct brokers without double-counting shared PostgreSQL queue/worker/cron totals (including duplicate-VIP `brokerId` deduplication and automatic discovery of unconfigured PG peers), surfacing worst-case `p95`/`p99` fleet latency, supporting independent-broker aggregation, failing over controls seamlessly when nodes go offline, compacting all online nodes in parallel on `M`, and logging cluster membership/status changes in the Activity feed.
+  - **Interactive node focus, multi-node `--demo`, browser simulator & concise docs pass**: Added `[8] Nodes` (`--view nodes`), `Enter`/`a` and `[`/`]` node focus cycling, `:nodes`/`:cluster` and `:node <id|index|all>` palette commands, `snapshot.cluster` in `--json`, a 3-node simulated PostgreSQL cluster in `--demo` (`test/cli-top-multinode.test.ts`, `test/postgres-top-cluster.test.ts`), the matching interactive `[8] Nodes` pane and `CLUSTER` badge in the live docs browser simulator (`docs/src/components/top-tui/`), and a site-wide conciseness and clarity pass across user guides, API references, and architecture pages (`docs/src/content/docs/`).
+
 ### Security
 
 - **Webhook SSRF RFC 6890 special-purpose IPv4/IPv6 coverage (`src/shared/webhookValidation.ts`)**:

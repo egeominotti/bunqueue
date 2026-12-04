@@ -6,6 +6,7 @@ import type { TopTheme, TopView } from './types';
 export type PaletteCommand =
   | { readonly kind: 'view'; readonly view: TopView }
   | { readonly kind: 'dlq'; readonly queue?: string }
+  | { readonly kind: 'focus-node'; readonly target: string | null }
   | { readonly kind: 'theme'; readonly theme: TopTheme }
   | { readonly kind: 'pause'; readonly queue: string; readonly pause: boolean }
   | { readonly kind: 'drain'; readonly queue: string }
@@ -33,6 +34,10 @@ const VIEW_ALIASES: Readonly<Record<string, TopView>> = {
   wf: 'workflows',
   workflow: 'workflows',
   workflows: 'workflows',
+  n: 'nodes',
+  nodes: 'nodes',
+  cluster: 'nodes',
+  brokers: 'nodes',
 };
 
 /** Parse a command entered after `:` in the TUI command palette. */
@@ -52,6 +57,15 @@ export function parsePaletteCommand(raw: string): PaletteCommand {
 
   if (verb === 'dlq' || verb === 'triage') {
     return { kind: 'dlq', queue: arg || undefined };
+  }
+
+  if (verb === 'node' || verb === 'focus') {
+    if (!arg) return { kind: 'view', view: 'nodes' };
+    const normalized = arg.toLowerCase();
+    return {
+      kind: 'focus-node',
+      target: normalized === 'all' || normalized === '*' ? null : arg,
+    };
   }
 
   if (Object.hasOwn(VIEW_ALIASES, verb)) {
@@ -78,6 +92,6 @@ export function parsePaletteCommand(raw: string): PaletteCommand {
 
   return {
     kind: 'error',
-    message: `Unknown command ":${verb}". Try :queues, :workers, :crons, :dlq, :webhooks, :activity, :workflows, :theme, :pause, :compact, :quit`,
+    message: `Unknown command ":${verb}". Try :queues, :workers, :crons, :dlq, :webhooks, :activity, :workflows, :nodes, :node <id|all>, :theme, :pause, :compact, :quit`,
   };
 }

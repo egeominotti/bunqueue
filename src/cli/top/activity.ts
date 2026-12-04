@@ -20,10 +20,14 @@ export function diffSnapshotEvents(
   const at = next.timestamp || Date.now();
 
   if (!prev) {
+    const clusterTag =
+      next.cluster && next.cluster.totalCount > 1
+        ? `, ${next.cluster.onlineCount}/${next.cluster.totalCount} nodes`
+        : '';
     events.push({
       at,
       level: 'ok',
-      message: `Connected to ${safeLabel(next.host)}:${next.port} (${next.queues.length} queues, ${next.workers.active}/${next.workers.total} workers)`,
+      message: `Connected to ${safeLabel(next.host)}:${next.port} (${next.queues.length} queues, ${next.workers.active}/${next.workers.total} workers${clusterTag})`,
     });
     if (next.stats.dlq > 0) {
       events.push({
@@ -94,6 +98,39 @@ export function diffSnapshotEvents(
     });
   } else if (prev.storage.diskFull && !next.storage.diskFull) {
     events.push({ at, level: 'ok', message: 'Broker storage recovered' });
+  }
+
+  if (prev.cluster && next.cluster) {
+    const prevNodes = new Map(prev.cluster.nodes.map((n) => [n.id, n]));
+    const nextNodes = new Map(next.cluster.nodes.map((n) => [n.id, n]));
+    for (const node of next.cluster.nodes) {
+      const old = prevNodes.get(node.id);
+      const label = safeLabel(node.label);
+      if (!old) {
+        events.push({
+          at,
+          level: 'ok',
+          message: `Cluster node "${label}" joined (${node.status})`,
+        });
+      } else if (old.status !== node.status) {
+        const level =
+          node.status === 'offline' || node.status === 'stale'
+            ? 'error'
+            : node.status === 'degraded'
+              ? 'warn'
+              : 'ok';
+        events.push({
+          at,
+          level,
+          message: `Cluster node "${label}" changed ${old.status} -> ${node.status}`,
+        });
+      }
+    }
+    for (const old of prev.cluster.nodes) {
+      if (!nextNodes.has(old.id)) {
+        events.push({ at, level: 'warn', message: `Cluster node "${safeLabel(old.label)}" left` });
+      }
+    }
   }
 
   return { events, queueDeltas };

@@ -13,7 +13,7 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">architecture · overview</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Inside the bunqueue <em>architecture.</em></h1>
-  <p class="bq-hero-sub">One wire protocol and client SDK backed by two execution engines: a synchronous sharded memory/SQLite engine for single-node speed, and a transactional PostgreSQL 17-19 engine for multi-broker deployments.</p>
+  <p class="bq-hero-sub">One wire protocol and SDK backed by two engines: a synchronous sharded memory/SQLite engine for single-node speed, and a transactional PostgreSQL 17-19 engine for multi-broker clusters.</p>
 </div>
 
 ## System Architecture
@@ -22,7 +22,7 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 ## SQLite / Memory vs PostgreSQL 17-19
 
-Every client API, TCP command, HTTP endpoint, and job state works identically on both engines. The difference lies in where authoritative queue state and coordination live:
+Client APIs, TCP/HTTP contracts, and job states are identical on both engines; only where authoritative state and coordination live differs:
 
 | Aspect | Memory / SQLite (`QueueManager`) | PostgreSQL 17-19 (`PostgresQueueManager`) |
 | --- | --- | --- |
@@ -53,7 +53,7 @@ See [Storage Backends](/guide/databases/) for PostgreSQL deployment topology, tu
 
 ### Lock Hierarchy
 
-Locks are always acquired in strict order and released in `finally` blocks, with zero `await` inside synchronous critical sections:
+Locks are acquired in strict order and released in `finally`, with zero `await` inside synchronous critical sections:
 
 1. `jobIndex` (read-only lookup)
 2. `completedJobs` (membership check before locking)

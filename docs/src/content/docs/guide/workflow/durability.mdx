@@ -33,14 +33,15 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <DocIsoDiagram id="guide/workflow/durability" />
 
-- **Single-process SQLite WAL (`dataPath`):** `engine.recover()` re-enqueues running nodes, re-arms timers, and resumes rollbacks on boot; `register(v1, { legacy: true })` drains old definitions cleanly during deploys.
-- **Multi-pod PostgreSQL 17-19:** auto-renewed `lease_token` fencing blocks stale writes, a local blackhole watchdog aborts `ctx.signal` before another pod takes over, and `WaitSweeper` / `RecoverySweeper` heal timers and orphans automatically.
+Run embedded on SQLite WAL (`dataPath` + startup `recover()`) for one process, or multi-pod on PostgreSQL 17-19 (`postgres` + TCP `connection`) for token-fenced leases, blackhole self-fencing, and autonomous sweepers.
 
 ## Idempotency keys
 
+Deduplication operates at two layers: caller keys prevent duplicate runs, and step keys make retries and crash replays safe at external APIs.
+
 ### 1. Caller-level start deduplication (`StartOptions.idempotencyKey`)
 
-Deduplicate HTTP retries, webhook replays, or concurrent multi-pod requests before a duplicate execution is even created:
+Prevent duplicate runs from HTTP retries, webhook replays, or concurrent multi-pod requests:
 
 ```typescript
 const run = await engine.start(
@@ -57,11 +58,11 @@ if (run.deduplicated) {
 }
 ```
 
-Both SQLite and PostgreSQL enforce uniqueness per `(namespace, workflow_name, idempotency_key)` atomically. Concurrent `start()` calls across multiple pods linearize cleanly: one pod creates the execution (`deduplicated` omitted), and every other caller receives the same run ID (`deduplicated: true`).
+Both backends enforce uniqueness per `(namespace, workflow_name, idempotency_key)` atomically: one caller creates the run (`deduplicated` omitted), and concurrent or later callers get the same ID (`deduplicated: true`).
 
 ### 2. Step-level provider keys (`ctx.idempotencyKey`)
 
-Every step attempt receives a key that is **invariant across retries and crash-resume**, and distinct across runs and loop iterations:
+Every attempt receives an **invariant key across retries and crash-resume**, distinct per run and loop iteration (`run:step#occurrence:direction`, e.g. `wf_7ad3...c910:charge#0:forward`, with 128-bit cryptographic `wf_` run IDs):
 
 ```typescript
 .step('charge', async (ctx) => {
@@ -84,22 +85,20 @@ Every step attempt receives a key that is **invariant across retries and crash-r
 })
 ```
 
-Format: `run:step#occurrence:direction` (for example `wf_7ad3...c910:charge#0:forward`). Run IDs use `wf_` plus 128 bits of cryptographic entropy.
-
 | Segment | Purpose |
 |---|---|
-| `run` | Separates distinct logical workflow executions |
+| `run` | Separates distinct workflow executions |
 | `step` | Separates steps within the workflow |
 | `occurrence` | Separates loop iterations (`0`, `1`, `2`, ...) deterministically on replay |
 | `direction` | `forward` or `compensate`, keeping charges and refunds distinct |
 
 :::danger[Never include the attempt number in a provider key]
-Including `attempt` causes every retry to create a brand-new external charge instead of deduplicating into the first request. `ctx.idempotencyKey` intentionally excludes the attempt number.
+Including `attempt` makes every retry create a new charge instead of deduplicating into the first request. `ctx.idempotencyKey` intentionally omits it.
 :::
 
 ## What resumes vs what replays
 
-bunqueue journals top-level nodes, control-flow decisions, and individual inline step outcomes. This is the exact replay contract after a `SIGKILL` or pod eviction:
+Every top-level node, control-flow choice, and inline step outcome is journaled. After a `SIGKILL` or pod eviction:
 
 | Construct | Behavior after crash recovery |
 |---|---|
@@ -145,25 +144,25 @@ await engine.ready();
 
 ### Lease fencing and silent TCP blackhole protection
 
-Every active node execution and compensation pass acquires a unique, token-fenced PostgreSQL lease (`lease_owner`, `lease_token`, `lease_until`). While work runs, the engine renews the lease automatically before expiry:
+Every active node execution and compensation pass holds a token-fenced PostgreSQL lease (`lease_owner`, `lease_token`, `lease_until`) that auto-renews before expiry:
 
-- **Fenced writes**: every checkpoint update checks `lease_token`, so a stale pod that wakes up after a GC pause or network partition fails with `WorkflowLeaseLostError` and can never overwrite a newer pod's progress.
-- **Silent blackhole self-fencing**: if a pod suffers a silent network partition (dropped packets to PostgreSQL with no TCP `RST`), an in-flight renewal query can stall waiting on TCP retransmit. Both node leases and compensation leases run an independent local deadline watchdog timer armed to `leaseExpiresAt` (re-armed on every confirmed renewal). If the local deadline passes without confirmation, the watchdog aborts `ctx.signal` **before** any surviving pod can claim the expired lease.
-- **Clock sync**: keep pod clocks synchronized via NTP or `chrony` when tuning `leaseDurationMs` below the 30-second default.
+- **Fenced writes:** every checkpoint checks `lease_token`, so a stale pod waking from a GC pause or partition throws `WorkflowLeaseLostError` instead of overwriting newer progress.
+- **Silent blackhole self-fencing:** if packets drop without a TCP `RST`, both node and compensation leases run a local watchdog armed to `leaseExpiresAt` (re-armed on each confirmed renewal) that aborts `ctx.signal` **before** another pod can claim the expired lease.
+- **Clock sync:** keep pod clocks synced via NTP or `chrony` when lowering `leaseDurationMs` below the 30-second default.
 
 ### Autonomous background sweepers
 
-Two pod-independent sweepers run on every PostgreSQL `Engine` instance and coordinate lock-free across replicas:
+Two lock-free background sweepers run on every PostgreSQL `Engine` instance:
 
-1. **`PostgresWaitSweeper`** (`waitSweepIntervalMs`, default `1_000` ms): wakes due `.sleep()` / `.sleepUntil()` timers and expires overdue `.waitFor()` approval gates and `StartOptions.timeoutMs` deadlines, even if the pod that parked the run was killed.
-2. **`PostgresRecoverySweeper`** (`recoverySweepIntervalMs`, default `5_000` ms): reclaims orphaned `running` executions whose lease expired (or unleased rows older than `orphanGraceMs`) and resumes interrupted compensations automatically, without waiting for a manual `recover()` call.
+1. **`PostgresWaitSweeper`** (`waitSweepIntervalMs`, default `1_000` ms): wakes due `.sleep()` / `.sleepUntil()` timers and expires overdue `.waitFor()` gates and `StartOptions.timeoutMs` deadlines, even if the originating pod died.
+2. **`PostgresRecoverySweeper`** (`recoverySweepIntervalMs`, default `5_000` ms): reclaims orphaned `running` runs whose lease expired (or unleased rows older than `orphanGraceMs`) and resumes interrupted compensations automatically without a manual `recover()`.
 
 ### Safe concurrent startup and active-row performance
 
-You can boot dozens of Kubernetes pods simultaneously with no external migration step:
+Boot dozens of Kubernetes pods simultaneously with no separate migration job:
 
-- **Race-free DDL bootstrap**: schema creation and migrations run inside a PostgreSQL advisory transaction lock, so simultaneous pod startups never clash on DDL.
-- **Constant-time sweeps as history grows**: recovery, timer sweeps, definition checks, and start deduplication scan only active rows via partial indexes. Even with 50,000+ completed historical rows in `bunqueue_workflow_executions`, sweeper queries remain sub-millisecond index scans.
+- **Race-free DDL bootstrap:** schema creation and migrations acquire a PostgreSQL advisory transaction lock so concurrent startups never collide.
+- **Constant-time sweeps:** recovery, wait sweeps, definition checks, and start deduplication scan only active rows via partial indexes, staying sub-millisecond even with 50,000+ completed rows in `bunqueue_workflow_executions`.
 
 <details>
 <summary>Schema v2 columns and partial index definitions</summary>
@@ -200,17 +199,14 @@ console.log(`Recovered ${recovered.total} executions`, recovered);
 | `failed` / `cancelled` with `rollbackStatus === undefined` | Drives owed rollback and counts it under `compensating` |
 
 :::caution[One SQLite engine per process]
-Embedded SQLite mode has no cross-process lock coordination. `getSharedManager()` also rejects opening two embedded `Engine` instances against different `dataPath` files inside the same process to prevent two workflow stores from sharing one internal `__wf:steps` queue. Register all workflows on one `Engine`, or switch to `postgres` + TCP `connection` for multi-process scaling.
+Embedded SQLite has no cross-process lock coordination, and `getSharedManager()` rejects two embedded `Engine` instances with different `dataPath` files in the same process so they cannot share `__wf:steps`. Register all workflows on one `Engine`, or use `postgres` + TCP `connection` across processes.
 :::
 
 ## Zero-downtime rolling deployments
 
-Every workflow definition seals its node graph and explicit `revision` into a SHA-256 `definitionHash`. Active executions refuse to run under a mismatched definition (`WorkflowDefinitionMismatchError`), preventing a deploy from silently corrupting in-flight runs.
+Each workflow seals its node graph and `revision` into a SHA-256 `definitionHash`; active runs reject mismatched definitions (`WorkflowDefinitionMismatchError`). To deploy a breaking graph change:
 
-To roll out a breaking graph change with zero downtime:
-
-1. Bump `revision` on your new workflow definition (`new Workflow('orders', { revision: 2 })`).
-2. Keep the previous definition registered with `{ legacy: true }` alongside the new primary definition:
+1. Bump `revision` (`new Workflow('orders', { revision: 2 })`) and keep the old revision registered with `{ legacy: true }`:
 
 ```typescript
 engine
@@ -220,11 +216,11 @@ engine
 await engine.ready();
 ```
 
-3. Once `listExecutionsAsync('orders', 'running')` and `'waiting'` show zero v1 runs remaining, remove `ordersV1` in the next release.
+2. Remove `ordersV1` in the next release once `listExecutionsAsync('orders', 'running')` and `'waiting'` return zero v1 runs.
 
 ## Retention: archive and cleanup
 
-Keep the active execution table lean with `EngineOptions.retention` or explicit calls:
+Keep the active table lean via periodic `EngineOptions.retention` or on-demand `*Async` calls (SQLite and PostgreSQL):
 
 ```typescript
 // Automated periodic retention (runs on SQLite or PostgreSQL):

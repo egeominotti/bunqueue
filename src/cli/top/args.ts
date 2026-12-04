@@ -2,6 +2,7 @@
 
 import { parseArgs } from 'node:util';
 import { CommandError, parseNumberArg } from '../commands/types';
+import { parseNodeEndpoints } from './clusterArgs';
 import { TOP_THEMES, parseTheme } from './themes';
 import type { TopCliOptions, TopTheme, TopView } from './types';
 
@@ -11,6 +12,7 @@ const MAX_INTERVAL_MS = 60_000;
 const DEFAULT_DLQ_LIMIT = 200;
 const MIN_DLQ_LIMIT = 1;
 const MAX_DLQ_LIMIT = 1000;
+const DEFAULT_TCP_PORT = 6789;
 const VALID_VIEWS: readonly TopView[] = [
   'queues',
   'workers',
@@ -19,6 +21,7 @@ const VALID_VIEWS: readonly TopView[] = [
   'webhooks',
   'activity',
   'workflows',
+  'nodes',
 ];
 
 function parseBoundedInt(
@@ -55,8 +58,8 @@ function parseThemeArg(raw: string | undefined): TopTheme {
 }
 
 /** Parse command-specific arguments for `bunqueue top`. */
-export function parseTopArgs(args: string[]): TopCliOptions {
-  let values: Record<string, string | boolean | undefined>;
+export function parseTopArgs(args: string[], defaultPort = DEFAULT_TCP_PORT): TopCliOptions {
+  let values: Record<string, string | boolean | string[] | undefined>;
   let positionals: string[];
   try {
     const parsed = parseArgs({
@@ -69,6 +72,8 @@ export function parseTopArgs(args: string[]): TopCliOptions {
         view: { type: 'string' },
         theme: { type: 'string' },
         limit: { type: 'string' },
+        nodes: { type: 'string', multiple: true },
+        node: { type: 'string', multiple: true },
         'workflow-db': { type: 'string' },
         'workflow-pg': { type: 'string' },
         'workflow-ns': { type: 'string' },
@@ -164,6 +169,12 @@ export function parseTopArgs(args: string[]): TopCliOptions {
     );
   }
 
+  const rawNodes = [
+    ...((values.nodes as string[] | undefined) ?? []),
+    ...((values.node as string[] | undefined) ?? []),
+  ];
+  const nodes = rawNodes.length > 0 ? parseNodeEndpoints(rawNodes, defaultPort) : undefined;
+
   return {
     intervalMs,
     once: Boolean(values.once),
@@ -172,6 +183,7 @@ export function parseTopArgs(args: string[]): TopCliOptions {
     theme,
     queue,
     dlqLimit,
+    ...(nodes ? { nodes } : {}),
     workflowDb,
     workflowPg,
     workflowNs,
@@ -184,19 +196,21 @@ export function renderTopHelp(): string {
   return `
 Usage: bunqueue top [options]
 
-Live terminal dashboard (TUI) for monitoring and operating a running bunqueue server.
+Live terminal dashboard (TUI) for monitoring and operating a bunqueue server or multi-node cluster.
 
 Options:
   -i, --interval <ms>     Refresh interval in milliseconds (default: 1000, range: 200-60000)
   -q, --queue <name>      Focus or pre-select a queue on startup
-  --view <tab>            Initial view: queues, workers, crons, dlq, webhooks, activity, workflows
+  --view <tab>            Initial view: queues, workers, crons, dlq, webhooks, activity, workflows, nodes
   --theme <name>          Color theme: cyber, tokyo, amber, mono (default: cyber)
   --limit <n>             Max DLQ entries clustered in DLQ triage (default: 200, max: 1000)
+  --nodes <list>          Comma-separated cluster nodes: [label@]host[:port],... (env: BUNQUEUE_NODES)
+  --node <endpoint>       Add one cluster node endpoint (repeatable)
   --workflow-db <path>    Workflow Engine SQLite dataPath for [7] Workflows (read + signal)
   --workflow-pg <url>     Workflow Engine PostgreSQL URL for [7] Workflows (read + signal)
   --workflow-ns <ns>      Workflow PostgreSQL namespace (default: default)
   --workflow-queue <q>    Workflow Engine step queue name (default: __wf:steps)
-  --demo                  Run interactive built-in simulator (no server required)
+  --demo                  Run interactive built-in 3-node cluster simulator (no server required)
   --once                  Render one snapshot frame and exit (non-interactive)
   --json                  Output one live snapshot as JSON and exit
   -H, --host <host>       Server host (default: localhost)
@@ -206,17 +220,18 @@ Options:
   --help                  Show this help
 
 Interactive keys:
-  1..7 or Tab/Shift+Tab   Switch views: Queues, Workers, Crons, DLQ, Webhooks, Activity, Workflows
+  1..8 or Tab/Shift+Tab   Switch views: Queues, Workers, Crons, DLQ, Webhooks, Activity, Workflows, Nodes
   ↑/↓ or j/k              Move selection (PgUp/PgDn, g/G for top/bottom)
-  Enter / Esc             Drill into queue/job or workflow execution / go back
+  Enter / Esc             Drill into queue/job/workflow or focus node / go back
+  [ / ]  or  a (in Nodes) Cycle focused cluster node / return to ALL NODES aggregate
   p / l / c / n / D       Pause, rate-limit, concurrency, quick push, drain [y/N]
   d                       Open DLQ triage clusters for selected queue
   R / A / P (in DLQ)      Canary retry / retry all / purge DLQ [y/N]
   x / m / X (in Job)      Cancel / promote delayed / discard job to DLQ [y/N]
   s (in Workflows)        Deliver workflow signal (event or event={json})
   e / X (Webhooks/Crons)  Toggle webhook enabled / delete cron or webhook [y/N]
-  M                       Compact broker memory [y/N]
-  :                       Open k9s-style command palette (:dlq, :workflows, :theme, :pause)
+  M                       Compact memory on broker / all online cluster nodes [y/N]
+  :                       Open k9s-style command palette (:nodes, :node <id|all>, :dlq, :theme, :pause)
   / / s / S               Live filter / cycle queue sort / reverse sort
   t / v / +/- / Space     Cycle theme / toggle split preview / speed / freeze polling
   r / ? / q / Ctrl+C      Refresh now / help overlay / quit cleanly

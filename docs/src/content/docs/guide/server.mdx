@@ -19,15 +19,15 @@ import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 
 <TldrCard
   items={[
-    'One binary exposes two ports: TCP :6789 for high-speed SDK traffic and HTTP :6790 for REST, health probes, and Prometheus.',
-    'Pass --data-path for durable single-broker SQLite WAL, or BUNQUEUE_POSTGRES_URL for an active-active PostgreSQL 17-19 fleet.',
-    'Always set AUTH_TOKENS (and native TLS if traffic crosses untrusted networks) before going live.',
+    'One binary exposes TCP :6789 (binary MessagePack SDKs) and HTTP :6790 (REST, health probes, Prometheus).',
+    'Pass --data-path for single-broker SQLite WAL, or BUNQUEUE_POSTGRES_URL for an active-active PostgreSQL 17-19 fleet.',
+    'Always set AUTH_TOKENS (and native TLS on untrusted networks) before going live.',
   ]}
 />
 
 ## How server mode works
 
-Embedded mode ties a queue to one Bun process. Server mode runs bunqueue as a dedicated broker so your API adds jobs from one service, workers scale independently in another, and clients in any supported language connect over the network.
+Unlike embedded mode (tied to one Bun process), server mode runs a dedicated broker so APIs enqueue jobs from one service, workers scale independently in another, and clients in any supported language connect over TCP `:6789` or HTTP `:6790`.
 
 <OpsIsoDiagram
   variant="server-ports"
@@ -36,61 +36,48 @@ Embedded mode ties a queue to one Bun process. Server mode runs bunqueue as a de
   caption="<strong>Plain mental model:</strong> apps and workers stream fast binary MessagePack over TCP <code>:6789</code>, while health probes, REST calls, and Prometheus hit HTTP <code>:6790</code>."
 />
 
-Every broker exposes two listeners: **6789** (binary MessagePack TCP for SDK clients) and **6790** (HTTP REST API, health probes, and Prometheus metrics).
-
 ## Quick start
 
 ```bash
-# In-memory development server (TCP 6789, HTTP 6790)
-bunqueue start
+bunqueue start                                                    # in-memory dev (TCP 6789, HTTP 6790)
+bunqueue start --tcp-port 6789 --http-port 6790 --data-path ./data/queue.db  # single SQLite WAL broker
 
-# Single durable SQLite broker
-bunqueue start \
-  --tcp-port 6789 \
-  --http-port 6790 \
-  --data-path ./data/queue.db
-
-# PostgreSQL 17-19 multi-broker (unique BUNQUEUE_BROKER_ID per process)
+# PostgreSQL 17-19 multi-broker (unique BUNQUEUE_BROKER_ID per process; 19.0 recommended)
 BUNQUEUE_POSTGRES_URL='postgres://bunqueue:secret@postgres:5432/bunqueue' \
-BUNQUEUE_POSTGRES_NAMESPACE=production \
-BUNQUEUE_BROKER_ID=broker-a \
+BUNQUEUE_POSTGRES_NAMESPACE=production BUNQUEUE_BROKER_ID=broker-a \
 bunqueue start
 ```
 
-Always configure durable storage in production: pass `--data-path` for one-file SQLite WAL persistence, or set `BUNQUEUE_POSTGRES_URL` for multi-broker PostgreSQL 17-19 (PostgreSQL 19.0 is recommended). Without either, jobs live only in memory and are lost on restart. See [Storage Backends](/guide/databases/).
+Without `--data-path` or `BUNQUEUE_POSTGRES_URL`, jobs stay in memory and are lost on restart. See [Storage Backends](/guide/databases/).
 
 ## Common CLI flags
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--tcp-port <port>` | `6789` | TCP protocol port for SDK clients |
-| `--http-port <port>` | `6790` | HTTP port for REST, `/health`, and `/prometheus` |
+| `--tcp-port <port>` / `--http-port <port>` | `6789` / `6790` | Binary TCP port / HTTP REST, `/health`, and `/prometheus` port |
 | `--host <addr>` | `0.0.0.0` | Network bind address |
-| `--data-path <path>` | (memory) | SQLite database file path (creates `-wal` and `-shm` sidecars) |
+| `--data-path <path>` | (memory) | SQLite WAL file path (creates `-wal` and `-shm` sidecars) |
 | `--auth-tokens <list>` | (none) | Comma-separated bearer/TCP tokens |
-| `--tls-cert <path>` | (none) | PEM certificate for native TLS (requires `--tls-key`) |
-| `--tls-key <path>` | (none) | PEM private key for native TLS (requires `--tls-cert`) |
+| `--tls-cert <path>` / `--tls-key <path>` | (none) | PEM cert & key for native TLS (must be set together) |
 | `--completed-retention-ms <ms>` | disabled | Automatic SQLite cleanup age for completed jobs |
 | `--max-completed-jobs <n>` | `50000` | In-memory hot cache size (does not prune disk rows) |
 
-Precedence when the same option appears in multiple places: **CLI flags > `bunqueue.config.ts` > environment variables > defaults**. Invalid settings fail fast before any port opens. Full references: [Configuration File](/guide/configuration/) and [Environment Variables](/guide/env-vars/).
+Precedence: **CLI flags > `bunqueue.config.ts` > environment variables > defaults**. Invalid values fail fast before ports bind ([Configuration File](/guide/configuration/), [Environment Variables](/guide/env-vars/)).
 
 ## Run with Docker
 
-Pin the version tag so server and client rollouts stay aligned:
+Pin the version tag across multi-arch images (`linux/amd64`, `linux/arm64`) on GHCR (`ghcr.io/egeominotti/bunqueue:2.9.25`) or Docker Hub (`egeominotti/bunqueue:2.9.25`):
 
 ```bash
-docker run -d --name bunqueue \
-  -p 6789:6789 -p 6790:6790 \
-  -v bunqueue-data:/app/data \
-  ghcr.io/egeominotti/bunqueue:2.9.25
+docker run -d --name bunqueue -p 6789:6789 -p 6790:6790 \
+  -v bunqueue-data:/app/data ghcr.io/egeominotti/bunqueue:2.9.25
 ```
 
-The multi-arch image (`linux/amd64` and `linux/arm64`) is published to both GHCR (`ghcr.io/egeominotti/bunqueue:2.9.25`) and Docker Hub (`egeominotti/bunqueue:2.9.25`). For Kubernetes, Compose, systemd, PM2, and distroless variants, see the [Deployment Guide](/guide/deployment/).
+For Kubernetes, Compose, systemd, PM2, and distroless variants, see [Deployment Guide](/guide/deployment/).
 
 ## Connect from your app
 
-Omit `embedded: true` to connect to `localhost:6789` over TCP:
+Omit `embedded: true` to connect over TCP to `localhost:6789` (for Node.js, Deno, Cloudflare Workers, Python, Go, or Rust, see [Client SDKs](/guide/sdks/)):
 
 ```typescript
 import { Queue, Worker } from 'bunqueue/client';
@@ -102,23 +89,17 @@ const connection = {
 };
 
 const queue = new Queue('tasks', { connection });
-const worker = new Worker(
-  'tasks',
-  async (job) => {
-    console.log('Processing:', job.data);
-    return { ok: true };
-  },
-  { connection, concurrency: 10 }
-);
+const worker = new Worker('tasks', async (job) => ({ ok: true, id: job.id }), {
+  connection,
+  concurrency: 10,
+});
 
 await queue.add('sync', { accountId: 'acc_42' });
 ```
 
-Using Node.js, Deno, Cloudflare Workers, Python, Go, or Rust? See the [Client SDKs](/guide/sdks/).
-
 ## Authentication and config file
 
-Without `AUTH_TOKENS`, any caller that can reach port 6789 or 6790 can control your queues. Set tokens via environment variables or a `bunqueue.config.ts` file auto-discovered by `bunqueue start`:
+Without `AUTH_TOKENS`, any caller reaching `:6789` or `:6790` can control queues. Configure tokens via env vars or an auto-discovered `bunqueue.config.ts`:
 
 ```typescript
 import { defineConfig } from 'bunqueue';
@@ -130,33 +111,27 @@ export default defineConfig({
 });
 ```
 
-Pair token authentication with [Native TLS](/guide/tls/) or private networking. See [Security](/security/).
+Pair tokens with [Native TLS](/guide/tls/) or private networking ([Security](/security/)).
 
 ## Graceful shutdown
 
-On `SIGINT` or `SIGTERM`, the server:
+On `SIGINT` or `SIGTERM`, the broker:
 
-1. Stops accepting new connections and stops leasing new jobs while keeping active worker connections open for `ACK`, `FAIL`, and heartbeats.
-2. Waits up to `SHUTDOWN_TIMEOUT_MS` (default `30000` ms) for active jobs to finish; jobs still running past the deadline are recovered on the next start or lease scan.
-3. Closes TCP and HTTP listeners.
-4. Flushes SQLite write buffers (or drains admitted PostgreSQL operations and releases broker leases) and exits cleanly.
+1. Stops accepting new connections and stops leasing new jobs while keeping active worker sockets open for `ACK`, `FAIL`, and heartbeats.
+2. Waits up to `SHUTDOWN_TIMEOUT_MS` (default `30000` ms) for active jobs; any still running past the deadline recover on the next start or lease scan.
+3. Closes TCP and HTTP listeners, flushes SQLite buffers (or drains admitted PostgreSQL ops and releases broker leases), and exits cleanly.
 
-When TLS is enabled, `SIGHUP` reloads the certificate and private key from disk without dropping connections. See [Renewing certificates](/guide/tls/#renewing-certificates).
+With TLS enabled, `SIGHUP` reloads cert/key files without dropping connections ([Renewing certificates](/guide/tls/#renewing-certificates)).
 
 ## Connect AI agents (MCP)
-
-AI coding assistants can manage a live broker through the bundled MCP server over TCP:
 
 ```bash
 bun add bunqueue @modelcontextprotocol/sdk
 claude mcp add bunqueue -- bunx --package=bunqueue bunqueue-mcp
 ```
 
-Set `BUNQUEUE_MODE=tcp`, `BUNQUEUE_HOST`, `BUNQUEUE_PORT`, and `BUNQUEUE_TOKEN` to point agents at your broker. Agents receive 79 tools covering jobs, queues, DLQ triage, crons, workflows, and broker telemetry. See the [MCP Server Guide](/guide/mcp/).
+Set `BUNQUEUE_MODE=tcp`, `BUNQUEUE_HOST`, `BUNQUEUE_PORT`, and `BUNQUEUE_TOKEN` to expose 79 MCP tools covering jobs, queues, DLQ triage, crons, workflows, and telemetry ([MCP Server Guide](/guide/mcp/)).
 
 :::tip[Next Steps]
-- [Deployment Guide](/guide/deployment/): Docker, Kubernetes, systemd, and PM2 recipes
-- [Storage Backends](/guide/databases/): SQLite WAL vs PostgreSQL 17-19 multi-broker
-- [Production Readiness](/guide/production/): crash guarantees and go-live checklist
-- [Monitoring](/guide/monitoring/): health probes, Prometheus metrics, and `bunqueue top`
+[Deployment Guide](/guide/deployment/) · [Storage Backends](/guide/databases/) · [Production Readiness](/guide/production/) · [Monitoring](/guide/monitoring/)
 :::

@@ -1,4 +1,4 @@
-/** Window chrome, 3-column telemetry header box (Braille + Latency + Totals), and 6-tab bar. */
+/** Window chrome, 3-column telemetry header box (Braille + Latency + Totals), and 8-tab bar. */
 
 import { useMemo } from 'react';
 import { TOP_THEMES } from '../../../../src/cli/top/themes';
@@ -16,10 +16,8 @@ interface HeaderProps {
 
 export function TopTuiHeader({ state, focused, onTheme, onKey, onReset }: HeaderProps) {
   const snap = state.snapshot;
-  const s = snap?.stats;
-  const t = snap?.throughput;
+  const { stats: s, throughput: t, memory: mem, cluster } = snap ?? {};
   const pct = snap?.latency.percentiles;
-  const mem = snap?.memory;
   const peakRate = Math.max(0, ...state.history.push, ...state.history.fail);
   const totalFinished = (s?.totalCompleted ?? 0) + (s?.totalFailed ?? 0);
   const okPct =
@@ -44,6 +42,7 @@ export function TopTuiHeader({ state, focused, onTheme, onKey, onReset }: Header
     { id: 'webhooks', num: '5', label: `Hooks(${snap?.webhooks.length ?? 0})` },
     { id: 'activity', num: '6', label: `Activity(${state.activity.length})` },
     { id: 'workflows', num: '7', label: wfLabel },
+    { id: 'nodes', num: '8', label: cluster ? `Nodes(${cluster.totalCount})` : 'Nodes' },
   ];
 
   return (
@@ -110,6 +109,15 @@ export function TopTuiHeader({ state, focused, onTheme, onKey, onReset }: Header
             <span className="tt-dim">v{snap?.serverVersion ?? 'demo'}</span>
             <span className="tt-dim">·</span>
             <span>demo:6789</span>
+            {cluster && (cluster.totalCount > 1 || cluster.mode !== 'standalone') && (
+              <span
+                className={`tt-cluster-badge tt-bold ${cluster.focusedNodeId ? 'tt-accent' : cluster.onlineCount < cluster.totalCount ? 'tt-yellow' : 'tt-green'}`}
+              >
+                {cluster.focusedNodeId
+                  ? `NODE:${cluster.focusedNodeId}`
+                  : `CLUSTER ${cluster.onlineCount}/${cluster.totalCount}`}
+              </span>
+            )}
             <span className="tt-magenta tt-bold">DEMO</span>
             {state.frozen ? (
               <span className="tt-yellow tt-bold">❚❚ FROZEN</span>

@@ -18,82 +18,76 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · rate limiting</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Rate limits and concurrency, under <em>control.</em></h1>
-  <p class="bq-hero-sub">Cap how many jobs start per time window, how many run in parallel across all workers, or how fast any single tenant drains, so downstream APIs and databases stay healthy.</p>
+  <p class="bq-hero-sub">Cap job starts per window, active parallel slots across all workers, or per-tenant drain rates so downstream APIs and databases stay healthy.</p>
 </div>
 
 <TldrCard title="In 30 seconds">
-- **Unlimited by default:** queues run without throttling until you configure a rate limit or concurrency ceiling.
-- **Three distinct controls:** **rate limits** cap starts per window, **concurrency limits** cap active parallel slots, and **[Job Groups](/guide/queue/groups/)** isolate limits per tenant.
-- **Broker-enforced across languages:** queue-level limits live on the server, so a cap set via TypeScript, CLI, or MCP applies to workers in every SDK.
+- **Unlimited by default:** queues run unthrottled until you set a rate limit or concurrency ceiling.
+- **Three controls:** **rate limits** (continuous token bucket for starts/window), **concurrency** (active parallel slots), and **[Job Groups](/guide/queue/groups/)** (per-tenant limits and `maxSize` backpressure).
+- **Broker-enforced across SDKs:** queue-level caps live on the server, so limits set via TypeScript, CLI, or MCP apply to workers in every language.
 </TldrCard>
 
 <DocIsoDiagram id="guide/rate-limiting" />
 
-- **Rate Limit (starts / window):** Queue-wide continuous token bucket (`N / duration`, default `1 s`) plus optional per-worker client limiter.
-- **Concurrency (active slots):** Queue-wide global concurrency ceiling across all workers plus per-process `Worker` concurrency.
-- **Job Group Limits (per-tenant lanes):** Fair round-robin FIFO lanes with isolated rate windows, concurrency overrides, and `maxSize` backpressure.
-
 ## Queue Rate Limits
 
-A queue rate limit uses a continuously refilling token bucket (`max` starts spread over `duration` ms, defaulting to `1000` ms). Limits apply across **all workers** pulling from that queue in both embedded and TCP modes.
+A queue rate limit runs a continuously refilling token bucket (`max` starts per `duration` ms, default `1000` ms) enforced across **all workers** in both embedded and TCP modes.
 
 ```typescript
-// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
+// Bun: 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
 import { Queue } from 'bunqueue/client';
 
 const queue = new Queue('emails');
 
-// Awaitable variants confirm the broker applied the limit before resolving
-await queue.setGlobalRateLimitAsync(100); // 100 jobs per second
-await queue.setGlobalRateLimitAsync(100, 60_000); // 100 jobs per minute
+// Awaitable variants confirm the broker applied the limit
+await queue.setGlobalRateLimitAsync(100); // 100 jobs/sec
+await queue.setGlobalRateLimitAsync(100, 60_000); // 100 jobs/min
 await queue.removeGlobalRateLimitAsync();
 
-// Fire-and-forget variants (immediate in embedded mode; non-blocking over TCP)
+// Fire-and-forget variants (immediate embedded; non-blocking over TCP)
 queue.setGlobalRateLimit(100, 60_000);
 queue.removeGlobalRateLimit();
 ```
 
 :::note[Synchronous setters log failures instead of throwing]
-Over TCP, fire-and-forget setters (`setGlobalRateLimit`, `removeGlobalRateLimit`, `setGlobalConcurrency`, `removeGlobalConcurrency`) return before the broker answers and log transport errors to `console.error` (or emit `error` in [Simple Mode](/guide/simple-mode/)) without crashing. Await the `*Async` variants whenever callers must verify the limit took effect.
+Over TCP, sync setters (`setGlobalRateLimit`, `removeGlobalRateLimit`, `setGlobalConcurrency`, `removeGlobalConcurrency`) return before the broker answers and log transport errors to `console.error` (or emit `error` in [Simple Mode](/guide/simple-mode/)). Use `*Async` whenever callers must confirm the limit took effect.
 :::
 
 ## Global and Worker Concurrency
 
-Set a **global concurrency** ceiling on the queue to bound total in-flight jobs across every worker process, and set **`concurrency`** on each `Worker` to bound local parallelism.
+Set **global concurrency** on the queue to cap total active jobs across all workers, and **`concurrency`** on each `Worker` to bound local process parallelism.
 
 ```typescript
-// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
 import { Worker } from 'bunqueue/client';
 
-// Queue-wide cap across all workers
+// Queue-wide active slot cap across all workers
 await queue.setGlobalConcurrencyAsync(5);
 await queue.removeGlobalConcurrencyAsync();
 
-// Per-worker parallelism + optional client-side rolling window
+// Per-worker parallelism + optional local rolling start window
 const worker = new Worker('emails', processor, {
-  concurrency: 5, // this worker runs at most 5 jobs in parallel
+  concurrency: 5, // max 5 active jobs in this process
   limiter: { max: 100, duration: 60_000 }, // optional: 100 starts/min for THIS worker
 });
 ```
 
-- **In-flight accounting:** Jobs already running when you set (or re-set) a global concurrency cap count toward it immediately. Lowering the cap below the active count never aborts running jobs; new jobs wait until active work drains below the new limit.
-- **Worker `limiter` rules:** Enforced locally per Worker instance (so 3 workers allow 3x the local rate). Admission counts **job starts** synchronously at dispatch and caps batch pulls to the remaining budget so excess jobs stay `waiting` on the broker instead of sitting leased in memory. The same gate applies to manual `getNextJob()` + `processJobManually()`.
-- **Local per-group mode:** Setting `limiter: { max: 2, duration: 1000, groupKey: 'tenantId' }` switches `limiter` to client-side per-group concurrency (`job.data[groupKey]`, ignoring `duration`; `worker.getRateLimiterInfo()` returns `null`). For broker-enforced per-tenant rate limits and fairness across all workers, use [Job Groups](/guide/queue/groups/).
+- **In-flight accounting:** Already-active jobs count toward a newly set global concurrency cap immediately. Lowering the cap never aborts active jobs—new pulls wait until active work drains below it.
+- **Worker `limiter` rules:** Enforced locally per Worker instance (3 workers allow 3x the local rate). Counts **job starts** synchronously at dispatch, caps batch pulls to remaining budget so excess jobs stay `waiting` on the broker, and applies to manual `getNextJob()` + `processJobManually()`.
+- **Local per-group mode:** Adding `groupKey: 'tenantId'` switches `limiter` to client-side per-group concurrency on `job.data[groupKey]` (ignores `duration`; `worker.getRateLimiterInfo()` returns `null`). Use [Job Groups](/guide/queue/groups/) for broker-enforced per-tenant fairness across workers.
 
 ## Dynamic Backoff
 
-React to downstream `429 Too Many Requests` responses dynamically at either the queue, worker, or group level:
+Pause or throttle dynamically on downstream `429 Too Many Requests` responses at the queue, worker, or tenant-group level:
 
 ```typescript
-// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
 import { Worker } from 'bunqueue/client';
 
-// 1. Queue-wide temporary throttle (~1 job/sec); expires server-side even if this process exits
-await queue.rateLimit(5_000); // throws if ms is not a positive finite number
+// 1. Queue-wide temporary throttle (~1 job/sec); expires server-side even if process exits
+await queue.rateLimit(5_000); // throws unless ms is a positive finite number
 
 // 2. Worker-local pause (works with or without a configured limiter)
 worker.rateLimit(5_000); // non-positive / NaN / Infinity / null is a no-op
-worker.isRateLimited(); // true while pause is active
+worker.isRateLimited(); // true while active
 worker.getRateLimiterInfo(); // { current, max, duration } or null
 
 // 3. Per-tenant group cooldown inside a processor
@@ -101,28 +95,27 @@ const webhookWorker = new Worker('webhooks', async (job) => {
   const res = await fetch(job.data.url);
   if (res.status === 429) {
     await webhookWorker.rateLimitGroup(job, 30_000); // cooldown + return job to waiting
-    throw Worker.RateLimitError(); // stop processor cleanly without recording a failure
+    throw Worker.RateLimitError(); // exit cleanly without recording a failure
   }
   return { status: res.status };
 });
 ```
 
-When a rate budget must be shared with non-queue traffic (such as incoming HTTP requests), invoke your external rate limiter inside the processor before calling the downstream API.
+To share a rate budget with non-queue traffic (such as incoming HTTP requests), invoke your external rate limiter inside the processor before calling downstream APIs.
 
 ## Read-Back and Limits Inspection
 
-Query live broker-authoritative limit configuration and saturation from either embedded or TCP queues:
+Read live broker-authoritative limit state and saturation in both embedded and TCP modes:
 
 ```typescript
-// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
 const rateLimit = await queue.getGlobalRateLimit();
 const concurrency = await queue.getGlobalConcurrency();
 const ttlMs = await queue.getRateLimitTtl(); // -2 if no limit (PostgreSQL returns 0)
 const saturated = await queue.isMaxed(); // true when all global concurrency slots are busy
 ```
 
-- `getRateLimitTtl(maxJobs?)` returns `-2` when no rate limit is configured (PostgreSQL multi-broker mode returns `0` and ignores `maxJobs`); otherwise it returns the remaining temporary-throttle TTL or token wait time in ms.
-- `isMaxed()` accounts for jobs that were already active when global concurrency was set.
+- `getRateLimitTtl(maxJobs?)` returns `-2` when unconfigured (PostgreSQL multi-broker mode returns `0` and ignores `maxJobs`), otherwise the remaining throttle TTL or token wait in ms.
+- `isMaxed()` includes jobs that were already active when global concurrency was configured.
 
 | Control | Scope | Window | API / Command |
 | --- | --- | --- | --- |
@@ -133,20 +126,19 @@ const saturated = await queue.isMaxed(); // true when all global concurrency slo
 | Worker concurrency | One worker process | Active slots | `new Worker(..., { concurrency })` |
 | Worker limiter / override | One worker process | Rolling window / TTL | `limiter: { max, duration }`, `worker.rateLimit(ms)` |
 
-*Protocol-level per-client request throttling (`RATE_LIMIT_*`) is a separate server safeguard documented in [Environment Variables](/guide/env-vars/).*
+*Protocol-level per-client request throttling (`RATE_LIMIT_*`) is a separate server safeguard in [Environment Variables](/guide/env-vars/).*
 
 ## CLI and MCP Shortcuts
 
-Manage server-side limits directly from the terminal without deploying code changes (limits apply to workers in every language SDK):
+Adjust server-side caps from the terminal without redeploying (limits apply to workers in every SDK):
 
 ```bash
 bunqueue rate-limit set emails 100     # max 100 jobs/second
 bunqueue rate-limit clear emails       # remove rate limit
-
 bunqueue concurrency set emails 5      # max 5 active jobs across all workers
 bunqueue concurrency clear emails      # remove concurrency limit
 ```
 
-AI agents connected via the [MCP Server](/guide/mcp/) can inspect and adjust both caps using `bunqueue_set_rate_limit`, `bunqueue_clear_rate_limit`, `bunqueue_set_concurrency`, and `bunqueue_clear_concurrency`.
+AI agents connected via the [MCP Server](/guide/mcp/) can manage both caps with `bunqueue_set_rate_limit`, `bunqueue_clear_rate_limit`, `bunqueue_set_concurrency`, and `bunqueue_clear_concurrency`.
 
 **Next steps:** Isolate noisy tenants with [Job Groups & Namespaces](/guide/queue/groups/), or tune worker batching in [Workers](/guide/worker/).

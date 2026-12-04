@@ -35,32 +35,27 @@ import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
 <DocIsoDiagram id="guide/workflow" />
 
 :::note[Runtime: Bun in-process handlers]
-`bunqueue/workflow` is a Bun-native orchestration engine. Because step and compensation handlers are TypeScript functions invoked directly by your service, there is no separate workflow wire protocol for Python, Go, or Rust clients. Polyglot services drive workflows by enqueuing a trigger job to a bunqueue queue that a Bun workflow service consumes, or by calling an HTTP/RPC endpoint hosted by your Bun service.
+`bunqueue/workflow` is Bun-native: step and compensation handlers are TypeScript functions invoked directly in your service, with no separate workflow wire protocol for Python, Go, or Rust. Polyglot services trigger workflows by enqueuing a job to a bunqueue queue consumed by a Bun service or by calling its HTTP/RPC endpoint.
 :::
 
-## What makes it production-ready
+## Why durable workflows
 
-Write a multi-step checkout, tenant provisioning pipeline, or long-running AI agent loop as plain async code and four failures hit you on day one:
+Plain async orchestration fails as soon as a process crashes, a downstream write fails after earlier mutations committed, a retry duplicates a side effect, or a 24-hour wait holds worker slots. `bunqueue/workflow` solves all four with one TypeScript API and no external control plane:
 
-1. **A pod dies or deploys mid-flight.** The payment succeeded, the email never sent, and the in-memory continuation is gone.
-2. **A later step fails after earlier external writes committed.** Inventory stays reserved for an order that no longer exists.
-3. **A retry or network partition executes a side effect twice.** Two charges, one order.
-4. **Long waits tie up worker capacity.** A 24-hour approval gate or scheduled delay burns memory and blocks concurrency slots.
-
-`bunqueue/workflow` solves all four with one TypeScript API and zero external orchestration control plane:
-
-- **Crash survival from laptop to Kubernetes**: run embedded on a single SQLite WAL file (`dataPath`) or scale active-active across pods on PostgreSQL 17-19 (`postgres` + TCP `connection`) with zero-downtime rolling deploys via `{ legacy: true }`.
-- **Automatic saga rollback**: every side-effecting step pairs with a `compensate` handler, runs in deterministic reverse start order across steps, loops, parallel blocks, and nested child sagas, respects `.pivot()` commit barriers, and parks failed reversals in `compensation-stuck`.
-- **Multi-pod safety and self-healing**: PostgreSQL leases auto-renew with token fencing and a local expiry watchdog that aborts `ctx.signal` during silent network blackholes, while background sweepers wake due timers and reclaim orphaned executions automatically.
-- **Human approvals and operational controls**: zero-slot `.waitFor()` gates, caller `idempotencyKey` deduplication, `waitForCompletion()`, cooperative `cancel()`, `NonRetryableError`, retention archiving, `getHealth()`, and MCP workflow inspection/approval tools.
+| Failure mode | How `bunqueue/workflow` handles it |
+|---|---|
+| **Pod crash or rolling deploy** | Persists every step to SQLite WAL (`dataPath`) or multi-pod PostgreSQL 17-19 (`postgres` + TCP `connection`), with zero-downtime deploys via `{ legacy: true }`. |
+| **Partial external writes** | Pairs side-effecting steps with `compensate` handlers, unwinding steps, loops, parallel blocks, and nested child sagas in reverse start order while respecting `.pivot()` and parking failed reversals in `compensation-stuck`. |
+| **Duplicate side effects or partitions** | Supplies invariant `ctx.idempotencyKey` and caller `StartOptions.idempotencyKey` deduplication; PostgreSQL leases auto-renew with token fencing and a local watchdog that aborts `ctx.signal` during silent blackholes. |
+| **Long waits and operational control** | Zero-slot `.sleep()`, `.sleepUntil()`, and `.waitFor()` approval gates with autonomous sweepers, `waitForCompletion()`, cooperative `cancel()`, `NonRetryableError`, retention archiving, `getHealth()`, and MCP workflow tools. |
 
 ## The mental model
 
 Three primitives explain the entire engine:
 
-1. **A workflow is a sealed list of typed nodes.** Steps, branches, parallel fan-outs, memoised loops, durable sleeps, approval gates, nested sub-workflows, and a `.pivot()` commit point. Registering a workflow seals its structure and revision into a SHA-256 `definitionHash`.
-2. **Every top-level node gets durable queue delivery.** Finishing a node commits its outcome to SQLite or PostgreSQL and enqueues the next node on `__wf:steps`. Inline branch, parallel, and loop steps persist their own durable step records inside that node so restarts skip completed work and replay only interrupted records.
-3. **Failure walks the journal backwards.** Because the engine already knows which steps started and in what order, it runs compensations in reverse start order without asking your application code to track rollback state manually.
+1. **Sealed typed graph.** Workflows compose steps, branches, parallel fan-outs, memoised loops, durable sleeps, approval gates, nested sub-workflows, and `.pivot()` barriers. Registration seals the graph and revision into a SHA-256 `definitionHash`.
+2. **Durable queue delivery.** Each top-level node commits its outcome to SQLite or PostgreSQL before enqueuing the next node on `__wf:steps`. Inline branch, parallel, and loop steps persist their own step records so restarts skip finished work and replay only interrupted records.
+3. **Reverse journal unwind.** Because the engine journals which steps started and in what order, failure runs compensations in reverse start order automatically—no manual rollback state required.
 
 ```typescript
 import { Workflow, Engine, NonRetryableError } from 'bunqueue/workflow';
@@ -127,13 +122,13 @@ Need independent background jobs? Use [Queue](/guide/queue/) + [Worker](/guide/w
 
 ## Production checklist
 
-Before deploying a workflow service to production, wire these five controls from the start:
+Wire these five controls before shipping a workflow service:
 
-1. **Always use durable storage**: pass `dataPath` (SQLite WAL) or `postgres` (PostgreSQL 17-19). Omitting both creates an in-memory store for tests.
-2. **Start with `autoStart: false` and `await engine.ready()`**: register every workflow (including `{ legacy: true }` revisions during rolling deploys) before pulling the first job. Call `await engine.recover()` on startup in SQLite mode.
-3. **Pass `ctx.idempotencyKey` and `ctx.signal` to external calls**: the engine guarantees at-least-once step execution. Forward `ctx.idempotencyKey` for provider deduplication and `ctx.signal` for cooperative cancellation on timeout, `cancel()`, or lease loss.
-4. **Configure retention and health probes**: enable `EngineOptions.retention` so terminal history stays bounded, and wire `engine.getHealth()` to your `/readyz` and `/healthz` endpoints.
-5. **Shut down cleanly**: call `await engine.close()` on `SIGTERM`/`SIGINT` so active handlers checkpoint cleanly and sweepers stop. In standalone embedded scripts, also call `shutdownManager()` from `bunqueue/client`.
+1. **Configure durable storage:** set `dataPath` (SQLite WAL) or `postgres` (PostgreSQL 17-19); omitting both uses an in-memory store for tests.
+2. **Gate startup with `autoStart: false`:** register every workflow (including `{ legacy: true }` revisions for rolling deploys), await `engine.ready()`, and call `await engine.recover()` in SQLite mode.
+3. **Forward `ctx.idempotencyKey` and `ctx.signal`:** execution is at-least-once; pass `ctx.idempotencyKey` for provider deduplication and `ctx.signal` to cancel on timeout, `cancel()`, or lease loss.
+4. **Enable retention and health probes:** set `EngineOptions.retention` to bound terminal history and wire `engine.getHealth()` into `/readyz` and `/healthz`.
+5. **Shut down cleanly:** call `await engine.close()` on `SIGTERM`/`SIGINT` (plus `shutdownManager()` from `bunqueue/client` in standalone embedded scripts).
 
 ## Documentation map
 

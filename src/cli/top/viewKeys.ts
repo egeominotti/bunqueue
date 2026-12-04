@@ -6,8 +6,10 @@ import {
   clampSelection,
   currentListLength,
   inspectJobRows,
+  resolveNodeFocus,
   visibleCrons,
   visibleDlqClusters,
+  visibleNodes,
   visibleQueues,
   visibleWebhooks,
   visibleWorkflows,
@@ -237,6 +239,25 @@ export function handleViewActionKey(state: TopState, key: KeyEvent): ReduceResul
         },
         action: null,
       };
+    }
+  }
+  if (state.view === 'nodes') {
+    const node = visibleNodes(state)[state.selectedIndex];
+    if (key.name === 'enter' && node) {
+      const resolved = resolveNodeFocus(state, node);
+      if ('message' in resolved) {
+        return {
+          state: {
+            ...state,
+            notice: { level: resolved.level, text: safeLabel(resolved.message), at: Date.now() },
+          },
+          action: null,
+        };
+      }
+      return { state, action: { type: 'focus-node', nodeId: resolved.nodeId } };
+    }
+    if (key.name === 'char' && key.char === 'a' && state.focusedNodeId) {
+      return { state, action: { type: 'focus-node', nodeId: null } };
     }
   }
   return null;

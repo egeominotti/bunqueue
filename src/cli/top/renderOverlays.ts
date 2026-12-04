@@ -123,10 +123,11 @@ export function renderActivityPane(
 export function renderHelpPane(cols: number, height: number, p: Palette): string[] {
   const rows = [
     `  ${p.accent}${p.bold}Navigation & Views${p.reset}`,
-    `  ${padRight('1..7 / Tab', 22)}Switch: Queues, Workers, Crons, DLQ, Webhooks, Activity, Workflows`,
+    `  ${padRight('1..8 / Tab', 22)}Switch: Queues, Workers, Crons, DLQ, Webhooks, Activity, Workflows, Nodes`,
     `  ${padRight('↑↓ / j k / PgUp/Dn', 22)}Move selection (g/G jump top/bottom)`,
-    `  ${padRight('Enter / Esc', 22)}Drill down (Queue/Job or Workflow steps) / go back`,
-    `  ${padRight(':  /  s / S', 22)}k9s command palette / live filter / sort queues`,
+    `  ${padRight('Enter / Esc', 22)}Drill down (Queue/Job/Workflow) or focus node / go back`,
+    `  ${padRight('[ / ]  or  a (Nodes)', 22)}Cycle focused cluster node / return to ALL NODES aggregate`,
+    `  ${padRight(':  /  s / S', 22)}k9s palette (:nodes, :node <id|all>) / live filter / sort queues`,
     `  ${padRight('t / v / + - / Space', 22)}Cycle theme / split preview / speed / freeze polling`,
     '',
     `  ${p.accent}${p.bold}Live Broker Operations${p.reset}`,

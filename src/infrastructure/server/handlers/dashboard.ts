@@ -20,6 +20,7 @@ type DurableDashboardManager = HandlerContext['queueManager'] & {
   listWorkersDurable?: () => Promise<Worker[]>;
   listCronsDurable?: () => Promise<CronJob[]>;
   getStatsDurable?: () => Promise<ReturnType<HandlerContext['queueManager']['getStats']>>;
+  getClusterStatusDurable?: () => Promise<unknown>;
   getQueueJobCountsDurable?: (
     queue: string
   ) => Promise<ReturnType<HandlerContext['queueManager']['getQueueJobCounts']>>;
@@ -33,15 +34,23 @@ export function handleDashboardOverview(
   reqId?: string
 ): Response | Promise<Response> {
   const manager = ctx.queueManager as DurableDashboardManager;
-  if (manager.listWorkersDurable || manager.listCronsDurable || manager.getStatsDurable) {
+  if (
+    manager.listWorkersDurable ||
+    manager.listCronsDurable ||
+    manager.getStatsDurable ||
+    manager.getClusterStatusDurable
+  ) {
     return Promise.all([
       manager.listWorkersDurable
         ? manager.listWorkersDurable()
         : Promise.resolve(manager.workerManager.list()),
       manager.listCronsDurable ? manager.listCronsDurable() : Promise.resolve(manager.listCrons()),
       manager.getStatsDurable ? manager.getStatsDurable() : Promise.resolve(manager.getStats()),
-    ]).then(([workers, crons, stats]) =>
-      dashboardOverviewResponse(manager, workers, crons, stats, reqId)
+      manager.getClusterStatusDurable
+        ? manager.getClusterStatusDurable()
+        : Promise.resolve(undefined),
+    ]).then(([workers, crons, stats, cluster]) =>
+      dashboardOverviewResponse(manager, workers, crons, stats, reqId, cluster)
     );
   }
   return dashboardOverviewResponse(
@@ -58,7 +67,8 @@ function dashboardOverviewResponse(
   workers: Worker[],
   crons: CronJob[],
   stats: ReturnType<HandlerContext['queueManager']['getStats']>,
-  reqId?: string
+  reqId?: string,
+  cluster?: unknown
 ): Response {
   const rates = throughputTracker.getRates();
   const latencies = latencyTracker.getPercentiles();
@@ -117,6 +127,7 @@ function dashboardOverviewResponse(
         executions: c.executions,
       })),
       storage,
+      ...(cluster !== undefined ? { cluster } : {}),
       timestamp: Date.now(),
     },
     reqId

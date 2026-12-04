@@ -1,5 +1,7 @@
 /** Pure filtered/sorted list selectors and selection clamping for `bunqueue top`. */
 
+import { formatEndpointAddress } from './clusterArgs';
+import { maxLatencyP99 } from './clusterMetrics';
 import type {
   ActivityEvent,
   CronRow,
@@ -7,6 +9,7 @@ import type {
   QueueJobPreview,
   QueueRow,
   QueueSortField,
+  TopClusterNodeRow,
   TopState,
   WebhookRow,
   WorkerRow,
@@ -96,6 +99,105 @@ export function visibleWorkflows(state: TopState): readonly WorkflowExecutionRow
     : rows;
 }
 
+export function allClusterNodes(state: TopState): readonly TopClusterNodeRow[] {
+  const snap = state.snapshot;
+  if (!snap) return [];
+  if (snap.cluster) return snap.cluster.nodes;
+  const address = formatEndpointAddress(snap.host, snap.port);
+  return [
+    {
+      id: address,
+      label: address,
+      address,
+      brokerId: null,
+      namespace: null,
+      version: snap.serverVersion,
+      direct: true,
+      status: snap.storage.diskFull || snap.storage.error ? 'degraded' : 'online',
+      isSelf: true,
+      focused: false,
+      rttMs: null,
+      uptimeSec: snap.stats.uptime,
+      heartbeatAgeMs: null,
+      activeLeases: null,
+      workers: snap.workers.active,
+      throughput: snap.throughput,
+      latencyP99Ms: maxLatencyP99(snap.latency),
+      memory: snap.memory,
+      storageError: snap.storage.error,
+      error: null,
+      queues: snap.queues.length,
+    },
+  ];
+}
+
+export function visibleNodes(state: TopState): readonly TopClusterNodeRow[] {
+  const rows = allClusterNodes(state);
+  const needle = state.filterText.trim().toLowerCase();
+  return needle
+    ? rows.filter(
+        (n) =>
+          n.label.toLowerCase().includes(needle) ||
+          (n.brokerId ?? '').toLowerCase().includes(needle) ||
+          (n.address ?? '').toLowerCase().includes(needle) ||
+          n.status.toLowerCase().includes(needle)
+      )
+    : rows;
+}
+
+export function directOnlineClusterCount(state: TopState): number {
+  const c = state.snapshot?.cluster;
+  if (!c || c.mode !== 'cluster' || c.focusedNodeId) return 0;
+  return c.nodes.filter((n) => n.direct && (n.status === 'online' || n.status === 'degraded'))
+    .length;
+}
+
+/** Cycle focused node across directly connected nodes (null -> n1 -> n2 -> ... -> null). */
+export function nextFocusedNodeId(state: TopState, delta: 1 | -1): string | null | undefined {
+  const directNodes = allClusterNodes(state).filter((n) => n.direct);
+  if (directNodes.length < 2) return undefined;
+  const ids: (string | null)[] = [null, ...directNodes.map((n) => n.id)];
+  const curIdx = Math.max(0, ids.indexOf(state.focusedNodeId));
+  return ids[(curIdx + delta + ids.length) % ids.length];
+}
+
+/** Validate a node focus request (by row or `:node <target>`) against direct cluster capabilities. */
+export function resolveNodeFocus(
+  state: TopState,
+  target: string | TopClusterNodeRow
+): { readonly nodeId: string } | { readonly level: 'info' | 'warn'; readonly message: string } {
+  let hit: TopClusterNodeRow | undefined;
+  if (typeof target === 'string') {
+    const nodes = allClusterNodes(state);
+    const needle = target.toLowerCase();
+    const idx = /^\d+$/.test(target) ? Number.parseInt(target, 10) - 1 : -1;
+    hit =
+      (idx >= 0 && idx < nodes.length ? nodes[idx] : undefined) ??
+      nodes.find(
+        (n) =>
+          n.id.toLowerCase() === needle ||
+          n.label.toLowerCase() === needle ||
+          (n.brokerId ?? '').toLowerCase() === needle
+      );
+    if (!hit) return { level: 'warn', message: `Node "${target}" not found` };
+  } else {
+    hit = target;
+  }
+  if (!hit.direct) {
+    return {
+      level: 'warn',
+      message: `Peer "${hit.label}" is PG-discovered; pass --nodes to focus directly`,
+    };
+  }
+  if ((state.snapshot?.cluster?.directCount ?? 1) < 2) {
+    return {
+      level: 'info',
+      message: `Already connected to single direct node "${hit.label}"`,
+    };
+  }
+  return { nodeId: hit.id };
+}
+
 export interface InspectJobRow extends QueueJobPreview {
   readonly stateLabel: 'active' | 'waiting' | 'paused' | 'delayed' | 'dlq';
 }
@@ -127,6 +229,7 @@ export function currentListLength(state: TopState): number {
   if (state.view === 'dlq') return visibleDlqClusters(state).length;
   if (state.view === 'webhooks') return visibleWebhooks(state).length;
   if (state.view === 'workflows') return visibleWorkflows(state).length;
+  if (state.view === 'nodes') return visibleNodes(state).length;
   return visibleActivity(state).length;
 }
 

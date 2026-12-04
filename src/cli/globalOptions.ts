@@ -5,6 +5,7 @@ import { SETTINGS } from '../config/settings';
 
 export interface GlobalOptions {
   host: string;
+  hostExplicit?: boolean;
   port: number;
   token?: string;
   tls?: boolean | { rejectUnauthorized?: boolean; caFile?: string };
@@ -271,6 +272,7 @@ export function parseGlobalOptions(allArgs = process.argv.slice(2)): {
   return {
     options: {
       host: hp.hostExplicit ? hp.host : resolveEnvHost(hp.host),
+      ...(hp.hostExplicit && { hostExplicit: true }),
       // In server mode the port is the server's (validated by resolveServerConfig).
       port: explicitPort ?? (serverMode ? DEFAULT_CLIENT_PORT : resolveEnvPort()),
       token: resolveToken(tokenState.token),

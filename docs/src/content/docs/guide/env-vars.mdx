@@ -133,6 +133,7 @@ Requires a persistent SQLite `BUNQUEUE_DATA_PATH`. Enabling S3 backups with in-m
 | `BUNQUEUE_MODE` | string | `embedded` | MCP backend mode (`embedded` or `tcp`) |
 | `BUNQUEUE_HOST` | string | `localhost` | MCP server host in TCP mode; also CLI fallback (`HOST` > `BUNQUEUE_HOST` > `BQ_HOST`) |
 | `BUNQUEUE_PORT` | `1`-`65535` | `6789` | MCP server TCP port (CLI falls back to `TCP_PORT` > `BUNQUEUE_TCP_PORT` > `BQ_TCP_PORT`) |
+| `BUNQUEUE_NODES` | string | (none) | Comma-separated `[label@]host[:port]` cluster endpoints for `bunqueue top` multi-node mode (alias: `BQ_NODES`) |
 | `BUNQUEUE_POOL_SIZE` | `1`-`65535` | `2` | MCP TCP connection pool size |
 | `BUNQUEUE_EMBEDDED` | string | (none) | Set `1` to default Bun SDK clients to embedded mode (`embedded: false` overrides) |
 | `NO_COLOR` / `FORCE_COLOR` | string | (none) | Disable or force ANSI terminal colors across CLI, `doctor`, and banner |
@@ -190,11 +191,8 @@ All optional; see the [MCP Server Guide](/guide/mcp/) for usage.
 services:
   bunqueue:
     image: egeominotti/bunqueue:2.9.25
-    ports:
-      - '6789:6789'
-      - '6790:6790'
-    volumes:
-      - bunqueue-data:/app/data
+    ports: ['6789:6789', '6790:6790']
+    volumes: ['bunqueue-data:/app/data']
     environment:
       - BUNQUEUE_DATA_PATH=/app/data/queue.db
       - LOG_FORMAT=json
@@ -204,7 +202,6 @@ services:
       - S3_ACCESS_KEY_ID=${S3_ACCESS_KEY_ID}
       - S3_SECRET_ACCESS_KEY=${S3_SECRET_ACCESS_KEY}
       - S3_REGION=${S3_REGION}
-
 volumes:
   bunqueue-data:
 ```
@@ -212,8 +209,7 @@ volumes:
 <details>
 <summary>Environment parsing & validation rules</summary>
 
-- **Fail-fast validation:** Numeric server variables are validated before any port opens. Malformed scientific or unit forms like `1e12`, `30s`, or `64MB` stop startup with an error naming every invalid variable; matching native units such as `5000ms` (for ms fields) and `512mb` (for MB fields) are accepted, and trailing `# comments` from Docker `--env-file` lines are ignored.
-- **Booleans:** Accept `1`/`0`, `true`/`false`, `yes`/`no`, and `on`/`off` (case-insensitive).
-- **Empty values & aliases:** An empty value counts as unset; legacy aliases are read only when the primary variable is absent. Unused feature variables (such as `BUNQUEUE_POSTGRES_*` on SQLite) log warnings rather than stopping startup.
+- **Fail-fast validation:** numeric server variables validate before ports open; malformed forms (`1e12`, `30s`, `64MB`) abort startup listing every invalid variable, while matching native units (`5000ms` for ms, `512mb` for MB) and trailing `# comments` from Docker `--env-file` lines are accepted.
+- **Booleans & aliases:** booleans accept `1`/`0`, `true`/`false`, `yes`/`no`, `on`/`off` (case-insensitive). Empty values count as unset; legacy aliases apply only when the primary variable is absent; unused feature vars (e.g. `BUNQUEUE_POSTGRES_*` on SQLite) log warnings instead of aborting.
 
 </details>

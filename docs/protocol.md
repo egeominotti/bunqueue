@@ -496,7 +496,8 @@ entries.
   and connection diagnostics are never part of a protocol response. The same
   projection applies to health/readiness and dashboard payloads.
 - Dashboard snapshots (read-only aggregations, all wrapped in `data`):
-  `DashboardOverview` → `{data: {stats, throughput, latency, memory, collections, workers, crons, storage, timestamp}}`;
+  `DashboardOverview` → `{data: {stats, throughput, latency, memory, collections, workers, crons, storage, cluster?, timestamp}}`
+  (`cluster` is present only in PostgreSQL mode: `{mode: "postgres", namespace, brokerId, staleThresholdMs, nodes: [{brokerId, startedAt, heartbeatAt, uptimeMs, heartbeatAgeMs, status, activeLeases, workers, isSelf}]}` with `status: "online" | "stale"`);
   `DashboardQueues` → `{data: {queues, timestamp}}`;
   `DashboardQueue` (`queue`, `includeJobs?`, `jobsLimit?`) →
   `{data: {name, counts, paused, priorityCounts, dlqPreview, jobs?, timestamp}}`.

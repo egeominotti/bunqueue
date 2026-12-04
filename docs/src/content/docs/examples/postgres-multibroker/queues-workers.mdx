@@ -21,43 +21,29 @@ import scenarioSource from '../../../../../../examples/postgres-multibroker/mult
 
 <DocIsoDiagram id="examples/postgres-multibroker/queues-workers" />
 
-## Connection factory
+## Connection factory & multi-queue scenario
 
-SDK clients receive only a TCP broker endpoint and auth token; they never connect to PostgreSQL or hold database credentials.
+SDK clients take only a TCP broker endpoint and auth token—never PostgreSQL credentials. This demo targets three brokers explicitly to test cross-broker behavior; in production, point clients at one TCP service or L4 load balancer backed by `/ready` brokers.
 
-<Code
-  code={sharedSource}
-  lang="typescript"
-  meta='title="examples/postgres-multibroker/shared.ts"'
-/>
+<Code code={sharedSource} lang="typescript" meta='title="examples/postgres-multibroker/shared.ts"' />
 
-This demo addresses three brokers explicitly so cross-broker behavior is directly testable. In production, point clients at a single TCP service or L4 load balancer backed by `/ready` brokers.
-
-## Realistic multi-queue scenario
-
-<Code
-  code={scenarioSource}
-  lang="typescript"
-  meta='title="examples/postgres-multibroker/multi-queue.ts"'
-/>
+<Code code={scenarioSource} lang="typescript" meta='title="examples/postgres-multibroker/multi-queue.ts"' />
 
 ## What this scenario proves
 
 | Component | Broker | Verified behavior |
 | --- | --- | --- |
 | Email producer | A | Bulk enqueue with priority, delay, and retry options |
-| Email worker | B | Priority order among ready jobs, delayed hold and explicit `promote()`, retry, progress, and logs |
+| Email worker | B | Priority order among ready jobs, delayed hold + `promote()`, retry, progress, logs |
 | Media & audit workers | C / B | Independent queues processed concurrently with typed return values |
 | `QueueEvents` + observer | C | Progress/completion events, counts, logs, state, and results match across brokers |
 
 <Aside type="note" title="Auto-batching and durability">
-  Network queues auto-batch concurrent `add()` calls by default, while `addBulk()` sends an explicit batch in one request. PostgreSQL commits each admission transactionally before the promise resolves (`durable: true` is kept for portability).
+  Network queues auto-batch concurrent `add()` calls; `addBulk()` sends one explicit request. PostgreSQL commits each admission transactionally before the promise resolves (`durable: true` is kept for portability).
 </Aside>
 
-## Scaling and shutdown rules
-
-- **Scale per workload:** run more `emails` workers for I/O-bound delivery and fewer `media` workers for CPU-heavy tasks. Worker `concurrency` caps one instance; global queue concurrency caps the entire fleet.
-- **Priority vs delay:** pausing the queue before `addBulk()` proves that higher-priority ready work runs first and priority never bypasses a job's `delay` until due or promoted.
-- **Shutdown order:** close workers first so active jobs settle, then `QueueEvents`, then `Queue` instances. Never call `obliterate()` during production shutdown (it is used here only to clean up disposable test queues).
+- **Scale per workload:** run more I/O-bound `emails` workers and fewer CPU-heavy `media` workers (`concurrency` caps one worker; global queue concurrency caps the fleet).
+- **Priority vs delay:** pausing before `addBulk()` verifies higher-priority ready work runs first without bypassing `delay` until due or promoted.
+- **Shutdown order:** close workers first so active jobs settle, then `QueueEvents`, then `Queue` instances. Never call `obliterate()` in production shutdown (used here only for disposable test cleanup).
 
 Next: [reliability controls, retries, DLQ, and shared limits](/examples/postgres-multibroker/reliability/).

@@ -14,7 +14,7 @@ import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">architecture · cron scheduler</span>
   <h1 class="bq-hero-h1 bq-bench-h1">One schedule. <em>One winning broker.</em></h1>
-  <p class="bq-hero-sub">Memory/SQLite runs an event-driven MinHeap with persist-first ticks; PostgreSQL coordinates competing brokers with transactional row locking. Both share Bun's native cron parser and the same client API.</p>
+  <p class="bq-hero-sub">Event-driven MinHeap with persist-first ticks on memory/SQLite; transactional row locking across brokers on PostgreSQL. Both share Bun's native cron parser and client API.</p>
 </div>
 
 ## Dual-Engine Cron Coordination
@@ -44,11 +44,11 @@ State is written to SQLite **before** pushing the spawned job so a crash mid-tic
   ]}
 />
 
-**Fire guards evaluated before enqueueing:**
+**Fire guards before enqueueing:**
 
-- `skipIfNoWorker`: skips the tick when no worker is registered on the target queue.
-- **80% interval guard:** suppresses accidental double fires within 80% of the interval window.
-- `preventOverlap` (default `true`): tags spawned jobs with `uniqueKey: "cron:<name>"` so overlapping runs deduplicate while the prior job is pending or active.
+- `skipIfNoWorker`: skips when no worker is registered on `queue`.
+- **80% interval guard:** suppresses accidental double fires within 80% of the interval.
+- `preventOverlap` (default `true`): tags spawned jobs `uniqueKey: "cron:<name>"` to deduplicate while the prior run is pending or active.
 
 ## Core `CronJob` Record & Lazy Deletion
 
@@ -74,26 +74,26 @@ interface CronJob {
 }
 ```
 
-Removing a schedule deletes it from `cronJobs` in `O(1)`; the orphaned heap entry carries a mismatched `generation` and is discarded lazily on `pop()`.
+Removing a schedule deletes from `cronJobs` in `O(1)`; its orphaned heap entry has a stale `generation` and is skipped lazily on `pop()`.
 
 ## Grammar, Shortcuts & Timezones
 
-Powered by `Bun.cron.parse(expr, fromTime, { tz })` with a bunqueue pre-pass for optional leading seconds (`0-59`, `*`, lists, ranges, steps). Seven-field years and `L`, `W`, `#`, `+`, `?` are unsupported.
+Uses `Bun.cron.parse(expr, fromTime, { tz })` plus a pre-pass for optional leading seconds (`0-59`, `*`, lists, ranges, steps). Seven-field years and `L`, `W`, `#`, `+`, `?` are unsupported.
 
 | Shortcut | Equivalent | Meaning |
 | --- | --- | --- |
-| `@yearly` / `@annually` | `0 0 1 1 *` | Once per year |
+| `@yearly` / `@annually` | `0 0 1 1 *` | Yearly |
 | `@monthly` | `0 0 1 * *` | First day of month |
-| `@weekly` | `0 0 * * 0` | Sunday at midnight |
-| `@daily` / `@midnight` | `0 0 * * *` | Daily at midnight |
-| `@hourly` | `0 * * * *` | Every hour |
+| `@weekly` | `0 0 * * 0` | Sunday midnight |
+| `@daily` / `@midnight` | `0 0 * * *` | Daily midnight |
+| `@hourly` | `0 * * * *` | Hourly |
 
-**Interval anchoring:** `repeatEvery` computes `lastRun + intervalMs` from the scheduled slot rather than execution wall-clock time, preventing cumulative drift.
+**Interval anchoring:** `repeatEvery` computes `lastRun + intervalMs` from the scheduled slot rather than wall-clock execution time, preventing drift.
 
 ## Persistence, Recovery & Complexity
 
-- **SQLite (`cron_jobs`):** On startup, `cronScheduler.load()` heapifies all rows in `O(n)`. If `nextRun` is in the past and `skipMissedOnRestart` or `skipIfNoWorker` is set, `nextRun` advances forward and re-persists before arming timers. Non-finite corrupted `nextRun` values reschedule safely from `now` and emit `cron:missed`.
-- **PostgreSQL (`bunqueue_crons`):** Job admission and `next_run`/`executions` updates commit in one transaction (zero persist-vs-push gap), and `LISTEN/NOTIFY` wakes waiting brokers and workers after commit.
+- **SQLite (`cron_jobs`):** `cronScheduler.load()` heapifies rows in `O(n)`. Past `nextRun` advances and re-persists when `skipMissedOnRestart` or `skipIfNoWorker` is set; non-finite `nextRun` reschedules from `now` and emits `cron:missed`.
+- **PostgreSQL (`bunqueue_crons`):** Job push and `next_run`/`executions` commit in one transaction (zero persist-vs-push gap); `LISTEN/NOTIFY` wakes waiting brokers and workers post-commit.
 
 | Operation (Memory/SQLite) | Complexity | Notes |
 | --- | --- | --- |

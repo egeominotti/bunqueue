@@ -2,30 +2,11 @@
 
 import { prependActivity } from './activity';
 import { safeLabel } from './dlqCluster';
-import { clampSelection } from './selectors';
+import { pollActiveDetail, unconfiguredWorkflowSnapshot } from './pollDetail';
+import { clampSelection, directOnlineClusterCount } from './selectors';
 import type { TopAction, TopCliOptions, TopDataSource, TopNotice, TopState } from './types';
 
-export function unconfiguredWorkflowSnapshot() {
-  return {
-    configured: false as const,
-    backend: 'none' as const,
-    targetLabel: '',
-    signalEnabled: false,
-    signalUnavailableReason: null,
-    summary: {
-      total: 0,
-      running: 0,
-      waiting: 0,
-      completed: 0,
-      failed: 0,
-      cancelled: 0,
-      compensating: 0,
-      stuck: 0,
-    },
-    executions: [] as const,
-    loadedAt: Date.now(),
-  };
-}
+export { pollActiveDetail, unconfiguredWorkflowSnapshot };
 
 export function withTopEvent(state: TopState, level: TopNotice['level'], text: string): TopState {
   const now = Date.now();
@@ -198,75 +179,35 @@ export async function executeTopAction(
       : `Recorded signal "${res.event}" on ${res.executionId}`;
     setState(withTopEvent(getState(), 'ok', msg));
     await pollNow();
+  } else if (action.type === 'focus-node') {
+    if (source.setFocusedNode) {
+      source.setFocusedNode(action.nodeId);
+    }
+    const cur = getState();
+    const label = action.nodeId ? `Focused node "${action.nodeId}"` : 'Switched to ALL NODES view';
+    setState(
+      withTopEvent(
+        {
+          ...cur,
+          focusedNodeId: action.nodeId,
+          inspectData: null,
+          inspectJobData: null,
+          dlqTriage: null,
+          history: { push: [], pull: [], complete: [], fail: [] },
+        },
+        'info',
+        label
+      )
+    );
+    await pollNow();
   } else if (action.type === 'compact-memory') {
     await source.compactMemory();
-    setState(withTopEvent(getState(), 'ok', 'Triggered broker memory compaction'));
+    const n = directOnlineClusterCount(getState());
+    const msg =
+      n > 1
+        ? `Triggered memory compaction across ${n} online nodes`
+        : 'Triggered broker memory compaction';
+    setState(withTopEvent(getState(), 'ok', msg));
     await pollNow();
-  }
-}
-
-function errMsg(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
-/** Refresh the active secondary detail view (job, workflow, queue, or DLQ) during a poll tick. */
-export async function pollActiveDetail(
-  source: TopDataSource,
-  cliOpts: TopCliOptions,
-  getState: () => TopState,
-  setState: (next: TopState) => void,
-  isExited: () => boolean
-): Promise<void> {
-  const cur = getState();
-  const { inspectJobId: reqJobId, inspectQueue: reqQueue, inspectWorkflowId: reqWorkflowId } = cur;
-  const reqDlqQueue = cur.view === 'dlq' ? cur.dlqQueue : null;
-
-  try {
-    if (reqJobId) {
-      const detail = await source.fetchJobDetail(reqJobId);
-      if (!isExited() && getState().inspectJobId === reqJobId) {
-        setState({ ...getState(), inspectJobData: detail });
-      }
-    } else if (reqWorkflowId && source.fetchWorkflowDetail) {
-      try {
-        const detail = await source.fetchWorkflowDetail(reqWorkflowId);
-        if (!isExited() && getState().inspectWorkflowId === reqWorkflowId) {
-          setState({ ...getState(), inspectWorkflowData: detail });
-        }
-        if (!isExited() && source.fetchWorkflows) {
-          const wf = await source.fetchWorkflows(cliOpts.dlqLimit);
-          if (!isExited()) setState(clampSelection({ ...getState(), workflows: wf }));
-        }
-      } catch (wfErr) {
-        if (!isExited()) setState({ ...getState(), lastError: errMsg(wfErr) });
-      }
-    } else if (reqQueue) {
-      const detail = await source.fetchQueueDetail(reqQueue);
-      if (!isExited() && getState().inspectQueue === reqQueue) {
-        setState({ ...getState(), inspectData: detail });
-      }
-    } else if (reqDlqQueue) {
-      const triage = await source.fetchDlqTriage(reqDlqQueue, cliOpts.dlqLimit);
-      if (!isExited() && getState().view === 'dlq' && getState().dlqQueue === reqDlqQueue) {
-        setState({ ...getState(), dlqTriage: triage });
-      }
-    } else if (cur.view === 'workflows') {
-      try {
-        const workflows = source.fetchWorkflows
-          ? await source.fetchWorkflows(cliOpts.dlqLimit)
-          : unconfiguredWorkflowSnapshot();
-        if (!isExited() && getState().view === 'workflows') {
-          setState(clampSelection({ ...getState(), workflows }));
-        }
-      } catch (wfErr) {
-        if (!isExited()) setState({ ...getState(), lastError: errMsg(wfErr) });
-      }
-    }
-  } catch (detailErr) {
-    if (detailErr instanceof Error && detailErr.name === 'BrokerCommandError') {
-      if (!isExited()) setState({ ...getState(), lastError: errMsg(detailErr) });
-    } else {
-      throw detailErr;
-    }
   }
 }

@@ -13,12 +13,12 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">api reference · tcp</span>
   <h1 class="bq-hero-h1 bq-bench-h1">The wire protocol, <em>documented.</em></h1>
-  <p class="bq-hero-sub">A high-performance binary protocol on port <code>6789</code> by default. All messages use MessagePack encoding with length-prefixed framing, and pipelining lets the server process commands concurrently.</p>
+  <p class="bq-hero-sub">Binary MessagePack protocol on port <code>6789</code> with length-prefixed framing and concurrent per-connection pipelining.</p>
 </div>
 
 ## Wire Format
 
-Every request and response is wrapped in a length-prefixed binary frame (max frame size **64 MB**; oversized frames terminate the connection):
+Requests and responses use length-prefixed binary frames (max **64 MB**; oversized frames close the connection):
 
 <DocIsoDiagram id="api/tcp" />
 
@@ -38,122 +38,85 @@ function frameCommand(cmd: object): Uint8Array {
   return frame;
 }
 
-function decodeFrame(frame: Uint8Array): object {
-  return unpack(frame.subarray(4));
-}
+const decodeFrame = (frame: Uint8Array): object => unpack(frame.subarray(4));
 ```
 
 ## Connection & Handshake
 
 ```typescript
-import { pack } from 'msgpackr';
-
 const socket = await Bun.connect({
   hostname: 'localhost',
   port: 6789,
-  socket: {
-    data(_socket, _data) {
-      // Buffer incoming bytes until 4 + length bytes arrive, then unpack()
-    },
-  },
+  socket: { data(_socket, _data) { /* buffer 4 + length bytes, then unpack() */ } },
 });
-
 socket.write(frameCommand({ cmd: 'Ping', reqId: '1' }));
 ```
 
 ### Protocol Negotiation (`Hello`)
 
-Send `Hello` right after connecting to advertise your protocol revision and discover server capabilities. Protocol **v3** supports `pipelining` and `separate-job-name` (top-level `job.name` with untouched user `job.data`; legacy inputs lacking top-level `name` still unwrap a string `data.name` at the inbound boundary).
+Send `Hello` after connecting to negotiate revision and capabilities. Protocol **v3** supports `pipelining` and `separate-job-name` (top-level `job.name` with untouched user `job.data`; legacy inputs without top-level `name` still unwrap string `data.name` at ingress):
 
-**Request:**
-
-```json
-{
-  "cmd": "Hello",
-  "protocolVersion": 3,
-  "capabilities": ["pipelining", "separate-job-name"]
-}
-```
-
-**Response:**
-
-```json
-{
-  "ok": true,
-  "protocolVersion": 3,
-  "capabilities": ["pipelining", "separate-job-name"],
-  "server": "bunqueue",
-  "version": "x.y.z"
-}
+```jsonc
+// Request
+{ "cmd": "Hello", "protocolVersion": 3, "capabilities": ["pipelining", "separate-job-name"] }
+// Response
+{ "ok": true, "protocolVersion": 3, "capabilities": ["pipelining", "separate-job-name"], "server": "bunqueue", "version": "x.y.z" }
 ```
 
 ## Pipelining
 
-Clients can transmit multiple frames without waiting for each reply. The server executes up to **50 concurrent commands per connection** via a per-socket semaphore and echoes each request's `reqId` in its reply so clients can match out-of-order responses.
+Send multiple frames without waiting per reply. The server executes up to **50 concurrent commands per connection** via a per-socket semaphore and echoes `reqId` so clients correlate out-of-order replies:
 
-```json
-// Two pipelined requests
+```jsonc
+// Requests
 { "cmd": "PUSH", "queue": "emails", "name": "welcome", "data": { "to": "a@b.com" }, "reqId": "1" }
 { "cmd": "PUSH", "queue": "emails", "name": "welcome", "data": { "to": "c@d.com" }, "reqId": "2" }
-
-// Correlated responses (may arrive in any order)
+// Responses (may arrive out of order)
 { "ok": true, "id": "019ce9d7-...", "reqId": "2" }
 { "ok": true, "id": "019ce9d6-...", "reqId": "1" }
 ```
 
 ## Authentication
 
-When `AUTH_TOKENS` is set on the server, connections must authenticate before running other commands (`Auth` is always permitted).
+When `AUTH_TOKENS` is set, authenticate first (`Auth` is always permitted):
 
-```json
-// Request
+```jsonc
 { "cmd": "Auth", "token": "your-secret-token" }
-
-// Success
-{ "ok": true }
-
-// Failure
-{ "ok": false, "error": "Invalid token" }
-
-// Unauthenticated command
-{ "ok": false, "error": "Not authenticated" }
+// -> { "ok": true }
+// -> { "ok": false, "error": "Invalid token" }
+// -> { "ok": false, "error": "Not authenticated" } // before Auth
 ```
 
 ## Response Format & Rate Limiting
 
-Every command returns an `ok` boolean plus optional echoed `reqId`:
+Every reply includes `ok` and optional echoed `reqId`:
 
-```json
+```jsonc
 { "ok": true, "id": "019ce9d7-...", "reqId": "1" }
-```
-
-```json
 { "ok": false, "error": "Rate limit exceeded", "reqId": "1" }
 ```
 
 ### Queue Event Frames (`SubscribeEvents` / `UnsubscribeEvents`)
 
-`SubscribeEvents` binds the connection to one queue's event stream (a new call replaces the prior queue); `UnsubscribeEvents` detaches it without closing the socket. Optional `eventTypes` (1 to 32 names, max 64 chars each; `null` = all types) filters emissions server-side so workers can subscribe to `["stalled"]` without decoding unrelated events.
+`SubscribeEvents` binds the connection to one queue's event stream (replacing any prior queue); `UnsubscribeEvents` detaches without closing the socket. Optional `eventTypes` (1–32 names, max 64 chars each; `null` = all) filters server-side so workers can subscribe to `["stalled"]` alone:
 
-```json
-// Subscribe
+```jsonc
 { "cmd": "SubscribeEvents", "queue": "tasks", "eventTypes": ["stalled"], "reqId": "events-1" }
-{ "ok": true, "reqId": "events-1" }
+// -> { "ok": true, "reqId": "events-1" }
 
 // Unsolicited event frame (no reqId)
 { "type": "event", "event": { "eventType": "completed", "queue": "tasks", "jobId": "...", "timestamp": 1710000000000, "data": { "ok": true } } }
 
-// Unsubscribe
 { "cmd": "UnsubscribeEvents", "reqId": "events-2" }
 ```
 
-Pipelined clients must inspect `type === "event"` before correlating responses by `reqId`, and should still filter `event.eventType` locally when talking to older brokers.
+Pipelined clients must check `type === "event"` before correlating `reqId`, and still filter `event.eventType` locally against older brokers.
 
 ## Connection Cleanup & Validation Limits
 
-- **Disconnect release:** Closing a TCP connection immediately releases eligible active deliveries owned by that client without charging an attempt. Renewed leases stay active until expiry or stall recovery; detached pulls (`detach: true`) are excluded. Eligible `cron:` prevent-overlap deliveries are discarded on memory/SQLite (and on PostgreSQL unless dependency-protected, which falls back to transactional release). Cleanup retries up to 3 times with backoff before falling back to stall recovery (memory/SQLite) or token-fenced lease release (PostgreSQL).
-- **Queue names:** 1 to 256 characters matching `[a-zA-Z0-9_\-.:]+`.
-- **Job payloads:** New `PUSH`, `PUSHB`, and `PUSHF` admissions cap each JSON-serialized payload at `10 * 1024 * 1024` characters (`Update` has no data size cap).
+- **Disconnect release:** Closing a socket immediately releases eligible active deliveries owned by that client without charging an attempt. Renewed leases stay active until expiry/stall recovery; detached pulls (`detach: true`) are excluded. Eligible `cron:` prevent-overlap deliveries are discarded on memory/SQLite (and on PostgreSQL unless dependency-protected, which falls back to transactional release). Cleanup retries up to 3 times with backoff before falling back to stall recovery (memory/SQLite) or token-fenced lease release (PostgreSQL).
+- **Queue names:** 1–256 chars matching `[a-zA-Z0-9_\-.:]+`.
+- **Job payloads:** `PUSH`, `PUSHB`, and `PUSHF` cap each JSON-serialized payload at `10 * 1024 * 1024` chars (`Update` has no size cap).
 
 ## Command Reference
 
@@ -235,7 +198,7 @@ Pipelined clients must inspect `type === "event"` before correlating responses b
 | | [`DashboardOverview`](/api/tcp/monitoring/#dashboardoverview) / [`DashboardQueues`](/api/tcp/monitoring/#dashboardqueues) / [`DashboardQueue`](/api/tcp/monitoring/#dashboardqueue) | Aggregated dashboard snapshots |
 | **Workers** | [`RegisterWorker`](/api/tcp/workers/#registerworker) / [`UnregisterWorker`](/api/tcp/workers/#unregisterworker) / [`ListWorkers`](/api/tcp/workers/#listworkers) | Manage worker registrations |
 | **Webhooks** | [`AddWebhook`](/api/tcp/workers/#addwebhook) / [`RemoveWebhook`](/api/tcp/workers/#removewebhook) / [`ListWebhooks`](/api/tcp/workers/#listwebhooks) / [`SetWebhookEnabled`](/api/tcp/workers/#setwebhookenabled) | Manage and toggle event webhooks |
-| **Events & Auth** | [`SubscribeEvents`](#queue-event-frames) / [`UnsubscribeEvents`](#queue-event-frames) / [`Auth`](#authentication) | Queue event streaming and connection auth |
+| **Events & Auth** | [`SubscribeEvents`](#queue-event-frames-subscribeevents--unsubscribeevents) / [`UnsubscribeEvents`](#queue-event-frames-subscribeevents--unsubscribeevents) / [`Auth`](#authentication) | Queue event streaming and connection auth |
 
 :::tip[Related]
 - [HTTP API Reference](/api/http/) for the REST and WebSocket/SSE API.

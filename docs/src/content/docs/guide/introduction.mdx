@@ -18,15 +18,15 @@ import JobJourney from '@components/examples/JobJourney.astro';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · core concepts</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Core concepts and <em>architecture.</em></h1>
-  <p class="bq-hero-sub">bunqueue is a free, MIT-licensed job queue with a Bun-powered engine and official SDKs for TypeScript, Python, Go, and Rust. Start in-process with zero infrastructure and scale to a multi-broker PostgreSQL fleet without rewriting your queue code.</p>
+  <p class="bq-hero-sub">A free, MIT-licensed job queue with a Bun engine and official TypeScript, Python, Go, and Rust SDKs. Start in-process with zero infrastructure and scale to a multi-broker PostgreSQL fleet with the same API.</p>
 </div>
 
 <TldrCard
   title="Mental model in 30 seconds"
   items={[
     'Producers push typed JSON jobs onto named Queues; Workers pull jobs with heartbeats, retries, and lease fencing.',
-    'Run embedded inside a Bun process (memory or SQLite), as one standalone SQLite broker, or as N active brokers sharing PostgreSQL 17-19 (19.0 recommended).',
-    'One MIT package includes priorities, delays, cron, DLQ, job groups, FlowProducer, Workflow Engine, and 79 primary MCP tools with no Redis required.',
+    'Run embedded in Bun (memory or SQLite), as one standalone SQLite broker, or as N active brokers on PostgreSQL 17-19 (19.0 recommended).',
+    'One MIT package includes priorities, delays, cron, DLQ, job groups, FlowProducer, Workflow Engine, and 79 primary MCP tools—no Redis required.',
   ]}
 />
 
@@ -36,50 +36,50 @@ import JobJourney from '@components/examples/JobJourney.astro';
 
 <DocIsoDiagram id="guide/introduction" />
 
-A job queue decouples slow or unreliable work (sending emails, transcoding media, charging cards, running AI agents) from user-facing requests. Your application adds a job to a named `Queue` and returns immediately; one or more `Worker` instances pull that job, run your handler, report progress, and acknowledge completion or retry on failure.
+A job queue decouples slow or unreliable work (emails, media transcoding, billing, AI agents) from user requests. Producers add typed jobs to a named `Queue` and return immediately; `Worker` instances pull them, run your handler, report progress, and ACK or retry on failure.
 
-bunqueue keeps the **same Queue and Worker API** whether the engine lives inside your Bun process or runs as a standalone server reachable over TCP from any language. Its API is intentionally compatible with BullMQ so existing teams can switch without learning a new model.
+The **same `Queue` and `Worker` API** runs in-process on Bun or over TCP from any language—and stays BullMQ-compatible so existing teams switch without relearning.
 
 ## Choose your deployment topology
 
-Explore how producers, brokers, workers, and storage fit together across bunqueue's three deployment modes:
+Start in one process and add a broker or shared database only when your deployment boundary requires it:
 
 <TopologyExplorer />
 
 | Topology | Storage | Broker scaling | Best for |
 | --- | --- | --- | --- |
-| **Embedded (Bun only)** | In-memory or one-file SQLite (`dataPath`) | Single process | Monoliths, CLI tools, scripts, single-node apps |
-| **Single-broker server** | In-memory or SQLite (`--data-path`) | 1 broker, N workers | Multi-service apps, polyglot teams, zero-Redis ops |
-| **Multi-broker server** | PostgreSQL 17-19 (19.0 recommended) | N active brokers, N workers | High-availability broker fleets with shared transactional state |
+| **Embedded (Bun only)** | Memory or one-file SQLite (`dataPath`) | Single process | Monoliths, CLI tools, scripts, single-node apps |
+| **Single-broker server** | Memory or SQLite (`--data-path`) | 1 broker, N workers | Multi-service apps, polyglot teams, zero-Redis ops |
+| **Multi-broker server** | PostgreSQL 17-19 (19.0 recommended) | N active brokers, N workers | HA broker fleets with shared transactional state |
 
-See [Storage Backends](/guide/databases/) for durability guarantees, backup models, and sizing guidance.
+See [Storage Backends](/guide/databases/) for durability guarantees, backups, and sizing.
 
 ## Follow a job through its lifecycle
 
-Every job moves through a deterministic state machine. Step through the three common paths below to see how bunqueue handles success, transient failures with exponential backoff, and dead letter routing:
+Every job follows one deterministic state machine across normal completion, exponential backoff retries, and dead-letter routing:
 
 <JobJourney />
 
-- **Scheduling states:** jobs enter `waiting`, `prioritized` (higher priority runs first), `delayed` (wait until due time), or `waiting-children` (waiting on flow dependencies).
-- **Active execution:** a worker claims the job under a lease and sends periodic heartbeats. If a worker crashes, stall detection reclaims and requeues the job automatically. See [Worker Reliability](/guide/worker/reliability/).
-- **Completion or DLQ:** successful jobs store their return value (or delete immediately with `removeOnComplete: true`). Jobs that exhaust retries or hit an unrecoverable error land in the [Dead Letter Queue](/guide/dlq/) for inspection, filtering, or replay.
+- **Scheduling states:** jobs enter `waiting`, `prioritized` (higher priority runs first), `delayed` (due time), or `waiting-children` (flow dependencies).
+- **Active execution:** a worker claims the job under a lease and sends heartbeats. Crashed workers trigger automatic stall recovery and requeuing ([Worker Reliability](/guide/worker/reliability/)).
+- **Completion or DLQ:** completed jobs store their return value (or delete immediately with `removeOnComplete: true`). Jobs that exhaust retries or throw unrecoverable errors route to the [Dead Letter Queue](/guide/dlq/) for inspection, filtering, or replay.
 
 ## Built-in capabilities
 
-Everything below is included under the MIT license with no paid tier or Redis service:
+Everything below ships under MIT with no paid tier or Redis service:
 
 | Capability | What it gives you | Learn more |
 | --- | --- | --- |
-| **Queues & Job Groups** | Priorities, delays, LIFO, deduplication, per-group FIFO fairness, and queue-wide limits | [Queue Guide](/guide/queue/), [Job Groups](/guide/queue/groups/) |
-| **Workers & Reliability** | Concurrency, native processor batching, heartbeats, stall recovery, and cooperative cancellation | [Worker Guide](/guide/worker/), [Errors & Retries](/guide/worker/errors/) |
+| **Queues & Job Groups** | Priorities, delays, LIFO, deduplication, per-group FIFO fairness, queue-wide limits | [Queue Guide](/guide/queue/), [Job Groups](/guide/queue/groups/) |
+| **Workers & Reliability** | Concurrency, native processor batching, heartbeats, stall recovery, cooperative cancellation | [Worker Guide](/guide/worker/), [Errors & Retries](/guide/worker/errors/) |
 | **Cron & Schedulers** | Native Bun cron expressions, timezones, and fixed intervals persisted across restarts | [Cron Guide](/guide/cron/) |
 | **Dead Letter Queue** | Failure reasons, filtered inspection, auto-retry schedules, and expiration policies | [DLQ Guide](/guide/dlq/) |
 | **FlowProducer** | Atomic parent-child DAGs across queues with explicit child failure policies | [Flow Guide](/guide/flow/) |
-| **Workflow Engine** | Multi-step durable orchestration with branching, parallel steps, saga rollback, and `waitFor` approvals | [Workflow Engine](/guide/workflow/) |
-| **AI Agent MCP Server** | Native Model Context Protocol server with **79 primary MCP tools** (82 total with optional workflow tools) | [MCP Server](/guide/mcp/) |
+| **Workflow Engine** | Durable multi-step orchestration with branching, parallel steps, saga rollback, and `waitFor` approvals | [Workflow Engine](/guide/workflow/) |
+| **AI Agent MCP Server** | Native MCP server with **79 primary MCP tools** (82 total with optional workflow tools) | [MCP Server](/guide/mcp/) |
 | **Four Client SDKs** | Shared TCP protocol for TypeScript (Node.js, Deno, Bun), Python, Go, and Rust | [SDK Guide](/guide/sdks/) |
 
-Evaluating bunqueue against BullMQ? Read the honest feature breakdown and pinned-core benchmarks in [bunqueue vs BullMQ](/guide/comparison/), or jump straight to the [BullMQ Migration Guide](/guide/migration/).
+Evaluating against BullMQ? See pinned-core benchmarks in [bunqueue vs BullMQ](/guide/comparison/) or jump to the [BullMQ Migration Guide](/guide/migration/).
 
 ## Next steps
 
@@ -89,7 +89,7 @@ Evaluating bunqueue against BullMQ? Read the honest feature breakdown and pinned
     {
       badge: '1 minute',
       title: 'Quick Start',
-      summary: 'Install bunqueue and process your first job in embedded or server mode.',
+      summary: 'Process your first job in embedded or server mode.',
       bestFor: 'Getting hands-on immediately',
       href: '/guide/quickstart/',
       cta: 'Run your first job',
@@ -98,7 +98,7 @@ Evaluating bunqueue against BullMQ? Read the honest feature breakdown and pinned
     {
       badge: 'Setup',
       title: 'Installation',
-      summary: 'Standalone binaries, systemd, Homebrew, Scoop, Winget, Docker images, and client SDKs.',
+      summary: 'Standalone binaries, systemd, Homebrew, Scoop, Winget, Docker, and SDKs.',
       bestFor: 'Picking the right package or container',
       href: '/guide/installation/',
       cta: 'View install options',
@@ -107,7 +107,7 @@ Evaluating bunqueue against BullMQ? Read the honest feature breakdown and pinned
     {
       badge: 'Architecture',
       title: 'Running the Server',
-      summary: 'Configure TCP/HTTP listeners, auth tokens, TLS, and SQLite or PostgreSQL storage.',
+      summary: 'TCP/HTTP listeners, auth tokens, TLS, and SQLite or PostgreSQL storage.',
       bestFor: 'Multi-process and polyglot teams',
       href: '/guide/server/',
       cta: 'Configure the server',

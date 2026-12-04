@@ -16,6 +16,7 @@ type DurableDashboardManager = QueueManager & {
   listWorkersDurable?: () => Promise<Worker[]>;
   listCronsDurable?: () => Promise<CronJob[]>;
   getStatsDurable?: () => Promise<ReturnType<QueueManager['getStats']>>;
+  getClusterStatusDurable?: () => Promise<unknown>;
   getQueueJobCountsDurable?: (
     queue: string
   ) => Promise<ReturnType<QueueManager['getQueueJobCounts']>>;
@@ -28,15 +29,23 @@ export function dashboardOverviewEndpoint(
   corsOrigins?: Set<string>
 ): Response | Promise<Response> {
   const manager = queueManager as DurableDashboardManager;
-  if (manager.listWorkersDurable || manager.listCronsDurable || manager.getStatsDurable) {
+  if (
+    manager.listWorkersDurable ||
+    manager.listCronsDurable ||
+    manager.getStatsDurable ||
+    manager.getClusterStatusDurable
+  ) {
     return Promise.all([
       manager.listWorkersDurable
         ? manager.listWorkersDurable()
         : Promise.resolve(manager.workerManager.list()),
       manager.listCronsDurable ? manager.listCronsDurable() : Promise.resolve(manager.listCrons()),
       manager.getStatsDurable ? manager.getStatsDurable() : Promise.resolve(manager.getStats()),
-    ]).then(([workers, crons, stats]) =>
-      dashboardOverviewResponse(manager, workers, crons, stats, corsOrigins)
+      manager.getClusterStatusDurable
+        ? manager.getClusterStatusDurable()
+        : Promise.resolve(undefined),
+    ]).then(([workers, crons, stats, cluster]) =>
+      dashboardOverviewResponse(manager, workers, crons, stats, corsOrigins, cluster)
     );
   }
   return dashboardOverviewResponse(
@@ -53,7 +62,8 @@ function dashboardOverviewResponse(
   workers: Worker[],
   crons: CronJob[],
   stats: ReturnType<QueueManager['getStats']>,
-  corsOrigins?: Set<string>
+  corsOrigins?: Set<string>,
+  cluster?: unknown
 ): Response {
   const rates = throughputTracker.getRates();
   const latencies = latencyTracker.getPercentiles();
@@ -141,6 +151,7 @@ function dashboardOverviewResponse(
         truncated: crons.length > 100,
       },
       storage,
+      ...(cluster !== undefined ? { cluster } : {}),
       timestamp: Date.now(),
     },
     200,

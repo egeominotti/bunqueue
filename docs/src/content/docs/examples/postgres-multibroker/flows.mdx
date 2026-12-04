@@ -26,27 +26,17 @@ import scenarioSource from '../../../../../../examples/postgres-multibroker/flow
 
 ## Complete scenario
 
-<Code
-  code={scenarioSource}
-  lang="typescript"
-  meta='title="examples/postgres-multibroker/flow.ts"'
-/>
+<Code code={scenarioSource} lang="typescript" meta='title="examples/postgres-multibroker/flow.ts"' />
 
 ## What is verified
 
-- `FlowProducer.add()` commits all five nodes in one PostgreSQL transaction.
-- Every node executes once in strict dependency order (`extract-*` -> `transform-ledger` -> `publish-report`).
-- `job.getChildrenValues()` returns authoritative child results across queues and brokers.
-- Broker B reads the full depth-3 tree via `getFlow()` and broker A reads the durable root result `15` via `getParentResult()`.
+- `FlowProducer.add()` commits all five nodes in one PostgreSQL transaction and runs each once in strict dependency order (`extract-*` -> `transform-ledger` -> `publish-report`).
+- `job.getChildrenValues()` returns authoritative child results across queues/brokers; broker B reads the depth-3 tree via `getFlow()` and broker A reads the durable root result `15` via `getParentResult()`.
 
 <Aside type="note" title="Explicit child failure policies">
-  By default, parents wait for successful children. For partial-success trees, configure `failParentOnFailure`, `removeDependencyOnFailure`, `continueParentOnFailure`, or `ignoreDependencyOnFailure` per child. Policies apply to both worker throws and lease-recovery exhaustion and propagate up ancestor levels.
+  By default, parents wait for successful children. For partial-success trees, set `failParentOnFailure`, `removeDependencyOnFailure`, `continueParentOnFailure`, or `ignoreDependencyOnFailure` per child (applies to worker throws and lease-recovery exhaustion and propagates upward).
 </Aside>
 
-## Design tips
-
-Keep node payloads small (store large files in object storage and return references). Unlike `Queue.add()`, duplicate custom IDs in `FlowProducer.add()` throw `Flow job <id> already exists` (and custom IDs cannot contain `:`), so catch conflicts and inspect the existing tree with `getFlow()`.
-
-Need loops, conditional branching, human approval signals, or saga rollbacks? Use the [Workflow Engine](/guide/workflow/).
+Keep node payloads small (store large artifacts in object storage). Unlike `Queue.add()`, duplicate custom IDs in `FlowProducer.add()` throw `Flow job <id> already exists` (and custom IDs cannot contain `:`); catch conflicts and inspect with `getFlow()`. For loops, branching, human approvals, or saga rollbacks, use the [Workflow Engine](/guide/workflow/).
 
 Next: [operate and scale the fleet](/examples/postgres-multibroker/operations/).

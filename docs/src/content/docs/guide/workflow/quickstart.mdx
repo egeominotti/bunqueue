@@ -43,13 +43,13 @@ bun add bunqueue
 
 ## 1. Define the workflow
 
-Each `.step()` declares a name, a handler, and optional retry, timeout, or compensation settings. Every handler's return type flows automatically into `ctx.steps.<name>` for downstream steps with zero manual casts:
+Each `.step()` declares a name, handler, and optional retry, timeout, or `compensate` policy. Return types flow automatically into downstream `ctx.steps.<name>` with no manual casts:
 
 ```typescript
 import { Workflow, Engine, NonRetryableError } from 'bunqueue/workflow';
 import { shutdownManager } from 'bunqueue/client';
 
-// Minimal in-memory stand-ins so you can run this file directly.
+// In-memory stand-ins so this script runs standalone.
 const charges = new Map<string, { transactionId: string }>();
 const payments = {
   async charge(orderId: string, _amount: number, opts: { idempotencyKey?: string }) {
@@ -74,14 +74,10 @@ const mailer = {
 
 const orderFlow = new Workflow<{ orderId: string; amount: number }>('order-pipeline')
   .step('validate', async (ctx) => {
-    // ctx.input is typed as { orderId: string; amount: number }
-    if (ctx.input.amount <= 0) {
-      throw new NonRetryableError('Invalid amount');
-    }
+    if (ctx.input.amount <= 0) throw new NonRetryableError('Invalid amount');
     return { orderId: ctx.input.orderId, validated: true };
   }, { retry: 1 })
   .step('charge', async (ctx) => {
-    // ctx.steps.validate is typed from the previous step's return value
     const txId = await payments.charge(
       ctx.steps.validate.orderId,
       ctx.input.amount,
@@ -94,9 +90,7 @@ const orderFlow = new Workflow<{ orderId: string; amount: number }>('order-pipel
       const charge = ctx.steps.charge
         ?? await payments.findByIdempotencyKey(ctx.forwardIdempotencyKey);
       if (charge) {
-        await payments.refund(charge.transactionId, {
-          idempotencyKey: ctx.idempotencyKey,
-        });
+        await payments.refund(charge.transactionId, { idempotencyKey: ctx.idempotencyKey });
       }
     },
   })
@@ -110,11 +104,11 @@ const orderFlow = new Workflow<{ orderId: string; amount: number }>('order-pipel
   });
 ```
 
-When swapping `payments` and `mailer` for your real SDKs, keep `ctx.idempotencyKey` and `ctx.forwardIdempotencyKey` intact. Every retry and crash-resume presents the exact same key (`<runId>:charge#0:forward`) so external APIs deduplicate replays cleanly.
+Keep `ctx.idempotencyKey` and `ctx.forwardIdempotencyKey` when wiring real SDKs: every retry and crash-resume reuses the exact same key (`<runId>:charge#0:forward`) so providers deduplicate replays.
 
 ## 2. Start the engine and wait for completion
 
-Register all workflow definitions with `autoStart: false`, call `await engine.ready()` and `await engine.recover()`, then launch runs with caller-side `idempotencyKey` deduplication and await settlement with `waitForCompletion()`:
+Start with `autoStart: false` so every workflow registers before jobs are pulled, then call `ready()`, `recover()`, `start()`, and `waitForCompletion()`:
 
 ```typescript
 const engine = new Engine({
@@ -142,14 +136,14 @@ console.log(final.state, final.steps.confirm?.result);
 ```
 
 :::caution[Pass `dataPath` or `postgres` for durability]
-Omitting both `dataPath` and `postgres` creates an in-memory workflow store: any restart discards active runs and `recover()` finds nothing. Always configure `dataPath` (SQLite WAL) or `postgres` (PostgreSQL 17-19) outside throwaway tests.
+Omitting both creates an in-memory store that discards active runs on restart. Always pass `dataPath` (SQLite WAL) or `postgres` (PostgreSQL 17-19) outside tests.
 :::
 
-If you also want live lifecycle events while a run executes, attach `engine.onAny()` before calling `start()` (or `engine.subscribe(run.id, cb)` once the handle returns). Live listeners are non-replaying notifications; `waitForCompletion()` and `getExecutionAsync()` always read durable truth from storage.
+For live notifications, attach `engine.onAny()` before `start()` (or `engine.subscribe(run.id, cb)` after); events do not replay, while `waitForCompletion()` and `getExecutionAsync()` always read durable storage.
 
 ## 3. Break `confirm` on purpose
 
-Throw an error inside `confirm` (`throw new Error('SMTP unavailable')`) and run the script again. The engine persists the failure, walks backward over every compensatable step in reverse start order, invokes `charge`'s `compensate` handler, and resolves `waitForCompletion()` only after rollback finishes:
+Throw `new Error('SMTP unavailable')` inside `confirm` and re-run. The engine persists the failure, unwinds `charge` via its `compensate` handler, and resolves `waitForCompletion()` once rollback finishes:
 
 ```typescript
 const failedExecution = await engine.waitForCompletion(run.id);
@@ -159,7 +153,7 @@ failedExecution.rollbackStatus;                     // 'completed'
 failedExecution.steps.charge?.compensation?.status; // 'compensated'
 ```
 
-Two distinct operational questions stay in two separate fields: **why the workflow failed** (`failureReason`), and **what the rollback did afterward** (`rollbackStatus`). Alerting on `rollbackStatus === 'stuck'` never gets drowned out by normal business failures.
+`failureReason` records **why the run failed**; `rollbackStatus` records **how rollback went**. Alerting on `rollbackStatus === 'stuck'` isolates cleanup failures from normal business errors.
 
 ## 4. Shut down cleanly
 
@@ -168,10 +162,10 @@ await engine.close();
 shutdownManager(); // stops process-wide embedded timers and flushes SQLite WAL
 ```
 
-Without `shutdownManager()`, a short-lived CLI script in embedded mode stays alive because bunqueue's embedded maintenance timers are process-wide. Long-running servers call both inside their `SIGTERM` / `SIGINT` handler.
+In embedded mode, short-lived CLI scripts must call `shutdownManager()` to stop process-wide maintenance timers; long-running servers call both on `SIGTERM`/`SIGINT`.
 
 :::tip[Scaling to multi-pod PostgreSQL 17-19]
-Your `orderFlow` definition does not change when moving from one Bun process to Kubernetes. Swap `dataPath` for `postgres` plus a TCP `connection`, and use the storage-agnostic async methods (`getExecutionAsync`, `listExecutionsAsync`, `getStatsAsync`, `waitForCompletion`, `cancel`). See [Multi-pod PostgreSQL architecture](/guide/workflow/durability/#multi-pod-postgresql-17-19-architecture).
+`orderFlow` stays unchanged on Kubernetes: swap `dataPath` for `postgres` + TCP `connection` and use the storage-agnostic async methods (`getExecutionAsync`, `listExecutionsAsync`, `getStatsAsync`, `waitForCompletion`, `cancel`). See [Multi-pod PostgreSQL architecture](/guide/workflow/durability/#multi-pod-postgresql-17-19-architecture).
 :::
 
 ## Next steps

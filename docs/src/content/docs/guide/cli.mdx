@@ -39,7 +39,7 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 ```bash
 bunqueue start --data-path ./data/queue.db              # Run broker
 bunqueue doctor --deep --token "$BQ_TOKEN"              # Audit broker, storage, and host
-bunqueue top                                            # Open live terminal UI
+bunqueue top                                            # Open live 8-view terminal UI (supports --nodes)
 bunqueue push emails '{"to":"user@example.com"}'        # Enqueue a job
 bunqueue queue list && bunqueue stats --json            # Inspect queues & counts
 bunqueue dlq list emails && bunqueue dlq retry emails   # Triage and replay DLQ
@@ -50,29 +50,26 @@ bunqueue dlq list emails && bunqueue dlq retry emails   # Triage and replay DLQ
 ```bash
 bunqueue start                                           # defaults: TCP 6789, HTTP 6790 (memory)
 bunqueue start --tcp-port 7000 --http-port 7001          # custom ports
-bunqueue start --data-path ./data/production.db \
-  --completed-retention-ms 604800000                     # SQLite + 7-day completed retention
-bunqueue start --auth-tokens secret-token                # token authentication
+bunqueue start --data-path ./data/production.db --completed-retention-ms 604800000  # SQLite + 7d retention
+bunqueue start --auth-tokens secret-token                # token auth
 bunqueue start --tls-cert ./cert.pem --tls-key ./key.pem # native TLS
 bunqueue start -c ./bunqueue.config.ts                   # explicit config file
 ```
 
 | Flag | Short | Default | Env fallback / notes |
 | --- | --- | --- | --- |
-| `--tcp-port <port>` | `-p` | `6789` | `TCP_PORT` (`0` picks a free OS port) |
-| `--http-port <port>` | - | `6790` | `HTTP_PORT` (`0` picks a free OS port) |
+| `--tcp-port <port>` / `--http-port <port>` | `-p` / - | `6789` / `6790` | `TCP_PORT` / `HTTP_PORT` (`0` picks a free OS port) |
 | `--host <host>` | - | `0.0.0.0` | `HOST` |
 | `--data-path <path>` | - | - | `BUNQUEUE_DATA_PATH` (SQLite database path) |
 | `--auth-tokens <list>` | - | - | `AUTH_TOKENS` (comma-separated non-empty tokens) |
-| `--tls-cert <file>` | - | - | `TLS_CERT_FILE` (requires `--tls-key`) |
-| `--tls-key <file>` | - | - | `TLS_KEY_FILE` (requires `--tls-cert`) |
+| `--tls-cert <file>` / `--tls-key <file>` | - | - | `TLS_CERT_FILE` / `TLS_KEY_FILE` (must be set together) |
 | `--config <file>` | `-c` | auto | Path to `bunqueue.config.ts` |
 | `--max-completed-jobs <n>` | - | `50000` | `BUNQUEUE_MAX_COMPLETED_JOBS` (in-memory hot cache only) |
 | `--completed-retention-ms <ms>` | - | disabled | `BUNQUEUE_COMPLETED_RETENTION_MS` (durable SQLite cleanup age) |
 | `--removed-result-retention-ms <ms>` | - | `60000` | `BUNQUEUE_REMOVED_RESULT_RETENTION_MS` (`0` disables) |
 | `--max-removed-results <n>` | - | `1000` | `BUNQUEUE_MAX_REMOVED_RESULTS` (`0` disables) |
 
-Precedence: **CLI flags > `bunqueue.config.ts` > environment variables > defaults**. Invalid values fail fast before ports bind. See [Configuration File](/guide/configuration/).
+Precedence: **CLI flags > `bunqueue.config.ts` > environment variables > defaults**. Invalid values fail fast before ports bind ([Configuration File](/guide/configuration/)).
 
 ## Connect to a running server
 
@@ -81,15 +78,12 @@ export BQ_TOKEN=my-secret-token  # Priority: --token > BQ_TOKEN > BUNQUEUE_TOKEN
 bunqueue stats --host 192.168.1.100 --port 6789 --tls
 ```
 
-### Global client options
-
 | Option | Short | Default | Description |
 | --- | --- | --- | --- |
 | `--host <host>` | `-H` | `localhost` | Server hostname (env: `HOST` > `BUNQUEUE_HOST` > `BQ_HOST`) |
 | `--port <port>` | `-p` | `6789` | TCP port (env: `TCP_PORT` > `BUNQUEUE_TCP_PORT` > `BQ_TCP_PORT`) |
 | `--token <token>` | `-t` | - | Auth token (`pull` and `job wait` use `-t` for `--timeout`, so pass `--token`) |
-| `--tls` | - | `false` | Connect over TLS using system CAs |
-| `--tls-ca <file>` | - | - | Trust custom CA certificate (implies `--tls`) |
+| `--tls` / `--tls-ca <file>` | - | `false` | Native TLS (system CAs, or custom CA file which implies `--tls`) |
 | `--tls-no-verify` | - | `false` | Skip TLS certificate verification (development only) |
 | `--json` | - | `false` | Print raw JSON response for scripting |
 | `--help` / `--version` | `-h` / `-v` | - | Print help or version |
@@ -180,7 +174,7 @@ bunqueue doctor --pg "$DATABASE_URL" --json
 
 ### Live terminal dashboard (`bunqueue top`)
 
-Run `bunqueue top` (or `bunqueue top --demo` without a server) for a real-time 7-view terminal UI with Braille throughput graphs, latency percentiles, instant DLQ error clustering, workflow inspection (`--workflow-db` / `--workflow-pg`), live pause/drain/retry controls, and a `k9s`-style `:` command palette. Use `--once` or `--json` for CI snapshots. See the full [Terminal UI (`bunqueue top`) Guide](/guide/top/) for keybindings and the interactive simulator.
+Run `bunqueue top` (or `bunqueue top --demo` without a server) for a real-time 8-view terminal UI with Braille throughput graphs, latency percentiles, DLQ error clustering, workflow inspection (`--workflow-db` / `--workflow-pg`), live pause/drain/retry controls, multi-node cluster monitoring (`[8] Nodes` via single-VIP PG discovery or direct `--nodes` / `BUNQUEUE_NODES`), and a `k9s`-style `:` command palette. Use `--once` or `--json` for CI snapshots. See the [Terminal UI (`bunqueue top`) Guide](/guide/top/) for keybindings and the interactive simulator.
 
 ## Workers, webhooks, and backups
 

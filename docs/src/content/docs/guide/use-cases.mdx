@@ -16,15 +16,15 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · use-cases</span>
   <h1 class="bq-hero-h1 bq-bench-h1">The use cases teams <em>run.</em></h1>
-  <p class="bq-hero-sub">Six production background job patterns with copy-ready recipes: transactional emails, payment webhooks, media processing, scheduled reports, multi-tenant SaaS fairness, and AI/order pipelines.</p>
+  <p class="bq-hero-sub">Six copy-ready production patterns: transactional emails, payment webhooks, media processing, scheduled reports, multi-tenant fairness, and AI/order pipelines.</p>
 </div>
 
 <TldrCard
   title="How to use these recipes"
   items={[
-    'Every snippet uses TypeScript with embedded: true (Bun) so you can paste and run immediately.',
-    'Running on Node.js, Deno, or separate worker processes? Import from bunqueue-client with embedded: false and use *Async methods.',
-    'Building in Python, Go, or Rust? The same Queue, Worker, Scheduler, and FlowProducer primitives exist in every client (see the SDK Guide).',
+    'Snippets use TypeScript with embedded: true (Bun) so you can paste and run directly.',
+    'On Node.js, Deno, or separate worker processes, import from bunqueue-client with embedded: false and await *Async methods.',
+    'Python, Go, and Rust ship the same Queue, Worker, Scheduler, and FlowProducer primitives (see the SDK Guide).',
   ]}
 />
 
@@ -37,7 +37,7 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
     {
       badge: 'Queue + Retries',
       title: 'Transactional Emails',
-      summary: 'Offload provider latency with exponential backoff, bulk newsletters, and DLQ fallback.',
+      summary: 'Offload provider latency with exponential backoff, bulk sends, and DLQ fallback.',
       bestFor: 'Welcome emails, receipts, digests',
       href: '#transactional-emails',
       cta: 'Jump to recipe',
@@ -46,7 +46,7 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
     {
       badge: 'Progress + Timeout',
       title: 'Media & Video Processing',
-      summary: 'Resize images or transcode video in background slots with live progress updates.',
+      summary: 'Resize images or transcode video in background slots with live progress.',
       bestFor: 'Thumbnails, exports, PDF generation',
       href: '#media-and-video-processing',
       cta: 'Jump to recipe',
@@ -55,7 +55,7 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
     {
       badge: 'Durable + Idempotent',
       title: 'Payment Webhooks & Sagas',
-      summary: 'Immediate disk persistence, deduplication IDs, provider idempotency keys, and manual DLQ.',
+      summary: 'Immediate disk persistence, custom jobId, provider idempotency keys, and manual DLQ.',
       bestFor: 'Charges, billing webhooks, refunds',
       href: '#payment-webhooks-and-sagas',
       cta: 'Jump to recipe',
@@ -82,7 +82,7 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
     {
       badge: 'Flows & Workflows',
       title: 'AI Agent & Order Pipelines',
-      summary: 'Parallel fan-out/fan-in job graphs or multi-step durable workflows with human approval.',
+      summary: 'Fan-out/fan-in job DAGs or multi-step durable workflows with human approval.',
       bestFor: 'Order fulfillment, RAG, agent tool loops',
       href: '#ai-agent-and-order-pipelines',
       cta: 'Jump to recipe',
@@ -93,7 +93,7 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 ## Transactional emails
 
-Move email provider calls out of your HTTP handler. Configure retry defaults on the queue, remove completed jobs to stay lean, and batch newsletters with `addBulk()`:
+Move provider calls out of request handlers, configure queue-wide retry defaults, prune completed jobs, and batch newsletters with `addBulk()`:
 
 ```typescript
 import { Queue, Worker } from 'bunqueue/client';
@@ -103,19 +103,12 @@ const storage = { embedded: true, dataPath: './data/app.db' } as const;
 
 const emails = new Queue<EmailJob>('emails', {
   ...storage,
-  defaultJobOptions: {
-    attempts: 5,            // retry transient 5xx/timeouts up to 5 times
-    backoff: 2000,          // jittered exponential: ~4s, 8s, 16s...
-    removeOnComplete: true, // keep queue footprint small
-  },
+  defaultJobOptions: { attempts: 5, backoff: 2000, removeOnComplete: true }, // jittered ~4s, 8s, 16s...
 });
 
 new Worker<EmailJob>(
   'emails',
-  async (job) => {
-    const res = await sendEmail(job.data);
-    return { messageId: res.messageId };
-  },
+  async (job) => ({ messageId: (await sendEmail(job.data)).messageId }),
   { ...storage, concurrency: 10 }
 );
 
@@ -125,11 +118,11 @@ await emails.addBulk(
 );
 ```
 
-Jobs that exhaust all 5 attempts land in the [Dead Letter Queue](/guide/dlq/) where you can inspect them (`await emails.getDlqAsync()`) and replay after a provider outage (`await emails.retryDlqAsync()`).
+Exhausted jobs land in the [Dead Letter Queue](/guide/dlq/)—inspect with `await emails.getDlqAsync()` and replay after an outage with `await emails.retryDlqAsync()`.
 
 ## Payment webhooks and sagas
 
-Critical money movement and partner webhooks both need at-least-once safety, but opposite DLQ policies: auto-retry partner webhooks hourly, while holding failed payments for human review.
+Both workloads require at-least-once safety but opposite DLQ policies: auto-retry partner webhooks hourly, and hold failed payments for operator review.
 
 <FlowDiagram
   eyebrow="reliability pipeline"
@@ -148,27 +141,23 @@ Critical money movement and partner webhooks both need at-least-once safety, but
 />
 
 ```typescript
-// 1. Payments: durable write + custom jobId + provider idempotencyKey + manual DLQ
+// 1. Payments: durable write + custom jobId + provider idempotencyKey + 30-day manual DLQ
 const payments = new Queue('payments', {
   ...storage,
   defaultJobOptions: { attempts: 3, backoff: 5000, timeout: 60_000 },
 });
-await payments.setDlqConfigAsync({ autoRetry: false, maxAge: 2_592_000_000 }); // hold 30 days
+await payments.setDlqConfigAsync({ autoRetry: false, maxAge: 2_592_000_000 });
 
-new Worker(
-  'payments',
-  async (job) => {
-    const { orderId, amount, idempotencyKey } = job.data;
-    const intent = await stripe.paymentIntents.create(
-      { amount, currency: 'usd', confirm: true },
-      { idempotencyKey } // guards against double-charge on retry/lease recovery
-    );
-    if (intent.status !== 'succeeded') throw new Error(`Payment failed: ${intent.status}`);
-    await recordTransaction(orderId, intent.id);
-    return { paymentIntentId: intent.id };
-  },
-  { ...storage, concurrency: 5 }
-);
+new Worker('payments', async (job) => {
+  const { orderId, amount, idempotencyKey } = job.data;
+  const intent = await stripe.paymentIntents.create(
+    { amount, currency: 'usd', confirm: true },
+    { idempotencyKey } // guards against double-charge on retry/lease recovery
+  );
+  if (intent.status !== 'succeeded') throw new Error(`Payment failed: ${intent.status}`);
+  await recordTransaction(orderId, intent.id);
+  return { paymentIntentId: intent.id };
+}, { ...storage, concurrency: 5 });
 
 await payments.add(
   'charge',
@@ -183,66 +172,58 @@ const webhooks = new Queue('webhooks', {
 });
 await webhooks.setDlqConfigAsync({ autoRetry: true, autoRetryInterval: 3_600_000, maxAutoRetries: 3 });
 
-new Worker(
-  'webhooks',
-  async (job) => {
-    const res = await fetch(job.data.endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Webhook-Event': job.data.event },
-      body: JSON.stringify(job.data.payload),
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return { status: res.status };
-  },
-  { ...storage, concurrency: 20 }
-);
+new Worker('webhooks', async (job) => {
+  const res = await fetch(job.data.endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Webhook-Event': job.data.event },
+    body: JSON.stringify(job.data.payload),
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return { status: res.status };
+}, { ...storage, concurrency: 20 });
 ```
 
-See [Deduplication](/guide/queue/deduplication/) for custom-ID retention limits, and the [Workflow Engine](/guide/workflow/) when a multi-step checkout needs automatic saga rollback on partial failure.
+See [Deduplication](/guide/queue/deduplication/) for custom-ID retention limits, and the [Workflow Engine](/guide/workflow/) when multi-step checkouts need automatic saga rollback.
 
 ## Media and video processing
 
-Offload thumbnail generation or transcoding, stream progress to your UI with `job.updateProgress()`, and honor the worker's second-argument `AbortSignal` so timed-out work stops cooperatively:
+Offload thumbnail or video work, stream progress with `job.updateProgress()`, and honor the second-argument `AbortSignal` so timed-out jobs stop cooperatively:
 
 ```typescript
-const images = new Queue('images', {
-  ...storage,
-  defaultJobOptions: { attempts: 3, timeout: 120_000 },
-});
+const images = new Queue('images', { ...storage, defaultJobOptions: { attempts: 3, timeout: 120_000 } });
 
-new Worker(
-  'images',
-  async (job, signal) => {
-    const { sourceUrl, variants } = job.data;
-    const source = await downloadImage(sourceUrl, { signal });
-    const urls: Record<string, string> = {};
+new Worker('images', async (job, signal) => {
+  const { sourceUrl, variants } = job.data;
+  const source = await downloadImage(sourceUrl, { signal });
+  const urls: Record<string, string> = {};
 
-    for (let i = 0; i < variants.length; i++) {
-      if (signal?.aborted) throw new Error('Timed out');
-      const v = variants[i];
-      await job.updateProgress(Math.round((i / variants.length) * 100), `Rendering ${v.name}`);
-      const out = await sharp(source).resize(v.width, v.height).webp().toBuffer();
-      urls[v.name] = await uploadToCDN(out, `${job.id}/${v.name}.webp`);
-    }
+  for (let i = 0; i < variants.length; i++) {
+    if (signal?.aborted) throw new Error('Timed out');
+    const v = variants[i];
+    await job.updateProgress(Math.round((i / variants.length) * 100), `Rendering ${v.name}`);
+    const out = await sharp(source).resize(v.width, v.height).webp().toBuffer();
+    urls[v.name] = await uploadToCDN(out, `${job.id}/${v.name}.webp`);
+  }
 
-    await job.updateProgress(100, 'Done');
-    return { urls };
-  },
-  { ...storage, concurrency: 4 }
-);
+  await job.updateProgress(100, 'Done');
+  return { urls };
+}, { ...storage, concurrency: 4 });
 ```
 
-For sustained CPU-bound workloads that need separate event loops or hard process boundaries, see [CPU-Intensive Workers](/guide/cpu-intensive-workers/).
+For sustained CPU-bound workloads that need isolated event loops or process boundaries, see [CPU-Intensive Workers](/guide/cpu-intensive-workers/).
 
 ## Scheduled reports and cleanup
 
-Register persisted cron schedules and fixed intervals with `upsertJobScheduler()`. Schedules survive restarts in SQLite and coordinate automatically across brokers in PostgreSQL mode:
+Register persisted cron schedules and intervals with `upsertJobScheduler()`. Schedules survive SQLite restarts and coordinate automatically across PostgreSQL brokers:
 
 ```typescript
 const scheduled = new Queue('scheduled', storage);
-
-await scheduled.upsertJobScheduler('daily-cleanup', { pattern: '0 3 * * *' }, { data: { task: 'cleanup' } });
+await scheduled.upsertJobScheduler(
+  'daily-cleanup',
+  { pattern: '0 3 * * *' },
+  { data: { task: 'cleanup' } }
+);
 await scheduled.upsertJobScheduler('health-check', { every: 300_000 }, { data: { task: 'health' } });
 
 new Worker(
@@ -256,38 +237,29 @@ See [Cron & Schedulers](/guide/cron/) for timezones, 6-field schedules, and insp
 
 ## Multi-tenant SaaS fairness
 
-When one enterprise tenant drops 50,000 export jobs, FIFO queues make small tenants wait behind the spike. Tag each job with a `group` so workers serve tenants round-robin with per-group concurrency and rate limits:
+Tag jobs with a `group` so one tenant's 50,000-job spike never starves other tenants; workers serve groups round-robin with per-group concurrency and rate limits:
 
 ```typescript
 import { QueuePro, WorkerPro } from 'bunqueue/client';
 
 const syncQueue = new QueuePro('tenant-sync', storage);
+await syncQueue.add('sync-crm', { cursor: 0 }, { group: { id: tenantId, maxSize: 500 } });
 
-await syncQueue.add(
-  'sync-crm',
-  { cursor: 0 },
-  { group: { id: tenantId, maxSize: 500 } }
-);
-
-new WorkerPro(
-  'tenant-sync',
-  async (job) => syncTenantCrm(job.data),
-  {
-    ...storage,
-    concurrency: 20,
-    group: {
-      concurrency: 2,                         // max 2 active jobs per tenant
-      limit: { max: 30, duration: 60_000 },   // max 30 jobs/min per tenant
-    },
-  }
-);
+new WorkerPro('tenant-sync', async (job) => syncTenantCrm(job.data), {
+  ...storage,
+  concurrency: 20,
+  group: {
+    concurrency: 2,                       // max 2 active jobs per tenant
+    limit: { max: 30, duration: 60_000 }, // max 30 jobs/min per tenant
+  },
+});
 ```
 
-See [Job Groups](/guide/queue/groups/) and [Rate Limiting](/guide/rate-limiting/) for priority lanes, group pause/resume, and manual cooldowns.
+See [Job Groups](/guide/queue/groups/) and [Rate Limiting](/guide/rate-limiting/) for priority lanes, group pause/resume, and cooldowns.
 
 ## AI agent and order pipelines
 
-When work has explicit fan-out and fan-in dependencies (run checks in parallel, then combine their outputs), use `FlowProducer`:
+Use `FlowProducer` for fan-out/fan-in job graphs where parallel children complete before the parent runs:
 
 ```typescript
 import { FlowProducer, Worker } from 'bunqueue/client';
@@ -296,14 +268,11 @@ type OrderData = { orderId: string };
 const flow = new FlowProducer(storage);
 
 new Worker<OrderData>('checks', async (job) => ({ check: job.name, ok: true }), storage);
-new Worker<OrderData>(
-  'orders',
-  async (job) => {
-    const checks = await job.getChildrenValues();
-    return { orderId: job.data.orderId, shipped: true, checks };
-  },
-  storage
-);
+new Worker<OrderData>('orders', async (job) => ({
+  orderId: job.data.orderId,
+  shipped: true,
+  checks: await job.getChildrenValues(),
+}), storage);
 
 const root = await flow.add<OrderData>({
   name: 'fulfill-order',
@@ -314,11 +283,10 @@ const root = await flow.add<OrderData>({
     { name: 'check-payment', queueName: 'checks', data: { orderId: 'ORD-123' } },
   ],
 });
-
 const result = await root.job.waitUntilFinished(null, 10_000);
 ```
 
-Need conditional branching, LLM tool loops, rollback compensation, or `waitFor()` human approval? Step up to the [Workflow Engine](/guide/workflow/) or connect agents directly through the [MCP Server](/guide/mcp/). See [Flow Producer](/guide/flow/) for failure policies and `addBulkThen()`.
+Need conditional branching, LLM tool loops, saga rollback, or `waitFor()` approvals? Use the [Workflow Engine](/guide/workflow/) or connect agents via the [MCP Server](/guide/mcp/). See [Flow Producer](/guide/flow/) for failure policies and `addBulkThen()`.
 
 ## Job options cheat sheet
 
@@ -336,7 +304,7 @@ Need conditional branching, LLM tool loops, rollback compensation, or `waitFor()
 ## Production guardrails
 
 - **Persist explicitly:** embedded mode without `dataPath` is in-memory only.
-- **Let retryable errors throw:** catching an error and returning normally marks the job completed.
+- **Let retryable errors throw:** catching an error and returning marks the job completed.
 - **Keep payloads lean:** store blobs in object storage and pass URLs or IDs in `job.data`.
 - **Drain on shutdown:** call `await worker.close()` on `SIGTERM`/`SIGINT` so active jobs finish cleanly.
-- **Using another language?** Every pattern above maps directly to the [Python, Go, and Rust SDKs](/guide/sdks/).
+- **Other languages:** every pattern maps directly to the [Python, Go, and Rust SDKs](/guide/sdks/).

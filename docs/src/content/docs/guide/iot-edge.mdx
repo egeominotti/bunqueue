@@ -8,21 +8,20 @@ head:
       content: https://bunqueue.dev/og/guide/iot-edge.png
 ---
 
-import { Aside } from '@astrojs/starlight/components';
 import TldrCard from '@components/diagrams/TldrCard.astro';
 import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · iot &amp; edge</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Queue at the edge, drain to the <em>center.</em></h1>
-  <p class="bq-hero-sub">Bridge MQTT sensor traffic into a single-file embedded SQLite queue on your gateway, survive intermittent uplinks, and drain reliably to a central server over TLS.</p>
+  <p class="bq-hero-sub">Bridge MQTT sensor traffic into a single-file embedded SQLite spool on your gateway, survive intermittent uplinks, and drain to a central server over TLS.</p>
 </div>
 
 <TldrCard
   items={[
-    'Keep Mosquitto/EMQX for device MQTT connections and bridge topics into an embedded bunqueue SQLite spool on ARM64/x64 gateways.',
-    'Use queue.forward() to drain buffered jobs to a central bunqueue server over native TLS with automatic retry and local DLQ protection.',
-    'Pass durable: true on alarms or readings that cannot tolerate losing SQLite buffered writes on sudden power loss.',
+    'Keep Mosquitto/EMQX for device MQTT connections and bridge topics into an embedded SQLite spool on ARM64/x64 gateways.',
+    'Use queue.forward() to drain buffered jobs to a central server over native TLS with automatic retry and local DLQ.',
+    'Pass durable: true on alarms or readings that cannot lose SQLite buffered writes on sudden power loss.',
     'Embedded SQLite spooling requires Bun; queue.forward() also supports TCP-to-TCP forwarding in bunqueue-client on Node.js and Deno.',
   ]}
 />
@@ -36,56 +35,38 @@ import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
   caption="<strong>Survives offline links:</strong> when the WAN drops, readings stay persisted in the gateway SQLite WAL file and drain automatically once connectivity recovers."
 />
 
-- **When the uplink is healthy:** `queue.forward()` drains buffered jobs over native TLS (`:6789`) to your central bunqueue server with deterministic IDs (`fwd:<queue>:<id>`) and preserved priority.
-- **When the uplink is down:** readings stay on local disk, retry with backoff, and park in the local DLQ until replayed with `local.retryDlq()` once the connection returns.
-
-## Is it the right fit?
+- **Uplink healthy:** `queue.forward()` drains jobs over native TLS (`:6789`) with deterministic IDs (`fwd:<queue>:<id>`) and preserved priority.
+- **Uplink down:** readings remain on local disk, retry with backoff, and park in the local DLQ until replayed via `local.retryDlq()`.
 
 | Scenario | Fit |
 | --- | --- |
-| Edge gateway (Raspberry Pi 4/5, Jetson, ARM64/x64 mini-PC) | Yes: embedded SQLite spool plus store-and-forward |
-| Backend telemetry ingestion (absorb bursts, retry, DLQ) | Yes |
-| Offline-first buffering over flaky cellular/satellite links | Yes: WAL-backed local durability |
+| Edge gateway (Raspberry Pi 4/5, Jetson, ARM64/x64 mini-PC) | Yes: embedded SQLite spool + store-and-forward |
+| Backend telemetry ingestion & flaky cellular/satellite buffering | Yes: WAL-backed local durability, retry, DLQ |
 | Replacing an MQTT broker | No: keep Mosquitto/EMQX and bridge into bunqueue |
-| Running directly on microcontrollers (ESP32, 32-bit ARM) | No: Bun requires 64-bit ARM64/x64; publish MQTT to the gateway |
+| Microcontrollers (ESP32, 32-bit ARM) | No: Bun requires 64-bit ARM64/x64; publish MQTT to the gateway |
 
 ## Bridge MQTT into embedded bunqueue
 
-A runnable example lives in [`examples/mqtt-bridge/`](https://github.com/egeominotti/bunqueue/tree/main/examples/mqtt-bridge):
+Full runnable example in [`examples/mqtt-bridge/`](https://github.com/egeominotti/bunqueue/tree/main/examples/mqtt-bridge):
 
 ```typescript
 import mqtt from 'mqtt';
 import { Queue, Worker } from 'bunqueue/client';
 
-const queue = new Queue('telemetry', {
-  embedded: true,
-  dataPath: './edge-queue.db',
-});
-
+const queue = new Queue('telemetry', { embedded: true, dataPath: './edge-queue.db' });
 const client = mqtt.connect('mqtt://localhost:1883');
 client.on('connect', () => client.subscribe('sensors/#'));
-
 client.on('message', (topic, payload) => {
-  void queue.add(
-    'reading',
-    { topic, payload: JSON.parse(payload.toString()), receivedAt: Date.now() },
-    { attempts: 5 }
-  );
+  void queue.add('reading', { topic, payload: JSON.parse(payload.toString()), receivedAt: Date.now() }, { attempts: 5 });
 });
 
-const worker = new Worker(
-  'telemetry',
-  async (job) => {
-    // Write locally to TSDB, evaluate local alerts, or forward upstream
-    return { processed: true };
-  },
-  { embedded: true, dataPath: './edge-queue.db', concurrency: 10 }
-);
+const worker = new Worker('telemetry', async (job) => {
+  // Write locally to TSDB, evaluate local alerts, or forward upstream
+  return { processed: true };
+}, { embedded: true, dataPath: './edge-queue.db', concurrency: 10 });
 ```
 
 ## Forward to a central server over TLS
-
-Drain the gateway spool to a central broker whenever the uplink is up:
 
 ```typescript
 const local = new Queue('telemetry', {
@@ -99,47 +80,32 @@ const forwarder = local.forward({
   queue: 'telemetry-ingest', // optional remote queue name
   concurrency: 4,
 });
-
 forwarder.on('forwarded', ({ id, remoteId }) => console.log(`${id} -> ${remoteId}`));
-forwarder.on('error', (err) => console.error('uplink:', err.message));
+forwarder.on('error', (err) => console.error('uplink:', err.message)); // observability only
 ```
 
 Start the central server with [Native TLS](/guide/tls/) and auth:
 
 ```bash
-bunqueue start \
-  --tls-cert /etc/bunqueue/cert.pem \
-  --tls-key /etc/bunqueue/key.pem \
-  --auth-tokens "$TOKEN" \
-  --data-path /var/lib/bunqueue/queue.db
+bunqueue start --tls-cert /etc/bunqueue/cert.pem --tls-key /etc/bunqueue/key.pem \
+  --auth-tokens "$TOKEN" --data-path /var/lib/bunqueue/queue.db
 ```
 
-### Forwarding guarantees
+- **Offline resilience:** failed pushes retry locally with backoff and move to the local DLQ once attempts exhaust; call `local.retryDlq()` after an extended outage. `forwarder.on('error')` is observability only—retry and DLQ handling are automatic.
+- **Live deduplication:** deterministic remote IDs (`fwd:<localQueue>:<localJobId>`) prevent duplicates while the remote job is active; once it completes or enters DLQ, the ID is released, so keep central handlers idempotent.
+- **Durability per alarm:** pass `durable: true` on alarms or in forward options to commit immediately to SQLite (PostgreSQL brokers are already transactional).
 
-- **Offline resilience:** Failed pushes retry locally with backoff and move to the local DLQ once attempts exhaust; call `local.retryDlq()` after an extended outage resolves.
-- **Live deduplication:** Forwarded jobs carry a deterministic remote ID (`fwd:<localQueue>:<localJobId>`), preventing duplicate enqueue while the remote generation is still active. Once the remote job completes or enters DLQ, the ID is released, so keep central handlers idempotent for end-to-end at-least-once safety.
-- **Durability per alarm:** Pass `durable: true` on alarms or in forward options to commit immediately to SQLite (PostgreSQL brokers are already transactional).
-
-## Downsampling on the gateway
+## Downsampling and gateway disk tips
 
 Aggregate sensor windows locally before shipping upstream to save cellular bandwidth:
 
 ```typescript
-await local.upsertJobScheduler(
-  'aggregate-5m',
-  { every: 5 * 60 * 1000 },
-  { name: 'aggregate', data: { window: '5m' } }
-);
+await local.upsertJobScheduler('aggregate-5m', { every: 5 * 60 * 1000 }, { name: 'aggregate', data: { window: '5m' } });
 ```
 
-## Hardware and disk tips
-
-- **Bound disk growth on SD cards / eMMC:** Use `removeOnComplete: true`, DLQ `maxAge`/`maxEntries`, and periodic `queue.clean(graceMs, limit)`.
-- **One process per embedded SQLite file:** Run bridge, worker, and forwarder inside one Bun process on the gateway (or run a local `bunqueue start` server if multiple gateway processes share the spool).
-- **`forwarder.on('error')` is observability only:** Retry and local DLQ handling run automatically without custom error recovery code.
+- **Bound SD card / eMMC growth:** use `removeOnComplete: true`, DLQ `maxAge`/`maxEntries`, and periodic `queue.clean(graceMs, limit)`.
+- **One process per embedded SQLite file:** run bridge, worker, and forwarder inside one Bun process (or run a local `bunqueue start` server if multiple gateway processes share the spool).
 
 ## See also
 
-- [Native TLS](/guide/tls/): private CA setup and `SIGHUP` certificate reload
-- [Storage Backends](/guide/databases/): SQLite WAL sidecars and retention
-- [Dead Letter Queue](/guide/dlq/): replaying jobs after long outages
+[Native TLS](/guide/tls/) · [Storage Backends](/guide/databases/) · [Dead Letter Queue](/guide/dlq/)

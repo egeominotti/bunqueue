@@ -87,7 +87,7 @@ How to read these docs:
 - [Environment Variables](https://bunqueue.dev/guide/env-vars/): Grouped reference for ports, storage, auth, TLS, S3, monitoring, and MCP
 - [Security](https://bunqueue.dev/security/): Listener trust boundaries, token auth, abuse limits, and vulnerability reporting
 - [Native TLS](https://bunqueue.dev/guide/tls/): Native TCP and HTTP TLS termination and zero-downtime SIGHUP certificate reload
-- [Terminal UI (bunqueue top)](https://bunqueue.dev/guide/top/): Zero-dependency live terminal dashboard with Braille charts, DLQ triage, `[7] Workflows` inspection/signals, and `--demo`/`--json`
+- [Terminal UI (bunqueue top)](https://bunqueue.dev/guide/top/): Zero-dependency 8-view live terminal dashboard with Braille charts, DLQ triage, `[7] Workflows` inspection/signals, `[8] Nodes` multi-node cluster support (`--nodes`, `BUNQUEUE_NODES`, single-VIP PG discovery), and `--demo`/`--json`
 - [Web Dashboard](https://bunqueue.dev/guide/dashboard/): Open-source browser console for jobs, DLQ, cron, workers, workflows, and server control
 - [Monitoring & Telemetry](https://bunqueue.dev/guide/monitoring/): Prometheus metrics, histograms, `/stats` EMA rates, Grafana alerts, health probes, and structured logs
 - [Webhooks](https://bunqueue.dev/guide/webhooks/): HMAC-SHA256 signed HTTP callbacks and retry backoff

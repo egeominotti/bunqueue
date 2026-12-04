@@ -36,168 +36,87 @@ Part of the [TCP protocol reference](/api/tcp/). Worker heartbeats ([`Heartbeat`
 
 ### RegisterWorker
 
-Register a worker for monitoring. Registrations bind to the TCP connection and auto-unregister on socket close.
+Register a worker for monitoring; binds to the TCP socket and auto-unregisters on disconnect.
 
-```json
+```jsonc
 {
-  "cmd": "RegisterWorker",
-  "name": "email-worker-1",
-  "queues": ["emails"],
-  "concurrency": 10,
-  "workerId": "worker-stable-1",
-  "hostname": "app-01",
-  "pid": 12345,
-  "startedAt": 1710000000000
+  "cmd": "RegisterWorker", "name": "email-worker-1", "queues": ["emails"], "concurrency": 10,
+  "workerId": "worker-stable-1", "hostname": "app-01", "pid": 12345, "startedAt": 1710000000000
 }
-```
-
-```json
-{
-  "ok": true,
-  "data": {
-    "workerId": "worker-stable-1",
-    "name": "email-worker-1",
-    "queues": ["emails"],
-    "concurrency": 10,
-    "hostname": "app-01",
-    "pid": 12345,
-    "status": "active",
-    "registeredAt": 1710000000000,
-    "lastSeen": 1710000000000,
-    "activeJobs": 0,
-    "processedJobs": 0,
-    "failedJobs": 0,
-    "currentJob": null
-  }
-}
+// -> {
+//   "ok": true,
+//   "data": {
+//     "workerId": "worker-stable-1", "name": "email-worker-1", "queues": ["emails"], "concurrency": 10,
+//     "hostname": "app-01", "pid": 12345, "status": "active", "registeredAt": 1710000000000,
+//     "lastSeen": 1710000000000, "activeJobs": 0, "processedJobs": 0, "failedJobs": 0, "currentJob": null
+//   }
+// }
 ```
 
 ### UnregisterWorker
 
 Explicitly remove a registered worker.
 
-```json
+```jsonc
 { "cmd": "UnregisterWorker", "workerId": "worker-stable-1" }
-```
-
-```json
-{ "ok": true, "data": { "removed": true } }
+// -> { "ok": true, "data": { "removed": true } }
 ```
 
 ### ListWorkers
 
-List all registered workers (`status` is `"stale"` after `WORKER_TIMEOUT_MS`, default 30s without a heartbeat).
+List all registered workers (`status` becomes `"stale"` after `WORKER_TIMEOUT_MS`, default 30s without a heartbeat).
 
-```json
+```jsonc
 { "cmd": "ListWorkers" }
-```
-
-```json
-{
-  "ok": true,
-  "data": {
-    "workers": [
-      {
-        "id": "worker-stable-1",
-        "name": "email-worker-1",
-        "queues": ["emails"],
-        "concurrency": 10,
-        "hostname": "app-01",
-        "pid": 12345,
-        "status": "active",
-        "registeredAt": 1710000000000,
-        "lastSeen": 1710000010000,
-        "activeJobs": 2,
-        "processedJobs": 410,
-        "failedJobs": 1,
-        "currentJob": "019ce9d7-...",
-        "uptime": 10000
-      }
-    ],
-    "stats": { "total": 1, "active": 1 }
-  }
-}
+// -> {
+//   "ok": true,
+//   "data": {
+//     "workers": [{ "id": "worker-stable-1", "name": "email-worker-1", "queues": ["emails"], "concurrency": 10, "hostname": "app-01", "pid": 12345, "status": "active", "registeredAt": 1710000000000, "lastSeen": 1710000010000, "activeJobs": 2, "processedJobs": 410, "failedJobs": 1, "currentJob": "019ce9d7-...", "uptime": 10000 }],
+//     "stats": { "total": 1, "active": 1 }
+//   }
+// }
 ```
 
 ## Webhook Commands
 
 ### AddWebhook
 
-Register an HTTP callback for job events (`job.pushed`, `job.started`, `job.completed`, `job.failed`, `job.progress`). Registration blocks literal localhost, private IPs, and cloud metadata addresses; pair with network egress controls since DNS and redirects are not re-validated at delivery time.
+Register an HTTP callback for job events (`job.pushed`, `job.started`, `job.completed`, `job.failed`, `job.progress`). Blocks literal localhost, private IPs, and cloud metadata addresses at registration; pair with network egress controls since DNS and redirects are not re-validated at delivery.
 
-```json
-{
-  "cmd": "AddWebhook",
-  "url": "https://example.com/hooks/bunqueue",
-  "events": ["job.completed", "job.failed"],
-  "queue": "emails",
-  "secret": "whsec_abc123"
-}
-```
-
-```json
-{
-  "ok": true,
-  "data": {
-    "webhookId": "019ce9d7-7a10-7000-8000-4f2a9b1c3d5e",
-    "url": "https://example.com/hooks/bunqueue",
-    "events": ["job.completed", "job.failed"],
-    "queue": "emails",
-    "createdAt": 1710000000000
-  }
-}
+```jsonc
+{ "cmd": "AddWebhook", "url": "https://example.com/hooks/bunqueue", "events": ["job.completed", "job.failed"], "queue": "emails", "secret": "whsec_abc123" }
+// -> { "ok": true, "data": { "webhookId": "019ce9d7-7a10-7000-8000-4f2a9b1c3d5e", "url": "https://example.com/hooks/bunqueue", "events": ["job.completed", "job.failed"], "queue": "emails", "createdAt": 1710000000000 } }
 ```
 
 ### RemoveWebhook
 
-Delete a registered webhook.
+Delete a registered webhook (note the field name is `webhookId`).
 
-```json
+```jsonc
 { "cmd": "RemoveWebhook", "webhookId": "019ce9d7-7a10-7000-8000-4f2a9b1c3d5e" }
-```
-
-```json
-{ "ok": true, "data": { "removed": true } }
+// -> { "ok": true, "data": { "removed": true } }
 ```
 
 ### ListWebhooks
 
-List all registered webhooks with delivery statistics and `enabled` state.
+List all registered webhooks with delivery stats and `enabled` state.
 
-```json
+```jsonc
 { "cmd": "ListWebhooks" }
-```
-
-```json
-{
-  "ok": true,
-  "data": {
-    "webhooks": [
-      {
-        "id": "019ce9d7-7a10-7000-8000-4f2a9b1c3d5e",
-        "url": "https://example.com/hooks/bunqueue",
-        "events": ["job.completed", "job.failed"],
-        "queue": "emails",
-        "createdAt": 1710000000000,
-        "lastTriggered": null,
-        "successCount": 14,
-        "failureCount": 0,
-        "enabled": true
-      }
-    ],
-    "stats": { "total": 1, "enabled": 1 }
-  }
-}
+// -> {
+//   "ok": true,
+//   "data": {
+//     "webhooks": [{ "id": "019ce9d7-7a10-7000-8000-4f2a9b1c3d5e", "url": "https://example.com/hooks/bunqueue", "events": ["job.completed", "job.failed"], "queue": "emails", "createdAt": 1710000000000, "lastTriggered": null, "successCount": 14, "failureCount": 0, "enabled": true }],
+//     "stats": { "total": 1, "enabled": 1 }
+//   }
+// }
 ```
 
 ### SetWebhookEnabled
 
-Enable or disable a webhook without deleting its configuration. Returns `{ "ok": false, "error": "Webhook not found" }` if unknown.
+Toggle deliveries without deleting webhook config (field name is `id`; returns `{ "ok": false, "error": "Webhook not found" }` if unknown).
 
-```json
+```jsonc
 { "cmd": "SetWebhookEnabled", "id": "019ce9d7-7a10-7000-8000-4f2a9b1c3d5e", "enabled": false }
-```
-
-```json
-{ "ok": true }
+// -> { "ok": true }
 ```

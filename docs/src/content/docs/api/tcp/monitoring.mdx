@@ -18,7 +18,7 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <DocIsoDiagram id="api/tcp/monitoring" />
 
-Part of the [TCP protocol reference](/api/tcp/), which describes the framing, authentication, pipelining, and response envelope shared by every command on this page.
+Part of the [TCP protocol reference](/api/tcp/) (shared framing, auth, pipelining, and response envelope).
 
 ## Command Quick Reference
 
@@ -35,7 +35,7 @@ Part of the [TCP protocol reference](/api/tcp/), which describes the framing, au
 | [`Heartbeat`](#heartbeat) | `id`, `activeJobs?`, `processed?`, `failed?` | `{ "ok": true, "data": { "ok": true } }` | Worker liveness + counter update |
 | [`JobHeartbeat`](#jobheartbeat) | `id`, `token?`, `duration?` | `{ "ok": true, "data": { "ok": true } }` | Prevent stall + optional lock renewal |
 | [`JobHeartbeatB`](#jobheartbeatb) | `ids[]`, `tokens?[]` | `{ "ok": true, "data": { "ok": true, "count": N } }` | Batch active-job heartbeat |
-| [`DashboardOverview`](#dashboardoverview) | none | `{ "ok": true, "data": { ... } }` | Full broker snapshot (uncapped workers/crons) |
+| [`DashboardOverview`](#dashboardoverview) | none | `{ "ok": true, "data": { ..., "cluster"?: ... } }` | Full broker snapshot (uncapped workers/crons; optional `cluster` in PostgreSQL mode) |
 | [`DashboardQueues`](#dashboardqueues) | none | `{ "ok": true, "data": { "queues": [...], "timestamp": N } }` | Unpaginated queues with `prioritized` count |
 | [`DashboardQueue`](#dashboardqueue) | `queue`, `includeJobs?`, `jobsLimit?` | `{ "ok": true, "data": { ... } }` | Single queue detail (`jobsLimit`: default 10, max 50) |
 
@@ -45,198 +45,117 @@ Part of the [TCP protocol reference](/api/tcp/), which describes the framing, au
 
 Connection liveness check.
 
-```json
+```jsonc
 { "cmd": "Ping" }
-```
-
-```json
-{ "ok": true, "data": { "pong": true, "time": 1710000000000 } }
+// -> { "ok": true, "data": { "pong": true, "time": 1710000000000 } }
 ```
 
 ### Hello
 
 Negotiate protocol version and capabilities (see [Protocol Negotiation](/api/tcp/#protocol-negotiation-hello)).
 
-```json
+```jsonc
 { "cmd": "Hello", "protocolVersion": 3, "capabilities": ["pipelining", "separate-job-name"] }
-```
-
-```json
-{
-  "ok": true,
-  "protocolVersion": 3,
-  "capabilities": ["pipelining", "separate-job-name"],
-  "server": "bunqueue",
-  "version": "x.y.z"
-}
+// -> { "ok": true, "protocolVersion": 3, "capabilities": ["pipelining", "separate-job-name"], "server": "bunqueue", "version": "x.y.z" }
 ```
 
 ### Stats
 
-Read high-level broker counters, uptime (ms), and per-second rates.
+High-level broker counters, uptime (ms), and per-second rates.
 
-```json
+```jsonc
 { "cmd": "Stats" }
-```
-
-```json
-{
-  "ok": true,
-  "stats": {
-    "waiting": 150,
-    "active": 12,
-    "delayed": 30,
-    "dlq": 3,
-    "completed": 50000,
-    "failed": 200,
-    "uptime": 86400000,
-    "pushPerSec": 120,
-    "pullPerSec": 118
-  }
-}
+// -> { "ok": true, "stats": { "waiting": 150, "active": 12, "delayed": 30, "dlq": 3, "completed": 50000, "failed": 200, "uptime": 86400000, "pushPerSec": 120, "pullPerSec": 118 } }
 ```
 
 ### Metrics
 
-Without `queue`, returns broker-wide totals (`sqliteSizeMb` and `activeConnections` are retained as `0` for wire compatibility; `memoryUsageMb` reports JS heap usage):
+Without `queue`, returns broker-wide totals (`sqliteSizeMb` and `activeConnections` stay `0` for wire compatibility; `memoryUsageMb` is JS heap). With `queue` and `type` (`"completed"` or `"failed"`), returns durable one-minute buckets (newest first):
 
-```json
+```jsonc
 { "cmd": "Metrics" }
-```
+// -> { "ok": true, "metrics": { "totalPushed": 100000, "totalPulled": 99500, "totalCompleted": 98000, "totalFailed": 200, "avgLatencyMs": 0.4, "avgProcessingMs": 12.8, "memoryUsageMb": 45.2, "sqliteSizeMb": 0, "activeConnections": 0 } }
 
-```json
-{
-  "ok": true,
-  "metrics": {
-    "totalPushed": 100000,
-    "totalPulled": 99500,
-    "totalCompleted": 98000,
-    "totalFailed": 200,
-    "avgLatencyMs": 0.4,
-    "avgProcessingMs": 12.8,
-    "memoryUsageMb": 45.2,
-    "sqliteSizeMb": 0,
-    "activeConnections": 0
-  }
-}
-```
-
-With `queue` and `type` (`"completed"` or `"failed"`), returns durable one-minute buckets (newest first):
-
-```json
 { "cmd": "Metrics", "queue": "emails", "type": "completed", "start": 0, "end": -1 }
-```
-
-```json
-{
-  "ok": true,
-  "data": {
-    "meta": { "count": 60, "prevTS": 1710000000000, "prevCount": 14 },
-    "data": [12, 18, 15],
-    "count": 60
-  }
-}
+// -> { "ok": true, "data": { "meta": { "count": 60, "prevTS": 1710000000000, "prevCount": 14 }, "data": [12, 18, 15], "count": 60 } }
 ```
 
 ### TrimEvents
 
-Keep only the newest `maxLength` lifecycle events in a queue's event journal and return the exact count removed.
+Keep only the newest `maxLength` lifecycle events in a queue's event journal and return `removed`.
 
-```json
+```jsonc
 { "cmd": "TrimEvents", "queue": "emails", "maxLength": 1000 }
-```
-
-```json
-{ "ok": true, "data": { "removed": 240 } }
+// -> { "ok": true, "data": { "removed": 240 } }
 ```
 
 ### Prometheus
 
-Return metrics in Prometheus text exposition format.
+Prometheus text exposition metrics.
 
-```json
+```jsonc
 { "cmd": "Prometheus" }
-```
-
-```json
-{ "ok": true, "data": { "metrics": "# HELP bunqueue_jobs_waiting ..." } }
+// -> { "ok": true, "data": { "metrics": "# HELP bunqueue_jobs_waiting ..." } }
 ```
 
 ### StorageStatus
 
-Read storage health (`diskFull`, `error`, `since`).
+Storage health (`diskFull`, `error`, `since`).
 
-```json
+```jsonc
 { "cmd": "StorageStatus" }
-```
-
-```json
-{ "ok": true, "data": { "diskFull": false, "error": null, "since": null } }
+// -> { "ok": true, "data": { "diskFull": false, "error": null, "since": null } }
 ```
 
 ### CompactMemory
 
 Trigger internal memory compaction across shards and caches.
 
-```json
+```jsonc
 { "cmd": "CompactMemory" }
-```
-
-```json
-{ "ok": true }
+// -> { "ok": true }
 ```
 
 ### Heartbeat
 
 Refresh a registered worker's `lastSeen` timestamp and optional counters.
 
-```json
+```jsonc
 { "cmd": "Heartbeat", "id": "w-1", "activeJobs": 3, "processed": 1500, "failed": 12 }
-```
-
-```json
-{ "ok": true, "data": { "ok": true } }
+// -> { "ok": true, "data": { "ok": true } }
 ```
 
 ### JobHeartbeat
 
-Reset stall detection on an active job and optionally renew its lock (`token`). A non-zero `duration` must be a finite number (`0` leaves lock TTL unchanged).
+Reset stall detection on an active job and optionally renew its lock (`token`). Non-zero `duration` must be finite (`0` leaves lock TTL unchanged).
 
-```json
+```jsonc
 { "cmd": "JobHeartbeat", "id": "019ce9d7-...", "token": "tok-1", "duration": 30000 }
-```
-
-```json
-{ "ok": true, "data": { "ok": true } }
+// -> { "ok": true, "data": { "ok": true } }
 ```
 
 ### JobHeartbeatB
 
 Batch heartbeat for multiple active jobs (positional `tokens` optional).
 
-```json
+```jsonc
 { "cmd": "JobHeartbeatB", "ids": ["id-1", "id-2"], "tokens": ["tok-1", "tok-2"] }
-```
-
-```json
-{ "ok": true, "data": { "ok": true, "count": 2 } }
+// -> { "ok": true, "data": { "ok": true, "count": 2 } }
 ```
 
 ## Dashboard Commands
 
 Aggregated read-only snapshots wrapped under `data`. Compared with HTTP `/dashboard` routes:
 
-- `DashboardOverview` returns `crons` as a bare array and `workers.list` uncapped (no `truncated` flag).
+- `DashboardOverview` returns `crons` as a bare array, `workers.list` uncapped (no `truncated` flag), and optional `cluster` in PostgreSQL mode.
 - `DashboardQueues` returns all queues unpaginated and includes `prioritized`.
 - `DashboardQueue` supports `jobsLimit` (default `10`, max `50`) when `includeJobs: true`.
 
 ### DashboardOverview
 
-```json
+```jsonc
 { "cmd": "DashboardOverview" }
-```
-
-```json
+// ->
 {
   "ok": true,
   "data": {
@@ -248,44 +167,50 @@ Aggregated read-only snapshots wrapped under `data`. Compared with HTTP `/dashbo
     "workers": { "total": 1, "active": 1, "list": [] },
     "crons": [],
     "storage": { "diskFull": false, "error": null, "since": null },
+    "cluster": {
+      "mode": "postgres",
+      "namespace": "default",
+      "brokerId": "pod-alpha",
+      "staleThresholdMs": 30000,
+      "nodes": [
+        {
+          "brokerId": "pod-alpha",
+          "startedAt": 1705315200000,
+          "heartbeatAt": 1705318795000,
+          "uptimeMs": 3595000,
+          "heartbeatAgeMs": 5000,
+          "status": "online",
+          "activeLeases": 4,
+          "workers": 2,
+          "isSelf": true
+        }
+      ]
+    },
     "timestamp": 1710000000000
   }
 }
 ```
+
+`data.cluster` is included only in PostgreSQL mode (omitted in SQLite and memory modes):
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `mode` | `"postgres"` | Multi-broker backend mode |
+| `namespace` | `string` | Shared PostgreSQL namespace |
+| `brokerId` | `string` | Answering broker's ID |
+| `staleThresholdMs` | `number` | Heartbeat staleness cutoff (`max(leaseDurationMs, heartbeatIntervalMs * 3)`) |
+| `nodes` | `array` | Brokers ordered by `brokerId`: `{ brokerId, startedAt, heartbeatAt, uptimeMs, heartbeatAgeMs, status, activeLeases, workers, isSelf }` (`status`: `"online" \| "stale"`) |
 
 ### DashboardQueues
 
-```json
+```jsonc
 { "cmd": "DashboardQueues" }
-```
-
-```json
-{
-  "ok": true,
-  "data": {
-    "queues": [{ "name": "emails", "waiting": 10, "prioritized": 2, "delayed": 1, "active": 2, "dlq": 0, "paused": false }],
-    "timestamp": 1710000000000
-  }
-}
+// -> { "ok": true, "data": { "queues": [{ "name": "emails", "waiting": 10, "prioritized": 2, "delayed": 1, "active": 2, "dlq": 0, "paused": false }], "timestamp": 1710000000000 } }
 ```
 
 ### DashboardQueue
 
-```json
+```jsonc
 { "cmd": "DashboardQueue", "queue": "emails", "includeJobs": true, "jobsLimit": 20 }
-```
-
-```json
-{
-  "ok": true,
-  "data": {
-    "name": "emails",
-    "counts": {},
-    "paused": false,
-    "priorityCounts": {},
-    "dlqPreview": [],
-    "jobs": {},
-    "timestamp": 1710000000000
-  }
-}
+// -> { "ok": true, "data": { "name": "emails", "counts": {}, "paused": false, "priorityCounts": {}, "dlqPreview": [], "jobs": {}, "timestamp": 1710000000000 } }
 ```

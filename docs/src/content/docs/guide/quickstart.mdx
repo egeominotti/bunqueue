@@ -19,7 +19,7 @@ import { BUN_CLI_SERVER, SERVER_HEALTH_CHECK, dockerRunCommand } from '../../../
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · quickstart</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Working queue in <em>a minute.</em></h1>
-  <p class="bq-hero-sub">Copy, run, and process your first job in under 60 seconds. Run embedded inside Bun with no server, or launch the standalone server and connect from Node.js, Deno, Python, Go, or Rust.</p>
+  <p class="bq-hero-sub">Process your first job in under 60 seconds: embedded inside Bun with no server, or via a standalone server from Node.js, Deno, Python, Go, or Rust.</p>
 </div>
 
 <TldrCard
@@ -35,7 +35,7 @@ import { BUN_CLI_SERVER, SERVER_HEALTH_CHECK, dockerRunCommand } from '../../../
 
 ## Option A: Embedded in Bun (no server, 10 seconds)
 
-Run the queue inside your Bun process with zero external services.
+Run queue and worker inside one Bun process with zero external services.
 
 **1. Install `bunqueue`:**
 
@@ -48,23 +48,22 @@ Run the queue inside your Bun process with zero external services.
 <FirstJobCode runtime="embedded" part="run" />
 
 :::caution[Match the mode on Queue and Worker]
-Pass `{ embedded: true }` to **both** `Queue` and `Worker`. If one omits it, that instance tries to connect to a TCP server and fails with `Command timeout`.
+Pass `{ embedded: true }` to **both** `Queue` and `Worker`. If either omits it, that instance tries to reach a TCP server and fails with `Command timeout`.
 :::
 
 ## Option B: Server + Client SDK (any language, 60 seconds)
 
-Run the server once, then connect producers and workers from any supported runtime.
+Start one broker, then connect producers and workers from any supported runtime.
 
-**1. Start the server** with the standalone binary (no Bun or Docker needed), Docker, or Bun CLI:
+**1. Start the server** (standalone binary needs no Bun or Docker):
 
 <Tabs syncKey="server-install">
 <TabItem label="Standalone binary">
 
 ```bash
-# macOS & Linux
+# macOS & Linux (Windows PowerShell: irm https://bunqueue.dev/install.ps1 | iex)
 curl -fsSL https://bunqueue.dev/install.sh | sh
 bunqueue start --host 127.0.0.1 --data-path ./bunqueue.db
-# Windows PowerShell: irm https://bunqueue.dev/install.ps1 | iex
 ```
 
 </TabItem>
@@ -80,7 +79,7 @@ bunqueue start --host 127.0.0.1 --data-path ./bunqueue.db
 </TabItem>
 </Tabs>
 
-Check that the server is ready (or run `bunqueue doctor --deep` for a full TCP + SQLite check):
+Verify readiness (or run `bunqueue doctor --deep` for a full TCP + SQLite check):
 
 <Code code={SERVER_HEALTH_CHECK} lang="bash" />
 
@@ -100,7 +99,7 @@ Check that the server is ready (or run `bunqueue doctor --deep` for a full TCP +
 <FirstJobCode runtime="node" part="files" />
 <FirstJobCode runtime="node" part="run" />
 
-Using Deno? Install with `deno add npm:bunqueue-client` and run with `deno run --allow-net --allow-env --allow-read --allow-sys jobs.mjs`.
+Using Deno? Run `deno add npm:bunqueue-client` and `deno run --allow-net --allow-env --allow-read --allow-sys jobs.mjs`.
 
 </TabItem>
 <TabItem label="Python">
@@ -128,17 +127,17 @@ Using Deno? Install with `deno add npm:bunqueue-client` and run with `deno run -
 
 ## Expected output
 
-Both options print the processed job and keep waiting for more work (press <kbd>Ctrl</kbd>+<kbd>C</kbd> to stop):
+Both options process the job and stay running for new work (press <kbd>Ctrl</kbd>+<kbd>C</kbd> to exit):
 
 ```text
 Processing: hello@example.com
 ```
 
-Open `bunqueue top` in another terminal to watch live throughput, queues, DLQ clusters, and workflows in real time.
+Run `bunqueue top` in another terminal to watch live throughput, queues, DLQ clusters, workflows, and cluster nodes.
 
 ## Turn on persistence
 
-Without a data path, jobs stay in memory and vanish on restart. Pass `dataPath` in embedded mode (every embedded `Queue` and `Worker` in a process shares one SQLite file):
+Without a data path, jobs live in memory and clear on restart. In embedded mode, pass one shared `dataPath` to every `Queue` and `Worker` in the process:
 
 ```typescript
 const storage = { embedded: true, dataPath: './data/bunqueue.db' } as const;
@@ -146,7 +145,8 @@ const queue = new Queue('emails', storage);
 const worker = new Worker('emails', handler, storage);
 ```
 
-In server mode, configure persistence once on the broker (`bunqueue start --data-path ./data/bunqueue.db`, or `BUNQUEUE_POSTGRES_URL` for [PostgreSQL 17-19 multi-broker](/guide/databases/)); clients need no change. On shutdown, call `await worker.close()` (plus `shutdownManager()` in embedded Bun mode) so in-flight jobs finish and SQLite flushes cleanly.
+- **Server mode:** set storage once on the broker (`bunqueue start --data-path ./data/bunqueue.db`, or `BUNQUEUE_POSTGRES_URL` for [PostgreSQL 17-19 multi-broker](/guide/databases/)); clients need no change.
+- **Clean shutdown:** call `await worker.close()` (plus `shutdownManager()` in embedded Bun mode) so in-flight jobs finish and SQLite flushes cleanly.
 
 <GuideEpisode number={1} />
 
@@ -159,7 +159,7 @@ In server mode, configure persistence once on the broker (`bunqueue start --data
       badge: 'Core',
       title: 'Queues, Workers & Retries',
       summary: 'Priorities, delays, backoff, deduplication, job groups, and stall recovery.',
-      bestFor: 'Building reliable background workers',
+      bestFor: 'Reliable background workers',
       href: '/guide/queue/',
       cta: 'Explore Queue & Worker',
       tone: 'pink',
@@ -167,7 +167,7 @@ In server mode, configure persistence once on the broker (`bunqueue start --data
     {
       badge: 'Orchestration',
       title: 'Flows & Workflow Engine',
-      summary: 'Parent-child job graphs, branching steps, saga rollback, and human approvals.',
+      summary: 'Parent-child DAGs, branching steps, saga rollback, and human approvals.',
       bestFor: 'Multi-step business processes',
       href: '/guide/workflow/',
       cta: 'Explore Workflows',
@@ -176,7 +176,7 @@ In server mode, configure persistence once on the broker (`bunqueue start --data
     {
       badge: 'AI Agents',
       title: 'MCP Server (79 primary MCP tools)',
-      summary: 'Connect Claude, Cursor, or Windsurf to enqueue jobs, manage crons, and inspect queues.',
+      summary: 'Connect Claude, Cursor, or Windsurf to enqueue jobs, crons, and queue ops.',
       bestFor: 'Agent-driven scheduling and ops',
       href: '/guide/mcp/',
       cta: 'Configure MCP',
@@ -185,7 +185,7 @@ In server mode, configure persistence once on the broker (`bunqueue start --data
     {
       badge: 'Observability',
       title: 'Terminal UI (bunqueue top)',
-      summary: 'Live terminal dashboard for throughput, queues, workers, and DLQ inspection.',
+      summary: 'Live terminal dashboard for throughput, queues, workers, DLQ, and cluster nodes.',
       bestFor: 'Local dev and SSH debugging',
       href: '/guide/top/',
       cta: 'Launch bunqueue top',
@@ -194,7 +194,7 @@ In server mode, configure persistence once on the broker (`bunqueue start --data
     {
       badge: 'Low boilerplate',
       title: 'Simple Mode',
-      summary: 'Combine Queue + Worker in one object with routes, middleware, and circuit breakers.',
+      summary: 'Queue + Worker in one object with routes, middleware, and circuit breakers.',
       bestFor: 'Single-process TypeScript or Python apps',
       href: '/guide/simple-mode/',
       cta: 'Try Simple Mode',
@@ -204,7 +204,7 @@ In server mode, configure persistence once on the broker (`bunqueue start --data
       badge: 'Production',
       title: 'Deployment & Scaling',
       summary: 'Docker, systemd, native TLS, S3 backups, and PostgreSQL 17-19 multi-broker clusters.',
-      bestFor: 'Shipping bunqueue to production',
+      bestFor: 'Shipping to production',
       href: '/guide/deployment/',
       cta: 'Deploy to production',
       tone: 'neutral',

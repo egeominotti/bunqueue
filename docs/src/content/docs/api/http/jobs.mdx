@@ -7,7 +7,7 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <DocIsoDiagram id="api/http/jobs" />
 
-All 30 job lifecycle endpoints under `/queues/:queue/jobs*` and `/jobs/*`. See the [HTTP API Overview](/api/http/) for authentication, response envelopes, validation rules, and rate limiting.
+All 30 job endpoints under `/queues/:queue/jobs*` and `/jobs/*`. See [HTTP API Overview](/api/http/) for auth, envelopes, validation, and rate limits.
 
 ## Enqueue & Dequeue
 
@@ -44,7 +44,7 @@ All request body fields are optional:
 | `dependsOn` | `string[]` | `[]` | Prerequisite job IDs; enters `waiting-children` until all complete. |
 | `repeat` | `object` | - | `{ every, limit }` or `{ pattern, tz?, startDate?, endDate?, immediately? }`. |
 
-Unknown keys on this single-push route are ignored. To pass extended TCP [`PUSH`](/api/tcp/jobs/#push) fields (`stallTimeout`, `timestamp`, `keepLogs`, `stackTraceLimit`, `sizeLimit`, `dedup`, `debounceId`/`debounceTtl`, `groupMaxSize`, `parentId`, or flow failure policies), use [Push Jobs in Bulk](#push-jobs-in-bulk).
+Unknown keys are ignored. For extended TCP [`PUSH`](/api/tcp/jobs/#push) fields (`stallTimeout`, `timestamp`, `keepLogs`, `stackTraceLimit`, `sizeLimit`, `dedup`, `debounceId`/`debounceTtl`, `groupMaxSize`, `parentId`, or flow failure policies), use [Push Jobs in Bulk](#push-jobs-in-bulk).
 
 **Response (`200`):** `{ "ok": true, "id": "019ce9d7-6983-7000-946f-48737be2b0f9" }` (UUID v7).
 
@@ -58,7 +58,7 @@ curl -X POST http://localhost:6790/queues/emails/jobs/bulk \
   -d '{"jobs": [{"data": {"to": "a@test.com"}, "priority": 5}, {"data": {"to": "b@test.com"}, "delay": 60000}]}'
 ```
 
-Each entry forwards the full job option set (`customId` instead of `jobId`, and `maxAttempts` instead of `attempts`). `dependsOn` may reference another entry's `customId` in the same batch in any order. Validation is all-or-nothing (`jobs[i]: ...`). PostgreSQL batches are transactional; on memory/SQLite, a post-validation runtime error (such as a full group) can keep the accepted prefix.
+Forwards the full job option set (`customId` instead of `jobId`, `maxAttempts` instead of `attempts`). `dependsOn` may reference another item's `customId` in the same batch in any order. Validation is all-or-nothing (`jobs[i]: ...`). PostgreSQL batches are transactional; on memory/SQLite, a post-validation error (e.g., full group) can keep the accepted prefix.
 
 **Response (`200`):** `{ "ok": true, "ids": ["id-1", "id-2"] }`
 
@@ -70,9 +70,9 @@ Each entry forwards the full job option set (`customId` instead of `jobId`, and 
 curl "http://localhost:6790/queues/emails/jobs?timeout=5000"
 ```
 
-- `timeout`: Long-poll wait in ms (`0` to `60000`, default `0`), parsed with `parseInt`. Invalid values return `200` with `"ok": false`.
-- **Response (`200`):** `{ "ok": true, "job": { "id": "...", "queue": "emails", "data": {}, "priority": 10, "createdAt": 1700000000000, "runAt": 1700000000000, "attempts": 0, "maxAttempts": 3, "backoff": 1000, "progress": 0, "tags": [], "lifo": false, "removeOnComplete": false, "removeOnFail": false } }` or `{ "ok": true, "job": null }`.
-- Paused or rate-limited queues return `null`. HTTP pulls are stateless (stall detection recovers unacknowledged jobs) and honor paused groups and manual group rate limits, while worker `group.concurrency` / `group.limit` options require TCP `PULL`/`PULLB`.
+- `timeout`: Long-poll wait in ms (`0..60000`, default `0`, `parseInt`); invalid values return `200` with `"ok": false`.
+- **Response (`200`):** `{ "ok": true, "job": { "id", "queue", "data", "priority", "createdAt", "runAt", "attempts", "maxAttempts", "backoff", "progress", "tags", "lifo", "removeOnComplete", "removeOnFail", ... } }` or `{ "ok": true, "job": null }`.
+- Paused or rate-limited queues return `null`. HTTP pulls are stateless (stall detection recovers unacked jobs) and honor paused groups and manual group rate limits; worker `group.concurrency`/`group.limit` require TCP `PULL`/`PULLB`.
 
 ### Pull Jobs in Batch
 
@@ -122,11 +122,11 @@ curl -X POST http://localhost:6790/jobs/019ce9d7-.../ack \
   -d '{"result": {"sent": true}, "token": "lock-token"}'
 ```
 
-Both `result` (stored in the 10,000-entry LRU cache) and `token` (for locked pulls) are optional.
+Optional `result` (cached in 10,000-entry LRU) and `token` (for locked pulls).
 
-- **Response (`200`):** `{ "ok": true }`, or `{ "ok": true, "data": { "applied": false, "reason": "already-finalized" } }` if the lease generation already timed out or was finalized.
+- **Response (`200`):** `{ "ok": true }`, or `{ "ok": true, "data": { "applied": false, "reason": "already-finalized" } }` when the lease generation already timed out or finalized.
 - **Error (`400`):** `{ "ok": false, "error": "Job not found or not in processing state: <id>" }`.
-- Side effects: frees the active slot, updates completion counters, broadcasts `job:completed` and coalesced `queue:counts`, resolves dependent jobs (`dependsOn`), and removes the job if `removeOnComplete` is `true`.
+- Frees the active slot, updates counters, broadcasts `job:completed` and coalesced `queue:counts`, resolves `dependsOn` dependents, and deletes the job if `removeOnComplete: true`.
 
 ### Acknowledge Jobs in Batch
 
@@ -138,7 +138,7 @@ curl -X POST http://localhost:6790/jobs/ack-batch \
   -d '{"ids": ["id-1", "id-2"], "results": [{"a": 1}, null], "tokens": ["tok-1", "tok-2"]}'
 ```
 
-`ids` is required; `results` and `tokens` are optional positional arrays. Returns `{ "ok": true }`, or `{ "ok": true, "data": { "ignoredIds": [...], "ignoredIndices": [...] } }` when any lease generation was already finalized.
+`ids` is required; positional `results` and `tokens` are optional. Returns `{ "ok": true }`, or `{ "ok": true, "data": { "ignoredIds": [...], "ignoredIndices": [...] } }` if any lease generation was already finalized.
 
 ### Fail a Job
 
@@ -208,14 +208,13 @@ curl -X POST http://localhost:6790/jobs/019ce9d7-.../wait \
 
 ### Job Logs
 
-Stored in an LRU cache (max 100 entries per job, 10,000 jobs total).
+Stored in an LRU cache (100 entries/job, 10,000 jobs max):
 
-- **Add log:** `POST /jobs/:id/logs` with `{ "message": "Connecting...", "level": "info" }` (`level`: `info` default, `warn`, or `error`).
-- **Get logs:** `GET /jobs/:id/logs` -> `{ "ok": true, "data": { "logs": [{ "timestamp": 1700000001000, "level": "info", "message": "..." }], "count": 1 } }`.
-- **Clear logs:** `DELETE /jobs/:id/logs` -> `{ "ok": true }`.
+- `POST /jobs/:id/logs`: `{ "message": "...", "level"?: "info" | "warn" | "error" }` (default `"info"`).
+- `GET /jobs/:id/logs`: `{ "ok": true, "data": { "logs": [{ "timestamp", "level", "message" }], "count": 1 } }`.
+- `DELETE /jobs/:id/logs`: `{ "ok": true }`.
 
 ```bash
 curl -X POST http://localhost:6790/jobs/019ce9d7-.../logs \
-  -H "Content-Type: application/json" \
-  -d '{"message": "SMTP connected", "level": "info"}'
+  -H "Content-Type: application/json" -d '{"message": "SMTP connected", "level": "info"}'
 ```

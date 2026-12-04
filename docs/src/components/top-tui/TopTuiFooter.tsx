@@ -67,6 +67,14 @@ function actionsForState(state: TopState): readonly ActionSpec[] {
       { label: 's Send Signal', key: { name: 'char', char: 's' } },
     ];
   }
+  if (state.view === 'nodes') {
+    return [
+      { label: 'Enter Focus Node', key: { name: 'enter' } },
+      { label: 'a All Nodes', key: { name: 'char', char: 'a' } },
+      { label: '[ Prev', key: { name: 'char', char: '[' } },
+      { label: '] Next', key: { name: 'char', char: ']' } },
+    ];
+  }
   if (state.view === 'activity') {
     return [{ label: 'M Compact Memory', key: { name: 'char', char: 'M' } }];
   }
@@ -133,7 +141,7 @@ export function TopTuiFooter({
             value={promptValue}
             placeholder={
               state.inputPrompt?.kind === 'command'
-                ? 'theme tokyo | wf | dlq | pause billing-webhooks | compact'
+                ? 'theme tokyo | nodes | node bq-eu-2 | wf | dlq | pause billing-webhooks | compact'
                 : state.inputPrompt?.kind === 'signal-workflow'
                   ? 'payment.approved={"approvedBy":"ops"}'
                   : state.inputPrompt?.kind === 'push-job'

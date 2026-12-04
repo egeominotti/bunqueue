@@ -15,15 +15,15 @@ import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">server · tls</span>
   <h1 class="bq-hero-h1 bq-bench-h1">TLS without the <em>reverse proxy.</em></h1>
-  <p class="bq-hero-sub">Point bunqueue at one PEM certificate and private key to encrypt both TCP (:6789) and HTTP/WebSocket/SSE (:6790) traffic natively.</p>
+  <p class="bq-hero-sub">Provide one PEM certificate and private key to encrypt both TCP (<code>:6789</code>) and HTTP/WebSocket/SSE (<code>:6790</code>) natively.</p>
 </div>
 
 <TldrCard
   items={[
     'One PEM certificate and key pair encrypts both TCP (:6789) and HTTP/WebSocket/SSE (:6790).',
     'Missing files or setting only one of cert/key fails startup immediately (never silently falls back to plaintext).',
-    'Send SIGHUP after replacing certificate files on disk to reload TLS without dropping active connections.',
-    'Combine TLS with AUTH_TOKENS: TLS encrypts transport while tokens authenticate clients.',
+    'Send SIGHUP after atomically replacing certificate files on disk to reload TLS without dropping active connections.',
+    'Pair TLS with AUTH_TOKENS: TLS encrypts transport while tokens authenticate clients.',
   ]}
 />
 
@@ -37,39 +37,23 @@ import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 ## Enable TLS on the server
 
 ```bash
-# CLI flags
-bunqueue start --tls-cert ./cert.pem --tls-key ./key.pem
-
-# Environment variables
-TLS_CERT_FILE=./cert.pem TLS_KEY_FILE=./key.pem bunqueue start
+bunqueue start --tls-cert ./cert.pem --tls-key ./key.pem        # CLI flags
+TLS_CERT_FILE=./cert.pem TLS_KEY_FILE=./key.pem bunqueue start  # environment variables
 ```
 
-Or in `bunqueue.config.ts`:
-
-```typescript
-import { defineConfig } from 'bunqueue';
-
-export default defineConfig({
-  server: { tlsCertFile: './cert.pem', tlsKeyFile: './key.pem' },
-});
-```
-
-A TLS-enabled broker rejects plaintext TCP clients immediately at handshake. HTTP endpoints switch to `https://` and `wss://`.
+Or in `bunqueue.config.ts`: `defineConfig({ server: { tlsCertFile: './cert.pem', tlsKeyFile: './key.pem' } })`. Once enabled, plaintext TCP clients are rejected at handshake and HTTP endpoints switch to `https://` and `wss://`.
 
 ## Connect a client
 
-Every official SDK verifies certificates against system CAs by default. Workers accept the same TLS options as queues.
+All SDKs verify certificates against system CAs by default; workers accept the same TLS options as queues.
 
 <Tabs syncKey="lang">
 <TabItem label="TypeScript (Bun / Node / Deno)">
-
 ```typescript
 import { Queue } from 'bunqueue/client'; // or 'bunqueue-client' on Node.js / Deno
 
 // System CAs (Let's Encrypt, public PKI)
-const queue = new Queue('jobs', {
-  connection: { host: 'queue.example.com', port: 6789, tls: true },
-});
+const queue = new Queue('jobs', { connection: { host: 'queue.example.com', port: 6789, tls: true } });
 
 // Private CA (file path or inline PEM string/Buffer) + optional mTLS and SNI
 const privateQueue = new Queue('jobs', {
@@ -89,10 +73,8 @@ const devQueue = new Queue('jobs', {
   connection: { host: 'localhost', port: 6789, tls: { rejectUnauthorized: false } },
 });
 ```
-
 </TabItem>
 <TabItem label="Python">
-
 ```python
 from bunqueue import Queue
 
@@ -100,10 +82,8 @@ queue = Queue("jobs", host="queue.example.com", port=6789, tls=True)
 private_queue = Queue("jobs", host="10.0.0.5", port=6789, tls={"ca_file": "./ca.pem"})
 dev_queue = Queue("jobs", host="localhost", port=6789, tls={"verify": False})
 ```
-
 </TabItem>
 <TabItem label="Go">
-
 ```go
 queue := bunqueue.NewQueue("jobs", bunqueue.Options{
     Host: "queue.example.com", Port: 6789, TLS: &bunqueue.TLSOptions{},
@@ -112,25 +92,21 @@ privateQueue := bunqueue.NewQueue("jobs", bunqueue.Options{
     Host: "10.0.0.5", Port: 6789, TLS: &bunqueue.TLSOptions{CAFile: "./ca.pem"},
 })
 ```
-
 </TabItem>
 <TabItem label="Rust">
-
 ```rust
-// Rust (always verifies; trust self-signed certs via ca_file)
+// Rust always verifies; trust self-signed certs via ca_file
 let queue = Queue::new("jobs", ConnectionOptions {
     host: "10.0.0.5".into(),
     tls: Some(TlsOptions { ca_file: Some("./ca.pem".into()) }),
     ..Default::default()
 });
 ```
-
 </TabItem>
 </Tabs>
 
-From the CLI:
-
 ```bash
+# CLI equivalents
 bunqueue stats --host queue.example.com --tls      # system CAs
 bunqueue stats --tls-ca ./ca.pem                   # private CA
 bunqueue stats --tls-no-verify                     # dev only
@@ -141,51 +117,44 @@ bunqueue stats --tls-no-verify                     # dev only
 ```bash
 openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
   -keyout key.pem -out cert.pem \
-  -subj "/CN=localhost" \
-  -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"
+  -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"
 ```
 
-Pass `cert.pem` to clients as `caFile` (`ca_file` / `CAFile`) so full verification stays enabled without an insecure opt-out.
+Pass `cert.pem` to clients as `caFile` (`ca_file` / `CAFile`) to keep full certificate verification enabled.
 
 ## Renewing certificates
 
-Replace both PEM files atomically at the paths passed at startup, then send `SIGHUP` (for example from certbot's `--deploy-hook` or a cert-manager sidecar):
+Replace both PEM files atomically at the startup paths, then send `SIGHUP` (e.g. from certbot `--deploy-hook` or a cert-manager sidecar):
 
 ```bash
-# 1. Atomically replace both files first
+# 1. Atomically replace both files
 cp renewed/fullchain.pem /etc/bunqueue/cert.pem.new && mv /etc/bunqueue/cert.pem.new /etc/bunqueue/cert.pem
 cp renewed/privkey.pem /etc/bunqueue/key.pem.new && mv /etc/bunqueue/key.pem.new /etc/bunqueue/key.pem
 
-# 2. Trigger zero-downtime reload
+# 2. Reload without dropping connections
 kill -HUP <pid>                                   # bare process
 systemctl kill -s HUP --kill-whom=main bunqueue   # systemd
 ```
 
-How `SIGHUP` behaves when TLS is active:
-
-- New TCP, HTTPS, WebSocket, and SSE handshakes immediately serve the renewed certificate; existing connections and running jobs stay open undisturbed.
-- Successful reloads log the new certificate's `subject`, `notAfter`, and `fingerprint256`.
-- A missing, unreadable, or mismatched cert/key pair is rejected cleanly; the broker logs `TLS reload failed; still serving the previous certificate` and keeps serving the old certificate.
-- Changing the file **paths** still requires a restart. Without TLS enabled, bunqueue does not trap `SIGHUP` (use `SIGTERM` or `SIGINT` to stop the server).
+- **Zero downtime:** new TCP, HTTPS, WebSocket, and SSE handshakes immediately serve the renewed cert; existing connections and running jobs stay undisturbed.
+- **Audit logging:** successful reloads log `subject`, `notAfter`, and `fingerprint256`.
+- **Fail-safe rollback:** missing, unreadable, or mismatched files are rejected—the broker logs `TLS reload failed; still serving the previous certificate` and keeps the active cert.
+- **Limits:** changing file **paths** requires a restart; without TLS enabled, bunqueue does not trap `SIGHUP` (use `SIGTERM` or `SIGINT` to stop).
 
 ### Reloading in Docker
 
-Because the official image declares no stop signal, `docker kill -s HUP` marks the container as manually stopped and disables `--restart` policies on future crashes. Keep your restart policy intact in one of two ways:
-
-1. **Set `--stop-signal SIGTERM`** (works on all variants including `distroless`):
+Because the official image declares no stop signal, `docker kill -s HUP` marks the container as manually stopped and disables `--restart` policies on future crashes. Keep restarts intact using either approach:
 
 ```bash
+# Option 1 (all variants including distroless): declare --stop-signal SIGTERM
 docker run --stop-signal SIGTERM --restart unless-stopped ...
-# Now `docker kill -s HUP <container>` reloads TLS without disabling restarts
-```
+docker kill -s HUP <container>
 
-2. **Signal from inside the container** (non-distroless images):
-
-```bash
+# Option 2 (non-distroless images): signal PID 1 from inside the container
 docker exec <container> kill -HUP 1          # Alpine
 docker exec <container> sh -c 'kill -HUP 1'  # Debian / slim
 ```
 
 <Aside type="note" title="Private CA renewals">
-  If clients pin a self-signed certificate directly as `caFile`, distribute the renewed cert before reloading, or issue server certificates from a long-lived private CA that clients trust once.
+  If clients pin a self-signed certificate as `caFile`, distribute the renewed cert before reloading—or issue server certs from a long-lived private CA that clients trust once.
 </Aside>

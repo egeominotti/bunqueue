@@ -14,27 +14,27 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">architecture · verification</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Queue invariants under <em>SIGKILL.</em></h1>
-  <p class="bq-hero-sub">Six <code>fast-check</code> stateful command models drive the real MessagePack TCP broker, SQLite WAL storage, and hard process kills, comparing every transition against an in-memory oracle and shrinking failures to minimal replays.</p>
+  <p class="bq-hero-sub">Six <code>fast-check</code> state-machine models drive the real TCP broker, SQLite WAL storage, and <code>SIGKILL</code> crashes against an in-memory oracle, shrinking failures to minimal replays.</p>
 </div>
 
 <TldrCard
   title="Verification at a glance"
   items={[
-    'Run locally: bun run test:model (also executed inside the isolated bun run test:sandbox gate).',
-    '6 stateful models: core broker + terminal/cross-queue campaigns, Workflow Engine, FlowProducer graphs, S3 backup/restore, worker monitoring, and enterprise telemetry.',
+    'Run locally: bun run test:model (also runs inside bun run test:sandbox).',
+    '6 models: core broker (+ terminal/cross-queue), Workflow Engine, FlowProducer graphs, S3 backup/restore, worker monitoring, enterprise telemetry.',
     '71 production invariants across 19 categories enforced by executable assertions.',
-    'Every confirmed engine bug is locked in permanently as a deterministic test/repro-model-*.test.ts regression.',
+    'Every confirmed bug becomes a permanent deterministic test/repro-model-*.test.ts regression.',
   ]}
 />
 
 ## The State-Machine Oracle Loop
 
-Queue defects rarely occur in isolated unit calls; they emerge across sequences like `push -> pull -> update -> fail -> retry -> SIGKILL -> recover`.
+Queue defects emerge across sequences like `push -> pull -> update -> fail -> retry -> SIGKILL -> recover`, rarely in isolated unit calls:
 
 <DocIsoDiagram id="architecture/model-based-testing" />
 
-- **Crash injection (`SIGKILL`):** spawns a fresh broker on the same SQLite DB and verifies crash idempotence against the in-memory oracle.
-- **Automatic shrinking:** any assertion mismatch shrinks to the minimal history and prints a deterministic replay seed saved as `test/repro-model-*.test.ts`.
+- **Crash injection (`SIGKILL`):** restarts a fresh broker on the same SQLite DB and checks crash idempotence against the oracle.
+- **Automatic shrinking:** reduces mismatches to a minimal history and prints a deterministic replay seed saved as `test/repro-model-*.test.ts`.
 
 ## Campaign Coverage (6 Models, 71 Invariants)
 
@@ -47,7 +47,7 @@ Queue defects rarely occur in isolated unit calls; they emerge across sequences 
 | **Worker Monitoring** | 500 histories (up to 80 actions) | Register, heartbeat, active/complete/fail/unregister parity with Prometheus gauges |
 | **Enterprise Telemetry** | 500 backup histories + 1,000 queue-selection cases | Attempt conservation (`attempts == ok + fail + active`), cardinality caps |
 
-Specialist suites cover domains needing custom clocks or fault injection (cron grammar, worker timeout fencing, MessagePack roundtrips, SQLite migrations, CLI argv properties) so all **71 invariants across 19 categories** map to concrete assertions.
+Specialist suites cover custom clocks and fault injection (cron grammar, worker timeout fencing, MessagePack roundtrips, SQLite migrations, CLI argv) so all **71 invariants across 19 categories** map to assertions.
 
 ## Core Safety Invariants
 
@@ -64,15 +64,11 @@ Specialist suites cover domains needing custom clocks or fault injection (cron g
 ## Replaying & Scaling a Campaign
 
 ```bash
-BUNQUEUE_MODEL_RUNS=500 \
-BUNQUEUE_MODEL_COMMANDS=150 \
-BUNQUEUE_MODEL_SIZE=medium \
-BUNQUEUE_MODEL_SEED=424242 \
-BUNQUEUE_MODEL_STATS=1 \
-bun run test:model
+BUNQUEUE_MODEL_RUNS=500 BUNQUEUE_MODEL_COMMANDS=150 BUNQUEUE_MODEL_SIZE=medium \
+  BUNQUEUE_MODEL_SEED=424242 BUNQUEUE_MODEL_STATS=1 bun run test:model
 ```
 
-Note that `BUNQUEUE_MODEL_COMMANDS` is an upper bound; set `BUNQUEUE_MODEL_SIZE` (`medium` or `max`) for deeper histories, and replay counterexamples with the printed seed, `BUNQUEUE_MODEL_PATH`, and size.
+`BUNQUEUE_MODEL_COMMANDS` is an upper bound; set `BUNQUEUE_MODEL_SIZE` (`medium` or `max`) for deeper histories, and replay counterexamples using the printed seed, `BUNQUEUE_MODEL_PATH`, and size.
 
 ## Representative Defects Caught by the Model
 

@@ -14,7 +14,7 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">examples · production operations</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Scale the fleet without <em>breaking its invariants.</em></h1>
-  <p class="bq-hero-sub">Client code stays identical. Reliable multi-broker operations come from stable broker identities, bounded PostgreSQL pools, readiness-gated routing, and clean rollouts.</p>
+  <p class="bq-hero-sub">Client code stays identical. Reliable multi-broker fleets come from unique broker IDs, bounded PostgreSQL pools, readiness-gated routing, and clean rollouts.</p>
 </div>
 
 <DocIsoDiagram id="examples/postgres-multibroker/operations" />
@@ -23,49 +23,43 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 | Invariant | Required configuration |
 | --- | --- |
-| Storage driver | `BUNQUEUE_STORAGE_DRIVER=postgres` |
-| PostgreSQL URL | Same primary database or HA endpoint |
-| Namespace | Same `BUNQUEUE_POSTGRES_NAMESPACE` for brokers sharing queues |
-| Broker ID | Unique, stable `BUNQUEUE_BROKER_ID` per active process (e.g., Pod name) |
+| Storage driver & URL | `BUNQUEUE_STORAGE_DRIVER=postgres` + same primary DB or HA endpoint |
+| Namespace | Same `BUNQUEUE_POSTGRES_NAMESPACE` across brokers sharing queues |
+| Broker ID | Unique, stable `BUNQUEUE_BROKER_ID` per active process (e.g., Pod name; never `--scale` a hardcoded ID) |
 | Version | Identical bunqueue binary version across the entire active fleet |
-| SQLite path | Unset or explicitly empty (`DATA_PATH=''`) |
-| Clock | PostgreSQL database time is authoritative for leases |
-
-Never run `docker compose up --scale broker=N` on a service with a hardcoded `BUNQUEUE_BROKER_ID`. Declare explicit instances locally or inject a unique orchestrator identity in Kubernetes/ECS.
+| SQLite path & clock | Unset / empty (`DATA_PATH=''`); PostgreSQL DB time governs leases |
 
 ## Connection budget and traffic routing
 
-Each broker defaults to a pool of 4 PostgreSQL connections:
+Each broker defaults to 4 pooled SQL connections plus 1 `LISTEN` channel:
 
 ```text
-required connections = (broker replicas * pool size) + migrations/admin + monitoring/failover headroom
+required connections = (broker replicas * (pool size + 1)) + migrations/admin + monitoring/failover headroom
 ```
 
-Ten brokers at pool size 4 use 40 queue connections before operational headroom. Larger pools do not always increase throughput and can add lock contention and WAL pressure; tune against real payloads and latency.
-
-Place one TCP service or L4 load balancer in front of the fleet and route only to brokers returning `200` on `/ready`. Because TCP balances per connection rather than per command, monitor broker-local connection metrics alongside global queue metrics.
+Ten brokers at pool size 4 use 50 connections before operational headroom. Larger pools can raise lock contention and WAL pressure; tune against real payloads and latency. Place one TCP service or L4 load balancer in front of `/ready` (`200`) brokers; because TCP balances per connection, monitor broker-local connection counts alongside global queue depth.
 
 <Aside type="caution" title="Startup fails fast if PostgreSQL is down">
-  Wait for PostgreSQL with an init container or restart policy during boot. After startup, use `/ready` for traffic gating and `/healthz` for process liveness.
+  Wait for PostgreSQL with an init container or restart policy during boot. After startup, gate traffic on `/ready` and monitor liveness on `/healthz`.
 </Aside>
 
 ## Security and observability
 
 - **Security:** keep PostgreSQL private with verified TLS (`sslmode=verify-full`), inject credentials from a secret manager, enable `AUTH_TOKENS`, gate metrics with `METRICS_AUTH=true`, terminate client TLS natively or at a trusted proxy, and run non-root.
-- **Alerts to wire:**
+- **Live fleet triage:** point [`bunqueue top`](/guide/top/) at the single Service VIP to auto-discover PostgreSQL peers in **`[8] Nodes`**, or pass `--nodes` (`BUNQUEUE_NODES`) to poll brokers directly for summed throughput, tail latency, and per-node focus.
 
-| Signal | Action trigger |
+| Alert signal | Action trigger |
 | --- | --- |
-| `/ready` | Broker stays non-ready past a brief database blip |
+| `/ready` | Broker stays non-ready past a brief DB blip |
 | Queue depth & oldest age | Backlog grows beyond SLO |
 | Lease recoveries & DLQ size | Frequent worker stalls or rising permanent failures |
 | TCP command latency | Operations approach client `commandTimeout` |
-| PostgreSQL pool, locks & WAL | Connections near `max_connections`, lock waits, vacuum lag, or replica lag |
+| PostgreSQL pool, locks & WAL | Near `max_connections`, lock waits, vacuum lag, or replica lag |
 
 ## Upgrades, backups, and pre-production drills
 
-- **Upgrades:** mixed bunqueue versions are not supported. Test backup/PITR restoration on a clone, drain and stop old brokers, start one new broker to run schema migration and verify counts, then roll out the remaining brokers at the exact same version.
-- **Backups:** use PostgreSQL-native physical backups and PITR (bunqueue's SQLite S3 snapshot feature does not apply to PostgreSQL). A PITR restore may replay jobs whose ACK occurred after the recovery point, so external effects must be idempotent.
-- **Rehearse before launch:** kill an active broker to verify lease recovery and stale-token rejection; reset DB connections to confirm client reconnection; fill and replay the DLQ; pause/resume across brokers; and rehearse a PostgreSQL restore into a clean cluster.
+- **Upgrades:** mixed bunqueue versions are unsupported. Rehearse PITR restore on a clone, drain and stop old brokers, start one new broker to run schema migration and verify counts, then start the remaining brokers at the exact same version.
+- **Backups:** use PostgreSQL-native physical backups and PITR (bunqueue's SQLite S3 tool does not apply). PITR restores may replay jobs ACKed after the recovery point, so external side effects must be idempotent.
+- **Pre-launch drills:** kill an active broker to verify lease recovery and stale-token fencing; reset DB connections to test client reconnect; fill and replay the DLQ; pause/resume across brokers; rehearse a PostgreSQL restore into a clean cluster.
 
 Next: [read the engineering validation report](/examples/postgres-multibroker/validation/).

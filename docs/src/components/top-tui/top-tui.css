@@ -156,6 +156,10 @@
   gap: 8px;
 }
 
+.tt-cluster-badge {
+  white-space: nowrap;
+}
+
 .tt-bento {
   display: grid;
   grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr) minmax(138px, 0.55fr);

@@ -22,25 +22,19 @@ import scenarioSource from '../../../../../../examples/postgres-multibroker/reli
 
 ## Complete scenario
 
-<Code
-  code={scenarioSource}
-  lang="typescript"
-  meta='title="examples/postgres-multibroker/reliability.ts"'
-/>
+<Code code={scenarioSource} lang="typescript" meta='title="examples/postgres-multibroker/reliability.ts"' />
 
 ## Guarantees exercised
 
-- **Concurrent custom-ID admission:** broker A and broker C enqueue the same custom `jobId` simultaneously. PostgreSQL stores one live job generation and the worker executes it once.
-- **Global concurrency handoff:** global concurrency (`1`) is configured on broker A and verified on broker C. Worker B holds the single slot while worker C stays idle (`isMaxed() === true`); releasing B lets C claim the waiting job immediately.
-- **Shared fixed-window rate limit:** worker B and worker C consume the two tokens of a shared PostgreSQL rate window while the third job waits with a positive TTL until the limit is removed.
-- **Global pause and DLQ recovery:** pausing on broker A stops claims on all brokers until resumed. A simulated payment failure lands in the shared DLQ (`attempts: 1`), is inspected through broker C, and is replayed via `retryDlqAsync(id)` only after the provider recovers.
+- **Concurrent custom-ID admission:** brokers A and C enqueue the same custom `jobId` simultaneously; PostgreSQL stores one live generation and the worker runs it once.
+- **Global concurrency handoff:** global concurrency (`1`) set on A is verified on C; worker B holds the slot while C stays idle (`isMaxed() === true`) until B releases it.
+- **Shared fixed-window rate limit:** workers B and C consume the two shared PostgreSQL tokens while the third job waits with a positive TTL until the limit is cleared.
+- **Global pause & DLQ recovery:** pausing on A halts claims fleet-wide until resumed; a simulated payment error (`attempts: 1`) lands in the shared DLQ, is inspected via C, and replays via `retryDlqAsync(id)` after recovery.
 
 <Aside type="caution" title="Application idempotency is still required">
-  Fenced leases stop two valid completions for one job generation, but a worker can crash after charging an external provider and before sending ACK. Always pass a stable idempotency key derived from `job.id` to external payment, webhook, or inventory APIs, and avoid retrying permanent validation errors.
+  Fenced leases prevent two completions per generation, but a worker can crash after charging a provider and before ACKing. Pass a stable idempotency key from `job.id` to external APIs and never retry permanent validation errors.
 </Aside>
 
-## Client failover boundary
-
-The TypeScript SDK reconnects automatically to its configured endpoint; it does not take a list of fallback hosts. Place a TCP service or L4 load balancer in front of `/ready` brokers so clients reconnect to healthy instances while PostgreSQL retains authoritative job state and lease recovery.
+**Client failover:** the TypeScript SDK reconnects to its configured endpoint (no fallback host list). Place a TCP service or L4 load balancer in front of `/ready` brokers so clients reconnect to healthy peers while PostgreSQL holds state and lease recovery.
 
 Next: [build a durable cross-queue flow](/examples/postgres-multibroker/flows/).

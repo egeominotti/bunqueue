@@ -7,7 +7,7 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <DocIsoDiagram id="api/http/queues" />
 
-All 21 queue inspection, lifecycle control, throughput limit, and stall configuration endpoints under `/queues/*`. See the [HTTP API Overview](/api/http/) for authentication and error envelopes.
+All 21 queue inspection, lifecycle, limit, and stall-config endpoints under `/queues/*`. See [HTTP API Overview](/api/http/) for auth and error envelopes.
 
 ## Queue Discovery & Inspection
 
@@ -35,9 +35,7 @@ curl "http://localhost:6790/queues/emails/jobs/list?status=waiting,delayed&limit
 | `limit` | `number` | `100` | Max jobs returned (parsed via `parseInt`). |
 | `offset` | `number` | `0` | Jobs skipped before returning a page (parsed via `parseInt`). |
 
-Jobs are ordered by `createdAt` ascending with job ID as a deterministic tie-breaker. State filtering executes before `offset` and `limit`, keeping pagination stable across identical timestamps.
-
-**Response (`200`):** `{ "ok": true, "jobs": [...] }`
+Ordered by `createdAt` ascending with job ID tie-breaker; state filtering runs before `offset`/`limit` for stable paging. **Response (`200`):** `{ "ok": true, "jobs": [...] }`.
 
 ## Queue Control & Maintenance
 
@@ -52,17 +50,13 @@ Jobs are ordered by `createdAt` ascending with job ID as a deterministic tie-bre
 | `POST` | `/queues/:queue/retry-completed` | `{ "id"?: "..." }` | Re-queues one completed job or all completed jobs when `id` is omitted. |
 
 ```bash
-# Pause and drain a queue
 curl -X POST http://localhost:6790/queues/emails/pause
 curl -X POST http://localhost:6790/queues/emails/drain
-
-# Clean waiting jobs older than 24 hours
 curl -X POST http://localhost:6790/queues/emails/clean \
-  -H "Content-Type: application/json" \
-  -d '{"grace": 86400000, "state": "waiting", "limit": 500}'
+  -H "Content-Type: application/json" -d '{"grace": 86400000, "state": "waiting", "limit": 500}'
 ```
 
-For `POST /queues/:queue/clean`, `state` accepts `waiting`, `delayed`, `prioritized`, `paused` (all clean the queued set, which is the default), `completed`, or `failed`.
+For `/clean`, `state` accepts `waiting`, `delayed`, `prioritized`, `paused` (all clean the queued set; default), `completed`, or `failed`.
 
 :::caution
 `POST /queues/:queue/obliterate` permanently deletes the queue and removes its name from `GET /queues`.
@@ -70,43 +64,36 @@ For `POST /queues/:queue/clean`, `state` accepts `waiting`, `delayed`, `prioriti
 
 ## Rate Limiting & Concurrency
 
-Queue-level throughput and parallelism controls (independent of per-IP HTTP rate limiting):
+Per-queue throughput and parallelism controls (independent of per-IP HTTP rate limiting):
 
 ### Set / Clear Rate Limit
 
-- `PUT /queues/:queue/rate-limit`
-- `DELETE /queues/:queue/rate-limit`
+`PUT /queues/:queue/rate-limit` · `DELETE /queues/:queue/rate-limit`
 
 ```bash
 curl -X PUT http://localhost:6790/queues/emails/rate-limit \
-  -H "Content-Type: application/json" \
-  -d '{"limit": 100, "duration": 60000, "ttl": 30000}'
+  -H "Content-Type: application/json" -d '{"limit": 100, "duration": 60000, "ttl": 30000}'
 ```
 
-- `limit`: Max jobs allowed per window.
-- `duration` (optional): Window size in ms (default `1000`).
-- `ttl` (optional): Auto-expire the rate limit after this many ms (default permanent). Invalid optional values fall back to defaults.
-- When exhausted, pulls return `null` until the next window opens. Broadcasts `ratelimit:set` / `ratelimit:cleared`.
+- `limit`: Max jobs per window; `duration` (optional, default `1000` ms); `ttl` (optional auto-expiry in ms, default permanent; invalid optionals fall back to defaults).
+- Exhausted queues return `null` on pull until the next window. Broadcasts `ratelimit:set` / `ratelimit:cleared`.
 
 ### Set / Clear Concurrency Limit
 
-- `PUT /queues/:queue/concurrency`
-- `DELETE /queues/:queue/concurrency`
+`PUT /queues/:queue/concurrency` · `DELETE /queues/:queue/concurrency`
 
 ```bash
 curl -X PUT http://localhost:6790/queues/emails/concurrency \
-  -H "Content-Type: application/json" \
-  -d '{"concurrency": 5}'
+  -H "Content-Type: application/json" -d '{"concurrency": 5}'
 ```
 
-Accepts `concurrency` or `limit` (non-numeric values are rejected). Broadcasts `concurrency:set` / `concurrency:cleared`.
+Accepts `concurrency` or `limit` (non-numeric rejected). Broadcasts `concurrency:set` / `concurrency:cleared`.
 
 ## Stall Detection Configuration
 
-Configure per-queue recovery for active jobs whose workers crash or stop sending heartbeats:
+Per-queue recovery for active jobs whose workers crash or miss heartbeats:
 
-- `GET /queues/:queue/stall-config`
-- `PUT /queues/:queue/stall-config`
+`GET /queues/:queue/stall-config` · `PUT /queues/:queue/stall-config`
 
 ```bash
 curl -X PUT http://localhost:6790/queues/emails/stall-config \
@@ -116,15 +103,15 @@ curl -X PUT http://localhost:6790/queues/emails/stall-config \
 
 | Field | Default | Description |
 | --- | --- | --- |
-| `enabled` | `true` | Enable or disable stall detection on this queue. |
-| `stallInterval` | `30000` | Mark an active job stalled after this many ms without a heartbeat. |
-| `maxStalls` | `3` | Move the job to DLQ after this many stall recoveries. |
-| `gracePeriod` | `5000` | Startup grace window before stall checks apply. |
+| `enabled` | `true` | Enable or disable stall detection. |
+| `stallInterval` | `30000` | Mark active job stalled after this many ms without a heartbeat. |
+| `maxStalls` | `3` | Move job to DLQ after this many stall recoveries. |
+| `gracePeriod` | `5000` | Startup grace window (ms) before stall checks apply. |
 
 Broadcasts `config:stall-changed`.
 
 ## Job Groups over HTTP
 
-Jobs pushed via `POST /queues/:queue/jobs` or `/bulk` can specify `groupId` (with integer `priority` in `0..2097151` for ascending group priority and FIFO ordering per group). HTTP pulls honor paused groups and manual group rate limits, while worker-supplied `group.concurrency` and `group.limit` options apply only on TCP `PULL`/`PULLB`.
+Pushes via `/queues/:queue/jobs` or `/bulk` support `groupId` (integer `priority` `0..2097151`, FIFO per group). HTTP pulls honor paused groups and manual group rate limits; worker `group.concurrency`/`group.limit` require TCP `PULL`/`PULLB`.
 
-Dedicated job group management operations (`ListGroups`, `GetGroupInfo`, `GetGroupJobs`, `PauseGroup`, `ResumeGroup`, `RateLimitGroup`, `ClearGroupRateLimit`, `SetGroupPriority`, `DrainGroup`, `RemoveGroup`, and status queries) are exposed via the [TCP Protocol](/api/tcp/control/#job-groups) and can also be sent as JSON commands over the [WebSocket `/ws` channel](/api/http/realtime-events/#sending-commands).
+Group management commands (`ListGroups`, `GetGroupInfo`, `GetGroupJobs`, `PauseGroup`, `ResumeGroup`, `RateLimitGroup`, `ClearGroupRateLimit`, `SetGroupPriority`, `DrainGroup`, `RemoveGroup`, and status queries) live in the [TCP Protocol](/api/tcp/control/#job-groups) and work over [WebSocket `/ws`](/api/http/realtime-events/#sending-commands).

@@ -1,4 +1,4 @@
-/** Header Braille telemetry box, 7-tab bar, and smart footer for `bunqueue top`. */
+/** Header Braille telemetry box, 8-tab bar, and smart footer for `bunqueue top`. */
 
 import { VERSION } from '../../shared/version';
 import {
@@ -20,6 +20,7 @@ import { safeLabel } from './dlqCluster';
 import type { TopState, TopView } from './types';
 
 function statusBadge(state: TopState, p: Palette): string {
+  if (state.snapshot && !state.snapshot.connected) return `${p.red}${p.bold}✕ OFFLINE${p.reset}`;
   if (state.reconnecting) return `${p.yellow}${p.bold}◐ RECONNECTING${p.reset}`;
   if (state.frozen) return `${p.yellow}${p.bold}❚❚ FROZEN${p.reset}`;
   const pulse = state.tickCount % 2 === 0 ? '◉' : '◎';
@@ -65,9 +66,12 @@ function renderLatencyPanel(state: TopState, color: boolean, p: Palette): string
 
   const mem = state.snapshot?.memory;
   const heapRatio = mem && mem.heapTotal > 0 ? mem.heapUsed / mem.heapTotal : 0;
-  const memLine = state.snapshot?.storage.diskFull
-    ? `${p.red}${p.bold}⚠ DISK FULL: ${truncate(safeLabel(state.snapshot.storage.error ?? 'storage error'), 18)}${p.reset}`
-    : `${p.dim}Heap ${p.reset}${renderHeatBar(heapRatio, 10, state.theme, color)} ${p.dim}${mem?.heapUsed ?? 0}/${mem?.heapTotal ?? 0}M${p.reset}`;
+  const memLine =
+    state.snapshot && !state.snapshot.connected
+      ? `${p.red}${p.bold}⚠ OFFLINE: ${truncate(safeLabel(state.snapshot.storage.error ?? 'unreachable'), 19)}${p.reset}`
+      : state.snapshot?.storage.diskFull
+        ? `${p.red}${p.bold}⚠ DISK FULL: ${truncate(safeLabel(state.snapshot.storage.error ?? 'storage error'), 18)}${p.reset}`
+        : `${p.dim}Heap ${p.reset}${renderHeatBar(heapRatio, 10, state.theme, color)} ${p.dim}${mem?.heapUsed ?? 0}/${mem?.heapTotal ?? 0}M${p.reset}`;
 
   const s = state.snapshot?.stats;
   const totalFinished = (s?.totalCompleted ?? 0) + (s?.totalFailed ?? 0);
@@ -99,7 +103,18 @@ function renderTotalsPanel(state: TopState, p: Palette): string[] {
 export function renderHeader(state: TopState, cols: number, color: boolean, p: Palette): string[] {
   const snap = state.snapshot;
   const version = snap?.serverVersion ? `v${safeLabel(snap.serverVersion)}` : `v${VERSION}`;
-  const target = snap ? `${safeLabel(snap.host)}:${snap.port}` : 'connecting…';
+  const cluster = snap?.cluster;
+  const clusterBadge =
+    cluster && (cluster.totalCount > 1 || cluster.mode !== 'standalone')
+      ? cluster.focusedNodeId
+        ? `${p.accent}${p.bold}NODE:${safeLabel(cluster.focusedNodeId)}${p.reset} ${p.dim}(${cluster.onlineCount}/${cluster.totalCount})${p.reset}`
+        : `${cluster.onlineCount < cluster.totalCount ? p.yellow : p.green}${p.bold}CLUSTER ${cluster.onlineCount}/${cluster.totalCount}${p.reset}`
+      : null;
+  const target = clusterBadge
+    ? clusterBadge
+    : snap
+      ? `${safeLabel(snap.host)}:${snap.port}`
+      : 'connecting…';
   const leftTitle =
     `${p.brand}${p.bold}(\\(\\ bunqueue top${p.reset} ${p.dim}${version}${p.reset} ` +
     `${p.gray}·${p.reset} ${target} ${statusBadge(state, p)}`;
@@ -144,11 +159,11 @@ export function renderHeader(state: TopState, cols: number, color: boolean, p: P
   return lines;
 }
 
-/** Render 7-view tab strip with sort and filter indicators (1 line). */
+/** Render 8-view tab strip with sort and filter indicators (1 line). */
 export function renderTabBar(state: TopState, cols: number, p: Palette): string {
   const snap = state.snapshot;
-  const narrow = cols < 92;
-  const compact = cols < 112;
+  const narrow = cols < 96;
+  const compact = cols < 126;
   const tab = (id: TopView, key: string, label: string) => {
     const active =
       state.view === id && !state.inspectQueue && !state.inspectJobId && !state.inspectWorkflowId;
@@ -170,15 +185,21 @@ export function renderTabBar(state: TopState, cols: number, p: Palette): string 
       : compact
         ? 'Wf'
         : 'Workflows';
+  const nodeTotal = snap?.cluster ? snap.cluster.totalCount : snap ? 1 : 0;
+  const nodeOnline = snap?.cluster ? snap.cluster.onlineCount : snap ? 1 : 0;
+  const nodeTag =
+    nodeTotal > 0 && nodeOnline < nodeTotal ? `${nodeOnline}/${nodeTotal}!` : `${nodeTotal}`;
+  const nodeLabel = narrow ? `Nd(${nodeTag})` : `Nodes(${nodeTag})`;
 
   const left = [
     tab('queues', '1', `Queues(${qCount})`),
-    tab('workers', '2', narrow ? `Wrk(${wCount})` : `Workers(${wCount})`),
-    tab('crons', '3', narrow ? `Crn(${cCount})` : `Crons(${cCount})`),
+    tab('workers', '2', compact ? `Wrk(${wCount})` : `Workers(${wCount})`),
+    tab('crons', '3', compact ? `Crn(${cCount})` : `Crons(${cCount})`),
     tab('dlq', '4', dlqTotal > 0 ? `DLQ(${formatCount(dlqTotal)})` : 'DLQ'),
     tab('webhooks', '5', compact ? `Hooks(${whCount})` : `Webhooks(${whCount})`),
     tab('activity', '6', compact ? `Log(${actCount})` : `Activity(${actCount})`),
     tab('workflows', '7', wfLabel),
+    tab('nodes', '8', nodeLabel),
   ].join(compact ? ' ' : '  ');
 
   const arrow = state.sortDesc ? '▼' : '▲';
@@ -191,9 +212,15 @@ export function renderTabBar(state: TopState, cols: number, p: Palette): string 
     : compact
       ? ''
       : `${p.dim}:cmd /filter${p.reset}`;
-  const right = [sortLabel, filterLabel].filter(Boolean).join(' ');
+  const fullRight = [sortLabel, filterLabel].filter(Boolean).join(' ');
   const available = cols - 2 - visibleWidth(left);
-  if (!right || available < visibleWidth(right) + 1) {
+  const right =
+    fullRight && available >= visibleWidth(fullRight) + 1
+      ? fullRight
+      : filterLabel && available >= visibleWidth(filterLabel) + 1
+        ? filterLabel
+        : '';
+  if (!right) {
     return padRight(` ${left}`, cols);
   }
   const gap = Math.max(1, available - visibleWidth(right));
@@ -255,6 +282,9 @@ export function renderFooter(state: TopState, cols: number, p: Palette): string 
     hints = '↑↓/jk select · X delete cron [y/N] · : cmd · t theme · q quit';
   } else if (state.view === 'workflows') {
     hints = '↑↓/jk select · Enter inspect steps · s send signal · / filter · r refresh · q quit';
+  } else if (state.view === 'nodes') {
+    hints =
+      '↑↓/jk select node · Enter focus node · a all nodes · [ / ] cycle node · M compact all [y/N] · q quit';
   } else if (state.view === 'activity') {
     hints = '↑↓/jk scroll · M compact memory [y/N] · / filter · Space freeze · t theme · q quit';
   }

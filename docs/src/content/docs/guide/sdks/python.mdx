@@ -30,6 +30,8 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 ## Install & connect
 
+Install `bunqueue-client` and connect over MessagePack TCP (pass an explicit `Connection` when customizing `connect_timeout`):
+
 ```bash
 pip install bunqueue-client
 ```
@@ -39,41 +41,29 @@ import os
 from bunqueue import Connection, Queue
 
 queue = Queue(
-    "emails",
-    host="queue.example.com",
-    port=6789,
-    token=os.environ["BUNQUEUE_TOKEN"],
-    tls=True,  # or {"ca_file": "./ca.pem"} or an ssl.SSLContext
-    command_timeout=10.0,
+    "emails", host="queue.example.com", port=6789,
+    token=os.environ["BUNQUEUE_TOKEN"], tls=True, command_timeout=10.0,
 )
-
-# Customize TCP connect timeout by sharing an explicit Connection
+# tls also accepts {"ca_file": "./ca.pem"} or ssl.SSLContext; share a Connection for connect_timeout:
 conn = Connection(host="queue.example.com", port=6789, connect_timeout=5.0, tls=True)
 custom_queue = Queue("emails", connection=conn)
 ```
 
 ## Produce jobs
 
-```python
-# Single job
-queue.add(
-    "charge",
-    {"order_id": "ord_42", "amount": 1999},
-    job_id="order-ord_42",
-    priority=10,
-    delay=5000,
-    attempts=5,
-    durable=True,
-)
+Enqueue single jobs with Python `snake_case` options or send a batch in one TCP round-trip via `add_bulk`:
 
-# Bulk enqueue (one network round-trip)
-queue.add_bulk([
-    {"name": "ingest", "data": order, "job_id": f"order-{order['id']}"}
-    for order in orders
-])
+```python
+queue.add(
+    "charge", {"order_id": "ord_42", "amount": 1999},
+    job_id="order-ord_42", priority=10, delay=5000, attempts=5, durable=True,
+)
+queue.add_bulk([{"name": "ingest", "data": o, "job_id": f"order-{o['id']}"} for o in orders])
 ```
 
 ## Process jobs
+
+`Worker` runs a bounded thread pool with automatic lease heartbeats, optional `ack_batch` coalescing, and `UnrecoverableError` to bypass retries into the DLQ:
 
 ```python
 from bunqueue import UnrecoverableError, Worker
@@ -85,35 +75,22 @@ def process(job):
     return {"sent": True}
 
 worker = Worker(
-    "emails",
-    process,
-    host="localhost",
-    port=6789,
-    concurrency=10,
-    batch_size=10,
-    poll_timeout_ms=5000,
-    lock_ttl_ms=30000,
-    heartbeat_interval_s=10,
+    "emails", process, host="localhost", port=6789,
+    concurrency=10, batch_size=10, poll_timeout_ms=5000, lock_ttl_ms=30000, heartbeat_interval_s=10,
     ack_batch={"max_size": 50, "max_delay_ms": 5},  # opt-in high-volume ACK batching
 )
-
 worker.on("completed", lambda job, res: print(f"done {job.id}: {res}"))
 worker.on("failed", lambda job, err: print(f"failed {job.id}: {err}"))
 worker.on("error", lambda err: print(f"worker error: {err}"))
-
 worker.run()
+# Graceful shutdown: worker.close() (flush ACKs & wait) or worker.close(timeout=5) (bound wait)
 ```
 
-### Graceful shutdown
-
-```python
-worker.close()            # stop pulling, flush batched ACKs, wait for active jobs
-worker.close(timeout=5)   # bound wait; in-flight jobs finish in background
-```
-
-Python ends `run()` with the exception on permanent refusals (bad auth token or validation error) unless an `error` listener is attached.
+Permanent refusals (bad auth token or validation error) raise out of `run()` unless an `error` listener is attached.
 
 ## Query, control, and webhooks
+
+Inspect job state, wait for completion, control queues/DLQ, and manage webhooks directly on `Queue`:
 
 ```python
 job = queue.get_job(job_id)                 # None when missing
@@ -162,6 +139,8 @@ flow.add_bulk_then(parts, {"name": "merge", "queueName": "orders"})
 ```
 
 ## Simple Mode (`Bunqueue`)
+
+Combine queue, worker, named routes, middleware, retries, circuit breaker, and crons in one object:
 
 ```python
 from bunqueue import Bunqueue

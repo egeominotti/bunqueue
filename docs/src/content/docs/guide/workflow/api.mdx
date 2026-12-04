@@ -19,7 +19,7 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · workflow engine</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Every method, <em>every field.</em></h1>
-  <p class="bq-hero-sub">Complete reference for the `Workflow` builder, `Engine` facade, execution record schema, seven execution states, sixteen events, health/stats probes, and explicit engineering boundaries.</p>
+  <p class="bq-hero-sub">Complete reference for the <code>Workflow</code> builder, <code>Engine</code> facade, execution schema, seven execution states, sixteen events, health/stats probes, and engineering boundaries.</p>
 </div>
 
 <TldrCard
@@ -73,16 +73,18 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 ## Exports (`bunqueue/workflow`)
 
-Runtime exports:
+`bunqueue/workflow` exports six runtime symbols plus all TypeScript interfaces and union types:
 
-- `Workflow`: typed workflow graph builder
-- `Engine`: execution runtime, store facade, sweepers, retention scheduler, and health probes
-- `WorkflowEmitter`: typed in-process event emitter
-- `NonRetryableError`: error subclass that bypasses remaining step retries and starts compensation immediately
-- `WorkflowLeaseLostError`: thrown when a fenced PostgreSQL lease is lost or invalidated
-- `WorkflowDefinitionMismatchError`: thrown when an active persisted execution does not match any registered primary or `{ legacy: true }` definition
+| Runtime export | Role |
+|---|---|
+| `Workflow` | Typed workflow graph builder |
+| `Engine` | Runtime facade, store, sweepers, retention scheduler, and health probes |
+| `WorkflowEmitter` | Typed in-process event emitter |
+| `NonRetryableError` | Skips remaining retries and triggers compensation immediately |
+| `WorkflowLeaseLostError` | Thrown when a fenced PostgreSQL lease is lost or invalidated |
+| `WorkflowDefinitionMismatchError` | Thrown when an active persisted run matches no primary or `{ legacy: true }` definition |
 
-All TypeScript interfaces and union types (`StepContext`, `StepOptions`, `RetryBackoffOptions`, `SleepResult`, `SleepUntilResolver`, `RegisterOptions`, `EngineOptions`, `WorkflowPostgresOptions`, `WorkflowRetentionOptions`, `StartOptions`, `RunHandle`, `CancelOptions`, `CancelResult`, `WaitForCompletionOptions`, `Execution`, `ExecutionState`, `StepRecord`, `RollbackStatus`, `CompensationStatus`, `CompensationOutcome`, `WorkflowEngineStats`, `WorkflowEngineHealth`, `WorkflowSweeperHealth`, `RecoverResult`, `WorkflowEvent`, `WorkflowEventType`, and more) are exported from `bunqueue/workflow`.
+Exported types: `StepContext`, `StepOptions`, `RetryBackoffOptions`, `SleepResult`, `SleepUntilResolver`, `RegisterOptions`, `EngineOptions`, `WorkflowPostgresOptions`, `WorkflowRetentionOptions`, `StartOptions`, `RunHandle`, `CancelOptions`, `CancelResult`, `WaitForCompletionOptions`, `Execution`, `ExecutionState`, `StepRecord`, `RollbackStatus`, `CompensationStatus`, `CompensationOutcome`, `WorkflowEngineStats`, `WorkflowEngineHealth`, `WorkflowSweeperHealth`, `RecoverResult`, `WorkflowEvent`, and `WorkflowEventType`.
 
 ## `Workflow<TInput, TSteps>`
 
@@ -110,17 +112,11 @@ Construct with `new Workflow<TInput>(name, { revision? })` (`revision` defaults 
 
 ### Registration guards (`engine.register(workflow, options?)`)
 
-`register()` fails fast on:
-
-- duplicate primary workflow name on the same engine (use `{ legacy: true }` for previous revisions during rolling deploys)
-- workflow containing zero executable nodes
-- active executions in storage whose `definitionHash` matches neither the primary nor any `{ legacy: true }` definition (`WorkflowDefinitionMismatchError`)
-- duplicate step names, names colliding with `name:index` loop records, or names using reserved `__` or `sub:` prefixes
-- duplicate `waitFor` event names within a workflow, empty event names, or `__proto__`
+`register()` fails fast on: duplicate primary names (use `{ legacy: true }` for draining revisions), empty workflows, active runs whose `definitionHash` matches no primary or legacy definition (`WorkflowDefinitionMismatchError`), duplicate step names / `name:index` collisions / reserved `__` or `sub:` prefixes, and duplicate, empty, or `__proto__` `waitFor` event names.
 
 ## `Engine`
 
-Pass `dataPath` for single-process SQLite WAL ([Quick Start](/guide/workflow/quickstart/)) or `postgres` + TCP `connection` for active-active Kubernetes pods ([Multi-pod PostgreSQL setup](/guide/workflow/durability/#multi-pod-postgresql-17-19-architecture)). `postgres` also accepts a plain `postgres://` or `postgresql://` URL string and is mutually exclusive with `dataPath`.
+Pass `dataPath` for single-process SQLite WAL ([Quick Start](/guide/workflow/quickstart/)) or `postgres` (URL string or options object; mutually exclusive with `dataPath`) + TCP `connection` for active-active Kubernetes pods ([Multi-pod PostgreSQL setup](/guide/workflow/durability/#multi-pod-postgresql-17-19-architecture)).
 
 ### `EngineOptions`
 
@@ -263,7 +259,7 @@ interface WorkflowEngineStats {
 
 ## Event catalogue (16 events)
 
-Subscribe via `on()`, `onAny()`, `subscribe()`, or `EngineOptions.onEvent`. Events are live in-process notifications (not a persisted replay log); listener errors are isolated so one faulty subscriber cannot disrupt execution.
+Live in-process notifications via `on()`, `onAny()`, `subscribe()`, or `EngineOptions.onEvent` (not a persisted replay log; listener errors are isolated).
 
 | Group | Event types |
 |---|---|
@@ -276,12 +272,12 @@ Subscribe via `on()`, `onAny()`, `subscribe()`, or `EngineOptions.onEvent`. Even
 
 | Boundary | Details |
 |---|---|
-| **At-least-once step execution** | A crash after an external API commits but before the checkpoint persists replays the step. Use `ctx.idempotencyKey` and `ctx.signal`. |
-| **Failed steps are treated as possibly committed** | There is no separate `indeterminate` flag; a failed compensatable step is included in rollback so lost-response charges are reconciled via `ctx.forwardIdempotencyKey`. |
-| **Compensations run once per attempt** | Compensations do not auto-retry on transient failure; they park cleanly in `compensation-stuck` for explicit `resumeCompensation()` or `abandonCompensation()`. |
-| **No cross-saga isolation (ACD, not ACID)** | Sagas provide atomicity, consistency, and durability, not multi-service snapshot isolation. |
-| **One embedded SQLite Engine per process** | Single-process SQLite mode has no cross-process lock coordination; switch to `postgres` + TCP `connection` for multi-pod deployments. |
-| **Sub-workflow parents poll** | A `.subWorkflow()` parent holds one worker slot while polling its child; size `concurrency` above your concurrent nested depth. |
-| **Offset pagination is not snapshot-isolated** | `listExecutionsAsync` orders deterministically by `(createdAt DESC, id DESC)`, but concurrent inserts can shift page offsets. |
+| **At-least-once steps** | A crash between an external write and checkpoint persistence replays the step; forward `ctx.idempotencyKey` and `ctx.signal`. |
+| **Failed steps may have committed** | No separate `indeterminate` flag; failed compensatable steps enter rollback and reconcile via `ctx.forwardIdempotencyKey`. |
+| **Compensations do not auto-retry** | Failed reversals park in `compensation-stuck` for explicit `resumeCompensation()` or `abandonCompensation()`. |
+| **ACD, not ACID** | Sagas guarantee atomicity, consistency, and durability—not cross-service snapshot isolation. |
+| **One embedded SQLite Engine per process** | Embedded SQLite has no cross-process lock coordination; use `postgres` + TCP `connection` across pods. |
+| **Sub-workflow parents poll** | Each `.subWorkflow()` parent holds one worker slot while polling its child; size `concurrency` above max nested depth. |
+| **Offset pagination is live** | `listExecutionsAsync` orders by `(createdAt DESC, id DESC)`, but concurrent inserts can shift offsets. |
 
-For multi-region geo-replicated workflows across heterogeneous non-Bun runtimes, reach for [Temporal](https://temporal.io). For parent/child job fan-out without saga rollback, bunqueue's [Flow Producer](/guide/flow/) is lighter.
+Need multi-region geo-replicated workflows across heterogeneous non-Bun runtimes? Use [Temporal](https://temporal.io). Need parent/child job fan-out without saga rollback? Use [Flow Producer](/guide/flow/).

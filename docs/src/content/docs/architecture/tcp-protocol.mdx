@@ -15,10 +15,10 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">architecture · tcp protocol</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Frames on the <em>wire.</em></h1>
-  <p class="bq-hero-sub">bunqueue uses a length-prefixed binary MessagePack protocol over TCP (port <code>6789</code>) with concurrent pipelining, ordered backpressure queues, and active dead-link detection.</p>
+  <p class="bq-hero-sub">Length-prefixed binary MessagePack over TCP (port <code>6789</code>) with concurrent pipelining, FIFO backpressure queues, and active dead-link detection.</p>
 </div>
 
-Looking for the full command-by-command request/response specification? See the [TCP Protocol Reference](/api/tcp/) (or the [HTTP API Reference](/api/http/) for port `6790`).
+For command-by-command payloads, see the [TCP Protocol Reference](/api/tcp/) (or [HTTP API Reference](/api/http/) on port `6790`).
 
 <DocIsoDiagram id="architecture/tcp-protocol" />
 
@@ -26,15 +26,15 @@ Looking for the full command-by-command request/response specification? See the 
 
 | Bytes | Content |
 | --- | --- |
-| `0..3` | Payload length (4-byte big-endian unsigned 32-bit integer) |
-| `4..N` | MessagePack-encoded command or response object |
+| `0..3` | Payload length (4-byte big-endian uint32) |
+| `4..N` | MessagePack-encoded command or response |
 
-- **Maximum frame size:** 64 MB (oversized frames close the socket).
-- **Ordered socket writes:** Bun's TCP `write()` is unbuffered and can accept a partial prefix under backpressure. Both client and server queue the exact unwritten tail and flush queued frames in strict FIFO order on `drain`. Write queues are discarded on socket close and never blindly replayed after reconnect, because the broker may already have committed an in-flight command.
+- **Max frame size:** 64 MB (oversized frames close the socket).
+- **Ordered writes:** Bun's TCP `write()` is unbuffered and can write a partial prefix under backpressure. Both sides queue the unwritten tail and flush strictly FIFO on `drain`. Queues drop on socket close and never blindly replay after reconnect, since an in-flight command may already have committed.
 
 ## TCP Pipelining
 
-Pipelining lets clients keep multiple commands in flight on one socket without blocking per round-trip. Use the mode toggle below to compare sequential execution against pipelining:
+Keep multiple commands in flight per socket without waiting per RTT. Toggle below to compare pipelined vs sequential execution:
 
 <SequenceDiagram
   eyebrow="Throughput"
@@ -105,33 +105,33 @@ Pipelining lets clients keep multiple commands in flight on one socket without b
   ]}
 />
 
-**Half-open socket recovery:** When a NAT or suspended host drops a socket without FIN/RST, two independent detectors force a reconnect (`forceReconnect()`), immediately rejecting in-flight promises with `Connection lost`:
+**Half-open socket recovery:** When NAT or a suspended host drops a socket without FIN/RST, two detectors call `forceReconnect()` and reject in-flight promises with `Connection lost`:
 
-1. **Health-check pings:** `maxPingFailures` (default `3`) consecutive ping failures (`pingInterval`, default `30000` ms).
-2. **Command timeouts:** `maxCommandTimeouts` (default `3`) consecutive command timeouts with no intervening success (`commandTimeout`, default `30000` ms). This recovers workers stuck on `PULL` even if pings are disabled.
+1. **Pings:** `maxPingFailures` (default `3`) consecutive ping failures (`pingInterval`, default `30000` ms).
+2. **Command timeouts:** `maxCommandTimeouts` (default `3`) consecutive timeouts with no intervening success (`commandTimeout`, default `30000` ms) — recovers workers stuck on `PULL` even with pings disabled.
 
-`SO_KEEPALIVE` is enabled at the OS layer. Reconnect backoff starts at `100` ms (`reconnectDelay`), doubles per attempt up to `30000` ms (`maxReconnectDelay`), and adds up to `+30%` jitter.
+OS `SO_KEEPALIVE` is enabled. Reconnect backoff starts at `100` ms (`reconnectDelay`), doubles to `30000` ms (`maxReconnectDelay`), with up to `+30%` jitter.
 
 ## Connection Pool & Option Validation
 
-`TcpConnectionPool` distributes commands round-robin across healthy sockets (`poolSize` defaults to `4` for `Queue` and `min(concurrency, 8)` for dedicated `Worker` pools). `getSharedPool()` shares reference-counted pools only when every connection option matches (queues with custom `poolSize` or `token` use dedicated pools).
+`TcpConnectionPool` routes commands round-robin across healthy sockets (`poolSize`: default `4` for `Queue`, `min(concurrency, 8)` for dedicated `Worker` pools). `getSharedPool()` shares ref-counted pools only when all options match (custom `poolSize` or `token` uses a dedicated pool).
 
 | Option | Default | Allowed Range / Behavior |
 | --- | --- | --- |
 | `host` / `port` | `'localhost'` / `6789` | Non-blank string / integer `1..65535` |
 | `pipelining` / `maxInFlight` | `true` / `100` | Boolean / whole number `>= 1` or `Infinity` |
-| `poolSize` | `4` | Integer `1..65535` (values `< 1` normalize to `1`) |
-| `commandTimeout` / `connectTimeout` | `30000` / `5000` | Finite ms `>= 1` (`commandTimeout` also allows `Infinity`; durations `> 2^31 - 1` ms are chunked accurately) |
+| `poolSize` | `4` | Integer `1..65535` (`< 1` normalizes to `1`) |
+| `commandTimeout` / `connectTimeout` | `30000` / `5000` | Finite ms `>= 1` (`commandTimeout` allows `Infinity`; `> 2^31 - 1` ms chunked accurately) |
 | `pingInterval` / `maxPingFailures` | `30000` / `3` | `0` or `Infinity` disables pings; `maxPingFailures >= 1` |
-| `maxCommandTimeouts` | `3` | Whole number (`0` disables timeout-triggered reconnect) |
-| `autoReconnect` / `reconnectDelay` / `maxReconnectDelay` / `maxReconnectAttempts` | `true` / `100` / `30000` / `Infinity` | Exponential backoff controls (`maxReconnectAttempts: 0` disables retries) |
+| `maxCommandTimeouts` | `3` | Whole number (`0` disables timeout reconnect) |
+| `autoReconnect` / `reconnectDelay` / `maxReconnectDelay` / `maxReconnectAttempts` | `true` / `100` / `30000` / `Infinity` | Backoff controls (`maxReconnectAttempts: 0` disables retries) |
 
-Options are normalized at construction time (`src/client/tcp/options.ts`): `null`/`undefined` keeps defaults, numeric strings (such as env vars) coerce to numbers, and out-of-range or wrong-type values fail fast with descriptive `TypeError` or `RangeError` messages.
+Normalized at construction (`src/client/tcp/options.ts`): `null`/`undefined` keeps defaults, numeric strings coerce, and invalid values throw `TypeError`/`RangeError`.
 
 ## Disconnect Handling & Validation Summary
 
-- **Client disconnect:** When a TCP connection drops, the broker releases eligible active deliveries owned by that socket without charging an attempt (renewed leases and detached CLI pulls remain governed by lease expiry/stall detection).
-- **Admission limits:** Queue names up to 256 chars (`a-zA-Z0-9_-.:`), push payloads up to `10 * 1024 * 1024` JSON chars (`Update` uncapped), finite numeric bounds enforced identically across TCP, HTTP, and embedded modes.
+- **Client disconnect:** Broker releases eligible active deliveries owned by the closed socket without charging an attempt (renewed leases and detached CLI pulls stay governed by lease expiry/stall detection).
+- **Admission limits:** Queue names `1..256` chars (`a-zA-Z0-9_-.:`), push payloads `<= 10 * 1024 * 1024` JSON chars (`Update` uncapped), and finite numeric bounds enforced identically across TCP, HTTP, and embedded modes.
 
 :::tip[Related]
 - [TCP Protocol Reference](/api/tcp/) for every command, field, and JSON response shape.

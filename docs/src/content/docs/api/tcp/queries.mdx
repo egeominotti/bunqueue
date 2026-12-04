@@ -41,142 +41,88 @@ Part of the [TCP protocol reference](/api/tcp/). Two related read-only commands 
 
 Retrieve a job by internal ID, enriched with `state`, `returnvalue`, and `failedReason`. Returns `{ "ok": false, "error": "Job not found" }` if absent.
 
-```json
+```jsonc
 { "cmd": "GetJob", "id": "019ce9d7-6983-7000-946f-48737be2b0f9" }
-```
-
-```json
-{
-  "ok": true,
-  "job": {
-    "id": "019ce9d7-6983-7000-946f-48737be2b0f9",
-    "queue": "emails",
-    "name": "welcome",
-    "data": { "to": "user@test.com" },
-    "state": "completed",
-    "returnvalue": { "sent": true }
-  }
-}
+// -> { "ok": true, "job": { "id": "019ce9d7-...", "queue": "emails", "name": "welcome", "data": { "to": "user@test.com" }, "state": "completed", "returnvalue": { "sent": true } } }
 ```
 
 ### GetState
 
-Return a job's current state: `waiting`, `prioritized`, `delayed`, `active`, `waiting-children`, `completed`, `failed`, or `unknown`.
+Return a job's state: `waiting`, `prioritized`, `delayed`, `active`, `waiting-children`, `completed`, `failed`, or `unknown`.
 
-```json
+```jsonc
 { "cmd": "GetState", "id": "019ce9d7-..." }
-```
-
-```json
-{ "ok": true, "id": "019ce9d7-...", "state": "active" }
+// -> { "ok": true, "id": "019ce9d7-...", "state": "active" }
 ```
 
 ### GetResult
 
-Return the stored completion value passed to `ACK` (`null` if no result was stored or if evicted from the LRU cache).
+Return the `ACK` completion value (`null` if none stored or evicted from the 10,000-entry LRU cache).
 
-```json
+```jsonc
 { "cmd": "GetResult", "id": "019ce9d7-..." }
-```
-
-```json
-{ "ok": true, "id": "019ce9d7-...", "result": { "sent": true } }
+// -> { "ok": true, "id": "019ce9d7-...", "result": { "sent": true } }
 ```
 
 ### GetJobs
 
-List jobs in `queue` with optional `state` (single string or array of states), `limit` (default `100`), `offset` (default `0`), and `asc` (`createdAt`/ID sort order, default `true`).
+List jobs in `queue` with optional `state` (string or array), `limit` (default `100`), `offset` (default `0`), and `asc` (`createdAt`/ID sort order, default `true`). Filtering and deterministic ordering run before `offset`/`limit`; keep `asc` consistent across pages.
 
-```json
+```jsonc
 { "cmd": "GetJobs", "queue": "emails", "state": ["waiting", "delayed"], "limit": 20, "offset": 0, "asc": true }
+// -> { "ok": true, "jobs": [{ "id": "019ce9d7-...", "queue": "emails", "state": "waiting" }] }
 ```
-
-```json
-{ "ok": true, "jobs": [{ "id": "019ce9d7-...", "queue": "emails", "state": "waiting" }] }
-```
-
-Filtering and deterministic ordering (`createdAt`, then job ID) happen before `offset`/`limit`. Pass the same `asc` flag across pages.
 
 ### GetJobCounts
 
-Return counts for all 8 states. When the queue is paused, ready jobs are reported under `paused` instead of `waiting`/`prioritized`.
+Counts for all 8 states. When paused, ready jobs appear under `paused` instead of `waiting`/`prioritized`.
 
-```json
+```jsonc
 { "cmd": "GetJobCounts", "queue": "emails" }
-```
-
-```json
-{
-  "ok": true,
-  "counts": {
-    "waiting": 120,
-    "prioritized": 5,
-    "delayed": 12,
-    "active": 4,
-    "completed": 1500,
-    "failed": 2,
-    "waiting-children": 1,
-    "paused": 0
-  }
-}
+// -> { "ok": true, "counts": { "waiting": 120, "prioritized": 5, "delayed": 12, "active": 4, "completed": 1500, "failed": 2, "waiting-children": 1, "paused": 0 } }
 ```
 
 ### GetCountsPerPriority
 
-Return queued job counts grouped by priority number.
+Queued job counts grouped by priority number.
 
-```json
+```jsonc
 { "cmd": "GetCountsPerPriority", "queue": "emails" }
-```
-
-```json
-{ "ok": true, "queue": "emails", "counts": { "0": 100, "10": 15 } }
+// -> { "ok": true, "queue": "emails", "counts": { "0": 100, "10": 15 } }
 ```
 
 ### GetJobByCustomId
 
-Look up a job by its push-time `jobId` / `customId` (same job view as `GetJob` without `state`). Returns an error if not found.
+Look up a job by its push-time `jobId` / `customId` (same job view as `GetJob` without `state`; errors if missing).
 
-```json
+```jsonc
 { "cmd": "GetJobByCustomId", "customId": "order-12345" }
-```
-
-```json
-{ "ok": true, "job": { "id": "019ce9d7-...", "queue": "orders", "name": "charge", "data": {} } }
+// -> { "ok": true, "job": { "id": "019ce9d7-...", "queue": "orders", "name": "charge", "data": {} } }
 ```
 
 ### Count
 
-Return total queued jobs (`waiting` + `prioritized` + `delayed`, excluding active, completed, and failed).
+Total queued jobs (`waiting` + `prioritized` + `delayed`, excluding active, completed, and failed).
 
-```json
+```jsonc
 { "cmd": "Count", "queue": "emails" }
-```
-
-```json
-{ "ok": true, "count": 137 }
+// -> { "ok": true, "count": 137 }
 ```
 
 ### GetProgress
 
-Return current progress (`0..100`) and optional status message for a job.
+Current progress (`0..100`) and optional status message for a job.
 
-```json
+```jsonc
 { "cmd": "GetProgress", "id": "019ce9d7-..." }
-```
-
-```json
-{ "ok": true, "progress": 75, "message": "Uploading artifacts" }
+// -> { "ok": true, "progress": 75, "message": "Uploading artifacts" }
 ```
 
 ### GetChildrenValues
 
-Return completed child values for a flow parent job. Keys use `<queue>:<childId>`, falling back to bare `<childId>` if the child record was removed.
+Completed child results for a flow parent. Keys use `<queue>:<childId>`, falling back to `<childId>` if the child record was removed.
 
-```json
+```jsonc
 { "cmd": "GetChildrenValues", "id": "parent-1" }
-```
-
-```json
-{ "ok": true, "data": { "values": { "payments:child-1": { "paid": true } } } }
+// -> { "ok": true, "data": { "values": { "payments:child-1": { "paid": true } } } }
 ```

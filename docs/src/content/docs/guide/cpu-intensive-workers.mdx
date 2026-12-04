@@ -18,43 +18,38 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · worker</span>
   <h1 class="bq-hero-h1 bq-bench-h1">CPU-intensive work, off the <em>control path.</em></h1>
-  <p class="bq-hero-sub">A long, synchronous calculation starves the timer that renews your job's lease. Keep heartbeats and locks enabled, and move heavy computation onto a thread, subprocess, or dedicated service.</p>
+  <p class="bq-hero-sub">Synchronous CPU work starves the timer that renews your job lease. Keep heartbeats and locks enabled, and move heavy computation to a thread, subprocess, or dedicated service.</p>
 </div>
 
 <TldrCard title="In 30 seconds">
-- **The dangerous clock is blocking time, not total duration:** a job can run for hours safely while heartbeats arrive; blocking the event loop longer than `lockDuration` or `stallInterval` causes false stalls.
-- **Offload first, size windows second:** keep the standard `Worker` on the control path and delegate CPU work to worker threads, a subprocess pool, or cooperative `await Bun.sleep(0)` chunks.
-- **Never disable safety nets:** turning off `heartbeatInterval` or `useLocks` hides crashes instead of fixing blocked event loops. `SandboxedWorker` is available as an opt-in experimental option.
+- **Blocking time causes stalls, not total runtime:** jobs can run for hours while heartbeats arrive; blocking the event loop past `lockDuration` or `stallInterval` causes false stalls.
+- **Offload first, size windows second:** keep `Worker` on the control path and delegate CPU work to worker threads, a subprocess pool, or cooperative `await Bun.sleep(0)` chunks.
+- **Keep safety nets on:** disabling `heartbeatInterval` or `useLocks` hides crashes instead of fixing blocked loops. `SandboxedWorker` is an opt-in experimental option.
 </TldrCard>
 
 <DocIsoDiagram id="guide/cpu-intensive-workers" />
 
 ## Why CPU Work Blocks Heartbeats
 
-JavaScript and single-threaded runtimes execute processor code, heartbeat timers, and TCP I/O on the same event loop. If a synchronous loop (image encoding, cryptography, PDF rendering, large JSON parsing) holds the thread without yielding past `lockDuration` (default `30s`) or `stallInterval` (default `30s`), the broker assumes the worker died and redelivers the job.
-
-The original worker can still finish its local computation, but its expired lease token will be rejected on ACK while a second worker runs the same job concurrently. CPU-heavy handlers must therefore stay idempotent.
+In single-threaded runtimes, processors, heartbeat timers, and TCP I/O share one event loop. Blocking it synchronously (image encoding, crypto, PDF rendering, huge JSON parses) past `lockDuration` or `stallInterval` (`30s` default) triggers redelivery and rejects the stale ACK—keep CPU-heavy handlers idempotent.
 
 :::caution[Do not silence stalls by turning off ownership]
-Setting `heartbeatInterval: 0`, `skipLockRenewal: true`, or `useLocks: false` removes crash-recovery signals and invites duplicate execution. Keep automatic lease renewal on and keep the event loop free instead. See [What Each Timeout Controls](/guide/worker/reliability/#what-each-timeout-controls) for how `lockDuration`, `stallInterval`, `timeout`, and `commandTimeout` interact.
+Setting `heartbeatInterval: 0`, `skipLockRenewal: true`, or `useLocks: false` removes crash recovery and invites duplicate runs. Keep lease renewal enabled and keep the event loop free instead; see [What Each Timeout Controls](/guide/worker/reliability/#what-each-timeout-controls).
 :::
 
 ## Production Patterns
 
 ### 1. Offload to a worker thread or subprocess pool (recommended)
 
-Keep a normal `Worker` owning the broker connection and heartbeats, and dispatch CPU work to an isolated thread or supervised process pool:
+Keep a standard `Worker` owning TCP I/O and heartbeats while delegating CPU work to an isolated thread or supervised process pool:
 
 ```typescript
-// Bun: import from 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
+// Bun: 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
 import { Worker } from 'bunqueue/client';
 
 const worker = new Worker(
   'heavy',
-  async (job) => {
-    // Delegate to a Bun Worker, node:worker_threads pool, or supervised subprocess
-    return await runCpuTaskOffThread(job.data);
-  },
+  async (job) => await runCpuTaskOffThread(job.data), // Bun Worker, worker_threads, or subprocess pool
   {
     connection: { host: '127.0.0.1', port: 6789 },
     concurrency: 4,
@@ -64,17 +59,16 @@ const worker = new Worker(
 );
 ```
 
-In other runtimes: use `ProcessPoolExecutor` in Python (to bypass the GIL), `HeartbeatIntervalS > 0` (plus subprocesses for blocking cgo) in Go, and OS threads or subprocesses in Rust.
+In other runtimes: Python `ProcessPoolExecutor` (bypasses the GIL), Go `HeartbeatIntervalS > 0` (plus subprocesses for blocking cgo), and Rust OS threads or subprocesses.
 
 ### 2. Yield cooperatively inside loops you own
 
-When computation lives in JavaScript loops you control, yield periodically so timers and TCP I/O can flush heartbeats. Choose the interval by measured wall-clock time, not iteration count alone:
+When computation runs in JavaScript loops you control, yield by wall-clock time (not iteration count alone) so timers and TCP heartbeats flush:
 
 ```typescript
 async function computeHeavy(items: WorkItem[]) {
   let lastYield = performance.now();
   const results = [];
-
   for (const item of items) {
     results.push(transformSync(item));
     if (performance.now() - lastYield > 50) {
@@ -88,31 +82,31 @@ async function computeHeavy(items: WorkItem[]) {
 
 ### 3. Size lease and stall windows as a safety margin
 
-If a bounded native call still blocks briefly, set both the Worker's `lockDuration` and the queue's `stallInterval` comfortably above the measured worst uninterrupted block, while keeping `heartbeatInterval` well below both. Configure `stallInterval` through `queue.setStallConfigAsync()` as shown in [Reliability & Stalls](/guide/worker/reliability/#stall-detection-configuration).
+If a bounded native call still blocks briefly, set `lockDuration` and `stallInterval` comfortably above the measured worst uninterrupted block, keeping `heartbeatInterval` well below both. Configure `stallInterval` via `queue.setStallConfigAsync()` ([Reliability & Stalls](/guide/worker/reliability/#stall-detection-configuration)).
 
 ## Checklist
 
 - Keep handlers idempotent (delivery is at-least-once after any lease expiry).
-- Leave automatic heartbeats and `useLocks: true` enabled.
-- Offload non-yielding CPU work off the thread that owns the TCP connection and timers.
-- Bound each offloaded task with an application timeout and supervise child processes.
+- Leave heartbeats and `useLocks: true` enabled.
+- Move non-yielding CPU work off the thread owning TCP I/O and timers.
+- Bound offloaded tasks with an application timeout and supervise child processes.
 - Set `lockDuration` and `stallInterval` above the worst measured uninterrupted block.
 - Test abrupt process death (`SIGKILL`), not only happy-path throughput.
 
 ## Experimental: SandboxedWorker
 
-:::danger[Experimental feature, not recommended for production]
-`SandboxedWorker` runs a processor file in worker threads (Bun Workers on Bun; `worker_threads` on Node.js and Deno) while keeping polling and heartbeats on the parent thread. It is execution separation, **not a security sandbox**: threads share OS process authority and memory limits are not enforced (`maxMemory` only enables Bun's `smol` mode when `<= 64`). For production workloads, prefer standard `Worker` plus a supervised process pool.
+:::danger[Experimental — not recommended for production]
+`SandboxedWorker` runs your processor in worker threads (Bun Workers on Bun; `worker_threads` on Node.js/Deno) while polling and heartbeats stay on the parent thread. It is **not a security sandbox**—threads share OS authority and memory caps are unenforced (`maxMemory <= 64` only enables Bun's `smol` mode). Prefer `Worker` plus a supervised process pool in production.
 :::
 
 ```typescript
-// Bun: import from 'bunqueue/client'. Node/Deno: 'bunqueue-client' (compile processor to JS).
+// Bun: 'bunqueue/client'. Node/Deno: 'bunqueue-client' (compile processor to JS).
 import { SandboxedWorker } from 'bunqueue/client';
 
 const worker = new SandboxedWorker('cpu-intensive', {
   processor: './processor.ts', // exports default async (job) => result
   concurrency: 4,
-  timeout: 60_000, // terminates stuck thread (0 = disabled)
+  timeout: 60_000, // kills stuck thread (0 = disabled)
   connection: { host: '127.0.0.1', port: 6789 }, // omit for embedded Bun
 });
 
@@ -121,21 +115,21 @@ const stats = worker.getStats(); // { total, busy, idle, recycled, restarts }
 await worker.stop(); // graceful drain (pass true to force)
 ```
 
-The processor module exports `default async (job)` receiving `{ id, name, data, queue, attempts, parentId?, progress, log, fail }`.
+The processor exports `default async (job)` receiving `{ id, name, data, queue, attempts, parentId?, progress, log, fail }`.
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `processor` | `string` | (required) | Path to the processor module |
+| `processor` | `string` | (required) | Path to processor module |
 | `concurrency` | `number` | `1` | Parallel worker threads (`>= 1`, fractions round up) |
 | `timeout` | `number` | `30000` | Per-job thread termination timeout in ms (`<= 0` or `Infinity` disables) |
 | `heartbeatInterval` | `number` | `5000` (embedded) / `10000` (TCP) | Parent-thread heartbeat interval in ms (`<= 0` disables) |
-| `autoRestart` / `maxRestarts` | `boolean` / `number` | `true` / `10` | Restart crashed threads (9 actual restarts per slot before retiring; pool stops with `context: 'exhausted'` if all slots retire) |
+| `autoRestart` / `maxRestarts` | `boolean` / `number` | `true` / `10` | Restart crashed threads (9 restarts per slot before retiring; pool stops with `context: 'exhausted'` if all retire) |
 | `pollInterval` | `number` | `10` | Pause in ms when all threads are busy (pulls use 1000 ms long-poll) |
 | `idleRecycleMs` / `idleTimeout` | `number` | `30000` / `0` | Recycle spare idle threads / stop pool after idle ms (`<= 0` disables) |
-| `autoStart` / `autoStartPollMs` | `boolean` / `number` | `false` / `5000` | Restart idle-stopped pool automatically when new jobs arrive |
-| `maxMemory` | `number` | `256` | Compatibility hint (`<= 64` enables Bun `smol` mode; no hard MB cap) |
+| `autoStart` / `autoStartPollMs` | `boolean` / `number` | `false` / `5000` | Auto-restart idle-stopped pool when new jobs arrive |
+| `maxMemory` | `number` | `256` | Compat hint (`<= 64` enables Bun `smol` mode; no hard MB cap) |
 | `connection` / `manager` | object | embedded shared | TCP connection or custom embedded `QueueManager` |
 
-`SandboxedWorker` emits 8 local events (`ready`, `active`, `completed`, `failed`, `progress`, `log`, `error`, `closed`) and omits `stalled`, `drained`, and `cancelled`. It is unavailable in Cloudflare Workers and non-TypeScript SDKs.
+Emits 8 local events (`ready`, `active`, `completed`, `failed`, `progress`, `log`, `error`, `closed`) and omits `stalled`, `drained`, and `cancelled`; unavailable in Cloudflare Workers and non-TypeScript SDKs.
 
 **Next steps:** Review lock leases and timeouts in [Reliability & Stalls](/guide/worker/reliability/) or return to the [Worker API](/guide/worker/).

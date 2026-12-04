@@ -70,7 +70,7 @@ Diagnostics / observability (handled in `fetch`/`routeRequest`, `http.ts`):
 | `GET /prometheus`                               | conditional | text exposition; auth only if `requireAuthForMetrics` (`http.ts:173-191`) |
 | `GET /stats`                                    | yes         | full stats + memory + per-sec rates (`httpRouter.ts:31`)              |
 | `GET /metrics`                                  | yes         | JSON totals only (`httpRouter.ts:34`)                                 |
-| `GET /dashboard`                                | yes         | aggregated overview (`httpRouter.ts:37`)                              |
+| `GET /dashboard`                                | yes         | aggregated overview (`httpRouter.ts:37`; includes optional `cluster` broker/lease summary in PostgreSQL mode) |
 | `GET /dashboard/queues?limit&offset`            | yes         | paginated queue list, limit clamped 1–500 (`httpRouter.ts:40-47`)     |
 | `GET /dashboard/queues/:queue?includeJobs=true` | yes         | single-queue detail (`httpRouter.ts:50-56`)                           |
 

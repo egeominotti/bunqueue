@@ -18,7 +18,7 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <DocIsoDiagram id="api/tcp/cron" />
 
-Part of the [TCP protocol reference](/api/tcp/), which describes the framing, authentication, pipelining, and response envelope shared by every command on this page.
+Part of the [TCP protocol reference](/api/tcp/) (shared framing, auth, pipelining, and response envelope).
 
 ## Command Quick Reference
 
@@ -53,83 +53,44 @@ Create or update a recurring schedule by `name`.
 
 Spawned-job options follow the same validation rules as [`PUSH`](/api/tcp/jobs/#push) (`jobOptions.` prefix on error messages; `maxAttempts <= 1` runs once; object-form `backoff` defaults `delay` to `1000` ms; unknown keys in `jobOptions` are ignored; failed validation stores nothing).
 
-```json
+```jsonc
 {
-  "cmd": "Cron",
-  "name": "daily-cleanup",
-  "queue": "maintenance",
-  "data": { "task": "prune" },
-  "schedule": "0 2 * * *",
-  "timezone": "UTC",
-  "preventOverlap": true,
+  "cmd": "Cron", "name": "daily-cleanup", "queue": "maintenance", "data": { "task": "prune" },
+  "schedule": "0 2 * * *", "timezone": "UTC", "preventOverlap": true,
   "jobOptions": { "maxAttempts": 3, "timeout": 60000 }
 }
-```
-
-```json
-{
-  "ok": true,
-  "cron": {
-    "name": "daily-cleanup",
-    "jobName": "default",
-    "queue": "maintenance",
-    "schedule": "0 2 * * *",
-    "repeatEvery": null,
-    "nextRun": 1710122400000,
-    "executions": 0,
-    "maxLimit": null,
-    "timezone": "UTC",
-    "priority": 0
-  }
-}
+// -> {
+//   "ok": true,
+//   "cron": { "name": "daily-cleanup", "jobName": "default", "queue": "maintenance", "schedule": "0 2 * * *", "repeatEvery": null, "nextRun": 1710122400000, "executions": 0, "maxLimit": null, "timezone": "UTC", "priority": 0 }
+// }
 ```
 
 ### CronGet
 
 Read a single cron schedule by `name`.
 
-```json
+```jsonc
 { "cmd": "CronGet", "name": "daily-cleanup" }
-```
-
-```json
-{
-  "ok": true,
-  "cron": {
-    "name": "daily-cleanup",
-    "jobName": "default",
-    "queue": "maintenance",
-    "schedule": "0 2 * * *",
-    "repeatEvery": null,
-    "nextRun": 1710122400000,
-    "executions": 12,
-    "maxLimit": null,
-    "timezone": "UTC",
-    "priority": 0
-  }
-}
+// -> {
+//   "ok": true,
+//   "cron": { "name": "daily-cleanup", "jobName": "default", "queue": "maintenance", "schedule": "0 2 * * *", "repeatEvery": null, "nextRun": 1710122400000, "executions": 12, "maxLimit": null, "timezone": "UTC", "priority": 0 }
+// }
 ```
 
 ### CronList
 
 List all registered cron schedules.
 
-```json
+```jsonc
 { "cmd": "CronList" }
-```
-
-```json
-{ "ok": true, "crons": [{ "name": "daily-cleanup", "queue": "maintenance", "schedule": "0 2 * * *", "nextRun": 1710122400000 }] }
+// -> { "ok": true, "crons": [{ "name": "daily-cleanup", "queue": "maintenance", "schedule": "0 2 * * *", "nextRun": 1710122400000 }] }
 ```
 
 ### CronDelete
 
-Delete a cron schedule by `name`. Returns `{ "ok": false, "error": "Cron job not found" }` if not registered.
+Delete a cron schedule by `name` (returns `{ "ok": false, "error": "Cron job not found" }` if absent).
 
-```json
+```jsonc
 { "cmd": "CronDelete", "name": "daily-cleanup" }
-```
-
-```json
-{ "ok": true }
+// -> { "ok": true }
 ```

@@ -3,6 +3,7 @@
 import { createPalette, padRight } from './ansi';
 import { renderInspectPane, renderJobInspectPane, renderSplitPreview } from './renderDetails';
 import { renderFooter, renderHeader, renderTabBar } from './renderHeader';
+import { renderNodesPane } from './renderNodes';
 import { renderActivityPane, renderDlqPane, renderHelpPane } from './renderOverlays';
 import {
   renderCronsPane,
@@ -71,6 +72,8 @@ export function renderFrame(state: TopState, cols: number, rows: number, color: 
     bodyLines = renderActivityPane(state, width, bodyHeight, p);
   } else if (state.view === 'workflows') {
     bodyLines = renderWorkflowsPane(state, width, bodyHeight, p);
+  } else if (state.view === 'nodes') {
+    bodyLines = renderNodesPane(state, width, bodyHeight, p);
   } else {
     bodyLines = renderQueuesPane(state, width, bodyHeight, color, p);
   }

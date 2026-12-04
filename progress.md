@@ -17,6 +17,28 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ### What's Done
 
+- `cli-top-multinode-cluster` (`in-progress`, branch `feat-cli-top-multinode-cluster`,
+  base `f91031ed`, gated executable tree `719405fdfcb6e44cdb84128242a4d343d67457b5`):
+  Implemented enterprise multi-node cluster support for `bunqueue top` across
+  server (`listPostgresClusterBrokers()` in TCP `DashboardOverview` & HTTP
+  `GET /dashboard`, zero schema migrations), CLI (`--nodes`/`--node`/`BUNQUEUE_NODES`,
+  `TopClusterClient`, shared-PG deduplication + VIP `brokerId` dedup + offline PG
+  peer dedup, independent-broker merge + same-queue control fan-out, failover,
+  offline focus isolation + `✕ OFFLINE` badge, parallel `CompactMemory` with
+  partial-failure reporting, `[8] Nodes` view, `Enter`/`a`/`[`/`]`/`:node` focus,
+  3-node `--demo`, `pollDetail.ts` split `<= 297` lines/file), live browser simulator
+  (`docs/src/components/top-tui/TopTuiNodesPane.tsx` + Header/Simulator/Footer/Help),
+  and a swarm-verified conciseness & clarity pass across 100 docs files (`-1,903`
+  net tracked lines). Remediated all 5 MEDIUM + 3 MINOR Pre-Commit Skeptic R1 findings
+  RED->GREEN. Gates GREEN on `719405fd`: `bun run test:sandbox` (`unit 12270/0/478`
+  with parallel peak-RAM baseline notice 2.69 GiB / p95 1.33 GiB, `tcp 553/0` anomalies
+  none, `embedded 349/0` anomalies none, `artifacts/test-sandbox/2026-12-04T22-28-24.059Z/`),
+  `test/cli-top*.test.ts` (`72/0` across 9 files), `test/postgres-top-cluster.test.ts`
+  PASS on PG 19.0 (plus full 148-file `test:postgres` `656/0/1` on `e46d8fbe`), Astro
+  `docs build` (`382` pages), `159/159` docs/agent tests, `typecheck`, `format:check`,
+  `check:docs-data`, `generate-release-posts --check`, and `./init.sh` (`180/0`).
+  Next: Pre-Commit Skeptic R2 `PASS`, user-authorized commit/merge/push, and CI green.
+
 - `postgres-completion-prune-reload-storm` (`done`, branch `fix-postgres-completion-prune-reload-storm`,
   landed on `main` in commits `a82fc08ae5b8236acbcefaf3aba345f0ee43eedb` and `7573834175ed6894784c8b5e71a3b3e1dc4e966a`,
   gated executable trees `fdc2fdfa1c7c7b9dad5177a0ead8106ad0084da6` and `b586d5bb66b94373622881aed6c9241109fa6abb`):
@@ -685,6 +707,19 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-12-04 — `cli-top-multinode-cluster`: Multi-node `bunqueue top` + live browser `[8] Nodes` simulator + site-wide concise docs pass (branch `feat-cli-top-multinode-cluster`, base `f91031ed`)
+
+- **Goal:** Add full multi-node cluster observability and control to `bunqueue top` (both zero-config single-VIP PostgreSQL peer discovery and direct `--nodes`/`BUNQUEUE_NODES` multi-node polling), update the live browser simulator and every doc surface, and tighten all user-facing documentation for clarity and brevity without losing technical precision.
+- **Implementation (`all src/ files <= 296 lines`):**
+  - Server: `listPostgresClusterBrokers(ctx)` in `src/infrastructure/persistence/postgres/brokerSessions.ts` (`leaseStore.ts`, `queries.ts`, `handlers/dashboard.ts`, `httpDashboardEndpoints.ts`) exposes additive `cluster` metadata in TCP `DashboardOverview` and HTTP `GET /dashboard` (zero schema migrations).
+  - CLI: `clusterTypes.ts`, `clusterArgs.ts`, `clusterMetrics.ts`, `clusterMerge.ts`, `clusterClient.ts`, `renderNodes.ts`, `demoCluster.ts`, plus updates across `src/cli/top/` and `src/cli/globalOptions.ts` (`[8] Nodes`, header badges, focus/pinning, failover, parallel compact, 3-node `--demo`, `--json`).
+  - Browser simulator & docs swarm (`100` files under `docs/`, `-1,903` net tracked lines): added `TopTuiNodesPane.tsx` + cluster badges/presets/help across `docs/src/components/top-tui/`, updated `HomeTopShowcase.astro`, `IsoOpsObservability.astro`, `docs/protocol.md`, API monitoring docs, `top.mdx`, `cli.mdx`, `kubernetes.mdx`, `monitoring.mdx`, `env-vars.mdx`, `operations.mdx`, `llms.txt`, and tightened all onboarding, core, workflow, SDK, ops, API, and architecture guides.
+- **Verification:**
+  - `test/cli-top-multinode.test.ts` (`8/8`), all `test/cli-top*.test.ts` (`72/0` across `9` files), `test/source-architecture.test.ts` (`4/4`, all `src/` files `<= 297` lines), `test/postgres-top-cluster.test.ts` PASS on PG 19.0 after Skeptic R1 fixes (and PG 18.6 / 17.12), full 148-file `bun run test:postgres` PASS on PG 19.0 (`656/0/1` on `e46d8fbe`).
+  - `bun run test:sandbox` PASS on final frozen tree `719405fdfcb6e44cdb84128242a4d343d67457b5` (`unit 12270/0/478` with parallel peak-RAM baseline notice 2.69 GiB / p95 1.33 GiB, `tcp 553/0` anomalies none, `embedded 349/0` anomalies none, `5.88 min`, `artifacts/test-sandbox/2026-12-04T22-28-24.059Z/summary.md`).
+  - `bun run --cwd docs build` (`382` pages, `Discovery outputs OK`), `159/159` docs & agent tests, `check:docs-data`, `generate-release-posts --check` (`262` posts), `bun run typecheck`, `bun run format:check`, `./init.sh` (`180/0`).
+- **Next:** Run `gate-delta.sh` (state-only exit `3`), Pre-Commit Skeptic R2 `PASS`, then user-authorized commit, merge to `main`, Pre-Push Skeptic `PASS`, `git push origin main`, and watch CI green.
 
 ### 2026-12-04 — `postgres-completion-prune-reload-storm` closure & green CI (`a82fc08a` + `75738341` on `main`)
 

@@ -44,25 +44,21 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 ## Response Contract
 
-Unless an endpoint explicitly documents another media type or shape, JSON responses include an `ok` boolean. Successful responses return `"ok": true` with operation-specific data; failures return `"ok": false` with an `"error"` string. `GET /queues/summary` is the intentional JSON exception and returns a bare array directly. Health probe text (`/healthz`, `/live`), Prometheus text (`/prometheus`), SSE streams, and WebSocket frames use their documented formats.
+JSON endpoints return `{ "ok": true, ... }` on success or `{ "ok": false, "error": "..." }` on failure, except `GET /queues/summary` which returns a bare JSON array. Health probes (`/healthz`, `/live`), Prometheus metrics (`/prometheus`), SSE streams, and WebSocket frames use their respective media types.
 
-```json
+```jsonc
+// Success
 { "ok": true, "id": "019ce9d7-6983-7000-946f-48737be2b0f9" }
-```
-
-```json
+// Error
 { "ok": false, "error": "Job not found" }
 ```
 
 ## Authentication
 
-When `AUTH_TOKENS` is set, protected endpoints require a Bearer token in the `Authorization` header. Multiple comma-separated tokens are supported, and tokens are checked using constant-time comparison.
+When `AUTH_TOKENS` is set (comma-separated, constant-time compared), protected endpoints require `Authorization: Bearer <token>`:
 
 ```bash
-# Server configuration
 AUTH_TOKENS=secret-token-1,secret-token-2
-
-# Client usage
 curl -H "Authorization: Bearer secret-token-1" http://localhost:6790/stats
 ```
 
@@ -76,46 +72,46 @@ curl -H "Authorization: Bearer secret-token-1" http://localhost:6790/stats
 | `GET /prometheus` | Public by default; protected when `METRICS_AUTH=true` (`requireAuthForMetrics: true`) |
 | `OPTIONS *` | CORS preflight |
 
-Unauthorized requests return HTTP `401` with `{ "ok": false, "error": "Unauthorized" }` and omit `Access-Control-Allow-Origin` even when CORS is configured (the same applies to `429` responses).
+Unauthorized (`401`, `{ "ok": false, "error": "Unauthorized" }`) and rate-limited (`429`) responses omit `Access-Control-Allow-Origin` even when CORS is configured.
 
 ## CORS
 
-Configure allowed origins with `CORS_ALLOW_ORIGIN` (unset by default, granting no cross-origin access). For production hardening, set explicit origins such as `CORS_ALLOW_ORIGIN=https://dashboard.example.com` (see [Security](/security/)). Preflight `OPTIONS` requests return `204 No Content` allowing `GET, POST, PUT, DELETE, OPTIONS`, headers `Content-Type, Authorization`, and `Access-Control-Max-Age: 86400`.
+`CORS_ALLOW_ORIGIN` is unset by default (no cross-origin access); set explicit origins in production such as `CORS_ALLOW_ORIGIN=https://dashboard.example.com` (see [Security](/security/)). `OPTIONS` preflight returns `204` allowing `GET, POST, PUT, DELETE, OPTIONS`, headers `Content-Type, Authorization`, and `Access-Control-Max-Age: 86400`.
 
 ## Error Codes & Validation
 
 | Code | Meaning | When |
 | --- | --- | --- |
-| `200` | OK | Request processed (always inspect `ok` on command routes such as `DELETE /jobs/:id`, queue control, DLQ, limits, config, and `/wait`) |
+| `200` | OK | Request processed (check `ok` on command routes: `DELETE /jobs/:id`, queue control, DLQ, limits, config, `/wait`) |
 | `400` | Bad Request | Invalid JSON, missing required fields, or failed validation |
 | `401` | Unauthorized | Missing or invalid Bearer token |
-| `404` | Not Found | Unknown route, or job, cron, webhook, or worker not found |
-| `429` | Rate Limited | Client IP exceeded the HTTP sliding window limit |
+| `404` | Not Found | Unknown route, or missing job, cron, webhook, or worker |
+| `429` | Rate Limited | Client IP exceeded the HTTP sliding window |
 | `500` | Internal Error | Unexpected server error (logged server-side) |
-| `503` | Unavailable | Degraded storage (`/health`, `/ready`), WS/SSE connection limit reached, or `METRICS_AUTH` enabled without tokens |
+| `503` | Unavailable | Degraded storage (`/health`, `/ready`), WS/SSE limit reached, or `METRICS_AUTH` enabled without tokens |
 
-**Job admission validation rules:**
+**Job admission rules:**
 
-- **Queue names**: 1 to 256 characters matching `a-zA-Z0-9_-.:`.
-- **Numeric fields**: Non-numbers, `NaN`, and infinities are rejected (except infinite `maxAttempts`, which selects the maximum attempt cap). `timeout`, `ttl`, `backoff`, and `backoff.delay` must be non-negative. With `groupId`, `priority` must be an integer from `0` to `2,097,151`. A negative `delay` makes the job immediately ready with a past `runAt`. Lock `duration` must be finite.
-- **Job data**: Maximum `10 * 1024 * 1024` JSON string characters on push (updating existing job data has no size limit).
-- **Job IDs**: Auto-generated UUID v7 or custom string (`jobId` on single push, `customId` in bulk push).
+- **Queue names**: 1–256 chars matching `a-zA-Z0-9_-.:`.
+- **Numbers**: Non-numbers, `NaN`, and infinities are rejected (except infinite `maxAttempts`, which uses the max cap). `timeout`, `ttl`, `backoff`, and `backoff.delay` must be `>= 0`. With `groupId`, `priority` must be an integer `0..2,097,151`. Negative `delay` makes the job immediately ready with a past `runAt`. Lock `duration` must be finite.
+- **Job data**: Max `10 * 1024 * 1024` JSON string chars on push (updates have no size limit).
+- **Job IDs**: Auto-generated UUID v7, or custom string (`jobId` on single push, `customId` in bulk push).
 
 ## HTTP Rate Limiting
 
-HTTP requests are rate-limited per client IP using a sliding window (`X-Forwarded-For` first IP, then `X-Real-IP`, then `"unknown"`):
+Sliding window per client IP (`X-Forwarded-For` first IP, then `X-Real-IP`, then `"unknown"`):
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `RATE_LIMIT_WINDOW_MS` | `60000` | Sliding window duration in milliseconds |
+| `RATE_LIMIT_WINDOW_MS` | `60000` | Sliding window duration (ms) |
 | `RATE_LIMIT_MAX_REQUESTS` | `10000` | Max requests per window per IP |
-| `RATE_LIMIT_CLEANUP_MS` | `60000` | Interval for pruning expired IP buckets |
+| `RATE_LIMIT_CLEANUP_MS` | `60000` | Expired IP bucket cleanup interval (ms) |
 
 Exceeded requests return `429` with `{ "ok": false, "error": "Rate limit exceeded" }`. For per-queue job throughput limits, see [Queues, Limits & Config](/api/http/queues/#rate-limiting--concurrency).
 
 ## Job Lifecycle
 
-Every job moves through a deterministic state machine shared across HTTP, TCP, and embedded modes:
+Deterministic state machine shared across HTTP, TCP, and embedded modes:
 
 <StateDiagram
   eyebrow="Lifecycle"
@@ -149,7 +145,7 @@ Every job moves through a deterministic state machine shared across HTTP, TCP, a
   ]}
 />
 
-- **Durable mode**: In SQLite mode, `durable: true` commits the job synchronously before returning; without it, pushes use the 10ms in-memory write buffer. PostgreSQL admissions are always transactional regardless of `durable`.
+- **Durable mode**: In SQLite mode, `durable: true` commits synchronously, bypassing the 10ms write buffer. PostgreSQL admissions are always transactional regardless of `durable`.
 
 :::tip[Related]
 - [TCP Protocol Reference](/api/tcp/) for binary MessagePack commands and pipelining.

@@ -2,7 +2,12 @@
 
 import { diffSnapshotEvents, prependActivity } from './activity';
 import { handleFilterKey, handleInputPromptKey, type ReduceResult } from './prompts';
-import { clampSelection, visibleQueues } from './selectors';
+import {
+  clampSelection,
+  directOnlineClusterCount,
+  nextFocusedNodeId,
+  visibleQueues,
+} from './selectors';
 import { nextTheme } from './themes';
 import type {
   KeyEvent,
@@ -21,10 +26,12 @@ import {
 
 export { parseKeyChunk } from './keys';
 export {
+  allClusterNodes,
   inspectJobRows,
   visibleActivity,
   visibleCrons,
   visibleDlqClusters,
+  visibleNodes,
   visibleQueues,
   visibleWebhooks,
   visibleWorkers,
@@ -41,6 +48,7 @@ const VIEWS: readonly TopView[] = [
   'webhooks',
   'activity',
   'workflows',
+  'nodes',
 ];
 const SORT_ORDER: readonly QueueSortField[] = ['dlq', 'waiting', 'active', 'delayed', 'name'];
 const SPEED_STEPS: readonly number[] = [200, 500, 1000, 2000, 5000];
@@ -88,6 +96,7 @@ export function createInitialState(options: TopCliOptions): TopState {
     notice: null,
     reconnecting: false,
     lastError: null,
+    focusedNodeId: null,
   };
 }
 
@@ -97,11 +106,12 @@ export function applySnapshot(state: TopState, snapshot: TopSnapshot): TopState 
   return clampSelection({
     ...state,
     snapshot,
+    focusedNodeId: snapshot.cluster ? snapshot.cluster.focusedNodeId : state.focusedNodeId,
     queueDeltas,
     activity: prependActivity(state.activity, events),
     tickCount: state.tickCount + 1,
-    reconnecting: false,
-    lastError: null,
+    reconnecting: !snapshot.connected,
+    lastError: snapshot.connected ? null : (snapshot.storage.error ?? 'Node offline'),
     history: {
       push: pushBounded(state.history.push, snapshot.throughput.pushPerSec),
       pull: pushBounded(state.history.pull, snapshot.throughput.pullPerSec),
@@ -212,6 +222,9 @@ export function reduceKey(state: TopState, key: KeyEvent): ReduceResult {
       return { state: { ...state, inspectQueue: null, inspectData: null }, action: null };
     if (state.filterText)
       return { state: clampSelection({ ...state, filterText: '' }, 0), action: null };
+    if (state.focusedNodeId) {
+      return { state, action: { type: 'focus-node', nodeId: null } };
+    }
     if (state.view === 'dlq') return switchView(state, 'queues');
     return { state, action: null };
   }
@@ -240,15 +253,17 @@ export function reduceKey(state: TopState, key: KeyEvent): ReduceResult {
     if (key.char === 'v') return { state: { ...state, showSplit: !state.showSplit }, action: null };
     if (key.char === '+' || key.char === '=') return stepInterval(state, true);
     if (key.char === '-' || key.char === '_') return stepInterval(state, false);
+    if (key.char === '[' || key.char === ']') {
+      const nextNode = nextFocusedNodeId(state, key.char === ']' ? 1 : -1);
+      if (nextNode !== undefined)
+        return { state, action: { type: 'focus-node', nodeId: nextNode } };
+    }
     if (key.char === 'M') {
+      const n = directOnlineClusterCount(state);
+      const message =
+        n > 1 ? `Compact memory on ${n} online nodes? [y/N]` : 'Compact broker memory now? [y/N]';
       return {
-        state: {
-          ...state,
-          confirm: {
-            message: 'Compact broker memory now? [y/N]',
-            action: { type: 'compact-memory' },
-          },
-        },
+        state: { ...state, confirm: { message, action: { type: 'compact-memory' } } },
         action: null,
       };
     }

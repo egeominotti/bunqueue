@@ -8,6 +8,8 @@ import { emitLocalOutput } from '../localOutput';
 import { unconfiguredWorkflowSnapshot } from './actions';
 import { parseTopArgs } from './args';
 import { TopTcpClient } from './client';
+import { parseEnvNodeEndpoints } from './clusterArgs';
+import { TopClusterClient } from './clusterClient';
 import { createDemoDataSource } from './demo';
 import { loadInitialTopState, runInteractiveTui } from './interactive';
 import { renderFrame } from './render';
@@ -69,7 +71,11 @@ async function runSingleSnapshot(
 export async function runTopCommand(args: string[], options: GlobalOptions): Promise<number> {
   let cliOpts: TopCliOptions;
   try {
-    cliOpts = parseTopArgs(args);
+    cliOpts = parseTopArgs(args, options.port);
+    if (!cliOpts.demo && !cliOpts.nodes && !options.hostExplicit) {
+      const envNodes = parseEnvNodeEndpoints(options.port);
+      if (envNodes) cliOpts = { ...cliOpts, nodes: envNodes };
+    }
   } catch (err) {
     const message = errMsg(err);
     emitLocalOutput(
@@ -88,10 +94,28 @@ export async function runTopCommand(args: string[], options: GlobalOptions): Pro
   try {
     if (cliOpts.demo) {
       source = createDemoDataSource(`${VERSION}-demo`);
+    } else if (cliOpts.nodes && cliOpts.nodes.length >= 2) {
+      const clusterClient = new TopClusterClient({
+        endpoints: cliOpts.nodes,
+        token: options.token,
+        tls: options.tls,
+      });
+      source = clusterClient;
+      const wf = createTopWorkflowBackend(
+        {
+          sqlitePath: cliOpts.workflowDb,
+          postgresUrl: cliOpts.workflowPg,
+          postgresNamespace: cliOpts.workflowNs,
+          queueName: cliOpts.workflowQueue,
+        },
+        (queue, name, data) => clusterClient.pushWorkflowStep(queue, name, data)
+      );
+      if (wf) clusterClient.setWorkflowBackend(wf);
     } else {
+      const target = cliOpts.nodes?.[0];
       const client = new TopTcpClient({
-        host: options.host,
-        port: options.port,
+        host: target?.host ?? options.host,
+        port: target?.port ?? options.port,
         token: options.token,
         tls: options.tls,
       });

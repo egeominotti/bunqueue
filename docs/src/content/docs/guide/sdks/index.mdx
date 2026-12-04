@@ -29,6 +29,8 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 ## Polyglot architecture
 
+All four SDKs speak the same binary MessagePack TCP v3 protocol to one broker, so any language can enqueue jobs and any other language can consume them.
+
 <DocIsoDiagram id="guide/sdks" />
 
 ## Choose your SDK
@@ -46,35 +48,29 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 ## Start the server
 
-SDK clients never touch SQLite or PostgreSQL directly. Start one broker (or a PostgreSQL 17-19 fleet) first:
+SDK clients never touch SQLite or PostgreSQL directly; start a broker (or [PostgreSQL 17-19 fleet](/guide/deployment/)) first ([Server guide](/guide/server/)):
 
 ```bash
-# Quick local broker with SQLite persistence
 bunx bunqueue start --data-path ./data/bunq.db
-
-# Or run with Docker
+# Or Docker:
 docker run -d -p 6789:6789 -p 6790:6790 -v bunqueue-data:/app/data ghcr.io/egeominotti/bunqueue:latest
 ```
 
-See [Running the Server](/guide/server/) and [Deployment Guide](/guide/deployment/) for production configs.
-
 ## Connection options
 
-Every SDK defaults to `localhost:6789`, enforces TLS certificate verification by default, and guarantees `Auth` is sent first on every connect and reconnect.
+Every SDK defaults to `localhost:6789`, verifies TLS certificates by default, and sends `Auth` before any command on connect and reconnect.
 
 | Behavior | Cross-SDK guarantee |
-| --- | --- |
-| **Lazy reconnect** | Lost sockets reconnect on the next command; workers re-register after each socket generation. |
-| **Auth ordering** | No command can race ahead of `Auth` after reconnect in any of the four SDKs. |
-| **Timeout teardown** | Ambiguous framing state discards the socket instead of desynchronizing responses. |
-| **Framing & size caps** | 64 MiB max frame; 10 MiB JSON string cap on new job admissions. |
-| **Numeric precision** | Integers outside int32 serialize as IEEE 754 float64 (exact up to `2^53`). Pass 64-bit snowflake IDs as strings. |
+|---|---|
+| **Lazy reconnect & auth** | Lost sockets reconnect on the next command, send `Auth` first (zero command races), and re-register workers per socket generation. |
+| **Timeout teardown** | Ambiguous framing discards the socket instead of desynchronizing responses. |
+| **Size & precision caps** | 64 MiB max frame; 10 MiB JSON string cap on admission; integers outside int32 serialize as float64 (exact to `2^53`—pass 64-bit snowflake IDs as strings). |
 
-See each language guide for exact constructor options, timeouts, and TLS parameters.
+See each language guide for exact constructor, timeout, and TLS options.
 
 ## Job options
 
-Every SDK forwards the same server-validated job options using idiomatic naming (camelCase in TypeScript and Go, snake_case in Python and Rust):
+All four SDKs forward the same server-validated job options using idiomatic casing (camelCase in TypeScript/Go, snake_case in Python/Rust):
 
 | Option | Type | Default | Notes |
 | --- | --- | --- | --- |
@@ -107,13 +103,13 @@ Canonical TypeScript (`bunqueue-client`) shares the exact Bun `Worker` option se
 
 ## Worker events
 
-- **TypeScript, Python, and Go** expose `worker.on('completed' | 'failed' | 'error', ...)` listeners. In TypeScript, always attach an `'error'` listener (Node `EventEmitter` throws on unhandled `'error'`).
-- **Rust** handles per-job outcomes directly in the processor return value and exposes a transport/command telemetry callback (`telemetry`).
-- **Broker-authoritative completion:** Across all four SDKs, if a job timeout or retired lease finalizes a job before the worker's ACK arrives, the `already-finalized` response settles quietly without emitting contradictory `completed`/`failed` events.
+- **TypeScript, Python, Go:** expose `worker.on('completed' | 'failed' | 'error', ...)` (always attach `'error'` in TypeScript so Node's `EventEmitter` never throws unhandled).
+- **Rust:** handle per-job outcomes in the processor return value and observe transport/command events via `telemetry`.
+- **Broker-authoritative completion:** if a timeout or retired lease finalizes a job before ACK arrives, all four SDKs settle `already-finalized` quietly without contradictory events.
 
 ## Flows
 
-All four SDKs compile parent/child trees (`add`) and sequential pipelines (`addChain` / `add_chain`) locally and transmit one atomic `PUSHF` command so either the entire graph commits or nothing does. Fan-in (`addBulkThen` / `add_bulk_then`) is available in TypeScript and Python. See the [Flow Producer Guide](/guide/flow/) and each language guide for examples.
+All four SDKs compile parent/child trees (`add`) and chains (`addChain` / `add_chain`) locally into one atomic `PUSHF` command; fan-in (`addBulkThen` / `add_bulk_then`) is in TypeScript and Python. See [Flow Producer](/guide/flow/).
 
 ## Feature parity overview
 

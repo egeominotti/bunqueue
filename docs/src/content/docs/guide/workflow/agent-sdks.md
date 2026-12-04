@@ -20,7 +20,7 @@ head:
 
 ## Framework comparison
 
-Agent SDKs run the model loop, tool dispatch, and context window. bunqueue sits one layer outside so each agent turn becomes one durable `.step()` inside a business process that can roll back side effects and wait days for human approval.
+Agent SDKs own the inner model loop, tool dispatch, and context window; bunqueue sits one layer outside so each agent turn is a durable `.step()` that checkpoints sessions, rolls back side effects, and pauses for days on `.waitFor()`.
 
 | Framework | Built-in tools | Conversation state | Runtime model | Durable rollback seam |
 |---|---|---|---|---|
@@ -30,21 +30,16 @@ Agent SDKs run the model loop, tool dispatch, and context window. bunqueue sits 
 | [Mastra](#mastra) | None (`createTool`) | Threads/memory or explicit messages | In-process | `runAgentEffect()` + returned `effects` list |
 | [LangGraph](#langgraph) | None (graph node functions) | Graph state + optional checkpointer | In-process | Accumulate resources in state + step `compensate` |
 
-All bunqueue helpers leave model selection to your own CLI or app configuration (never imposing a default model). New to the engine? Start with [Quick Start](/guide/workflow/quickstart/) and [Human Approval Gates](/guide/workflow/approval/). Want an AI assistant like Claude Code to operate queues directly? See the [MCP Server guide](/guide/mcp/).
+Model selection always stays in your own CLI or app config (bunqueue never imposes a default model). See [Quick Start](/guide/workflow/quickstart/), [Human Approval Gates](/guide/workflow/approval/), or [MCP Server](/guide/mcp/) if you want an AI assistant to operate queues directly.
 
 ### Ownership boundary
 
-| Concern | Agent framework owns | bunqueue owns |
-|---|---|---|
-| Turn loop | Model calls, tool dispatch, context | Stays out of the way |
-| Conversation | Session, transcript, provider-local files | Explicit session ID checkpoints in `AgentJournal` |
-| Side effects | Invokes your tool functions | Caller-defined effect keys, reconciliation, and saga rollback |
-| Failure | Surfaces exceptions | Reverse-order compensation for completed steps and the failed step |
-| Human-in-the-loop | None | Zero-slot `.waitFor()` approval gates |
+- **Agent framework owns:** model calls, tool dispatch, context window, and provider-local transcripts.
+- **bunqueue owns:** explicit session ID checkpoints (`AgentJournal`), deterministic effect keys and reconciliation (`runAgentEffect`), reverse-order saga compensation (completed steps + failed step), and zero-slot `.waitFor()` approval gates.
 
 ## Optional durable agent journal (`bunqueue/agents`)
 
-`bunqueue/agents` is a Bun-only entry point with zero provider dependencies. Point it at a dedicated SQLite file separate from both your queue and workflow databases:
+`bunqueue/agents` is a zero-dependency Bun entry point backed by a dedicated SQLite file separate from your queue and workflow databases. It refuses foreign files before opening SQLite, redacts prompts/tool args/raw outputs by default, and requires persistent storage alongside any provider-local transcript or workspace directories.
 
 ```typescript
 import { AgentJournal } from 'bunqueue/agents';
@@ -53,21 +48,18 @@ const agentJournal = new AgentJournal('./agent-turns.sqlite', {
   maxEventsPerRun: 1000,
   maxEventBytes: 16384,
 });
-// Close after all workflow handlers have stopped: agentJournal.close().
+// Close after workflow handlers stop: agentJournal.close().
 ```
-
-The journal refuses foreign files before opening SQLite and stores session IDs, bounded redacted progress events (prompts, tool arguments, and raw outputs are excluded by default), and effect outcomes. Keep both this file and any provider-local transcript or workspace directories on persistent storage available to resuming processes.
 
 | Export / method | Contract and bounds |
 |---|---|
-| `new AgentJournal(path, opts?)` | Dedicated file required (rejects `':memory:'` and empty paths). `maxEventsPerRun`: `1..100000` (default `1000`). `maxEventBytes`: `1..1048576` (default `16384`). Identity strings max 4096 UTF-8 bytes. |
+| `new AgentJournal(path, opts?)` | Dedicated file required (rejects `':memory:'` and empty paths). `maxEventsPerRun`: `1..100000` (default `1000`); `maxEventBytes`: `1..1048576` (default `16384`); identity strings max 4096 UTF-8 bytes. |
 | `checkpointSession(execId, stepId, sessionId)` / `getSession(...)` | Persists and loads the provider session ID for a run step. |
-| `append(execId, stepId, event)` | Appends an `AgentEvent` (`session`, `progress`, `tool`, `usage`, `success`, `failure`, `cancelled`, `needs_input`) and returns its cursor. `success` strips `output` before persistence. |
-| `replay(execId, { after?, limit? })` | Polls redacted events (`limit` 1..1000, default 100) and reports per-run retention gaps via `gap.droppedThrough`. |
-| `agentEffectKey(run, callId)` | Deterministic `bq-agent-<sha256>` idempotency key for `{ executionId, stepId }` and `callId`. |
-| `getEffect(run, callId)` | Point lookup returning `{ token, status: 'pending' \| 'completed', result: string \| null } \| null`. Retain your `callId` keys for explicit recovery. |
-| `runAgentEffect(opts)` | Claims `pending` before calling `invoke(key)` and commits strict plain-JSON results afterward. Any throw, serialization failure, or commit failure throws `AgentEffectUncertainError` (`.idempotencyKey`, `.cause`) and leaves the row `pending`. |
-| `consumeAgentTurn`, `mapClaudeMessages`, `AgentTurnError`, `AgentEffectUncertainError` | Provider stream adapter, turn consumer, and typed errors. |
+| `append(execId, stepId, event)` | Appends `AgentEvent` (`session`, `progress`, `tool`, `usage`, `success`, `failure`, `cancelled`, `needs_input`), returning a cursor; `success` strips `output` before storage. |
+| `replay(execId, { after?, limit? })` | Polls redacted events (`limit` 1..1000, default 100); reports evictions via `gap.droppedThrough`. |
+| `agentEffectKey(run, callId)` / `getEffect(run, callId)` | Deterministic `bq-agent-<sha256>` key and `{ token, status: 'pending' \| 'completed', result: string \| null } \| null` lookup (retain `callId` keys for recovery). |
+| `runAgentEffect(opts)` | Claims `pending`, invokes `invoke(key)`, and commits plain-JSON results; throws `AgentEffectUncertainError` (`.idempotencyKey`, `.cause`) leaving `pending` on any invoke/serialization/commit failure. |
+| `consumeAgentTurn`, `mapClaudeMessages`, `AgentTurnError`, `AgentEffectUncertainError` | Stream adapter, turn consumer, and typed errors. |
 
 ## Claude Agent SDK
 
@@ -117,22 +109,18 @@ async function agentTurn(
 
 ### The agent turn is one step of a saga
 
-An upgrade bot creates a branch, opens a draft PR, lets Claude edit the repo, and parks for review. If the reviewer rejects, the engine closes the PR and deletes the branch in reverse start order:
+Create a branch, open a draft PR, let Claude edit the repo, and park for review; a rejection closes the PR and deletes the branch in reverse start order:
 
 ```typescript
 const flow = new Workflow<{ repo: string }>('dependency-upgrade')
   .step('create-branch', async (ctx) => {
     forge.branches.add(`${ctx.input.repo}#bot/upgrade`);
     return { branch: 'bot/upgrade' };
-  }, {
-    compensate: async (ctx) => { forge.branches.delete(`${ctx.input.repo}#bot/upgrade`); },
-  })
+  }, { compensate: async (ctx) => { forge.branches.delete(`${ctx.input.repo}#bot/upgrade`); } })
   .step('open-draft-pr', async () => {
     forge.prs.set('PR-7', 'open');
     return { pr: 'PR-7' };
-  }, {
-    compensate: async () => { forge.prs.set('PR-7', 'closed'); },
-  })
+  }, { compensate: async () => { forge.prs.set('PR-7', 'closed'); } })
   .step('agent-edit', async (ctx) => {
     const r = await agentTurn(
       'Edit VERSION.txt so it reads exactly "lodash 4.17.21". Then reply with the single word DONE.',
@@ -150,33 +138,24 @@ const flow = new Workflow<{ repo: string }>('dependency-upgrade')
   }, { retry: 1 });
 ```
 
-`agent-edit` needs no `compensate` because it edits a working copy on a branch that `create-branch`'s compensator deletes. Only steps that mutate state outside the branch need an inverse.
+`agent-edit` needs no `compensate` because `create-branch`'s compensator deletes the branch and working copy; only steps mutating state outside the branch need an inverse.
 
-### Live run transcript
-
-Sample output from `bun scripts/agent-sdks/claude-agent-live.ts` (opt-in live script requiring provider credentials):
+<details>
+<summary>Live run transcript (<code>bun scripts/agent-sdks/claude-agent-live.ts</code>, opt-in with credentials)</summary>
 
 ```text title="bun scripts/agent-sdks/claude-agent-live.ts"
-[S1] branch created (1 open)
-[S1] draft PR opened
-[S1] agent session 229a3785 replied: DONE
-[S1] parked at the review gate, PR is open
-[S1] file on disk: lodash 4.17.21
-[S1] compensate: PR closed
-[S1] compensate: branch deleted
+[S1] branch created (1 open) -> draft PR opened -> agent session 229a3785 replied: DONE
+[S1] parked at review gate -> rejected -> compensate: PR closed -> branch deleted
 [S1] rollbackStatus=completed prs=closed branches=0
-[S2] turn 1 session 3c6cd752 -> OK
-[S2] turn 2 session 3c6cd752 -> FLAMINGO
-[S2] same session=true remembered=true
-
-PASS  S1 rejected review unwinds around a live agent turn
-PASS  S2 journaled session id continues the conversation
-2/2 passed
+[S2] turn 1 session 3c6cd752 -> OK | turn 2 session 3c6cd752 -> FLAMINGO (same session=true)
+PASS 2/2
 ```
+
+</details>
 
 ### Resume continues the conversation across steps
 
-Pass the journaled `sessionId` into `resume` on the next step so the conversation continues even after a process restart (provided Claude's local transcript directory and `cwd` remain intact):
+Pass the journaled `sessionId` into `resume` on the next step so conversations survive restarts (keep Claude's local transcript directory and `cwd` on persistent storage):
 
 ```typescript
 const flow = new Workflow('agent-two-phase')
@@ -189,7 +168,6 @@ const flow = new Workflow('agent-two-phase')
   })
   .step('turn-2', async (ctx) => {
     const prev = ctx.steps['turn-1'] as { sessionId: string };
-    // The id came out of the journal, not out of a variable in this process.
     const r = await agentTurn('What was the codeword? Reply with just the word.', cwd, {
       journal: agentJournal, executionId: ctx.executionId, stepId: 'turn-2', signal: ctx.signal,
       resume: agentJournal.getSession(ctx.executionId, 'turn-2') ?? prev.sessionId,
@@ -259,7 +237,7 @@ const flow = new Workflow<{ orderId: string }>('refund-flow')
 
 ### Reconciling uncertain remote effects
 
-If a remote call times out or the process dies between issuing the call and committing the journal row, `runAgentEffect` leaves the effect `pending` and throws `AgentEffectUncertainError` on retry until a `reconcile` callback proves either `{ status: 'completed', result }` or `{ status: 'not_applied' }`:
+If a remote call times out or the process dies before committing the journal row, `runAgentEffect` leaves it `pending` and throws `AgentEffectUncertainError` on retry until `reconcile` returns `{ status: 'completed', result }` or `{ status: 'not_applied' }`:
 
 ```typescript
 import { AgentEffectUncertainError, runAgentEffect } from 'bunqueue/agents';
@@ -270,34 +248,20 @@ try {
     invoke: (key) => ledger.refund('ORDER-9', 49, key),
     reconcile: async (key) => {
       const result = await ledger.lookup(key);
-      if (result) return { status: 'completed', result };
-      // Absence during an in-flight request does not prove non-application.
-      return { status: 'unknown' };
+      return result ? { status: 'completed', result } : { status: 'unknown' }; // absence != not_applied
     },
   });
 } catch (error) {
-  if (error instanceof AgentEffectUncertainError) {
-    await requestOperatorReconciliation(error.idempotencyKey);
-  } else throw error;
+  if (error instanceof AgentEffectUncertainError) await requestOperatorReconciliation(error.idempotencyKey);
+  else throw error;
 }
 ```
 
-For [OpenAI streaming runs](https://developers.openai.com/api/docs/guides/agents/running-agents), await `stream.completed` before trusting final output and pass `ctx.signal` through `run()` options.
-
-### Replay bounded progress
-
-```typescript
-const page = agentJournal.replay(runId, { after: cursor, limit: 100 });
-if (page.gap) showRetentionGap(page.gap.droppedThrough);
-for (const entry of page.events) showRedactedProgress(entry.event);
-cursor = page.nextCursor;
-```
-
-`replay()` polls up to 1,000 redacted events per call and flags per-run evictions via `page.gap`.
+For [OpenAI streaming runs](https://developers.openai.com/api/docs/guides/agents/running-agents), await `stream.completed` before trusting final output and pass `ctx.signal` to `run()`. To stream redacted progress to a UI, poll `agentJournal.replay(runId, { after: cursor, limit: 100 })` (up to 1,000 events/call; inspect `page.gap?.droppedThrough` for evictions).
 
 ### The transcript survives the step boundary
 
-Return `r.history` from `turn-1` and pass it into `turn-2` so multi-step continuations survive restarts:
+Return `r.history` from `turn-1` and feed it into `turn-2` so multi-turn state survives restarts:
 
 ```typescript
 import { type AgentInputItem, run } from '@openai/agents';
@@ -413,15 +377,12 @@ Note that Mastra advertises the key in `tools` (`refundTool`) rather than the to
 bun add @langchain/langgraph @langchain/core
 ```
 
-LangGraph checkpointers track where a graph paused, not how to undo resources created along the way. Accumulate created resource IDs in graph state, return them from the step, and destroy them in reverse order inside `compensate`:
+LangGraph checkpointers track where a graph paused, not how to undo resources created along the way. Accumulate created IDs in graph state, return them from the step, and destroy them in reverse inside `compensate`:
 
 ```typescript
 import { StateGraph, Annotation, START, END } from '@langchain/langgraph';
 
-const State = Annotation.Root({
-  tenant: Annotation<string>,
-  resources: Annotation<string[]>,
-});
+const State = Annotation.Root({ tenant: Annotation<string>, resources: Annotation<string[]> });
 
 const graph = new StateGraph(State)
   .addNode('create-db', async (s) => {
@@ -432,9 +393,7 @@ const graph = new StateGraph(State)
     provisioner.create(`bucket:${s.tenant}`);
     return { resources: [...(s.resources ?? []), `bucket:${s.tenant}`] };
   })
-  .addEdge(START, 'create-db')
-  .addEdge('create-db', 'create-bucket')
-  .addEdge('create-bucket', END)
+  .addEdge(START, 'create-db').addEdge('create-db', 'create-bucket').addEdge('create-bucket', END)
   .compile();
 
 const flow = new Workflow<{ tenant: string }>('langgraph-provision')
@@ -444,7 +403,6 @@ const flow = new Workflow<{ tenant: string }>('langgraph-provision')
   }, {
     compensate: async (ctx) => {
       const rec = ctx.steps['run-graph'] as { resources: string[] } | undefined;
-      // Reverse, because the graph created them in order.
       for (const r of [...(rec?.resources ?? [])].reverse()) provisioner.destroy(r);
     },
   })
@@ -452,12 +410,12 @@ const flow = new Workflow<{ tenant: string }>('langgraph-provision')
 ```
 
 :::note[Per-node durability in LangGraph]
-Invoking a compiled graph inside one `.step()` creates a single journal entry, so a mid-graph crash replays from the start of the graph. For per-node durability, attach a LangGraph checkpointer inside the step or lift nodes into separate `.step()` calls.
+Running a compiled graph inside one `.step()` creates one journal entry (mid-graph crashes replay from graph start). For per-node durability, attach a LangGraph checkpointer inside the step or split nodes into separate `.step()` calls.
 :::
 
 ## The trap that catches everyone
 
-Whichever SDK you use, never store compensation state only in process memory:
+Never store compensation state only in process memory:
 
 | Wrong (breaks on restart) | Right (survives restarts) |
 |---|---|
@@ -465,6 +423,4 @@ Whichever SDK you use, never store compensation state only in process memory:
 | Effects tracked in a module variable | Effects returned by the step or stored in `AgentJournal` |
 | Undo keyed on an in-memory counter | Undo keyed on [`ctx.forwardIdempotencyKey`](/guide/workflow/durability/#idempotency-keys) or `agentEffectKey()` |
 
-Every code sample on this page is verified continuously in CI against the real installed SDK packages (using deterministic offline models where network APIs would otherwise be required).
-
-Next: [Durability & Idempotency](/guide/workflow/durability/) for crash/partition recovery, or [Rollback (Saga)](/guide/workflow/rollback/) for the complete unwind rules.
+Every sample on this page is verified in CI against the real SDK packages (offline models). Next: [Durability & Idempotency](/guide/workflow/durability/) or [Rollback (Saga)](/guide/workflow/rollback/).

@@ -14,10 +14,10 @@ import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">architecture · domain layer</span>
   <h1 class="bq-hero-h1 bq-bench-h1">The domain layer, no <em>I/O.</em></h1>
-  <p class="bq-hero-sub">Pure synchronous queue structures powering the memory/SQLite engine: CPU-scaled shards, incremental counters, secondary group lanes, dependency indexes, and token-bucket limiters.</p>
+  <p class="bq-hero-sub">Synchronous, I/O-free queue structures for the memory/SQLite engine: CPU-scaled shards, incremental counters, group lanes, dependency indexes, and token-bucket limiters.</p>
 </div>
 
-PostgreSQL deployments reuse the same public states and job contract, moving queue storage and claim locks into database transactions (see [Storage Backends](/guide/databases/)).
+PostgreSQL shares the same public states and job contract, moving queue storage and claim locks into DB transactions ([Storage Backends](/guide/databases/)).
 
 ## Module Map (`src/domain/queue/`)
 
@@ -36,14 +36,14 @@ PostgreSQL deployments reuse the same public states and job contract, moving que
 
 ## Sharding & Shard Composition
 
-Queues map deterministically to `N` independent shards (power of 2, auto-detected from CPU cores, capped at 64) via `fnv1a(queueName) & (N - 1)`:
+Queues route deterministically to `N` shards (power of 2 from CPU cores, max 64) via `fnv1a(queueName) & (N - 1)`:
 
 <DocIsoDiagram id="architecture/domain-layer" />
 
 ### Incremental Counters & Long-Poll Waiters
 
-- **Counters:** `ShardCounters` keeps shard-wide queued, delayed, and DLQ totals in `O(1)`. Per-queue `waiting`/`prioritized`/`delayed` splits initialize lazily on first read, promote due jobs from a `runAt` heap, and only fall back to a full scan if wall-clock time steps backward.
-- **Waiters:** Each queue owns an append-only waiter array with a head cursor, active count, and one coalesced pending-notification bit. Notifications cancel the waiter's timer and bump the cursor in `O(1)` (compacting consumed prefixes once the head reaches `1,024` and >= 50% is stale), avoiding repeated splices and spurious wakeups.
+- **Counters:** `ShardCounters` maintains shard queued, delayed, and DLQ totals in `O(1)`. Per-queue `waiting`/`prioritized`/`delayed` splits initialize lazily, promote due jobs from a `runAt` heap, and rescan only if wall-clock time steps backward.
+- **Waiters:** Each queue uses an append-only waiter array with head cursor, active count, and one coalesced notification bit. Wakeups clear the timer and advance the cursor in `O(1)` (compacting prefixes at head `>= 1,024` and `>= 50%` stale), avoiding splices and spurious wakeups.
 
 ## Rate Limits, Concurrency & Priority/FIFO Groups
 
@@ -64,7 +64,8 @@ Queues map deterministically to `N` independent shards (power of 2, auto-detecte
 />
 
 - **Token bucket:** Refills continuously at `limit / (durationMs / 1000)` (default `durationMs = 1000`), lazily expiring optional `ttlMs`.
-- **Holder-keyed concurrency & groups:** Both queue concurrency (`LimiterManager`) and group ownership (`activeGroupHolders` / `activeGroupCounts`) track exact active job IDs. Already-active jobs count immediately when a limit is installed, and a late or duplicate ACK cannot release another job's slot. Within each group, lower priority (`0..2,097,151`) runs first with FIFO ties; execution across groups is concurrent unless bounded by worker `group.concurrency` or a server override.
+- **Holder-keyed concurrency:** `LimiterManager` and `activeGroupHolders`/`activeGroupCounts` track exact active job IDs, so already-active jobs count immediately and duplicate/stale ACKs cannot free another job's slot.
+- **Group ordering:** Within a group, lower priority (`0..2,097,151`) runs first with FIFO ties; groups run concurrently across workers unless capped by `group.concurrency` or a server override.
 
 ## Dependency Resolution & DLQ Maintenance
 
@@ -80,7 +81,8 @@ Queues map deterministically to `N` independent shards (power of 2, auto-detecte
   ]}
 />
 
-- **DLQ records & maintenance:** Exhausted, timed-out, stalled, or discarded jobs become `DlqEntry` records carrying full `attempts[]`, `reason` (`explicit_fail`, `max_attempts_exceeded`, `timeout`, `stalled`, `ttl_expired`, `worker_lost`, `unknown`), `nextRetryAt`, and `expiresAt` (7-day default). Every 60s, maintenance retries eligible entries (`nextRetryAt <= now && retryCount < maxAutoRetries`) and purges expired entries; `maxEntries` (`10,000` default) is enforced immediately on insert and config updates with FIFO eviction.
+- **DLQ records:** Exhausted, timed-out, stalled, or discarded jobs become `DlqEntry` records with `attempts[]`, `reason` (`explicit_fail`, `max_attempts_exceeded`, `timeout`, `stalled`, `ttl_expired`, `worker_lost`, `unknown`), `nextRetryAt`, and `expiresAt` (7-day default).
+- **DLQ maintenance:** Every 60s, retries eligible entries (`nextRetryAt <= now && retryCount < maxAutoRetries`) and purges expired entries; `maxEntries` (`10,000` default) enforces FIFO eviction immediately on insert and config updates.
 
 :::tip[Related]
 - [Data Structures](/architecture/data-structures/) for the 4-ary MinHeap, skip list, LRU, and RWLock algorithms.

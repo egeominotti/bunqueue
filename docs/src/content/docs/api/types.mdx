@@ -14,16 +14,16 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">api reference · types</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Core TypeScript types, <em>at a glance.</em></h1>
-  <p class="bq-hero-sub">Table-driven cheat sheet for the public options and interfaces imported from <code>bunqueue/client</code>, <code>bunqueue/workflow</code>, and <code>bunqueue</code>. For exhaustive auto-generated TypeDoc signatures by version, open the <a href="/reference/">API Reference</a>.</p>
+  <p class="bq-hero-sub">Quick reference for core public options and interfaces from <code>bunqueue/client</code>, <code>bunqueue/workflow</code>, and <code>bunqueue</code>. For full versioned TypeDoc signatures, see the <a href="/reference/">API Reference</a>.</p>
 </div>
 
 <TldrCard
   title="Where to import types"
   items={[
-    'Core queue, worker, flow, and DLQ types: import type { QueueOptions, WorkerOptions, Job, JobOptions, BackoffOptions, DlqConfig, FlowJob } from "bunqueue/client".',
-    'Workflow engine types: import type { EngineOptions, WorkflowEventType, WorkflowPostgresOptions } from "bunqueue/workflow".',
-    'Server config helper: import { defineConfig, type BunqueueConfig } from "bunqueue".',
-    'Need every generated class method and helper type? Browse the versioned TypeDoc output at /reference/.',
+    'Queue, worker, flow, DLQ: import type { QueueOptions, WorkerOptions, Job, JobOptions, BackoffOptions, DlqConfig, FlowJob } from "bunqueue/client".',
+    'Workflow engine: import type { EngineOptions, WorkflowEventType, WorkflowPostgresOptions } from "bunqueue/workflow".',
+    'Server config: import { defineConfig, type BunqueueConfig } from "bunqueue".',
+    'Full generated method and helper signatures: /reference/.',
   ]}
 />
 
@@ -31,7 +31,7 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 ## `QueueOptions` & `ConnectionOptions`
 
-Used by `new Queue<T>(name, opts)` (`Queue` and `Worker` default to TCP when `BUNQUEUE_EMBEDDED` is unset; `QueueEvents` defaults to embedded when `connection` is omitted).
+For `new Queue<T>(name, opts)` (`Queue`/`Worker` default to TCP unless `BUNQUEUE_EMBEDDED` is set; `QueueEvents` defaults to embedded when `connection` is omitted):
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -44,7 +44,7 @@ Used by `new Queue<T>(name, opts)` (`Queue` and `Worker` default to TCP when `BU
 
 ## `WorkerOptions` & `StallConfig`
 
-Used by `new Worker<T, R>(name, processor, opts)`.
+For `new Worker<T, R>(name, processor, opts)`:
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -67,7 +67,7 @@ Used by `new Worker<T, R>(name, processor, opts)`.
 
 ## `Job<T>`
 
-Public job object returned by `Queue` lookups and passed into `Worker` processors.
+Returned by `Queue` lookups and passed into `Worker` processors:
 
 | Member Group | Key Members | Notes |
 | --- | --- | --- |
@@ -79,11 +79,11 @@ Public job object returned by `Queue` lookups and passed into `Worker` processor
 | **Transitions & Wait** | `remove()`, `retry()`, `discard()`, `moveToCompleted()`, `moveToFailed()`, `moveToWait()`, `moveToDelayed(ts)`, `moveToWaitingChildren()`, `waitUntilFinished(events, ttl?)` | Active transitions require matching `token` when leased |
 | **Flow & Batch Helpers** | `getChildrenValues<R>()`, `getFailedChildrenValues()`, `getIgnoredChildrenFailures()`, `getDependencies()`, `getDependenciesCount()`, `removeChildDependency()`, `removeUnprocessedChildren()`, `removeDeduplicationKey()`, `getBatch?()`, `setAsFailed?(err)` | `getBatch` and `setAsFailed` exist on native batch deliveries |
 
-**Manual pulls (`ManualJob<T>`):** Returned by `worker.getNextJob()` for manual ack/fail loops; exposes the raw broker job record (`id`, `queue`, `name`, `data: T`, `priority`, `createdAt`, `runAt`, `attempts`, `maxAttempts`, `progress`, `tags`, `token?`) rather than `Job<T>` helper methods.
+**Manual pulls (`ManualJob<T>`):** Returned by `worker.getNextJob()` for manual ack/fail loops; exposes the raw broker record (`id`, `queue`, `name`, `data: T`, `priority`, `createdAt`, `runAt`, `attempts`, `maxAttempts`, `progress`, `tags`, `token?`) without `Job<T>` methods.
 
 ## `JobOptions` & `BackoffOptions`
 
-Passed as the third argument to `queue.add(name, data, opts)` or `defaultJobOptions`.
+Passed to `queue.add(name, data, opts)` or `defaultJobOptions`:
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -106,7 +106,7 @@ Passed as the third argument to `queue.add(name, data, opts)` or `defaultJobOpti
 
 ## `DlqConfig`, `DlqEntry<T>` & `FailureReason`
 
-Shared by `Queue.setDlqConfig()`, `Queue.getDlq()`, `Queue.getDlqStats()`, and Simple Mode `Bunqueue({ dlq })`.
+Used by `Queue.setDlqConfig()`, `Queue.getDlq()`, `Queue.getDlqStats()`, and `Bunqueue({ dlq })`:
 
 | Field (`DlqConfig`) | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -123,7 +123,7 @@ Shared by `Queue.setDlqConfig()`, `Queue.getDlq()`, `Queue.getDlqStats()`, and S
 
 ## `FlowJob<T>` & `JobNode<T>`
 
-Used by `FlowProducer.add(flow, opts?)` (children execute before their parent).
+For `FlowProducer.add(flow, opts?)` (children run before their parent):
 
 | Type | Fields | Description |
 | --- | --- | --- |
@@ -135,7 +135,7 @@ Used by `FlowProducer.add(flow, opts?)` (children execute before their parent).
 
 ## `Workflow` & `EngineOptions`
 
-Imported from `bunqueue/workflow` for durable multi-step sagas, branching, human approvals, and signals.
+From `bunqueue/workflow` for durable sagas, branching, approvals, and signals:
 
 | Field (`EngineOptions`) | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -151,7 +151,7 @@ Imported from `bunqueue/workflow` for durable multi-step sagas, branching, human
 
 ## `QueueEvents` (All 15 Events)
 
-`new QueueEvents<R, P>(queueName, opts)` emits **15** typed events (the exported `QueueEventType` helper union covers the 7 core names: `waiting`, `active`, `completed`, `failed`, `progress`, `removed`, `drained`):
+`new QueueEvents<R, P>(queueName, opts)` emits **15** typed events (`QueueEventType` covers the 7 core names: `waiting`, `active`, `completed`, `failed`, `progress`, `removed`, `drained`):
 
 | Event | Payload | When Emitted |
 | --- | --- | --- |
@@ -173,7 +173,7 @@ Imported from `bunqueue/workflow` for durable multi-step sagas, branching, human
 
 ## `BunqueueConfig` (`bunqueue.config.ts`)
 
-Accepted by `defineConfig(config)` for server startup validation. All sections are optional:
+Passed to `defineConfig(config)` for server startup validation (all sections optional):
 
 | Section | Key Fields & Defaults |
 | --- | --- |
@@ -199,17 +199,13 @@ interface EmailResult { sent: boolean; messageId: string }
 const opts = { embedded: true };
 const queue = new Queue<EmailJob>('emails', opts);
 const events = new QueueEvents<EmailResult, number>('emails', opts);
-
-events.on('completed', ({ jobId, returnvalue }) => {
-  console.log(jobId, returnvalue.messageId);
-});
+events.on('completed', ({ jobId, returnvalue }) => console.log(jobId, returnvalue.messageId));
 
 const worker = new Worker<EmailJob, EmailResult>(
   'emails',
   async (job) => ({ sent: true, messageId: `msg-${job.id}` }),
   opts
 );
-
 await queue.add('welcome', { to: 'user@example.com', subject: 'Hello' });
 ```
 

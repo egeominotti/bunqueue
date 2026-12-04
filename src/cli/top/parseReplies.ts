@@ -1,11 +1,18 @@
 /** Overview, queue, worker, cron, and webhook wire-reply parsers for `bunqueue top`. */
 
+import { formatEndpointAddress } from './clusterArgs';
+import { maxLatencyP99 } from './clusterMetrics';
+import type { TopClusterNodeRow, TopClusterSummary } from './clusterTypes';
 import { scrubTerminalText } from './dlqCluster';
 import type {
   CronRow,
   LatencyPercentiles,
   QueueRow,
+  TopLatency,
+  TopMemory,
   TopSnapshot,
+  TopStorageStatus,
+  TopThroughput,
   WebhookRow,
   WorkerRow,
 } from './types';
@@ -59,6 +66,67 @@ function scrubUrl(raw: string): string {
   } catch {
     return scrubTerminalText(raw);
   }
+}
+
+function parseClusterSummary(
+  rawCluster: unknown,
+  host: string,
+  port: number,
+  serverVersion: string | null,
+  throughput: TopThroughput,
+  latency: TopLatency,
+  memory: TopMemory,
+  storage: TopStorageStatus,
+  queueCount: number
+): TopClusterSummary | undefined {
+  const c = rec(rawCluster);
+  if (c.mode !== 'postgres' || !Array.isArray(c.nodes)) return undefined;
+  const namespace = typeof c.namespace === 'string' ? c.namespace : null;
+  const selfBrokerId = typeof c.brokerId === 'string' ? c.brokerId : null;
+  const address = formatEndpointAddress(host, port);
+  const p99 = maxLatencyP99(latency);
+  const nodes: TopClusterNodeRow[] = c.nodes.map((item) => {
+    const row = rec(item);
+    const brokerId = str(row.brokerId, 'broker');
+    const isSelf = Boolean(row.isSelf) || (selfBrokerId !== null && brokerId === selfBrokerId);
+    const rawStatus = row.status === 'stale' ? 'stale' : 'online';
+    const status = isSelf && (storage.diskFull || storage.error) ? 'degraded' : rawStatus;
+    return {
+      id: isSelf ? address : `pg:${brokerId}`,
+      label: brokerId,
+      address: isSelf ? address : null,
+      brokerId,
+      namespace,
+      version: isSelf ? serverVersion : null,
+      direct: isSelf,
+      status,
+      isSelf,
+      focused: false,
+      rttMs: null,
+      uptimeSec: Math.floor(num(row.uptimeMs) / 1000),
+      heartbeatAgeMs: finiteOrNull(row.heartbeatAgeMs),
+      activeLeases: num(row.activeLeases),
+      workers: num(row.workers),
+      throughput: isSelf ? throughput : null,
+      latencyP99Ms: isSelf ? p99 : null,
+      memory: isSelf ? memory : null,
+      storageError: isSelf ? storage.error : null,
+      error: null,
+      queues: isSelf ? queueCount : null,
+    };
+  });
+  if (nodes.length === 0) return undefined;
+  const onlineCount = nodes.filter((n) => n.status === 'online' || n.status === 'degraded').length;
+  return {
+    mode: 'postgres-peers',
+    sharedState: true,
+    namespace,
+    focusedNodeId: null,
+    directCount: 1,
+    onlineCount,
+    totalCount: nodes.length,
+    nodes,
+  };
 }
 
 export function parseOverviewAndQueues(
@@ -140,6 +208,42 @@ export function parseOverviewAndQueues(
     };
   });
 
+  const throughput: TopThroughput = {
+    pushPerSec: num(tp.pushPerSec),
+    pullPerSec: num(tp.pullPerSec),
+    completePerSec: num(tp.completePerSec),
+    failPerSec: num(tp.failPerSec),
+  };
+  const latency: TopLatency = {
+    averages: { pushMs: num(avg.pushMs), pullMs: num(avg.pullMs), ackMs: num(avg.ackMs) },
+    percentiles: {
+      push: parsePercentiles(pct.push),
+      pull: parsePercentiles(pct.pull),
+      ack: parsePercentiles(pct.ack),
+    },
+  };
+  const memory: TopMemory = {
+    heapUsed: num(mem.heapUsed),
+    heapTotal: num(mem.heapTotal),
+    rss: num(mem.rss),
+  };
+  const storageStatus: TopStorageStatus = {
+    diskFull: Boolean(storage.diskFull),
+    error: typeof storage.error === 'string' ? storage.error : null,
+    since: finiteOrNull(storage.since),
+  };
+  const cluster = parseClusterSummary(
+    ov.cluster,
+    host,
+    port,
+    serverVersion,
+    throughput,
+    latency,
+    memory,
+    storageStatus,
+    queues.length
+  );
+
   return {
     connected: true,
     host,
@@ -156,28 +260,12 @@ export function parseOverviewAndQueues(
       totalPulled: num(stats.totalPulled),
       totalCompleted: num(stats.totalCompleted),
       totalFailed: num(stats.totalFailed),
-      uptime: num(stats.uptime),
+      uptime: Math.floor(num(stats.uptime) / 1000),
     },
-    throughput: {
-      pushPerSec: num(tp.pushPerSec),
-      pullPerSec: num(tp.pullPerSec),
-      completePerSec: num(tp.completePerSec),
-      failPerSec: num(tp.failPerSec),
-    },
-    latency: {
-      averages: { pushMs: num(avg.pushMs), pullMs: num(avg.pullMs), ackMs: num(avg.ackMs) },
-      percentiles: {
-        push: parsePercentiles(pct.push),
-        pull: parsePercentiles(pct.pull),
-        ack: parsePercentiles(pct.ack),
-      },
-    },
-    memory: { heapUsed: num(mem.heapUsed), heapTotal: num(mem.heapTotal), rss: num(mem.rss) },
-    storage: {
-      diskFull: Boolean(storage.diskFull),
-      error: typeof storage.error === 'string' ? storage.error : null,
-      since: finiteOrNull(storage.since),
-    },
+    throughput,
+    latency,
+    memory,
+    storage: storageStatus,
     queues,
     workers: {
       total: num(workers.total, workerList.length),
@@ -186,5 +274,6 @@ export function parseOverviewAndQueues(
     },
     crons,
     webhooks,
+    ...(cluster ? { cluster } : {}),
   };
 }

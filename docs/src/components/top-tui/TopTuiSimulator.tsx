@@ -9,6 +9,7 @@ import { TopTuiEntityPane } from './TopTuiEntityPanes';
 import { TopTuiFooter } from './TopTuiFooter';
 import { TopTuiHeader } from './TopTuiHeader';
 import { TopTuiInspectPane } from './TopTuiInspectPanes';
+import { TopTuiNodesPane } from './TopTuiNodesPane';
 import { TopTuiQueuesPane, TopTuiSplitPreview } from './TopTuiQueuesPane';
 import { TopTuiWorkflowsPane } from './TopTuiWorkflowsPane';
 import { mapDomKey, themeCssVars } from './topTuiTheme';
@@ -22,7 +23,7 @@ export interface TopTuiSimulatorProps {
   showPresets?: boolean;
 }
 
-type PresetId = 'queues' | 'dlq' | 'workflows' | 'inspect' | 'incident' | 'palette';
+type PresetId = 'queues' | 'dlq' | 'workflows' | 'nodes' | 'inspect' | 'incident' | 'palette';
 
 export default function TopTuiSimulator({ showPresets = false }: TopTuiSimulatorProps) {
   const { state, sendKey, selectIndex, selectJobIndex, setTheme, handlePromptChange, reset } =
@@ -67,6 +68,11 @@ export default function TopTuiSimulator({ showPresets = false }: TopTuiSimulator
       containerRef.current?.focus();
       return;
     }
+    if (preset === 'nodes') {
+      sendKey({ name: 'char', char: '8' });
+      containerRef.current?.focus();
+      return;
+    }
     if (preset === 'inspect') {
       sendKey({ name: 'char', char: '1' });
       sendKey({ name: 'enter' });
@@ -96,13 +102,15 @@ export default function TopTuiSimulator({ showPresets = false }: TopTuiSimulator
       ? 'palette'
       : state.inspectJobId || state.inspectQueue
         ? 'inspect'
-        : state.view === 'workflows'
-          ? 'workflows'
-          : state.view === 'dlq'
-            ? 'dlq'
-            : state.view === 'queues'
-              ? 'queues'
-              : null;
+        : state.view === 'nodes'
+          ? 'nodes'
+          : state.view === 'workflows'
+            ? 'workflows'
+            : state.view === 'dlq'
+              ? 'dlq'
+              : state.view === 'queues'
+                ? 'queues'
+                : null;
 
   const handleContainerKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (document.activeElement === inputRef.current) return;
@@ -157,6 +165,13 @@ export default function TopTuiSimulator({ showPresets = false }: TopTuiSimulator
           </button>
           <button
             type="button"
+            className={`tt-preset-btn ${activePreset === 'nodes' ? 'is-active' : ''}`}
+            onClick={() => runPreset('nodes')}
+          >
+            <kbd>8</kbd> Cluster Nodes
+          </button>
+          <button
+            type="button"
             className={`tt-preset-btn ${activePreset === 'inspect' ? 'is-active' : ''}`}
             onClick={() => runPreset('inspect')}
           >
@@ -203,6 +218,8 @@ export default function TopTuiSimulator({ showPresets = false }: TopTuiSimulator
               onSelectJobIndex={selectJobIndex}
               onKey={sendKey}
             />
+          ) : state.view === 'nodes' ? (
+            <TopTuiNodesPane state={state} onSelectIndex={selectIndex} onKey={sendKey} />
           ) : state.view === 'workflows' ? (
             <TopTuiWorkflowsPane state={state} onSelectIndex={selectIndex} onKey={sendKey} />
           ) : state.view === 'queues' ? (

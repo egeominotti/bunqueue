@@ -15,7 +15,7 @@ Owns:
 - Category routing: ten `route*Command` functions that switch on `cmd.cmd` and
   return `Response | Promise<Response> | null` where durable PostgreSQL I/O is
   possible. `DashboardOverview` is async in PostgreSQL mode because it reads the
-  durable worker/cron registries; the remaining dashboard commands and the
+  durable worker, cron, stats, and `bunqueue_brokers` cluster registries (attaching optional `cluster` metadata); the remaining dashboard commands and the
   complete memory/SQLite dashboard path stay synchronous (`handlerRoutes.ts`).
 - Per-handler wire-input validation (queue name, job data size, numeric-field bounds, webhook URL/events, config-number sanitization) before delegating to `QueueManager`.
 - Mapping `QueueManager` return values / thrown errors into the typed `Response` union via the `resp.*` builders.
@@ -273,7 +273,7 @@ Query/dashboard count handling: `handleGetJobCounts` and
 `handleDashboardQueue` both run `pausedView(waiting, prioritized, isPaused)` so
 a paused queue reports its ready jobs under `paused` rather than double-counting
 (#92, BullMQ semantics). `DashboardOverview` is async only for PostgreSQL and
-reads the shared worker and cron registries; memory/SQLite retains the original
+reads the shared worker, cron, stats, and `bunqueue_brokers` cluster registries (including optional `cluster` peer/lease metadata); memory/SQLite retains the original
 synchronous local-manager path.
 
 `handleGetJobs` forwards `cmd.asc ?? true` to the manager. Ordering therefore

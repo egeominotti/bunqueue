@@ -15,25 +15,25 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · simple mode</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Queue and worker, <em>one object.</em></h1>
-  <p class="bq-hero-sub">Simple Mode wraps Queue and Worker into a single Bunqueue instance with named routes, middleware, batching, circuit breakers, cron schedules, and one close() call on shutdown.</p>
+  <p class="bq-hero-sub">Simple Mode combines Queue and Worker into one Bunqueue instance with named routes, middleware, batching, circuit breakers, cron schedules, and one close() call.</p>
 </div>
 
 <TldrCard
   title="Simple Mode at a glance"
   items={[
-    'Convenience API for TypeScript (bunqueue/client and bunqueue-client) and Python (bunqueue) when producer and consumer live in the same process.',
-    'All subsystems (middleware, in-process retry, circuit breaker, TTL, priority aging, triggers) stay off with zero overhead until you enable them.',
-    'For distributed services or Go and Rust apps, compose Queue and Worker directly (see the SDK Guide).',
+    'Single-process convenience API for TypeScript (bunqueue/client and bunqueue-client) and Python (bunqueue).',
+    'Optional subsystems (middleware, in-process retry, circuit breaker, TTL, priority aging, triggers) incur zero overhead until enabled.',
+    'For distributed services or Go/Rust apps, compose Queue and Worker directly (see the SDK Guide).',
   ]}
 />
 
 <DocIsoDiagram id="guide/simple-mode" />
 
-**Execution order when enabled:** Circuit Breaker (pauses worker after consecutive failures) → TTL Check (drops expired jobs as `ttl_expired`) → Cancel Signal (`AbortSignal`) → In-process Retry Wrapper → Onion Middleware (`app.use`) → Processor (`processor`, `routes`, or `batch`).
+**Execution pipeline (when enabled):** Circuit Breaker (pauses worker after consecutive failures) → TTL Check (drops expired jobs as `ttl_expired`) → Cancel Signal (`AbortSignal`) → In-process Retry → Onion Middleware (`app.use`) → Processor (`processor`, `routes`, or `batch`).
 
 ## Quick setup and named routes
 
-Pick **one** processing mode per instance: `processor` (single handler), `routes` (dispatch by `job.name`), or `batch`. In TypeScript, pass `embedded: true` on Bun (or import from `bunqueue-client` with `embedded: false` on Node.js and Deno, using `*Async` variants for broker reads and mutations).
+Pick **one** handler style per instance: `processor` (single handler), `routes` (dispatch by `job.name`), or `batch`. In TypeScript, pass `embedded: true` on Bun, or import `bunqueue-client` with `embedded: false` on Node.js/Deno and use `*Async` broker methods.
 
 <Tabs syncKey="simple-lang">
 <TabItem label="TypeScript">
@@ -79,13 +79,12 @@ app.worker.run()
 
 ## Batch processing and retries
 
-Use `batch` to group N jobs (or flush on `timeout`) for bulk writes; remaining buffered jobs flush automatically on `close()`. Use `retry` for **in-process retries** with custom predicates while the job stays active (unlike core `attempts`/`backoff`, which re-queue the job).
+`batch` collects up to `size` jobs (or flushes on `timeout` and on `close()`) for bulk writes—set `concurrency >= batch.size` so slots hold until flush. `retry` runs **in-process retries** with custom predicates while the job stays active (unlike core `attempts`/`backoff`, which re-queue).
 
 <Tabs syncKey="simple-lang">
 <TabItem label="TypeScript">
 
 ```typescript
-// Bulk processor: set concurrency >= batch.size so slots hold until flush
 const inserts = new Bunqueue<{ row: Record<string, unknown> }>('db-inserts', {
   embedded: true,
   concurrency: 50,
@@ -99,7 +98,6 @@ const inserts = new Bunqueue<{ row: Record<string, unknown> }>('db-inserts', {
   },
 });
 
-// In-process retries with predicate
 const api = new Bunqueue<{ url: string }>('api-calls', {
   embedded: true,
   processor: async (job) => {
@@ -145,7 +143,7 @@ app = Bunqueue(
 
 ## Middleware
 
-Register onion-style wrappers (`mw1 -> mw2 -> processor -> mw2 -> mw1`) with `app.use()`:
+Wrap every job in onion order (`mw1 -> mw2 -> processor -> mw2 -> mw1`) with `app.use()`:
 
 <Tabs syncKey="simple-lang">
 <TabItem label="TypeScript">
@@ -179,7 +177,7 @@ app.use(timing)
 
 ## Cron, TTL, deduplication, and DLQ
 
-Schedule recurring jobs directly on the instance, expire stale work with `ttl`, prevent starvation with `priorityAging`, coalesce duplicates with `deduplication`, cap throughput with `rateLimit`, and configure automatic DLQ recovery with `dlq`:
+Enable scheduling, expiration, starvation protection, dedup, rate limits, and DLQ recovery directly in the constructor:
 
 <Tabs syncKey="simple-lang">
 <TabItem label="TypeScript">
@@ -216,7 +214,6 @@ app = Bunqueue(
     rate_limit={"max": 100, "duration": 1000},
     dlq={"autoRetry": True, "autoRetryInterval": 3_600_000, "maxAutoRetries": 3},
 )
-
 app.cron("daily-report", "0 9 * * *", {"payload": "summary"}, timezone="Europe/Rome")
 app.every("heartbeat", 30_000, {"payload": "ping"})
 ```
@@ -224,11 +221,12 @@ app.every("heartbeat", 30_000, {"payload": "ping"})
 </TabItem>
 </Tabs>
 
-Pass `ttl` in the constructor (even `ttl: {}`) if you plan to call `setDefaultTtl()` or `setNameTtl()` later. Setting `rateLimit.groupKey` in TypeScript switches `max` to a per-group active concurrency cap; for server-side queue limits, use `setGlobalRateLimitAsync(max, duration)`.
+- **Runtime TTL updates:** pass `ttl` in the constructor (even `ttl: {}`) if you plan to call `setDefaultTtl()` or `setNameTtl()` later.
+- **Rate limit scope:** setting `rateLimit.groupKey` in TypeScript switches `max` to a per-group active concurrency cap; for server-side queue limits, use `setGlobalRateLimitAsync(max, duration)`.
 
 ## Events, triggers, and cancellation
 
-Listen to worker lifecycle events, chain follow-up jobs with `trigger()`, and stop in-flight work cooperatively via `AbortSignal` (`getSignal(job.id)`):
+Chain follow-up jobs with `trigger()`, subscribe to worker events, and cancel active work cooperatively via `AbortSignal` (`getSignal(job.id)`):
 
 <Tabs syncKey="simple-lang">
 <TabItem label="TypeScript">
@@ -238,8 +236,9 @@ const app = new Bunqueue<{ file?: string; id?: string }>('media', {
   embedded: true,
   routes: {
     encode: async (job) => {
-      const signal = app.getSignal(job.id);
-      const res = await fetch(`https://cdn.example.com/${job.data.file}`, { signal });
+      const res = await fetch(`https://cdn.example.com/${job.data.file}`, {
+        signal: app.getSignal(job.id),
+      });
       return { bytes: (await res.arrayBuffer()).byteLength };
     },
     notify: async (job) => ({ notified: job.data.id }),
@@ -252,7 +251,7 @@ app.on('failed', (job, err) => console.error(job.id, err.message));
 const job = await app.add('encode', { file: 'clip.mp4' });
 app.cancel(job.id, 5000); // abort after 5s grace period (omit for immediate)
 
-// Escape hatch: direct access to underlying Queue and Worker
+// Escape hatch: underlying Queue and Worker
 await app.queue.setStallConfigAsync({ stallInterval: 30_000 });
 await app.close(); // graceful shutdown; app.close(true) forces stop
 ```
@@ -274,7 +273,7 @@ app.close()
 
 ## Circuit breaker
 
-Pause the worker automatically when a downstream dependency fails repeatedly, then probe recovery after `resetTimeout`:
+Pause the worker automatically after `threshold` consecutive failures, then probe recovery after `resetTimeout`:
 
 <Tabs syncKey="simple-lang">
 <TabItem label="TypeScript">
@@ -284,8 +283,8 @@ const payments = new Bunqueue('payments', {
   embedded: true,
   processor: async (job) => chargeGateway(job.data),
   circuitBreaker: {
-    threshold: 5,        // open after 5 consecutive failures
-    resetTimeout: 30_000, // probe again after 30s
+    threshold: 5,
+    resetTimeout: 30_000,
     onOpen: () => console.warn('Circuit open: gateway down'),
     onClose: () => console.info('Circuit closed: gateway recovered'),
   },
@@ -309,7 +308,6 @@ payments = Bunqueue(
         "on_close": lambda: print("Circuit closed"),
     },
 )
-
 payments.get_circuit_state()  # "closed" | "open" | "half-open"
 payments.reset_circuit()
 ```

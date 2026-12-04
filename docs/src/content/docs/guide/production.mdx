@@ -21,32 +21,32 @@ import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 <TldrCard
   items={[
     'Delivery is at-least-once once durably admitted: always guard external side effects with idempotency keys.',
-    'SQLite defaults to a ~10 ms write buffer for throughput; pass durable: true for zero-buffer commits, or use PostgreSQL where every write is transactional.',
-    'Worker crashes release jobs on TCP disconnect or lease expiry; stale ACKs from old generations are fenced so two runs never both complete a job.',
+    'SQLite defaults to a ~10 ms write buffer; pass durable: true for zero-buffer commits, or use PostgreSQL where every write is transactional.',
+    'Worker crashes release jobs on TCP disconnect or lease expiry; stale ACKs are fenced so two runs never both complete a job.',
     'Run bunqueue doctor --deep before cutover and wire /healthz, /ready, and DLQ alerts from day one.',
   ]}
 />
 
 ## If it dies, what happens?
 
-These outcomes cover the default single-broker SQLite engine. PostgreSQL 17-19 multi-broker differences follow right below.
+Outcomes below describe the default single-broker SQLite engine (PostgreSQL 17-19 differences follow):
 
 | Failure | What happens to the job |
 | --- | --- |
-| Worker crashes mid-job | A TCP disconnect immediately releases eligible deliveries still owned by that client. Renewed leases stay active until expiry/stall recovery, then requeue for another worker. See [TCP connection cleanup & limits](/api/tcp/#connection-cleanup--validation-limits). |
-| Server killed hard (`kill -9`) | Committed SQLite jobs recover on restart. Pending buffered admissions may be lost (typical flush interval ~10 ms, longer under stalls/retries) unless pushed with `durable: true`. |
+| Worker crashes mid-job | TCP disconnect immediately releases eligible deliveries still owned by that client; renewed leases requeue after expiry/stall recovery ([TCP connection cleanup](/api/tcp/#connection-cleanup--validation-limits)). |
+| Server killed hard (`kill -9`) | Committed SQLite jobs recover on restart; pending buffered admissions (~10 ms flush window, longer under retries) may be lost unless pushed with `durable: true`. |
 | Graceful restart (`SIGTERM`) | Active jobs get up to `SHUTDOWN_TIMEOUT_MS` to finish, then SQLite flushes its write buffer before exit. |
-| Job fails repeatedly | After exhausting `attempts`, the job moves to the [Dead Letter Queue](/guide/dlq/) for inspection and replay. |
-| Disk fills up | The broker stays up, `/health` and `/ready` return HTTP `503` (`degraded`), and durable pushes fail explicitly instead of silently dropping work. |
-| Entire host is lost | Restore the latest verified [S3 snapshot](/guide/backup/). Data loss extends back to that snapshot timestamp. |
+| Job fails repeatedly | Exhausted `attempts` move the job to the [Dead Letter Queue](/guide/dlq/) for inspection and replay. |
+| Disk fills up | Broker stays up, `/health` and `/ready` return `503` (`degraded`), and durable pushes fail explicitly instead of silently dropping work. |
+| Entire host is lost | Restore the latest verified [S3 snapshot](/guide/backup/); data loss extends back to that snapshot timestamp. |
 
 <Aside title="PostgreSQL 17-19 multi-broker differences">
-  PostgreSQL mutations commit transactionally with no 10 ms application write buffer. If a broker dies mid-job, a surviving broker recovers expired database-clock leases automatically and fences stale ACK/FAIL tokens. Back up PostgreSQL with provider snapshots and PITR rather than bunqueue's SQLite S3 tool. See [Broker failover timing](/guide/databases/#broker-failover-timing) and [PostgreSQL schema upgrades](/guide/databases/#postgresql-schema-upgrades).
+  PostgreSQL commits transactionally with no 10 ms write buffer. If a broker dies mid-job, a surviving broker recovers expired database-clock leases and fences stale ACK/FAIL tokens. Use provider snapshots and PITR instead of bunqueue's SQLite S3 tool ([Broker failover timing](/guide/databases/#broker-failover-timing), [PostgreSQL schema upgrades](/guide/databases/#postgresql-schema-upgrades)).
 </Aside>
 
 ## Crash and durability timeline
 
-Every queue has two critical windows: **admission durability** (before the job reaches disk) and **worker completion** (between executing an external side effect and delivering the ACK).
+Every queue has two critical windows: **admission durability** (before reaching disk) and **worker completion** (between external side effect and ACK).
 
 <OpsIsoDiagram
   variant="prod-durability"
@@ -55,65 +55,38 @@ Every queue has two critical windows: **admission durability** (before the job r
   caption="<strong>Two safety nets:</strong> pass <code>durable: true</code> (or use PostgreSQL) so writes survive <code>kill -9</code>, and let fenced leases automatically redeliver work if a worker dies before ACKing."
 />
 
-| Mode or event | Throughput / behavior | Guarantee in plain English |
+| Mode or event | Throughput / behavior | Guarantee |
 | --- | --- | --- |
-| **SQLite buffered (default)** | `186,384 jobs/s` bulk median | Flushes every ~10 ms; flushed cleanly on `SIGTERM`, small window at risk on `kill -9`. |
+| **SQLite buffered (default)** | `186,384 jobs/s` bulk median | Flushes every ~10 ms; flushed on `SIGTERM`, small window at risk on `kill -9`. |
 | **SQLite `durable: true`** | `60,835 ops/s` sequential | Bypasses the write buffer and commits to SQLite before `add()` resolves. |
 | **PostgreSQL 17-19** | Transactional per write | No local write buffer; database clock governs lease expiry across all brokers. |
-| **Late ACK after timeout** | Fenced / idempotent no-op | Only the active owning generation can complete a job; stale ACKs are safely ignored. |
+| **Late ACK after timeout** | Fenced / idempotent no-op | Only the active owning generation can complete a job; stale ACKs are ignored. |
 
-### Design rules for handlers and producers
-
-- **Idempotency keys on every external side effect:** Derive keys from `job.id` or your domain `jobId` when charging cards, sending emails, or triggering downstream webhooks.
-- **Custom `jobId` on producer retries:** Re-adding an active custom `jobId` returns the existing unfinished job instead of duplicating work (see [Deduplication](/guide/queue/deduplication/#custom-id-limits)).
-- **Mix write modes freely on SQLite:** Keep high-volume telemetry buffered and mark money or compliance jobs `durable: true`.
+- **Idempotency keys:** derive keys from `job.id` or domain `jobId` on charges, emails, and downstream webhooks.
+- **Custom `jobId` retries:** re-adding an active custom `jobId` returns the existing unfinished job ([Deduplication](/guide/queue/deduplication/#custom-id-limits)).
+- **Mix write modes freely on SQLite:** keep telemetry buffered and mark financial/compliance jobs `durable: true`:
 
 ```typescript
 await queue.add('send-newsletter', data); // buffered (~10 ms batch)
-await queue.add('capture-payment', data, {
-  jobId: `charge:${orderId}`,
-  durable: true, // committed before add() resolves
-});
+await queue.add('capture-payment', data, { jobId: `charge:${orderId}`, durable: true });
 ```
 
-## Graceful shutdown (`SIGTERM`)
+## Graceful shutdown, backups, and alerts
 
-On `SIGTERM`, the server stops accepting new connections and stops leasing new jobs, while keeping existing connections open for up to `SHUTDOWN_TIMEOUT_MS` (default `30000` ms) so running workers can finish and ACK.
-
-- **SQLite:** Flushes the pending write buffer and closes the database cleanly.
-- **PostgreSQL:** Closes operation admission, drains admitted operations, settles deferred writes, releases remaining broker leases, and closes the SQL pool.
-
-Jobs still active when `SHUTDOWN_TIMEOUT_MS` expires remain active in storage and are recovered automatically on restart or the next lease scan. Set `SHUTDOWN_TIMEOUT_MS` above your longest expected handler, and set your orchestrator's termination grace period (for example Kubernetes `terminationGracePeriodSeconds`) higher than `SHUTDOWN_TIMEOUT_MS`.
-
-## Backups and disaster recovery
-
-- **SQLite:** Enable built-in S3 snapshots (`S3_BACKUP_ENABLED=1`) to upload consistent `VACUUM INTO` copies (including committed WAL frames) to AWS S3, Cloudflare R2, or MinIO. Restores verify SHA-256 checksums and SQLite integrity on a temp copy before swapping files. Stop the broker before running `bunqueue backup restore`. See [S3 Backup](/guide/backup/).
-- **PostgreSQL 17-19:** Use provider-managed backups and point-in-time recovery (PITR). Built-in S3 snapshots are SQLite-only and rejected at startup in PostgreSQL mode. Rehearse restores periodically and remember that restoring to an earlier point can replay jobs ACKed after that timestamp.
-
-## Health probes and key alerts
-
-The HTTP port (`6790`) exposes `/healthz` (process liveness), `/ready` (returns `503` when storage or maintenance loops degrade), `/health` (detailed JSON status), and `/prometheus` (Prometheus scrape endpoint; set `METRICS_AUTH=true` with `AUTH_TOKENS` when exposed).
-
-Alert on:
-
-1. **DLQ growth:** `bunqueue_jobs_dlq` rising indicates terminal handler failures.
-2. **Queue depth:** `bunqueue_jobs_waiting + bunqueue_jobs_prioritized` trending upward means workers are saturated.
-3. **Storage health:** `/ready` returning `503` (SQLite disk full or PostgreSQL subsystem error).
-4. **Backup freshness:** Enabled SQLite S3 scheduler failing or missing two consecutive intervals.
-5. **Memory drift:** RSS climbing continuously instead of plateauing (internal caches are bounded).
-
-Full Prometheus metrics, dashboards, and `bunqueue top` workflows live in [Monitoring](/guide/monitoring/).
+- **`SIGTERM` drain:** stops accepting new connections and leases while keeping active worker sockets open for up to `SHUTDOWN_TIMEOUT_MS` (default `30000` ms). SQLite flushes pending buffers; PostgreSQL drains admitted ops, settles deferred writes, releases remaining broker leases, and closes the pool. Jobs still running past timeout recover on restart or lease scan. Size `SHUTDOWN_TIMEOUT_MS` above your longest handler, and your orchestrator grace period (e.g. `terminationGracePeriodSeconds`) higher still.
+- **Backups:** on SQLite, enable `S3_BACKUP_ENABLED=1` for consistent `VACUUM INTO` snapshots (SHA-256 + `PRAGMA integrity_check` verified before swap; stop the broker before `bunqueue backup restore`, see [S3 Backup](/guide/backup/)). On PostgreSQL 17-19, use provider backups and PITR (S3 backup is rejected at startup; PITR restores may replay jobs ACKed after the recovery point).
+- **Probes & alerts (`:6790`):** wire `/healthz` (liveness), `/ready` (`503` on storage/maintenance degradation), `/health` (JSON status), and `/prometheus` (`METRICS_AUTH=true` + `AUTH_TOKENS` when exposed). Alert on **DLQ growth** (`bunqueue_jobs_dlq`), **queue depth** (`bunqueue_jobs_waiting + bunqueue_jobs_prioritized`), **`/ready` `503`**, **backup staleness** (2 missed intervals), and **unbounded RSS drift** ([Monitoring](/guide/monitoring/)).
 
 ## Go-live checklist
 
 - [ ] **Durability:** `durable: true` on non-reproducible SQLite jobs (or PostgreSQL transactional mode).
-- [ ] **Idempotency:** External side effects keyed by `job.id` or domain `jobId`; producers pass custom `jobId` on retry.
-- [ ] **Backups rehearsed:** `S3_BACKUP_ENABLED=1` for SQLite or managed PITR for PostgreSQL, with one tested restore.
-- [ ] **Probes and alerts:** `/healthz`, `/ready`, DLQ growth, queue depth, and disk/DB utilization wired into alerting.
-- [ ] **Security:** `AUTH_TOKENS` configured, `METRICS_AUTH=true` where needed, and [Native TLS](/guide/tls/) or private networking enabled.
-- [ ] **Timeouts aligned:** Worker `lockDuration` above slowest job (or heartbeats active), `SHUTDOWN_TIMEOUT_MS` above longest handler, orchestrator grace period higher still.
-- [ ] **Pre-cutover check:** Run `bunqueue doctor --deep` against your broker, storage (`--sqlite` or `--pg`), and host (`--systemd` on Linux), and verify live queue/DLQ visibility in [`bunqueue top`](/guide/top/).
+- [ ] **Idempotency:** external side effects keyed by `job.id` / domain `jobId`; producers send custom `jobId` on retry.
+- [ ] **Backups rehearsed:** `S3_BACKUP_ENABLED=1` (SQLite) or managed PITR (PostgreSQL), with one tested restore.
+- [ ] **Probes & alerts:** `/healthz`, `/ready`, DLQ growth, queue depth, and disk/DB utilization wired into alerting.
+- [ ] **Security:** `AUTH_TOKENS` set, `METRICS_AUTH=true` where exposed, [Native TLS](/guide/tls/) or private network enabled.
+- [ ] **Timeouts aligned:** worker `lockDuration` > slowest job (or heartbeats active), `SHUTDOWN_TIMEOUT_MS` > longest handler, orchestrator grace period higher still.
+- [ ] **Pre-cutover check:** run `bunqueue doctor --deep` against broker, storage (`--sqlite` or `--pg`), and host (`--systemd` on Linux), and verify live visibility in [`bunqueue top`](/guide/top/).
 
 <Aside title="Honest boundaries">
-  Both storage backends provide at-least-once processing: handlers must tolerate duplicates. SQLite runs a single active broker per database file; multi-broker failover requires PostgreSQL 17-19, where database HA and backups remain operational responsibilities. Follow the [PostgreSQL schema upgrade procedure](/guide/databases/#postgresql-schema-upgrades) instead of rolling mixed binary versions.
+  Both backends provide at-least-once delivery—handlers must tolerate duplicates. SQLite runs one active broker per database file; multi-broker failover requires PostgreSQL 17-19, where DB HA and backups remain operational responsibilities. Follow the [PostgreSQL schema upgrade procedure](/guide/databases/#postgresql-schema-upgrades) instead of rolling mixed binary versions.
 </Aside>

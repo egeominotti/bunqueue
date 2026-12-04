@@ -35,106 +35,54 @@ Part of the [TCP protocol reference](/api/tcp/). Atomic flow graph admission liv
 
 ### MoveToWaitingChildren
 
-Transition an `active` job into `waiting-children`, releasing its active worker slot and lock while persisting the parked state. If the job holds a lock, `token` must match the current lease. Used when a parent dynamically spawns child jobs mid-execution and suspends until they finish.
+Suspend an `active` parent job (`id`, plus `token` if leased) in `waiting-children`, releasing its worker slot and lock while persisting the parked state until dynamically spawned children complete.
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `cmd` | `"MoveToWaitingChildren"` | Yes | Command name |
-| `id` | `string` | Yes | Active parent job ID |
-| `token` | `string` | If leased | Current lock token |
-
-```json
+```jsonc
 { "cmd": "MoveToWaitingChildren", "id": "parent-1", "token": "tok-1" }
-```
-
-```json
-{ "ok": true, "data": { "moved": true } }
+// -> { "ok": true, "data": { "moved": true } }
 ```
 
 ### UpdateParent
 
-Link a child job to a parent job for legacy multi-request flow clients (new SDKs use atomic [`PUSHF`](/api/tcp/jobs/#pushf)).
+Link `childId` to `parentId` for legacy multi-request flow clients (new SDKs use atomic [`PUSHF`](/api/tcp/jobs/#pushf)). If `parentId` already declares `childId`, only the child's parent reference updates (the parent may be active or terminal without rewriting topology; queued, active, completed, DLQ, or `removeOnComplete`-tombstoned children are accepted). A newly declared edge requires a queued parent; self-links, conflicting ownership, and undeclared missing nodes fail.
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `cmd` | `"UpdateParent"` | Yes | Command name |
-| `childId` | `string` | Yes | Child job ID |
-| `parentId` | `string` | Yes | Parent job ID |
-
-If `parentId` already declares `childId`, only the child's parent reference updates (the parent may be active or terminal and its topology is not rewritten; queued, active, completed, DLQ, or `removeOnComplete`-tombstoned children are accepted). A newly declared edge requires a queued parent; self-links, conflicting ownership, and undeclared missing nodes fail.
-
-```json
+```jsonc
 { "cmd": "UpdateParent", "childId": "child-1", "parentId": "parent-1" }
-```
-
-```json
-{ "ok": true }
+// -> { "ok": true }
 ```
 
 ### GetFailedChildrenValues
 
-Return the recorded failure messages for children of parent `id` that failed under failure-tracking policies (such as `continueParentOnFailure` or `failParentOnFailure`).
+Return recorded failure messages for children of parent `id` under failure-tracking policies (`continueParentOnFailure` or `failParentOnFailure`).
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `cmd` | `"GetFailedChildrenValues"` | Yes | Command name |
-| `id` | `string` | Yes | Parent job ID |
-
-```json
+```jsonc
 { "cmd": "GetFailedChildrenValues", "id": "parent-1" }
-```
-
-```json
-{ "ok": true, "values": { "payments:child-2": "Card declined" } }
+// -> { "ok": true, "values": { "payments:child-2": "Card declined" } }
 ```
 
 ### GetIgnoredChildrenFailures
 
-Return failures recorded for children configured with `ignoreDependencyOnFailure: true`, letting the parent inspect partial errors after resuming.
+Return failures recorded for children of parent `id` configured with `ignoreDependencyOnFailure: true`, letting the parent inspect partial errors after resuming.
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `cmd` | `"GetIgnoredChildrenFailures"` | Yes | Command name |
-| `id` | `string` | Yes | Parent job ID |
-
-```json
+```jsonc
 { "cmd": "GetIgnoredChildrenFailures", "id": "parent-1" }
-```
-
-```json
-{ "ok": true, "values": { "analytics:child-3": "Upstream 503" } }
+// -> { "ok": true, "values": { "analytics:child-3": "Upstream 503" } }
 ```
 
 ### RemoveChildDependency
 
-Detach child job `id` from its parent's dependency set so the parent can proceed without waiting on that child. Returns `removed: false` if the job had no parent link.
+Detach child `id` from its parent's dependency set so the parent can proceed without waiting. Returns `removed: false` if no parent link existed.
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `cmd` | `"RemoveChildDependency"` | Yes | Command name |
-| `id` | `string` | Yes | Child job ID to unlink |
-
-```json
+```jsonc
 { "cmd": "RemoveChildDependency", "id": "child-2" }
-```
-
-```json
-{ "ok": true, "removed": true }
+// -> { "ok": true, "removed": true }
 ```
 
 ### RemoveUnprocessedChildren
 
-Cancel and remove all children of parent `id` that have not yet started processing (useful when aborting a parent flow early).
+Cancel and remove all unprocessed children of parent `id` (for aborting a flow early).
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `cmd` | `"RemoveUnprocessedChildren"` | Yes | Command name |
-| `id` | `string` | Yes | Parent job ID |
-
-```json
+```jsonc
 { "cmd": "RemoveUnprocessedChildren", "id": "parent-1" }
-```
-
-```json
-{ "ok": true }
+// -> { "ok": true }
 ```

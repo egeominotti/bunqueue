@@ -14,7 +14,7 @@ import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">architecture · client sdk</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Thin client, <em>smart server.</em></h1>
-  <p class="bq-hero-sub">One TypeScript API transparently targets either an in-process embedded engine or a pooled, pipelined TCP broker with automatic request and acknowledgement batching.</p>
+  <p class="bq-hero-sub">One TypeScript API targeting either an in-process embedded engine or a pooled, pipelined TCP broker with automatic request and ACK batching.</p>
 </div>
 
 ## Module Map (`src/client/`)
@@ -43,7 +43,7 @@ import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 
 ## Job Submission & Auto-Batching
 
-In TCP mode, concurrent `queue.add()` calls are coalesced automatically into a single `PUSHB` frame (`autoBatch`: `maxSize: 50`, `maxDelayMs: 5`). Sequential `await` calls flush immediately without waiting for the window, and `durable: true` jobs bypass the batcher as individual `PUSH` commands:
+In TCP mode, concurrent `queue.add()` calls coalesce into one `PUSHB` frame (`autoBatch`: `maxSize: 50`, `maxDelayMs: 5`). Sequential `await` calls flush immediately; `durable: true` jobs bypass batching as individual `PUSH` commands:
 
 <FlowDiagram
   eyebrow="Submission"
@@ -72,12 +72,12 @@ In TCP mode, concurrent `queue.add()` calls are coalesced automatically into a s
 
 ### Connection Pool Behavior
 
-- **Pool sizing:** `4` connections per `Queue` pool by default; each `Worker` gets a dedicated pool of `min(concurrency, 8)` connections.
-- **Routing & sharing:** Round-robin selection skips disconnected sockets. `getSharedPool()` shares reference-counted pools across queues using default `poolSize` and no `token`.
+- **Sizing:** `4` connections per `Queue` pool by default; each `Worker` gets a dedicated pool of `min(concurrency, 8)`.
+- **Routing & sharing:** Round-robin skips disconnected sockets. `getSharedPool()` shares ref-counted pools across queues using default `poolSize` and no `token`.
 
 ### Atomic Flow Admission (`FlowProducer`)
 
-`FlowProducer` validates and commits the entire dependency tree in a single `PUSHF` command across both embedded and TCP modes (and across all four official external SDKs). SQLite commits all rows in one transaction under shard locks before waking workers; PostgreSQL commits the graph and edges in one database transaction. Legacy `PUSH` + `UpdateParent` calls remain compatible as child-only back-patches.
+`FlowProducer` validates and commits the full dependency tree in one `PUSHF` command across embedded, TCP, and all four official external SDKs. SQLite commits all rows in one transaction under shard locks before waking workers; PostgreSQL commits the graph and edges in one DB transaction. Legacy `PUSH` + `UpdateParent` remains supported as child-only back-patches.
 
 ## Graceful Shutdown (`worker.close()`)
 

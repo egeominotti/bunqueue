@@ -7,72 +7,51 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <DocIsoDiagram id="api/http/realtime-events" />
 
-bunqueue exposes 4 real-time channels on the HTTP port (`6790`): **Server-Sent Events (SSE)** for one-way streaming and **WebSocket** for selective pub/sub plus interactive command execution.
+4 real-time channels on port `6790`: **SSE** for one-way streaming and **WebSocket** for selective pub/sub plus JSON command dispatch.
 
 | Protocol | Path | Scope |
 | --- | --- | --- |
 | SSE | `GET /events` | All typed events + periodic snapshots |
-| SSE | `GET /events/queues/:queue` | Job events scoped to `:queue` + periodic/dashboard events |
+| SSE | `GET /events/queues/:queue` | Job events for `:queue` + periodic/dashboard events |
 | WebSocket | `ws://host:6790/ws` | Selective pub/sub (86 explicit events + wildcards) and JSON commands |
-| WebSocket | `ws://host:6790/ws/queues/:queue` | Job events (`job:*`) scoped to `:queue` + non-job pub/sub + JSON commands |
+| WebSocket | `ws://host:6790/ws/queues/:queue` | `job:*` scoped to `:queue` + non-job pub/sub + JSON commands |
 
 ## Server-Sent Events (SSE)
 
-SSE emits named events whose `event:` field matches the WebSocket pub/sub event names (`job:completed`, `queue:counts`, `stats:snapshot`, and so on). Job events carry an `id:` field supporting `Last-Event-ID` reconnection resume and JSON `data:` `{ queue, jobId, timestamp, error?, progress?, prev?, delay? }`.
+SSE emits named events matching WebSocket pub/sub names (`job:completed`, `queue:counts`, `stats:snapshot`, etc.). Job events include `id:` (`Last-Event-ID` resume) and JSON `data:` `{ queue, jobId, timestamp, error?, progress?, prev?, delay? }`.
 
-- First frame is an unnamed connection message: `{ "connected": true, "clientId": "..." }`.
-- A `:heartbeat` comment is sent every 30 seconds.
-- Periodic snapshots stream automatically (`stats:snapshot` every 5s, `health:status` every 10s, `storage:status` every 30s).
-- Because events are named, attach listeners with `addEventListener`; `onmessage` only fires for the initial connection frame.
-- For authenticated SSE (`Authorization: Bearer <token>`), use `@microsoft/fetch-event-source` since native browser `EventSource` cannot send custom headers.
+- First frame is unnamed: `{ "connected": true, "clientId": "..." }`.
+- `:heartbeat` comments stream every 30s; snapshots stream automatically (`stats:snapshot` 5s, `health:status` 10s, `storage:status` 30s).
+- Attach listeners with `addEventListener` (`onmessage` receives only the initial unnamed frame).
+- For `Authorization: Bearer <token>`, use `@microsoft/fetch-event-source` (native `EventSource` cannot send custom headers).
 
 ```javascript
 const events = new EventSource('http://localhost:6790/events');
 for (const name of ['job:completed', 'job:failed', 'queue:counts']) {
-  events.addEventListener(name, (e) => {
-    const data = JSON.parse(e.data);
-    console.log(`[${e.type}]`, data);
-  });
+  events.addEventListener(name, (e) => console.log(`[${e.type}]`, JSON.parse(e.data)));
 }
 ```
 
 ## WebSocket Pub/Sub & Commands
 
-Every pub/sub message uses a uniform envelope:
-
-```json
-{
-  "event": "job:completed",
-  "ts": 1710000000000,
-  "data": { "queue": "payments", "jobId": "abc-123" }
-}
-```
+Pub/sub envelope: `{ "event": "job:completed", "ts": 1710000000000, "data": { "queue": "payments", "jobId": "abc-123" } }`.
 
 ### Subscribe & Unsubscribe
 
-Send a `Subscribe` command after connecting to opt into selective delivery:
+Send `Subscribe` after connecting for selective delivery, or `Unsubscribe` (`events: []` clears all):
 
-```json
+```jsonc
 { "cmd": "Subscribe", "events": ["job:*", "queue:counts", "stats:snapshot"], "reqId": "1" }
-```
-
-Response: `{ "ok": true, "subscribed": ["job:*", "queue:counts", "stats:snapshot"], "reqId": "1" }`
-
-Unsubscribe from specific patterns, or pass `[]` to unsubscribe from all events:
-
-```json
+// -> { "ok": true, "subscribed": ["job:*", "queue:counts", "stats:snapshot"], "reqId": "1" }
 { "cmd": "Unsubscribe", "events": ["job:progress"] }
-```
-
-```json
 { "cmd": "Unsubscribe", "events": [] }
 ```
 
-**Legacy mode:** Clients that never send `Subscribe` receive all job events in the legacy flat format `{ eventType: "completed", queue, jobId, ... }`.
+**Legacy mode:** Sockets that never send `Subscribe` receive all job events in flat `{ eventType: "completed", queue, jobId, ... }` format.
 
 ### Sending Commands
 
-WebSocket clients can send any [TCP protocol command](/api/tcp/) as JSON on the same socket:
+Send any [TCP protocol command](/api/tcp/) as JSON on the same socket:
 
 ```javascript
 ws.send(JSON.stringify({ cmd: 'Pause', queue: 'emails', reqId: '2' }));
@@ -81,33 +60,23 @@ ws.send(JSON.stringify({ cmd: 'Pause', queue: 'emails', reqId: '2' }));
 
 ### Authentication & Disconnect Cleanup
 
-- **Authentication:** When `AUTH_TOKENS` is set, the HTTP upgrade request must include `Authorization: Bearer <token>`. Unauthenticated upgrades fail with `401` before the socket opens; sending `{ "cmd": "Auth" }` after connecting cannot replace handshake auth. Native browser `WebSocket` cannot set custom headers.
-- **Disconnect cleanup:** Closing a WebSocket immediately releases eligible active deliveries owned by that client without charging an attempt. Renewed leases stay active until lease expiry or stall recovery; detached pulls are not tied to the socket. Eligible `cron:` prevent-overlap deliveries are discarded on memory/SQLite (and on PostgreSQL unless dependency-protected, in which case they use ordinary transactional release).
+- **Auth:** With `AUTH_TOKENS` set, send `Authorization: Bearer <token>` on the HTTP upgrade request (`401` before open; post-connect `{ "cmd": "Auth" }` does not replace handshake auth). Native browser `WebSocket` cannot set custom headers.
+- **Disconnect cleanup:** Closing a socket releases eligible active deliveries owned by that client without charging an attempt. Renewed leases stay active until expiry/stall recovery; detached pulls are unaffected. Eligible `cron:` prevent-overlap deliveries are discarded on memory/SQLite (and on PostgreSQL unless dependency-protected, which uses ordinary transactional release).
 
 ### Complete Dashboard Example
 
 ```javascript
 const ws = new WebSocket('ws://localhost:6790/ws');
-
-ws.onopen = () => {
-  ws.send(JSON.stringify({
-    cmd: 'Subscribe',
-    events: [
-      'job:*', 'queue:counts', 'stats:snapshot', 'health:status',
-      'worker:*', 'dlq:*', 'cron:*', 'queue:paused', 'queue:resumed',
-    ],
-  }));
-};
-
+ws.onopen = () => ws.send(JSON.stringify({
+  cmd: 'Subscribe',
+  events: ['job:*', 'queue:counts', 'stats:snapshot', 'health:status', 'worker:*', 'dlq:*', 'cron:*', 'queue:paused', 'queue:resumed'],
+}));
 ws.onmessage = (e) => {
   const msg = JSON.parse(e.data);
-  if (msg.event) {
-    if (msg.event === 'queue:counts') updateQueueRow(msg.data.queue, msg.data);
-    if (msg.event === 'stats:snapshot') updateOverviewCards(msg.data);
-    if (msg.event === 'dlq:added') showAlert(msg.data.jobId, msg.data.reason);
-    return;
-  }
-  if (msg.reqId) handleCommandResponse(msg);
+  if (msg.event === 'queue:counts') updateQueueRow(msg.data.queue, msg.data);
+  else if (msg.event === 'stats:snapshot') updateOverviewCards(msg.data);
+  else if (msg.event === 'dlq:added') showAlert(msg.data.jobId, msg.data.reason);
+  else if (msg.reqId) handleCommandResponse(msg);
 };
 ```
 

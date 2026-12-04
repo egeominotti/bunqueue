@@ -35,32 +35,23 @@ import StateDiagram from '@components/diagrams/StateDiagram.astro';
 
 ## Why an agent needs durable execution
 
-Take a normal 10-turn agent loop running inside `generateText`. It works right up until the pod restarts at turn 7 during a deploy, an OOM kill, or a spot-instance eviction.
-
-At that moment you have paid for seven model calls, and external systems have already changed: a database was provisioned, a customer was created, a card was charged. Because the transcript lived in process memory, the restarted loop starts over at turn 1, pays for those tokens twice, and calls the same tools again.
+A normal 10-turn `generateText` loop keeps its transcript in process memory: if a pod restarts at turn 7 during a deploy, OOM, or spot eviction, the restarted loop starts over at turn 1, re-pays for prior tokens, and repeats external tool calls.
 
 <DocIsoDiagram id="guide/workflow/ai-agents" />
 
-- **Plain in-memory loop:** restarts from turn 1, loses all 6 completed turns, pays for 17 total LLM calls, and repeats side effects.
-- **`bunqueue/workflow`:** skips memoised turns 1–6, resumes at turn 7, and deduplicates turn 7 external calls via `ctx.idempotencyKey`.
-
-Three separate problems break plain agent loops:
-
-| Problem | What breaks | What it costs |
+| Failure | Plain in-memory loop | `bunqueue/workflow` |
 |---|---|---|
-| **1. Ephemeral memory** | Transcript lives in a local array | Agent forgets prior context and starts over |
-| **2. Unrecorded turns** | Completed model calls are not checkpointed | You pay for the same tokens twice |
-| **3. Unmanaged effects** | Tool side effects have no inverse | Two databases, two charges, one order |
-
-A durable workflow engine solves all three with one rule: **write down what happened, one step at a time, before moving on.**
+| **Ephemeral memory** | Transcript lost on crash; restarts from turn 1 | Rebuilds transcript from persisted `turn:0..N` records |
+| **Unrecorded turns** | Re-pays for completed turns (17 total LLM calls) | Skips memoised turns 1-6; resumes at turn 7 |
+| **Unmanaged effects** | Duplicate databases or double charges on replay | Deduplicates via `ctx.idempotencyKey` and unwinds failures in reverse |
 
 ## What it looks like in practice
 
-These observations come from `scripts/ai-sdk/saga-live-e2e.ts`, which runs against the live Claude API, kills its own process with a real `SIGKILL`, and asserts against an external database that outlives the crash:
+`scripts/ai-sdk/saga-live-e2e.ts` runs against the live Claude API, kills its own process with `SIGKILL`, and verifies against an external store:
 
-- **Tokens are paid once, not twice.** The model generates a plan, the plan is journaled, and the process is killed before acting. After recovery, the external call log confirms the model was called **once**.
-- **An agent killed at turn 7 resumes at turn 7.** Memoised loop records skip completed iterations and replay only the interrupted turn.
-- **Whatever the model chose gets undone in reverse.** In the live run, Claude picked three infrastructure tools with its own arguments (`shards: 3`). When compliance verification rejected the tenant, the engine destroyed all three resources in exact reverse start order without knowing the plan upfront.
+- **Tokens paid once:** after journaling the plan and killing the process before execution, recovery confirms one model call total.
+- **Resumes at the interrupted turn:** memoised loop records skip completed turns and replay only the interrupted turn.
+- **Dynamic reverse rollback:** when Claude chose three tools (`shards: 3`) and compliance rejected the tenant, the engine destroyed all three in reverse start order without knowing the plan upfront.
 
 <StateDiagram
   eyebrow="Dynamic Saga Rollback"
@@ -91,9 +82,8 @@ These observations come from `scripts/ai-sdk/saga-live-e2e.ts`, which runs again
   ]}
 />
 
-### Live run output
-
-Trimmed output from `bun scripts/ai-sdk/saga-live.ts` against the live API:
+<details>
+<summary>Live run output (<code>bun scripts/ai-sdk/saga-live.ts</code>)</summary>
 
 ```text title="bun scripts/ai-sdk/saga-live.ts"
 model chose 3 tool call(s):
@@ -101,32 +91,17 @@ model chose 3 tool call(s):
   - provision_bucket({"region":"eu-central"})
   - provision_search_index({"shards":3})
 
-compensation:started    apply:2
-compensation:completed  apply:2
-compensation:started    apply:1
-compensation:completed  apply:1
-compensation:started    apply:0
-compensation:completed  apply:0
-
-state           failed
-failureReason   compliance verification rejected the tenant
-rollbackStatus  completed
-
-call log:
-  provision:provision_database-0
-  provision:provision_bucket-1
-  provision:provision_search_index-2
-  destroy:provision_search_index-2
-  destroy:provision_bucket-1
-  destroy:provision_database-0
-
-still live: []
-PASS: provisioned 3, rolled back 3
+compensation:started/completed  apply:2 -> apply:1 -> apply:0
+state: failed | failureReason: compliance verification rejected the tenant | rollbackStatus: completed
+call log: provision(db-0, bucket-1, index-2) -> destroy(index-2, bucket-1, db-0)
+still live: [] | PASS: provisioned 3, rolled back 3
 ```
+
+</details>
 
 ## Let the model decide, let the workflow own the effects
 
-Define your Vercel AI SDK tools **without** `execute`. The SDK returns the model's planned tool calls instead of mutating state directly, and `.forEach()` turns each call into a durable, compensatable workflow step:
+Define Vercel AI SDK tools **without** `execute` so the model returns planned tool calls while `.forEach()` executes and compensates each effect durably:
 
 ```bash
 bun add bunqueue ai @ai-sdk/anthropic zod
@@ -183,11 +158,11 @@ const agentSaga = new Workflow<{ tenant: string }>('provision-tenant')
   .step('send-welcome-email', async (ctx) => mailer.welcome(ctx.input.tenant));
 ```
 
-The model decides **what** to do; the workflow owns **the effects**. Notice `.pivot()` before `send-welcome-email`: once an irreversible customer-facing action runs, earlier resources stay committed and recovery moves forward only. See [Rollback (Saga)](/guide/workflow/rollback/#the-point-of-no-return-pivot) for full `.pivot()` and `compensation-stuck` semantics.
+The model decides **what** to run; the workflow owns **the effects**. `.pivot()` before `send-welcome-email` locks in committed infrastructure so post-email failures never roll back ([Rollback](/guide/workflow/rollback/#the-point-of-no-return-pivot)).
 
 ## Durable multi-turn agent loops
 
-For multi-turn conversations, run one LLM turn per `.doUntil()` step so every turn commits to durable storage before the next one starts:
+Run one LLM turn per `.doUntil()` step (`stopWhen: stepCountIs(1)`) so each turn commits before the next begins, instead of collapsing 20 turns into one volatile step:
 
 ```typescript
 const MAX_TURNS = 10;
@@ -218,11 +193,11 @@ const agent = new Workflow<{ task: string }>('agent').doUntil(
 );
 ```
 
-The transcript is rebuilt from `turn:0`, `turn:1`, `turn:2` in SQLite or PostgreSQL rather than an in-memory array. Letting `generateText` run `stopWhen: stepCountIs(20)` inside one step collapses all 20 turns into a single journal entry, losing progress on crash.
+Rebuilding `prior` from `turn:0..N` restores the transcript from SQLite or PostgreSQL across crashes.
 
 ## Gate destructive agent actions behind human approval
 
-Pair a planning step with `.waitFor()` so the agent proposes an action, parks with zero worker slots held, and either executes or rolls back when an operator decides:
+Pair a planning step with `.waitFor()` to park destructive proposals with zero worker slots held until an operator approves or rejects:
 
 ```typescript
 import { NonRetryableError } from 'bunqueue/workflow';
@@ -287,16 +262,8 @@ For row-locked signal arbitration, multi-stage approvals, and approving runs via
 ANTHROPIC_API_KEY=... bun scripts/ai-sdk/saga-live-e2e.ts
 ```
 
-## Using another agent framework or MCP
+## Using another agent framework, MCP, or Temporal
 
-- **Claude Agent SDK, OpenAI Agents SDK, Mastra, and LangGraph**: wrap full agent harnesses in workflow steps with the optional `bunqueue/agents` journal in [Agent SDK Integrations](/guide/workflow/agent-sdks/).
-- **Letting Claude or Cursor operate bunqueue queues directly**: use the [MCP Server](/guide/mcp/).
-
-## Where it differs from Temporal
-
-bunqueue gives you durable execution with **no external orchestration cluster or control plane to operate**:
-
-- **Single-process SQLite WAL**: call `await engine.recover()` on startup to resume interrupted runs and re-arm timers inside your own Bun process.
-- **Multi-pod PostgreSQL 17-19**: `PostgresRecoverySweeper` and `PostgresWaitSweeper` autonomously reclaim expired-lease runs, resume interrupted compensations, and fire due timers across Kubernetes replicas with token-fenced leases and blackhole watchdogs.
-
-Control-flow choices and completed inner step records are journaled in both modes, so loops resume at the interrupted iteration, branches keep their selected path, and completed parallel siblings short-circuit. Reach for Temporal only if you need multi-region geo-replicated workflows across heterogeneous non-Bun runtimes.
+- **Claude Agent SDK, OpenAI Agents SDK, Mastra, LangGraph:** wrap full agent harnesses in workflow steps with `bunqueue/agents` in [Agent SDK Integrations](/guide/workflow/agent-sdks/).
+- **Direct queue ops from Claude or Cursor:** use the [MCP Server](/guide/mcp/).
+- **Vs. Temporal:** bunqueue runs with no external orchestration control plane—SQLite WAL uses startup `recover()`, while PostgreSQL 17-19 runs `PostgresRecoverySweeper` and `PostgresWaitSweeper` with token-fenced leases and blackhole watchdogs. Reach for Temporal only for multi-region geo-replicated workflows across heterogeneous non-Bun runtimes.

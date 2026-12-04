@@ -50,22 +50,14 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 ## One-command verification
 
-Run from the repository root with Docker running:
-
-```bash
-./examples/postgres-multibroker/verify.sh
-```
-
-The script creates a unique Compose project, runs every scenario under a 60-second deadline, and tears down all containers, volumes, networks, and local images on exit (including errors, timeouts, `SIGINT`, and `SIGTERM`).
+From the repository root with Docker running, run `./examples/postgres-multibroker/verify.sh` — it creates an isolated Compose project, runs every scenario under a 60s deadline, and tears down all containers, volumes, networks, and local images on exit (including errors, timeouts, `SIGINT`, and `SIGTERM`).
 
 ## Fleet invariants
 
 | Setting | Fleet rule |
 | --- | --- |
-| PostgreSQL URL | Same primary database or HA endpoint |
-| Namespace | Same for shared queues; different to isolate environments |
-| Broker ID | Unique and stable per active broker process (never use static `--scale`) |
-| Connection pool | Budget `brokers * poolSize` plus migrations and failover headroom |
-| bunqueue version | Identical version across all active brokers |
+| PostgreSQL URL & namespace | Same primary/HA endpoint; same namespace for shared queues (different to isolate envs) |
+| Broker ID | Unique, stable per active process (never static `--scale`) |
+| Connection pool & version | Budget `brokers * (poolSize + 1)` plus headroom; identical binary version across all brokers |
 
-This is a functional correctness guide, not a throughput benchmark or PostgreSQL primary-failover certification. Next: [build the Docker topology](/examples/postgres-multibroker/docker/).
+Functional correctness guide, not a throughput benchmark or PostgreSQL primary-failover certification. Next: [build the Docker topology](/examples/postgres-multibroker/docker/).

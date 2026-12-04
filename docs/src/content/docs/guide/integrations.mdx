@@ -28,7 +28,7 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 ## 1. Define queues once (`queues.ts`)
 
-Create one `Queue` instance per queue name at startup and import it into your routes. Never instantiate `new Queue(...)` inside a request handler.
+Instantiate each `Queue` once at startup and import it into routes; never call `new Queue(...)` inside a request handler.
 
 ```typescript
 // queues.ts
@@ -37,24 +37,18 @@ import { Queue } from 'bunqueue/client';
 const storage = { embedded: true, dataPath: './data/bunq.db' } as const;
 
 export const queues = {
-  emails: new Queue('emails', {
-    ...storage,
-    defaultJobOptions: { attempts: 3, backoff: 5_000 },
-  }),
-  reports: new Queue('reports', {
-    ...storage,
-    defaultJobOptions: { timeout: 300_000 }, // bound slow jobs explicitly
-  }),
+  emails: new Queue('emails', { ...storage, defaultJobOptions: { attempts: 3, backoff: 5_000 } }),
+  reports: new Queue('reports', { ...storage, defaultJobOptions: { timeout: 300_000 } }), // bound slow jobs
 } as const;
 ```
 
 :::caution[Embedded mode is single-process and Bun-only]
-Pass `embedded: true` only when one Bun process runs both your HTTP server and workers. Never point two embedded processes at the same SQLite file. On Node.js or Deno, or when splitting web and worker processes, run the standalone server below.
+Use `embedded: true` only when one Bun process runs both HTTP and workers—never point two embedded processes at one SQLite file. On Node.js/Deno or with separate worker processes, run the TCP server below.
 :::
 
 ## 2. Split workers into a separate process
 
-To deploy, scale, or restart workers independently from your HTTP API, start one bunqueue server as the single SQLite owner (or a [PostgreSQL 17-19 fleet](/guide/databases/)) and connect both processes over TCP:
+To scale or restart workers independently of your HTTP API, run one bunqueue server as the SQLite owner (or a [PostgreSQL 17-19 fleet](/guide/databases/)) and connect both processes over TCP:
 
 ```bash
 bunqueue start --data-path ./data/bunq.db
@@ -63,34 +57,27 @@ bunqueue start --data-path ./data/bunq.db
 ```typescript
 // queues.ts (API process)
 import { Queue } from 'bunqueue/client';
-
 const connection = { host: process.env.BUNQUEUE_HOST ?? '127.0.0.1', port: 6789 };
 export const emails = new Queue('emails', { connection });
 ```
 
 ```typescript
-// worker.ts (separate worker process: bun run worker.ts)
+// worker.ts (separate worker: bun run worker.ts)
 import { Worker } from 'bunqueue/client';
 
 const connection = { host: process.env.BUNQUEUE_HOST ?? '127.0.0.1', port: 6789 };
 const worker = new Worker(
   'emails',
-  async (job) => {
-    await sendEmail(job.data);
-    return { sent: true };
-  },
-  { connection, concurrency: 10 }
+  async (job) => { await sendEmail(job.data); return { sent: true }; },
+  { connection, concurrency: 10 },
 );
 
-process.on('SIGTERM', async () => {
-  await worker.close(); // drains active jobs before exiting
-  process.exit(0);
-});
+process.on('SIGTERM', async () => { await worker.close(); process.exit(0); }); // drains active jobs
 ```
 
 ## 3. Graceful shutdown (embedded mode)
 
-When workers run inside the same Bun process as your web framework, close all workers first so in-flight jobs finish, then release the embedded manager with `shutdownManager()`:
+In single-process embedded apps, drain all workers first, then release process-wide timers and flush SQLite WAL with `shutdownManager()`:
 
 ```typescript
 import { shutdownManager } from 'bunqueue/client';
@@ -100,12 +87,11 @@ async function shutdown() {
   shutdownManager();
   process.exit(0);
 }
-
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 ```
 
 ## AI agents & storage
 
-- **AI Agents (MCP):** Connect Claude, Cursor, or Windsurf to live queues with `claude mcp add bunqueue -- bunx --package=bunqueue bunqueue-mcp` (requires optional peer `@modelcontextprotocol/sdk`). See [MCP Server](/guide/mcp/).
-- **Storage & CPU safety:** See [Storage Backends](/guide/databases/) for SQLite WAL vs PostgreSQL 17-19 and [CPU-Intensive Workers](/guide/cpu-intensive-workers/) to avoid blocking your HTTP event loop.
+- **AI Agents (MCP):** connect Claude, Cursor, or Windsurf via `claude mcp add bunqueue -- bunx --package=bunqueue bunqueue-mcp` (requires optional peer `@modelcontextprotocol/sdk`). See [MCP Server](/guide/mcp/).
+- **Storage & CPU safety:** see [Storage Backends](/guide/databases/) (SQLite WAL vs PostgreSQL 17-19) and [CPU-Intensive Workers](/guide/cpu-intensive-workers/).

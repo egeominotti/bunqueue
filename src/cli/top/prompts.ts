@@ -2,7 +2,12 @@
 
 import { parsePaletteCommand } from './commandPalette';
 import { safeLabel } from './dlqCluster';
-import { clampSelection, visibleQueues } from './selectors';
+import {
+  clampSelection,
+  directOnlineClusterCount,
+  resolveNodeFocus,
+  visibleQueues,
+} from './selectors';
 import type { KeyEvent, TopAction, TopState } from './types';
 
 export type ReduceResult = { state: TopState; action: TopAction | null };
@@ -71,6 +76,25 @@ function submitPalette(state: TopState, raw: string): ReduceResult {
       action: { type: 'load-dlq', queue },
     };
   }
+  if (parsed.kind === 'focus-node') {
+    if (parsed.target === null) {
+      if (!base.focusedNodeId && (base.snapshot?.cluster?.directCount ?? 1) < 2) {
+        return {
+          state: { ...base, notice: notice('info', 'Already showing ALL NODES view') },
+          action: null,
+        };
+      }
+      return { state: base, action: { type: 'focus-node', nodeId: null } };
+    }
+    const resolved = resolveNodeFocus(base, parsed.target);
+    if ('message' in resolved) {
+      return {
+        state: { ...base, notice: notice(resolved.level, resolved.message) },
+        action: null,
+      };
+    }
+    return { state: base, action: { type: 'focus-node', nodeId: resolved.nodeId } };
+  }
   if (parsed.kind === 'pause') {
     return {
       state: base,
@@ -90,14 +114,13 @@ function submitPalette(state: TopState, raw: string): ReduceResult {
     };
   }
   if (parsed.kind === 'compact') {
+    const n = directOnlineClusterCount(base);
+    const message =
+      n > 1
+        ? `Run CompactMemory on ${n} online nodes? [y/N]`
+        : 'Run CompactMemory on broker now? [y/N]';
     return {
-      state: {
-        ...base,
-        confirm: {
-          message: 'Run CompactMemory on broker now? [y/N]',
-          action: { type: 'compact-memory' },
-        },
-      },
+      state: { ...base, confirm: { message, action: { type: 'compact-memory' } } },
       action: null,
     };
   }

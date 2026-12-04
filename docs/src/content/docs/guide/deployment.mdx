@@ -21,9 +21,9 @@ import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 
 <TldrCard
   items={[
-    'Start with embedded SQLite if one Bun app owns both producers and workers on one host.',
-    'Move to a single SQLite server when APIs, workers, or polyglot SDKs run in separate processes.',
-    'Opt into PostgreSQL 17-19 (19.0 recommended) when you need multiple active brokers sharing one authoritative queue.',
+    'Embedded SQLite: one Bun app owns both producers and workers on one host.',
+    'Single SQLite server: APIs, workers, or polyglot SDKs run in separate processes on one durable volume.',
+    'PostgreSQL 17-19 (19.0 recommended): multiple active stateless brokers sharing one authoritative queue.',
     'Pin container tags (egeominotti/bunqueue:2.9.25), set AUTH_TOKENS, and configure backups before go-live.',
   ]}
 />
@@ -71,7 +71,7 @@ import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 
 ## Embedded quick deploy
 
-If one Bun application runs both producers and workers, skip the standalone server and pass `dataPath` so jobs survive restarts:
+When one Bun process runs both producers and workers, pass `dataPath` for SQLite WAL persistence:
 
 ```typescript
 import { Queue, Worker } from 'bunqueue/client';
@@ -85,7 +85,7 @@ new Worker('emails', async (job) => sendEmail(job.data), {
 ```
 
 <Aside type="danger" title="Never share one SQLite file across two embedded processes">
-  Each embedded process maintains its own in-memory index and loads SQLite only at startup. For multi-process access, run `bunqueue start` and connect over TCP.
+  Each embedded process keeps its own in-memory index and loads SQLite only on startup. For multi-process access, run `bunqueue start` and connect over TCP.
 </Aside>
 
 ## Server deployment recipes
@@ -93,42 +93,34 @@ new Worker('emails', async (job) => sendEmail(job.data), {
 <Tabs>
   <TabItem label="Docker & Compose">
 
-Run the official multi-arch image (`linux/amd64`, `linux/arm64`, UID/GID `1001:1001`) from Docker Hub or GHCR:
+Official multi-arch images (`linux/amd64`, `linux/arm64`, UID/GID `1001:1001`) ship on Docker Hub and GHCR in `2.9.25-alpine` (default), `2.9.25-debian`, `2.9.25-slim`, and `2.9.25-distroless` (no shell):
 
 ```bash
 # Single SQLite broker (Docker Hub or ghcr.io/egeominotti/bunqueue:2.9.25)
-docker run -d --name bunqueue \
-  -p 6789:6789 -p 6790:6790 \
-  -v bunqueue-data:/app/data \
-  -e AUTH_TOKENS=replace-with-random-token \
+docker run -d --name bunqueue -p 6789:6789 -p 6790:6790 \
+  -v bunqueue-data:/app/data -e AUTH_TOKENS=replace-with-random-token \
   egeominotti/bunqueue:2.9.25
+
+# Verify CI provenance and CycloneDX SBOM attestations
+gh attestation verify oci://ghcr.io/egeominotti/bunqueue:2.9.25 --repo egeominotti/bunqueue
 ```
 
-Available pinned variants: `2.9.25-alpine` (default), `2.9.25-debian`, `2.9.25-slim`, and `2.9.25-distroless` (no shell). Built-in health checks run `/app/bunqueue healthcheck` against `http://127.0.0.1:$HTTP_PORT/health`; override the URL in a derived image if you enable HTTPS:
+Built-in health checks run `/app/bunqueue healthcheck` against `http://127.0.0.1:$HTTP_PORT/health`. Override the URL when enabling HTTPS:
 
 ```dockerfile
 FROM egeominotti/bunqueue:2.9.25-distroless
 HEALTHCHECK CMD ["/app/bunqueue", "healthcheck", "https://broker.example:8443/health"]
 ```
 
-Verify CI build provenance and CycloneDX SBOM attestations before rollout:
-
-```bash
-gh attestation verify oci://ghcr.io/egeominotti/bunqueue:2.9.25 --repo egeominotti/bunqueue
-```
-
-For Docker Compose with SQLite:
+Docker Compose (SQLite + S3 backup):
 
 ```yaml
 # docker-compose.yml
 services:
   bunqueue:
     image: ghcr.io/egeominotti/bunqueue:2.9.25
-    ports:
-      - '6789:6789'
-      - '6790:6790'
-    volumes:
-      - bunqueue-data:/app/data
+    ports: ['6789:6789', '6790:6790']
+    volumes: ['bunqueue-data:/app/data']
     environment:
       - BUNQUEUE_DATA_PATH=/app/data/bunq.db
       - AUTH_TOKENS=${AUTH_TOKENS}
@@ -140,14 +132,12 @@ services:
     restart: unless-stopped
     deploy:
       resources:
-        limits:
-          memory: 512M
-
+        limits: { memory: 512M }
 volumes:
   bunqueue-data:
 ```
 
-For a two-broker PostgreSQL 19.0 local topology, use the repository Compose file:
+Two-broker local PostgreSQL 19.0 Compose stack:
 
 ```bash
 POSTGRES_PASSWORD='replace-me' \
@@ -158,15 +148,12 @@ POSTGRES_PASSWORD='replace-me' \
   </TabItem>
   <TabItem label="Kubernetes">
 
-For the full step-by-step walkthrough (PostgreSQL sizing, Secrets, `NetworkPolicy`, `PodDisruptionBudget`, TLS/mTLS, worker shutdown, Prometheus `ServiceMonitor`, and failover runbook), see the dedicated [Kubernetes Production Guide](/guide/kubernetes/).
-
-Use a managed PostgreSQL 17-19 service (or operator) with automated PITR and failover. Leave `BUNQUEUE_BROKER_ID` unset so each container start generates a fresh `<pod>:<pid>:<uuid>` broker identity (preventing a 30-second lockout if Kubernetes restarts a crashed container in the same Pod), clear the container's default `DATA_PATH`, and wait for PostgreSQL via an init container before starting.
+See the [Kubernetes Production Guide](/guide/kubernetes/) for full walkthroughs (`NetworkPolicy`, TLS, `ServiceMonitor`, chaos metrics, and sizing). Use managed PostgreSQL 17-19 with PITR, leave `BUNQUEUE_BROKER_ID` unset (each start picks `<pod>:<pid>:<uuid>` so restarts avoid a 30s session lockout), clear `DATA_PATH`, and wait for PostgreSQL in an init container:
 
 ```yaml
 apiVersion: v1
 kind: Secret
-metadata:
-  name: bunqueue
+metadata: { name: bunqueue }
 type: Opaque
 stringData:
   postgres-url: postgres://bunqueue:percent-encoded-password@postgres:5432/bunqueue
@@ -174,30 +161,24 @@ stringData:
 ---
 apiVersion: v1
 kind: Service
-metadata:
-  name: bunqueue
+metadata: { name: bunqueue }
 spec:
-  selector:
-    app.kubernetes.io/name: bunqueue
+  selector: { app.kubernetes.io/name: bunqueue }
   ports:
     - { name: tcp, port: 6789, targetPort: tcp }
     - { name: http, port: 6790, targetPort: http }
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata:
-  name: bunqueue
+metadata: { name: bunqueue }
 spec:
   replicas: 4
-  strategy:
-    type: Recreate # Prevents mixed binary versions during schema upgrades
+  strategy: { type: Recreate } # Prevents mixed binary versions during schema upgrades
   selector:
-    matchLabels:
-      app.kubernetes.io/name: bunqueue
+    matchLabels: { app.kubernetes.io/name: bunqueue }
   template:
     metadata:
-      labels:
-        app.kubernetes.io/name: bunqueue
+      labels: { app.kubernetes.io/name: bunqueue }
     spec:
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 45
@@ -241,16 +222,14 @@ spec:
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget
-metadata:
-  name: bunqueue
+metadata: { name: bunqueue }
 spec:
   minAvailable: 1
   selector:
-    matchLabels:
-      app.kubernetes.io/name: bunqueue
+    matchLabels: { app.kubernetes.io/name: bunqueue }
 ```
 
-Budget at least `replicas * BUNQUEUE_POSTGRES_POOL_SIZE` database connections plus headroom for migrations and monitoring. Set `terminationGracePeriodSeconds` higher than `SHUTDOWN_TIMEOUT_MS`. Keep the ClusterIP Service private or enable [Native TLS](/guide/tls/).
+Budget `replicas × (BUNQUEUE_POSTGRES_POOL_SIZE + 1)` connections plus migration/monitoring headroom, keep `terminationGracePeriodSeconds` above `SHUTDOWN_TIMEOUT_MS`, and keep the Service private or enable [Native TLS](/guide/tls/).
 
   </TabItem>
   <TabItem label="systemd">
@@ -285,38 +264,30 @@ WantedBy=multi-user.target
 ```
 
 ```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now bunqueue
+sudo systemctl daemon-reload && sudo systemctl enable --now bunqueue
 sudo journalctl -u bunqueue -f
 ```
 
-To upgrade, stop the unit, replace `/usr/local/bin/bunqueue` with the new release binary, start the unit again, and verify `curl -s http://127.0.0.1:6790/health | jq .version`.
+**Upgrading:** stop the unit, replace `/usr/local/bin/bunqueue`, start it again, and verify `curl -s http://127.0.0.1:6790/health | jq .version`.
 
   </TabItem>
   <TabItem label="PM2">
 
-Use `exec_mode: 'fork'` with `instances: 1` for SQLite. Never use PM2 cluster mode against one SQLite file.
+Always use `exec_mode: 'fork'` with `instances: 1` for SQLite—never PM2 cluster mode against one SQLite file:
 
 ```javascript
 // ecosystem.config.js
 module.exports = {
-  apps: [
-    {
-      name: 'bunqueue',
-      script: '/usr/local/bin/bunqueue',
-      args: 'start',
-      instances: 1,
-      exec_mode: 'fork',
-      autorestart: true,
-      max_memory_restart: '512M',
-      env: {
-        NODE_ENV: 'production',
-        BUNQUEUE_DATA_PATH: '/var/lib/bunqueue/bunq.db',
-        TCP_PORT: 6789,
-        HTTP_PORT: 6790,
-      },
-    },
-  ],
+  apps: [{
+    name: 'bunqueue',
+    script: '/usr/local/bin/bunqueue',
+    args: 'start',
+    instances: 1,
+    exec_mode: 'fork',
+    autorestart: true,
+    max_memory_restart: '512M',
+    env: { NODE_ENV: 'production', BUNQUEUE_DATA_PATH: '/var/lib/bunqueue/bunq.db', TCP_PORT: 6789, HTTP_PORT: 6790 },
+  }],
 };
 ```
 
@@ -329,15 +300,13 @@ pm2 start ecosystem.config.js && pm2 save && pm2 startup
 
 ## Sizing and operational guardrails
 
-- **SQLite sizing:** Size RAM for active in-memory indexes and hot caches, and mount the whole data directory (not just `.db`) on durable SSD storage so `-wal` and `-shm` sidecars survive restarts. Set `removeOnComplete: true` or `completedRetentionMs` when completed rows do not need long-term retention.
-- **PostgreSQL sizing:** Budget broker RAM and database capacity separately. Reserve `brokers * poolSize` connections plus admin/failover headroom, and benchmark broker counts on your real payload shape (more brokers improve availability, not always linear throughput; see [Benchmarks](/guide/benchmarks/)).
-- **Zero mixed-version PG rollouts:** Stop old brokers before a new binary runs PostgreSQL schema migrations. Follow the 4-step checklist in [PostgreSQL Schema Upgrades](/guide/databases/#postgresql-schema-upgrades).
-- **Never copy a live SQLite file manually:** Either stop the server and copy `.db` plus `-wal`/`-shm` together, or enable [S3 Backups](/guide/backup/) for consistent `VACUUM INTO` snapshots.
-- **Lock down network access:** `AUTH_TOKENS` is unset by default. Generate a strong token (`openssl rand -hex 32`), set `METRICS_AUTH=true` if `/prometheus` is reachable, and enable [Native TLS](/guide/tls/) or private networking.
+- **SQLite:** size RAM for active indexes and hot caches, mount the whole data directory on durable SSD storage (so `-wal`/`-shm` sidecars survive restarts), and set `removeOnComplete: true` or `completedRetentionMs` if completed rows are not needed long-term.
+- **PostgreSQL:** budget broker RAM and DB capacity separately; reserve `brokers × (poolSize + 1)` connections plus admin/failover headroom, and benchmark broker counts on your real payloads (more brokers improve availability, not always linear throughput; see [Benchmarks](/guide/benchmarks/)).
+- **Zero mixed-version PG rollouts:** stop old brokers before a new binary runs PostgreSQL schema migrations ([PostgreSQL Schema Upgrades](/guide/databases/#postgresql-schema-upgrades)).
+- **SQLite backups:** never copy a live `.db` file manually—either stop the broker and copy `.db` + `-wal`/`-shm` together, or use [S3 Backups](/guide/backup/) (`VACUUM INTO`).
+- **Network security:** `AUTH_TOKENS` is unset by default. Generate a strong token (`openssl rand -hex 32`), enable `METRICS_AUTH=true` when `/prometheus` is reachable, and use [Native TLS](/guide/tls/) or private networking.
 
 ## Where to go next
 
-- [Storage Backends](/guide/databases/): SQLite WAL tuning, PostgreSQL 17-19 failover timing, and schema upgrade steps
-- [Production Readiness](/guide/production/): crash guarantees, durability modes, and go-live checklist
-- [Configuration File](/guide/configuration/) and [Environment Variables](/guide/env-vars/): complete server configuration reference
-- [Monitoring](/guide/monitoring/) and [S3 Backup](/guide/backup/): health probes, Prometheus alerting, and restore drills
+- [Kubernetes Guide](/guide/kubernetes/) · [Storage Backends](/guide/databases/) · [Production Readiness](/guide/production/)
+- [Configuration File](/guide/configuration/) · [Environment Variables](/guide/env-vars/) · [Monitoring](/guide/monitoring/) · [S3 Backup](/guide/backup/)

@@ -73,6 +73,7 @@ export type TopAction =
       readonly event: string;
       readonly payload?: unknown;
     }
+  | { readonly type: 'focus-node'; readonly nodeId: string | null }
   | { readonly type: 'compact-memory' };
 
 export interface ConfirmPrompt {
@@ -131,6 +132,7 @@ export interface TopState {
   readonly notice: TopNotice | null;
   readonly reconnecting: boolean;
   readonly lastError: string | null;
+  readonly focusedNodeId: string | null;
 }
 
 /** Unified data/control backend implemented by both TopTcpClient and DemoDataSource. */
@@ -160,6 +162,7 @@ export interface TopDataSource {
     event: string,
     payload?: unknown
   ): Promise<WorkflowSignalResult>;
+  setFocusedNode?(nodeId: string | null): void;
   compactMemory(): Promise<void>;
   close(): void;
 }

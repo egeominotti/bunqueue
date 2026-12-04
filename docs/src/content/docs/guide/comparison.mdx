@@ -16,14 +16,14 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · comparison</span>
   <h1 class="bq-hero-h1 bq-bench-h1">bunqueue vs BullMQ, one less <em>server.</em></h1>
-  <p class="bq-hero-sub">Measured benchmarks comparing the bunqueue TCP server against BullMQ with Redis on identical workloads, a feature comparison, and the cases where BullMQ is still the better pick.</p>
+  <p class="bq-hero-sub">Pinned-core benchmarks comparing the bunqueue TCP server against BullMQ + Redis on identical workloads, feature parity, and where BullMQ still wins.</p>
 </div>
 
 <TldrCard
   title="Quick decision"
   items={[
-    'Pick bunqueue if you want embedded or single-broker SQLite with zero Redis, built-in DLQ/Workflows/MCP, or PostgreSQL 17-19 multi-broker persistence (19.0 recommended).',
-    'Pick BullMQ if Redis or Redis Cluster is already your operational standard, you need high-rate durable disk drains today, or you cannot run a Bun broker.',
+    'Pick bunqueue for zero-Redis embedded or SQLite brokers, built-in DLQ/Workflows/MCP, or PostgreSQL 17-19 multi-broker HA (19.0 recommended).',
+    'Pick BullMQ if Redis Cluster is already your standard, you need >5,000 jobs/s durable disk drains today, or you cannot run a Bun broker.',
   ]}
 />
 
@@ -31,7 +31,7 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 ## Measured benchmarks
 
-Measured on one AMD Ryzen 9 7950X3D bare-metal host with the broker pinned to two physical cores: **bunqueue 2.9.20** vs **BullMQ 6.4.2 on Redis 8.10.2**, median of 5 runs per row with exact-delivery checks on every run. Full methodology and ranges live on the [Benchmark vs BullMQ](/guide/bullmq-benchmark/) page.
+Same AMD Ryzen 9 7950X3D host, broker pinned to two physical cores: **bunqueue 2.9.20** vs **BullMQ 6.4.2 on Redis 8.10.2**, median of 5 runs with exact-delivery checks ([full benchmark report](/guide/bullmq-benchmark/)).
 
 <MetricBars
   eyebrow="in memory · higher is better"
@@ -61,18 +61,16 @@ Measured on one AMD Ryzen 9 7950X3D bare-metal host with the broker pinned to tw
   ]}
 />
 
-**Key tradeoffs from the same run:**
-
-- **Delayed accuracy & retries (in memory):** bunqueue starts delayed jobs **8.54x closer** to due time (`4.74 ms` vs `40.5 ms` p50 lateness) and runs retries **1.29x faster** (`7,119` vs `5,536 jobs/s`).
-- **Pickup latency (in memory):** bunqueue keeps median p50 pickup under `1 ms` through `10,000 jobs/s` (`0.94 ms` vs `1.14 ms`), while BullMQ has lower p99 tail latency at `5,000` and `10,000 jobs/s`.
-- **Memory at 1M queued jobs:** bunqueue uses about `2.2 GiB` in memory (`2.4 GiB` on SQLite); Redis uses about `0.6 GiB`.
+- **Delayed accuracy & retries (in memory):** bunqueue fires delayed jobs **8.54x closer** to due time (`4.74 ms` vs `40.5 ms` p50 lateness) and retries **1.29x faster** (`7,119` vs `5,536 jobs/s`).
+- **Pickup latency (in memory):** bunqueue holds p50 pickup under `1 ms` up to `10,000 jobs/s` (`0.94 ms` vs `1.14 ms`); BullMQ has lower p99 tail latency at `5,000` and `10,000 jobs/s`.
+- **Memory at 1M queued jobs:** bunqueue uses ~`2.2 GiB` in memory (`2.4 GiB` on SQLite) vs Redis ~`0.6 GiB`.
 
 ## Feature comparison
 
 | Feature | bunqueue | BullMQ |
 | --- | --- | --- |
-| Queue types (standard, priority, LIFO) | Yes | Yes |
-| Delayed jobs, retries with jittered backoff | Yes | Yes |
+| Standard, priority, and LIFO queues | Yes | Yes |
+| Delayed jobs & jittered retry backoff | Yes | Yes |
 | Dead letter queue (auto-retry, filters, expiry) | Built-in | Partial (failed set) |
 | Rate limiting | Per-worker and per-queue | Queue-wide (on worker) |
 | Cron / Job Schedulers | Built-in (`Bun.cron.parse`) | Via Job Scheduler |
@@ -88,12 +86,12 @@ Measured on one AMD Ryzen 9 7950X3D bare-metal host with the broker pinned to tw
 
 ## When to Use BullMQ Instead
 
-bunqueue removes Redis for single-process, single-broker SQLite, and PostgreSQL multi-broker deployments. BullMQ is still the better pick when:
+Pick BullMQ + Redis over bunqueue when:
 
-- **Redis Cluster is already your HA standard** and operating Redis costs your team nothing extra.
-- **Sustained on-disk drain speed above ~5,000 jobs/s** is your primary bottleneck today (Redis AOF `everysec` drains ~7.4x faster than per-completion SQLite writes).
-- **You depend on Redis-specific primitives** such as custom Lua scripts or Redis pub/sub fan-out.
-- **You cannot deploy a Bun server** in your environment.
+- **Redis Cluster is already your HA standard** and costs your team nothing extra to operate.
+- **Durable disk drains above ~5,000 jobs/s** are your main bottleneck (Redis AOF `everysec` drains ~7.4x faster than per-completion SQLite writes).
+- **You rely on Redis primitives** like custom Lua scripts or Redis pub/sub fan-out.
+- **You cannot deploy a Bun broker** in your infrastructure.
 
 <Aside type="tip" title="Reproduce the benchmark">
 
@@ -102,7 +100,7 @@ git clone https://github.com/egeominotti/bunqueue.git
 cd bunqueue/bench/vs-bullmq && bun install --frozen-lockfile && bun src/run.ts
 ```
 
-Source and harness: [`bench/vs-bullmq`](https://github.com/egeominotti/bunqueue/tree/main/bench/vs-bullmq).
+Harness source: [`bench/vs-bullmq`](https://github.com/egeominotti/bunqueue/tree/main/bench/vs-bullmq).
 
 </Aside>
 

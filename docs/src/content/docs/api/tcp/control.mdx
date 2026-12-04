@@ -18,7 +18,7 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <DocIsoDiagram id="api/tcp/control" />
 
-Part of the [TCP protocol reference](/api/tcp/), which describes the framing, authentication, pipelining, and response envelope shared by every command on this page.
+Part of the [TCP protocol reference](/api/tcp/) (shared framing, auth, pipelining, and response envelope).
 
 ## Command Quick Reference
 
@@ -47,256 +47,184 @@ Part of the [TCP protocol reference](/api/tcp/), which describes the framing, au
 
 ### Cancel
 
-Remove a `waiting`, `prioritized`, `delayed`, `waiting-children`, or `completed` job (deleting payload and result while keeping a payload-free completion record so dependent jobs still run). `active` and `failed` jobs cannot be cancelled.
+Remove a `waiting`, `prioritized`, `delayed`, `waiting-children`, or `completed` job (deletes payload/result while keeping a payload-free completion record for dependents). `active` and `failed` jobs cannot be cancelled: returns `"Job not found or cannot be cancelled"` if absent, or `"Job cannot be cancelled: not in queue (current state: active)"` (or `failed`).
 
-```json
+```jsonc
 { "cmd": "Cancel", "id": "019ce9d7-..." }
+// -> { "ok": true }
 ```
-
-```json
-{ "ok": true }
-```
-
-When nothing was removed, the broker returns `{ "ok": false, "error": "Job not found or cannot be cancelled" }` if absent, or `{ "ok": false, "error": "Job cannot be cancelled: not in queue (current state: active)" }` (or `failed`) when the job exists in a non-cancellable state.
 
 ### Progress
 
-Update active job progress (`0..100`, clamped; numeric strings/booleans are coerced via `Number(...)`; non-numeric text stores `0` and uses the text as `message` if none was supplied).
+Update active job progress (`0..100`, clamped; numeric strings/booleans coerced via `Number(...)`; non-numeric text stores `0` and uses the text as `message` if omitted).
 
-```json
+```jsonc
 { "cmd": "Progress", "id": "019ce9d7-...", "progress": 60, "message": "Encoding video" }
-```
-
-```json
-{ "ok": true }
+// -> { "ok": true }
 ```
 
 ### Update
 
-Replace a job's JSON-serializable `data` payload in place (unlike `PUSH`, `Update` has no payload size cap).
+Replace a job's JSON-serializable `data` in place (unlike `PUSH`, no payload size cap).
 
-```json
+```jsonc
 { "cmd": "Update", "id": "019ce9d7-...", "data": { "to": "new@test.com" } }
-```
-
-```json
-{ "ok": true }
+// -> { "ok": true }
 ```
 
 ### ChangePriority
 
-Reposition a queued job with any finite `priority` (defaults to `0` if omitted) and optional `lifo` tie-breaker. Fails with `Job not found or not in queue` if the job is not queued.
+Reposition a queued job with finite `priority` (default `0`) and optional `lifo`. Fails with `Job not found or not in queue` if not queued.
 
-```json
+```jsonc
 { "cmd": "ChangePriority", "id": "019ce9d7-...", "priority": 50, "lifo": true }
-```
-
-```json
-{ "ok": true }
+// -> { "ok": true }
 ```
 
 ### Promote
 
 Move a delayed job to `waiting` immediately.
 
-```json
+```jsonc
 { "cmd": "Promote", "id": "019ce9d7-..." }
-```
-
-```json
-{ "ok": true }
+// -> { "ok": true }
 ```
 
 ### MoveToDelayed
 
-Move an active job to `delayed` (`delay` ms from now is required and finite; `token` is required if locked). Negative delays make the job immediately ready (past `runAt` on memory/SQLite; current time on PostgreSQL); extreme durations clamp at `4.32e15` ms.
+Move an active job to `delayed` (`delay` ms required and finite; `token` required if locked). Negative delays make the job immediately ready (past `runAt` on memory/SQLite; current time on PostgreSQL); extreme durations clamp at `4.32e15` ms.
 
-```json
+```jsonc
 { "cmd": "MoveToDelayed", "id": "019ce9d7-...", "delay": 60000, "token": "tok-1" }
-```
-
-```json
-{ "ok": true }
+// -> { "ok": true }
 ```
 
 ### Discard
 
-Move a job straight to the DLQ. Pass `token` if the job holds an active lease; unlocked or queued jobs may omit it.
+Move a job straight to DLQ (`token` required if actively leased; omitted for unlocked or queued jobs).
 
-```json
+```jsonc
 { "cmd": "Discard", "id": "019ce9d7-...", "token": "tok-1" }
-```
-
-```json
-{ "ok": true }
+// -> { "ok": true }
 ```
 
 ### WaitJob
 
-Event-driven wait for a job to finish (`timeout` default `30000` ms, max `600000` ms; use `0` for an instant lookup). Returns immediately if already completed, including recent `removeOnComplete` jobs whose result is still retained (memory/SQLite: 60s / 1,000 entries; PostgreSQL: completion record).
+Event-driven wait for completion (`timeout` default `30000` ms, max `600000` ms; `0` = instant lookup). Returns immediately if already completed, including recent `removeOnComplete` jobs whose result is retained (memory/SQLite: 60s / 1,000 entries; PostgreSQL: completion record).
 
-```json
+```jsonc
 { "cmd": "WaitJob", "id": "019ce9d7-...", "timeout": 30000 }
-```
-
-```json
-{ "ok": true, "completed": true, "result": { "sent": true } }
+// -> { "ok": true, "completed": true, "result": { "sent": true } }
 ```
 
 ### Pause
 
 Stop workers from pulling new jobs from `queue`.
 
-```json
+```jsonc
 { "cmd": "Pause", "queue": "emails" }
-```
-
-```json
-{ "ok": true }
+// -> { "ok": true }
 ```
 
 ### Resume
 
 Resume pulling from a paused queue.
 
-```json
+```jsonc
 { "cmd": "Resume", "queue": "emails" }
-```
-
-```json
-{ "ok": true }
+// -> { "ok": true }
 ```
 
 ### IsPaused
 
 Check whether `queue` is paused.
 
-```json
+```jsonc
 { "cmd": "IsPaused", "queue": "emails" }
-```
-
-```json
-{ "ok": true, "paused": false }
+// -> { "ok": true, "paused": false }
 ```
 
 ### Drain
 
-Remove all `waiting`, `prioritized`, and `delayed` jobs from `queue` without affecting active jobs.
+Remove all `waiting`, `prioritized`, and `delayed` jobs from `queue` (active jobs continue).
 
-```json
+```jsonc
 { "cmd": "Drain", "queue": "emails" }
-```
-
-```json
-{ "ok": true, "count": 42 }
+// -> { "ok": true, "count": 42 }
 ```
 
 ### Obliterate
 
 Permanently delete all jobs and metadata for `queue`.
 
-```json
+```jsonc
 { "cmd": "Obliterate", "queue": "emails" }
-```
-
-```json
-{ "ok": true }
+// -> { "ok": true }
 ```
 
 ### Clean
 
 Remove jobs older than `grace` ms, filtered by optional `state` (`waiting`/`delayed`/`prioritized`/`paused` for queued jobs, `completed`, or `failed`) and `limit` (default `1000`).
 
-```json
+```jsonc
 { "cmd": "Clean", "queue": "emails", "grace": 86400000, "state": "completed", "limit": 500 }
-```
-
-```json
-{ "ok": true, "count": 25, "ids": ["019ce9d7-..."] }
+// -> { "ok": true, "count": 25, "ids": ["019ce9d7-..."] }
 ```
 
 ### ListQueues
 
-Return all known queue names. For counts per queue, use `GetJobCounts` or HTTP `GET /queues/summary`.
+List all known queue names. For counts, use `GetJobCounts` or HTTP `GET /queues/summary`.
 
-```json
+```jsonc
 { "cmd": "ListQueues" }
-```
-
-```json
-{ "ok": true, "queues": ["emails", "orders"] }
+// -> { "ok": true, "queues": ["emails", "orders"] }
 ```
 
 ## Rate Limiting & Concurrency Commands
 
 ### RateLimit
 
-Limit throughput on `queue` to `limit` jobs per `duration` ms (default `1000`). Optional `ttl` auto-clears the limit after that many ms (non-finite or non-positive optional values fall back to defaults).
+Limit throughput on `queue` to `limit` jobs per `duration` ms (default `1000`), with optional `ttl` auto-expiry in ms (non-finite/non-positive optionals fall back to defaults).
 
-```json
+```jsonc
 { "cmd": "RateLimit", "queue": "emails", "limit": 100, "duration": 60000, "ttl": 300000 }
-```
-
-```json
-{ "ok": true }
+// -> { "ok": true }
 ```
 
 ### RateLimitClear
 
 Remove the queue rate limit.
 
-```json
+```jsonc
 { "cmd": "RateLimitClear", "queue": "emails" }
-```
-
-```json
-{ "ok": true }
+// -> { "ok": true }
 ```
 
 ### SetConcurrency
 
 Cap concurrent active jobs on `queue` (already-active jobs count toward `limit`).
 
-```json
+```jsonc
 { "cmd": "SetConcurrency", "queue": "emails", "limit": 5 }
-```
-
-```json
-{ "ok": true }
+// -> { "ok": true }
 ```
 
 ### ClearConcurrency
 
 Remove the queue concurrency cap.
 
-```json
+```jsonc
 { "cmd": "ClearConcurrency", "queue": "emails" }
-```
-
-```json
-{ "ok": true }
+// -> { "ok": true }
 ```
 
 ### GetQueueLimits
 
-Read live rate-limit, TTL (`-2` when unset), concurrency cap, and saturation flag for `queue`.
+Read live rate limit, TTL (`-2` when unset), concurrency cap, and saturation flag for `queue`.
 
-```json
+```jsonc
 { "cmd": "GetQueueLimits", "queue": "emails" }
-```
-
-```json
-{
-  "ok": true,
-  "data": {
-    "limits": {
-      "rateLimit": { "max": 100, "duration": 60000 },
-      "rateLimitTtl": 45120,
-      "concurrencyLimit": 5,
-      "maxed": false
-    }
-  }
-}
+// -> { "ok": true, "data": { "limits": { "rateLimit": { "max": 100, "duration": 60000 }, "rateLimitTtl": 45120, "concurrencyLimit": 5, "maxed": false } } }
 ```
 
 ## Job Groups
@@ -332,28 +260,22 @@ Group depth counts `waiting`, `prioritized`, and `delayed` jobs (excluding `acti
 
 ### SetStallConfig / GetStallConfig
 
-Manage per-queue stall detection (`enabled`, `stallInterval`, `maxStalls`, `gracePeriod`; numeric strings are coerced, non-numeric values are ignored).
+Manage per-queue stall detection (`enabled`, `stallInterval`, `maxStalls`, `gracePeriod`; numeric strings coerced, non-numeric ignored).
 
-```json
+```jsonc
 { "cmd": "SetStallConfig", "queue": "emails", "config": { "enabled": true, "stallInterval": 30000, "maxStalls": 3, "gracePeriod": 5000 } }
-```
-
-```json
+// -> { "ok": true }
 { "cmd": "GetStallConfig", "queue": "emails" }
+// -> { "ok": true, "config": { "enabled": true, "stallInterval": 30000, "maxStalls": 3, "gracePeriod": 5000 } }
 ```
-
-Responses: `{ "ok": true }` for set; `{ "ok": true, "config": { ... } }` for get.
 
 ### SetDlqConfig / GetDlqConfig
 
 Manage per-queue DLQ retention and auto-retry (`autoRetry`, `autoRetryInterval`, `maxAutoRetries`, `maxAge` or `null`, `maxEntries`).
 
-```json
+```jsonc
 { "cmd": "SetDlqConfig", "queue": "emails", "config": { "autoRetry": true, "autoRetryInterval": 3600000, "maxAutoRetries": 3, "maxAge": 604800000, "maxEntries": 10000 } }
-```
-
-```json
+// -> { "ok": true }
 { "cmd": "GetDlqConfig", "queue": "emails" }
+// -> { "ok": true, "config": { "autoRetry": true, "autoRetryInterval": 3600000, "maxAutoRetries": 3, "maxAge": 604800000, "maxEntries": 10000 } }
 ```
-
-Responses: `{ "ok": true }` for set; `{ "ok": true, "config": { ... } }` for get.

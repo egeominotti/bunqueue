@@ -1,17 +1,11 @@
 /** Built-in zero-setup interactive simulator for `bunqueue top --demo`. */
 
+import { buildDemoClusterSnapshot, buildDemoWorkers } from './demoCluster';
 import { buildDemoJobDetail, buildDemoQueueDetail } from './demoDetails';
 import { seedDemoCrons, seedDemoQueues, seedDemoWebhooks } from './demoSeed';
 import { createDemoWorkflowController } from './demoWorkflows';
 import { clusterDlqForTop } from './dlqCluster';
-import type {
-  DlqTriageSummary,
-  QueueRow,
-  RawDlqRecord,
-  TopDataSource,
-  TopSnapshot,
-  WorkerRow,
-} from './types';
+import type { DlqTriageSummary, QueueRow, RawDlqRecord, TopDataSource, TopSnapshot } from './types';
 
 /** Create an in-memory live simulator implementing TopDataSource for `--demo`. */
 export function createDemoDataSource(serverVersion = 'demo'): TopDataSource {
@@ -25,6 +19,7 @@ export function createDemoDataSource(serverVersion = 'demo'): TopDataSource {
   let heapUsed = 46;
   let rss = 78;
   let nextPushId = 10_001;
+  let focusedNodeId: string | null = null;
 
   const queues = seedDemoQueues(bootNow);
   let crons = seedDemoCrons(bootNow);
@@ -84,51 +79,25 @@ export function createDemoDataSource(serverVersion = 'demo'): TopDataSource {
         });
       }
 
-      const workers: WorkerRow[] = [
-        {
-          id: 'w-eu-1',
-          name: 'worker-eu-billing-1',
-          queues: ['billing-webhooks'],
-          lastSeen: now - 1200,
-          activeJobs: queues.get('billing-webhooks')?.active ?? 0,
-          processedJobs: 62_400 + tick * 18,
-          failedJobs: 49,
-        },
-        {
-          id: 'w-eu-2',
-          name: 'worker-eu-mailer-2',
-          queues: ['emails-transactional', 'audit-export'],
-          lastSeen: now - 800,
-          activeJobs: queues.get('emails-transactional')?.active ?? 0,
-          processedJobs: 91_200 + tick * 24,
-          failedJobs: 3,
-        },
-        {
-          id: 'w-ai-1',
-          name: 'worker-agent-gpu-1',
-          queues: ['ai-agent-runs'],
-          lastSeen: now - 2100,
-          activeJobs: queues.get('ai-agent-runs')?.active ?? 0,
-          processedJobs: 18_300 + tick * 7,
-          failedJobs: 2,
-        },
-        {
-          id: 'w-pdf-old',
-          name: 'worker-pdf-standby',
-          queues: ['pdf-render'],
-          lastSeen: now - 48_000,
-          activeJobs: 0,
-          processedJobs: 11_000,
-          failedJobs: 0,
-        },
-      ];
+      const workers = buildDemoWorkers(now, tick, (name) => queues.get(name)?.active ?? 0);
 
       heapUsed = Math.max(24, Math.min(60, 42 + Math.round(Math.sin(tick * 0.3) * 8)));
       rss = heapUsed + 32;
+      const uptime = Math.floor((now - startedAt) / 1000);
+      const demoCluster = buildDemoClusterSnapshot({
+        tick,
+        version: serverVersion,
+        uptimeSec: uptime,
+        totalThroughput: { pushPerSec, pullPerSec, completePerSec, failPerSec },
+        totalMemory: { heapUsed, heapTotal: 64, rss },
+        totalActive: activeSum,
+        queueCount: queueRows.length,
+        focusedNodeId,
+      });
 
       return {
         connected: true,
-        host: 'demo',
+        host: demoCluster.effectiveHost,
         port: 6789,
         serverVersion,
         timestamp: now,
@@ -142,9 +111,9 @@ export function createDemoDataSource(serverVersion = 'demo'): TopDataSource {
           totalPulled,
           totalCompleted,
           totalFailed,
-          uptime: Math.floor((now - startedAt) / 1000),
+          uptime,
         },
-        throughput: { pushPerSec, pullPerSec, completePerSec, failPerSec },
+        throughput: demoCluster.effectiveThroughput,
         latency: {
           averages: { pushMs: 0.35, pullMs: 0.28, ackMs: 0.49 },
           percentiles: {
@@ -153,7 +122,7 @@ export function createDemoDataSource(serverVersion = 'demo'): TopDataSource {
             ack: { p50: 0.4, p95: 1.2, p99: 2.6 + (tick % 3) * 0.2 },
           },
         },
-        memory: { heapUsed, heapTotal: 64, rss },
+        memory: demoCluster.effectiveMemory,
         storage: { diskFull: false, error: null, since: null },
         queues: queueRows,
         workers: {
@@ -163,6 +132,7 @@ export function createDemoDataSource(serverVersion = 'demo'): TopDataSource {
         },
         crons,
         webhooks,
+        cluster: demoCluster.cluster,
       };
     },
 
@@ -285,6 +255,9 @@ export function createDemoDataSource(serverVersion = 'demo'): TopDataSource {
     },
     async signalWorkflow(executionId: string, event: string, payload?: unknown) {
       return workflows.signalWorkflow(executionId, event, payload);
+    },
+    setFocusedNode(nodeId: string | null) {
+      focusedNodeId = nodeId;
     },
     async compactMemory() {
       heapUsed = Math.max(20, heapUsed - 12);

@@ -30,60 +30,48 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 ## Install & connect
 
+Add the Go module (Go 1.26.5+, `v0.2.0+` for protocol v3) and configure TCP/TLS options:
+
 ```bash
 go get github.com/egeominotti/bunqueue/sdk/go
 ```
 
 ```go
-package main
-
 import (
     "os"
     "time"
-
     bunqueue "github.com/egeominotti/bunqueue/sdk/go"
 )
 
-func newQueue() *bunqueue.Queue {
-    return bunqueue.NewQueue("emails", bunqueue.Options{
-        Host:           "queue.example.com",
-        Port:           6789,
-        Token:          os.Getenv("BUNQUEUE_TOKEN"),
-        TLS:            &bunqueue.TLSOptions{CAFile: "./ca.pem"}, // or &bunqueue.TLSOptions{} for system CAs
-        ConnectTimeout: 10 * time.Second,
-        CommandTimeout: 30 * time.Second,
-    })
-}
+queue := bunqueue.NewQueue("emails", bunqueue.Options{
+    Host: "queue.example.com", Port: 6789, Token: os.Getenv("BUNQUEUE_TOKEN"),
+    TLS: &bunqueue.TLSOptions{CAFile: "./ca.pem"}, // or &bunqueue.TLSOptions{} for system CAs
+    ConnectTimeout: 10 * time.Second, CommandTimeout: 30 * time.Second,
+})
+defer queue.Close()
 ```
 
 ## Produce jobs
 
-```go
-queue := bunqueue.NewQueue("emails", bunqueue.Options{})
-defer queue.Close()
+Enqueue single jobs with `JobOptions` or send a batch in one TCP round-trip with `AddBulk`:
 
-// Single job
+```go
 _, err := queue.Add("charge", map[string]any{"orderId": "ord_42"}, bunqueue.JobOptions{
-    "jobId":    "order-ord_42",
-    "priority": 10,
-    "delay":    5000,
-    "attempts": 5,
-    "durable":  true,
+    "jobId": "order-ord_42", "priority": 10, "delay": 5000, "attempts": 5, "durable": true,
 })
 
-// Bulk enqueue (one TCP round-trip)
 entries := make([]bunqueue.BulkEntry, 0, len(orders))
 for _, o := range orders {
     entries = append(entries, bunqueue.BulkEntry{
-        Name: "ingest",
-        Data: o,
-        Opts: bunqueue.JobOptions{"jobId": "order-" + o.ID},
+        Name: "ingest", Data: o, Opts: bunqueue.JobOptions{"jobId": "order-" + o.ID},
     })
 }
 ids, err := queue.AddBulk(entries)
 ```
 
 ## Process jobs
+
+`Worker` runs a bounded goroutine pool with automatic panic recovery (converted to job failures with stack traces); set `HeartbeatIntervalS` (disabled by default) to renew leases on long jobs:
 
 ```go
 worker := bunqueue.NewWorker("emails", func(job *bunqueue.Job) (any, error) {
@@ -102,21 +90,16 @@ worker := bunqueue.NewWorker("emails", func(job *bunqueue.Job) (any, error) {
     HeartbeatIntervalS: 10, // enable lock & worker heartbeats for long jobs
 })
 
-worker.On("completed", func(args ...any) {
-    job := args[0].(*bunqueue.Job)
-    log.Printf("done %s", job.ID())
-})
+worker.On("completed", func(args ...any) { log.Printf("done %s", args[0].(*bunqueue.Job).ID()) })
 worker.On("error", func(args ...any) { log.Println("worker error:", args[0]) })
 
-// Graceful shutdown from signal handler:
-// worker.Stop()  // stop pulling; drain in-flight jobs
-// worker.Close() // unregister and close connection
+// Graceful shutdown: worker.Stop() (drain in-flight), then worker.Close() (unregister & disconnect)
 worker.Run()
 ```
 
-Panics inside a processor function are automatically recovered, converted into a job failure with their stack trace, and never crash the worker process.
-
 ## Query, control, and flows
+
+Query jobs, control queues/DLQ, and submit atomic `PUSHF` chains or parent/child trees with `FlowProducer`:
 
 ```go
 job, _ := queue.GetJob(id)                 // nil when missing

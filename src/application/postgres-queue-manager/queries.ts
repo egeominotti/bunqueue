@@ -284,4 +284,12 @@ export class PostgresQueueManagerQueries extends PostgresQueueManagerGroupQuerie
     await this.postgresReady;
     return await this.postgresStore.countOwnedActiveLeases();
   }
+
+  /** Authoritative PostgreSQL cluster broker list and per-broker lease/worker counts. */
+  async getClusterStatusDurable() {
+    return await this.runPostgresOperation(async () => {
+      await this.postgresReady;
+      return await this.postgresStore.listClusterBrokers();
+    });
+  }
 }

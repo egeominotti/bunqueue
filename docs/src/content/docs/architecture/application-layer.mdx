@@ -14,10 +14,10 @@ import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">architecture · application layer</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Use cases in the <em>application layer.</em></h1>
-  <p class="bq-hero-sub">The application layer orchestrates PUSH, PULL, and ACK pipelines, background stall detection, microtask-coalesced dependency resolution, and real-time event fanout.</p>
+  <p class="bq-hero-sub">Orchestrates PUSH, PULL, and ACK pipelines, two-phase stall detection, microtask dependency resolution, and real-time event fanout.</p>
 </div>
 
-At startup, the broker selects either `QueueManager` (memory/SQLite, detailed below) or `PostgresQueueManager` (transactional PostgreSQL 17-19 with `FOR UPDATE SKIP LOCKED` and a bounded compatibility projection; see [Storage Backends](/guide/databases/)).
+At startup, the broker picks `QueueManager` (memory/SQLite, below) or `PostgresQueueManager` (transactional PostgreSQL 17-19 with `FOR UPDATE SKIP LOCKED` and a bounded compatibility projection; [Storage Backends](/guide/databases/)).
 
 ## Module Map (`src/application/`)
 
@@ -116,15 +116,15 @@ At startup, the broker selects either `QueueManager` (memory/SQLite, detailed be
   ]}
 />
 
-**Orphan recovery backstop:** During the `10s` cleanup loop, queues with stall detection enabled also recover any active job past `gracePeriod` that has had zero pull, heartbeat, progress, or lock renewal activity for `max(30 min, stallTimeout/stallInterval)` and holds no unexpired lease, routing it through the exact same locked stall-recovery path.
+**Orphan recovery backstop:** The `10s` cleanup loop recovers any active job on a stall-enabled queue past `gracePeriod` with no pull, heartbeat, progress, or lock renewal for `max(30 min, stallTimeout/stallInterval)` and no unexpired lease, using the same locked stall-recovery path.
 
 ## Event Broadcasting (`EventsManager`)
 
-When lifecycle events (`completed`, `failed`, `progress`, `stalled`, etc.) occur, `EventsManager.broadcast()` synchronously fans out to:
+`EventsManager.broadcast()` synchronously fans out lifecycle events (`completed`, `failed`, `progress`, `stalled`, etc.) to:
 
 - **In-process / WS / SSE / TCP subscribers** (`Set`-backed `O(1)` registration).
-- **Webhook dispatcher** (matches configured queue and event filters with retry).
-- **Event-driven completion waiters** (`waitForJobCompletion(jobId, timeout)` resolves immediately with zero polling).
+- **Webhook dispatcher** (queue/event filters with retry).
+- **Completion waiters** (`waitForJobCompletion(jobId, timeout)` resolves immediately with zero polling).
 
 :::tip[Related]
 - [Domain Layer](/architecture/domain-layer/) for the sharded queues and limiters these operations call.

@@ -15,10 +15,10 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">architecture · data structures</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Heaps, skip lists, <em>LRUs.</em></h1>
-  <p class="bq-hero-sub">The canonical algorithms behind the memory/SQLite engine: cache-friendly 4-ary MinHeaps, queue-local temporal skip lists, O(1) bounded caches, bitmask sharding, and writer-priority read-write locks.</p>
+  <p class="bq-hero-sub">Core algorithms behind the memory/SQLite engine: 4-ary MinHeaps, queue-local temporal skip lists, O(1) bounded caches, bitmask sharding, and writer-priority RWLocks.</p>
 </div>
 
-PostgreSQL mode keeps only bounded in-process compatibility projections; authoritative ordering and locks live in database tables and indexes ([Storage Backends](/guide/databases/)).
+PostgreSQL mode keeps only bounded in-process projections; authoritative ordering and locks live in DB tables and indexes ([Storage Backends](/guide/databases/)).
 
 <DocIsoDiagram id="architecture/data-structures" />
 
@@ -35,7 +35,7 @@ PostgreSQL mode keeps only bounded in-process compatibility projections; authori
 
 ## 4-ary MinHeap with Lazy Deletion
 
-A 4-ary heap packs 4 children per node into a single 64-byte CPU cache line, halving tree height compared to a binary heap (`8` levels vs `16` for 65,536 items). Better cache locality outweighs the extra sibling comparisons per level.
+Packing 4 children per node into one 64-byte cache line halves tree height vs a binary heap (`8` vs `16` levels for 65,536 items), outweighing the extra sibling comparisons per level.
 
 <FlowDiagram
   eyebrow="Heap mechanics"
@@ -51,7 +51,7 @@ A 4-ary heap packs 4 children per node into a single 64-byte CPU cache line, hal
 
 ## Queue-Local Skip List (Temporal Index)
 
-Each queue maintains its own probabilistic skip list (`p = 0.5`, expected height `O(log q)`) ordered by `(createdAt, jobId)`, paired with a direct `jobId` map for logarithmic deletion. Delayed jobs live in the separate `runAt` MinHeap rather than the skip list.
+Each queue keeps a skip list (`p = 0.5`, expected height `O(log q)`) ordered by `(createdAt, jobId)` plus a direct `jobId` map for `O(log q)` removal. Delayed jobs live in the separate `runAt` MinHeap.
 
 <FlowDiagram
   eyebrow="Cleanup scan"
@@ -66,7 +66,7 @@ Each queue maintains its own probabilistic skip list (`p = 0.5`, expected height
 
 ## Bounded Caches (LRU & BoundedSet)
 
-Every unbounded-growth risk in the broker is capped with explicit eviction:
+Every collection with unbounded-growth risk has an explicit cap and eviction policy:
 
 <ArchDiagram
   eyebrow="O(1) cache layout"
@@ -106,7 +106,7 @@ Every unbounded-growth risk in the broker is capped with explicit eviction:
 
 ## FNV-1a Hashing & Power-of-2 Sharding
 
-Queue names hash with non-cryptographic 32-bit FNV-1a (`offset = 0x811c9dc5`, `prime = 0x01000193`, ~10-15 cycles/char) and map via bitwise AND (`fnv1a(queueName) & SHARD_MASK`), which is 3-5x faster than modulo:
+Queue names hash via 32-bit FNV-1a (`offset = 0x811c9dc5`, `prime = 0x01000193`, ~10–15 cycles/char) and route with bitwise AND (`fnv1a(queueName) & SHARD_MASK`), 3–5x faster than modulo:
 
 | CPU Cores | `SHARD_COUNT` | `SHARD_MASK` | Binary Mask |
 | --- | --- | --- | --- |

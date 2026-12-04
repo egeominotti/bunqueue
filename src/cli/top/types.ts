@@ -1,7 +1,9 @@
 /** Core telemetry and view data types for `bunqueue top`. */
 
+import type { TopClusterSummary, TopNodeEndpoint } from './clusterTypes';
+
 export type TopView =
-  'queues' | 'workers' | 'crons' | 'dlq' | 'webhooks' | 'activity' | 'workflows';
+  'queues' | 'workers' | 'crons' | 'dlq' | 'webhooks' | 'activity' | 'workflows' | 'nodes';
 
 export type TopTheme = 'cyber' | 'tokyo' | 'amber' | 'mono';
 
@@ -15,6 +17,7 @@ export interface TopCliOptions {
   readonly theme: TopTheme;
   readonly queue?: string;
   readonly dlqLimit: number;
+  readonly nodes?: readonly TopNodeEndpoint[];
   readonly workflowDb?: string;
   readonly workflowPg?: string;
   readonly workflowNs?: string;
@@ -131,6 +134,7 @@ export interface TopSnapshot {
   };
   readonly crons: readonly CronRow[];
   readonly webhooks: readonly WebhookRow[];
+  readonly cluster?: TopClusterSummary;
 }
 
 export interface QueueJobPreview {
@@ -248,6 +252,13 @@ export type {
   TopNotice,
   TopState,
 } from './stateTypes';
+
+export type {
+  ClusterNodeState,
+  TopClusterNodeRow,
+  TopClusterSummary,
+  TopNodeEndpoint,
+} from './clusterTypes';
 
 export type {
   TopWorkflowBackend,

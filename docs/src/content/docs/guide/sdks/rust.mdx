@@ -31,6 +31,8 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 ## Install & connect
 
+Add `bunqueue-client` (`0.2.0+`, Rust 1.85+ edition 2024) and configure `ConnectionOptions` with system or custom `rustls` roots:
+
 ```bash
 cargo add bunqueue-client
 ```
@@ -39,53 +41,36 @@ cargo add bunqueue-client
 use std::{path::PathBuf, time::Duration};
 use bunqueue_client::{ConnectionOptions, Queue, TlsOptions};
 
-let queue = Queue::new(
-    "emails",
-    ConnectionOptions {
-        host: "queue.example.com".into(),
-        port: 6789,
-        token: std::env::var("BUNQUEUE_TOKEN").ok(),
-        tls: Some(TlsOptions { ca_file: Some(PathBuf::from("./ca.pem")) }), // or TlsOptions::default()
-        connect_timeout: Duration::from_secs(10),
-        command_timeout: Duration::from_secs(30),
-        ..Default::default()
-    },
-);
+let queue = Queue::new("emails", ConnectionOptions {
+    host: "queue.example.com".into(), port: 6789, token: std::env::var("BUNQUEUE_TOKEN").ok(),
+    tls: Some(TlsOptions { ca_file: Some(PathBuf::from("./ca.pem")) }), // or TlsOptions::default()
+    connect_timeout: Duration::from_secs(10), command_timeout: Duration::from_secs(30), ..Default::default()
+});
 ```
 
 <Aside type="note" title="Strict TLS verification">
-  Rust intentionally omits an insecure TLS flag. For self-signed development certificates, pass the certificate path via `TlsOptions { ca_file: Some(...) }`. Auth tokens are also automatically redacted from `Debug` output.
+  Rust intentionally omits a skip-verify flag; pass self-signed dev certs via `TlsOptions { ca_file: Some(...) }`. Auth tokens are redacted from `Debug` output.
 </Aside>
 
 ## Produce jobs
+
+Enqueue MessagePack payloads with `queue.add(...)` or batch in one round-trip via `queue.add_bulk(...)` (custom IDs preserved):
 
 ```rust
 use bunqueue_client::{ConnectionOptions, JobOptions, Queue, Value};
 
 let queue = Queue::new("emails", ConnectionOptions::default());
-
-// Single job with custom ID, priority, retries, and durable flag
 let data = Value::Map(vec![(Value::from("to"), Value::from("user@example.com"))]);
-let job = queue.add(
-    "welcome",
-    data,
-    JobOptions {
-        job_id: Some("welcome-user-42".into()),
-        priority: Some(10),
-        attempts: Some(5),
-        durable: Some(true),
-        ..Default::default()
-    },
-)?;
-println!("queued {}", job.id());
+let job = queue.add("welcome", data, JobOptions {
+    job_id: Some("welcome-user-42".into()),
+    priority: Some(10), attempts: Some(5), durable: Some(true), ..Default::default()
+})?;
 queue.close();
 ```
 
-Use `queue.add_bulk(...)` for single-round-trip batch admission with custom IDs preserved.
-
 ## Process jobs
 
-Processors return `Result<Value, ProcessError>`. Use `ProcessError::retryable(...)` to follow queue retry/backoff policy, or `ProcessError::unrecoverable(...)` to skip retries straight to the DLQ:
+Processors return `Result<Value, ProcessError>` (`ProcessError::retryable` follows backoff; `ProcessError::unrecoverable` skips retries to DLQ), while an independent heartbeat connection renews leases:
 
 ```rust
 use std::time::Duration;
@@ -114,9 +99,11 @@ let worker = Worker::new(
 worker.run()?; // blocking loop (or worker.run_once()? for bounded ticks)
 ```
 
-Rust does not emit async worker event callbacks: log or record metrics directly where your processor returns, and observe transport/retry lifecycle via the `telemetry` callback below.
+Log or record per-job metrics directly in your processor (Rust has no async worker event callbacks), and observe transport/retry events via `telemetry` below.
 
 ## Query, control, and atomic flows
+
+Query jobs, control queues/DLQ, and submit atomic `PUSHF` trees or chains via `FlowProducer`:
 
 ```rust
 let job = queue.get_job(&id)?;            // Option<Job>

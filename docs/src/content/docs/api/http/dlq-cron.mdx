@@ -7,21 +7,15 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <DocIsoDiagram id="api/http/dlq-cron" />
 
-All 14 endpoints for Dead Letter Queue management (6), Cron schedulers (4), and Webhooks (4). See the [HTTP API Overview](/api/http/) for authentication and response envelopes.
+All 14 endpoints for Dead Letter Queues (6), Cron schedulers (4), and Webhooks (4). See [HTTP API Overview](/api/http/) for auth and error envelopes.
 
 ## Dead Letter Queue (DLQ)
 
-Each queue has its own DLQ holding jobs that exhausted `maxAttempts`, failed with `unrecoverable: true`, exceeded `maxStalls`, or were explicitly discarded.
+Each queue has a DLQ holding jobs that exhausted `maxAttempts`, failed with `unrecoverable: true`, exceeded `maxStalls`, or were discarded.
 
 ### List DLQ Entries
 
-`GET /queues/:queue/dlq[?limit=100&offset=0]`
-
-```bash
-curl "http://localhost:6790/queues/emails/dlq?limit=50&offset=0"
-```
-
-Omit `limit` and `offset` to return all entries. Returns full `DlqEntry` records plus `total`:
+`GET /queues/:queue/dlq[?limit=100&offset=0]` (omit both for all entries; returns `DlqEntry[]` and `total`):
 
 ```json
 {
@@ -32,16 +26,7 @@ Omit `limit` and `offset` to return all entries. Returns full `DlqEntry` records
       "enteredAt": 1700000000000,
       "reason": "max_attempts_exceeded",
       "error": "SMTP timeout",
-      "attempts": [
-        {
-          "attempt": 1,
-          "startedAt": 1700000000000,
-          "failedAt": 1700000001000,
-          "reason": "explicit_fail",
-          "error": "SMTP timeout",
-          "duration": 1000
-        }
-      ],
+      "attempts": [{ "attempt": 1, "startedAt": 1700000000000, "failedAt": 1700000001000, "reason": "explicit_fail", "error": "SMTP timeout", "duration": 1000 }],
       "retryCount": 0
     }
   ],
@@ -58,15 +43,7 @@ Omit `limit` and `offset` to return all entries. Returns full `DlqEntry` records
   "ok": true,
   "stats": {
     "total": 12,
-    "byReason": {
-      "explicit_fail": 4,
-      "max_attempts_exceeded": 6,
-      "timeout": 1,
-      "stalled": 1,
-      "ttl_expired": 0,
-      "worker_lost": 0,
-      "unknown": 0
-    },
+    "byReason": { "explicit_fail": 4, "max_attempts_exceeded": 6, "timeout": 1, "stalled": 1, "ttl_expired": 0, "worker_lost": 0, "unknown": 0 },
     "byQueue": { "emails": 12 },
     "pendingRetry": 0,
     "expired": 0,
@@ -80,20 +57,18 @@ Omit `limit` and `offset` to return all entries. Returns full `DlqEntry` records
 
 | Method | Path | Body | Response & Event |
 | --- | --- | --- | --- |
-| `POST` | `/queues/:queue/dlq/retry` | `{ "jobId"?: "..." }` | Re-queues one entry (or all entries if `jobId` is omitted) and resets attempts. Returns `{ "ok": true, "count": N }`. Broadcasts `dlq:retried` or `dlq:retry-all`. |
-| `POST` | `/queues/:queue/dlq/purge` | none | Permanently removes all DLQ entries for `:queue`. Returns `{ "ok": true, "count": N }`. Broadcasts `dlq:purged`. |
+| `POST` | `/queues/:queue/dlq/retry` | `{ "jobId"?: "..." }` | Re-queues one entry (or all when `jobId` omitted) and resets attempts. Returns `{ "ok": true, "count": N }`. Broadcasts `dlq:retried` / `dlq:retry-all`. |
+| `POST` | `/queues/:queue/dlq/purge` | none | Permanently deletes all DLQ entries for `:queue`. Returns `{ "ok": true, "count": N }`. Broadcasts `dlq:purged`. |
 
 ```bash
 curl -X POST http://localhost:6790/queues/emails/dlq/retry \
   -H "Content-Type: application/json" -d '{"jobId": "019ce9d7-..."}'
-
 curl -X POST http://localhost:6790/queues/emails/dlq/purge
 ```
 
 ### DLQ Configuration
 
-- `GET /queues/:queue/dlq-config`
-- `PUT /queues/:queue/dlq-config`
+`GET /queues/:queue/dlq-config` · `PUT /queues/:queue/dlq-config`
 
 ```bash
 curl -X PUT http://localhost:6790/queues/emails/dlq-config \
@@ -103,9 +78,9 @@ curl -X PUT http://localhost:6790/queues/emails/dlq-config \
 
 | Field | Default | Description |
 | --- | --- | --- |
-| `autoRetry` | `false` | Automatically retry eligible DLQ entries after a delay. |
-| `autoRetryInterval` | `3600000` | Delay between automatic retries in ms (1 hour). |
-| `maxAutoRetries` | `3` | Maximum automatic retry attempts per entry. |
+| `autoRetry` | `false` | Auto-retry eligible DLQ entries after `autoRetryInterval`. |
+| `autoRetryInterval` | `3600000` | Auto-retry delay in ms (1 hour). |
+| `maxAutoRetries` | `3` | Max automatic retries per entry. |
 | `maxAge` | `604800000` | Max entry age in ms (7 days; `null` disables expiry). |
 | `maxEntries` | `10000` | Max DLQ entries per queue; oldest evicted when full. |
 
@@ -121,15 +96,8 @@ Broadcasts `config:dlq-changed`.
 | `DELETE` | `/crons/:name` | Delete a cron job (`404` if not found). Broadcasts `cron:deleted`. |
 
 ```bash
-curl -X POST http://localhost:6790/crons \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "daily-cleanup",
-    "queue": "maintenance",
-    "data": {"task": "cleanup-stale-sessions"},
-    "schedule": "0 2 * * *",
-    "timezone": "America/New_York"
-  }'
+curl -X POST http://localhost:6790/crons -H "Content-Type: application/json" \
+  -d '{"name": "daily-cleanup", "queue": "maintenance", "data": {"task": "cleanup-stale-sessions"}, "schedule": "0 2 * * *", "timezone": "America/New_York"}'
 ```
 
 **`POST /crons` request body:**
@@ -167,19 +135,10 @@ HTTP callbacks triggered on job events. Failed deliveries retry up to 3 total at
 | `PUT` | `/webhooks/:id/enabled` | `{ "enabled": false }` | Pauses or resumes deliveries without deleting config. Broadcasts `webhook:disabled` / `webhook:enabled`. |
 
 ```bash
-curl -X POST http://localhost:6790/webhooks \
-  -H "Content-Type: application/json" \
-  -d '{
-    "url": "https://example.com/hooks/bunqueue",
-    "events": ["job.completed", "job.failed"],
-    "queue": "emails",
-    "secret": "whsec_abc123"
-  }'
+curl -X POST http://localhost:6790/webhooks -H "Content-Type: application/json" \
+  -d '{"url": "https://example.com/hooks/bunqueue", "events": ["job.completed", "job.failed"], "queue": "emails", "secret": "whsec_abc123"}'
 ```
 
-**`POST /webhooks` fields:**
-
-- `url` (required): HTTP or HTTPS URL. Literal localhost, private IPs, and cloud metadata addresses are rejected at registration (DNS resolution and redirect targets are not validated; pair with network egress controls).
+- `url` (required): HTTP(S) URL. Literal localhost, private IPs, and cloud metadata addresses are rejected at registration (DNS resolution and redirect targets are not validated; pair with network egress controls).
 - `events` (required): Subset of `job.pushed`, `job.started`, `job.completed`, `job.failed`, `job.progress`.
-- `queue` (optional): Restrict deliveries to one queue.
-- `secret` (optional): HMAC signing secret for verifying payloads.
+- `queue` / `secret` (optional): Restrict to one queue; HMAC signing secret for payload verification.

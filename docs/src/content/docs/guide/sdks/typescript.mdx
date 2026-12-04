@@ -55,6 +55,8 @@ deno add npm:bunqueue-client
 
 ## Produce jobs
 
+Create one pooled `Queue` per queue name and enqueue single jobs or batches over TCP (concurrent `add()` calls auto-batch by default):
+
 ```typescript
 import { Queue } from 'bunqueue-client';
 
@@ -72,59 +74,43 @@ const queue = new Queue('emails', {
 });
 
 // Single job with priority, retries, and durable flag
-await queue.add(
-  'welcome',
-  { to: 'user@example.com' },
-  { jobId: 'welcome-user-42', priority: 10, attempts: 5, durable: true }
-);
+await queue.add('welcome', { to: 'user@example.com' }, {
+  jobId: 'welcome-user-42', priority: 10, attempts: 5, durable: true,
+});
 
 // Bulk enqueue (one round-trip; concurrent add() calls also auto-batch by default)
-await queue.addBulk(
-  orders.map((o) => ({
-    name: 'ingest',
-    data: o,
-    opts: { jobId: `order-${o.id}` },
-  }))
-);
+await queue.addBulk(orders.map((o) => ({ name: 'ingest', data: o, opts: { jobId: `order-${o.id}` } })));
 ```
 
 ## Process jobs
 
+Start a concurrent `Worker` with automatic lease heartbeats, typed error routing (`UnrecoverableError`, `DelayedError`, `RateLimitError`), and graceful `SIGTERM` draining:
+
 ```typescript
 import { UnrecoverableError, Worker } from 'bunqueue-client';
 
-const worker = new Worker(
-  'emails',
-  async (job) => {
-    if (!job.data.to) {
-      throw new UnrecoverableError('missing recipient'); // skips retries -> DLQ
-    }
-    await sendEmail(job.data.to);
-    return { sent: true };
-  },
-  {
-    embedded: false,
-    connection: { host: 'localhost', port: 6789, token: process.env.BUNQUEUE_TOKEN },
-    concurrency: 10,
-    lockDuration: 30_000,
-    heartbeatInterval: 10_000,
-  }
-);
+const worker = new Worker('emails', async (job) => {
+  if (!job.data.to) throw new UnrecoverableError('missing recipient'); // skips retries -> DLQ
+  await sendEmail(job.data.to);
+  return { sent: true };
+}, {
+  embedded: false,
+  connection: { host: 'localhost', port: 6789, token: process.env.BUNQUEUE_TOKEN },
+  concurrency: 10, lockDuration: 30_000, heartbeatInterval: 10_000,
+});
 
 worker.on('completed', (job, result) => console.log('done:', job.id, result));
 worker.on('failed', (job, err) => console.warn('failed:', job?.id, err.message));
 worker.on('error', (err) => console.error('worker error:', err)); // always attach!
 
-// Graceful shutdown: stop pulling, flush ACKs, drain active jobs
-process.on('SIGTERM', async () => {
-  await worker.close();
-  process.exit(0);
-});
+process.on('SIGTERM', async () => { await worker.close(); process.exit(0); }); // drains active jobs
 ```
 
-Processor error classes (`UnrecoverableError`, `DelayedError`, `RateLimitError`) are typed; transport and command rejections throw standard `Error` instances.
+Transport and command rejections throw standard `Error` instances; always attach `worker.on('error', ...)`.
 
 ## Query, control, and flows
+
+Use `*Async` queue methods for authoritative TCP reads/mutations, `QueueEvents` for push-based completion waits, and `FlowProducer` for atomic job graphs:
 
 ```typescript
 import { QueueEvents } from 'bunqueue-client';
@@ -150,9 +136,9 @@ events.close();
 const health = queue.getHealth(); // PoolHealth | null (null in embedded mode)
 ```
 
-Passing `null` instead of a `QueueEvents` instance to `job.waitUntilFinished(null, 30_000)` is supported as a polling fallback, but it adds repeated state/result round-trips and extra completion latency compared to subscribing with `QueueEvents`.
+Passing `null` to `job.waitUntilFinished(null, 30_000)` falls back to polling with extra round-trips and latency compared to `QueueEvents`.
 
-Atomic parent/child trees, sequential pipelines, and fan-in via `FlowProducer`:
+Atomic trees, chains, and fan-in via `FlowProducer`:
 
 ```typescript
 import { FlowProducer } from 'bunqueue-client';
@@ -212,27 +198,23 @@ await app.cron('daily-digest', '0 9 * * *', { to: 'all' });
 
 ## Broker administration (`BrokerAdmin`)
 
-Use `BrokerAdmin` for typed broker-wide stats, Prometheus metrics, queue limits, crons, webhooks, and dashboard snapshots. It accepts canonical `{ connection }` options (or flat connection options) and automatically reads `BQ_TOKEN` / `BUNQUEUE_TOKEN` when `token` is omitted:
+Run broker-wide TCP commands (stats, metrics, Prometheus text, storage status, memory compaction, queue/worker/cron/webhook management, queue limits, job inspection, and dashboard snapshots) via `BrokerAdmin`, which accepts canonical `{ connection }` options (or wraps an existing `Connection`/`ConnectionPool`) and reads `BQ_TOKEN` / `BUNQUEUE_TOKEN` automatically:
 
 ```typescript
 import { BrokerAdmin } from 'bunqueue-client';
 
-const admin = new BrokerAdmin({
-  connection: { host: 'localhost', port: 6789, token: process.env.BUNQUEUE_TOKEN },
-});
+const admin = new BrokerAdmin({ connection: { host: 'localhost', port: 6789, token: process.env.BUNQUEUE_TOKEN } });
 await admin.waitUntilReady();
 
-const stats = await admin.getStats();
-const queues = await admin.listQueues();
-const limits = await admin.getQueueLimits('emails');
-const prometheus = await admin.getPrometheusMetrics();
-
+const [stats, queues, limits, prometheus] = await Promise.all([
+  admin.getStats(), admin.listQueues(), admin.getQueueLimits('emails'), admin.getPrometheusMetrics(),
+]);
 admin.close();
 ```
 
 ## Cloudflare Workers
 
-Enable Node.js compatibility in `wrangler.toml`, enqueue inside `fetch` handlers (calling `disconnect()` in `finally`), and consume in batches from Cron Triggers:
+Enable `nodejs_compat` in `wrangler.toml`, enqueue inside `fetch` handlers (calling `disconnect()` in `finally`), and consume in batches from Cron Triggers:
 
 ```toml
 # wrangler.toml
@@ -247,13 +229,7 @@ export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const queue = new Queue('signups', {
       embedded: false,
-      connection: {
-        host: env.BQ_HOST,
-        port: 6789,
-        token: env.BQ_TOKEN,
-        tls: true,
-        poolSize: 1, // Cloudflare Workers allow 6 concurrent outbound connections per request
-      },
+      connection: { host: env.BQ_HOST, port: 6789, token: env.BQ_TOKEN, tls: true, poolSize: 1 },
     });
     try {
       const job = await queue.add('welcome', await req.json());
@@ -266,22 +242,18 @@ export default {
 ```
 
 <Aside type="caution" title="Cloudflare's 6-connection limit">
-  Cloudflare Workers cap each invocation at 6 simultaneous outbound connections. Because `Queue` defaults to `poolSize: 4`, leaving the default can starve parallel `fetch()` or database calls inside the same Worker. Always set `poolSize: 1` (or `2` at most) in Cloudflare Workers and call `await queue.disconnect()` in `finally`.
+  Workers cap each invocation at 6 outbound connections while `Queue` defaults to `poolSize: 4`. Always set `poolSize: 1` (at most `2`) and call `await queue.disconnect()` in `finally` against a publicly reachable broker with `AUTH_TOKENS` and trusted TLS.
 </Aside>
-
-Workers require a publicly reachable bunqueue server secured with `AUTH_TOKENS` and a publicly trusted TLS certificate.
 
 ## Runtime caveats
 
-- **Default mode (`embedded: false`):** TCP mode is the default unless you pass `embedded: true` or set `BUNQUEUE_EMBEDDED=1`. On Node.js, Deno, and Cloudflare Workers, embedded mode is not available (it depends on `bun:sqlite`), so setting `embedded: false` explicitly protects against an inherited `BUNQUEUE_EMBEDDED=1` variable.
-- **ESM-only package:** `bunqueue-client` ships pure ES modules (`"type": "module"`). CommonJS Node.js apps can load it via `await import('bunqueue-client')` or bundle with esbuild, tsup, or Vite.
-- **Node.js type definitions:** Compile TypeScript projects against `@types/node` 20 or newer so `node:net`, `node:tls`, and `Buffer` types align with the package declarations.
-- **Deno dependency age and `msgpackr-extract`:** When Deno's dependency age check blocks a newly published release, install with `deno add --minimum-dependency-age=0 npm:bunqueue-client`. Deno skips optional npm lifecycle scripts for `msgpackr-extract` by default; `msgpackr` falls back to its pure-JavaScript encoder/decoder automatically with identical wire output.
-- **Inline TLS PEM, mTLS, and SNI:** `connection.tls` accepts `true` or an options object with file paths (`caFile`, `certFile`, `keyFile`) or inline PEM strings/`Buffer`s (`ca`, `cert`, `key`, `passphrase`), plus `servername` for SNI overrides and `rejectUnauthorized` (defaults to `true`). Inline PEM strings work in serverless environments without a local filesystem.
-- **Unix domain sockets:** Pass `connection: { socketPath: '/var/run/bunqueue.sock' }` instead of `host` and `port` to connect over a local Unix socket when the broker exposes one.
-- **Broker-wide administration (`BrokerAdmin`):** For broker-level TCP commands outside a single queue (stats, metrics, Prometheus text, storage status, memory compaction, queue/worker/cron/webhook management, queue limits, job inspection, and dashboard snapshots), instantiate `new BrokerAdmin({ connection: { ... } })` directly or wrap an existing `Connection` / `ConnectionPool`.
-- **Auth env fallback:** When `connection.token` is omitted, `Queue`, `Worker`, `FlowProducer`, `QueueEvents`, `SandboxedWorker`, `Bunqueue`, and `BrokerAdmin` automatically read `BQ_TOKEN` or `BUNQUEUE_TOKEN`.
-- **Legacy compatibility (`bunqueue-client/legacy`):** Existing `0.1.x` integrations can import from `bunqueue-client/legacy` during incremental migration before switching to the canonical root entrypoint.
+| Area | Rule / detail |
+|---|---|
+| **Default mode** | TCP (`embedded: false`) unless `embedded: true` or `BUNQUEUE_EMBEDDED=1` is set. Node.js, Deno, and Cloudflare Workers lack `bun:sqlite`, so pass `embedded: false` explicitly if that env var may be inherited. |
+| **Module & types** | Pure ESM (`"type": "module"`); CommonJS Node apps use `await import('bunqueue-client')` or bundle with esbuild/tsup/Vite. Compile against `@types/node` 20+. |
+| **Deno** | Use `deno add --minimum-dependency-age=0 npm:bunqueue-client` if Deno's age check blocks a new release. Deno skips `msgpackr-extract` scripts and falls back to pure-JS `msgpackr` with identical wire output. |
+| **TLS & Unix sockets** | `connection.tls` accepts `true` or file paths (`caFile`, `certFile`, `keyFile`) / inline PEM strings or `Buffer`s (`ca`, `cert`, `key`, `passphrase`), plus `servername` (SNI) and `rejectUnauthorized` (default `true`). Use `connection: { socketPath }` for local Unix sockets. |
+| **Auth fallback & legacy** | Omitting `connection.token` reads `BQ_TOKEN` or `BUNQUEUE_TOKEN` across `Queue`, `Worker`, `FlowProducer`, `QueueEvents`, `SandboxedWorker`, `Bunqueue`, and `BrokerAdmin`. Import `bunqueue-client/legacy` during incremental `0.1.x` migrations. |
 
 ## See also
 

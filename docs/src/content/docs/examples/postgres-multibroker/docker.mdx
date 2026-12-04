@@ -16,7 +16,7 @@ import verifySource from '../../../../../../examples/postgres-multibroker/verify
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">examples · docker topology</span>
   <h1 class="bq-hero-h1 bq-bench-h1">PostgreSQL plus <em>three active brokers.</em></h1>
-  <p class="bq-hero-sub">A self-contained Compose fleet with private east-west networking, unique broker IDs, /ready gates, loopback-only host bindings, and automatic cleanup.</p>
+  <p class="bq-hero-sub">Self-contained Compose fleet with private east-west networking, unique broker IDs, /ready gates, loopback bindings, and automatic cleanup.</p>
 </div>
 
 <DocIsoDiagram id="examples/postgres-multibroker/docker" />
@@ -25,18 +25,15 @@ import verifySource from '../../../../../../examples/postgres-multibroker/verify
 
 <Code code={composeSource} lang="yaml" meta='title="examples/postgres-multibroker/compose.yaml"' />
 
-### Key configuration choices
-
-| Detail | Why it matters |
+| Setting | Why it matters |
 | --- | --- |
 | `postgres:19.0-alpine` | Recommended PostgreSQL 19 release |
-| `DATA_PATH: ''` | Clears the image's SQLite default so PostgreSQL driver starts cleanly |
+| `DATA_PATH: ''` | Clears the image's SQLite default so PostgreSQL starts cleanly |
 | Shared URL + namespace | Makes PostgreSQL authoritative across all three brokers |
 | Unique `BUNQUEUE_BROKER_ID` | Prevents session and lease-owner collisions |
-| `/ready` health check | Gates traffic on database and maintenance-loop health, not just process life |
+| `/ready` health check | Gates traffic on DB and maintenance-loop health, not just process life |
 | `AUTH_TOKENS` + `METRICS_AUTH` | Enforces authenticated TCP and `/prometheus` access |
-| `internal: true` network | Blocks outbound internet access from runtime containers |
-| Loopback host ports | Keeps demo ports off external network interfaces |
+| `internal: true` + loopback ports | Blocks outbound internet and keeps demo ports off external interfaces |
 
 <Aside type="caution" title="Demo credentials only">
   `local-demo-only` and `demo-token` are disposable local values. In production, use a secret manager, percent-encoded URL passwords, verified TLS, and rotated high-entropy tokens.
@@ -46,40 +43,18 @@ import verifySource from '../../../../../../examples/postgres-multibroker/verify
 
 <Steps>
 
-1. **Start from the repository root** with Docker running (no external bunqueue or PostgreSQL needed).
-
-2. **Run the verifier:**
-
-   ```bash
-   ./examples/postgres-multibroker/verify.sh
-   ```
-
-3. **Check JSON pass lines** (functional timing only, not a benchmark):
-
-   ```json
-   { "durationMs": 7, "scenario": "topology", "status": "PASS" }
-   ```
-
-4. **Automatic teardown:** the exit trap removes all project containers, volumes, networks, and local images while preserving the scenario exit status.
+1. From the repo root with Docker running, execute `./examples/postgres-multibroker/verify.sh` (no external bunqueue or PostgreSQL needed).
+2. Confirm JSON pass lines (diagnostic functional timing, not a benchmark): `{ "durationMs": 7, "scenario": "topology", "status": "PASS" }`.
+3. On exit, the trap removes all project containers, volumes, networks, and local images while preserving the exit code.
 
 </Steps>
-
-## Complete verification script
 
 <Code code={verifySource} lang="bash" meta='title="examples/postgres-multibroker/verify.sh"' />
 
 ## Host endpoints and probes
 
-The SDK container connects over internal Docker DNS. For manual host inspection, Compose publishes loopback ports (override with `BROKER_{A,B,C}_{TCP,HTTP}_PORT`):
+The SDK container connects over Docker DNS; host loopback ports (overridable via `BROKER_{A,B,C}_{TCP,HTTP}_PORT`): **A** `127.0.0.1:16789` / `:16790`, **B** `:17789` / `:17790`, **C** `:18789` / `:18790`. Optional overrides: `BUNQUEUE_EXAMPLE_SCENARIO_TIMEOUT_MS` (default `60000`) and `BUNQUEUE_EXAMPLE_PROJECT` (must start with `bunqueue-pg-example-`; all resources in that project are destroyed on exit).
 
-| Broker | TCP | HTTP |
-| --- | ---: | ---: |
-| A | `127.0.0.1:16789` | `127.0.0.1:16790` |
-| B | `127.0.0.1:17789` | `127.0.0.1:17790` |
-| C | `127.0.0.1:18789` | `127.0.0.1:18790` |
-
-Optional overrides: `BUNQUEUE_EXAMPLE_SCENARIO_TIMEOUT_MS` (default `60000`) and `BUNQUEUE_EXAMPLE_PROJECT` (must start with `bunqueue-pg-example-`; all resources in that project are destroyed on exit).
-
-Keep **liveness** and **readiness** separate in production: `/healthz` reports HTTP liveness, while `/ready` returns `503` when PostgreSQL or maintenance loops degrade so load balancers drain traffic without killing the process.
+In production, separate `/healthz` (HTTP liveness) from `/ready` (returns `503` on DB/maintenance degradation so load balancers drain traffic without restarting the broker).
 
 Next: [connect multiple queues and workers](/examples/postgres-multibroker/queues-workers/).

@@ -14,31 +14,26 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">examples · engineering report · 2026-08-30</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Tested end to end. <em>Nothing left running.</em></h1>
-  <p class="bq-hero-sub">Recorded functional validation for the executable PostgreSQL multi-broker suite, including scenario timings, failure-path timeout checks, cleanup proof, and scope boundaries.</p>
+  <p class="bq-hero-sub">Recorded functional validation for the executable PostgreSQL multi-broker suite: scenario timings, timeout checks, cleanup proof, and scope boundaries.</p>
 </div>
 
 <DocIsoDiagram id="examples/postgres-multibroker/validation" />
 
 ## Verdict
 
-**PASS for the documented functional scope.** Three active bunqueue brokers shared authoritative PostgreSQL state cleanly across all four scenarios (`exit 0`), and the exit trap removed every project container, network, volume, and local image. A separate forced-timeout run returned `exit 1` and verified the same zero-residue teardown.
+**PASS for the documented functional scope.** Three active brokers shared authoritative PostgreSQL state across all four scenarios (`exit 0`), and the exit trap removed every container, network, volume, and local image. A forced 1 ms timeout run (`BUNQUEUE_EXAMPLE_SCENARIO_TIMEOUT_MS=1`) failed fast on `topology` (`exit 1`) with identical zero-residue teardown.
 
 <Aside type="note" title="PostgreSQL version note">
-  This recorded 2026-08-30 run executed against `postgres:18.6-alpine`. The checked-in `examples/postgres-multibroker/compose.yaml` has since been updated to `postgres:19.0-alpine`. Scenario timings are diagnostic functional runs, not capacity benchmarks.
+  This 2026-08-30 run used `postgres:18.6-alpine`; `examples/postgres-multibroker/compose.yaml` has since moved to `postgres:19.0-alpine`. Timings are diagnostic functional runs, not capacity benchmarks.
 </Aside>
 
-## Recorded environment
+## Recorded environment & scenario matrix
 
 | Field | Recorded value |
 | --- | --- |
-| Campaign date | 2026-08-30 |
-| Host / Container arch | macOS Darwin 25.6.0 (arm64) -> Linux arm64 containers |
-| Docker client / server | 29.4.0 / 29.4.0 |
-| Bun (image) | 1.4.0 (`34cbb9a40`) |
-| Recorded PostgreSQL image | `postgres:18.6-alpine` (now `postgres:19.0-alpine` in `compose.yaml`) |
-| Fleet & isolation | 3 broker containers, shared PG namespace, `internal: true` network, zero host mounts |
-
-## Scenario matrix
+| Campaign date / arch | 2026-08-30 · macOS Darwin 25.6.0 (arm64) -> Linux arm64 containers |
+| Docker / Bun | Docker 29.4.0 / Bun 1.4.0 (`34cbb9a40`) |
+| PostgreSQL / topology | `postgres:18.6-alpine` (now `19.0-alpine` in `compose.yaml`) · 3 brokers, shared namespace, `internal: true`, zero host mounts |
 
 | Scenario | Result | Runner duration | Verified assertions |
 | --- | --- | ---: | --- |
@@ -49,24 +44,11 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 Durations measure `performance.now()` inside the isolated SDK container (excluding image build, startup, and teardown).
 
-## Failure-path and cleanup proof
+## Cleanup proof and coverage boundaries
 
-Running the verifier with an intentionally impossible 1 ms scenario deadline (`BUNQUEUE_EXAMPLE_SCENARIO_TIMEOUT_MS=1`) failed fast on `topology` (`exit 1`) and cleaned up cleanly. After both the timeout run and the final passing run, all four Docker resource queries returned zero matches:
+- **Zero residual Docker state** (after both the 1 ms timeout failure and final passing run): `0` containers, `0` volumes, `0` networks, `0` local project images.
+- **Unit regressions (`test/postgres-multibroker-example.test.ts`):** verify CLI argument hardening (`Object.hasOwn` rejecting `toString`/`constructor`/`__proto__`), multi-phase cleanup aggregation, scenario/HTTP deadlines, and `BUNQUEUE_EXAMPLE_PROJECT` prefix validation.
+- **Covered:** public TypeScript SDK, authenticated TCP transport, PostgreSQL transactions/leases/policies/DLQ/flows, cross-broker reads/writes, and automatic teardown.
+- **Not covered here:** PostgreSQL primary failover, broker `SIGKILL` during active leases, mixed-version upgrades, TLS PKI, non-TypeScript SDKs, or sustained load benchmarks (covered separately by the repo's PostgreSQL crash, model-based, SDK conformance, and sandbox suites).
 
-- **Residual containers:** `0`
-- **Residual volumes:** `0`
-- **Residual networks:** `0`
-- **Residual local project images:** `0`
-
-Unit regressions in `test/postgres-multibroker-example.test.ts` additionally verify CLI argument hardening (`Object.hasOwn` rejecting `toString`/`constructor`/`__proto__`), multi-phase cleanup aggregation, scenario/HTTP deadlines, and `BUNQUEUE_EXAMPLE_PROJECT` prefix validation.
-
-## Coverage boundaries
-
-- **Covered:** public TypeScript SDK, authenticated TCP transport, PostgreSQL transactions/leases/policies/DLQ/flows, explicit cross-broker reads and writes, and automatic teardown.
-- **Not covered here:** PostgreSQL primary failover, broker `SIGKILL` during active leases, mixed-version upgrades, TLS PKI, non-TypeScript SDKs, or sustained load benchmarks (covered separately by the repository's PostgreSQL crash, model-based, SDK conformance, and sandbox suites).
-
-## Re-run the gate
-
-```bash
-./examples/postgres-multibroker/verify.sh
-```
+Re-run locally: `./examples/postgres-multibroker/verify.sh`
