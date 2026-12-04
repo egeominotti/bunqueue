@@ -84,17 +84,38 @@ describe('PostgreSQL completion tombstone prune efficiency and incremental evict
           return await origLoadB(...args);
         };
 
-        // Complete 6 removeOnComplete: true jobs -> exceeds maxCompletedJobs=3 and prunes oldest 3
+        // Complete first 3 removeOnComplete: true jobs (fills maxCompletedJobs=3) and confirm
+        // peer brokerA caches their completion results before pruning begins.
         const removedIds: JobId[] = [];
-        for (let i = 0; i < 6; i++) {
+        for (let i = 0; i < 3; i++) {
+          removedIds.push(await completeJob(brokerA, brokerB, queue, `ephemeral-${i}`, true));
+        }
+        const cacheDeadline = Date.now() + 5_000;
+        while (
+          removedIds.some(
+            (id) => brokerA.getResult(id) === undefined || brokerB.getResult(id) === undefined
+          ) &&
+          Date.now() < cacheDeadline
+        ) {
+          await Bun.sleep(25);
+        }
+        for (const cachedId of removedIds) {
+          expect(brokerA.getResult(cachedId)).toBeDefined();
+          expect(brokerB.getResult(cachedId)).toBeDefined();
+        }
+
+        // Complete 3 more removeOnComplete: true jobs -> exceeds maxCompletedJobs=3 and prunes oldest 3
+        for (let i = 3; i < 6; i++) {
           removedIds.push(await completeJob(brokerA, brokerB, queue, `ephemeral-${i}`, true));
         }
 
-        // Wait for peer event stream delivery
+        // Wait for all 3 completions-pruned events to be delivered on BOTH brokers
+        const evictedIds = removedIds.slice(0, 3);
         const deadline = Date.now() + 5_000;
         while (
-          (brokerA.getResult(removedIds[0]) !== undefined ||
-            brokerB.getResult(removedIds[0]) !== undefined) &&
+          evictedIds.some(
+            (id) => brokerA.getResult(id) !== undefined || brokerB.getResult(id) !== undefined
+          ) &&
           Date.now() < deadline
         ) {
           await Bun.sleep(25);
@@ -105,7 +126,7 @@ describe('PostgreSQL completion tombstone prune efficiency and incremental evict
         expect(reloadsB).toBe(0);
 
         // Oldest 3 unpinned tombstones must be evicted from both PostgreSQL and local caches
-        for (const evictedId of removedIds.slice(0, 3)) {
+        for (const evictedId of evictedIds) {
           expect(brokerA.getResult(evictedId)).toBeUndefined();
           expect(brokerB.getResult(evictedId)).toBeUndefined();
           expect(await brokerB.getResultAsync(evictedId)).toBeUndefined();
