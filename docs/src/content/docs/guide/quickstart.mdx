@@ -13,6 +13,7 @@ import GuideEpisode from '@components/academy/GuideEpisode.astro';
 import FirstJobCode from '@components/FirstJobCode.astro';
 import TldrCard from '@components/diagrams/TldrCard.astro';
 import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 import { BUN_CLI_SERVER, SERVER_HEALTH_CHECK, dockerRunCommand } from '../../../data/firstJob';
 
 <div class="bq-wrap bq-hero">
@@ -29,6 +30,8 @@ import { BUN_CLI_SERVER, SERVER_HEALTH_CHECK, dockerRunCommand } from '../../../
     'Persistence is opt-in: pass dataPath (embedded) or --data-path (server) to keep jobs in SQLite across restarts.',
   ]}
 />
+
+<DocIsoDiagram id="guide/quickstart" />
 
 ## Option A: Embedded in Bun (no server, 10 seconds)
 

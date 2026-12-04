@@ -10,7 +10,7 @@ head:
 
 import { Aside } from '@astrojs/starlight/components';
 import TldrCard from '@components/diagrams/TldrCard.astro';
-import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
+import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">server · monitoring & telemetry</span>
@@ -29,40 +29,19 @@ import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
 
 ## The observability stack
 
-<ArchDiagram
-  eyebrow="4-tool observability stack"
-  title="Pick the right view for triage, dashboards, alerting, and orchestrator probes"
-  caption="All four surfaces read the same broker state over TCP :6789 or HTTP :6790 without external instrumentation."
-  connectors={['Reads from', 'Exports to']}
-  zones={[
-    {
-      label: 'Broker Telemetry',
-      sub: 'Zero-config built in',
-      tone: 'pink',
-      nodes: [
-        { title: 'bunqueue Server', badge: ':6789 / :6790', sub: 'Counters, histograms, EMA rates, JSON logs', highlight: true },
-      ],
-    },
-    {
-      label: 'Interactive Triage',
-      sub: 'Humans & SSH',
-      tone: 'emerald',
-      nodes: [
-        { title: 'bunqueue top', badge: 'TCP :6789', sub: 'Live TUI for SSH debugging, DLQ clustering, and workflows', tone: 'emerald' },
-        { title: 'Web Dashboard', badge: 'HTTP :6790', sub: 'Team browser UI for queues, jobs, crons, and DLQ replay', tone: 'emerald' },
-      ],
-    },
-    {
-      label: 'Automated Ops',
-      sub: 'Alerting & Probes',
-      tone: 'indigo',
-      nodes: [
-        { title: 'Prometheus + Grafana', badge: 'GET /prometheus', sub: 'Long-term retention, p99 SLOs, and Alertmanager paging', tone: 'indigo' },
-        { title: 'Orchestrator Probes', badge: '/healthz /ready', sub: 'Kubernetes/Docker liveness, readiness, and degraded storage', tone: 'amber' },
-      ],
-    },
-  ]}
+<OpsIsoDiagram
+  variant="monitoring-stack"
+  eyebrow="Observability Pipeline"
+  title="Scrape /prometheus every 15 seconds for Grafana dashboards and Alertmanager paging"
+  caption="<strong>Zero external exporters:</strong> every push, pull, and ACK updates Prometheus histograms and counters natively on port <code>6790</code>."
 />
+
+| Surface | Port / Endpoint | Best used for |
+| --- | --- | --- |
+| **[`bunqueue top`](/guide/top/)** | TCP `:6789` | Instant SSH triage, Braille live throughput, DLQ clustering, workflow inspection |
+| **[Web Dashboard](/guide/dashboard/)** | HTTP `:6790` | Shared browser UI for queues, jobs, cron schedules, and fleet views |
+| **Prometheus + Grafana** | `GET /prometheus` | Long-term retention, p99 SLO histograms, and Alertmanager paging |
+| **Orchestrator Probes** | `/healthz` · `/ready` | Kubernetes and Docker liveness, readiness, and degraded-storage checks |
 
 ## Quick start
 

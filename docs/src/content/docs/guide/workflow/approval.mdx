@@ -13,7 +13,7 @@ head:
 ---
 
 import TldrCard from '@components/diagrams/TldrCard.astro';
-import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · workflow engine</span>
@@ -31,37 +31,11 @@ import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
   ]}
 />
 
-<FlowDiagram
-  eyebrow="Human Approval Gate"
-  title="Zero-slot waitFor() lifecycle"
-  caption="Once parked at waitFor(), the execution frees its worker slot and lease. Any pod or MCP operator can deliver the signal; the first valid transition wins."
-  steps={[
-    { step: '01', title: 'Pre-gate step', sub: 'Prepare request & notify approver', tag: 'compensatable', tone: 'indigo' },
-    { step: '02', title: "waitFor('manager-approval')", sub: 'Parked in waiting · 0 worker slots held', tag: 'durable pause', tone: 'amber' },
-    { step: '03', title: 'Atomic arbitration', sub: 'First writer wins across signal, timeout & cancel', tag: 'row-locked', tone: 'pink' },
-  ]}
-  branchesTitle="Outcomes"
-  branches={[
-    {
-      condition: 'Approve signal',
-      target: 'Resume next step',
-      sub: 'engine.signal() persists the payload in ctx.signals and enqueues the downstream step.',
-      tone: 'emerald',
-    },
-    {
-      condition: 'Reject signal',
-      target: 'Fail fast & compensate',
-      sub: 'Downstream step throws NonRetryableError so pre-gate compensations unwind immediately.',
-      tone: 'rose',
-    },
-    {
-      condition: 'Timeout expires',
-      target: 'Expire & roll back',
-      sub: 'WaitSweeper (PostgreSQL) or recover() (SQLite) emits signal:timeout and unwinds earlier steps.',
-      tone: 'amber',
-    },
-  ]}
-/>
+<DocIsoDiagram id="guide/workflow/approval" />
+
+- **Approve signal:** `engine.signal()` persists the payload into `ctx.signals` and enqueues the next step immediately.
+- **Reject signal:** downstream step throws `NonRetryableError` so pre-gate compensations unwind without burning retries.
+- **Timeout expires:** `WaitSweeper` (PostgreSQL) or `recover()` (SQLite) emits `signal:timeout` and rolls back earlier steps.
 
 ## Declaring an approval gate
 

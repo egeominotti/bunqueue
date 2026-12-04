@@ -15,7 +15,7 @@ head:
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 import GuideEpisode from '@components/academy/GuideEpisode.astro';
 import TldrCard from '@components/diagrams/TldrCard.astro';
-import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · cron & schedulers</span>
@@ -31,21 +31,10 @@ import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 
 <GuideEpisode number={4} />
 
-<FlowDiagram
-  eyebrow="Scheduling Models"
-  title="Fixed-clock scheduler vs repeat-after-completion"
-  steps={[
-    { step: '01', title: 'Define Schedule', tag: 'pattern / every', sub: 'Register a named scheduler rule or attach repeat options to a job', tone: 'indigo' },
-    { step: '02', title: 'Compute Next Slot', tag: 'IANA tz', sub: 'Broker evaluates cron calendar or interval deadline durably', tone: 'pink' },
-    { step: '03', title: 'Enqueue Generation', tag: 'job', sub: 'Normal Worker pulls and processes the generated job', tone: 'emerald' },
-  ]}
-  branchesTitle="Choose your recurrence trigger"
-  branches={[
-    { condition: 'upsertJobScheduler()', target: 'Fixed-clock ticks', sub: 'Advances on scheduled wall-clock slots independent of job completion; named, updatable, overlap-protected', tone: 'pink' },
-    { condition: 'queue.add(..., { repeat })', target: 'Repeat after completion', sub: 'Creates the next generation only when the current run succeeds; terminal failure stops the chain', tone: 'indigo' },
-  ]}
-  caption="Named scheduler IDs are global to the broker (prefixKey is applied automatically in TypeScript); prefix IDs explicitly when multiple apps share one server."
-/>
+<DocIsoDiagram id="guide/cron" />
+
+- **`upsertJobScheduler()` (fixed-clock):** advances on scheduled wall-clock slots independent of job completion; named, updatable, and overlap-protected.
+- **`queue.add(..., { repeat })` (repeat-after-completion):** creates the next generation only after the current run succeeds; terminal failure stops the chain.
 
 ## Quick Start
 

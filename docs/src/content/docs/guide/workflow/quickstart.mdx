@@ -13,7 +13,7 @@ head:
 ---
 
 import TldrCard from '@components/diagrams/TldrCard.astro';
-import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · workflow engine</span>
@@ -30,31 +30,10 @@ import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
   ]}
 />
 
-<FlowDiagram
-  eyebrow="Quick Start Pipeline"
-  title="Order workflow with automatic rollback"
-  caption="Each step persists its return value before advancing. If confirm fails, the engine walks the journal backwards and runs charge's compensate handler."
-  steps={[
-    { step: '01', title: 'validate', sub: 'Check order input; fail fast via NonRetryableError', tag: 'retry: 1', tone: 'indigo' },
-    { step: '02', title: 'charge', sub: 'Call payments.charge with ctx.idempotencyKey', tag: 'compensatable', tone: 'pink' },
-    { step: '03', title: 'confirm', sub: 'Send order confirmation email', tag: 'final step', tone: 'emerald' },
-  ]}
-  branchesTitle="Outcomes"
-  branches={[
-    {
-      condition: 'All steps succeed',
-      target: 'state: completed',
-      sub: 'waitForCompletion() resolves with typed outputs under final.steps.',
-      tone: 'emerald',
-    },
-    {
-      condition: 'confirm throws',
-      target: 'charge.compensate -> refund',
-      sub: 'Reconciles via ctx.forwardIdempotencyKey, sets rollbackStatus: completed and state: failed.',
-      tone: 'rose',
-    },
-  ]}
-/>
+<DocIsoDiagram id="guide/workflow/quickstart" />
+
+- **All steps succeed:** `waitForCompletion()` resolves with `state: 'completed'` and typed outputs under `final.steps`.
+- **`confirm` throws:** the engine walks the journal backwards, runs `charge.compensate` using `ctx.forwardIdempotencyKey`, and marks `rollbackStatus: 'completed'`, `state: 'failed'`.
 
 Install `bunqueue` in any Bun project:
 

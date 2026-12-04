@@ -1,0 +1,160 @@
+---
+import { isoBox, isoCylinderBody } from './isoGeometry';
+import { toneColor, type IsoPipelineScene } from './isoTypes';
+
+interface Props {
+  scene: IsoPipelineScene;
+  title: string;
+}
+
+const { scene, title } = Astro.props;
+const count = scene.steps.length;
+const isFour = count >= 4;
+const xs = isFour ? [98, 286, 474, 662] : [126, 380, 634];
+const rx = isFour ? 52 : 66;
+const ry = isFour ? 18 : 21;
+const h = isFour ? 24 : 28;
+const topY = 98;
+const hasReturn = Boolean(scene.returnArc);
+const viewH = hasReturn ? 262 : scene.footer ? 242 : 216;
+const arcTone = toneColor(scene.returnArc?.tone ?? 'amber');
+const firstX = xs[0];
+const lastX = xs[Math.min(count, xs.length) - 1];
+const arcPath = `M ${lastX} 204 C ${lastX} 236, ${firstX} 236, ${firstX} 204`;
+---
+
+<svg class="k8s-iso-svg" viewBox={`0 0 760 ${viewH}`} role="img" aria-label={title}>
+  {scene.steps.slice(0, 4).map((step, idx) => {
+    const cx = xs[idx];
+    const nextCx = xs[idx + 1];
+    const hasNext = idx < Math.min(count, 4) - 1;
+    const edgeColor = toneColor(step.tone === 'neutral' ? 'teal' : step.tone);
+    const edgePath = hasNext ? `M ${cx + rx + 4} 102 L ${nextCx - rx - 4} 102` : '';
+    const edgeMid = hasNext ? (cx + nextCx) / 2 : 0;
+    const edgeLabel = scene.edges?.[idx];
+    const box = isoBox(cx, topY, rx, ry, h);
+    const cylRx = Math.round(rx * 0.9);
+    const cylRy = Math.round(ry * 0.72);
+    const cylTop = topY - 12;
+    const cylH = h + 14;
+    return (
+      <g stroke-width="1.25">
+        {hasNext && (
+          <g>
+            <path d={edgePath} class="iso-flow" stroke={edgeColor} />
+            <circle r="3" fill={edgeColor}>
+              <animateMotion
+                dur="1.55s"
+                begin={`${idx * 0.35}s`}
+                repeatCount="indefinite"
+                path={edgePath}
+              />
+            </circle>
+            {edgeLabel && (
+              <text
+                x={edgeMid}
+                y="90"
+                text-anchor="middle"
+                fill={edgeColor}
+                font-size={isFour ? '8.5' : '9.2'}
+                font-weight="700"
+                class="k8s-iso-mono"
+              >
+                {edgeLabel}
+              </text>
+            )}
+          </g>
+        )}
+
+        {step.shape === 'cylinder' ? (
+          <g>
+            <path d={isoCylinderBody(cx, cylTop, cylRx, cylRy, cylH)} class={`iso-left-${step.tone}`} />
+            <ellipse cx={cx} cy={cylTop} rx={cylRx} ry={cylRy} class={`iso-top-${step.tone}`} />
+            <text
+              x={cx}
+              y={cylTop + 4}
+              text-anchor="middle"
+              fill="var(--bqd-ink)"
+              font-size={isFour ? '9.2' : '10.2'}
+              font-weight="740"
+              class="k8s-iso-mono"
+            >
+              {step.badge ?? step.label}
+            </text>
+          </g>
+        ) : (
+          <g>
+            <polygon points={box.top} class={`iso-top-${step.tone}`} />
+            <polygon points={box.left} class={`iso-left-${step.tone}`} />
+            <polygon points={box.right} class={`iso-right-${step.tone}`} />
+            <text
+              x={cx}
+              y={topY + 3}
+              text-anchor="middle"
+              fill="var(--bqd-ink)"
+              font-size={isFour ? '9.3' : '10.4'}
+              font-weight="740"
+              class="k8s-iso-mono"
+            >
+              {step.badge ?? step.label}
+            </text>
+          </g>
+        )}
+
+        <text
+          x={cx}
+          y={isFour ? '168' : '172'}
+          text-anchor="middle"
+          fill="var(--bqd-ink)"
+          font-size={isFour ? '10.5' : '11.2'}
+          font-weight="720"
+        >
+          {step.label}
+        </text>
+        {step.sub && (
+          <text
+            x={cx}
+            y={isFour ? '186' : '191'}
+            text-anchor="middle"
+            fill="var(--bqd-muted)"
+            font-size={isFour ? '8.9' : '9.4'}
+            class="k8s-iso-mono"
+          >
+            {step.sub}
+          </text>
+        )}
+      </g>
+    );
+  })}
+
+  {scene.returnArc && (
+    <g>
+      <path d={arcPath} class="iso-flow-up" stroke={arcTone} />
+      <text
+        x="380"
+        y="246"
+        text-anchor="middle"
+        fill={arcTone}
+        font-size="9.2"
+        font-weight="700"
+        class="k8s-iso-mono"
+      >
+        {scene.returnArc.label}
+      </text>
+    </g>
+  )}
+
+  {!scene.returnArc && scene.footer && (
+    <text
+      x="380"
+      y="224"
+      text-anchor="middle"
+      fill="var(--bqd-tone-emerald)"
+      font-size="9.5"
+      font-weight="680"
+      class="k8s-iso-mono"
+    >
+      {scene.footer}
+    </text>
+  )}
+</svg>

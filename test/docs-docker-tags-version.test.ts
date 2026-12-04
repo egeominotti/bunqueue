@@ -17,9 +17,10 @@ const VERSION = (
 const PINNED = [
   'README.md',
   `${DOCS}/guide/deployment.mdx`,
-  `${DOCS}/guide/env-vars.md`,
+  `${DOCS}/guide/env-vars.mdx`,
   `${DOCS}/guide/installation.mdx`,
-  `${DOCS}/guide/server.md`,
+  `${DOCS}/guide/kubernetes.mdx`,
+  `${DOCS}/guide/server.mdx`,
 ];
 
 const TAG_PATTERNS = [

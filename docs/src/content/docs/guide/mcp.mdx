@@ -23,6 +23,7 @@ head:
 import { Aside, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
 import TldrCard from '@components/diagrams/TldrCard.astro';
 import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 import McpArchitecture from '../../../components/McpArchitecture.astro';
 import HttpHandlerFlow from '../../../components/HttpHandlerFlow.astro';
 
@@ -40,6 +41,8 @@ import HttpHandlerFlow from '../../../components/HttpHandlerFlow.astro';
     'Runs embedded (zero setup) or in TCP mode against your bunqueue server, with SQLite and PostgreSQL workflow approvals.',
   ]}
 />
+
+<DocIsoDiagram id="guide/mcp" />
 
 <DecisionGrid
   title="Which AI agent feature do you need?"

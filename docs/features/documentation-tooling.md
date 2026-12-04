@@ -240,15 +240,21 @@ The homepage at `docs/src/content/docs/index.mdx` uses a full-width, theme-aware
    runtimes + 79-tool MCP server card (checked by
    `test/docs-mcp-tool-count.test.ts`), and measured in-memory BullMQ comparison
    bars with explicit durable-mode trade-off footnote.
-4. `HomeInstaller` (`home-v2-installer.css`): interactive target switcher
+4. `HomeKubernetes` (`HomeKubernetesStage`; `home-v2-k8s.css`,
+   `home-v2-k8s-side.css`, `docs/src/data/homeKubernetes.ts`,
+   `docs/src/lib/homeKubernetesController.ts`): interactive 4-scenario
+   Kubernetes & High Availability showcase (`Active-Active HA`, `Rolling Drain`,
+   `Pod Crash`, `PostgreSQL Restart`), Chaos Scorecard, 3-tab copyable YAML
+   manifest, and direct link to `/k8s-simulator/`.
+5. `HomeInstaller` (`home-v2-installer.css`): interactive target switcher
    (`macOS & Linux`, `Linux systemd`, `Windows`, `Sigstore + Pin`), six-point
    supply-chain verification checklist, and an always-dark verified install
    transcript terminal preview.
-5. `#quickstart` (`home-v2-quickstart.css`): full three-step Server + language
+6. `#quickstart` (`home-v2-quickstart.css`): full three-step Server + language
    and Embedded in Bun quickstart for all eight runtimes backed by
    `docs/src/data/firstJob.ts`, `FirstJobCode.astro`, and
    `HomeDockerQuickstart.astro`.
-6. `HomeTrustFooter` (`home-v2-footer.css`): four-column production guarantees
+7. `HomeTrustFooter` (`home-v2-footer.css`): four-column production guarantees
    bar, four dated public GitHub adopters, and the closing CTA band.
 
 Production-grade single-binary installers ship directly from `docs/public/`:
@@ -310,7 +316,8 @@ module.
 `docs/src/components/home/` contains only the active Mission Control homepage
 components (`HomeHero.astro`, `HomeTopShowcase.astro`, `HomeBento.astro`,
 `HomeBentoDeploy.astro`, `HomeBentoWorkflow.astro`, `HomeBentoPolyglot.astro`,
-`HomeBentoBench.astro`, `HomeInstaller.astro`, `HomeDockerQuickstart.astro`, and
+`HomeBentoBench.astro`, `HomeKubernetes.astro`, `HomeKubernetesStage.astro`,
+`HomeInstaller.astro`, `HomeDockerQuickstart.astro`, and
 `HomeTrustFooter.astro`), styled exclusively by `docs/src/styles/home-v2-*.css`
 scoped under `.bq-home`. Earlier v1 homepage components, `home-*.css`
 stylesheets, and 3D isometric blueprints (`HomeIso*`, `WorkflowIso*`, `iso.ts`)
@@ -370,6 +377,21 @@ uses the unified 2D diagram and reading primitives under
 - `MetricBars.astro`: horizontal comparative benchmark bars derived from
   measured data (used across `/guide/comparison/`, `/guide/benchmarks/`,
   `/guide/bullmq-benchmark/`, and release performance posts).
+- `K8sIsoDiagram.astro`, `OpsIsoDiagram.astro`, and `DocIsoDiagram.astro`
+  (`isoGeometry.ts`, `isoTypes.ts`, `IsoScene*.astro`, `IsoOps*.astro`,
+  `docs/src/styles/k8s-iso.css`, and typed per-section specs in
+  `docs/src/data/isoDiagrams/`): 2.5D animated isometric SVG diagrams covering
+  the Kubernetes guide (`/guide/kubernetes/`), all `Production & Operations`
+  pages, and every section of the documentation (`Get Started`, `Core Guides`,
+  `Workflows & AI Agents`, `SDKs, Recipes & Learning`, and `Reference`).
+  All three primitives are registered in `docs/src/lib/agent-markdown-jsx.ts`
+  and `docs/scripts/validate-discovery.ts` so `/llms-full.txt` and per-page
+  `.md` endpoints emit plain-Markdown summaries with zero raw JSX leaks.
+  `docs/src/components/home/HomeKubernetes.astro` and `HomeKubernetesStage.astro`
+  (`docs/src/styles/home-v2-k8s.css`) render the interactive 4-scenario
+  Kubernetes & HA showcase on the homepage (`/#kubernetes`), and
+  `docs/src/components/k8s-simulator/` + `docs/src/lib/k8s-simulator/` power
+  the interactive Kubernetes Cluster Simulator at `/k8s-simulator/`.
 
 `/guide/mcp/` has two diagrams, both plain HTML in reading order (no canvas or
 SVG text) inside a `.not-content` figure, drawn with the theme tokens
@@ -549,9 +571,10 @@ with 32 permanent `308` redirects in `docs/vercel.json` preserving retired
 routes), Workflows & AI Agents (Workflow Engine + MCP Server + AI Agent
 Integrations), SDKs, Recipes & Learning (SDK index + 4 dedicated language guides,
 Web Frameworks, Examples & Use Cases, Video Course, Queue Simulator), Production
-& Operations (Production, Server, Configuration, Env Vars, Databases,
-Deployment, Monitoring & Telemetry, CLI, `bunqueue top`, Webhooks, TLS, S3
-Backups, Dashboard, Troubleshooting, Security), and Reference (TypeScript
+& Operations (Server, Deployment, Kubernetes, Kubernetes Simulator, Production,
+Databases, Configuration, Env Vars, Security, Native TLS, `bunqueue top`,
+Dashboard, Monitoring & Telemetry, Webhooks, S3 Backups, IoT & Edge,
+Troubleshooting, FAQ), and Reference (TypeScript
 Types, HTTP API split into overview + 5 sub-pages, TCP Protocol, Benchmarks,
 Architecture Internals, Glossary, Changelog, Contributing). Blog posts are
 listed on `/blog/`, where `BlogIndex.astro` defaults to the `Articles` filter

@@ -37,6 +37,8 @@ COPY --chown=bun:bun docs/src/lib/agent-markdown.ts ./docs/src/lib/agent-markdow
 COPY --chown=bun:bun docs/src/lib/agent-markdown-jsx.ts ./docs/src/lib/agent-markdown-jsx.ts
 COPY --chown=bun:bun docs/src/data/firstJob.ts ./docs/src/data/firstJob.ts
 COPY --chown=bun:bun docs/src/data/apiVersions.json ./docs/src/data/apiVersions.json
+COPY --chown=bun:bun docs/src/data/isoDiagrams ./docs/src/data/isoDiagrams
+COPY --chown=bun:bun docs/src/components/diagrams/isoTypes.ts ./docs/src/components/diagrams/isoTypes.ts
 COPY --chown=bun:bun docs/scripts/validate-discovery.ts ./docs/scripts/validate-discovery.ts
 COPY --chown=bun:bun README.md ./README.md
 # Agent harness (docs/agents/README.md): test/agent-harness-*.test.ts reads these.

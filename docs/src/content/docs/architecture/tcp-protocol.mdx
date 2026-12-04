@@ -10,6 +10,7 @@ head:
 
 import SequenceDiagram from '@components/diagrams/SequenceDiagram.astro';
 import StateDiagram from '@components/diagrams/StateDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">architecture · tcp protocol</span>
@@ -18,6 +19,8 @@ import StateDiagram from '@components/diagrams/StateDiagram.astro';
 </div>
 
 Looking for the full command-by-command request/response specification? See the [TCP Protocol Reference](/api/tcp/) (or the [HTTP API Reference](/api/http/) for port `6790`).
+
+<DocIsoDiagram id="architecture/tcp-protocol" />
 
 ## Wire Format & Backpressure
 

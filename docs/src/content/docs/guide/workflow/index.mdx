@@ -13,7 +13,7 @@ head:
 ---
 
 import TldrCard from '@components/diagrams/TldrCard.astro';
-import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
 
 <div class="bq-wrap bq-hero">
@@ -32,42 +32,7 @@ import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
   ]}
 />
 
-<ArchDiagram
-  eyebrow="Architecture"
-  title="How a bunqueue workflow runs"
-  caption="Your Bun services execute step and compensation handlers in-process, bunqueue's step queue delivers each node reliably, and SQLite WAL or PostgreSQL 17-19 stores the durable journal."
-  direction="row"
-  connectors={['enqueue / pull', 'commit & lease']}
-  zones={[
-    {
-      label: 'App Pods (Bun)',
-      sub: 'In-process handlers',
-      tone: 'indigo',
-      nodes: [
-        { title: 'Workflow Engine', sub: 'Steps, branches, loops, and saga unwind', badge: 'bunqueue/workflow', highlight: true, tone: 'indigo' },
-        { title: 'Worker Pool', sub: 'Runs TypeScript step & compensate fns', tone: 'neutral' },
-      ],
-    },
-    {
-      label: 'Step Queue',
-      sub: 'Durable delivery',
-      tone: 'pink',
-      nodes: [
-        { title: '__wf:steps', sub: 'Embedded SQLite or TCP broker queue', badge: 'queue', highlight: true, tone: 'pink' },
-        { title: 'Retries & Backoff', sub: 'Cumulative attempt budget across restarts', tone: 'neutral' },
-      ],
-    },
-    {
-      label: 'Workflow Store',
-      sub: 'Single node or K8s',
-      tone: 'emerald',
-      nodes: [
-        { title: 'SQLite WAL', sub: 'Single Bun process via dataPath', badge: 'embedded', tone: 'emerald' },
-        { title: 'PostgreSQL 17-19', sub: 'Multi-pod leases, watchdogs & sweepers', badge: 'multi-pod', tone: 'emerald' },
-      ],
-    },
-  ]}
-/>
+<DocIsoDiagram id="guide/workflow" />
 
 :::note[Runtime: Bun in-process handlers]
 `bunqueue/workflow` is a Bun-native orchestration engine. Because step and compensation handlers are TypeScript functions invoked directly by your service, there is no separate workflow wire protocol for Python, Go, or Rust clients. Polyglot services drive workflows by enqueuing a trigger job to a bunqueue queue that a Bun workflow service consumes, or by calling an HTTP/RPC endpoint hosted by your Bun service.

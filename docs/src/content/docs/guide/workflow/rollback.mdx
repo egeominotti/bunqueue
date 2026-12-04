@@ -14,6 +14,7 @@ head:
 
 import TldrCard from '@components/diagrams/TldrCard.astro';
 import StateDiagram from '@components/diagrams/StateDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · workflow engine</span>
@@ -30,6 +31,8 @@ import StateDiagram from '@components/diagrams/StateDiagram.astro';
     'If a compensation itself throws or times out, the run halts in compensation-stuck for explicit resumeCompensation() or abandonCompensation().',
   ]}
 />
+
+<DocIsoDiagram id="guide/workflow/rollback" />
 
 <StateDiagram
   eyebrow="Saga Rollback"

@@ -13,6 +13,8 @@ head:
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import TldrCard from '@components/diagrams/TldrCard.astro';
+import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 import TopTuiSimulator from '../../../components/top-tui/TopTuiSimulator';
 
 <div class="bq-wrap bq-hero">
@@ -21,6 +23,14 @@ import TopTuiSimulator from '../../../components/top-tui/TopTuiSimulator';
   <p class="bq-hero-sub"><code>bunqueue top</code> is a zero-dependency live terminal dashboard built straight into the CLI. Watch Braille throughput waves, inspect jobs, logs, and Workflow Engine steps, send live signals, cluster dead letters by root cause, and pause or rate-limit queues over a single persistent TCP+TLS connection.</p>
 </div>
 
+<TldrCard
+  items={[
+    'Zero setup: built directly into the bunqueue CLI, works locally, over SSH, or through kubectl port-forward.',
+    'One persistent TCP+TLS socket streams real-time throughput, queues, workers, workflows, and DLQ clusters with zero broker plugins.',
+    'Navigate 7 views with keys 1-7, pause or retry dead letters live, or press : to open the command palette.',
+  ]}
+/>
+
 ## Try it live
 
 This interactive terminal runs the exact same TypeScript engine as `bunqueue top --demo`. Use the presets below or click inside the terminal to drive it with real hotkeys (`1` to `7`, `j`/`k`, `Enter`, `Esc`, `p`, `d`, `R`, `s`, `t`, `:`, `Space`, `?`).
@@ -28,6 +38,15 @@ This interactive terminal runs the exact same TypeScript engine as `bunqueue top
 <div class="not-content" style="margin: 1.5rem 0 2rem;">
   <TopTuiSimulator showPresets={true} client:visible />
 </div>
+
+## How it works
+
+<OpsIsoDiagram
+  variant="top-tui"
+  eyebrow="How It Connects"
+  title="One persistent TCP+TLS socket streams metrics, DLQ clusters, and live controls"
+  caption="<strong>Zero plugins or sidecars:</strong> <code>bunqueue top</code> reuses standard broker commands over port <code>6789</code> so you can triage production queues straight from your terminal."
+/>
 
 ## Quick start
 

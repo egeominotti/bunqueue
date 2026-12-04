@@ -8,7 +8,7 @@ head:
       content: https://bunqueue.dev/og/architecture/cron-scheduler.png
 ---
 
-import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 
 <div class="bq-wrap bq-hero">
@@ -19,33 +19,10 @@ import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 
 ## Dual-Engine Cron Coordination
 
-<ArchDiagram
-  eyebrow="Execution models"
-  title="Memory/SQLite MinHeap vs PostgreSQL Multi-Broker Cron"
-  caption="Startup validates every persisted cron expression against Bun's grammar before mutating state; unsupported pre-2.9 Croner syntax fails fast with the schedule name."
-  zones={[
-    {
-      label: 'Memory / SQLite (Single Broker)',
-      sub: 'src/infrastructure/scheduler/cron/',
-      tone: 'pink',
-      nodes: [
-        { title: 'cronJobs Map + MinHeap', sub: 'O(1) lazy delete via generation counter', highlight: true, tone: 'pink' },
-        { title: 'Precise setTimeout', sub: 'Clamped to 2^31-1 ms; 60s safety fallback', tone: 'amber' },
-        { title: 'Persist-First Tick', sub: 'Save nextRun to SQLite before pushing job', tone: 'neutral' },
-      ],
-    },
-    {
-      label: 'PostgreSQL 17-19 (Multi-Broker)',
-      sub: 'Shared bunqueue_crons table',
-      tone: 'emerald',
-      nodes: [
-        { title: 'FOR UPDATE SKIP LOCKED', sub: 'One winning broker claims each due slot', highlight: true, tone: 'emerald' },
-        { title: 'Single Atomic Commit', sub: 'Worker check + job push + next_run advance', tone: 'indigo' },
-        { title: 'Advisory Lock Startup', sub: 'Oldest broker reconciles missed slots once', tone: 'neutral' },
-      ],
-    },
-  ]}
-/>
+<DocIsoDiagram id="architecture/cron-scheduler" />
+
+- **Memory / SQLite (single broker):** `cronJobs` Map + MinHeap with generation-tracked lazy deletion, precise `setTimeout` clamped to `2^31-1 ms`, and persist-first tick writes.
+- **PostgreSQL 17-19 (multi-broker):** shared `bunqueue_crons` rows claimed with `FOR UPDATE SKIP LOCKED`, atomic job push + `next_run` advance, and advisory-lock startup reconciliation.
 
 ## Memory/SQLite Persist-First Tick Flow
 

@@ -11,6 +11,7 @@ head:
 import TldrCard from '@components/diagrams/TldrCard.astro';
 import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
 import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · use-cases</span>
@@ -26,6 +27,8 @@ import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
     'Building in Python, Go, or Rust? The same Queue, Worker, Scheduler, and FlowProducer primitives exist in every client (see the SDK Guide).',
   ]}
 />
+
+<DocIsoDiagram id="guide/use-cases" />
 
 <DecisionGrid
   title="Match your workload to the right primitive"

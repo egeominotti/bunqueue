@@ -1,0 +1,169 @@
+---
+import { isoBox, isoCylinderBody } from './isoGeometry';
+import { toneColor, type IsoCompareScene, type IsoDagScene, type IsoNode } from './isoTypes';
+
+interface Props {
+  scene: IsoCompareScene | IsoDagScene;
+  title: string;
+}
+
+const { scene, title } = Astro.props;
+
+const boxOrCyl = (node: IsoNode, cx: number, topY: number, rx: number, ry: number, h: number) => ({
+  box: isoBox(cx, topY, rx, ry, h),
+  cyl: isoCylinderBody(cx, topY - 10, Math.round(rx * 0.92), Math.round(ry * 0.78), h + 10),
+  cylRx: Math.round(rx * 0.92),
+  cylRy: Math.round(ry * 0.78),
+  cylTop: topY - 10,
+});
+---
+
+{scene.kind === 'compare' && (
+  <svg class="k8s-iso-svg" viewBox="0 0 760 252" role="img" aria-label={title}>
+    {[
+      { side: scene.optionA, x: 14 },
+      { side: scene.optionB, x: 390 },
+    ].map(({ side, x }) => {
+      const lx = x + 94;
+      const rx = x + 260;
+      const leftG = boxOrCyl(side.left, lx, 102, 46, 15, 22);
+      const rightG = boxOrCyl(side.right, rx, 102, 48, 15, 22);
+      const accent = toneColor(side.tone);
+      const arrow = `M ${lx + 50} 105 L ${rx - 52} 105`;
+      return (
+        <g stroke-width="1.25">
+          <rect x={x} y="12" width="356" height="228" rx="12" fill="var(--bqd-panel)" stroke="var(--bqd-line)" />
+          <text x={x + 16} y="36" fill={accent} font-size="10" font-weight="740" class="k8s-iso-mono">
+            {side.badge}
+          </text>
+
+          <path d={arrow} class="iso-flow" stroke={accent} />
+          <circle r="2.8" fill={accent}>
+            <animateMotion dur="1.5s" repeatCount="indefinite" path={arrow} />
+          </circle>
+
+          {side.left.shape === 'cylinder' ? (
+            <g>
+              <path d={leftG.cyl} class={`iso-left-${side.left.tone}`} />
+              <ellipse cx={lx} cy={leftG.cylTop} rx={leftG.cylRx} ry={leftG.cylRy} class={`iso-top-${side.left.tone}`} />
+              <text x={lx} y={leftG.cylTop + 4} text-anchor="middle" fill="var(--bqd-ink)" font-size="9.5" font-weight="740">{side.left.label}</text>
+            </g>
+          ) : (
+            <g>
+              <polygon points={leftG.box.top} class={`iso-top-${side.left.tone}`} />
+              <polygon points={leftG.box.left} class={`iso-left-${side.left.tone}`} />
+              <polygon points={leftG.box.right} class={`iso-right-${side.left.tone}`} />
+              <text x={lx} y="105" text-anchor="middle" fill="var(--bqd-ink)" font-size="9.6" font-weight="740">{side.left.label}</text>
+            </g>
+          )}
+
+          {side.right.shape === 'cylinder' ? (
+            <g>
+              <path d={rightG.cyl} class={`iso-left-${side.right.tone}`} />
+              <ellipse cx={rx} cy={rightG.cylTop} rx={rightG.cylRx} ry={rightG.cylRy} class={`iso-top-${side.right.tone}`} />
+              <text x={rx} y={rightG.cylTop + 4} text-anchor="middle" fill="var(--bqd-ink)" font-size="9.5" font-weight="740">{side.right.label}</text>
+            </g>
+          ) : (
+            <g>
+              <polygon points={rightG.box.top} class={`iso-top-${side.right.tone}`} />
+              <polygon points={rightG.box.left} class={`iso-left-${side.right.tone}`} />
+              <polygon points={rightG.box.right} class={`iso-right-${side.right.tone}`} />
+              <text x={rx} y="105" text-anchor="middle" fill="var(--bqd-ink)" font-size="9.6" font-weight="740">{side.right.label}</text>
+            </g>
+          )}
+
+          <text x={x + 16} y="178" fill="var(--bqd-ink)" font-size="11" font-weight="680">{side.headline}</text>
+          <text x={x + 16} y="198" fill="var(--bqd-muted)" font-size="9.8">{side.detail}</text>
+          <text x={x + 16} y="220" fill={accent} font-size="9.3" font-weight="700" class="k8s-iso-mono">{side.takeaway}</text>
+        </g>
+      );
+    })}
+  </svg>
+)}
+
+{scene.kind === 'dag' && (
+  <svg class="k8s-iso-svg" viewBox={`0 0 760 ${scene.footer ? 262 : 238}`} role="img" aria-label={title}>
+    {(() => {
+      const branches = scene.branches.slice(0, 3);
+      const isThree = branches.length >= 3;
+      const ys = isThree ? [52, 120, 188] : [74, 166];
+      const brRx = isThree ? 58 : 62;
+      const brRy = isThree ? 14 : 17;
+      const brH = isThree ? 15 : 20;
+      const rootG = boxOrCyl(scene.root, 112, 118, 54, 18, 24);
+      const sinkG = boxOrCyl(scene.sink, 648, 118, 56, 18, 24);
+      return (
+        <g stroke-width="1.25">
+          {branches.map((br, idx) => {
+            const by = ys[idx];
+            const brG = boxOrCyl(br, 380, by, brRx, brRy, brH);
+            const c = toneColor(br.tone);
+            const pIn = `M 170 120 C 232 120, 260 ${by + 2}, ${380 - brRx - 4} ${by + 2}`;
+            const pOut = `M ${380 + brRx + 4} ${by + 2} C 500 ${by + 2}, 528 120, 588 120`;
+            return (
+              <g>
+                <path d={pIn} class="iso-flow" stroke={c} />
+                <circle r="2.8" fill={c}>
+                  <animateMotion dur={`${1.4 + idx * 0.2}s`} repeatCount="indefinite" path={pIn} />
+                </circle>
+                <path d={pOut} class="iso-flow" stroke={c} />
+                <circle r="2.8" fill={c}>
+                  <animateMotion dur={`${1.5 + idx * 0.2}s`} begin="0.3s" repeatCount="indefinite" path={pOut} />
+                </circle>
+                <polygon points={brG.box.top} class={`iso-top-${br.tone}`} />
+                <polygon points={brG.box.left} class={`iso-left-${br.tone}`} />
+                <polygon points={brG.box.right} class={`iso-right-${br.tone}`} />
+                <text x="380" y={by + 3} text-anchor="middle" fill="var(--bqd-ink)" font-size="9.8" font-weight="740">
+                  {br.label}
+                </text>
+              </g>
+            );
+          })}
+
+          {scene.leftEdge && (
+            <text x="242" y="34" text-anchor="middle" fill="var(--bqd-tone-pink)" font-size="9" font-weight="700" class="k8s-iso-mono">
+              {scene.leftEdge}
+            </text>
+          )}
+          {scene.rightEdge && (
+            <text x="518" y="34" text-anchor="middle" fill="var(--bqd-tone-emerald)" font-size="9" font-weight="700" class="k8s-iso-mono">
+              {scene.rightEdge}
+            </text>
+          )}
+
+          <polygon points={rootG.box.top} class={`iso-top-${scene.root.tone}`} />
+          <polygon points={rootG.box.left} class={`iso-left-${scene.root.tone}`} />
+          <polygon points={rootG.box.right} class={`iso-right-${scene.root.tone}`} />
+          <text x="112" y="121" text-anchor="middle" fill="var(--bqd-ink)" font-size="10.4" font-weight="740">{scene.root.label}</text>
+          {scene.root.sub && (
+            <text x="112" y="178" text-anchor="middle" fill="var(--bqd-muted)" font-size="8.8" class="k8s-iso-mono">{scene.root.sub}</text>
+          )}
+
+          {scene.sink.shape === 'cylinder' ? (
+            <g>
+              <path d={sinkG.cyl} class={`iso-left-${scene.sink.tone}`} />
+              <ellipse cx="648" cy={sinkG.cylTop} rx={sinkG.cylRx} ry={sinkG.cylRy} class={`iso-top-${scene.sink.tone}`} />
+              <text x="648" y={sinkG.cylTop + 4} text-anchor="middle" fill="var(--bqd-ink)" font-size="10.2" font-weight="740">{scene.sink.label}</text>
+            </g>
+          ) : (
+            <g>
+              <polygon points={sinkG.box.top} class={`iso-top-${scene.sink.tone}`} />
+              <polygon points={sinkG.box.left} class={`iso-left-${scene.sink.tone}`} />
+              <polygon points={sinkG.box.right} class={`iso-right-${scene.sink.tone}`} />
+              <text x="648" y="121" text-anchor="middle" fill="var(--bqd-ink)" font-size="10.4" font-weight="740">{scene.sink.label}</text>
+            </g>
+          )}
+          {scene.sink.sub && (
+            <text x="648" y="178" text-anchor="middle" fill="var(--bqd-muted)" font-size="8.8" class="k8s-iso-mono">{scene.sink.sub}</text>
+          )}
+
+          {scene.footer && (
+            <text x="380" y="246" text-anchor="middle" fill="var(--bqd-tone-emerald)" font-size="9.4" font-weight="680" class="k8s-iso-mono">
+              {scene.footer}
+            </text>
+          )}
+        </g>
+      );
+    })()}
+  </svg>
+)}

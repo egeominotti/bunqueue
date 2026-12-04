@@ -1,3 +1,5 @@
+import { DOC_ISO_DIAGRAMS, type DocIsoId } from '../data/isoDiagrams';
+
 /**
  * Balanced multiline JSX tag scanner and Markdown renderers for documentation
  * diagram/card primitives used by `toAgentMarkdown()`.
@@ -197,7 +199,21 @@ const DIAGRAM_TAGS = new Set([
   'StateDiagram',
   'SequenceDiagram',
   'MetricBars',
+  'K8sIsoDiagram',
+  'OpsIsoDiagram',
+  'DocIsoDiagram',
 ]);
+
+function plainDiagramText(value: string): string {
+  return value
+    .replace(/<[^>]+>/g, '')
+    .replace(/&#(\d+);/g, (_m, dec) => String.fromCharCode(Number(dec)))
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'");
+}
 
 /** Renders self-closing docs primitives (`TldrCard`, `DecisionGrid`, 2D diagrams) to Markdown. */
 export function renderPrimitiveSelfClosing(
@@ -231,11 +247,21 @@ export function renderPrimitiveSelfClosing(
   }
 
   if (DIAGRAM_TAGS.has(tag)) {
-    const title = extractStringProp(attrs, 'title');
-    const caption = extractStringProp(attrs, 'caption');
+    let title = extractStringProp(attrs, 'title');
+    let caption = extractStringProp(attrs, 'caption');
+    if (tag === 'DocIsoDiagram') {
+      const id = extractStringProp(attrs, 'id') as DocIsoId | undefined;
+      const spec = id ? DOC_ISO_DIAGRAMS[id] : undefined;
+      if (spec) {
+        title = title ?? spec.title;
+        caption = caption ?? spec.caption;
+      }
+    }
+    const cleanTitle = title ? plainDiagramText(title) : undefined;
+    const cleanCaption = caption ? plainDiagramText(caption) : undefined;
     const label = tag.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
-    const parts = [title ? `Interactive ${label}: ${title}` : `Interactive ${label}`];
-    if (caption) parts.push(caption.replace(/\.$/, ''));
+    const parts = [cleanTitle ? `Interactive ${label}: ${cleanTitle}` : `Interactive ${label}`];
+    if (cleanCaption) parts.push(cleanCaption.replace(/\.$/, ''));
     parts.push('open the HTML page to view it.');
     return ['', `${indent}*[${parts.join(' - ')}]*`, ''];
   }

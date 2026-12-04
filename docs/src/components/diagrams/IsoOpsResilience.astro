@@ -1,0 +1,155 @@
+---
+import { isoBox, isoCylinderBody } from './isoGeometry';
+
+interface Props {
+  variant: 's3-backup' | 'iot-edge' | 'troubleshooting-triage' | 'faq-decision';
+  title: string;
+}
+
+const { variant, title } = Astro.props;
+---
+
+{variant === 's3-backup' && (
+  <svg class="k8s-iso-svg" viewBox="0 0 760 246" role="img" aria-label={title}>
+    {(() => {
+      const pack = isoBox(378, 114, 68, 22, 26);
+      return (
+        <g stroke-width="1.25">
+          <path d={isoCylinderBody(122, 98, 56, 15, 40)} class="iso-left-teal" />
+          <ellipse cx="122" cy="98" rx="56" ry="15" class="iso-top-teal" />
+          <text x="122" y="102" text-anchor="middle" fill="var(--bqd-ink)" font-size="10.8" font-weight="740">SQLite WAL</text>
+          <text x="122" y="178" text-anchor="middle" fill="var(--bqd-muted)" font-size="8.9" class="k8s-iso-mono">Zero-downtime hot snapshot</text>
+
+          <path d="M 182 116 L 306 116" class="iso-flow" stroke="var(--bqd-tone-emerald)" />
+          <circle r="3" fill="var(--bqd-tone-emerald)">
+            <animateMotion dur="1.4s" repeatCount="indefinite" path="M 182 116 L 306 116" />
+          </circle>
+
+          <polygon points={pack.top} class="iso-top-indigo" />
+          <polygon points={pack.left} class="iso-left-indigo" />
+          <polygon points={pack.right} class="iso-right-indigo" />
+          <text x="378" y="117" text-anchor="middle" fill="var(--bqd-ink)" font-size="10.4" font-weight="740">Gzip + SHA-256</text>
+          <text x="378" y="178" text-anchor="middle" fill="var(--bqd-tone-indigo)" font-size="8.9" font-weight="680" class="k8s-iso-mono">Verified integrity before upload</text>
+
+          <path d="M 450 116 L 568 116" class="iso-flow" stroke="var(--bqd-tone-amber)" />
+          <circle r="3.2" fill="var(--bqd-tone-amber)">
+            <animateMotion dur="1.5s" begin="0.3s" repeatCount="indefinite" path="M 450 116 L 568 116" />
+          </circle>
+
+          <path d={isoCylinderBody(638, 98, 64, 16, 40)} class="iso-left-amber" />
+          <ellipse cx="638" cy="98" rx="64" ry="16" class="iso-top-amber" />
+          <text x="638" y="102" text-anchor="middle" fill="var(--bqd-ink)" font-size="10.6" font-weight="740">S3 / R2 / MinIO</text>
+          <text x="638" y="178" text-anchor="middle" fill="var(--bqd-tone-amber)" font-size="8.9" font-weight="680" class="k8s-iso-mono">Retention + 1-cmd restore</text>
+
+          <path d="M 638 158 C 638 216, 122 216, 122 158" class="iso-flow-up" stroke="var(--bqd-tone-emerald)" />
+          <text x="380" y="218" text-anchor="middle" fill="var(--bqd-tone-emerald)" font-size="9" font-weight="700" class="k8s-iso-mono">
+            bunqueue backup restore &lt;key&gt; --force (stop server first)
+          </text>
+        </g>
+      );
+    })()}
+  </svg>
+)}
+
+{variant === 'iot-edge' && (
+  <svg class="k8s-iso-svg" viewBox="0 0 760 246" role="img" aria-label={title}>
+    {(() => {
+      const dev = isoBox(112, 114, 52, 18, 24);
+      const edge = isoBox(374, 114, 72, 23, 28);
+      const cloud = isoBox(644, 114, 58, 19, 26);
+      return (
+        <g stroke-width="1.25">
+          <polygon points={dev.top} class="iso-top-neutral" />
+          <polygon points={dev.left} class="iso-left-neutral" />
+          <polygon points={dev.right} class="iso-right-neutral" />
+          <text x="112" y="117" text-anchor="middle" fill="var(--bqd-ink)" font-size="10.6" font-weight="740">MQTT Sensors</text>
+          <text x="112" y="178" text-anchor="middle" fill="var(--bqd-muted)" font-size="8.9" class="k8s-iso-mono">Telemetry &amp; commands</text>
+
+          <path d="M 168 116 L 298 116" class="iso-flow" stroke="var(--bqd-tone-emerald)" />
+          <circle r="3" fill="var(--bqd-tone-emerald)">
+            <animateMotion dur="1.4s" repeatCount="indefinite" path="M 168 116 L 298 116" />
+          </circle>
+
+          <polygon points={edge.top} class="iso-top-teal" />
+          <polygon points={edge.left} class="iso-left-teal" />
+          <polygon points={edge.right} class="iso-right-teal" />
+          <text x="374" y="117" text-anchor="middle" fill="var(--bqd-ink)" font-size="10.8" font-weight="740">Edge Gateway</text>
+          <text x="374" y="180" text-anchor="middle" fill="var(--bqd-tone-emerald)" font-size="8.9" font-weight="680" class="k8s-iso-mono">Local SQLite spool (offline safe)</text>
+
+          <path d="M 450 116 L 580 116" class="iso-flow" stroke="var(--bqd-tone-amber)" />
+          <circle r="3.2" fill="var(--bqd-tone-amber)">
+            <animateMotion dur="1.7s" repeatCount="indefinite" path="M 450 116 L 580 116" />
+          </circle>
+          <text x="515" y="102" text-anchor="middle" fill="var(--bqd-tone-amber)" font-size="9" font-weight="700" class="k8s-iso-mono">burst sync on link up</text>
+
+          <polygon points={cloud.top} class="iso-top-indigo" />
+          <polygon points={cloud.left} class="iso-left-indigo" />
+          <polygon points={cloud.right} class="iso-right-indigo" />
+          <text x="644" y="117" text-anchor="middle" fill="var(--bqd-ink)" font-size="10.8" font-weight="740">Cloud Broker</text>
+          <text x="644" y="178" text-anchor="middle" fill="var(--bqd-tone-indigo)" font-size="8.9" font-weight="680" class="k8s-iso-mono">Zero dropped readings</text>
+        </g>
+      );
+    })()}
+  </svg>
+)}
+
+{variant === 'troubleshooting-triage' && (
+  <svg class="k8s-iso-svg" viewBox="0 0 760 238" role="img" aria-label={title}>
+    {[
+      { cx: 136, tone: 'pink', badge: 'STEP 1', title: 'bunqueue doctor', sub: 'Checks ports, auth, DB, latency' },
+      { cx: 380, tone: 'teal', badge: 'STEP 2', title: 'bunqueue top', sub: 'Spot stalled workers & DLQ spikes' },
+      { cx: 624, tone: 'indigo', badge: 'STEP 3', title: '/ready & Logs', sub: 'Pinpoint failing subsystem & fix' },
+    ].map((s, idx) => {
+      const box = isoBox(s.cx, 98, 66, 21, 26);
+      return (
+        <g stroke-width="1.25">
+          {idx < 2 && (
+            <g>
+              <path d={`M ${s.cx + 70} 102 L ${s.cx + 172} 102`} class="iso-flow" stroke="var(--bqd-tone-emerald)" />
+              <circle r="3.2" fill="var(--bqd-tone-emerald)">
+                <animateMotion dur="1.5s" begin={`${idx * 0.4}s`} repeatCount="indefinite" path={`M ${s.cx + 70} 102 L ${s.cx + 172} 102`} />
+              </circle>
+            </g>
+          )}
+          <polygon points={box.top} class={`iso-top-${s.tone}`} />
+          <polygon points={box.left} class={`iso-left-${s.tone}`} />
+          <polygon points={box.right} class={`iso-right-${s.tone}`} />
+          <text x={s.cx} y="101" text-anchor="middle" fill="var(--bqd-ink)" font-size="9.6" font-weight="740" class="k8s-iso-mono">{s.badge}</text>
+          <text x={s.cx} y="168" text-anchor="middle" fill="var(--bqd-ink)" font-size="11.2" font-weight="720" class="k8s-iso-mono">{s.title}</text>
+          <text x={s.cx} y="188" text-anchor="middle" fill="var(--bqd-muted)" font-size="9.6">{s.sub}</text>
+        </g>
+      );
+    })}
+    <text x="380" y="220" text-anchor="middle" fill="var(--bqd-tone-emerald)" font-size="9.6" font-weight="680" class="k8s-iso-mono">
+      90% of issues are caught in 10 seconds with doctor --deep and top
+    </text>
+  </svg>
+)}
+
+{variant === 'faq-decision' && (
+  <svg class="k8s-iso-svg" viewBox="0 0 760 242" role="img" aria-label={title}>
+    {[
+      { cx: 136, tone: 'teal', q: '1 Bun App?', ans: 'Embedded Mode', note: 'embedded: true · zero server' },
+      { cx: 380, tone: 'pink', q: 'Multi-Language?', ans: 'Server + SQLite', note: '1 container · TS/Py/Go/Rust' },
+      { cx: 624, tone: 'indigo', q: 'K8s Multi-Pod?', ans: 'PostgreSQL 17-19', note: '4+ stateless pods · HA failover' },
+    ].map((c, idx) => {
+      const box = isoBox(c.cx, 102, 68, 22, 26);
+      return (
+        <g stroke-width="1.25">
+          {idx < 2 && (
+            <path d={`M ${c.cx + 72} 106 L ${c.cx + 168} 106`} class="iso-flow" stroke="var(--bqd-line-strong)" />
+          )}
+          <polygon points={box.top} class={`iso-top-${c.tone}`} />
+          <polygon points={box.left} class={`iso-left-${c.tone}`} />
+          <polygon points={box.right} class={`iso-right-${c.tone}`} />
+          <text x={c.cx} y="105" text-anchor="middle" fill="var(--bqd-ink)" font-size="10.8" font-weight="740">{c.ans}</text>
+          <text x={c.cx} y="62" text-anchor="middle" fill="var(--bqd-muted)" font-size="9.8" font-weight="680" class="k8s-iso-mono">{c.q}</text>
+          <text x={c.cx} y="174" text-anchor="middle" fill="var(--bqd-muted)" font-size="9.4" class="k8s-iso-mono">{c.note}</text>
+        </g>
+      );
+    })}
+    <text x="380" y="218" text-anchor="middle" fill="var(--bqd-tone-emerald)" font-size="9.6" font-weight="680" class="k8s-iso-mono">
+      Never locked in: move from Embedded → Server → Kubernetes without changing job logic
+    </text>
+  </svg>
+)}

@@ -1,0 +1,209 @@
+---
+import { isoBox, isoCylinderBody } from './isoGeometry';
+
+interface Props {
+  variant: 'server-ports' | 'deploy-spectrum' | 'prod-durability' | 'storage-compare';
+  title: string;
+}
+
+const { variant, title } = Astro.props;
+---
+
+{variant === 'server-ports' && (
+  <svg class="k8s-iso-svg" viewBox="0 0 760 250" role="img" aria-label={title}>
+    {(() => {
+      const sdk = isoBox(118, 86, 56, 19, 22);
+      const http = isoBox(118, 178, 56, 19, 22);
+      const broker = isoBox(384, 122, 74, 24, 34);
+      return (
+        <g stroke-width="1.25">
+          <polygon points={sdk.top} class="iso-top-neutral" />
+          <polygon points={sdk.left} class="iso-left-neutral" />
+          <polygon points={sdk.right} class="iso-right-neutral" />
+          <text x="118" y="89" text-anchor="middle" fill="var(--bqd-ink)" font-size="11" font-weight="700">SDK Clients</text>
+          <text x="118" y="135" text-anchor="middle" fill="var(--bqd-muted)" font-size="9" class="k8s-iso-mono">TS · Py · Go · Rust</text>
+
+          <polygon points={http.top} class="iso-top-neutral" />
+          <polygon points={http.left} class="iso-left-neutral" />
+          <polygon points={http.right} class="iso-right-neutral" />
+          <text x="118" y="181" text-anchor="middle" fill="var(--bqd-ink)" font-size="11" font-weight="700">HTTP &amp; Ops</text>
+          <text x="118" y="227" text-anchor="middle" fill="var(--bqd-muted)" font-size="9" class="k8s-iso-mono">REST · WS · /ready</text>
+
+          <path d="M 178 90 C 234 90, 260 116, 306 122" class="iso-flow" stroke="var(--bqd-tone-pink)" />
+          <circle r="3.2" fill="var(--bqd-tone-pink)">
+            <animateMotion dur="1.5s" repeatCount="indefinite" path="M 178 90 C 234 90, 260 116, 306 122" />
+          </circle>
+          <text x="244" y="88" text-anchor="middle" fill="var(--bqd-tone-pink)" font-size="9.2" font-weight="700" class="k8s-iso-mono">TCP :6789</text>
+
+          <path d="M 178 182 C 234 182, 260 148, 306 140" class="iso-flow" stroke="var(--bqd-tone-emerald)" />
+          <circle r="3.2" fill="var(--bqd-tone-emerald)">
+            <animateMotion dur="1.7s" repeatCount="indefinite" path="M 178 182 C 234 182, 260 148, 306 140" />
+          </circle>
+          <text x="244" y="182" text-anchor="middle" fill="var(--bqd-tone-emerald)" font-size="9.2" font-weight="700" class="k8s-iso-mono">HTTP :6790</text>
+
+          <polygon points={broker.top} class="iso-top-pink" />
+          <polygon points={broker.left} class="iso-left-pink" />
+          <polygon points={broker.right} class="iso-right-pink" />
+          <text x="384" y="125" text-anchor="middle" fill="var(--bqd-ink)" font-size="12" font-weight="750">bunqueue</text>
+          <text x="384" y="192" text-anchor="middle" fill="var(--bqd-tone-pink)" font-size="9.3" font-weight="680" class="k8s-iso-mono">1 binary · AUTH_TOKENS</text>
+
+          <path d="M 462 132 L 566 132" class="iso-flow" stroke="var(--bqd-tone-indigo)" />
+          <circle r="3" fill="var(--bqd-tone-indigo)">
+            <animateMotion dur="1.5s" repeatCount="indefinite" path="M 462 132 L 566 132" />
+          </circle>
+          <text x="514" y="120" text-anchor="middle" fill="var(--bqd-tone-indigo)" font-size="9" font-weight="700" class="k8s-iso-mono">durable write</text>
+
+          <path d={isoCylinderBody(644, 108, 66, 17, 46)} class="iso-left-indigo" />
+          <ellipse cx="644" cy="108" rx="66" ry="17" class="iso-top-indigo" />
+          <text x="644" y="112" text-anchor="middle" fill="var(--bqd-ink)" font-size="10.8" font-weight="740">SQLite / PG</text>
+          <text x="644" y="190" text-anchor="middle" fill="var(--bqd-muted)" font-size="9" class="k8s-iso-mono">WAL file or PG 17-19</text>
+        </g>
+      );
+    })()}
+  </svg>
+)}
+
+{variant === 'deploy-spectrum' && (
+  <svg class="k8s-iso-svg" viewBox="0 0 760 250" role="img" aria-label={title}>
+    {(() => {
+      const t1 = isoBox(132, 134, 58, 20, 26);
+      const t2 = isoBox(380, 114, 62, 21, 34);
+      const p1 = isoBox(588, 92, 34, 12, 16);
+      const p2 = isoBox(666, 92, 34, 12, 16);
+      return (
+        <g stroke-width="1.25">
+          <path d="M 196 132 C 238 110, 272 110, 312 118" class="iso-flow" stroke="var(--bqd-tone-emerald)" />
+          <path d="M 448 112 C 492 94, 514 94, 548 100" class="iso-flow" stroke="var(--bqd-tone-indigo)" />
+
+          <polygon points={t1.top} class="iso-top-teal" />
+          <polygon points={t1.left} class="iso-left-teal" />
+          <polygon points={t1.right} class="iso-right-teal" />
+          <text x="132" y="137" text-anchor="middle" fill="var(--bqd-ink)" font-size="11" font-weight="740">1. Embedded</text>
+          <text x="132" y="196" text-anchor="middle" fill="var(--bqd-tone-emerald)" font-size="9.5" font-weight="700" class="k8s-iso-mono">1 Bun app + SQLite</text>
+          <text x="132" y="215" text-anchor="middle" fill="var(--bqd-muted)" font-size="9.5">Zero extra servers</text>
+
+          <polygon points={t2.top} class="iso-top-pink" />
+          <polygon points={t2.left} class="iso-left-pink" />
+          <polygon points={t2.right} class="iso-right-pink" />
+          <text x="380" y="117" text-anchor="middle" fill="var(--bqd-ink)" font-size="11" font-weight="740">2. Single Server</text>
+          <text x="380" y="196" text-anchor="middle" fill="var(--bqd-tone-pink)" font-size="9.5" font-weight="700" class="k8s-iso-mono">1 container · 4 SDKs</text>
+          <text x="380" y="215" text-anchor="middle" fill="var(--bqd-muted)" font-size="9.5">SQLite WAL + S3 backup</text>
+
+          <polygon points={p1.top} class="iso-top-indigo" />
+          <polygon points={p1.left} class="iso-left-indigo" />
+          <polygon points={p1.right} class="iso-right-indigo" />
+          <text x="588" y="95" text-anchor="middle" fill="var(--bqd-ink)" font-size="9.2" font-weight="700" class="k8s-iso-mono">pod-1</text>
+
+          <polygon points={p2.top} class="iso-top-indigo" />
+          <polygon points={p2.left} class="iso-left-indigo" />
+          <polygon points={p2.right} class="iso-right-indigo" />
+          <text x="666" y="95" text-anchor="middle" fill="var(--bqd-ink)" font-size="9.2" font-weight="700" class="k8s-iso-mono">pod-N</text>
+
+          <path d={isoCylinderBody(627, 140, 56, 13, 24)} class="iso-left-indigo" />
+          <ellipse cx="627" cy="140" rx="56" ry="13" class="iso-top-indigo" />
+          <text x="627" y="143" text-anchor="middle" fill="var(--bqd-ink)" font-size="9.6" font-weight="740">PG 17-19</text>
+          <text x="627" y="196" text-anchor="middle" fill="var(--bqd-tone-indigo)" font-size="9.5" font-weight="700" class="k8s-iso-mono">3. K8s Fleet (HA)</text>
+          <text x="627" y="215" text-anchor="middle" fill="var(--bqd-muted)" font-size="9.5">Active-active failover</text>
+
+          <text x="380" y="240" text-anchor="middle" fill="var(--bqd-muted)" font-size="9.6" class="k8s-iso-mono">
+            Same Queue, Worker, and Flow code across all three steps
+          </text>
+        </g>
+      );
+    })()}
+  </svg>
+)}
+
+{variant === 'prod-durability' && (
+  <svg class="k8s-iso-svg" viewBox="0 0 760 236" role="img" aria-label={title}>
+    {[
+      { cx: 112, label: '1. Enqueue', sub: 'durable: true', tone: 'neutral', badge: 'PUSH' },
+      { cx: 300, label: '2. Disk / DB', sub: 'SQLite WAL or PG', tone: 'teal', badge: 'FSYNC' },
+      { cx: 488, label: '3. Off-host Copy', sub: 'S3 or PG PITR', tone: 'indigo', badge: 'BACKUP' },
+      { cx: 658, label: '4. Crash Safe', sub: '0 lost on reboot', tone: 'pink', badge: 'RECOVER' },
+    ].map((s, idx) => {
+      const box = isoBox(s.cx, 102, 54, 19, 26);
+      return (
+        <g stroke-width="1.25">
+          {idx < 3 && (
+            <g>
+              <path d={`M ${s.cx + 56} 104 L ${s.cx + 128} 104`} class="iso-flow" stroke="var(--bqd-tone-emerald)" />
+              <circle r="3" fill="var(--bqd-tone-emerald)">
+                <animateMotion dur="1.6s" begin={`${idx * 0.35}s`} repeatCount="indefinite" path={`M ${s.cx + 56} 104 L ${s.cx + 128} 104`} />
+              </circle>
+            </g>
+          )}
+          <polygon points={box.top} class={`iso-top-${s.tone}`} />
+          <polygon points={box.left} class={`iso-left-${s.tone}`} />
+          <polygon points={box.right} class={`iso-right-${s.tone}`} />
+          <text x={s.cx} y="105" text-anchor="middle" fill="var(--bqd-ink)" font-size="9.6" font-weight="740" class="k8s-iso-mono">{s.badge}</text>
+          <text x={s.cx} y="172" text-anchor="middle" fill="var(--bqd-ink)" font-size="11.2" font-weight="720">{s.label}</text>
+          <text x={s.cx} y="192" text-anchor="middle" fill="var(--bqd-muted)" font-size="9.6">{s.sub}</text>
+        </g>
+      );
+    })}
+    <text x="380" y="222" text-anchor="middle" fill="var(--bqd-tone-emerald)" font-size="9.8" font-weight="680" class="k8s-iso-mono">
+      Check before go-live: AUTH_TOKENS · TLS · /ready probe · Backups · DLQ alerts
+    </text>
+  </svg>
+)}
+
+{variant === 'storage-compare' && (
+  <svg class="k8s-iso-svg" viewBox="0 0 760 252" role="img" aria-label={title}>
+    <rect x="14" y="12" width="356" height="228" rx="12" fill="var(--bqd-panel)" stroke="var(--bqd-line)" />
+    <text x="30" y="36" fill="var(--bqd-tone-emerald)" font-size="10.2" font-weight="740" class="k8s-iso-mono">
+      OPTION A · SQLITE WAL (1 FILE)
+    </text>
+    {(() => {
+      const b = isoBox(120, 108, 46, 16, 22);
+      return (
+        <g stroke-width="1.25">
+          <polygon points={b.top} class="iso-top-teal" />
+          <polygon points={b.left} class="iso-left-teal" />
+          <polygon points={b.right} class="iso-right-teal" />
+          <text x="120" y="111" text-anchor="middle" fill="var(--bqd-ink)" font-size="10" font-weight="740">1 Broker</text>
+
+          <path d="M 168 112 L 222 112" class="iso-flow" stroke="var(--bqd-tone-emerald)" />
+          <path d={isoCylinderBody(278, 96, 48, 13, 30)} class="iso-left-teal" />
+          <ellipse cx="278" cy="96" rx="48" ry="13" class="iso-top-teal" />
+          <text x="278" y="99" text-anchor="middle" fill="var(--bqd-ink)" font-size="9.6" font-weight="740">bunqueue.db</text>
+        </g>
+      );
+    })()}
+    <text x="30" y="182" fill="var(--bqd-ink)" font-size="11.2" font-weight="680">Fastest single-node path (~186K bulk/s).</text>
+    <text x="30" y="201" fill="var(--bqd-muted)" font-size="10">Zero DB setup; optional automated S3 snapshots.</text>
+    <text x="30" y="221" fill="var(--bqd-tone-emerald)" font-size="9.4" font-weight="700" class="k8s-iso-mono">Best for 1 server or embedded Bun</text>
+
+    <rect x="390" y="12" width="356" height="228" rx="12" fill="var(--bqd-panel)" stroke="var(--bqd-line)" />
+    <text x="406" y="36" fill="var(--bqd-tone-indigo)" font-size="10.2" font-weight="740" class="k8s-iso-mono">
+      OPTION B · POSTGRESQL 17-19 (HA FLEET)
+    </text>
+    {(() => {
+      const p1 = isoBox(476, 84, 36, 13, 18);
+      const p2 = isoBox(656, 84, 36, 13, 18);
+      return (
+        <g stroke-width="1.25">
+          <polygon points={p1.top} class="iso-top-indigo" />
+          <polygon points={p1.left} class="iso-left-indigo" />
+          <polygon points={p1.right} class="iso-right-indigo" />
+          <text x="476" y="87" text-anchor="middle" fill="var(--bqd-ink)" font-size="9.2" font-weight="700" class="k8s-iso-mono">pod-1</text>
+
+          <polygon points={p2.top} class="iso-top-indigo" />
+          <polygon points={p2.left} class="iso-left-indigo" />
+          <polygon points={p2.right} class="iso-right-indigo" />
+          <text x="656" y="87" text-anchor="middle" fill="var(--bqd-ink)" font-size="9.2" font-weight="700" class="k8s-iso-mono">pod-N</text>
+
+          <path d="M 476 116 L 538 134" class="iso-flow" stroke="var(--bqd-tone-indigo)" />
+          <path d="M 656 116 L 594 134" class="iso-flow" stroke="var(--bqd-tone-indigo)" />
+
+          <path d={isoCylinderBody(566, 132, 54, 12, 24)} class="iso-left-indigo" />
+          <ellipse cx="566" cy="132" rx="54" ry="12" class="iso-top-indigo" />
+          <text x="566" y="135" text-anchor="middle" fill="var(--bqd-ink)" font-size="9.6" font-weight="740">PostgreSQL 19</text>
+        </g>
+      );
+    })()}
+    <text x="406" y="182" fill="var(--bqd-ink)" font-size="11.2" font-weight="680">Active-active brokers + multi-pod workflows.</text>
+    <text x="406" y="201" fill="var(--bqd-muted)" font-size="10">Schema v22 auto-migrates; zero broker state.</text>
+    <text x="406" y="221" fill="var(--bqd-tone-indigo)" font-size="9.4" font-weight="700" class="k8s-iso-mono">Best for Kubernetes &amp; zero-downtime HA</text>
+  </svg>
+)}

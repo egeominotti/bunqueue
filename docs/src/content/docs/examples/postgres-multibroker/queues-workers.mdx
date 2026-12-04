@@ -9,6 +9,7 @@ head:
 ---
 
 import { Aside, Code } from '@astrojs/starlight/components';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 import sharedSource from '../../../../../../examples/postgres-multibroker/shared.ts?raw';
 import scenarioSource from '../../../../../../examples/postgres-multibroker/multi-queue.ts?raw';
 
@@ -17,6 +18,8 @@ import scenarioSource from '../../../../../../examples/postgres-multibroker/mult
   <h1 class="bq-hero-h1 bq-bench-h1">N queues. N workers. <em>One truth.</em></h1>
   <p class="bq-hero-sub">Run producers on broker A, workers on B and C, and observers on C while PostgreSQL keeps jobs, events, logs, and results coherent across the fleet.</p>
 </div>
+
+<DocIsoDiagram id="examples/postgres-multibroker/queues-workers" />
 
 ## Connection factory
 

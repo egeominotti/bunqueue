@@ -1,0 +1,170 @@
+---
+import { isoBox } from './isoGeometry';
+
+interface Props {
+  variant: 'config-precedence' | 'env-groups' | 'security-boundaries' | 'tls-reload';
+  title: string;
+}
+
+const { variant, title } = Astro.props;
+---
+
+{variant === 'config-precedence' && (
+  <svg class="k8s-iso-svg" viewBox="0 0 760 276" role="img" aria-label={title}>
+    {(() => {
+      const l1 = isoBox(178, 212, 92, 20, 14);
+      const l2 = isoBox(178, 162, 92, 20, 14);
+      const l3 = isoBox(178, 112, 92, 20, 14);
+      const l4 = isoBox(178, 62, 92, 20, 14);
+      const out = isoBox(580, 132, 80, 24, 34);
+      return (
+        <g stroke-width="1.25">
+          <polygon points={l1.top} class="iso-top-neutral" />
+          <polygon points={l1.left} class="iso-left-neutral" />
+          <polygon points={l1.right} class="iso-right-neutral" />
+          <text x="178" y="216" text-anchor="middle" fill="var(--bqd-ink)" font-size="10" font-weight="700" class="k8s-iso-mono">4. Built-in Defaults</text>
+
+          <polygon points={l2.top} class="iso-top-amber" />
+          <polygon points={l2.left} class="iso-left-amber" />
+          <polygon points={l2.right} class="iso-right-amber" />
+          <text x="178" y="166" text-anchor="middle" fill="var(--bqd-ink)" font-size="10" font-weight="700" class="k8s-iso-mono">3. Environment Vars</text>
+
+          <polygon points={l3.top} class="iso-top-indigo" />
+          <polygon points={l3.left} class="iso-left-indigo" />
+          <polygon points={l3.right} class="iso-right-indigo" />
+          <text x="178" y="116" text-anchor="middle" fill="var(--bqd-ink)" font-size="10" font-weight="700" class="k8s-iso-mono">2. bunqueue.config.ts</text>
+
+          <polygon points={l4.top} class="iso-top-pink" />
+          <polygon points={l4.left} class="iso-left-pink" />
+          <polygon points={l4.right} class="iso-right-pink" />
+          <text x="178" y="66" text-anchor="middle" fill="var(--bqd-ink)" font-size="10.2" font-weight="740" class="k8s-iso-mono">1. CLI Flags ★</text>
+
+          <path d="M 274 66 C 370 66, 412 124, 496 132" class="iso-flow" stroke="var(--bqd-tone-pink)" />
+          <path d="M 274 116 C 364 116, 412 132, 496 136" class="iso-flow" stroke="var(--bqd-tone-indigo)" />
+          <path d="M 274 166 C 364 166, 412 146, 496 142" class="iso-flow" stroke="var(--bqd-tone-amber)" />
+          <path d="M 274 216 C 370 216, 412 154, 496 148" class="iso-flow" stroke="var(--bqd-muted)" />
+          <circle r="3.2" fill="var(--bqd-tone-pink)">
+            <animateMotion dur="1.5s" repeatCount="indefinite" path="M 274 66 C 370 66, 412 124, 496 132" />
+          </circle>
+          <text x="386" y="56" text-anchor="middle" fill="var(--bqd-tone-pink)" font-size="9.5" font-weight="700" class="k8s-iso-mono">top layer wins</text>
+
+          <polygon points={out.top} class="iso-top-teal" />
+          <polygon points={out.left} class="iso-left-teal" />
+          <polygon points={out.right} class="iso-right-teal" />
+          <text x="580" y="135" text-anchor="middle" fill="var(--bqd-ink)" font-size="11.5" font-weight="740">Running Server</text>
+          <text x="580" y="206" text-anchor="middle" fill="var(--bqd-tone-emerald)" font-size="9.4" font-weight="680" class="k8s-iso-mono">Validated once at boot</text>
+        </g>
+      );
+    })()}
+  </svg>
+)}
+
+{variant === 'env-groups' && (
+  <svg class="k8s-iso-svg" viewBox="0 0 760 236" role="img" aria-label={title}>
+    {[
+      { cx: 112, tone: 'pink', title: 'Network & Auth', vars: 'HOST · PORT · AUTH_TOKENS' },
+      { cx: 290, tone: 'indigo', title: 'Storage', vars: 'DATA_PATH · POSTGRES_URL' },
+      { cx: 470, tone: 'teal', title: 'TLS & Backup', vars: 'TLS_* · S3_BACKUP_*' },
+      { cx: 648, tone: 'amber', title: 'Limits & Logs', vars: 'SHUTDOWN_* · LOG_LEVEL' },
+    ].map((g) => {
+      const box = isoBox(g.cx, 102, 64, 20, 26);
+      return (
+        <g stroke-width="1.25">
+          <polygon points={box.top} class={`iso-top-${g.tone}`} />
+          <polygon points={box.left} class={`iso-left-${g.tone}`} />
+          <polygon points={box.right} class={`iso-right-${g.tone}`} />
+          <text x={g.cx} y="105" text-anchor="middle" fill="var(--bqd-ink)" font-size="10.4" font-weight="740">{g.title}</text>
+          <text x={g.cx} y="172" text-anchor="middle" fill="var(--bqd-muted)" font-size="8.6" font-weight="650" class="k8s-iso-mono">{g.vars}</text>
+        </g>
+      );
+    })}
+    <text x="380" y="214" text-anchor="middle" fill="var(--bqd-tone-emerald)" font-size="9.8" font-weight="680" class="k8s-iso-mono">
+      Zero config file needed: set just 2-4 env vars in Docker, systemd, or Kubernetes Secrets
+    </text>
+  </svg>
+)}
+
+{variant === 'security-boundaries' && (
+  <svg class="k8s-iso-svg" viewBox="0 0 760 244" role="img" aria-label={title}>
+    {(() => {
+      const pub = isoBox(108, 114, 52, 18, 22);
+      const gate = isoBox(340, 114, 68, 22, 28);
+      const core = isoBox(604, 114, 66, 22, 30);
+      return (
+        <g stroke-width="1.25">
+          <polygon points={pub.top} class="iso-top-rose" />
+          <polygon points={pub.left} class="iso-left-rose" />
+          <polygon points={pub.right} class="iso-right-rose" />
+          <text x="108" y="117" text-anchor="middle" fill="var(--bqd-tone-rose)" font-size="10.4" font-weight="740">Public Net</text>
+          <text x="108" y="176" text-anchor="middle" fill="var(--bqd-tone-rose)" font-size="9.2" font-weight="700" class="k8s-iso-mono">Block ports 6789/6790</text>
+
+          <line x1="166" y1="116" x2="262" y2="116" stroke="var(--bqd-tone-rose)" stroke-width="1.6" stroke-dasharray="4 4" />
+          <circle cx="214" cy="116" r="11" fill="var(--bqd-panel)" stroke="var(--bqd-tone-rose)" stroke-width="1.6" />
+          <text x="214" y="120" text-anchor="middle" fill="var(--bqd-tone-rose)" font-size="12" font-weight="800">×</text>
+
+          <polygon points={gate.top} class="iso-top-amber" />
+          <polygon points={gate.left} class="iso-left-amber" />
+          <polygon points={gate.right} class="iso-right-amber" />
+          <text x="340" y="117" text-anchor="middle" fill="var(--bqd-ink)" font-size="10.6" font-weight="740">Trust Boundary</text>
+          <text x="340" y="178" text-anchor="middle" fill="var(--bqd-tone-amber)" font-size="9" font-weight="680" class="k8s-iso-mono">Private VPC · TLS · AUTH_TOKENS</text>
+          <text x="340" y="196" text-anchor="middle" fill="var(--bqd-muted)" font-size="8.8" class="k8s-iso-mono">64 MiB frame cap · SSRF guard</text>
+
+          <path d="M 414 116 L 532 116" class="iso-flow" stroke="var(--bqd-tone-emerald)" />
+          <circle r="3.2" fill="var(--bqd-tone-emerald)">
+            <animateMotion dur="1.4s" repeatCount="indefinite" path="M 414 116 L 532 116" />
+          </circle>
+          <text x="473" y="104" text-anchor="middle" fill="var(--bqd-tone-emerald)" font-size="9" font-weight="700" class="k8s-iso-mono">verified</text>
+
+          <polygon points={core.top} class="iso-top-teal" />
+          <polygon points={core.left} class="iso-left-teal" />
+          <polygon points={core.right} class="iso-right-teal" />
+          <text x="604" y="117" text-anchor="middle" fill="var(--bqd-ink)" font-size="11.2" font-weight="740">bunqueue</text>
+          <text x="604" y="178" text-anchor="middle" fill="var(--bqd-tone-emerald)" font-size="9.2" font-weight="700" class="k8s-iso-mono">Non-root · Read-only FS</text>
+        </g>
+      );
+    })()}
+  </svg>
+)}
+
+{variant === 'tls-reload' && (
+  <svg class="k8s-iso-svg" viewBox="0 0 760 244" role="img" aria-label={title}>
+    {(() => {
+      const client = isoBox(120, 128, 56, 19, 24);
+      const broker = isoBox(400, 128, 72, 23, 30);
+      const cert = isoBox(648, 92, 58, 19, 22);
+      return (
+        <g stroke-width="1.25">
+          <polygon points={client.top} class="iso-top-neutral" />
+          <polygon points={client.left} class="iso-left-neutral" />
+          <polygon points={client.right} class="iso-right-neutral" />
+          <text x="120" y="131" text-anchor="middle" fill="var(--bqd-ink)" font-size="10.8" font-weight="740">TLS Client</text>
+          <text x="120" y="188" text-anchor="middle" fill="var(--bqd-muted)" font-size="9" class="k8s-iso-mono">stays connected</text>
+
+          <path d="M 180 130 L 322 130" class="iso-flow" stroke="var(--bqd-tone-emerald)" />
+          <circle r="3.2" fill="var(--bqd-tone-emerald)">
+            <animateMotion dur="1.4s" repeatCount="indefinite" path="M 180 130 L 322 130" />
+          </circle>
+          <text x="251" y="116" text-anchor="middle" fill="var(--bqd-tone-emerald)" font-size="9.2" font-weight="700" class="k8s-iso-mono">Native TLS (:6789 + :6790)</text>
+
+          <polygon points={broker.top} class="iso-top-teal" />
+          <polygon points={broker.left} class="iso-left-teal" />
+          <polygon points={broker.right} class="iso-right-teal" />
+          <text x="400" y="131" text-anchor="middle" fill="var(--bqd-ink)" font-size="11.5" font-weight="740">bunqueue</text>
+          <text x="400" y="194" text-anchor="middle" fill="var(--bqd-tone-emerald)" font-size="9.2" font-weight="680" class="k8s-iso-mono">Active jobs never drop</text>
+
+          <polygon points={cert.top} class="iso-top-amber" />
+          <polygon points={cert.left} class="iso-left-amber" />
+          <polygon points={cert.right} class="iso-right-amber" />
+          <text x="648" y="95" text-anchor="middle" fill="var(--bqd-ink)" font-size="10.2" font-weight="740">New Cert PEM</text>
+          <text x="648" y="148" text-anchor="middle" fill="var(--bqd-muted)" font-size="9" class="k8s-iso-mono">cert-manager / ACME</text>
+
+          <path d="M 588 94 C 534 94, 514 122, 476 126" class="iso-flow" stroke="var(--bqd-tone-amber)" />
+          <circle r="3.2" fill="var(--bqd-tone-amber)">
+            <animateMotion dur="1.6s" repeatCount="indefinite" path="M 588 94 C 534 94, 514 122, 476 126" />
+          </circle>
+          <text x="538" y="84" text-anchor="middle" fill="var(--bqd-tone-amber)" font-size="9.4" font-weight="740" class="k8s-iso-mono">kill -HUP (hot reload)</text>
+        </g>
+      );
+    })()}
+  </svg>
+)}

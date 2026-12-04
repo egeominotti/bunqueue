@@ -15,7 +15,7 @@ head:
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 import GuideEpisode from '@components/academy/GuideEpisode.astro';
 import TldrCard from '@components/diagrams/TldrCard.astro';
-import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · dead letter queue</span>
@@ -31,22 +31,11 @@ import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 
 <GuideEpisode number={5} />
 
-<FlowDiagram
-  eyebrow="Failure Lifecycle"
-  title="From terminal failure to recovery or eviction"
-  steps={[
-    { step: '01', title: 'Terminal Failure', tag: 'DLQ trigger', sub: 'Retries exhausted, UnrecoverableError, timeout, or maxStalls reached', tone: 'rose' },
-    { step: '02', title: 'DLQ Entry Stored', tag: 'history kept', sub: 'Records job, reason, error, AttemptRecord[], and expiresAt', tone: 'amber' },
-    { step: '03', title: 'Triage or Expire', tag: 'policy', sub: 'Operator intervention, scheduled auto-retry, or retention bound', tone: 'indigo' },
-  ]}
-  branchesTitle="Resolution paths"
-  branches={[
-    { condition: 'Manual triage', target: 'retryDlq / bunqueue top', sub: 'Re-queues job as a fresh generation (clears auto-retry chain & counters)', tone: 'emerald' },
-    { condition: 'autoRetry: true', target: 'Exponential redelivery', sub: '60s maintenance loop re-queues due entries up to maxAutoRetries', tone: 'pink' },
-    { condition: 'maxAge / maxEntries / purge', target: 'Atomic eviction', sub: 'Deletes oldest or expired entries and terminal state from storage', tone: 'neutral' },
-  ]}
-  caption="Capacity eviction and expiration commit atomically in SQLite and PostgreSQL, removing both the DLQ entry and its terminal ownership/log rows."
-/>
+<DocIsoDiagram id="guide/dlq" />
+
+- **Manual triage (`retryDlq` / `bunqueue top`):** re-queues the job as a fresh generation and resets auto-retry counters.
+- **Automatic recovery (`autoRetry: true`):** 60 s maintenance loop re-queues due entries with exponential backoff up to `maxAutoRetries`.
+- **Bounded retention (`maxAge` / `maxEntries` / `purge`):** evicts expired or excess entries atomically from storage along with their terminal rows.
 
 ## Quick Start
 

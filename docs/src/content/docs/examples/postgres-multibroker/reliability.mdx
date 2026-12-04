@@ -9,6 +9,7 @@ head:
 ---
 
 import { Aside, Code } from '@astrojs/starlight/components';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 import scenarioSource from '../../../../../../examples/postgres-multibroker/reliability.ts?raw';
 
 <div class="bq-wrap bq-hero">
@@ -16,6 +17,8 @@ import scenarioSource from '../../../../../../examples/postgres-multibroker/reli
   <h1 class="bq-hero-h1 bq-bench-h1">Retry safely. Recover <em>deliberately.</em></h1>
   <p class="bq-hero-sub">Race duplicate IDs through different brokers, enforce shared concurrency and rate limits, inspect the DLQ from a peer, and replay only after recovery.</p>
 </div>
+
+<DocIsoDiagram id="examples/postgres-multibroker/reliability" />
 
 ## Complete scenario
 

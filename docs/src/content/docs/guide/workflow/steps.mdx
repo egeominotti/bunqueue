@@ -13,7 +13,7 @@ head:
 ---
 
 import TldrCard from '@components/diagrams/TldrCard.astro';
-import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · workflow engine</span>
@@ -31,44 +31,11 @@ import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
   ]}
 />
 
-<ArchDiagram
-  eyebrow="Control Flow"
-  title="Workflow node primitives"
-  caption="Top-level nodes advance via the durable step queue; inline blocks persist individual step records so crashes skip finished work."
-  direction="column"
-  connectors={['route & iterate', 'pause & compose']}
-  zones={[
-    {
-      label: 'Sequential Steps & Transforms',
-      sub: 'Linear work with schema validation',
-      tone: 'indigo',
-      nodes: [
-        { title: '.step()', sub: 'Typed handler, retry/backoff, timeout, compensate, Zod schemas', badge: 'durable node', highlight: true, tone: 'indigo' },
-        { title: '.map()', sub: 'Pure sync or async transform with durable records & events', badge: 'transform', tone: 'neutral' },
-      ],
-    },
-    {
-      label: 'Branching, Fan-Out & Loops',
-      sub: 'Journaled choices & per-iteration memoisation',
-      tone: 'pink',
-      nodes: [
-        { title: '.branch() / .path()', sub: 'Evaluates once, journals selected arm before side effects', badge: 'routing', tone: 'pink' },
-        { title: '.parallel()', sub: 'Concurrent siblings; settles all before joining or unwinding', badge: 'fan-out', tone: 'pink' },
-        { title: '.doUntil() / .doWhile()', sub: 'Memoised turns (step:0, step:1) with maxIterations cap', badge: 'loop', tone: 'amber' },
-        { title: '.forEach()', sub: 'Sequential per-item steps with __item, __index & rollback', badge: 'collection', tone: 'amber' },
-      ],
-    },
-    {
-      label: 'Durable Timers & Composition',
-      sub: 'Zero-slot parking and nested sagas',
-      tone: 'emerald',
-      nodes: [
-        { title: '.sleep() / .sleepUntil()', sub: 'Durable timer parked in waiting; safe past 24.8 days', badge: 'zero-slot', tone: 'emerald' },
-        { title: '.subWorkflow()', sub: 'Run another registered workflow under ctx.steps["sub:<name>"]', badge: 'nested', tone: 'emerald' },
-      ],
-    },
-  ]}
-/>
+<DocIsoDiagram id="guide/workflow/steps" />
+
+- **Steps & transforms:** `.step()` (typed handler, retries, timeout, compensation, Zod schemas) and `.map()` (pure transform).
+- **Routing, fan-out & loops:** `.branch()` / `.path()`, `.parallel()`, `.doUntil()` / `.doWhile()` (memoised iterations), and `.forEach()` (with per-item rollback).
+- **Timers & composition:** `.sleep()` / `.sleepUntil()` (zero worker slots, safe past 24.8 days) and `.subWorkflow()`.
 
 ## Step context
 

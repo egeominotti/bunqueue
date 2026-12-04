@@ -11,6 +11,7 @@ head:
 import { Aside } from '@astrojs/starlight/components';
 import TldrCard from '@components/diagrams/TldrCard.astro';
 import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
+import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · storage</span>
@@ -32,6 +33,13 @@ import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
 />
 
 ## SQLite WAL vs PostgreSQL 17-19
+
+<OpsIsoDiagram
+  variant="storage-compare"
+  eyebrow="Pick One Backend"
+  title="One-file SQLite WAL for single servers vs PostgreSQL 17-19 for HA fleets"
+  caption="<strong>Simple rule:</strong> use SQLite WAL whenever one server is enough; switch to PostgreSQL 17-19 only when two or more broker pods must stay active at the same time."
+/>
 
 <DecisionGrid
   columns={2}

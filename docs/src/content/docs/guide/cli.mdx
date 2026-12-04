@@ -10,7 +10,7 @@ head:
 
 import { Aside } from '@astrojs/starlight/components';
 import TldrCard from '@components/diagrams/TldrCard.astro';
-import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">server · cli</span>
@@ -29,36 +29,10 @@ import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
 
 ## Command map
 
-<ArchDiagram
-  eyebrow="cli architecture"
-  title="Local broker operations vs remote TCP control commands"
-  caption="Client commands default to localhost:6789 (overridable via --host, --port, --token, and --tls*) and support --json."
-  connectors={['Operates on']}
-  zones={[
-    {
-      label: 'Run & Audit Local Broker',
-      sub: 'Reads config file + local storage',
-      tone: 'emerald',
-      nodes: [
-        { title: 'bunqueue start', badge: 'server', sub: 'Launch TCP :6789 + HTTP :6790 broker', tone: 'emerald' },
-        { title: 'bunqueue doctor --deep', badge: 'audit', sub: 'Check TCP/TLS, SQLite/PG, ulimit, systemd' },
-        { title: 'bunqueue backup', badge: 'SQLite', sub: 'now, list, status, restore (offline)' },
-        { title: 'bunqueue healthcheck', badge: 'probe', sub: 'Shell-free HTTP/HTTPS container probe' },
-      ],
-    },
-    {
-      label: 'Control Running Broker',
-      sub: 'Speaks TCP :6789 (or --tls)',
-      tone: 'pink',
-      nodes: [
-        { title: 'push / pull / ack / fail', badge: 'jobs', sub: 'Enqueue and manually drive job lifecycle', highlight: true },
-        { title: 'job / queue / dlq / cron', badge: 'ops', sub: 'Inspect, pause, clean, replay DLQ, schedule' },
-        { title: 'top / stats / metrics / ping', badge: 'observe', sub: 'Live TUI, JSON stats, Prometheus text' },
-        { title: 'webhook / worker / limits', badge: 'admin', sub: 'Manage webhooks, workers, rate & concurrency' },
-      ],
-    },
-  ]}
-/>
+<DocIsoDiagram id="guide/cli" />
+
+- **Local broker commands:** `start` (TCP `:6789` + HTTP `:6790`), `doctor --deep` (TCP/TLS, SQLite/PG, host audit), `backup` (SQLite `now`/`list`/`status`/`restore`), and `healthcheck` (shell-free container probe).
+- **Remote control commands (TCP `:6789` / `--tls`, `--json`):** `push`/`pull`/`ack`/`fail`, `job`/`queue`/`dlq`/`cron`, `top`/`stats`/`metrics`/`ping`, and `webhook`/`worker`/`rate-limit`/`concurrency`.
 
 ### Quick cheatsheet
 

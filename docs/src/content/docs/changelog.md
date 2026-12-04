@@ -113,6 +113,11 @@ head:
 
 ### Documentation
 
+- **Enterprise Kubernetes showcase, dedicated `/guide/kubernetes/` guide, and 2.5D isometric diagrams across all documentation sections (`docs/`)**:
+  - Added the interactive 4-scenario **Kubernetes & High Availability** section (`/#kubernetes`: Active-Active HA, Rolling Drain, Pod Crash, PostgreSQL Restart, Chaos Scorecard, and 3-tab copyable Kubernetes manifest) via `docs/src/components/home/HomeKubernetes.astro`, `HomeKubernetesStage.astro`, and `docs/src/styles/home-v2-k8s.css`.
+  - Added a dedicated 6-step [Kubernetes Deployment Guide](/guide/kubernetes/) (`docs/src/content/docs/guide/kubernetes.mdx`) with 4 animated 2.5D isometric diagrams (`K8sIsoDiagram.astro`), verified `TLS_CERT_FILE` / `TLS_KEY_FILE` and `BUNQUEUE_POSTGRES_URL` manifests, and sidebar/llms navigation links.
+  - Added an interactive [Kubernetes Cluster Simulator](/k8s-simulator/) (`docs/src/content/docs/k8s-simulator.mdx`, `docs/src/lib/k8s-simulator/`, `docs/src/components/k8s-simulator/`) modeling live stateless broker pods (`1..6` replicas), `/ready` probe gating, `PodDisruptionBudget`, `SIGTERM` lease handoffs, `SIGKILL` recovery, split-brain stale ACK fencing, node power-offs, PostgreSQL 19 restarts, and `Recreate` schema upgrades with live conservation verification (`0 lost / 0 dupes`).
+  - Built a modular 2.5D animated isometric diagram kit (`OpsIsoDiagram.astro`, `DocIsoDiagram.astro`, `isoGeometry.ts`, `isoTypes.ts`, `IsoOps*.astro`, `IsoScene*.astro`, `k8s-iso.css`, and typed per-section specs under `docs/src/data/isoDiagrams/`) and rolled it out with plain-English summaries across all 6 documentation sections (`Get Started`, `Core Guides`, `Workflows & AI Agents`, `SDKs, Recipes & Learning`, `Production & Operations`, and `Reference`), updating `agent-markdown-jsx.ts`, `validate-discovery.ts`, `docs/features/documentation-tooling.md`, and `.md -> .mdx` test paths in `test/docs-docker-tags-version.test.ts` and `test/docs-mcp-tool-count.test.ts`.
 - **Concise, quickstart-first `README.md`**:
   Trimmed root `README.md` from 715 lines to 251 lines to remove duplicated
   examples and long prose tables, adding a 10-second setup picker, direct

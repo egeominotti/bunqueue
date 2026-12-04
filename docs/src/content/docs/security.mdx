@@ -9,7 +9,7 @@ head:
 ---
 
 import TldrCard from '@components/diagrams/TldrCard.astro';
-import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
+import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">reference · security</span>
@@ -28,42 +28,16 @@ import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
 
 ## Network trust boundary
 
-<ArchDiagram
-  eyebrow="security architecture"
-  title="Listeners, auth boundaries, and storage isolation"
-  caption="TCP :6789 and HTTP :6790 share AUTH_TOKENS and native TLS. Health probes stay public; /prometheus is gated when METRICS_AUTH=true."
-  connectors={['Auth + Native TLS', 'Local disk / TLS SQL']}
-  zones={[
-    {
-      label: 'Clients & Operators',
-      sub: 'Untrusted / internal network',
-      tone: 'indigo',
-      nodes: [
-        { title: 'SDK Producers & Workers', badge: 'TCP :6789', sub: 'Must send AUTH token as first command over TLS' },
-        { title: 'Orchestrator Probes', badge: 'HTTP :6790', sub: 'Public: /health, /healthz, /live, /ready' },
-        { title: 'REST, Dashboard & Metrics', badge: 'Bearer', sub: '/api/*, /stats, /gc, /heapstats (+ /prometheus if METRICS_AUTH=true)' },
-      ],
-    },
-    {
-      label: 'bunqueue Broker',
-      sub: 'Single trust domain',
-      tone: 'pink',
-      nodes: [
-        { title: 'Auth & Wire Guards', badge: '64 MiB cap', highlight: true, sub: 'Token check, 10k req/60s rate limit, input validation' },
-        { title: 'Queue Engine', sub: 'Error redaction strips SQL/driver internals; prefixKey for soft org isolation' },
-      ],
-    },
-    {
-      label: 'Storage Layer',
-      sub: 'Encrypted at rest',
-      tone: 'emerald',
-      nodes: [
-        { title: 'SQLite (single broker)', sub: 'chmod 600 on .db/-wal/-shm, encrypted volume, S3 SSE backups' },
-        { title: 'PostgreSQL 17-19', sub: 'Verified TLS, secret-managed URL, least-privilege role, DB PITR' },
-      ],
-    },
-  ]}
+<OpsIsoDiagram
+  variant="security-boundaries"
+  eyebrow="Trust Boundary"
+  title="Keep ports 6789 and 6790 private, gate with TLS + AUTH_TOKENS, and run non-root"
+  caption="<strong>One broker = one trust domain:</strong> block public internet access, require <code>AUTH_TOKENS</code> + native TLS on internal networks, and keep orchestrator health probes separate from gated <code>/prometheus</code> scrapes."
 />
+
+- **Listeners (`:6789` TCP & `:6790` HTTP):** Share `AUTH_TOKENS` and native TLS. Health probes (`/health`, `/healthz`, `/live`, `/ready`) stay lightweight and unauthenticated; set `METRICS_AUTH=true` to require bearer auth on `/prometheus`.
+- **Built-in wire guards:** Enforces a `64 MiB` frame cap, `10,000 req / 60 s` rate limit, webhook SSRF protection, and redacted error messages that never leak SQL or driver internals.
+- **Storage isolation:** Lock down SQLite file permissions (`chmod 600` on `.db`, `-wal`, `-shm`) with encrypted volumes / S3 SSE backups, or use verified TLS + a least-privilege role on PostgreSQL 17-19.
 
 For strict multi-tenant isolation, run one broker instance (or PostgreSQL namespace) per tenant. `prefixKey` provides organizational namespacing, not an adversarial boundary.
 

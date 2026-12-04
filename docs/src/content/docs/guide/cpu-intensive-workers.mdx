@@ -13,6 +13,7 @@ head:
 ---
 
 import TldrCard from '@components/diagrams/TldrCard.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · worker</span>
@@ -25,6 +26,8 @@ import TldrCard from '@components/diagrams/TldrCard.astro';
 - **Offload first, size windows second:** keep the standard `Worker` on the control path and delegate CPU work to worker threads, a subprocess pool, or cooperative `await Bun.sleep(0)` chunks.
 - **Never disable safety nets:** turning off `heartbeatInterval` or `useLocks` hides crashes instead of fixing blocked event loops. `SandboxedWorker` is available as an opt-in experimental option.
 </TldrCard>
+
+<DocIsoDiagram id="guide/cpu-intensive-workers" />
 
 ## Why CPU Work Blocks Heartbeats
 

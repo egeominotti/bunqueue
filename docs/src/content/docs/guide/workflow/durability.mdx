@@ -13,7 +13,7 @@ head:
 ---
 
 import TldrCard from '@components/diagrams/TldrCard.astro';
-import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · workflow engine</span>
@@ -31,35 +31,10 @@ import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
   ]}
 />
 
-<ArchDiagram
-  eyebrow="Durability & Topologies"
-  title="Single-process SQLite WAL vs. multi-pod PostgreSQL 17-19"
-  caption="Both topologies enforce invariant step idempotency keys and SHA-256 definition sealing. Switch Engine options without changing workflow definitions."
-  direction="column"
-  connectors={['scale out to Kubernetes']}
-  zones={[
-    {
-      label: 'Single-Process SQLite WAL',
-      sub: 'Embedded mode via dataPath',
-      tone: 'indigo',
-      nodes: [
-        { title: 'Startup engine.recover()', sub: 'Re-enqueues running nodes, re-arms timers, resumes rollbacks', badge: 'startup', tone: 'indigo' },
-        { title: 'Local SQLite File', sub: 'WAL persistence with atomic start idempotency & step checkpoints', badge: '1 process', tone: 'neutral' },
-        { title: 'Rolling Deploys', sub: 'register(v1, { legacy: true }) drains old runs while v2 starts new ones', badge: 'definitionHash', tone: 'amber' },
-      ],
-    },
-    {
-      label: 'Multi-Pod PostgreSQL 17-19',
-      sub: 'Active-active replicas + TCP broker',
-      tone: 'emerald',
-      nodes: [
-        { title: 'Token-Fenced Leases', sub: 'Auto-renewed node & compensation leases block stale writes', badge: 'lease_token', highlight: true, tone: 'emerald' },
-        { title: 'Blackhole Watchdog', sub: 'Local expiry timer aborts ctx.signal before another pod takes over', badge: 'self-fencing', tone: 'rose' },
-        { title: 'Autonomous Sweepers', sub: 'WaitSweeper fires timers/deadlines; RecoverySweeper heals orphans', badge: 'SKIP LOCKED', tone: 'pink' },
-      ],
-    },
-  ]}
-/>
+<DocIsoDiagram id="guide/workflow/durability" />
+
+- **Single-process SQLite WAL (`dataPath`):** `engine.recover()` re-enqueues running nodes, re-arms timers, and resumes rollbacks on boot; `register(v1, { legacy: true })` drains old definitions cleanly during deploys.
+- **Multi-pod PostgreSQL 17-19:** auto-renewed `lease_token` fencing blocks stale writes, a local blackhole watchdog aborts `ctx.signal` before another pod takes over, and `WaitSweeper` / `RecoverySweeper` heal timers and orphans automatically.
 
 ## Idempotency keys
 

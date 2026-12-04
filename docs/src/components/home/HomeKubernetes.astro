@@ -1,0 +1,154 @@
+---
+import '../../styles/home-v2-k8s.css';
+import '../../styles/home-v2-k8s-side.css';
+import rootPkg from '../../../../package.json';
+import {
+  K8S_GUARANTEES,
+  K8S_SCENARIO_TABS,
+  K8S_SCORECARDS,
+  buildK8sManifests,
+} from '../../data/homeKubernetes';
+import HomeKubernetesStage from './HomeKubernetesStage.astro';
+
+const manifests = buildK8sManifests(rootPkg.version);
+---
+
+<section class="hm-section hm-k8s-section" id="kubernetes" aria-labelledby="k8s-title">
+  <div class="hm-container">
+    <div class="hm-section-head">
+      <div>
+        <span class="hm-eyebrow">
+          <span class="hm-eyebrow-dot" aria-hidden="true"></span>
+          03 · Kubernetes &amp; High Availability
+        </span>
+        <h2 id="k8s-title">Stateless brokers. Zero-loss failover on Kubernetes.</h2>
+        <p>
+          Scale active-active bunqueue brokers behind a standard Kubernetes <code>Service</code>
+          backed by PostgreSQL 17-19. Every pod shares durable state via <code>LISTEN/NOTIFY</code>,
+          advisory locks, and fenced leases with sub-5-second graceful drains and automatic crash
+          recovery.
+        </p>
+      </div>
+      <div class="hm-k8s-head-links">
+        <a class="hm-link" href="/k8s-simulator/">Launch live K8s Simulator →</a>
+        <a class="hm-link" href="/guide/kubernetes/">Kubernetes guide →</a>
+        <a class="hm-link" href="/blog/bunqueue-v2-9-25/">v2.9.25 Chaos Report →</a>
+      </div>
+    </div>
+
+    <div class="hm-k8s-grid">
+      <div class="hm-k8s-stage-card" data-k8s-stage data-scenario="ha">
+        <div class="hm-k8s-toolbar">
+          <div class="hm-k8s-tabs" role="tablist" aria-label="Kubernetes failure and scaling scenarios">
+            {K8S_SCENARIO_TABS.map((s, i) => (
+              <button
+                type="button"
+                role="tab"
+                id={`k8s-tab-${s.id}`}
+                aria-controls="k8s-stage-panel"
+                tabindex={i === 0 ? 0 : -1}
+                class="hm-k8s-tab"
+                aria-selected={i === 0 ? 'true' : 'false'}
+                data-k8s-scenario={s.id}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
+          <div class="hm-k8s-controls">
+            <span class="hm-k8s-status-pill" data-k8s-status>
+              <span class="hm-k8s-live-dot" aria-hidden="true"></span>
+              <span data-k8s-status-text>4/4 Ready · 0 lost</span>
+            </span>
+            <button type="button" class="hm-k8s-playbtn" data-k8s-autoplay aria-pressed="true">
+              Pause
+            </button>
+          </div>
+        </div>
+
+        <div id="k8s-stage-panel" role="tabpanel" aria-labelledby="k8s-tab-ha">
+          <HomeKubernetesStage />
+          <div class="hm-k8s-events" data-k8s-events>
+            <div class="hm-k8s-event-row">
+              <span class="hm-k8s-event-ts" data-k8s-ts="0">steady</span>
+              <span data-k8s-msg="0">4 stateless pods serve TCP :6789 with FOR UPDATE SKIP LOCKED claims and 0 duplicates.</span>
+            </div>
+            <div class="hm-k8s-event-row">
+              <span class="hm-k8s-event-ts" data-k8s-ts="1">v22</span>
+              <span data-k8s-msg="1">Partial FIFO ready index cuts PostgreSQL heap fetches from 326M to 303k (-99.9%).</span>
+            </div>
+            <div class="hm-k8s-event-row">
+              <span class="hm-k8s-event-ts" data-k8s-ts="2">memory</span>
+              <span data-k8s-msg="2">Bounded snapshot cache holds broker RSS at 171-183 MiB under a 512 MiB pod limit.</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="hm-k8s-side">
+        <div class="hm-k8s-scorecard" aria-label="Verified Kubernetes chaos scorecard">
+          {K8S_SCORECARDS.map((k) => (
+            <div class="hm-k8s-kpi">
+              <span class={`hm-k8s-kpi-val ${k.teal ? 'is-teal' : ''}`}>{k.val}</span>
+              <span class="hm-k8s-kpi-lbl">{k.lbl}</span>
+            </div>
+          ))}
+        </div>
+
+        <div class="hm-k8s-manifest-card" data-k8s-manifest>
+          <div class="hm-k8s-manifest-bar">
+            <div class="hm-k8s-manifest-tabs" role="tablist" aria-label="Kubernetes manifest sections">
+              {manifests.map((m, i) => (
+                <button
+                  type="button"
+                  role="tab"
+                  id={`k8s-mtab-${m.id}`}
+                  aria-controls={`k8s-mpanel-${m.id}`}
+                  tabindex={i === 0 ? 0 : -1}
+                  class="hm-k8s-mtab"
+                  aria-selected={i === 0 ? 'true' : 'false'}
+                  data-k8s-mtab={m.id}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+            <button type="button" class="hm-k8s-copy" data-k8s-copy aria-label="Copy Kubernetes YAML">
+              Copy
+            </button>
+          </div>
+
+          {manifests.map((m, i) => (
+            <pre
+              id={`k8s-mpanel-${m.id}`}
+              role="tabpanel"
+              aria-labelledby={`k8s-mtab-${m.id}`}
+              class="hm-k8s-yaml"
+              hidden={i !== 0}
+              data-k8s-mpanel={m.id}
+            ><code>{m.yaml}</code></pre>
+          ))}
+
+          <div class="hm-k8s-pills">
+            {K8S_GUARANTEES.map((g) => (
+              <span class="hm-k8s-pill">{g}</span>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="hm-k8s-footnote">
+      <span>
+        Measured on live Proxmox VE 9.2 · k3s v1.37.2 · PostgreSQL 19.0 · 4 broker pods (512 MiB
+        memory limit) across 480 s of rolling drains, SIGKILL crashes, and database restarts.
+      </span>
+      <a class="hm-link" href="/guide/workflow/durability/">Multi-pod Workflow Engine →</a>
+    </div>
+  </div>
+</section>
+
+<script>
+  import { initHomeKubernetes } from '../../lib/homeKubernetesController';
+  initHomeKubernetes();
+</script>

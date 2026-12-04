@@ -10,7 +10,7 @@ head:
 
 import { Aside } from '@astrojs/starlight/components';
 import TldrCard from '@components/diagrams/TldrCard.astro';
-import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · sdks</span>
@@ -29,41 +29,7 @@ import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
 
 ## Polyglot architecture
 
-<ArchDiagram
-  eyebrow="wire architecture"
-  title="Four language SDKs sharing one binary TCP wire protocol"
-  caption="Every frame uses a 4-byte big-endian length prefix + MessagePack map, pipelined via reqId with Auth guaranteed first on reconnect."
-  connectors={['4-byte MsgPack TCP :6789 + TLS', 'Authoritative storage']}
-  zones={[
-    {
-      label: 'Official Client SDKs',
-      sub: 'Any runtime',
-      tone: 'indigo',
-      nodes: [
-        { title: 'TypeScript', badge: 'Node · Deno · Bun · CF', sub: 'bunqueue-client (canonical API)', tone: 'pink' },
-        { title: 'Python', badge: 'PyPI', sub: 'bunqueue-client (threaded + Simple Mode)' },
-        { title: 'Go & Rust', badge: 'go · crates.io', sub: 'Native concurrent workers & TLS/rustls' },
-      ],
-    },
-    {
-      label: 'bunqueue Server',
-      sub: 'Protocol v3',
-      tone: 'pink',
-      nodes: [
-        { title: 'Broker Engine', badge: ':6789 TCP', sub: 'Retries, backoff, leases, priorities, cron, DLQ, PUSHF flows', highlight: true },
-      ],
-    },
-    {
-      label: 'Persistence',
-      sub: 'Server-side only',
-      tone: 'emerald',
-      nodes: [
-        { title: 'SQLite WAL', badge: '1 broker', sub: 'Single durable file + S3 backup', tone: 'emerald' },
-        { title: 'PostgreSQL 17-19', badge: 'N brokers', sub: 'Multi-broker SKIP LOCKED fleet', tone: 'indigo' },
-      ],
-    },
-  ]}
-/>
+<DocIsoDiagram id="guide/sdks" />
 
 ## Choose your SDK
 

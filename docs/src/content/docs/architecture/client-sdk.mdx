@@ -8,7 +8,7 @@ head:
       content: https://bunqueue.dev/og/architecture/client-sdk.png
 ---
 
-import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 
 <div class="bq-wrap bq-hero">
@@ -33,38 +33,7 @@ import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 
 ## Dual-Mode Transport
 
-<ArchDiagram
-  eyebrow="Transport abstraction"
-  title="One Client API, Two Execution Paths"
-  caption="Queue and Worker default to TCP when BUNQUEUE_EMBEDDED is unset; pass { embedded: true } to bypass sockets in single-process deployments."
-  connectors={['mode switch', 'executes on']}
-  zones={[
-    {
-      label: 'Application Code',
-      tone: 'indigo',
-      nodes: [
-        { title: 'Queue / FlowProducer', sub: 'add(), addBulk(), addFlow()', tone: 'indigo' },
-        { title: 'Worker / QueueEvents', sub: 'processor(job), event listeners', tone: 'indigo' },
-      ],
-    },
-    {
-      label: 'Client Transport',
-      tone: 'pink',
-      nodes: [
-        { title: 'Embedded Bridge', sub: 'Direct calls to process QueueManager', tone: 'emerald' },
-        { title: 'TcpConnectionPool', sub: '4 shared sockets (Queue) / min(c,8) (Worker)', highlight: true, tone: 'pink' },
-      ],
-    },
-    {
-      label: 'Broker Engine',
-      tone: 'amber',
-      nodes: [
-        { title: 'In-Process SQLite / RAM', sub: 'Zero serialization or socket hop', tone: 'emerald' },
-        { title: 'Standalone Broker', sub: 'SQLite or PostgreSQL 17-19 over :6789', tone: 'amber' },
-      ],
-    },
-  ]}
-/>
+<DocIsoDiagram id="architecture/client-sdk" />
 
 | Mode | Published Ingestion Median | Best Fit |
 | --- | ---: | --- |

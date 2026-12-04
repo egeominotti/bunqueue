@@ -13,7 +13,7 @@ head:
 ---
 
 import TldrCard from '@components/diagrams/TldrCard.astro';
-import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · worker</span>
@@ -27,23 +27,10 @@ import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 - **At-least-once with fencing:** recovered jobs receive a fresh lock token so a zombie worker returning late can never overwrite or clear the new owner's lease. Keep handlers idempotent.
 </TldrCard>
 
-<FlowDiagram
-  eyebrow="Recovery Timeline"
-  title="Heartbeat, lock lease, and stall recovery sequence"
-  steps={[
-    { step: 't = 0s', title: 'Pull + Lease Token', tag: 'token #1', sub: 'Job moves to active; 5s gracePeriod starts; lockDuration = 30s', tone: 'indigo' },
-    { step: 't = 10s', title: 'Heartbeat Renews', tag: 'alive', sub: 'Automatic heartbeat (or updateProgress) refreshes lease and stall timer', tone: 'emerald' },
-    { step: 'Crash', title: 'Silence Begins', tag: 'no heartbeat', sub: 'Worker dies or event loop freezes; lease clock keeps ticking', tone: 'amber' },
-    { step: 't >= 35s', title: '2x 5s Sweep', tag: 'stalled', sub: 'Exceeds 30s stallInterval on two consecutive 5s sweeps', tone: 'rose' },
-    { step: 'Recover', title: 'Redeliver + Fence', tag: 'token #2', sub: 'Re-queued with fresh token; late ACK with token #1 is rejected', tone: 'pink' },
-  ]}
-  branchesTitle="After stall recovery"
-  branches={[
-    { condition: 'Budget left', target: 'Re-queued (backoff)', sub: 'Increments stallCount & attempts; wakes waiting workers immediately', tone: 'indigo' },
-    { condition: 'maxStalls or attempts hit', target: 'Moved to DLQ', sub: 'Emits stalled then terminal failed; persists across restarts', tone: 'rose' },
-  ]}
-  caption="Earliest heartbeat-stall detection is roughly stallInterval plus one to two 5s sweeps (~35 to 40s at defaults). Lock-expiry recovery re-queues immediately without backoff."
-/>
+<DocIsoDiagram id="guide/worker/reliability" />
+
+- **Default timeline:** `lockDuration = 30 s`, `heartbeatInterval = 10 s`, `gracePeriod = 5 s`; heartbeat-stall detection triggers after two consecutive 5 s sweeps (`~35–40 s`), while lock-expiry recovery re-queues immediately.
+- **After stall recovery:** jobs with remaining `maxStalls` / `attempts` budget re-queue with a fresh lock token; exhausted jobs move to the DLQ and emit `stalled` then `failed`.
 
 ## Graceful Shutdown and Cancellation
 

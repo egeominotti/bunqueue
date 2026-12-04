@@ -1,0 +1,528 @@
+---
+title: 'Deploy bunqueue on Kubernetes'
+description: 'Simple, step-by-step guide to running stateless bunqueue brokers on Kubernetes with PostgreSQL 17-19: clear isometric diagrams, copy-ready YAML manifests, probes, graceful drains, TLS, and failover.'
+head:
+  - tag: meta
+    attrs:
+      property: og:image
+      content: https://bunqueue.dev/og/guide/kubernetes.png
+  - tag: meta
+    attrs:
+      name: keywords
+      content: bunqueue kubernetes, kubernetes job queue, postgresql job queue kubernetes, stateless queue broker, k8s deployment, pod disruption budget, readiness probe, graceful drain, multi-broker queue, high availability queue
+---
+
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
+import TldrCard from '@components/diagrams/TldrCard.astro';
+import K8sIsoDiagram from '@components/diagrams/K8sIsoDiagram.astro';
+
+<div class="bq-wrap bq-hero">
+  <span class="bq-eyebrow">operations · kubernetes</span>
+  <h1 class="bq-hero-h1 bq-bench-h1">Run bunqueue on <em>Kubernetes.</em></h1>
+  <p class="bq-hero-sub">Run multiple identical bunqueue pods behind one Kubernetes <code>Service</code> and connect them to PostgreSQL 17-19. No Redis cluster, no StatefulSet for brokers, and zero lost jobs when pods restart.</p>
+</div>
+
+<TldrCard
+  title="The whole setup in 4 bullets"
+  items={[
+    'Two moving parts: a stateless bunqueue Deployment (start with 4 pods) and your PostgreSQL 17-19 database.',
+    'Zero manual migrations: the first pod creates or upgrades Schema v22 automatically on boot.',
+    'Two critical env rules: set DATA_PATH="" and do NOT set BUNQUEUE_BROKER_ID so crashed pods rejoin immediately.',
+    'Battle-tested on live k3s + PostgreSQL 19 chaos: 143,820/143,820 jobs completed, 0 lost, 4 s drain, 5-6 s DB restart recovery.',
+  ]}
+/>
+
+<Aside type="tip" title="Try it live in your browser">
+  Want to kill pods, partition a broker from PostgreSQL, trigger a rolling update, and watch lease fencing happen live? Open the interactive [Kubernetes Cluster Simulator](/k8s-simulator/).
+</Aside>
+
+## How it works (the big picture)
+
+Think of bunqueue on Kubernetes in three simple layers:
+
+1. **Your apps & workers** talk to one normal Kubernetes `Service` (`bunqueue:6789`).
+2. **bunqueue broker pods** are completely stateless and interchangeable. Any pod can accept jobs, hand them to workers, and restart at any time.
+3. **PostgreSQL 17-19** stores all jobs, locks, retries, and schedules. Pods stay in sync automatically through PostgreSQL `LISTEN/NOTIFY`.
+
+<K8sIsoDiagram
+  variant="cluster"
+  eyebrow="3D Topology"
+  title="Your apps talk to one Service. PostgreSQL keeps all 4 pods in sync."
+  caption="<strong>Simple mental model:</strong> because broker pods store no local disk state, you can scale them up, restart them, or lose a node without losing a single job."
+/>
+
+---
+
+## Step 1: Prepare PostgreSQL 17-19
+
+You need any **PostgreSQL 17, 18, or 19** database (PostgreSQL **19.0** recommended). In production, use your cloud managed PostgreSQL (RDS, Cloud SQL, Neon, Supabase) or [CloudNativePG](https://cloudnative-pg.io/).
+
+### How many database connections do I need?
+
+Each bunqueue pod opens **5 connections** by default (`4` pooled SQL queries + `1` `LISTEN` channel). Just multiply your pod count by 5:
+
+<K8sIsoDiagram
+  variant="connections"
+  eyebrow="Capacity Sizing"
+  title="1 broker pod = 5 PostgreSQL connections"
+  caption="<strong>Easy math:</strong> <code>replicas × (BUNQUEUE_POSTGRES_POOL_SIZE + 1)</code>. Four pods use 20 connections total, comfortably inside PostgreSQL's default limit of 100."
+/>
+
+<Aside type="tip" title="No migration job needed">
+  When your pods boot for the first time, the first pod locks the schema briefly, creates all tables and `Schema v22` indexes automatically, and the other pods join right behind it.
+</Aside>
+
+Need a quick PostgreSQL 19 database inside your staging/dev cluster to test right now?
+
+<details>
+<summary>Optional: quick in-cluster PostgreSQL 19 manifest (staging/dev only)</summary>
+
+```yaml
+# 00-postgres-dev.yaml (use managed PostgreSQL or CloudNativePG in production)
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: bunqueue
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: postgres }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: postgres }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:19.0-alpine
+          ports: [{ containerPort: 5432, name: pg }]
+          env:
+            - { name: POSTGRES_DB, value: bunqueue }
+            - { name: POSTGRES_USER, value: bunqueue }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: bunqueue-secrets, key: postgres-password } }
+          volumeMounts:
+            - { name: pgdata, mountPath: /var/lib/postgresql/data }
+  volumeClaimTemplates:
+    - metadata: { name: pgdata }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 20Gi } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: bunqueue
+spec:
+  selector: { app.kubernetes.io/name: postgres }
+  ports: [{ name: pg, port: 5432, targetPort: pg }]
+```
+
+</details>
+
+---
+
+## Step 2: Create the namespace and secret
+
+Put bunqueue in its own namespace and store two credentials in one Kubernetes `Secret`:
+- **`postgres-url`** — your PostgreSQL connection string (percent-encode special password characters like `@` or `/`).
+- **`auth-tokens`** — a random bearer token shared by your app and worker pods.
+
+```bash
+kubectl create namespace bunqueue
+
+AUTH_TOKEN=$(openssl rand -hex 32)
+
+kubectl -n bunqueue create secret generic bunqueue-secrets \
+  --from-literal=postgres-url="postgres://bunqueue:<password>@postgres.bunqueue.svc.cluster.local:5432/bunqueue?sslmode=require" \
+  --from-literal=auth-tokens="${AUTH_TOKEN}"
+```
+
+<Aside type="note" title="Zero-downtime token rotation">
+  `AUTH_TOKENS` accepts comma-separated tokens (`new-token,old-token`). Add the new one, roll out your clients, then remove the old one.
+</Aside>
+
+---
+
+## Step 3: Deploy bunqueue (Service + 4 Pods + PDB)
+
+Before you apply the YAML, there are just **three simple rules** built into this manifest:
+
+1. **Leave `BUNQUEUE_BROKER_ID` unset** — each pod automatically picks a fresh `<pod>:<pid>:<uuid>` name on every restart so Kubernetes never waits 30 seconds for an old session to expire.
+2. **Set `DATA_PATH: ''`** — turns off the container's default local SQLite path so pods run with a read-only filesystem (`readOnlyRootFilesystem: true`).
+3. **Keep `/healthz` and `/ready` probes** — during a rollout, `/ready` immediately returns `503` so Kubernetes stops sending new traffic while active jobs finish cleanly in ~4 seconds.
+
+<K8sIsoDiagram
+  variant="probes"
+  eyebrow="Zero-Downtime Rollouts"
+  title="What happens during a Kubernetes rolling restart (SIGTERM)"
+  caption="<strong>Why drains take 4 seconds, not 30:</strong> the draining pod flips <code>/ready</code> to <code>503</code>, stops claiming new work, hands active renewed leases safely to surviving pods, and exits cleanly."
+/>
+
+Save this single file as `bunqueue-k8s.yaml` (it includes the `Service`, hardened 4-replica `Deployment`, and `PodDisruptionBudget`):
+
+```yaml
+# bunqueue-k8s.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: bunqueue
+  namespace: bunqueue
+  labels:
+    app.kubernetes.io/name: bunqueue
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: bunqueue
+  ports:
+    - { name: tcp, port: 6789, targetPort: tcp }
+    - { name: http, port: 6790, targetPort: http }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bunqueue
+  namespace: bunqueue
+  labels:
+    app.kubernetes.io/name: bunqueue
+spec:
+  replicas: 4
+  strategy:
+    # Recreate prevents old and new binaries mixing during schema upgrades.
+    # For same-version config edits, RollingUpdate (maxUnavailable: 0) works too.
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: bunqueue
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: bunqueue
+      annotations:
+        prometheus.io/scrape: 'true'
+        prometheus.io/port: '6790'
+        prometheus.io/path: '/prometheus'
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 45
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: bunqueue
+      initContainers:
+        # Wait until PostgreSQL accepts connections before starting bunqueue
+        - name: wait-for-postgres
+          image: postgres:19.0-alpine
+          command:
+            - /bin/sh
+            - -ec
+            - until pg_isready -d "$BUNQUEUE_POSTGRES_URL"; do sleep 1; done
+          env:
+            - name: BUNQUEUE_POSTGRES_URL
+              valueFrom:
+                secretKeyRef: { name: bunqueue-secrets, key: postgres-url }
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 70
+            runAsGroup: 70
+            capabilities: { drop: ['ALL'] }
+      containers:
+        - name: bunqueue
+          image: ghcr.io/egeominotti/bunqueue:2.9.25
+          ports:
+            - { name: tcp, containerPort: 6789 }
+            - { name: http, containerPort: 6790 }
+          env:
+            - { name: DATA_PATH, value: '' }
+            - { name: BUNQUEUE_STORAGE_DRIVER, value: postgres }
+            - name: BUNQUEUE_POSTGRES_URL
+              valueFrom:
+                secretKeyRef: { name: bunqueue-secrets, key: postgres-url }
+            - { name: BUNQUEUE_POSTGRES_NAMESPACE, value: production }
+            - { name: BUNQUEUE_POSTGRES_POOL_SIZE, value: '4' }
+            - { name: SHUTDOWN_TIMEOUT_MS, value: '30000' }
+            - { name: LOG_FORMAT, value: json }
+            - name: AUTH_TOKENS
+              valueFrom:
+                secretKeyRef: { name: bunqueue-secrets, key: auth-tokens }
+          startupProbe:
+            httpGet: { path: /healthz, port: http }
+            failureThreshold: 30
+            periodSeconds: 2
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            failureThreshold: 3
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: { path: /ready, port: http }
+            failureThreshold: 3
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: '1', memory: 512Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1001
+            runAsGroup: 1001
+            capabilities: { drop: ['ALL'] }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: bunqueue
+  namespace: bunqueue
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: bunqueue
+```
+
+Apply it:
+
+```bash
+kubectl apply -f bunqueue-k8s.yaml
+```
+
+---
+
+## Step 4: Connect your app and workers
+
+Point your clients to the cluster DNS name `bunqueue.bunqueue.svc.cluster.local` on port **`6789`** with your `BQ_TOKEN` secret. Always call `worker.close()` on `SIGTERM` so your worker pods finish their current job before Kubernetes stops them.
+
+<Tabs>
+  <TabItem label="TypeScript (bunqueue-client)">
+```ts
+import { Queue, Worker } from 'bunqueue-client';
+
+const connection = {
+  host: process.env.BUNQUEUE_HOST ?? 'bunqueue.bunqueue.svc.cluster.local',
+  port: Number(process.env.BUNQUEUE_PORT ?? 6789),
+  token: process.env.BQ_TOKEN,
+  poolSize: 4, // spreads TCP connections across all 4 broker pods
+};
+
+export const queue = new Queue('orders', { connection });
+
+export const worker = new Worker(
+  'orders',
+  async (job) => {
+    return { processed: job.id };
+  },
+  { connection, concurrency: 16 }
+);
+
+for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+  process.on(signal, async () => {
+    await worker.close();
+    await queue.close();
+    process.exit(0);
+  });
+}
+```
+  </TabItem>
+  <TabItem label="Python">
+```python
+import os, signal
+from bunqueue import Worker
+
+worker = Worker(
+    "orders",
+    lambda job: {"processed": job.id},
+    host=os.getenv("BUNQUEUE_HOST", "bunqueue.bunqueue.svc.cluster.local"),
+    port=int(os.getenv("BUNQUEUE_PORT", "6789")),
+    token=os.environ["BQ_TOKEN"],
+    concurrency=16,
+    autorun=False,
+)
+
+for sig in (signal.SIGTERM, signal.SIGINT):
+    signal.signal(sig, lambda *_: worker.close())
+
+worker.run()
+```
+  </TabItem>
+  <TabItem label="Go">
+```go
+worker := bunqueue.NewWorker(
+    "orders",
+    func(job *bunqueue.Job) (any, error) {
+        return map[string]any{"processed": job.ID()}, nil
+    },
+    bunqueue.WorkerOptions{
+        Host:               "bunqueue.bunqueue.svc.cluster.local",
+        Port:               6789,
+        Token:              os.Getenv("BQ_TOKEN"),
+        Concurrency:        16,
+        HeartbeatIntervalS: 10,
+    },
+)
+worker.Run()
+```
+  </TabItem>
+  <TabItem label="Rust">
+```rust
+use bunqueue_client::{ConnectionOptions, Value, Worker, WorkerOptions};
+
+let worker = Worker::new(
+    "orders",
+    |job| Ok(Value::from(job.id())),
+    WorkerOptions {
+        connection: ConnectionOptions {
+            host: "bunqueue.bunqueue.svc.cluster.local".into(),
+            port: 6789,
+            token: std::env::var("BQ_TOKEN").ok(),
+            ..Default::default()
+        },
+        concurrency: 16,
+        ..Default::default()
+    },
+);
+worker.run()?;
+```
+  </TabItem>
+</Tabs>
+
+---
+
+## Step 5: Verify everything is healthy
+
+Run these four checks right after `kubectl apply`:
+
+```bash
+# 1. Confirm all 4 broker pods are Running and Ready
+kubectl -n bunqueue rollout status deployment/bunqueue --timeout=120s
+kubectl -n bunqueue get pods -o wide
+
+# 2. Forward ports locally and check liveness + readiness
+kubectl -n bunqueue port-forward svc/bunqueue 6789:6789 6790:6790 &
+curl -fsS http://127.0.0.1:6790/healthz
+curl -fsS http://127.0.0.1:6790/ready
+
+# 3. Run automated broker diagnostics (add --pg "$BUNQUEUE_POSTGRES_URL" to check PostgreSQL directly)
+bunqueue doctor --deep --host 127.0.0.1 --port 6789 --token "$AUTH_TOKEN"
+
+# 4. Watch live queues, workers, and DLQ from your terminal
+bunqueue top --host 127.0.0.1 --port 6789 --token "$AUTH_TOKEN"
+```
+
+---
+
+## Step 6: What happens when things break?
+
+You do not need custom operator scripts to recover from pod crashes or database restarts — bunqueue handles both automatically inside PostgreSQL.
+
+<K8sIsoDiagram
+  variant="failover"
+  eyebrow="Automatic Failover"
+  title="Pod crashes and PostgreSQL restarts recover automatically"
+  caption="<strong>Zero manual intervention:</strong> session fencing stops dead pods from writing stale data, while a 5-second connect timeout brings <code>/ready</code> back to <code>200 OK</code> in 5-6 seconds after a DB restart."
+/>
+
+### Real numbers from live chaos testing
+
+Measured on a live 4-broker `k3s v1.37.2` + `PostgreSQL 19.0` cluster (`512 MiB` memory limit per pod) across 8 minutes of rolling restarts, `SIGKILL` kills, node power-offs, and database restarts ([read the full v2.9.25 Chaos Report](/blog/bunqueue-v2-9-25/)):
+
+| Scenario | What happens | Measured result |
+| --- | --- | --- |
+| **8 minutes of sustained chaos** | Kills, drains, large payloads, DB restarts | **`143,820 / 143,820`** jobs settled, **`0`** lost, **`0`** duplicates |
+| **Rolling deploy (`SIGTERM`)** | Pod drains owned leases, hands active ones to siblings | **`4 s`** pod drain · **`8 s`** full `Recreate` rollout |
+| **PostgreSQL restarts** | Pods return `/ready 503`, retry rapidly, auto-heal | **`5-6 s`** back to `4/4 Ready 200 OK` |
+| **Heavy backlog memory usage** | Bounded snapshot cache (`maxCompletedPayloadBytes`) | **`171-183 MiB`** steady RSS inside `512 MiB` limit |
+| **Database scan efficiency** | `Schema v22` partial FIFO ready index | **`303k`** heap fetches (down **99.9%** from `326M`) |
+
+### Simple scaling and upgrade rules
+
+- **Need more broker throughput?** Run `kubectl -n bunqueue scale deployment/bunqueue --replicas=6` (just check `replicas × 5` fits your PostgreSQL `max_connections`).
+- **Need autoscaled workers?** Point [KEDA](https://keda.sh/) or a Kubernetes `HPA` at `bunqueue_queue_jobs_waiting{queue="orders"}` (or cluster-wide `bunqueue_jobs_waiting`) scraped from `/prometheus` on port `6790`.
+- **Upgrading bunqueue versions?** Keep `strategy: { type: Recreate }` whenever a release bumps `POSTGRES_SCHEMA_VERSION` so old and new binaries never mix. For config-only edits on the same image version, `RollingUpdate` (`maxUnavailable: 0`) rolls with zero downtime.
+
+---
+
+## Optional production add-ons
+
+Pick only what your cluster needs:
+
+<Tabs>
+  <TabItem label="Native TLS">
+Mount your cert-manager TLS secret read-only and point bunqueue at the PEM certificate and key files. Send `SIGHUP` after rotation to reload certificates without dropping TCP connections ([Native TLS Guide](/guide/tls/)).
+
+```yaml
+# Add inside Deployment spec.template.spec
+volumes:
+  - name: tls
+    secret: { secretName: bunqueue-tls, defaultMode: 0400 }
+containers:
+  - name: bunqueue
+    env:
+      - { name: TLS_CERT_FILE, value: /etc/bunqueue/tls/tls.crt }
+      - { name: TLS_KEY_FILE, value: /etc/bunqueue/tls/tls.key }
+    volumeMounts:
+      - { name: tls, mountPath: /etc/bunqueue/tls, readOnly: true }
+```
+  </TabItem>
+  <TabItem label="NetworkPolicy">
+Restrict port `6789` to labeled app/worker namespaces (`kubectl label ns app bunqueue-access=true`) and port `6790` to your `monitoring` namespace.
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: bunqueue-broker
+  namespace: bunqueue
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: bunqueue }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{ namespaceSelector: { matchLabels: { bunqueue-access: 'true' } } }]
+      ports: [{ protocol: TCP, port: 6789 }]
+    - from: [{ namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: monitoring } } }]
+      ports: [{ protocol: TCP, port: 6790 }]
+  egress:
+    - to: [{ namespaceSelector: {}, podSelector: { matchLabels: { k8s-app: kube-dns } } }]
+      ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]
+    - ports: [{ protocol: TCP, port: 5432 }]
+```
+  </TabItem>
+  <TabItem label="Prometheus">
+Scrape `/prometheus` on port `6790` with `kube-prometheus-stack` ([Monitoring & Alerts Guide](/guide/monitoring/)).
+
+```yaml
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: bunqueue
+  namespace: bunqueue
+spec:
+  selector:
+    matchLabels: { app.kubernetes.io/name: bunqueue }
+  endpoints:
+    - port: http
+      path: /prometheus
+      interval: 15s
+```
+  </TabItem>
+  <TabItem label="Multi-Pod Workflows">
+Running durable sagas with `bunqueue/workflow`? Point every pod's `Engine` at the exact same PostgreSQL 17-19 database. Pods share token-fenced execution leases, durable `.sleep()` timers, and automatic orphan recovery with zero leader election.
+
+See [Workflow Durability & Multi-Pod PostgreSQL](/guide/workflow/durability/).
+  </TabItem>
+</Tabs>
+
+---
+
+## Where to go next
+
+- [Deployment Guide](/guide/deployment/) — compare Embedded SQLite, Docker Compose, systemd, and Kubernetes.
+- [SQLite & PostgreSQL Storage](/guide/databases/) — tune pools, timeouts, and backups.
+- [Production Readiness Checklist](/guide/production/) — final pre-launch checks.
+- [v2.9.25 Chaos Report](/blog/bunqueue-v2-9-25/) — detailed telemetry from the live 4-broker k3s + PostgreSQL 19 test campaign.

@@ -8,11 +8,20 @@ head:
       content: https://bunqueue.dev/og/faq.png
 ---
 
+import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
+
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">reference · faq</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Asked, <em>answered.</em></h1>
   <p class="bq-hero-sub">Short, direct answers on storage, modes, performance, retries, scaling, workflows, and migration. Looking for an error message? Jump to <a href="/troubleshooting/">Troubleshooting</a>.</p>
 </div>
+
+<OpsIsoDiagram
+  variant="faq-decision"
+  eyebrow="Quick Mode Picker"
+  title="Pick Embedded, Single SQLite Server, or PostgreSQL HA in 10 seconds"
+  caption="<strong>Never locked in:</strong> start embedded in one Bun app, move to a standalone SQLite container, or scale onto PostgreSQL 17-19 in Kubernetes without rewriting your job handlers."
+/>
 
 ## Basics
 

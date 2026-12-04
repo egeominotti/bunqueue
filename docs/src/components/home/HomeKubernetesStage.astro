@@ -1,0 +1,232 @@
+---
+// Animated SVG Kubernetes multi-broker + PostgreSQL 17-19 live topology stage.
+const pods = [
+  { id: 1, name: 'bunqueue-a1', x: 24, cx: 107, rss: '174 MiB', rssW: 48, leases: '36' },
+  { id: 2, name: 'bunqueue-b2', x: 206, cx: 289, rss: '179 MiB', rssW: 50, leases: '38' },
+  { id: 3, name: 'bunqueue-c3', x: 388, cx: 471, rss: '171 MiB', rssW: 47, leases: '34' },
+  { id: 4, name: 'bunqueue-d4', x: 570, cx: 653, rss: '183 MiB', rssW: 51, leases: '35' },
+];
+---
+
+<div class="hm-k8s-canvas">
+  <svg
+    class="hm-k8s-svg"
+    viewBox="0 0 760 404"
+    role="img"
+    aria-labelledby="hm-k8s-svg-title"
+  >
+    <title id="hm-k8s-svg-title">
+      Interactive Kubernetes multi-broker bunqueue cluster topology backed by PostgreSQL 17-19
+    </title>
+
+    <defs>
+      <pattern id="hm-k8s-dots" width="20" height="20" patternUnits="userSpaceOnUse">
+        <circle cx="2" cy="2" r="1" fill="var(--hm-line-strong)" opacity="0.55" />
+      </pattern>
+      <filter id="hm-k8s-glow" x="-40%" y="-40%" width="180%" height="180%">
+        <feGaussianBlur stdDeviation="2.5" result="blur" />
+        <feMerge>
+          <feMergeNode in="blur" />
+          <feMergeNode in="SourceGraphic" />
+        </feMerge>
+      </filter>
+    </defs>
+
+    <!-- Subtle technical grid -->
+    <rect x="0" y="0" width="760" height="404" rx="12" fill="url(#hm-k8s-dots)" opacity="0.45" />
+
+    <!-- Layer 1: Clients & Kubernetes Service -->
+    <rect x="18" y="14" width="176" height="44" rx="10" fill="var(--hm-surface)" stroke="var(--hm-line-strong)" stroke-width="1.2" />
+    <text x="106" y="33" text-anchor="middle" fill="var(--hm-ink)" font-size="10.5" font-weight="700">Polyglot Clients</text>
+    <text x="106" y="48" text-anchor="middle" fill="var(--hm-muted)" font-size="8.8">Node · Bun · Py · Go · Rust</text>
+
+    <line x1="194" y1="36" x2="232" y2="36" class="hm-k8s-lane" />
+    <circle r="3.2" fill="var(--hm-accent)" filter="url(#hm-k8s-glow)">
+      <animateMotion dur="1.4s" repeatCount="indefinite" path="M 194 36 L 232 36" />
+    </circle>
+
+    <rect x="234" y="10" width="292" height="52" rx="12" fill="var(--hm-surface)" stroke="var(--hm-accent)" stroke-width="1.5" />
+    <circle cx="256" cy="36" r="10" fill="var(--hm-accent-soft)" stroke="var(--hm-accent)" stroke-width="1.2" />
+    <path d="M256 29 L262 33 L262 39 L256 43 L250 39 L250 33 Z" fill="none" stroke="var(--hm-accent)" stroke-width="1.25" />
+    <text x="275" y="32" fill="var(--hm-ink)" font-size="11.2" font-weight="720">Service · bunqueue (ClusterIP)</text>
+    <text x="275" y="48" fill="var(--hm-muted)" font-size="9.1">TCP :6789 (MessagePack) · HTTP :6790 · TLS</text>
+
+    <rect x="566" y="14" width="176" height="44" rx="10" fill="var(--hm-surface)" stroke="var(--hm-line-strong)" stroke-width="1.2" />
+    <text x="654" y="33" text-anchor="middle" fill="var(--hm-teal)" font-size="10.2" font-weight="700">Zero Redis Required</text>
+    <text x="654" y="48" text-anchor="middle" fill="var(--hm-muted)" font-size="8.8">Stateless Deployment · PDB</text>
+
+    <!-- Ingress fan-out paths from Service to 4 Pods -->
+    {pods.map((pod, idx) => {
+      const pathD = `M 380 62 C 380 88, ${pod.cx} 82, ${pod.cx} 122`;
+      return (
+        <g data-k8s-ingress={pod.id}>
+          <path d={pathD} class="hm-k8s-lane" data-k8s-ingress-lane={pod.id} />
+          <circle
+            r="3.4"
+            fill="var(--hm-teal)"
+            filter="url(#hm-k8s-glow)"
+            class="hm-k8s-packet"
+            data-k8s-ingress-pkt={pod.id}
+          >
+            <animateMotion
+              dur={`${1.65 + idx * 0.14}s`}
+              begin={`${idx * 0.28}s`}
+              repeatCount="indefinite"
+              path={pathD}
+            />
+          </circle>
+        </g>
+      );
+    })}
+
+    <!-- Layer 2: Deployment enclosure -->
+    <rect
+      x="14"
+      y="98"
+      width="732"
+      height="168"
+      rx="14"
+      fill="none"
+      stroke="var(--hm-line-strong)"
+      stroke-width="1.2"
+      stroke-dasharray="5 5"
+    />
+    <rect x="26" y="88" width="278" height="18" rx="6" fill="var(--hm-code-bg)" />
+    <text x="34" y="100.5" fill="var(--hm-muted)" font-size="9.2" font-weight="650">
+      Deployment · bunqueue · replicas: 4 · limit: 512 MiB
+    </text>
+
+    <!-- Lease handoff arc (Drain: pod 3 -> pod 2) -->
+    <path
+      d="M 471 122 C 471 102, 289 102, 289 122"
+      class="hm-k8s-handoff"
+      stroke="var(--hm-amber)"
+      data-k8s-handoff="drain"
+    />
+    <!-- Crash recovery arc (SIGKILL: pod 4 -> pod 2) -->
+    <path
+      d="M 653 122 C 653 98, 289 98, 289 122"
+      class="hm-k8s-handoff"
+      stroke="var(--hm-rose)"
+      data-k8s-handoff="sigkill"
+    />
+
+    <!-- 4 Stateless Broker Pod Cards -->
+    {pods.map((pod) => (
+      <g data-k8s-pod={pod.id}>
+        <rect
+          x={pod.x}
+          y="122"
+          width="166"
+          height="130"
+          rx="11"
+          fill="var(--hm-surface)"
+          stroke="var(--hm-teal)"
+          stroke-width="1.4"
+          class="hm-k8s-pod-box"
+          data-k8s-pod-box={pod.id}
+        />
+
+        <!-- Pod header & radar LED -->
+        <circle cx={pod.x + 16} cy="140" r="4" fill="var(--hm-teal)" class="hm-k8s-pod-ring" data-k8s-pod-ring={pod.id} />
+        <circle cx={pod.x + 16} cy="140" r="4" fill="var(--hm-teal)" data-k8s-pod-led={pod.id} />
+        <text x={pod.x + 26} y="143.5" fill="var(--hm-ink)" font-size="10.2" font-weight="700">{pod.name}</text>
+
+        <rect x={pod.x + 106} y="131" width="50" height="17" rx="8.5" fill="var(--hm-teal-soft)" data-k8s-badge-bg={pod.id} />
+        <text x={pod.x + 131} y="142.5" text-anchor="middle" fill="var(--hm-teal)" font-size="8.2" font-weight="720" data-k8s-badge-txt={pod.id}>
+          READY
+        </text>
+
+        <!-- Health & Readiness probes -->
+        <rect x={pod.x + 10} y="158" width="70" height="22" rx="6" fill="var(--hm-surface-2)" stroke="var(--hm-line)" stroke-width="1" />
+        <text x={pod.x + 45} y="172" text-anchor="middle" fill="var(--hm-teal)" font-size="8.4" font-weight="650" data-k8s-health={pod.id}>
+          /healthz 200
+        </text>
+        <rect x={pod.x + 86} y="158" width="70" height="22" rx="6" fill="var(--hm-surface-2)" stroke="var(--hm-line)" stroke-width="1" />
+        <text x={pod.x + 121} y="172" text-anchor="middle" fill="var(--hm-teal)" font-size="8.4" font-weight="650" data-k8s-ready={pod.id}>
+          /ready 200
+        </text>
+
+        <!-- RSS memory meter (capped at 512 MiB) -->
+        <text x={pod.x + 10} y="198" fill="var(--hm-muted)" font-size="8.2">RSS / 512 MiB</text>
+        <text x={pod.x + 156} y="198" text-anchor="end" fill="var(--hm-ink-2)" font-size="8.3" font-weight="650" data-k8s-rss-txt={pod.id}>
+          {pod.rss}
+        </text>
+        <rect x={pod.x + 10} y="204" width="146" height="6" rx="3" fill="var(--hm-surface-3)" />
+        <rect
+          x={pod.x + 10}
+          y="204"
+          width={pod.rssW}
+          height="6"
+          rx="3"
+          fill="var(--hm-teal)"
+          class="hm-k8s-rss-fill"
+          data-k8s-rss-bar={pod.id}
+        />
+
+        <!-- Active leases & session fencing -->
+        <line x1={pod.x + 10} y1="222" x2={pod.x + 156} y2="222" stroke="var(--hm-line)" stroke-width="1" />
+        <text x={pod.x + 10} y="239" fill="var(--hm-muted)" font-size="8.4" data-k8s-lease-lbl={pod.id}>
+          active leases
+        </text>
+        <text x={pod.x + 156} y="239" text-anchor="end" fill="var(--hm-ink)" font-size="9.2" font-weight="700" data-k8s-lease-val={pod.id}>
+          {pod.leases}
+        </text>
+      </g>
+    ))}
+
+    <!-- Bi-directional Pod <-> PostgreSQL lanes (SQL + LISTEN/NOTIFY) -->
+    {pods.map((pod, idx) => {
+      const downPath = `M ${pod.cx - 8} 252 L ${pod.cx - 8} 312`;
+      const upPath = `M ${pod.cx + 8} 312 L ${pod.cx + 8} 252`;
+      return (
+        <g data-k8s-db-links={pod.id}>
+          <path d={downPath} class="hm-k8s-lane" data-k8s-db-lane={pod.id} />
+          <path d={upPath} class="hm-k8s-lane is-notify" data-k8s-notify-lane={pod.id} />
+          <circle r="2.8" fill="var(--hm-teal)" class="hm-k8s-packet" data-k8s-db-pkt={pod.id}>
+            <animateMotion dur={`${1.45 + idx * 0.12}s`} begin={`${idx * 0.2}s`} repeatCount="indefinite" path={downPath} />
+          </circle>
+          <circle r="2.6" fill="var(--hm-indigo)" class="hm-k8s-packet" data-k8s-notify-pkt={pod.id}>
+            <animateMotion dur={`${1.9 + idx * 0.15}s`} begin={`${0.4 + idx * 0.25}s`} repeatCount="indefinite" path={upPath} />
+          </circle>
+        </g>
+      );
+    })}
+
+    <!-- Layer 3: Shared PostgreSQL 17-19 Durable Core -->
+    <rect
+      x="24"
+      y="312"
+      width="712"
+      height="78"
+      rx="13"
+      fill="var(--hm-surface)"
+      stroke="var(--hm-indigo)"
+      stroke-width="1.6"
+      data-k8s-pg-box
+    />
+    <circle cx="48" cy="340" r="6" fill="var(--hm-indigo)" class="hm-k8s-pg-ring" />
+    <circle cx="48" cy="340" r="5" fill="var(--hm-teal)" data-k8s-pg-led />
+    <text x="64" y="344" fill="var(--hm-ink)" font-size="12" font-weight="740">
+      PostgreSQL 17-19 · Shared Durable Core
+    </text>
+    <text x="720" y="344" text-anchor="end" fill="var(--hm-teal)" font-size="9.6" font-weight="700" data-k8s-pg-state>
+      ONLINE · Schema v22
+    </text>
+
+    <!-- PostgreSQL capability pills -->
+    <g font-size="8.7" font-weight="640">
+      <rect x="40" y="357" width="160" height="22" rx="6" fill="var(--hm-surface-2)" stroke="var(--hm-line)" />
+      <text x="120" y="371.5" text-anchor="middle" fill="var(--hm-ink-2)">Schema v22 FIFO Index</text>
+
+      <rect x="212" y="357" width="154" height="22" rx="6" fill="var(--hm-surface-2)" stroke="var(--hm-line)" />
+      <text x="289" y="371.5" text-anchor="middle" fill="var(--hm-indigo)">LISTEN / NOTIFY Journal</text>
+
+      <rect x="378" y="357" width="174" height="22" rx="6" fill="var(--hm-surface-2)" stroke="var(--hm-line)" />
+      <text x="465" y="371.5" text-anchor="middle" fill="var(--hm-teal)">Advisory Locks + Fencing</text>
+
+      <rect x="564" y="357" width="156" height="22" rx="6" fill="var(--hm-surface-2)" stroke="var(--hm-line)" />
+      <text x="642" y="371.5" text-anchor="middle" fill="var(--hm-ink-2)">SKIP LOCKED Claims</text>
+    </g>
+  </svg>
+</div>

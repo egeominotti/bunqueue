@@ -9,7 +9,7 @@ head:
 ---
 
 import TldrCard from '@components/diagrams/TldrCard.astro';
-import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
+import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">reference · troubleshooting</span>
@@ -44,16 +44,11 @@ import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 
 ## Diagnostic workflow
 
-<FlowDiagram
-  eyebrow="incident triage"
-  title="Step-by-step diagnosis"
-  caption="Narrow down whether the fault is transport, storage, worker liveness, or handler logic before changing config."
-  steps={[
-    { step: '01', title: 'Run doctor', sub: 'bunqueue doctor --deep', tag: 'CLI', tone: 'pink' },
-    { step: '02', title: 'Inspect live state', sub: 'bunqueue top or GET /health', tag: 'Live', tone: 'indigo' },
-    { step: '03', title: 'Check logs & DLQ', sub: 'LOG_FORMAT=json + getDlqAsync()', tag: 'Errors', tone: 'amber' },
-    { step: '04', title: 'Apply fix', sub: 'Fix config, retry DLQ, or scale', tag: 'Resolve', tone: 'emerald' },
-  ]}
+<OpsIsoDiagram
+  variant="troubleshooting-triage"
+  eyebrow="3-Step Fast Triage"
+  title="Run doctor first, watch live state in top, then inspect /ready and JSON logs"
+  caption="<strong>Isolate the fault in 10 seconds:</strong> confirm transport, auth, and storage with <code>bunqueue doctor --deep</code>, spot stalled workers or DLQ spikes in <code>bunqueue top</code>, then check structured logs."
 />
 
 ## Setup and embedded mode

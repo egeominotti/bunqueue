@@ -14,6 +14,7 @@ head:
 
 import TldrCard from '@components/diagrams/TldrCard.astro';
 import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 import StateDiagram from '@components/diagrams/StateDiagram.astro';
 
 <div class="bq-wrap bq-hero">
@@ -38,32 +39,10 @@ Take a normal 10-turn agent loop running inside `generateText`. It works right u
 
 At that moment you have paid for seven model calls, and external systems have already changed: a database was provisioned, a customer was created, a card was charged. Because the transcript lived in process memory, the restarted loop starts over at turn 1, pays for those tokens twice, and calls the same tools again.
 
-<FlowDiagram
-  eyebrow="Crash Replay"
-  title="Ten-turn agent killed at turn 7"
-  caption="Journaling each turn before moving on separates process lifetime from agent progress: turns 1-6 stay on disk and only the interrupted turn replays."
-  steps={[
-    { step: '1-6', title: 'Turns 1-6 journaled', sub: 'Messages & tool intents persisted as turn:0 .. turn:5', tag: 'saved', tone: 'emerald' },
-    { step: '7', title: 'SIGKILL mid-turn', sub: 'Pod evicted before turn 7 commits', tag: 'crash', tone: 'rose' },
-    { step: 'rec', title: 'Recover & resume', sub: 'SQLite recover() or PG RecoverySweeper reclaims run', tag: 'durable', tone: 'indigo' },
-    { step: '7-10', title: 'Continue from turn 7', sub: 'Transcript rebuilt from journal; turns 1-6 skipped', tag: 'paid once', tone: 'pink' },
-  ]}
-  branchesTitle="In-memory loop vs. journaled workflow"
-  branches={[
-    {
-      condition: 'Plain in-memory loop',
-      target: 'Restarts from turn 1',
-      sub: 'Loses all 6 completed turns, pays for 17 total LLM calls, and repeats side effects.',
-      tone: 'rose',
-    },
-    {
-      condition: 'bunqueue/workflow',
-      target: 'Resumes at turn 7',
-      sub: 'Skips memoised turns 1-6 and deduplicates turn 7 external calls via ctx.idempotencyKey.',
-      tone: 'emerald',
-    },
-  ]}
-/>
+<DocIsoDiagram id="guide/workflow/ai-agents" />
+
+- **Plain in-memory loop:** restarts from turn 1, loses all 6 completed turns, pays for 17 total LLM calls, and repeats side effects.
+- **`bunqueue/workflow`:** skips memoised turns 1–6, resumes at turn 7, and deduplicates turn 7 external calls via `ctx.idempotencyKey`.
 
 Three separate problems break plain agent loops:
 

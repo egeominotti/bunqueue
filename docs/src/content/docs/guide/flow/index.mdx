@@ -15,7 +15,7 @@ head:
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 import GuideEpisode from '@components/academy/GuideEpisode.astro';
 import TldrCard from '@components/diagrams/TldrCard.astro';
-import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
 
 <div class="bq-wrap bq-hero">
@@ -32,32 +32,10 @@ import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
 
 <GuideEpisode number={6} />
 
-<ArchDiagram
-  eyebrow="Graph Shapes"
-  title="Four dependency patterns in FlowProducer"
-  zones={[
-    {
-      label: 'Bottom-Up',
-      sub: 'Children run first',
-      tone: 'pink',
-      nodes: [
-        { title: 'flow.add()', badge: 'BullMQ v5', sub: 'Nested tree: leaves run first, parent starts after all children complete and reads getChildrenValues()', highlight: true, tone: 'pink' },
-        { title: 'flow.addBulkThen()', badge: 'fan-in', sub: '[A, B, C] run in parallel, then final merge job runs with __flowParentIds' },
-      ],
-    },
-    {
-      label: 'Top-Down & Linear',
-      sub: 'Predecessor runs first',
-      tone: 'indigo',
-      nodes: [
-        { title: 'flow.addChain()', badge: 'linear', sub: 'A -> B -> C strictly in order; each step reads prior result via __flowParentId', highlight: true, tone: 'indigo' },
-        { title: 'flow.addTree()', badge: 'root -> leaves', sub: 'Parent completes before unlocking nested branches and leaves (TypeScript)' },
-      ],
-    },
-  ]}
-  connectors={['same atomic PUSHF']}
-  caption="Need saga rollbacks, branching code, or human approval pauses instead of static job graphs? Use the Workflow Engine."
-/>
+<DocIsoDiagram id="guide/flow" />
+
+- **Bottom-up (`flow.add()`, `flow.addBulkThen()`):** leaves run in parallel first, then the parent starts with `getChildrenValues()` or `__flowParentIds`.
+- **Linear & top-down (`flow.addChain()`, `flow.addTree()`):** run `A -> B -> C` strictly in order or execute the root before unlocking nested branches. Need Saga rollbacks or human approvals? Use the [Workflow Engine](/guide/workflow/).
 
 ## Quick Start
 

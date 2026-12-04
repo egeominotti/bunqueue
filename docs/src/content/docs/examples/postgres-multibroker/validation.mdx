@@ -9,12 +9,15 @@ head:
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">examples · engineering report · 2026-08-30</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Tested end to end. <em>Nothing left running.</em></h1>
   <p class="bq-hero-sub">Recorded functional validation for the executable PostgreSQL multi-broker suite, including scenario timings, failure-path timeout checks, cleanup proof, and scope boundaries.</p>
 </div>
+
+<DocIsoDiagram id="examples/postgres-multibroker/validation" />
 
 ## Verdict
 

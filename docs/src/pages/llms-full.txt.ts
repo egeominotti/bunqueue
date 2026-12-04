@@ -70,6 +70,8 @@ const ORDER = [
   'academy',
   'guide/server',
   'guide/deployment',
+  'guide/kubernetes',
+  'k8s-simulator',
   'guide/production',
   'guide/databases',
   'guide/configuration',

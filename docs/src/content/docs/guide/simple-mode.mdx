@@ -10,7 +10,7 @@ head:
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 import TldrCard from '@components/diagrams/TldrCard.astro';
-import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · simple mode</span>
@@ -27,24 +27,9 @@ import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
   ]}
 />
 
-<FlowDiagram
-  eyebrow="execution pipeline"
-  title="How Simple Mode processes each job"
-  caption="Every subsystem is optional. Jobs pass through enabled layers in order before reaching your handler."
-  steps={[
-    { step: '01', title: 'Circuit Breaker', sub: 'Pauses worker after consecutive failures', tone: 'rose' },
-    { step: '02', title: 'TTL Check', sub: 'Drops jobs older than perName or defaultTtl', tone: 'amber' },
-    { step: '03', title: 'Cancel Signal', sub: 'Attaches AbortSignal / CancelSignal', tone: 'indigo' },
-    { step: '04', title: 'Retry Wrapper', sub: 'In-process backoff + retryIf predicate', tone: 'pink' },
-    { step: '05', title: 'Middleware', sub: 'Onion-style app.use(job, next)', tone: 'neutral' },
-    { step: '06', title: 'Processor', sub: 'Single handler, route, or batch', tone: 'emerald' },
-  ]}
-  branches={[
-    { condition: 'Circuit open', target: 'Worker pauses', sub: 'Auto-probes after resetTimeout', tone: 'rose' },
-    { condition: 'TTL expired', target: 'Fails as ttl_expired', sub: 'Skipped before handler runs', tone: 'amber' },
-    { condition: 'Retries exhausted', target: 'Dead Letter Queue', sub: 'Counts as 1 circuit-breaker failure', tone: 'indigo' },
-  ]}
-/>
+<DocIsoDiagram id="guide/simple-mode" />
+
+**Execution order when enabled:** Circuit Breaker (pauses worker after consecutive failures) → TTL Check (drops expired jobs as `ttl_expired`) → Cancel Signal (`AbortSignal`) → In-process Retry Wrapper → Onion Middleware (`app.use`) → Processor (`processor`, `routes`, or `batch`).
 
 ## Quick setup and named routes
 

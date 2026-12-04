@@ -1,0 +1,80 @@
+---
+import '../../styles/docs-diagrams.css';
+import '../../styles/k8s-iso.css';
+import IsoOpsRuntime from './IsoOpsRuntime.astro';
+import IsoOpsConfigSecurity from './IsoOpsConfigSecurity.astro';
+import IsoOpsObservability from './IsoOpsObservability.astro';
+import IsoOpsResilience from './IsoOpsResilience.astro';
+
+export type OpsIsoVariant =
+  | 'server-ports'
+  | 'deploy-spectrum'
+  | 'prod-durability'
+  | 'storage-compare'
+  | 'config-precedence'
+  | 'env-groups'
+  | 'security-boundaries'
+  | 'tls-reload'
+  | 'top-tui'
+  | 'web-dashboard'
+  | 'monitoring-stack'
+  | 'webhooks-flow'
+  | 's3-backup'
+  | 'iot-edge'
+  | 'troubleshooting-triage'
+  | 'faq-decision';
+
+interface Props {
+  variant: OpsIsoVariant;
+  eyebrow: string;
+  title: string;
+  caption: string;
+}
+
+const { variant, eyebrow, title, caption } = Astro.props;
+
+const isRuntime = (
+  v: OpsIsoVariant
+): v is 'server-ports' | 'deploy-spectrum' | 'prod-durability' | 'storage-compare' =>
+  v === 'server-ports' ||
+  v === 'deploy-spectrum' ||
+  v === 'prod-durability' ||
+  v === 'storage-compare';
+
+const isConfigSec = (
+  v: OpsIsoVariant
+): v is 'config-precedence' | 'env-groups' | 'security-boundaries' | 'tls-reload' =>
+  v === 'config-precedence' ||
+  v === 'env-groups' ||
+  v === 'security-boundaries' ||
+  v === 'tls-reload';
+
+const isObs = (
+  v: OpsIsoVariant
+): v is 'top-tui' | 'web-dashboard' | 'monitoring-stack' | 'webhooks-flow' =>
+  v === 'top-tui' || v === 'web-dashboard' || v === 'monitoring-stack' || v === 'webhooks-flow';
+
+const isResilience = (
+  v: OpsIsoVariant
+): v is 's3-backup' | 'iot-edge' | 'troubleshooting-triage' | 'faq-decision' =>
+  v === 's3-backup' ||
+  v === 'iot-edge' ||
+  v === 'troubleshooting-triage' ||
+  v === 'faq-decision';
+---
+
+<figure class="bqd not-content k8s-iso">
+  <div class="k8s-iso-head">
+    <span class="k8s-iso-eyebrow">{eyebrow}</span>
+    <p class="k8s-iso-title">{title}</p>
+  </div>
+
+  <div class="k8s-iso-body">
+    {isRuntime(variant) && <IsoOpsRuntime variant={variant} title={title} />}
+    {isConfigSec(variant) && <IsoOpsConfigSecurity variant={variant} title={title} />}
+    {isObs(variant) && <IsoOpsObservability variant={variant} title={title} />}
+    {isResilience(variant) && <IsoOpsResilience variant={variant} title={title} />}
+  </div>
+
+  <figcaption class="k8s-iso-caption" set:html={caption} />
+</figure>

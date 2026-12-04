@@ -13,6 +13,7 @@ head:
 ---
 
 import apiVersions from '../../data/apiVersions.json';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 export const { versions, current } = apiVersions;
 
@@ -21,6 +22,8 @@ export const { versions, current } = apiVersions;
   <h1 class="bq-hero-h1 bq-bench-h1">Every export, <em>per version.</em></h1>
   <p class="bq-hero-sub">Generated from the source of each release, so the page you open documents the surface that release actually shipped, not the one on main today.</p>
 </div>
+
+<DocIsoDiagram id="reference" />
 
 ## Pick your version
 

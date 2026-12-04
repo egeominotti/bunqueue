@@ -189,4 +189,29 @@ describe('toAgentMarkdown', () => {
     // Literal JSX inside a fenced code block stays intact.
     expect(md).toContain('```mdx\n<StateDiagram title="Literal code example" nodes={[]} />\n```');
   });
+
+  test('renders K8sIsoDiagram, OpsIsoDiagram, and DocIsoDiagram with stripped HTML and decoded entities', () => {
+    const mdx = [
+      '<K8sIsoDiagram variant="cluster" eyebrow="HA" title="Stateless pods" caption="<strong>Zero Redis:</strong> uses <code>PostgreSQL 19</code>." />',
+      '',
+      '<OpsIsoDiagram variant="server-ports" eyebrow="Server" title="Two ports" caption="<strong>TCP</strong> <code>:6789</code> &amp; HTTP <code>:6790</code>." />',
+      '',
+      '<DocIsoDiagram id="guide/queue/deduplication" />',
+      '',
+      '<DocIsoDiagram id="api/types" />',
+    ].join('\n');
+
+    const md = toAgentMarkdown(mdx, { site: 'https://bunqueue.dev' });
+
+    expect(md).toContain(
+      '*[Interactive k8s iso diagram: Stateless pods - Zero Redis: uses PostgreSQL 19 - open the HTML page to view it.]*'
+    );
+    expect(md).toContain(
+      '*[Interactive ops iso diagram: Two ports - TCP :6789 & HTTP :6790 - open the HTML page to view it.]*'
+    );
+    expect(md).toContain('{ id, ttl }');
+    expect(md).toContain('Queue<Data, Result>');
+    expect(md).not.toMatch(/<(?:strong|code|K8sIsoDiagram|OpsIsoDiagram|DocIsoDiagram)\b/);
+    expect(md).not.toMatch(/&(?:amp|lt|gt|#123|#125);/);
+  });
 });

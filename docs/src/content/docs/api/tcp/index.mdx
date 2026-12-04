@@ -8,7 +8,7 @@ head:
       content: https://bunqueue.dev/og/api/tcp.png
 ---
 
-import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">api reference · tcp</span>
@@ -20,38 +20,7 @@ import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
 
 Every request and response is wrapped in a length-prefixed binary frame (max frame size **64 MB**; oversized frames terminate the connection):
 
-<ArchDiagram
-  eyebrow="Wire frame"
-  title="TCP MessagePack Frame Pipeline"
-  caption="Every socket read parses a 4-byte big-endian unsigned length header, decodes the MessagePack object, and routes concurrent pipelined responses via reqId."
-  connectors={['N bytes', 'dispatch / match']}
-  zones={[
-    {
-      label: 'Header',
-      sub: '4 bytes fixed',
-      tone: 'indigo',
-      nodes: [
-        { title: 'uint32 BE length', sub: 'Payload byte count (max 64 MB)', badge: '4 B', tone: 'indigo' },
-      ],
-    },
-    {
-      label: 'Body',
-      sub: 'Binary payload',
-      tone: 'pink',
-      nodes: [
-        { title: 'MessagePack object', sub: '{ "cmd", ..., "reqId"? }', badge: 'N B', highlight: true, tone: 'pink' },
-      ],
-    },
-    {
-      label: 'Correlation',
-      sub: 'Up to 50 in-flight',
-      tone: 'emerald',
-      nodes: [
-        { title: 'reqId echo', sub: 'Matches out-of-order pipelined replies', badge: 'async', tone: 'emerald' },
-      ],
-    },
-  ]}
-/>
+<DocIsoDiagram id="api/tcp" />
 
 ### Encoding Example
 

@@ -13,7 +13,8 @@ head:
 ---
 
 import { Aside } from '@astrojs/starlight/components';
-import DashboardArchitecture from '../../../components/DashboardArchitecture.astro';
+import TldrCard from '@components/diagrams/TldrCard.astro';
+import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 import VideoPlayer from '../../../components/VideoPlayer.astro';
 
 <div class="bq-wrap bq-hero">
@@ -21,6 +22,14 @@ import VideoPlayer from '../../../components/VideoPlayer.astro';
   <h1 class="bq-hero-h1 bq-bench-h1">Operate your queue, <em>not just watch it.</em></h1>
   <p class="bq-hero-sub">An open-source, MIT-licensed browser console for bunqueue covering live health, jobs, DLQ, cron, workers, workflows, and server control.</p>
 </div>
+
+<TldrCard
+  items={[
+    'Run bunx bunqueue-dashboard to launch the browser console (:8080) and local control agent (:6800) in one command.',
+    'Set BUNQUEUE_MANAGED=0 and BUNQUEUE_URL to monitor externally supervised Docker, systemd, or Kubernetes brokers.',
+    'Destructive operations lacking atomic server preconditions stay disabled by design so operators cannot corrupt active flows.',
+  ]}
+/>
 
 Need zero-setup SSH triage, instant DLQ error clustering, or CI snapshots instead? Use the built-in [`bunqueue top` terminal UI](/guide/top/); choose the Web Dashboard when a team wants a shared browser console.
 
@@ -74,7 +83,12 @@ With `BUNQUEUE_MANAGED=0`, HTTP-backed pages work remotely while agent-backed to
 
 ## How it connects
 
-<DashboardArchitecture />
+<OpsIsoDiagram
+  variant="web-dashboard"
+  eyebrow="Browser Console Architecture"
+  title="Browser UI proxies REST + SSE to bunqueue while an optional agent handles local controls"
+  caption="<strong>Two simple modes:</strong> run <code>bunx bunqueue-dashboard</code> locally with the control agent, or set <code>BUNQUEUE_MANAGED=0</code> to inspect remote Docker and Kubernetes brokers over HTTP/TLS."
+/>
 
 - **HTTP API (`:6790`):** Drives polling, live SSE streams, and validated REST mutations.
 - **Control Agent (`:6800`):** Runs local process lifecycle, Queue SDK controls, FlowProducer, Workflow Engine, read-only SQLite queries, and S3 backups using the published bunqueue client (with [native TLS](/guide/tls/) support).

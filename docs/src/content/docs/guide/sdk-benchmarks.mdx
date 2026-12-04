@@ -11,6 +11,7 @@ head:
 import { Aside } from '@astrojs/starlight/components';
 import TldrCard from '@components/diagrams/TldrCard.astro';
 import MetricBars from '@components/diagrams/MetricBars.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">benchmarks · polyglot sdks</span>
@@ -30,6 +31,8 @@ import MetricBars from '@components/diagrams/MetricBars.astro';
     'Every sample ran natively on Apple M1 Max (no Docker) with exact server-side job-count verification across 20,000 produced and 5,000 drained jobs per run (5 fresh runs per SDK).',
   ]}
 />
+
+<DocIsoDiagram id="guide/sdk-benchmarks" />
 
 ## Producer throughput (all 4 SDKs)
 

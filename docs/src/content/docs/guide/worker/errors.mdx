@@ -13,7 +13,7 @@ head:
 ---
 
 import TldrCard from '@components/diagrams/TldrCard.astro';
-import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · worker</span>
@@ -27,24 +27,15 @@ import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 - **Broker-authoritative events:** `completed` and `failed` fire only after the broker confirms that exact lease generation; always attach `worker.on('error', ...)` for infrastructure errors.
 </TldrCard>
 
-<FlowDiagram
-  eyebrow="Settlement Routing"
-  title="How a processor outcome maps to broker state"
-  steps={[
-    { step: '01', title: 'Processor Runs', tag: 'active', sub: 'Executes handler under an active broker lease token', tone: 'indigo' },
-    { step: '02', title: 'Inspect Outcome', tag: 'return / throw', sub: 'Worker classifies return value or thrown error type', tone: 'pink' },
-    { step: '03', title: 'Broker Transition', tag: 'authoritative', sub: 'Commits terminal or next-attempt state for this lease generation', tone: 'neutral' },
-  ]}
-  branchesTitle="Outcomes"
-  branches={[
-    { condition: 'Return value', target: 'completed', sub: 'Stores returnvalue and emits completed', tone: 'emerald' },
-    { condition: 'DelayedError', target: 'delayed', sub: 'Postpones by base backoff; no attempt burned, no failed event', tone: 'indigo' },
-    { condition: 'RateLimitError', target: 'waiting + cooldown', sub: 'Pairs with worker.rateLimitGroup(); suppresses FAIL handling', tone: 'amber' },
-    { condition: 'UnrecoverableError', target: 'failed / DLQ', sub: 'Skips all remaining attempts immediately and emits failed', tone: 'rose' },
-    { condition: 'Any other Error', target: 'retry or DLQ', sub: 'Schedules backoff retry while attempts remain, else moves to DLQ', tone: 'rose' },
-  ]}
-  caption="If a broker processing timeout already settled the lease while the processor was running, the late outcome is ignored cleanly with no duplicate events."
-/>
+<DocIsoDiagram id="guide/worker/errors" />
+
+| Processor outcome | Next broker state | Plain-English behavior |
+| --- | --- | --- |
+| **Return value** | `completed` | Stores `returnvalue` and emits `completed`. |
+| **`DelayedError`** | `delayed` | Postpones by base backoff; burns no attempt and emits no `failed` event. |
+| **`RateLimitError`** | `waiting` + cooldown | Pairs with `worker.rateLimitGroup()`; suppresses `FAIL` handling. |
+| **`UnrecoverableError`** | `failed` / DLQ | Skips remaining retries immediately and emits `failed`. |
+| **Any other `Error`** | Retry or DLQ | Schedules backoff retry while attempts remain, else moves to DLQ. |
 
 ## Retries and Backoff Strategies
 

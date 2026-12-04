@@ -8,7 +8,7 @@ head:
       content: https://bunqueue.dev/og/architecture/application-layer.png
 ---
 
-import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 
 <div class="bq-wrap bq-hero">
@@ -32,40 +32,7 @@ At startup, the broker selects either `QueueManager` (memory/SQLite, detailed be
 
 ## `QueueManager` Orchestration
 
-<ArchDiagram
-  eyebrow="Orchestrator"
-  title="QueueManager Internal Components"
-  caption="Synchronous shard operations hold RWLock critical sections without await, coordinating global indexes, managers, and background loops."
-  direction="column"
-  zones={[
-    {
-      label: 'Shared & Sharded State',
-      tone: 'pink',
-      nodes: [
-        { title: 'shards[N] + shardLocks[N]', sub: 'CPU-scaled priority & group queues', highlight: true, tone: 'pink' },
-        { title: 'processingShards[N]', sub: 'Active leases + processingLocks[N]', tone: 'pink' },
-        { title: 'Global Indexes & Caches', sub: 'jobIndex, completedJobs (50k), jobResults (10k), customIdMap (50k)', tone: 'neutral' },
-      ],
-    },
-    {
-      label: 'Operations & Domain Managers',
-      tone: 'indigo',
-      nodes: [
-        { title: 'Hot Operations', sub: 'push(), pull(), ack(), query()', tone: 'indigo' },
-        { title: 'State Managers', sub: 'DLQ, Events, Workers, Webhooks, Stats, Logs', tone: 'indigo' },
-      ],
-    },
-    {
-      label: 'Background Loops',
-      tone: 'amber',
-      nodes: [
-        { title: 'Stall & Lock Expiry', sub: 'Every 5s + deadline timeout timer', tone: 'amber' },
-        { title: 'Cleanup & DLQ', sub: 'Cleanup 10s, DLQ maintenance 60s', tone: 'amber' },
-        { title: 'Deps & Cron', sub: 'Microtask deps (30s fallback), event-driven cron', tone: 'emerald' },
-      ],
-    },
-  ]}
-/>
+<DocIsoDiagram id="architecture/application-layer" />
 
 ## `PUSH` Operation Flow
 

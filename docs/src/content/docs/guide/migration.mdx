@@ -9,6 +9,7 @@ head:
 ---
 
 import TldrCard from '@components/diagrams/TldrCard.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · migration</span>
@@ -24,6 +25,8 @@ import TldrCard from '@components/diagrams/TldrCard.astro';
     'Check four real differences: repeat.pattern (not cron), boolean removeOnComplete, inline processors, and per-worker limiter vs setGlobalRateLimitAsync().',
   ]}
 />
+
+<DocIsoDiagram id="guide/migration" />
 
 ## Before and after in one diff
 

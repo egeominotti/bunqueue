@@ -1,0 +1,292 @@
+/* Section 3: Kubernetes & High Availability animated showcase (`#kubernetes`). */
+
+.hm-k8s-section {
+  background: transparent;
+}
+
+.hm-k8s-head-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.35rem;
+}
+
+.hm-k8s-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.48fr) minmax(0, 0.92fr);
+  gap: 1.4rem;
+  align-items: stretch;
+}
+
+.hm-k8s-stage-card,
+.hm-k8s-manifest-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: 12px;
+  border: 1px solid var(--hm-line-strong);
+  background: var(--hm-surface);
+  overflow: hidden;
+}
+
+/* Scenario toolbar */
+.hm-k8s-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+  padding: 0.85rem 1.1rem;
+  border-bottom: 1px solid var(--hm-line);
+  background: var(--hm-surface-2);
+}
+
+.hm-k8s-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.hm-k8s-tab {
+  min-height: 36px;
+  padding: 0 0.88rem;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--hm-muted);
+  font-family: var(--hm-mono);
+  font-size: 0.83rem;
+  font-weight: 630;
+  cursor: pointer;
+  transition: color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+
+.hm-k8s-tab:hover {
+  color: var(--hm-ink);
+}
+
+.hm-k8s-tab[aria-selected='true'] {
+  color: var(--hm-ink);
+  background: var(--hm-surface);
+  border-color: color-mix(in srgb, var(--hm-teal) 52%, transparent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+}
+
+.hm-k8s-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.hm-k8s-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.28rem 0.72rem;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--hm-teal) 42%, transparent);
+  background: var(--hm-teal-soft);
+  color: var(--hm-teal);
+  font-family: var(--hm-mono);
+  font-size: 0.78rem;
+  font-weight: 660;
+  transition: color 0.2s ease, border-color 0.2s ease, background 0.2s ease;
+}
+
+.hm-k8s-status-pill.is-warn {
+  border-color: color-mix(in srgb, var(--hm-amber) 48%, transparent);
+  background: var(--hm-amber-soft);
+  color: var(--hm-amber);
+}
+
+.hm-k8s-status-pill.is-alert {
+  border-color: color-mix(in srgb, var(--hm-rose) 48%, transparent);
+  background: var(--hm-rose-soft);
+  color: var(--hm-rose);
+}
+
+.hm-k8s-status-pill.is-sync {
+  border-color: color-mix(in srgb, var(--hm-indigo) 48%, transparent);
+  background: var(--hm-indigo-soft);
+  color: var(--hm-indigo);
+}
+
+.hm-k8s-live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+  animation: hm-pulse-ring 2s ease-out infinite;
+}
+
+.hm-k8s-playbtn {
+  min-height: 32px;
+  padding: 0 0.7rem;
+  border-radius: 8px;
+  border: 1px solid var(--hm-line-strong);
+  background: var(--hm-surface);
+  color: var(--hm-ink-2);
+  font-family: var(--hm-mono);
+  font-size: 0.76rem;
+  font-weight: 620;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease;
+}
+
+.hm-k8s-playbtn:hover {
+  border-color: var(--hm-accent);
+  color: var(--hm-ink);
+}
+
+/* Animated topology canvas */
+.hm-k8s-canvas {
+  position: relative;
+  padding: 1.15rem 1.15rem 0.9rem;
+  background:
+    radial-gradient(62% 55% at 50% 42%, color-mix(in srgb, var(--hm-teal) 7%, transparent), transparent 75%),
+    var(--hm-code-bg);
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.35s ease;
+}
+
+.hm-k8s-stage-card[data-scenario='drain'] .hm-k8s-canvas {
+  background:
+    radial-gradient(62% 55% at 62% 48%, color-mix(in srgb, var(--hm-amber) 9%, transparent), transparent 75%),
+    var(--hm-code-bg);
+}
+
+.hm-k8s-stage-card[data-scenario='sigkill'] .hm-k8s-canvas {
+  background:
+    radial-gradient(62% 55% at 78% 48%, color-mix(in srgb, var(--hm-rose) 9%, transparent), transparent 75%),
+    var(--hm-code-bg);
+}
+
+.hm-k8s-stage-card[data-scenario='pg-restart'] .hm-k8s-canvas {
+  background:
+    radial-gradient(62% 55% at 50% 82%, color-mix(in srgb, var(--hm-indigo) 10%, transparent), transparent 75%),
+    var(--hm-code-bg);
+}
+
+.hm-k8s-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  font-family: var(--hm-mono);
+}
+
+.hm-k8s-lane {
+  fill: none;
+  stroke: var(--hm-teal);
+  stroke-width: 1.6;
+  stroke-dasharray: 5 7;
+  opacity: 0.72;
+  animation: hm-flow-dash 1.35s linear infinite;
+  transition: opacity 0.28s ease, stroke 0.28s ease;
+}
+
+.hm-k8s-lane.is-notify {
+  stroke: var(--hm-indigo);
+  stroke-dasharray: 3 8;
+  animation: hm-k8s-flow-up 1.7s linear infinite;
+}
+
+.hm-k8s-lane.is-dim {
+  opacity: 0.16;
+  stroke: var(--hm-muted);
+  animation-play-state: paused;
+}
+
+.hm-k8s-lane.is-reconnecting {
+  stroke: var(--hm-amber);
+  opacity: 0.85;
+  animation-duration: 0.85s;
+}
+
+.hm-k8s-packet {
+  transition: opacity 0.25s ease;
+}
+
+.hm-k8s-packet.is-hidden {
+  opacity: 0;
+}
+
+.hm-k8s-handoff {
+  fill: none;
+  stroke-width: 2.2;
+  stroke-dasharray: 6 6;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+}
+
+.hm-k8s-handoff.is-active {
+  opacity: 1;
+  animation: hm-flow-dash 0.95s linear infinite;
+}
+
+.hm-k8s-pod-box {
+  transition: stroke 0.25s ease, fill 0.25s ease, opacity 0.25s ease;
+}
+
+.hm-k8s-pod-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: hm-k8s-radar 2.2s ease-out infinite;
+}
+
+.hm-k8s-pg-ring {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: opacity 0.25s ease;
+}
+
+.hm-k8s-stage-card[data-scenario='pg-restart'] .hm-k8s-pg-ring {
+  opacity: 0.85;
+  animation: hm-k8s-radar 1.5s ease-out infinite;
+}
+
+.hm-k8s-rss-fill {
+  transition: width 0.45s cubic-bezier(0.22, 1, 0.36, 1), fill 0.25s ease;
+}
+
+/* Event timeline ticker */
+.hm-k8s-events {
+  padding: 0.95rem 1.15rem 1.05rem;
+  border-top: 1px solid var(--hm-line);
+  background: var(--hm-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.hm-k8s-event-row {
+  display: grid;
+  grid-template-columns: 4.1rem minmax(0, 1fr);
+  gap: 0.65rem;
+  align-items: baseline;
+  font-family: var(--hm-mono);
+  font-size: 0.81rem;
+  line-height: 1.48;
+  color: var(--hm-ink-2);
+}
+
+.hm-k8s-event-ts {
+  color: var(--hm-teal);
+  font-weight: 660;
+}
+
+.hm-k8s-stage-card[data-scenario='drain'] .hm-k8s-event-ts {
+  color: var(--hm-amber);
+}
+
+.hm-k8s-stage-card[data-scenario='sigkill'] .hm-k8s-event-ts {
+  color: var(--hm-rose);
+}
+
+.hm-k8s-stage-card[data-scenario='pg-restart'] .hm-k8s-event-ts {
+  color: var(--hm-indigo);
+}

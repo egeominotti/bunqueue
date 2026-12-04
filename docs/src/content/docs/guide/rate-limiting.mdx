@@ -13,7 +13,7 @@ head:
 ---
 
 import TldrCard from '@components/diagrams/TldrCard.astro';
-import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · rate limiting</span>
@@ -27,41 +27,11 @@ import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
 - **Broker-enforced across languages:** queue-level limits live on the server, so a cap set via TypeScript, CLI, or MCP applies to workers in every SDK.
 </TldrCard>
 
-<ArchDiagram
-  eyebrow="Control Plane"
-  title="How bunqueue enforces throughput and parallelism"
-  zones={[
-    {
-      label: 'Rate Limit',
-      sub: 'Starts / window',
-      tone: 'pink',
-      nodes: [
-        { title: 'Token Bucket', badge: 'N / duration', sub: 'Continuous refill across all workers on the queue (default 1s window)', highlight: true, tone: 'pink' },
-        { title: 'Worker Limiter', badge: 'local', sub: 'Optional client-side rolling window per Worker instance' },
-      ],
-    },
-    {
-      label: 'Concurrency',
-      sub: 'Active slots',
-      tone: 'indigo',
-      nodes: [
-        { title: 'Global Concurrency', badge: 'broker', sub: 'Max active jobs queue-wide across every connected worker', highlight: true, tone: 'indigo' },
-        { title: 'Worker Concurrency', badge: 'process', sub: 'Max parallel jobs inside one Worker process' },
-      ],
-    },
-    {
-      label: 'Job Group Limits',
-      sub: 'Per-tenant lanes',
-      tone: 'emerald',
-      nodes: [
-        { title: 'Per-Group Rate & Slots', badge: 'fairness', sub: 'Round-robin FIFO lanes with isolated rate windows and concurrency overrides', highlight: true, tone: 'emerald' },
-        { title: 'Backpressure Cap', badge: 'maxSize', sub: 'Rejects new admissions when one tenant backlog hits its limit' },
-      ],
-    },
-  ]}
-  connectors={['composes with', 'partitioned by']}
-  caption="Every layer composes cleanly: a job runs only when the queue rate bucket, global concurrency ceiling, tenant group policy, and local worker slot all permit it."
-/>
+<DocIsoDiagram id="guide/rate-limiting" />
+
+- **Rate Limit (starts / window):** Queue-wide continuous token bucket (`N / duration`, default `1 s`) plus optional per-worker client limiter.
+- **Concurrency (active slots):** Queue-wide global concurrency ceiling across all workers plus per-process `Worker` concurrency.
+- **Job Group Limits (per-tenant lanes):** Fair round-robin FIFO lanes with isolated rate windows, concurrency overrides, and `maxSize` backpressure.
 
 ## Queue Rate Limits
 

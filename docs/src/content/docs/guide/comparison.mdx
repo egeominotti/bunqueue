@@ -11,6 +11,7 @@ head:
 import { Aside } from '@astrojs/starlight/components';
 import TldrCard from '@components/diagrams/TldrCard.astro';
 import MetricBars from '@components/diagrams/MetricBars.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · comparison</span>
@@ -25,6 +26,8 @@ import MetricBars from '@components/diagrams/MetricBars.astro';
     'Pick BullMQ if Redis or Redis Cluster is already your operational standard, you need high-rate durable disk drains today, or you cannot run a Bun broker.',
   ]}
 />
+
+<DocIsoDiagram id="guide/comparison" />
 
 ## Measured benchmarks
 

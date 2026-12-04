@@ -11,7 +11,7 @@ head:
 import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 import TldrCard from '@components/diagrams/TldrCard.astro';
 import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
-import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
+import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · deployment</span>
@@ -62,41 +62,11 @@ import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
   ]}
 />
 
-<ArchDiagram
-  eyebrow="deployment topology"
-  title="Producers and workers talk the same TCP/HTTP wire protocol in every server mode"
-  caption="Swap one SQLite broker for a PostgreSQL 17-19 broker fleet without rewriting producer or worker code."
-  connectors={['TCP :6789 / HTTP :6790', 'Authoritative store']}
-  zones={[
-    {
-      label: 'Clients',
-      sub: 'Any runtime',
-      tone: 'neutral',
-      nodes: [
-        { title: 'API Producers', sub: 'Bun, Node.js, Deno, Python, Go, Rust' },
-        { title: 'Worker Fleet', sub: 'Stateless pull/ack/heartbeat loops' },
-        { title: 'Ops & Agents', sub: 'bunqueue top, Dashboard, Prometheus, MCP' },
-      ],
-    },
-    {
-      label: 'Broker Layer',
-      sub: '1 SQLite or N PG brokers',
-      tone: 'pink',
-      nodes: [
-        { title: 'Broker A', badge: 'broker-a', sub: 'TCP :6789 · HTTP :6790', highlight: true },
-        { title: 'Broker B..N', badge: 'PG mode', sub: 'Unique BUNQUEUE_BROKER_ID per pod', tone: 'indigo' },
-      ],
-    },
-    {
-      label: 'Durable Storage',
-      sub: 'Pick one backend',
-      tone: 'emerald',
-      nodes: [
-        { title: 'SQLite WAL + S3', badge: '1 broker', sub: 'Mounted volume + scheduled S3 snapshots', tone: 'emerald' },
-        { title: 'PostgreSQL 17-19', badge: 'N brokers', sub: 'SKIP LOCKED leases + provider PITR', tone: 'indigo' },
-      ],
-    },
-  ]}
+<OpsIsoDiagram
+  variant="deploy-spectrum"
+  eyebrow="Three Simple Steps"
+  title="Start embedded, grow to one server, scale to a Kubernetes fleet"
+  caption="<strong>Zero rewrites:</strong> your <code>Queue</code>, <code>Worker</code>, and <code>FlowProducer</code> code stays identical as you move from one Bun process to an active-active PostgreSQL 17-19 cluster."
 />
 
 ## Embedded quick deploy
@@ -187,6 +157,8 @@ POSTGRES_PASSWORD='replace-me' \
 
   </TabItem>
   <TabItem label="Kubernetes">
+
+For the full step-by-step walkthrough (PostgreSQL sizing, Secrets, `NetworkPolicy`, `PodDisruptionBudget`, TLS/mTLS, worker shutdown, Prometheus `ServiceMonitor`, and failover runbook), see the dedicated [Kubernetes Production Guide](/guide/kubernetes/).
 
 Use a managed PostgreSQL 17-19 service (or operator) with automated PITR and failover. Leave `BUNQUEUE_BROKER_ID` unset so each container start generates a fresh `<pod>:<pid>:<uuid>` broker identity (preventing a 30-second lockout if Kubernetes restarts a crashed container in the same Pod), clear the container's default `DATA_PATH`, and wait for PostgreSQL via an init container before starting.
 

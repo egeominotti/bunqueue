@@ -8,7 +8,7 @@ head:
       content: https://bunqueue.dev/og/architecture/domain-layer.png
 ---
 
-import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 
 <div class="bq-wrap bq-hero">
@@ -38,40 +38,7 @@ PostgreSQL deployments reuse the same public states and job contract, moving que
 
 Queues map deterministically to `N` independent shards (power of 2, auto-detected from CPU cores, capped at 64) via `fnv1a(queueName) & (N - 1)`:
 
-<ArchDiagram
-  eyebrow="Sharding"
-  title="Queue Routing & Shard Manager Composition"
-  caption="Different queues land on separate shards and never contend on the same RWLock."
-  connectors={['fnv1a & mask', 'manages']}
-  zones={[
-    {
-      label: 'Routing',
-      tone: 'indigo',
-      nodes: [
-        { title: 'queueName', sub: 'Hash with FNV-1a', tone: 'indigo' },
-        { title: 'Bitmask Index', sub: 'hash & (SHARD_COUNT - 1)', badge: '1..64', tone: 'indigo' },
-      ],
-    },
-    {
-      label: 'Shard Container',
-      tone: 'pink',
-      nodes: [
-        { title: 'PriorityQueue Map', sub: 'Authoritative 4-ary heap/queue', highlight: true, tone: 'pink' },
-        { title: 'GroupScheduler', sub: 'Lazy secondary group lanes', tone: 'pink' },
-        { title: 'ShardCounters', sub: 'O(1) totals + lazy splits', tone: 'neutral' },
-      ],
-    },
-    {
-      label: 'Co-located Managers',
-      tone: 'emerald',
-      nodes: [
-        { title: 'UniqueKey & Limiters', sub: 'Dedup TTL, token bucket, slots', tone: 'emerald' },
-        { title: 'Deps & Temporal', sub: 'dependencyIndex + runAt heap', tone: 'amber' },
-        { title: 'DLQ & Waiters', sub: 'DlqShard + cursor waiter deque', tone: 'neutral' },
-      ],
-    },
-  ]}
-/>
+<DocIsoDiagram id="architecture/domain-layer" />
 
 ### Incremental Counters & Long-Poll Waiters
 

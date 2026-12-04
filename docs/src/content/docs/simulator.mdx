@@ -10,6 +10,7 @@ head:
 ---
 
 import Simulator from '../../components/simulator/Simulator.tsx';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">simulator</span>
@@ -20,6 +21,8 @@ import Simulator from '../../components/simulator/Simulator.tsx';
 Use the **scenario chips** for one-click demos, or drive everything by hand from the control panel. The transport bar pauses the simulation clock and runs it up to 4× speed. It mirrors the FNV-1a shard mapping, priority ordering, and controls of the memory/SQLite engine; PostgreSQL uses database ordering and locks instead of in-memory delivery shards.
 
 <Simulator client:load />
+
+<DocIsoDiagram id="simulator" />
 
 ## What you're looking at
 
@@ -50,4 +53,4 @@ Then compose your own: pause a queue mid-burst, drain it, or crank the failure r
 | Storage | In-memory, resets on reload | Memory/SQLite, or authoritative PostgreSQL for multi-broker servers |
 | Workers | Simulated processing time (0.45–1.5s; the priority demo uses a slower 1.1–2s worker) | Your code, over TCP or [embedded](/guide/quickstart/) |
 
-Ready for the real thing? Start with the [quick start](/guide/quickstart/), then meet the [Queue](/guide/queue/) and [Worker](/guide/worker/) APIs.
+Ready for the real thing? Start with the [quick start](/guide/quickstart/), meet the [Queue](/guide/queue/) and [Worker](/guide/worker/) APIs, or test multi-broker Kubernetes failover and lease fencing in the [Kubernetes Cluster Simulator](/k8s-simulator/).

@@ -9,7 +9,7 @@ head:
 ---
 
 import { Aside, Code } from '@astrojs/starlight/components';
-import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 import scenarioSource from '../../../../../../examples/postgres-multibroker/flow.ts?raw';
 
 <div class="bq-wrap bq-hero">
@@ -20,17 +20,9 @@ import scenarioSource from '../../../../../../examples/postgres-multibroker/flow
 
 ## Flow graph
 
-<FlowDiagram
-  eyebrow="three-level dag"
-  title="Atomic cross-queue execution across three brokers"
-  caption="Children always complete before their parent becomes claimable. Results flow up through job.getChildrenValues()."
-  steps={[
-    { step: '01', title: 'Admit Graph', tag: 'Broker A', sub: 'FlowProducer.add() commits all 5 nodes atomically', tone: 'indigo' },
-    { step: '02', title: 'Extract Leaves', tag: 'Broker B', sub: 'extract-sales (2), extract-costs (3), extract-forecast (5)', tone: 'pink' },
-    { step: '03', title: 'Transform Ledger', tag: 'Broker C', sub: 'Waits for sales + costs -> (2 + 3) * 2 = 10', tone: 'amber' },
-    { step: '04', title: 'Publish Report', tag: 'Broker C', sub: 'Waits for ledger (10) + forecast (5) -> 15', tone: 'emerald' },
-  ]}
-/>
+<DocIsoDiagram id="examples/postgres-multibroker/flows" />
+
+- **Steps across 3 brokers:** Broker A admits the 5-node graph atomically → Broker B runs `extract-sales` (`2`), `extract-costs` (`3`), and `extract-forecast` (`5`) → Broker C runs `transform-ledger` (`(2 + 3) * 2 = 10`) → Broker C publishes final report (`10 + 5 = 15`).
 
 ## Complete scenario
 

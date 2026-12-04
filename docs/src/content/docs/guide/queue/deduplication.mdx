@@ -14,6 +14,7 @@ head:
 
 import TldrCard from '@components/diagrams/TldrCard.astro';
 import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · queue</span>
@@ -26,6 +27,8 @@ import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
 - **Separate lookup namespaces:** `deduplication.id` is never stored as a custom `jobId`. Use `getDeduplicationJobId()` / `removeDeduplicationKey()` for dedup keys and `getJobByCustomId()` for custom IDs.
 - **Keep external effects idempotent:** neither mechanism guarantees permanent external-effect idempotency after a job completes or its key is released.
 </TldrCard>
+
+<DocIsoDiagram id="guide/queue/deduplication" />
 
 <DecisionGrid
   title="Choose your deduplication mechanism"

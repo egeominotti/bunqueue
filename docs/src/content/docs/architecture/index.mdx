@@ -8,7 +8,7 @@ head:
       content: https://bunqueue.dev/og/architecture.png
 ---
 
-import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">architecture · overview</span>
@@ -18,54 +18,7 @@ import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
 
 ## System Architecture
 
-<ArchDiagram
-  eyebrow="System topology"
-  title="Layered Client, Broker, and Storage Architecture"
-  caption="Both execution engines share the same MessagePack TCP (:6789) and HTTP/WS (:6790) handler boundary and public job state machine."
-  direction="column"
-  connectors={['TCP :6789 / HTTP :6790 / Embedded', 'Startup engine selection', 'Durability & maintenance']}
-  zones={[
-    {
-      label: 'Client & Edge Layer',
-      sub: 'Bun, Node, Deno, Python, Go, Rust',
-      tone: 'indigo',
-      nodes: [
-        { title: 'Queue & FlowProducer', sub: 'Auto-batching PUSHB & atomic PUSHF', tone: 'indigo' },
-        { title: 'Worker & SandboxedWorker', sub: 'PULLB, heartbeats, AckBatcher', tone: 'indigo' },
-        { title: 'TcpConnectionPool', sub: 'Length-prefixed MessagePack pipelining', tone: 'indigo' },
-      ],
-    },
-    {
-      label: 'Server & Protocol Layer',
-      sub: 'src/infrastructure/server/',
-      tone: 'neutral',
-      nodes: [
-        { title: 'TCP Server (:6789)', sub: '50 concurrent commands/socket', tone: 'neutral' },
-        { title: 'HTTP + WS + SSE (:6790)', sub: '83 REST routes + 86 live events', tone: 'neutral' },
-        { title: 'Shared Command Router', sub: 'Validation, auth, rate limiting', tone: 'neutral' },
-      ],
-    },
-    {
-      label: 'Application Engine (One Selected at Startup)',
-      sub: 'Shared handler contract',
-      tone: 'pink',
-      nodes: [
-        { title: 'QueueManager (Memory/SQLite)', sub: 'N CPU-scaled shards, 4-ary heaps, RWLock', badge: 'Single node', highlight: true, tone: 'pink' },
-        { title: 'PostgresQueueManager', sub: 'Bun.SQL transactions + SKIP LOCKED', badge: 'Multi-broker', tone: 'emerald' },
-      ],
-    },
-    {
-      label: 'Persistence & Background Tasks',
-      sub: 'Durability, recovery, scheduling',
-      tone: 'amber',
-      nodes: [
-        { title: 'SQLite WAL + WriteBuffer', sub: '100-job / 10ms batches + S3 backups', tone: 'amber' },
-        { title: 'PostgreSQL 17-19 Tables', sub: 'Authoritative leases, outbox, LISTEN/NOTIFY', tone: 'emerald' },
-        { title: 'Background Schedulers', sub: 'Cron, stall check, DLQ, cleanup, deps', tone: 'neutral' },
-      ],
-    },
-  ]}
-/>
+<DocIsoDiagram id="architecture" />
 
 ## SQLite / Memory vs PostgreSQL 17-19
 

@@ -10,12 +10,15 @@ head:
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · installation</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Install for <em>your runtime.</em></h1>
   <p class="bq-hero-sub">Install the client library for your language, deploy the standalone broker binary with zero prerequisites, or pull an official multi-arch Docker image. Everything ships under the MIT license.</p>
 </div>
+
+<DocIsoDiagram id="guide/installation" />
 
 <DecisionGrid
   title="Choose how you want to install"

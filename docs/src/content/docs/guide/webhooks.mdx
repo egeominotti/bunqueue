@@ -10,7 +10,7 @@ head:
 
 import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 import TldrCard from '@components/diagrams/TldrCard.astro';
-import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
+import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · webhooks</span>
@@ -29,62 +29,18 @@ import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 
 ## Delivery, signing, and retry flow
 
-<FlowDiagram
-  eyebrow="webhook delivery pipeline"
-  title="HMAC-SHA256 signing, 10 s HTTP delivery, and linear retry backoff"
-  caption="Webhook failures are logged and isolated; they never delay or fail queue processing."
-  steps={[
-    {
-      step: '01',
-      title: 'Job event fires',
-      tag: '5 events',
-      sub: 'Matched by subscribed event type and optional queue filter.',
-      tone: 'indigo',
-    },
-    {
-      step: '02',
-      title: 'Sign raw JSON body',
-      tag: 'HMAC-SHA256',
-      sub: 'Hex digest attached as X-Webhook-Signature when a secret is set.',
-      tone: 'pink',
-    },
-    {
-      step: '03',
-      title: 'HTTP POST (10 s timeout)',
-      tag: 'Attempt 1 · 0 s',
-      sub: 'Receiver verifies raw body signature and returns HTTP 2xx fast.',
-      tone: 'emerald',
-    },
-    {
-      step: '04',
-      title: 'Linear backoff retries',
-      tag: '1 s -> 2 s',
-      sub: 'Non-2xx or timeout retries via WEBHOOK_MAX_RETRIES and WEBHOOK_RETRY_DELAY_MS.',
-      tone: 'amber',
-    },
-  ]}
-  branchesTitle="Delivery outcomes"
-  branches={[
-    {
-      condition: 'HTTP 2xx within 10 s',
-      target: 'Marked delivered',
-      sub: 'Increments the webhook ok counter visible in bunqueue webhook list.',
-      tone: 'emerald',
-    },
-    {
-      condition: 'Non-2xx or timeout',
-      target: 'Retry attempt n + 1',
-      sub: 'Waits n * WEBHOOK_RETRY_DELAY_MS (default 1 s, then 2 s for 3 total attempts).',
-      tone: 'amber',
-    },
-    {
-      condition: 'Attempts exhausted',
-      target: 'Abandoned & logged',
-      sub: 'Recorded in server logs and failed counter; job state is unaffected.',
-      tone: 'rose',
-    },
-  ]}
+<OpsIsoDiagram
+  variant="webhooks-flow"
+  eyebrow="Signed Delivery Pipeline"
+  title="Job events pass SSRF checks, get HMAC-SHA256 signed, and retry with linear backoff"
+  caption="<strong>Isolated from job execution:</strong> HTTP POST callbacks run asynchronously with a 10 s timeout and linear backoff (<code>1 s -> 2 s</code>) so slow endpoints never stall workers."
 />
+
+| Delivery outcome | What bunqueue does |
+| --- | --- |
+| **HTTP `2xx` within `10 s`** | Marks the delivery successful and increments the `ok` counter in `bunqueue webhook list`. |
+| **Non-`2xx` or timeout** | Retries with linear backoff (`n * WEBHOOK_RETRY_DELAY_MS`, default `1 s` then `2 s` for `3` total attempts via `WEBHOOK_MAX_RETRIES`). |
+| **Attempts exhausted** | Logs the failure and increments the `failed` counter; underlying job state stays completely unaffected. |
 
 ## Register and manage webhooks
 

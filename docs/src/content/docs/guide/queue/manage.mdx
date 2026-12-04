@@ -13,6 +13,7 @@ head:
 ---
 
 import TldrCard from '@components/diagrams/TldrCard.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · queue</span>
@@ -25,6 +26,8 @@ import TldrCard from '@components/diagrams/TldrCard.astro';
 - **Safe deletion:** `removeAsync()` deletes pending and completed jobs while refusing active or failed ones; `cleanAsync(..., 'active')` is intentionally a no-op so in-flight leases cannot leak.
 - **Request/reply and metrics:** pass `QueueEvents` to `waitJobUntilFinished()` for high-concurrency waits, and read per-minute buckets immediately with `getMetrics('completed' | 'failed')`.
 </TldrCard>
+
+<DocIsoDiagram id="guide/queue/manage" />
 
 ## Querying Jobs and Counts
 

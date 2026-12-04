@@ -290,6 +290,16 @@ export default defineConfig({
           items: [
             { label: 'Running the Server', link: '/guide/server/' },
             { label: 'Deployment Guide', link: '/guide/deployment/' },
+            {
+              label: 'Kubernetes',
+              link: '/guide/kubernetes/',
+              badge: { text: 'New', variant: 'tip' },
+            },
+            {
+              label: 'Kubernetes Simulator',
+              link: '/k8s-simulator/',
+              badge: { text: 'Live', variant: 'success' },
+            },
             { label: 'Production Readiness', link: '/guide/production/' },
             { label: 'SQLite & PostgreSQL', link: '/guide/databases/' },
             { label: 'Configuration File', link: '/guide/configuration/' },

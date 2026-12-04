@@ -10,7 +10,7 @@ head:
 
 import { Aside } from '@astrojs/starlight/components';
 import TldrCard from '@components/diagrams/TldrCard.astro';
-import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
+import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · production</span>
@@ -48,68 +48,19 @@ These outcomes cover the default single-broker SQLite engine. PostgreSQL 17-19 m
 
 Every queue has two critical windows: **admission durability** (before the job reaches disk) and **worker completion** (between executing an external side effect and delivering the ACK).
 
-<FlowDiagram
-  eyebrow="crash & durability timeline"
-  title="From admission to fenced redelivery when a worker dies mid-job"
-  caption="Stale ACKs after timeout or re-lease are fenced so two generations never both complete the same job."
-  steps={[
-    {
-      step: '01',
-      title: 'Admit & persist',
-      tag: 'Durability boundary',
-      sub: 'SQLite buffered (~10 ms flush), durable: true (immediate commit), or PostgreSQL tx commit.',
-      tone: 'indigo',
-    },
-    {
-      step: '02',
-      title: 'Pull & hold lease',
-      tag: 'lockDuration',
-      sub: 'Worker receives a leased generation (default 30 s), extended by heartbeats while running.',
-      tone: 'pink',
-    },
-    {
-      step: '03',
-      title: 'Side effect, then crash',
-      tag: 'Before ACK',
-      sub: 'Email sent or card charged, then the worker dies before its ACK reaches the broker.',
-      tone: 'amber',
-    },
-    {
-      step: '04',
-      title: 'Expire & redeliver',
-      tag: 'At-least-once',
-      sub: 'Disconnect or lease expiry requeues with attempts + 1; any late ACK from the old generation is fenced.',
-      tone: 'emerald',
-    },
-  ]}
-  branchesTitle="Durability and fencing guarantees"
-  branches={[
-    {
-      condition: 'SQLite buffered (default)',
-      target: '186,384 jobs/s bulk median',
-      sub: 'Pending buffer (~10 ms typical) may be lost on kill -9; flushed cleanly on SIGTERM.',
-      tone: 'neutral',
-    },
-    {
-      condition: 'SQLite durable: true',
-      target: '60,835 ops/s sequential',
-      sub: 'Bypasses the application write buffer and commits to SQLite before add() resolves.',
-      tone: 'emerald',
-    },
-    {
-      condition: 'PostgreSQL 17-19',
-      target: 'Transactional per write',
-      sub: 'No SQLite write buffer; database clock governs lease expiry across all brokers.',
-      tone: 'indigo',
-    },
-    {
-      condition: 'Late ACK after timeout/re-lease',
-      target: 'Fenced / idempotent no-op',
-      sub: 'Only the active owning generation can complete a job; duplicate ACKs are harmless.',
-      tone: 'rose',
-    },
-  ]}
+<OpsIsoDiagram
+  variant="prod-durability"
+  eyebrow="Durability Pipeline"
+  title="How a job survives worker kills, broker crashes, and host loss"
+  caption="<strong>Two safety nets:</strong> pass <code>durable: true</code> (or use PostgreSQL) so writes survive <code>kill -9</code>, and let fenced leases automatically redeliver work if a worker dies before ACKing."
 />
+
+| Mode or event | Throughput / behavior | Guarantee in plain English |
+| --- | --- | --- |
+| **SQLite buffered (default)** | `186,384 jobs/s` bulk median | Flushes every ~10 ms; flushed cleanly on `SIGTERM`, small window at risk on `kill -9`. |
+| **SQLite `durable: true`** | `60,835 ops/s` sequential | Bypasses the write buffer and commits to SQLite before `add()` resolves. |
+| **PostgreSQL 17-19** | Transactional per write | No local write buffer; database clock governs lease expiry across all brokers. |
+| **Late ACK after timeout** | Fenced / idempotent no-op | Only the active owning generation can complete a job; stale ACKs are safely ignored. |
 
 ### Design rules for handlers and producers
 

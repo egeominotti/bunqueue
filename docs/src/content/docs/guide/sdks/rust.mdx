@@ -10,6 +10,7 @@ head:
 
 import { Aside } from '@astrojs/starlight/components';
 import TldrCard from '@components/diagrams/TldrCard.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">sdks · rust</span>
@@ -25,6 +26,8 @@ import TldrCard from '@components/diagrams/TldrCard.astro';
     'Telemetry callbacks run outside connection locks with full panic isolation and never expose tokens or payloads.',
   ]}
 />
+
+<DocIsoDiagram id="guide/sdks/rust" />
 
 ## Install & connect
 

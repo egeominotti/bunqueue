@@ -11,6 +11,7 @@ head:
 import GuideEpisode from '@components/academy/GuideEpisode.astro';
 import TldrCard from '@components/diagrams/TldrCard.astro';
 import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 import TopologyExplorer from '@components/examples/TopologyExplorer.astro';
 import JobJourney from '@components/examples/JobJourney.astro';
 
@@ -32,6 +33,8 @@ import JobJourney from '@components/examples/JobJourney.astro';
 <GuideEpisode number={0} />
 
 ## The mental model
+
+<DocIsoDiagram id="guide/introduction" />
 
 A job queue decouples slow or unreliable work (sending emails, transcoding media, charging cards, running AI agents) from user-facing requests. Your application adds a job to a named `Queue` and returns immediately; one or more `Worker` instances pull that job, run your handler, report progress, and acknowledge completion or retry on failure.
 

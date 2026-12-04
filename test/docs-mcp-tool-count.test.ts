@@ -27,7 +27,7 @@ const REQUIRED = [
   'docs/src/content/docs/guide/mcp.mdx',
   'docs/src/content/docs/guide/introduction.mdx',
   'docs/src/content/docs/guide/quickstart.mdx',
-  'docs/src/content/docs/guide/server.md',
+  'docs/src/content/docs/guide/server.mdx',
 ];
 
 /** Site and plugin files outside the sandbox image: checked wherever they exist. */

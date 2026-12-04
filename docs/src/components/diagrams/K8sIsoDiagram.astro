@@ -1,0 +1,207 @@
+---
+import '../../styles/docs-diagrams.css';
+import '../../styles/k8s-iso.css';
+import { isoBox } from './isoGeometry';
+import K8sIsoFailover from './K8sIsoFailover.astro';
+
+interface Props {
+  variant: 'cluster' | 'connections' | 'probes' | 'failover';
+  eyebrow: string;
+  title: string;
+  caption: string;
+}
+
+const { variant, eyebrow, title, caption } = Astro.props;
+
+const svcBox = isoBox(380, 62, 68, 22, 18);
+const clientLeft = isoBox(120, 62, 54, 18, 16);
+const clientRight = isoBox(640, 62, 54, 18, 16);
+
+const podCoords = [
+  { name: 'pod-1', cx: 145, cy: 176 },
+  { name: 'pod-2', cx: 300, cy: 176 },
+  { name: 'pod-3', cx: 460, cy: 176 },
+  { name: 'pod-4', cx: 615, cy: 176 },
+];
+---
+
+<figure class="bqd not-content k8s-iso">
+  <div class="k8s-iso-head">
+    <span class="k8s-iso-eyebrow">{eyebrow}</span>
+    <p class="k8s-iso-title">{title}</p>
+  </div>
+
+  <div class="k8s-iso-body">
+    {variant === 'cluster' && (
+      <svg class="k8s-iso-svg" viewBox="0 0 760 356" role="img" aria-label={title}>
+        <!-- Layer 1: Clients + Kubernetes Service -->
+        <g stroke-width="1.25">
+          <polygon points={clientLeft.top} class="iso-top-neutral" />
+          <polygon points={clientLeft.left} class="iso-left-neutral" />
+          <polygon points={clientLeft.right} class="iso-right-neutral" />
+          <text x="120" y="65" text-anchor="middle" fill="var(--bqd-ink)" font-size="11" font-weight="700">Your APIs</text>
+          <text x="120" y="108" text-anchor="middle" fill="var(--bqd-muted)" font-size="9.5" class="k8s-iso-mono">add jobs</text>
+
+          <polygon points={clientRight.top} class="iso-top-neutral" />
+          <polygon points={clientRight.left} class="iso-left-neutral" />
+          <polygon points={clientRight.right} class="iso-right-neutral" />
+          <text x="640" y="65" text-anchor="middle" fill="var(--bqd-ink)" font-size="11" font-weight="700">Workers</text>
+          <text x="640" y="108" text-anchor="middle" fill="var(--bqd-muted)" font-size="9.5" class="k8s-iso-mono">pull &amp; ack</text>
+
+          <!-- Flow into Service -->
+          <path d="M 176 64 L 308 64" class="iso-flow" stroke="var(--bqd-tone-pink)" />
+          <path d="M 584 64 L 452 64" class="iso-flow" stroke="var(--bqd-tone-pink)" />
+          <circle r="3.2" fill="var(--bqd-tone-pink)">
+            <animateMotion dur="1.5s" repeatCount="indefinite" path="M 176 64 L 308 64" />
+          </circle>
+          <circle r="3.2" fill="var(--bqd-tone-pink)">
+            <animateMotion dur="1.6s" repeatCount="indefinite" path="M 584 64 L 452 64" />
+          </circle>
+
+          <!-- Service isometric block -->
+          <polygon points={svcBox.top} class="iso-top-pink" />
+          <polygon points={svcBox.left} class="iso-left-pink" />
+          <polygon points={svcBox.right} class="iso-right-pink" />
+          <text x="380" y="65" text-anchor="middle" fill="var(--bqd-ink)" font-size="11.5" font-weight="750">Service :6789</text>
+        </g>
+
+        <!-- Isometric cluster platform -->
+        <polygon points="380,122 710,178 380,236 50,178" class="iso-platform" stroke-width="1.2" />
+        <text x="72" y="142" fill="var(--bqd-muted)" font-size="9.5" font-weight="650" class="k8s-iso-mono">
+          Stateless Deployment (4 identical pods · no Redis)
+        </text>
+
+        <!-- Fan-out paths from Service to Pods -->
+        {podCoords.map((p, idx) => {
+          const d = `M 380 102 C 380 124, ${p.cx} 122, ${p.cx} 154`;
+          return (
+            <g>
+              <path d={d} class="iso-flow" stroke="var(--bqd-tone-emerald)" />
+              <circle r="3" fill="var(--bqd-tone-emerald)">
+                <animateMotion dur={`${1.6 + idx * 0.14}s`} begin={`${idx * 0.24}s`} repeatCount="indefinite" path={d} />
+              </circle>
+            </g>
+          );
+        })}
+
+        <!-- 4 Isometric Broker Pods -->
+        {podCoords.map((p) => {
+          const box = isoBox(p.cx, p.cy, 46, 17, 22);
+          return (
+            <g stroke-width="1.25">
+              <polygon points={box.top} class="iso-top-teal" />
+              <polygon points={box.left} class="iso-left-teal" />
+              <polygon points={box.right} class="iso-right-teal" />
+              <circle cx={p.cx - 24} cy={p.cy} r="3.4" fill="var(--bqd-tone-emerald)" />
+              <text x={p.cx + 4} y={p.cy + 3.5} text-anchor="middle" fill="var(--bqd-ink)" font-size="10.5" font-weight="700" class="k8s-iso-mono">
+                {p.name}
+              </text>
+              <text x={p.cx} y={p.cy + 34} text-anchor="middle" fill="var(--bqd-tone-emerald)" font-size="8.6" font-weight="680" class="k8s-iso-mono">
+                READY
+              </text>
+            </g>
+          );
+        })}
+
+        <!-- Pod <-> PostgreSQL lanes -->
+        {podCoords.map((p, idx) => {
+          const down = `M ${p.cx - 5} 215 L ${320 + idx * 40} 266`;
+          const up = `M ${328 + idx * 40} 266 L ${p.cx + 5} 215`;
+          return (
+            <g>
+              <path d={down} class="iso-flow" stroke="var(--bqd-tone-emerald)" />
+              <path d={up} class="iso-flow-up" stroke="var(--bqd-tone-indigo)" />
+            </g>
+          );
+        })}
+
+        <!-- Isometric PostgreSQL Cylinder -->
+        <g stroke-width="1.4">
+          <path
+            d="M 270 282 L 270 320 A 110 22 0 0 0 490 320 L 490 282 Z"
+            class="iso-left-indigo"
+          />
+          <ellipse cx="380" cy="282" rx="110" ry="22" class="iso-top-indigo" />
+          <path d="M 270 301 A 110 22 0 0 0 490 301" fill="none" stroke="var(--bqd-tone-indigo)" stroke-width="1" opacity="0.55" />
+          <text x="380" y="286" text-anchor="middle" fill="var(--bqd-ink)" font-size="12" font-weight="740">
+            PostgreSQL 17-19
+          </text>
+          <text x="380" y="321" text-anchor="middle" fill="var(--bqd-tone-indigo)" font-size="9.5" font-weight="660" class="k8s-iso-mono">
+            All jobs · leases · LISTEN/NOTIFY · Schema v22
+          </text>
+        </g>
+      </svg>
+    )}
+
+    {variant === 'connections' && (
+      <svg class="k8s-iso-svg" viewBox="0 0 760 232" role="img" aria-label={title}>
+        <!-- Single Pod Isometric Cube on left -->
+        {(() => {
+          const pod = isoBox(124, 96, 60, 22, 34);
+          return (
+            <g stroke-width="1.3">
+              <polygon points={pod.top} class="iso-top-teal" />
+              <polygon points={pod.left} class="iso-left-teal" />
+              <polygon points={pod.right} class="iso-right-teal" />
+              <text x="124" y="99" text-anchor="middle" fill="var(--bqd-ink)" font-size="12" font-weight="740">1 Broker Pod</text>
+              <text x="124" y="168" text-anchor="middle" fill="var(--bqd-tone-emerald)" font-size="10.2" font-weight="700" class="k8s-iso-mono">
+                5 DB connections total
+              </text>
+            </g>
+          );
+        })()}
+
+        <!-- 4 SQL + 1 LISTEN pipes -->
+        {[0, 1, 2, 3].map((i) => {
+          const y = 66 + i * 16;
+          return (
+            <g>
+              <path d={`M 188 ${y} C 260 ${y}, 300 ${y + 6}, 376 ${y + 6}`} class="iso-flow" stroke="var(--bqd-tone-emerald)" />
+              <circle r="2.6" fill="var(--bqd-tone-emerald)">
+                <animateMotion dur={`${1.4 + i * 0.15}s`} repeatCount="indefinite" path={`M 188 ${y} C 260 ${y}, 300 ${y + 6}, 376 ${y + 6}`} />
+              </circle>
+            </g>
+          );
+        })}
+        <path d="M 188 136 C 260 136, 300 142, 376 142" class="iso-flow-up" stroke="var(--bqd-tone-indigo)" />
+        <text x="282" y="54" text-anchor="middle" fill="var(--bqd-tone-emerald)" font-size="9.5" font-weight="680" class="k8s-iso-mono">
+          4 pooled SQL connections
+        </text>
+        <text x="282" y="157" text-anchor="middle" fill="var(--bqd-tone-indigo)" font-size="9.5" font-weight="680" class="k8s-iso-mono">
+          + 1 LISTEN stream
+        </text>
+
+        <!-- PostgreSQL Cylinder on right -->
+        <g stroke-width="1.35">
+          <path d="M 382 76 L 382 142 A 76 18 0 0 0 534 142 L 534 76 Z" class="iso-left-indigo" />
+          <ellipse cx="458" cy="76" rx="76" ry="18" class="iso-top-indigo" />
+          <text x="458" y="80" text-anchor="middle" fill="var(--bqd-ink)" font-size="11.5" font-weight="740">PostgreSQL</text>
+          <text x="458" y="122" text-anchor="middle" fill="var(--bqd-tone-indigo)" font-size="9.6" font-weight="680" class="k8s-iso-mono">
+            max_connections = 100
+          </text>
+        </g>
+
+        <!-- Right side quick scale cheat-sheet -->
+        <g class="k8s-iso-mono" font-size="10">
+          <rect x="562" y="42" width="180" height="148" rx="10" fill="var(--bqd-panel)" stroke="var(--bqd-line-strong)" />
+          <text x="576" y="65" fill="var(--bqd-muted)" font-size="9" font-weight="700">QUICK RULE: PODS × 5</text>
+          <text x="576" y="92" fill="var(--bqd-body)">2 pods  →  10 conns</text>
+          <rect x="570" y="102" width="164" height="24" rx="6" fill="color-mix(in srgb, var(--bqd-tone-emerald) 14%, transparent)" stroke="color-mix(in srgb, var(--bqd-tone-emerald) 45%, transparent)" />
+          <text x="576" y="118" fill="var(--bqd-tone-emerald)" font-weight="720">4 pods  →  20 conns ★</text>
+          <text x="576" y="146" fill="var(--bqd-body)">6 pods  →  30 conns</text>
+          <text x="576" y="170" fill="var(--bqd-body)">8 pods  →  40 conns</text>
+        </g>
+
+        <text x="380" y="214" text-anchor="middle" fill="var(--bqd-muted)" font-size="10.2">
+          Default 4 pods use only 20% of stock PostgreSQL connections — plenty of headroom left for your app.
+        </text>
+      </svg>
+    )}
+
+    {(variant === 'probes' || variant === 'failover') && (
+      <K8sIsoFailover variant={variant} title={title} />
+    )}
+  </div>
+
+  <figcaption class="k8s-iso-caption" set:html={caption} />
+</figure>

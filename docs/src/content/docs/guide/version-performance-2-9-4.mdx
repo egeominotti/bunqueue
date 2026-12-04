@@ -11,6 +11,7 @@ head:
 import { Aside } from '@astrojs/starlight/components';
 import TldrCard from '@components/diagrams/TldrCard.astro';
 import MetricBars from '@components/diagrams/MetricBars.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">benchmarks · v2.9.4 release study</span>
@@ -30,6 +31,8 @@ import MetricBars from '@components/diagrams/MetricBars.astro';
     'All 88,000 measured jobs and 1,760 planned retries completed exactly once with zero wire-format or schema changes.',
   ]}
 />
+
+<DocIsoDiagram id="guide/version-performance-2-9-4" />
 
 ## Visual comparison: v2.9.4 vs prior releases
 

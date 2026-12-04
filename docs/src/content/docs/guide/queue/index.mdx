@@ -16,6 +16,7 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 import GuideEpisode from '@components/academy/GuideEpisode.astro';
 import TldrCard from '@components/diagrams/TldrCard.astro';
 import StateDiagram from '@components/diagrams/StateDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · queue</span>
@@ -28,6 +29,8 @@ import StateDiagram from '@components/diagrams/StateDiagram.astro';
 - **Fast by default, durable on demand:** use `addBulk()` for high-throughput batches, and set `durable: true` on critical SQLite jobs to commit before `add()` resolves.
 - **Full option surface in one place:** priorities, delays, retries, backoff, timeouts, deduplication, groups, and flow parents are all configured through `JobOptions`.
 </TldrCard>
+
+<DocIsoDiagram id="guide/queue" />
 
 <GuideEpisode number={2} />
 

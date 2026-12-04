@@ -9,7 +9,7 @@ head:
 ---
 
 import { Aside, Card, CardGrid } from '@astrojs/starlight/components';
-import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">examples · postgresql · multi-broker</span>
@@ -23,42 +23,7 @@ import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
 
 ## Architecture
 
-<ArchDiagram
-  eyebrow="multi-broker topology"
-  title="Three active brokers backed by PostgreSQL 19.0"
-  caption="All brokers share one PostgreSQL URL and BUNQUEUE_POSTGRES_NAMESPACE with unique BUNQUEUE_BROKER_ID values. Clients talk only to brokers over TCP."
-  connectors={['Authenticated TCP :6789', 'Transactional SQL + SKIP LOCKED']}
-  zones={[
-    {
-      label: 'Application Clients',
-      sub: 'Public bunqueue SDK',
-      tone: 'indigo',
-      nodes: [
-        { title: 'Producers', sub: 'Enqueue jobs, batches, and flows via broker-a' },
-        { title: 'Workers', sub: 'Pull and process across broker-b and broker-c' },
-        { title: 'Observers & QueueEvents', sub: 'Inspect counts, logs, DLQ, and events via broker-c' },
-      ],
-    },
-    {
-      label: 'Active Broker Fleet',
-      sub: 'Shared namespace, unique IDs',
-      tone: 'pink',
-      nodes: [
-        { title: 'broker-a', badge: 'TCP/HTTP', sub: 'Producer endpoint + /ready health check' },
-        { title: 'broker-b', badge: 'TCP/HTTP', sub: 'Worker endpoint + fenced leases' },
-        { title: 'broker-c', badge: 'TCP/HTTP', sub: 'Worker & observer endpoint' },
-      ],
-    },
-    {
-      label: 'Authoritative Store',
-      sub: 'Single source of truth',
-      tone: 'emerald',
-      nodes: [
-        { title: 'PostgreSQL 19.0', badge: 'postgres:19.0-alpine', highlight: true, sub: 'Authoritative jobs, leases, limits, DLQ, flows, and durable events' },
-      ],
-    },
-  ]}
-/>
+<DocIsoDiagram id="examples/postgres-multibroker" />
 
 ## Follow the example
 

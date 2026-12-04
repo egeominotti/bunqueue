@@ -15,7 +15,7 @@ head:
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 import GuideEpisode from '@components/academy/GuideEpisode.astro';
 import TldrCard from '@components/diagrams/TldrCard.astro';
-import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · worker</span>
@@ -31,17 +31,7 @@ import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 
 <GuideEpisode number={3} />
 
-<FlowDiagram
-  eyebrow="Execution Loop"
-  title="Single-job pull, lease, and settlement flow"
-  steps={[
-    { step: '01', title: 'Pull + Lease', tag: 'PULL / PULLB', sub: 'Claims 1..batchSize jobs with lock tokens up to free concurrency slots', tone: 'indigo' },
-    { step: '02', title: 'Run Processor', tag: 'async (job)', sub: 'Receives Job<T> and AbortSignal; return value becomes returnvalue', tone: 'pink' },
-    { step: '03', title: 'Heartbeat', tag: '10s default', sub: 'Renews lockDuration (30s) and resets stall timer while active', tone: 'amber' },
-    { step: '04', title: 'Ack / Fail', tag: 'token-bound', sub: 'Broker commits completed result or schedules backoff retry / DLQ', tone: 'emerald' },
-  ]}
-  caption="Heartbeats and settlement carry the lease token assigned on pull, so a stale worker can never overwrite a recovered delivery."
-/>
+<DocIsoDiagram id="guide/worker" />
 
 ## Quick Start
 

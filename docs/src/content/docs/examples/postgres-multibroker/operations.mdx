@@ -9,12 +9,15 @@ head:
 ---
 
 import { Aside } from '@astrojs/starlight/components';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">examples · production operations</span>
   <h1 class="bq-hero-h1 bq-bench-h1">Scale the fleet without <em>breaking its invariants.</em></h1>
   <p class="bq-hero-sub">Client code stays identical. Reliable multi-broker operations come from stable broker identities, bounded PostgreSQL pools, readiness-gated routing, and clean rollouts.</p>
 </div>
+
+<DocIsoDiagram id="examples/postgres-multibroker/operations" />
 
 ## N-broker contract
 

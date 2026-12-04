@@ -1,0 +1,133 @@
+---
+import { isoBox, isoCylinderBody } from './isoGeometry';
+
+interface Props {
+  variant: 'probes' | 'failover';
+  title: string;
+}
+
+const { variant, title } = Astro.props;
+
+const drainPods = [
+  { label: '1. SIGTERM arrives', sub: '/ready flips to 503', cx: 135, tone: 'amber', badge: '503 DRAIN' },
+  { label: '2. Safe handoff', sub: 'Neighbor keeps running', cx: 380, tone: 'teal', badge: '200 READY' },
+  { label: '3. Fresh pod boots', sub: 'New ID, 0 s lockout', cx: 625, tone: 'teal', badge: '4 s DONE' },
+];
+---
+
+{variant === 'probes' && (
+  <svg class="k8s-iso-svg" viewBox="0 0 760 242" role="img" aria-label={title}>
+    <path d="M 196 98 C 242 64, 274 64, 318 98" class="iso-flow" stroke="var(--bqd-tone-amber)" />
+    <circle r="3.4" fill="var(--bqd-tone-amber)">
+      <animateMotion dur="1.7s" repeatCount="indefinite" path="M 196 98 C 242 64, 274 64, 318 98" />
+    </circle>
+    <text x="257" y="62" text-anchor="middle" fill="var(--bqd-tone-amber)" font-size="9.4" font-weight="700" class="k8s-iso-mono">
+      move active traffic
+    </text>
+
+    <path d="M 442 98 C 488 64, 520 64, 564 98" class="iso-flow" stroke="var(--bqd-tone-emerald)" />
+    <circle r="3.4" fill="var(--bqd-tone-emerald)">
+      <animateMotion dur="1.7s" begin="0.5s" repeatCount="indefinite" path="M 442 98 C 488 64, 520 64, 564 98" />
+    </circle>
+    <text x="503" y="62" text-anchor="middle" fill="var(--bqd-tone-emerald)" font-size="9.4" font-weight="700" class="k8s-iso-mono">
+      new pod joins
+    </text>
+
+    {drainPods.map((step) => {
+      const box = isoBox(step.cx, 114, 56, 20, 28);
+      const tone = step.tone === 'amber' ? 'amber' : 'teal';
+      const colorVar = tone === 'amber' ? 'var(--bqd-tone-amber)' : 'var(--bqd-tone-emerald)';
+      return (
+        <g stroke-width="1.3">
+          <polygon points={box.top} class={`iso-top-${tone}`} />
+          <polygon points={box.left} class={`iso-left-${tone}`} />
+          <polygon points={box.right} class={`iso-right-${tone}`} />
+          <text x={step.cx} y="117.5" text-anchor="middle" fill={colorVar} font-size="9.8" font-weight="750" class="k8s-iso-mono">
+            {step.badge}
+          </text>
+          <text x={step.cx} y="184" text-anchor="middle" fill="var(--bqd-ink)" font-size="11.5" font-weight="720">
+            {step.label}
+          </text>
+          <text x={step.cx} y="204" text-anchor="middle" fill="var(--bqd-muted)" font-size="10">
+            {step.sub}
+          </text>
+        </g>
+      );
+    })}
+
+    <text x="380" y="230" text-anchor="middle" fill="var(--bqd-tone-emerald)" font-size="10" font-weight="680" class="k8s-iso-mono">
+      Result: ~4 s graceful drain · 0 lost ACKs · 0 duplicate executions
+    </text>
+  </svg>
+)}
+
+{variant === 'failover' && (
+  <svg class="k8s-iso-svg" viewBox="0 0 760 250" role="img" aria-label={title}>
+    <rect x="14" y="12" width="356" height="226" rx="12" fill="var(--bqd-panel)" stroke="var(--bqd-line)" />
+    <text x="30" y="36" fill="var(--bqd-tone-rose)" font-size="10.2" font-weight="740" class="k8s-iso-mono">
+      CASE A · POD CRASHES (SIGKILL)
+    </text>
+
+    {(() => {
+      const dead = isoBox(100, 108, 44, 16, 22);
+      const alive = isoBox(278, 108, 44, 16, 22);
+      return (
+        <g stroke-width="1.25">
+          <polygon points={dead.top} class="iso-top-rose" opacity="0.65" />
+          <polygon points={dead.left} class="iso-left-rose" opacity="0.65" />
+          <polygon points={dead.right} class="iso-right-rose" opacity="0.65" />
+          <text x="100" y="111" text-anchor="middle" fill="var(--bqd-tone-rose)" font-size="9.5" font-weight="740" class="k8s-iso-mono">CRASH</text>
+
+          <path d="M 148 102 C 180 68, 200 68, 230 102" class="iso-flow" stroke="var(--bqd-tone-rose)" />
+          <circle r="3.2" fill="var(--bqd-tone-rose)">
+            <animateMotion dur="1.5s" repeatCount="indefinite" path="M 148 102 C 180 68, 200 68, 230 102" />
+          </circle>
+          <text x="189" y="70" text-anchor="middle" fill="var(--bqd-tone-rose)" font-size="8.8" font-weight="700" class="k8s-iso-mono">
+            leases recovered
+          </text>
+
+          <polygon points={alive.top} class="iso-top-teal" />
+          <polygon points={alive.left} class="iso-left-teal" />
+          <polygon points={alive.right} class="iso-right-teal" />
+          <text x="278" y="111" text-anchor="middle" fill="var(--bqd-ink)" font-size="9.5" font-weight="740" class="k8s-iso-mono">SURVIVOR</text>
+        </g>
+      );
+    })()}
+    <text x="30" y="182" fill="var(--bqd-ink)" font-size="11.2" font-weight="680">Old pod is fenced out automatically.</text>
+    <text x="30" y="201" fill="var(--bqd-muted)" font-size="10">Healthy pods reclaim expired jobs via PostgreSQL.</text>
+    <text x="30" y="220" fill="var(--bqd-tone-emerald)" font-size="9.5" font-weight="700" class="k8s-iso-mono">0 lost jobs · 0 duplicates</text>
+
+    <rect x="390" y="12" width="356" height="226" rx="12" fill="var(--bqd-panel)" stroke="var(--bqd-line)" />
+    <text x="406" y="36" fill="var(--bqd-tone-indigo)" font-size="10.2" font-weight="740" class="k8s-iso-mono">
+      CASE B · POSTGRESQL RESTARTS
+    </text>
+
+    {(() => {
+      const p1 = isoBox(478, 86, 38, 14, 18);
+      const p2 = isoBox(656, 86, 38, 14, 18);
+      return (
+        <g stroke-width="1.25">
+          <polygon points={p1.top} class="iso-top-indigo" />
+          <polygon points={p1.left} class="iso-left-indigo" />
+          <polygon points={p1.right} class="iso-right-indigo" />
+          <text x="478" y="89" text-anchor="middle" fill="var(--bqd-ink)" font-size="9" font-weight="700" class="k8s-iso-mono">503→200</text>
+
+          <polygon points={p2.top} class="iso-top-indigo" />
+          <polygon points={p2.left} class="iso-left-indigo" />
+          <polygon points={p2.right} class="iso-right-indigo" />
+          <text x="656" y="89" text-anchor="middle" fill="var(--bqd-ink)" font-size="9" font-weight="700" class="k8s-iso-mono">503→200</text>
+
+          <path d="M 478 118 L 542 138" class="iso-flow" stroke="var(--bqd-tone-indigo)" />
+          <path d="M 656 118 L 592 138" class="iso-flow" stroke="var(--bqd-tone-indigo)" />
+
+          <path d={isoCylinderBody(568, 134, 50, 11, 22)} class="iso-left-indigo" />
+          <ellipse cx="568" cy="134" rx="50" ry="11" class="iso-top-indigo" />
+          <text x="568" y="137" text-anchor="middle" fill="var(--bqd-ink)" font-size="9.5" font-weight="740">PG 19</text>
+        </g>
+      );
+    })()}
+    <text x="406" y="182" fill="var(--bqd-ink)" font-size="11.2" font-weight="680">Pods self-heal without manual restarts.</text>
+    <text x="406" y="201" fill="var(--bqd-muted)" font-size="10">5 s connect timeout + rapid retry clears /ready.</text>
+    <text x="406" y="220" fill="var(--bqd-tone-emerald)" font-size="9.5" font-weight="700" class="k8s-iso-mono">4/4 pods Ready again in 5-6 s</text>
+  </svg>
+)}

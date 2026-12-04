@@ -10,7 +10,7 @@ head:
 
 import { Aside } from '@astrojs/starlight/components';
 import TldrCard from '@components/diagrams/TldrCard.astro';
-import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
+import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · iot &amp; edge</span>
@@ -29,56 +29,15 @@ import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 
 ## Architecture: MQTT to edge spool to central server
 
-<FlowDiagram
-  eyebrow="edge store-and-forward"
-  title="Keep devices on MQTT while bunqueue handles retries, offline buffering, and TLS uplink"
-  caption="When the WAN uplink drops, jobs stay persisted in the gateway SQLite file and replay once connectivity recovers."
-  steps={[
-    {
-      step: '01',
-      title: 'Sensors -> MQTT Broker',
-      tag: 'ESP32 / PLCs',
-      sub: 'Microcontrollers publish native MQTT to local Mosquitto or EMQX.',
-      tone: 'neutral',
-    },
-    {
-      step: '02',
-      title: 'MQTT Bridge',
-      tag: 'Gateway process',
-      sub: 'Subscribes to sensors/# and enqueues structured jobs.',
-      tone: 'indigo',
-    },
-    {
-      step: '03',
-      title: 'Embedded SQLite Spool',
-      tag: 'WAL offline buffer',
-      sub: 'Persists readings locally with retries, priorities, and local DLQ.',
-      tone: 'pink',
-    },
-    {
-      step: '04',
-      title: 'Forward / Local Worker',
-      tag: 'TLS :6789',
-      sub: 'queue.forward() drains to central bunqueue or processes locally into TSDB/alerts.',
-      tone: 'emerald',
-    },
-  ]}
-  branchesTitle="Connectivity scenarios"
-  branches={[
-    {
-      condition: 'Uplink healthy',
-      target: 'Central bunqueue server',
-      sub: 'Forwarded with deterministic ID fwd:<queue>:<id> and preserved priority.',
-      tone: 'emerald',
-    },
-    {
-      condition: 'Uplink down',
-      target: 'Retry + local DLQ',
-      sub: 'Failed forwards retry with backoff, then park in local DLQ until local.retryDlq().',
-      tone: 'amber',
-    },
-  ]}
+<OpsIsoDiagram
+  variant="iot-edge"
+  eyebrow="Store-and-Forward"
+  title="Devices publish MQTT locally, bunqueue spools to SQLite, and forwards over TLS when online"
+  caption="<strong>Survives offline links:</strong> when the WAN drops, readings stay persisted in the gateway SQLite WAL file and drain automatically once connectivity recovers."
 />
+
+- **When the uplink is healthy:** `queue.forward()` drains buffered jobs over native TLS (`:6789`) to your central bunqueue server with deterministic IDs (`fwd:<queue>:<id>`) and preserved priority.
+- **When the uplink is down:** readings stay on local disk, retry with backoff, and park in the local DLQ until replayed with `local.retryDlq()` once the connection returns.
 
 ## Is it the right fit?
 

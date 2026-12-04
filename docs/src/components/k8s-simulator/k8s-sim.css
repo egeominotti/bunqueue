@@ -1,0 +1,270 @@
+/* Kubernetes cluster simulator — restrained hairline workbench matching simulator.css. */
+
+@media (min-width: 72rem) {
+  main:has(.ksim) {
+    --sl-content-width: min(90rem, 100%);
+  }
+}
+
+.ksim {
+  container: ksim / inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-top: 1.25rem;
+  color: var(--sl-color-text);
+  font-family: var(--sl-font);
+  font-size: 0.85rem;
+  line-height: 1.4;
+}
+
+.ksim *,
+.ksim *::before,
+.ksim *::after {
+  box-sizing: border-box;
+}
+
+.ksim-bar,
+.ksim-scenarios,
+.ksim-panel {
+  min-width: 0;
+  border: 1px solid var(--docs-line);
+  border-radius: var(--docs-radius, 10px);
+  background: var(--docs-panel);
+}
+
+.ksim-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  padding: 0.65rem 0.9rem;
+}
+
+.ksim-bar-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.ksim-clock {
+  font-family: var(--sl-font-mono);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--docs-muted);
+  padding-left: 0.4rem;
+}
+
+.ksim-scenarios {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.6rem 0.85rem;
+}
+
+.ksim-scenarios-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--docs-muted);
+  margin-right: 0.25rem;
+}
+
+.ksim-btn {
+  appearance: none;
+  border: 1px solid var(--docs-line);
+  border-radius: 6px;
+  background: var(--sl-color-bg);
+  color: var(--sl-color-text);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 550;
+  padding: 0.34rem 0.65rem;
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.ksim-btn:hover {
+  border-color: var(--bqd-line-strong, var(--docs-line));
+  background: color-mix(in srgb, var(--sl-color-text) 5%, var(--sl-color-bg));
+}
+
+.ksim-btn.is-active {
+  border-color: var(--sl-color-accent);
+  background: color-mix(in srgb, var(--sl-color-accent) 12%, var(--sl-color-bg));
+  color: var(--sl-color-text);
+}
+
+.ksim-btn.is-danger {
+  border-color: color-mix(in srgb, var(--docs-state-failed, #ef4444) 45%, var(--docs-line));
+  color: var(--docs-state-failed, #ef4444);
+}
+
+.ksim-btn.is-warn {
+  border-color: color-mix(in srgb, var(--docs-state-delayed, #f59e0b) 45%, var(--docs-line));
+  color: var(--docs-state-delayed, #d97706);
+}
+
+.ksim-btn-xs {
+  font-family: var(--sl-font-mono);
+  font-size: 0.7rem;
+  padding: 0.2rem 0.45rem;
+}
+
+.ksim-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+  align-items: start;
+}
+
+@container ksim (min-width: 62rem) {
+  .ksim-grid {
+    grid-template-columns: 18.5rem minmax(0, 1fr);
+  }
+}
+
+.ksim-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.ksim-row-2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+@container ksim (min-width: 48rem) {
+  .ksim-row-2 {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+.ksim-panel {
+  padding: 0.85rem 1rem 0.95rem;
+}
+
+.ksim-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.35rem 0.75rem;
+  margin-bottom: 0.65rem;
+}
+
+.ksim-panel-title {
+  margin: 0;
+  font-size: 0.84rem;
+  font-weight: 650;
+  color: var(--sl-color-text);
+}
+
+.ksim-panel-meta {
+  font-family: var(--sl-font-mono);
+  font-size: 0.72rem;
+  color: var(--docs-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Controls rail */
+.ksim-ctrl-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding-bottom: 0.75rem;
+  margin-bottom: 0.75rem;
+  border-bottom: 1px solid var(--docs-line);
+}
+
+.ksim-ctrl-group:last-child {
+  padding-bottom: 0;
+  margin-bottom: 0;
+  border-bottom: 0;
+}
+
+.ksim-field label {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.78rem;
+  color: var(--sl-color-text);
+  margin-bottom: 0.2rem;
+}
+
+.ksim-field output {
+  font-family: var(--sl-font-mono);
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--docs-muted);
+}
+
+.ksim-field input[type='range'] {
+  width: 100%;
+  accent-color: var(--sl-color-accent);
+  cursor: pointer;
+}
+
+.ksim-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.ksim-ops-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.4rem;
+}
+
+/* Conservation ledger */
+.ksim-ledger {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(7.2rem, 1fr));
+  gap: 0.45rem;
+}
+
+.ksim-stat {
+  border: 1px solid var(--docs-line);
+  border-radius: 7px;
+  padding: 0.48rem 0.6rem;
+  background: var(--sl-color-bg);
+}
+
+.ksim-stat-label {
+  display: block;
+  font-size: 0.69rem;
+  color: var(--docs-muted);
+}
+
+.ksim-stat-val {
+  display: block;
+  margin-top: 0.12rem;
+  font-family: var(--sl-font-mono);
+  font-size: 0.96rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--sl-color-text);
+}
+
+.ksim-stat.is-ok .ksim-stat-val {
+  color: var(--docs-state-completed, #10b981);
+}
+
+.ksim-stat.is-warn .ksim-stat-val {
+  color: var(--docs-state-delayed, #f59e0b);
+}
+
+.ksim-stat.is-err .ksim-stat-val {
+  color: var(--docs-state-failed, #ef4444);
+}

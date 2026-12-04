@@ -1,0 +1,201 @@
+/* Clean 2.5D isometric diagrams using shared hairline docs tokens (dark & light). */
+
+.k8s-iso {
+  margin: 1.5rem 0;
+  border: 1px solid var(--docs-line, var(--bqd-line));
+  border-radius: var(--docs-radius, 10px);
+  background: var(--docs-panel, var(--bqd-panel));
+  overflow: hidden;
+}
+
+.k8s-iso-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.35rem 1rem;
+  padding: 0.72rem 1rem;
+  border-bottom: 1px solid var(--docs-line, var(--bqd-line));
+  background: var(--bqd-panel-2);
+}
+
+.k8s-iso-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-family: var(--bqd-mono);
+  font-size: 0.7rem;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--bqd-tone-emerald);
+}
+
+.k8s-iso-eyebrow::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.k8s-iso-title {
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 620;
+  color: var(--bqd-ink);
+}
+
+.k8s-iso-body {
+  padding: 0.85rem 1rem 0.55rem;
+  background: var(--bqd-canvas);
+}
+
+.k8s-iso-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  font-family: var(--bqd-font);
+}
+
+.k8s-iso-mono {
+  font-family: var(--bqd-mono);
+}
+
+/* Isometric 3D face shading using theme tokens (works identically in Dark & Light modes) */
+.iso-top-teal {
+  fill: color-mix(in srgb, var(--bqd-tone-emerald) 26%, var(--bqd-panel));
+  stroke: var(--bqd-tone-emerald);
+}
+.iso-left-teal {
+  fill: color-mix(in srgb, var(--bqd-tone-emerald) 16%, var(--bqd-panel-2));
+  stroke: color-mix(in srgb, var(--bqd-tone-emerald) 75%, var(--bqd-line));
+}
+.iso-right-teal {
+  fill: color-mix(in srgb, var(--bqd-tone-emerald) 9%, var(--bqd-canvas));
+  stroke: color-mix(in srgb, var(--bqd-tone-emerald) 65%, var(--bqd-line));
+}
+
+.iso-top-pink {
+  fill: color-mix(in srgb, var(--bqd-tone-pink) 26%, var(--bqd-panel));
+  stroke: var(--bqd-tone-pink);
+}
+.iso-left-pink {
+  fill: color-mix(in srgb, var(--bqd-tone-pink) 16%, var(--bqd-panel-2));
+  stroke: color-mix(in srgb, var(--bqd-tone-pink) 75%, var(--bqd-line));
+}
+.iso-right-pink {
+  fill: color-mix(in srgb, var(--bqd-tone-pink) 9%, var(--bqd-canvas));
+  stroke: color-mix(in srgb, var(--bqd-tone-pink) 65%, var(--bqd-line));
+}
+
+.iso-top-indigo {
+  fill: color-mix(in srgb, var(--bqd-tone-indigo) 26%, var(--bqd-panel));
+  stroke: var(--bqd-tone-indigo);
+}
+.iso-left-indigo {
+  fill: color-mix(in srgb, var(--bqd-tone-indigo) 16%, var(--bqd-panel-2));
+  stroke: color-mix(in srgb, var(--bqd-tone-indigo) 75%, var(--bqd-line));
+}
+.iso-right-indigo {
+  fill: color-mix(in srgb, var(--bqd-tone-indigo) 9%, var(--bqd-canvas));
+  stroke: color-mix(in srgb, var(--bqd-tone-indigo) 65%, var(--bqd-line));
+}
+
+.iso-top-amber {
+  fill: color-mix(in srgb, var(--bqd-tone-amber) 26%, var(--bqd-panel));
+  stroke: var(--bqd-tone-amber);
+}
+.iso-left-amber {
+  fill: color-mix(in srgb, var(--bqd-tone-amber) 16%, var(--bqd-panel-2));
+  stroke: color-mix(in srgb, var(--bqd-tone-amber) 75%, var(--bqd-line));
+}
+.iso-right-amber {
+  fill: color-mix(in srgb, var(--bqd-tone-amber) 9%, var(--bqd-canvas));
+  stroke: color-mix(in srgb, var(--bqd-tone-amber) 65%, var(--bqd-line));
+}
+
+.iso-top-rose {
+  fill: color-mix(in srgb, var(--bqd-tone-rose) 24%, var(--bqd-panel));
+  stroke: var(--bqd-tone-rose);
+}
+.iso-left-rose {
+  fill: color-mix(in srgb, var(--bqd-tone-rose) 15%, var(--bqd-panel-2));
+  stroke: color-mix(in srgb, var(--bqd-tone-rose) 70%, var(--bqd-line));
+}
+.iso-right-rose {
+  fill: color-mix(in srgb, var(--bqd-tone-rose) 8%, var(--bqd-canvas));
+  stroke: color-mix(in srgb, var(--bqd-tone-rose) 60%, var(--bqd-line));
+}
+
+.iso-top-neutral {
+  fill: var(--bqd-panel);
+  stroke: var(--bqd-line-strong);
+}
+.iso-left-neutral {
+  fill: var(--bqd-panel-2);
+  stroke: var(--bqd-line-strong);
+}
+.iso-right-neutral {
+  fill: color-mix(in srgb, var(--bqd-line) 55%, var(--bqd-canvas));
+  stroke: var(--bqd-line-strong);
+}
+
+.iso-platform {
+  fill: color-mix(in srgb, var(--bqd-panel-2) 65%, transparent);
+  stroke: var(--bqd-line-strong);
+  stroke-dasharray: 5 5;
+}
+
+.iso-flow {
+  fill: none;
+  stroke-width: 1.75;
+  stroke-dasharray: 5 6;
+  animation: k8s-iso-dash 1.4s linear infinite;
+}
+
+.iso-flow-up {
+  fill: none;
+  stroke-width: 1.5;
+  stroke-dasharray: 3 7;
+  animation: k8s-iso-dash-rev 1.8s linear infinite;
+}
+
+.k8s-iso-caption {
+  margin: 0;
+  padding: 0.78rem 1.15rem;
+  border-top: 1px solid var(--bqd-line);
+  background: var(--bqd-panel);
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: var(--bqd-muted);
+}
+
+.k8s-iso-caption strong {
+  color: var(--bqd-ink);
+  font-weight: 640;
+}
+
+@keyframes k8s-iso-dash {
+  to {
+    stroke-dashoffset: -22;
+  }
+}
+
+@keyframes k8s-iso-dash-rev {
+  to {
+    stroke-dashoffset: 20;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .k8s-iso .iso-flow,
+  .k8s-iso .iso-flow-up,
+  .ksim .iso-flow {
+    animation: none;
+  }
+  .k8s-iso circle:has(> animateMotion),
+  .ksim circle:has(> animateMotion) {
+    display: none;
+  }
+}

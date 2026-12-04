@@ -9,6 +9,7 @@ head:
 ---
 
 import { Aside, Code, Steps } from '@astrojs/starlight/components';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 import composeSource from '../../../../../../examples/postgres-multibroker/compose.yaml?raw';
 import verifySource from '../../../../../../examples/postgres-multibroker/verify.sh?raw';
 
@@ -17,6 +18,8 @@ import verifySource from '../../../../../../examples/postgres-multibroker/verify
   <h1 class="bq-hero-h1 bq-bench-h1">PostgreSQL plus <em>three active brokers.</em></h1>
   <p class="bq-hero-sub">A self-contained Compose fleet with private east-west networking, unique broker IDs, /ready gates, loopback-only host bindings, and automatic cleanup.</p>
 </div>
+
+<DocIsoDiagram id="examples/postgres-multibroker/docker" />
 
 ## Complete Compose file
 

@@ -36,6 +36,7 @@ import { Tabs, TabItem, Code } from '@astrojs/starlight/components';
 import HomeHero from '@components/home/HomeHero.astro';
 import HomeTopShowcase from '@components/home/HomeTopShowcase.astro';
 import HomeBento from '@components/home/HomeBento.astro';
+import HomeKubernetes from '@components/home/HomeKubernetes.astro';
 import HomeInstaller from '@components/home/HomeInstaller.astro';
 import HomeDockerQuickstart from '@components/home/HomeDockerQuickstart.astro';
 import HomeTrustFooter from '@components/home/HomeTrustFooter.astro';
@@ -49,6 +50,8 @@ import { BUN_CLI_SERVER } from '../../data/firstJob';
 
   <HomeBento />
 
+  <HomeKubernetes />
+
   <HomeInstaller />
 
   <section class="hm-section" id="quickstart" aria-labelledby="start-title">
@@ -57,7 +60,7 @@ import { BUN_CLI_SERVER } from '../../data/firstJob';
         <div>
           <span class="hm-eyebrow">
             <span class="hm-eyebrow-dot" aria-hidden="true"></span>
-            04 · Quickstart
+            05 · Quickstart
           </span>
           <h2 id="start-title">Your first job in 30 seconds.</h2>
           <p>

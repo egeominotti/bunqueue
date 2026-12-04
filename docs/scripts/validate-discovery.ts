@@ -107,7 +107,7 @@ if (/<Code\b[^>]*\bcode=\{[A-Za-z_$][\w$]*\}/s.test(llmsFull)) {
 }
 
 const RAW_JSX_COMPONENT =
-  /<(?:TldrCard|DecisionGrid|DiagramFrame|ArchDiagram|FlowDiagram|StateDiagram|SequenceDiagram|MetricBars|FirstJobCode|GuideEpisode)\b/;
+  /<(?:TldrCard|DecisionGrid|DiagramFrame|ArchDiagram|FlowDiagram|StateDiagram|SequenceDiagram|MetricBars|FirstJobCode|GuideEpisode|K8sIsoDiagram|OpsIsoDiagram|DocIsoDiagram)\b/;
 
 function findRawJsxLeak(markdown: string): string | null {
   let fence: { marker: string; length: number } | null = null;

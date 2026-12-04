@@ -10,6 +10,7 @@ head:
 
 import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 import TldrCard from '@components/diagrams/TldrCard.astro';
+import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">server · tls</span>
@@ -24,6 +25,13 @@ import TldrCard from '@components/diagrams/TldrCard.astro';
     'Send SIGHUP after replacing certificate files on disk to reload TLS without dropping active connections.',
     'Combine TLS with AUTH_TOKENS: TLS encrypts transport while tokens authenticate clients.',
   ]}
+/>
+
+<OpsIsoDiagram
+  variant="tls-reload"
+  eyebrow="Zero-Downtime Rotation"
+  title="Encrypt TCP and HTTP natively and hot-reload certificates on SIGHUP"
+  caption="<strong>No reverse proxy needed:</strong> when cert-manager or ACME swaps your PEM files on disk, send <code>kill -HUP</code> to load the new cert while connected workers keep running."
 />
 
 ## Enable TLS on the server

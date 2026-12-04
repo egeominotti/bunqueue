@@ -1,0 +1,207 @@
+/* Section 3 side column: Chaos scorecard, copyable YAML manifest, and responsive rules. */
+
+.hm-k8s-side {
+  display: flex;
+  flex-direction: column;
+  gap: 1.2rem;
+  min-width: 0;
+}
+
+.hm-k8s-scorecard {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem;
+}
+
+.hm-k8s-kpi {
+  padding: 0.95rem 1.05rem;
+  border-radius: 10px;
+  border: 1px solid var(--hm-line);
+  background: var(--hm-surface);
+  transition: border-color 0.16s ease;
+}
+
+.hm-k8s-kpi:hover {
+  border-color: color-mix(in srgb, var(--hm-teal) 42%, transparent);
+}
+
+.hm-k8s-kpi-val {
+  display: block;
+  font-family: var(--hm-mono);
+  font-size: clamp(1.18rem, 1.5vw, 1.4rem);
+  font-weight: 720;
+  letter-spacing: -0.025em;
+  color: var(--hm-ink);
+}
+
+.hm-k8s-kpi-val.is-teal {
+  color: var(--hm-teal);
+}
+
+.hm-k8s-kpi-lbl {
+  display: block;
+  margin-top: 0.25rem;
+  font-size: 0.83rem;
+  line-height: 1.4;
+  color: var(--hm-muted);
+}
+
+.hm-k8s-manifest-card {
+  flex: 1;
+}
+
+.hm-k8s-manifest-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.65rem 0.9rem;
+  border-bottom: 1px solid var(--hm-line);
+  background: var(--hm-surface-2);
+}
+
+.hm-k8s-manifest-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.hm-k8s-mtab {
+  min-height: 32px;
+  padding: 0 0.72rem;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--hm-muted);
+  font-family: var(--hm-mono);
+  font-size: 0.78rem;
+  font-weight: 620;
+  cursor: pointer;
+}
+
+.hm-k8s-mtab[aria-selected='true'] {
+  color: var(--hm-ink);
+  background: var(--hm-accent-soft);
+  border-color: color-mix(in srgb, var(--hm-accent) 45%, transparent);
+}
+
+.hm-k8s-copy {
+  min-height: 30px;
+  padding: 0 0.72rem;
+  border-radius: 7px;
+  border: 1px solid var(--hm-line-strong);
+  background: var(--hm-surface);
+  color: var(--hm-ink);
+  font-family: var(--hm-sans);
+  font-size: 0.8rem;
+  font-weight: 640;
+  cursor: pointer;
+}
+
+.hm-k8s-copy:hover {
+  border-color: var(--hm-accent);
+}
+
+.hm-k8s-copy.is-copied {
+  border-color: var(--hm-teal);
+  color: var(--hm-teal);
+}
+
+.hm-k8s-yaml {
+  margin: 0;
+  padding: 1rem 1.1rem;
+  background: var(--hm-code-bg);
+  color: var(--hm-ink-2);
+  font-family: var(--hm-mono);
+  font-size: 0.79rem;
+  line-height: 1.56;
+  overflow-x: auto;
+  flex: 1;
+}
+
+.hm-k8s-yaml[hidden] {
+  display: none;
+}
+
+.hm-k8s-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  padding: 0.8rem 1rem;
+  border-top: 1px solid var(--hm-line);
+  background: var(--hm-surface);
+}
+
+.hm-k8s-pill {
+  padding: 0.22rem 0.62rem;
+  border-radius: 999px;
+  border: 1px solid var(--hm-line);
+  background: var(--hm-surface-2);
+  font-family: var(--hm-mono);
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--hm-ink-2);
+}
+
+.hm-k8s-footnote {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+  margin-top: 1.25rem;
+  font-size: 0.9rem;
+  color: var(--hm-muted);
+}
+
+@keyframes hm-k8s-flow-up {
+  to {
+    stroke-dashoffset: 28;
+  }
+}
+
+@keyframes hm-k8s-radar {
+  0% {
+    opacity: 0.65;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.4);
+  }
+}
+
+@media (max-width: 1180px) {
+  .hm-k8s-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .hm-k8s-scorecard {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .hm-k8s-scorecard {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .hm-k8s-toolbar {
+    padding: 0.75rem 0.85rem;
+  }
+  .hm-k8s-event-row {
+    grid-template-columns: 3.6rem minmax(0, 1fr);
+    font-size: 0.75rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hm-k8s-section .hm-k8s-lane,
+  .hm-k8s-section .hm-k8s-handoff,
+  .hm-k8s-section .hm-k8s-pod-ring,
+  .hm-k8s-section .hm-k8s-pg-ring {
+    animation: none;
+  }
+  .hm-k8s-section circle:has(> animateMotion),
+  .hm-k8s-section .hm-k8s-packet {
+    display: none;
+  }
+}

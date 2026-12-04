@@ -10,6 +10,7 @@ head:
 
 import TldrCard from '@components/diagrams/TldrCard.astro';
 import MetricBars from '@components/diagrams/MetricBars.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">benchmarks · vs bullmq</span>
@@ -25,6 +26,8 @@ import MetricBars from '@components/diagrams/MetricBars.astro';
     'Memory at 1M queued jobs: Redis RSS is lower (583-618 MiB vs bunqueue 2,252-2,415 MiB).',
   ]}
 />
+
+<DocIsoDiagram id="guide/bullmq-benchmark" />
 
 Measured October 25, 2026. Every value is the median of 5 runs after 1 warm-up (min-max range in parentheses). Ratios compare bunqueue against the faster of BullMQ on Node.js 24.22.1 or BullMQ on Bun 1.4.4.
 

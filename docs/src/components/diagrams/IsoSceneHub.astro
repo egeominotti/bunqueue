@@ -1,0 +1,144 @@
+---
+import { isoBox, isoCylinderBody } from './isoGeometry';
+import { toneColor, type IsoHubScene, type IsoNode } from './isoTypes';
+
+interface Props {
+  scene: IsoHubScene;
+  title: string;
+}
+
+const { scene, title } = Astro.props;
+const leftNodes = scene.left.slice(0, 2);
+const rightNodes = scene.right.slice(0, 2);
+const leftYs = leftNodes.length === 1 ? [116] : [68, 168];
+const rightYs = rightNodes.length === 1 ? [116] : [68, 168];
+const centerY = 116;
+const viewH = scene.footer ? 264 : 240;
+
+const renderNode = (node: IsoNode, cx: number, topY: number, rx: number, ry: number, h: number) => ({
+  box: isoBox(cx, topY, rx, ry, h),
+  cyl: isoCylinderBody(cx, topY - 12, Math.round(rx * 0.9), Math.round(ry * 0.72), h + 14),
+  cylRx: Math.round(rx * 0.9),
+  cylRy: Math.round(ry * 0.72),
+  cylTop: topY - 12,
+  subY: topY + ry + h + 16,
+});
+
+const centerGeom = renderNode(scene.center, 380, centerY, 74, 24, 30);
+const leftColor = toneColor(leftNodes[0]?.tone === 'neutral' ? 'pink' : leftNodes[0]?.tone ?? 'pink');
+const rightColor = toneColor(rightNodes[0]?.tone === 'neutral' ? 'indigo' : rightNodes[0]?.tone ?? 'indigo');
+---
+
+<svg class="k8s-iso-svg" viewBox={`0 0 760 ${viewH}`} role="img" aria-label={title}>
+  {leftNodes.map((node, idx) => {
+    const y = leftYs[idx];
+    const g = renderNode(node, 114, y, 56, 18, 20);
+    const path = `M 174 ${y + 2} C 234 ${y + 2}, 256 ${centerY + (idx === 0 ? -6 : 12)}, 302 ${centerY + (idx === 0 ? -4 : 10)}`;
+    const color = toneColor(node.tone === 'neutral' ? 'pink' : node.tone);
+    return (
+      <g stroke-width="1.25">
+        <path d={path} class="iso-flow" stroke={color} />
+        <circle r="3" fill={color}>
+          <animateMotion dur={`${1.45 + idx * 0.25}s`} repeatCount="indefinite" path={path} />
+        </circle>
+        {node.shape === 'cylinder' ? (
+          <g>
+            <path d={g.cyl} class={`iso-left-${node.tone}`} />
+            <ellipse cx="114" cy={g.cylTop} rx={g.cylRx} ry={g.cylRy} class={`iso-top-${node.tone}`} />
+            <text x="114" y={g.cylTop + 4} text-anchor="middle" fill="var(--bqd-ink)" font-size="10" font-weight="740">{node.label}</text>
+          </g>
+        ) : (
+          <g>
+            <polygon points={g.box.top} class={`iso-top-${node.tone}`} />
+            <polygon points={g.box.left} class={`iso-left-${node.tone}`} />
+            <polygon points={g.box.right} class={`iso-right-${node.tone}`} />
+            <text x="114" y={y + 3} text-anchor="middle" fill="var(--bqd-ink)" font-size="10.2" font-weight="740">{node.label}</text>
+          </g>
+        )}
+        {node.sub && (
+          <text x="114" y={g.subY} text-anchor="middle" fill="var(--bqd-muted)" font-size="8.8" class="k8s-iso-mono">
+            {node.sub}
+          </text>
+        )}
+      </g>
+    );
+  })}
+
+  {scene.leftEdge && (
+    <text x="238" y="42" text-anchor="middle" fill={leftColor} font-size="9" font-weight="700" class="k8s-iso-mono">
+      {scene.leftEdge}
+    </text>
+  )}
+
+  {rightNodes.map((node, idx) => {
+    const y = rightYs[idx];
+    const g = renderNode(node, 646, y, 56, 18, 20);
+    const path = `M 458 ${centerY + (idx === 0 ? -4 : 10)} C 504 ${centerY + (idx === 0 ? -6 : 12)}, 526 ${y + 2}, 586 ${y + 2}`;
+    const color = toneColor(node.tone === 'neutral' ? 'teal' : node.tone);
+    return (
+      <g stroke-width="1.25">
+        <path d={path} class="iso-flow" stroke={color} />
+        <circle r="3" fill={color}>
+          <animateMotion dur={`${1.5 + idx * 0.25}s`} begin="0.25s" repeatCount="indefinite" path={path} />
+        </circle>
+        {node.shape === 'cylinder' ? (
+          <g>
+            <path d={g.cyl} class={`iso-left-${node.tone}`} />
+            <ellipse cx="646" cy={g.cylTop} rx={g.cylRx} ry={g.cylRy} class={`iso-top-${node.tone}`} />
+            <text x="646" y={g.cylTop + 4} text-anchor="middle" fill="var(--bqd-ink)" font-size="10" font-weight="740">{node.label}</text>
+          </g>
+        ) : (
+          <g>
+            <polygon points={g.box.top} class={`iso-top-${node.tone}`} />
+            <polygon points={g.box.left} class={`iso-left-${node.tone}`} />
+            <polygon points={g.box.right} class={`iso-right-${node.tone}`} />
+            <text x="646" y={y + 3} text-anchor="middle" fill="var(--bqd-ink)" font-size="10.2" font-weight="740">{node.label}</text>
+          </g>
+        )}
+        {node.sub && (
+          <text x="646" y={g.subY} text-anchor="middle" fill="var(--bqd-muted)" font-size="8.8" class="k8s-iso-mono">
+            {node.sub}
+          </text>
+        )}
+      </g>
+    );
+  })}
+
+  {scene.rightEdge && (
+    <text x="522" y="42" text-anchor="middle" fill={rightColor} font-size="9" font-weight="700" class="k8s-iso-mono">
+      {scene.rightEdge}
+    </text>
+  )}
+
+  <g stroke-width="1.3">
+    {scene.center.shape === 'cylinder' ? (
+      <g>
+        <path d={centerGeom.cyl} class={`iso-left-${scene.center.tone}`} />
+        <ellipse cx="380" cy={centerGeom.cylTop} rx={centerGeom.cylRx} ry={centerGeom.cylRy} class={`iso-top-${scene.center.tone}`} />
+        <text x="380" y={centerGeom.cylTop + 4} text-anchor="middle" fill="var(--bqd-ink)" font-size="11.2" font-weight="750">
+          {scene.center.label}
+        </text>
+      </g>
+    ) : (
+      <g>
+        <polygon points={centerGeom.box.top} class={`iso-top-${scene.center.tone}`} />
+        <polygon points={centerGeom.box.left} class={`iso-left-${scene.center.tone}`} />
+        <polygon points={centerGeom.box.right} class={`iso-right-${scene.center.tone}`} />
+        <text x="380" y={centerY + 3} text-anchor="middle" fill="var(--bqd-ink)" font-size="11.4" font-weight="750">
+          {scene.center.label}
+        </text>
+      </g>
+    )}
+    {scene.center.sub && (
+      <text x="380" y="190" text-anchor="middle" fill={toneColor(scene.center.tone)} font-size="9.2" font-weight="680" class="k8s-iso-mono">
+        {scene.center.sub}
+      </text>
+    )}
+  </g>
+
+  {scene.footer && (
+    <text x="380" y="246" text-anchor="middle" fill="var(--bqd-tone-emerald)" font-size="9.4" font-weight="680" class="k8s-iso-mono">
+      {scene.footer}
+    </text>
+  )}
+</svg>

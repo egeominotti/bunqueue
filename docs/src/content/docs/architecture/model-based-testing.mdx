@@ -9,7 +9,7 @@ head:
 ---
 
 import TldrCard from '@components/diagrams/TldrCard.astro';
-import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">architecture · verification</span>
@@ -31,21 +31,10 @@ import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 
 Queue defects rarely occur in isolated unit calls; they emerge across sequences like `push -> pull -> update -> fail -> retry -> SIGKILL -> recover`.
 
-<FlowDiagram
-  eyebrow="fast-check loop"
-  title="Stateful Property Verification Against Live Broker & SQLite"
-  caption="On any mismatch, fast-check shrinks the command history to the smallest reproducible sequence and prints a replay seed and path."
-  steps={[
-    { step: '01', title: 'Generate Command', sub: 'Push, pull, ack, fail, mutate, limits, or SIGKILL', tone: 'indigo' },
-    { step: '02', title: 'Execute on Real Broker', sub: 'Live TCP server (:dynamic) + fresh SQLite WAL', tone: 'pink' },
-    { step: '03', title: 'Step In-Memory Oracle', sub: 'Apply exact state machine & budget rules', tone: 'amber' },
-    { step: '04', title: 'Assert Full Coherence', sub: 'Compare TCP API, /stats, and SQLite rows', tone: 'emerald' },
-  ]}
-  branches={[
-    { condition: 'SIGKILL injected', target: 'Restart & Reconcile', sub: 'Spawns fresh broker on same SQLite DB; verifies crash idempotence.', tone: 'rose' },
-    { condition: 'Assertion fails', target: 'Shrink & Print Seed', sub: 'Minimal history saved as deterministic repro-model-*.test.ts.', tone: 'amber' },
-  ]}
-/>
+<DocIsoDiagram id="architecture/model-based-testing" />
+
+- **Crash injection (`SIGKILL`):** spawns a fresh broker on the same SQLite DB and verifies crash idempotence against the in-memory oracle.
+- **Automatic shrinking:** any assertion mismatch shrinks to the minimal history and prints a deterministic replay seed saved as `test/repro-model-*.test.ts`.
 
 ## Campaign Coverage (6 Models, 71 Invariants)
 

@@ -9,6 +9,7 @@ head:
 ---
 
 import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">architecture · persistence</span>
@@ -17,6 +18,8 @@ import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 </div>
 
 PostgreSQL deployments bypass `SqliteStorage` and `WriteBuffer` in favor of Bun's native `SQL` pool and database-authoritative transactions (see [Storage Backends](/guide/databases/)).
+
+<DocIsoDiagram id="architecture/persistence" />
 
 ## SQLite Startup Pragmas
 

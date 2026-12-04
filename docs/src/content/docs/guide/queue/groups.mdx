@@ -14,6 +14,7 @@ head:
 
 import TldrCard from '@components/diagrams/TldrCard.astro';
 import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · queue</span>
@@ -26,6 +27,8 @@ import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
 - **Namespaces (`prefixKey` & `QueueGroup`):** isolate **separate queues** on a shared broker by prefixing broker queue names (for dev/staging/prod or domain grouping).
 - **Client transport optimizations:** TCP `autoBatch` combines concurrent `add()` calls into `PUSHB` automatically; `queue.forward()` drains a local queue into a central broker.
 </TldrCard>
+
+<DocIsoDiagram id="guide/queue/groups" />
 
 <DecisionGrid
   title="Pick the right isolation boundary"
