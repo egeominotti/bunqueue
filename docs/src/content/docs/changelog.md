@@ -35,6 +35,21 @@ head:
 
 ### Bug fixes
 
+- **PostgreSQL schema initialization no longer aborts under tight runtime `lockTimeoutMs` during concurrent broker startups**:
+  `initializePostgresSchema()` (`src/infrastructure/persistence/postgres/schemaInitialization.ts`)
+  previously waited on the global `bunqueue:schema` advisory lock under the
+  pooled connection's runtime `lock_timeout`. Brokers configured with a tight
+  runtime `lockTimeoutMs` (such as `75 ms` in
+  `test/postgres-process-diagnostics.test.ts` or fast-fail multi-broker
+  deployments) could fail startup with `Failed to initialize storage: canceling
+  statement due to lock timeout` (`55P03`) whenever sibling brokers held
+  `bunqueue:schema` for longer than `lockTimeoutMs` during concurrent catalog
+  checks or DDL. `initializePostgresSchema()` now applies a transaction-local
+  `set_config('lock_timeout', ..., true)` floor of
+  `min(statementTimeoutMs, 5000)` ms when `lockTimeoutMs` is below that floor,
+  leaving default and larger values unchanged and automatically restoring the
+  configured session `lock_timeout` on both commit and rollback
+  (`test/repro-postgres-schema-init-lock-timeout.test.ts`).
 - **Production hardening, feature parity, and hot-path optimization for `bunqueue-client` and canonical TCP client (`src/client/`, `sdk/typescript/`)**:
   - Hardened TCP transport and worker concurrency (verified with 4 TLA+ / TLC specs, `55,286` generated / `14,467` distinct states, `0` errors): `forceReconnect()` emits `'disconnected'` to trigger subscription re-attach; `TcpEventSubscription` retries transient `SubscribeEvents` failures and sends best-effort `UnsubscribeEvents` on close; throwing `'connected'`, `'queueEvent'`, `'active'`, `'completed'`, and `'failed'` listeners are isolated; `pipelining: false` and `autoReconnect: false` fail-fast are enforced; `HealthTracker` fixes command double-counting and single-flight pings; `Worker` adds long-poll `minTimeout` headroom, bounded `groupBlockedBuffer`, `RegisterWorker` retry on reconnect, single-flight heartbeats, and `AckBatcher.stop()` rejection; `AddBatcher` bounds concurrent flushes; `ReadScheduler` clamps backward clock jumps; `SandboxedWorker` sanitizes `queueName` filenames; portable and legacy transports eliminate pending-error socket leaks and handoff gaps (`test/repro-client-prod-stability.test.ts`, `sdk/typescript/tests/prod-stability-repro.test.ts`).
   - Completed `bunqueue-client` public API and typed `BrokerAdmin`: `BrokerAdmin` accepts canonical `{ connection }` options + `BQ_TOKEN`/`BUNQUEUE_TOKEN` fallback with fully typed responses and 7 new inspection/limit/readiness methods; added `QueueEventsOptions.eventTypes`, `getHealth(): PoolHealth | null` across `Queue`/`Worker`/`FlowProducer`/`Bunqueue`, `TcpConnectionPool.hello()`, `waitUntilReady()` on `Bunqueue`/`SandboxedWorker`/`Forwarder`, `SandboxedWorker.close()`, `Worker.getNextJob(token?, { block: true })`, and `UnrecoverableError` cross-entry brand (`test/repro-client-prod-features.test.ts`, `sdk/typescript/tests/broker-admin-features.test.ts`).

@@ -17,6 +17,29 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ### What's Done
 
+- `postgres-schema-init-lock-timeout` (`in-progress`, branch
+  `fix-postgres-schema-init-lock-timeout`, branched from `cf675b14`, gated
+  executable tree `a961e2c730ec3185f6724258284fa5a72d4b78b3`):
+  Fixed `main` CI run `47292435386` (attempts 1 & 2) `PostgreSQL 17.x` failure
+  in `test/postgres-process-diagnostics.test.ts:23` (`Failed to initialize
+  storage: canceling statement due to lock timeout`). Added exported
+  `schemaInitLockTimeoutMs()` and transaction-local
+  `set_config('lock_timeout', ..., true)` startup floor
+  `min(statementTimeoutMs, 5000)` ms in
+  `src/infrastructure/persistence/postgres/schemaInitialization.ts` (`298`
+  lines), proved RED (`0/2`) -> GREEN (`4/4` incl. DB-free branch test and
+  `lockTimeoutMs: 6000` PG check) with
+  `test/repro-postgres-schema-init-lock-timeout.test.ts` (isolated in
+  `POSTGRES_SERIAL_FILES` per Skeptic R1), verified full PostgreSQL 17.12 suite
+  (`628/0/1` across `141` files, `parallel=3`), updated
+  `docs/features/postgres-multibroker.md`, `docs/testing.md`, and
+  `docs/src/content/docs/changelog.md`, recorded backlog item
+  `workflow-postgres-schema-init-lock-timeout`, and passed `test:model`
+  (`12/0`) and `test:sandbox` (`unit 12224/0/453`, `tcp 553/0`, `embedded
+  349/0`). Known limit: local OrbStack Machine gate deferred to GitHub Actions
+  Linux CI. Next: Pre-Commit Skeptic R2 `PASS`, commit, Pre-Push Skeptic
+  `PASS`, PR merge, and watch `main` CI green.
+
 - `bunqueue-client-production-grade` (`in-progress`, branch
   `bunqueue-client-production-grade`, branched from `8d950ca1`, gated executable
   tree `e1419ec203e8bf76bc6e344995f7e3cfea43bbc3`):
@@ -635,6 +658,23 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-12-04 — `postgres-schema-init-lock-timeout` (branch `fix-postgres-schema-init-lock-timeout`, base `cf675b14`)
+
+- **Goal:** Resolve `main` CI run `47292435386` (attempts 1 & 2) `PostgreSQL 17.x Integration Tests` failure in `test/postgres-process-diagnostics.test.ts:23` (`Failed to initialize storage: canceling statement due to lock timeout`) and bring `main` CI to green.
+- **Root Cause:** `initializePostgresSchema()` (`src/infrastructure/persistence/postgres/schemaInitialization.ts`) acquires the cluster-wide `bunqueue:schema` transaction advisory lock (`postgresAdvisoryLockName('schema')`) using the pooled connection's session `lock_timeout`. When a broker configures a tight runtime `lockTimeoutMs` (e.g., `75 ms` in `test/postgres-process-diagnostics.test.ts`) and starts while sibling brokers hold `bunqueue:schema` for `> 75 ms` during concurrent catalog checks or DDL, startup aborts with SQLSTATE `55P03`.
+- **Fix & Regression Proof:**
+  - Added RED-first regression test `test/repro-postgres-schema-init-lock-timeout.test.ts` (`0/2` fail on unfixed code: `55P03 canceling statement due to lock timeout` and `88.49 ms < 240 ms`).
+  - Updated `src/infrastructure/persistence/postgres/schemaInitialization.ts` (`298` lines `<= 300`) with exported `schemaInitLockTimeoutMs(ctx)` applying transaction-local `SELECT set_config('lock_timeout', ${`${lockTimeoutMs}ms`}, true)` before `pg_advisory_xact_lock` when configured `lockTimeoutMs` is finite `> 0` and below `min(statementTimeoutMs, 5000)` ms; leaves default/larger values and partial test configs untouched and restores the session `lock_timeout` automatically on commit and rollback.
+  - Remediated all Pre-Commit Skeptic Round 1 findings: added `test/repro-postgres-schema-init-lock-timeout.test.ts` to `POSTGRES_SERIAL_FILES` (`scripts/test-postgres.ts`, `docs/testing.md`) so explicit global `bunqueue:schema` lock holds never collide with `test/postgres-production-hardening-regressions.test.ts` (`statementTimeoutMs: 200`) in `parallel=3`; guarded `finally` `pg_advisory_unlock` awaits; pre-connected `sql.connect()` before Test 2 timing; added DB-free branch test (runs in `test:sandbox`) and PG `lockTimeoutMs: 6_000` test; clarified DDL scope in `docs/features/postgres-multibroker.md`; recorded `workflow-postgres-schema-init-lock-timeout` (`not-started`) in `feature_list.json`.
+  - Updated `docs/features/postgres-multibroker.md`, `docs/testing.md`, and `docs/src/content/docs/changelog.md`.
+- **Validation (gated executable tree `a961e2c730ec3185f6724258284fa5a72d4b78b3`):**
+  - Full `BUNQUEUE_TEST_POSTGRES_VERSION_PREFIX=17 BUNQUEUE_POSTGRES_PARALLEL=3 bun run test:postgres` on disposable `postgres:17-alpine` (17.12): `628 pass / 0 fail / 1 skip` across `141` files (`parallel`: `505/0` in `24.07s`, `cluster`: `68/0` in `97.61s`, `serial`: `55/0/1` in `20.91s` including `4/0` in `test/repro-postgres-schema-init-lock-timeout.test.ts`).
+  - `bun run test:model`: `12/0` (`97,179` assertions, `60.02s`).
+  - `bun run test:sandbox`: `PASS` (`unit 12224/0/453` `anomalies: none`, `tcp 553/0` p95 RAM `293.9 MiB` vs `293.0 MiB` baseline / end `92.9 MiB` / slope `-45.4 MiB/min` with one transient peak sample `405.4 MiB` `+34.1%` non-PG, `embedded 349/0` `anomalies: none`, `5.07 min`, `artifacts/test-sandbox/2026-12-04T08-38-55.682Z/summary.md`).
+  - `bun run test:sandbox:sdk`: not triggered (no `sdk/` change).
+  - `bun run typecheck` (`0` errors), `bun run format:check` (`2515` files clean), `git diff --check` clean, `check:docs-data` + `generate-release-posts --check` (`262 OK`), `./init.sh` (`180/0`).
+- **Known limits:** Local OrbStack Machine gate (`scripts/machine-gate.sh`) was not run; GitHub Actions Linux CI (PostgreSQL 17.x / 18.6 / 19.0 matrix, Unit shards, TCP/Embedded, Docs, SDKs) validates on PR and `main`.
 
 ### 2026-12-04 — `bunqueue-client-production-grade` (branch `bunqueue-client-production-grade`, base `8d950ca1`)
 

@@ -1430,7 +1430,8 @@ suites (`POSTGRES_CLUSTER_FILES`) so total connections stay safely under
 PostgreSQL's default `max_connections = 100` and sustained WAL bursts do not
 starve shorter suites, and (3) a sequential batch (`POSTGRES_SERIAL_FILES`) for
 shared-table trigger DDL, `CREATE DATABASE` (`template1` lock), explicit
-`LOCK TABLE`, `ANALYZE`/`EXPLAIN` planner assertions, database-wide
+`LOCK TABLE` or global `bunqueue:schema` advisory lock holds, `ANALYZE`/`EXPLAIN`
+planner assertions, database-wide
 `pg_stat_database` checks, and 50+-connection clusters. `postgresTestCommand()`
 continues to return the flat `[execPath, 'test', ...files]` list checked by
 `test/postgres-ci-quality-gate.test.ts`. `test/postgres-runner-coverage.test.ts`

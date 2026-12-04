@@ -215,7 +215,15 @@ clears within seconds after a brief PostgreSQL restart (staying inside standard
 Kubernetes readiness probe windows) instead of waiting for the next 15-second or
 60-second sweep tick; `PostgresBrokerSessionFencedError` still stops maintenance
 immediately. Schema creation is serialized with the
-transaction-scoped 64-bit advisory identity `bunqueue:schema`. While holding
+transaction-scoped 64-bit advisory identity `bunqueue:schema`. Because that
+advisory lock is cluster-wide across namespaces and concurrent broker startups,
+`initializePostgresSchema` (`schemaInitialization.ts`) raises `lock_timeout`
+transaction-locally via `set_config('lock_timeout', ..., true)` to
+`min(statementTimeoutMs, 5000)` ms for the schema initialization transaction
+(`pg_advisory_xact_lock`, `hasCurrentSchema`, and any migration DDL) whenever
+the configured runtime `lockTimeoutMs` is below that floor, leaving
+default/larger values untouched and restoring the session `lock_timeout`
+automatically on commit or rollback. While holding
 that lock, a broker first checks `bunqueue_schema_migrations` and the semantic
 catalog fingerprint. It skips all DDL only when its own
 `POSTGRES_SCHEMA_VERSION` is already present (22 in this release) and every
