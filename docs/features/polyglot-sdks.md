@@ -41,15 +41,19 @@ Protocol v3 (`separate-job-name`) clients were released with server 2.9.7 on
 with the canonical client's job-wait fix (`src/client/jobWait.ts`) and the
 rewritten README. TypeScript 0.2.3 followed on 2026-10-05 with server 2.9.11:
 duration and count validation, shared timers in both entries, and pool keys that
-cover every connection option and the full token hash. In-repo TypeScript is
-at `0.2.4` (pending npm trusted publication via `sdk-release.yml`) with full
-broker coverage (typed `BrokerAdmin` accepting canonical `{ connection }` options,
-`QueueGroupsApi`, lease fencing, `QueueEvents.eventTypes`, `getHealth()` /
-`waitUntilReady()` / `TcpConnectionPool.hello()`), TLS/mTLS/SNI & Unix socket
-support, Node 20 compatibility, TLA+ / TLC formally verified transport/worker/batcher
-concurrency hardening (`55,286` generated / `14,467` distinct states, `0` errors
-across four specs), and zero-copy framing, prototype-backed job proxies, and
-slimmer minified npm packaging.
+cover every connection option and the full token hash. TypeScript `0.2.4`
+followed on 2026-12-03 (`sdk-ts-v0.2.4`, npm via `sdk-release.yml`) with
+`BrokerAdmin`, `QueueGroupsApi`, TLS/mTLS/SNI & Unix socket support, Node 20
+compatibility, and TLA+ / TLC concurrency hardening. In-repo TypeScript is at
+`0.2.5` (dated 2026-12-04, npm trusted publication via `sdk-release.yml`) with
+typed `BrokerAdmin` accepting canonical `{ connection }` options + 7 new
+admin/inspection methods, `QueueEvents.eventTypes`, `getHealth()` /
+`waitUntilReady()` / `TcpConnectionPool.hello()` / `SandboxedWorker.close()`,
+TLA+ / TLC formally verified transport/worker/batcher concurrency hardening
+(`55,286` generated / `14,467` distinct states, `0` errors across four specs),
+zero-copy framing, prototype-backed job proxies, slimmer minified npm packaging
+(`557` files / `1.95 MB` unpacked / `0.49 MB` packed), and a rewritten
+quickstart-first `README.md` + `MIGRATION.md`.
 In-repo Python is at `0.2.1` (`sdk/python/pyproject.toml`, with
 `requires-python = ">=3.10"` pending the next release), while PyPI still serves
 `0.1.5`; Python and Rust (`0.2.0`) releases are published by hand to PyPI and
@@ -67,7 +71,7 @@ packages.
 The source-level audit on **2026-08-01** compared the public Bun client with
 the TCP SDKs as they stood before `bunqueue-client` 0.2.0 switched its
 default entry to the canonical `src/client/index.js` client. Default TypeScript
-(`bunqueue-client` 0.2.x, now 0.2.4) now re-exports the canonical client with
+(`bunqueue-client` 0.2.x, now 0.2.5) now re-exports the canonical client with
 full core TCP parity (see [Canonical client parity](client-runtime-parity.md)),
 whereas `bunqueue-client/legacy` (0.1.x) and the three non-TypeScript SDKs do
 not yet expose the complete core feature surface. “Full” below means that the

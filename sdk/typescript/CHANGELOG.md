@@ -5,7 +5,7 @@ All notable changes to `bunqueue-client` (TypeScript SDK) are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.5] - 2026-12-04
 
 ### Added
 
@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance
 
-- **Single-pass zero-copy framing & hot-path allocation cuts**: Added `encodeFramedMessagePack` (`RESERVE_START_SPACE | 4` zero-copy TX framing), `FrameParser.forEachFrame` zero-copy RX parsing, O(1) head-index `CommandQueue` and `SocketWriteQueue`, load-aware `TcpConnectionPool.getNextClient()`, cached `QueueState` contexts, prototype-backed `TcpJobProxy` (eliminating ~34 closures/job), direct `PUSH`/`PUSHB` payload building without `compact()`, lazy `WorkerJobContext` getters (eliminating ~20 closures/job), omitted `ACKB` `results` array on void completions, pooled CSPRNG UUIDv7 in portable runtime, and readable minification + slimmer npm package tarball (-22% JS bytes, -68 files, -21.8% unpacked size).
+- **Single-pass zero-copy framing & hot-path allocation cuts**: Added `encodeFramedMessagePack` (`RESERVE_START_SPACE | 4` zero-copy TX framing), `FrameParser.forEachFrame` zero-copy RX parsing, O(1) head-index `CommandQueue` and `SocketWriteQueue`, load-aware `TcpConnectionPool.getNextClient()`, cached `QueueState` contexts, prototype-backed `TcpJobProxy` (eliminating ~34 closures/job), direct `PUSH`/`PUSHB` payload building without `compact()`, lazy `WorkerJobContext` getters (eliminating ~20 closures/job), omitted `ACKB` `results` array on void completions, pooled CSPRNG UUIDv7 in portable runtime, and readable minification + slimmer npm package tarball (-21.9% JS bytes, -67 files, -21.4% unpacked size).
 
 ## [0.2.4] - 2026-12-03
 

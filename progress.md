@@ -17,6 +17,23 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ### What's Done
 
+- `release-sdk-ts-0.2.5` (`in-progress`, branch `release-sdk-ts-0.2.5`,
+  branched from `48392189`, gated executable tree
+  `d57074fb20218e6f4d4b88ab61d827cbc89596f9`):
+  User-authorized npm release of `bunqueue-client` `0.2.5`: bumped version
+  `0.2.4 -> 0.2.5` in `sdk/typescript/{package.json,src/index.ts,src/legacy.ts}`,
+  dated `sdk/typescript/CHANGELOG.md` (`2026-12-04`), updated
+  `docs/features/polyglot-sdks.md` and `docs/src/content/docs/changelog.md`,
+  verified `bun run build`, `bun pm pack` (`557` files, `1.95 MB` unpacked,
+  `0.49 MB` packed), `__version__ === '0.2.5'` on `dist/{index,legacy}.js`,
+  `bun audit --prod` (`0` vulnerabilities), and passed BOTH mandatory gates on
+  `d57074fb`: `test:sandbox` (`unit 12224/0/453`, `tcp 553/0`, `embedded
+  349/0`, `anomalies: none`) and `test:sandbox:sdk` (`typescript 1078/0`,
+  `python 219/0`, `go 114/0/1`, `rust 92/0/1`, `0` survivors). Next: Pre-Commit
+  Skeptic `PASS`, commit, Pre-Push Skeptic `PASS`, PR merge to `main`, `main`
+  CI green, dispatch `sdk-release.yml` (`version=0.2.5`), user `npm`
+  environment approval, and live npm/tag verification.
+
 - `postgres-schema-init-lock-timeout` (`in-progress`, branch
   `fix-postgres-schema-init-lock-timeout`, branched from `cf675b14`, gated
   executable tree `a961e2c730ec3185f6724258284fa5a72d4b78b3`):
@@ -658,6 +675,21 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-12-04 — `release-sdk-ts-0.2.5` (branch `release-sdk-ts-0.2.5`, base `48392189`)
+
+- **Goal:** User-authorized commit, push, PR merge, and npm trusted publication of `bunqueue-client` `0.2.5` via `.github/workflows/sdk-release.yml`.
+- **Changes:**
+  - Bumped `0.2.4 -> 0.2.5` in `sdk/typescript/package.json`, `sdk/typescript/src/index.ts`, and `sdk/typescript/src/legacy.ts`.
+  - Dated `sdk/typescript/CHANGELOG.md` (`## [0.2.5] - 2026-12-04`) with verified tarball deltas (`-21.9%` JS bytes, `-67` files, `-21.4%` unpacked size).
+  - Updated `docs/features/polyglot-sdks.md` and `docs/src/content/docs/changelog.md` (`[Unreleased]`).
+- **Validation (gated executable tree `d57074fb20218e6f4d4b88ab61d827cbc89596f9`):**
+  - Pre-flight: `sdk/typescript` `bun run build` (`474` sources / `623` artifacts / `93` client + `55` workflow exports `0` diffs, `dist/{index,legacy}.js` `__version__ === '0.2.5'`), `bun run check` (`124` fmt + `547`/`59` ts), `bun pm pack` (`557` files, `1.95 MB` unpacked, `0.49 MB` packed), `bun audit --prod` (`0` vulnerabilities), `npm` `0.2.5` = `404`, tag `sdk-ts-v0.2.5` absent.
+  - `bun run test:sandbox`: `PASS` (`5.04 min`, `unit 12224/0/453`, `tcp 553/0`, `embedded 349/0`, `anomalies: none` on all 3 suites, `artifacts/test-sandbox/2026-12-04T09-26-46.652Z/summary.md`).
+  - `bun run test:sandbox:sdk`: `PASS` (`5.21 min`, `typescript 1078/0` incl. Bun/Node20/Node22/Deno/workerd `20/20`/SQLite `18/18` & PG `18/18` conformance `anomalies: none`, `python 219/0` `anomalies: none`, `go 114/0/1` `anomalies: none`, `rust 92/0/1` retained `48 KiB` zero `sdk/rust` changes, `0` survivors, `artifacts/test-sandbox-sdk/2026-12-04T09-31-59.259Z/summary.md`).
+  - `bun run test:model`: not triggered (no `src/` changes).
+  - `bun run typecheck` (`0` errors), `bun run format:check` (`2515` files clean), `git diff --check` clean, `generate-release-posts --check` (`262 OK`), `check:docs-data` OK, `./init.sh` (`180/0`).
+- **Known limits:** Local OrbStack Machine gate deferred to GitHub Actions Linux CI and `sdk-release.yml` (`sdk` + `pack` + `publish` jobs); `publish` requires manual maintainer approval in GitHub environment `npm`.
 
 ### 2026-12-04 — `postgres-schema-init-lock-timeout` (branch `fix-postgres-schema-init-lock-timeout`, base `cf675b14`)
 
