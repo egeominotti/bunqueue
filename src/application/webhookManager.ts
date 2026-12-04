@@ -10,7 +10,8 @@ import {
   type WebhookPayload,
   createWebhook,
 } from '../domain/types/webhook';
-import { validateWebhookUrl } from '../shared/webhookValidation';
+import { lookup } from 'node:dns/promises';
+import { validateWebhookIp, validateWebhookUrl } from '../shared/webhookValidation';
 import { webhookLog } from '../shared/logger';
 import { readWebhookDelivery, type WebhookDelivery } from '../config/componentEnv';
 import { assertWhole } from '../config/numbers';
@@ -33,6 +34,7 @@ export class WebhookManager {
   /** Retry policy: WEBHOOK_MAX_RETRIES / WEBHOOK_RETRY_DELAY_MS, or the server's config. */
   private delivery: WebhookDelivery;
   private readonly validateUrls: boolean;
+  private readonly resolveHost: (hostname: string) => Promise<Array<{ address: string }>>;
   private dashboardEmit: ((event: string, data: Record<string, unknown>) => void) | null = null;
 
   /** Running counter for enabled webhooks - avoids O(n) filter in getStats */
@@ -43,8 +45,12 @@ export class WebhookManager {
    * throws an error naming the variable when one is invalid: a NaN delay would make
    * `Bun.sleep` resolve at once and burst every retry.
    */
-  constructor(options?: { validateUrls?: boolean }) {
+  constructor(options?: {
+    validateUrls?: boolean;
+    resolveHost?: (hostname: string) => Promise<Array<{ address: string }>>;
+  }) {
     this.validateUrls = options?.validateUrls !== false;
+    this.resolveHost = options?.resolveHost ?? ((host) => lookup(host, { all: true }));
     this.delivery = readWebhookDelivery();
   }
 
@@ -168,15 +174,44 @@ export class WebhookManager {
     const { maxRetries, retryDelayMs } = this.delivery;
     let lastError: Error | null = null;
     for (let attempt = 0; attempt < maxRetries; attempt++) {
+      let ssrfBlocked = false;
       try {
+        if (this.validateUrls) {
+          const urlError = validateWebhookUrl(webhook.url);
+          if (urlError) {
+            ssrfBlocked = true;
+            throw new Error(urlError);
+          }
+          const host = new URL(webhook.url).hostname;
+          if (!host.startsWith('[') && !/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+            const resolved = await this.resolveHost(host);
+            for (const entry of resolved) {
+              const ipError = validateWebhookIp(entry.address);
+              if (ipError) {
+                ssrfBlocked = true;
+                throw new Error(ipError);
+              }
+            }
+          }
+        }
+
         const response = await fetch(webhook.url, {
           method: 'POST',
           headers,
           body,
+          redirect: 'manual',
           signal: AbortSignal.timeout(10000),
         });
 
+        if (response.status >= 300 && response.status < 400) {
+          void response.body?.cancel();
+          ssrfBlocked = true;
+          lastError = new Error('Webhook redirect blocked for SSRF protection');
+          break;
+        }
+
         if (response.ok) {
+          void response.body?.cancel();
           webhook.lastTriggered = Date.now();
           webhook.successCount++;
           this.dashboardEmit?.('webhook:fired', {
@@ -187,9 +222,11 @@ export class WebhookManager {
           return;
         }
 
+        void response.body?.cancel();
         lastError = new Error(`HTTP ${response.status}`);
       } catch (err) {
         lastError = err instanceof Error ? err : new Error(String(err));
+        if (ssrfBlocked) break;
       }
 
       // Wait before retry (linear backoff). The delay is a validated whole number of

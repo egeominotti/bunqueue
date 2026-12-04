@@ -3,14 +3,20 @@
  * SSRF prevention for webhook URLs — shared between server handlers and embedded SDK
  */
 
+/** Strip trailing DNS root dots and lowercase for canonical matching */
+function normalizeHost(hostname: string): string {
+  return hostname.toLowerCase().replace(/\.+$/, '');
+}
+
 /** Check if hostname is a localhost variant */
 function isLocalhost(hostname: string): boolean {
+  const h = normalizeHost(hostname);
   return (
-    hostname === 'localhost' ||
-    hostname === '127.0.0.1' ||
-    hostname === '::1' ||
-    hostname === '[::1]' ||
-    hostname.endsWith('.localhost')
+    h === 'localhost' ||
+    h === '127.0.0.1' ||
+    h === '::1' ||
+    h === '[::1]' ||
+    h.endsWith('.localhost')
   );
 }
 
@@ -19,79 +25,145 @@ function checkPrivateIpv4(hostname: string): string | null {
   const m = hostname.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (!m) return null;
 
-  const [, a, b] = m.map(Number);
+  const [, a, b, c, d] = m.map(Number);
+  if (a > 255 || b > 255 || c > 255 || d > 255) return 'Invalid IPv4 address';
   if (a === 10) return 'Webhook URL cannot point to private IP';
   if (a === 172 && b >= 16 && b <= 31) return 'Webhook URL cannot point to private IP';
   if (a === 192 && b === 168) return 'Webhook URL cannot point to private IP';
   if (a === 169 && b === 254) return 'Webhook URL cannot point to link-local IP';
   if (a === 0) return 'Webhook URL cannot point to unspecified IP';
   if (a === 127) return 'Webhook URL cannot point to loopback IP';
-  return null;
-}
-
-/**
- * Extract the embedded IPv4 from an IPv4-mapped IPv6 hostname, as dotted-decimal,
- * or null if the hostname is not such a mapped address.
- *
- * The WHATWG URL parser normalizes `[::ffff:127.0.0.1]` to the hex form
- * `[::ffff:7f00:1]`, so both must be handled: the dotted tail (`::ffff:a.b.c.d`)
- * and the two-hextet tail (`::ffff:XXXX:YYYY`). These resolve to the embedded IPv4
- * (e.g. 127.0.0.1) and so must run through the private/loopback octet check (SSRF).
- */
-function extractMappedIpv4(hostname: string): string | null {
-  let h = hostname;
-  if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
-  const lower = h.toLowerCase();
-  // IPv4-mapped (::ffff:a.b.c.d) AND the deprecated IPv4-compatible (::a.b.c.d) form
-  // both embed an IPv4 in the low 32 bits — and the WHATWG parser normalizes the
-  // dotted tail to two hextets (::ffff:7f00:1 / ::7f00:1). Unwrap either prefix.
-  let tail: string;
-  if (lower.startsWith('::ffff:')) tail = h.slice('::ffff:'.length);
-  else if (lower.startsWith('::') && lower.length > 2) tail = h.slice('::'.length);
-  else return null;
-
-  // Dotted form: a.b.c.d
-  if (/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(tail)) return tail;
-
-  // Hex-normalized form: XXXX:YYYY (each hextet 1-4 hex digits) → low 32 bits
-  const hx = tail.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
-  if (hx) {
-    const hi = Number.parseInt(hx[1], 16);
-    const lo = Number.parseInt(hx[2], 16);
-    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  if (a === 100 && b >= 64 && b <= 127) {
+    return 'Webhook URL cannot point to shared address space (CGNAT) IP';
   }
+  if (a === 192 && b === 0 && c === 0) return 'Webhook URL cannot point to reserved IP';
+  if (a === 198 && (b === 18 || b === 19)) {
+    return 'Webhook URL cannot point to benchmark/private IP';
+  }
+  if (a >= 224 && a <= 239) return 'Webhook URL cannot point to multicast IP';
+  if (a >= 240) return 'Webhook URL cannot point to reserved IP';
   return null;
 }
 
+/** Format two 16-bit IPv6 hextets as dotted-decimal IPv4 */
+function hextetsToIpv4(hi: number, lo: number): string {
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+}
+
+/** Parse any valid IPv6 literal (with optional brackets, :: compression, or dotted IPv4 tail) into 8 16-bit hextets */
+function parseIpv6Hextets(hostname: string): number[] | null {
+  let h = hostname.trim().toLowerCase();
+  if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
+  // Strip IPv6 zone identifier if present (e.g. fe80::1%eth0)
+  const zoneIdx = h.indexOf('%');
+  if (zoneIdx !== -1) h = h.slice(0, zoneIdx);
+  if (!h.includes(':')) return null;
+
+  // Convert trailing dotted-quad IPv4 into two hex hextets
+  const ipv4Tail = h.match(/:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Tail) {
+    const octets = ipv4Tail.slice(1).map(Number);
+    if (octets.some((o) => o > 255)) return null;
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    h = `${h.slice(0, h.length - ipv4Tail[0].length)}:${hi}:${lo}`;
+  }
+
+  const halves = h.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 1 ? missing !== 0 : missing < 0) return null;
+
+  const parts = [...left, ...new Array<string>(missing).fill('0'), ...right];
+  const out: number[] = [];
+  for (const part of parts) {
+    if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+    out.push(Number.parseInt(part, 16));
+  }
+  return out;
+}
+
 /**
- * Block IPv6 private / link-local / unspecified ranges that resolve to the local
- * network: ULA `fc00::/7` (first hextet fc__/fd__), link-local `fe80::/10`
- * (fe80–febf), and `::` (unspecified). Returns an error message or null.
+ * Block IPv6 private, loopback, link-local, multicast, site-local, and embedded-IPv4
+ * transition ranges (mapped ::ffff:0:0/96, translated ::ffff:0:0:0/96, compatible ::/96,
+ * NAT64 64:ff9b::/96 & 64:ff9b:1::/48, 6to4 2002::/16, Teredo 2001:0::/32).
  */
 function checkBlockedIpv6(hostname: string): string | null {
-  let h = hostname;
-  if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
-  const lower = h.toLowerCase();
-  if (!lower.includes(':')) return null; // not an IPv6 literal
-  if (lower === '::') return 'Webhook URL cannot point to unspecified IP';
-  const first = lower.split(':')[0];
-  if (/^f[cd][0-9a-f]{0,2}$/.test(first)) return 'Webhook URL cannot point to private (ULA) IP';
-  if (/^fe[89ab][0-9a-f]?$/.test(first)) return 'Webhook URL cannot point to link-local IP';
+  const h = parseIpv6Hextets(hostname);
+  if (!h) return null;
+
+  const allZero = h.every((x) => x === 0);
+  if (allZero) return 'Webhook URL cannot point to unspecified IP';
+
+  const prefix6Zero = h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0;
+  if (prefix6Zero && h[5] === 0 && h[6] === 0 && h[7] === 1) {
+    return 'Webhook URL cannot point to loopback IP';
+  }
+  // IPv4-mapped (::ffff:0:0/96) or deprecated IPv4-compatible (::/96)
+  if (prefix6Zero && (h[5] === 0xffff || h[5] === 0)) {
+    const err = checkPrivateIpv4(hextetsToIpv4(h[6], h[7]));
+    if (err) return err;
+  }
+  // IPv4-translated (::ffff:0:0:0/96, RFC 2765)
+  if (h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0xffff && h[5] === 0) {
+    const err = checkPrivateIpv4(hextetsToIpv4(h[6], h[7]));
+    if (err) return err;
+  }
+  // NAT64 well-known (64:ff9b::/96) and local-use (64:ff9b:1::/48)
+  if (h[0] === 0x0064 && h[1] === 0xff9b) {
+    if (h[2] === 1) return 'Webhook URL cannot point to local-use NAT64 IP';
+    if (h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0) {
+      const err = checkPrivateIpv4(hextetsToIpv4(h[6], h[7]));
+      if (err) return err;
+    }
+  }
+  // 6to4 (2002::/16) embeds IPv4 in hextets 1..2
+  if (h[0] === 0x2002) {
+    const err = checkPrivateIpv4(hextetsToIpv4(h[1], h[2]));
+    if (err) return err;
+  }
+  // Teredo (2001:0000::/32) embeds server IPv4 in hextets 2..3 and obfuscated client IPv4 in 6..7
+  if (h[0] === 0x2001 && h[1] === 0x0000) {
+    const serverErr = checkPrivateIpv4(hextetsToIpv4(h[2], h[3]));
+    if (serverErr) return serverErr;
+    const clientErr = checkPrivateIpv4(hextetsToIpv4(h[6] ^ 0xffff, h[7] ^ 0xffff));
+    if (clientErr) return clientErr;
+  }
+  // Discard-only prefix (100::/64, RFC 6666)
+  if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) {
+    return 'Webhook URL cannot point to discard-only IP';
+  }
+
+  if ((h[0] & 0xfe00) === 0xfc00) return 'Webhook URL cannot point to private (ULA) IP';
+  if ((h[0] & 0xffc0) === 0xfe80) return 'Webhook URL cannot point to link-local IP';
+  if ((h[0] & 0xffc0) === 0xfec0) return 'Webhook URL cannot point to site-local IP';
+  if ((h[0] & 0xff00) === 0xff00) return 'Webhook URL cannot point to multicast IP';
   return null;
 }
 
 /** Check if hostname is a cloud metadata endpoint */
 function isCloudMetadata(hostname: string): boolean {
+  const h = normalizeHost(hostname);
   return (
-    hostname === '169.254.169.254' ||
-    hostname === 'metadata.google.internal' ||
-    hostname.endsWith('.internal')
+    h === '169.254.169.254' ||
+    h === 'metadata.google.internal' ||
+    h === 'metadata.goog' ||
+    h.endsWith('.internal')
   );
+}
+
+/** Validate a resolved IP address (IPv4 or IPv6) against SSRF blocklists. */
+export function validateWebhookIp(ip: string): string | null {
+  const trimmed = ip.trim().toLowerCase();
+  if (trimmed.includes(':')) return checkBlockedIpv6(trimmed);
+  return checkPrivateIpv4(trimmed);
 }
 
 /** Validate webhook URL to prevent SSRF. Returns error message or null if valid. */
 export function validateWebhookUrl(url: string): string | null {
-  if (!url || url.length === 0) return 'Webhook URL is required';
+  if (typeof url !== 'string' || url.length === 0) return 'Webhook URL is required';
   if (url.length > 2048) return 'Webhook URL too long (max 2048 characters)';
 
   let parsed: URL;
@@ -105,20 +177,10 @@ export function validateWebhookUrl(url: string): string | null {
     return 'Webhook URL must use http or https protocol';
   }
 
-  const hostname = parsed.hostname.toLowerCase();
+  const hostname = normalizeHost(parsed.hostname);
 
   if (isLocalhost(hostname)) return 'Webhook URL cannot point to localhost';
 
-  // IPv4-mapped / IPv4-compatible IPv6 (e.g. [::ffff:127.0.0.1] → [::ffff:7f00:1],
-  // or [::127.0.0.1] → [::7f00:1]) resolves to the embedded IPv4 — unwrap it so
-  // loopback/private octets are blocked (SSRF).
-  const mapped = extractMappedIpv4(hostname);
-  if (mapped) {
-    const mappedError = checkPrivateIpv4(mapped);
-    if (mappedError) return mappedError;
-  }
-
-  // IPv6 private (ULA) / link-local / unspecified ranges.
   const ipv6Error = checkBlockedIpv6(hostname);
   if (ipv6Error) return ipv6Error;
 

@@ -29,6 +29,16 @@ function requiresQueueInvalidation(event: PostgresStoreEvent): boolean {
   return event.type.startsWith('queue-') || (!event.job && event.state === null);
 }
 
+function notifyListeners<T>(listeners: Iterable<(value: T) => void>, value: T): void {
+  for (const listener of listeners) {
+    try {
+      listener(value);
+    } catch {
+      // Listener isolation: one observer cannot interrupt durable event progress.
+    }
+  }
+}
+
 interface WakeRegistration {
   readonly resolve: WakeResolver;
   readonly timer: SafeTimer;
@@ -54,7 +64,10 @@ export class PostgresEventStream {
   private retentionRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
 
-  constructor(private readonly ctx: PostgresContext) {}
+  constructor(
+    private readonly ctx: PostgresContext,
+    private readonly onDrainActivity?: (active: boolean) => void
+  ) {}
 
   async start(): Promise<void> {
     const [baseline, watermarks] = await Promise.all([
@@ -196,6 +209,7 @@ export class PostgresEventStream {
         this.scheduleRetentionRetry();
       })
       .finally(() => {
+        this.onDrainActivity?.(false);
         this.draining = null;
         if (this.drainRequested && !this.closed) void this.drain(false);
       });
@@ -205,6 +219,7 @@ export class PostgresEventStream {
   private async drainLoop(): Promise<void> {
     const batchSize = postgresEventDrainBatchSize(this.ctx.config.maxQueueEvents);
     while (!this.closed) {
+      this.onDrainActivity?.(true);
       this.drainRequested = false;
       await this.convergeEventRetention();
       await this.scanPruneWatermarks();
@@ -254,24 +269,11 @@ export class PostgresEventStream {
     this.cursor = Math.max(this.cursor, event.id);
     this.queueCursors.applied(event.queue, commitSeq);
     if (requiresQueueInvalidation(event)) this.invalidateQueue(event.queue);
-    const delivered = { ...event, commitSeq };
-    for (const listener of this.listeners) {
-      try {
-        listener(delivered);
-      } catch {
-        // Listener isolation: one observer cannot stop durable cursor progress.
-      }
-    }
+    notifyListeners(this.listeners, { ...event, commitSeq });
   }
 
   private invalidateQueue(queue: string): void {
-    for (const listener of this.invalidationListeners) {
-      try {
-        listener(queue);
-      } catch {
-        // Invalidation observers cannot interrupt durable cursor progress.
-      }
-    }
+    notifyListeners(this.invalidationListeners, queue);
   }
 
   private async scanPruneWatermarks(): Promise<void> {
@@ -289,12 +291,6 @@ export class PostgresEventStream {
   }
 
   private reportDrainStatus(error: Error | null): void {
-    for (const listener of this.drainStatusListeners) {
-      try {
-        listener(error);
-      } catch {
-        // Diagnostics must not stop the next polling retry.
-      }
-    }
+    notifyListeners(this.drainStatusListeners, error);
   }
 }

@@ -101,17 +101,25 @@ export class WorkerManager {
     if (!worker) return false;
     worker.lastSeen = Date.now();
     if (stats) {
-      if (stats.activeJobs !== undefined) {
+      if (
+        typeof stats.activeJobs === 'number' &&
+        Number.isFinite(stats.activeJobs) &&
+        stats.activeJobs >= 0
+      ) {
         this.totalActiveJobsCounter -= worker.activeJobs;
         worker.activeJobs = stats.activeJobs;
         this.totalActiveJobsCounter += stats.activeJobs;
       }
-      if (stats.processed !== undefined) {
+      if (
+        typeof stats.processed === 'number' &&
+        Number.isFinite(stats.processed) &&
+        stats.processed >= 0
+      ) {
         this.totalProcessedCounter -= worker.processedJobs;
         worker.processedJobs = stats.processed;
         this.totalProcessedCounter += stats.processed;
       }
-      if (stats.failed !== undefined) {
+      if (typeof stats.failed === 'number' && Number.isFinite(stats.failed) && stats.failed >= 0) {
         this.totalFailedCounter -= worker.failedJobs;
         worker.failedJobs = stats.failed;
         this.totalFailedCounter += stats.failed;

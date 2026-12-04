@@ -18,8 +18,11 @@ export function handleAddWebhook(
   const urlError = validateWebhookUrl(command.url);
   if (urlError) return response.error(urlError, requestId);
 
+  if (!Array.isArray(command.events)) {
+    return response.error('events must be an array', requestId);
+  }
   const invalidEvents = command.events.filter(
-    (event) => !(WEBHOOK_EVENTS as readonly string[]).includes(event)
+    (event) => typeof event !== 'string' || !(WEBHOOK_EVENTS as readonly string[]).includes(event)
   );
   if (invalidEvents.length > 0) {
     return response.error(

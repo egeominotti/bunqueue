@@ -6,6 +6,12 @@ import {
   PostgresEventStream,
   postgresEventDrainBatchSize,
 } from '../src/infrastructure/persistence/postgres/events';
+import {
+  POSTGRES_DEFAULT_HEALTH_STALL_MS,
+  PostgresStorageHealthTracker,
+  postgresHealthStallMs,
+} from '../src/infrastructure/persistence/postgres/storageHealth';
+import type { ResolvedPostgresStorageConfig } from '../src/infrastructure/persistence/postgres/types';
 
 const postgresUrl = Bun.env.BUNQUEUE_TEST_POSTGRES_URL;
 
@@ -92,6 +98,62 @@ describe('PostgreSQL event stream health', () => {
     expect(retry.retentionRetryTimer).toBeNull();
     await Bun.sleep(50);
     expect(queries).toBe(0);
+  });
+
+  test('computes bounded stall thresholds and reports stalled flights without flicker', () => {
+    expect(postgresHealthStallMs({ leaseDurationMs: 30_000, statementTimeoutMs: 30_000 })).toBe(
+      POSTGRES_DEFAULT_HEALTH_STALL_MS
+    );
+    expect(postgresHealthStallMs({ leaseDurationMs: 1_500, statementTimeoutMs: 30_000 })).toBe(
+      1_500
+    );
+    expect(postgresHealthStallMs({ leaseDurationMs: 30_000, statementTimeoutMs: 200 })).toBe(1_000);
+    expect(
+      postgresHealthStallMs({
+        leaseDurationMs: Number.MAX_SAFE_INTEGER,
+        statementTimeoutMs: Number.NaN,
+      })
+    ).toBe(POSTGRES_DEFAULT_HEALTH_STALL_MS);
+
+    const tracker = new PostgresStorageHealthTracker({
+      brokerId: 'health-unit',
+      namespace: 'health-unit',
+      leaseDurationMs: 1_500,
+      statementTimeoutMs: 1_500,
+    } as ResolvedPostgresStorageConfig);
+
+    tracker.beginFlight('event-stream', 'PostgreSQL event stream', 10_000);
+    expect(tracker.snapshot(11_499).ok).toBe(true);
+    expect(tracker.snapshot(11_500)).toMatchObject({
+      ok: false,
+      since: 10_000,
+      error: 'PostgreSQL event stream stalled for 1500ms (threshold 1500ms)',
+    });
+
+    // Progress refresh resets the stall clock; explicit record replaces flight without flicker.
+    tracker.beginFlight('event-stream', 'PostgreSQL event stream', 11_400);
+    expect(tracker.snapshot(12_000).ok).toBe(true);
+    tracker.record('event-stream', new Error('socket reset'));
+    expect(tracker.snapshot(20_000)).toMatchObject({ ok: false, error: 'socket reset' });
+    tracker.clear('event-stream');
+    expect(tracker.snapshot(20_000)).toMatchObject({ ok: true, error: null, since: null });
+  });
+
+  test('ends drain activity tracking even when retentionRetryTimer skips clear status', async () => {
+    const events: boolean[] = [];
+    const stream = new PostgresEventStream(
+      fakeContext(async () => []),
+      (active) => events.push(active)
+    );
+    const retry = stream as unknown as RetriableEventStream;
+    retry.retentionQueues.add('contended');
+    retry.scheduleRetentionRetry();
+    try {
+      await (stream as unknown as DrainableEventStream).drain();
+      expect(events).toEqual([true, false]);
+    } finally {
+      await stream.close();
+    }
   });
 
   test.skipIf(!postgresUrl)(

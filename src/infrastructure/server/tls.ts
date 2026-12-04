@@ -56,6 +56,10 @@ export function readTlsMaterial(tls: TlsServerOptions): TlsMaterial {
  */
 export function validateTlsMaterial(material: TlsMaterial): void {
   createSecureContext({ cert: material.cert, key: material.key });
+  const leaf = new X509Certificate(material.cert);
+  if (leaf.validToDate.getTime() <= Date.now()) {
+    throw new Error(`TLS certificate has expired (${leaf.validToDate.toISOString()})`);
+  }
 }
 
 /** Subject, expiry and fingerprint of the leaf (first) certificate in `cert`. */

@@ -43,6 +43,11 @@ export async function registerPostgresBroker(ctx: PostgresContext): Promise<void
 
   const rows = await ctx.sql.begin(async (tx) => {
     const transactionNow = await databaseNow(tx);
+    await tx<{ broker_id: string }[]>`
+      SELECT broker_id FROM bunqueue_brokers
+      WHERE namespace = ${ctx.config.namespace} AND broker_id = ${ctx.config.brokerId}
+      FOR UPDATE
+    `;
     return await tx<{ broker_id: string }[]>`
       INSERT INTO bunqueue_brokers AS broker
         (namespace, broker_id, session_id, started_at, heartbeat_at)
@@ -70,7 +75,7 @@ export async function lockPostgresBrokerSession(
     WHERE namespace = ${ctx.config.namespace}
       AND broker_id = ${ctx.config.brokerId}
       AND session_id = ${ctx.config.brokerSessionId}
-    FOR SHARE
+    FOR KEY SHARE
   `;
   if (rows.length === 0) throw new PostgresBrokerSessionFencedError(ctx.config.brokerId);
 }

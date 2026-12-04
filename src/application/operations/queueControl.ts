@@ -223,9 +223,8 @@ export function cleanQueue(
   }
 }
 
-/** Get count of jobs in queue */
+/** Get count of jobs in queue (read-only: never allocates phantom queues) */
 export function getQueueCount(queue: string, ctx: QueueControlContext): number {
   const idx = shardIndex(queue);
-  const q = ctx.shards[idx].getQueue(queue);
-  return q.size;
+  return ctx.shards[idx].queues.get(queue)?.size ?? 0;
 }

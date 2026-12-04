@@ -1,7 +1,12 @@
 import { Unpackr } from 'msgpackr';
 import { packFramedWithByteViews, packWithByteViews } from './msgpackByteViews';
+import { validateMessagePackFrame } from './msgpackValidate';
 
-const fastUnpackr = new Unpackr({ copyBuffers: true, useRecords: false });
+const fastUnpackr = new Unpackr({
+  copyBuffers: true,
+  useRecords: false,
+  structuredClone: false,
+});
 let protoUnpackr: Unpackr | null = null;
 const HAS_BUFFER = typeof Buffer !== 'undefined';
 const PROTO_KEY_BYTES = HAS_BUFFER
@@ -53,6 +58,9 @@ function materialize(value: unknown, seen: WeakMap<object, unknown>): unknown {
     const result: Record<PropertyKey, unknown> = {};
     seen.set(value, result);
     for (const [key, item] of value) {
+      if (key !== null && (typeof key === 'object' || typeof key === 'function')) {
+        throw new Error('Invalid non-primitive MessagePack map key');
+      }
       defineSafe(result, typeof key === 'symbol' ? key : String(key), materialize(item, seen));
     }
     return result;
@@ -90,7 +98,13 @@ export function encodeFramedMessagePack(value: unknown): Uint8Array {
 
 /** Decode maps through safe own properties, preserving keys such as `__proto__`. */
 export function decodeMessagePack<T = unknown>(buffer: Uint8Array): T {
+  validateMessagePackFrame(buffer);
   if (!containsProtoKey(buffer)) return fastUnpackr.unpack(buffer) as T;
-  protoUnpackr ??= new Unpackr({ mapsAsObjects: false, useRecords: false, copyBuffers: true });
+  protoUnpackr ??= new Unpackr({
+    mapsAsObjects: false,
+    useRecords: false,
+    copyBuffers: true,
+    structuredClone: false,
+  });
   return materialize(protoUnpackr.unpack(buffer), new WeakMap()) as T;
 }

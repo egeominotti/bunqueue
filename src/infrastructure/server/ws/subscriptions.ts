@@ -1,7 +1,12 @@
 import type { ServerWebSocket } from 'bun';
 import { errorResponse } from '../protocol';
+import { MAX_REQ_ID_LENGTH } from '../tcp/constants';
 import type { WsData } from '../types/ws';
 import { VALID_WS_PATTERNS } from './constants';
+
+function sanitizeReqId(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length <= MAX_REQ_ID_LENGTH ? value : undefined;
+}
 
 function safeReply(websocket: ServerWebSocket<WsData>, payload: string): void {
   try {
@@ -15,7 +20,7 @@ export function handleWsSubscribe(
   websocket: ServerWebSocket<WsData>,
   command: { events?: string[]; reqId?: string }
 ): void {
-  const reqId = typeof command.reqId === 'string' ? command.reqId : undefined;
+  const reqId = sanitizeReqId(command.reqId);
   const events = command.events;
   if (!Array.isArray(events) || events.length === 0) {
     safeReply(websocket, errorResponse('events must be a non-empty array', reqId));
@@ -42,7 +47,7 @@ export function handleWsUnsubscribe(
   websocket: ServerWebSocket<WsData>,
   command: { events?: string[]; reqId?: string }
 ): void {
-  const reqId = typeof command.reqId === 'string' ? command.reqId : undefined;
+  const reqId = sanitizeReqId(command.reqId);
   if (!websocket.data.subscriptions) {
     safeReply(websocket, JSON.stringify({ ok: true, subscribed: [], reqId }));
     return;

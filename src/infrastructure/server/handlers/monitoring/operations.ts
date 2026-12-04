@@ -10,6 +10,7 @@ import type { Response } from '../../../../domain/types/response';
 import * as response from '../../../../domain/types/response';
 import { LOCK_NOT_EXTENDED_ERROR } from '../../../../domain/job/options';
 import { validateKeepLogs, validateLockDuration } from '../../protocol/validation';
+import { MAX_BATCH_COMMAND_ITEMS } from '../../tcp/constants';
 import type { HandlerContext } from '../../types';
 
 export function handlePrometheus(
@@ -64,6 +65,18 @@ export async function handleExtendLocks(
   context: HandlerContext,
   requestId?: string
 ): Promise<Response> {
+  if (!Array.isArray(command.ids) || !Array.isArray(command.tokens)) {
+    return response.error('ExtendLocks ids and tokens must be arrays', requestId);
+  }
+  if (command.ids.length > MAX_BATCH_COMMAND_ITEMS) {
+    return response.error(
+      `ExtendLocks exceeds maximum batch size of ${MAX_BATCH_COMMAND_ITEMS}`,
+      requestId
+    );
+  }
+  if (command.durations !== undefined && !Array.isArray(command.durations)) {
+    return response.error('ExtendLocks durations must be an array', requestId);
+  }
   // Validate every duration before extending any lease (an invalid one rejects the batch).
   for (let index = 0; index < command.ids.length; index++) {
     const error = validateLockDuration(command.durations?.[index], 'duration');

@@ -28,7 +28,7 @@ import K8sIsoDiagram from '@components/diagrams/K8sIsoDiagram.astro';
     'Two moving parts: a stateless bunqueue Deployment (start with 4 pods) and your PostgreSQL 17-19 database.',
     'Zero manual migrations: the first pod creates or upgrades Schema v22 automatically on boot.',
     'Two critical env rules: set DATA_PATH="" and do NOT set BUNQUEUE_BROKER_ID so crashed pods rejoin immediately.',
-    'Battle-tested on live k3s + PostgreSQL 19 chaos: 143,820/143,820 jobs completed, 0 lost, 4 s drain, 5-6 s DB restart recovery.',
+    'Battle-tested from TLA+ (193.69M states) to 3-AZ Proxmox Jepsen (Porcupine LINEARIZABLE): 345,990 jobs + 200 multi-pod workflows across 10 chaos suites, 0 lost.',
   ]}
 />
 
@@ -103,7 +103,8 @@ spec:
             - name: POSTGRES_PASSWORD
               valueFrom: { secretKeyRef: { name: bunqueue-secrets, key: postgres-password } }
           volumeMounts:
-            - { name: pgdata, mountPath: /var/lib/postgresql/data }
+            # PostgreSQL 18+ / 19.0 images mount persistent storage at /var/lib/postgresql
+            - { name: pgdata, mountPath: /var/lib/postgresql }
   volumeClaimTemplates:
     - metadata: { name: pgdata }
       spec:
@@ -259,10 +260,12 @@ spec:
             httpGet: { path: /healthz, port: http }
             failureThreshold: 3
             periodSeconds: 10
+            timeoutSeconds: 5
           readinessProbe:
             httpGet: { path: /ready, port: http }
             failureThreshold: 3
             periodSeconds: 5
+            timeoutSeconds: 3
           resources:
             requests: { cpu: 100m, memory: 128Mi }
             limits: { cpu: '1', memory: 512Mi }
@@ -439,6 +442,15 @@ Measured on a live 4-broker `k3s v1.37.2` + `PostgreSQL 19.0` cluster (`512 MiB`
 | **Heavy backlog memory usage** | Bounded snapshot cache (`maxCompletedPayloadBytes`) | **`171-183 MiB`** steady RSS inside `512 MiB` limit |
 | **Database scan efficiency** | `Schema v22` partial FIFO ready index | **`303k`** heap fetches (down **99.9%** from `326M`) |
 
+### Production tuning for high-volume clusters
+
+For clusters sustaining `> 100k` job bursts on PostgreSQL 17-19 (`synchronous_commit=on`), our [3-AZ Proxmox Jepsen & HA Verification Report](/blog/kubernetes-active-active-ha-verification/) measured five sizing rules:
+
+- **Worker batch size**: set `batchSize: 10` (`1,697 jobs/s` vs `1,306` at `32` and `699` at `50` on ZFS `synchronous_commit=on`) to amortize WAL `fsync` while keeping `FOR UPDATE SKIP LOCKED` contention low.
+- **High-volume queue retention**: set `removeOnComplete: true` on high-throughput queues so completed rows do not consume broker read-model snapshot memory.
+- **Burst ceilings (`2 GiB` pods)**: raise `BUNQUEUE_POSTGRES_POOL_SIZE=12`, `BUNQUEUE_POSTGRES_MAX_CONCURRENT_OPERATIONS=32`, `BUNQUEUE_POSTGRES_MAX_QUEUED_OPERATIONS=512`, `BUNQUEUE_POSTGRES_MAX_SNAPSHOT_JOBS=250000`, and `BUNQUEUE_MAX_COMPLETED_JOBS=5000` (keeping `replicas × (POOL_SIZE + 1)` below PostgreSQL `max_connections`).
+- **Probe & partition hygiene**: keep `livenessProbe.timeoutSeconds: 5` to prevent false restarts under load; bunqueue's built-in 5-second in-flight stall detector automatically flips `/ready` to `503` during silent TCP packet-drop partitions (`iptables -j DROP`), evicting blackholed pods from Service Endpoints in ~8 seconds.
+
 ### Simple scaling and upgrade rules
 
 - **Need more broker throughput?** Run `kubectl -n bunqueue scale deployment/bunqueue --replicas=6` (just check `replicas × 5` fits your PostgreSQL `max_connections`).
@@ -525,4 +537,5 @@ See [Workflow Durability & Multi-Pod PostgreSQL](/guide/workflow/durability/).
 - [Deployment Guide](/guide/deployment/) — compare Embedded SQLite, Docker Compose, systemd, and Kubernetes.
 - [SQLite & PostgreSQL Storage](/guide/databases/) — tune pools, timeouts, and backups.
 - [Production Readiness Checklist](/guide/production/) — final pre-launch checks.
+- [Active-Active HA Verification Report](/blog/kubernetes-active-active-ha-verification/) — TLA+ (193.69M states), trace validation, 10,000-seed DST, and 3-AZ Proxmox Jepsen (Porcupine `LINEARIZABLE`) + 10/10 enterprise chaos suites.
 - [v2.9.25 Chaos Report](/blog/bunqueue-v2-9-25/) — detailed telemetry from the live 4-broker k3s + PostgreSQL 19 test campaign.

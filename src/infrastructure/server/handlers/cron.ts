@@ -10,6 +10,7 @@ import { normalizeLegacyJobPayload } from '../../../domain/types/job';
 import type { HandlerContext } from '../types';
 import type { CronJob, CronJobInput } from '../../../domain/types/cron';
 import { sanitizeServerError } from '../errors';
+import { validateJobData, validateQueueName } from '../protocol';
 
 type DurableCronManager = HandlerContext['queueManager'] & {
   addCronDurable?: (input: CronJobInput) => Promise<CronJob>;
@@ -39,6 +40,13 @@ export function handleCron(
   ctx: HandlerContext,
   reqId?: string
 ): Response | Promise<Response> {
+  if (typeof cmd.name !== 'string' || cmd.name.trim().length === 0 || cmd.name.length > 256) {
+    return resp.error('Cron name must be a non-empty string (max 256 chars)', reqId);
+  }
+  const queueError = validateQueueName(cmd.queue);
+  if (queueError) return resp.error(queueError, reqId);
+  const dataError = validateJobData(cmd.data);
+  if (dataError) return resp.error(dataError, reqId);
   try {
     const payload = normalizeLegacyJobPayload({ name: cmd.jobName, data: cmd.data });
     const input: CronJobInput = {
@@ -91,6 +99,9 @@ export function handleCronGet(
   ctx: HandlerContext,
   reqId?: string
 ): Response | Promise<Response> {
+  if (typeof cmd.name !== 'string' || cmd.name.length === 0) {
+    return resp.error('Cron name must be a non-empty string', reqId);
+  }
   const manager = ctx.queueManager as DurableCronManager;
   const complete = (cron: CronJob | undefined): Response => {
     if (!cron) {
@@ -109,6 +120,9 @@ export function handleCronDelete(
   ctx: HandlerContext,
   reqId?: string
 ): Response | Promise<Response> {
+  if (typeof cmd.name !== 'string' || cmd.name.length === 0) {
+    return resp.error('Cron name must be a non-empty string', reqId);
+  }
   const manager = ctx.queueManager as DurableCronManager;
   const complete = (removed: boolean): Response => {
     if (removed) manager.emitDashboardEvent('cron:deleted', { name: cmd.name });

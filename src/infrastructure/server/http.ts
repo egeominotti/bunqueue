@@ -25,7 +25,7 @@ import type { TlsListenerSwap } from './tlsReload';
 import { createHttpListener } from './httpListener';
 import { routeHttpRequest } from './httpRouter';
 import { sanitizeServerError } from './errors';
-import { checkAuth } from './httpAuth';
+import { checkAuth, resolveClientIp } from './httpAuth';
 
 /** HTTP Server configuration */
 export interface HttpServerConfig {
@@ -35,6 +35,8 @@ export interface HttpServerConfig {
   authTokens?: string[];
   corsOrigins?: string[];
   requireAuthForMetrics?: boolean;
+  /** Trust X-Forwarded-For / X-Real-IP headers for rate-limit client attribution (default false). */
+  trustProxy?: boolean;
   /** Current TCP client count, supplied by the TCP server when available. */
   getTcpConnectionCount?: () => number;
   /** Native TLS termination (https/wss). Protocol and routes are unchanged. */
@@ -48,7 +50,8 @@ export function createHttpServer(queueManager: QueueManager, config: HttpServerC
   rateLimiterEnvConfig(); // A malformed RATE_LIMIT_* fails startup, not every request.
   const authTokens = new Set(config.authTokens ?? []);
   const corsOrigins = new Set(config.corsOrigins ?? ['*']);
-  const wsHandler = new WsHandler();
+  const trustProxy = config.trustProxy ?? Bun.env.TRUST_PROXY === 'true';
+  const wsHandler = new WsHandler(authTokens.size > 0);
   const sseHandler = new SseHandler();
   // Aborted by `beginDrain()`: HTTP and WebSocket pulls, parked or new, deliver nothing.
   const drainController = new AbortController();
@@ -61,22 +64,15 @@ export function createHttpServer(queueManager: QueueManager, config: HttpServerC
     sseHandler.broadcast(event);
   });
 
-  // Start periodic broadcasts
+  // Periodic broadcasts & dashboard event forwarding
   wsHandler.startBroadcasts(queueManager);
   sseHandler.startBroadcasts(queueManager);
-
-  // Register dashboard event emitter for non-job events (worker, queue, dlq)
   queueManager.setDashboardEmit((event, data) => {
     wsHandler.emitEvent(event, data);
     sseHandler.emitEvent(event, data);
   });
 
-  // Helper to get CORS origin string
   const getCorsOrigin = () => (corsOrigins.has('*') ? '*' : Array.from(corsOrigins).join(', '));
-  // Attach CORS to responses built outside the routeRequest pipeline (health,
-  // ready, prometheus, debug) so browser dashboards can read them cross-origin
-  // (audit #16-20). Response headers are mutable for normally-constructed
-  // Responses; this never overwrites an existing value set by the endpoint.
   const withCors = async (r: Response | Promise<Response>): Promise<Response> => {
     const res = await r;
     if (!res.headers.has('Access-Control-Allow-Origin')) {
@@ -113,34 +109,41 @@ export function createHttpServer(queueManager: QueueManager, config: HttpServerC
       return readinessEndpoint(queueManager, corsOrigins);
     }
 
-    // Debug endpoints (require auth)
+    const denyIfUnauth = (request: Request): Response | null => {
+      const denied = checkAuth(request, authTokens, corsOrigins);
+      if (denied) queueManager.emitDashboardEvent('auth:failed', { transport: 'http' });
+      return denied;
+    };
+
+    // Rate limiting (applies to all non-health routes including /gc and /heapstats)
+    const clientIp = resolveClientIp(req, server, trustProxy);
+    if (!getRateLimiter().isAllowed(clientIp)) {
+      queueManager.emitDashboardEvent('ratelimit:hit', { clientId: clientIp });
+      return jsonResponse({ ok: false, error: 'Rate limit exceeded' }, 429, corsOrigins);
+    }
+
+    // Debug endpoints (rate-limited and require auth)
     if (path === '/gc' && req.method === 'POST') {
-      const denied = checkAuth(req, authTokens);
+      const denied = denyIfUnauth(req);
       if (denied) return denied;
       return withCors(gcEndpoint(queueManager));
     }
     if (path === '/heapstats' && req.method === 'GET') {
-      const denied = checkAuth(req, authTokens);
+      const denied = denyIfUnauth(req);
       if (denied) return denied;
       return withCors(heapStatsEndpoint(queueManager));
     }
 
-    // Rate limiting
-    const clientIp =
-      req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ??
-      req.headers.get('x-real-ip') ??
-      'unknown';
-    if (!getRateLimiter().isAllowed(clientIp)) {
-      queueManager.emitDashboardEvent('ratelimit:hit', { clientId: clientIp });
-      return jsonResponse({ ok: false, error: 'Rate limit exceeded' }, 429);
-    }
-
     // WebSocket upgrade
     if (path === '/ws' || path.startsWith('/ws/')) {
-      const denied = checkAuth(req, authTokens);
+      const denied = denyIfUnauth(req);
       if (denied) return denied;
       if (!wsHandler.canAccept()) {
-        return jsonResponse({ ok: false, error: 'Too many WebSocket connections' }, 503);
+        return jsonResponse(
+          { ok: false, error: 'Too many WebSocket connections' },
+          503,
+          corsOrigins
+        );
       }
       const queueFilter = path.startsWith('/ws/queues/') ? path.slice('/ws/queues/'.length) : null;
       const closed = new AbortController();
@@ -160,7 +163,7 @@ export function createHttpServer(queueManager: QueueManager, config: HttpServerC
 
     // SSE endpoint
     if (path === '/events' || path.startsWith('/events/')) {
-      const denied = checkAuth(req, authTokens);
+      const denied = denyIfUnauth(req);
       if (denied) return denied;
       const queueFilter = path.startsWith('/events/queues/')
         ? path.slice('/events/queues/'.length)
@@ -179,7 +182,7 @@ export function createHttpServer(queueManager: QueueManager, config: HttpServerC
             corsOrigins
           );
         }
-        const denied = checkAuth(req, authTokens);
+        const denied = denyIfUnauth(req);
         if (denied) return denied;
       }
       return new Response(queueManager.getPrometheusMetrics(), {
@@ -191,38 +194,34 @@ export function createHttpServer(queueManager: QueueManager, config: HttpServerC
     }
 
     // Check authentication for other endpoints
-    {
-      const denied = checkAuth(req, authTokens);
-      if (denied) {
-        queueManager.emitDashboardEvent('auth:failed', { transport: 'http' });
-        return denied;
-      }
-    }
+    const authDenied = denyIfUnauth(req);
+    if (authDenied) return authDenied;
 
-    // HTTP is stateless — no clientId. Job ownership tracking is only for persistent
-    // connections (TCP/WebSocket). Orphaned HTTP jobs are handled by stall detection.
+    // HTTP is stateless (no clientId); orphaned jobs are recovered by stall detection.
+    const connectionSignal = AbortSignal.any([req.signal, stopController.signal]);
     const ctx: HandlerContext = {
       queueManager,
       authTokens,
       authenticated: true,
-      signal: drainController.signal,
+      signal: AbortSignal.any([drainController.signal, connectionSignal]),
       drainSignal: drainController.signal,
-      connectionSignal: AbortSignal.any([req.signal, stopController.signal]),
+      connectionSignal,
     };
 
     try {
       return await routeHttpRequest(req, path, ctx, corsOrigins);
     } catch (err) {
-      return jsonResponse({ ok: false, error: sanitizeServerError(err) }, 500);
+      if (err instanceof URIError) {
+        return jsonResponse({ ok: false, error: 'Malformed URL encoding' }, 400, corsOrigins);
+      }
+      return jsonResponse({ ok: false, error: sanitizeServerError(err) }, 500, corsOrigins);
     }
   };
 
   // WebSocket handlers
   const websocket = {
-    // Idle timeout: Bun sends ping automatically and closes if no pong received.
-    // 120s is generous — detects dead clients within 2 minutes.
+    // Idle timeout (120s) + max 1 MiB message payload
     idleTimeout: 120,
-    // Max 1MB per message (prevents memory exhaustion from large payloads)
     maxPayloadLength: 1024 * 1024,
     open(ws: ServerWebSocket<WsData>) {
       wsHandler.onOpen(ws);
@@ -233,7 +232,9 @@ export function createHttpServer(queueManager: QueueManager, config: HttpServerC
         authTokens,
         authenticated: ws.data.authenticated,
         clientId: ws.data.id,
-        signal: drainController.signal,
+        signal: ws.data.connectionSignal
+          ? AbortSignal.any([drainController.signal, ws.data.connectionSignal])
+          : drainController.signal,
         drainSignal: drainController.signal,
         connectionSignal: ws.data.connectionSignal,
       };
@@ -251,16 +252,14 @@ export function createHttpServer(queueManager: QueueManager, config: HttpServerC
       ws.data.closed?.abort();
       wsHandler.onClose(ws);
       getRateLimiter().removeClient(clientId);
-      queueManager.unregisterWorkersByClientId(clientId);
-      queueManager
-        .releaseClientJobs(clientId)
-        .then(() => undefined)
-        .catch((err: unknown) => {
-          httpLog.error('Failed to release WebSocket client jobs', {
-            clientId,
-            error: String(err),
-          });
-        });
+      try {
+        queueManager.unregisterWorkersByClientId(clientId);
+      } catch {
+        // Ignore cleanup errors on closing sockets.
+      }
+      void queueManager.releaseClientJobs(clientId).catch((err: unknown) => {
+        httpLog.error('Failed to release WebSocket client jobs', { clientId, error: String(err) });
+      });
     },
   };
 

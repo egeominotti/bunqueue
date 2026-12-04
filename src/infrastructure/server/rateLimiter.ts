@@ -13,6 +13,9 @@ import {
 import { safeInterval, type SafeTimer } from '../../shared/timers';
 import { warnConfigOnce } from '../../config/warnings';
 
+const DEFAULT_MAX_CLIENTS = 50_000;
+const MAX_CLIENT_KEY_LENGTH = 128;
+
 export interface RateLimiterConfig {
   /** Sliding window, finite ms >= 1; 0 disables rate limiting. */
   windowMs: number;
@@ -20,6 +23,8 @@ export interface RateLimiterConfig {
   maxRequests: number;
   /** Idle-client sweep period, finite ms >= 1; 0 disables the sweep (tests only). */
   cleanupIntervalMs?: number;
+  /** Maximum distinct tracked client keys before oldest entries are evicted (prevents Map OOM). */
+  maxClients?: number;
 }
 
 let envConfig: Required<RateLimiterConfig> | undefined;
@@ -83,13 +88,14 @@ export function rateLimiterEnvConfig(): Required<RateLimiterConfig> {
       invalid: cleanup.invalid,
       warn: warnConfigOnce,
     }),
+    maxClients: DEFAULT_MAX_CLIENTS,
   };
   return envConfig;
 }
 
 /** Programmatic values win (validated); missing ones come from the env defaults. */
 function resolveConfig(config: Partial<RateLimiterConfig>): Required<RateLimiterConfig> {
-  const { windowMs, maxRequests, cleanupIntervalMs } = config;
+  const { windowMs, maxRequests, cleanupIntervalMs, maxClients } = config;
   return {
     windowMs:
       windowMs === undefined
@@ -109,53 +115,41 @@ function resolveConfig(config: Partial<RateLimiterConfig>): Required<RateLimiter
           : assertDuration(cleanupIntervalMs, 'ProtocolRateLimiter: cleanupIntervalMs', {
               min: 1,
             }),
+    maxClients:
+      maxClients === undefined
+        ? rateLimiterEnvConfig().maxClients
+        : assertInteger(maxClients, 'ProtocolRateLimiter: maxClients', { min: 1 }),
   };
 }
 
-/**
- * Sliding window deque for O(1) amortized rate limiting
- * Timestamps are stored in sorted order (oldest first)
- * Expired timestamps are removed lazily from the head
- */
+/** Sliding window deque for O(1) amortized rate limiting (sorted timestamps, lazy head trim). */
 class SlidingWindowDeque {
   private timestamps: number[] = [];
-  private head = 0; // Index of first valid element
+  private head = 0;
 
-  /** Add a timestamp and return current count in window */
   add(now: number, windowMs: number): number {
-    // Remove expired timestamps from head - O(k) where k = expired count
     while (this.head < this.timestamps.length && now - this.timestamps[this.head] >= windowMs) {
       this.head++;
     }
-
-    // Compact array if head has moved too far (prevents memory leak)
     if (this.head > 1000) {
       this.timestamps = this.timestamps.slice(this.head);
       this.head = 0;
     }
-
-    // Add new timestamp
     this.timestamps.push(now);
-
-    // Return count of valid timestamps
     return this.timestamps.length - this.head;
   }
 
-  /** Get current count in window */
   getCount(now: number, windowMs: number): number {
-    // Remove expired timestamps from head
     while (this.head < this.timestamps.length && now - this.timestamps[this.head] >= windowMs) {
       this.head++;
     }
     return this.timestamps.length - this.head;
   }
 
-  /** Check if empty */
   isEmpty(): boolean {
     return this.head >= this.timestamps.length;
   }
 
-  /** Clear all timestamps */
   clear(): void {
     this.timestamps = [];
     this.head = 0;
@@ -167,10 +161,17 @@ export class ProtocolRateLimiter {
   private readonly requests = new Map<string, SlidingWindowDeque>();
   private readonly config: Required<RateLimiterConfig>;
   private cleanupInterval: SafeTimer | null = null;
+  private lastSweepAt = 0;
 
   constructor(config: Partial<RateLimiterConfig> = {}) {
     this.config = resolveConfig(config);
     this.startCleanup();
+  }
+
+  private normalizeKey(clientId: string): string {
+    return clientId.length > MAX_CLIENT_KEY_LENGTH
+      ? clientId.slice(0, MAX_CLIENT_KEY_LENGTH)
+      : clientId;
   }
 
   /**
@@ -180,11 +181,20 @@ export class ProtocolRateLimiter {
   isAllowed(clientId: string): boolean {
     if (this.config.windowMs === 0 || this.config.maxRequests === Infinity) return true;
     const now = Date.now();
-    let deque = this.requests.get(clientId);
+    const key = this.normalizeKey(clientId);
+    let deque = this.requests.get(key);
 
     if (!deque) {
+      if (this.requests.size >= this.config.maxClients) {
+        if (now - this.lastSweepAt >= 1000) this.cleanup();
+        while (this.requests.size >= this.config.maxClients) {
+          const oldest = this.requests.keys().next().value;
+          if (oldest === undefined) break;
+          this.requests.delete(oldest);
+        }
+      }
       deque = new SlidingWindowDeque();
-      this.requests.set(clientId, deque);
+      this.requests.set(key, deque);
     }
 
     // Get current count before adding
@@ -202,7 +212,7 @@ export class ProtocolRateLimiter {
   /** Get remaining requests for a client - O(1) amortized */
   getRemaining(clientId: string): number {
     const now = Date.now();
-    const deque = this.requests.get(clientId);
+    const deque = this.requests.get(this.normalizeKey(clientId));
 
     if (!deque) {
       return this.config.maxRequests;
@@ -214,7 +224,12 @@ export class ProtocolRateLimiter {
 
   /** Remove a client from tracking */
   removeClient(clientId: string): void {
-    this.requests.delete(clientId);
+    this.requests.delete(this.normalizeKey(clientId));
+  }
+
+  /** Current tracked client count and configured capacity */
+  getStats(): { activeClients: number; maxClients: number } {
+    return { activeClients: this.requests.size, maxClients: this.config.maxClients };
   }
 
   /** Start cleanup interval */
@@ -226,23 +241,15 @@ export class ProtocolRateLimiter {
     }
   }
 
-  /** Clean up old entries - O(n) but runs infrequently */
   private cleanup(): void {
     const now = Date.now();
+    this.lastSweepAt = now;
     const toDelete: string[] = [];
-
     for (const [clientId, deque] of this.requests) {
-      // Force count update to clean expired timestamps
       deque.getCount(now, this.config.windowMs);
-
-      if (deque.isEmpty()) {
-        toDelete.push(clientId);
-      }
+      if (deque.isEmpty()) toDelete.push(clientId);
     }
-
-    for (const clientId of toDelete) {
-      this.requests.delete(clientId);
-    }
+    for (const clientId of toDelete) this.requests.delete(clientId);
   }
 
   /** Stop the rate limiter */

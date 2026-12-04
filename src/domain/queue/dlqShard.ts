@@ -44,16 +44,9 @@ function isDefaultStallConfig(config: StallConfig): boolean {
  * Manages Dead Letter Queue operations for a shard
  */
 export class DlqShard {
-  /** Dead letter queue by queue name */
   private readonly dlq = new Map<string, DlqEntry[]>();
-
-  /** DLQ configuration per queue */
   private readonly dlqConfig = new Map<string, DlqConfig>();
-
-  /** Stall configuration per queue */
   private readonly stallConfig = new Map<string, StallConfig>();
-
-  /** Stats callback for counter updates */
   private readonly stats: DlqStatsCallback;
 
   constructor(stats: DlqStatsCallback) {
@@ -95,10 +88,21 @@ export class DlqShard {
     return this.stallConfig.get(queue) ?? DEFAULT_STALL_CONFIG;
   }
 
-  /** Set stall config for queue */
+  /** Set stall config for queue (whitelisted fields with non-negative bounds) */
   setStallConfig(queue: string, config: Partial<StallConfig>): void {
     const current = this.getStallConfig(queue);
-    this.stallConfig.set(queue, { ...current, ...config });
+    const next: StallConfig = { ...current };
+    if (typeof config.enabled === 'boolean') next.enabled = config.enabled;
+    if (Number.isFinite(config.stallInterval)) {
+      next.stallInterval = Math.max(0, Math.floor(config.stallInterval!));
+    }
+    if (Number.isFinite(config.maxStalls)) {
+      next.maxStalls = Math.max(0, Math.floor(config.maxStalls!));
+    }
+    if (Number.isFinite(config.gracePeriod)) {
+      next.gracePeriod = Math.max(0, Math.floor(config.gracePeriod!));
+    }
+    this.stallConfig.set(queue, next);
   }
 
   /** Add job to DLQ with full metadata */

@@ -146,6 +146,12 @@ export async function handleGetJobs(
   ctx: HandlerContext,
   reqId?: string
 ): Promise<Response> {
+  if (cmd.offset !== undefined && typeof cmd.offset !== 'number') {
+    return resp.error('offset must be a number', reqId);
+  }
+  if (cmd.limit !== undefined && typeof cmd.limit !== 'number') {
+    return resp.error('limit must be a number', reqId);
+  }
   const stateFilter = cmd.state;
   const jobs = ctx.queueManager.getJobs(cmd.queue, {
     state: stateFilter,

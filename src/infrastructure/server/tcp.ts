@@ -6,10 +6,14 @@ import { decodeMessagePack } from '../../shared/msgpack';
 import { withSemaphore } from '../../shared/semaphore';
 import { handleCommand } from './handler';
 import { sanitizeServerError } from './errors';
-import { FrameSizeError } from './protocol';
+import { FrameSizeError, MAX_FRAME_SIZE } from './protocol';
 import { getRateLimiter, rateLimiterEnvConfig } from './rateLimiter';
 import { TcpConnectionRegistry } from './tcp/connections';
-import { resolveIdleTimeoutMs, resolveMaxWriteQueueBytes } from './tcp/constants';
+import {
+  MAX_REQ_ID_LENGTH,
+  resolveIdleTimeoutMs,
+  resolveMaxWriteQueueBytes,
+} from './tcp/constants';
 import { handleEventSubscription } from './tcp/eventSubscriptions';
 import { serializeTcpResponse, tcpErrorResponse } from './tcp/responses';
 import { readTlsMaterial, type TlsMaterial } from './tls';
@@ -69,6 +73,7 @@ export function createTcpServer(queueManager: QueueManager, config: TcpServerCon
 
     async data(socket: Socket<TcpConnectionData>, data: Buffer) {
       registry.init(socket);
+      if (socket.data.abortController.signal.aborted) return;
       const { frameParser, ctx, state, semaphore, writeQueue } = socket.data;
       const rateLimiter = getRateLimiter();
 
@@ -77,6 +82,7 @@ export function createTcpServer(queueManager: QueueManager, config: TcpServerCon
         frames = frameParser.addData(data);
       } catch (error) {
         if (error instanceof FrameSizeError) {
+          socket.data.abortController.abort();
           registry.clearStallTimer(socket);
           writeQueue.write(
             socket,
@@ -121,7 +127,11 @@ export function createTcpServer(queueManager: QueueManager, config: TcpServerCon
           // Invalid frames still consume protocol quota.
         }
 
-        const requestId = typeof command?.reqId === 'string' ? command.reqId : undefined;
+        const rawReqId = command?.reqId;
+        const requestId =
+          typeof rawReqId === 'string' && rawReqId.length <= MAX_REQ_ID_LENGTH
+            ? rawReqId
+            : undefined;
         const isAuthenticated = ctx.authTokens.size === 0 || ctx.authenticated;
         const isExemptSettlement =
           isAuthenticated &&
@@ -148,21 +158,24 @@ export function createTcpServer(queueManager: QueueManager, config: TcpServerCon
           (command as { reqId?: string }).reqId = requestId;
         }
 
-        await withSemaphore(semaphore, async () => {
-          if (socket.data.abortController.signal.aborted) return;
-          try {
+        try {
+          await withSemaphore(semaphore, async () => {
+            if (socket.data.abortController.signal.aborted) return;
             const response =
               command.cmd === 'SubscribeEvents' || command.cmd === 'UnsubscribeEvents'
                 ? handleEventSubscription(command, socket, registry)
                 : await handleCommand(command, ctx);
+            if (command.cmd === 'Auth' && response.ok && ctx.authenticated) {
+              frameParser.setMaxFrameSize(MAX_FRAME_SIZE);
+            }
             if (socket.data.abortController.signal.aborted) return;
             writeQueue.write(socket, serializeTcpResponse(response));
             registry.dropForWriteOverflow(socket);
-          } catch (error) {
-            if (socket.data.abortController.signal.aborted) return;
-            safeWrite(() => tcpErrorResponse(sanitizeServerError(error), requestId));
-          }
-        });
+          });
+        } catch (error) {
+          if (socket.data.abortController.signal.aborted) return;
+          safeWrite(() => tcpErrorResponse(sanitizeServerError(error), requestId));
+        }
       };
 
       await Promise.all(frames.map(processFrame));
@@ -178,7 +191,13 @@ export function createTcpServer(queueManager: QueueManager, config: TcpServerCon
 
     drain(socket: Socket<TcpConnectionData>) {
       if (!socket.data) return;
-      if (!socket.data.writeQueue.flush(socket)) socket.terminate();
+      if (!socket.data.writeQueue.flush(socket)) {
+        try {
+          socket.terminate();
+        } catch {
+          // Socket may already be closed.
+        }
+      }
     },
   };
 

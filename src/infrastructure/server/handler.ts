@@ -40,13 +40,17 @@ function handleAuth(
 ): Response {
   const raw: unknown = cmd.token;
   const presented = typeof raw === 'string' ? raw.trim() : '';
+  let matched = false;
   if (presented !== '') {
     for (const token of ctx.authTokens) {
       if (!isBlankToken(token) && constantTimeEqual(presented, token.trim())) {
-        ctx.authenticated = true;
-        return resp.ok(undefined, reqId);
+        matched = true;
       }
     }
+  }
+  if (matched) {
+    ctx.authenticated = true;
+    return resp.ok(undefined, reqId);
   }
   ctx.queueManager.emitDashboardEvent('auth:failed', { clientId: ctx.clientId });
   return resp.error('Invalid token', reqId);
@@ -56,7 +60,7 @@ function handleAuth(
  * Main command handler - routes to specific handlers
  */
 export async function handleCommand(cmd: Command, ctx: HandlerContext): Promise<Response> {
-  const reqId = typeof cmd.reqId === 'string' ? cmd.reqId : undefined;
+  const reqId = typeof cmd.reqId === 'string' && cmd.reqId.length <= 256 ? cmd.reqId : undefined;
 
   try {
     // Auth command is always allowed
@@ -67,6 +71,16 @@ export async function handleCommand(cmd: Command, ctx: HandlerContext): Promise<
     // Check authentication if tokens are configured
     if (ctx.authTokens.size > 0 && !ctx.authenticated) {
       return resp.error('Not authenticated', reqId);
+    }
+
+    // Reject non-string queue names across every queue-scoped command centrally.
+    if (
+      'queue' in cmd &&
+      cmd.queue !== undefined &&
+      (cmd.queue !== null || cmd.cmd !== 'AddWebhook') &&
+      typeof cmd.queue !== 'string'
+    ) {
+      return resp.error('Queue name must be a string', reqId);
     }
 
     // Route through command groups

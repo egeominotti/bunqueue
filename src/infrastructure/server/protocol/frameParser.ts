@@ -17,9 +17,14 @@ export class FrameParser {
   private buffer: Uint8Array = EMPTY;
   private start = 0;
   private end = 0;
-  private readonly maxFrameSize: number;
+  private maxFrameSize: number;
 
   constructor(maxFrameSize: number = MAX_FRAME_SIZE) {
+    this.maxFrameSize = maxFrameSize;
+  }
+
+  /** Update the maximum allowed frame size (e.g. raising after TCP Auth succeeds). */
+  setMaxFrameSize(maxFrameSize: number): void {
     this.maxFrameSize = maxFrameSize;
   }
 
@@ -154,7 +159,10 @@ export class FrameParser {
       if (needed <= this.buffer.length) {
         this.buffer.copyWithin(0, this.start, this.end);
       } else {
-        const next = new Uint8Array(Math.max(needed, this.buffer.length * 2, 4096));
+        const cap = this.maxFrameSize + 4;
+        const doubled = Math.max(needed, this.buffer.length * 2, 4096);
+        const nextSize = needed <= cap ? Math.min(doubled, cap) : needed;
+        const next = new Uint8Array(nextSize);
         next.set(this.buffer.subarray(this.start, this.end));
         this.buffer = next;
       }

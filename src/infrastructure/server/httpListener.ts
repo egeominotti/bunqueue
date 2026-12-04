@@ -110,6 +110,9 @@ function restoreSocketAttributes(
   fs.chmodSync(path, attributes.mode);
 }
 
+/** Cap HTTP request body at 16 MiB (fits 10 MiB PUSH / 11 MiB updateData + JSON overhead). */
+const MAX_HTTP_BODY_BYTES = 16 * 1024 * 1024;
+
 /** Validate the TLS files and bind the HTTP listener (`fs` is a seam for tests). */
 export function createHttpListener(
   config: HttpListenerConfig,
@@ -121,7 +124,13 @@ export function createHttpListener(
   const hostname = config.hostname ?? '0.0.0.0';
   const socketPath = config.socketPath;
   const serveUnix = (path: string, tls: TlsMaterial | undefined) =>
-    Bun.serve<WsData>({ unix: path, ...(tls && { tls }), fetch, websocket });
+    Bun.serve<WsData>({
+      unix: path,
+      ...(tls && { tls }),
+      maxRequestBodySize: MAX_HTTP_BODY_BYTES,
+      fetch,
+      websocket,
+    });
   /**
    * Bind `path` and give the new socket file `attributes`. For the new pair a restore
    * failure is a bind failure (the path is unbound again and the reload rolls back); on a
@@ -152,7 +161,15 @@ export function createHttpListener(
     return bound;
   };
   const serveTlsPort = (port: number, tls: TlsMaterial) =>
-    Bun.serve<WsData>({ hostname, port, reusePort: true, tls, fetch, websocket });
+    Bun.serve<WsData>({
+      hostname,
+      port,
+      reusePort: true,
+      maxRequestBodySize: MAX_HTTP_BODY_BYTES,
+      tls,
+      fetch,
+      websocket,
+    });
 
   let server: Server<WsData>;
   if (socketPath) {
@@ -164,7 +181,13 @@ export function createHttpListener(
     if (port !== 0) void Bun.serve({ hostname, port, fetch: () => new Response(null) }).stop(true);
     server = serveTlsPort(port, served);
   } else {
-    server = Bun.serve<WsData>({ hostname, port: config.port ?? 6790, fetch, websocket });
+    server = Bun.serve<WsData>({
+      hostname,
+      port: config.port ?? 6790,
+      maxRequestBodySize: MAX_HTTP_BODY_BYTES,
+      fetch,
+      websocket,
+    });
   }
   let closed = false;
 

@@ -60,7 +60,7 @@ External/runtime:
   - `deleteQueue(queue): void`, `getQueueNames(): string[]`, `getConfiguredQueueNames(now?): string[]`, `getStateMap(): Map<string, QueueState>`
 - `class RateLimiter` (`src/domain/types/queue.ts:35`): token bucket. `constructor(capacity, refillRate = capacity)`, `tryAcquire(): boolean`, `getTokens(): number`, `getTtl(maxJobs?)`. `refill()` guards against backward wall-clock jumps (`now <= lastRefill`) by resetting `lastRefill = now` without subtracting tokens, preventing negative token debt on NTP step adjustments.
 - `class ConcurrencyLimiter` (`src/domain/types/queue.ts:98`): `constructor(limit, activeJobIds?)`, `tryAcquire(jobId): boolean`, `release(jobId): void`, `getActive()` (number of holders), `getLimit()`, `setLimit(limit)`. It keeps a `Set<JobId>` of slot holders instead of a counter: a job that already holds a slot re-acquires it without taking another, and releasing a job that holds none changes nothing.
-- `class ProtocolRateLimiter` (`src/infrastructure/server/rateLimiter.ts:166`): `constructor(config?: Partial<RateLimiterConfig>)`, `isAllowed(clientId): boolean`, `getRemaining(clientId): number`, `removeClient(clientId)`, `stop()`. Module helpers `getRateLimiter(config?)` (lazy singleton), `stopRateLimiter()` and `rateLimiterEnvConfig()` (the `RATE_LIMIT_*` defaults, parsed on first use and cached; `createTcpServer`/`createHttpServer` call it before binding, applying the compatibility rules below). Programmatic fields are validated in the constructor (`windowMs` finite ms >= 1 or `0` to disable rate limiting, `maxRequests` whole number >= 1, `cleanupIntervalMs` finite ms >= 1 or `0` to disable the sweep, a test-only opt-out); a missing field takes the env default.
+- `class ProtocolRateLimiter` (`src/infrastructure/server/rateLimiter.ts`): `constructor(config?: Partial<RateLimiterConfig>)`, `isAllowed(clientId): boolean`, `getRemaining(clientId): number`, `removeClient(clientId)`, `getStats(): { activeClients, maxClients }`, `stop()`. Module helpers `getRateLimiter(config?)` (lazy singleton), `stopRateLimiter()` and `rateLimiterEnvConfig()` (the `RATE_LIMIT_*` defaults, parsed on first use and cached; `createTcpServer`/`createHttpServer` call it before binding, applying the compatibility rules below). Programmatic fields are validated in the constructor (`windowMs` finite ms >= 1 or `0` to disable rate limiting, `maxRequests` whole number >= 1, `cleanupIntervalMs` finite ms >= 1 or `0` to disable the sweep, `maxClients` whole number >= 1 defaulting to `50_000`); client keys are truncated to 128 chars and oldest entries are evicted at capacity so spoofed keys cannot OOM the map.
 
 ### Client-side classes
 
@@ -128,11 +128,12 @@ interface QueueState {
   activeCount: number;
 }
 
-// src/infrastructure/server/rateLimiter.ts:16: protocol abuse limiter config
+// src/infrastructure/server/rateLimiter.ts: protocol abuse limiter config
 interface RateLimiterConfig {
   windowMs: number; // default 60000 (RATE_LIMIT_WINDOW_MS), finite ms >= 1; 0 disables
   maxRequests: number; // default 10000 (RATE_LIMIT_MAX_REQUESTS), whole number >= 1
   cleanupIntervalMs?: number; // default 60000 (RATE_LIMIT_CLEANUP_MS); 0 disables (tests only)
+  maxClients?: number; // default 50000, whole number >= 1; bounds tracked client keys
 }
 
 // src/client/types/worker.ts:3: worker limiter (BullMQ v5 compatible)

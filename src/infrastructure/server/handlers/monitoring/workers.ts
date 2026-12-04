@@ -9,6 +9,10 @@ import type { HandlerContext } from '../../types';
 import type { CreateWorkerOptions, Worker } from '../../../../domain/types/worker';
 import { workerTimeoutMs } from '../../../../shared/workerTimeouts';
 
+function isNonNegSafeInt(v: unknown): v is number {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+}
+
 type DurableWorkerManager = HandlerContext['queueManager'] & {
   registerWorkerDurable?: (
     name: string,
@@ -29,6 +33,45 @@ export function handleRegisterWorker(
   context: HandlerContext,
   requestId?: string
 ): Response | Promise<Response> {
+  if (
+    typeof command.name !== 'string' ||
+    command.name.trim().length === 0 ||
+    command.name.length > 256
+  ) {
+    return response.error('Worker name must be a non-empty string (max 256 chars)', requestId);
+  }
+  if (!Array.isArray(command.queues) || command.queues.length > 1000) {
+    return response.error('Worker queues must be an array of valid queue names', requestId);
+  }
+  for (const queue of command.queues) {
+    if (typeof queue !== 'string' || queue.length === 0 || queue.length > 256) {
+      return response.error(
+        'Worker queues must contain non-empty strings (max 256 chars)',
+        requestId
+      );
+    }
+  }
+  if (command.concurrency !== undefined && !isNonNegSafeInt(command.concurrency)) {
+    return response.error('Worker concurrency must be a non-negative integer', requestId);
+  }
+  if (
+    command.workerId !== undefined &&
+    (typeof command.workerId !== 'string' || command.workerId.length > 256)
+  ) {
+    return response.error('Worker ID must be a string (max 256 chars)', requestId);
+  }
+  if (
+    command.hostname !== undefined &&
+    (typeof command.hostname !== 'string' || command.hostname.length > 256)
+  ) {
+    return response.error('Worker hostname must be a string (max 256 chars)', requestId);
+  }
+  if (command.pid !== undefined && !isNonNegSafeInt(command.pid)) {
+    return response.error('Worker pid must be a non-negative integer', requestId);
+  }
+  if (command.startedAt !== undefined && !isNonNegSafeInt(command.startedAt)) {
+    return response.error('Worker startedAt must be a non-negative integer', requestId);
+  }
   const manager = context.queueManager as DurableWorkerManager;
   const options: CreateWorkerOptions = {
     workerId: command.workerId,

@@ -1,5 +1,6 @@
 import { handleCommand } from '../handler';
 import { jsonResponse, parseJsonBody } from '../httpEndpoints';
+import { MAX_BATCH_COMMAND_ITEMS } from '../tcp/constants';
 import type { HandlerContext } from '../types';
 
 const RE_QUEUE_JOBS = /^\/queues\/([^/]+)\/jobs$/;
@@ -18,12 +19,8 @@ export async function routeQueueJobOperations(
   if (queueJobsMatch) {
     const queue = decodeURIComponent(queueJobsMatch[1]);
     if (method === 'POST') {
-      let body: Record<string, unknown>;
-      try {
-        body = (await request.json()) as Record<string, unknown>;
-      } catch {
-        return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400, cors);
-      }
+      const body = await parseJsonBody(request, cors, false);
+      if (body instanceof Response) return body;
       // The fields this route has always forwarded; any other key is ignored, as on
       // 2.9.10 (forwarding more changed the meaning of bodies that already worked, and
       // failed some of them). The bulk route forwards whole PUSHB jobs.
@@ -64,13 +61,26 @@ export async function routeQueueJobOperations(
   const bulkMatch = path.match(RE_QUEUE_JOBS_BULK);
   if (bulkMatch && method === 'POST') {
     const queue = decodeURIComponent(bulkMatch[1]);
-    let body: Record<string, unknown>;
-    try {
-      body = (await request.json()) as Record<string, unknown>;
-    } catch {
-      return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400, cors);
+    const body = await parseJsonBody(request, cors, false);
+    if (body instanceof Response) return body;
+    const rawJobs = body['jobs'];
+    if (rawJobs !== undefined && !Array.isArray(rawJobs)) {
+      return jsonResponse({ ok: false, error: 'jobs must be an array' }, 400, cors);
     }
-    const jobs = ((body['jobs'] as Record<string, unknown>[]) ?? []).map((job) => ({
+    const jobList = rawJobs ?? [];
+    if (jobList.length > MAX_BATCH_COMMAND_ITEMS) {
+      return jsonResponse(
+        { ok: false, error: `Batch size exceeds maximum of ${MAX_BATCH_COMMAND_ITEMS} jobs` },
+        400,
+        cors
+      );
+    }
+    for (const item of jobList) {
+      if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+        return jsonResponse({ ok: false, error: 'Each job must be an object' }, 400, cors);
+      }
+    }
+    const jobs = (jobList as Record<string, unknown>[]).map((job) => ({
       ...job,
       name: typeof job.name === 'string' ? job.name : 'default',
     }));

@@ -1,3 +1,5 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
+
 /**
  * Fast hash functions
  * FNV-1a implementation for consistent hashing
@@ -11,6 +13,9 @@ const FNV_OFFSET = 0x811c9dc5;
  * Fast, good distribution for strings
  */
 export function fnv1a(str: string): number {
+  if (typeof str !== 'string') {
+    throw new TypeError('fnv1a input must be a string');
+  }
   let hash = FNV_OFFSET;
   for (let i = 0; i < str.length; i++) {
     hash ^= str.charCodeAt(i);
@@ -64,14 +69,11 @@ export function uuid(): string {
 }
 
 /**
- * Constant-time string comparison
- * Prevents timing attacks on token validation
+ * Constant-time string comparison via fixed-length SHA-256 digests + timingSafeEqual.
+ * Eliminates both character- and length-based timing side channels.
  */
 export function constantTimeEqual(a: string, b: string): boolean {
-  const minLen = Math.min(a.length, b.length);
-  let result = a.length ^ b.length;
-  for (let i = 0; i < minLen; i++) {
-    result |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  }
-  return result === 0;
+  const hashA = createHash('sha256').update(a).digest();
+  const hashB = createHash('sha256').update(b).digest();
+  return timingSafeEqual(hashA, hashB) && a.length === b.length;
 }

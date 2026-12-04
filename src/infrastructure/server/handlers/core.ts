@@ -12,6 +12,7 @@ import {
   validateJobOptions,
 } from '../protocol';
 import { validatePushBatchJobs, validatePushDependencies } from './pushBatchValidation';
+import { MAX_BATCH_COMMAND_ITEMS } from '../tcp/constants';
 
 export { handlePull, handlePullBatch } from './pull';
 
@@ -110,6 +111,9 @@ export async function handleAck(
   ctx: HandlerContext,
   reqId?: string
 ): Promise<Response> {
+  if (typeof cmd.id !== 'string' || cmd.id.length === 0) {
+    return resp.error('ACK id must be a non-empty string', reqId);
+  }
   try {
     const jid = jobId(cmd.id);
     const outcome = await ctx.queueManager.ack(jid, cmd.result, cmd.token, {
@@ -128,6 +132,21 @@ export async function handleAckBatch(
   ctx: HandlerContext,
   reqId?: string
 ): Promise<Response> {
+  if (!Array.isArray(cmd.ids)) {
+    return resp.error('ACKB ids must be an array', reqId);
+  }
+  if (cmd.ids.length > MAX_BATCH_COMMAND_ITEMS) {
+    return resp.error(`ACKB exceeds maximum batch size of ${MAX_BATCH_COMMAND_ITEMS}`, reqId);
+  }
+  if (cmd.tokens !== undefined && !Array.isArray(cmd.tokens)) {
+    return resp.error('ACKB tokens must be an array', reqId);
+  }
+  if (cmd.results !== undefined && !Array.isArray(cmd.results)) {
+    return resp.error('ACKB results must be an array', reqId);
+  }
+  if (cmd.removeOnCompletes !== undefined && !Array.isArray(cmd.removeOnCompletes)) {
+    return resp.error('ACKB removeOnCompletes must be an array', reqId);
+  }
   if (cmd.tokens && cmd.tokens.length !== cmd.ids.length) {
     return resp.error('ACKB tokens length must match ids length', reqId);
   }
@@ -136,6 +155,11 @@ export async function handleAckBatch(
   }
   if (cmd.removeOnCompletes && cmd.removeOnCompletes.length !== cmd.ids.length) {
     return resp.error('ACKB removeOnCompletes length must match ids length', reqId);
+  }
+  for (const rawId of cmd.ids) {
+    if (typeof rawId !== 'string' || rawId.length === 0) {
+      return resp.error('ACKB ids must contain non-empty strings', reqId);
+    }
   }
   const ids = cmd.ids.map((id) => jobId(id));
 
@@ -180,6 +204,12 @@ export async function handleFail(
   ctx: HandlerContext,
   reqId?: string
 ): Promise<Response> {
+  if (typeof cmd.id !== 'string' || cmd.id.length === 0) {
+    return resp.error('FAIL id must be a non-empty string', reqId);
+  }
+  if (cmd.error !== undefined && typeof cmd.error !== 'string') {
+    return resp.error('FAIL error must be a string', reqId);
+  }
   try {
     const jid = jobId(cmd.id);
     // #74: the wire is not type-safe — accept stack only as string[], cap at

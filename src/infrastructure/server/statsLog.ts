@@ -24,32 +24,36 @@ export function startStatsLog(
   periodMs: number
 ): SafeTimer {
   return safeInterval(() => {
-    const stats = queueManager.getStats();
-    const memStats = queueManager.getMemoryStats();
-    const workerStats = queueManager.workerManager.getStats();
-    const mem = process.memoryUsage();
-    const timestamp = new Date().toLocaleTimeString('en-GB', {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    });
-    statsLog.info('Queue statistics', {
-      time: timestamp,
-      waiting: stats.waiting,
-      active: stats.active,
-      delayed: stats.delayed,
-      completed: stats.completed,
-      dlq: stats.dlq,
-      tcp: connections.tcp(),
-      ws: connections.ws(),
-      sse: connections.sse(),
-      workers: `${workerStats.active}/${workerStats.total}`,
-      mem: `${Math.round(mem.heapUsed / 1024 / 1024)}MB/${Math.round(mem.heapTotal / 1024 / 1024)}MB`,
-      rss: `${Math.round(mem.rss / 1024 / 1024)}MB`,
-      // Internal collection sizes (for memory debugging)
-      idx: memStats.jobIndex,
-      locks: memStats.jobLocks,
-      clients: memStats.clientJobsTotal,
-    });
+    try {
+      const stats = queueManager.getStats();
+      const memStats = queueManager.getMemoryStats();
+      const workerStats = queueManager.workerManager.getStats();
+      const mem = process.memoryUsage();
+      const timestamp = new Date().toLocaleTimeString('en-GB', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+      statsLog.info('Queue statistics', {
+        time: timestamp,
+        waiting: stats.waiting,
+        active: stats.active,
+        delayed: stats.delayed,
+        completed: stats.completed,
+        dlq: stats.dlq,
+        tcp: connections.tcp(),
+        ws: connections.ws(),
+        sse: connections.sse(),
+        workers: `${workerStats.active}/${workerStats.total}`,
+        mem: `${Math.round(mem.heapUsed / 1024 / 1024)}MB/${Math.round(mem.heapTotal / 1024 / 1024)}MB`,
+        rss: `${Math.round(mem.rss / 1024 / 1024)}MB`,
+        // Internal collection sizes (for memory debugging)
+        idx: memStats.jobIndex,
+        locks: memStats.jobLocks,
+        clients: memStats.clientJobsTotal,
+      });
+    } catch (error) {
+      statsLog.error('Failed to collect queue statistics', { error: String(error) });
+    }
   }, periodMs);
 }

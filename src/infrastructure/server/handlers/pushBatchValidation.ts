@@ -41,21 +41,32 @@ export function validatePushDependencies(
  * chain once the whole batch is applied. Self-references are rejected, they
  * can never resolve. The broker checks all external references in one batch.
  */
+import { MAX_BATCH_COMMAND_ITEMS } from '../tcp/constants';
+
 export function validatePushBatchJobs(
   jobs: JobInput[],
   ctx: HandlerContext
 ): string | null | Promise<string | null> {
+  if (!Array.isArray(jobs)) return 'jobs must be an array';
+  if (jobs.length > MAX_BATCH_COMMAND_ITEMS) {
+    return `PUSHB exceeds maximum batch size of ${MAX_BATCH_COMMAND_ITEMS}`;
+  }
   // Custom ids of ALL jobs in this batch: they become real job ids the
   // moment the batch is applied. Allocated lazily (most batches have neither
   // custom ids nor dependencies).
   let batchIds: Set<string> | null = null;
   const dependencies: JobId[] = [];
-  for (const job of jobs) {
+  for (let i = 0; i < jobs.length; i++) {
+    const job = jobs[i];
+    if (!job || typeof job !== 'object' || Array.isArray(job)) {
+      return `jobs[${i}]: Job entry must be an object`;
+    }
     if (job.customId) {
       batchIds ??= new Set();
       batchIds.add(job.customId);
     }
-    if (job.dependsOn) {
+    if (job.dependsOn !== undefined) {
+      if (!Array.isArray(job.dependsOn)) return `jobs[${i}]: dependsOn must be an array`;
       for (const id of job.dependsOn) dependencies.push(id);
     }
   }

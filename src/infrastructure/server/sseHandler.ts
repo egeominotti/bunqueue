@@ -21,6 +21,14 @@ import { buildHealthSnapshot, buildStatsSnapshot, buildStorageSnapshot } from '.
 
 export type { SseClient } from './types/sse';
 
+function safeJsonStringify(value: unknown): string | null {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * SSE Handler - manages Server-Sent Events clients with full event parity
  */
@@ -94,22 +102,15 @@ export class SseHandler {
   private stopTimers(): void {
     this.queueCountsScheduler?.stop();
     this.queueCountsScheduler = null;
-    if (this.heartbeatTimer) {
-      clearInterval(this.heartbeatTimer);
-      this.heartbeatTimer = null;
+    for (const timer of [
+      this.heartbeatTimer,
+      this.statsInterval,
+      this.healthInterval,
+      this.storageInterval,
+    ]) {
+      if (timer) clearInterval(timer);
     }
-    if (this.statsInterval) {
-      clearInterval(this.statsInterval);
-      this.statsInterval = null;
-    }
-    if (this.healthInterval) {
-      clearInterval(this.healthInterval);
-      this.healthInterval = null;
-    }
-    if (this.storageInterval) {
-      clearInterval(this.storageInterval);
-      this.storageInterval = null;
-    }
+    this.heartbeatTimer = this.statsInterval = this.healthInterval = this.storageInterval = null;
   }
 
   // ── Heartbeat ──────────────────────────────────────────────
@@ -155,22 +156,17 @@ export class SseHandler {
     if (event.prev) eventData.prev = event.prev;
     if (event.delay !== undefined) eventData.delay = event.delay;
 
-    const data = JSON.stringify(eventData);
+    const data = safeJsonStringify(eventData);
+    if (data === null) return;
     this.bufferEvent(id, eventName, data, event.queue);
-
     const msg = sseTextEncoder.encode(`id: ${id}\nevent: ${eventName}\ndata: ${data}\n\n`);
     const disconnected: string[] = [];
-
     for (const [clientId, client] of this.clients) {
       if (!client.queueFilter || client.queueFilter === event.queue) {
         if (!this.enqueueChunk(client, msg)) disconnected.push(clientId);
       }
     }
-
     for (const clientId of disconnected) this.clients.delete(clientId);
-
-    // Counts are eventually exact, but coalesced so a PUSHB does not perform
-    // one full queue scan per inserted job.
     this.queueCountsScheduler?.schedule(event.queue);
   }
 
@@ -185,7 +181,8 @@ export class SseHandler {
   private sendTypedEvent(eventName: string, data: Record<string, unknown>): void {
     if (this.clients.size === 0) return;
     const id = ++this.eventId;
-    const jsonData = JSON.stringify(data);
+    const jsonData = safeJsonStringify(data);
+    if (jsonData === null) return;
 
     const msg = sseTextEncoder.encode(`id: ${id}\nevent: ${eventName}\ndata: ${jsonData}\n\n`);
     const disconnected: string[] = [];

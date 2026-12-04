@@ -9,6 +9,10 @@ import {
 import { warnConfigOnce } from '../../../config/warnings';
 
 export const MAX_CONCURRENT_PER_CONNECTION = 50;
+export const MAX_QUEUED_PER_CONNECTION = 2048;
+export const PRE_AUTH_MAX_FRAME_SIZE = 16 * 1024;
+export const MAX_REQ_ID_LENGTH = 256;
+export const MAX_BATCH_COMMAND_ITEMS = 10_000;
 
 /**
  * TCP_IDLE_TIMEOUT_MS: the slowloris stall timeout for a connection holding a partial

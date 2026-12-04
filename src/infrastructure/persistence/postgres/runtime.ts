@@ -83,7 +83,10 @@ export class PostgresQueueStoreRuntime {
       (operation, subsystem) => this.runMaintenance(operation, subsystem),
       (operation, subsystem) => this.postCommitMaintenance.run(subsystem, operation)
     );
-    this.events = new PostgresEventStream(this.context);
+    this.events = new PostgresEventStream(this.context, (active) => {
+      if (active) this.healthTracker.beginFlight('event-stream', 'PostgreSQL event stream');
+      else this.healthTracker.endFlight('event-stream');
+    });
     this.unsubscribeEventStatus = this.events.subscribeDrainStatus((error) => {
       if (error === null) this.healthTracker.clear('event-stream');
       else this.healthTracker.record('event-stream', error);
@@ -104,11 +107,10 @@ export class PostgresQueueStoreRuntime {
     if (this.closeAttempt) return this.closeAttempt;
     this.closing = true;
     this.stopMaintenance();
-    const attempt = this.closeOnce().finally(() => {
+    this.closeAttempt = this.closeOnce().finally(() => {
       this.closeAttempt = null;
     });
-    this.closeAttempt = attempt;
-    return attempt;
+    return this.closeAttempt;
   }
 
   beginDrain(): void {
@@ -278,6 +280,7 @@ export class PostgresQueueStoreRuntime {
   }
 
   private async heartbeatBroker(): Promise<void> {
+    this.healthTracker.beginFlight('maintenance:heartbeat', 'PostgreSQL broker heartbeat');
     try {
       await heartbeatPostgresBroker(this.context);
       this.heartbeatRetryTimer?.clear();

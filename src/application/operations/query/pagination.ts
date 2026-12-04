@@ -134,6 +134,9 @@ function collectBufferedOverlay(
   return { jobs, currentIds };
 }
 
+const MAX_PAGE_LIMIT = 100_000;
+const MAX_PAGE_OFFSET = 10_000_000;
+
 export function getJobs(
   queue: string,
   shardIdx: number,
@@ -154,15 +157,17 @@ export function getJobs(
         : state
       : [state];
   if (!Number.isFinite(start) || !Number.isFinite(end)) return [];
-  const pageStart = Math.max(0, Math.floor(start));
-  const pageEnd = Math.floor(end);
-  const limit = pageEnd - pageStart;
-  if (pageEnd <= 0 || limit <= 0) return [];
+  const rawStart = Math.max(0, Math.floor(start));
+  const rawEnd = Math.floor(end);
+  if (rawEnd <= rawStart || rawStart > MAX_PAGE_OFFSET) return [];
+  const pageStart = rawStart;
+  const limit = Math.min(rawEnd - rawStart, MAX_PAGE_LIMIT);
+  const pageEnd = pageStart + limit;
   const now = Date.now();
 
   if (ctx.storage) {
     const shard = ctx.shards[shardIdx];
-    const isPaused = shard.getState(queue).paused;
+    const isPaused = shard.isPaused(queue);
     const buffered = collectBufferedOverlay(ctx.storage, queue, {
       states,
       paused: isPaused,

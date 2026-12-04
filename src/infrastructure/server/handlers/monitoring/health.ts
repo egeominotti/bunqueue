@@ -17,6 +17,7 @@ import type { Response } from '../../../../domain/types/response';
 import * as response from '../../../../domain/types/response';
 import { VERSION } from '../../../../shared/version';
 import { validateLockDuration } from '../../protocol';
+import { MAX_BATCH_COMMAND_ITEMS } from '../../tcp/constants';
 import type { HandlerContext } from '../../types';
 
 export { PROTOCOL_VERSION };
@@ -46,6 +47,12 @@ export function handleGetLogs(
   context: HandlerContext,
   requestId?: string
 ): Response | Promise<Response> {
+  if (command.start !== undefined && typeof command.start !== 'number') {
+    return response.error('start must be a number', requestId);
+  }
+  if (command.end !== undefined && typeof command.end !== 'number') {
+    return response.error('end must be a number', requestId);
+  }
   const id = jobId(command.id);
   const manager = context.queueManager as typeof context.queueManager & {
     getLogsDurable?: (id: JobId) => Promise<ReturnType<typeof context.queueManager.getLogs>>;
@@ -63,11 +70,27 @@ export function handleGetLogs(
     : complete(manager.getLogs(id));
 }
 
+function isNonNegSafeInt(v: unknown): v is number {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+}
+
 export function handleHeartbeat(
   command: HeartbeatCommand,
   context: HandlerContext,
   requestId?: string
 ): Response | Promise<Response> {
+  if (typeof command.id !== 'string' || command.id.length === 0) {
+    return response.error('Worker ID must be a non-empty string', requestId);
+  }
+  if (command.activeJobs !== undefined && !isNonNegSafeInt(command.activeJobs)) {
+    return response.error('activeJobs must be a non-negative integer', requestId);
+  }
+  if (command.processed !== undefined && !isNonNegSafeInt(command.processed)) {
+    return response.error('processed must be a non-negative integer', requestId);
+  }
+  if (command.failed !== undefined && !isNonNegSafeInt(command.failed)) {
+    return response.error('failed must be a non-negative integer', requestId);
+  }
   const stats =
     command.activeJobs !== undefined ||
     command.processed !== undefined ||
@@ -139,6 +162,18 @@ export function handleJobHeartbeatBatch(
   context: HandlerContext,
   requestId?: string
 ): Response | Promise<Response> {
+  if (!Array.isArray(command.ids)) {
+    return response.error('JobHeartbeatB ids must be an array', requestId);
+  }
+  if (command.ids.length > MAX_BATCH_COMMAND_ITEMS) {
+    return response.error(
+      `JobHeartbeatB exceeds maximum batch size of ${MAX_BATCH_COMMAND_ITEMS}`,
+      requestId
+    );
+  }
+  if (command.tokens !== undefined && !Array.isArray(command.tokens)) {
+    return response.error('JobHeartbeatB tokens must be an array', requestId);
+  }
   const ids = command.ids.map((id) => jobId(id));
   const manager = context.queueManager as typeof context.queueManager & {
     heartbeatBatchDurable?: (ids: JobId[], tokens?: string[]) => Promise<number>;

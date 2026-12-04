@@ -25,12 +25,8 @@ export async function routeJobManagement(
 
   const dataMatch = path.match(RE_JOB_DATA);
   if (dataMatch && method === 'PUT') {
-    let body: Record<string, unknown>;
-    try {
-      body = (await request.json()) as Record<string, unknown>;
-    } catch {
-      return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400, cors);
-    }
+    const body = await parseJsonBody(request, cors, false);
+    if (body instanceof Response) return body;
     const result = await handleCommand(
       { cmd: 'Update', id: dataMatch[1], data: body['data'] },
       context

@@ -17,7 +17,9 @@ import type { QueueManager } from '../../application/queueManager';
 import type { JobEvent } from '../../domain/types/queue';
 import { handleCommand, type HandlerContext } from './handler';
 import { sanitizeServerError } from './errors';
-import { parseCommand, serializeResponse, errorResponse } from './protocol';
+import { serializeResponse, errorResponse } from './protocol';
+import { getRateLimiter } from './rateLimiter';
+import { MAX_REQ_ID_LENGTH } from './tcp/constants';
 import { QueueCountsScheduler } from './queueCountsScheduler';
 import type { WsData } from './types/ws';
 import {
@@ -39,6 +41,8 @@ export class WsHandler {
   private storageInterval: ReturnType<typeof setInterval> | null = null;
   private queueCountsScheduler: QueueCountsScheduler | null = null;
   droppedMessages = 0;
+
+  constructor(private readonly requireAuth = false) {}
 
   get size(): number {
     return this.clients.size;
@@ -142,8 +146,15 @@ export class WsHandler {
     const dead: string[] = [];
 
     for (const [id, ws] of this.clients) {
+      if (this.requireAuth && !ws.data.authenticated) continue;
       if (ws.data.subscriptions && matchesWsSubscription(event, ws.data.subscriptions)) {
-        msg ??= JSON.stringify({ event, ts: Date.now(), data });
+        if (msg === null) {
+          try {
+            msg = JSON.stringify({ event, ts: Date.now(), data });
+          } catch {
+            return;
+          }
+        }
         if (!this.safeSend(ws, msg)) dead.push(id);
       }
     }
@@ -172,13 +183,26 @@ export class WsHandler {
     const dead: string[] = [];
 
     for (const [id, ws] of this.clients) {
+      if (this.requireAuth && !ws.data.authenticated) continue;
       if (ws.data.queueFilter && ws.data.queueFilter !== event.queue) continue;
 
       if (ws.data.subscriptions === null) {
-        legacyMsg ??= JSON.stringify(event);
+        if (legacyMsg === null) {
+          try {
+            legacyMsg = JSON.stringify(event);
+          } catch {
+            return;
+          }
+        }
         if (!this.safeSend(ws, legacyMsg)) dead.push(id);
       } else if (matchesWsSubscription(dashEvent, ws.data.subscriptions)) {
-        newMsg ??= JSON.stringify({ event: dashEvent, ts: event.timestamp, data: eventData });
+        if (newMsg === null) {
+          try {
+            newMsg = JSON.stringify({ event: dashEvent, ts: event.timestamp, data: eventData });
+          } catch {
+            return;
+          }
+        }
         if (!this.safeSend(ws, newMsg)) dead.push(id);
       }
     }
@@ -215,31 +239,43 @@ export class WsHandler {
     message: string | Buffer,
     ctx: HandlerContext
   ): Promise<void> {
+    if (!getRateLimiter().isAllowed(ws.data.id)) {
+      ctx.queueManager.emitDashboardEvent('ratelimit:hit', { clientId: ws.data.id });
+      this.sendReply(ws, errorResponse('Rate limit exceeded'));
+      return;
+    }
     const text = typeof message === 'string' ? message : textDecoder.decode(message);
 
-    // Check for WS-only commands before typed parsing
+    let raw: unknown;
     try {
-      const raw = JSON.parse(text) as Record<string, unknown>;
-      if (raw && typeof raw === 'object' && raw['cmd'] === 'Subscribe') {
-        handleWsSubscribe(ws, raw);
-        return;
-      }
-      if (raw && typeof raw === 'object' && raw['cmd'] === 'Unsubscribe') {
-        handleWsUnsubscribe(ws, raw);
-        return;
-      }
+      raw = JSON.parse(text);
     } catch {
       this.sendReply(ws, errorResponse('Invalid JSON'));
       return;
     }
-
-    const cmd = parseCommand(text);
-    if (!cmd) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
       this.sendReply(ws, errorResponse('Invalid command'));
       return;
     }
-
-    const reqId = typeof cmd.reqId === 'string' ? cmd.reqId : undefined;
+    const parsed = raw as Record<string, unknown>;
+    const rawReqId = parsed['reqId'];
+    const reqId =
+      typeof rawReqId === 'string' && rawReqId.length <= MAX_REQ_ID_LENGTH ? rawReqId : undefined;
+    if (parsed['cmd'] === 'Subscribe' || parsed['cmd'] === 'Unsubscribe') {
+      if (ctx.authTokens.size > 0 && !ws.data.authenticated) {
+        this.sendReply(ws, errorResponse('Not authenticated', reqId));
+        return;
+      }
+      const subCmd = { events: parsed['events'] as string[] | undefined, reqId };
+      if (parsed['cmd'] === 'Subscribe') handleWsSubscribe(ws, subCmd);
+      else handleWsUnsubscribe(ws, subCmd);
+      return;
+    }
+    if (typeof parsed['cmd'] !== 'string' || parsed['cmd'].length === 0) {
+      this.sendReply(ws, errorResponse('Invalid command', reqId));
+      return;
+    }
+    const cmd = parsed as unknown as Parameters<typeof handleCommand>[0];
     try {
       const response = await handleCommand(cmd, ctx);
       if (cmd.cmd === 'Auth' && response.ok) ws.data.authenticated = true;

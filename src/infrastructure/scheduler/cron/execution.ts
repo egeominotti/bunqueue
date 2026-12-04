@@ -121,11 +121,15 @@ export class CronExecution extends CronRuntime {
           name: cron.name,
           error: String(error),
         });
-        this.dashboardEmit?.('cron:missed', {
-          name: cron.name,
-          queue: cron.queue,
-          error: String(error),
-        });
+        try {
+          this.dashboardEmit?.('cron:missed', {
+            name: cron.name,
+            queue: cron.queue,
+            error: String(error),
+          });
+        } catch {
+          // Never allow dashboard serialization errors to abort the cron tick loop.
+        }
         if (Number.isFinite(cron.nextRun) && cron.nextRun > 0) toReinsert.push(entry);
       }
     }

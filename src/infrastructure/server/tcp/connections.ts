@@ -6,12 +6,16 @@ import { tcpLog } from '../../../shared/logger';
 import { encodeMessagePack } from '../../../shared/msgpack';
 import { Semaphore } from '../../../shared/semaphore';
 import { safeTimeout } from '../../../shared/timers';
-import { FrameParser, createConnectionState } from '../protocol';
+import { FrameParser, MAX_FRAME_SIZE, createConnectionState } from '../protocol';
 import { getRateLimiter } from '../rateLimiter';
 import { SocketWriteQueue } from '../socketWriteQueue';
 import type { TcpConnectionData } from '../types/tcpServer';
 import { releaseClientJobsWithRetry } from './clientRelease';
-import { MAX_CONCURRENT_PER_CONNECTION } from './constants';
+import {
+  MAX_CONCURRENT_PER_CONNECTION,
+  MAX_QUEUED_PER_CONNECTION,
+  PRE_AUTH_MAX_FRAME_SIZE,
+} from './constants';
 import {
   acceptsEventType,
   type EncodedEvents,
@@ -46,7 +50,9 @@ export class TcpConnectionRegistry {
     socket.data = {
       state: createConnectionState(clientId),
       abortController,
-      frameParser: new FrameParser(),
+      frameParser: new FrameParser(
+        this.authTokens.size > 0 ? PRE_AUTH_MAX_FRAME_SIZE : MAX_FRAME_SIZE
+      ),
       ctx: {
         queueManager: this.queueManager,
         authTokens: this.authTokens,
@@ -60,7 +66,7 @@ export class TcpConnectionRegistry {
         // `close()` aborts it, including when `stop()` terminates the connection.
         connectionSignal: abortController.signal,
       },
-      semaphore: new Semaphore(MAX_CONCURRENT_PER_CONNECTION),
+      semaphore: new Semaphore(MAX_CONCURRENT_PER_CONNECTION, MAX_QUEUED_PER_CONNECTION),
       writeQueue: new SocketWriteQueue(this.maxWriteQueueBytes),
       stallTimer: null,
       eventQueue: null,
@@ -90,8 +96,16 @@ export class TcpConnectionRegistry {
         idleTimeoutMs: this.idleTimeoutMs,
       });
       socket.data.writeQueue.clear();
-      socket.terminate();
+      this.safeTerminate(socket);
     }, this.idleTimeoutMs);
+  }
+
+  private safeTerminate(socket: Socket<TcpConnectionData>): void {
+    try {
+      socket.terminate();
+    } catch {
+      // Socket may already be closed.
+    }
   }
 
   dropForWriteOverflow(socket: Socket<TcpConnectionData>): boolean {
@@ -125,7 +139,11 @@ export class TcpConnectionRegistry {
     this.connections.delete(clientId);
     this.releaseEventBridgeIfIdle();
     getRateLimiter().removeClient(clientId);
-    this.queueManager.unregisterWorkersByClientId(clientId);
+    try {
+      this.queueManager.unregisterWorkersByClientId(clientId);
+    } catch (error) {
+      tcpLog.error('Failed to unregister workers on TCP close', { clientId, error: String(error) });
+    }
     this.queueManager.emitDashboardEvent('client:disconnected', {
       clientId,
       transport: 'tcp',
@@ -148,11 +166,12 @@ export class TcpConnectionRegistry {
   broadcast(message: unknown): void {
     const frame = FrameParser.frame(encodeMessagePack(message));
     for (const socket of this.connections.values()) {
+      if (this.authTokens.size > 0 && !socket.data.ctx.authenticated) continue;
       socket.data.writeQueue.write(socket, frame);
       if (socket.data.writeQueue.isOverBudget) {
         this.clearStallTimer(socket);
         socket.data.writeQueue.clear();
-        socket.terminate();
+        this.safeTerminate(socket);
       }
     }
   }
@@ -274,7 +293,7 @@ export class TcpConnectionRegistry {
       this.clearStallTimer(socket);
       socket.data.eventQueue = null;
       socket.data.writeQueue.clear();
-      socket.terminate();
+      this.safeTerminate(socket);
     }
     this.connections.clear();
   }

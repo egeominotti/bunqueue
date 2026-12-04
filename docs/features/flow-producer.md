@@ -217,9 +217,11 @@ dependency-completion, parent, and admission-key domains in canonical order;
 retires conflicting completion generations; validates every referenced
 dependency; and commits jobs, edges, queue registration, and durable events
 together. Workers claim only committed rows with `SKIP LOCKED`. After commit,
-the accepting broker refreshes every affected queue projection before returning
-the authoritative job snapshots. The base shard locks and SQLite write buffer
-are not used.
+the accepting broker refreshes only the affected job IDs per touched queue (plus
+any external `parentId`s) via `refreshJobs()` instead of reloading full queue
+projections, avoiding O(N²) read-model scans on large queues
+(`test/repro-postgres-pushflow-no-full-queue-reload.test.ts`). The base shard
+locks and SQLite write buffer are not used.
 
 ### 4. Legacy `UpdateParent`
 

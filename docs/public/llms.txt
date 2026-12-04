@@ -135,6 +135,7 @@ How to read these docs:
 ## Optional
 
 - [Blog Index](https://bunqueue.dev/blog/): Engineering articles and per-version release notes
+- [Blog: Verifying Active-Active HA on Kubernetes](https://bunqueue.dev/blog/kubernetes-active-active-ha-verification/): Four-layer HA verification across TLA+/TLC (193.69M states), live PostgreSQL 19.0 trace validation, 10,000-seed DST, and 3-AZ Proxmox Jepsen linearizability (Porcupine) with 10/10 enterprise chaos suites
 - [Blog: bunqueue v2.9.24](https://bunqueue.dev/blog/bunqueue-v2-9-24/): `bunqueue top` with `[7] Workflows`, verified installers, `doctor --deep`, PostgreSQL 16-19 multi-pod workflows, and Bun 1.4.5
 - [Blog: Introducing bunqueue top](https://bunqueue.dev/blog/bunqueue-top/): Zero-dependency k9s/btop-style live terminal dashboard, Braille charts, deterministic DLQ clustering, and interactive browser simulator
 - [Blog: Hardening bunqueue (45 Stability Bugs)](https://bunqueue.dev/blog/stability-hardening-45-bugs/): Four-wave root-cause audit across transport, core queue, SQLite, PostgreSQL, workers, and workflows

@@ -209,11 +209,18 @@ failed subsystem appear healthy. Periodic sweeps (`dlq`, `event-retention`,
 `completion-retention`, `group-state-retention`), expired-lease `recovery`, and
 periodic `flow-failure-recovery` ticks (`flowFailureMaintenance.ts`) run through
 `PostgresPostCommitMaintenance` (`runtimeMaintenance.ts`), transient non-fenced
-`heartbeat` errors schedule a `postgresRetryDelayMs` retry, and PostgreSQL pool
-`connectionTimeout` is bounded to `5` seconds (`connection.ts`), so `/ready`
-clears within seconds after a brief PostgreSQL restart (staying inside standard
+`heartbeat` errors schedule a `postgresRetryDelayMs` retry, PostgreSQL pool
+`connectionTimeout` is bounded to `5` seconds (`connection.ts`), and
+`PostgresStorageHealthTracker` (`storageHealth.ts`) tracks active
+`event-stream` and `maintenance:heartbeat` in-flight queries against a bounded
+stall threshold (`postgresHealthStallMs`, `5 s` at defaults, floored at `1 s`
+and bounded by `leaseDurationMs` and `statementTimeoutMs`), so `/ready` flips
+to `503` within seconds during a silent TCP packet-drop partition
+(`iptables -j DROP`, where already-open sockets otherwise block on Linux
+`tcp_retries2` without rejecting) and clears back to `200 OK` automatically
+after partition heal or a brief PostgreSQL restart (staying inside standard
 Kubernetes readiness probe windows) instead of waiting for the next 15-second or
-60-second sweep tick; `PostgresBrokerSessionFencedError` still stops maintenance
+60-second sweep tick (`test/repro-postgres-partition-readiness.test.ts`); `PostgresBrokerSessionFencedError` still stops maintenance
 immediately. Schema creation is serialized with the
 transaction-scoped 64-bit advisory identity `bunqueue:schema`. Because that
 advisory lock is cluster-wide across namespaces and concurrent broker startups,
@@ -1304,8 +1311,16 @@ retain their existing host-clock behavior.
   session UUID. A second live process with the same ID fails startup. After the
   heartbeat is stale, takeover atomically installs a new session; the old
   process can no longer claim, renew, register workers, resurrect its heartbeat,
-  delete the successor row, or release successor leases. Session locks serialize
-  an in-flight old operation before takeover. Under a namespace advisory lock,
+  delete the successor row, or release successor leases. `lockPostgresBrokerSession()`
+  locks the broker row with `FOR KEY SHARE` so concurrent `heartbeatPostgresBroker()`
+  updates (`UPDATE ... SET heartbeat_at = ...`, `FOR NO KEY UPDATE`) never block or
+  hit `55P03` lock timeouts behind active claim, renewal, or worker transactions.
+  Revocation still serializes against every in-flight operation: `unregisterPostgresBroker()`
+  and `purgeStalePostgresBrokers()` execute `DELETE` (`FOR UPDATE`), and
+  `registerPostgresBroker()` locks the `(namespace, broker_id)` row `FOR UPDATE`
+  before its stale-takeover upsert so takeover waits for in-flight old operations
+  and then fences the old session (`test/repro-postgres-broker-heartbeat-lock-convoy.test.ts`).
+  Under a namespace advisory lock,
   startup cron reconciliation deterministically elects the oldest live
   `(started_at, broker_id, session_id)` session. Simultaneous broker startup
   therefore cannot make every process skip missed-schedule reconciliation.

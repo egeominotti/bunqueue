@@ -8,8 +8,6 @@ import type { HandlerContext } from './types';
 import { jsonResponse, parseJsonBody } from './httpEndpoints';
 import type { CronJobOptions } from '../../domain/types/cron';
 
-type Body = Record<string, unknown>;
-
 // Pre-compiled regex patterns for URL matching
 const RE_CRON_BY_NAME = /^\/crons\/([^/]+)$/;
 const RE_WEBHOOK_BY_ID = /^\/webhooks\/([^/]+)$/;
@@ -35,12 +33,8 @@ export async function routeResourceRoutes(
 
   // POST /crons - add cron
   if (path === '/crons' && method === 'POST') {
-    let body: Body;
-    try {
-      body = (await req.json()) as Body;
-    } catch {
-      return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400, cors);
-    }
+    const body = await parseJsonBody(req, cors, false);
+    if (body instanceof Response) return body;
     const r = await handleCommand(
       {
         cmd: 'Cron',
@@ -91,12 +85,8 @@ export async function routeResourceRoutes(
 
   // POST /webhooks
   if (path === '/webhooks' && method === 'POST') {
-    let body: Body;
-    try {
-      body = (await req.json()) as Body;
-    } catch {
-      return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400, cors);
-    }
+    const body = await parseJsonBody(req, cors, false);
+    if (body instanceof Response) return body;
     const r = await handleCommand(
       {
         cmd: 'AddWebhook',
@@ -149,12 +139,8 @@ export async function routeResourceRoutes(
 
   // POST /workers
   if (path === '/workers' && method === 'POST') {
-    let body: Body;
-    try {
-      body = (await req.json()) as Body;
-    } catch {
-      return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400, cors);
-    }
+    const body = await parseJsonBody(req, cors, false);
+    if (body instanceof Response) return body;
     const r = await handleCommand(
       {
         cmd: 'RegisterWorker',
@@ -187,12 +173,8 @@ export async function routeResourceRoutes(
   // POST /workers/:id/heartbeat
   const workerHeartbeatMatch = path.match(RE_WORKER_HEARTBEAT);
   if (workerHeartbeatMatch && method === 'POST') {
-    let body: Body = {};
-    try {
-      body = (await req.json()) as Body;
-    } catch {
-      // Body is optional for heartbeat
-    }
+    const body = await parseJsonBody(req, cors, true);
+    if (body instanceof Response) return body;
     const r = await handleCommand(
       {
         cmd: 'Heartbeat',
@@ -203,7 +185,7 @@ export async function routeResourceRoutes(
       },
       ctx
     );
-    return jsonResponse(r, 200, cors);
+    return jsonResponse(r, r.ok ? 200 : 400, cors);
   }
 
   // ── Monitoring ────────────────────────────────────────────

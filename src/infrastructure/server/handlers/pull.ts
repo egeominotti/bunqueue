@@ -69,6 +69,10 @@ export async function handlePull(
       ctx.signal,
       cmd.group
     );
+    if (job && ctx.connectionSignal?.aborted) {
+      await ctx.queueManager.moveActiveToWait(job.id, token ?? undefined).catch(() => undefined);
+      return resp.pulledJob(null, null, reqId);
+    }
     if (job && ctx.clientId) {
       ctx.queueManager.registerClientJob(ctx.clientId, job.id);
     }
@@ -78,6 +82,10 @@ export async function handlePull(
 
   // Standard pull (no lock, but still track for client release unless detached)
   const job = await ctx.queueManager.pull(cmd.queue, cmd.timeout, ctx.signal, cmd.group);
+  if (job && ctx.connectionSignal?.aborted && !cmd.detach) {
+    await ctx.queueManager.moveActiveToWait(job.id).catch(() => undefined);
+    return resp.nullableJob(null, reqId);
+  }
   if (job && ctx.clientId && !cmd.detach) {
     ctx.queueManager.registerClientJob(ctx.clientId, job.id);
   }
@@ -113,6 +121,12 @@ export async function handlePullBatch(
       ctx.signal,
       cmd.group
     );
+    if (jobs.length > 0 && ctx.connectionSignal?.aborted) {
+      await Promise.allSettled(
+        jobs.map((job, idx) => ctx.queueManager.moveActiveToWait(job.id, tokens[idx] ?? undefined))
+      );
+      return resp.pulledJobs([], [], reqId);
+    }
     if (ctx.clientId) {
       for (const job of jobs) {
         ctx.queueManager.registerClientJob(ctx.clientId, job.id);
@@ -131,6 +145,10 @@ export async function handlePullBatch(
     ctx.signal,
     cmd.group
   );
+  if (jobs.length > 0 && ctx.connectionSignal?.aborted) {
+    await Promise.allSettled(jobs.map((job) => ctx.queueManager.moveActiveToWait(job.id)));
+    return resp.jobs([], reqId);
+  }
   if (ctx.clientId) {
     for (const job of jobs) {
       ctx.queueManager.registerClientJob(ctx.clientId, job.id);

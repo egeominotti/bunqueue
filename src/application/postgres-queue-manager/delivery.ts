@@ -78,11 +78,21 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
     return await this.runPostgresOperation(async () => {
       await this.postgresReady;
       const jobs = await this.postgresStore.insertFlow(batch);
-      await Promise.all(
-        new Set(jobs.map((job) => job.queue))
-          .values()
-          .map((queue) => this.refreshQueueAfterCommit(queue))
-      );
+      const idsByQueue = new Map<string, JobId[]>();
+      const externalParentIds: JobId[] = [];
+      const insertedIds = new Set(jobs.map((job) => job.id));
+      for (const job of jobs) {
+        const list = idsByQueue.get(job.queue);
+        if (list) list.push(job.id);
+        else idsByQueue.set(job.queue, [job.id]);
+        if (job.parentId && !insertedIds.has(job.parentId)) {
+          externalParentIds.push(job.parentId);
+        }
+      }
+      await Promise.all([
+        ...[...idsByQueue].map(([queue, ids]) => this.refreshJobs(ids, queue)),
+        ...(externalParentIds.length > 0 ? [this.refreshJobs(externalParentIds)] : []),
+      ]);
       return { jobs };
     });
   }

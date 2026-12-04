@@ -91,7 +91,7 @@ describe('Wave 1 stability: TCP, WS, SSE and queue-name validation', () => {
     process.on('unhandledRejection', onRejection);
 
     try {
-      const moreTypesPackr = new Packr({ moreTypes: true });
+      const moreTypesPackr = new Packr({ moreTypes: true, useRecords: false });
       const badPayload = moreTypesPackr.pack({ cmd: 'Stats', reqId: 1n << 100n });
       const response = await sendRawTcpFrame(server.server.port, FrameParser.frame(badPayload));
 

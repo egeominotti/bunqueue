@@ -15,16 +15,23 @@ export {
 } from './httpDashboardEndpoints';
 export { jsonResponse } from './httpResponse';
 
-/** Parse JSON body from request. Returns parsed object or 400 Response on invalid JSON.
- *  Empty/missing body returns {} for backward compatibility with optional-body routes. */
+/** Parse JSON object body from request. Returns parsed object or 400 Response on invalid JSON.
+ *  When `allowEmpty` is true (default), empty/missing bodies return `{}`. */
 export async function parseJsonBody(
   req: Request,
-  cors: Set<string>
+  cors: Set<string>,
+  allowEmpty = true
 ): Promise<Record<string, unknown> | Response> {
   try {
     const text = await req.text();
-    if (!text || text.trim() === '') return {};
-    return JSON.parse(text) as Record<string, unknown>;
+    if (!text || text.trim() === '') {
+      return allowEmpty ? {} : jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400, cors);
+    }
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return jsonResponse({ ok: false, error: 'Invalid JSON body (expected object)' }, 400, cors);
+    }
+    return parsed as Record<string, unknown>;
   } catch {
     return jsonResponse({ ok: false, error: 'Invalid JSON body' }, 400, cors);
   }

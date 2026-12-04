@@ -45,7 +45,7 @@ Exported symbols:
 - `createHttpServer(queueManager: QueueManager, config: HttpServerConfig)` (`http.ts:47`): returns `{ server, wsClients, sseClients, getWsClientCount(), getSseClientCount(), beginDrain(), stop(), prepareTlsReload(material) }`; `server` is a getter for the `Bun.serve` instance accepting connections now (a TLS reload replaces it). `beginDrain()` (server shutdown, before the active-job drain) aborts the server's drain signal, which every HTTP request and WebSocket message context carries, so `PULL`/`PULLB` (including a parked long poll) claim no job, and stops the Bun server from accepting connections; open WebSockets and in-flight requests keep being served, so a WebSocket worker can still ACK/FAIL/heartbeat. A drained pull with `timeout > 0` holds its empty answer until its timeout, until the HTTP client disconnects (`req.signal`) or the WebSocket closes (`ws.data.closed`), or until `stop()`; with `timeout` 0 it answers at once (see [TCP Server & Handlers](./tcp-server-handlers.md)). `stop()` aborts the stop signal (ending every held pull), unsubscribes from the event bus, stops WS broadcasts, closes all SSE streams, and stops the Bun server.
 - `interface HttpServerConfig` (`http.ts`): `port?`, `hostname?`,
   `socketPath?`, `authTokens?: string[]`, `corsOrigins?: string[]`,
-  `requireAuthForMetrics?: boolean`,
+  `requireAuthForMetrics?: boolean`, `trustProxy?: boolean`,
   `getTcpConnectionCount?: () => number`, `tls?: TlsServerOptions`.
 - `type HttpServer = ReturnType<typeof createHttpServer>`.
 - `httpEndpoints.ts` owns health, readiness, stats and debug endpoints;
@@ -176,19 +176,20 @@ See [data-model](../data-model.md) for full definitions. Key shapes here:
 
 ## Business Logic / Control Flow
 
-`fetch(req, server)` request pipeline (`http.ts:89-218`), short-circuiting in this order:
+`fetch(req, server)` request pipeline (`http.ts`), short-circuiting in this order:
 
-1. `OPTIONS` → `corsResponse` preflight (`http.ts:94-96`).
-2. Unauthenticated liveness: `/health`, `/healthz`, `/live`, `/ready` (`http.ts:99-114`). These skip both auth and rate limiting.
-3. Debug endpoints `POST /gc`, `GET /heapstats` → `checkAuth` then run (`http.ts:117-126`).
-4. Rate limiting: `clientIp` from `x-forwarded-for[0]` / `x-real-ip` / `'unknown'`; if `getRateLimiter().isAllowed(ip)` is false → emit `ratelimit:hit`, return `429` (`http.ts:129-136`).
-5. `/ws*` → auth, `wsHandler.canAccept()` (else `503`), then `server.upgrade(req, { data: { id: uuid(), authenticated: true, queueFilter, subscriptions: null, closed, connectionSignal } })` (`http.ts:139-159`).
-6. `/events*` → auth, build SSE response via `sseHandler.createResponse(queueFilter, corsOrigin, lastEventId)` (`http.ts:162-170`).
-7. `/prometheus` → conditional auth, return `text/plain; version=0.0.4` (`http.ts:173-191`).
-8. General `checkAuth` for everything else; failure emits `auth:failed` (`http.ts:194-200`).
-9. `routeHttpRequest` (`httpRouter.ts:23-70`): stats/metrics/dashboard, then cascade through `routeJobRoutes` → `routeQueueRoutes` → `routeQueueConfigRoutes` → `routeResourceRoutes`, each returning a `Response` or `null` (no match). Fallthrough → `404`. Any thrown error → `500` JSON.
+1. `OPTIONS` → `corsResponse` preflight.
+2. Unauthenticated liveness: `/health`, `/healthz`, `/live`, `/ready`. These skip both auth and rate limiting.
+3. Rate limiting: `resolveClientIp(req, server, trustProxy)` derives the key from `server.requestIP(req)` by default (proxy headers `X-Forwarded-For`/`X-Real-IP` honored only when `trustProxy: true` or `TRUST_PROXY=true`, truncated to 128 chars); if `getRateLimiter().isAllowed(ip)` is false → emit `ratelimit:hit`, return `429` with CORS.
+4. Debug endpoints `POST /gc`, `GET /heapstats` → rate-limited, then `checkAuth` (emitting `auth:failed` on 401), then run.
+5. `/ws*` → auth, `wsHandler.canAccept()` (else `503`), then `server.upgrade(...)`. `WsHandler` receives `requireAuth = authTokens.size > 0` so unauthenticated sockets cannot subscribe or receive broadcasts, and enforces per-socket rate limiting, 256-char `reqId` cap, and safe JSON serialization.
+6. `/events*` → auth, build SSE response via `sseHandler.createResponse(queueFilter, corsOrigin, lastEventId)`.
+7. `/prometheus` → conditional auth, return `text/plain; version=0.0.4`.
+8. General `checkAuth` for everything else; failure emits `auth:failed`.
+9. `routeHttpRequest`: stats/metrics/dashboard, then cascade through `routeJobRoutes` → `routeQueueRoutes` → `routeQueueConfigRoutes` → `routeResourceRoutes`, each returning a `Response` or `null` (no match). Fallthrough → `404`. Malformed percent-encoding (`URIError` from `decodeURIComponent`) returns `400 { ok: false, error: 'Malformed URL encoding' }` with CORS; any other thrown error returns `500` JSON with sanitized error text.
+10. HTTP request bodies are capped at `MAX_HTTP_BODY_BYTES = 16 MiB` in `createHttpListener` (`httpListener.ts`). Both HTTP and WS `HandlerContext.signal` combine `drainController.signal` with `connectionSignal` (`req.signal` / `ws.data.connectionSignal`), so client disconnect immediately aborts parked `PULL`/`PULLB` long-polls and releases any raced job.
 
-Each REST handler reads the body (`req.json()` or `parseJsonBody`, which tolerates empty body as `{}` and returns a `400` on malformed JSON, `httpEndpoints.ts:20-31`), builds the matching `Command`, awaits `handleCommand`, and maps the result to a status: typically `r.ok ? 200 : 400` (or `404` for read/lookup commands, plain `200` for list/idempotent commands).
+Every JSON POST/PUT route parses its body through `parseJsonBody(req, cors, allowEmpty)` (`httpEndpoints.ts`), which rejects non-object JSON payloads (`null`, primitives, arrays) with `400` and preserves empty-body `{}` only on optional-body routes (`allowEmpty = true`). `POST /workers/:id/heartbeat` returns `400` when command validation rejects invalid fields.
 
 Auth (`checkAuth`, `httpAuth.ts`): no-op when `authTokens` is empty; otherwise extracts the `Authorization: Bearer <token>` header (a missing header reads as `''`) and compares against every configured token with `constantTimeEqual` (timing-safe). `validateAuthToken` (`httpAuth.ts`) never accepts a blank presented token and skips a blank configured one (`isBlankToken`, `src/config/auth.ts`), so an empty token cannot authenticate an anonymous request even if one reached the set. The `Auth` command used by TCP and WebSocket clients (`handleAuth`, `handler.ts`) applies the same rule to its `token`, which must also be a string.
 
