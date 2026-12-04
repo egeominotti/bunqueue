@@ -21,9 +21,10 @@ export const postgresTestPatterns = [
 
 /**
  * Files that must run sequentially: shared-table trigger DDL, `CREATE DATABASE`
- * (`template1` lock contention), explicit `LOCK TABLE` + readiness latency checks,
- * planner `ANALYZE`/`EXPLAIN` assertions on shared tables, database-wide
- * `pg_stat_database` assertions, or 50+-connection clusters.
+ * (`template1` lock contention), explicit `LOCK TABLE` or global `bunqueue:schema`
+ * advisory lock holds, readiness latency checks, planner `ANALYZE`/`EXPLAIN`
+ * assertions on shared tables, database-wide `pg_stat_database` assertions, or
+ * 50+-connection clusters.
  */
 export const POSTGRES_SERIAL_FILES = [
   'test/postgres-batch-performance.test.ts',
@@ -41,6 +42,7 @@ export const POSTGRES_SERIAL_FILES = [
   'test/postgres-workflow-production-wave1.test.ts',
   'test/repro-postgres-issue-199-journal-cursor-index.test.ts',
   'test/repro-postgres-k8s-query-plans.test.ts',
+  'test/repro-postgres-schema-init-lock-timeout.test.ts',
 ] as const;
 
 /**

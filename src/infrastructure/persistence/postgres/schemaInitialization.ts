@@ -263,10 +263,27 @@ async function hasCurrentSchema(tx: TransactionSQL): Promise<boolean> {
   );
 }
 
+const SCHEMA_INIT_LOCK_TIMEOUT_FLOOR_MS = 5_000;
+
+export function schemaInitLockTimeoutMs(ctx: PostgresContext): number | null {
+  const { lockTimeoutMs, statementTimeoutMs } = ctx.config;
+  if (!Number.isFinite(lockTimeoutMs) || lockTimeoutMs <= 0) return null;
+  const statementCapMs =
+    Number.isFinite(statementTimeoutMs) && statementTimeoutMs >= 1
+      ? Math.floor(statementTimeoutMs)
+      : SCHEMA_INIT_LOCK_TIMEOUT_FLOOR_MS;
+  const floorMs = Math.min(statementCapMs, SCHEMA_INIT_LOCK_TIMEOUT_FLOOR_MS);
+  return floorMs > lockTimeoutMs ? floorMs : null;
+}
+
 /** Initialize or migrate the shared schema without locking live tables when current. */
 export async function initializePostgresSchema(ctx: PostgresContext): Promise<void> {
   const lockName = postgresAdvisoryLockName('schema');
+  const lockTimeoutMs = schemaInitLockTimeoutMs(ctx);
   await ctx.sql.begin(async (tx) => {
+    if (lockTimeoutMs !== null) {
+      await tx`SELECT set_config('lock_timeout', ${`${lockTimeoutMs}ms`}, true)`;
+    }
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${lockName}, 0))`;
     if (await hasCurrentSchema(tx)) return;
 
