@@ -482,10 +482,48 @@ describe('PostgreSQL own post-commit refreshes versus their own reloads (#158)',
           expect(broker.getJobs(queue).filter((candidate) => candidate.id !== job.id)).toHaveLength(
             1
           );
-          expect(loads).toBe(1);
+          // Batched repeat completion refreshes only the successor job ID, never the full queue.
+          expect(loads).toBe(0);
         } finally {
           later.resolve(undefined);
           store.completeMany = completeMany;
+          store.loadQueueReadModel = loadQueue;
+          restoreInstalls();
+        }
+      });
+    }
+  );
+
+  test.skipIf(!postgresUrl)(
+    'an own per-job repair reload does not discard a concurrent post-commit queue refresh',
+    async () => {
+      await withBroker('own-reload-vs-queue-refresh', async (broker, queue) => {
+        const job = await broker.push(queue, { data: { role: 'repair' } });
+        const claimed = await broker.pullWithLock(queue, 'repair-worker');
+        expect(claimed.job?.id).toBe(job.id);
+        await pauseCaughtUp(broker);
+        const store = postgresManagerStore(broker);
+        const loadQueue = store.loadQueueReadModel;
+        const installed = deferred<undefined>();
+        const later = deferred<undefined>();
+        let loads = 0;
+        const restoreInstalls = observeInstalls(broker, (id) => {
+          if (id === job.id) installed.resolve(undefined);
+        });
+        store.loadQueueReadModel = async (...args) => {
+          const model = await loadQueue(...args);
+          if (args[0] !== queue) return model;
+          if (++loads === 1) await Promise.race([installed.promise, Bun.sleep(2_000)]);
+          else await later.promise;
+          return model;
+        };
+        try {
+          await broker.ack(job.id, { ok: true }, claimed.token!);
+          internals(broker).scheduleQueueRefresh(queue);
+          await internals(broker).queueRefreshes.settled();
+          expect(loads).toBe(1);
+        } finally {
+          later.resolve(undefined);
           store.loadQueueReadModel = loadQueue;
           restoreInstalls();
         }

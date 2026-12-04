@@ -1,10 +1,18 @@
 import type { TransactionSQL } from 'bun';
-import { createJob, generateJobId, MAX_TIMELINE_ENTRIES } from '../../../domain/types/job';
+import {
+  createJob,
+  generateJobId,
+  MAX_TIMELINE_ENTRIES,
+  type JobId,
+} from '../../../domain/types/job';
 import { buildRepeatSuccessor } from '../../../application/repeatJobs';
 import { decodePostgresJob, encodePostgresValue, postgresByteaBase64 } from './codec';
 import { databaseNow, type PostgresContext } from './context';
 import { admitPostgresJob } from './admission';
-import { recordPostgresCompletionEvents } from './completionEvents';
+import {
+  recordPostgresCompletionEvents,
+  recordPostgresCompletionMetrics,
+} from './completionEvents';
 import { planPostgresDependencyCompletion } from './dependencyPromotion';
 import type {
   PostgresBatchCompletionResult,
@@ -182,7 +190,8 @@ async function createRepeatSuccessors(
   ctx: PostgresContext,
   applied: readonly AppliedCompletion[],
   now: number
-): Promise<void> {
+): Promise<Map<JobId, JobId>> {
+  const successors = new Map<JobId, JobId>();
   for (const { job } of applied) {
     const shouldRepeat =
       job.repeat !== null &&
@@ -199,7 +208,9 @@ async function createRepeatSuccessors(
       VALUES (${ctx.config.namespace}, ${String(job.id)}, ${String(admitted.job.id)})
       ON CONFLICT (namespace, original_id) DO UPDATE SET successor_id = excluded.successor_id
     `;
+    successors.set(job.id, admitted.job.id);
   }
+  return successors;
 }
 
 /** Complete a unique ACK batch atomically with set-based persistence. */
@@ -238,14 +249,19 @@ export async function completePostgresJobs(
     await storeResults(tx, ctx, applied, now);
     await updateRetainedJobs(tx, ctx, applied, now);
     await deleteRemovedJobs(tx, ctx, applied);
-    await recordPostgresCompletionEvents(
-      tx,
-      ctx,
-      applied.map(({ job, input, removed }) => ({ job, result: input.result, removed })),
-      now
-    );
+    const eventInputs = applied.map(({ job, input, removed }) => ({
+      job,
+      result: input.result,
+      removed,
+    }));
+    await recordPostgresCompletionEvents(tx, ctx, eventInputs, now, true);
     await dependencyCompletion.promote(now);
-    await createRepeatSuccessors(tx, ctx, applied, now);
-    return results;
+    const successors = await createRepeatSuccessors(tx, ctx, applied, now);
+    await recordPostgresCompletionMetrics(tx, ctx, eventInputs, now);
+    if (successors.size === 0) return results;
+    return results.map((result) => {
+      const repeatSuccessorId = result.job ? successors.get(result.job.id) : undefined;
+      return repeatSuccessorId ? { ...result, repeatSuccessorId } : result;
+    });
   });
 }

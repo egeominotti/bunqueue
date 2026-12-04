@@ -9,7 +9,7 @@
 import type { SQL } from 'bun';
 import { clampTimerDelay } from '../../shared/timers';
 import { clock, type TimerHandle } from './clock';
-import { readLeaseUntil, renewLeaseToken } from './postgresLeaseSql';
+import { readLeaseActive, renewLeaseToken } from './postgresLeaseSql';
 
 export interface RemoteLeaseWaitDeps {
   sql: SQL;
@@ -28,9 +28,9 @@ export async function waitForRemoteLeaseClear(
   const basePollMs = Math.min(100, Math.max(25, Math.floor(deps.leaseDurationMs / 10)));
   let errorBackoffMs = basePollMs;
   while (!deps.isClosed()) {
-    let state: { exists: boolean; until: number | null };
+    let state: { exists: boolean; active: boolean };
     try {
-      state = await readLeaseUntil(deps.sql, deps.namespace, executionId);
+      state = await readLeaseActive(deps.sql, deps.namespace, executionId);
       errorBackoffMs = basePollMs;
     } catch {
       if (deps.isClosed()) return;
@@ -38,7 +38,7 @@ export async function waitForRemoteLeaseClear(
       errorBackoffMs = Math.min(1_000, errorBackoffMs * 2);
       continue;
     }
-    if (!state.exists || state.until === null || state.until <= clock().now()) return;
+    if (!state.exists || !state.active) return;
     await sleepInterruptible(deps, basePollMs);
   }
 }
@@ -127,18 +127,18 @@ export function startLeaseRenewalWithWatchdog(deps: LeaseRenewalDeps): () => voi
     deps.timers.add(handle);
   };
 
-  const scheduleRenewal = (): void => {
+  const scheduleRenewal = (delayMs = intervalMs): void => {
     if (stopped || deps.isClosed() || deps.isReleased()) return;
     const handle = clock().setTimeout(() => {
       deps.timers.delete(handle);
       if (renewTimer === handle) renewTimer = null;
       if (stopped || deps.isClosed() || deps.isReleased()) return;
-      const nextUntil = clock().now() + deps.leaseDurationMs;
-      renewLeaseToken(deps.sql, deps.namespace, deps.executionId, deps.token, nextUntil)
+      const localBefore = clock().now();
+      renewLeaseToken(deps.sql, deps.namespace, deps.executionId, deps.token, deps.leaseDurationMs)
         .then((renewed) => {
           if (stopped || deps.isClosed() || deps.isReleased()) return;
           if (renewed) {
-            leaseExpiresAt = nextUntil;
+            leaseExpiresAt = localBefore + deps.leaseDurationMs;
             armExpiryWatchdog();
             scheduleRenewal();
           } else {
@@ -147,13 +147,18 @@ export function startLeaseRenewalWithWatchdog(deps: LeaseRenewalDeps): () => voi
         })
         .catch(() => {
           if (stopped || deps.isClosed() || deps.isReleased()) return;
-          if (clock().now() >= leaseExpiresAt) {
+          const remaining = leaseExpiresAt - clock().now();
+          if (remaining <= 0) {
             triggerLeaseLost();
           } else {
-            scheduleRenewal();
+            const retryDelay = Math.max(
+              50,
+              Math.min(intervalMs, Math.min(500, Math.floor(remaining / 3)))
+            );
+            scheduleRenewal(retryDelay);
           }
         });
-    }, intervalMs);
+    }, delayMs);
     handle.unref?.();
     renewTimer = handle;
     deps.timers.add(handle);

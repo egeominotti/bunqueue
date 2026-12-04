@@ -15,7 +15,11 @@ import {
 import { PostgresQueueSnapshot } from './snapshot';
 import { PostgresStartupEventBuffer } from './startupEventBuffer';
 import { PostgresOperationGate } from './operationGate';
-import { applyPostgresJobProjection, replacePostgresQueueSnapshot } from './batchSnapshot';
+import {
+  applyPostgresJobProjection,
+  applyPostgresPrunedEvent,
+  replacePostgresQueueSnapshot,
+} from './batchSnapshot';
 import { PostgresProjectionRefreshes } from './projectionRefreshes';
 import type { PostgresJobProjection } from './projectionRefreshes';
 import { PostgresQueueRefreshes } from './queueRefreshes';
@@ -232,19 +236,10 @@ export abstract class PostgresQueueManagerState extends QueueManager {
   private scheduleQueueRefresh(queue: string): void {
     this.queueRefreshes.schedule(queue);
   }
-
-  /**
-   * Record an own commit to job `id` for every full refresh of `queue` still loading, so
-   * that refresh keeps the job's local state instead of rolling the commit back. Called
-   * synchronously after each own commit, before its local install; it never starts a
-   * reload. A queue-wide commit needs no call: its own post-commit refresh is newer than
-   * any refresh in flight (`PostgresQueueLoads.claim`). Lease renewals do not call it:
-   * only a renewal's informational expiry differs.
-   */
+  /** Record an own commit to job `id` so in-flight queue refreshes preserve its newer local state. */
   protected invalidateQueueRefreshes(queue: string | undefined, id: JobId): void {
     this.queueLoads.jobChanged(queue, id);
   }
-
   private applyProjection(id: JobId, projection: PostgresJobProjection, queue: string): void {
     const queues = [queue, this.postgresSnapshot.get(id)?.job.queue, projection.row?.job.queue];
     this.queueLoads.projectionInstalled([...queues, projection.completion?.queue], id, projection);
@@ -254,8 +249,19 @@ export abstract class PostgresQueueManagerState extends QueueManager {
   }
 
   private onStoreEvent(event: PostgresDeliveredStoreEvent): void {
-    this.queueLoads.jobChanged(event.queue, event.jobId, event.commitSeq);
     const startupBuffer = this.snapshotEventBuffer;
+    if (event.type === 'completions-pruned' || event.type === 'dlq-pruned') {
+      applyPostgresPrunedEvent(
+        event,
+        this.postgresSnapshot,
+        this.queueLoads,
+        this.projectionRefreshes,
+        startupBuffer,
+        (q) => this.scheduleQueueRefresh(q)
+      );
+      return;
+    }
+    this.queueLoads.jobChanged(event.queue, event.jobId, event.commitSeq);
     startupBuffer?.capture(event);
     if (startupBuffer) this.postgresSnapshot.apply(event);
     if (startupBuffer?.overflowed) this.scheduleQueueRefresh(event.queue);
@@ -273,14 +279,7 @@ export abstract class PostgresQueueManagerState extends QueueManager {
     this.eventsManager.broadcast(buildPostgresBroadcastEvent(event, mapped));
   }
 
-  /**
-   * A `completed` event WaitJob captured answers from the completion record, as
-   * `waitForJobResult` does, never from the event: `onStoreEvent` delivers journal
-   * events after their commit, so the event can predate a `Cancel` that has since
-   * removed the completed job and cleared the record's result (issue #162). The record
-   * keeps the result of a completion until a later commit changes it (removeOnComplete
-   * included); after a prune, clean or obliterate the answer has no result.
-   */
+  /** Answer WaitJob completion result from the authoritative completion record (issue #162). */
   override async capturedCompletionResult(jobId: JobId): Promise<unknown> {
     return (await this.getCompletionAsync(jobId)).result;
   }

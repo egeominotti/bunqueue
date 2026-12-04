@@ -152,6 +152,7 @@ export interface PostgresCompletionInput {
 
 export interface PostgresBatchCompletionResult extends PostgresTransitionResult {
   readonly removed: boolean;
+  readonly repeatSuccessorId?: JobId;
 }
 
 export interface PostgresFailureInput {
@@ -177,6 +178,7 @@ export interface PostgresStoreEvent {
   readonly removed?: boolean;
   readonly dlqEntry?: DlqEntry | null;
   readonly dlqRetryState?: DlqRetryState | null;
+  readonly prunedJobIds?: readonly JobId[];
 }
 
 /** Event delivered from the durable journal after its transaction commit is sequenced. */

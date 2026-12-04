@@ -2,6 +2,19 @@ export const textDecoder = new TextDecoder();
 export const MAX_WS_CLIENTS = 1000;
 export const WS_BACKPRESSURE_BYTES = 1024 * 1024;
 
+export const WS_SETTLEMENT_COMMANDS = new Set<string>([
+  'ACK',
+  'ACKB',
+  'FAIL',
+  'JobHeartbeat',
+  'JobHeartbeatB',
+  'Heartbeat',
+  'ExtendLock',
+  'ExtendLocks',
+  'MoveToWait',
+  'UnregisterWorker',
+]);
+
 export const WS_EVENT_MAP: Record<string, string> = {
   pushed: 'job:pushed',
   pulled: 'job:active',

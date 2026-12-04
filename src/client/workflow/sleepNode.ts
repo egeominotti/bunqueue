@@ -59,7 +59,8 @@ export async function runSleepNode(
     return;
   }
 
-  const now = clock().now();
+  const now = deps.store.now ? await deps.store.now() : clock().now();
+  deps.assertActive();
   if (exec.deadlineAt !== undefined && now >= exec.deadlineAt) {
     throw new Error(`Workflow execution "${exec.id}" timed out after deadline`);
   }
@@ -79,7 +80,9 @@ export async function runSleepNode(
     wakeAt = existing?.wakeAt ?? normalizeWakeTimestamp(resolved, node.name);
   }
 
-  const currentNow = clock().now();
+  const currentNow =
+    node.type === 'sleepUntil' ? (deps.store.now ? await deps.store.now() : clock().now()) : now;
+  deps.assertActive();
   if (exec.deadlineAt !== undefined && currentNow >= exec.deadlineAt) {
     throw new Error(`Workflow execution "${exec.id}" timed out after deadline`);
   }
@@ -115,7 +118,7 @@ export async function runSleepNode(
     exec.deadlineAt !== undefined && Number.isSafeInteger(exec.deadlineAt)
       ? Math.min(wakeAt, exec.deadlineAt)
       : wakeAt;
-  const remaining = Math.max(0, effectiveDeadline - clock().now());
+  const remaining = Math.max(0, effectiveDeadline - currentNow);
 
   deps.assertActive();
   const parked = await deps.store.parkForSleep(exec.id, {

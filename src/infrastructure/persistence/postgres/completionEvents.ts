@@ -10,7 +10,7 @@ interface CompletionEventInput {
   readonly removed: boolean;
 }
 
-async function updateMetrics(
+export async function recordPostgresCompletionMetrics(
   tx: TransactionSQL,
   ctx: PostgresContext,
   inputs: readonly CompletionEventInput[],
@@ -32,7 +32,8 @@ export async function recordPostgresCompletionEvents(
   tx: TransactionSQL,
   ctx: PostgresContext,
   inputs: readonly CompletionEventInput[],
-  now: number
+  now: number,
+  deferMetrics = false
 ): Promise<void> {
   if (inputs.length === 0) return;
   await recordPostgresJobEvents(
@@ -47,5 +48,5 @@ export async function recordPostgresCompletionEvents(
     })),
     now
   );
-  await updateMetrics(tx, ctx, inputs, now);
+  if (!deferMetrics) await recordPostgresCompletionMetrics(tx, ctx, inputs, now);
 }

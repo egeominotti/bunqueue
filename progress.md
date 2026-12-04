@@ -17,6 +17,10 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ### What's Done
 
+- `postgres-completion-prune-reload-storm` (`in-progress`, branch `fix-postgres-completion-prune-reload-storm`,
+  branched from `41b213dc`, gated executable tree `fdc2fdfa1c7c7b9dad5177a0ead8106ad0084da6`):
+  Completed Waves A, B, and C (RED->GREEN) and all Pre-Commit Skeptic R1 remediations fixing every enterprise Kubernetes + PostgreSQL 17/18/19 defect caught in the fresh 5-VM Proxmox Wave 2 campaign and principal audits: incremental `completions-pruned`/`dlq-pruned` eviction + single-pass prune loop + lockless `hasCompletionRetentionOverflow` pre-check + queue-grouped repeat `ackBatch` ID-only refresh; RFC 6890 IPv4/IPv6 webhook SSRF ranges; cross-queue `40P01` metric deadlock elimination + `PostgresContext`-scoped post-commit per-minute bucket GC throttling + grouped `SKIP LOCKED` `LIMIT` fix + `groupStateRetention` `last_served` live-job guard + isolated retryable `processPostgresCrons` transactions + 6-field sub-minute cron overlap fix; K8s `SIGTERM` `/ready` `503` on keep-alive + `PostgresEventStream.close()` `try/finally` & sticky-503 clear + `PostgresEventCommitGc` exponential error backoff + authenticated HTTP/WS settlement rate-limit bypass (with pre-auth & non-object JSON WS rate limiting) + `getQueueLimitStatus` expiry/skew clamp; and Workflow PG read-only standby health detection, `autoStart` readiness recovery, `close(false)` sweeper drain (sync-throw safe `.finally()`), `startExecution` shutdown guard + guarded `removePostgresExecution`, `updateExecutionFenced` retry + rapid lease renewal retry, `clock_timestamp()` `±60s` clock-skew immunity, and non-overlapping cross-pod `cancel()`. Verified on `fdc2fdfa`: TLC 2.19 (`19,797` generated / `9,103` distinct states, `0` errors), `bun run test:model` (`12/0`, `98,033` assertions), `bun run test:client-parity` (`133/0`), `bun run test:sandbox` (`unit 12262/0/477` Peak RAM 1.55 GiB, `tcp 553/0`, `embedded 349/0`, `anomalies: none`, `artifacts/test-sandbox/2026-12-04T20-02-09.597Z/`), full 147-file `bun run test:postgres` PASS on PG 19.0 (`655/0/1`), PG 18.6 (`655/0/1`), and PG 17.12 (`655/0/1`), and live Proxmox K8s Wave 3 PASS across PG 19.0/18.6/17.12 (`T4`, `T9`, `T10` WAN `2k/2k`, `T11`–`T14`; full-queue reloads `-99.89%` from `4,360` to `5`, `0` temp spill, `0` deadlocks). Next: Pre-Commit Skeptic R2 `PASS`, user-authorized commit + merge to `main`, Pre-Push Skeptic `PASS`, push `main`, watch CI green, then start `bunqueue top` multi-node cluster support.
+
 - `postgres-broker-heartbeat-lock-convoy` (`done`, branch `fix-postgres-broker-heartbeat-lock-convoy`,
   pushed to `main` in commit `753c1970e52ec1432d30e5bbbf97f1ae0085ec34`,
   gated executable tree `ed7e0fd5976c8f431005600cf85c57409b0f935b`):
@@ -680,6 +684,18 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-12-04 — `postgres-completion-prune-reload-storm`: Enterprise K8s + PostgreSQL 17/18/19 Wave 2/3 Hardening (branch `fix-postgres-completion-prune-reload-storm`, base `41b213dc`)
+
+- **Live Wave 2 Proxmox 3-AZ K8s + PG 17.12 / 18.6 / 19.0 torture campaign** (5 fresh VMs `210`–`214`, `k3s v1.37.3`, synchronous streaming primary/standby HA + HAProxy VIP + PgBouncer 1.24.0): passed `T1`–`T3`, `T5`–`T8` across PG 17/18/19 and exposed two real production defects (`T4` Teredo RFC 6890 `TEST-NET-1` SSRF bypass; `T9`/`T10` `4,360` full-queue reloads / `1.17M` temp blocks / `6.8 jobs/s` WAN stall from `queue-completions-pruned`), plus principal-audit findings across Postgres concurrency, K8s lifecycle, and Workflow PG.
+- **Waves A, B, and C + Skeptic R1 remediations implemented RED -> GREEN** (all modified `src/` files `<= 300` lines, docs & `[Unreleased]` changelog updated):
+  - `test/repro-postgres-completion-prune-no-queue-reload.test.ts` (2/2), `test/repro-webhook-ssrf-special-ranges.test.ts` (16/16), `test/repro-postgres-enterprise-wave-a.test.ts` (9/9), `test/repro-cron-6field-overlap.test.ts` (1/1), `test/repro-k8s-drain-events-gc-ratelimit.test.ts` (6/6), `test/repro-postgres-workflow-enterprise-wave-c.test.ts` (9/9), `test/repro-postgres-own-terminal-refresh.test.ts` (15/15).
+- **Formal & automated gates GREEN on frozen tree `fdc2fdfa1c7c7b9dad5177a0ead8106ad0084da6`**:
+  - TLC 2.19: `WorkflowCancelLease3Pod` (`18,970` generated / `8,617` distinct, depth 24, 0 errors) + `PostgresPruneEviction` (`827` generated / `486` distinct, depth 18, 0 errors).
+  - `bun run typecheck` (0 errors, 966 src + 2,335 test), `bun run format:check` (2,530 files), `bun run test:client-parity` (`133/0`, `19,055` assertions), `bun run test:model` (`12/0`, `98,033` assertions), `bun run test:sandbox` (`unit 12262/0/477` Peak RAM 1.55 GiB, `tcp 553/0`, `embedded 349/0`, `anomalies: none`, `artifacts/test-sandbox/2026-12-04T20-02-09.597Z/`).
+  - Full 147-file `bun run test:postgres` PASS on **PostgreSQL 19.0** (`655/0/1`), **18.6** (`655/0/1`), and **17.12** (`655/0/1`).
+  - Live Proxmox Wave 3 (`bunqueue:wave3`) 100% PASS across PG 19.0/18.6/17.12 (`T4` 8/8 SSRF blocked, `T10` WAN 40ms RTT 2k/2k 0 lost, `T9`/`T11` 0 temp spill & 5 reloads `-99.89%`, `T12` 0 deadlocks, `T13` standby `:5434` read-only detected, `T14` 24/24 workflow + 8/8 non-overlapping cancel).
+- **Next**: `./init.sh`, Pre-Commit Skeptic R2 `PASS`, commit + merge to `main`, Pre-Push Skeptic `PASS`, push `main` and watch CI green.
 
 ### 2026-12-04 — `postgres-broker-heartbeat-lock-convoy` closure & post-push PostgreSQL 17.12 / 18.6 verification (commit `753c1970` on `main`)
 

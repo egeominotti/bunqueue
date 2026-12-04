@@ -2,13 +2,17 @@ import type { Job, JobId } from '../../domain/types/job';
 import type {
   ClaimedPostgresJob,
   PostgresCompletionResult,
+  PostgresDeliveredStoreEvent,
   PostgresJobState,
   PostgresQueueState,
   PostgresStoreEvent,
   PostgresStoredJob,
 } from '../../infrastructure/persistence/postgres';
 import type { PostgresJobProjection } from '../../infrastructure/persistence/postgres/readModels';
+import type { PostgresProjectionRefreshes } from './projectionRefreshes';
+import type { PostgresQueueLoads } from './queueLoads';
 import type { PostgresQueueSnapshot } from './snapshot';
+import type { PostgresStartupEventBuffer } from './startupEventBuffer';
 
 interface BatchCompletionItem {
   readonly id: JobId;
@@ -140,4 +144,40 @@ export function applyPostgresBatchCompletion(
     removed: transition.removed,
   });
   return transition.job.repeat === null ? null : transition.job.queue;
+}
+
+/**
+ * Incrementally evict pruned completion tombstones or DLQ rows without a full-queue reload.
+ * Keeps concurrent `refreshQueue` fences safe and avoids races with in-flight projections.
+ */
+export function applyPostgresPrunedEvent(
+  event: PostgresDeliveredStoreEvent,
+  snapshot: PostgresQueueSnapshot,
+  queueLoads: PostgresQueueLoads,
+  projectionRefreshes: PostgresProjectionRefreshes,
+  startupBuffer: PostgresStartupEventBuffer | null,
+  scheduleQueueRefresh: (queue: string) => void
+): void {
+  const prunedIds = event.prunedJobIds ?? [];
+  for (const id of prunedIds) queueLoads.jobChanged(event.queue, id, event.commitSeq);
+  startupBuffer?.capture(event);
+  if (startupBuffer) snapshot.apply(event);
+  if (startupBuffer?.overflowed) {
+    scheduleQueueRefresh(event.queue);
+    return;
+  }
+  const isDlq = event.type === 'dlq-pruned';
+  for (const id of prunedIds) {
+    const existing = snapshot.get(id);
+    if (
+      projectionRefreshes.has(id) ||
+      (isDlq ? existing !== null && existing.state !== 'failed' : existing !== null)
+    ) {
+      projectionRefreshes.request(id, event.queue);
+    } else if (isDlq) {
+      snapshot.remove(id);
+    } else {
+      snapshot.evictPrunedResult(id);
+    }
+  }
 }

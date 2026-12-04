@@ -16,18 +16,7 @@ import {
   EvictedCompletedTracker,
   estimateStoredJobBytes,
 } from './snapshotBytes';
-import {
-  buildSnapshotLocations,
-  countSnapshotJobs,
-  countSnapshotJobsByQueue,
-  countSnapshotPriorities,
-  findSnapshotJob,
-  listSnapshotDlq,
-  listSnapshotJobs,
-  reconcileAllEvictedCompleted,
-  reconcileEvictedCompleted,
-  snapshotJobIds,
-} from './snapshotViews';
+import * as snapshotViews from './snapshotViews';
 
 /** Eventually-consistent read model; PostgreSQL remains authoritative for every transition. */
 export class PostgresQueueSnapshot {
@@ -59,7 +48,7 @@ export class PostgresQueueSnapshot {
     this.completedBytes = 0;
     for (const row of rows) this.put(row);
     if (completedCountsByQueue) {
-      reconcileAllEvictedCompleted(
+      snapshotViews.reconcileAllEvictedCompleted(
         this.jobs,
         this.evicted.counts,
         this.knownQueues,
@@ -150,6 +139,10 @@ export class PostgresQueueSnapshot {
     this.results.delete(id);
   }
 
+  evictPrunedResult(id: JobId): void {
+    if (!this.jobs.has(id)) this.results.delete(id);
+  }
+
   reconcile(
     id: JobId,
     row: PostgresStoredJob | null,
@@ -166,6 +159,16 @@ export class PostgresQueueSnapshot {
   }
 
   apply(event: PostgresStoreEvent): void {
+    if (event.type === 'completions-pruned') {
+      for (const id of event.prunedJobIds ?? []) this.evictPrunedResult(id);
+      return;
+    }
+    if (event.type === 'dlq-pruned') {
+      for (const id of event.prunedJobIds ?? []) {
+        if (this.jobs.get(id)?.state === 'failed') this.remove(id);
+      }
+      return;
+    }
     if (event.removed || event.type === 'removed') {
       this.remove(event.jobId);
       if (
@@ -195,7 +198,7 @@ export class PostgresQueueSnapshot {
   }
 
   locations(): Map<JobId, JobLocation> {
-    return buildSnapshotLocations(this.jobs);
+    return snapshotViews.buildSnapshotLocations(this.jobs);
   }
 
   completedIds(): Set<JobId> {
@@ -233,20 +236,26 @@ export class PostgresQueueSnapshot {
 
   reconcileCompletedCount(queue: string, dbTotal: number): void {
     if (!this.knownQueues.has(queue)) return;
-    reconcileEvictedCompleted(this.jobs, this.evicted.counts, this.knownQueues, queue, dbTotal);
+    snapshotViews.reconcileEvictedCompleted(
+      this.jobs,
+      this.evicted.counts,
+      this.knownQueues,
+      queue,
+      dbTotal
+    );
     if (!this.evicted.counts.has(queue)) this.evicted.resetQueue(queue);
   }
-
   getByCustomId(customId: string): Job | null {
-    return findSnapshotJob(this.jobs, (job) => job.customId === customId);
+    return snapshotViews.findSnapshotJob(this.jobs, (job) => job.customId === customId);
   }
-
   getByUniqueKey(queue: string, key: string): Job | null {
-    return findSnapshotJob(this.jobs, (job) => job.queue === queue && job.uniqueKey === key);
+    return snapshotViews.findSnapshotJob(
+      this.jobs,
+      (j) => j.queue === queue && j.uniqueKey === key
+    );
   }
-
   ids(queue: string, states?: readonly PostgresJobState[]): JobId[] {
-    return snapshotJobIds(this.jobs, queue, states);
+    return snapshotViews.snapshotJobIds(this.jobs, queue, states);
   }
 
   removeStates(queue: string, states: readonly PostgresJobState[]): number {
@@ -263,34 +272,27 @@ export class PostgresQueueSnapshot {
   queueState(queue: string): PostgresQueueState | null {
     return this.queues.get(queue) ?? null;
   }
-
   queueNames(): string[] {
     return [...this.knownQueues].sort();
   }
-
   list(
     queue: string,
     options: { state?: string | string[]; start?: number; end?: number; asc?: boolean } = {}
   ): Job[] {
-    return listSnapshotJobs(this.jobs, this.queues, queue, options);
+    return snapshotViews.listSnapshotJobs(this.jobs, this.queues, queue, options);
   }
-
   counts(queue?: string): PostgresCounts {
-    return countSnapshotJobs(this.jobs, queue, this.evicted.counts);
+    return snapshotViews.countSnapshotJobs(this.jobs, queue, this.evicted.counts);
   }
-
   countsByQueue(): ReadonlyMap<string, PostgresCounts> {
-    return countSnapshotJobsByQueue(this.jobs, this.knownQueues, this.evicted.counts);
+    return snapshotViews.countSnapshotJobsByQueue(this.jobs, this.knownQueues, this.evicted.counts);
   }
-
   priorities(queue: string): Record<number, number> {
-    return countSnapshotPriorities(this.jobs, queue);
+    return snapshotViews.countSnapshotPriorities(this.jobs, queue);
   }
-
   dlq(queue: string, filter?: DlqFilter): DlqEntry[] {
-    return listSnapshotDlq(this.jobs, queue, filter);
+    return snapshotViews.listSnapshotDlq(this.jobs, queue, filter);
   }
-
   size(): number {
     return this.jobs.size;
   }

@@ -4,6 +4,7 @@
  */
 
 import { SQL } from 'bun';
+import { workflowPgNow } from './postgresClock';
 import {
   resolveWorkflowPostgresOptions,
   type ResolvedWorkflowPostgresOptions,
@@ -104,6 +105,10 @@ export class PostgresWorkflowStore implements WorkflowStoreBackend {
   private async run<T>(fn: (sql: SQL, ns: string) => Promise<T>): Promise<T> {
     await this.ensureReady();
     return await fn(this.sql, this.config.namespace);
+  }
+
+  now(): Promise<number> {
+    return this.run((sql) => workflowPgNow(sql));
   }
 
   save(exec: Execution): Promise<void> {

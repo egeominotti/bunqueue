@@ -1,7 +1,7 @@
 /** Read, lookup, and recovery listing queries for PostgreSQL workflow executions. */
 
 import type { SQL } from 'bun';
-import { clock } from './clock';
+import { workflowPgNow } from './postgresClock';
 import { decodePostgresExecution, type PostgresExecutionRow } from './postgresCodec';
 import { pack } from './storeCodec';
 import {
@@ -50,7 +50,11 @@ export async function removePostgresExecution(
 ): Promise<boolean> {
   const deleted = await sql<Array<{ id: string }>>`
     DELETE FROM bunqueue_workflow_executions
-    WHERE namespace = ${namespace} AND id = ${id}
+    WHERE namespace = ${namespace}
+      AND id = ${id}
+      AND state = 'running'
+      AND current_node_index = 0
+      AND lease_token IS NULL
     RETURNING id
   `;
   return deleted.length === 1;
@@ -129,7 +133,7 @@ export async function listRecoverablePostgresExecutions(
   getById: (id: string) => Promise<Execution | null>,
   { includeOwnedWaits = false } = {}
 ): Promise<Execution[]> {
-  const now = clock().now();
+  const now = await workflowPgNow(sql);
   const rows = await sql<PostgresExecutionRow[]>`
     SELECT * FROM bunqueue_workflow_executions
     WHERE namespace = ${namespace}
@@ -180,7 +184,7 @@ export async function updateUnleasedPostgresExecution(
   expectedState: ExecutionState,
   expectedNodeIndex: number
 ): Promise<boolean> {
-  const now = clock().now();
+  const now = await workflowPgNow(sql);
   const needsRollback = executionNeedsRollback(exec);
   const rows = await sql<Array<{ id: string }>>`
     UPDATE bunqueue_workflow_executions
@@ -211,7 +215,7 @@ export async function wakeWaitingPostgresExecution(
   exec: Execution,
   expectedNodeIndex: number
 ): Promise<boolean> {
-  const now = clock().now();
+  const now = await workflowPgNow(sql);
   const rows = await sql<Array<{ id: string }>>`
     UPDATE bunqueue_workflow_executions
     SET state = 'running',

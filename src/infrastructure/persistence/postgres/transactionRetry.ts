@@ -1,6 +1,11 @@
 import type { TransactionSQL } from 'bun';
 import { storageLog } from '../../../shared/logger';
 import type { PostgresContext } from './context';
+import {
+  beginMetricPruneTracking,
+  commitMetricPruneTracking,
+  discardMetricPruneTracking,
+} from './metricWrites';
 
 const MAX_TRANSACTION_ATTEMPTS = 2;
 const RETRYABLE_SQL_STATES = new Set(['40001', '40P01', '55P03']);
@@ -32,9 +37,17 @@ export async function runPostgresTransactionWithRetry<T>(
   operation: (tx: TransactionSQL) => Promise<T>
 ): Promise<T> {
   for (let attempt = 1; ; attempt++) {
+    let trackedTx: TransactionSQL | null = null;
     try {
-      return await ctx.sql.begin(operation);
+      const result = await ctx.sql.begin(async (tx) => {
+        trackedTx = tx;
+        beginMetricPruneTracking(tx);
+        return await operation(tx);
+      });
+      if (trackedTx) commitMetricPruneTracking(ctx, trackedTx);
+      return result;
     } catch (error) {
+      if (trackedTx) discardMetricPruneTracking(trackedTx);
       if (attempt >= MAX_TRANSACTION_ATTEMPTS || !isRetryablePostgresTransactionError(error)) {
         throw error;
       }

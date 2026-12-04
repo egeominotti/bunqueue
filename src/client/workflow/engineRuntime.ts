@@ -45,7 +45,7 @@ export class WorkflowRetentionScheduler {
   private timer: TimerHandle | null = null;
   private started = false;
   private stopped = false;
-  private inFlight = false;
+  private inFlightPromise: Promise<void> | null = null;
 
   constructor(
     private readonly store: WorkflowStoreBackend,
@@ -67,6 +67,10 @@ export class WorkflowRetentionScheduler {
     }
   }
 
+  async drain(): Promise<void> {
+    await this.inFlightPromise;
+  }
+
   private scheduleNext(): void {
     if (this.stopped || !this.isActive()) return;
     this.timer = clock().setTimeout(() => {
@@ -76,9 +80,17 @@ export class WorkflowRetentionScheduler {
     this.timer.unref?.();
   }
 
-  private async tick(): Promise<void> {
-    if (this.stopped || this.inFlight || !this.isActive()) return;
-    this.inFlight = true;
+  private tick(): Promise<void> {
+    if (this.stopped || this.inFlightPromise || !this.isActive()) return Promise.resolve();
+    const run = this.runTick().finally(() => {
+      if (this.inFlightPromise === run) this.inFlightPromise = null;
+      this.scheduleNext();
+    });
+    this.inFlightPromise = run;
+    return run;
+  }
+
+  private async runTick(): Promise<void> {
     try {
       if (this.config.mode === 'archive') {
         await this.store.archive(this.config.maxAgeMs, this.config.states);
@@ -87,9 +99,6 @@ export class WorkflowRetentionScheduler {
       }
     } catch {
       // Transient storage failures retry on the next scheduled maintenance tick.
-    } finally {
-      this.inFlight = false;
-      this.scheduleNext();
     }
   }
 }

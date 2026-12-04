@@ -16,6 +16,7 @@ import {
   jsonResponse,
   corsResponse,
   healthEndpointDurable,
+  isHttpSettlementRoute,
   readinessEndpoint,
   gcEndpoint,
   heapStatsEndpoint,
@@ -106,7 +107,7 @@ export function createHttpServer(queueManager: QueueManager, config: HttpServerC
       return withCors(new Response('OK', { status: 200 }));
     }
     if (path === '/ready') {
-      return readinessEndpoint(queueManager, corsOrigins);
+      return readinessEndpoint(queueManager, corsOrigins, drainController.signal.aborted);
     }
 
     const denyIfUnauth = (request: Request): Response | null => {
@@ -115,9 +116,11 @@ export function createHttpServer(queueManager: QueueManager, config: HttpServerC
       return denied;
     };
 
-    // Rate limiting (applies to all non-health routes including /gc and /heapstats)
+    // Rate limiting (authenticated settlement/heartbeat routes bypass to avoid lease expiry under SNAT)
     const clientIp = resolveClientIp(req, server, trustProxy);
-    if (!getRateLimiter().isAllowed(clientIp)) {
+    const settlementBypass =
+      isHttpSettlementRoute(req.method, path) && checkAuth(req, authTokens, corsOrigins) === null;
+    if (!settlementBypass && !getRateLimiter().isAllowed(clientIp)) {
       queueManager.emitDashboardEvent('ratelimit:hit', { clientId: clientIp });
       return jsonResponse({ ok: false, error: 'Rate limit exceeded' }, 429, corsOrigins);
     }

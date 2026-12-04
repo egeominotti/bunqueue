@@ -141,12 +141,12 @@ async function runClaimedWorkflowNode(
   }
 
   try {
-    if (
-      exec.deadlineAt !== undefined &&
-      clock().now() >= exec.deadlineAt &&
-      node.type !== 'waitFor'
-    ) {
-      throw new Error(`Workflow execution "${exec.id}" timed out after deadline`);
+    if (exec.deadlineAt !== undefined && node.type !== 'waitFor') {
+      const now = deps.store.now ? await deps.store.now() : clock().now();
+      deps.assertActive();
+      if (now >= exec.deadlineAt) {
+        throw new Error(`Workflow execution "${exec.id}" timed out after deadline`);
+      }
     }
     await executeWorkflowNode(
       deps.createNodeDeps(lease, updateFn, abortSignal),

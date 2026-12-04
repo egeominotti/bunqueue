@@ -133,9 +133,11 @@ export class PostgresQueueManagerQueries extends PostgresQueueManagerGroupQuerie
     concurrencyLimit: number | null;
   } {
     const state = this.postgresSnapshot.queueState(queue);
-    const rateExpired = state?.rateExpiresAt !== null && (state?.rateExpiresAt ?? 0) <= Date.now();
+    const hasRateLimit = state?.rateLimit !== null && state?.rateLimit !== undefined;
+    const rateExpired =
+      hasRateLimit && state.rateExpiresAt !== null && state.rateExpiresAt <= Date.now();
     return {
-      rateLimit: rateExpired ? null : (state?.rateLimit ?? null),
+      rateLimit: hasRateLimit && !rateExpired ? state.rateLimit : null,
       concurrencyLimit: state?.concurrencyLimit ?? null,
     };
   }
@@ -145,15 +147,17 @@ export class PostgresQueueManagerQueries extends PostgresQueueManagerGroupQuerie
     const active = this.postgresSnapshot.counts(queue).active;
     const concurrencyLimit = state?.concurrencyLimit ?? null;
     const duration = state?.rateDurationMs ?? 1000;
-    const rateExpired = state?.rateExpiresAt !== null && (state?.rateExpiresAt ?? 0) <= Date.now();
-    const rateLimitTtl = state?.rateWindowStartedAt
-      ? Math.max(0, state.rateWindowStartedAt + duration - Date.now())
-      : 0;
+    const now = Date.now();
+    const hasRateLimit = state?.rateLimit !== null && state?.rateLimit !== undefined;
+    const rateExpired = hasRateLimit && state.rateExpiresAt !== null && state.rateExpiresAt <= now;
+    const activeRateLimit =
+      hasRateLimit && !rateExpired ? { max: state.rateLimit!, duration } : null;
+    const rateLimitTtl =
+      activeRateLimit && state?.rateWindowStartedAt
+        ? Math.min(duration, Math.max(0, state.rateWindowStartedAt + duration - now))
+        : 0;
     return {
-      rateLimit:
-        rateExpired || state?.rateLimit === null || state?.rateLimit === undefined
-          ? null
-          : { max: state.rateLimit, duration },
+      rateLimit: activeRateLimit,
       rateLimitTtl,
       concurrencyLimit,
       maxed: concurrencyLimit !== null && active >= concurrencyLimit,

@@ -65,6 +65,15 @@ async function pruneBatch(
     WHERE groups.namespace = ${ctx.config.namespace}
       AND groups.queue = target.queue
       AND groups.group_id = target.group_id
+      AND NOT EXISTS (
+        SELECT 1 FROM bunqueue_jobs AS job
+        WHERE job.namespace = groups.namespace
+          AND job.queue = groups.queue
+          AND job.group_id = groups.group_id
+          AND job.state IN (
+            'waiting', 'prioritized', 'delayed', 'waiting-children', 'active'
+          )
+      )
   `;
   const deleted = await tx<{ group_id: string }[]>`
     DELETE FROM bunqueue_group_state AS groups

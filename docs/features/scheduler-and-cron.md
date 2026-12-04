@@ -301,7 +301,7 @@ The timer is rearmed after every mutation (add/remove/load/tick).
 2. Skip stale entries (generation mismatch from a removed/updated cron).
 3. If `isAtLimit`, mark for removal from the map and drop.
 4. **Compute `newExecutions` and `newNextRun` before pushing.** Interval crons anchor `newNextRun` to the _scheduled_ slot, not wall-clock now, so a slow job does not cumulatively drift the schedule (M4).
-5. **Skip gating BEFORE the budget increment** (`getSkipReason`, `cron/execution.ts:147-155`): `skipIfNoWorker` (no workers registered for the queue → reason `no-worker`) and overlap detection (last fire for this name within `interval * 0.8`, `interval = repeatEvery ?? 60000` → reason `overlap`). A skipped fire advances `nextRun` (persist best-effort, in-memory always) and emits `cron:skipped`, but does **not** touch `executions`: skips never consume the `maxLimit` budget. Before this ordering, a `skipIfNoWorker` cron with no worker burned its entire budget with zero deliveries. Corollary: a `skipIfNoWorker` cron with a `maxLimit` whose queue never gets a worker defers forever; it never increments, never reaches its cap, and never self-removes, waking the scheduler once per interval until a worker appears or the cron is deleted.
+5. **Skip gating BEFORE the budget increment** (`getSkipReason`, `cron/execution.ts:147-155`): `skipIfNoWorker` (no workers registered for the queue → reason `no-worker`) and overlap detection (last fire for this name within `interval * 0.8`, where `interval` uses `repeatEvery`, or for pattern crons `getNextCronRun(expandCronShortcut(cron.schedule), lastFire, cron.timezone ?? undefined) - lastFire` when `now >= lastFire` and the next slot is strictly after `lastFire`, falling back to `60000` — preventing 6-field sub-minute schedules like `*/10 * * * * *` from being falsely skipped for 48 seconds; `test/repro-cron-6field-overlap.test.ts`). A skipped fire advances `nextRun` (persist best-effort, in-memory always) and emits `cron:skipped`, but does **not** touch `executions`: skips never consume the `maxLimit` budget. Before this ordering, a `skipIfNoWorker` cron with no worker burned its entire budget with zero deliveries. Corollary: a `skipIfNoWorker` cron with a `maxLimit` whose queue never gets a worker defers forever; it never increments, never reaches its cap, and never self-removes, waking the scheduler once per interval until a worker appears or the cron is deleted.
 6. **Persist state first** (`persistCron` with `newExecutions`). If persist throws: emit `cron:missed`, do **not** push, re-insert to retry next tick.
 7. Update in-memory `executions`/`nextRun`, then `fireCronJob`. If the push throws: state was already persisted, the job for this slot is lost, emit `cron:missed`, re-insert to continue (no duplicate on retry).
 8. Re-insert processed entries, delete limit-reached names, `scheduleNext()`.
@@ -325,10 +325,13 @@ In PostgreSQL mode, startup reconciliation (`reconcilePostgresCronsOnStartup`,
 live broker for the namespace, elected under a transaction advisory lock via
 `ORDER BY started_at, broker_id, session_id NULLS FIRST`. It collapses an
 overdue skipped schedule to its next future slot, preventing a newly added
-broker from resetting another broker's schedule. Due rows are locked with
-`SKIP LOCKED`; `skipIfNoWorker` reads the shared worker table, and
-expired/shutdown `preventOverlap` generations are discarded instead of
-requeued. See
+broker from resetting another broker's schedule. Due rows are filtered with
+`next_run > 0` (preventing exhausted schedules from refiring infinitely) and
+locked with `SKIP LOCKED`, with each due cron processed in its own retryable
+transaction so a single failing schedule cannot abort sibling crons
+(`test/repro-postgres-enterprise-wave-a.test.ts`); `skipIfNoWorker` reads the
+shared worker table, and expired/shutdown `preventOverlap` generations are
+discarded instead of requeued. See
 [PostgreSQL 17–19 Multi-Broker Persistence](./postgres-multibroker.md).
 
 ### Client upsert mapping (`upsertJobScheduler`, `scheduler.ts`)

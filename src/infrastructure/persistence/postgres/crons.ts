@@ -15,6 +15,8 @@ import { decodePostgresValue, encodePostgresValue } from './codec';
 import { databaseNow, type PostgresContext, type PostgresReadSql } from './context';
 import { hasActivePostgresWorker } from './workers';
 import { postgresBrokerStaleMs } from './brokerSessions';
+import { runPostgresTransactionWithRetry } from './transactionRetry';
+import { storageLog } from '../../../shared/logger';
 
 export interface PostgresCronRow {
   name: string;
@@ -141,10 +143,14 @@ export async function reconcilePostgresCronsOnStartup(ctx: PostgresContext): Pro
       LIMIT 1
     `;
     if (!leader?.elected) return 0;
+    // Overdue unexhausted rows (including legacy/restart-reset next_run = 0) are advanced
+    // to their next future slot; max_limit-exhausted crons are skipped.
     const rows = await tx<PostgresCronRow[]>`
       SELECT name, payload, next_run, executions, max_limit
       FROM bunqueue_crons
-      WHERE namespace = ${ctx.config.namespace} AND next_run < ${now}
+      WHERE namespace = ${ctx.config.namespace}
+        AND next_run < ${now}
+        AND (max_limit IS NULL OR executions < max_limit)
       ORDER BY next_run, name
       FOR UPDATE
     `;
@@ -208,29 +214,45 @@ async function skipCron(
   `;
 }
 
-/** Advance and enqueue each due cron once under PostgreSQL row locks. */
+/** Advance and enqueue each due cron once in its own retryable transaction. */
 export async function processPostgresCrons(ctx: PostgresContext, limit = 100): Promise<number> {
-  return await ctx.sql.begin(async (tx) => {
-    const now = await databaseNow(tx);
-    const rows = await tx<PostgresCronRow[]>`
-      SELECT name, payload, next_run, executions, max_limit
-      FROM bunqueue_crons
-      WHERE namespace = ${ctx.config.namespace}
-        AND next_run <= ${now}
-        AND (max_limit IS NULL OR executions < max_limit)
-      ORDER BY next_run, name
-      LIMIT ${Math.max(1, limit)}
-      FOR UPDATE SKIP LOCKED
-    `;
-    let fired = 0;
-    for (const row of rows) {
-      const cron = decodePostgresCron(row);
-      if (cron.skipIfNoWorker && !(await hasActivePostgresWorker(tx, ctx, cron.queue, now))) {
-        await skipCron(tx, ctx, cron, now);
-        continue;
-      }
-      if (await fireCron(tx, ctx, row, now)) fired++;
+  const now = await databaseNow(ctx.sql);
+  const due = await ctx.sql<{ name: string }[]>`
+    SELECT name FROM bunqueue_crons
+    WHERE namespace = ${ctx.config.namespace}
+      AND next_run > 0 AND next_run <= ${now}
+      AND (max_limit IS NULL OR executions < max_limit)
+    ORDER BY next_run, name
+    LIMIT ${Math.max(1, limit)}
+  `;
+  let fired = 0;
+  for (const { name } of due) {
+    try {
+      const didFire = await runPostgresTransactionWithRetry(ctx, async (tx) => {
+        const txNow = await databaseNow(tx);
+        const [row] = await tx<PostgresCronRow[]>`
+          SELECT name, payload, next_run, executions, max_limit
+          FROM bunqueue_crons
+          WHERE namespace = ${ctx.config.namespace} AND name = ${name}
+            AND next_run > 0 AND next_run <= ${txNow}
+            AND (max_limit IS NULL OR executions < max_limit)
+          FOR UPDATE SKIP LOCKED
+        `;
+        if (!row) return false;
+        const cron = decodePostgresCron(row);
+        if (cron.skipIfNoWorker && !(await hasActivePostgresWorker(tx, ctx, cron.queue, txNow))) {
+          await skipCron(tx, ctx, cron, txNow);
+          return false;
+        }
+        return await fireCron(tx, ctx, row, txNow);
+      });
+      if (didFire) fired++;
+    } catch (error) {
+      storageLog.error('PostgreSQL cron execution failed', {
+        name,
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
-    return fired;
-  });
+  }
+  return fired;
 }

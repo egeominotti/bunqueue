@@ -83,7 +83,8 @@ export async function startExecution(
     deps.assertActive();
   }
 
-  const now = clock().now();
+  const now = store.now ? await store.now() : clock().now();
+  deps.assertActive();
   const id = validated.executionId ?? newExecutionId();
   const deadlineAt = validated.timeoutMs !== undefined ? now + validated.timeoutMs : undefined;
   const exec: Execution = {
@@ -113,24 +114,29 @@ export async function startExecution(
     deps.assertActive();
   }
 
+  let enqueued = false;
   try {
     deps.emitter?.emitWorkflow('workflow:started', id, workflowName, 'running', { input });
     deps.assertActive();
     await deps.enqueue(exec);
+    enqueued = true;
     deps.assertActive();
   } catch (error) {
     // start() cannot return an id when publication fails. Removing the row keeps both
-    // top-level starts and sub-workflow starts from creating an unreachable orphan.
+    // top-level starts and sub-workflow starts from creating an unreachable orphan,
+    // unless enqueue already published the step for another pod to claim.
     let failure = error;
     try {
       deps.assertActive();
     } catch (closedError) {
       failure = closedError;
     }
-    try {
-      await store.remove(id);
-    } catch {
-      // If shutdown already closed the store, recovery owns the still-running row.
+    if (!enqueued) {
+      try {
+        await store.remove(id);
+      } catch {
+        // If shutdown already closed the store, recovery owns the still-running row.
+      }
     }
     throw failure;
   }

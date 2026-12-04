@@ -21,6 +21,7 @@ import {
   runPostgresPostCommitMaintenance,
   type PostgresContext,
 } from './context';
+import { recordPostgresMetricAdditions, type PostgresMetricAddition } from './metricWrites';
 import {
   applyPostgresFlowFailure,
   clearPostgresParentFlowFailures,
@@ -210,6 +211,7 @@ export async function failPostgresJob(
       dlqMaxEntries = persisted.maxEntries;
       removed = persisted.removed;
     }
+    const deferFailedMetrics = !willRetry;
     await recordPostgresEvent(tx, ctx, {
       queue: job.queue,
       type: 'failed',
@@ -221,14 +223,20 @@ export async function failPostgresJob(
       removed,
       dlqEntry,
       dlqRetryState: willRetry ? getDlqRetryState(job) : null,
+      deferMetrics: deferFailedMetrics,
     });
     const dlqLimits = new Map<string, number>();
     let propagation: PostgresDlqLimitRequest['propagation'] = null;
     if (!willRetry) {
+      const failedMetrics: PostgresMetricAddition[] = [{ queue: job.queue, count: 1 }];
       await clearPostgresParentFlowFailures(tx, ctx, job.id);
-      const request = await applyPostgresFlowFailure(tx, ctx, job, input.error, now);
-      if (request) dlqLimits.set(request.queue, request.maxEntries);
+      const request = await applyPostgresFlowFailure(tx, ctx, job, input.error, now, true);
+      if (request) {
+        dlqLimits.set(request.queue, request.maxEntries);
+        failedMetrics.push({ queue: request.queue, count: 1 });
+      }
       propagation = request?.propagation;
+      await recordPostgresMetricAdditions(tx, ctx, 'failed', failedMetrics, now);
     }
     if (dlqMaxEntries !== null) {
       dlqLimits.set(job.queue, dlqMaxEntries);

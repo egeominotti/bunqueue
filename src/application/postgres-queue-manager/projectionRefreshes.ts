@@ -252,6 +252,10 @@ export class PostgresProjectionRefreshes {
     }
   }
 
+  has(id: JobId): boolean {
+    return this.generations.has(id);
+  }
+
   private wasQueueSuperseded(
     requestedQueue: string,
     resolvedQueue: string,

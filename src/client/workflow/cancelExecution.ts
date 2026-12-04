@@ -2,12 +2,13 @@
  * Execution cancellation orchestration across SQLite and PostgreSQL backends.
  *
  * Atomically transitions a live (`running` / `waiting`) execution to `cancelled`,
- * clears any active PostgreSQL node lease so remote pods abort on renewal/write,
- * aborts local in-flight step signals, and runs saga compensation by default.
+ * preserves any active PostgreSQL node lease until the remote pod fails renewal/write
+ * and unwinds, aborts local in-flight step signals, and runs saga compensation by default.
  */
 
 import { clock, type TimerHandle } from './clock';
 import { unwindSet } from './compensationSupport';
+import type { UnwindOutcome } from './compensator';
 import type { WorkflowEmitter } from './emitter';
 import {
   isWorkflowExecutionInterrupted,
@@ -23,7 +24,7 @@ export interface CancelDeps {
   timers: Map<string, TimerHandle>;
   resolveWorkflow: (exec: Execution) => Workflow | undefined;
   abortLocalExecution: (executionId: string, reason: Error) => void;
-  compensate: (exec: Execution, wf: Workflow) => Promise<void>;
+  compensate: (exec: Execution, wf: Workflow) => Promise<UnwindOutcome | void>;
   assertActive: () => void;
 }
 
@@ -71,7 +72,17 @@ export async function cancelWorkflowExecution(
     const wf = deps.resolveWorkflow(outcome.exec);
     if (wf) {
       try {
-        await deps.compensate(outcome.exec, wf);
+        const unwind = await deps.compensate(outcome.exec, wf);
+        if (
+          unwind &&
+          typeof unwind === 'object' &&
+          unwind.kind === 'claim-lost' &&
+          unwind.remoteActive
+        ) {
+          await unwind.settled;
+          deps.assertActive();
+          await deps.compensate(outcome.exec, wf);
+        }
       } catch (err) {
         if (!isWorkflowExecutionInterrupted(err)) throw err;
       }

@@ -75,6 +75,7 @@ interface EventPayload {
   removed?: boolean;
   dlqEntry?: DlqEntry | null;
   dlqRetryState?: DlqRetryState | null;
+  prunedJobIds?: string[];
 }
 
 export function decodePostgresEvent(row: {
@@ -106,6 +107,9 @@ export function decodePostgresEvent(row: {
     ...(Object.hasOwn(payload, 'dlqEntry') && { dlqEntry }),
     ...(Object.hasOwn(payload, 'dlqRetryState') && {
       dlqRetryState: payload.dlqRetryState,
+    }),
+    ...(Array.isArray(payload.prunedJobIds) && {
+      prunedJobIds: payload.prunedJobIds.map((id) => jobId(String(id))),
     }),
   };
 }

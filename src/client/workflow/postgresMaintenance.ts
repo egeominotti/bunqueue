@@ -10,7 +10,7 @@
 
 import type { SQL, TransactionSQL } from 'bun';
 import { isLive } from './admission';
-import { clock } from './clock';
+import { workflowPgNow } from './postgresClock';
 import { pgRequiredInt } from './postgresCodec';
 import { runWorkflowPgTx } from './postgresConfig';
 import { unpack } from './storeCodec';
@@ -157,7 +157,7 @@ export async function cleanupPostgresExecutions(
   states: string[] = ['completed', 'failed', 'cancelled']
 ): Promise<number> {
   if (states.length === 0) return 0;
-  const now = clock().now();
+  const now = await workflowPgNow(sql);
   const cutoff = computeCutoff(now, maxAgeMs);
 
   let totalDeleted = 0;
@@ -202,7 +202,7 @@ export async function archivePostgresExecutions(
   states: string[] = ['completed', 'failed', 'cancelled']
 ): Promise<number> {
   if (states.length === 0) return 0;
-  const now = clock().now();
+  const now = await workflowPgNow(sql);
   const cutoff = computeCutoff(now, maxAgeMs);
 
   let totalArchived = 0;

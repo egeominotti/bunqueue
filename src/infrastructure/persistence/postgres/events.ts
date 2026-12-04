@@ -26,6 +26,9 @@ export function postgresEventDrainBatchSize(maxQueueEvents: number): number {
 }
 
 function requiresQueueInvalidation(event: PostgresStoreEvent): boolean {
+  if (event.type === 'completions-pruned' || event.type === 'dlq-pruned') {
+    return !event.prunedJobIds;
+  }
   return event.type.startsWith('queue-') || (!event.job && event.state === null);
 }
 
@@ -81,9 +84,7 @@ export class PostgresEventStream {
       if (watermark.commitSeq > baseline.commitSeq) {
         this.queueCursors.applied(watermark.queue, watermark.commitSeq);
       }
-      // `PostgresQueueManagerState` loads a full snapshot of every queue after
-      // this call, so recorded prunes are already covered and must not refresh
-      // the freshly loaded read model.
+      // Full startup snapshot already covers recorded prunes.
       this.queueCursors.remember(watermark);
     }
     this.subscription = await this.ctx.sql.listen(
@@ -115,13 +116,17 @@ export class PostgresEventStream {
     this.pollTimer = null;
     if (this.retentionRetryTimer) clearTimeout(this.retentionRetryTimer);
     this.retentionRetryTimer = null;
-    await this.subscription?.unlisten();
+    const sub = this.subscription;
     this.subscription = null;
-    for (const registrations of this.waiters.values()) {
-      for (const registration of [...registrations]) registration.resolve();
+    try {
+      await sub?.unlisten();
+    } finally {
+      for (const registrations of this.waiters.values()) {
+        for (const registration of [...registrations]) registration.resolve();
+      }
+      this.waiters.clear();
+      await this.draining;
     }
-    this.waiters.clear();
-    await this.draining;
   }
 
   /** Resolve on a wake-up, after `timeoutMs` (any length; NaN or <= 0: at once) or on abort. */
@@ -202,7 +207,7 @@ export class PostgresEventStream {
     if (this.draining) return this.draining;
     this.draining = this.drainLoop()
       .then(() => {
-        if (!this.closed && !this.retentionRetryTimer) this.reportDrainStatus(null);
+        if (!this.closed) this.reportDrainStatus(null);
       })
       .catch((error: unknown) => {
         this.reportDrainStatus(error instanceof Error ? error : new Error(String(error)));
@@ -224,9 +229,7 @@ export class PostgresEventStream {
       await this.convergeEventRetention();
       await this.scanPruneWatermarks();
       const entries = await loadPostgresJournalEventsAfter(this.ctx, this.journalCursor, batchSize);
-      // Always re-check retention against the pre-batch position: a prune that
-      // committed after the previous scan can have removed queue history this
-      // batch does not contain, and applying the batch would hide the gap.
+      // Re-check watermarks after reading the batch so concurrent prunes cannot hide a gap.
       if (entries.length > 0) this.checkpointScanRequested = true;
       await this.scanPruneWatermarks();
       for (const entry of entries) this.applyEvent(entry);

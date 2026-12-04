@@ -52,7 +52,8 @@ export async function runWaitFor(
   }
 
   const waitKey = `__waitFor:${node.event}`;
-  const now = clock().now();
+  const now = deps.store.now ? await deps.store.now() : clock().now();
+  deps.assertActive();
   let remaining: number | null = null;
   let waitDeadlineAt: number | null = null;
   let wroteWaitRecord = false;
@@ -63,6 +64,7 @@ export async function runWaitFor(
       node,
       idx,
       waitingSince,
+      now,
       reason: `Workflow execution "${exec.id}" timed out after deadline`,
     });
     return;
@@ -75,21 +77,21 @@ export async function runWaitFor(
       wroteWaitRecord = true;
     }
 
-    const elapsed = clock().now() - waitingSince;
+    const elapsed = now - waitingSince;
     if (!Number.isFinite(elapsed) || elapsed >= node.timeout) {
       const reason = Number.isFinite(elapsed)
         ? undefined
         : `Signal "${node.event}" wait has an invalid start time (${String(waitingSince)}); ` +
           `its ${node.timeout}ms budget cannot be measured`;
-      await expireGate(deps, exec, wf, { node, idx, waitingSince, reason });
+      await expireGate(deps, exec, wf, { node, idx, waitingSince, now, reason });
       return;
     }
-    remaining = node.timeout - (clock().now() - waitingSince);
+    remaining = node.timeout - elapsed;
     const computedDeadline = waitingSince + node.timeout;
     waitDeadlineAt = Number.isSafeInteger(computedDeadline) ? computedDeadline : null;
   }
   if (exec.deadlineAt !== undefined && Number.isSafeInteger(exec.deadlineAt)) {
-    const execRemaining = Math.max(0, exec.deadlineAt - clock().now());
+    const execRemaining = Math.max(0, exec.deadlineAt - now);
     remaining = remaining === null ? execRemaining : Math.min(remaining, execRemaining);
     waitDeadlineAt =
       waitDeadlineAt === null ? exec.deadlineAt : Math.min(waitDeadlineAt, exec.deadlineAt);
@@ -130,6 +132,7 @@ interface ExpiredGate {
   node: Extract<WorkflowNode, { type: 'waitFor' }>;
   idx: number;
   waitingSince: number;
+  now: number;
   /** Overrides the timeout reason (a budget that cannot be measured). */
   reason?: string;
 }
@@ -161,7 +164,7 @@ async function expireGate(
       [`__waitFor:${node.event}`]: {
         status: 'failed',
         startedAt: waitingSince,
-        completedAt: clock().now(),
+        completedAt: gate.now,
         error: timeoutReason,
       },
     },

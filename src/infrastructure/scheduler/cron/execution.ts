@@ -153,8 +153,18 @@ export class CronExecution extends CronRuntime {
       return 'no-worker';
     }
     const lastFire = this.lastFiredAt.get(cron.name);
-    const interval = cron.repeatEvery ?? 60000;
-    if (lastFire && now - lastFire < interval * 0.8) return 'overlap';
+    if (lastFire !== undefined && now >= lastFire) {
+      let interval = cron.repeatEvery ?? 60000;
+      if (cron.repeatEvery === null && cron.schedule) {
+        const nextAfterLast = getNextCronRun(
+          expandCronShortcut(cron.schedule),
+          lastFire,
+          cron.timezone ?? undefined
+        );
+        if (nextAfterLast > lastFire) interval = nextAfterLast - lastFire;
+      }
+      if (now - lastFire < interval * 0.8) return 'overlap';
+    }
     return null;
   }
 

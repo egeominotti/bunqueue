@@ -18,6 +18,7 @@ export class PostgresEventCommitGc {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private active: Promise<void> | null = null;
   private closed = false;
+  private consecutiveErrors = 0;
   private readonly batchSize: number;
   private readonly maxBatches: number;
   private readonly idleDelayMs: number;
@@ -62,10 +63,13 @@ export class PostgresEventCommitGc {
     let nextDelay = this.idleDelayMs;
     try {
       const deleted = await this.prune(this.batchSize, this.maxBatches);
+      this.consecutiveErrors = 0;
       if (deleted >= this.batchSize * this.maxBatches) nextDelay = this.backlogDelayMs;
       this.report('event-commit-gc', null);
     } catch (error) {
-      nextDelay = this.backlogDelayMs;
+      this.consecutiveErrors++;
+      const base = Math.max(this.backlogDelayMs, 250);
+      nextDelay = Math.min(this.idleDelayMs, base * 2 ** Math.min(this.consecutiveErrors - 1, 8));
       this.report('event-commit-gc', error);
     } finally {
       this.schedule(nextDelay);

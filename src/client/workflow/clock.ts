@@ -51,6 +51,11 @@ export function clock(): Clock {
   return current;
 }
 
+/** True when the engine is using the default real wall clock (not a test simulation). */
+export function isRealClock(): boolean {
+  return current === realClock;
+}
+
 /**
  * Install a clock, returning the previous one so a test can restore it.
  *

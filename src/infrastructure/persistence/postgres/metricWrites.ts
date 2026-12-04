@@ -121,6 +121,86 @@ async function updateBucketsAndTotals(
   `;
 }
 
+const MAX_PRUNE_CACHE_ENTRIES = 10_000;
+const pruneCacheByContext = new WeakMap<PostgresContext, Map<string, number>>();
+const pendingPrunesByTx = new WeakMap<TransactionSQL, Array<{ key: string; minute: number }>>();
+
+function contextPruneCache(ctx: PostgresContext): Map<string, number> {
+  let cache = pruneCacheByContext.get(ctx);
+  if (!cache) {
+    cache = new Map<string, number>();
+    pruneCacheByContext.set(ctx, cache);
+  }
+  return cache;
+}
+
+/** Track metric prune cache marks on `tx` so they apply only after PostgreSQL commits. */
+export function beginMetricPruneTracking(tx: TransactionSQL): void {
+  pendingPrunesByTx.set(tx, []);
+}
+
+/** Flush metric prune cache marks for a committed transaction. */
+export function commitMetricPruneTracking(ctx: PostgresContext, tx: TransactionSQL): void {
+  const pending = pendingPrunesByTx.get(tx);
+  pendingPrunesByTx.delete(tx);
+  if (!pending || pending.length === 0) return;
+  const cache = contextPruneCache(ctx);
+  if (cache.size + pending.length > MAX_PRUNE_CACHE_ENTRIES) cache.clear();
+  for (const entry of pending) cache.set(entry.key, entry.minute);
+}
+
+/** Discard uncommitted metric prune marks after transaction rollback. */
+export function discardMetricPruneTracking(tx: TransactionSQL): void {
+  pendingPrunesByTx.delete(tx);
+}
+
+function bucketPruneKey(
+  namespace: string,
+  queue: string,
+  type: QueueMetricType,
+  limit: number
+): string {
+  return `${namespace}\0${queue}\0${type}\0${limit}`;
+}
+
+function queuesNeedingBucketPrune(
+  ctx: PostgresContext,
+  queues: readonly string[],
+  type: QueueMetricType,
+  limit: number,
+  minute: number
+): string[] {
+  if (limit === 0) return [...queues];
+  const cache = contextPruneCache(ctx);
+  return queues.filter((queue) => {
+    const key = bucketPruneKey(ctx.config.namespace, queue, type, limit);
+    return cache.get(key) !== minute;
+  });
+}
+
+function recordBucketsPruned(
+  tx: TransactionSQL,
+  ctx: PostgresContext,
+  queues: readonly string[],
+  type: QueueMetricType,
+  limit: number,
+  minute: number
+): void {
+  if (limit === 0 || queues.length === 0) return;
+  const pending = pendingPrunesByTx.get(tx);
+  if (pending) {
+    for (const queue of queues) {
+      pending.push({ key: bucketPruneKey(ctx.config.namespace, queue, type, limit), minute });
+    }
+    return;
+  }
+  const cache = contextPruneCache(ctx);
+  if (cache.size + queues.length > MAX_PRUNE_CACHE_ENTRIES) cache.clear();
+  for (const queue of queues) {
+    cache.set(bucketPruneKey(ctx.config.namespace, queue, type, limit), minute);
+  }
+}
+
 /** Update exact durable metrics while minimizing time spent holding shared hot rows. */
 export async function recordPostgresMetricAdditions(
   tx: TransactionSQL,
@@ -132,16 +212,21 @@ export async function recordPostgresMetricAdditions(
   const additions = normalizeAdditions(inputs);
   if (additions.length === 0) return;
   const minute = Math.floor(now / 60_000);
-  await pruneMetricBuckets(
-    tx,
+  const limit = ctx.config.maxMetricDataPoints;
+  const queuesToPrune = queuesNeedingBucketPrune(
     ctx,
     additions.map(({ queue }) => queue),
     type,
+    limit,
     minute
   );
-  if (ctx.config.maxMetricDataPoints === 0) {
+  if (queuesToPrune.length > 0) {
+    await pruneMetricBuckets(tx, ctx, queuesToPrune, type, minute);
+  }
+  if (limit === 0) {
     await updateTotalsWithoutBuckets(tx, ctx, type, additions, now);
     return;
   }
   await updateBucketsAndTotals(tx, ctx, type, additions, now);
+  recordBucketsPruned(tx, ctx, queuesToPrune, type, limit, minute);
 }

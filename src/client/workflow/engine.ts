@@ -15,6 +15,7 @@ import {
 } from './engineRuntime';
 import type { WorkflowExecutor } from './executor';
 import type { PostgresRecoverySweeper } from './postgresRecoverySweeper';
+import type { PostgresWorkflowStore } from './postgresStore';
 import type { PostgresWaitSweeper } from './postgresWaitSweeper';
 import type { WorkflowStore } from './store';
 import type { WorkflowStoreBackend } from './storeBackend';
@@ -42,6 +43,7 @@ export class Engine {
   private readonly worker: Worker;
   private readonly store: WorkflowStoreBackend;
   private readonly sqliteStore: WorkflowStore | null;
+  private readonly pgStore: PostgresWorkflowStore | null;
   private readonly waitSweeper: PostgresWaitSweeper | null;
   private readonly recoverySweeper: PostgresRecoverySweeper | null;
   private readonly retentionScheduler: WorkflowRetentionScheduler | null;
@@ -57,6 +59,7 @@ export class Engine {
     this.worker = components.worker;
     this.store = components.store;
     this.sqliteStore = components.sqliteStore;
+    this.pgStore = components.pgStore;
     this.waitSweeper = components.waitSweeper;
     this.recoverySweeper = components.recoverySweeper;
     this.retentionScheduler = components.retentionScheduler;
@@ -157,7 +160,7 @@ export class Engine {
   }
 
   async getHealth(): Promise<WorkflowEngineHealth> {
-    return await buildEngineHealth({
+    const health = await buildEngineHealth({
       backend: this.sqliteStore ? 'sqlite' : 'postgres',
       store: this.store,
       ready: this.isReady,
@@ -169,6 +172,11 @@ export class Engine {
       waitSweeper: this.waitSweeper?.getHealth() ?? DISABLED_SWEEPER_HEALTH,
       recoverySweeper: this.recoverySweeper?.getHealth() ?? DISABLED_SWEEPER_HEALTH,
     });
+    if (this.pgStore && this.workerRunning && !this.closed && health.storageOk && !health.ready) {
+      this.isReady = true;
+      return { ...health, ready: true, healthy: true };
+    }
+    return health;
   }
 
   async resumeCompensation(executionId: string): Promise<void> {
@@ -238,6 +246,13 @@ export class Engine {
     this.waitSweeper?.stop();
     this.executor.close(force);
     await this.worker.close(force);
+    if (!force) {
+      await Promise.allSettled([
+        this.retentionScheduler?.drain(),
+        this.recoverySweeper?.drain(),
+        this.waitSweeper?.drain(),
+      ]);
+    }
     this.queue.close();
     await this.store.close();
     this.emitter.removeAllListeners();

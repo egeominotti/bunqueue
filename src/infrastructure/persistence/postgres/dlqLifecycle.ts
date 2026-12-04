@@ -59,9 +59,20 @@ async function deleteTerminalRows(
     DELETE FROM bunqueue_jobs
     WHERE namespace = ${ctx.config.namespace} AND id = ANY(${values})
   `;
-  const queues = [...new Set(rows.map((row) => row.queue))].sort();
-  for (const queue of queues) {
-    await recordPostgresDlqInvalidation(tx, ctx, queue, occurredAt);
+  const idsByQueue = new Map<string, JobId[]>();
+  for (const row of rows) {
+    const list = idsByQueue.get(row.queue);
+    if (list) list.push(jobId(row.id));
+    else idsByQueue.set(row.queue, [jobId(row.id)]);
+  }
+  for (const queue of [...idsByQueue.keys()].sort()) {
+    await recordPostgresEvent(tx, ctx, {
+      queue,
+      type: 'dlq-pruned',
+      jobId: jobId(`__queue__:${queue}`),
+      occurredAt,
+      prunedJobIds: idsByQueue.get(queue)!.sort(),
+    });
   }
 }
 

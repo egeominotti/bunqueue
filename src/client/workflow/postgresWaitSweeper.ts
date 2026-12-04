@@ -25,7 +25,7 @@ export interface WaitSweeperDeps {
 
 export class PostgresWaitSweeper {
   private timer: TimerHandle | null = null;
-  private inFlight = false;
+  private inFlightPromise: Promise<void> | null = null;
   private started = false;
   private stopped = false;
   private lastRunAt: number | null = null;
@@ -55,6 +55,10 @@ export class PostgresWaitSweeper {
     }
   }
 
+  async drain(): Promise<void> {
+    await this.inFlightPromise;
+  }
+
   getHealth(): WorkflowSweeperHealth {
     return {
       enabled: this.deps.intervalMs > 0 && Boolean(this.deps.store.claimExpiredWaits),
@@ -73,17 +77,28 @@ export class PostgresWaitSweeper {
     this.timer.unref?.();
   }
 
-  private async tick(): Promise<void> {
-    if (this.stopped || this.inFlight || !this.deps.isActive()) return;
+  private tick(): Promise<void> {
+    if (this.stopped || this.inFlightPromise || !this.deps.isActive()) return Promise.resolve();
     const claimExpired = this.deps.store.claimExpiredWaits;
-    if (!claimExpired) return;
+    if (!claimExpired) return Promise.resolve();
     const names = this.deps.workflowNames();
     if (names.length === 0) {
       this.scheduleNext();
-      return;
+      return Promise.resolve();
     }
 
-    this.inFlight = true;
+    const run = this.runTick(claimExpired, names).finally(() => {
+      if (this.inFlightPromise === run) this.inFlightPromise = null;
+      this.scheduleNext();
+    });
+    this.inFlightPromise = run;
+    return run;
+  }
+
+  private async runTick(
+    claimExpired: NonNullable<WorkflowStoreBackend['claimExpiredWaits']>,
+    names: readonly string[]
+  ): Promise<void> {
     try {
       const due = await claimExpired.call(
         this.deps.store,
@@ -111,9 +126,6 @@ export class PostgresWaitSweeper {
     } catch (err) {
       this.lastRunAt = clock().now();
       this.lastError = err instanceof Error ? err.message : String(err);
-    } finally {
-      this.inFlight = false;
-      this.scheduleNext();
     }
   }
 }

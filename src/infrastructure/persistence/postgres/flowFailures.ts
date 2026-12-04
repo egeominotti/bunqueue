@@ -52,10 +52,7 @@ export interface PostgresDlqLimitRequest {
   readonly propagation?: PostgresFlowFailurePropagation | null;
 }
 
-async function storeFailureValue(
-  input: FlowFailureMutation,
-  mode: 'ignore' | 'continue'
-): Promise<void> {
+async function storeFailureValue(input: FlowFailureMutation, mode: 'ignore' | 'continue') {
   const { tx, ctx, child, error, now } = input;
   await tx`
     INSERT INTO bunqueue_flow_failures
@@ -64,27 +61,18 @@ async function storeFailureValue(
       (${ctx.config.namespace}, ${String(child.parentId)}, ${String(child.id)}, ${child.queue},
        ${mode}, ${error}, ${now})
     ON CONFLICT (namespace, parent_id, child_id) DO UPDATE SET
-      child_queue = excluded.child_queue,
-      mode = excluded.mode,
-      error = excluded.error,
-      created_at = excluded.created_at
+      child_queue = excluded.child_queue, mode = excluded.mode,
+      error = excluded.error, created_at = excluded.created_at
   `;
 }
 
-async function unresolvedCount(
-  tx: TransactionSQL,
-  ctx: PostgresContext,
-  parentId: JobId
-): Promise<number> {
+async function unresolvedCount(tx: TransactionSQL, ctx: PostgresContext, parentId: JobId) {
   const [row] = await tx<{ count: number | string | bigint }[]>`
-    SELECT COUNT(*)::bigint AS count
-    FROM bunqueue_dependencies AS dependency
-    WHERE dependency.namespace = ${ctx.config.namespace}
-      AND dependency.job_id = ${String(parentId)}
+    SELECT COUNT(*)::bigint AS count FROM bunqueue_dependencies AS dependency
+    WHERE dependency.namespace = ${ctx.config.namespace} AND dependency.job_id = ${String(parentId)}
       AND NOT EXISTS (
         SELECT 1 FROM bunqueue_completions AS completion
-        WHERE completion.namespace = dependency.namespace
-          AND completion.job_id = dependency.dependency_id
+        WHERE completion.namespace = dependency.namespace AND completion.job_id = dependency.dependency_id
       )
   `;
   return Number(row.count);
@@ -116,7 +104,7 @@ async function recordPropagation(
   return inserted.length > 0 ? { parentId: parent.parentId, childId: parent.id } : null;
 }
 
-async function failParent(input: FlowFailureMutation): Promise<PostgresDlqLimitRequest> {
+async function failParent(input: FlowFailureMutation, deferMetrics: boolean) {
   const { tx, ctx, parent, child, error, now } = input;
   const message = failedByChildMessage(String(child.id), error);
   parent.completedAt = now;
@@ -152,6 +140,7 @@ async function failParent(input: FlowFailureMutation): Promise<PostgresDlqLimitR
     error: message,
     dlqEntry: entry,
     dlqRetryState: null,
+    deferMetrics,
   });
   return { queue: parent.queue, maxEntries: dlq.maxEntries, propagation };
 }
@@ -192,7 +181,6 @@ async function releaseDependencies(
   }
 }
 
-/** Serialize mutations involving one flow parent across brokers. */
 export async function lockPostgresFlowParent(
   tx: TransactionSQL,
   ctx: PostgresContext,
@@ -201,7 +189,6 @@ export async function lockPostgresFlowParent(
   await lockPostgresFlowParents(tx, ctx, [parentId]);
 }
 
-/** Acquire a flow-parent batch in canonical order with one database round trip. */
 export async function lockPostgresFlowParents(
   tx: TransactionSQL,
   ctx: PostgresContext,
@@ -214,18 +201,14 @@ export async function lockPostgresFlowParents(
   await tx`
     WITH ordered_ids AS MATERIALIZED (
       SELECT DISTINCT hashtextextended(lock_name, 0) AS lock_key
-      FROM unnest(${tx.array(lockNames, 'TEXT')}) AS parent(lock_name)
-      ORDER BY lock_key
+      FROM unnest(${tx.array(lockNames, 'TEXT')}) AS parent(lock_name) ORDER BY lock_key
     ), locked_ids AS MATERIALIZED (
-      SELECT lock_key, pg_advisory_xact_lock(lock_key) AS acquired
-      FROM ordered_ids
-      ORDER BY lock_key
+      SELECT lock_key, pg_advisory_xact_lock(lock_key) AS acquired FROM ordered_ids ORDER BY lock_key
     )
     SELECT COUNT(*) FROM locked_ids
   `;
 }
 
-/** Lock child attachment, then its current parent, before a terminal row mutation. */
 export async function lockPostgresJobFlowParent(
   tx: TransactionSQL,
   ctx: PostgresContext,
@@ -233,8 +216,7 @@ export async function lockPostgresJobFlowParent(
 ): Promise<void> {
   await lockPostgresDependencyCompletions(tx, ctx, [childId]);
   const [row] = await tx<{ parent_id: string | null }[]>`
-    SELECT parent_id FROM bunqueue_jobs
-    WHERE namespace = ${ctx.config.namespace} AND id = ${String(childId)}
+    SELECT parent_id FROM bunqueue_jobs WHERE namespace = ${ctx.config.namespace} AND id = ${String(childId)}
   `;
   if (row?.parent_id) await lockPostgresFlowParent(tx, ctx, row.parent_id as JobId);
 }
@@ -245,21 +227,26 @@ export async function applyPostgresFlowFailure(
   ctx: PostgresContext,
   child: Job,
   errorValue: string | undefined,
-  now: number
+  now: number,
+  deferMetrics = false
 ): Promise<PostgresDlqLimitRequest | null> {
   const mode = postgresFlowFailureMode(child);
   if (!mode || !child.parentId) return null;
   const rows = await tx<PostgresJobRow[]>`
     SELECT * FROM bunqueue_jobs
-    WHERE namespace = ${ctx.config.namespace} AND id = ${String(child.parentId)}
-    FOR UPDATE
+    WHERE namespace = ${ctx.config.namespace} AND id = ${String(child.parentId)} FOR UPDATE
   `;
   const row = rows[0];
   if (!row || !LINKABLE_STATES.includes(row.state)) return null;
-  const parent = decodePostgresJob(row).job;
-  const error = errorValue ?? 'unknown error';
-  const input = { tx, ctx, parent, child, error, now };
-  if (mode === 'fail') return await failParent(input);
+  const input = {
+    tx,
+    ctx,
+    parent: decodePostgresJob(row).job,
+    child,
+    error: errorValue ?? 'unknown error',
+    now,
+  };
+  if (mode === 'fail') return await failParent(input, deferMetrics);
   await releaseDependencies(input, mode);
   return null;
 }

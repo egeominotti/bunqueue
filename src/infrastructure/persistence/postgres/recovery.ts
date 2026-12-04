@@ -8,6 +8,8 @@ import {
 } from '../../../domain/types/dlq';
 import { decodePostgresJob, encodePostgresValue } from './codec';
 import { databaseNow, recordPostgresEvent, type PostgresContext } from './context';
+import { recordPostgresMetricAdditions, type PostgresMetricAddition } from './metricWrites';
+import { runPostgresTransactionWithRetry } from './transactionRetry';
 import {
   applyPostgresFlowFailure,
   clearPostgresParentFlowFailures,
@@ -109,6 +111,7 @@ async function failExpiredLease(
     removed,
     dlqEntry: removed ? null : entry,
     dlqRetryState: null,
+    deferMetrics: true,
   });
   return removed ? null : dlq.maxEntries;
 }
@@ -118,8 +121,9 @@ export async function recoverExpiredPostgresLeases(
   ctx: PostgresContext,
   limit = 100
 ): Promise<number> {
-  const result = await ctx.sql.begin(async (tx) => {
+  const result = await runPostgresTransactionWithRetry(ctx, async (tx) => {
     const propagations: PostgresDlqLimitRequest['propagation'][] = [];
+    const failedMetrics: PostgresMetricAddition[] = [];
     const now = await databaseNow(tx);
     const initialCandidates = await tx<Array<{ id: string }>>`
       SELECT id FROM bunqueue_jobs
@@ -202,12 +206,19 @@ export async function recoverExpiredPostgresLeases(
       if (!attemptsExhausted && !stallsExhausted) await retryExpiredLease(tx, ctx, failure);
       else {
         const maxEntries = await failExpiredLease(tx, ctx, failure);
+        failedMetrics.push({ queue: job.queue, count: 1 });
         await clearPostgresParentFlowFailures(tx, ctx, job.id);
-        const request = await applyPostgresFlowFailure(tx, ctx, job, error, now);
+        const request = await applyPostgresFlowFailure(tx, ctx, job, error, now, true);
         if (maxEntries !== null) dlqLimits.set(job.queue, maxEntries);
-        if (request) dlqLimits.set(request.queue, request.maxEntries);
+        if (request) {
+          dlqLimits.set(request.queue, request.maxEntries);
+          failedMetrics.push({ queue: request.queue, count: 1 });
+        }
         propagations.push(request?.propagation);
       }
+    }
+    if (failedMetrics.length > 0) {
+      await recordPostgresMetricAdditions(tx, ctx, 'failed', failedMetrics, now);
     }
     return { count: rows.length, dlqLimits, propagations };
   });

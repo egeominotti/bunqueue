@@ -6,10 +6,11 @@
 
 import type { SQL } from 'bun';
 import { isLive } from './admission';
-import { clock } from './clock';
+import { workflowPgNow } from './postgresClock';
 import {
   decodePostgresExecution,
   packNullable,
+  pgInt,
   pgRequiredInt,
   type PostgresExecutionRow,
 } from './postgresCodec';
@@ -108,7 +109,7 @@ export async function updatePostgresExecution(
   namespace: string,
   exec: Execution
 ): Promise<void> {
-  exec.updatedAt = clock().now();
+  exec.updatedAt = await workflowPgNow(sql);
   const clearDeadline = exec.state !== 'waiting';
   await sql`
     UPDATE bunqueue_workflow_executions
@@ -127,8 +128,8 @@ export async function updatePostgresExecution(
 }
 
 /**
- * Atomically cancel a live PostgreSQL workflow execution, clearing any active lease
- * so remote pods abort on their next lease renewal or fenced write.
+ * Atomically cancel a live PostgreSQL workflow execution, preserving an active node
+ * lease until the remote pod fails renewal/write and unwinds (and clearing idle/expired leases).
  */
 export async function cancelPostgresExecution(
   sql: SQL,
@@ -150,25 +151,43 @@ export async function cancelPostgresExecution(
       return { found: true, cancelled: false, state: exec.state, willCompensate: false };
     }
     const willCompensate = willCompensateFn(exec);
+    const now = await workflowPgNow(tx);
+    const currentUntil = pgInt(row.lease_until);
+    const hasActiveNodeLease =
+      row.lease_kind === 'node' && currentUntil !== null && currentUntil > now;
     exec.state = 'cancelled';
     exec.cancelled = true;
     exec.failureReason = reason;
     exec.rollbackStatus = willCompensate ? undefined : 'not-applicable';
-    exec.updatedAt = clock().now();
-    await tx`
-      UPDATE bunqueue_workflow_executions
-      SET state = 'cancelled',
-          meta = ${packExecutionMeta(exec)},
-          needs_rollback = ${willCompensate},
-          wait_deadline_at = NULL,
-          lease_kind = NULL,
-          lease_owner = NULL,
-          lease_token = NULL,
-          lease_node_index = NULL,
-          lease_until = NULL,
-          updated_at = ${exec.updatedAt}
-      WHERE namespace = ${namespace} AND id = ${id}
-    `;
+    exec.updatedAt = now;
+    if (hasActiveNodeLease) {
+      // Preserve the active node lease until the remote pod fails renewal/write and
+      // unwinds its step handler so compensation never overlaps with in-flight work.
+      await tx`
+        UPDATE bunqueue_workflow_executions
+        SET state = 'cancelled',
+            meta = ${packExecutionMeta(exec)},
+            needs_rollback = ${willCompensate},
+            wait_deadline_at = NULL,
+            updated_at = ${exec.updatedAt}
+        WHERE namespace = ${namespace} AND id = ${id}
+      `;
+    } else {
+      await tx`
+        UPDATE bunqueue_workflow_executions
+        SET state = 'cancelled',
+            meta = ${packExecutionMeta(exec)},
+            needs_rollback = ${willCompensate},
+            wait_deadline_at = NULL,
+            lease_kind = NULL,
+            lease_owner = NULL,
+            lease_token = NULL,
+            lease_node_index = NULL,
+            lease_until = NULL,
+            updated_at = ${exec.updatedAt}
+        WHERE namespace = ${namespace} AND id = ${id}
+      `;
+    }
     return { found: true, cancelled: true, state: 'cancelled', willCompensate, exec };
   });
 }
@@ -254,5 +273,10 @@ export async function getPostgresWorkflowStats(
 }
 
 export async function pingPostgresWorkflowStore(sql: SQL): Promise<void> {
-  await sql`SELECT 1`;
+  const [row] = await sql<Array<{ writable: boolean }>>`
+    SELECT (NOT pg_is_in_recovery() AND current_setting('transaction_read_only') <> 'on') AS writable
+  `;
+  if (!row?.writable) {
+    throw new Error('PostgreSQL workflow store is read-only (standby or read-only session)');
+  }
 }

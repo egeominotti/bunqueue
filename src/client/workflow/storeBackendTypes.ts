@@ -132,6 +132,8 @@ export interface ExpiredWaitCandidate {
 
 export interface WorkflowStoreBackend {
   readonly isAsync: boolean;
+  /** Optional authoritative store clock in epoch ms (PostgreSQL `clock_timestamp()`). */
+  now?(): StoreResult<number>;
   ensureReady(): StoreResult<void>;
   save(exec: Execution): StoreResult<void>;
   saveIdempotent(exec: Execution): StoreResult<{ id: string; deduplicated: boolean }>;

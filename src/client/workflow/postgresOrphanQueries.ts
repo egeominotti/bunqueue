@@ -4,7 +4,7 @@
  */
 
 import type { SQL } from 'bun';
-import { clock } from './clock';
+import { workflowPgNow } from './postgresClock';
 import { decodePostgresExecution, pgRequiredInt, type PostgresExecutionRow } from './postgresCodec';
 import { runWorkflowPgTx } from './postgresConfig';
 import type { ExpiredWaitCandidate } from './storeBackendTypes';
@@ -20,7 +20,7 @@ export async function claimExpiredPostgresWaits(
 ): Promise<ExpiredWaitCandidate[]> {
   if (workflowNames.length === 0 || limit <= 0) return [];
   const rows = await runWorkflowPgTx(sql, async (tx) => {
-    const now = clock().now();
+    const now = await workflowPgNow(tx);
     const nextRecheckAt = now + recheckDelayMs;
     return await tx<
       Array<{ id: string; workflow_name: string; current_node_index: number | string | bigint }>
@@ -66,7 +66,7 @@ export async function claimOrphanedRunningPostgresExecutions(
 ): Promise<ExpiredWaitCandidate[]> {
   if (workflowNames.length === 0 || limit <= 0) return [];
   const rows = await runWorkflowPgTx(sql, async (tx) => {
-    const now = clock().now();
+    const now = await workflowPgNow(tx);
     const orphanCutoff = now - orphanGraceMs;
     return await tx<
       Array<{ id: string; workflow_name: string; current_node_index: number | string | bigint }>
@@ -118,7 +118,7 @@ export async function listOrphanedCompensationPostgresExecutions(
   getById: (id: string) => Promise<Execution | null>
 ): Promise<Execution[]> {
   if (workflowNames.length === 0 || limit <= 0) return [];
-  const now = clock().now();
+  const now = await workflowPgNow(sql);
   const orphanCutoff = now - orphanGraceMs;
   const rows = await sql<PostgresExecutionRow[]>`
     SELECT * FROM bunqueue_workflow_executions

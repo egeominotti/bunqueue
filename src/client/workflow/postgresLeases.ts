@@ -10,6 +10,7 @@
 import type { SQL } from 'bun';
 import { isLive } from './admission';
 import { clock, type TimerHandle } from './clock';
+import { workflowPgNow } from './postgresClock';
 import {
   decodePostgresExecution,
   pgInt,
@@ -78,7 +79,8 @@ export class PostgresLeaseCoordinator {
       }
       // Compute timestamps AFTER acquiring FOR UPDATE so lock wait or retry backoff
       // never compares against a stale clock or stamps a pre-shortened lease.
-      const now = clock().now();
+      const localBefore = clock().now();
+      const now = await workflowPgNow(tx);
       const currentUntil = pgInt(row.lease_until);
       if (currentUntil !== null && currentUntil > now) {
         return {
@@ -101,7 +103,11 @@ export class PostgresLeaseCoordinator {
         WHERE namespace = ${this.config.namespace} AND id = ${executionId}
         RETURNING *
       `;
-      return { kind: 'acquired' as const, exec: decodePostgresExecution(updated), leaseUntil };
+      return {
+        kind: 'acquired' as const,
+        exec: decodePostgresExecution(updated),
+        localLeaseUntil: localBefore + this.config.leaseDurationMs,
+      };
     });
 
     if (claimed.kind === 'reject') return claimed;
@@ -120,7 +126,7 @@ export class PostgresLeaseCoordinator {
             executionId,
             token,
             leaseDurationMs: this.config.leaseDurationMs,
-            initialLeaseUntil: claimed.leaseUntil,
+            initialLeaseUntil: claimed.localLeaseUntil,
             isClosed: () => this.closed,
             isReleased,
             timers: this.timers,
@@ -165,7 +171,8 @@ export class PostgresLeaseCoordinator {
         `;
         if (!row) throw new Error(`Execution "${executionId}" not found`);
         if (isLive(row.state)) return { kind: 'not-compensatable', state: row.state };
-        const now = clock().now();
+        const localBefore = clock().now();
+        const now = await workflowPgNow(tx);
         const currentUntil = pgInt(row.lease_until);
         if (currentUntil !== null && currentUntil > now) return { kind: 'busy' };
         const leaseUntil = now + this.config.leaseDurationMs;
@@ -178,7 +185,7 @@ export class PostgresLeaseCoordinator {
               lease_until = ${leaseUntil}
           WHERE namespace = ${this.config.namespace} AND id = ${executionId}
         `;
-        return { kind: 'acquired', leaseUntil };
+        return { kind: 'acquired', leaseUntil: localBefore + this.config.leaseDurationMs };
       });
     } catch (error) {
       releaseLocal();

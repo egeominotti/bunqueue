@@ -37,8 +37,18 @@ function checkPrivateIpv4(hostname: string): string | null {
     return 'Webhook URL cannot point to shared address space (CGNAT) IP';
   }
   if (a === 192 && b === 0 && c === 0) return 'Webhook URL cannot point to reserved IP';
+  if (a === 192 && b === 0 && c === 2)
+    return 'Webhook URL cannot point to documentation/reserved IP';
+  if (a === 192 && b === 88 && c === 99)
+    return 'Webhook URL cannot point to deprecated 6to4 relay IP';
   if (a === 198 && (b === 18 || b === 19)) {
     return 'Webhook URL cannot point to benchmark/private IP';
+  }
+  if (a === 198 && b === 51 && c === 100) {
+    return 'Webhook URL cannot point to documentation/reserved IP';
+  }
+  if (a === 203 && b === 0 && c === 113) {
+    return 'Webhook URL cannot point to documentation/reserved IP';
   }
   if (a >= 224 && a <= 239) return 'Webhook URL cannot point to multicast IP';
   if (a >= 240) return 'Webhook URL cannot point to reserved IP';
@@ -131,10 +141,24 @@ function checkBlockedIpv6(hostname: string): string | null {
     const clientErr = checkPrivateIpv4(hextetsToIpv4(h[6] ^ 0xffff, h[7] ^ 0xffff));
     if (clientErr) return clientErr;
   }
-  // Discard-only prefix (100::/64, RFC 6666)
-  if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && h[3] === 0) {
-    return 'Webhook URL cannot point to discard-only IP';
+  // Discard-only (100::/64, RFC 6666) and dummy (100:0:0:1::/64, RFC 9780)
+  if (h[0] === 0x0100 && h[1] === 0 && h[2] === 0 && (h[3] === 0 || h[3] === 1)) {
+    return 'Webhook URL cannot point to reserved/discard IP';
   }
+  // IPv6 benchmarking (2001:2::/48, RFC 5180)
+  if (h[0] === 0x2001 && h[1] === 0x0002 && h[2] === 0x0000) {
+    return 'Webhook URL cannot point to benchmark IP';
+  }
+  // ORCHID / ORCHIDv2 / DRIP DETs (2001:10::/28, 2001:20::/28, 2001:30::/28)
+  if (h[0] === 0x2001 && h[1] >= 0x0010 && h[1] <= 0x003f) {
+    return 'Webhook URL cannot point to non-routable ORCHID/DRIP IP';
+  }
+  // IPv6 documentation prefixes (2001:db8::/32 RFC 3849, 3fff::/20 RFC 9637)
+  if ((h[0] === 0x2001 && h[1] === 0x0db8) || (h[0] === 0x3fff && (h[1] & 0xf000) === 0x0000)) {
+    return 'Webhook URL cannot point to documentation IP';
+  }
+  // SRv6 SIDs (5f00::/16, RFC 9602)
+  if (h[0] === 0x5f00) return 'Webhook URL cannot point to non-routable SRv6 IP';
 
   if ((h[0] & 0xfe00) === 0xfc00) return 'Webhook URL cannot point to private (ULA) IP';
   if ((h[0] & 0xffc0) === 0xfe80) return 'Webhook URL cannot point to link-local IP';

@@ -15,7 +15,7 @@ import type {
   WaitForCompletionOptions,
   WorkflowEngineStats,
 } from './types';
-import { runCompensation } from './compensator';
+import { runCompensation, type UnwindOutcome } from './compensator';
 import {
   abandonParkedCompensation,
   resumeCompensation,
@@ -149,7 +149,9 @@ export class WorkflowExecutor {
         isActive: () => this.fence.isActive(),
         assertActive: this.fence.assertActive,
         createNodeDeps: (lease, updateFn, signal) => this.createNodeDeps(lease, updateFn, signal),
-        compensate: (e, w) => this.compensate(e, w),
+        compensate: async (e, w) => {
+          await this.compensate(e, w);
+        },
       },
       data
     );
@@ -248,7 +250,9 @@ export class WorkflowExecutor {
       abortSignal,
       assertActive: this.fence.assertActive,
       start: (name, input, parentId) => this.start(name, input, parentId),
-      compensate: (e, w) => this.compensate(e, w),
+      compensate: async (e, w) => {
+        await this.compensate(e, w);
+      },
       recoverChildCompensation: async (child) => {
         this.fence.assertActive();
         const childWf = this.registry.resolveForExecution(child);
@@ -277,9 +281,9 @@ export class WorkflowExecutor {
       ms
     );
   }
-  private async compensate(exec: Execution, wf: Workflow): Promise<void> {
+  private async compensate(exec: Execution, wf: Workflow): Promise<UnwindOutcome> {
     this.fence.assertActive();
-    await runCompensation(exec, wf, this.store, this.emitter, this.registry.primary, {
+    return await runCompensation(exec, wf, this.store, this.emitter, this.registry.primary, {
       resolveWorkflow: (target) => this.registry.resolveForExecution(target),
       assertActive: this.fence.assertActive,
     });

@@ -1,15 +1,6 @@
 /**
- * WebSocket Handler - Pub/sub with dashboard events
- *
- * Format: { event: "job:completed", ts: 1710000000000, data: { queue, jobId, ... } }
- *
- * Subscribe:   { cmd: "Subscribe", events: ["job:*", "stats:snapshot", "queue:*"] }
- * Unsubscribe: { cmd: "Unsubscribe", events: ["job:*"] }
- * Wildcard:    "*" = all, "job:*" = all job events, "queue:*" = all queue events
- *
- * Periodic:    health:status (10s), stats:snapshot (5s)
- * On change:   queue:counts (emitted on every job state change)
- * Legacy:      clients that never Subscribe get all events in old format
+ * WebSocket Handler — pub/sub with dashboard events (Subscribe/Unsubscribe, wildcard
+ * matching, periodic health/stats/storage snapshots, coalesced queue:counts, legacy JSON).
  */
 
 import type { ServerWebSocket } from 'bun';
@@ -28,6 +19,7 @@ import {
   textDecoder,
   WS_BACKPRESSURE_BYTES,
   WS_EVENT_MAP,
+  WS_SETTLEMENT_COMMANDS,
 } from './ws/constants';
 import { buildHealthSnapshot, buildStatsSnapshot, buildStorageSnapshot } from './ws/snapshots';
 import { handleWsSubscribe, handleWsUnsubscribe } from './ws/subscriptions';
@@ -234,26 +226,36 @@ export class WsHandler {
     }
   }
 
+  private rejectRateLimit(
+    ws: ServerWebSocket<WsData>,
+    ctx: HandlerContext,
+    reqId?: string
+  ): boolean {
+    if (getRateLimiter().isAllowed(ws.data.id)) return false;
+    ctx.queueManager.emitDashboardEvent('ratelimit:hit', { clientId: ws.data.id });
+    this.sendReply(ws, errorResponse('Rate limit exceeded', reqId));
+    return true;
+  }
+
   async onMessage(
     ws: ServerWebSocket<WsData>,
     message: string | Buffer,
     ctx: HandlerContext
   ): Promise<void> {
-    if (!getRateLimiter().isAllowed(ws.data.id)) {
-      ctx.queueManager.emitDashboardEvent('ratelimit:hit', { clientId: ws.data.id });
-      this.sendReply(ws, errorResponse('Rate limit exceeded'));
-      return;
-    }
+    const isAuthed = ctx.authTokens.size === 0 || ws.data.authenticated;
+    if (!isAuthed && this.rejectRateLimit(ws, ctx)) return;
     const text = typeof message === 'string' ? message : textDecoder.decode(message);
 
     let raw: unknown;
     try {
       raw = JSON.parse(text);
     } catch {
+      if (isAuthed && this.rejectRateLimit(ws, ctx)) return;
       this.sendReply(ws, errorResponse('Invalid JSON'));
       return;
     }
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      if (isAuthed && this.rejectRateLimit(ws, ctx)) return;
       this.sendReply(ws, errorResponse('Invalid command'));
       return;
     }
@@ -261,6 +263,10 @@ export class WsHandler {
     const rawReqId = parsed['reqId'];
     const reqId =
       typeof rawReqId === 'string' && rawReqId.length <= MAX_REQ_ID_LENGTH ? rawReqId : undefined;
+    const cmdName = typeof parsed['cmd'] === 'string' ? parsed['cmd'] : '';
+    if (isAuthed && !WS_SETTLEMENT_COMMANDS.has(cmdName) && this.rejectRateLimit(ws, ctx, reqId)) {
+      return;
+    }
     if (parsed['cmd'] === 'Subscribe' || parsed['cmd'] === 'Unsubscribe') {
       if (ctx.authTokens.size > 0 && !ws.data.authenticated) {
         this.sendReply(ws, errorResponse('Not authenticated', reqId));

@@ -106,28 +106,42 @@ export function healthEndpoint(
   );
 }
 
-/** Readiness check - persistence failures must stop new traffic. */
-export function readinessEndpoint(queueManager: QueueManager, corsOrigins?: Set<string>): Response {
+/** Readiness check - persistence failures and shutdown drain must stop new traffic. */
+export function readinessEndpoint(
+  queueManager: QueueManager,
+  corsOrigins?: Set<string>,
+  draining = false
+): Response {
   const storage = queueManager.getStorageStatus();
   const clientStorage = clientStorageStatus(storage);
-  const ready = !isStorageDegraded(storage);
+  const degraded = isStorageDegraded(storage);
+  const ready = !draining && !degraded;
   return jsonResponse(
     {
       ok: ready,
       ready,
-      ...(ready
-        ? {}
-        : {
+      ...(draining ? { draining: true } : {}),
+      ...(degraded
+        ? {
             storage: {
               diskFull: clientStorage.diskFull,
               error: clientStorage.error,
               since: clientStorage.since,
             },
-          }),
+          }
+        : {}),
     },
     ready ? 200 : 503,
     corsOrigins
   );
+}
+
+const RE_HTTP_SETTLEMENT =
+  /^\/(?:jobs\/(?:[^/]+\/(?:ack|fail|heartbeat|extend-lock)|ack-batch|extend-locks|heartbeat-batch)|workers\/[^/]+\/heartbeat)$/;
+
+/** Lease-settlement and heartbeat routes bypass protocol rate limiting once authenticated. */
+export function isHttpSettlementRoute(method: string, path: string): boolean {
+  return method === 'POST' && RE_HTTP_SETTLEMENT.test(path);
 }
 
 /** GC endpoint - force garbage collection */

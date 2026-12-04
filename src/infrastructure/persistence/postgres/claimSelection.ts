@@ -189,8 +189,6 @@ async function selectGroupedCandidates(
       SELECT ready.id, ready.group_id, ready.group_position, capacities.last_served
       FROM ready JOIN capacities ON capacities.group_id = ready.group_id
       WHERE ready.group_position <= capacities.available
-      ORDER BY ready.group_position, capacities.last_served NULLS FIRST, ready.group_id
-      LIMIT ${capacity}
     )
     SELECT job.* FROM bunqueue_jobs AS job
     JOIN selected ON selected.id = job.id
@@ -199,6 +197,7 @@ async function selectGroupedCandidates(
       AND job.run_at <= ${now}
     ORDER BY selected.group_position, selected.last_served NULLS FIRST, selected.group_id
     FOR UPDATE OF job SKIP LOCKED
+    LIMIT ${capacity}
   `;
 }
 

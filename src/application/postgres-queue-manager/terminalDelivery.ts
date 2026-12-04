@@ -114,7 +114,7 @@ export class PostgresQueueManagerTerminalDelivery extends PostgresQueueManagerQu
         );
         throw error;
       }
-      const repeatQueues = new Set<string>();
+      const repeatSuccessorsByQueue = new Map<string, JobId[]>();
       const refreshIds = new Map<JobId, (typeof transitions)[number]>();
       const ignoredIndices: number[] = [];
       for (let index = 0; index < transitions.length; index++) {
@@ -126,14 +126,16 @@ export class PostgresQueueManagerTerminalDelivery extends PostgresQueueManagerQu
         const queue = transition.job?.queue ?? this.postgresSnapshot.get(item.id)?.job.queue;
         if (transition.applied && ticket && this.projectionRefreshes.consumeDirect(ticket, queue)) {
           this.invalidateQueueRefreshes(queue, item.id);
-          const repeatQueue = applyPostgresBatchCompletion(this.postgresSnapshot, item, transition);
-          if (repeatQueue) repeatQueues.add(repeatQueue);
+          applyPostgresBatchCompletion(this.postgresSnapshot, item, transition);
         } else {
           if (ticket) this.projectionRefreshes.cancelDirect(ticket);
           refreshIds.set(item.id, transition);
-          if (transition.applied && transition.job && transition.job.repeat !== null) {
-            repeatQueues.add(transition.job.queue);
-          }
+        }
+        if (transition.repeatSuccessorId) {
+          const successorQueue = queue ?? '';
+          const ids = repeatSuccessorsByQueue.get(successorQueue);
+          if (ids) ids.push(transition.repeatSuccessorId);
+          else repeatSuccessorsByQueue.set(successorQueue, [transition.repeatSuccessorId]);
         }
         if (!transition.applied) {
           ignoredIndices.push(index);
@@ -143,7 +145,7 @@ export class PostgresQueueManagerTerminalDelivery extends PostgresQueueManagerQu
         ...[...refreshIds].map(([id, { job, applied }]) =>
           this.refreshJob(id, job?.queue, applied)
         ),
-        ...[...repeatQueues].map((queue) => this.refreshQueueAfterCommit(queue)),
+        ...[...repeatSuccessorsByQueue].map(([q, ids]) => this.refreshJobs(ids, q || undefined)),
       ]);
       return ignoredIndices.length === 0
         ? undefined

@@ -9,7 +9,7 @@
 
 import type { SQL } from 'bun';
 import { isLive } from './admission';
-import { clock } from './clock';
+import { workflowPgNow } from './postgresClock';
 import { packNullable, pgRequiredInt } from './postgresCodec';
 import { runWorkflowPgTx } from './postgresConfig';
 import {
@@ -75,7 +75,7 @@ export class PostgresSignalCoordinator {
       }
 
       signals[event] = payload;
-      const now = clock().now();
+      const now = await workflowPgNow(tx);
       const packedSignals = pack(signals);
       const currentNodeIndex = pgRequiredInt(row.current_node_index);
       const definitionHash = row.definition_hash ?? undefined;
@@ -126,7 +126,7 @@ export class PostgresSignalCoordinator {
 
       const updated = await tx<Array<{ id: string }>>`
         UPDATE bunqueue_workflow_executions
-        SET state = 'waiting', updated_at = ${clock().now()}
+        SET state = 'waiting', updated_at = ${await workflowPgNow(tx)}
         WHERE namespace = ${this.namespace}
           AND id = ${id}
           AND state = 'running'
@@ -164,7 +164,7 @@ export class PostgresSignalCoordinator {
         return { signalPresent: true, parked: false, signals };
       }
 
-      const now = clock().now();
+      const now = await workflowPgNow(tx);
       const waitDeadlineAt = options?.waitDeadlineAt ?? null;
       if (options?.steps !== undefined) {
         const packedSteps = pack(options.steps);
@@ -213,7 +213,7 @@ export class PostgresSignalCoordinator {
       }
       if (row.state !== 'running' && row.state !== 'waiting') return false;
       if (pgRequiredInt(row.current_node_index) !== options.nodeIndex) return false;
-      const now = clock().now();
+      const now = await workflowPgNow(tx);
       await tx`
         UPDATE bunqueue_workflow_executions
         SET state = 'waiting',
@@ -255,7 +255,7 @@ export class PostgresSignalCoordinator {
       const signals = decodeSignals(row.signals);
       if (hasSignal(signals, event)) return { kind: 'signalled', signals };
 
-      failed.updatedAt = clock().now();
+      failed.updatedAt = await workflowPgNow(tx);
       const packedSteps = pack(failed.steps);
       const packedResolved = packNullable(failed.resolvedSteps);
       const packedMeta = packExecutionMeta(failed);

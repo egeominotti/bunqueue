@@ -31,7 +31,7 @@ export interface RecoverySweeperDeps {
 
 export class PostgresRecoverySweeper {
   private timer: TimerHandle | null = null;
-  private inFlight = false;
+  private inFlightPromise: Promise<void> | null = null;
   private started = false;
   private stopped = false;
   private lastRunAt: number | null = null;
@@ -54,6 +54,10 @@ export class PostgresRecoverySweeper {
     }
   }
 
+  async drain(): Promise<void> {
+    await this.inFlightPromise;
+  }
+
   getHealth(): WorkflowSweeperHealth {
     return {
       enabled: this.deps.intervalMs > 0,
@@ -72,15 +76,23 @@ export class PostgresRecoverySweeper {
     this.timer.unref?.();
   }
 
-  private async tick(): Promise<void> {
-    if (this.stopped || this.inFlight || !this.deps.isActive()) return;
+  private tick(): Promise<void> {
+    if (this.stopped || this.inFlightPromise || !this.deps.isActive()) return Promise.resolve();
     const names = this.deps.workflowNames();
     if (names.length === 0) {
       this.scheduleNext();
-      return;
+      return Promise.resolve();
     }
 
-    this.inFlight = true;
+    const run = this.runTick(names).finally(() => {
+      if (this.inFlightPromise === run) this.inFlightPromise = null;
+      this.scheduleNext();
+    });
+    this.inFlightPromise = run;
+    return run;
+  }
+
+  private async runTick(names: readonly string[]): Promise<void> {
     try {
       const orphanedRunning = await this.deps.store.claimOrphanedRunning(
         names,
@@ -124,9 +136,6 @@ export class PostgresRecoverySweeper {
     } catch (err) {
       this.lastRunAt = clock().now();
       this.lastError = err instanceof Error ? err.message : String(err);
-    } finally {
-      this.inFlight = false;
-      this.scheduleNext();
     }
   }
 }

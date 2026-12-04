@@ -55,6 +55,8 @@ export interface RecordPostgresEventInput {
   readonly removed?: boolean;
   readonly dlqEntry?: DlqEntry | null;
   readonly dlqRetryState?: DlqRetryState | null;
+  readonly prunedJobIds?: readonly JobId[];
+  readonly deferMetrics?: boolean;
 }
 
 export async function recordPostgresEvent(
@@ -70,6 +72,9 @@ export async function recordPostgresEvent(
     ...(input.removed !== undefined && { removed: input.removed }),
     ...(Object.hasOwn(input, 'dlqEntry') && { dlqEntry: input.dlqEntry }),
     ...(Object.hasOwn(input, 'dlqRetryState') && { dlqRetryState: input.dlqRetryState }),
+    ...(input.prunedJobIds !== undefined && {
+      prunedJobIds: input.prunedJobIds.map(String),
+    }),
   });
   const [row] = await tx<{ id: number | string | bigint }[]>`
     INSERT INTO bunqueue_events
@@ -92,8 +97,9 @@ export async function recordPostgresEvent(
       { queue: input.queue, sourceEventId: eventId, ...prune },
     ]);
   }
-  const metricType =
-    input.type === 'completed'
+  const metricType = input.deferMetrics
+    ? null
+    : input.type === 'completed'
       ? 'completed'
       : input.type === 'failed' && input.state === 'failed'
         ? 'failed'
