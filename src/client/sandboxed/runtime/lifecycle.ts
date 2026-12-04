@@ -80,6 +80,18 @@ export abstract class SandboxedLifecycle<T = unknown> extends SandboxedState<T> 
     this.emitClosedOnce();
   }
 
+  /** Alias for `stop(force)` for consistent lifecycle teardown across workers. */
+  close(force = false): Promise<void> {
+    return this.stop(force);
+  }
+
+  /** Verify TCP broker connectivity (resolves immediately in embedded mode). */
+  async waitUntilReady(): Promise<void> {
+    if (!this.tcp) return;
+    const response = await this.tcp.send({ cmd: 'Ping' });
+    if (response.ok !== true) throw new Error('SandboxedWorker broker ping failed');
+  }
+
   isRunning(): boolean {
     return this.running;
   }

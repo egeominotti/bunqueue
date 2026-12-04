@@ -18,41 +18,46 @@ function isJobEvent(value: unknown): value is JobEvent {
 /** Response dispatch, health tracking, and reconnect decisions. */
 export abstract class TcpClientHealth extends TcpClientConnectivity {
   protected handleData(frame: Uint8Array): void {
+    let response: Record<string, unknown>;
     try {
-      const response = decodeMessagePack<Record<string, unknown>>(frame);
-      if (response.type === 'event') {
-        if (!isJobEvent(response.event)) throw new Error('Invalid queue event frame');
-        this.emit('queueEvent', response.event);
-        return;
+      response = decodeMessagePack<Record<string, unknown>>(frame);
+      if (response.type === 'event' && !isJobEvent(response.event)) {
+        throw new Error('Invalid queue event frame');
       }
-      const reqId = response.reqId as string | undefined;
+    } catch {
+      const error = new Error('Invalid response from server');
+      this.safeEmit('warning', { type: 'malformed_frame' });
+      this.commands.rejectAll(error);
+      this.forceReconnect();
+      return;
+    }
 
-      if (reqId) {
-        const pending = this.commands.removeByReqId(reqId);
-        if (pending) {
-          pending.timeout.clear();
-          pending.resolve(response);
-          this.processQueue();
-          return;
-        }
-      }
+    if (response.type === 'event') {
+      this.safeEmit('queueEvent', response.event);
+      return;
+    }
+    const reqId = response.reqId as string | undefined;
 
-      const current = this.commands.getCurrentCommand();
-      if (current) {
-        current.timeout.clear();
-        current.resolve(response);
-        this.commands.setCurrentCommand(null);
+    if (reqId) {
+      const pending = this.commands.removeByReqId(reqId);
+      if (pending) {
+        pending.timeout.clear();
+        pending.resolve(response);
         this.processQueue();
         return;
       }
-
-      this.emit('warning', { type: 'unknown_response', reqId });
-    } catch {
-      const error = new Error('Invalid response from server');
-      this.emit('warning', { type: 'malformed_frame' });
-      this.commands.rejectAll(error);
-      this.forceReconnect();
     }
+
+    const current = this.commands.getCurrentCommand();
+    if (current) {
+      current.timeout.clear();
+      current.resolve(response);
+      this.commands.setCurrentCommand(null);
+      this.processQueue();
+      return;
+    }
+
+    this.safeEmit('warning', { type: 'unknown_response', reqId });
   }
 
   /**
@@ -68,7 +73,7 @@ export abstract class TcpClientHealth extends TcpClientConnectivity {
     this.commands.rejectAll(new Error('Connection lost'));
 
     if (wasConnected) {
-      this.emit('disconnected');
+      this.safeEmit('disconnected');
       if (this.reconnect.canReconnect()) {
         this.reconnect.scheduleReconnect(() => this.connect());
       }
@@ -77,20 +82,25 @@ export abstract class TcpClientHealth extends TcpClientConnectivity {
 
   async ping(): Promise<boolean> {
     if (!this.connected) return false;
+    const gen = this.generation;
     try {
       const start = Date.now();
-      const response = await this.send({ cmd: 'Ping' });
+      const response = await this.send({ cmd: 'Ping' }, { skipTimeoutThreshold: true });
+      if (gen !== this.generation || this.reconnect.isClosed()) return false;
       const data = response.data as Record<string, unknown> | undefined;
       const success = data?.pong === true;
 
       if (success) {
-        this.health.recordPingSuccess(Date.now() - start);
-        this.emit('health', { type: 'ping_success', latency: Date.now() - start });
+        const latency = Date.now() - start;
+        this.health.recordPingSuccess(latency);
+        this.safeEmit('health', { type: 'ping_success', latency });
       } else {
         this.handlePingFailure();
       }
       return success;
     } catch {
+      // A ping rejected because the socket closed or retired must not mutate health or double-reconnect.
+      if (gen !== this.generation || this.reconnect.isClosed()) return false;
       this.handlePingFailure();
       return false;
     }
@@ -103,16 +113,16 @@ export abstract class TcpClientHealth extends TcpClientConnectivity {
 
   private handlePingFailure(): void {
     if (this.health.recordPingFailure()) {
-      this.emit('health', { type: 'unhealthy', reason: 'max_ping_failures' });
+      this.safeEmit('health', { type: 'unhealthy', reason: 'max_ping_failures' });
       this.forceReconnect();
     } else {
-      this.emit('health', { type: 'ping_failed' });
+      this.safeEmit('health', { type: 'ping_failed' });
     }
   }
 
   protected handleCommandTimeout(): void {
     if (this.health.recordCommandTimeout()) {
-      this.emit('health', { type: 'unhealthy', reason: 'max_command_timeouts' });
+      this.safeEmit('health', { type: 'unhealthy', reason: 'max_command_timeouts' });
       this.forceReconnect();
     }
   }
@@ -121,6 +131,7 @@ export abstract class TcpClientHealth extends TcpClientConnectivity {
     if (this.reconnect.isClosed()) return;
     // Retire the socket (and an attempt in flight): its close, when it comes, must not
     // run the lost-connection path again against the connection that replaces it.
+    const wasConnected = this.connected;
     this.generation++;
     const socket = this.socket;
     this.socket = null;
@@ -138,6 +149,7 @@ export abstract class TcpClientHealth extends TcpClientConnectivity {
     this.commands.rejectAll(lostError);
     for (const rejectWaiter of [...this.connectWaiters]) rejectWaiter(lostError);
     this.connectWaiters.clear();
+    if (wasConnected) this.safeEmit('disconnected');
     if (this.reconnect.canReconnect()) this.reconnect.scheduleReconnect(() => this.connect());
   }
 

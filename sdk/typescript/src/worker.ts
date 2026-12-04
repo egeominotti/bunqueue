@@ -48,6 +48,7 @@ export class Worker<T = unknown, R = unknown> extends WorkerBase<T, R> {
   }
 
   protected override onStopRequested(): void {
+    if (this.forceCloseRequested) this.ackBatcher?.stop();
     this.slotSignal.notify();
   }
 

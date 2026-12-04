@@ -28,9 +28,12 @@ function settleItem(item: AckItem, err: unknown, applied: boolean | undefined): 
   }
 }
 
+const EMPTY_IGNORED: ReadonlySet<number> = new Set();
+
 export class AckBatcher {
   private buffer: AckItem[] = [];
   private timer: SafeTimer | null = null;
+  private stopped = false;
   private readonly inFlightFlushes = new Set<Promise<void>>();
 
   constructor(
@@ -40,6 +43,10 @@ export class AckBatcher {
   ) {}
 
   add(item: AckItem): void {
+    if (this.stopped) {
+      settleItem(item, new Error('AckBatcher stopped'), undefined);
+      return;
+    }
     this.buffer.push(item);
     if (this.buffer.length >= this.maxSize) {
       void this.flush();
@@ -47,6 +54,20 @@ export class AckBatcher {
       // unref: don't keep the process alive for a pending flush.
       this.timer = safeTimeout(() => void this.flush(), this.maxDelayMs).unref();
     }
+  }
+
+  /** Stop the batcher immediately, clearing any timer and failing buffered items. */
+  stop(): void {
+    this.stopped = true;
+    if (this.timer) {
+      this.timer.clear();
+      this.timer = null;
+    }
+    if (this.buffer.length === 0) return;
+    const error = new Error('AckBatcher stopped');
+    const remaining = this.buffer;
+    this.buffer = [];
+    for (const item of remaining) settleItem(item, error, undefined);
   }
 
   /** Wait for all currently executing ACKB / fallback flushes to settle. */
@@ -110,7 +131,7 @@ export class AckBatcher {
 
   private async sendSubBatch(batch: AckItem[], includeResults: boolean): Promise<void> {
     let error: unknown;
-    let ignoredIndices: ReadonlySet<number> = new Set();
+    let ignoredIndices: ReadonlySet<number> = EMPTY_IGNORED;
     try {
       const len = batch.length;
       const ids = new Array<string>(len);

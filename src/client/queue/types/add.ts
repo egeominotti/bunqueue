@@ -8,6 +8,8 @@ import type {
   QueueOptions,
 } from '../../types';
 
+import type { JobProxyContext } from './job';
+
 export interface ExtendedJobOptions extends JobOptions {
   ttl?: number;
   dependsOn?: string[];
@@ -20,6 +22,7 @@ export interface AddContext {
   opts: QueueOptions;
   embedded: boolean;
   tcp: TcpConnectionPool | null;
+  readonly jobProxyCtx?: JobProxyContext;
   getJobState: (id: string) => Promise<JobStateType>;
   removeAsync: (id: string) => Promise<void>;
   retryJob: (id: string) => Promise<void>;

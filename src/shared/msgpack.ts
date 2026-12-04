@@ -1,13 +1,31 @@
-import { unpack, Unpackr } from 'msgpackr';
-import { packWithByteViews } from './msgpackByteViews';
+import { Unpackr } from 'msgpackr';
+import { packFramedWithByteViews, packWithByteViews } from './msgpackByteViews';
 
-const unpackr = new Unpackr({ mapsAsObjects: false, useRecords: false });
-const PROTO_KEY_BYTES = new TextEncoder().encode('__proto__');
+const fastUnpackr = new Unpackr({ copyBuffers: true, useRecords: false });
+let protoUnpackr: Unpackr | null = null;
+const HAS_BUFFER = typeof Buffer !== 'undefined';
+const PROTO_KEY_BYTES = HAS_BUFFER
+  ? Buffer.from('__proto__')
+  : new TextEncoder().encode('__proto__');
 
 function containsProtoKey(buffer: Uint8Array): boolean {
-  return (
-    Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength).indexOf(PROTO_KEY_BYTES) !== -1
-  );
+  if (buffer.byteLength < 10) return false;
+  if (HAS_BUFFER) {
+    if (Buffer.isBuffer(buffer)) return buffer.indexOf(PROTO_KEY_BYTES) !== -1;
+    return (
+      Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength).indexOf(PROTO_KEY_BYTES) !==
+      -1
+    );
+  }
+  const needle = PROTO_KEY_BYTES;
+  const limit = buffer.byteLength - needle.length;
+  outer: for (let i = 0; i <= limit; i++) {
+    for (let j = 0; j < needle.length; j++) {
+      if (buffer[i + j] !== needle[j]) continue outer;
+    }
+    return true;
+  }
+  return false;
 }
 
 function defineSafe(target: Record<PropertyKey, unknown>, key: PropertyKey, value: unknown): void {
@@ -65,8 +83,14 @@ export function encodeMessagePack(value: unknown): Uint8Array {
   return packWithByteViews(value);
 }
 
+/** Encode directly into a 4-byte length-prefixed wire frame without an extra copy. */
+export function encodeFramedMessagePack(value: unknown): Uint8Array {
+  return packFramedWithByteViews(value);
+}
+
 /** Decode maps through safe own properties, preserving keys such as `__proto__`. */
 export function decodeMessagePack<T = unknown>(buffer: Uint8Array): T {
-  if (!containsProtoKey(buffer)) return unpack(buffer) as T;
-  return materialize(unpackr.unpack(buffer), new WeakMap()) as T;
+  if (!containsProtoKey(buffer)) return fastUnpackr.unpack(buffer) as T;
+  protoUnpackr ??= new Unpackr({ mapsAsObjects: false, useRecords: false, copyBuffers: true });
+  return materialize(protoUnpackr.unpack(buffer), new WeakMap()) as T;
 }

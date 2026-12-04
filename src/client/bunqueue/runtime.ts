@@ -98,7 +98,10 @@ export abstract class BunqueueRuntime<T, R> {
   }
 
   private buildRouteProcessor(routes: Record<string, Processor<T, R>>): Processor<T, R> {
-    const routeMap: Partial<Record<string, Processor<T, R>>> = routes;
+    const routeMap = Object.assign(
+      Object.create(null) as Record<string, Processor<T, R> | undefined>,
+      routes
+    );
     return (job: Job<T & FlowJobData>, context) => {
       const handler = routeMap[job.name];
       if (!handler) throw new Error(`No route for job "${job.name}" in queue "${this.name}"`);
@@ -135,9 +138,21 @@ export abstract class BunqueueRuntime<T, R> {
   }
 
   private processJob(job: Job<T & FlowJobData>, workerSignal?: AbortSignal): Promise<R> {
-    if (this.cb?.isOpen()) return Promise.reject(new Error('Circuit breaker is open'));
     if (this.ttlChecker?.isExpired(job.name, job.timestamp)) {
       return Promise.reject(new Error(`Job expired (age: ${Date.now() - job.timestamp}ms)`));
+    }
+    let cbEpoch: number | null = null;
+    if (this.cb) {
+      cbEpoch = this.cb.acquireEpoch();
+      if (cbEpoch === null) {
+        return Promise.reject(
+          new Error(
+            this.cb.isOpen()
+              ? 'Circuit breaker is open'
+              : 'Circuit breaker is half-open (probe in flight)'
+          )
+        );
+      }
     }
 
     const abortController = this.cancellation.register(job.id, workerSignal);
@@ -153,7 +168,7 @@ export abstract class BunqueueRuntime<T, R> {
     return execution.then(
       (result) => {
         try {
-          this.cb?.onSuccess();
+          if (cbEpoch !== null) this.cb?.onSuccess(cbEpoch);
           return result;
         } finally {
           this.cancellation.unregister(job.id, abortController);
@@ -161,7 +176,7 @@ export abstract class BunqueueRuntime<T, R> {
       },
       (error: unknown) => {
         try {
-          this.cb?.onFailure();
+          if (cbEpoch !== null) this.cb?.onFailure(cbEpoch);
           throw error;
         } finally {
           this.cancellation.unregister(job.id, abortController);

@@ -37,7 +37,8 @@ export function buildClientTls(
   host?: string
 ): true | Record<string, unknown> | undefined {
   if (!tls) return undefined;
-  const defaultServerName = host && isIP(host) === 0 ? host : undefined;
+  const bareHost = host && host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+  const defaultServerName = bareHost && isIP(bareHost) === 0 ? bareHost : undefined;
   if (tls === true) return defaultServerName ? { serverName: defaultServerName } : true;
   const serverName = tls.servername ?? defaultServerName;
   const ca =
@@ -93,10 +94,11 @@ export function createConnection(
 ): Promise<ConnectionResult> {
   return new Promise((resolve, reject) => {
     const writeQueue = new SocketWriteQueue(CLIENT_MAX_WRITE_QUEUE_BYTES);
+    const frameParser = new FrameParser();
     const socketData: SocketWrapper = {
       write: () => undefined,
       end: () => undefined,
-      frameParser: new FrameParser(),
+      frameParser,
     };
 
     let state: AttemptState = 'pending';
@@ -144,9 +146,11 @@ export function createConnection(
     const socketHandlers = {
       data(socket: Socket<unknown>, data: Buffer) {
         if (state === 'failed') return;
-        let frames: Uint8Array[];
         try {
-          frames = socketData.frameParser.addData(data);
+          frameParser.forEachFrame(data, (frame) => {
+            if (state !== 'open') return false;
+            events.onData(frame);
+          });
         } catch (error) {
           if (error instanceof FrameSizeError) {
             const frameErr = new Error(
@@ -163,7 +167,6 @@ export function createConnection(
           }
           throw error;
         }
-        for (const frame of frames) events.onData(frame);
       },
       open(socket: Socket<unknown>) {
         rawSocket = socket;

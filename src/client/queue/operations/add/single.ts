@@ -5,11 +5,13 @@ import type { Job, JobOptions } from '../../../types';
 import { toPublicJob } from '../../../types';
 import { jobId } from '../../../../domain/types/job';
 import { createJobProxy } from '../../jobProxy';
-import type { AddContext, ExtendedJobOptions } from '../../types/add';
+import type { AddContext } from '../../types/add';
 import {
   buildJobData,
   buildPushPayload,
   buildRepeatOptions,
+  EMPTY_JOB_OPTIONS,
+  mergeJobOptions,
   reflectionMeta,
   resolveGroupId,
 } from './payload';
@@ -20,9 +22,9 @@ export async function add<T>(
   context: AddContext,
   jobName: string,
   data: T,
-  options: JobOptions = {}
+  options?: JobOptions
 ): Promise<Job<T>> {
-  const merged = { ...context.opts.defaultJobOptions, ...options } as ExtendedJobOptions;
+  const merged = mergeJobOptions(context.opts.defaultJobOptions, options);
   const optionsError = addOptionsError(merged);
   if (optionsError) throw new Error(optionsError);
   const jobData = buildJobData(data, merged);
@@ -107,7 +109,7 @@ export async function add<T>(
         context.waitJobUntilFinished(id, queueEvents, ttl),
       removeDeduplicationKey: (id) => removeJobDeduplicationKey(id, true, null),
       discard: (id) => {
-        void manager.discard(jobId(id));
+        void manager.discard(jobId(id)).catch(() => {});
       },
       getFailedChildrenValues: (id) => manager.getFailedChildrenValues(jobId(id)),
       getIgnoredChildrenFailures: (id) => manager.getIgnoredChildrenFailures(jobId(id)),
@@ -128,7 +130,7 @@ export async function add<T>(
     response.id as string,
     jobName,
     data,
-    {
+    context.jobProxyCtx ?? {
       queueName: context.name,
       tcp,
       getJobState: context.getJobState,
@@ -136,6 +138,6 @@ export async function add<T>(
       retryJob: context.retryJob,
       getChildrenValues: context.getChildrenValues,
     },
-    reflectionMeta(merged)
+    merged === EMPTY_JOB_OPTIONS ? undefined : reflectionMeta(merged)
   );
 }

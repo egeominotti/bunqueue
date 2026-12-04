@@ -9,6 +9,8 @@ export async function runFlowProducerContract(mode: CoreE2eMode): Promise<Covera
     const queue = harness.queue<Record<string, unknown>>('flow');
     const producer = harness.flow();
     await tracker.invoke('FlowProducer', 'waitUntilReady', () => producer.waitUntilReady());
+    const flowHealth = tracker.call('FlowProducer', 'getHealth', () => producer.getHealth());
+    ensure(mode === 'embedded' ? flowHealth === null : flowHealth !== null, 'flow health mismatch');
 
     const root = await tracker.invoke('FlowProducer', 'add', () =>
       producer.add({

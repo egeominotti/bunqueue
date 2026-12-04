@@ -22,7 +22,9 @@ interface WritableSocket {
 export class SocketWriteQueue {
   /** Buffered chunks waiting to be (re)written, in order. */
   private pending: Uint8Array[] = [];
-  /** Byte offset into pending[0] already written by a short write. */
+  /** Head index into pending (avoids O(n) Array.shift() under backpressure). */
+  private head = 0;
+  /** Byte offset into pending[head] already written by a short write. */
   private offset = 0;
   /** Total queued bytes (for bounds / observability). */
   private queuedBytes = 0;
@@ -55,7 +57,7 @@ export class SocketWriteQueue {
 
     // If a tail is already pending, do NOT write ahead of it — append and wait
     // for drain to flush in order.
-    if (this.pending.length > 0) {
+    if (this.head < this.pending.length) {
       this.pending.push(data);
       this.queuedBytes += data.length;
       return true;
@@ -88,8 +90,8 @@ export class SocketWriteQueue {
    * leaving the remainder queued for the next drain.
    */
   flush(socket: WritableSocket): boolean {
-    while (this.pending.length > 0) {
-      const chunk = this.pending[0];
+    while (this.head < this.pending.length) {
+      const chunk = this.pending[this.head];
       const view = this.offset > 0 ? chunk.subarray(this.offset) : chunk;
 
       let written: number;
@@ -114,8 +116,15 @@ export class SocketWriteQueue {
 
       // Whole chunk flushed.
       this.queuedBytes -= view.length;
-      this.pending.shift();
+      this.head++;
       this.offset = 0;
+      if (this.head >= this.pending.length) {
+        this.pending.length = 0;
+        this.head = 0;
+      } else if (this.head >= 64 && this.head * 2 >= this.pending.length) {
+        this.pending = this.pending.slice(this.head);
+        this.head = 0;
+      }
     }
     return true;
   }
@@ -127,12 +136,13 @@ export class SocketWriteQueue {
 
   /** Whether there is unwritten data awaiting drain. */
   get hasPending(): boolean {
-    return this.pending.length > 0;
+    return this.head < this.pending.length;
   }
 
   /** Drop all buffered data (e.g. on close). */
   clear(): void {
     this.pending = [];
+    this.head = 0;
     this.offset = 0;
     this.queuedBytes = 0;
   }

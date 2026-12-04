@@ -60,6 +60,7 @@ export abstract class WorkerState<T = unknown, R = unknown> extends EventEmitter
   protected failedCount = 0;
   protected readonly startedAt: number;
   protected registered = false;
+  protected wantsRegistration = false;
   protected readonly workerId: string;
   protected pendingJobs: WorkerDelivery[] = [];
   protected pendingJobsHead = 0;
@@ -144,7 +145,7 @@ export abstract class WorkerState<T = unknown, R = unknown> extends EventEmitter
       this.tcp = this.tcpPool;
       this.ackBatcher.setTcp(this.tcp);
       this.tcpPool.onReconnect(() => {
-        if (this.closed || this._closing || !this.registered) return;
+        if (this.closed || this._closing || !this.wantsRegistration) return;
         this.registered = false;
         this.registerWithServer();
       });

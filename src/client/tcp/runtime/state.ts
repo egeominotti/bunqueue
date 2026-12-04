@@ -76,10 +76,22 @@ export class TcpClientState extends EventEmitter {
       autoReconnect: this.options.autoReconnect,
     });
 
-    this.reconnect.on('reconnecting', (data) => this.emit('reconnecting', data));
+    this.reconnect.on('reconnecting', (data) => this.safeEmit('reconnecting', data));
     this.reconnect.on('maxReconnectAttemptsReached', () => {
-      this.emit('maxReconnectAttemptsReached');
+      this.safeEmit('maxReconnectAttemptsReached');
       this.commands.rejectAll(new Error('Max reconnection attempts reached'));
     });
+  }
+
+  /** Emit to each listener independently so one throwing observer cannot starve siblings or waiters. */
+  protected safeEmit(event: string, ...args: unknown[]): void {
+    const listeners = this.rawListeners(event);
+    for (let i = 0; i < listeners.length; i++) {
+      try {
+        (listeners[i] as (...params: unknown[]) => void).apply(this, args);
+      } catch {
+        // User listener errors must not abort sibling listeners, waiters, or reconnect state.
+      }
+    }
   }
 }

@@ -4,6 +4,7 @@ import type { PendingCommand } from './types';
 export class CommandQueue {
   private readonly pendingCommands: Map<number, PendingCommand> = new Map();
   private pendingQueue: number[] = [];
+  private queueHead = 0;
   private currentCommand: PendingCommand | null = null;
   private commandIdCounter = 0;
   private readonly inFlightByReqId: Map<string, PendingCommand> = new Map();
@@ -52,19 +53,43 @@ export class CommandQueue {
   }
 
   dequeue(): PendingCommand | null {
-    const nextId = this.pendingQueue.shift();
-    if (nextId === undefined) return null;
-    const next = this.pendingCommands.get(nextId);
-    if (!next) return null;
-    this.pendingCommands.delete(nextId);
-    return next;
+    while (this.queueHead < this.pendingQueue.length) {
+      const nextId = this.pendingQueue[this.queueHead++];
+      if (this.queueHead >= 64 && this.queueHead * 2 >= this.pendingQueue.length) {
+        this.pendingQueue = this.pendingQueue.slice(this.queueHead);
+        this.queueHead = 0;
+      }
+      const next = this.pendingCommands.get(nextId);
+      if (next) {
+        this.pendingCommands.delete(nextId);
+        return next;
+      }
+    }
+    if (this.pendingQueue.length > 0) {
+      this.pendingQueue = [];
+      this.queueHead = 0;
+    }
+    return null;
   }
 
   remove(id: number): boolean {
     if (!this.pendingCommands.has(id)) return false;
     this.pendingCommands.delete(id);
-    const queueIndex = this.pendingQueue.indexOf(id);
-    if (queueIndex !== -1) this.pendingQueue.splice(queueIndex, 1);
+    if (this.pendingCommands.size === 0) {
+      this.pendingQueue = [];
+      this.queueHead = 0;
+    } else if (
+      this.pendingQueue.length - this.queueHead >
+      Math.max(64, this.pendingCommands.size * 4)
+    ) {
+      const compacted: number[] = [];
+      for (let i = this.queueHead; i < this.pendingQueue.length; i++) {
+        const queuedId = this.pendingQueue[i];
+        if (this.pendingCommands.has(queuedId)) compacted.push(queuedId);
+      }
+      this.pendingQueue = compacted;
+      this.queueHead = 0;
+    }
     return true;
   }
 
@@ -76,6 +101,7 @@ export class CommandQueue {
     }
     this.pendingCommands.clear();
     this.pendingQueue = [];
+    this.queueHead = 0;
 
     for (const command of this.inFlightByReqId.values()) {
       command.timeout.clear();

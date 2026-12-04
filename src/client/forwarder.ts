@@ -50,6 +50,7 @@ interface RemoteQueueLike {
     data: unknown,
     opts?: { jobId?: string; priority?: number; durable?: boolean }
   ): Promise<unknown>;
+  waitUntilReady?(): Promise<void>;
   close(): Promise<void> | void;
 }
 
@@ -127,6 +128,11 @@ export class Forwarder extends EventEmitter {
     this.worker.on('error', (err) => {
       if (this.listenerCount('error') > 0) this.emit('error', err);
     });
+  }
+
+  /** Wait until both source worker and remote destination queue are ready. */
+  async waitUntilReady(): Promise<void> {
+    await Promise.all([this.worker.waitUntilReady(), this.remote.waitUntilReady?.()]);
   }
 
   /** Stop forwarding and release connections. Safe to call more than once. */

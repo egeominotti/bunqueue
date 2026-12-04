@@ -25,6 +25,38 @@ export type {
   TriggerRule,
 } from './bunqueue/types.js';
 export { BrokerAdmin } from './admin.js';
+export type {
+  AddCronDedup,
+  AddCronInput,
+  AddCronJobOptions,
+  AddWebhookInput,
+  BrokerAdminConnectionConfig,
+  BrokerAdminOptions,
+  BrokerMetrics,
+  BrokerQueueMetrics,
+  BrokerStats,
+  CronInfo,
+  DashboardDlqPreview,
+  DashboardJobSummary,
+  DashboardOverview,
+  DashboardQueueDetail,
+  DashboardQueuesSnapshot,
+  DashboardQueueSummary,
+  HelloInfo,
+  JobLogsResult,
+  JobProgress,
+  JobSnapshot,
+  QueueLimitsInfo,
+  StorageStatus,
+  WebhookCreated,
+  WebhookEventName,
+  WebhookInfo,
+  WebhooksListResult,
+  WebhookStats,
+  WorkerInfo,
+  WorkersListResult,
+  WorkersStats,
+} from './admin-types.js';
 export type { Command, ConnectionOptions, Response, TlsOption } from './connection.js';
 export { Connection } from './connection.js';
 export { ConnectionPool } from './connection-pool.js';

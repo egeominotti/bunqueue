@@ -30,6 +30,8 @@ export interface AddBatcherConfig {
   maxDelayMs: number;
   /** Max pending items before overflow protection (default: 10000) */
   maxPending?: number;
+  /** Max concurrent in-flight flushes before buffering in pending (default: 4) */
+  maxConcurrentFlushes?: number;
 }
 
 /**
@@ -94,6 +96,7 @@ export type FlushCallback<T> = (
  */
 export class AddBatcher<T> {
   private readonly maxPending: number;
+  private readonly maxConcurrentFlushes: number;
   private readonly pending: PendingAdd<T>[] = [];
   private timer: SafeTimer | null = null;
   private readonly config: AddBatcherConfig;
@@ -105,6 +108,7 @@ export class AddBatcher<T> {
   constructor(config: AddBatcherConfig, flushCb: FlushCallback<T>) {
     this.config = config;
     this.maxPending = config.maxPending ?? 10000;
+    this.maxConcurrentFlushes = Math.max(1, config.maxConcurrentFlushes ?? 4);
     this.flushCb = flushCb;
   }
 
@@ -127,8 +131,11 @@ export class AddBatcher<T> {
       this.pending.push({ name, data, opts, resolve, reject });
 
       if (this.pending.length >= this.config.maxSize) {
-        // Size threshold reached - flush now
-        this.triggerFlush();
+        // Size threshold reached - start a flush if concurrency headroom allows;
+        // otherwise active flushes will drain pending in maxSize chunks while maxPending protects RAM.
+        if (this.activeFlushes < this.maxConcurrentFlushes) {
+          this.triggerFlush();
+        }
       } else if (this.activeFlushes === 0) {
         // No flush in-flight - flush immediately (zero latency for sequential)
         this.triggerFlush();
@@ -137,7 +144,9 @@ export class AddBatcher<T> {
         // A safe timer: a window above 2^31 - 1 ms must not fire after ~1 ms.
         this.timer ??= safeTimeout(() => {
           this.timer = null;
-          this.triggerFlush();
+          if (this.activeFlushes < this.maxConcurrentFlushes) {
+            this.triggerFlush();
+          }
         }, this.config.maxDelayMs);
       }
     });
@@ -183,18 +192,20 @@ export class AddBatcher<T> {
 
   /** Send one batch */
   private async flushOnce(): Promise<void> {
-    const batch = this.pending.splice(0, this.pending.length);
+    const chunkSize =
+      Number.isFinite(this.config.maxSize) && this.config.maxSize > 0
+        ? Math.min(this.pending.length, this.config.maxSize)
+        : this.pending.length;
+    const batch = this.pending.splice(0, chunkSize);
     if (batch.length === 0) return;
 
-    if (this.timer) {
+    if (this.timer && this.pending.length === 0) {
       this.timer.clear();
       this.timer = null;
     }
 
     try {
-      const jobs = await this.flushCb(
-        batch.map((entry) => ({ name: entry.name, data: entry.data, opts: entry.opts }))
-      );
+      const jobs = await this.flushCb(batch);
       if (!Array.isArray(jobs) || jobs.length !== batch.length) {
         throw new Error(
           `AddBatcher response length mismatch: expected ${batch.length}, got ${Array.isArray(jobs) ? jobs.length : 'invalid'}`

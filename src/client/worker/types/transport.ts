@@ -10,6 +10,6 @@ export interface PendingAck {
 export interface TcpConnection {
   send: (
     command: Record<string, unknown>,
-    options?: { timeout?: number }
+    options?: { timeout?: number; minTimeout?: number }
   ) => Promise<Record<string, unknown>>;
 }

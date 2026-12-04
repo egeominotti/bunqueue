@@ -35,6 +35,7 @@ export async function runQueueForwardContract(mode: CoreE2eMode): Promise<Covera
         forwardedId = info.remoteId;
       })
     );
+    await tracker.invoke('Forwarder', 'waitUntilReady', () => forwarder.waitUntilReady());
     const local = await source.add('forward-me', { value: 42 }, { durable: true });
     await eventually(
       () => remote.countAsync(),

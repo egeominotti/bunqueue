@@ -21,7 +21,7 @@ export abstract class TcpClientConnectivity extends TcpClientState {
     try {
       await this.doConnect(generation);
       this.reconnect.reset();
-      this.emit('connected');
+      this.safeEmit('connected');
       // A 'connected' listener may have closed the client: close() wins.
       if (generation !== this.generation) return;
       this.health.startPing(async () => {
@@ -34,7 +34,7 @@ export abstract class TcpClientConnectivity extends TcpClientState {
       if (generation === this.generation) {
         this.connecting = false;
         const failure = error instanceof Error ? error : new Error(String(error));
-        if (failure.message === 'Authentication failed') {
+        if (failure.message === 'Authentication failed' || !this.reconnect.canReconnect()) {
           this.commands.rejectAll(failure);
         }
         for (const rejectWaiter of [...this.connectWaiters]) rejectWaiter(failure);

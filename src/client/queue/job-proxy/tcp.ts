@@ -1,4 +1,4 @@
-import type { Job } from '../../types';
+import type { ChangePriorityOpts, Job, JobJson, JobJsonRaw, JobOptions } from '../../types';
 import { removeJobDeduplicationKey } from '../../jobDeduplication';
 import { waitJobUntilFinished } from '../../jobWait';
 import { buildFailCommand } from '../failWire';
@@ -17,12 +17,267 @@ import {
 import type { JobProxyContext, JobReflectionMeta } from '../types/job';
 import { sendInBackground } from '../backgroundCommand';
 import { computeDependencies } from './dependencies';
-import { reflectFields } from './reflection';
-import { serializeReturnvalue } from '../jobMetadata';
+import { buildJobJson, buildJobJsonRaw, reflectFields } from './reflection';
 
 function assertMoveResponse(response: Record<string, unknown>, operation: string): void {
   if (response.ok === true) return;
   throw new Error(typeof response.error === 'string' ? response.error : `${operation} failed`);
+}
+
+/** Prototype-backed TCP Job proxy (avoids allocating ~34 closures per job). */
+class TcpJobProxy<T> implements Job<T> {
+  readonly id: string;
+  readonly name: string;
+  readonly data: T;
+  readonly queueName: string;
+  readonly attemptsMade: number;
+  readonly timestamp: number;
+  progress: number;
+  readonly delay: number;
+  readonly processedOn?: number;
+  readonly finishedOn?: number;
+  readonly stacktrace: string[] | null;
+  returnvalue?: unknown;
+  readonly failedReason?: string;
+  readonly stalledCounter: number;
+  readonly priority: number;
+  readonly parent?: { id: string; queueQualifiedName: string };
+  readonly parentKey?: string;
+  readonly opts: JobOptions;
+  readonly token?: string = undefined;
+  readonly processedBy?: string = undefined;
+  readonly deduplicationId?: string;
+  readonly repeatJobKey?: string;
+  readonly attemptsStarted: number;
+  readonly #ctx: JobProxyContext;
+
+  constructor(
+    id: string,
+    name: string,
+    data: T,
+    ctx: JobProxyContext,
+    meta?: JobReflectionMeta,
+    now?: number
+  ) {
+    this.id = id;
+    this.name = name;
+    this.data = data;
+    this.queueName = ctx.queueName;
+    this.#ctx = ctx;
+    if (meta === undefined) {
+      this.attemptsMade = 0;
+      this.attemptsStarted = 0;
+      this.timestamp = now ?? Date.now();
+      this.progress = 0;
+      this.delay = 0;
+      this.stacktrace = null;
+      this.stalledCounter = 0;
+      this.priority = 0;
+      this.opts = {};
+      return;
+    }
+    const reflected = reflectFields(id, ctx.queueName, meta);
+    const attemptsMade = meta.attemptsMade ?? 0;
+    this.attemptsMade = attemptsMade;
+    this.attemptsStarted = meta.attemptsStarted ?? attemptsMade;
+    this.timestamp = meta.timestamp ?? now ?? Date.now();
+    this.progress = meta.progress ?? 0;
+    this.delay = reflected.delay;
+    this.processedOn = meta.processedOn;
+    this.finishedOn = meta.finishedOn;
+    this.stacktrace = reflected.stacktrace;
+    this.returnvalue = reflected.returnvalue;
+    this.failedReason = reflected.failedReason;
+    this.stalledCounter = meta.stalledCounter ?? 0;
+    this.priority = reflected.priority;
+    this.parent = reflected.parent;
+    this.parentKey = reflected.parentKey;
+    this.opts = reflected.opts;
+    this.deduplicationId = reflected.deduplicationId;
+    this.repeatJobKey = reflected.repeatJobKey;
+  }
+
+  async updateProgress(progress: number, message?: string): Promise<void> {
+    const update = progressUpdate(progress, message);
+    assertProgressUpdated(await this.#ctx.tcp.send({ cmd: 'Progress', id: this.id, ...update }));
+  }
+
+  async log(message: string): Promise<void> {
+    await this.#ctx.tcp.send({ cmd: 'AddLog', id: this.id, message });
+  }
+
+  getState() {
+    return this.#ctx.getJobState(this.id);
+  }
+  remove() {
+    return this.#ctx.removeAsync(this.id);
+  }
+  retry() {
+    return this.#ctx.retryJob(this.id);
+  }
+  getChildrenValues<R = unknown>() {
+    return this.#ctx.getChildrenValues(this.id) as Promise<Record<string, R>>;
+  }
+  async isWaiting() {
+    return (await this.#ctx.getJobState(this.id)) === 'waiting';
+  }
+  async isActive() {
+    return (await this.#ctx.getJobState(this.id)) === 'active';
+  }
+  async isDelayed() {
+    return (await this.#ctx.getJobState(this.id)) === 'delayed';
+  }
+  async isCompleted() {
+    return (await this.#ctx.getJobState(this.id)) === 'completed';
+  }
+  async isFailed() {
+    return (await this.#ctx.getJobState(this.id)) === 'failed';
+  }
+  async isWaitingChildren() {
+    return (await this.#ctx.getJobState(this.id)) === 'waiting-children';
+  }
+
+  async updateData(newData: T): Promise<void> {
+    assertMoveResponse(
+      await this.#ctx.tcp.send({ cmd: 'Update', id: this.id, data: newData }),
+      'Update'
+    );
+  }
+
+  async promote(): Promise<void> {
+    assertPromoted(await this.#ctx.tcp.send({ cmd: 'Promote', id: this.id }));
+  }
+
+  async changeDelay(delay: number): Promise<void> {
+    assertJobDelay(delay);
+    assertDelayChanged(await this.#ctx.tcp.send({ cmd: 'ChangeDelay', id: this.id, delay }));
+  }
+
+  async changePriority(opts: ChangePriorityOpts): Promise<void> {
+    assertPriorityChanged(
+      await this.#ctx.tcp.send({
+        cmd: 'ChangePriority',
+        id: this.id,
+        priority: opts.priority,
+        lifo: opts.lifo,
+      })
+    );
+  }
+
+  async extendLock(token: string, duration: number): Promise<number> {
+    assertLockExtension(duration);
+    const response = await this.#ctx.tcp.send({ cmd: 'ExtendLock', id: this.id, token, duration });
+    return lockExtensionResult(response, duration);
+  }
+
+  async clearLogs(keepLogs?: number): Promise<void> {
+    assertLogsCleared(await this.#ctx.tcp.send({ cmd: 'ClearLogs', id: this.id, keepLogs }));
+  }
+
+  getDependencies() {
+    return computeDependencies(this.id, this.queueName, this.#ctx.tcp);
+  }
+
+  async getDependenciesCount() {
+    const dependencies = await computeDependencies(this.id, this.queueName, this.#ctx.tcp);
+    return {
+      processed: Object.keys(dependencies.processed).length,
+      unprocessed: dependencies.unprocessed.length,
+    };
+  }
+
+  toJSON(): JobJson<T> {
+    return buildJobJson(this);
+  }
+
+  asJSON(): JobJsonRaw {
+    return buildJobJsonRaw(this);
+  }
+
+  async moveToCompleted(returnValue: unknown, token?: string): Promise<null> {
+    assertMoveResponse(
+      await this.#ctx.tcp.send({
+        cmd: 'ACK',
+        id: this.id,
+        result: returnValue,
+        ...(token === undefined ? {} : { token }),
+      }),
+      'ACK'
+    );
+    return null;
+  }
+
+  async moveToFailed(error: Error, token?: string): Promise<void> {
+    assertMoveResponse(await this.#ctx.tcp.send(buildFailCommand(this.id, error, token)), 'FAIL');
+  }
+
+  async moveToWait(token?: string): Promise<boolean> {
+    const response = await this.#ctx.tcp.send({
+      cmd: 'MoveToWait',
+      id: this.id,
+      ...(token === undefined ? {} : { token }),
+    });
+    if (response.ok === false && /token/i.test(String(response.error))) {
+      assertMoveResponse(response, 'MoveToWait');
+    }
+    return response.ok === true;
+  }
+
+  async moveToDelayed(targetTimestamp: number, token?: string): Promise<void> {
+    const delay = delayUntil(targetTimestamp);
+    assertMoveResponse(
+      await this.#ctx.tcp.send({
+        cmd: 'MoveToDelayed',
+        id: this.id,
+        delay,
+        ...(token === undefined ? {} : { token }),
+      }),
+      'MoveToDelayed'
+    );
+  }
+
+  async moveToWaitingChildren(token?: string): Promise<boolean> {
+    const response = await this.#ctx.tcp.send({
+      cmd: 'MoveToWaitingChildren',
+      id: this.id,
+      ...(token === undefined ? {} : { token }),
+    });
+    if (response.ok === false && /token/i.test(String(response.error))) {
+      assertMoveResponse(response, 'MoveToWaitingChildren');
+    }
+    return response.ok === true;
+  }
+
+  waitUntilFinished(queueEvents: Parameters<Job<T>['waitUntilFinished']>[0], ttl?: number) {
+    return waitJobUntilFinished({ tcp: this.#ctx.tcp }, this.id, queueEvents, ttl);
+  }
+
+  discard(): void {
+    sendInBackground({ name: this.queueName, tcp: this.#ctx.tcp }, { cmd: 'Discard', id: this.id });
+  }
+
+  async getFailedChildrenValues(): Promise<Record<string, string>> {
+    const response = await this.#ctx.tcp.send({ cmd: 'GetFailedChildrenValues', id: this.id });
+    return (response.values as Record<string, string> | undefined) ?? {};
+  }
+
+  async getIgnoredChildrenFailures(): Promise<Record<string, string>> {
+    const response = await this.#ctx.tcp.send({ cmd: 'GetIgnoredChildrenFailures', id: this.id });
+    return (response.values as Record<string, string> | undefined) ?? {};
+  }
+
+  async removeChildDependency(): Promise<boolean> {
+    const response = await this.#ctx.tcp.send({ cmd: 'RemoveChildDependency', id: this.id });
+    return (response.removed as boolean | undefined) ?? false;
+  }
+
+  removeDeduplicationKey() {
+    return removeJobDeduplicationKey(this.id, false, this.#ctx.tcp);
+  }
+
+  async removeUnprocessedChildren(): Promise<void> {
+    await this.#ctx.tcp.send({ cmd: 'RemoveUnprocessedChildren', id: this.id });
+  }
 }
 
 /** Create a full Job proxy whose methods use the TCP transport. */
@@ -31,191 +286,8 @@ export function createJobProxy<T>(
   name: string,
   data: T,
   ctx: JobProxyContext,
-  meta?: JobReflectionMeta
+  meta?: JobReflectionMeta,
+  now?: number
 ): Job<T> {
-  const { tcp, queueName } = ctx;
-  const timestamp = meta?.timestamp ?? Date.now();
-  const reflected = reflectFields(id, queueName, meta);
-  const attemptsMade = meta?.attemptsMade ?? 0;
-  const attemptsStarted = meta?.attemptsStarted ?? attemptsMade;
-  const progress = meta?.progress ?? 0;
-  const stalledCounter = meta?.stalledCounter ?? 0;
-
-  return {
-    id,
-    name,
-    data,
-    queueName,
-    attemptsMade,
-    timestamp,
-    progress,
-    delay: reflected.delay,
-    processedOn: meta?.processedOn,
-    finishedOn: meta?.finishedOn,
-    stacktrace: reflected.stacktrace,
-    returnvalue: reflected.returnvalue,
-    failedReason: reflected.failedReason,
-    stalledCounter,
-    priority: reflected.priority,
-    parent: reflected.parent,
-    parentKey: reflected.parentKey,
-    opts: reflected.opts,
-    token: undefined,
-    processedBy: undefined,
-    deduplicationId: reflected.deduplicationId,
-    repeatJobKey: reflected.repeatJobKey,
-    attemptsStarted,
-    updateProgress: async (progress: number, message?: string) => {
-      const update = progressUpdate(progress, message);
-      assertProgressUpdated(await tcp.send({ cmd: 'Progress', id, ...update }));
-    },
-    log: async (message: string) => {
-      await tcp.send({ cmd: 'AddLog', id, message });
-    },
-    getState: () => ctx.getJobState(id),
-    remove: () => ctx.removeAsync(id),
-    retry: () => ctx.retryJob(id),
-    getChildrenValues: <R = unknown>() => ctx.getChildrenValues(id) as Promise<Record<string, R>>,
-    isWaiting: async () => (await ctx.getJobState(id)) === 'waiting',
-    isActive: async () => (await ctx.getJobState(id)) === 'active',
-    isDelayed: async () => (await ctx.getJobState(id)) === 'delayed',
-    isCompleted: async () => (await ctx.getJobState(id)) === 'completed',
-    isFailed: async () => (await ctx.getJobState(id)) === 'failed',
-    isWaitingChildren: async () => (await ctx.getJobState(id)) === 'waiting-children',
-    updateData: async (newData) => {
-      assertMoveResponse(await tcp.send({ cmd: 'Update', id, data: newData }), 'Update');
-    },
-    promote: async () => {
-      assertPromoted(await tcp.send({ cmd: 'Promote', id }));
-    },
-    changeDelay: async (delay) => {
-      assertJobDelay(delay);
-      assertDelayChanged(await tcp.send({ cmd: 'ChangeDelay', id, delay }));
-    },
-    changePriority: async (opts) => {
-      assertPriorityChanged(
-        await tcp.send({ cmd: 'ChangePriority', id, priority: opts.priority, lifo: opts.lifo })
-      );
-    },
-    extendLock: async (token, duration) => {
-      assertLockExtension(duration);
-      const response = await tcp.send({ cmd: 'ExtendLock', id, token, duration });
-      return lockExtensionResult(response, duration);
-    },
-    // keepLogs used to be dropped here, so clearLogs(n) cleared every entry over TCP.
-    clearLogs: async (keepLogs?: number) => {
-      assertLogsCleared(await tcp.send({ cmd: 'ClearLogs', id, keepLogs }));
-    },
-    getDependencies: () => computeDependencies(id, queueName, tcp),
-    getDependenciesCount: async () => {
-      const dependencies = await computeDependencies(id, queueName, tcp);
-      return {
-        processed: Object.keys(dependencies.processed).length,
-        unprocessed: dependencies.unprocessed.length,
-      };
-    },
-    toJSON: () => ({
-      id,
-      name,
-      data,
-      opts: reflected.opts,
-      progress,
-      delay: reflected.delay,
-      timestamp,
-      attemptsMade,
-      stacktrace: reflected.stacktrace,
-      returnvalue: reflected.returnvalue,
-      failedReason: reflected.failedReason,
-      processedOn: meta?.processedOn,
-      finishedOn: meta?.finishedOn,
-      queueQualifiedName: `bull:${queueName}`,
-      parentKey: reflected.parentKey,
-    }),
-    asJSON: () => ({
-      id,
-      name,
-      data: JSON.stringify(data),
-      opts: JSON.stringify(reflected.opts),
-      progress: String(progress),
-      delay: String(reflected.delay),
-      timestamp: String(timestamp),
-      attemptsMade: String(attemptsMade),
-      stacktrace: reflected.stacktrace ? JSON.stringify(reflected.stacktrace) : null,
-      returnvalue: serializeReturnvalue(reflected.returnvalue),
-      failedReason: reflected.failedReason,
-      processedOn: meta?.processedOn === undefined ? undefined : String(meta.processedOn),
-      finishedOn: meta?.finishedOn === undefined ? undefined : String(meta.finishedOn),
-      parentKey: reflected.parentKey,
-    }),
-    moveToCompleted: async (returnValue, token) => {
-      assertMoveResponse(
-        await tcp.send({
-          cmd: 'ACK',
-          id,
-          result: returnValue,
-          ...(token === undefined ? {} : { token }),
-        }),
-        'ACK'
-      );
-      return null;
-    },
-    moveToFailed: async (error, token) => {
-      assertMoveResponse(await tcp.send(buildFailCommand(id, error, token)), 'FAIL');
-    },
-    moveToWait: async (token) => {
-      const response = await tcp.send({
-        cmd: 'MoveToWait',
-        id,
-        ...(token === undefined ? {} : { token }),
-      });
-      if (response.ok === false && /token/i.test(String(response.error))) {
-        assertMoveResponse(response, 'MoveToWait');
-      }
-      return response.ok === true;
-    },
-    moveToDelayed: async (targetTimestamp, token) => {
-      const delay = delayUntil(targetTimestamp);
-      assertMoveResponse(
-        await tcp.send({
-          cmd: 'MoveToDelayed',
-          id,
-          delay,
-          ...(token === undefined ? {} : { token }),
-        }),
-        'MoveToDelayed'
-      );
-    },
-    moveToWaitingChildren: async (token) => {
-      const response = await tcp.send({
-        cmd: 'MoveToWaitingChildren',
-        id,
-        ...(token === undefined ? {} : { token }),
-      });
-      if (response.ok === false && /token/i.test(String(response.error))) {
-        assertMoveResponse(response, 'MoveToWaitingChildren');
-      }
-      return response.ok === true;
-    },
-    waitUntilFinished: (queueEvents, ttl) => waitJobUntilFinished({ tcp }, id, queueEvents, ttl),
-    discard: () => {
-      // Not awaited (sync API); a failure is reported by backgroundCommand.ts.
-      sendInBackground({ name: queueName, tcp }, { cmd: 'Discard', id });
-    },
-    getFailedChildrenValues: async () => {
-      const response = await tcp.send({ cmd: 'GetFailedChildrenValues', id });
-      return (response.values as Record<string, string> | undefined) ?? {};
-    },
-    getIgnoredChildrenFailures: async () => {
-      const response = await tcp.send({ cmd: 'GetIgnoredChildrenFailures', id });
-      return (response.values as Record<string, string> | undefined) ?? {};
-    },
-    removeChildDependency: async () => {
-      const response = await tcp.send({ cmd: 'RemoveChildDependency', id });
-      return (response.removed as boolean | undefined) ?? false;
-    },
-    removeDeduplicationKey: () => removeJobDeduplicationKey(id, false, tcp),
-    removeUnprocessedChildren: async () => {
-      await tcp.send({ cmd: 'RemoveUnprocessedChildren', id });
-    },
-  };
+  return new TcpJobProxy(id, name, data, ctx, meta, now);
 }

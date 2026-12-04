@@ -50,29 +50,30 @@ export abstract class WorkerManual<T = unknown, R = unknown> extends WorkerContr
     return manualJob;
   }
 
-  async getNextJob(token?: string, _opts?: { block?: boolean }): Promise<ManualJob<T> | undefined> {
+  async getNextJob(token?: string, opts?: { block?: boolean }): Promise<ManualJob<T> | undefined> {
     if (this._closing || this.closed) return undefined;
     this.pendingPull++;
     try {
-      return await this.pullManualJob(token);
+      return await this.pullManualJob(token, opts?.block === true);
     } finally {
       this.pendingPull--;
     }
   }
 
-  private async pullManualJob(token?: string): Promise<ManualJob<T> | undefined> {
+  private async pullManualJob(token?: string, block = false): Promise<ManualJob<T> | undefined> {
+    const pullTimeout = block ? this.opts.pollTimeout : 0;
     if (this.embedded) {
       const manager = getSharedManager();
       if (this.opts.useLocks) {
         const { job, token: lockToken } = await manager.pullWithLock(
           this.queueKey,
           this.workerId,
-          0,
+          pullTimeout,
           this.opts.lockDuration
         );
         return job ? this.registerManualJob(job, lockToken) : undefined;
       }
-      const job = await manager.pull(this.queueKey, 0);
+      const job = await manager.pull(this.queueKey, pullTimeout);
       return job ? this.registerManualJob(job, null) : undefined;
     }
 
@@ -80,7 +81,7 @@ export abstract class WorkerManual<T = unknown, R = unknown> extends WorkerContr
     const command: Record<string, unknown> = {
       cmd: 'PULL',
       queue: this.queueKey,
-      timeout: 0,
+      timeout: pullTimeout,
     };
     if (this.opts.useLocks) {
       command.owner = this.workerId;
@@ -88,7 +89,8 @@ export abstract class WorkerManual<T = unknown, R = unknown> extends WorkerContr
       if (token) command.token = token;
     }
 
-    const response = await this.tcp.send(command);
+    const sendOpts = pullTimeout > 0 ? { minTimeout: pullTimeout + 10_000 } : undefined;
+    const response = await this.tcp.send(command, sendOpts);
     if (response.ok !== true) {
       // A refusal is "no job" to the caller, as on 2.9.10, so a loop written for it never
       // breaks. A permanent one (a validation or auth error) is reported: to an `error`

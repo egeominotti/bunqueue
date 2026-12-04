@@ -32,17 +32,19 @@ export function countImmediatelyStartableAckDeliveries<T extends BufferedDeliver
   if (slots === 0) return 0;
 
   let startable = 0;
-  const plannedByGroup = new Map<string, number>();
+  const limiter = options.groupLimiter;
+  const plannedByGroup = limiter ? new Map<string, number>() : null;
   for (let index = options.head; index < options.deliveries.length; index++) {
     const delivery = options.deliveries[index];
     if (!options.isCurrent(delivery)) continue;
 
-    const limiter = options.groupLimiter;
-    const group = limiter?.getGroupValue(delivery.job) ?? null;
-    if (limiter && group !== null) {
-      const planned = plannedByGroup.get(group) ?? 0;
-      if (limiter.getGroupCount(group) + planned >= limiter.getMax()) continue;
-      plannedByGroup.set(group, planned + 1);
+    if (limiter && plannedByGroup) {
+      const group = limiter.getGroupValue(delivery.job);
+      if (group !== null) {
+        const planned = plannedByGroup.get(group) ?? 0;
+        if (limiter.getGroupCount(group) + planned >= limiter.getMax()) continue;
+        plannedByGroup.set(group, planned + 1);
+      }
     }
 
     startable++;

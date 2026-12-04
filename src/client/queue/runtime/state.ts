@@ -27,6 +27,10 @@ export class QueueState<T> {
   private connectionReleased = false;
   /** Hears the failures of the fire-and-forget commands (see backgroundCommand.ts). */
   private readonly onBackgroundError = backgroundErrorRouter(this);
+  private cachedCtx: ReturnType<QueueState<T>['buildCtx']> | null = null;
+  private cachedAddCtx: ReturnType<QueueState<T>['buildAddCtx']> | null = null;
+  private cachedQueryCtx: ReturnType<QueueState<T>['buildQueryCtx']> | null = null;
+  private cachedMoveCtx: ReturnType<QueueState<T>['buildMoveCtx']> | null = null;
 
   constructor(name: string, opts: QueueOptions = {}) {
     this.name = name;
@@ -91,12 +95,12 @@ export class QueueState<T> {
 
       const batcherConfig = resolveAutoBatchConfig(opts.autoBatch);
       this.addBatcher = batcherConfig
-        ? new AddBatcher(batcherConfig, (jobs) => addOps.addBulk(this.addCtx, jobs))
+        ? new AddBatcher(batcherConfig, (jobs) => addOps.addBulk(this.addCtx, jobs, true))
         : null;
     }
   }
 
-  protected get ctx() {
+  private buildCtx() {
     return {
       name: this.queueKey,
       embedded: this.embedded,
@@ -107,15 +111,33 @@ export class QueueState<T> {
     };
   }
 
-  protected get addCtx() {
+  protected get ctx() {
+    return (this.cachedCtx ??= this.buildCtx());
+  }
+
+  private buildAddCtx() {
     const queue = this as unknown as QueueRuntime<T>;
+    const getJobState = (id: string) => queue.getJobState(id);
+    const removeAsync = (id: string) => queue.removeAsync(id);
+    const retryJob = (id: string) => queue.retryJob(id);
+    const getChildrenValues = (id: string) => queue.getChildrenValues(id);
     return {
       ...this.ctx,
       opts: this.opts,
-      getJobState: (id: string) => queue.getJobState(id),
-      removeAsync: (id: string) => queue.removeAsync(id),
-      retryJob: (id: string) => queue.retryJob(id),
-      getChildrenValues: (id: string) => queue.getChildrenValues(id),
+      jobProxyCtx: this.tcpPool
+        ? {
+            queueName: this.queueKey,
+            tcp: this.tcpPool,
+            getJobState,
+            removeAsync,
+            retryJob,
+            getChildrenValues,
+          }
+        : undefined,
+      getJobState,
+      removeAsync,
+      retryJob,
+      getChildrenValues,
       updateJobData: (id: string, data: unknown) => queue.updateJobData(id, data),
       promoteJob: (id: string) => queue.promoteJob(id),
       changeJobDelay: (id: string, delay: number) => queue.changeJobDelay(id, delay),
@@ -152,7 +174,11 @@ export class QueueState<T> {
     };
   }
 
-  protected get queryCtx() {
+  protected get addCtx() {
+    return (this.cachedAddCtx ??= this.buildAddCtx());
+  }
+
+  private buildQueryCtx() {
     const queue = this as unknown as QueueRuntime<T>;
     return {
       ...this.ctx,
@@ -189,13 +215,21 @@ export class QueueState<T> {
     };
   }
 
-  protected get moveCtx() {
+  protected get queryCtx() {
+    return (this.cachedQueryCtx ??= this.buildQueryCtx());
+  }
+
+  private buildMoveCtx() {
     const queue = this as unknown as QueueRuntime<T>;
     return {
       ...this.ctx,
       getJobState: (id: string) => queue.getJobState(id),
       getJobDependencies: (id: string) => queue.getJobDependencies(id),
     };
+  }
+
+  protected get moveCtx() {
+    return (this.cachedMoveCtx ??= this.buildMoveCtx());
   }
 
   protected releaseConnection(): void {

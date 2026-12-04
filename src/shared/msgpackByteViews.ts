@@ -49,9 +49,25 @@
  * `toJSON` or getter on an opaque value inside it runs twice.
  */
 
-import { pack, type Packr } from 'msgpackr';
+import { pack, Packr, RESERVE_START_SPACE } from 'msgpackr';
 import { mayContainNonByteView, toByteViews } from './msgpackByteViewRewrite';
 import * as msgpackProbe from './msgpackProbe';
+
+const RESERVE_FRAME_HEADER = RESERVE_START_SPACE | 4;
+let fallbackFramedPackr: Packr | null = null;
+
+function getFallbackFramedPackr(): Packr {
+  return (fallbackFramedPackr ??= new Packr({ useRecords: false }));
+}
+
+function stampFrameHeader(framed: Uint8Array): Uint8Array {
+  const len = framed.length - 4;
+  framed[0] = (len >>> 24) & 0xff;
+  framed[1] = (len >>> 16) & 0xff;
+  framed[2] = (len >>> 8) & 0xff;
+  framed[3] = len & 0xff;
+  return framed;
+}
 
 function resolveProbe(): Packr | null {
   if (typeof msgpackProbe.getProbe === 'function') return msgpackProbe.getProbe();
@@ -74,4 +90,31 @@ export function packWithByteViews(value: unknown): Uint8Array {
   if (msgpackProbe.moreTypesReadCount() === before || !mayContainNonByteView(value)) return bytes;
   const rewritten = toByteViews(value);
   return rewritten === value ? bytes : pack(rewritten);
+}
+
+/** Encode directly into a 4-byte length-prefixed frame with zero intermediate copy. */
+export function packFramedWithByteViews(value: unknown): Uint8Array {
+  const probe = resolveProbe();
+  if (probe === null) {
+    return stampFrameHeader(
+      getFallbackFramedPackr().pack(toByteViews(value), RESERVE_FRAME_HEADER)
+    );
+  }
+  const before = msgpackProbe.moreTypesReadCount();
+  let framed: Uint8Array;
+  try {
+    framed = probe.pack(value, RESERVE_FRAME_HEADER);
+  } catch (error) {
+    if (msgpackProbe.moreTypesReadCount() === before) throw error;
+    return stampFrameHeader(
+      getFallbackFramedPackr().pack(toByteViews(value), RESERVE_FRAME_HEADER)
+    );
+  }
+  if (msgpackProbe.moreTypesReadCount() === before || !mayContainNonByteView(value)) {
+    return stampFrameHeader(framed);
+  }
+  const rewritten = toByteViews(value);
+  return stampFrameHeader(
+    rewritten === value ? framed : getFallbackFramedPackr().pack(rewritten, RESERVE_FRAME_HEADER)
+  );
 }

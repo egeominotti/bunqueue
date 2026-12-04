@@ -696,15 +696,18 @@ describe('AckBatcher', () => {
   test('stop should clear pending acks and timer', async () => {
     const batcher = makeTcpBatcher({ batchSize: 100, interval: 5000 }, async () => ({ ok: true }));
 
-    // Queue items without awaiting (they won't flush due to large batchSize/interval)
-    void batcher.queue('j1', 'r1');
-    void batcher.queue('j2', 'r2');
+    // Queue items without flushing (large batchSize/interval)
+    const r1 = batcher.queue('j1', 'r1').catch((e: Error) => e);
+    const r2 = batcher.queue('j2', 'r2').catch((e: Error) => e);
 
     expect(batcher.hasPending()).toBe(true);
 
     batcher.stop();
 
     expect(batcher.hasPending()).toBe(false);
+    const [e1, e2] = await Promise.all([r1, r2]);
+    expect(e1 instanceof Error ? e1.message : '').toBe('AckBatcher stopped');
+    expect(e2 instanceof Error ? e2.message : '').toBe('AckBatcher stopped');
   });
 
   test('stop should reject in-flight retries', async () => {

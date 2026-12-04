@@ -51,6 +51,7 @@ export async function runSandboxedWorkerContract(mode: CoreE2eMode): Promise<Cov
         .on('error', () => undefined)
     );
 
+    await tracker.invoke('SandboxedWorker', 'waitUntilReady', () => worker.waitUntilReady());
     await tracker.invoke('SandboxedWorker', 'start', () => worker.start());
     ensure(ready === 1, 'sandboxed worker did not emit ready');
     ensure(
@@ -75,6 +76,7 @@ export async function runSandboxedWorkerContract(mode: CoreE2eMode): Promise<Cov
     ensure(log === 'sandbox processor completed', `sandboxed log was ${JSON.stringify(log)}`);
 
     await tracker.invoke('SandboxedWorker', 'stop', () => worker.stop());
+    await tracker.invoke('SandboxedWorker', 'close', () => worker.close());
     ensure(!worker.isRunning() && worker.getStats().total === 0, 'sandboxed worker did not stop');
   } finally {
     await harness.close();

@@ -11,11 +11,43 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ## Current State
 
-**Last Updated:** 2026-12-03
+**Last Updated:** 2026-12-04
 **Active items:** many sessions run at once; the items in progress are the
 `in-progress` entries of `feature_list.json`, each with its owning `branch`.
 
 ### What's Done
+
+- `bunqueue-client-production-grade` (`in-progress`, branch
+  `bunqueue-client-production-grade`, branched from `8d950ca1`, gated executable
+  tree `e1419ec203e8bf76bc6e344995f7e3cfea43bbc3`):
+  Completed all 5 waves and remediated every Skeptic Round 1 (5 SEVERE, 4
+  MEDIUM, 5 MINOR) and Round 2 (1 SEVERE docs-only CI self-heal in
+  `test/docs-sdk-typescript-readme.test.ts`, 1 MEDIUM `serialization.ts` <= 250
+  lines via `stampFrameHeader` in `frame.ts`, 2 MINOR) finding RED->GREEN: (1) TLA+/TLC-verified
+  TCP transport, worker, batcher, and legacy socket handoff hardening (`55,286`
+  generated / `14,467` distinct states, `0` errors; `test/repro-client-prod-stability.test.ts`
+  T1–T21, `sdk/typescript/tests/prod-stability-repro.test.ts` S1–S4); (2) typed
+  `BrokerAdmin` accepting canonical `{ connection }` + flat options +
+  `BQ_TOKEN`/`BUNQUEUE_TOKEN` fallback + 7 new methods, `QueueEvents.eventTypes`,
+  `getHealth()`, `waitUntilReady()`, `TcpConnectionPool.hello()`,
+  `SandboxedWorker.close()`, `Worker.getNextJob({ block })`, and cross-entry
+  `UnrecoverableError` brand (`test/repro-client-prod-features.test.ts`,
+  `sdk/typescript/tests/broker-admin-features.test.ts`); (3) zero-copy framing
+  (`encodeFramedMessagePack` / `FrameParser.forEachFrame`), O(1) queues,
+  load-aware pool routing, prototype `TcpJobProxy`, lazy memoized
+  `WorkerJobContext`, void-ACKB fast path, pooled CSPRNG UUIDv7, readable
+  minification, and slimmer npm tarball (`-21.9%` JS bytes, `557` files /
+  `1.95 MB` unpacked vs `624` / `2.48 MB`, `+7–22%` idle native macOS
+  throughput on Node v26: `addAutoBatch +14.3%`, `addBulk +7.1%`, `Worker +22.7%`); (4) rewritten quickstart-first
+  `sdk/typescript/README.md` (strict-TS-verified by
+  `test/docs-sdk-typescript-readme.test.ts`), `sdk/typescript/MIGRATION.md`,
+  aligned Astro guide, internal `/docs/features/*`, and changelogs; (5) all
+  mandatory gates GREEN on `e1419ec2`: `test:model` (`12/0`, `102,325`
+  assertions), `test:sandbox` (`unit 12223/0/450`, `tcp 553/0`, `embedded
+  349/0`, `anomalies: none`), `test:sandbox:sdk` (`typescript 1078/0`, `python
+  219/0`, `go 114/0/1`, `rust 92/0/1`, `anomalies: none`, `0` survivors),
+  `./init.sh` (`180/0`). Next: Skeptic Round 3 `PASS`, user-authorized
+  commit/push, and watch CI green.
 
 - `readme-concise-quickstart` (`in-progress`, branch `readme-concise-quickstart`,
   branched from `cd27ce04`, docs-only):
@@ -603,6 +635,75 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-12-04 — `bunqueue-client-production-grade` (branch `bunqueue-client-production-grade`, base `8d950ca1`)
+
+- **Goal:** Make `bunqueue-client` (`sdk/typescript` + canonical `src/client`)
+  production-grade across stability/concurrency, feature completeness, hot-path
+  & bundle performance, and a concise, professional README.
+- **Completed:**
+  - **Wave 1 (Stability & Concurrency + TLA+/TLC):** Fixed 21 canonical +
+    portable + legacy production hazards RED->GREEN
+    (`test/repro-client-prod-stability.test.ts` T1–T21,
+    `sdk/typescript/tests/prod-stability-repro.test.ts` S1–S4), including
+    `TcpClient.forceReconnect` `'disconnected'` emission, per-listener
+    `safeEmit` across `'connected'`/`'disconnected'`/`'health'`/`'queueEvent'`/
+    `'warning'`, `skipTimeoutThreshold` for internal pings (preserving Issue #94
+    on user `Ping`), single-flight generation-fenced pings, `pipelining: false`
+    & `autoReconnect: false` fail-fast, `TcpEventSubscription` bounded retry +
+    best-effort `UnsubscribeEvents`, Worker long-poll `minTimeout` headroom,
+    bounded `groupBlockedBuffer`, `RegisterWorker` retry, `AckBatcher.stop()`
+    rejection, `AddBatcher` concurrent flush cap, `ReadScheduler` NTP guard,
+    `SandboxedWorker` filename sanitization, `BatchAccumulator` /
+    `WorkerCircuitBreaker` epoch/hook hardening, `FrameParser.forEachFrame`
+    throw-safe commit, and zero-listener handoff fix in legacy `openSocket`.
+    Model-checked 4 state machines with TLC (`55,286` generated / `14,467`
+    distinct states, `0` errors).
+  - **Wave 2 (Features & Typed `BrokerAdmin`):** Split and upgraded
+    `BrokerAdmin` (`admin-types.ts`, `admin-dashboard-types.ts`,
+    `admin-options.ts`, `admin.ts`) with canonical `{ connection }` + flat
+    options, `BQ_TOKEN`/`BUNQUEUE_TOKEN` fallback, strict typed returns,
+    explicit `{ embedded: true }` rejection, and 7 new methods (`waitUntilReady`,
+    `getQueueMetrics`, `getQueueLimits`, `getJob`, `getJobState`, `getJobLogs`,
+    `clearJobLogs`). Added `QueueEventsOptions.eventTypes`, `getHealth():
+    PoolHealth | null` on `Queue`/`Worker`/`FlowProducer`/`Bunqueue`,
+    `TcpConnectionPool.hello()`, `waitUntilReady()` on `Bunqueue`/
+    `SandboxedWorker`/`Forwarder`, `SandboxedWorker.close()`,
+    `Worker.getNextJob(token?, { block: true })`, and `UnrecoverableError`
+    cross-entry symbol brand.
+  - **Wave 3 (Performance & Bundle):** Single-pass zero-copy TX framing
+    (`encodeFramedMessagePack` via `RESERVE_START_SPACE | 4`) and RX parsing
+    (`FrameParser.forEachFrame`), O(1) `CommandQueue` & `SocketWriteQueue`,
+    load-aware `TcpConnectionPool.getNextClient()`, cached `QueueState`
+    contexts, prototype `TcpJobProxy`, frozen `EMPTY_JOB_OPTIONS` & isolated
+    `reflectionMeta`, lazy memoized `WorkerJobContext`, omitted `ACKB` `results`
+    fast path, pooled CSPRNG UUIDv7, `Telemetry` no-op short-circuit, readable
+    minification (`whitespace` + `syntax`), and slimmer npm tarball (`557`
+    files, `1.95 MB` unpacked / `0.49 MB` packed vs `624` / `2.48 MB`).
+  - **Wave 4 (README, Migration & Docs):** Rewrote `sdk/typescript/README.md`
+    (quickstart-first production cookbook preserving all 6 `firstJob.ts`
+    strings and `#runtime-support` / `#migrating-from-01x`, strict-TS verified
+    by `test/docs-sdk-typescript-readme.test.ts`), extracted
+    `sdk/typescript/MIGRATION.md` (included in `package.json` `files` and
+    `Dockerfile.test*`), updated `docs/src/content/docs/guide/sdks/typescript.mdx`,
+    `docs/features/{polyglot-sdks,client-transport,client-runtime-parity,client-worker-sdk}.md`,
+    `sdk/typescript/{LEGACY,CHANGELOG}.md`, and `docs/src/content/docs/changelog.md`.
+  - **Wave 5 (Gates & Skeptic):** Remediated all Skeptic Round 1 (5 SEVERE, 4
+    MEDIUM, 5 MINOR) and Round 2 (1 SEVERE docs-only CI self-heal, 1 MEDIUM
+    `serialization.ts` `241` lines via `frame.ts` `stampFrameHeader`, 2 MINOR)
+    findings and verified frozen tree
+    `e1419ec203e8bf76bc6e344995f7e3cfea43bbc3`: `test:model` `12/0` (`102,325`
+    assertions), `test:sandbox` PASS (`unit 12223/0/450`, `tcp 553/0`,
+    `embedded 349/0`, `anomalies: none`,
+    `artifacts/test-sandbox/2026-12-04T02-25-33.693Z/summary.md`),
+    `test:sandbox:sdk` PASS (`typescript 1078/0`, `python 219/0`, `go 114/0/1`,
+    `rust 92/0/1`, `anomalies: none`, `0` survivors,
+    `artifacts/test-sandbox-sdk/2026-12-04T02-30-45.954Z/summary.md`),
+    `./init.sh` GREEN (`180/0`).
+- **Handoff / Next:** All changes are staged on branch
+  `bunqueue-client-production-grade` (no commit, push, version bump, or
+  publication performed). Pending final Skeptic Round 3 `PASS` verdict, explicit
+  user authorization to commit/push, and watching CI green.
 
 ### 2026-12-03 — `readme-concise-quickstart` (branch `readme-concise-quickstart`, base `cd27ce04`)
 

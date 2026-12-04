@@ -12,6 +12,11 @@ export async function runQueueControlContract(mode: CoreE2eMode): Promise<Covera
 
   try {
     const queue = harness.queue<{ value: number }>('mutations');
+    const queueHealth = tracker.call('Queue', 'getHealth', () => queue.getHealth());
+    ensure(
+      mode === 'embedded' ? queueHealth === null : queueHealth !== null,
+      'queue health mismatch'
+    );
     const mutable = await queue.add('mutable', { value: 1 }, { durable: true });
     await tracker.invoke('Queue', 'updateJobProgress', () =>
       queue.updateJobProgress(mutable.id, { phase: 'queued' })

@@ -65,9 +65,15 @@ The portable build substitutes only the following boundaries:
   `maxMemory` to `resourceLimits.maxOldGenerationSizeMb`. This remains
   execution isolation rather than a security boundary.
 - Additive low-level exports in `sdk/typescript/src/index.ts` include
-  `BrokerAdmin` (mapping all 22 broker-wide `v2.9.24` TCP operations),
-  `Connection`, `ConnectionPool`, `LowLevelConnectionOptions`, `TlsConfig`,
+  `BrokerAdmin` (accepting `ConnectionLike`, flat options, or canonical
+  `{ connection }` options with `BQ_TOKEN`/`BUNQUEUE_TOKEN` fallback, fully typed
+  response interfaces, and 29 broker-wide TCP operations), `Connection`,
+  `ConnectionPool`, `LowLevelConnectionOptions`, `TlsConfig`,
   `isUnrecoverableError`, `UNRECOVERABLE_ERROR_BRAND`, and telemetry helpers.
+  The portable bundle enables readable minification (`minify: { whitespace: true,
+  syntax: true }`) and excludes non-consumer build artifacts
+  (`canonical-manifest.json`, `frame.js`, `ack-batcher.js`, workflow `.d.ts`) from
+  the published npm tarball while keeping `MIGRATION.md`.
   `scripts/check-client-parity.ts` also verifies that `package.json` `version`,
   `index.__version__`, and `legacy.__version__` match.
 

@@ -32,6 +32,16 @@ export interface ConnectionHealth {
   uptimeMs: number;
 }
 
+export interface PoolHealth {
+  healthy: boolean;
+  connectedCount: number;
+  totalCount: number;
+  clients: ConnectionHealth[];
+  avgLatencyMs: number;
+  totalCommands: number;
+  totalErrors: number;
+}
+
 export const DEFAULT_CONNECTION: Required<ConnectionOptions> = {
   host: 'localhost',
   port: 6789,

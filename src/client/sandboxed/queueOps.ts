@@ -73,7 +73,8 @@ export function createEmbeddedOps(manager: SharedManager): QueueOps {
 export function createTcpOps(tcp: TcpConnectionPool): QueueOps {
   return {
     async pull(queue, workerId, timeout) {
-      const res = await tcp.send({ cmd: 'PULL', queue, owner: workerId, timeout });
+      const sendOpts = timeout > 0 ? { minTimeout: timeout + 10_000 } : undefined;
+      const res = await tcp.send({ cmd: 'PULL', queue, owner: workerId, timeout }, sendOpts);
       // A refusal (`ok: false`) is a pull error, as for Worker, never an empty queue:
       // reading it as one hid a misconfigured worker behind silent idle polling.
       if (res.ok !== true) throw new PullRefusedError('PULL', res);

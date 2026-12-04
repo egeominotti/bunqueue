@@ -1,8 +1,21 @@
+import { jobId } from '../../../../domain/types/job';
 import { effectiveJobDelay } from '../../../../domain/job/options';
 import { clampDuration, coerceNumericString } from '../../../../domain/job/optionBounds';
 import type { JobOptions } from '../../../types';
 import type { ExtendedJobOptions } from '../../types/add';
 import { normalizeGroupId } from '../../../groupId';
+
+/** Shared immutable empty options sentinel for zero-allocation fast paths. */
+export const EMPTY_JOB_OPTIONS: ExtendedJobOptions = Object.freeze({}) as ExtendedJobOptions;
+
+export function mergeJobOptions(
+  defaults: JobOptions | undefined,
+  options: JobOptions | undefined
+): ExtendedJobOptions {
+  if (!defaults) return (options as ExtendedJobOptions | undefined) ?? EMPTY_JOB_OPTIONS;
+  if (!options) return defaults as ExtendedJobOptions;
+  return { ...defaults, ...options } as ExtendedJobOptions;
+}
 
 export function compact<T extends Record<string, unknown>>(object: T): T {
   const output: Record<string, unknown> = {};
@@ -34,55 +47,96 @@ export function buildRepeatOptions(repeat: NonNullable<JobOptions['repeat']>) {
   };
 }
 
+function applyCommonWireOptions(
+  payload: Record<string, unknown>,
+  options: ExtendedJobOptions,
+  bulk: boolean
+): void {
+  const priority = options.group?.priority ?? options.priority;
+  if (priority !== undefined) payload.priority = priority;
+  if (options.delay !== undefined) payload.delay = options.delay;
+  if (options.attempts !== undefined) payload.maxAttempts = options.attempts;
+  if (options.backoff !== undefined) payload.backoff = options.backoff;
+  if (options.ttl !== undefined) payload.ttl = options.ttl;
+  if (options.timeout !== undefined) payload.timeout = options.timeout;
+  if (options.jobId !== undefined) payload[bulk ? 'customId' : 'jobId'] = options.jobId;
+  if (options.deduplication) {
+    if (options.deduplication.id !== undefined) payload.uniqueKey = options.deduplication.id;
+    payload.dedup = {
+      ttl: options.deduplication.ttl,
+      extend: options.deduplication.extend,
+      replace: options.deduplication.replace,
+    };
+  }
+  if (options.dependsOn !== undefined) {
+    payload.dependsOn = bulk ? options.dependsOn.map((id) => jobId(id)) : options.dependsOn;
+  }
+  if (options.tags !== undefined) payload.tags = options.tags;
+  const groupId = resolveGroupId(options);
+  if (groupId !== undefined) payload.groupId = groupId;
+  if (options.group?.maxSize !== undefined) payload.groupMaxSize = options.group.maxSize;
+  if (options.lifo !== undefined) payload.lifo = options.lifo;
+  if (options.stallTimeout !== undefined) payload.stallTimeout = options.stallTimeout;
+  if (options.stackTraceLimit !== undefined) payload.stackTraceLimit = options.stackTraceLimit;
+  if (options.keepLogs !== undefined) payload.keepLogs = options.keepLogs;
+  if (options.sizeLimit !== undefined) payload.sizeLimit = options.sizeLimit;
+  if (options.failParentOnFailure !== undefined) {
+    payload.failParentOnFailure = options.failParentOnFailure;
+  }
+  if (options.removeDependencyOnFailure !== undefined) {
+    payload.removeDependencyOnFailure = options.removeDependencyOnFailure;
+  }
+  if (options.continueParentOnFailure !== undefined) {
+    payload.continueParentOnFailure = options.continueParentOnFailure;
+  }
+  if (options.ignoreDependencyOnFailure !== undefined) {
+    payload.ignoreDependencyOnFailure = options.ignoreDependencyOnFailure;
+  }
+  if (options.debounce) {
+    if (options.debounce.id !== undefined) payload.debounceId = options.debounce.id;
+    if (options.debounce.ttl !== undefined) payload.debounceTtl = options.debounce.ttl;
+  }
+  if (options.timestamp !== undefined) payload.timestamp = options.timestamp;
+  if (options.durable !== undefined) payload.durable = options.durable;
+  if (options.repeat !== undefined) payload.repeat = options.repeat;
+  if (options.parent !== undefined) {
+    payload.parentId = bulk ? jobId(options.parent.id) : options.parent.id;
+  }
+}
+
 export function buildPushPayload(
   queue: string,
   name: string,
   data: unknown,
   options: ExtendedJobOptions
 ): Record<string, unknown> {
-  return compact({
-    cmd: 'PUSH',
-    queue,
+  if (options === EMPTY_JOB_OPTIONS) return { cmd: 'PUSH', queue, name, data };
+  const payload: Record<string, unknown> = { cmd: 'PUSH', queue, name, data };
+  applyCommonWireOptions(payload, options, false);
+  if (typeof options.removeOnComplete === 'boolean') {
+    payload.removeOnComplete = options.removeOnComplete;
+  }
+  if (typeof options.removeOnFail === 'boolean') payload.removeOnFail = options.removeOnFail;
+  return payload;
+}
+
+export function buildBulkWireJob(
+  name: string,
+  data: unknown,
+  options: ExtendedJobOptions
+): Record<string, unknown> {
+  if (options === EMPTY_JOB_OPTIONS) {
+    return { name, data, removeOnComplete: false, removeOnFail: false };
+  }
+  const payload: Record<string, unknown> = {
     name,
-    data,
-    priority: options.group?.priority ?? options.priority,
-    delay: options.delay,
-    maxAttempts: options.attempts,
-    backoff: options.backoff,
-    ttl: options.ttl,
-    timeout: options.timeout,
-    jobId: options.jobId,
-    uniqueKey: options.deduplication?.id,
-    dedup: options.deduplication
-      ? {
-          ttl: options.deduplication.ttl,
-          extend: options.deduplication.extend,
-          replace: options.deduplication.replace,
-        }
-      : undefined,
-    dependsOn: options.dependsOn,
-    tags: options.tags,
-    groupId: resolveGroupId(options),
-    groupMaxSize: options.group?.maxSize,
-    lifo: options.lifo,
+    data: buildJobData(data, options),
     removeOnComplete:
-      typeof options.removeOnComplete === 'boolean' ? options.removeOnComplete : undefined,
-    removeOnFail: typeof options.removeOnFail === 'boolean' ? options.removeOnFail : undefined,
-    stallTimeout: options.stallTimeout,
-    stackTraceLimit: options.stackTraceLimit,
-    keepLogs: options.keepLogs,
-    sizeLimit: options.sizeLimit,
-    failParentOnFailure: options.failParentOnFailure,
-    removeDependencyOnFailure: options.removeDependencyOnFailure,
-    continueParentOnFailure: options.continueParentOnFailure,
-    ignoreDependencyOnFailure: options.ignoreDependencyOnFailure,
-    debounceId: options.debounce?.id,
-    debounceTtl: options.debounce?.ttl,
-    timestamp: options.timestamp,
-    durable: options.durable,
-    repeat: options.repeat,
-    parentId: options.parent?.id,
-  });
+      typeof options.removeOnComplete === 'boolean' ? options.removeOnComplete : false,
+    removeOnFail: typeof options.removeOnFail === 'boolean' ? options.removeOnFail : false,
+  };
+  applyCommonWireOptions(payload, options, true);
+  return payload;
 }
 
 export function resolveGroupId(options: ExtendedJobOptions): string | undefined {
@@ -110,6 +164,7 @@ export function reflectionMeta(options: ExtendedJobOptions): {
   delay?: number;
   opts: JobOptions;
 } {
+  if (options === EMPTY_JOB_OPTIONS) return { priority: undefined, delay: undefined, opts: {} };
   const delay =
     options.delay === undefined
       ? undefined
@@ -119,6 +174,6 @@ export function reflectionMeta(options: ExtendedJobOptions): {
   return {
     priority,
     delay,
-    opts: delay === options.delay ? options : { ...options, delay },
+    opts: delay === options.delay ? { ...options } : { ...options, delay },
   };
 }

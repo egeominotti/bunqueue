@@ -133,35 +133,37 @@ export abstract class ConnectionBase extends EventEmitter {
     this.connectAbort = abort;
     let socket: Socket;
     const { host, port, tls, connectTimeoutMs, socketPath } = this;
+    const attachLive = (sock: Socket) => {
+      if (this.closed || abort.signal.aborted || sock.destroyed) return destroySocket(sock);
+      configureSocket(sock);
+      this.parser.clear();
+      this.socket = sock;
+      sock.on('data', (c: Buffer) => this.socket === sock && this.handleData(sock, c));
+      sock.on('error', (err) => {
+        if (this.socket !== sock) return;
+        this.telemetry.error('socket', err);
+        this.teardown(sock);
+      });
+      sock.on('close', () => this.socket === sock && this.teardown(sock));
+    };
     try {
       socket = await this.telemetry.captureAsync(
         'connect',
-        openSocket(host, port, tls, connectTimeoutMs, { socketPath, signal: abort.signal })
+        openSocket(host, port, tls, connectTimeoutMs, {
+          socketPath,
+          signal: abort.signal,
+          onOpen: attachLive,
+        })
       );
     } finally {
       if (this.connectAbort === abort) this.connectAbort = null;
     }
-
-    if (this.closed) {
-      destroySocket(socket);
+    if (this.closed || abort.signal.aborted || this.socket !== socket || socket.destroyed) {
+      this.teardown(socket);
       throw new ConnectionClosedError('connection closed by client');
     }
-    configureSocket(socket);
-    this.parser.clear();
-    this.socket = socket;
-    socket.on('data', (c: Buffer) => {
-      if (this.socket === socket) this.handleData(socket, c);
-    });
-    socket.on('error', (err) => {
-      if (this.socket !== socket) return;
-      this.telemetry.error('socket', err);
-      this.teardown(socket);
-    });
-    socket.on('close', () => {
-      if (this.socket === socket) this.teardown(socket);
-    });
     if (this.#token) await this.authenticateSocket(socket, this.#token);
-    if (this.closed || this.socket !== socket) {
+    if (this.closed || abort.signal.aborted || this.socket !== socket || socket.destroyed) {
       this.teardown(socket);
       throw new ConnectionClosedError('connection closed by client');
     }

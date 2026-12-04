@@ -1,127 +1,69 @@
 /**
- * Typed broker-wide administration client covering all v2.9.24 TCP monitoring,
- * cron, webhook, dashboard, and lookup commands.
+ * Typed broker-wide administration client covering bunqueue TCP monitoring,
+ * cron, webhook, dashboard, queue limits, and job inspection commands.
  */
 
+import type {
+  AddCronInput,
+  AddWebhookInput,
+  BrokerAdminOptions,
+  BrokerMetrics,
+  BrokerQueueMetrics,
+  BrokerStats,
+  CronInfo,
+  DashboardOverview,
+  DashboardQueueDetail,
+  DashboardQueuesSnapshot,
+  HelloInfo,
+  JobLogsResult,
+  JobProgress,
+  JobSnapshot,
+  QueueLimitsInfo,
+  StorageStatus,
+  WebhookCreated,
+  WebhooksListResult,
+  WorkersListResult,
+} from './admin-types.js';
+import { isConnectionLike, mapNotFound, normalizeAdminOptions } from './admin-options.js';
 import { Connection } from './connection.js';
-import type { Command, ConnectionLike, ConnectionOptions, Response } from './connection-types.js';
-import { CommandError } from './errors.js';
+import type { Command, ConnectionLike, Response } from './connection-types.js';
 import { compact, PROTOCOL_VERSION } from './frame.js';
 
-type Rec = Record<string, unknown>;
-type ListWithStats<K extends string> = Record<K, Rec[]> & { stats: Rec };
+export type * from './admin-types.js';
 
-export interface HelloInfo {
-  protocolVersion: number;
-  capabilities: string[];
-  server: string;
-  version: string;
+function emptyWorkers(): WorkersListResult {
+  return {
+    workers: [],
+    stats: {
+      total: 0,
+      active: 0,
+      totalProcessed: 0,
+      totalFailed: 0,
+      activeJobs: 0,
+      concurrencySlots: 0,
+    },
+  };
 }
 
-export interface BrokerStats {
-  waiting: number;
-  active: number;
-  delayed: number;
-  dlq: number;
-  completed: number;
-  failed: number;
-  uptime: number;
-  pushPerSec: number;
-  pullPerSec: number;
-}
-
-export interface BrokerMetrics {
-  totalPushed: number;
-  totalPulled: number;
-  totalCompleted: number;
-  totalFailed: number;
-  avgLatencyMs: number;
-  avgProcessingMs: number;
-  memoryUsageMb: number;
-  sqliteSizeMb: number;
-  activeConnections: number;
-}
-
-export interface StorageStatus {
-  diskFull: boolean;
-  error: string | null;
-  since: number | null;
-}
-
-export interface CronInfo {
-  name: string;
-  jobName?: string;
-  queue: string;
-  schedule?: string | null;
-  repeatEvery?: number | null;
-  nextRun: number;
-  executions: number;
-  maxLimit?: number | null;
-  timezone?: string;
-  priority?: number;
-}
-
-export interface AddCronInput {
-  name: string;
-  queue: string;
-  data?: unknown;
-  jobName?: string;
-  schedule?: string;
-  repeatEvery?: number;
-  priority?: number;
-  maxLimit?: number;
-  timezone?: string;
-  uniqueKey?: string;
-  dedup?: Rec;
-  skipMissedOnRestart?: boolean;
-  immediately?: boolean;
-  skipIfNoWorker?: boolean;
-  preventOverlap?: boolean;
-  jobOptions?: Rec;
-}
-
-export interface AddWebhookInput {
-  url: string;
-  events: string[];
-  queue?: string;
-  secret?: string;
-}
-
-export interface WebhookCreated extends AddWebhookInput {
-  webhookId: string;
-  createdAt: number;
-}
-
-export interface JobProgress {
-  progress: number;
-  message?: string;
-}
-
-const isConn = (v: unknown): v is ConnectionLike =>
-  typeof v === 'object' &&
-  v !== null &&
-  typeof (v as ConnectionLike).call === 'function' &&
-  typeof (v as ConnectionLike).close === 'function';
-
-const onNotFound = async <T>(p: Promise<T>, fallback: T): Promise<T> => {
-  try {
-    return await p;
-  } catch (err) {
-    if (err instanceof CommandError && /not found/i.test(err.message)) return fallback;
-    throw err;
+function formatLogEntry(entry: unknown): string {
+  if (typeof entry === 'string') return entry;
+  if (typeof entry === 'object' && entry !== null && 'message' in entry) {
+    const item = entry as { level?: unknown; message: unknown };
+    return `[${String(item.level ?? 'info')}] ${String(item.message)}`;
   }
-};
+  return String(entry);
+}
 
-/** Broker-wide administrative helper over a single or pooled connection. */
+/** Broker-wide administrative client over a single or pooled connection. */
 export class BrokerAdmin {
   readonly connection: ConnectionLike;
   private readonly ownsConnection: boolean;
 
-  constructor(connectionOrOptions: ConnectionLike | ConnectionOptions = {}) {
-    this.ownsConnection = !isConn(connectionOrOptions);
-    this.connection = isConn(connectionOrOptions)
+  constructor(connectionOrOptions: ConnectionLike | BrokerAdminOptions = {}) {
+    this.ownsConnection = !isConnectionLike(connectionOrOptions);
+    this.connection = isConnectionLike(connectionOrOptions)
       ? connectionOrOptions
-      : new Connection(connectionOrOptions);
+      : new Connection(normalizeAdminOptions(connectionOrOptions));
   }
 
   private call(cmd: Command): Promise<Response> {
@@ -133,6 +75,10 @@ export class BrokerAdmin {
 
   connect(): Promise<void> {
     return this.connection.connect();
+  }
+  async waitUntilReady(): Promise<void> {
+    await this.connection.connect();
+    if (!(await this.ping())) throw new Error('Broker ping failed');
   }
   close(): void {
     if (this.ownsConnection) this.connection.close();
@@ -162,6 +108,17 @@ export class BrokerAdmin {
   getMetrics(): Promise<BrokerMetrics> {
     return this.call({ cmd: 'Metrics' }).then((r) => (r.metrics ?? {}) as BrokerMetrics);
   }
+  getQueueMetrics(
+    queue: string,
+    type: 'completed' | 'failed' = 'completed',
+    start = 0,
+    end = -1
+  ): Promise<BrokerQueueMetrics> {
+    return this.data(
+      { cmd: 'Metrics', queue, type, start, end },
+      { meta: { count: 0, prevTS: 0, prevCount: 0 }, data: [], count: 0 }
+    );
+  }
   getPrometheusMetrics(): Promise<string> {
     return this.data<{ metrics?: unknown }>({ cmd: 'Prometheus' }, {}).then((d) =>
       typeof d.metrics === 'string' ? d.metrics : ''
@@ -178,8 +135,22 @@ export class BrokerAdmin {
       Array.isArray(r.queues) ? (r.queues as string[]) : []
     );
   }
-  listWorkers(): Promise<ListWithStats<'workers'>> {
-    return this.data({ cmd: 'ListWorkers' }, { workers: [], stats: {} });
+  getQueueLimits(queue: string, maxJobs?: number): Promise<QueueLimitsInfo> {
+    return this.data<{ limits?: QueueLimitsInfo }>(
+      compact({ cmd: 'GetQueueLimits', queue, maxJobs }) as Command,
+      {}
+    ).then(
+      (d) =>
+        (d.limits ?? {
+          rateLimit: null,
+          rateLimitTtl: 0,
+          concurrencyLimit: null,
+          maxed: false,
+        }) as QueueLimitsInfo
+    );
+  }
+  listWorkers(): Promise<WorkersListResult> {
+    return this.data({ cmd: 'ListWorkers' }, emptyWorkers());
   }
   listCrons(): Promise<CronInfo[]> {
     return this.call({ cmd: 'CronList' }).then((r) =>
@@ -187,7 +158,7 @@ export class BrokerAdmin {
     );
   }
   getCron(name: string): Promise<CronInfo | null> {
-    return onNotFound(
+    return mapNotFound(
       this.call({ cmd: 'CronGet', name }).then((r) => (r.cron as CronInfo) ?? null),
       null
     );
@@ -196,7 +167,7 @@ export class BrokerAdmin {
     return this.call(compact({ ...input, cmd: 'Cron' }) as Command).then((r) => r.cron as CronInfo);
   }
   deleteCron(name: string): Promise<boolean> {
-    return onNotFound(
+    return mapNotFound(
       this.call({ cmd: 'CronDelete', name }).then(() => true),
       false
     );
@@ -205,44 +176,68 @@ export class BrokerAdmin {
     return this.data(compact({ ...input, cmd: 'AddWebhook' }) as Command, {} as WebhookCreated);
   }
   removeWebhook(webhookId: string): Promise<boolean> {
-    return onNotFound(
+    return mapNotFound(
       this.data<{ removed?: boolean }>({ cmd: 'RemoveWebhook', webhookId }, {}).then(
         (d) => d.removed !== false
       ),
       false
     );
   }
-  listWebhooks(): Promise<ListWithStats<'webhooks'>> {
-    return this.data({ cmd: 'ListWebhooks' }, { webhooks: [], stats: {} });
+  listWebhooks(): Promise<WebhooksListResult> {
+    return this.data({ cmd: 'ListWebhooks' }, { webhooks: [], stats: { total: 0, enabled: 0 } });
   }
   setWebhookEnabled(id: string, enabled: boolean): Promise<boolean> {
-    return onNotFound(
+    return mapNotFound(
       this.call({ cmd: 'SetWebhookEnabled', id, enabled }).then(() => true),
       false
     );
   }
-  getDashboardOverview(): Promise<Rec> {
-    return this.data({ cmd: 'DashboardOverview' }, {});
+  getDashboardOverview(): Promise<DashboardOverview> {
+    return this.data({ cmd: 'DashboardOverview' }, {} as DashboardOverview);
   }
-  getDashboardQueues(): Promise<{ queues: Rec[]; timestamp: number }> {
+  getDashboardQueues(): Promise<DashboardQueuesSnapshot> {
     return this.data({ cmd: 'DashboardQueues' }, { queues: [], timestamp: 0 });
   }
   getDashboardQueue(
     queue: string,
     opts?: { includeJobs?: boolean; jobsLimit?: number }
-  ): Promise<Rec> {
-    return this.data(compact({ ...opts, queue, cmd: 'DashboardQueue' }) as Command, {});
+  ): Promise<DashboardQueueDetail> {
+    return this.data(
+      compact({ ...opts, queue, cmd: 'DashboardQueue' }) as Command,
+      {} as DashboardQueueDetail
+    );
   }
-  getJobByCustomId(customId: string): Promise<Rec | null> {
-    return onNotFound(
-      this.call({ cmd: 'GetJobByCustomId', customId }).then((r) => (r.job as Rec) ?? null),
+  getJob(id: string): Promise<JobSnapshot | null> {
+    return mapNotFound(
+      this.call({ cmd: 'GetJob', id }).then((r) => (r.job as JobSnapshot) ?? null),
       null
     );
+  }
+  getJobByCustomId(customId: string): Promise<JobSnapshot | null> {
+    return mapNotFound(
+      this.call({ cmd: 'GetJobByCustomId', customId }).then((r) => (r.job as JobSnapshot) ?? null),
+      null
+    );
+  }
+  getJobState(id: string): Promise<string> {
+    return this.call({ cmd: 'GetState', id }).then((r) => String(r.state ?? 'unknown'));
+  }
+  getJobLogs(id: string, start?: number, end?: number): Promise<JobLogsResult> {
+    return this.data<{ logs?: unknown[]; count?: number }>(
+      compact({ cmd: 'GetLogs', id, start, end }) as Command,
+      {}
+    ).then((d) => {
+      const logs = Array.isArray(d.logs) ? d.logs.map(formatLogEntry) : [];
+      return { logs, count: typeof d.count === 'number' ? d.count : logs.length };
+    });
+  }
+  clearJobLogs(id: string, keepLogs?: number): Promise<void> {
+    return this.call(compact({ cmd: 'ClearLogs', id, keepLogs }) as Command).then(() => undefined);
   }
   getProgress(id: string): Promise<JobProgress> {
     return this.call({ cmd: 'GetProgress', id }).then((r) => ({
       progress: Number(r.progress ?? 0),
-      ...(r.message !== undefined ? { message: String(r.message) } : {}),
+      ...(typeof r.message === 'string' ? { message: r.message } : {}),
     }));
   }
 }

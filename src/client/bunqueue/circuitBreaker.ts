@@ -15,6 +15,8 @@ export class WorkerCircuitBreaker {
   private failures = 0;
   private timer: SafeTimer | null = null;
   private destroyed = false;
+  private epoch = 0;
+  private halfOpenInFlight = false;
   private readonly config: CircuitBreakerConfig;
   private readonly worker: Worker;
   /** Validated by the Bunqueue constructor and read once. */
@@ -36,19 +38,36 @@ export class WorkerCircuitBreaker {
     return this.state === 'open';
   }
 
-  onSuccess(): void {
+  /**
+   * Admit a job and return its circuit epoch, or null when open or when a
+   * half-open probe is already in flight.
+   */
+  acquireEpoch(): number | null {
+    if (this.destroyed || this.state === 'open') return null;
+    if (this.state === 'half-open') {
+      if (this.halfOpenInFlight) return null;
+      this.halfOpenInFlight = true;
+    }
+    return this.epoch;
+  }
+
+  onSuccess(epoch?: number): void {
     if (this.destroyed) return;
+    if (epoch !== undefined && epoch !== this.epoch) return;
     if (this.state === 'half-open') {
       this.state = 'closed';
       this.failures = 0;
-      this.config.onClose?.();
+      this.halfOpenInFlight = false;
+      this.epoch++;
+      this.safeHook(() => this.config.onClose?.());
     } else if (this.state === 'closed') {
       this.failures = 0;
     }
   }
 
-  onFailure(): void {
+  onFailure(epoch?: number): void {
     if (this.destroyed) return;
+    if (epoch !== undefined && epoch !== this.epoch) return;
     this.failures++;
 
     if (this.state === 'half-open' || this.failures >= this.threshold) {
@@ -56,20 +75,32 @@ export class WorkerCircuitBreaker {
     }
   }
 
+  private safeHook(fn: () => void): void {
+    try {
+      fn();
+    } catch {
+      // User lifecycle hooks must never abort worker pause/resume or recovery timers.
+    }
+  }
+
   private open(): void {
     if (this.destroyed) return;
     this.state = 'open';
-    this.config.onOpen?.(this.failures);
-    if (this.destroyed) return;
+    this.halfOpenInFlight = false;
+    const openEpoch = ++this.epoch;
+    this.safeHook(() => this.config.onOpen?.(this.failures));
+    if (this.destroyed || this.epoch !== openEpoch) return;
     this.worker.pause();
 
     this.timer?.clear();
     const timer = safeTimeout(() => {
-      if (this.destroyed || this.timer !== timer) return;
+      if (this.destroyed || this.timer !== timer || this.epoch !== openEpoch) return;
       this.timer = null;
       this.state = 'half-open';
-      this.config.onHalfOpen?.();
-      if (this.destroyed) return;
+      this.halfOpenInFlight = false;
+      const halfOpenEpoch = ++this.epoch;
+      this.safeHook(() => this.config.onHalfOpen?.());
+      if (this.destroyed || this.epoch !== halfOpenEpoch) return;
       this.worker.resume();
     }, this.resetTimeoutMs);
     this.timer = timer;
@@ -79,6 +110,8 @@ export class WorkerCircuitBreaker {
     if (this.destroyed) return;
     this.state = 'closed';
     this.failures = 0;
+    this.halfOpenInFlight = false;
+    this.epoch++;
     if (this.timer) {
       this.timer.clear();
       this.timer = null;

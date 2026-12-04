@@ -3,6 +3,7 @@ import type { SafeTimer } from '../../../shared/timers';
 import type { ConnectionOptions, Job } from '../../types';
 import { rejectLegacyConnectionOptions } from '../../legacyConnectionOptions';
 import { getSharedManager } from '../../manager';
+import { resolveToken } from '../../resolveToken';
 import { getSharedPool, type TcpConnectionPool } from '../../tcpPool';
 import { type QueueOps, createEmbeddedOps, createTcpOps } from '../queueOps';
 import type {
@@ -73,10 +74,12 @@ export abstract class SandboxedState<T = unknown> extends EventEmitter {
     const concurrency = resolveConcurrency(options.concurrency);
     this.queueName = queueName;
     this.workerId = `sandboxed-worker-${queueName}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    this.connection = options.connection;
+    this.connection = options.connection
+      ? { ...options.connection, token: resolveToken(options.connection.token) }
+      : undefined;
 
-    if (options.connection) {
-      this.tcp = getSharedPool(options.connection);
+    if (this.connection) {
+      this.tcp = getSharedPool(this.connection);
       this.holdsPool = true;
       this.ops = createTcpOps(this.tcp);
     } else {

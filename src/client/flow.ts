@@ -6,7 +6,8 @@
 import { EventEmitter } from 'node:events';
 import { rejectLegacyConnectionOptions } from './legacyConnectionOptions';
 import { getSharedManager } from './manager';
-import { TcpConnectionPool, getSharedPool, releaseSharedPool } from './tcpPool';
+import { resolveToken } from './resolveToken';
+import { TcpConnectionPool, getSharedPool, releaseSharedPool, type PoolHealth } from './tcpPool';
 import { jobId } from '../domain/types/job';
 import type { Job as DomainJob } from '../domain/types/job';
 import type {
@@ -86,8 +87,9 @@ export class FlowProducer extends EventEmitter {
     } else {
       const connOpts = opts.connection ?? {};
       const poolSize = connOpts.poolSize ?? 4;
+      const token = resolveToken(connOpts.token);
 
-      if (poolSize === 4 && !connOpts.token) {
+      if (poolSize === 4 && !token) {
         this.tcp = getSharedPool({
           host: connOpts.host,
           port: connOpts.port,
@@ -112,7 +114,7 @@ export class FlowProducer extends EventEmitter {
           host: connOpts.host ?? 'localhost',
           port: connOpts.port ?? 6789,
           socketPath: connOpts.socketPath,
-          token: connOpts.token,
+          token,
           poolSize,
           connectTimeout: connOpts.connectTimeout,
           autoReconnect: connOpts.autoReconnect,
@@ -156,6 +158,11 @@ export class FlowProducer extends EventEmitter {
   async waitUntilReady(): Promise<void> {
     if (this.embedded) return;
     if (this.tcp) assertFlowTcpOk(await this.tcp.send({ cmd: 'Ping' }), 'Ping');
+  }
+
+  /** Return aggregated TCP connection pool health, or null in embedded mode. */
+  getHealth(): PoolHealth | null {
+    return this.tcp ? this.tcp.getHealth() : null;
   }
 
   // ============================================================================

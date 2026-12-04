@@ -45,6 +45,22 @@ export function frame(payload: Uint8Array): Buffer {
   return framed;
 }
 
+/** Validate and stamp the 4-byte big-endian length header onto a pre-reserved frame buffer. */
+export function stampFrameHeader(framed: Buffer): Buffer {
+  const payloadLen = framed.length - 4;
+  if (payloadLen <= 0) {
+    throw new SerializationError('frame payload must be non-empty');
+  }
+  if (payloadLen > MAX_FRAME_SIZE) {
+    throw new SerializationError(`frame size ${payloadLen} exceeds maximum ${MAX_FRAME_SIZE}`);
+  }
+  framed[0] = (payloadLen >>> 24) & 0xff;
+  framed[1] = (payloadLen >>> 16) & 0xff;
+  framed[2] = (payloadLen >>> 8) & 0xff;
+  framed[3] = payloadLen & 0xff;
+  return framed;
+}
+
 function validateFrameLength(length: number): void {
   if (length === 0) {
     throw new ConnectionClosedError('invalid zero-length frame');

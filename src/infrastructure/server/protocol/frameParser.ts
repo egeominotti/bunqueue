@@ -69,6 +69,65 @@ export class FrameParser {
     return frames;
   }
 
+  /**
+   * Zero-copy frame iteration for callers that decode synchronously (e.g.
+   * `decodeMessagePack`, which copies only `bin` fields via `copyBuffers: true`).
+   * Returning `false` from `onFrame` stops iteration immediately.
+   */
+  forEachFrame(chunk: Uint8Array, onFrame: (frame: Uint8Array) => void | boolean): void {
+    // Plain Uint8Array view (zero-copy) so decoded binary fields stay plain Uint8Arrays, not Buffers.
+    const data =
+      chunk.constructor === Uint8Array
+        ? chunk
+        : new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    const direct = this.start === this.end;
+    if (!direct) this.append(data);
+    const source = direct ? data : this.buffer;
+    const limit = direct ? data.length : this.end;
+    let offset = direct ? 0 : this.start;
+    let aborted = false;
+
+    try {
+      while (limit - offset >= 4) {
+        const length =
+          ((source[offset] << 24) |
+            (source[offset + 1] << 16) |
+            (source[offset + 2] << 8) |
+            source[offset + 3]) >>>
+          0;
+
+        if (length > this.maxFrameSize) {
+          aborted = true;
+          this.clear();
+          throw new FrameSizeError(length, this.maxFrameSize);
+        }
+        if (limit - offset < 4 + length) break;
+        const frame = source.subarray(offset + 4, offset + 4 + length);
+        offset += 4 + length;
+        if (onFrame(frame) === false) {
+          aborted = true;
+          this.clear();
+          return;
+        }
+      }
+    } finally {
+      if (!aborted) {
+        if (direct) {
+          this.start = 0;
+          this.end = 0;
+          if (offset < limit) this.append(data.subarray(offset));
+        } else if (this.buffer === source) {
+          if (offset >= limit) {
+            this.clear();
+          } else {
+            this.start = offset;
+            this.shrinkIfOversized();
+          }
+        }
+      }
+    }
+  }
+
   get bufferedBytes(): number {
     return this.end - this.start;
   }

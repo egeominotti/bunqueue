@@ -217,14 +217,15 @@ export class AckBatcher {
     });
   }
 
-  /** Stop and cleanup - clears pending acks without processing */
+  /** Stop and cleanup - rejects remaining buffered acks so callers never hang */
   stop(): void {
     this.stopped = true;
     this.ackTimer?.clear();
     this.ackTimer = null;
     for (const cancel of [...this.retryCancels]) cancel();
-    // Clear any pending acks (they should have been flushed before stop)
-    this.pendingAcks.length = 0;
+    const error = new Error('AckBatcher stopped');
+    const remaining = this.pendingAcks.splice(0, this.pendingAcks.length);
+    for (const ack of remaining) ack.reject(error);
   }
 
   /** Check if there are pending acks */

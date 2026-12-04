@@ -62,54 +62,57 @@ export class Bunqueue<T = unknown, R = unknown> {
     const limiter = opts.rateLimit ?? opts.limiter;
     this.rateGate = limiter ? new RateGate(limiter) : null;
     this.defaultJobOptions = this.buildDefaultJobOptions(opts);
-
-    if (opts.batch) {
-      this.batchAcc = new BatchAccumulator<T, R>(opts.batch);
-      this.baseProcessor = this.batchAcc.buildProcessor();
-    } else {
-      this.batchAcc = null;
-      this.baseProcessor = opts.routes
+    this.batchAcc = opts.batch ? new BatchAccumulator<T, R>(opts.batch) : null;
+    this.baseProcessor = this.batchAcc
+      ? this.batchAcc.buildProcessor()
+      : opts.routes
         ? this.buildRouteProcessor(opts.routes)
         : (opts.processor as Processor<T, R>);
-    }
-
-    const wrappedProcessor: Processor<T, R> = (job: Job<T>) => this.processJob(job);
 
     const conn = opts.connection ?? {};
     this.queue = new Queue<T>(this.name, conn);
-    this.worker = new Worker<T, R>(this.name, wrappedProcessor, {
-      ...conn,
-      concurrency: opts.concurrency,
-      autorun: opts.autorun,
-      heartbeatIntervalS:
-        opts.heartbeatInterval !== undefined ? opts.heartbeatInterval / 1000 : undefined,
-      batchSize: opts.batchSize,
-      pollTimeoutMs: opts.pollTimeout,
-    });
-
-    this.dlqrl = new DlqRateLimitManager<T>(this.queue);
-    if (opts.dlq) {
-      void this.dlqrl.setDlqConfig(opts.dlq).catch((err: unknown) => {
-        this.emitWorkerError(err);
+    let worker: Worker<T, R> | undefined;
+    let cb: WorkerCircuitBreaker | null = null;
+    let ager: PriorityAger<T> | null = null;
+    try {
+      worker = new Worker<T, R>(this.name, (job: Job<T>) => this.processJob(job), {
+        ...conn,
+        concurrency: opts.concurrency,
+        autorun: opts.autorun,
+        heartbeatIntervalS:
+          opts.heartbeatInterval !== undefined ? opts.heartbeatInterval / 1000 : undefined,
+        batchSize: opts.batchSize,
+        pollTimeoutMs: opts.pollTimeout,
       });
+      this.worker = worker;
+      this.dlqrl = new DlqRateLimitManager<T>(this.queue);
+      if (opts.dlq) {
+        void this.dlqrl.setDlqConfig(opts.dlq).catch((err: unknown) => this.emitWorkerError(err));
+      }
+      cb = opts.circuitBreaker ? new WorkerCircuitBreaker(opts.circuitBreaker, worker) : null;
+      this.cb = cb;
+      this.triggerMgr = new TriggerManager<T, R>(this.queue, worker, (n, d, o) =>
+        this.add(n, d, o)
+      );
+      ager = opts.priorityAging ? new PriorityAger<T>(opts.priorityAging, this.queue) : null;
+      this.ager = ager;
+      ager?.start();
+    } catch (err) {
+      ager?.destroy();
+      cb?.destroy();
+      this.batchAcc?.destroy();
+      this.rateGate?.destroy();
+      void worker?.close(true).catch(() => {});
+      this.queue.close();
+      throw err;
     }
-
-    this.cb = opts.circuitBreaker
-      ? new WorkerCircuitBreaker(opts.circuitBreaker, this.worker)
-      : null;
-    this.triggerMgr = new TriggerManager<T, R>(this.queue, this.worker, (n, d, o) =>
-      this.add(n, d, o)
-    );
-    this.ager = opts.priorityAging ? new PriorityAger<T>(opts.priorityAging, this.queue) : null;
-    this.ager?.start();
   }
 
   /** @internal */
   emitWorkerError(err: unknown): void {
     if (this.worker.listenerCount('error') === 0) return;
-    const error = err instanceof Error ? err : new Error(String(err));
     try {
-      this.worker.emit('error', error);
+      this.worker.emit('error', err instanceof Error ? err : new Error(String(err)));
     } catch {
       // Never let a throwing error listener crash background operations.
     }

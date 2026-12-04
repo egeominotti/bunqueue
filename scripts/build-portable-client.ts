@@ -30,6 +30,7 @@ const portable = await Bun.build({
   target: 'node',
   format: 'esm',
   splitting: true,
+  minify: { whitespace: true, syntax: true },
   external: ['msgpackr'],
   plugins: [
     {
@@ -67,6 +68,7 @@ const embedded = await Bun.build({
   naming: 'embedded.js',
   target: 'bun',
   format: 'esm',
+  minify: { whitespace: true, syntax: true },
   external: ['msgpackr'],
   plugins: [
     {

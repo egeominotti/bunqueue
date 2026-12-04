@@ -120,11 +120,15 @@ export abstract class WorkerPolling<T = unknown, R = unknown> extends WorkerBuff
     if (!this.running || this._closing) return 'empty';
     const groupBlockedBuffer =
       this.groupLimiter !== null && this.pendingJobsHead < this.pendingJobs.length;
-    const leased = groupBlockedBuffer ? this.activeJobs : this.pulledJobIds.size;
     const capacity = this.opts.batch
       ? this.opts.concurrency * this.opts.batch.size
       : this.opts.concurrency;
-    const slots = capacity - leased - this.pendingPull;
+    const maxGroupBuffered = Math.min(1000, Math.max(capacity * 4, this.opts.batchSize * 2, 32));
+    const leased = groupBlockedBuffer ? this.activeJobs : this.pulledJobIds.size;
+    const bufferRoom = groupBlockedBuffer
+      ? Math.max(0, maxGroupBuffered - this.pulledJobIds.size - this.pendingPull)
+      : Infinity;
+    const slots = Math.min(capacity - leased - this.pendingPull, bufferRoom);
     const rateSlots = this.rateLimiter.getAvailableSlots() - this.pendingPull;
     const configuredBatchSize =
       this.opts.batch?.groupAffinity && this.batchAffinity === undefined ? 1 : this.opts.batchSize;

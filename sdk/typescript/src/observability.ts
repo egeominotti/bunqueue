@@ -152,6 +152,7 @@ export class Telemetry {
 
   /** Record a completed command's latency and outcome. */
   command(cmd: string, reqId: string, startMs: number, ok: boolean): void {
+    if (!this.sink) return;
     this.dispatch({ type: 'command', cmd, reqId, durationMs: nowMs() - startMs, ok });
   }
 
@@ -176,10 +177,12 @@ export class Telemetry {
   }
 
   auth(ok: boolean): void {
+    if (!this.sink) return;
     this.dispatch({ type: 'auth', ok });
   }
 
   backpressure(inFlight: number, maxInFlight: number): void {
+    if (!this.sink) return;
     this.dispatch({ type: 'backpressure', inFlight, maxInFlight });
   }
 

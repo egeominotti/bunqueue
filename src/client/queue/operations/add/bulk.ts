@@ -5,9 +5,11 @@ import { jobId } from '../../../../domain/types/job';
 import { createJobProxy, createSimpleJob } from '../../jobProxy';
 import type { AddContext, ExtendedJobOptions } from '../../types/add';
 import {
+  buildBulkWireJob,
   buildJobData,
   buildRepeatOptions,
-  compact,
+  EMPTY_JOB_OPTIONS,
+  mergeJobOptions,
   reflectionMeta,
   resolveGroupId,
 } from './payload';
@@ -15,16 +17,19 @@ import { assertBulkOptions } from './validation';
 
 export async function addBulk<T>(
   context: AddContext,
-  jobs: Array<{ name: string; data: T; opts?: JobOptions }>
+  jobs: Array<{ name: string; data: T; opts?: JobOptions }>,
+  skipValidation = false
 ): Promise<Job<T>[]> {
   if (jobs.length === 0) return [];
   const now = Date.now();
-  const merged: ExtendedJobOptions[] = jobs.map(({ opts }) => ({
-    ...context.opts.defaultJobOptions,
-    ...opts,
-  }));
+  const defaults = context.opts.defaultJobOptions;
+  const len = jobs.length;
+  const merged = new Array<ExtendedJobOptions>(len);
+  for (let i = 0; i < len; i++) {
+    merged[i] = mergeJobOptions(defaults, jobs[i].opts);
+  }
   // Reject the whole bulk before anything is sent or admitted, as PUSHB does.
-  assertBulkOptions(merged);
+  if (!skipValidation) assertBulkOptions(merged);
 
   if (context.embedded) {
     const manager = getSharedManager(context.opts.dataPath);
@@ -91,52 +96,10 @@ export async function addBulk<T>(
   }
 
   const tcp = context.tcp as TcpConnectionPool;
-  const batchJobs = jobs.map(({ name, data }, index) => {
-    const options = merged[index];
-    const removeOnComplete =
-      typeof options.removeOnComplete === 'boolean' ? options.removeOnComplete : false;
-    const removeOnFail = typeof options.removeOnFail === 'boolean' ? options.removeOnFail : false;
-    return compact({
-      name,
-      data: buildJobData(data, options),
-      priority: options.group?.priority ?? options.priority,
-      delay: options.delay,
-      maxAttempts: options.attempts,
-      backoff: options.backoff,
-      timeout: options.timeout,
-      ttl: options.ttl,
-      customId: options.jobId,
-      tags: options.tags,
-      groupId: resolveGroupId(options),
-      groupMaxSize: options.group?.maxSize,
-      dependsOn: options.dependsOn?.map((id: string) => jobId(id)),
-      parentId: options.parent ? jobId(options.parent.id) : undefined,
-      uniqueKey: options.deduplication?.id,
-      dedup: options.deduplication
-        ? {
-            ttl: options.deduplication.ttl,
-            extend: options.deduplication.extend,
-            replace: options.deduplication.replace,
-          }
-        : undefined,
-      lifo: options.lifo,
-      stallTimeout: options.stallTimeout,
-      timestamp: options.timestamp,
-      removeOnComplete,
-      removeOnFail,
-      repeat: options.repeat,
-      durable: options.durable,
-      stackTraceLimit: options.stackTraceLimit,
-      keepLogs: options.keepLogs,
-      sizeLimit: options.sizeLimit,
-      failParentOnFailure: options.failParentOnFailure,
-      removeDependencyOnFailure: options.removeDependencyOnFailure,
-      continueParentOnFailure: options.continueParentOnFailure,
-      ignoreDependencyOnFailure: options.ignoreDependencyOnFailure,
-      debounceId: options.debounce?.id,
-      debounceTtl: options.debounce?.ttl,
-    });
-  });
+  const batchJobs = new Array<Record<string, unknown>>(len);
+  for (let i = 0; i < len; i++) {
+    batchJobs[i] = buildBulkWireJob(jobs[i].name, jobs[i].data, merged[i]);
+  }
 
   const response = await tcp.send({ cmd: 'PUSHB', queue: context.name, jobs: batchJobs });
   if (!response.ok) {
@@ -144,20 +107,25 @@ export async function addBulk<T>(
   }
 
   const ids = (response.ids ?? []) as string[];
-  return ids.map((id, index) =>
-    createJobProxy(
-      id,
-      jobs[index].name,
-      jobs[index].data,
-      {
-        queueName: context.name,
-        tcp,
-        getJobState: context.getJobState,
-        removeAsync: context.removeAsync,
-        retryJob: context.retryJob,
-        getChildrenValues: context.getChildrenValues,
-      },
-      reflectionMeta(merged[index])
-    )
-  );
+  const proxyCtx = context.jobProxyCtx ?? {
+    queueName: context.name,
+    tcp,
+    getJobState: context.getJobState,
+    removeAsync: context.removeAsync,
+    retryJob: context.retryJob,
+    getChildrenValues: context.getChildrenValues,
+  };
+  const result = new Array<Job<T>>(ids.length);
+  for (let i = 0; i < ids.length; i++) {
+    const opt = merged[i];
+    result[i] = createJobProxy(
+      ids[i],
+      jobs[i].name,
+      jobs[i].data,
+      proxyCtx,
+      opt === EMPTY_JOB_OPTIONS ? undefined : reflectionMeta(opt),
+      now
+    );
+  }
+  return result;
 }

@@ -26,16 +26,20 @@ describe('Wave 1 runtime safety & packaging regressions (W1-4, W1-5, W1-7, W1-8)
 
   test('W1-4 & W1-5: built dist/index.js has no bare Node built-in imports, no eager node:worker_threads, and no server config loader', () => {
     const bundle = readFileSync(resolve(ROOT, 'sdk/typescript/dist/index.js'), 'utf8');
-    const importLines = bundle
-      .split('\n')
-      .filter((line) => /^import\s/.test(line) && !line.includes('__bunqueueParentPort'));
+    const importStmts = [
+      ...bundle.matchAll(/\bimport(?:\s+[\s\S]*?|\s*\{[^}]*\})\s*from\s*["']([^"']+)["']/g),
+    ]
+      .filter((m) => !m[0].includes('__bunqueueParentPort'))
+      .map((m) => m[1]);
 
+    // Guard against vacuous match on minified output
+    expect(importStmts.length).toBeGreaterThan(0);
     // No top-level node:worker_threads import
-    expect(importLines.some((line) => line.includes('worker_threads'))).toBe(false);
+    expect(importStmts.some((spec) => spec.includes('worker_threads'))).toBe(false);
     // No bare built-in imports like from "os" or from "events"
-    expect(
-      importLines.some((line) => /from\s+["'](os|events|fs|path|net|tls|crypto)["']/.test(line))
-    ).toBe(false);
+    expect(importStmts.some((spec) => /^(os|events|fs|path|net|tls|crypto)$/.test(spec))).toBe(
+      false
+    );
     // No dead server config loader / s3BackupDefaults dragged into client dist
     expect(bundle).not.toContain('src/config/loader.ts');
     expect(bundle).not.toContain('s3BackupDefaults');

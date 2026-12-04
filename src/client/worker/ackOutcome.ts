@@ -6,6 +6,8 @@ interface AckEntry {
   readonly id: string;
 }
 
+const EMPTY_IGNORED: ReadonlySet<number> = new Set();
+
 function record(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -33,13 +35,13 @@ function validatedIds(value: unknown): string[] {
 
 /** Parse structured ACKB evidence, retaining duplicate job-ID positions. */
 export function ignoredAckIndices(data: unknown, batch: readonly AckEntry[]): ReadonlySet<number> {
-  if (data === undefined) return new Set();
+  if (data === undefined) return EMPTY_IGNORED;
   const payload = record(data);
   if (!payload) throw new Error('Invalid ACKB response data');
   const hasIndices = Object.hasOwn(payload, 'ignoredIndices');
   const hasIds = Object.hasOwn(payload, 'ignoredIds');
   if (hasIds && !hasIndices) throw new Error('Invalid ACKB ignoredIndices response');
-  if (!hasIndices && !hasIds) return new Set();
+  if (!hasIndices && !hasIds) return EMPTY_IGNORED;
 
   const ids = hasIds ? validatedIds(payload.ignoredIds) : null;
   const indices = validatedIndices(payload.ignoredIndices, batch.length);
@@ -104,20 +106,25 @@ export async function executeAckBatchRequest(
     const outcome = await getSharedManager().ackBatchWithResults(items);
     return ignoredAckIndices(outcome, batch);
   }
-  if (!tcp) return new Set();
+  if (!tcp) return EMPTY_IGNORED;
   const len = batch.length;
   const ids = new Array<string>(len);
-  const results = new Array<unknown>(len);
   const tokens = new Array<string>(len);
+  let hasResult = false;
   let hasRemoveOnComplete = false;
   for (let i = 0; i < len; i++) {
     const a = batch[i];
     ids[i] = a.id;
-    results[i] = a.result;
     tokens[i] = a.token ?? '';
+    if (a.result !== undefined) hasResult = true;
     if (a.removeOnComplete === true) hasRemoveOnComplete = true;
   }
-  const cmd: Record<string, unknown> = { cmd: 'ACKB', ids, results, tokens };
+  const cmd: Record<string, unknown> = { cmd: 'ACKB', ids, tokens };
+  if (hasResult || hasRemoveOnComplete) {
+    const results = new Array<unknown>(len);
+    for (let i = 0; i < len; i++) results[i] = batch[i].result;
+    cmd.results = results;
+  }
   if (hasRemoveOnComplete) {
     const removeOnCompletes = new Array<boolean | null>(len);
     for (let i = 0; i < len; i++) removeOnCompletes[i] = batch[i].removeOnComplete ?? null;

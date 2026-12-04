@@ -28,7 +28,13 @@ export class RateGate {
     if (!this.groupKey) return '';
     if (typeof data === 'object' && data !== null) {
       const value = (data as Record<string, unknown>)[this.groupKey];
-      if (value !== undefined && value !== null) return String(value);
+      if (value !== undefined && value !== null) {
+        try {
+          return String(value);
+        } catch {
+          return '';
+        }
+      }
     }
     return '';
   }
