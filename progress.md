@@ -11,14 +11,64 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ## Current State
 
-**Last Updated:** 2026-12-04
+**Last Updated:** 2026-12-05
 **Active items:** many sessions run at once; the items in progress are the
 `in-progress` entries of `feature_list.json`, each with its owning `branch`.
 
 ### What's Done
 
-- `cli-top-multinode-cluster` (`in-progress`, branch `feat-cli-top-multinode-cluster`,
-  base `f91031ed`, gated executable tree `719405fdfcb6e44cdb84128242a4d343d67457b5`):
+- `tier1-enterprise-k8s-pg-verification` (`in-progress`, branch
+  `feat-tier1-enterprise-verification`, base `e09a8f6b`, gated executable tree
+  `8b9effe0823f7bb225584523ae83a267eca74324`):
+  Completed and hardened all non-long-soak Tier-1 enterprise verification
+  levels across BOTH 3-AZ Proxmox k3s + PostgreSQL 17/18.6/19.0 AND
+  standalone/embedded SQLite, and remediated ALL Pre-Commit Skeptic R1 & R2
+  findings RED->GREEN:
+  (PG) Level 2 `PostgresWorkflowStore` rollback-certain failover retry
+  (single-level jittered 4-attempt backoff, post-sleep `isClosed()`, cold
+  `ensureReady(true)` retry separated from uncoalesced `ping()` `ensureReady(false)`
+  via `ready` flag, per-batch `cleanup`/`archive` retry with `remainingBudget`
+  SQL payload check, zero nested retries in `listRecoverable`/`listOrphanedCompensations`;
+  live Standby -> Primary promotion `4.83s` auto-heal, `0` restarts,
+  `1,000/1,000` jobs, `40/40` workflows); Level 3 PG 19 `pg_basebackup` + WAL
+  PITR Timeline 2 (`0` post-cut leaks, `25/25` active-at-cut, `6/6` workflows);
+  Level 4 `250k` multi-tenant (`16,943 jobs/s`, `0` restarts) + 4-SDK
+  `TS/Py/Go/Rust` (`1,000/1,000` in `6.08s`) + Linux `cgroup v2 OOMKilled`
+  Exit `137` (`40/40`) + `PDB` HTTP `429` (`200/200`); Level 5 `BOOL_AND`
+  `evaluatePostgresSchemaCompatibility()` with table allowlist, non-locking
+  legacy v22/v2 `min_compatible_version` backfill, full Workflow PG 22-exec /
+  16-archive column + `pg_index` `indisvalid AND indisready` checks (PG 17 &
+  18.6 mixed-version/workflow suites `25/0` `213` expects each; full 149-file
+  `test:postgres` `658/0/1`, `13,268` expects on PG 19); Level 6
+  `scripts/fuzz-protocol.ts` (`__proto__` seeds, `forEachFrame`, `>maxFrame+512`,
+  GC-safe re-timing, CLI validation) + supply-chain (`bun audit --prod` `0`
+  vulns, Sigstore `12/0`, SHA pinning `5/0`).
+  (SQLite) Level 1 `3× SIGKILL` standalone (`301/301` durable, FIFO strict,
+  Flow, DLQ, Cron, Workflows `6/6`, `PRAGMA integrity_check=ok`) + Embedded
+  `SIGKILL` (`100/100`); Level 2 Linux `tmpfs` `8 MiB` `ENOSPC` (`/ready` &
+  `/health` `503` `diskFull=true` -> free space -> `/ready` `200`); Level 3
+  online `VACUUM INTO` S3 backup + wipe + restore (`145/145`, corrupt rejected);
+  Level 4 `250k` multi-tenant (`59,182 jobs/s`, `4.4 MiB` WAL) + 4-SDK storm
+  (`1,000/1,000` in `4.60s`) + Linux `cgroup v2 OOMKilled` Exit `137` WAL
+  recovery (`40/40`); Level 5 caught/fixed Workflow SQLite `storeSchema.ts` &
+  `store.ts` (`workflow_schema_migrations` + `workflow_executions`-scoped
+  `PRAGMA user_version` guard, all 14 exec + 14 archive columns + `tbl_name`-scoped
+  indexes, single immediate migration transaction, strict `addColumnIfMissing()`
+  error propagation, handle close on init failure; `test/repro-workflow-sqlite-schema-guard.test.ts` `4/0`);
+  Level 6 `test/fuzz-network-protocol.test.ts` (`1/0`, `340` expects) + SQLi/UTF-8.
+  All R3 gates GREEN on `8b9effe0`: `test:model` (`12/0`, `100,088` expects),
+  all 68 workflow test files (`402/0`, `50,400` expects), `test:sandbox`
+  (`unit 12278/0/480` peak `1.72 GiB` `-41.3 MiB`, `tcp 553/0`, `embedded
+  349/0`, `anomalies: none` on all 3 suites, `artifacts/test-sandbox/2026-12-05T00-42-20.747Z/summary.md`;
+  unrelated `port+1` flake from first attempt recorded as `repro-option-drop-class-port-pair-flake`),
+  `typecheck`, `format:check`, `check:client-parity`, `docs build` (`382` pages),
+  docs/harness/regression suites (`150/0`), `./init.sh` (`180/0`). Next:
+  Pre-Commit Skeptic R3 `PASS`, commit, merge to `main`, Pre-Push Skeptic `PASS`,
+  push, and watch CI green.
+
+- `cli-top-multinode-cluster` (`done`, branch `feat-cli-top-multinode-cluster`,
+  landed on `main` in commit `e09a8f6b0ccd021f380541d246e801da85ebded4`,
+  CI run `https://github.com/egeominotti/bunqueue/actions/runs/47441049675` GREEN on attempt 1):
   Implemented enterprise multi-node cluster support for `bunqueue top` across
   server (`listPostgresClusterBrokers()` in TCP `DashboardOverview` & HTTP
   `GET /dashboard`, zero schema migrations), CLI (`--nodes`/`--node`/`BUNQUEUE_NODES`,
@@ -707,6 +757,17 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-12-05 — `tier1-enterprise-k8s-pg-verification`: Tier-1 Enterprise K8s/PostgreSQL & SQLite verification + Skeptic R1/R2 & Workflow SQLite fixes (branch `feat-tier1-enterprise-verification`, base `e09a8f6b`)
+
+- **Goal:** Execute and harden all non-long-soak Tier-1 enterprise verification layers across both PostgreSQL/Kubernetes and standalone/embedded SQLite, remediating every defect and Pre-Commit Skeptic R1 & R2 finding RED->GREEN.
+- **Changes implemented:**
+  - `src/client/workflow/postgresConfig.ts`, `postgresStore.ts`, `postgresMaintenance.ts`, `test/repro-workflow-pg-failover-retry.test.ts`: lowered `PostgresWorkflowStore` `connectionTimeout` to `5` s and added single-level jittered 4-attempt `runWorkflowPgFailoverRetry()` (with post-sleep `isClosed()` checks) strictly on rollback-certain pre-commit failover errors (`ERR_POSTGRES_CONNECTION_TIMEOUT`, `08001`, `08004`, `25006`, `57P03`), retrying cold `ensureReady(true)` and single-op queries without nesting `this.get()` in `listRecoverable`/`listOrphanedCompensations`, separating `ready` state from `initPromise` so cold unretried `ping()` (`ensureReady(false)`) neither poisons nor blocks behind concurrent retrying cold starts, and retrying multi-batch `cleanup`/`archive` per-batch while asserting exact `remainingBudget` SQL array sizes.
+  - `src/infrastructure/persistence/postgres/schemaCompatibility.ts` (new, `166` lines), `schema.ts`, `schemaInitialization.ts`, `src/client/workflow/postgresSchema.ts`, `scripts/test-postgres.ts`, `test/postgres-mixed-version-rolling-upgrade.test.ts`: added `min_compatible_version INTEGER` to both `bunqueue_schema_migrations` (`22`) and `bunqueue_workflow_schema_migrations` (`2`) backed by `BOOL_AND` `evaluatePostgresSchemaCompatibility()` (with runtime table-name allowlist), non-locking `backfillMinCompatibleVersionColumn()` for existing v22/v2 databases, and full 22-exec/16-archive column + `pg_index` (`indisvalid AND indisready`) verification in `hasCurrentWorkflowSchema()`.
+  - `src/client/workflow/storeSchema.ts`, `store.ts`, `test/repro-workflow-sqlite-schema-guard.test.ts`: fixed Workflow SQLite Level 5 defect by adding `workflow_schema_migrations` (`version`, `applied_at`, `min_compatible_version`) + `workflow_executions`-scoped `PRAGMA user_version` forward-version guard, full 14-exec/14-archive column + `tbl_name`-scoped index verification, single atomic `db.transaction(...).immediate()` migration with double-checked compatibility, closing `this.db` in `WorkflowStore` on init failure, and fixing `addColumnIfMissing()` to swallow only `duplicate column name` errors while propagating `SQLITE_READONLY`/`SQLITE_BUSY`/`SQLITE_FULL` (verified directly inside `addColumnIfMissing` via `PRAGMA query_only = ON`).
+  - `scripts/fuzz-protocol.ts`, `test/fuzz-tier1-deep-parsers.test.ts`: deterministic seeded grammar+mutation fuzzer with `__proto__`/`constructor` seeds, `FrameParser.forEachFrame()` and `> maxFrameSize + 512` streaming bounds, GC-safe re-timing, and strict CLI input validation.
+  - Docs, changelog & state: updated `docs/architecture.md`, `docs/data-model.md`, `docs/features/postgres-multibroker.md`, `docs/features/workflow-engine.md`, `docs/testing.md`, `docs/src/content/docs/guide/kubernetes.mdx`, `docs/src/content/docs/guide/databases.mdx`, `docs/src/content/docs/examples/postgres-multibroker/operations.mdx`, `docs/src/content/docs/changelog.md`, `feature_list.json` (plus tracked unrelated pre-existing `test/repro-option-drop-class.test.ts` port+1 flake as `repro-option-drop-class-port-pair-flake`), and `progress.md`.
+- **Verification & gates (on frozen tree `8b9effe0823f7bb225584523ae83a267eca74324`):** All PG & SQLite Tier-1 drills passed; PG 17 & 18.6 mixed-version/workflow suites `25/0` (`213` expects) each; full 149-file `bun run test:postgres` `658/0/1` (`13,268` expects) on PG 19; `bun run test:model` `12/0` (`100,088` expects); all 68 workflow test files `402/0` (`50,400` expects); `bun run test:sandbox` (`unit 12278/0/480` peak `1.72 GiB` `-41.3 MiB`, `tcp 553/0`, `embedded 349/0`, `anomalies: none` on all 3 suites, `artifacts/test-sandbox/2026-12-05T00-42-20.747Z/summary.md`); `typecheck`, `format:check`, `check:client-parity`, `check:docs-data`, `generate-release-posts --check`, `docs build` (`382` pages), docs/harness/regression suites (`150/0`), `./init.sh` (`180/0`), `bun audit --prod` (`0` vulns).
 
 ### 2026-12-04 — `cli-top-multinode-cluster`: Multi-node `bunqueue top` + live browser `[8] Nodes` simulator + site-wide concise docs pass (branch `feat-cli-top-multinode-cluster`, base `f91031ed`)
 

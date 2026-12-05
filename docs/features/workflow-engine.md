@@ -368,13 +368,39 @@ latch.
 namespace and one TCP bunqueue step queue (`__wf:steps`, typically backed by
 multi-broker PostgreSQL servers):
 
-- **Schema bootstrap (`postgresSchema.ts`)**: Concurrent pod startups serialize
-  DDL under `pg_advisory_xact_lock(hashtextextended(postgresAdvisoryLockName('workflow', 'schema'), 0))`
-  (`bunqueue:workflow:6:schema`), fast-path returning when version `2` and its
-  tables are already present, and otherwise creating/migrating the schema
-  (backfilling `needs_rollback`, `idempotency_key`, `definition_hash`, and
-  O(active) partial indexes on v1→v2 upgrade) and recording version `2` in
-  `bunqueue_workflow_schema_migrations`.
+- **Schema bootstrap & failover retry (`postgresSchema.ts`, `storeSchema.ts`, `postgresConfig.ts`, `postgresStore.ts`, `postgresMaintenance.ts`)**:
+  Concurrent pod startups serialize DDL under
+  `pg_advisory_xact_lock(hashtextextended(postgresAdvisoryLockName('workflow', 'schema'), 0))`
+  (`bunqueue:workflow:6:schema`), fast-path returning when version `2` and all
+  required tables, columns, and indexes (`hasCurrentWorkflowSchema()`) are
+  present (backfilling only `bunqueue_workflow_schema_migrations.min_compatible_version`
+  without locking live tables on existing v2 databases), and otherwise
+  creating/migrating the schema (backfilling `needs_rollback`,
+  `idempotency_key`, `definition_hash`, and O(active) partial indexes on v1→v2
+  upgrade) and recording version `2` with `min_compatible_version = 2`. Shared
+  `evaluatePostgresSchemaCompatibility()` (and the matching SQLite
+  `workflow_schema_migrations` / `workflow_executions`-scoped `PRAGMA user_version`
+  guard in `storeSchema.ts`, which wraps migrations in a single immediate
+  transaction, closes the handle in `WorkflowStore` on init failure, and
+  propagates non-duplicate `ALTER TABLE` errors instead of swallowing
+  `SQLITE_READONLY`/`SQLITE_BUSY`) allows additive future `vN+1` schemas when
+  every newer row declares `1 <= min_compatible_version <= vN` and all required
+  `vN` objects exist (22 execution / 16 archive columns + 10 valid/ready indexes
+  on PostgreSQL; 14 execution / 14 archive columns + 10 table-scoped indexes on
+  SQLite), while failing closed on breaking/`NULL`/`<= 0` bumps or
+  drifted objects. `PostgresWorkflowStore` connects with `connectionTimeout: 5` s
+  and applies single-level jittered `runWorkflowPgFailoverRetry()` (up to 4
+  attempts, re-checking `isClosed()` after backoff sleep) strictly on
+  rollback-certain pre-commit failover errors (`ERR_POSTGRES_CONNECTION_TIMEOUT`,
+  SQLSTATE `08001`, `08004`, `25006`, `57P03`): cold `ensureReady(true)` and
+  single-operation store queries retry at `run()` level (never nesting
+  `this.get()` inside `listRecoverable()` / `listOrphanedCompensations()`),
+  multi-batch `cleanup()` / `archive()` retry per-batch inside `runWorkflowPgTx`
+  so committed counts and the 1,000-row archive cap stay exact across mid-loop
+  failovers, and `ping()` calls uncoalesced `ensureReady(false)` without retries
+  so health probes fail fast without poisoning or blocking behind concurrent
+  retrying cold starts (`test/repro-workflow-pg-failover-retry.test.ts`,
+  `test/repro-workflow-sqlite-schema-guard.test.ts`).
 - **Node execution leases (`postgresLeases.ts`, `postgresLeaseSql.ts`)**:
   `acquireNodeClaim` locks the row `FOR UPDATE`, verifies liveness, cursor, and
   that no unexpired lease holds the row, then stamps `lease_kind='node'`,

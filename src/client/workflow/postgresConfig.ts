@@ -32,7 +32,11 @@ const DEFAULT_WAIT_SWEEP_INTERVAL_MS = 1_000;
 const DEFAULT_RECOVERY_SWEEP_INTERVAL_MS = 5_000;
 
 const MAX_TX_ATTEMPTS = 3;
+const MAX_FAILOVER_ATTEMPTS = 4;
+const FAILOVER_BACKOFF_MS = [200, 500, 1000] as const;
 const RETRYABLE_SQL_STATES = new Set(['40001', '40P01', '55P03']);
+const FAILOVER_SQL_STATES = new Set(['08001', '08004', '25006', '57P03']);
+const FAILOVER_ERROR_CODES = new Set(['ERR_POSTGRES_CONNECTION_TIMEOUT']);
 
 function positiveInt(
   value: number | undefined,
@@ -156,21 +160,71 @@ function extractSqlState(error: unknown): string | null {
   return null;
 }
 
-/** Replay a transaction only on PostgreSQL errors that guarantee rollback. */
-export async function runWorkflowPgTx<T>(
-  sql: SQL,
-  operation: (tx: TransactionSQL) => Promise<T>
+/**
+ * True only for pre-commit connection-establishment or read-only standby failover
+ * errors that guarantee zero mutation occurred on PostgreSQL.
+ */
+export function isRetryableWorkflowPgFailoverError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const code = (error as Record<string, unknown>).code;
+  if (typeof code === 'string' && FAILOVER_ERROR_CODES.has(code)) return true;
+  const state = extractSqlState(error);
+  return state !== null && FAILOVER_SQL_STATES.has(state);
+}
+
+/** Retry rollback-certain failover/startup errors during live primary promotion. */
+export async function runWorkflowPgFailoverRetry<T>(
+  operation: () => Promise<T>,
+  isClosed: () => boolean = () => false,
+  sleepFn: (ms: number) => Promise<void> = (ms) => Bun.sleep(ms)
 ): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     try {
-      return await sql.begin(operation);
+      return await operation();
     } catch (error) {
-      const state = extractSqlState(error);
-      if (attempt >= MAX_TX_ATTEMPTS || !state || !RETRYABLE_SQL_STATES.has(state)) {
+      if (
+        attempt >= MAX_FAILOVER_ATTEMPTS ||
+        isClosed() ||
+        !isRetryableWorkflowPgFailoverError(error)
+      ) {
         throw error;
       }
-      const delay = 10 * 2 ** (attempt - 1) + Math.floor(Math.random() * 10);
-      await Bun.sleep(delay);
+      const baseMs = FAILOVER_BACKOFF_MS[attempt - 1] ?? 1000;
+      const jitterMs = Math.floor(Math.random() * 150);
+      await sleepFn(baseMs + jitterMs);
+      if (isClosed()) throw error;
     }
   }
+}
+
+export interface WorkflowPgTxOptions {
+  readonly retryFailover?: boolean;
+  readonly isClosed?: () => boolean;
+  readonly sleepFn?: (ms: number) => Promise<void>;
+}
+
+/** Replay a transaction only on PostgreSQL errors that guarantee rollback. */
+export async function runWorkflowPgTx<T>(
+  sql: SQL,
+  operation: (tx: TransactionSQL) => Promise<T>,
+  options?: WorkflowPgTxOptions
+): Promise<T> {
+  const execTx = async (): Promise<T> => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await sql.begin(operation);
+      } catch (error) {
+        const state = extractSqlState(error);
+        if (attempt >= MAX_TX_ATTEMPTS || !state || !RETRYABLE_SQL_STATES.has(state)) {
+          throw error;
+        }
+        const delay = 10 * 2 ** (attempt - 1) + Math.floor(Math.random() * 10);
+        await (options?.sleepFn ?? Bun.sleep)(delay);
+      }
+    }
+  };
+  if (options?.retryFailover) {
+    return await runWorkflowPgFailoverRetry(execTx, options.isClosed, options.sleepFn);
+  }
+  return await execTx();
 }

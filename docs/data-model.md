@@ -1780,8 +1780,11 @@ treated as commit order.
 ### `bunqueue_schema_migrations`
 
 Primary key: `version`; `applied_at` stores the application timestamp for that
-schema version. The schema version is database-global because all bunqueue
-namespaces share the same physical tables. PostgreSQL engine schema v21 adds
+schema version, and `min_compatible_version INTEGER` records the oldest broker
+schema version allowed to run against that migration during expand-and-contract
+rolling upgrades (`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 22` for v22). The
+schema version is database-global because all bunqueue namespaces share the same
+physical tables. PostgreSQL engine schema v21 adds
 exact event-retention state, transaction-private deltas, and guarded
 statement-level insert/delete triggers.
 Schema v20 adds durable group pause/manual deadlines and grouped priority indexing; v19 adds
@@ -1790,19 +1793,31 @@ per-queue `self_pruned_commit_seq` frontier and the commit sequencer that
 records it, v17 upgrades the advisory-lock protocol, v16 adds broker-session
 fencing, v15 backfills durable queue registry rows, v14 adds
 bounded-completion query indexes, and v13 adds the commit-ordered journal.
-Because schema migrations are database-global, a broker supporting at most v20
-refuses to start once v21 is applied; all brokers in a cluster must be upgraded
-together. The same fail-closed rule protected the v20 group-policy and v19 group-state changes
-from v18 binaries and the v18 commit-trigger change
-from v17 binaries.
-Initialization rejects a recorded version newer than the runtime and verifies
+Because schema migrations are database-global, `evaluatePostgresSchemaCompatibility()`
+(`src/infrastructure/persistence/postgres/schemaCompatibility.ts`) evaluates
+every recorded row with `version > supportedVersion` using `BOOL_AND` and fails
+closed whenever **any** newer row has `min_compatible_version IS NULL`, `<= 0`,
+or `> supportedVersion`: an older broker refuses to start after a breaking
+migration (for example v20 after v21, v18 after v19/v20, or v17 after v18).
+When upgrading an existing current-version v22 database that lacks the
+`min_compatible_version` column and already passes full catalog verification,
+`backfillMinCompatibleVersionColumn()` adds and populates only
+`bunqueue_schema_migrations.min_compatible_version` without running
+`POSTGRES_SCHEMA` or locking live job/event tables. When every newer recorded
+row explicitly declares `1 <= min_compatible_version <= supportedVersion` (an
+additive expand migration), the older broker verifies all required `vN` catalog
+objects without running `vN` DDL over `vN+1` and joins cleanly so Kubernetes
+`RollingUpdate` mixed-version fleets operate with zero downtime
+(`test/postgres-mixed-version-rolling-upgrade.test.ts`).
+Initialization verifies
 the journal tables, columns, indexes, functions, and
 enabled triggers before skipping DDL. The guard verifies definitions rather than
 names alone: sequence type/bounds/increment/cache/cycle, column
 types/defaults/nullability, ordered index expressions and predicates, trigger
 timing/transition tables/function bindings, and normalized PL/pgSQL bodies. A
 semantically unchanged schema stays on the no-DDL path; drift is repaired under
-the migration lock. The same catalog gate requires
+the migration lock (never on a `compatible-newer` schema, which fails closed if
+any required `vN` object is missing or altered). The same catalog gate requires
 `bunqueue_jobs_live_unique_key_idx` to be an exact three-key partial unique
 `btree`, including its live-state predicate and lack of expressions or included
 columns. A same-name weaker index is rebuilt transactionally. Existing duplicate
@@ -2033,7 +2048,7 @@ tables under a transaction-scoped advisory lock
 (`bunqueue:workflow:6:schema`, produced by `postgresAdvisoryLockName('workflow', 'schema')`)
 in `src/client/workflow/postgresSchema.ts`:
 
-`bunqueue_workflow_schema_migrations`: `version INTEGER PRIMARY KEY`, `applied_at BIGINT NOT NULL` (current version `2`; v1→v2 adds and backfills `needs_rollback`, `idempotency_key`, `definition_hash`, and O(active) partial indexes under the same advisory lock).
+`bunqueue_workflow_schema_migrations`: `version INTEGER PRIMARY KEY`, `applied_at BIGINT NOT NULL`, `min_compatible_version INTEGER` (current version `2`, `WORKFLOW_POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 2`; v1→v2 adds and backfills `needs_rollback`, `idempotency_key`, `definition_hash`, and O(active) partial indexes under the same advisory lock; existing v2 databases missing `min_compatible_version` backfill only the migrations table without locking live workflow tables; shares `evaluatePostgresSchemaCompatibility()` and full table/column/valid-ready index verification across all 22 execution columns, 16 archive columns, and 10 indexes in `hasCurrentWorkflowSchema()`). In SQLite mode (`src/client/workflow/storeSchema.ts`), `workflow_schema_migrations` (`version`, `applied_at`, `min_compatible_version`) enforces the identical fail-closed v2/expand-and-contract gate (all 14 execution columns, 14 archive columns, and 10 table-scoped indexes inside an immediate migration transaction, closing the SQLite handle on failed bootstrap) and rejects `PRAGMA user_version > 2` when `workflow_executions` already exists without `workflow_schema_migrations`.
 
 `bunqueue_workflow_executions` (`PRIMARY KEY (namespace, id)`):
 

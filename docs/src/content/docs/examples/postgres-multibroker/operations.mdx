@@ -26,7 +26,7 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 | Storage driver & URL | `BUNQUEUE_STORAGE_DRIVER=postgres` + same primary DB or HA endpoint |
 | Namespace | Same `BUNQUEUE_POSTGRES_NAMESPACE` across brokers sharing queues |
 | Broker ID | Unique, stable `BUNQUEUE_BROKER_ID` per active process (e.g., Pod name; never `--scale` a hardcoded ID) |
-| Version | Identical bunqueue binary version across the entire active fleet |
+| Version | Same binary version for breaking bumps; mixed `vN`/`vN+1` supported during additive expand rollouts (`min_compatible_version <= vN`) |
 | SQLite path & clock | Unset / empty (`DATA_PATH=''`); PostgreSQL DB time governs leases |
 
 ## Connection budget and traffic routing
@@ -58,7 +58,7 @@ Ten brokers at pool size 4 use 50 connections before operational headroom. Large
 
 ## Upgrades, backups, and pre-production drills
 
-- **Upgrades:** mixed bunqueue versions are unsupported. Rehearse PITR restore on a clone, drain and stop old brokers, start one new broker to run schema migration and verify counts, then start the remaining brokers at the exact same version.
+- **Upgrades:** both Queue and Workflow migration tables record `min_compatible_version`. Additive expand releases (`1 <= min_compatible_version <= vN`) support zero-downtime `RollingUpdate` without downgrading DDL (and existing v22/v2 databases backfill only the migrations column without locking live tables); breaking schema bumps (`min_compatible_version > vN`, `<= 0`, or `NULL`) fail closed—rehearse PITR restore on a clone, drain and stop old brokers, start one new broker to run the migration and verify counts, then start the remaining brokers at the same version.
 - **Backups:** use PostgreSQL-native physical backups and PITR (bunqueue's SQLite S3 tool does not apply). PITR restores may replay jobs ACKed after the recovery point, so external side effects must be idempotent.
 - **Pre-launch drills:** kill an active broker to verify lease recovery and stale-token fencing; reset DB connections to test client reconnect; fill and replay the DLQ; pause/resume across brokers; rehearse a PostgreSQL restore into a clean cluster.
 

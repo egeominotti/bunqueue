@@ -3,13 +3,18 @@ import { POSTGRES_EVENT_RETENTION_SCHEMA } from './eventRetentionSchema';
 import { POSTGRES_GROUP_SCHEMA } from './groupSchema';
 
 export const POSTGRES_SCHEMA_VERSION = 22;
+/** Minimum broker schema version compatible with this schema during expand-and-contract rolling upgrades. */
+export const POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = POSTGRES_SCHEMA_VERSION;
 
 /** PostgreSQL schema for the database-authoritative distributed queue engine. */
 export const POSTGRES_SCHEMA = `
 CREATE TABLE IF NOT EXISTS bunqueue_schema_migrations (
   version INTEGER PRIMARY KEY,
-  applied_at BIGINT NOT NULL
+  applied_at BIGINT NOT NULL,
+  min_compatible_version INTEGER
 );
+ALTER TABLE bunqueue_schema_migrations
+  ADD COLUMN IF NOT EXISTS min_compatible_version INTEGER;
 
 CREATE TABLE IF NOT EXISTS bunqueue_jobs (
   namespace TEXT NOT NULL,

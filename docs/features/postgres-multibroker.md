@@ -289,15 +289,25 @@ authoritative journal in the same transaction before restoring their triggers.
 Same-name but wrong-type, wrong-order, wrong-predicate, or wrong-cache objects
 therefore cannot pass because the recorded version is already current.
 
-Schema migration is an automatic one-way compatibility boundary, not permission
-to keep mixed bunqueue binary versions running. The safe production procedure is
-to verify backup/PITR, stop every old broker, start and verify one new broker,
-then start the remaining brokers at the same version. Because initialization
-rejects a recorded schema version newer than the binary supports, an old binary
-may not restart after migration. Rollback therefore means roll-forward or a
-coordinated restore of the pre-upgrade database and old binaries. Any
-zero-downtime mixed-version rollout needs explicit compatibility evidence for
-the exact source/target pair.
+Schema migration uses a fail-closed expand-and-contract boundary enforced by
+`evaluatePostgresSchemaCompatibility()` (`schemaCompatibility.ts`) via the
+`min_compatible_version INTEGER` column on `bunqueue_schema_migrations`
+(`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 22` for v22). Existing v22 databases
+that lack `min_compatible_version` and pass catalog verification backfill only
+the `bunqueue_schema_migrations` column via `backfillMinCompatibleVersionColumn()`
+without running `POSTGRES_SCHEMA` or acquiring `ACCESS EXCLUSIVE` locks on live
+job/event tables. When every newer recorded row explicitly records
+`1 <= min_compatible_version <= vN` (an additive expand migration), `vN` brokers
+verify every required `vN` catalog object (never executing `vN` DDL over `vN+1`)
+and join cleanly so Kubernetes `RollingUpdate` mixed-version fleets work with
+zero downtime (`test/postgres-mixed-version-rolling-upgrade.test.ts`). Whenever
+any newer migration is breaking (`min_compatible_version > vN`, `<= 0`, or
+`NULL`) or alters a required `vN` object, initialization fails closed and rejects
+the older binary; for breaking schema bumps, follow the coordinated procedure:
+verify backup/PITR, drain and stop old brokers (`strategy: Recreate`), start and
+verify one new broker, then start the remaining brokers at the same version.
+Rollback across a breaking bump means roll-forward or a coordinated PITR restore
+of the pre-upgrade database alongside the older binaries.
 
 The primary client/runtime pair is Bun 1.4.5 (`>=1.4.0` supported) with its built-in `SQL` API and
 PostgreSQL 19.0; the same integration suite also validates PostgreSQL 17 and

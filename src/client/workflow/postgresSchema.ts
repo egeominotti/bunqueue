@@ -7,6 +7,10 @@
 
 import type { SQL, TransactionSQL } from 'bun';
 import { postgresAdvisoryLockName } from '../../infrastructure/persistence/postgres/advisoryLocks';
+import {
+  backfillMinCompatibleVersionColumn,
+  evaluatePostgresSchemaCompatibility,
+} from '../../infrastructure/persistence/postgres/schemaCompatibility';
 import { clock } from './clock';
 import { runWorkflowPgTx } from './postgresConfig';
 import { unpack } from './storeCodec';
@@ -14,14 +18,19 @@ import { executionNeedsRollback, type ExecutionMeta } from './storeExecutionCode
 import type { ExecutionState } from './types';
 
 export const WORKFLOW_POSTGRES_SCHEMA_VERSION = 2;
+/** Minimum workflow engine schema version compatible during expand-and-contract rolling upgrades. */
+export const WORKFLOW_POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = WORKFLOW_POSTGRES_SCHEMA_VERSION;
 
 const SCHEMA_LOCK_NAME = postgresAdvisoryLockName('workflow', 'schema');
 
 const V1_DDL_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS bunqueue_workflow_schema_migrations (
     version INTEGER PRIMARY KEY,
-    applied_at BIGINT NOT NULL
+    applied_at BIGINT NOT NULL,
+    min_compatible_version INTEGER
   )`,
+  `ALTER TABLE bunqueue_workflow_schema_migrations
+    ADD COLUMN IF NOT EXISTS min_compatible_version INTEGER`,
   `CREATE TABLE IF NOT EXISTS bunqueue_workflow_executions (
     namespace TEXT NOT NULL,
     id TEXT NOT NULL,
@@ -139,34 +148,82 @@ async function backfillV2Columns(tx: TransactionSQL): Promise<void> {
   }
 }
 
+const REQUIRED_EXEC_COLUMNS =
+  'namespace,id,workflow_name,state,input,steps,current_node_index,resolved_steps,signals,meta,parent_execution_id,wait_deadline_at,lease_kind,lease_owner,lease_token,lease_node_index,lease_until,needs_rollback,idempotency_key,definition_hash,created_at,updated_at'.split(
+    ','
+  );
+const REQUIRED_ARCHIVE_COLUMNS =
+  'namespace,id,workflow_name,state,input,steps,current_node_index,resolved_steps,signals,meta,parent_execution_id,idempotency_key,definition_hash,created_at,updated_at,archived_at'.split(
+    ','
+  );
+const REQUIRED_INDEXES =
+  'idx_wf_pg_created,idx_wf_pg_name_created,idx_wf_pg_state_created,idx_wf_pg_name_state_created,idx_wf_pg_state_updated,idx_wf_pg_parent,idx_wf_pg_wait_deadline,idx_wf_pg_recoverable,idx_wf_pg_active_by_name,idx_wf_pg_idempotency_key'.split(
+    ','
+  );
+
+async function hasCurrentWorkflowSchema(tx: TransactionSQL): Promise<boolean> {
+  const [check] = await tx<Array<{ ready: boolean }>>`
+    SELECT (
+      to_regclass('bunqueue_workflow_executions') IS NOT NULL
+      AND to_regclass('bunqueue_workflow_executions_archive') IS NOT NULL
+      AND (
+        SELECT COUNT(*) = ${REQUIRED_EXEC_COLUMNS.length}
+        FROM pg_attribute
+        WHERE attrelid = to_regclass('bunqueue_workflow_executions')
+          AND NOT attisdropped
+          AND attname = ANY(${tx.array(REQUIRED_EXEC_COLUMNS, 'TEXT')})
+      )
+      AND (
+        SELECT COUNT(*) = ${REQUIRED_ARCHIVE_COLUMNS.length}
+        FROM pg_attribute
+        WHERE attrelid = to_regclass('bunqueue_workflow_executions_archive')
+          AND NOT attisdropped
+          AND attname = ANY(${tx.array(REQUIRED_ARCHIVE_COLUMNS, 'TEXT')})
+      )
+      AND (
+        SELECT COUNT(*) = ${REQUIRED_INDEXES.length}
+        FROM pg_index i
+        JOIN pg_class c ON c.oid = i.indexrelid
+        WHERE i.indrelid = to_regclass('bunqueue_workflow_executions')
+          AND i.indisvalid
+          AND i.indisready
+          AND c.relname = ANY(${tx.array(REQUIRED_INDEXES, 'TEXT')})
+      )
+    ) AS ready
+  `;
+  return Boolean(check?.ready);
+}
+
 export async function ensureWorkflowPostgresSchema(sql: SQL): Promise<void> {
   await runWorkflowPgTx(sql, async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${SCHEMA_LOCK_NAME}, 0))`;
 
-    let latest = 0;
-    const [migrationsTable] = await tx<Array<{ exists: boolean }>>`
-      SELECT to_regclass('bunqueue_workflow_schema_migrations') IS NOT NULL AS exists
-    `;
-    if (migrationsTable?.exists) {
-      const [latestRow] = await tx<Array<{ latest: number | string | null }>>`
-        SELECT MAX(version) AS latest FROM bunqueue_workflow_schema_migrations
-      `;
-      latest = Number(latestRow?.latest ?? 0);
-      if (latest > WORKFLOW_POSTGRES_SCHEMA_VERSION) {
-        throw new Error(
-          `Workflow PostgreSQL schema version ${latest} is newer than supported version ${WORKFLOW_POSTGRES_SCHEMA_VERSION}`
-        );
+    const compat = await evaluatePostgresSchemaCompatibility(
+      tx,
+      'bunqueue_workflow_schema_migrations',
+      WORKFLOW_POSTGRES_SCHEMA_VERSION,
+      'Workflow PostgreSQL'
+    );
+    if (
+      compat.state === 'current' ||
+      compat.state === 'backfill-min-col' ||
+      compat.state === 'compatible-newer'
+    ) {
+      if (await hasCurrentWorkflowSchema(tx)) {
+        if (compat.state === 'backfill-min-col') {
+          await backfillMinCompatibleVersionColumn(
+            tx,
+            'bunqueue_workflow_schema_migrations',
+            WORKFLOW_POSTGRES_SCHEMA_VERSION,
+            WORKFLOW_POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION
+          );
+        }
+        return;
       }
-      if (latest === WORKFLOW_POSTGRES_SCHEMA_VERSION) {
-        const [tables] = await tx<Array<{ ready: boolean }>>`
-          SELECT (
-            to_regclass('bunqueue_workflow_executions') IS NOT NULL AND
-            to_regclass('bunqueue_workflow_executions_archive') IS NOT NULL AND
-            to_regclass('idx_wf_pg_recoverable') IS NOT NULL AND
-            to_regclass('idx_wf_pg_idempotency_key') IS NOT NULL
-          ) AS ready
-        `;
-        if (tables?.ready) return;
+      if (compat.state === 'compatible-newer') {
+        throw new Error(
+          `Workflow PostgreSQL schema version ${compat.latest} is incompatible with supported version ${WORKFLOW_POSTGRES_SCHEMA_VERSION}`
+        );
       }
     }
 
@@ -176,7 +233,7 @@ export async function ensureWorkflowPostgresSchema(sql: SQL): Promise<void> {
     for (const statement of V2_UPGRADE_STATEMENTS) {
       await tx.unsafe(statement);
     }
-    if (latest === 1) {
+    if (compat.latest === 1) {
       await backfillV2Columns(tx);
     }
     for (const statement of V2_INDEX_STATEMENTS) {
@@ -185,9 +242,19 @@ export async function ensureWorkflowPostgresSchema(sql: SQL): Promise<void> {
 
     const appliedAt = clock().now();
     await tx`
-      INSERT INTO bunqueue_workflow_schema_migrations (version, applied_at)
-      VALUES (${WORKFLOW_POSTGRES_SCHEMA_VERSION}, ${appliedAt})
-      ON CONFLICT (version) DO NOTHING
+      INSERT INTO bunqueue_workflow_schema_migrations (version, applied_at, min_compatible_version)
+      VALUES (
+        ${WORKFLOW_POSTGRES_SCHEMA_VERSION},
+        ${appliedAt},
+        ${WORKFLOW_POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION}
+      )
+      ON CONFLICT (version) DO UPDATE
+        SET min_compatible_version = CASE
+          WHEN bunqueue_workflow_schema_migrations.min_compatible_version IS NULL
+            OR bunqueue_workflow_schema_migrations.min_compatible_version < 1
+          THEN EXCLUDED.min_compatible_version
+          ELSE bunqueue_workflow_schema_migrations.min_compatible_version
+        END
     `;
   });
 }

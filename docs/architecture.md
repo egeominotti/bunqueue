@@ -200,7 +200,9 @@ do not re-poll in a tight loop.
   transactions, and exact committed event-retention counts, while
   `sqlite/telemetryWrites.ts` applies ordered event and metric mutations.
   The optional `PostgresQueueStore` façade composes focused async modules under
-  `persistence/postgres/`; `application/postgres-queue-manager/` adapts that
+  `persistence/postgres/` (including [`postgres/schemaCompatibility.ts`](../src/infrastructure/persistence/postgres/schemaCompatibility.ts)
+  for shared fail-closed expand-and-contract schema version checks and non-locking
+  `min_compatible_version` backfill); `application/postgres-queue-manager/` adapts that
   database-authoritative store to the transport-facing `QueueManager` surface.
   `server/storageAdapter.ts` defines the persistence Strategy, immutable Registry,
   and lifecycle Facade used by the composition root. This keeps backend selection
@@ -1057,14 +1059,16 @@ lines:
   `compensationSupport.ts`, `compensationClaim.ts`, `unwindPlan.ts` and
   `rollbackControl.ts` own unwind policy, local/distributed claim handoff and
   operator recovery.
-- `storeBackend.ts`, `store.ts`, `storeListing.ts`, `storeSignals.ts`,
+- `storeBackend.ts`, `store.ts`, `storeSchema.ts`, `storeListing.ts`, `storeSignals.ts`,
   `storeWaitExpiry.ts`, `storeExecutionCodec.ts` and `storeMaintenance.ts` own
-  the storage contract and SQLite persistence.
+  the storage contract and SQLite persistence (including `workflow_schema_migrations`
+  and fail-closed expand-and-contract schema validation).
 - `postgresStore.ts`, `postgresConfig.ts`, `postgresSchema.ts`,
   `postgresCodec.ts`, `postgresQueries.ts`, `postgresSignals.ts`,
   `postgresLeases.ts`, `postgresLeaseSql.ts`, `postgresMaintenance.ts` and
   `postgresWaitSweeper.ts` own PostgreSQL persistence, advisory-locked schema
-  bootstrap, `FOR UPDATE` signal/wait-expiry coordination, fenced node and
+  bootstrap (sharing `infrastructure/persistence/postgres/schemaCompatibility.ts`),
+  `FOR UPDATE` signal/wait-expiry coordination, fenced node and
   compensation leases, and distributed `waitFor` timeout sweeping.
 - `stepTypes.ts`, `executionTypes.ts` and `eventTypes.ts` form the public type
   model behind the stable `types.ts` barrel.

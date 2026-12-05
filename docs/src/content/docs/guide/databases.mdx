@@ -132,15 +132,17 @@ Job leases follow worker `lockDuration` and heartbeats; after expiry, a survivin
 
 ### PostgreSQL schema upgrades
 
-Schema init is automatic under a PostgreSQL advisory lock, but mixed broker versions are unsupported. For every upgrade:
+Schema init is automatic under a PostgreSQL advisory lock and records `min_compatible_version` on both `bunqueue_schema_migrations` and `bunqueue_workflow_schema_migrations` (existing v22 / workflow v2 databases backfill only the migrations table without locking live data tables).
 
-1. Verify backups/PITR and rehearse the target version on a restored clone.
-2. Drain or stop all old brokers before a new broker initializes the schema.
-3. Start one new broker, wait for `/ready`, and verify schema health and authoritative queue counts.
-4. Start the remaining brokers at the exact same version, then roll out updated clients.
+- **Same-version or additive expand releases (`min_compatible_version <= vN`):** older `vN` pods verify all required `vN` catalog objects without running `vN` DDL over `vN+1`, enabling zero-downtime `RollingUpdate` across mixed `vN`/`vN+1` fleets.
+- **Breaking schema bumps (`min_compatible_version > vN`, `<= 0`, or `NULL`):** older binaries fail closed on boot. Use a coordinated rollout:
+  1. Verify backups/PITR and rehearse the target version on a restored clone.
+  2. Drain or stop all old brokers before a new broker initializes the breaking schema.
+  3. Start one new broker, wait for `/ready`, and verify schema health and authoritative queue counts.
+  4. Start the remaining brokers at the exact same version, then roll out updated clients.
 
-<Aside type="caution" title="Do not assume an application-only rollback">
-  Brokers refuse to start against a database with a newer schema version than the binary supports. Roll forward, or restore the pre-upgrade database/PITR snapshot alongside the older binaries.
+<Aside type="caution" title="Breaking bumps are fail-closed">
+  Brokers refuse to start against a database whose recorded `min_compatible_version` exceeds the binary's supported schema version (or is `NULL` on a newer version), or if any required `vN` catalog object was altered. Roll forward, or restore the pre-upgrade database/PITR snapshot alongside the older binaries.
 </Aside>
 
 ## Deploying without a durable local disk

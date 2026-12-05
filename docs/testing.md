@@ -1575,6 +1575,30 @@ docker run --rm -i rhysd/actionlint:1.7.12 - < .github/workflows/ci.yml
 
 Property-based testing is deliberately not used for this small finite edge set.
 
+### Deep protocol mutation fuzzing
+
+`scripts/fuzz-protocol.ts` provides a deterministic, seeded grammar-aware and
+bit-flip mutation fuzzer (`FUZZ_ITERS=1000000 FUZZ_SEED=20261204 bun scripts/fuzz-protocol.ts`)
+covering:
+
+- MessagePack pre-validation and decoding (`validateMessagePackFrame` + `decodeMessagePack`),
+  verifying zero `RangeError`/stack-overflow/OOM/invalid-array-length gadgets,
+  zero `Object.prototype` pollution (including explicit `__proto__`/`constructor`
+  corpus seeds exercising `decodeMessagePack`'s prototype-pollution guard), and
+  GC-safe re-timed per-frame parse latency across exhaustive 1-byte prefixes,
+  adversarial extension/length-lie/UTF-8 seeds, deep nesting, and bit flips.
+- TCP wire framing (`FrameParser`), verifying lossless multi-frame round-trips under
+  random chunk splits across both `addData()` and `forEachFrame()`, immediate
+  `FrameSizeError` on oversized headers, and bounded buffering (`<= maxFrameSize + 4`)
+  under streams exceeding `maxFrameSize + 512` bytes.
+- Webhook SSRF filtering (`validateWebhookUrl` + `validateWebhookIp`), verifying zero
+  bypasses across private/reserved IPv4, IPv6 mapped/translated/NAT64/6to4/Teredo/ULA/
+  link-local/documentation/metadata/CRLF/zone-ID vectors and zero false positives on
+  public routable IPs.
+
+`test/fuzz-tier1-deep-parsers.test.ts` runs a fast 15,000-iteration deterministic
+campaign on every unit-suite and sandbox run.
+
 ## Benchmarks are native
 
 Do not publish performance figures produced in Docker Desktop or another VM.

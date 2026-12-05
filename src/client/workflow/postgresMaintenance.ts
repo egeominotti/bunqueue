@@ -12,7 +12,7 @@ import type { SQL, TransactionSQL } from 'bun';
 import { isLive } from './admission';
 import { workflowPgNow } from './postgresClock';
 import { pgRequiredInt } from './postgresCodec';
-import { runWorkflowPgTx } from './postgresConfig';
+import { runWorkflowPgFailoverRetry, runWorkflowPgTx } from './postgresConfig';
 import { unpack } from './storeCodec';
 import type { ExecutionMeta } from './storeExecutionCodec';
 import type { Execution, ExecutionState } from './types';
@@ -154,38 +154,43 @@ export async function cleanupPostgresExecutions(
   sql: SQL,
   namespace: string,
   maxAgeMs: number,
-  states: string[] = ['completed', 'failed', 'cancelled']
+  states: string[] = ['completed', 'failed', 'cancelled'],
+  isClosed: () => boolean = () => false
 ): Promise<number> {
   if (states.length === 0) return 0;
-  const now = await workflowPgNow(sql);
+  const now = await runWorkflowPgFailoverRetry(() => workflowPgNow(sql), isClosed);
   const cutoff = computeCutoff(now, maxAgeMs);
 
   let totalDeleted = 0;
   let cursor: BatchCursor | null = null;
 
   while (true) {
-    const batch = await runWorkflowPgTx(sql, async (tx) => {
-      const candidates = await fetchCandidateBatch(tx, namespace, states, cutoff, now, cursor);
-      if (candidates.length === 0) return { scanned: 0, deleted: 0, nextCursor: null };
+    const batch = await runWorkflowPgTx(
+      sql,
+      async (tx) => {
+        const candidates = await fetchCandidateBatch(tx, namespace, states, cutoff, now, cursor);
+        if (candidates.length === 0) return { scanned: 0, deleted: 0, nextCursor: null };
 
-      const last = candidates[candidates.length - 1]!;
-      const nextCursor: BatchCursor = { updatedAt: pgRequiredInt(last.updated_at), id: last.id };
-      const shouldRetain = createRetentionCheck(tx, namespace);
-      const removable: string[] = [];
-      for (const row of candidates) {
-        if (!(await shouldRetain(row))) removable.push(row.id);
-      }
-      if (removable.length === 0) {
-        return { scanned: candidates.length, deleted: 0, nextCursor };
-      }
+        const last = candidates[candidates.length - 1]!;
+        const nextCursor: BatchCursor = { updatedAt: pgRequiredInt(last.updated_at), id: last.id };
+        const shouldRetain = createRetentionCheck(tx, namespace);
+        const removable: string[] = [];
+        for (const row of candidates) {
+          if (!(await shouldRetain(row))) removable.push(row.id);
+        }
+        if (removable.length === 0) {
+          return { scanned: candidates.length, deleted: 0, nextCursor };
+        }
 
-      const deleted = await tx<Array<{ id: string }>>`
-        DELETE FROM bunqueue_workflow_executions
-        WHERE namespace = ${namespace} AND id = ANY(${tx.array(removable, 'TEXT')})
-        RETURNING id
-      `;
-      return { scanned: candidates.length, deleted: deleted.length, nextCursor };
-    });
+        const deleted = await tx<Array<{ id: string }>>`
+          DELETE FROM bunqueue_workflow_executions
+          WHERE namespace = ${namespace} AND id = ANY(${tx.array(removable, 'TEXT')})
+          RETURNING id
+        `;
+        return { scanned: candidates.length, deleted: deleted.length, nextCursor };
+      },
+      { retryFailover: true, isClosed }
+    );
 
     totalDeleted += batch.deleted;
     if (batch.scanned < MAINTENANCE_BATCH_SIZE || !batch.nextCursor) break;
@@ -199,10 +204,11 @@ export async function archivePostgresExecutions(
   sql: SQL,
   namespace: string,
   maxAgeMs: number,
-  states: string[] = ['completed', 'failed', 'cancelled']
+  states: string[] = ['completed', 'failed', 'cancelled'],
+  isClosed: () => boolean = () => false
 ): Promise<number> {
   if (states.length === 0) return 0;
-  const now = await workflowPgNow(sql);
+  const now = await runWorkflowPgFailoverRetry(() => workflowPgNow(sql), isClosed);
   const cutoff = computeCutoff(now, maxAgeMs);
 
   let totalArchived = 0;
@@ -210,59 +216,63 @@ export async function archivePostgresExecutions(
 
   while (totalArchived < MAINTENANCE_BATCH_SIZE) {
     const remainingBudget = MAINTENANCE_BATCH_SIZE - totalArchived;
-    const batch = await runWorkflowPgTx(sql, async (tx) => {
-      const candidates = await fetchCandidateBatch(tx, namespace, states, cutoff, now, cursor);
-      if (candidates.length === 0) return { scanned: 0, archived: 0, nextCursor: null };
+    const batch = await runWorkflowPgTx(
+      sql,
+      async (tx) => {
+        const candidates = await fetchCandidateBatch(tx, namespace, states, cutoff, now, cursor);
+        if (candidates.length === 0) return { scanned: 0, archived: 0, nextCursor: null };
 
-      const last = candidates[candidates.length - 1]!;
-      const nextCursor: BatchCursor = { updatedAt: pgRequiredInt(last.updated_at), id: last.id };
-      const shouldRetain = createRetentionCheck(tx, namespace);
-      const selected: string[] = [];
-      for (const row of candidates) {
-        if (await shouldRetain(row)) continue;
-        selected.push(row.id);
-        if (selected.length >= remainingBudget) break;
-      }
-      if (selected.length === 0) {
-        return { scanned: candidates.length, archived: 0, nextCursor };
-      }
+        const last = candidates[candidates.length - 1]!;
+        const nextCursor: BatchCursor = { updatedAt: pgRequiredInt(last.updated_at), id: last.id };
+        const shouldRetain = createRetentionCheck(tx, namespace);
+        const selected: string[] = [];
+        for (const row of candidates) {
+          if (await shouldRetain(row)) continue;
+          selected.push(row.id);
+          if (selected.length >= remainingBudget) break;
+        }
+        if (selected.length === 0) {
+          return { scanned: candidates.length, archived: 0, nextCursor };
+        }
 
-      await tx`
-        INSERT INTO bunqueue_workflow_executions_archive (
-          namespace, id, workflow_name, state, input, steps, current_node_index,
-          resolved_steps, signals, meta, parent_execution_id, idempotency_key,
-          definition_hash, created_at, updated_at, archived_at
-        )
-        SELECT
-          namespace, id, workflow_name, state, input, steps, current_node_index,
-          resolved_steps, signals, meta, parent_execution_id, idempotency_key,
-          definition_hash, created_at, updated_at, ${now}
-        FROM bunqueue_workflow_executions
-        WHERE namespace = ${namespace} AND id = ANY(${tx.array(selected, 'TEXT')})
-        ON CONFLICT (namespace, id) DO UPDATE SET
-          workflow_name = EXCLUDED.workflow_name,
-          state = EXCLUDED.state,
-          input = EXCLUDED.input,
-          steps = EXCLUDED.steps,
-          current_node_index = EXCLUDED.current_node_index,
-          resolved_steps = EXCLUDED.resolved_steps,
-          signals = EXCLUDED.signals,
-          meta = EXCLUDED.meta,
-          parent_execution_id = EXCLUDED.parent_execution_id,
-          idempotency_key = EXCLUDED.idempotency_key,
-          definition_hash = EXCLUDED.definition_hash,
-          created_at = EXCLUDED.created_at,
-          updated_at = EXCLUDED.updated_at,
-          archived_at = EXCLUDED.archived_at
-      `;
+        await tx`
+          INSERT INTO bunqueue_workflow_executions_archive (
+            namespace, id, workflow_name, state, input, steps, current_node_index,
+            resolved_steps, signals, meta, parent_execution_id, idempotency_key,
+            definition_hash, created_at, updated_at, archived_at
+          )
+          SELECT
+            namespace, id, workflow_name, state, input, steps, current_node_index,
+            resolved_steps, signals, meta, parent_execution_id, idempotency_key,
+            definition_hash, created_at, updated_at, ${now}
+          FROM bunqueue_workflow_executions
+          WHERE namespace = ${namespace} AND id = ANY(${tx.array(selected, 'TEXT')})
+          ON CONFLICT (namespace, id) DO UPDATE SET
+            workflow_name = EXCLUDED.workflow_name,
+            state = EXCLUDED.state,
+            input = EXCLUDED.input,
+            steps = EXCLUDED.steps,
+            current_node_index = EXCLUDED.current_node_index,
+            resolved_steps = EXCLUDED.resolved_steps,
+            signals = EXCLUDED.signals,
+            meta = EXCLUDED.meta,
+            parent_execution_id = EXCLUDED.parent_execution_id,
+            idempotency_key = EXCLUDED.idempotency_key,
+            definition_hash = EXCLUDED.definition_hash,
+            created_at = EXCLUDED.created_at,
+            updated_at = EXCLUDED.updated_at,
+            archived_at = EXCLUDED.archived_at
+        `;
 
-      const deleted = await tx<Array<{ id: string }>>`
-        DELETE FROM bunqueue_workflow_executions
-        WHERE namespace = ${namespace} AND id = ANY(${tx.array(selected, 'TEXT')})
-        RETURNING id
-      `;
-      return { scanned: candidates.length, archived: deleted.length, nextCursor };
-    });
+        const deleted = await tx<Array<{ id: string }>>`
+          DELETE FROM bunqueue_workflow_executions
+          WHERE namespace = ${namespace} AND id = ANY(${tx.array(selected, 'TEXT')})
+          RETURNING id
+        `;
+        return { scanned: candidates.length, archived: deleted.length, nextCursor };
+      },
+      { retryFailover: true, isClosed }
+    );
 
     totalArchived += batch.archived;
     if (batch.scanned < MAINTENANCE_BATCH_SIZE || !batch.nextCursor) break;

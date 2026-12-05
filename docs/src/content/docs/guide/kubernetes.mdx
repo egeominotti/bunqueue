@@ -370,6 +370,10 @@ Measured on a 4-broker `k3s v1.37.2` + `PostgreSQL 19.0` cluster (`512 MiB` limi
 | **PostgreSQL restarts** | Pods return `/ready 503`, retry rapidly, auto-heal | **`5-6 s`** back to `4/4 Ready 200 OK` |
 | **Heavy backlog memory** | Bounded snapshot cache (`maxCompletedPayloadBytes`) | **`171-183 MiB`** steady RSS inside `512 MiB` limit |
 | **Database scan efficiency** | `Schema v22` partial FIFO ready index | **`303k`** heap fetches (down **99.9%** from `326M`) |
+| **Live Standby → Primary promotion** | `pg-primary` `SIGKILL` + `pg_promote` + HAProxy VIP cutover (`remote_apply` & `on`) | **`4.83 s`** `4/4` `/ready` auto-heal, **`0`** restarts, **`1,000/1,000`** jobs & **`40/40`** workflows |
+| **Physical `pg_basebackup` + WAL PITR** | PG 19 Timeline 2 restore to `recovery_target_time` after post-cut `DELETE` | **`25/25`** mid-flight active jobs, **`6/6`** workflows & cron recovered; **`0`** post-cut leaks |
+| **Multi-tenant & 4-SDK polyglot storm** | `250k` durable jobs (`20` tenants, `8` pods) + simultaneous TS/Python/Go/Rust SDKs | **`16,943 jobs/s`** enqueue, **`0`** leaks/restarts; **`1,000/1,000`** 4-SDK ring + shared pool in `6.08 s` |
+| **Real `cgroup v2 OOMKill` & `PDB`** | Kernel `OOMKilled` (`Exit 137`) + `PodDisruptionBudget` (`minAvailable=2`) eviction | **`40/40`** jobs recovered (`10/10` orphaned leases); 2nd eviction blocked **`HTTP 429`**, **`200/200`** live jobs |
 
 ### High-volume tuning, scaling, and upgrades
 
@@ -381,7 +385,7 @@ From the [3-AZ Proxmox Jepsen & HA Verification Report](/blog/kubernetes-active-
 - **Probe & partition hygiene:** keep `livenessProbe.timeoutSeconds: 5` to avoid false restarts under load; the 5s in-flight stall detector automatically flips `/ready` to `503` on silent packet drops (`iptables -j DROP`), evicting blackholed pods from Service Endpoints in ~8s.
 - **Scale brokers:** `kubectl -n bunqueue scale deployment/bunqueue --replicas=6` (verify `replicas × 5` fits `max_connections`).
 - **Autoscale workers:** target `bunqueue_queue_jobs_waiting{queue="orders"}` or `bunqueue_jobs_waiting` on `/prometheus` (`:6790`) via [KEDA](https://keda.sh/) or `HPA`.
-- **Upgrades:** keep `strategy: { type: Recreate }` whenever `POSTGRES_SCHEMA_VERSION` bumps so old and new binaries never mix; for same-version config edits, `RollingUpdate` (`maxUnavailable: 0`) rolls with zero downtime.
+- **Upgrades:** both Queue (`bunqueue_schema_migrations`) and Workflow (`bunqueue_workflow_schema_migrations`) record `min_compatible_version` for fail-closed expand-and-contract upgrades. Additive releases (`min_compatible_version <= vN`) support zero-downtime `RollingUpdate` (`maxUnavailable: 0`) across mixed `vN`/`vN+1` pods without running older DDL over newer schemas; breaking schema bumps (`min_compatible_version > vN`, `<= 0`, or `NULL`) fail closed and require `strategy: { type: Recreate }`.
 
 ## Optional production add-ons
 

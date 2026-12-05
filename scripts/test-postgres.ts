@@ -34,6 +34,7 @@ export const POSTGRES_SERIAL_FILES = [
   'test/postgres-destructive-dependency-locking.test.ts',
   'test/postgres-dlq-generation-race.test.ts',
   'test/postgres-four-processes.test.ts',
+  'test/postgres-mixed-version-rolling-upgrade.test.ts',
   'test/postgres-multibroker.test.ts',
   'test/postgres-postcommit-maintenance-regressions.test.ts',
   'test/postgres-schema-dedup-guard.test.ts',

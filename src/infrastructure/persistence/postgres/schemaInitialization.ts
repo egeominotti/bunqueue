@@ -1,58 +1,26 @@
 import type { TransactionSQL } from 'bun';
 import { postgresAdvisoryLockName } from './advisoryLocks';
 import { databaseNow, type PostgresContext } from './context';
-import {
-  POSTGRES_ASSIGN_EVENT_COMMIT_BODY,
-  POSTGRES_REGISTER_EVENT_ROWS_BODY,
-  POSTGRES_REGISTER_WATERMARK_ROWS_BODY,
-} from './eventJournalSchema';
-import {
-  POSTGRES_TRACK_EVENT_DELETIONS_BODY,
-  POSTGRES_TRACK_EVENT_INSERTIONS_BODY,
-} from './eventRetentionSchema';
-import { POSTGRES_SCHEMA, POSTGRES_SCHEMA_VERSION } from './schema';
 import { hasCurrentPostgresGroupSchema } from './groupSchemaFingerprint';
-
-interface FunctionState {
-  name: string;
-  body: string | null;
-  canonical: boolean;
-}
-
-const EXPECTED_FUNCTION_BODIES = new Map([
-  ['bunqueue_register_event_rows', POSTGRES_REGISTER_EVENT_ROWS_BODY],
-  ['bunqueue_register_watermark_rows', POSTGRES_REGISTER_WATERMARK_ROWS_BODY],
-  ['bunqueue_assign_event_commit', POSTGRES_ASSIGN_EVENT_COMMIT_BODY],
-  ['bunqueue_track_event_insertions', POSTGRES_TRACK_EVENT_INSERTIONS_BODY],
-  ['bunqueue_track_event_deletions', POSTGRES_TRACK_EVENT_DELETIONS_BODY],
-]);
-
-function normalizeFunctionBody(value: string): string {
-  return value.replaceAll(/\s+/g, ' ').trim();
-}
+import {
+  POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION,
+  POSTGRES_SCHEMA,
+  POSTGRES_SCHEMA_VERSION,
+} from './schema';
+import {
+  backfillMinCompatibleVersionColumn,
+  evaluatePostgresSchemaCompatibility,
+  hasCanonicalEventFunctions,
+} from './schemaCompatibility';
 
 async function hasCurrentSchema(tx: TransactionSQL): Promise<boolean> {
-  const [table] = await tx<{ exists: boolean }[]>`
-    SELECT to_regclass('bunqueue_schema_migrations') IS NOT NULL AS exists
-  `;
-  if (!table.exists) return false;
-
-  const [migration] = await tx<Array<{ current: boolean; latest: number | string | null }>>`
-    SELECT
-      EXISTS (
-        SELECT 1 FROM bunqueue_schema_migrations
-        WHERE version = ${POSTGRES_SCHEMA_VERSION}
-      ) AS current,
-      MAX(version) AS latest
-    FROM bunqueue_schema_migrations
-  `;
-  const latest = Number(migration.latest ?? 0);
-  if (latest > POSTGRES_SCHEMA_VERSION) {
-    throw new Error(
-      `PostgreSQL schema version ${latest} is newer than supported version ${POSTGRES_SCHEMA_VERSION}`
-    );
-  }
-  if (!migration.current) return false;
+  const compat = await evaluatePostgresSchemaCompatibility(
+    tx,
+    'bunqueue_schema_migrations',
+    POSTGRES_SCHEMA_VERSION,
+    'PostgreSQL'
+  );
+  if (compat.state === 'migrate') return false;
 
   const [objects] = await tx<{ valid: boolean }[]>`
     WITH expected_columns(table_name, column_name, type_name, not_null, default_kind) AS (
@@ -233,34 +201,24 @@ async function hasCurrentSchema(tx: TransactionSQL): Promise<boolean> {
         FROM expected_triggers AS expected
       ) AS valid
   `;
-  if (!objects.valid) return false;
-  if (!(await hasCurrentPostgresGroupSchema(tx))) return false;
-
-  const functions = await tx<FunctionState[]>`
-    SELECT expected.name, functions.prosrc AS body,
-           functions.prorettype = to_regtype('trigger')
-             AND language.lanname = 'plpgsql'
-             AND functions.prokind = 'f'
-             AND functions.provolatile = 'v'
-             AND functions.proparallel = 'u'
-             AND NOT functions.prosecdef
-             AND NOT functions.proisstrict
-             AND functions.proconfig IS NULL
-             AND NOT functions.proleakproof AS canonical
-    FROM unnest(${tx.array([...EXPECTED_FUNCTION_BODIES.keys()], 'TEXT')}) AS expected(name)
-    LEFT JOIN pg_proc AS functions
-      ON functions.oid = to_regprocedure(expected.name || '()')
-    LEFT JOIN pg_language AS language ON language.oid = functions.prolang
-  `;
-  return (
-    functions.length === EXPECTED_FUNCTION_BODIES.size &&
-    functions.every(({ name, body, canonical }) => {
-      const expected = EXPECTED_FUNCTION_BODIES.get(name);
-      return canonical && body !== null && expected !== undefined
-        ? normalizeFunctionBody(body) === normalizeFunctionBody(expected)
-        : false;
-    })
-  );
+  const valid =
+    objects.valid &&
+    (await hasCurrentPostgresGroupSchema(tx)) &&
+    (await hasCanonicalEventFunctions(tx));
+  if (!valid && compat.state === 'compatible-newer') {
+    throw new Error(
+      `PostgreSQL schema version ${compat.latest} is incompatible with supported version ${POSTGRES_SCHEMA_VERSION}`
+    );
+  }
+  if (valid && compat.state === 'backfill-min-col') {
+    await backfillMinCompatibleVersionColumn(
+      tx,
+      'bunqueue_schema_migrations',
+      POSTGRES_SCHEMA_VERSION,
+      POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION
+    );
+  }
+  return valid;
 }
 
 const SCHEMA_INIT_LOCK_TIMEOUT_FLOOR_MS = 5_000;
@@ -290,9 +248,19 @@ export async function initializePostgresSchema(ctx: PostgresContext): Promise<vo
     await tx.unsafe(POSTGRES_SCHEMA).simple();
     const appliedAt = await databaseNow(tx);
     await tx`
-      INSERT INTO bunqueue_schema_migrations (version, applied_at)
-      VALUES (${POSTGRES_SCHEMA_VERSION}, ${appliedAt})
-      ON CONFLICT (version) DO NOTHING
+      INSERT INTO bunqueue_schema_migrations (version, applied_at, min_compatible_version)
+      VALUES (
+        ${POSTGRES_SCHEMA_VERSION},
+        ${appliedAt},
+        ${POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION}
+      )
+      ON CONFLICT (version) DO UPDATE
+        SET min_compatible_version = CASE
+          WHEN bunqueue_schema_migrations.min_compatible_version IS NULL
+            OR bunqueue_schema_migrations.min_compatible_version < 1
+          THEN EXCLUDED.min_compatible_version
+          ELSE bunqueue_schema_migrations.min_compatible_version
+        END
     `;
   });
 }

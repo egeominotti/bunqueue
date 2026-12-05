@@ -43,48 +43,57 @@ export class WorkflowStore {
 
   constructor(dbPath?: string) {
     this.db = new Database(dbPath ?? ':memory:', { create: true });
-    initSqliteWorkflowSchema(this.db);
+    try {
+      initSqliteWorkflowSchema(this.db);
 
-    this.stmts = {
-      upsert: this.db.prepare(`
+      this.stmts = {
+        upsert: this.db.prepare(`
         INSERT INTO workflow_executions
         (id, workflow_name, state, input, steps, current_node_index, resolved_steps, signals,
          created_at, updated_at, meta, needs_rollback, idempotency_key, definition_hash)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `),
-      findByIdempotencyKey: this.db.prepare(
-        `SELECT id FROM workflow_executions WHERE workflow_name = ? AND idempotency_key = ?`
-      ),
-      get: this.db.prepare(`SELECT * FROM workflow_executions WHERE id = ?`),
-      // NOTE: `signals` is deliberately absent. That column is owned exclusively by
-      // recordSignal()/parkForSignal() — see the comment on `update()`.
-      updateState: this.db.prepare(`
+        findByIdempotencyKey: this.db.prepare(
+          `SELECT id FROM workflow_executions WHERE workflow_name = ? AND idempotency_key = ?`
+        ),
+        get: this.db.prepare(`SELECT * FROM workflow_executions WHERE id = ?`),
+        // NOTE: `signals` is deliberately absent. That column is owned exclusively by
+        // recordSignal()/parkForSignal() — see the comment on `update()`.
+        updateState: this.db.prepare(`
         UPDATE workflow_executions
         SET state = ?, steps = ?, current_node_index = ?, resolved_steps = ?, updated_at = ?,
             meta = ?, needs_rollback = ?, definition_hash = ?
         WHERE id = ?
       `),
-      childrenByName: this.db.prepare(
-        `SELECT * FROM workflow_executions WHERE workflow_name = ? ORDER BY created_at ASC, id ASC`
-      ),
-      listActiveByName: this.db.prepare(
-        `SELECT * FROM workflow_executions
+        childrenByName: this.db.prepare(
+          `SELECT * FROM workflow_executions WHERE workflow_name = ? ORDER BY created_at ASC, id ASC`
+        ),
+        listActiveByName: this.db.prepare(
+          `SELECT * FROM workflow_executions
          WHERE workflow_name = ?
            AND (state IN ('running', 'waiting', 'compensating', 'compensation-stuck')
                 OR (state IN ('failed', 'cancelled') AND needs_rollback = 1))`
-      ),
-      listRecoverable: this.db.prepare(
-        `SELECT * FROM workflow_executions
+        ),
+        listRecoverable: this.db.prepare(
+          `SELECT * FROM workflow_executions
          WHERE state IN ('running', 'waiting', 'compensating')
             OR (state IN ('failed', 'cancelled') AND needs_rollback = 1)
          ORDER BY updated_at ASC, id ASC`
-      ),
-      remove: this.db.prepare(`DELETE FROM workflow_executions WHERE id = ?`),
-    };
+        ),
+        remove: this.db.prepare(`DELETE FROM workflow_executions WHERE id = ?`),
+      };
 
-    this.signals = new SignalCoordinator(this.db);
-    this.waitExpiry = new WaitExpiry(this.db);
-    this.listing = new ExecutionListing(this.db);
+      this.signals = new SignalCoordinator(this.db);
+      this.waitExpiry = new WaitExpiry(this.db);
+      this.listing = new ExecutionListing(this.db);
+    } catch (error) {
+      try {
+        this.db.close();
+      } catch {
+        // Ignore close errors while propagating initialization failure
+      }
+      throw error;
+    }
   }
 
   /**
