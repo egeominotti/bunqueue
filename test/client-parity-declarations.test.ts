@@ -1,6 +1,15 @@
 import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative } from 'node:path';
 import ts from 'typescript';
-import { compareApis, publicApi } from '../scripts/client-parity/declarations';
+import {
+  compareApis,
+  declarationProgram,
+  declarationProgramBatch,
+  publicApi,
+  toDeclarationPath,
+} from '../scripts/client-parity/declarations';
 
 function api(text: string, dependencies: Record<string, string> = {}) {
   const file = '/client-contract.d.ts';
@@ -101,5 +110,64 @@ export interface Options { first: First; second: Second; }`;
         api(contract.replace('private internal;', 'public helper: string;'))
       ).length
     ).toBeGreaterThan(0);
+  });
+
+  test('declarationProgramBatch matches single-entry programs across .ts/.d.ts and rejects broken graphs', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bunqueue-decl-batch-'));
+    try {
+      const a = join(dir, 'a.d.ts');
+      const b = join(dir, 'b.d.ts');
+      const tsA = join(dir, 'modA.ts');
+      const tsB = join(dir, 'modB.ts');
+      const brokenDts = join(dir, 'broken.d.ts');
+      const syntaxDts = join(dir, 'syntax.d.ts');
+      const brokenTs = join(dir, 'broken.ts');
+      writeFileSync(a, 'export interface Alpha { id: string; }\n');
+      writeFileSync(
+        b,
+        'import type { Alpha } from "./a";\nexport type Beta = Alpha & { n: number };\n'
+      );
+      writeFileSync(
+        tsA,
+        'export interface Shared { ok: boolean; }\nexport function f(): Shared { return { ok: true }; }\n'
+      );
+      writeFileSync(
+        tsB,
+        'import type { Shared } from "./modA";\nexport function g(x: Shared): number { return x.ok ? 1 : 0; }\n'
+      );
+      writeFileSync(brokenDts, 'import type { Nope } from "./missing";\nexport type Bad = Nope;\n');
+      writeFileSync(syntaxDts, 'export interface Broken { ;\n');
+      writeFileSync(brokenTs, 'export const bad: MissingType = 1;\n');
+
+      const batchedDts = declarationProgramBatch([a, b]);
+      expect(compareApis(publicApi(declarationProgram(a)), publicApi(batchedDts, a))).toEqual([]);
+      expect(
+        compareApis(
+          publicApi(declarationProgram(b)),
+          publicApi(batchedDts, relative(process.cwd(), b))
+        )
+      ).toEqual([]);
+
+      const batchedTs = declarationProgramBatch([tsA, tsB]);
+      expect(
+        compareApis(
+          publicApi(declarationProgram(tsA)),
+          publicApi(batchedTs, toDeclarationPath(tsA))
+        )
+      ).toEqual([]);
+      expect(
+        compareApis(
+          publicApi(declarationProgram(tsB)),
+          publicApi(batchedTs, toDeclarationPath(tsB))
+        )
+      ).toEqual([]);
+
+      expect(() => declarationProgramBatch([])).toThrow('At least one declaration entry');
+      expect(() => publicApi(declarationProgramBatch([brokenDts]))).toThrow('Unresolved');
+      expect(() => declarationProgramBatch([syntaxDts])).toThrow('Invalid canonical source');
+      expect(() => declarationProgramBatch([brokenTs])).toThrow('Invalid canonical source');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -1,8 +1,21 @@
 import ts from 'typescript';
 import { resolve } from 'node:path';
 
+/** Map a TypeScript source or declaration path to its emitted declaration path. */
+export function toDeclarationPath(file: string): string {
+  return file.replace(/(?<!\.d)\.([cm]?ts|tsx)$/, (_, ext: string) =>
+    ext === 'mts' ? '.d.mts' : ext === 'cts' ? '.d.cts' : '.d.ts'
+  );
+}
+
 /** Emit the canonical API first so inferred return types cannot escape comparison. */
 export function declarationProgram(entry: string): ts.Program {
+  return declarationProgramBatch([entry]);
+}
+
+/** Build one declaration-checked program across shared entrypoints to avoid reparsing lib and common modules. */
+export function declarationProgramBatch(entries: readonly string[]): ts.Program {
+  if (entries.length === 0) throw new Error('At least one declaration entry is required');
   const options: ts.CompilerOptions = {
     target: ts.ScriptTarget.ESNext,
     module: ts.ModuleKind.ESNext,
@@ -12,24 +25,32 @@ export function declarationProgram(entry: string): ts.Program {
     declaration: true,
     emitDeclarationOnly: true,
   };
+  const resolvedEntries = entries.map((entry) => resolve(entry));
   const files = new Map<string, string>();
-  const source = ts.createProgram([resolve(entry)], options);
+  const source = ts.createProgram(resolvedEntries, options);
   const sourceErrors = ts
     .getPreEmitDiagnostics(source)
     .filter((diagnostic) => diagnostic.category === ts.DiagnosticCategory.Error);
   if (sourceErrors.length) {
     throw new Error(
-      `Invalid canonical source ${entry}: ${sourceErrors
+      `Invalid canonical source ${entries.join(', ')}: ${sourceErrors
         .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, ' '))
         .join('\n')}`
     );
+  }
+  // Pure .d.ts graphs emit no new declaration files, so source already carries the full checked graph.
+  if (
+    resolvedEntries.every((entry) => /\.d\.[cm]?ts$/.test(entry)) &&
+    source.getSourceFiles().every((sf) => sf.isDeclarationFile)
+  ) {
+    return source;
   }
   const result = source.emit(undefined, (file, text) => files.set(resolve(file), text));
   if (
     result.emitSkipped ||
     result.diagnostics.some((d) => d.category === ts.DiagnosticCategory.Error)
   ) {
-    throw new Error(`Cannot emit declarations for ${entry}`);
+    throw new Error(`Cannot emit declarations for ${entries.join(', ')}`);
   }
   const host = ts.createCompilerHost(options);
   const read = host.readFile.bind(host);
@@ -45,13 +66,13 @@ export function declarationProgram(entry: string): ts.Program {
     names.map((name) => {
       const resolution = ts.resolveModuleName(name, containing, options, host).resolvedModule;
       if (!resolution) return undefined;
-      const emitted = resolution.resolvedFileName.replace(/(?<!\.d)\.tsx?$/, '.d.ts');
+      const emitted = toDeclarationPath(resolution.resolvedFileName);
       return files.has(resolve(emitted))
         ? { ...resolution, resolvedFileName: emitted, extension: ts.Extension.Dts }
         : resolution;
     });
-  const root = resolve(entry).replace(/(?<!\.d)\.tsx?$/, '.d.ts');
-  const program = ts.createProgram([root], options, host);
+  const roots = resolvedEntries.map(toDeclarationPath);
+  const program = ts.createProgram(roots, options, host);
   const diagnostics = ts
     .getPreEmitDiagnostics(program)
     .filter((d) => [2307, 2305, 2459, 2694, 7016].includes(d.code));
@@ -87,11 +108,11 @@ function topLevelDeclaration(node: ts.Declaration): boolean {
 }
 
 /** Include the entire reachable type graph, not just method names or display strings. */
-export function publicApi(program: ts.Program): Map<string, string> {
+export function publicApi(program: ts.Program, entry?: string): Map<string, string> {
   const checker = program.getTypeChecker();
-  const entry = program.getRootFileNames()[0];
-  if (!entry) throw new Error('API program has no entry');
-  const source = program.getSourceFile(entry);
+  const resolvedEntry = entry ? resolve(entry) : program.getRootFileNames()[0];
+  if (!resolvedEntry) throw new Error('API program has no entry');
+  const source = program.getSourceFile(resolvedEntry);
   const module = source && checker.getSymbolAtLocation(source);
   if (!module) throw new Error('API entry has no module symbol');
   const printer = ts.createPrinter({ removeComments: true });

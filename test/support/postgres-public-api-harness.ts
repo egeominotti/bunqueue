@@ -38,6 +38,10 @@ export const POSTGRES_PUBLIC_API_CLIENT_CLOSE_TIMEOUT_MS = COMMAND_TIMEOUT_MS + 
 export const POSTGRES_PUBLIC_API_TEARDOWN_TIMEOUT_MS =
   POSTGRES_PUBLIC_API_CLIENT_CLOSE_TIMEOUT_MS + POSTGRES_BROKER_STOP_GRACE_MS + TEARDOWN_MARGIN_MS;
 
+export type HarnessConnectionOverrides = Partial<
+  Omit<ConnectionOptions, 'host' | 'port' | 'socketPath'>
+>;
+
 /** Four-process fixture for exercising public clients against one PostgreSQL namespace. */
 export class PostgresPublicApiHarness {
   private readonly queues: Queue<unknown>[] = [];
@@ -78,14 +82,15 @@ export class PostgresPublicApiHarness {
     return `${label}-${crypto.randomUUID()}`;
   }
 
-  connection(index: number): ConnectionOptions {
+  connection(index: number, overrides: HarnessConnectionOverrides = {}): ConnectionOptions {
     const broker = this.brokers[index];
     if (!broker) throw new Error(`PostgreSQL public API broker ${index} is unavailable`);
     return {
-      commandTimeout: COMMAND_TIMEOUT_MS,
+      ...overrides,
+      commandTimeout: overrides.commandTimeout ?? COMMAND_TIMEOUT_MS,
+      pingInterval: overrides.pingInterval ?? 0,
+      poolSize: overrides.poolSize ?? 1,
       host: '127.0.0.1',
-      pingInterval: 0,
-      poolSize: 1,
       port: broker.port,
     };
   }
@@ -104,12 +109,13 @@ export class PostgresPublicApiHarness {
     name: string,
     broker: number,
     processor: Processor<T, R>,
-    options: Omit<WorkerOptions, 'connection' | 'dataPath' | 'embedded'> = {}
+    options: Omit<WorkerOptions, 'connection' | 'dataPath' | 'embedded'> = {},
+    connectionOverrides?: HarnessConnectionOverrides
   ): Worker<T, R> {
     const worker = new Worker<T, R>(name, processor, {
       ...options,
       concurrency: options.concurrency ?? 4,
-      connection: this.connection(broker),
+      connection: this.connection(broker, connectionOverrides),
       embedded: false,
     });
     this.workers.push(worker as Worker<unknown, unknown>);

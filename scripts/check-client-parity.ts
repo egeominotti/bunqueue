@@ -1,6 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { compareApis, declarationProgram, publicApi } from './client-parity/declarations';
+import {
+  compareApis,
+  declarationProgramBatch,
+  publicApi,
+  toDeclarationPath,
+} from './client-parity/declarations';
 import { verifyManifest } from './client-parity/manifest';
 
 const root = resolve(import.meta.dir, '..');
@@ -20,17 +25,28 @@ const entries: Array<[string, string, string]> = [
     process.argv[3] ?? 'sdk/typescript/dist/types/src/client/workflow/index.d.ts',
   ],
 ];
+const canonicalProgram = declarationProgramBatch(
+  entries.map(([, canonical]) => resolve(root, canonical))
+);
+const publishedEntry = resolve(root, 'sdk/typescript/dist/index.d.ts');
+const portableProgram = declarationProgramBatch([
+  ...entries.map(([, , portable]) => resolve(root, portable)),
+  publishedEntry,
+]);
+const canonicalApis = new Map<string, Map<string, string>>();
 let failures = 0;
 for (const [name, canonical, portable] of entries) {
-  const expected = publicApi(declarationProgram(resolve(root, canonical)));
-  const actual = publicApi(declarationProgram(resolve(root, portable)));
+  const expected = publicApi(canonicalProgram, toDeclarationPath(resolve(root, canonical)));
+  canonicalApis.set(name, expected);
+  const actual = publicApi(portableProgram, toDeclarationPath(resolve(root, portable)));
   const differences = compareApis(expected, actual);
   failures += differences.length;
   for (const difference of differences) console.error(`${name}: ${difference}`);
   console.log(`${name}: ${expected.size} canonical exports; ${differences.length} differences`);
 }
-const published = publicApi(declarationProgram(resolve(root, 'sdk/typescript/dist/index.d.ts')));
-const canonical = publicApi(declarationProgram(resolve(root, 'src/client/index.ts')));
+const published = publicApi(portableProgram, publishedEntry);
+const canonical = canonicalApis.get('client');
+if (!canonical) throw new Error('Missing canonical client API map');
 const missing = compareApis(
   canonical,
   new Map([...published].filter(([name]) => canonical.has(name)))

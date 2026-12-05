@@ -53,6 +53,13 @@ a stop signal in the image would change that for every user, so the images do no
 
 The CI Docker test matrix builds all four variants on native `ubuntu-latest`
 amd64 and `ubuntu-24.04-arm` arm64 runners, after the quality and binary gates.
+It deliberately omits GitHub Actions BuildKit `mode=max` cache exports
+(`cache-to`/`cache-from: type=gha`) so each native candidate builds directly from
+upstream base images without spending more time uploading BuildKit layers than
+compiling or evicting other CI caches. The downstream `release` job compresses
+all eight standalone binary archives in parallel (reaping every subshell before
+checking exit status) prior to computing `SHA256SUMS`, attesting, and creating
+the GitHub release.
 Each candidate is loaded into Docker and exercised with `test-docker-image.ts`:
 offline network, non-root user, custom HTTP port, authenticated TCP, rejected
 unauthenticated access, PUSH/PULL/ACK, two container replacements sharing only a

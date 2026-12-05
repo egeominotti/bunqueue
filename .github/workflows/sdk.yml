@@ -81,10 +81,20 @@ jobs:
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Install + build SDK
         working-directory: sdk/typescript
+        env:
+          RUNTIME: ${{ matrix.runtime }}
         run: |
+          set -euo pipefail
           bun install --frozen-lockfile --ignore-scripts
-          bun run build
+          if [ "$RUNTIME" = "bun" ]; then
+            bun run build
+          else
+            # Full API declaration parity and lint/typecheck are enforced on the `bun` leg
+            # and required by sdk-gate; other runtime legs only need the portable build.
+            bun ../../scripts/build-portable-client.ts
+          fi
       - name: Format and type check (bun fmt, bun check)
+        if: matrix.runtime == 'bun'
         working-directory: sdk/typescript
         run: bun run check
       - name: Canonical API and shared behavior parity
@@ -205,6 +215,11 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: ${{ matrix.python }}
+      - name: Cache pip packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/pip
+          key: pip-sdk-${{ runner.os }}-${{ runner.arch }}-${{ matrix.python }}-${{ hashFiles('sdk/python/pyproject.toml') }}
       - name: Install server deps (for bun src/main.ts)
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Set up SDK environment
@@ -310,6 +325,15 @@ jobs:
         with:
           toolchain: 1.85.0
           components: rustfmt, clippy
+      - name: Cache Cargo registry and build artifacts
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            sdk/rust/target/
+          key: cargo-sdk-${{ runner.os }}-${{ runner.arch }}-1.85.0-${{ hashFiles('sdk/rust/Cargo.toml', 'sdk/rust/Cargo.lock') }}
       - name: Install server dependencies
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Format, lint, and test
@@ -333,6 +357,9 @@ jobs:
           BUNQUEUE_SDK_SOAK_SECONDS: '900'
           BUNQUEUE_SDK_SOAK_BATCH: '100'
         run: cargo test --locked --test soak -- --ignored
+      - name: Prune ephemeral Cargo cache artifacts
+        if: always()
+        run: rm -rf sdk/rust/target/debug/incremental sdk/rust/target/package
 
   sdk-gate:
     name: SDK gate

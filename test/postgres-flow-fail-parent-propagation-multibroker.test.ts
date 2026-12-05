@@ -159,7 +159,10 @@ describe(`PostgreSQL ${expectedPostgresVersionPrefix} multi-broker flow failure 
           await release.promise;
           return null;
         },
-        { concurrency: 1, heartbeatInterval: 100, lockDuration: 750 }
+        { concurrency: 1, heartbeatInterval: 100, lockDuration: 750 },
+        // Broker 3 is SIGKILLed permanently below; fail UnregisterWorker fast on close(true)
+        // instead of waiting out the 45 s harness command timeout on a dead port.
+        { autoReconnect: false, commandTimeout: 15_000 }
       );
       victim.on('error', () => {});
       await victim.waitUntilReady();
@@ -202,7 +205,7 @@ describe(`PostgreSQL ${expectedPostgresVersionPrefix} multi-broker flow failure 
         expect(await eventCount(id, 'failed')).toBe(1);
       }
       release.resolve(undefined);
-      // The victim's client waits out its command timeout against the dead broker.
+      // The victim's broker is permanently SIGKILLed; autoReconnect is disabled so close(true) fails fast.
       await victim.close(true);
     },
     120_000

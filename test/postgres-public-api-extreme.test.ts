@@ -16,7 +16,7 @@ beforeAll(async () => {
 });
 
 // Explicit teardown deadlines: Bun's 5 s hook default is shorter than the harness
-// bounds. The SIGKILL case ends about 60 s into the file, when every broker runs its
+// bounds. The SIGKILL case runs after the concurrent flow storm, when every broker runs its
 // periodic sweeps; a broker whose sweep waits for a PostgreSQL lock exits only after
 // that wait (up to the 5 s lock timeout) or the 5 s SIGKILL grace.
 afterEach(async () => {
@@ -215,7 +215,10 @@ describe(`PostgreSQL ${expectedPostgresVersionPrefix} extreme public API concurr
           await release.promise;
           return `victim-${job.data.value}`;
         },
-        { concurrency: 1, heartbeatInterval: 100, lockDuration: 750 }
+        { concurrency: 1, heartbeatInterval: 100, lockDuration: 750 },
+        // Broker 0 is SIGKILLed permanently below; fail UnregisterWorker fast on close(true)
+        // instead of waiting out the 45 s harness command timeout on a dead port.
+        { autoReconnect: false, commandTimeout: 15_000 }
       );
       victim.on('error', () => {});
       await victim.waitUntilReady();

@@ -1402,18 +1402,47 @@ a CI artifact. See
 `.github/workflows/sdk.yml` is both reusable and directly schedulable. CI calls
 it once and waits for an explicit `sdk-gate` that checks the result of all four
 language jobs even when an earlier one failed or was cancelled. The `typescript`
-job splits its Bun workload across balanced `bun` (canonical parity, property,
-package contents, conformance, and weekly soak) and `bun-e2e` (integration, e2e,
-and Cloudflare Workers e2e) matrix legs alongside `node`, `node20`, and `deno`,
-caching `~/.bun/install/cache` via SHA-pinned `actions/cache` with Bun-versioned
-keys (`bun.lock`, `sdk/typescript/bun.lock`, plus `sdk/typescript/tests/workers/bun.lock`
-for `bun-e2e`). A root
-`quality-gate` similarly checks the public-API E2E job plus every other core,
-docs, SDK, and PostgreSQL compatibility result. `test-postgres` is both a
+job splits its Bun workload across balanced `bun` (canonical parity, format/type
+checks, property, package contents, conformance, and weekly soak) and `bun-e2e`
+(integration, e2e, and Cloudflare Workers e2e) matrix legs alongside `node`,
+`node20`, and `deno`. Non-`bun` runtime legs build the portable bundle directly
+with `scripts/build-portable-client.ts` instead of repeating declaration parity,
+formatting, and type checks already enforced fail-closed by `bun` and `sdk-gate`
+(locked against drift with `sdk/typescript/package.json` in
+`test/ci-change-detection.test.ts`).
+`scripts/check-client-parity.ts` batches shared canonical and `.d.ts` entrypoints
+via `declarationProgramBatch()` (`scripts/client-parity/declarations.ts`),
+reducing twelve separate TypeScript program parses to three (two for canonical
+source emit/check and one for the portable `.d.ts` graph). SHA-pinned
+`actions/cache` accelerates TypeScript Bun caches (`bun.lock`,
+`sdk/typescript/bun.lock`, plus `sdk/typescript/tests/workers/bun.lock` for
+`bun-e2e`), exact-keyed Python pip (`~/.cache/pip`), exact-keyed Rust Cargo
+registry and pruned `sdk/rust/target/` (removing `debug/incremental` and
+`package` before save), and the `lint` job's `actionlint` Go build/module cache.
+
+The `changes` job classifies pushes and pull requests into three modes
+(`test/ci-change-detection.test.ts`): (1) docs/harness-only (`code=false`,
+`docs_code=false`, matching `docs/` non-TS/JS files, root Markdown,
+`feature_list.json`, and Markdown-only `.claude/**/*.md` / `.agents/**/*.md`),
+which runs `docs` plus `bun test --parallel=4` over all docs (including
+`../docs/` discovery/Vercel tests), agent-harness, and skill contract tests;
+(2) docs TypeScript/JavaScript/config (`code=false`, `docs_code=true`), which
+adds `lint` and `typecheck` (covering `tsconfig.test.json` imports of
+`docs/src/lib/*.ts`) without launching PostgreSQL, TCP, or SDK suites;
+and (3) product code, tests, scripts, SDKs, workflows, or `workflow_dispatch`
+(`code=true`), which runs the full matrix. A root
+`quality-gate` checks every core, docs, SDK, and PostgreSQL compatibility result
+fail-closed for the active mode (using explicit POSIX `if` checks rather than
+shell `|| { && }` lists). `test-postgres` is both a
 declared `needs` dependency and an explicitly checked result, so a failed or
 cancelled PostgreSQL 19.0/18.6/17 matrix cannot leave the release DAG green.
 PostgreSQL 15 and 16 left the matrix: they are no longer tested, and 17 is the
-minimum supported version.
+minimum supported version. In the four-broker SIGKILL recovery tests
+(`test/postgres-flow-fail-parent-propagation-multibroker.test.ts` and
+`test/postgres-public-api-extreme.test.ts`), the permanently killed broker's
+victim worker opts into `{ autoReconnect: false, commandTimeout: 15_000 }` via
+`PostgresPublicApiHarness.worker()` so `victim.close(true)` fails fast instead of
+sleeping through the 45 s harness command timeout on a dead port.
 Each matrix entry runs `bun run test:postgres` with `BUNQUEUE_TEST_POSTGRES_URL`
 set; the unit job has no database, so its PostgreSQL cases skip. The runner
 (`scripts/test-postgres.ts`, `postgresTestPatterns`) selects every top-level

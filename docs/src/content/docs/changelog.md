@@ -20,6 +20,14 @@ head:
 
 ## [Unreleased]
 
+### Performance
+
+- **CI/CD pipeline speedup without dropping tests or altering runtime logic (`.github/workflows/{ci,sdk}.yml`, `scripts/check-client-parity.ts`, `scripts/client-parity/declarations.ts`, `test/support/postgres-public-api-harness.ts`, `test/postgres-{flow-fail-parent-propagation-multibroker,public-api-extreme}.test.ts`, `test/ci-change-detection.test.ts`, `test/client-parity-declarations.test.ts`, `docs/testing.md`, `docs/features/docker-images.md`)**:
+  - Added typed `HarnessConnectionOverrides` to `PostgresPublicApiHarness.worker()` so the permanently `SIGKILL`ed broker's victim worker in `postgres-flow-fail-parent-propagation-multibroker.test.ts` and `postgres-public-api-extreme.test.ts` disables reconnect (`{ autoReconnect: false, commandTimeout: 15_000 }`) on `victim.close(true)`, eliminating ~90 s of cumulative dead-port timeout waits (~45 s wall-clock under `POSTGRES_CLUSTER_FILES` `--parallel=2`) per PostgreSQL 17/18/19 CI job while keeping every crash, lease-recovery, and propagation assertion intact.
+  - Upgraded CI change detection (`changes` + `quality-gate`) to three fail-closed modes: docs/harness-only (`docs/` non-TS/JS, root Markdown, `feature_list.json`, Markdown-only `.claude/**/*.md` and `.agents/**/*.md`) runs `docs` and parallelized docs/harness/skills tests (including `../docs/` discovery and Vercel config tests); docs TS/JS/config (`docs_code=true`) runs `lint`, `typecheck`, and `docs`; product/test/script/SDK changes run the full matrix. Replaced bash `|| { && }` checks in `quality-gate` with explicit POSIX `if` guards naming the failing job and added `test/ci-change-detection.test.ts`.
+  - Batched shared canonical and `.d.ts` entrypoints in `scripts/check-client-parity.ts` via `declarationProgramBatch()` (reducing 12 TypeScript program parses to 3, ~2.6x faster locally), avoided duplicating parity/format/typecheck work across non-`bun` TypeScript SDK legs already enforced fail-closed by `bun` + `sdk-gate`, and enabled SHA-pinned exact-key `actions/cache` for `lint` (`actionlint` Go cache), Python SDK (`pip`), and Rust SDK (`cargo` + pruned `sdk/rust/target/`).
+  - Removed net-negative GitHub Actions `mode=max` Docker cache export from `docker-test` and parallelized release archive compression (`tar -czf` / `zip -q -9`) in `Prepare release assets` while reaping all subshells before checking exit status.
+
 ### Documentation
 
 - **Homepage UX, mobile/tablet navigation, and v2.9.26 proof upgrade (`docs/src/content/docs/index.mdx`, `docs/src/components/{Header,SplashMobileMenu}.astro`, `docs/src/components/home/`, `docs/src/data/{homeHero,homeKubernetes,homeQuickstart}.ts`, `docs/src/lib/{homeInteractions,homeKubernetesController,homeQuickstartController}.ts`, `docs/src/styles/{docs-navigation,home-v2-*}.css`, `docs/features/documentation-tooling.md`)**:

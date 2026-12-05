@@ -28,16 +28,17 @@ env:
 
 jobs:
   # ============================================
-  # Change detection — a pull request or push that only touches the docs site
-  # (docs/), root Markdown files or .claude/ runs the docs build and the tests
-  # that read the docs, not the product test suites. Manual runs and anything
-  # else run everything.
+  # Change detection — classifies pushes/PRs into three modes:
+  # 1. docs/harness only (code=false, docs_code=false): docs build + docs/harness tests.
+  # 2. docs TS/JS/config (code=false, docs_code=true): lint + typecheck + docs build/tests.
+  # 3. product code / scripts / tests / SDKs / manual runs (code=true): full CI matrix.
   # ============================================
   changes:
     name: Detect changes
     runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      docs_code: ${{ steps.diff.outputs.docs_code }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -51,18 +52,25 @@ jobs:
         run: |
           set -euo pipefail
           code=true
+          docs_code=false
           if [[ "$EVENT" != workflow_dispatch && -n "$BASE" && ! "$BASE" =~ ^0+$ ]] &&
             git cat-file -e "$BASE^{commit}" 2>/dev/null; then
             changed=$(git diff --name-only "$BASE" "$GITHUB_SHA")
-            # TypeScript/JavaScript under docs/ counts as code: tests import modules
-            # such as docs/src/lib/*.ts, so the test-tree type check must run.
-            if [[ -n "$changed" ]] && ! grep -qvE '^(docs/|\.claude/|[^/]+\.md$)' <<< "$changed" &&
-              ! grep -qE '^docs/.*\.(ts|tsx|mts|cts|js|mjs|cjs)$' <<< "$changed"; then
+            # Non-product changes: docs/, root Markdown, harness state (feature_list.json),
+            # and Markdown-only prompt/skill docs under .claude/ and .agents/.
+            if [[ -n "$changed" ]] &&
+              ! grep -qvE '^(docs/|[^/]+\.md$|feature_list\.json$|\.(claude|agents)/.*\.md$)' <<< "$changed"; then
               code=false
+              # TypeScript/JavaScript or package/tsconfig under docs/ still needs lint
+              # and test-tree typecheck (tests import docs/src/lib/*.ts), without PG/SDK suites.
+              if grep -qE '^docs/.*\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$|^docs/(package\.json|bun\.lock|tsconfig\.json)$' <<< "$changed"; then
+                docs_code=true
+              fi
             fi
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
-          echo "::notice::Product code changed: $code"
+          echo "docs_code=$docs_code" >> "$GITHUB_OUTPUT"
+          echo "::notice::Product code changed: $code (docs_code: $docs_code)"
 
   # ============================================
   # Code Quality
@@ -70,7 +78,7 @@ jobs:
   lint:
     name: Lint & Format
     needs: [changes]
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' || needs.changes.outputs.docs_code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -84,6 +92,14 @@ jobs:
           go-version: 1.26.10
           cache: false
 
+      - name: Cache Go build and actionlint module
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-actionlint-${{ runner.os }}-${{ runner.arch }}-1.26.10-v1.7.12
+
       - name: Install dependencies
         run: bun install --frozen-lockfile --ignore-scripts
 
@@ -96,7 +112,7 @@ jobs:
   typecheck:
     name: Type Check
     needs: [changes]
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' || needs.changes.outputs.docs_code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -312,9 +328,10 @@ jobs:
         if: needs.changes.outputs.code != 'true'
         run: |
           set -euo pipefail
-          # Path literals ('docs/...') and path segments (join(root, 'docs', 'src')) both count.
-          mapfile -t files < <(grep -lE "docs/src|'docs/|\"docs/|'docs'|README\.md|CLAUDE\.md|AGENTS\.md|\.claude/|DOCS\b" test/*.test.ts)
-          bun test test/check-docs-data.test.ts "${files[@]}"
+          # Path literals ('docs/...', '../docs/...') and path segments (join(root, 'docs', 'src'))
+          # all count, along with agent-harness state and skills docs.
+          mapfile -t files < <(grep -lE "docs/src|\.\./docs/|'docs/|\"docs/|'docs'|README\.md|CLAUDE\.md|AGENTS\.md|\.claude/|\.agents/|feature_list\.json|progress\.md|DOCS\b" test/*.test.ts)
+          bun test --parallel=4 test/check-docs-data.test.ts "${files[@]}"
 
       - name: Install docs dependencies
         working-directory: docs
@@ -398,17 +415,42 @@ jobs:
           SDK_RESULT: ${{ needs.sdk.result }}
           CHANGES_RESULT: ${{ needs.changes.result }}
           CODE_CHANGED: ${{ needs.changes.outputs.code }}
+          DOCS_CODE_CHANGED: ${{ needs.changes.outputs.docs_code }}
         run: |
           set -euo pipefail
           test "$CHANGES_RESULT" = success
           test "$DOCS_RESULT" = success
-          # Product jobs may only be skipped when the change touched docs alone.
-          for result in \
-            "$LINT_RESULT" "$TYPECHECK_RESULT" "$TEST_RESULT" "$POSTGRES_RESULT" \
-            "$TCP_RESULT" "$EMBEDDED_RESULT" "$CORE_E2E_RESULT" "$WEBSOCKET_RESULT" \
-            "$SDK_RESULT"; do
-            test "$result" = success || { test "$CODE_CHANGED" = false && test "$result" = skipped; }
-          done
+          # Lint and typecheck may only be skipped when neither product code nor docs TS/JS changed.
+          check_docs_code_job() {
+            job="$1"
+            result="$2"
+            if [ "$result" != success ]; then
+              if [ "$CODE_CHANGED" != false ] || [ "$DOCS_CODE_CHANGED" != false ] || [ "$result" != skipped ]; then
+                echo "::error::$job gate failed (result=$result, code=$CODE_CHANGED, docs_code=$DOCS_CODE_CHANGED)"
+                exit 1
+              fi
+            fi
+          }
+          check_docs_code_job lint "$LINT_RESULT"
+          check_docs_code_job typecheck "$TYPECHECK_RESULT"
+          # Product and SDK jobs may only be skipped when no product code changed.
+          check_product_job() {
+            job="$1"
+            result="$2"
+            if [ "$result" != success ]; then
+              if [ "$CODE_CHANGED" != false ] || [ "$result" != skipped ]; then
+                echo "::error::$job gate failed (result=$result, code=$CODE_CHANGED)"
+                exit 1
+              fi
+            fi
+          }
+          check_product_job test "$TEST_RESULT"
+          check_product_job test-postgres "$POSTGRES_RESULT"
+          check_product_job test-tcp "$TCP_RESULT"
+          check_product_job test-embedded "$EMBEDDED_RESULT"
+          check_product_job test-core-e2e "$CORE_E2E_RESULT"
+          check_product_job test-websocket "$WEBSOCKET_RESULT"
+          check_product_job sdk "$SDK_RESULT"
 
   # ============================================
   # Version gate — only build binaries / cut a release when package.json
@@ -608,8 +650,6 @@ jobs:
             org.opencontainers.image.version=${{ needs.version-gate.outputs.version }}
           load: true
           tags: bunqueue-candidate:${{ matrix.variant }}-${{ matrix.arch }}
-          cache-from: type=gha,scope=docker-${{ matrix.variant }}-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=docker-${{ matrix.variant }}-${{ matrix.arch }}
       - name: Verify release provenance labels
         env:
           IMAGE: bunqueue-candidate:${{ matrix.variant }}-${{ matrix.arch }}
@@ -1011,19 +1051,31 @@ jobs:
             cp "artifacts/$name" release/ 2>/dev/null || cp "artifacts/$name/$name" release/
           done
 
-          # Compress each binary before upload: a Bun --compile binary embeds the
+          # Compress each binary in parallel before upload: a Bun --compile binary embeds the
           # whole runtime (~60–94MB) but compresses ~55–65%, so the DOWNLOAD drops
           # to ~30–40MB. Unix → .tar.gz (preserves the +x bit), Windows → .zip.
           cd release
+          pids=()
           for name in bunqueue-linux-x64 bunqueue-linux-arm64 bunqueue-linux-x64-musl bunqueue-linux-arm64-musl bunqueue-darwin-x64 bunqueue-darwin-arm64; do
-            chmod +x "$name"
-            tar -czf "$name.tar.gz" "$name"
-            rm "$name"
+            (
+              chmod +x "$name"
+              tar -czf "$name.tar.gz" "$name"
+              rm "$name"
+            ) &
+            pids+=("$!")
           done
           for name in bunqueue-windows-x64 bunqueue-windows-arm64; do
-            zip -9 "$name.zip" "$name.exe"
-            rm "$name.exe"
+            (
+              zip -q -9 "$name.zip" "$name.exe"
+              rm "$name.exe"
+            ) &
+            pids+=("$!")
           done
+          failed=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || failed=1
+          done
+          test "$failed" -eq 0
 
           # Checksums of the published (compressed) artifacts.
           sha256sum bunqueue-* > SHA256SUMS
