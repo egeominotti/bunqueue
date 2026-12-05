@@ -89,6 +89,7 @@ PostgreSQL cannot be combined with a SQLite data path. Validated on PostgreSQL 1
 | `BQ_TOKEN` / `BUNQUEUE_TOKEN` | string | (none) | Client/CLI default auth token (priority: `--token` > `BQ_TOKEN` > `BUNQUEUE_TOKEN`) |
 | `METRICS_AUTH` | boolean | `false` | Require `AUTH_TOKENS` bearer auth on `/prometheus` (fails closed with `503` if no tokens set) |
 | `CORS_ALLOW_ORIGIN` | string | (none) | Comma-separated allowed CORS origins for the HTTP API |
+| `TRUST_PROXY` | boolean | `false` | Set `true` behind a trusted reverse proxy to honor `X-Forwarded-For` / `X-Real-IP` for HTTP rate limiting (default uses peer socket IP) |
 | `HTTP_SOCKET_PATH` | string | (none) | Bind the HTTP listener to a Unix socket instead of `HTTP_PORT` |
 
 **TLS:** Set both `TLS_CERT_FILE` and `TLS_KEY_FILE` or neither; partial TLS config fails fast at startup. After renewing files on disk, send `SIGHUP` for zero-downtime certificate reload ([Renewing certificates](/guide/tls/#renewing-certificates)).
@@ -190,7 +191,7 @@ All optional; see the [MCP Server Guide](/guide/mcp/) for usage.
 ```yaml
 services:
   bunqueue:
-    image: egeominotti/bunqueue:2.9.25
+    image: egeominotti/bunqueue:2.9.26
     ports: ['6789:6789', '6790:6790']
     volumes: ['bunqueue-data:/app/data']
     environment:

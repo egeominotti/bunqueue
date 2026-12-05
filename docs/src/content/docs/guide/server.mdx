@@ -66,11 +66,11 @@ Precedence: **CLI flags > `bunqueue.config.ts` > environment variables > default
 
 ## Run with Docker
 
-Pin the version tag across multi-arch images (`linux/amd64`, `linux/arm64`) on GHCR (`ghcr.io/egeominotti/bunqueue:2.9.25`) or Docker Hub (`egeominotti/bunqueue:2.9.25`):
+Pin the version tag across multi-arch images (`linux/amd64`, `linux/arm64`) on GHCR (`ghcr.io/egeominotti/bunqueue:2.9.26`) or Docker Hub (`egeominotti/bunqueue:2.9.26`):
 
 ```bash
 docker run -d --name bunqueue -p 6789:6789 -p 6790:6790 \
-  -v bunqueue-data:/app/data ghcr.io/egeominotti/bunqueue:2.9.25
+  -v bunqueue-data:/app/data ghcr.io/egeominotti/bunqueue:2.9.26
 ```
 
 For Kubernetes, Compose, systemd, PM2, and distroless variants, see [Deployment Guide](/guide/deployment/).

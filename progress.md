@@ -17,6 +17,36 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ### What's Done
 
+- `release-2.9.26` (`in-progress`, branch `release-2.9.26`, base `7b65b3a7`):
+  User-authorized release preparation for `bunqueue v2.9.26` — ALL 3 mandatory
+  release gates PASS on frozen tree `d19c2989aee340a686895d6ce97f4898bbec665b`:
+  bumped `package.json` `2.9.25 -> 2.9.26`, exported `HelloResponse` from
+  `src/client/{tcpPool,index}.ts` for clean `bun run docs:api` (`0` warnings,
+  `BROKEN_DEFINED_IN=0`), aligned Docker tags across `README.md` and guides
+  (`test/docs-docker-tags-version.test.ts` `2/2`), dated concise professional
+  `docs/src/content/docs/changelog.md` (`## [2.9.26] - 2026-12-05`) with 7
+  code-audited Upgrade notes against `git diff v2.9.25..HEAD -- src/`, and
+  hand-wrote `docs/src/content/docs/blog/bunqueue-v2-9-26.md` with 2 custom
+  SVG charts, 0 em dashes, and 100% traced numbers (`generate-release-posts
+  --check` OK `263` posts, `test/docs-*.test.ts` `73/0`, `docs build` `383`
+  pages OK). Verified `bun run test:sandbox` PASS (`unit 12305/0/481`, `tcp
+  553/0/0`, `embedded 349/0/0`, anomalies `none`, `artifacts/test-sandbox/2026-12-05T14-50-07.832Z/summary.md`),
+  `bun run test:sandbox:sdk` PASS (`typescript 1078/0/0`, `python 219/0/0`,
+  `go 114/0/1`, `rust 92/0/1`, anomalies `none`, `artifacts/test-sandbox-sdk/2026-12-05T14-57-12.828Z/summary.md`),
+  Ubuntu 24.04.5 LTS + Debian 13 trixie OrbStack Machine gate PASS exit `0`
+  (each `unit 12475/0/481`, `tcp 69/69 553/553`, `embedded 43/43 349/349`,
+  `typecheck`, `format`, `tinyfs 9/0`, both deleted, `artifacts/machines/20261205T150632Z/manifest.md`),
+  and `./init.sh` GREEN (`180/0`). Remediated all Pre-Commit Release Skeptic
+  R1 findings via verified docs/state-only post-gate delta (`gate-delta.sh
+  --gated d19c2989...` exit `3`, 5 paths): expanded Upgrade notes across
+  `changelog.md` & `bunqueue-v2-9-26.md`, separated Porcupine `759`-op check
+  from `10/10` K8s suites (`345,990` jobs), aligned all figures to repo
+  records, added `TRUST_PROXY` to `guide/env-vars.mdx`, and re-verified docs
+  & harness tests (`167/0`), `generate-release-posts --check` (`263` posts),
+  `check:docs-data`, and `docs build` (`383` pages). Next: Pre-Commit Release
+  Skeptic R2 `PASS`, commit, fast-forward `main`, and await explicit push/npm
+  confirmation.
+
 - `proxmox-chaos-stability-hardening` (`in-progress`, branch
   `fix-proxmox-chaos-stability-hardening`, base `5ebbb5c9`):
   Fixed 5 production defects RED->GREEN uncovered by zero-collision fresh-VM
@@ -783,6 +813,22 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-12-05 — `release-2.9.26` preparation (branch `release-2.9.26`, base `7b65b3a7`)
+
+- **Goal:** Prepare user-authorized `bunqueue v2.9.26` release commit (version bump, full-clone TypeDoc `docs:api`, concise professional changelog with audited `v2.9.25..HEAD` Upgrade notes, aligned Docker tags, concise professional blog post with 2 custom SVG charts and 100% traced numbers, full release gates: `test:sandbox`, `test:sandbox:sdk`, Ubuntu 24.04 + Debian 13 OrbStack Machines, and Pre-Commit Release Skeptic `PASS`).
+- **Completed so far:**
+  - `package.json`: `2.9.25 -> 2.9.26`.
+  - `src/client/{tcpPool,index}.ts`: re-exported `type HelloResponse` so `bun run docs:api` passes with `0` warnings (`BROKEN_DEFINED_IN=0`, `check:client-parity` `94` client + `55` workflow exports `0` diffs, `check:docs-data` OK).
+  - `README.md` + `docs/src/content/docs/guide/{deployment,env-vars,installation,kubernetes,server}.mdx`: pinned Docker tags aligned to `2.9.26` (`test/docs-docker-tags-version.test.ts` `2/2`).
+  - `docs/src/content/docs/changelog.md`: dated `## [2.9.26] - 2026-12-05` with 7 audited Upgrade notes and concise professional sections.
+  - `docs/src/content/docs/blog/bunqueue-v2-9-26.md`: hand-written concise release post with 2 theme-aware SVG charts, `0` em dashes, `100%` traced numbers (`generate-release-posts.ts --check` OK `263` posts, `test/docs-*.test.ts` `73/0`, `bun run --cwd docs build` `383` pages + `validate:discovery` OK).
+- **Release gates PASSED on frozen tree `d19c2989aee340a686895d6ce97f4898bbec665b`:**
+  - `bun run test:sandbox` (`5.60 min`, `artifacts/test-sandbox/2026-12-05T14-50-07.832Z/summary.md`): PASS — `unit 12305/0/481` (peak `2.31 GiB`, delta `-7.1 MiB`), `tcp 553/0/0` (peak `365.3 MiB`), `embedded 349/0/0` (peak `127.0 MiB`), anomalies `none`.
+  - `bun run test:sandbox:sdk` (`9.08 min`, `artifacts/test-sandbox-sdk/2026-12-05T14-57-12.828Z/summary.md`): PASS — `typescript 1078/0/0`, `python 219/0/0`, `go 114/0/1`, `rust 92/0/1`, survivors `none`, anomalies `none`.
+  - `machine-gate.sh` release scope (`10m04s`, exit `0`, `artifacts/machines/20261205T150632Z/manifest.md`, archive sha256 `609c00105765756ddfc867fcf5e2297323ece8c252674b7df91a4ae9ba4ec427`, content hash `64f7a30010f948c6e530265d85a5e4698dbabb114414fff8db5f3a0e853d74d1`): Ubuntu 24.04.5 LTS & Debian 13 trixie each PASS (`unit 12475/0/481`, `tcp 69/69 553/553`, `embedded 43/43 349/349`, `typecheck 978+2,359`, `format 2554`, `tinyfs 9/0`; both Machines deleted exit `0`).
+  - Post-gate docs/state-only delta (`gate-delta.sh --gated d19c2989aee340a686895d6ce97f4898bbec665b` exit `3`, 5 paths: `bunqueue-v2-9-26.md`, `changelog.md`, `env-vars.mdx`, `feature_list.json`, `progress.md`) after Pre-Commit Release Skeptic R1 remediation: `generate-release-posts.ts --check` (`263` posts OK), `check:docs-data` OK, `bun test test/docs-*.test.ts test/agent-harness-{init,instructions,state}.test.ts test/agent-skills-{scripts,}.test.ts test/package-files-pack.test.ts` (`167/0`, `845` expects), `bun run --cwd docs build` (`383` pages, `Discovery outputs OK`), `./init.sh` GREEN (`180/0`).
+- **Pending:** Pre-Commit Release Skeptic R2 `PASS`, commit, fast-forward `main`, and explicit user confirmation for `git push` + `gh workflow run ci.yml --ref main -f npm_version=2.9.26`.
 
 ### 2026-12-05 — `proxmox-chaos-stability-hardening` (branch `fix-proxmox-chaos-stability-hardening`, base `5ebbb5c9`)
 

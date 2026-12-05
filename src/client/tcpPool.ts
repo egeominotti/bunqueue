@@ -7,6 +7,8 @@ import type { HelloResponse } from '../domain/types/response';
 import { TcpClient, type ConnectionOptions } from './tcpClient';
 import { LongPollRouter, type LongPollLease } from './tcp/longPollRouter';
 import { assertPoolOptions, resolveConnectionOptions, resolvePoolSize } from './tcp/options';
+
+export type { HelloResponse };
 import { getPoolKey } from './tcp/poolKey';
 import type { PoolHealth, SendOptions } from './tcp/types';
 

@@ -72,7 +72,7 @@ export { shutdownManager } from './manager';
 export { closeSharedTcpClient } from './tcpClient';
 export type { ConnectionHealth } from './tcpClient';
 export { TcpConnectionPool, getSharedPool, closeAllSharedPools } from './tcpPool';
-export type { PoolHealth } from './tcpPool';
+export type { HelloResponse, PoolHealth } from './tcpPool';
 export type {
   Job,
   JobOptions,
