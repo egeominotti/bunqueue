@@ -16,6 +16,12 @@ import {
 } from './tcp/constants';
 import { handleEventSubscription } from './tcp/eventSubscriptions';
 import { serializeTcpResponse, tcpErrorResponse } from './tcp/responses';
+import {
+  rejectIfPostgresDegraded,
+  resolveStorageHealthPollMs,
+  safeTerminateSocket,
+  startDegradedStorageWatchdog,
+} from './tcp/storageGuard';
 import { readTlsMaterial, type TlsMaterial } from './tls';
 import { settleOnce, TlsReloadShuttingDownError, type TlsListenerSwap } from './tlsReload';
 import type { TcpConnectionData, TcpServerConfig } from './types/tcpServer';
@@ -54,6 +60,7 @@ interface ReusableTcpListenOptions extends TCPSocketListenOptions<TcpConnectionD
 export function createTcpServer(queueManager: QueueManager, config: TcpServerConfig) {
   const idleTimeoutMs = resolveIdleTimeoutMs(config.idleTimeoutMs);
   const maxWriteQueueBytes = resolveMaxWriteQueueBytes(config.maxWriteQueueBytes);
+  const storageHealthPollMs = resolveStorageHealthPollMs(config.storageHealthPollMs);
   rateLimiterEnvConfig();
   const authTokens = new Set(config.authTokens ?? []);
   // Aborted by `beginDrain()`: pulls on every connection, parked or new, deliver nothing.
@@ -109,11 +116,7 @@ export function createTcpServer(queueManager: QueueManager, config: TcpServerCon
           socket.data.abortController.abort();
           registry.clearStallTimer(socket);
           writeQueue.clear();
-          try {
-            socket.terminate();
-          } catch {
-            // Socket may already be closed.
-          }
+          safeTerminateSocket(socket);
         }
       };
 
@@ -161,6 +164,9 @@ export function createTcpServer(queueManager: QueueManager, config: TcpServerCon
         try {
           await withSemaphore(semaphore, async () => {
             if (socket.data.abortController.signal.aborted) return;
+            if (rejectIfPostgresDegraded(socket, registry, command.cmd, safeWrite, requestId)) {
+              return;
+            }
             const response =
               command.cmd === 'SubscribeEvents' || command.cmd === 'UnsubscribeEvents'
                 ? handleEventSubscription(command, socket, registry)
@@ -192,11 +198,7 @@ export function createTcpServer(queueManager: QueueManager, config: TcpServerCon
     drain(socket: Socket<TcpConnectionData>) {
       if (!socket.data) return;
       if (!socket.data.writeQueue.flush(socket)) {
-        try {
-          socket.terminate();
-        } catch {
-          // Socket may already be closed.
-        }
+        safeTerminateSocket(socket);
       }
     },
   };
@@ -232,6 +234,7 @@ export function createTcpServer(queueManager: QueueManager, config: TcpServerCon
   }
   // Set by `beginDrain()`/`stop()`: a listener that stopped accepting never rebinds.
   let closed = false;
+  const storageWatchdog = startDegradedStorageWatchdog(queueManager, registry, storageHealthPollMs);
 
   return {
     /** The listener now accepting connections (replaced by each TLS reload). */
@@ -256,12 +259,14 @@ export function createTcpServer(queueManager: QueueManager, config: TcpServerCon
      */
     beginDrain(): void {
       closed = true;
+      storageWatchdog.stop();
       drainController.abort();
       server.stop(false);
     },
 
     stop(): void {
       closed = true;
+      storageWatchdog.stop();
       // After a drain, jobs still held are abandoned to the next process's recovery.
       // `closeAll` also ends the connections accepted by listeners a reload retired.
       registry.closeAll(drainController.signal.aborted);

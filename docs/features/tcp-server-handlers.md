@@ -1,6 +1,6 @@
 # TCP Server Command Handlers
 
-> **Category:** Transport · **Source:** `src/infrastructure/server/handler.ts`, `src/infrastructure/server/errors.ts`, `src/infrastructure/server/handlerRoutes.ts`, `src/infrastructure/server/handlers/`, `src/infrastructure/server/tcp/eventSubscriptions.ts`, `src/infrastructure/server/tcp/eventFanout.ts`, `src/infrastructure/server/tcp/connections.ts`, `src/infrastructure/server/tcp/eventSubscriberIndex.ts`, `src/infrastructure/server/bootstrap.ts`, `src/infrastructure/server/types/`
+> **Category:** Transport · **Source:** `src/infrastructure/server/handler.ts`, `src/infrastructure/server/errors.ts`, `src/infrastructure/server/handlerRoutes.ts`, `src/infrastructure/server/handlers/`, `src/infrastructure/server/tcp/eventSubscriptions.ts`, `src/infrastructure/server/tcp/eventFanout.ts`, `src/infrastructure/server/tcp/connections.ts`, `src/infrastructure/server/tcp/eventSubscriberIndex.ts`, `src/infrastructure/server/tcp/storageGuard.ts`, `src/infrastructure/server/bootstrap.ts`, `src/infrastructure/server/types/`
 
 ## Purpose
 
@@ -168,8 +168,22 @@ Core paths:
   different ID rolls the entire batch back. SQLite keeps its synchronous local
   validation. On validation failure, the handler returns an indexed
   `jobs[i]: ...` error when available; on success it returns `resp.batch(ids)`.
-  Memory/SQLite runtime admission errors (such as a later group-cap rejection)
-  retain the accepted prefix; they do not roll the batch back.
+  Memory/SQLite pre-validates both parent links (`validateParentLinkInputs`) and
+  `group.maxSize` capacity (`validateBatchGroupCapacity` in
+  `src/application/operations/pushGroupCapacity.ts`) before mutating shard state
+  so group-cap overflows reject atomically with zero phantom prefix; later
+  storage-persistence errors still preserve any already-committed buffered prefix.
+- **PostgreSQL degraded-storage TCP shedding (`tcp.ts`, `tcp/storageGuard.ts`, `tcp/connections.ts`)**:
+  When `queueManager.storageBackend === 'postgres'`, `createTcpServer()` runs an
+  `.unref()`'d storage-health watchdog (`TcpServerConfig.storageHealthPollMs`,
+  default `1_000` ms, `0` disables) that sheds open TCP sockets on healthy →
+  degraded transitions with per-socket `abandonJobsOnClose = true` (preserving
+  remote PostgreSQL leases without calling `releaseClientJobsWithRetry`), and
+  fast-fails storage-dependent commands while degraded (`'Storage unavailable'`
+  followed by `socket.end()`, allowing only `Auth`, `Hello`, and `StorageStatus`)
+  so persistent client pools reconnect to healthy Kubernetes pods instead of
+  stalling for 30 seconds (`test/repro-tcp-degraded-storage-shedding.test.ts`).
+  Single-node SQLite `diskFull` connections are unaffected.
 - `handlePushFlow` (`flow.ts`): passes the fully resolved multi-queue graph to
   `QueueManager.pushFlow`. The application validator checks the complete batch
   before mutation, including strict string/array/boolean wire types, internal

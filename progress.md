@@ -17,6 +17,29 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ### What's Done
 
+- `proxmox-chaos-stability-hardening` (`in-progress`, branch
+  `fix-proxmox-chaos-stability-hardening`, base `5ebbb5c9`):
+  Fixed 5 production defects RED->GREEN uncovered by zero-collision fresh-VM
+  Proxmox campaigns across SQLite, standalone PostgreSQL 19 + PgBouncer, and
+  3-AZ Kubernetes (k3s): (1) Workflow Engine post-advance enqueue & internal
+  store transient PG crash durability (no spurious `failed`/Saga rollback);
+  (2) `Queue.add()` `AddBatcher` bypass for effective `durable`/`group.maxSize`/`parent`
+  plus atomic SQLite `validateBatchGroupCapacity` (`pushGroupCapacity.ts`) and
+  cross-group `dedup.replace` capacity guard; (3) PostgreSQL degraded-storage
+  TCP connection shedding & `'Storage unavailable'` fast-fail (`storageGuard.ts`,
+  per-socket `abandonJobsOnClose`); (4) automatic PgBouncer/managed-pooler
+  startup-parameter fallback (`connection.ts`, `postgresConnection.ts`);
+  (5) `waitForWorkflowCompletion()` transient PostgreSQL disconnect resilience
+  and hung-poll deadline enforcement (`waitCompletion.ts`). Remediated all
+  Pre-Commit Skeptic R1/R2 findings RED->GREEN (`WorkflowPgPoolManager` sibling
+  recovery, `runWorkflowEnqueueOp`, sync SQLite `failAndRelease`, pipelined
+  `[Auth, PUSH]` + fail-closed `getStorageStatus()` + `stallTimer` hygiene,
+  `DependencyResultTracker.hasLiveConsumersExcept`, `push.ts` over-cap same-group
+  replacement). All gates green on tree `e9e750fc` (`test:model` 12/0 99,684
+  expects, PG 19 26/0/0, `test:sandbox` `unit 12305/0/481`, `tcp 553/0`,
+  `embedded 349/0`, anomalies `none`, `./init.sh` 180/0, Skeptic R3 `PASS`);
+  merging into `main` for `release-2.9.26`.
+
 - `tier1-enterprise-k8s-pg-verification` (`done`, branch
   `feat-tier1-enterprise-verification`, landed on `main` in commit
   `4d6d08778e4032843690f00d1b9fb2210e0e0a3a`, gated executable tree
@@ -760,6 +783,17 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-12-05 — `proxmox-chaos-stability-hardening` (branch `fix-proxmox-chaos-stability-hardening`, base `5ebbb5c9`)
+
+- **Goal:** Hunt and fix serious production stability defects via zero-collision fresh-VM Proxmox destructive testing across SQLite, standalone PostgreSQL 19 + PgBouncer, and 3-AZ Kubernetes (`k3s`).
+- **Defects reproduced RED->GREEN and verified live on fresh Proxmox VMs (all `src/` `<= 299` lines):**
+  1. Workflow Engine spurious `failed` & Saga rollback on post-advance `enqueueWorkflowStep`, `subWorkflow` transient broker/PG errors, or internal PG disconnect (`src/client/workflow/{postgresConfig,storeBackendTypes,executorQueue,executorNodeRunner,executor,executorLifecycle,runner,loops,forEachRunner,mapRunner,executorNodes,sleepNode,waitFor}.ts`, `test/repro-workflow-transient-enqueue-store-failure.test.ts` `5/0`, `test/repro-workflow-durability-gaps.test.ts` `11/0`; TLC `WorkflowTransientCrash` `429` generated / `238` distinct states `0` errors).
+  2. `Queue.add()` `AddBatcher` `group.maxSize`/`parent`/`durable` phantom jobs & collateral rejections + non-atomic SQLite `pushJobBatch` group-cap prefix & single-job/batch cross-group/over-cap `dedup.replace` guards (`src/client/queue/runtime/queries.ts`, `src/application/dependencyResultTracker.ts`, `src/application/operations/{push,pushBatch,pushGroupCapacity}.ts`, `test/repro-autobatch-group-maxsize.test.ts` `7/0`).
+  3. Degraded PostgreSQL pod (`/ready=503`) TCP socket shedding, pipelined `[Auth, PUSH]` fast-fail, fail-closed `getStorageStatus()`, and synchronous-close `stallTimer` hygiene (`src/application/queue-manager/stats.ts`, `src/application/postgres-queue-manager/queries.ts`, `src/infrastructure/server/{tcp.ts,types/tcpServer.ts,tcp/connections.ts,tcp/storageGuard.ts}`, `test/repro-tcp-degraded-storage-shedding.test.ts` `5/0`; TLC `TcpDegradedShedding` `184` generated / `98` distinct states `0` errors).
+  4. PgBouncer / managed PG pooler `08P01 unsupported startup parameter: statement_timeout` fallback with `WorkflowPgPoolManager` atomic swap, `57P03` failover continuity, and concurrent sibling recovery (`src/infrastructure/persistence/postgres/{connection,context,runtime}.ts`, `src/client/workflow/{postgresConnection,postgresStore}.ts`, `test/repro-postgres-pgbouncer-startup-params.test.ts` `5/0/1` unit, `6/0/0` real PG 19 + live Proxmox PG 19 + PgBouncer session & tx mode `50/50` each).
+  5. `waitForWorkflowCompletion()` transient PostgreSQL disconnect resilience and immediate hung-poll deadline enforcement (`src/client/workflow/waitCompletion.ts`, `test/repro-workflow-wait-completion-transient-pg.test.ts` `5/0` + live Proxmox PG 19 `qm stop` power-cut `16/16` Saga workflows `0` rollbacks).
+- **Verification & gates on frozen tree `e9e750fcd2d691617f6acc0c33cb9d6dea1c932d`:** `bun run test:model` `12/0` (`99,684` expects, `70.11 s`); real `postgres:19` suite `26/0/0` (`266` expects, `12.56 s`); `bun run test:sandbox` PASS (`5.47 min`, `unit 12305/0/481`, `tcp 553/0/0`, `embedded 349/0/0`, anomalies `none`, `artifacts/test-sandbox/2026-12-05T14-26-10.231Z/summary.md`); `typecheck`, `format:check`, `check:client-parity`, `check:docs-data`, `./init.sh` (`180/0`); Pre-Commit Skeptic R3 **PASS**. Proceeding to commit, merge into `main`, and cut `release-2.9.26`.
 
 ### 2026-12-05 — `tier1-enterprise-k8s-pg-verification` closure & green CI (`4d6d0877` on `main`)
 

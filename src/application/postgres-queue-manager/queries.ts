@@ -257,6 +257,8 @@ export class PostgresQueueManagerQueries extends PostgresQueueManagerGroupQuerie
     });
   }
 
+  override readonly storageBackend: 'sqlite' | 'postgres' = 'postgres';
+
   override getStorageStatus(): { diskFull: boolean; error: string | null; since: number | null } {
     const health = this.postgresStore.health();
     return { diskFull: false, error: health.error, since: health.since };

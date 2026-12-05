@@ -10,7 +10,7 @@
 import { clock } from './clock';
 import { WaitForSignalError } from './compensator';
 import type { WorkflowEmitter } from './emitter';
-import type { StoreResult, WorkflowStoreBackend } from './storeBackend';
+import { runWorkflowStoreOp, type StoreResult, type WorkflowStoreBackend } from './storeBackend';
 import type { Execution, SleepResult, WorkflowNode } from './types';
 import type { Workflow } from './workflow';
 import { resolveDecision } from './workflowDecisions';
@@ -59,7 +59,10 @@ export async function runSleepNode(
     return;
   }
 
-  const now = deps.store.now ? await deps.store.now() : clock().now();
+  const storeNow = deps.store.now;
+  const now = storeNow
+    ? await runWorkflowStoreOp('store.now', () => storeNow.call(deps.store))
+    : clock().now();
   deps.assertActive();
   if (exec.deadlineAt !== undefined && now >= exec.deadlineAt) {
     throw new Error(`Workflow execution "${exec.id}" timed out after deadline`);
@@ -81,7 +84,11 @@ export async function runSleepNode(
   }
 
   const currentNow =
-    node.type === 'sleepUntil' ? (deps.store.now ? await deps.store.now() : clock().now()) : now;
+    node.type === 'sleepUntil'
+      ? storeNow
+        ? await runWorkflowStoreOp('store.now', () => storeNow.call(deps.store))
+        : clock().now()
+      : now;
   deps.assertActive();
   if (exec.deadlineAt !== undefined && currentNow >= exec.deadlineAt) {
     throw new Error(`Workflow execution "${exec.id}" timed out after deadline`);
@@ -121,12 +128,14 @@ export async function runSleepNode(
   const remaining = Math.max(0, effectiveDeadline - currentNow);
 
   deps.assertActive();
-  const parked = await deps.store.parkForSleep(exec.id, {
-    nodeIndex: idx,
-    steps: exec.steps,
-    waitDeadlineAt: Number.isSafeInteger(effectiveDeadline) ? effectiveDeadline : null,
-    ...(deps.leaseToken ? { leaseToken: deps.leaseToken } : {}),
-  });
+  const parked = await runWorkflowStoreOp('store.parkForSleep', () =>
+    deps.store.parkForSleep(exec.id, {
+      nodeIndex: idx,
+      steps: exec.steps,
+      waitDeadlineAt: Number.isSafeInteger(effectiveDeadline) ? effectiveDeadline : null,
+      ...(deps.leaseToken ? { leaseToken: deps.leaseToken } : {}),
+    })
+  );
   deps.assertActive();
   if (!parked) {
     throw new WaitForSignalError(`__sleep:${node.name}`);

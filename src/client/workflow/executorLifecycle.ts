@@ -3,7 +3,11 @@
 import type { Queue } from '../queue/queue';
 import { clock, type TimerHandle } from './clock';
 import type { WorkflowEmitter } from './emitter';
-import { toWorkflowStoreBackend, type WorkflowStoreLike } from './storeBackend';
+import {
+  runWorkflowEnqueueOp,
+  toWorkflowStoreBackend,
+  type WorkflowStoreLike,
+} from './storeBackend';
 import type { Execution, RunHandle, StartOptions, StepJobData } from './types';
 import type { WorkflowResolver } from './compensationChild';
 import type { Workflow } from './workflow';
@@ -141,6 +145,24 @@ export async function startExecution(
     throw failure;
   }
   return { id, workflowName };
+}
+
+/** Start a child sub-workflow, classifying broker enqueue errors as transient store errors. */
+export async function startSubWorkflowExecution(
+  deps: LifecycleDeps,
+  workflowName: string,
+  input: unknown,
+  parentExecutionId: string
+): Promise<RunHandle> {
+  return await startExecution(
+    {
+      ...deps,
+      enqueue: (exec) => runWorkflowEnqueueOp('subWorkflow.enqueue', () => deps.enqueue(exec)),
+    },
+    workflowName,
+    input,
+    parentExecutionId
+  );
 }
 
 export async function signalExecution(

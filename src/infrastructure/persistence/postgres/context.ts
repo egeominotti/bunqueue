@@ -14,7 +14,7 @@ import type { PostgresJobState, ResolvedPostgresStorageConfig } from './types';
 export type PostgresReadSql = SQL | TransactionSQL;
 
 export interface PostgresContext {
-  readonly sql: SQL;
+  sql: SQL;
   readonly config: ResolvedPostgresStorageConfig;
   readonly isDraining?: () => boolean;
   readonly postCommitMaintenance?: (

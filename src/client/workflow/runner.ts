@@ -9,7 +9,11 @@ import { clock } from './clock';
 import { isNonRetryableError } from './errors';
 import { retryBackoffDelay, runWithTimeout, sleepAbortable } from './runnerTiming';
 import { assertWorkflowActive } from './executionFence';
-import { isWorkflowExecutionInterrupted, type ExecutionUpdateFn } from './storeBackend';
+import {
+  isWorkflowExecutionInterrupted,
+  isWorkflowStoreTransientError,
+  type ExecutionUpdateFn,
+} from './storeBackend';
 
 export { buildContext, findStepDef } from './runnerContext';
 export { runWithTimeout } from './runnerTiming';
@@ -147,7 +151,7 @@ export async function executeStepWithRetry(
       });
       return;
     } catch (err) {
-      if (isWorkflowExecutionInterrupted(err)) throw err;
+      if (isWorkflowExecutionInterrupted(err) || isWorkflowStoreTransientError(err)) throw err;
       if (hooks.abortSignal?.aborted && isWorkflowExecutionInterrupted(hooks.abortSignal.reason)) {
         throw hooks.abortSignal.reason;
       }
@@ -247,6 +251,10 @@ export async function executeParallelSteps(
   assertActive();
   const failed = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
   if (failed.length > 0) {
+    const interrupted = failed.find((r) => isWorkflowExecutionInterrupted(r.reason));
+    if (interrupted) throw interrupted.reason;
+    const transient = failed.find((r) => isWorkflowStoreTransientError(r.reason));
+    if (transient) throw transient.reason;
     const errors = failed.map((r) =>
       r.reason instanceof Error ? r.reason : new Error(describeError(r.reason))
     );

@@ -9,6 +9,7 @@
 import { clampTimerDelay } from '../../shared/timers';
 import { clock, type TimerHandle } from './clock';
 import type { WorkflowEmitter } from './emitter';
+import { isTransientWorkflowPgError } from './postgresConfig';
 import type { WorkflowStoreBackend } from './storeBackend';
 import type { Execution, WaitForCompletionOptions, WorkflowEventListener } from './types';
 
@@ -49,18 +50,15 @@ export async function waitForWorkflowCompletion(
   }
 
   deps.assertActive();
-  await deps.store.ensureReady();
-  deps.assertActive();
-
-  const initial = await deps.store.get(executionId);
-  if (!initial) throw new Error(`Execution "${executionId}" not found`);
-  if (isSettledForWait(initial)) return initial;
 
   const deadline = timeoutMs > 0 ? clock().now() + timeoutMs : null;
 
   return await new Promise<Execution>((resolve, reject) => {
     let done = false;
     let checking = false;
+    let storeReady = false;
+    let lastState: string | undefined;
+    let lastTransientError: unknown = null;
     let pollTimer: TimerHandle | null = null;
     let deadlineTimer: TimerHandle | null = null;
 
@@ -90,6 +88,28 @@ export async function waitForWorkflowCompletion(
       reject(error instanceof Error ? error : new Error(String(error)));
     };
 
+    const failTimeout = (state = lastState): void => {
+      if (lastTransientError !== null) {
+        const detail =
+          lastTransientError instanceof Error
+            ? lastTransientError.message
+            : String(lastTransientError);
+        fail(
+          new Error(
+            `Timed out waiting for execution "${executionId}" after ${timeoutMs}ms (last transient store error: ${detail})`,
+            { cause: lastTransientError }
+          )
+        );
+        return;
+      }
+      const stateInfo = state ? ` (current state: "${state}")` : '';
+      fail(
+        new Error(
+          `Timed out waiting for execution "${executionId}" after ${timeoutMs}ms${stateInfo}`
+        )
+      );
+    };
+
     const checkStore = async (): Promise<void> => {
       if (done || checking) return;
       if (!deps.isActive()) {
@@ -98,27 +118,42 @@ export async function waitForWorkflowCompletion(
       }
       checking = true;
       try {
+        if (!storeReady) {
+          await deps.store.ensureReady();
+          if (done) return;
+          storeReady = true;
+        }
         const current = await deps.store.get(executionId);
         if (done) return;
+        lastTransientError = null;
         if (!current) {
           fail(new Error(`Execution "${executionId}" not found`));
           return;
         }
+        lastState = current.state;
         if (isSettledForWait(current)) {
           finish(current);
           return;
         }
         if (deadline !== null && clock().now() >= deadline) {
-          fail(
-            new Error(
-              `Timed out waiting for execution "${executionId}" after ${timeoutMs}ms (current state: "${current.state}")`
-            )
-          );
+          failTimeout(current.state);
           return;
         }
       } catch (error) {
-        fail(error);
-        return;
+        if (!done && isTransientWorkflowPgError(error)) {
+          lastTransientError = error;
+          if (!deps.isActive()) {
+            fail(new Error(`Workflow Engine closed while waiting for execution "${executionId}"`));
+            return;
+          }
+          if (deadline !== null && clock().now() >= deadline) {
+            failTimeout();
+            return;
+          }
+        } else {
+          fail(error);
+          return;
+        }
       } finally {
         checking = false;
       }
@@ -143,7 +178,7 @@ export async function waitForWorkflowCompletion(
       if (done || deadline === null) return;
       const remaining = deadline - clock().now();
       if (remaining <= 0) {
-        void checkStore();
+        failTimeout();
         return;
       }
       deadlineTimer = clock().setTimeout(() => {
@@ -153,7 +188,7 @@ export async function waitForWorkflowCompletion(
           armDeadline();
           return;
         }
-        void checkStore();
+        failTimeout();
       }, clampTimerDelay(remaining));
       deadlineTimer.unref?.();
     };

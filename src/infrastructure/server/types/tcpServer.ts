@@ -14,6 +14,8 @@ export interface TcpServerConfig {
   idleTimeoutMs?: number;
   /** Outbound buffer cap, whole bytes >= 0 (0 disables); default TCP_MAX_WRITE_QUEUE_BYTES. */
   maxWriteQueueBytes?: number;
+  /** PostgreSQL storage-degradation shed poll interval, finite ms >= 0 (0 disables); default 1000. */
+  storageHealthPollMs?: number;
   tls?: TlsServerOptions;
 }
 
@@ -29,4 +31,6 @@ export interface TcpConnectionData {
   eventQueue: string | null;
   /** That subscription's `eventTypes` filter; null or absent receives every type. */
   eventTypes?: ReadonlySet<string> | null;
+  /** Skip releasing client jobs on close when shed due to degraded PostgreSQL storage. */
+  abandonJobsOnClose?: boolean;
 }

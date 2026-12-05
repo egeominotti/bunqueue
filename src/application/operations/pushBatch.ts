@@ -32,6 +32,7 @@ import {
   replacePendingDedupJob,
 } from './pushDeduplication';
 import { withPushWriteLocks } from './pushLocks';
+import { validateBatchGroupCapacity } from './pushGroupCapacity';
 import { emitWaitingChildrenAdmission } from './pushInsert';
 import {
   reconcileRetiredBatchDeps,
@@ -79,6 +80,7 @@ export async function pushJobBatch(
     await withPushWriteLocks(queue, inputs, ctx, (lockedShardIndexes) => {
       const shard = ctx.shards[idx];
       validateParentLinkInputs(inputs, ctx);
+      validateBatchGroupCapacity(queue, inputs, shard, ctx, lockedShardIndexes);
 
       const batchAcceptedIds = new Set<JobId>();
       const retiredCompletedIds = new Set<JobId>();
@@ -102,11 +104,14 @@ export async function pushJobBatch(
               resultIds.push(dedupResult.existingId);
               continue;
             }
+            const sameGroupQueuedReplacement =
+              dedupResult.replacement?.location === 'queue' &&
+              dedupResult.replacement.job.groupId === job.groupId;
             if (
               job.groupId &&
               input.groupMaxSize !== undefined &&
-              !dedupResult.replacement &&
-              shard.getGroupJobsCount(queue, job.groupId) >= input.groupMaxSize
+              shard.getGroupJobsCount(queue, job.groupId) - (sameGroupQueuedReplacement ? 1 : 0) >=
+                input.groupMaxSize
             ) {
               throw new Error(
                 `Group ${job.groupId} has reached its maximum size of ${input.groupMaxSize}`

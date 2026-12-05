@@ -11,14 +11,19 @@ import { bindExecutionDefinition } from './definitionGuard';
 import type { WorkflowEmitter } from './emitter';
 import { executeWorkflowNode } from './executorNodes';
 import { describeError } from './identity';
+import { isTransientWorkflowPgError } from './postgresConfig';
 import {
   isWorkflowExecutionInterrupted,
+  isWorkflowStoreTransientError,
+  runWorkflowStoreOp,
   type NodeExecutionLease,
   type StoreResult,
   type WorkflowStoreBackend,
 } from './storeBackend';
 import type { Execution, StepJobData, WorkflowNode } from './types';
 import type { Workflow } from './workflow';
+
+const TRANSIENT_STORE_RETRY_MS = 250;
 
 /** Tracks active in-process AbortControllers per execution for local cancel() and force-close. */
 export class ExecutionAbortRegistry {
@@ -65,6 +70,7 @@ export interface StepJobRunnerDeps {
     abortSignal: AbortSignal
   ) => Parameters<typeof executeWorkflowNode>[0];
   compensate: (exec: Execution, wf: Workflow) => Promise<void>;
+  scheduleTimeoutCheck: (execId: string, wfName: string, nodeIdx: number, ms: number) => void;
 }
 
 /** Claim a step job lease, bridge lease/cancel aborts, execute the node, and release. */
@@ -80,9 +86,11 @@ export async function executeWorkflowStepJob(
   deps.aborts.track(data.executionId, localAbort);
   try {
     try {
-      await deps.store.ensureReady();
+      await runWorkflowStoreOp('store.ensureReady', () => deps.store.ensureReady());
       if (!deps.isActive() || localAbort.signal.aborted) return null;
-      const claimed = await deps.store.acquireNodeClaim(data.executionId, data.nodeIndex);
+      const claimed = await runWorkflowStoreOp('store.acquireNodeClaim', () =>
+        deps.store.acquireNodeClaim(data.executionId, data.nodeIndex)
+      );
       if (claimed.kind === 'reject') return null;
       const forwardLeaseAbort = (): void => localAbort.abort(claimed.lease.signal?.reason);
       if (claimed.lease.signal?.aborted) forwardLeaseAbort();
@@ -98,10 +106,23 @@ export async function executeWorkflowStepJob(
         );
       } finally {
         claimed.lease.signal?.removeEventListener('abort', forwardLeaseAbort);
-        await claimed.lease.release();
+        try {
+          await claimed.lease.release();
+        } catch (releaseErr) {
+          if (!isTransientWorkflowPgError(releaseErr)) throw releaseErr;
+        }
       }
     } catch (err) {
       if (!deps.isActive() || isWorkflowExecutionInterrupted(err) || localAbort.signal.aborted) {
+        return null;
+      }
+      if (isWorkflowStoreTransientError(err)) {
+        deps.scheduleTimeoutCheck(
+          data.executionId,
+          data.workflowName,
+          data.nodeIndex,
+          TRANSIENT_STORE_RETRY_MS
+        );
         return null;
       }
       throw err;
@@ -125,9 +146,11 @@ async function runClaimedWorkflowNode(
   const updateFn = (e: Execution): StoreResult<void> => {
     deps.assertActive();
     if (abortSignal.aborted) throw abortSignal.reason;
-    return lease.update(e);
+    return runWorkflowStoreOp('lease.update', () => lease.update(e));
   };
-  await bindExecutionDefinition(exec, wf, updateFn);
+  await runWorkflowStoreOp('bindExecutionDefinition', () =>
+    bindExecutionDefinition(exec, wf, updateFn)
+  );
   deps.assertActive();
   if (exec.state === 'waiting') exec.state = 'running';
 
@@ -135,14 +158,17 @@ async function runClaimedWorkflowNode(
   if (!node) {
     deps.assertActive();
     exec.state = 'completed';
-    await lease.advanceAndRelease(exec);
+    await runWorkflowStoreOp('lease.advanceAndRelease', () => lease.advanceAndRelease(exec));
     deps.emitter?.emitWorkflow('workflow:completed', exec.id, exec.workflowName, 'completed');
     return null;
   }
 
   try {
     if (exec.deadlineAt !== undefined && node.type !== 'waitFor') {
-      const now = deps.store.now ? await deps.store.now() : clock().now();
+      const storeNow = deps.store.now;
+      const now = storeNow
+        ? await runWorkflowStoreOp('store.now', () => storeNow.call(deps.store))
+        : clock().now();
       deps.assertActive();
       if (now >= exec.deadlineAt) {
         throw new Error(`Workflow execution "${exec.id}" timed out after deadline`);
@@ -159,6 +185,17 @@ async function runClaimedWorkflowNode(
     if (!deps.isActive() || isWorkflowExecutionInterrupted(err) || abortSignal.aborted) {
       return null;
     }
+    if (isWorkflowStoreTransientError(err)) {
+      if (deps.isActive()) {
+        deps.scheduleTimeoutCheck(
+          exec.id,
+          exec.workflowName,
+          data.nodeIndex,
+          TRANSIENT_STORE_RETRY_MS
+        );
+      }
+      return null;
+    }
     if (err instanceof WaitForSignalError) return null;
     if (err instanceof WaitExpiryCompensationError) throw err.cause;
 
@@ -167,7 +204,7 @@ async function runClaimedWorkflowNode(
     exec.failureReason = describeError(err);
     if (unwindSet(exec, wf).length === 0) exec.rollbackStatus = 'not-applicable';
     try {
-      const writeRes = lease.failAndRelease(exec);
+      const writeRes = runWorkflowStoreOp('lease.failAndRelease', () => lease.failAndRelease(exec));
       if (writeRes instanceof Promise) await writeRes;
     } catch (writeErr) {
       if (!deps.isActive() || isWorkflowExecutionInterrupted(writeErr)) return null;

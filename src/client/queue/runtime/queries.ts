@@ -83,10 +83,14 @@ export class QueueQueries<T> extends QueueState<T> {
   }
 
   add(name: string, data: T, opts?: JobOptions): Promise<Job<T>> {
-    if (this.addBatcher && !opts?.durable) {
+    const defaultOpts = this.opts.defaultJobOptions;
+    const isDurable = Boolean(opts?.durable ?? defaultOpts?.durable);
+    const hasGroupMaxSize = (opts?.group?.maxSize ?? defaultOpts?.group?.maxSize) !== undefined;
+    const hasParent = (opts?.parent ?? defaultOpts?.parent) !== undefined;
+    if (this.addBatcher && !isDurable && !hasGroupMaxSize && !hasParent) {
       // Validate before batching: an invalid add must not fail the rest of its PUSHB.
       try {
-        assertAddOptions(this.opts.defaultJobOptions, opts);
+        assertAddOptions(defaultOpts, opts);
       } catch (error) {
         return Promise.reject(error as Error);
       }

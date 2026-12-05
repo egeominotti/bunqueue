@@ -9,6 +9,7 @@
 import type { Workflow } from './workflow';
 import {
   isWorkflowExecutionInterrupted,
+  runWorkflowStoreOp,
   type StoreResult,
   type WorkflowStoreBackend,
 } from './storeBackend';
@@ -52,7 +53,10 @@ export async function runWaitFor(
   }
 
   const waitKey = `__waitFor:${node.event}`;
-  const now = deps.store.now ? await deps.store.now() : clock().now();
+  const storeNow = deps.store.now;
+  const now = storeNow
+    ? await runWorkflowStoreOp('store.now', () => storeNow.call(deps.store))
+    : clock().now();
   deps.assertActive();
   let remaining: number | null = null;
   let waitDeadlineAt: number | null = null;
@@ -100,12 +104,14 @@ export async function runWaitFor(
   // Park transactionally so a signal landing between the check above and the write
   // is never missed.
   deps.assertActive();
-  const park = await deps.store.parkForSignal(exec.id, node.event, {
-    nodeIndex: idx,
-    ...(wroteWaitRecord ? { steps: exec.steps } : {}),
-    waitDeadlineAt,
-    ...(deps.leaseToken ? { leaseToken: deps.leaseToken } : {}),
-  });
+  const park = await runWorkflowStoreOp('store.parkForSignal', () =>
+    deps.store.parkForSignal(exec.id, node.event, {
+      nodeIndex: idx,
+      ...(wroteWaitRecord ? { steps: exec.steps } : {}),
+      waitDeadlineAt,
+      ...(deps.leaseToken ? { leaseToken: deps.leaseToken } : {}),
+    })
+  );
   deps.assertActive();
   if (park.signalPresent) {
     exec.signals = park.signals;
@@ -170,13 +176,14 @@ async function expireGate(
     },
   };
   deps.assertActive();
-  const expiryOrPromise = deps.store.expireWait(
-    failed,
-    node.event,
-    idx,
-    deps.leaseToken ? { leaseToken: deps.leaseToken } : undefined
+  const expiry = await runWorkflowStoreOp('store.expireWait', () =>
+    deps.store.expireWait(
+      failed,
+      node.event,
+      idx,
+      deps.leaseToken ? { leaseToken: deps.leaseToken } : undefined
+    )
   );
-  const expiry = expiryOrPromise instanceof Promise ? await expiryOrPromise : expiryOrPromise;
   deps.assertActive();
   if (expiry.kind === 'moved') throw new WaitForSignalError(node.event);
   if (expiry.kind === 'signalled') {

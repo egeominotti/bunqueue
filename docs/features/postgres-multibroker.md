@@ -202,7 +202,14 @@ reviews.
 
 `PostgresQueueStoreRuntime` owns the Bun `SQL` pool, schema initialization,
 broker registration, LISTEN/NOTIFY event stream, health state, and periodic
-maintenance. Health failures are keyed by lifecycle, event stream, queue
+maintenance. `connectPostgresWithPoolerFallback()` (`connection.ts`) connects
+with session timeout startup parameters on direct PostgreSQL and automatically
+falls back once to pooler-safe startup parameters (`application_name` only plus
+best-effort post-connect `SET` timeouts on the initial connection; under
+transaction poolers like PgBouncer `pool_mode = transaction`, operators should
+configure role/database or pooler-level timeouts) whenever PgBouncer, AWS RDS
+Proxy, or a managed pooler rejects startup timeout parameters (`08P01`,
+`test/repro-postgres-pgbouncer-startup-params.test.ts`). Health failures are keyed by lifecycle, event stream, queue
 refresh, heartbeat, recovery, DLQ/worker/event pruning, and cron subsystem. A
 success clears only its own key, so an unrelated timer cannot make a persistently
 failed subsystem appear healthy. Periodic sweeps (`dlq`, `event-retention`,
@@ -220,7 +227,15 @@ to `503` within seconds during a silent TCP packet-drop partition
 `tcp_retries2` without rejecting) and clears back to `200 OK` automatically
 after partition heal or a brief PostgreSQL restart (staying inside standard
 Kubernetes readiness probe windows) instead of waiting for the next 15-second or
-60-second sweep tick (`test/repro-postgres-partition-readiness.test.ts`); `PostgresBrokerSessionFencedError` still stops maintenance
+60-second sweep tick (`test/repro-postgres-partition-readiness.test.ts`); in
+parallel, the TCP server's PostgreSQL degraded-storage guard
+(`src/infrastructure/server/tcp/storageGuard.ts`) sheds pre-existing persistent
+TCP connections on healthy → degraded transitions (with per-socket
+`abandonJobsOnClose = true` so remote PostgreSQL leases stay intact instead of
+blocking on dead-DB release loops) and fast-fails subsequent storage-dependent
+TCP commands with `'Storage unavailable'` + socket close so persistent pools
+reconnect immediately to healthy peers instead of hanging until the 30-second
+`Command timeout` (`test/repro-tcp-degraded-storage-shedding.test.ts`); `PostgresBrokerSessionFencedError` still stops maintenance
 immediately. Schema creation is serialized with the
 transaction-scoped 64-bit advisory identity `bunqueue:schema`. Because that
 advisory lock is cluster-wide across namespaces and concurrent broker startups,

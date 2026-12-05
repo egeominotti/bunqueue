@@ -4,13 +4,20 @@ import { clampTimerDelay } from '../../shared/timers';
 import type { Queue } from '../queue/queue';
 import { clock, type TimerHandle } from './clock';
 import type { WorkflowEmitter } from './emitter';
-import type { NodeExecutionLease, StoreResult, WorkflowStoreBackend } from './storeBackend';
+import {
+  isWorkflowExecutionInterrupted,
+  runWorkflowStoreOp,
+  type NodeExecutionLease,
+  type StoreResult,
+  type WorkflowStoreBackend,
+} from './storeBackend';
 import type { SleepNodeDeps } from './sleepNode';
 import type { Execution, RunHandle, StepJobData } from './types';
 import type { WaitForDeps } from './waitFor';
 import type { Workflow } from './workflow';
 
 const TIMEOUT_ENQUEUE_RETRY_MS = 5_000;
+const POST_ADVANCE_ENQUEUE_RETRY_MS = 250;
 
 export interface TimerDeps {
   queue: Queue;
@@ -43,6 +50,7 @@ export interface AdvanceContext {
   queue: Queue;
   emitter: WorkflowEmitter | null;
   assertActive: () => void;
+  scheduleTimeoutCheck?: (execId: string, wfName: string, nodeIdx: number, ms: number) => void;
 }
 
 /** Persist the next cursor (or terminal completion), release the node lease, and publish. */
@@ -59,7 +67,7 @@ export async function advanceWorkflowExecution(
   if (nextIdx >= wf.nodes.length) {
     exec.state = 'completed';
     try {
-      await ctx.lease.advanceAndRelease(exec);
+      await runWorkflowStoreOp('lease.advanceAndRelease', () => ctx.lease.advanceAndRelease(exec));
     } catch (err) {
       exec.currentNodeIndex = prevIdx;
       exec.state = prevState;
@@ -68,13 +76,23 @@ export async function advanceWorkflowExecution(
     ctx.emitter?.emitWorkflow('workflow:completed', exec.id, exec.workflowName, 'completed');
   } else {
     try {
-      await ctx.lease.advanceAndRelease(exec);
+      await runWorkflowStoreOp('lease.advanceAndRelease', () => ctx.lease.advanceAndRelease(exec));
     } catch (err) {
       exec.currentNodeIndex = prevIdx;
       exec.state = prevState;
       throw err;
     }
-    await enqueueWorkflowStep(ctx.queue, exec, ctx.assertActive);
+    try {
+      await enqueueWorkflowStep(ctx.queue, exec, ctx.assertActive);
+    } catch (err) {
+      if (isWorkflowExecutionInterrupted(err)) throw err;
+      ctx.scheduleTimeoutCheck?.(
+        exec.id,
+        exec.workflowName,
+        nextIdx,
+        POST_ADVANCE_ENQUEUE_RETRY_MS
+      );
+    }
   }
 }
 
@@ -156,6 +174,7 @@ export function buildExecutorNodeDeps(input: NodeDepsBuilderInput) {
       queue: input.queue,
       emitter: input.emitter,
       assertActive: input.assertActive,
+      scheduleTimeoutCheck: input.scheduleTimeoutCheck,
     });
   const sharedPark = {
     store: input.store,

@@ -3,7 +3,11 @@ import type { WorkflowEmitter } from './emitter';
 import { assertWorkflowActive } from './executionFence';
 import { describeError } from './identity';
 import { buildContext } from './runner';
-import { isWorkflowExecutionInterrupted, type ExecutionUpdateFn } from './storeBackend';
+import {
+  isWorkflowExecutionInterrupted,
+  isWorkflowStoreTransientError,
+  type ExecutionUpdateFn,
+} from './storeBackend';
 import type { Execution, MapDefinition } from './types';
 
 /** Execute a map node with the same durable lifecycle signals as a regular step. */
@@ -37,7 +41,7 @@ export async function executeMap(
     }
     assertActive();
   } catch (error) {
-    if (isWorkflowExecutionInterrupted(error)) throw error;
+    if (isWorkflowExecutionInterrupted(error) || isWorkflowStoreTransientError(error)) throw error;
     assertActive();
     const failure = error instanceof Error ? error : new Error(describeError(error));
     exec.steps[def.name] = {

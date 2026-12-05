@@ -6,7 +6,11 @@ import type { StepDefinition, StepRecord, Execution, LoopDefinition } from './ty
 import type { WorkflowEmitter } from './emitter';
 import { assertWorkflowActive } from './executionFence';
 import { executeStepWithRetry, buildContext, type StepHooks } from './runner';
-import { isWorkflowExecutionInterrupted, type ExecutionUpdateFn } from './storeBackend';
+import {
+  isWorkflowExecutionInterrupted,
+  isWorkflowStoreTransientError,
+  type ExecutionUpdateFn,
+} from './storeBackend';
 import { loopDecisionKey, resolveDecision } from './workflowDecisions';
 
 export { executeMap } from './mapRunner';
@@ -98,7 +102,7 @@ async function runIteration(
     );
     assertActive();
   } catch (error) {
-    if (isWorkflowExecutionInterrupted(error)) throw error;
+    if (isWorkflowExecutionInterrupted(error) || isWorkflowStoreTransientError(error)) throw error;
     assertActive();
     // Caught rather than left to a `finally`, because the mirror write below must not be
     // able to REPLACE this error. An exception thrown from a `finally` supersedes the one

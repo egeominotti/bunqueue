@@ -23,7 +23,7 @@ import {
 } from './rollbackControl';
 import { recoverExecutionCompensation, recoverExecutions } from './recovery';
 import type { TimerHandle } from './clock';
-import { signalExecution, startExecution } from './executorLifecycle';
+import { signalExecution, startExecution, startSubWorkflowExecution } from './executorLifecycle';
 import { WorkflowExecutionFence } from './executionFence';
 import { ExecutionAbortRegistry, executeWorkflowStepJob } from './executorNodeRunner';
 import {
@@ -152,6 +152,7 @@ export class WorkflowExecutor {
         compensate: async (e, w) => {
           await this.compensate(e, w);
         },
+        scheduleTimeoutCheck: (id, name, i, ms) => this.scheduleTimeoutCheck(id, name, i, ms),
       },
       data
     );
@@ -249,7 +250,8 @@ export class WorkflowExecutor {
       updateFn,
       abortSignal,
       assertActive: this.fence.assertActive,
-      start: (name, input, parentId) => this.start(name, input, parentId),
+      start: (name, input, parentId) =>
+        startSubWorkflowExecution(this.lifecycleDeps, name, input, parentId),
       compensate: async (e, w) => {
         await this.compensate(e, w);
       },

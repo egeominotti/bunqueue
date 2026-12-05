@@ -12,6 +12,9 @@ import {
 } from './runner';
 import {
   isWorkflowExecutionInterrupted,
+  isWorkflowStoreTransientError,
+  runWorkflowEnqueueOp,
+  runWorkflowStoreOp,
   type StoreResult,
   type WorkflowStoreBackend,
 } from './storeBackend';
@@ -185,7 +188,9 @@ async function runSubWorkflow(
       node.name,
       subInput,
       async (name, input) => {
-        const handle = await deps.start(name, input, exec.id);
+        const handle = await runWorkflowStoreOp('subWorkflow.start', () =>
+          deps.start(name, input, exec.id)
+        );
         deps.assertActive();
         // Claim the child before polling it. A restart can then resume the existing
         // child instead of starting another one.
@@ -196,7 +201,7 @@ async function runSubWorkflow(
       },
       (id) => {
         deps.assertActive();
-        return deps.store.get(id);
+        return runWorkflowStoreOp('store.get', () => deps.store.get(id));
       },
       {
         pollIntervalMs: node.pollInterval,
@@ -214,7 +219,7 @@ async function runSubWorkflow(
       childExecutionId: executionId,
     };
   } catch (error) {
-    if (isWorkflowExecutionInterrupted(error)) throw error;
+    if (isWorkflowExecutionInterrupted(error) || isWorkflowStoreTransientError(error)) throw error;
     deps.assertActive();
     await settleFailedChild(deps.updateFn, exec, recordKey, error);
     throw error;
@@ -230,8 +235,10 @@ async function adoptExistingChild(
   deps.assertActive();
   const claimedId = exec.steps[recordKey]?.childExecutionId;
   const child = claimedId
-    ? await deps.store.get(claimedId)
-    : await deps.store.findChild(exec.id, workflowName);
+    ? await runWorkflowStoreOp('store.get', () => deps.store.get(claimedId))
+    : await runWorkflowStoreOp('store.findChild', () =>
+        deps.store.findChild(exec.id, workflowName)
+      );
   deps.assertActive();
   if (!child) return claimedId;
 
@@ -248,12 +255,14 @@ async function adoptExistingChild(
   // gap leaves it running but undelivered; duplicate publication is safe because node
   // admission and persisted outcomes make it idempotent.
   if (child.state === 'running') {
-    await deps.enqueue(child);
+    await runWorkflowEnqueueOp('subWorkflow.enqueue', () => deps.enqueue(child));
     deps.assertActive();
   } else if (child.state === 'compensating' || executionNeedsRollback(child)) {
     // Recovery skips owned children so the parent drives their unwind; resume an
     // interrupted child compensation before polling so the parent does not time out.
-    await deps.recoverChildCompensation(child);
+    await runWorkflowStoreOp('subWorkflow.recoverChildCompensation', () =>
+      deps.recoverChildCompensation(child)
+    );
     deps.assertActive();
   }
   return child.id;
@@ -277,7 +286,9 @@ async function settleFailedChild(
   try {
     await updateFn(exec);
   } catch (writeError) {
-    if (isWorkflowExecutionInterrupted(writeError)) throw writeError;
+    if (isWorkflowExecutionInterrupted(writeError) || isWorkflowStoreTransientError(writeError)) {
+      throw writeError;
+    }
     // The generic failure path persists this in-memory record. Do not replace the
     // child's diagnostic with an incidental write error.
   }

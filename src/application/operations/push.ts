@@ -89,11 +89,14 @@ export async function pushJob(queue: string, input: JobInput, ctx: PushContext):
       };
       return;
     }
+    const sameGroupQueuedReplacement =
+      dedupResult.replacement?.location === 'queue' &&
+      dedupResult.replacement.job.groupId === job.groupId;
     if (
       job.groupId &&
       input.groupMaxSize !== undefined &&
-      !dedupResult.replacement &&
-      shard.getGroupJobsCount(queue, job.groupId) >= input.groupMaxSize
+      shard.getGroupJobsCount(queue, job.groupId) - (sameGroupQueuedReplacement ? 1 : 0) >=
+        input.groupMaxSize
     ) {
       throw new Error(`Group ${job.groupId} has reached its maximum size of ${input.groupMaxSize}`);
     }

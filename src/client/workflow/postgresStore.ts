@@ -3,7 +3,7 @@
  * for `bunqueue/workflow` executions.
  */
 
-import { SQL } from 'bun';
+import type { SQL } from 'bun';
 import { workflowPgNow } from './postgresClock';
 import {
   resolveWorkflowPostgresOptions,
@@ -11,7 +11,7 @@ import {
   type ResolvedWorkflowPostgresOptions,
   type WorkflowPostgresOptions,
 } from './postgresConfig';
-import { PostgresLeaseCoordinator } from './postgresLeases';
+import { WorkflowPgPoolManager } from './postgresConnection';
 import {
   archivedPostgresExecutionCount,
   archivePostgresExecutions,
@@ -41,7 +41,6 @@ import {
   wakeWaitingPostgresExecution,
 } from './postgresQueries';
 import { ensureWorkflowPostgresSchema } from './postgresSchema';
-import { PostgresSignalCoordinator } from './postgresSignals';
 import type {
   ExpiredWaitCandidate,
   NodeClaimOutcome,
@@ -68,52 +67,46 @@ export class PostgresWorkflowStore implements WorkflowStoreBackend {
   readonly isAsync = true;
   readonly config: ResolvedWorkflowPostgresOptions;
 
-  private readonly sql: SQL;
-  private readonly signals: PostgresSignalCoordinator;
-  private readonly leases: PostgresLeaseCoordinator;
+  private readonly pool: WorkflowPgPoolManager;
   private ready = false;
   private initPromise: Promise<void> | null = null;
-  private closed = false;
 
   constructor(options: string | WorkflowPostgresOptions) {
     this.config = resolveWorkflowPostgresOptions(options);
-    this.sql = new SQL(this.config.url, {
-      max: this.config.poolSize,
-      connectionTimeout: 5,
-      idleTimeout: 30,
-      maxLifetime: 3600,
-      connection: {
-        application_name: `bunqueue:${this.config.ownerId}`.slice(0, 63),
-        statement_timeout: this.config.statementTimeoutMs,
-        lock_timeout: this.config.lockTimeoutMs,
-        idle_in_transaction_session_timeout: this.config.idleTransactionTimeoutMs,
-      },
-    });
-    this.signals = new PostgresSignalCoordinator(this.sql, this.config.namespace);
-    this.leases = new PostgresLeaseCoordinator(this.sql, this.config);
+    this.pool = new WorkflowPgPoolManager(this.config);
+  }
+
+  private get sql(): SQL {
+    return this.pool.sql;
+  }
+
+  private set sql(next: SQL) {
+    this.pool.sql = next;
+  }
+
+  private ensureSchema(): Promise<void> {
+    return this.pool.ensureSchema(ensureWorkflowPostgresSchema);
   }
 
   async ensureReady(retryFailover = true): Promise<void> {
-    if (this.closed) throw new Error('PostgresWorkflowStore is closed');
+    if (this.pool.closed) throw new Error('PostgresWorkflowStore is closed');
     if (this.ready) return;
     if (!retryFailover) {
-      await ensureWorkflowPostgresSchema(this.sql);
-      this.ready = true;
+      await this.ensureSchema();
+      if (!this.pool.closed) this.ready = true;
       return;
     }
-    if (!this.initPromise) {
-      this.initPromise = runWorkflowPgFailoverRetry(
-        () => ensureWorkflowPostgresSchema(this.sql),
-        () => this.closed
-      )
-        .then(() => {
-          this.ready = true;
-        })
-        .catch((error) => {
-          this.initPromise = null;
-          throw error;
-        });
-    }
+    this.initPromise ??= runWorkflowPgFailoverRetry(
+      () => this.ensureSchema(),
+      () => this.pool.closed
+    )
+      .then(() => {
+        if (!this.pool.closed) this.ready = true;
+      })
+      .catch((error) => {
+        this.initPromise = null;
+        throw error;
+      });
     await this.initPromise;
   }
 
@@ -121,7 +114,7 @@ export class PostgresWorkflowStore implements WorkflowStoreBackend {
     await this.ensureReady(true);
     return await runWorkflowPgFailoverRetry(
       () => fn(this.sql, this.config.namespace),
-      () => this.closed
+      () => this.pool.closed
     );
   }
 
@@ -172,16 +165,16 @@ export class PostgresWorkflowStore implements WorkflowStoreBackend {
       definitionHash?: string
     ) => boolean
   ): Promise<SignalOutcome> {
-    return this.run(() => this.signals.record(id, event, payload, shouldResume));
+    return this.run(() => this.pool.signals.record(id, event, payload, shouldResume));
   }
   restoreSignalWait(id: string, event: string, nodeIndex: number): Promise<boolean> {
-    return this.run(() => this.signals.restoreWaiting(id, event, nodeIndex));
+    return this.run(() => this.pool.signals.restoreWaiting(id, event, nodeIndex));
   }
   parkForSignal(id: string, event: string, options?: StoreParkOptions): Promise<ParkOutcome> {
-    return this.run(() => this.signals.park(id, event, options));
+    return this.run(() => this.pool.signals.park(id, event, options));
   }
   parkForSleep(id: string, options: StoreSleepParkOptions): Promise<boolean> {
-    return this.run(() => this.signals.parkSleep(id, options));
+    return this.run(() => this.pool.signals.parkSleep(id, options));
   }
   cancelExecution(
     id: string,
@@ -203,7 +196,7 @@ export class PostgresWorkflowStore implements WorkflowStoreBackend {
     nodeIndex: number,
     options?: StoreExpireWaitOptions
   ): Promise<WaitExpiryOutcome> {
-    return this.run(() => this.signals.expireWait(failed, event, nodeIndex, options));
+    return this.run(() => this.pool.signals.expireWait(failed, event, nodeIndex, options));
   }
   list(
     workflowName?: string,
@@ -227,7 +220,7 @@ export class PostgresWorkflowStore implements WorkflowStoreBackend {
       this.config.namespace,
       maxAgeMs,
       states,
-      () => this.closed
+      () => this.pool.closed
     );
   }
   async archive(maxAgeMs: number, states: string[] = DEFAULT_RETENTION_STATES): Promise<number> {
@@ -237,17 +230,17 @@ export class PostgresWorkflowStore implements WorkflowStoreBackend {
       this.config.namespace,
       maxAgeMs,
       states,
-      () => this.closed
+      () => this.pool.closed
     );
   }
   getArchivedCount(): Promise<number> {
     return this.run((sql, ns) => archivedPostgresExecutionCount(sql, ns));
   }
   acquireNodeClaim(executionId: string, nodeIndex: number): Promise<NodeClaimOutcome> {
-    return this.run(() => this.leases.acquireNodeClaim(executionId, nodeIndex));
+    return this.run(() => this.pool.leases.acquireNodeClaim(executionId, nodeIndex));
   }
   acquireCompensationClaim(executionId: string): Promise<StoreCompensationClaim> {
-    return this.run(() => this.leases.acquireCompensationClaim(executionId));
+    return this.run(() => this.pool.leases.acquireCompensationClaim(executionId));
   }
 
   claimExpiredWaits(
@@ -288,9 +281,6 @@ export class PostgresWorkflowStore implements WorkflowStoreBackend {
   }
 
   async close(): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
-    this.leases.stopAll();
-    await this.sql.close({ timeout: 5 });
+    await this.pool.close();
   }
 }

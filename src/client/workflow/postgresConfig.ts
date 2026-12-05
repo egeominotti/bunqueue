@@ -37,6 +37,28 @@ const FAILOVER_BACKOFF_MS = [200, 500, 1000] as const;
 const RETRYABLE_SQL_STATES = new Set(['40001', '40P01', '55P03']);
 const FAILOVER_SQL_STATES = new Set(['08001', '08004', '25006', '57P03']);
 const FAILOVER_ERROR_CODES = new Set(['ERR_POSTGRES_CONNECTION_TIMEOUT']);
+const TRANSIENT_SQL_STATES = new Set([
+  '08000',
+  '08001',
+  '08003',
+  '08004',
+  '08006',
+  '25006',
+  '40001',
+  '40P01',
+  '55P03',
+  '57P01',
+  '57P02',
+  '57P03',
+]);
+const TRANSIENT_ERROR_CODES = new Set([
+  'ERR_POSTGRES_CONNECTION_CLOSED',
+  'ERR_POSTGRES_CONNECTION_TIMEOUT',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'EPIPE',
+]);
 
 function positiveInt(
   value: number | undefined,
@@ -170,6 +192,23 @@ export function isRetryableWorkflowPgFailoverError(error: unknown): boolean {
   if (typeof code === 'string' && FAILOVER_ERROR_CODES.has(code)) return true;
   const state = extractSqlState(error);
   return state !== null && FAILOVER_SQL_STATES.has(state);
+}
+
+/**
+ * True for transient PostgreSQL connection, shutdown, failover, or lock/serialization
+ * errors on internal store operations (not rollback-certain; do not use for tx replay).
+ */
+export function isTransientWorkflowPgError(error: unknown, depth = 0): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const record = error as Record<string, unknown>;
+  if (typeof record.code === 'string' && TRANSIENT_ERROR_CODES.has(record.code)) return true;
+  if (typeof record.errno === 'string' && TRANSIENT_ERROR_CODES.has(record.errno)) return true;
+  const state = extractSqlState(error);
+  if (state !== null && TRANSIENT_SQL_STATES.has(state)) return true;
+  if (depth < 4 && record.cause !== undefined && record.cause !== error) {
+    return isTransientWorkflowPgError(record.cause, depth + 1);
+  }
+  return false;
 }
 
 /** Retry rollback-certain failover/startup errors during live primary promotion. */

@@ -10,7 +10,11 @@ import type {
 import type { WorkflowEmitter } from './emitter';
 import { assertWorkflowActive } from './executionFence';
 import { buildContext, executeStepWithRetry } from './runner';
-import { isWorkflowExecutionInterrupted, type ExecutionUpdateFn } from './storeBackend';
+import {
+  isWorkflowExecutionInterrupted,
+  isWorkflowStoreTransientError,
+  type ExecutionUpdateFn,
+} from './storeBackend';
 import { forEachItemsDecisionKey, resolveDecision } from './workflowDecisions';
 
 export async function executeForEach(
@@ -94,7 +98,8 @@ export async function executeForEach(
       );
       assertActive();
     } catch (error) {
-      if (isWorkflowExecutionInterrupted(error)) throw error;
+      if (isWorkflowExecutionInterrupted(error) || isWorkflowStoreTransientError(error))
+        throw error;
       assertActive();
       thrown = error;
       threw = true;

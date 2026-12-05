@@ -17,7 +17,7 @@ import { PostgresPostCommitMaintenance } from './postCommitMaintenance';
 import { PostgresMaintenanceFlights } from './maintenanceFlights';
 import { resolvePostgresRuntimeConfig } from './runtimeConfig';
 import { PostgresEventCommitGc } from './eventCommitGc';
-import { createPostgresConnection } from './connection';
+import { connectPostgresWithPoolerFallback, createPostgresConnection } from './connection';
 import { PostgresStorageHealthTracker } from './storageHealth';
 import { PostgresMaintenanceSchedule, postgresRetryDelayMs } from './maintenanceSchedule';
 import {
@@ -237,7 +237,7 @@ export class PostgresQueueStoreRuntime {
 
   private async initializeOnce(): Promise<void> {
     try {
-      await this.context.sql.connect();
+      await connectPostgresWithPoolerFallback(this.context);
       await initializePostgresSchema(this.context);
       await warmPostgresCronTable(this.context);
       await registerPostgresBroker(this.context);

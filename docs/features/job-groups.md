@@ -14,7 +14,11 @@
 Job groups partition one queue into independently controlled streams. A producer
 assigns a group with `JobOptions.group: { id }`. `group.priority` orders work
 inside that group, while `group.maxSize` atomically rejects admission when the
-pending group depth is full. Ready ungrouped work is served
+pending group depth is full — including in SQLite/embedded `pushJobBatch` via
+`validateBatchGroupCapacity()` (`src/application/operations/pushGroupCapacity.ts`,
+which pre-simulates customId skips, deduplication replacements, dependency
+admissions, and cross-group replacements before mutating shard state) and via
+`AddBatcher` bypass in `Queue.add()` (`test/repro-autobatch-group-maxsize.test.ts`). Ready ungrouped work is served
 before grouped work; grouped work is then served round-robin across groups and
 by ascending priority within each group, with FIFO ties. Priority `0` is served
 before positive priorities, matching BullMQ Pro. Accepted values range from `0`

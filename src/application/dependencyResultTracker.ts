@@ -47,6 +47,16 @@ export class DependencyResultTracker {
     return (this.consumersByDependency.get(dependencyId)?.size ?? 0) > 0;
   }
 
+  /** True when at least one live consumer outside `excludedConsumerIds` still depends on `dependencyId`. */
+  hasLiveConsumersExcept(dependencyId: JobId, excludedConsumerIds: ReadonlySet<JobId>): boolean {
+    const consumers = this.consumersByDependency.get(dependencyId);
+    if (!consumers || consumers.size === 0) return false;
+    for (const consumerId of consumers) {
+      if (!excludedConsumerIds.has(consumerId)) return true;
+    }
+    return false;
+  }
+
   releaseConsumer(consumerId: JobId): void {
     const dependencies = this.dependenciesByConsumer.get(consumerId);
     if (!dependencies) return;

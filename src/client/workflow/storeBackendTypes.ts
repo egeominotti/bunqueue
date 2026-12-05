@@ -4,6 +4,7 @@
  */
 
 import { isWorkflowExecutionClosed } from './executionFence';
+import { isTransientWorkflowPgError } from './postgresConfig';
 import type { WorkflowStore } from './store';
 import type { StoreCancelOutcome } from './storeControls';
 import type { ParkOptions } from './storeSignals';
@@ -40,6 +41,20 @@ export class WorkflowExecutionCancelledError extends Error {
   }
 }
 
+/** Internal control-flow signal raised when an internal store/lease call hits a transient PG failure. */
+export class WorkflowStoreTransientError extends Error {
+  readonly operation: string;
+  override readonly cause: unknown;
+
+  constructor(operation: string, cause: unknown) {
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    super(`Transient workflow store error during "${operation}": ${detail}`, { cause });
+    this.name = 'WorkflowStoreTransientError';
+    this.operation = operation;
+    this.cause = cause;
+  }
+}
+
 export function isWorkflowLeaseLost(error: unknown): boolean {
   return (
     error instanceof WorkflowLeaseLostError ||
@@ -61,6 +76,63 @@ export function isWorkflowExecutionInterrupted(error: unknown): boolean {
     isWorkflowLeaseLost(error) ||
     isWorkflowExecutionCancelled(error)
   );
+}
+
+export function isWorkflowStoreTransientError(error: unknown): boolean {
+  return (
+    error instanceof WorkflowStoreTransientError ||
+    (error instanceof AggregateError && error.errors.some(isWorkflowStoreTransientError))
+  );
+}
+
+const TRANSIENT_ENQUEUE_ERROR_RE =
+  /^(Internal server error|Storage unavailable|Connection closed|Connection lost|Not connected|Command timeout|Request timeout|Socket closed)/i;
+
+/** True when a workflow step enqueue failure is a transient broker/network outage rather than a permanent error. */
+export function isTransientWorkflowEnqueueError(error: unknown): boolean {
+  if (isTransientWorkflowPgError(error)) return true;
+  if (!(error instanceof Error)) return false;
+  return TRANSIENT_ENQUEUE_ERROR_RE.test(error.message);
+}
+
+/** Execute a workflow step enqueue, classifying recognized transient broker/network failures. */
+export async function runWorkflowEnqueueOp<T>(operation: string, fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (error) {
+    if (
+      !isWorkflowExecutionInterrupted(error) &&
+      !isWorkflowStoreTransientError(error) &&
+      isTransientWorkflowEnqueueError(error)
+    ) {
+      throw new WorkflowStoreTransientError(operation, error);
+    }
+    throw error;
+  }
+}
+
+function rethrowTransientStoreError(operation: string, error: unknown): never {
+  if (
+    !isWorkflowExecutionInterrupted(error) &&
+    !isWorkflowStoreTransientError(error) &&
+    isTransientWorkflowPgError(error)
+  ) {
+    throw new WorkflowStoreTransientError(operation, error);
+  }
+  throw error;
+}
+
+/** Execute one internal store/lease operation, classifying transient PostgreSQL failures. */
+export function runWorkflowStoreOp<T>(operation: string, fn: () => StoreResult<T>): StoreResult<T> {
+  try {
+    const result = fn();
+    if (result instanceof Promise) {
+      return result.catch((error) => rethrowTransientStoreError(operation, error));
+    }
+    return result;
+  } catch (error) {
+    rethrowTransientStoreError(operation, error);
+  }
 }
 
 export interface StoreParkOptions extends ParkOptions {

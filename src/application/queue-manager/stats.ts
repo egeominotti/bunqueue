@@ -70,6 +70,8 @@ export class QueueManagerStats extends QueueManagerJobManagement {
     return statsMgr.getMemoryStats(this.contextFactory.getStatsContext());
   }
 
+  readonly storageBackend: 'sqlite' | 'postgres' = 'sqlite';
+
   getStorageStatus(): { diskFull: boolean; error: string | null; since: number | null } {
     return this.storage?.getDiskFullStatus() ?? { diskFull: false, error: null, since: null };
   }

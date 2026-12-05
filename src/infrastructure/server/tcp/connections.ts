@@ -25,6 +25,7 @@ import {
   wantedEventTypes,
 } from './eventFanout';
 import { EventSubscriberIndex } from './eventSubscriberIndex';
+import { safeTerminateSocket, shedDegradedSockets } from './storageGuard';
 
 /** Owns per-client state, slowloris timers, backpressure, and disconnect cleanup. */
 export class TcpConnectionRegistry {
@@ -96,16 +97,8 @@ export class TcpConnectionRegistry {
         idleTimeoutMs: this.idleTimeoutMs,
       });
       socket.data.writeQueue.clear();
-      this.safeTerminate(socket);
+      safeTerminateSocket(socket);
     }, this.idleTimeoutMs);
-  }
-
-  private safeTerminate(socket: Socket<TcpConnectionData>): void {
-    try {
-      socket.terminate();
-    } catch {
-      // Socket may already be closed.
-    }
   }
 
   dropForWriteOverflow(socket: Socket<TcpConnectionData>): boolean {
@@ -118,11 +111,7 @@ export class TcpConnectionRegistry {
     abortController.abort();
     this.clearStallTimer(socket);
     writeQueue.clear();
-    try {
-      socket.terminate();
-    } catch {
-      // Socket may already be closed.
-    }
+    safeTerminateSocket(socket);
     return true;
   }
 
@@ -139,10 +128,15 @@ export class TcpConnectionRegistry {
     this.connections.delete(clientId);
     this.releaseEventBridgeIfIdle();
     getRateLimiter().removeClient(clientId);
-    try {
-      this.queueManager.unregisterWorkersByClientId(clientId);
-    } catch (error) {
-      tcpLog.error('Failed to unregister workers on TCP close', { clientId, error: String(error) });
+    if (!socket.data.abandonJobsOnClose) {
+      try {
+        this.queueManager.unregisterWorkersByClientId(clientId);
+      } catch (error) {
+        tcpLog.error('Failed to unregister workers on TCP close', {
+          clientId,
+          error: String(error),
+        });
+      }
     }
     this.queueManager.emitDashboardEvent('client:disconnected', {
       clientId,
@@ -150,7 +144,7 @@ export class TcpConnectionRegistry {
     });
     // Server shutdown closes every connection only after the active-job drain: a job
     // still held then is abandoned to the next process's stall recovery, not released.
-    if (this.abandonJobsOnClose) return;
+    if (this.abandonJobsOnClose || socket.data.abandonJobsOnClose) return;
 
     releaseClientJobsWithRetry(this.queueManager, clientId).catch((error: unknown) => {
       const touched = this.queueManager.forceReleaseClientJobs(clientId);
@@ -171,7 +165,7 @@ export class TcpConnectionRegistry {
       if (socket.data.writeQueue.isOverBudget) {
         this.clearStallTimer(socket);
         socket.data.writeQueue.clear();
-        this.safeTerminate(socket);
+        safeTerminateSocket(socket);
       }
     }
   }
@@ -280,6 +274,10 @@ export class TcpConnectionRegistry {
     this.eventUnsubscribe = null;
   }
 
+  shedDegradedConnections(): number {
+    return shedDegradedSockets(this);
+  }
+
   /**
    * Terminate every connection. `abandonJobs` (server shutdown after its drain) leaves
    * the jobs those clients still hold in place instead of releasing them to the queue.
@@ -293,7 +291,7 @@ export class TcpConnectionRegistry {
       this.clearStallTimer(socket);
       socket.data.eventQueue = null;
       socket.data.writeQueue.clear();
-      this.safeTerminate(socket);
+      safeTerminateSocket(socket);
     }
     this.connections.clear();
   }

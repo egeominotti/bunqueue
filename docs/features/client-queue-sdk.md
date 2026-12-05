@@ -86,7 +86,10 @@ External / runtime: Bun only (`import '../require-bun'` guard in `index.ts:23`),
 Add (`queue/runtime/queries.ts`, `queue/operations/add/`):
 
 - `add(name: string, data: T, opts?: JobOptions): Promise<Job<T>>`: routes
-  through `AddBatcher` unless `opts.durable` or batching is disabled.
+  through `AddBatcher` unless batching is disabled or effective options
+  (merged with `defaultJobOptions`) request `durable: true`, `group.maxSize`, or
+  `parent` linking (so per-job admission caps or missing-parent rejections never
+  poison concurrent unrelated adds in the same `PUSHB`).
 - `addBulk(jobs: Array<{ name; data: T; opts? }>): Promise<Job<T>[]>`
 
 Query (`queue/runtime/queries.ts`, `queue/operations/query.ts`): `getJob`,
@@ -434,8 +437,12 @@ zero.
 
 ## Edge Cases & Failure Modes
 
-- **Durable bypass**: `opts.durable` jobs skip the `AddBatcher` in
-  `queue/runtime/queries.ts` and are sent as individual `PUSH` operations.
+- **Per-job admission bypass**: adds whose effective options (merging
+  `defaultJobOptions` and call `opts`) set `durable: true`, `group.maxSize`, or
+  `parent` skip the `AddBatcher` in `queue/runtime/queries.ts` and are sent as
+  individual `PUSH` operations, preventing a single capped group or missing
+  parent from rejecting unrelated concurrent adds in the same batch window
+  (`test/repro-autobatch-group-maxsize.test.ts`).
 - **Batcher overflow**: when `pending.length >= maxPending` (default `10000`), the oldest ~10% are spliced and rejected with `"Add buffer overflow - oldest entries dropped"` (`addBatcher.ts:120-125`). `stop()` rejects all remaining entries with `"AddBatcher stopped"`.
 - **Error propagation**: `add`/`addBulk` throw on `!response.ok`, ensuring the
   batcher rejects queued callers (e.g. auth failure) rather than resolving them
