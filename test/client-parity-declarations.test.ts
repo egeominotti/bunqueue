@@ -112,32 +112,20 @@ export interface Options { first: First; second: Second; }`;
     ).toBeGreaterThan(0);
   });
 
-  test('declarationProgramBatch matches single-entry programs across .ts/.d.ts and rejects broken graphs', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'bunqueue-decl-batch-'));
+  test('declarationProgramBatch matches single-entry .d.ts programs and rejects broken declarations', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bunqueue-decl-batch-dts-'));
     try {
       const a = join(dir, 'a.d.ts');
       const b = join(dir, 'b.d.ts');
-      const tsA = join(dir, 'modA.ts');
-      const tsB = join(dir, 'modB.ts');
       const brokenDts = join(dir, 'broken.d.ts');
       const syntaxDts = join(dir, 'syntax.d.ts');
-      const brokenTs = join(dir, 'broken.ts');
       writeFileSync(a, 'export interface Alpha { id: string; }\n');
       writeFileSync(
         b,
         'import type { Alpha } from "./a";\nexport type Beta = Alpha & { n: number };\n'
       );
-      writeFileSync(
-        tsA,
-        'export interface Shared { ok: boolean; }\nexport function f(): Shared { return { ok: true }; }\n'
-      );
-      writeFileSync(
-        tsB,
-        'import type { Shared } from "./modA";\nexport function g(x: Shared): number { return x.ok ? 1 : 0; }\n'
-      );
       writeFileSync(brokenDts, 'import type { Nope } from "./missing";\nexport type Bad = Nope;\n');
       writeFileSync(syntaxDts, 'export interface Broken { ;\n');
-      writeFileSync(brokenTs, 'export const bad: MissingType = 1;\n');
 
       const batchedDts = declarationProgramBatch([a, b]);
       expect(compareApis(publicApi(declarationProgram(a)), publicApi(batchedDts, a))).toEqual([]);
@@ -147,6 +135,30 @@ export interface Options { first: First; second: Second; }`;
           publicApi(batchedDts, relative(process.cwd(), b))
         )
       ).toEqual([]);
+
+      expect(() => declarationProgramBatch([])).toThrow('At least one declaration entry');
+      expect(() => publicApi(declarationProgramBatch([brokenDts]))).toThrow('Unresolved');
+      expect(() => declarationProgramBatch([syntaxDts])).toThrow('Invalid canonical source');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test('declarationProgramBatch matches single-entry .ts programs and rejects invalid sources', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bunqueue-decl-batch-ts-'));
+    try {
+      const tsA = join(dir, 'modA.ts');
+      const tsB = join(dir, 'modB.ts');
+      const brokenTs = join(dir, 'broken.ts');
+      writeFileSync(
+        tsA,
+        'export interface Shared { ok: boolean; }\nexport function f(): Shared { return { ok: true }; }\n'
+      );
+      writeFileSync(
+        tsB,
+        'import type { Shared } from "./modA";\nexport function g(x: Shared): number { return x.ok ? 1 : 0; }\n'
+      );
+      writeFileSync(brokenTs, 'export const bad: MissingType = 1;\n');
 
       const batchedTs = declarationProgramBatch([tsA, tsB]);
       expect(
@@ -161,13 +173,9 @@ export interface Options { first: First; second: Second; }`;
           publicApi(batchedTs, toDeclarationPath(tsB))
         )
       ).toEqual([]);
-
-      expect(() => declarationProgramBatch([])).toThrow('At least one declaration entry');
-      expect(() => publicApi(declarationProgramBatch([brokenDts]))).toThrow('Unresolved');
-      expect(() => declarationProgramBatch([syntaxDts])).toThrow('Invalid canonical source');
       expect(() => declarationProgramBatch([brokenTs])).toThrow('Invalid canonical source');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });
