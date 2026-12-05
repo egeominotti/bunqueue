@@ -254,7 +254,9 @@ Shared clipboard fallback and WAI-ARIA tablist keyboard handling live in
    (each chip linking to its dedicated SDK guide) with a copyable Claude Code
    `79 primary MCP tools` command (checked by `test/docs-mcp-tool-count.test.ts`),
    and measured BullMQ comparison bars with an interactive `In-Memory` /
-   `Durable (Disk)` toggle backed by `benchmark-vs-bullmq.json`. Below the bento
+   `Durable (Disk)` toggle backed by `benchmark-vs-bullmq.json` (deriving host
+   CPU/OS metadata dynamically via `docs/src/lib/benchFormat.ts` and preserving
+   light-mode bar contrast in `home-v2-bento-bench.css`). Below the bento
    sits `HomeCapabilities`, an 8-card batteries-included primitive grid plus an
    interactive learning/simulator strip (`/simulator/`, `/k8s-simulator/`,
    `/academy/`, `/guide/migration/`).
@@ -398,6 +400,18 @@ uses the unified 2D diagram and reading primitives under
 - `MetricBars.astro`: horizontal comparative benchmark bars derived from
   measured data (used across `/guide/comparison/`, `/guide/benchmarks/`,
   `/guide/bullmq-benchmark/`, and release performance posts).
+- `BenchScorecard.astro`, `BenchIsoDiagram.astro` (`BenchIsoRig.astro`,
+  `BenchIsoCompare.astro`), `BenchIsoChart.astro`, `BenchMetricBars.astro`, and
+  `BenchCompareTable.astro` (sharing `docs/src/lib/benchFormat.ts` and
+  `docs/src/lib/benchMarkdown.ts`): data-driven executive scorecard, 2.5D
+  isometric test-rig / architecture / durability diagrams, 2.5D extruded 3D
+  column charts (`throughput` and per-pair-scaled `precision`), and grouped
+  engineering comparison tables backing `/guide/bullmq-benchmark/` directly from
+  `docs/src/data/benchmark-vs-bullmq.json`. All five components are registered
+  in `docs/src/lib/agent-markdown-jsx.ts` (with `BenchCompareTable` emitting the
+  complete plain-Markdown table verbatim) and `docs/scripts/validate-discovery.ts`
+  so `/llms-full.txt` and `/guide/bullmq-benchmark.md` stay 100% synced with
+  zero raw JSX leaks (verified by `test/docs-llms-full.test.ts`).
 - `K8sIsoDiagram.astro`, `OpsIsoDiagram.astro`, and `DocIsoDiagram.astro`
   (`isoGeometry.ts`, `isoTypes.ts`, `IsoScene*.astro`, `IsoOps*.astro`,
   `docs/src/styles/k8s-iso.css`, and typed per-section specs in

@@ -1,0 +1,242 @@
+---
+import '../../styles/docs-diagrams.css';
+import '../../styles/k8s-iso.css';
+import { isoBox } from './isoGeometry';
+import rawData from '../../data/benchmark-vs-bullmq.json';
+import {
+  compactRate,
+  fmtMs,
+  fmtTimesShort,
+  metricByKey,
+  metricLead,
+  type BenchDataset,
+} from '../../lib/benchFormat';
+
+interface Props {
+  variant: 'throughput' | 'precision';
+  eyebrow: string;
+  title: string;
+  caption: string;
+}
+
+const { variant, eyebrow, title, caption } = Astro.props;
+const data = rawData as unknown as BenchDataset;
+
+const tKeys = [
+  { key: 'add-bulk', label: 'Bulk Add', sub: '100/call', tone: 'pink' as const },
+  { key: 'add-concurrent', label: '64 In-Flight', sub: 'concurrent', tone: 'pink' as const },
+  { key: 'drain-4', label: '4-Worker', sub: 'backlog drain', tone: 'teal' as const },
+  { key: 'drain-8', label: '8-Worker', sub: 'backlog drain', tone: 'teal' as const },
+  { key: 'add-serial', label: 'Serial Add', sub: '1 at a time', tone: 'teal' as const },
+];
+
+const tItems = tKeys.map((item) => {
+  const m = metricByKey(data.memory, item.key);
+  const lead = metricLead(m) ?? { bqLeads: true, factor: 1 };
+  return {
+    ...item,
+    bq: m.bunqueue!.median,
+    bull: m.bullmq!.median,
+    bqText: compactRate(m.bunqueue!.median),
+    bullText: compactRate(m.bullmq!.median),
+    badge: lead.bqLeads ? `${fmtTimesShort(lead.factor)}` : `BullMQ ${fmtTimesShort(lead.factor)}`,
+    bqLeads: lead.bqLeads,
+  };
+});
+const maxT = Math.max(...tItems.flatMap((x) => [x.bq, x.bull]), 1);
+
+const delayMem50 = metricByKey(data.memory, 'delayed-p50');
+const delayMem99 = metricByKey(data.memory, 'delayed-p99');
+const delayDur50 = metricByKey(data.durable, 'delayed-p50');
+const pItems = [
+  { label: 'RAM p50', m: delayMem50 },
+  { label: 'RAM p99', m: delayMem99 },
+  { label: 'Disk p50', m: delayDur50 },
+].map(({ label, m }) => {
+  const lead = metricLead(m) ?? { bqLeads: true, factor: 1 };
+  return {
+    label,
+    bq: m.bunqueue!.median,
+    bull: m.bullmq!.median,
+    pairMax: Math.max(m.bunqueue!.median, m.bullmq!.median, 1),
+    bqText: `${fmtMs(m.bunqueue!.median)}ms`,
+    bullText: `${fmtMs(m.bullmq!.median)}ms`,
+    badge: lead.bqLeads ? `${fmtTimesShort(lead.factor)} tighter` : `BullMQ ${fmtTimesShort(lead.factor)}`,
+    bqLeads: lead.bqLeads,
+  };
+});
+
+const colH = (val: number, maxVal: number, maxPx: number) =>
+  Math.max(12, Math.round((val / maxVal) * maxPx));
+
+const BASE_Y = 248;
+const MAX_H = 144;
+const P_BASE_Y = 236;
+const P_MAX_H = 132;
+---
+
+<figure class="bqd not-content k8s-iso">
+  <div class="k8s-iso-head">
+    <span class="k8s-iso-eyebrow">{eyebrow}</span>
+    <p class="k8s-iso-title">{title}</p>
+  </div>
+
+  <div class="k8s-iso-body">
+    {variant === 'throughput' ? (
+      <svg class="k8s-iso-svg" viewBox="0 0 760 308" role="img" aria-label={title}>
+        <!-- Legend -->
+        <g class="k8s-iso-mono" font-size="8.8" font-weight="680">
+          <rect x="26" y="10" width="10" height="10" rx="2" fill="var(--bqd-tone-pink)" />
+          <text x="42" y="18.5" fill="var(--bqd-ink)">bunqueue {data.versions.bunqueue} (ingest)</text>
+          <rect x="196" y="10" width="10" height="10" rx="2" fill="var(--bqd-tone-emerald)" />
+          <text x="212" y="18.5" fill="var(--bqd-ink)">bunqueue {data.versions.bunqueue} (drain/serial)</text>
+          <rect x="404" y="10" width="10" height="10" rx="2" fill="var(--bqd-tone-indigo)" />
+          <text x="420" y="18.5" fill="var(--bqd-muted)">Best BullMQ {data.versions.bullmq} (Node or Bun)</text>
+        </g>
+
+        <!-- Isometric stage floor & horizontal reference grid -->
+        <polygon points="32,260 728,260 746,234 50,234" class="iso-platform" stroke-width="1" />
+        {[0.25, 0.5, 0.75, 1].map((frac) => {
+          const gy = BASE_Y - Math.round(frac * MAX_H);
+          return (
+            <line
+              x1="44"
+              y1={gy}
+              x2="722"
+              y2={gy}
+              stroke="var(--bqd-line)"
+              stroke-width="0.9"
+              stroke-dasharray="3 5"
+            />
+          );
+        })}
+
+        <!-- 5 paired 3D isometric column clusters -->
+        {tItems.map((item, idx) => {
+          const cx = 104 + idx * 138;
+          const hBq = colH(item.bq, maxT, MAX_H);
+          const hBull = colH(item.bull, maxT, MAX_H);
+          const bqTopY = BASE_Y - hBq;
+          const bullTopY = BASE_Y - hBull;
+          const bqPrism = isoBox(cx - 22, bqTopY, 20, 7, hBq);
+          const bullPrism = isoBox(cx + 22, bullTopY, 20, 7, hBull);
+          const pillY = Math.max(32, Math.min(bqTopY, bullTopY) - 48);
+          const accent = item.tone === 'pink' ? 'var(--bqd-tone-pink)' : 'var(--bqd-tone-emerald)';
+          const pillAccent = item.bqLeads ? accent : 'var(--bqd-tone-indigo)';
+          const pillW = item.bqLeads ? 56 : 76;
+
+          return (
+            <g stroke-width="1.2">
+              <!-- BullMQ 3D column (right) -->
+              <polygon points={bullPrism.top} class="iso-top-indigo" />
+              <polygon points={bullPrism.left} class="iso-left-indigo" />
+              <polygon points={bullPrism.right} class="iso-right-indigo" />
+              <text x={cx + 22} y={bullTopY - 12} text-anchor="middle" fill="var(--bqd-muted)" font-size="8.2" font-weight="680" class="k8s-iso-mono">
+                {item.bullText}
+              </text>
+
+              <!-- bunqueue 3D column (left) -->
+              <polygon points={bqPrism.top} class={`iso-top-${item.tone}`} />
+              <polygon points={bqPrism.left} class={`iso-left-${item.tone}`} />
+              <polygon points={bqPrism.right} class={`iso-right-${item.tone}`} />
+              <text x={cx - 22} y={bqTopY - 12} text-anchor="middle" fill={accent} font-size="8.8" font-weight="750" class="k8s-iso-mono">
+                {item.bqText}
+              </text>
+
+              <!-- Ratio badge floating with clean clearance above value text -->
+              <rect
+                x={cx - pillW / 2}
+                y={pillY}
+                width={pillW}
+                height="18"
+                rx="9"
+                fill="var(--bqd-panel)"
+                stroke={pillAccent}
+                stroke-width="1.1"
+              />
+              <text
+                x={cx}
+                y={pillY + 12.2}
+                text-anchor="middle"
+                fill={pillAccent}
+                font-size="8.6"
+                font-weight="750"
+                class="k8s-iso-mono"
+              >
+                {item.badge}
+              </text>
+
+              <!-- Category label below isometric stage -->
+              <text x={cx} y="280" text-anchor="middle" fill="var(--bqd-ink)" font-size="9.6" font-weight="700">
+                {item.label}
+              </text>
+              <text x={cx} y="294" text-anchor="middle" fill="var(--bqd-muted)" font-size="8.2" class="k8s-iso-mono">
+                {item.sub}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+    ) : (
+      <svg class="k8s-iso-svg" viewBox="0 0 760 296" role="img" aria-label={title}>
+        <!-- Legend -->
+        <g class="k8s-iso-mono" font-size="8.6" font-weight="680">
+          <rect x="26" y="10" width="10" height="10" rx="2" fill="var(--bqd-tone-emerald)" />
+          <text x="42" y="18.5" fill="var(--bqd-ink)">bunqueue {data.versions.bunqueue} (event timer)</text>
+          <rect x="242" y="10" width="10" height="10" rx="2" fill="var(--bqd-tone-indigo)" />
+          <text x="258" y="18.5" fill="var(--bqd-muted)">Best BullMQ {data.versions.bullmq} (periodic poll)</text>
+          <text x="734" y="18.5" text-anchor="end" fill="var(--bqd-muted)" font-size="8.2">scaled per pair · lower is better</text>
+        </g>
+
+        <polygon points="36,248 724,248 742,224 54,224" class="iso-platform" stroke-width="1" />
+        <!-- Subtle vertical lane dividers separating each independently normalized pair -->
+        <line x1="264" y1="42" x2="264" y2="278" stroke="var(--bqd-line)" stroke-width="1" stroke-dasharray="3 5" />
+        <line x1="496" y1="42" x2="496" y2="278" stroke="var(--bqd-line)" stroke-width="1" stroke-dasharray="3 5" />
+
+        {pItems.map((item, idx) => {
+          const cx = 148 + idx * 232;
+          const hBq = colH(item.bq, item.pairMax, P_MAX_H);
+          const hBull = colH(item.bull, item.pairMax, P_MAX_H);
+          const bqTopY = P_BASE_Y - hBq;
+          const bullTopY = P_BASE_Y - hBull;
+          const bqPrism = isoBox(cx - 32, bqTopY, 24, 8, hBq);
+          const bullPrism = isoBox(cx + 32, bullTopY, 24, 8, hBull);
+          const pillY = Math.max(36, Math.min(bqTopY, bullTopY) - 49);
+          const accent = item.bqLeads ? 'var(--bqd-tone-emerald)' : 'var(--bqd-tone-indigo)';
+
+          return (
+            <g stroke-width="1.2">
+              <polygon points={bullPrism.top} class="iso-top-indigo" />
+              <polygon points={bullPrism.left} class="iso-left-indigo" />
+              <polygon points={bullPrism.right} class="iso-right-indigo" />
+              <text x={cx + 32} y={bullTopY - 12} text-anchor="middle" fill="var(--bqd-tone-indigo)" font-size="8.6" font-weight="700" class="k8s-iso-mono">
+                {item.bullText}
+              </text>
+
+              <polygon points={bqPrism.top} class="iso-top-teal" />
+              <polygon points={bqPrism.left} class="iso-left-teal" />
+              <polygon points={bqPrism.right} class="iso-right-teal" />
+              <text x={cx - 32} y={bqTopY - 12} text-anchor="middle" fill="var(--bqd-tone-emerald)" font-size="9" font-weight="750" class="k8s-iso-mono">
+                {item.bqText}
+              </text>
+
+              <rect x={cx - 48} y={pillY} width="96" height="19" rx="9.5" fill="var(--bqd-panel)" stroke={accent} stroke-width="1.1" />
+              <text x={cx} y={pillY + 12.6} text-anchor="middle" fill={accent} font-size="8.5" font-weight="750" class="k8s-iso-mono">
+                {item.badge}
+              </text>
+
+              <text x={cx} y="268" text-anchor="middle" fill="var(--bqd-ink)" font-size="10" font-weight="700">
+                Delayed Lateness · {item.label}
+              </text>
+              <text x={cx} y="283" text-anchor="middle" fill="var(--bqd-muted)" font-size="8.1" class="k8s-iso-mono">
+                shorter column = closer to due time
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+    )}
+  </div>
+
+  <figcaption class="k8s-iso-caption" set:html={caption} />
+</figure>

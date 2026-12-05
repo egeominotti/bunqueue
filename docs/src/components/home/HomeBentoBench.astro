@@ -1,5 +1,8 @@
 ---
 import data from '../../data/benchmark-vs-bullmq.json';
+import { shortCpuName, shortOsName } from '../../lib/benchFormat';
+
+const hostLabel = `${shortCpuName(data.machine.cpu)}, ${shortOsName(data.machine.os)}`;
 
 type Stat = { median: number; min: number; max: number };
 type Metric = {
@@ -120,9 +123,9 @@ const durableRows = buildRows(data.durable as Metric[], [
     </div>
     <h3>Faster than BullMQ in memory. Honest on disk.</h3>
     <p class="hm-tile-sub">
-      Same bare-metal host (AMD Ryzen 9 7950X3D, Debian 13), pinned broker cores, exact-once
-      verification across {data.reps} runs per scenario. Switch modes to see both strengths and
-      single-file SQLite trade-offs.
+      Same dedicated host ({hostLabel}), 1:1 pinned broker cores, exact-once verification across{' '}
+      {data.reps} runs per scenario. Switch modes to see both strengths and single-file SQLite
+      trade-offs.
     </p>
   </div>
 

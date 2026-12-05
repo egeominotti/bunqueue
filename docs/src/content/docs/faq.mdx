@@ -77,7 +77,7 @@ For SQLite, enable built-in S3 snapshots (`S3_BACKUP_ENABLED=1`) or copy a safe 
 
 ### How fast is it?
 
-Native benchmarks measured **186,384 jobs/s median** for on-disk embedded `addBulk`, **158,779 jobs/s** for TCP `PUSHB`, and **60,835 / 27,191 ops/s** for sequential durable embedded/TCP adds. See [Benchmarks](/guide/benchmarks/) and [Benchmark vs BullMQ](/guide/bullmq-benchmark/).
+Native benchmarks measured **186,384 jobs/s median** for on-disk embedded `addBulk`, **158,779 jobs/s** for TCP `PUSHB`, and **60,835 / 27,191 ops/s** for sequential durable embedded/TCP adds. Head-to-head against BullMQ 6.7.12 on Redis 8.10.2 (Ryzen 9 9950X, 5 reps), bunqueue 2.9.26 in memory reaches **250,857 jobs/s** bulk add (**3.87x**), **265,062 jobs/s** 64 in-flight (**2.87x**), **82,910 jobs/s** 4-worker drain (**1.71x**), and **3.56 ms** delayed p50 (**11.95x** closer to due time), while Redis AOF leads sustained single-node disk drains and 1M-job RSS. See [Benchmarks](/guide/benchmarks/) and [Benchmark vs BullMQ](/guide/bullmq-benchmark/).
 
 ### How do I get more throughput?
 

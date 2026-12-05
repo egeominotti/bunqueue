@@ -69,6 +69,7 @@
   height: 10px;
   border-radius: 999px;
   background: var(--hm-surface-2);
+  border: 1px solid var(--hm-line);
   overflow: hidden;
 }
 
@@ -92,6 +93,10 @@
 
 .hm-bar-fill.is-bull {
   background: var(--hm-line-strong);
+}
+
+:root[data-theme='light'] .hm-bar-fill.is-bull {
+  background: #8b95a7;
 }
 
 .hm-bar-val {

@@ -1,0 +1,295 @@
+---
+import '../../styles/docs-diagrams.css';
+import rawData from '../../data/benchmark-vs-bullmq.json';
+import {
+  fmtMs,
+  fmtTimes,
+  metricLead,
+  type BenchDataset,
+  type BenchMetric,
+  type BenchStat,
+} from '../../lib/benchFormat';
+
+interface Props {
+  mode: 'memory' | 'durable';
+  title?: string;
+}
+
+const { mode, title } = Astro.props;
+const data = rawData as unknown as BenchDataset;
+const rows = mode === 'memory' ? data.memory : data.durable;
+
+const num = (v: number) => Math.round(v).toLocaleString('en-US');
+const mainVal = (m: BenchMetric, s: BenchStat | null | undefined) =>
+  !s ? '-' : m.unit === 'ms' ? `${fmtMs(s.median)} ms` : `${num(s.median)}/s`;
+const rangeVal = (m: BenchMetric, s: BenchStat | null | undefined) =>
+  !s ? '' : m.unit === 'ms' ? `${fmtMs(s.min)}-${fmtMs(s.max)} ms` : `${num(s.min)}-${num(s.max)}`;
+
+const groups: { id: string; label: string; keys: string[] }[] = [
+  { id: 'enqueue', label: 'Enqueue Throughput (jobs/s · higher is better)', keys: ['add-serial', 'add-concurrent', 'add-bulk'] },
+  { id: 'drain', label: 'Backlog Drain (jobs/s · higher is better)', keys: ['drain-1', 'drain-4', 'drain-8'] },
+  {
+    id: 'latency',
+    label: 'Open-Loop Pickup Latency (ms · lower is better)',
+    keys: ['latency-1k-p50', 'latency-1k-p99', 'latency-5k-p50', 'latency-5k-p99', 'latency-10k-p50', 'latency-10k-p99'],
+  },
+  { id: 'timers', label: 'Delayed Precision & Retries', keys: ['delayed-p50', 'delayed-p99', 'retry'] },
+];
+
+const grouped = groups.map((g) => ({
+  ...g,
+  items: g.keys
+    .map((key) => rows.find((r) => r.key === key))
+    .filter((r): r is BenchMetric => Boolean(r)),
+}));
+---
+
+<section class="bqd not-content bqt" aria-label={title ?? `${mode} benchmark comparison table`}>
+  <div class="bqt-wrap">
+    <table class="bqt-table">
+      <thead>
+        <tr>
+          <th scope="col">Scenario</th>
+          <th scope="col" class="is-num">bunqueue {data.versions.bunqueue}</th>
+          <th scope="col" class="is-num">BullMQ (Node {data.versions.node.split('.')[0]})</th>
+          <th scope="col" class="is-num">BullMQ (Bun {data.versions.bun})</th>
+          <th scope="col" class="is-num">Advantage vs Best BullMQ</th>
+        </tr>
+      </thead>
+      <tbody>
+        {grouped.map((group) => (
+          <>
+            <tr class="bqt-group-row">
+              <td colspan="5">{group.label}</td>
+            </tr>
+            {group.items.map((m) => {
+              const lead = metricLead(m);
+              const isParity = !lead || lead.factor < 1.08;
+              const pillTone = isParity ? 'neutral' : lead.bqLeads ? 'emerald' : 'indigo';
+              const pillText = !lead
+                ? '-'
+                : isParity
+                  ? `~Parity (${fmtTimes(lead.factor)})`
+                  : lead.bqLeads
+                    ? `bunqueue ${fmtTimes(lead.factor)}`
+                    : `BullMQ ${fmtTimes(lead.factor)}`;
+              const barPct = !lead
+                ? 0
+                : Math.min(100, Math.max(12, Math.round((Math.log2(lead.factor + 0.5) / 4) * 100)));
+              const nodeBest = m.bullmqRuntime === 'Node.js';
+              const bunBest = m.bullmqRuntime === 'Bun';
+
+              return (
+                <tr class={`bqt-row ${lead && lead.bqLeads && !isParity ? 'is-bq-win' : ''}`}>
+                  <td class="bqt-scen" data-label="Scenario">
+                    <div class="bqt-scen-inner">
+                      <span class="bqt-scen-title">{m.title}</span>
+                      {m.longPoll && <span class="bqt-chip">pollTimeout: 5000</span>}
+                    </div>
+                  </td>
+                  <td class="is-num bqt-bq" data-label={`bunqueue ${data.versions.bunqueue}`}>
+                    <strong class="bqt-main">{mainVal(m, m.bunqueue)}</strong>
+                    <span class="bqt-range">{rangeVal(m, m.bunqueue)}</span>
+                  </td>
+                  <td class={`is-num ${nodeBest ? 'is-best-rt' : ''}`} data-label="BullMQ (Node.js)">
+                    <strong class="bqt-main">{mainVal(m, m.bullmqNode)}</strong>
+                    <span class="bqt-range">{rangeVal(m, m.bullmqNode)}{nodeBest ? ' ★' : ''}</span>
+                  </td>
+                  <td class={`is-num ${bunBest ? 'is-best-rt' : ''}`} data-label="BullMQ (Bun)">
+                    <strong class="bqt-main">{mainVal(m, m.bullmqBun)}</strong>
+                    <span class="bqt-range">{rangeVal(m, m.bullmqBun)}{bunBest ? ' ★' : ''}</span>
+                  </td>
+                  <td class="is-num bqt-ratio-cell" data-label="Advantage">
+                    <span class={`bqd-pill bqd-tone-${pillTone}`}>{pillText}</span>
+                    <span class="bqt-microtrack" aria-hidden="true">
+                      <span class={`bqt-microfill bqd-tone-${pillTone}`} style={`width: ${barPct}%`} />
+                    </span>
+                  </td>
+                </tr>
+              );
+            })}
+          </>
+        ))}
+      </tbody>
+    </table>
+  </div>
+  <p class="bqt-foot">
+    Medians of {data.reps} measured runs (min-max range underneath). ★ marks the faster BullMQ runtime used as the comparison baseline.
+  </p>
+</section>
+
+<style>
+  .bqt {
+    container-type: inline-size;
+    container-name: bqt;
+  }
+
+  .bqt-wrap {
+    border: 1px solid var(--bqd-line);
+    border-radius: var(--bqd-radius);
+    background: var(--bqd-panel);
+    overflow-x: auto;
+  }
+
+  .bqt-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.84rem;
+    line-height: 1.35;
+  }
+
+  .bqt-table thead th {
+    padding: 0.72rem 0.85rem;
+    text-align: left;
+    font-family: var(--bqd-mono);
+    font-size: 0.7rem;
+    font-weight: 680;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--bqd-muted);
+    background: var(--bqd-panel-2);
+    border-bottom: 1px solid var(--bqd-line);
+    white-space: nowrap;
+  }
+
+  .bqt-table th.is-num,
+  .bqt-table td.is-num {
+    text-align: right;
+  }
+
+  .bqt-group-row td {
+    padding: 0.45rem 0.85rem;
+    background: color-mix(in srgb, var(--bqd-accent) 6%, var(--bqd-panel-2));
+    border-top: 1px solid var(--bqd-line);
+    border-bottom: 1px solid var(--bqd-line);
+    color: var(--bqd-ink);
+    font-family: var(--bqd-mono);
+    font-size: 0.71rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
+  .bqt-row td {
+    padding: 0.62rem 0.85rem;
+    border-bottom: 1px solid var(--bqd-line);
+    vertical-align: middle;
+  }
+
+  .bqt-row:last-child td {
+    border-bottom: 0;
+  }
+
+  .bqt-row.is-bq-win .bqt-bq .bqt-main {
+    color: var(--bqd-tone-emerald);
+  }
+
+  .bqt-scen-inner { display: flex; flex-direction: column; gap: 0.18rem; }
+  .bqt-scen-title { color: var(--bqd-ink); font-weight: 580; }
+  .bqt-chip {
+    display: inline-block;
+    width: fit-content;
+    font-family: var(--bqd-mono);
+    font-size: 0.66rem;
+    color: var(--bqd-muted);
+    padding: 0.04rem 0.36rem;
+    border: 1px solid var(--bqd-line);
+    border-radius: 4px;
+    background: var(--bqd-panel-2);
+  }
+
+  .bqt-main {
+    display: block;
+    font-family: var(--bqd-mono);
+    font-size: 0.84rem;
+    font-weight: 660;
+    color: var(--bqd-ink);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .bqt-range {
+    display: block;
+    font-family: var(--bqd-mono);
+    font-size: 0.69rem;
+    color: var(--bqd-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .is-best-rt .bqt-range {
+    color: var(--bqd-body);
+  }
+
+  .bqt-ratio-cell {
+    min-width: 9.2rem;
+  }
+
+  .bqt-microtrack {
+    display: block;
+    margin-top: 0.3rem;
+    margin-left: auto;
+    width: 100%;
+    max-width: 7.5rem;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--bqd-panel-2);
+    overflow: hidden;
+  }
+
+  .bqt-microfill {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+    background: var(--bqd-tone);
+  }
+
+  .bqt-foot {
+    margin: 0.55rem 0 0;
+    font-size: 0.77rem;
+    color: var(--bqd-muted);
+  }
+
+  @container bqt (max-width: 44rem) {
+    .bqt-table thead {
+      display: none;
+    }
+
+    .bqt-row {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.45rem 0.7rem;
+      padding: 0.75rem 0.85rem;
+      border-bottom: 1px solid var(--bqd-line);
+    }
+
+    .bqt-row td {
+      padding: 0;
+      border: 0;
+      text-align: left !important;
+    }
+
+    .bqt-row td::before {
+      content: attr(data-label);
+      display: block;
+      font-family: var(--bqd-mono);
+      font-size: 0.65rem;
+      color: var(--bqd-muted);
+      text-transform: uppercase;
+      margin-bottom: 0.1rem;
+    }
+
+    .bqt-scen,
+    .bqt-ratio-cell {
+      grid-column: 1 / -1;
+    }
+
+    .bqt-table .bqt-row td.bqt-scen::before {
+      display: none;
+    }
+
+    .bqt-microtrack {
+      margin-left: 0;
+    }
+  }
+</style>

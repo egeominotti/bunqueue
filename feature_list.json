@@ -42,6 +42,15 @@
       "issue": null
     },
     {
+      "id": "benchmarks-vs-bullmq-refresh-isometric-docs",
+      "name": "Refresh head-to-head vs BullMQ 6.7.12 benchmarks and redesign benchmark docs with 2.5D isometric visuals",
+      "description": "Run a fresh 5-rep (+ warm-up) pinned-CCD benchmark campaign comparing bunqueue 2.9.26 against BullMQ 6.7.12 + ioredis 6.1.1 + Redis 8.10.2 on dedicated AMD Ryzen 9 9950X hardware; harden bench/vs-bullmq (BROKER_CPUS/CLIENT_CPUS overrides, Docker --user non-root cleanup, environment-driven export.ts metadata, MDX page.ts generator); redesign /guide/bullmq-benchmark/ with data-driven 2.5D isometric diagrams/charts and grouped engineering comparison tables; and refresh benchmark citations across homepage, README, guides, llms.txt, internal /docs, and Dockerfile.test.",
+      "dependencies": [],
+      "status": "done",
+      "evidence": "2026-12-05, base 9d1a4cec, gated tree d300df4a6f29dc0ba1fb3e72a53c40958ceea808 (zero src/ or sdk/ changes; state-only post-gate delta verified by gate-delta.sh exit 3). Publication 5-rep campaign bench/vs-bullmq/results/2026-12-05T19-19-42-287Z/ (dedicated AMD Ryzen 9 9950X Proxmox VM 250, 22 vCPUs with -overcommit cpu-pm=on and 1:1 CCD0/CCD1 pinning, 5 free host Zen 5 cores for ZFS/NVMe, bunqueue 2.9.26 vs BullMQ 6.7.12 + ioredis 6.1.1 + Redis 8.10.2, Bun 1.4.5 & Node.js 24.23.0, exact-once verified): in-memory bulk add 250,857 vs 64,887 jobs/s (3.87x), 64 in-flight 265,062 vs 92,213 (2.87x), serial 35,992 vs 29,532 (1.22x), 1/4/8-worker drain 76,245-82,910 vs 45,392-48,585 (1.68x-1.79x), pickup p50 0.66-0.87 ms up to 10K/s (1.11x-1.24x), delayed p50 3.56 vs 42.5 ms (11.95x) & p99 13.1 vs 85.8 ms (6.53x), retries 13,279 vs 7,115 (1.87x); honest trade-offs reported for 5K-10K p99 tails, durable SQLite WAL vs Redis AOF everysec drain (11.5x-13.1x Redis), and 1M-job RSS (578-586 vs 2,392-2,473 MiB). All Pre-Commit Skeptic R1 findings remediated (MiB->GiB accuracy, README rounding/em-dash cleanup, Dockerfile.test.dockerignore allowlist, typed export.ts <= 276 lines, nullable metricLead/footprint guards, fail-closed BenchCompareTable mode test, dynamic HomeHero TCP latency attr). Gates PASS on d300df4a: bun run test:sandbox PASS in 5.11 min (unit 12329/0/481 457,599 expects peak 1.75 GiB anomalies none, tcp 553/0/0, embedded 349/0/0 anomalies none; artifacts/test-sandbox/2026-12-05T21-48-12.742Z/summary.md), bun run typecheck PASS, bun run format:check PASS (2,556 files), bun run check:docs-data PASS, generate-release-posts --check PASS (263 posts), bun run --cwd docs build + validate-discovery PASS (383 pages), docs/harness unit tests 109/0, Chrome headless Visual QA PASS across Dark/Light/390px Mobile, and ./init.sh GREEN.",
+      "issue": null
+    },
+    {
       "id": "blog-v2-9-26-isometric-upgrade",
       "name": "Upgrade v2.9.26 release blog post with 4 animated 2.5D isometric diagrams & Step 7 metadata refresh",
       "description": "Complete post-publication Step 7 (generate-release-posts.ts --refresh for docs/src/data/releaseMeta.json), expose docs-diagrams.css and k8s-iso.css globally via Starlight customCss in docs/astro.config.mjs, and upgrade docs/src/content/docs/blog/bunqueue-v2-9-26.md with 4 animated 2.5D isometric diagrams, Before/After summary table, exact lead phrasing, and live GitHub Release/Compare footer links while keeping 100% traced numbers and 0 em dashes.",
@@ -269,6 +278,15 @@
       "issue": null
     },
     {
+      "id": "go-sdk-postgres-conformance-c01-timeout-flake",
+      "name": "CI Official SDKs / Go 1.26.10 PostgreSQL conformance C01 timeout flake",
+      "description": "Reproduce first against PostgreSQL 19.0 under CI runner load: observed on 2026-12-05 in CI run 47557675034 attempt 1 (Official SDKs / Go 1.26.10, commit 9d1a4cec): after SQLite conformance passed 18/18, the PostgreSQL conformance phase failed C01 ('Hello protocol v3 and separate-job-name match the server: verification call timed out') followed by connection refused on C02-C17. Passed on attempt 2 rerun (ci-watch.sh exit 3). Reproduce the broker readiness / verification call timeout under load before fixing.",
+      "dependencies": [],
+      "status": "not-started",
+      "evidence": "Observed 2026-12-05 in CI run https://github.com/egeominotti/bunqueue/actions/runs/47557675034 attempt 1 (Official SDKs / Go 1.26.10, Backend: PostgreSQL C01 timeout); passed on attempt 2 rerun (ci-watch.sh exit 3).",
+      "issue": null
+    },
+    {
       "id": "harness-audit-hardening",
       "name": "Close the reproduced harness audit gaps and integrate pending guard repairs",
       "description": "Fix false sandbox success, failed cleanup and malformed baseline handling; Machine ownership, cleanup bounds, descendant termination, interrupted keep and missing-log evidence; CI query deadlines and verdict precedence; evaluation deadlines, discovery stop and source/success attribution; align mandatory agent instructions and work-item ownership. Integrate the existing PostgreSQL runner guard and Machine logging repairs. Regression-first, full sandbox and fresh Ubuntu gate, skeptic before commit/push, CI to green. No product behavior, version or publication changes.",
@@ -440,7 +458,7 @@
       "description": "Reproduce first against PostgreSQL 17 under parallel=3 contention: observed on 2026-12-04 in CI run 47422548694 attempt 1 (PostgreSQL 17.x Integration Tests, commit 75738341): test/postgres-core-transaction-retry.test.ts:160 ('retries a rolled-back batch claim exactly once') received outcome.status === 'rejected' (expected 'fulfilled') after throughCommitLock() held the event-commit advisory lock for Bun.sleep(150) while lockTimeoutMs was 100 (2 attempts; jitter past 200ms causes both attempts to hit 55P03 before unlock). Passed on attempt 2 rerun (job 145357540510) and on PostgreSQL 18.6 and 19.0 in attempt 1. Reproduce with a stress loop under load, then synchronize unlock deterministically with the first rollback/retry attempt instead of fixed Bun.sleep(150).",
       "dependencies": [],
       "status": "not-started",
-      "evidence": "Observed 2026-12-04 in CI run https://github.com/egeominotti/bunqueue/actions/runs/47422548694 attempt 1 (PostgreSQL 17.x Integration Tests, test/postgres-core-transaction-retry.test.ts:160); passed on attempt 2 rerun (job 145357540510, ci-watch.sh exit 3, 26/26 non-skipped jobs green, 9 release jobs skipped).",
+      "evidence": "Observed 2026-12-04 in CI run https://github.com/egeominotti/bunqueue/actions/runs/47422548694 attempt 1 (PostgreSQL 17.x Integration Tests, test/postgres-core-transaction-retry.test.ts:160); passed on attempt 2 rerun (job 145357540510, ci-watch.sh exit 3, 26/26 non-skipped jobs green, 9 release jobs skipped). Observed again 2026-12-05 in CI run https://github.com/egeominotti/bunqueue/actions/runs/47557675034 attempt 1 (PostgreSQL 18.6 Integration Tests, retries a rolled-back single completion / terminal failure, 55P03 lock timeout under parallel=4); passed on attempt 2 rerun (ci-watch.sh exit 3).",
       "issue": null
     },
     {

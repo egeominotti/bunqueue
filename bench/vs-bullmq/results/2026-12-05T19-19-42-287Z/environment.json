@@ -1,0 +1,25 @@
+{
+  "date": "2026-12-05T19:19:42.288Z",
+  "cpu": "AMD Ryzen 9 9950X 16-Core Processor",
+  "logicalCpus": 22,
+  "kernel": "Linux 6.8.0-155-generic",
+  "os": "Ubuntu 24.04.5 LTS",
+  "governor": "unknown",
+  "bun": "1.4.5",
+  "node": "v24.23.0",
+  "docker": "Docker version 29.1.3, build 29.1.3-0ubuntu3~24.04.2",
+  "redis": "redis:8.10.2",
+  "packages": {
+    "bullmq": "6.7.12",
+    "bunqueue": "2.9.26",
+    "ioredis": "6.1.1"
+  },
+  "installed": {
+    "bullmq": "6.7.12",
+    "bunqueue": "2.9.26",
+    "ioredis": "6.1.1"
+  },
+  "brokerCpus": "2,3,4,5",
+  "clientCpus": "6-21",
+  "reps": 5
+}

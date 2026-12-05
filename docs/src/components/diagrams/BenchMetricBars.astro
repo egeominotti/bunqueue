@@ -1,0 +1,178 @@
+---
+import MetricBars, { type MetricBarRow } from './MetricBars.astro';
+import rawData from '../../data/benchmark-vs-bullmq.json';
+import {
+  fmtMs,
+  fmtTimes,
+  metricByKey,
+  metricLead,
+  shortCpuName,
+  type BenchDataset,
+  type BenchMetric,
+} from '../../lib/benchFormat';
+
+interface Props {
+  section: 'memory-throughput' | 'memory-pickup' | 'durable-throughput' | 'footprint';
+  eyebrow?: string;
+  title?: string;
+  caption?: string;
+}
+
+const { section, eyebrow, title, caption } = Astro.props;
+const data = rawData as unknown as BenchDataset;
+const cpuShort = shortCpuName(data.machine.cpu);
+
+const num = (v: number) => Math.round(v).toLocaleString('en-US');
+
+function pairRows(
+  m: BenchMetric,
+  label: string,
+  bqTone: MetricBarRow['tone'],
+  bullTone: MetricBarRow['tone'] = 'neutral'
+): MetricBarRow[] {
+  const lead = metricLead(m) ?? { bqLeads: true, factor: 1 };
+  const bq = m.bunqueue!.median;
+  const bull = m.bullmq!.median;
+  const rt = m.bullmqRuntime ?? 'best';
+  const otherRt = rt === 'Bun' ? 'Node.js' : 'Bun';
+  const otherVal = rt === 'Bun' ? m.bullmqNode?.median : m.bullmqBun?.median;
+  const bqSub = lead.bqLeads
+    ? `${fmtTimes(lead.factor)} ${m.higherIsBetter ? 'faster' : 'lower'}`
+    : `${fmtTimes(lead.factor)} behind BullMQ`;
+  const bullSub =
+    otherVal !== undefined
+      ? `${otherRt}: ${m.unit === 'ms' ? `${fmtMs(otherVal)} ms` : `${num(otherVal)} jobs/s`}`
+      : `BullMQ on ${rt}`;
+
+  const bqRow: MetricBarRow = {
+    label: `bunqueue · ${label}`,
+    sub: bqSub,
+    value: bq,
+    display: m.unit === 'ms' ? `${fmtMs(bq)} ms` : `${num(bq)} jobs/s`,
+    highlight: lead.bqLeads,
+    tone: bqTone,
+  };
+  const bullRow: MetricBarRow = {
+    label: `BullMQ (${rt}) · ${label}`,
+    sub: bullSub,
+    value: bull,
+    display: m.unit === 'ms' ? `${fmtMs(bull)} ms` : `${num(bull)} jobs/s`,
+    highlight: !lead.bqLeads && bullTone !== 'neutral',
+    tone: bullTone,
+  };
+  return lead.bqLeads ? [bqRow, bullRow] : [bullRow, bqRow];
+}
+
+let resolvedEyebrow = eyebrow;
+let resolvedTitle = title;
+let resolvedCaption = caption;
+let unit = 'jobs/s (higher is better)';
+let rows: MetricBarRow[] = [];
+
+if (section === 'memory-throughput') {
+  resolvedEyebrow ??= 'in-memory · bunqueue vs best bullmq (node.js or bun)';
+  resolvedTitle ??= 'Throughput in RAM';
+  resolvedCaption ??= `bunqueue ${data.versions.bunqueue} in-memory server vs Redis ${data.versions.redis} without persistence, both 1:1 pinned to 2 physical cores on ${cpuShort}.`;
+  rows = [
+    ...pairRows(metricByKey(data.memory, 'add-bulk'), 'Bulk add (100/call)', 'pink'),
+    ...pairRows(metricByKey(data.memory, 'add-concurrent'), '64 in-flight add', 'pink'),
+    ...pairRows(metricByKey(data.memory, 'drain-4'), '4-worker backlog drain', 'emerald'),
+    ...pairRows(metricByKey(data.memory, 'drain-8'), '8-worker backlog drain', 'emerald'),
+    ...pairRows(metricByKey(data.memory, 'add-serial'), 'Single serial add', 'emerald'),
+    ...pairRows(metricByKey(data.memory, 'retry'), 'Retries (fail 2x -> pass)', 'emerald'),
+  ];
+} else if (section === 'memory-pickup') {
+  resolvedEyebrow ??= 'in-memory · open-loop pickup latency';
+  resolvedTitle ??= 'Pickup latency p50 and p99 from 1,000 to 10,000 jobs/s';
+  resolvedCaption ??=
+    'Measured from scheduled send time; bunqueue uses pollTimeout: 5000 (matching BullMQ long-poll workers). Tighter millisecond scale highlights both sub-ms p50 wins and high-rate p99 tails.';
+  unit = 'ms (lower is better)';
+  rows = [
+    ...pairRows(metricByKey(data.memory, 'latency-1k-p50'), 'Pickup p50 @ 1,000/s', 'emerald'),
+    ...pairRows(metricByKey(data.memory, 'latency-5k-p50'), 'Pickup p50 @ 5,000/s', 'emerald'),
+    ...pairRows(metricByKey(data.memory, 'latency-10k-p50'), 'Pickup p50 @ 10,000/s', 'emerald'),
+    ...pairRows(metricByKey(data.memory, 'latency-10k-p99'), 'Pickup p99 @ 10,000/s', 'amber', 'indigo'),
+  ];
+} else if (section === 'durable-throughput') {
+  resolvedEyebrow ??= 'durable disk · sqlite wal vs redis aof (appendfsync everysec)';
+  resolvedTitle ??= 'On-disk throughput';
+  resolvedCaption ??=
+    'Both engines persist to the exact same NVMe volume. SQLite WAL commits per job; Redis appends sequentially to AOF and fsyncs once per second.';
+  rows = [
+    ...pairRows(metricByKey(data.durable, 'add-concurrent'), '64 in-flight add', 'pink', 'indigo'),
+    ...pairRows(metricByKey(data.durable, 'add-bulk'), 'Bulk add (100/call)', 'pink', 'indigo'),
+    ...pairRows(metricByKey(data.durable, 'drain-4'), '4-worker backlog drain', 'amber', 'indigo'),
+    ...pairRows(metricByKey(data.durable, 'add-serial'), 'Single serial add', 'amber', 'indigo'),
+  ];
+} else {
+  const memBq = data.footprint.memory.bunqueue;
+  const memRd = data.footprint.memory.redis;
+  const durBq = data.footprint.durable.bunqueue;
+  const durRd = data.footprint.durable.redis;
+  resolvedEyebrow ??= 'broker memory · 1,000,000 queued jobs';
+  resolvedTitle ??= 'Resident memory (RSS) with a 1M-job backlog';
+  resolvedCaption ??=
+    'Measured broker RSS (bunqueue process RSS vs Redis used_memory_rss) after adding 1,000,000 jobs.';
+  unit = 'MiB RSS (lower is better)';
+  rows = [
+    ...(memRd
+      ? [
+          {
+            label: `Redis ${data.versions.redis} · In-memory (1M jobs)`,
+            sub: memBq
+              ? `Idle: ${memRd.idleMiB} MiB (${(memBq.backlogMiB / Math.max(memRd.backlogMiB, 1)).toFixed(1)}x smaller than bunqueue)`
+              : `Idle: ${memRd.idleMiB} MiB`,
+            value: memRd.backlogMiB,
+            display: `${num(memRd.backlogMiB)} MiB`,
+            highlight: true,
+            tone: 'indigo' as const,
+          },
+        ]
+      : []),
+    ...(memBq
+      ? [
+          {
+            label: `bunqueue ${data.versions.bunqueue} · In-memory (1M jobs)`,
+            sub: `Idle: ${memBq.idleMiB} MiB (JS heap + secondary indexes)`,
+            value: memBq.backlogMiB,
+            display: `${num(memBq.backlogMiB)} MiB`,
+            tone: 'amber' as const,
+          },
+        ]
+      : []),
+    ...(durRd
+      ? [
+          {
+            label: `Redis ${data.versions.redis} · Durable AOF (1M jobs)`,
+            sub: durBq
+              ? `Idle: ${durRd.idleMiB} MiB (${(durBq.backlogMiB / Math.max(durRd.backlogMiB, 1)).toFixed(1)}x smaller than bunqueue)`
+              : `Idle: ${durRd.idleMiB} MiB`,
+            value: durRd.backlogMiB,
+            display: `${num(durRd.backlogMiB)} MiB`,
+            highlight: true,
+            tone: 'indigo' as const,
+          },
+        ]
+      : []),
+    ...(durBq
+      ? [
+          {
+            label: `bunqueue ${data.versions.bunqueue} · Durable SQLite (1M jobs)`,
+            sub: `Idle: ${durBq.idleMiB} MiB`,
+            value: durBq.backlogMiB,
+            display: `${num(durBq.backlogMiB)} MiB`,
+            tone: 'amber' as const,
+          },
+        ]
+      : []),
+  ];
+}
+---
+
+<MetricBars
+  eyebrow={resolvedEyebrow}
+  title={resolvedTitle ?? 'Benchmark comparison'}
+  caption={resolvedCaption}
+  unit={unit}
+  rows={rows}
+/>

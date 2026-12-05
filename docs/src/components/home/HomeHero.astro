@@ -107,7 +107,7 @@ const delayed = metricOf('delayed-p50');
       </div>
     </div>
 
-    <div class="hm-code-card" data-hero-switcher>
+    <div class="hm-code-card" data-hero-switcher data-tcp-ms={pickup1k.median.toFixed(2)}>
       <div class="hm-code-bar">
         <div class="hm-code-tabs" role="tablist" aria-label="Quick code examples by runtime">
           {HERO_CODE_TABS.map((tab, i) => (
@@ -256,7 +256,7 @@ const delayed = metricOf('delayed-p50');
           if (traceEl) {
             traceEl.textContent = isEmbedded
               ? `ACK job#${jobHex} -> { sent: true } · 0.14 ms (embedded)`
-              : `ACK job#${jobHex} -> { sent: true } · 0.65 ms (TCP)`;
+              : `ACK job#${jobHex} -> { sent: true } · ${root.dataset.tcpMs ?? '0.66'} ms (TCP)`;
           }
           if (runBtn) {
             runBtn.disabled = false;

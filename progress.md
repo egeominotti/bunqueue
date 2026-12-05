@@ -17,6 +17,9 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ### What's Done
 
+- `benchmarks-vs-bullmq-refresh-isometric-docs` (`done`, base `9d1a4cec`, gated tree `d300df4a6f29dc0ba1fb3e72a53c40958ceea808`):
+  Completed fresh 5-rep (+ warm-up) pinned-CCD benchmark campaign (`bench/vs-bullmq/results/2026-12-05T19-19-42-287Z/`, `bunqueue 2.9.26` vs `BullMQ 6.7.12` + `ioredis 6.1.1` + `Redis 8.10.2`, dedicated AMD Ryzen 9 9950X Proxmox VM `250`, exact-once verified), exported `docs/src/data/benchmark-vs-bullmq.json`, redesigned `/guide/bullmq-benchmark/` with 5 data-driven 2.5D isometric SVGs (`BenchIsoRig`, `BenchIsoCompare`, `BenchIsoChart`), `BenchScorecard`, `BenchMetricBars`, and grouped `BenchCompareTable`, wired clean Markdown rendering into `agent-markdown-jsx.ts`/`validate-discovery.ts`/`Dockerfile.test`/`Dockerfile.test.dockerignore`, remediated all Pre-Commit Skeptic R1 findings, and synced citations across homepage (`HomeHero`, `HomeBentoBench`), `README.md`, `/guide/comparison/`, `/guide/benchmarks/`, `/faq/`, `llms.txt`, internal `/docs/features/`, and `changelog.md`. Verified `bun run test:sandbox` PASS (`5.11 min`, `unit 12329/0/481` `457,599` expects, `tcp 553/0`, `embedded 349/0`, `anomalies none`, `artifacts/test-sandbox/2026-12-05T21-48-12.742Z/summary.md`), Visual QA `PASS` (Dark/Light/Mobile `390px`), `docs build` (`383` pages, `validate-discovery` OK), `check:docs-data` OK, and `./init.sh` GREEN.
+
 - `blog-v2-9-26-isometric-upgrade` (`in-progress`, branch `docs-v2-9-26-epic-post`, base `f8678162`):
   Post-publication Step 7 refresh (`generate-release-posts.ts --refresh` updated
   `docs/src/data/releaseMeta.json` for `2.9.26` with `tag`/`release`/`npm`/`docker`),
@@ -798,6 +801,13 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-12-05 — `benchmarks-vs-bullmq-refresh-isometric-docs` & CI stabilization (`9d1a4cec`, gated tree `d300df4a`)
+
+- **CI stabilization (`9d1a4cec`):** Split `declarationProgramBatch` `.d.ts` and `.ts` tests in `test/client-parity-declarations.test.ts` with explicit `30_000 ms` timeouts (`test:sandbox` PASS, Pre-Commit & Pre-Push Skeptic `PASS`); CI run `47557675034` GREEN on attempt 2 (`ci-watch.sh` exit 3; recorded attempt-1 PG 18.6 & Go 1.26.10 PG conformance C01 flakes in `feature_list.json`).
+- **Fresh 5-rep vs-BullMQ benchmark campaign (`bench/vs-bullmq/results/2026-12-05T19-19-42-287Z/`):** Dedicated AMD Ryzen 9 9950X Proxmox VM `250` (`22` vCPUs, `-overcommit cpu-pm=on`, 1:1 CCD0 broker / CCD1 client pinning, `5` free host Zen 5 cores for ZFS/NVMe), `bunqueue 2.9.26` vs `BullMQ 6.7.12` + `ioredis 6.1.1` + `Redis 8.10.2`, `Bun 1.4.5` & `Node.js 24.23.0`: in memory `3.87x` bulk (`250,857/s`), `2.87x` 64 in-flight (`265,062/s`), `1.68x-1.79x` 1/4/8-worker drain (`76,245-82,910/s`), `11.95x` delayed p50 (`3.56 ms` vs `42.5 ms`), `6.53x` delayed p99 (`13.1 ms` vs `85.8 ms`), `1.87x` retries (`13,279/s`), sub-ms p50 pickup up to `10K/s` (`0.66-0.87 ms`); honest trade-offs reported for `5K-10K/s` p99 tails, durable SQLite WAL vs Redis AOF `everysec` drain (`11.5x-13.1x` Redis), and 1M-job RSS (`578-586` vs `2,392-2,473 MiB`).
+- **2.5D isometric benchmark showcase & site-wide refresh:** Added `BenchScorecard`, `BenchIsoDiagram` (`BenchIsoRig`, `BenchIsoCompare`), `BenchIsoChart`, `BenchMetricBars`, `BenchCompareTable`, `benchFormat.ts`, and `benchMarkdown.ts` (all `<= 295` lines, `.not-content`, Dark/Light/Mobile `390px` Chrome Visual QA `PASS`); wired into `agent-markdown-jsx.ts`, `validate-discovery.ts`, `test/docs-llms-full.test.ts`, `Dockerfile.test`, and `Dockerfile.test.dockerignore`; upgraded `bench/vs-bullmq/src/{run,export,page,pageFormat}.ts` (typed `export.ts` `276` lines); refreshed homepage `HomeHero`/`HomeBentoBench` (dynamic host label + dynamic TCP latency attr + light-mode BullMQ bar contrast), `README.md`, `/guide/bullmq-benchmark/`, `/guide/comparison/`, `/guide/benchmarks/`, `/faq/`, `blog/benchmarks-vs-bullmq.mdx` Aside, `llms.txt`, internal `/docs/features/`, and `changelog.md`. Remediated all Pre-Commit Skeptic R1 findings.
+- **Gates:** `bun run test:sandbox` PASS (`d300df4a`, `5.11 min`, `unit 12329/0/481` `457,599` expects, `tcp 553/0`, `embedded 349/0`, `anomalies none`, `artifacts/test-sandbox/2026-12-05T21-48-12.742Z/summary.md`), `docs build` + `validate-discovery` (`383` pages), `check:docs-data` OK, `generate-release-posts --check` OK (`263`), `./init.sh` GREEN.
 
 ### 2026-12-05 — `blog-v2-9-26-isometric-upgrade` & `v2.9.26` publication closure (branch `docs-v2-9-26-epic-post`, base `f8678162`)
 

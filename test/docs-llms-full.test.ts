@@ -214,4 +214,41 @@ describe('toAgentMarkdown', () => {
     expect(md).not.toMatch(/<(?:strong|code|K8sIsoDiagram|OpsIsoDiagram|DocIsoDiagram)\b/);
     expect(md).not.toMatch(/&(?:amp|lt|gt|#123|#125);/);
   });
+
+  test('renders BenchIsoDiagram, BenchIsoChart, BenchScorecard, BenchMetricBars, and BenchCompareTable cleanly', () => {
+    const mdx = [
+      '<BenchScorecard title="Executive benchmark scorecard" />',
+      '',
+      '<BenchIsoChart variant="throughput" eyebrow="3D Chart" title="In-memory throughput pillars" caption="<strong>Up to 4x faster</strong> bulk adds." />',
+      '',
+      '<BenchIsoDiagram variant="rig" eyebrow="Test Rig" title="Pinned CCD silicon isolation" caption="<strong>Zero shared cores:</strong> broker on CCD0, clients on CCD1." />',
+      '',
+      '<BenchMetricBars section="memory-throughput" title="Throughput in RAM" />',
+      '',
+      '<BenchCompareTable mode="memory" title="In-memory results" />',
+    ].join('\n');
+
+    const md = toAgentMarkdown(mdx, { site: 'https://bunqueue.dev' });
+
+    expect(md).toContain(
+      '*[Interactive bench scorecard: Executive benchmark scorecard - open the HTML page to view it.]*'
+    );
+    expect(md).toContain(
+      '*[Interactive bench iso chart: In-memory throughput pillars - Up to 4x faster bulk adds - open the HTML page to view it.]*'
+    );
+    expect(md).toContain(
+      '*[Interactive bench iso diagram: Pinned CCD silicon isolation - Zero shared cores: broker on CCD0, clients on CCD1 - open the HTML page to view it.]*'
+    );
+    expect(md).toContain(
+      '*[Interactive bench metric bars: Throughput in RAM - open the HTML page to view it.]*'
+    );
+    expect(md).toContain('| Scenario | bunqueue | BullMQ on Node.js | BullMQ on Bun |');
+    expect(md).toContain('Add jobs in bulk (100 per call)');
+    expect(md).not.toMatch(
+      /<(?:strong|BenchIsoDiagram|BenchIsoChart|BenchScorecard|BenchMetricBars|BenchCompareTable)\b/
+    );
+    expect(() => toAgentMarkdown('<BenchCompareTable mode="invalid" />')).toThrow(
+      /Unsupported BenchCompareTable mode/
+    );
+  });
 });

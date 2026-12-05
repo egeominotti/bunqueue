@@ -23,7 +23,7 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
   title="Quick decision"
   items={[
     'Pick bunqueue for zero-Redis embedded or SQLite brokers, built-in DLQ/Workflows/MCP, or PostgreSQL 17-19 multi-broker HA (19.0 recommended).',
-    'Pick BullMQ if Redis Cluster is already your standard, you need >5,000 jobs/s durable disk drains today, or you cannot run a Bun broker.',
+    'Pick BullMQ if Redis Cluster is already your standard, you need >3,500 jobs/s single-node durable SQLite drains without PostgreSQL, or you cannot run a Bun broker.',
   ]}
 />
 
@@ -31,20 +31,20 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 ## Measured benchmarks
 
-Same AMD Ryzen 9 7950X3D host, broker pinned to two physical cores: **bunqueue 2.9.20** vs **BullMQ 6.4.2 on Redis 8.10.2**, median of 5 runs with exact-delivery checks ([full benchmark report](/guide/bullmq-benchmark/)).
+Same dedicated AMD Ryzen 9 9950X host (1:1 pinned Zen 5 CCDs), broker pinned to two physical cores: **bunqueue 2.9.26** vs **BullMQ 6.7.12 on Redis 8.10.2**, median of 5 runs with exact-delivery checks ([full benchmark report](/guide/bullmq-benchmark/)).
 
 <MetricBars
   eyebrow="in memory · higher is better"
   title="In-memory throughput (bunqueue vs best BullMQ runtime)"
   unit="jobs/s"
-  caption="bunqueue TCP server (in-memory) vs BullMQ 6.4.2 on Redis 8.10.2 without persistence."
+  caption="bunqueue 2.9.26 TCP server (in-memory) vs BullMQ 6.7.12 on Redis 8.10.2 without persistence."
   rows={[
-    { label: 'Bulk add (100/call)', sub: 'bunqueue', value: 207601, display: '207,601 jobs/s (3.95x)', highlight: true, tone: 'pink' },
-    { label: 'Bulk add (100/call)', sub: 'BullMQ on Bun', value: 52503, display: '52,503 jobs/s' },
-    { label: 'Add (64 in flight)', sub: 'bunqueue', value: 202072, display: '202,072 jobs/s (2.60x)', highlight: true, tone: 'emerald' },
-    { label: 'Add (64 in flight)', sub: 'BullMQ on Bun', value: 77692, display: '77,692 jobs/s' },
-    { label: 'Drain backlog (4 workers)', sub: 'bunqueue', value: 53754, display: '53,754 jobs/s (1.32x)', highlight: true, tone: 'indigo' },
-    { label: 'Drain backlog (4 workers)', sub: 'BullMQ on Node.js', value: 40699, display: '40,699 jobs/s' },
+    { label: 'Add (64 in flight)', sub: 'bunqueue', value: 265062, display: '265,062 jobs/s (2.87x)', highlight: true, tone: 'emerald' },
+    { label: 'Add (64 in flight)', sub: 'BullMQ on Bun', value: 92213, display: '92,213 jobs/s' },
+    { label: 'Bulk add (100/call)', sub: 'bunqueue', value: 250857, display: '250,857 jobs/s (3.87x)', highlight: true, tone: 'pink' },
+    { label: 'Bulk add (100/call)', sub: 'BullMQ on Bun', value: 64887, display: '64,887 jobs/s' },
+    { label: 'Drain backlog (4 workers)', sub: 'bunqueue', value: 82910, display: '82,910 jobs/s (1.71x)', highlight: true, tone: 'indigo' },
+    { label: 'Drain backlog (4 workers)', sub: 'BullMQ on Bun', value: 48585, display: '48,585 jobs/s' },
   ]}
 />
 
@@ -54,16 +54,16 @@ Same AMD Ryzen 9 7950X3D host, broker pinned to two physical cores: **bunqueue 2
   unit="jobs/s"
   caption="bunqueue persists every completed job to SQLite WAL; Redis appends to AOF and syncs once per second."
   rows={[
-    { label: 'Bulk add (100/call)', sub: 'bunqueue (SQLite WAL)', value: 41913, display: '41,913 jobs/s', tone: 'amber' },
-    { label: 'Bulk add (100/call)', sub: 'BullMQ (Redis AOF)', value: 44285, display: '44,285 jobs/s (1.06x)' },
-    { label: 'Drain backlog (4 workers)', sub: 'bunqueue (SQLite WAL)', value: 4491, display: '4,491 jobs/s', tone: 'amber' },
-    { label: 'Drain backlog (4 workers)', sub: 'BullMQ (Redis AOF)', value: 33242, display: '33,242 jobs/s (7.40x)' },
+    { label: 'Bulk add (100/call)', sub: 'bunqueue (SQLite WAL)', value: 44711, display: '44,711 jobs/s', tone: 'amber' },
+    { label: 'Bulk add (100/call)', sub: 'BullMQ (Redis AOF)', value: 57176, display: '57,176 jobs/s (1.28x)' },
+    { label: 'Drain backlog (4 workers)', sub: 'bunqueue (SQLite WAL)', value: 3339, display: '3,339 jobs/s', tone: 'amber' },
+    { label: 'Drain backlog (4 workers)', sub: 'BullMQ (Redis AOF)', value: 38350, display: '38,350 jobs/s (11.5x)' },
   ]}
 />
 
-- **Delayed accuracy & retries (in memory):** bunqueue fires delayed jobs **8.54x closer** to due time (`4.74 ms` vs `40.5 ms` p50 lateness) and retries **1.29x faster** (`7,119` vs `5,536 jobs/s`).
-- **Pickup latency (in memory):** bunqueue holds p50 pickup under `1 ms` up to `10,000 jobs/s` (`0.94 ms` vs `1.14 ms`); BullMQ has lower p99 tail latency at `5,000` and `10,000 jobs/s`.
-- **Memory at 1M queued jobs:** bunqueue uses ~`2.2 GiB` in memory (`2.4 GiB` on SQLite) vs Redis ~`0.6 GiB`.
+- **Delayed accuracy & retries (in memory):** bunqueue fires delayed jobs **11.95x closer** to due time (`3.56 ms` vs `42.5 ms` p50 lateness) and retries **1.87x faster** (`13,279` vs `7,115 jobs/s`).
+- **Pickup latency (in memory):** bunqueue holds p50 pickup under `1 ms` up to `10,000 jobs/s` (`0.66 ms` at 1K, `0.78 ms` at 5K, `0.87 ms` at 10K vs `1.07 ms`); BullMQ keeps lower p99 tail latency at `5,000` and `10,000 jobs/s`.
+- **Memory at 1M queued jobs:** bunqueue uses `2,392 MiB` (~`2.34 GiB`) in memory and `2,473 MiB` (~`2.42 GiB`) on SQLite vs Redis `578-586 MiB` (~`0.56-0.57 GiB`).
 
 ## Feature comparison
 
@@ -89,7 +89,7 @@ Same AMD Ryzen 9 7950X3D host, broker pinned to two physical cores: **bunqueue 2
 Pick BullMQ + Redis over bunqueue when:
 
 - **Redis Cluster is already your HA standard** and costs your team nothing extra to operate.
-- **Durable disk drains above ~5,000 jobs/s** are your main bottleneck (Redis AOF `everysec` drains ~7.4x faster than per-completion SQLite writes).
+- **Durable disk drains above ~3,500 jobs/s on one SQLite file** are your main bottleneck (Redis AOF `everysec` drains ~11.5x faster than per-completion SQLite writes; scale bunqueue horizontally with PostgreSQL 17-19 when you need higher durable throughput).
 - **You rely on Redis primitives** like custom Lua scripts or Redis pub/sub fan-out.
 - **You cannot deploy a Bun broker** in your infrastructure.
 

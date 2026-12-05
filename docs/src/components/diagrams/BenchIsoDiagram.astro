@@ -1,0 +1,32 @@
+---
+import '../../styles/docs-diagrams.css';
+import '../../styles/k8s-iso.css';
+import BenchIsoRig from './BenchIsoRig.astro';
+import BenchIsoCompare from './BenchIsoCompare.astro';
+
+interface Props {
+  variant: 'rig' | 'architecture' | 'durability';
+  eyebrow: string;
+  title: string;
+  caption: string;
+}
+
+const { variant, eyebrow, title, caption } = Astro.props;
+---
+
+<figure class="bqd not-content k8s-iso">
+  <div class="k8s-iso-head">
+    <span class="k8s-iso-eyebrow">{eyebrow}</span>
+    <p class="k8s-iso-title">{title}</p>
+  </div>
+
+  <div class="k8s-iso-body">
+    {variant === 'rig' ? (
+      <BenchIsoRig title={title} />
+    ) : (
+      <BenchIsoCompare variant={variant} title={title} />
+    )}
+  </div>
+
+  <figcaption class="k8s-iso-caption" set:html={caption} />
+</figure>

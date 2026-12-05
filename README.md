@@ -238,6 +238,21 @@ Medians on native Ryzen 9 9950X3D (Bun 1.3.14, repeated fresh processes — [met
 
 *These operations do different work; the internal in-memory push result is not an SQLite or public-API claim.*
 
+### Head-to-Head vs BullMQ 6.7.12 + Redis 8.10.2
+
+Dedicated AMD Ryzen 9 9950X (1:1 pinned Zen 5 CCDs, 5 measured runs + 1 warm-up, exact-once delivery verified; [interactive isometric report & raw data →](https://bunqueue.dev/guide/bullmq-benchmark/)):
+
+| Scenario (In-Memory, 5 reps) | bunqueue 2.9.26 | BullMQ 6.7.12 (best Node/Bun) | Advantage |
+| --- | ---: | ---: | ---: |
+| Bulk add (`100/call`) | **250,857 jobs/s** | 64,887 jobs/s (Bun) | **3.87x faster** |
+| Concurrent add (`64 in flight`) | **265,062 jobs/s** | 92,213 jobs/s (Bun) | **2.87x faster** |
+| Backlog drain (`4 / 8 workers`) | **82,910 / 82,906 jobs/s** | 48,585 / 46,356 jobs/s | **1.71x–1.79x faster** |
+| Pickup latency `p50` (`1K / 10K jobs/s`) | **0.66 / 0.87 ms** | 0.73 / 1.07 ms (Bun) | **1.11x–1.24x lower** |
+| Delayed job lateness (`p50 / p99`) | **3.56 / 13.1 ms** | 42.5 / 85.8 ms | **11.95x / 6.53x tighter** |
+| Retries (`fail 2x -> pass`) | **13,279 jobs/s** | 7,115 jobs/s (Bun) | **1.87x faster** |
+
+*Honest trade-offs:* in durable disk mode (SQLite WAL vs Redis AOF `appendfsync everysec`), Redis AOF drains backlogs 11.5x–13.1x faster (37.0K–38.4K vs 2.9K–3.3K jobs/s) because it syncs sequentially once per second rather than committing SQLite rows; BullMQ leads `p99` pickup tails at 5K–10K/s; and Redis uses less RAM at 1M queued jobs (578–586 MiB vs 2,392–2,473 MiB). Scale bunqueue horizontally on [PostgreSQL 17–19](https://bunqueue.dev/guide/databases/) when you outgrow single-file SQLite.
+
 ---
 
 ## Documentation & Links

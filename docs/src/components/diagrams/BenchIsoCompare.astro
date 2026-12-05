@@ -1,0 +1,263 @@
+---
+import { isoBox, isoCylinderBody } from './isoGeometry';
+import rawData from '../../data/benchmark-vs-bullmq.json';
+import {
+  compactRate,
+  fmtMs,
+  fmtTimes,
+  metricByKey,
+  metricLead,
+  type BenchDataset,
+} from '../../lib/benchFormat';
+
+interface Props {
+  variant: 'architecture' | 'durability';
+  title: string;
+}
+
+const { variant, title } = Astro.props;
+const data = rawData as unknown as BenchDataset;
+
+const bulkMem = metricByKey(data.memory, 'add-bulk');
+const delayMem = metricByKey(data.memory, 'delayed-p50');
+const drain4Dur = metricByKey(data.durable, 'drain-4');
+const bulkDur = metricByKey(data.durable, 'add-bulk');
+
+const bulkLead = metricLead(bulkMem) ?? { bqLeads: true, factor: 1 };
+const delayLead = metricLead(delayMem) ?? { bqLeads: true, factor: 1 };
+const durDrainLead = metricLead(drain4Dur) ?? { bqLeads: false, factor: 1 };
+
+const fpMemBq = data.footprint.memory.bunqueue?.backlogMiB ?? null;
+const fpMemRedis = data.footprint.memory.redis?.backlogMiB ?? null;
+const rssRatio =
+  fpMemBq !== null && fpMemRedis !== null && fpMemRedis > 0
+    ? (fpMemBq / fpMemRedis).toFixed(1)
+    : null;
+const rssBqNote = rssRatio ? `~${rssRatio}x RSS at 1M` : 'higher JS RSS at 1M';
+const rssBullNote =
+  rssRatio && fpMemRedis !== null
+    ? `${rssRatio}x lower 1M-job RAM (${fpMemRedis} MiB C listpack)`
+    : 'Compact C listpack memory layout';
+
+// Architecture side-by-side isometric coordinates (wide rx=48 center prisms so labels sit cleanly inside)
+const bqStep1 = isoBox(74, 102, 42, 13, 18);
+const bqStep2 = isoBox(192, 102, 48, 14, 18);
+const bqCyl = isoCylinderBody(312, 92, 42, 12, 26);
+
+const bullStep1 = isoBox(448, 102, 42, 13, 18);
+const bullStep2 = isoBox(566, 102, 48, 14, 18);
+const bullCyl = isoCylinderBody(686, 92, 42, 12, 26);
+
+// Durability lanes aligned vertically at exact columns 86 / 224 / 366
+const sqIn = isoBox(86, 80, 48, 14, 18);
+const sqWal = isoBox(224, 80, 52, 14, 18);
+const sqDisk = isoCylinderBody(366, 70, 46, 13, 26);
+
+const rdIn = isoBox(86, 214, 48, 14, 18);
+const rdMem = isoBox(224, 214, 52, 14, 18);
+const rdAof = isoCylinderBody(366, 204, 46, 13, 26);
+---
+
+{variant === 'architecture' && (
+  <svg class="k8s-iso-svg" viewBox="0 0 760 300" role="img" aria-label={title}>
+    <!-- LEFT PANEL: bunqueue -->
+    <g stroke-width="1.25">
+      <rect x="14" y="12" width="358" height="276" rx="12" fill="var(--bqd-panel)" stroke="var(--bqd-line)" />
+      <text x="30" y="36" fill="var(--bqd-tone-emerald)" font-size="9.6" font-weight="740" class="k8s-iso-mono">
+        BUNQUEUE {data.versions.bunqueue} · SINGLE PROCESS
+      </text>
+      <text x="30" y="51" fill="var(--bqd-muted)" font-size="8.6">
+        Binary MessagePack + in-process 4-ary heap &amp; timer wheel
+      </text>
+
+      <!-- Arrows -->
+      <path d="M 118 104 L 142 104" class="iso-flow" stroke="var(--bqd-tone-pink)" />
+      <path d="M 242 104 L 268 104" class="iso-flow" stroke="var(--bqd-tone-emerald)" />
+      <circle r="2.6" fill="var(--bqd-tone-pink)">
+        <animateMotion dur="1.3s" repeatCount="indefinite" path="M 118 104 L 142 104" />
+      </circle>
+      <circle r="2.6" fill="var(--bqd-tone-emerald)">
+        <animateMotion dur="1.4s" repeatCount="indefinite" path="M 242 104 L 268 104" />
+      </circle>
+
+      <!-- 3 isometric nodes -->
+      <polygon points={bqStep1.top} class="iso-top-pink" />
+      <polygon points={bqStep1.left} class="iso-left-pink" />
+      <polygon points={bqStep1.right} class="iso-right-pink" />
+      <text x="74" y="105" text-anchor="middle" fill="var(--bqd-ink)" font-size="8.8" font-weight="740">MsgPack</text>
+
+      <polygon points={bqStep2.top} class="iso-top-teal" />
+      <polygon points={bqStep2.left} class="iso-left-teal" />
+      <polygon points={bqStep2.right} class="iso-right-teal" />
+      <text x="192" y="105" text-anchor="middle" fill="var(--bqd-ink)" font-size="8.6" font-weight="740">4-ary Heap</text>
+
+      <path d={bqCyl} class="iso-left-teal" />
+      <ellipse cx="312" cy="92" rx="42" ry="12" class="iso-top-teal" />
+      <text x="312" y="96" text-anchor="middle" fill="var(--bqd-ink)" font-size="8.8" font-weight="740">RAM / WAL</text>
+
+      <!-- Engineering trade-off box -->
+      <rect x="28" y="156" width="330" height="116" rx="9" fill="var(--bqd-panel-2)" stroke="var(--bqd-line)" />
+      <text x="42" y="177" fill="var(--bqd-tone-emerald)" font-size="8.9" font-weight="720" class="k8s-iso-mono">
+        + {fmtTimes(bulkLead.factor)} faster bulk add (no Lua eval loop)
+      </text>
+      <text x="42" y="198" fill="var(--bqd-tone-emerald)" font-size="8.9" font-weight="720" class="k8s-iso-mono">
+        + {fmtTimes(delayLead.factor)} tighter delays ({fmtMs(delayMem.bunqueue!.median)} ms event wakeup)
+      </text>
+      <text x="42" y="219" fill="var(--bqd-tone-emerald)" font-size="8.9" font-weight="720" class="k8s-iso-mono">
+        + Zero Redis ops: 1 binary, built-in DLQ &amp; Cron
+      </text>
+      <line x1="42" y1="232" x2="346" y2="232" stroke="var(--bqd-line)" stroke-width="1" />
+      <text x="42" y="250" fill="var(--bqd-tone-amber)" font-size="8.6" font-weight="680" class="k8s-iso-mono">
+        - Trade-off: JS heap ({rssBqNote}) &amp; WAL drain cap
+      </text>
+    </g>
+
+    <!-- RIGHT PANEL: BullMQ + Redis -->
+    <g stroke-width="1.25">
+      <rect x="388" y="12" width="358" height="276" rx="12" fill="var(--bqd-panel)" stroke="var(--bqd-line)" />
+      <text x="404" y="36" fill="var(--bqd-tone-indigo)" font-size="9.6" font-weight="740" class="k8s-iso-mono">
+        BULLMQ {data.versions.bullmq} + REDIS {data.versions.redis}
+      </text>
+      <text x="404" y="51" fill="var(--bqd-muted)" font-size="8.6">
+        ioredis RESP + multi-key Lua scripts + C memory engine
+      </text>
+
+      <!-- Arrows -->
+      <path d="M 492 104 L 516 104" class="iso-flow" stroke="var(--bqd-tone-indigo)" />
+      <path d="M 616 104 L 642 104" class="iso-flow" stroke="var(--bqd-tone-indigo)" />
+      <circle r="2.6" fill="var(--bqd-tone-indigo)">
+        <animateMotion dur="1.3s" repeatCount="indefinite" path="M 492 104 L 516 104" />
+      </circle>
+      <circle r="2.6" fill="var(--bqd-tone-indigo)">
+        <animateMotion dur="1.4s" repeatCount="indefinite" path="M 616 104 L 642 104" />
+      </circle>
+
+      <!-- 3 isometric nodes -->
+      <polygon points={bullStep1.top} class="iso-top-neutral" />
+      <polygon points={bullStep1.left} class="iso-left-neutral" />
+      <polygon points={bullStep1.right} class="iso-right-neutral" />
+      <text x="448" y="105" text-anchor="middle" fill="var(--bqd-ink)" font-size="8.8" font-weight="740">RESP TCP</text>
+
+      <polygon points={bullStep2.top} class="iso-top-indigo" />
+      <polygon points={bullStep2.left} class="iso-left-indigo" />
+      <polygon points={bullStep2.right} class="iso-right-indigo" />
+      <text x="566" y="105" text-anchor="middle" fill="var(--bqd-ink)" font-size="8.6" font-weight="740">Lua Scripts</text>
+
+      <path d={bullCyl} class="iso-left-indigo" />
+      <ellipse cx="686" cy="92" rx="42" ry="12" class="iso-top-indigo" />
+      <text x="686" y="96" text-anchor="middle" fill="var(--bqd-ink)" font-size="8.8" font-weight="740">C + AOF</text>
+
+      <!-- Engineering trade-off box -->
+      <rect x="402" y="156" width="330" height="116" rx="9" fill="var(--bqd-panel-2)" stroke="var(--bqd-line)" />
+      <text x="416" y="177" fill="var(--bqd-tone-indigo)" font-size="8.9" font-weight="720" class="k8s-iso-mono">
+        + {fmtTimes(durDrainLead.factor)} faster durable drain (AOF everysec)
+      </text>
+      <text x="416" y="198" fill="var(--bqd-tone-indigo)" font-size="8.9" font-weight="720" class="k8s-iso-mono">
+        + {rssBullNote}
+      </text>
+      <text x="416" y="219" fill="var(--bqd-tone-indigo)" font-size="8.9" font-weight="720" class="k8s-iso-mono">
+        + Tight tail p99 under 5K-10K/s offered load
+      </text>
+      <line x1="416" y1="232" x2="720" y2="232" stroke="var(--bqd-line)" stroke-width="1" />
+      <text x="416" y="250" fill="var(--bqd-tone-amber)" font-size="8.6" font-weight="680" class="k8s-iso-mono">
+        - Trade-off: Lua bulk cost &amp; ~{fmtMs(delayMem.bullmq!.median)}ms delay jitter
+      </text>
+    </g>
+  </svg>
+)}
+
+{variant === 'durability' && (
+  <svg class="k8s-iso-svg" viewBox="0 0 760 286" role="img" aria-label={title}>
+    <!-- TOP LANE: SQLite WAL -->
+    <g stroke-width="1.25">
+      <rect x="14" y="12" width="732" height="122" rx="12" fill="var(--bqd-panel)" stroke="var(--bqd-line)" />
+      <text x="30" y="34" fill="var(--bqd-tone-amber)" font-size="9.4" font-weight="740" class="k8s-iso-mono">
+        BUNQUEUE · SQLITE WAL (SYNCHRONOUS = NORMAL)
+      </text>
+
+      <path d="M 136 82 L 170 82" class="iso-flow" stroke="var(--bqd-tone-amber)" />
+      <path d="M 278 82 L 318 82" class="iso-flow" stroke="var(--bqd-tone-emerald)" />
+      <circle r="2.8" fill="var(--bqd-tone-amber)">
+        <animateMotion dur="1.4s" repeatCount="indefinite" path="M 136 82 L 170 82" />
+      </circle>
+      <circle r="2.8" fill="var(--bqd-tone-emerald)">
+        <animateMotion dur="1.5s" repeatCount="indefinite" path="M 278 82 L 318 82" />
+      </circle>
+
+      <polygon points={sqIn.top} class="iso-top-pink" />
+      <polygon points={sqIn.left} class="iso-left-pink" />
+      <polygon points={sqIn.right} class="iso-right-pink" />
+      <text x="86" y="83" text-anchor="middle" fill="var(--bqd-ink)" font-size="8.6" font-weight="740">PUSH / ACK</text>
+
+      <polygon points={sqWal.top} class="iso-top-amber" />
+      <polygon points={sqWal.left} class="iso-left-amber" />
+      <polygon points={sqWal.right} class="iso-right-amber" />
+      <text x="224" y="83" text-anchor="middle" fill="var(--bqd-ink)" font-size="9" font-weight="740">Row Commit</text>
+
+      <path d={sqDisk} class="iso-left-teal" />
+      <ellipse cx="366" cy="70" rx="46" ry="13" class="iso-top-teal" />
+      <text x="366" y="74" text-anchor="middle" fill="var(--bqd-ink)" font-size="9" font-weight="740">SQLite WAL</text>
+
+      <!-- Engineering facts box -->
+      <rect x="438" y="28" width="292" height="90" rx="9" fill="var(--bqd-panel-2)" stroke="var(--bqd-line)" />
+      <text x="452" y="49" fill="var(--bqd-ink)" font-size="9.8" font-weight="720">
+        Per-completion ACID transaction
+      </text>
+      <text x="452" y="69" fill="var(--bqd-body)" font-size="8.9">
+        Bulk ingest stays competitive ({compactRate(bulkDur.bunqueue!.median)}/s),
+      </text>
+      <text x="452" y="85" fill="var(--bqd-body)" font-size="8.9">
+        while per-job ACK commits cap drain at {compactRate(drain4Dur.bunqueue!.median)}/s.
+      </text>
+      <text x="452" y="105" fill="var(--bqd-tone-emerald)" font-size="8.7" font-weight="700" class="k8s-iso-mono">
+        SINGLE FILE · NO REDIS DAEMON · ZERO-CONFIG BACKUP
+      </text>
+    </g>
+
+    <!-- BOTTOM LANE: Redis AOF everysec (exact same column X coordinates: 86 / 224 / 366) -->
+    <g stroke-width="1.25">
+      <rect x="14" y="150" width="732" height="122" rx="12" fill="var(--bqd-panel)" stroke="var(--bqd-line)" />
+      <text x="30" y="172" fill="var(--bqd-tone-indigo)" font-size="9.4" font-weight="740" class="k8s-iso-mono">
+        BULLMQ + REDIS · AOF (APPENDFSYNC EVERYSEC)
+      </text>
+
+      <path d="M 136 216 L 170 216" class="iso-flow" stroke="var(--bqd-tone-indigo)" />
+      <path d="M 278 216 L 318 216" class="iso-flow" stroke="var(--bqd-tone-indigo)" />
+      <circle r="2.8" fill="var(--bqd-tone-indigo)">
+        <animateMotion dur="1.4s" repeatCount="indefinite" path="M 136 216 L 170 216" />
+      </circle>
+      <circle r="2.8" fill="var(--bqd-tone-indigo)">
+        <animateMotion dur="1.5s" repeatCount="indefinite" path="M 278 216 L 318 216" />
+      </circle>
+
+      <polygon points={rdIn.top} class="iso-top-neutral" />
+      <polygon points={rdIn.left} class="iso-left-neutral" />
+      <polygon points={rdIn.right} class="iso-right-neutral" />
+      <text x="86" y="217" text-anchor="middle" fill="var(--bqd-ink)" font-size="8.6" font-weight="740">PUSH / ACK</text>
+
+      <polygon points={rdMem.top} class="iso-top-indigo" />
+      <polygon points={rdMem.left} class="iso-left-indigo" />
+      <polygon points={rdMem.right} class="iso-right-indigo" />
+      <text x="224" y="217" text-anchor="middle" fill="var(--bqd-ink)" font-size="9" font-weight="740">In-RAM Dict</text>
+
+      <path d={rdAof} class="iso-left-indigo" />
+      <ellipse cx="366" cy="204" rx="46" ry="13" class="iso-top-indigo" />
+      <text x="366" y="208" text-anchor="middle" fill="var(--bqd-ink)" font-size="9" font-weight="740">AOF (1s)</text>
+
+      <!-- Engineering facts box -->
+      <rect x="438" y="166" width="292" height="90" rx="9" fill="var(--bqd-panel-2)" stroke="var(--bqd-line)" />
+      <text x="452" y="187" fill="var(--bqd-ink)" font-size="9.8" font-weight="720">
+        Sequential log append + 1s background fsync
+      </text>
+      <text x="452" y="207" fill="var(--bqd-body)" font-size="8.9">
+        Avoids per-job disk sync, sustaining {compactRate(drain4Dur.bullmq!.median)}/s drain
+      </text>
+      <text x="452" y="223" fill="var(--bqd-body)" font-size="8.9">
+        ({fmtTimes(durDrainLead.factor)} faster) with up to 1s data-loss window on power cut.
+      </text>
+      <text x="452" y="243" fill="var(--bqd-tone-indigo)" font-size="8.7" font-weight="700" class="k8s-iso-mono">
+        BEST FOR HIGH-RATE SINGLE-NODE DISK DRAINS
+      </text>
+    </g>
+  </svg>
+)}

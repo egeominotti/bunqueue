@@ -161,7 +161,7 @@ RATE_LIMIT_MAX_REQUESTS=1000000 bun run bench:workflow:scale
 </details>
 
 <Aside type="note" title="Related benchmark reports">
-  - [Benchmark vs BullMQ (Redis 8.10.2 & BullMQ 6.4.2)](/guide/bullmq-benchmark/): head-to-head in-memory and durable disk comparison
+  - [Benchmark vs BullMQ 6.7.12 & Redis 8.10.2](/guide/bullmq-benchmark/): head-to-head 2026-12-05 AMD Ryzen 9 9950X comparison (3.87x bulk, 2.87x concurrent, 1.79x drain, 11.95x delayed precision in RAM; honest SQLite WAL vs Redis AOF trade-offs) with 2.5D isometric diagrams
   - [SDK Performance](/guide/sdk-benchmarks/): all four language SDKs against one broker
   - [v2.9.4 Release Performance](/guide/version-performance-2-9-4/): 11-release lifecycle comparison
 </Aside>

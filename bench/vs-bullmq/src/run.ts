@@ -26,8 +26,8 @@ import { median } from './stats.ts';
 const ROOT = new URL('..', import.meta.url).pathname;
 const QUICK = process.argv.includes('--quick');
 const REPS = QUICK ? 1 : 5;
-const BROKER_CPUS = '2,3,18,19';
-const CLIENT_CPUS = '8-15,24-31';
+const BROKER_CPUS = process.env.BROKER_CPUS || '2,3,18,19';
+const CLIENT_CPUS = process.env.CLIENT_CPUS || '8-15,24-31';
 const REDIS_PORT = 6400;
 const BUNQUEUE_PORT = 6789;
 const DATA = '/var/tmp/bqbench';
@@ -50,14 +50,14 @@ interface Config {
 const CONFIGS: Config[] = [
   {
     id: 'bunqueue',
-    label: 'bunqueue 2.9.20 (defaults)',
+    label: 'bunqueue 2.9.26 (defaults)',
     system: 'bunqueue',
     runtime: 'bun',
     enqueue: true,
   },
   {
     id: 'bunqueue-longpoll',
-    label: 'bunqueue 2.9.20 (pollTimeout: 5000)',
+    label: 'bunqueue 2.9.26 (pollTimeout: 5000)',
     system: 'bunqueue',
     runtime: 'bun',
     workerOptions: { pollTimeout: 5000 },
@@ -65,14 +65,14 @@ const CONFIGS: Config[] = [
   },
   {
     id: 'bullmq-node',
-    label: 'BullMQ 6.4.2 on Node.js',
+    label: 'BullMQ 6.7.12 on Node.js',
     system: 'bullmq',
     runtime: 'node',
     enqueue: true,
   },
   {
     id: 'bullmq-bun',
-    label: 'BullMQ 6.4.2 on Bun',
+    label: 'BullMQ 6.7.12 on Bun',
     system: 'bullmq',
     runtime: 'bun',
     enqueue: true,
@@ -179,6 +179,9 @@ async function startBroker(system: 'bunqueue' | 'bullmq', mode: Mode) {
       'host',
       '--cpuset-cpus',
       BROKER_CPUS,
+      ...(typeof process.getuid === 'function' && typeof process.getgid === 'function'
+        ? ['--user', `${process.getuid()}:${process.getgid()}`]
+        : []),
       '-v',
       `${DATA}/redis:/data`,
       REDIS_IMAGE,

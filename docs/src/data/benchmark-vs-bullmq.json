@@ -1,20 +1,20 @@
 {
-  "date": "2026-10-25T16:46:50.682Z",
+  "date": "2026-12-05T19:19:42.288Z",
   "machine": {
-    "cpu": "AMD Ryzen 9 7950X3D, 16 cores / 32 threads, up to 5.76 GHz, 128 MiB L3 (two CCDs)",
-    "memory": "124 GiB",
-    "disk": "3x Samsung PM9A3 NVMe (MZQL21T9HCJR) in RAID 5, ext4",
-    "os": "Debian GNU/Linux 13 (trixie), Linux 6.12.48+deb13-amd64, bare metal, CPU governor performance",
-    "pinning": "broker on CPUs 2,3,18,19 (two physical cores), clients on 8-15,24-31 (the other CCD)",
-    "shared": "a shared server: other services ran during the run, so each cell reports the median of five runs with its range"
+    "cpu": "AMD Ryzen 9 9950X, 16 cores / 32 threads (two Zen 5 CCDs, up to 5.76 GHz, 64 MiB L3)",
+    "memory": "32 GiB dedicated VM RAM (60 GiB host)",
+    "disk": "Samsung SSD 9100 PRO 1 TB NVMe (Proxmox ZFS zvol, ext4 guest, dedicated host I/O cores)",
+    "os": "Ubuntu 24.04.5 LTS, Linux 6.8.0-155-generic, dedicated Proxmox KVM VM (cpu-pm=on, 1:1 vCPU pinning), host governor performance",
+    "pinning": "broker on guest CPUs 2,3,4,5 -> physical CCD0 cores 2,3 (threads 2,3,18,19); clients on guest CPUs 6-21 -> physical CCD1 (threads 8-15,24-31); 5 host Zen 5 cores reserved for ZFS/NVMe I/O",
+    "shared": "dedicated benchmark VM with zero competing workloads; each cell reports the median of five measured runs after one warm-up with its full min-max range"
   },
   "versions": {
-    "bunqueue": "2.9.20",
-    "bullmq": "6.4.2",
-    "ioredis": "6.0.0",
+    "bunqueue": "2.9.26",
+    "bullmq": "6.7.12",
+    "ioredis": "6.1.1",
     "redis": "8.10.2",
-    "bun": "1.4.4",
-    "node": "24.22.1"
+    "bun": "1.4.5",
+    "node": "24.23.0"
   },
   "reps": 5,
   "memory": [
@@ -23,348 +23,354 @@
       "title": "Add jobs one at a time",
       "unit": "jobs/s",
       "higherIsBetter": true,
+      "longPoll": false,
       "scenario": "enqueue-serial",
       "bunqueue": {
-        "median": 28890,
-        "min": 27036,
-        "max": 29538,
+        "median": 35992,
+        "min": 35058,
+        "max": 36625,
         "runs": [
-          29008,
-          27036,
-          28834,
-          28890,
-          29538
+          36625,
+          35399,
+          35992,
+          36503,
+          35058
         ]
       },
       "bunqueueConfig": "defaults",
       "bullmq": {
-        "median": 22730,
-        "min": 22366,
-        "max": 23231,
+        "median": 29532,
+        "min": 29292,
+        "max": 29678,
         "runs": [
-          23151,
-          23231,
-          22730,
-          22366,
-          22386
+          29292,
+          29361,
+          29532,
+          29678,
+          29605
         ]
       },
       "bullmqRuntime": "Bun",
       "bullmqNode": {
-        "median": 19450,
-        "min": 18927,
-        "max": 19534,
+        "median": 26299,
+        "min": 25619,
+        "max": 26721,
         "runs": [
-          19424,
-          19533,
-          19450,
-          19534,
-          18927
+          26721,
+          25619,
+          26587,
+          26299,
+          25853
         ]
       },
       "bullmqBun": {
-        "median": 22730,
-        "min": 22366,
-        "max": 23231,
+        "median": 29532,
+        "min": 29292,
+        "max": 29678,
         "runs": [
-          23151,
-          23231,
-          22730,
-          22366,
-          22386
+          29292,
+          29361,
+          29532,
+          29678,
+          29605
         ]
       },
-      "ratio": 1.27
+      "ratio": 1.22
     },
     {
       "key": "add-concurrent",
       "title": "Add jobs, 64 in flight",
       "unit": "jobs/s",
       "higherIsBetter": true,
+      "longPoll": false,
       "scenario": "enqueue-concurrent",
       "bunqueue": {
-        "median": 202072,
-        "min": 198734,
-        "max": 219865,
+        "median": 265062,
+        "min": 250489,
+        "max": 279085,
         "runs": [
-          219865,
-          198734,
-          202072,
-          204543,
-          198901
+          279085,
+          259006,
+          268923,
+          265062,
+          250489
         ]
       },
       "bunqueueConfig": "defaults",
       "bullmq": {
-        "median": 77692,
-        "min": 75974,
-        "max": 79439,
+        "median": 92213,
+        "min": 91568,
+        "max": 92430,
         "runs": [
-          78366,
-          76896,
-          79439,
-          75974,
-          77692
+          92295,
+          92213,
+          92430,
+          91568,
+          91655
         ]
       },
       "bullmqRuntime": "Bun",
       "bullmqNode": {
-        "median": 68094,
-        "min": 67780,
-        "max": 70096,
+        "median": 91211,
+        "min": 90879,
+        "max": 91596,
         "runs": [
-          69165,
-          68094,
-          67780,
-          70096,
-          67877
+          91596,
+          90879,
+          90903,
+          91211,
+          91316
         ]
       },
       "bullmqBun": {
-        "median": 77692,
-        "min": 75974,
-        "max": 79439,
+        "median": 92213,
+        "min": 91568,
+        "max": 92430,
         "runs": [
-          78366,
-          76896,
-          79439,
-          75974,
-          77692
+          92295,
+          92213,
+          92430,
+          91568,
+          91655
         ]
       },
-      "ratio": 2.6
+      "ratio": 2.87
     },
     {
       "key": "add-bulk",
       "title": "Add jobs in bulk (100 per call)",
       "unit": "jobs/s",
       "higherIsBetter": true,
+      "longPoll": false,
       "scenario": "enqueue-bulk",
       "bunqueue": {
-        "median": 207601,
-        "min": 186591,
-        "max": 217414,
+        "median": 250857,
+        "min": 225164,
+        "max": 259545,
         "runs": [
-          214460,
-          204417,
-          217414,
-          186591,
-          207601
+          242148,
+          259545,
+          257545,
+          225164,
+          250857
         ]
       },
       "bunqueueConfig": "defaults",
       "bullmq": {
-        "median": 52503,
-        "min": 51567,
-        "max": 53303,
+        "median": 64887,
+        "min": 64677,
+        "max": 65131,
         "runs": [
-          52503,
-          52504,
-          53303,
-          52305,
-          51567
+          64677,
+          64862,
+          64887,
+          65131,
+          65018
         ]
       },
       "bullmqRuntime": "Bun",
       "bullmqNode": {
-        "median": 47831,
-        "min": 47232,
-        "max": 48015,
+        "median": 59857,
+        "min": 59453,
+        "max": 60275,
         "runs": [
-          47848,
-          47770,
-          48015,
-          47831,
-          47232
+          60275,
+          60051,
+          59453,
+          59617,
+          59857
         ]
       },
       "bullmqBun": {
-        "median": 52503,
-        "min": 51567,
-        "max": 53303,
+        "median": 64887,
+        "min": 64677,
+        "max": 65131,
         "runs": [
-          52503,
-          52504,
-          53303,
-          52305,
-          51567
+          64677,
+          64862,
+          64887,
+          65131,
+          65018
         ]
       },
-      "ratio": 3.95
+      "ratio": 3.87
     },
     {
       "key": "drain-1",
       "title": "Process a backlog, 1 worker process",
       "unit": "jobs/s",
       "higherIsBetter": true,
+      "longPoll": false,
       "scenario": "drain-1x50",
       "bunqueue": {
-        "median": 43335,
-        "min": 43240,
-        "max": 45233,
+        "median": 76245,
+        "min": 66387,
+        "max": 76311,
         "runs": [
-          43335,
-          45212,
-          43240,
-          43312,
-          45233
+          66387,
+          71055,
+          76245,
+          76311,
+          76305
         ]
       },
       "bunqueueConfig": "defaults",
       "bullmq": {
-        "median": 38402,
-        "min": 38314,
-        "max": 38429,
+        "median": 45392,
+        "min": 45358,
+        "max": 45435,
         "runs": [
-          38402,
-          38397,
-          38410,
-          38429,
-          38314
+          45435,
+          45392,
+          45358,
+          45395,
+          45378
         ]
       },
       "bullmqRuntime": "Node.js",
       "bullmqNode": {
-        "median": 38402,
-        "min": 38314,
-        "max": 38429,
+        "median": 45392,
+        "min": 45358,
+        "max": 45435,
         "runs": [
-          38402,
-          38397,
-          38410,
-          38429,
-          38314
+          45435,
+          45392,
+          45358,
+          45395,
+          45378
         ]
       },
       "bullmqBun": {
-        "median": 38262,
-        "min": 38171,
-        "max": 38306,
+        "median": 43213,
+        "min": 43163,
+        "max": 43240,
         "runs": [
-          38197,
-          38171,
-          38306,
-          38262,
-          38274
+          43218,
+          43240,
+          43198,
+          43163,
+          43213
         ]
       },
-      "ratio": 1.13
+      "ratio": 1.68
     },
     {
       "key": "drain-4",
       "title": "Process a backlog, 4 worker processes",
       "unit": "jobs/s",
       "higherIsBetter": true,
+      "longPoll": false,
       "scenario": "drain-4x50",
       "bunqueue": {
-        "median": 53754,
-        "min": 52417,
-        "max": 53920,
+        "median": 82910,
+        "min": 79701,
+        "max": 82991,
         "runs": [
-          53920,
-          53754,
-          52428,
-          52417,
-          53826
+          82943,
+          82910,
+          79701,
+          79742,
+          82991
         ]
       },
       "bunqueueConfig": "defaults",
       "bullmq": {
-        "median": 40699,
-        "min": 40653,
-        "max": 40714,
+        "median": 48585,
+        "min": 47410,
+        "max": 48633,
         "runs": [
-          40674,
-          40653,
-          40714,
-          40708,
-          40699
+          48585,
+          48633,
+          48597,
+          47410,
+          47479
         ]
       },
-      "bullmqRuntime": "Node.js",
+      "bullmqRuntime": "Bun",
       "bullmqNode": {
-        "median": 40699,
-        "min": 40653,
-        "max": 40714,
+        "median": 47469,
+        "min": 47394,
+        "max": 47506,
         "runs": [
-          40674,
-          40653,
-          40714,
-          40708,
-          40699
+          47394,
+          47459,
+          47506,
+          47496,
+          47469
         ]
       },
       "bullmqBun": {
-        "median": 39879,
-        "min": 39837,
-        "max": 40653,
+        "median": 48585,
+        "min": 47410,
+        "max": 48633,
         "runs": [
-          40653,
-          40652,
-          39879,
-          39838,
-          39837
+          48585,
+          48633,
+          48597,
+          47410,
+          47479
         ]
       },
-      "ratio": 1.32
+      "ratio": 1.71
     },
     {
       "key": "drain-8",
       "title": "Process a backlog, 8 worker processes",
       "unit": "jobs/s",
       "higherIsBetter": true,
+      "longPoll": false,
       "scenario": "drain-8x50",
       "bunqueue": {
-        "median": 42408,
-        "min": 41534,
-        "max": 42429,
+        "median": 82906,
+        "min": 79700,
+        "max": 82941,
         "runs": [
-          41534,
-          41535,
-          42428,
-          42429,
-          42408
+          82941,
+          82910,
+          82905,
+          82906,
+          79700
         ]
       },
       "bunqueueConfig": "defaults",
       "bullmq": {
-        "median": 39873,
-        "min": 39856,
-        "max": 39874,
+        "median": 46356,
+        "min": 46336,
+        "max": 46405,
         "runs": [
-          39873,
-          39874,
-          39862,
-          39856,
-          39873
+          46356,
+          46405,
+          46337,
+          46371,
+          46336
         ]
       },
       "bullmqRuntime": "Node.js",
       "bullmqNode": {
-        "median": 39873,
-        "min": 39856,
-        "max": 39874,
+        "median": 46356,
+        "min": 46336,
+        "max": 46405,
         "runs": [
-          39873,
-          39874,
-          39862,
-          39856,
-          39873
+          46356,
+          46405,
+          46337,
+          46371,
+          46336
         ]
       },
       "bullmqBun": {
-        "median": 39830,
-        "min": 39814,
-        "max": 39857,
+        "median": 46351,
+        "min": 46303,
+        "max": 46372,
         "runs": [
-          39830,
-          39857,
-          39850,
-          39820,
-          39814
+          46372,
+          46303,
+          46359,
+          46351,
+          46325
         ]
       },
-      "ratio": 1.06
+      "ratio": 1.79
     },
     {
       "key": "latency-1k-p50",
@@ -374,56 +380,56 @@
       "longPoll": true,
       "scenario": "latency-1k",
       "bunqueue": {
-        "median": 0.645,
-        "min": 0.639,
-        "max": 0.651,
+        "median": 0.655,
+        "min": 0.649,
+        "max": 0.685,
         "runs": [
-          0.651,
-          0.642,
-          0.639,
-          0.646,
-          0.645
+          0.649,
+          0.649,
+          0.676,
+          0.685,
+          0.655
         ]
       },
       "bunqueueConfig": "pollTimeout: 5000",
       "bullmq": {
-        "median": 0.7,
+        "median": 0.729,
         "min": 0.698,
-        "max": 0.706,
+        "max": 0.812,
         "runs": [
-          0.7,
+          0.729,
           0.698,
-          0.698,
-          0.706,
-          0.706
+          0.743,
+          0.812,
+          0.71
         ]
       },
       "bullmqRuntime": "Bun",
       "bullmqNode": {
-        "median": 0.781,
-        "min": 0.777,
-        "max": 0.784,
+        "median": 0.82,
+        "min": 0.794,
+        "max": 0.846,
         "runs": [
-          0.779,
-          0.777,
-          0.784,
-          0.781,
-          0.781
+          0.844,
+          0.819,
+          0.846,
+          0.82,
+          0.794
         ]
       },
       "bullmqBun": {
-        "median": 0.7,
+        "median": 0.729,
         "min": 0.698,
-        "max": 0.706,
+        "max": 0.812,
         "runs": [
-          0.7,
+          0.729,
           0.698,
-          0.698,
-          0.706,
-          0.706
+          0.743,
+          0.812,
+          0.71
         ]
       },
-      "ratio": 1.09
+      "ratio": 1.11
     },
     {
       "key": "latency-1k-p99",
@@ -433,56 +439,56 @@
       "longPoll": true,
       "scenario": "latency-1k",
       "bunqueue": {
-        "median": 1.182,
-        "min": 1.176,
-        "max": 1.185,
+        "median": 1.209,
+        "min": 1.199,
+        "max": 1.222,
         "runs": [
-          1.182,
-          1.179,
-          1.176,
-          1.185,
-          1.182
+          1.206,
+          1.222,
+          1.199,
+          1.209,
+          1.213
         ]
       },
       "bunqueueConfig": "pollTimeout: 5000",
       "bullmq": {
-        "median": 1.25,
-        "min": 1.247,
-        "max": 1.253,
+        "median": 1.299,
+        "min": 1.267,
+        "max": 1.32,
         "runs": [
-          1.25,
-          1.248,
-          1.247,
-          1.253,
-          1.25
+          1.267,
+          1.284,
+          1.32,
+          1.299,
+          1.307
         ]
       },
       "bullmqRuntime": "Bun",
       "bullmqNode": {
-        "median": 1.353,
-        "min": 1.352,
-        "max": 1.359,
+        "median": 1.427,
+        "min": 1.401,
+        "max": 1.438,
         "runs": [
-          1.356,
-          1.352,
-          1.352,
-          1.359,
-          1.353
+          1.427,
+          1.408,
+          1.43,
+          1.438,
+          1.401
         ]
       },
       "bullmqBun": {
-        "median": 1.25,
-        "min": 1.247,
-        "max": 1.253,
+        "median": 1.299,
+        "min": 1.267,
+        "max": 1.32,
         "runs": [
-          1.25,
-          1.248,
-          1.247,
-          1.253,
-          1.25
+          1.267,
+          1.284,
+          1.32,
+          1.299,
+          1.307
         ]
       },
-      "ratio": 1.06
+      "ratio": 1.07
     },
     {
       "key": "latency-5k-p50",
@@ -492,56 +498,56 @@
       "longPoll": true,
       "scenario": "latency-5k",
       "bunqueue": {
-        "median": 0.813,
-        "min": 0.803,
-        "max": 0.816,
+        "median": 0.776,
+        "min": 0.774,
+        "max": 0.786,
         "runs": [
-          0.803,
-          0.811,
-          0.815,
-          0.816,
-          0.813
+          0.783,
+          0.774,
+          0.776,
+          0.774,
+          0.786
         ]
       },
       "bunqueueConfig": "pollTimeout: 5000",
       "bullmq": {
-        "median": 0.88,
-        "min": 0.879,
-        "max": 0.882,
+        "median": 0.904,
+        "min": 0.894,
+        "max": 0.908,
         "runs": [
-          0.879,
-          0.88,
-          0.879,
-          0.882,
-          0.88
+          0.902,
+          0.904,
+          0.894,
+          0.908,
+          0.908
         ]
       },
       "bullmqRuntime": "Bun",
       "bullmqNode": {
-        "median": 1.017,
-        "min": 1.01,
-        "max": 1.034,
+        "median": 1.035,
+        "min": 1.027,
+        "max": 1.054,
         "runs": [
-          1.017,
-          1.016,
-          1.028,
-          1.034,
-          1.01
+          1.03,
+          1.035,
+          1.044,
+          1.027,
+          1.054
         ]
       },
       "bullmqBun": {
-        "median": 0.88,
-        "min": 0.879,
-        "max": 0.882,
+        "median": 0.904,
+        "min": 0.894,
+        "max": 0.908,
         "runs": [
-          0.879,
-          0.88,
-          0.879,
-          0.882,
-          0.88
+          0.902,
+          0.904,
+          0.894,
+          0.908,
+          0.908
         ]
       },
-      "ratio": 1.08
+      "ratio": 1.16
     },
     {
       "key": "latency-5k-p99",
@@ -551,56 +557,56 @@
       "longPoll": true,
       "scenario": "latency-5k",
       "bunqueue": {
-        "median": 2.677,
-        "min": 2.496,
-        "max": 2.962,
+        "median": 2.821,
+        "min": 2.625,
+        "max": 3.124,
         "runs": [
-          2.496,
-          2.664,
-          2.962,
-          2.826,
-          2.677
+          2.821,
+          3.124,
+          2.625,
+          3.014,
+          2.796
         ]
       },
       "bunqueueConfig": "pollTimeout: 5000",
       "bullmq": {
-        "median": 1.369,
-        "min": 1.356,
-        "max": 1.375,
+        "median": 1.394,
+        "min": 1.375,
+        "max": 1.406,
         "runs": [
-          1.369,
-          1.359,
-          1.375,
-          1.374,
-          1.356
+          1.378,
+          1.394,
+          1.406,
+          1.395,
+          1.375
         ]
       },
       "bullmqRuntime": "Bun",
       "bullmqNode": {
-        "median": 1.559,
-        "min": 1.548,
-        "max": 1.567,
+        "median": 1.59,
+        "min": 1.575,
+        "max": 1.628,
         "runs": [
-          1.562,
-          1.555,
-          1.559,
-          1.567,
-          1.548
+          1.59,
+          1.575,
+          1.58,
+          1.614,
+          1.628
         ]
       },
       "bullmqBun": {
-        "median": 1.369,
-        "min": 1.356,
-        "max": 1.375,
+        "median": 1.394,
+        "min": 1.375,
+        "max": 1.406,
         "runs": [
-          1.369,
-          1.359,
-          1.375,
-          1.374,
-          1.356
+          1.378,
+          1.394,
+          1.406,
+          1.395,
+          1.375
         ]
       },
-      "ratio": 0.51
+      "ratio": 0.49
     },
     {
       "key": "latency-10k-p50",
@@ -610,56 +616,56 @@
       "longPoll": true,
       "scenario": "latency-10k",
       "bunqueue": {
-        "median": 0.935,
-        "min": 0.934,
-        "max": 0.943,
+        "median": 0.866,
+        "min": 0.861,
+        "max": 0.869,
         "runs": [
-          0.934,
-          0.935,
-          0.942,
-          0.935,
-          0.943
+          0.861,
+          0.869,
+          0.866,
+          0.868,
+          0.866
         ]
       },
       "bunqueueConfig": "pollTimeout: 5000",
       "bullmq": {
-        "median": 1.14,
-        "min": 1.137,
-        "max": 1.141,
+        "median": 1.074,
+        "min": 1.071,
+        "max": 1.079,
         "runs": [
-          1.137,
-          1.141,
-          1.139,
-          1.14,
-          1.141
+          1.079,
+          1.071,
+          1.074,
+          1.072,
+          1.075
         ]
       },
       "bullmqRuntime": "Bun",
       "bullmqNode": {
-        "median": 1.412,
-        "min": 1.404,
-        "max": 1.414,
+        "median": 1.317,
+        "min": 1.307,
+        "max": 1.328,
         "runs": [
-          1.412,
-          1.404,
-          1.404,
-          1.414,
-          1.413
+          1.312,
+          1.317,
+          1.328,
+          1.318,
+          1.307
         ]
       },
       "bullmqBun": {
-        "median": 1.14,
-        "min": 1.137,
-        "max": 1.141,
+        "median": 1.074,
+        "min": 1.071,
+        "max": 1.079,
         "runs": [
-          1.137,
-          1.141,
-          1.139,
-          1.14,
-          1.141
+          1.079,
+          1.071,
+          1.074,
+          1.072,
+          1.075
         ]
       },
-      "ratio": 1.22
+      "ratio": 1.24
     },
     {
       "key": "latency-10k-p99",
@@ -669,56 +675,56 @@
       "longPoll": true,
       "scenario": "latency-10k",
       "bunqueue": {
-        "median": 4.293,
-        "min": 4.102,
-        "max": 5.113,
+        "median": 5.429,
+        "min": 5.16,
+        "max": 6.582,
         "runs": [
-          4.118,
-          4.102,
-          4.621,
-          4.293,
-          5.113
+          5.397,
+          6.582,
+          5.542,
+          5.429,
+          5.16
         ]
       },
       "bunqueueConfig": "pollTimeout: 5000",
       "bullmq": {
-        "median": 1.842,
-        "min": 1.8,
-        "max": 1.87,
+        "median": 1.654,
+        "min": 1.634,
+        "max": 1.678,
         "runs": [
-          1.8,
-          1.842,
-          1.851,
-          1.822,
-          1.87
+          1.665,
+          1.654,
+          1.65,
+          1.678,
+          1.634
         ]
       },
       "bullmqRuntime": "Bun",
       "bullmqNode": {
-        "median": 2.222,
-        "min": 2.209,
-        "max": 2.241,
+        "median": 1.983,
+        "min": 1.976,
+        "max": 1.988,
         "runs": [
-          2.241,
-          2.214,
-          2.209,
-          2.222,
-          2.231
+          1.987,
+          1.979,
+          1.988,
+          1.976,
+          1.983
         ]
       },
       "bullmqBun": {
-        "median": 1.842,
-        "min": 1.8,
-        "max": 1.87,
+        "median": 1.654,
+        "min": 1.634,
+        "max": 1.678,
         "runs": [
-          1.8,
-          1.842,
-          1.851,
-          1.822,
-          1.87
+          1.665,
+          1.654,
+          1.65,
+          1.678,
+          1.634
         ]
       },
-      "ratio": 0.43
+      "ratio": 0.3
     },
     {
       "key": "delayed-p50",
@@ -728,56 +734,56 @@
       "longPoll": true,
       "scenario": "delayed",
       "bunqueue": {
-        "median": 4.739,
-        "min": 4.535,
-        "max": 4.862,
+        "median": 3.558,
+        "min": 3.403,
+        "max": 3.691,
         "runs": [
-          4.535,
-          4.789,
-          4.862,
-          4.739,
-          4.705
+          3.403,
+          3.424,
+          3.558,
+          3.573,
+          3.691
         ]
       },
       "bunqueueConfig": "pollTimeout: 5000",
       "bullmq": {
-        "median": 40.479,
-        "min": 40.24,
-        "max": 40.573,
+        "median": 42.515,
+        "min": 42.403,
+        "max": 42.748,
         "runs": [
-          40.293,
-          40.24,
-          40.479,
-          40.573,
-          40.509
+          42.485,
+          42.515,
+          42.748,
+          42.403,
+          42.593
         ]
       },
       "bullmqRuntime": "Node.js",
       "bullmqNode": {
-        "median": 40.479,
-        "min": 40.24,
-        "max": 40.573,
+        "median": 42.515,
+        "min": 42.403,
+        "max": 42.748,
         "runs": [
-          40.293,
-          40.24,
-          40.479,
-          40.573,
-          40.509
+          42.485,
+          42.515,
+          42.748,
+          42.403,
+          42.593
         ]
       },
       "bullmqBun": {
-        "median": 41.046,
-        "min": 40.907,
-        "max": 41.474,
+        "median": 42.707,
+        "min": 42.409,
+        "max": 42.808,
         "runs": [
-          40.942,
-          40.907,
-          41.132,
-          41.474,
-          41.046
+          42.775,
+          42.409,
+          42.622,
+          42.808,
+          42.707
         ]
       },
-      "ratio": 8.54
+      "ratio": 11.95
     },
     {
       "key": "delayed-p99",
@@ -787,114 +793,115 @@
       "longPoll": true,
       "scenario": "delayed",
       "bunqueue": {
-        "median": 13.123,
-        "min": 12.927,
-        "max": 13.714,
+        "median": 13.144,
+        "min": 12.598,
+        "max": 13.282,
         "runs": [
-          12.927,
-          12.943,
-          13.714,
-          13.123,
-          13.199
+          13.191,
+          13.144,
+          12.92,
+          12.598,
+          13.282
         ]
       },
       "bunqueueConfig": "pollTimeout: 5000",
       "bullmq": {
-        "median": 83.144,
-        "min": 82.916,
-        "max": 83.42,
+        "median": 85.792,
+        "min": 85.509,
+        "max": 86.197,
         "runs": [
-          83.144,
-          82.916,
-          83.42,
-          83.225,
-          83.139
+          85.792,
+          85.509,
+          85.687,
+          86.02,
+          86.197
         ]
       },
-      "bullmqRuntime": "Node.js",
+      "bullmqRuntime": "Bun",
       "bullmqNode": {
-        "median": 83.144,
-        "min": 82.916,
-        "max": 83.42,
+        "median": 85.827,
+        "min": 85.431,
+        "max": 86.38,
         "runs": [
-          83.144,
-          82.916,
-          83.42,
-          83.225,
-          83.139
+          85.811,
+          85.827,
+          86.38,
+          85.431,
+          85.994
         ]
       },
       "bullmqBun": {
-        "median": 83.679,
-        "min": 83.336,
-        "max": 84.047,
+        "median": 85.792,
+        "min": 85.509,
+        "max": 86.197,
         "runs": [
-          83.652,
-          83.336,
-          83.801,
-          84.047,
-          83.679
+          85.792,
+          85.509,
+          85.687,
+          86.02,
+          86.197
         ]
       },
-      "ratio": 6.34
+      "ratio": 6.53
     },
     {
       "key": "retry",
       "title": "Retries (fail twice, succeed on the third attempt)",
       "unit": "jobs/s",
       "higherIsBetter": true,
+      "longPoll": false,
       "scenario": "retry",
       "bunqueue": {
-        "median": 7119,
-        "min": 7118,
-        "max": 7129,
+        "median": 13279,
+        "min": 13232,
+        "max": 14183,
         "runs": [
-          7119,
-          7129,
-          7119,
-          7118,
-          7119
+          14183,
+          13232,
+          13279,
+          14182,
+          13236
         ]
       },
       "bunqueueConfig": "defaults",
       "bullmq": {
-        "median": 5536,
-        "min": 5392,
-        "max": 5544,
+        "median": 7115,
+        "min": 6868,
+        "max": 7117,
         "runs": [
-          5536,
-          5544,
-          5392,
-          5536,
-          5539
+          6868,
+          7117,
+          7116,
+          7115,
+          6880
         ]
       },
       "bullmqRuntime": "Bun",
       "bullmqNode": {
-        "median": 4243,
-        "min": 4192,
-        "max": 4284,
+        "median": 5845,
+        "min": 5831,
+        "max": 5877,
         "runs": [
-          4243,
-          4252,
-          4201,
-          4192,
-          4284
+          5877,
+          5845,
+          5831,
+          5851,
+          5839
         ]
       },
       "bullmqBun": {
-        "median": 5536,
-        "min": 5392,
-        "max": 5544,
+        "median": 7115,
+        "min": 6868,
+        "max": 7117,
         "runs": [
-          5536,
-          5544,
-          5392,
-          5536,
-          5539
+          6868,
+          7117,
+          7116,
+          7115,
+          6880
         ]
       },
-      "ratio": 1.29
+      "ratio": 1.87
     }
   ],
   "durable": [
@@ -903,348 +910,354 @@
       "title": "Add jobs one at a time",
       "unit": "jobs/s",
       "higherIsBetter": true,
+      "longPoll": false,
       "scenario": "enqueue-serial",
       "bunqueue": {
-        "median": 9000,
-        "min": 8924,
-        "max": 9016,
+        "median": 10546,
+        "min": 10402,
+        "max": 10882,
         "runs": [
-          9016,
-          9011,
-          9000,
-          8924,
-          8987
+          10762,
+          10882,
+          10482,
+          10402,
+          10546
         ]
       },
       "bunqueueConfig": "defaults",
       "bullmq": {
-        "median": 20316,
-        "min": 19738,
-        "max": 20920,
+        "median": 26995,
+        "min": 25884,
+        "max": 27034,
         "runs": [
-          20136,
-          20316,
-          19738,
-          20649,
-          20920
+          25884,
+          27034,
+          26995,
+          26155,
+          27002
         ]
       },
       "bullmqRuntime": "Bun",
       "bullmqNode": {
-        "median": 17785,
-        "min": 17661,
-        "max": 18065,
+        "median": 23970,
+        "min": 23916,
+        "max": 24410,
         "runs": [
-          17755,
-          17785,
-          18028,
-          18065,
-          17661
+          23916,
+          23949,
+          24020,
+          24410,
+          23970
         ]
       },
       "bullmqBun": {
-        "median": 20316,
-        "min": 19738,
-        "max": 20920,
+        "median": 26995,
+        "min": 25884,
+        "max": 27034,
         "runs": [
-          20136,
-          20316,
-          19738,
-          20649,
-          20920
+          25884,
+          27034,
+          26995,
+          26155,
+          27002
         ]
       },
-      "ratio": 0.44
+      "ratio": 0.39
     },
     {
       "key": "add-concurrent",
       "title": "Add jobs, 64 in flight",
       "unit": "jobs/s",
       "higherIsBetter": true,
+      "longPoll": false,
       "scenario": "enqueue-concurrent",
       "bunqueue": {
-        "median": 31773,
-        "min": 31044,
-        "max": 33009,
+        "median": 30840,
+        "min": 20846,
+        "max": 38580,
         "runs": [
-          33009,
-          32235,
-          31773,
-          31156,
-          31044
+          38580,
+          37691,
+          30840,
+          20846,
+          26868
         ]
       },
       "bunqueueConfig": "defaults",
       "bullmq": {
-        "median": 63431,
-        "min": 63234,
-        "max": 63880,
+        "median": 69422,
+        "min": 67923,
+        "max": 74088,
         "runs": [
-          63269,
-          63880,
-          63234,
-          63431,
-          63745
+          68657,
+          74088,
+          72936,
+          67923,
+          69422
         ]
       },
       "bullmqRuntime": "Bun",
       "bullmqNode": {
-        "median": 62238,
-        "min": 61957,
-        "max": 62672,
+        "median": 67848,
+        "min": 64962,
+        "max": 69117,
         "runs": [
-          62672,
-          61957,
-          62238,
-          62559,
-          61990
+          65095,
+          64962,
+          68671,
+          67848,
+          69117
         ]
       },
       "bullmqBun": {
-        "median": 63431,
-        "min": 63234,
-        "max": 63880,
+        "median": 69422,
+        "min": 67923,
+        "max": 74088,
         "runs": [
-          63269,
-          63880,
-          63234,
-          63431,
-          63745
+          68657,
+          74088,
+          72936,
+          67923,
+          69422
         ]
       },
-      "ratio": 0.5
+      "ratio": 0.44
     },
     {
       "key": "add-bulk",
       "title": "Add jobs in bulk (100 per call)",
       "unit": "jobs/s",
       "higherIsBetter": true,
+      "longPoll": false,
       "scenario": "enqueue-bulk",
       "bunqueue": {
-        "median": 41913,
-        "min": 41137,
-        "max": 42482,
+        "median": 44711,
+        "min": 40734,
+        "max": 46102,
         "runs": [
-          42482,
-          42160,
-          41627,
-          41137,
-          41913
+          45236,
+          40734,
+          46102,
+          42209,
+          44711
         ]
       },
       "bunqueueConfig": "defaults",
       "bullmq": {
-        "median": 44285,
-        "min": 43834,
-        "max": 45235,
+        "median": 57176,
+        "min": 56585,
+        "max": 57615,
         "runs": [
-          44228,
-          44285,
-          43834,
-          45235,
-          44554
+          57051,
+          57470,
+          57615,
+          57176,
+          56585
         ]
       },
       "bullmqRuntime": "Bun",
       "bullmqNode": {
-        "median": 40762,
-        "min": 40464,
-        "max": 40966,
+        "median": 52412,
+        "min": 50142,
+        "max": 52800,
         "runs": [
-          40464,
-          40918,
-          40966,
-          40602,
-          40762
+          52412,
+          52717,
+          51995,
+          50142,
+          52800
         ]
       },
       "bullmqBun": {
-        "median": 44285,
-        "min": 43834,
-        "max": 45235,
+        "median": 57176,
+        "min": 56585,
+        "max": 57615,
         "runs": [
-          44228,
-          44285,
-          43834,
-          45235,
-          44554
+          57051,
+          57470,
+          57615,
+          57176,
+          56585
         ]
       },
-      "ratio": 0.95
+      "ratio": 0.78
     },
     {
       "key": "drain-1",
       "title": "Process a backlog, 1 worker process",
       "unit": "jobs/s",
       "higherIsBetter": true,
+      "longPoll": false,
       "scenario": "drain-1x50",
       "bunqueue": {
-        "median": 4946,
-        "min": 4874,
-        "max": 5150,
+        "median": 3009,
+        "min": 2562,
+        "max": 3902,
         "runs": [
-          5150,
-          4946,
-          4946,
-          4874,
-          4896
+          2562,
+          3009,
+          2686,
+          3902,
+          3410
         ]
       },
       "bunqueueConfig": "defaults",
       "bullmq": {
-        "median": 32201,
-        "min": 32180,
-        "max": 32226,
+        "median": 36975,
+        "min": 36949,
+        "max": 37017,
         "runs": [
-          32226,
-          32201,
-          32222,
-          32199,
-          32180
+          37017,
+          36975,
+          36958,
+          36949,
+          36989
         ]
       },
       "bullmqRuntime": "Node.js",
       "bullmqNode": {
-        "median": 32201,
-        "min": 32180,
-        "max": 32226,
+        "median": 36975,
+        "min": 36949,
+        "max": 37017,
         "runs": [
-          32226,
-          32201,
-          32222,
-          32199,
-          32180
+          37017,
+          36975,
+          36958,
+          36949,
+          36989
         ]
       },
       "bullmqBun": {
-        "median": 31114,
-        "min": 31070,
-        "max": 32136,
+        "median": 35544,
+        "min": 35513,
+        "max": 36849,
         "runs": [
-          32136,
-          32104,
-          31070,
-          31091,
-          31114
+          35544,
+          35552,
+          36849,
+          35513,
+          35534
         ]
       },
-      "ratio": 0.15
+      "ratio": 0.08
     },
     {
       "key": "drain-4",
       "title": "Process a backlog, 4 worker processes",
       "unit": "jobs/s",
       "higherIsBetter": true,
+      "longPoll": false,
       "scenario": "drain-4x50",
       "bunqueue": {
-        "median": 4491,
-        "min": 4451,
-        "max": 4521,
+        "median": 3339,
+        "min": 2414,
+        "max": 3404,
         "runs": [
-          4451,
-          4459,
-          4501,
-          4521,
-          4491
+          2414,
+          3404,
+          3381,
+          3339,
+          2935
         ]
       },
       "bunqueueConfig": "defaults",
       "bullmq": {
-        "median": 33242,
-        "min": 33225,
-        "max": 33260,
+        "median": 38350,
+        "min": 36290,
+        "max": 38370,
         "runs": [
-          33260,
-          33246,
-          33234,
-          33242,
-          33225
+          38370,
+          36290,
+          38350,
+          38365,
+          38229
         ]
       },
       "bullmqRuntime": "Node.js",
       "bullmqNode": {
-        "median": 33242,
-        "min": 33225,
-        "max": 33260,
+        "median": 38350,
+        "min": 36290,
+        "max": 38370,
         "runs": [
-          33260,
-          33246,
-          33234,
-          33242,
-          33225
+          38370,
+          36290,
+          38350,
+          38365,
+          38229
         ]
       },
       "bullmqBun": {
-        "median": 33219,
-        "min": 33216,
-        "max": 33259,
+        "median": 37592,
+        "min": 36257,
+        "max": 37630,
         "runs": [
-          33219,
-          33259,
-          33217,
-          33216,
-          33224
+          37609,
+          36257,
+          37590,
+          37592,
+          37630
         ]
       },
-      "ratio": 0.14
+      "ratio": 0.09
     },
     {
       "key": "drain-8",
       "title": "Process a backlog, 8 worker processes",
       "unit": "jobs/s",
       "higherIsBetter": true,
+      "longPoll": false,
       "scenario": "drain-8x50",
       "bunqueue": {
-        "median": 4257,
-        "min": 4234,
-        "max": 4288,
+        "median": 2874,
+        "min": 2557,
+        "max": 3325,
         "runs": [
-          4280,
-          4288,
-          4242,
-          4234,
-          4257
+          2571,
+          3325,
+          2874,
+          2557,
+          3303
         ]
       },
       "bunqueueConfig": "defaults",
       "bullmq": {
-        "median": 33233,
-        "min": 32716,
-        "max": 33240,
+        "median": 37636,
+        "min": 36914,
+        "max": 38262,
         "runs": [
-          33232,
-          32716,
-          33236,
-          33233,
-          33240
+          36944,
+          37670,
+          36914,
+          38262,
+          37636
         ]
       },
-      "bullmqRuntime": "Node.js",
+      "bullmqRuntime": "Bun",
       "bullmqNode": {
-        "median": 33233,
-        "min": 32716,
-        "max": 33240,
+        "median": 37614,
+        "min": 36946,
+        "max": 37645,
         "runs": [
-          33232,
-          32716,
-          33236,
-          33233,
-          33240
+          37614,
+          37645,
+          36946,
+          37625,
+          37607
         ]
       },
       "bullmqBun": {
-        "median": 33215,
-        "min": 33196,
-        "max": 33240,
+        "median": 37636,
+        "min": 36914,
+        "max": 38262,
         "runs": [
-          33200,
-          33196,
-          33225,
-          33240,
-          33215
+          36944,
+          37670,
+          36914,
+          38262,
+          37636
         ]
       },
-      "ratio": 0.13
+      "ratio": 0.08
     },
     {
       "key": "latency-1k-p50",
@@ -1254,56 +1267,56 @@
       "longPoll": true,
       "scenario": "latency-1k",
       "bunqueue": {
-        "median": 0.973,
-        "min": 0.968,
-        "max": 0.977,
+        "median": 1.106,
+        "min": 1.056,
+        "max": 1.126,
         "runs": [
-          0.973,
-          0.971,
-          0.968,
-          0.976,
-          0.977
+          1.056,
+          1.108,
+          1.101,
+          1.126,
+          1.106
         ]
       },
       "bunqueueConfig": "pollTimeout: 5000",
       "bullmq": {
-        "median": 0.716,
-        "min": 0.713,
-        "max": 0.718,
+        "median": 0.735,
+        "min": 0.715,
+        "max": 0.756,
         "runs": [
-          0.717,
-          0.716,
-          0.716,
-          0.713,
-          0.718
+          0.735,
+          0.721,
+          0.715,
+          0.755,
+          0.756
         ]
       },
       "bullmqRuntime": "Bun",
       "bullmqNode": {
-        "median": 0.797,
-        "min": 0.781,
-        "max": 0.804,
+        "median": 0.847,
+        "min": 0.73,
+        "max": 0.893,
         "runs": [
-          0.804,
-          0.797,
-          0.797,
-          0.781,
-          0.804
+          0.893,
+          0.757,
+          0.868,
+          0.847,
+          0.73
         ]
       },
       "bullmqBun": {
-        "median": 0.716,
-        "min": 0.713,
-        "max": 0.718,
+        "median": 0.735,
+        "min": 0.715,
+        "max": 0.756,
         "runs": [
-          0.717,
-          0.716,
-          0.716,
-          0.713,
-          0.718
+          0.735,
+          0.721,
+          0.715,
+          0.755,
+          0.756
         ]
       },
-      "ratio": 0.74
+      "ratio": 0.66
     },
     {
       "key": "latency-1k-p99",
@@ -1313,56 +1326,56 @@
       "longPoll": true,
       "scenario": "latency-1k",
       "bunqueue": {
-        "median": 5.716,
-        "min": 5.67,
-        "max": 5.782,
+        "median": 9.729,
+        "min": 8.566,
+        "max": 11.218,
         "runs": [
-          5.708,
-          5.67,
-          5.716,
-          5.721,
-          5.782
+          9.462,
+          9.729,
+          8.566,
+          10.448,
+          11.218
         ]
       },
       "bunqueueConfig": "pollTimeout: 5000",
       "bullmq": {
-        "median": 1.27,
-        "min": 1.266,
-        "max": 1.279,
+        "median": 1.29,
+        "min": 1.273,
+        "max": 1.319,
         "runs": [
-          1.279,
-          1.266,
-          1.266,
           1.273,
-          1.27
+          1.31,
+          1.273,
+          1.29,
+          1.319
         ]
       },
       "bullmqRuntime": "Bun",
       "bullmqNode": {
-        "median": 1.375,
-        "min": 1.342,
-        "max": 1.384,
+        "median": 1.453,
+        "min": 1.329,
+        "max": 1.545,
         "runs": [
-          1.381,
-          1.375,
-          1.374,
-          1.342,
-          1.384
+          1.453,
+          1.329,
+          1.455,
+          1.545,
+          1.432
         ]
       },
       "bullmqBun": {
-        "median": 1.27,
-        "min": 1.266,
-        "max": 1.279,
+        "median": 1.29,
+        "min": 1.273,
+        "max": 1.319,
         "runs": [
-          1.279,
-          1.266,
-          1.266,
           1.273,
-          1.27
+          1.31,
+          1.273,
+          1.29,
+          1.319
         ]
       },
-      "ratio": 0.22
+      "ratio": 0.13
     },
     {
       "key": "latency-5k-p50",
@@ -1372,53 +1385,53 @@
       "longPoll": true,
       "scenario": "latency-5k",
       "bunqueue": {
-        "median": 1611.703,
-        "min": 1578.727,
-        "max": 1617.98,
+        "median": 8364.035,
+        "min": 1004.643,
+        "max": 10297.716,
         "runs": [
-          1592.619,
-          1617.98,
-          1578.727,
-          1611.703,
-          1617.096
+          8722.126,
+          10297.716,
+          1004.643,
+          7502.763,
+          8364.035
         ]
       },
       "bunqueueConfig": "pollTimeout: 5000",
       "bullmq": {
         "median": 0.923,
-        "min": 0.921,
-        "max": 0.924,
+        "min": 0.91,
+        "max": 0.93,
         "runs": [
-          0.921,
-          0.921,
-          0.924,
-          0.924,
-          0.923
+          0.93,
+          0.923,
+          0.918,
+          0.923,
+          0.91
         ]
       },
       "bullmqRuntime": "Bun",
       "bullmqNode": {
-        "median": 1.106,
-        "min": 1.092,
-        "max": 1.114,
+        "median": 1.085,
+        "min": 1.066,
+        "max": 1.092,
         "runs": [
           1.092,
-          1.114,
-          1.097,
-          1.109,
-          1.106
+          1.066,
+          1.085,
+          1.089,
+          1.084
         ]
       },
       "bullmqBun": {
         "median": 0.923,
-        "min": 0.921,
-        "max": 0.924,
+        "min": 0.91,
+        "max": 0.93,
         "runs": [
-          0.921,
-          0.921,
-          0.924,
-          0.924,
-          0.923
+          0.93,
+          0.923,
+          0.918,
+          0.923,
+          0.91
         ]
       },
       "ratio": 0
@@ -1431,53 +1444,53 @@
       "longPoll": true,
       "scenario": "latency-5k",
       "bunqueue": {
-        "median": 3589.767,
-        "min": 3547.82,
-        "max": 3668.511,
+        "median": 15098.376,
+        "min": 2551.534,
+        "max": 16079.892,
         "runs": [
-          3589.767,
-          3668.511,
-          3547.82,
-          3628.281,
-          3587.519
+          16079.892,
+          15702.28,
+          2551.534,
+          13260.54,
+          15098.376
         ]
       },
       "bunqueueConfig": "pollTimeout: 5000",
       "bullmq": {
-        "median": 1.456,
-        "min": 1.44,
-        "max": 1.464,
+        "median": 1.738,
+        "min": 1.607,
+        "max": 1.761,
         "runs": [
-          1.464,
-          1.445,
-          1.456,
-          1.458,
-          1.44
+          1.756,
+          1.761,
+          1.607,
+          1.723,
+          1.738
         ]
       },
       "bullmqRuntime": "Bun",
       "bullmqNode": {
-        "median": 1.651,
-        "min": 1.646,
-        "max": 1.684,
+        "median": 1.763,
+        "min": 1.683,
+        "max": 1.813,
         "runs": [
-          1.657,
-          1.651,
-          1.646,
-          1.684,
-          1.649
+          1.763,
+          1.683,
+          1.813,
+          1.783,
+          1.697
         ]
       },
       "bullmqBun": {
-        "median": 1.456,
-        "min": 1.44,
-        "max": 1.464,
+        "median": 1.738,
+        "min": 1.607,
+        "max": 1.761,
         "runs": [
-          1.464,
-          1.445,
-          1.456,
-          1.458,
-          1.44
+          1.756,
+          1.761,
+          1.607,
+          1.723,
+          1.738
         ]
       },
       "ratio": 0
@@ -1490,53 +1503,53 @@
       "longPoll": true,
       "scenario": "latency-10k",
       "bunqueue": {
-        "median": 13117.306,
-        "min": 13020.73,
-        "max": 13183.075,
+        "median": 25274.292,
+        "min": 22204.144,
+        "max": 39016.649,
         "runs": [
-          13117.306,
-          13183.075,
-          13082.284,
-          13020.73,
-          13147.556
+          24096.74,
+          22204.144,
+          25274.292,
+          39016.649,
+          28102.483
         ]
       },
       "bunqueueConfig": "pollTimeout: 5000",
       "bullmq": {
-        "median": 1.237,
-        "min": 1.232,
-        "max": 1.238,
+        "median": 1.177,
+        "min": 1.169,
+        "max": 1.183,
         "runs": [
-          1.238,
-          1.234,
-          1.237,
-          1.237,
-          1.232
+          1.174,
+          1.183,
+          1.169,
+          1.177,
+          1.177
         ]
       },
       "bullmqRuntime": "Bun",
       "bullmqNode": {
-        "median": 1.558,
-        "min": 1.549,
-        "max": 1.579,
+        "median": 1.415,
+        "min": 1.402,
+        "max": 1.42,
         "runs": [
-          1.558,
-          1.579,
-          1.549,
-          1.57,
-          1.553
+          1.402,
+          1.406,
+          1.42,
+          1.415,
+          1.42
         ]
       },
       "bullmqBun": {
-        "median": 1.237,
-        "min": 1.232,
-        "max": 1.238,
+        "median": 1.177,
+        "min": 1.169,
+        "max": 1.183,
         "runs": [
-          1.238,
-          1.234,
-          1.237,
-          1.237,
-          1.232
+          1.174,
+          1.183,
+          1.169,
+          1.177,
+          1.177
         ]
       },
       "ratio": 0
@@ -1549,53 +1562,53 @@
       "longPoll": true,
       "scenario": "latency-10k",
       "bunqueue": {
-        "median": 22909.802,
-        "min": 22784.461,
-        "max": 22958.858,
+        "median": 46024.331,
+        "min": 35271.543,
+        "max": 70088.823,
         "runs": [
-          22909.802,
-          22941.193,
-          22817.786,
-          22784.461,
-          22958.858
+          35271.543,
+          43140.13,
+          46024.331,
+          70088.823,
+          53717.891
         ]
       },
       "bunqueueConfig": "pollTimeout: 5000",
       "bullmq": {
-        "median": 2.703,
-        "min": 2.62,
-        "max": 2.955,
+        "median": 8.915,
+        "min": 8.707,
+        "max": 10.139,
         "runs": [
-          2.955,
-          2.703,
-          2.664,
-          2.714,
-          2.62
+          8.915,
+          10.139,
+          8.761,
+          9.209,
+          8.707
         ]
       },
       "bullmqRuntime": "Bun",
       "bullmqNode": {
-        "median": 2.772,
-        "min": 2.739,
-        "max": 2.963,
+        "median": 9.97,
+        "min": 9.315,
+        "max": 10.816,
         "runs": [
-          2.739,
-          2.963,
-          2.798,
-          2.766,
-          2.772
+          10.636,
+          9.315,
+          9.97,
+          9.741,
+          10.816
         ]
       },
       "bullmqBun": {
-        "median": 2.703,
-        "min": 2.62,
-        "max": 2.955,
+        "median": 8.915,
+        "min": 8.707,
+        "max": 10.139,
         "runs": [
-          2.955,
-          2.703,
-          2.664,
-          2.714,
-          2.62
+          8.915,
+          10.139,
+          8.761,
+          9.209,
+          8.707
         ]
       },
       "ratio": 0
@@ -1608,56 +1621,56 @@
       "longPoll": true,
       "scenario": "delayed",
       "bunqueue": {
-        "median": 643.965,
-        "min": 623.157,
-        "max": 666.116,
+        "median": 627.636,
+        "min": 590.646,
+        "max": 672.689,
         "runs": [
-          657.045,
-          638.417,
-          666.116,
-          623.157,
-          643.965
+          672.689,
+          627.636,
+          590.646,
+          614.032,
+          656.274
         ]
       },
       "bunqueueConfig": "pollTimeout: 5000",
       "bullmq": {
-        "median": 39.172,
-        "min": 38.967,
-        "max": 39.477,
+        "median": 41.243,
+        "min": 40.897,
+        "max": 41.708,
         "runs": [
-          39.172,
-          39.477,
-          38.967,
-          39.309,
-          39.098
+          41.029,
+          41.316,
+          41.243,
+          41.708,
+          40.897
         ]
       },
-      "bullmqRuntime": "Node.js",
+      "bullmqRuntime": "Bun",
       "bullmqNode": {
-        "median": 39.172,
-        "min": 38.967,
-        "max": 39.477,
+        "median": 41.441,
+        "min": 40.852,
+        "max": 41.626,
         "runs": [
-          39.172,
-          39.477,
-          38.967,
-          39.309,
-          39.098
+          40.989,
+          40.852,
+          41.441,
+          41.572,
+          41.626
         ]
       },
       "bullmqBun": {
-        "median": 39.452,
-        "min": 39.291,
-        "max": 39.549,
+        "median": 41.243,
+        "min": 40.897,
+        "max": 41.708,
         "runs": [
-          39.452,
-          39.471,
-          39.291,
-          39.338,
-          39.549
+          41.029,
+          41.316,
+          41.243,
+          41.708,
+          40.897
         ]
       },
-      "ratio": 0.06
+      "ratio": 0.07
     },
     {
       "key": "delayed-p99",
@@ -1667,53 +1680,53 @@
       "longPoll": true,
       "scenario": "delayed",
       "bunqueue": {
-        "median": 1180.736,
-        "min": 1151.038,
-        "max": 1220.556,
+        "median": 1128.527,
+        "min": 1082.421,
+        "max": 1164.303,
         "runs": [
-          1220.556,
-          1180.736,
-          1187.995,
-          1151.038,
-          1166.687
+          1164.303,
+          1128.527,
+          1082.421,
+          1106.428,
+          1128.901
         ]
       },
       "bunqueueConfig": "pollTimeout: 5000",
       "bullmq": {
-        "median": 81.622,
-        "min": 81.027,
-        "max": 81.854,
+        "median": 84.075,
+        "min": 83.426,
+        "max": 86.06,
         "runs": [
-          81.623,
-          81.622,
-          81.066,
-          81.027,
-          81.854
+          83.426,
+          83.655,
+          86.06,
+          85.951,
+          84.075
         ]
       },
       "bullmqRuntime": "Bun",
       "bullmqNode": {
-        "median": 81.961,
-        "min": 81.683,
-        "max": 82.674,
+        "median": 85.982,
+        "min": 83.372,
+        "max": 86.232,
         "runs": [
-          81.683,
-          82.61,
-          82.674,
-          81.961,
-          81.716
+          83.372,
+          85.253,
+          86.098,
+          85.982,
+          86.232
         ]
       },
       "bullmqBun": {
-        "median": 81.622,
-        "min": 81.027,
-        "max": 81.854,
+        "median": 84.075,
+        "min": 83.426,
+        "max": 86.06,
         "runs": [
-          81.623,
-          81.622,
-          81.066,
-          81.027,
-          81.854
+          83.426,
+          83.655,
+          86.06,
+          85.951,
+          84.075
         ]
       },
       "ratio": 0.07
@@ -1723,79 +1736,80 @@
       "title": "Retries (fail twice, succeed on the third attempt)",
       "unit": "jobs/s",
       "higherIsBetter": true,
+      "longPoll": false,
       "scenario": "retry",
       "bunqueue": {
-        "median": 809,
-        "min": 806,
-        "max": 819,
+        "median": 619,
+        "min": 558,
+        "max": 772,
         "runs": [
-          809,
-          819,
-          809,
-          806,
-          812
+          558,
+          576,
+          727,
+          772,
+          619
         ]
       },
       "bunqueueConfig": "defaults",
       "bullmq": {
-        "median": 4985,
-        "min": 4978,
-        "max": 4989,
+        "median": 6235,
+        "min": 6049,
+        "max": 6431,
         "runs": [
-          4978,
-          4989,
-          4984,
-          4986,
-          4985
+          6229,
+          6049,
+          6431,
+          6235,
+          6237
         ]
       },
       "bullmqRuntime": "Bun",
       "bullmqNode": {
-        "median": 4074,
-        "min": 4047,
-        "max": 4141,
+        "median": 5250,
+        "min": 5242,
+        "max": 5256,
         "runs": [
-          4139,
-          4057,
-          4047,
-          4141,
-          4074
+          5252,
+          5256,
+          5245,
+          5242,
+          5250
         ]
       },
       "bullmqBun": {
-        "median": 4985,
-        "min": 4978,
-        "max": 4989,
+        "median": 6235,
+        "min": 6049,
+        "max": 6431,
         "runs": [
-          4978,
-          4989,
-          4984,
-          4986,
-          4985
+          6229,
+          6049,
+          6431,
+          6235,
+          6237
         ]
       },
-      "ratio": 0.16
+      "ratio": 0.1
     }
   ],
   "footprint": {
     "memory": {
       "bunqueue": {
-        "idleMiB": 46,
-        "backlogMiB": 2252
+        "idleMiB": 57,
+        "backlogMiB": 2392
       },
       "redis": {
         "idleMiB": 24,
-        "backlogMiB": 618
+        "backlogMiB": 578
       }
     },
     "durable": {
       "bunqueue": {
-        "idleMiB": 49,
-        "backlogMiB": 2415
+        "idleMiB": 60,
+        "backlogMiB": 2473
       },
       "redis": {
         "idleMiB": 24,
-        "backlogMiB": 583
+        "backlogMiB": 586
       }
     }
   },
@@ -1813,8 +1827,8 @@
       "label": "faster concurrent adds"
     },
     {
-      "key": "drain-4",
-      "label": "more jobs processed, 4 worker processes"
+      "key": "retry",
+      "label": "faster retries"
     }
   ]
 }

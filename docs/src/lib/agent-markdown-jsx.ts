@@ -1,4 +1,5 @@
 import { DOC_ISO_DIAGRAMS, type DocIsoId } from '../data/isoDiagrams';
+import { renderBenchTableMarkdown } from './benchMarkdown';
 
 /**
  * Balanced multiline JSX tag scanner and Markdown renderers for documentation
@@ -202,6 +203,10 @@ const DIAGRAM_TAGS = new Set([
   'K8sIsoDiagram',
   'OpsIsoDiagram',
   'DocIsoDiagram',
+  'BenchIsoDiagram',
+  'BenchIsoChart',
+  'BenchMetricBars',
+  'BenchScorecard',
 ]);
 
 function plainDiagramText(value: string): string {
@@ -244,6 +249,11 @@ export function renderPrimitiveSelfClosing(
       })
       .filter((line): line is string => line !== null);
     return lines.length ? ['', ...lines, ''] : null;
+  }
+
+  if (tag === 'BenchCompareTable') {
+    const mode = extractStringProp(attrs, 'mode') ?? 'memory';
+    return renderBenchTableMarkdown(mode, indent);
   }
 
   if (DIAGRAM_TAGS.has(tag)) {

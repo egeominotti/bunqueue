@@ -1,0 +1,155 @@
+---
+import { isoBox, isoCylinderBody } from './isoGeometry';
+import rawData from '../../data/benchmark-vs-bullmq.json';
+import { shortCpuName, type BenchDataset } from '../../lib/benchFormat';
+
+interface Props {
+  title: string;
+}
+
+const { title } = Astro.props;
+const data = rawData as unknown as BenchDataset;
+const cpuShort = shortCpuName(data.machine.cpu);
+
+// Broker silicon cubes/cylinders on CCD0 (left), clear spacing around OR pill (x:136..164)
+const bqBox = isoBox(86, 138, 42, 14, 22);
+const redisCyl = isoCylinderBody(212, 128, 42, 13, 30);
+
+// Center NVMe cylinder aligned to exact midpoint x=369 between CCD0 (right=272) and CCD1 (left=466)
+const ioCyl = isoCylinderBody(369, 204, 52, 14, 24);
+
+// Client silicon prisms on CCD1 (right), generous clearance below subtitle y=82
+const prodBox = isoBox(554, 114, 54, 14, 16);
+const workerBox = isoBox(672, 162, 54, 14, 16);
+const verifyBox = isoBox(554, 212, 54, 14, 16);
+
+const flowPush = 'M 498 114 C 396 114, 344 134, 258 134';
+const flowPull = 'M 258 154 C 368 154, 438 162, 616 162';
+---
+
+<svg class="k8s-iso-svg" viewBox="0 0 760 356" role="img" aria-label={title}>
+  <!-- Top methodology seal with generous horizontal padding -->
+  <g>
+    <rect x="148" y="8" width="464" height="24" rx="12" fill="var(--bqd-panel)" stroke="var(--bqd-line-strong)" />
+    <text x="380" y="24" text-anchor="middle" fill="var(--bqd-tone-emerald)" font-size="9.2" font-weight="700" class="k8s-iso-mono">
+      {data.reps} MEASURED RUNS + 1 WARM-UP · ONE BROKER AT A TIME · 0 LOST / 0 DUPLICATES
+    </text>
+  </g>
+
+  <!-- Left isometric domain: CCD0 Broker Silicon -->
+  <g stroke-width="1.25">
+    <rect x="16" y="48" width="256" height="212" rx="12" fill="var(--bqd-panel)" stroke="var(--bqd-line)" />
+    <text x="30" y="68" fill="var(--bqd-tone-emerald)" font-size="9.2" font-weight="740" class="k8s-iso-mono">
+      CCD0 · BROKER SILICON
+    </text>
+    <text x="30" y="83" fill="var(--bqd-muted)" font-size="8.5" class="k8s-iso-mono">
+      2 physical cores · 4 threads · dedicated L3
+    </text>
+
+    <!-- bunqueue isometric block -->
+    <polygon points={bqBox.top} class="iso-top-teal" />
+    <polygon points={bqBox.left} class="iso-left-teal" />
+    <polygon points={bqBox.right} class="iso-right-teal" />
+    <text x="86" y="141" text-anchor="middle" fill="var(--bqd-ink)" font-size="9.2" font-weight="740">bunqueue</text>
+    <text x="86" y="190" text-anchor="middle" fill="var(--bqd-tone-emerald)" font-size="8.4" font-weight="680" class="k8s-iso-mono">
+      v{data.versions.bunqueue} · :6789
+    </text>
+
+    <!-- XOR divider pill -->
+    <rect x="136" y="132" width="28" height="18" rx="9" fill="var(--bqd-panel-2)" stroke="var(--bqd-line-strong)" />
+    <text x="150" y="144" text-anchor="middle" fill="var(--bqd-muted)" font-size="8" font-weight="740" class="k8s-iso-mono">OR</text>
+
+    <!-- Redis isometric cylinder -->
+    <path d={redisCyl} class="iso-left-indigo" />
+    <ellipse cx="212" cy="128" rx="42" ry="13" class="iso-top-indigo" />
+    <text x="212" y="132" text-anchor="middle" fill="var(--bqd-ink)" font-size="9.2" font-weight="740">Redis</text>
+    <text x="212" y="190" text-anchor="middle" fill="var(--bqd-tone-indigo)" font-size="8.4" font-weight="680" class="k8s-iso-mono">
+      v{data.versions.redis} · :6400
+    </text>
+
+    <text x="144" y="224" text-anchor="middle" fill="var(--bqd-body)" font-size="9.1">
+      Fresh process &amp; clean data dir every cell
+    </text>
+    <text x="144" y="242" text-anchor="middle" fill="var(--bqd-muted)" font-size="8.4" class="k8s-iso-mono">
+      Never shares a core or L3 with clients
+    </text>
+  </g>
+
+  <!-- Right isometric domain: CCD1 Client Silicon -->
+  <g stroke-width="1.25">
+    <rect x="466" y="48" width="278" height="212" rx="12" fill="var(--bqd-panel)" stroke="var(--bqd-line)" />
+    <text x="480" y="68" fill="var(--bqd-tone-pink)" font-size="9.2" font-weight="740" class="k8s-iso-mono">
+      CCD1 · CLIENT SILICON
+    </text>
+    <text x="480" y="83" fill="var(--bqd-muted)" font-size="8.5" class="k8s-iso-mono">
+      8 physical cores · 16 threads · separate L3
+    </text>
+
+    <!-- Open-loop producer -->
+    <polygon points={prodBox.top} class="iso-top-pink" />
+    <polygon points={prodBox.left} class="iso-left-pink" />
+    <polygon points={prodBox.right} class="iso-right-pink" />
+    <text x="554" y="117" text-anchor="middle" fill="var(--bqd-ink)" font-size="9.4" font-weight="740">Producer</text>
+    <text x="554" y="156" text-anchor="middle" fill="var(--bqd-tone-pink)" font-size="8.1" font-weight="660" class="k8s-iso-mono">
+      open-loop paced
+    </text>
+
+    <!-- Worker pool -->
+    <polygon points={workerBox.top} class="iso-top-teal" />
+    <polygon points={workerBox.left} class="iso-left-teal" />
+    <polygon points={workerBox.right} class="iso-right-teal" />
+    <text x="672" y="165" text-anchor="middle" fill="var(--bqd-ink)" font-size="9.4" font-weight="740">Workers</text>
+    <text x="672" y="206" text-anchor="middle" fill="var(--bqd-tone-emerald)" font-size="8" font-weight="660" class="k8s-iso-mono">
+      1/4/8 · Node &amp; Bun
+    </text>
+
+    <!-- Exact-once verifier -->
+    <polygon points={verifyBox.top} class="iso-top-neutral" />
+    <polygon points={verifyBox.left} class="iso-left-neutral" />
+    <polygon points={verifyBox.right} class="iso-right-neutral" />
+    <text x="554" y="215" text-anchor="middle" fill="var(--bqd-ink)" font-size="9.3" font-weight="720">Verifier</text>
+    <text x="554" y="252" text-anchor="middle" fill="var(--bqd-muted)" font-size="8.1" class="k8s-iso-mono">
+      exact-once oracle
+    </text>
+  </g>
+
+  <!-- Animated loopback pipes across CCD boundary -->
+  <g>
+    <path d={flowPush} class="iso-flow" stroke="var(--bqd-tone-pink)" />
+    <circle r="3.1" fill="var(--bqd-tone-pink)">
+      <animateMotion dur="1.5s" repeatCount="indefinite" path={flowPush} />
+    </circle>
+    <text x="369" y="102" text-anchor="middle" fill="var(--bqd-tone-pink)" font-size="8.7" font-weight="700" class="k8s-iso-mono">
+      PUSH / PUSHB · loopback TCP
+    </text>
+
+    <path d={flowPull} class="iso-flow-up" stroke="var(--bqd-tone-emerald)" />
+    <circle r="3.1" fill="var(--bqd-tone-emerald)">
+      <animateMotion dur="1.7s" repeatCount="indefinite" path={flowPull} />
+    </circle>
+    <text x="369" y="176" text-anchor="middle" fill="var(--bqd-tone-emerald)" font-size="8.7" font-weight="700" class="k8s-iso-mono">
+      PULL / ACK · verified 1x
+    </text>
+  </g>
+
+  <!-- Center NVMe / ZFS dedicated host I/O cylinder -->
+  <g stroke-width="1.25">
+    <path d={ioCyl} class="iso-left-amber" />
+    <ellipse cx="369" cy="204" rx="52" ry="14" class="iso-top-amber" />
+    <text x="369" y="207" text-anchor="middle" fill="var(--bqd-ink)" font-size="9.2" font-weight="740">Shared NVMe</text>
+    <text x="369" y="253" text-anchor="middle" fill="var(--bqd-tone-amber)" font-size="8.1" font-weight="680" class="k8s-iso-mono">
+      Same disk for SQLite &amp; AOF
+    </text>
+  </g>
+
+  <!-- Bottom hardware baseplate -->
+  <g stroke-width="1.2">
+    <polygon points="380,278 738,300 380,324 22,300" class="iso-platform" />
+    <text x="380" y="303" text-anchor="middle" fill="var(--bqd-ink)" font-size="9.6" font-weight="720" class="k8s-iso-mono">
+      {cpuShort} · 1:1 PINNED CORES · DEDICATED HOST I/O THREADS
+    </text>
+    <text x="380" y="344" text-anchor="middle" fill="var(--bqd-muted)" font-size="9.1">
+      Open-loop pacing measures latency from scheduled send time, so any broker saturation shows up immediately as real latency.
+    </text>
+  </g>
+</svg>

@@ -48,6 +48,7 @@
 !docs/src/data/
 !docs/src/data/firstJob.ts
 !docs/src/data/apiVersions.json
+!docs/src/data/benchmark-vs-bullmq.json
 !docs/src/data/isoDiagrams/
 !docs/src/data/isoDiagrams/**
 !docs/scripts/
@@ -61,6 +62,8 @@
 !docs/src/lib/llms-full.ts
 !docs/src/lib/agent-markdown.ts
 !docs/src/lib/agent-markdown-jsx.ts
+!docs/src/lib/benchFormat.ts
+!docs/src/lib/benchMarkdown.ts
 !docs/src/components/
 !docs/src/components/diagrams/
 !docs/src/components/diagrams/isoTypes.ts

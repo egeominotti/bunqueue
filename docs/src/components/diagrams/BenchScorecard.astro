@@ -1,0 +1,244 @@
+---
+import '../../styles/docs-diagrams.css';
+import rawData from '../../data/benchmark-vs-bullmq.json';
+import {
+  compactRate,
+  fmtMetricVal,
+  fmtMs,
+  fmtTimes,
+  metricByKey,
+  metricLead,
+  type BenchDataset,
+} from '../../lib/benchFormat';
+
+const data = rawData as unknown as BenchDataset;
+
+interface Props {
+  title?: string;
+}
+
+const { title = 'Executive benchmark scorecard' } = Astro.props;
+
+const bulkMem = metricByKey(data.memory, 'add-bulk');
+const concMem = metricByKey(data.memory, 'add-concurrent');
+const delayMem = metricByKey(data.memory, 'delayed-p50');
+const drain4Mem = metricByKey(data.memory, 'drain-4');
+const p50_10k = metricByKey(data.memory, 'latency-10k-p50');
+const p99_10k = metricByKey(data.memory, 'latency-10k-p99');
+const retryMem = metricByKey(data.memory, 'retry');
+const drain4Dur = metricByKey(data.durable, 'drain-4');
+const delayDur = metricByKey(data.durable, 'delayed-p50');
+const bulkDur = metricByKey(data.durable, 'add-bulk');
+
+const fpMemBq = data.footprint.memory.bunqueue?.backlogMiB ?? 0;
+const fpMemRedis = data.footprint.memory.redis?.backlogMiB ?? 1;
+const rssFactor = fpMemBq / Math.max(fpMemRedis, 1);
+
+const requireLead = (m: Parameters<typeof metricLead>[0]) =>
+  metricLead(m) ?? { bqLeads: true, factor: 1 };
+
+const delayDurLead = requireLead(delayDur);
+const drain4DurLead = requireLead(drain4Dur);
+const p99Lead = requireLead(p99_10k);
+const bulkLead = requireLead(bulkMem);
+const concLead = requireLead(concMem);
+const delayMemLead = requireLead(delayMem);
+const drain4MemLead = requireLead(drain4Mem);
+const retryLead = requireLead(retryMem);
+
+const kpis = [
+  {
+    kicker: 'Bulk Enqueue (RAM)',
+    val: fmtMetricVal(bulkMem, bulkMem.bunqueue!),
+    badge: `${fmtTimes(bulkLead.factor)} faster`,
+    vs: `vs BullMQ ${fmtMetricVal(bulkMem, bulkMem.bullmq!)} (${bulkMem.bullmqRuntime ?? 'best'})`,
+    tone: 'pink',
+  },
+  {
+    kicker: '64 In-Flight Add (RAM)',
+    val: fmtMetricVal(concMem, concMem.bunqueue!),
+    badge: `${fmtTimes(concLead.factor)} faster`,
+    vs: `vs BullMQ ${fmtMetricVal(concMem, concMem.bullmq!)} (${concMem.bullmqRuntime ?? 'best'})`,
+    tone: 'emerald',
+  },
+  {
+    kicker: 'Delayed Precision (p50)',
+    val: `${fmtMs(delayMem.bunqueue!.median)} ms`,
+    badge: `${fmtTimes(delayMemLead.factor)} tighter`,
+    vs: `vs BullMQ ${fmtMs(delayMem.bullmq!.median)} ms (${delayMem.bullmqRuntime ?? 'best'})`,
+    tone: 'emerald',
+  },
+  {
+    kicker: '4-Worker Drain (RAM)',
+    val: fmtMetricVal(drain4Mem, drain4Mem.bunqueue!),
+    badge: `${fmtTimes(drain4MemLead.factor)} faster`,
+    vs: `vs BullMQ ${fmtMetricVal(drain4Mem, drain4Mem.bullmq!)} (${drain4Mem.bullmqRuntime ?? 'best'})`,
+    tone: 'pink',
+  },
+];
+
+const bqWins = [
+  `Bulk & concurrent admission in RAM: ${fmtTimes(bulkLead.factor)} bulk (${compactRate(bulkMem.bunqueue!.median)}/s) and ${fmtTimes(concLead.factor)} concurrent (${compactRate(concMem.bunqueue!.median)}/s).`,
+  `Multi-worker backlog drain in RAM: ${fmtTimes(drain4MemLead.factor)} faster at 4 workers (${compactRate(drain4Mem.bunqueue!.median)}/s) and ${fmtTimes(retryLead.factor)} faster retries.`,
+  `Timer & delayed-job precision: ${fmtTimes(delayMemLead.factor)} closer to due time in RAM (${fmtMs(delayMem.bunqueue!.median)} ms vs ${fmtMs(delayMem.bullmq!.median)} ms)${delayDurLead.bqLeads ? ` and ${fmtTimes(delayDurLead.factor)} tighter on disk (${fmtMs(delayDur.bunqueue!.median)} ms)` : ''}.`,
+  `Median pickup latency in RAM stays sub-millisecond up to 10,000 jobs/s (${fmtMs(p50_10k.bunqueue!.median)} ms vs ${fmtMs(p50_10k.bullmq!.median)} ms).`,
+];
+
+const bullWins = [
+  `Sustained durable backlog drain: Redis AOF everysec leads SQLite WAL by ${fmtTimes(drain4DurLead.factor)} at 4 workers (${compactRate(drain4Dur.bullmq!.median)}/s vs ${compactRate(drain4Dur.bunqueue!.median)}/s).`,
+  `Memory footprint at 1M queued jobs: Redis C structures use ${rssFactor.toFixed(1)}x less resident RAM (${fpMemRedis.toLocaleString('en-US')} MiB vs ${fpMemBq.toLocaleString('en-US')} MiB).`,
+  `${p99Lead.bqLeads ? 'Durable bulk ingest' : 'High-load tail latency (p99)'}: ${p99Lead.bqLeads ? `Redis AOF edges bulk disk add (${compactRate(bulkDur.bullmq!.median)}/s vs ${compactRate(bulkDur.bunqueue!.median)}/s)` : `BullMQ keeps tighter p99 pickup at 10,000 jobs/s (${fmtMs(p99_10k.bullmq!.median)} ms vs ${fmtMs(p99_10k.bunqueue!.median)} ms)`}.`,
+  `Single-broker durable throughput above ~${compactRate(drain4Dur.bunqueue!.median)}/s without moving to PostgreSQL multi-broker mode.`,
+];
+---
+
+<section class="bqd not-content bqs" aria-label={title}>
+  <div class="bqs-kpis">
+    {kpis.map((item) => (
+      <article class={`bqs-kpi bqd-tone-${item.tone}`}>
+        <span class="bqs-kicker">{item.kicker}</span>
+        <div class="bqs-val-row">
+          <strong class="bqs-val">{item.val}</strong>
+          <span class={`bqd-pill bqd-tone-${item.tone}`}>{item.badge}</span>
+        </div>
+        <span class="bqs-vs">{item.vs}</span>
+      </article>
+    ))}
+  </div>
+
+  <div class="bqs-split">
+    <article class="bqs-col bqd-tone-emerald">
+      <header class="bqs-col-head">
+        <span class="bqd-pill bqd-tone-emerald">
+          <span class="bqd-dot" aria-hidden="true"></span>
+          Where bunqueue {data.versions.bunqueue} leads
+        </span>
+      </header>
+      <ul class="bqs-list">
+        {bqWins.map((line) => <li>{line}</li>)}
+      </ul>
+    </article>
+
+    <article class="bqs-col bqd-tone-indigo">
+      <header class="bqs-col-head">
+        <span class="bqd-pill bqd-tone-indigo">
+          <span class="bqd-dot" aria-hidden="true"></span>
+          Where BullMQ {data.versions.bullmq} + Redis {data.versions.redis} leads
+        </span>
+      </header>
+      <ul class="bqs-list">
+        {bullWins.map((line) => <li>{line}</li>)}
+      </ul>
+    </article>
+  </div>
+</section>
+
+<style>
+  .bqs {
+    container-type: inline-size;
+    container-name: bqs;
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+  }
+
+  .bqs-kpis {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.75rem;
+  }
+
+  .bqs-kpi {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    padding: 0.9rem 0.95rem;
+    border: 1px solid var(--bqd-tone-border);
+    border-radius: var(--bqd-radius);
+    background: var(--bqd-tone-bg);
+    box-shadow: inset 0 2px 0 0 var(--bqd-tone);
+    min-width: 0;
+  }
+
+  .bqs-kicker {
+    color: var(--bqd-muted);
+    font-family: var(--bqd-mono);
+    font-size: 0.69rem;
+    font-weight: 650;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+  }
+
+  .bqs-val-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.35rem;
+  }
+
+  .bqs-val {
+    color: var(--bqd-ink);
+    font-family: var(--bqd-mono);
+    font-size: 1.24rem;
+    font-weight: 740;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .bqs-vs {
+    color: var(--bqd-body);
+    font-size: 0.76rem;
+    line-height: 1.35;
+  }
+
+  .bqs-split {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.85rem;
+  }
+
+  .bqs-col {
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    padding: 0.95rem 1.05rem;
+    border: 1px solid var(--bqd-tone-border);
+    border-radius: var(--bqd-radius);
+    background: var(--bqd-panel);
+    box-shadow: inset 0 2px 0 0 var(--bqd-tone);
+  }
+
+  .bqs-col-head {
+    display: flex;
+    align-items: center;
+  }
+
+  .bqs-list {
+    margin: 0;
+    padding-left: 1.1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    font-size: 0.84rem;
+    line-height: 1.48;
+    color: var(--bqd-body);
+  }
+
+  .bqs-list li {
+    margin: 0;
+  }
+
+  @container bqs (max-width: 52rem) {
+    .bqs-kpis {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  @container bqs (max-width: 36rem) {
+    .bqs-kpis,
+    .bqs-split {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>
