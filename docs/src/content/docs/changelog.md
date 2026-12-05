@@ -18,6 +18,13 @@ head:
   <p class="bq-hero-sub">All notable changes to bunqueue: features, fixes, performance work and breaking changes, newest first.</p>
 </div>
 
+## [Unreleased]
+
+### Documentation
+
+- **Post-publication `v2.9.26` metadata refresh & 2.5D animated isometric release post (`docs/astro.config.mjs`, `docs/src/content/docs/blog/bunqueue-v2-9-26.md`, `docs/src/data/releaseMeta.json`, `docs/features/documentation-tooling.md`)**:
+  Ran `bun docs/scripts/generate-release-posts.ts --refresh` after live `v2.9.26` GitHub Release, GHCR/Docker Hub, Homebrew, and npm OIDC publication (`releaseMeta.json` updated for `2.9.26`), added `docs-diagrams.css` and `k8s-iso.css` to Starlight `customCss` in `docs/astro.config.mjs`, and upgraded `/blog/bunqueue-v2-9-26/` with `4` animated 2.5D isometric diagrams, a Before/After production comparison table, exact lead-paragraph phrasing (`93` test files, separated offline vs live fuzzing), and live GitHub Release / Compare footer links (`test/docs-*.test.ts`).
+
 ## [2.9.26] - 2026-12-05
 
 ### Upgrade notes

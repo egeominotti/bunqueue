@@ -175,6 +175,8 @@ export default defineConfig({
         '@fontsource/inter/700.css',
         '@fontsource/inter/800.css',
         './src/styles/custom.css',
+        './src/styles/docs-diagrams.css',
+        './src/styles/k8s-iso.css',
       ],
       defaultLocale: 'root',
       locales: {

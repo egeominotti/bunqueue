@@ -387,6 +387,10 @@ uses the unified 2D diagram and reading primitives under
   All three primitives are registered in `docs/src/lib/agent-markdown-jsx.ts`
   and `docs/scripts/validate-discovery.ts` so `/llms-full.txt` and per-page
   `.md` endpoints emit plain-Markdown summaries with zero raw JSX leaks.
+  `docs/astro.config.mjs` also includes `docs/src/styles/docs-diagrams.css`
+  and `docs/src/styles/k8s-iso.css` in Starlight `customCss` so hand-written
+  Markdown release posts under `docs/src/content/docs/blog/` can render the
+  same theme-aware `.bqd.not-content.k8s-iso` animated 2.5D isometric diagrams.
   `docs/src/components/home/HomeKubernetes.astro` and `HomeKubernetesStage.astro`
   (`docs/src/styles/home-v2-k8s.css`) render the interactive 4-scenario
   Kubernetes & HA showcase on the homepage (`/#kubernetes`), and

@@ -1,5 +1,38 @@
 {
   "versions": {
+    "2.9.26": {
+      "tag": true,
+      "release": true,
+      "npm": true,
+      "docker": true,
+      "previousTag": "v2.9.25",
+      "author": "egeominotti",
+      "contributors": [
+        "egeominotti"
+      ]
+    },
+    "2.9.25": {
+      "tag": true,
+      "release": true,
+      "npm": true,
+      "docker": true,
+      "previousTag": "v2.9.24",
+      "author": "egeominotti",
+      "contributors": [
+        "egeominotti"
+      ]
+    },
+    "2.9.24": {
+      "tag": true,
+      "release": true,
+      "npm": true,
+      "docker": true,
+      "previousTag": "v2.9.23",
+      "author": "egeominotti",
+      "contributors": [
+        "egeominotti"
+      ]
+    },
     "2.9.23": {
       "tag": true,
       "release": true,

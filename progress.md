@@ -17,58 +17,43 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ### What's Done
 
-- `release-2.9.26` (`in-progress`, branch `release-2.9.26`, base `7b65b3a7`):
-  User-authorized release preparation for `bunqueue v2.9.26` — ALL 3 mandatory
-  release gates PASS on frozen tree `d19c2989aee340a686895d6ce97f4898bbec665b`:
-  bumped `package.json` `2.9.25 -> 2.9.26`, exported `HelloResponse` from
-  `src/client/{tcpPool,index}.ts` for clean `bun run docs:api` (`0` warnings,
-  `BROKEN_DEFINED_IN=0`), aligned Docker tags across `README.md` and guides
-  (`test/docs-docker-tags-version.test.ts` `2/2`), dated concise professional
-  `docs/src/content/docs/changelog.md` (`## [2.9.26] - 2026-12-05`) with 7
-  code-audited Upgrade notes against `git diff v2.9.25..HEAD -- src/`, and
-  hand-wrote `docs/src/content/docs/blog/bunqueue-v2-9-26.md` with 2 custom
-  SVG charts, 0 em dashes, and 100% traced numbers (`generate-release-posts
-  --check` OK `263` posts, `test/docs-*.test.ts` `73/0`, `docs build` `383`
-  pages OK). Verified `bun run test:sandbox` PASS (`unit 12305/0/481`, `tcp
-  553/0/0`, `embedded 349/0/0`, anomalies `none`, `artifacts/test-sandbox/2026-12-05T14-50-07.832Z/summary.md`),
-  `bun run test:sandbox:sdk` PASS (`typescript 1078/0/0`, `python 219/0/0`,
-  `go 114/0/1`, `rust 92/0/1`, anomalies `none`, `artifacts/test-sandbox-sdk/2026-12-05T14-57-12.828Z/summary.md`),
-  Ubuntu 24.04.5 LTS + Debian 13 trixie OrbStack Machine gate PASS exit `0`
-  (each `unit 12475/0/481`, `tcp 69/69 553/553`, `embedded 43/43 349/349`,
-  `typecheck`, `format`, `tinyfs 9/0`, both deleted, `artifacts/machines/20261205T150632Z/manifest.md`),
-  and `./init.sh` GREEN (`180/0`). Remediated all Pre-Commit Release Skeptic
-  R1 findings via verified docs/state-only post-gate delta (`gate-delta.sh
-  --gated d19c2989...` exit `3`, 5 paths): expanded Upgrade notes across
-  `changelog.md` & `bunqueue-v2-9-26.md`, separated Porcupine `759`-op check
-  from `10/10` K8s suites (`345,990` jobs), aligned all figures to repo
-  records, added `TRUST_PROXY` to `guide/env-vars.mdx`, and re-verified docs
-  & harness tests (`167/0`), `generate-release-posts --check` (`263` posts),
-  `check:docs-data`, and `docs build` (`383` pages). Next: Pre-Commit Release
-  Skeptic R2 `PASS`, commit, fast-forward `main`, and await explicit push/npm
-  confirmation.
+- `blog-v2-9-26-isometric-upgrade` (`in-progress`, branch `docs-v2-9-26-epic-post`, base `f8678162`):
+  Post-publication Step 7 refresh (`generate-release-posts.ts --refresh` updated
+  `docs/src/data/releaseMeta.json` for `2.9.26` with `tag`/`release`/`npm`/`docker`),
+  added `docs-diagrams.css` and `k8s-iso.css` to Starlight `customCss` in
+  `docs/astro.config.mjs` (documented in `docs/features/documentation-tooling.md`),
+  and upgraded `docs/src/content/docs/blog/bunqueue-v2-9-26.md` with 4 animated
+  2.5D isometric diagrams, Before/After table, exact lead phrasing, and live
+  GitHub Release/Compare footer links. Verified `bun run test:sandbox` PASS on
+  frozen tree `943ebb0e` (`5.59 min`, `unit 12305/0/481`, `tcp 553/0`,
+  `embedded 349/0`, anomalies `none`, `artifacts/test-sandbox/2026-12-05T16-21-32.278Z/summary.md`),
+  followed by a verified docs/state-only post-gate delta (`gate-delta.sh --gated 943ebb0e`
+  exit `3`: CommonMark blank-line fix, SVG 4 banner font-size `8.2` fit, SVG 1
+  `PG 19 & K8s` label, SVG 3 alignment) verified by Astro `docs build` (`383`
+  pages, `4` rendered `.k8s-iso-svg` with `19`/`15`/`13`/`16` polygons + `12`
+  `<animateMotion>` + `.iso-top-teal` CSS + `0` leaked plaintext code blocks,
+  `0` raw SVG in `llms-full.txt`), docs/harness tests (`167/0`), and `./init.sh`
+  GREEN (`180/0`). Next: Pre-Commit Skeptic R2 `PASS`, commit, Pre-Push Skeptic
+  `PASS`, push `main`, watch CI green.
 
-- `proxmox-chaos-stability-hardening` (`in-progress`, branch
-  `fix-proxmox-chaos-stability-hardening`, base `5ebbb5c9`):
+- `release-2.9.26` (`done`, branch `release-2.9.26`, landed on `main` in commit
+  `f86781628b09ef5615de1295a6e8fa9f2162e5f4`, tag `v2.9.26`, CI push run
+  `47538474812` GREEN attempt 1 `56/56`, npm run `47539473564` GREEN with
+  Sigstore log `4273445632`, live `registry.npmjs.org/bunqueue/2.9.26` `latest=2.9.26`):
+  Shipped `bunqueue v2.9.26` across GitHub Release (`11` assets), GHCR + Docker Hub
+  (`sha256:a3b05ee1...`, `amd64` + `arm64`), Homebrew Tap, and npm OIDC trusted
+  publishing; all 3 pre-release gates PASS on `d19c2989` + Pre-Commit R2 & Pre-Push
+  Skeptic PASS + Step 7 `--refresh` completed.
+
+- `proxmox-chaos-stability-hardening` (`done`, branch
+  `fix-proxmox-chaos-stability-hardening`, landed on `main` in commit
+  `7b65b3a72359bacc9ec6fe42ea890e119fd67a0d`, shipped in `v2.9.26`, CI run
+  `47538474812` GREEN attempt 1 `56/56` incl. PG 17.x/18.6/19.0):
   Fixed 5 production defects RED->GREEN uncovered by zero-collision fresh-VM
   Proxmox campaigns across SQLite, standalone PostgreSQL 19 + PgBouncer, and
-  3-AZ Kubernetes (k3s): (1) Workflow Engine post-advance enqueue & internal
-  store transient PG crash durability (no spurious `failed`/Saga rollback);
-  (2) `Queue.add()` `AddBatcher` bypass for effective `durable`/`group.maxSize`/`parent`
-  plus atomic SQLite `validateBatchGroupCapacity` (`pushGroupCapacity.ts`) and
-  cross-group `dedup.replace` capacity guard; (3) PostgreSQL degraded-storage
-  TCP connection shedding & `'Storage unavailable'` fast-fail (`storageGuard.ts`,
-  per-socket `abandonJobsOnClose`); (4) automatic PgBouncer/managed-pooler
-  startup-parameter fallback (`connection.ts`, `postgresConnection.ts`);
-  (5) `waitForWorkflowCompletion()` transient PostgreSQL disconnect resilience
-  and hung-poll deadline enforcement (`waitCompletion.ts`). Remediated all
-  Pre-Commit Skeptic R1/R2 findings RED->GREEN (`WorkflowPgPoolManager` sibling
-  recovery, `runWorkflowEnqueueOp`, sync SQLite `failAndRelease`, pipelined
-  `[Auth, PUSH]` + fail-closed `getStorageStatus()` + `stallTimer` hygiene,
-  `DependencyResultTracker.hasLiveConsumersExcept`, `push.ts` over-cap same-group
-  replacement). All gates green on tree `e9e750fc` (`test:model` 12/0 99,684
-  expects, PG 19 26/0/0, `test:sandbox` `unit 12305/0/481`, `tcp 553/0`,
-  `embedded 349/0`, anomalies `none`, `./init.sh` 180/0, Skeptic R3 `PASS`);
-  merging into `main` for `release-2.9.26`.
+  3-AZ Kubernetes (k3s), remediated all Pre-Commit Skeptic R1/R2 findings, and
+  verified on `e9e750fc` (`test:model` 12/0, PG 19 26/0/0, `test:sandbox` PASS,
+  Skeptic R3 `PASS`, CI `47538474812` GREEN).
 
 - `tier1-enterprise-k8s-pg-verification` (`done`, branch
   `feat-tier1-enterprise-verification`, landed on `main` in commit
@@ -813,6 +798,18 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-12-05 — `blog-v2-9-26-isometric-upgrade` & `v2.9.26` publication closure (branch `docs-v2-9-26-epic-post`, base `f8678162`)
+
+- **Goal:** Complete `bunqueue v2.9.26` live release verification & Step 7 post-publication refresh, close `release-2.9.26` and `proxmox-chaos-stability-hardening`, and upgrade `/blog/bunqueue-v2-9-26/` with 4 animated 2.5D isometric diagrams.
+- **Live `v2.9.26` publication verified:**
+  - CI push run `47538474812` GREEN attempt 1 (`56/56` non-skipped jobs `success`); tag `v2.9.26` at `f86781628b09ef5615de1295a6e8fa9f2162e5f4`; GitHub Release `v2.9.26` published (`11` assets); GHCR & Docker Hub multi-arch `sha256:a3b05ee1...`; npm workflow `47539473564` GREEN with OIDC Sigstore provenance (`logIndex=4273445632`); `https://registry.npmjs.org/bunqueue/2.9.26` `200 OK` & `dist-tags.latest === "2.9.26"`.
+  - Closed 6 stale/failing Dependabot PRs (`#210`-`#215`), leaving `0` open PRs.
+- **Changes implemented:**
+  - `docs/src/data/releaseMeta.json`: refreshed via `bun docs/scripts/generate-release-posts.ts --refresh` (`263` versions, `194` tagged; `2.9.26` `tag`/`release`/`npm`/`docker=true`).
+  - `docs/astro.config.mjs` & `docs/features/documentation-tooling.md`: added `docs-diagrams.css` and `k8s-iso.css` to Starlight `customCss` so Markdown release posts render native Dark/Light animated 2.5D isometric `.bqd.not-content.k8s-iso` diagrams.
+  - `docs/src/content/docs/blog/bunqueue-v2-9-26.md`: upgraded with 4 animated 2.5D isometric SVG scenes (`Proxmox Fresh-VM & 4-Layer HA`, `Degraded PG TCP Shedding & Workflow Crash/PgBouncer`, `Edge Security Defense Pipeline & bunqueue-client 0.2.5`, `Multi-Node bunqueue top & Rolling Schema`), Before/After production comparison table, exact lead phrasing (`93` test files, separated offline vs live fuzzing), and live GitHub Release/Compare footer links (`0` em dashes, `100%` traced numbers).
+  - `docs/src/content/docs/changelog.md`, `feature_list.json`, `progress.md`: recorded `[Unreleased]` entry and closed `release-2.9.26` & `proxmox-chaos-stability-hardening`.
 
 ### 2026-12-05 — `release-2.9.26` preparation (branch `release-2.9.26`, base `7b65b3a7`)
 
