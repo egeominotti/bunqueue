@@ -1,0 +1,242 @@
+---
+import SocialIcons from 'virtual:starlight/components/SocialIcons';
+import ThemeSelect from 'virtual:starlight/components/ThemeSelect';
+import { SITE_NAV_LINKS, isNavLinkActive } from '../lib/siteNav';
+
+interface Props {
+  pathname: string;
+}
+
+const { pathname } = Astro.props;
+const isHome = pathname === '/' || pathname === '';
+const homeJumps = [
+  { label: 'Operate (TUI & Web)', href: '#live-top' },
+  { label: 'Architecture', href: '#architecture' },
+  { label: 'Benchmarks', href: '#benchmarks' },
+  { label: 'Kubernetes HA', href: '#kubernetes' },
+  { label: 'Quickstart', href: '#quickstart' },
+];
+---
+
+<button
+  type="button"
+  class="bq-splash-menu-btn md:sl-hidden print:hidden"
+  aria-label="Toggle site navigation"
+  aria-expanded="false"
+  aria-controls="bq-splash-drawer"
+  data-splash-menu-toggle
+>
+  <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" class="bq-icon-open">
+    <path
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      d="M4 7h16M4 12h16M4 17h16"
+    />
+  </svg>
+  <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" class="bq-icon-close">
+    <path
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      d="M6 6l12 12M18 6L6 18"
+    />
+  </svg>
+</button>
+
+<div id="bq-splash-drawer" class="bq-splash-drawer md:sl-hidden print:hidden" hidden data-splash-drawer>
+  <div class="bq-splash-drawer-inner">
+    <nav class="bq-splash-nav" aria-label="Mobile site navigation">
+      {SITE_NAV_LINKS.map((link) => (
+        <a href={link.href} aria-current={isNavLinkActive(link.id, pathname) ? 'page' : undefined}>
+          <span>{link.label}</span>
+          <span aria-hidden="true">→</span>
+        </a>
+      ))}
+    </nav>
+    {isHome && (
+      <nav class="bq-splash-jumps" aria-label="On this page">
+        <span class="bq-splash-jumps-lbl">On this page</span>
+        <div class="bq-splash-jump-pills">
+          {homeJumps.map((item) => (
+            <a href={item.href}>{item.label}</a>
+          ))}
+        </div>
+      </nav>
+    )}
+    <div class="bq-splash-drawer-foot">
+      <div class="sl-flex social-icons">
+        <SocialIcons />
+      </div>
+      <ThemeSelect />
+    </div>
+  </div>
+</div>
+
+<script>
+  const toggleBtn = document.querySelector<HTMLButtonElement>('[data-splash-menu-toggle]');
+  const drawer = document.querySelector<HTMLElement>('[data-splash-drawer]');
+  if (toggleBtn && drawer) {
+    const setOpen = (open: boolean) => {
+      toggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      drawer.hidden = !open;
+      document.documentElement.style.overflow = open ? 'hidden' : '';
+    };
+    toggleBtn.addEventListener('click', () => setOpen(drawer.hidden));
+    drawer.querySelectorAll<HTMLAnchorElement>('a').forEach((link) => {
+      link.addEventListener('click', () => setOpen(false));
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !drawer.hidden) {
+        setOpen(false);
+        toggleBtn.focus();
+      }
+    });
+    document.addEventListener('click', (e) => {
+      if (drawer.hidden) return;
+      const target = e.target as Node | null;
+      if (target && !drawer.contains(target) && !toggleBtn.contains(target)) {
+        setOpen(false);
+      }
+    });
+    const desktopMq = window.matchMedia('(min-width: 50rem)');
+    desktopMq.addEventListener('change', (e) => {
+      if (e.matches && !drawer.hidden) setOpen(false);
+    });
+  }
+</script>
+
+<style>
+  .bq-splash-menu-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: var(--sl-menu-button-size, 2.5rem);
+    height: var(--sl-menu-button-size, 2.5rem);
+    padding: 0;
+    border: 1px solid var(--docs-line);
+    border-radius: 0.45rem;
+    background: transparent;
+    color: var(--docs-body);
+    cursor: pointer;
+  }
+  .bq-splash-menu-btn:hover,
+  .bq-splash-menu-btn[aria-expanded='true'] {
+    color: var(--docs-ink);
+    border-color: var(--docs-accent);
+  }
+  .bq-splash-menu-btn .bq-icon-close,
+  .bq-splash-menu-btn[aria-expanded='true'] .bq-icon-open {
+    display: none;
+  }
+  .bq-splash-menu-btn[aria-expanded='true'] .bq-icon-close {
+    display: block;
+  }
+
+  .bq-splash-menu-btn:focus-visible {
+    outline-offset: 1px;
+  }
+
+  .bq-splash-drawer {
+    position: fixed;
+    inset: var(--sl-nav-height) 0 auto 0;
+    height: calc(100dvh - var(--sl-nav-height));
+    z-index: 40;
+    overflow-y: auto;
+    border-top: 1px solid var(--docs-line);
+    background: var(--docs-bg);
+  }
+  .bq-splash-drawer[hidden] {
+    display: none;
+  }
+  .bq-splash-drawer-inner {
+    display: flex;
+    flex-direction: column;
+    min-height: 100%;
+    gap: 1rem;
+    padding: 1rem 1.15rem 1.4rem;
+  }
+  .bq-splash-nav {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+  .bq-splash-nav a {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 44px;
+    padding: 0 0.75rem;
+    border-radius: 0.5rem;
+    color: var(--docs-ink);
+    font-size: 0.96rem;
+    font-weight: 560;
+    text-decoration: none;
+  }
+  .bq-splash-nav a:hover,
+  .bq-splash-nav a[aria-current='page'] {
+    background: var(--docs-accent-soft);
+    color: var(--docs-accent);
+  }
+  .bq-splash-jumps {
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--docs-line);
+  }
+  .bq-splash-jumps-lbl {
+    display: block;
+    margin-bottom: 0.55rem;
+    font-family: var(--docs-mono, ui-monospace, monospace);
+    font-size: 0.72rem;
+    font-weight: 650;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--docs-muted);
+  }
+  .bq-splash-jump-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+  }
+  .bq-splash-jump-pills a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 40px;
+    padding: 0 0.8rem;
+    border-radius: 999px;
+    border: 1px solid var(--docs-line-strong);
+    background: var(--docs-panel);
+    color: var(--docs-body);
+    font-size: 0.84rem;
+    font-weight: 540;
+    text-decoration: none;
+  }
+  .bq-splash-jump-pills a:hover {
+    border-color: var(--docs-accent);
+    color: var(--docs-ink);
+  }
+  .bq-splash-drawer-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-top: auto;
+    padding-top: 1rem;
+    border-top: 1px solid var(--docs-line);
+  }
+  .bq-splash-drawer-foot :global(.social-icons a) {
+    padding: 0.45rem;
+    color: var(--docs-ink);
+  }
+  .bq-splash-drawer-foot :global(.social-icons::after) {
+    display: none;
+  }
+  @media (min-width: 50rem) {
+    .bq-splash-menu-btn,
+    .bq-splash-drawer {
+      display: none !important;
+    }
+  }
+</style>

@@ -1,23 +1,5 @@
 import { K8S_SCENARIOS } from '../data/homeKubernetes';
-
-function bindTablistKeyboard(
-  tabs: HTMLButtonElement[],
-  onSelect: (tab: HTMLButtonElement) => void
-): void {
-  tabs.forEach((tab, idx) => {
-    tab.addEventListener('keydown', (e) => {
-      let nextIdx = -1;
-      if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
-      else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
-      else if (e.key === 'Home') nextIdx = 0;
-      else if (e.key === 'End') nextIdx = tabs.length - 1;
-      if (nextIdx < 0) return;
-      e.preventDefault();
-      tabs[nextIdx].focus();
-      onSelect(tabs[nextIdx]);
-    });
-  });
-}
+import { bindCopyButton, bindTablist } from './homeInteractions';
 
 export function initHomeKubernetes(): void {
   const stage = document.querySelector<HTMLElement>('[data-k8s-stage]');
@@ -68,6 +50,7 @@ export function initHomeKubernetes(): void {
 
       for (const idNum of [1, 2, 3, 4]) {
         const p = spec.pods[idNum];
+        if (!p) continue;
         const podGroup = stage.querySelector<SVGGElement>(`[data-k8s-pod="${idNum}"]`);
         const box = stage.querySelector<SVGRectElement>(`[data-k8s-pod-box="${idNum}"]`);
         const led = stage.querySelector<SVGCircleElement>(`[data-k8s-pod-led="${idNum}"]`);
@@ -140,23 +123,26 @@ export function initHomeKubernetes(): void {
 
     const startLoop = () => {
       stopLoop();
-      if (!autoPlay || !inView) return;
+      if (!autoPlay || !inView || document.hidden) return;
       timer = window.setInterval(() => {
+        if (document.hidden) return;
         const next = order[(order.indexOf(current) + 1) % order.length];
         applyScenario(next);
       }, 5500);
     };
 
-    const selectTab = (tab: HTMLButtonElement) => {
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) stopLoop();
+      else if (inView && autoPlay) startLoop();
+    });
+
+    bindTablist(tabs, (tab) => {
       if (!tab.dataset.k8sScenario) return;
       autoPlay = false;
       syncPlayUi();
       stopLoop();
       applyScenario(tab.dataset.k8sScenario);
-    };
-
-    tabs.forEach((tab) => tab.addEventListener('click', () => selectTab(tab)));
-    bindTablistKeyboard(tabs, selectTab);
+    });
 
     playBtn?.addEventListener('click', () => {
       autoPlay = !autoPlay;
@@ -182,40 +168,23 @@ export function initHomeKubernetes(): void {
     const mTabs = Array.from(manifestRoot.querySelectorAll<HTMLButtonElement>('[data-k8s-mtab]'));
     const mPanels = Array.from(manifestRoot.querySelectorAll<HTMLElement>('[data-k8s-mpanel]'));
     const copyBtn = manifestRoot.querySelector<HTMLButtonElement>('[data-k8s-copy]');
-    let copyTimer: number | undefined;
+    const copyStatus = manifestRoot.querySelector<HTMLElement>('[data-k8s-copy-status]');
 
-    const selectManifest = (tab: HTMLButtonElement) => {
+    bindTablist(mTabs, (tab) => {
       const id = tab.dataset.k8sMtab;
       if (!id) return;
-      mTabs.forEach((t) => {
-        const active = t.dataset.k8sMtab === id;
-        t.setAttribute('aria-selected', active ? 'true' : 'false');
-        t.tabIndex = active ? 0 : -1;
-      });
       mPanels.forEach((p) => {
         p.hidden = p.dataset.k8sMpanel !== id;
       });
-    };
-
-    mTabs.forEach((tab) => tab.addEventListener('click', () => selectManifest(tab)));
-    bindTablistKeyboard(mTabs, selectManifest);
-
-    copyBtn?.addEventListener('click', async () => {
-      const active = mPanels.find((p) => !p.hidden);
-      const text = active?.textContent?.trim() ?? '';
-      if (!text) return;
-      try {
-        await navigator.clipboard.writeText(text);
-        copyBtn.textContent = 'Copied';
-        copyBtn.classList.add('is-copied');
-        window.clearTimeout(copyTimer);
-        copyTimer = window.setTimeout(() => {
-          copyBtn.textContent = 'Copy';
-          copyBtn.classList.remove('is-copied');
-        }, 1800);
-      } catch {
-        // Clipboard unavailable
-      }
     });
+
+    bindCopyButton(
+      copyBtn,
+      () => {
+        const active = mPanels.find((p) => !p.hidden);
+        return active?.dataset.k8sRawYaml ?? active?.textContent ?? '';
+      },
+      copyStatus
+    );
   }
 }

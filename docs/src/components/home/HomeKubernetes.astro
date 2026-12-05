@@ -1,6 +1,7 @@
 ---
 import '../../styles/home-v2-k8s.css';
 import '../../styles/home-v2-k8s-side.css';
+import { Code } from '@astrojs/starlight/components';
 import rootPkg from '../../../../package.json';
 import {
   K8S_GUARANTEES,
@@ -33,7 +34,7 @@ const manifests = buildK8sManifests(rootPkg.version);
         <a class="hm-link" href="/k8s-simulator/">Launch live K8s Simulator →</a>
         <a class="hm-link" href="/guide/kubernetes/">Kubernetes guide →</a>
         <a class="hm-link" href="/blog/kubernetes-active-active-ha-verification/">TLA+ &amp; Jepsen HA Report →</a>
-        <a class="hm-link" href="/blog/bunqueue-v2-9-25/">v2.9.25 Chaos Report →</a>
+        <a class="hm-link" href="/blog/bunqueue-v2-9-26/">v2.9.26 Verification Report →</a>
       </div>
     </div>
 
@@ -87,7 +88,7 @@ const manifests = buildK8sManifests(rootPkg.version);
       </div>
 
       <div class="hm-k8s-side">
-        <div class="hm-k8s-scorecard" aria-label="Verified Kubernetes chaos scorecard">
+        <div class="hm-k8s-scorecard" role="region" aria-label="Verified Kubernetes chaos scorecard">
           {K8S_SCORECARDS.map((k) => (
             <div class="hm-k8s-kpi">
               <span class={`hm-k8s-kpi-val ${k.teal ? 'is-teal' : ''}`}>{k.val}</span>
@@ -117,17 +118,21 @@ const manifests = buildK8sManifests(rootPkg.version);
             <button type="button" class="hm-k8s-copy" data-k8s-copy aria-label="Copy Kubernetes YAML">
               Copy
             </button>
+            <span class="hm-sr-only" role="status" aria-live="polite" data-k8s-copy-status></span>
           </div>
 
           {manifests.map((m, i) => (
-            <pre
+            <div
               id={`k8s-mpanel-${m.id}`}
               role="tabpanel"
               aria-labelledby={`k8s-mtab-${m.id}`}
-              class="hm-k8s-yaml"
+              class="hm-k8s-yaml-wrap"
               hidden={i !== 0}
               data-k8s-mpanel={m.id}
-            ><code>{m.yaml}</code></pre>
+              data-k8s-raw-yaml={m.yaml}
+            >
+              <Code code={m.yaml} lang="yaml" />
+            </div>
           ))}
 
           <div class="hm-k8s-pills">
@@ -141,8 +146,8 @@ const manifests = buildK8sManifests(rootPkg.version);
 
     <div class="hm-k8s-footnote">
       <span>
-        Measured on live Proxmox VE 9.2 · k3s v1.37.2 · PostgreSQL 19.0 · 4 broker pods (512 MiB
-        memory limit) across 480 s of rolling drains, SIGKILL crashes, and database restarts.
+        Verified on clean Proxmox VE 3-AZ k3s · PostgreSQL 19.0 + PgBouncer · 4 broker pods (512 MiB
+        limit), TLA+/TLC, 10,000-seed DST, and Porcupine linearizability checks.
       </span>
       <a class="hm-link" href="/guide/workflow/durability/">Multi-pod Workflow Engine →</a>
     </div>

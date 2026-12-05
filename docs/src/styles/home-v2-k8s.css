@@ -24,9 +24,10 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
-  border-radius: 12px;
+  border-radius: 16px;
   border: 1px solid var(--hm-line-strong);
   background: var(--hm-surface);
+  box-shadow: var(--hm-shadow);
   overflow: hidden;
 }
 
@@ -142,13 +143,14 @@
 /* Animated topology canvas */
 .hm-k8s-canvas {
   position: relative;
-  padding: 1.15rem 1.15rem 0.9rem;
+  padding: 1.1rem 1.1rem 0.85rem;
   background:
     radial-gradient(62% 55% at 50% 42%, color-mix(in srgb, var(--hm-teal) 7%, transparent), transparent 75%),
     var(--hm-code-bg);
   flex: 1;
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   justify-content: center;
   transition: background 0.35s ease;
 }

@@ -1,24 +1,26 @@
 ---
 const languages = [
   { name: 'Bun', note: 'Native + TCP', href: '/guide/quickstart/' },
-  { name: 'Node.js', note: 'npm SDK', href: '/guide/sdks/' },
-  { name: 'Deno', note: 'npm: spec', href: '/guide/sdks/' },
-  { name: 'Python', note: 'PyPI SDK', href: '/guide/sdks/' },
-  { name: 'Go', note: 'Go module', href: '/guide/sdks/' },
-  { name: 'Rust', note: 'Cargo crate', href: '/guide/sdks/' },
+  { name: 'Node.js', note: 'TS/JS SDK', href: '/guide/sdks/typescript/' },
+  { name: 'Deno', note: 'TS/JS SDK', href: '/guide/sdks/typescript/' },
+  { name: 'Python', note: 'PyPI SDK', href: '/guide/sdks/python/' },
+  { name: 'Go', note: 'Go module', href: '/guide/sdks/go/' },
+  { name: 'Rust', note: 'Cargo crate', href: '/guide/sdks/rust/' },
 ];
+
+const mcpCmd = 'claude mcp add bunqueue -- bunx --package=bunqueue bunqueue-mcp';
 ---
 
-<article class="hm-tile hm-span-5">
+<article class="hm-tile hm-span-5" data-polyglot-card>
   <div>
     <span class="hm-tile-kicker">
       <i style="background: var(--hm-accent)"></i>
       Polyglot &amp; AI Agents
     </span>
-    <h3>6 runtimes. One binary protocol.</h3>
+    <h3>4 official SDKs. 6 runtimes.</h3>
     <p class="hm-tile-sub">
-      Every official SDK passes the same C01-C18 conformance suite against both SQLite and
-      PostgreSQL brokers over MessagePack TCP.
+      One TypeScript/JS SDK covers Bun, Node.js, and Deno, alongside native Python, Go, and Rust
+      clients. Every SDK passes the same C01-C18 conformance suite over MessagePack TCP.
     </p>
   </div>
 
@@ -37,10 +39,30 @@ const languages = [
       Connect Claude Code, Cursor, or Codex directly to your queues and workflows with 79 primary
       MCP tools for push, inspection, DLQ triage, cron schedules, and human-in-the-loop signals.
     </p>
+    <div class="hm-mcp-cmd">
+      <code data-mcp-cmd>{mcpCmd}</code>
+      <button type="button" class="hm-mcp-copy" data-mcp-copy aria-label="Copy Claude MCP command">
+        Copy
+      </button>
+      <span class="hm-sr-only" role="status" aria-live="polite" data-mcp-status></span>
+    </div>
   </div>
 
   <div class="hm-tile-foot">
-    <a class="hm-link" href="/guide/sdks/">All 4 official SDKs →</a>
-    <a class="hm-link" href="/guide/mcp/">MCP server guide →</a>
+    <a class="hm-link" href="/guide/sdks/">All SDK guides →</a>
+    <a class="hm-link" href="/guide/mcp/">MCP server →</a>
+    <a class="hm-link" href="/guide/workflow/ai-agents/">AI Agents →</a>
   </div>
 </article>
+
+<script>
+  import { bindCopyButton } from '../../lib/homeInteractions';
+
+  const card = document.querySelector<HTMLElement>('[data-polyglot-card]');
+  if (card) {
+    const cmd = card.querySelector<HTMLElement>('[data-mcp-cmd]');
+    const btn = card.querySelector<HTMLButtonElement>('[data-mcp-copy]');
+    const status = card.querySelector<HTMLElement>('[data-mcp-status]');
+    bindCopyButton(btn, () => cmd?.textContent ?? '', status);
+  }
+</script>

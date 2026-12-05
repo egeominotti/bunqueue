@@ -12,9 +12,6 @@ type Metric = {
   ratio: number | null;
 };
 
-const metrics = data.memory as Metric[];
-const get = (key: string) => metrics.find((m) => m.key === key)!;
-
 const compact = (v: number) =>
   v >= 1_000_000
     ? `${(v / 1_000_000).toFixed(1)}M`
@@ -30,71 +27,151 @@ const times = (r: number) => `${r >= 10 ? Math.round(r) : r.toFixed(1)}x`;
 
 const metricTitles: Record<string, string> = {
   'delayed-p50': 'Delayed job accuracy (median)',
-  'add-bulk': 'Bulk enqueue throughput',
-  'add-concurrent': 'Concurrent enqueue throughput',
-  'drain-4': '4-worker drain throughput',
+  'add-bulk': 'Bulk enqueue throughput (100/call)',
+  'add-concurrent': 'Concurrent enqueue (64 in flight)',
+  'drain-4': '4-worker backlog drain',
+  'latency-1k-p50': 'Pickup latency p50 at 1,000 jobs/s',
 };
 
-const rows = data.tiles.map(({ key, label }) => {
-  const m = get(key);
-  const bqVal = m.bunqueue!.median;
-  const bullVal = m.bullmq!.median;
-  const maxVal = Math.max(bqVal, bullVal, 0.0001);
-  // For higher-is-better, longer bar = faster. For latency (ms), shorter bar = faster.
-  const bqPct = Math.max(4, Math.round((bqVal / maxVal) * 100));
-  const bullPct = Math.max(4, Math.round((bullVal / maxVal) * 100));
-  return {
-    label: metricTitles[key] ?? label,
-    ratio: times(m.ratio!),
-    bqText: fmt(m, m.bunqueue!),
-    bullText: fmt(m, m.bullmq!),
-    bqPct,
-    bullPct,
-    lowerIsBetter: !m.higherIsBetter,
-  };
-});
+function buildRows(source: Metric[], keys: string[]) {
+  return keys.map((key) => {
+    const m = source.find((item) => item.key === key);
+    if (!m || !m.bunqueue || !m.bullmq) {
+      throw new Error(`Missing benchmark metric: ${key}`);
+    }
+    const bqVal = m.bunqueue.median;
+    const bullVal = m.bullmq.median;
+    const maxVal = Math.max(bqVal, bullVal, 0.0001);
+    const bqPct = Math.max(4, Math.round((bqVal / maxVal) * 100));
+    const bullPct = Math.max(4, Math.round((bullVal / maxVal) * 100));
+    const bqLeads = m.higherIsBetter ? bqVal >= bullVal : bqVal <= bullVal;
+    const computedRatio = m.higherIsBetter
+      ? bqVal / Math.max(bullVal, 0.0001)
+      : bullVal / Math.max(bqVal, 0.0001);
+    const leadRatio = bqLeads
+      ? (m.ratio ?? computedRatio)
+      : m.higherIsBetter
+        ? bullVal / Math.max(bqVal, 0.0001)
+        : bqVal / Math.max(bullVal, 0.0001);
+    const ratioLabel = bqLeads
+      ? `${times(leadRatio)} ${m.higherIsBetter ? 'faster' : 'lower latency'}`
+      : m.ratio && m.ratio >= 0.9
+        ? `${m.ratio.toFixed(2)}x parity (0 Redis)`
+        : `Redis AOF ${times(leadRatio)} ${m.higherIsBetter ? 'faster' : 'lower'}`;
+    return {
+      label: metricTitles[key] ?? m.title,
+      ratioLabel,
+      bqLeads,
+      bqText: fmt(m, m.bunqueue),
+      bullText: fmt(m, m.bullmq),
+      bqPct,
+      bullPct,
+    };
+  });
+}
 
-const durableDrain = (data.durable as Metric[]).find((m) => m.key === 'drain-4');
-const durableRatio =
-  durableDrain?.bullmq?.median && durableDrain?.bunqueue?.median
-    ? (durableDrain.bullmq.median / durableDrain.bunqueue.median).toFixed(1)
-    : null;
+const memRows = buildRows(data.memory as Metric[], [
+  'delayed-p50',
+  'add-bulk',
+  'add-concurrent',
+  'drain-4',
+]);
+const durableRows = buildRows(data.durable as Metric[], [
+  'add-bulk',
+  'latency-1k-p50',
+  'add-concurrent',
+  'drain-4',
+]);
 ---
 
-<article class="hm-tile hm-span-7" id="benchmarks">
+<article class="hm-tile hm-span-7" id="benchmarks" data-bench-card>
   <div>
-    <span class="hm-tile-kicker">
-      <i style="background: var(--hm-teal)"></i>
-      Measured Benchmarks · bunqueue {data.versions.bunqueue} vs BullMQ {data.versions.bullmq} + Redis {data.versions.redis}
-    </span>
-    <h3>Faster than BullMQ in memory. Measured, not claimed.</h3>
+    <div class="hm-bench-head-row">
+      <span class="hm-tile-kicker">
+        <i style="background: var(--hm-teal)"></i>
+        Benchmarks · bunqueue {data.versions.bunqueue} vs BullMQ {data.versions.bullmq} + Redis {data.versions.redis}
+      </span>
+      <div class="hm-wf-toggle" role="tablist" aria-label="Benchmark storage mode">
+        <button
+          type="button"
+          role="tab"
+          id="bench-tab-mem"
+          aria-controls="bench-panel-mem"
+          tabindex="0"
+          class="hm-wf-btn"
+          aria-selected="true"
+          data-bench-tab="memory"
+        >
+          In-Memory
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="bench-tab-dur"
+          aria-controls="bench-panel-dur"
+          tabindex="-1"
+          class="hm-wf-btn"
+          aria-selected="false"
+          data-bench-tab="durable"
+        >
+          Durable (Disk)
+        </button>
+      </div>
+    </div>
+    <h3>Faster than BullMQ in memory. Honest on disk.</h3>
     <p class="hm-tile-sub">
-      Same hardware (AMD Ryzen 9 7950X3D, Debian 13 bare metal), pinned broker cores, exact-once
-      verification across {data.reps} runs per scenario.
+      Same bare-metal host (AMD Ryzen 9 7950X3D, Debian 13), pinned broker cores, exact-once
+      verification across {data.reps} runs per scenario. Switch modes to see both strengths and
+      single-file SQLite trade-offs.
     </p>
   </div>
 
-  <div class="hm-bench-rows">
-    {rows.map((row) => (
+  <div id="bench-panel-mem" role="tabpanel" aria-labelledby="bench-tab-mem" class="hm-bench-rows" data-bench-panel="memory">
+    {memRows.map((row) => (
       <div class="hm-bench-row">
         <div class="hm-bench-meta">
           <strong>{row.label}</strong>
-          <span class="hm-bench-ratio">
-            {row.ratio} {row.lowerIsBetter ? 'lower latency' : 'faster'}
-          </span>
+          <span class={`hm-bench-ratio ${row.bqLeads ? '' : 'is-neutral'}`}>{row.ratioLabel}</span>
         </div>
         <div class="hm-bench-bars">
           <div class="hm-bar-line">
             <span>bunqueue</span>
             <span class="hm-bar-track">
-              <span class="hm-bar-fill is-bq" style={`width: ${row.bqPct}%`}></span>
+              <span class="hm-bar-fill is-bq" style={`--bar-w: ${row.bqPct}%`}></span>
             </span>
             <span class="hm-bar-val">{row.bqText}</span>
           </div>
           <div class="hm-bar-line">
             <span>BullMQ</span>
             <span class="hm-bar-track">
-              <span class="hm-bar-fill is-bull" style={`width: ${row.bullPct}%`}></span>
+              <span class="hm-bar-fill is-bull" style={`--bar-w: ${row.bullPct}%`}></span>
+            </span>
+            <span class="hm-bar-val">{row.bullText}</span>
+          </div>
+        </div>
+      </div>
+    ))}
+  </div>
+
+  <div id="bench-panel-dur" role="tabpanel" aria-labelledby="bench-tab-dur" class="hm-bench-rows" hidden data-bench-panel="durable">
+    {durableRows.map((row) => (
+      <div class="hm-bench-row">
+        <div class="hm-bench-meta">
+          <strong>{row.label}</strong>
+          <span class={`hm-bench-ratio ${row.bqLeads ? '' : 'is-neutral'}`}>{row.ratioLabel}</span>
+        </div>
+        <div class="hm-bench-bars">
+          <div class="hm-bar-line">
+            <span>bunqueue</span>
+            <span class="hm-bar-track">
+              <span class="hm-bar-fill is-bq" style={`--bar-w: ${row.bqPct}%`}></span>
+            </span>
+            <span class="hm-bar-val">{row.bqText}</span>
+          </div>
+          <div class="hm-bar-line">
+            <span>BullMQ</span>
+            <span class="hm-bar-track">
+              <span class="hm-bar-fill is-bull" style={`--bar-w: ${row.bullPct}%`}></span>
             </span>
             <span class="hm-bar-val">{row.bullText}</span>
           </div>
@@ -104,11 +181,40 @@ const durableRatio =
   </div>
 
   <div class="hm-tile-foot">
-    <span>
-      {durableRatio
-        ? `Durable mode note: Redis AOF leads 4-worker drain by ${durableRatio}x over single-file SQLite.`
-        : 'In-memory mode shown; durable comparisons included in the full report.'}
-    </span>
-    <a class="hm-link" href="/guide/benchmarks/">Full benchmark report →</a>
+    <span>SQLite WAL vs Redis AOF · embedded benchmarks reach 186.4K/s on disk</span>
+    <div class="hm-bench-links">
+      <a class="hm-link" href="/guide/bullmq-benchmark/">vs BullMQ details →</a>
+      <a class="hm-link" href="/guide/benchmarks/">Full report →</a>
+    </div>
   </div>
 </article>
+
+<script>
+  import { bindTablist } from '../../lib/homeInteractions';
+
+  const benchCard = document.querySelector<HTMLElement>('[data-bench-card]');
+  if (benchCard) {
+    const bTabs = Array.from(benchCard.querySelectorAll<HTMLButtonElement>('[data-bench-tab]'));
+    const bPanels = Array.from(benchCard.querySelectorAll<HTMLElement>('[data-bench-panel]'));
+    bindTablist(bTabs, (tab) => {
+      const id = tab.dataset.benchTab;
+      bPanels.forEach((p) => {
+        p.hidden = p.dataset.benchPanel !== id;
+      });
+    });
+
+    if ('IntersectionObserver' in window) {
+      benchCard.classList.add('has-motion');
+      const obs = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((e) => e.isIntersecting)) {
+            benchCard.classList.add('is-inview');
+            obs.disconnect();
+          }
+        },
+        { threshold: 0.15 }
+      );
+      obs.observe(benchCard);
+    }
+  }
+</script>

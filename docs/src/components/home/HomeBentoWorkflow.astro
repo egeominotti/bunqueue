@@ -1,5 +1,13 @@
 ---
-// Interactive Workflow Engine & Durable Sagas Bento Tile with live Happy Path / Rollback toggle.
+import { Code } from '@astrojs/starlight/components';
+
+const wfSnippet = [
+  "const order = new Workflow('order')",
+  "  .step('charge', (ctx) => pay(ctx.input), {",
+  '    compensate: (ctx) => refund(ctx.steps.charge.txId),',
+  '  })',
+  "  .step('ship', (ctx) => dispatch(ctx.input));",
+].join('\n');
 ---
 
 <article class="hm-tile hm-span-5" id="workflow-engine" data-wf-card>
@@ -20,8 +28,8 @@
     </div>
     <h3>Durable sagas without Temporal.</h3>
     <p class="hm-tile-sub">
-      Chain multi-step flows with automatic reverse compensation, durable timers, human approval
-      signals, and multi-pod PostgreSQL 17-19 coordination.
+      Typed multi-step pipelines with automatic reverse compensation, durable timers, human
+      approval signals, and multi-pod PostgreSQL 17-19 coordination.
     </p>
   </div>
 
@@ -71,14 +79,13 @@
         </text>
       </g>
     </svg>
+    <p class="hm-wf-caption" role="status" aria-live="polite" data-wf-caption>
+      ship() fails -> engine unwinds reserve and charge in reverse order.
+    </p>
   </div>
 
-  <div class="hm-wf-tags">
-    <span class="hm-wf-tag">idempotencyKey</span>
-    <span class="hm-wf-tag">sleep / sleepUntil</span>
-    <span class="hm-wf-tag">AbortSignal</span>
-    <span class="hm-wf-tag">Schema v2</span>
-    <span class="hm-wf-tag">Rolling Deploys</span>
+  <div class="hm-bento-code hm-wf-code">
+    <Code code={wfSnippet} lang="typescript" />
   </div>
 
   <div class="hm-tile-foot">
@@ -98,6 +105,7 @@
     const b2 = wfCard.querySelector<SVGRectElement>('[data-wf-box="2"]');
     const b4 = wfCard.querySelector<SVGRectElement>('[data-wf-box="4"]');
     const arc = wfCard.querySelector<SVGGElement>('[data-wf-rollback-arc]');
+    const caption = wfCard.querySelector<HTMLElement>('[data-wf-caption]');
 
     const applyMode = (mode: string) => {
       const isRollback = mode === 'rollback';
@@ -109,6 +117,11 @@
       if (b1) b1.setAttribute('stroke', isRollback ? 'var(--hm-amber)' : 'var(--hm-teal)');
       if (b2) b2.setAttribute('stroke', isRollback ? 'var(--hm-amber)' : 'var(--hm-teal)');
       if (b4) b4.setAttribute('stroke', isRollback ? 'var(--hm-rose)' : 'var(--hm-teal)');
+      if (caption) {
+        caption.textContent = isRollback
+          ? 'ship() fails -> engine unwinds reserve and charge in reverse order.'
+          : 'All 4 durable steps complete with checkpointed ctx.steps outputs.';
+      }
     };
 
     btns.forEach((b) => b.addEventListener('click', () => applyMode(b.dataset.wfMode ?? 'rollback')));

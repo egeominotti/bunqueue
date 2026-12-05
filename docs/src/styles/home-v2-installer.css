@@ -1,4 +1,4 @@
-/* Section 3: Production-Grade Installer Deck (`#installer`). */
+/* Section 04: Production-Grade Installer Deck (`#installer`). */
 
 .hm-inst-section {
   background:
@@ -213,13 +213,42 @@
   color: #8b93a7;
 }
 
+:is(:root, :root[data-theme]) .bq-home pre.hm-inst-pre[hidden] {
+  display: none;
+}
+
 @media (max-width: 920px) {
   .hm-inst-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 
-@media (max-width: 520px) {
+@media (max-width: 560px) {
+  .hm-inst-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .hm-inst-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .hm-inst-tab {
+    flex-shrink: 0;
+    white-space: nowrap;
+    min-height: 40px;
+  }
+
+  .hm-inst-copy {
+    min-height: 40px;
+  }
+
+  .hm-inst-body {
+    padding: 1.15rem;
+  }
+
   .hm-inst-checks {
     grid-template-columns: minmax(0, 1fr);
   }

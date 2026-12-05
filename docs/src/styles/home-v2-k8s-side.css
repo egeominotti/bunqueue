@@ -107,20 +107,38 @@
   color: var(--hm-teal);
 }
 
-.hm-k8s-yaml {
-  margin: 0;
-  padding: 1rem 1.1rem;
-  background: var(--hm-code-bg);
-  color: var(--hm-ink-2);
-  font-family: var(--hm-mono);
-  font-size: 0.79rem;
-  line-height: 1.56;
-  overflow-x: auto;
+.hm-k8s-yaml-wrap {
   flex: 1;
+  min-width: 0;
+  background: var(--hm-code-bg);
 }
 
-.hm-k8s-yaml[hidden] {
+.hm-k8s-yaml-wrap[hidden] {
   display: none;
+}
+
+.hm-k8s-yaml-wrap .expressive-code {
+  margin: 0 !important;
+  height: 100%;
+}
+
+.hm-k8s-yaml-wrap .expressive-code .frame,
+.hm-k8s-yaml-wrap .expressive-code pre {
+  margin: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  height: 100%;
+}
+
+.hm-k8s-yaml-wrap .expressive-code pre,
+.hm-k8s-yaml-wrap .expressive-code pre code {
+  font-size: 0.78rem !important;
+  line-height: 1.54 !important;
+}
+
+.hm-k8s-yaml-wrap .expressive-code .copy {
+  display: none !important;
 }
 
 .hm-k8s-pills {
@@ -180,17 +198,41 @@
   }
 }
 
+.hm-k8s-svg-scroll {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.hm-k8s-swipe-hint {
+  display: none;
+  margin-top: 0.45rem;
+  font-family: var(--hm-mono);
+  font-size: 0.72rem;
+  color: var(--hm-muted);
+  text-align: center;
+}
+
 @media (max-width: 720px) {
-  .hm-k8s-scorecard {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .hm-k8s-scorecard { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hm-k8s-toolbar { padding: 0.75rem 0.85rem; }
+  .hm-k8s-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    width: 100%;
+    padding-bottom: 2px;
+    -webkit-overflow-scrolling: touch;
   }
-  .hm-k8s-toolbar {
-    padding: 0.75rem 0.85rem;
-  }
-  .hm-k8s-event-row {
-    grid-template-columns: 3.6rem minmax(0, 1fr);
-    font-size: 0.75rem;
-  }
+  .hm-k8s-tabs::-webkit-scrollbar { display: none; }
+  .hm-k8s-tab { flex-shrink: 0; white-space: nowrap; min-height: 40px; }
+  .hm-k8s-event-row { grid-template-columns: 3.6rem minmax(0, 1fr); font-size: 0.75rem; }
+}
+
+@media (max-width: 560px) {
+  .hm-k8s-svg { min-width: 540px; }
+  .hm-k8s-swipe-hint { display: block; }
+  .hm-k8s-scorecard { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (prefers-reduced-motion: reduce) {

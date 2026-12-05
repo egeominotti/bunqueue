@@ -67,15 +67,20 @@
     0 2px 6px -1px rgba(15, 23, 42, 0.06);
 }
 
-/* Hide Starlight default title panel and unlock full-bleed canvas on the homepage only. */
+/* Hide Starlight default title panel and unlock full-bleed canvas starting under the glass navbar. */
+.main-frame:has(.bq-home) {
+  padding-top: 0 !important;
+}
+
 main:has(.bq-home) .content-panel:first-of-type {
   display: none;
 }
 
 main:has(.bq-home) .content-panel,
-main:has(.bq-home) .sl-container {
+main:has(.bq-home) .sl-container,
+main:has(.bq-home) .sl-markdown-content {
   max-width: none !important;
-  margin-inline: 0 !important;
+  margin: 0 !important;
   padding: 0 !important;
   border: 0 !important;
 }
@@ -94,9 +99,7 @@ main:has(.bq-home) .sl-container {
 :is(:root, :root[data-theme]) .bq-home :is(
   .hm-install-cmd,
   .hm-top-cmdpill code,
-  .hm-top-step code,
-  .hm-inst-cmdbox code,
-  .hm-qs-outline code
+  .hm-inst-cmdbox code
 ) {
   padding: 0;
   border: 0;
@@ -104,15 +107,6 @@ main:has(.bq-home) .sl-container {
   background: transparent;
   color: inherit;
   font-size: 0.92rem;
-}
-
-:is(:root, :root[data-theme]) .bq-home .hm-top-step code {
-  font-size: 0.86rem;
-  color: var(--hm-ink-2);
-}
-
-:is(:root, :root[data-theme]) .bq-home .hm-qs-outline code {
-  font-size: 0.98rem;
 }
 
 .bq-home .hm-kbd {
@@ -130,15 +124,24 @@ main:has(.bq-home) .sl-container {
 
 .hm-container {
   width: 100%;
-  max-width: 1920px;
+  max-width: 1380px;
   margin-inline: auto;
-  padding-inline: clamp(1.25rem, 3.2vw, 3.75rem);
+  padding-inline: clamp(1rem, 2.8vw, 2.75rem);
+}
+
+.hm-container-wide {
+  max-width: 1480px;
 }
 
 .hm-section {
   position: relative;
-  padding-block: clamp(4rem, 6.5vw, 6.5rem);
+  padding-block: clamp(3.25rem, 5.5vw, 5.5rem);
   border-top: 1px solid var(--hm-line);
+  scroll-margin-top: calc(var(--sl-nav-height, 3.5rem) + 3.25rem);
+}
+
+.bq-home [id] {
+  scroll-margin-top: calc(var(--sl-nav-height, 3.5rem) + 3.5rem);
 }
 
 .hm-eyebrow {
@@ -180,18 +183,18 @@ main:has(.bq-home) .sl-container {
 }
 
 .hm-section-head h2 {
-  margin: 0.55rem 0 0;
-  font-size: clamp(2.15rem, 3.5vw, 3.25rem);
+  margin: 0.5rem 0 0;
+  font-size: clamp(1.7rem, 3.2vw, 2.85rem);
   font-weight: 750;
-  line-height: 1.07;
-  letter-spacing: -0.038em;
+  line-height: 1.09;
+  letter-spacing: -0.036em;
   color: var(--hm-ink);
 }
 
 .hm-section-head p {
-  margin: 0.75rem 0 0;
-  max-width: 68ch;
-  font-size: clamp(1.06rem, 1.2vw, 1.18rem);
+  margin: 0.65rem 0 0;
+  max-width: 66ch;
+  font-size: clamp(0.98rem, 1.15vw, 1.12rem);
   line-height: 1.62;
   color: var(--hm-muted);
 }
@@ -271,25 +274,14 @@ main:has(.bq-home) .sl-container {
   outline-offset: 2px;
 }
 
-@keyframes hm-flow-dash {
-  to {
-    stroke-dashoffset: -28;
-  }
-}
-
+@keyframes hm-flow-dash { to { stroke-dashoffset: -28; } }
 @keyframes hm-pulse-ring {
-  0%, 100% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--hm-teal) 50%, transparent);
-  }
-  50% {
-    box-shadow: 0 0 0 5px transparent;
-  }
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--hm-teal) 50%, transparent); }
+  50% { box-shadow: 0 0 0 5px transparent; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .bq-home *,
-  .bq-home *::before,
-  .bq-home *::after {
+  .bq-home *, .bq-home *::before, .bq-home *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;

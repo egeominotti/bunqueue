@@ -212,50 +212,76 @@ already required by the test suite.
 ## Homepage onboarding and standalone installers
 
 The homepage at `docs/src/content/docs/index.mdx` uses a full-width, theme-aware
-"Live Mission Control" layout (`max-width: 1920px`, `home-v2-*.css` scoped under
-`.bq-home`, hiding Starlight's default title panel via
+"Live Mission Control" layout (`max-width: 1380px`, `1480px` wide stage for
+`bunqueue top`, `home-v2-*.css` scoped under `.bq-home`, hiding Starlight's
+default title panel via
 `main:has(.bq-home) .content-panel:first-of-type { display: none; }` and aligning
-`.bq-footer` to the same container width):
+`.bq-footer` to the same container width). On splash routes without a sidebar,
+`docs/src/components/SplashMobileMenu.astro` provides a compact mobile menu
+drawer (`<50rem`) with all top-level site links, homepage section jumps, social
+icons, and theme selection; tablet viewports (`50rem-63.999rem`) keep header
+links visible with compacted spacing in `docs/src/styles/docs-navigation.css`.
+Shared clipboard fallback and WAI-ARIA tablist keyboard handling live in
+`docs/src/lib/homeInteractions.ts`:
 
-1. `HomeHero` (`home-v2-hero.css`, `home-v2-hero-code.css`): two-column hero with
-   a single dynamic release announcement pill (`blog/bunqueue-v*` by semver),
-   multi-mode copyable install deck (`macOS / Linux`, `Bun`, `Docker`, `Windows`),
-   interactive Bun/Node.js/Python/Go code stage with live `WAITING -> ACTIVE ->
+1. `HomeHero` (`home-v2-hero.css`, `home-v2-hero-code.css`,
+   `docs/src/data/homeHero.ts`): two-column hero with a dynamic release
+   announcement pill (`blog/bunqueue-v*` by semver), keyboard-navigable
+   multi-mode copyable install deck (`macOS / Linux`, `Bun`, `Docker` bound to
+   `127.0.0.1`, `Windows`), interactive code stage covering all 6 runtimes plus
+   a 4-line `BullMQ Diff` migration tab with mode-aware `WAITING -> ACTIVE ->
    COMPLETED` trace simulation backed by `docs/src/data/firstJob.ts`, and a
-   four-cell measured proof ribbon derived from `benchmark-vs-bullmq.json`.
-2. `HomeTopShowcase` (`home-v2-top.css`): embeds `TopTuiSimulator`
-   (`showPresets={true}`, `client:visible`) with five one-click guided workflow
-   presets (`1` Live Queues, `4` Clustered DLQ Triage, `Enter` Inspect Job & Logs,
-   `p` Pause Queue & Triage, `:` Command Palette), 3-step CLI strip, and hotkey
-   guide. `docs/src/components/top-tui/top-tui-panes.css` and
-   `top-tui-footer.css` explicitly isolate `.tt-window table.tt-table`, its cells,
-   and `pre.tt-payload` from global `custom.css` and `docs-tables.css` table/code
+   four-cell clickable proof ribbon (measured `benchmark-vs-bullmq.json` plus
+   v2.9.26 3-AZ K8s & Jepsen linearizability). Followed by sticky
+   `HomeSectionNav` quick-jump navigation with active-section scrollspy.
+2. `HomeTopShowcase` (`home-v2-top.css`): segmented switcher between the live
+   `TopTuiSimulator` (`showPresets={true}`, `client:visible`, reserved
+   `min-height` anti-CLS bezel, responsive desktop hotkey vs mobile touch hint)
+   and the open-source `Web Dashboard` (`/dashboard/overview.webp` preview,
+   copyable `bunx bunqueue-dashboard`, and YouTube tour link).
+   `docs/src/components/top-tui/top-tui-panes.css` and `top-tui-footer.css`
+   explicitly isolate `.tt-window table.tt-table`, its cells, and
+   `pre.tt-payload` from global `custom.css` and `docs-tables.css` table/code
    rules so column layout and terminal colors stay crisp in both dark and light
    themes.
 3. `HomeBento` (`HomeBentoDeploy`, `HomeBentoWorkflow`, `HomeBentoPolyglot`,
-   `HomeBentoBench`; `home-v2-bento.css`, `home-v2-bento-bench.css`): asymmetric
-   12-column grid with an interactive 4-mode deployment spectrum switcher
-   (`Memory`, `Embedded SQLite`, `Server + SQLite`, `Multi-Broker PG 17-19`), an
-   interactive Workflow Engine Saga SVG (`Happy path` vs `Saga rollback`), the 8
-   runtimes + 79-tool MCP server card (checked by
-   `test/docs-mcp-tool-count.test.ts`), and measured in-memory BullMQ comparison
-   bars with explicit durable-mode trade-off footnote.
+   `HomeBentoBench`, `HomeCapabilities`; `home-v2-bento.css`,
+   `home-v2-bento-bench.css`, `home-v2-capabilities.css`): asymmetric 12-column
+   grid with an Expressive Code 4-mode deployment spectrum switcher (`Memory`,
+   `Embedded SQLite`, `Server + SQLite`, `Multi-Broker PG 17-19`), an
+   interactive Workflow Engine Saga SVG (`Happy path` vs `Saga rollback`) paired
+   with a real TypeScript workflow snippet, the 4 official SDKs / 6 runtimes card
+   (each chip linking to its dedicated SDK guide) with a copyable Claude Code
+   `79 primary MCP tools` command (checked by `test/docs-mcp-tool-count.test.ts`),
+   and measured BullMQ comparison bars with an interactive `In-Memory` /
+   `Durable (Disk)` toggle backed by `benchmark-vs-bullmq.json`. Below the bento
+   sits `HomeCapabilities`, an 8-card batteries-included primitive grid plus an
+   interactive learning/simulator strip (`/simulator/`, `/k8s-simulator/`,
+   `/academy/`, `/guide/migration/`).
 4. `HomeKubernetes` (`HomeKubernetesStage`; `home-v2-k8s.css`,
    `home-v2-k8s-side.css`, `docs/src/data/homeKubernetes.ts`,
    `docs/src/lib/homeKubernetesController.ts`): interactive 4-scenario
    Kubernetes & High Availability showcase (`Active-Active HA`, `Rolling Drain`,
-   `Pod Crash`, `PostgreSQL Restart`), Chaos Scorecard, 3-tab copyable YAML
-   manifest, and direct link to `/k8s-simulator/`.
+   `Pod Crash`, `PostgreSQL Restart`) with horizontally swipeable mobile SVG,
+   v2.9.26 formal verification scorecard (`345,990` chaos jobs, Porcupine
+   `LINEARIZABLE`, `193.69M` TLA+/TLC states + 10k-seed DST, `4 s` drain /
+   `171-183 MiB` RSS), 3-tab Expressive Code copyable YAML manifest, and direct
+   links to `/k8s-simulator/` and `/blog/bunqueue-v2-9-26/`.
 5. `HomeInstaller` (`home-v2-installer.css`): interactive target switcher
-   (`macOS & Linux`, `Linux systemd`, `Windows`, `Sigstore + Pin`), six-point
-   supply-chain verification checklist, and an always-dark verified install
-   transcript terminal preview.
-6. `#quickstart` (`home-v2-quickstart.css`): full three-step Server + language
-   and Embedded in Bun quickstart for all eight runtimes backed by
-   `docs/src/data/firstJob.ts`, `FirstJobCode.astro`, and
-   `HomeDockerQuickstart.astro`.
-7. `HomeTrustFooter` (`home-v2-footer.css`): four-column production guarantees
-   bar, four dated public GitHub adopters, and the closing CTA band.
+   (`macOS & Linux`, `Linux systemd`, `Windows`, `Sigstore + Pin`) driven by
+   `package.json` version, six-point supply-chain verification checklist, and a
+   reactive always-dark verified install transcript that updates per target.
+6. `HomeQuickstart` (`home-v2-quickstart.css`, `home-v2-quickstart-editor.css`,
+   `docs/src/data/homeQuickstart.ts`, `docs/src/lib/homeQuickstartController.ts`):
+   unified single-card interactive Quickstart Launchpad backed by
+   `docs/src/data/firstJob.ts`. One top runtime picker (`Bun (Embedded)`,
+   `Node.js`, `Bun (Server)`, `Deno`, `Python`, `Go`, `Rust`) drives a 3-step
+   left launchpad rail (with inline `Docker` / `Bun CLI` launcher and
+   `Alpine`/`Debian`/`Slim`/`Distroless` variant pills for server SDKs) beside a
+   focused Expressive Code editor with one-click file and command copy.
+7. `HomeTrustFooter` (`home-v2-footer.css`, `#in-the-open`, section `06`):
+   four-column production guarantees bar (including TLA+, Jepsen & DST formal
+   verification), four dated public GitHub adopters, and the closing CTA band.
 
 Production-grade single-binary installers ship directly from `docs/public/`:
 
@@ -283,24 +309,19 @@ Production-grade single-binary installers ship directly from `docs/public/`:
   exercises the shell and PowerShell installers against a local mock GitHub
   Releases server (and is copied into `Dockerfile.test` alongside both scripts).
 
-The `#quickstart` anchor opens with a segmented switch between two
-paths, each laid out as three numbered steps joined by a connector line: the
-explanation sits in a left column (sticky on wide screens) and the commands and
-code on the right. The server path is "Start the server" (Docker or Bun CLI,
-explicit loopback TCP/HTTP ports), "Connect your app and worker" with a complete
-program for every official SDK (Node.js, Bun, Deno, Python, Go, and Rust)
-that connects to `127.0.0.1:6789`, adds one job and prints it from the
-worker, and "See it work" with the expected worker output. The Bun embedded path
-sets `embedded: true` on both clients. The SQLite server example binds to
-loopback and explicitly enables persistence; the embedded example describes its
-ephemeral default. Every command and program of both paths comes from one
-module, `docs/src/data/firstJob.ts` (install command, files and run command per
-runtime, plus the Docker and Bun CLI server commands and the health check), and
-is rendered by `docs/src/components/FirstJobCode.astro`; `HomeDockerQuickstart.astro`
-builds its Docker variants from the same module. `/guide/quickstart/` renders the
-same examples at its top, so the header's "Get started" and the homepage's "Run
-your first job" lead to identical, tested files, and the README's quickstart
-repeats them verbatim. The SDK programs target the released SDK packages
+The `#quickstart` section (`HomeQuickstart.astro`) renders a unified single-card
+launchpad with a top runtime picker (defaulting to `Bun (Embedded)`, alongside
+`Node.js`, `Bun (Server)`, `Deno`, `Python`, `Go`, and `Rust`), a 3-step left
+checklist rail (including an inline `Docker` / `Bun CLI` server launcher with
+`Alpine`/`Debian`/`Slim`/`Distroless` base-image pills and healthcheck for
+server runtimes), and a right Expressive Code editor with one-click copy. Every
+command and program comes from one module, `docs/src/data/firstJob.ts` (install
+command, files and run command per runtime, plus the Docker and Bun CLI server
+commands and the health check), shared with `/guide/quickstart/` (via
+`docs/src/components/FirstJobCode.astro`) and verified by
+`test/docs-homepage-snippets.test.ts` so the homepage, `/guide/quickstart/`,
+`README.md`, and `sdk/typescript/README.md` stay identical. The SDK programs
+target the released SDK packages
 (constructor options, job data access, blocking `run`). Every Go
 example on the site that indexes job data does it through
 `any(job.Data()).(map[string]any)`, which compiles against both `sdk/go`
@@ -314,12 +335,12 @@ README's Bun and Node.js examples, or the `bunqueue-client` README's quick start
 module.
 
 `docs/src/components/home/` contains only the active Mission Control homepage
-components (`HomeHero.astro`, `HomeTopShowcase.astro`, `HomeBento.astro`,
-`HomeBentoDeploy.astro`, `HomeBentoWorkflow.astro`, `HomeBentoPolyglot.astro`,
-`HomeBentoBench.astro`, `HomeKubernetes.astro`, `HomeKubernetesStage.astro`,
-`HomeInstaller.astro`, `HomeDockerQuickstart.astro`, and
-`HomeTrustFooter.astro`), styled exclusively by `docs/src/styles/home-v2-*.css`
-scoped under `.bq-home`. Earlier v1 homepage components, `home-*.css`
+components (`HomeHero.astro`, `HomeSectionNav.astro`, `HomeTopShowcase.astro`,
+`HomeBento.astro`, `HomeBentoDeploy.astro`, `HomeBentoWorkflow.astro`,
+`HomeBentoPolyglot.astro`, `HomeBentoBench.astro`, `HomeCapabilities.astro`,
+`HomeKubernetes.astro`, `HomeKubernetesStage.astro`, `HomeInstaller.astro`,
+`HomeQuickstart.astro`, and `HomeTrustFooter.astro`), styled exclusively
+by `docs/src/styles/home-v2-*.css` scoped under `.bq-home`. Earlier v1 homepage components, `home-*.css`
 stylesheets, and 3D isometric blueprints (`HomeIso*`, `WorkflowIso*`, `iso.ts`)
 were deleted once replaced by the Mission Control homepage and the unified 2D
 diagram primitives under `docs/src/components/diagrams/`.
@@ -453,12 +474,11 @@ the dashboard repository's own screenshots. Facts on that page come from the
 dashboard repository's README, user guide and known-issues page; recheck them
 when the dashboard changes its defaults, ports or fail-closed operations.
 
-`HomeDockerQuickstart.astro` provides the default server setup inside
-`#quickstart`, with four Linux base-image variants presented as pill tabs inside
-step 1, copyable Docker commands, loopback port mappings, a persistent named
-volume and an HTTP readiness check. Starlight's Code component supplies copy
-controls. The Bun CLI remains available in its own tab. Moving image tags are
-identified explicitly; deployment guidance recommends a version or digest.
+`HomeQuickstart.astro` provides the unified interactive embedded and server
+setup inside `#quickstart`, with four Linux Docker base-image pills (`Alpine`,
+`Debian`, `Slim`, `Distroless`) inside step 1, loopback port mappings, a
+persistent named volume, an HTTP readiness check, an inline Bun CLI toggle, and
+one-click copy controls backed by `docs/src/data/firstJob.ts`.
 
 Both homepage and documentation pages use `@fontsource/inter` throughout
 (`--home-display: 'Inter'`, `font-stretch: normal`, tight negative tracking
@@ -472,9 +492,12 @@ them as lists.
 The shared footer also states the distinction between engine and client runtimes.
 The generated homepage social card uses its page title and a free/open-source
 eyebrow, including when the hero is rendered through an Astro component.
-Native Starlight tabs and HTML disclosures provide keyboard interactions;
-theme tokens, visible focus states and reduced-motion rules cover both themes.
-The two setup choices fit without horizontal scrolling on narrow screens.
+WAI-ARIA tablists (`docs/src/lib/homeInteractions.ts`) provide full keyboard
+navigation (`ArrowLeft`/`ArrowRight`/`Home`/`End` and roving `tabindex`) across
+the hero install deck, runtime code tabs, operate switcher, bento switchers,
+Kubernetes scenarios/manifests, production installer, and `#quickstart`
+launchpad (`HomeQuickstart.astro`); theme tokens, visible focus states, and
+reduced-motion rules cover both themes and mobile/desktop viewports.
 
 `test/docs-homepage-snippets.test.ts` reads the first-job examples from
 `docs/src/data/firstJob.ts` and compiles each TypeScript program as an independent
@@ -556,13 +579,16 @@ code into Markdown for `/llms-full.txt` and every page's Markdown twin
 (`test/docs-llms-full.test.ts`).
 
 `docs/src/lib/siteNav.ts` is the single source of truth for primary header
-navigation (`Docs`, `Academy`, `AI Agents`, `Dashboard`, and `Blog`) shared by
-`docs/src/components/Header.astro` and `docs/src/components/MobileMenuFooter.astro`,
-with active-route highlighting so `Docs` stays active across `/guide/`, `/api/`,
-and `/architecture/`. Tablet header navigation is coordinated in
-`docs/src/styles/docs-navigation.css`: `.header .nav-links` is hidden in the
-`50rem`–`63.99rem` band and restored from `64rem` (`64rem`–`72rem` uses compact
-header grid tracks and `0.7rem` gaps). "vs BullMQ" lives in the sidebar's
+navigation (`Docs`, `Terminal UI`, `Academy`, `AI Agents`, and `Blog`) shared by
+`docs/src/components/Header.astro`, `docs/src/components/MobileMenuFooter.astro`,
+and `docs/src/components/SplashMobileMenu.astro`, with active-route highlighting
+so `Docs` stays active across `/guide/`, `/api/`, and `/architecture/`. Tablet
+header navigation is coordinated in `docs/src/styles/docs-navigation.css`:
+`.header .nav-links` stays visible in the `50rem`–`63.999rem` band using compact
+grid tracks (`minmax(112px, auto) minmax(40px, 1fr) auto`), tighter `0.55rem`
+gaps, and hidden search-shortcut `<kbd>` badges, transitioning to standard
+spacing from `64rem` (`64rem`–`72rem` uses `0.7rem` gaps). "vs BullMQ" lives in
+the sidebar's
 Get Started group and the footer, the simulator in SDKs, Recipes & Learning and
 the footer, and `llms.txt`, which is for AI tools, in the footer's Docs column
 next to the MCP server.

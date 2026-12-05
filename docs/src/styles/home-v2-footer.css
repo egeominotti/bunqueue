@@ -1,4 +1,4 @@
-/* Section 5: Production guarantees, real OSS adopters, and closing CTA. */
+/* Section 06: Production guarantees, real OSS adopters, and closing CTA. */
 
 .hm-specs-bar {
   display: grid;
@@ -167,11 +167,18 @@
   gap: 0.85rem;
 }
 
+.hm-trust-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem 1.25rem;
+}
+
 /* Align Starlight site footer seamlessly with the full-width homepage canvas */
 main:has(.bq-home) .bq-footer {
-  max-width: 1920px;
+  max-width: 1380px;
   margin-inline: auto;
-  padding-inline: clamp(1.25rem, 3.2vw, 3.75rem);
+  padding-inline: clamp(1rem, 2.8vw, 2.75rem);
 }
 
 main:has(.bq-home) .bq-footer-name {
@@ -223,5 +230,11 @@ main:has(.bq-home) .bq-footer-legal {
 
   .hm-spec-cell:last-child {
     border-bottom: 0;
+  }
+
+  .hm-cta-actions .hm-btn-primary,
+  .hm-cta-actions .hm-btn-secondary {
+    flex: 1 1 100%;
+    min-height: 46px;
   }
 }

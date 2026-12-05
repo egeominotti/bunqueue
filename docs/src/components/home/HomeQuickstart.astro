@@ -1,0 +1,236 @@
+---
+import '../../styles/home-v2-quickstart.css';
+import '../../styles/home-v2-quickstart-editor.css';
+import { Code } from '@astrojs/starlight/components';
+import {
+  BUN_CLI_SERVER,
+  DOCKER_VARIANTS,
+  FIRST_JOB_OUTPUT,
+  QUICKSTART_RUNTIMES,
+  SERVER_HEALTH_CHECK,
+} from '../../data/homeQuickstart';
+
+const initial = QUICKSTART_RUNTIMES[0];
+const defaultVariant = DOCKER_VARIANTS[0];
+---
+
+<section class="hm-section hm-qs-section" id="quickstart" aria-labelledby="start-title">
+  <div class="hm-container" data-qs-root>
+    <div class="hm-section-head">
+      <div>
+        <span class="hm-eyebrow">
+          <span class="hm-eyebrow-dot" aria-hidden="true"></span>
+          05 · Quickstart
+        </span>
+        <h2 id="start-title">Your first job in 30 seconds.</h2>
+        <p>
+          Pick your runtime once. Everything below adapts automatically, using the exact same
+          verified snippets as our CI suite and SDK guides.
+        </p>
+      </div>
+      <a class="hm-link" href="/guide/quickstart/">Full quickstart guide →</a>
+    </div>
+
+    <div class="hm-qs-shell">
+      <div class="hm-qs-topbar">
+        <div class="hm-qs-runtimes" role="tablist" aria-label="Choose your runtime">
+          {QUICKSTART_RUNTIMES.map((rt, i) => (
+            <button
+              type="button"
+              role="tab"
+              id={`qs-rt-${rt.id}`}
+              aria-controls={`qs-code-${rt.id}`}
+              tabindex={i === 0 ? 0 : -1}
+              class="hm-qs-rt-btn"
+              aria-selected={i === 0 ? 'true' : 'false'}
+              data-qs-rt={rt.id}
+              data-qs-embedded={rt.isEmbedded ? 'true' : 'false'}
+              data-qs-topology={rt.topology}
+              data-qs-file={rt.files[0].name}
+              data-qs-lang={rt.langLabel}
+              data-qs-install={rt.install}
+              data-qs-run={rt.run}
+              data-qs-sdk-href={rt.sdkHref}
+            >
+              {rt.shortLabel}
+            </button>
+          ))}
+        </div>
+        <span class="hm-qs-topology" data-qs-badge>
+          <span class="hm-qs-topo-dot" aria-hidden="true"></span>
+          <span data-qs-badge-text>{initial.topology}</span>
+        </span>
+      </div>
+
+      <div class="hm-qs-workspace">
+        <ol class="hm-qs-rail" role="list">
+          <li class="hm-qs-item">
+            <span class="hm-qs-badge" aria-hidden="true">1</span>
+            <div class="hm-qs-item-body">
+              <h3 data-qs-s1-title>Install bunqueue</h3>
+              <p class="hm-qs-sub" data-qs-s1-sub>
+                Runs directly inside your Bun process with zero external server.
+              </p>
+
+              <div data-qs-embedded-s1>
+                <div class="hm-qs-cmd">
+                  <span class="hm-qs-prompt" aria-hidden="true">$</span>
+                  <code data-qs-emb-install>{initial.install}</code>
+                  <button type="button" class="hm-qs-copy" data-qs-copy-emb-install aria-label="Copy install command">
+                    Copy
+                  </button>
+                </div>
+              </div>
+
+              <div class="hm-qs-server-box" hidden data-qs-server-s1>
+                <div class="hm-qs-mini-switch" role="tablist" aria-label="Server launch method">
+                  <button type="button" role="tab" id="qs-srv-tab-docker" aria-controls="qs-srv-panel-docker" tabindex="0" class="hm-qs-mini-tab" aria-selected="true" data-qs-srv-mode="docker">
+                    Docker
+                  </button>
+                  <button type="button" role="tab" id="qs-srv-tab-cli" aria-controls="qs-srv-panel-cli" tabindex="-1" class="hm-qs-mini-tab" aria-selected="false" data-qs-srv-mode="cli">
+                    Bun CLI
+                  </button>
+                </div>
+
+                <div id="qs-srv-panel-docker" role="tabpanel" aria-labelledby="qs-srv-tab-docker" data-qs-docker-box>
+                  <div class="hm-qs-variants" role="tablist" aria-label="Docker base image">
+                    {DOCKER_VARIANTS.map((v, i) => (
+                      <button
+                        type="button"
+                        role="tab"
+                        id={`qs-var-tab-${v.tag}`}
+                        aria-controls="qs-docker-panel"
+                        tabindex={i === 0 ? 0 : -1}
+                        class="hm-qs-var-pill"
+                        aria-selected={i === 0 ? 'true' : 'false'}
+                        data-qs-variant={v.tag}
+                        data-qs-cmd={v.cmd}
+                        data-qs-note={v.note}
+                      >
+                        {v.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div id="qs-docker-panel" role="tabpanel" aria-labelledby={`qs-var-tab-${defaultVariant.tag}`} class="hm-qs-pre-box" data-qs-docker-panel>
+                    <pre class="hm-qs-pre"><code data-qs-docker-cmd>{defaultVariant.cmd}</code></pre>
+                    <button type="button" class="hm-qs-copy hm-qs-copy-float" data-qs-copy-docker aria-label="Copy Docker run command">
+                      Copy
+                    </button>
+                  </div>
+                  <p class="hm-qs-micro" data-qs-docker-note>{defaultVariant.note}</p>
+                  <div class="hm-qs-cmd is-subtle">
+                    <span class="hm-qs-prompt" aria-hidden="true">$</span>
+                    <code data-qs-health-cmd>{SERVER_HEALTH_CHECK}</code>
+                    <button type="button" class="hm-qs-copy" data-qs-copy-health aria-label="Copy health check command">
+                      Copy
+                    </button>
+                  </div>
+                </div>
+
+                <div id="qs-srv-panel-cli" role="tabpanel" aria-labelledby="qs-srv-tab-cli" hidden data-qs-cli-box>
+                  <div class="hm-qs-cmd">
+                    <span class="hm-qs-prompt" aria-hidden="true">$</span>
+                    <code data-qs-cli-cmd>{BUN_CLI_SERVER}</code>
+                    <button type="button" class="hm-qs-copy" data-qs-copy-cli aria-label="Copy Bun CLI server command">
+                      Copy
+                    </button>
+                  </div>
+                  <p class="hm-qs-micro">Persists jobs to <code>./bunqueue.db</code> (SQLite WAL). MIT-licensed server included.</p>
+                </div>
+              </div>
+            </div>
+          </li>
+
+          <li class="hm-qs-item">
+            <span class="hm-qs-badge" aria-hidden="true">2</span>
+            <div class="hm-qs-item-body">
+              <h3 data-qs-s2-title>{`Create ${initial.files[0].name}`}</h3>
+              <p class="hm-qs-sub" data-qs-s2-sub>
+                Copy the complete producer + worker file on the right.
+              </p>
+
+              <div hidden data-qs-server-install>
+                <div class="hm-qs-cmd">
+                  <span class="hm-qs-prompt" aria-hidden="true">$</span>
+                  <code data-qs-install-cmd>{initial.install}</code>
+                  <button type="button" class="hm-qs-copy" data-qs-copy-install aria-label="Copy SDK install command">
+                    Copy
+                  </button>
+                </div>
+              </div>
+            </div>
+          </li>
+
+          <li class="hm-qs-item is-last">
+            <span class="hm-qs-badge is-teal" aria-hidden="true">3</span>
+            <div class="hm-qs-item-body">
+              <h3>Run &amp; watch it process</h3>
+              <div class="hm-qs-cmd">
+                <span class="hm-qs-prompt" aria-hidden="true">$</span>
+                <code data-qs-run-cmd>{initial.run}</code>
+                <button type="button" class="hm-qs-copy" data-qs-copy-run aria-label="Copy run command">
+                  Copy
+                </button>
+              </div>
+              <div class="hm-qs-live-out">
+                <span class="hm-code-pulse" aria-hidden="true"></span>
+                <code>{FIRST_JOB_OUTPUT}</code>
+                <span class="hm-qs-stop">Ctrl+C</span>
+              </div>
+              <p class="hm-qs-micro" data-qs-embedded-note>
+                Add <code>dataPath: './bunqueue.db'</code> for crash-safe <a href="/guide/databases/">SQLite persistence</a>.
+              </p>
+              <p class="hm-qs-micro" hidden data-qs-server-note>
+                Remote broker? Point <code>host</code> to your server and enable TLS &amp; auth via the <a href="/guide/server/">deployment guide</a>.
+              </p>
+            </div>
+          </li>
+        </ol>
+
+        <div class="hm-qs-editor">
+          <div class="hm-qs-ed-bar">
+            <div class="hm-qs-ed-left">
+              <span class="hm-qs-dots" aria-hidden="true">
+                <i class="is-red"></i><i class="is-yellow"></i><i class="is-green"></i>
+              </span>
+              <span class="hm-qs-ed-file" data-qs-filename>{initial.files[0].name}</span>
+              <span class="hm-qs-ed-lang" data-qs-lang-badge>{initial.langLabel}</span>
+            </div>
+            <button type="button" class="hm-qs-copy" data-qs-copy-file aria-label="Copy complete example file">
+              Copy file
+            </button>
+          </div>
+
+          <div class="hm-qs-ed-body">
+            {QUICKSTART_RUNTIMES.map((rt, i) => (
+              <div
+                id={`qs-code-${rt.id}`}
+                role="tabpanel"
+                aria-labelledby={`qs-rt-${rt.id}`}
+                class="hm-qs-ed-panel"
+                hidden={i !== 0}
+                data-qs-file-panel={rt.id}
+                data-qs-raw-code={rt.files[0].code}
+              >
+                <Code code={rt.files[0].code} lang={rt.files[0].lang} />
+              </div>
+            ))}
+          </div>
+
+          <div class="hm-qs-ed-foot">
+            <a class="hm-link" href={initial.sdkHref} data-qs-sdk-link>SDK guide &amp; options →</a>
+            <a class="hm-link" href="/guide/server/">Docker &amp; TLS →</a>
+            <a class="hm-link" href="/guide/databases/">SQLite &amp; PG →</a>
+          </div>
+        </div>
+      </div>
+
+      <span class="hm-sr-only" role="status" aria-live="polite" data-qs-live></span>
+    </div>
+  </div>
+</section>
+
+<script>
+  import { initHomeQuickstart } from '../../lib/homeQuickstartController';
+  initHomeQuickstart();
+</script>

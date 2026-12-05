@@ -35,16 +35,28 @@ export const K8S_SCENARIO_TABS = [
 ] as const;
 
 export const K8S_SCORECARDS = [
-  { val: '143,820 / 143,820', lbl: 'Chaos jobs settled · 0 lost, 0 duplicates', teal: true },
-  { val: '4 s', lbl: 'Graceful SIGTERM drain (down from 30 s)', teal: false },
-  { val: '5–6 s', lbl: '/ready 200 OK recovery after PG restart', teal: false },
-  { val: '171–183 MiB', lbl: 'Steady broker RSS under 512 MiB pod limit', teal: true },
+  {
+    val: '345,990 / 345,990',
+    lbl: '3-AZ K8s chaos jobs settled · 0 lost, 0 duplicates',
+    teal: true,
+  },
+  {
+    val: 'LINEARIZABLE',
+    lbl: 'Porcupine Jepsen (759 ops · 151/151 stale ACKs fenced)',
+    teal: false,
+  },
+  { val: '193.69M states', lbl: 'TLA+/TLC + 10,000-seed DST · 0 invariant errors', teal: false },
+  {
+    val: '4 s · 171-183 MiB',
+    lbl: 'SIGTERM drain · steady RSS under 512 MiB pod limit',
+    teal: true,
+  },
 ] as const;
 
 export const K8S_GUARANTEES = [
   'No Redis cluster',
   'Stateless brokers',
-  'Schema v22 auto-migrate',
+  'PgBouncer fallback',
   'Lease fencing',
   'Multi-pod Workflows',
 ] as const;

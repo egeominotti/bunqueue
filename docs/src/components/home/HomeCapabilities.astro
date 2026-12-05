@@ -1,0 +1,90 @@
+---
+const primitives = [
+  {
+    name: 'Cron & Repeat',
+    tag: 'Scheduler',
+    desc: '5-field cron, fixed intervals, IANA timezones, and durable catch-up policy.',
+    href: '/guide/cron/',
+  },
+  {
+    name: 'Dead Letter Queue',
+    tag: 'Resilience',
+    desc: 'Exponential jittered backoff, clustered error triage, stall recovery, and replay.',
+    href: '/guide/dlq/',
+  },
+  {
+    name: 'Parent-Child Flows',
+    tag: 'DAGs',
+    desc: 'Fan-out child jobs and aggregate results into parent handlers via FlowProducer.',
+    href: '/guide/flow/',
+  },
+  {
+    name: 'FIFO Job Groups',
+    tag: 'Ordering',
+    desc: 'Strict per-tenant or per-session ordering without head-of-line blocking.',
+    href: '/guide/queue/groups/',
+  },
+  {
+    name: 'Deduplication',
+    tag: 'Idempotency',
+    desc: 'Custom jobId keys, TTL dedup windows, and debounce controls built in.',
+    href: '/guide/queue/deduplication/',
+  },
+  {
+    name: 'Rate Limits & Priority',
+    tag: 'Fairness',
+    desc: 'Global queue throttles, concurrency caps, and heap-ordered priority lanes.',
+    href: '/guide/rate-limiting/',
+  },
+  {
+    name: 'S3 Backups & WAL',
+    tag: 'Durability',
+    desc: 'Online SQLite VACUUM INTO snapshots to S3/R2 plus PostgreSQL WAL PITR.',
+    href: '/guide/backup/',
+  },
+  {
+    name: 'Prometheus, OTel & TLS',
+    tag: 'Observability',
+    desc: 'Native /metrics endpoint, signed webhooks, mutual TLS, and SIGHUP cert reload.',
+    href: '/guide/monitoring/',
+  },
+];
+
+const playgrounds = [
+  { label: 'Interactive Queue Simulator', note: '5-lane live engine', href: '/simulator/' },
+  { label: 'K8s Failover Simulator', note: 'Inject pod & DB faults', href: '/k8s-simulator/' },
+  { label: 'bunqueue Academy', note: 'Free YouTube course', href: '/academy/' },
+  { label: 'Migrate from BullMQ', note: '4-line import swap', href: '/guide/migration/' },
+];
+---
+
+<div class="hm-caps-wrap">
+  <div class="hm-caps-head">
+    <h3>Batteries included. Zero paid add-ons.</h3>
+    <p>Every queue primitive ships in the MIT core and works across embedded, SQLite, and PostgreSQL.</p>
+  </div>
+
+  <div class="hm-caps-grid" role="list" aria-label="Built-in queue capabilities">
+    {primitives.map((item) => (
+      <a class="hm-cap-card" href={item.href} role="listitem">
+        <div class="hm-cap-top">
+          <strong>{item.name}</strong>
+          <span class="hm-cap-tag">{item.tag}</span>
+        </div>
+        <p>{item.desc}</p>
+      </a>
+    ))}
+  </div>
+
+  <div class="hm-explore-strip" role="region" aria-label="Interactive tools and learning">
+    <span class="hm-explore-lbl">Explore interactively</span>
+    <div class="hm-explore-links">
+      {playgrounds.map((item) => (
+        <a class="hm-explore-pill" href={item.href}>
+          <strong>{item.label}</strong>
+          <span>{item.note}</span>
+        </a>
+      ))}
+    </div>
+  </div>
+</div>

@@ -5,7 +5,8 @@ import '../../styles/home-v2-hero-code.css';
 import { Code } from '@astrojs/starlight/components';
 import { getCollection } from 'astro:content';
 import benchData from '../../data/benchmark-vs-bullmq.json';
-import { FIRST_JOB_OUTPUT, firstJobRuntime } from '../../data/firstJob';
+import { FIRST_JOB_OUTPUT } from '../../data/firstJob';
+import { HERO_CODE_TABS, HERO_INSTALL_MODES } from '../../data/homeHero';
 
 const releases = await getCollection('docs', (e) => /^blog\/bunqueue-v\d+-\d+-\d+$/.test(e.id));
 const versionOf = (id: string) => id.replace('blog/bunqueue-v', '').split('-').map(Number);
@@ -14,61 +15,37 @@ const latestRelease = releases.sort((a, b) => {
   return y[0] - x[0] || y[1] - x[1] || y[2] - x[2];
 })[0];
 
+const releaseLabel = latestRelease
+  ? latestRelease.id === 'blog/bunqueue-v2-9-26'
+    ? 'v2.9.26 · Active-Active HA & Jepsen'
+    : latestRelease.data.title.replace(/^bunqueue\s+/i, '')
+  : null;
+
 const memMetrics = benchData.memory as Array<{
   key: string;
   bunqueue: { median: number } | null;
   ratio: number | null;
 }>;
-const metricOf = (key: string) => memMetrics.find((m) => m.key === key)!;
+const metricOf = (key: string) => {
+  const found = memMetrics.find((m) => m.key === key);
+  if (!found || !found.bunqueue || found.ratio === null) {
+    throw new Error(`Missing benchmark hero metric: ${key}`);
+  }
+  return { median: found.bunqueue.median, ratio: found.ratio };
+};
 const bulkAdd = metricOf('add-bulk');
 const pickup1k = metricOf('latency-1k-p50');
 const delayed = metricOf('delayed-p50');
-
-const installModes = [
-  { id: 'cli', label: 'macOS / Linux', prompt: '$', cmd: 'curl -fsSL https://bunqueue.dev/install.sh | sh' },
-  { id: 'bun', label: 'Bun', prompt: '$', cmd: 'bun add bunqueue' },
-  { id: 'docker', label: 'Docker', prompt: '$', cmd: 'docker run -d -p 6789:6789 -p 6790:6790 ghcr.io/egeominotti/bunqueue:latest' },
-  { id: 'win', label: 'Windows', prompt: '>', cmd: 'irm https://bunqueue.dev/install.ps1 | iex' },
-];
-
-const heroTabs = [
-  {
-    id: 'bun',
-    label: 'Bun',
-    mode: 'Embedded · zero external server',
-    file: {
-      name: 'jobs.ts',
-      lang: 'typescript',
-      code: [
-        "import { Queue, Worker } from 'bunqueue/client';",
-        '',
-        "const queue = new Queue<{ to: string }>('emails', {",
-        '  embedded: true,',
-        '});',
-        '',
-        "new Worker<{ to: string }>('emails', async (job) => {",
-        "  console.log('Processing:', job.data.to);",
-        '  return { sent: true };',
-        '}, { embedded: true });',
-        '',
-        "await queue.add('welcome', { to: 'hello@example.com' });",
-      ].join('\n'),
-    },
-  },
-  { id: 'node', label: 'Node.js', mode: 'TCP :6789 · MessagePack', file: firstJobRuntime('node').files[0] },
-  { id: 'python', label: 'Python', mode: 'TCP :6789 · MessagePack', file: firstJobRuntime('python').files[0] },
-  { id: 'go', label: 'Go', mode: 'TCP :6789 · MessagePack', file: firstJobRuntime('go').files[0] },
-];
 ---
 
 <section class="hm-hero" aria-labelledby="home-title">
   <div class="hm-container hm-hero-grid">
     <div class="hm-hero-copy">
       <div class="hm-hero-topmeta">
-        {latestRelease && (
+        {latestRelease && releaseLabel && (
           <a class="hm-release-pill" href={`/${latestRelease.id}/`}>
             <span class="hm-release-tag">NEW</span>
-            <span>{latestRelease.data.title} · bunqueue top &amp; PG Workflows</span>
+            <span class="hm-release-text">{releaseLabel}</span>
             <span aria-hidden="true">→</span>
           </a>
         )}
@@ -82,15 +59,19 @@ const heroTabs = [
 
       <p class="hm-hero-lead">
         Embed directly inside Bun with zero infrastructure, or deploy a single signed binary on
-        SQLite or PostgreSQL 17-19 and connect from 6 runtimes with a live terminal UI built in.
+        SQLite or PostgreSQL 17-19. Four official SDKs for 6 runtimes, BullMQ-compatible API,
+        durable sagas, terminal UI, and Web Dashboard included.
       </p>
 
       <div class="hm-install-deck" data-install-deck>
         <div class="hm-install-modes" role="tablist" aria-label="Install method">
-          {installModes.map((m, i) => (
+          {HERO_INSTALL_MODES.map((m, i) => (
             <button
               type="button"
               role="tab"
+              id={`hero-imode-${m.id}`}
+              aria-controls="hero-install-cmdbox"
+              tabindex={i === 0 ? 0 : -1}
               class="hm-install-mode"
               aria-selected={i === 0 ? 'true' : 'false'}
               data-imode-cmd={m.cmd}
@@ -100,9 +81,9 @@ const heroTabs = [
             </button>
           ))}
         </div>
-        <div class="hm-install-bar">
-          <span class="hm-install-prompt" aria-hidden="true" data-hero-prompt>{installModes[0].prompt}</span>
-          <code class="hm-install-cmd" data-hero-install>{installModes[0].cmd}</code>
+        <div class="hm-install-bar" id="hero-install-cmdbox" role="tabpanel" aria-labelledby={`hero-imode-${HERO_INSTALL_MODES[0].id}`}>
+          <span class="hm-install-prompt" aria-hidden="true" data-hero-prompt>{HERO_INSTALL_MODES[0].prompt}</span>
+          <code class="hm-install-cmd" data-hero-install>{HERO_INSTALL_MODES[0].cmd}</code>
           <button type="button" class="hm-install-copy" data-hero-copy aria-label="Copy install command">
             Copy
           </button>
@@ -111,11 +92,14 @@ const heroTabs = [
       </div>
 
       <div class="hm-hero-actions">
-        <a class="hm-btn-primary" href="#live-top">
+        <a class="hm-btn-primary" href="#quickstart">
+          Quickstart in 30s <span aria-hidden="true">→</span>
+        </a>
+        <a class="hm-btn-secondary" href="#live-top">
           Try bunqueue top live <span aria-hidden="true">↓</span>
         </a>
-        <a class="hm-btn-secondary" href="#installer">
-          Production installer
+        <a class="hm-link" href="/guide/migration/">
+          Migrate from BullMQ <span aria-hidden="true">→</span>
         </a>
         <a class="hm-link" href="https://github.com/egeominotti/bunqueue">
           GitHub <span aria-hidden="true">↗</span>
@@ -126,17 +110,18 @@ const heroTabs = [
     <div class="hm-code-card" data-hero-switcher>
       <div class="hm-code-bar">
         <div class="hm-code-tabs" role="tablist" aria-label="Quick code examples by runtime">
-          {heroTabs.map((tab, i) => (
+          {HERO_CODE_TABS.map((tab, i) => (
             <button
               type="button"
               role="tab"
-              class="hm-code-tab"
+              class={`hm-code-tab ${tab.transport === 'diff' ? 'is-diff' : ''}`}
               id={`hero-tab-${tab.id}`}
               aria-selected={i === 0 ? 'true' : 'false'}
               aria-controls={`hero-panel-${tab.id}`}
               tabindex={i === 0 ? 0 : -1}
               data-hero-tab={tab.id}
               data-mode={tab.mode}
+              data-transport={tab.transport}
             >
               {tab.label}
             </button>
@@ -145,9 +130,12 @@ const heroTabs = [
         <button type="button" class="hm-run-btn" data-hero-run>
           ▶ Run job
         </button>
+        <a class="hm-run-link" href="/guide/migration/" hidden data-hero-migrate>
+          Migration guide →
+        </a>
       </div>
 
-      {heroTabs.map((tab, i) => (
+      {HERO_CODE_TABS.map((tab, i) => (
         <div
           class="hm-code-panel"
           id={`hero-panel-${tab.id}`}
@@ -162,14 +150,14 @@ const heroTabs = [
 
       <div class="hm-code-trace">
         <div class="hm-trace-states">
-          <div class="hm-state-pills" aria-label="Job execution state">
+          <div class="hm-state-pills" role="group" aria-label="Job execution state" data-hero-pills>
             <span class="hm-state-pill" data-state-pill="waiting">WAITING</span>
             <span class="hm-state-pill" data-state-pill="active">ACTIVE</span>
             <span class="hm-state-pill is-done" data-state-pill="done">COMPLETED</span>
           </div>
-          <span class="hm-code-mode" data-hero-mode>{heroTabs[0].mode}</span>
+          <span class="hm-code-mode" data-hero-mode>{HERO_CODE_TABS[0].mode}</span>
         </div>
-        <div class="hm-code-out">
+        <div class="hm-code-out" role="status" aria-live="polite">
           <span class="hm-code-pulse" aria-hidden="true"></span>
           <span data-hero-trace>{FIRST_JOB_OUTPUT} · ACK &#123; sent: true &#125;</span>
         </div>
@@ -179,117 +167,129 @@ const heroTabs = [
 
   <div class="hm-proof-ribbon">
     <div class="hm-container hm-proof-grid">
-      <div class="hm-proof-item">
-        <span class="hm-proof-val">{`${(bulkAdd.bunqueue!.median / 1000).toFixed(1)}K/s`} <em>{`${bulkAdd.ratio!.toFixed(1)}x vs BullMQ`}</em></span>
+      <a class="hm-proof-item" href="#benchmarks">
+        <span class="hm-proof-val">{`${(bulkAdd.median / 1000).toFixed(1)}K/s`} <em>{`${bulkAdd.ratio.toFixed(1)}x vs BullMQ`}</em></span>
         <span class="hm-proof-label">Measured bulk enqueue throughput</span>
-      </div>
-      <div class="hm-proof-item">
-        <span class="hm-proof-val">{`${pickup1k.bunqueue!.median.toFixed(2)} ms`} <em>median</em></span>
+      </a>
+      <a class="hm-proof-item" href="#benchmarks">
+        <span class="hm-proof-val">{`${pickup1k.median.toFixed(2)} ms`} <em>median</em></span>
         <span class="hm-proof-label">Pickup latency at 1,000 jobs/s</span>
-      </div>
-      <div class="hm-proof-item">
-        <span class="hm-proof-val">{`${delayed.ratio!.toFixed(1)}x`} <em>more punctual</em></span>
+      </a>
+      <a class="hm-proof-item" href="#benchmarks">
+        <span class="hm-proof-val">{`${delayed.ratio.toFixed(1)}x`} <em>more punctual</em></span>
         <span class="hm-proof-label">Delayed job accuracy vs BullMQ</span>
-      </div>
-      <div class="hm-proof-item">
-        <span class="hm-proof-val">0 Redis <em>6 runtimes</em></span>
-        <span class="hm-proof-label">Memory, SQLite WAL, or PG 17-19</span>
-      </div>
+      </a>
+      <a class="hm-proof-item" href="#kubernetes">
+        <span class="hm-proof-val">0 lost <em>345,990 jobs</em></span>
+        <span class="hm-proof-label">3-AZ K8s chaos &amp; Jepsen LINEARIZABLE</span>
+      </a>
     </div>
   </div>
 </section>
 
 <script>
-  const deck = document.querySelector<HTMLElement>('[data-install-deck]');
-  const installEl = deck?.querySelector<HTMLElement>('[data-hero-install]') ?? null;
-  const promptEl = deck?.querySelector<HTMLElement>('[data-hero-prompt]') ?? null;
-  const copyBtn = deck?.querySelector<HTMLButtonElement>('[data-hero-copy]') ?? null;
-  const copyStatus = deck?.querySelector<HTMLElement>('[data-hero-copy-status]') ?? null;
-  const modeBtns = deck ? Array.from(deck.querySelectorAll<HTMLButtonElement>('[data-imode-cmd]')) : [];
+  import { bindCopyButton, bindTablist } from '../../lib/homeInteractions';
 
-  modeBtns.forEach((btn) => {
-    btn.addEventListener('click', () => {
-      modeBtns.forEach((b) => b.setAttribute('aria-selected', b === btn ? 'true' : 'false'));
+  const deck = document.querySelector<HTMLElement>('[data-install-deck]');
+  if (deck) {
+    const installEl = deck.querySelector<HTMLElement>('[data-hero-install]');
+    const promptEl = deck.querySelector<HTMLElement>('[data-hero-prompt]');
+    const copyBtn = deck.querySelector<HTMLButtonElement>('[data-hero-copy]');
+    const copyStatus = deck.querySelector<HTMLElement>('[data-hero-copy-status]');
+    const panelEl = deck.querySelector<HTMLElement>('#hero-install-cmdbox');
+    const modeBtns = Array.from(deck.querySelectorAll<HTMLButtonElement>('[data-imode-cmd]'));
+
+    bindTablist(modeBtns, (btn) => {
       if (installEl && btn.dataset.imodeCmd) installEl.textContent = btn.dataset.imodeCmd;
       if (promptEl && btn.dataset.imodePrompt) promptEl.textContent = btn.dataset.imodePrompt;
+      if (panelEl && btn.id) panelEl.setAttribute('aria-labelledby', btn.id);
     });
-  });
-
-  if (copyBtn && installEl) {
-    let resetTimer: number | undefined;
-    copyBtn.addEventListener('click', async () => {
-      const cmd = installEl.textContent?.trim() ?? '';
-      if (!cmd) return;
-      try {
-        await navigator.clipboard.writeText(cmd);
-        copyBtn.textContent = 'Copied';
-        copyBtn.classList.add('is-copied');
-        if (copyStatus) copyStatus.textContent = `Copied ${cmd}`;
-        window.clearTimeout(resetTimer);
-        resetTimer = window.setTimeout(() => {
-          copyBtn.textContent = 'Copy';
-          copyBtn.classList.remove('is-copied');
-        }, 1800);
-      } catch {
-        // Fallback selection
-      }
-    });
+    bindCopyButton(copyBtn, () => installEl?.textContent ?? '', copyStatus);
   }
 
   const root = document.querySelector<HTMLElement>('[data-hero-switcher]');
-  const tabs = root ? Array.from(root.querySelectorAll<HTMLButtonElement>('[data-hero-tab]')) : [];
-  const panels = root ? Array.from(root.querySelectorAll<HTMLElement>('[data-hero-panel]')) : [];
-  const modeEl = root?.querySelector<HTMLElement>('[data-hero-mode]') ?? null;
-  const runBtn = root?.querySelector<HTMLButtonElement>('[data-hero-run]') ?? null;
-  const traceEl = root?.querySelector<HTMLElement>('[data-hero-trace]') ?? null;
-  const pills = root ? Array.from(root.querySelectorAll<HTMLElement>('[data-state-pill]')) : [];
+  if (root) {
+    const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-hero-tab]'));
+    const panels = Array.from(root.querySelectorAll<HTMLElement>('[data-hero-panel]'));
+    const modeEl = root.querySelector<HTMLElement>('[data-hero-mode]');
+    const runBtn = root.querySelector<HTMLButtonElement>('[data-hero-run]');
+    const migrateLink = root.querySelector<HTMLAnchorElement>('[data-hero-migrate]');
+    const pillsWrap = root.querySelector<HTMLElement>('[data-hero-pills]');
+    const traceEl = root.querySelector<HTMLElement>('[data-hero-trace]');
+    const pills = Array.from(root.querySelectorAll<HTMLElement>('[data-state-pill]'));
+    let activeTransport = tabs[0]?.dataset.transport ?? 'embedded';
+    let traceTimers: number[] = [];
 
-  const setPill = (state: 'waiting' | 'active' | 'done') => {
-    pills.forEach((p) => {
-      p.classList.remove('is-waiting', 'is-active', 'is-done');
-      if (p.dataset.statePill === state) p.classList.add(`is-${state}`);
+    const clearTrace = () => {
+      traceTimers.forEach((t) => window.clearTimeout(t));
+      traceTimers = [];
+    };
+
+    const setPill = (state: 'waiting' | 'active' | 'done') => {
+      pills.forEach((p) => {
+        p.classList.remove('is-waiting', 'is-active', 'is-done');
+        if (p.dataset.statePill === state) p.classList.add(`is-${state}`);
+      });
+    };
+
+    const runTrace = () => {
+      clearTrace();
+      const jobHex = Math.floor(0x1000 + Math.random() * 0xefff).toString(16);
+      const isEmbedded = activeTransport === 'embedded';
+      if (runBtn) {
+        runBtn.disabled = true;
+        runBtn.textContent = 'Running...';
+      }
+      setPill('waiting');
+      if (traceEl) {
+        traceEl.textContent = isEmbedded
+          ? `ENQUEUE welcome -> job#${jobHex} (in-process shard)`
+          : `PUSH :6789 welcome -> job#${jobHex} (MessagePack)`;
+      }
+      traceTimers.push(
+        window.setTimeout(() => {
+          setPill('active');
+          if (traceEl) traceEl.textContent = 'PULL worker-1 -> Processing: hello@example.com';
+        }, 320),
+        window.setTimeout(() => {
+          setPill('done');
+          if (traceEl) {
+            traceEl.textContent = isEmbedded
+              ? `ACK job#${jobHex} -> { sent: true } · 0.14 ms (embedded)`
+              : `ACK job#${jobHex} -> { sent: true } · 0.65 ms (TCP)`;
+          }
+          if (runBtn) {
+            runBtn.disabled = false;
+            runBtn.textContent = '▶ Run job';
+          }
+        }, 820)
+      );
+    };
+
+    runBtn?.addEventListener('click', runTrace);
+
+    bindTablist(tabs, (chosen) => {
+      clearTrace();
+      const id = chosen.dataset.heroTab;
+      activeTransport = chosen.dataset.transport ?? 'tcp';
+      panels.forEach((p) => {
+        p.hidden = p.dataset.heroPanel !== id;
+      });
+      if (modeEl && chosen.dataset.mode) modeEl.textContent = chosen.dataset.mode;
+      const isDiff = activeTransport === 'diff';
+      if (runBtn) {
+        runBtn.hidden = isDiff;
+        runBtn.disabled = false;
+        runBtn.textContent = '▶ Run job';
+      }
+      if (migrateLink) migrateLink.hidden = !isDiff;
+      if (pillsWrap) pillsWrap.hidden = isDiff;
+      if (traceEl) {
+        traceEl.textContent = isDiff
+          ? 'Swap one import and drop Redis. Queue, Worker, and FlowProducer APIs stay identical.'
+          : 'Processing: hello@example.com · ACK { sent: true }';
+      }
+      if (!isDiff) setPill('done');
     });
-  };
-
-  let traceTimers: number[] = [];
-  const runTrace = () => {
-    traceTimers.forEach((t) => window.clearTimeout(t));
-    traceTimers = [];
-    const jobHex = Math.floor(0x1000 + Math.random() * 0xefff).toString(16);
-    setPill('waiting');
-    if (traceEl) traceEl.textContent = `PUSH welcome -> job#${jobHex} (enqueued)`;
-    traceTimers.push(
-      window.setTimeout(() => {
-        setPill('active');
-        if (traceEl) traceEl.textContent = `PULL worker-1 -> Processing: hello@example.com`;
-      }, 360),
-      window.setTimeout(() => {
-        setPill('done');
-        if (traceEl) traceEl.textContent = `ACK job#${jobHex} -> { sent: true } · 0.65 ms`;
-      }, 860)
-    );
-  };
-
-  runBtn?.addEventListener('click', runTrace);
-
-  const selectTab = (index: number, focus = false) => {
-    const chosen = tabs[index];
-    if (!chosen) return;
-    const id = chosen.dataset.heroTab;
-    tabs.forEach((tab, i) => {
-      tab.setAttribute('aria-selected', i === index ? 'true' : 'false');
-      tab.tabIndex = i === index ? 0 : -1;
-    });
-    panels.forEach((p) => { p.hidden = p.dataset.heroPanel !== id; });
-    if (modeEl && chosen.dataset.mode) modeEl.textContent = chosen.dataset.mode;
-    if (focus) chosen.focus();
-  };
-
-  tabs.forEach((tab, i) => {
-    tab.addEventListener('click', () => selectTab(i));
-    tab.addEventListener('keydown', (e) => {
-      if (e.key === 'ArrowRight') { e.preventDefault(); selectTab((i + 1) % tabs.length, true); }
-      else if (e.key === 'ArrowLeft') { e.preventDefault(); selectTab((i - 1 + tabs.length) % tabs.length, true); }
-    });
-  });
+  }
 </script>

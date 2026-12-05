@@ -9,12 +9,13 @@ const pods = [
 ---
 
 <div class="hm-k8s-canvas">
-  <svg
-    class="hm-k8s-svg"
-    viewBox="0 0 760 404"
-    role="img"
-    aria-labelledby="hm-k8s-svg-title"
-  >
+  <div class="hm-k8s-svg-scroll">
+    <svg
+      class="hm-k8s-svg"
+      viewBox="0 0 760 404"
+      role="img"
+      aria-labelledby="hm-k8s-svg-title"
+    >
     <title id="hm-k8s-svg-title">
       Interactive Kubernetes multi-broker bunqueue cluster topology backed by PostgreSQL 17-19
     </title>
@@ -228,5 +229,7 @@ const pods = [
       <rect x="564" y="357" width="156" height="22" rx="6" fill="var(--hm-surface-2)" stroke="var(--hm-line)" />
       <text x="642" y="371.5" text-anchor="middle" fill="var(--hm-ink-2)">SKIP LOCKED Claims</text>
     </g>
-  </svg>
+    </svg>
+  </div>
+  <span class="hm-k8s-swipe-hint" aria-hidden="true">Swipe horizontally to inspect all 4 pods →</span>
 </div>

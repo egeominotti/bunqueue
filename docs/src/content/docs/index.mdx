@@ -1,6 +1,6 @@
 ---
-title: 'Free, Open Source Job Queue for Your Stack'
-description: 'Free, MIT-licensed job queue for Node.js, Deno, Python, Go, Rust and Bun. Self-host the Bun-powered server or embed it. No Redis required.'
+title: 'Background Jobs Without Redis · Open Source Job Queue & Workflows'
+description: 'MIT-licensed job queue and durable workflow engine for Bun, Node.js, Deno, Python, Go, and Rust. Embed in Bun or run stateless brokers on SQLite or PostgreSQL 17-19 with Kubernetes HA, bunqueue top TUI, Web Dashboard, and MCP.'
 template: splash
 editUrl: false
 lastUpdated: false
@@ -20,31 +20,30 @@ head:
   - tag: meta
     attrs:
       name: 'twitter:title'
-      content: 'bunqueue: Free, Open Source Job Queue for Your Stack'
+      content: 'bunqueue: Background Jobs & Durable Workflows Without Redis'
   - tag: meta
     attrs:
       name: 'twitter:description'
-      content: 'Your language. A Bun-powered engine. Free under MIT, including the server and every queue feature. Run locally or on your own infrastructure.'
+      content: 'Zero Redis, MIT-licensed job queue and saga workflow engine. SQLite or PostgreSQL 17-19, Kubernetes HA, bunqueue top TUI, Web Dashboard, and 4 official SDKs for 6 runtimes.'
   - tag: meta
     attrs:
       name: 'keywords'
-      content: 'free job queue, open source job queue, background jobs, bun, node.js, deno, python, go, rust, bullmq alternative, sqlite queue, postgresql job queue, no redis'
+      content: 'open source job queue, bullmq alternative, background jobs without redis, sqlite job queue, postgresql job queue, durable workflows, saga engine, kubernetes job queue, bunqueue top, bun, node.js, deno, python, go, rust, mcp server'
 ---
 
-import '../../styles/home-v2-quickstart.css';
-import { Tabs, TabItem, Code } from '@astrojs/starlight/components';
 import HomeHero from '@components/home/HomeHero.astro';
+import HomeSectionNav from '@components/home/HomeSectionNav.astro';
 import HomeTopShowcase from '@components/home/HomeTopShowcase.astro';
 import HomeBento from '@components/home/HomeBento.astro';
 import HomeKubernetes from '@components/home/HomeKubernetes.astro';
 import HomeInstaller from '@components/home/HomeInstaller.astro';
-import HomeDockerQuickstart from '@components/home/HomeDockerQuickstart.astro';
+import HomeQuickstart from '@components/home/HomeQuickstart.astro';
 import HomeTrustFooter from '@components/home/HomeTrustFooter.astro';
-import FirstJobCode from '@components/FirstJobCode.astro';
-import { BUN_CLI_SERVER } from '../../data/firstJob';
 
 <div class="bq-home not-content">
   <HomeHero />
+
+  <HomeSectionNav />
 
   <HomeTopShowcase />
 
@@ -54,193 +53,7 @@ import { BUN_CLI_SERVER } from '../../data/firstJob';
 
   <HomeInstaller />
 
-  <section class="hm-section" id="quickstart" aria-labelledby="start-title">
-    <div class="hm-container hm-qs-wrap">
-      <div class="hm-section-head">
-        <div>
-          <span class="hm-eyebrow">
-            <span class="hm-eyebrow-dot" aria-hidden="true"></span>
-            05 · Quickstart
-          </span>
-          <h2 id="start-title">Your first job in 30 seconds.</h2>
-          <p>
-            Pick how you run bunqueue, then follow three verified steps. Every runtime shares the
-            same queue model and wire protocol.
-          </p>
-        </div>
-        <a class="hm-link" href="/guide/quickstart/">Full quickstart guide →</a>
-      </div>
-
-      <Tabs>
-        <TabItem label="Server + your language">
-          <ol class="hm-qs-steps" role="list">
-            <li class="hm-qs-step">
-              <div class="hm-qs-head">
-                <span class="hm-qs-num" aria-hidden="true">1</span>
-                <h3>Start the server</h3>
-                <p>Run it with Docker, or with the Bun CLI if Bun is installed. Keep it running.</p>
-                <dl class="hm-qs-conn">
-                  <div><dt>Client connection</dt><dd>127.0.0.1:6789 <span>TCP</span></dd></div>
-                  <div><dt>HTTP API</dt><dd>127.0.0.1:6790 <span>HTTP</span></dd></div>
-                </dl>
-                <a href="/guide/server/">Docker and deployment options →</a>
-              </div>
-              <div class="hm-qs-body">
-                <Tabs>
-                  <TabItem label="Docker">
-                    <HomeDockerQuickstart />
-                  </TabItem>
-                  <TabItem label="Bun CLI">
-                    <p class="hm-qs-lead">In a terminal with <a href="/guide/installation/">Bun installed</a>, start the included server.</p>
-
-<Code code={BUN_CLI_SERVER} lang="bash" />
-
-                    <p class="hm-qs-note">Jobs persist in <code>./bunqueue.db</code>, a local SQLite file. The server is included in the MIT-licensed package.</p>
-                  </TabItem>
-                </Tabs>
-              </div>
-            </li>
-
-            <li class="hm-qs-step">
-              <div class="hm-qs-head">
-                <span class="hm-qs-num" aria-hidden="true">2</span>
-                <h3>Connect your app and worker</h3>
-                <p>Open another terminal. Install a client, save the example, then run it.</p>
-                <a href="/guide/sdks/">SDK guides and connection options →</a>
-              </div>
-              <div class="hm-qs-body">
-                <Tabs>
-                  <TabItem label="Node.js">
-
-<FirstJobCode runtime="node" part="install" />
-
-<FirstJobCode runtime="node" part="files" />
-
-<FirstJobCode runtime="node" part="run" />
-
-                  </TabItem>
-                  <TabItem label="Bun">
-
-<FirstJobCode runtime="bun" part="install" />
-
-<FirstJobCode runtime="bun" part="files" />
-
-<FirstJobCode runtime="bun" part="run" />
-
-                  </TabItem>
-                  <TabItem label="Deno">
-
-<FirstJobCode runtime="deno" part="install" />
-
-<FirstJobCode runtime="deno" part="files" />
-
-<FirstJobCode runtime="deno" part="run" />
-
-                  </TabItem>
-                  <TabItem label="Python">
-
-<FirstJobCode runtime="python" part="install" />
-
-<FirstJobCode runtime="python" part="files" />
-
-<FirstJobCode runtime="python" part="run" />
-
-                  </TabItem>
-                  <TabItem label="Go">
-
-<FirstJobCode runtime="go" part="install" />
-
-<FirstJobCode runtime="go" part="files" />
-
-<FirstJobCode runtime="go" part="run" />
-
-                  </TabItem>
-                  <TabItem label="Rust">
-
-<FirstJobCode runtime="rust" part="install" />
-
-<FirstJobCode runtime="rust" part="files" />
-
-<FirstJobCode runtime="rust" part="run" />
-
-                  </TabItem>
-                </Tabs>
-              </div>
-            </li>
-
-            <li class="hm-qs-step">
-              <div class="hm-qs-head">
-                <span class="hm-qs-num" aria-hidden="true">3</span>
-                <h3>See it work</h3>
-                <p>The worker picks up the job your app just added. Press <kbd>Ctrl</kbd>+<kbd>C</kbd> to stop it.</p>
-              </div>
-              <div class="hm-qs-body">
-                <div class="hm-qs-output">
-                  <span class="hm-qs-outlabel">Worker output</span>
-                  <p class="hm-qs-outline"><span class="hm-code-pulse" aria-hidden="true"></span><code>{'Processing: hello@example.com'}</code></p>
-                </div>
-                <aside class="hm-qs-callout">
-                  <strong>Connecting to another machine?</strong>
-                  <p>Use your server's hostname in both clients. Port <code>6789</code> serves TCP clients and <code>6790</code> serves HTTP. Follow the <a href="/guide/server/">deployment guide</a> for TLS and authentication.</p>
-                </aside>
-              </div>
-            </li>
-          </ol>
-        </TabItem>
-
-        <TabItem label="Embedded in Bun">
-          <ol class="hm-qs-steps" role="list">
-            <li class="hm-qs-step">
-              <div class="hm-qs-head">
-                <span class="hm-qs-num" aria-hidden="true">1</span>
-                <h3>Install bunqueue</h3>
-                <p>Run the queue engine inside your Bun process with zero external server.</p>
-                <dl class="hm-qs-conn">
-                  <div><dt>Runtime</dt><dd>Bun</dd></div>
-                  <div><dt>Server</dt><dd>Not needed</dd></div>
-                </dl>
-              </div>
-              <div class="hm-qs-body">
-
-<FirstJobCode runtime="embedded" part="install" />
-
-              </div>
-            </li>
-
-            <li class="hm-qs-step">
-              <div class="hm-qs-head">
-                <span class="hm-qs-num" aria-hidden="true">2</span>
-                <h3>Add a job and process it</h3>
-                <p>Set <code>embedded: true</code> on both the queue and the worker, then run the file.</p>
-                <a href="/guide/quickstart/">Read the full quickstart →</a>
-              </div>
-              <div class="hm-qs-body">
-
-<FirstJobCode runtime="embedded" part="files" />
-
-<FirstJobCode runtime="embedded" part="run" />
-
-              </div>
-            </li>
-
-            <li class="hm-qs-step">
-              <div class="hm-qs-head">
-                <span class="hm-qs-num" aria-hidden="true">3</span>
-                <h3>See it work</h3>
-                <p>Configure <a href="/guide/databases/">SQLite persistence</a> to recover work after a restart.</p>
-              </div>
-              <div class="hm-qs-body">
-                <div class="hm-qs-output">
-                  <span class="hm-qs-outlabel">Output</span>
-                  <p class="hm-qs-outline"><span class="hm-code-pulse" aria-hidden="true"></span><code>{'Processing: hello@example.com'}</code></p>
-                </div>
-              </div>
-            </li>
-          </ol>
-        </TabItem>
-      </Tabs>
-    </div>
-  </section>
+  <HomeQuickstart />
 
   <HomeTrustFooter />
 </div>

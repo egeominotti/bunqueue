@@ -1,102 +1,166 @@
 ---
 import '../../styles/home-v2-top.css';
 import TopTuiSimulator from '../top-tui/TopTuiSimulator';
+
+const dashboardHighlights = [
+  'Live health, queues & activity feed',
+  'Jobs, DLQ replay & cron control',
+  'Workflow runs & server management',
+  'Read-only SQLite inspector',
+];
 ---
 
 <section class="hm-section hm-top-section" id="live-top" aria-labelledby="live-top-title">
-  <div class="hm-container">
+  <div class="hm-container hm-container-wide" data-operate-root>
     <div class="hm-section-head">
       <div>
         <span class="hm-eyebrow">
           <span class="hm-eyebrow-dot" aria-hidden="true"></span>
-          01 · Live Terminal UI
+          01 · Operate Everywhere
         </span>
-        <h2 id="live-top-title">Operate every queue from your shell.</h2>
+        <h2 id="live-top-title">Terminal UI or Web Dashboard. Both MIT.</h2>
         <p>
-          <code>bunqueue top</code> ships in the CLI with zero dependencies. Monitor single
-          brokers or multi-node PostgreSQL clusters with live Braille throughput, clustered DLQ
-          triage, job logs, Workflow Engine steps, and instant operator controls over TCP+TLS.
+          Run <code>bunqueue top</code> straight from your shell for live Braille throughput,
+          clustered DLQ triage, multi-node cluster focus, and workflows over TCP+TLS. Prefer a
+          shared browser console for your team? Launch the open-source Web Dashboard in one command.
         </p>
       </div>
 
       <div class="hm-top-cli">
+        <div class="hm-op-switch" role="tablist" aria-label="Operations interface">
+          <button
+            type="button"
+            role="tab"
+            id="op-tab-tui"
+            aria-controls="op-panel-tui"
+            tabindex="0"
+            class="hm-op-tab"
+            aria-selected="true"
+            data-op-tab="tui"
+            data-op-cmd="bunx bunqueue top --demo"
+          >
+            Terminal UI
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="op-tab-web"
+            aria-controls="op-panel-web"
+            tabindex="-1"
+            class="hm-op-tab"
+            aria-selected="false"
+            data-op-tab="web"
+            data-op-cmd="bunx bunqueue-dashboard"
+          >
+            Web Dashboard
+          </button>
+        </div>
+
         <div class="hm-top-cmdpill">
           <span class="hm-top-cmdpill-prompt" aria-hidden="true">$</span>
           <code data-top-cmd>bunx bunqueue top --demo</code>
-          <button type="button" class="hm-top-cmdcopy" data-top-copy aria-label="Copy bunqueue top demo command">
+          <button type="button" class="hm-top-cmdcopy" data-top-copy aria-label="Copy launch command">
             Copy
           </button>
+          <span class="hm-sr-only" role="status" aria-live="polite" data-top-copy-status></span>
         </div>
       </div>
     </div>
 
-    <div class="hm-top-bezel-wrap">
-      <div class="hm-top-bezel">
-        <TopTuiSimulator showPresets={true} client:visible />
+    <div id="op-panel-tui" role="tabpanel" aria-labelledby="op-tab-tui" data-op-panel="tui">
+      <div class="hm-top-bezel-wrap">
+        <div class="hm-top-bezel hm-top-bezel-tui">
+          <TopTuiSimulator showPresets={true} client:visible />
+        </div>
       </div>
-    </div>
 
-    <div class="hm-top-steps">
-      <div class="hm-top-step">
-        <span class="hm-top-step-idx">01</span>
-        <div>
-          <strong>Install standalone binary</strong>
-          <code>curl -fsSL https://bunqueue.dev/install.sh | sh</code>
-        </div>
-      </div>
-      <div class="hm-top-step">
-        <span class="hm-top-step-idx">02</span>
-        <div>
-          <strong>Test offline simulator</strong>
-          <code>bunqueue top --demo --theme tokyo</code>
-        </div>
-      </div>
-      <div class="hm-top-step">
-        <span class="hm-top-step-idx">03</span>
-        <div>
-          <strong>Attach to production broker</strong>
-          <code>bunqueue top --host queues.internal --tls --token "$BQ_TOKEN"</code>
+      <div class="hm-top-footnote">
+        <span class="hm-desktop-hint">
+          Runs the exact TypeScript engine of <code>bunqueue top --demo</code>. Click inside for
+          hotkeys (<kbd class="hm-kbd">1-8</kbd>, <kbd class="hm-kbd">j/k</kbd>,
+          <kbd class="hm-kbd">Enter</kbd>, <kbd class="hm-kbd">[ / ]</kbd>,
+          <kbd class="hm-kbd">p</kbd>, <kbd class="hm-kbd">R</kbd>, <kbd class="hm-kbd">:</kbd>,
+          <kbd class="hm-kbd">?</kbd>).
+        </span>
+        <span class="hm-mobile-hint">
+          Live simulator: tap any preset pill, view tab, or queue row to inspect and control queues.
+        </span>
+        <div class="hm-top-links">
+          <a class="hm-link" href="/guide/top/">Terminal UI guide →</a>
+          <a class="hm-link" href="/guide/dashboard/">Web Dashboard →</a>
+          <a class="hm-link" href="/simulator/">Queue Simulator →</a>
+          <a class="hm-link" href="/academy/">Video Academy →</a>
         </div>
       </div>
     </div>
 
-    <div class="hm-top-footnote">
-      <span>
-        Runs the exact same TypeScript engine as <code>bunqueue top --demo</code>. Click inside
-        for real hotkeys (<kbd class="hm-kbd">1-8</kbd>, <kbd class="hm-kbd">j/k</kbd>,
-        <kbd class="hm-kbd">Enter</kbd>, <kbd class="hm-kbd">[ / ]</kbd>,
-        <kbd class="hm-kbd">p</kbd>, <kbd class="hm-kbd">R</kbd>, <kbd class="hm-kbd">s</kbd>,
-        <kbd class="hm-kbd">:</kbd>, <kbd class="hm-kbd">?</kbd>).
-      </span>
-      <div class="hm-top-links">
-        <a class="hm-link" href="/guide/top/">Terminal UI guide →</a>
-        <a class="hm-link" href="/blog/bunqueue-top/">Engineering post →</a>
-        <a class="hm-link" href="/guide/cli/">CLI reference →</a>
+    <div id="op-panel-web" role="tabpanel" aria-labelledby="op-tab-web" hidden data-op-panel="web">
+      <div class="hm-top-bezel-wrap">
+        <div class="hm-top-bezel hm-web-frame">
+          <div class="hm-web-bar">
+            <span class="hm-web-dots" aria-hidden="true">
+              <i class="is-red"></i><i class="is-yellow"></i><i class="is-green"></i>
+            </span>
+            <span class="hm-web-url">http://127.0.0.1:8080 · bunqueue-dashboard</span>
+            <a class="hm-web-tour" href="/guide/dashboard/#tour">Watch 7:46 tour →</a>
+          </div>
+          <img
+            class="hm-web-shot"
+            src="/dashboard/overview.webp"
+            width="1600"
+            height="1196"
+            loading="lazy"
+            decoding="async"
+            alt="bunqueue Web Dashboard Overview showing connected server status, headline job counters, per-queue health grid, and live activity feed"
+          />
+          <div class="hm-web-meta">
+            <ul class="hm-web-chips" role="list">
+              {dashboardHighlights.map((item) => (
+                <li><span aria-hidden="true">✓</span> {item}</li>
+              ))}
+            </ul>
+            <a class="hm-link" href="/guide/dashboard/">Open Web Dashboard guide →</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="hm-top-footnote">
+        <span>
+          Open-source team console (beta) for local brokers or externally supervised Docker,
+          systemd, and Kubernetes clusters.
+        </span>
+        <div class="hm-top-links">
+          <a class="hm-link" href="/guide/dashboard/">Dashboard docs →</a>
+          <a class="hm-link" href="/guide/dashboard/#tour">Video tour →</a>
+          <a class="hm-link" href="/guide/top/">Terminal UI guide →</a>
+        </div>
       </div>
     </div>
   </div>
 </section>
 
 <script>
-  const btn = document.querySelector<HTMLButtonElement>('[data-top-copy]');
-  const code = document.querySelector<HTMLElement>('[data-top-cmd]');
-  if (btn && code) {
-    let timer: number | undefined;
-    btn.addEventListener('click', async () => {
-      const cmd = code.textContent?.trim() ?? '';
-      if (!cmd) return;
-      try {
-        await navigator.clipboard.writeText(cmd);
-        btn.textContent = 'Copied';
-        btn.classList.add('is-copied');
-        window.clearTimeout(timer);
-        timer = window.setTimeout(() => {
-          btn.textContent = 'Copy';
-          btn.classList.remove('is-copied');
-        }, 1800);
-      } catch {
-        // Clipboard unavailable
+  import { bindCopyButton, bindTablist } from '../../lib/homeInteractions';
+
+  const opRoot = document.querySelector<HTMLElement>('[data-operate-root]');
+  if (opRoot) {
+    const cmdEl = opRoot.querySelector<HTMLElement>('[data-top-cmd]');
+    const copyBtn = opRoot.querySelector<HTMLButtonElement>('[data-top-copy]');
+    const copyStatus = opRoot.querySelector<HTMLElement>('[data-top-copy-status]');
+    const tabs = Array.from(opRoot.querySelectorAll<HTMLButtonElement>('[data-op-tab]'));
+    const panels = Array.from(opRoot.querySelectorAll<HTMLElement>('[data-op-panel]'));
+
+    bindTablist(tabs, (chosen) => {
+      const id = chosen.dataset.opTab;
+      panels.forEach((p) => {
+        p.hidden = p.dataset.opPanel !== id;
+      });
+      if (id === 'web') {
+        const shot = opRoot.querySelector<HTMLImageElement>('.hm-web-shot');
+        if (shot) shot.loading = 'eager';
       }
+      if (cmdEl && chosen.dataset.opCmd) cmdEl.textContent = chosen.dataset.opCmd;
     });
+    bindCopyButton(copyBtn, () => cmdEl?.textContent ?? '', copyStatus);
   }
 </script>

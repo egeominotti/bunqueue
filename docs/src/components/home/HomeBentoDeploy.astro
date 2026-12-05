@@ -1,50 +1,58 @@
 ---
+import { Code } from '@astrojs/starlight/components';
+
 const modes = [
   {
     id: 'memory',
     label: 'Memory',
+    lang: 'typescript',
     nodes: ['Bun Process', 'Embedded Engine', ':memory: shards'],
     code: [
       "import { Queue, Worker } from 'bunqueue/client';",
       "const q = new Queue('jobs', { embedded: true });",
-      "new Worker('jobs', async (job) => {",
-      '  return handle(job.data);',
-      '}, { embedded: true });',
+      "new Worker('jobs', async (job) => handle(job.data), {",
+      '  embedded: true,',
+      '});',
     ].join('\n'),
     note: 'Zero provisioning. Fastest path for local dev, tests, and ephemeral pipelines.',
   },
   {
     id: 'sqlite',
     label: 'Embedded SQLite',
+    lang: 'typescript',
     nodes: ['Bun Process', 'WAL WriteBuffer', './bunqueue.db'],
     code: [
-      "process.env.DATA_PATH = './bunqueue.db';",
-      "const q = new Queue('orders', { embedded: true });",
-      '// Single SQLite file with WAL mode and optional S3 backups',
+      "import { Queue } from 'bunqueue/client';",
+      "const q = new Queue('orders', {",
+      '  embedded: true,',
+      "  dataPath: './bunqueue.db',",
+      '});',
     ].join('\n'),
-    note: 'Crash-safe durability in one file with zero extra processes to monitor.',
+    note: 'Crash-safe durability in one SQLite WAL file with optional online S3 backups.',
   },
   {
     id: 'server',
     label: 'Server + SQLite',
-    nodes: ['4 Official SDKs', 'TCP :6789 · HTTP :6790', 'bunqueue.db'],
+    lang: 'bash',
+    nodes: ['4 SDKs (6 runtimes)', 'TCP :6789 · HTTP :6790', 'bunqueue.db'],
     code: [
-      'docker run -d -p 6789:6789 -p 6790:6790 \\',
+      'docker run -d -p 127.0.0.1:6789:6789 -p 127.0.0.1:6790:6790 \\',
       '  -v bunqueue-data:/app/data \\',
-      '  ghcr.io/egeominotti/bunqueue:latest',
+      '  egeominotti/bunqueue:alpine',
     ].join('\n'),
     note: 'One container or standalone binary serving Bun, Node.js, Deno, Python, Go, and Rust.',
   },
   {
     id: 'postgres',
     label: 'Multi-Broker PG 17-19',
+    lang: 'bash',
     nodes: ['N Active Brokers', 'LISTEN/NOTIFY + Locks', 'PostgreSQL 17-19'],
     code: [
-      'DATABASE_URL=postgres://user:pass@pg:5432/bunqueue \\',
+      'BUNQUEUE_STORAGE_DRIVER=postgres \\',
+      '  BUNQUEUE_POSTGRES_URL=postgres://user:pass@pg:5432/bunqueue \\',
       '  bunqueue start --host 0.0.0.0 --port 6789',
-      '# Scale stateless brokers on shared PostgreSQL',
     ].join('\n'),
-    note: 'Run active-active brokers and multi-pod Workflow Engines on your existing PostgreSQL.',
+    note: 'Run active-active stateless brokers and multi-pod Workflow Engines on PostgreSQL.',
   },
 ];
 ---
@@ -67,6 +75,9 @@ const modes = [
         <button
           type="button"
           role="tab"
+          id={`deploy-tab-${m.id}`}
+          aria-controls={`deploy-panel-${m.id}`}
+          tabindex={i === 0 ? 0 : -1}
           class="hm-deploy-tab"
           aria-selected={i === 0 ? 'true' : 'false'}
           data-deploy-tab={m.id}
@@ -76,17 +87,26 @@ const modes = [
       ))}
     </div>
 
-    <div style="margin-top: 0.9rem;">
+    <div class="hm-deploy-panels">
       {modes.map((m, i) => (
-        <div class="hm-deploy-panel" hidden={i !== 0} data-deploy-panel={m.id}>
-          <div class="hm-deploy-flow" aria-label={`Topology: ${m.nodes.join(' to ')}`}>
+        <div
+          id={`deploy-panel-${m.id}`}
+          role="tabpanel"
+          aria-labelledby={`deploy-tab-${m.id}`}
+          class="hm-deploy-panel"
+          hidden={i !== 0}
+          data-deploy-panel={m.id}
+        >
+          <div class="hm-deploy-flow" role="group" aria-label={`Topology: ${m.nodes.join(' to ')}`}>
             <span class="hm-flow-node">{m.nodes[0]}</span>
             <span class="hm-flow-arrow" aria-hidden="true">→</span>
             <span class="hm-flow-node">{m.nodes[1]}</span>
             <span class="hm-flow-arrow" aria-hidden="true">→</span>
             <span class="hm-flow-node is-store">{m.nodes[2]}</span>
           </div>
-          <pre class="hm-mini-code"><code>{m.code}</code></pre>
+          <div class="hm-bento-code">
+            <Code code={m.code} lang={m.lang} />
+          </div>
           <p class="hm-deploy-note">{m.note}</p>
         </div>
       ))}
@@ -100,19 +120,16 @@ const modes = [
 </article>
 
 <script>
+  import { bindTablist } from '../../lib/homeInteractions';
+
   const deployRoot = document.querySelector<HTMLElement>('[data-deploy-switcher]');
   if (deployRoot) {
     const dTabs = Array.from(deployRoot.querySelectorAll<HTMLButtonElement>('[data-deploy-tab]'));
     const dPanels = Array.from(deployRoot.querySelectorAll<HTMLElement>('[data-deploy-panel]'));
-    const activate = (id: string) => {
-      dTabs.forEach((t) => t.setAttribute('aria-selected', t.dataset.deployTab === id ? 'true' : 'false'));
+    bindTablist(dTabs, (tab) => {
+      const id = tab.dataset.deployTab;
       dPanels.forEach((p) => {
         p.hidden = p.dataset.deployPanel !== id;
-      });
-    };
-    dTabs.forEach((tab) => {
-      tab.addEventListener('click', () => {
-        if (tab.dataset.deployTab) activate(tab.dataset.deployTab);
       });
     });
   }

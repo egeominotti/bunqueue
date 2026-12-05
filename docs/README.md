@@ -190,8 +190,9 @@ remain invalid.
 Shared documentation navigation (`docs/src/lib/siteNav.ts`), reading/table
 styles, unified 2D diagram primitives (`docs/src/components/diagrams/`), and
 the full-width homepage (`docs/src/components/home/HomeHero.astro`,
-`HomeTopShowcase.astro`, `HomeBento*.astro`, `HomeInstaller.astro`,
-`HomeDockerQuickstart.astro`, and `HomeTrustFooter.astro`, plus bunqueue Academy
+`HomeSectionNav.astro`, `HomeTopShowcase.astro`, `HomeBento*.astro`,
+`HomeCapabilities.astro`, `HomeKubernetes*.astro`, `HomeInstaller.astro`,
+`HomeQuickstart.astro`, and `HomeTrustFooter.astro`, plus bunqueue Academy
 episodes in `docs/src/data/academy.ts` played through `VideoPlayer.astro`) live
 in `docs/src/components/` and `docs/src/styles/`; see
 [Documentation Tooling](./features/documentation-tooling.md).

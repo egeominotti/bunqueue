@@ -1,0 +1,141 @@
+---
+const items = [
+  { id: 'live-top', num: '01', label: 'Operate' },
+  { id: 'architecture', num: '02', label: 'Architecture' },
+  { id: 'benchmarks', num: '', label: 'Benchmarks' },
+  { id: 'kubernetes', num: '03', label: 'Kubernetes HA' },
+  { id: 'installer', num: '04', label: 'Installer' },
+  { id: 'quickstart', num: '05', label: 'Quickstart' },
+  { id: 'in-the-open', num: '06', label: 'Adopters' },
+];
+---
+
+<nav class="hm-subnav" aria-label="Homepage sections" data-home-subnav>
+  <div class="hm-container hm-subnav-inner">
+    <div class="hm-subnav-links">
+      {items.map((item) => (
+        <a class="hm-subnav-link" href={`#${item.id}`}>
+          {item.num && <span class="hm-subnav-num" aria-hidden="true">{item.num}</span>}
+          <span>{item.label}</span>
+        </a>
+      ))}
+    </div>
+    <div class="hm-subnav-extra">
+      <a class="hm-subnav-pill" href="/guide/migration/">BullMQ migration →</a>
+    </div>
+  </div>
+</nav>
+
+<script>
+  import { initSectionNav } from '../../lib/homeInteractions';
+  initSectionNav(document.querySelector<HTMLElement>('[data-home-subnav]'));
+</script>
+
+<style>
+  .hm-subnav {
+    position: sticky;
+    top: var(--sl-nav-height, 3.5rem);
+    z-index: 9;
+    border-top: 1px solid var(--hm-line);
+    border-bottom: 1px solid var(--hm-line);
+    background: color-mix(in srgb, var(--hm-bg) 86%, transparent);
+    -webkit-backdrop-filter: saturate(140%) blur(12px);
+    backdrop-filter: saturate(140%) blur(12px);
+  }
+
+  .hm-subnav-inner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    min-height: 48px;
+  }
+
+  .hm-subnav-links {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    padding-block: 0.35rem;
+  }
+
+  .hm-subnav-links::-webkit-scrollbar {
+    display: none;
+  }
+
+  .hm-subnav-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.38rem;
+    flex-shrink: 0;
+    min-height: 36px;
+    padding: 0 0.72rem;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    color: var(--hm-muted);
+    font-size: 0.85rem;
+    font-weight: 580;
+    text-decoration: none;
+    white-space: nowrap;
+    transition: color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+  }
+
+  .hm-subnav-link:hover {
+    color: var(--hm-ink);
+  }
+
+  .hm-subnav-link.is-active {
+    color: var(--hm-ink);
+    background: var(--hm-accent-soft);
+    border-color: color-mix(in srgb, var(--hm-accent) 42%, transparent);
+  }
+
+  .hm-subnav-num {
+    font-family: var(--hm-mono);
+    font-size: 0.72rem;
+    color: var(--hm-accent);
+    opacity: 0.85;
+  }
+
+  .hm-subnav-extra {
+    flex-shrink: 0;
+  }
+
+  .hm-subnav-pill {
+    display: inline-flex;
+    align-items: center;
+    min-height: 32px;
+    padding: 0 0.78rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--hm-teal) 40%, var(--hm-line));
+    background: var(--hm-teal-soft);
+    color: var(--hm-teal);
+    font-family: var(--hm-mono);
+    font-size: 0.76rem;
+    font-weight: 640;
+    text-decoration: none;
+    white-space: nowrap;
+    transition: border-color 0.14s ease, transform 0.14s ease;
+  }
+
+  .hm-subnav-pill:hover {
+    border-color: var(--hm-teal);
+    transform: translateY(-1px);
+  }
+
+  @media (max-width: 820px) {
+    .hm-subnav-extra {
+      display: none;
+    }
+
+    .hm-subnav-link {
+      min-height: 40px;
+      padding: 0 0.68rem;
+      font-size: 0.83rem;
+    }
+  }
+</style>

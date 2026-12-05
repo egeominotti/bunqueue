@@ -238,9 +238,11 @@ nav.sidebar ul ul a:hover {
 }
 
 @media (min-width: 50rem) and (max-width: 63.999rem) {
-  .header .nav-links {
-    display: none;
-  }
+  .header.header { grid-template-columns: minmax(112px, auto) minmax(40px, 1fr) auto; gap: 0.55rem; }
+  .header .nav-links, .header .right-group { gap: 0.55rem; }
+  .header .nav-links a, .header .header-cta { font-size: 0.8rem; }
+  .header .header-cta { padding: 0.4rem 0.72rem; }
+  .header .nav-links::after, .header .social-icons::after, .header site-search kbd { display: none; }
 }
 
 @media (min-width: 64rem) and (max-width: 72rem) {

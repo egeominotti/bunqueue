@@ -5,12 +5,12 @@ const guarantees = [
   {
     label: 'License',
     title: '100% MIT Open Source',
-    body: 'Server, embedded engine, Workflow Engine, CLI TUI, MCP server, and all 4 SDKs.',
+    body: 'Server, embedded engine, Workflow Engine, TUI, Web Dashboard, MCP server, and all 4 SDKs.',
   },
   {
-    label: 'Infrastructure',
-    title: 'Zero Redis Required',
-    body: 'Eliminate managed Redis bills, Lua script limits, and cluster failover headaches.',
+    label: 'Verification',
+    title: 'TLA+, Jepsen & DST',
+    body: '193.69M TLA+/TLC states, Porcupine LINEARIZABLE, 10,000-seed DST, and C01-C18 conformance.',
   },
   {
     label: 'Distribution',
@@ -56,7 +56,7 @@ const formatStars = (stars: number) =>
   stars >= 1000 ? `${Math.floor(stars / 100) / 10}k` : String(stars);
 ---
 
-<section class="hm-section" aria-labelledby="trust-title">
+<section class="hm-section" id="in-the-open" aria-labelledby="trust-title">
   <div class="hm-container">
     <div class="hm-specs-bar" role="list" aria-label="Production guarantees">
       {guarantees.map((item) => (
@@ -72,14 +72,19 @@ const formatStars = (stars: number) =>
       <div>
         <span class="hm-eyebrow">
           <span class="hm-eyebrow-dot" aria-hidden="true"></span>
-          05 · In The Open
+          06 · In The Open
         </span>
         <h2 id="trust-title">Already running in open-source stacks.</h2>
         <p>Public repositories using bunqueue for background workers, agent loops, and crons.</p>
       </div>
-      <a class="hm-link" href="https://github.com/egeominotti/bunqueue/network/dependents">
-        All public dependents on GitHub ↗
-      </a>
+      <div class="hm-trust-links">
+        <a class="hm-link" href="https://github.com/egeominotti/bunqueue/network/dependents">
+          All public dependents ↗
+        </a>
+        <a class="hm-link" href="https://github.com/egeominotti/bunqueue/discussions">
+          Share your stack ↗
+        </a>
+      </div>
     </div>
 
     <ul class="hm-adopters-grid" role="list">
@@ -110,14 +115,15 @@ const formatStars = (stars: number) =>
       <div>
         <h2>Drop Redis. Ship your queue today.</h2>
         <p>
-          Start embedded in one file, launch the standalone server in Docker, or test
+          Start embedded in one file, swap four lines from BullMQ, or test
           <code>bunx bunqueue top --demo</code> right now.
         </p>
       </div>
       <div class="hm-cta-actions">
         <a class="hm-btn-primary" href="/guide/quickstart/">Read the Quickstart →</a>
-        <a class="hm-btn-secondary" href="/guide/top/">Terminal UI Guide</a>
-        <a class="hm-btn-secondary" href="/guide/workflow/">Workflow Engine</a>
+        <a class="hm-btn-secondary" href="/guide/migration/">Migrate from BullMQ</a>
+        <a class="hm-btn-secondary" href="/guide/dashboard/">Web Dashboard</a>
+        <a class="hm-btn-secondary" href="/academy/">Video Academy</a>
       </div>
     </div>
   </div>
