@@ -17,9 +17,12 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ### What's Done
 
-- `tier1-enterprise-k8s-pg-verification` (`in-progress`, branch
-  `feat-tier1-enterprise-verification`, base `e09a8f6b`, gated executable tree
-  `8b9effe0823f7bb225584523ae83a267eca74324`):
+- `tier1-enterprise-k8s-pg-verification` (`done`, branch
+  `feat-tier1-enterprise-verification`, landed on `main` in commit
+  `4d6d08778e4032843690f00d1b9fb2210e0e0a3a`, gated executable tree
+  `8b9effe0823f7bb225584523ae83a267eca74324`, CI run
+  `https://github.com/egeominotti/bunqueue/actions/runs/47459134698` GREEN on
+  attempt 1, `26/26` non-skipped jobs incl. PG 17.x/18.6/19.0):
   Completed and hardened all non-long-soak Tier-1 enterprise verification
   levels across BOTH 3-AZ Proxmox k3s + PostgreSQL 17/18.6/19.0 AND
   standalone/embedded SQLite, and remediated ALL Pre-Commit Skeptic R1 & R2
@@ -62,9 +65,9 @@ overview: [docs/agents/README.md](docs/agents/README.md).
   349/0`, `anomalies: none` on all 3 suites, `artifacts/test-sandbox/2026-12-05T00-42-20.747Z/summary.md`;
   unrelated `port+1` flake from first attempt recorded as `repro-option-drop-class-port-pair-flake`),
   `typecheck`, `format:check`, `check:client-parity`, `docs build` (`382` pages),
-  docs/harness/regression suites (`150/0`), `./init.sh` (`180/0`). Next:
-  Pre-Commit Skeptic R3 `PASS`, commit, merge to `main`, Pre-Push Skeptic `PASS`,
-  push, and watch CI green.
+  docs/harness/regression suites (`322/0`), `./init.sh` (`180/0`), Pre-Commit
+  Skeptic R3 `PASS`, Pre-Push Skeptic `PASS`, and CI run `47459134698` GREEN
+  on attempt 1.
 
 - `cli-top-multinode-cluster` (`done`, branch `feat-cli-top-multinode-cluster`,
   landed on `main` in commit `e09a8f6b0ccd021f380541d246e801da85ebded4`,
@@ -757,6 +760,12 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-12-05 — `tier1-enterprise-k8s-pg-verification` closure & green CI (`4d6d0877` on `main`)
+
+- **Goal:** Record green GitHub Actions CI run `47459134698` (attempt 1, `26/26` non-skipped jobs incl. PostgreSQL 17.x/18.6/19.0, `9` release jobs skipped, `ci-watch.sh` exit `0`) on commit `4d6d08778e4032843690f00d1b9fb2210e0e0a3a` and close `tier1-enterprise-k8s-pg-verification` as `done`.
+- **Changes (docs/state-only post-gate delta over gated tree `8b9effe0823f7bb225584523ae83a267eca74324`, `gate-delta.sh` exit `3`):**
+  - `feature_list.json`, `progress.md`, `docs/src/content/docs/changelog.md`: marked `tier1-enterprise-k8s-pg-verification` `done` with commit `4d6d0877` and GREEN CI run `https://github.com/egeominotti/bunqueue/actions/runs/47459134698`.
 
 ### 2026-12-05 — `tier1-enterprise-k8s-pg-verification`: Tier-1 Enterprise K8s/PostgreSQL & SQLite verification + Skeptic R1/R2 & Workflow SQLite fixes (branch `feat-tier1-enterprise-verification`, base `e09a8f6b`)
 
