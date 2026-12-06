@@ -44,6 +44,10 @@ mod telemetry_tests;
 mod wire_tests;
 #[cfg(test)]
 mod worker_join_tests;
+#[cfg(test)]
+mod worker_rereg_tests;
+#[cfg(test)]
+mod worker_skeptic_tests;
 
 pub use connection::{Connection, ConnectionOptions, TlsOptions};
 pub use error::{Error, ProcessError, Result};

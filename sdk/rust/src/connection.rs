@@ -2,15 +2,15 @@ use std::fmt;
 use std::net::{Shutdown, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::Duration;
 
 use rmpv::Value;
 
 use crate::telemetry::{TelemetryCallback, TelemetryEvent, emit_all};
 use crate::transport::Socket;
-use crate::wire::{command, get, map};
-use crate::{PROTOCOL_VERSION, Result};
+use crate::wire::{command, get, map, value_as_i64};
+use crate::{Error, PROTOCOL_VERSION, Result};
 
 #[derive(Clone, Debug, Default)]
 pub struct TlsOptions {
@@ -105,6 +105,10 @@ impl Connection {
         self.connected.load(Ordering::Acquire)
     }
 
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closing.load(Ordering::Acquire)
+    }
+
     pub fn ensure_connected(&self) -> Result<()> {
         let mut events = Vec::new();
         let result = {
@@ -134,16 +138,23 @@ impl Connection {
         result
     }
 
-    pub(crate) fn call_if_connected(&self, command_map: crate::Message) -> Result<crate::Message> {
+    pub(crate) fn try_call_if_connected_timeout(
+        &self,
+        command_map: crate::Message,
+        timeout: Duration,
+    ) -> Result<crate::Message> {
         let mut events = Vec::new();
-        let result = {
-            let mut inner = self.lock_inner();
-            self.call_if_connected_locked(
-                &mut inner,
-                command_map,
-                self.options.command_timeout,
-                &mut events,
-            )
+        let result = match self.inner.try_lock() {
+            Ok(mut inner) => {
+                self.call_if_connected_locked(&mut inner, command_map, timeout, &mut events)
+            }
+            Err(TryLockError::WouldBlock) => Err(Error::Timeout("connection is busy".into())),
+            Err(TryLockError::Poisoned(poisoned)) => {
+                self.inner.clear_poison();
+                let mut inner = poisoned.into_inner();
+                self.teardown_locked(&mut inner);
+                Err(Error::Closed)
+            }
         };
         emit_all(self.options.telemetry.as_ref(), events);
         result
@@ -165,7 +176,7 @@ impl Connection {
     pub fn protocol_version(&self) -> Result<i64> {
         let response = self.hello()?;
         Ok(get(&response, "protocolVersion")
-            .and_then(Value::as_i64)
+            .and_then(value_as_i64)
             .unwrap_or(0))
     }
 
@@ -197,7 +208,7 @@ impl Connection {
 
     /// Permanently closes this connection and rejects later calls.
     pub fn close(&self) {
-        self.closing.store(true, Ordering::SeqCst);
+        let was_closing = self.closing.swap(true, Ordering::SeqCst);
         self.connected.store(false, Ordering::Release);
         if let Some(stream) = self.lock_close_handle().take() {
             let _ = stream.shutdown(Shutdown::Both);
@@ -207,7 +218,16 @@ impl Connection {
             inner.closed = true;
             self.teardown_locked(&mut inner);
         }
-        emit_all(self.options.telemetry.as_ref(), [TelemetryEvent::Closed]);
+        if !was_closing {
+            emit_all(self.options.telemetry.as_ref(), [TelemetryEvent::Closed]);
+        }
+    }
+
+    /// Shuts down any active TCP socket to wake an in-flight call without permanently closing.
+    pub(crate) fn interrupt(&self) {
+        if let Some(stream) = self.lock_close_handle().take() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
     }
 
     /// Drops the active socket so the next command opens a fresh generation.

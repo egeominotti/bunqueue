@@ -40,10 +40,13 @@ queue engine. The historical SDK implementation is isolated at `/legacy`.
 ## Transport, framing, and authentication
 
 - Every frame is one unsigned 32-bit big-endian payload length followed by one
-  standard MessagePack map. The 64 MiB frame payload limit is enforced before a
-  pending request, timer, or backpressure slot is retained; outbound write-queue
-  defaults allow `64 MiB + 4` bytes (`MAX_FRAME_SIZE + 4`) so a valid max-size
-  payload plus its 4-byte length prefix is never rejected.
+  standard MessagePack map. Incoming frames pass an iterative depth/UTF-8/
+  extension pre-validator before `msgpackr` decodes them, and outbound encoding
+  resets the shared `Packr` slab after large or failed serializations. The 64 MiB
+  frame payload limit is enforced before a pending request, timer, or
+  backpressure slot is retained; outbound write-queue defaults allow
+  `64 MiB + 4` bytes (`MAX_FRAME_SIZE + 4`), normalize non-numeric
+  `writableLength`, and count drain timeouts toward half-open socket teardown.
 - `FrameParser` must accept partial headers, partial payloads, and multiple
   frames per socket read without copying previously consumed bytes
   quadratically.
@@ -57,8 +60,11 @@ queue engine. The historical SDK implementation is isolated at `/legacy`.
 - When configured, `Auth` is the first application command on a connection.
   Authentication failures remain typed and tokens never enter logs or
   telemetry. `Hello` negotiates `PROTOCOL_VERSION`.
-- TLS verification is enabled by default. Custom CA files and an explicit
-  verification opt-out preserve the same command framing.
+- TLS verification and `minVersion: 'TLSv1.2'` are enabled by default;
+  bracketed IPv6 literals (`[::1]`) are stripped before dialing without setting
+  SNI, and `Connection` keeps TLS secrets in ES private `#tls` (never exposed to
+  inspection or serialization). Custom CA files and an explicit verification
+  opt-out preserve the same command framing.
 
 ## Serialization and option mapping
 
@@ -134,10 +140,14 @@ queue engine. The historical SDK implementation is isolated at `/legacy`.
   transient retries on `ConnectionClosedError`, `CommandTimeoutError`, and
   transient broker saturation/lock rejections while failing fast on permanent
   `CommandError`s, serialization/auth errors, and force close / batcher stop.
-- Graceful close (`close(false)`) stops pulling, keeps heartbeats and Simple
-  Mode rate-gate permits alive until active deliveries and pending ACK batches
-  settle, and then clears heartbeats; force close (`close(true)`) stops
-  heartbeats and aborts pending waits immediately.
+- Graceful close (`close(false)`) stops pulling, aborts idle long-polls once
+  active deliveries and pending ACK batches settle, keeps heartbeats and Simple
+  Mode controls/triggers alive until drain finishes (including processor
+  self-close without deadlocking), and skips `UnregisterWorker` when
+  disconnected; force close (`close(true)`) stops heartbeats, rejects buffered
+  Simple Mode batches, and aborts pending waits immediately. `Job.changeDelay()`
+  suppresses auto-ACK on worker-bound deliveries. Batch commands (`ACKB` and
+  `JobHeartbeatB`) stay bounded to 10,000 items per wire frame.
 
 ## FlowProducer atomic graph
 

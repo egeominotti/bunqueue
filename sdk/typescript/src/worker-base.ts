@@ -3,27 +3,27 @@
  * dispatch shared by the Worker pull loop (worker.ts).
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { EventEmitter } from 'node:events';
 import type { Connection } from './connection.js';
 import type { Response } from './connection-types.js';
 import { ConnectionClosedError } from './errors.js';
 import type { SafeTimer } from './timing.js';
 import { type ResolvedWorkerOptions, resolveWorkerOptions } from './validation.js';
-import {
-  emitWorkerError,
-  emitWorkerEvent,
-  hasCancelledDelivery,
-  markAllCancelled,
-  markJobCancelled,
-  waitOrStop,
-} from './worker-heartbeat.js';
+import { emitWorkerError, emitWorkerEvent, waitOrStop } from './worker-heartbeat.js';
 import {
   createWorkerConnection,
   createWorkerId,
   dispatchWorkerCall,
   terminalOutcomeWasApplied,
 } from './worker-retry.js';
-import { ReadyGate } from './worker-slot-signal.js';
+import {
+  hasCancelledDelivery,
+  markAllCancelled,
+  markJobCancelled,
+  ReadyGate,
+  waitForPeerDeliveries,
+} from './worker-slot-signal.js';
 import {
   type ActiveDelivery,
   sleep,
@@ -46,6 +46,8 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
 
   /** Unique per-delivery records (NOT keyed by jobId, so redeliveries never collide). */
   protected readonly activeDeliveries = new Set<ActiveDelivery>();
+  protected readonly deliveryScope = new AsyncLocalStorage<ActiveDelivery>();
+  protected releasingPulls = 0;
   protected stopped = false;
   protected paused = false;
   protected closedFlag = false;
@@ -160,10 +162,7 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
     return hasCancelledDelivery(this.activeDeliveries, jobId);
   }
 
-  /**
-   * Idempotent shutdown. Concurrent callers share one promise; calling
-   * `close(true)` while a graceful close is draining escalates immediately.
-   */
+  /** Idempotent shutdown; escalates on close(true) and avoids self-close deadlocks. */
   close(force = false): Promise<void> {
     if (this.closedFlag) return Promise.resolve();
     if (force && !this.forceCloseRequested) {
@@ -175,8 +174,13 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
       this.onStopRequested();
       this.connection.close();
     }
-    if (this.closingPromise) return this.closingPromise;
-    this.closingPromise = this.performClose();
+    this.closingPromise ??= this.performClose();
+    const self = !force ? this.deliveryScope.getStore() : undefined;
+    if (self && this.activeDeliveries.has(self)) {
+      self.selfClosing = true;
+      void this.closingPromise.catch(() => {});
+      return waitForPeerDeliveries(this.activeDeliveries, () => this.forceCloseRequested);
+    }
     return this.closingPromise;
   }
 
@@ -184,19 +188,22 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
     this.stopped = true;
     this.stopController.abort();
     this.onStopRequested();
-    if (this.loopPromise) await this.loopPromise;
     while (!this.forceCloseRequested && this.activeDeliveries.size > 0) {
       await this.flushAckBatcher(false);
       if (!this.forceCloseRequested && this.activeDeliveries.size > 0) await sleep(10);
     }
-    if (!this.forceCloseRequested) {
-      await this.flushAckBatcher(true);
-    }
+    if (!this.forceCloseRequested) await this.flushAckBatcher(true);
     this.clearHeartbeat();
-    if (!this.forceCloseRequested && this.registeredGeneration >= 0) {
+    if (
+      !this.forceCloseRequested &&
+      this.registeredGeneration >= 0 &&
+      this.connection.isConnected
+    ) {
       await this.safeCall({ cmd: 'UnregisterWorker', workerId: this.workerId });
     }
+    while (!this.forceCloseRequested && this.releasingPulls > 0) await sleep(10);
     this.connection.close();
+    if (this.loopPromise) await this.loopPromise;
     this.closedFlag = true;
     this.running = false;
     this.readyGate.failIfPending(new ConnectionClosedError('worker closed before ready'));
@@ -208,37 +215,34 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
     this.heartbeatTimer?.clear();
     this.heartbeatTimer = null;
   }
-
   protected sleepOrStop(ms: number): Promise<void> {
     return waitOrStop(this.stopped, this.stopController.signal, ms);
   }
-
   protected emitError(err: unknown): void {
     emitWorkerError(this, err);
   }
-
   protected safeEmit(event: string, ...args: unknown[]): void {
     emitWorkerEvent(this, event, args);
   }
-
   protected safeCall(
     command: Record<string, unknown> & { cmd: string },
     outcome: (response: Response) => boolean = () => true,
-    retry = false
+    retry = false,
+    onError?: (err: unknown) => void
   ): Promise<boolean> {
     return dispatchWorkerCall(this.connection, command, outcome, {
       retry,
       isAborted: () => this.forceCloseRequested,
       signal: this.forceCloseController.signal,
-      onError: (err) => this.emitError(err),
+      onError: (err) => {
+        onError?.(err);
+        this.emitError(err);
+      },
     });
   }
-
   protected settleCall(command: Record<string, unknown> & { cmd: string }): Promise<boolean> {
     return this.safeCall(command, (r) => terminalOutcomeWasApplied(r.data), true);
   }
-
   protected onStopRequested(): void {}
-
   protected async flushAckBatcher(_waitAll: boolean): Promise<void> {}
 }

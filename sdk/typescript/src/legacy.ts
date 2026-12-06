@@ -93,7 +93,7 @@ export type {
   TelemetryHandler,
 } from './observability.js';
 export { consoleLogger, noopLogger } from './observability.js';
-export type { BulkJobEntry, QueueOptions } from './queue.js';
+export type { BulkJobEntry, ExtendLockEntry, QueueOptions } from './queue.js';
 export { Queue } from './queue.js';
 export type { SchedulerOptions } from './queue-admin.js';
 export type { QueueGroupsApi } from './queue-groups.js';

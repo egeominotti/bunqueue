@@ -21,6 +21,9 @@ class PriorityAger:
         self._queue = queue
         self._timer: Optional[threading.Timer] = None
         self._stopped = False
+        self._tick_thread: Optional[threading.Thread] = None
+        self._tick_done = threading.Event()
+        self._tick_done.set()
         self._lock = threading.Lock()
 
     def start(self) -> None:
@@ -38,24 +41,37 @@ class PriorityAger:
             self._timer.start()
 
     def _tick(self) -> None:
+        with self._lock:
+            if self._stopped:
+                return
+            self._tick_done.clear()
+            self._tick_thread = threading.current_thread()
         try:
-            self._boost_old_jobs()
+            self._boost_old_jobs(_respect_stop=True)
         except Exception:  # noqa: BLE001 - best-effort background task
             logger.warning("priority aging tick failed", exc_info=True)
         finally:
+            with self._lock:
+                self._tick_thread = None
+                self._tick_done.set()
             self._schedule()
 
-    def _boost_old_jobs(self) -> None:
+    def _boost_old_jobs(self, *, _respect_stop: bool = False) -> None:
+        if _respect_stop and self._stopped:
+            return
         min_age = float(option(self._config, "min_age", "minAge", 60000))
         boost = int(option(self._config, "boost", None, 1))
         max_priority = int(option(self._config, "max_priority", "maxPriority", 100))
         max_scan = int(option(self._config, "max_scan", "maxScan", 100))
 
-        jobs = self._queue.get_waiting(0, max_scan) + self._queue.get_jobs(
-            "prioritized", 0, max_scan
-        )
+        waiting = self._queue.get_waiting(0, max_scan)
+        if _respect_stop and self._stopped:
+            return
+        jobs = waiting + self._queue.get_jobs("prioritized", 0, max_scan)
         now = time.time() * 1000
         for job in jobs:
+            if _respect_stop and self._stopped:
+                return
             created = job.created_at or now
             age = now - created
             if age >= min_age and job.priority < max_priority:
@@ -65,9 +81,12 @@ class PriorityAger:
                 except Exception:  # noqa: BLE001 - job may have been processed
                     pass
 
-    def destroy(self) -> None:
+    def destroy(self, timeout: float = 2.0) -> None:
         with self._lock:
             self._stopped = True
             timer, self._timer = self._timer, None
+            tick_thread = self._tick_thread
         if timer is not None:
             timer.cancel()
+        if tick_thread is not None and tick_thread is not threading.current_thread():
+            self._tick_done.wait(timeout)

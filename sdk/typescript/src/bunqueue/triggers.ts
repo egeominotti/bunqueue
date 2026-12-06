@@ -14,6 +14,7 @@ export type TriggerEnqueue<T> = (name: string, data: T, opts?: JobOptions) => Pr
 
 export class TriggerManager<T = unknown, R = unknown> {
   private readonly rules: TriggerRule<T>[] = [];
+  private readonly inFlight = new Set<Promise<void>>();
   private active = false;
   private readonly worker: Worker<T, R>;
   private readonly enqueue: TriggerEnqueue<T>;
@@ -75,11 +76,25 @@ export class TriggerManager<T = unknown, R = unknown> {
         continue;
       }
 
-      void Promise.resolve()
+      const task = Promise.resolve()
         .then(() => this.enqueue(rule.create, data, rule.opts))
-        .catch((err: unknown) => {
-          this.reportError(err);
+        .then(
+          () => {},
+          (err: unknown) => {
+            this.reportError(err);
+          }
+        )
+        .finally(() => {
+          this.inFlight.delete(task);
         });
+      this.inFlight.add(task);
+    }
+  }
+
+  /** Wait for all in-flight trigger enqueue promises to settle. */
+  async drain(): Promise<void> {
+    while (this.inFlight.size > 0) {
+      await Promise.all([...this.inFlight]);
     }
   }
 }

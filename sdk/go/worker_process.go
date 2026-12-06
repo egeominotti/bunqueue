@@ -9,6 +9,9 @@ import (
 
 func (w *Worker) runJob(deliveryID uint64, raw map[string]any, token string) {
 	job := newJob(raw, w.commandConnection, token)
+	job.onTransition = func() {
+		w.markDeliveryTransitioned(deliveryID)
+	}
 	var released bool
 	release := func() {
 		if !released {
@@ -22,6 +25,10 @@ func (w *Worker) runJob(deliveryID uint64, raw map[string]any, token string) {
 
 	w.emit("active", job)
 	result, procErr := w.invokeProcessor(job)
+	if job.isExternallyTransitioned() {
+		release()
+		return
+	}
 	if procErr != nil {
 		w.failJob(job, token, procErr, raw, release)
 		return
@@ -60,11 +67,12 @@ func (w *Worker) invokeProcessor(job *Job) (result any, err error) {
 		if recovered := recover(); recovered != nil {
 			if recErr, ok := recovered.(error); ok {
 				var unrec *UnrecoverableError
-				if asUnrecoverable(recErr, &unrec) {
-					err = &panicError{message: recErr.Error(), stack: debug.Stack(), unrecoverable: true}
-					return
+				err = &panicError{
+					message:       recErr.Error(),
+					stack:         debug.Stack(),
+					unrecoverable: asUnrecoverable(recErr, &unrec),
+					cause:         recErr,
 				}
-				err = &panicError{message: recErr.Error(), stack: debug.Stack()}
 				return
 			}
 			err = &panicError{message: fmt.Sprint(recovered), stack: debug.Stack()}
@@ -77,9 +85,11 @@ type panicError struct {
 	message       string
 	stack         []byte
 	unrecoverable bool
+	cause         error
 }
 
 func (e *panicError) Error() string { return e.message }
+func (e *panicError) Unwrap() error { return e.cause }
 
 func (w *Worker) failJob(job *Job, token string, procErr error, raw map[string]any, release func()) {
 	cap := asInt(raw["stackTraceLimit"])
@@ -125,9 +135,20 @@ func (w *Worker) failJob(job *Job, token string, procErr error, raw map[string]a
 	w.emit("failed", job, procErr)
 }
 
+func (w *Worker) markDeliveryTransitioned(deliveryID uint64) {
+	w.mu.Lock()
+	if entry, ok := w.active[deliveryID]; ok {
+		entry.transitioned = true
+		w.active[deliveryID] = entry
+		w.notifyActiveChanged()
+	}
+	w.mu.Unlock()
+}
+
 func (w *Worker) finishJob(deliveryID uint64, _ string, _ string) {
 	w.mu.Lock()
 	delete(w.active, deliveryID)
+	w.notifyActiveChanged()
 	w.mu.Unlock()
 }
 
@@ -135,10 +156,11 @@ func (w *Worker) finishJob(deliveryID uint64, _ string, _ string) {
 // The caller holds w.mu; the channel is closed at most once.
 func (w *Worker) signalStopLocked() {
 	w.stopped = true
-	if w.stopCh != nil {
-		close(w.stopCh)
-		w.stopCh = nil
-	}
+	w.stopOnce.Do(func() {
+		if w.stopCh != nil {
+			close(w.stopCh)
+		}
+	})
 }
 
 // waitOrStop waits for d, or returns as soon as Stop or Close is called, so a
@@ -146,16 +168,13 @@ func (w *Worker) signalStopLocked() {
 // timer is stopped when the stop wins. Outside Run (no channel) it is a plain
 // wait.
 func (w *Worker) waitOrStop(d time.Duration) {
-	w.mu.Lock()
-	stop, stopped := w.stopCh, w.stopped
-	w.mu.Unlock()
-	if stopped {
+	if w.isStopped() {
 		return
 	}
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
-	case <-stop: // a nil channel (no Run) never fires
+	case <-w.stopCh: // a nil channel never fires
 	case <-timer.C:
 	}
 }

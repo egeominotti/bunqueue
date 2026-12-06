@@ -80,6 +80,58 @@ export class DrainController {
   }
 }
 
+/** Normalize socket.writableLength to a finite non-negative byte count. */
+export function queuedWriteBytes(socket: Socket): number {
+  const len = socket.writableLength;
+  return typeof len === 'number' && Number.isFinite(len) && len > 0 ? len : 0;
+}
+
+export interface WriteQueueWaitContext {
+  readonly drain: DrainController;
+  readonly getSocket: () => Socket | null;
+  readonly isActive: () => boolean;
+  readonly getPendingWrites: () => number;
+  readonly maxWriteQueueBytes: number;
+  readonly remainingMs: () => number;
+  readonly onTimeout: () => void;
+}
+
+/** Await write-queue headroom before writing `frameBytes`, throwing typed timeout/closed errors. */
+export async function awaitWriteQueueRoom(
+  initialSocket: Socket,
+  frameBytes: number,
+  cmd: string,
+  ctx: WriteQueueWaitContext
+): Promise<Socket> {
+  let socket = initialSocket;
+  for (
+    let queued = queuedWriteBytes(socket);
+    queued + frameBytes > ctx.maxWriteQueueBytes;
+    queued = queuedWriteBytes(socket)
+  ) {
+    if (!socket.writableNeedDrain && ctx.getPendingWrites() === 0) {
+      throw new ConnectionClosedError(
+        `outbound write queue ${queued} + ${frameBytes} exceeds maxWriteQueueBytes ${ctx.maxWriteQueueBytes}`
+      );
+    }
+    const rem = ctx.remainingMs();
+    if (rem <= 0) {
+      ctx.onTimeout();
+      throw new CommandTimeoutError(`no response for ${cmd} within timeout`);
+    }
+    try {
+      await ctx.drain.wait(socket, rem, cmd);
+    } catch (err) {
+      if (err instanceof CommandTimeoutError) ctx.onTimeout();
+      throw err;
+    }
+    const next = ctx.getSocket();
+    if (!ctx.isActive() || !next) throw new ConnectionClosedError('connection lost');
+    socket = next;
+  }
+  return socket;
+}
+
 /** Bounded exponential backoff with jitter for reconnect retries. */
 export function computeReconnectBackoff(failedAttempts: number): number {
   const base = Math.min(500 * 2 ** (failedAttempts - 1), 5000);

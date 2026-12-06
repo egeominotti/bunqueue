@@ -145,13 +145,50 @@ func (q *Queue) Count() (int, error) {
 	return asInt(response["count"]), nil
 }
 
-// GetJobLogs returns the job's log lines (server formats "[level] message").
+// GetJobLogs returns the job's log lines formatted as "[level] message".
 func (q *Queue) GetJobLogs(id string) ([]string, error) {
 	response, err := q.call(map[string]any{"cmd": "GetLogs", "id": id})
 	if err != nil {
 		return nil, err
 	}
-	return asStrings(asMap(response["data"])["logs"]), nil
+	rawLogs := asSlice(asMap(response["data"])["logs"])
+	if rawLogs == nil {
+		rawLogs = asSlice(response["logs"])
+	}
+	out := make([]string, 0, len(rawLogs))
+	for _, entry := range rawLogs {
+		if line, ok := formatJobLogEntry(entry); ok {
+			out = append(out, line)
+		}
+	}
+	return out, nil
+}
+
+func formatJobLogEntry(entry any) (string, bool) {
+	if entry == nil {
+		return "", false
+	}
+	if s, ok := entry.(string); ok {
+		return s, true
+	}
+	if fields, ok := entry.(map[string]any); ok {
+		rawMsg, hasMsg := fields["message"]
+		var msg string
+		if s, isStr := rawMsg.(string); isStr {
+			msg = s
+		} else if rawMsg != nil {
+			msg = toIDString(rawMsg)
+		}
+		level := asString(fields["level"])
+		if level != "" {
+			return fmt.Sprintf("[%s] %s", level, msg), true
+		}
+		if hasMsg {
+			return msg, true
+		}
+		return fmt.Sprint(fields), true
+	}
+	return toIDString(entry), true
 }
 
 // GetChildrenValues returns childId => returned value for a flow parent.

@@ -61,6 +61,7 @@ impl Connection {
             .and_then(Value::as_str)
             .unwrap_or("Unknown")
             .to_owned();
+        command_map.retain(|(key, _)| key.as_str() != Some("reqId"));
         command_map.push((Value::from("reqId"), Value::from(request_id.clone())));
         let payload = match encode_frame(command_map) {
             Ok(payload) => payload,
@@ -125,9 +126,17 @@ impl Connection {
             port: self.options.port,
         });
         let started = Instant::now();
-        let socket = match Socket::open(&self.options) {
+        let socket = match Socket::open(&self.options, |tcp| {
+            let mut close_handle = self.lock_close_handle();
+            if inner.closed || self.closing.load(Ordering::SeqCst) {
+                return Err(Error::Closed);
+            }
+            *close_handle = tcp.try_clone().ok();
+            Ok(())
+        }) {
             Ok(socket) => socket,
             Err(error) => {
+                self.lock_close_handle().take();
                 if self.closing.load(Ordering::SeqCst) {
                     return Err(Error::Closed);
                 }
@@ -135,14 +144,10 @@ impl Connection {
                 return Err(error);
             }
         };
-        {
-            let mut close_handle = self.lock_close_handle();
-            if inner.closed || self.closing.load(Ordering::SeqCst) {
-                drop(close_handle);
-                drop(socket);
-                return Err(Error::Closed);
-            }
-            *close_handle = socket.tcp().try_clone().ok();
+        if inner.closed || self.closing.load(Ordering::SeqCst) {
+            self.lock_close_handle().take();
+            drop(socket);
+            return Err(Error::Closed);
         }
         inner.socket = Some(socket);
         if let Some(token) = &self.options.token {
@@ -231,26 +236,24 @@ impl Connection {
     fn round_trip_encoded_locked(
         &self,
         inner: &mut Inner,
-        payload: &[u8],
+        frame: &[u8],
         request_id: &str,
         timeout: Duration,
     ) -> Result<Map> {
         let deadline = deadline_for(timeout);
-        let length = (payload.len() as u32).to_be_bytes();
         let outcome = (|| -> Result<Map> {
             let socket = inner
                 .socket
                 .as_mut()
                 .ok_or_else(|| Error::Connection("not connected".into()))?;
-            write_all_with_deadline(socket, &length, deadline)?;
-            write_all_with_deadline(socket, payload, deadline)?;
-            loop {
+            write_all_with_deadline(socket, frame, deadline)?;
+            let reply = loop {
                 let frame = read_frame_with_deadline(socket, deadline)?;
                 if is_server_event(&frame) {
                     continue;
                 }
                 match get(&frame, "reqId").and_then(Value::as_str) {
-                    Some(id) if id == request_id => return Ok(frame),
+                    Some(id) if id == request_id => break frame,
                     Some(_) => {
                         return Err(Error::Connection(
                             "response reqId did not match request".into(),
@@ -260,7 +263,9 @@ impl Connection {
                         return Err(Error::Connection("response missing reqId".into()));
                     }
                 }
-            }
+            };
+            socket.set_deadline(None);
+            Ok(reply)
         })();
         match outcome {
             Ok(response) => Ok(response),

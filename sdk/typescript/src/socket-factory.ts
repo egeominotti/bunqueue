@@ -34,10 +34,16 @@ export function configureSocket(socket: Socket): void {
   }
 }
 
-function buildTlsOptions(host: string, port: number, tls: TlsOption, socketPath?: string) {
-  const tlsOpts: TlsConnectOptions = socketPath ? { path: socketPath } : { host, port };
+export function stripHostBrackets(host: string): string {
+  return host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+}
+
+export function buildTlsOptions(host: string, port: number, tls: TlsOption, socketPath?: string) {
+  const bareHost = stripHostBrackets(host);
+  const tlsOpts: TlsConnectOptions = socketPath
+    ? { path: socketPath, minVersion: 'TLSv1.2' }
+    : { host: bareHost, port, minVersion: 'TLSv1.2' };
   const explicitServername = typeof tls === 'object' ? tls.servername : undefined;
-  const bareHost = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
   const servername =
     explicitServername ?? (!socketPath && isIP(bareHost) === 0 ? bareHost : undefined);
   if (servername !== undefined) tlsOpts.servername = servername;
@@ -51,6 +57,7 @@ function buildTlsOptions(host: string, port: number, tls: TlsOption, socketPath?
     else if (tls.keyFile) tlsOpts.key = readFileSync(tls.keyFile);
     if (tls.passphrase !== undefined) tlsOpts.passphrase = tls.passphrase;
     if (tls.rejectUnauthorized !== undefined) tlsOpts.rejectUnauthorized = tls.rejectUnauthorized;
+    if (tls.minVersion !== undefined) tlsOpts.minVersion = tls.minVersion;
   }
   return tlsOpts;
 }
@@ -132,7 +139,7 @@ export function openSocket(
       } else if (socketPath) {
         socket = netConnect({ path: socketPath }, onReady);
       } else {
-        socket = netConnect({ host, port }, onReady);
+        socket = netConnect({ host: stripHostBrackets(host), port }, onReady);
       }
       socket.on('error', onError);
       socket.on('close', onClose);

@@ -1,7 +1,7 @@
 use rmpv::Value;
 
-use crate::wire::{Map, command, get, map};
-use crate::{BulkEntry, Connection, ConnectionOptions, Job, JobOptions, Result};
+use crate::wire::{Map, command, get, id_string, map};
+use crate::{BulkEntry, Connection, ConnectionOptions, Error, Job, JobOptions, Result};
 
 #[derive(Clone)]
 pub struct Queue {
@@ -34,8 +34,12 @@ impl Queue {
         fields.extend(payload.as_map().cloned().unwrap_or_default());
         fields.extend(options.to_wire(false)?);
         let response = self.call(command("PUSH", fields))?;
+        let id = get(&response, "id")
+            .and_then(id_string)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| Error::Serialization("PUSH response missing valid job id".into()))?;
         let mut raw = map([
-            ("id", get(&response, "id").cloned().unwrap_or(Value::Nil)),
+            ("id", Value::from(id)),
             ("queue", Value::from(self.name.clone())),
         ]);
         raw.extend(payload.as_map().cloned().unwrap_or_default());
@@ -43,6 +47,7 @@ impl Queue {
     }
 
     pub fn add_bulk(&self, entries: Vec<BulkEntry>) -> Result<Vec<String>> {
+        let had_entries = !entries.is_empty();
         let jobs = entries
             .into_iter()
             .map(|entry| {
@@ -61,14 +66,24 @@ impl Queue {
                 ("jobs", Value::Array(jobs)),
             ]),
         ))?;
-        Ok(get(&response, "ids")
+        let raw_ids = get(&response, "ids")
             .and_then(Value::as_array)
-            .map(|ids| {
-                ids.iter()
-                    .filter_map(crate::wire::id_string)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default())
+            .ok_or_else(|| Error::Serialization("PUSHB response missing ids array".into()))?;
+        let mut ids = Vec::with_capacity(raw_ids.len());
+        for raw_id in raw_ids {
+            let id = id_string(raw_id)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| {
+                    Error::Serialization("PUSHB response contains invalid job id".into())
+                })?;
+            ids.push(id);
+        }
+        if had_entries && ids.is_empty() {
+            return Err(Error::Serialization(
+                "PUSHB response returned no ids for non-empty batch".into(),
+            ));
+        }
+        Ok(ids)
     }
 
     pub fn close(&self) {

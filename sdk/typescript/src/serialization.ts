@@ -7,6 +7,8 @@ import { MAX_FRAME_SIZE, stampFrameHeader } from './frame.js';
 
 const framedPackr = new Packr({ useRecords: false });
 const RESERVE_FRAME_HEADER = RESERVE_START_SPACE | 4;
+const MAX_RETAINED_PACKR_SLAB = 512 * 1024;
+const resetPackrSlab = () => framedPackr.useBuffer(Buffer.from(new ArrayBuffer(8 * 1024)));
 
 const MAX_WIRE_NODES = 500_000;
 const MAX_WIRE_BYTES = MAX_FRAME_SIZE;
@@ -18,8 +20,7 @@ interface TraversalState {
   budgetBytes: number;
 }
 
-// Reuse zero-allocation traversal state on normal non-reentrant calls; allocate an
-// isolated state object if a Proxy trap or custom hook re-enters serializeCommand().
+// Reuse traversal state on non-reentrant calls; isolate if a Proxy/hook re-enters.
 const sharedState: TraversalState = { ancestorStack: [], budgetNodes: 0, budgetBytes: 0 };
 let sharedActive = false;
 
@@ -214,9 +215,8 @@ function prepareCommand(command: Command, reqId: string): Record<string, unknown
     for (let i = 0; i < keys.length; i++) {
       const key = keys[i];
       const descriptor = Object.getOwnPropertyDescriptor(command, key);
-      if (!descriptor || !('value' in descriptor)) {
+      if (!descriptor || !('value' in descriptor))
         invalid('accessor command properties are unsupported');
-      }
       if (descriptor.value === undefined) continue;
       chargeNode(state, key.length);
       envelope[key] = normalizeWireValue(descriptor.value, 1, state);
@@ -232,9 +232,18 @@ function prepareCommand(command: Command, reqId: string): Record<string, unknown
 
 /** Encode and frame a command before it occupies an in-flight request slot. */
 export function serializeCommand(command: Command, reqId: string): Buffer {
+  let packing = false;
   try {
-    return stampFrameHeader(framedPackr.pack(prepareCommand(command, reqId), RESERVE_FRAME_HEADER));
+    const prepared = prepareCommand(command, reqId);
+    packing = true;
+    const framed = stampFrameHeader(framedPackr.pack(prepared, RESERVE_FRAME_HEADER));
+    if (framed.buffer.byteLength > MAX_RETAINED_PACKR_SLAB) {
+      resetPackrSlab();
+      return framed.byteLength <= 64 * 1024 ? Buffer.from(framed) : framed;
+    }
+    return framed;
   } catch (error) {
+    if (packing) resetPackrSlab();
     if (error instanceof SerializationError) throw error;
     throw new SerializationError('cannot serialize command as MessagePack', { cause: error });
   }

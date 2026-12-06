@@ -6,10 +6,13 @@ Split from :mod:`app` to keep files small; semantics mirror bunqueue.ts.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
 from ..job import Job
 from .cancellation import CancelSignal
+
+if TYPE_CHECKING:
+    from .app import Bunqueue
 
 
 class BunqueueApi:
@@ -19,7 +22,7 @@ class BunqueueApi:
 
     def use(self, middleware: Callable[[Job, Callable[[], Any]], Any]) -> "Bunqueue":
         self._middlewares.append(middleware)
-        return self
+        return self  # type: ignore[return-value]
 
     # ---------------------------------------------------------- queue ops
 
@@ -101,8 +104,9 @@ class BunqueueApi:
             self._cb.reset()
 
     def trigger(self, rule: Dict[str, Any]) -> "Bunqueue":
+        assert self._trigger_mgr is not None
         self._trigger_mgr.add(rule)
-        return self
+        return self  # type: ignore[return-value]
 
     def set_default_ttl(self, ttl_ms: float) -> None:
         if self._ttl_checker:
@@ -116,15 +120,15 @@ class BunqueueApi:
 
     def on(self, event: str, listener: Callable[..., None]) -> "Bunqueue":
         self.worker.on(event, listener)
-        return self
+        return self  # type: ignore[return-value]
 
     def once(self, event: str, listener: Callable[..., None]) -> "Bunqueue":
         self.worker.once(event, listener)
-        return self
+        return self  # type: ignore[return-value]
 
     def off(self, event: str, listener: Callable[..., None]) -> "Bunqueue":
         self.worker.off(event, listener)
-        return self
+        return self  # type: ignore[return-value]
 
     def pause(self) -> None:
         self.queue.pause()
@@ -133,6 +137,12 @@ class BunqueueApi:
     def resume(self) -> None:
         self.queue.resume()
         self.worker.resume()
+
+    def _finalize_close(self) -> None:
+        if self._rate_gate:
+            self._rate_gate.destroy()
+        self._cancellation.destroy_all()
+        self.queue.close()
 
     def close(self, force: bool = False, timeout: Optional[float] = None) -> None:
         stop_event = getattr(self.worker, "_stop", None)
@@ -143,20 +153,31 @@ class BunqueueApi:
         if self._cb:
             self._cb.destroy()
         if self._batch_acc:
-            self._batch_acc.destroy()
+            self._batch_acc.destroy(force=force)
+
+        is_worker_internal = getattr(self.worker, "_is_internal_thread", lambda: False)()
+        is_batch_thread = bool(self._batch_acc and self._batch_acc.is_batch_thread())
+        reentrant = is_worker_internal or is_batch_thread
+
         if force:
             if self._rate_gate:
                 self._rate_gate.destroy()
             self._cancellation.destroy_all()
+
+        if reentrant and not force:
+            once_fn = getattr(self.worker, "once", None)
+            if callable(once_fn):
+                once_fn("closed", self._finalize_close)
+            self.worker.close(timeout=0, force=False)
+            if getattr(self.worker, "is_closed", lambda: False)():
+                self._finalize_close()
+            return
+
         try:
-            close_timeout = 0 if force and timeout is None else timeout
+            close_timeout = 2.0 if force and timeout is None else timeout
             self.worker.close(timeout=close_timeout, force=force)
         finally:
-            if not force:
-                if self._rate_gate:
-                    self._rate_gate.destroy()
-                self._cancellation.destroy_all()
-            self.queue.close()
+            self._finalize_close()
 
     def is_running(self) -> bool:
         return self.worker.is_running()

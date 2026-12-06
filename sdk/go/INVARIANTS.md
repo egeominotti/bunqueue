@@ -7,18 +7,29 @@ commands are summarized in [CLAUDE.md](CLAUDE.md).
 ## Connection and frame state
 
 - Each TCP frame is a four-byte big-endian length plus one MessagePack map. The
-  payload alone is capped at 64 MiB.
-- `Connection` serializes calls with its mutex, rejects `nil` commands, and
-  copies caller command maps before attaching `reqId`. Every call receives a
-  fresh `reqId`, and one absolute read/write deadline covers the complete round
-  trip, skipping server-pushed `{ type: "event" }` frames and unrelated IDs.
-- `Auth` is the first frame after every connect. Failed auth (including
-  pre-write errors) always closes the socket and cannot advance the connection
-  generation, flip `hasConnected`, or emit `"connected"`/`"reconnect"`.
+  payload alone is capped at 64 MiB and sent with zero-copy `net.Buffers`
+  framing. Incoming frames are read incrementally in chunks (starting at 64 KiB)
+  and validated iteratively before `msgpack.Unmarshal` (checking all 32-bit
+  container/string/binary/ext lengths against remaining bytes, nesting depth
+  `<= 128`, reserved `0xc1`, and trailing bytes).
+- `Connection` serializes calls with its mutex, exposes lock-free atomic
+  `IsConnected()` and `Generation()`, clones `*TLSOptions` on construction,
+  rejects `nil` commands, and copies caller command maps before attaching
+  `reqId`. Every call receives a fresh `reqId` and one absolute read/write
+  deadline covering the complete round trip: server-pushed `{ type: "event" }`
+  frames are skipped, pre-parse `ok: false` errors with absent or `nil` `reqId`
+  return immediately, and missing/mismatched `reqId` on `ok: true` or non-nil
+  mismatches tear down the desynced connection with `*ConnectionError`.
+- `Auth` is the first frame after every connect and is bounded by the remaining
+  `ConnectTimeout`. Failed auth (including pre-write errors) always closes the
+  socket and cannot advance the connection generation, flip `IsConnected()` or
+  `hasConnected`, or emit `"connected"`/`"reconnect"`.
 - Read/write timeout, truncation, invalid or `nil` (`0xc0`) MessagePack frames,
   and oversized frames close the socket (write timeouts classify as
-  `*CommandTimeoutError` with `"timeout"` telemetry). A later call reconnects
-  and authenticates instead of continuing on a framing-ambiguous stream.
+  `*CommandTimeoutError` with `"timeout"` telemetry, while graceful `interrupt()`
+  calls classify as `*ConnectionError` without `"timeout"` telemetry). A later
+  call reconnects and authenticates instead of continuing on a framing-ambiguous
+  stream.
 - MessagePack ext-0 payloads validate non-negative lengths and drain via
   `io.CopyN(io.Discard, ...)` so wire lengths never trigger large allocations.
 - TLS verification is on by default. Telemetry is payload-free, skips
@@ -27,10 +38,11 @@ commands are summarized in [CLAUDE.md](CLAUDE.md).
 
 ## Go values and wire options
 
-- `encodeFrame` applies reflection-recursive `jsSafe` and MessagePack compact
-  integers. Typed maps, slices (excluding empty slices from cycle checks),
-  pointers, structs, and interfaces all receive the same int64/uint64
-  conversion, non-string-key rejection, and cycle guard.
+- `encodeFrame` applies reflection-recursive `jsSafe` (enforcing depth `<= 128`)
+  and MessagePack compact integers. Typed maps, slices (keyed by
+  `{kind, typ, ptr, len}` so non-cyclic prefix sub-slices and empty slices never
+  false-positive), pointers, structs, and interfaces all receive the same
+  int64/uint64 conversion, non-string-key rejection, and cycle guard.
 - `time.Time` becomes JavaScript-safe Unix milliseconds. Incoming msgpackr
   extension type 0 is normalized recursively to `nil`.
 - `PUSH`, `PUSHB`, `Cron`, and `Update` preserve explicit `nil` `data`; `ACK`
@@ -48,8 +60,10 @@ commands are summarized in [CLAUDE.md](CLAUDE.md).
 
 ## Queue identity and idempotency
 
-- `Add` and `AddBulk` map `JobOptions["jobId"]` to wire `customId`. The broker,
-  not a client-side check-then-write sequence, owns custom-ID idempotency.
+- `AddBulk` (`PUSHB`) renames `JobOptions["jobId"]` to wire `customId`, while
+  single `Add` (`PUSH`) forwards `jobId` directly (renamed server-side). The
+  broker, not a client-side check-then-write sequence, owns custom-ID
+  idempotency.
 - Bulk request/response ordering and ID correlation cannot lose or duplicate a
   member. Retrying a custom ID must identify the existing logical job.
 - Invalid payload graphs, unsafe numbers, and option keys detected locally fail
@@ -67,18 +81,32 @@ commands are summarized in [CLAUDE.md](CLAUDE.md).
   fails.
 - The bounded goroutine pool never exceeds configured concurrency. Shared held
   leases and lifecycle state remain synchronized, including during concurrent
-  `Stop`/`Close`. `Stop()` before `Run()` exits immediately, `Stop()`/`Close()`
-  interrupt in-flight `PULLB` promptly, `Close()` drains in-flight jobs while
-  keeping job heartbeats alive, and `"closed"` is emitted once.
-- A worker registers on `heartbeatConnection` before pulling and after
-  connection-generation changes. Registration is marked complete only after
-  broker success.
+  `Stop`/`Close`. `Worker.Run()` guards against duplicate concurrent runs
+  (`ErrWorkerAlreadyRunning`), `Stop()` before `Run()` exits immediately,
+  `Stop()`/`Close()` interrupt in-flight `PULLB` and hung startup/poll or
+  post-drain `heartbeatConnection` calls promptly, `Close()` drains in-flight
+  jobs while keeping job heartbeats alive, and `"closed"` is emitted once
+  outside `closeOnce` so re-entrant `Close()` never deadlocks.
+- A worker registers on `heartbeatConnection` (serialized by `registerMu`,
+  recording the exact connection generation returned under `Connection.mu`)
+  before pulling, after pull-connection reconnects (disconnecting stale
+  `heartbeatConnection` without dropping the pulled batch), and immediately when
+  `Heartbeat` returns `"Worker not found"`. `sendHeartbeat` short-circuits on
+  connection/timeout registration errors and chunks `JobHeartbeatB` at `10_000`
+  items per command.
+- `PULLB` batches are pre-validated (`jobs` maps with non-empty string `id` and
+  matching non-empty string `tokens`) before dispatching any processor goroutine.
+  Default `WorkerID` truncates hostnames so the ID is always `<= 256` UTF-8
+  bytes, and reconnect/terminal-retry backoffs apply bounded jitter.
 - Every active delivery is tracked by a unique delivery ID paired with
   `(jobID, token)` and releases its semaphore slot before removing the active
   entry, so re-delivered job IDs cannot delete newer lease tokens or corrupt
-  `freeSlots()`. Worker `ACK`/`FAIL` retry transient connection/timeout/broker
-  rejections up to 5 times with capped exponential backoff while failing fast on
-  permanent errors.
+  `freeSlots()`. Lease-bound `Job` transitions inside a processor
+  (`MoveToDelayed`, `MoveToWaitingChildren` when moved, `MoveToWait`,
+  `ChangeDelay`, `Discard`) suppress further lease heartbeats and skip auto-`ACK`/`FAIL`.
+  Worker `ACK`/`FAIL` retry transient connection/timeout/broker rejections up to
+  5 times with jittered exponential backoff while failing fast on permanent
+  errors.
 - Positive finite heartbeat intervals create one ticker, with a period clamped
   to [1 ms, max `time.Duration`] so it can never panic. Zero, negative, NaN,
   infinity, or `DisableHeartbeat` create none.
@@ -91,8 +119,10 @@ commands are summarized in [CLAUDE.md](CLAUDE.md).
   error backoff, the busy-slot wait, and the in-flight `PULLB` socket stop
   promptly when `Stop` or `Close` runs.
 - Processor panics (including wrapped `*UnrecoverableError` via `errors.As`)
-  become failures with the real stack and do not kill the worker. “completed” is
-  emitted only after successful ACK; unrecoverable errors skip retries.
+  become failures with the real stack, preserve the panicking `error` cause via
+  `Unwrap()` for `errors.Is`/`errors.As`, and do not kill the worker.
+  “completed” is emitted only after successful ACK; unrecoverable errors skip
+  retries.
 - Successful transport does not imply that a terminal transition applied.
   `{applied:false, reason:"already-finalized"}` is an authoritative no-op:
   release the held lease without incrementing counters or emitting
@@ -129,10 +159,13 @@ commands are summarized in [CLAUDE.md](CLAUDE.md).
 
 - Unwrap each response according to its handler: logs/workers/webhooks and
   child values live under `data`, while pause and progress values are top-level.
+  `Queue.GetJobLogs` formats `{timestamp, level, message}` entries as
+  `"[level] message"` (preserving plain strings).
 - Only APIs declared nullable convert a broker not-found error to `nil`.
-  Authentication, transport, and response-shape errors (missing `job`, missing
-  `id`, mismatched `AddBulk` `ids`, non-not-found `WaitForJob` `GetState`
-  errors, malformed `MoveJobToFailed` outcome) remain visible.
+  Authentication, transport, and response-shape errors (missing `job` in
+  `GetJob`/`GetJobByCustomID`/`FlowProducer.GetFlow`, missing `id`, mismatched
+  `AddBulk` `ids`, non-not-found `WaitForJob` `GetState` errors, malformed
+  `MoveJobToFailed` outcome) remain visible.
 - `Queue.Remove` probes `GetState` on legacy `"not found"` refusals and treats
   only `"unknown"` as absent; `Queue.AddWebhook` scopes registrations to
   `q.Name`; `Job` control methods forward the bound lease token automatically.

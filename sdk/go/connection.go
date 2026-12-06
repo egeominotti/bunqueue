@@ -2,10 +2,10 @@ package bunqueue
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -45,6 +45,10 @@ func (o Options) withDefaults() Options {
 	if o.CommandTimeout <= 0 {
 		o.CommandTimeout = 30 * time.Second
 	}
+	if o.TLS != nil {
+		tlsCopy := *o.TLS
+		o.TLS = &tlsCopy
+	}
 	return o
 }
 
@@ -55,7 +59,8 @@ type Connection struct {
 	opts          Options
 	mu            sync.Mutex
 	conn          net.Conn
-	generation    int
+	connected     atomic.Bool
+	generation    atomic.Int64
 	hasConnected  bool
 	reqCounter    int
 	pendingEvents []TelemetryEvent
@@ -63,26 +68,27 @@ type Connection struct {
 	activeConn    net.Conn
 	cancelDial    context.CancelFunc
 	stopCh        <-chan struct{}
+	callStopCh    <-chan struct{}
+	interrupted   atomic.Bool
 }
 
 // NewConnection builds a lazy connection: the socket opens on the first call.
 func NewConnection(opts Options) *Connection {
-	return &Connection{opts: opts.withDefaults(), generation: -1}
+	c := &Connection{opts: opts.withDefaults()}
+	c.generation.Store(-1)
+	return c
 }
 
 // Generation increases on every successful (re)connect — used by Worker to
-// re-register after a reconnect.
+// re-register after a reconnect. Lock-free atomic read.
 func (c *Connection) Generation() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.generation
+	return int(c.generation.Load())
 }
 
-// IsConnected reports whether a socket is currently open.
+// IsConnected reports whether an authenticated socket is currently open.
+// Lock-free atomic read.
 func (c *Connection) IsConnected() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.conn != nil
+	return c.connected.Load()
 }
 
 // EnsureConnected opens (and authenticates) the socket now.
@@ -103,8 +109,17 @@ func (c *Connection) Call(command map[string]any) (map[string]any, error) {
 
 // CallTimeout is Call with a per-command response deadline (0 = default).
 func (c *Connection) CallTimeout(command map[string]any, timeout time.Duration) (map[string]any, error) {
+	response, _, err := c.callTimeoutWithGen(command, timeout, nil)
+	return response, err
+}
+
+func (c *Connection) callTimeoutWithGen(
+	command map[string]any,
+	timeout time.Duration,
+	stopCh <-chan struct{},
+) (map[string]any, int, error) {
 	if command == nil {
-		return nil, &CommandError{Message: "command must not be nil"}
+		return nil, -1, &CommandError{Message: "command must not be nil"}
 	}
 	if timeout <= 0 {
 		timeout = c.opts.CommandTimeout
@@ -115,14 +130,33 @@ func (c *Connection) CallTimeout(command map[string]any, timeout time.Duration) 
 		cloned[key] = value
 	}
 	name := commandName(cloned)
+	response, gen, events, err := c.execCallLocked(cloned, name, started, timeout, stopCh)
+	c.deliverEvents(events)
+	return response, gen, err
+}
+
+func (c *Connection) execCallLocked(
+	cloned map[string]any,
+	name string,
+	started time.Time,
+	timeout time.Duration,
+	stopCh <-chan struct{},
+) (map[string]any, int, []TelemetryEvent, error) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ioMu.Lock()
+	c.callStopCh = stopCh
+	c.ioMu.Unlock()
+	defer func() {
+		c.ioMu.Lock()
+		c.callStopCh = nil
+		c.ioMu.Unlock()
+	}()
+
 	if err := c.ensureConnectedLocked(); err != nil {
 		c.queueEventLocked("command", name, time.Since(started), err)
 		c.queueEventLocked("error", name, time.Since(started), err)
-		events := c.takeEventsLocked()
-		c.mu.Unlock()
-		c.deliverEvents(events)
-		return nil, err
+		return nil, -1, c.takeEventsLocked(), err
 	}
 	c.reqCounter++
 	cloned["reqId"] = "go-" + strconv.Itoa(c.reqCounter)
@@ -130,10 +164,7 @@ func (c *Connection) CallTimeout(command map[string]any, timeout time.Duration) 
 	if err != nil {
 		c.queueEventLocked("command", name, time.Since(started), err)
 		c.queueEventLocked("error", name, time.Since(started), err)
-		events := c.takeEventsLocked()
-		c.mu.Unlock()
-		c.deliverEvents(events)
-		return nil, err
+		return nil, -1, c.takeEventsLocked(), err
 	}
 	if !asBool(response["ok"]) {
 		message := asString(response["error"])
@@ -143,16 +174,11 @@ func (c *Connection) CallTimeout(command map[string]any, timeout time.Duration) 
 		commandErr := &CommandError{Message: message}
 		c.queueEventLocked("command", name, time.Since(started), commandErr)
 		c.queueEventLocked("error", name, time.Since(started), commandErr)
-		events := c.takeEventsLocked()
-		c.mu.Unlock()
-		c.deliverEvents(events)
-		return nil, commandErr
+		return nil, -1, c.takeEventsLocked(), commandErr
 	}
+	gen := int(c.generation.Load())
 	c.queueEventLocked("command", name, time.Since(started), nil)
-	events := c.takeEventsLocked()
-	c.mu.Unlock()
-	c.deliverEvents(events)
-	return response, nil
+	return response, gen, c.takeEventsLocked(), nil
 }
 
 // Hello performs protocol negotiation; the response carries protocolVersion.
@@ -185,6 +211,7 @@ func (c *Connection) Close() {
 // ---------------------------------------------------------------- internals
 
 func (c *Connection) closeLocked() {
+	c.connected.Store(false)
 	if c.conn != nil {
 		c.ioMu.Lock()
 		c.activeConn = nil
@@ -193,85 +220,4 @@ func (c *Connection) closeLocked() {
 		c.conn = nil
 		c.queueEventLocked("close", "", 0, nil)
 	}
-}
-
-func (c *Connection) ensureConnectedLocked() error {
-	if c.conn != nil {
-		return nil
-	}
-	if c.isStopped() {
-		return &ConnectionError{Message: "connection stopped"}
-	}
-	address := net.JoinHostPort(c.opts.Host, strconv.Itoa(c.opts.Port))
-	ctx, cancel := context.WithTimeout(context.Background(), c.opts.ConnectTimeout)
-	c.ioMu.Lock()
-	c.cancelDial = cancel
-	c.ioMu.Unlock()
-	if c.isStopped() {
-		cancel()
-	}
-	var conn net.Conn
-	var err error
-	if c.opts.TLS != nil {
-		conn, err = c.dialTLS(ctx, address)
-	} else {
-		dialer := &net.Dialer{Timeout: c.opts.ConnectTimeout}
-		conn, err = dialer.DialContext(ctx, "tcp", address)
-	}
-	c.ioMu.Lock()
-	c.cancelDial = nil
-	c.ioMu.Unlock()
-	cancel()
-	if err != nil {
-		connectionErr := &ConnectionError{Message: fmt.Sprintf("connect to %s failed: %v", address, err)}
-		c.queueEventLocked("error", "", 0, connectionErr)
-		return connectionErr
-	}
-	c.conn = conn
-	c.ioMu.Lock()
-	c.activeConn = conn
-	c.ioMu.Unlock()
-	if c.isStopped() {
-		c.closeLocked()
-		return &ConnectionError{Message: "connection stopped"}
-	}
-	reconnecting := c.hasConnected
-	if c.opts.Token != "" {
-		if err := c.authenticateLocked(); err != nil {
-			return err
-		}
-	}
-	c.generation++
-	c.hasConnected = true
-	if reconnecting {
-		c.queueEventLocked("reconnect", "", 0, nil)
-	}
-	c.queueEventLocked("connected", "", 0, nil)
-	if c.opts.Token != "" {
-		c.queueEventLocked("auth", "Auth", 0, nil)
-	}
-	return nil
-}
-
-func (c *Connection) authenticateLocked() error {
-	response, err := c.roundTripLocked(
-		map[string]any{"cmd": "Auth", "token": c.opts.Token, "reqId": "go-auth"},
-		c.opts.CommandTimeout,
-	)
-	if err != nil {
-		c.closeLocked()
-		c.queueEventLocked("auth", "Auth", 0, err)
-		return err
-	}
-	if !asBool(response["ok"]) {
-		c.closeLocked()
-		message := asString(response["error"])
-		if message == "" {
-			message = "authentication failed"
-		}
-		authErr := &AuthError{Message: message}
-		c.queueEventLocked("auth", "Auth", 0, authErr)
-		return authErr
-	}
-	return nil
 }

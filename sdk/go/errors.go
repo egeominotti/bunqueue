@@ -23,6 +23,9 @@ type CommandError struct{ Message string }
 
 func (e *CommandError) Error() string { return e.Message }
 
+// ErrWorkerAlreadyRunning is returned by Worker.Run when the worker is already running.
+var ErrWorkerAlreadyRunning = &CommandError{Message: "worker is already running"}
+
 // AuthError: authentication was rejected (wrong or missing token).
 type AuthError struct{ Message string }
 

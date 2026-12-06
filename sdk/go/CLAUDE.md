@@ -31,9 +31,9 @@ The cross-module correctness checklist is [`INVARIANTS.md`](INVARIANTS.md).
 
 | File | Role |
 |---|---|
-| `wire.go` / `wire_safety.go` | Protocol constants/helpers plus reflection-recursive `jsSafe`: typed integers, cycle/key rejection and `time.Time` normalization |
-| `errors.go` | `ConnectionError`, `CommandTimeoutError`, `CommandError`, `AuthError`, `UnrecoverableError`, not-found detection |
-| `connection.go` / `connection_wire.go` | Mutex-serialized sync connection, framing, Auth-first, lazy reconnect + generation, absolute timeout teardown, TLS verify-by-default, compact encoding and recursive ext-0 normalization |
+| `wire.go` / `wire_safety.go` / `msgpack_validate.go` | Protocol constants/helpers, iterative MessagePack OOM/depth/trailing-bytes pre-validator, plus reflection-recursive `jsSafe` (depth `<= 128`, slice `{kind, typ, ptr, len}` cycle guard, typed integers, `time.Time` normalization) |
+| `errors.go` | `ConnectionError`, `CommandTimeoutError`, `CommandError`, `ErrWorkerAlreadyRunning`, `AuthError`, `UnrecoverableError`, not-found detection |
+| `connection.go` / `connection_dial.go` / `connection_wire.go` | Mutex-serialized sync connection with lock-free atomic `IsConnected`/`Generation`, cloned `*TLSOptions`, ConnectTimeout-bounded `Auth`, incremental chunked frame reading, zero-copy `net.Buffers` writes, strict `reqId` correlation, graceful interrupt telemetry suppression, compact encoding, and recursive ext-0 normalization |
 | `telemetry.go` | Optional payload-free lifecycle/command telemetry, delivered outside the connection mutex with panic isolation |
 | `options.go` | `JobOptions` → wire fields (`attempts`→`maxAttempts`, `deduplication`, `debounce`, `group`/`groupMaxSize`), `GroupPullOptions` for `PULLB`, and strict `UpsertJobScheduler` option validation |
 | `job.go` | Job wrapper: accessors + per-id operations (progress, log, extend lock, lease-bound `MoveToDelayed`/`MoveToWaitingChildren`/`MoveToWait`/`ChangeDelay`/`Discard`) |

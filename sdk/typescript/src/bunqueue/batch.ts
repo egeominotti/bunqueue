@@ -19,6 +19,7 @@ interface BufferEntry<T, R> {
 export class BatchAccumulator<T = unknown, R = unknown> {
   private readonly buffer: BufferEntry<T, R>[] = [];
   private timer: SafeTimer | null = null;
+  private draining = false;
   private destroyed = false;
   private readonly config: BatchConfig<T, R>;
   /** Validated by the Bunqueue constructor; read once so the hot path does no lookups. */
@@ -43,7 +44,8 @@ export class BatchAccumulator<T = unknown, R = unknown> {
         if (this.buffer.length >= this.size) {
           this.flush();
         } else if (!this.timer) {
-          this.timer = safeTimeout(this.flushOnTimeout, this.timeoutMs).unref();
+          const delay = this.draining ? 0 : this.timeoutMs;
+          this.timer = safeTimeout(this.flushOnTimeout, delay).unref();
         }
       });
     };
@@ -73,7 +75,7 @@ export class BatchAccumulator<T = unknown, R = unknown> {
             return;
           }
           for (let i = 0; i < batch.length; i++) {
-            batch[i].resolve(results[i] ?? (undefined as unknown as R));
+            batch[i].resolve(results[i] === undefined ? (undefined as unknown as R) : results[i]);
           }
         },
         (err: unknown) => {
@@ -85,11 +87,25 @@ export class BatchAccumulator<T = unknown, R = unknown> {
       );
   }
 
-  destroy(): void {
+  /** Enter graceful drain: flush current buffered items and flush any arriving stragglers immediately. */
+  startDrain(): void {
+    this.draining = true;
+    if (this.buffer.length > 0) this.flush();
+  }
+
+  destroy(force = false): void {
     this.destroyed = true;
     if (this.timer) {
       this.timer.clear();
       this.timer = null;
+    }
+    if (force) {
+      const abandoned = this.buffer.splice(0);
+      if (abandoned.length > 0) {
+        const err = new Error('BatchAccumulator destroyed');
+        for (const b of abandoned) b.reject(err);
+      }
+      return;
     }
     if (this.buffer.length > 0) {
       this.flush();

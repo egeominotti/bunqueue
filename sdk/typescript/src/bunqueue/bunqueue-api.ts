@@ -12,7 +12,7 @@ import type { DlqFilter, DlqStats } from './dlq-rate-limit.js';
 import type { CircuitState, TriggerRule } from './types.js';
 
 type Raw = Record<string, unknown>;
-type Ctx = Bunqueue<any, any>;
+type Ctx = Bunqueue<unknown, unknown>;
 
 export const bunqueueApi = {
   // --------------------------------------------------------------------- cron
@@ -154,20 +154,28 @@ export const bunqueueApi = {
 
   async close(this: Ctx, force = false): Promise<void> {
     this.ager?.destroy();
-    this.cb?.destroy();
-    this.batchAcc?.destroy();
     if (force) {
+      this.cb?.destroy();
+      this.batchAcc?.destroy(true);
       this.rateGate?.destroy();
       this.cancellation.destroyAll();
+    } else {
+      this.batchAcc?.startDrain();
     }
     try {
       await this.worker.close(force);
     } finally {
-      if (!force) {
-        this.rateGate?.destroy();
-        this.cancellation.destroyAll();
+      try {
+        if (!force) {
+          this.cb?.destroy();
+          this.batchAcc?.destroy(false);
+          this.rateGate?.destroy();
+          this.cancellation.destroyAll();
+          await this.triggerMgr.drain();
+        }
+      } finally {
+        this.queue.close();
       }
-      this.queue.close();
     }
   },
 

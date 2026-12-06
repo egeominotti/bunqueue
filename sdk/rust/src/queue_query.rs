@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use rmpv::Value;
 
-use crate::wire::{Map, as_map, command, get, map};
+use crate::wire::{Map, as_map, command, get, map, value_as_i64};
 use crate::{Error, Job, Queue, Result};
 
 impl Queue {
@@ -98,7 +98,7 @@ impl Queue {
         let mut counts = BTreeMap::new();
         if let Some(entries) = get(&response, "counts").and_then(Value::as_map) {
             for (key, value) in entries {
-                if let (Some(key), Some(value)) = (key.as_str(), value.as_i64()) {
+                if let (Some(key), Some(value)) = (key.as_str(), value_as_i64(value)) {
                     counts.insert(key.to_owned(), value);
                 }
             }
@@ -111,7 +111,7 @@ impl Queue {
             "Count",
             map([("queue", Value::from(self.name.clone()))]),
         ))?;
-        Ok(get(&response, "count").and_then(Value::as_i64).unwrap_or(0))
+        Ok(get(&response, "count").and_then(value_as_i64).unwrap_or(0))
     }
 
     pub fn get_job_logs(&self, id: &str) -> Result<Vec<String>> {

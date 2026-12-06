@@ -3,8 +3,10 @@ package bunqueue
 import (
 	"errors"
 	"fmt"
+	"math/rand"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const terminalMaxRetries = 5
@@ -63,7 +65,7 @@ func (w *Worker) callTerminalWithRetry(command map[string]any) (map[string]any, 
 		if attempt == terminalMaxRetries || !isTransientTerminalError(err) {
 			return nil, err
 		}
-		delay := terminalRetryBackoff[min(attempt, len(terminalRetryBackoff)-1)]
+		delay := jitteredDuration(terminalRetryBackoff[min(attempt, len(terminalRetryBackoff)-1)])
 		time.Sleep(delay)
 	}
 	return nil, lastErr
@@ -85,4 +87,33 @@ func terminalOutcomeApplied(response map[string]any) (bool, error) {
 		return false, nil
 	}
 	return false, fmt.Errorf("invalid terminal outcome response data")
+}
+
+// jitteredDuration applies bounded +/-20% jitter to spread reconnect and retry storms.
+func jitteredDuration(d time.Duration) time.Duration {
+	if d <= 0 {
+		return d
+	}
+	out := time.Duration(float64(d) * (0.8 + rand.Float64()*0.4))
+	if out <= 0 {
+		return 1
+	}
+	return out
+}
+
+// defaultWorkerID builds a worker ID capped at 256 UTF-8 bytes by truncating the hostname.
+func defaultWorkerID(hostname string, pid int, suffix uint32) string {
+	const maxWorkerIDBytes = 256
+	tail := fmt.Sprintf("-%d-%08x", pid, suffix)
+	maxHost := maxWorkerIDBytes - len("go-") - len(tail)
+	if maxHost < 0 {
+		maxHost = 0
+	}
+	if len(hostname) > maxHost {
+		hostname = hostname[:maxHost]
+		for len(hostname) > 0 && !utf8.ValidString(hostname) {
+			hostname = hostname[:len(hostname)-1]
+		}
+	}
+	return "go-" + hostname + tail
 }

@@ -16,8 +16,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   forwarding `MoveToWaitingChildren` with optional/bound lock tokens.
 - `group_max_size` (`groupMaxSize`) and safe-integer `group_id` normalization in
   `job_options()`.
+- `Worker(..., connection=..., connect_timeout=..., command_timeout=..., group=...)`,
+  `Queue(..., connect_timeout=...)`, `Queue.set_global_rate_limit(..., ttl=...)`,
+  `timezone` support in `Queue.add_cron()`/`every()`/`upsert_job_scheduler()`,
+  and forwarding of `lock_ttl_ms`, `ack_batch`, `on_telemetry`,
+  `command_timeout`, `connect_timeout`, `prefix_key`, and `group` in
+  `Bunqueue` (rejecting unknown kwargs with `TypeError`).
 
 ### Fixed
+
+- Re-entrant `Worker.close()` and `Bunqueue.close()` from processors, batch
+  threads, event listeners, `AckBatcher` callbacks, or heartbeat threads now
+  signal shutdown without AB-BA deadlocking, while external callers still wait
+  for full drain.
+- `Worker.close(force=True)` and `Bunqueue.close(force=True)` now immediately
+  interrupt owned connections (aborting blocked `PULLB` long-polls), abort
+  retry sleeps, cancel `AckBatcher`, skip `UnregisterWorker` and executor drain
+  waits, terminate promptly (`< 1s` even on a blackholed broker), and mark
+  `is_closed() == True`.
+- TLS safety: `shutdown_socket()` now invokes base
+  `socket.socket.shutdown(sock, SHUT_RDWR)` on `ssl.SSLSocket` (preventing
+  CPython's `SSLSocket.shutdown()` from clearing `_sslobj` and leaking
+  plaintext), serializes non-blocking `SSL_read`/`SSL_write`/`close` through a
+  per-socket leaf lock, catches `ValueError` in `_read_loop`, enforces
+  `TLSv1.2+`, and rejects unknown `tls` dict keys and invalid `tls` types.
+- Framing & MessagePack DoS hardening: reject `length == 0`, `0xc0` nil,
+  non-map frames, malformed/truncated/trailing MessagePack, and non-event maps
+  missing `reqId` by tearing down the stream; add iterative O(N) pre-validator
+  (`bunqueue/msgpack_validate.py`) capping nesting depth (`128`), container
+  count (`65,536`), and element count (`500,000`) before `msgpack.unpackb`.
+- `ConnectionLifecycle`: emit `on_telemetry` events outside `_conn_lock`, close
+  raw FDs on any `wrap_socket()` exception (including `ValueError`), reset
+  reconnect backoff only after `Auth` succeeds and enter jittered backoff on
+  `Auth` failure/timeout, make TCP connect interruptible on `close()`, and join
+  `_reader_thread` outside `_conn_lock`.
+- `Connection._send()` and `transport.py`: bound `_write_lock` wait by command
+  deadline without tearing down healthy sockets on 0-byte timeout, clean up
+  `_pending` on `BaseException`, and make `SO_SNDTIMEO` portable across
+  32/64-bit `timeval` (`"ll"` with `"qq"` fallback).
+- Worker protocol & runtime: capture post-connect generation after
+  `RegisterWorker` succeeds, register before `PULLB` after disconnects and
+  re-register on `Heartbeat` `"Worker not found"`, chunk `JobHeartbeatB` to
+  `<= 10,000`, skip `UnregisterWorker` when disconnected/unregistered/forced,
+  strictly validate `PULLB` payloads before submitting jobs, guard
+  `start()`/`run()`/`close()` with `_lifecycle_lock`, synchronize `_processed`
+  and `_failed` counters, align jittered transition retries with reconnect
+  cooldown, suppress auto-`ACK` after manual `Job` transitions, slice
+  `AckBatcher` batches at `max_size <= 10,000`, and fall back to per-item `ACK`
+  on multi-item `SerializationError` or non-auth `CommandError`.
+- Simple Mode: prevent permanent hangs in `BatchAccumulator._run_batch()` on
+  non-sequence returns or `thread.start()` failure, isolate and validate
+  `WorkerCircuitBreaker` callbacks with serialized pause/resume epoch guards,
+  guard `RateGate` against `NaN`/non-positive windows and cap group cardinality,
+  protect `CancellationManager` registrations against redelivery clobbering,
+  isolate `TriggerManager` `condition()`/`data()` exceptions under lock, and
+  stop/drain active `PriorityAger` ticks on `destroy()`.
+- Validate `Queue.add_bulk()` input dicts and returned IDs, reject unknown
+  `repeat` keys in `upsert_job_scheduler()`, and fix PEP 484 type annotations.
 
 - Decode MessagePack `ext 0` (`msgpackr` JS `undefined`) as `None` via
   `ext_hook` instead of surfacing raw `msgpack.ExtType` objects.

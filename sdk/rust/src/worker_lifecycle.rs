@@ -1,19 +1,24 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::thread;
+use std::time::Duration;
 
 use rmpv::Value;
 
 use crate::wire::{command, map};
 use crate::worker::Worker;
-use crate::worker_runtime::now_ms;
+use crate::worker_runtime::{HeartbeatLoopGuard, now_ms};
 use crate::worker_state::WorkerSync;
 use crate::{Error, Result};
+
+const MAX_JOB_HEARTBEAT_BATCH: usize = 10_000;
+const UNREGISTER_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub(crate) struct WorkerHeartbeatGuard {
     done: Arc<AtomicBool>,
     sync: Arc<WorkerSync>,
-    handle: Option<thread::JoinHandle<()>>,
+    pub(crate) handle: Option<thread::JoinHandle<()>>,
+    _loop_flag: Option<HeartbeatLoopGuard>,
 }
 
 impl Drop for WorkerHeartbeatGuard {
@@ -27,6 +32,7 @@ impl Drop for WorkerHeartbeatGuard {
 
 impl Worker {
     pub(crate) fn ensure_registered(&self) -> Result<()> {
+        let _reg_guard = self.sync.lock_register();
         if self.sync.is_stopped() {
             return Ok(());
         }
@@ -42,19 +48,20 @@ impl Worker {
         if !pull_reconnected && current_generation >= 0 && reg_gen == current_generation {
             return Ok(());
         }
-        self.send_register_worker()
+        self.send_register_worker_locked()
     }
 
     pub(crate) fn force_reregister(&self) -> Result<()> {
+        let _reg_guard = self.sync.lock_register();
         if self.sync.is_stopped() {
             return Ok(());
         }
         self.heartbeat_connection.disconnect();
         self.heartbeat_connection.ensure_connected()?;
-        self.send_register_worker()
+        self.send_register_worker_locked()
     }
 
-    fn send_register_worker(&self) -> Result<()> {
+    fn send_register_worker_locked(&self) -> Result<()> {
         if self.sync.is_stopped() {
             return Ok(());
         }
@@ -90,65 +97,150 @@ impl Worker {
 
     pub(crate) fn unregister_if_registered(&self) {
         if self.sync.take_registered() {
-            let _ = self.heartbeat_connection.call_if_connected(command(
-                "UnregisterWorker",
-                map([("workerId", Value::from(self.id.clone()))]),
-            ));
+            let timeout = self
+                .options
+                .connection
+                .command_timeout
+                .min(UNREGISTER_TIMEOUT);
+            let _ = self.heartbeat_connection.try_call_if_connected_timeout(
+                command(
+                    "UnregisterWorker",
+                    map([("workerId", Value::from(self.id.clone()))]),
+                ),
+                timeout,
+            );
         }
     }
 
-    pub(crate) fn start_worker_heartbeat(&self) -> Option<WorkerHeartbeatGuard> {
-        let interval = self.options.heartbeat_interval?;
+    pub(crate) fn start_worker_heartbeat(&self) -> Result<Option<WorkerHeartbeatGuard>> {
+        let Some(interval) = self.options.heartbeat_interval else {
+            return Ok(None);
+        };
         if interval.is_zero() {
-            return None;
+            return Ok(None);
         }
         let done = Arc::new(AtomicBool::new(false));
         let thread_done = done.clone();
         let worker = self.clone();
-        let handle = thread::spawn(move || {
-            while !worker.sync.is_stopped() && !thread_done.load(Ordering::Acquire) {
-                worker.sync.wait_until_or_flag(interval, Some(&thread_done));
-                if worker.sync.is_stopped() || thread_done.load(Ordering::Acquire) {
-                    break;
-                }
-                let registered_gen = worker.sync.registered_generation();
-                if registered_gen < 0 {
-                    continue;
-                }
-                if !worker.heartbeat_connection.is_connected()
-                    || worker.heartbeat_connection.generation() != registered_gen
-                {
-                    if matches!(worker.ensure_registered(), Err(Error::Closed)) {
+        let loop_flag = self.sync.enter_heartbeat_loop();
+        let handle = thread::Builder::new()
+            .name(format!("bunqueue-hb-{}", self.id))
+            .spawn(move || {
+                while worker.sync.wait_heartbeat_tick(interval, &thread_done) {
+                    if !worker.send_active_job_heartbeats() {
                         break;
                     }
-                    continue;
-                }
-                let (active_jobs, processed, failed) = worker.stats.snapshot();
-                match worker.heartbeat_connection.call(command(
-                    "Heartbeat",
-                    map([
-                        ("id", Value::from(worker.id.clone())),
-                        ("activeJobs", Value::from(active_jobs)),
-                        ("processed", Value::from(processed)),
-                        ("failed", Value::from(failed)),
-                    ]),
-                )) {
-                    Ok(_) => {}
-                    Err(Error::Closed) => break,
-                    Err(error) if error.is_not_found() => {
-                        worker.sync.set_registered_generation(-1);
-                        if matches!(worker.ensure_registered(), Err(Error::Closed)) {
+                    if worker.sync.is_stopped() {
+                        if !worker.sync.has_in_flight_work() {
                             break;
                         }
+                        continue;
                     }
-                    Err(_) => {}
+                    if !worker.send_worker_heartbeat() {
+                        break;
+                    }
                 }
-            }
-        });
-        Some(WorkerHeartbeatGuard {
+            })
+            .map_err(|error| {
+                Error::Connection(format!("failed to spawn worker heartbeat thread: {error}"))
+            })?;
+        Ok(Some(WorkerHeartbeatGuard {
             done,
             sync: self.sync.clone(),
             handle: Some(handle),
-        })
+            _loop_flag: Some(loop_flag),
+        }))
+    }
+
+    pub(crate) fn start_batch_job_heartbeat(&self) -> Result<Option<WorkerHeartbeatGuard>> {
+        if self.sync.has_heartbeat_loop() {
+            return Ok(None);
+        }
+        let Some(interval) = self.options.heartbeat_interval else {
+            return Ok(None);
+        };
+        if interval.is_zero() {
+            return Ok(None);
+        }
+        let done = Arc::new(AtomicBool::new(false));
+        let thread_done = done.clone();
+        let worker = self.clone();
+        let handle = thread::Builder::new()
+            .name(format!("bunqueue-jhb-{}", self.id))
+            .spawn(move || {
+                while worker.sync.wait_heartbeat_tick(interval, &thread_done) {
+                    if !worker.send_active_job_heartbeats() {
+                        break;
+                    }
+                    if worker.sync.is_stopped() && !worker.sync.has_in_flight_work() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|error| {
+                Error::Connection(format!("failed to spawn job heartbeat thread: {error}"))
+            })?;
+        Ok(Some(WorkerHeartbeatGuard {
+            done,
+            sync: self.sync.clone(),
+            handle: Some(handle),
+            _loop_flag: None,
+        }))
+    }
+
+    fn send_worker_heartbeat(&self) -> bool {
+        let registered_gen = self.sync.registered_generation();
+        if registered_gen < 0 {
+            return true;
+        }
+        if !self.heartbeat_connection.is_connected()
+            || self.heartbeat_connection.generation() != registered_gen
+        {
+            return !matches!(self.ensure_registered(), Err(Error::Closed));
+        }
+        let (active_jobs, processed, failed) = self.stats.snapshot();
+        match self.heartbeat_connection.call(command(
+            "Heartbeat",
+            map([
+                ("id", Value::from(self.id.clone())),
+                ("activeJobs", Value::from(active_jobs)),
+                ("processed", Value::from(processed)),
+                ("failed", Value::from(failed)),
+            ]),
+        )) {
+            Ok(_) => true,
+            Err(Error::Closed) => false,
+            Err(error) if error.is_not_found() => {
+                self.sync.set_registered_generation(-1);
+                !matches!(self.ensure_registered(), Err(Error::Closed))
+            }
+            Err(_) => true,
+        }
+    }
+
+    /// Sends batched job lease heartbeats; returns `false` only when the heartbeat connection closed.
+    pub(crate) fn send_active_job_heartbeats(&self) -> bool {
+        let leases = self.sync.snapshot_active_leases();
+        if leases.is_empty() {
+            return true;
+        }
+        for chunk in leases.chunks(MAX_JOB_HEARTBEAT_BATCH) {
+            let ids = chunk
+                .iter()
+                .map(|(id, _)| Value::from(id.clone()))
+                .collect();
+            let tokens = chunk
+                .iter()
+                .map(|(_, token)| Value::from(token.clone()))
+                .collect();
+            let outcome = self.job_heartbeat_connection.call(command(
+                "JobHeartbeatB",
+                map([("ids", Value::Array(ids)), ("tokens", Value::Array(tokens))]),
+            ));
+            if matches!(outcome, Err(Error::Closed)) {
+                return false;
+            }
+        }
+        true
     }
 }

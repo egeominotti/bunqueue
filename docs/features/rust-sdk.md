@@ -6,12 +6,15 @@ and does not depend on Bun at runtime.
 
 ## Module map
 
-- `connection.rs` owns request dispatch, auth, deadlines, reconnect generation,
-  poison-safe locking, and public lifecycle; `connection_io.rs` and
-  `connection_frame.rs` own framed round-trips, incremental bounded frame reads,
+- `connection.rs` owns request dispatch, auth, deadlines, lock-free atomic
+  connection/generation state, poison-safe locking, and idempotent public
+  lifecycle; `connection_io.rs` and `connection_frame.rs` own single-buffer
+  bounded framed writes (`BoundedVecWriter`), incremental bounded frame reads,
   total round-trip deadlines, `Auth` `reqId` verification, `{ type: "event" }`
   skipping, and reconnect mechanics; `transport.rs` opens multi-address TCP or
-  eagerly handshaked verified rustls streams.
+  eagerly handshaked verified rustls streams using an explicit `CryptoProvider`,
+  pre-TLS `close_handle` registration, and `DeadlineTcpStream` per-syscall
+  deadlines.
 - `wire.rs` and `wire_depth.rs` own MessagePack values, the recursive int64
   guard, `MAX_MSGPACK_DEPTH = 128` pre-decode/outgoing/normalize bounds,
   `map_with_nil` explicit-null preservation, ext-0 normalization, and response
@@ -24,14 +27,16 @@ and does not depend on Bun at runtime.
   `group_max_size`, scheduler option validation, and conflict rejection), and
   `Job` handles.
 - `queue.rs`, `queue_query.rs`, `queue_control.rs`, `queue_admin.rs`,
-  `worker.rs`, `worker_state.rs`, `worker_lifecycle.rs`, `worker_outcome.rs`,
-  `worker_limits.rs`, `flow.rs`, `flow_plan.rs`, and `flow_commit.rs` provide
-  the public queue, 3-socket bounded threaded worker (isolated pull, command,
-  and worker-heartbeat connections, synchronized `WorkerSync` state and
-  `stop()`-before-`run()` handling, `pull_connection` reconnect re-registration,
-  RAII per-job heartbeat guard + `catch_unwind` `FAIL`, bounded transient
-  `ACK`/`FAIL` retries), administration, local flow planning (with UTF-16
-  bounds and parent failure-policy checks), and atomic `PUSHF` commitment APIs.
+  `worker.rs`, `worker_state.rs`, `worker_runtime.rs`, `worker_lifecycle.rs`,
+  `worker_outcome.rs`, `worker_limits.rs`, `flow.rs`, `flow_plan.rs`, and
+  `flow_commit.rs` provide the public queue, bounded threaded worker (isolated
+  pull, command, worker-heartbeat, and shared batched `JobHeartbeatB`
+  connections, single-runner `RunGuard`, `register_lock`-serialized
+  re-registration, `stop()` idle interruption & drain-aware/re-entrant-deferred `close()`, lease-bound
+  `Job` transitions, `catch_unwind` `FAIL`, jittered interruptible transient
+  `ACK`/`FAIL` retries), administration, local flow planning (with UTF-16 bounds,
+  parent failure-policy checks, `Clone`, and `with_connection()`), and atomic
+  `PUSHF` commitment APIs.
 - `examples/conformance_driver.rs` (plus `examples/conformance_driver/{flow,options,process}.rs`)
   adapts the SDK to the shared certification runner.
 

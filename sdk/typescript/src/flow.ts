@@ -38,7 +38,10 @@ export class FlowProducer {
         socketPath: opts.socketPath,
         token: opts.token,
         tls: opts.tls,
+        connectTimeoutMs: opts.connectTimeoutMs,
         commandTimeoutMs: opts.commandTimeoutMs,
+        maxInFlight: opts.maxInFlight,
+        maxWriteQueueBytes: opts.maxWriteQueueBytes,
         logger: opts.logger,
         onTelemetry: opts.onTelemetry,
       });

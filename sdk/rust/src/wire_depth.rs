@@ -86,6 +86,11 @@ pub(crate) fn validate_msgpack_depth(bytes: &[u8], max_depth: usize) -> Result<(
             }
         }
     }
+    if pos != bytes.len() {
+        return Err(Error::Serialization(
+            "unexpected trailing bytes in MessagePack frame".into(),
+        ));
+    }
     Ok(())
 }
 

@@ -5,6 +5,7 @@
 
 import { Unpackr } from 'msgpackr';
 import { ConnectionClosedError, SerializationError } from './errors.js';
+import { validateMessagePackFrame } from './msgpack-validate.js';
 
 export const PROTOCOL_VERSION = 3;
 export const MAX_FRAME_SIZE = 64 * 1024 * 1024; // mirror server-side limit
@@ -16,8 +17,9 @@ const responseUnpackr = new Unpackr({
   mapsAsObjects: true,
 });
 
-/** Decode a response frame with copyBuffers and __proto__-safe map decoding. */
+/** Decode a response frame after iterative DoS/UTF-8 validation with copyBuffers. */
 export function decodeFrame(payload: Buffer): unknown {
+  validateMessagePackFrame(payload);
   return responseUnpackr.unpack(payload);
 }
 

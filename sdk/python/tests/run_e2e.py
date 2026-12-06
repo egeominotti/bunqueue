@@ -42,6 +42,16 @@ import test_audit_worker
 import test_audit_worker_batch
 import test_compat_options
 import test_compat_simple
+import test_prod_v2_conn_lifecycle
+import test_prod_v2_simple
+import test_prod_v2_simple_close
+import test_prod_v2_tls_framing
+import test_prod_v2_worker_close
+import test_prod_v2_worker_proto
+import test_skeptic_r1_conn
+import test_skeptic_r1_shutdown
+import test_skeptic_r1_socket_io
+import test_skeptic_r1_worker
 import test_worker_pull_errors
 import test_worker_wire_errors
 from e2e_auth import run_auth_tests
@@ -79,6 +89,16 @@ def main() -> int:
         test_audit_simple,
         test_audit_simple_close,
         test_audit_rate_gate_close,
+        test_prod_v2_tls_framing,
+        test_prod_v2_conn_lifecycle,
+        test_prod_v2_worker_close,
+        test_prod_v2_worker_proto,
+        test_prod_v2_simple,
+        test_prod_v2_simple_close,
+        test_skeptic_r1_conn,
+        test_skeptic_r1_socket_io,
+        test_skeptic_r1_worker,
+        test_skeptic_r1_shutdown,
     ):
         count, module_failed = run_module(module)
         total += count

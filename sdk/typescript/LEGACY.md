@@ -525,9 +525,9 @@ server crash/restart, and realistic zero-loss accounting. `test:soak` reuses
 one pooled client; tune `BUNQUEUE_SDK_SOAK_BATCH` for stress diagnostics.
 Engineering standards: `bun fmt` and `bun check`, a maximum of 250 lines per file, and
 relative imports with explicit `.js` extensions for NodeNext resolution.
-Maintainers should read the [runtime invariants](INVARIANTS.md), the
-[module and protocol guide](CLAUDE.md), and the
-[local agent rules](AGENTS.md) before changing behavior.
+Maintainers should read the [runtime invariants](https://github.com/egeominotti/bunqueue/blob/main/sdk/typescript/INVARIANTS.md), the
+[module and protocol guide](https://github.com/egeominotti/bunqueue/blob/main/sdk/typescript/CLAUDE.md), and the
+[local agent rules](https://github.com/egeominotti/bunqueue/blob/main/sdk/typescript/AGENTS.md) before changing behavior.
 
 ## License
 

@@ -33,6 +33,49 @@ from typing import Any, Callable, Dict, Optional
 
 STRATEGIES = ("fixed", "exponential", "jitter", "fibonacci", "custom")
 
+_ALIAS_MAP: Dict[str, str] = {
+    "batchSize": "batch_size",
+    "pollTimeoutMs": "poll_timeout_ms",
+    "lockTtlMs": "lock_ttl_ms",
+    "heartbeatIntervalS": "heartbeat_interval_s",
+    "ackBatch": "ack_batch",
+    "onTelemetry": "on_telemetry",
+    "commandTimeout": "command_timeout",
+    "connectTimeout": "connect_timeout",
+    "prefixKey": "prefix_key",
+    "defaultJobOptions": "default_job_options",
+    "rateLimit": "rate_limit",
+    "circuitBreaker": "circuit_breaker",
+    "priorityAging": "priority_aging",
+    "workerName": "worker_name",
+}
+
+_ALLOWED_OPTIONS = frozenset(
+    {
+        "embedded", "processor", "routes", "batch", "host", "port", "token", "tls",
+        "concurrency", "batch_size", "poll_timeout_ms", "lock_ttl_ms", "heartbeat_interval_s",
+        "autorun", "ack_batch", "on_telemetry", "command_timeout", "connect_timeout",
+        "prefix_key", "group", "worker_name", "retry", "ttl", "deduplication", "debounce",
+        "default_job_options", "dlq", "rate_limit", "limiter", "circuit_breaker", "priority_aging",
+    }
+)
+
+
+def normalize_bunqueue_options(raw_opts: Dict[str, Any]) -> Dict[str, Any]:
+    """Normalize known camelCase aliases and reject unknown Bunqueue kwargs."""
+    normalized: Dict[str, Any] = {}
+    unknown = []
+    for key, value in raw_opts.items():
+        canonical = _ALIAS_MAP.get(key, key)
+        if canonical not in _ALLOWED_OPTIONS:
+            unknown.append(key)
+        elif canonical not in normalized or key == canonical:
+            normalized[canonical] = value
+    if unknown:
+        joined = ", ".join(sorted(unknown))
+        raise TypeError(f"Bunqueue() got unexpected keyword argument(s): {joined}")
+    return normalized
+
 
 def option(config: Dict[str, Any], snake: str, camel: Optional[str], default: Any) -> Any:
     """``config.get(snake) or config.get(camel) or default``, as 0.2.0 read it.
@@ -81,6 +124,9 @@ def _validate_circuit_breaker(breaker: Dict[str, Any]) -> None:
     # NaN or a negative timeout half-opens at once, as in 0.2.0.
     reset_timeout = option(breaker, "reset_timeout", "resetTimeout", 30000)
     _read(float, reset_timeout, "circuit_breaker.reset_timeout")
+    _callable(breaker, "circuit_breaker", "on_open", "onOpen")
+    _callable(breaker, "circuit_breaker", "on_half_open", "onHalfOpen")
+    _callable(breaker, "circuit_breaker", "on_close", "onClose")
 
 
 def _validate_batch(batch: Dict[str, Any]) -> None:

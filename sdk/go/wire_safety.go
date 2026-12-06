@@ -8,21 +8,22 @@ import (
 )
 
 type jsSafeVisit struct {
-	kind reflect.Kind
-	typ  reflect.Type
-	ptr  uintptr
+	kind   reflect.Kind
+	typ    reflect.Type
+	ptr    uintptr
+	length int
 }
 
 var timeType = reflect.TypeOf(time.Time{})
 
-// jsSafe is the BigInt-killer guard. It also rejects cyclic graphs and maps
-// with non-string keys, neither of which the JavaScript wire object can
-// represent safely.
+// jsSafe is the BigInt-killer guard. It also rejects cyclic graphs, excessive
+// nesting depth, and maps with non-string keys, none of which the JavaScript
+// wire object can represent safely.
 func jsSafe(value any) (any, error) {
-	return jsSafeValue(reflect.ValueOf(value), map[jsSafeVisit]bool{})
+	return jsSafeValue(reflect.ValueOf(value), map[jsSafeVisit]bool{}, 0)
 }
 
-func jsSafeValue(value reflect.Value, visiting map[jsSafeVisit]bool) (any, error) {
+func jsSafeValue(value reflect.Value, visiting map[jsSafeVisit]bool, depth int) (any, error) {
 	if !value.IsValid() {
 		return nil, nil
 	}
@@ -30,18 +31,21 @@ func jsSafeValue(value reflect.Value, visiting map[jsSafeVisit]bool) (any, error
 		if value.IsNil() {
 			return nil, nil
 		}
-		return jsSafeValue(value.Elem(), visiting)
+		return jsSafeValue(value.Elem(), visiting, depth)
 	}
 	if value.Kind() == reflect.Pointer {
 		if value.IsNil() {
 			return nil, nil
+		}
+		if depth+1 > maxMsgpackDepth {
+			return nil, fmt.Errorf("value nesting depth exceeds limit (%d)", maxMsgpackDepth)
 		}
 		release, err := enterJsSafe(value, visiting)
 		if err != nil {
 			return nil, err
 		}
 		defer release()
-		return jsSafeValue(value.Elem(), visiting)
+		return jsSafeValue(value.Elem(), visiting, depth+1)
 	}
 	if value.Type() == timeType {
 		if !value.CanInterface() {
@@ -55,7 +59,7 @@ func jsSafeValue(value reflect.Value, visiting map[jsSafeVisit]bool) (any, error
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 		return jsSafeUint64(value.Uint()), nil
 	case reflect.Map:
-		return jsSafeMap(value, visiting)
+		return jsSafeMap(value, visiting, depth)
 	case reflect.Slice:
 		if value.IsNil() {
 			return nil, nil
@@ -66,6 +70,9 @@ func jsSafeValue(value reflect.Value, visiting map[jsSafeVisit]bool) (any, error
 			}
 			return value.Interface(), nil
 		}
+		if depth+1 > maxMsgpackDepth {
+			return nil, fmt.Errorf("value nesting depth exceeds limit (%d)", maxMsgpackDepth)
+		}
 		if value.Len() == 0 {
 			return []any{}, nil
 		}
@@ -74,11 +81,14 @@ func jsSafeValue(value reflect.Value, visiting map[jsSafeVisit]bool) (any, error
 			return nil, err
 		}
 		defer release()
-		return jsSafeSequence(value, visiting)
+		return jsSafeSequence(value, visiting, depth+1)
 	case reflect.Array:
-		return jsSafeSequence(value, visiting)
+		if depth+1 > maxMsgpackDepth {
+			return nil, fmt.Errorf("value nesting depth exceeds limit (%d)", maxMsgpackDepth)
+		}
+		return jsSafeSequence(value, visiting, depth+1)
 	case reflect.Struct:
-		return jsSafeStruct(value, visiting)
+		return jsSafeStruct(value, visiting, depth)
 	default:
 		if !value.CanInterface() {
 			return nil, fmt.Errorf("cannot encode inaccessible %s", value.Type())
@@ -87,9 +97,12 @@ func jsSafeValue(value reflect.Value, visiting map[jsSafeVisit]bool) (any, error
 	}
 }
 
-func jsSafeMap(value reflect.Value, visiting map[jsSafeVisit]bool) (any, error) {
+func jsSafeMap(value reflect.Value, visiting map[jsSafeVisit]bool, depth int) (any, error) {
 	if value.IsNil() {
 		return nil, nil
+	}
+	if depth+1 > maxMsgpackDepth {
+		return nil, fmt.Errorf("value nesting depth exceeds limit (%d)", maxMsgpackDepth)
 	}
 	if value.Type().Key().Kind() != reflect.String {
 		return nil, fmt.Errorf("map key type %s is unsupported; wire maps require strings", value.Type().Key())
@@ -102,7 +115,7 @@ func jsSafeMap(value reflect.Value, visiting map[jsSafeVisit]bool) (any, error) 
 	out := make(map[string]any, value.Len())
 	iter := value.MapRange()
 	for iter.Next() {
-		safe, err := jsSafeValue(iter.Value(), visiting)
+		safe, err := jsSafeValue(iter.Value(), visiting, depth+1)
 		if err != nil {
 			return nil, err
 		}
@@ -111,10 +124,10 @@ func jsSafeMap(value reflect.Value, visiting map[jsSafeVisit]bool) (any, error) 
 	return out, nil
 }
 
-func jsSafeSequence(value reflect.Value, visiting map[jsSafeVisit]bool) ([]any, error) {
+func jsSafeSequence(value reflect.Value, visiting map[jsSafeVisit]bool, depth int) ([]any, error) {
 	out := make([]any, value.Len())
 	for i := range value.Len() {
-		safe, err := jsSafeValue(value.Index(i), visiting)
+		safe, err := jsSafeValue(value.Index(i), visiting, depth)
 		if err != nil {
 			return nil, err
 		}
@@ -123,7 +136,10 @@ func jsSafeSequence(value reflect.Value, visiting map[jsSafeVisit]bool) ([]any, 
 	return out, nil
 }
 
-func jsSafeStruct(value reflect.Value, visiting map[jsSafeVisit]bool) (map[string]any, error) {
+func jsSafeStruct(value reflect.Value, visiting map[jsSafeVisit]bool, depth int) (map[string]any, error) {
+	if depth+1 > maxMsgpackDepth {
+		return nil, fmt.Errorf("value nesting depth exceeds limit (%d)", maxMsgpackDepth)
+	}
 	out := make(map[string]any, value.NumField())
 	typ := value.Type()
 	for i := range value.NumField() {
@@ -142,7 +158,7 @@ func jsSafeStruct(value reflect.Value, visiting map[jsSafeVisit]bool) (map[strin
 		if slicesContain(tag[1:], "omitempty") && value.Field(i).IsZero() {
 			continue
 		}
-		safe, err := jsSafeValue(value.Field(i), visiting)
+		safe, err := jsSafeValue(value.Field(i), visiting, depth+1)
 		if err != nil {
 			return nil, err
 		}
@@ -161,6 +177,9 @@ func jsSafeStruct(value reflect.Value, visiting map[jsSafeVisit]bool) (map[strin
 
 func enterJsSafe(value reflect.Value, visiting map[jsSafeVisit]bool) (func(), error) {
 	visit := jsSafeVisit{kind: value.Kind(), typ: value.Type(), ptr: value.Pointer()}
+	if value.Kind() == reflect.Slice {
+		visit.length = value.Len()
+	}
 	if visiting[visit] {
 		return nil, fmt.Errorf("cyclic value of type %s is unsupported", value.Type())
 	}

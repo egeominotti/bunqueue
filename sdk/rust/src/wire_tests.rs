@@ -1,6 +1,9 @@
 use rmpv::Value;
 
-use crate::wire::{normalize, prepare_outgoing};
+use crate::Error;
+use crate::connection_frame::encode_frame_with_limit;
+use crate::transport::build_tls_config;
+use crate::wire::{id_string, normalize, prepare_outgoing, value_as_i64};
 use crate::wire_depth::{MAX_MSGPACK_DEPTH, validate_msgpack_depth};
 
 #[test]
@@ -72,4 +75,45 @@ fn msgpack_depth_boundaries_are_enforced_in_all_paths() {
     // Forged array32 claiming huge length must be rejected before decode
     let forged = [0xdd_u8, 0x7f, 0xff, 0xff, 0xff];
     assert!(validate_msgpack_depth(&forged, MAX_MSGPACK_DEPTH).is_err());
+
+    // Trailing bytes after a complete MessagePack object must be rejected
+    let trailing = [0x80_u8, 0x00];
+    assert!(validate_msgpack_depth(&trailing, MAX_MSGPACK_DEPTH).is_err());
+}
+
+#[test]
+fn encode_frame_combines_header_and_body_and_enforces_streaming_limit() {
+    let small = vec![(Value::from("cmd"), Value::from("Ping"))];
+    let framed = encode_frame_with_limit(small, 64).expect("fits within 64 bytes");
+    assert!(framed.len() > 4);
+    let len = u32::from_be_bytes([framed[0], framed[1], framed[2], framed[3]]) as usize;
+    assert_eq!(len + 4, framed.len());
+
+    let oversized = vec![
+        (Value::from("cmd"), Value::from("PUSH")),
+        (Value::from("data"), Value::from("x".repeat(128))),
+    ];
+    let err = encode_frame_with_limit(oversized, 64);
+    assert!(matches!(err, Err(Error::Serialization(_))));
+}
+
+#[test]
+fn build_tls_config_uses_explicit_provider_without_global_default() {
+    assert!(build_tls_config(None).is_ok());
+}
+
+#[test]
+fn value_as_i64_and_id_string_handle_float64_safely() {
+    assert_eq!(value_as_i64(&Value::from(42_i64)), Some(42));
+    assert_eq!(value_as_i64(&Value::from(99_u64)), Some(99));
+    assert_eq!(value_as_i64(&Value::F64(1234.0)), Some(1234));
+    assert_eq!(value_as_i64(&Value::F64(-5.0)), Some(-5));
+    assert_eq!(value_as_i64(&Value::F64(1.5)), None);
+    assert_eq!(value_as_i64(&Value::F64(f64::NAN)), None);
+    assert_eq!(value_as_i64(&Value::F64(f64::INFINITY)), None);
+    assert_eq!(value_as_i64(&Value::F64(i64::MAX as f64)), None);
+
+    assert_eq!(id_string(&Value::F64(77.0)).as_deref(), Some("77"));
+    assert_eq!(id_string(&Value::F64(1.25)), None);
+    assert_eq!(id_string(&Value::F64(f64::NAN)), None);
 }

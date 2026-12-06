@@ -1,3 +1,5 @@
+import { type ActiveDelivery, sleep } from './worker-types.js';
+
 /** One-shot wake-up used by the pull loop while every worker slot is busy. */
 export class SlotSignal {
   private waiter: (() => void) | null = null;
@@ -56,5 +58,53 @@ export class ReadyGate {
     this.rejectFn?.(err);
     this.resolveFn = null;
     this.rejectFn = null;
+  }
+}
+
+/** Mark matching active deliveries cancelled; returns true if any delivery matched. */
+export function markJobCancelled(deliveries: Iterable<ActiveDelivery>, jobId: string): boolean {
+  let matched = false;
+  for (const delivery of deliveries) {
+    if (delivery.id === jobId) {
+      delivery.cancelled = true;
+      matched = true;
+    }
+  }
+  return matched;
+}
+
+/** Mark every active delivery cancelled and return the unique affected job IDs. */
+export function markAllCancelled(deliveries: Iterable<ActiveDelivery>): Set<string> {
+  const cancelledIds = new Set<string>();
+  for (const delivery of deliveries) {
+    delivery.cancelled = true;
+    cancelledIds.add(delivery.id);
+  }
+  return cancelledIds;
+}
+
+/** Check whether any active delivery for `jobId` has been marked cancelled. */
+export function hasCancelledDelivery(deliveries: Iterable<ActiveDelivery>, jobId: string): boolean {
+  for (const delivery of deliveries) {
+    if (delivery.id === jobId && delivery.cancelled) return true;
+  }
+  return false;
+}
+
+/** Wait until all non-self-closing deliveries settle or force-close triggers. */
+export async function waitForPeerDeliveries(
+  deliveries: ReadonlySet<ActiveDelivery>,
+  isForceClosed: () => boolean
+): Promise<void> {
+  while (!isForceClosed()) {
+    let hasPeer = false;
+    for (const d of deliveries) {
+      if (!d.selfClosing) {
+        hasPeer = true;
+        break;
+      }
+    }
+    if (!hasPeer) return;
+    await sleep(10);
   }
 }

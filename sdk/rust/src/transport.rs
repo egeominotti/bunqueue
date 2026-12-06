@@ -10,13 +10,88 @@ use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use crate::connection_frame::deadline_for;
 use crate::{ConnectionOptions, Error, Result};
 
+/// A `TcpStream` wrapper that refreshes both read and write socket timeouts
+/// against one shared deadline before every underlying syscall, closing
+/// slow-drip TLS handshakes/frames and stale cross-direction timeouts.
+pub(crate) struct DeadlineTcpStream {
+    stream: TcpStream,
+    deadline: Option<Instant>,
+}
+
+impl DeadlineTcpStream {
+    pub(crate) fn new(stream: TcpStream) -> Self {
+        Self {
+            stream,
+            deadline: None,
+        }
+    }
+
+    pub(crate) fn set_deadline(&mut self, deadline: Option<Instant>) {
+        self.deadline = deadline;
+    }
+
+    fn remaining_timeout(&self) -> std::io::Result<Option<Duration>> {
+        let Some(deadline) = self.deadline else {
+            return Ok(None);
+        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "socket deadline exceeded",
+            ));
+        }
+        Ok(Some(remaining.max(Duration::from_micros(1))))
+    }
+}
+
+impl Read for DeadlineTcpStream {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            let timeout = self.remaining_timeout()?;
+            self.stream.set_read_timeout(timeout)?;
+            match self.stream.read(buffer) {
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                other => return other,
+            }
+        }
+    }
+}
+
+impl Write for DeadlineTcpStream {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        loop {
+            let timeout = self.remaining_timeout()?;
+            self.stream.set_write_timeout(timeout)?;
+            match self.stream.write(buffer) {
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                other => return other,
+            }
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        loop {
+            let timeout = self.remaining_timeout()?;
+            self.stream.set_write_timeout(timeout)?;
+            match self.stream.flush() {
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                other => return other,
+            }
+        }
+    }
+}
+
 pub(crate) enum Socket {
-    Plain(TcpStream),
-    Tls(Box<StreamOwned<ClientConnection, TcpStream>>),
+    Plain(DeadlineTcpStream),
+    Tls(Box<StreamOwned<ClientConnection, DeadlineTcpStream>>),
 }
 
 impl Socket {
-    pub(crate) fn open(options: &ConnectionOptions) -> Result<Self> {
+    pub(crate) fn open(
+        options: &ConnectionOptions,
+        on_tcp_connected: impl FnOnce(&TcpStream) -> Result<()>,
+    ) -> Result<Self> {
         let tls_setup = match &options.tls {
             Some(tls) => {
                 let config = build_tls_config(tls.ca_file.as_deref())?;
@@ -37,20 +112,22 @@ impl Socket {
         let tcp = connect_any(&addresses, deadline)?;
         tcp.set_nodelay(true)
             .map_err(|error| Error::Connection(error.to_string()))?;
+        on_tcp_connected(&tcp)?;
+        let deadline_tcp = DeadlineTcpStream::new(tcp);
         let Some((config, server_name)) = tls_setup else {
-            return Ok(Self::Plain(tcp));
+            return Ok(Self::Plain(deadline_tcp));
         };
         let connection = ClientConnection::new(Arc::new(config), server_name)
             .map_err(|error| Error::Connection(error.to_string()))?;
-        let mut stream = StreamOwned::new(connection, tcp);
+        let mut stream = StreamOwned::new(connection, deadline_tcp);
         complete_tls_handshake(&mut stream, deadline)?;
         Ok(Self::Tls(Box::new(stream)))
     }
 
-    pub(crate) fn tcp(&self) -> &TcpStream {
+    pub(crate) fn set_deadline(&mut self, deadline: Option<Instant>) {
         match self {
-            Self::Plain(stream) => stream,
-            Self::Tls(stream) => stream.get_ref(),
+            Self::Plain(stream) => stream.set_deadline(deadline),
+            Self::Tls(stream) => stream.sock.set_deadline(deadline),
         }
     }
 }
@@ -77,7 +154,7 @@ fn connect_any(addresses: &[std::net::SocketAddr], deadline: Instant) -> Result<
     }
 }
 
-fn build_tls_config(ca_file: Option<&std::path::Path>) -> Result<ClientConfig> {
+pub(crate) fn build_tls_config(ca_file: Option<&std::path::Path>) -> Result<ClientConfig> {
     let loaded = rustls_native_certs::load_native_certs();
     let mut roots = RootCertStore::empty();
     roots.add_parsable_certificates(loaded.certs);
@@ -98,34 +175,36 @@ fn build_tls_config(ca_file: Option<&std::path::Path>) -> Result<ClientConfig> {
             )));
         }
     }
-    Ok(ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth())
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
+    ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|error| Error::Connection(error.to_string()))
+        .map(|builder| builder.with_root_certificates(roots).with_no_client_auth())
 }
 
 fn complete_tls_handshake(
-    stream: &mut StreamOwned<ClientConnection, TcpStream>,
+    stream: &mut StreamOwned<ClientConnection, DeadlineTcpStream>,
     deadline: Instant,
 ) -> Result<()> {
+    stream.sock.set_deadline(Some(deadline));
     while stream.conn.is_handshaking() {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
+            stream.sock.set_deadline(None);
             return Err(Error::Timeout("TLS handshake timed out".into()));
         }
-        stream
-            .sock
-            .set_read_timeout(Some(remaining))
-            .map_err(|error| Error::Connection(error.to_string()))?;
-        stream
-            .sock
-            .set_write_timeout(Some(remaining))
-            .map_err(|error| Error::Connection(error.to_string()))?;
         match stream.conn.complete_io(&mut stream.sock) {
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(classify_connect_io(error, "TLS handshake timed out")),
+            Err(error) => {
+                stream.sock.set_deadline(None);
+                return Err(classify_connect_io(error, "TLS handshake timed out"));
+            }
         }
     }
+    stream.sock.set_deadline(None);
     Ok(())
 }
 

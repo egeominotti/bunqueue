@@ -61,12 +61,15 @@ func (c *scriptedConn) SetWriteDeadline(time.Time) error { return nil }
 func scriptedConnection(t *testing.T) (*Connection, *scriptedConn) {
 	t.Helper()
 	socket := newScriptedConn(t, "go-1")
-	return &Connection{
+	conn := &Connection{
 		opts:         Options{}.withDefaults(),
 		conn:         socket,
-		generation:   0,
+		activeConn:   socket,
 		hasConnected: true,
-	}, socket
+	}
+	conn.connected.Store(true)
+	conn.generation.Store(0)
+	return conn, socket
 }
 
 func decodeWrittenCommand(t *testing.T, socket *scriptedConn) map[string]any {

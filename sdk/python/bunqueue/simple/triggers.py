@@ -4,6 +4,7 @@ triggers.ts)."""
 from __future__ import annotations
 
 import logging
+import threading
 from typing import Any, Dict, List
 
 from ..queue import Queue
@@ -18,37 +19,39 @@ class TriggerManager:
         self._worker = worker
         self._rules: List[Dict[str, Any]] = []
         self._active = False
+        self._lock = threading.Lock()
 
     def add(self, rule: Dict[str, Any]) -> None:
         """Rule keys: on, create, data(result, job), event ('completed'
         default | 'failed'), condition(result, job), opts (job options)."""
-        self._rules.append(rule)
-        self._ensure_active()
-
-    def _ensure_active(self) -> None:
-        if self._active:
-            return
-        self._active = True
-        self._worker.on("completed", lambda job, result: self._fire("completed", job, result))
-        self._worker.on("failed", lambda job, error: self._fire("failed", job, error))
+        with self._lock:
+            self._rules.append(rule)
+            should_attach = not self._active
+            if should_attach:
+                self._active = True
+        if should_attach:
+            self._worker.on("completed", lambda job, result: self._fire("completed", job, result))
+            self._worker.on("failed", lambda job, error: self._fire("failed", job, error))
 
     def _fire(self, event: str, job: Any, result_or_error: Any) -> None:
-        for rule in self._rules:
+        with self._lock:
+            rules = list(self._rules)
+        for rule in rules:
             if rule["on"] != job.name:
                 continue
             if rule.get("event", "completed") != event:
                 continue
-            condition = rule.get("condition")
-            if condition and not condition(result_or_error, job):
-                continue
-            data = rule["data"](result_or_error, job)
             try:
+                condition = rule.get("condition")
+                if condition and not condition(result_or_error, job):
+                    continue
+                data = rule["data"](result_or_error, job)
                 self._queue.add(rule["create"], data, **(rule.get("opts") or {}))
-            except Exception as exc:  # noqa: BLE001 - trigger add must not break dispatch
+            except Exception as exc:  # noqa: BLE001 - isolate trigger errors from dispatch
                 logger.warning(
-                    "trigger %r failed to add job %r: %s",
-                    rule["on"],
-                    rule["create"],
+                    "trigger %r failed for job %r: %s",
+                    rule.get("on"),
+                    rule.get("create"),
                     exc,
                     exc_info=True,
                 )

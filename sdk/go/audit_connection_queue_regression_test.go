@@ -30,12 +30,15 @@ func scriptedConnectionWithBodies(t *testing.T, bodies ...[]byte) (*Connection, 
 		buf.Write(encodeRawFrame(t, body))
 	}
 	socket := &scriptedConn{read: bytes.NewReader(buf.Bytes())}
-	return &Connection{
+	conn := &Connection{
 		opts:         Options{}.withDefaults(),
 		conn:         socket,
-		generation:   0,
+		activeConn:   socket,
 		hasConnected: true,
-	}, socket
+	}
+	conn.connected.Store(true)
+	conn.generation.Store(0)
+	return conn, socket
 }
 
 func TestAuditRegressionFailedAuthDoesNotAdvanceGenerationOrEmitConnectedOrLeakSocket(t *testing.T) {
@@ -400,9 +403,10 @@ func TestAuditRegressionJsSafeEmptySliceWriteTimeoutAndNoTelemetryAlloc(t *testi
 	conn := &Connection{
 		opts:         Options{OnEvent: recorder.record}.withDefaults(),
 		conn:         &writeTimeoutConn{},
-		generation:   0,
 		hasConnected: true,
 	}
+	conn.connected.Store(true)
+	conn.generation.Store(0)
 	_, err := conn.Call(map[string]any{"cmd": "Ping"})
 	var timeoutErr *CommandTimeoutError
 	if !errors.As(err, &timeoutErr) {

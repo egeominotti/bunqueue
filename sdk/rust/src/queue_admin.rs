@@ -1,6 +1,6 @@
 use rmpv::Value;
 
-use crate::wire::{Map, as_map, command, get, map};
+use crate::wire::{Map, as_map, command, get, map, value_as_i64};
 use crate::{JobOptions, Queue, Result};
 
 #[derive(Clone, Debug, Default)]
@@ -61,7 +61,7 @@ impl Queue {
                 ("count", count.map(Value::from).unwrap_or(Value::Nil)),
             ]),
         ))?;
-        Ok(get(&response, "count").and_then(Value::as_i64).unwrap_or(0))
+        Ok(get(&response, "count").and_then(value_as_i64).unwrap_or(0))
     }
 
     pub fn purge_dlq(&self) -> Result<i64> {
@@ -69,7 +69,7 @@ impl Queue {
             "PurgeDlq",
             map([("queue", Value::from(self.name.clone()))]),
         ))?;
-        Ok(get(&response, "count").and_then(Value::as_i64).unwrap_or(0))
+        Ok(get(&response, "count").and_then(value_as_i64).unwrap_or(0))
     }
 
     pub fn upsert_job_scheduler(

@@ -11,13 +11,68 @@ use crate::{Error, Result};
 
 const INITIAL_BODY_CAP: usize = 64 * 1024;
 const READ_CHUNK_SIZE: usize = 16 * 1024;
+const FRAME_HEADER_LEN: usize = 4;
+const MAX_DEADLINE_CLAMP: Duration = Duration::from_secs(365 * 24 * 3600);
 
+struct BoundedVecWriter {
+    buf: Vec<u8>,
+    max_body: usize,
+}
+
+impl BoundedVecWriter {
+    fn new(max_body: usize) -> Self {
+        Self {
+            buf: vec![0_u8; FRAME_HEADER_LEN],
+            max_body,
+        }
+    }
+
+    fn body_len(&self) -> usize {
+        self.buf.len() - FRAME_HEADER_LEN
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        let len = (self.body_len() as u32).to_be_bytes();
+        self.buf[..FRAME_HEADER_LEN].copy_from_slice(&len);
+        self.buf
+    }
+}
+
+impl Write for BoundedVecWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let new_len = self.body_len().checked_add(data.len()).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "frame exceeds the 64 MiB protocol limit",
+            )
+        })?;
+        if new_len > self.max_body {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "frame exceeds the 64 MiB protocol limit",
+            ));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Serializes one outgoing command directly into `[len: u32 BE][msgpack body]`,
+/// rejecting frames larger than `MAX_FRAME_SIZE` before unbounded growth.
 pub(crate) fn encode_frame(command_map: Map) -> Result<Vec<u8>> {
-    let mut payload = Vec::new();
-    write_value(&mut payload, &prepare_outgoing(Value::Map(command_map))?)
-        .map_err(|error| Error::Serialization(error.to_string()))?;
-    ensure_frame_size(payload.len())?;
-    Ok(payload)
+    encode_frame_with_limit(command_map, MAX_FRAME_SIZE)
+}
+
+pub(crate) fn encode_frame_with_limit(command_map: Map, max_body: usize) -> Result<Vec<u8>> {
+    let prepared = prepare_outgoing(Value::Map(command_map))?;
+    let mut writer = BoundedVecWriter::new(max_body);
+    write_value(&mut writer, &prepared).map_err(|error| Error::Serialization(error.to_string()))?;
+    ensure_frame_size(writer.body_len())?;
+    Ok(writer.finish())
 }
 
 pub(crate) fn ensure_frame_size(length: usize) -> Result<()> {
@@ -31,9 +86,11 @@ pub(crate) fn ensure_frame_size(length: usize) -> Result<()> {
 }
 
 pub(crate) fn deadline_for(timeout: Duration) -> Instant {
+    let clamped = timeout.min(MAX_DEADLINE_CLAMP);
     Instant::now()
-        .checked_add(timeout)
-        .unwrap_or_else(|| Instant::now() + Duration::from_secs(365 * 24 * 3600))
+        .checked_add(clamped)
+        .or_else(|| Instant::now().checked_add(Duration::from_secs(3600)))
+        .unwrap_or_else(Instant::now)
 }
 
 pub(crate) fn write_all_with_deadline(
@@ -41,12 +98,9 @@ pub(crate) fn write_all_with_deadline(
     mut bytes: &[u8],
     deadline: Instant,
 ) -> Result<()> {
+    socket.set_deadline(Some(deadline));
     while !bytes.is_empty() {
-        let remaining = remaining_until(deadline)?;
-        socket
-            .tcp()
-            .set_write_timeout(Some(remaining))
-            .map_err(classify_io)?;
+        remaining_until(deadline)?;
         match socket.write(bytes) {
             Ok(0) => {
                 return Err(Error::Connection(
@@ -58,28 +112,19 @@ pub(crate) fn write_all_with_deadline(
             Err(error) => return Err(classify_io(error)),
         }
     }
-    let remaining = remaining_until(deadline)?;
-    socket
-        .tcp()
-        .set_write_timeout(Some(remaining))
-        .map_err(classify_io)?;
     loop {
+        remaining_until(deadline)?;
         match socket.flush() {
             Ok(()) => return Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
-                let remaining = remaining_until(deadline)?;
-                socket
-                    .tcp()
-                    .set_write_timeout(Some(remaining))
-                    .map_err(classify_io)?;
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(classify_io(error)),
         }
     }
 }
 
 pub(crate) fn read_frame_with_deadline(socket: &mut Socket, deadline: Instant) -> Result<Map> {
-    let mut header = [0_u8; 4];
+    socket.set_deadline(Some(deadline));
+    let mut header = [0_u8; FRAME_HEADER_LEN];
     read_exact_with_deadline(socket, &mut header, deadline)?;
     let length = u32::from_be_bytes(header) as usize;
     ensure_frame_size(length)?;
@@ -100,11 +145,7 @@ fn read_exact_with_deadline(
     deadline: Instant,
 ) -> Result<()> {
     while !buf.is_empty() {
-        let remaining = remaining_until(deadline)?;
-        socket
-            .tcp()
-            .set_read_timeout(Some(remaining))
-            .map_err(classify_io)?;
+        remaining_until(deadline)?;
         match socket.read(buf) {
             Ok(0) => {
                 return Err(Error::Connection(
@@ -123,11 +164,7 @@ fn read_frame_body(socket: &mut Socket, length: usize, deadline: Instant) -> Res
     let mut body = Vec::with_capacity(length.min(INITIAL_BODY_CAP));
     let mut chunk = [0_u8; READ_CHUNK_SIZE];
     while body.len() < length {
-        let remaining = remaining_until(deadline)?;
-        socket
-            .tcp()
-            .set_read_timeout(Some(remaining))
-            .map_err(classify_io)?;
+        remaining_until(deadline)?;
         let to_read = (length - body.len()).min(READ_CHUNK_SIZE);
         match socket.read(&mut chunk[..to_read]) {
             Ok(0) => {

@@ -1,5 +1,7 @@
 package bunqueue
 
+import "fmt"
+
 // FlowJob describes one node of a flow tree (same shape as the other SDKs).
 type FlowJob struct {
 	Name      string
@@ -90,16 +92,16 @@ func (f *FlowProducer) fetchNode(jobID string, depth int, visited map[string]boo
 		return nil, nil // cycle guard
 	}
 	visited[jobID] = true
-	response, err := f.Connection.Call(map[string]any{"cmd": "GetJob", "id": jobID})
+	response, err := f.callFlow(map[string]any{"cmd": "GetJob", "id": jobID})
 	if err != nil {
 		if isNotFound(err) {
 			return nil, nil // root or a since-removed child -> skip
 		}
 		return nil, err
 	}
-	raw := asMap(response["job"])
-	if len(raw) == 0 {
-		return nil, nil
+	raw, ok := response["job"].(map[string]any)
+	if !ok || len(raw) == 0 || toIDString(raw["id"]) == "" {
+		return nil, fmt.Errorf("invalid GetJob response: missing job payload")
 	}
 	job := newJob(raw, f.Connection, "")
 	var children []*FlowNode

@@ -37,7 +37,10 @@ export interface FlowProducerOptions extends Observability {
   token?: string;
   tls?: TlsOption;
   connection?: ConnectionLike;
+  connectTimeoutMs?: number;
   commandTimeoutMs?: number;
+  maxInFlight?: number;
+  maxWriteQueueBytes?: number;
 }
 
 export interface GetFlowOptions {

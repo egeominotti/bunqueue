@@ -1,11 +1,8 @@
-"""Worker runtime mixin: poll loop body, job execution, heartbeats, registry."""
+"""Worker runtime mixin: poll loop body, job execution, and transitions."""
 
 from __future__ import annotations
 
-import os
-import socket as _socket
 import threading
-import time
 from typing import Any, Dict, Optional
 
 from .ack_batcher import AckItem
@@ -22,10 +19,12 @@ from .worker_errors import (
     is_already_delayed_error,
     report_wire_failure,
 )
+from .worker_lifecycle import WorkerLifecycle
 from .worker_options import MAX_POLL_TIMEOUT_MS  # noqa: F401 - re-export
+from .worker_protocol import validate_pull_batch
 
 
-class WorkerRuntime:
+class WorkerRuntime(WorkerLifecycle):
     """Mixin: requires the attributes initialized in ``Worker.__init__``."""
 
     def _poll_once(self) -> bool:
@@ -37,23 +36,32 @@ class WorkerRuntime:
             self._slot_available.clear()
             return True
 
+        if not self.connection.connected:
+            connect_fn = getattr(self.connection, "connect", None)
+            if callable(connect_fn):
+                connect_fn()
+            else:
+                self._register()
+        if self.connection.generation != self._registered_generation:
+            self._register()
+
+        pull_cmd: Dict[str, Any] = {
+            "cmd": "PULLB",
+            "queue": self.queue,
+            "count": min(free, self.batch_size),
+            "timeout": self.poll_timeout_ms,
+            "owner": self.worker_id,
+            "lockTtl": self.lock_ttl_ms,
+        }
+        if self.group is not None:
+            pull_cmd["group"] = self.group
+
+        response = self.connection.call(pull_cmd, timeout=self.poll_timeout_ms / 1000 + 10)
         if self.connection.connected and self.connection.generation != self._registered_generation:
             self._register()
 
-        response = self.connection.call(
-            {
-                "cmd": "PULLB",
-                "queue": self.queue,
-                "count": min(free, self.batch_size),
-                "timeout": self.poll_timeout_ms,
-                "owner": self.worker_id,
-                "lockTtl": self.lock_ttl_ms,
-            },
-            timeout=self.poll_timeout_ms / 1000 + 10,
-        )
-        jobs = response.get("jobs") or []
-        tokens = response.get("tokens") or []
-        if not jobs:
+        entries = validate_pull_batch(response)
+        if not entries:
             with self._active_lock:
                 idle = not self._active
             if self._was_busy and idle:
@@ -63,20 +71,26 @@ class WorkerRuntime:
 
         self._was_busy = True
         assert self._executor is not None
-        for raw, tok in zip(jobs, tokens):
-            job_id = str(raw.get("id"))
+        for raw, job_id, tok in entries:
             with self._active_lock:
                 self._delivery_seq += 1
                 delivery_id = self._delivery_seq
                 self._active[delivery_id] = (job_id, tok)
+                self._in_flight_tasks += 1
             try:
                 self._executor.submit(self._run_job, raw, tok, delivery_id)
             except Exception:
+                with self._active_lock:
+                    self._in_flight_tasks = max(0, self._in_flight_tasks - 1)
+                    self._tasks_cond.notify_all()
                 self._finish_job(delivery_id)
                 raise
         return True
 
     def _run_job(self, raw: Dict[str, Any], token: str, delivery_id: int) -> None:
+        tid = threading.get_ident()
+        with self._active_lock:
+            self._job_threads[tid] = self._job_threads.get(tid, 0) + 1
         job = Job(raw, self.connection, token, on_progress=lambda j, p: self.emit("progress", j, p))
         self.emit("active", job)
         handed_to_batcher = False
@@ -92,10 +106,14 @@ class WorkerRuntime:
             try:
                 result = self.processor(job)
             except DelayedError as exc:
-                self._safe_delay(job.id, delayed_error_delay_ms(raw, exc), token)
+                if not job._externally_transitioned:
+                    self._safe_delay(job.id, delayed_error_delay_ms(raw, exc), token)
                 release_slot()
                 return
             except BaseException as exc:  # noqa: BLE001 - fail the job, never the worker
+                if job._externally_transitioned:
+                    release_slot()
+                    return
                 cap = raw.get("stackTraceLimit")
                 cap = cap if isinstance(cap, int) and cap > 0 else MAX_STACK_LINES
                 failure_applied = self._safe_transition(
@@ -103,8 +121,12 @@ class WorkerRuntime:
                 )
                 release_slot()
                 if failure_applied is True:
-                    self._failed += 1
+                    with self._active_lock:
+                        self._failed += 1
                     self.emit("failed", job, exc)
+                return
+            if job._externally_transitioned:
+                release_slot()
                 return
             if self._ack_batcher is not None:
                 try:
@@ -129,11 +151,20 @@ class WorkerRuntime:
             )
             release_slot()
             if acked is True:
-                self._processed += 1
+                with self._active_lock:
+                    self._processed += 1
                 self.emit("completed", job, result)
         finally:
             if not handed_to_batcher:
                 release_slot()
+            with self._active_lock:
+                rem = self._job_threads.get(tid, 1) - 1
+                if rem <= 0:
+                    self._job_threads.pop(tid, None)
+                else:
+                    self._job_threads[tid] = rem
+                self._in_flight_tasks = max(0, self._in_flight_tasks - 1)
+                self._tasks_cond.notify_all()
 
     def _on_ack_settled(
         self, job: Job, result: Any, err: Optional[BaseException], applied: bool, delivery_id: int
@@ -143,7 +174,8 @@ class WorkerRuntime:
         if err is not None:
             self.emit("error", err)
         elif applied:
-            self._processed += 1
+            with self._active_lock:
+                self._processed += 1
             self.emit("completed", job, result)
 
     def _finish_job(self, delivery_id: int) -> None:
@@ -155,92 +187,23 @@ class WorkerRuntime:
                     self._cancelled.pop(job_id, None)
         self._slot_available.set()
 
-    def _heartbeat_loop(self) -> None:
-        while not self._heartbeat_stop.wait(self.heartbeat_interval_s):
-            with self._active_lock:
-                active_items = list(self._active.values())
-            ids = [jid for jid, _ in active_items]
-            tokens = [tok for _, tok in active_items]
-            self._safe_call(
-                {
-                    "cmd": "Heartbeat",
-                    "id": self.worker_id,
-                    "activeJobs": len(active_items),
-                    "processed": self._processed,
-                    "failed": self._failed,
-                }
-            )
-            if ids:
-                self._safe_call({"cmd": "JobHeartbeatB", "ids": ids, "tokens": tokens})
-
-    def _register(self) -> None:
-        """Register the worker; mark the generation ONLY on success."""
-        generation = self.connection.generation
-        try:
-            self.connection.call(
-                {
-                    "cmd": "RegisterWorker",
-                    "name": self.name,
-                    "queues": [self.queue],
-                    "concurrency": self.concurrency,
-                    "workerId": self.worker_id,
-                    "hostname": _socket.gethostname(),
-                    "pid": os.getpid(),
-                    "startedAt": int(time.time() * 1000),
-                }
-            )
-        except Exception as exc:  # noqa: BLE001 - must not end the loop
-            report_wire_failure(self, "RegisterWorker failed (will retry next poll)", exc)
-            return
-        self._registered_generation = generation
-
-    def _safe_call(self, command: Dict[str, Any]) -> bool:
-        """Fire a command, swallowing wire failures into an 'error' event."""
-        try:
-            self.connection.call(command)
-            return True
-        except Exception as exc:  # noqa: BLE001 - never kill the heartbeat/loop thread
-            report_wire_failure(self, f"swallowed {command.get('cmd')} failure", exc)
-            return False
-
     def _safe_transition(self, command: Dict[str, Any]) -> Optional[bool]:
-        """Send ACK/FAIL with bounded transient retry."""
         try:
-            response = call_with_transient_retry(self.connection, command)
+            response = call_with_transient_retry(
+                self.connection, command, stop_event=self._force_stop
+            )
             return transition_was_applied(response)
-        except Exception as exc:  # noqa: BLE001 - the job slot must still be released
+        except Exception as exc:  # noqa: BLE001
             report_wire_failure(self, f"swallowed {command.get('cmd')} failure", exc)
             return None
 
     def _safe_delay(self, job_id: str, delay_ms: int, token: str) -> None:
-        """Move job back to delayed after DelayedError (suppresses already-delayed)."""
         try:
             call_with_transient_retry(
                 self.connection,
                 _compact({"cmd": "MoveToDelayed", "id": job_id, "delay": delay_ms, "token": token}),
+                stop_event=self._force_stop,
             )
         except Exception as exc:  # noqa: BLE001
             if not is_already_delayed_error(exc):
                 report_wire_failure(self, "swallowed MoveToDelayed failure", exc)
-
-    def _shutdown(self) -> None:
-        if self._executor is not None:
-            self._executor.shutdown(wait=True)
-            self._executor = None
-        if self._ack_batcher is not None:
-            self._ack_batcher.close()
-        self._heartbeat_stop.set()
-        hb = self._heartbeat_thread
-        self._heartbeat_thread = None
-        if hb is not None and hb is not threading.current_thread():
-            hb.join(timeout=5.0)
-        self._safe_call({"cmd": "UnregisterWorker", "workerId": self.worker_id})
-        self.connection.close()
-        already_closed = self._closed
-        self._running = False
-        self._closed = True
-        try:
-            if not already_closed:
-                self.emit("closed")
-        finally:
-            self._done.set()

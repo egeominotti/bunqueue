@@ -54,7 +54,7 @@ async function processUntil(req: Req): Promise<void> {
         failedOnce.add(job.id);
         throw new Error('conformance transient');
       }
-      return req.result ?? 'ok';
+      return 'result' in req ? req.result : 'ok';
     },
     {
       connection,
@@ -74,8 +74,8 @@ async function processUntil(req: Req): Promise<void> {
   };
 
   try {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
+    const deadline = performance.now() + timeoutMs;
+    while (performance.now() < deadline) {
       if (await reached()) return;
       await new Promise((r) => setTimeout(r, 100));
     }
@@ -88,6 +88,11 @@ async function processUntil(req: Req): Promise<void> {
 async function handle(req: Req): Promise<Record<string, unknown>> {
   switch (req.op) {
     case 'connect':
+      await Promise.all([...queues.values()].map((queue) => queue.disconnect()));
+      queues.clear();
+      schedulerQueues.clear();
+      admin?.close();
+      admin = undefined;
       connection = {
         host: String(req.host),
         port: Number(req.port),

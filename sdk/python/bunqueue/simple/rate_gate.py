@@ -8,12 +8,15 @@ observable semantics as the official client's worker limiter.
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from typing import Any, Dict, List
 
 from ..durations import MAX_WAIT_S
 from .validation import option
+
+MAX_TRACKED_GROUPS = 10_000
 
 
 class RateGate:
@@ -23,6 +26,7 @@ class RateGate:
         # (no limit). Bunqueue rejects an infinite one and a max below 1.
         self._duration = float(option(options, "duration", None, 1000))
         self._group_key = options.get("group_key") or options.get("groupKey")
+        self._max_groups = MAX_TRACKED_GROUPS
         self._windows: Dict[str, List[float]] = {}
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -41,6 +45,8 @@ class RateGate:
         """Block until the group's window has room, then record the start."""
         if self._stop.is_set():
             raise RuntimeError("RateGate destroyed")
+        if not math.isfinite(self._duration) or self._duration <= 0:
+            return
         while True:
             if self._stop.is_set():
                 raise RuntimeError("RateGate destroyed")
@@ -52,13 +58,20 @@ class RateGate:
                 window = [t for t in self._windows.get(group, []) if now - t < self._duration]
                 if len(window) < self._max:
                     window.append(now)
-                    self._windows[group] = window
+                    self._record_group_locked(group, window)
                     return
-                self._windows[group] = window
+                self._record_group_locked(group, window)
                 oldest = window[0]
             wait_s = min(max((oldest + self._duration - now) / 1000.0, 0.01), MAX_WAIT_S)
             if self._stop.wait(wait_s):
                 raise RuntimeError("RateGate destroyed")
+
+    def _record_group_locked(self, group: str, window: List[float]) -> None:
+        if group in self._windows:
+            del self._windows[group]
+        elif len(self._windows) >= self._max_groups:
+            del self._windows[next(iter(self._windows))]
+        self._windows[group] = window
 
     def destroy(self) -> None:
         """Unblock any waiting acquire() calls and clear recorded windows."""
@@ -68,6 +81,9 @@ class RateGate:
 
     def _prune_locked(self, now: float) -> None:
         """Evict fully-expired groups (high-cardinality group_key safety)."""
+        if not math.isfinite(self._duration) or self._duration <= 0:
+            self._windows.clear()
+            return
         stale = [
             group
             for group, window in self._windows.items()

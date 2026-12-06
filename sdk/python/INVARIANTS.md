@@ -6,34 +6,46 @@ must preserve the wire contract and lifecycle semantics.
 
 ## Transport, framing, and authentication
 
-- A frame is one unsigned 32-bit big-endian length followed by one standard
-  MessagePack map. Oversized or unserializable commands fail before a pending
-  future is retained or bytes are written. Incoming MessagePack `ext 0`
-  (`msgpackr` `undefined`) decodes as `None`.
+- A frame is one non-zero unsigned 32-bit big-endian length followed by one
+  standard MessagePack map. Oversized or unserializable commands fail before a
+  pending future is retained or bytes are written. Zero-length frames, `0xc0`
+  nil, non-map frames, malformed/truncated/trailing MessagePack, non-event maps
+  missing `reqId`, and frames violating iterative depth (`128`), container
+  (`65,536`), or element (`500,000`) pre-validation bounds tear down the stream
+  immediately. Only valid `{"type": "event", ...}` push envelopes are skipped.
+  Incoming MessagePack `ext 0` (`msgpackr` `undefined`) decodes as `None`.
 - The reader thread accepts fragmented and coalesced frames and settles the
   future for the matching string `reqId` exactly once.
 - Pending futures and timers are removed on success, command error, timeout,
-  disconnect, and close. Teardown is scoped by `(expected_sock, expected_gen)`
-  under `_conn_lock` so a stale reader, failed write, or timeout from an older
-  socket generation cannot tear down or fail pending requests on a newer
-  connection. Writes are bounded by `SO_SNDTIMEO` without altering `recv()`.
+  `BaseException`, disconnect, and close. Teardown is scoped by
+  `(expected_sock, expected_gen)` under `_conn_lock` so a stale reader, failed
+  write, or timeout from an older socket generation cannot tear down or fail
+  pending requests on a newer connection. Writes are bounded by portable
+  `SO_SNDTIMEO` (`"ll"` with `"qq"` fallback) without altering `recv()`; a
+  0-byte `_write_lock` timeout raises `CommandTimeoutError` without tearing
+  down a healthy socket.
 - Closing or tearing down a connection ends the TCP connection at once, so the
-  broker sees the disconnect and releases the jobs it leased. Teardown shuts
-  the socket down (`SHUT_RDWR`): on Linux, `close()` alone neither wakes the
-  reader thread parked in `recv()` nor sends FIN. Only the reader thread closes
-  its socket, after its loop ends, so the descriptor number is never freed
-  while OpenSSL may still write a TLS alert through it. A socket whose reader
-  thread fails to start is closed by `connect()`.
+  broker sees the disconnect and releases the jobs it leased. For `SSLSocket`,
+  teardown calls base `socket.socket.shutdown(sock, SHUT_RDWR)` (never
+  `SSLSocket.shutdown()`, which clears `_sslobj` and risks plaintext leaks) and
+  serializes non-blocking `SSL_read`/`SSL_write`/`close` through a per-socket
+  leaf lock. Only the reader thread closes its socket, after its loop ends;
+  `close()` interrupts in-progress TCP connect, TLS wrap, and `Auth` and joins
+  the reader thread outside `_conn_lock`.
 - Calls from multiple producer/worker threads remain safe: connection-state,
   writes, and the pending map use their dedicated locks without reversing lock
-  order.
+  order (`_conn_lock -> _write_lock -> tls_state.lock`, never `_write_lock ->
+  _conn_lock`), and `on_telemetry` callbacks always run outside both
+  `_conn_lock` and `_write_lock`.
 - `Auth` is the first application command when a token is configured; the socket
-  is not published to `_sock`/`_connected` until `Auth` succeeds, so concurrent
-  callers cannot write ahead of authentication. Authentication failures remain
-  typed; tokens and payloads never enter telemetry. `Hello` negotiates
-  `PROTOCOL_VERSION`.
-- TLS verifies peers by default. Custom CA and explicit verification opt-out
-  preserve identical framing and response handling.
+  is not published to `_sock`/`_connected` and reconnect backoff is not reset
+  until `Auth` succeeds, so failed/timed-out `Auth` enters jittered backoff and
+  concurrent callers cannot write ahead of authentication. Authentication
+  failures remain typed; tokens and payloads never enter telemetry. `Hello`
+  negotiates `PROTOCOL_VERSION`.
+- TLS enforces `TLSv1.2+` and verifies peers by default, rejecting unknown TLS
+  dict keys and invalid types. Custom CA, `ssl.SSLContext`, and explicit
+  verification opt-out preserve identical framing and response handling.
 - `connect_timeout` and `command_timeout` are validated at construction
   (seconds > 0; a bool counts as 0 or 1 s, as in 0.2.0). `connect_timeout=None`
   is the 0.2.0 blocking connect, and `command_timeout=None` or `math.inf`
@@ -156,10 +168,22 @@ must preserve the wire contract and lifecycle semantics.
   delayed via `MoveToDelayed` without counting a failure; ordinary exceptions
   retain retry semantics. Transient `ACK`/`ACKB`/`FAIL`/`MoveToDelayed` errors
   retry with bounded exponential backoff while permanent rejections fail fast.
-- Graceful close stops polling, maintains necessary heartbeats, flushes and
-  waits for all in-flight ACK batches, joins the heartbeat thread, and joins
-  worker threads (including blocking `run()` via `_done`) without abandoning
-  active jobs.
+- Graceful close stops polling, maintains necessary heartbeats (chunked to
+  `<= 10,000` items per `JobHeartbeatB`, with automatic re-registration on
+  `"Worker not found"`), flushes and waits for all in-flight ACK batches
+  (sliced to `<= 10,000` per `ACKB`, with per-item `ACK` fallback when a
+  multi-item batch hits `SerializationError` or a non-auth `CommandError`),
+  joins the heartbeat thread, unregisters only when connected and registered,
+  and joins worker threads (including blocking `run()` via `_done`) without
+  abandoning active jobs. Re-entrant `Worker.close()` / `Bunqueue.close()` from
+  a processor, batch thread, event listener, `AckBatcher` callback, or heartbeat
+  thread signals close without deadlocking. `close(force=True)` immediately
+  interrupts owned sockets, cancels `AckBatcher`, skips `UnregisterWorker` and
+  executor drain waits, and marks `is_closed() == True` promptly. Manual
+  processor transitions (`move_to_waiting_children` when moved,
+  `move_to_delayed`, `change_delay`, `retry`, `discard`) suppress auto-`ACK`,
+  duplicate `MoveToDelayed`, and `FAIL`. `PULLB` payloads
+  are strictly validated before creating active entries or submitting jobs.
 
 ## FlowProducer atomic graph
 

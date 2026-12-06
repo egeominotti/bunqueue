@@ -16,6 +16,10 @@ export interface BunqueueConnection {
   socketPath?: string;
   token?: string;
   tls?: TlsOption;
+  connectTimeoutMs?: number;
+  commandTimeoutMs?: number;
+  maxInFlight?: number;
+  maxWriteQueueBytes?: number;
 }
 
 /** Middleware function: receives job and next(), returns result. */

@@ -39,6 +39,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Harden MessagePack framing against OOM and stack-overflow DoS: read incoming
+  frames incrementally starting at 64 KiB instead of upfront `make([]byte, length)`,
+  pre-validate every incoming MessagePack frame iteratively before
+  `msgpack.Unmarshal` (checking 32-bit container/string/binary/ext lengths,
+  nesting depth `<= 128`, reserved `0xc1`, and trailing bytes), and enforce the
+  same 128-level nesting limit on outgoing `jsSafe` encoding.
+- Fix synchronous `reqId` correlation in `roundTripLocked`: return pre-parse
+  `ok: false` server errors with absent or ext-0 `nil` `reqId` immediately
+  instead of hanging until timeout, tear down the connection on mismatched
+  `reqId`, and reject `ok: true` responses missing `reqId` as desynced.
+- Format `Queue.GetJobLogs` map entries (`{timestamp, level, message}`) as
+  `"[level] message"` (preserving plain strings) to match the TypeScript and
+  Rust SDKs.
+- Re-register workers after broker restarts even when `HeartbeatIntervalS == 0`
+  by capturing pull generation before/after `PULLB`, disconnecting stale
+  `heartbeatConnection`, and re-registering without dropping the pulled batch;
+  immediately re-register when `Heartbeat` returns `"Worker not found"`.
+- Make `Connection.IsConnected()` and `Connection.Generation()` lock-free atomic
+  loads updated strictly post-`Auth`, serialize `safeRegister()` with `registerMu`
+  and exact in-lock connection generation tracking to eliminate fencing TOCTOU
+  races, short-circuit `sendHeartbeat()` on registration connection errors, and
+  interrupt hung startup/poll or post-drain `heartbeatConnection` calls promptly
+  on `Worker.Stop()`/`Close()`.
+- Track external lease-bound job transitions (`MoveToDelayed`,
+  `MoveToWaitingChildren` when moved, `MoveToWait`, `ChangeDelay`, `Discard`) on
+  `Job` so `Worker.runJob` stops heartbeating transitioned leases and skips
+  auto-`ACK`/`FAIL`.
+- Add duplicate-run protection (`ErrWorkerAlreadyRunning`) to `Worker.Run() error`,
+  emit `"closed"` outside `closeOnce.Do` to prevent re-entrant `Close()`
+  deadlocks, and chunk `JobHeartbeatB` at `<= 10_000` items per command.
+- Pre-validate `PULLB` `jobs` and `tokens` before dispatching any processor
+  goroutine; enforce JS safe-integer bounds on `int` and handle `float32` in
+  `normalizeGroupIDOption`; clone `*TLSOptions` on `NewConnection`; bound
+  `authenticateLocked` by remaining `ConnectTimeout`; suppress false `"timeout"`
+  telemetry on graceful `Connection.interrupt()`; key `jsSafe` slice visits by
+  `{kind, typ, ptr, len}` so non-empty prefix sub-slices are not falsely flagged
+  cyclic; route `FlowProducer.GetFlow` through `callFlow` and reject malformed
+  `"job"` payloads; use zero-copy `net.Buffers` framing; implement
+  `panicError.Unwrap()`; add bounded jitter to reconnect and terminal-retry
+  backoffs; cap default `WorkerID` at `<= 256` UTF-8 bytes; and clean up the Go
+  conformance driver (`defer resetQueues()` + `scanner.Err()`).
 - Run `RegisterWorker`, `Heartbeat`, and `UnregisterWorker` on the same
   `heartbeatConnection` so PostgreSQL `clientId` fencing succeeds and never
   blocks behind `PULLB`; always run `JobHeartbeatB` independently even if

@@ -6,17 +6,40 @@ import math
 import socket
 import ssl
 import struct
-import sys
 import time
 from typing import Any, Dict, Optional
 
 import msgpack
 
-from .errors import SerializationError
+from .errors import ConnectionClosedError, SerializationError
+from .msgpack_validate import validate_msgpack_frame
+from .socket_io import (
+    _WRITE_CHUNK_BYTES,
+    TlsSocketState,
+    WriteTimeoutError,
+    _set_send_timeout,
+    dial_tcp,
+    recv_chunk,
+    send_all_tls,
+)
 from .wire import MAX_FRAME_SIZE, _compact, _js_safe
 
+__all__ = [
+    "TlsSocketState",
+    "WriteTimeoutError",
+    "_set_send_timeout",
+    "close_socket",
+    "decode_frame",
+    "dial_tcp",
+    "enable_keepalive",
+    "encode_command",
+    "read_frames",
+    "recv_chunk",
+    "send_all_bounded",
+    "shutdown_socket",
+]
+
 _PRESERVE_NONE_KEYS = ("data", "result")
-_WRITE_CHUNK_BYTES = 65536
 
 
 def _ext_hook(code: int, data: bytes) -> Any:
@@ -24,9 +47,16 @@ def _ext_hook(code: int, data: bytes) -> Any:
     return None if code == 0 else msgpack.ExtType(code, data)
 
 
-def decode_frame(frame: bytes) -> Any:
-    """Unpack one MessagePack response frame with ext-0 tolerance."""
-    return msgpack.unpackb(frame, raw=False, ext_hook=_ext_hook)
+def decode_frame(frame: bytes) -> Dict[str, Any]:
+    """Validate and unpack one MessagePack map frame with ext-0 tolerance."""
+    try:
+        validate_msgpack_frame(frame, require_map=True)
+        message = msgpack.unpackb(frame, raw=False, strict_map_key=False, ext_hook=_ext_hook)
+    except Exception as exc:  # noqa: BLE001 - desynced stream must tear down
+        raise ConnectionClosedError(f"malformed msgpack frame: {exc}") from exc
+    if not isinstance(message, dict):
+        raise ConnectionClosedError("protocol error: expected map frame")
+    return message
 
 
 def encode_command(command: Dict[str, Any], req_id: str) -> bytes:
@@ -48,31 +78,22 @@ def encode_command(command: Dict[str, Any], req_id: str) -> bytes:
     return struct.pack(">I", len(payload)) + payload
 
 
-def _set_send_timeout(sock: socket.socket, seconds: Optional[float]) -> None:
-    """Apply SO_SNDTIMEO without altering recv() timeout."""
-    if not hasattr(socket, "SO_SNDTIMEO"):
-        return
-    if seconds is None or math.isinf(seconds):
-        raw = struct.pack("I", 0) if sys.platform == "win32" else struct.pack("ll", 0, 0)
-    else:
-        clamped = max(0.001, min(seconds, 3600.0))
-        if sys.platform == "win32":
-            raw = struct.pack("I", max(1, int(clamped * 1000)))
-        else:
-            sec = int(clamped)
-            usec = int((clamped - sec) * 1_000_000) or (1000 if sec == 0 else 0)
-            raw = struct.pack("ll", sec, usec)
-    try:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, raw)
-    except OSError:
-        pass
-
-
-def send_all_bounded(sock: Any, frame: bytes, timeout: Optional[float]) -> None:
+def send_all_bounded(
+    sock: Any,
+    frame: bytes,
+    timeout: Optional[float],
+    tls_state: Optional[TlsSocketState] = None,
+    wrote_flag: Optional[list] = None,
+) -> None:
     """Write ``frame`` within ``timeout`` seconds without mutating recv timeout."""
+    if tls_state is not None:
+        send_all_tls(sock, frame, timeout, tls_state, wrote_flag)
+        return
     if not isinstance(sock, socket.socket) or timeout is None or math.isinf(timeout):
         if isinstance(sock, socket.socket):
             _set_send_timeout(sock, None)
+        if wrote_flag is not None:
+            wrote_flag[0] = True
         sock.sendall(frame)
         return
     deadline = time.monotonic() + timeout
@@ -83,17 +104,21 @@ def send_all_bounded(sock: Any, frame: bytes, timeout: Optional[float]) -> None:
         while sent < total:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise TimeoutError("socket write timed out")
+                raise WriteTimeoutError("socket write timed out", wrote_any=sent > 0)
             _set_send_timeout(sock, remaining)
             try:
                 n = sock.send(view[sent : sent + _WRITE_CHUNK_BYTES])
             except (BlockingIOError, TimeoutError, ssl.SSLWantWriteError):
                 if time.monotonic() >= deadline:
-                    raise TimeoutError("socket write timed out") from None
+                    raise WriteTimeoutError(
+                        "socket write timed out", wrote_any=sent > 0
+                    ) from None
                 continue
             if n <= 0:
                 raise OSError("socket connection broken")
             sent += n
+            if wrote_flag is not None:
+                wrote_flag[0] = True
     finally:
         _set_send_timeout(sock, None)
 
@@ -118,30 +143,57 @@ def enable_keepalive(raw: socket.socket) -> None:
                 pass
 
 
-def shutdown_socket(sock: socket.socket) -> None:
-    """Send FIN and wake the reader thread parked in ``recv()`` on ``sock``.
-
-    On Linux, ``close()`` on a socket that another thread is reading neither
-    wakes that thread nor sends FIN, so the broker keeps the connection until
-    the process exits and the jobs it leased until their locks expire.
-    ``shutdown()`` does both.
-    It raises ``OSError`` when the socket is already disconnected, e.g. when
-    the reader itself tears down after the peer closed.
-    """
+def shutdown_socket(
+    sock: Optional[socket.socket], tls_state: Optional[TlsSocketState] = None
+) -> None:
+    """Send TCP FIN without unwrapping SSLSocket._sslobj (prevents plaintext leak)."""
+    if tls_state is not None:
+        tls_state.closed.set()
+    if sock is None:
+        return
     try:
-        sock.shutdown(socket.SHUT_RDWR)
-    except OSError:
+        if isinstance(sock, ssl.SSLSocket):
+            socket.socket.shutdown(sock, socket.SHUT_RDWR)
+        else:
+            sock.shutdown(socket.SHUT_RDWR)
+    except (OSError, ValueError):
         pass
 
 
-def close_socket(sock: socket.socket) -> None:
-    """Close ``sock`` from its reader thread, once the read loop has ended.
+def read_frames(
+    sock: socket.socket,
+    tls_state: Optional[TlsSocketState],
+    on_frame: Any,
+) -> None:
+    """Read length-prefixed frames from ``sock`` until EOF or protocol error."""
+    buffer = bytearray()
+    while True:
+        chunk = recv_chunk(sock, tls_state)
+        if not chunk:
+            return
+        buffer.extend(chunk)
+        while len(buffer) >= 4:
+            (length,) = struct.unpack_from(">I", buffer)
+            if length == 0 or length > MAX_FRAME_SIZE:
+                raise ConnectionClosedError("invalid frame size")
+            if len(buffer) < 4 + length:
+                break
+            frame = bytes(buffer[4 : 4 + length])
+            del buffer[: 4 + length]
+            on_frame(frame)
 
-    Closing it earlier frees the descriptor number while the reader can still
-    use it: handling the EOF, OpenSSL writes a TLS alert through the raw
-    descriptor, which by then may belong to another socket or file.
-    """
+
+def close_socket(sock: socket.socket, tls_state: Optional[TlsSocketState] = None) -> None:
+    """Close ``sock`` from its reader thread, serialized with TLS writes if TLS."""
+    if tls_state is not None:
+        tls_state.closed.set()
+        with tls_state.lock:
+            try:
+                sock.close()
+            except (OSError, ValueError):
+                pass
+        return
     try:
         sock.close()
-    except OSError:
+    except (OSError, ValueError):
         pass

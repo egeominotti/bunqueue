@@ -14,6 +14,8 @@ import type { WorkerGroupOptions, WorkerOptions } from './worker-types.js';
 
 /** Connections per pool: the TCP connections one address can hold to one broker. */
 export const MAX_POOL_SIZE = 65_535;
+/** Maximum batch items accepted by broker batch commands (ACKB, JobHeartbeatB). */
+export const MAX_BATCH_COMMAND_ITEMS = 10_000;
 const DEFAULT_MAX_WRITE_QUEUE_BYTES = MAX_FRAME_SIZE + 4;
 
 type ConnectionTimingOptions = Pick<
@@ -101,6 +103,13 @@ function validateTlsOption(owner: string, tls: unknown): TlsOption {
   }
   if (cfg.rejectUnauthorized !== undefined && typeof cfg.rejectUnauthorized !== 'boolean') {
     throw new TypeError(`${owner}: tls.rejectUnauthorized must be a boolean`);
+  }
+  if (
+    cfg.minVersion !== undefined &&
+    cfg.minVersion !== 'TLSv1.2' &&
+    cfg.minVersion !== 'TLSv1.3'
+  ) {
+    throw new TypeError(`${owner}: tls.minVersion must be 'TLSv1.2' or 'TLSv1.3'`);
   }
   return tls as TlsConfig;
 }
@@ -227,7 +236,7 @@ function resolveAckBatchMaxSize(value: unknown): number {
       `Worker: ackBatch.maxSize must be a number, 0 or below to flush immediately (got ${describeValue(value)})`
     );
   }
-  return size;
+  return Math.min(size, MAX_BATCH_COMMAND_ITEMS);
 }
 
 function resolveConcurrency(value: unknown): number {

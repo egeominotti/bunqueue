@@ -27,14 +27,24 @@ pub struct FlowNode {
     pub children: Vec<FlowNode>,
 }
 
+#[derive(Clone)]
 pub struct FlowProducer {
     connection: Connection,
+    owns_connection: bool,
 }
 
 impl FlowProducer {
     pub fn new(options: ConnectionOptions) -> Self {
         Self {
             connection: Connection::new(options),
+            owns_connection: true,
+        }
+    }
+
+    pub fn with_connection(connection: Connection) -> Self {
+        Self {
+            connection,
+            owns_connection: false,
         }
     }
 
@@ -53,6 +63,8 @@ impl FlowProducer {
     }
 
     pub fn close(&self) {
-        self.connection.close();
+        if self.owns_connection {
+            self.connection.close();
+        }
     }
 }

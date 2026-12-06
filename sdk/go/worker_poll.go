@@ -1,6 +1,15 @@
 package bunqueue
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
+
+type pulledJob struct {
+	raw   map[string]any
+	id    string
+	token string
+}
 
 func (w *Worker) pollOnce() error {
 	if w.isStopped() {
@@ -8,12 +17,24 @@ func (w *Worker) pollOnce() error {
 	}
 	// Registration, Heartbeat and UnregisterWorker share w.heartbeatConnection
 	// so PostgreSQL clientId fencing always matches and never blocks behind PULLB.
-	pullGen := w.Connection.Generation()
-	if !w.heartbeatConnection.IsConnected() ||
-		w.heartbeatConnection.Generation() != w.registeredGenerationSnapshot() ||
-		(pullGen >= 0 && pullGen != w.lastPullGenerationSnapshot()) {
-		if err := w.safeRegister(); err != nil {
+	prevPullGen := w.Connection.Generation()
+	lastPullGen := w.lastPullGenerationSnapshot()
+	pullGenChanged := lastPullGen >= 0 && prevPullGen >= 0 && prevPullGen != lastPullGen
+	if pullGenChanged ||
+		!w.heartbeatConnection.IsConnected() ||
+		w.heartbeatConnection.Generation() != w.registeredGenerationSnapshot() {
+		if pullGenChanged {
+			w.invalidateRegistration()
+			w.heartbeatConnection.Close()
+		}
+		if err := w.safeRegister(w.stopCh); err != nil {
 			return err
+		}
+		if pullGenChanged {
+			w.setLastPullGeneration(prevPullGen)
+		}
+		if w.isStopped() {
+			return nil
 		}
 	}
 	free := w.freeSlots()
@@ -39,10 +60,32 @@ func (w *Worker) pollOnce() error {
 	if err != nil {
 		return err
 	}
-	w.setLastPullGeneration(w.Connection.Generation())
-	jobs := asSlice(response["jobs"])
-	tokens := asSlice(response["tokens"])
-	if len(jobs) == 0 {
+	afterPullGen := w.Connection.Generation()
+	if afterPullGen >= 0 {
+		reconnected := (prevPullGen >= 0 && afterPullGen != prevPullGen) ||
+			(lastPullGen >= 0 && afterPullGen != lastPullGen)
+		if reconnected {
+			// Disconnect stale heartbeat socket and re-register on the restarted broker
+			// without dropping the batch already leased by this PULLB.
+			w.invalidateRegistration()
+			w.heartbeatConnection.Close()
+			if regErr := w.safeRegister(w.stopCh); regErr != nil {
+				if !w.isStopped() {
+					w.emit("error", regErr)
+				}
+			} else {
+				w.setLastPullGeneration(afterPullGen)
+			}
+		} else if lastPullGen < 0 {
+			w.setLastPullGeneration(afterPullGen)
+		}
+	}
+
+	batch, err := parsePullBatch(response)
+	if err != nil {
+		return err
+	}
+	if len(batch) == 0 {
 		w.mu.Lock()
 		drained := w.wasBusy && len(w.active) == 0
 		if drained {
@@ -58,23 +101,55 @@ func (w *Worker) pollOnce() error {
 	w.mu.Lock()
 	w.wasBusy = true
 	w.mu.Unlock()
-	for i, rawAny := range jobs {
-		raw := asMap(rawAny)
-		token := ""
-		if i < len(tokens) {
-			token = asString(tokens[i])
-		}
-		jobID := toIDString(raw["id"])
+	for _, item := range batch {
 		w.mu.Lock()
 		w.nextDelivery++
 		deliveryID := w.nextDelivery
-		w.active[deliveryID] = activeDelivery{jobID: jobID, token: token}
+		w.active[deliveryID] = activeDelivery{jobID: item.id, token: item.token}
+		w.notifyActiveChanged()
 		w.mu.Unlock()
 		w.slots <- struct{}{} // bounded pool: blocks when concurrency is saturated
 		w.inFlight.Add(1)
-		go w.runJob(deliveryID, raw, token)
+		go w.runJob(deliveryID, item.raw, item.token)
 	}
 	return nil
+}
+
+func parsePullBatch(response map[string]any) ([]pulledJob, error) {
+	rawJobs, ok := response["jobs"].([]any)
+	if !ok {
+		return nil, fmt.Errorf("invalid PULLB response: jobs must be an array")
+	}
+	if len(rawJobs) == 0 {
+		if rawTokens, present := response["tokens"]; present && rawTokens != nil {
+			tokens, ok := rawTokens.([]any)
+			if !ok || len(tokens) != 0 {
+				return nil, fmt.Errorf("invalid PULLB response: tokens length mismatch")
+			}
+		}
+		return nil, nil
+	}
+	rawTokens, ok := response["tokens"].([]any)
+	if !ok || len(rawTokens) != len(rawJobs) {
+		return nil, fmt.Errorf("invalid PULLB response: tokens must match jobs length")
+	}
+	batch := make([]pulledJob, len(rawJobs))
+	for i, rawAny := range rawJobs {
+		raw, ok := rawAny.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("invalid PULLB response: job at index %d is not a map", i)
+		}
+		id, ok := raw["id"].(string)
+		if !ok || id == "" {
+			return nil, fmt.Errorf("invalid PULLB response: job at index %d missing non-empty string id", i)
+		}
+		token, ok := rawTokens[i].(string)
+		if !ok || token == "" {
+			return nil, fmt.Errorf("invalid PULLB response: token at index %d must be a non-empty string", i)
+		}
+		batch[i] = pulledJob{raw: raw, id: id, token: token}
+	}
+	return batch, nil
 }
 
 func (w *Worker) freeSlots() int {

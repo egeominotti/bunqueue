@@ -2,6 +2,49 @@
 
 ## Unreleased
 
+- Select the rustls `CryptoProvider` explicitly via
+  `ClientConfig::builder_with_provider` (honoring any installed process default
+  and falling back to `aws_lc_rs::default_provider()`), preventing runtime
+  panics when downstream crates unify `rustls/ring`; bump minimum `rustls` to
+  `0.23.46` and exclude internal harness files in `Cargo.toml`.
+- Separate graceful `Worker::stop()` from drain-aware `Worker::close()`:
+  `stop()` interrupts an idle long-poll `PULLB` immediately while preserving
+  `pull_connection` whenever active jobs are running (protecting
+  `renewalCount == 0` leases), `close()` drains active jobs within a bounded
+  window and runs bounded non-blocking `UnregisterWorker` so it never stalls
+  behind a hung `Heartbeat`, and `Worker::run()` never swallows settlement
+  errors as `Ok(())` during shutdown.
+- Replace per-job heartbeat threads and TCP+TLS+Auth connections with batched
+  `JobHeartbeatB` (chunked `<= 10_000`) over one shared
+  `job_heartbeat_connection`, eliminating per-job connection storms and
+  spurious `TelemetryEvent::Closed` events; replace all panicking
+  `std::thread::spawn` calls in worker paths with `thread::Builder::new().spawn`
+  (sending `FAIL` for unspawned leased jobs if thread creation fails).
+- Wrap `TcpStream` in `DeadlineTcpStream` for both plain TCP and rustls
+  handshakes/frames so every underlying read/write refreshes its timeout
+  against one shared deadline (closing slow-drip TLS bypasses and stale
+  cross-direction timeouts), and install `close_handle` right after TCP connect
+  before the TLS handshake so `Connection::close()` aborts hung handshakes
+  immediately.
+- Make `Connection::close()` re-entrancy-safe via atomic `closing.swap(true)`
+  so `TelemetryEvent::Closed` is emitted at most once without stack overflow.
+- Keep already-leased `PULLB` batches when post-reconnect `force_reregister()`
+  fails (emitting telemetry and marking registration for retry instead of
+  dropping jobs), guard `Worker::run()` against concurrent execution on cloned
+  workers, and serialize `ensure_registered()` / `force_reregister()` with a
+  dedicated `register_lock`.
+- Add `Job::token()` and lease-bound active-job control methods
+  (`move_to_delayed`, `move_to_wait`, `move_to_waiting_children`,
+  `change_delay`, `discard`) plus matching `Queue` control helpers, removing
+  externally transitioned jobs from active heartbeats and suppressing
+  auto-`ACK`/`FAIL`.
+- Clamp `Duration` overflow in `WorkerSync` waits (preventing `Duration::MAX`
+  busy spins), add bounded jitter and interruptible condvar waits to worker and
+  settlement retries, write each framed request in a single combined buffer
+  bounded to `MAX_FRAME_SIZE` during serialization, strip caller-supplied
+  `reqId` keys, reject trailing MessagePack bytes, validate `PUSH`/`PUSHB` job
+  IDs, accept float64-encoded integers in numeric responses, derive `Debug` on
+  `WorkerOptions`, and add `Clone` + `FlowProducer::with_connection()`.
 - Parse broker log entry maps (`{ timestamp, level, message }`) and string
   entries in `Queue::get_job_logs`, formatting `[level] message`, and add
   `Queue::get_job_logs_range(id, start, end)`.

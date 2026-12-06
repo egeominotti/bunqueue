@@ -29,11 +29,11 @@ export abstract class ConnectionBase extends EventEmitter {
   readonly host: string;
   readonly port: number;
   readonly socketPath: string | undefined;
-  readonly tls: TlsOption;
   readonly connectTimeoutMs: number;
   readonly commandTimeoutMs: number;
   readonly maxWriteQueueBytes: number;
   readonly #token: string | undefined;
+  readonly #tls: TlsOption;
 
   protected socket: Socket | null = null;
   protected connected = false;
@@ -57,7 +57,7 @@ export abstract class ConnectionBase extends EventEmitter {
     this.port = r.port;
     this.socketPath = r.socketPath;
     this.#token = r.token;
-    this.tls = r.tls;
+    this.#tls = r.tls;
     this.connectTimeoutMs = r.connectTimeoutMs;
     this.commandTimeoutMs = r.commandTimeoutMs;
     this.maxWriteQueueBytes = r.maxWriteQueueBytes;
@@ -72,6 +72,9 @@ export abstract class ConnectionBase extends EventEmitter {
   }
   get hasToken(): boolean {
     return Boolean(this.#token);
+  }
+  get useTls(): boolean {
+    return Boolean(this.#tls);
   }
   get inFlightCount(): number {
     return this.pending.size;
@@ -132,7 +135,8 @@ export abstract class ConnectionBase extends EventEmitter {
     const abort = new AbortController();
     this.connectAbort = abort;
     let socket: Socket;
-    const { host, port, tls, connectTimeoutMs, socketPath } = this;
+    const { host, port, connectTimeoutMs, socketPath } = this;
+    const tls = this.#tls;
     const attachLive = (sock: Socket) => {
       if (this.closed || abort.signal.aborted || sock.destroyed) return destroySocket(sock);
       configureSocket(sock);

@@ -85,17 +85,35 @@ def _js_safe(
     return value
 
 
+_TLS_DICT_KEYS = frozenset({"ca_file", "verify"})
+
+
 def _build_ssl_context(tls: TlsOption, host: str) -> Optional[ssl.SSLContext]:
+    del host
     if tls is None or tls is False:
         return None
     if isinstance(tls, ssl.SSLContext):
         return tls
-    ctx = ssl.create_default_context()
+    if tls is True:
+        ctx = ssl.create_default_context()
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        return ctx
     if isinstance(tls, dict):
+        unknown = sorted(set(tls) - _TLS_DICT_KEYS)
+        if unknown:
+            raise ValueError(f"unknown tls option(s): {', '.join(unknown)}")
         ca_file = tls.get("ca_file")
-        if ca_file:
-            ctx = ssl.create_default_context(cafile=ca_file)
-        if tls.get("verify") is False:
+        if ca_file is not None and not isinstance(ca_file, str):
+            raise TypeError("tls.ca_file must be a string")
+        verify = tls.get("verify", True)
+        if not isinstance(verify, bool):
+            raise TypeError("tls.verify must be a bool")
+        ctx = ssl.create_default_context(cafile=ca_file) if ca_file else ssl.create_default_context()
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        if verify is False:
             ctx.check_hostname = False
             ctx.verify_mode = ssl.CERT_NONE
-    return ctx
+        return ctx
+    raise TypeError(
+        f"tls must be a bool, dict, ssl.SSLContext, or None (got {type(tls).__name__})"
+    )

@@ -49,6 +49,7 @@ class Job:
         self.token = token
         self._conn = connection
         self._on_progress = on_progress
+        self._externally_transitioned = False
 
     # ------------------------------------------------------------ properties
 
@@ -195,6 +196,7 @@ class Job:
 
     def discard(self) -> None:
         self._call({"cmd": "Discard", "id": self.id, "token": self.token})
+        self._externally_transitioned = True
 
     def promote(self) -> None:
         self._call({"cmd": "Promote", "id": self.id})
@@ -202,6 +204,7 @@ class Job:
     def retry(self) -> None:
         """Move the job to waiting, forwarding a Worker lease when present."""
         self._call({"cmd": "MoveToWait", "id": self.id, "token": self.token})
+        self._externally_transitioned = True
 
     def update_data(self, data: Any) -> None:
         self._call({"cmd": "Update", "id": self.id, "data": data}, keep=("data",))
@@ -213,18 +216,23 @@ class Job:
         self._call(
             {"cmd": "ChangeDelay", "id": self.id, "delay": delay_ms, "token": self.token}
         )
+        self._externally_transitioned = True
 
     def move_to_delayed(self, delay_ms: int) -> None:
         self._call(
             {"cmd": "MoveToDelayed", "id": self.id, "delay": delay_ms, "token": self.token}
         )
+        self._externally_transitioned = True
 
     def move_to_waiting_children(self) -> bool:
         response = self._call(
             {"cmd": "MoveToWaitingChildren", "id": self.id, "token": self.token}
         )
         data = response.get("data")
-        return bool(data.get("moved", True) if isinstance(data, dict) else True)
+        moved = bool(data.get("moved", True) if isinstance(data, dict) else True)
+        if moved:
+            self._externally_transitioned = True
+        return moved
 
     def __repr__(self) -> str:  # pragma: no cover
         return f"Job(id={self.id!r}, queue={self.queue!r}, name={self.name!r})"

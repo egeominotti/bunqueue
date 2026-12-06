@@ -31,7 +31,8 @@ class Queue(QueueQueryOps, QueueAdminOps):
         token: Optional[str] = None,
         tls: TlsOption = None,
         connection: Optional[Connection] = None,
-        command_timeout: float = 10.0,
+        command_timeout: Optional[float] = 10.0,
+        connect_timeout: Optional[float] = 5.0,
         prefix_key: str = "",
         on_telemetry: Optional[TelemetryHandler] = None,
     ) -> None:
@@ -41,6 +42,7 @@ class Queue(QueueQueryOps, QueueAdminOps):
             port=port,
             token=token,
             tls=tls,
+            connect_timeout=connect_timeout,
             command_timeout=command_timeout,
             on_telemetry=on_telemetry,
         )
@@ -64,12 +66,17 @@ class Queue(QueueQueryOps, QueueAdminOps):
     def add_bulk(self, jobs: Sequence[Dict[str, Any]]) -> List[str]:
         """Add many jobs in one round-trip."""
         inputs = []
-        for entry in jobs:
-            entry = dict(entry)
+        for idx, raw_entry in enumerate(jobs):
+            if not isinstance(raw_entry, dict):
+                raise TypeError(f"add_bulk entry {idx} must be a dict (got {type(raw_entry).__name__})")
+            entry = dict(raw_entry)
+            if "name" not in entry:
+                raise ValueError(f"add_bulk entry {idx} missing required 'name'")
             name = entry.pop("name")
+            if not isinstance(name, str) or not name:
+                raise ValueError(f"add_bulk entry {idx} 'name' must be a non-empty string")
             data = entry.pop("data", None)
             opts = job_options(**entry)
-            # PUSHB entries use `customId` (JobInput), unlike single PUSH's `jobId`.
             if "jobId" in opts:
                 opts["customId"] = opts.pop("jobId")
             inputs.append({**job_payload(name, data), **opts})
@@ -80,7 +87,12 @@ class Queue(QueueQueryOps, QueueAdminOps):
                 f"Invalid PUSHB response: expected {len(inputs)} ids, got "
                 f"{len(raw_ids) if isinstance(raw_ids, list) else type(raw_ids).__name__}"
             )
-        return [str(job_id) for job_id in raw_ids]
+        ids: List[str] = []
+        for job_id in raw_ids:
+            if job_id is None or isinstance(job_id, bool) or not isinstance(job_id, (str, int)) or not str(job_id):
+                raise CommandError("Invalid PUSHB response: invalid job id")
+            ids.append(str(job_id))
+        return ids
 
     # --------------------------------------------------------------- control
 

@@ -3,6 +3,7 @@
  * (split out of queue-query.ts to keep each area module small).
  */
 
+import { CommandError } from './errors.js';
 import { compact } from './frame.js';
 import type { Queue } from './queue.js';
 import type { CountResponse, JobCountsResponse } from './responses.js';
@@ -15,7 +16,12 @@ export const countMethods = {
   // ------------------------------------------------------------------- counts
 
   async getJobCounts(this: Ctx): Promise<JobCounts> {
-    return (await this.call<JobCountsResponse>({ cmd: 'GetJobCounts', queue: this.name })).counts;
+    const counts = (await this.call<JobCountsResponse>({ cmd: 'GetJobCounts', queue: this.name }))
+      .counts;
+    if (typeof counts !== 'object' || counts === null || Array.isArray(counts)) {
+      throw new CommandError('Invalid GetJobCounts response: missing counts object');
+    }
+    return counts;
   },
 
   async getWaitingCount(this: Ctx): Promise<number> {

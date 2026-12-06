@@ -1,15 +1,32 @@
 package bunqueue
 
+import "sync/atomic"
+
 // Job is a job as seen by the client: the raw server fields plus per-id
 // operations. The lock Token is set only on jobs pulled by a Worker.
 type Job struct {
-	Raw        map[string]any
-	Token      string
-	connection *Connection
+	Raw                    map[string]any
+	Token                  string
+	connection             *Connection
+	externallyTransitioned atomic.Bool
+	onTransition           func()
 }
 
 func newJob(raw map[string]any, connection *Connection, token string) *Job {
 	return &Job{Raw: raw, Token: token, connection: connection}
+}
+
+func (j *Job) markExternallyTransitioned() {
+	if j.Token == "" {
+		return
+	}
+	if j.externallyTransitioned.CompareAndSwap(false, true) && j.onTransition != nil {
+		j.onTransition()
+	}
+}
+
+func (j *Job) isExternallyTransitioned() bool {
+	return j.externallyTransitioned.Load()
 }
 
 // ID returns the server-assigned job id.
@@ -125,6 +142,9 @@ func (j *Job) MoveToDelayed(delayMs int) error {
 		"delay": delayMs,
 		"token": nonEmpty(j.Token),
 	}))
+	if err == nil {
+		j.markExternallyTransitioned()
+	}
 	return err
 }
 
@@ -138,7 +158,11 @@ func (j *Job) MoveToWaitingChildren() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return asBool(asMap(response["data"])["moved"]), nil
+	moved := asBool(asMap(response["data"])["moved"])
+	if moved {
+		j.markExternallyTransitioned()
+	}
+	return moved, nil
 }
 
 // MoveToWait moves this job to waiting state using its bound lock token when active.
@@ -148,6 +172,9 @@ func (j *Job) MoveToWait() error {
 		"id":    j.ID(),
 		"token": nonEmpty(j.Token),
 	}))
+	if err == nil {
+		j.markExternallyTransitioned()
+	}
 	return err
 }
 
@@ -159,6 +186,9 @@ func (j *Job) ChangeDelay(delayMs int) error {
 		"delay": delayMs,
 		"token": nonEmpty(j.Token),
 	}))
+	if err == nil {
+		j.markExternallyTransitioned()
+	}
 	return err
 }
 
@@ -169,5 +199,8 @@ func (j *Job) Discard() error {
 		"id":    j.ID(),
 		"token": nonEmpty(j.Token),
 	}))
+	if err == nil {
+		j.markExternallyTransitioned()
+	}
 	return err
 }

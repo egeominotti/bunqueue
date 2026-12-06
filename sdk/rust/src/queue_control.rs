@@ -1,6 +1,6 @@
 use rmpv::Value;
 
-use crate::wire::{command, get, map, map_with_nil};
+use crate::wire::{command, get, map, map_with_nil, value_as_i64};
 use crate::{Queue, Result};
 
 impl Queue {
@@ -25,7 +25,7 @@ impl Queue {
             "Drain",
             map([("queue", Value::from(self.name.clone()))]),
         ))?;
-        Ok(get(&response, "count").and_then(Value::as_i64).unwrap_or(0))
+        Ok(get(&response, "count").and_then(value_as_i64).unwrap_or(0))
     }
 
     pub fn clean(&self, grace_ms: i64, limit: i64, state: &str) -> Result<Vec<String>> {
@@ -80,6 +80,53 @@ impl Queue {
         self.unit(
             "Update",
             map_with_nil([("id", Value::from(id)), ("data", data)]),
+        )
+    }
+
+    pub fn move_to_delayed(&self, id: &str, delay_ms: u64, token: Option<&str>) -> Result<()> {
+        self.unit(
+            "MoveToDelayed",
+            map([
+                ("id", Value::from(id)),
+                ("delay", Value::from(delay_ms)),
+                ("token", token.map(Value::from).unwrap_or(Value::Nil)),
+            ]),
+        )
+    }
+
+    pub fn move_to_wait(&self, id: &str, token: Option<&str>) -> Result<()> {
+        self.unit(
+            "MoveToWait",
+            map([
+                ("id", Value::from(id)),
+                ("token", token.map(Value::from).unwrap_or(Value::Nil)),
+            ]),
+        )
+    }
+
+    pub fn move_to_waiting_children(&self, id: &str, token: Option<&str>) -> Result<bool> {
+        let response = self.call(command(
+            "MoveToWaitingChildren",
+            map([
+                ("id", Value::from(id)),
+                ("token", token.map(Value::from).unwrap_or(Value::Nil)),
+            ]),
+        ))?;
+        Ok(get(&response, "data")
+            .and_then(Value::as_map)
+            .and_then(|data| get(data, "moved"))
+            .or_else(|| get(&response, "moved"))
+            .and_then(Value::as_bool)
+            == Some(true))
+    }
+
+    pub fn discard(&self, id: &str, token: Option<&str>) -> Result<()> {
+        self.unit(
+            "Discard",
+            map([
+                ("id", Value::from(id)),
+                ("token", token.map(Value::from).unwrap_or(Value::Nil)),
+            ]),
         )
     }
 

@@ -240,7 +240,8 @@ func writeAnswer(out *bufio.Writer, id any, result map[string]any, err error) {
 	_ = out.Flush()
 }
 
-func main() {
+func run() int {
+	defer resetQueues()
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 1024*1024), 16*1024*1024)
 	out := bufio.NewWriter(os.Stdout)
@@ -261,7 +262,16 @@ func main() {
 		result, shouldExit, err := handle(req)
 		writeAnswer(out, req["id"], result, err)
 		if shouldExit {
-			os.Exit(0)
+			return 0
 		}
 	}
+	if err := scanner.Err(); err != nil {
+		fmt.Fprintf(os.Stderr, "stdin scan error: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func main() {
+	os.Exit(run())
 }

@@ -2,14 +2,21 @@
 
 import type { EventEmitter } from 'node:events';
 import type { AckBatcher } from './ack-batcher.js';
-import { CommandTimeoutError, ConnectionClosedError } from './errors.js';
+import { AuthError, CommandError, CommandTimeoutError, ConnectionClosedError } from './errors.js';
 import { compact } from './frame.js';
 import type { Job } from './job.js';
 import { type SafeTimer, safeInterval, safeTimeout } from './timing.js';
-import { type ActiveDelivery, type Processor, RECONNECT_BACKOFF_MS } from './worker-types.js';
+import { MAX_BATCH_COMMAND_ITEMS } from './validation.js';
+import {
+  type ActiveDelivery,
+  jitteredBackoff,
+  type Processor,
+  reconnectDelayMs,
+} from './worker-types.js';
 
 export type WorkerSafeCall = (
-  command: Record<string, unknown> & { cmd: string }
+  command: Record<string, unknown> & { cmd: string },
+  onError?: (err: unknown) => void
 ) => Promise<boolean>;
 
 export interface HeartbeatContext {
@@ -19,6 +26,7 @@ export interface HeartbeatContext {
   readonly getProcessed: () => number;
   readonly getFailed: () => number;
   readonly safeCall: WorkerSafeCall;
+  readonly onWorkerNotFound?: () => void;
 }
 
 /** Sleep that resolves early when the worker stop signal aborts. */
@@ -40,23 +48,46 @@ export function waitOrStop(stopped: boolean, signal: AbortSignal, ms: number): P
 /** Send worker liveness heartbeat plus batched job-lease renewals for active deliveries. */
 export async function sendWorkerHeartbeat(ctx: HeartbeatContext): Promise<void> {
   if (ctx.isStopped()) return;
-  await ctx.safeCall({
-    cmd: 'Heartbeat',
-    id: ctx.workerId,
-    activeJobs: ctx.activeDeliveries.size,
-    processed: ctx.getProcessed(),
-    failed: ctx.getFailed(),
-  });
+  let activeJobs = 0;
+  for (const d of ctx.activeDeliveries) {
+    if (!d.handledExternally) activeJobs += 1;
+  }
+  await ctx.safeCall(
+    {
+      cmd: 'Heartbeat',
+      id: ctx.workerId,
+      activeJobs,
+      processed: ctx.getProcessed(),
+      failed: ctx.getFailed(),
+    },
+    (err) => {
+      if (err instanceof CommandError && /worker not found/i.test(err.message)) {
+        ctx.onWorkerNotFound?.();
+      }
+    }
+  );
   if (ctx.isStopped() || ctx.activeDeliveries.size === 0) return;
   const ids: string[] = [];
   const tokens: string[] = [];
   for (const d of ctx.activeDeliveries) {
-    if (d.token.length > 0) {
+    if (!d.handledExternally && d.token.length > 0) {
       ids.push(d.id);
       tokens.push(d.token);
     }
   }
-  if (ids.length > 0) await ctx.safeCall({ cmd: 'JobHeartbeatB', ids, tokens });
+  if (ids.length === 0) return;
+  if (ids.length <= MAX_BATCH_COMMAND_ITEMS) {
+    await ctx.safeCall({ cmd: 'JobHeartbeatB', ids, tokens });
+    return;
+  }
+  for (let i = 0; i < ids.length; i += MAX_BATCH_COMMAND_ITEMS) {
+    if (ctx.isStopped()) return;
+    await ctx.safeCall({
+      cmd: 'JobHeartbeatB',
+      ids: ids.slice(i, i + MAX_BATCH_COMMAND_ITEMS),
+      tokens: tokens.slice(i, i + MAX_BATCH_COMMAND_ITEMS),
+    });
+  }
 }
 
 /** Start an unref'd worker heartbeat interval with single-flight overlap protection. */
@@ -85,36 +116,6 @@ export async function releasePulledJobs(
       )
     )
   );
-}
-
-/** Mark matching active deliveries cancelled; returns true if any delivery matched. */
-export function markJobCancelled(deliveries: Iterable<ActiveDelivery>, jobId: string): boolean {
-  let matched = false;
-  for (const delivery of deliveries) {
-    if (delivery.id === jobId) {
-      delivery.cancelled = true;
-      matched = true;
-    }
-  }
-  return matched;
-}
-
-/** Mark every active delivery cancelled and return the unique affected job IDs. */
-export function markAllCancelled(deliveries: Iterable<ActiveDelivery>): Set<string> {
-  const cancelledIds = new Set<string>();
-  for (const delivery of deliveries) {
-    delivery.cancelled = true;
-    cancelledIds.add(delivery.id);
-  }
-  return cancelledIds;
-}
-
-/** Check whether any active delivery for `jobId` has been marked cancelled. */
-export function hasCancelledDelivery(deliveries: Iterable<ActiveDelivery>, jobId: string): boolean {
-  for (const delivery of deliveries) {
-    if (delivery.id === jobId && delivery.cancelled) return true;
-  }
-  return false;
 }
 
 /** Build a single-job ACK command, preserving `null` results while omitting `undefined`. */
@@ -176,13 +177,17 @@ export function nextPollErrorBackoff(
   err: unknown,
   backoffIdx: number
 ): { delayMs: number; nextIdx: number; needsReregister: boolean } {
-  const isTransport = err instanceof ConnectionClosedError || err instanceof CommandTimeoutError;
-  if (!isTransport) return { delayMs: 200, nextIdx: backoffIdx, needsReregister: false };
-  const idx = Math.min(backoffIdx, RECONNECT_BACKOFF_MS.length - 1);
+  const isReconnect =
+    err instanceof ConnectionClosedError ||
+    err instanceof CommandTimeoutError ||
+    err instanceof AuthError;
+  if (!isReconnect) {
+    return { delayMs: jitteredBackoff(200), nextIdx: backoffIdx, needsReregister: false };
+  }
   return {
-    delayMs: RECONNECT_BACKOFF_MS[idx],
+    delayMs: reconnectDelayMs(backoffIdx),
     nextIdx: backoffIdx + 1,
-    needsReregister: err instanceof ConnectionClosedError,
+    needsReregister: err instanceof ConnectionClosedError || err instanceof AuthError,
   };
 }
 

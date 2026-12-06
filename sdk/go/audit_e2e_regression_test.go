@@ -349,3 +349,126 @@ func TestAuditRegressionWorkerFailTransientRetryAndCap(t *testing.T) {
 		t.Fatalf("FAIL attempts = %d, want %d (1 initial + %d retries)", attempts.Load(), terminalMaxRetries+1, terminalMaxRetries)
 	}
 }
+
+func TestAuditRegressionE2EGetJobLogsFormatsEntries(t *testing.T) {
+	if shared == nil {
+		t.Skip("real broker disabled")
+	}
+	queue := testQueue(t, "logs-e2e")
+	job, err := queue.Add("log-task", map[string]any{"step": 1}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := job.Log("booting", "info"); err != nil {
+		t.Fatal(err)
+	}
+	if err := job.Log("slow io", "warn"); err != nil {
+		t.Fatal(err)
+	}
+	if err := job.Log("failed step", "error"); err != nil {
+		t.Fatal(err)
+	}
+
+	logs, err := queue.GetJobLogs(job.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"[info] booting", "[warn] slow io", "[error] failed step"}
+	if len(logs) != len(want) {
+		t.Fatalf("GetJobLogs = %#v, want %#v", logs, want)
+	}
+	for i := range want {
+		if logs[i] != want[i] {
+			t.Fatalf("GetJobLogs[%d] = %q, want %q (all=%#v)", i, logs[i], want[i], logs)
+		}
+	}
+}
+
+func TestAuditRegressionE2EWorkerLeaseBoundJobTransitions(t *testing.T) {
+	if shared == nil {
+		t.Skip("real broker disabled")
+	}
+	queue := testQueue(t, "worker-lease-transitions")
+
+	var movedToWaitOnce atomic.Bool
+	var delayedHandled, waitCompleted, discardedHandled atomic.Bool
+	var workerErrors, completedEvents, failedEvents atomic.Int64
+
+	worker := NewWorker(queue.Name, func(job *Job) (any, error) {
+		switch job.Name() {
+		case "delay-in-proc":
+			if err := job.MoveToDelayed(30_000); err != nil {
+				return nil, err
+			}
+			delayedHandled.Store(true)
+			return nil, nil
+		case "requeue-once":
+			if movedToWaitOnce.CompareAndSwap(false, true) {
+				if err := job.MoveToWait(); err != nil {
+					return nil, err
+				}
+				return nil, nil
+			}
+			waitCompleted.Store(true)
+			return "finished-second-try", nil
+		case "discard-in-proc":
+			if err := job.Discard(); err != nil {
+				return nil, err
+			}
+			discardedHandled.Store(true)
+			return nil, nil
+		default:
+			return "ok", nil
+		}
+	}, WorkerOptions{
+		Port:               shared.port,
+		Concurrency:        1,
+		PollTimeoutMs:      100,
+		HeartbeatIntervalS: 0.05,
+	})
+	worker.On("error", func(args ...any) {
+		workerErrors.Add(1)
+		t.Logf("unexpected worker error event: %+v", args)
+	})
+	worker.On("completed", func(...any) { completedEvents.Add(1) })
+	worker.On("failed", func(...any) { failedEvents.Add(1) })
+	startWorker(t, worker)
+
+	delayedJob, err := queue.Add("delay-in-proc", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requeueJob, err := queue.Add("requeue-once", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	discardJob, err := queue.Add("discard-in-proc", nil, JobOptions{"attempts": 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !waitUntil(t, 15*time.Second, func() bool {
+		return delayedHandled.Load() && waitCompleted.Load() && discardedHandled.Load() && completedEvents.Load() == 1
+	}) {
+		t.Fatalf("transitions did not finish: delayed=%v wait=%v discard=%v completed=%d errors=%d",
+			delayedHandled.Load(), waitCompleted.Load(), discardedHandled.Load(), completedEvents.Load(), workerErrors.Load())
+	}
+	// Give any stray auto-ACK/FAIL time to surface if broken.
+	time.Sleep(150 * time.Millisecond)
+
+	if workerErrors.Load() != 0 {
+		t.Fatalf("external lease transitions triggered %d worker error events (auto-ACK/FAIL race)", workerErrors.Load())
+	}
+	if completedEvents.Load() != 1 || failedEvents.Load() != 0 {
+		t.Fatalf("events: completed=%d failed=%d, want 1/0", completedEvents.Load(), failedEvents.Load())
+	}
+	if state, err := queue.GetState(delayedJob.ID()); err != nil || state != "delayed" {
+		t.Fatalf("delayed job state = %q (%v), want delayed", state, err)
+	}
+	if state, err := queue.GetState(requeueJob.ID()); err != nil || state != "completed" {
+		t.Fatalf("requeue job state = %q (%v), want completed", state, err)
+	}
+	if state, err := queue.GetState(discardJob.ID()); err != nil || state != "failed" {
+		t.Fatalf("discarded job state = %q (%v), want failed", state, err)
+	}
+}

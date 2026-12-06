@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import logging
 import math
+import random
+import threading
 import time
 import traceback
 from typing import Any, Dict, Optional, Union
@@ -141,7 +143,10 @@ def is_transient_transition_error(exc: BaseException) -> bool:
 
 
 def call_with_transient_retry(
-    connection: Any, command: Dict[str, Any], max_retries: int = 5
+    connection: Any,
+    command: Dict[str, Any],
+    max_retries: int = 5,
+    stop_event: Optional[threading.Event] = None,
 ) -> Dict[str, Any]:
     """Send a job-transition command, retrying bounded transient errors."""
     attempt = 0
@@ -152,13 +157,20 @@ def call_with_transient_retry(
             if (
                 attempt >= max_retries
                 or getattr(connection, "_closed", False)
+                or (stop_event is not None and stop_event.is_set())
                 or not is_transient_transition_error(exc)
             ):
                 raise
-            delay = TRANSITION_RETRY_BACKOFF_S[
-                min(attempt, len(TRANSITION_RETRY_BACKOFF_S) - 1)
-            ]
-            time.sleep(delay)
+            base = TRANSITION_RETRY_BACKOFF_S[min(attempt, len(TRANSITION_RETRY_BACKOFF_S) - 1)]
+            jittered = base * random.uniform(0.8, 1.2)
+            cooldown_fn = getattr(connection, "reconnect_delay_s", None)
+            cooldown = cooldown_fn() if callable(cooldown_fn) else 0.0
+            delay = max(jittered, cooldown)
+            if stop_event is not None:
+                if stop_event.wait(delay):
+                    raise
+            else:
+                time.sleep(delay)
             attempt += 1
 
 

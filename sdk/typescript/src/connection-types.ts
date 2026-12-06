@@ -13,6 +13,7 @@ export interface TlsConfig {
   passphrase?: string;
   servername?: string;
   rejectUnauthorized?: boolean;
+  minVersion?: 'TLSv1.2' | 'TLSv1.3';
 }
 
 export type TlsOption = boolean | TlsConfig | undefined;

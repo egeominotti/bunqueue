@@ -9,21 +9,30 @@ the public entry points are listed in [`README.md`](README.md).
 - `Connection` owns one lazily opened socket behind a shared `Arc<Mutex<_>>`.
   A complete request/write/read exchange is serialized while that mutex is
   held; bytes from concurrent callers must never interleave.
-- Every frame is `u32` big-endian length followed by MessagePack. Both
-  directions are capped at 64 MiB before allocating or writing the body;
-  incoming bodies are read in bounded chunks under one total round-trip
-  deadline and structurally validated up to nesting depth 128 before decoding.
+- Every frame is `u32` big-endian length followed by MessagePack, written as
+  one combined buffer and bounded during serialization to 64 MiB before
+  unbounded buffer growth. Incoming bodies are read in bounded chunks under one
+  shared per-syscall deadline (`DeadlineTcpStream` for both plain TCP and TLS
+  handshakes/frames), structurally validated up to nesting depth 128 with no
+  trailing bytes before decoding.
 - Outgoing payloads and frame sizes are validated before opening a socket.
+  Any caller-supplied `reqId` key is stripped before attaching the generated
+  `reqId`.
 - Every normal command and `Auth` gets a `reqId`. Server-pushed
   `{ type: "event" }` frames without `reqId` are skipped within the command
   deadline; any missing or mismatched `reqId` or non-map response tears down
   the stream.
 - `Socket::open` tries every resolved address within `connect_timeout`,
-  completes TLS handshakes eagerly (rejecting empty `ca_file` bundles), and
-  maps connect/handshake timeouts to `Error::Timeout`.
+  installs the `close_handle` right after TCP connect (before the TLS
+  handshake) so `Connection::close()` aborts a hung handshake promptly,
+  completes TLS handshakes eagerly (rejecting empty `ca_file` bundles and
+  explicitly selecting the process default or `aws-lc-rs` crypto provider so
+  Cargo feature unification with `rustls/ring` never panics), and maps
+  connect/handshake timeouts to `Error::Timeout`.
 - Mutex locks in `Connection` and `Worker` recover cleanly from poisoning
-  without panicking; `Connection::close` shuts down the live TCP stream so
-  blocked long-poll calls abort promptly.
+  without panicking; `Connection::close` is idempotent and re-entrancy-safe
+  (emitting `TelemetryEvent::Closed` at most once), and shuts down the live TCP
+  stream so blocked long-poll calls or TLS handshakes abort promptly.
 - A timeout, truncated frame, decode error, or I/O failure makes the current
   stream unusable. The next command may reconnect; it must not continue reading
   the old stream.
@@ -74,7 +83,11 @@ the public entry points are listed in [`README.md`](README.md).
 - Pagination clamps negative offset/limit to zero and preserves the server's
   ordering. Control/admin commands return only after their server response.
 - Queue and connection owners close their resources explicitly; borrowed
-  connections are not closed by `Queue::with_connection`.
+  connections are not closed by `Queue::with_connection` or
+  `FlowProducer::with_connection`.
+- `Queue::add` and `Queue::add_bulk` validate returned job IDs instead of
+  silently fabricating empty IDs; numeric response parsers accept both integer
+  and whole finite float64 wire encodings.
 
 ## Worker, leases, and Rust ownership
 
@@ -90,19 +103,42 @@ the public entry points are listed in [`README.md`](README.md).
   re-polls with zero delay or every few milliseconds. `run_once` itself never
   waits.
 - Each pulled job and lease token travel together into an owned worker thread
-  after pre-validating every job map and non-empty token in the `PULLB` batch.
-  `ACK`/`FAIL` and `Job` operations run on a dedicated command connection
-  separate from `PULLB`, retrying up to 5 times on transient transport,
-  timeout, and broker overload errors while failing fast on permanent errors.
-- Processor panics are caught with `catch_unwind`, immediately send `FAIL`,
-  stop and join the per-job heartbeat via a RAII guard, and surface as an
-  error after all batch threads join.
-- `RegisterWorker`, periodic worker-level `Heartbeat` (`activeJobs`,
-  `processed`, `failed`), and `UnregisterWorker` run on one dedicated lifecycle
-  connection so PostgreSQL `clientId` fencing succeeds and `UnregisterWorker`
-  never blocks behind `PULLB`. `Worker::close()` unregisters only when
-  registered and connected (never dialing), and `stop()` interrupts backoff
-  and idle waits immediately.
+  spawned via non-panicking `thread::Builder::new().spawn` after pre-validating
+  every job map and non-empty token in the `PULLB` batch (unspawned jobs send
+  `FAIL` to release broker leases if thread creation fails). `ACK`/`FAIL` and
+  `Job` operations run on a dedicated command connection separate from `PULLB`,
+  retrying up to 5 times with bounded jitter and interruptible condvar waits on
+  transient transport, timeout, and broker overload errors while failing fast
+  on permanent errors.
+- Active jobs register `(delivery_id, job_id, token)` in `WorkerSync` and are
+  renewed in chunked (`<= 10_000`) `JobHeartbeatB` batches over a single shared
+  `job_heartbeat_connection` (zero per-job connections, threads, or `Closed`
+  telemetry events). A lightweight RAII drop guard removes each lease on exit
+  or panic. Calling lease-bound `Job::move_to_delayed`, `move_to_wait`,
+  `move_to_waiting_children`, `change_delay`, or `discard` removes the lease
+  immediately and suppresses auto-`ACK`/`FAIL`.
+- Processor panics are caught with `catch_unwind`, immediately send `FAIL`
+  (unless externally transitioned), drop the active lease guard, and surface as
+  an error after all batch threads join.
+- `Worker::run()` enforces a single active runner per `Worker` (clones reject
+  concurrent `run()` calls). `RegisterWorker`, periodic worker-level
+  `Heartbeat`, and `UnregisterWorker` share one dedicated lifecycle connection
+  serialized by `register_lock` (independent of `pull_connection.inner`) so
+  PostgreSQL `clientId` fencing succeeds and concurrent registration calls
+  never tear down each other's connection. If `force_reregister()` fails after
+  `PULLB` reconnects, already-leased jobs are still processed and settled while
+  registration is marked for retry on the next tick.
+- `Worker::stop()` interrupts an idle `pull_connection` immediately when no
+  jobs are in flight, while keeping `pull_connection` intact whenever active
+  jobs exist so `renewalCount == 0` leases are never released prematurely.
+  `Worker::close()` drains in-flight jobs up to a bounded grace window (never
+  self-deadlocking inside a processor), sends bounded non-blocking
+  `UnregisterWorker` (never dialing or stalling behind a hung `Heartbeat`),
+  closes all worker connections, and `Worker::run()` never silently swallows
+  real settlement errors as `Ok(())` on shutdown.
+- `WorkerSync` wait deadlines clamp overflow (such as `Duration::MAX`) instead
+  of returning immediately in a busy spin, and reconnect backoff uses bounded
+  jitter via interruptible condvar waits.
 - Generated worker IDs use `getrandom`, `concurrency` saturates to `i64::MAX`,
   and registration generation is captured after `RegisterWorker` succeeds.
 

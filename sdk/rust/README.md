@@ -103,9 +103,13 @@ Err(ProcessError::unrecoverable("malformed payload"))
 
 Retries, backoff, priorities, delays, stall detection and the dead letter
 queue all live in the server; the worker only pulls, heartbeats and
-acknowledges. Automatic lock heartbeats renew active leases through an
-independent connection, so jobs longer than the lock TTL survive; set
-`heartbeat_interval: None` to disable them.
+acknowledges. Automatic batched `JobHeartbeatB` lock heartbeats renew active
+leases through a single shared heartbeat connection (zero per-job threads or
+connections), so jobs longer than the lock TTL survive; set
+`heartbeat_interval: None` to disable them. Calling any lease-bound transition
+method on an active `Job` (`move_to_delayed`, `move_to_wait`,
+`move_to_waiting_children`, `change_delay`, or `discard`) forwards the active
+lease token, removes the job from heartbeats, and suppresses auto-`ACK`/`FAIL`.
 
 `run_once()` returns the number of handler attempts that settled. If the broker
 already finalized that exact lease generation (for example, by job timeout),
@@ -118,13 +122,13 @@ replace the broker's terminal state or persisted result.
 | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Produce    | `add`, `add_bulk` (custom ids preserved), `JobOptions` with the complete wire job option set: `priority`, `delay`, `attempts`, `backoff`, `job_id`, `deduplication`, `depends_on`, `group_id`, `group_max_size`, `lifo`, `durable`, ... |
 | Query      | `get_job`, `get_job_by_custom_id`, `get_jobs`, `get_state`, `get_result`, `wait_for_job`, `get_job_counts`, `count`, `get_job_logs`, `get_job_logs_range`                                                                               |
-| Control    | `pause`, `resume`, `is_paused`, `drain`, `clean`, `obliterate`, `remove`, `promote`, `retry_job`, `change_priority`, `change_delay`, `update_job_data`                                                    |
+| Control    | `pause`, `resume`, `is_paused`, `drain`, `clean`, `obliterate`, `remove`, `promote`, `retry_job`, `change_priority`, `change_delay`, `update_job_data`, `move_to_delayed`, `move_to_wait`, `move_to_waiting_children`, `discard` |
 | DLQ        | `get_dlq`, `retry_dlq`, `purge_dlq`                                                                                                                                                                       |
 | Schedulers | `upsert_job_scheduler` (cron pattern or fixed interval, execution limit, timezone, priority, deduplication, `skip_missed_on_restart`, `prevent_overlap`), `get_job_scheduler`, `remove_job_scheduler`     |
 | Admin      | `set_rate_limit` (optional duration window and broker-side TTL), `clear_rate_limit`, `ping`                                                                                                               |
-| Job        | `update_progress`, `log`, `extend_lock` on a `Job` handle                                                                                                                                                 |
-| Flows      | `FlowProducer`: atomic parent/child trees (`add`) and dependency chains (`add_chain`)                                                                                                                     |
-| Worker     | at most `concurrency` processor threads, batch pulls capped by concurrency, ACK-gated completion, reconnect-safe registration                                                                             |
+| Job        | `token`, `update_progress`, `log`, `extend_lock`, and lease-bound `move_to_delayed`, `move_to_wait`, `move_to_waiting_children`, `change_delay`, `discard` on a `Job` handle                             |
+| Flows      | `FlowProducer` (`new`, `with_connection`, `Clone`): atomic parent/child trees (`add`) and dependency chains (`add_chain`)                                                                                 |
+| Worker     | single-runner `run()`, at most `concurrency` processor threads, batch pulls capped by concurrency, batched `JobHeartbeatB` lease renewal, ACK-gated completion, reconnect-safe registration, graceful `stop()` and drain-aware `close()` |
 
 ## Security
 

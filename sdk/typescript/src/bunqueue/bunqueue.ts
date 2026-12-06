@@ -100,7 +100,7 @@ export class Bunqueue<T = unknown, R = unknown> {
     } catch (err) {
       ager?.destroy();
       cb?.destroy();
-      this.batchAcc?.destroy();
+      this.batchAcc?.destroy(true);
       this.rateGate?.destroy();
       void worker?.close(true).catch(() => {});
       this.queue.close();
@@ -144,7 +144,6 @@ export class Bunqueue<T = unknown, R = unknown> {
     let cbEpoch: number | null = null;
     try {
       if (this.rateGate) {
-        this.rateGate.prune();
         await this.rateGate.acquire(this.rateGate.groupFor(job.data), ac.signal);
       }
       if (this.ttlChecker?.isExpired(job.name ?? '', job.timestamp)) {

@@ -26,17 +26,19 @@ serialization, Queue, Worker, FlowProducer, query, or admin code.
 
 | File | Role |
 |---|---|
-| `wire.py` | Wire helpers: `_compact` (drop None), `_js_safe` (int→float64), TLS context |
-| `connection.py` | Socket + reader thread, reqId→Future pipelining, auth, lazy reconnect |
-| `errors.py` | Hierarchy: `BunqueueError` → Connection/Timeout/Command/Auth + `UnrecoverableError` |
+| `wire.py` | Wire helpers: `_compact` (drop None), `_js_safe` (int→float64), TLSv1.2+ context validation |
+| `msgpack_validate.py` | Iterative O(N) MessagePack frame pre-validator (depth, container/element caps, exact bounds) |
+| `socket_io.py` / `transport.py` | Interruptible TCP dial, per-SSLSocket TLS I/O lock, portable `SO_SNDTIMEO`, framing |
+| `connection.py` / `connection_lifecycle.py` | Pipelined TCP socket + reader thread, reqId→Future, auth barrier/backoff, out-of-lock telemetry |
+| `errors.py` | Hierarchy: `BunqueueError` → Connection/Timeout/Command/Auth + `UnrecoverableError`/`DelayedError` |
 | `events.py` | Thread-safe EventEmitter (on/once/off/emit) |
 | `options.py` | Pythonic kwargs → PUSH wire fields (`attempts`→`maxAttempts`, etc.) |
-| `job.py` | Job wrapper: properties + per-id operations (progress, log, lock, retry…) |
+| `job.py` | Job wrapper: properties + per-id operations (progress, log, lock, retry, external transitions…) |
 | `queue.py` | Queue core: produce + control; composes the mixins |
 | `queue_query.py` | Query mixin: getJob(s), states, counts, logs, children values |
-| `queue_admin.py` | Admin mixin: DLQ, configs, rate limit, schedulers/cron, webhooks, monitoring |
-| `worker.py` | Worker lifecycle: start/run/pause/close, events |
-| `worker_runtime.py` | Worker runtime mixin: poll loop, job execution, heartbeats, registry |
+| `queue_admin.py` | Admin mixin: DLQ, configs, rate limit (+ttl), schedulers/cron (+timezone), webhooks, monitoring |
+| `worker.py` | Worker constructor, lifecycle lock (`start`/`run`/`close`), force-close & re-entrant close |
+| `worker_runtime.py` / `worker_lifecycle.py` / `worker_protocol.py` | Poll loop, strict PULLB validation, job execution, chunked heartbeats, re-registration, shutdown |
 | `worker_errors.py` | Worker failure policy (mirror of `handlePullError`): transient pull failures retried 0.5→5 s; a permanent refusal or unexpected exception ends `run()` (0.2.0) unless an `error` listener is attached; swallowed RegisterWorker/heartbeat/ACK/FAIL reports |
 | `worker_options.py` / `durations.py` | Boundary handling of every duration (poll, lock TTL, heartbeat, ACK delay, connect/command timeouts) and runtime-safe waits; 0.2.0 values keep their 0.2.0 result |
 | `sdk_clamps.py` | The four `sdk/CLAUDE.md` rule-4 clamps (heartbeat, batch size, poll timeout, `wait_for_job` ttl), mirror of `sdk/typescript/src/sdk-clamps.ts` |

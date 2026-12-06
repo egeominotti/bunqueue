@@ -45,6 +45,10 @@ export interface WorkerOptions extends Observability {
   socketPath?: string;
   token?: string;
   tls?: TlsOption;
+  connectTimeoutMs?: number;
+  commandTimeoutMs?: number;
+  maxInFlight?: number;
+  maxWriteQueueBytes?: number;
   ackBatch?: AckBatchOptions;
   concurrency?: number;
   batchSize?: number;
@@ -61,6 +65,7 @@ export interface ActiveDelivery {
   readonly token: string;
   cancelled: boolean;
   handledExternally: boolean;
+  selfClosing?: boolean;
 }
 
 /** Build a FAIL command preserving leading stack lines and unrecoverable intent. */
@@ -147,5 +152,17 @@ export const EMPTY_PULL_DELAY_MS = 50;
 export const LONG_POLL_REPOLL_MS = 10;
 export const MAX_STACK_LINES = 20;
 export const RECONNECT_BACKOFF_MS = [500, 1000, 2000, 5000];
+
+/** Apply equal jitter (50%..100%) to a retry/reconnect delay in ms. */
+export function jitteredBackoff(baseMs: number): number {
+  return Math.max(1, Math.round(baseMs * (0.5 + Math.random() * 0.5)));
+}
+
+/** Jittered delay from the worker reconnect schedule for `attemptIdx`. */
+export function reconnectDelayMs(attemptIdx: number): number {
+  return jitteredBackoff(
+    RECONNECT_BACKOFF_MS[Math.min(attemptIdx, RECONNECT_BACKOFF_MS.length - 1)]
+  );
+}
 
 export const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));

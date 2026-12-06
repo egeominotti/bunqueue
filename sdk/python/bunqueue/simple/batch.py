@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 import threading
+from collections.abc import Sequence
 from typing import Any, Callable, Dict, List, Optional
 
 from ..durations import wait_seconds
@@ -26,10 +27,6 @@ class _Entry:
 
 class BatchAccumulator:
     def __init__(self, config: Dict[str, Any]) -> None:
-        # 0.2.0 reading: int(size), so 2.5 -> 2 and a size <= 0 flushes every
-        # job at once; math.inf flushes on timeout or close only. A timeout of
-        # 0 means 5000 ms; NaN or a negative one flushes at once (Bunqueue
-        # rejects an infinite one, which crashed the Timer thread).
         size = config["size"]
         self._size = size if size == math.inf else int(size)
         self._timeout_ms = float(option(config, "timeout", None, 5000))
@@ -37,7 +34,14 @@ class BatchAccumulator:
         self._buffer: List[_Entry] = []
         self._timer: Optional[threading.Timer] = None
         self._closed = False
+        self._force_closed = False
+        self._running_threads: Dict[int, int] = {}
         self._lock = threading.Lock()
+
+    def is_batch_thread(self) -> bool:
+        tid = threading.get_ident()
+        with self._lock:
+            return self._running_threads.get(tid, 0) > 0
 
     def build_processor(self) -> Callable[[Job], Any]:
         """Processor that buffers jobs; blocks each caller until flush."""
@@ -45,14 +49,22 @@ class BatchAccumulator:
         def process(job: Job) -> Any:
             entry = _Entry(job)
             with self._lock:
+                if self._force_closed:
+                    raise RuntimeError("Bunqueue closed")
                 self._buffer.append(entry)
                 if self._closed or len(self._buffer) >= self._size:
                     self._flush_locked()
                 elif self._timer is None:
                     delay = wait_seconds(self._timeout_ms) if self._timeout_ms > 0 else 0.0
-                    self._timer = threading.Timer(delay, self.flush)
-                    self._timer.daemon = True
-                    self._timer.start()
+                    timer = threading.Timer(delay, self.flush)
+                    timer.daemon = True
+                    try:
+                        timer.start()
+                    except BaseException:
+                        if entry in self._buffer:
+                            self._buffer.remove(entry)
+                        raise
+                    self._timer = timer
             entry.event.wait()
             if entry.error is not None:
                 raise entry.error
@@ -72,28 +84,64 @@ class BatchAccumulator:
         self._buffer.clear()
         if not batch:
             return
-        # Run the batch processor outside the lock via a dedicated thread so
-        # a size-triggered flush doesn't execute inside a caller's lock scope.
+        if self._force_closed:
+            err = RuntimeError("Bunqueue closed")
+            for entry in batch:
+                entry.error = err
+                entry.event.set()
+            return
         thread = threading.Thread(target=self._run_batch, args=(batch,), daemon=True)
-        thread.start()
-
-    def _run_batch(self, batch: List[_Entry]) -> None:
         try:
-            results = self._processor([entry.job for entry in batch])
-        except BaseException as exc:  # noqa: BLE001 - every entry fails together
+            thread.start()
+        except BaseException as exc:  # noqa: BLE001 - never leave waiters hung
             for entry in batch:
                 entry.error = exc
                 entry.event.set()
-            return
-        for i, entry in enumerate(batch):
-            entry.result = results[i] if results and i < len(results) else None
-            entry.event.set()
 
-    def destroy(self) -> None:
+    def _run_batch(self, batch: List[_Entry]) -> None:
+        tid = threading.get_ident()
+        with self._lock:
+            self._running_threads[tid] = self._running_threads.get(tid, 0) + 1
+        try:
+            results = self._processor([entry.job for entry in batch])
+            if results is not None and (
+                not isinstance(results, Sequence) or isinstance(results, (str, bytes, bytearray))
+            ):
+                raise TypeError(
+                    f"batch processor must return a sequence or None (got {type(results).__name__})"
+                )
+            for i, entry in enumerate(batch):
+                entry.result = results[i] if results is not None and i < len(results) else None
+        except BaseException as exc:  # noqa: BLE001 - every entry fails together
+            for entry in batch:
+                if entry.error is None:
+                    entry.error = exc
+        finally:
+            for entry in batch:
+                entry.event.set()
+            with self._lock:
+                rem = self._running_threads.get(tid, 1) - 1
+                if rem <= 0:
+                    self._running_threads.pop(tid, None)
+                else:
+                    self._running_threads[tid] = rem
+
+    def destroy(self, force: bool = False) -> None:
+        dropped: List[_Entry] = []
         with self._lock:
             self._closed = True
+            if force:
+                self._force_closed = True
             if self._timer:
                 self._timer.cancel()
                 self._timer = None
-            if self._buffer:
+            if force:
+                dropped = self._buffer[:]
+                self._buffer.clear()
+            elif self._buffer:
                 self._flush_locked()
+        if dropped:
+            err = RuntimeError("Bunqueue closed")
+            for entry in dropped:
+                entry.error = err
+                entry.event.set()

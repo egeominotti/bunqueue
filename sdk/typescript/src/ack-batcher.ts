@@ -7,10 +7,12 @@
  */
 
 import type { Connection } from './connection.js';
-import { CommandError, SerializationError } from './errors.js';
+import type { Response } from './connection-types.js';
+import { AuthError, CommandError, SerializationError } from './errors.js';
 import { compact } from './frame.js';
 import { ignoredAckIndices, terminalOutcomeWasApplied } from './terminal-outcome.js';
 import { type SafeTimer, safeTimeout } from './timing.js';
+import { MAX_BATCH_COMMAND_ITEMS } from './validation.js';
 import { callWithTransientRetry, isTransientSettlementError } from './worker-retry.js';
 
 export interface AckItem {
@@ -30,6 +32,12 @@ function settleItem(item: AckItem, err: unknown, applied: boolean | undefined): 
 }
 
 const EMPTY_IGNORED: ReadonlySet<number> = new Set();
+const AUTH_COMMAND_ERROR_RE = /^(not authenticated|unauthorized|invalid token|authentication )/i;
+
+function isConnectionWideAuthError(err: unknown): boolean {
+  if (err instanceof AuthError) return true;
+  return err instanceof CommandError && AUTH_COMMAND_ERROR_RE.test(err.message);
+}
 
 export class AckBatcher {
   private buffer: AckItem[] = [];
@@ -37,12 +45,15 @@ export class AckBatcher {
   private stopped = false;
   private readonly stopController = new AbortController();
   private readonly inFlightFlushes = new Set<Promise<void>>();
+  private readonly maxSize: number;
 
   constructor(
     private readonly connection: Connection,
-    private readonly maxSize: number,
+    maxSize: number,
     private readonly maxDelayMs: number
-  ) {}
+  ) {
+    this.maxSize = Math.min(maxSize, MAX_BATCH_COMMAND_ITEMS);
+  }
 
   add(item: AckItem): void {
     if (this.stopped) {
@@ -133,13 +144,27 @@ export class AckBatcher {
   }
 
   private async sendSubBatch(batch: AckItem[], includeResults: boolean): Promise<void> {
+    if (batch.length > MAX_BATCH_COMMAND_ITEMS) {
+      for (let i = 0; i < batch.length; i += MAX_BATCH_COMMAND_ITEMS) {
+        await this.sendChunk(batch.slice(i, i + MAX_BATCH_COMMAND_ITEMS), includeResults);
+      }
+      return;
+    }
+    await this.sendChunk(batch, includeResults);
+  }
+
+  private async sendChunk(batch: AckItem[], includeResults: boolean): Promise<void> {
     let error: unknown;
-    let ignoredIndices: ReadonlySet<number> = EMPTY_IGNORED;
+    let response: Response | undefined;
     try {
       const len = batch.length;
       const ids = new Array<string>(len);
       const tokens = new Array<string>(len);
-      let cmd: { cmd: string; ids: string[]; tokens: string[]; results?: unknown[] };
+      const cmd: { cmd: string; ids: string[]; tokens: string[]; results?: unknown[] } = {
+        cmd: 'ACKB',
+        ids,
+        tokens,
+      };
       if (includeResults) {
         const results = new Array<unknown>(len);
         for (let i = 0; i < len; i++) {
@@ -147,23 +172,20 @@ export class AckBatcher {
           tokens[i] = batch[i].token;
           results[i] = batch[i].result;
         }
-        cmd = { cmd: 'ACKB', ids, tokens, results };
+        cmd.results = results;
       } else {
         for (let i = 0; i < len; i++) {
           ids[i] = batch[i].id;
           tokens[i] = batch[i].token;
         }
-        cmd = { cmd: 'ACKB', ids, tokens };
       }
-      const response = await callWithTransientRetry(this.connection, cmd, {
+      response = await callWithTransientRetry(this.connection, cmd, {
         isAborted: () => this.stopped,
         signal: this.stopController.signal,
       });
-      ignoredIndices = ignoredAckIndices(response.data, batch);
     } catch (err) {
-      // Broker v2.9.24 rejects ACKB if a single token is stale, and local serialization
-      // throws SerializationError if one result is invalid. Fall back per job to isolate siblings.
       if (
+        !isConnectionWideAuthError(err) &&
         (err instanceof CommandError || err instanceof SerializationError) &&
         !isTransientSettlementError(err) &&
         batch.length > 1
@@ -173,13 +195,26 @@ export class AckBatcher {
       }
       error = err ?? new Error('ACKB failed');
     }
+    let ignoredIndices: ReadonlySet<number> = EMPTY_IGNORED;
+    if (error === undefined && response !== undefined) {
+      try {
+        ignoredIndices = ignoredAckIndices(response.data, batch);
+      } catch (err) {
+        error = err ?? new Error('Invalid ACKB response');
+      }
+    }
     for (let index = 0; index < batch.length; index++) {
       settleItem(batch[index], error, error === undefined ? !ignoredIndices.has(index) : undefined);
     }
   }
 
   private async fallbackIndividual(batch: AckItem[]): Promise<void> {
+    let abortErr: unknown;
     for (const item of batch) {
+      if (abortErr !== undefined) {
+        settleItem(item, abortErr, undefined);
+        continue;
+      }
       if (this.stopped) {
         settleItem(item, new Error('AckBatcher stopped'), undefined);
         continue;
@@ -200,6 +235,7 @@ export class AckBatcher {
         applied = terminalOutcomeWasApplied(response.data);
       } catch (err) {
         itemError = err ?? new Error('ACK failed');
+        if (isConnectionWideAuthError(itemError)) abortErr = itemError;
       }
       settleItem(item, itemError, itemError === undefined ? applied : undefined);
     }

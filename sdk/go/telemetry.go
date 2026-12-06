@@ -26,7 +26,7 @@ func (c *Connection) queueEventLocked(kind, command string, duration time.Durati
 		Timestamp:  time.Now(),
 		Command:    command,
 		Duration:   duration,
-		Generation: c.generation,
+		Generation: int(c.generation.Load()),
 	}
 	if err != nil {
 		event.Error = err.Error()

@@ -10,6 +10,21 @@ from .errors import CommandError
 from .options import build_cron_job_options
 
 
+_REPEAT_ALLOWED_KEYS = frozenset(
+    {
+        "pattern",
+        "every",
+        "tz",
+        "timezone",
+        "immediately",
+        "limit",
+        "skip_if_no_worker",
+        "skip_missed_on_restart",
+        "prevent_overlap",
+    }
+)
+
+
 class QueueAdminOps:
     """Mixin: requires ``self.name`` and ``self.connection``."""
 
@@ -49,7 +64,9 @@ class QueueAdminOps:
 
     # ------------------------------------------------- rate limit/concurrency
 
-    def set_global_rate_limit(self, max_jobs: int, duration_ms: Optional[int] = None) -> None:
+    def set_global_rate_limit(
+        self, max_jobs: int, duration_ms: Optional[int] = None, ttl: Optional[int] = None
+    ) -> None:
         self.connection.call(
             _compact(
                 {
@@ -57,6 +74,7 @@ class QueueAdminOps:
                     "queue": self.name,
                     "limit": max_jobs,
                     "duration": duration_ms,
+                    "ttl": ttl,
                 }
             )
         )
@@ -83,6 +101,12 @@ class QueueAdminOps:
         ``repeat``: {"pattern": cron, "every": ms, "tz": timezone,
         "immediately": bool, "limit": n}. ``template``: {"name", "data", "opts"}.
         """
+        if not isinstance(repeat, dict):
+            raise TypeError(f"repeat must be a dict (got {type(repeat).__name__})")
+        unknown = sorted(set(repeat) - _REPEAT_ALLOWED_KEYS)
+        if unknown:
+            raise ValueError(f"unknown repeat option(s): {', '.join(unknown)}")
+        tz = repeat.get("tz") if repeat.get("tz") is not None else repeat.get("timezone")
         template = template or {}
         opts = template.get("opts") or {}
         job_name = template.get("name", scheduler_id)
@@ -104,7 +128,7 @@ class QueueAdminOps:
                 "schedule": repeat.get("pattern"),
                 "repeatEvery": repeat.get("every"),
                 "priority": opts.get("priority"),
-                "timezone": repeat.get("tz"),
+                "timezone": tz,
                 "immediately": repeat.get("immediately"),
                 "maxLimit": repeat.get("limit"),
                 "uniqueKey": opts.get("unique_key") or dedup.get("id"),

@@ -1174,3 +1174,435 @@ fn skeptic_r2_heartbeat_reregistration_never_blocks_behind_inflight_pullb() {
         register_count.load(Ordering::SeqCst)
     );
 }
+
+#[test]
+fn skeptic_r1_2_stop_during_multi_wave_batch_keeps_heartbeats_alive_for_wave_2() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind mock");
+    let port = listener.local_addr().expect("addr").port();
+    listener.set_nonblocking(true).expect("nb");
+    let stop_mock = Arc::new(AtomicBool::new(false));
+    let wave2_hb_count = Arc::new(AtomicUsize::new(0));
+    let wave2_acked = Arc::new(AtomicBool::new(false));
+
+    let (stop_s, hb_s, ack_s) = (
+        stop_mock.clone(),
+        wave2_hb_count.clone(),
+        wave2_acked.clone(),
+    );
+    let server = thread::spawn(move || {
+        let mut conns = Vec::new();
+        while !stop_s.load(Ordering::Acquire) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(4)));
+                    let (hb, ack) = (hb_s.clone(), ack_s.clone());
+                    conns.push(thread::spawn(move || {
+                        let mut pulled = false;
+                        while let Some(req) = read_frame(&mut stream) {
+                            let id = req_id(&req);
+                            match cmd_name(&req) {
+                                "RegisterWorker" | "UnregisterWorker" | "Heartbeat"
+                                | "MoveToDelayed" => {
+                                    write_frame(
+                                        &mut stream,
+                                        &Value::Map(vec![
+                                            (Value::from("ok"), Value::from(true)),
+                                            (Value::from("reqId"), Value::from(id)),
+                                            (Value::from("data"), Value::Map(Vec::new())),
+                                        ]),
+                                    );
+                                }
+                                "JobHeartbeatB" => {
+                                    if let Some(ids) = field(&req, "ids").and_then(Value::as_array)
+                                    {
+                                        if ids.iter().any(|v| v.as_str() == Some("wave-2")) {
+                                            hb.fetch_add(1, Ordering::SeqCst);
+                                        }
+                                    }
+                                    write_frame(
+                                        &mut stream,
+                                        &Value::Map(vec![
+                                            (Value::from("ok"), Value::from(true)),
+                                            (Value::from("reqId"), Value::from(id)),
+                                            (Value::from("data"), Value::Map(Vec::new())),
+                                        ]),
+                                    );
+                                }
+                                "PULLB" => {
+                                    if !pulled {
+                                        pulled = true;
+                                        write_frame(
+                                            &mut stream,
+                                            &Value::Map(vec![
+                                                (Value::from("ok"), Value::from(true)),
+                                                (Value::from("reqId"), Value::from(id)),
+                                                (
+                                                    Value::from("jobs"),
+                                                    Value::Array(vec![
+                                                        Value::Map(vec![
+                                                            (
+                                                                Value::from("id"),
+                                                                Value::from("wave-1"),
+                                                            ),
+                                                            (
+                                                                Value::from("name"),
+                                                                Value::from("w1"),
+                                                            ),
+                                                        ]),
+                                                        Value::Map(vec![
+                                                            (
+                                                                Value::from("id"),
+                                                                Value::from("wave-2"),
+                                                            ),
+                                                            (
+                                                                Value::from("name"),
+                                                                Value::from("w2"),
+                                                            ),
+                                                        ]),
+                                                    ]),
+                                                ),
+                                                (
+                                                    Value::from("tokens"),
+                                                    Value::Array(vec![
+                                                        Value::from("tok-w1"),
+                                                        Value::from("tok-w2"),
+                                                    ]),
+                                                ),
+                                            ]),
+                                        );
+                                    } else {
+                                        write_frame(
+                                            &mut stream,
+                                            &Value::Map(vec![
+                                                (Value::from("ok"), Value::from(true)),
+                                                (Value::from("reqId"), Value::from(id)),
+                                                (Value::from("jobs"), Value::Array(Vec::new())),
+                                                (Value::from("tokens"), Value::Array(Vec::new())),
+                                            ]),
+                                        );
+                                    }
+                                }
+                                "ACK" => {
+                                    if field(&req, "id").and_then(Value::as_str) == Some("wave-2") {
+                                        ack.store(true, Ordering::SeqCst);
+                                    }
+                                    write_frame(
+                                        &mut stream,
+                                        &Value::Map(vec![
+                                            (Value::from("ok"), Value::from(true)),
+                                            (Value::from("reqId"), Value::from(id)),
+                                        ]),
+                                    );
+                                }
+                                _ => break,
+                            }
+                        }
+                    }));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+        for c in conns {
+            let _ = c.join();
+        }
+    });
+
+    let (w1_delayed_tx, w1_delayed_rx) = std::sync::mpsc::channel();
+    let (stopped_tx, stopped_rx) = std::sync::mpsc::channel();
+    let w1_tx = Arc::new(Mutex::new(Some(w1_delayed_tx)));
+    let stop_rx = Arc::new(Mutex::new(stopped_rx));
+
+    let worker = Worker::new(
+        "multi-wave-stop",
+        move |job| {
+            if job.id() == "wave-1" {
+                job.move_to_delayed(30_000)
+                    .map_err(|e| bunqueue_client::ProcessError::unrecoverable(e.to_string()))?;
+                if let Some(tx) = w1_tx.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                    let _ = tx.send(());
+                }
+                let _ = stop_rx
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .recv_timeout(Duration::from_secs(2));
+                thread::sleep(Duration::from_millis(60));
+                Ok(Value::Nil)
+            } else {
+                thread::sleep(Duration::from_millis(180));
+                Ok(Value::from("wave2-ok"))
+            }
+        },
+        WorkerOptions {
+            connection: ConnectionOptions {
+                host: "127.0.0.1".into(),
+                port,
+                ..Default::default()
+            },
+            concurrency: 1,
+            batch_size: 2,
+            poll_timeout_ms: 50,
+            heartbeat_interval: Some(Duration::from_millis(35)),
+            ..Default::default()
+        },
+    );
+
+    let runner = worker.clone();
+    let handle = thread::spawn(move || runner.run());
+    w1_delayed_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("wave-1 moved to delayed");
+    worker.stop();
+    let _ = stopped_tx.send(());
+
+    let run_res = handle.join().expect("worker thread");
+    worker.close();
+    stop_mock.store(true, Ordering::Release);
+    server.join().expect("mock server");
+
+    assert!(run_res.is_ok(), "worker run must exit cleanly: {run_res:?}");
+    assert!(
+        wave2_acked.load(Ordering::SeqCst),
+        "wave-2 job must finish and ACK cleanly"
+    );
+    assert!(
+        wave2_hb_count.load(Ordering::SeqCst) >= 2,
+        "wave-2 must keep receiving JobHeartbeatB after stop() in wave-1, got {}",
+        wave2_hb_count.load(Ordering::SeqCst)
+    );
+}
+
+#[test]
+fn skeptic_r1_8_reentrant_close_inside_processor_acks_self_and_peer_cleanly() {
+    let server = Server::start();
+    let options = ConnectionOptions {
+        host: "127.0.0.1".into(),
+        port: server.port,
+        ..Default::default()
+    };
+
+    // Part A: Worker::run() with 2 concurrent jobs; one calls worker.close() inside its processor.
+    let qname = unique("reentrant-close-run");
+    let queue = Queue::new(qname.clone(), options.clone());
+    let j_closer = queue
+        .add(
+            "closer",
+            Value::from("c"),
+            JobOptions {
+                durable: Some(true),
+                ..Default::default()
+            },
+        )
+        .expect("add closer");
+    let j_peer = queue
+        .add(
+            "peer",
+            Value::from("p"),
+            JobOptions {
+                durable: Some(true),
+                ..Default::default()
+            },
+        )
+        .expect("add peer");
+
+    let closed_events = Arc::new(AtomicUsize::new(0));
+    let closed_t = closed_events.clone();
+    let telemetry: bunqueue_client::TelemetryCallback = Arc::new(move |event| {
+        if matches!(event, bunqueue_client::TelemetryEvent::Closed) {
+            closed_t.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let worker_slot: Arc<Mutex<Option<Worker>>> = Arc::new(Mutex::new(None));
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let (close_done_tx, close_done_rx) = std::sync::mpsc::channel();
+    let close_done_rx = Arc::new(Mutex::new(close_done_rx));
+    let closed_during_proc = Arc::new(AtomicUsize::new(usize::MAX));
+
+    let (slot_p, bar_p, close_tx, close_rx, closed_p, closed_rec) = (
+        worker_slot.clone(),
+        barrier.clone(),
+        Arc::new(Mutex::new(Some(close_done_tx))),
+        close_done_rx,
+        closed_events.clone(),
+        closed_during_proc.clone(),
+    );
+    let worker = Worker::new(
+        qname.clone(),
+        move |job| {
+            bar_p.wait();
+            if job.name() == "closer" {
+                let w = slot_p
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone()
+                    .expect("worker handle");
+                w.close();
+                closed_rec.store(closed_p.load(Ordering::SeqCst), Ordering::SeqCst);
+                if let Some(tx) = close_tx.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                    let _ = tx.send(());
+                }
+                thread::sleep(Duration::from_millis(30));
+                Ok(Value::from("closer-ok"))
+            } else {
+                let _ = close_rx
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .recv_timeout(Duration::from_secs(2));
+                thread::sleep(Duration::from_millis(90));
+                job.update_progress(50.0, Some("still-open"))
+                    .map_err(|e| bunqueue_client::ProcessError::unrecoverable(e.to_string()))?;
+                Ok(Value::from("peer-ok"))
+            }
+        },
+        WorkerOptions {
+            connection: ConnectionOptions {
+                telemetry: Some(telemetry.clone()),
+                ..options.clone()
+            },
+            concurrency: 2,
+            batch_size: 2,
+            poll_timeout_ms: 200,
+            heartbeat_interval: Some(Duration::from_millis(35)),
+            ..Default::default()
+        },
+    );
+    *worker_slot.lock().unwrap() = Some(worker.clone());
+
+    let runner = worker.clone();
+    let run_res = thread::spawn(move || runner.run())
+        .join()
+        .expect("worker thread");
+    *worker_slot.lock().unwrap() = None;
+
+    assert!(
+        run_res.is_ok(),
+        "re-entrant Worker::close() inside processor must let batch ACK and return Ok(()), got {run_res:?}"
+    );
+    assert_eq!(
+        closed_during_proc.load(Ordering::SeqCst),
+        0,
+        "re-entrant Worker::close() must defer connection teardown until after batch finishes"
+    );
+    assert_eq!(
+        closed_events.load(Ordering::SeqCst),
+        4,
+        "deferred close must tear down all 4 connections once Worker::run() exits"
+    );
+    assert_eq!(
+        queue.get_state(&j_closer.id()).expect("closer state"),
+        "completed"
+    );
+    assert_eq!(
+        queue.get_result(&j_closer.id()).expect("closer result"),
+        Value::from("closer-ok")
+    );
+    assert_eq!(
+        queue.get_state(&j_peer.id()).expect("peer state"),
+        "completed"
+    );
+    assert_eq!(
+        queue.get_result(&j_peer.id()).expect("peer result"),
+        Value::from("peer-ok")
+    );
+
+    let observer = Connection::new(options.clone());
+    let list = observer
+        .call(vec![(Value::from("cmd"), Value::from("ListWorkers"))])
+        .expect("list workers");
+    let workers = list
+        .iter()
+        .find(|(k, _)| k.as_str() == Some("data"))
+        .and_then(|(_, v)| v.as_map())
+        .and_then(|d| {
+            d.iter()
+                .find(|(k, _)| k.as_str() == Some("workers"))
+                .and_then(|(_, v)| v.as_array())
+        })
+        .expect("workers array");
+    assert!(
+        workers.is_empty(),
+        "deferred close must unregister worker before returning from Worker::run()"
+    );
+    observer.close();
+    queue.obliterate().expect("cleanup run queue");
+    queue.close();
+
+    // Part B: Worker::run_once() with re-entrant Worker::close() inside processor.
+    let qname_once = unique("reentrant-close-once");
+    let queue_once = Queue::new(qname_once.clone(), options.clone());
+    let j_once = queue_once
+        .add(
+            "once-closer",
+            Value::from("once"),
+            JobOptions {
+                durable: Some(true),
+                ..Default::default()
+            },
+        )
+        .expect("add once job");
+    let closed_once = Arc::new(AtomicUsize::new(0));
+    let closed_once_t = closed_once.clone();
+    let telemetry_once: bunqueue_client::TelemetryCallback = Arc::new(move |event| {
+        if matches!(event, bunqueue_client::TelemetryEvent::Closed) {
+            closed_once_t.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let slot_once: Arc<Mutex<Option<Worker>>> = Arc::new(Mutex::new(None));
+    let slot_once_p = slot_once.clone();
+    let worker_once = Worker::new(
+        qname_once,
+        move |_| {
+            let w = slot_once_p
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+                .expect("worker_once");
+            w.close();
+            Ok(Value::from("run-once-ok"))
+        },
+        WorkerOptions {
+            connection: ConnectionOptions {
+                telemetry: Some(telemetry_once),
+                ..options
+            },
+            concurrency: 1,
+            batch_size: 1,
+            poll_timeout_ms: 200,
+            heartbeat_interval: Some(Duration::from_millis(40)),
+            ..Default::default()
+        },
+    );
+    *slot_once.lock().unwrap() = Some(worker_once.clone());
+    let once_res = worker_once.run_once();
+    *slot_once.lock().unwrap() = None;
+
+    assert_eq!(
+        once_res.expect("run_once with re-entrant close must ACK cleanly"),
+        1
+    );
+    assert_eq!(
+        closed_once.load(Ordering::SeqCst),
+        4,
+        "deferred close must tear down all 4 connections after run_once() finishes"
+    );
+    assert_eq!(
+        queue_once.get_state(&j_once.id()).expect("once state"),
+        "completed"
+    );
+    assert_eq!(
+        queue_once.get_result(&j_once.id()).expect("once result"),
+        Value::from("run-once-ok")
+    );
+    assert_eq!(
+        worker_once
+            .run_once()
+            .expect("follow-up run_once after deferred close returns 0"),
+        0
+    );
+    queue_once.obliterate().expect("cleanup once queue");
+    queue_once.close();
+}

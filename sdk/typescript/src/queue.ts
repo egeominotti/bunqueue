@@ -16,7 +16,9 @@ import { compact } from './frame.js';
 import { Job } from './job.js';
 import type { Observability } from './observability.js';
 import { adminMethods, type QueueAdminApi } from './queue-admin.js';
-import { controlMethods, type QueueControlApi } from './queue-control.js';
+import { controlMethods, type ExtendLockEntry, type QueueControlApi } from './queue-control.js';
+
+export type { ExtendLockEntry };
 import { countMethods, type QueueCountsApi } from './queue-counts.js';
 import { groupMethods, type QueueGroupsApi } from './queue-groups.js';
 import { type QueueQueryApi, queryMethods } from './queue-query.js';
@@ -30,10 +32,14 @@ export interface QueueOptions extends Observability {
   token?: string;
   tls?: TlsOption;
   connection?: ConnectionLike;
+  /** Connect timeout in ms (default 5000): finite, >= 1. */
+  connectTimeoutMs?: number;
   /** Per-command timeout in ms (default 10000): >= 1, or Infinity for no deadline. */
   commandTimeoutMs?: number;
   /** Max in-flight commands before backpressure kicks in (0 or below = unbounded). */
   maxInFlight?: number;
+  /** Hard cap on buffered outbound socket bytes (default 64 MiB + 4-byte frame header). */
+  maxWriteQueueBytes?: number;
   /**
    * Fan producer commands across N connections (round-robin) for throughput.
    * Above 1 builds a ConnectionPool of `Math.floor(poolSize)` connections, at most 65535;
@@ -60,8 +66,8 @@ export class Queue<T = unknown> {
   }
 
   private static ownConnection(opts: QueueOptions): ConnectionLike {
-    const { commandTimeoutMs, maxInFlight } = opts;
-    resolveConnectionTimings('Queue', { commandTimeoutMs, maxInFlight });
+    const { connectTimeoutMs, commandTimeoutMs, maxInFlight, maxWriteQueueBytes } = opts;
+    resolveConnectionTimings('Queue', { connectTimeoutMs, commandTimeoutMs, maxInFlight });
     const requested: unknown = opts.poolSize;
     const pooled = Boolean(requested) && (requested as number) > 1;
     const poolSize = pooled ? resolvePoolSize('Queue: poolSize', requested) : 1;
@@ -71,8 +77,10 @@ export class Queue<T = unknown> {
       socketPath: opts.socketPath,
       token: opts.token,
       tls: opts.tls,
+      connectTimeoutMs,
       commandTimeoutMs,
       maxInFlight,
+      maxWriteQueueBytes,
       logger: opts.logger,
       onTelemetry: opts.onTelemetry,
     };
@@ -98,6 +106,9 @@ export class Queue<T = unknown> {
       ...payload,
       ...wireJobOptions(opts),
     });
+    if (typeof response.id !== 'string' || response.id.length === 0) {
+      throw new CommandError('Invalid PUSH response: missing job id');
+    }
     return new Job<T>({ id: response.id, queue: this.name, ...payload }, this.connection);
   }
 
@@ -116,9 +127,13 @@ export class Queue<T = unknown> {
     });
     const response = await this.call({ cmd: 'PUSHB', queue: this.name, jobs: inputs });
     const ids = response.ids;
-    if (!Array.isArray(ids) || ids.length !== inputs.length) {
+    if (
+      !Array.isArray(ids) ||
+      ids.length !== inputs.length ||
+      !ids.every((id) => typeof id === 'string' && id.length > 0)
+    ) {
       throw new CommandError(
-        `Invalid PUSHB response: expected ${inputs.length} job ids, got ${Array.isArray(ids) ? ids.length : typeof ids}`
+        `Invalid PUSHB response: expected ${inputs.length} non-empty string job ids`
       );
     }
     return (ids as string[]).map(

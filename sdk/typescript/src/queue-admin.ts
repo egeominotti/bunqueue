@@ -107,7 +107,7 @@ export const adminMethods = {
         name: schedulerId,
         jobName: template.name ?? schedulerId,
         queue: this.name,
-        data: 'data' in template ? template.data : {},
+        data: template.data !== undefined ? template.data : {},
         schedule: repeat.pattern,
         repeatEvery: repeat.every,
         priority: template.opts?.priority,

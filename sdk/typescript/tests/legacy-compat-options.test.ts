@@ -102,13 +102,14 @@ describe('0.2.2 compatibility: ConnectionPool and Queue', () => {
   });
 
   test('Queue ignores options it never forwards, and every option with its own connection', () => {
-    // connectTimeoutMs is not a Queue option: 0.2.2 never read it.
-    expect(() => new Queue('q', { connectTimeoutMs: 0 } as never)).not.toThrow();
+    expect(() => new Queue('q', { unknownOption: 0 } as never)).not.toThrow();
     const own = new Connection();
     const queue = new Queue('q', {
       connection: own,
+      connectTimeoutMs: 0,
       commandTimeoutMs: 0,
       maxInFlight: Number.NaN,
+      maxWriteQueueBytes: 0,
       poolSize: Number.NaN,
     });
     expect(queue.connection).toBe(own);

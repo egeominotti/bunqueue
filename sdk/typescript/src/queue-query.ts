@@ -135,8 +135,10 @@ export const queryMethods = {
   },
 
   /** Detach a child job from its parent's dependency list. */
-  async removeChildDependency(this: Ctx, id: string): Promise<void> {
-    await this.call({ cmd: 'RemoveChildDependency', id });
+  async removeChildDependency(this: Ctx, id: string): Promise<boolean> {
+    const response = await this.call({ cmd: 'RemoveChildDependency', id });
+    const data = (response.data ?? {}) as Raw;
+    return Boolean(data.removed ?? response.removed ?? false);
   },
 
   /** Remove all still-unprocessed children of a parent job. */

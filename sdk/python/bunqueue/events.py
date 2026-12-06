@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 logger = logging.getLogger("bunqueue")
 
@@ -36,7 +36,7 @@ class EventEmitter:
                     registry[event].remove(listener)
         return self
 
-    def remove_all_listeners(self, event: str = None) -> None:
+    def remove_all_listeners(self, event: Optional[str] = None) -> None:
         with self._lock:
             if event is None:
                 self._listeners.clear()

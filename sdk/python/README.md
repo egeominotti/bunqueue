@@ -97,16 +97,20 @@ older processor cannot discard a newer active generation.
 - **DLQ**: `get_dlq`, `retry_dlq`, `purge_dlq`, DLQ config
 - **Schedulers**: `upsert_job_scheduler` (cron pattern or interval),
   `add_cron` / `every` shorthands, get/list/remove
-- **Admin**: rate limit with custom windows
-  (`set_global_rate_limit(max_jobs, duration_ms)`), global concurrency, stall config, webhooks,
-  stats/metrics/list_queues/get_workers
-- **Worker**: events (`ready`, `active`, `completed`, `failed`, `progress`,
-  `drained`, `cancelled`, `error`, `closed`), pause/resume, graceful `close()` (also a
-  context manager), automatic lock heartbeats (jobs longer than the lock TTL
-  survive), `UnrecoverableError` to skip retries, opt-in ACK batching
-  (`ack_batch={"max_size": 50, "max_delay_ms": 5}`: successful ACKs flush as
-  one `ACKB` on size/delay/close; a job stays active until its batch settles;
-  broker-ignored positions do not emit completion events). A failed pull
+- **Admin**: rate limit with custom windows and optional TTL
+  (`set_global_rate_limit(max_jobs, duration_ms, ttl=...)`), global concurrency,
+  stall config, webhooks, stats/metrics/list_queues/get_workers
+- **Worker**: optional `connection`, `connect_timeout`, `command_timeout`, and
+  `group` (`PULLB.group`), events (`ready`, `active`, `completed`, `failed`,
+  `progress`, `drained`, `cancelled`, `error`, `closed`), pause/resume,
+  graceful/re-entrant/`force=True` `close()` (also a context manager), automatic
+  chunked lock heartbeats (jobs longer than the lock TTL survive), manual job
+  transition suppression (`move_to_waiting_children`, `move_to_delayed`,
+  `retry`, `discard`), `UnrecoverableError` / `DelayedError`, opt-in ACK
+  batching (`ack_batch={"max_size": 50, "max_delay_ms": 5}`: successful ACKs
+  flush as `ACKB` chunks `<= 10,000` with per-item `ACK` fallback on
+  serialization/non-auth command errors; a job stays active until its batch
+  settles; broker-ignored positions do not emit completion events). A failed pull
   is classified as in the main client:
   - a transient failure (lost connection, timeout, rate limit, lock-wait
     timeout, `Internal server error`) emits `error` and is retried after
@@ -137,17 +141,20 @@ older processor cannot discard a newer active generation.
   custom + `retry_if`, circuit breaker, batch accumulation, event triggers,
   job TTL, priority aging, cooperative cancellation via `get_signal`,
   dedup/debounce defaults, cron shorthands), 1:1 with the official client
-  (TCP mode; `embedded` raises). Options read as `x or default`, so 0
-  means the default. The constructor rejects, before the Queue and Worker
-  exist, only values that would fail later: a NaN, negative or infinite
-  aging interval or retry delay, an infinite batch timeout or rate window, a
-  rate `max` below 1, a value `int()`/`float()` cannot read, or a callback
-  that is not callable
-- **Connection**: auth token, TLS (`tls=True`, `{"ca_file": ...}`,
-  `{"verify": False}`), pipelining, lazy reconnect (0.5–5 s backoff),
-  structured telemetry; `connect_timeout`/`command_timeout` are seconds
-  > 0. `connect_timeout=None` connects without a client deadline, and
-  `command_timeout=None` or `math.inf` disables the command deadline
+  (TCP mode; `embedded` raises). Forwards `lock_ttl_ms`, `ack_batch`,
+  `on_telemetry`, `command_timeout`, `connect_timeout`, `prefix_key`, and
+  `group`, and rejects unknown keyword arguments with `TypeError`. Options read
+  as `x or default`, so 0 means the default. The constructor rejects, before
+  the Queue and Worker exist, only values that would fail later: a NaN,
+  negative or infinite aging interval or retry delay, an infinite batch timeout
+  or rate window, a rate `max` below 1, a value `int()`/`float()` cannot read,
+  or a callback that is not callable
+- **Connection**: auth token, TLSv1.2+ (`tls=True`, `{"ca_file": ...}`,
+  `{"verify": False}`, or `ssl.SSLContext`; serialized OpenSSL read/write),
+  pipelining, iterative MessagePack pre-validation, lazy reconnect (jittered
+  0.5–5 s backoff), structured telemetry; `connect_timeout`/`command_timeout`
+  are seconds > 0. `connect_timeout=None` connects without a client deadline,
+  and `command_timeout=None` or `math.inf` disables the command deadline
 
 Not applicable outside Bun (by design): embedded mode, sandboxed workers,
 `QueueEvents` (in-process subscription; use webhooks or SSE/WS on the HTTP

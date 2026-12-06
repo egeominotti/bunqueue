@@ -1,14 +1,17 @@
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::mpsc;
+use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
 
 use rmpv::Value;
 
-use crate::wire::{Map, as_map, command, get, map, map_with_nil};
+use crate::wire::{Map, as_map, command, get, id_string, map, map_with_nil, value_as_i64};
 use crate::worker::Worker;
-use crate::{Connection, Error, Job, ProcessError, Result, WorkerOptions};
+use crate::worker_lifecycle::WorkerHeartbeatGuard;
+use crate::worker_runtime::{jittered_duration, join_all};
+use crate::worker_state::WorkerSync;
+use crate::{Connection, Error, Job, ProcessError, Result};
 
 const MAX_SETTLEMENT_RETRIES: usize = 5;
 const TRANSIENT_BROKER_ERRORS: &[&str] = &[
@@ -58,40 +61,87 @@ pub(crate) fn extract_pulled_batch(response: &Map) -> Result<Vec<(Map, String)>>
     Ok(batch)
 }
 
-pub(crate) struct JobHeartbeatGuard {
-    stop: Option<mpsc::Sender<()>>,
-    connection: Connection,
-    handle: Option<thread::JoinHandle<()>>,
+pub(crate) fn dispatch_pulled_batch<F>(
+    worker: &Worker,
+    batch: Vec<(Map, String)>,
+    start_hb: F,
+) -> Result<usize>
+where
+    F: FnOnce(&Worker) -> Result<Option<WorkerHeartbeatGuard>>,
+{
+    let _batch_hb = match start_hb(worker) {
+        Ok(guard) => guard,
+        Err(error) => {
+            let reason = error.to_string();
+            fail_unspawned_batch(worker, batch, &reason);
+            return Err(error);
+        }
+    };
+    execute_pulled_batch(worker, batch)
 }
 
-impl Drop for JobHeartbeatGuard {
-    fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
+pub(crate) fn execute_pulled_batch(worker: &Worker, batch: Vec<(Map, String)>) -> Result<usize> {
+    let processed = batch.len();
+    let mut handles = Vec::new();
+    let mut first_error = None;
+    let mut iter = batch.into_iter();
+    while let Some((raw, token)) = iter.next() {
+        let fallback_id = get(&raw, "id").and_then(id_string).unwrap_or_default();
+        let fallback_token = token.clone();
+        let cloned = worker.clone();
+        match thread::Builder::new()
+            .name(format!("bunqueue-job-{}", worker.id))
+            .spawn(move || process_job(&cloned, raw, token))
+        {
+            Ok(handle) => handles.push(handle),
+            Err(error) => {
+                let reason = format!("failed to spawn processor thread: {error}");
+                fail_unspawned_job(worker, fallback_id, fallback_token, &reason);
+                fail_unspawned_batch(worker, iter, &reason);
+                let _ = join_all(std::mem::take(&mut handles));
+                return Err(Error::Connection(reason));
+            }
         }
-        self.connection.close();
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+        if handles.len() == worker.options.concurrency {
+            if let Err(error) = join_all(std::mem::take(&mut handles)) {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
         }
     }
+    if let Err(error) = join_all(handles) {
+        if first_error.is_none() {
+            first_error = Some(error);
+        }
+    }
+    if let Some(error) = first_error {
+        return Err(error);
+    }
+    Ok(processed)
 }
 
 pub(crate) fn process_job(worker: &Worker, raw: Map, token: String) -> Result<()> {
     let _active = worker.stats.enter_active();
-    let job = Job::new(
+    let id = get(&raw, "id").and_then(id_string).unwrap_or_default();
+    let (_lease_guard, lease_handle, externally_transitioned) =
+        worker.sync.register_active_lease(id.clone(), token.clone());
+    let job = Job::new_active(
         raw.clone(),
         worker.command_connection.clone(),
-        Some(token.clone()),
+        token.clone(),
+        lease_handle,
     );
-    let id = job.id();
-    let heartbeat = start_job_heartbeat(&worker.options, id.clone(), token.clone());
     let limit = get(&raw, "stackTraceLimit")
-        .and_then(Value::as_i64)
+        .and_then(value_as_i64)
         .unwrap_or(10)
         .max(1) as usize;
 
-    let result = match catch_unwind(AssertUnwindSafe(|| (worker.processor)(job))) {
+    match catch_unwind(AssertUnwindSafe(|| (worker.processor)(job))) {
         Ok(Ok(value)) => {
+            if externally_transitioned.load(Ordering::Acquire) {
+                return Ok(());
+            }
             let ack = command(
                 "ACK",
                 map_with_nil([
@@ -100,15 +150,18 @@ pub(crate) fn process_job(worker: &Worker, raw: Map, token: String) -> Result<()
                     ("result", value),
                 ]),
             );
-            settle_with_retry(&worker.command_connection, ack).map(|response| {
+            settle_with_retry(&worker.command_connection, &worker.sync, ack).map(|response| {
                 if terminal_outcome_applied(&response) {
                     worker.stats.record_processed();
                 }
             })
         }
         Ok(Err(error)) => {
+            if externally_transitioned.load(Ordering::Acquire) {
+                return Ok(());
+            }
             let fail = build_fail_command(id, token, &error, limit);
-            settle_with_retry(&worker.command_connection, fail).map(|response| {
+            settle_with_retry(&worker.command_connection, &worker.sync, fail).map(|response| {
                 if terminal_outcome_applied(&response) {
                     worker.stats.record_failed();
                 }
@@ -116,18 +169,43 @@ pub(crate) fn process_job(worker: &Worker, raw: Map, token: String) -> Result<()
         }
         Err(payload) => {
             let message = panic_message(payload);
-            let panic_error = ProcessError::retryable(format!("processor panicked: {message}"));
-            let fail = build_fail_command(id, token, &panic_error, limit);
-            if let Ok(response) = settle_with_retry(&worker.command_connection, fail) {
-                if terminal_outcome_applied(&response) {
-                    worker.stats.record_failed();
+            if !externally_transitioned.load(Ordering::Acquire) {
+                let panic_error = ProcessError::retryable(format!("processor panicked: {message}"));
+                let fail = build_fail_command(id, token, &panic_error, limit);
+                if let Ok(response) =
+                    settle_with_retry(&worker.command_connection, &worker.sync, fail)
+                {
+                    if terminal_outcome_applied(&response) {
+                        worker.stats.record_failed();
+                    }
                 }
             }
             Err(Error::Command(format!("processor panicked: {message}")))
         }
-    };
-    drop(heartbeat);
-    result
+    }
+}
+
+pub(crate) fn fail_unspawned_batch<I>(worker: &Worker, batch: I, reason: &str)
+where
+    I: IntoIterator<Item = (Map, String)>,
+{
+    for (raw, token) in batch {
+        let id = get(&raw, "id").and_then(id_string).unwrap_or_default();
+        fail_unspawned_job(worker, id, token, reason);
+    }
+}
+
+pub(crate) fn fail_unspawned_job(worker: &Worker, id: String, token: String, reason: &str) {
+    if id.is_empty() {
+        return;
+    }
+    let error = ProcessError::retryable(reason);
+    let fail = build_fail_command(id, token, &error, 10);
+    if let Ok(response) = settle_with_retry(&worker.command_connection, &worker.sync, fail) {
+        if terminal_outcome_applied(&response) {
+            worker.stats.record_failed();
+        }
+    }
 }
 
 fn build_fail_command(id: String, token: String, error: &ProcessError, limit: usize) -> Map {
@@ -146,7 +224,7 @@ fn build_fail_command(id: String, token: String, error: &ProcessError, limit: us
     )
 }
 
-fn settle_with_retry(connection: &Connection, cmd: Map) -> Result<Map> {
+fn settle_with_retry(connection: &Connection, sync: &WorkerSync, cmd: Map) -> Result<Map> {
     let mut backoff = Duration::from_millis(50);
     for attempt in 0..=MAX_SETTLEMENT_RETRIES {
         match connection.call(cmd.clone()) {
@@ -155,7 +233,10 @@ fn settle_with_retry(connection: &Connection, cmd: Map) -> Result<Map> {
                 if attempt == MAX_SETTLEMENT_RETRIES || !is_transient_settlement_error(&error) {
                     return Err(error);
                 }
-                thread::sleep(backoff);
+                let delay = jittered_duration(backoff);
+                if sync.wait_until_closing(delay) || connection.is_closed() {
+                    return Err(Error::Closed);
+                }
                 backoff = (backoff * 2).min(Duration::from_millis(500));
             }
         }
@@ -182,45 +263,6 @@ fn terminal_outcome_applied(response: &Map) -> bool {
         .and_then(|data| get(data, "applied"))
         .and_then(Value::as_bool)
         != Some(false)
-}
-
-fn start_job_heartbeat(
-    options: &WorkerOptions,
-    id: String,
-    token: String,
-) -> Option<JobHeartbeatGuard> {
-    let interval = options.heartbeat_interval?;
-    if interval.is_zero() {
-        return None;
-    }
-    let connection = Connection::new(options.connection.clone());
-    let thread_connection = connection.clone();
-    let (send, receive) = mpsc::channel();
-    let handle = thread::spawn(move || {
-        loop {
-            match receive.recv_timeout(interval) {
-                Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    let outcome = thread_connection.call(command(
-                        "JobHeartbeatB",
-                        map([
-                            ("ids", Value::Array(vec![Value::from(id.clone())])),
-                            ("tokens", Value::Array(vec![Value::from(token.clone())])),
-                        ]),
-                    ));
-                    if matches!(outcome, Err(Error::Closed)) {
-                        break;
-                    }
-                }
-            }
-        }
-        thread_connection.close();
-    });
-    Some(JobHeartbeatGuard {
-        stop: Some(send),
-        connection,
-        handle: Some(handle),
-    })
 }
 
 fn panic_message(payload: Box<dyn Any + Send>) -> String {

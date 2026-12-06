@@ -11,7 +11,7 @@ import type { Command, Response } from './connection-types.js';
 import { CommandError, CommandTimeoutError, ConnectionClosedError } from './errors.js';
 import { terminalOutcomeWasApplied } from './terminal-outcome.js';
 import { safeTimeout } from './timing.js';
-import type { WorkerOptions } from './worker-types.js';
+import { jitteredBackoff, type WorkerOptions } from './worker-types.js';
 
 export const DEFAULT_SETTLEMENT_MAX_RETRIES = 5;
 export const DEFAULT_SETTLEMENT_BASE_DELAY_MS = 50;
@@ -84,7 +84,7 @@ export async function callWithTransientRetry<R = Response>(
       if (attempt >= maxRetries || isAborted() || !isTransientSettlementError(err)) {
         throw err;
       }
-      const delayMs = Math.min(baseDelayMs * 2 ** attempt, maxDelayMs);
+      const delayMs = jitteredBackoff(Math.min(baseDelayMs * 2 ** attempt, maxDelayMs));
       await sleepAbortable(delayMs, opts.signal);
       if (isAborted()) throw lastError;
     }
@@ -131,6 +131,10 @@ export function createWorkerConnection(opts: WorkerOptions): Connection {
     socketPath: opts.socketPath,
     token: opts.token,
     tls: opts.tls,
+    connectTimeoutMs: opts.connectTimeoutMs,
+    commandTimeoutMs: opts.commandTimeoutMs,
+    maxInFlight: opts.maxInFlight,
+    maxWriteQueueBytes: opts.maxWriteQueueBytes,
     logger: opts.logger,
     onTelemetry: opts.onTelemetry,
   });

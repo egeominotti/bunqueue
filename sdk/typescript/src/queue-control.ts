@@ -89,8 +89,11 @@ export const controlMethods = {
     );
   },
 
-  async retryCompleted(this: Ctx, id?: string): Promise<void> {
-    await this.call(compact({ cmd: 'RetryCompleted', queue: this.name, id }) as { cmd: string });
+  async retryCompleted(this: Ctx, id?: string): Promise<number> {
+    const response = await this.call<CountResponse>(
+      compact({ cmd: 'RetryCompleted', queue: this.name, id }) as { cmd: string }
+    );
+    return Number(response.count ?? 0);
   },
 
   // ----------------------------------------------------------- job mutations

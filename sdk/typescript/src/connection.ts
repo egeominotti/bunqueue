@@ -3,7 +3,7 @@
 import type { Socket } from 'node:net';
 import { ConnectionBase } from './connection-base.js';
 import type { Command, Response } from './connection-types.js';
-import { DrainController } from './connection-write.js';
+import { awaitWriteQueueRoom, DrainController } from './connection-write.js';
 import { CommandError, CommandTimeoutError, ConnectionClosedError } from './errors.js';
 import { PROTOCOL_VERSION } from './frame.js';
 import { nowMs } from './observability.js';
@@ -148,31 +148,28 @@ export class Connection extends ConnectionBase {
         );
       }
 
-      while (socket.writableLength + outbound.byteLength > this.maxWriteQueueBytes) {
-        if (!socket.writableNeedDrain && this.pendingWrites === 0) {
-          throw new ConnectionClosedError(
-            `outbound write queue ${socket.writableLength} + ${outbound.byteLength} exceeds maxWriteQueueBytes ${this.maxWriteQueueBytes}`
-          );
-        }
-        const rem = remainingMs();
-        if (rem <= 0) {
-          this.telemetry.timeout(command.cmd, reqId);
-          throw new CommandTimeoutError(`no response for ${command.cmd} within timeout`);
-        }
-        await this.drain.wait(socket, rem, command.cmd);
-        socket = this.socket;
-        if (!this.connected || !socket || bpEpoch !== this.backpressure.epoch) {
-          throw new ConnectionClosedError('connection lost');
-        }
-      }
+      const gen = this.connectGeneration;
+      const onTimeout = () => {
+        this.telemetry.timeout(command.cmd, reqId);
+        this.noteTimeout(gen);
+      };
+
+      socket = await awaitWriteQueueRoom(socket, outbound.byteLength, command.cmd, {
+        drain: this.drain,
+        getSocket: () => this.socket,
+        isActive: () => this.connected && bpEpoch === this.backpressure.epoch,
+        getPendingWrites: () => this.pendingWrites,
+        maxWriteQueueBytes: this.maxWriteQueueBytes,
+        remainingMs,
+        onTimeout,
+      });
 
       const wireTimeoutMs = remainingMs();
       if (wireTimeoutMs <= 0) {
-        this.telemetry.timeout(command.cmd, reqId);
+        onTimeout();
         throw new CommandTimeoutError(`no response for ${command.cmd} within timeout`);
       }
 
-      const gen = this.connectGeneration;
       const wireStartMs = nowMs();
       const activeSocket = socket;
       slotHeld = false;

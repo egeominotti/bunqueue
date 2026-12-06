@@ -70,7 +70,32 @@ pub(crate) fn id_string(value: &Value) -> Option<String> {
         .map(str::to_owned)
         .or_else(|| value.as_i64().map(|number| number.to_string()))
         .or_else(|| value.as_u64().map(|number| number.to_string()))
-        .or_else(|| value.as_f64().map(|number| format!("{number:.0}")))
+        .or_else(|| {
+            value
+                .as_f64()
+                .filter(|number| number.is_finite() && number.fract() == 0.0)
+                .map(|number| format!("{number:.0}"))
+        })
+}
+
+pub(crate) fn value_as_i64(value: &Value) -> Option<i64> {
+    if let Some(number) = value.as_i64() {
+        return Some(number);
+    }
+    if let Some(number) = value.as_u64() {
+        return i64::try_from(number).ok();
+    }
+    value.as_f64().and_then(|number| {
+        if number.is_finite()
+            && number.fract() == 0.0
+            && number >= (i64::MIN as f64)
+            && number < (i64::MAX as f64)
+        {
+            Some(number as i64)
+        } else {
+            None
+        }
+    })
 }
 
 /// Validates protocol-safe shapes and converts integers outside int32 to f64.

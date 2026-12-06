@@ -32,8 +32,14 @@ export function buildClientTls(
   if (!tls) return undefined;
   const bareHost = host && host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
   const defaultServername = bareHost && isIP(bareHost) === 0 ? bareHost : undefined;
-  if (tls === true) return defaultServername ? { servername: defaultServername } : true;
+  if (tls === true) {
+    return defaultServername
+      ? { minVersion: 'TLSv1.2', servername: defaultServername }
+      : { minVersion: 'TLSv1.2' };
+  }
   const servername = tls.servername ?? defaultServername;
+  const rawMin = (tls as { minVersion?: unknown }).minVersion;
+  const minVersion = typeof rawMin === 'string' ? rawMin : 'TLSv1.2';
   const ca =
     tls.ca !== undefined ? tls.ca : tls.caFile !== undefined ? readFileSync(tls.caFile) : undefined;
   const cert =
@@ -49,6 +55,7 @@ export function buildClientTls(
         ? readFileSync(tls.keyFile)
         : undefined;
   return {
+    minVersion,
     ...(tls.rejectUnauthorized !== undefined && { rejectUnauthorized: tls.rejectUnauthorized }),
     ...(ca !== undefined && { ca }),
     ...(cert !== undefined && { cert }),
@@ -70,6 +77,7 @@ export function createConnection(
   return new Promise((resolve, reject) => {
     const socketPath = target.socketPath || undefined;
     const host = target.host ?? 'localhost';
+    const bareHost = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
     const port = target.port ?? 6789;
     const description = socketPath ? `unix:${socketPath}` : `${host}:${port}`;
     const tls = buildClientTls(target.tls, socketPath ? undefined : host);
@@ -106,10 +114,10 @@ export function createConnection(
         tls === undefined
           ? socketPath
             ? connectTcp({ path: socketPath })
-            : connectTcp({ host, port })
+            : connectTcp({ host: bareHost, port })
           : socketPath
             ? connectTls({ path: socketPath, ...(tls === true ? {} : tls) })
-            : connectTls({ host, port, ...(tls === true ? {} : tls) });
+            : connectTls({ host: bareHost, port, ...(tls === true ? {} : tls) });
     } catch (error) {
       fail(new Error(`Failed to connect to ${description}: ${String(error)}`));
       return;

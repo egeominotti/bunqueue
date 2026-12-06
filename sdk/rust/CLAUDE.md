@@ -29,12 +29,16 @@ formatted exclusively by rustfmt.
   the complete user `data` value (including explicit `Value::Nil` on `ACK` and
   `update_job_data`) and decode only the legacy name envelope.
 - Worker isolates `PULLB`, command settlement (`ACK`/`FAIL`/job ops with
-  bounded transient retries), and lifecycle (`RegisterWorker`/`Heartbeat`/
-  `UnregisterWorker`) on separate connections. Pre-validate every pulled job and
-  non-empty token before spawning threads; catch processor panics to `FAIL`
-  immediately; stop and join every heartbeat and processor thread via RAII
-  guards even on panic or error. Never detach work merely to make stop return
-  sooner, and never dial on `Worker::close()`.
+  bounded jittered interruptible transient retries), lifecycle
+  (`RegisterWorker`/`Heartbeat`/`UnregisterWorker` serialized via
+  `register_lock`), and batched `JobHeartbeatB` lease renewals on separate
+  connections. Pre-validate every pulled job and non-empty token before
+  spawning threads via non-panicking `thread::Builder::new().spawn`; catch
+  processor panics to `FAIL` immediately; suppress auto-`ACK`/`FAIL` when a
+  processor invokes lease-bound `Job` transitions; enforce a single active
+  `Worker::run()` runner per worker; never detach work merely to make stop
+  return sooner, never dial on `Worker::close()`, and never swallow settlement
+  errors as `Ok(())` on shutdown.
 - `FlowProducer` must remain a compile-then-commit API: pure plan, one `PUSHF`,
   exact snapshot validation, then node construction. Never reintroduce
   child-first `PUSH`, placeholder parents, `UpdateParent`, or rollback loops.

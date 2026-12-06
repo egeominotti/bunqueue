@@ -9,6 +9,7 @@ Job -> Circuit Breaker -> TTL check -> CancelSignal -> Retry -> Middleware -> Pr
 
 from __future__ import annotations
 
+import time
 from typing import Any, Callable, Dict, List, Optional
 
 from ..errors import DelayedError
@@ -16,6 +17,7 @@ from ..job import Job
 from ..queue import Queue
 from ..worker import Worker
 from .aging import PriorityAger
+from .app_api import BunqueueApi
 from .batch import BatchAccumulator
 from .cancellation import CancellationManager, CancelSignal
 from .circuit_breaker import WorkerCircuitBreaker
@@ -24,19 +26,17 @@ from .rate_gate import RateGate
 from .retry import execute_with_retry
 from .triggers import TriggerManager
 from .ttl import TtlChecker
-from .validation import validate_bunqueue_options
+from .validation import normalize_bunqueue_options, validate_bunqueue_options
 
 Processor = Callable[[Job], Any]
-
-
-from .app_api import BunqueueApi
 
 
 class Bunqueue(BunqueueApi):
     """All-in-one Queue + Worker with routes, middleware, cron, batch, retry,
     circuit breaker, TTL, priority aging, cancellation, dedup/debounce."""
 
-    def __init__(self, name: str, **opts: Any) -> None:
+    def __init__(self, name: str, **raw_opts: Any) -> None:
+        opts = normalize_bunqueue_options(raw_opts)
         if opts.get("embedded"):
             raise ValueError(
                 "embedded mode requires the Bun runtime and the official bunqueue "
@@ -47,10 +47,10 @@ class Bunqueue(BunqueueApi):
             raise ValueError('Bunqueue requires "processor", "routes", or "batch"')
         if len(modes) > 1:
             raise ValueError('Bunqueue: use only one of "processor", "routes", or "batch"')
-        # Before the Queue and Worker exist: a rejected option leaks nothing.
         validate_bunqueue_options(opts)
 
-        self.name = name
+        prefix_key = opts.get("prefix_key", "")
+        self.name = prefix_key + name
         self._middlewares: List[Callable[[Job, Callable[[], Any]], Any]] = []
         self._retry_config: Optional[Dict[str, Any]] = opts.get("retry")
         self._ttl_checker = TtlChecker(opts["ttl"]) if opts.get("ttl") else None
@@ -73,27 +73,34 @@ class Bunqueue(BunqueueApi):
         self._trigger_mgr: Optional[TriggerManager] = None
         self._ager: Optional[PriorityAger] = None
 
-        connection = {
+        conn_kwargs: Dict[str, Any] = {
             "host": opts.get("host", "localhost"),
             "port": opts.get("port", 6789),
             "token": opts.get("token"),
             "tls": opts.get("tls"),
+            "on_telemetry": opts.get("on_telemetry"),
         }
-        self.queue = Queue(name, **connection)
+        if "command_timeout" in opts:
+            conn_kwargs["command_timeout"] = opts["command_timeout"]
+        if "connect_timeout" in opts:
+            conn_kwargs["connect_timeout"] = opts["connect_timeout"]
+
+        self.queue = Queue(name, prefix_key=prefix_key, **conn_kwargs)
         try:
-            self.worker = Worker(
-                name,
-                self._process_job,
-                host=connection["host"],
-                port=connection["port"],
-                token=connection["token"],
-                tls=connection["tls"],
-                concurrency=opts.get("concurrency", 4),
-                batch_size=opts.get("batch_size", 10),
-                poll_timeout_ms=opts.get("poll_timeout_ms", 5000),
-                heartbeat_interval_s=opts.get("heartbeat_interval_s", 10.0),
-                autorun=False,
-            )
+            worker_kwargs: Dict[str, Any] = {
+                **conn_kwargs,
+                "concurrency": opts.get("concurrency", 4),
+                "batch_size": opts.get("batch_size", 10),
+                "poll_timeout_ms": opts.get("poll_timeout_ms", 5000),
+                "heartbeat_interval_s": opts.get("heartbeat_interval_s", 10.0),
+                "ack_batch": opts.get("ack_batch"),
+                "group": opts.get("group"),
+                "name": opts.get("worker_name"),
+                "autorun": False,
+            }
+            if "lock_ttl_ms" in opts:
+                worker_kwargs["lock_ttl_ms"] = opts["lock_ttl_ms"]
+            self.worker = Worker(self.queue.name, self._process_job, **worker_kwargs)
             if opts.get("dlq"):
                 self.queue.set_dlq_config(opts["dlq"])
             limiter = opts.get("rate_limit") or opts.get("limiter")
@@ -147,8 +154,6 @@ class Bunqueue(BunqueueApi):
         if self._ttl_checker is not None and self._ttl_checker.is_expired(
             job.name or "", timestamp
         ):
-            import time
-
             raise RuntimeError(f"Job expired (age: {int(time.time() * 1000 - timestamp)}ms)")
         signal = self._cancellation.register(job.id)
         try:
@@ -168,7 +173,7 @@ class Bunqueue(BunqueueApi):
                 self._cb.on_success()
             return result
         finally:
-            self._cancellation.unregister(job.id)
+            self._cancellation.unregister(job.id, signal)
 
     def _run_middleware_chain(self, job: Job, signal: CancelSignal) -> Any:
         if not self._middlewares:

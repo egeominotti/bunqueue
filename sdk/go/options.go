@@ -59,7 +59,11 @@ func normalizeGroupIDOption(value any) (string, error) {
 	case string:
 		return v, nil
 	case int:
-		return strconv.Itoa(v), nil
+		v64 := int64(v)
+		if v64 < -9007199254740991 || v64 > 9007199254740991 {
+			return "", fmt.Errorf("numeric groupId must be a safe integer")
+		}
+		return strconv.FormatInt(v64, 10), nil
 	case int8:
 		return strconv.FormatInt(int64(v), 10), nil
 	case int16:
@@ -87,14 +91,20 @@ func normalizeGroupIDOption(value any) (string, error) {
 			return "", fmt.Errorf("numeric groupId must be a safe integer")
 		}
 		return strconv.FormatUint(v, 10), nil
+	case float32:
+		return normalizeFloatGroupID(float64(v))
 	case float64:
-		if math.IsNaN(v) || math.IsInf(v, 0) || v != math.Trunc(v) || v < -9007199254740991 || v > 9007199254740991 {
-			return "", fmt.Errorf("numeric groupId must be a safe integer")
-		}
-		return strconv.FormatInt(int64(v), 10), nil
+		return normalizeFloatGroupID(v)
 	default:
 		return "", fmt.Errorf("groupId must be a string or safe integer")
 	}
+}
+
+func normalizeFloatGroupID(v float64) (string, error) {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v != math.Trunc(v) || v < -9007199254740991 || v > 9007199254740991 {
+		return "", fmt.Errorf("numeric groupId must be a safe integer")
+	}
+	return strconv.FormatInt(int64(v), 10), nil
 }
 
 func validateAllowedKeys(m map[string]any, optionName string, allowed map[string]bool) error {

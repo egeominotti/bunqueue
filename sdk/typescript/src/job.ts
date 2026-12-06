@@ -218,6 +218,7 @@ export class Job<T = unknown> {
         cmd: string;
       }
     );
+    this.onExternalTransition?.();
   }
 
   async moveToDelayed(delayMs: number): Promise<void> {

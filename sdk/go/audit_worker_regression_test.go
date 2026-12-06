@@ -255,8 +255,8 @@ func TestAuditRegressionWorkerStopBeforeRunExitsImmediately(t *testing.T) {
 
 func TestAuditRegressionWorkerStopInterruptsLongPollPromptly(t *testing.T) {
 	pullStarted := make(chan struct{}, 1)
-	var broker *fakeBroker
-	broker = startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
+	stopBroker := make(chan struct{})
+	broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
 		switch asString(cmd["cmd"]) {
 		case "PULLB":
 			select {
@@ -265,7 +265,7 @@ func TestAuditRegressionWorkerStopInterruptsLongPollPromptly(t *testing.T) {
 			}
 			// Simulate a 5s server-side long poll (unblocked on broker close).
 			select {
-			case <-broker.stopCh:
+			case <-stopBroker:
 				return nil, true
 			case <-time.After(5 * time.Second):
 				return map[string]any{"ok": true, "jobs": []any{}, "tokens": []any{}}, false
@@ -274,6 +274,7 @@ func TestAuditRegressionWorkerStopInterruptsLongPollPromptly(t *testing.T) {
 			return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
 		}
 	})
+	t.Cleanup(func() { close(stopBroker) })
 
 	worker := NewWorker("long-poll-stop", func(*Job) (any, error) { return nil, nil }, WorkerOptions{
 		Host:             "127.0.0.1",
@@ -309,8 +310,8 @@ func TestAuditRegressionWorkerConcurrentCloseSingleClosedEventAndDrain(t *testin
 	var heartbeatsDuringDrain atomic.Int64
 	delivered := atomic.Bool{}
 
-	var broker *fakeBroker
-	broker = startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
+	stopBroker := make(chan struct{})
+	broker := startFakeBroker(t, func(_ int64, cmd map[string]any, _ net.Conn) (map[string]any, bool) {
 		switch asString(cmd["cmd"]) {
 		case "PULLB":
 			if delivered.CompareAndSwap(false, true) {
@@ -321,7 +322,7 @@ func TestAuditRegressionWorkerConcurrentCloseSingleClosedEventAndDrain(t *testin
 				}, false
 			}
 			select {
-			case <-broker.stopCh:
+			case <-stopBroker:
 				return nil, true
 			case <-time.After(3 * time.Second):
 				return map[string]any{"ok": true, "jobs": []any{}, "tokens": []any{}}, false
@@ -333,6 +334,7 @@ func TestAuditRegressionWorkerConcurrentCloseSingleClosedEventAndDrain(t *testin
 			return map[string]any{"ok": true, "data": map[string]any{"ok": true}}, false
 		}
 	})
+	t.Cleanup(func() { close(stopBroker) })
 
 	var closedEvents atomic.Int64
 	var jobFinished atomic.Bool
