@@ -39,7 +39,7 @@ export class PostgresQueueManagerLease extends PostgresQueueManagerDelivery {
         (await this.renewLeaseBatch([{ id: target, token: leaseToken, durationMs: duration }])) ===
         1
       );
-    });
+    }, 'critical');
   }
 
   async heartbeatDurable(id: JobId, token?: string, duration?: number): Promise<boolean> {
@@ -52,7 +52,7 @@ export class PostgresQueueManagerLease extends PostgresQueueManagerDelivery {
       const leaseToken = this.tokenFor(target, token);
       if (!leaseToken) return false;
       return (await this.renewLeaseBatch([{ id: target, token: leaseToken }])) === 1;
-    });
+    }, 'critical');
   }
 
   async heartbeatBatchDurable(ids: JobId[], tokens?: string[]): Promise<number> {
@@ -63,7 +63,7 @@ export class PostgresQueueManagerLease extends PostgresQueueManagerDelivery {
         return token ? [{ id, token }] : [];
       });
       return await this.renewLeaseBatch(requests);
-    });
+    }, 'critical');
   }
 
   override jobHeartbeat(id: JobId, token?: string): boolean {

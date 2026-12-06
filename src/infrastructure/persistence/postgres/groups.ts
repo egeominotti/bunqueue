@@ -70,11 +70,10 @@ export async function getPostgresGroupActiveCount(
   groupId: string
 ): Promise<number> {
   assertGroupId(groupId);
-  const now = await databaseNow(ctx.sql);
   const [row] = await ctx.sql<{ count: number | string | bigint }[]>`
     SELECT COUNT(*)::bigint AS count FROM bunqueue_jobs
     WHERE namespace = ${ctx.config.namespace} AND queue = ${queue}
-      AND group_id = ${groupId} AND state = 'active' AND lease_until > ${now}
+      AND group_id = ${groupId} AND state = 'active'
   `;
   return Number(row.count);
 }

@@ -8,6 +8,8 @@ interface QueuedAdmission {
   readonly resolve: () => void;
 }
 
+export type PostgresOperationPriority = 'normal' | 'critical';
+
 export type PostgresSyncAdmission<T> =
   { readonly accepted: true; readonly value: T } | { readonly accepted: false };
 
@@ -18,6 +20,7 @@ export class PostgresOperationGate {
   private active = 0;
   private running = 0;
   private readonly queued: QueuedAdmission[] = [];
+  private readonly criticalQueued: QueuedAdmission[] = [];
   private drainPromise: Promise<void> | null = null;
   private resolveDrain: (() => void) | null = null;
 
@@ -26,10 +29,13 @@ export class PostgresOperationGate {
     private readonly maxQueued = Number.POSITIVE_INFINITY
   ) {}
 
-  async run<T>(operation: () => Promise<T>): Promise<T> {
+  async run<T>(
+    operation: () => Promise<T>,
+    priority: PostgresOperationPriority = 'normal'
+  ): Promise<T> {
     const parent = this.scopes.getStore();
     const nested = parent?.active === true;
-    await this.admit(nested);
+    await this.admit(nested, priority);
     const scope = { active: true };
     try {
       return await this.scopes.run(scope, operation);
@@ -64,7 +70,7 @@ export class PostgresOperationGate {
     return this.drainPromise;
   }
 
-  private async admit(nested: boolean): Promise<void> {
+  private async admit(nested: boolean, priority: PostgresOperationPriority): Promise<void> {
     if (!this.accepting && !this.scopes.getStore()?.active) {
       throw new Error('PostgreSQL queue manager is shutting down');
     }
@@ -77,11 +83,12 @@ export class PostgresOperationGate {
       this.active++;
       return;
     }
-    if (this.queued.length >= this.maxQueued) {
+    const queue = priority === 'critical' ? this.criticalQueued : this.queued;
+    if (queue.length >= this.maxQueued) {
       throw new Error('PostgreSQL operation queue is saturated');
     }
     this.active++;
-    await new Promise<void>((resolve) => this.queued.push({ resolve }));
+    await new Promise<void>((resolve) => queue.push({ resolve }));
   }
 
   private enterSync(): PostgresOperationScope {
@@ -96,7 +103,7 @@ export class PostgresOperationGate {
     scope.active = false;
     this.active--;
     if (!nested) {
-      const next = this.queued.shift();
+      const next = this.criticalQueued.shift() ?? this.queued.shift();
       if (next) next.resolve();
       else this.running--;
     }

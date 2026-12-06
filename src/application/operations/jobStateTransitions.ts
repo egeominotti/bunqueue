@@ -6,7 +6,7 @@
  * - moveToWaitingChildren: Active -> WaitingChildren
  */
 
-import { MAX_TIMELINE_ENTRIES, type JobId } from '../../domain/types/job';
+import { MAX_TIMELINE_ENTRIES, preserveReadyRunAt, type JobId } from '../../domain/types/job';
 import { EventType } from '../../domain/types/queue';
 import type { JobManagementContext } from './jobManagement';
 import { shardIndex, processingShardIndex } from '../../shared/hash';
@@ -48,7 +48,7 @@ export async function moveActiveToWait(
       return null;
     }
     const now = Date.now();
-    job.runAt = now;
+    job.runAt = preserveReadyRunAt(job.runAt, now);
     job.startedAt = null;
     shard.getQueue(job.queue).push(job);
     shard.incrementQueued(jobId, false, job.createdAt, job.queue, job.runAt);

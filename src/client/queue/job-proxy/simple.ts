@@ -62,7 +62,7 @@ export function createSimpleJob<T>(
         getSharedManager().addLog(jobId(id), message);
         return;
       }
-      if (tcp) await tcp.send({ cmd: 'AddLog', id, message });
+      if (tcp) args.assertLogAdded(await tcp.send({ cmd: 'AddLog', id, message }));
     },
     getState: () => ctx.getJobState(id),
     remove: () => ctx.removeAsync(id),
@@ -267,27 +267,29 @@ export function createSimpleJob<T>(
       if (embedded) return await getSharedManager().getFailedChildrenValues(jobId(id));
       if (!tcp) return {};
       const response = await tcp.send({ cmd: 'GetFailedChildrenValues', id });
+      assertFlowTcpOk(response, 'GetFailedChildrenValues');
       return (response.values as Record<string, string> | undefined) ?? {};
     },
     getIgnoredChildrenFailures: async () => {
       if (embedded) return await getSharedManager().getIgnoredChildrenFailures(jobId(id));
       if (!tcp) return {};
       const response = await tcp.send({ cmd: 'GetIgnoredChildrenFailures', id });
+      assertFlowTcpOk(response, 'GetIgnoredChildrenFailures');
       return (response.values as Record<string, string> | undefined) ?? {};
     },
     removeChildDependency: async () => {
       if (embedded) return await getSharedManager().removeChildDependency(jobId(id));
       if (!tcp) return false;
       const response = await tcp.send({ cmd: 'RemoveChildDependency', id });
+      assertFlowTcpOk(response, 'RemoveChildDependency');
       return (response.removed as boolean | undefined) ?? false;
     },
     removeDeduplicationKey: () => removeJobDeduplicationKey(id, embedded ?? false, tcp),
     removeUnprocessedChildren: async () => {
-      if (embedded) {
-        await getSharedManager().removeUnprocessedChildren(jobId(id));
-        return;
-      }
-      if (tcp) await tcp.send({ cmd: 'RemoveUnprocessedChildren', id });
+      if (embedded) return void (await getSharedManager().removeUnprocessedChildren(jobId(id)));
+      if (!tcp) return;
+      const response = await tcp.send({ cmd: 'RemoveUnprocessedChildren', id });
+      assertFlowTcpOk(response, 'RemoveUnprocessedChildren');
     },
   };
 }

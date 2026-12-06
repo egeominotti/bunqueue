@@ -11,6 +11,7 @@ import {
 import { drainPostgresQueue, obliteratePostgresQueue } from './queueDestruction';
 import { promotePostgresJobs } from './promotion';
 import {
+  type ChangePostgresDelayOptions,
   changePostgresDelay,
   changePostgresPriority,
   clearPostgresJobUniqueKey,
@@ -257,8 +258,8 @@ export class PostgresQueueStore extends PostgresLeaseStore {
     updatePostgresProgress(this.context, id, value, message);
   changePriority = (id: JobId, priority: number, lifo?: boolean) =>
     changePostgresPriority(this.context, id, priority, lifo);
-  changeDelay = (id: JobId, runAt: number, token?: string) =>
-    changePostgresDelay(this.context, id, runAt, token);
+  changeDelay = (id: JobId, runAt: number, token?: string, options?: ChangePostgresDelayOptions) =>
+    changePostgresDelay(this.context, id, runAt, token, options);
   moveToWaitingChildren = (id: JobId, token?: string) =>
     movePostgresJobToWaitingChildren(this.context, id, token);
   clearUniqueKey = (id: JobId) => clearPostgresJobUniqueKey(this.context, id);

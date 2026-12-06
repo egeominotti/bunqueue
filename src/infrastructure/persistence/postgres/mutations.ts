@@ -1,6 +1,11 @@
 import type { TransactionSQL } from 'bun';
 import { priorityChange } from '../../../domain/job/mutations';
-import { MAX_TIMELINE_ENTRIES, type Job, type JobId } from '../../../domain/types/job';
+import {
+  MAX_TIMELINE_ENTRIES,
+  preserveReadyRunAt,
+  type Job,
+  type JobId,
+} from '../../../domain/types/job';
 import { decodePostgresJob, encodePostgresValue } from './codec';
 import { databaseNow, recordPostgresEvent, type PostgresContext } from './context';
 import { updatedPostgresJobData } from './jobData';
@@ -45,6 +50,7 @@ async function saveJob(
         END,
         lease_token = CASE WHEN ${state} = 'active' THEN lease_token ELSE NULL END,
         lease_until = CASE WHEN ${state} = 'active' THEN lease_until ELSE NULL END,
+        lease_renewals = CASE WHEN ${state} = 'active' THEN lease_renewals ELSE 0 END,
         version = version + 1
     WHERE namespace = ${ctx.config.namespace} AND id = ${String(job.id)}
     RETURNING *
@@ -132,15 +138,24 @@ export async function changePostgresPriority(
   });
 }
 
+export interface ChangePostgresDelayOptions {
+  readonly preserveEarlierRunAt?: boolean;
+  readonly onlyActive?: boolean;
+}
+
 export async function changePostgresDelay(
   ctx: PostgresContext,
   id: JobId,
   runAt: number,
-  token?: string
+  token?: string,
+  options?: ChangePostgresDelayOptions
 ): Promise<boolean> {
   return await ctx.sql.begin(async (tx) => {
     const row = await lockJob(tx, ctx, id);
-    if (!row || !['waiting', 'prioritized', 'delayed', 'active'].includes(row.state)) return false;
+    const allowedStates = options?.onlyActive
+      ? ['active']
+      : ['waiting', 'prioritized', 'delayed', 'active'];
+    if (!row || !allowedStates.includes(row.state)) return false;
     const now = await databaseNow(tx);
     if (
       row.state === 'active' &&
@@ -149,7 +164,9 @@ export async function changePostgresDelay(
       return false;
     }
     const stored = decodePostgresJob(row);
-    stored.job.runAt = runAt;
+    stored.job.runAt = options?.preserveEarlierRunAt
+      ? preserveReadyRunAt(stored.job.runAt, Math.min(runAt, now))
+      : runAt;
     stored.job.startedAt = null;
     delete stored.job.manuallyParked;
     const state = readyState(stored.job, now);

@@ -1,6 +1,6 @@
 # Client SDK: Worker (& sandboxed)
 
-> **Category:** Client SDK · **Source:** `src/client/worker/worker.ts`, `src/client/worker/runtime/`, `src/client/worker/types/`, `src/client/worker/handlers/`, `src/client/worker/processor.ts`, `src/client/worker/processorOutcome.ts`, `src/client/worker/processorResult.ts`, `src/client/worker/batchExecution.ts`, `src/client/worker/ackBatcher.ts`, `src/client/worker/ackFrontier.ts`, `src/client/worker/workerPull.ts`, `src/client/worker/pullFailureLog.ts`, `src/client/worker/workerHeartbeat.ts`, `src/domain/job/timeoutRule.ts` (shared with the broker), `src/client/queue-events/tcpSubscription.ts`, `src/client/sandboxed/worker.ts`, `src/client/sandboxed/runtime/`, `src/client/sandboxed/types/`, `src/client/sandboxed/wrapper.ts`, `src/client/sandboxed/queueOps.ts`
+> **Category:** Client SDK · **Source:** `src/client/worker/worker.ts`, `src/client/worker/runtime/`, `src/client/worker/types/`, `src/client/worker/handlers/`, `src/client/worker/processor.ts`, `src/client/worker/processorOutcome.ts`, `src/client/worker/outcomeRetry.ts`, `src/client/worker/processorResult.ts`, `src/client/worker/batchExecution.ts`, `src/client/worker/ackBatcher.ts`, `src/client/worker/ackFrontier.ts`, `src/client/worker/workerPull.ts`, `src/client/worker/pullFailureLog.ts`, `src/client/worker/workerHeartbeat.ts`, `src/domain/job/timeoutRule.ts` (shared with the broker), `src/client/queue-events/tcpSubscription.ts`, `src/client/sandboxed/worker.ts`, `src/client/sandboxed/runtime/`, `src/client/sandboxed/types/`, `src/client/sandboxed/wrapper.ts`, `src/client/sandboxed/queueOps.ts`
 
 ## Purpose
 
@@ -138,7 +138,7 @@ Re-exported (with a `@deprecated` alias) from `src/client/sandboxedWorker.ts`.
 
 ### TCP commands sent (client → server)
 
-`PULL`, `PULLB`; `ACKB` (batch ack), `FAIL`; `MoveToWait`, `MoveToDelayed`, `MoveToWaitingChildren`; `RateLimitGroup`; `JobHeartbeat`, `JobHeartbeatB`, `Heartbeat`; `RegisterWorker`, `UnregisterWorker`; `Ping`; `ExtendLock`, `ExtendLocks`; and `SubscribeEvents` on a dedicated queue-event connection (`UnsubscribeEvents` is available to raw protocol clients; Worker closes its dedicated socket). Processor `Job` handlers additionally send `Progress`, `AddLog`, `GetState`, `GetResult`, `GetChildrenValues`, `GetFailedChildrenValues`, `GetIgnoredChildrenFailures`, `RemoveChildDependency`, `RemoveJobDeduplicationKey`, `RemoveUnprocessedChildren`, `Cancel` (remove; it rejects for the processor's own active job and for a failed one, resolves for a missing one, see `src/client/jobRemoval.ts`), `Update`, `Promote`, `ChangeDelay`, `ChangePriority`, `ClearLogs`, `Discard`, and for `waitUntilFinished` (the shared wait in `client/jobWait.ts`, see [Client SDK: Queue](./client-queue-sdk.md)) `GetState`, `GetResult`, `GetJob` for the failure reason, and `WaitJob` with its own command timeout. `SandboxedWorker` TCP ops also use plain `ACK` and `GetJobCounts`. See [TCP Server Command Handlers](./tcp-server-handlers.md).
+`PULL`, `PULLB`; `ACKB` (batch ack), `FAIL`; `MoveToWait`, `MoveToDelayed`, `MoveToWaitingChildren`; `RateLimitGroup`; `JobHeartbeat`, `JobHeartbeatB`, `Heartbeat`; `RegisterWorker`, `UnregisterWorker`; `Ping`; `ExtendLock`, `ExtendLocks`; and `SubscribeEvents` on a dedicated queue-event connection (`UnsubscribeEvents` is available to raw protocol clients; Worker closes its dedicated socket). Processor `Job` handlers additionally send `Progress`, `AddLog`, `GetState`, `GetResult`, `GetChildrenValues`, `GetFailedChildrenValues`, `GetIgnoredChildrenFailures`, `RemoveChildDependency`, `RemoveJobDeduplicationKey`, `RemoveUnprocessedChildren`, `Cancel` (remove; it rejects for the processor's own active job and for a failed one, resolves for a missing one, see `src/client/jobRemoval.ts`), `Update`, `Promote`, `ChangeDelay`, `ChangePriority`, `ClearLogs`, `Discard`, and for `waitUntilFinished` (the shared wait in `client/jobWait.ts`, see [Client SDK: Queue](./client-queue-sdk.md)) `GetState`, `GetResult`, `GetJob` for the failure reason, and `WaitJob` with its own command timeout. The five child/dependency commands (`GetChildrenValues`, `GetFailedChildrenValues`, `GetIgnoredChildrenFailures`, `RemoveChildDependency`, `RemoveUnprocessedChildren`) validate `response.ok === true` via `assertFlowTcpOk` (`src/client/worker/handlers/queries.ts`) so transient broker errors or saturation reject instead of silently returning `{}` or `false`, `RemoveChildDependency` returns `response.removed ?? false`, and `createLogHandler` validates TCP `AddLog` replies via `assertLogAdded` (`src/client/queue/commandArgs.ts`) so broker/storage rejections throw before emitting `'log'` while `'Job not found'` preserves embedded no-op parity (`test/repro-tcp-job-logs-error-propagation.test.ts`). `SandboxedWorker` TCP ops also use plain `ACK` and `GetJobCounts`. See [TCP Server Command Handlers](./tcp-server-handlers.md).
 
 ### Events emitted
 
@@ -438,7 +438,7 @@ emits one `error` with `context: 'discard'` and leaves lease/stall recovery in
 charge. The Worker sends its captured token, so a stale processor cannot
 discard a newer delivery generation.
 
-Failure path (`handleJobFailure`, `processorOutcome.ts`): `DelayedError` →
+Failure path (`handleJobFailure`, `processorOutcome.ts`, `outcomeRetry.ts`): `DelayedError` →
 `handleDelayedError` re-delays the job by `calculateDelayedErrorDelay(job)`
 (`src/domain/job/state.ts`) without counting a failure and forwards the current
 lease token in both transports. The wait is `min(base, cap)` with no attempt
@@ -451,13 +451,25 @@ an attempt, so a zero wait would let a processor that keeps throwing it re-pull
 the job in a tight loop. The wait is therefore always positive and finite, and
 a `maxDelay: 0` job waits its base delay capped at 1 hour. Embedded calls
 `manager.moveToDelayed`; TCP sends `MoveToDelayed` with that `delay`, using the
-`backoffConfig` parsed from the pulled job. `SandboxedWorker` does not recognize
+`backoffConfig` parsed from the pulled job, validates `response.ok === true`, and
+retries transient broker/transport rejections through `sendTcpOutcomeWithRetry`.
+`SandboxedWorker` does not recognize
 `DelayedError`: the error crosses the worker-thread boundary as a message string
 and the job is failed like any other error;
 `UnrecoverableError` → forces `maxAttempts=1, attempts=0` so retries are
 skipped; stack lines are computed _before_ the send (capped at 50 on the wire,
 authoritative cap server-side; bug #74), then `FAIL` is sent (embedded
-`manager.fail`, TCP `FAIL` with `stack`/`token`/`unrecoverable`). `failedReason`
+`manager.fail`, TCP `FAIL` with `stack`/`token`/`unrecoverable` through
+`sendTcpOutcomeWithRetry`). Both TCP `FAIL` and TCP `MoveToDelayed` retry recognized transient broker and
+transport rejections (PostgreSQL operation-queue saturation or shutdown,
+`Internal server error`, `Storage unavailable`, protocol rate limiting, lock
+acquisition timeouts, and TCP disconnects/command timeouts/connect errors) with
+bounded capped exponential backoff (`10` retries, `100 ms` base capped at
+`2,000 ms`, matching `AckBatcher`), fail fast on `ClientClosedError`, permanent
+auth/ownership errors (`isPermanentAckError`), `isJobNotFoundError`, and
+non-transient errors, and cancel retry sleeps promptly on `shouldAbandonOutcome`
+(timeout, forced close, or superseded delivery generation) while still retrying
+transient `FAIL` errors for jobs aborted by cooperative `cancelJob`. `failedReason`
 and `stacktrace` are populated on the event object, then `failed` is emitted
 only when the broker confirms that this processing generation applied the
 transition. If an exact timeout/retired-cron generation already won, the

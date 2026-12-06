@@ -12,19 +12,23 @@ export class PostgresQueueManagerTerminalDelivery extends PostgresQueueManagerQu
     token?: string,
     options: CompletionOptions = {}
   ): Promise<AckOutcome> {
-    return await this.runPostgresOperation(() => this.ackPostgres(id, result, token, options));
+    return await this.runPostgresOperation(
+      () => this.ackPostgres(id, result, token, options),
+      'critical'
+    );
   }
 
   override async ackBatch(ids: JobId[], tokens?: string[]): Promise<AckBatchOutcome> {
-    return await this.runPostgresOperation(() =>
-      this.completeBatch(ids.map((id, index) => ({ id, token: tokens?.[index] })))
+    return await this.runPostgresOperation(
+      () => this.completeBatch(ids.map((id, index) => ({ id, token: tokens?.[index] }))),
+      'critical'
     );
   }
 
   override async ackBatchWithResults(
     items: Array<{ id: JobId; result: unknown; token?: string } & CompletionOptions>
   ): Promise<AckBatchOutcome> {
-    return await this.runPostgresOperation(() => this.completeBatch(items));
+    return await this.runPostgresOperation(() => this.completeBatch(items), 'critical');
   }
 
   override async fail(
@@ -35,8 +39,9 @@ export class PostgresQueueManagerTerminalDelivery extends PostgresQueueManagerQu
     stack?: string[],
     removeOnFail?: boolean
   ): Promise<AckOutcome> {
-    return await this.runPostgresOperation(() =>
-      this.failPostgres(id, error, token, { unrecoverable, stack, removeOnFail })
+    return await this.runPostgresOperation(
+      () => this.failPostgres(id, error, token, { unrecoverable, stack, removeOnFail }),
+      'critical'
     );
   }
 
@@ -45,11 +50,13 @@ export class PostgresQueueManagerTerminalDelivery extends PostgresQueueManagerQu
     error: string | undefined,
     reason: FailureReason
   ): Promise<AckOutcome> {
-    return await this.runPostgresOperation(() =>
-      this.failPostgres(id, error, undefined, {
-        unrecoverable: reason === FailureReason.Timeout,
-        failureReason: reason,
-      })
+    return await this.runPostgresOperation(
+      () =>
+        this.failPostgres(id, error, undefined, {
+          unrecoverable: reason === FailureReason.Timeout,
+          failureReason: reason,
+        }),
+      'critical'
     );
   }
 

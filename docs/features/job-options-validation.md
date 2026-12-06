@@ -80,6 +80,8 @@ always throw.
 | `updateProgress` / `updateJobProgress` | resolves, nothing changes (`Job not found`, `Job is not active ...` are skipped) | races with timeouts and stalls; the engine only tracks progress of active jobs |
 | `changePriority` / `changeJobPriority` | resolves, nothing changes (`Job not found or not in queue` is skipped) | races with the job being pulled |
 | `extendLock` | resolves `0` | BullMQ's documented result |
+| `addJobLog` / `job.log` | `addJobLog` resolves `0`; `job.log` resolves (`Job not found` is skipped) | matches embedded `addLog` returning `false`; any other TCP rejection (`assertLogAdded`) throws instead of dropping the error |
+| `getJobLogs` | resolves `{ logs: [], count: 0 }` on `{ ok: true }` empty reply | missing jobs return `{ ok: true, data: { logs: [], count: 0 } }`; any `{ ok: false }` broker/storage rejection (`assertLogsFetched`) throws instead of fabricating an empty list |
 
 Before, flow and DLQ jobs threw over TCP for `changeDelay`, `promote` and progress while
 the same calls resolved embedded; `updateData` threw over TCP and resolved embedded; and

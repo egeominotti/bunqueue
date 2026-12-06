@@ -124,8 +124,7 @@ async function refreshRateWindow(
 async function activeCount(
   tx: TransactionSQL,
   ctx: PostgresContext,
-  queue: string,
-  now: number
+  queue: string
 ): Promise<number> {
   const [row] = await tx<{ count: number | string | bigint }[]>`
     SELECT COUNT(*)::bigint AS count
@@ -133,7 +132,6 @@ async function activeCount(
     WHERE namespace = ${ctx.config.namespace}
       AND queue = ${queue}
       AND state = 'active'
-      AND lease_until > ${now}
   `;
   return Number(row.count);
 }
@@ -164,7 +162,7 @@ export async function claimPostgresJobs(
       }
       if (exclusive) state = await refreshRateWindow(tx, ctx, state, now);
       if (state.paused) return { claimed: [], retryExclusive: false };
-      const active = state.concurrencyLimit === null ? 0 : await activeCount(tx, ctx, queue, now);
+      const active = state.concurrencyLimit === null ? 0 : await activeCount(tx, ctx, queue);
       const concurrencyCapacity =
         state.concurrencyLimit === null ? count : Math.max(0, state.concurrencyLimit - active);
       const rateCapacity =

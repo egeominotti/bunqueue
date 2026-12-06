@@ -200,8 +200,15 @@ export async function handleMoveToWait(
   requestId?: string
 ): Promise<Response> {
   const id = jobId(command.id);
+  if (command.token !== undefined) {
+    const moved = await context.queueManager.moveActiveToWait(id, command.token);
+    if (moved) return response.ok(undefined, requestId);
+  }
   const state = await context.queueManager.getJobState(id);
   if (state === 'active') {
+    if (command.token !== undefined) {
+      return response.error('Job not found or not active', requestId);
+    }
     const success = await context.queueManager.moveActiveToWait(id, command.token);
     return success
       ? response.ok(undefined, requestId)

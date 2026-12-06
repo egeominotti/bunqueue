@@ -50,7 +50,7 @@ export function createEngineComponents(opts: EngineOptions): EngineComponents {
     connection: opts.connection,
     embedded: opts.embedded,
     dataPath: queueDataPath,
-    defaultJobOptions: { removeOnComplete: true },
+    defaultJobOptions: { removeOnComplete: true, durable: true },
   });
 
   let pgStore: PostgresWorkflowStore | null = null;

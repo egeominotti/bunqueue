@@ -16,6 +16,7 @@ import { fetchTcpJobRows } from './queryTcpPages';
 import { metadataFromJob, type TerminalJobView } from '../jobMetadata';
 import { progressUpdate } from '../commandArgs';
 import { runInBackground, type BackgroundReporting } from '../backgroundCommand';
+import { assertFlowTcpOk } from '../../flowJobTypes';
 
 export interface QueryContext extends BackgroundReporting {
   name: string;
@@ -134,8 +135,12 @@ export async function getJob<T>(ctx: QueryContext, id: string): Promise<Job<T> |
     removeAsync: ctx.removeAsync,
     retryJob: ctx.retryJob,
     getChildrenValues: ctx.getChildrenValues,
-    meta: metadataFromJob(j),
+    meta: metadataFromJob(normalizeTcpJobView(j)),
   });
+}
+
+function normalizeTcpJobView<T extends TerminalJobView>(job: T): T {
+  return Array.isArray(job.timeline) ? job : { ...job, timeline: [] };
 }
 
 /** Get job state by ID */
@@ -178,7 +183,7 @@ export async function getChildrenValues(
     return getSharedManager().getChildrenValues(jobId(id));
   }
   const response = await ctx.tcp!.send({ cmd: 'GetChildrenValues', id });
-  if (!response.ok) return {};
+  assertFlowTcpOk(response, 'GetChildrenValues');
   const data = (response as { data?: { values?: Record<string, unknown> } }).data;
   return data?.values ?? {};
 }
@@ -249,7 +254,7 @@ export async function getJobsAsync<T>(
       removeAsync: ctx.removeAsync,
       retryJob: ctx.retryJob,
       getChildrenValues: ctx.getChildrenValues,
-      meta: metadataFromJob(j),
+      meta: metadataFromJob(normalizeTcpJobView(j)),
     });
   });
 }

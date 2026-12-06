@@ -160,7 +160,7 @@ async function selectGroupedCandidates(
       SELECT group_id, COUNT(*)::integer AS count
       FROM bunqueue_jobs
       WHERE namespace = ${ctx.config.namespace} AND queue = ${queue}
-        AND group_id IS NOT NULL AND state = 'active' AND lease_until > ${now}
+        AND group_id IS NOT NULL AND state = 'active'
       GROUP BY group_id
     ), capacities AS (
       SELECT groups.group_id, groups.last_served,

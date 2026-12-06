@@ -191,14 +191,23 @@ boundary, preserving the input order of a larger atomic batch. Admissions with
 identity locks, so concurrent brokers cannot both admit past the same limit. A claim
 serializes its queue rotation through the queue-state row, assigns positions to
 newly observed groups by their earliest `group_order`, refreshes expired fixed
-windows with database time, and calculates capacity from live leases plus
-effective group rate/concurrency limits. Selection orders each group by
+windows with database time, and calculates capacity from all `active` rows
+(holding each slot until completion, failure, release, or expired-lease recovery
+transitions the row out of `active`, preventing waiting siblings from leapfrogging
+an unrecovered expired head job) plus effective group rate/concurrency limits.
+Selection orders each group by
 priority ascending, `run_at`, `group_order`, then `id`, and takes one position from every
 eligible group before taking a second position. Priority `0` is first and
 positive priorities are ascending. The selected rows are fenced
 with `FOR UPDATE SKIP LOCKED`; budget consumption, rotation, active transitions,
 leases, and events commit in the same transaction. Multiple brokers therefore
-share one exact group budget and FIFO/round-robin order.
+share one exact group budget and FIFO/round-robin order. Returning an active job
+to waiting through `moveActiveToWait` (including aborted mid-`PULL`/`PULLB`
+connection cleanup and `Worker.close()` unstarted-delivery returns) preserves
+`Math.min(job.runAt, now)` via `preserveReadyRunAt` on both SQLite and
+PostgreSQL (`test/repro-zero-backoff-fifo-recovery.test.ts`,
+`test/repro-postgres-move-active-to-wait-fifo.test.ts`) so the returned head job
+stays ahead of newer waiting siblings.
 
 Depth/config/TTL getters query the same durable tables. Bounded retention resets
 inactive rotation rows and deletes them only when no queued (`waiting`,

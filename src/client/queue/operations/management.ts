@@ -7,7 +7,9 @@ import type { TcpConnectionPool } from '../../tcpPool';
 import { jobId } from '../../../domain/types/job';
 import { assertFlowTcpOk } from '../../flowJobTypes';
 import {
+  assertLogAdded,
   assertLogsCleared,
+  assertLogsFetched,
   assertProgressUpdated,
   assertPromoted,
   progressUpdate,
@@ -224,7 +226,7 @@ export async function getJobLogs(
   }
 
   const response = await ctx.tcp!.send({ cmd: 'GetLogs', id, start, end });
-  if (!response.ok) return { logs: [], count: 0 };
+  assertLogsFetched(response);
 
   // Server returns { ok: true, data: { logs } }
   const data = (response as { data?: { logs?: Array<{ message: string; level: string }> } }).data;
@@ -245,7 +247,7 @@ export async function addJobLog(
   }
 
   const response = await ctx.tcp!.send({ cmd: 'AddLog', id, message: logRow });
-  return response.ok ? 1 : 0;
+  return assertLogAdded(response) ? 1 : 0;
 }
 
 /** Clear job logs */

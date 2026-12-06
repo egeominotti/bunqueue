@@ -96,7 +96,7 @@ Query (`queue/runtime/queries.ts`, `queue/operations/query.ts`): `getJob`,
 `getJobState`, `getChildrenValues`, `getJobs(opts?)` / `getJobsAsync(opts?)`, and
 per-state pairs `getWaiting`/`getWaitingAsync`, `getDelayed`/`getDelayedAsync`,
 `getActive`/`getActiveAsync`, `getCompleted`/`getCompletedAsync`, `getFailed`/`getFailedAsync`. **Sync variants
-return `[]` in TCP mode**; use the `Async` form over TCP.
+return `[]` in TCP mode**; use the `Async` form over TCP. Over TCP, `getChildrenValues` and the child/dependency helpers on `TcpJobProxy` (`job-proxy/tcp.ts`) and `createSimpleJob` (`job-proxy/simple.ts`) validate `response.ok === true` via `assertFlowTcpOk` so broker errors reject rather than returning `{}` or `false` (`test/repro-tcp-children-error-propagation.test.ts`), and TCP job hydration normalizes wire rows missing `timeline` before reading `metadataFromJob`.
 
 For all list methods, `end: -1` means exhaustive traversal. Embedded queries
 pass an effectively unbounded end to the manager; TCP queries page in chunks of
@@ -139,7 +139,7 @@ reported, see "Background command failures"),
 count), `obliterateAsync()`, `isPaused()` / `isPausedAsync()`,
 `waitUntilReady()`.
 
-The async control variants resolve only after the server has processed the command; `drainAsync()`/`retryDlqAsync()`/`purgeDlqAsync()` also return the server count that the fire-and-forget forms discard (they always return 0 over TCP).
+The async control variants resolve only after the server has processed the command and validate `response.ok === true` via `assertFlowTcpOk` (`pauseAsync`, `resumeAsync`, `drainAsync`, `obliterateAsync`, `isPausedAsync`, `waitUntilReady`, `test/repro-tcp-queue-control-error-propagation.test.ts`) so broker errors or PostgreSQL operation-queue saturation reject instead of silently resolving or returning `0`/`false`; `drainAsync()`/`retryDlqAsync()`/`purgeDlqAsync()` also return the server count that the fire-and-forget forms discard (they always return 0 over TCP).
 
 `obliterateAsync()` resolves only after the server has processed the wipe. The fire-and-forget `obliterate()` gives no ordering guarantee over the multi-connection TCP pool (default 4 sockets, round-robin): a `PUSH` sent right after it can travel on a different socket, be processed first, and then be wiped by the late-arriving obliterate, even with a sleep in between, if the server event loop is busy. Await `obliterateAsync()` before enqueuing follow-up jobs on the same queue (`control.ts:72-75`).
 
@@ -148,7 +148,12 @@ Management (`queue/runtime/control.ts`, `queue/operations/management.ts`):
 `clean(grace, limit, type?)` / `cleanAsync(...)`, `promoteJobs(opts?)`,
 `promoteJob(id)`, `updateJobProgress`, `getJobLogs`, `addJobLog`,
 `clearJobLogs`, `updateJobData`, `changeJobDelay`, `changeJobPriority`,
-`extendJobLock`.
+`extendJobLock`. Over TCP, `getJobLogs` validates `response.ok === true` via
+`assertLogsFetched` (`commandArgs.ts`) so broker/storage errors throw instead of
+fabricating `{ logs: [], count: 0 }`, and `addJobLog` / `TcpJobProxy.log` /
+`createSimpleJob().log` validate replies via `assertLogAdded` so only
+`LOG_JOB_NOT_FOUND_ERROR` (`'Job not found'`) resolves `0` / no-op while any
+other rejection throws (`test/repro-tcp-job-logs-error-propagation.test.ts`).
 
 `removeAsync(id)` and every awaited `job.remove()` (Queue jobs, processor jobs
 through `createRemoveHandler`, sandboxed recovery jobs, FlowProducer jobs) share

@@ -1,6 +1,6 @@
 import { isProtectedCronJob } from '../../../domain/types/cron';
 import { createDlqEntry, FailureReason, recordJobFailureAttempt } from '../../../domain/types/dlq';
-import { calculateBackoff, type JobId } from '../../../domain/types/job';
+import { computeRetryRunAt, type JobId } from '../../../domain/types/job';
 import { isCorruptDependsOn } from '../../../infrastructure/persistence/sqliteSerializer';
 import { shardIndex } from '../../../shared/hash';
 import { flowFailureRecord, persistRecoveryDlqMove } from '../../flowChildFailure';
@@ -93,7 +93,7 @@ export function recoverActiveJobs(
       } else {
         recordJobFailureAttempt(job, FailureReason.Stalled, 'Interrupted during recovery', now);
         job.startedAt = null;
-        job.runAt = now + calculateBackoff(job);
+        job.runAt = computeRetryRunAt(job, now);
         ctx.storage.updateForRetry(job);
       }
 

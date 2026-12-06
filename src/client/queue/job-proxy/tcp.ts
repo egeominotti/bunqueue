@@ -6,6 +6,7 @@ import {
   assertJobDelay,
   assertDelayChanged,
   assertLockExtension,
+  assertLogAdded,
   assertLogsCleared,
   assertPriorityChanged,
   assertProgressUpdated,
@@ -18,11 +19,7 @@ import type { JobProxyContext, JobReflectionMeta } from '../types/job';
 import { sendInBackground } from '../backgroundCommand';
 import { computeDependencies } from './dependencies';
 import { buildJobJson, buildJobJsonRaw, reflectFields } from './reflection';
-
-function assertMoveResponse(response: Record<string, unknown>, operation: string): void {
-  if (response.ok === true) return;
-  throw new Error(typeof response.error === 'string' ? response.error : `${operation} failed`);
-}
+import { assertFlowTcpOk } from '../../flowJobTypes';
 
 /** Prototype-backed TCP Job proxy (avoids allocating ~34 closures per job). */
 class TcpJobProxy<T> implements Job<T> {
@@ -103,7 +100,7 @@ class TcpJobProxy<T> implements Job<T> {
   }
 
   async log(message: string): Promise<void> {
-    await this.#ctx.tcp.send({ cmd: 'AddLog', id: this.id, message });
+    assertLogAdded(await this.#ctx.tcp.send({ cmd: 'AddLog', id: this.id, message }));
   }
 
   getState() {
@@ -138,7 +135,7 @@ class TcpJobProxy<T> implements Job<T> {
   }
 
   async updateData(newData: T): Promise<void> {
-    assertMoveResponse(
+    assertFlowTcpOk(
       await this.#ctx.tcp.send({ cmd: 'Update', id: this.id, data: newData }),
       'Update'
     );
@@ -195,7 +192,7 @@ class TcpJobProxy<T> implements Job<T> {
   }
 
   async moveToCompleted(returnValue: unknown, token?: string): Promise<null> {
-    assertMoveResponse(
+    assertFlowTcpOk(
       await this.#ctx.tcp.send({
         cmd: 'ACK',
         id: this.id,
@@ -208,7 +205,7 @@ class TcpJobProxy<T> implements Job<T> {
   }
 
   async moveToFailed(error: Error, token?: string): Promise<void> {
-    assertMoveResponse(await this.#ctx.tcp.send(buildFailCommand(this.id, error, token)), 'FAIL');
+    assertFlowTcpOk(await this.#ctx.tcp.send(buildFailCommand(this.id, error, token)), 'FAIL');
   }
 
   async moveToWait(token?: string): Promise<boolean> {
@@ -218,14 +215,14 @@ class TcpJobProxy<T> implements Job<T> {
       ...(token === undefined ? {} : { token }),
     });
     if (response.ok === false && /token/i.test(String(response.error))) {
-      assertMoveResponse(response, 'MoveToWait');
+      assertFlowTcpOk(response, 'MoveToWait');
     }
     return response.ok === true;
   }
 
   async moveToDelayed(targetTimestamp: number, token?: string): Promise<void> {
     const delay = delayUntil(targetTimestamp);
-    assertMoveResponse(
+    assertFlowTcpOk(
       await this.#ctx.tcp.send({
         cmd: 'MoveToDelayed',
         id: this.id,
@@ -243,7 +240,7 @@ class TcpJobProxy<T> implements Job<T> {
       ...(token === undefined ? {} : { token }),
     });
     if (response.ok === false && /token/i.test(String(response.error))) {
-      assertMoveResponse(response, 'MoveToWaitingChildren');
+      assertFlowTcpOk(response, 'MoveToWaitingChildren');
     }
     return response.ok === true;
   }
@@ -258,16 +255,19 @@ class TcpJobProxy<T> implements Job<T> {
 
   async getFailedChildrenValues(): Promise<Record<string, string>> {
     const response = await this.#ctx.tcp.send({ cmd: 'GetFailedChildrenValues', id: this.id });
+    assertFlowTcpOk(response, 'GetFailedChildrenValues');
     return (response.values as Record<string, string> | undefined) ?? {};
   }
 
   async getIgnoredChildrenFailures(): Promise<Record<string, string>> {
     const response = await this.#ctx.tcp.send({ cmd: 'GetIgnoredChildrenFailures', id: this.id });
+    assertFlowTcpOk(response, 'GetIgnoredChildrenFailures');
     return (response.values as Record<string, string> | undefined) ?? {};
   }
 
   async removeChildDependency(): Promise<boolean> {
     const response = await this.#ctx.tcp.send({ cmd: 'RemoveChildDependency', id: this.id });
+    assertFlowTcpOk(response, 'RemoveChildDependency');
     return (response.removed as boolean | undefined) ?? false;
   }
 
@@ -276,7 +276,8 @@ class TcpJobProxy<T> implements Job<T> {
   }
 
   async removeUnprocessedChildren(): Promise<void> {
-    await this.#ctx.tcp.send({ cmd: 'RemoveUnprocessedChildren', id: this.id });
+    const response = await this.#ctx.tcp.send({ cmd: 'RemoveUnprocessedChildren', id: this.id });
+    assertFlowTcpOk(response, 'RemoveUnprocessedChildren');
   }
 }
 

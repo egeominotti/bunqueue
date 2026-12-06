@@ -1,5 +1,5 @@
 import type { TransactionSQL } from 'bun';
-import { calculateBackoff, MAX_TIMELINE_ENTRIES, type Job } from '../../../domain/types/job';
+import { computeRetryRunAt, MAX_TIMELINE_ENTRIES, type Job } from '../../../domain/types/job';
 import {
   createDlqEntry,
   FailureReason,
@@ -32,7 +32,7 @@ async function retryExpiredLease(
 ): Promise<void> {
   const { job, now, reason, error } = input;
   recordJobFailureAttempt(job, reason, error, now);
-  job.runAt = now + calculateBackoff(job);
+  job.runAt = computeRetryRunAt(job, now);
   job.startedAt = null;
   const state = job.runAt > now ? 'delayed' : job.priority > 0 ? 'prioritized' : 'waiting';
   if (job.timeline.length < MAX_TIMELINE_ENTRIES) {

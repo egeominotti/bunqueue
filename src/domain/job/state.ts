@@ -74,6 +74,26 @@ export function calculateBackoff(job: Job): number {
 }
 
 /**
+ * Preserve an earlier ready timestamp when returning or immediately retrying a job
+ * so it stays ahead of newer waiting siblings (`Math.min(runAt, now)`).
+ */
+export function preserveReadyRunAt(runAt: number, now: number): number {
+  return Number.isFinite(runAt) ? Math.min(runAt, now) : now;
+}
+
+/**
+ * Next `runAt` timestamp when retrying or recovering a job.
+ * A positive backoff schedules a delayed retry at `now + delay`.
+ * A zero backoff keeps the job immediately ready without advancing `runAt` past
+ * newer waiting siblings (`Math.min(job.runAt, now)`), preserving FIFO head order.
+ */
+export function computeRetryRunAt(job: Job, now: number): number {
+  const delay = calculateBackoff(job);
+  if (delay > 0) return now + delay;
+  return preserveReadyRunAt(job.runAt, now);
+}
+
+/**
  * Wait applied when a processor throws `DelayedError`. It is always a positive
  * finite number of milliseconds: DelayedError never counts an attempt, so a zero
  * wait would let a processor that keeps throwing it re-pull the job in a tight

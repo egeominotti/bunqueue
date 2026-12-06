@@ -7,6 +7,7 @@ import type {
   JobHeartbeatCommand,
   PingCommand,
 } from '../../../../domain/types/command';
+import { LOG_JOB_NOT_FOUND_ERROR } from '../../../../domain/job/mutations';
 import { jobId, type JobId } from '../../../../domain/types/job';
 import {
   PROTOCOL_CAPABILITIES,
@@ -36,7 +37,7 @@ export function handleAddLog(
   const complete = (success: boolean): Response =>
     success
       ? response.data({ added: true }, requestId)
-      : response.error('Job not found', requestId);
+      : response.error(LOG_JOB_NOT_FOUND_ERROR, requestId);
   return manager.addLogDurable
     ? manager.addLogDurable(id, command.message, level).then(complete)
     : complete(manager.addLog(id, command.message, level));

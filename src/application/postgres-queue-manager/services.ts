@@ -71,7 +71,7 @@ export class PostgresQueueManagerServices extends PostgresQueueManagerControl {
         super.unregisterWorker(id);
       }
       return removed;
-    });
+    }, 'critical');
   }
 
   override unregisterWorkersByClientId(clientId: string): number {
@@ -95,7 +95,7 @@ export class PostgresQueueManagerServices extends PostgresQueueManagerControl {
       const updated = await this.postgresStore.heartbeatWorker(id, stats, clientId);
       if (updated) this.workerManager.heartbeat(id, stats);
       return updated;
-    });
+    }, 'critical');
   }
 
   async listWorkersDurable(): Promise<Worker[]> {
@@ -174,7 +174,7 @@ export class PostgresQueueManagerServices extends PostgresQueueManagerControl {
     return await this.runPostgresOperation(async () => {
       await this.postgresReady;
       return await this.postgresStore.addLog(id, message, level);
-    });
+    }, 'critical');
   }
 
   async getLogsDurable(id: JobId) {

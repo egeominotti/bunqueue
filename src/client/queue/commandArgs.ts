@@ -19,6 +19,7 @@ import {
   DATA_NOT_UPDATED_ERROR,
   DELAY_NOT_CHANGED_ERROR,
   JOB_NOT_DELAYED_ERROR,
+  LOG_JOB_NOT_FOUND_ERROR,
   normalizeProgress,
   PRIORITY_NOT_CHANGED_ERROR,
   PROGRESS_JOB_NOT_FOUND_ERROR,
@@ -138,6 +139,21 @@ export function assertDelayChanged(response: Record<string, unknown>): void {
 /** ClearLogs: every rejection (an invalid keepLogs) throws. */
 export function assertLogsCleared(response: Record<string, unknown>): void {
   rejectUnless(response, 'ClearLogs');
+}
+
+/** GetLogs: every broker or storage rejection throws. */
+export function assertLogsFetched(response: Record<string, unknown>): void {
+  rejectUnless(response, 'GetLogs');
+}
+
+/**
+ * AddLog: returns true when stored, false only on `Job not found`, and throws on
+ * any other broker or storage rejection (including a bare `{ ok: false }`).
+ */
+export function assertLogAdded(response: Record<string, unknown>): boolean {
+  if (response.ok === true) return true;
+  if (response.error === LOG_JOB_NOT_FOUND_ERROR) return false;
+  throw new Error(typeof response.error === 'string' ? response.error : 'AddLog failed');
 }
 
 /**

@@ -1,7 +1,7 @@
 import { FailureReason, recordJobFailureAttempt } from '../../../domain/types/dlq';
 import {
-  calculateBackoff,
   canRetry,
+  computeRetryRunAt,
   MAX_TIMELINE_ENTRIES,
   normalizeStacktrace,
   type JobId,
@@ -104,7 +104,7 @@ export async function failJob(
 
     if (willRetry) {
       const now = Date.now();
-      job.runAt = now + calculateBackoff(job);
+      job.runAt = computeRetryRunAt(job, now);
       job.startedAt = null;
       if (job.timeline.length < MAX_TIMELINE_ENTRIES) {
         job.timeline.push({ state: 'waiting', timestamp: now, attempt: job.attempts + 1 });

@@ -3,7 +3,8 @@ import { jobId } from '../../../domain/types/job';
 import { getSharedManager } from '../../manager';
 import type { FlowJobData, Job, JobStateType } from '../../types';
 import type { TcpConnection } from '../types';
-import { assertProgressUpdated, progressUpdate } from '../../queue/commandArgs';
+import { assertFlowTcpOk } from '../../flowJobTypes';
+import { assertLogAdded, assertProgressUpdated, progressUpdate } from '../../queue/commandArgs';
 
 export function createProgressHandler<T extends FlowJobData>(
   embedded: boolean,
@@ -35,7 +36,7 @@ export function createLogHandler<T extends FlowJobData>(
       const manager = getSharedManager();
       manager.addLog(jobId(id), message);
     } else if (tcp) {
-      await tcp.send({ cmd: 'AddLog', id, message });
+      assertLogAdded(await tcp.send({ cmd: 'AddLog', id, message }));
     }
     emitter.emit('log', jobHolder.current, message);
   };
@@ -61,6 +62,7 @@ export function createGetChildrenValuesHandler(embedded: boolean, tcp: TcpConnec
       return manager.getChildrenValues(jobId(id));
     } else if (tcp) {
       const response = await tcp.send({ cmd: 'GetChildrenValues', id });
+      assertFlowTcpOk(response, 'GetChildrenValues');
       const data = (response as { data?: { values?: Record<string, unknown> } }).data;
       return data?.values ?? {};
     }
@@ -79,6 +81,7 @@ export function createGetFailedChildrenValuesHandler(
     }
     if (!tcp) return {};
     const response = await tcp.send({ cmd: 'GetFailedChildrenValues', id });
+    assertFlowTcpOk(response, 'GetFailedChildrenValues');
     return (response.values as Record<string, string> | undefined) ?? {};
   };
 }
@@ -94,6 +97,7 @@ export function createGetIgnoredChildrenFailuresHandler(
     }
     if (!tcp) return {};
     const response = await tcp.send({ cmd: 'GetIgnoredChildrenFailures', id });
+    assertFlowTcpOk(response, 'GetIgnoredChildrenFailures');
     return (response.values as Record<string, string> | undefined) ?? {};
   };
 }
@@ -109,7 +113,8 @@ export function createRemoveChildDependencyHandler(
     }
     if (!tcp) return false;
     const response = await tcp.send({ cmd: 'RemoveChildDependency', id });
-    return response.ok === true;
+    assertFlowTcpOk(response, 'RemoveChildDependency');
+    return (response.removed as boolean | undefined) ?? false;
   };
 }
 
@@ -123,6 +128,7 @@ export function createRemoveUnprocessedChildrenHandler(
       return manager.removeUnprocessedChildren(jobId(id));
     }
     if (!tcp) return;
-    await tcp.send({ cmd: 'RemoveUnprocessedChildren', id });
+    const response = await tcp.send({ cmd: 'RemoveUnprocessedChildren', id });
+    assertFlowTcpOk(response, 'RemoveUnprocessedChildren');
   };
 }

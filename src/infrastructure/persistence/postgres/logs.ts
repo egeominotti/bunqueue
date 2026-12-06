@@ -1,6 +1,7 @@
 import type { JobId } from '../../../domain/types/job';
 import type { JobLogEntry } from '../../../domain/types/worker';
 import { databaseNow, type PostgresContext } from './context';
+import { runPostgresTransactionWithRetry } from './transactionRetry';
 
 export async function addPostgresJobLog(
   ctx: PostgresContext,
@@ -9,7 +10,7 @@ export async function addPostgresJobLog(
   level: JobLogEntry['level'],
   maxLogs = 100
 ): Promise<boolean> {
-  return await ctx.sql.begin(async (tx) => {
+  return await runPostgresTransactionWithRetry(ctx, async (tx) => {
     const jobs = await tx<{ id: string }[]>`
       SELECT id FROM bunqueue_jobs
       WHERE namespace = ${ctx.config.namespace} AND id = ${String(id)}
@@ -62,7 +63,7 @@ export async function clearPostgresJobLogs(
   id: JobId,
   keepLogs?: number
 ): Promise<void> {
-  await ctx.sql.begin(async (tx) => {
+  await runPostgresTransactionWithRetry(ctx, async (tx) => {
     await tx`
       SELECT id FROM bunqueue_jobs
       WHERE namespace = ${ctx.config.namespace} AND id = ${String(id)}

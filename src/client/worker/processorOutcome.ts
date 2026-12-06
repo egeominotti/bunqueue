@@ -7,8 +7,11 @@ import type { FlowJobData, Job } from '../types';
 import { computeStackLines } from './processorHandlers';
 import type { FailureContext, ProcessorConfig } from './types';
 import { outcomeWasApplied } from './ackOutcome';
+import { isJobNotFoundError, sendTcpOutcomeWithRetry } from './outcomeRetry';
 import { safeEmitWorkerError, safeEmitWorkerEvent } from './safeEmit';
 import type { ManualMove } from './types';
+
+export { isJobNotFoundError };
 
 /** Settle an explicit processor-owned outcome or nonterminal transition. */
 export async function handleManualMove<T extends FlowJobData>(
@@ -76,11 +79,6 @@ export async function handleManualMove<T extends FlowJobData>(
   return false;
 }
 
-/** Identify an outcome that lost its processing generation before completion. */
-export function isJobNotFoundError(err: Error): boolean {
-  return err.message.includes('not found') || err.message.includes('not in processing');
-}
-
 async function handleDelayedError<T, R>(
   internalJob: InternalJob,
   config: ProcessorConfig<T, R>,
@@ -93,12 +91,18 @@ async function handleDelayedError<T, R>(
     if (embedded) {
       await getSharedManager().moveToDelayed(internalJob.id, delay, context.token ?? undefined);
     } else if (tcp) {
-      await tcp.send({
-        cmd: 'MoveToDelayed',
-        id: internalJob.id,
-        delay,
-        ...(context.token ? { token: context.token } : {}),
-      });
+      const result = await sendTcpOutcomeWithRetry(
+        tcp,
+        {
+          cmd: 'MoveToDelayed',
+          id: internalJob.id,
+          delay,
+          ...(context.token ? { token: context.token } : {}),
+        },
+        'MoveToDelayed failed',
+        config
+      );
+      if (result.abandoned) return;
     }
   } catch (delayError) {
     if (config.shouldAbandonOutcome?.()) return;
@@ -146,19 +150,22 @@ export async function handleJobFailure<T, R>(
       );
       applied = outcome?.applied !== false;
     } else if (tcp) {
-      const response = await tcp.send({
-        cmd: 'FAIL',
-        id: internalJob.id,
-        error: err.message,
-        ...(wireStack ? { stack: wireStack } : {}),
-        ...(token ? { token } : {}),
-        ...(err instanceof UnrecoverableError ? { unrecoverable: true } : {}),
-        ...(config.removeOnFail ? { removeOnFail: true } : {}),
-      });
-      if (response.ok !== true) {
-        throw new Error(typeof response.error === 'string' ? response.error : 'FAIL failed');
-      }
-      applied = outcomeWasApplied(response.data);
+      const result = await sendTcpOutcomeWithRetry(
+        tcp,
+        {
+          cmd: 'FAIL',
+          id: internalJob.id,
+          error: err.message,
+          ...(wireStack ? { stack: wireStack } : {}),
+          ...(token ? { token } : {}),
+          ...(err instanceof UnrecoverableError ? { unrecoverable: true } : {}),
+          ...(config.removeOnFail ? { removeOnFail: true } : {}),
+        },
+        'FAIL failed',
+        config
+      );
+      if (result.abandoned) return;
+      applied = outcomeWasApplied(result.response.data);
     }
     if (!applied) return;
   } catch (failError) {

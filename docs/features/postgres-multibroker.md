@@ -150,8 +150,9 @@ before row locks, then checks unresolved `bunqueue_dependencies` before returnin
 `rateLimit.ts` is the single PostgreSQL normalization policy for both the
 manager snapshot and durable queue state: a non-positive or non-finite duration
 uses the same effective one-second window as SQLite, while a non-positive or
-non-finite TTL means a permanent limit. `logs.ts` locks the owning job row before
-insertion, retention, or clearing. That row is the serialization point shared
+non-finite TTL means a permanent limit. `logs.ts` locks the owning job row inside `runPostgresTransactionWithRetry` before
+insertion, retention, or clearing so transient PostgreSQL `40001`/`40P01`
+serialization/deadlock errors retry automatically. That row is the serialization point shared
 with job deletion, so concurrent writers retain the exact configured window and
 cannot commit an orphan log.
 
@@ -559,10 +560,23 @@ not JSON serializable (`validateUpdatedJobData`), `clearLogsDurable` applies
 client, and nothing is claimed, renewed, delayed, reprioritized or stored. Synchronous compatibility
 mutations acquire admission together with
 their deferred SQL enqueue; after shutdown, disconnect cleanup may clear only
-its local tracking state. The same gate permits 16 active and 128 queued
-PostgreSQL operations by default. Saturation fails fast instead of growing an
-unbounded waiter list while the database is slow or unavailable; nested work
-retains its admitted scope and cannot deadlock behind its own capacity slot.
+its local tracking state. The same gate (`PostgresOperationGate`, `operationGate.ts`) permits 16 active and 128 queued
+PostgreSQL operations per priority lane by default (`normal` and `critical`).
+Work-draining, lease-preserving, and active-job operations (`ack`, `ackBatch`,
+`ackBatchWithResults`, `fail`, `failWithReason`, `extendLock`, `heartbeatDurable`,
+`heartbeatBatchDurable`, `updateProgress`, `moveToDelayed`, `moveActiveToWait`,
+`moveToWaitingChildren`, `discard`, `releaseClientJobs`, `unregisterWorkerDurable`,
+`heartbeatWorkerDurable`, and `addLogDurable`, plus `handleMoveToWait` trying
+active-only `moveActiveToWait` (`onlyActive: true` in `changePostgresDelay`,
+matching SQLite so stale tokens never mutate already-`waiting` or `delayed` rows)
+first when a lease token is supplied) enter the `critical`
+lane (`criticalQueued`), which is bounded independently at `maxQueuedOperations`
+and always dequeued before `queued` (`normal` intake/query traffic). Saturation
+of normal intake therefore sheds new pushes/pulls/queries without starving or
+rejecting active job settlement and lease renewals, while both lanes remain
+strictly bounded during a real database outage and drain cleanly on
+`closeAndDrain()`; nested work retains its admitted scope and cannot deadlock
+behind its own capacity slot.
 Startup hydration and every accepted deferred write
 are drained before the pool closes. Completion retention is
 reconciled at startup and periodically. DLQ maintenance likewise performs a
@@ -715,7 +729,10 @@ Within that lock, a claim:
    non-positive TTL means no automatic expiry);
 2. expires pending TTL jobs and promotes resolved dependencies;
 3. calculates rate/concurrency capacity only when the corresponding policy is
-   configured;
+   configured, counting all `active` rows (including expired leases not yet
+   swept by `recoverExpiredPostgresLeases`, matching `getCounts().active`,
+   `getGroupActiveCount()`, and SQLite/in-memory slot ownership so waiting
+   siblings cannot leapfrog an unrecovered head job);
 4. serves ungrouped candidates first, then uses the grouped query path to take
    FIFO positions round-robin across groups;
 5. locks a narrow ID/order tuple with `FOR UPDATE SKIP LOCKED` before applying
@@ -732,10 +749,17 @@ precedence. Group concurrency is unlimited unless the Worker supplies a
 `group.concurrency` default, and fixed-window group limiting is disabled unless
 it supplies `group.limit`. Stored group-specific values override only those
 enabled defaults. A grouped claim takes the exclusive queue-state row,
-calculates active leases and remaining fixed-window budget, fences candidates
+calculates active rows (`state = 'active'`) and remaining fixed-window budget, fences candidates
 with `FOR UPDATE SKIP LOCKED`, then advances `group_sequence`, every selected
 group's `last_served`, and rate counts in the same transaction as the leases and
 events. Rechecking eligibility on the locked row prevents double delivery.
+`PostgresQueueManagerOperations.moveActiveToWait` calls `changeDelay` with
+`{ preserveEarlierRunAt: true }` so `changePostgresDelay` keeps
+`preserveReadyRunAt(stored.job.runAt, Math.min(runAt, now))` and resets
+`lease_renewals = 0` when leaving `active`; aborted mid-`PULL`/`PULLB` returns,
+unstarted `Worker.close()` releases, and manual active-to-wait moves therefore
+preserve FIFO head order ahead of newer waiting siblings
+(`test/repro-postgres-move-active-to-wait-fifo.test.ts`).
 
 Every destructive command uses one shared protocol: discover candidate IDs
 without row locks, acquire their dependency-completion advisory locks in sorted

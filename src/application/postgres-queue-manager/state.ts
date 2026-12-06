@@ -14,14 +14,13 @@ import {
 } from './lifetimeMetrics';
 import { PostgresQueueSnapshot } from './snapshot';
 import { PostgresStartupEventBuffer } from './startupEventBuffer';
-import { PostgresOperationGate } from './operationGate';
+import { PostgresOperationGate, type PostgresOperationPriority } from './operationGate';
 import {
   applyPostgresJobProjection,
   applyPostgresPrunedEvent,
   replacePostgresQueueSnapshot,
 } from './batchSnapshot';
-import { PostgresProjectionRefreshes } from './projectionRefreshes';
-import type { PostgresJobProjection } from './projectionRefreshes';
+import { PostgresProjectionRefreshes, type PostgresJobProjection } from './projectionRefreshes';
 import { PostgresQueueRefreshes } from './queueRefreshes';
 import { PostgresQueueLoads } from './queueLoads';
 import { postgresRetryDelayMs } from '../../infrastructure/persistence/postgres/maintenanceSchedule';
@@ -145,14 +144,15 @@ export abstract class PostgresQueueManagerState extends QueueManager {
     this.activeTokens?.delete(id);
     this.detachClient(id);
   }
-
   protected detachClient(id: JobId): void {
     if (!this.clientJobs || !this.clientJobOwners) return;
     detachClientJob(id, { clientJobs: this.clientJobs, clientJobOwners: this.clientJobOwners });
   }
-
-  protected runPostgresOperation<T>(operation: () => Promise<T>): Promise<T> {
-    return this.operations.run(operation);
+  protected runPostgresOperation<T>(
+    operation: () => Promise<T>,
+    priority?: PostgresOperationPriority
+  ): Promise<T> {
+    return this.operations.run(operation, priority);
   }
 
   /**

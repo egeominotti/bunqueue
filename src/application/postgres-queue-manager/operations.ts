@@ -37,7 +37,7 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
       const updated = await this.postgresStore.updateProgress(id, update.progress, update.message);
       if (updated) await this.refreshJob(id);
       return updated;
-    });
+    }, 'critical');
   }
 
   override async updateJobData(id: JobId, data: unknown): Promise<boolean> {
@@ -82,7 +82,7 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
   }
 
   override async moveToDelayed(id: JobId, delay: number, token?: string): Promise<boolean> {
-    return await this.runPostgresOperation(() => this.changeDelay(id, delay, token));
+    return await this.runPostgresOperation(() => this.changeDelay(id, delay, token), 'critical');
   }
 
   override async changeDelay(id: JobId, rawDelay: number, token?: string): Promise<boolean> {
@@ -110,7 +110,10 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
       await this.postgresReady;
       const now = await this.postgresStore.now();
       const usedToken = this.tokenFor(id, token) ?? undefined;
-      const moved = await this.postgresStore.changeDelay(id, now, usedToken);
+      const moved = await this.postgresStore.changeDelay(id, now, usedToken, {
+        preserveEarlierRunAt: true,
+        onlyActive: true,
+      });
       if (moved) {
         if (usedToken !== undefined && this.activeTokens.get(id) === usedToken) {
           this.forgetToken(id);
@@ -118,7 +121,7 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
         await this.refreshJob(id);
       }
       return moved;
-    });
+    }, 'critical');
   }
 
   override async changeWaitingDelay(id: JobId, delay: number): Promise<boolean> {
@@ -137,7 +140,7 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
         await this.refreshJob(id);
       }
       return moved;
-    });
+    }, 'critical');
   }
 
   override async discard(id: JobId, token?: string): Promise<boolean> {
@@ -154,7 +157,7 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
         await this.refreshJob(id);
       }
       return removed;
-    });
+    }, 'critical');
   }
 
   override getDeduplicationJobId(queue: string, key: string): string | null {
@@ -181,7 +184,7 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
   }
 
   override async releaseClientJobs(clientId: string): Promise<number> {
-    return await this.runPostgresOperation(() => this.runClientRelease(clientId));
+    return await this.runPostgresOperation(() => this.runClientRelease(clientId), 'critical');
   }
 
   override forceReleaseClientJobs(clientId: string): number {

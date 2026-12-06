@@ -1,7 +1,7 @@
 import type { TransactionSQL } from 'bun';
 import {
-  calculateBackoff,
   canRetry,
+  computeRetryRunAt,
   MAX_TIMELINE_ENTRIES,
   normalizeStacktrace,
   type Job,
@@ -98,7 +98,7 @@ async function persistRetry(
   job: Job,
   now: number
 ): Promise<'waiting' | 'prioritized' | 'delayed'> {
-  job.runAt = now + calculateBackoff(job);
+  job.runAt = computeRetryRunAt(job, now);
   job.startedAt = null;
   const state = job.runAt > now ? 'delayed' : job.priority > 0 ? 'prioritized' : 'waiting';
   if (job.timeline.length < MAX_TIMELINE_ENTRIES) {

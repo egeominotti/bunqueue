@@ -88,6 +88,7 @@ export const DELAY_NOT_CHANGED_ERROR = 'Job not found or cannot change delay';
 export const DATA_NOT_UPDATED_ERROR = 'Job not found or cannot be updated';
 export const JOB_NOT_DELAYED_ERROR = 'Job not found or not delayed';
 export const PROGRESS_JOB_NOT_FOUND_ERROR = 'Job not found';
+export const LOG_JOB_NOT_FOUND_ERROR = 'Job not found';
 /** Followed by ` (current state: <state>)`. */
 export const PROGRESS_NOT_ACTIVE_ERROR = 'Job is not active';
 

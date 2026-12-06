@@ -5,7 +5,7 @@
 
 import { isProtectedCronJob } from '../domain/types/cron';
 import type { Job } from '../domain/types/job';
-import { calculateBackoff, MAX_TIMELINE_ENTRIES } from '../domain/types/job';
+import { computeRetryRunAt, MAX_TIMELINE_ENTRIES } from '../domain/types/job';
 import { FailureReason, recordJobFailureAttempt } from '../domain/types/dlq';
 import { StallAction, getStallAction, incrementStallCount } from '../domain/types/stall';
 import { EventType } from '../domain/types/queue';
@@ -235,7 +235,7 @@ function retryStalliedJob(
   const stallNow = Date.now();
   recordJobFailureAttempt(job, FailureReason.Stalled, 'stalled', stallNow);
   job.startedAt = null;
-  job.runAt = stallNow + calculateBackoff(job);
+  job.runAt = computeRetryRunAt(job, stallNow);
   job.lastHeartbeat = stallNow;
   if (job.timeline.length < MAX_TIMELINE_ENTRIES) {
     job.timeline.push({

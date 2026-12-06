@@ -5,6 +5,7 @@
 
 import { getSharedManager } from '../../manager';
 import type { TcpConnectionPool } from '../../tcpPool';
+import { assertFlowTcpOk } from '../../flowJobTypes';
 import { sendInBackground, type BackgroundReporting } from '../backgroundCommand';
 
 /** The sync controls send without awaiting; see backgroundCommand.ts for failures. */
@@ -23,7 +24,9 @@ export function pause(ctx: ControlContext): void {
 /** Pause the queue and resolve once the server has processed it. */
 export async function pauseAsync(ctx: ControlContext): Promise<void> {
   if (ctx.embedded) getSharedManager().pause(ctx.name);
-  else if (ctx.tcp) await ctx.tcp.send({ cmd: 'Pause', queue: ctx.name });
+  else if (ctx.tcp) {
+    assertFlowTcpOk(await ctx.tcp.send({ cmd: 'Pause', queue: ctx.name }), 'Pause');
+  }
 }
 
 /** Resume the queue */
@@ -35,7 +38,9 @@ export function resume(ctx: ControlContext): void {
 /** Resume the queue and resolve once the server has processed it. */
 export async function resumeAsync(ctx: ControlContext): Promise<void> {
   if (ctx.embedded) getSharedManager().resume(ctx.name);
-  else if (ctx.tcp) await ctx.tcp.send({ cmd: 'Resume', queue: ctx.name });
+  else if (ctx.tcp) {
+    assertFlowTcpOk(await ctx.tcp.send({ cmd: 'Resume', queue: ctx.name }), 'Resume');
+  }
 }
 
 /** Drain the queue (remove all waiting jobs) */
@@ -53,7 +58,7 @@ export async function drainAsync(ctx: ControlContext): Promise<number> {
   if (ctx.embedded) return getSharedManager().drain(ctx.name);
   if (!ctx.tcp) return 0;
   const response = await ctx.tcp.send({ cmd: 'Drain', queue: ctx.name });
-  if (!response.ok) return 0;
+  assertFlowTcpOk(response, 'Drain');
   return (response.count ?? 0) as number;
 }
 
@@ -71,7 +76,9 @@ export function obliterate(ctx: ControlContext): void {
  */
 export async function obliterateAsync(ctx: ControlContext): Promise<void> {
   if (ctx.embedded) getSharedManager().obliterate(ctx.name);
-  else if (ctx.tcp) await ctx.tcp.send({ cmd: 'Obliterate', queue: ctx.name });
+  else if (ctx.tcp) {
+    assertFlowTcpOk(await ctx.tcp.send({ cmd: 'Obliterate', queue: ctx.name }), 'Obliterate');
+  }
 }
 
 /** Check if queue is paused (sync, embedded only) */
@@ -85,11 +92,14 @@ export async function isPausedAsync(ctx: ControlContext): Promise<boolean> {
   if (ctx.embedded) return isPaused(ctx);
   if (!ctx.tcp) return false;
   const response = await ctx.tcp.send({ cmd: 'IsPaused', queue: ctx.name });
+  assertFlowTcpOk(response, 'IsPaused');
   return response.paused === true;
 }
 
 /** Wait until queue is ready */
 export async function waitUntilReady(ctx: ControlContext): Promise<void> {
   if (ctx.embedded) return;
-  if (ctx.tcp) await ctx.tcp.send({ cmd: 'Ping' });
+  if (ctx.tcp) {
+    assertFlowTcpOk(await ctx.tcp.send({ cmd: 'Ping' }), 'Ping');
+  }
 }
