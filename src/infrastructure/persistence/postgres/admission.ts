@@ -25,6 +25,7 @@ import type { PostgresAdmissionResult } from './admissionResult';
 import { linkedPostgresParentQueue, lockPostgresAdmissionParent } from './admissionParent';
 import { lockPostgresAdmissionQueues, registerPostgresAdmissionQueues } from './queueLifecycle';
 import { lockPostgresGroupCapacity } from './groups';
+import { assertPostgresOperationNotAborted } from './transactionRetry';
 
 function isLive(state: string): boolean {
   return ['waiting', 'prioritized', 'delayed', 'waiting-children', 'active'].includes(state);
@@ -146,6 +147,7 @@ export interface AdmitPostgresJobOptions {
   readonly preparedFlow?: { readonly now: number };
   readonly groupMaxSize?: number;
   readonly groupCapacityLocksHeld?: boolean;
+  readonly signal?: AbortSignal;
 }
 
 /** Insert one job inside the caller's transaction and return its authoritative generation. */
@@ -168,6 +170,7 @@ export async function admitPostgresJob(
   if (parentQueue) await lockPostgresAdmissionParent(tx, ctx, job, parentQueue);
   if (!options.preparedFlow) await lockPostgresAdmissionKeys(tx, ctx, [job]);
   const now = options.preparedFlow?.now ?? (await databaseNow(tx));
+  assertPostgresOperationNotAborted(options.signal);
 
   const existingById = await findById(tx, ctx, String(job.id));
   if (existingById) {

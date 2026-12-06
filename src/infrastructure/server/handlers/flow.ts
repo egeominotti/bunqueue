@@ -29,13 +29,15 @@ export async function handlePushFlow(
     }
   }
   try {
+    if (ctx.connectionSignal?.aborted) return resp.error('Connection closed', reqId);
     const jobs = cmd.jobs.map((job) => {
       const payload = normalizeLegacyJobPayload(job.input);
       return { ...job, input: { ...job.input, name: payload.name, data: payload.data } };
     });
-    const result = await ctx.queueManager.pushFlow({ jobs });
+    const result = await ctx.queueManager.pushFlow({ jobs }, ctx.connectionSignal);
     return resp.data(result, reqId);
   } catch (error) {
+    if (ctx.connectionSignal?.aborted) return resp.error('Connection closed', reqId);
     return resp.error(sanitizeServerError(error), reqId);
   }
 }

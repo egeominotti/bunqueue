@@ -20,81 +20,109 @@ import {
   normalizeJobInput,
   pullTimeoutArgument,
 } from '../../domain/job/options';
+import { assertPostgresOperationNotAborted } from '../../infrastructure/persistence/postgres/transactionRetry';
 import { validateRepeatJobInput } from '../repeatJobs';
 import { PostgresQueueManagerTerminalDelivery } from './terminalDelivery';
 
 export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDelivery {
-  override async push(queue: string, rawInput: JobInput): Promise<Job> {
+  override async push(queue: string, rawInput: JobInput, signal?: AbortSignal): Promise<Job> {
     // The base engine's stored option form (normalizeJobInput), before the group checks.
     const input = normalizeJobInput(rawInput);
-    return await this.runPostgresOperation(async () => {
-      await this.postgresReady;
-      assertOptionalGroupId(input.groupId);
-      if (input.groupId !== undefined) assertGroupPriority(input.priority);
-      if (input.groupMaxSize !== undefined) {
-        assertPositiveSafeInteger(input.groupMaxSize, 'group.maxSize');
-      }
-      validateRepeatJobInput(input);
-      const id = input.customId ? jobId(input.customId) : generateJobId();
-      const admitted = await this.postgresStore.insert(
-        createJob(id, queue, input, await this.postgresStore.now()),
-        input.groupMaxSize
-      );
-      await this.refreshJob(admitted.job.id, queue);
-      return admitted.job;
-    });
-  }
-
-  override async pushBatch(queue: string, rawInputs: JobInput[]): Promise<JobId[]> {
-    const inputs = rawInputs.map(normalizeJobInput);
-    return await this.runPostgresOperation(async () => {
-      await this.postgresReady;
-      for (const input of inputs) {
+    return await this.runPostgresOperation(
+      async () => {
+        await this.postgresReady;
+        assertPostgresOperationNotAborted(signal);
         assertOptionalGroupId(input.groupId);
         if (input.groupId !== undefined) assertGroupPriority(input.priority);
         if (input.groupMaxSize !== undefined) {
           assertPositiveSafeInteger(input.groupMaxSize, 'group.maxSize');
         }
         validateRepeatJobInput(input);
-      }
-      const now = await this.postgresStore.now();
-      const jobs = inputs.map((input) =>
-        createJob(input.customId ? jobId(input.customId) : generateJobId(), queue, input, now)
-      );
-      const stored = await this.postgresStore.insertMany(
-        jobs,
-        false,
-        inputs.map((input) => input.groupMaxSize)
-      );
-      await this.refreshJobs(
-        stored.map((job) => job.id),
-        queue
-      );
-      return stored.map((job) => job.id);
-    });
+        const id = input.customId ? jobId(input.customId) : generateJobId();
+        const now = await this.postgresStore.now();
+        assertPostgresOperationNotAborted(signal);
+        const admitted = await this.postgresStore.insert(
+          createJob(id, queue, input, now),
+          input.groupMaxSize,
+          signal
+        );
+        await this.refreshJob(admitted.job.id, queue);
+        return admitted.job;
+      },
+      undefined,
+      signal
+    );
   }
 
-  override async pushFlow(batch: AtomicFlowBatchInput): Promise<AtomicFlowBatchResult> {
-    return await this.runPostgresOperation(async () => {
-      await this.postgresReady;
-      const jobs = await this.postgresStore.insertFlow(batch);
-      const idsByQueue = new Map<string, JobId[]>();
-      const externalParentIds: JobId[] = [];
-      const insertedIds = new Set(jobs.map((job) => job.id));
-      for (const job of jobs) {
-        const list = idsByQueue.get(job.queue);
-        if (list) list.push(job.id);
-        else idsByQueue.set(job.queue, [job.id]);
-        if (job.parentId && !insertedIds.has(job.parentId)) {
-          externalParentIds.push(job.parentId);
+  override async pushBatch(
+    queue: string,
+    rawInputs: JobInput[],
+    signal?: AbortSignal
+  ): Promise<JobId[]> {
+    const inputs = rawInputs.map(normalizeJobInput);
+    return await this.runPostgresOperation(
+      async () => {
+        await this.postgresReady;
+        assertPostgresOperationNotAborted(signal);
+        for (const input of inputs) {
+          assertOptionalGroupId(input.groupId);
+          if (input.groupId !== undefined) assertGroupPriority(input.priority);
+          if (input.groupMaxSize !== undefined) {
+            assertPositiveSafeInteger(input.groupMaxSize, 'group.maxSize');
+          }
+          validateRepeatJobInput(input);
         }
-      }
-      await Promise.all([
-        ...[...idsByQueue].map(([queue, ids]) => this.refreshJobs(ids, queue)),
-        ...(externalParentIds.length > 0 ? [this.refreshJobs(externalParentIds)] : []),
-      ]);
-      return { jobs };
-    });
+        const now = await this.postgresStore.now();
+        assertPostgresOperationNotAborted(signal);
+        const jobs = inputs.map((input) =>
+          createJob(input.customId ? jobId(input.customId) : generateJobId(), queue, input, now)
+        );
+        const stored = await this.postgresStore.insertMany(
+          jobs,
+          false,
+          inputs.map((input) => input.groupMaxSize),
+          signal
+        );
+        await this.refreshJobs(
+          stored.map((job) => job.id),
+          queue
+        );
+        return stored.map((job) => job.id);
+      },
+      undefined,
+      signal
+    );
+  }
+
+  override async pushFlow(
+    batch: AtomicFlowBatchInput,
+    signal?: AbortSignal
+  ): Promise<AtomicFlowBatchResult> {
+    return await this.runPostgresOperation(
+      async () => {
+        await this.postgresReady;
+        assertPostgresOperationNotAborted(signal);
+        const jobs = await this.postgresStore.insertFlow(batch, signal);
+        const idsByQueue = new Map<string, JobId[]>();
+        const externalParentIds: JobId[] = [];
+        const insertedIds = new Set(jobs.map((job) => job.id));
+        for (const job of jobs) {
+          const list = idsByQueue.get(job.queue);
+          if (list) list.push(job.id);
+          else idsByQueue.set(job.queue, [job.id]);
+          if (job.parentId && !insertedIds.has(job.parentId)) {
+            externalParentIds.push(job.parentId);
+          }
+        }
+        await Promise.all([
+          ...[...idsByQueue].map(([queue, ids]) => this.refreshJobs(ids, queue)),
+          ...(externalParentIds.length > 0 ? [this.refreshJobs(externalParentIds)] : []),
+        ]);
+        return { jobs };
+      },
+      undefined,
+      signal
+    );
   }
 
   override async pull(

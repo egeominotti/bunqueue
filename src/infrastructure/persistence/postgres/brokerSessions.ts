@@ -2,6 +2,10 @@ import type { TransactionSQL } from 'bun';
 import { workerTimeoutMs } from '../../../shared/workerTimeouts';
 import { databaseNow, type PostgresContext } from './context';
 import { postgresBrokerHeartbeatMs } from './maintenanceSchedule';
+import {
+  POSTGRES_STARTUP_TRANSACTION_ATTEMPTS,
+  runPostgresTransactionWithRetry,
+} from './transactionRetry';
 
 export interface PostgresClusterBrokerNode {
   readonly brokerId: string;
@@ -71,28 +75,35 @@ export async function registerPostgresBroker(ctx: PostgresContext): Promise<void
     throw new PostgresBrokerIdentityInUseError(ctx.config.brokerId);
   }
 
-  const rows = await ctx.sql.begin(async (tx) => {
-    const transactionNow = await databaseNow(tx);
-    await tx<{ broker_id: string }[]>`
-      SELECT broker_id FROM bunqueue_brokers
-      WHERE namespace = ${ctx.config.namespace} AND broker_id = ${ctx.config.brokerId}
-      FOR UPDATE
-    `;
-    return await tx<{ broker_id: string }[]>`
-      INSERT INTO bunqueue_brokers AS broker
-        (namespace, broker_id, session_id, started_at, heartbeat_at)
-      VALUES
-        (${ctx.config.namespace}, ${ctx.config.brokerId}, ${ctx.config.brokerSessionId},
-         ${transactionNow}, ${transactionNow})
-      ON CONFLICT (namespace, broker_id) DO UPDATE SET
-        session_id = excluded.session_id,
-        started_at = excluded.started_at,
-        heartbeat_at = excluded.heartbeat_at
-      WHERE broker.session_id IS NOT DISTINCT FROM excluded.session_id
-         OR broker.heartbeat_at <= ${transactionNow - postgresBrokerStaleMs(ctx)}
-      RETURNING broker_id
-    `;
-  });
+  const rows = await runPostgresTransactionWithRetry(
+    ctx,
+    async (tx) => {
+      const transactionNow = await databaseNow(tx);
+      await tx<{ broker_id: string }[]>`
+        SELECT broker_id FROM bunqueue_brokers
+        WHERE namespace = ${ctx.config.namespace} AND broker_id = ${ctx.config.brokerId}
+        FOR UPDATE
+      `;
+      return await tx<{ broker_id: string }[]>`
+        INSERT INTO bunqueue_brokers AS broker
+          (namespace, broker_id, session_id, started_at, heartbeat_at)
+        VALUES
+          (${ctx.config.namespace}, ${ctx.config.brokerId}, ${ctx.config.brokerSessionId},
+           ${transactionNow}, ${transactionNow})
+        ON CONFLICT (namespace, broker_id) DO UPDATE SET
+          session_id = excluded.session_id,
+          started_at = excluded.started_at,
+          heartbeat_at = excluded.heartbeat_at
+        WHERE broker.session_id IS NOT DISTINCT FROM excluded.session_id
+           OR broker.heartbeat_at <= ${transactionNow - postgresBrokerStaleMs(ctx)}
+        RETURNING broker_id
+      `;
+    },
+    {
+      maxAttempts: POSTGRES_STARTUP_TRANSACTION_ATTEMPTS,
+      maxElapsedMs: ctx.config.statementTimeoutMs,
+    }
+  );
   if (rows.length === 0) throw new PostgresBrokerIdentityInUseError(ctx.config.brokerId);
 }
 

@@ -31,20 +31,23 @@ import { throughputTracker } from '../throughputTracker';
 import { QueueManagerState } from './state';
 
 export class QueueManagerDelivery extends QueueManagerState {
-  async push(queue: string, input: JobInput): Promise<Job> {
+  async push(queue: string, input: JobInput, _signal?: AbortSignal): Promise<Job> {
     const ctx = this.contextFactory.getPushContext();
     // Every caller (embedded, TCP, HTTP, cron, direct) stores the same normalized options.
     const normalized = normalizeJobInput(input);
     return withPendingQueueAdmissions([queue], ctx, () => pushJob(queue, normalized, ctx));
   }
 
-  async pushBatch(queue: string, inputs: JobInput[]): Promise<JobId[]> {
+  async pushBatch(queue: string, inputs: JobInput[], _signal?: AbortSignal): Promise<JobId[]> {
     const ctx = this.contextFactory.getPushContext();
     const normalized = inputs.map(normalizeJobInput);
     return withPendingQueueAdmissions([queue], ctx, () => pushJobBatch(queue, normalized, ctx));
   }
 
-  async pushFlow(batch: AtomicFlowBatchInput): Promise<AtomicFlowBatchResult> {
+  async pushFlow(
+    batch: AtomicFlowBatchInput,
+    _signal?: AbortSignal
+  ): Promise<AtomicFlowBatchResult> {
     return pushFlowBatch(batch, this.contextFactory.getPushContext());
   }
 

@@ -9,6 +9,7 @@ import { retirePostgresCompletionGenerations } from './completionLifecycle';
 import { lockPostgresDependencyCompletions } from './dependencyPromotion';
 import type { PostgresJobState } from './types';
 import { lockPostgresAdmissionQueues, registerPostgresAdmissionQueues } from './queueLifecycle';
+import { assertPostgresOperationNotAborted } from './transactionRetry';
 
 type AdmissionState = Extract<
   PostgresJobState,
@@ -159,12 +160,14 @@ async function insertRows(
   tx: TransactionSQL,
   ctx: PostgresContext,
   prepared: readonly PreparedAdmission[],
-  now: number
+  now: number,
+  signal?: AbortSignal
 ): Promise<void> {
   const groupOrders = await allocateGroupOrders(tx, prepared);
   const records = toRecords(prepared, ctx.config.namespace, now, groupOrders);
   let insertedCount = 0;
   for (let offset = 0; offset < records.length; offset += 1000) {
+    assertPostgresOperationNotAborted(signal);
     const batch = records.slice(offset, offset + 1000);
     const inserted = await tx<{ id: string }[]>`
       INSERT INTO bunqueue_jobs ${tx(
@@ -202,7 +205,8 @@ async function insertRows(
 export async function admitPostgresJobsBatch(
   tx: TransactionSQL,
   ctx: PostgresContext,
-  jobs: readonly Job[]
+  jobs: readonly Job[],
+  signal?: AbortSignal
 ): Promise<Job[]> {
   await lockPostgresAdmissionQueues(
     tx,
@@ -216,8 +220,9 @@ export async function admitPostgresJobsBatch(
   );
   await lockPostgresAdmissionKeys(tx, ctx, jobs);
   const now = await databaseNow(tx);
+  assertPostgresOperationNotAborted(signal);
   const prepared = prepareAdmissions(jobs, now);
-  await insertRows(tx, ctx, prepared, now);
+  await insertRows(tx, ctx, prepared, now, signal);
   await registerPostgresAdmissionQueues(
     tx,
     ctx,

@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { POSTGRES_OPERATION_ABORTED_ERROR } from '../../infrastructure/persistence/postgres/transactionRetry';
 
 interface PostgresOperationScope {
   active: boolean;
@@ -31,13 +32,17 @@ export class PostgresOperationGate {
 
   async run<T>(
     operation: () => Promise<T>,
-    priority: PostgresOperationPriority = 'normal'
+    priority: PostgresOperationPriority = 'normal',
+    signal?: AbortSignal
   ): Promise<T> {
     const parent = this.scopes.getStore();
     const nested = parent?.active === true;
-    await this.admit(nested, priority);
+    await this.admit(nested, priority, signal);
     const scope = { active: true };
     try {
+      if (signal?.aborted) {
+        throw new Error(POSTGRES_OPERATION_ABORTED_ERROR);
+      }
       return await this.scopes.run(scope, operation);
     } finally {
       this.finish(scope, nested);
@@ -70,9 +75,16 @@ export class PostgresOperationGate {
     return this.drainPromise;
   }
 
-  private async admit(nested: boolean, priority: PostgresOperationPriority): Promise<void> {
+  private async admit(
+    nested: boolean,
+    priority: PostgresOperationPriority,
+    signal?: AbortSignal
+  ): Promise<void> {
     if (!this.accepting && !this.scopes.getStore()?.active) {
       throw new Error('PostgreSQL queue manager is shutting down');
+    }
+    if (signal?.aborted) {
+      throw new Error(POSTGRES_OPERATION_ABORTED_ERROR);
     }
     if (nested) {
       this.active++;
@@ -88,7 +100,29 @@ export class PostgresOperationGate {
       throw new Error('PostgreSQL operation queue is saturated');
     }
     this.active++;
-    await new Promise<void>((resolve) => queue.push({ resolve }));
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        const idx = queue.indexOf(entry);
+        if (idx === -1) return;
+        queue.splice(idx, 1);
+        this.active--;
+        this.maybeResolveDrain();
+        reject(new Error(POSTGRES_OPERATION_ABORTED_ERROR));
+      };
+      const entry: QueuedAdmission = {
+        resolve: () => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        },
+      };
+      queue.push(entry);
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
   }
 
   private enterSync(): PostgresOperationScope {
@@ -107,6 +141,10 @@ export class PostgresOperationGate {
       if (next) next.resolve();
       else this.running--;
     }
+    this.maybeResolveDrain();
+  }
+
+  private maybeResolveDrain(): void {
     if (this.active !== 0) return;
     this.resolveDrain?.();
     this.resolveDrain = null;

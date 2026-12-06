@@ -20,7 +20,10 @@ import { lockPostgresFlowParents } from './flowFailures';
 import { PostgresQueueStoreRuntime } from './runtime';
 import { reconcilePostgresSerialAdmissions } from './serialAdmission';
 import { lockPostgresAdmissionQueues, registerPostgresAdmissionQueues } from './queueLifecycle';
-import { runPostgresTransactionWithRetry } from './transactionRetry';
+import {
+  assertPostgresOperationNotAborted,
+  runPostgresTransactionWithRetry,
+} from './transactionRetry';
 import { lockPostgresGroupCapacity } from './groups';
 
 function admissionDependencyIds(jobs: readonly Job[]): JobId[] {
@@ -37,68 +40,88 @@ function replaySafeAdmissionJob(job: Job): Job {
 
 /** Atomic single, batch, and flow admission strategy shared by the store facade. */
 export class PostgresAdmissionStore extends PostgresQueueStoreRuntime {
-  async insert(job: Job, groupMaxSize?: number): Promise<{ job: Job; inserted: boolean }> {
+  async insert(
+    job: Job,
+    groupMaxSize?: number,
+    signal?: AbortSignal
+  ): Promise<{ job: Job; inserted: boolean }> {
+    assertPostgresOperationNotAborted(signal);
     await this.initialize();
-    return await runPostgresTransactionWithRetry(this.context, (tx) =>
-      admitPostgresJob(tx, this.context, replaySafeAdmissionJob(job), { groupMaxSize })
+    assertPostgresOperationNotAborted(signal);
+    return await runPostgresTransactionWithRetry(
+      this.context,
+      (tx) =>
+        admitPostgresJob(tx, this.context, replaySafeAdmissionJob(job), { groupMaxSize, signal }),
+      { signal }
     );
   }
 
   async insertMany(
     jobs: readonly Job[],
     rejectExisting = false,
-    groupMaxSizes: ReadonlyArray<number | undefined> = []
+    groupMaxSizes: ReadonlyArray<number | undefined> = [],
+    signal?: AbortSignal
   ): Promise<Job[]> {
+    assertPostgresOperationNotAborted(signal);
     await this.initialize();
+    assertPostgresOperationNotAborted(signal);
     const insertSerially = () =>
-      runPostgresTransactionWithRetry(this.context, async (tx) => {
-        await lockPostgresAdmissionQueues(
-          tx,
-          this.context,
-          jobs.map((job) => job.queue)
-        );
-        await lockPostgresGroupCapacity(
-          tx,
-          this.context,
-          jobs.flatMap((job, index) =>
-            job.groupId && groupMaxSizes[index] !== undefined
-              ? [{ queue: job.queue, groupId: job.groupId }]
-              : []
-          )
-        );
-        await lockPostgresDependencyCompletions(tx, this.context, admissionDependencyIds(jobs));
-        await lockPostgresFlowParents(tx, this.context, admissionParentIds(jobs));
-        await lockPostgresAdmissionKeys(tx, this.context, jobs);
-        const admissions: PostgresAdmissionResult[] = [];
-        const insertedJobIds: JobId[] = [];
-        const insertedDependencies: JobId[] = [];
-        for (let index = 0; index < jobs.length; index++) {
-          const source = jobs[index];
-          const job = replaySafeAdmissionJob(source);
-          const admitted = await admitPostgresJob(tx, this.context, job, {
-            rejectExisting,
-            dependencyLocksHeld: true,
-            queueLifecycleLocksHeld: true,
-            dependencyExistenceCheckDeferred: true,
-            completionConsumerExemptions: insertedJobIds,
-            groupMaxSize: groupMaxSizes[index],
-            groupCapacityLocksHeld: true,
-          });
-          admissions.push(admitted);
-          if (admitted.inserted) {
-            insertedJobIds.push(job.id);
-            insertedDependencies.push(...job.dependsOn);
+      runPostgresTransactionWithRetry(
+        this.context,
+        async (tx) => {
+          await lockPostgresAdmissionQueues(
+            tx,
+            this.context,
+            jobs.map((job) => job.queue)
+          );
+          await lockPostgresGroupCapacity(
+            tx,
+            this.context,
+            jobs.flatMap((job, index) =>
+              job.groupId && groupMaxSizes[index] !== undefined
+                ? [{ queue: job.queue, groupId: job.groupId }]
+                : []
+            )
+          );
+          await lockPostgresDependencyCompletions(tx, this.context, admissionDependencyIds(jobs));
+          await lockPostgresFlowParents(tx, this.context, admissionParentIds(jobs));
+          await lockPostgresAdmissionKeys(tx, this.context, jobs);
+          assertPostgresOperationNotAborted(signal);
+          const admissions: PostgresAdmissionResult[] = [];
+          const insertedJobIds: JobId[] = [];
+          const insertedDependencies: JobId[] = [];
+          for (let index = 0; index < jobs.length; index++) {
+            const source = jobs[index];
+            const job = replaySafeAdmissionJob(source);
+            const admitted = await admitPostgresJob(tx, this.context, job, {
+              rejectExisting,
+              dependencyLocksHeld: true,
+              queueLifecycleLocksHeld: true,
+              dependencyExistenceCheckDeferred: true,
+              completionConsumerExemptions: insertedJobIds,
+              groupMaxSize: groupMaxSizes[index],
+              groupCapacityLocksHeld: true,
+              signal,
+            });
+            admissions.push(admitted);
+            if (admitted.inserted) {
+              insertedJobIds.push(job.id);
+              insertedDependencies.push(...job.dependsOn);
+            }
           }
-        }
-        await assertPostgresDependenciesExist(tx, this.context, insertedDependencies);
-        return await reconcilePostgresSerialAdmissions(tx, this.context, admissions);
-      });
+          await assertPostgresDependenciesExist(tx, this.context, insertedDependencies);
+          return await reconcilePostgresSerialAdmissions(tx, this.context, admissions);
+        },
+        { signal }
+      );
     if (!canBatchAdmitPostgresJobs(jobs) || groupMaxSizes.some((size) => size !== undefined)) {
       return await insertSerially();
     }
     try {
-      return await runPostgresTransactionWithRetry(this.context, (tx) =>
-        admitPostgresJobsBatch(tx, this.context, jobs)
+      return await runPostgresTransactionWithRetry(
+        this.context,
+        (tx) => admitPostgresJobsBatch(tx, this.context, jobs, signal),
+        { signal }
       );
     } catch (error) {
       if (!(error instanceof PostgresBatchAdmissionConflict)) throw error;
@@ -106,72 +129,82 @@ export class PostgresAdmissionStore extends PostgresQueueStoreRuntime {
     }
   }
 
-  async insertFlow(batch: AtomicFlowBatchInput): Promise<Job[]> {
+  async insertFlow(batch: AtomicFlowBatchInput, signal?: AbortSignal): Promise<Job[]> {
+    assertPostgresOperationNotAborted(signal);
     validateAtomicFlowBatch(batch);
     await this.initialize();
-    return await runPostgresTransactionWithRetry(this.context, async (tx) => {
-      const now = await databaseNow(tx);
-      const created = batch.jobs.map((planned) =>
-        createJob(planned.id, planned.queue, planned.input, now)
-      );
-      await lockPostgresAdmissionQueues(
-        tx,
-        this.context,
-        created.map((job) => job.queue)
-      );
-      await lockPostgresGroupCapacity(
-        tx,
-        this.context,
-        created.flatMap((job, index) =>
-          job.groupId && batch.jobs[index].input.groupMaxSize !== undefined
-            ? [{ queue: job.queue, groupId: job.groupId }]
-            : []
-        )
-      );
-      await lockPostgresDependencyCompletions(tx, this.context, admissionDependencyIds(created));
-      await retirePostgresCompletionGenerations(
-        tx,
-        this.context,
-        created.map((job) => job.id)
-      );
-      await lockPostgresFlowParents(tx, this.context, admissionParentIds(created));
-      await lockPostgresAdmissionKeys(tx, this.context, created);
-      const admissionNow = await databaseNow(tx);
-      const jobs: Job[] = [];
-      const admissions: PostgresAdmissionResult[] = [];
-      for (let index = 0; index < created.length; index++) {
-        const job = created[index];
-        const admitted = await admitPostgresJob(tx, this.context, job, {
-          rejectExisting: true,
-          linkParent: false,
-          dependencyLocksHeld: true,
-          queueLifecycleLocksHeld: true,
-          dependencyExistenceCheckDeferred: true,
-          preparedFlow: { now: admissionNow },
-          groupMaxSize: batch.jobs[index].input.groupMaxSize,
-          groupCapacityLocksHeld: true,
-        });
-        admissions.push(admitted);
-        jobs.push(admitted.job);
-      }
-      await assertPostgresDependenciesExist(
-        tx,
-        this.context,
-        created.flatMap((job) => job.dependsOn)
-      );
-      const inserted = admissions.filter((admission) => admission.inserted);
-      await registerPostgresAdmissionQueues(
-        tx,
-        this.context,
-        inserted.map(({ job }) => job.queue)
-      );
-      await recordPostgresJobEvents(
-        tx,
-        this.context,
-        inserted.map(({ job, state }) => ({ job, state, type: 'pushed' })),
-        admissionNow
-      );
-      return jobs;
-    });
+    assertPostgresOperationNotAborted(signal);
+    return await runPostgresTransactionWithRetry(
+      this.context,
+      async (tx) => {
+        const now = await databaseNow(tx);
+        assertPostgresOperationNotAborted(signal);
+        const created = batch.jobs.map((planned) =>
+          createJob(planned.id, planned.queue, planned.input, now)
+        );
+        await lockPostgresAdmissionQueues(
+          tx,
+          this.context,
+          created.map((job) => job.queue)
+        );
+        await lockPostgresGroupCapacity(
+          tx,
+          this.context,
+          created.flatMap((job, index) =>
+            job.groupId && batch.jobs[index].input.groupMaxSize !== undefined
+              ? [{ queue: job.queue, groupId: job.groupId }]
+              : []
+          )
+        );
+        await lockPostgresDependencyCompletions(tx, this.context, admissionDependencyIds(created));
+        assertPostgresOperationNotAborted(signal);
+        await retirePostgresCompletionGenerations(
+          tx,
+          this.context,
+          created.map((job) => job.id)
+        );
+        await lockPostgresFlowParents(tx, this.context, admissionParentIds(created));
+        await lockPostgresAdmissionKeys(tx, this.context, created);
+        const admissionNow = await databaseNow(tx);
+        assertPostgresOperationNotAborted(signal);
+        const jobs: Job[] = [];
+        const admissions: PostgresAdmissionResult[] = [];
+        for (let index = 0; index < created.length; index++) {
+          const job = created[index];
+          const admitted = await admitPostgresJob(tx, this.context, job, {
+            rejectExisting: true,
+            linkParent: false,
+            dependencyLocksHeld: true,
+            queueLifecycleLocksHeld: true,
+            dependencyExistenceCheckDeferred: true,
+            preparedFlow: { now: admissionNow },
+            groupMaxSize: batch.jobs[index].input.groupMaxSize,
+            groupCapacityLocksHeld: true,
+            signal,
+          });
+          admissions.push(admitted);
+          jobs.push(admitted.job);
+        }
+        await assertPostgresDependenciesExist(
+          tx,
+          this.context,
+          created.flatMap((job) => job.dependsOn)
+        );
+        const inserted = admissions.filter((admission) => admission.inserted);
+        await registerPostgresAdmissionQueues(
+          tx,
+          this.context,
+          inserted.map(({ job }) => job.queue)
+        );
+        await recordPostgresJobEvents(
+          tx,
+          this.context,
+          inserted.map(({ job, state }) => ({ job, state, type: 'pushed' })),
+          admissionNow
+        );
+        return jobs;
+      },
+      { signal }
+    );
   }
 }

@@ -12,6 +12,10 @@ import {
   evaluatePostgresSchemaCompatibility,
   hasCanonicalEventFunctions,
 } from './schemaCompatibility';
+import {
+  POSTGRES_STARTUP_TRANSACTION_ATTEMPTS,
+  runPostgresTransactionWithRetry,
+} from './transactionRetry';
 
 async function hasCurrentSchema(tx: TransactionSQL): Promise<boolean> {
   const compat = await evaluatePostgresSchemaCompatibility(
@@ -238,29 +242,36 @@ export function schemaInitLockTimeoutMs(ctx: PostgresContext): number | null {
 export async function initializePostgresSchema(ctx: PostgresContext): Promise<void> {
   const lockName = postgresAdvisoryLockName('schema');
   const lockTimeoutMs = schemaInitLockTimeoutMs(ctx);
-  await ctx.sql.begin(async (tx) => {
-    if (lockTimeoutMs !== null) {
-      await tx`SELECT set_config('lock_timeout', ${`${lockTimeoutMs}ms`}, true)`;
-    }
-    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${lockName}, 0))`;
-    if (await hasCurrentSchema(tx)) return;
+  await runPostgresTransactionWithRetry(
+    ctx,
+    async (tx) => {
+      if (lockTimeoutMs !== null) {
+        await tx`SELECT set_config('lock_timeout', ${`${lockTimeoutMs}ms`}, true)`;
+      }
+      await tx`SELECT pg_advisory_xact_lock(hashtextextended(${lockName}, 0))`;
+      if (await hasCurrentSchema(tx)) return;
 
-    await tx.unsafe(POSTGRES_SCHEMA).simple();
-    const appliedAt = await databaseNow(tx);
-    await tx`
-      INSERT INTO bunqueue_schema_migrations (version, applied_at, min_compatible_version)
-      VALUES (
-        ${POSTGRES_SCHEMA_VERSION},
-        ${appliedAt},
-        ${POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION}
-      )
-      ON CONFLICT (version) DO UPDATE
-        SET min_compatible_version = CASE
-          WHEN bunqueue_schema_migrations.min_compatible_version IS NULL
-            OR bunqueue_schema_migrations.min_compatible_version < 1
-          THEN EXCLUDED.min_compatible_version
-          ELSE bunqueue_schema_migrations.min_compatible_version
-        END
-    `;
-  });
+      await tx.unsafe(POSTGRES_SCHEMA).simple();
+      const appliedAt = await databaseNow(tx);
+      await tx`
+        INSERT INTO bunqueue_schema_migrations (version, applied_at, min_compatible_version)
+        VALUES (
+          ${POSTGRES_SCHEMA_VERSION},
+          ${appliedAt},
+          ${POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION}
+        )
+        ON CONFLICT (version) DO UPDATE
+          SET min_compatible_version = CASE
+            WHEN bunqueue_schema_migrations.min_compatible_version IS NULL
+              OR bunqueue_schema_migrations.min_compatible_version < 1
+            THEN EXCLUDED.min_compatible_version
+            ELSE bunqueue_schema_migrations.min_compatible_version
+          END
+      `;
+    },
+    {
+      maxAttempts: POSTGRES_STARTUP_TRANSACTION_ATTEMPTS,
+      maxElapsedMs: ctx.config.statementTimeoutMs,
+    }
+  );
 }

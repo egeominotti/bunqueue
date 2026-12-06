@@ -34,48 +34,55 @@ export async function handlePush(
   if (optionsError) return resp.error(optionsError, reqId);
 
   try {
+    if (ctx.connectionSignal?.aborted) return resp.error('Connection closed', reqId);
     const dependencyError = await validatePushDependencies(cmd.dependsOn, ctx);
     if (dependencyError) return resp.error(dependencyError, reqId);
+    if (ctx.connectionSignal?.aborted) return resp.error('Connection closed', reqId);
 
     const payload = normalizeLegacyJobPayload(cmd);
-    const job = await ctx.queueManager.push(cmd.queue, {
-      name: payload.name,
-      data: payload.data,
-      priority: cmd.priority,
-      delay: cmd.delay,
-      maxAttempts: cmd.maxAttempts,
-      backoff: cmd.backoff,
-      ttl: cmd.ttl,
-      timeout: cmd.timeout,
-      uniqueKey: cmd.uniqueKey,
-      customId: cmd.jobId,
-      dependsOn: cmd.dependsOn?.map((id) => jobId(id)),
-      childrenIds: cmd.childrenIds?.map((id) => jobId(id)),
-      parentId: cmd.parentId ? jobId(cmd.parentId) : undefined,
-      tags: cmd.tags,
-      groupId: cmd.groupId,
-      groupMaxSize: cmd.groupMaxSize,
-      lifo: cmd.lifo,
-      removeOnComplete: cmd.removeOnComplete,
-      removeOnFail: cmd.removeOnFail,
-      durable: cmd.durable,
-      repeat: cmd.repeat,
-      failParentOnFailure: cmd.failParentOnFailure,
-      removeDependencyOnFailure: cmd.removeDependencyOnFailure,
-      ignoreDependencyOnFailure: cmd.ignoreDependencyOnFailure,
-      continueParentOnFailure: cmd.continueParentOnFailure,
-      stallTimeout: cmd.stallTimeout,
-      stackTraceLimit: cmd.stackTraceLimit,
-      keepLogs: cmd.keepLogs,
-      sizeLimit: cmd.sizeLimit,
-      dedup: cmd.dedup,
-      debounceId: cmd.debounceId,
-      debounceTtl: cmd.debounceTtl,
-      timestamp: cmd.timestamp,
-    });
+    const job = await ctx.queueManager.push(
+      cmd.queue,
+      {
+        name: payload.name,
+        data: payload.data,
+        priority: cmd.priority,
+        delay: cmd.delay,
+        maxAttempts: cmd.maxAttempts,
+        backoff: cmd.backoff,
+        ttl: cmd.ttl,
+        timeout: cmd.timeout,
+        uniqueKey: cmd.uniqueKey,
+        customId: cmd.jobId,
+        dependsOn: cmd.dependsOn?.map((id) => jobId(id)),
+        childrenIds: cmd.childrenIds?.map((id) => jobId(id)),
+        parentId: cmd.parentId ? jobId(cmd.parentId) : undefined,
+        tags: cmd.tags,
+        groupId: cmd.groupId,
+        groupMaxSize: cmd.groupMaxSize,
+        lifo: cmd.lifo,
+        removeOnComplete: cmd.removeOnComplete,
+        removeOnFail: cmd.removeOnFail,
+        durable: cmd.durable,
+        repeat: cmd.repeat,
+        failParentOnFailure: cmd.failParentOnFailure,
+        removeDependencyOnFailure: cmd.removeDependencyOnFailure,
+        ignoreDependencyOnFailure: cmd.ignoreDependencyOnFailure,
+        continueParentOnFailure: cmd.continueParentOnFailure,
+        stallTimeout: cmd.stallTimeout,
+        stackTraceLimit: cmd.stackTraceLimit,
+        keepLogs: cmd.keepLogs,
+        sizeLimit: cmd.sizeLimit,
+        dedup: cmd.dedup,
+        debounceId: cmd.debounceId,
+        debounceTtl: cmd.debounceTtl,
+        timestamp: cmd.timestamp,
+      },
+      ctx.connectionSignal
+    );
 
     return resp.ok(job.id, reqId);
   } catch (err) {
+    if (ctx.connectionSignal?.aborted) return resp.error('Connection closed', reqId);
     return resp.error(sanitizeServerError(err), reqId);
   }
 }
@@ -91,16 +98,19 @@ export async function handlePushBatch(
   // PUSH parity: per-job data/option bounds + dependsOn existence gate
   // (extended to earlier same-batch custom ids for intra-batch chains).
   try {
+    if (ctx.connectionSignal?.aborted) return resp.error('Connection closed', reqId);
     const jobsError = await validatePushBatchJobs(cmd.jobs, ctx);
     if (jobsError) return resp.error(jobsError, reqId);
+    if (ctx.connectionSignal?.aborted) return resp.error('Connection closed', reqId);
 
     const inputs = cmd.jobs.map((job) => {
       const payload = normalizeLegacyJobPayload(job);
       return { ...job, name: payload.name, data: payload.data };
     });
-    const ids = await ctx.queueManager.pushBatch(cmd.queue, inputs);
+    const ids = await ctx.queueManager.pushBatch(cmd.queue, inputs, ctx.connectionSignal);
     return resp.batch(ids, reqId);
   } catch (error) {
+    if (ctx.connectionSignal?.aborted) return resp.error('Connection closed', reqId);
     return resp.error(sanitizeServerError(error), reqId);
   }
 }

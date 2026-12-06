@@ -150,9 +150,10 @@ export abstract class PostgresQueueManagerState extends QueueManager {
   }
   protected runPostgresOperation<T>(
     operation: () => Promise<T>,
-    priority?: PostgresOperationPriority
+    priority?: PostgresOperationPriority,
+    signal?: AbortSignal
   ): Promise<T> {
-    return this.operations.run(operation, priority);
+    return this.operations.run(operation, priority, signal);
   }
 
   /**

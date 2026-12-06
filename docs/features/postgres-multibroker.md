@@ -246,7 +246,24 @@ transaction-locally via `set_config('lock_timeout', ..., true)` to
 (`pg_advisory_xact_lock`, `hasCurrentSchema`, and any migration DDL) whenever
 the configured runtime `lockTimeoutMs` is below that floor, leaving
 default/larger values untouched and restoring the session `lock_timeout`
-automatically on commit or rollback. While holding
+automatically on commit or rollback, and retries transient rollback-certain
+PostgreSQL contention (`40001`, `40P01`, `55P03`) via
+`runPostgresTransactionWithRetry` (`POSTGRES_STARTUP_TRANSACTION_ATTEMPTS = 5`,
+capped by `statementTimeoutMs`). `registerPostgresBroker` (`brokerSessions.ts`)
+likewise retries transient `40001`/`40P01`/`55P03` contention up to 5 times
+capped by `statementTimeoutMs` while still rejecting active duplicate `brokerId`
+(`PostgresBrokerIdentityInUseError`) immediately on attempt 1. During startup
+maintenance (`runtimeMaintenance.ts`), `sweepPostgresEventRetention`
+(`telemetry.ts`) uses non-blocking `tryTrimPostgresQueueEvents` so a booting
+broker skips queues already being trimmed by a peer, and `runStartupMaintenanceStep`
+logs and defers transient `40001`/`40P01`/`55P03` contention instead of crashing
+broker boot while still propagating non-retryable fatal errors: startup-only
+`reconcilePostgresCronsOnStartup` defers safely when another booting peer already
+holds `cron-startup`, and the six periodic-maintenance steps
+(`recoverExpiredPostgresLeases`, `repairPostgresDlq`,
+`prunePostgresCompletionTombstones`, `prunePostgresGroupStates`,
+`sweepPostgresEventRetention`, `prunePostgresEventCommits`) defer to their
+periodic sweeps. While holding
 that lock, a broker first checks `bunqueue_schema_migrations` and the semantic
 catalog fingerprint. It skips all DDL only when its own
 `POSTGRES_SCHEMA_VERSION` is already present (22 in this release) and every
@@ -576,7 +593,27 @@ of normal intake therefore sheds new pushes/pulls/queries without starving or
 rejecting active job settlement and lease renewals, while both lanes remain
 strictly bounded during a real database outage and drain cleanly on
 `closeAndDrain()`; nested work retains its admitted scope and cannot deadlock
-behind its own capacity slot.
+behind its own capacity slot. `PostgresOperationGate.run()` also accepts an
+optional `AbortSignal` that rejects pre-aborted callers immediately, ejects
+aborted queued waiters (releasing capacity and resolving pending drains without
+invoking their callbacks), and re-checks abort state before invoking work after
+dequeue. `handlePush`, `handlePushBatch`, and `handlePushFlow`
+(`src/infrastructure/server/handlers/{core,flow}.ts`, shared by TCP, HTTP, and
+WebSocket routes via `ctx.connectionSignal`) reject pre-aborted callers
+immediately (before `validatePushDependencies`/`validatePushBatchJobs`) and
+forward `ctx.connectionSignal` through `PostgresQueueManagerDelivery` (`push`,
+`pushBatch`, `pushFlow`), `PostgresAdmissionStore` (`insert`, `insertMany`,
+`insertFlow`), `admitPostgresJob` / `admitPostgresJobsBatch`, and
+`runPostgresTransactionWithRetry`. Abort state is checked after `postgresReady`
+and `postgresStore.now()`, before `ctx.sql.begin`, inside `BEGIN` right before
+invoking the transaction callback, after `databaseNow(tx)` and admission lock
+acquisition before mutating any rows, per 1,000-row chunk in `insertRows`,
+immediately after `operation(tx)` before `ctx.sql.begin` commits (so any abort
+mid-transaction rolls back cleanly instead of issuing `COMMIT`), and
+before/during transaction retry backoff sleep (with exponential base backoff
+capped at `1,000 ms`, jittered up to `2,000 ms`), preventing TCP clients shed by
+`storageGuard.ts` during a PostgreSQL partition from admitting ghost jobs once
+the partition heals.
 Startup hydration and every accepted deferred write
 are drained before the pool closes. Completion retention is
 reconciled at startup and periodically. DLQ maintenance likewise performs a

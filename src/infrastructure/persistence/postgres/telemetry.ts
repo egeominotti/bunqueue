@@ -142,7 +142,7 @@ export async function sweepPostgresEventRetention(ctx: PostgresContext): Promise
   `;
   let removed = 0;
   for (const { queue } of queues) {
-    removed += await trimPostgresQueueEvents(ctx, queue, ctx.config.maxQueueEvents);
+    removed += (await tryTrimPostgresQueueEvents(ctx, queue, ctx.config.maxQueueEvents)) ?? 0;
   }
   return removed;
 }
