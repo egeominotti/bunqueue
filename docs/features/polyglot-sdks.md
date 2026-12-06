@@ -66,6 +66,19 @@ other registries are published by hand, so a source change is not live until its
 registry release, and the sandbox SDK gate tests source, not the published
 packages.
 
+### Cross-SDK Audit Hardening (2026-12-06)
+
+A comprehensive audit hardened all four official SDKs (`sdk/typescript`, `sdk/python`,
+`sdk/go`, `sdk/rust`) and their conformance drivers against `docs/protocol.md` without
+modifying core `src/`, formally verified in TLA+ / TLC (`SdkConnectionAuthBarrier.tla`:
+`23,850` generated / `4,872` distinct states, `0` errors; `SdkWorkerLifecycleDrain.tla`:
+`1,050` generated / `490` distinct states, `0` errors):
+
+- **TypeScript (`sdk/typescript/`)**: preserved active job heartbeats during graceful `Worker.close(false)`, unified `UNRECOVERABLE_ERROR_BRAND` (`Symbol.for('bunqueue.unrecoverable')` with legacy fallback), stopped `executeWithRetry` from retrying `UnrecoverableError`, raised the default write-queue cap to `MAX_FRAME_SIZE + 4`, deferred `RateGate.destroy()` on graceful close, added bounded transient `ACK`/`ACKB`/`FAIL`/`MoveToWait` retries, guarded `getFlow(NaN)` and `Object.hasOwn`, added `compactDeep` for option builders, added `rateLimitGroup` / `PULLB.group` / `setGlobalRateLimit` `ttl`, fixed `waitForJob` error propagation & `removeOnComplete` probe, preserved `BrokerAdmin.waitUntilReady` `{ cause }` and `DashboardOverview.cluster?`, split oversized test files (`<= 250` lines), and mapped `repeat.tz -> timezone` in `sdk/conformance/drivers/typescript.ts`.
+- **Python (`sdk/python/`)**: added `ext_hook` decoding `ext 0` (`undefined`) to `None`, preserved explicit `"data": None` and `"result": None`, routed `get_deduplication_job_id` to `GetDeduplicationJobId`, added private-socket Auth barrier + generation-scoped `_teardown` + bounded `SO_SNDTIMEO` writes + TLS FD-leak cleanup, kept heartbeats alive until executor and in-flight `AckBatcher` flushes finish, keyed `_active` by unique delivery sequence, added bounded transient settlement retries + `DelayedError` + `move_to_waiting_children`, fixed blocking `worker.run()` `is_running()`/`close()`, fixed Simple Mode init/close/retry/timer races, preserved empty `tags=[]`, added `group_max_size`, validated `add`/`add_bulk` responses and `> 2^53` integers, split `e2e_audit_fixes.py` (`<= 250` lines), and hardened `sdk/conformance/drivers/python.py`.
+- **Go (`sdk/go/`)**: moved `RegisterWorker`/`Heartbeat`/`UnregisterWorker` onto `heartbeatConnection` for PostgreSQL `clientId` fencing and unblocked `JobHeartbeatB` on heartbeat errors, deferred `generation`/`hasConnected`/telemetry until after `Auth` succeeds, fixed `Stop()`-before-`Run()`, `WaitGroup` races, long-poll interruption, delivery-keyed `active` tracking, and bounded transient `ACK`/`FAIL` retries, preserved explicit `nil` `result`/`data`, fixed the 2 GiB `ext 0` allocation DoS and `CallTimeout` map mutation/race, added `groupMaxSize`/`group`/Worker `Group` pull options + strict option validation, added `{ type: "event" }` skipping, `0xc0` nil-frame teardown, lease-bound `Job` control methods, queue-scoped `AddWebhook`, tidied `go.mod`, and hardened `sdk/conformance/drivers/go/`.
+- **Rust (`sdk/rust/`)**: fixed `Queue::get_job_logs` parsing broker log maps (plus `get_job_logs_range`), wrapped processor execution in `catch_unwind` + RAII `JobHeartbeatGuard` + immediate `FAIL`, pre-validated `PULLB` maps & non-empty tokens before spawning threads, isolated 3 worker sockets with periodic worker-level `Heartbeat` (`clientId`-fenced) and bounded transient `ACK`/`FAIL` retries, preserved `Value::Nil` on `ACK`/`update_job_data`, added multi-address dual-stack dialing and eager TLS handshakes with non-empty `ca_file` validation, enforced `MAX_MSGPACK_DEPTH = 128` + incremental frame reads + total round-trip deadlines + `Auth` `reqId` verification + poison-safe mutexes, added `group_max_size` + scheduler option validation + UTF-16 flow bounds, and fixed `examples/conformance_driver.rs`.
+
 ## Core feature parity audit
 
 The source-level audit on **2026-08-01** compared the public Bun client with
@@ -85,7 +98,7 @@ could issue a raw protocol command itself.
 | Producer, bulk add, job options | Full | Full | Full | Full | Full |
 | Worker delivery, leases, heartbeat, ACK/FAIL | Full | Full | Full | Full | Full |
 | State queries and exhaustive pagination | Full | Partial¹ | Partial¹ | Partial¹ | Partial¹ |
-| Non-serialization `Job` operations | 32/32 | 15/32 | 13/32 | 4/32 | 3/32 |
+| Non-serialization `Job` operations | 32/32 | 15/32 | 14/32 | 9/32 | 3/32 |
 | Dedup owner lookup and key release | Full | Full | Partial² | - | - |
 | Dependency pagination/counts and waiting-children transition | Full | Partial | Partial | Partial | - |
 | Rate/concurrency mutation | Full | Full | Full | Partial³ | Partial³ |
@@ -97,7 +110,7 @@ could issue a raw protocol command itself.
 | Queue-scoped worker discovery | Full | Partial⁵ | Partial⁵ | Partial⁵ | - |
 | Scheduler CRUD and queue-scoped list | Full | Full | Full | Partial⁶ | Partial |
 | Stats, metrics, Prometheus, dashboard, webhooks | Full (`BrokerAdmin`) | Full (`BrokerAdmin`) | Full | Partial⁷ | - |
-| Job groups / queue groups and store-and-forward | Full | Job groups (`QueueGroupsApi`, 13 ops) | - | - | - |
+| Job groups / queue groups and store-and-forward | Full | Job groups (`QueueGroupsApi`, 14 ops) | - | - | - |
 | Simple all-in-one mode | Full | Full | Full | - | - |
 | Workflow/saga engine | Bun-only | - | - | - | - |
 | Authentication, verified TLS/mTLS/SNI, Unix sockets, telemetry | Full | Full | Full | Full | Full |
@@ -109,14 +122,14 @@ Audit notes (for `bunqueue-client/legacy` and the three non-TypeScript SDKs):
    fallback when `end < 0`), while the three non-TypeScript SDKs request finite
    offset/limit pages; none mirrors the canonical client's unbounded `end=-1`
    contract, so applications paginate explicitly.
-2. Python exposes an owner lookup routed through `GetJobByCustomId` without key
-   release. Legacy TypeScript now uses `GetDeduplicationJobId`,
+2. Python exposes an owner lookup routed through `GetDeduplicationJobId` without key
+   release. Legacy TypeScript uses `GetDeduplicationJobId`,
    `removeDeduplicationKey`, and `removeJobDeduplicationKey`.
 3. Go and Rust preserve rate duration/TTL but expose no global
    concurrency mutation helper.
-4. Failed-job count works. Legacy TypeScript forwards `count` on completed retry;
-   Python drops `count` on completed retry, and neither exposes the terminal
-   `timestamp` cutoff.
+4. Failed-job count works. Legacy TypeScript forwards `count` on completed retry
+   without the terminal `timestamp` cutoff; Python forwards both `count` and
+   `timestamp` on completed retry.
 5. These SDKs decode `ListWorkers` but return the server-wide registry rather
    than filtering it to `queue.name`; their count helpers are global too.
 6. Go returns every server scheduler from `CronList`, not just
@@ -129,8 +142,9 @@ The full 32-method Bun `Job` denominator excludes `toJSON` and `asJSON`.
 Default TypeScript (0.2.x) re-exports the full canonical `Job` surface; legacy
 TypeScript and Python cover progress, logging, state, remove/retry, child values,
 data/priority/delay mutation, promote, lock extension, delayed transition, and
-discard. Go covers progress, logging, state, and lock extension; Rust covers
-progress, logging, and lock extension.
+discard (Python also covers `move_to_waiting_children`). Go covers progress,
+logging, state, lock extension, delayed/wait/waiting-children transitions,
+delay mutation, and discard; Rust covers progress, logging, and lock extension.
 
 As a secondary transport diagnostic during the 2026-08-01 snapshot, the broker
 command union contained 89 literal commands (the current `Command` union in

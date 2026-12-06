@@ -25,6 +25,7 @@ class RateGate:
         self._group_key = options.get("group_key") or options.get("groupKey")
         self._windows: Dict[str, List[float]] = {}
         self._lock = threading.Lock()
+        self._stop = threading.Event()
 
     def group_for(self, data: Any) -> str:
         """Resolve the rate-limit group for a job's data."""
@@ -38,9 +39,15 @@ class RateGate:
 
     def acquire(self, group: str) -> None:
         """Block until the group's window has room, then record the start."""
+        if self._stop.is_set():
+            raise RuntimeError("RateGate destroyed")
         while True:
+            if self._stop.is_set():
+                raise RuntimeError("RateGate destroyed")
             now = time.monotonic() * 1000
             with self._lock:
+                if self._stop.is_set():
+                    raise RuntimeError("RateGate destroyed")
                 self._prune_locked(now)
                 window = [t for t in self._windows.get(group, []) if now - t < self._duration]
                 if len(window) < self._max:
@@ -49,7 +56,15 @@ class RateGate:
                     return
                 self._windows[group] = window
                 oldest = window[0]
-            time.sleep(min(max((oldest + self._duration - now) / 1000.0, 0.01), MAX_WAIT_S))
+            wait_s = min(max((oldest + self._duration - now) / 1000.0, 0.01), MAX_WAIT_S)
+            if self._stop.wait(wait_s):
+                raise RuntimeError("RateGate destroyed")
+
+    def destroy(self) -> None:
+        """Unblock any waiting acquire() calls and clear recorded windows."""
+        with self._lock:
+            self._stop.set()
+            self._windows.clear()
 
     def _prune_locked(self, now: float) -> None:
         """Evict fully-expired groups (high-cardinality group_key safety)."""

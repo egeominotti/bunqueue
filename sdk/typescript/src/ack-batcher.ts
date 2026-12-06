@@ -11,6 +11,7 @@ import { CommandError, SerializationError } from './errors.js';
 import { compact } from './frame.js';
 import { ignoredAckIndices, terminalOutcomeWasApplied } from './terminal-outcome.js';
 import { type SafeTimer, safeTimeout } from './timing.js';
+import { callWithTransientRetry, isTransientSettlementError } from './worker-retry.js';
 
 export interface AckItem {
   id: string;
@@ -34,6 +35,7 @@ export class AckBatcher {
   private buffer: AckItem[] = [];
   private timer: SafeTimer | null = null;
   private stopped = false;
+  private readonly stopController = new AbortController();
   private readonly inFlightFlushes = new Set<Promise<void>>();
 
   constructor(
@@ -59,6 +61,7 @@ export class AckBatcher {
   /** Stop the batcher immediately, clearing any timer and failing buffered items. */
   stop(): void {
     this.stopped = true;
+    this.stopController.abort();
     if (this.timer) {
       this.timer.clear();
       this.timer = null;
@@ -152,12 +155,19 @@ export class AckBatcher {
         }
         cmd = { cmd: 'ACKB', ids, tokens };
       }
-      const response = await this.connection.call(cmd);
+      const response = await callWithTransientRetry(this.connection, cmd, {
+        isAborted: () => this.stopped,
+        signal: this.stopController.signal,
+      });
       ignoredIndices = ignoredAckIndices(response.data, batch);
     } catch (err) {
       // Broker v2.9.24 rejects ACKB if a single token is stale, and local serialization
       // throws SerializationError if one result is invalid. Fall back per job to isolate siblings.
-      if ((err instanceof CommandError || err instanceof SerializationError) && batch.length > 1) {
+      if (
+        (err instanceof CommandError || err instanceof SerializationError) &&
+        !isTransientSettlementError(err) &&
+        batch.length > 1
+      ) {
         await this.fallbackIndividual(batch);
         return;
       }
@@ -170,6 +180,10 @@ export class AckBatcher {
 
   private async fallbackIndividual(batch: AckItem[]): Promise<void> {
     for (const item of batch) {
+      if (this.stopped) {
+        settleItem(item, new Error('AckBatcher stopped'), undefined);
+        continue;
+      }
       let itemError: unknown;
       let applied: boolean | undefined;
       try {
@@ -179,7 +193,10 @@ export class AckBatcher {
           token: item.token,
           ...(item.result !== undefined ? { result: item.result } : {}),
         }) as { cmd: string };
-        const response = await this.connection.call(cmd);
+        const response = await callWithTransientRetry(this.connection, cmd, {
+          isAborted: () => this.stopped,
+          signal: this.stopController.signal,
+        });
         applied = terminalOutcomeWasApplied(response.data);
       } catch (err) {
         itemError = err ?? new Error('ACK failed');

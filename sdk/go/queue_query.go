@@ -14,7 +14,11 @@ func (q *Queue) GetJob(id string) (*Job, error) {
 		}
 		return nil, err
 	}
-	return newJob(asMap(response["job"]), q.Connection, ""), nil
+	raw, ok := response["job"].(map[string]any)
+	if !ok || len(raw) == 0 || toIDString(raw["id"]) == "" {
+		return nil, fmt.Errorf("invalid GetJob response: missing job payload")
+	}
+	return newJob(raw, q.Connection, ""), nil
 }
 
 // GetJobByCustomID resolves a job by its custom id; missing returns (nil, nil).
@@ -28,7 +32,11 @@ func (q *Queue) GetJobByCustomID(customID string) (*Job, error) {
 		}
 		return nil, err
 	}
-	return newJob(asMap(response["job"]), q.Connection, ""), nil
+	raw, ok := response["job"].(map[string]any)
+	if !ok || len(raw) == 0 || toIDString(raw["id"]) == "" {
+		return nil, fmt.Errorf("invalid GetJobByCustomId response: missing job payload")
+	}
+	return newJob(raw, q.Connection, ""), nil
 }
 
 // GetJobs pages jobs by state; offset = start, limit = end - start
@@ -103,7 +111,11 @@ func (q *Queue) WaitForJob(id string, timeoutMs int) (any, error) {
 	}
 	if !asBool(response["completed"]) {
 		state, stateErr := q.GetState(id)
-		if stateErr == nil && state == "failed" {
+		if stateErr != nil {
+			if !isNotFound(stateErr) {
+				return nil, stateErr
+			}
+		} else if state == "failed" {
 			return nil, &CommandError{Message: fmt.Sprintf("job %s failed before completion", id)}
 		}
 		return nil, &CommandTimeoutError{Message: fmt.Sprintf("waitForJob timed out after %dms", timeoutMs)}

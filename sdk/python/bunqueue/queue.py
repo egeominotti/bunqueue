@@ -6,17 +6,18 @@ admin surfaces live in :mod:`queue_query` / :mod:`queue_admin` mixins.
 
 from __future__ import annotations
 
-import traceback
 from typing import Any, Dict, List, Optional, Sequence, Union
 
 from .connection import Connection, TlsOption, _compact
-from .errors import UnrecoverableError
-from .job import Job
+from .errors import CommandError
+from .job import Job, cancel_job
 from .options import job_options, job_payload
 from .queue_admin import QueueAdminOps
 from .queue_query import QueueQueryOps
-from .worker_runtime import MAX_STACK_LINES
 from .telemetry import TelemetryHandler
+from .worker_errors import build_fail_command
+
+_UNSET: Any = object()
 
 
 class Queue(QueueQueryOps, QueueAdminOps):
@@ -52,29 +53,34 @@ class Queue(QueueQueryOps, QueueAdminOps):
         payload = job_payload(name, data)
         opts = job_options(**options)
         response = self.connection.call({"cmd": "PUSH", "queue": self.name, **payload, **opts})
-        return Job({"id": response.get("id"), "queue": self.name, **payload, **opts}, self.connection)
+        job_id = response.get("id")
+        if job_id is None or isinstance(job_id, bool) or not isinstance(job_id, (str, int)) or not str(job_id):
+            raise CommandError("Invalid PUSH response: missing job id")
+        raw = {"id": str(job_id), "queue": self.name, **payload, **opts}
+        if "jobId" in opts and "customId" not in raw:
+            raw["customId"] = opts["jobId"]
+        return Job(raw, self.connection)
 
     def add_bulk(self, jobs: Sequence[Dict[str, Any]]) -> List[str]:
-        """Add many jobs in one round-trip.
-
-        Each entry: ``{"name": str, "data": Any, ...options}`` with the same
-        option names accepted by :meth:`add`.
-        """
+        """Add many jobs in one round-trip."""
         inputs = []
         for entry in jobs:
             entry = dict(entry)
             name = entry.pop("name")
             data = entry.pop("data", None)
             opts = job_options(**entry)
-            # PUSHB entries are typed JobInput, whose custom-id field is
-            # `customId` — unlike single PUSH which renames `jobId`->`customId`
-            # server-side. Without this rename the batch custom id is dropped
-            # (idempotency/getJobByCustomId broken).
+            # PUSHB entries use `customId` (JobInput), unlike single PUSH's `jobId`.
             if "jobId" in opts:
                 opts["customId"] = opts.pop("jobId")
             inputs.append({**job_payload(name, data), **opts})
         response = self.connection.call({"cmd": "PUSHB", "queue": self.name, "jobs": inputs})
-        return [str(job_id) for job_id in response.get("ids", [])]
+        raw_ids = response.get("ids")
+        if not isinstance(raw_ids, list) or len(raw_ids) != len(inputs):
+            raise CommandError(
+                f"Invalid PUSHB response: expected {len(inputs)} ids, got "
+                f"{len(raw_ids) if isinstance(raw_ids, list) else type(raw_ids).__name__}"
+            )
+        return [str(job_id) for job_id in raw_ids]
 
     # --------------------------------------------------------------- control
 
@@ -103,7 +109,7 @@ class Queue(QueueQueryOps, QueueAdminOps):
         return int(response.get("count", 0))
 
     def remove(self, job_id: str) -> None:
-        self.connection.call({"cmd": "Cancel", "id": job_id})
+        cancel_job(self.connection, job_id)
 
     # `cancel` kept as an alias of remove (bunqueue-native name)
     cancel = remove
@@ -124,24 +130,29 @@ class Queue(QueueQueryOps, QueueAdminOps):
         """BullMQ contract: failed -> waiting (MoveToWait over TCP)."""
         self.connection.call({"cmd": "MoveToWait", "id": job_id})
 
-    def retry_jobs(self, state: str = "failed", count: Optional[int] = None) -> int:
-        # `count` caps how many DLQ entries are retried (server >= 2.8.29);
-        # older servers ignore it and retry the whole DLQ (forward-compatible).
+    def retry_jobs(
+        self, state: str = "failed", count: Optional[int] = None, timestamp: Optional[int] = None
+    ) -> int:
         if state == "failed":
-            response = self.connection.call(
-                _compact({"cmd": "RetryDlq", "queue": self.name, "count": count})
-            )
+            cmd = _compact({"cmd": "RetryDlq", "queue": self.name, "count": count})
         elif state == "completed":
-            response = self.connection.call({"cmd": "RetryCompleted", "queue": self.name})
+            cmd = _compact(
+                {"cmd": "RetryCompleted", "queue": self.name, "count": count, "timestamp": timestamp}
+            )
         else:
             raise ValueError("state must be 'failed' or 'completed'")
-        return int(response.get("count", 0))
+        return int(self.connection.call(cmd).get("count", 0))
 
-    def retry_completed(self, job_id: Optional[str] = None) -> int:
-        response = self.connection.call(
-            _compact({"cmd": "RetryCompleted", "queue": self.name, "id": job_id})
+    def retry_completed(
+        self,
+        job_id: Optional[str] = None,
+        count: Optional[int] = None,
+        timestamp: Optional[int] = None,
+    ) -> int:
+        cmd = _compact(
+            {"cmd": "RetryCompleted", "queue": self.name, "id": job_id, "count": count, "timestamp": timestamp}
         )
-        return int(response.get("count", 0))
+        return int(self.connection.call(cmd).get("count", 0))
 
     # ----------------------------------------------------- job state changes
 
@@ -172,50 +183,36 @@ class Queue(QueueQueryOps, QueueAdminOps):
         self, job_id: str, delay_ms: int, token: Optional[str] = None
     ) -> None:
         self.connection.call(
-            _compact(
-                {"cmd": "MoveToDelayed", "id": job_id, "delay": delay_ms, "token": token}
-            )
+            _compact({"cmd": "MoveToDelayed", "id": job_id, "delay": delay_ms, "token": token})
         )
+
+    def move_job_to_waiting_children(
+        self, job_id: str, token: Optional[str] = None
+    ) -> bool:
+        response = self.connection.call(
+            _compact({"cmd": "MoveToWaitingChildren", "id": job_id, "token": token})
+        )
+        data = response.get("data")
+        return bool(data.get("moved", True) if isinstance(data, dict) else True)
 
     def extend_job_lock(self, job_id: str, token: str, duration_ms: int) -> None:
         self.connection.call(
             {"cmd": "ExtendLock", "id": job_id, "token": token, "duration": duration_ms}
         )
 
-    def move_job_to_completed(self, job_id: str, result: Any = None, token: Optional[str] = None) -> None:
-        self.connection.call(_compact({"cmd": "ACK", "id": job_id, "result": result, "token": token}))
+    def move_job_to_completed(
+        self, job_id: str, result: Any = _UNSET, token: Optional[str] = None
+    ) -> None:
+        cmd = _compact({"cmd": "ACK", "id": job_id, "token": token})
+        if result is not _UNSET:
+            cmd["result"] = result
+        self.connection.call(cmd)
 
     def move_job_to_failed(
         self, job_id: str, error: Union[BaseException, str], token: Optional[str] = None
     ) -> None:
-        """Explicit failure path: mirrors the worker's FAIL wire.
-
-        Passing an exception persists its ``stack`` (traceback lines, bounded
-        like the worker path) and the UnrecoverableError "do not retry"
-        intent (#111 silent-loss class), not just the message. String errors
-        travel as before."""
-        if isinstance(error, BaseException):
-            message = str(error) or error.__class__.__name__
-            # Keep the LAST lines: a Python traceback ends with the raise site
-            # and the message (opposite of a JS stack, which leads with them).
-            stack = "".join(
-                traceback.format_exception(type(error), error, error.__traceback__)
-            ).splitlines()[-MAX_STACK_LINES:]
-            unrecoverable = True if isinstance(error, UnrecoverableError) else None
-        else:
-            message, stack, unrecoverable = error, None, None
-        self.connection.call(
-            _compact(
-                {
-                    "cmd": "FAIL",
-                    "id": job_id,
-                    "error": message,
-                    "stack": stack,
-                    "unrecoverable": unrecoverable,
-                    "token": token,
-                }
-            )
-        )
+        """Explicit failure path: mirrors the worker's FAIL wire."""
+        self.connection.call(build_fail_command(job_id, error, token=token))
 
     # ------------------------------------------------------------- lifecycle
 

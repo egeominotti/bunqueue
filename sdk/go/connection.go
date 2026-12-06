@@ -1,11 +1,9 @@
 package bunqueue
 
 import (
-	"crypto/tls"
-	"crypto/x509"
+	"context"
 	"fmt"
 	"net"
-	"os"
 	"strconv"
 	"sync"
 	"time"
@@ -61,6 +59,10 @@ type Connection struct {
 	hasConnected  bool
 	reqCounter    int
 	pendingEvents []TelemetryEvent
+	ioMu          sync.Mutex
+	activeConn    net.Conn
+	cancelDial    context.CancelFunc
+	stopCh        <-chan struct{}
 }
 
 // NewConnection builds a lazy connection: the socket opens on the first call.
@@ -101,11 +103,18 @@ func (c *Connection) Call(command map[string]any) (map[string]any, error) {
 
 // CallTimeout is Call with a per-command response deadline (0 = default).
 func (c *Connection) CallTimeout(command map[string]any, timeout time.Duration) (map[string]any, error) {
+	if command == nil {
+		return nil, &CommandError{Message: "command must not be nil"}
+	}
 	if timeout <= 0 {
 		timeout = c.opts.CommandTimeout
 	}
 	started := time.Now()
-	name := commandName(command)
+	cloned := make(map[string]any, len(command)+1)
+	for key, value := range command {
+		cloned[key] = value
+	}
+	name := commandName(cloned)
 	c.mu.Lock()
 	if err := c.ensureConnectedLocked(); err != nil {
 		c.queueEventLocked("command", name, time.Since(started), err)
@@ -116,8 +125,8 @@ func (c *Connection) CallTimeout(command map[string]any, timeout time.Duration) 
 		return nil, err
 	}
 	c.reqCounter++
-	command["reqId"] = "go-" + strconv.Itoa(c.reqCounter)
-	response, err := c.roundTripLocked(command, timeout)
+	cloned["reqId"] = "go-" + strconv.Itoa(c.reqCounter)
+	response, err := c.roundTripLocked(cloned, timeout)
 	if err != nil {
 		c.queueEventLocked("command", name, time.Since(started), err)
 		c.queueEventLocked("error", name, time.Since(started), err)
@@ -177,6 +186,9 @@ func (c *Connection) Close() {
 
 func (c *Connection) closeLocked() {
 	if c.conn != nil {
+		c.ioMu.Lock()
+		c.activeConn = nil
+		c.ioMu.Unlock()
 		_ = c.conn.Close()
 		c.conn = nil
 		c.queueEventLocked("close", "", 0, nil)
@@ -187,21 +199,48 @@ func (c *Connection) ensureConnectedLocked() error {
 	if c.conn != nil {
 		return nil
 	}
+	if c.isStopped() {
+		return &ConnectionError{Message: "connection stopped"}
+	}
 	address := net.JoinHostPort(c.opts.Host, strconv.Itoa(c.opts.Port))
+	ctx, cancel := context.WithTimeout(context.Background(), c.opts.ConnectTimeout)
+	c.ioMu.Lock()
+	c.cancelDial = cancel
+	c.ioMu.Unlock()
+	if c.isStopped() {
+		cancel()
+	}
 	var conn net.Conn
 	var err error
 	if c.opts.TLS != nil {
-		conn, err = c.dialTLS(address)
+		conn, err = c.dialTLS(ctx, address)
 	} else {
-		conn, err = net.DialTimeout("tcp", address, c.opts.ConnectTimeout)
+		dialer := &net.Dialer{Timeout: c.opts.ConnectTimeout}
+		conn, err = dialer.DialContext(ctx, "tcp", address)
 	}
+	c.ioMu.Lock()
+	c.cancelDial = nil
+	c.ioMu.Unlock()
+	cancel()
 	if err != nil {
 		connectionErr := &ConnectionError{Message: fmt.Sprintf("connect to %s failed: %v", address, err)}
 		c.queueEventLocked("error", "", 0, connectionErr)
 		return connectionErr
 	}
-	reconnecting := c.hasConnected
 	c.conn = conn
+	c.ioMu.Lock()
+	c.activeConn = conn
+	c.ioMu.Unlock()
+	if c.isStopped() {
+		c.closeLocked()
+		return &ConnectionError{Message: "connection stopped"}
+	}
+	reconnecting := c.hasConnected
+	if c.opts.Token != "" {
+		if err := c.authenticateLocked(); err != nil {
+			return err
+		}
+	}
 	c.generation++
 	c.hasConnected = true
 	if reconnecting {
@@ -209,34 +248,9 @@ func (c *Connection) ensureConnectedLocked() error {
 	}
 	c.queueEventLocked("connected", "", 0, nil)
 	if c.opts.Token != "" {
-		if err := c.authenticateLocked(); err != nil {
-			return err
-		}
+		c.queueEventLocked("auth", "Auth", 0, nil)
 	}
 	return nil
-}
-
-func (c *Connection) dialTLS(address string) (net.Conn, error) {
-	config := &tls.Config{
-		ServerName:         c.opts.TLS.ServerName,
-		InsecureSkipVerify: c.opts.TLS.InsecureSkipVerify,
-	}
-	if config.ServerName == "" {
-		config.ServerName = c.opts.Host
-	}
-	if c.opts.TLS.CAFile != "" {
-		pem, err := os.ReadFile(c.opts.TLS.CAFile)
-		if err != nil {
-			return nil, err
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("no certificates parsed from %s", c.opts.TLS.CAFile)
-		}
-		config.RootCAs = pool
-	}
-	dialer := &net.Dialer{Timeout: c.opts.ConnectTimeout}
-	return tls.DialWithDialer(dialer, "tcp", address, config)
 }
 
 func (c *Connection) authenticateLocked() error {
@@ -245,6 +259,7 @@ func (c *Connection) authenticateLocked() error {
 		c.opts.CommandTimeout,
 	)
 	if err != nil {
+		c.closeLocked()
 		c.queueEventLocked("auth", "Auth", 0, err)
 		return err
 	}
@@ -258,6 +273,5 @@ func (c *Connection) authenticateLocked() error {
 		c.queueEventLocked("auth", "Auth", 0, authErr)
 		return authErr
 	}
-	c.queueEventLocked("auth", "Auth", 0, nil)
 	return nil
 }

@@ -21,7 +21,7 @@ export type {
   ConnectionTarget,
 } from '../../../../src/client/tcp/transport.js';
 
-const MAX_WRITE_QUEUE_BYTES = 64 * 1024 * 1024;
+const MAX_WRITE_QUEUE_BYTES = 64 * 1024 * 1024 + 4;
 
 type AttemptState = 'pending' | 'open' | 'failed';
 

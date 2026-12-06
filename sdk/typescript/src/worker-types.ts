@@ -3,7 +3,7 @@
 import { hostname } from 'node:os';
 import type { TlsOption } from './connection.js';
 import { isUnrecoverableError } from './errors.js';
-import { compact } from './frame.js';
+import { compact, compactDeep } from './frame.js';
 import type { Job } from './job.js';
 import type { Observability } from './observability.js';
 
@@ -34,6 +34,11 @@ export interface AckBatchOptions {
   maxDelayMs?: number;
 }
 
+export interface WorkerGroupOptions {
+  concurrency?: number;
+  limit?: { max: number; duration: number };
+}
+
 export interface WorkerOptions extends Observability {
   host?: string;
   port?: number;
@@ -46,6 +51,7 @@ export interface WorkerOptions extends Observability {
   pollTimeoutMs?: number;
   lockTtlMs?: number;
   heartbeatIntervalS?: number;
+  group?: WorkerGroupOptions;
   autorun?: boolean;
   name?: string;
 }
@@ -115,17 +121,25 @@ export function buildRegisterCommand(info: {
 
 /** Build a PULLB command for a worker instance. */
 export function buildPullCommand(
-  info: { queue: string; pollTimeoutMs: number; workerId: string; lockTtlMs: number },
+  info: {
+    queue: string;
+    pollTimeoutMs: number;
+    workerId: string;
+    lockTtlMs: number;
+    group?: WorkerGroupOptions;
+  },
   count: number
 ): Record<string, unknown> & { cmd: string } {
-  return {
+  const group = info.group ? compactDeep(info.group as Record<string, unknown>) : undefined;
+  return compact({
     cmd: 'PULLB',
     queue: info.queue,
     count,
     timeout: info.pollTimeoutMs,
     owner: info.workerId,
     lockTtl: info.lockTtlMs,
-  };
+    group: group && Object.keys(group).length > 0 ? group : undefined,
+  }) as Record<string, unknown> & { cmd: string };
 }
 
 export const MAX_POLL_TIMEOUT_MS = 30_000;

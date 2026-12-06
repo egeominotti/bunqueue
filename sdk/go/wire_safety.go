@@ -66,6 +66,9 @@ func jsSafeValue(value reflect.Value, visiting map[jsSafeVisit]bool) (any, error
 			}
 			return value.Interface(), nil
 		}
+		if value.Len() == 0 {
+			return []any{}, nil
+		}
 		release, err := enterJsSafe(value, visiting)
 		if err != nil {
 			return nil, err

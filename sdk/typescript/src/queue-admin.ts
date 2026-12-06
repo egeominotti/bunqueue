@@ -4,7 +4,7 @@
  */
 
 import { CommandError } from './errors.js';
-import { compact } from './frame.js';
+import { compact, compactDeep } from './frame.js';
 import type { Queue } from './queue.js';
 import { monitoringMethods } from './queue-monitoring.js';
 import { type JobOptions, wireJobOptions } from './types.js';
@@ -50,7 +50,7 @@ export const adminMethods = {
   },
 
   async setDlqConfig(this: Ctx, config: Raw): Promise<void> {
-    await this.call({ cmd: 'SetDlqConfig', queue: this.name, config });
+    await this.call({ cmd: 'SetDlqConfig', queue: this.name, config: compactDeep(config) });
   },
 
   async getDlqConfig(this: Ctx): Promise<Raw> {
@@ -61,7 +61,7 @@ export const adminMethods = {
   // -------------------------------------------------------------------- stall
 
   async setStallConfig(this: Ctx, config: Raw): Promise<void> {
-    await this.call({ cmd: 'SetStallConfig', queue: this.name, config });
+    await this.call({ cmd: 'SetStallConfig', queue: this.name, config: compactDeep(config) });
   },
 
   async getStallConfig(this: Ctx): Promise<Raw> {
@@ -71,9 +71,11 @@ export const adminMethods = {
 
   // -------------------------------------------------- rate limit / concurrency
 
-  async setGlobalRateLimit(this: Ctx, max: number, duration?: number): Promise<void> {
+  async setGlobalRateLimit(this: Ctx, max: number, duration?: number, ttl?: number): Promise<void> {
     await this.call(
-      compact({ cmd: 'RateLimit', queue: this.name, limit: max, duration }) as { cmd: string }
+      compact({ cmd: 'RateLimit', queue: this.name, limit: max, duration, ttl }) as {
+        cmd: string;
+      }
     );
   },
 

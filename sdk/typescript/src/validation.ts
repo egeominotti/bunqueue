@@ -10,11 +10,11 @@ import { MAX_FRAME_SIZE } from './frame.js';
 import { legacyDelay, numericString } from './legacy-coercion.js';
 import { clampBatchSize, clampPollTimeout, heartbeatSeconds } from './sdk-clamps.js';
 import { assertDuration, assertInteger, describeValue } from './timing.js';
-import type { WorkerOptions } from './worker-types.js';
+import type { WorkerGroupOptions, WorkerOptions } from './worker-types.js';
 
 /** Connections per pool: the TCP connections one address can hold to one broker. */
 export const MAX_POOL_SIZE = 65_535;
-const DEFAULT_MAX_WRITE_QUEUE_BYTES = MAX_FRAME_SIZE;
+const DEFAULT_MAX_WRITE_QUEUE_BYTES = MAX_FRAME_SIZE + 4;
 
 type ConnectionTimingOptions = Pick<
   ConnectionOptions,
@@ -46,6 +46,7 @@ export interface ResolvedWorkerOptions {
   heartbeatIntervalS: number;
   /** Present only when ACK batching is enabled. */
   ackBatch: { maxSize: number; maxDelayMs: number } | null;
+  group: WorkerGroupOptions | undefined;
 }
 
 /** `undefined` and `null` both mean "use the default". */
@@ -191,7 +192,31 @@ export function resolveWorkerOptions(opts: WorkerOptions): ResolvedWorkerOptions
           maxDelayMs: legacyDelay(ack.maxDelayMs ?? 5, 'Worker: ackBatch.maxDelayMs'),
         }
       : null,
+    group: resolveWorkerGroup(opts.group),
   };
+}
+
+function resolveWorkerGroup(value: unknown): WorkerGroupOptions | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new TypeError('Worker: group must be an options object');
+  }
+  const raw = value as Record<string, unknown>;
+  const out: WorkerGroupOptions = {};
+  if (raw.concurrency !== undefined) {
+    out.concurrency = assertInteger(raw.concurrency, 'Worker: group.concurrency', { min: 1 });
+  }
+  if (raw.limit !== undefined) {
+    if (typeof raw.limit !== 'object' || raw.limit === null || Array.isArray(raw.limit)) {
+      throw new TypeError('Worker: group.limit must be an object');
+    }
+    const lim = raw.limit as Record<string, unknown>;
+    out.limit = {
+      max: assertInteger(lim.max, 'Worker: group.limit.max', { min: 1 }),
+      duration: assertInteger(lim.duration, 'Worker: group.limit.duration', { min: 1 }),
+    };
+  }
+  return out.concurrency !== undefined || out.limit !== undefined ? out : undefined;
 }
 
 function resolveAckBatchMaxSize(value: unknown): number {

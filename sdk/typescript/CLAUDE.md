@@ -32,7 +32,7 @@ serialization, Queue, Worker, FlowProducer, query, or admin code.
    NEVER send `BigInt` on the wire.
 3. **Single runtime dependency: `msgpackr`** (standard msgpack; do NOT use
    `Packr` with records: it breaks interop). `fast-check` is development-only.
-4. **Max 250 lines per file** in `sdk/typescript/src/` (and max 300 lines in
+4. **Max 250 lines per file** in `sdk/typescript/src/` and `sdk/typescript/tests/` (and max 300 lines in
    `../../src/`) — split into modules, don't compress.
 5. **Relative imports with explicit `.js` extension** (NodeNext): without it,
    Node ESM cannot resolve.
@@ -58,15 +58,15 @@ serialization, Queue, Worker, FlowProducer, query, or admin code.
 | `src/index.ts` | Default entry: canonical `src/client/index.js` + `BrokerAdmin`, `Connection`, `ConnectionPool`, errors, telemetry |
 | `src/legacy.ts` | Historical 0.1.x flat-option TCP compatibility entry (`bunqueue-client/legacy`) |
 | `src/canonical-transport/*.ts` | Portable runtime boundaries for canonical entry: `transport.ts` (TCP/TLS/mTLS/SNI/Unix), `embedded.ts` (lazy Bun-only engine), `runtime.ts` (monotonic RFC 9562 UUIDv7, hashes, timers), `thread-worker.ts` (Windows/POSIX `worker_threads` + `maxMemory`) |
-| `src/admin.ts` | `BrokerAdmin`: all 22 broker-wide `v2.9.24` TCP operations (stats, metrics, Prometheus, storage, crons, webhooks, dashboard, queues, workers, customId, progress) |
-| `src/errors.ts` | Error hierarchy (`ErrorOptions` `{ cause }`) + `UnrecoverableError` (`UNRECOVERABLE_ERROR_BRAND`, `isUnrecoverableError`) |
-| `src/frame.ts` | Wire framing: amortized-doubling O(n) `FrameParser`, `frame()`, `compact()` (null-prototype), isolated `Unpackr({ copyBuffers: true })` |
-| `src/socket-factory.ts` / `src/connection-base.ts` / `src/connection.ts` / `src/connection-pool.ts` / `src/connection-types.ts` | Low-level TCP/TLS/mTLS/SNI/Unix socket lifecycle, ES private `#token`, Auth barrier, 64 MiB write-queue backpressure, `reqId` pipelining, health-aware pooling |
+| `src/admin.ts` | `BrokerAdmin`: 28 broker-wide TCP RPC operations + `waitUntilReady()` (stats, metrics, queue metrics/limits, Prometheus, storage, crons, webhooks, dashboard, queues, workers, jobs, customId, logs, progress) |
+| `src/errors.ts` | Error hierarchy (`ErrorOptions` `{ cause }`) + `UnrecoverableError` (`UNRECOVERABLE_ERROR_BRAND = Symbol.for('bunqueue.unrecoverable')`, `isUnrecoverableError` with legacy symbol fallback) |
+| `src/frame.ts` | Wire framing: amortized-doubling O(n) `FrameParser`, `frame()`, `compact()` / `compactDeep()` (null-prototype), isolated `Unpackr({ copyBuffers: true })` |
+| `src/socket-factory.ts` / `src/connection-base.ts` / `src/connection.ts` / `src/connection-pool.ts` / `src/connection-types.ts` | Low-level TCP/TLS/mTLS/SNI/Unix socket lifecycle, ES private `#token`, Auth barrier, `64 MiB + 4` byte write-queue backpressure, `reqId` pipelining, health-aware pooling |
 | `src/backpressure.ts` / `src/serialization.ts` | O(1) counting semaphore with deadlines; bounded DAG/depth/byte payload validation + TypedArray/DataView support |
 | `src/timing.ts` / `src/sdk-clamps.ts` / `src/legacy-coercion.ts` / `src/validation.ts` | Shared timer bridge (`../../src/shared/timers.ts`), SDK rule-4 clamps, 0.2.2 compat coercions, option validators |
 | `src/types.ts` / `src/job.ts` | `JobOptions` mapping and legacy `Job` class (with `v2.9.24` lease token enforcement, `heartbeat`, `moveToWaitingChildren`) |
-| `src/queue.ts` / `src/queue-query.ts` / `src/queue-counts.ts` / `src/queue-control.ts` / `src/queue-admin.ts` / `src/queue-groups.ts` | Legacy `Queue` core + prototype-merged query, counts, control, admin, and all 13 Job Group methods (`QueueGroupsApi`) |
-| `src/worker-base.ts` / `src/worker.ts` / `src/worker-types.ts` / `src/ack-batcher.ts` / `src/terminal-outcome.ts` | Legacy `Worker` (per-delivery heartbeat tracking, force-close interrupt, reconnect re-registration, `ACKB` void/null splitting & `v2.9.24` fallback) |
+| `src/queue.ts` / `src/queue-query.ts` / `src/queue-counts.ts` / `src/queue-control.ts` / `src/queue-admin.ts` / `src/queue-groups.ts` | Legacy `Queue` core + prototype-merged query, counts, control, admin (`setGlobalRateLimit` with `duration`/`ttl`), and all 14 Job Group methods (`QueueGroupsApi`, including `rateLimitGroup`) |
+| `src/worker-base.ts` / `src/worker.ts` / `src/worker-types.ts` / `src/worker-heartbeat.ts` / `src/worker-retry.ts` / `src/worker-slot-signal.ts` / `src/ack-batcher.ts` / `src/terminal-outcome.ts` | Legacy `Worker` (per-delivery heartbeat tracking preserved during graceful close, `group` pull options, bounded transient retries on `ACK`/`ACKB`/`FAIL`/`MoveToWait`, force-close interrupt, reconnect re-registration, `ACKB` void/null splitting & `v2.9.24` fallback) |
 | `src/flow.ts` / `src/flow-types.ts` / `src/flow-plan.ts` / `src/flow-plan-legacy.ts` / `src/flow-commit.ts` | Atomic `PUSHF` flow planning (with diamond DAG backtracking) and snapshot validation |
 | `src/bunqueue/*.ts` | Legacy Simple Mode (`Bunqueue`): routes, Koa middleware, retry, circuit breaker, batch, triggers, aging, cancellation, TTL, dedup/debounce, DLQ, abortable rate gate |
 | `tests/canonical-{queue,worker,sandboxed,e2e}.mjs` | Canonical entry scenarios (Queue, Worker, Node 20 batch execution, SandboxedWorker, Auth, `BrokerAdmin`, `QueueEvents`, Simple Mode, `v2.9.24` lease fencing) |

@@ -156,15 +156,27 @@ export const queryMethods = {
       ttl + 5000
     );
     if (response.completed !== true) {
-      let state: string | undefined;
+      let state: string;
       try {
         state = await this.getJobState(id);
-      } catch {
-        /* ignore probe failure; fall through to timeout */
+      } catch (err) {
+        if (err instanceof CommandError && /not found/i.test(err.message)) {
+          state = 'unknown';
+        } else {
+          throw err;
+        }
       }
       if (state === 'completed') return this.getResult<R>(id);
       if (state === 'failed') throw new CommandError(`job ${id} failed before completion`);
-      if (state === 'unknown') throw new CommandError(`job ${id} does not exist`);
+      if (state === 'unknown') {
+        try {
+          const probe = await this.call<WaitJobResponse<R>>({ cmd: 'WaitJob', id, timeout: 0 });
+          if (probe.completed === true) return probe.result as R;
+        } catch (err) {
+          if (!(err instanceof CommandError && /not found/i.test(err.message))) throw err;
+        }
+        throw new CommandError(`job ${id} does not exist`);
+      }
       throw new CommandTimeoutError(`waitUntilFinished timed out after ${ttl}ms`);
     }
     return response.result as R;

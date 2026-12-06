@@ -8,12 +8,15 @@ must preserve the wire contract and lifecycle semantics.
 
 - A frame is one unsigned 32-bit big-endian length followed by one standard
   MessagePack map. Oversized or unserializable commands fail before a pending
-  future is retained or bytes are written.
+  future is retained or bytes are written. Incoming MessagePack `ext 0`
+  (`msgpackr` `undefined`) decodes as `None`.
 - The reader thread accepts fragmented and coalesced frames and settles the
   future for the matching string `reqId` exactly once.
 - Pending futures and timers are removed on success, command error, timeout,
-  disconnect, and close. A timeout from an older socket generation cannot tear
-  down a newer connection.
+  disconnect, and close. Teardown is scoped by `(expected_sock, expected_gen)`
+  under `_conn_lock` so a stale reader, failed write, or timeout from an older
+  socket generation cannot tear down or fail pending requests on a newer
+  connection. Writes are bounded by `SO_SNDTIMEO` without altering `recv()`.
 - Closing or tearing down a connection ends the TCP connection at once, so the
   broker sees the disconnect and releases the jobs it leased. Teardown shuts
   the socket down (`SHUT_RDWR`): on Linux, `close()` alone neither wakes the
@@ -24,9 +27,11 @@ must preserve the wire contract and lifecycle semantics.
 - Calls from multiple producer/worker threads remain safe: connection-state,
   writes, and the pending map use their dedicated locks without reversing lock
   order.
-- `Auth` is the first application command when a token is configured.
-  Authentication failures remain typed; tokens and payloads never enter
-  telemetry. `Hello` negotiates `PROTOCOL_VERSION`.
+- `Auth` is the first application command when a token is configured; the socket
+  is not published to `_sock`/`_connected` until `Auth` succeeds, so concurrent
+  callers cannot write ahead of authentication. Authentication failures remain
+  typed; tokens and payloads never enter telemetry. `Hello` negotiates
+  `PROTOCOL_VERSION`.
 - TLS verifies peers by default. Custom CA and explicit verification opt-out
   preserve identical framing and response handling.
 - `connect_timeout` and `command_timeout` are validated at construction
@@ -49,10 +54,13 @@ must preserve the wire contract and lifecycle semantics.
 - `msgpack` is the only runtime dependency. Nested command maps use string keys
   and contain no cycles or unsupported values.
 - Python integers outside int32 are normalized to float64 only when exactly
-  representable up to 2^53. This prevents the Bun decoder from producing
-  arithmetic-breaking `BigInt` values.
-- `_compact` removes `None`, never meaningful `False` or `0`. Explicit empty
-  collections are preserved when the public contract distinguishes them.
+  representable (`abs(value) <= 2**53`); larger integers raise
+  `SerializationError` rather than silently losing precision. This prevents the
+  Bun decoder from producing arithmetic-breaking `BigInt` values.
+- `_compact` removes `None`, never meaningful `False` or `0`; explicit
+  `"data": None` (on `PUSH`, `Update`, `Cron`) and explicit `"result": None`
+  (on `ACK` / `move_job_to_completed`) are preserved on the wire. Explicit empty
+  collections (`tags=[]`, `depends_on=[]`, `children_ids=[]`) are preserved.
 - `PUSH` and `PUSHB` send the job name in top-level `name` and preserve `data`
   unchanged, including a user-owned `data["name"]`, scalar, list, or `None`.
   Job readers prefer top-level `name` and unwrap only legacy envelopes with a
@@ -80,13 +88,17 @@ must preserve the wire contract and lifecycle semantics.
 
 ## Worker leases, heartbeat, ACK, and FAIL
 
-- Each delivery has one lock token. ACK, FAIL, heartbeat, lock extension, and
-  Worker-owned discard use that token and cannot be applied to a different
-  delivery.
-- Heartbeats remain active until processing and any ACK batch settle, then stop
-  on every terminal path. A zero, negative or non-finite `heartbeat_interval_s`
-  disables them (so does `False`; `True` beats every second, as in 0.2.0); a
-  positive one is capped at `threading.TIMEOUT_MAX`.
+- Each delivery has a unique delivery sequence ID and lock token. Re-delivered
+  instances of the same job ID cannot overwrite another active delivery's
+  concurrency slot or heartbeat entry. ACK, FAIL, heartbeat, lock extension,
+  `MoveToWaitingChildren`, `DelayedError`, and Worker-owned discard use that
+  token and cannot be applied to a different delivery.
+- Heartbeats remain active until in-flight jobs and `AckBatcher` finish
+  draining (including any in-flight `ACKB` calls), and the heartbeat thread is
+  joined before closing the connection on graceful close. A zero, negative or
+  non-finite `heartbeat_interval_s` disables them (so does `False`; `True` beats
+  every second, as in 0.2.0); a positive one is capped at
+  `threading.TIMEOUT_MAX`.
 - The four rule-4 options never raise for a number (`sdk_clamps.py`):
   - `batch_size` is `max(1, min(value, 1000))`, the 0.2.0 clamp: NaN and
     -inf give 1, +inf gives 1000, a bool gives 1;
@@ -140,10 +152,14 @@ must preserve the wire contract and lifecycle semantics.
   duplicate IDs. Transport failures and malformed ACK evidence emit `error`
   and cannot report false completion.
 - Processor exceptions send FAIL with a capped traceback.
-  `UnrecoverableError` bypasses retries; ordinary exceptions retain retry
-  semantics.
-- Graceful close stops polling, maintains necessary heartbeats, flushes ACK
-  batches, and joins worker threads without abandoning active jobs.
+  `UnrecoverableError` bypasses retries; `DelayedError` moves the job back to
+  delayed via `MoveToDelayed` without counting a failure; ordinary exceptions
+  retain retry semantics. Transient `ACK`/`ACKB`/`FAIL`/`MoveToDelayed` errors
+  retry with bounded exponential backoff while permanent rejections fail fast.
+- Graceful close stops polling, maintains necessary heartbeats, flushes and
+  waits for all in-flight ACK batches, joins the heartbeat thread, and joins
+  worker threads (including blocking `run()` via `_done`) without abandoning
+  active jobs.
 
 ## FlowProducer atomic graph
 

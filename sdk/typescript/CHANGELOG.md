@@ -5,6 +5,24 @@ All notable changes to `bunqueue-client` (TypeScript SDK) are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Legacy Job Group & rate-limit parity (`bunqueue-client/legacy`)**: Added `Queue.rateLimitGroup(groupId, duration)` (`RateLimitGroup`), optional `WorkerOptions.group` (`concurrency`, `limit`) forwarded on `PULLB`, and optional `ttl` parameter on `Queue.setGlobalRateLimit(max, duration?, ttl?)` and `Bunqueue.setGlobalRateLimit(max, duration?, ttl?)`.
+- **`DashboardOverview.cluster?` typing**: Added optional `cluster?: Record<string, unknown>` to `DashboardOverview` matching the PostgreSQL broker protocol payload.
+
+### Fixed
+
+- **Graceful `Worker.close(false)` heartbeat preservation (`bunqueue-client/legacy`)**: Distinguished polling stop (`stopped`) from heartbeat shutdown (`heartbeatsStopped`) so active leases continue renewing until in-flight deliveries and `AckBatcher` settle, while force `close(true)` stops heartbeats immediately.
+- **Cross-entry `UnrecoverableError` brand alignment & Simple Mode retry**: Aligned `UNRECOVERABLE_ERROR_BRAND` with canonical `Symbol.for('bunqueue.unrecoverable')` while keeping `isUnrecoverableError` backward-compatible with `Symbol.for('bunqueue.UnrecoverableError')`, and stopped Simple Mode `executeWithRetry` from retrying `UnrecoverableError`.
+- **64 MiB frame write-queue cap**: Increased default `MAX_WRITE_QUEUE_BYTES` / `DEFAULT_MAX_WRITE_QUEUE_BYTES` to `MAX_FRAME_SIZE + 4` (`67,108,868`) so a valid 64 MiB payload plus its 4-byte wire length prefix is never rejected or tears down the socket.
+- **Legacy `Bunqueue.close(false)` drain ordering**: Deferred `RateGate.destroy()` to `finally` on graceful close so in-flight jobs awaiting `rateGate.acquire()` drain cleanly while `close(true)` still aborts immediately.
+- **Bounded transient settlement retries (`bunqueue-client/legacy`)**: Added bounded capped-exponential retries (up to 5 retries) on transient transport/timeout/broker-saturation errors for `ACK`, `ACKB`, `FAIL`, and `MoveToWait`, failing fast on permanent `CommandError`s, serialization/auth errors, and force close / `AckBatcher.stop()`.
+- **Flow & option-builder hygiene**: Guarded `FlowProducer.getFlow` `depth` and `maxChildren` against `NaN`/non-finite/negative values, used `Object.hasOwn` for `queuesOptions` lookups in `planFlows`, and stripped nested `undefined` keys in option builders (`BrokerAdmin.addCron` `dedup`/`jobOptions`, `setDlqConfig`, `setStallConfig`, `PULLB.group`) without weakening user `data` validation.
+- **`Queue.waitForJob` & `BrokerAdmin.waitUntilReady`**: Propagated non-not-found `GetState` errors in `Queue.waitForJob`, added the single `WaitJob(timeout: 0)` probe on `unknown` state for the `removeOnComplete: true` race, and preserved the underlying error `{ cause }` in `BrokerAdmin.waitUntilReady()`.
+- **Conformance driver (`sdk/conformance/drivers/typescript.ts`)**: Mapped `repeat.tz` to `timezone` and checked `null` returns in `upsertScheduler`, removed redundant not-found masking in `getJobByCustomId`, and fell back to `GetResult` in `getResult`.
+
 ## [0.2.5] - 2026-12-04
 
 ### Added

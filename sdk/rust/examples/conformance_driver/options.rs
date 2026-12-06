@@ -1,0 +1,81 @@
+use bunqueue_client::{Backoff, Deduplication, JobOptions, json_to_value};
+use serde_json::Value as Json;
+
+pub fn parse(value: &Json) -> JobOptions {
+    let backoff = if let Some(ms) = value["backoff"].as_i64() {
+        Some(Backoff::Milliseconds(ms))
+    } else if let Some(obj) = value["backoff"].as_object() {
+        let kind = obj
+            .get("type")
+            .and_then(Json::as_str)
+            .unwrap_or("exponential")
+            .to_owned();
+        let delay = obj.get("delay").and_then(Json::as_i64).unwrap_or(1_000);
+        let max_delay = obj.get("maxDelay").and_then(Json::as_i64);
+        Some(Backoff::Strategy {
+            kind,
+            delay,
+            max_delay,
+        })
+    } else {
+        None
+    };
+
+    let deduplication = value["deduplication"].as_object().map(|obj| Deduplication {
+        id: obj
+            .get("id")
+            .and_then(Json::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        ttl: obj.get("ttl").and_then(Json::as_i64),
+        extend: obj.get("extend").and_then(Json::as_bool),
+        replace: obj.get("replace").and_then(Json::as_bool),
+    });
+
+    JobOptions {
+        priority: value["priority"].as_i64(),
+        delay: value["delay"].as_i64(),
+        attempts: value["attempts"].as_i64(),
+        backoff,
+        ttl: value["ttl"].as_i64(),
+        timeout: value["timeout"].as_i64(),
+        job_id: value["jobId"].as_str().map(str::to_owned),
+        unique_key: value["uniqueKey"].as_str().map(str::to_owned),
+        deduplication,
+        depends_on: string_vec(&value["dependsOn"]),
+        parent_id: value["parentId"].as_str().map(str::to_owned),
+        children_ids: string_vec(&value["childrenIds"]),
+        tags: string_vec(&value["tags"]),
+        group_id: value["groupId"].as_str().map(str::to_owned),
+        group_max_size: value["groupMaxSize"].as_u64(),
+        lifo: value["lifo"].as_bool(),
+        remove_on_complete: value["removeOnComplete"].as_bool(),
+        remove_on_fail: value["removeOnFail"].as_bool(),
+        stall_timeout: value["stallTimeout"].as_i64(),
+        durable: value["durable"].as_bool(),
+        repeat: (!value["repeat"].is_null()).then(|| json_to_value(value["repeat"].clone())),
+        debounce_id: value["debounceId"].as_str().map(str::to_owned),
+        debounce_ttl: value["debounceTtl"].as_i64(),
+        stack_trace_limit: value["stackTraceLimit"].as_i64(),
+        keep_logs: value["keepLogs"].as_i64(),
+        size_limit: value["sizeLimit"].as_i64(),
+        timestamp: value["timestamp"].as_i64(),
+        fail_parent_on_failure: value["failParentOnFailure"].as_bool(),
+        remove_dependency_on_failure: value["removeDependencyOnFailure"].as_bool(),
+        ignore_dependency_on_failure: value["ignoreDependencyOnFailure"].as_bool(),
+        continue_parent_on_failure: value["continueParentOnFailure"].as_bool(),
+    }
+}
+
+fn string_vec(value: &Json) -> Vec<String> {
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Json::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}

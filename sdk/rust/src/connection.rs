@@ -1,6 +1,8 @@
 use std::fmt;
+use std::net::{Shutdown, TcpStream};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use rmpv::Value;
@@ -68,6 +70,10 @@ pub(crate) struct Inner {
 pub struct Connection {
     pub(crate) options: ConnectionOptions,
     pub(crate) inner: Arc<Mutex<Inner>>,
+    pub(crate) close_handle: Arc<Mutex<Option<TcpStream>>>,
+    pub(crate) closing: Arc<AtomicBool>,
+    pub(crate) connected: Arc<AtomicBool>,
+    pub(crate) generation: Arc<AtomicI64>,
 }
 
 impl Connection {
@@ -80,6 +86,10 @@ impl Connection {
                 request_counter: 0,
                 closed: false,
             })),
+            close_handle: Arc::new(Mutex::new(None)),
+            closing: Arc::new(AtomicBool::new(false)),
+            connected: Arc::new(AtomicBool::new(false)),
+            generation: Arc::new(AtomicI64::new(-1)),
         }
     }
 
@@ -88,24 +98,17 @@ impl Connection {
     }
 
     pub fn generation(&self) -> i64 {
-        self.inner
-            .lock()
-            .expect("connection mutex poisoned")
-            .generation
+        self.generation.load(Ordering::Acquire)
     }
 
     pub fn is_connected(&self) -> bool {
-        self.inner
-            .lock()
-            .expect("connection mutex poisoned")
-            .socket
-            .is_some()
+        self.connected.load(Ordering::Acquire)
     }
 
     pub fn ensure_connected(&self) -> Result<()> {
         let mut events = Vec::new();
         let result = {
-            let mut inner = self.inner.lock().expect("connection mutex poisoned");
+            let mut inner = self.lock_inner();
             self.connect_locked(&mut inner, &mut events)
         };
         emit_all(self.options.telemetry.as_ref(), events);
@@ -124,8 +127,23 @@ impl Connection {
     ) -> Result<crate::Message> {
         let mut events = Vec::new();
         let result = {
-            let mut inner = self.inner.lock().expect("connection mutex poisoned");
+            let mut inner = self.lock_inner();
             self.call_locked(&mut inner, command_map, timeout, &mut events)
+        };
+        emit_all(self.options.telemetry.as_ref(), events);
+        result
+    }
+
+    pub(crate) fn call_if_connected(&self, command_map: crate::Message) -> Result<crate::Message> {
+        let mut events = Vec::new();
+        let result = {
+            let mut inner = self.lock_inner();
+            self.call_if_connected_locked(
+                &mut inner,
+                command_map,
+                self.options.command_timeout,
+                &mut events,
+            )
         };
         emit_all(self.options.telemetry.as_ref(), events);
         result
@@ -179,11 +197,44 @@ impl Connection {
 
     /// Permanently closes this connection and rejects later calls.
     pub fn close(&self) {
+        self.closing.store(true, Ordering::SeqCst);
+        self.connected.store(false, Ordering::Release);
+        if let Some(stream) = self.lock_close_handle().take() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
         {
-            let mut inner = self.inner.lock().expect("connection mutex poisoned");
+            let mut inner = self.lock_inner();
             inner.closed = true;
             self.teardown_locked(&mut inner);
         }
         emit_all(self.options.telemetry.as_ref(), [TelemetryEvent::Closed]);
+    }
+
+    /// Drops the active socket so the next command opens a fresh generation.
+    pub(crate) fn disconnect(&self) {
+        let mut inner = self.lock_inner();
+        self.teardown_locked(&mut inner);
+    }
+
+    pub(crate) fn lock_inner(&self) -> MutexGuard<'_, Inner> {
+        match self.inner.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                self.inner.clear_poison();
+                let mut guard = poisoned.into_inner();
+                self.teardown_locked(&mut guard);
+                guard
+            }
+        }
+    }
+
+    pub(crate) fn lock_close_handle(&self) -> MutexGuard<'_, Option<TcpStream>> {
+        match self.close_handle.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                self.close_handle.clear_poison();
+                poisoned.into_inner()
+            }
+        }
     }
 }

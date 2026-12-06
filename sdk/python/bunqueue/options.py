@@ -7,6 +7,35 @@ from typing import Any, Dict, Optional, Sequence, Union
 from .connection import _compact
 
 Backoff = Union[int, Dict[str, Any]]  # ms or {"type": "fixed"|"exponential", "delay", "maxDelay"}
+_MAX_SAFE_INT = (1 << 53) - 1
+_CRON_JOB_OPT_KEYS = frozenset(
+    {
+        "attempts",
+        "backoff",
+        "timeout",
+        "delay",
+        "stall_timeout",
+        "remove_on_complete",
+        "remove_on_fail",
+    }
+)
+_CRON_ALLOWED_OPT_KEYS = _CRON_JOB_OPT_KEYS | frozenset(
+    {"priority", "deduplication", "unique_key"}
+)
+
+
+def _normalize_group_id(group_id: Optional[Union[str, int]]) -> Optional[str]:
+    if group_id is None:
+        return None
+    if isinstance(group_id, bool):
+        raise TypeError("group_id must be a string or safe integer")
+    if isinstance(group_id, int):
+        if abs(group_id) > _MAX_SAFE_INT:
+            raise ValueError("numeric group_id must be a safe integer")
+        return str(group_id)
+    if isinstance(group_id, str):
+        return group_id
+    raise TypeError("group_id must be a string or safe integer")
 
 
 def job_payload(name: str, data: Any) -> Dict[str, Any]:
@@ -25,6 +54,9 @@ def build_cron_job_options(job_opts: Optional[Dict[str, Any]]) -> Optional[Dict[
     """
     if not job_opts:
         return None
+    unknown = sorted(set(job_opts) - _CRON_ALLOWED_OPT_KEYS)
+    if unknown:
+        raise ValueError(f"unsupported cron template option(s): {', '.join(unknown)}")
     out: Dict[str, Any] = {}
     if job_opts.get("attempts") is not None:
         out["maxAttempts"] = job_opts["attempts"]
@@ -36,9 +68,13 @@ def build_cron_job_options(job_opts: Optional[Dict[str, Any]]) -> Optional[Dict[
         out["delay"] = job_opts["delay"]
     if job_opts.get("stall_timeout") is not None:
         out["stallTimeout"] = job_opts["stall_timeout"]
-    if isinstance(job_opts.get("remove_on_complete"), bool):
+    if job_opts.get("remove_on_complete") is not None:
+        if not isinstance(job_opts["remove_on_complete"], bool):
+            raise TypeError("remove_on_complete must be a bool")
         out["removeOnComplete"] = job_opts["remove_on_complete"]
-    if isinstance(job_opts.get("remove_on_fail"), bool):
+    if job_opts.get("remove_on_fail") is not None:
+        if not isinstance(job_opts["remove_on_fail"], bool):
+            raise TypeError("remove_on_fail must be a bool")
         out["removeOnFail"] = job_opts["remove_on_fail"]
     return out or None
 
@@ -58,7 +94,8 @@ def job_options(
     parent_id: Optional[str] = None,
     children_ids: Optional[Sequence[str]] = None,
     tags: Optional[Sequence[str]] = None,
-    group_id: Optional[str] = None,
+    group_id: Optional[Union[str, int]] = None,
+    group_max_size: Optional[int] = None,
     lifo: Optional[bool] = None,
     remove_on_complete: Optional[bool] = None,
     remove_on_fail: Optional[bool] = None,
@@ -97,11 +134,12 @@ def job_options(
             "jobId": job_id,
             "uniqueKey": unique_key,
             "dedup": dedup,
-            "dependsOn": list(depends_on) if depends_on else None,
+            "dependsOn": list(depends_on) if depends_on is not None else None,
             "parentId": parent_id,
-            "childrenIds": list(children_ids) if children_ids else None,
-            "tags": list(tags) if tags else None,
-            "groupId": group_id,
+            "childrenIds": list(children_ids) if children_ids is not None else None,
+            "tags": list(tags) if tags is not None else None,
+            "groupId": _normalize_group_id(group_id),
+            "groupMaxSize": group_max_size,
             "lifo": lifo,
             "removeOnComplete": remove_on_complete,
             "removeOnFail": remove_on_fail,

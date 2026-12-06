@@ -14,27 +14,17 @@ import math
 import socket
 import struct
 import threading
+import time
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from typing import Any, Dict, Optional
 
-import msgpack
-
 from .connection_lifecycle import ConnectionLifecycle
 from .durations import command_timeout_s, connect_timeout_s
-from .errors import (
-    CommandError,
-    CommandTimeoutError,
-    ConnectionClosedError,
-)
+from .errors import CommandError, CommandTimeoutError, ConnectionClosedError
 from .telemetry import Telemetry, TelemetryHandler
-from .transport import close_socket, encode_command, shutdown_socket
-from .wire import (
-    MAX_FRAME_SIZE,
-    PROTOCOL_VERSION,
-    TlsOption,
-    _compact,
-)
+from .transport import close_socket, decode_frame, encode_command, send_all_bounded
+from .wire import MAX_FRAME_SIZE, PROTOCOL_VERSION, TlsOption, _compact
 
 __all__ = ["Connection", "TlsOption", "_compact", "PROTOCOL_VERSION", "MAX_FRAME_SIZE"]
 
@@ -61,16 +51,18 @@ class Connection(ConnectionLifecycle):
         self._telemetry = Telemetry(on_telemetry)
 
         self._sock: Optional[socket.socket] = None
+        self._auth_sock: Optional[socket.socket] = None
         self._connected = False
         self._closed = False
-        # Reentrant: connect() holds this while sending Auth via _send(), which
-        # may itself call _teardown() on a failed send — both need the lock.
         self._conn_lock = threading.RLock()  # serializes connect/teardown
         self._write_lock = threading.Lock()
         self._pending_lock = threading.Lock()
         self._pending: Dict[str, Future] = {}
+        self._pending_gen: Dict[str, int] = {}
         self._req_counter = 0
         self._generation = 0
+        self._scope_seq = 0
+        self._sock_scope = 0
         self._failed_attempts = 0
         self._next_attempt_at = 0.0
         # Half-open recovery (#94): after this many consecutive command timeouts
@@ -93,13 +85,15 @@ class Connection(ConnectionLifecycle):
             self.connect()
         return self._send(command, timeout)
 
-    def _send(self, command: Dict[str, Any], timeout: Optional[float] = None) -> Dict[str, Any]:
-        """Frame + write a command and await its response on the open socket.
-
-        Assumes the socket is up (used both by :meth:`call` and, during
-        :meth:`connect`, to send the initial Auth before ``_connected`` flips).
-        """
-        gen = self._generation  # snapshot: a timeout must not tear down a newer conn
+    def _send(
+        self,
+        command: Dict[str, Any],
+        timeout: Optional[float] = None,
+        *,
+        _sock: Optional[socket.socket] = None,
+        _scope: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Frame + write a command and await its response on the open socket."""
         started_at = self._telemetry.now_ms()
         with self._pending_lock:
             self._req_counter = (self._req_counter + 1) & 0x7FFFFFFF
@@ -111,36 +105,57 @@ class Connection(ConnectionLifecycle):
             self._telemetry.emit("error", operation="serialize", error=str(exc))
             raise
 
-        with self._pending_lock:
-            fut: Future = Future()
-            self._pending[req_id] = fut
-
-        sock = self._sock
-        try:
-            if sock is None:
-                raise OSError("socket gone")
-            with self._write_lock:
-                sock.sendall(frame)
-        except OSError as exc:
+        fut: Future = Future()
+        if _sock is not None:
+            sock = _sock
+            gen = self._generation
+            scope = self._sock_scope if _scope is None else _scope
             with self._pending_lock:
-                self._pending.pop(req_id, None)
-            self._teardown()
+                self._pending[req_id] = fut
+                self._pending_gen[req_id] = scope
+        else:
+            with self._conn_lock:
+                if not self._connected or self._sock is None:
+                    raise ConnectionClosedError("socket gone")
+                sock, gen, scope = self._sock, self._generation, self._sock_scope
+                with self._pending_lock:
+                    self._pending[req_id] = fut
+                    self._pending_gen[req_id] = scope
+
+        wait = timeout if timeout is not None else self.command_timeout
+        deadline = None if math.isinf(wait) else time.monotonic() + wait
+        try:
+            with self._write_lock:
+                if fut.done():
+                    raise ConnectionClosedError("connection lost")
+                write_timeout = None if deadline is None else max(0.0, deadline - time.monotonic())
+                send_all_bounded(sock, frame, write_timeout)
+        except TimeoutError:
+            self._drop_pending(req_id)
+            self._teardown(expected_sock=sock, expected_gen=gen)
+            self._telemetry.emit("command_timeout", cmd=command.get("cmd"), req_id=req_id)
+            raise CommandTimeoutError(f"write timed out for {command.get('cmd')}") from None
+        except ConnectionClosedError:
+            self._drop_pending(req_id)
+            raise
+        except OSError as exc:
+            self._drop_pending(req_id)
+            self._teardown(expected_sock=sock, expected_gen=gen)
             self._telemetry.emit("error", operation="write", error=str(exc))
             raise ConnectionClosedError(f"send failed: {exc}") from exc
 
         try:
-            wait = timeout if timeout is not None else self.command_timeout
-            response = fut.result(None if math.isinf(wait) else wait)
+            remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
+            response = fut.result(remaining)
         except FutureTimeoutError:
-            with self._pending_lock:
-                self._pending.pop(req_id, None)
+            self._drop_pending(req_id)
             self._note_timeout(gen)
-            self._telemetry.emit(
-                "command_timeout", cmd=command.get("cmd"), req_id=req_id
-            )
+            self._telemetry.emit("command_timeout", cmd=command.get("cmd"), req_id=req_id)
             raise CommandTimeoutError(f"no response for {command.get('cmd')} within timeout") from None
 
-        self._consecutive_timeouts = 0
+        with self._conn_lock:
+            if gen == self._generation:
+                self._consecutive_timeouts = 0
         if isinstance(response, BaseException):
             raise response
         self._telemetry.emit(
@@ -154,22 +169,10 @@ class Connection(ConnectionLifecycle):
             raise CommandError(str(response.get("error", "unknown server error")))
         return response
 
-    def _note_timeout(self, gen: int) -> None:
-        """Tear down after repeated timeouts so a dead/half-open link recovers.
-
-        On a link the peer dropped without FIN/RST, every command times out
-        while the socket still looks connected. Counting consecutive timeouts
-        and forcing a teardown lets the next :meth:`call` reconnect instead of
-        wedging until the OS abandons the writes (~tcp_retries2, minutes).
-
-        ``gen`` is the connection generation at send time: a timeout from an
-        already-replaced connection must not tear down (or miscount against)
-        the current one."""
-        if gen != self._generation:
-            return
-        self._consecutive_timeouts += 1
-        if self._consecutive_timeouts >= self._max_command_timeouts:
-            self._teardown()
+    def _drop_pending(self, req_id: str) -> None:
+        with self._pending_lock:
+            self._pending.pop(req_id, None)
+            self._pending_gen.pop(req_id, None)
 
     def ping(self) -> bool:
         try:
@@ -191,7 +194,7 @@ class Connection(ConnectionLifecycle):
 
     # ------------------------------------------------------------- internals
 
-    def _read_loop(self, sock: socket.socket) -> None:
+    def _read_loop(self, sock: socket.socket, scope: Optional[int] = None) -> None:
         buffer = bytearray()
         try:
             while True:
@@ -211,38 +214,22 @@ class Connection(ConnectionLifecycle):
         except (OSError, ConnectionClosedError):
             pass
         finally:
-            # Only tear down if this reader's socket is still current: a stale
-            # reader from a previous connection must not kill a fresh one.
-            if self._sock is sock:
-                self._teardown()
+            if scope is not None:
+                self._fail_pending(scope)
+            self._teardown(expected_sock=sock)
             close_socket(sock)  # only the reader closes: see transport.close_socket
 
     def _dispatch(self, frame: bytes) -> None:
         try:
-            message = msgpack.unpackb(frame, raw=False)
+            message = decode_frame(frame)
         except Exception:
             return  # unparseable frame: skip; stream desync ends via recv error
         req_id = message.get("reqId") if isinstance(message, dict) else None
         if req_id is None:
             return  # server-push messages are not supported yet
+        key = str(req_id)
         with self._pending_lock:
-            fut = self._pending.pop(str(req_id), None)
+            fut = self._pending.pop(key, None)
+            self._pending_gen.pop(key, None)
         if fut is not None and not fut.done():
             fut.set_result(message)
-
-    def _teardown(self) -> None:
-        with self._conn_lock:
-            was_connected = self._connected
-            self._connected = False
-            sock, self._sock = self._sock, None
-        if sock is not None:
-            shutdown_socket(sock)  # wakes the reader, which then closes it
-        with self._pending_lock:
-            pending, self._pending = self._pending, {}
-        for fut in pending.values():
-            if not fut.done():
-                fut.set_result(ConnectionClosedError("connection lost"))
-        if was_connected:
-            self._telemetry.emit(
-                "disconnect", host=self.host, port=self.port, generation=self._generation
-            )

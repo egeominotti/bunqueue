@@ -62,6 +62,103 @@ fn duplicate_explicit_ids_are_rejected() {
     assert!(plan_tree(root).is_err());
 }
 
+#[test]
+fn utf16_length_boundaries_reject_surrogate_pair_overflows() {
+    // Each rocket emoji is 1 Unicode scalar value but 2 UTF-16 code units.
+    assert!(plan_tree(flow("🚀".repeat(128), "queue", None)).is_ok());
+    assert!(plan_tree(flow("🚀".repeat(129), "queue", None)).is_err());
+    assert!(plan_tree(flow("job", "queue", Some("🚀".repeat(512)))).is_ok());
+    assert!(plan_tree(flow("job", "queue", Some("🚀".repeat(513)))).is_err());
+}
+
+#[test]
+fn flow_failure_policies_require_parent_and_are_mutually_exclusive() {
+    let root_policies = [
+        JobOptions {
+            fail_parent_on_failure: Some(true),
+            ..Default::default()
+        },
+        JobOptions {
+            remove_dependency_on_failure: Some(true),
+            ..Default::default()
+        },
+        JobOptions {
+            continue_parent_on_failure: Some(true),
+            ..Default::default()
+        },
+        JobOptions {
+            ignore_dependency_on_failure: Some(true),
+            ..Default::default()
+        },
+    ];
+    for options in root_policies {
+        assert!(
+            plan_tree(FlowJob {
+                name: "root".into(),
+                queue_name: "queue".into(),
+                data: Value::Nil,
+                options: options.clone(),
+                children: Vec::new(),
+            })
+            .is_err()
+        );
+        assert!(
+            plan_chain(vec![ChainStep {
+                name: "step".into(),
+                queue_name: "queue".into(),
+                data: Value::Nil,
+                options,
+            }])
+            .is_err()
+        );
+    }
+
+    let valid_child_policies = [
+        JobOptions {
+            fail_parent_on_failure: Some(true),
+            ..Default::default()
+        },
+        JobOptions {
+            remove_dependency_on_failure: Some(true),
+            ..Default::default()
+        },
+        JobOptions {
+            continue_parent_on_failure: Some(true),
+            ..Default::default()
+        },
+        JobOptions {
+            ignore_dependency_on_failure: Some(true),
+            ..Default::default()
+        },
+    ];
+    for options in valid_child_policies {
+        let mut root = flow("parent", "queue", None);
+        root.children.push(FlowJob {
+            name: "child".into(),
+            queue_name: "queue".into(),
+            data: Value::Nil,
+            options,
+            children: Vec::new(),
+        });
+        assert!(plan_tree(root).is_ok());
+    }
+
+    let conflicting = JobOptions {
+        fail_parent_on_failure: Some(true),
+        continue_parent_on_failure: Some(true),
+        ..Default::default()
+    };
+    let mut root = flow("parent", "queue", None);
+    root.children.push(FlowJob {
+        name: "child".into(),
+        queue_name: "queue".into(),
+        data: Value::Nil,
+        options: conflicting,
+        children: Vec::new(),
+    });
+    assert!(plan_tree(root).is_err());
+}
+
 fn nested_flow(depth: usize) -> FlowJob {
     let mut node = flow("leaf", "queue", None);
     for _ in 0..depth {

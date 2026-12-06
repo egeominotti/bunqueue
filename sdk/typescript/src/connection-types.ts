@@ -34,7 +34,7 @@ export interface ConnectionOptions extends Observability {
    * Bounds memory under load.
    */
   maxInFlight?: number;
-  /** Hard cap on buffered outbound socket bytes (default 64 MiB). */
+  /** Hard cap on buffered outbound socket bytes (default 64 MiB + 4-byte frame header). */
   maxWriteQueueBytes?: number;
 }
 

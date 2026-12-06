@@ -3,10 +3,13 @@ triggers.ts)."""
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, List
 
 from ..queue import Queue
 from ..worker import Worker
+
+logger = logging.getLogger("bunqueue")
 
 
 class TriggerManager:
@@ -41,5 +44,12 @@ class TriggerManager:
             data = rule["data"](result_or_error, job)
             try:
                 self._queue.add(rule["create"], data, **(rule.get("opts") or {}))
-            except Exception:  # noqa: BLE001 - trigger add is fire-and-forget
-                pass
+            except Exception as exc:  # noqa: BLE001 - trigger add must not break dispatch
+                logger.warning(
+                    "trigger %r failed to add job %r: %s",
+                    rule["on"],
+                    rule["create"],
+                    exc,
+                    exc_info=True,
+                )
+                self._worker.emit("error", exc)

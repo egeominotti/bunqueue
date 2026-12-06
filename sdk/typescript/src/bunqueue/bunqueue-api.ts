@@ -115,8 +115,8 @@ export const bunqueueApi = {
 
   // ------------------------------------------------------------ rate limiting
 
-  setGlobalRateLimit(this: Ctx, max: number, duration?: number): Promise<void> {
-    return this.dlqrl.setGlobalRateLimit(max, duration);
+  setGlobalRateLimit(this: Ctx, max: number, duration?: number, ttl?: number): Promise<void> {
+    return this.dlqrl.setGlobalRateLimit(max, duration, ttl);
   },
   removeGlobalRateLimit(this: Ctx): Promise<void> {
     return this.dlqrl.removeGlobalRateLimit();
@@ -155,13 +155,18 @@ export const bunqueueApi = {
   async close(this: Ctx, force = false): Promise<void> {
     this.ager?.destroy();
     this.cb?.destroy();
-    this.rateGate?.destroy();
     this.batchAcc?.destroy();
-    if (force) this.cancellation.destroyAll();
+    if (force) {
+      this.rateGate?.destroy();
+      this.cancellation.destroyAll();
+    }
     try {
       await this.worker.close(force);
     } finally {
-      if (!force) this.cancellation.destroyAll();
+      if (!force) {
+        this.rateGate?.destroy();
+        this.cancellation.destroyAll();
+      }
       this.queue.close();
     }
   },
@@ -207,7 +212,7 @@ export interface BunqueueApi<T = unknown, R = unknown> {
   getDlqStats(): Promise<DlqStats>;
   retryDlq(id?: string): Promise<number>;
   purgeDlq(): Promise<number>;
-  setGlobalRateLimit(max: number, duration?: number): Promise<void>;
+  setGlobalRateLimit(max: number, duration?: number, ttl?: number): Promise<void>;
   removeGlobalRateLimit(): Promise<void>;
   on(event: string, listener: (...args: never[]) => void): Bunqueue<T, R>;
   once(event: string, listener: (...args: never[]) => void): Bunqueue<T, R>;

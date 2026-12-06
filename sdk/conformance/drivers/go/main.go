@@ -16,20 +16,28 @@ var (
 	queues     = map[string]*bunqueue.Queue{}
 )
 
-func handle(req map[string]any) (map[string]any, error) {
+func resetQueues() {
+	for _, queue := range queues {
+		queue.Close()
+	}
+	queues = map[string]*bunqueue.Queue{}
+}
+
+func handle(req map[string]any) (map[string]any, bool, error) {
 	switch str(req["op"]) {
 	case "connect":
+		resetQueues()
 		connection = bunqueue.Options{Host: str(req["host"]), Port: int(num(req["port"], 6789))}
 		if token := str(req["token"]); token != "" {
 			connection.Token = token
 		}
-		return map[string]any{}, nil
+		return map[string]any{}, false, nil
 	case "add":
 		job, err := queueFor(str(req["queue"])).Add(str(req["name"]), req["data"], toOpts(mapOf(req["opts"])))
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return map[string]any{"jobId": job.ID()}, nil
+		return map[string]any{"jobId": job.ID()}, false, nil
 	case "addBulk":
 		var entries []bunqueue.BulkEntry
 		for _, raw := range sliceOf(req["entries"]) {
@@ -42,9 +50,9 @@ func handle(req map[string]any) (map[string]any, error) {
 		}
 		ids, err := queueFor(str(req["queue"])).AddBulk(entries)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return map[string]any{"ids": ids}, nil
+		return map[string]any{"ids": ids}, false, nil
 	case "addFlow":
 		queue := str(req["queue"])
 		producer := bunqueue.NewFlowProducer(connection)
@@ -62,67 +70,70 @@ func handle(req map[string]any) (map[string]any, error) {
 			}},
 		})
 		if err != nil {
-			return nil, err
+			return nil, false, err
+		}
+		if len(node.Children) == 0 {
+			return nil, false, fmt.Errorf("addFlow returned no child nodes")
 		}
 		return map[string]any{
 			"parentId": node.Job.ID(),
 			"childId":  node.Children[0].Job.ID(),
-		}, nil
+		}, false, nil
 	case "getJob":
 		job, err := lookup().GetJob(str(req["jobId"]))
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return map[string]any{"job": jobView(job)}, nil
+		return map[string]any{"job": jobView(job)}, false, nil
 	case "getJobByCustomId":
 		job, err := queueFor(str(req["queue"])).GetJobByCustomID(str(req["customId"]))
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if job == nil {
-			return map[string]any{"job": nil}, nil
+			return map[string]any{"job": nil}, false, nil
 		}
-		return map[string]any{"job": map[string]any{"id": job.ID()}}, nil
+		return map[string]any{"job": map[string]any{"id": job.ID()}}, false, nil
 	case "getState":
 		state, err := lookup().GetState(str(req["jobId"]))
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return map[string]any{"state": state}, nil
+		return map[string]any{"state": state}, false, nil
 	case "getResult":
 		result, err := lookup().GetResult(str(req["jobId"]))
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return map[string]any{"result": result}, nil
+		return map[string]any{"result": result}, false, nil
 	case "count":
 		count, err := queueFor(str(req["queue"])).Count()
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return map[string]any{"count": count}, nil
+		return map[string]any{"count": count}, false, nil
 	case "isPaused":
 		paused, err := queueFor(str(req["queue"])).IsPaused()
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return map[string]any{"paused": paused}, nil
+		return map[string]any{"paused": paused}, false, nil
 	case "pause":
-		return map[string]any{}, queueFor(str(req["queue"])).Pause()
+		return map[string]any{}, false, queueFor(str(req["queue"])).Pause()
 	case "resume":
-		return map[string]any{}, queueFor(str(req["queue"])).Resume()
+		return map[string]any{}, false, queueFor(str(req["queue"])).Resume()
 	case "drain":
 		count, err := queueFor(str(req["queue"])).Drain()
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return map[string]any{"count": count}, nil
+		return map[string]any{"count": count}, false, nil
 	case "promote":
-		return map[string]any{}, lookup().Promote(str(req["jobId"]))
+		return map[string]any{}, false, lookup().Promote(str(req["jobId"]))
 	case "upsertScheduler":
 		repeat := mapOf(req["repeat"])
 		template := mapOf(req["template"])
-		return map[string]any{}, queueFor(str(req["queue"])).UpsertJobScheduler(
+		return map[string]any{}, false, queueFor(str(req["queue"])).UpsertJobScheduler(
 			str(req["schedulerId"]),
 			bunqueue.SchedulerRepeat{
 				Pattern:  str(repeat["pattern"]),
@@ -139,53 +150,51 @@ func handle(req map[string]any) (map[string]any, error) {
 	case "getScheduler":
 		scheduler, err := lookup().GetJobScheduler(str(req["schedulerId"]))
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if scheduler == nil {
-			return map[string]any{"scheduler": nil}, nil
+			return map[string]any{"scheduler": nil}, false, nil
 		}
-		return map[string]any{"scheduler": scheduler}, nil
+		return map[string]any{"scheduler": scheduler}, false, nil
 	case "removeScheduler":
-		return map[string]any{}, lookup().RemoveJobScheduler(str(req["schedulerId"]))
+		return map[string]any{}, false, lookup().RemoveJobScheduler(str(req["schedulerId"]))
 	case "waitForJob":
 		result, err := lookup().WaitForJob(str(req["jobId"]), int(num(req["timeoutMs"], 30000)))
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return map[string]any{"result": result}, nil
+		return map[string]any{"result": result}, false, nil
 	case "getDlqCount":
 		entries, err := queueFor(str(req["queue"])).GetDlq(0)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return map[string]any{"count": len(entries)}, nil
+		return map[string]any{"count": len(entries)}, false, nil
 	case "retryDlq":
 		count, err := queueFor(str(req["queue"])).RetryDlq("", 0)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return map[string]any{"count": count}, nil
+		return map[string]any{"count": count}, false, nil
 	case "hello":
 		hello, err := lookup().Connection.Hello()
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		return map[string]any{
 			"protocolVersion": hello["protocolVersion"],
 			"capabilities":    hello["capabilities"],
-		}, nil
+		}, false, nil
 	case "process":
 		if err := processUntil(req); err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return map[string]any{}, nil
+		return map[string]any{}, false, nil
 	case "close":
-		for _, queue := range queues {
-			queue.Close()
-		}
-		os.Exit(0)
+		resetQueues()
+		return map[string]any{}, true, nil
 	}
-	return nil, fmt.Errorf("unknown op: %v", req["op"])
+	return nil, false, fmt.Errorf("unknown op: %v", req["op"])
 }
 
 func str(value any) string {
@@ -210,6 +219,27 @@ func sliceOf(value any) []any {
 	return s
 }
 
+func writeAnswer(out *bufio.Writer, id any, result map[string]any, err error) {
+	answer := map[string]any{"id": id, "ok": err == nil}
+	if err != nil {
+		answer["error"] = err.Error()
+	}
+	for key, value := range result {
+		answer[key] = value
+	}
+	encoded, marshalErr := json.Marshal(answer)
+	if marshalErr != nil {
+		fallback, _ := json.Marshal(map[string]any{
+			"id":    id,
+			"ok":    false,
+			"error": fmt.Sprintf("marshal response failed: %v", marshalErr),
+		})
+		encoded = fallback
+	}
+	_, _ = out.Write(append(encoded, '\n'))
+	_ = out.Flush()
+}
+
 func main() {
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 1024*1024), 16*1024*1024)
@@ -221,18 +251,17 @@ func main() {
 		}
 		var req map[string]any
 		if err := json.Unmarshal(line, &req); err != nil {
+			writeAnswer(out, nil, nil, fmt.Errorf("invalid request JSON: %w", err))
 			continue
 		}
-		result, err := handle(req)
-		answer := map[string]any{"id": req["id"], "ok": err == nil}
-		if err != nil {
-			answer["error"] = err.Error()
+		if req == nil {
+			writeAnswer(out, nil, nil, fmt.Errorf("request must be a JSON object"))
+			continue
 		}
-		for key, value := range result {
-			answer[key] = value
+		result, shouldExit, err := handle(req)
+		writeAnswer(out, req["id"], result, err)
+		if shouldExit {
+			os.Exit(0)
 		}
-		encoded, _ := json.Marshal(answer)
-		_, _ = out.Write(append(encoded, '\n'))
-		_ = out.Flush()
 	}
 }

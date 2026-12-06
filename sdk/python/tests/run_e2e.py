@@ -20,6 +20,7 @@ import e2e_admin  # noqa: F401
 import e2e_simple  # noqa: F401
 import e2e_simple_extras  # noqa: F401
 import e2e_audit_fixes  # noqa: F401
+import e2e_audit_v2  # noqa: F401
 import e2e_spec_align  # noqa: F401
 import e2e_realistic  # noqa: F401
 import e2e_edge  # noqa: F401
@@ -31,6 +32,14 @@ import e2e_durations_simple  # noqa: F401
 import e2e_sdk_clamps  # noqa: F401
 import e2e_compat  # noqa: F401
 import e2e_connection_close  # noqa: F401
+import test_audit_auth_barrier
+import test_audit_queue_flow
+import test_audit_rate_gate_close
+import test_audit_simple
+import test_audit_simple_close
+import test_audit_transport
+import test_audit_worker
+import test_audit_worker_batch
 import test_compat_options
 import test_compat_simple
 import test_worker_pull_errors
@@ -62,6 +71,14 @@ def main() -> int:
         test_worker_wire_errors,
         test_compat_options,
         test_compat_simple,
+        test_audit_transport,
+        test_audit_auth_barrier,
+        test_audit_queue_flow,
+        test_audit_worker,
+        test_audit_worker_batch,
+        test_audit_simple,
+        test_audit_simple_close,
+        test_audit_rate_gate_close,
     ):
         count, module_failed = run_module(module)
         total += count

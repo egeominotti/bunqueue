@@ -26,8 +26,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   GO-2026-5972. The module still declares `go 1.26.5`, so build applications
   with Go 1.26.10 or later on 1.26, or 1.27.3 or later, to get the fixes.
 
+### Added
+
+- Support `groupMaxSize` and `group` (`id`, `maxSize`, `priority`) in `JobOptions`
+  and `WorkerOptions.Group` (`GroupPullOptions` / `GroupRateLimit`) forwarded on
+  `PULLB`.
+- Add lease-bound control methods `MoveToDelayed`, `MoveToWaitingChildren`,
+  `MoveToWait`, `ChangeDelay`, and `Discard` on `Job`, plus optional lease token
+  parameters on the corresponding `Queue` methods.
+- Support optional HMAC `secret` on `Queue.AddWebhook` while scoping webhooks to
+  the queue's name.
+
 ### Fixed
 
+- Run `RegisterWorker`, `Heartbeat`, and `UnregisterWorker` on the same
+  `heartbeatConnection` so PostgreSQL `clientId` fencing succeeds and never
+  blocks behind `PULLB`; always run `JobHeartbeatB` independently even if
+  worker-level `Heartbeat` fails.
+- Advance `Connection.Generation()`, set `hasConnected`, and emit
+  `"connected"`/`"reconnect"` telemetry only after `Auth` succeeds, and always
+  close the socket on any error inside `authenticateLocked` (including pre-write
+  frame errors).
+- Make `Worker.Stop()` before `Run()` return immediately, interrupt in-flight
+  long-poll `PULLB` calls promptly on `Stop()`/`Close()`, drain in-flight jobs
+  during `Close()` while keeping job heartbeats alive, guard `startHeartbeat`
+  against `Close()` `WaitGroup` races, and emit `"closed"` exactly once.
+- Track active worker deliveries by unique delivery ID + `(jobID, token)` and
+  release `<-w.slots` before `finishJob` so re-delivered job IDs cannot delete a
+  newer delivery's lease token or corrupt `freeSlots()`.
+- Add bounded transient retries (up to 5 retries with capped exponential
+  backoff) on Worker `ACK` and `FAIL` for connection/timeout errors and
+  transient broker rejections while failing fast on permanent `CommandError` and
+  `AuthError`.
+- Preserve explicit `nil` `result` on Worker `ACK` and explicit `nil` `data` on
+  `PUSH`, `Cron`, and `Update`; broaden `Queue.UpdateJobData` to accept `any`.
+- Reject negative ext-0 lengths and drain MessagePack ext-0 payloads via
+  `io.CopyN(io.Discard, ...)` instead of allocating untrusted wire lengths;
+  close the socket with `*ConnectionError` on top-level MessagePack `nil`
+  (`0xc0`) responses; skip server-pushed `{ type: "event" }` frames during
+  request correlation; classify socket write timeouts as `*CommandTimeoutError`
+  with `"timeout"` telemetry.
+- Reject `nil` commands in `Connection.CallTimeout`, copy caller command maps
+  before attaching `reqId` (preventing caller mutation and concurrent map
+  read/write crashes), and skip telemetry allocations when `OnEvent == nil`.
+- Accept defined `JobOptions` nested maps under `deduplication`, `debounce`, and
+  `group`, reject invalid types/unknown keys loudly in `optionsToWire` and
+  `UpsertJobScheduler`, and reject negative `SchedulerRepeat.EveryMs`.
+- Propagate non-not-found `GetState` errors in `WaitForJob`, probe `GetState` on
+  legacy `"not found"` refusals in `Queue.Remove`, validate response shapes in
+  `GetJob`/`GetJobByCustomID`/`Add`/`AddBulk`, guard `toIDString` against
+  `nil`/`NaN`/`Inf`/out-of-range floats, guard `failure == nil` and validate
+  `terminalOutcomeApplied` in `MoveJobToFailed`, detect wrapped
+  `*UnrecoverableError` panics via `errors.As`, and avoid empty-slice cycle
+  false positives in `jsSafe`.
+- Tidy `go.mod` (`msgpack/v5` direct) and fix the Go conformance driver to reply
+  before exiting on `close`, clear cached queues on re-`connect`, handle
+  malformed JSON/marshal errors, and eliminate `processUntil` map races.
 - A negative `PollTimeoutMs` (non-blocking pulls) no longer spins: the worker
   sent about 10,000 `PULLB` per second to an empty queue. It now waits 50 ms
   after an empty non-blocking pull, the main client's default `drainDelay`.

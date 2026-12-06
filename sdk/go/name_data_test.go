@@ -6,7 +6,11 @@ import (
 )
 
 func TestNameDataWireSeparation(t *testing.T) {
-	connection, socket := scriptedConnection(t)
+	reply, err := encodeFrame(map[string]any{"ok": true, "reqId": "go-1", "id": "job-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	connection, socket := scriptedConnectionWithBodies(t, reply)
 	queue := NewQueueWithConnection("named", connection)
 	data := map[string]any{"name": "customer-visible", "to": "a@b.c"}
 
@@ -24,9 +28,13 @@ func TestNameDataWireSeparation(t *testing.T) {
 }
 
 func TestBulkAndJobReadersPreserveModernAndLegacyPayloads(t *testing.T) {
-	connection, socket := scriptedConnection(t)
+	reply, err := encodeFrame(map[string]any{"ok": true, "reqId": "go-1", "ids": []any{"id-1", "id-2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	connection, socket := scriptedConnectionWithBodies(t, reply)
 	queue := NewQueueWithConnection("named-bulk", connection)
-	_, err := queue.AddBulk([]BulkEntry{
+	_, err = queue.AddBulk([]BulkEntry{
 		{Name: "object-job", Data: map[string]any{"name": "user-name", "value": 1}},
 		{Name: "scalar-job", Data: false},
 	})

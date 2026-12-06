@@ -23,9 +23,20 @@ in ``src/client/worker/workerPull.ts``, ``handlePullError`` in
 from __future__ import annotations
 
 import logging
-from typing import Any, Optional
+import math
+import time
+import traceback
+from typing import Any, Dict, Optional, Union
 
-from .errors import BunqueueError, CommandError, CommandTimeoutError, ConnectionClosedError
+from .errors import (
+    BunqueueError,
+    CommandError,
+    CommandTimeoutError,
+    ConnectionClosedError,
+    DelayedError,
+    UnrecoverableError,
+)
+from .wire import _compact
 
 logger = logging.getLogger("bunqueue")
 
@@ -42,8 +53,21 @@ TRANSIENT_REFUSALS = frozenset(
     }
 )
 
+TRANSIENT_TRANSITION_REFUSALS = TRANSIENT_REFUSALS | frozenset(
+    {
+        "PostgreSQL operation queue is saturated",
+        "PostgreSQL queue manager is shutting down",
+        "Storage unavailable",
+    }
+)
+_TRANSIENT_TRANSITION_SUBSTRINGS = tuple(s.lower() for s in TRANSIENT_TRANSITION_REFUSALS)
+
 #: The 0.2.0 retry schedule after consecutive failed pulls, in seconds.
 RECONNECT_BACKOFF_S = (0.5, 1.0, 2.0, 5.0)
+#: Short capped exponential backoff for transient ACK/ACKB/FAIL/MoveToDelayed retries.
+TRANSITION_RETRY_BACKOFF_S = (0.05, 0.1, 0.2, 0.4, 0.5)
+DEFAULT_MAX_BACKOFF_MS = 3_600_000
+MAX_STACK_LINES = 10
 
 
 def is_transient_pull_error(exc: BaseException) -> bool:
@@ -102,3 +126,105 @@ def report_wire_failure(worker: Any, message: str, exc: Exception) -> None:
     """
     logger.warning("%s: %s", message, exc, exc_info=not isinstance(exc, BunqueueError))
     worker.emit("error", exc)
+
+
+def is_transient_transition_error(exc: BaseException) -> bool:
+    """True for transient ACK/ACKB/FAIL/MoveToDelayed failures safe to retry."""
+    if isinstance(exc, ConnectionClosedError):
+        return "closed by client" not in str(exc).lower()
+    if isinstance(exc, CommandTimeoutError):
+        return True
+    if not isinstance(exc, CommandError):
+        return False
+    msg = str(exc).lower()
+    return any(token in msg for token in _TRANSIENT_TRANSITION_SUBSTRINGS)
+
+
+def call_with_transient_retry(
+    connection: Any, command: Dict[str, Any], max_retries: int = 5
+) -> Dict[str, Any]:
+    """Send a job-transition command, retrying bounded transient errors."""
+    attempt = 0
+    while True:
+        try:
+            return connection.call(command)
+        except Exception as exc:
+            if (
+                attempt >= max_retries
+                or getattr(connection, "_closed", False)
+                or not is_transient_transition_error(exc)
+            ):
+                raise
+            delay = TRANSITION_RETRY_BACKOFF_S[
+                min(attempt, len(TRANSITION_RETRY_BACKOFF_S) - 1)
+            ]
+            time.sleep(delay)
+            attempt += 1
+
+
+def delayed_error_delay_ms(raw: Dict[str, Any], exc: DelayedError) -> int:
+    """Compute MoveToDelayed delay for ``DelayedError`` (mirror of domain/job/state.ts)."""
+    if (
+        exc.delay_ms is not None
+        and isinstance(exc.delay_ms, (int, float))
+        and not isinstance(exc.delay_ms, bool)
+        and math.isfinite(exc.delay_ms)
+        and exc.delay_ms > 0
+    ):
+        return int(exc.delay_ms)
+    backoff_cfg = raw.get("backoffConfig")
+    base = backoff_cfg.get("delay") if isinstance(backoff_cfg, dict) else raw.get("backoff")
+    max_delay = backoff_cfg.get("maxDelay") if isinstance(backoff_cfg, dict) else None
+    cap = (
+        max_delay
+        if isinstance(max_delay, (int, float))
+        and not isinstance(max_delay, bool)
+        and math.isfinite(max_delay)
+        and max_delay > 0
+        else DEFAULT_MAX_BACKOFF_MS
+    )
+    wait = (
+        base
+        if isinstance(base, (int, float))
+        and not isinstance(base, bool)
+        and math.isfinite(base)
+        and base > 0
+        else 1000
+    )
+    return int(min(wait, cap))
+
+
+def is_already_delayed_error(exc: BaseException) -> bool:
+    """True when MoveToDelayed failed because the job was already moved/missing."""
+    if not isinstance(exc, CommandError):
+        return False
+    msg = str(exc).lower()
+    return "not found" in msg or "not in processing" in msg or "current state: delayed" in msg
+
+
+def build_fail_command(
+    job_id: str,
+    error: Union[BaseException, str],
+    token: Optional[str] = None,
+    stack_limit: int = MAX_STACK_LINES,
+) -> Dict[str, Any]:
+    """Build a FAIL command with bounded trailing traceback and unrecoverable flag."""
+    if isinstance(error, BaseException):
+        message = str(error) or error.__class__.__name__
+        cap = stack_limit if isinstance(stack_limit, int) and stack_limit > 0 else MAX_STACK_LINES
+        stack = "".join(
+            traceback.format_exception(type(error), error, error.__traceback__)
+        ).splitlines()[-cap:]
+        unrecoverable = True if isinstance(error, UnrecoverableError) else None
+    else:
+        message, stack, unrecoverable = error, None, None
+    return _compact(
+        {
+            "cmd": "FAIL",
+            "id": job_id,
+            "error": message,
+            "stack": stack,
+            "unrecoverable": unrecoverable,
+            "token": token,
+        }
+    )

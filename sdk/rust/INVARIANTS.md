@@ -10,9 +10,20 @@ the public entry points are listed in [`README.md`](README.md).
   A complete request/write/read exchange is serialized while that mutex is
   held; bytes from concurrent callers must never interleave.
 - Every frame is `u32` big-endian length followed by MessagePack. Both
-  directions are capped at 64 MiB before allocating or writing the body.
-- Every normal command gets a unique `rust-N` `reqId`. A present response
-  `reqId` must match; mismatch tears down the stream.
+  directions are capped at 64 MiB before allocating or writing the body;
+  incoming bodies are read in bounded chunks under one total round-trip
+  deadline and structurally validated up to nesting depth 128 before decoding.
+- Outgoing payloads and frame sizes are validated before opening a socket.
+- Every normal command and `Auth` gets a `reqId`. Server-pushed
+  `{ type: "event" }` frames without `reqId` are skipped within the command
+  deadline; any missing or mismatched `reqId` or non-map response tears down
+  the stream.
+- `Socket::open` tries every resolved address within `connect_timeout`,
+  completes TLS handshakes eagerly (rejecting empty `ca_file` bundles), and
+  maps connect/handshake timeouts to `Error::Timeout`.
+- Mutex locks in `Connection` and `Worker` recover cleanly from poisoning
+  without panicking; `Connection::close` shuts down the live TCP stream so
+  blocked long-poll calls abort promptly.
 - A timeout, truncated frame, decode error, or I/O failure makes the current
   stream unusable. The next command may reconnect; it must not continue reading
   the old stream.
@@ -34,11 +45,16 @@ the public entry points are listed in [`README.md`](README.md).
 - Integers outside signed int32 are recursively converted to `f64` for
   JavaScript interoperability. Numeric identifiers beyond `2^53` must be
   strings.
-- `JobOptions` is the complete accepted public option set. A field must be
-  mapped to its exact protocol spelling or rejected; it must never disappear
-  silently.
+- `JobOptions` is the complete accepted public option set (including
+  `group_max_size` → `groupMaxSize`). Conflicting `unique_key` and
+  `deduplication.id` are rejected before I/O. A field must be mapped to its
+  exact protocol spelling or rejected; it must never disappear silently.
 - `job_id` maps to `jobId` for `PUSH` and to `customId` inside bulk/flow input.
-  Scheduler templates use only the documented scheduler-safe subset.
+  `upsert_job_scheduler` forwards `priority`, `unique_key`, `deduplication`,
+  `skip_missed_on_restart`, `prevent_overlap`, and the 7 `CronJobOptions`
+  fields, rejecting any unsupported `JobOptions` field before I/O.
+- `ACK` (`result`) and `Queue::update_job_data` (`data`) preserve explicit
+  `Value::Nil` on the wire.
 - `PUSH` and `PUSHB` send the job name in top-level `name` and preserve the
   complete `Value` in `data`, including a user-owned map `name`, scalar, array,
   or `Nil`. `Job` unwraps only legacy maps with a string name inside `data`.
@@ -73,21 +89,22 @@ the public entry points are listed in [`README.md`](README.md).
   (non-blocking pull), 10 ms with a positive one. An idle worker never
   re-polls with zero delay or every few milliseconds. `run_once` itself never
   waits.
-- Each pulled job and lease token travel together into an owned worker thread.
-  ACK/FAIL uses that exact token. `run_once` counts settled handler attempts;
-  an acknowledged `already-finalized` no-op cannot replace the broker's
-  terminal state or result.
-- A positive heartbeat interval creates a dedicated connection and thread for
-  that active job. The heartbeat thread is signalled, joined, and its
-  connection closed before processing returns.
-- Every processor `JoinHandle` is joined, including after an earlier thread
-  fails or panics. `join_all` records the first error but never abandons later
-  handles.
-- Processor closures are `Send + Sync + 'static`; jobs, tokens, and snapshots
-  moved into threads are owned values. Do not replace this with borrowed data
-  whose lifetime can end while a thread is live.
-- Registration is repeated after a connection-generation change. Stop prevents
-  new pulls; close unregisters best-effort and closes the connection.
+- Each pulled job and lease token travel together into an owned worker thread
+  after pre-validating every job map and non-empty token in the `PULLB` batch.
+  `ACK`/`FAIL` and `Job` operations run on a dedicated command connection
+  separate from `PULLB`, retrying up to 5 times on transient transport,
+  timeout, and broker overload errors while failing fast on permanent errors.
+- Processor panics are caught with `catch_unwind`, immediately send `FAIL`,
+  stop and join the per-job heartbeat via a RAII guard, and surface as an
+  error after all batch threads join.
+- `RegisterWorker`, periodic worker-level `Heartbeat` (`activeJobs`,
+  `processed`, `failed`), and `UnregisterWorker` run on one dedicated lifecycle
+  connection so PostgreSQL `clientId` fencing succeeds and `UnregisterWorker`
+  never blocks behind `PULLB`. `Worker::close()` unregisters only when
+  registered and connected (never dialing), and `stop()` interrupts backoff
+  and idle waits immediately.
+- Generated worker IDs use `getrandom`, `concurrency` saturates to `i64::MAX`,
+  and registration generation is captured after `RegisterWorker` succeeds.
 
 ## FlowProducer
 
@@ -96,7 +113,9 @@ the public entry points are listed in [`README.md`](README.md).
   network I/O.
 - Generated IDs contain 128 random bits encoded as 32 lowercase hex characters.
   Explicit IDs are also sent as `input.customId`. IDs are non-empty, unique
-  within the plan, at most 1,024 characters, and contain no colon.
+  within the plan, at most 1,024 UTF-16 code units (`name` at most 256 UTF-16
+  code units), and contain no colon. Parent failure policies are mutually
+  exclusive and require a parent node.
 - Tree edges are reciprocal: a child has `parentId`, `data.__parentId`, and
   `data.__parentQueue`; its parent has identical `childrenIds`, `dependsOn`,
   and `data.__childrenIds`.

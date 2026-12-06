@@ -1,17 +1,16 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use rmpv::Value;
 
 use crate::telemetry::{TelemetryEvent, emit};
-use crate::wire::{as_map, command, get, map};
-use crate::worker_limits::{normalize_options, pull_count, wait_if_idle};
+use crate::wire::{command, map};
+use crate::worker_limits::{idle_delay, normalize_options, pull_count};
+use crate::worker_outcome::{extract_pulled_batch, process_job};
 pub(crate) use crate::worker_runtime::join_all;
-use crate::worker_runtime::now_ms;
-use crate::{Connection, ConnectionOptions, Job, ProcessError, Result};
+use crate::worker_state::{WorkerStats, WorkerSync, generate_worker_id};
+use crate::{Connection, ConnectionOptions, Error, Job, ProcessError, Result};
 
 pub type Processor =
     Arc<dyn Fn(Job) -> std::result::Result<Value, ProcessError> + Send + Sync + 'static>;
@@ -46,13 +45,15 @@ impl Default for WorkerOptions {
 
 #[derive(Clone)]
 pub struct Worker {
-    queue: String,
-    id: String,
-    connection: Connection,
-    processor: Processor,
-    options: WorkerOptions,
-    stopped: Arc<AtomicBool>,
-    registered_generation: Arc<Mutex<i64>>,
+    pub(crate) queue: String,
+    pub(crate) id: String,
+    pub(crate) pull_connection: Connection,
+    pub(crate) command_connection: Connection,
+    pub(crate) heartbeat_connection: Connection,
+    pub(crate) processor: Processor,
+    pub(crate) options: WorkerOptions,
+    pub(crate) sync: Arc<WorkerSync>,
+    pub(crate) stats: Arc<WorkerStats>,
 }
 
 impl Worker {
@@ -62,22 +63,17 @@ impl Worker {
         mut options: WorkerOptions,
     ) -> Self {
         normalize_options(&mut options);
-        let id = format!(
-            "rust-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        );
+        let id = generate_worker_id();
         Self {
             queue: queue.into(),
             id,
-            connection: Connection::new(options.connection.clone()),
+            pull_connection: Connection::new(options.connection.clone()),
+            command_connection: Connection::new(options.connection.clone()),
+            heartbeat_connection: Connection::new(options.connection.clone()),
             processor: Arc::new(processor),
             options,
-            stopped: Arc::new(AtomicBool::new(false)),
-            registered_generation: Arc::new(Mutex::new(-1)),
+            sync: Arc::new(WorkerSync::new()),
+            stats: Arc::new(WorkerStats::new()),
         }
     }
 
@@ -86,16 +82,23 @@ impl Worker {
     }
 
     pub fn run(&self) -> Result<()> {
-        self.stopped.store(false, Ordering::Release);
+        if self.sync.is_stopped() {
+            self.unregister_if_registered();
+            return Ok(());
+        }
+        let heartbeat = self.start_worker_heartbeat();
         let mut backoff = Duration::from_millis(100);
-        while !self.stopped.load(Ordering::Acquire) {
+        let mut exit_error = None;
+        while !self.sync.is_stopped() {
             match self.run_once() {
                 Ok(pulled) => {
                     backoff = Duration::from_millis(100);
-                    wait_if_idle(self.options.poll_timeout_ms, pulled);
+                    if let Some(delay) = idle_delay(self.options.poll_timeout_ms, pulled) {
+                        self.sync.wait_or_stop(delay);
+                    }
                 }
                 Err(error) => {
-                    if self.stopped.load(Ordering::Acquire) {
+                    if self.sync.is_stopped() {
                         break;
                     }
                     emit(
@@ -105,8 +108,9 @@ impl Worker {
                             message: error.to_string(),
                         },
                     );
-                    if matches!(error, crate::Error::Closed) {
-                        return Err(error);
+                    if matches!(error, Error::Closed) {
+                        exit_error = Some(error);
+                        break;
                     }
                     emit(
                         self.options.connection.telemetry.as_ref(),
@@ -116,18 +120,22 @@ impl Worker {
                             retry_in: backoff,
                         },
                     );
-                    thread::sleep(backoff);
+                    self.sync.wait_or_stop(backoff);
                     backoff = (backoff * 2).min(Duration::from_secs(5));
                 }
             }
         }
-        self.unregister();
-        Ok(())
+        drop(heartbeat);
+        self.unregister_if_registered();
+        match exit_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 
     pub fn run_once(&self) -> Result<usize> {
         self.ensure_registered()?;
-        let response = self.connection.call_timeout(
+        let response = self.pull_connection.call_timeout(
             command(
                 "PULLB",
                 map([
@@ -145,156 +153,55 @@ impl Worker {
             ),
             Duration::from_millis(self.options.poll_timeout_ms as u64) + Duration::from_secs(5),
         )?;
-        let jobs = get(&response, "jobs")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let tokens = get(&response, "tokens")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        let pull_gen = self.pull_connection.generation();
+        let prev_pull_gen = self.sync.last_pull_generation();
+        if prev_pull_gen >= 0 && pull_gen != prev_pull_gen {
+            self.force_reregister()?;
+        }
+        self.sync.set_last_pull_generation(pull_gen);
+        let batch = extract_pulled_batch(&response)?;
+        let processed = batch.len();
         let mut handles = Vec::new();
-        let mut processed = 0;
-        for (index, raw) in jobs.into_iter().enumerate() {
-            processed += 1;
-            let raw = as_map(raw)?;
-            let token = tokens
-                .get(index)
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
+        let mut first_error = None;
+        for (raw, token) in batch {
             let worker = self.clone();
-            handles.push(thread::spawn(move || worker.process(raw, token)));
+            match thread::Builder::new().spawn(move || process_job(&worker, raw, token)) {
+                Ok(handle) => handles.push(handle),
+                Err(error) => {
+                    let _ = join_all(std::mem::take(&mut handles));
+                    return Err(Error::Connection(format!(
+                        "failed to spawn processor thread: {error}"
+                    )));
+                }
+            }
             if handles.len() == self.options.concurrency {
-                join_all(std::mem::take(&mut handles))?;
+                if let Err(error) = join_all(std::mem::take(&mut handles)) {
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
             }
         }
-        join_all(handles)?;
+        if let Err(error) = join_all(handles) {
+            if first_error.is_none() {
+                first_error = Some(error);
+            }
+        }
+        if let Some(error) = first_error {
+            return Err(error);
+        }
         Ok(processed)
     }
 
     pub fn stop(&self) {
-        self.stopped.store(true, Ordering::Release);
+        self.sync.signal_stop();
     }
 
     pub fn close(&self) {
         self.stop();
-        self.unregister();
-        self.connection.close();
-    }
-
-    fn process(&self, raw: crate::wire::Map, token: String) -> Result<()> {
-        let job = Job::new(raw.clone(), self.connection.clone(), Some(token.clone()));
-        let id = job.id();
-        let heartbeat = self.start_job_heartbeat(id.clone(), token.clone());
-        let outcome = match (self.processor)(job) {
-            Ok(result) => self.connection.call(command(
-                "ACK",
-                map([
-                    ("id", Value::from(id)),
-                    ("token", Value::from(token)),
-                    ("result", result),
-                ]),
-            )),
-            Err(error) => {
-                let limit = get(&raw, "stackTraceLimit")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(10)
-                    .max(1) as usize;
-                self.connection.call(command(
-                    "FAIL",
-                    map([
-                        ("id", Value::from(id)),
-                        ("token", Value::from(token)),
-                        ("error", Value::from(error.message())),
-                        (
-                            "stack",
-                            Value::Array(error.stack(limit).into_iter().map(Value::from).collect()),
-                        ),
-                        ("unrecoverable", Value::from(error.is_unrecoverable())),
-                    ]),
-                ))
-            }
-        };
-        if let Some((stop, handle)) = heartbeat {
-            let _ = stop.send(());
-            let _ = handle.join();
-        }
-        outcome.map(|_| ())
-    }
-
-    fn start_job_heartbeat(
-        &self,
-        id: String,
-        token: String,
-    ) -> Option<(mpsc::Sender<()>, thread::JoinHandle<()>)> {
-        let interval = self.options.heartbeat_interval?;
-        if interval.is_zero() {
-            return None;
-        }
-        let connection = Connection::new(self.options.connection.clone());
-        let (send, receive) = mpsc::channel();
-        let handle = thread::spawn(move || {
-            loop {
-                match receive.recv_timeout(interval) {
-                    Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        let _ = connection.call(command(
-                            "JobHeartbeatB",
-                            map([
-                                ("ids", Value::Array(vec![Value::from(id.clone())])),
-                                ("tokens", Value::Array(vec![Value::from(token.clone())])),
-                            ]),
-                        ));
-                    }
-                }
-            }
-            connection.close();
-        });
-        Some((send, handle))
-    }
-
-    fn ensure_registered(&self) -> Result<()> {
-        self.connection.ensure_connected()?;
-        let generation = self.connection.generation();
-        if *self
-            .registered_generation
-            .lock()
-            .expect("worker mutex poisoned")
-            == generation
-        {
-            return Ok(());
-        }
-        let hostname = std::env::var("HOSTNAME").unwrap_or_else(|_| "localhost".into());
-        self.connection.call(command(
-            "RegisterWorker",
-            map([
-                ("workerId", Value::from(self.id.clone())),
-                (
-                    "name",
-                    Value::from(self.options.name.clone().unwrap_or_else(|| self.id.clone())),
-                ),
-                (
-                    "queues",
-                    Value::Array(vec![Value::from(self.queue.clone())]),
-                ),
-                ("concurrency", Value::from(self.options.concurrency as i64)),
-                ("hostname", Value::from(hostname)),
-                ("pid", Value::from(std::process::id())),
-                ("startedAt", Value::from(now_ms())),
-            ]),
-        ))?;
-        *self
-            .registered_generation
-            .lock()
-            .expect("worker mutex poisoned") = generation;
-        Ok(())
-    }
-
-    fn unregister(&self) {
-        let _ = self.connection.call(command(
-            "UnregisterWorker",
-            map([("workerId", Value::from(self.id.clone()))]),
-        ));
+        self.unregister_if_registered();
+        self.heartbeat_connection.close();
+        self.pull_connection.close();
+        self.command_connection.close();
     }
 }

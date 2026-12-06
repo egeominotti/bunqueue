@@ -1,5 +1,7 @@
 package bunqueue
 
+import "fmt"
+
 // Queue produces jobs and operates a named queue over TCP. Query, control
 // and admin areas live in queue_query.go / queue_control.go / queue_admin.go
 // (same layout as the other official SDKs).
@@ -45,7 +47,11 @@ func (q *Queue) Add(name string, data any, opts JobOptions) (*Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	raw := map[string]any{"id": toIDString(response["id"]), "queue": q.Name}
+	id := toIDString(response["id"])
+	if id == "" {
+		return nil, fmt.Errorf("invalid PUSH response: missing job id")
+	}
+	raw := map[string]any{"id": id, "queue": q.Name}
 	for key, value := range payload {
 		raw[key] = value
 	}
@@ -80,7 +86,22 @@ func (q *Queue) AddBulk(entries []BulkEntry) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return asStrings(response["ids"]), nil
+	rawIDs, ok := response["ids"].([]any)
+	if !ok && len(entries) > 0 {
+		return nil, fmt.Errorf("invalid PUSHB response: missing ids")
+	}
+	ids := make([]string, 0, len(rawIDs))
+	for _, item := range rawIDs {
+		id := toIDString(item)
+		if id == "" {
+			return nil, fmt.Errorf("invalid PUSHB response: empty job id")
+		}
+		ids = append(ids, id)
+	}
+	if len(ids) != len(entries) {
+		return nil, fmt.Errorf("invalid PUSHB response: got %d ids for %d entries", len(ids), len(entries))
+	}
+	return ids, nil
 }
 
 // Close releases the underlying connection when this queue owns it.

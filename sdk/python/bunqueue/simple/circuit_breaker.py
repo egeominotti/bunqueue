@@ -23,6 +23,7 @@ class WorkerCircuitBreaker:
         self._state = "closed"
         self._failures = 0
         self._timer: Optional[threading.Timer] = None
+        self._destroyed = False
         self._lock = threading.Lock()
 
     @property
@@ -48,38 +49,48 @@ class WorkerCircuitBreaker:
 
     def on_failure(self) -> None:
         with self._lock:
+            if self._destroyed:
+                return
             self._failures += 1
             # 0.2.0 reading: 0 means 5, int() coerces; math.inf never opens.
             threshold = option(self._config, "threshold", None, 5)
             if threshold != math.inf:
                 threshold = int(threshold)
+            if self._state == "open":
+                return
             should_open = self._state == "half-open" or self._failures >= threshold
-        if should_open:
-            self._open()
-
-    def _open(self) -> None:
-        with self._lock:
+            if not should_open:
+                return
             self._state = "open"
             failures = self._failures
             if self._timer:
                 self._timer.cancel()
-            self._timer = None
-            reset_timeout = float(option(self._config, "reset_timeout", "resetTimeout", 30000))
-            # math.inf stays open until reset(); arming it crashed the Timer thread.
-            # NaN or a negative timeout half-opens at once, as in 0.2.0.
-            if reset_timeout != math.inf:
-                delay = wait_seconds(reset_timeout) if reset_timeout > 0 else 0.0
-                self._timer = threading.Timer(delay, self._half_open)
-                self._timer.daemon = True
-                self._timer.start()
+                self._timer = None
+        self._open(failures)
+
+    def _open(self, failures: int) -> None:
+        # Pause BEFORE arming half-open timer so a 0-delay timer cannot resume
+        # before pause runs.
+        self._worker.pause()
         on_open = self._config.get("on_open") or self._config.get("onOpen")
         if on_open:
             on_open(failures)
-        self._worker.pause()
+        reset_timeout = float(option(self._config, "reset_timeout", "resetTimeout", 30000))
+        if reset_timeout != math.inf:
+            delay = wait_seconds(reset_timeout) if reset_timeout > 0 else 0.0
+            with self._lock:
+                if self._destroyed or self._state != "open":
+                    return
+                self._timer = threading.Timer(delay, self._half_open)
+                self._timer.daemon = True
+                self._timer.start()
 
     def _half_open(self) -> None:
         with self._lock:
+            if self._destroyed or self._state != "open":
+                return
             self._state = "half-open"
+            self._timer = None
         on_half_open = self._config.get("on_half_open") or self._config.get("onHalfOpen")
         if on_half_open:
             on_half_open()
@@ -97,6 +108,7 @@ class WorkerCircuitBreaker:
 
     def destroy(self) -> None:
         with self._lock:
+            self._destroyed = True
             if self._timer:
                 self._timer.cancel()
                 self._timer = None

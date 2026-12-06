@@ -1,12 +1,4 @@
-"""Worker: pulls jobs over TCP and runs a processor with bounded concurrency.
-
-Feature parity with the TS client's Worker (TCP mode): events (ready, active,
-completed, failed, progress, drained, error, closed), pause/resume, graceful
-close, lock heartbeats, UnrecoverableError. All queue semantics (retry,
-backoff, DLQ, stall detection, priorities) live in the bunqueue server.
-
-The loop/heartbeat internals live in :mod:`worker_runtime`.
-"""
+"""Worker: pulls jobs over TCP and runs a processor with bounded concurrency."""
 
 from __future__ import annotations
 
@@ -16,7 +8,7 @@ import socket as _socket
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Tuple
 
 from .ack_batcher import AckBatcher
 from .connection import Connection, TlsOption
@@ -85,22 +77,28 @@ class Worker(EventEmitter, WorkerRuntime):
         if ack_batch and ack_batch.get("enabled", True):
             self._ack_batcher = AckBatcher(
                 self.connection,
-                max_size=int(ack_batch.get("max_size", 50)),
+                max_size=ack_batch.get("max_size", 50),
                 max_delay_ms=ack_batch.get("max_delay_ms", 5),
             )
 
-        self._active: Dict[str, str] = {}  # job id -> lock token
+        self._active: Dict[int, Tuple[str, str]] = {}  # delivery_id -> (job_id, token)
+        self._delivery_seq = 0
         self._cancelled: Dict[str, Optional[str]] = {}  # job id -> reason
         self._active_lock = threading.Lock()
         self._slot_available = threading.Event()
         self._stop = threading.Event()
+        self._heartbeat_stop = threading.Event()
         self._paused = threading.Event()
         self._ready = threading.Event()
+        self._done = threading.Event()
         self._closed = False
+        self._running = False
         self._loop_started = False  # run() actually entered its loop
         self._was_busy = False  # for 'drained' edge detection
         self._executor: Optional[ThreadPoolExecutor] = None
         self._run_thread: Optional[threading.Thread] = None
+        self._loop_thread: Optional[threading.Thread] = None
+        self._heartbeat_thread: Optional[threading.Thread] = None
         self._processed = 0
         self._failed = 0
         self._registered_generation = -1
@@ -109,11 +107,7 @@ class Worker(EventEmitter, WorkerRuntime):
             self.start()
 
     def on(self, event: str, listener) -> "Worker":  # type: ignore[override]
-        """Like EventEmitter.on, but replays 'ready' to late listeners.
-
-        With autorun the loop starts inside the constructor, so a listener
-        attached right after construction could otherwise miss the event.
-        """
+        """Like EventEmitter.on, but replays 'ready' to late listeners."""
         if event == "ready" and self._ready.is_set():
             try:
                 listener()
@@ -132,15 +126,16 @@ class Worker(EventEmitter, WorkerRuntime):
         self._run_thread.start()
 
     def run(self) -> None:
-        """Blocking main loop; returns after :meth:`close`.
-
-        If the loop is already running (autorun / start()), this joins it
-        instead of starting a second loop, so blocking semantics hold.
-        """
+        """Blocking main loop; returns after :meth:`close`."""
         if self._run_thread is not None and threading.current_thread() is not self._run_thread:
             self._run_thread.join()
             return
+        if self._closed:
+            return
         self._loop_started = True
+        self._running = True
+        self._loop_thread = threading.current_thread()
+        self._done.clear()
         self._executor = ThreadPoolExecutor(
             max_workers=self.concurrency, thread_name_prefix="bunqueue-job"
         )
@@ -149,11 +144,10 @@ class Worker(EventEmitter, WorkerRuntime):
             self._register()
             self._ready.set()
             self.emit("ready")
-            # 0 (or negative) disables heartbeats — Event.wait(0) returns
-            # immediately, so the loop would busy-spin flooding the server.
             if self.heartbeat_interval_s > 0:
-                heartbeat = threading.Thread(target=self._heartbeat_loop, daemon=True)
-                heartbeat.start()
+                self._heartbeat_stop.clear()
+                self._heartbeat_thread = threading.Thread(target=self._heartbeat_loop, daemon=True)
+                self._heartbeat_thread.start()
             while not self._stop.is_set():
                 if self._paused.is_set():
                     self._stop.wait(0.05)
@@ -178,7 +172,7 @@ class Worker(EventEmitter, WorkerRuntime):
         self._paused.clear()
 
     def is_running(self) -> bool:
-        return self._run_thread is not None and not self._closed
+        return (self._running or self._run_thread is not None) and not self._closed
 
     def is_paused(self) -> bool:
         return self._paused.is_set()
@@ -190,25 +184,26 @@ class Worker(EventEmitter, WorkerRuntime):
         if not self._ready.wait(timeout):
             raise TimeoutError("worker did not become ready in time")
 
-    def close(self, timeout: Optional[float] = None) -> bool:
-        """Graceful shutdown: stop pulling, wait for in-flight jobs.
-
-        Returns True once fully shut down; False when ``timeout`` expires with
-        the loop thread still draining (the thread reference is kept alive so
-        state stays honest and a later ``close()`` can join it again).
-        """
+    def close(self, timeout: Optional[float] = None, *, force: bool = False) -> bool:
+        """Graceful shutdown: stop pulling, wait for in-flight jobs."""
         self._stop.set()
+        if force:
+            self._heartbeat_stop.set()
         thread = self._run_thread
         if thread is not None:
-            thread.join(timeout)
-            if thread.is_alive():
-                return False  # still draining; do NOT null the live thread
-            self._run_thread = None
+            if threading.current_thread() is not thread:
+                thread.join(timeout)
+                if thread.is_alive():
+                    return False  # still draining; do NOT null the live thread
+                self._run_thread = None
             return True
-        if not self._loop_started and not self._closed:
-            # autorun=False and run() never called: no loop will ever reach
-            # _shutdown, so settle the closed state here.
+        if self._loop_started:
+            if self._loop_thread is threading.current_thread():
+                return True
+            return self._done.wait(timeout)
+        if not self._closed:
             self._closed = True
+            self._done.set()
             self.connection.close()
             self.emit("closed")
         return True
@@ -225,13 +220,9 @@ class Worker(EventEmitter, WorkerRuntime):
     # ------------------------------------------------------ cooperative cancel
 
     def cancel_job(self, job_id: str, reason: Optional[str] = None) -> bool:
-        """Mark a locally-active job as cancelled (cooperative, no TCP command).
-
-        The processor must poll :meth:`is_job_cancelled` and abort itself.
-        Returns True if the job is currently active on this worker.
-        """
+        """Mark a locally-active job as cancelled (cooperative, no TCP command)."""
         with self._active_lock:
-            if job_id not in self._active:
+            if not any(jid == job_id for jid, _ in self._active.values()):
                 return False
             self._cancelled[job_id] = reason
         self.emit("cancelled", {"jobId": job_id, "reason": reason or "cancelled"})
@@ -239,7 +230,7 @@ class Worker(EventEmitter, WorkerRuntime):
 
     def cancel_all_jobs(self, reason: Optional[str] = None) -> None:
         with self._active_lock:
-            active = list(self._active.keys())
+            active = list(dict.fromkeys(jid for jid, _ in self._active.values()))
             for job_id in active:
                 self._cancelled[job_id] = reason
         for job_id in active:

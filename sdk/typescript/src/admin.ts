@@ -24,35 +24,18 @@ import type {
   WebhooksListResult,
   WorkersListResult,
 } from './admin-types.js';
-import { isConnectionLike, mapNotFound, normalizeAdminOptions } from './admin-options.js';
+import {
+  emptyWorkers,
+  formatLogEntry,
+  isConnectionLike,
+  mapNotFound,
+  normalizeAdminOptions,
+} from './admin-options.js';
 import { Connection } from './connection.js';
 import type { Command, ConnectionLike, Response } from './connection-types.js';
-import { compact, PROTOCOL_VERSION } from './frame.js';
+import { compact, compactDeep, PROTOCOL_VERSION } from './frame.js';
 
 export type * from './admin-types.js';
-
-function emptyWorkers(): WorkersListResult {
-  return {
-    workers: [],
-    stats: {
-      total: 0,
-      active: 0,
-      totalProcessed: 0,
-      totalFailed: 0,
-      activeJobs: 0,
-      concurrencySlots: 0,
-    },
-  };
-}
-
-function formatLogEntry(entry: unknown): string {
-  if (typeof entry === 'string') return entry;
-  if (typeof entry === 'object' && entry !== null && 'message' in entry) {
-    const item = entry as { level?: unknown; message: unknown };
-    return `[${String(item.level ?? 'info')}] ${String(item.message)}`;
-  }
-  return String(entry);
-}
 
 /** Broker-wide administrative client over a single or pooled connection. */
 export class BrokerAdmin {
@@ -78,7 +61,14 @@ export class BrokerAdmin {
   }
   async waitUntilReady(): Promise<void> {
     await this.connection.connect();
-    if (!(await this.ping())) throw new Error('Broker ping failed');
+    let response: Response;
+    try {
+      response = await this.call({ cmd: 'Ping' });
+    } catch (cause) {
+      throw new Error('Broker ping failed', { cause });
+    }
+    const data = response.data as Record<string, unknown> | undefined;
+    if (data?.pong !== true) throw new Error('Broker ping failed');
   }
   close(): void {
     if (this.ownsConnection) this.connection.close();
@@ -164,7 +154,18 @@ export class BrokerAdmin {
     );
   }
   addCron(input: AddCronInput): Promise<CronInfo> {
-    return this.call(compact({ ...input, cmd: 'Cron' }) as Command).then((r) => r.cron as CronInfo);
+    const dedup = input.dedup ? compactDeep(input.dedup as Record<string, unknown>) : undefined;
+    const jobOptions = input.jobOptions
+      ? compactDeep(input.jobOptions as Record<string, unknown>)
+      : undefined;
+    return this.call(
+      compact({
+        ...input,
+        dedup: dedup && Object.keys(dedup).length > 0 ? dedup : undefined,
+        jobOptions: jobOptions && Object.keys(jobOptions).length > 0 ? jobOptions : undefined,
+        cmd: 'Cron',
+      }) as Command
+    ).then((r) => r.cron as CronInfo);
   }
   deleteCron(name: string): Promise<boolean> {
     return mapNotFound(

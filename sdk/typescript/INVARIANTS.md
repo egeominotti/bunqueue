@@ -40,8 +40,10 @@ queue engine. The historical SDK implementation is isolated at `/legacy`.
 ## Transport, framing, and authentication
 
 - Every frame is one unsigned 32-bit big-endian payload length followed by one
-  standard MessagePack map. The 64 MiB frame limit is enforced before a
-  pending request, timer, or backpressure slot is retained.
+  standard MessagePack map. The 64 MiB frame payload limit is enforced before a
+  pending request, timer, or backpressure slot is retained; outbound write-queue
+  defaults allow `64 MiB + 4` bytes (`MAX_FRAME_SIZE + 4`) so a valid max-size
+  payload plus its 4-byte length prefix is never rejected.
 - `FrameParser` must accept partial headers, partial payloads, and multiple
   frames per socket read without copying previously consumed bytes
   quadratically.
@@ -86,8 +88,11 @@ queue engine. The historical SDK implementation is isolated at `/legacy`.
   camelCase wire names for every other option. Adding an option requires a
   mapping assertion and a real-server test.
 - Public administrative options supported by the broker must reach the wire;
-  in particular `setGlobalRateLimit(max, duration)` sends `duration` while an
-  omitted value stays omitted and retains the broker's one-second default.
+  in particular `setGlobalRateLimit(max, duration?, ttl?)` forwards `duration`
+  and `ttl` while omitted values stay omitted and retain the broker defaults.
+  Nested option-builder objects (`BrokerAdmin.addCron` `dedup`/`jobOptions`,
+  `setDlqConfig`, `setStallConfig`, `Worker` `group`) omit `undefined` fields
+  without weakening user job `data` validation.
 
 ## Queue and idempotency
 
@@ -121,9 +126,18 @@ queue engine. The historical SDK implementation is isolated at `/legacy`.
   event and counter without emitting `error`. ACKB uses validated positional
   `ignoredIndices`; duplicate IDs must not be resolved from `ignoredIds` alone.
 - Processor failure sends FAIL with the configured stack limit.
-  `UnrecoverableError` sets `unrecoverable: true`; retryable failures do not.
-- Graceful close stops pulling, keeps required heartbeats alive, flushes
-  pending ACK batches, and waits for in-flight processors.
+  `UnrecoverableError` shares `Symbol.for('bunqueue.unrecoverable')` across both
+  entries (with legacy `Symbol.for('bunqueue.UnrecoverableError')` recognition in
+  `isUnrecoverableError`), sets `unrecoverable: true`, and is never retried by
+  Simple Mode `executeWithRetry`; retryable failures do not set `unrecoverable`.
+- Settlement commands (`ACK`, `ACKB`, `FAIL`, and `MoveToWait`) perform bounded
+  transient retries on `ConnectionClosedError`, `CommandTimeoutError`, and
+  transient broker saturation/lock rejections while failing fast on permanent
+  `CommandError`s, serialization/auth errors, and force close / batcher stop.
+- Graceful close (`close(false)`) stops pulling, keeps heartbeats and Simple
+  Mode rate-gate permits alive until active deliveries and pending ACK batches
+  settle, and then clears heartbeats; force close (`close(true)`) stops
+  heartbeats and aborts pending waits immediately.
 
 ## FlowProducer atomic graph
 
@@ -168,7 +182,10 @@ queue engine. The historical SDK implementation is isolated at `/legacy`.
   state, counts, pulled jobs/tokens, and push IDs remain top-level where the
   protocol defines them.
 - Only a broker “not found” command error maps to `null`. Timeout, auth,
-  connection, serialization, and other server errors remain observable.
+  connection, serialization, and other server errors remain observable (including
+  inside `Queue.waitForJob` when probing `GetState`, which also probes
+  `WaitJob(timeout: 0)` once on `unknown` state before reporting a missing job to
+  handle the `removeOnComplete: true` race).
 - Filter, state, range, and pagination arguments are forwarded without local
   reordering. Returned arrays retain broker order.
 - Destructive admin operations return the broker count/result and stay scoped

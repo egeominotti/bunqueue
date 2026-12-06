@@ -28,7 +28,13 @@ type WorkerOptions struct {
 	HeartbeatIntervalS float64 // positive seconds enable heartbeats (clamped to [1ms, max time.Duration]); zero/negative/non-finite disables
 	DisableHeartbeat   bool    // explicit off, even when HeartbeatIntervalS is positive
 	Name               string
+	Group              *GroupPullOptions // optional broker-enforced per-group defaults
 	OnEvent            TelemetryCallback
+}
+
+type activeDelivery struct {
+	jobID string
+	token string
 }
 
 // Worker pulls jobs over TCP and runs a processor with bounded concurrency.
@@ -47,22 +53,27 @@ type Worker struct {
 	lockTtlMs           int
 	heartbeatIntervalS  float64
 	name                string
+	group               map[string]any
 
 	mu                   sync.Mutex
-	active               map[string]string // job id -> lock token
+	active               map[uint64]activeDelivery // unique delivery seq -> (job id, lock token)
+	nextDelivery         uint64
 	listeners            map[string][]func(...any)
 	stopped              bool
-	stopCh               chan struct{} // closed by Stop/Close; wakes waitOrStop
+	stopCh               chan struct{} // closed once by Stop/Close; wakes waitOrStop and pull socket
 	wasBusy              bool
 	registeredGeneration int
+	lastPullGeneration   int
 	processed            int
 	failed               int
 
 	slots       chan struct{}
+	loopWG      sync.WaitGroup
 	inFlight    sync.WaitGroup
 	stopHb      chan struct{}
 	heartbeatWG sync.WaitGroup
 	hbStarted   bool
+	closeOnce   sync.Once
 }
 
 const workerMaxStackLines = 10 // server persists the FIRST stackTraceLimit lines (default 10)
@@ -119,10 +130,13 @@ func NewWorker(queue string, processor Processor, opts WorkerOptions) *Worker {
 	connectionOptions := Options{
 		Host: opts.Host, Port: opts.Port, Token: opts.Token, TLS: opts.TLS, OnEvent: opts.OnEvent,
 	}
+	stopCh := make(chan struct{})
+	pullConn := NewConnection(connectionOptions)
+	pullConn.stopCh = stopCh
 	return &Worker{
 		Queue:                queue,
 		WorkerID:             workerID,
-		Connection:           NewConnection(connectionOptions),
+		Connection:           pullConn,
 		commandConnection:    NewConnection(connectionOptions),
 		heartbeatConnection:  NewConnection(connectionOptions),
 		processor:            processor,
@@ -132,9 +146,12 @@ func NewWorker(queue string, processor Processor, opts WorkerOptions) *Worker {
 		lockTtlMs:            lockTtl,
 		heartbeatIntervalS:   heartbeat,
 		name:                 name,
-		active:               map[string]string{},
+		group:                groupPullToWire(opts.Group),
+		active:               map[uint64]activeDelivery{},
 		listeners:            map[string][]func(...any){},
+		stopCh:               stopCh,
 		registeredGeneration: -1,
+		lastPullGeneration:   -1,
 		slots:                make(chan struct{}, concurrency),
 	}
 }
@@ -155,20 +172,31 @@ func (w *Worker) On(event string, fn func(...any)) *Worker {
 	return w
 }
 
-// Run blocks pulling and processing jobs until Stop() is called.
+// Run blocks pulling and processing jobs until Stop() or Close() is called.
+// If Stop() or Close() was already called before Run(), Run exits immediately.
 func (w *Worker) Run() {
 	w.mu.Lock()
-	w.stopped = false
-	w.stopCh = make(chan struct{})
+	if w.stopped {
+		w.mu.Unlock()
+		w.Close()
+		return
+	}
+	w.loopWG.Add(1)
 	w.mu.Unlock()
-	if err := w.safeRegister(); err != nil {
+
+	if err := w.safeRegister(); err != nil && !w.isStopped() {
 		w.emit("error", err)
 	}
 	w.startHeartbeat()
-	w.emit("ready")
+	if !w.isStopped() {
+		w.emit("ready")
+	}
 	backoffIdx := 0
 	for !w.isStopped() {
 		if err := w.pollOnce(); err != nil {
+			if w.isStopped() {
+				break
+			}
 			w.emit("error", err)
 			w.waitOrStop(workerBackoff[min(backoffIdx, len(workerBackoff)-1)])
 			backoffIdx++
@@ -176,36 +204,54 @@ func (w *Worker) Run() {
 		}
 		backoffIdx = 0
 	}
-	w.inFlight.Wait()
+	w.loopWG.Done()
 	w.Close()
 }
 
-// Stop asks the pull loop to exit after the in-flight jobs settle.
+// Stop asks the pull loop to exit promptly and lets in-flight jobs drain.
 func (w *Worker) Stop() {
 	w.mu.Lock()
 	w.signalStopLocked()
 	w.mu.Unlock()
+	w.Connection.interrupt()
 }
 
-// Close unregisters (when registered), stops heartbeats and drops the socket.
+// Close stops polling, drains in-flight jobs while keeping job heartbeats alive,
+// stops heartbeats, unregisters when connected, closes all sockets, and emits
+// "closed" exactly once.
 func (w *Worker) Close() {
 	w.mu.Lock()
 	w.signalStopLocked()
+	w.mu.Unlock()
+	w.Connection.interrupt()
+
+	w.loopWG.Wait()
+	w.inFlight.Wait()
+
+	w.mu.Lock()
 	if w.hbStarted {
 		close(w.stopHb)
 		w.hbStarted = false
 	}
-	registered := w.registeredGeneration >= 0
-	w.registeredGeneration = -1
 	w.mu.Unlock()
 	w.heartbeatWG.Wait()
-	if registered && w.Connection.IsConnected() {
-		_, _ = w.Connection.Call(map[string]any{"cmd": "UnregisterWorker", "workerId": w.WorkerID})
-	}
-	w.Connection.Close()
-	w.commandConnection.Close()
-	w.heartbeatConnection.Close()
-	w.emit("closed")
+
+	w.closeOnce.Do(func() {
+		w.mu.Lock()
+		registered := w.registeredGeneration >= 0
+		w.registeredGeneration = -1
+		w.mu.Unlock()
+		if registered && w.heartbeatConnection.IsConnected() {
+			_, _ = w.heartbeatConnection.CallTimeout(
+				map[string]any{"cmd": "UnregisterWorker", "workerId": w.WorkerID},
+				5*time.Second,
+			)
+		}
+		w.Connection.Close()
+		w.commandConnection.Close()
+		w.heartbeatConnection.Close()
+		w.emit("closed")
+	})
 }
 
 // ---------------------------------------------------------------- internals
@@ -214,76 +260,4 @@ func (w *Worker) isStopped() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.stopped
-}
-
-func (w *Worker) pollOnce() error {
-	// Registration is per-connection server state: re-register after any
-	// reconnect (generation change). isConnected covers the very first poll,
-	// where both generations are still -1.
-	if !w.Connection.IsConnected() || w.Connection.Generation() != w.registeredGenerationSnapshot() {
-		if err := w.safeRegister(); err != nil {
-			return err
-		}
-	}
-	free := w.freeSlots()
-	if free <= 0 {
-		w.waitOrStop(20 * time.Millisecond)
-		return nil
-	}
-	response, err := w.Connection.CallTimeout(map[string]any{
-		"cmd":     "PULLB",
-		"queue":   w.Queue,
-		"count":   min(free, w.batchSize),
-		"timeout": w.pollTimeoutMs,
-		"owner":   w.WorkerID,
-		"lockTtl": w.lockTtlMs,
-	}, time.Duration(w.pollTimeoutMs)*time.Millisecond+10*time.Second)
-	if err != nil {
-		return err
-	}
-	jobs := asSlice(response["jobs"])
-	tokens := asSlice(response["tokens"])
-	if len(jobs) == 0 {
-		w.mu.Lock()
-		drained := w.wasBusy && len(w.active) == 0
-		if drained {
-			w.wasBusy = false
-		}
-		w.mu.Unlock()
-		if drained {
-			w.emit("drained")
-		}
-		w.waitOrStop(emptyPullDelay(w.pollTimeoutMs))
-		return nil
-	}
-	w.mu.Lock()
-	w.wasBusy = true
-	w.mu.Unlock()
-	for i, rawAny := range jobs {
-		raw := asMap(rawAny)
-		token := ""
-		if i < len(tokens) {
-			token = asString(tokens[i])
-		}
-		jobID := toIDString(raw["id"])
-		w.mu.Lock()
-		w.active[jobID] = token
-		w.mu.Unlock()
-		w.slots <- struct{}{} // bounded pool: blocks when concurrency is saturated
-		w.inFlight.Add(1)
-		go w.runJob(raw, token)
-	}
-	return nil
-}
-
-func (w *Worker) freeSlots() int {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.concurrency - len(w.active)
-}
-
-func (w *Worker) registeredGenerationSnapshot() int {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.registeredGeneration
 }

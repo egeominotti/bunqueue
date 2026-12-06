@@ -214,3 +214,8 @@ def test_flat_planners_accept_semantically_empty_children() -> None:
     empty = {"name": "empty", "queueName": "queue", "children": []}
     assert len(plan_chain([empty], ids()).jobs) == 1
     assert len(plan_bulk_then([empty], {"name": "final", "queueName": "queue"}, ids()).jobs) == 2
+
+
+def test_flow_data_rejects_non_string_keys() -> None:
+    with pytest.raises(ValueError, match="flow job data key must be a string: 1"):
+        plan_flows([{"name": "root", "queueName": "queue", "data": {1: "bad"}}], id_factory=ids())

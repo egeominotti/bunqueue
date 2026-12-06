@@ -31,6 +31,30 @@ export function compact<T extends Record<string, unknown>>(obj: T): T {
   return out as T;
 }
 
+/** Recursively drop undefined-valued plain-object properties without mutating inputs. */
+export function compactDeep<T extends Record<string, unknown>>(
+  obj: T,
+  seen: WeakSet<object> = new WeakSet()
+): T {
+  if (seen.has(obj)) return obj;
+  seen.add(obj);
+  const out = Object.create(null) as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    const value = obj[key];
+    if (value === undefined) continue;
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+      const proto = Object.getPrototypeOf(value);
+      if (proto === Object.prototype || proto === null) {
+        out[key] = compactDeep(value as Record<string, unknown>, seen);
+        continue;
+      }
+    }
+    out[key] = value;
+  }
+  seen.delete(obj);
+  return out as T;
+}
+
 /** Frame a msgpack payload with the 4-byte big-endian length prefix. */
 export function frame(payload: Uint8Array): Buffer {
   if (payload.length === 0) {

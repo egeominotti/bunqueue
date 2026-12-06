@@ -116,7 +116,9 @@ class QueueQueryOps:
         if not response.get("completed"):
             try:
                 state = self.get_state(job_id)
-            except CommandError:
+            except CommandError as exc:
+                if "not found" not in str(exc).lower():
+                    raise
                 state = None
             if state == "failed":
                 raise CommandError(f"job {job_id} failed before completion")
@@ -151,9 +153,17 @@ class QueueQueryOps:
         self.connection.call({"cmd": "RemoveUnprocessedChildren", "id": job_id})
 
     def get_deduplication_job_id(self, deduplication_id: str) -> Optional[str]:
-        """Id of the job currently holding this deduplication key (customId)."""
-        job = self.get_job_by_custom_id(deduplication_id)
-        return job.id if job else None
+        """Id of the job currently holding this deduplication key."""
+        response = self.connection.call(
+            {
+                "cmd": "GetDeduplicationJobId",
+                "queue": self.name,
+                "deduplicationId": deduplication_id,
+            }
+        )
+        data = response.get("data")
+        job_id = data.get("jobId") if isinstance(data, dict) else response.get("jobId")
+        return str(job_id) if job_id is not None else None
 
     # ---------------------------------------------------------------- counts
 

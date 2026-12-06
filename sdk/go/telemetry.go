@@ -18,6 +18,9 @@ type TelemetryEvent struct {
 type TelemetryCallback func(TelemetryEvent)
 
 func (c *Connection) queueEventLocked(kind, command string, duration time.Duration, err error) {
+	if c.opts.OnEvent == nil {
+		return
+	}
 	event := TelemetryEvent{
 		Type:       kind,
 		Timestamp:  time.Now(),
@@ -32,6 +35,9 @@ func (c *Connection) queueEventLocked(kind, command string, duration time.Durati
 }
 
 func (c *Connection) takeEventsLocked() []TelemetryEvent {
+	if len(c.pendingEvents) == 0 {
+		return nil
+	}
 	events := c.pendingEvents
 	c.pendingEvents = nil
 	return events

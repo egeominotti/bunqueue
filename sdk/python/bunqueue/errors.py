@@ -1,6 +1,9 @@
 """Exception hierarchy for the bunqueue Python SDK."""
 
 
+from typing import Optional
+
+
 class BunqueueError(Exception):
     """Base class for all bunqueue SDK errors."""
 
@@ -36,3 +39,16 @@ class UnrecoverableError(BunqueueError):
     Skips all remaining retry attempts and sends the job straight to the
     DLQ (mirrors ``UnrecoverableError`` in the TypeScript client).
     """
+
+
+class DelayedError(BunqueueError):
+    """Raise inside a Worker processor to move the job back to delayed state.
+
+    Does not count as a failed attempt; the job is moved to delayed using an
+    explicit ``delay_ms`` (if given) or the job's configured backoff delay
+    (default 1000 ms), mirroring ``DelayedError`` in the TypeScript client.
+    """
+
+    def __init__(self, message: str = "Job delayed", delay_ms: Optional[int] = None) -> None:
+        super().__init__(message)
+        self.delay_ms = delay_ms

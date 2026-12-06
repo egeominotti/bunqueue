@@ -1,7 +1,8 @@
 /** Exception hierarchy for the bunqueue cross-runtime SDK. */
 
 /** Shared cross-entry / cross-realm brand for UnrecoverableError detection. */
-export const UNRECOVERABLE_ERROR_BRAND = Symbol.for('bunqueue.UnrecoverableError');
+export const UNRECOVERABLE_ERROR_BRAND = Symbol.for('bunqueue.unrecoverable');
+const LEGACY_UNRECOVERABLE_ERROR_BRAND = Symbol.for('bunqueue.UnrecoverableError');
 
 export class BunqueueError extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -42,6 +43,8 @@ export function isUnrecoverableError(error: unknown): error is Error {
   if (typeof error !== 'object' || error === null) return false;
   const branded = (error as Record<symbol, unknown>)[UNRECOVERABLE_ERROR_BRAND];
   if (branded !== undefined) return branded === true;
+  const legacyBranded = (error as Record<symbol, unknown>)[LEGACY_UNRECOVERABLE_ERROR_BRAND];
+  if (legacyBranded !== undefined) return legacyBranded === true;
   const isErrorLike =
     error instanceof Error || Object.prototype.toString.call(error) === '[object Error]';
   return isErrorLike && (error as { name?: unknown }).name === 'UnrecoverableError';

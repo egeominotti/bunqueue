@@ -1,6 +1,10 @@
 /** Option normalization and error-mapping helpers for {@link BrokerAdmin}. */
 
-import type { BrokerAdminConnectionConfig, BrokerAdminOptions } from './admin-types.js';
+import type {
+  BrokerAdminConnectionConfig,
+  BrokerAdminOptions,
+  WorkersListResult,
+} from './admin-types.js';
 import type { ConnectionLike, ConnectionOptions } from './connection-types.js';
 import { CommandError } from './errors.js';
 
@@ -48,3 +52,26 @@ export const mapNotFound = async <T>(p: Promise<T>, fallback: T): Promise<T> => 
     throw err;
   }
 };
+
+export function emptyWorkers(): WorkersListResult {
+  return {
+    workers: [],
+    stats: {
+      total: 0,
+      active: 0,
+      totalProcessed: 0,
+      totalFailed: 0,
+      activeJobs: 0,
+      concurrencySlots: 0,
+    },
+  };
+}
+
+export function formatLogEntry(entry: unknown): string {
+  if (typeof entry === 'string') return entry;
+  if (typeof entry === 'object' && entry !== null && 'message' in entry) {
+    const item = entry as { level?: unknown; message: unknown };
+    return `[${String(item.level ?? 'info')}] ${String(item.message)}`;
+  }
+  return String(entry);
+}

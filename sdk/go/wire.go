@@ -44,21 +44,49 @@ func nowMs() float64 {
 
 // toIDString renders a server-sent id (string or numeric) as a string.
 func toIDString(value any) string {
+	if value == nil {
+		return ""
+	}
 	switch v := value.(type) {
 	case string:
 		return v
+	case int:
+		return strconv.Itoa(v)
+	case int8:
+		return strconv.FormatInt(int64(v), 10)
+	case int16:
+		return strconv.FormatInt(int64(v), 10)
+	case int32:
+		return strconv.FormatInt(int64(v), 10)
 	case int64:
 		return strconv.FormatInt(v, 10)
+	case uint:
+		return strconv.FormatUint(uint64(v), 10)
+	case uint8:
+		return strconv.FormatUint(uint64(v), 10)
+	case uint16:
+		return strconv.FormatUint(uint64(v), 10)
+	case uint32:
+		return strconv.FormatUint(uint64(v), 10)
 	case uint64:
 		return strconv.FormatUint(v, 10)
+	case float32:
+		return floatIDString(float64(v))
 	case float64:
-		if v == math.Trunc(v) {
-			return strconv.FormatInt(int64(v), 10)
-		}
-		return strconv.FormatFloat(v, 'f', -1, 64)
+		return floatIDString(v)
 	default:
 		return fmt.Sprint(v)
 	}
+}
+
+func floatIDString(v float64) string {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return ""
+	}
+	if v == math.Trunc(v) && v >= -9223372036854775808.0 && v < 9223372036854775808.0 {
+		return strconv.FormatInt(int64(v), 10)
+	}
+	return strconv.FormatFloat(v, 'f', -1, 64)
 }
 
 // ---- small decode helpers: msgpack ints arrive as int64/uint64, floats as float64.
@@ -105,10 +133,25 @@ func asBool(value any) bool {
 }
 
 func asMap(value any) map[string]any {
-	if m, ok := value.(map[string]any); ok {
+	switch m := value.(type) {
+	case map[string]any:
 		return m
+	case JobOptions:
+		return map[string]any(m)
+	default:
+		return map[string]any{}
 	}
-	return map[string]any{}
+}
+
+func asOptionsMap(value any, optionName string) (map[string]any, error) {
+	switch m := value.(type) {
+	case map[string]any:
+		return m, nil
+	case JobOptions:
+		return map[string]any(m), nil
+	default:
+		return nil, fmt.Errorf("%s option must be a map", optionName)
+	}
 }
 
 func asSlice(value any) []any {

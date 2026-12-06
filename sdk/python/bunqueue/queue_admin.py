@@ -116,7 +116,8 @@ class QueueAdminOps:
                 # to the wire CronJobOptions, else the server silently drops
                 # them and cron-spawned jobs fall back to JOB_DEFAULTS.
                 "jobOptions": build_cron_job_options(opts),
-            }
+            },
+            keep=("data",),
         )
         self.connection.call(command)
 

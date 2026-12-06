@@ -8,32 +8,42 @@ commands are summarized in [CLAUDE.md](CLAUDE.md).
 
 - Each TCP frame is a four-byte big-endian length plus one MessagePack map. The
   payload alone is capped at 64 MiB.
-- `Connection` serializes calls with its mutex. Every call receives a fresh
-  `reqId`, and one absolute read/write deadline covers the complete round trip,
-  including skipped responses with unrelated IDs.
-- `Auth` is the first frame after every connect. Failed auth cannot advance the
-  connection generation or leave a reusable socket.
-- Timeout, truncation, invalid MessagePack, and oversized frames close the
-  socket. A later call reconnects and authenticates instead of continuing on a
-  framing-ambiguous stream.
-- TLS verification is on by default. Telemetry is payload-free, runs outside the
-  connection mutex, and recovers callback panics.
+- `Connection` serializes calls with its mutex, rejects `nil` commands, and
+  copies caller command maps before attaching `reqId`. Every call receives a
+  fresh `reqId`, and one absolute read/write deadline covers the complete round
+  trip, skipping server-pushed `{ type: "event" }` frames and unrelated IDs.
+- `Auth` is the first frame after every connect. Failed auth (including
+  pre-write errors) always closes the socket and cannot advance the connection
+  generation, flip `hasConnected`, or emit `"connected"`/`"reconnect"`.
+- Read/write timeout, truncation, invalid or `nil` (`0xc0`) MessagePack frames,
+  and oversized frames close the socket (write timeouts classify as
+  `*CommandTimeoutError` with `"timeout"` telemetry). A later call reconnects
+  and authenticates instead of continuing on a framing-ambiguous stream.
+- MessagePack ext-0 payloads validate non-negative lengths and drain via
+  `io.CopyN(io.Discard, ...)` so wire lengths never trigger large allocations.
+- TLS verification is on by default. Telemetry is payload-free, skips
+  allocations when `OnEvent == nil`, runs outside the connection mutex, and
+  recovers callback panics.
 
 ## Go values and wire options
 
 - `encodeFrame` applies reflection-recursive `jsSafe` and MessagePack compact
-  integers. Typed maps, slices, pointers, structs, and interfaces all receive
-  the same int64/uint64 conversion, non-string-key rejection, and cycle guard.
+  integers. Typed maps, slices (excluding empty slices from cycle checks),
+  pointers, structs, and interfaces all receive the same int64/uint64
+  conversion, non-string-key rejection, and cycle guard.
 - `time.Time` becomes JavaScript-safe Unix milliseconds. Incoming msgpackr
   extension type 0 is normalized recursively to `nil`.
-- `PUSH` and `PUSHB` encode job names in top-level `name` and preserve `data`
-  unchanged, including a user-owned `data.name`, scalar, slice, or nil.
-  `Job.Data()` therefore returns `any`; legacy envelopes alone lose their
-  string `name` marker during decoding.
+- `PUSH`, `PUSHB`, `Cron`, and `Update` preserve explicit `nil` `data`; `ACK`
+  preserves explicit `nil` `result`. `PUSH` and `PUSHB` encode job names in
+  top-level `name` and preserve `data` unchanged, including a user-owned
+  `data.name`, scalar, slice, or nil. `Job.Data()` therefore returns `any`;
+  legacy envelopes alone lose their string `name` marker during decoding.
 - Scheduler identity uses `name`, spawned jobs use `jobName`, and scheduler
-  `data` remains user-owned.
-- `optionsToWire` rejects unknown keys and performs exact mappings such as
-  `attempts` to `maxAttempts`, custom IDs, deduplication, and debounce.
+  `data` remains user-owned. `UpsertJobScheduler` rejects negative `EveryMs` and
+  unrecognized or mis-typed `template.Opts` entries loudly.
+- `optionsToWire` accepts both `map[string]any` and `JobOptions` for nested
+  `deduplication`, `debounce`, and `group`, forwards `groupMaxSize` and
+  normalized `groupId`, and rejects unknown keys or invalid option types.
   Meaningful zero and false values cannot be compacted away.
 
 ## Queue identity and idempotency
@@ -51,14 +61,24 @@ commands are summarized in [CLAUDE.md](CLAUDE.md).
 ## Worker concurrency and leases
 
 - Pull, command/ACK, and heartbeat traffic use independent connections. A long
-  poll cannot block completion or renewal.
+  poll cannot block completion or renewal. `RegisterWorker`, `Heartbeat`, and
+  `UnregisterWorker` share `heartbeatConnection` so PostgreSQL `clientId`
+  fencing always matches; `JobHeartbeatB` runs independently even if `Heartbeat`
+  fails.
 - The bounded goroutine pool never exceeds configured concurrency. Shared held
-  leases and lifecycle state remain synchronized, including during `Close`.
-- A worker registers before pulling and after each connection-generation
-  change. Registration is marked complete only after broker success.
-- Every active job is paired with its delivery token. ACK/FAIL and batched
-  heartbeat calls use the same ID/token pair exactly once; completed jobs leave
-  the held set before future renewal.
+  leases and lifecycle state remain synchronized, including during concurrent
+  `Stop`/`Close`. `Stop()` before `Run()` exits immediately, `Stop()`/`Close()`
+  interrupt in-flight `PULLB` promptly, `Close()` drains in-flight jobs while
+  keeping job heartbeats alive, and `"closed"` is emitted once.
+- A worker registers on `heartbeatConnection` before pulling and after
+  connection-generation changes. Registration is marked complete only after
+  broker success.
+- Every active delivery is tracked by a unique delivery ID paired with
+  `(jobID, token)` and releases its semaphore slot before removing the active
+  entry, so re-delivered job IDs cannot delete newer lease tokens or corrupt
+  `freeSlots()`. Worker `ACK`/`FAIL` retry transient connection/timeout/broker
+  rejections up to 5 times with capped exponential backoff while failing fast on
+  permanent errors.
 - Positive finite heartbeat intervals create one ticker, with a period clamped
   to [1 ms, max `time.Duration`] so it can never panic. Zero, negative, NaN,
   infinity, or `DisableHeartbeat` create none.
@@ -68,11 +88,11 @@ commands are summarized in [CLAUDE.md](CLAUDE.md).
   Lock TTL and connection timeouts at or below zero fall back to their
   defaults, never to a past deadline.
 - Every wait in the pull loop is interruptible: the empty-pull pause, the
-  error backoff and the busy-slot wait select on the per-`Run` stop channel,
-  which `Stop` and `Close` close once. `Stop` never waits out a pending pause.
-- Processor panics become failures with the real stack and do not kill the
-  worker. “completed” is emitted only after successful ACK; unrecoverable
-  errors skip retries.
+  error backoff, the busy-slot wait, and the in-flight `PULLB` socket stop
+  promptly when `Stop` or `Close` runs.
+- Processor panics (including wrapped `*UnrecoverableError` via `errors.As`)
+  become failures with the real stack and do not kill the worker. “completed” is
+  emitted only after successful ACK; unrecoverable errors skip retries.
 - Successful transport does not imply that a terminal transition applied.
   `{applied:false, reason:"already-finalized"}` is an authoritative no-op:
   release the held lease without incrementing counters or emitting
@@ -110,7 +130,12 @@ commands are summarized in [CLAUDE.md](CLAUDE.md).
 - Unwrap each response according to its handler: logs/workers/webhooks and
   child values live under `data`, while pause and progress values are top-level.
 - Only APIs declared nullable convert a broker not-found error to `nil`.
-  Authentication, transport, and response-shape errors remain visible.
+  Authentication, transport, and response-shape errors (missing `job`, missing
+  `id`, mismatched `AddBulk` `ids`, non-not-found `WaitForJob` `GetState`
+  errors, malformed `MoveJobToFailed` outcome) remain visible.
+- `Queue.Remove` probes `GetState` on legacy `"not found"` refusals and treats
+  only `"unknown"` as absent; `Queue.AddWebhook` scopes registrations to
+  `q.Name`; `Job` control methods forward the bound lease token automatically.
 - Buffered SQLite queries require observable-state polling in tests. Fixed
   sleeps are not a substitute for the expected state.
 - Scheduler limit removal, explicit pointer booleans, webhook field names,

@@ -14,6 +14,7 @@
  * retries at once.
  */
 
+import { isUnrecoverableError } from '../errors.js';
 import { legacyDelay } from '../legacy-coercion.js';
 import { type SafeTimer, safeTimeout } from '../timing.js';
 import type { RetryConfig, RetryStrategy } from './types.js';
@@ -155,6 +156,7 @@ export function executeWithRetry<R>(
     return execution.catch((err: unknown) => {
       const error = err instanceof Error ? err : new Error(String(err));
       if (signal?.aborted) throw cancellationError();
+      if (isUnrecoverableError(err)) throw err;
       if (n >= maxAttempts) throw error;
       if (config.retryIf && !config.retryIf(error, n)) throw error;
 

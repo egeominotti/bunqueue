@@ -7,6 +7,78 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `DelayedError` (`bunqueue.DelayedError`): raise inside a Worker processor to
+  re-delay a job via `MoveToDelayed` without counting a failed attempt or
+  tripping the Simple Mode circuit breaker.
+- `Queue.move_job_to_waiting_children()` and `Job.move_to_waiting_children()`
+  forwarding `MoveToWaitingChildren` with optional/bound lock tokens.
+- `group_max_size` (`groupMaxSize`) and safe-integer `group_id` normalization in
+  `job_options()`.
+
+### Fixed
+
+- Decode MessagePack `ext 0` (`msgpackr` JS `undefined`) as `None` via
+  `ext_hook` instead of surfacing raw `msgpack.ExtType` objects.
+- Preserve explicit `"data": None` on `PUSH`, `Update`, and `Cron` frames and
+  explicit `"result": None` on `ACK` and `move_job_to_completed()` (omitting
+  `"result"` only when the argument is omitted).
+- `Queue.get_deduplication_job_id()` now sends `GetDeduplicationJobId` and
+  unwraps `data.jobId` instead of calling `GetJobByCustomId`.
+- Transport auth barrier & teardown races: `connect()` no longer publishes
+  `_sock` or advances `generation` before `Auth` succeeds, tears down and joins
+  the reader thread on any exception during `Auth` (including
+  `SerializationError`, preventing leaked FDs/threads), `_send()` captures
+  `(sock, gen)` and registers its pending future atomically under
+  `_conn_lock`/`_pending_lock`, writes are bounded via `SO_SNDTIMEO` without
+  disturbing the reader thread's `recv()`, `_teardown()` is scoped by
+  `(expected_sock, expected_gen)`, `_note_timeout()` is lock-protected, and raw
+  sockets are closed on `setsockopt`/SSL-context setup errors.
+- Reject integers with `abs(value) > 2**53` in `_js_safe()` with
+  `SerializationError` instead of silently losing float64 precision.
+- Worker graceful shutdown keeps heartbeats active until in-flight jobs and
+  `AckBatcher` finish draining, joins `_heartbeat_thread` before closing the
+  connection, and waits for in-flight `AckBatcher` flushes before closing.
+- Key active Worker deliveries by unique delivery sequence ID so re-delivered
+  jobs do not overwrite concurrency slots or delete a newer delivery's lease
+  heartbeat on finish; guarantee slot release in `finally` even if
+  `_ack_batcher.add()` raises.
+- Retry transient `ACK`, `ACKB`, `FAIL`, and `MoveToDelayed` failures with
+  bounded exponential backoff (up to 5 retries, case-insensitive substring
+  matching for transient broker refusals) while failing fast on permanent
+  broker rejections; clamp `AckBatcher.max_size` to `[1, 10000]`.
+- Blocking `Worker.run()` (`autorun=False`) now reports `is_running() == True`
+  while active and makes `close(timeout=...)` wait on `_done` until drain
+  finishes.
+- `Queue.add()` validates the returned `id` and populates `custom_id` when
+  `job_id` is passed; `Queue.add_bulk()` validates response `ids` cardinality;
+  `job_options()` preserves explicit empty `tags=[]`, `depends_on=[]`, and
+  `children_ids=[]`; `Queue.retry_jobs(state="completed", count=..., timestamp=...)`
+  forwards `count` and `timestamp`; `Queue.remove()` / `Job.remove()` perform
+  idempotent `Cancel` not-found handling per protocol §6.4; `wait_for_job()`
+  propagates non-not-found `CommandError`s from `get_state()`.
+- `flow_data()` checks `isinstance(key, str)` before `.startswith("__")` so
+  non-string dict keys raise `ValueError` instead of `AttributeError`;
+  `build_cron_job_options()` rejects unknown `template["opts"]` keys
+  (`ValueError`) and non-`bool` values for `remove_on_complete` /
+  `remove_on_fail` (`TypeError`).
+- Simple Mode: initialize all subsystems (`_rate_gate`, `_cb`, `_trigger_mgr`,
+  `_ager`, DLQ config) before starting the Worker and clean up on init failure;
+  graceful `Bunqueue.close(force=False)` drains active/retrying jobs before
+  aborting `CancelSignal` / `RateGate` (while `force=True` aborts immediately),
+  always closes `queue` in `finally`, and closes/flushes `BatchAccumulator`
+  without arming late timers; never retry `UnrecoverableError`, `DelayedError`,
+  `KeyboardInterrupt`, or `SystemExit` in `execute_with_retry()` and interrupt
+  retry sleep on `CancelSignal`; fix lock/timer races in `WorkerCircuitBreaker`,
+  `PriorityAger`, and `CancellationManager`; forward all cron repeat kwargs in
+  `Bunqueue.cron()`/`every()`; log and emit `"error"` on `TriggerManager` add
+  failures.
+- Conformance driver (`sdk/conformance/drivers/python.py`): close/clear cached
+  queues on re-`connect`, start workers with `autorun=False` until listeners are
+  attached, convert camelCase options cleanly, and reply `ok: true` before
+  exiting on `close`.
+
 ### Changed
 
 - **Breaking:** the minimum supported Python is now 3.10 (`requires-python =

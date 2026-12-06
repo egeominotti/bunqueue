@@ -26,6 +26,7 @@ from .errors import (
     CommandError,
     CommandTimeoutError,
     ConnectionClosedError,
+    DelayedError,
     SerializationError,
     UnrecoverableError,
 )
@@ -55,6 +56,7 @@ __all__ = [
     "CommandTimeoutError",
     "Connection",
     "ConnectionClosedError",
+    "DelayedError",
     "EventEmitter",
     "FlowNode",
     "FlowProducer",

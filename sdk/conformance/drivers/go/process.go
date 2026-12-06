@@ -45,10 +45,12 @@ func toOpts(raw map[string]any) bunqueue.JobOptions {
 }
 
 func processUntil(req map[string]any) error {
-	queue := queueFor(str(req["queue"]))
+	queueName := str(req["queue"])
+	queue := queueFor(queueName)
 	behavior := str(req["behavior"])
 	until, _ := req["until"].(map[string]any)
 	timeout := time.Duration(num(req["timeoutMs"], 20000)) * time.Millisecond
+	resultVal, hasResult := req["result"]
 
 	var mu sync.Mutex
 	failedOnce := map[string]bool{}
@@ -67,8 +69,8 @@ func processUntil(req map[string]any) error {
 				return nil, fmt.Errorf("conformance transient")
 			}
 		}
-		if result, ok := req["result"]; ok {
-			return result, nil
+		if hasResult {
+			return resultVal, nil
 		}
 		return "ok", nil
 	}
@@ -82,7 +84,7 @@ func processUntil(req map[string]any) error {
 	if batch, ok := req["batchSize"]; ok {
 		workerOpts.BatchSize = int(num(batch, 10)) // verbatim: the SDK must clamp
 	}
-	worker := bunqueue.NewWorker(str(req["queue"]), processor, workerOpts)
+	worker := bunqueue.NewWorker(queueName, processor, workerOpts)
 	worker.On("error", func(...any) {})
 	worker.On("failed", func(...any) {})
 	done := make(chan struct{})
@@ -95,6 +97,7 @@ func processUntil(req map[string]any) error {
 		select {
 		case <-done:
 		case <-time.After(15 * time.Second):
+			worker.Close()
 		}
 	}()
 

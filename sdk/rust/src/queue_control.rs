@@ -1,6 +1,6 @@
 use rmpv::Value;
 
-use crate::wire::{command, get, map};
+use crate::wire::{command, get, map, map_with_nil};
 use crate::{Queue, Result};
 
 impl Queue {
@@ -77,7 +77,10 @@ impl Queue {
     }
 
     pub fn update_job_data(&self, id: &str, data: Value) -> Result<()> {
-        self.unit("Update", map([("id", Value::from(id)), ("data", data)]))
+        self.unit(
+            "Update",
+            map_with_nil([("id", Value::from(id)), ("data", data)]),
+        )
     }
 
     pub(crate) fn unit(&self, name: &str, fields: crate::wire::Map) -> Result<()> {

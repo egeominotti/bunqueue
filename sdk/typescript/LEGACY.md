@@ -45,7 +45,7 @@ The bunqueue server runs on Bun, distributed as a binary or a Docker image. This
 | Cloudflare Workers | Supported, 20/20 e2e tests inside workerd, including canonical entry, Simple Mode, and the full API surface | Requires the `nodejs_compat` compatibility flag. The runtime is request scoped, so long lived worker loops are not available: consume in batches from Cron Triggers or Durable Object alarms, a pattern covered by the test suite. TLS connections require a publicly trusted certificate |
 | Browser | Not supported | Raw TCP sockets are unavailable. Use the server HTTP API instead |
 
-Portability is guaranteed by design: the client relies exclusively on `node:*` builtins (`net`, `tls`, `events`, `crypto`, `os`), uses no `Bun.*` globals and no runtime specific imports, and carries a single runtime dependency, `msgpackr`.
+Portability is guaranteed by design: the client relies exclusively on `node:*` builtins (`net`, `tls`, `events`, `crypto`, `os`, `fs`), uses no `Bun.*` globals and no runtime specific imports, and carries a single runtime dependency, `msgpackr`.
 
 ## Installation
 
@@ -398,7 +398,7 @@ input position, including batches that contain the same job ID more than once.
 Worker-owned `job.discard()` sends the same delivery token as ACK/FAIL, so an
 older processor cannot discard a newer active generation.
 
-Always attach a `worker.on('error', …)` listener: per Node `EventEmitter` semantics an unhandled `error` event throws. The worker frees each job's concurrency slot before emitting, so even a throwing listener cannot degrade throughput — but the error itself is yours to observe.
+Always attach a `worker.on('error', …)` listener so transport and settlement errors are observable. When no `'error'` listener is attached, the worker suppresses uncaught `EventEmitter` throws instead of crashing the process; it also frees each job's concurrency slot before emitting, so a throwing listener cannot degrade throughput.
 
 Half-open links are detected via TCP keepalive and a consecutive-timeout teardown, so a silently dropped connection (cloud LB/NAT idle drop) recovers in seconds rather than minutes.
 
@@ -433,7 +433,7 @@ The other options:
 | Queue `poolSize` | a truthy value above 1 builds a pool of the floored size; anything else is one connection | `Infinity`, above 65535 |
 | Worker `concurrency` | whole number >= 1 | below 1 (`concurrency must be >= 1`, as in 0.2.2), `NaN`, a fraction, `Infinity` |
 | Worker `lockTtlMs` | finite, >= 1 ms | `NaN`, below 1, `Infinity` |
-| `ackBatch.maxSize` | any value; 0 or below sends every ACK at once | never |
+| `ackBatch.maxSize` | any number; 0 or below sends every ACK at once | `NaN`, non-numeric strings |
 | `ackBatch.maxDelayMs` | finite; `NaN` or negative flushes at once | `Infinity` |
 
 A Queue given its own `connection` reads no connection option, as in 0.2.2, so none is checked.
@@ -490,10 +490,10 @@ and custom object types are rejected as non-portable.
 | Queue | `add`, `addBulk`, full `JobOptions`: priority, delay, attempts, backoff, ttl, timeout, jobId, deduplication, dependsOn, tags, groupId, groupMaxSize, lifo, removeOnComplete, removeOnFail, durable, repeat, debounce |
 | Query | `getJob`, `getJobByCustomId`, `getDeduplicationJobId`, `getJobs` with per state helpers, state, result, progress, `waitForJob` (throws on timeout, BullMQ contract), counts, counts per priority, children values, job logs |
 | Control | pause, resume, drain, obliterate, clean, remove, `discard(id, token?)`, promote, `retryJob`, `retryJobs`, move to wait or delayed, `moveToWaitingChildren`, change priority or delay, update data, `extendLock` (requires non-empty lock token), `extendJobLocks`, `Job.heartbeat`, `removeDeduplicationKey`, `removeJobDeduplicationKey` |
-| Job groups | `QueueGroupsApi` covering all 13 broker Job Group commands (list/pause/resume/remove/status/drain/limits/fairness/FIFO group operations) |
+| Job groups | `QueueGroupsApi` covering all 14 broker Job Group commands (`pauseGroup`, `resumeGroup`, `isGroupPaused`, `setGroupConcurrency`, `removeGroupConcurrency`, `getGroupConcurrency`, `setGroupRateLimit`, `removeGroupRateLimit`, `getGroupRateLimit`, `getGroupRateLimitTtl`, `rateLimitGroup`, `getGroupActiveCount`, `getGroupJobsCount`, `getGroupsJobsCount`) |
 | Dead letter queue | `getDlq`, `getDlqStats`, `retryDlq`, `removeDlqJob`, `purgeDlq`, DLQ configuration |
-| Administration | `BrokerAdmin` (29 broker-wide ops), rate limiting with custom windows (`setGlobalRateLimit(max, duration)`), global concurrency, `getQueueLimits`, `trimEvents`, `compactMemory`, `getStorageStatus`, `getPrometheusMetrics`, `getDashboardOverview`/`Queues`/`Queue`, stall configuration, webhooks, stats, metrics, `listQueues`, `getWorkers` |
-| Worker events | `ready`, `active`, `completed`, `failed`, `progress`, `drained`, `error`, `closed`, with per-delivery lock heartbeats so that jobs longer than the lock TTL survive |
+| Administration | `BrokerAdmin` (28 broker-wide RPC ops + `waitUntilReady()`), rate limiting with custom windows and auto-expiry (`setGlobalRateLimit(max, duration?, ttl?)`), global concurrency, `getQueueLimits`, `trimEvents`, `compactMemory`, `getStorageStatus`, `getPrometheusMetrics`, `getDashboardOverview`/`Queues`/`Queue`, stall configuration, webhooks, stats, metrics, `listQueues`, `getWorkers` |
+| Worker events | `ready`, `active`, `completed`, `failed`, `progress`, `drained`, `cancelled`, `error`, `closed`, with per-delivery lock heartbeats kept alive during graceful close, `group` pull options (`concurrency`, `limit`), and bounded transient retries on `ACK`/`ACKB`/`FAIL`/`MoveToWait` |
 | Simple Mode | `Bunqueue`: routes, middleware, in process retry (fixed, exponential, jitter, fibonacci, custom), circuit breaker, batch accumulation, triggers, TTL, priority aging, cancellation via `getSignal`, dedup and debounce defaults, cron shorthands |
 
 The following features require the in process Bun runtime and are intentionally out of scope for this client: embedded mode, sandboxed workers, and `QueueEvents`. Use webhooks or the HTTP SSE and WebSocket endpoints for event streaming.

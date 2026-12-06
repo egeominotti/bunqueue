@@ -2,10 +2,15 @@ package bunqueue
 
 import (
 	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"reflect"
 	"time"
 
@@ -18,10 +23,66 @@ type jsUndefined struct{}
 
 func init() {
 	msgpack.RegisterExtDecoder(0, jsUndefined{}, func(d *msgpack.Decoder, _ reflect.Value, extLen int) error {
-		skip := make([]byte, extLen)
-		_, err := io.ReadFull(d.Buffered(), skip)
+		if extLen < 0 {
+			return fmt.Errorf("invalid ext length: %d", extLen)
+		}
+		_, err := io.CopyN(io.Discard, d.Buffered(), int64(extLen))
 		return err
 	})
+}
+
+func (c *Connection) isStopped() bool {
+	if c.stopCh == nil {
+		return false
+	}
+	select {
+	case <-c.stopCh:
+		return true
+	default:
+		return false
+	}
+}
+
+// interrupt unblocks any in-flight dial or read/write on this connection
+// without waiting for c.mu. Used by Worker.Stop/Close to cut long-poll waits.
+func (c *Connection) interrupt() {
+	c.ioMu.Lock()
+	cancel := c.cancelDial
+	conn := c.activeConn
+	c.ioMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if conn != nil {
+		_ = conn.SetReadDeadline(time.Now())
+		_ = conn.Close()
+	}
+}
+
+func (c *Connection) dialTLS(ctx context.Context, address string) (net.Conn, error) {
+	config := &tls.Config{
+		ServerName:         c.opts.TLS.ServerName,
+		InsecureSkipVerify: c.opts.TLS.InsecureSkipVerify,
+	}
+	if config.ServerName == "" {
+		config.ServerName = c.opts.Host
+	}
+	if c.opts.TLS.CAFile != "" {
+		pem, err := os.ReadFile(c.opts.TLS.CAFile)
+		if err != nil {
+			return nil, err
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("no certificates parsed from %s", c.opts.TLS.CAFile)
+		}
+		config.RootCAs = pool
+	}
+	dialer := &tls.Dialer{
+		NetDialer: &net.Dialer{Timeout: c.opts.ConnectTimeout},
+		Config:    config,
+	}
+	return dialer.DialContext(ctx, "tcp", address)
 }
 
 // encodeFrame uses compact ints in addition to the recursive jsSafe guard.
@@ -40,7 +101,7 @@ func encodeFrame(value any) ([]byte, error) {
 }
 
 func (c *Connection) roundTripLocked(command map[string]any, timeout time.Duration) (map[string]any, error) {
-	frame, err := encodeFrame(compact(command))
+	frame, err := encodeFrame(command)
 	if err != nil {
 		return nil, err
 	}
@@ -53,6 +114,12 @@ func (c *Connection) roundTripLocked(command map[string]any, timeout time.Durati
 	_ = c.conn.SetWriteDeadline(deadline)
 	if _, err := c.conn.Write(append(header, frame...)); err != nil {
 		c.closeLocked()
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			timeoutErr := &CommandTimeoutError{Message: "command timed out (socket torn down, will reconnect)"}
+			c.queueEventLocked("timeout", "", 0, timeoutErr)
+			return nil, timeoutErr
+		}
 		return nil, &ConnectionError{Message: "socket write failed: " + err.Error()}
 	}
 	expected := asString(command["reqId"])
@@ -60,6 +127,9 @@ func (c *Connection) roundTripLocked(command map[string]any, timeout time.Durati
 		response, err := c.readFrameLocked(deadline)
 		if err != nil {
 			return nil, err
+		}
+		if asString(response["type"]) == "event" {
+			continue
 		}
 		reqID, present := response["reqId"]
 		if !present || asString(reqID) == expected {
@@ -87,6 +157,10 @@ func (c *Connection) readFrameLocked(deadline time.Time) (map[string]any, error)
 		c.closeLocked()
 		return nil, &ConnectionError{Message: "malformed response frame: " + err.Error()}
 	}
+	if decoded == nil {
+		c.closeLocked()
+		return nil, &ConnectionError{Message: "malformed response frame: nil response map"}
+	}
 	return normalizeIncoming(decoded).(map[string]any), nil
 }
 
@@ -97,7 +171,8 @@ func (c *Connection) readExactlyLocked(length int, deadline time.Time) ([]byte, 
 		n, err := c.conn.Read(buffer[offset:])
 		if err != nil {
 			c.closeLocked()
-			if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+			var netErr net.Error
+			if errors.As(err, &netErr) && netErr.Timeout() {
 				timeoutErr := &CommandTimeoutError{Message: "command timed out (socket torn down, will reconnect)"}
 				c.queueEventLocked("timeout", "", 0, timeoutErr)
 				return nil, timeoutErr

@@ -1,6 +1,9 @@
 package bunqueue
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // Pause stops delivery for this queue (producers can still add).
 func (q *Queue) Pause() error {
@@ -50,20 +53,37 @@ func (q *Queue) Obliterate() error {
 }
 
 // Remove cancels a job by id; false when it no longer exists.
+// On older brokers (<= 2.9.13) that answered "not found" for refused active or
+// failed jobs as well, Remove probes GetState and treats only "unknown" as absent.
 func (q *Queue) Remove(id string) (bool, error) {
 	_, err := q.call(map[string]any{"cmd": "Cancel", "id": id})
 	if err != nil {
 		if isNotFound(err) {
-			return false, nil
+			state, stateErr := q.GetState(id)
+			if stateErr != nil {
+				if isNotFound(stateErr) {
+					return false, nil
+				}
+				return false, stateErr
+			}
+			if state == "unknown" {
+				return false, nil
+			}
+			if state == "" {
+				return false, err
+			}
+			return false, &CommandError{
+				Message: fmt.Sprintf("Job %s cannot be removed (current state: %s)", id, state),
+			}
 		}
 		return false, err
 	}
 	return true, nil
 }
 
-// Discard marks a job so it will not be retried again.
-func (q *Queue) Discard(id string) error {
-	_, err := q.call(map[string]any{"cmd": "Discard", "id": id})
+// Discard marks a job so it will not be retried again. Pass the active lock token when required.
+func (q *Queue) Discard(id string, token ...string) error {
+	_, err := q.call(map[string]any{"cmd": "Discard", "id": id, "token": optionalToken(token)})
 	return err
 }
 
@@ -73,10 +93,34 @@ func (q *Queue) Promote(id string) error {
 	return err
 }
 
-// RetryJob re-queues a failed/completed job (server command: MoveToWait).
-func (q *Queue) RetryJob(id string) error {
-	_, err := q.call(map[string]any{"cmd": "MoveToWait", "id": id})
+// RetryJob re-queues a failed/completed/active job (server command: MoveToWait).
+func (q *Queue) RetryJob(id string, token ...string) error {
+	_, err := q.call(map[string]any{"cmd": "MoveToWait", "id": id, "token": optionalToken(token)})
 	return err
+}
+
+// MoveToWait moves a job to waiting state. Pass the active lock token when required.
+func (q *Queue) MoveToWait(id string, token ...string) error {
+	return q.RetryJob(id, token...)
+}
+
+// MoveToDelayed moves an active job back to delayed state. Pass the lock token when active.
+func (q *Queue) MoveToDelayed(id string, delayMs int, token ...string) error {
+	_, err := q.call(map[string]any{
+		"cmd": "MoveToDelayed", "id": id, "delay": delayMs, "token": optionalToken(token),
+	})
+	return err
+}
+
+// MoveToWaitingChildren moves an active job to waiting-children. Pass the lock token when active.
+func (q *Queue) MoveToWaitingChildren(id string, token ...string) (bool, error) {
+	response, err := q.call(map[string]any{
+		"cmd": "MoveToWaitingChildren", "id": id, "token": optionalToken(token),
+	})
+	if err != nil {
+		return false, err
+	}
+	return asBool(asMap(response["data"])["moved"]), nil
 }
 
 // ChangePriority updates a waiting job's priority.
@@ -85,15 +129,17 @@ func (q *Queue) ChangePriority(id string, priority int) error {
 	return err
 }
 
-// ChangeDelay updates a delayed job's remaining delay.
-func (q *Queue) ChangeDelay(id string, delayMs int) error {
-	_, err := q.call(map[string]any{"cmd": "ChangeDelay", "id": id, "delay": delayMs})
+// ChangeDelay updates a delayed or active job's remaining delay. Pass the lock token when active.
+func (q *Queue) ChangeDelay(id string, delayMs int, token ...string) error {
+	_, err := q.call(map[string]any{
+		"cmd": "ChangeDelay", "id": id, "delay": delayMs, "token": optionalToken(token),
+	})
 	return err
 }
 
-// UpdateJobData replaces a job's user data.
-func (q *Queue) UpdateJobData(id string, data map[string]any) error {
-	_, err := q.call(map[string]any{"cmd": "Update", "id": id, "data": data})
+// UpdateJobData replaces a job's user data, preserving explicit nil payloads.
+func (q *Queue) UpdateJobData(id string, data any) error {
+	_, err := q.Connection.Call(map[string]any{"cmd": "Update", "id": id, "data": data})
 	return err
 }
 
@@ -101,6 +147,9 @@ func (q *Queue) UpdateJobData(id string, data map[string]any) error {
 // wire: the stack and the unrecoverable flag travel too, not just the message
 // (#111 silent-loss class). The job must have been pulled: pass its token.
 func (q *Queue) MoveJobToFailed(id string, failure error, token string) error {
+	if failure == nil {
+		return fmt.Errorf("failure error must not be nil")
+	}
 	message := failure.Error()
 	// A Go error carries no stack; keep the message line (the server persists
 	// the FIRST stackTraceLimit lines, and Go stacks lead with the site).
@@ -110,7 +159,7 @@ func (q *Queue) MoveJobToFailed(id string, failure error, token string) error {
 	if asUnrecoverable(failure, &unrec) {
 		unrecoverable = true
 	}
-	_, err := q.call(map[string]any{
+	response, err := q.call(map[string]any{
 		"cmd":           "FAIL",
 		"id":            id,
 		"error":         message,
@@ -118,7 +167,18 @@ func (q *Queue) MoveJobToFailed(id string, failure error, token string) error {
 		"unrecoverable": unrecoverable,
 		"token":         nonEmpty(token),
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	_, outcomeErr := terminalOutcomeApplied(response)
+	return outcomeErr
+}
+
+func optionalToken(tokens []string) any {
+	if len(tokens) == 0 || tokens[0] == "" {
+		return nil
+	}
+	return tokens[0]
 }
 
 func nonEmpty(s string) any {

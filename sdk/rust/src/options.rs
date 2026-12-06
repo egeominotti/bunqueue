@@ -1,6 +1,7 @@
 use rmpv::Value;
 
 use crate::wire::{Map, map};
+use crate::{Error, Result};
 
 #[derive(Clone, Debug)]
 pub enum Backoff {
@@ -13,7 +14,7 @@ pub enum Backoff {
 }
 
 impl Backoff {
-    fn to_value(&self) -> Value {
+    pub(crate) fn to_value(&self) -> Value {
         match self {
             Self::Milliseconds(delay) => Value::from(*delay),
             Self::Strategy {
@@ -54,6 +55,7 @@ pub struct JobOptions {
     pub children_ids: Vec<String>,
     pub tags: Vec<String>,
     pub group_id: Option<String>,
+    pub group_max_size: Option<u64>,
     pub lifo: Option<bool>,
     pub remove_on_complete: Option<bool>,
     pub remove_on_fail: Option<bool>,
@@ -73,7 +75,23 @@ pub struct JobOptions {
 }
 
 impl JobOptions {
-    pub(crate) fn to_wire(&self, bulk: bool) -> Map {
+    pub(crate) fn validate_dedup(&self) -> Result<()> {
+        if let Some(dedup) = &self.deduplication {
+            if let Some(unique_key) = &self.unique_key {
+                if !dedup.id.is_empty() && unique_key != &dedup.id {
+                    return Err(Error::Command(
+                        "unique_key and deduplication.id must not conflict".into(),
+                    ));
+                }
+            } else if dedup.id.is_empty() {
+                return Err(Error::Command("deduplication.id must not be empty".into()));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn dedup_wire(&self) -> Result<(Option<String>, Option<Value>)> {
+        self.validate_dedup()?;
         let dedup = self.deduplication.as_ref();
         let unique_key = self
             .unique_key
@@ -92,8 +110,13 @@ impl JobOptions {
                 ),
             ]))
         });
+        Ok((unique_key, dedup_value))
+    }
+
+    pub(crate) fn to_wire(&self, bulk: bool) -> Result<Map> {
+        let (unique_key, dedup_value) = self.dedup_wire()?;
         let custom_key = if bulk { "customId" } else { "jobId" };
-        map([
+        Ok(map([
             (
                 "priority",
                 self.priority.map(Value::from).unwrap_or(Value::Nil),
@@ -137,6 +160,10 @@ impl JobOptions {
             (
                 "groupId",
                 self.group_id.clone().map(Value::from).unwrap_or(Value::Nil),
+            ),
+            (
+                "groupMaxSize",
+                self.group_max_size.map(Value::from).unwrap_or(Value::Nil),
             ),
             ("lifo", self.lifo.map(Value::from).unwrap_or(Value::Nil)),
             (
@@ -210,41 +237,6 @@ impl JobOptions {
                 self.continue_parent_on_failure
                     .map(Value::from)
                     .unwrap_or(Value::Nil),
-            ),
-        ])
-    }
-
-    pub(crate) fn cron_options(&self) -> Value {
-        Value::Map(map([
-            (
-                "maxAttempts",
-                self.attempts.map(Value::from).unwrap_or(Value::Nil),
-            ),
-            (
-                "backoff",
-                self.backoff
-                    .as_ref()
-                    .map(Backoff::to_value)
-                    .unwrap_or(Value::Nil),
-            ),
-            (
-                "timeout",
-                self.timeout.map(Value::from).unwrap_or(Value::Nil),
-            ),
-            ("delay", self.delay.map(Value::from).unwrap_or(Value::Nil)),
-            (
-                "stallTimeout",
-                self.stall_timeout.map(Value::from).unwrap_or(Value::Nil),
-            ),
-            (
-                "removeOnComplete",
-                self.remove_on_complete
-                    .map(Value::from)
-                    .unwrap_or(Value::Nil),
-            ),
-            (
-                "removeOnFail",
-                self.remove_on_fail.map(Value::from).unwrap_or(Value::Nil),
             ),
         ]))
     }

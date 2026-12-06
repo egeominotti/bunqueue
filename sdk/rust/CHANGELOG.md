@@ -2,6 +2,54 @@
 
 ## Unreleased
 
+- Parse broker log entry maps (`{ timestamp, level, message }`) and string
+  entries in `Queue::get_job_logs`, formatting `[level] message`, and add
+  `Queue::get_job_logs_range(id, start, end)`.
+- Catch processor panics in `Worker` via `catch_unwind`, stop and join the
+  per-job heartbeat thread via a RAII drop guard, send `FAIL` immediately, and
+  return the panic error.
+- Pre-validate every `PULLB` job map and non-empty lease token before spawning
+  any processor thread, and join all spawned handles even on thread spawn
+  errors.
+- Isolate `Worker` traffic across dedicated pull (`PULLB`), command
+  (`ACK`/`FAIL`/job ops), and lifecycle (`RegisterWorker`/`Heartbeat`/
+  `UnregisterWorker`) connections; send periodic worker-level `Heartbeat` on
+  the registration socket so PostgreSQL `clientId` fencing succeeds and
+  `skipIfNoWorker` schedulers stay active.
+- Retry `ACK`/`FAIL` up to 5 times with short capped exponential backoff on
+  connection, timeout, and transient broker overload errors while failing fast
+  on permanent command, auth, serialization, or closed errors.
+- Preserve explicit `Value::Nil` for `ACK` (`result`) and `Queue::update_job_data`
+  (`data`).
+- Attempt every resolved address in `Socket::open` within `connect_timeout` so
+  dual-stack hosts such as `localhost` fall back cleanly; complete TLS
+  handshakes eagerly in `Socket::open`, reject empty `ca_file` bundles, and
+  classify connect/handshake timeouts as `Error::Timeout` (emitting
+  `TelemetryEvent::Timeout`).
+- Harden framing and protocol correlation: validate outgoing payloads before
+  connecting, cap MessagePack nesting depth at 128 across outgoing, pre-decode,
+  and normalize paths, read frame bodies in bounded chunks instead of upfront
+  64 MiB allocations, enforce a total round-trip deadline against slow-drip
+  peers, verify `reqId` on `Auth` and normal responses, skip server-pushed
+  `{ type: "event" }` frames, and tear down the stream on non-map or missing-
+  `reqId` responses.
+- Forward `priority`, `unique_key`, `deduplication`, `skip_missed_on_restart`,
+  and `prevent_overlap` in `Queue::upsert_job_scheduler` and reject unsupported
+  scheduler template options loudly.
+- Add `JobOptions::group_max_size` (`groupMaxSize`) and reject conflicting
+  `unique_key` + `deduplication.id` before I/O.
+- Validate atomic flow parent failure policies (mutually exclusive and
+  requiring a parent) and UTF-16 code-unit length bounds for flow `name` (256)
+  and `job_id` (1024) before I/O.
+- Harden worker lifecycle and shutdown: generate random worker IDs with
+  `getrandom`, saturate `concurrency` to `i64::MAX`, capture registration
+  generation after `RegisterWorker`, never dial in `Worker::close()` when
+  disconnected or unregistered, interrupt backoff/idle waits on `stop()`,
+  shut down in-flight sockets on `close()`, and recover from poisoned mutexes
+  without panicking.
+- Fix `examples/conformance_driver.rs` to return full scheduler fields, issue
+  one `Hello` per request, clamp negative numeric inputs, map all `JobOptions`
+  fields, and propagate `Worker::run()` errors.
 - `Cargo.lock` moves `rustls` from 0.23.42 to 0.23.46 and `rustls-webpki` from
   0.103.13 to 0.103.16, fixing RUSTSEC-2026-0285, -0346, -0348, -0349 and
   -0382, so the weekly `cargo audit` passes. rustls 0.23.46 also brings

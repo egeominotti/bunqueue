@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ssl
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, Optional, Sequence, Union
 
 from .errors import SerializationError
 
@@ -13,16 +13,19 @@ MAX_FRAME_SIZE = 64 * 1024 * 1024  # mirror server-side limit
 TlsOption = Union[bool, ssl.SSLContext, Dict[str, Any], None]
 
 
-def _compact(command: Dict[str, Any]) -> Dict[str, Any]:
+def _compact(command: Dict[str, Any], keep: Sequence[str] = ()) -> Dict[str, Any]:
     """Drop None-valued keys so the msgpack frame stays minimal."""
-    return {k: v for k, v in command.items() if v is not None}
+    if not keep:
+        return {k: v for k, v in command.items() if v is not None}
+    return {k: v for k, v in command.items() if v is not None or k in keep}
 
 
 # msgpackr (server side) decodes int64/uint64 as BigInt, which crashes JS
 # arithmetic (e.g. `now - startedAt`). JS clients never hit this because large
 # Numbers serialize as float64. Mirror that: encode ints outside the int32
-# range as float64 (exact up to 2^53 — fine for ms timestamps).
+# range as float64 only when exact (|v| <= 2^53); reject larger integers.
 _INT32_MIN, _INT32_MAX = -(2**31), 2**31 - 1
+_JS_MAX_SAFE_INT = 2**53
 
 
 def _js_safe(
@@ -39,10 +42,9 @@ def _js_safe(
     if isinstance(value, bool):
         return value
     if isinstance(value, int) and not (_INT32_MIN <= value <= _INT32_MAX):
-        try:
-            return float(value)
-        except OverflowError as exc:
-            raise SerializationError(f"integer at {_path} exceeds float64 range") from exc
+        if abs(value) > _JS_MAX_SAFE_INT:
+            raise SerializationError(f"integer at {_path} exceeds float64 safe precision (2**53)")
+        return float(value)
     if _active is None:
         _active = set()
     if isinstance(value, dict):

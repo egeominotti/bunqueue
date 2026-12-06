@@ -154,7 +154,10 @@ function visit<T>(
     throw new Error(`flow exceeds the ${MAX_FLOW_JOBS} job limit`);
   }
 
-  const defaults = options?.queuesOptions?.[node.queueName];
+  const defaults =
+    options?.queuesOptions && Object.hasOwn(options.queuesOptions, node.queueName)
+      ? options.queuesOptions[node.queueName]
+      : undefined;
   const opts = defaults ? { ...defaults, ...node.opts } : (node.opts ?? {});
   assertAtomicOptions(opts);
   const id = allocateFlowId(opts, state.ids, state.idFactory);

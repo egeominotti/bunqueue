@@ -1,5 +1,7 @@
 package bunqueue
 
+import "fmt"
+
 // ---------------------------------------------------------------------- dlq
 
 // GetDlq lists dead-letter entries for this queue.
@@ -70,6 +72,9 @@ type SchedulerTemplate struct {
 
 // UpsertJobScheduler creates or updates a recurring scheduler.
 func (q *Queue) UpsertJobScheduler(schedulerID string, repeat SchedulerRepeat, template SchedulerTemplate) error {
+	if repeat.EveryMs < 0 {
+		return fmt.Errorf("scheduler repeat.EveryMs must be positive")
+	}
 	name := template.Name
 	if name == "" {
 		name = schedulerID
@@ -105,28 +110,10 @@ func (q *Queue) UpsertJobScheduler(schedulerID string, repeat SchedulerRepeat, t
 	if repeat.PreventOverlap != nil {
 		command["preventOverlap"] = *repeat.PreventOverlap
 	}
-	if priority, ok := template.Opts["priority"]; ok {
-		command["priority"] = priority
+	if err := applySchedulerJobOpts(command, template.Opts); err != nil {
+		return err
 	}
-	if uniqueKey, ok := template.Opts["uniqueKey"]; ok {
-		command["uniqueKey"] = uniqueKey
-	}
-	if dedup, ok := template.Opts["deduplication"]; ok {
-		fields := asMap(dedup)
-		if _, present := command["uniqueKey"]; !present {
-			command["uniqueKey"] = fields["id"]
-		}
-		inner := compact(map[string]any{
-			"ttl": fields["ttl"], "extend": fields["extend"], "replace": fields["replace"],
-		})
-		if len(inner) > 0 {
-			command["dedup"] = inner
-		}
-	}
-	if jobOptions := cronJobOptions(template.Opts); jobOptions != nil {
-		command["jobOptions"] = jobOptions
-	}
-	_, err := q.call(command)
+	_, err := q.Connection.Call(command)
 	return err
 }
 
@@ -165,9 +152,19 @@ func (q *Queue) GetJobSchedulers() ([]map[string]any, error) {
 
 // ------------------------------------------------------------------ webhooks
 
-// AddWebhook registers a webhook and returns its id (wrapped in data).
-func (q *Queue) AddWebhook(url string, events []string) (string, error) {
-	response, err := q.call(map[string]any{"cmd": "AddWebhook", "url": url, "events": events})
+// AddWebhook registers a queue-scoped webhook and returns its id (wrapped in data).
+// An optional secret may be passed for HMAC signing.
+func (q *Queue) AddWebhook(url string, events []string, secret ...string) (string, error) {
+	command := map[string]any{
+		"cmd":    "AddWebhook",
+		"url":    url,
+		"events": events,
+		"queue":  q.Name,
+	}
+	if len(secret) > 0 && secret[0] != "" {
+		command["secret"] = secret[0]
+	}
+	response, err := q.call(command)
 	if err != nil {
 		return "", err
 	}

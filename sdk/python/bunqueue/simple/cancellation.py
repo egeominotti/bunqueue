@@ -27,6 +27,9 @@ class CancelSignal:
     def abort(self) -> None:
         self._event.set()
 
+    def wait(self, timeout: Optional[float] = None) -> bool:
+        return self._event.wait(timeout)
+
 
 class CancellationManager:
     def __init__(self) -> None:
@@ -63,10 +66,24 @@ class CancellationManager:
         if grace > 0:
             timer = threading.Timer(wait_seconds(grace), signal.abort)
             timer.daemon = True
+            prev_timer: Optional[threading.Timer] = None
             with self._lock:
+                if self._signals.get(job_id) is not signal:
+                    return
+                prev_timer = self._timers.get(job_id)
                 self._timers[job_id] = timer
-            timer.start()
+                timer.start()
+            if prev_timer is not None:
+                prev_timer.cancel()
         else:
+            with self._lock:
+                prev_timer = (
+                    self._timers.pop(job_id, None)
+                    if self._signals.get(job_id) is signal
+                    else None
+                )
+            if prev_timer is not None:
+                prev_timer.cancel()
             signal.abort()
 
     def is_cancelled(self, job_id: str) -> bool:

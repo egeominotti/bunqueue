@@ -16,16 +16,25 @@ formatted exclusively by rustfmt.
   invoking telemetry callbacks, processor code, or another connection.
 - Treat a failed round trip as stream corruption. Tear down and reconnect
   lazily; authenticate each new generation before its first normal command.
-- Keep `wire::prepare_outgoing` recursive, reject non-string map keys and
-  extensions, normalize incoming ext-0, and enforce the 64 MiB limit on both
-  sides of the frame.
+- Keep `wire::prepare_outgoing` recursive (bounded to depth 128), reject
+  non-string map keys and extensions, validate incoming MessagePack depth
+  iteratively before decoding, normalize incoming ext-0, read frame bodies in
+  bounded chunks under one total round-trip deadline, and enforce the 64 MiB
+  limit on both sides of the frame.
 - `JobOptions` is static by design. Adding an option requires its public field,
   exact wire mapping, option test, protocol evidence, and README/change note.
+  Conflicting `unique_key` + `deduplication.id` and unsupported scheduler
+  template options must be rejected before I/O.
 - Keep ordinary and scheduler job names in top-level `name`/`jobName`; preserve
-  the complete user `data` value and decode only the legacy name envelope.
-- Worker jobs own their snapshot and token. Every spawned processor and
-  heartbeat thread must be joined even if another thread already failed.
-  Never detach work merely to make stop return sooner.
+  the complete user `data` value (including explicit `Value::Nil` on `ACK` and
+  `update_job_data`) and decode only the legacy name envelope.
+- Worker isolates `PULLB`, command settlement (`ACK`/`FAIL`/job ops with
+  bounded transient retries), and lifecycle (`RegisterWorker`/`Heartbeat`/
+  `UnregisterWorker`) on separate connections. Pre-validate every pulled job and
+  non-empty token before spawning threads; catch processor panics to `FAIL`
+  immediately; stop and join every heartbeat and processor thread via RAII
+  guards even on panic or error. Never detach work merely to make stop return
+  sooner, and never dial on `Worker::close()`.
 - `FlowProducer` must remain a compile-then-commit API: pure plan, one `PUSHF`,
   exact snapshot validation, then node construction. Never reintroduce
   child-first `PUSH`, placeholder parents, `UpdateParent`, or rollback loops.

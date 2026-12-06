@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use rmpv::Value;
 
-use crate::wire::Map;
+use crate::wire::{Map, random_hex};
 use crate::{ChainStep, Error, FlowJob, JobOptions, Result};
 
 const MAX_FLOW_DEPTH: usize = 100;
@@ -57,7 +57,7 @@ pub(crate) fn plan_chain(steps: Vec<ChainStep>) -> Result<ChainPlan> {
         .iter()
         .map(|step| {
             validate_name_queue(&step.name, &step.queue_name, 0)?;
-            validate_options(&step.options)?;
+            validate_options(&step.options, false)?;
             allocate_id(&step.options, &mut ids)
         })
         .collect::<Result<Vec<_>>>()?;
@@ -102,7 +102,7 @@ fn visit(
     state: &mut PlanState,
 ) -> Result<PlannedNode> {
     validate_name_queue(&node.name, &node.queue_name, depth)?;
-    validate_options(&node.options)?;
+    validate_options(&node.options, parent.is_some())?;
     state.count = next_job_count(state.count)?;
     let id = allocate_id(&node.options, &mut state.ids)?;
     let mut children = Vec::with_capacity(node.children.len());
@@ -145,7 +145,7 @@ fn visit(
 }
 
 fn validate_name_queue(name: &str, queue: &str, depth: usize) -> Result<()> {
-    if name.is_empty() || name.chars().count() > 256 {
+    if name.is_empty() || name.encode_utf16().count() > 256 {
         return invalid("flow job name must be a non-empty string of at most 256 characters");
     }
     if !(1..=256).contains(&queue.len())
@@ -179,7 +179,7 @@ pub(crate) fn next_job_count(count: usize) -> Result<usize> {
     Ok(next)
 }
 
-fn validate_options(options: &JobOptions) -> Result<()> {
+fn validate_options(options: &JobOptions, has_parent: bool) -> Result<()> {
     if options.repeat.is_some() {
         return invalid("repeat is not supported inside an atomic flow");
     }
@@ -195,32 +195,34 @@ fn validate_options(options: &JobOptions) -> Result<()> {
     {
         return invalid("flow topology options are owned by FlowProducer");
     }
+    let policies = [
+        options.fail_parent_on_failure,
+        options.remove_dependency_on_failure,
+        options.continue_parent_on_failure,
+        options.ignore_dependency_on_failure,
+    ]
+    .into_iter()
+    .filter(|flag| *flag == Some(true))
+    .count();
+    if policies > 1 {
+        return invalid("flow failure policies are mutually exclusive");
+    }
+    if policies == 1 && !has_parent {
+        return invalid("a flow failure policy requires a parent");
+    }
     Ok(())
 }
 
 fn allocate_id(options: &JobOptions, ids: &mut HashSet<String>) -> Result<String> {
     let id = match &options.job_id {
         Some(id) => id.clone(),
-        None => random_id()?,
+        None => random_hex(16)?,
     };
-    if id.is_empty() || id.chars().count() > 1_024 || id.contains(':') {
+    if id.is_empty() || id.encode_utf16().count() > 1_024 || id.contains(':') {
         return invalid("flow jobId must be non-empty and cannot contain a colon");
     }
     if !ids.insert(id.clone()) {
         return invalid(format!("duplicate flow job id: {id}"));
-    }
-    Ok(id)
-}
-
-fn random_id() -> Result<String> {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut bytes = [0_u8; 16];
-    getrandom::fill(&mut bytes)
-        .map_err(|error| Error::Command(format!("secure flow id generation failed: {error}")))?;
-    let mut id = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        id.push(HEX[(byte >> 4) as usize] as char);
-        id.push(HEX[(byte & 0x0f) as usize] as char);
     }
     Ok(id)
 }
@@ -263,8 +265,8 @@ fn flow_input(
     depends_on: Option<Vec<String>>,
     children_ids: Option<Vec<String>>,
 ) -> Result<Map> {
-    validate_options(options)?;
-    let mut input = options.to_wire(true);
+    validate_options(options, parent_id.is_some())?;
+    let mut input = options.to_wire(true)?;
     input
         .retain(|(key, _)| !matches!(key.as_str(), Some("parentId" | "dependsOn" | "childrenIds")));
     input.push((Value::from("data"), data));

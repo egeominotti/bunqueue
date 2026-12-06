@@ -116,3 +116,58 @@ func (j *Job) GetResult() (any, error) {
 	}
 	return response["result"], nil
 }
+
+// MoveToDelayed moves this job back to delayed state using its bound lock token when active.
+func (j *Job) MoveToDelayed(delayMs int) error {
+	_, err := j.connection.Call(compact(map[string]any{
+		"cmd":   "MoveToDelayed",
+		"id":    j.ID(),
+		"delay": delayMs,
+		"token": nonEmpty(j.Token),
+	}))
+	return err
+}
+
+// MoveToWaitingChildren moves an active job to waiting-children using its bound lock token.
+func (j *Job) MoveToWaitingChildren() (bool, error) {
+	response, err := j.connection.Call(compact(map[string]any{
+		"cmd":   "MoveToWaitingChildren",
+		"id":    j.ID(),
+		"token": nonEmpty(j.Token),
+	}))
+	if err != nil {
+		return false, err
+	}
+	return asBool(asMap(response["data"])["moved"]), nil
+}
+
+// MoveToWait moves this job to waiting state using its bound lock token when active.
+func (j *Job) MoveToWait() error {
+	_, err := j.connection.Call(compact(map[string]any{
+		"cmd":   "MoveToWait",
+		"id":    j.ID(),
+		"token": nonEmpty(j.Token),
+	}))
+	return err
+}
+
+// ChangeDelay updates this job's remaining delay using its bound lock token when active.
+func (j *Job) ChangeDelay(delayMs int) error {
+	_, err := j.connection.Call(compact(map[string]any{
+		"cmd":   "ChangeDelay",
+		"id":    j.ID(),
+		"delay": delayMs,
+		"token": nonEmpty(j.Token),
+	}))
+	return err
+}
+
+// Discard marks this job so it will not be retried again, passing its bound lock token when active.
+func (j *Job) Discard() error {
+	_, err := j.connection.Call(compact(map[string]any{
+		"cmd":   "Discard",
+		"id":    j.ID(),
+		"token": nonEmpty(j.Token),
+	}))
+	return err
+}

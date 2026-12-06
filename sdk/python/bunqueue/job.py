@@ -6,9 +6,33 @@ management, state transitions, children values.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from .connection import Connection, _compact
+from .errors import CommandError
+
+_LEGACY_CANCEL_NOT_FOUND = "Job not found or cannot be cancelled"
+
+
+def cancel_job(conn: Connection, job_id: str) -> None:
+    """Idempotent Cancel: missing jobs succeed; active/failed refusals raise."""
+    try:
+        conn.call({"cmd": "Cancel", "id": job_id})
+        return
+    except CommandError as exc:
+        message = str(exc)
+        if message == _LEGACY_CANCEL_NOT_FOUND:
+            state = conn.call({"cmd": "GetState", "id": job_id}).get("state")
+            if state == "unknown":
+                return
+            if isinstance(state, str) and state:
+                raise CommandError(
+                    f"Job {job_id} cannot be removed (current state: {state})"
+                ) from exc
+            raise
+        if "not found" in message.lower():
+            return
+        raise
 
 
 class Job:
@@ -132,10 +156,10 @@ class Job:
 
     # ------------------------------------------------------------ operations
 
-    def _call(self, command: Dict[str, Any]) -> Dict[str, Any]:
+    def _call(self, command: Dict[str, Any], keep: Sequence[str] = ()) -> Dict[str, Any]:
         if self._conn is None:
             raise RuntimeError("Job is not bound to a connection")
-        return self._conn.call(_compact(command))
+        return self._conn.call(_compact(command, keep=keep))
 
     def update_progress(self, progress: int, message: Optional[str] = None) -> None:
         """Report processing progress (0-100) to the server."""
@@ -165,7 +189,9 @@ class Job:
         return dict(response.get("values") or {})
 
     def remove(self) -> None:
-        self._call({"cmd": "Cancel", "id": self.id})
+        if self._conn is None:
+            raise RuntimeError("Job is not bound to a connection")
+        cancel_job(self._conn, self.id)
 
     def discard(self) -> None:
         self._call({"cmd": "Discard", "id": self.id, "token": self.token})
@@ -178,7 +204,7 @@ class Job:
         self._call({"cmd": "MoveToWait", "id": self.id, "token": self.token})
 
     def update_data(self, data: Any) -> None:
-        self._call({"cmd": "Update", "id": self.id, "data": data})
+        self._call({"cmd": "Update", "id": self.id, "data": data}, keep=("data",))
 
     def change_priority(self, priority: int, lifo: Optional[bool] = None) -> None:
         self._call({"cmd": "ChangePriority", "id": self.id, "priority": priority, "lifo": lifo})
@@ -192,6 +218,13 @@ class Job:
         self._call(
             {"cmd": "MoveToDelayed", "id": self.id, "delay": delay_ms, "token": self.token}
         )
+
+    def move_to_waiting_children(self) -> bool:
+        response = self._call(
+            {"cmd": "MoveToWaitingChildren", "id": self.id, "token": self.token}
+        )
+        data = response.get("data")
+        return bool(data.get("moved", True) if isinstance(data, dict) else True)
 
     def __repr__(self) -> str:  # pragma: no cover
         return f"Job(id={self.id!r}, queue={self.queue!r}, name={self.name!r})"

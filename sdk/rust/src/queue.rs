@@ -32,7 +32,7 @@ impl Queue {
         let payload = job_payload(&name, data);
         let mut fields = map([("queue", Value::from(self.name.clone()))]);
         fields.extend(payload.as_map().cloned().unwrap_or_default());
-        fields.extend(options.to_wire(false));
+        fields.extend(options.to_wire(false)?);
         let response = self.call(command("PUSH", fields))?;
         let mut raw = map([
             ("id", get(&response, "id").cloned().unwrap_or(Value::Nil)),
@@ -50,10 +50,10 @@ impl Queue {
                     .as_map()
                     .cloned()
                     .unwrap_or_default();
-                fields.extend(entry.options.to_wire(true));
-                Value::Map(fields)
+                fields.extend(entry.options.to_wire(true)?);
+                Ok(Value::Map(fields))
             })
-            .collect();
+            .collect::<Result<Vec<_>>>()?;
         let response = self.call(command(
             "PUSHB",
             map([

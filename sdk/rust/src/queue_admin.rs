@@ -11,6 +11,8 @@ pub struct SchedulerRepeat {
     pub timezone: Option<String>,
     pub immediately: bool,
     pub skip_if_no_worker: bool,
+    pub skip_missed_on_restart: Option<bool>,
+    pub prevent_overlap: Option<bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -76,6 +78,8 @@ impl Queue {
         repeat: SchedulerRepeat,
         template: SchedulerTemplate,
     ) -> Result<()> {
+        template.options.validate_cron_options()?;
+        let (unique_key, dedup_value) = template.options.dedup_wire()?;
         let name = template.name.as_deref().unwrap_or(id);
         let mut fields = map([
             ("name", Value::from(id)),
@@ -99,6 +103,33 @@ impl Queue {
             ),
             ("immediately", Value::from(repeat.immediately)),
             ("skipIfNoWorker", Value::from(repeat.skip_if_no_worker)),
+            (
+                "skipMissedOnRestart",
+                repeat
+                    .skip_missed_on_restart
+                    .map(Value::from)
+                    .unwrap_or(Value::Nil),
+            ),
+            (
+                "preventOverlap",
+                repeat
+                    .prevent_overlap
+                    .map(Value::from)
+                    .unwrap_or(Value::Nil),
+            ),
+            (
+                "priority",
+                template
+                    .options
+                    .priority
+                    .map(Value::from)
+                    .unwrap_or(Value::Nil),
+            ),
+            (
+                "uniqueKey",
+                unique_key.map(Value::from).unwrap_or(Value::Nil),
+            ),
+            ("dedup", dedup_value.unwrap_or(Value::Nil)),
         ]);
         fields.push((Value::from("data"), template.data));
         let cron_options = template.options.cron_options();

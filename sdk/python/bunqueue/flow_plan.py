@@ -81,6 +81,8 @@ def flow_data(
 ) -> Dict[str, Any]:
     if isinstance(data, dict):
         for key in data:
+            if not isinstance(key, str):
+                raise ValueError(f"flow job data key must be a string: {key!r}")
             if key == "name" or key.startswith("__"):
                 raise ValueError(f"flow job data key is reserved: {key}")
         payload = dict(data)

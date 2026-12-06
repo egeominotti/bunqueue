@@ -3,10 +3,8 @@
  * dispatch shared by the Worker pull loop (worker.ts).
  */
 
-import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { hostname } from 'node:os';
-import { Connection } from './connection.js';
+import type { Connection } from './connection.js';
 import type { Response } from './connection-types.js';
 import { ConnectionClosedError } from './errors.js';
 import type { SafeTimer } from './timing.js';
@@ -19,11 +17,18 @@ import {
   markJobCancelled,
   waitOrStop,
 } from './worker-heartbeat.js';
+import {
+  createWorkerConnection,
+  createWorkerId,
+  dispatchWorkerCall,
+  terminalOutcomeWasApplied,
+} from './worker-retry.js';
 import { ReadyGate } from './worker-slot-signal.js';
 import {
   type ActiveDelivery,
   sleep,
   type WorkerEventMap,
+  type WorkerGroupOptions,
   type WorkerOptions,
 } from './worker-types.js';
 
@@ -34,6 +39,7 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
   readonly pollTimeoutMs: number;
   readonly lockTtlMs: number;
   readonly heartbeatIntervalS: number;
+  readonly group: WorkerGroupOptions | undefined;
   readonly workerId: string;
   readonly name: string;
   readonly connection: Connection;
@@ -43,6 +49,7 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
   protected stopped = false;
   protected paused = false;
   protected closedFlag = false;
+  protected heartbeatsStopped = false;
   protected running = false;
   protected wasBusy = false;
   protected processed = 0;
@@ -57,6 +64,7 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
   protected closingPromise: Promise<void> | null = null;
   protected forceCloseRequested = false;
   protected stopController = new AbortController();
+  protected forceCloseController = new AbortController();
 
   constructor(queue: string, opts: WorkerOptions = {}) {
     super();
@@ -67,18 +75,11 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
     this.pollTimeoutMs = resolved.pollTimeoutMs;
     this.lockTtlMs = resolved.lockTtlMs;
     this.heartbeatIntervalS = resolved.heartbeatIntervalS;
+    this.group = resolved.group;
     this.ackBatchOptions = resolved.ackBatch;
-    this.workerId = `ts-${hostname()}-${process.pid}-${randomBytes(4).toString('hex')}`;
+    this.workerId = createWorkerId();
     this.name = opts.name ?? this.workerId;
-    this.connection = new Connection({
-      host: opts.host,
-      port: opts.port,
-      socketPath: opts.socketPath,
-      token: opts.token,
-      tls: opts.tls,
-      logger: opts.logger,
-      onTelemetry: opts.onTelemetry,
-    });
+    this.connection = createWorkerConnection(opts);
   }
 
   pause(): void {
@@ -169,6 +170,7 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
       this.forceCloseRequested = true;
       this.stopped = true;
       this.stopController.abort();
+      this.forceCloseController.abort();
       this.clearHeartbeat();
       this.onStopRequested();
       this.connection.close();
@@ -202,44 +204,41 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
   }
 
   protected clearHeartbeat(): void {
-    if (this.heartbeatTimer) {
-      this.heartbeatTimer.clear();
-      this.heartbeatTimer = null;
-    }
+    this.heartbeatsStopped = true;
+    this.heartbeatTimer?.clear();
+    this.heartbeatTimer = null;
   }
 
-  /** Sleep that resolves early when stop/close is requested. */
   protected sleepOrStop(ms: number): Promise<void> {
     return waitOrStop(this.stopped, this.stopController.signal, ms);
   }
 
-  /** Safely emit an error only when listened, preventing uncaught EventEmitter throws. */
   protected emitError(err: unknown): void {
     emitWorkerError(this, err);
   }
 
-  /** Emit a non-error event while isolating throwing user listeners. */
   protected safeEmit(event: string, ...args: unknown[]): void {
     emitWorkerEvent(this, event, args);
   }
 
-  /** Dispatch a command and route failures to 'error'. */
-  protected async safeCall(
+  protected safeCall(
     command: Record<string, unknown> & { cmd: string },
-    outcome: (response: Response) => boolean = () => true
+    outcome: (response: Response) => boolean = () => true,
+    retry = false
   ): Promise<boolean> {
-    try {
-      const response = await this.connection.call(command);
-      return outcome(response);
-    } catch (err) {
-      this.emitError(err);
-      return false;
-    }
+    return dispatchWorkerCall(this.connection, command, outcome, {
+      retry,
+      isAborted: () => this.forceCloseRequested,
+      signal: this.forceCloseController.signal,
+      onError: (err) => this.emitError(err),
+    });
   }
 
-  /** Hook called when shutdown starts to wake slot waits. */
+  protected settleCall(command: Record<string, unknown> & { cmd: string }): Promise<boolean> {
+    return this.safeCall(command, (r) => terminalOutcomeWasApplied(r.data), true);
+  }
+
   protected onStopRequested(): void {}
 
-  /** Hook called during graceful close() to flush buffered/in-flight ACKs. */
   protected async flushAckBatcher(_waitAll: boolean): Promise<void> {}
 }

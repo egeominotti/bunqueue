@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use rmpv::Value;
 
+use crate::wire_depth::MAX_MSGPACK_DEPTH;
 use crate::{Error, Result};
 
 pub const PROTOCOL_VERSION: i64 = 3;
@@ -13,6 +14,13 @@ pub(crate) fn map(entries: impl IntoIterator<Item = (impl Into<String>, Value)>)
     entries
         .into_iter()
         .filter(|(_, value)| !value.is_nil())
+        .map(|(key, value)| (Value::from(key.into()), value))
+        .collect()
+}
+
+pub(crate) fn map_with_nil(entries: impl IntoIterator<Item = (impl Into<String>, Value)>) -> Map {
+    entries
+        .into_iter()
         .map(|(key, value)| (Value::from(key.into()), value))
         .collect()
 }
@@ -36,6 +44,19 @@ pub(crate) fn as_map(value: Value) -> Result<Map> {
     }
 }
 
+pub(crate) fn random_hex(byte_len: usize) -> Result<String> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut bytes = vec![0_u8; byte_len];
+    getrandom::fill(&mut bytes)
+        .map_err(|error| Error::Command(format!("secure id generation failed: {error}")))?;
+    let mut out = String::with_capacity(byte_len * 2);
+    for byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    Ok(out)
+}
+
 pub(crate) fn strings(value: &Value) -> Vec<String> {
     value
         .as_array()
@@ -54,6 +75,15 @@ pub(crate) fn id_string(value: &Value) -> Option<String> {
 
 /// Validates protocol-safe shapes and converts integers outside int32 to f64.
 pub(crate) fn prepare_outgoing(value: Value) -> Result<Value> {
+    prepare_outgoing_depth(value, 0)
+}
+
+fn prepare_outgoing_depth(value: Value, depth: usize) -> Result<Value> {
+    if depth > MAX_MSGPACK_DEPTH {
+        return Err(Error::Serialization(format!(
+            "MessagePack nesting exceeds maximum depth of {MAX_MSGPACK_DEPTH}"
+        )));
+    }
     match value {
         Value::Integer(integer) => {
             if let Some(number) = integer.as_i64() {
@@ -70,7 +100,7 @@ pub(crate) fn prepare_outgoing(value: Value) -> Result<Value> {
         Value::Array(items) => Ok(Value::Array(
             items
                 .into_iter()
-                .map(prepare_outgoing)
+                .map(|item| prepare_outgoing_depth(item, depth + 1))
                 .collect::<Result<_>>()?,
         )),
         Value::Map(entries) => {
@@ -81,7 +111,7 @@ pub(crate) fn prepare_outgoing(value: Value) -> Result<Value> {
                         "MessagePack map keys must be valid UTF-8 strings".into(),
                     ));
                 }
-                prepared.push((key, prepare_outgoing(value)?));
+                prepared.push((key, prepare_outgoing_depth(value, depth + 1)?));
             }
             Ok(Value::Map(prepared))
         }
@@ -93,17 +123,36 @@ pub(crate) fn prepare_outgoing(value: Value) -> Result<Value> {
 }
 
 /// Converts msgpackr's ext-0 `undefined` extension to nil recursively.
-pub(crate) fn normalize(value: Value) -> Value {
+pub(crate) fn normalize(value: Value) -> Result<Value> {
+    normalize_depth(value, 0)
+}
+
+fn normalize_depth(value: Value, depth: usize) -> Result<Value> {
+    if depth > MAX_MSGPACK_DEPTH {
+        return Err(Error::Serialization(format!(
+            "MessagePack nesting exceeds maximum depth of {MAX_MSGPACK_DEPTH}"
+        )));
+    }
     match value {
-        Value::Ext(0, _) => Value::Nil,
-        Value::Array(items) => Value::Array(items.into_iter().map(normalize).collect()),
-        Value::Map(entries) => Value::Map(
+        Value::Ext(0, _) => Ok(Value::Nil),
+        Value::Array(items) => Ok(Value::Array(
+            items
+                .into_iter()
+                .map(|item| normalize_depth(item, depth + 1))
+                .collect::<Result<_>>()?,
+        )),
+        Value::Map(entries) => Ok(Value::Map(
             entries
                 .into_iter()
-                .map(|(key, value)| (normalize(key), normalize(value)))
-                .collect(),
-        ),
-        other => other,
+                .map(|(key, value)| {
+                    Ok((
+                        normalize_depth(key, depth + 1)?,
+                        normalize_depth(value, depth + 1)?,
+                    ))
+                })
+                .collect::<Result<_>>()?,
+        )),
+        other => Ok(other),
     }
 }
 

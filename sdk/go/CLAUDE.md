@@ -35,11 +35,11 @@ The cross-module correctness checklist is [`INVARIANTS.md`](INVARIANTS.md).
 | `errors.go` | `ConnectionError`, `CommandTimeoutError`, `CommandError`, `AuthError`, `UnrecoverableError`, not-found detection |
 | `connection.go` / `connection_wire.go` | Mutex-serialized sync connection, framing, Auth-first, lazy reconnect + generation, absolute timeout teardown, TLS verify-by-default, compact encoding and recursive ext-0 normalization |
 | `telemetry.go` | Optional payload-free lifecycle/command telemetry, delivered outside the connection mutex with panic isolation |
-| `options.go` | `JobOptions` → wire fields (attempts→maxAttempts, deduplication→uniqueKey+dedup, debounce→debounceId/Ttl); unknown keys error |
-| `job.go` | Job wrapper: accessors + per-id operations (progress, log, extend lock) |
-| `queue.go` | Queue core: `Add`, `AddBulk` (jobId→customId rename) |
-| `queue_query.go` / `queue_control.go` / `queue_admin.go` | Query / control / admin areas (not-found→nil, unwrap contracts, scheduler booleans and unique key, webhook `id` vs `webhookId`, rate duration/TTL) |
-| `worker.go` / `worker_process.go` / `worker_outcome.go` | Concurrent worker with independent pull, command and heartbeat sockets; bounded goroutine pool, optional heartbeats, panic stacks, broker-authoritative terminal outcomes and generation-safe registration |
+| `options.go` | `JobOptions` → wire fields (`attempts`→`maxAttempts`, `deduplication`, `debounce`, `group`/`groupMaxSize`), `GroupPullOptions` for `PULLB`, and strict `UpsertJobScheduler` option validation |
+| `job.go` | Job wrapper: accessors + per-id operations (progress, log, extend lock, lease-bound `MoveToDelayed`/`MoveToWaitingChildren`/`MoveToWait`/`ChangeDelay`/`Discard`) |
+| `queue.go` | Queue core: `Add`, `AddBulk` (`jobId`→`customId` rename, response-shape validation, explicit `nil` `data`) |
+| `queue_query.go` / `queue_control.go` / `queue_admin.go` | Query / control / admin areas (not-found→nil, unwrap contracts, `Remove` legacy `GetState` probe, optional-token control commands, `UpdateJobData(any)`, queue-scoped `AddWebhook`, scheduler validation, rate duration/TTL) |
+| `worker.go` / `worker_poll.go` / `worker_heartbeat.go` / `worker_process.go` / `worker_outcome.go` | Concurrent worker with independent pull, command and heartbeat sockets; fenced registration/heartbeat/unregister on `heartbeatConnection`, independent `JobHeartbeatB`, interruptible `PULLB`, per-delivery lease tracking, bounded transient `ACK`/`FAIL` retries, panic stacks, and broker-authoritative terminal outcomes |
 | `flow_planner.go` / `flow_id.go` | Pure atomic graph planning, validation and secure preallocated IDs |
 | `flow_snapshots.go` / `flow_commit.go` | Pure authoritative snapshot validation plus the single `PUSHF` transport boundary |
 | `flow.go` | Public `FlowProducer`, result-tree construction, flat chains and `GetFlow` |

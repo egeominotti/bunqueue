@@ -19,6 +19,12 @@ import type {
 import { Job } from './job.js';
 import type { JobResponse } from './responses.js';
 
+function normalizeFlowLimit(value: number | undefined): number | undefined {
+  if (value === undefined || value === Number.POSITIVE_INFINITY) return undefined;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0;
+  return Math.floor(value);
+}
+
 export class FlowProducer {
   readonly connection: ConnectionLike;
   private readonly ownsConnection: boolean;
@@ -54,14 +60,9 @@ export class FlowProducer {
 
   /** Fetch a flow tree starting from a job id (recursive over childrenIds). */
   getFlow<T = unknown>(opts: GetFlowOptions): Promise<JobNode<T> | null> {
-    const maxChildren = opts.maxChildren === undefined ? undefined : Math.max(0, opts.maxChildren);
-    return this.fetchNode<T>(
-      opts.id,
-      opts.depth ?? Number.POSITIVE_INFINITY,
-      maxChildren,
-      new Set(),
-      opts.queueName
-    );
+    const depth = normalizeFlowLimit(opts.depth) ?? Number.POSITIVE_INFINITY;
+    const maxChildren = normalizeFlowLimit(opts.maxChildren);
+    return this.fetchNode<T>(opts.id, depth, maxChildren, new Set(), opts.queueName);
   }
 
   /** Add a sequential chain: step[0] → step[1] → ... via dependsOn. */
@@ -122,7 +123,7 @@ export class FlowProducer {
       if (!raw) return null;
       const job = new Job<T>(raw, this.connection);
       if (expectedQueue !== undefined && job.queue !== expectedQueue) return null;
-      if (depth <= 0 || job.childrenIds.length === 0) return { job };
+      if (!(depth > 0) || maxChildren === 0 || job.childrenIds.length === 0) return { job };
 
       const limit = maxChildren ?? job.childrenIds.length;
       const children: JobNode<T>[] = [];

@@ -9,7 +9,6 @@
 import { AckBatcher } from './ack-batcher.js';
 import { Job } from './job.js';
 import type { PulledJobsResponse } from './responses.js';
-import { terminalOutcomeWasApplied } from './terminal-outcome.js';
 import { WorkerBase } from './worker-base.js';
 import {
   buildAckCommand,
@@ -132,7 +131,7 @@ export class Worker<T = unknown, R = unknown> extends WorkerBase<T, R> {
       return this.pollTimeoutMs > 0 ? LONG_POLL_REPOLL_MS : EMPTY_PULL_DELAY_MS;
     }
     if (this.paused || this.stopped) {
-      await releasePulledJobs(jobs, tokens, (cmd) => this.safeCall(cmd));
+      await releasePulledJobs(jobs, tokens, (cmd) => this.safeCall(cmd, undefined, true));
       return 0;
     }
     this.wasBusy = true;
@@ -175,9 +174,7 @@ export class Worker<T = unknown, R = unknown> extends WorkerBase<T, R> {
         );
         return;
       }
-      const acked = await this.safeCall(buildAckCommand(job.id, delivery.token, result), (r) =>
-        terminalOutcomeWasApplied(r.data)
-      );
+      const acked = await this.settleCall(buildAckCommand(job.id, delivery.token, result));
       this.onAckSettled(delivery, job, result, null, acked);
     } finally {
       if (!handedToBatcher && this.activeDeliveries.has(delivery)) this.finishJob(delivery);
@@ -206,7 +203,7 @@ export class Worker<T = unknown, R = unknown> extends WorkerBase<T, R> {
   ): Promise<void> {
     try {
       const { error, command } = buildFailCommand(job.id, delivery.token, processorError);
-      const failed = await this.safeCall(command, (r) => terminalOutcomeWasApplied(r.data));
+      const failed = await this.settleCall(command);
       this.finishJob(delivery);
       if (failed) {
         this.failedCount += 1;
@@ -226,7 +223,7 @@ export class Worker<T = unknown, R = unknown> extends WorkerBase<T, R> {
     this.heartbeatTimer = startWorkerHeartbeat(this.heartbeatIntervalS, {
       workerId: this.workerId,
       activeDeliveries: this.activeDeliveries,
-      isStopped: () => this.stopped,
+      isStopped: () => this.heartbeatsStopped || this.forceCloseRequested,
       getProcessed: () => this.processed,
       getFailed: () => this.failedCount,
       safeCall: (cmd) => this.safeCall(cmd),

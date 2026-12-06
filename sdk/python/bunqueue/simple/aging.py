@@ -21,20 +21,21 @@ class PriorityAger:
         self._queue = queue
         self._timer: Optional[threading.Timer] = None
         self._stopped = False
+        self._lock = threading.Lock()
 
     def start(self) -> None:
         self._schedule()
 
     def _schedule(self) -> None:
-        if self._stopped:
-            return
-        # 0 means 60000 ms, as in 0.2.0. Bunqueue rejects a NaN or negative
-        # interval (it fired at once and re-armed itself, a hot loop of aging
-        # queries) and an infinite one (it crashed the Timer thread).
-        interval = float(option(self._config, "interval", None, 60000))
-        self._timer = threading.Timer(wait_seconds(interval), self._tick)
-        self._timer.daemon = True
-        self._timer.start()
+        with self._lock:
+            if self._stopped:
+                return
+            if self._timer is not None:
+                self._timer.cancel()
+            interval = float(option(self._config, "interval", None, 60000))
+            self._timer = threading.Timer(wait_seconds(interval), self._tick)
+            self._timer.daemon = True
+            self._timer.start()
 
     def _tick(self) -> None:
         try:
@@ -65,7 +66,8 @@ class PriorityAger:
                     pass
 
     def destroy(self) -> None:
-        self._stopped = True
-        if self._timer:
-            self._timer.cancel()
-            self._timer = None
+        with self._lock:
+            self._stopped = True
+            timer, self._timer = self._timer, None
+        if timer is not None:
+            timer.cancel()

@@ -115,16 +115,54 @@ impl Queue {
     }
 
     pub fn get_job_logs(&self, id: &str) -> Result<Vec<String>> {
-        let response = self.call(command("GetLogs", map([("id", Value::from(id))])))?;
-        Ok(get(&response, "data")
+        self.get_job_logs_range(id, None, None)
+    }
+
+    pub fn get_job_logs_range(
+        &self,
+        id: &str,
+        start: Option<i64>,
+        end: Option<i64>,
+    ) -> Result<Vec<String>> {
+        let response = self.call(command(
+            "GetLogs",
+            map([
+                ("id", Value::from(id)),
+                ("start", start.map(Value::from).unwrap_or(Value::Nil)),
+                ("end", end.map(Value::from).unwrap_or(Value::Nil)),
+            ]),
+        ))?;
+        let logs = get(&response, "data")
             .and_then(Value::as_map)
-            .and_then(|data| {
-                data.iter()
-                    .find(|(key, _)| key.as_str() == Some("logs"))
-                    .map(|(_, logs)| crate::wire::strings(logs))
-            })
+            .and_then(|data| get(data, "logs"))
+            .or_else(|| get(&response, "logs"));
+        Ok(logs
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(format_log_entry).collect())
             .unwrap_or_default())
     }
+}
+
+fn format_log_entry(entry: &Value) -> Option<String> {
+    if let Some(text) = entry.as_str() {
+        return Some(text.to_owned());
+    }
+    if let Some(fields) = entry.as_map() {
+        let message = get(fields, "message").and_then(|value| {
+            value
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| crate::wire::id_string(value))
+        })?;
+        let level = get(fields, "level")
+            .and_then(Value::as_str)
+            .filter(|level| !level.is_empty());
+        return Some(match level {
+            Some(level) => format!("[{level}] {message}"),
+            None => message,
+        });
+    }
+    crate::wire::id_string(entry)
 }
 
 fn job_from(response: &Map, key: &str, queue: &Queue) -> Result<Option<Job>> {

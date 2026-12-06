@@ -1,4 +1,3 @@
-use std::thread;
 use std::time::Duration;
 
 use crate::WorkerOptions;
@@ -40,13 +39,6 @@ pub(crate) fn idle_delay(poll_timeout_ms: i64, pulled: usize) -> Option<Duration
         Some(EMPTY_LONG_POLL_DELAY)
     } else {
         Some(EMPTY_POLL_DELAY)
-    }
-}
-
-/// Sleep for `idle_delay`, if any, before `Worker::run` pulls again.
-pub(crate) fn wait_if_idle(poll_timeout_ms: i64, pulled: usize) {
-    if let Some(delay) = idle_delay(poll_timeout_ms, pulled) {
-        thread::sleep(delay);
     }
 }
 

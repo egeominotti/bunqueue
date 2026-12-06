@@ -6,7 +6,6 @@
 import { createInterface } from 'node:readline';
 import {
   BrokerAdmin,
-  CommandError,
   FlowProducer,
   Queue,
   UnrecoverableError,
@@ -150,21 +149,20 @@ async function handle(req: Req): Promise<Record<string, unknown>> {
       };
     }
     case 'getJobByCustomId': {
-      try {
-        const job = (await brokerAdmin().getJobByCustomId(String(req.customId))) as {
-          id: string;
-        } | null;
-        return { job: job ? { id: job.id } : null };
-      } catch (error) {
-        if (error instanceof CommandError && /job not found/i.test(error.message))
-          return { job: null };
-        throw error;
-      }
+      const job = await brokerAdmin().getJobByCustomId(String(req.customId));
+      return { job: job ? { id: job.id } : null };
     }
     case 'getState':
       return { state: await queueFor('conf-lookup').getJobState(String(req.jobId)) };
-    case 'getResult':
-      return { result: (await queueFor('conf-lookup').getJob(String(req.jobId)))?.returnvalue };
+    case 'getResult': {
+      const job = await queueFor('conf-lookup').getJob(String(req.jobId));
+      if (job?.returnvalue !== undefined) return { result: job.returnvalue };
+      const response = (await brokerAdmin().connection.call({
+        cmd: 'GetResult',
+        id: String(req.jobId),
+      })) as { result?: unknown };
+      return { result: response.result ?? null };
+    }
     case 'count':
       return { count: await queueFor(String(req.queue)).countAsync() };
     case 'isPaused':
@@ -186,13 +184,23 @@ async function handle(req: Req): Promise<Record<string, unknown>> {
         every?: number;
         limit?: number;
         tz?: string;
+        timezone?: string;
+      };
+      const repeatOpts = {
+        ...(repeat.pattern !== undefined ? { pattern: repeat.pattern } : {}),
+        ...(repeat.every !== undefined ? { every: repeat.every } : {}),
+        ...(repeat.limit !== undefined ? { limit: repeat.limit } : {}),
+        ...(repeat.tz !== undefined || repeat.timezone !== undefined
+          ? { timezone: repeat.timezone ?? repeat.tz }
+          : {}),
       };
       const template = (req.template ?? {}) as { name?: string; data?: unknown; opts?: object };
-      await queueFor(String(req.queue)).upsertJobScheduler(
+      const created = await queueFor(String(req.queue)).upsertJobScheduler(
         String(req.schedulerId),
-        repeat,
+        repeatOpts,
         template
       );
+      if (!created) throw new Error(`upsertJobScheduler failed for ${String(req.schedulerId)}`);
       schedulerQueues.set(String(req.schedulerId), String(req.queue));
       return {};
     }

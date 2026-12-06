@@ -150,5 +150,6 @@ export interface DashboardOverview {
     executions: number;
   }>;
   storage: StorageStatus;
+  cluster?: Record<string, unknown>;
   timestamp: number;
 }

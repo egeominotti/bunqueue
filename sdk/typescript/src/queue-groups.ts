@@ -77,6 +77,10 @@ export const groupMethods = {
     return Number(data.ttl ?? response.ttl ?? -2);
   },
 
+  async rateLimitGroup(this: Ctx, groupId: string, duration: number): Promise<void> {
+    await this.call({ cmd: 'RateLimitGroup', queue: this.name, groupId, duration });
+  },
+
   async getGroupActiveCount(this: Ctx, groupId: string): Promise<number> {
     const response = await this.call({ cmd: 'GetGroupActiveCount', queue: this.name, groupId });
     const data = (response.data ?? {}) as Raw;

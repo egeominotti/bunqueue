@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, List, Optional
 
+from ..errors import DelayedError
 from ..job import Job
 from ..queue import Queue
 from ..worker import Worker
@@ -67,6 +68,11 @@ class Bunqueue(BunqueueApi):
                 self._build_route_processor(routes) if routes else opts["processor"]
             )
 
+        self._rate_gate: Optional[RateGate] = None
+        self._cb: Optional[WorkerCircuitBreaker] = None
+        self._trigger_mgr: Optional[TriggerManager] = None
+        self._ager: Optional[PriorityAger] = None
+
         connection = {
             "host": opts.get("host", "localhost"),
             "port": opts.get("port", 6789),
@@ -74,38 +80,52 @@ class Bunqueue(BunqueueApi):
             "tls": opts.get("tls"),
         }
         self.queue = Queue(name, **connection)
-        self.worker = Worker(
-            name,
-            self._process_job,
-            host=connection["host"],
-            port=connection["port"],
-            token=connection["token"],
-            tls=connection["tls"],
-            concurrency=opts.get("concurrency", 4),
-            batch_size=opts.get("batch_size", 10),
-            poll_timeout_ms=opts.get("poll_timeout_ms", 5000),
-            heartbeat_interval_s=opts.get("heartbeat_interval_s", 10.0),
-            autorun=opts.get("autorun", True),
-        )
-
-        if opts.get("dlq"):
-            self.queue.set_dlq_config(opts["dlq"])
-        limiter = opts.get("rate_limit") or opts.get("limiter")
-        self._rate_gate = RateGate(limiter) if limiter else None
-
-        self._cb = (
-            WorkerCircuitBreaker(opts["circuit_breaker"], self.worker)
-            if opts.get("circuit_breaker")
-            else None
-        )
-        self._trigger_mgr = TriggerManager(self.queue, self.worker)
-        self._ager = (
-            PriorityAger(opts["priority_aging"], self.queue)
-            if opts.get("priority_aging")
-            else None
-        )
-        if self._ager:
-            self._ager.start()
+        try:
+            self.worker = Worker(
+                name,
+                self._process_job,
+                host=connection["host"],
+                port=connection["port"],
+                token=connection["token"],
+                tls=connection["tls"],
+                concurrency=opts.get("concurrency", 4),
+                batch_size=opts.get("batch_size", 10),
+                poll_timeout_ms=opts.get("poll_timeout_ms", 5000),
+                heartbeat_interval_s=opts.get("heartbeat_interval_s", 10.0),
+                autorun=False,
+            )
+            if opts.get("dlq"):
+                self.queue.set_dlq_config(opts["dlq"])
+            limiter = opts.get("rate_limit") or opts.get("limiter")
+            self._rate_gate = RateGate(limiter) if limiter else None
+            self._cb = (
+                WorkerCircuitBreaker(opts["circuit_breaker"], self.worker)
+                if opts.get("circuit_breaker")
+                else None
+            )
+            self._trigger_mgr = TriggerManager(self.queue, self.worker)
+            self._ager = (
+                PriorityAger(opts["priority_aging"], self.queue)
+                if opts.get("priority_aging")
+                else None
+            )
+            if self._ager:
+                self._ager.start()
+            if opts.get("autorun", True):
+                self.worker.start()
+        except BaseException:
+            if self._ager:
+                self._ager.destroy()
+            if self._cb:
+                self._cb.destroy()
+            if self._rate_gate:
+                self._rate_gate.destroy()
+            if self._batch_acc:
+                self._batch_acc.destroy()
+            if hasattr(self, "worker"):
+                self.worker.close(timeout=0, force=True)
+            self.queue.close()
+            raise
 
     # ---------------------------------------------------------- processing
 
@@ -134,9 +154,11 @@ class Bunqueue(BunqueueApi):
         try:
             run = lambda: self._run_middleware_chain(job, signal)  # noqa: E731
             if self._retry_config:
-                result = execute_with_retry(run, self._retry_config)
+                result = execute_with_retry(run, self._retry_config, signal=signal)
             else:
                 result = run()
+        except DelayedError:
+            raise
         except BaseException:
             if self._cb is not None:
                 self._cb.on_failure()

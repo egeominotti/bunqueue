@@ -1,0 +1,88 @@
+use std::collections::{BTreeMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use bunqueue_client::{
+    ConnectionOptions, Job, ProcessError, Queue, Value, Worker, WorkerOptions, json_to_value,
+};
+use serde_json::Value as Json;
+
+pub fn process_until(
+    connection: ConnectionOptions,
+    queue: &Queue,
+    request: &Json,
+) -> bunqueue_client::Result<()> {
+    let queue_name = request["queue"].as_str().unwrap_or_default().to_owned();
+    let behavior = request["behavior"].as_str().unwrap_or_default().to_owned();
+    let result = json_to_value(request["result"].clone());
+    let failed_once = Arc::new(Mutex::new(HashSet::new()));
+    let seen = failed_once.clone();
+    let processor = move |job: Job| match behavior.as_str() {
+        "unrecoverable" => Err(ProcessError::unrecoverable("conformance poison")),
+        "deepThrow" => deep_error(25),
+        "failOnce" => {
+            let mut seen = seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if seen.insert(job.id()) {
+                Err(ProcessError::retryable("conformance transient"))
+            } else {
+                Ok(result.clone())
+            }
+        }
+        _ => Ok(result.clone()),
+    };
+    let batch_size = request["batchSize"].as_i64().unwrap_or(10).max(0) as usize;
+    let timeout_ms = request["timeoutMs"].as_i64().unwrap_or(20_000).max(0) as u64;
+    let worker = Worker::new(
+        queue_name,
+        processor,
+        WorkerOptions {
+            connection,
+            batch_size,
+            poll_timeout_ms: 300,
+            ..Default::default()
+        },
+    );
+    let runner = worker.clone();
+    let handle = thread::spawn(move || runner.run());
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let until = &request["until"];
+    let mut reached = false;
+    while Instant::now() < deadline {
+        let counts = queue.get_job_counts().unwrap_or_default();
+        let completed = count(&counts, "completed") >= until["completed"].as_i64().unwrap_or(0);
+        let failed = count(&counts, "failed") >= until["failed"].as_i64().unwrap_or(0);
+        let dlq = queue.get_dlq(None).map(|v| v.len()).unwrap_or(0)
+            >= until["dlq"].as_u64().unwrap_or(0) as usize;
+        if completed && failed && dlq {
+            reached = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    worker.stop();
+    let run_result = handle
+        .join()
+        .map_err(|_| bunqueue_client::Error::Command("worker thread panicked".into()))?;
+    worker.close();
+    run_result?;
+    if reached {
+        Ok(())
+    } else {
+        Err(bunqueue_client::Error::Timeout(
+            "until condition not reached".into(),
+        ))
+    }
+}
+
+fn deep_error(depth: usize) -> Result<Value, ProcessError> {
+    if depth == 0 {
+        Err(ProcessError::retryable("BOOM-CONFORMANCE"))
+    } else {
+        deep_error(depth - 1)
+    }
+}
+
+fn count(counts: &BTreeMap<String, i64>, key: &str) -> i64 {
+    counts.get(key).copied().unwrap_or(0)
+}

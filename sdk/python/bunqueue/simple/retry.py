@@ -17,9 +17,11 @@ from __future__ import annotations
 import math
 import random
 import time
-from typing import Any, Callable, Dict, TypeVar
+from typing import Any, Callable, Dict, Optional, TypeVar
 
 from ..durations import MAX_DELAY_MS, wait_seconds
+from ..errors import DelayedError, UnrecoverableError
+from .cancellation import CancelSignal
 from .validation import STRATEGIES, option, validate_retry
 
 R = TypeVar("R")
@@ -95,12 +97,17 @@ def calculate_backoff(
     return base_delay
 
 
-def execute_with_retry(fn: Callable[[], R], config: Dict[str, Any]) -> R:
+def execute_with_retry(
+    fn: Callable[[], R],
+    config: Dict[str, Any],
+    signal: Optional[CancelSignal] = None,
+) -> R:
     """Run ``fn`` retrying on exception, same semantics as executeWithRetry.
 
     ``max_attempts`` may be ``math.inf`` (retry until success or ``retry_if``
     declines). A 0 ``max_attempts`` or ``delay`` means the default (3 and
-    1000 ms), as in 0.2.0.
+    1000 ms), as in 0.2.0. Never retries ``UnrecoverableError``,
+    ``DelayedError``, ``KeyboardInterrupt``, or ``SystemExit``.
     """
     validate_retry(config)
     attempts = option(config, "max_attempts", "maxAttempts", 3)
@@ -113,11 +120,20 @@ def execute_with_retry(fn: Callable[[], R], config: Dict[str, Any]) -> R:
     while True:
         try:
             return fn()
+        except (KeyboardInterrupt, SystemExit, UnrecoverableError, DelayedError):
+            raise
         except BaseException as exc:  # noqa: BLE001 - retry semantics need broad catch
             if attempt >= max_attempts:
                 raise
             if retry_if is not None and not retry_if(exc, attempt):
                 raise
+            if signal is not None and signal.aborted:
+                raise RuntimeError("Job cancelled") from exc
             delay_ms = calculate_backoff(strategy, attempt, base_delay, exc, config)
-            time.sleep(wait_seconds(delay_ms))
+            wait_s = wait_seconds(delay_ms)
+            if signal is not None:
+                if signal.wait(wait_s):
+                    raise RuntimeError("Job cancelled") from exc
+            else:
+                time.sleep(wait_s)
             attempt += 1

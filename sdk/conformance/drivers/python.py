@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 
@@ -47,7 +48,12 @@ def process_until(req: dict) -> None:
             raise RuntimeError("conformance transient")
         return req.get("result", "ok")
 
-    worker_opts: dict = {"port": CONNECTION["port"], "host": CONNECTION["host"], "poll_timeout_ms": 300}
+    worker_opts: dict = {
+        "port": CONNECTION["port"],
+        "host": CONNECTION["host"],
+        "poll_timeout_ms": 300,
+        "autorun": False,
+    }
     if CONNECTION.get("token"):
         worker_opts["token"] = CONNECTION["token"]
     if req.get("batchSize") is not None:
@@ -78,12 +84,19 @@ def process_until(req: dict) -> None:
         worker.close(timeout=10)
 
 
-_CAMEL_TO_SNAKE = {"jobId": "job_id"}
+_OPTION_ALIASES = {"maxAttempts": "attempts"}
+_CAMEL_RE = re.compile(r"([A-Z])")
+
+
+def _to_snake(key: str) -> str:
+    if key in _OPTION_ALIASES:
+        return _OPTION_ALIASES[key]
+    return _CAMEL_RE.sub(r"_\1", key).lower()
 
 
 def snake_opts(opts: dict | None) -> dict:
     """The wire contract uses camelCase; this SDK's kwargs are snake_case."""
-    return {_CAMEL_TO_SNAKE.get(k, k): v for k, v in (opts or {}).items()}
+    return {_to_snake(k): v for k, v in (opts or {}).items()}
 
 
 def job_view(job) -> dict:
@@ -98,6 +111,9 @@ def job_view(job) -> dict:
 def handle(req: dict) -> dict:
     op = req["op"]
     if op == "connect":
+        for queue in QUEUES.values():
+            queue.close()
+        QUEUES.clear()
         CONNECTION.clear()
         CONNECTION.update({"host": req["host"], "port": int(req["port"])})
         if req.get("token"):
@@ -159,8 +175,10 @@ def handle(req: dict) -> dict:
         queue_for("conf-lookup").promote_job(req["jobId"])
         return {}
     if op == "upsertScheduler":
-        repeat = req.get("repeat") or {}
-        template = req.get("template") or {}
+        repeat = snake_opts(req.get("repeat"))
+        template = dict(req.get("template") or {})
+        if isinstance(template.get("opts"), dict):
+            template["opts"] = snake_opts(template["opts"])
         queue_for(req["queue"]).upsert_job_scheduler(req["schedulerId"], repeat, template)
         return {}
     if op == "getScheduler":
@@ -186,6 +204,9 @@ def handle(req: dict) -> dict:
     if op == "close":
         for queue in QUEUES.values():
             queue.close()
+        QUEUES.clear()
+        sys.stdout.write(json.dumps({"id": req["id"], "ok": True}) + "\n")
+        sys.stdout.flush()
         sys.exit(0)
     raise RuntimeError(f"unknown op: {op}")
 

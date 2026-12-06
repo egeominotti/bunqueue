@@ -95,8 +95,8 @@ export class DlqRateLimitManager<T = unknown> {
 
   // ----------------------------------------------------------- rate limiting
 
-  async setGlobalRateLimit(max: number, duration?: number): Promise<void> {
-    await this.queue.setGlobalRateLimit(max, duration);
+  async setGlobalRateLimit(max: number, duration?: number, ttl?: number): Promise<void> {
+    await this.queue.setGlobalRateLimit(max, duration, ttl);
   }
 
   async removeGlobalRateLimit(): Promise<void> {

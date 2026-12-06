@@ -36,6 +36,7 @@ class BatchAccumulator:
         self._processor: Callable[[List[Job]], List[Any]] = config["processor"]
         self._buffer: List[_Entry] = []
         self._timer: Optional[threading.Timer] = None
+        self._closed = False
         self._lock = threading.Lock()
 
     def build_processor(self) -> Callable[[Job], Any]:
@@ -45,7 +46,7 @@ class BatchAccumulator:
             entry = _Entry(job)
             with self._lock:
                 self._buffer.append(entry)
-                if len(self._buffer) >= self._size:
+                if self._closed or len(self._buffer) >= self._size:
                     self._flush_locked()
                 elif self._timer is None:
                     delay = wait_seconds(self._timeout_ms) if self._timeout_ms > 0 else 0.0
@@ -90,6 +91,7 @@ class BatchAccumulator:
 
     def destroy(self) -> None:
         with self._lock:
+            self._closed = True
             if self._timer:
                 self._timer.cancel()
                 self._timer = None

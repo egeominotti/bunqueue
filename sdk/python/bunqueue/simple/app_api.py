@@ -49,17 +49,30 @@ class BunqueueApi:
 
     # ---------------------------------------------------------- cron
 
+    def _cron_repeat(self, base: Dict[str, Any], opts: Dict[str, Any]) -> Dict[str, Any]:
+        tz = opts.get("timezone") if opts.get("timezone") is not None else opts.get("tz")
+        repeat = {
+            **base,
+            "tz": tz,
+            "limit": opts.get("limit"),
+            "immediately": opts.get("immediately"),
+            "skip_if_no_worker": opts.get("skip_if_no_worker"),
+            "skip_missed_on_restart": opts.get("skip_missed_on_restart"),
+            "prevent_overlap": opts.get("prevent_overlap"),
+        }
+        return {k: v for k, v in repeat.items() if v is not None}
+
     def cron(self, scheduler_id: str, pattern: str, data: Any = None, **opts: Any) -> None:
         self.queue.upsert_job_scheduler(
             scheduler_id,
-            {"pattern": pattern, "tz": opts.get("timezone"), "limit": opts.get("limit")},
+            self._cron_repeat({"pattern": pattern}, opts),
             {"name": scheduler_id, "data": data, "opts": opts.get("job_opts")},
         )
 
     def every(self, scheduler_id: str, interval_ms: int, data: Any = None, **opts: Any) -> None:
         self.queue.upsert_job_scheduler(
             scheduler_id,
-            {"every": interval_ms, "limit": opts.get("limit")},
+            self._cron_repeat({"every": interval_ms}, opts),
             {"name": scheduler_id, "data": data, "opts": opts.get("job_opts")},
         )
 
@@ -121,16 +134,29 @@ class BunqueueApi:
         self.queue.resume()
         self.worker.resume()
 
-    def close(self, force: bool = False) -> None:
+    def close(self, force: bool = False, timeout: Optional[float] = None) -> None:
+        stop_event = getattr(self.worker, "_stop", None)
+        if stop_event is not None:
+            stop_event.set()
         if self._ager:
             self._ager.destroy()
         if self._cb:
             self._cb.destroy()
         if self._batch_acc:
             self._batch_acc.destroy()
-        self._cancellation.destroy_all()
-        self.worker.close(timeout=0 if force else None)
-        self.queue.close()
+        if force:
+            if self._rate_gate:
+                self._rate_gate.destroy()
+            self._cancellation.destroy_all()
+        try:
+            close_timeout = 0 if force and timeout is None else timeout
+            self.worker.close(timeout=close_timeout, force=force)
+        finally:
+            if not force:
+                if self._rate_gate:
+                    self._rate_gate.destroy()
+                self._cancellation.destroy_all()
+            self.queue.close()
 
     def is_running(self) -> bool:
         return self.worker.is_running()
