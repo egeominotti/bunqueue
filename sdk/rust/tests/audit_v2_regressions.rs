@@ -893,9 +893,6 @@ fn v2_job_lease_bound_control_methods_suppress_auto_ack_and_heartbeats() {
         "producer Job must have token() == None"
     );
 
-    let j_wait = queue
-        .add("wait-me", Value::from("wait"), JobOptions::default())
-        .expect("add wait");
     let j_change = queue
         .add("change-me", Value::from("change"), JobOptions::default())
         .expect("add change");
@@ -909,9 +906,16 @@ fn v2_job_lease_bound_control_methods_suppress_auto_ack_and_heartbeats() {
             JobOptions::default(),
         )
         .expect("add children");
+    // Enqueue wait-me last: MoveToWait preserves FIFO head runAt, so putting it ahead of
+    // other ready jobs would legitimately re-deliver it at the queue head on the next pull.
+    let j_wait = queue
+        .add("wait-me", Value::from("wait"), JobOptions::default())
+        .expect("add wait");
 
     let saw_tokens = Arc::new(AtomicUsize::new(0));
     let saw_tokens_c = saw_tokens.clone();
+    let seen_names = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_names_c = seen_names.clone();
     let hb_after_transition = Arc::new(AtomicUsize::new(0));
     let hb_flag = Arc::new(AtomicBool::new(false));
     let hb_after_c = hb_after_transition.clone();
@@ -931,6 +935,7 @@ fn v2_job_lease_bound_control_methods_suppress_auto_ack_and_heartbeats() {
             if job.token().is_some_and(|t| !t.is_empty()) {
                 saw_tokens_c.fetch_add(1, Ordering::SeqCst);
             }
+            seen_names_c.lock().unwrap().push(job.name().to_string());
             match job.name().as_str() {
                 "delay-me" => {
                     job.move_to_delayed(30_000)
@@ -990,6 +995,16 @@ fn v2_job_lease_bound_control_methods_suppress_auto_ack_and_heartbeats() {
     worker.close();
 
     assert_eq!(saw_tokens.load(Ordering::SeqCst), 5);
+    assert_eq!(
+        *seen_names.lock().unwrap(),
+        vec![
+            "delay-me",
+            "change-me",
+            "discard-me",
+            "children-me",
+            "wait-me"
+        ]
+    );
     assert_eq!(
         hb_after_transition.load(Ordering::SeqCst),
         0,
