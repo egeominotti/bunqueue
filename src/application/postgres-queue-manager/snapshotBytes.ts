@@ -59,11 +59,14 @@ export function estimateValueBytes(value: unknown): number {
   return bytes;
 }
 
-/** Estimate memory footprint of one completed row in `PostgresQueueSnapshot`. */
+/** Strip completion `result` before storing a row in `jobs` without mutating caller input. */
+export function stripSnapshotResult(row: PostgresStoredJob): PostgresStoredJob {
+  return row.result === undefined ? row : { ...row, result: undefined };
+}
+
+/** Estimate memory footprint of one completed row in `PostgresQueueSnapshot` (excluding `result`). */
 export function estimateStoredJobBytes(row: PostgresStoredJob): number {
-  return (
-    BASE_ROW_OVERHEAD_BYTES + estimateValueBytes(row.job.data) + estimateValueBytes(row.result)
-  );
+  return BASE_ROW_OVERHEAD_BYTES + estimateValueBytes(row.job.data);
 }
 
 /** Count- and byte-bounded LRU cache for completion results in `PostgresQueueSnapshot`. */
@@ -101,8 +104,8 @@ export class BoundedResultCache {
   }
 
   set(id: JobId, queue: string, result: unknown): void {
-    if (this.maxItems <= 0) return;
     this.delete(id);
+    if (this.maxItems <= 0) return;
     const bytes = estimateValueBytes(result);
     if (bytes > this.maxBytes) return;
     this.entries.set(id, { queue, result, bytes });

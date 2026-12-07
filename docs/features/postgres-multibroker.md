@@ -346,12 +346,19 @@ The v22 migration adds three partial indexes on `bunqueue_jobs`
 `selectUngroupedCandidates` (`claimSelection.ts`) to run a pure index-ordered
 FIFO claim path whenever no ready LIFO job exists in the queue. Completed-row
 and unpinned completion-result caches in `PostgresQueueSnapshot` (`snapshot.ts`,
-`snapshotBytes.ts`), `loadAllPostgresJobs`, `loadQueuePostgresJobs`,
+`snapshotBytes.ts`, `batchSnapshot.ts`), `loadAllPostgresJobs`, `loadQueuePostgresJobs`,
 `loadPostgresCompletionResults`, and `assertPostgresSnapshotBudget` are bounded
 by both count (`maxCompletedJobs` / `maxJobResults`) and payload bytes
 (`maxCompletedPayloadBytes = min(16 MiB, floor(maxSnapshotPayloadBytes / 4))`)
 while keeping per-queue completed totals exact via `evictedCompleted` and
-`completedCount`. During graceful broker shutdown (`bootstrap.ts`,
+`completedCount`. `BoundedResultCache` (`this.results`) is the sole owner of
+completion results in `PostgresQueueSnapshot`: `put()` strips `result`
+(`stripSnapshotResult`, without mutating caller rows) before inserting into
+`this.jobs`, `estimateStoredJobBytes()` budgets only row overhead plus
+`job.data`, `buildClaimedSnapshotRow()` and `buildAppliedEventRow()` never carry
+stale `current?.result`, and `apply()` routes results through `put()` once
+(preserving existing cached results on completed events without an own `result`
+field). During graceful broker shutdown (`bootstrap.ts`,
 `shutdownCoordinator.ts`, `queries.ts`, `leaseRenewal.ts`, `leaseRelease.ts`),
 `beginDrain()` prevents heartbeats on open sockets from stealing `lease_broker_id`
 onto the draining broker, `countOwnedActiveLeases()` drains only this broker
@@ -1112,9 +1119,12 @@ locks that identity and retires its old completion row; reuse is rejected while
 a live consumer still owns that proof. `removeOnComplete` tombstones without a
 live consumer are retained newest-first up to `maxCompletedJobs`, while live
 dependency proofs are pinned outside that cap. The compatibility snapshot keeps
-at most `maxCompletedJobs` completed job rows and an independent
-`maxJobResults` LRU result cache; durable child-result reads still query
-PostgreSQL when that cache is zero or an entry was evicted. To keep job counts
+at most `maxCompletedJobs` completed job rows (with `result` stripped from
+`this.jobs` so `BoundedResultCache` is the sole owner of cached completion
+results and evictions release payloads immediately without double-budgeting
+`completedBytes`) and an independent `maxJobResults` LRU result cache; durable
+child-result reads still query PostgreSQL when that cache is zero or an entry
+was evicted. To keep job counts
 accurate past `maxCompletedJobs`, `loadPostgresManagerSnapshot` reads
 `countPostgresCompletedByQueue` inside the same repeatable-read snapshot,
 `PostgresQueueSnapshot` tracks `evictedCompleted` per queue across hot-cache

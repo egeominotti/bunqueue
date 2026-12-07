@@ -15,6 +15,7 @@ import {
   BoundedResultCache,
   EvictedCompletedTracker,
   estimateStoredJobBytes,
+  stripSnapshotResult,
 } from './snapshotBytes';
 import * as snapshotViews from './snapshotViews';
 
@@ -103,13 +104,12 @@ export class PostgresQueueSnapshot {
     for (const entry of entries) this.results.set(entry.jobId, entry.queue, entry.result);
   }
 
-  put(row: PostgresStoredJob): void {
+  put(row: PostgresStoredJob, preserveExistingResult = false): void {
     this.knownQueues.add(row.job.queue);
     const wasTracked = this.jobs.has(row.job.id);
     this.untrackCompleted(row.job.id);
     if (row.state === 'completed') {
-      this.results.delete(row.job.id);
-      this.results.set(row.job.id, row.job.queue, row.result);
+      if (!preserveExistingResult) this.results.set(row.job.id, row.job.queue, row.result);
       const bytes = estimateStoredJobBytes(row);
       if (this.maxCompletedJobs <= 0 || bytes > this.maxCompletedPayloadBytes) {
         this.jobs.delete(row.job.id);
@@ -117,14 +117,14 @@ export class PostgresQueueSnapshot {
         return;
       }
       if (!wasTracked) this.evicted.consumeIfEvicted(row);
-      this.jobs.set(row.job.id, row);
+      this.jobs.set(row.job.id, stripSnapshotResult(row));
       this.completedOrder.set(row.job.id, bytes);
       this.completedBytes += bytes;
       this.trimCompletedJobs();
       return;
     }
     this.evicted.consumeById(row.job.id);
-    this.jobs.set(row.job.id, row);
+    this.jobs.set(row.job.id, stripSnapshotResult(row));
     this.results.delete(row.job.id);
   }
 
@@ -169,20 +169,17 @@ export class PostgresQueueSnapshot {
       }
       return;
     }
+    const hasResult = Object.hasOwn(event, 'result');
     if (event.removed || event.type === 'removed') {
       this.remove(event.jobId);
-      if (
-        event.type === 'completed' &&
-        event.state === 'completed' &&
-        Object.hasOwn(event, 'result')
-      ) {
+      if (event.type === 'completed' && event.state === 'completed' && hasResult) {
         this.results.set(event.jobId, event.queue, event.result);
       }
       return;
     }
-    if (Object.hasOwn(event, 'result')) this.results.set(event.jobId, event.queue, event.result);
     const next = buildAppliedEventRow(event, this.jobs.get(event.jobId));
-    if (next) this.put(next);
+    if (next) this.put(next, next.state === 'completed' && !hasResult);
+    else if (hasResult) this.results.set(event.jobId, event.queue, event.result);
   }
 
   get(id: JobId): PostgresStoredJob | null {

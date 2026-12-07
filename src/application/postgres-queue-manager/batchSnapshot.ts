@@ -85,7 +85,7 @@ export function buildClaimedSnapshotRow(
   return {
     job: claimed.job,
     state: 'active',
-    result: current?.result,
+    result: undefined,
     error: null,
     dlqEntry: null,
     dlqRetryState: current?.dlqRetryState ?? null,
@@ -108,7 +108,7 @@ export function buildAppliedEventRow(
   return {
     job: event.job,
     state: event.state,
-    result: Object.hasOwn(event, 'result') ? event.result : current?.result,
+    result: Object.hasOwn(event, 'result') ? event.result : undefined,
     error: event.error ?? current?.error ?? null,
     dlqEntry: Object.hasOwn(event, 'dlqEntry')
       ? (event.dlqEntry ?? null)
