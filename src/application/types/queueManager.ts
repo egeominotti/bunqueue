@@ -86,6 +86,8 @@ export interface QueueManagerRuntimeApi {
   onJobCompleted(jobId: JobId): void;
   onJobFailed(jobId: JobId): void;
   onJobsCompleted(jobIds: JobId[]): void;
+  clearFlowFailures(jobId: JobId): void;
+  hasFlowFailures(): boolean;
   hasPendingDeps(): boolean;
   emitDashboardEvent(event: string, data: Record<string, unknown>): void;
   failParentOnChildFailure(job: Job, error: string | undefined): Promise<void>;

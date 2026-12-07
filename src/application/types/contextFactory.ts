@@ -72,6 +72,8 @@ export interface ContextCallbacks {
   onJobCompleted: (completedId: JobId) => void;
   onJobFailed?: (failedId: JobId) => void;
   onJobsCompleted: (completedIds: JobId[]) => void;
+  clearFlowFailures?: (jobId: JobId) => void;
+  hasFlowFailures?: () => boolean;
   hasPendingDeps: () => boolean;
   onRepeat: (job: Job) => void;
   emitDashboardEvent?: (event: string, data: Record<string, unknown>) => void;

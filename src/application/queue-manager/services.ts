@@ -37,6 +37,8 @@ export class QueueManagerServices extends QueueManagerObservability {
     shard.releaseUniqueKey(queue, uniqueKey);
     this.jobIndex.delete(targetId);
     this.storage?.deleteJob(targetId);
+    this.dependencyResults.releaseConsumer(targetId);
+    this.clearFlowFailures(targetId);
   }
 
   removeCron(name: string): boolean {

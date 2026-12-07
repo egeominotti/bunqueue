@@ -38,6 +38,7 @@ export interface PullContext {
   clientJobOwners?: Map<JobId, ClientJobOwner>;
   customIdMap?: MapLike<string, JobId>;
   dependencyResults?: DependencyResultTracker;
+  clearFlowFailures?: (jobId: JobId) => void;
   totalPulled: { value: bigint };
   broadcast: (event: {
     eventType: EventType;
@@ -119,6 +120,7 @@ export function tryDequeueNextJob(
         ctx.customIdMap.delete(job.customId);
       }
       ctx.dependencyResults?.releaseConsumer(job.id);
+      ctx.clearFlowFailures?.(job.id);
       ctx.jobIndex.delete(job.id);
       ctx.dashboardEmit?.('job:expired', {
         queue,

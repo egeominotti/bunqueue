@@ -91,6 +91,7 @@ async function cleanStaleWaitingDependencies(ctx: BackgroundContext, now: number
           ctx.customIdMap.delete(job.customId);
         }
         ctx.dependencyResults?.releaseConsumer(job.id);
+        ctx.clearFlowFailures?.(job.id);
         ctx.jobIndex.delete(job.id);
         count++;
       }

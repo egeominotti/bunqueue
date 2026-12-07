@@ -5,6 +5,7 @@ import { QueueManagerServices } from './services';
 
 export class QueueManagerDependencyRuntime extends QueueManagerServices {
   protected onJobsCompleted(completedIds: JobId[]): void {
+    this.clearFlowFailuresBatch(completedIds);
     for (const id of completedIds) this.pendingDepChecks.add(id);
     this.scheduleDependencyFlush();
   }

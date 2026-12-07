@@ -149,7 +149,9 @@ do not re-poll in a tight loop.
   control, limits, job management, stats, observability, dependency propagation,
   and lifecycle each live in their own module. Stateless hot-path algorithms
   remain under [`operations/`](../src/application/operations) and receive
-  explicit contexts from `ContextFactory`; their contracts live separately in
+  explicit contexts from `ContextFactory`
+  ([`contextFactory.ts`](../src/application/contextFactory.ts),
+  [`contextBuilders.ts`](../src/application/contextBuilders.ts)); their contracts live separately in
   [`application/types/`](../src/application/types). Active-job management claims
   are split into `jobMoveOperations.ts` (state/resource transitions) and
   `jobClaim.ts` (lease/client ownership cleanup). `Cancel` lives in

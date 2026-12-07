@@ -8,11 +8,16 @@ import { CronScheduler } from '../../infrastructure/scheduler/cronScheduler';
 import { assertPersistedCronsSupported } from '../../infrastructure/scheduler/cron/persisted';
 import { RWLock } from '../../shared/lock';
 import { SHARD_COUNT } from '../../shared/hash';
+import { queueLog } from '../../shared/logger';
 import { BoundedMap, BoundedSet, LRUMap } from '../../shared/lru';
 import { WebhookManager } from '../webhookManager';
 import { WorkerManager } from '../workerManager';
 import { EventsManager } from '../eventsManager';
-import { createMonitoringState, type MonitoringState } from '../monitoringChecks';
+import {
+  clearWorkerMonitoringState,
+  createMonitoringState,
+  type MonitoringState,
+} from '../monitoringChecks';
 import type { OperationalMetrics } from '../metricsExporter';
 import { DEFAULT_CONFIG, type QueueManagerConfig } from '../types';
 import { resolveQueueManagerConfig } from '../types/config';
@@ -107,6 +112,31 @@ export abstract class QueueManagerState {
     else this.timeoutScheduler.cancel(jobId);
   }
 
+  protected hasFlowFailures(): boolean {
+    return this.failedChildrenValues.size > 0 || this.ignoredChildrenFailures.size > 0;
+  }
+
+  protected clearFlowFailures(jobId: JobId): void {
+    const hadFailed = this.failedChildrenValues.delete(jobId);
+    const hadIgnored = this.ignoredChildrenFailures.delete(jobId);
+    if (!hadFailed && !hadIgnored) return;
+    try {
+      this.storage?.deleteFlowFailure(jobId);
+    } catch (err) {
+      queueLog.error('Failed to delete persisted flow failure state', {
+        jobId: String(jobId),
+        error: String(err),
+      });
+    }
+  }
+
+  protected clearFlowFailuresBatch(jobIds: readonly JobId[]): void {
+    if (!this.hasFlowFailures()) return;
+    for (let i = 0; i < jobIds.length; i++) {
+      this.clearFlowFailures(jobIds[i]);
+    }
+  }
+
   constructor(config: QueueManagerConfig = {}) {
     this.config = resolveQueueManagerConfig(config);
     // Parse the runtime env vars now, before storage opens: a malformed value fails
@@ -122,7 +152,8 @@ export abstract class QueueManagerState {
       this.telemetryJournal = new QueueTelemetryJournal(
         this.storage,
         this.config.maxQueueEvents,
-        this.config.maxMetricDataPoints
+        this.config.maxMetricDataPoints,
+        this.config.maxCustomIds
       );
       cleanupFailedInitialization.push(() => this.telemetryJournal.clearMemory());
       this.completedJobsData = new BoundedMap(this.config.maxCompletedJobs);
@@ -177,6 +208,9 @@ export abstract class QueueManagerState {
 
       this.webhookManager = new WebhookManager({ validateUrls: config.validateWebhookUrls });
       this.workerManager = new WorkerManager();
+      this.workerManager.onRemove((workerId) => {
+        clearWorkerMonitoringState(this.monitoringState, workerId);
+      });
       cleanupFailedInitialization.push(() => this.workerManager.stop());
       this.cronScheduler.setWorkerCheckCallback(
         (queue) => this.workerManager.getForQueue(queue).length > 0

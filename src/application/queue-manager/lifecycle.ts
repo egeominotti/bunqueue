@@ -35,6 +35,9 @@ export class QueueManagerLifecycle extends QueueManagerDependencies {
     this.repeatChain.clear();
     this.failedChildrenValues.clear();
     this.ignoredChildrenFailures.clear();
+    this.monitoringState.queueIdleSince.clear();
+    this.monitoringState.queueThresholdEmitted.clear();
+    this.monitoringState.workerOverloadedSince.clear();
     for (const shard of this.processingShards) shard.clear();
     for (const shard of this.shards) {
       shard.waitingDeps.clear();

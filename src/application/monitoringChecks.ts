@@ -43,6 +43,17 @@ export function createMonitoringState(
   };
 }
 
+/** Remove per-queue monitoring state when a queue is unregistered or obliterated. */
+export function clearQueueMonitoringState(state: MonitoringState, queue: string): void {
+  state.queueIdleSince.delete(queue);
+  state.queueThresholdEmitted.delete(queue);
+}
+
+/** Remove per-worker monitoring state when a worker is unregistered or removed as stale. */
+export function clearWorkerMonitoringState(state: MonitoringState, workerId: string): void {
+  state.workerOverloadedSince.delete(workerId);
+}
+
 export interface MonitoringContext {
   queueNamesCache: Set<string>;
   shards: Shard[];

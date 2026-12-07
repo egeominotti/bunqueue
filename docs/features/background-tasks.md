@@ -119,6 +119,8 @@ export interface MonitoringState {
 }
 // Default: readMonitoringThresholds() (src/config/componentEnv.ts); warns and resolves to 0 on -1/unreadable values, throws ConfigError on misread forms (1e12, 30s) or unsafe integers.
 export function createMonitoringState(thresholds?: MonitoringThresholds): MonitoringState;
+export function clearQueueMonitoringState(state: MonitoringState, queue: string): void;
+export function clearWorkerMonitoringState(state: MonitoringState, workerId: string): void;
 export function runMonitoringChecks(ctx: MonitoringContext): void;
 ```
 
@@ -170,7 +172,7 @@ See [data-model](../data-model.md) for full definitions. The most relevant shape
   `timedOutJobs: BoundedMap<JobId, RetiredTimeoutGeneration>` (latest retired
   generation by ID), and `retiredTimeoutLeaseTokens` (exact retained lease
   history for late outcomes).
-- `LockContext` (`src/application/types/contexts.ts`): narrowed view passed to `checkExpiredLocks`, built by `getLockContext` in `background/lifecycle.ts`. It MUST carry `storage: ctx.storage`: this is the only production path to `checkExpiredLocks`, and without it the `saveDlqEntry`/`deleteJob` persistence inside `handleRecoveryBoundExceeded` (`lockManager.ts:219`) silently no-ops through optional chaining (issue #110: the #97 fix never executed on this path from 2.8.17 to 2.8.27, leaving orphan `active` rows in SQLite and memory-only DLQ entries).
+- `LockContext` (`src/application/types/contexts.ts`): narrowed view passed to `checkExpiredLocks`, built by `getLockContext` in `background/lifecycle.ts`. It MUST carry `storage: ctx.storage` (this is the only production path to `checkExpiredLocks`; without it the `saveDlqEntry`/`deleteJob` persistence inside `handleRecoveryBoundExceeded` silently no-ops through optional chaining, issue #110), and also carries `dependencyResults` and `clearFlowFailures` so terminal lock expiration and protected-cron discard release `DependencyResultTracker.protectedResults` pins and flow-failure maps.
 - `DEFAULT_CONFIG` (`src/application/types/config.ts`): the interval defaults (see [Configuration](#configuration)).
 - `Job`: fields read/written by these tasks: `timeout`, `startedAt`, `lastHeartbeat`, `stallCount`, `attempts`, `runAt`, `dependsOn`, `uniqueKey`, `customId`, `deduplicationTtl`, `timeline`.
 - `TaskErrorState` / `MonitoringState`: module-local tracking shapes shown above.

@@ -46,6 +46,8 @@ export interface AckContext {
   onJobCompleted: (jobId: JobId) => void;
   onJobFailed?: (jobId: JobId) => void;
   onJobsCompleted?: (jobIds: JobId[]) => void;
+  clearFlowFailures?: (jobId: JobId) => void;
+  hasFlowFailures?: () => boolean;
   needsBroadcast?: () => boolean;
   emitDashboardEvent?: (event: string, data: Record<string, unknown>) => void;
   hasPendingDeps?: () => boolean;
@@ -117,6 +119,8 @@ export interface FinalizeContext {
   broadcastBatch?: (events: readonly JobEvent[]) => void;
   onJobCompleted: (jobId: JobId) => void;
   onJobsCompleted?: (jobIds: JobId[]) => void;
+  clearFlowFailures?: (jobId: JobId) => void;
+  hasFlowFailures?: () => boolean;
   needsBroadcast?: () => boolean;
   hasPendingDeps?: () => boolean;
   onRepeat?: (job: Job) => void;

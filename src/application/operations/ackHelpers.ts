@@ -178,10 +178,12 @@ export function finalizeBatchAck<T>(
     }
   }
 
+  const hasFlowFailures = ctx.clearFlowFailures ? (ctx.hasFlowFailures?.() ?? true) : false;
   for (let i = 0; i < jobCount; i++) {
     const { id, result } = extractedJobs[i];
     if (includeResults && result !== undefined) ctx.dependencyResults?.retain(id, result);
     ctx.dependencyResults?.releaseConsumer(id);
+    if (hasFlowFailures) ctx.clearFlowFailures!(id);
   }
 
   // Broadcast events

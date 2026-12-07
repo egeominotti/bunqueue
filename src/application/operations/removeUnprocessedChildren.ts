@@ -23,6 +23,7 @@ export interface RemoveUnprocessedChildrenContext {
   readonly jobLocks: Map<JobId, JobLock>;
   readonly customIdMap: MapLike<string, JobId>;
   readonly dependencyResults: DependencyResultTracker;
+  readonly clearFlowFailures?: (jobId: JobId) => void;
   readonly eventsManager: EventsManager;
   getJob(jobId: JobId): Promise<Job | null>;
   getPushContext(): PushContext;
@@ -242,6 +243,7 @@ export async function removeUnprocessedChildrenOp(
         ctx.customIdMap.delete(job.customId);
       }
       ctx.dependencyResults.releaseConsumer(job.id);
+      ctx.clearFlowFailures?.(job.id);
       clearJobLeaseTracking(job.id, ctx.jobLocks);
       ctx.jobIndex.delete(job.id);
       removedEvents.push({ id: job.id, queue: queueName });

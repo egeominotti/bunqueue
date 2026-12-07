@@ -24,6 +24,8 @@ function getLockContext(ctx: BackgroundContext): LockContext {
     dashboardEmit: ctx.dashboardEmit,
     storage: ctx.storage,
     timeoutScheduler: ctx.timeoutScheduler,
+    dependencyResults: ctx.dependencyResults,
+    clearFlowFailures: ctx.clearFlowFailures,
     onChildTerminalFailure: ctx.onChildTerminalFailure,
     onChildDependencyOption: ctx.onChildDependencyOption,
   };
@@ -65,7 +67,9 @@ export function startBackgroundTasks(
     }, ctx.config.dependencyCheckMs);
     intervals.push(depCheckInterval);
 
-    const stallCheckInterval = safeInterval(() => checkStalledJobs(ctx), ctx.config.stallCheckMs);
+    const stallCheckInterval = safeInterval(() => {
+      void checkStalledJobs(ctx);
+    }, ctx.config.stallCheckMs);
     intervals.push(stallCheckInterval);
     const dlqMaintenanceInterval = safeInterval(
       () => performDlqMaintenance(ctx),

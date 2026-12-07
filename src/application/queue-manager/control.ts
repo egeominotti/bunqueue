@@ -7,6 +7,7 @@ import {
 } from '../dependencyCompletions';
 import * as queueControl from '../operations/queueControl';
 import { detachClientJob } from '../clientOwnership';
+import { clearQueueMonitoringState } from '../monitoringChecks';
 import { clearJobLeaseTracking } from '../operations/jobClaim';
 import { QueueManagerQueries } from './queries';
 
@@ -103,8 +104,7 @@ export class QueueManagerControl extends QueueManagerQueries {
       this.jobLogQueues.delete(jobId);
       clearJobLeaseTracking(jobId, this.jobLocks);
       this.dependencyResults.releaseConsumer(jobId);
-      this.failedChildrenValues.delete(jobId);
-      this.ignoredChildrenFailures.delete(jobId);
+      this.clearFlowFailures(jobId);
       this.pendingDepChecks.delete(jobId);
       this.stalledCandidates.delete(jobId);
       this.repeatChain.delete(jobId);
@@ -175,6 +175,7 @@ export class QueueManagerControl extends QueueManagerQueries {
   protected purgeQueueMetadata(queue: string): void {
     this.perQueueMetrics.delete(queue);
     this.telemetryJournal.clearQueueMemory(queue);
+    clearQueueMonitoringState(this.monitoringState, queue);
   }
 
   private dependencyReferencesAfterObliterate(queue: string): Set<JobId> {
@@ -206,6 +207,7 @@ export class QueueManagerControl extends QueueManagerQueries {
   protected unregisterQueueName(queue: string): void {
     this.queueNamesCache.delete(queue);
     this.telemetryJournal.clearQueueEventsMemory(queue);
+    clearQueueMonitoringState(this.monitoringState, queue);
   }
 
   protected releaseCompletionPins(dependencyIds: Iterable<JobId>): void {

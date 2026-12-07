@@ -74,6 +74,8 @@ export interface LockContext extends FlowChildFailureCallbacks {
   dashboardEmit?: (event: string, data: Record<string, unknown>) => void;
   storage: SqliteStorage | null;
   timeoutScheduler: JobTimeoutScheduler;
+  dependencyResults?: DependencyResultTracker;
+  clearFlowFailures?: (jobId: JobId) => void;
 }
 
 /** Stall detection applies a flow child's failure policy through the callbacks. */
@@ -82,6 +84,7 @@ export interface BackgroundContext extends QueueManagerState, FlowChildFailureCa
   registerQueueName: (queue: string) => void;
   unregisterQueueName: (queue: string) => void;
   dashboardEmit?: (event: string, data: Record<string, unknown>) => void;
+  clearFlowFailures?: (jobId: JobId) => void;
   workerManager: WorkerManager;
   monitoringState: MonitoringState;
   completedJobsData: BoundedMap<JobId, Job>;

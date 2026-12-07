@@ -56,6 +56,7 @@ export class QueueManagerFlowFailures extends QueueManagerDependencyRuntime {
       ownsTerminal ? [entry.job.id] : [],
       false
     );
+    if (ownsTerminal) this.clearFlowFailures(entry.job.id);
   }
 
   getJobIndex(): Map<JobId, JobLocation> {

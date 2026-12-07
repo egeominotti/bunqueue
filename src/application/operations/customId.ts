@@ -36,6 +36,7 @@ export interface CustomIdContext {
   jobIndex: Map<JobId, JobLocation>;
   jobLocks?: Map<JobId, JobLock>;
   removedResults?: RemovedResults;
+  clearFlowFailures?: (jobId: JobId) => void;
 }
 
 export type CustomIdResult =
@@ -156,6 +157,7 @@ export function commitCustomIdAdmission(
     ctx.jobLogQueues.delete(id);
     // Nor the retained result of an earlier generation removed on completion.
     ctx.removedResults?.forget(id);
+    ctx.clearFlowFailures?.(id);
   }
 
   // A recycled deterministic ID starts with no timeout or retired-lease state.

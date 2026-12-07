@@ -133,6 +133,7 @@ export function commitDedupReplacement(
 
   ctx.jobIndex.delete(oldJob.id);
   ctx.dependencyResults.releaseConsumer(oldJob.id);
+  ctx.clearFlowFailures?.(oldJob.id);
   if (oldJob.customId && ctx.customIdMap.get(oldJob.customId) === oldJob.id) {
     ctx.customIdMap.delete(oldJob.customId);
   }

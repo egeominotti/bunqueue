@@ -85,6 +85,7 @@ function commitDiscardToDlq(
   }
   // Single SQLite transaction prevents SIGKILL from splitting DLQ insert and jobs delete (P5-1).
   ctx.storage?.commitFailedJob(jobId, dlqEntry, null);
+  ctx.clearFlowFailures?.(jobId);
 }
 
 /** Discard a waiting or active job to the DLQ. */

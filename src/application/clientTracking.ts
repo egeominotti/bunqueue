@@ -216,6 +216,8 @@ function releaseJobToQueue(opts: ReleaseJobOptions): number {
     ctx.jobIndex.delete(jobId);
     shard.notify(job.queue);
     ctx.storage?.deleteJob(jobId);
+    ctx.dependencyResults?.releaseConsumer(jobId);
+    ctx.clearFlowFailures?.(jobId);
     return 1;
   }
 

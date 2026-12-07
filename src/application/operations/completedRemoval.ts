@@ -39,6 +39,7 @@ export interface CompletedRemovalContext {
   jobLogs: { delete(jobId: JobId): boolean };
   jobLogQueues: { get(jobId: JobId): string | undefined; delete(jobId: JobId): boolean };
   dependencyResults: DependencyResultTracker;
+  clearFlowFailures?: (jobId: JobId) => void;
   depCompletions?: DependencyCompletionTracker;
   maxDependencyCompletions: number;
   eventsManager: EventsManager;

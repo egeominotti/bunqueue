@@ -144,6 +144,7 @@ export class QueueManagerDependencies extends QueueManagerFlowOptions {
       jobLocks: this.jobLocks,
       customIdMap: this.customIdMap,
       dependencyResults: this.dependencyResults,
+      clearFlowFailures: (id) => this.clearFlowFailures(id),
       eventsManager: this.eventsManager,
       getJob: (id) => this.getJob(id),
       getPushContext: () => this.contextFactory.getPushContext(),

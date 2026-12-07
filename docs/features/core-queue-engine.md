@@ -41,7 +41,7 @@ Internal:
 - `shardIndex`, `SHARD_COUNT`, `SHARD_MASK`, `fnv1a`, `processingShardIndex`, `uuid` from `src/shared/hash.ts`.
 - `RWLock` / `withWriteLock` from `src/shared/lock.ts` (see [Concurrency & Locking](./concurrency-and-locking.md)).
 - `LRUMap`, `BoundedSet`, `BoundedMap` from `src/shared/lru.ts` (see [Data Structures](./data-structures.md)).
-- `ContextFactory` (`src/application/contextFactory.ts`): builds the per-operation context objects passed to delegated modules.
+- `ContextFactory` (`src/application/contextFactory.ts`, with secondary builders in `src/application/contextBuilders.ts`): builds the per-operation context objects passed to delegated modules.
 - Operation modules: `operations/push`, `operations/flowPush`, `operations/pull`, `operations/ack`, `operations/queueControl`, `operations/jobManagement`, `operations/jobPromotion`, `operations/jobMoveOperations`, `operations/jobClaim`, `operations/jobStateTransitions`, `operations/parentLink`, `operations/queryOperations`.
 - Managers: `WebhookManager`, `WorkerManager`, `EventsManager`, `CronScheduler`, `dlqManager`, `jobLogsManager`, `lockManager`, `statsManager`, `backgroundTasks`, `dependencyProcessor`.
 - `SqliteStorage` (`src/infrastructure/persistence/sqlite.ts`): optional; only constructed by `queue-manager/state.ts` when `config.dataPath` is set.
@@ -125,7 +125,7 @@ including owner-aware release, FIFO group methods,
 
 `ShardCounters` (exported, `shardCounters.ts:19`) + `ShardStats` interface (`shardCounters.ts:10`).
 
-`ContextFactory` (exported, `src/application/contextFactory.ts:20`) with `ContextDependencies` / `ContextCallbacks` interfaces in `src/application/types/contextFactory.ts`.
+`ContextFactory` (exported, `src/application/contextFactory.ts:29`, delegating secondary builders to `src/application/contextBuilders.ts`) with `ContextDependencies` / `ContextCallbacks` interfaces in `src/application/types/contextFactory.ts`.
 
 ## Data Models
 
@@ -406,16 +406,24 @@ used to reject `Job <id> not found`.
   result, bounded by `maxCompletedJobs`.
 - **Repeat-chain leak guard.** `repeatChain` is capped at 10,000 entries; the
   oldest key is evicted past the cap (`queue-manager/repeat.ts:15-19`).
-- **Flow-failure map leak guard.** `failedChildrenValues` /
-  `ignoredChildrenFailures` are released on parent terminal completion or DLQ
-  move (`queue-manager/flow-failures.ts`) and on `obliterate` / `shutdown`
-  (`control.ts`, `lifecycle.ts`).
+- **Flow-failure map leak guard.** `failedChildrenValues`,
+  `ignoredChildrenFailures`, and their persisted SQLite `flow_failures` rows are
+  released via `clearFlowFailures` (`queue-manager/state.ts`) on scalar and
+  batch ACK (`ackHelpers.ts` `finalizeBatchAck`, using an O(1) `hasFlowFailures`
+  fast path so non-flow batches incur zero extra work), terminal failure,
+  `cancel`, `discard`, `drain`, `clean`, `obliterate`, DLQ eviction/purge/removal,
+  stall-to-DLQ, lock-expiry-to-DLQ, protected-cron discard, stale
+  waiting-dependency cleanup, `removeUnprocessedChildren`, TTL expiry,
+  deduplication replacement, custom-ID retirement, orphaned cron removal, and
+  `shutdown` (`lifecycle.ts`).
 - **Cron orphan removal.** On `preventOverlap` upsert, a stale waiting cron job
   is removed by unique key so a reconnecting worker does not pick it up
   immediately (#73, `queue-manager/services.ts`).
-- **Per-queue metric growth.** `perQueueMetrics` is LRU-bounded by
-  `maxCustomIds` in `queue-manager/state.ts`; `obliterate` deletes the entry in
-  `queue-manager/control.ts`.
+- **Per-queue metric growth.** `perQueueMetrics` and in-memory
+  `QueueTelemetryJournal` maps (`metrics` and `eventCounts`) are LRU-bounded by
+  `maxCustomIds` in `queue-manager/state.ts`; `obliterate` deletes the entries in
+  `queue-manager/control.ts`, while empty-queue unregistration preserves
+  lifetime metric history and clears `MonitoringState` entries.
 - **Storage optional.** All `storage?.` calls are guarded; with no `dataPath`, the manager runs fully in-memory and recovery is a no-op.
 - **`shutdown()`** (`queue-manager/lifecycle.ts`) stops the cron scheduler,
   worker manager, and background tasks, clears events and telemetry memory,
@@ -426,7 +434,8 @@ used to reject `Job <id> not found`.
   `jobLogQueues`, `customIdMap`, `pendingDepChecks`, `pendingQueueAdmissions`,
   `pendingQueueObliterations`, `queueNamesCache`, `jobLocks`,
   `stalledCandidates`, `clientJobs`, `clientJobOwners`, `repeatChain`,
-  `failedChildrenValues`, `ignoredChildrenFailures`), `processingShards`, and
+  `failedChildrenValues`, `ignoredChildrenFailures`, `monitoringState`),
+  `processingShards`, and
   each shard's dependency, unique-key, and active-group maps (`waitingDeps`,
   `dependencyIndex`, `waitingChildren`, `uniqueKeys`, `activeGroups`,
   `activeGroupCounts`, `activeGroupHolders`). It leaves `perQueueMetrics` and
@@ -445,7 +454,7 @@ used to reject `Job <id> not found`.
 | `completedRetentionMs` | `null`    | Optional completed-job retention age (applies in both SQLite and memory-only modes). Finite non-negative inputs are floored; negative, non-finite, or unsafe values normalize to `null`. Each cleanup tick removes at most 1,000 oldest eligible completed jobs while protecting live dependency consumers. |
 | `maxJobResults`        | `10_000`  | Size of `jobResults` LRU                                                                                                                                                                                                                                |
 | `maxJobLogs`           | `10_000`  | Size of `jobLogs` LRU                                                                                                                                                                                                                                   |
-| `maxCustomIds`         | `50_000`  | Size of `customIdMap` and `perQueueMetrics` LRU                                                                                                                                                                                                         |
+| `maxCustomIds`         | `50_000`  | Size of `customIdMap`, `perQueueMetrics`, and in-memory `QueueTelemetryJournal` (`metrics`/`eventCounts`) LRUs                                                                                                                                         |
 | `maxWaitingDeps`       | `10_000`  | Compatibility setting; currently not enforced as an admission or eviction bound                                                                                                                                                                         |
 | `maxPrometheusQueues`  | `100`     | Maximum queue label values emitted in one Prometheus scrape; `0` disables per-queue labels                                                                                                                                                              |
 | `maxQueueEvents`       | `10_000`  | Retained lifecycle journal entries per queue, in memory or SQLite                                                                                                                                                                                       |

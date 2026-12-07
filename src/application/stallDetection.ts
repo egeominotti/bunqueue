@@ -27,7 +27,7 @@ import type { BackgroundContext } from './types';
  * Check for stalled jobs and handle them
  * Uses two-phase detection to prevent false positives
  */
-export function checkStalledJobs(ctx: BackgroundContext): void {
+export function checkStalledJobs(ctx: BackgroundContext): Promise<void> {
   const now = Date.now();
   const confirmedStalled: Array<{ job: Job; action: StallAction }> = [];
 
@@ -77,14 +77,20 @@ export function checkStalledJobs(ctx: BackgroundContext): void {
     const config = ctx.shards[shardIndex(job.queue)].getStallConfig(job.queue);
     return config.enabled && getStallAction(job, config, lockedNow) !== StallAction.Keep;
   };
+  const pending: Promise<void>[] = [];
   for (const { job, action } of confirmedStalled) {
-    handleStalledJob(job, action, ctx, stillStalled).catch((err: unknown) => {
-      queueLog.error('Failed to handle stalled job', {
-        jobId: String(job.id),
-        error: String(err),
-      });
-    });
+    pending.push(
+      handleStalledJob(job, action, ctx, stillStalled)
+        .then(() => undefined)
+        .catch((err: unknown) => {
+          queueLog.error('Failed to handle stalled job', {
+            jobId: String(job.id),
+            error: String(err),
+          });
+        })
+    );
   }
+  return pending.length === 0 ? Promise.resolve() : Promise.all(pending).then(() => undefined);
 }
 
 /**
@@ -186,6 +192,8 @@ function moveStalliedJobToDlq(
     ctx.jobIndex.delete(job.id);
     shard.notify(job.queue);
     ctx.storage?.deleteJob(job.id);
+    ctx.dependencyResults?.releaseConsumer(job.id);
+    ctx.clearFlowFailures?.(job.id);
     return null;
   }
 
@@ -206,6 +214,8 @@ function moveStalliedJobToDlq(
   // A flow child's policy record commits with the DLQ move, as on a worker FAIL.
   const flowFailure = flowFailureRecord(job, error);
   persistRecoveryDlqMove(ctx.storage, job.id, entry, flowFailure);
+  ctx.dependencyResults?.releaseConsumer(job.id);
+  ctx.clearFlowFailures?.(job.id);
   if (!flowFailure) return null;
   emitFlowChildFailed(ctx.dashboardEmit, job, error);
   return error;
@@ -228,6 +238,8 @@ function retryStalliedJob(
     ctx.jobIndex.delete(job.id);
     shard.notify(job.queue);
     ctx.storage?.deleteJob(job.id);
+    ctx.dependencyResults?.releaseConsumer(job.id);
+    ctx.clearFlowFailures?.(job.id);
     return;
   }
 

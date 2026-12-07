@@ -44,6 +44,7 @@ async function cancelPendingJob(
       clearJobLeaseTracking(jobId, ctx.jobLocks);
       ctx.storage?.deleteJob(jobId);
       ctx.dependencyResults.releaseConsumer(jobId);
+      ctx.clearFlowFailures?.(jobId);
       return { success: true, queueName: location.queueName, released: [] };
     }
     // Not in the run queue — it may be parked in waitingChildren (moved via
@@ -59,6 +60,7 @@ async function cancelPendingJob(
       clearJobLeaseTracking(jobId, ctx.jobLocks);
       ctx.storage?.deleteJob(jobId);
       ctx.dependencyResults.releaseConsumer(jobId);
+      ctx.clearFlowFailures?.(jobId);
       return { success: true, queueName: location.queueName, released: [] };
     }
     // Or parked in waitingDeps (flow-chain dependent inserted by push.ts while
@@ -80,6 +82,7 @@ async function cancelPendingJob(
       clearJobLeaseTracking(jobId, ctx.jobLocks);
       ctx.storage?.deleteJob(jobId);
       ctx.dependencyResults.releaseConsumer(jobId);
+      ctx.clearFlowFailures?.(jobId);
       return {
         success: true,
         queueName: location.queueName,

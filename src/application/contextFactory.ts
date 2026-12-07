@@ -8,7 +8,16 @@ import type { PullContext } from './operations/pull';
 import type { AckContext } from './operations/ack';
 import type { JobManagementContext } from './operations/jobManagement';
 import type { QueryContext } from './operations/queryOperations';
+import type { QueueControlContext } from './operations/queueControl';
 import type { DlqContext, RetryCompletedContext } from './dlqManager';
+import {
+  buildDlqContext,
+  buildJobMgmtContext,
+  buildLogsContext,
+  buildQueryContext,
+  buildQueueControlContext,
+  buildRetryCompletedContext,
+} from './contextBuilders';
 
 import type { ContextCallbacks, ContextDependencies } from './types/contextFactory';
 
@@ -37,6 +46,8 @@ export class ContextFactory {
       eventsManager: this.deps.eventsManager,
       storage: this.deps.storage,
       timeoutScheduler: this.deps.timeoutScheduler,
+      dependencyResults: this.deps.dependencyResults,
+      clearFlowFailures: this.callbacks.clearFlowFailures,
       onChildTerminalFailure: this.callbacks.onChildTerminalFailure,
       onChildDependencyOption: this.callbacks.onChildDependencyOption,
     };
@@ -81,6 +92,7 @@ export class ContextFactory {
       registerQueueName: this.callbacks.registerQueueName,
       unregisterQueueName: this.callbacks.unregisterQueueName,
       dashboardEmit: this.callbacks.emitDashboardEvent,
+      clearFlowFailures: this.callbacks.clearFlowFailures,
       onChildTerminalFailure: this.callbacks.onChildTerminalFailure,
       onChildDependencyOption: this.callbacks.onChildDependencyOption,
       workerManager: this.deps.workerManager,
@@ -139,6 +151,7 @@ export class ContextFactory {
       dashboardEmit: this.callbacks.emitDashboardEvent,
       registerQueueName: this.callbacks.registerQueueName,
       onQueueAdmissionsDrained: this.callbacks.onQueueAdmissionsDrained,
+      clearFlowFailures: this.callbacks.clearFlowFailures,
     };
   }
 
@@ -159,6 +172,7 @@ export class ContextFactory {
       broadcast: this.deps.eventsManager.broadcast.bind(this.deps.eventsManager),
       broadcastBatch: this.deps.eventsManager.broadcastBatch.bind(this.deps.eventsManager),
       dashboardEmit: this.callbacks.emitDashboardEvent,
+      clearFlowFailures: this.callbacks.clearFlowFailures,
     };
   }
 
@@ -189,6 +203,8 @@ export class ContextFactory {
       onJobCompleted: this.callbacks.onJobCompleted,
       onJobFailed: this.callbacks.onJobFailed,
       onJobsCompleted: this.callbacks.onJobsCompleted,
+      clearFlowFailures: this.callbacks.clearFlowFailures,
+      hasFlowFailures: this.callbacks.hasFlowFailures,
       needsBroadcast: this.deps.eventsManager.needsBroadcast.bind(this.deps.eventsManager),
       hasPendingDeps: this.callbacks.hasPendingDeps,
       onRepeat: this.callbacks.onRepeat,
@@ -199,101 +215,26 @@ export class ContextFactory {
   }
 
   getJobMgmtContext(): JobManagementContext {
-    return {
-      storage: this.deps.storage,
-      shards: this.deps.shards,
-      shardLocks: this.deps.shardLocks,
-      processingShards: this.deps.processingShards,
-      processingLocks: this.deps.processingLocks,
-      jobIndex: this.deps.jobIndex,
-      jobLocks: this.deps.jobLocks,
-      clientJobs: this.deps.clientJobs,
-      clientJobOwners: this.deps.clientJobOwners,
-      completedJobs: this.deps.completedJobs,
-      completedJobsData: this.deps.completedJobsData,
-      jobResults: this.deps.jobResults,
-      jobResultQueues: this.deps.jobResultQueues,
-      jobLogs: this.deps.jobLogs,
-      jobLogQueues: this.deps.jobLogQueues,
-      dependencyResults: this.deps.dependencyResults,
-      customIdMap: this.deps.customIdMap,
-      depCompletions: this.deps.depCompletions,
-      maxDependencyCompletions: this.deps.config.maxCompletedJobs,
-      webhookManager: this.deps.webhookManager,
-      eventsManager: this.deps.eventsManager,
-      repeatChain: this.deps.repeatChain,
-    };
+    return buildJobMgmtContext(this.deps, this.callbacks);
   }
 
   getQueryContext(): QueryContext {
-    return {
-      storage: this.deps.storage,
-      shards: this.deps.shards,
-      shardLocks: this.deps.shardLocks,
-      processingShards: this.deps.processingShards,
-      processingLocks: this.deps.processingLocks,
-      jobIndex: this.deps.jobIndex,
-      completedJobs: this.deps.completedJobs,
-      completedJobsData: this.deps.completedJobsData,
-      jobResults: this.deps.jobResults,
-      dependencyResults: this.deps.dependencyResults,
-      customIdMap: this.deps.customIdMap,
-    };
+    return buildQueryContext(this.deps);
   }
 
   getDlqContext(): DlqContext {
-    return {
-      shards: this.deps.shards,
-      jobIndex: this.deps.jobIndex,
-      jobResults: this.deps.jobResults,
-      jobResultQueues: this.deps.jobResultQueues,
-      dependencyResults: this.deps.dependencyResults,
-      customIdMap: this.deps.customIdMap,
-      jobLogs: this.deps.jobLogs,
-      jobLogQueues: this.deps.jobLogQueues,
-      storage: this.deps.storage,
-    };
+    return buildDlqContext(this.deps, this.callbacks);
   }
 
   getRetryCompletedContext(): RetryCompletedContext {
-    return {
-      shards: this.deps.shards,
-      jobIndex: this.deps.jobIndex,
-      jobLogs: this.deps.jobLogs,
-      jobLogQueues: this.deps.jobLogQueues,
-      storage: this.deps.storage,
-      completedJobs: this.deps.completedJobs,
-      completedJobsData: this.deps.completedJobsData,
-      jobResults: this.deps.jobResults,
-      jobResultQueues: this.deps.jobResultQueues,
-      dependencyResults: this.deps.dependencyResults,
-      customIdMap: this.deps.customIdMap,
-    };
+    return buildRetryCompletedContext(this.deps, this.callbacks);
   }
 
   getLogsContext() {
-    return {
-      jobIndex: this.deps.jobIndex,
-      jobLogs: this.deps.jobLogs,
-      jobLogQueues: this.deps.jobLogQueues,
-      maxLogsPerJob: this.deps.maxLogsPerJob,
-    };
+    return buildLogsContext(this.deps);
   }
 
-  getQueueControlContext() {
-    return {
-      shards: this.deps.shards,
-      jobIndex: this.deps.jobIndex,
-      processingShards: this.deps.processingShards,
-      completedJobs: this.deps.completedJobs,
-      completedJobsData: this.deps.completedJobsData,
-      jobResults: this.deps.jobResults,
-      jobResultQueues: this.deps.jobResultQueues,
-      dependencyResults: this.deps.dependencyResults,
-      jobLogs: this.deps.jobLogs,
-      jobLogQueues: this.deps.jobLogQueues,
-      customIdMap: this.deps.customIdMap,
-      storage: this.deps.storage,
-    };
+  getQueueControlContext(): QueueControlContext {
+    return buildQueueControlContext(this.deps, this.callbacks);
   }
 }

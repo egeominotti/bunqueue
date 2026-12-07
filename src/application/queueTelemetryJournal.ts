@@ -1,6 +1,9 @@
 import type { QueueMetrics, QueueMetricType } from '../domain/types/metrics';
 import { EventType, type JobEvent } from '../domain/types/queue';
 import type { SqliteStorage } from '../infrastructure/persistence/sqlite';
+import { LRUMap } from '../shared/lru';
+
+const DEFAULT_MAX_TRACKED_QUEUES = 50_000;
 
 interface MetricState {
   total: number;
@@ -23,20 +26,26 @@ function assertNonNegativeInteger(value: number, name: string): void {
 
 /** Per-queue bounded event journal and cumulative minute metrics. */
 export class QueueTelemetryJournal {
-  private readonly eventCounts = new Map<string, number>();
-  private readonly metrics = new Map<string, Map<QueueMetricType, MetricState>>();
+  private readonly eventCounts: LRUMap<string, number>;
+  private readonly metrics: LRUMap<string, Map<QueueMetricType, MetricState>>;
   private readonly maxEvents: number;
   private readonly maxMetricDataPoints: number;
+  private readonly maxTrackedQueues: number;
 
   constructor(
     private readonly storage: SqliteStorage | null,
     maxEvents: number,
-    maxMetricDataPoints: number
+    maxMetricDataPoints: number,
+    maxTrackedQueues = DEFAULT_MAX_TRACKED_QUEUES
   ) {
     assertNonNegativeInteger(maxEvents, 'maxQueueEvents');
     assertNonNegativeInteger(maxMetricDataPoints, 'maxMetricDataPoints');
+    assertNonNegativeInteger(maxTrackedQueues, 'maxTrackedQueues');
     this.maxEvents = maxEvents;
     this.maxMetricDataPoints = maxMetricDataPoints;
+    this.maxTrackedQueues = maxTrackedQueues;
+    this.eventCounts = new LRUMap(maxTrackedQueues);
+    this.metrics = new LRUMap(maxTrackedQueues);
   }
 
   record(event: JobEvent): void {
@@ -44,6 +53,8 @@ export class QueueTelemetryJournal {
       this.storage.recordQueueEvent(event, this.maxEvents, this.maxMetricDataPoints);
       return;
     }
+
+    if (this.maxTrackedQueues === 0) return;
 
     if (this.maxEvents > 0) {
       const retained = this.eventCounts.get(event.queue) ?? 0;

@@ -27,12 +27,15 @@ queue.trimEvents(maxLength);
 
 `QueueTelemetryJournal` tracks bounded lifecycle-event retention per queue and
 updates completed/failed counters only for terminal outcomes; a failed attempt
-that will retry is not counted as a terminal failure. In memory-only mode it
-stores only the retained event count needed by `trimEvents`, not event payloads;
-subscribers still receive the original events synchronously. This keeps trim
-semantics exact without retaining payload objects or front-splicing arrays.
-Automatic empty-queue cleanup releases that event count while preserving the
-queue's cumulative metric history; `obliterate` clears both. Metric data is a
+that will retry is not counted as a terminal failure. In memory-only mode it stores only the retained event count needed by
+`trimEvents`, not event payloads; subscribers still receive the original events
+synchronously. This keeps trim semantics exact without retaining payload objects
+or front-splicing arrays. Both in-memory maps (`metrics` and `eventCounts`) are
+`LRUMap` instances bounded by `maxTrackedQueues` (wired from
+`QueueManagerConfig.maxCustomIds`, default `50_000`), bounding ephemeral-queue
+memory while automatic empty-queue cleanup releases the event count and
+preserves cumulative metric history (`removeOnComplete: true`); `obliterate`
+clears both. Metric data is a
 continuous sequence of one-minute buckets in newest-first order, spanning from
 the newest recorded minute bucket to the oldest retained bucket with zero-filled
 gaps (returning `[]` when no buckets exist). `start`/`end` are inclusive list
@@ -329,7 +332,10 @@ load, and live in `MonitoringState.thresholds`. Before, `1e12` (parsed as 1) fir
 `resolveServerConfig` on a server and from the `QueueManager` constructor in
 embedded mode. A NaN threshold silently disabled its check (`now - since >= NaN`
 is never true); `abc` and `-1` still disable it, now with a warning (logged once by
-the component in embedded mode).
+the component in embedded mode). `clearQueueMonitoringState` (called on queue
+unregistration and `obliterate`) and `clearWorkerMonitoringState` (wired to
+`WorkerManager.onRemove`) reclaim `queueIdleSince`, `queueThresholdEmitted`, and
+`workerOverloadedSince` entries as queues and workers disappear.
 
 ## Related Documentation
 

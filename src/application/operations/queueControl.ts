@@ -24,6 +24,7 @@ export interface QueueControlContext {
   jobLogQueues?: Map<JobId, string>;
   customIdMap?: MapLike<string, JobId>;
   dependencyResults: DependencyResultTracker;
+  clearFlowFailures?: (jobId: JobId) => void;
   // Required (nullable): see LockContext.storage — an optional field lets a
   // builder silently drop persistence (#110-class bug).
   storage: SqliteStorage | null;
@@ -59,6 +60,7 @@ export function drainQueue(queue: string, ctx: QueueControlContext): number {
     ctx.jobIndex.delete(jobId);
     ctx.dependencyResults.releaseConsumer(jobId);
     safeDeleteJob(ctx, jobId);
+    safeClearFlowFailures(ctx, jobId);
   }
   for (const { customId, jobId } of customIds) {
     if (ctx.customIdMap?.get(customId) === jobId) ctx.customIdMap.delete(customId);
@@ -107,6 +109,14 @@ function safeDeleteDlqEntry(ctx: QueueControlContext, jobId: JobId): void {
   }
 }
 
+function safeClearFlowFailures(ctx: QueueControlContext, jobId: JobId): void {
+  try {
+    ctx.clearFlowFailures?.(jobId);
+  } catch {
+    // Same rationale as safeDeleteJob; in-memory maps were already deleted before persistence.
+  }
+}
+
 function cleanWaitingLike(
   queue: string,
   graceMs: number,
@@ -133,6 +143,7 @@ function cleanWaitingLike(
       ctx.jobIndex.delete(jobId);
       ctx.dependencyResults.releaseConsumer(jobId);
       safeDeleteJob(ctx, jobId);
+      safeClearFlowFailures(ctx, jobId);
       removed.push(jobId);
     }
   }
@@ -181,6 +192,7 @@ function cleanFailed(
     ctx.jobLogQueues?.delete(jid);
     safeDeleteDlqEntry(ctx, jid);
     safeDeleteJob(ctx, jid);
+    safeClearFlowFailures(ctx, jid);
   }
   return toRemove;
 }

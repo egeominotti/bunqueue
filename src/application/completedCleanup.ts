@@ -18,6 +18,7 @@ export interface CompletedCleanupContext {
     delete(jobId: JobId): boolean;
   };
   dependencyResults: DependencyResultTracker;
+  clearFlowFailures?: (jobId: JobId) => void;
   storage: SqliteStorage | null;
 }
 
@@ -93,4 +94,5 @@ export function releaseCompletedProjections(
   ctx.completedJobsData.delete(jobId);
   ctx.jobIndex.delete(jobId);
   ctx.dependencyResults.releaseConsumer(jobId);
+  ctx.clearFlowFailures?.(jobId);
 }

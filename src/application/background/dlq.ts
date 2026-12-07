@@ -13,6 +13,7 @@ export function performDlqMaintenance(ctx: BackgroundContext): void {
     jobLogs: ctx.jobLogs,
     jobLogQueues: ctx.jobLogQueues,
     storage: ctx.storage,
+    clearFlowFailures: ctx.clearFlowFailures,
   };
 
   for (const queueName of ctx.queueNamesCache) {

@@ -61,6 +61,8 @@ export function createContextCallbacks(runtime: QueueManagerRuntime): ContextCal
     onJobCompleted: (id) => runtime.onJobCompleted(id),
     onJobFailed: (id) => runtime.onJobFailed(id),
     onJobsCompleted: (ids) => runtime.onJobsCompleted(ids),
+    clearFlowFailures: (id) => runtime.clearFlowFailures(id),
+    hasFlowFailures: () => runtime.hasFlowFailures(),
     hasPendingDeps: () => runtime.hasPendingDeps(),
     onRepeat: (job) => handleRepeat(runtime, job),
     emitDashboardEvent: (event, data) => runtime.emitDashboardEvent(event, data),

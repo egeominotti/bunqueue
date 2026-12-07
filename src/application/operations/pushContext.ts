@@ -46,6 +46,7 @@ export interface PushContext {
   dashboardEmit?: (event: string, data: Record<string, unknown>) => void;
   registerQueueName?: (queue: string) => void;
   onQueueAdmissionsDrained?: (queue: string) => void;
+  clearFlowFailures?: (jobId: JobId) => void;
 }
 
 /** Keep every target queue owned while an asynchronous admission is in flight. */

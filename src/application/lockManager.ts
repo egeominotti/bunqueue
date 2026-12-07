@@ -171,6 +171,8 @@ function processExpiredLockInner(
     getExpiredJobLocks(ctx.jobLocks).delete(jobId);
     shard.notify(job.queue);
     ctx.storage?.deleteJob(jobId);
+    ctx.dependencyResults?.releaseConsumer(jobId);
+    ctx.clearFlowFailures?.(jobId);
     return null;
   }
 
@@ -238,6 +240,8 @@ function handleRecoveryBoundExceeded(opts: {
   // Persist DLQ move + deleteJob atomically with any flow failure outbox record (#97).
   const flowFailure = flowFailureRecord(job, error);
   persistRecoveryDlqMove(ctx.storage, jobId, entry, flowFailure);
+  ctx.dependencyResults?.releaseConsumer(jobId);
+  ctx.clearFlowFailures?.(jobId);
   if (flowFailure) emitFlowChildFailed(ctx.dashboardEmit, job, error);
 
   ctx.eventsManager.broadcast({

@@ -18,6 +18,7 @@ export interface DlqContext {
   jobResults: { delete(id: JobId): boolean };
   jobResultQueues: Map<JobId, string>;
   dependencyResults: { releaseConsumer(id: JobId): void };
+  clearFlowFailures?: (jobId: JobId) => void;
   customIdMap: {
     get(id: string): JobId | undefined;
     set(id: string, jobId: JobId): void;
@@ -165,6 +166,7 @@ function cleanupTerminalEntries(
     ctx.jobLogs.delete(jobId);
     ctx.jobLogQueues.delete(jobId);
     ctx.dependencyResults.releaseConsumer(jobId);
+    ctx.clearFlowFailures?.(jobId);
   }
 }
 
