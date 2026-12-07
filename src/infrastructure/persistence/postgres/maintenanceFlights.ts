@@ -36,6 +36,12 @@ export class PostgresMaintenanceFlights {
 
   close(): void {
     this.accepting = false;
+    for (const flight of this.flights.values()) {
+      if (!flight.pending) continue;
+      const dropped = flight.pending;
+      flight.pending = null;
+      for (const resolve of dropped.waiters) resolve();
+    }
   }
 
   async drain(): Promise<void> {

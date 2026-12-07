@@ -236,8 +236,32 @@ TCP connections on healthy → degraded transitions (with per-socket
 blocking on dead-DB release loops) and fast-fails subsequent storage-dependent
 TCP commands with `'Storage unavailable'` + socket close so persistent pools
 reconnect immediately to healthy peers instead of hanging until the 30-second
-`Command timeout` (`test/repro-tcp-degraded-storage-shedding.test.ts`); `PostgresBrokerSessionFencedError` still stops maintenance
-immediately. Schema creation is serialized with the
+`Command timeout` (`test/repro-tcp-degraded-storage-shedding.test.ts`).
+`PostgresBrokerHeartbeatController` (`brokerHeartbeat.ts`) bounds each broker
+heartbeat attempt client-side at
+`min(postgresBrokerHeartbeatMs, postgresHealthStallMs)` (`5 s` at defaults) so
+a half-open TCP socket stuck in kernel retransmission backoff during a brief
+network partition cannot wedge `PostgresMaintenanceFlights` past
+`postgresBrokerStaleMs`; after a client-side timeout, retries switch to a fresh
+single-connection probe (`createPostgresConnection(..., { max: 1, includeSessionTimeouts: !ctx.poolerFallback })`,
+closed with `{ timeout: 0 }` in `finally`) and cancel the timed-out attempt via
+`AbortSignal` while preserving clean-shutdown cancellation without fake timeout
+errors. When a longer partition causes a peer's `purgeStalePostgresBrokers` sweep
+to delete the broker's row while NO replacement broker has taken over `brokerId`
+and the broker is neither closing nor draining, `reclaimPurgedPostgresBrokerSession`
+(`brokerSessions.ts`) atomically inserts a new row with a fresh UUIDv7
+`brokerSessionId` (using transaction-local `SET LOCAL lock_timeout`/`statement_timeout`,
+`SELECT ... FOR UPDATE`, `ON CONFLICT DO NOTHING`, pre-commit and post-commit CAS
+eligibility/abort checks, an idempotent pending reclaim token reused across
+ambiguous-commit timeout retries and cleaned up by `unregisterPostgresBroker` on
+shutdown, pre-rotation `bunqueue_workers` cleanup, and `retiredBrokerSessionIds`
+lease accounting) so the broker heals back to `200` healthy; genuine `brokerId`
+takeovers (`session_id` matching neither `previousSessionId` nor this controller's
+pending token) and draining/closing sessions still throw
+`PostgresBrokerSessionFencedError`, permanently fence queued maintenance flights,
+and stop maintenance permanently
+(`test/repro-postgres-broker-partition-recovery.test.ts`,
+`test/repro-postgres-broker-heartbeat-controller.test.ts`). Schema creation is serialized with the
 transaction-scoped 64-bit advisory identity `bunqueue:schema`. Because that
 advisory lock is cluster-wide across namespaces and concurrent broker startups,
 `initializePostgresSchema` (`schemaInitialization.ts`) raises `lock_timeout`
@@ -1410,8 +1434,10 @@ retain their existing host-clock behavior.
   startup cron reconciliation deterministically elects the oldest live
   `(started_at, broker_id, session_id)` session. Simultaneous broker startup
   therefore cannot make every process skip missed-schedule reconciliation.
-  Heartbeats run every `max(1000, floor(leaseDurationMs / 3))` milliseconds;
-  stale takeover uses
+  Heartbeats run every `max(1000, floor(leaseDurationMs / 3))` milliseconds as a
+  single atomic `clock_timestamp()` `UPDATE`, bounded client-side at
+  `min(heartbeatInterval, postgresHealthStallMs)` with fresh-probe fallback on
+  timeout; stale takeover uses
   `max(leaseDurationMs, 3 × heartbeatInterval)` (10 seconds and 30 seconds at
   defaults). `listPostgresClusterBrokers()` (`brokerSessions.ts`, exposed via
   `PostgresQueueStore.listClusterBrokers()` and `PostgresQueueManagerQueries.getClusterStatusDurable()`)

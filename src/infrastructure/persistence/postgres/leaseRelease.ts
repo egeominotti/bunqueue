@@ -2,7 +2,12 @@ import type { TransactionSQL } from 'bun';
 import { isProtectedCronJob } from '../../../domain/types/cron';
 import { jobId, type JobId } from '../../../domain/types/job';
 import { decodePostgresJob, encodePostgresValue } from './codec';
-import { databaseNow, recordPostgresEvent, type PostgresContext } from './context';
+import {
+  databaseNow,
+  postgresBrokerOwnedSessionIds,
+  recordPostgresEvent,
+  type PostgresContext,
+} from './context';
 import type { PostgresJobRow } from './types';
 import {
   lockPostgresDestructionIdentities,
@@ -111,46 +116,81 @@ export async function releasePostgresClientLease(
   });
 }
 
-/** Count active leases currently owned by this broker session (uses broker-session partial index). */
+/** Count active leases currently owned by this broker (including any prior pre-reclaim sessions). */
 export async function countPostgresBrokerActiveLeases(ctx: PostgresContext): Promise<number> {
-  const [row] = await ctx.sql<{ count: number | string | bigint }[]>`
-    SELECT COUNT(*)::int AS count FROM bunqueue_jobs
-    WHERE namespace = ${ctx.config.namespace}
-      AND state = 'active'
-      AND lease_broker_id = ${ctx.config.brokerId}
-      AND lease_broker_session_id = ${ctx.config.brokerSessionId}
-  `;
+  const sessionIds = postgresBrokerOwnedSessionIds(ctx);
+  const [row] =
+    sessionIds.length === 1
+      ? await ctx.sql<{ count: number | string | bigint }[]>`
+          SELECT COUNT(*)::int AS count FROM bunqueue_jobs
+          WHERE namespace = ${ctx.config.namespace}
+            AND state = 'active'
+            AND lease_broker_id = ${ctx.config.brokerId}
+            AND lease_broker_session_id = ${sessionIds[0]}
+        `
+      : await ctx.sql<{ count: number | string | bigint }[]>`
+          SELECT COUNT(*)::int AS count FROM bunqueue_jobs
+          WHERE namespace = ${ctx.config.namespace}
+            AND state = 'active'
+            AND lease_broker_id = ${ctx.config.brokerId}
+            AND lease_broker_session_id = ANY(${ctx.sql.array(sessionIds, 'TEXT')})
+        `;
   return Number(row?.count ?? 0);
 }
 
 /** Return or discard active leases coordinated by this broker; preserve live renewed leases after graceful drain. */
 export async function releasePostgresBrokerLeases(ctx: PostgresContext): Promise<number> {
   const draining = ctx.isDraining?.() ?? false;
+  const sessionIds = postgresBrokerOwnedSessionIds(ctx);
   return await ctx.sql.begin(async (tx) => {
     const now = await databaseNow(tx);
-    const candidates = await tx<{ id: string }[]>`
-      SELECT id FROM bunqueue_jobs
-      WHERE namespace = ${ctx.config.namespace}
-        AND state = 'active'
-        AND lease_broker_id = ${ctx.config.brokerId}
-        AND lease_broker_session_id = ${ctx.config.brokerSessionId}
-        AND (NOT ${draining} OR lease_renewals = 0 OR lease_until <= ${now})
-      ORDER BY id
-    `;
+    const candidates =
+      sessionIds.length === 1
+        ? await tx<{ id: string }[]>`
+            SELECT id FROM bunqueue_jobs
+            WHERE namespace = ${ctx.config.namespace}
+              AND state = 'active'
+              AND lease_broker_id = ${ctx.config.brokerId}
+              AND lease_broker_session_id = ${sessionIds[0]}
+              AND (NOT ${draining} OR lease_renewals = 0 OR lease_until <= ${now})
+            ORDER BY id
+          `
+        : await tx<{ id: string }[]>`
+            SELECT id FROM bunqueue_jobs
+            WHERE namespace = ${ctx.config.namespace}
+              AND state = 'active'
+              AND lease_broker_id = ${ctx.config.brokerId}
+              AND lease_broker_session_id = ANY(${tx.array(sessionIds, 'TEXT')})
+              AND (NOT ${draining} OR lease_renewals = 0 OR lease_until <= ${now})
+            ORDER BY id
+          `;
     const ids = candidates.map((row) => jobId(row.id));
     if (ids.length === 0) return 0;
     await lockPostgresDestructionIdentities(tx, ctx, ids);
-    const rows = await tx<PostgresJobRow[]>`
-      SELECT * FROM bunqueue_jobs
-      WHERE namespace = ${ctx.config.namespace}
-        AND state = 'active'
-        AND lease_broker_id = ${ctx.config.brokerId}
-        AND lease_broker_session_id = ${ctx.config.brokerSessionId}
-        AND (NOT ${draining} OR lease_renewals = 0 OR lease_until <= ${now})
-        AND id = ANY(${tx.array(ids.map(String), 'TEXT')})
-      ORDER BY id
-      FOR UPDATE
-    `;
+    const rows =
+      sessionIds.length === 1
+        ? await tx<PostgresJobRow[]>`
+            SELECT * FROM bunqueue_jobs
+            WHERE namespace = ${ctx.config.namespace}
+              AND state = 'active'
+              AND lease_broker_id = ${ctx.config.brokerId}
+              AND lease_broker_session_id = ${sessionIds[0]}
+              AND (NOT ${draining} OR lease_renewals = 0 OR lease_until <= ${now})
+              AND id = ANY(${tx.array(ids.map(String), 'TEXT')})
+            ORDER BY id
+            FOR UPDATE
+          `
+        : await tx<PostgresJobRow[]>`
+            SELECT * FROM bunqueue_jobs
+            WHERE namespace = ${ctx.config.namespace}
+              AND state = 'active'
+              AND lease_broker_id = ${ctx.config.brokerId}
+              AND lease_broker_session_id = ANY(${tx.array(sessionIds, 'TEXT')})
+              AND (NOT ${draining} OR lease_renewals = 0 OR lease_until <= ${now})
+              AND id = ANY(${tx.array(ids.map(String), 'TEXT')})
+            ORDER BY id
+            FOR UPDATE
+          `;
     for (const row of rows) await releaseLeaseRow(tx, ctx, row, now);
     return rows.length;
   });

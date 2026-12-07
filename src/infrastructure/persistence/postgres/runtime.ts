@@ -6,7 +6,6 @@ import { prunePostgresEventCommits } from './eventJournal';
 import { processPostgresCrons } from './crons';
 import { removePostgresBrokerWorkers } from './workers';
 import { initializePostgresSchema } from './schemaInitialization';
-import { safeTimeout, type SafeTimer } from '../../../shared/timers';
 import type { PostgresContext } from './context';
 import type {
   PostgresDeliveredStoreEvent,
@@ -26,11 +25,11 @@ import {
   warmPostgresCronTable,
 } from './runtimeMaintenance';
 import {
-  heartbeatPostgresBroker,
   PostgresBrokerSessionFencedError,
   registerPostgresBroker,
   unregisterPostgresBroker,
 } from './brokerSessions';
+import { PostgresBrokerHeartbeatController } from './brokerHeartbeat';
 
 export class PostgresQueueStoreRuntime {
   readonly context: PostgresContext;
@@ -48,7 +47,7 @@ export class PostgresQueueStoreRuntime {
   private eventStatusUnsubscribed = false;
   private sqlClosed = false;
   private brokerRegistrationStarted = false;
-  private heartbeatRetryTimer: SafeTimer | null = null;
+  private readonly brokerHeartbeat: PostgresBrokerHeartbeatController;
   private readonly healthTracker: PostgresStorageHealthTracker;
   private readonly unsubscribeEventStatus: () => void;
   private readonly postCommitMaintenance: PostgresPostCommitMaintenance;
@@ -91,6 +90,14 @@ export class PostgresQueueStoreRuntime {
       if (error === null) this.healthTracker.clear('event-stream');
       else this.healthTracker.record('event-stream', error);
     });
+    this.brokerHeartbeat = new PostgresBrokerHeartbeatController({
+      context: this.context,
+      healthTracker: this.healthTracker,
+      isClosing: () => this.closing,
+      isDraining: () => this.draining,
+      onPermanentlyFenced: () => this.stopMaintenance(),
+      scheduleRetry: () => void this.runMaintenance(() => this.brokerHeartbeat.run(), 'heartbeat'),
+    });
   }
 
   get config() {
@@ -122,8 +129,7 @@ export class PostgresQueueStoreRuntime {
   }
 
   private stopMaintenance(): void {
-    this.heartbeatRetryTimer?.clear();
-    this.heartbeatRetryTimer = null;
+    this.brokerHeartbeat.stop();
     this.postCommitMaintenance.close();
     this.maintenanceFlights.close();
     this.eventCommitGc.close();
@@ -156,7 +162,8 @@ export class PostgresQueueStoreRuntime {
       );
       this.brokerUnregistered = await this.tryCloseStep(
         this.brokerUnregistered,
-        () => unregisterPostgresBroker(this.context),
+        () =>
+          unregisterPostgresBroker(this.context, this.brokerHeartbeat.pendingReclaimSessionIds()),
         errors
       );
     }
@@ -219,8 +226,16 @@ export class PostgresQueueStoreRuntime {
 
   private reportMaintenance(subsystem: string, error: unknown): void {
     const key = `maintenance:${subsystem}`;
-    if (error === null) this.healthTracker.clear(key);
-    else this.healthTracker.record(key, error);
+    const hbStopped =
+      subsystem === 'heartbeat' &&
+      (this.brokerHeartbeat.isFenced() || this.brokerHeartbeat.isStopped());
+    if (error === null) {
+      if (!this.closing && !hbStopped) this.healthTracker.clear(key);
+      return;
+    }
+    if (!this.closing || error instanceof PostgresBrokerSessionFencedError) {
+      this.healthTracker.record(key, error);
+    }
   }
 
   onEvent(listener: (event: PostgresDeliveredStoreEvent) => void): () => void {
@@ -255,7 +270,7 @@ export class PostgresQueueStoreRuntime {
   private startMaintenance(): void {
     this.eventCommitGc.start();
     this.maintenanceSchedule.start(this.config, {
-      heartbeat: () => void this.runMaintenance(() => this.heartbeatBroker(), 'heartbeat'),
+      heartbeat: () => void this.runMaintenance(() => this.brokerHeartbeat.run(), 'heartbeat'),
       recovery: () => {
         void this.postCommitMaintenance.run('recovery', () =>
           recoverExpiredPostgresLeases(this.context)
@@ -277,23 +292,5 @@ export class PostgresQueueStoreRuntime {
     subsystem = 'maintenance'
   ): Promise<void> {
     await this.maintenanceFlights.run(subsystem, operation);
-  }
-
-  private async heartbeatBroker(): Promise<void> {
-    this.healthTracker.beginFlight('maintenance:heartbeat', 'PostgreSQL broker heartbeat');
-    try {
-      await heartbeatPostgresBroker(this.context);
-      this.heartbeatRetryTimer?.clear();
-      this.heartbeatRetryTimer = null;
-    } catch (error) {
-      if (error instanceof PostgresBrokerSessionFencedError) this.stopMaintenance();
-      else if (!this.closing && !this.heartbeatRetryTimer) {
-        this.heartbeatRetryTimer = safeTimeout(() => {
-          this.heartbeatRetryTimer = null;
-          if (!this.closing) void this.runMaintenance(() => this.heartbeatBroker(), 'heartbeat');
-        }, postgresRetryDelayMs(this.config));
-      }
-      throw error;
-    }
   }
 }

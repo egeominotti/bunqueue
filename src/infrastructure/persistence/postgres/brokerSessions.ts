@@ -1,40 +1,16 @@
-import type { TransactionSQL } from 'bun';
-import { workerTimeoutMs } from '../../../shared/workerTimeouts';
-import { databaseNow, type PostgresContext } from './context';
+import type { SQL, TransactionSQL } from 'bun';
+import { databaseNow, postgresBrokerOwnedSessionIds, type PostgresContext } from './context';
 import { postgresBrokerHeartbeatMs } from './maintenanceSchedule';
 import {
   POSTGRES_STARTUP_TRANSACTION_ATTEMPTS,
   runPostgresTransactionWithRetry,
 } from './transactionRetry';
 
-export interface PostgresClusterBrokerNode {
-  readonly brokerId: string;
-  readonly startedAt: number;
-  readonly heartbeatAt: number;
-  readonly uptimeMs: number;
-  readonly heartbeatAgeMs: number;
-  readonly status: 'online' | 'stale';
-  readonly activeLeases: number;
-  readonly workers: number;
-  readonly isSelf: boolean;
-}
-
-export interface PostgresClusterStatus {
-  readonly mode: 'postgres';
-  readonly namespace: string;
-  readonly brokerId: string;
-  readonly staleThresholdMs: number;
-  readonly nodes: readonly PostgresClusterBrokerNode[];
-}
-
-interface ClusterBrokerRow {
-  readonly broker_id: string;
-  readonly started_at: number | string | bigint;
-  readonly heartbeat_at: number | string | bigint;
-  readonly now_ms: number | string | bigint;
-  readonly active_leases: number | string | bigint;
-  readonly workers: number | string | bigint;
-}
+export {
+  listPostgresClusterBrokers,
+  type PostgresClusterBrokerNode,
+  type PostgresClusterStatus,
+} from './brokerClusterInventory';
 
 interface BrokerRow {
   readonly broker_id: string;
@@ -121,10 +97,13 @@ export async function lockPostgresBrokerSession(
   if (rows.length === 0) throw new PostgresBrokerSessionFencedError(ctx.config.brokerId);
 }
 
-export async function heartbeatPostgresBroker(ctx: PostgresContext): Promise<void> {
-  const now = await databaseNow(ctx.sql);
-  const rows = await ctx.sql<{ broker_id: string }[]>`
-    UPDATE bunqueue_brokers SET heartbeat_at = ${now}
+export async function heartbeatPostgresBroker(
+  ctx: PostgresContext,
+  sql: SQL = ctx.sql
+): Promise<void> {
+  const rows = await sql<{ broker_id: string }[]>`
+    UPDATE bunqueue_brokers
+    SET heartbeat_at = floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint
     WHERE namespace = ${ctx.config.namespace}
       AND broker_id = ${ctx.config.brokerId}
       AND session_id = ${ctx.config.brokerSessionId}
@@ -133,12 +112,135 @@ export async function heartbeatPostgresBroker(ctx: PostgresContext): Promise<voi
   if (rows.length === 0) throw new PostgresBrokerSessionFencedError(ctx.config.brokerId);
 }
 
-export async function unregisterPostgresBroker(ctx: PostgresContext): Promise<void> {
+export interface ReclaimPurgedBrokerOptions {
+  readonly sql?: SQL;
+  readonly canReclaim?: () => boolean;
+  readonly signal?: AbortSignal;
+  readonly nextSessionId?: string;
+}
+
+async function applyTransactionLocalTimeouts(
+  tx: TransactionSQL,
+  ctx: PostgresContext
+): Promise<void> {
+  if (typeof tx.unsafe !== 'function') return;
+  const lockMs = Number.isFinite(ctx.config.lockTimeoutMs)
+    ? Math.max(1, Math.floor(ctx.config.lockTimeoutMs))
+    : null;
+  const stmtMs = Number.isFinite(ctx.config.statementTimeoutMs)
+    ? Math.max(1, Math.floor(ctx.config.statementTimeoutMs))
+    : null;
+  if (lockMs !== null) await tx.unsafe(`SET LOCAL lock_timeout = '${lockMs}ms'`);
+  if (stmtMs !== null) await tx.unsafe(`SET LOCAL statement_timeout = '${stmtMs}ms'`);
+}
+
+async function cleanupRotatedBrokerWorkers(
+  tx: TransactionSQL,
+  ctx: PostgresContext,
+  previousSessionId: string,
+  activeSessionId: string
+): Promise<void> {
+  if (activeSessionId === previousSessionId) return;
+  await tx`
+    DELETE FROM bunqueue_workers
+    WHERE namespace = ${ctx.config.namespace}
+      AND broker_id = ${ctx.config.brokerId}
+      AND broker_session_id = ${previousSessionId}
+  `;
+}
+
+/**
+ * Atomically reclaim a partition-purged broker row with a fresh `brokerSessionId`.
+ * Rejects with `PostgresBrokerSessionFencedError` if another broker took over or caller is draining.
+ */
+export async function reclaimPurgedPostgresBrokerSession(
+  ctx: PostgresContext,
+  options: ReclaimPurgedBrokerOptions = {}
+): Promise<string> {
+  const { sql = ctx.sql, canReclaim, signal } = options;
+  const assertEligible = (): void => {
+    if (canReclaim && !canReclaim())
+      throw new PostgresBrokerSessionFencedError(ctx.config.brokerId);
+  };
+  assertEligible();
+  const previousSessionId = ctx.config.brokerSessionId;
+  const nextSessionId = options.nextSessionId ?? Bun.randomUUIDv7();
+  const txCtx = sql === ctx.sql ? ctx : { ...ctx, sql };
+  const rows = await runPostgresTransactionWithRetry(
+    txCtx,
+    async (tx) => {
+      assertEligible();
+      await applyTransactionLocalTimeouts(tx, ctx);
+      const transactionNow = await databaseNow(tx);
+      const existing = await tx<{ session_id: string | null }[]>`
+        SELECT session_id FROM bunqueue_brokers
+        WHERE namespace = ${ctx.config.namespace} AND broker_id = ${ctx.config.brokerId}
+        FOR UPDATE
+      `;
+      if (existing.length > 0) {
+        const ownedSessionId = existing[0].session_id;
+        if (ownedSessionId === previousSessionId || ownedSessionId === nextSessionId) {
+          assertEligible();
+          await tx`
+            UPDATE bunqueue_brokers SET heartbeat_at = ${transactionNow}
+            WHERE namespace = ${ctx.config.namespace}
+              AND broker_id = ${ctx.config.brokerId}
+              AND session_id = ${ownedSessionId}
+          `;
+          await cleanupRotatedBrokerWorkers(tx, ctx, previousSessionId, ownedSessionId);
+          assertEligible();
+          return [{ session_id: ownedSessionId }];
+        }
+        throw new PostgresBrokerSessionFencedError(ctx.config.brokerId);
+      }
+      assertEligible();
+      const inserted = await tx<{ session_id: string }[]>`
+        INSERT INTO bunqueue_brokers
+          (namespace, broker_id, session_id, started_at, heartbeat_at)
+        VALUES
+          (${ctx.config.namespace}, ${ctx.config.brokerId}, ${nextSessionId},
+           ${transactionNow}, ${transactionNow})
+        ON CONFLICT (namespace, broker_id) DO NOTHING
+        RETURNING session_id
+      `;
+      if (inserted.length > 0) {
+        await cleanupRotatedBrokerWorkers(tx, ctx, previousSessionId, inserted[0].session_id);
+      }
+      assertEligible();
+      return inserted;
+    },
+    { maxAttempts: 2, signal }
+  );
+  if (rows.length === 0) throw new PostgresBrokerSessionFencedError(ctx.config.brokerId);
+  const activeSessionId = rows[0].session_id;
+  if (signal?.aborted || (canReclaim && !canReclaim())) return activeSessionId;
+  if (activeSessionId !== previousSessionId && ctx.config.brokerSessionId === previousSessionId) {
+    ctx.retiredBrokerSessionIds ??= new Set();
+    ctx.retiredBrokerSessionIds.add(previousSessionId);
+    ctx.config.brokerSessionId = activeSessionId;
+  }
+  return activeSessionId;
+}
+
+export async function unregisterPostgresBroker(
+  ctx: PostgresContext,
+  extraSessionIds: readonly string[] = []
+): Promise<void> {
+  const sessionIds = postgresBrokerOwnedSessionIds(ctx, extraSessionIds);
+  if (sessionIds.length === 1) {
+    await ctx.sql`
+      DELETE FROM bunqueue_brokers
+      WHERE namespace = ${ctx.config.namespace}
+        AND broker_id = ${ctx.config.brokerId}
+        AND session_id = ${sessionIds[0]}
+    `;
+    return;
+  }
   await ctx.sql`
     DELETE FROM bunqueue_brokers
     WHERE namespace = ${ctx.config.namespace}
       AND broker_id = ${ctx.config.brokerId}
-      AND session_id = ${ctx.config.brokerSessionId}
+      AND session_id = ANY(${ctx.sql.array(sessionIds, 'TEXT')})
   `;
 }
 
@@ -155,68 +257,4 @@ export async function purgeStalePostgresBrokers(ctx: PostgresContext): Promise<n
     RETURNING broker_id
   `;
   return rows.length;
-}
-
-/** Read-only cluster broker inventory with per-broker active lease and worker counts. */
-export async function listPostgresClusterBrokers(
-  ctx: PostgresContext
-): Promise<PostgresClusterStatus> {
-  const staleThresholdMs = postgresBrokerStaleMs(ctx);
-  const activeWorkerWindowMs = workerTimeoutMs();
-  const rows = await ctx.sql<ClusterBrokerRow[]>`
-    WITH db_now AS (
-      SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint AS now_ms
-    ),
-    lease_counts AS (
-      SELECT lease_broker_id AS broker_id, COUNT(*)::int AS active_leases
-      FROM bunqueue_jobs
-      WHERE namespace = ${ctx.config.namespace}
-        AND state = 'active'
-        AND lease_broker_id IS NOT NULL
-      GROUP BY lease_broker_id
-    ),
-    worker_counts AS (
-      SELECT broker_id, COUNT(*)::int AS workers
-      FROM bunqueue_workers
-      WHERE namespace = ${ctx.config.namespace}
-        AND last_seen >= (SELECT now_ms FROM db_now) - ${activeWorkerWindowMs}
-      GROUP BY broker_id
-    )
-    SELECT
-      b.broker_id,
-      b.started_at,
-      b.heartbeat_at,
-      (SELECT now_ms FROM db_now) AS now_ms,
-      COALESCE(l.active_leases, 0)::int AS active_leases,
-      COALESCE(w.workers, 0)::int AS workers
-    FROM bunqueue_brokers b
-    LEFT JOIN lease_counts l ON l.broker_id = b.broker_id
-    LEFT JOIN worker_counts w ON w.broker_id = b.broker_id
-    WHERE b.namespace = ${ctx.config.namespace}
-    ORDER BY b.broker_id ASC
-  `;
-  const nodes: PostgresClusterBrokerNode[] = rows.map((row) => {
-    const nowMs = Number(row.now_ms);
-    const startedAt = Number(row.started_at);
-    const heartbeatAt = Number(row.heartbeat_at);
-    const heartbeatAgeMs = Math.max(0, nowMs - heartbeatAt);
-    return {
-      brokerId: row.broker_id,
-      startedAt,
-      heartbeatAt,
-      uptimeMs: Math.max(0, nowMs - startedAt),
-      heartbeatAgeMs,
-      status: heartbeatAgeMs > staleThresholdMs ? 'stale' : 'online',
-      activeLeases: Number(row.active_leases),
-      workers: Number(row.workers),
-      isSelf: row.broker_id === ctx.config.brokerId,
-    };
-  });
-  return {
-    mode: 'postgres',
-    namespace: ctx.config.namespace,
-    brokerId: ctx.config.brokerId,
-    staleThresholdMs,
-    nodes,
-  };
 }

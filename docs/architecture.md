@@ -840,8 +840,12 @@ manager and per-queue projections in `REPEATABLE READ READ ONLY` transactions,
 `postgres/snapshotBudget.ts` rejects an oversized compatibility view before
 decoding it, and `postgres/lifetimeMetricsFinalizer.ts` fences terminal counters
 against the commit-ordered journal. `postgres/brokerSessions.ts` owns duplicate
-ID detection, stale takeover, session locks, heartbeat, and exact-session
-cleanup; lease and worker writers depend on that boundary. `postgres/leaseStore.ts`
+ID detection, stale takeover, session locks, single-query heartbeat, purged-session
+reclaim (`reclaimPurgedPostgresBrokerSession`), and exact-session cleanup, paired with
+`postgres/brokerClusterInventory.ts` (`listPostgresClusterBrokers`) and
+`postgres/brokerHeartbeat.ts` (`PostgresBrokerHeartbeatController`) for client-side
+half-open socket timeout bounds and fresh-probe recovery; lease and worker writers
+depend on that boundary. `postgres/leaseStore.ts`
 and `postgres/leaseRenewal.ts` renew an entire fenced heartbeat cohort with one
 broker-session lock and one set-based update. Before that write, the manager
 reserves a projection generation; it applies returned rows without rereading

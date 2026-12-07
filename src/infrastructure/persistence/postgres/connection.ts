@@ -4,6 +4,8 @@ import type { ResolvedPostgresStorageConfig } from './types';
 
 export interface PostgresConnectionOptions {
   readonly includeSessionTimeouts?: boolean;
+  readonly max?: number;
+  readonly connectionTimeout?: number;
 }
 
 const UNSUPPORTED_STARTUP_RE = /unsupported startup parameter/i;
@@ -21,6 +23,16 @@ export function isUnsupportedStartupParameterError(error: unknown, depth = 0): b
   return record.cause !== undefined && isUnsupportedStartupParameterError(record.cause, depth + 1);
 }
 
+function resolvePositiveInt(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) && value >= 1
+    ? Math.floor(value)
+    : Math.max(1, Math.floor(fallback));
+}
+
+function resolvePositiveSeconds(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) && value >= 1 ? value : fallback;
+}
+
 export function createPostgresConnection(
   config: ResolvedPostgresStorageConfig,
   options: PostgresConnectionOptions = {}
@@ -35,8 +47,8 @@ export function createPostgresConnection(
     connection.idle_in_transaction_session_timeout = config.idleTransactionTimeoutMs;
   }
   return new SQL(config.url, {
-    max: config.poolSize,
-    connectionTimeout: 5,
+    max: resolvePositiveInt(options.max, config.poolSize),
+    connectionTimeout: resolvePositiveSeconds(options.connectionTimeout, 5),
     idleTimeout: 30,
     maxLifetime: 3600,
     connection,
@@ -72,6 +84,7 @@ export async function connectPostgresWithPoolerFallback(ctx: PostgresContext): P
   } catch (error) {
     if (!isUnsupportedStartupParameterError(error)) throw error;
     const rejected = ctx.sql;
+    ctx.poolerFallback = true;
     ctx.sql = createPostgresConnection(ctx.config, { includeSessionTimeouts: false });
     await rejected.close({ timeout: 1 }).catch(() => undefined);
     await ctx.sql.connect();

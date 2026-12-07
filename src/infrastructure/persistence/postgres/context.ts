@@ -16,11 +16,28 @@ export type PostgresReadSql = SQL | TransactionSQL;
 export interface PostgresContext {
   sql: SQL;
   readonly config: ResolvedPostgresStorageConfig;
+  poolerFallback?: boolean;
+  retiredBrokerSessionIds?: Set<string>;
   readonly isDraining?: () => boolean;
   readonly postCommitMaintenance?: (
     subsystem: string,
     operation: () => Promise<unknown>
   ) => Promise<void>;
+}
+
+/** All broker session UUIDv7 tokens minted by this broker process (active, retired, and extra). */
+export function postgresBrokerOwnedSessionIds(
+  ctx: PostgresContext,
+  extra: readonly string[] = []
+): string[] {
+  const ids = new Set<string>([ctx.config.brokerSessionId]);
+  if (ctx.retiredBrokerSessionIds) {
+    for (const id of ctx.retiredBrokerSessionIds) ids.add(id);
+  }
+  for (const id of extra) {
+    if (id) ids.add(id);
+  }
+  return [...ids];
 }
 
 /** Run work that follows an already committed transition without changing its outcome. */

@@ -29,7 +29,7 @@ export interface ResolvedPostgresStorageConfig {
   readonly url: string;
   readonly namespace: string;
   readonly brokerId: string;
-  readonly brokerSessionId: string;
+  brokerSessionId: string;
   readonly poolSize: number;
   readonly leaseDurationMs: number;
   readonly pollIntervalMs: number;
