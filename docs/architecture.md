@@ -830,7 +830,7 @@ outbox event. The bulk implementation is split across `postgres/batchAdmission.t
 `postgres/claimSelection.ts`, `postgres/claimBatch.ts`, `postgres/batchCompletion.ts`,
 `postgres/batchEvents.ts`, `postgres/completionEvents.ts`, `postgres/metricWrites.ts`,
 `postgres/dependencyPromotion.ts`, `postgres/advisoryLocks.ts`,
-`postgres/transactionRetry.ts`, and the manager-side
+`postgres/transactionRetry.ts`, [`postgres/startupRetry.ts`](../src/infrastructure/persistence/postgres/startupRetry.ts), and the manager-side
 `postgres-queue-manager/batchSnapshot.ts`. Terminal ACK/failure delivery and its
 shutdown drain live in `postgres-queue-manager/terminalDelivery.ts`; the
 reentrant lifecycle boundary in `postgres-queue-manager/operationGate.ts` covers

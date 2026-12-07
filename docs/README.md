@@ -254,6 +254,8 @@ reconciler, the domain-separated 64-bit lock identities in
 [`advisoryLocks.ts`](../src/infrastructure/persistence/postgres/advisoryLocks.ts),
 the rollback-certain core transition replay in
 [`transactionRetry.ts`](../src/infrastructure/persistence/postgres/transactionRetry.ts),
+transient startup failover/connection retries in
+[`startupRetry.ts`](../src/infrastructure/persistence/postgres/startupRetry.ts),
 completion lifecycle/query, dependency destruction, destructive
 mutation, queue destruction, DLQ repair/retry-plan facades, and manager-side
 Snapshot/view, terminal-delivery, and operation-gate modules added to keep lock

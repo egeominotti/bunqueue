@@ -6,52 +6,125 @@ import { prunePostgresCompletionTombstones } from './completionLifecycle';
 import { prunePostgresGroupStates } from './groupStateRetention';
 import { recoverExpiredPostgresLeases } from './recovery';
 import { sweepPostgresEventRetention } from './telemetry';
-import { isRetryablePostgresTransactionError, postgresErrorSqlState } from './transactionRetry';
+import {
+  assertPostgresOperationNotAborted,
+  isRetryablePostgresTransactionError,
+} from './transactionRetry';
+import {
+  isRetryablePostgresStartupConnectionError,
+  postgresErrorLogMeta,
+  runPostgresStartupWithRetry,
+} from './startupRetry';
 import { purgeStalePostgresBrokers } from './brokerSessions';
 import { purgeStalePostgresWorkers } from './workers';
 import type { PostgresContext } from './context';
 import type { PostgresFlowFailureMaintenance } from './flowFailureMaintenance';
 import type { PostgresPostCommitMaintenance } from './postCommitMaintenance';
 
+export interface PostgresStartupMaintenanceOptions {
+  readonly signal?: AbortSignal;
+  readonly runStartupStep?: <T>(step: string, operation: () => Promise<T>) => Promise<T>;
+}
+
+async function runStartupCronReconcile(
+  ctx: PostgresContext,
+  options?: PostgresStartupMaintenanceOptions
+): Promise<void> {
+  assertPostgresOperationNotAborted(options?.signal);
+  const run = () => reconcilePostgresCronsOnStartup(ctx);
+  try {
+    if (options?.runStartupStep) await options.runStartupStep('cron-reconcile', run);
+    else await runPostgresStartupWithRetry(ctx, 'cron-reconcile', run, { signal: options?.signal });
+  } catch (error) {
+    if (!isRetryablePostgresTransactionError(error)) throw error;
+    const { code, sqlState } = postgresErrorLogMeta(error);
+    storageLog.warn(
+      'Deferring PostgreSQL startup cron reconciliation due to peer lock contention',
+      {
+        namespace: ctx.config.namespace,
+        brokerId: ctx.config.brokerId,
+        step: 'cron-reconcile',
+        code,
+        sqlState,
+        error: error instanceof Error ? error.message : String(error),
+      }
+    );
+  }
+}
+
 async function runStartupMaintenanceStep(
   ctx: PostgresContext,
   step: string,
-  operation: () => Promise<unknown>
+  operation: () => Promise<unknown>,
+  signal?: AbortSignal
 ): Promise<void> {
+  assertPostgresOperationNotAborted(signal);
   try {
     await operation();
   } catch (error) {
-    if (!isRetryablePostgresTransactionError(error)) throw error;
-    storageLog.warn('Deferring PostgreSQL startup maintenance step due to transient contention', {
-      namespace: ctx.config.namespace,
-      brokerId: ctx.config.brokerId,
-      step,
-      sqlState: postgresErrorSqlState(error),
-      error: error instanceof Error ? error.message : String(error),
-    });
+    if (
+      !isRetryablePostgresTransactionError(error) &&
+      !isRetryablePostgresStartupConnectionError(error)
+    ) {
+      throw error;
+    }
+    const { code, sqlState } = postgresErrorLogMeta(error);
+    storageLog.warn(
+      'Deferring PostgreSQL startup maintenance step due to transient contention or failover',
+      {
+        namespace: ctx.config.namespace,
+        brokerId: ctx.config.brokerId,
+        step,
+        code,
+        sqlState,
+        error: error instanceof Error ? error.message : String(error),
+      }
+    );
   }
 }
 
 /** Run post-registration startup recovery and retention sweeps in order. */
 export async function runPostgresStartupMaintenance(
   ctx: PostgresContext,
-  flowFailures: PostgresFlowFailureMaintenance
+  flowFailures: PostgresFlowFailureMaintenance,
+  options?: PostgresStartupMaintenanceOptions
 ): Promise<void> {
-  await runStartupMaintenanceStep(ctx, 'cron-reconcile', () =>
-    reconcilePostgresCronsOnStartup(ctx)
+  const signal = options?.signal;
+  await runStartupCronReconcile(ctx, options);
+  await runStartupMaintenanceStep(
+    ctx,
+    'lease-recovery',
+    () => recoverExpiredPostgresLeases(ctx),
+    signal
   );
-  await runStartupMaintenanceStep(ctx, 'lease-recovery', () => recoverExpiredPostgresLeases(ctx));
   // Reported, not fatal: one bad record must not keep the broker from starting.
+  assertPostgresOperationNotAborted(signal);
   await flowFailures.recover(true);
-  await runStartupMaintenanceStep(ctx, 'dlq-repair', () => repairPostgresDlq(ctx));
-  await runStartupMaintenanceStep(ctx, 'completion-retention', () =>
-    prunePostgresCompletionTombstones(ctx)
+  await runStartupMaintenanceStep(ctx, 'dlq-repair', () => repairPostgresDlq(ctx), signal);
+  await runStartupMaintenanceStep(
+    ctx,
+    'completion-retention',
+    () => prunePostgresCompletionTombstones(ctx),
+    signal
   );
-  await runStartupMaintenanceStep(ctx, 'group-state-retention', () =>
-    prunePostgresGroupStates(ctx)
+  await runStartupMaintenanceStep(
+    ctx,
+    'group-state-retention',
+    () => prunePostgresGroupStates(ctx),
+    signal
   );
-  await runStartupMaintenanceStep(ctx, 'event-retention', () => sweepPostgresEventRetention(ctx));
-  await runStartupMaintenanceStep(ctx, 'event-commit-gc', () => prunePostgresEventCommits(ctx));
+  await runStartupMaintenanceStep(
+    ctx,
+    'event-retention',
+    () => sweepPostgresEventRetention(ctx),
+    signal
+  );
+  await runStartupMaintenanceStep(
+    ctx,
+    'event-commit-gc',
+    () => prunePostgresEventCommits(ctx),
+    signal
+  );
 }
 
 /** Pre-registration cron table warmup check. */

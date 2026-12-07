@@ -24,6 +24,7 @@ import { PostgresProjectionRefreshes, type PostgresJobProjection } from './proje
 import { PostgresQueueRefreshes } from './queueRefreshes';
 import { PostgresQueueLoads } from './queueLoads';
 import { postgresRetryDelayMs } from '../../infrastructure/persistence/postgres/maintenanceSchedule';
+import { isPostgresStartupAbortedError } from '../../infrastructure/persistence/postgres/startupRetry';
 
 export abstract class PostgresQueueManagerState extends QueueManager {
   protected readonly postgresStore: PostgresQueueStore;
@@ -86,12 +87,10 @@ export abstract class PostgresQueueManagerState extends QueueManager {
   async waitUntilReady(): Promise<void> {
     await this.postgresReady;
   }
-
   async flushPostgresWrites(): Promise<void> {
     await this.postgresReady;
     await this.writes.flush();
   }
-
   async shutdownPostgres(): Promise<void> {
     if (this.shutdownComplete) return;
     if (!this.shutdownPromise) {
@@ -108,34 +107,32 @@ export abstract class PostgresQueueManagerState extends QueueManager {
     }
     await this.shutdownPromise;
   }
-
   override shutdown(): void {
     void this.shutdownPostgres().catch(() => undefined);
   }
-
   private async performPostgresShutdown(): Promise<void> {
+    this.postgresStore.abortStartup();
     this.queueRefreshes.stop();
     this.projectionRefreshes.close();
-    const operationDrain = this.operations.closeAndDrain();
-    await operationDrain;
+    await this.operations.closeAndDrain();
     this.stopBaseRuntime();
     this.unsubscribeEvent();
     this.unsubscribeInvalidation();
     const errors = await this.writes.closeAndDrain();
-    try {
-      await this.postgresReady;
-    } catch (error) {
+    let readyError: unknown;
+    await this.postgresReady.catch((error) => {
+      if (isPostgresStartupAbortedError(error)) return;
+      readyError = error;
       errors.push(error);
-    }
+    });
     await Promise.allSettled([this.queueRefreshes.settled(), this.projectionRefreshes.drain()]);
     try {
       await this.postgresStore.close();
     } catch (error) {
-      errors.push(error);
+      if (error !== readyError) errors.push(error);
     }
     throwDeferredWriteErrors(errors, 'PostgreSQL shutdown failed');
   }
-
   protected tokenFor(id: JobId, token?: string): string | null {
     return token ?? this.activeTokens.get(id) ?? this.postgresSnapshot.get(id)?.token ?? null;
   }
@@ -201,19 +198,19 @@ export abstract class PostgresQueueManagerState extends QueueManager {
       this.scheduleQueueRefresh(queue);
     }
   }
-
   protected enqueueWrite(operation: () => Promise<void>): void {
     this.writes.enqueue(operation);
   }
-
   private async initializePostgres(): Promise<void> {
     await this.postgresStore.initialize();
     for (let attempt = 0; attempt < 2; attempt++) {
       const buffer = this.snapshotEventBuffer;
       if (!buffer) return;
-      buffer.reset();
       const { rows, results, crons, states, completedCountsByQueue } =
-        await this.postgresStore.loadManagerSnapshot();
+        await this.postgresStore.runStartupStep('snapshot-load', () => {
+          buffer.reset();
+          return this.postgresStore.loadManagerSnapshot();
+        });
       const events = buffer.take();
       if (!events && attempt === 0) continue;
       this.postgresSnapshot.hydrate(rows, completedCountsByQueue);
@@ -224,12 +221,14 @@ export abstract class PostgresQueueManagerState extends QueueManager {
         this.postgresSnapshot.apply(event);
         applyPostgresEventMetrics(this.metrics, this.perQueueMetrics, event, false);
       }
-      await this.postgresStore.finalizeLifetimeMetrics((lifetimeMetrics) => {
-        hydratePostgresLifetimeMetrics(this.metrics, this.perQueueMetrics, lifetimeMetrics);
-        this.terminalMetricBaselineCommitSeq = lifetimeMetrics.baselineCommitSeq;
-        this.snapshotEventBuffer = null;
-        this.projectionRefreshes.start();
-      });
+      await this.postgresStore.runStartupStep('lifetime-metrics', () =>
+        this.postgresStore.finalizeLifetimeMetrics((lifetimeMetrics) => {
+          hydratePostgresLifetimeMetrics(this.metrics, this.perQueueMetrics, lifetimeMetrics);
+          this.terminalMetricBaselineCommitSeq = lifetimeMetrics.baselineCommitSeq;
+          this.snapshotEventBuffer = null;
+          this.projectionRefreshes.start();
+        })
+      );
       return;
     }
   }
@@ -284,14 +283,12 @@ export abstract class PostgresQueueManagerState extends QueueManager {
   override async capturedCompletionResult(jobId: JobId): Promise<unknown> {
     return (await this.getCompletionAsync(jobId)).result;
   }
-
   protected applyPostgresClaim(claim: Parameters<PostgresQueueSnapshot['claim']>[0]): void {
     this.projectionRefreshes.supersede(claim.job.id);
     this.invalidateQueueRefreshes(claim.job.queue, claim.job.id);
     this.activeTokens.set(claim.job.id, claim.token);
     this.postgresSnapshot.claim(claim);
   }
-
   private stopBaseRuntime(): void {
     if (this.baseStopped) return;
     this.baseStopped = true;

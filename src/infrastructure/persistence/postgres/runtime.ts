@@ -30,11 +30,18 @@ import {
   unregisterPostgresBroker,
 } from './brokerSessions';
 import { PostgresBrokerHeartbeatController } from './brokerHeartbeat';
+import {
+  isPostgresStartupAbortedError,
+  resolvePostgresStartupRetryBudgetMs,
+  runPostgresStartupWithRetry,
+} from './startupRetry';
 
 export class PostgresQueueStoreRuntime {
   readonly context: PostgresContext;
   readonly events: PostgresEventStream;
   private readonly maintenanceSchedule = new PostgresMaintenanceSchedule();
+  private readonly startupAbort = new AbortController();
+  private startupStartedAt: number | null = null;
   private readyPromise: Promise<void> | null = null;
   private draining = false;
   private closing = false;
@@ -113,17 +120,26 @@ export class PostgresQueueStoreRuntime {
     if (this.closed) return Promise.resolve();
     if (this.closeAttempt) return this.closeAttempt;
     this.closing = true;
+    this.startupAbort.abort();
     this.stopMaintenance();
     this.closeAttempt = this.closeOnce().finally(() => {
       this.closeAttempt = null;
     });
     return this.closeAttempt;
   }
-
+  abortStartup(): void {
+    this.startupAbort.abort();
+  }
+  runStartupStep<T>(step: string, operation: () => Promise<T>, startedAt?: number): Promise<T> {
+    return runPostgresStartupWithRetry(this.context, step, operation, {
+      startedAt: startedAt ?? this.startupStartedAt ?? undefined,
+      maxElapsedMs: resolvePostgresStartupRetryBudgetMs(this.config),
+      signal: this.startupAbort.signal,
+    });
+  }
   beginDrain(): void {
     this.draining = true;
   }
-
   countOwnedActiveLeases(): Promise<number> {
     return countPostgresBrokerActiveLeases(this.context);
   }
@@ -139,39 +155,42 @@ export class PostgresQueueStoreRuntime {
 
   private async closeOnce(): Promise<void> {
     const errors: unknown[] = [];
-    let initialized = true;
-    try {
-      await this.initialize();
-    } catch (error) {
-      initialized = false;
-      errors.push(error);
+    const closeStep = async (done: boolean, op: () => Promise<unknown>): Promise<boolean> => {
+      if (done) return true;
+      try {
+        await op();
+        return true;
+      } catch (error) {
+        errors.push(error);
+        return false;
+      }
+    };
+    let initialized = false;
+    if (this.readyPromise !== null) {
+      try {
+        await this.readyPromise;
+        initialized = true;
+      } catch (error) {
+        if (!(this.startupAbort.signal.aborted && isPostgresStartupAbortedError(error))) {
+          errors.push(error);
+        }
+      }
     }
     if (initialized || this.brokerRegistrationStarted) {
       await this.maintenanceFlights.drain();
       await this.eventCommitGc.drain();
       await this.postCommitMaintenance.drain();
-      this.leasesReleased = await this.tryCloseStep(
-        this.leasesReleased,
-        () => releasePostgresBrokerLeases(this.context),
-        errors
+      this.leasesReleased = await closeStep(this.leasesReleased, () =>
+        releasePostgresBrokerLeases(this.context)
       );
-      this.workersRemoved = await this.tryCloseStep(
-        this.workersRemoved,
-        () => removePostgresBrokerWorkers(this.context),
-        errors
+      this.workersRemoved = await closeStep(this.workersRemoved, () =>
+        removePostgresBrokerWorkers(this.context)
       );
-      this.brokerUnregistered = await this.tryCloseStep(
-        this.brokerUnregistered,
-        () =>
-          unregisterPostgresBroker(this.context, this.brokerHeartbeat.pendingReclaimSessionIds()),
-        errors
+      this.brokerUnregistered = await closeStep(this.brokerUnregistered, () =>
+        unregisterPostgresBroker(this.context, this.brokerHeartbeat.pendingReclaimSessionIds())
       );
     }
-    this.eventsClosed = await this.tryCloseStep(
-      this.eventsClosed,
-      () => this.events.close(),
-      errors
-    );
+    this.eventsClosed = await closeStep(this.eventsClosed, () => this.events.close());
     if (this.eventsClosed && !this.eventStatusUnsubscribed) {
       this.unsubscribeEventStatus();
       this.eventStatusUnsubscribed = true;
@@ -180,10 +199,8 @@ export class PostgresQueueStoreRuntime {
       !this.brokerRegistrationStarted ||
       (this.leasesReleased && this.workersRemoved && this.brokerUnregistered);
     if (databaseClosed) {
-      this.sqlClosed = await this.tryCloseStep(
-        this.sqlClosed,
-        () => this.context.sql.close({ timeout: 5 }),
-        errors
+      this.sqlClosed = await closeStep(this.sqlClosed, () =>
+        this.context.sql.close({ timeout: 5 })
       );
     }
     if (this.eventsClosed && this.sqlClosed && (!initialized || databaseClosed)) {
@@ -191,21 +208,6 @@ export class PostgresQueueStoreRuntime {
     }
     if (errors.length === 1) throw errors[0];
     if (errors.length > 1) throw new AggregateError(errors, 'PostgreSQL shutdown failed');
-  }
-
-  private async tryCloseStep(
-    completed: boolean,
-    operation: () => Promise<unknown>,
-    errors: unknown[]
-  ): Promise<boolean> {
-    if (completed) return true;
-    try {
-      await operation();
-      return true;
-    } catch (error) {
-      errors.push(error);
-      return false;
-    }
   }
 
   health(): PostgresStorageHealth {
@@ -241,28 +243,33 @@ export class PostgresQueueStoreRuntime {
   onEvent(listener: (event: PostgresDeliveredStoreEvent) => void): () => void {
     return this.events.subscribe(listener);
   }
-
   onInvalidation(listener: (queue: string) => void): () => void {
     return this.events.subscribeInvalidation(listener);
   }
-
   waitForWork(queue: string, timeoutMs: number, signal?: AbortSignal): Promise<void> {
     return this.events.wait(queue, timeoutMs, signal);
   }
 
   private async initializeOnce(): Promise<void> {
+    this.startupStartedAt = performance.now();
+    const step = <T>(name: string, op: () => Promise<T>) => this.runStartupStep(name, op);
     try {
-      await connectPostgresWithPoolerFallback(this.context);
-      await initializePostgresSchema(this.context);
-      await warmPostgresCronTable(this.context);
-      await registerPostgresBroker(this.context);
+      await step('connect', () => connectPostgresWithPoolerFallback(this.context));
+      await step('schema-init', () => initializePostgresSchema(this.context));
+      await step('cron-warmup', () => warmPostgresCronTable(this.context));
+      await step('broker-register', () => registerPostgresBroker(this.context));
       this.brokerRegistrationStarted = true;
-      await runPostgresStartupMaintenance(this.context, this.flowFailures);
-      await this.events.start();
-      if (!this.closing) this.startMaintenance();
+      await runPostgresStartupMaintenance(this.context, this.flowFailures, {
+        signal: this.startupAbort.signal,
+        runStartupStep: step,
+      });
+      await step('events-start', () => this.events.start());
+      if (!this.closing && !this.startupAbort.signal.aborted) this.startMaintenance();
       this.healthTracker.clear('lifecycle');
     } catch (error) {
-      this.healthTracker.record('lifecycle', error);
+      if (!(this.startupAbort.signal.aborted && isPostgresStartupAbortedError(error))) {
+        this.healthTracker.record('lifecycle', error);
+      }
       throw error;
     }
   }
@@ -277,16 +284,11 @@ export class PostgresQueueStoreRuntime {
         );
         void this.flowFailures.recover(false);
       },
-      sweeps: () => this.runPeriodicSweeps(),
+      sweeps: () => runPostgresPeriodicSweeps(this.context, this.postCommitMaintenance),
       cron: () => void this.runMaintenance(() => processPostgresCrons(this.context), 'cron'),
     });
     this.flowFailures.start();
   }
-
-  private runPeriodicSweeps(): void {
-    runPostgresPeriodicSweeps(this.context, this.postCommitMaintenance);
-  }
-
   private async runMaintenance(
     operation: () => Promise<unknown>,
     subsystem = 'maintenance'

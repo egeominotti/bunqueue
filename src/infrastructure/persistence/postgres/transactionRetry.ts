@@ -54,7 +54,7 @@ function retryDelayMs(failedAttempt: number): number {
   return base + Math.floor(Math.random() * base);
 }
 
-function sleepBeforeRetry(delayMs: number, signal?: AbortSignal): Promise<void> {
+export function sleepBeforeRetry(delayMs: number, signal?: AbortSignal): Promise<void> {
   if (!signal) return Bun.sleep(delayMs);
   if (signal.aborted) return Promise.reject(new Error(POSTGRES_OPERATION_ABORTED_ERROR));
   return new Promise<void>((resolve, reject) => {

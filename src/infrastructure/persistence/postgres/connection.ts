@@ -81,8 +81,11 @@ export async function applyPostgresSessionTimeoutsBestEffort(
 export async function connectPostgresWithPoolerFallback(ctx: PostgresContext): Promise<void> {
   try {
     await ctx.sql.connect();
+    if (ctx.poolerFallback) {
+      await applyPostgresSessionTimeoutsBestEffort(ctx.sql, ctx.config);
+    }
   } catch (error) {
-    if (!isUnsupportedStartupParameterError(error)) throw error;
+    if (ctx.poolerFallback || !isUnsupportedStartupParameterError(error)) throw error;
     const rejected = ctx.sql;
     ctx.poolerFallback = true;
     ctx.sql = createPostgresConnection(ctx.config, { includeSessionTimeouts: false });

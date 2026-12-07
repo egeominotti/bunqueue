@@ -206,11 +206,35 @@ broker registration, LISTEN/NOTIFY event stream, health state, and periodic
 maintenance. `connectPostgresWithPoolerFallback()` (`connection.ts`) connects
 with session timeout startup parameters on direct PostgreSQL and automatically
 falls back once to pooler-safe startup parameters (`application_name` only plus
-best-effort post-connect `SET` timeouts on the initial connection; under
+best-effort post-connect `SET` timeouts on the initial connection, re-applied on
+subsequent connect retries once `poolerFallback` is latched; under
 transaction poolers like PgBouncer `pool_mode = transaction`, operators should
 configure role/database or pooler-level timeouts) whenever PgBouncer, AWS RDS
 Proxy, or a managed pooler rejects startup timeout parameters (`08P01`,
-`test/repro-postgres-pgbouncer-startup-params.test.ts`). Health failures are keyed by lifecycle, event stream, queue
+`test/repro-postgres-pgbouncer-startup-params.test.ts`). During broker boot,
+`runPostgresStartupWithRetry()` (`startupRetry.ts`, wrapped via
+`PostgresQueueStoreRuntime.runStartupStep()`) retries transient PostgreSQL
+connection, primary-failover, and standby read-only failures
+(`ERR_POSTGRES_CONNECTION_CLOSED`, `ERR_POSTGRES_CONNECTION_REFUSED`,
+`ERR_POSTGRES_CONNECTION_FAILED`, `ERR_POSTGRES_CONNECTION_TIMEOUT`,
+`ERR_POSTGRES_IDLE_TIMEOUT`, `ERR_POSTGRES_LIFETIME_TIMEOUT`, POSIX
+`ECONNREFUSED`/`ECONNRESET`/`ETIMEDOUT`/`EPIPE`, SQLSTATE `08000`/`08001`/
+`08003`/`08004`/`08006`/`25006`/`57P01`/`57P02`/`57P03`, and PgBouncer `08P01`
+backend-down errors, walking `error.cause` up to depth 4 and staying strictly
+disjoint from `40001`/`40P01`/`55P03` transaction retries so there is zero
+nested retry amplification) across all idempotent startup stages
+(`connectPostgresWithPoolerFallback`, `initializePostgresSchema`,
+`warmPostgresCronTable`, `registerPostgresBroker`, `reconcilePostgresCronsOnStartup`,
+`events.start`, `loadManagerSnapshot`, and `finalizeLifetimeMetrics`) using jittered backoff
+(`[200, 400, 800, 1500, 2000, 2000, 2000]` ms, up to `8` attempts within a
+single shared `min(statementTimeoutMs, 15_000)` ms budget anchored at `initializeOnce()`
+across both runtime and manager boot) while failing immediately on
+attempt 1 for non-retryable errors (`PostgresBrokerIdentityInUseError`, auth
+`28P01`, schema incompatibility, uncoded errors) and aborting retry sleeps and
+startup maintenance steps cleanly via `abortStartup()` when `close()` or
+`shutdownPostgres()` runs (so shutdown resolves cleanly without poisoning health
+while `initialize()`/`waitUntilReady()` callers receive `PostgreSQL operation aborted`)
+(`test/repro-postgres-startup-failover-connection-retry.test.ts`). Health failures are keyed by lifecycle, event stream, queue
 refresh, heartbeat, recovery, DLQ/worker/event pruning, and cron subsystem. A
 success clears only its own key, so an unrelated timer cannot make a persistently
 failed subsystem appear healthy. Periodic sweeps (`dlq`, `event-retention`,
@@ -279,15 +303,18 @@ capped by `statementTimeoutMs` while still rejecting active duplicate `brokerId`
 (`PostgresBrokerIdentityInUseError`) immediately on attempt 1. During startup
 maintenance (`runtimeMaintenance.ts`), `sweepPostgresEventRetention`
 (`telemetry.ts`) uses non-blocking `tryTrimPostgresQueueEvents` so a booting
-broker skips queues already being trimmed by a peer, and `runStartupMaintenanceStep`
-logs and defers transient `40001`/`40P01`/`55P03` contention instead of crashing
-broker boot while still propagating non-retryable fatal errors: startup-only
-`reconcilePostgresCronsOnStartup` defers safely when another booting peer already
-holds `cron-startup`, and the six periodic-maintenance steps
-(`recoverExpiredPostgresLeases`, `repairPostgresDlq`,
+broker skips queues already being trimmed by a peer; startup-only
+`reconcilePostgresCronsOnStartup` retries transient connection/failover errors
+within the shared startup budget (so `skipMissedOnRestart` is not lost when this
+broker is the only booting node) while deferring `40001`/`40P01`/`55P03` peer
+lock contention when another booting peer already holds `cron-startup`; and
+`runStartupMaintenanceStep` logs and defers both `40001`/`40P01`/`55P03`
+contention and transient startup connection/failover errors
+(`isRetryablePostgresStartupConnectionError`) for the six periodic-maintenance
+steps (`recoverExpiredPostgresLeases`, `repairPostgresDlq`,
 `prunePostgresCompletionTombstones`, `prunePostgresGroupStates`,
-`sweepPostgresEventRetention`, `prunePostgresEventCommits`) defer to their
-periodic sweeps. While holding
+`sweepPostgresEventRetention`, `prunePostgresEventCommits`) while honoring
+`startupAbort` between steps and still propagating non-retryable fatal errors. While holding
 that lock, a broker first checks `bunqueue_schema_migrations` and the semantic
 catalog fingerprint. It skips all DDL only when its own
 `POSTGRES_SCHEMA_VERSION` is already present (22 in this release) and every
