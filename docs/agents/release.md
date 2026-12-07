@@ -125,7 +125,11 @@ include it:
    prose plus before/after tables or code; then "Other improvements",
    "Bugfixes", "Thanks to N contributors!" and the link to the previous
    release. Every fact and figure must come from the changelog or real
-   measurements; never invent numbers, quotes or features.
+   measurements; never invent numbers, quotes or features. Follow the editorial
+   and click-to-zoom 2.5D isometric diagram standard in
+   [docs/features/documentation-tooling.md](../features/documentation-tooling.md#editorial-and-click-to-zoom-25d-isometric-diagram-standard):
+   clear, scannable prose paired with readable `.bqd.not-content.k8s-iso`
+   before/after diagrams automatically zoomable via `/bq-diagram-zoom.js`.
 3. Delete the `<!-- Generated from changelog.md ... -->` marker from the
    rewritten post. The generator never overwrites a post without the marker.
 4. After the release is tagged and published, run

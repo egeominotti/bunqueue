@@ -137,6 +137,7 @@ Key facts:
 
 - [Changelog](https://bunqueue.dev/changelog/): Full release history (Markdown: https://bunqueue.dev/changelog.md)
 - [Blog Index](https://bunqueue.dev/blog/): Engineering articles and milestone release notes
+- [Blog: Cutting 1M-Job Memory Footprint by 60.5%](https://bunqueue.dev/blog/cutting-memory-footprint-60-percent/): CompactJob, parallel heap columns, Float64Array temporal chunks, flyweight JobLocation, -60.5% RSS (784 B/job), and -64.6% TCP p99 pickup latency
 - [Blog: bunqueue v2.9.26](https://bunqueue.dev/blog/bunqueue-v2-9-26/): Tier-1 enterprise PostgreSQL 17-19 & SQLite verification, workflow failover retry, and schema guards
 - [Blog: Verifying Active-Active HA on Kubernetes](https://bunqueue.dev/blog/kubernetes-active-active-ha-verification/): Four-layer HA verification across TLA+/TLC (193.69M states), live PostgreSQL 19.0 trace validation, 10,000-seed DST, and 3-AZ Proxmox Jepsen linearizability
 - [Blog: Introducing bunqueue top](https://bunqueue.dev/blog/bunqueue-top/): Zero-dependency live terminal dashboard, Braille charts, deterministic DLQ clustering, and interactive browser simulator

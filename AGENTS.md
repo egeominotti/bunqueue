@@ -99,6 +99,7 @@ runtimes. Repository map:
 - Update `docs/architecture.md` when components, data flows, or the module map
   change. The Astro user documentation under `docs/src/content/docs/` and its
   changelog are separate from the internal technical reference.
+- Public docs and blog posts: keep prose clear, scannable, and professional, with click-to-zoom `.k8s-iso` 2.5D isometric diagrams (`docs/features/documentation-tooling.md`).
 
 ## Validation
 

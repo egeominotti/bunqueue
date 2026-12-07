@@ -487,6 +487,14 @@ export default defineConfig({
             defer: true,
           },
         },
+        // Click-to-zoom vector lightbox for all 2.5D isometric diagrams (.k8s-iso)
+        {
+          tag: 'script',
+          attrs: {
+            src: '/bq-diagram-zoom.js',
+            defer: true,
+          },
+        },
       ],
       lastUpdated: true,
       // Pagination enabled for better UX

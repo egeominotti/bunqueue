@@ -62,8 +62,8 @@ Same dedicated AMD Ryzen 9 9950X host (1:1 pinned Zen 5 CCDs), broker pinned to 
 />
 
 - **Delayed accuracy & retries (in memory):** bunqueue fires delayed jobs **11.95x closer** to due time (`3.56 ms` vs `42.5 ms` p50 lateness) and retries **1.87x faster** (`13,279` vs `7,115 jobs/s`).
-- **Pickup latency (in memory):** bunqueue holds p50 pickup under `1 ms` up to `10,000 jobs/s` (`0.66 ms` at 1K, `0.78 ms` at 5K, `0.87 ms` at 10K vs `1.07 ms`); BullMQ keeps lower p99 tail latency at `5,000` and `10,000 jobs/s`.
-- **Memory at 1M queued jobs:** bunqueue uses `2,392 MiB` (~`2.34 GiB`) in memory and `2,473 MiB` (~`2.42 GiB`) on SQLite vs Redis `578-586 MiB` (~`0.56-0.57 GiB`).
+- **Pickup latency (in memory):** bunqueue `2.9.26` holds p50 pickup under `1 ms` up to `10,000 jobs/s` (`0.66 ms` at 1K, `0.78 ms` at 5K, `0.87 ms` at 10K vs `1.07 ms`); BullMQ led `p99` tails at `5,000-10,000 jobs/s` on `v2.9.26`, while commit `0def20f6` on `main` cut sustained TCP 10k/s `p99` pickup latency by **-64.6%** (`70.73 -> 25.02 ms`, macOS Bun 1.4.5).
+- **Memory at 1M queued jobs:** on `v2.9.26` (Ryzen 9 9950X), bunqueue used `2,392 MiB` (~`2.34 GiB`) in memory and `2,473 MiB` (~`2.42 GiB`) on SQLite vs Redis `578-586 MiB` (~`0.56-0.57 GiB`); post-`v2.9.26` commit `0def20f6` on `main` cut 1M-job in-memory RSS by **-60.5%** (`1,965.5 -> 775.9 MiB`, `784 B/job`, `-79.7%` heap objects on native macOS Bun 1.4.5; [full deep dive](/blog/cutting-memory-footprint-60-percent/)).
 
 ## Feature comparison
 

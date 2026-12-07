@@ -124,6 +124,7 @@ commands, HTTP endpoints, env vars and defaults update `docs/data-model.md` and/
 the feature doc; components and data flows update `docs/architecture.md`.
 The user site (`docs/src/content/docs/**`) is separate: internal documentation
 does not replace the changelog rule. Stale `/docs` means the change is incomplete.
+Public docs and blog posts must keep prose clear, scannable, and professional, using click-to-zoom `.k8s-iso` 2.5D isometric diagrams (`docs/features/documentation-tooling.md`).
 
 ## Definition of Done
 

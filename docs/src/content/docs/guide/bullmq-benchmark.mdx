@@ -88,7 +88,7 @@ Both engines run purely in RAM (bunqueue in-memory server vs Redis 8.10.2 with `
 **Engineering reading:**
 - **Ingestion & retries:** Compact binary MessagePack framing and native batched `PUSHB` avoid per-job Redis Lua evaluations, yielding **3.87x** higher bulk throughput and **2.87x** higher concurrent throughput.
 - **Delayed timers:** bunqueue wakes workers via an event-driven timer wheel instead of BullMQ's periodic delayed-set promotion loop, delivering **11.9x** tighter median delayed accuracy.
-- **High-load tail latency:** At 5,000-10,000 jobs/s open-loop arrival, bunqueue stays sub-millisecond at p50 while BullMQ + Redis maintains tighter p99 tails due to Redis's non-GC C event loop.
+- **High-load tail latency:** At 5,000-10,000 jobs/s open-loop arrival on `v2.9.26`, bunqueue stayed sub-millisecond at p50 while BullMQ + Redis maintained tighter p99 tails due to Redis's non-GC C event loop. On `main` (commit `0def20f6`, post-`v2.9.26`), cutting live heap objects by **-79.7%** reduced sustained TCP 10k/s pickup `p99` latency by **-64.6%** (`70.73 -> 25.02 ms` on native macOS Bun 1.4.5; [see the isometric deep dive](/blog/cutting-memory-footprint-60-percent/)). The Linux Ryzen 9 9950X head-to-head table above remains unmodified from `v2.9.26` until the next full 5-rep Ryzen campaign.
 
 ## Durable comparison: SQLite WAL vs Redis AOF
 
@@ -122,7 +122,9 @@ Both engines persist to the exact same NVMe storage volume: bunqueue with SQLite
 | In memory | 57 MiB | 2,392 MiB | 24 MiB | 578 MiB |
 | Durable | 60 MiB | 2,473 MiB | 24 MiB | 586 MiB |
 
-**Why Redis uses less RAM per queued job:** Redis stores keys and list elements in hand-tuned C `listpack`/SDS structures with zero JavaScript object headers. bunqueue holds rich typed job objects plus secondary lookup indexes in the JavaScriptCore heap, trading higher per-million-job RAM for single-binary ergonomics and rich native queries. For multi-million-job durable backlogs across multiple hosts, deploy bunqueue with [PostgreSQL 17-19](/guide/databases/).
+**Why Redis used less RAM per queued job on `v2.9.26`:** Redis stores keys and list elements in hand-tuned C `listpack`/SDS structures with zero JavaScript object headers. On `v2.9.26`, bunqueue held 47-property plain job objects plus pointer-heavy skip lists and wrapper entries in the JavaScriptCore heap.
+
+**Post-`v2.9.26` update (commit `0def20f6` on `main`):** `CompactJob`, parallel-column `PriorityHeapStorage`, 128-entry `Float64Array` `TemporalIndex` chunks, and frozen `queue`/`dlq` `JobLocation` flyweights cut bunqueue's 1M-job in-memory RSS by **-60.5%** (`1,965.5 -> 775.9 MiB`, **`784 B/job`**) and heap objects by **-79.7%** (`25.04 -> 5.08/job`) on native macOS Bun 1.4.5 with zero logic changes ([read the isometric architecture breakdown](/blog/cutting-memory-footprint-60-percent/)). The Ryzen 9 9950X table above stays pinned to the measured `v2.9.26` campaign until the next release re-run. For multi-million-job durable backlogs across multiple hosts, deploy bunqueue with [PostgreSQL 17-19](/guide/databases/).
 
 ## Engineering decision matrix
 

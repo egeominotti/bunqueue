@@ -422,15 +422,47 @@ uses the unified 2D diagram and reading primitives under
   All three primitives are registered in `docs/src/lib/agent-markdown-jsx.ts`
   and `docs/scripts/validate-discovery.ts` so `/llms-full.txt` and per-page
   `.md` endpoints emit plain-Markdown summaries with zero raw JSX leaks.
-  `docs/astro.config.mjs` also includes `docs/src/styles/docs-diagrams.css`
-  and `docs/src/styles/k8s-iso.css` in Starlight `customCss` so hand-written
-  Markdown release posts under `docs/src/content/docs/blog/` can render the
-  same theme-aware `.bqd.not-content.k8s-iso` animated 2.5D isometric diagrams.
+  `docs/src/components/Head.astro` injects `docs-diagrams.css` and `k8s-iso.css`
+  on demand for `guide/workflow/agent-sdks` and any hand-written Markdown post
+  carrying `<figure class="... k8s-iso">` so articles under
+  `docs/src/content/docs/blog/` render the same theme-aware animated 2.5D
+  isometric diagrams without global CSS bloat.
   `docs/src/components/home/HomeKubernetes.astro` and `HomeKubernetesStage.astro`
   (`docs/src/styles/home-v2-k8s.css`) render the interactive 4-scenario
   Kubernetes & HA showcase on the homepage (`/#kubernetes`), and
   `docs/src/components/k8s-simulator/` + `docs/src/lib/k8s-simulator/` power
   the interactive Kubernetes Cluster Simulator at `/k8s-simulator/`.
+
+### Editorial and Click-to-Zoom 2.5D Isometric Diagram Standard
+
+Every public documentation guide, benchmark report, release note, and engineering
+blog post under `docs/src/content/docs/` must follow this editorial and visual
+standard:
+
+- **Readable, scannable, professional prose:** lead with the user-visible outcome
+  and exact measured figures, keep paragraphs short and scannable, back claims
+  with concrete tables or reproducible snippets, never mix unattributed workloads
+  or invent unmeasured numbers, and keep new blog posts and changelog entries
+  free of em dashes.
+- **Legible 2.5D isometric diagrams (`.bqd.not-content.k8s-iso`):** draw
+  architecture, before/after, and data-flow visuals using the theme-aware
+  `k8s-iso.css` palette (`--bqd-*`, `.iso-top-*`, `.iso-left-*`, `.iso-right-*`)
+  inside `viewBox="0 0 760 ..."` with crisp readable inline typography
+  (`>= 9.5px` body/mono labels, `>= 10.5px` headers, zero overlapping or clipped
+  text), accessible `<title>` + `aria-labelledby` + `<figcaption class="k8s-iso-caption">`,
+  `prefers-reduced-motion: reduce` support, and zero blank lines inside raw HTML
+  `<figure>` blocks (CommonMark integrity).
+- **Site-wide vector click-to-zoom lightbox (`docs/public/bq-diagram-zoom.js`):**
+  loaded deferred via `docs/astro.config.mjs` and styled in
+  `docs/src/styles/k8s-iso.css`, it automatically enhances every
+  `figure.k8s-iso` containing `svg.k8s-iso-svg` across the entire site (guides,
+  architecture, Kubernetes, benchmarks, and blog posts) with an `Expand` (`Zoom`)
+  header button and click/keyboard (`Enter`/`Space`) trigger on `.k8s-iso-body`
+  opening a native `<dialog class="bq-iso-modal">` lightbox. The lightbox clones
+  the SVG with prefixed IDs (zero duplicate DOM IDs), scales SVG width directly
+  from `75%` to `300%` (`+`/`-`/`0`, `Ctrl/Cmd+wheel`, drag-to-pan, `Esc`, focus
+  restore) so vector text stays sharp on HiDPI screens in both Dark and Light
+  modes, and exits immediately with zero DOM overhead on non-diagram pages.
 
 `/guide/mcp/` has two diagrams, both plain HTML in reading order (no canvas or
 SVG text) inside a `.not-content` figure, drawn with the theme tokens
