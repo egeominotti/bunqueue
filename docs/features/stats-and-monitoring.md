@@ -57,8 +57,9 @@ journal entries without changing metrics; `obliterate` removes both. The TCP
 `Metrics` queue form and `TrimEvents` command invoke the same manager methods as
 embedded mode.
 
-With PostgreSQL, `bunqueue_events`, `bunqueue_metric_buckets`, and
-`bunqueue_metric_totals` provide the corresponding namespace-scoped durable
+With PostgreSQL, `bunqueue_events`, `bunqueue_metric_buckets`,
+`bunqueue_metric_totals`, and commit-deferred staging table
+`bunqueue_metric_pending` provide the corresponding namespace-scoped durable
 journal and terminal totals across brokers. Queue metric reads and event trims
 use async durable manager methods; SQLite calls keep their existing synchronous
 path. Process-local latency and uptime values remain per broker.

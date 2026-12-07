@@ -1514,8 +1514,14 @@ PostgreSQL server major.
 
 Schema initialization runs inside a transaction guarded by a domain-separated
 64-bit `hashtextextended` advisory key. The current
-`POSTGRES_SCHEMA_VERSION` is **22**. Additive `ALTER TABLE ... ADD COLUMN IF NOT
+`POSTGRES_SCHEMA_VERSION` is **23**. Additive `ALTER TABLE ... ADD COLUMN IF NOT
 EXISTS` statements upgrade earlier development schemas before version insertion.
+The v23 migration adds the per-transaction `bunqueue_metric_pending` staging
+table and its `DEFERRABLE INITIALLY DEFERRED` `bunqueue_apply_metric_pending`
+constraint trigger (plus catalog fingerprinting of its columns, primary key,
+trigger, and canonical function body) so open or partitioned broker transactions
+never hold global row locks on `bunqueue_metric_buckets` or
+`bunqueue_metric_totals` across network round-trips.
 The v22 migration adds three partial `bunqueue_jobs` indexes
 (`bunqueue_jobs_completed_recent_idx`, `bunqueue_jobs_non_completed_idx`, and
 `bunqueue_jobs_fifo_ready_idx`) and includes all three in the catalog
@@ -1764,6 +1770,22 @@ when their protected lease expires or their broker shuts down.
   `(namespace, queue, metric_type, minute)`.
 - `bunqueue_metric_totals`: durable cumulative total and previous-sample fields
   per `(namespace, queue, metric_type)`.
+- `bunqueue_metric_pending` (`metricSchema.ts`): transaction-private metric
+  staging rows keyed by
+  `(namespace, transaction_id, queue, metric_type, minute)` with nullable
+  `prune_before BIGINT` for commit-deferred expired-bucket pruning. A
+  `DEFERRABLE INITIALLY DEFERRED` `AFTER INSERT` constraint trigger
+  (`bunqueue_apply_metric_pending`) runs inside PostgreSQL `COMMIT` (after
+  `event-commit(ns)`): it prunes expired `bunqueue_metric_buckets` rows via
+  `ORDER BY queue, metric_type, minute FOR UPDATE OF bucket SKIP LOCKED`,
+  atomically drains all pending rows for `(namespace, transaction_id)`, and
+  folds them into `bunqueue_metric_buckets` and `bunqueue_metric_totals` in
+  canonical order. Zero rows survive normal commit or rollback, and zero global
+  bucket/total locks are ever held mid-transaction by `idle in transaction`
+  partitioned brokers. During schema drift repair (`initializePostgresSchema`),
+  `TRUNCATE bunqueue_metric_pending` discards any rows stranded by a manually
+  dropped or disabled trigger before restoring NOT NULL constraints and the
+  primary key.
 
 A transaction writes its lifecycle event and `pg_notify` wake-up before commit.
 The v13 deferred sequencer assigns one `commit_seq` to its commit envelope and
@@ -1784,10 +1806,14 @@ treated as commit order.
 Primary key: `version`; `applied_at` stores the application timestamp for that
 schema version, and `min_compatible_version INTEGER` records the oldest broker
 schema version allowed to run against that migration during expand-and-contract
-rolling upgrades (`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 22` for v22). The
+rolling upgrades (`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 23` for v23). The
 schema version is database-global because all bunqueue namespaces share the same
-physical tables. PostgreSQL engine schema v21 adds
-exact event-retention state, transaction-private deltas, and guarded
+physical tables. Schema v23 is a fail-closed breaking bump (`min_compatible_version = 23`,
+requiring drained `strategy: Recreate` when upgrading from v22 so v22 eager
+`buckets -> event-commit` locks never mix with v23 commit-time
+`event-commit -> buckets` locks) adding `bunqueue_metric_pending` and its
+deferred trigger; schema v22 adds three partial `bunqueue_jobs` indexes; schema
+v21 adds exact event-retention state, transaction-private deltas, and guarded
 statement-level insert/delete triggers.
 Schema v20 adds durable group pause/manual deadlines and grouped priority indexing; v19 adds
 durable group rotation and shared group limit state. Schema v18 adds the
@@ -1800,8 +1826,8 @@ Because schema migrations are database-global, `evaluatePostgresSchemaCompatibil
 every recorded row with `version > supportedVersion` using `BOOL_AND` and fails
 closed whenever **any** newer row has `min_compatible_version IS NULL`, `<= 0`,
 or `> supportedVersion`: an older broker refuses to start after a breaking
-migration (for example v20 after v21, v18 after v19/v20, or v17 after v18).
-When upgrading an existing current-version v22 database that lacks the
+migration (for example v22 after v23, v20 after v21, v18 after v19/v20, or v17 after v18).
+When upgrading an existing current-version v23 database that lacks the
 `min_compatible_version` column and already passes full catalog verification,
 `backfillMinCompatibleVersionColumn()` adds and populates only
 `bunqueue_schema_migrations.min_compatible_version` without running

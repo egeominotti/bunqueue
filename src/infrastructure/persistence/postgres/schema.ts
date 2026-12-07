@@ -1,8 +1,9 @@
 import { POSTGRES_EVENT_JOURNAL_SCHEMA } from './eventJournalSchema';
 import { POSTGRES_EVENT_RETENTION_SCHEMA } from './eventRetentionSchema';
 import { POSTGRES_GROUP_SCHEMA } from './groupSchema';
+import { POSTGRES_METRIC_PENDING_SCHEMA } from './metricSchema';
 
-export const POSTGRES_SCHEMA_VERSION = 22;
+export const POSTGRES_SCHEMA_VERSION = 23;
 /** Minimum broker schema version compatible with this schema during expand-and-contract rolling upgrades. */
 export const POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = POSTGRES_SCHEMA_VERSION;
 
@@ -191,6 +192,8 @@ CREATE TABLE IF NOT EXISTS bunqueue_metric_totals (
   prev_count INTEGER NOT NULL,
   PRIMARY KEY (namespace, queue, metric_type)
 );
+
+${POSTGRES_METRIC_PENDING_SCHEMA}
 
 CREATE TABLE IF NOT EXISTS bunqueue_completions (
   namespace TEXT NOT NULL,

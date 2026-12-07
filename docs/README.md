@@ -256,6 +256,10 @@ the rollback-certain core transition replay in
 [`transactionRetry.ts`](../src/infrastructure/persistence/postgres/transactionRetry.ts),
 transient startup failover/connection retries in
 [`startupRetry.ts`](../src/infrastructure/persistence/postgres/startupRetry.ts),
+commit-deferred metric staging and bucket pruning in
+[`metricSchema.ts`](../src/infrastructure/persistence/postgres/metricSchema.ts),
+catalog object fingerprinting in
+[`schemaFingerprint.ts`](../src/infrastructure/persistence/postgres/schemaFingerprint.ts),
 completion lifecycle/query, dependency destruction, destructive
 mutation, queue destruction, DLQ repair/retry-plan facades, and manager-side
 Snapshot/view, terminal-delivery, and operation-gate modules added to keep lock

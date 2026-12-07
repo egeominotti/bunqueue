@@ -829,6 +829,10 @@ reconciles the final dependency generation without reordering its original
 outbox event. The bulk implementation is split across `postgres/batchAdmission.ts`,
 `postgres/claimSelection.ts`, `postgres/claimBatch.ts`, `postgres/batchCompletion.ts`,
 `postgres/batchEvents.ts`, `postgres/completionEvents.ts`, `postgres/metricWrites.ts`,
+[`postgres/metricSchema.ts`](../src/infrastructure/persistence/postgres/metricSchema.ts),
+[`postgres/schemaFingerprint.ts`](../src/infrastructure/persistence/postgres/schemaFingerprint.ts)
+(commit-time lock order: `event-commit(ns)` -> `bunqueue_apply_metric_pending` ->
+`bunqueue_metric_buckets` -> `bunqueue_metric_totals`),
 `postgres/dependencyPromotion.ts`, `postgres/advisoryLocks.ts`,
 `postgres/transactionRetry.ts`, [`postgres/startupRetry.ts`](../src/infrastructure/persistence/postgres/startupRetry.ts), and the manager-side
 `postgres-queue-manager/batchSnapshot.ts`. Terminal ACK/failure delivery and its

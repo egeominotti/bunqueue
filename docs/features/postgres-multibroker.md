@@ -125,10 +125,22 @@ The high-volume path is split further: `batchAdmission.ts`, `claimSelection.ts`,
 `claimBatch.ts`, `batchCompletion.ts`, `batchEvents.ts`, and
 `completionEvents.ts` keep candidate selection, bulk SQL, event retention, and
 metric aggregation out of the single-job implementations. `metricWrites.ts`
-owns canonical-order exact bucket and lifetime-total updates for both single
-and batch terminal paths. Its upserts keep `prevTS` monotonic when an older
-transaction reaches the shared row after a newer one, and retain the matching
-latest-minute `prevCount` even when bucket history is disabled.
+and `metricSchema.ts` own canonical-order exact bucket and lifetime-total
+updates for both single and batch terminal paths: open transactions stage
+increments and optional expired-bucket prune cutoffs (`prune_before`) into
+transaction-private `bunqueue_metric_pending` rows keyed by
+`(namespace, transaction_id, queue, metric_type, minute)`, while the
+`DEFERRABLE INITIALLY DEFERRED` `bunqueue_apply_metric_pending` constraint
+trigger executes expired-bucket pruning (`ORDER BY queue, metric_type, minute
+FOR UPDATE OF bucket SKIP LOCKED`) and folds all pending rows into
+`bunqueue_metric_buckets` and `bunqueue_metric_totals` inside PostgreSQL
+`COMMIT` (after `event-commit(ns)`). Neither metric increments nor bucket
+pruning ever acquire mid-transaction locks on `bunqueue_metric_buckets` or
+`bunqueue_metric_totals`, eliminating both cross-broker `55P03` partition lock
+convoys and AB-BA `40P01` prune/commit deadlocks. Its commit-time upserts keep
+`prevTS` monotonic (using exact floor-minute arithmetic matching JS
+`Math.floor`) when an older transaction commits after a newer one, and retain
+the matching latest-minute `prevCount` even when bucket history is disabled.
 `getPostgresQueueMetrics` (`telemetry.ts`) constructs the bounded bucket series
 directly without argument spreading and bounds-checks every bucket index against
 `maxMetricDataPoints`, matching SQLite telemetry reads.
@@ -319,9 +331,15 @@ steps (`recoverExpiredPostgresLeases`, `repairPostgresDlq`,
 `startupAbort` between steps and still propagating non-retryable fatal errors. While holding
 that lock, a broker first checks `bunqueue_schema_migrations` and the semantic
 catalog fingerprint. It skips all DDL only when its own
-`POSTGRES_SCHEMA_VERSION` is already present (22 in this release) and every
+`POSTGRES_SCHEMA_VERSION` is already present (23 in this release) and every
 guarded object matches, so a broker joining a healthy live cluster does not
 request locks on active job tables.
+The v23 migration adds `bunqueue_metric_pending` (including `prune_before`) and
+its `DEFERRABLE INITIALLY DEFERRED` `bunqueue_apply_metric_pending` constraint
+trigger (`metricSchema.ts`, fingerprinted in `schemaFingerprint.ts`,
+`schemaInitialization.ts`, and `schemaCompatibility.ts`) so neither metric
+updates nor expired-bucket pruning lock global bucket/total rows across network
+round-trips.
 The v22 migration adds three partial indexes on `bunqueue_jobs`
 (`bunqueue_jobs_completed_recent_idx`, `bunqueue_jobs_non_completed_idx`, and
 `bunqueue_jobs_fifo_ready_idx`) to eliminate startup temp-disk sorts and allow
@@ -378,7 +396,10 @@ therefore cannot pass because the recorded version is already current.
 Schema migration uses a fail-closed expand-and-contract boundary enforced by
 `evaluatePostgresSchemaCompatibility()` (`schemaCompatibility.ts`) via the
 `min_compatible_version INTEGER` column on `bunqueue_schema_migrations`
-(`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 22` for v22). Existing v22 databases
+(`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 23` for v23; upgrading from v22 to
+v23 is a fail-closed breaking bump requiring drained `strategy: Recreate` so
+v22 eager `buckets -> event-commit` locks cannot mix with v23 deferred
+`event-commit -> buckets` locks). Existing v23 databases
 that lack `min_compatible_version` and pass catalog verification backfill only
 the `bunqueue_schema_migrations` column via `backfillMinCompatibleVersionColumn()`
 without running `POSTGRES_SCHEMA` or acquiring `ACCESS EXCLUSIVE` locks on live
@@ -1528,8 +1549,9 @@ sequences are:
   group-admission ordering sequence;
 - `bunqueue_crons`, `bunqueue_workers`, and `bunqueue_brokers`: distributed
   runtime coordination;
-- `bunqueue_job_logs`, `bunqueue_metric_buckets`, and
-  `bunqueue_metric_totals`: durable observability;
+- `bunqueue_job_logs`, `bunqueue_metric_buckets`, `bunqueue_metric_totals`, and
+  `bunqueue_metric_pending` (`metricSchema.ts`): durable observability plus
+  transaction-private deferred-commit metric staging;
 - `bunqueue_events`: ordered invalidation and event replay;
 - `bunqueue_event_retention_state` and `bunqueue_event_retention_deltas`
   (`eventRetentionSchema.ts`): consolidated per-queue retained-event counts plus
@@ -2137,7 +2159,7 @@ evidence, not a capacity benchmark.
 ### Enterprise multi-broker hardening (pruning, deadlocks, crons, event stream, GC, rate-limit status)
 
 - **Targeted prune eviction without full-queue reload storms** (`completionLifecycle.ts`, `dlqLifecycle.ts`, `events.ts`, `batchSnapshot.ts`, `projectionRefreshes.ts`, `snapshot.ts`, `state.ts`): `prunePostgresCompletionTombstones()` runs a lockless `hasCompletionRetentionOverflow()` pre-check on `bunqueue_completions_recent_idx`, exits as soon as `batch.selected < limit` (eliminating the wasted second empty-pass transaction), and emits targeted `completions-pruned` / `dlq-pruned` events carrying the pruned job IDs instead of queue-wide invalidations (`queue-completions-pruned` / `queue-dlq-pruned`). Receiving brokers evict only those IDs locally (`evictPrunedCompletions` / `evictPrunedDlq`) with per-job refresh superseding and startup-buffer replay, eliminating the full-queue `REPEATABLE READ` reload storms and gigabytes of temporary spill under sustained multi-pod retention (`test/repro-postgres-completion-prune-no-queue-reload.test.ts`, `test/repro-postgres-enterprise-wave-a.test.ts`). Repeat `ackBatch()` in `terminalDelivery.ts` likewise refreshes only the affected IDs and new repeat successor IDs grouped by queue (`refreshJobs(ids, queue)`) instead of reloading full queues.
-- **Cross-queue `40P01` metric deadlock elimination & throttled bucket GC** (`outcomes.ts`, `recovery.ts`, `flowFailures.ts`, `metricWrites.ts`, `transactionRetry.ts`): `failParentOnFailure` and lease-expiry recovery defer per-queue `'failed'` metric writes and flush them once in canonical sorted queue order via `recordPostgresMetricAdditions()` at transaction end (with `recoverExpiredPostgresLeases()` wrapped in `runPostgresTransactionWithRetry`), eliminating cross-queue `40P01` deadlocks. `recordPostgresMetricAdditions()` also throttles per-bucket retention `DELETE` sweeps to once per 60 s minute bucket (`Math.floor(now / 60_000)`) per `(namespace, queue, type, limit)` in a `PostgresContext`-scoped `WeakMap` cache committed only after `runPostgresTransactionWithRetry` commits, rather than executing an extra `DELETE` on every ACK/FAIL transaction.
+- **Cross-queue `40P01` metric deadlock elimination, deferred-commit partition isolation, & throttled commit-time bucket GC** (`outcomes.ts`, `recovery.ts`, `flowFailures.ts`, `metricSchema.ts`, `metricWrites.ts`, `schema.ts`, `schemaCompatibility.ts`, `schemaFingerprint.ts`, `schemaInitialization.ts`, `transactionRetry.ts`): `failParentOnFailure` and lease-expiry recovery defer per-queue `'failed'` metric writes and flush them once in canonical sorted queue order via `recordPostgresMetricAdditions()` at transaction end (with `recoverExpiredPostgresLeases()` wrapped in `runPostgresTransactionWithRetry`), eliminating cross-queue `40P01` deadlocks. `recordPostgresMetricAdditions()` stages both per-transaction deltas and optional minute-throttled `prune_before` cutoffs (cached once per 60 s minute bucket per `(namespace, queue, type, limit)` in a `PostgresContext`-scoped `WeakMap` committed only after `runPostgresTransactionWithRetry` commits) into `bunqueue_metric_pending`, and the `DEFERRABLE INITIALLY DEFERRED` `bunqueue_apply_metric_pending` trigger (schema v23) executes expired-bucket pruning (`ORDER BY queue, metric_type, minute FOR UPDATE OF bucket SKIP LOCKED`) and bucket/total upserts inside PostgreSQL `COMMIT` after `event-commit(ns)`, preventing both `idle in transaction` partitioned-peer `55P03` lock convoys and AB-BA `40P01` prune/commit deadlocks (`test/repro-postgres-metric-deferred-commit.test.ts`).
 - **Grouped claim `SKIP LOCKED`, group-state retention, and cron isolation** (`claimSelection.ts`, `groupStateRetention.ts`, `crons.ts`): `selectGroupedCandidates()` applies `LIMIT` after `FOR UPDATE OF job SKIP LOCKED` rather than inside the `selected` CTE so row-locked top candidates never under-claim parallel pulls; `groupStateRetention.ts` adds `AND NOT EXISTS (live job)` to `UPDATE bunqueue_group_state SET last_served = NULL` so concurrent inserts never have `last_served` cleared; `processPostgresCrons()` filters `next_run > 0` (preventing exhausted crons from refiring infinitely) and commits each due cron in its own `runPostgresTransactionWithRetry` transaction so one poison-pill cron cannot abort sibling crons (`reconcilePostgresCronsOnStartup()` skips `max_limit`-exhausted rows while preserving overdue restart reconciliation; `test/repro-postgres-enterprise-wave-a.test.ts`).
 - **Event-stream teardown, sticky-503 prevention, commit-GC backoff, and rate-limit status** (`events.ts`, `eventCommitGc.ts`, `queries.ts`): `PostgresEventStream.close()` wraps `subscription.unlisten()` in `try/finally` so pending waiters always unblock even during PostgreSQL failover; `drain()` clears stale `event-stream` health errors on idle catch-up polls; `PostgresEventCommitGc` applies exponential error backoff (`250 ms` × `2^(n-1)`, capped at `idleDelayMs`, default `60 s`) instead of hot-looping at 40 qps during outages; and `PostgresQueueManagerQueries.getQueueLimitStatus()` returns `rateLimitTtl: 0` when a rate limit is null/expired and clamps `rateLimitTtl` to `[0, duration]` under negative host clock skew (`test/repro-k8s-drain-events-gc-ratelimit.test.ts`, `test/repro-postgres-workflow-enterprise-wave-c.test.ts`).
 

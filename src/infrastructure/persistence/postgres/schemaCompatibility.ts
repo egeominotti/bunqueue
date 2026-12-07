@@ -19,6 +19,7 @@ import {
   POSTGRES_TRACK_EVENT_DELETIONS_BODY,
   POSTGRES_TRACK_EVENT_INSERTIONS_BODY,
 } from './eventRetentionSchema';
+import { POSTGRES_APPLY_METRIC_PENDING_BODY } from './metricSchema';
 
 interface FunctionState {
   name: string;
@@ -32,12 +33,14 @@ const EXPECTED_FUNCTION_BODIES = new Map([
   ['bunqueue_assign_event_commit', POSTGRES_ASSIGN_EVENT_COMMIT_BODY],
   ['bunqueue_track_event_insertions', POSTGRES_TRACK_EVENT_INSERTIONS_BODY],
   ['bunqueue_track_event_deletions', POSTGRES_TRACK_EVENT_DELETIONS_BODY],
+  ['bunqueue_apply_metric_pending', POSTGRES_APPLY_METRIC_PENDING_BODY],
 ]);
 
 function normalizeFunctionBody(value: string): string {
   return value.replaceAll(/\s+/g, ' ').trim();
 }
 
+/** Verify canonical trigger functions (journal, event retention, and deferred metric commit). */
 export async function hasCanonicalEventFunctions(tx: TransactionSQL): Promise<boolean> {
   const functions = await tx<FunctionState[]>`
     SELECT expected.name, functions.prosrc AS body,

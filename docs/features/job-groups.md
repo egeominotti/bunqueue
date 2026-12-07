@@ -171,7 +171,7 @@ The named `GroupJobOptions` and `GroupWorkerOptions` types are exported from the
 
 ## PostgreSQL multi-broker scheduling
 
-PostgreSQL schema v20+ (current `POSTGRES_SCHEMA_VERSION = 22`) makes the
+PostgreSQL schema v20+ (validated via `POSTGRES_SCHEMA_VERSION`) makes the
 database authoritative across brokers:
 
 - `bunqueue_group_order_seq` is a `BIGINT CACHE 1` admission sequence;

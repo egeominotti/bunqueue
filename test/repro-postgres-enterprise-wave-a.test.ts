@@ -248,7 +248,7 @@ describe('PostgreSQL Enterprise Wave A regressions (DLQ reload, repeat ackBatch,
   );
 
   test.skipIf(!postgresUrl)(
-    'recordPostgresMetricAdditions throttles redundant same-minute bucket DELETE queries',
+    'recordPostgresMetricAdditions throttles redundant same-minute deferred bucket prune requests',
     async () => {
       const namespace = createNamespace('metric-delete');
       const manager = new PostgresQueueManager({
@@ -260,25 +260,28 @@ describe('PostgreSQL Enterprise Wave A regressions (DLQ reload, repeat ackBatch,
         const ctx = postgresRaceContext(manager, sql);
         await manager.shutdownPostgres();
 
-        let deleteQueries = 0;
+        const now = Date.now();
+        await sql`
+          INSERT INTO bunqueue_metric_buckets (namespace, queue, metric_type, minute, count)
+          VALUES (${namespace}, 'metric-hot-q', 'completed', 1, 99)
+        `;
+
+        let pruneRequests = 0;
         await sql.begin(async (tx) => {
           const proxyTx = new Proxy(tx, {
-            apply(target, thisArg, argArray) {
-              const strings = argArray[0];
-              if (
-                Array.isArray(strings) &&
-                strings.join(' ').includes('DELETE FROM bunqueue_metric_buckets')
-              ) {
-                deleteQueries++;
+            get(target, prop, receiver) {
+              if (prop === 'array') {
+                return (values: unknown[], type?: string) => {
+                  if (type === 'BIGINT' && values.some((value) => value !== null)) {
+                    pruneRequests++;
+                  }
+                  return target.array(values, type as never);
+                };
               }
-              return Reflect.apply(
-                target as unknown as (...args: unknown[]) => unknown,
-                thisArg,
-                argArray
-              );
+              const value = Reflect.get(target, prop, receiver);
+              return typeof value === 'function' ? value.bind(target) : value;
             },
           });
-          const now = Date.now();
           for (let i = 0; i < 5; i++) {
             await recordPostgresMetricAdditions(
               proxyTx as typeof tx,
@@ -289,7 +292,12 @@ describe('PostgreSQL Enterprise Wave A regressions (DLQ reload, repeat ackBatch,
             );
           }
         });
-        expect(deleteQueries).toBe(1);
+        expect(pruneRequests).toBe(1);
+        const [expired] = await sql<Array<{ count: number | string | bigint }>>`
+          SELECT COUNT(*) AS count FROM bunqueue_metric_buckets
+          WHERE namespace = ${namespace} AND queue = 'metric-hot-q' AND minute = 1
+        `;
+        expect(Number(expired.count)).toBe(0);
       } finally {
         await Promise.allSettled([manager.shutdownPostgres(), sql.close({ timeout: 5 })]);
       }
@@ -444,7 +452,7 @@ describe('PostgreSQL Enterprise Wave A regressions (DLQ reload, repeat ackBatch,
         const ctx = postgresRaceContext(manager, sql);
         await manager.shutdownPostgres();
 
-        let deleteQueries = 0;
+        let pruneRequests = 0;
         const origBegin = sql.begin.bind(sql);
         const spySql = new Proxy(sql, {
           get(target, prop, receiver) {
@@ -452,19 +460,17 @@ describe('PostgreSQL Enterprise Wave A regressions (DLQ reload, repeat ackBatch,
               return (fn: (tx: unknown) => Promise<unknown>) =>
                 origBegin(async (tx) => {
                   const proxyTx = new Proxy(tx, {
-                    apply(t, thisArg, args) {
-                      const strings = args[0];
-                      if (
-                        Array.isArray(strings) &&
-                        strings.join(' ').includes('DELETE FROM bunqueue_metric_buckets')
-                      ) {
-                        deleteQueries++;
+                    get(t, p, r) {
+                      if (p === 'array') {
+                        return (values: unknown[], type?: string) => {
+                          if (type === 'BIGINT' && values.some((value) => value !== null)) {
+                            pruneRequests++;
+                          }
+                          return t.array(values, type as never);
+                        };
                       }
-                      return Reflect.apply(
-                        t as unknown as (...a: unknown[]) => unknown,
-                        thisArg,
-                        args
-                      );
+                      const v = Reflect.get(t, p, r);
+                      return typeof v === 'function' ? v.bind(t) : v;
                     },
                   });
                   return await fn(proxyTx);
@@ -477,7 +483,7 @@ describe('PostgreSQL Enterprise Wave A regressions (DLQ reload, repeat ackBatch,
         const spyCtx = { ...ctx, sql: spySql };
         const now = Date.now();
 
-        // First transaction runs recordPostgresMetricAdditions then throws -> rolls back!
+        // First transaction stages recordPostgresMetricAdditions then throws -> rolls back!
         await expect(
           runPostgresTransactionWithRetry(spyCtx, async (tx) => {
             await recordPostgresMetricAdditions(
@@ -490,9 +496,9 @@ describe('PostgreSQL Enterprise Wave A regressions (DLQ reload, repeat ackBatch,
             throw new Error('force rollback');
           })
         ).rejects.toThrow('force rollback');
-        expect(deleteQueries).toBe(1);
+        expect(pruneRequests).toBe(1);
 
-        // Next transaction in the SAME minute MUST still run DELETE because the first rolled back!
+        // Next transaction in the SAME minute MUST still request prune because the first rolled back!
         await runPostgresTransactionWithRetry(spyCtx, async (tx) => {
           await recordPostgresMetricAdditions(
             tx,
@@ -502,9 +508,9 @@ describe('PostgreSQL Enterprise Wave A regressions (DLQ reload, repeat ackBatch,
             now
           );
         });
-        expect(deleteQueries).toBe(2);
+        expect(pruneRequests).toBe(2);
 
-        // Third transaction after commit skips redundant DELETE in the same minute!
+        // Third transaction after commit skips redundant prune in the same minute!
         await runPostgresTransactionWithRetry(spyCtx, async (tx) => {
           await recordPostgresMetricAdditions(
             tx,
@@ -514,7 +520,7 @@ describe('PostgreSQL Enterprise Wave A regressions (DLQ reload, repeat ackBatch,
             now
           );
         });
-        expect(deleteQueries).toBe(2);
+        expect(pruneRequests).toBe(2);
       } finally {
         await Promise.allSettled([manager.shutdownPostgres(), sql.close({ timeout: 5 })]);
       }
