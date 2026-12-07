@@ -1,3 +1,4 @@
+import { dlqJobLocation } from '../../../domain/queue/jobLocation';
 import { shardIndex } from '../../../shared/hash';
 import { activeJobIdsOf } from '../../activeJobIds';
 import type { BackgroundContext } from '../../types';
@@ -10,7 +11,7 @@ export function restoreDlq(ctx: BackgroundContext): void {
     const shard = ctx.shards[shardIndex(queue)];
     for (const entry of entries) {
       shard.restoreDlqEntry(queue, entry);
-      ctx.jobIndex.set(entry.job.id, { type: 'dlq', queueName: queue });
+      ctx.jobIndex.set(entry.job.id, dlqJobLocation(queue));
     }
     ctx.registerQueueName(queue);
   }

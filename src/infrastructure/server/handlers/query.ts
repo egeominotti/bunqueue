@@ -6,7 +6,7 @@
 import type { Command } from '../../../domain/types/command';
 import type { Response } from '../../../domain/types/response';
 import * as resp from '../../../domain/types/response';
-import { jobId } from '../../../domain/types/job';
+import { jobId, materializeJob } from '../../../domain/types/job';
 import type { Job } from '../../../domain/types/job';
 import { lastFailedReason } from '../../../domain/job/terminal';
 import { pausedView } from '../../../shared/pausedView';
@@ -21,7 +21,7 @@ interface JobView extends Job {
 
 function jobView(ctx: HandlerContext, job: Job, state?: string): JobView {
   return {
-    ...job,
+    ...materializeJob(job),
     ...(state === undefined ? {} : { state }),
     returnvalue: ctx.queueManager.getResult(job.id),
     failedReason: lastFailedReason(job),

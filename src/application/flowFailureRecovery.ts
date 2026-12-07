@@ -1,8 +1,9 @@
 import type { FlowFailureRecord } from '../domain/types/flow';
-import type { Job, JobId } from '../domain/types/job';
+import { cloneJob, type Job, type JobId } from '../domain/types/job';
 import { FailureReason } from '../domain/types/dlq';
 import { failedByChildMessage } from '../domain/job/flowFailureMessage';
 import type { JobLocation } from '../domain/types/queue';
+import { dlqJobLocation } from '../domain/queue/jobLocation';
 import type { Shard } from '../domain/queue/shard';
 import type { SqliteStorage } from '../infrastructure/persistence/sqlite';
 import { shardIndex } from '../shared/hash';
@@ -49,7 +50,7 @@ function promote(parent: Job, ctx: FlowFailureRecoveryContext): void {
   const queue = shard.getQueue(parent.queue);
   const queued = queue.find(parent.id);
   const now = Date.now();
-  const update = { ...parent, runAt: queued ? parent.runAt : now };
+  const update = cloneJob(parent, { runAt: queued ? parent.runAt : now });
   // Replaying a failure value for an already runnable retry preserves its stored backoff state.
   const previous = queued ? persistedJobState(parent) : undefined;
   const ready =
@@ -92,7 +93,7 @@ function failParent(
   const entry = shard.addToDlq(parent, FailureReason.Unknown, message);
   const flowFailure = flowFailureRecord(parent, message);
   ctx.storage.commitFailedJob(parent.id, entry, flowFailure);
-  ctx.jobIndex.set(parent.id, { type: 'dlq', queueName: parent.queue });
+  ctx.jobIndex.set(parent.id, dlqJobLocation(parent.queue));
   ctx.failedChildrenValues.delete(parent.id);
   ctx.ignoredChildrenFailures.delete(parent.id);
   ctx.dependencyResults.releaseConsumer(parent.id);

@@ -1,10 +1,5 @@
-import {
-  type Job,
-  type JobId,
-  type JobInput,
-  createJob,
-  normalizeJobPayload,
-} from '../../domain/types/job';
+import { createCompactJob } from '../../domain/job/create';
+import { type Job, type JobId, type JobInput, normalizeJobPayload } from '../../domain/types/job';
 import {
   assertGroupPriority,
   assertOptionalGroupId,
@@ -98,7 +93,7 @@ export async function pushJobBatch(
               continue;
             }
 
-            const job = createJob(customIdResult.id, queue, input, now);
+            const job = createCompactJob(customIdResult.id, queue, input, now);
             const dedupResult = handleDeduplication(job, input, queue, shard, ctx);
             if (dedupResult.skip) {
               resultIds.push(dedupResult.existingId);

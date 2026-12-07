@@ -1,4 +1,4 @@
-import type { Job, JobId } from '../domain/types/job';
+import { cloneJob, type Job, type JobId } from '../domain/types/job';
 import type { JobLocation } from '../domain/types/queue';
 import type { Shard } from '../domain/queue/shard';
 import type { SqliteStorage } from '../infrastructure/persistence/sqlite';
@@ -151,7 +151,7 @@ export async function backpatchDeclaredFlowChild(
     assertFlowParentOwnership(lockedChild, parent.id);
 
     const data = linkedData(lockedChild, lockedParent);
-    const linkedChild = { ...lockedChild, parentId: lockedParent.id, data };
+    const linkedChild = cloneJob(lockedChild, { parentId: lockedParent.id, data });
     ctx.storage?.backpatchFlowChild(linkedChild, lockedChild.parentId);
 
     const targets = [child, lockedChild, dlqJob(child.id, child.queue, ctx)];

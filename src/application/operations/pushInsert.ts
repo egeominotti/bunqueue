@@ -1,5 +1,11 @@
+import { queueJobLocation } from '../../domain/queue/jobLocation';
 import type { Shard } from '../../domain/queue/shard';
-import type { Job, JobId } from '../../domain/types/job';
+import {
+  latestTimelineState,
+  recordInitialTimeline,
+  type Job,
+  type JobId,
+} from '../../domain/types/job';
 import type { JobLocation } from '../../domain/types/queue';
 import type { SetLike } from '../../shared/lru';
 import type { MapLike } from '../../shared/lru';
@@ -29,7 +35,7 @@ export interface PreparedJobInsertion {
 
 /** Emit only after the complete admission is persisted and published. */
 export function emitWaitingChildrenAdmission(job: Job, ctx: PushInsertContext): void {
-  if (job.timeline.at(-1)?.state !== 'waiting-children') return;
+  if (latestTimelineState(job) !== 'waiting-children') return;
   const location = ctx.jobIndex.get(job.id);
   if (location?.type !== 'queue' || location.queueName !== job.queue) return;
   try {
@@ -69,7 +75,7 @@ export function prepareJobInsertion(job: Job, ctx: PushInsertContext): PreparedJ
     state === 'waiting-children'
       ? [...new Set(job.dependsOn)].filter((id) => ctx.depCompletions?.has(id) ?? false)
       : [];
-  job.timeline.push({ state, timestamp: now });
+  recordInitialTimeline(job, state, now);
   return { state, completionPins };
 }
 
@@ -91,7 +97,7 @@ export function insertPreparedJobToShard(
     shard.incrementQueued(job.id, state === 'delayed', job.createdAt, queue, job.runAt);
   }
 
-  ctx.jobIndex.set(job.id, { type: 'queue', shardIdx, queueName: queue });
+  ctx.jobIndex.set(job.id, queueJobLocation(shardIdx, queue));
   ctx.dependencyResults.registerConsumer(job.id, job.dependsOn);
   for (const dependencyId of job.dependsOn) {
     if (ctx.jobResults.has(dependencyId)) {

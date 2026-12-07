@@ -1,9 +1,9 @@
 import { copyGroupFifoOrder } from '../job/groupFifoOrder';
-import type { Job } from '../types/job';
+import { cloneJob, type Job } from '../types/job';
 import type { HeapEntry } from '../types/priorityQueue';
 
 export function orderedGroupClone(job: Job, runAt = job.runAt): Job {
-  const clone = { ...job, lifo: false, runAt };
+  const clone = cloneJob(job, { lifo: false, runAt });
   copyGroupFifoOrder(job, clone);
   return clone;
 }

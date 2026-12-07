@@ -1,6 +1,6 @@
 import { validateAtomicFlowBatch } from '../../../application/operations/flowValidation';
 import type { AtomicFlowBatchInput } from '../../../domain/types/flow';
-import { createJob, type Job, type JobId } from '../../../domain/types/job';
+import { cloneJob, createJob, type Job, type JobId } from '../../../domain/types/job';
 import { admitPostgresJob } from './admission';
 import type { PostgresAdmissionResult } from './admissionResult';
 import { recordPostgresJobEvents } from './batchEvents';
@@ -35,7 +35,7 @@ function admissionParentIds(jobs: readonly Job[]): JobId[] {
 }
 
 function replaySafeAdmissionJob(job: Job): Job {
-  return { ...job, timeline: [...job.timeline] };
+  return cloneJob(job, { timeline: [...job.timeline] });
 }
 
 /** Atomic single, batch, and flow admission strategy shared by the store facade. */

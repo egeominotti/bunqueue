@@ -1,5 +1,5 @@
 import { processingTimeoutDelay } from '../../../domain/job/timeoutRule';
-import type { Job as InternalJob } from '../../../domain/types/job';
+import { materializeJob, type Job as InternalJob } from '../../../domain/types/job';
 import { assertDuration } from '../../../shared/durations';
 import { safeTimeout } from '../../../shared/timers';
 import { resolvePublicJobPayload } from '../../jobHelpers';
@@ -37,7 +37,7 @@ export abstract class WorkerManual<T = unknown, R = unknown> extends WorkerContr
   ): Promise<ManualJob<T> | undefined> {
     const payload = resolvePublicJobPayload(job);
     const manualJob: ManualJob<T> = {
-      ...job,
+      ...materializeJob(job),
       name: payload.name,
       data: payload.data as T,
       ...(token ? { token } : {}),

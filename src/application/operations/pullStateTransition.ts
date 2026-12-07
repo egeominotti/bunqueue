@@ -2,6 +2,7 @@
  * Atomic queue-state transitions used by single and batch pull orchestration.
  */
 
+import { queueJobLocation } from '../../domain/queue/jobLocation';
 import type { Shard } from '../../domain/queue/shard';
 import {
   type Job,
@@ -222,7 +223,7 @@ export async function requeueJob(
     job.startedAt = null;
     shard.getQueue(queue).push(job);
     shard.incrementQueued(job.id, false, job.createdAt, queue, job.runAt);
-    ctx.jobIndex.set(job.id, { type: 'queue', shardIdx: idx, queueName: queue });
+    ctx.jobIndex.set(job.id, queueJobLocation(idx, queue));
     // A failed handoff may already have stored the job `active`; store it queued again
     // before the shard lock is released, so startup recovery never charges it.
     persistRelease(job, ctx.storage);

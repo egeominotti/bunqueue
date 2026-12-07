@@ -3,7 +3,8 @@
  * Single-job push logic and stable batch re-export
  */
 
-import { type Job, type JobId, type JobInput, createJob } from '../../domain/types/job';
+import { createCompactJob } from '../../domain/job/create';
+import { type Job, type JobId, type JobInput, cloneJob } from '../../domain/types/job';
 import {
   assertGroupPriority,
   assertOptionalGroupId,
@@ -68,13 +69,13 @@ export async function pushJob(queue: string, input: JobInput, ctx: PushContext):
         job:
           'existingJob' in customIdResult
             ? customIdResult.existingJob
-            : createJob(customIdResult.existingId, queue, input, now),
+            : createCompactJob(customIdResult.existingId, queue, input, now),
         persisted: false,
       };
       return;
     }
 
-    const job = createJob(customIdResult.id, queue, input, now);
+    const job = createCompactJob(customIdResult.id, queue, input, now);
 
     // Check deduplication
     const dedupResult = handleDeduplication(job, input, queue, shard, ctx);
@@ -84,7 +85,7 @@ export async function pushJob(queue: string, input: JobInput, ctx: PushContext):
       // placeholder with the correct ID so the caller sees the right ID without
       // inserting a duplicate.
       result = {
-        job: existingJob ?? { ...job, id: dedupResult.existingId },
+        job: existingJob ?? cloneJob(job, { id: dedupResult.existingId }),
         persisted: false,
       };
       return;

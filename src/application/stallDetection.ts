@@ -3,6 +3,7 @@
  * Uses two-phase detection (like BullMQ) to prevent false positives
  */
 
+import { dlqJobLocation } from '../domain/queue/jobLocation';
 import { isProtectedCronJob } from '../domain/types/cron';
 import type { Job } from '../domain/types/job';
 import { computeRetryRunAt, MAX_TIMELINE_ENTRIES } from '../domain/types/job';
@@ -200,7 +201,7 @@ function moveStalliedJobToDlq(
     attemptsExhausted ? FailureReason.MaxAttemptsExceeded : FailureReason.Stalled,
     error
   );
-  ctx.jobIndex.set(job.id, { type: 'dlq', queueName: job.queue });
+  ctx.jobIndex.set(job.id, dlqJobLocation(job.queue));
   shard.notify(job.queue);
   // A flow child's policy record commits with the DLQ move, as on a worker FAIL.
   const flowFailure = flowFailureRecord(job, error);

@@ -2,6 +2,7 @@
  * Job move operations that claim active jobs for delayed or DLQ state.
  */
 
+import { dlqJobLocation } from '../../domain/queue/jobLocation';
 import type { Job, JobId } from '../../domain/types/job';
 import { EventType } from '../../domain/types/queue';
 import { processingShardIndex, shardIndex } from '../../shared/hash';
@@ -77,7 +78,7 @@ function commitDiscardToDlq(
   ctx: JobManagementContext
 ): void {
   const dlqEntry = shard.addToDlq(job);
-  ctx.jobIndex.set(jobId, { type: 'dlq', queueName: job.queue });
+  ctx.jobIndex.set(jobId, dlqJobLocation(job.queue));
   ctx.dependencyResults.releaseConsumer(jobId);
   if (job.customId && ctx.customIdMap.get(job.customId) === jobId) {
     ctx.customIdMap.delete(job.customId);

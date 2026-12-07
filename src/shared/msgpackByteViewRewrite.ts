@@ -193,6 +193,9 @@ function encodedNatively(
   return native;
 }
 
+/** Opt-in hook so compact internal classes participate in non-byte view rewriting. */
+export const MSGPACK_REWRITE_SOURCE = Symbol('bunqueue.msgpackRewriteSource');
+
 function rewrite(value: unknown): unknown {
   if (typeof value !== 'object' || value === null) return value;
   const constructor = (value as { constructor?: unknown }).constructor;
@@ -230,17 +233,18 @@ function rewrite(value: unknown): unknown {
       ? byteView(value)
       : value;
   }
-  // Date, RegExp, ArrayBuffer, class instances and subclasses of the built-ins above:
-  // msgpackr (or an app's addExtension) encodes these.
+  const rewriteSrc = (value as { [MSGPACK_REWRITE_SOURCE]?: () => unknown })[
+    MSGPACK_REWRITE_SOURCE
+  ];
+  if (typeof rewriteSrc === 'function') {
+    const plain = rewriteSrc.call(value);
+    const rewritten = rewrite(plain);
+    return rewritten !== plain ? rewritten : value;
+  }
   return value;
 }
 
-/**
- * Return `value` with every non-byte ArrayBufferView replaced by a Uint8Array of its
- * bytes. If the walk itself throws (a circular value overflowing the stack, a
- * throwing getter), the original value is returned so msgpackr reports the failure
- * exactly as it did before.
- */
+/** Return `value` with every non-byte ArrayBufferView replaced by a Uint8Array of its bytes. */
 export function toByteViews(value: unknown): unknown {
   if (typeof value !== 'object' || value === null) return value;
   const outer = nativeTypes;
@@ -254,12 +258,7 @@ export function toByteViews(value: unknown): unknown {
   }
 }
 
-/**
- * Whether `toByteViews` would change `value`, without allocating. Plain objects
- * and arrays (the bulk of a frame) are scanned inline, over every for-in key, a
- * superset of the keys msgpackr writes; anything else defers to `rewrite`. A
- * false positive only costs a `toByteViews` that returns the value unchanged.
- */
+/** Whether `toByteViews` would change `value`, without allocating on plain objects/arrays. */
 function containsNonByteView(value: object): boolean {
   const constructor = (value as { constructor?: unknown }).constructor;
   if (constructor === Object) {

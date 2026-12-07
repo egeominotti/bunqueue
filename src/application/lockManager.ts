@@ -9,6 +9,7 @@ import { isLeaseFromEarlierGeneration, isLockExpired } from '../domain/types/job
 import { FailureReason, recordJobFailureAttempt } from '../domain/types/dlq';
 import { StallAction } from '../domain/types/stall';
 import { EventType } from '../domain/types/queue';
+import { dlqJobLocation } from '../domain/queue/jobLocation';
 import type { IndexedPriorityQueue } from '../domain/queue/priorityQueue';
 import { shardIndex, processingShardIndex } from '../shared/hash';
 import { withWriteLock } from '../shared/lock';
@@ -233,7 +234,7 @@ function handleRecoveryBoundExceeded(opts: {
     error
   );
   job.startedAt = null;
-  ctx.jobIndex.set(jobId, { type: 'dlq', queueName: job.queue });
+  ctx.jobIndex.set(jobId, dlqJobLocation(job.queue));
   // Persist DLQ move + deleteJob atomically with any flow failure outbox record (#97).
   const flowFailure = flowFailureRecord(job, error);
   persistRecoveryDlqMove(ctx.storage, jobId, entry, flowFailure);

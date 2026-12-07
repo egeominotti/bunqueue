@@ -1,6 +1,7 @@
 /** DLQ manual and automatic retry transitions. */
 
-import { MAX_TIMELINE_ENTRIES, type Job, type JobId } from '../domain/types/job';
+import { queueJobLocation } from '../domain/queue/jobLocation';
+import { MAX_TIMELINE_ENTRIES, cloneJob, type Job, type JobId } from '../domain/types/job';
 import type { DlqEntry, DlqFilter } from '../domain/types/dlq';
 import { retainDlqRetryState, scheduleNextRetry, setDlqRetryState } from '../domain/types/dlq';
 import { shardIndex } from '../shared/hash';
@@ -9,15 +10,14 @@ import type { DlqContext } from './dlqManager';
 function prepareRetry(job: Job, now: number): Job {
   const timeline = [...job.timeline];
   if (timeline.length < MAX_TIMELINE_ENTRIES) timeline.push({ state: 'waiting', timestamp: now });
-  return {
-    ...job,
+  return cloneJob(job, {
     attempts: 0,
     lastHeartbeat: now,
     runAt: now,
     stallCount: 0,
     startedAt: null,
     timeline,
-  };
+  });
 }
 
 function canRetry(queue: string, job: Job, ctx: DlqContext): boolean {
@@ -36,7 +36,7 @@ function publishRetry(queue: string, job: Job, ctx: DlqContext): void {
   const shard = ctx.shards[idx];
   shard.getQueue(queue).push(job);
   shard.incrementQueued(job.id, false, job.createdAt, queue, job.runAt);
-  ctx.jobIndex.set(job.id, { type: 'queue', shardIdx: idx, queueName: queue });
+  ctx.jobIndex.set(job.id, queueJobLocation(idx, queue));
   if (job.customId) ctx.customIdMap.set(job.customId, job.id);
   if (job.uniqueKey) {
     shard.registerUniqueKeyWithTtl(queue, job.uniqueKey, job.id, job.deduplicationTtl ?? undefined);

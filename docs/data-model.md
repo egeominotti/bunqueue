@@ -38,7 +38,7 @@ across its four boundaries:
 
 | Boundary                   | Representation                                | Source of truth                                     |
 | -------------------------- | --------------------------------------------- | --------------------------------------------------- |
-| **In-memory**              | Plain TS objects + collections                | `src/domain/types/*`, `src/application/types/*`     |
+| **In-memory**              | `CompactJob` (internal queue storage) / plain TS `Job` + collections | `src/domain/types/*`, `src/domain/job/compactJob.ts`, `src/application/types/*` |
 | **Local persistence**      | SQLite rows, BLOB = MessagePack               | `src/infrastructure/persistence/schema.ts`          |
 | **On-disk (multi-broker)** | PostgreSQL rows, BYTEA = MessagePack          | `src/infrastructure/persistence/postgres/schema.ts` |
 | **On-wire**                | msgpack-encoded `Command` / `Response` frames | `src/domain/types/commands/*`, `responses/*`        |
@@ -439,9 +439,11 @@ Supporting enums/types:
 
 - `JobLocation` (`src/domain/types/queue.ts:137-141`): the jobIndex value:
   `{type:'queue',shardIdx,queueName}` | `{type:'processing',shardIdx,queueName}` |
-  `{type:'completed',queueName}` | `{type:'dlq',queueName}`. Only a pull installs a
-  `processing` entry and each pull installs a fresh object, so that object identifies one
-  delivery.
+  `{type:'completed',queueName}` | `{type:'dlq',queueName}`. Queued and DLQ entries
+  reuse bounded frozen flyweights (`src/domain/queue/jobLocation.ts`) so a large backlog
+  does not allocate one wrapper per job. Only a pull installs a `processing` entry and
+  each pull always allocates a fresh object (never interned), so that object identifies
+  one delivery.
 - `ClientJobOwner` (`src/application/clientOwnership.ts`): `{ clientId, delivery }`: the TCP/WS/SSE
   connection that registered a job and the `jobIndex` entry current at registration. Disconnect
   release acts on a job only while `jobIndex.get(id)` is still that `processing` object.

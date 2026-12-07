@@ -1,5 +1,5 @@
 import type { Database } from 'bun:sqlite';
-import type { Job } from '../../domain/types/job';
+import { timelineForImmediatePack, type Job } from '../../domain/types/job';
 import { getDlqRetryState } from '../../domain/types/dlq';
 import { encodeJobOptions } from './jobOptionsBlob';
 import { pack, persistedJobStateForWrite, persistedStallCount } from './sqliteSerializer';
@@ -129,7 +129,10 @@ export class BatchInsertManager {
         job.ignoreDependencyOnFailure ? 1 : 0,
         job.stallTimeout,
         persistedStallCount(job),
-        job.timeline.length > 0 ? pack(job.timeline) : null,
+        (() => {
+          const tl = timelineForImmediatePack(job);
+          return tl ? pack(tl) : null;
+        })(),
         dlqRetryState ? pack(dlqRetryState) : null,
         encodeJobOptions(job),
         job.startedAt,

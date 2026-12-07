@@ -1,5 +1,7 @@
 import type { AtomicFlowBatchInput, AtomicFlowBatchResult } from '../../domain/types/flow';
-import { createJob, type Job, type JobId } from '../../domain/types/job';
+import { recordInitialTimeline } from '../../domain/job/compactJob';
+import { createCompactJob } from '../../domain/job/create';
+import type { Job, JobId } from '../../domain/types/job';
 import { EventType } from '../../domain/types/queue';
 import type { LockGuard } from '../../shared/lock';
 import { shardIndex } from '../../shared/hash';
@@ -40,9 +42,9 @@ function assertIdsAvailable(batch: AtomicFlowBatchInput, ctx: PushContext): void
 
 function prepareJobs(batch: AtomicFlowBatchInput, ctx: PushContext, now: number): Job[] {
   return batch.jobs.map((planned) => {
-    const job = createJob(planned.id, planned.queue, planned.input, now);
+    const job = createCompactJob(planned.id, planned.queue, planned.input, now);
     ctx.shards[shardIndex(planned.queue)].assignGroupFifoOrder(job);
-    job.timeline.push({ state: initialJobState(job, ctx, now), timestamp: now });
+    recordInitialTimeline(job, initialJobState(job, ctx, now), now);
     return job;
   });
 }

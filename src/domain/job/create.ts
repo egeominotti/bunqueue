@@ -1,50 +1,21 @@
-import type { BackoffConfig, Job, JobId, JobInput, RepeatConfig } from '../types/jobs/model';
+import type { Job, JobId, JobInput, RepeatConfig } from '../types/jobs/model';
 import { cronSource } from '../types/jobs/model';
+import { CompactJob, materializeJob } from './compactJob';
 import { JOB_DEFAULTS, MAX_BACKOFF_DELAY } from './constants';
 import { jobRunDelay } from './options';
 import { normalizeJobInput } from './optionNormalize';
-import { normalizeJobPayload } from './payload';
+import { validateJobName } from './payload';
 
-/**
- * Keep a caller-supplied retry-delay cap only when it is usable. Every public path
- * validates options first (`validateJobOptions`), but internal callers, legacy cron
- * templates and stored rows do not, so a non-numeric, non-finite, negative or
- * over-limit value is dropped and the default cap applies instead of turning the
- * retry delay into NaN or an unbounded wait.
- */
+const DEFAULT_JOB_NAME = 'default';
+
+/** Keep a caller-supplied retry-delay cap only when it is usable. */
 export function parseMaxDelay(value: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
   return value >= 0 && value <= MAX_BACKOFF_DELAY ? value : undefined;
 }
 
-/**
- * `value` when it is a number other than NaN, else `fallback`. createJob never stores
- * NaN (or a non-number) in a field SQLite keeps NOT NULL (created_at, run_at,
- * backoff, priority, max_attempts): the write buffer would drop the row, and a NaN
- * run time never comes due. Boundary validation rejects these values; this only
- * protects internal callers.
- */
 function numberOr(value: unknown, fallback: number): number {
   return typeof value === 'number' && value === value ? value : fallback;
-}
-
-function parseBackoff(input: JobInput['backoff'] | null): {
-  backoff: number;
-  backoffConfig: BackoffConfig | null;
-} {
-  if (typeof input === 'object' && input !== null) {
-    const maxDelay = parseMaxDelay(input.maxDelay);
-    // A missing `delay` is valid input (`{ type: 'exponential' }`): the default base.
-    const delay = numberOr(input.delay, JOB_DEFAULTS.backoff);
-    return {
-      backoff: delay,
-      backoffConfig:
-        maxDelay === undefined
-          ? { type: input.type, delay }
-          : { type: input.type, delay, maxDelay },
-    };
-  }
-  return { backoff: numberOr(input, JOB_DEFAULTS.backoff), backoffConfig: null };
 }
 
 function parseRepeatConfig(repeat: JobInput['repeat']): RepeatConfig | null {
@@ -64,95 +35,147 @@ function parseRepeatConfig(repeat: JobInput['repeat']): RepeatConfig | null {
   };
 }
 
-function toBoolean(value: unknown, fallback: boolean): boolean {
-  return value === undefined ? fallback : Boolean(value);
+/** Assign non-default optional properties onto a CompactJob without intermediate allocations. */
+function applyNonDefaultOptions(job: CompactJob, input: JobInput): void {
+  const rawBackoff = input.backoff;
+  if (rawBackoff !== undefined && rawBackoff !== null) {
+    if (typeof rawBackoff === 'object') {
+      const delay = numberOr(rawBackoff.delay, JOB_DEFAULTS.backoff);
+      const maxDelay = parseMaxDelay(rawBackoff.maxDelay);
+      if (delay !== JOB_DEFAULTS.backoff) (job as { backoff: number }).backoff = delay;
+      (job as { backoffConfig: Job['backoffConfig'] }).backoffConfig =
+        maxDelay === undefined
+          ? { type: rawBackoff.type, delay }
+          : { type: rawBackoff.type, delay, maxDelay };
+    } else {
+      const b = numberOr(rawBackoff, JOB_DEFAULTS.backoff);
+      if (b !== JOB_DEFAULTS.backoff) (job as { backoff: number }).backoff = b;
+    }
+  }
+
+  const maxAttempts = numberOr(input.maxAttempts, JOB_DEFAULTS.maxAttempts);
+  if (maxAttempts !== JOB_DEFAULTS.maxAttempts) {
+    (job as { maxAttempts: number }).maxAttempts = maxAttempts;
+  }
+  if (input.lifo !== undefined && Boolean(input.lifo) !== JOB_DEFAULTS.lifo) {
+    (job as { lifo: boolean }).lifo = Boolean(input.lifo);
+  }
+  if (
+    input.removeOnComplete !== undefined &&
+    Boolean(input.removeOnComplete) !== JOB_DEFAULTS.removeOnComplete
+  ) {
+    (job as { removeOnComplete: boolean }).removeOnComplete = Boolean(input.removeOnComplete);
+  }
+  if (
+    input.removeOnFail !== undefined &&
+    Boolean(input.removeOnFail) !== JOB_DEFAULTS.removeOnFail
+  ) {
+    (job as { removeOnFail: boolean }).removeOnFail = Boolean(input.removeOnFail);
+  }
+  if (input.ttl !== undefined && input.ttl !== null)
+    (job as { ttl: number | null }).ttl = input.ttl;
+  if (input.timeout !== undefined && input.timeout !== null) {
+    (job as { timeout: number | null }).timeout = input.timeout;
+  }
+  if (input.uniqueKey !== undefined && input.uniqueKey !== null) {
+    (job as { uniqueKey: string | null }).uniqueKey = input.uniqueKey;
+  }
+  if (input[cronSource] !== undefined) {
+    (job as { cronName?: string }).cronName = input[cronSource];
+  }
+  if (input.customId !== undefined && input.customId !== null) {
+    (job as { customId: string | null }).customId = input.customId;
+  }
+  if (input.dependsOn && input.dependsOn.length > 0) {
+    (job as { dependsOn: JobId[] }).dependsOn = input.dependsOn;
+  }
+  if (input.parentId !== undefined && input.parentId !== null) {
+    (job as { parentId: JobId | null }).parentId = input.parentId;
+  }
+  if (input.childrenIds && input.childrenIds.length > 0) {
+    job.childrenIds = input.childrenIds;
+  }
+  if (input.tags && input.tags.length > 0) (job as { tags: string[] }).tags = input.tags;
+  if (input.groupId !== undefined && input.groupId !== null) {
+    (job as { groupId: string | null }).groupId = input.groupId;
+  }
+  if (input.stallTimeout !== undefined && input.stallTimeout !== null) {
+    (job as { stallTimeout: number | null }).stallTimeout = input.stallTimeout;
+  }
+  if (input.repeat)
+    (job as { repeat: RepeatConfig | null }).repeat = parseRepeatConfig(input.repeat);
+  if (input.durable === true) (job as { durable?: boolean }).durable = true;
+
+  if (
+    input.stackTraceLimit !== undefined &&
+    input.stackTraceLimit !== null &&
+    input.stackTraceLimit !== JOB_DEFAULTS.stackTraceLimit
+  ) {
+    (job as { stackTraceLimit: number }).stackTraceLimit = input.stackTraceLimit;
+  }
+  if (input.keepLogs !== undefined && input.keepLogs !== null) {
+    (job as { keepLogs: number | null }).keepLogs = input.keepLogs;
+  }
+  if (input.sizeLimit !== undefined && input.sizeLimit !== null) {
+    (job as { sizeLimit: number | null }).sizeLimit = input.sizeLimit;
+  }
+  if (input.failParentOnFailure === true) {
+    (job as { failParentOnFailure: boolean }).failParentOnFailure = true;
+  }
+  if (input.removeDependencyOnFailure === true) {
+    (job as { removeDependencyOnFailure: boolean }).removeDependencyOnFailure = true;
+  }
+  if (input.continueParentOnFailure === true) {
+    (job as { continueParentOnFailure: boolean }).continueParentOnFailure = true;
+  }
+  if (input.ignoreDependencyOnFailure === true) {
+    (job as { ignoreDependencyOnFailure: boolean }).ignoreDependencyOnFailure = true;
+  }
+  if (input.dedup) {
+    if (input.dedup.ttl !== undefined && input.dedup.ttl !== null) {
+      (job as { deduplicationTtl: number | null }).deduplicationTtl = input.dedup.ttl;
+    }
+    if (input.dedup.extend === true) {
+      (job as { deduplicationExtend: boolean }).deduplicationExtend = true;
+    }
+    if (input.dedup.replace === true) {
+      (job as { deduplicationReplace: boolean }).deduplicationReplace = true;
+    }
+  }
+  if (input.debounceId !== undefined && input.debounceId !== null) {
+    (job as { debounceId: string | null }).debounceId = input.debounceId;
+  }
+  if (input.debounceTtl !== undefined && input.debounceTtl !== null) {
+    (job as { debounceTtl: number | null }).debounceTtl = input.debounceTtl;
+  }
 }
 
-function parseCoreOptions(input: JobInput) {
-  return {
-    priority: numberOr(input.priority, JOB_DEFAULTS.priority),
-    // A boolean, as the heap comparator requires: `1` and `true` each sorted first (#90).
-    lifo: toBoolean(input.lifo, JOB_DEFAULTS.lifo),
-    maxAttempts: numberOr(input.maxAttempts, JOB_DEFAULTS.maxAttempts),
-    removeOnComplete: toBoolean(input.removeOnComplete, JOB_DEFAULTS.removeOnComplete),
-    removeOnFail: toBoolean(input.removeOnFail, JOB_DEFAULTS.removeOnFail),
-  };
+/** Create an internal CompactJob for in-memory queue storage (prototype defaults, lazy timeline). */
+export function createCompactJob(
+  id: JobId,
+  queue: string,
+  rawInput: JobInput,
+  now: number = Date.now()
+): Job {
+  const input = normalizeJobInput(rawInput);
+  const name = input.name !== undefined ? input.name : DEFAULT_JOB_NAME;
+  const nameError = validateJobName(name);
+  if (nameError) throw new Error(nameError);
+
+  const createdAt = numberOr(input.timestamp, now);
+  const runAt = createdAt + jobRunDelay(input.delay);
+  const priority = numberOr(input.priority, JOB_DEFAULTS.priority);
+  const job = new CompactJob(id, queue, name, input.data, createdAt, runAt, priority);
+  applyNonDefaultOptions(job, input);
+  return job as unknown as Job;
 }
 
-function parseOptionalFields(input: JobInput) {
-  return {
-    ttl: input.ttl ?? null,
-    timeout: input.timeout ?? null,
-    uniqueKey: input.uniqueKey ?? null,
-    ...(input[cronSource] !== undefined && { cronName: input[cronSource] }),
-    customId: input.customId ?? null,
-    parentId: input.parentId ?? null,
-    groupId: input.groupId ?? null,
-    stallTimeout: input.stallTimeout ?? null,
-  };
-}
-
-function parseBullMQV5Options(input: JobInput) {
-  return {
-    stackTraceLimit: input.stackTraceLimit ?? JOB_DEFAULTS.stackTraceLimit,
-    keepLogs: input.keepLogs ?? null,
-    sizeLimit: input.sizeLimit ?? null,
-    failParentOnFailure: input.failParentOnFailure ?? false,
-    removeDependencyOnFailure: input.removeDependencyOnFailure ?? false,
-    continueParentOnFailure: input.continueParentOnFailure ?? false,
-    ignoreDependencyOnFailure: input.ignoreDependencyOnFailure ?? false,
-    deduplicationTtl: input.dedup?.ttl ?? null,
-    deduplicationExtend: input.dedup?.extend ?? false,
-    deduplicationReplace: input.dedup?.replace ?? false,
-    debounceId: input.debounceId ?? null,
-    debounceTtl: input.debounceTtl ?? null,
-  };
-}
-
+/** Create a standard plain 47-field Job record safe for object spreads and direct inspection. */
 export function createJob(
   id: JobId,
   queue: string,
   rawInput: JobInput,
   now: number = Date.now()
 ): Job {
-  // The stored form of the options (numeric strings, attempts, clamped durations), for
-  // every caller: engines normalize at admission too, internal callers rely on this.
-  const input = normalizeJobInput(rawInput);
-  const { backoff, backoffConfig } = parseBackoff(input.backoff);
-  const coreOpts = parseCoreOptions(input);
-  const optionalFields = parseOptionalFields(input);
-  const v5Opts = parseBullMQV5Options(input);
-  const createdAt = numberOr(input.timestamp, now);
-  const payload = normalizeJobPayload(input);
-
-  return {
-    id,
-    queue,
-    name: payload.name,
-    data: payload.data,
-    createdAt,
-    // As on 2.9.10, a negative delay keeps its past run time: the job is ready (never
-    // delayed) and sorts ahead of later ready jobs (bounded by jobRunDelay).
-    runAt: createdAt + jobRunDelay(input.delay),
-    startedAt: null,
-    completedAt: null,
-    attempts: 0,
-    backoff,
-    backoffConfig,
-    dependsOn: input.dependsOn ?? [],
-    childrenIds: input.childrenIds ?? [],
-    childrenCompleted: 0,
-    tags: input.tags ?? [],
-    progress: 0,
-    progressMessage: null,
-    stacktrace: null,
-    repeat: parseRepeatConfig(input.repeat),
-    durable: input.durable ?? false,
-    lastHeartbeat: createdAt,
-    stallCount: 0,
-    ...coreOpts,
-    ...optionalFields,
-    ...v5Opts,
-    timeline: [],
-  };
+  return materializeJob(createCompactJob(id, queue, rawInput, now));
 }

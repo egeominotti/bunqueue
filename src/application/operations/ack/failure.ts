@@ -1,3 +1,4 @@
+import { dlqJobLocation } from '../../../domain/queue/jobLocation';
 import { FailureReason, recordJobFailureAttempt } from '../../../domain/types/dlq';
 import {
   canRetry,
@@ -17,7 +18,7 @@ import { assertProcessingLease, clearJobLeaseTracking } from '../jobClaim';
 function moveFailedJobToDlq(input: TerminalFailureInput): void {
   const { job, jobId, error, shard, ctx, flowFailure, reason } = input;
   const entry = shard.addToDlq(job, reason, error ?? null);
-  ctx.jobIndex.set(jobId, { type: 'dlq', queueName: job.queue });
+  ctx.jobIndex.set(jobId, dlqJobLocation(job.queue));
   ctx.storage?.commitFailedJob(jobId, entry, flowFailure);
   ctx.totalFailed.value++;
   if (ctx.perQueueMetrics) {

@@ -1,6 +1,5 @@
 import { MinHeap } from '../../shared/minHeap';
-import type { JobId } from '../types/job';
-import type { IndexedJob } from '../types/priorityQueue';
+import type { Job, JobId } from '../types/job';
 
 /** Not yet counted as due; counted as due waiting; counted as due prioritized. */
 const PENDING = 0;
@@ -24,57 +23,52 @@ export interface QueueStateCounts {
 /**
  * Incremental waiting/prioritized/delayed counts for one indexed queue, with the same
  * classification as a full scan at time `now`: `runAt > now` is delayed, otherwise
- * `priority > 0` is prioritized and anything else is waiting. Jobs that are still in the
- * future wait in a runAt heap and are counted as due once a read reaches their runAt.
- *
- * `clock` is the latest time a job was counted as due against; a read at an earlier
- * time (the clock moved backwards) returns null so the caller rescans.
+ * `priority > 0` is prioritized and anything else is waiting.
  */
 export class PriorityQueueCounters {
   private clock: number;
   private dueWaiting = 0;
   private duePrioritized = 0;
   private readonly pending = new MinHeap<PendingEntry>(byRunAt);
-  /** Most jobs queued since the last compaction; a pull that parks jobs shrinks it briefly. */
+  private readonly dueState = new Map<JobId, number>();
   private highWater = 0;
   /** Live jobs per priority value (every state), for per-priority counts. */
   readonly byPriority = new Map<number, number>();
 
   constructor(
-    private readonly index: Map<JobId, IndexedJob>,
+    private readonly jobs: Map<JobId, Job>,
     now: number
   ) {
     this.clock = now;
-    for (const [jobId, ref] of index) this.add(jobId, ref);
+    for (const [jobId, job] of jobs) this.add(jobId, job);
   }
 
-  add(jobId: JobId, ref: IndexedJob): void {
-    const job = ref.job;
+  add(jobId: JobId, job: Job): void {
     this.byPriority.set(job.priority, (this.byPriority.get(job.priority) ?? 0) + 1);
     if (!(job.runAt > this.clock)) {
-      this.markDue(ref);
+      this.markDue(jobId, job);
       return;
     }
-    // Already due now: any later read (at a time >= now) counts it as due too.
     const now = Date.now();
     if (!(job.runAt > now) && now >= this.clock) {
       this.clock = now;
-      this.markDue(ref);
+      this.markDue(jobId, job);
       return;
     }
-    ref.due = PENDING;
+    this.dueState.set(jobId, PENDING);
     this.pending.push({ jobId, runAt: job.runAt });
-    if (this.index.size > this.highWater) this.highWater = this.index.size;
+    if (this.jobs.size > this.highWater) this.highWater = this.jobs.size;
     if (this.pending.size > 2 * this.highWater + 1024) this.compact();
   }
 
-  remove(ref: IndexedJob): void {
-    const left = (this.byPriority.get(ref.job.priority) ?? 1) - 1;
-    if (left > 0) this.byPriority.set(ref.job.priority, left);
-    else this.byPriority.delete(ref.job.priority);
-    if (ref.due === DUE_WAITING) this.dueWaiting--;
-    else if (ref.due === DUE_PRIORITIZED) this.duePrioritized--;
-    ref.due = undefined;
+  remove(job: Job): void {
+    const left = (this.byPriority.get(job.priority) ?? 1) - 1;
+    if (left > 0) this.byPriority.set(job.priority, left);
+    else this.byPriority.delete(job.priority);
+    const state = this.dueState.get(job.id);
+    if (state === DUE_WAITING) this.dueWaiting--;
+    else if (state === DUE_PRIORITIZED) this.duePrioritized--;
+    this.dueState.delete(job.id);
   }
 
   /** Counts at `now`, or null when `now` is before the clock or not a number (rescan). */
@@ -85,9 +79,10 @@ export class PriorityQueueCounters {
       const top = this.pending.peek()!;
       if (top.runAt > now) break;
       this.pending.pop();
-      const ref = this.index.get(top.jobId);
-      // Stale entries (removed job, or a later runAt) are dropped; duplicates find it due.
-      if (ref?.due === PENDING && ref.job.runAt === top.runAt) this.markDue(ref);
+      const job = this.jobs.get(top.jobId);
+      if (job && this.dueState.get(top.jobId) === PENDING && job.runAt === top.runAt) {
+        this.markDue(top.jobId, job);
+      }
     }
     const due = this.dueWaiting + this.duePrioritized;
     return { waiting: this.dueWaiting, prioritized: this.duePrioritized, delayed: size - due };
@@ -95,29 +90,29 @@ export class PriorityQueueCounters {
 
   /** Drop stale runAt entries left by removed or updated jobs. */
   compact(): void {
-    this.highWater = this.index.size;
+    this.highWater = this.jobs.size;
     const live: PendingEntry[] = [];
-    for (const [jobId, ref] of this.index) {
-      if (ref.due === PENDING) live.push({ jobId, runAt: ref.job.runAt });
+    for (const [jobId, job] of this.jobs) {
+      if (this.dueState.get(jobId) === PENDING) live.push({ jobId, runAt: job.runAt });
     }
     this.pending.buildFrom(live);
   }
 
-  private markDue(ref: IndexedJob): void {
-    if (ref.job.priority > 0) {
-      ref.due = DUE_PRIORITIZED;
+  private markDue(jobId: JobId, job: Job): void {
+    if (job.priority > 0) {
+      this.dueState.set(jobId, DUE_PRIORITIZED);
       this.duePrioritized++;
     } else {
-      ref.due = DUE_WAITING;
+      this.dueState.set(jobId, DUE_WAITING);
       this.dueWaiting++;
     }
   }
 }
 
 /** Full scan with the same classification, used when the clock moved backwards. */
-export function scanQueueStates(jobs: Iterable<IndexedJob>, now: number): QueueStateCounts {
+export function scanQueueStates(jobs: Iterable<Job>, now: number): QueueStateCounts {
   const counts = { waiting: 0, prioritized: 0, delayed: 0 };
-  for (const { job } of jobs) {
+  for (const job of jobs) {
     if (job.runAt > now) counts.delayed++;
     else if (job.priority > 0) counts.prioritized++;
     else counts.waiting++;

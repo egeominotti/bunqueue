@@ -1,0 +1,275 @@
+import { MSGPACK_REWRITE_SOURCE } from '../../shared/msgpackByteViewRewrite';
+import type {
+  BackoffConfig,
+  Job,
+  JobId,
+  JobTimelineEntry,
+  RepeatConfig,
+} from '../types/jobs/model';
+import { JOB_DEFAULTS } from './constants';
+
+export const EMPTY_JOB_IDS = Object.freeze([]) as unknown as JobId[];
+export const EMPTY_TAGS = Object.freeze([]) as unknown as string[];
+
+const TIMELINE_STATES = ['', 'waiting', 'prioritized', 'delayed', 'waiting-children'] as const;
+const TIMELINE_CODE: Record<string, number> = {
+  waiting: 1,
+  prioritized: 2,
+  delayed: 3,
+  'waiting-children': 4,
+};
+
+const writeScratchEntry = { state: '', timestamp: 0 };
+const writeScratchTimeline: JobTimelineEntry[] = [writeScratchEntry];
+
+/**
+ * Compact Job record: hot scheduling fields live in inline JSC slots, while ~36 rare/default
+ * fields inherit from the prototype until assigned non-default values, and the initial
+ * timeline entry is stored inline without allocating an array or entry object.
+ * `toJSON()` materializes the complete 47-field plain Job for JSON and msgpackr.
+ */
+export class CompactJob {
+  readonly id: JobId;
+  readonly queue: string;
+  readonly name: string;
+  readonly data: unknown;
+  readonly createdAt: number;
+  runAt: number;
+  startedAt: number | null = null;
+  attempts = 0;
+  lastHeartbeat: number;
+  readonly priority: number;
+  _tlState = 0;
+  _tlTs = 0;
+  _tl: JobTimelineEntry[] | undefined = undefined;
+
+  declare completedAt: number | null;
+  declare readonly maxAttempts: number;
+  declare readonly backoff: number;
+  declare readonly backoffConfig: BackoffConfig | null;
+  declare readonly ttl: number | null;
+  declare readonly timeout: number | null;
+  declare readonly uniqueKey: string | null;
+  declare readonly cronName?: string;
+  declare readonly customId: string | null;
+  declare readonly dependsOn: JobId[];
+  declare readonly parentId: JobId | null;
+  declare childrenIds: JobId[];
+  declare childrenCompleted: number;
+  declare readonly tags: string[];
+  declare readonly groupId: string | null;
+  declare readonly lifo: boolean;
+  declare progress: number;
+  declare progressMessage: string | null;
+  declare stacktrace: string[] | null;
+  declare readonly removeOnComplete: boolean;
+  declare readonly removeOnFail: boolean;
+  declare readonly repeat: RepeatConfig | null;
+  declare readonly stallTimeout: number | null;
+  declare stallCount: number;
+  declare readonly stackTraceLimit: number;
+  declare readonly keepLogs: number | null;
+  declare readonly sizeLimit: number | null;
+  declare readonly failParentOnFailure: boolean;
+  declare readonly removeDependencyOnFailure: boolean;
+  declare readonly continueParentOnFailure: boolean;
+  declare readonly ignoreDependencyOnFailure: boolean;
+  declare readonly deduplicationTtl: number | null;
+  declare readonly deduplicationExtend: boolean;
+  declare readonly deduplicationReplace: boolean;
+  declare readonly debounceId: string | null;
+  declare readonly debounceTtl: number | null;
+  declare readonly durable?: boolean;
+  declare manuallyParked?: boolean;
+
+  constructor(
+    id: JobId,
+    queue: string,
+    name: string,
+    data: unknown,
+    createdAt: number,
+    runAt: number,
+    priority: number
+  ) {
+    this.id = id;
+    this.queue = queue;
+    this.name = name;
+    this.data = data;
+    this.createdAt = createdAt;
+    this.runAt = runAt;
+    this.lastHeartbeat = createdAt;
+    this.priority = priority;
+  }
+
+  get timeline(): JobTimelineEntry[] {
+    if (this._tl === undefined) {
+      this._tl =
+        this._tlState !== 0
+          ? [{ state: TIMELINE_STATES[this._tlState], timestamp: this._tlTs }]
+          : [];
+    }
+    return this._tl;
+  }
+
+  set timeline(value: JobTimelineEntry[]) {
+    this._tl = value;
+    this._tlState = 0;
+  }
+
+  toJSON(): Job {
+    return materializeJobInternal(this as unknown as Job, false);
+  }
+
+  [MSGPACK_REWRITE_SOURCE](): Job {
+    return materializeJobInternal(this as unknown as Job, false);
+  }
+}
+
+Object.assign(CompactJob.prototype, {
+  completedAt: null,
+  maxAttempts: JOB_DEFAULTS.maxAttempts,
+  backoff: JOB_DEFAULTS.backoff,
+  backoffConfig: null,
+  ttl: null,
+  timeout: null,
+  uniqueKey: null,
+  customId: null,
+  dependsOn: EMPTY_JOB_IDS,
+  parentId: null,
+  childrenIds: EMPTY_JOB_IDS,
+  childrenCompleted: 0,
+  tags: EMPTY_TAGS,
+  groupId: null,
+  lifo: JOB_DEFAULTS.lifo,
+  progress: 0,
+  progressMessage: null,
+  stacktrace: null,
+  removeOnComplete: JOB_DEFAULTS.removeOnComplete,
+  removeOnFail: JOB_DEFAULTS.removeOnFail,
+  repeat: null,
+  stallTimeout: null,
+  stallCount: 0,
+  stackTraceLimit: JOB_DEFAULTS.stackTraceLimit,
+  keepLogs: null,
+  sizeLimit: null,
+  failParentOnFailure: false,
+  removeDependencyOnFailure: false,
+  continueParentOnFailure: false,
+  ignoreDependencyOnFailure: false,
+  deduplicationTtl: null,
+  deduplicationExtend: false,
+  deduplicationReplace: false,
+  debounceId: null,
+  debounceTtl: null,
+  durable: false,
+});
+
+/** Record the first timeline state without allocating an array or entry object on CompactJob. */
+export function recordInitialTimeline(
+  job: Job,
+  state: 'waiting' | 'prioritized' | 'delayed' | 'waiting-children',
+  timestamp: number
+): void {
+  if (job instanceof CompactJob && job._tl === undefined && job._tlState === 0) {
+    const code = TIMELINE_CODE[state];
+    if (code !== undefined) {
+      job._tlState = code;
+      job._tlTs = timestamp;
+      return;
+    }
+  }
+  job.timeline.push({ state, timestamp });
+}
+
+/** Read the latest timeline state without materializing the lazy timeline array. */
+export function latestTimelineState(job: Job): string | undefined {
+  if (job instanceof CompactJob && job._tl === undefined) {
+    return job._tlState !== 0 ? TIMELINE_STATES[job._tlState] : undefined;
+  }
+  const tl = job.timeline;
+  return tl.length > 0 ? tl[tl.length - 1].state : undefined;
+}
+
+/**
+ * Synchronous read-only view of timeline entries for immediate serialization (e.g. `pack()`).
+ * Avoids materializing a persistent array on queued CompactJob instances; caller must not retain.
+ */
+export function timelineForImmediatePack(job: Job): JobTimelineEntry[] | null {
+  if (job instanceof CompactJob && job._tl === undefined) {
+    if (job._tlState === 0) return null;
+    writeScratchEntry.state = TIMELINE_STATES[job._tlState];
+    writeScratchEntry.timestamp = job._tlTs;
+    return writeScratchTimeline;
+  }
+  return job.timeline.length > 0 ? job.timeline : null;
+}
+
+function materializeJobInternal(job: Job, mutableEmptyArrays: boolean): Job {
+  const plain: Job = {
+    id: job.id,
+    queue: job.queue,
+    name: job.name,
+    data: job.data,
+    priority: job.priority,
+    createdAt: job.createdAt,
+    lifo: job.lifo,
+    runAt: job.runAt,
+    startedAt: job.startedAt,
+    completedAt: job.completedAt,
+    attempts: job.attempts,
+    maxAttempts: job.maxAttempts,
+    backoff: job.backoff,
+    backoffConfig: job.backoffConfig,
+    ttl: job.ttl,
+    timeout: job.timeout,
+    uniqueKey: job.uniqueKey,
+    ...(job.cronName !== undefined && { cronName: job.cronName }),
+    customId: job.customId,
+    dependsOn: mutableEmptyArrays && job.dependsOn === EMPTY_JOB_IDS ? [] : job.dependsOn,
+    parentId: job.parentId,
+    childrenIds: mutableEmptyArrays && job.childrenIds === EMPTY_JOB_IDS ? [] : job.childrenIds,
+    childrenCompleted: job.childrenCompleted,
+    tags: mutableEmptyArrays && job.tags === EMPTY_TAGS ? [] : job.tags,
+    groupId: job.groupId,
+    progress: job.progress,
+    progressMessage: job.progressMessage,
+    stacktrace: job.stacktrace,
+    removeOnComplete: job.removeOnComplete,
+    removeOnFail: job.removeOnFail,
+    repeat: job.repeat,
+    lastHeartbeat: job.lastHeartbeat,
+    stallTimeout: job.stallTimeout,
+    stallCount: job.stallCount,
+    stackTraceLimit: job.stackTraceLimit,
+    keepLogs: job.keepLogs,
+    sizeLimit: job.sizeLimit,
+    failParentOnFailure: job.failParentOnFailure,
+    removeDependencyOnFailure: job.removeDependencyOnFailure,
+    continueParentOnFailure: job.continueParentOnFailure,
+    ignoreDependencyOnFailure: job.ignoreDependencyOnFailure,
+    deduplicationTtl: job.deduplicationTtl,
+    deduplicationExtend: job.deduplicationExtend,
+    deduplicationReplace: job.deduplicationReplace,
+    debounceId: job.debounceId,
+    debounceTtl: job.debounceTtl,
+    durable: job.durable,
+    ...(job.manuallyParked !== undefined && { manuallyParked: job.manuallyParked }),
+    timeline: job.timeline,
+  };
+  return plain;
+}
+
+/** Materialize all standard Job fields onto a plain mutable object. */
+export function materializeJob(job: Job): Job {
+  return materializeJobInternal(job, true);
+}
+
+/** Shallow-clone a Job (preserving CompactJob prototype defaults) with optional overrides. */
+export function cloneJob(job: Job, overrides?: Partial<Job>): Job {
+  const out =
+    job instanceof CompactJob
+      ? (Object.assign(Object.create(CompactJob.prototype), job) as unknown as Job)
+      : ({ ...job } as Job);
+  if (overrides) Object.assign(out, overrides);
+  return out;
+}

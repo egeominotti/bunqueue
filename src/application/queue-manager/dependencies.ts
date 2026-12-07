@@ -1,4 +1,4 @@
-import type { JobId } from '../../domain/types/job';
+import { cloneJob, type JobId } from '../../domain/types/job';
 import { EventType } from '../../domain/types/queue';
 import { processingShardIndex, shardIndex } from '../../shared/hash';
 import type { LockGuard } from '../../shared/lock';
@@ -84,14 +84,13 @@ export class QueueManagerDependencies extends QueueManagerFlowOptions {
           : parentJob.priority > 0
             ? 'prioritized'
             : 'waiting';
-      const detachedChild = { ...childJob, parentId: null, data: childData };
-      const detachedParent = {
-        ...parentJob,
+      const detachedChild = cloneJob(childJob, { parentId: null, data: childData });
+      const detachedParent = cloneJob(parentJob, {
         childrenIds,
         dependsOn: unresolved,
         data: parentData,
         runAt,
-      };
+      });
       this.storage?.removeFlowLink(detachedChild, detachedParent, parentState);
 
       (childJob as { parentId: JobId | null }).parentId = null;

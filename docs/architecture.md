@@ -119,13 +119,21 @@ its empty answer until that timeout or its connection ends, so long-polling work
 do not re-poll in a tight loop.
 
 - **`domain/`** — Pure, synchronous, side-effect-free. `Shard` composes
-  `IndexedPriorityQueue` (authoritative waiting/delayed membership),
+  `IndexedPriorityQueue` (authoritative waiting/delayed membership, backed by
+  parallel column arrays in `priorityHeapStorage.ts`),
   lazy `GroupScheduler` (ungrouped/delayed secondary heaps plus priority/FIFO
   group lanes, hidden durable admission order, and round-robin rotation), `DlqShard`,
   `UniqueKeyManager` (dedup), `LimiterManager` (queue rate/concurrency),
   `GroupLimiterManager`, `DependencyTracker`,
-  `TemporalManager`/`TemporalIndex`, queue-scoped `WaiterManager`, `ShardCounters`
-  ([`src/domain/queue/shard.ts`](../src/domain/queue/shard.ts)). Plus all type
+  `TemporalManager`/`TemporalIndex` (sorted 128-entry `Float64Array` chunks in
+  `temporalChunk.ts`), queue-scoped `WaiterManager`, `ShardCounters`, and
+  `queue`/`dlq` `JobLocation` flyweights (`jobLocation.ts`)
+  ([`src/domain/queue/shard.ts`](../src/domain/queue/shard.ts)). Queued jobs are
+  stored internally as `CompactJob` instances (`src/domain/job/compactJob.ts`) with
+  inline hot fields, prototype defaults, and lazy initial timeline that materialize
+  to the full 47-field `Job` via `toJSON()`/`materializeJob()` (and opt into
+  non-byte `ArrayBufferView` rewriting via `MSGPACK_REWRITE_SOURCE`) at wire and
+  query boundaries. Plus all type
   definitions in `domain/types/`, and the job-option validator every admission path
   shares ([`src/domain/job/options.ts`](../src/domain/job/options.ts), with its numeric
   rules in `optionBounds.ts`, the stored form `normalizeJobInput` in

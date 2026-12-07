@@ -1,18 +1,20 @@
 # Data Structures (PriorityQueue, heaps, maps)
 
-> **Category:** Engine · **Source:** `src/domain/queue/priorityQueue.ts`, `src/domain/queue/priorityQueueOrder.ts`, `src/domain/queue/priorityQueueCounters.ts`, `src/domain/queue/priorityQueueDue.ts`, `src/domain/types/priorityQueue.ts`, `src/domain/queue/temporalManager.ts`, `src/domain/queue/temporalIndex.ts`, `src/shared/minHeap.ts`, `src/shared/skipList.ts`, `src/shared/skipListNodes.ts`, `src/shared/types/skipList.ts`, `src/shared/lruMap.ts`, `src/shared/lruSet.ts`, `src/shared/boundedMap.ts`, `src/shared/boundedSet.ts`, `src/shared/ttlMap.ts`, `src/shared/histogram.ts`, `src/shared/arrays.ts`, `src/shared/lru.ts`
+> **Category:** Engine · **Source:** `src/domain/queue/priorityQueue.ts`, `src/domain/queue/priorityHeapStorage.ts`, `src/domain/queue/priorityQueueOrder.ts`, `src/domain/queue/priorityQueueCounters.ts`, `src/domain/queue/priorityQueueDue.ts`, `src/domain/types/priorityQueue.ts`, `src/domain/queue/temporalManager.ts`, `src/domain/queue/temporalIndex.ts`, `src/domain/queue/temporalChunk.ts`, `src/domain/queue/jobLocation.ts`, `src/domain/job/compactJob.ts`, `src/shared/minHeap.ts`, `src/shared/skipList.ts`, `src/shared/skipListNodes.ts`, `src/shared/types/skipList.ts`, `src/shared/lruMap.ts`, `src/shared/lruSet.ts`, `src/shared/boundedMap.ts`, `src/shared/boundedSet.ts`, `src/shared/ttlMap.ts`, `src/shared/histogram.ts`, `src/shared/arrays.ts`, `src/shared/lru.ts`
 
 ## Purpose
 
-This module provides the in-memory data structures the engine is built on: an indexed 4-ary priority heap for ready jobs, a skip-list + min-heap based temporal index for delayed/cleanup ordering, and a family of bounded/LRU/TTL containers used for memory-capped metadata (results, custom IDs, logs, completed-job tracking). These are generic, dependency-free building blocks (no SQLite, no I/O) consumed by [Core Queue Engine](./core-queue-engine.md) shards, the [Scheduler & Cron](./scheduler-and-cron.md), and [Stats, Metrics & Monitoring](./stats-and-monitoring.md). They exist to keep hot-path operations at O(log n) or better while enforcing hard memory bounds on every unbounded collection.
+This module provides the in-memory data structures the engine is built on: a parallel-array indexed 4-ary priority heap for ready jobs, a sorted chunked temporal index + delayed min-heap for cleanup/delay ordering, compact internal `Job` records (`CompactJob`) and frozen `JobLocation` flyweights for queue/DLQ index entries, and a family of bounded/LRU/TTL containers used for memory-capped metadata (results, custom IDs, logs, completed-job tracking). These are generic, dependency-free building blocks (no SQLite, no I/O) consumed by [Core Queue Engine](./core-queue-engine.md) shards, the [Scheduler & Cron](./scheduler-and-cron.md), and [Stats, Metrics & Monitoring](./stats-and-monitoring.md). They exist to keep hot-path operations at O(log n) or better while minimizing per-job heap allocations and enforcing hard memory bounds on every unbounded collection.
 
 ## Responsibilities & Scope
 
 Owns:
 
-- `IndexedPriorityQueue`: the per-(shard, queue) ready-job ordering and O(1) lookup-by-id index.
+- `IndexedPriorityQueue` + `PriorityHeapStorage`: the per-(shard, queue) ready-job ordering and O(1) lookup-by-id index, backed by parallel column arrays (`jobId[]`, `priority[]`, `runAt[]`, `lifo[]`, `gen[]`, plus optional `groupFifoOrder[]` and module-level scratch `HeapEntry` adapters for custom comparators) to eliminate per-job wrapper objects and `BigInt` allocations.
 - `TemporalManager`: the `createdAt`-ordered cleanup index and the `runAt`-ordered delayed-job tracker (min-heap + sets).
-- `TemporalIndex`: one skip list per queue plus a reverse job-ID map for queue-local range scans and direct removal.
+- `TemporalIndex` + `temporalChunk.ts`: per-queue sorted 128-entry chunks (`Float64Array` timestamps + `JobId[]` with head-cursor compaction) plus a reverse job-ID chunk map for queue-local range scans and direct removal.
+- `CompactJob` (`src/domain/job/compactJob.ts`): compact internal `Job` record keeping hot scheduling fields in inline slots, default optional fields on the prototype, and the initial timeline entry inline without array allocation until accessed or serialized (`toJSON()`/`materializeJob()`).
+- `queueJobLocation` / `dlqJobLocation` (`src/domain/queue/jobLocation.ts`): bounded frozen flyweight `JobLocation` instances for queued and DLQ jobs (never used for `processing`, which requires per-delivery identity).
 - `MinHeap<T>`: generic 4-ary min-heap used by `TemporalManager`, `PriorityQueueCounters`, `DueTracker`, `JobTimeoutScheduler`, `TTLMap`, and `CronScheduler`.
 - `SkipList<T>`: generic probabilistic sorted multiset/set with range queries.
 - `LRUMap` / `LRUSet` / `BoundedMap` / `BoundedSet` / `TTLMap`: eviction-bounded containers.
@@ -30,7 +32,7 @@ Does NOT own:
 Internal:
 
 - `IndexedPriorityQueue` and `TemporalManager` depend only on `src/domain/types/job` (`Job`, `JobId`).
-- `TemporalManager` depends on `MinHeap` and `TemporalIndex`; `TemporalIndex` depends on `SkipList`.
+- `TemporalManager` depends on `MinHeap` and `TemporalIndex`; `TemporalIndex` depends on `temporalChunk.ts` (`Float64Array` chunks).
 - `TTLMap` depends on `MinHeap`.
 - `BoundedMap` reuses the `MapLike` interface from `lruMap`; `BoundedSet` reuses `SetLike` from `lruSet`.
 - `src/shared/lru.ts` is the barrel re-exporting `LRUMap`, `LRUSet`, `BoundedMap`, `BoundedSet`, `TTLMap`.
@@ -41,7 +43,7 @@ External/runtime: none beyond standard JS `Map`/`Set`, `Math.random` (skip-list 
 
 ### `IndexedPriorityQueue` (`src/domain/queue/priorityQueue.ts`)
 
-Backed by a 4-ary heap (`D = 4`) of lightweight `HeapEntry` records plus a `Map<JobId, { job, generation }>` index.
+Backed by a 4-ary heap (`D = 4`) stored in parallel column arrays (`PriorityHeapStorage`, `src/domain/queue/priorityHeapStorage.ts`: `jobId: JobId[]`, `priority: number[]`, `runAt: number[]`, `lifo: number[]`, `gen: number[]`, optional `groupFifoOrder`, using module-level scratch `HeapEntry` adapters when a custom comparator such as `GroupScheduler`'s is supplied) plus a direct `Map<JobId, Job>` index, a lazy sparse `genOverride` map, and lazy per-ID `staleCounts` tracking on default queues. This eliminates per-job `HeapEntry`, `IndexedJob`, and `BigInt` allocations while preserving identical ordering, bounded memory under `remove()` churn, lazy-deletion `getStaleRatio()`, and `compact()` behavior.
 
 - `get size: number`, `get isEmpty: boolean`
 - `push(job: Job): void`: O(log₄ n)
@@ -100,11 +102,16 @@ values when the job is inserted; change them through `updateRunAt` /
 
 ### `TemporalIndex` (`src/domain/queue/temporalIndex.ts`)
 
-- `add(createdAt, jobId, queue): void`
-- `getOldJobs(queue, threshold, limit): Array<{ jobId, createdAt }>`: O(log q + k), where `q` is that queue's index size
-- `remove(jobId): void`: reverse lookup plus O(log q) skip-list deletion
+- `add(createdAt, jobId, queue): void`: O(1) for monotonic timestamps (appends to the tail 128-entry chunk), O(log(q/128)) for out-of-order timestamps with 64/64 chunk splitting
+- `getOldJobs(queue, threshold, limit): Array<{ jobId, createdAt }>`: linear scan across queue head chunks stopping at `ts > threshold`
+- `remove(jobId): void`: direct reverse lookup to the owning chunk(s) (`TemporalChunk | TemporalChunk[]`) plus intra-chunk shift and amortized O(1) head-cursor compaction
 - `clearQueue(queue): void`, `cleanOrphaned(validJobIds): number`, `clear(): void`
 - `get size: number`
+
+### `CompactJob` & `JobLocation` Flyweights (`src/domain/job/compactJob.ts`, `src/domain/queue/jobLocation.ts`)
+
+- `createCompactJob(...)` (`src/domain/job/create.ts`) constructs internal `CompactJob` instances for in-memory queue storage (`push`, `pushBatch`, `flowPush`): hot scheduling fields (`id`, `queue`, `name`, `data`, `createdAt`, `runAt`, `startedAt`, `attempts`, `lastHeartbeat`, `priority`) occupy inline slots, unchanged optional defaults inherit from `CompactJob.prototype` (sharing frozen `EMPTY_JOB_IDS` / `EMPTY_TAGS`), and the initial timeline transition is stored as `(code, timestamp)` inline until `job.timeline` is read. `toJSON()` and `materializeJob(job)` materialize the full 47-field plain `Job` for JSON, MessagePack (`msgpackr`), and query responses without exposing internal `_tl*` fields; `cloneJob(job, overrides)` shallow-clones while preserving prototype defaults. Public `createJob(...)` continues returning a standard 47-own-field plain `Job` safe for arbitrary object spreads.
+- `queueJobLocation(shardIdx, queueName)` and `dlqJobLocation(queueName)` return bounded (16,384-entry cap) frozen flyweight `JobLocation` records for `jobIndex`. `type: 'processing'` locations are never interned because `clientOwnership.ts` and `cleanupTasks.ts` use fresh per-delivery object identity to fence stale disconnects and orphan sweeps.
 
 ### `MinHeap<T>` (`src/shared/minHeap.ts`)
 
@@ -160,11 +167,10 @@ Internal shapes:
 
 ### Lazy invalidation via generations (`priorityQueue.ts`)
 
-Each `push`/`updatePriority`/`updateRunAt` assigns a monotonically increasing `bigint` generation and stores it in both the index entry and a new heap entry. `pop`/`peek` (`:78`, `:99`) compare the top heap entry's generation against the index entry; on mismatch (`:82`, `:103`) the entry is dropped via `removeTop()` and the scan continues. Consequences:
+On default queues (`!trackAllGenerations`), each `push` of a fresh job writes generation `0` in `heap.gen` without allocating `genOverride` or `staleCounts`; `remove()` increments `staleCounts[id]` and deletes any `genOverride[id]`, while `updatePriority`, `updateRunAt`, or re-pushing an ID with live stale heap slots (`staleCounts.has(id)`) allocates a bumped generation in `genOverride`. Custom-comparator heaps (`trackAllGenerations = true`, e.g., `GroupScheduler`) assign a monotonically increasing numeric generation per insert and delete `genOverride[id]` immediately on `pop`/`remove` so `genOverride.size <= jobs.size`. `pop`/`peek` compare the top heap slot's generation against `jobs.get(id)` and `genOverride?.get(id) ?? 0`; on mismatch the slot is dropped via `removeTop()` (decrementing `staleCounts[id]` on default queues) and the scan continues. Consequences:
 
-- `remove` (`:120`) and updates do **not** touch the heap; they only mutate the index, so the heap accumulates stale entries.
-- `compact()` (`:212`) filters out stale entries and rebuilds via O(n) `heapify` (`:236`); `needsCompaction(threshold)` returns `getStaleRatio() > threshold`. Background tasks trigger this: `cleanupTasks.ts:42` uses threshold `0.2`, `statsManager.ts:158` uses `0.1`.
-- `generation` is `bigint`, deliberately overflow-proof at extreme throughput.
+- `remove` and updates do **not** touch the heap; they only mutate `jobs` (and `staleCounts`/`genOverride`), so the heap accumulates stale slots at the exact same `getStaleRatio()`.
+- `compact()` filters out stale slots and rebuilds via O(n) `heapify`, clearing `staleCounts` (and resetting generations / clearing `genOverride` on default queues); `needsCompaction(threshold)` returns `getStaleRatio() > threshold`. Background tasks trigger this: `cleanupTasks.ts:42` uses threshold `0.2`, `statsManager.ts:158` uses `0.1`.
 
 One `IndexedPriorityQueue` is created lazily per queue name inside a shard
 (`src/domain/queue/shard/state.ts:79-91`); `push`/`pop`/`find`/`remove` are driven
@@ -173,7 +179,7 @@ resource release at `ack/completion.ts:34-36`).
 
 ### Temporal index & delayed refresh
 
-- `TemporalIndex` owns a `SkipList<TemporalEntry>` per queue, ordered by the total key `createdAt → jobId`. A reverse `Map<JobId, TemporalEntry[]>` locates removals without scanning unrelated queues. `getOldJobs` starts directly in the requested queue's list and stops at the age threshold, preserving O(log q + k) multi-queue cleanup.
+- `TemporalIndex` owns a `QueueChunkList` of sorted 128-entry chunks (`Float64Array` timestamps + `JobId[]`) per queue, ordered by the total key `createdAt → jobId`, with a `head` cursor that compacts lazily once `head >= 64 && head * 2 >= chunks.length`. A reverse `Map<JobId, TemporalChunk | TemporalChunk[]>` locates removals in O(1) chunk lookup without allocating per-job wrapper arrays in the common single-entry case. `getOldJobs` scans from `list.head` and stops as soon as `ts > threshold`.
 - Delayed jobs are tracked in three structures kept in sync: `delayedJobIds: Set`, `delayedHeap: MinHeap<DelayedEntry>` (by `runAt`), and `delayedRunAt: Map<JobId, number>` (current `runAt`). `refreshDelayed(now)` pops due entries and verifies `delayedRunAt` to reject stale removals or old deadlines.
 - Delayed removal remains lazy, but `maybeCompactDelayedHeap` bounds retained stale entries. It clears immediately when no delayed jobs remain; otherwise, once at least 256 entries are stale and stale entries are at least as numerous as live entries, it rebuilds in O(n) with `MinHeap.buildFrom()`.
 

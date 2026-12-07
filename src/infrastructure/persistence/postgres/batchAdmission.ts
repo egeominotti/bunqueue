@@ -1,5 +1,5 @@
 import type { TransactionSQL } from 'bun';
-import { MAX_TIMELINE_ENTRIES, type Job } from '../../../domain/types/job';
+import { MAX_TIMELINE_ENTRIES, cloneJob, type Job } from '../../../domain/types/job';
 import { postgresAdvisoryLockName } from './advisoryLocks';
 import { recordPostgresJobEvents } from './batchEvents';
 import { encodePostgresValue, postgresStateForJob } from './codec';
@@ -94,7 +94,7 @@ export async function lockPostgresAdmissionKeys(
 
 function prepareAdmissions(jobs: readonly Job[], now: number): PreparedAdmission[] {
   return jobs.map((job) => {
-    const preparedJob: Job = { ...job, timeline: [...job.timeline] };
+    const preparedJob: Job = cloneJob(job, { timeline: [...job.timeline] });
     if (preparedJob.runAt === preparedJob.createdAt) preparedJob.runAt = now;
     const state = postgresStateForJob(preparedJob, true, now);
     if (preparedJob.timeline.length < MAX_TIMELINE_ENTRIES) {

@@ -1,5 +1,6 @@
 import { setDlqRetryState } from '../domain/types/dlq';
-import { MAX_TIMELINE_ENTRIES, type Job, type JobId } from '../domain/types/job';
+import { queueJobLocation } from '../domain/queue/jobLocation';
+import { MAX_TIMELINE_ENTRIES, cloneJob, type Job, type JobId } from '../domain/types/job';
 import type { SqliteStorage } from '../infrastructure/persistence/sqlite';
 import { shardIndex } from '../shared/hash';
 import type { DlqContext } from './dlqManager';
@@ -112,8 +113,7 @@ function requeueCompletedJob(job: Job, ctx: RetryCompletedContext): number {
   const timeline = [...job.timeline];
   if (timeline.length < MAX_TIMELINE_ENTRIES) timeline.push({ state: 'waiting', timestamp: now });
   // A retry is a fresh execution: both retry budgets restart, as for a DLQ retry.
-  const requeued: Job = {
-    ...job,
+  const requeued: Job = cloneJob(job, {
     attempts: 0,
     stallCount: 0,
     startedAt: null,
@@ -123,7 +123,7 @@ function requeueCompletedJob(job: Job, ctx: RetryCompletedContext): number {
     progressMessage: null,
     lastHeartbeat: now,
     timeline,
-  };
+  });
   setDlqRetryState(requeued, null);
   shard.assignGroupFifoOrder(requeued);
 
@@ -132,11 +132,7 @@ function requeueCompletedJob(job: Job, ctx: RetryCompletedContext): number {
   const shardIdx = shardIndex(requeued.queue);
   shard.getQueue(requeued.queue).push(requeued);
   shard.incrementQueued(requeued.id, false, requeued.createdAt, requeued.queue, requeued.runAt);
-  ctx.jobIndex.set(requeued.id, {
-    type: 'queue',
-    shardIdx,
-    queueName: requeued.queue,
-  });
+  ctx.jobIndex.set(requeued.id, queueJobLocation(shardIdx, requeued.queue));
   ctx.completedJobs.delete(requeued.id);
   ctx.completedJobsData.delete(requeued.id);
   ctx.jobResults.delete(requeued.id);

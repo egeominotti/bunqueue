@@ -1,5 +1,5 @@
 import { type Job, type JobId, isExpired, isReady } from '../types/job';
-import type { HeapEntry, IndexedJob } from '../types/priorityQueue';
+import { PriorityHeapStorage, type PriorityQueueComparator } from './priorityHeapStorage';
 import {
   PriorityQueueCounters,
   scanQueueStates,
@@ -8,67 +8,81 @@ import {
 import { DueTracker } from './priorityQueueDue';
 import { comparePriorityEntries } from './priorityQueueOrder';
 
+export type { PriorityQueueComparator };
+
 export interface PriorityQueueHooks {
   onInsert(job: Job): boolean;
   onRemove(job: Job): boolean;
 }
 
-export type PriorityQueueComparator = (left: HeapEntry, right: HeapEntry) => number;
 export type PriorityQueueOrder = (job: Job) => bigint | null;
 
-/** Indexed map-backed 4-ary heap with O(log4 n) mutations and O(1) lookup. */
+/** Indexed map-backed 4-ary heap using compact parallel arrays (0 HeapEntry/BigInt allocations). */
 export class IndexedPriorityQueue {
-  private static readonly D = 4;
-  private heap: HeapEntry[] = [];
-  private readonly index: Map<JobId, IndexedJob> = new Map();
+  private readonly heap: PriorityHeapStorage;
+  private readonly jobs: Map<JobId, Job> = new Map();
+  private genOverride: Map<JobId, number> | null = null;
+  private staleCounts: Map<JobId, number> | null = null;
   private counters: PriorityQueueCounters | null = null;
-  /** Built after a pull scan found nothing due, dropped once a scan dequeues again. */
   private due: DueTracker | null = null;
   private idleHint = false;
-  private generation = 0n;
+  private generation = 0;
   private hooksActive = false;
+  private readonly trackAllGenerations: boolean;
 
   constructor(
     private readonly hooks?: PriorityQueueHooks,
-    private readonly compare: PriorityQueueComparator = comparePriorityEntries,
+    compare: PriorityQueueComparator = comparePriorityEntries,
     private readonly order?: PriorityQueueOrder,
     private readonly trackDue = false
-  ) {}
+  ) {
+    const customCompare = compare === comparePriorityEntries ? null : compare;
+    this.trackAllGenerations = customCompare !== null;
+    this.heap = new PriorityHeapStorage(customCompare, Boolean(order));
+  }
 
   get size(): number {
-    return this.index.size;
+    return this.jobs.size;
   }
 
   get isEmpty(): boolean {
-    return this.index.size === 0;
+    return this.jobs.size === 0;
   }
 
   push(job: Job): void {
     this.insert(job);
   }
 
-  /** Index the job under a new generation and add its heap entry. */
   private insert(job: Job): void {
-    const gen = this.generation++;
-    const previous = this.counters ? this.index.get(job.id) : undefined;
-    if (previous) this.counters?.remove(previous);
-    const indexed: IndexedJob = { job, generation: gen };
-    this.index.set(job.id, indexed);
-    this.counters?.add(job.id, indexed);
-    this.due?.add(job, this.index);
-    const entry: HeapEntry = {
-      jobId: job.id,
-      priority: job.priority,
-      runAt: job.runAt,
-      lifo: job.lifo,
-      generation: gen,
-    };
-    if (this.order) {
-      const groupFifoOrder = this.order(job);
-      if (groupFifoOrder !== null) entry.groupFifoOrder = groupFifoOrder;
+    const prev = this.jobs.get(job.id);
+    if (prev) {
+      this.counters?.remove(prev);
+      if (!this.trackAllGenerations) this.incrementStale(job.id);
     }
-    this.heap.push(entry);
-    this.bubbleUp(this.heap.length - 1);
+    let gen = 0;
+    if (
+      this.trackAllGenerations ||
+      prev !== undefined ||
+      this.staleCounts?.has(job.id) ||
+      this.genOverride?.has(job.id)
+    ) {
+      gen = ++this.generation;
+      this.genOverride ??= new Map();
+      this.genOverride.set(job.id, gen);
+    }
+    this.jobs.set(job.id, job);
+    this.counters?.add(job.id, job);
+    this.due?.add(job, this.jobs);
+
+    const ord = this.order ? this.order(job) : null;
+    this.heap.pushEntry(
+      job.id,
+      job.priority,
+      job.runAt,
+      job.lifo,
+      gen,
+      ord === null ? undefined : ord
+    );
     if (this.hooks && (this.hooksActive || job.groupId)) {
       this.hooksActive = this.hooks.onInsert(job);
     }
@@ -76,219 +90,195 @@ export class IndexedPriorityQueue {
 
   pop(): Job | null {
     while (this.heap.length > 0) {
-      const entry = this.heap[0];
-      const indexed = this.index.get(entry.jobId);
-      if (indexed?.generation !== entry.generation) {
-        this.removeTop();
+      const id = this.heap.jobId[0];
+      const gen = this.heap.gen[0];
+      const job = this.jobs.get(id);
+      const expected = this.genOverride ? (this.genOverride.get(id) ?? 0) : 0;
+      this.heap.removeTop();
+      if (!job || gen !== expected) {
+        if (!this.trackAllGenerations) this.decrementStale(id);
         continue;
       }
-      this.removeTop();
-      this.index.delete(entry.jobId);
-      this.counters?.remove(indexed);
+
+      this.jobs.delete(id);
+      if (this.genOverride) {
+        this.genOverride.delete(id);
+        if (this.genOverride.size === 0) this.genOverride = null;
+      }
+      this.counters?.remove(job);
       this.due = null;
       this.idleHint = false;
       if (this.hooks && this.hooksActive) {
-        this.hooksActive = this.hooks.onRemove(indexed.job);
+        this.hooksActive = this.hooks.onRemove(job);
       }
-      return indexed.job;
+      return job;
     }
+    this.genOverride = null;
+    this.staleCounts = null;
     return null;
   }
 
   peek(): Job | null {
     while (this.heap.length > 0) {
-      const entry = this.heap[0];
-      const indexed = this.index.get(entry.jobId);
-      if (indexed?.generation !== entry.generation) {
-        this.removeTop();
+      const id = this.heap.jobId[0];
+      const gen = this.heap.gen[0];
+      const job = this.jobs.get(id);
+      const expected = this.genOverride ? (this.genOverride.get(id) ?? 0) : 0;
+      if (!job || gen !== expected) {
+        this.heap.removeTop();
+        if (!this.trackAllGenerations) this.decrementStale(id);
         continue;
       }
-      return indexed.job;
+      return job;
     }
+    this.genOverride = null;
+    this.staleCounts = null;
     return null;
   }
 
   find(jobId: JobId): Job | null {
-    return this.index.get(jobId)?.job ?? null;
+    return this.jobs.get(jobId) ?? null;
   }
 
   has(jobId: JobId): boolean {
-    return this.index.has(jobId);
+    return this.jobs.has(jobId);
   }
 
   remove(jobId: JobId): Job | null {
-    const indexed = this.index.get(jobId);
-    if (!indexed) return null;
+    const job = this.jobs.get(jobId);
+    if (!job) return null;
 
-    this.index.delete(jobId);
-    this.counters?.remove(indexed);
-    if (this.hooks && this.hooksActive) {
-      this.hooksActive = this.hooks.onRemove(indexed.job);
+    this.jobs.delete(jobId);
+    if (this.genOverride) {
+      this.genOverride.delete(jobId);
+      if (this.genOverride.size === 0) this.genOverride = null;
     }
-    return indexed.job;
+    if (!this.trackAllGenerations) this.incrementStale(jobId);
+    this.counters?.remove(job);
+    if (this.hooks && this.hooksActive) {
+      this.hooksActive = this.hooks.onRemove(job);
+    }
+    return job;
   }
 
-  /** Update job priority - O(log n). Optionally update the LIFO tie-break flag. */
   updatePriority(jobId: JobId, newPriority: number, newLifo?: boolean): boolean {
-    const indexed = this.index.get(jobId);
-    if (!indexed) return false;
-    const lifo = newLifo ?? indexed.job.lifo;
-    return this.reinsert(indexed, (job) => {
-      (job as { priority: number; lifo: boolean }).priority = newPriority;
-      (job as { priority: number; lifo: boolean }).lifo = lifo;
+    const job = this.jobs.get(jobId);
+    if (!job) return false;
+    const lifo = newLifo ?? job.lifo;
+    return this.reinsert(job, (target) => {
+      (target as { priority: number; lifo: boolean }).priority = newPriority;
+      (target as { priority: number; lifo: boolean }).lifo = lifo;
     });
   }
 
-  /** Update job runAt (for delay changes) - O(log n) */
   updateRunAt(jobId: JobId, newRunAt: number): boolean {
-    const indexed = this.index.get(jobId);
-    if (!indexed) return false;
-    return this.reinsert(indexed, (job) => {
-      job.runAt = newRunAt;
+    const job = this.jobs.get(jobId);
+    if (!job) return false;
+    return this.reinsert(job, (target) => {
+      target.runAt = newRunAt;
     });
   }
 
-  /** Live jobs per priority (insertion order of the priorities is not the scan's order). */
   countsPerPriority(): ReadonlyMap<number, number> {
-    this.counters ??= new PriorityQueueCounters(this.index, Date.now());
+    this.counters ??= new PriorityQueueCounters(this.jobs, Date.now());
     return this.counters.byPriority;
   }
 
-  /** Waiting/prioritized/delayed counts at `now`, kept incrementally after the first read. */
   countStatesAt(now: number): QueueStateCounts {
-    this.counters ??= new PriorityQueueCounters(this.index, now);
-    return this.counters.countAt(now, this.index.size) ?? scanQueueStates(this.index.values(), now);
+    this.counters ??= new PriorityQueueCounters(this.jobs, now);
+    return this.counters.countAt(now, this.jobs.size) ?? scanQueueStates(this.jobs.values(), now);
   }
 
-  /**
-   * See `DueTracker.idleRunAt`. `undefined` (scan normally) unless the last pull scan of a
-   * due-tracking queue found nothing due; the tracker is built then and kept up to date.
-   */
   idleRunAt(now: number): number | null | undefined {
     if (!this.due) {
       if (!this.idleHint) return undefined;
       const top = this.peek();
       if (top && (isReady(top, now) || isExpired(top, now))) return undefined;
       this.due = new DueTracker();
-      this.due.rebuild(this.index);
+      this.due.rebuild(this.jobs);
     }
-    return this.due.idleRunAt(now, this.index);
+    return this.due.idleRunAt(now, this.jobs);
   }
 
-  /** A pull scan visited every job and found none due. */
   markExhausted(): void {
     this.idleHint = this.trackDue;
   }
 
   values(): Job[] {
-    return Array.from(this.index.values()).map((v) => v.job);
+    return Array.from(this.jobs.values());
   }
 
-  /** Visit every queued job in `values()` order, without copying them into arrays. */
   forEachJob(visit: (job: Job) => void): void {
-    for (const indexed of this.index.values()) visit(indexed.job);
+    for (const job of this.jobs.values()) visit(job);
   }
 
   clear(): void {
     if (this.hooks) {
-      for (const { job } of this.index.values()) {
+      for (const job of this.jobs.values()) {
         if (!this.hooksActive) break;
         this.hooksActive = this.hooks.onRemove(job);
       }
     }
-    this.heap = [];
-    this.index.clear();
+    this.heap.clear();
+    this.jobs.clear();
+    this.genOverride = null;
+    this.staleCounts = null;
     this.counters = null;
     this.due = null;
     this.idleHint = false;
-    this.generation = 0n;
+    this.generation = 0;
     this.hooksActive = false;
   }
 
-  /** Ratio of stale entries in the heap, used to decide when to compact. */
   getStaleRatio(): number {
     if (this.heap.length === 0) return 0;
-    return 1 - this.index.size / this.heap.length;
+    return 1 - this.jobs.size / this.heap.length;
   }
 
   compact(): void {
     if (this.heap.length === 0) return;
-    const validEntries: HeapEntry[] = [];
-    for (const entry of this.heap) {
-      const indexed = this.index.get(entry.jobId);
-      if (indexed?.generation === entry.generation) validEntries.push(entry);
-    }
-    this.heap = validEntries;
-    this.heapify();
+    const resetGen = !this.trackAllGenerations;
+    this.heap.compactLive((id, gen) => {
+      const expected = this.genOverride ? (this.genOverride.get(id) ?? 0) : 0;
+      return this.jobs.has(id) && gen === expected;
+    }, resetGen);
+    if (resetGen) this.genOverride = null;
+    this.staleCounts = null;
     this.counters?.compact();
-    this.due?.rebuild(this.index);
-  }
-
-  private reinsert(indexed: IndexedJob, mutate: (job: Job) => void): boolean {
-    const job = indexed.job;
-    this.index.delete(job.id);
-    this.counters?.remove(indexed);
-    mutate(job);
-    this.insert(job);
-    return true;
-  }
-
-  private heapify(): void {
-    const D = IndexedPriorityQueue.D;
-    for (let i = Math.floor((this.heap.length - 2) / D); i >= 0; i--) this.bubbleDown(i);
+    this.due?.rebuild(this.jobs);
   }
 
   needsCompaction(threshold: number = 0.2): boolean {
     return this.getStaleRatio() > threshold;
   }
 
-  private removeTop(): void {
-    if (this.heap.length <= 1) {
-      this.heap.pop();
-      return;
-    }
-    this.heap[0] = this.heap.pop()!;
-    this.bubbleDown(0);
+  private incrementStale(id: JobId): void {
+    this.staleCounts ??= new Map();
+    this.staleCounts.set(id, (this.staleCounts.get(id) ?? 0) + 1);
   }
 
-  private bubbleUp(idx: number): void {
-    const D = IndexedPriorityQueue.D;
-    while (idx > 0) {
-      const parentIdx = Math.floor((idx - 1) / D);
-      if (this.compare(this.heap[idx], this.heap[parentIdx]) >= 0) break;
-      this.swap(idx, parentIdx);
-      idx = parentIdx;
+  private decrementStale(id: JobId): void {
+    if (!this.staleCounts) return;
+    const count = this.staleCounts.get(id);
+    if (count === undefined) return;
+    if (count <= 1) {
+      this.staleCounts.delete(id);
+      if (this.staleCounts.size === 0) this.staleCounts = null;
+    } else {
+      this.staleCounts.set(id, count - 1);
     }
   }
 
-  /** 4-ary bubbleDown: children at D*idx+1 through D*idx+D */
-  private bubbleDown(idx: number): void {
-    const D = IndexedPriorityQueue.D;
-    const length = this.heap.length;
-    const heap = this.heap;
-
-    while (true) {
-      const firstChild = D * idx + 1;
-      if (firstChild >= length) break;
-
-      let smallest = idx;
-      const lastChild = Math.min(firstChild + D, length);
-
-      for (let c = firstChild; c < lastChild; c++) {
-        if (this.compare(heap[c], heap[smallest]) < 0) {
-          smallest = c;
-        }
-      }
-
-      if (smallest === idx) break;
-      this.swap(idx, smallest);
-      idx = smallest;
+  private reinsert(job: Job, mutate: (job: Job) => void): boolean {
+    this.jobs.delete(job.id);
+    this.counters?.remove(job);
+    if (this.genOverride) {
+      this.genOverride.delete(job.id);
+      if (this.genOverride.size === 0) this.genOverride = null;
     }
-  }
-
-  private swap(i: number, j: number): void {
-    const temp = this.heap[i];
-    this.heap[i] = this.heap[j];
-    this.heap[j] = temp;
+    if (!this.trackAllGenerations) this.incrementStale(job.id);
+    mutate(job);
+    this.insert(job);
+    return true;
   }
 }

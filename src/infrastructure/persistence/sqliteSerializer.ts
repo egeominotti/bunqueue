@@ -4,7 +4,13 @@
  * Uses msgpackr for 2-3x faster serialization
  */
 
-import { type Job, type JobId, type JobTimelineEntry, jobId } from '../../domain/types/job';
+import {
+  type Job,
+  type JobId,
+  type JobTimelineEntry,
+  jobId,
+  latestTimelineState,
+} from '../../domain/types/job';
 import { type DlqEntry, type DlqRetryState, setDlqRetryState } from '../../domain/types/dlq';
 import { normalizeLegacyJobPayload } from '../../domain/job/payload';
 import { restoreGroupFifoOrder } from '../../domain/job/groupFifoOrder';
@@ -83,7 +89,7 @@ export function persistedJobStateForWrite(job: Job, now: number = Date.now()): P
   if (bufferedState) return bufferedState;
   if (job.completedAt !== null) return 'completed';
   if (job.startedAt !== null) return 'active';
-  const latest = job.timeline[job.timeline.length - 1]?.state;
+  const latest = latestTimelineState(job);
   if (
     latest === 'waiting-children' ||
     latest === 'waiting' ||
@@ -171,11 +177,8 @@ function unpackNullableArray<T>(buffer: Uint8Array | null, context: string): T[]
 export function rowToJob(row: DbJob): Job {
   const jobContext = `rowToJob:${row.id}`;
   const payload = decodeStoredNamedPayload(row.name, row.data, `${jobContext}:data`);
-  // A corrupt depends_on blob must NOT be silently swallowed into [] (which the
-  // recovery path treats as "ready, no deps" -> out-of-order execution).
-  // decodeDependsOn() surfaces the corruption via a `corrupt` flag; we then
-  // stamp the returned Job with the CORRUPT_DEPENDS_ON symbol so the recovery
-  // path can route it to the DLQ instead of enqueuing it as ready.
+  // Keep corrupt depends_on distinct from []: decodeDependsOn sets `corrupt` and we
+  // stamp CORRUPT_DEPENDS_ON below so recovery routes to DLQ instead of ready queue.
   const decoded = decodeDependsOn(row.depends_on, `${jobContext}:dependsOn`);
   const dependsOn: string[] = decoded.ids;
   const childrenIds = unpackArray<string>(row.children_ids, `${jobContext}:childrenIds`);
@@ -245,10 +248,7 @@ export function rowToJob(row: DbJob): Job {
     configurable: false,
   });
 
-  // Stamp a collision-proof corruption marker (non-enumerable Symbol, never
-  // persisted) so the recovery path routes this job to the DLQ rather than
-  // enqueuing it as ready. We keep dependsOn: [] here — the real deps are
-  // unrecoverable — but the marker prevents out-of-order execution.
+  // Non-enumerable corruption marker so recovery routes to DLQ instead of ready queue.
   if (decoded.corrupt) {
     Object.defineProperty(job, CORRUPT_DEPENDS_ON, {
       value: true,
@@ -261,13 +261,8 @@ export function rowToJob(row: DbJob): Job {
 }
 
 /**
- * Brand a decoded id as a JobId, preserving its runtime type.
- *
- * Production ids are UUIDv7 strings (identity). msgpackr faithfully round-trips
- * the original runtime type (including bigint), so we only stringify when the
- * decoded value is genuinely non-string rather than unconditionally coercing —
- * which would otherwise rewrite a recovered job's id and break id equality on
- * the critical-loss -> DLQ -> restart recovery path.
+ * Brand a decoded id as JobId, preserving runtime type (strings stay strings;
+ * msgpackr bigint ids are preserved without coercion).
  */
 function brandId(id: unknown): JobId {
   return typeof id === 'string' ? jobId(id) : (id as JobId);

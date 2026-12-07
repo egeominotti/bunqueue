@@ -1,4 +1,5 @@
-import type { Job, JobId } from '../../domain/types/job';
+import { queueJobLocation } from '../../domain/queue/jobLocation';
+import { cloneJob, type Job, type JobId } from '../../domain/types/job';
 import { EventType } from '../../domain/types/queue';
 import { shardIndex } from '../../shared/hash';
 import { withWriteLock } from '../../shared/lock';
@@ -92,7 +93,7 @@ export class QueueManagerFlowOptions extends QueueManagerFlowFailures {
       if (!parentJob.dependsOn.every((id) => isDependencyComplete(id, ctx, stored))) return;
       const now = Date.now();
       const state = parentJob.priority > 0 ? 'prioritized' : 'waiting';
-      this.storage?.updateFlowParentResolution({ ...parentJob, runAt: now }, state);
+      this.storage?.updateFlowParentResolution(cloneJob(parentJob, { runAt: now }), state);
       releasedDependencies = [...parentJob.dependsOn];
       shard.waitingDeps.delete(parentId);
       shard.unregisterDependencies(parentId, releasedDependencies);
@@ -101,11 +102,7 @@ export class QueueManagerFlowOptions extends QueueManagerFlowFailures {
       parentJob.runAt = now;
       queue.push(parentJob);
       shard.incrementQueued(parentId, false, parentJob.createdAt, parentJob.queue, now);
-      this.jobIndex.set(parentId, {
-        type: 'queue',
-        shardIdx: index,
-        queueName: parentJob.queue,
-      });
+      this.jobIndex.set(parentId, queueJobLocation(index, parentJob.queue));
       shard.notify(parentJob.queue);
       promoted = true;
     });

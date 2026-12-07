@@ -1,3 +1,4 @@
+import { dlqJobLocation } from '../../domain/queue/jobLocation';
 import type { Shard } from '../../domain/queue/shard';
 import type { DlqEntry } from '../../domain/types/dlq';
 import { FailureReason } from '../../domain/types/dlq';
@@ -182,7 +183,7 @@ export class QueueManagerFlowFailures extends QueueManagerDependencyRuntime {
         shard.removeFromTemporalIndex(parentId);
       }
       const entry = shard.addToDlq(parentJob, FailureReason.Unknown, failError);
-      this.jobIndex.set(parentId, { type: 'dlq', queueName: parentJob.queue });
+      this.jobIndex.set(parentId, dlqJobLocation(parentJob.queue));
       // A parent with its own policy commits that outbox record with its DLQ move.
       const flowFailure = flowFailureRecord(parentJob, failError);
       persistRecoveryDlqMove(this.storage, parentId, entry, flowFailure);

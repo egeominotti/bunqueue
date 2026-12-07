@@ -1,4 +1,10 @@
-import { MAX_TIMELINE_ENTRIES, type Job, type JobId, type JobInput } from '../../domain/types/job';
+import {
+  MAX_TIMELINE_ENTRIES,
+  cloneJob,
+  type Job,
+  type JobId,
+  type JobInput,
+} from '../../domain/types/job';
 import type { Shard } from '../../domain/queue/shard';
 import type { FlowLinkWriteMode } from '../../infrastructure/persistence/sqlite/flows';
 import type { DurableAdmissionMetadata } from '../../infrastructure/persistence/sqlite';
@@ -108,9 +114,8 @@ export function prepareParentLink(
   return {
     child,
     parent,
-    linkedChild: { ...child, parentId: parent.id, data: childData },
-    linkedParent: {
-      ...parent,
+    linkedChild: cloneJob(child, { parentId: parent.id, data: childData }),
+    linkedParent: cloneJob(parent, {
       childrenIds,
       dependsOn,
       data: parentData,
@@ -118,7 +123,7 @@ export function prepareParentLink(
       ...((membership === 'waiting-children' || parent.manuallyParked) && {
         manuallyParked: membership === 'waiting-children' && childFinished,
       }),
-    },
+    }),
     parentMembership: membership,
     childFinished,
     completionPins,
