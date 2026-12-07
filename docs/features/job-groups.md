@@ -1,6 +1,7 @@
 # Job Groups
 
 > **Category:** Scheduling · **Source:** `src/domain/queue/groupScheduler.ts`,
+> `src/domain/queue/groupSchedulerOrder.ts`,
 > `src/domain/queue/groupLimiterManager.ts`,
 > `src/domain/job/groupFifoOrder.ts`,
 > `src/infrastructure/persistence/postgres/groupClaims.ts`,
@@ -106,7 +107,12 @@ The first grouped insertion builds the secondary view from current primary
 membership in O(n). Subsequent heap/lane insertions and removals are O(log n),
 rotation is O(1), and mirrored group-depth reads are O(1). Pull no longer scans
 and temporarily reinserts an ineligible global-heap prefix. After a grouped
-claim succeeds, `advance()` moves the cursor to the next group. All primary and
+claim succeeds, `advance()` moves the cursor to the next group. Periodic cleanup
+(`src/application/cleanupTasks.ts:47`) invokes `Shard.compactSecondaryQueues(0.2)`
+→ `GroupScheduler.compact(0.2)` (`groupScheduler.ts:161-169`) to compact the
+`plain`, `delayed`, and per-group `lanes` heaps whenever their stale ratio
+exceeds 20%; `GroupScheduler.clear()` (`groupScheduler.ts:171-173`) releases all
+secondary queue state on shard shutdown. All primary and
 secondary transitions happen synchronously while the shard lock is held.
 
 Every grouped admission receives a hidden monotonic `bigint` FIFO ordinal. Lane

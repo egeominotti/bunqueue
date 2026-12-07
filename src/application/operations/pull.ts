@@ -72,11 +72,12 @@ export async function pullJob(
   const idx = shardIndex(queue);
 
   while (true) {
-    if (signal?.aborted) return null;
+    if (signal?.aborted || ctx.isShutdown?.()) return null;
     const attempt = await tryPullFromShard(queue, idx, ctx, signal, groupOptions);
     const job = attempt.job;
 
     if (job) {
+      if (ctx.isShutdown?.()) return null;
       if (signal?.aborted) {
         await requeueJob(job, queue, idx, ctx);
         return null;
@@ -98,7 +99,7 @@ export async function pullJob(
     // No job available, check timeout
     // Cache Date.now() to avoid multiple syscalls per iteration
     const now = Date.now();
-    if (deadline === 0 || now >= deadline) {
+    if (deadline === 0 || now >= deadline || ctx.isShutdown?.()) {
       return null;
     }
 
@@ -124,11 +125,10 @@ async function tryPullFromShard(
   groupOptions?: GroupPullOptions
 ): Promise<PullAttempt> {
   return await withWriteLock(ctx.shardLocks[idx], () => {
-    if (signal?.aborted) return { job: null, nextRunAt: null };
+    if (signal?.aborted || ctx.isShutdown?.()) return { job: null, nextRunAt: null };
     const shard = ctx.shards[idx];
-    const state = shard.getState(queue);
 
-    if (state.paused) {
+    if (shard.isPaused(queue)) {
       return { job: null, nextRunAt: null };
     }
 
@@ -162,11 +162,12 @@ export async function pullJobBatch(
   const idx = shardIndex(queue);
 
   while (true) {
-    if (signal?.aborted) return [];
+    if (signal?.aborted || ctx.isShutdown?.()) return [];
     const attempt = await tryPullBatchFromShard(queue, idx, count, ctx, options);
     const jobs = attempt.jobs;
 
     if (jobs.length > 0) {
+      if (ctx.isShutdown?.()) return [];
       if (signal?.aborted) {
         for (const job of jobs) {
           await requeueJob(job, queue, idx, ctx);
@@ -198,7 +199,7 @@ export async function pullJobBatch(
     // No jobs available, check timeout
     // Cache Date.now() to avoid multiple syscalls per iteration
     const now = Date.now();
-    if (deadline === 0 || now >= deadline) {
+    if (deadline === 0 || now >= deadline || ctx.isShutdown?.()) {
       return [];
     }
 
@@ -225,12 +226,11 @@ async function tryPullBatchFromShard(
 ): Promise<BatchPullAttempt> {
   const { signal, group: groupOptions } = options;
   return await withWriteLock(ctx.shardLocks[idx], () => {
-    if (signal?.aborted) return { jobs: [], nextRunAt: null };
+    if (signal?.aborted || ctx.isShutdown?.()) return { jobs: [], nextRunAt: null };
     const shard = ctx.shards[idx];
-    const state = shard.getState(queue);
     const jobs: Job[] = [];
 
-    if (state.paused) return { jobs, nextRunAt: null };
+    if (shard.isPaused(queue)) return { jobs, nextRunAt: null };
 
     const now = Date.now();
     const scan = createDequeueScan(groupOptions);

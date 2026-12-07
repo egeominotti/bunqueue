@@ -103,6 +103,10 @@ export class ShardState {
     this.queues.get(name)?.markExhausted();
   }
 
+  peekState(name: string): QueueState | undefined {
+    return this.limiterManager.peekState(name);
+  }
+
   getState(name: string): QueueState {
     return this.limiterManager.getState(name);
   }
@@ -117,7 +121,9 @@ export class ShardState {
 
   resume(name: string): void {
     this.limiterManager.resume(name);
-    this.waiterManager.notify(name);
+    if ((this.queues.get(name)?.size ?? 0) > 0 || this.waiterManager.hasWaiters(name)) {
+      this.waiterManager.notify(name);
+    }
   }
 
   getQueueNames(): string[] {

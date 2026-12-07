@@ -68,5 +68,6 @@ export function createContextCallbacks(runtime: QueueManagerRuntime): ContextCal
     emitDashboardEvent: (event, data) => runtime.emitDashboardEvent(event, data),
     onChildTerminalFailure: (job, error) => runtime.failParentOnChildFailure(job, error),
     onChildDependencyOption: (job, error) => runtime.onChildDependencyOption(job, error),
+    isShutdown: () => runtime.isShutdown(),
   };
 }

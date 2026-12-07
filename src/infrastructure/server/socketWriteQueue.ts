@@ -13,6 +13,18 @@
  * the `drain` handler.
  */
 
+const EMPTY_BYTES = new Uint8Array(0);
+
+function detachIfOversized(chunk: Uint8Array): Uint8Array {
+  if (chunk.buffer.byteLength > 65_536 && chunk.buffer.byteLength > chunk.byteLength * 2) {
+    // Buffer.prototype.slice() returns a zero-copy view over the same slab; copy into a fresh Uint8Array.
+    const copy = new Uint8Array(chunk.byteLength);
+    copy.set(chunk);
+    return copy;
+  }
+  return chunk;
+}
+
 /** Minimal write surface a socket must expose for the queue. */
 interface WritableSocket {
   write(data: Uint8Array): number;
@@ -58,8 +70,9 @@ export class SocketWriteQueue {
     // If a tail is already pending, do NOT write ahead of it — append and wait
     // for drain to flush in order.
     if (this.head < this.pending.length) {
-      this.pending.push(data);
-      this.queuedBytes += data.length;
+      const queued = detachIfOversized(data);
+      this.pending.push(queued);
+      this.queuedBytes += queued.length;
       return true;
     }
 
@@ -77,7 +90,7 @@ export class SocketWriteQueue {
 
     if (written < data.length) {
       // Short write: buffer the unwritten tail; flush on drain.
-      const tail = data.subarray(written);
+      const tail = detachIfOversized(data.subarray(written));
       this.pending.push(tail);
       this.queuedBytes += tail.length;
     }
@@ -116,6 +129,7 @@ export class SocketWriteQueue {
 
       // Whole chunk flushed.
       this.queuedBytes -= view.length;
+      this.pending[this.head] = EMPTY_BYTES;
       this.head++;
       this.offset = 0;
       if (this.head >= this.pending.length) {

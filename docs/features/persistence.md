@@ -409,14 +409,18 @@ Lifecycle telemetry batching is separate from job-state durability. Batch
 operations build an ordered `JobEvent` array and `EventsManager.broadcastBatch`
 routes the manager-owned telemetry subscriber through
 `QueueTelemetryJournal.recordBatch`; ordinary subscribers, completion waiters,
-and webhooks still receive every event in order. `telemetryStore.ts` owns the
-prepared statements and reusable write/clear transactions for the storage
-lifetime; `telemetryWrites.ts` packs payloads before entering that transaction
-and groups terminal work by `(queue, completed|failed)`. Exact per-queue event
-counts avoid issuing a retention delete before the configured cap is crossed;
-at overflow, one oldest-first limited delete removes precisely the excess.
-Counts change only after commit and are refreshed or invalidated by explicit
-trim, clear, and queue destruction. Zero event retention skips journal inserts
+and webhooks still receive every event in order. `telemetryStore.ts` owns the prepared statements, reusable write/clear
+transactions, and a bounded `eventCounts` `LRUMap` (`DEFAULT_MAX_TRACKED_QUEUES
+= 50_000`, `maxTrackedQueues = 0` disables caching) without preloading every
+historical queue via an upfront `GROUP BY` scan; `telemetryWrites.ts` packs
+payloads before entering that transaction, groups terminal work by
+`(queue, completed|failed)`, and falls back to prepared SQLite `countEvents`
+(`SELECT COUNT(*) FROM queue_events WHERE queue = ?`) on an `eventCounts` cache
+miss so exact per-queue retention trimming is preserved even after LRU eviction
+or restart. Exact per-queue event counts avoid issuing a retention delete before
+the configured cap is crossed; at overflow, one oldest-first limited delete
+removes precisely the excess. Counts change only after commit and are refreshed
+or invalidated by explicit trim, clear, and queue destruction. Zero event retention skips journal inserts
 while terminal metrics remain active. The in-memory bucket simulation applies
 events in their original per-group order before emitting aggregate increments
 and one retention trim, so out-of-order timestamps, a zero metric window,

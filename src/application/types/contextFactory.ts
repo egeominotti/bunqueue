@@ -79,4 +79,5 @@ export interface ContextCallbacks {
   emitDashboardEvent?: (event: string, data: Record<string, unknown>) => void;
   onChildTerminalFailure?: (childJob: Job, error: string | undefined) => Promise<void>;
   onChildDependencyOption?: (childJob: Job, error: string | undefined) => Promise<void>;
+  isShutdown?: () => boolean;
 }

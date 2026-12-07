@@ -178,6 +178,14 @@ export class GroupLimiterManager {
     }
   }
 
+  clear(): void {
+    this.rateOverrides.clear();
+    this.concurrencyOverrides.clear();
+    this.windows.clear();
+    this.manualRateLimits.clear();
+    this.paused.clear();
+  }
+
   pruneExpiredWindows(now = Date.now()): void {
     for (const [groupKey, window] of this.windows) {
       if (now >= window.startedAt + window.duration) this.windows.delete(groupKey);

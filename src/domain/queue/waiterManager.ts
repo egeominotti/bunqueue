@@ -11,10 +11,12 @@ import { safeTimeout, type SafeTimer } from '../../shared/timers';
 
 const DEFAULT_QUEUE = '';
 const COMPACT_MIN_HEAD = 1024;
+const COMPACT_MIN_DEAD = 32;
+const NOOP = () => {};
 
 interface Waiter {
   resolve: () => void;
-  timer: SafeTimer;
+  timer: SafeTimer | undefined;
   cancelled: boolean;
   signal?: AbortSignal;
   onAbort?: () => void;
@@ -76,22 +78,19 @@ export class WaiterManager {
 
     return new Promise<void>((resolve) => {
       const queueState = state ?? this.createQueue(queue);
-      const waiter = {
+      const waiter: Waiter = {
         resolve,
         cancelled: false,
-        timer: undefined as unknown as SafeTimer,
+        timer: undefined,
         signal,
-        onAbort: undefined as (() => void) | undefined,
+        onAbort: undefined,
       };
       const settle = () => {
         if (waiter.cancelled) return;
-        waiter.cancelled = true;
-        waiter.timer.clear();
-        if (waiter.signal && waiter.onAbort) {
-          waiter.signal.removeEventListener('abort', waiter.onAbort);
-        }
+        this.releaseWaiter(waiter);
         queueState.active--;
         this.activeWaiters--;
+        this.advanceHead(queueState);
         resolve();
         this.compact(queue, queueState);
       };
@@ -116,20 +115,18 @@ export class WaiterManager {
     while (remaining > 0 && state.active > 0) {
       const waiter = state.entries[state.head++];
       if (!waiter || waiter.cancelled) continue;
-      waiter.cancelled = true;
-      waiter.timer.clear();
-      if (waiter.signal && waiter.onAbort) {
-        waiter.signal.removeEventListener('abort', waiter.onAbort);
-      }
+      const resolve = waiter.resolve;
+      this.releaseWaiter(waiter);
       state.active--;
       this.activeWaiters--;
       remaining--;
-      waiter.resolve();
+      resolve();
     }
 
     // Availability is edge-triggered: surplus notifications coalesce into one
     // retry hint instead of accumulating an unbounded notification debt.
     if (remaining > 0) state.pending = true;
+    this.advanceHead(state);
     this.compact(queue, state);
   }
 
@@ -150,31 +147,70 @@ export class WaiterManager {
       state.entries = state.entries.slice(state.head);
       state.head = 0;
     }
+    if (state.entries.length - state.head > Math.max(COMPACT_MIN_DEAD, state.active * 2)) {
+      const live: Waiter[] = [];
+      for (let i = state.head; i < state.entries.length; i++) {
+        const entry = state.entries[i];
+        if (entry && !entry.cancelled) live.push(entry);
+      }
+      state.entries = live;
+      state.head = 0;
+    }
+  }
+
+  private advanceHead(state: QueueWaiters): void {
+    while (state.head < state.entries.length && state.entries[state.head]?.cancelled) {
+      state.head++;
+    }
+  }
+
+  private releaseWaiter(waiter: Waiter): void {
+    waiter.cancelled = true;
+    waiter.timer?.clear();
+    waiter.timer = undefined;
+    if (waiter.signal && waiter.onAbort) {
+      waiter.signal.removeEventListener('abort', waiter.onAbort);
+    }
+    waiter.signal = undefined;
+    waiter.onAbort = undefined;
+    waiter.resolve = NOOP;
+  }
+
+  private drainQueueState(state: QueueWaiters): void {
+    state.pending = false;
+    for (let i = state.head; i < state.entries.length; i++) {
+      const waiter = state.entries[i];
+      if (!waiter || waiter.cancelled) continue;
+      const resolve = waiter.resolve;
+      this.releaseWaiter(waiter);
+      state.active--;
+      this.activeWaiters--;
+      resolve();
+    }
+    state.entries = [];
+    state.head = 0;
   }
 
   private deleteIdleQueue(queue: string, state: QueueWaiters): void {
     if (state.active === 0 && !state.pending) this.queues.delete(queue);
   }
 
+  hasWaiters(queue: string): boolean {
+    return (this.queues.get(queue)?.active ?? 0) > 0;
+  }
+
   clearQueue(queue: string): void {
     const state = this.queues.get(queue);
     if (!state) return;
     this.queues.delete(queue);
-    state.pending = false;
-    for (let i = state.head; i < state.entries.length; i++) {
-      const waiter = state.entries[i];
-      if (!waiter || waiter.cancelled) continue;
-      waiter.cancelled = true;
-      waiter.timer.clear();
-      if (waiter.signal && waiter.onAbort) {
-        waiter.signal.removeEventListener('abort', waiter.onAbort);
-      }
-      state.active--;
-      this.activeWaiters--;
-      waiter.resolve();
-    }
-    state.entries = [];
-    state.head = 0;
+    this.drainQueueState(state);
+  }
+
+  clear(): void {
+    const states = Array.from(this.queues.values());
+    this.queues.clear();
+    for (const state of states) this.drainQueueState(state);
+    this.activeWaiters = 0;
   }
 
   get length(): number {

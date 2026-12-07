@@ -13,7 +13,7 @@ Owns:
 - Periodic snapshot collection from `QueueManager` and pushing it to the dashboard's `POST /api/v1/ingest` endpoint (`httpSender.ts:26`).
 - An outbound WebSocket to `/api/v1/commands` used **only** for remote commands and keepalive; no bulk telemetry flows over WS (`wsSender.ts:41`, header comment `cloudAgent.ts:7`).
 - Buffering snapshots when the dashboard is unreachable, and a circuit breaker to stop hammering a dead endpoint (`buffer.ts`, `circuitBreaker.ts`).
-- Redacting configured job-data fields and optionally omitting job data entirely before it leaves the process (`redact.ts`, `cloudAgent.ts:240`).
+- Redacting configured job-data fields and optionally omitting job data entirely before it leaves the process (`redact.ts`, `cloudAgent.ts:242`).
 - Dispatching whitelisted remote commands through the selected `CloudQueueAdapter`
   Strategy and returning camelCased results over WS (`commandHandler.ts`,
   `queueAdapter/registry.ts`, `commands.ts`).
@@ -81,7 +81,7 @@ WS control messages handled: incoming `ping` → reply `pong`; incoming `pong` i
 
 The wire payload is `CloudSnapshot` (`types/snapshot.ts:41-88`), a large flat object. Key groups:
 
-- Identity / lifecycle: `instanceId`, `instanceName`, `version`, `hostname`, `pid`, `startedAt`, `timestamp`, `sequenceId`, optional `shutdown` (set `true` only on the final flush, `cloudAgent.ts:155`).
+- Identity / lifecycle: `instanceId`, `instanceName`, `version`, `hostname`, `pid`, `startedAt`, `timestamp`, `sequenceId`, optional `shutdown` (set `true` only on the final flush, `cloudAgent.ts:156`).
 - Aggregates: `stats` (counts + `totalPushed/Pulled/Completed/Failed` serialized as **strings** to avoid 53-bit overflow), `throughput`, `latency` (averages + p50/p95/p99), `memory`, `collections` (internal map/heap sizes), `workers`, `storage`, `taskErrors`.
 - Per-queue arrays/maps: `queues`, `queueConfigs`, `queueThroughput`, `queueWaitTime`, `queueRetryRate`, `queueBacklogVelocity`, `queuePriorityDistribution`, `queueExtended` (dedup/groups/deps).
 - Detail lists: `recentJobs` (all queues, all states, capped at 1000 jobs per queue per state via half-open `start: 0, end: 1000`, `queueAdapter/local.ts:170-178` and `snapshot/jobs.ts:183`), `dlqEntries` (with `attemptHistory`, uncapped), `workerDetails`, `webhooks`, `topErrors`, `stallDetails`, `activeLocks`, `crons`, `jobResults`, `jobLogEntries`.
@@ -96,10 +96,10 @@ The wire payload is `CloudSnapshot` (`types/snapshot.ts:41-88`), a large flat ob
 ### Startup (`cloudAgent.ts:73`)
 
 1. The first `start()` marks the agent running, logs the connection and, if `useHttp`, fires one `sendSnapshot()` then `scheduleNext()`. The factories already call it; repeated calls are no-ops, including an explicit call on a factory-created agent.
-2. If `useWebSocket`, a `WsSender` is constructed. When `remoteCommands` is on, a command handler is registered that calls `handleCommand(...)` and pushes the result back via `wsSender.sendRaw` (`cloudAgent.ts:93-119`). Then `wsSender.connect()` opens the socket.
-3. `subscribeToEvents()` registers a `QueueManager.subscribe` callback (`cloudAgent.ts:221`).
+2. If `useWebSocket`, a `WsSender` is constructed. When `remoteCommands` is on, a command handler is registered that calls `handleCommand(...)` and pushes the result back via `wsSender.sendRaw` (`cloudAgent.ts:94-118`). Then `wsSender.connect()` opens the socket.
+3. `subscribeToEvents()` registers a `QueueManager.subscribe` callback (`cloudAgent.ts:223`).
 
-### Snapshot push (`cloudAgent.ts:195-218` → `snapshotCollector.ts:46-187`)
+### Snapshot push (`cloudAgent.ts:197-220` → `snapshotCollector.ts:46-187`)
 
 1. `collectSnapshot` first asks the selected adapter for one
    `CloudSnapshotSource`, then maps that immutable source into the wire payload.
@@ -120,8 +120,8 @@ The wire payload is `CloudSnapshot` (`types/snapshot.ts:41-88`), a large flat ob
    retained completion/result configuration caps. The pure snapshot mapper
    applies redaction after the durable transaction has closed.
 3. `enrichFailedJobDurations` back-fills `duration`/`completedAt`/`totalDuration` for failed jobs using the last DLQ attempt-history entry (`snapshot/collector.ts:45-68`).
-4. Throughput/backlog analytics are **delta-based**: module-level `previousQueueTotals` / `previousQueueWaiting` maps hold the previous snapshot's totals; rates require >0.5s (throughput) / >0.1min (backlog) elapsed to emit (`snapshot/analytics.ts:6-10`, `snapshot/analytics.ts:12-41`, `snapshot/analytics.ts:131-153`).
-5. Buffered events are spliced into `snapshot.events` (`cloudAgent.ts:210-214`), then `httpSender.send(snapshot)`.
+4. Throughput/backlog analytics are **delta-based**: module-level `previousQueueTotals` / `previousQueueWaiting` maps hold the previous snapshot's totals; rates require >0.5s (throughput) / >0.1min (backlog) elapsed to emit (`snapshot/analytics.ts:6-15`, `snapshot/analytics.ts:17-51`, `snapshot/analytics.ts:141-168`). Each pass prunes queues absent from the current snapshot so ephemeral/obliterated queues cannot accumulate in either map, and `resetCloudAnalyticsState()` clears both maps when `CloudAgent.stop()` runs.
+5. Buffered events are spliced into `snapshot.events` (`cloudAgent.ts:212-214`), then `httpSender.send(snapshot)`.
 
 ### HTTP send (`httpSender.ts:30`)
 
@@ -130,7 +130,7 @@ The wire payload is `CloudSnapshot` (`types/snapshot.ts:41-88`), a large flat ob
 3. `post()` packs to MessagePack, zstd-compresses at level 6, records `lastCompressedKB`, sets auth + timestamp headers, optionally adds `X-Signature` = hex HMAC-SHA256 of the compressed bytes, `fetch`es with a 10s `AbortSignal.timeout`, and cancels `res.body` on 2xx responses (`httpSender.ts:77-133`).
 4. On success → `circuitBreaker.onSuccess()`; on throw → `onFailure()` + buffer the snapshot. `401`/`403` are logged at error level (visible auth/plan failures) before re-throwing (`httpSender.ts:118-131`).
 
-### Adaptive interval (`cloudAgent.ts:171-192`)
+### Adaptive interval (`cloudAgent.ts:173-194`)
 
 `computeInterval()` chooses the next delay purely from `lastCompressedKB`: `<50KB → 5s`, `<200KB → 10s`, `<500KB → 20s`, else `30s`. `scheduleNext()` re-arms one identity-checked `setTimeout` after each push. A cleared or superseded callback is a no-op and cannot detach the active handle. The configured `intervalMs` (`BUNQUEUE_CLOUD_INTERVAL_MS`) is validated but **not** used for scheduling; the startup log reports `cadence: 'adaptive 5-30s'`.
 
@@ -175,14 +175,16 @@ a rejected backup therefore returns an explicit `command_result` with
 `success:false`; it cannot report a false successful no-op. Resolving the handle
 at command time is required because `start()` precedes `setServerHandles()`.
 
-### Shutdown (`cloudAgent.ts:127-166`)
+### Shutdown (`cloudAgent.ts:128-167`)
 
 Effect-idempotent through the `stopped` flag. It clears timers, unsubscribes
 events, and when `config.useHttp` is enabled collects one shutdown snapshot with
 `shutdown=true` and races `httpSender.send` against a 2s `Bun.sleep`
 (best-effort), then stops the WS sender (`WsSender.cleanup()` clears `onopen`,
 `onclose`, `onerror`, and `onmessage`, and socket callbacks ignore stale or
-stopped sockets). Shutdown is terminal, matching `WsSender`: a later `start()`
+stopped sockets) and calls `resetCloudAnalyticsState()` (`cloudAgent.ts:165`) to
+clear module-level `previousQueueTotals` and `previousQueueWaiting` analytics
+maps. Shutdown is terminal, matching `WsSender`: a later `start()`
 is a no-op and cannot recreate a snapshot timer, WebSocket, or event subscription.
 Concurrent `stop()` callers do not share a completion promise, and a regular
 snapshot already in flight is not cancelled or awaited; the shutdown marker is
@@ -208,7 +210,7 @@ Coordination in the agent itself is single-threaded JS event-loop based:
 - **Disabled by default / hard requirements:** missing `BUNQUEUE_CLOUD_URL` or `BUNQUEUE_CLOUD_API_KEY` → `null` (silent, no overhead). Missing `BUNQUEUE_CLOUD_INSTANCE_ID` → `console.error` + `null`, so a misconfigured instance silently never connects (`src/config/cloud.ts:85,87-90`).
 - **Offline buffering:** failed sends are pushed into `SnapshotBuffer` (default cap 720); when full the **oldest** snapshot is dropped (`buffer.ts:15`). On reconnect the buffer is flushed FIFO before the new snapshot, so the dashboard backfills historical gaps. Buffer drain stops on the first re-failure to preserve order.
 - **Circuit breaker:** after `threshold` (default 5) consecutive failures it OPENs; while open, `canExecute()` returns `false` and snapshots are buffered without a network call. After `resetMs` (default 60s) it transitions HALF_OPEN and allows one probe; a single failure in HALF_OPEN re-opens immediately (`circuitBreaker.ts:44`).
-- **Event ring buffer:** `eventBuffer` is capped at `EVENT_BUFFER_MAX = 1000`; oldest events are dropped when full (`cloudAgent.ts:23,247-250`). Events filtered by `eventFilter` are discarded before buffering. Buffered events are only delivered embedded in the next HTTP snapshot, so with `useHttp:false` events are collected but never sent.
+- **Event ring buffer:** `eventBuffer` is capped at `EVENT_BUFFER_MAX = 1000`; oldest events are dropped when full (`cloudAgent.ts:24,249-252`). Events filtered by `eventFilter` are discarded before buffering. Buffered events are only delivered embedded in the next HTTP snapshot, so with `useHttp:false` events are collected but never sent.
 - **Redaction is shallow:** `redactData` replaces only **top-level** keys named in `redactFields` with `'[REDACTED]'`; nested fields are not traversed (`redact.ts:11`). With `includeJobData:false`, job data is omitted entirely from `recentJobs`/`dlqEntries`/events.
 - **Read failure semantics:** the local Strategy preserves defensive per-queue
   collection. A PostgreSQL durable read-model failure rejects the complete
@@ -233,10 +235,10 @@ Coordination in the agent itself is single-threaded JS event-loop based:
 
 ### Known stale / unwired code (verify before relying on)
 
-- `CollectSnapshotParams.includeHeavy` is declared and always passed `true`, but `collectSnapshot` never reads it; the "light every 15s / heavy every 90s" file-header comment is aspirational, and **every snapshot is full** (`snapshotCollector.ts:2-6`, `types/collector.ts:38-49`, callers `cloudAgent.ts:144-154`, `cloudAgent.ts:197-207`, `cloudAgent.ts:265-275`).
+- `CollectSnapshotParams.includeHeavy` is declared and always passed `true`, but `collectSnapshot` never reads it; the "light every 15s / heavy every 90s" file-header comment is aspirational, and **every snapshot is full** (`snapshotCollector.ts:2-6`, `types/collector.ts:38-49`, callers `cloudAgent.ts:145-155`, `cloudAgent.ts:199-209`, `cloudAgent.ts:267-277`).
 - There is no live 15s `stats_update` WS push: the agent only sends HTTP snapshots and WS command results (the unused `statsUpdateTimer` field was removed).
 - The `stats:refresh` command answers from the selected adapter source (`commands/queues.ts`); the unwired `statsRefresh.ts` and `statsUpdate.ts` builders, and the `collectCrons` / `collectWorkerDetails` / `collectJobArtifacts` variants of `snapshot/collector.ts` that read the `QueueManager` directly, were removed because nothing called them.
-- Post-command immediate-snapshot trigger is commented out; the dashboard is expected to refresh via WS command results, not via an HTTP re-push (`cloudAgent.ts:108-111`).
+- Post-command immediate-snapshot trigger is commented out; the dashboard is expected to refresh via WS command results, not via an HTTP re-push (`cloudAgent.ts:109-112`).
 
 ## Configuration
 

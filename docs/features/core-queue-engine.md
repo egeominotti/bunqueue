@@ -22,7 +22,7 @@ Owns:
 - Lock ownership and flow state in `queue-manager/state.ts`; ACK/lease recovery in `queue-manager/ack.ts`, `delivery.ts` and `locks.ts`; flow propagation in `flow-failures.ts`, `flow-options.ts` and `dependency-runtime.ts`.
 - Shard selection and routing of every operation to the owning shard.
 - Lifecycle: recovery from storage at construction, background-task startup, and `shutdown()` teardown of all collections.
-- `Shard` owns per-shard queue containers (`IndexedPriorityQueue` per queue name), unique-key dedup, DLQ, rate/concurrency limiters, dependency tracking, temporal index, waiter notifications, and O(1) running counters. The façade is `src/domain/queue/shard.ts`; the focused capability chain lives under `src/domain/queue/shard/`, starting with `state.ts:16-140`.
+- `Shard` owns per-shard queue containers (`IndexedPriorityQueue` per queue name), unique-key dedup, DLQ, rate/concurrency limiters, dependency tracking, temporal index, waiter notifications, and O(1) running counters. The façade is `src/domain/queue/shard.ts`; the focused capability chain lives under `src/domain/queue/shard/`, starting with `state.ts:16-146`.
 
 Does NOT own (delegated):
 
@@ -116,12 +116,13 @@ Hashing functions (`src/shared/hash.ts`):
 - `SHARD_COUNT` / `SHARD_MASK` (`hash.ts:44-45`), `uuid()` → `Bun.randomUUIDv7()` (`hash.ts:62`), `constantTimeEqual(a, b)` (`hash.ts:70`).
 
 `Shard` (exported façade, `src/domain/queue/shard.ts:8`), selected methods:
-`getQueue(name)`, `getState`/`isPaused`/`pause`/`resume`, unique-key methods
-including owner-aware release, FIFO group methods,
+`getQueue(name)`, `peekState`/`getState`/`isPaused`/`pause`/`resume`, unique-key
+methods including owner-aware release, FIFO group methods,
+`compactSecondaryQueues(staleThreshold?)`,
 `releaseJobResources(queue, uniqueKey, groupId, ownerId)`, queue-scoped
-`notify`/`notifyBatch`/`waitForJob`, DLQ delegates, counters, `drain(queue)`, and
-`obliterate(queue)`. Their implementations are split by responsibility under
-`src/domain/queue/shard/`.
+`notify`/`notifyBatch`/`waitForJob`, DLQ delegates, counters, `drain(queue)`,
+`obliterate(queue)`, and `clear()`. Their implementations are split by
+responsibility under `src/domain/queue/shard/`.
 
 `ShardCounters` (exported, `shardCounters.ts:19`) + `ShardStats` interface (`shardCounters.ts:10`).
 
@@ -425,23 +426,40 @@ used to reject `Job <id> not found`.
   `queue-manager/control.ts`, while empty-queue unregistration preserves
   lifetime metric history and clears `MonitoringState` entries.
 - **Storage optional.** All `storage?.` calls are guarded; with no `dataPath`, the manager runs fully in-memory and recovery is a no-op.
-- **`shutdown()`** (`queue-manager/lifecycle.ts`) stops the cron scheduler,
-  worker manager, and background tasks, clears events and telemetry memory,
-  closes storage, and clears the manager's runtime maps (`jobIndex`,
-  `completedJobs`, `completedJobsData`, `depCompletions`, `timedOutJobs`,
+- **Waiter queue bounds & phantom-allocation guards.** `WaiterManager`
+  (`src/domain/queue/waiterManager.ts`) clears dead waiter references
+  (`releaseWaiter` nulls `timer`/`signal`/`onAbort` and replaces `resolve` with
+  a shared `NOOP`), advances `head` past leading tombstones (`advanceHead`),
+  rebuilds `entries` whenever dead middle tombstones push `entries.length - head`
+  past `Math.max(32, active * 2)` (`COMPACT_MIN_DEAD = 32`), exposes
+  non-allocating `hasWaiters(queue)`, and wakes/clears every queue on `clear()`.
+  Read-only queries (`collectTemporalJobs`, `collectJobsByState` in
+  `operations/query/collect.ts`, `getQueueLimits`/`persistQueueState` in
+  `queue-manager/limits.ts`), empty pulls (`tryPullFromShard`/`tryPullBatchFromShard`
+  using `shard.isPaused(queue)`, `tryDequeueNextJob` checking `shard.queues.get(queue)`,
+  and `restoreParkedJobs` returning early when `scan.parked.length === 0`), and
+  unregistered `Shard.resume` (gating `waiterManager.notify` on live queued jobs
+  or `hasWaiters(name)`) avoid allocating phantom `IndexedPriorityQueue`,
+  `QueueState`, or `WaiterManager` entries.
+- **`shutdown()`** (`queue-manager/lifecycle.ts`) sets `this.closed = true`
+  (exposed via `isShutdown` in `PullContext` so woken single/batch pull waiters
+  in `operations/pull.ts` exit immediately with `null`/`[]` instead of re-arming
+  timers or mutating cleared state), stops the cron scheduler, worker manager,
+  and background tasks, clears events and telemetry memory, closes storage, and
+  clears all manager runtime maps (`jobIndex`, `completedJobs`,
+  `completedJobsData`, `depCompletions`, `timedOutJobs`,
   `retiredTimeoutLeaseTokens`, `retiredCronLeaseTokens`, `jobResults`,
   `jobResultQueues`, `dependencyResults`, `removedResults`, `jobLogs`,
   `jobLogQueues`, `customIdMap`, `pendingDepChecks`, `pendingQueueAdmissions`,
   `pendingQueueObliterations`, `queueNamesCache`, `jobLocks`,
   `stalledCandidates`, `clientJobs`, `clientJobOwners`, `repeatChain`,
-  `failedChildrenValues`, `ignoredChildrenFailures`, `monitoringState`),
-  `processingShards`, and
-  each shard's dependency, unique-key, and active-group maps (`waitingDeps`,
-  `dependencyIndex`, `waitingChildren`, `uniqueKeys`, `activeGroups`,
-  `activeGroupCounts`, `activeGroupHolders`). It leaves `perQueueMetrics` and
-  per-shard `queues`, `dlqManager`, `limiterManager`, `groupLimiterManager`,
-  `groupScheduler`, `temporalManager`, and `waiterManager` untouched; it does
-  not flush in-flight work beyond closing storage.
+  `failedChildrenValues`, `ignoredChildrenFailures`, `perQueueMetrics`,
+  `monitoringState`), `processingShards`, and every shard via `shard.clear()`
+  (`shard/lifecycle.ts:58-73`, clearing `queues`, `dlqManager.clearAll()`,
+  `waiterManager.clear()`, `temporalManager`, `groupScheduler`,
+  `limiterManager`, `groupLimiterManager`, `dependencyTracker`,
+  `uniqueKeyManager`, active-group maps, and queued/DLQ counters). It does not
+  flush in-flight work beyond closing storage.
 
 ## Configuration
 

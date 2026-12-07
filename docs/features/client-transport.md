@@ -252,7 +252,11 @@ No mutexes (single-threaded JS event loop). Concurrency is managed by:
 - **Connection lost / close**: `handleClose` (`tcp/runtime/health.ts`) runs only for the current socket; it rejects all in-flight with `Connection lost` and reconnects only if it was previously connected and `canReconnect()`.
 - **Outbound short write**: Bun TCP writes are unbuffered and may accept fewer
   bytes than supplied. The accepted prefix is not resent; the remaining tail
-  is queued and flushed on `drain`. A closed/throwing socket or a client queue
+  is queued and flushed on `drain`. When buffering under backpressure,
+  `SocketWriteQueue` detaches views over oversized backing `ArrayBuffer` slabs
+  (`buffer.byteLength > 65_536` and `> 2 * chunk.byteLength`) into tightly sized
+  `Uint8Array` copies and clears each flushed `pending` slot to `EMPTY_BYTES` in
+  `flush()`. A closed/throwing socket or a client queue
   above 64 MiB is terminated so pending commands reject instead of waiting for
   a corrupted response stream.
 - **Intentional close idempotency / unhandled-rejection safety**: `close` (`tcp/runtime/lifecycle.ts`) retires the generation, sets closed, stops ping, cancels reconnect, installs the synthetic-close rejection filter (`installClientClosedFilter`, `tcp/errors.ts:37-56`), and `rejectAll`s with `ClientClosedError`. `rejectAll` attaches a silent `.catch` to each `cmd.promise` before rejecting (`CommandQueue.rejectAll`) so fire-and-forget callers (heartbeats, polling loops) don't surface unhandled rejections; the filter covers derived chains further down whose handler is missing.

@@ -23,13 +23,14 @@ export class CronExecution extends CronRuntime {
       } while (this.pendingTick);
     } finally {
       this.ticking = false;
+      this.maybeCompactHeap();
     }
   }
 
   private async runTickPass(): Promise<void> {
     const now = Date.now();
     const toReinsert: CronHeapEntry[] = [];
-    const toRemove: string[] = [];
+    const toRemove: Array<{ name: string; generation: number }> = [];
     let hadPersistFailure = false;
     let hadPersistSuccess = false;
 
@@ -43,7 +44,7 @@ export class CronExecution extends CronRuntime {
 
       const cron = entry.cron;
       if (isAtLimit(cron)) {
-        toRemove.push(cron.name);
+        toRemove.push({ name: cron.name, generation: entry.generation });
         continue;
       }
       // A non-finite nextRun compares as due; reschedule it instead of firing it.
@@ -115,7 +116,11 @@ export class CronExecution extends CronRuntime {
         cron.executions = newExecutions;
         cron.nextRun = newNextRun;
         await this.fireCronJob(cron, entry.generation, now);
-        if (hasFutureRun) toReinsert.push(entry);
+        if (isAtLimit(cron)) {
+          toRemove.push({ name: cron.name, generation: entry.generation });
+        } else if (hasFutureRun) {
+          toReinsert.push(entry);
+        }
       } catch (error) {
         cronLog.error('Failed to push cron job (state already persisted)', {
           name: cron.name,
@@ -130,7 +135,11 @@ export class CronExecution extends CronRuntime {
         } catch {
           // Never allow dashboard serialization errors to abort the cron tick loop.
         }
-        if (Number.isFinite(cron.nextRun) && cron.nextRun > 0) toReinsert.push(entry);
+        if (isAtLimit(cron)) {
+          toRemove.push({ name: cron.name, generation: entry.generation });
+        } else if (Number.isFinite(cron.nextRun) && cron.nextRun > 0) {
+          toReinsert.push(entry);
+        }
       }
     }
 
@@ -144,7 +153,12 @@ export class CronExecution extends CronRuntime {
         this.cronHeap.push(entry);
       }
     }
-    for (const name of toRemove) this.cronJobs.delete(name);
+    for (const target of toRemove) {
+      if (this.cronJobs.get(target.name)?.generation === target.generation) {
+        this.cronJobs.delete(target.name);
+        this.lastFiredAt.delete(target.name);
+      }
+    }
     this.scheduleNext();
   }
 

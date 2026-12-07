@@ -66,6 +66,7 @@ class DlqShard {
   getQueueNames(): string[];
   getConfiguredQueueNames(): string[];
   deleteQueue(queue: string): number;
+  clearAll(): void;
 }
 ```
 
@@ -177,11 +178,11 @@ Retryable failures accumulate as `AttemptRecord`s in a non-enumerable `DlqRetryS
 
 `FailureReason` also contains `ttl_expired` and `worker_lost` as reserved wire-compatible categories. Current TTL handling drops an expired waiting job when it is pulled, and disconnect recovery uses the stall/lock path, so neither reserved value is currently emitted as a terminal DLQ reason.
 
-`add()` (`dlqShard.ts:105`) enforces `maxEntries` by shifting the oldest entry (FIFO) while `entries.length > target` via `evictUntil` (`dlqShard.ts:281-289`), decrementing the DLQ counter for each eviction, then pushes and increments.
+`add()` (`dlqShard.ts:108`) enforces `maxEntries` by shifting the oldest entry (FIFO) while `entries.length > target` via `evictUntil` (`dlqShard.ts:287-295`), decrementing the DLQ counter for each eviction, then pushes and increments.
 
 ### Querying
 
-`getFiltered` (`dlqShard.ts:158`) applies the filter predicates in-memory: `reason`, `olderThan`/`newerThan` (compared against `enteredAt`), `retriable` (via `canAutoRetry`), `expired` (via `isDlqEntryExpired`), then `offset`/`limit` slicing. `getDlqStats` (`dlqManager.ts:54`) tallies counts by reason, `pendingRetry` (`nextRetryAt <= now && retryCount < maxAutoRetries`), `expired`, and oldest/newest timestamps.
+`getFiltered` (`dlqShard.ts:161`) applies the filter predicates in-memory: `reason`, `olderThan`/`newerThan` (compared against `enteredAt`), `retriable` (via `canAutoRetry`), `expired` (via `isDlqEntryExpired`), then `offset`/`limit` slicing. `getDlqStats` (`dlqManager.ts:54`) tallies counts by reason, `pendingRetry` (`nextRetryAt <= now && retryCount < maxAutoRetries`), `expired`, and oldest/newest timestamps.
 
 The TCP `Dlq` handler applies the same filter before serializing entries, and
 `GetDlqStats` exposes the same aggregate. `getDlqAsync` converts each returned
@@ -318,8 +319,10 @@ The effective merged configuration is written through to
 `queue_state.dlq_config` as one MessagePack blob. It survives broker restart and
 is restored before interrupted active jobs are classified, so recovery uses the
 same retry/retention policy that was active before the crash. Resetting every
-field to its default removes the control-state row when no other persisted
-queue control needs it; `obliterate` removes it unconditionally.
+field to its default prunes the in-memory `dlqConfig` (and symmetrically
+`stallConfig`) map entry in `DlqShard` (`dlqShard.ts:77-78,103-104`) and removes
+the control-state row when no other persisted queue control needs it;
+`obliterate` removes it unconditionally.
 
 | Field               | Default            | Meaning                                                      |
 | ------------------- | ------------------ | ------------------------------------------------------------ |

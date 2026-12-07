@@ -428,7 +428,7 @@ zero.
 
 **Counts.** `getJobCounts()` returns synchronously only in embedded mode; in TCP mode it delegates to `getJobCountsAsync()` so callers get real counts, not zeros (`counts.ts:33`). Embedded applies `pausedView`: when paused, ready jobs (waiting + prioritized) are reported under `paused` to avoid double-counting (`counts.ts:44`, #92).
 
-**Stall config** (`stall.ts`): embedded writes through to `dlqOps`; TCP sends `SetStallConfig` and keeps a client-side `tcpConfigCache` so the sync `getStallConfig()` returns the last-set value (server remains source of truth; use `getStallConfigAsync()` for the authoritative value, `stall.ts:26`, `stall.ts:65-77`).
+**Stall & DLQ config caches** (`stall.ts`, `dlq.ts`, `operations/control.ts`): embedded writes through to `dlqOps`; TCP sends `SetStallConfig` / `SetDlqConfig` and keeps client-side `LRUMap(10_000)` caches (`tcpConfigCache` at `stall.ts:26-34,64-85` and `tcpDlqConfigCache` at `dlq.ts:28-36,65-80`) so the sync `getStallConfig()` / `getDlqConfig()` return the last-set value without unbounded ephemeral-queue growth (server remains source of truth; use `getStallConfigAsync()` / `getDlqConfigAsync()` for authoritative values). Both caches are evicted via `clearCachedStallConfig` / `clearCachedDlqConfig` on `obliterate()` and on `obliterateAsync()` (immediately in embedded mode, and after broker acknowledgement in TCP mode; `operations/control.ts:68-91`).
 
 ## Concurrency & Locking
 

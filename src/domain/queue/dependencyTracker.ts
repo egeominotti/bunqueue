@@ -148,6 +148,13 @@ export class DependencyTracker {
     return this.waitingChildren.has(jobId);
   }
 
+  /** Clear all dependency and waiting-children state */
+  clear(): void {
+    this.waitingDeps.clear();
+    this.dependencyIndex.clear();
+    this.waitingChildren.clear();
+  }
+
   /**
    * Get counts for debugging
    */

@@ -48,6 +48,7 @@ export interface PullContext {
   }) => void;
   broadcastBatch?: (events: readonly JobEvent[]) => void;
   dashboardEmit?: (event: string, data: Record<string, unknown>) => void;
+  isShutdown?: () => boolean;
 }
 
 export interface DequeueScan {
@@ -64,6 +65,7 @@ export function createDequeueScan(groupOptions?: GroupPullOptions): DequeueScan 
 
 /** Restore physical heap membership without changing logical queue state. */
 export function restoreParkedJobs(shard: Shard, queue: string, scan: DequeueScan): void {
+  if (scan.parked.length === 0) return;
   const priorityQueue = shard.getQueue(queue);
   for (const job of scan.parked) priorityQueue.push(job);
   scan.parked.length = 0;
@@ -81,7 +83,10 @@ export function tryDequeueNextJob(
   ctx: PullContext,
   scan: DequeueScan
 ): DequeueResult {
-  const priorityQueue = shard.getQueue(queue);
+  const priorityQueue =
+    shard.queues.get(queue) ??
+    (Object.hasOwn(shard, 'getQueue') ? shard.getQueue(queue) : undefined);
+  if (!priorityQueue) return { status: 'stop' };
 
   if (!shard.hasGroupScheduler(queue)) {
     // Nothing can be ready or expired: the scan below would park every job and stop

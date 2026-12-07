@@ -1,43 +1,18 @@
 import { getGroupFifoOrder, setGroupFifoOrder } from '../job/groupFifoOrder';
-import { type Job, type JobId, isExpired, isReady } from '../types/job';
+import { type Job, isExpired, isReady } from '../types/job';
 import { IndexedPriorityQueue } from './priorityQueue';
 import {
   compareGroupFifoEntries,
   compareGroupWakeEntries,
   nextGroupCheckAt,
   orderedGroupClone,
+  type GroupCandidate,
+  type GroupEligibility,
+  type GroupLane,
+  type GroupQueueState,
 } from './groupSchedulerOrder';
 
-type Placement = { kind: 'plain' } | { kind: 'group'; groupId: string } | { kind: 'delayed' };
-
-interface GroupLane {
-  readonly jobs: IndexedPriorityQueue;
-  previous: string;
-  next: string;
-  inRotation: boolean;
-}
-
-interface GroupQueueState {
-  readonly jobs: Map<JobId, Job>;
-  readonly placements: Map<JobId, Placement>;
-  readonly plain: IndexedPriorityQueue;
-  readonly delayed: IndexedPriorityQueue;
-  readonly lanes: Map<string, GroupLane>;
-  readonly groupCounts: Map<string, number>;
-  groupedCount: number;
-  cursor: string | null;
-  rotationSize: number;
-}
-
-export interface GroupEligibility {
-  eligible: boolean;
-  retryAt: number | null;
-}
-
-export interface GroupCandidate {
-  job: Job | null;
-  nextRunAt: number | null;
-}
+export type { GroupCandidate, GroupEligibility } from './groupSchedulerOrder';
 
 /** Lazy secondary ready/group indexes; the primary queue remains authoritative. */
 export class GroupScheduler {
@@ -181,6 +156,20 @@ export class GroupScheduler {
 
   clearQueue(queue: string): void {
     this.queues.delete(queue);
+  }
+
+  compact(staleThreshold = 0.2): void {
+    for (const state of this.queues.values()) {
+      if (state.plain.needsCompaction(staleThreshold)) state.plain.compact();
+      if (state.delayed.needsCompaction(staleThreshold)) state.delayed.compact();
+      for (const lane of state.lanes.values()) {
+        if (lane.jobs.needsCompaction(staleThreshold)) lane.jobs.compact();
+      }
+    }
+  }
+
+  clear(): void {
+    this.queues.clear();
   }
 
   private createState(): GroupQueueState {

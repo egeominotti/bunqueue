@@ -1,18 +1,17 @@
-/**
- * DlqShard - Dead Letter Queue operations for a shard
- */
+/** DlqShard - Dead Letter Queue operations for a shard */
 
 import type { Job, JobId } from '../types/job';
-import type { DlqEntry, DlqConfig, DlqFilter } from '../types/dlq';
 import {
   DEFAULT_DLQ_CONFIG,
   FailureReason,
   createDlqEntry,
   isDlqEntryExpired,
   canAutoRetry,
+  type DlqEntry,
+  type DlqConfig,
+  type DlqFilter,
 } from '../types/dlq';
-import type { StallConfig } from '../types/stall';
-import { DEFAULT_STALL_CONFIG } from '../types/stall';
+import { DEFAULT_STALL_CONFIG, type StallConfig } from '../types/stall';
 
 /** Stats callback for counter updates */
 export interface DlqStatsCallback {
@@ -40,9 +39,7 @@ function isDefaultStallConfig(config: StallConfig): boolean {
   );
 }
 
-/**
- * Manages Dead Letter Queue operations for a shard
- */
+/** Manages Dead Letter Queue operations for a shard */
 export class DlqShard {
   private readonly dlq = new Map<string, DlqEntry[]>();
   private readonly dlqConfig = new Map<string, DlqConfig>();
@@ -77,7 +74,8 @@ export class DlqShard {
     if (Number.isFinite(config.maxEntries)) {
       next.maxEntries = Math.max(1, Math.floor(config.maxEntries!));
     }
-    this.dlqConfig.set(queue, next);
+    if (isDefaultDlqConfig(next)) this.dlqConfig.delete(queue);
+    else this.dlqConfig.set(queue, next);
 
     const entries = this.dlq.get(queue);
     if (entries) this.evictUntil(entries, next.maxEntries, false);
@@ -102,7 +100,8 @@ export class DlqShard {
     if (Number.isFinite(config.gracePeriod)) {
       next.gracePeriod = Math.max(0, Math.floor(config.gracePeriod!));
     }
-    this.stallConfig.set(queue, next);
+    if (isDefaultStallConfig(next)) this.stallConfig.delete(queue);
+    else this.stallConfig.set(queue, next);
   }
 
   /** Add job to DLQ with full metadata */
@@ -173,12 +172,8 @@ export class DlqShard {
       return true;
     });
 
-    if (filter.offset) {
-      result = result.slice(filter.offset);
-    }
-    if (filter.limit) {
-      result = result.slice(0, filter.limit);
-    }
+    if (filter.offset) result = result.slice(filter.offset);
+    if (filter.limit) result = result.slice(0, filter.limit);
 
     return result;
   }
@@ -280,6 +275,13 @@ export class DlqShard {
     this.dlqConfig.delete(queue);
     this.stallConfig.delete(queue);
     return count;
+  }
+
+  /** Clear all DLQ entries and per-queue policies */
+  clearAll(): void {
+    this.dlq.clear();
+    this.dlqConfig.clear();
+    this.stallConfig.clear();
   }
 
   private evictUntil(entries: DlqEntry[], maxEntries: number, reserveSlot: boolean): void {

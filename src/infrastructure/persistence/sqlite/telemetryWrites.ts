@@ -1,6 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import type { QueueMetricType } from '../../../domain/types/metrics';
 import { EventType, type JobEvent } from '../../../domain/types/queue';
+import type { MapLike } from '../../../shared/lru';
 import { pack } from '../sqliteSerializer';
 
 export interface PreparedQueueEvent {
@@ -78,6 +79,7 @@ export interface TelemetryWriteStatements {
   clearBuckets: TelemetryStatement;
   readNewest: TelemetryStatement;
   trimBuckets: TelemetryStatement;
+  countEvents: TelemetryStatement;
 }
 
 export interface QueueEventCountUpdate {
@@ -91,7 +93,7 @@ export interface QueueEventWrite {
   metricGroups: readonly MetricGroup[];
   eventLimit: number;
   metricLimit: number;
-  eventCounts: ReadonlyMap<string, number>;
+  eventCounts: Pick<MapLike<string, number>, 'get'>;
 }
 
 /** Apply prepared events inside an existing transaction, preserving scalar semantics. */
@@ -114,7 +116,14 @@ export function applyQueueEvents(write: QueueEventWrite): QueueEventCountUpdate[
 
   const eventCountUpdates: QueueEventCountUpdate[] = [];
   for (const queue of affectedQueues) {
-    let count = (eventCounts.get(queue) ?? 0) + (insertedByQueue.get(queue) ?? 0);
+    const cached = eventCounts.get(queue);
+    let count: number;
+    if (cached !== undefined) {
+      count = cached + (insertedByQueue.get(queue) ?? 0);
+    } else {
+      const row = statements.countEvents.get(queue) as { count: number } | null;
+      count = row?.count ?? 0;
+    }
     if (count > eventLimit) {
       count -= statements.evictOldestEvents.run(queue, queue, count - eventLimit).changes;
     }

@@ -97,6 +97,11 @@ export abstract class QueueManagerState {
   protected readonly queueNamesCache = new Set<string>();
   protected readonly monitoringState: MonitoringState = createMonitoringState();
   protected readonly contextFactory: ContextFactory;
+  protected closed = false;
+
+  protected isShutdown(): boolean {
+    return this.closed;
+  }
 
   protected scheduleJobTimeout(job: Job): void {
     this.timeoutScheduler.schedule(job);

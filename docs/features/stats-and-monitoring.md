@@ -43,9 +43,13 @@ indexes; `end=-1` selects through the oldest retained bucket. `meta.count` is
 cumulative, while top-level `count` is the pre-pagination bucket count.
 
 SQLite lifecycle batches (`PUSHB`, `PULLB`, and `ACKB`) reach the journal as one
-ordered batch. SQLite prepares the journal statements and transactions once per
-storage lifetime, maintains exact committed event counts, and runs an
-oldest-first limited delete only when a queue crosses its cap. The batch also
+ordered batch. `SqliteTelemetryStore` (`persistence/sqlite/telemetryStore.ts`)
+prepares the journal statements and transactions once per storage lifetime,
+caches exact committed event counts in an `LRUMap` bounded by `maxTrackedQueues`
+(default `50_000`) with lazy SQLite `countEvents` fallback on cache miss in
+`telemetryWrites.ts` (avoiding both an unbounded RAM map and an upfront full
+`GROUP BY` scan), and runs an oldest-first limited delete only when a queue
+crosses its cap. The batch also
 aggregates terminal bucket mutations by queue/type while simulating the scalar
 retention order. External event subscribers, completion waiters, and webhooks
 still observe each individual event in input order. Count-cache updates happen

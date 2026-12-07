@@ -44,11 +44,13 @@ export function collectTemporalJobs(
   now: number = Date.now(),
   tagTemporal = false
 ): Job[] {
+  const priorityQueue = shard.queues.get(queue);
+  if (!priorityQueue) return [];
   const { waiting: needWaiting, prioritized: needPrioritized, delayed: needDelayed } = needs;
   const jobs: Job[] = [];
   // One pass over the queue (no intermediate copies); with `tagTemporal`, each collected
   // job also gets its temporal `_state` here instead of in a second pass.
-  shard.getQueue(queue).forEachJob((job) => {
+  priorityQueue.forEachJob((job) => {
     const isDelayed = job.runAt > now;
     if (isDelayed ? needDelayed : job.priority > 0 ? needPrioritized : needWaiting) {
       if (tagTemporal) {
@@ -124,7 +126,7 @@ export function collectJobsByState(
   now: number = Date.now()
 ): Job[] {
   const shard = ctx.shards[shardIndex];
-  const needs = resolveStateNeeds(states, shard.getState(queue).paused);
+  const needs = resolveStateNeeds(states, shard.isPaused(queue));
 
   // The temporal jobs come first, so their array is the result array itself.
   const jobs: Job[] =

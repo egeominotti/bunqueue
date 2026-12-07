@@ -14,6 +14,7 @@ import { assertPersistedCronsSupported } from './persisted';
 import { assertValidCronInput } from './validation';
 
 const SAFETY_FALLBACK_MS = 60_000;
+const HEAP_COMPACT_MIN_SIZE = 31;
 
 /** Registry, timers, and schedule mutation shared with cron execution. */
 export abstract class CronRuntime {
@@ -97,6 +98,7 @@ export abstract class CronRuntime {
     const generation = this.generation++;
     this.cronJobs.set(cron.name, { cron, generation });
     this.cronHeap.push({ cron, generation });
+    this.maybeCompactHeap();
     if (this.started) this.scheduleNext();
     return cron;
   }
@@ -106,6 +108,7 @@ export abstract class CronRuntime {
     if (!entry) return false;
     this.cronJobs.delete(name);
     this.lastFiredAt.delete(name);
+    this.maybeCompactHeap();
     if (this.started) this.scheduleNext();
     return true;
   }
@@ -147,6 +150,23 @@ export abstract class CronRuntime {
     }
     this.cronHeap.buildFrom(entries);
     if (this.started) this.scheduleNext();
+  }
+
+  protected maybeCompactHeap(): void {
+    if (this.ticking) return;
+    const live = this.cronJobs.size;
+    if (this.cronHeap.size <= Math.max(HEAP_COMPACT_MIN_SIZE, live * 2)) return;
+    if (live === 0) {
+      this.cronHeap.clear();
+      return;
+    }
+    const entries: CronHeapEntry[] = [];
+    for (const entry of this.cronJobs.values()) {
+      if (Number.isFinite(entry.cron.nextRun) && entry.cron.nextRun > 0) {
+        entries.push({ cron: entry.cron, generation: entry.generation });
+      }
+    }
+    this.cronHeap.buildFrom(entries);
   }
 
   protected scheduleNext(): void {

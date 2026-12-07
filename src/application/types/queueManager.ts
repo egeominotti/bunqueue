@@ -93,6 +93,7 @@ export interface QueueManagerRuntimeApi {
   failParentOnChildFailure(job: Job, error: string | undefined): Promise<void>;
   onChildDependencyOption(job: Job, error: string | undefined): Promise<void>;
   onDlqEvicted(entry: DlqEntry): void;
+  isShutdown(): boolean;
 }
 
 export type QueueManagerRuntime = QueueManagerStateView & QueueManagerRuntimeApi;

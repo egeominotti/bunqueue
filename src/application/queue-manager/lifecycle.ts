@@ -3,6 +3,7 @@ import { QueueManagerDependencies } from './dependencies';
 
 export class QueueManagerLifecycle extends QueueManagerDependencies {
   shutdown(): void {
+    this.closed = true;
     this.cronScheduler.stop();
     this.workerManager.stop();
     this.eventsManager.clear();
@@ -35,18 +36,11 @@ export class QueueManagerLifecycle extends QueueManagerDependencies {
     this.repeatChain.clear();
     this.failedChildrenValues.clear();
     this.ignoredChildrenFailures.clear();
+    this.perQueueMetrics.clear();
     this.monitoringState.queueIdleSince.clear();
     this.monitoringState.queueThresholdEmitted.clear();
     this.monitoringState.workerOverloadedSince.clear();
     for (const shard of this.processingShards) shard.clear();
-    for (const shard of this.shards) {
-      shard.waitingDeps.clear();
-      shard.dependencyIndex.clear();
-      shard.waitingChildren.clear();
-      shard.uniqueKeys.clear();
-      shard.activeGroups.clear();
-      shard.activeGroupCounts.clear();
-      shard.activeGroupHolders.clear();
-    }
+    for (const shard of this.shards) shard.clear();
   }
 }

@@ -9,12 +9,19 @@ const previousQueueTotals = new Map<
 >();
 const previousQueueWaiting = new Map<string, { waiting: number; timestamp: number }>();
 
+export function resetCloudAnalyticsState(): void {
+  previousQueueTotals.clear();
+  previousQueueWaiting.clear();
+}
+
 export function collectQueueThroughput(
   queues: Array<{ name: string; totalCompleted: number; totalFailed: number }>
 ): CloudSnapshot['queueThroughput'] {
   const now = Date.now();
   const result: CloudSnapshot['queueThroughput'] = {};
+  const seen = new Set<string>();
   for (const queue of queues) {
+    seen.add(queue.name);
     const previous = previousQueueTotals.get(queue.name);
     const total = queue.totalCompleted + queue.totalFailed;
     if (previous) {
@@ -36,6 +43,9 @@ export function collectQueueThroughput(
       pushed: queue.totalCompleted + queue.totalFailed,
       timestamp: now,
     });
+  }
+  for (const queueName of previousQueueTotals.keys()) {
+    if (!seen.has(queueName)) previousQueueTotals.delete(queueName);
   }
   return result;
 }
@@ -133,7 +143,9 @@ export function collectBacklogVelocity(
 ): CloudSnapshot['queueBacklogVelocity'] {
   const now = Date.now();
   const result: CloudSnapshot['queueBacklogVelocity'] = {};
+  const seen = new Set<string>();
   for (const queue of queues) {
+    seen.add(queue.name);
     const previous = previousQueueWaiting.get(queue.name);
     if (previous) {
       const elapsedMin = (now - previous.timestamp) / 60000;
@@ -148,6 +160,9 @@ export function collectBacklogVelocity(
       }
     }
     previousQueueWaiting.set(queue.name, { waiting: queue.waiting, timestamp: now });
+  }
+  for (const queueName of previousQueueWaiting.keys()) {
+    if (!seen.has(queueName)) previousQueueWaiting.delete(queueName);
   }
   return result;
 }

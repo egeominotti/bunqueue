@@ -44,6 +44,7 @@ export async function cleanup(ctx: BackgroundContext): Promise<void> {
         q.compact();
       }
     }
+    ctx.shards[i].compactSecondaryQueues(0.2);
   }
 
   // A backstop for the stall checker; see orphanRecovery.ts for the window.

@@ -18,6 +18,11 @@ export class LimiterManager {
   /** Concurrency limiters per queue */
   private readonly concurrencyLimiters = new Map<string, ConcurrencyLimiter>();
 
+  /** Read queue state without creating a default entry. */
+  peekState(name: string): QueueState | undefined {
+    return this.queueState.get(name);
+  }
+
   /** Get queue state */
   getState(name: string): QueueState {
     let state = this.queueState.get(name);
@@ -40,7 +45,10 @@ export class LimiterManager {
 
   /** Resume queue */
   resume(name: string): void {
-    this.getState(name).paused = false;
+    const state = this.queueState.get(name);
+    if (!state) return;
+    state.paused = false;
+    this.pruneDefaultState(name, state);
   }
 
   // ============ Rate Limiting ============
@@ -71,6 +79,7 @@ export class LimiterManager {
       state.rateLimit = null;
       state.rateLimitDuration = null;
       state.rateLimitExpiresAt = null;
+      this.pruneDefaultState(queue, state);
     }
   }
 
@@ -134,7 +143,10 @@ export class LimiterManager {
   clearConcurrency(queue: string): void {
     this.concurrencyLimiters.delete(queue);
     const state = this.queueState.get(queue);
-    if (state) state.concurrencyLimit = null;
+    if (state) {
+      state.concurrencyLimit = null;
+      this.pruneDefaultState(queue, state);
+    }
   }
 
   /** Try to acquire a concurrency slot for the job about to become active. */
@@ -183,6 +195,24 @@ export class LimiterManager {
     this.queueState.delete(queue);
     this.rateLimiters.delete(queue);
     this.concurrencyLimiters.delete(queue);
+  }
+
+  /** Clear all queue states and limiters */
+  clear(): void {
+    this.queueState.clear();
+    this.rateLimiters.clear();
+    this.concurrencyLimiters.clear();
+  }
+
+  private pruneDefaultState(name: string, state: QueueState): void {
+    if (
+      !state.paused &&
+      state.rateLimit === null &&
+      state.concurrencyLimit === null &&
+      state.activeCount === 0
+    ) {
+      this.queueState.delete(name);
+    }
   }
 
   /** Get the underlying state map (for backward compatibility) */

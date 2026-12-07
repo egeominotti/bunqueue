@@ -7,6 +7,7 @@ import type { TcpConnectionPool } from '../tcpPool';
 import type { StallConfig } from '../types';
 import * as dlqOps from './dlqOps';
 import { sendInBackground, type BackgroundReporting } from './backgroundCommand';
+import { LRUMap } from '../../shared/lru';
 
 /** The sync setter sends without awaiting; see backgroundCommand.ts for failures. */
 interface StallContext extends BackgroundReporting {
@@ -22,8 +23,15 @@ const DEFAULT_STALL_CONFIG: StallConfig = {
   gracePeriod: 5000,
 };
 
+const TCP_STALL_CONFIG_CACHE_MAX = 10_000;
+
 /** Client-side cache for TCP mode (server is the source of truth) */
-const tcpConfigCache = new Map<string, StallConfig>();
+const tcpConfigCache = new LRUMap<string, StallConfig>(TCP_STALL_CONFIG_CACHE_MAX);
+
+/** Clear cached TCP stall configuration for a queue */
+export function clearCachedStallConfig(queue: string): void {
+  tcpConfigCache.delete(queue);
+}
 
 /** Set stall detection configuration */
 export function setStallConfig(ctx: StallContext, config: Partial<StallConfig>): void {

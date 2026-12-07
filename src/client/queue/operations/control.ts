@@ -7,6 +7,8 @@ import { getSharedManager } from '../../manager';
 import type { TcpConnectionPool } from '../../tcpPool';
 import { assertFlowTcpOk } from '../../flowJobTypes';
 import { sendInBackground, type BackgroundReporting } from '../backgroundCommand';
+import { clearCachedDlqConfig } from '../dlq';
+import { clearCachedStallConfig } from '../stall';
 
 /** The sync controls send without awaiting; see backgroundCommand.ts for failures. */
 interface ControlContext extends BackgroundReporting {
@@ -64,6 +66,8 @@ export async function drainAsync(ctx: ControlContext): Promise<number> {
 
 /** Obliterate the queue (remove all jobs and data) */
 export function obliterate(ctx: ControlContext): void {
+  clearCachedDlqConfig(ctx.name);
+  clearCachedStallConfig(ctx.name);
   if (ctx.embedded) getSharedManager().obliterate(ctx.name);
   else sendInBackground(ctx, { cmd: 'Obliterate', queue: ctx.name });
 }
@@ -75,9 +79,14 @@ export function obliterate(ctx: ControlContext): void {
  * and then wiped. Await this variant before enqueuing follow-up jobs.
  */
 export async function obliterateAsync(ctx: ControlContext): Promise<void> {
-  if (ctx.embedded) getSharedManager().obliterate(ctx.name);
-  else if (ctx.tcp) {
+  if (ctx.embedded) {
+    clearCachedDlqConfig(ctx.name);
+    clearCachedStallConfig(ctx.name);
+    getSharedManager().obliterate(ctx.name);
+  } else if (ctx.tcp) {
     assertFlowTcpOk(await ctx.tcp.send({ cmd: 'Obliterate', queue: ctx.name }), 'Obliterate');
+    clearCachedDlqConfig(ctx.name);
+    clearCachedStallConfig(ctx.name);
   }
 }
 

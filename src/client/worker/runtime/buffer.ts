@@ -22,13 +22,22 @@ export abstract class WorkerBuffer<T = unknown, R = unknown> extends WorkerLifec
     this.pendingJobsHead = 0;
   }
 
-  protected getBufferedJob(): WorkerDelivery | null {
-    if (this.pendingJobsHead >= this.pendingJobs.length) return null;
-    const item = this.pendingJobs[this.pendingJobsHead++];
-    if (this.pendingJobsHead > 500 && this.pendingJobsHead >= this.pendingJobs.length / 2) {
+  private advancePendingJobsHead(): void {
+    (this.pendingJobs as Array<WorkerDelivery | undefined>)[this.pendingJobsHead] = undefined;
+    this.pendingJobsHead++;
+    if (this.pendingJobsHead >= this.pendingJobs.length) {
+      this.pendingJobs = [];
+      this.pendingJobsHead = 0;
+    } else if (this.pendingJobsHead > 500 && this.pendingJobsHead >= this.pendingJobs.length / 2) {
       this.pendingJobs = this.pendingJobs.slice(this.pendingJobsHead);
       this.pendingJobsHead = 0;
     }
+  }
+
+  protected getBufferedJob(): WorkerDelivery | null {
+    if (this.pendingJobsHead >= this.pendingJobs.length) return null;
+    const item = this.pendingJobs[this.pendingJobsHead];
+    this.advancePendingJobsHead();
     return item;
   }
 
@@ -50,11 +59,7 @@ export abstract class WorkerBuffer<T = unknown, R = unknown> extends WorkerLifec
       const item = this.pendingJobs[index];
       if (this.groupLimiter.canProcess(item.job)) {
         this.pendingJobs[index] = this.pendingJobs[this.pendingJobsHead];
-        this.pendingJobsHead++;
-        if (this.pendingJobsHead > 500 && this.pendingJobsHead >= this.pendingJobs.length / 2) {
-          this.pendingJobs = this.pendingJobs.slice(this.pendingJobsHead);
-          this.pendingJobsHead = 0;
-        }
+        this.advancePendingJobsHead();
         return item;
       }
     }

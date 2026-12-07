@@ -382,7 +382,14 @@ finish cleanly via surviving brokers. `PostgresQueueManagerState` (`state.ts`,
 forgotten, terminals commit, or projections/queue reloads report the job
 inactive, forgets every snapshot job's lease token via `forgetToken()` before
 synchronous `obliterate()` removes rows, skips allocating empty 0-lease
-`clientReleaseSessions` entries in `getClientReleaseSession()`, and hooks
+`clientReleaseSessions` entries in `getClientReleaseSession()`, prunes idle
+`clientReleaseSessions` (`inFlight === null`) past
+`max(lockTimeoutMs * 2, 120_000)` ms (`CLIENT_RELEASE_SESSION_MIN_TTL_MS`) or
+above `10_000` sessions (`MAX_CLIENT_RELEASE_SESSIONS`) via
+`pruneClientReleaseSessions()`, cleans up idle release sessions in
+`forceReleaseClientJobs()`'s `.finally()` and synchronous `enqueueWrite` error
+paths (`clearIdleReleaseSession()`), clears `clientReleaseSessions` in
+`shutdownPostgres()` (`operations.ts:10-29,202-268`), and hooks
 `WorkerManager.onRemove()` (`workerManager.ts`) to clean `workerRegistrationSeq`
 on explicit unregister, client disconnect, and stale-worker sweeps, preventing
 unbounded broker-memory retention across pooled connections, ephemeral queues,

@@ -54,4 +54,21 @@ export class ShardLifecycle extends ShardMetrics {
     this.waiterManager.clearQueue(queue);
     return Array.from(removed);
   }
+
+  clear(): void {
+    this.queues.clear();
+    this.dlqManager.clearAll();
+    this.waiterManager.clear();
+    this.temporalManager.clear();
+    this.groupScheduler.clear();
+    this.limiterManager.clear();
+    this.groupLimiterManager.clear();
+    this.dependencyTracker.clear();
+    this.uniqueKeyManager.clear();
+    this.activeGroups.clear();
+    this.activeGroupCounts.clear();
+    this.activeGroupHolders.clear();
+    this.counters.resetQueuedCounters();
+    this.counters.resetDlqCounter();
+  }
 }

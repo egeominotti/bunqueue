@@ -295,7 +295,7 @@ Runs in order each tick:
 1. Purge the expired records of `removedResults` (the memory-only results of jobs removed on completion, so their TTL bounds how long a result is held even when no completion arrives; see [Core Queue Engine](./core-queue-engine.md#removed-result-retention)).
 2. When `completedRetentionMs` is configured, call `cleanCompletedJobs` (`completedCleanup.ts`) for at most 1,000 oldest eligible completed jobs (in SQLite or memory-only mode) and emit `cleanup:completed-removed` if any were removed.
 3. Refresh delayed counters per shard.
-4. Compact any priority queue with `needsCompaction(0.2)` (>20% tombstones).
+4. Compact any priority queue with `needsCompaction(0.2)` (>20% tombstones), and call `shard.compactSecondaryQueues(0.2)` (`cleanupTasks.ts:47`) so `GroupScheduler`'s secondary `plain`, `delayed`, and per-group lane heaps are compacted at the same 20% stale threshold.
 5. Run `recoverOrphanedProcessingEntries`, `cleanStaleWaitingDependencies`, `cleanUniqueKeysAndGroups`, `cleanStalledCandidates`, `cleanOrphanedJobIndex`, `cleanOrphanedJobLocks`, `pruneEndedClientDeliveries`, and `cleanEmptyQueues`.
 
 `recoverOrphanedProcessingEntries` (`orphanRecovery.ts`) is a backstop for the
@@ -482,8 +482,8 @@ Stall detection uses two-phase confirmation (a job must be flagged in two consec
 - **Corrupt `depends_on`:** quarantined to DLQ on recovery so a job with unrecoverable dependency metadata is never enqueued as ready (out-of-order execution) nor parked in `waitingDeps` forever (unbounded leak).
 - **Stale `active`/DLQ rows from legacy DBs:** Phase 1 drops orphan rows for jobs already present in the DLQ table so they are not double-counted (predates the `failJob` DLQ-row cleanup fix; issue #97 lineage).
 - **Cron `preventOverlap` jobs:** never re-queued by recovery, stall, or lock-expiry paths; they are deleted and left to the scheduler to recreate (issues #73/#75).
-- **Memory and disk bounds:** cleanup compacts priority queues at >20% tombstones; trims `uniqueKeys` by half when a queue exceeds 1000 entries (live `activeGroups` ownership is never trimmed); only walks `jobIndex` when `size > 100_000` (the full scan is expensive); evicts via `BoundedSet`/`LRUMap` caps elsewhere. When `completedRetentionMs` is configured, it also deletes at most 1,000 oldest eligible completed jobs per tick (both SQLite rows and memory-only entries). Hot-cache eviction alone never deletes durable rows.
-- **`perQueueMetrics` not pruned on empty-queue removal:** intentional; counters are cumulative and must survive a transient drain; growth is bounded by the LRU cap and explicit queue obliteration reclaims it.
+- **Memory and disk bounds:** cleanup compacts primary priority queues and `GroupScheduler` secondary heaps (`compactSecondaryQueues(0.2)`) at >20% tombstones; trims `uniqueKeys` by half when a queue exceeds 1000 entries (live `activeGroups` ownership is never trimmed); only walks `jobIndex` when `size > 100_000` (the full scan is expensive); evicts via `BoundedSet`/`LRUMap` caps elsewhere. When `completedRetentionMs` is configured, it also deletes at most 1,000 oldest eligible completed jobs per tick (both SQLite rows and memory-only entries). Hot-cache eviction alone never deletes durable rows.
+- **`perQueueMetrics` not pruned on empty-queue removal:** intentional; counters are cumulative and must survive a transient drain; growth is bounded by the LRU cap and explicit queue obliteration or `shutdown()` reclaims it.
 - **Completion-proof pinning:** recent `depCompletions` self-bound to
   `maxCompletedJobs`, but proofs referenced by waiting parents are excluded
   from pruning. Promotion, cancel, stale cleanup, failure-policy detach,

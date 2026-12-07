@@ -14,6 +14,7 @@ import type { JobEvent } from '../../domain/types/queue';
 import type { CloudConfig, CloudEvent, CloudSnapshot } from './types';
 import { loadCloudConfig } from './config';
 import { collectSnapshot, type ServerHandles } from './snapshotCollector';
+import { resetCloudAnalyticsState } from './snapshot/analytics';
 import { redactData } from './redact';
 import { HttpSender } from './httpSender';
 import { WsSender } from './wsSender';
@@ -161,6 +162,7 @@ export class CloudAgent {
     }
 
     this.wsSender?.stop();
+    resetCloudAnalyticsState();
     cloudLog.info('Disconnected from dashboard');
   }
 

@@ -170,7 +170,7 @@ Internal shapes:
 On default queues (`!trackAllGenerations`), each `push` of a fresh job writes generation `0` in `heap.gen` without allocating `genOverride` or `staleCounts`; `remove()` increments `staleCounts[id]` and deletes any `genOverride[id]`, while `updatePriority`, `updateRunAt`, or re-pushing an ID with live stale heap slots (`staleCounts.has(id)`) allocates a bumped generation in `genOverride`. Custom-comparator heaps (`trackAllGenerations = true`, e.g., `GroupScheduler`) assign a monotonically increasing numeric generation per insert and delete `genOverride[id]` immediately on `pop`/`remove` so `genOverride.size <= jobs.size`. `pop`/`peek` compare the top heap slot's generation against `jobs.get(id)` and `genOverride?.get(id) ?? 0`; on mismatch the slot is dropped via `removeTop()` (decrementing `staleCounts[id]` on default queues) and the scan continues. Consequences:
 
 - `remove` and updates do **not** touch the heap; they only mutate `jobs` (and `staleCounts`/`genOverride`), so the heap accumulates stale slots at the exact same `getStaleRatio()`.
-- `compact()` filters out stale slots and rebuilds via O(n) `heapify`, clearing `staleCounts` (and resetting generations / clearing `genOverride` on default queues); `needsCompaction(threshold)` returns `getStaleRatio() > threshold`. Background tasks trigger this: `cleanupTasks.ts:42` uses threshold `0.2`, `statsManager.ts:158` uses `0.1`.
+- `compact()` filters out stale slots and rebuilds via O(n) `heapify`, clearing `staleCounts` (and resetting generations / clearing `genOverride` on default queues); `needsCompaction(threshold)` returns `getStaleRatio() > threshold`. Background tasks trigger this: `cleanupTasks.ts:43` uses threshold `0.2` (and calls `shard.compactSecondaryQueues(0.2)` at `:47` for `GroupScheduler` secondary heaps), `statsManager.ts:158` uses `0.1`.
 
 One `IndexedPriorityQueue` is created lazily per queue name inside a shard
 (`src/domain/queue/shard/state.ts:79-91`); `push`/`pop`/`find`/`remove` are driven
@@ -185,7 +185,7 @@ resource release at `ack/completion.ts:34-36`).
 
 ### Heaps
 
-`MinHeap` and `IndexedPriorityQueue` are both 4-ary (`D = 4`): parent at `floor((idx-1)/4)`, children at `4*idx+1 .. 4*idx+4`. 4-ary is chosen for cache locality (children contiguous, fewer levels). `bubbleDown` scans up to 4 children sequentially picking the smallest (`minHeap.ts:114`). `MinHeap` backs `TemporalManager.delayedHeap`, `PriorityQueueCounters.pending` (`priorityQueueCounters.ts:37`), `DueTracker.due`/`runAt` (`priorityQueueDue.ts:32-33`), `JobTimeoutScheduler.deadlines` (`background/timeouts.ts:69`), `TTLMap.expiryHeap` (`ttlMap.ts:42`), and `CronScheduler.cronHeap` (`src/infrastructure/scheduler/cron/runtime.ts:21-23`).
+`MinHeap` and `IndexedPriorityQueue` are both 4-ary (`D = 4`): parent at `floor((idx-1)/4)`, children at `4*idx+1 .. 4*idx+4`. 4-ary is chosen for cache locality (children contiguous, fewer levels). `bubbleDown` scans up to 4 children sequentially picking the smallest (`minHeap.ts:114`). `MinHeap` backs `TemporalManager.delayedHeap`, `PriorityQueueCounters.pending` (`priorityQueueCounters.ts:37`), `DueTracker.due`/`runAt` (`priorityQueueDue.ts:32-33`), `JobTimeoutScheduler.deadlines` (`background/timeouts.ts:69`), `TTLMap.expiryHeap` (`ttlMap.ts:42`), and `CronScheduler.cronHeap` (`src/infrastructure/scheduler/cron/runtime.ts:22-24`).
 
 ### Skip list
 

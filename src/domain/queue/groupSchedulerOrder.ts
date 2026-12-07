@@ -1,6 +1,39 @@
 import { copyGroupFifoOrder } from '../job/groupFifoOrder';
-import { cloneJob, type Job } from '../types/job';
+import { cloneJob, type Job, type JobId } from '../types/job';
 import type { HeapEntry } from '../types/priorityQueue';
+import type { IndexedPriorityQueue } from './priorityQueue';
+
+export type GroupPlacement =
+  { kind: 'plain' } | { kind: 'group'; groupId: string } | { kind: 'delayed' };
+
+export interface GroupLane {
+  readonly jobs: IndexedPriorityQueue;
+  previous: string;
+  next: string;
+  inRotation: boolean;
+}
+
+export interface GroupQueueState {
+  readonly jobs: Map<JobId, Job>;
+  readonly placements: Map<JobId, GroupPlacement>;
+  readonly plain: IndexedPriorityQueue;
+  readonly delayed: IndexedPriorityQueue;
+  readonly lanes: Map<string, GroupLane>;
+  readonly groupCounts: Map<string, number>;
+  groupedCount: number;
+  cursor: string | null;
+  rotationSize: number;
+}
+
+export interface GroupEligibility {
+  eligible: boolean;
+  retryAt: number | null;
+}
+
+export interface GroupCandidate {
+  job: Job | null;
+  nextRunAt: number | null;
+}
 
 export function orderedGroupClone(job: Job, runAt = job.runAt): Job {
   const clone = cloneJob(job, { lifo: false, runAt });

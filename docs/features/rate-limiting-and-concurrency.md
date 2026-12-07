@@ -34,7 +34,7 @@ Internal:
   through to SQLite (`src/application/queue-manager/limits.ts`). A new limiter
   is seeded from `activeJobIdsOf(queue, processingShards, jobIndex)`
   (`src/application/activeJobIds.ts`), the queue's authoritative active set.
-- Pull operations gate on the limiters (`src/application/operations/pullStateTransition.ts:132-147`); `releaseJobResources(queue, uniqueKey, groupId, jobId)` releases the concurrency slot and the group slot held by that job on every exit from active (`src/domain/queue/shard/limits.ts`).
+- Pull operations gate on the limiters (`src/application/operations/pullStateTransition.ts:148-161`); `releaseJobResources(queue, uniqueKey, groupId, jobId)` releases the concurrency slot and the group slot held by that job on every exit from active (`src/domain/queue/shard/limits.ts`).
 - `RateLimiterOptions` from `src/client/types/worker.ts:3-7` configures the worker-side limiters.
 
 External/runtime:
@@ -46,18 +46,18 @@ External/runtime:
 ### Server-side classes
 
 - `class LimiterManager` (`src/domain/queue/limiterManager.ts:11`)
-  - `getState(name): QueueState`, `isPaused(name): boolean`, `pause(name)`, `resume(name)`
+  - `peekState(name): QueueState | undefined` (non-allocating read), `getState(name): QueueState`, `isPaused(name): boolean`, `pause(name)`, `resume(name)` (no-op on untracked queues; prunes default entries via `pruneDefaultState`)
   - `setRateLimit(queue, limit, durationMs?, ttlMs?): void`: creates `new RateLimiter(limit, limit / ((duration ?? 1000)/1000))`, so the limit means "`limit` per `duration` ms" (default: per second). `ttlMs` stamps `rateLimitExpiresAt = now + ttl` for broker-side auto-expiry. Non-finite / non-positive `duration`/`ttl` degrade to the defaults (1s window, permanent).
-  - `clearRateLimit(queue): void`: also nulls `rateLimitDuration`/`rateLimitExpiresAt`
+  - `clearRateLimit(queue): void`: also nulls `rateLimitDuration`/`rateLimitExpiresAt` and prunes the `QueueState` entry if all policy fields have returned to defaults
   - `expireRateLimitIfNeeded(queue): void`: lazy TTL check; called from the acquire path and from limit reads, so no timer exists and an expired limit can never throttle a pull
   - `tryAcquireRateLimit(queue): boolean`: `true` if no limiter is set (runs the TTL check first)
   - `getRateLimit(queue): { max; duration } | null`, `getRateLimitTtl(queue, maxJobs?): number`
   - `setConcurrency(queue, limit, activeJobIds?): void`: updates an existing `ConcurrencyLimiter` in place (its holders keep their slots); otherwise creates one seeded with `activeJobIds()`, the ids of the queue's currently active jobs
-  - `clearConcurrency(queue): void`: drops the limiter and its holders; a later set seeds a new one from the active jobs again
+  - `clearConcurrency(queue): void`: drops the limiter and its holders and prunes default `QueueState`; a later set seeds a new one from the active jobs again
   - `tryAcquireConcurrency(queue, jobId): boolean`: `true` if no limiter is set
   - `releaseConcurrency(queue, jobId): void`: frees the slot held by `jobId`; no-op when the job holds none
   - `getConcurrency(queue): number | null`, `isConcurrencyMaxed(queue): boolean`
-  - `deleteQueue(queue): void`, `getQueueNames(): string[]`, `getConfiguredQueueNames(now?): string[]`, `getStateMap(): Map<string, QueueState>`
+  - `deleteQueue(queue): void`, `clear(): void`, `getQueueNames(): string[]`, `getConfiguredQueueNames(now?): string[]`, `getStateMap(): Map<string, QueueState>`
 - `class RateLimiter` (`src/domain/types/queue.ts:35`): token bucket. `constructor(capacity, refillRate = capacity)`, `tryAcquire(): boolean`, `getTokens(): number`, `getTtl(maxJobs?)`. `refill()` guards against backward wall-clock jumps (`now <= lastRefill`) by resetting `lastRefill = now` without subtracting tokens, preventing negative token debt on NTP step adjustments.
 - `class ConcurrencyLimiter` (`src/domain/types/queue.ts:98`): `constructor(limit, activeJobIds?)`, `tryAcquire(jobId): boolean`, `release(jobId): void`, `getActive()` (number of holders), `getLimit()`, `setLimit(limit)`. It keeps a `Set<JobId>` of slot holders instead of a counter: a job that already holds a slot re-acquires it without taking another, and releasing a job that holds none changes nothing.
 - `class ProtocolRateLimiter` (`src/infrastructure/server/rateLimiter.ts`): `constructor(config?: Partial<RateLimiterConfig>)`, `isAllowed(clientId): boolean`, `getRemaining(clientId): number`, `removeClient(clientId)`, `getStats(): { activeClients, maxClients }`, `stop()`. Module helpers `getRateLimiter(config?)` (lazy singleton), `stopRateLimiter()` and `rateLimiterEnvConfig()` (the `RATE_LIMIT_*` defaults, parsed on first use and cached; `createTcpServer`/`createHttpServer` call it before binding, applying the compatibility rules below). Programmatic fields are validated in the constructor (`windowMs` finite ms >= 1 or `0` to disable rate limiting, `maxRequests` whole number >= 1, `cleanupIntervalMs` finite ms >= 1 or `0` to disable the sweep, `maxClients` whole number >= 1 defaulting to `50_000`); client keys are truncated to 128 chars and oldest entries are evicted at capacity so spoofed keys cannot OOM the map.
@@ -110,7 +110,7 @@ returning, so an elapsed temporary limit is reported as absent.
 
 ### Dashboard events emitted
 
-`ratelimit:set`, `ratelimit:cleared`, `concurrency:set`, `concurrency:cleared` (`handlers/advanced/queue.ts:103-208`); `ratelimit:rejected`, `concurrency:rejected` (pull gate, `pullStateTransition.ts:134-142`); `ratelimit:hit` (protocol limiter, `tcp.ts:106-110`, `http.ts:129-136`).
+`ratelimit:set`, `ratelimit:cleared`, `concurrency:set`, `concurrency:cleared` (`handlers/advanced/queue.ts:103-208`); `ratelimit:rejected`, `concurrency:rejected` (pull gate, `pullStateTransition.ts:149-155`); `ratelimit:hit` (protocol limiter, `tcp.ts:106-110`, `http.ts:129-136`).
 
 ## Data Models
 
@@ -161,15 +161,15 @@ capacity and eligibility state.
 
 `tryPullFromShard` (`src/application/operations/pull.ts`) runs entirely inside the shard write lock:
 
-1. If `state.paused`, return no job.
+1. If `shard.isPaused(queue)` (read without allocating `QueueState`), return no job.
 2. Ask `GroupScheduler` for the next ready ungrouped job or eligible
    priority/FIFO group head. Its secondary delayed heap and circular group
    rotation avoid scanning or reinserting an ineligible prefix of the
    authoritative heap.
-3. `shard.tryAcquireConcurrency(queue, job.id)` (`pullStateTransition.ts:134`) atomically reserves the active slot for that job. On miss, emit `concurrency:rejected` and return no job.
-4. `shard.tryAcquireRateLimit(queue)` (`pullStateTransition.ts:138`) consumes the token only after the concurrency check; if it rejects, release the job's just-acquired concurrency slot because rate-limit tokens have no rollback operation.
-5. For grouped work, `shard.acquireGroup(queue, job.groupId, job.id, scan.groupOptions, now)` (`pullStateTransition.ts:144`) atomically acquires the effective group budget and records the job as a group-slot holder **before** popping; on failure it releases the queue concurrency slot and stops.
-6. Pop/remove the selected job (`pullStateTransition.ts:149`), keep its concurrency and group slots for the entire active lifetime, and advance the round-robin cursor (`shard.advanceGroup`, `:171`).
+3. `shard.tryAcquireConcurrency(queue, job.id)` (`pullStateTransition.ts:148`) atomically reserves the active slot for that job. On miss, emit `concurrency:rejected` and return no job.
+4. `shard.tryAcquireRateLimit(queue)` (`pullStateTransition.ts:152`) consumes the token only after the concurrency check; if it rejects, release the job's just-acquired concurrency slot because rate-limit tokens have no rollback operation.
+5. For grouped work, `shard.acquireGroup(queue, job.groupId, job.id, scan.groupOptions, now)` (`pullStateTransition.ts:158`) atomically acquires the effective group budget and records the job as a group-slot holder **before** popping; on failure it releases the queue concurrency slot and stops.
+6. Pop/remove the selected job (`pullStateTransition.ts:163`), keep its concurrency and group slots for the entire active lifetime, and advance the round-robin cursor (`shard.advanceGroup`, `:185`).
 
 Batch pull repeats the same selection and acquires **one rate token + one concurrency slot per delivered job**. The concurrency slot is released only when the job exits the active state (ack, fail-to-DLQ, stall handling, lock expiry, and the claim operations), all routed through `shard.releaseJobResources` → `releaseConcurrency(queue, job.id)`. Each release also notifies the same queue, so a long-poll waiter blocked by the cap retries immediately; another queue sharing the shard cannot consume that wake-up.
 
@@ -181,7 +181,7 @@ defaults are unlimited when omitted. Group rate tokens are consumed only after
 a candidate passes queue-level admission; active capacity is released on every
 active exit while the fixed-window token remains consumed.
 
-**Token bucket math** (`LimiterManager.setRateLimit`, `src/domain/queue/limiterManager.ts:55-64`; `RateLimiter.refill`, `src/domain/types/queue.ts:58-68`): capacity is `limit`, while refill rate is `limit / (durationMs / 1000)` tokens per second. On each `tryAcquire`, elapsed-time tokens are added up to the capacity and one token is consumed when available. The queue can burst up to `limit` jobs and then sustains exactly `limit` starts per configured window (one second when `duration` is omitted). The bucket is consumed at pull time, not at completion.
+**Token bucket math** (`LimiterManager.setRateLimit`, `src/domain/queue/limiterManager.ts:63-72`; `RateLimiter.refill`, `src/domain/types/queue.ts:58-68`): capacity is `limit`, while refill rate is `limit / (durationMs / 1000)` tokens per second. On each `tryAcquire`, elapsed-time tokens are added up to the capacity and one token is consumed when available. The queue can burst up to `limit` jobs and then sustains exactly `limit` starts per configured window (one second when `duration` is omitted). The bucket is consumed at pull time, not at completion.
 
 ### Concurrency slot ownership
 
@@ -283,7 +283,10 @@ run, a failed handoff, obliterate, and restart) and
 `QueueManager.setRateLimit/setConcurrency` (and their clears) route to the
 owning shard's `LimiterManager`, then call `persistQueueState`
 (`application/queue-manager/limits.ts`). `setConcurrency` passes a lazy
-`activeJobIdsOf` supplier, evaluated only when a new limiter is created. The persistence helper upserts the row
+`activeJobIdsOf` supplier, evaluated only when a new limiter is created. Both
+`persistQueueState` and `getQueueLimits` inspect `shard.peekState(queue)` so
+read-only limit queries and default resets do not allocate phantom `QueueState`
+entries. The persistence helper upserts the row
 or deletes it when all queue policy has returned to defaults. Startup recovery
 reapplies the state directly to the shard without a write-back loop
 (`application/background/recovery/`).
@@ -356,14 +359,14 @@ Key invariant: **if `limiter.groupKey` is set, the `WorkerRateLimiter` is disabl
 
 ## Concurrency & Locking
 
-- Server per-queue rate/concurrency checks (`tryAcquireRateLimit`, `tryAcquireConcurrency`, `releaseConcurrency`) run **inside the shard write lock** held during pull (`pull.ts:126,227`), so check-and-acquire is atomic with respect to other pullers on the same shard. There is no separate limiter lock; the limiter state lives within the shard's lock domain. See the lock hierarchy in [Concurrency & Locking](./concurrency-and-locking.md).
+- Server per-queue rate/concurrency checks (`tryAcquireRateLimit`, `tryAcquireConcurrency`, `releaseConcurrency`) run **inside the shard write lock** held during pull (`pull.ts:127,228`), so check-and-acquire is atomic with respect to other pullers on the same shard. There is no separate limiter lock; the limiter state lives within the shard's lock domain. See the lock hierarchy in [Concurrency & Locking](./concurrency-and-locking.md).
 - `LimiterManager` and its `RateLimiter`/`ConcurrencyLimiter` are single-threaded JS objects with no internal locking; safety comes entirely from the surrounding shard lock. `QueueManager.setConcurrency` is synchronous, so the seed scan and the limiter swap cannot interleave with a pull's synchronous dequeue section.
 - The acquire-at-pull / release-at-terminal pattern means a slot is held for the full active lifetime of a job. Because concurrency and group slots are keyed by job id, a duplicate or late release is harmless; any exit path that forgets to call `releaseJobResources` would still leak that job's slot; all known paths (ack, fail, stall, lock-expiry, cancel, obliterate-time release, and the management claim ops `moveActiveToWait`/`moveToWaitingChildren`/`moveJobToDelayed`/`discardJob`) route through it (repro: `test/repro-slot-release-claim-paths.test.ts`).
 - `ProtocolRateLimiter`, `WorkerRateLimiter`, and `GroupConcurrencyLimiter` are not lock-protected; each is owned by a single connection/worker context.
 
 ## Edge Cases & Failure Modes
 
-- **Default = unlimited per queue.** No `RateLimiter`/`ConcurrencyLimiter` exists until explicitly set; `tryAcquire*` returns `true` when absent (`limiterManager.ts:90`, `:141`). The only always-on throttle is the protocol limiter at 10000 req/60s per client (the known "rate limit defaults to Infinity" caveat refers to per-queue limits being off by default).
+- **Default = unlimited per queue.** No `RateLimiter`/`ConcurrencyLimiter` exists until explicitly set; `tryAcquire*` returns `true` when absent (`limiterManager.ts:99`, `:153`). Returning a queue to default state (`resume`, `clearRateLimit`, `clearConcurrency`) deletes its `QueueState` map entry via `pruneDefaultState` (`limiterManager.ts:207-216`). The only always-on throttle is the protocol limiter at 10000 req/60s per client (the known "rate limit defaults to Infinity" caveat refers to per-queue limits being off by default).
 - **`setGlobalRateLimit(max, duration)` honors `duration` end-to-end** (client → wire `duration` field → `LimiterManager` refill rate), matching BullMQ's `{max per duration}` semantics in both modes. Servers older than 2.8.35 ignore the field and fall back to the 1s bucket. The worker-side `WorkerRateLimiter` independently honors its own `{max, duration}`.
 - The official TypeScript and Python network SDKs forward the same custom
   window as wire `duration`; omitting it preserves the broker's 1,000 ms
@@ -379,8 +382,8 @@ Key invariant: **if `limiter.groupKey` is set, the `WorkerRateLimiter` is disabl
   - `GroupConcurrencyLimiter.release` deletes a group's map entry once its count hits 0, so idle groups do not accumulate (`groupConcurrency.ts:95-103`).
 - **Negative/non-positive limits:** CLI rejects `limit <= 0`; TCP handlers only require a finite number, so `RateLimit limit:0` would create a token bucket that never refills enough to grant a token (effectively blocks the queue). `ConcurrencyLimiter` with limit `0` blocks all pulls.
 - **Candidate guard:** `tryDequeueNextJob` reserves the concurrency and group slots under the peeked candidate's id and activates the job it pops only when the two ids match. On a mismatch (or an empty pop) it releases the candidate's slots, returns a popped job to the queue unchanged (it was never checked for expiry, readiness or limits, and a re-keyed reservation would admit it unchecked), logs the mismatch and stops the pull, so no slot is ever held under an id that is not active (`test/pull-dequeue-candidate-guard.test.ts`).
-- **Batch pull partial fill:** if rate or concurrency runs out mid-batch, `tryDequeueNextJob` returns `stop`; the batch loop breaks and returns the jobs gathered so far (`pullStateTransition.ts:132-147`, `pull.ts:239-247`), never an error.
-- **Slot release on requeue:** a failed processing handoff triggers `requeueJob`, which releases the concurrency slot and group slot before pushing the job back, preventing a permanent slot leak on transient pull failures (`pullStateTransition.ts:189-226`). The job stays in its processing shard until a second critical section removes it; an outcome that reaches it in between releases nothing, because the job no longer holds either slot.
+- **Batch pull partial fill:** if rate or concurrency runs out mid-batch, `tryDequeueNextJob` returns `stop`; the batch loop breaks and returns the jobs gathered so far (`pullStateTransition.ts:148-161`, `pull.ts:239-247`), never an error.
+- **Slot release on requeue:** a failed processing handoff triggers `requeueJob`, which releases the concurrency slot and group slot before pushing the job back, preventing a permanent slot leak on transient pull failures (`pullStateTransition.ts:212-249`). The job stays in its processing shard until a second critical section removes it; an outcome that reaches it in between releases nothing, because the job no longer holds either slot.
 - **ACK in flight during cleanup:** an ACK or fail takes the job out of processing and releases its slots in a later critical section. Cleanup's orphaned-index sweep deletes a `processing` index entry only after a later sweep, at least `ORPHAN_INDEX_CONFIRM_MS` (60 s) on, finds the same location object, so it can no longer make that ACK drop the job and leak its slots (see [Background Tasks](./background-tasks.md)).
 - **Limit set while jobs are active:** they count toward it (see Concurrency slot ownership); `isMaxed()` / `GetQueueLimits.maxed` report saturation from the same holder count.
 - **Worker rate tokens represent starts:** admission consumes exactly one token

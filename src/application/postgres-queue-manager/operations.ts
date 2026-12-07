@@ -7,14 +7,26 @@ import {
 import type { JobId } from '../../domain/types/job';
 import { PostgresQueueManagerCloud } from './cloud';
 
+const CLIENT_RELEASE_SESSION_MIN_TTL_MS = 120_000;
+const MAX_CLIENT_RELEASE_SESSIONS = 10_000;
+
 interface ClientReleaseSession {
   readonly leases: Map<JobId, string>;
+  readonly createdAt: number;
   released: number;
   inFlight: Promise<number> | null;
 }
 
 export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
   private readonly clientReleaseSessions = new Map<string, ClientReleaseSession>();
+
+  override async shutdownPostgres(): Promise<void> {
+    try {
+      await super.shutdownPostgres();
+    } finally {
+      this.clientReleaseSessions.clear();
+    }
+  }
 
   override async cancel(id: JobId): Promise<boolean> {
     return await this.runPostgresOperation(async () => {
@@ -191,15 +203,55 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
     const admitted = this.operations.tryRunSync(() => {
       const session = this.getClientReleaseSession(clientId);
       const tracked = session?.leases.size ?? 0;
-      if (tracked > 0)
-        this.enqueueWrite(() => this.runClientRelease(clientId).then(() => undefined));
+      if (tracked > 0 && session) {
+        try {
+          this.enqueueWrite(() =>
+            this.runClientRelease(clientId)
+              .then(() => undefined)
+              .finally(() => this.clearIdleReleaseSession(clientId, session))
+          );
+        } catch (error) {
+          this.clearIdleReleaseSession(clientId, session);
+          throw error;
+        }
+      }
       return tracked;
     });
     if (admitted.accepted) return admitted.value;
     return this.clientReleaseSessions.get(clientId)?.leases.size ?? 0;
   }
 
+  private clearIdleReleaseSession(clientId: string, session: ClientReleaseSession): void {
+    if (this.clientReleaseSessions.get(clientId) === session && session.inFlight === null) {
+      this.clientReleaseSessions.delete(clientId);
+    }
+  }
+
+  private clientReleaseSessionTtlMs(): number {
+    const lockTimeoutMs = this.postgresStore?.config?.lockTimeoutMs;
+    if (typeof lockTimeoutMs === 'number' && Number.isFinite(lockTimeoutMs) && lockTimeoutMs > 0) {
+      return Math.max(lockTimeoutMs * 2, CLIENT_RELEASE_SESSION_MIN_TTL_MS);
+    }
+    return CLIENT_RELEASE_SESSION_MIN_TTL_MS;
+  }
+
+  private pruneClientReleaseSessions(now: number): void {
+    if (this.clientReleaseSessions.size === 0) return;
+    const cutoff = now - this.clientReleaseSessionTtlMs();
+    for (const [id, session] of this.clientReleaseSessions) {
+      if (session.createdAt > cutoff) break;
+      if (session.inFlight === null) this.clientReleaseSessions.delete(id);
+    }
+    if (this.clientReleaseSessions.size < MAX_CLIENT_RELEASE_SESSIONS) return;
+    for (const [id, session] of this.clientReleaseSessions) {
+      if (this.clientReleaseSessions.size < MAX_CLIENT_RELEASE_SESSIONS) break;
+      if (session.inFlight === null) this.clientReleaseSessions.delete(id);
+    }
+  }
+
   private getClientReleaseSession(clientId: string): ClientReleaseSession | null {
+    const now = Date.now();
+    this.pruneClientReleaseSessions(now);
     const current = this.clientReleaseSessions.get(clientId);
     if (current) return current;
     const leases = new Map<JobId, string>();
@@ -210,7 +262,7 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
     }
     if (this.clientJobs.get(clientId)?.size === 0) this.clientJobs.delete(clientId);
     if (leases.size === 0) return null;
-    const session: ClientReleaseSession = { leases, released: 0, inFlight: null };
+    const session: ClientReleaseSession = { leases, createdAt: now, released: 0, inFlight: null };
     this.clientReleaseSessions.set(clientId, session);
     return session;
   }

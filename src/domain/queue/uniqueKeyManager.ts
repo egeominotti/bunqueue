@@ -97,6 +97,11 @@ export class UniqueKeyManager {
     this.keys.delete(queue);
   }
 
+  /** Clear all unique keys across every queue */
+  clear(): void {
+    this.keys.clear();
+  }
+
   /** Get the underlying map (for backward compatibility) */
   getMap(): Map<string, Map<string, UniqueKeyEntry>> {
     return this.keys;

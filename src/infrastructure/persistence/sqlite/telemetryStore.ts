@@ -1,6 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import type { QueueMetricType } from '../../../domain/types/metrics';
 import type { JobEvent } from '../../../domain/types/queue';
+import { LRUMap } from '../../../shared/lru';
 import {
   applyQueueEvents,
   groupMetricEvents,
@@ -22,10 +23,7 @@ export interface MetricMetaRow {
   prev_count: number;
 }
 
-interface EventCountRow {
-  queue: string;
-  count: number;
-}
+const DEFAULT_MAX_TRACKED_QUEUES = 50_000;
 
 function prepareTelemetryStatements(db: Database) {
   return {
@@ -61,7 +59,6 @@ function prepareTelemetryStatements(db: Database) {
     trimBuckets: db.prepare(
       'DELETE FROM queue_metric_buckets WHERE queue = ? AND type = ? AND minute < ?'
     ),
-    loadEventCounts: db.prepare('SELECT queue, COUNT(*) AS count FROM queue_events GROUP BY queue'),
     countEvents: db.prepare('SELECT COUNT(*) AS count FROM queue_events WHERE queue = ?'),
     readMetricMeta: db.prepare(
       'SELECT total_count, prev_ts, prev_count FROM queue_metrics_meta WHERE queue = ? AND type = ?'
@@ -80,7 +77,8 @@ type TelemetryStatements = ReturnType<typeof prepareTelemetryStatements>;
 /** Owns SQLite telemetry statements, transactions, and exact event retention counts. */
 export class SqliteTelemetryStore {
   private readonly statements: TelemetryStatements;
-  private readonly eventCounts = new Map<string, number>();
+  private readonly maxTrackedQueues: number;
+  private readonly eventCounts: LRUMap<string, number>;
   private readonly writeTransaction: (
     batch: readonly PreparedQueueEvent[],
     metricGroups: readonly MetricGroup[],
@@ -89,10 +87,13 @@ export class SqliteTelemetryStore {
   ) => QueueEventCountUpdate[];
   private readonly clearTransaction: (queue: string) => void;
 
-  constructor(db: Database) {
+  constructor(db: Database, maxTrackedQueues = DEFAULT_MAX_TRACKED_QUEUES) {
+    if (!Number.isInteger(maxTrackedQueues) || maxTrackedQueues < 0) {
+      throw new RangeError('maxTrackedQueues must be a non-negative integer');
+    }
+    this.maxTrackedQueues = maxTrackedQueues;
+    this.eventCounts = new LRUMap<string, number>(maxTrackedQueues);
     this.statements = prepareTelemetryStatements(db);
-    const rows = this.statements.loadEventCounts.all() as EventCountRow[];
-    for (const row of rows) this.eventCounts.set(row.queue, row.count);
 
     this.writeTransaction = db.transaction((batch, metricGroups, eventLimit, metricLimit) =>
       applyQueueEvents({
@@ -121,8 +122,7 @@ export class SqliteTelemetryStore {
       Math.max(0, Math.floor(maxMetricDataPoints))
     );
     for (const update of updates) {
-      if (update.count === 0) this.eventCounts.delete(update.queue);
-      else this.eventCounts.set(update.queue, update.count);
+      this.setEventCount(update.queue, update.count);
     }
   }
 
@@ -160,11 +160,15 @@ export class SqliteTelemetryStore {
     this.eventCounts.delete(queue);
   }
 
+  private setEventCount(queue: string, count: number): void {
+    if (count === 0 || this.maxTrackedQueues === 0) this.eventCounts.delete(queue);
+    else this.eventCounts.set(queue, count);
+  }
+
   private refreshEventCount(queue: string): number {
     const row = this.statements.countEvents.get(queue) as { count: number } | null;
     const count = row?.count ?? 0;
-    if (count === 0) this.eventCounts.delete(queue);
-    else this.eventCounts.set(queue, count);
+    this.setEventCount(queue, count);
     return count;
   }
 }

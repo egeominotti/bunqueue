@@ -216,7 +216,7 @@ export class QueueManagerLimits extends QueueManagerControl {
   protected override persistQueueState(queue: string): void {
     if (!this.storage) return;
     const shard = this.shards[shardIndex(queue)];
-    const state = shard.getState(queue);
+    const state = shard.peekState(queue);
     const stallConfig = shard.getStallConfig(queue);
     const dlqConfig = shard.getDlqConfig(queue);
     const hasCustomStallConfig =
@@ -230,10 +230,13 @@ export class QueueManagerLimits extends QueueManagerControl {
       dlqConfig.maxAutoRetries !== DEFAULT_DLQ_CONFIG.maxAutoRetries ||
       dlqConfig.maxAge !== DEFAULT_DLQ_CONFIG.maxAge ||
       dlqConfig.maxEntries !== DEFAULT_DLQ_CONFIG.maxEntries;
+    const paused = state?.paused ?? false;
+    const rateLimit = state?.rateLimit ?? null;
+    const concurrencyLimit = state?.concurrencyLimit ?? null;
     if (
-      !state.paused &&
-      state.rateLimit === null &&
-      state.concurrencyLimit === null &&
+      !paused &&
+      rateLimit === null &&
+      concurrencyLimit === null &&
       !hasCustomStallConfig &&
       !hasCustomDlqConfig
     ) {
@@ -241,11 +244,11 @@ export class QueueManagerLimits extends QueueManagerControl {
       return;
     }
     this.storage.saveQueueState(queue, {
-      paused: state.paused,
-      rateLimit: state.rateLimit,
-      concurrencyLimit: state.concurrencyLimit,
-      rateLimitDuration: state.rateLimitDuration,
-      rateLimitExpiresAt: state.rateLimitExpiresAt,
+      paused,
+      rateLimit,
+      concurrencyLimit,
+      rateLimitDuration: state?.rateLimitDuration ?? null,
+      rateLimitExpiresAt: state?.rateLimitExpiresAt ?? null,
       stallConfig,
       dlqConfig,
     });
@@ -257,8 +260,11 @@ export class QueueManagerLimits extends QueueManagerControl {
   } {
     const shard = this.shards[shardIndex(queue)];
     shard.expireRateLimitIfNeeded(queue);
-    const state = shard.getState(queue);
-    return { rateLimit: state.rateLimit, concurrencyLimit: state.concurrencyLimit };
+    const state = shard.peekState(queue);
+    return {
+      rateLimit: state?.rateLimit ?? null,
+      concurrencyLimit: state?.concurrencyLimit ?? null,
+    };
   }
 
   getQueueLimitStatus(queue: string, maxJobs?: number) {

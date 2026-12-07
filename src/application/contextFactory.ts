@@ -173,6 +173,7 @@ export class ContextFactory {
       broadcastBatch: this.deps.eventsManager.broadcastBatch.bind(this.deps.eventsManager),
       dashboardEmit: this.callbacks.emitDashboardEvent,
       clearFlowFailures: this.callbacks.clearFlowFailures,
+      isShutdown: this.callbacks.isShutdown,
     };
   }
 

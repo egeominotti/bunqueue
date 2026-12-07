@@ -16,6 +16,7 @@ import { createDlqJobMethods, type DlqJobContext } from './dlqJobMethods';
 import { resolvePublicJobPayload } from '../jobHelpers';
 import { toPublicDlqStats } from './dlqStats';
 import { sendInBackground, type BackgroundReporting } from './backgroundCommand';
+import { LRUMap } from '../../shared/lru';
 
 /** The sync mutators send without awaiting; see backgroundCommand.ts for failures. */
 interface DlqContext extends BackgroundReporting {
@@ -24,8 +25,15 @@ interface DlqContext extends BackgroundReporting {
   tcp: TcpConnectionPool | null;
 }
 
+const TCP_DLQ_CONFIG_CACHE_MAX = 10_000;
+
 /** Client-side cache for TCP mode */
-const tcpDlqConfigCache = new Map<string, Partial<DlqConfig>>();
+const tcpDlqConfigCache = new LRUMap<string, Partial<DlqConfig>>(TCP_DLQ_CONFIG_CACHE_MAX);
+
+/** Clear cached TCP DLQ configuration for a queue */
+export function clearCachedDlqConfig(queue: string): void {
+  tcpDlqConfigCache.delete(queue);
+}
 
 /** Set DLQ configuration */
 export function setDlqConfig(ctx: DlqContext, config: Partial<DlqConfig>): void {

@@ -64,6 +64,9 @@ export class ShardLimits extends ShardKeys {
     this.groupScheduler.clearQueue(queue);
     this.clearActiveGroups(queue);
   }
+  compactSecondaryQueues(staleThreshold = 0.2): void {
+    this.groupScheduler.compact(staleThreshold);
+  }
   setGroupRateLimit(queue: string, groupId: string, max: number, duration: number): void {
     this.groupLimiterManager.setRateLimit(queue, groupId, max, duration);
   }
