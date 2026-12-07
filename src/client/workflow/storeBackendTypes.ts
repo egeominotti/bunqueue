@@ -86,7 +86,7 @@ export function isWorkflowStoreTransientError(error: unknown): boolean {
 }
 
 const TRANSIENT_ENQUEUE_ERROR_RE =
-  /^(Internal server error|Storage unavailable|Connection closed|Connection lost|Not connected|Command timeout|Request timeout|Socket closed)/i;
+  /^(Internal server error|Storage unavailable|Connection closed|Connection lost|Connection timeout|Connection error:|Failed to connect|Not connected|Command timeout|Request timeout|Socket closed)/i;
 
 /** True when a workflow step enqueue failure is a transient broker/network outage rather than a permanent error. */
 export function isTransientWorkflowEnqueueError(error: unknown): boolean {

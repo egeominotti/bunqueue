@@ -36,7 +36,11 @@ const MAX_FAILOVER_ATTEMPTS = 4;
 const FAILOVER_BACKOFF_MS = [200, 500, 1000] as const;
 const RETRYABLE_SQL_STATES = new Set(['40001', '40P01', '55P03']);
 const FAILOVER_SQL_STATES = new Set(['08001', '08004', '25006', '57P03']);
-const FAILOVER_ERROR_CODES = new Set(['ERR_POSTGRES_CONNECTION_TIMEOUT']);
+const FAILOVER_ERROR_CODES = new Set([
+  'ERR_POSTGRES_CONNECTION_TIMEOUT',
+  'ERR_POSTGRES_CONNECTION_REFUSED',
+  'ERR_POSTGRES_CONNECTION_FAILED',
+]);
 const TRANSIENT_SQL_STATES = new Set([
   '08000',
   '08001',
@@ -54,6 +58,10 @@ const TRANSIENT_SQL_STATES = new Set([
 const TRANSIENT_ERROR_CODES = new Set([
   'ERR_POSTGRES_CONNECTION_CLOSED',
   'ERR_POSTGRES_CONNECTION_TIMEOUT',
+  'ERR_POSTGRES_CONNECTION_REFUSED',
+  'ERR_POSTGRES_CONNECTION_FAILED',
+  'ERR_POSTGRES_IDLE_TIMEOUT',
+  'ERR_POSTGRES_LIFETIME_TIMEOUT',
   'ECONNREFUSED',
   'ECONNRESET',
   'ETIMEDOUT',
@@ -182,16 +190,30 @@ function extractSqlState(error: unknown): string | null {
   return null;
 }
 
+function matchesWorkflowPgError(
+  error: unknown,
+  errorCodes: ReadonlySet<string>,
+  sqlStates: ReadonlySet<string>,
+  depth = 0
+): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const record = error as Record<string, unknown>;
+  if (typeof record.code === 'string' && errorCodes.has(record.code)) return true;
+  if (typeof record.errno === 'string' && errorCodes.has(record.errno)) return true;
+  const state = extractSqlState(error);
+  if (state !== null && sqlStates.has(state)) return true;
+  if (depth < 4 && record.cause !== undefined && record.cause !== error) {
+    return matchesWorkflowPgError(record.cause, errorCodes, sqlStates, depth + 1);
+  }
+  return false;
+}
+
 /**
  * True only for pre-commit connection-establishment or read-only standby failover
  * errors that guarantee zero mutation occurred on PostgreSQL.
  */
 export function isRetryableWorkflowPgFailoverError(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false;
-  const code = (error as Record<string, unknown>).code;
-  if (typeof code === 'string' && FAILOVER_ERROR_CODES.has(code)) return true;
-  const state = extractSqlState(error);
-  return state !== null && FAILOVER_SQL_STATES.has(state);
+  return matchesWorkflowPgError(error, FAILOVER_ERROR_CODES, FAILOVER_SQL_STATES);
 }
 
 /**
@@ -199,16 +221,7 @@ export function isRetryableWorkflowPgFailoverError(error: unknown): boolean {
  * errors on internal store operations (not rollback-certain; do not use for tx replay).
  */
 export function isTransientWorkflowPgError(error: unknown, depth = 0): boolean {
-  if (typeof error !== 'object' || error === null) return false;
-  const record = error as Record<string, unknown>;
-  if (typeof record.code === 'string' && TRANSIENT_ERROR_CODES.has(record.code)) return true;
-  if (typeof record.errno === 'string' && TRANSIENT_ERROR_CODES.has(record.errno)) return true;
-  const state = extractSqlState(error);
-  if (state !== null && TRANSIENT_SQL_STATES.has(state)) return true;
-  if (depth < 4 && record.cause !== undefined && record.cause !== error) {
-    return isTransientWorkflowPgError(record.cause, depth + 1);
-  }
-  return false;
+  return matchesWorkflowPgError(error, TRANSIENT_ERROR_CODES, TRANSIENT_SQL_STATES, depth);
 }
 
 /** Retry rollback-certain failover/startup errors during live primary promotion. */
