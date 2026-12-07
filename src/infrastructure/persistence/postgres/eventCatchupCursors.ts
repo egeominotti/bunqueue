@@ -26,6 +26,12 @@ export class PostgresEventCatchupCursors {
     this.appliedCommitSeqs.set(queue, Math.max(this.appliedThrough(queue), commitSeq));
   }
 
+  /** Reclaim per-queue catch-up bookkeeping after queue obliteration. */
+  forget(queue: string): void {
+    this.appliedCommitSeqs.delete(queue);
+    this.handledPruneWatermarks.delete(queue);
+  }
+
   /** Record a prune watermark as accounted for and report whether it was new. */
   remember(watermark: PostgresEventPruneWatermark): boolean {
     const { queue, commitSeq, prunedThrough, selfPrunedCommitSeq } = watermark;

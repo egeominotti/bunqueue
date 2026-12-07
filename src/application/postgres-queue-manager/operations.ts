@@ -190,7 +190,7 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
   override forceReleaseClientJobs(clientId: string): number {
     const admitted = this.operations.tryRunSync(() => {
       const session = this.getClientReleaseSession(clientId);
-      const tracked = session.leases.size;
+      const tracked = session?.leases.size ?? 0;
       if (tracked > 0)
         this.enqueueWrite(() => this.runClientRelease(clientId).then(() => undefined));
       return tracked;
@@ -199,7 +199,7 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
     return this.clientReleaseSessions.get(clientId)?.leases.size ?? 0;
   }
 
-  private getClientReleaseSession(clientId: string): ClientReleaseSession {
+  private getClientReleaseSession(clientId: string): ClientReleaseSession | null {
     const current = this.clientReleaseSessions.get(clientId);
     if (current) return current;
     const leases = new Map<JobId, string>();
@@ -209,6 +209,7 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
       else this.unregisterClientJob(clientId, id);
     }
     if (this.clientJobs.get(clientId)?.size === 0) this.clientJobs.delete(clientId);
+    if (leases.size === 0) return null;
     const session: ClientReleaseSession = { leases, released: 0, inFlight: null };
     this.clientReleaseSessions.set(clientId, session);
     return session;
@@ -216,6 +217,7 @@ export class PostgresQueueManagerOperations extends PostgresQueueManagerCloud {
 
   private async runClientRelease(clientId: string): Promise<number> {
     const session = this.getClientReleaseSession(clientId);
+    if (!session) return 0;
     if (session.inFlight) return await session.inFlight;
     const attempt = this.releaseClientSession(clientId, session).finally(() => {
       if (session.inFlight === attempt) session.inFlight = null;

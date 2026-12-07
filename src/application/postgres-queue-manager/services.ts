@@ -9,6 +9,15 @@ import { PostgresQueueManagerControl } from './control';
 export class PostgresQueueManagerServices extends PostgresQueueManagerControl {
   private readonly workerRegistrationSeq = new Map<string, number>();
   private nextWorkerRegSeq = 0;
+  private workerRemovalHooked = false;
+
+  private ensureWorkerRemovalHook(): void {
+    if (this.workerRemovalHooked) return;
+    this.workerRemovalHooked = true;
+    this.workerManager?.onRemove?.((id) => {
+      this.workerRegistrationSeq.delete(id);
+    });
+  }
 
   override registerWorker(
     name: string,
@@ -17,6 +26,7 @@ export class PostgresQueueManagerServices extends PostgresQueueManagerControl {
     options?: CreateWorkerOptions
   ): Worker {
     return this.operations.runSync(() => {
+      this.ensureWorkerRemovalHook();
       const worker = super.registerWorker(name, queues, concurrency, options);
       this.workerRegistrationSeq.set(worker.id, ++this.nextWorkerRegSeq);
       this.enqueueWrite(() => this.postgresStore.saveWorker(worker).then(() => undefined));
@@ -32,6 +42,7 @@ export class PostgresQueueManagerServices extends PostgresQueueManagerControl {
   ): Promise<Worker> {
     return await this.runPostgresOperation(async () => {
       await this.postgresReady;
+      this.ensureWorkerRemovalHook();
       const worker = super.registerWorker(name, queues, concurrency, options);
       const seq = ++this.nextWorkerRegSeq;
       this.workerRegistrationSeq.set(worker.id, seq);
@@ -75,6 +86,7 @@ export class PostgresQueueManagerServices extends PostgresQueueManagerControl {
   }
 
   override unregisterWorkersByClientId(clientId: string): number {
+    this.ensureWorkerRemovalHook();
     const admitted = this.operations.tryRunSync(() => {
       const removed = super.unregisterWorkersByClientId(clientId);
       this.enqueueWrite(() =>

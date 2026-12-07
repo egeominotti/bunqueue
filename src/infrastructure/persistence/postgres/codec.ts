@@ -50,12 +50,18 @@ export function decodePostgresJob(row: PostgresJobRow): PostgresStoredJob {
   );
   const normalizedJob = { ...job, id: jobId(String(job.id)) };
   setDlqRetryState(normalizedJob, dlqRetryState);
+  const decodedDlqEntry = decodePostgresValue<DlqEntry | null>(
+    row.dlq_entry,
+    null,
+    `postgresDlq:${row.id}`
+  );
+  const dlqEntry = decodedDlqEntry ? { ...decodedDlqEntry, job: normalizedJob } : null;
   return {
     job: normalizedJob,
     state: row.state,
     result: decodePostgresValue(row.result, null, `postgresResult:${row.id}`),
     error: row.error,
-    dlqEntry: decodePostgresValue<DlqEntry | null>(row.dlq_entry, null, `postgresDlq:${row.id}`),
+    dlqEntry,
     dlqRetryState,
     token: row.lease_token,
     leaseOwner: row.lease_owner,
@@ -87,10 +93,14 @@ export function decodePostgresEvent(row: {
   payload: Uint8Array | null;
 }): PostgresStoreEvent {
   const payload = decodePostgresValue<EventPayload>(row.payload, {}, `postgresEvent:${row.id}`);
+  const decodedJob = payload.job ? { ...payload.job, id: jobId(String(payload.job.id)) } : null;
   const dlqEntry = payload.dlqEntry
     ? {
         ...payload.dlqEntry,
-        job: { ...payload.dlqEntry.job, id: jobId(String(payload.dlqEntry.job.id)) },
+        job:
+          decodedJob && String(payload.dlqEntry.job.id) === String(decodedJob.id)
+            ? decodedJob
+            : { ...payload.dlqEntry.job, id: jobId(String(payload.dlqEntry.job.id)) },
       }
     : payload.dlqEntry;
   return {
@@ -99,7 +109,7 @@ export function decodePostgresEvent(row: {
     type: row.event_type,
     jobId: jobId(row.job_id),
     occurredAt: numeric(row.occurred_at) ?? 0,
-    job: payload.job ? { ...payload.job, id: jobId(String(payload.job.id)) } : null,
+    job: decodedJob,
     state: payload.state ?? null,
     ...(Object.hasOwn(payload, 'result') && { result: payload.result }),
     ...(payload.error !== undefined && { error: payload.error }),

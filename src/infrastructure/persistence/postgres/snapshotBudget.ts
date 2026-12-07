@@ -14,11 +14,11 @@ export async function assertPostgresSnapshotBudget(
   const queueFilter = queue ?? null;
   const [weight] = await sql<SnapshotWeightRow[]>`
     WITH ranked_completed AS (
-      SELECT payload, result, dlq_entry, dlq_retry_state,
-        SUM(octet_length(payload) + COALESCE(octet_length(result), 0))
+      SELECT payload, dlq_entry, dlq_retry_state,
+        SUM(octet_length(payload))
           OVER (ORDER BY completed_at DESC NULLS LAST, id DESC) AS cumulative_bytes
       FROM (
-        SELECT payload, result, dlq_entry, dlq_retry_state, completed_at, id
+        SELECT payload, dlq_entry, dlq_retry_state, completed_at, id
         FROM bunqueue_jobs
         WHERE namespace = ${ctx.config.namespace}
           AND (${queueFilter}::text IS NULL OR queue = ${queueFilter})
@@ -27,13 +27,13 @@ export async function assertPostgresSnapshotBudget(
         LIMIT ${ctx.config.maxCompletedJobs}
       ) AS top_completed
     ), retained_jobs AS MATERIALIZED (
-      SELECT payload, result, dlq_entry, dlq_retry_state
+      SELECT payload, dlq_entry, dlq_retry_state
       FROM bunqueue_jobs
       WHERE namespace = ${ctx.config.namespace}
         AND (${queueFilter}::text IS NULL OR queue = ${queueFilter})
         AND state <> 'completed'
       UNION ALL
-      SELECT payload, result, dlq_entry, dlq_retry_state
+      SELECT payload, dlq_entry, dlq_retry_state
       FROM ranked_completed
       WHERE cumulative_bytes <= ${ctx.config.maxCompletedPayloadBytes}
     ), pinned AS MATERIALIZED (
@@ -81,7 +81,7 @@ export async function assertPostgresSnapshotBudget(
       (
         COALESCE((
           SELECT SUM(
-            octet_length(payload) + COALESCE(octet_length(result), 0) +
+            octet_length(payload) +
             COALESCE(octet_length(dlq_entry), 0) +
             COALESCE(octet_length(dlq_retry_state), 0)
           ) FROM retained_jobs

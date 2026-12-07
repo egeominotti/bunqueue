@@ -270,7 +270,8 @@ export class PostgresEventStream {
     const { event, commitSeq } = entry;
     this.journalCursor = { commitSeq, eventId: event.id };
     this.cursor = Math.max(this.cursor, event.id);
-    this.queueCursors.applied(event.queue, commitSeq);
+    if (event.type === 'queue-obliterated') this.queueCursors.forget(event.queue);
+    else this.queueCursors.applied(event.queue, commitSeq);
     if (requiresQueueInvalidation(event)) this.invalidateQueue(event.queue);
     notifyListeners(this.listeners, { ...event, commitSeq });
   }

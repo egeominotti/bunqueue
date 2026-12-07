@@ -19,6 +19,7 @@ import { workerCleanupIntervalMs, workerTimeoutMs } from '../shared/workerTimeou
  */
 export class WorkerManager {
   private readonly workers = new Map<WorkerId, Worker>();
+  private readonly removeListeners = new Set<(workerId: WorkerId) => void>();
   private cleanupInterval: SafeTimer | null = null;
   private dashboardEmit: ((event: string, data: Record<string, unknown>) => void) | null = null;
 
@@ -35,6 +36,24 @@ export class WorkerManager {
   /** Set the dashboard event emitter callback */
   setDashboardEmit(callback: (event: string, data: Record<string, unknown>) => void): void {
     this.dashboardEmit = callback;
+  }
+
+  /** Subscribe to worker removals (explicit unregister, client disconnect, or stale sweep) */
+  onRemove(listener: (workerId: WorkerId) => void): () => void {
+    this.removeListeners.add(listener);
+    return () => {
+      this.removeListeners.delete(listener);
+    };
+  }
+
+  private notifyRemoved(id: WorkerId): void {
+    for (const listener of this.removeListeners) {
+      try {
+        listener(id);
+      } catch {
+        // Listener isolation: do not interrupt worker cleanup loops.
+      }
+    }
   }
 
   /** Register a new worker */
@@ -70,7 +89,9 @@ export class WorkerManager {
       // Adjust running counters before removal
       this.totalActiveJobsCounter -= worker.activeJobs;
     }
-    return this.workers.delete(id);
+    const deleted = this.workers.delete(id);
+    if (deleted) this.notifyRemoved(id);
+    return deleted;
   }
 
   /** Unregister all workers associated with a TCP client ID */
@@ -80,6 +101,7 @@ export class WorkerManager {
       if (worker.clientId === clientId) {
         this.totalActiveJobsCounter -= worker.activeJobs;
         this.workers.delete(id);
+        this.notifyRemoved(id);
         this.dashboardEmit?.('worker:disconnected', { workerId: id, name: worker.name, clientId });
         removed++;
       }
@@ -233,6 +255,7 @@ export class WorkerManager {
         // Adjust running counters before removal
         this.totalActiveJobsCounter -= worker.activeJobs;
         this.workers.delete(id);
+        this.notifyRemoved(id);
         this.dashboardEmit?.('worker:removed-stale', { workerId: id, name: worker.name });
       }
     }

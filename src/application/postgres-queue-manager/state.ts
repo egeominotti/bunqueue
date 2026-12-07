@@ -215,8 +215,7 @@ export abstract class PostgresQueueManagerState extends QueueManager {
       );
       const events = buffer.take();
       if (!events && attempt === 0) continue;
-      this.postgresSnapshot.hydrate(rows, completedCountsByQueue);
-      this.postgresSnapshot.hydrateResults(results);
+      this.postgresSnapshot.hydrate(rows, completedCountsByQueue, results);
       this.cronScheduler.load([...crons]);
       for (const state of states) this.postgresSnapshot.setQueueState(state);
       for (const event of events ?? []) {

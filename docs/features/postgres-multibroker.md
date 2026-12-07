@@ -356,9 +356,20 @@ completion results in `PostgresQueueSnapshot`: `put()` strips `result`
 (`stripSnapshotResult`, without mutating caller rows) before inserting into
 `this.jobs`, `estimateStoredJobBytes()` budgets only row overhead plus
 `job.data`, `buildClaimedSnapshotRow()` and `buildAppliedEventRow()` never carry
-stale `current?.result`, and `apply()` routes results through `put()` once
+stale `current?.result`, `apply()` routes results through `put()` once
 (preserving existing cached results on completed events without an own `result`
-field). During graceful broker shutdown (`bootstrap.ts`,
+field), and `hydrate(rows, completedCountsByQueue, results)` / `replaceQueue()`
+skip `row.result` via `put(row, true)` whenever authoritative completion rows
+are provided so older completed rows never churn `BoundedResultCache` and each
+result is walked once. In the same repeatable-read snapshot transactions,
+`loadPostgresManagerSnapshot` and `loadPostgresQueueReadModel` (`readModels.ts`)
+call `loadAllPostgresJobs(..., false)` and `loadQueuePostgresJobs(..., false)`
+(`queries.ts`) so completed retention budgets only `octet_length(payload)` and
+projects `NULL::bytea AS result` instead of transferring `bunqueue_jobs.result`
+twice alongside `bunqueue_completions`. `decodePostgresJob()` and
+`decodePostgresEvent()` (`codec.ts`) rebind `dlqEntry.job` to the shared
+normalized `job` reference (when the IDs match) so DLQ entries do not retain a
+second deep copy of `job.data`. During graceful broker shutdown (`bootstrap.ts`,
 `shutdownCoordinator.ts`, `queries.ts`, `leaseRenewal.ts`, `leaseRelease.ts`),
 `beginDrain()` prevents heartbeats on open sockets from stealing `lease_broker_id`
 onto the draining broker, `countOwnedActiveLeases()` drains only this broker
@@ -366,11 +377,16 @@ session's active leases via `bunqueue_jobs_broker_session_lease_idx`, and
 `releasePostgresBrokerLeases()` preserves actively renewed unexpired leases
 (`lease_renewals > 0 AND lease_until > now`) after graceful drain so live workers
 finish cleanly via surviving brokers. `PostgresQueueManagerState` (`state.ts`,
-`batchSnapshot.ts`, `terminalDelivery.ts`, `operations.ts`) also calls
-`detachClientJob` whenever a job's lease token is forgotten, terminals commit, or
-projections/queue reloads report the job inactive, preventing unbounded
-`clientJobs` / `clientJobOwners` retention across pooled connections and multiple
-brokers.
+`batchSnapshot.ts`, `terminalDelivery.ts`, `operations.ts`, `control.ts`,
+`services.ts`) also calls `detachClientJob` whenever a job's lease token is
+forgotten, terminals commit, or projections/queue reloads report the job
+inactive, forgets every snapshot job's lease token via `forgetToken()` before
+synchronous `obliterate()` removes rows, skips allocating empty 0-lease
+`clientReleaseSessions` entries in `getClientReleaseSession()`, and hooks
+`WorkerManager.onRemove()` (`workerManager.ts`) to clean `workerRegistrationSeq`
+on explicit unregister, client disconnect, and stale-worker sweeps, preventing
+unbounded broker-memory retention across pooled connections, ephemeral queues,
+and multiple brokers.
 The v17 migration upgrades the shared commit sequencer to the same
 domain-separated lock encoding as runtime writers. The additive v16 migration
 adds broker-session fencing to broker, lease, and
@@ -540,8 +556,10 @@ exactly once. Queue refreshes likewise read jobs, results, existence, policy,
 and the journal horizon from one MVCC snapshot.
 
 Before decoding a manager or queue read model, `snapshotBudget.ts` weighs the
-exact rows visible to that same `REPEATABLE READ` transaction. It includes job,
-completion, cron, policy, result, DLQ, and retry payloads. Exceeding
+exact rows visible to that same `REPEATABLE READ` transaction. It sums job
+payload, DLQ, and retry bytes from `bunqueue_jobs` once and completion result
+bytes once from `bunqueue_completions` (`selected_completions`), plus cron and
+queue-policy payloads, without double-counting `bunqueue_jobs.result`. Exceeding
 `maxSnapshotJobs` or `maxSnapshotPayloadBytes` rejects startup/refresh with an
 explicit health error; no partial projection is installed and no data is
 silently truncated. This is a fail-safe for the synchronous compatibility view,
@@ -1282,7 +1300,10 @@ retain their existing host-clock behavior.
   queue once instead of on every scan, and an already-current broker with no
   unhandled self-prune does not reload it. The memo keeps three numbers per
   queue name observed by the process, alongside that queue's applied-commit
-  cursor, and like the cursor it is not evicted when a queue is obliterated. It
+  cursor; when `events.ts` applies a `queue-obliterated` event, it calls
+  `queueCursors.forget(queue)` to evict both entries so ephemeral queues cannot
+  leak per-queue catch-up state, while a later recreated queue still fails closed
+  against newer prune watermarks. It
   is seeded at startup because `PostgresQueueManagerState` loads a full snapshot
   of every queue immediately afterwards. Because a reader can also miss history
   that a newer commit pruned, a drain that loaded journal entries always

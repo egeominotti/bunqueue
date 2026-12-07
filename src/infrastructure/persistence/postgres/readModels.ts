@@ -61,7 +61,7 @@ export async function loadPostgresManagerSnapshot(
     await assertPostgresSnapshotBudget(ctx, tx);
     const [rows, results, crons, queues, lifetimeMetrics, completedCountsByQueue] =
       await Promise.all([
-        loadAllPostgresJobs(ctx, tx),
+        loadAllPostgresJobs(ctx, tx, false),
         loadPostgresCompletionResults(ctx, undefined, tx),
         listPostgresCrons(ctx, tx),
         listPostgresQueues(ctx, tx),
@@ -81,7 +81,7 @@ export async function loadPostgresQueueReadModel(
   return await ctx.sql.begin('isolation level repeatable read read only', async (tx) => {
     await assertPostgresSnapshotBudget(ctx, tx, queue);
     const [rows, results, state, [presence], [journal], queueCounts] = await Promise.all([
-      loadQueuePostgresJobs(ctx, queue, tx),
+      loadQueuePostgresJobs(ctx, queue, tx, false),
       loadPostgresCompletionResults(ctx, queue, tx),
       getPostgresQueueState(ctx, queue, tx),
       tx<{ exists: boolean }[]>`

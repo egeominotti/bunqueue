@@ -40,14 +40,16 @@ export class PostgresQueueSnapshot {
 
   hydrate(
     rows: readonly PostgresStoredJob[],
-    completedCountsByQueue?: ReadonlyMap<string, number>
+    completedCountsByQueue?: ReadonlyMap<string, number>,
+    results?: readonly PostgresCompletionResult[]
   ): void {
     this.jobs.clear();
     this.completedOrder.clear();
     this.knownQueues.clear();
     this.evicted.clear();
     this.completedBytes = 0;
-    for (const row of rows) this.put(row);
+    for (const row of rows) this.put(row, results !== undefined);
+    if (results !== undefined) this.hydrateResults(results);
     if (completedCountsByQueue) {
       snapshotViews.reconcileAllEvictedCompleted(
         this.jobs,
@@ -64,7 +66,7 @@ export class PostgresQueueSnapshot {
     queue: string,
     rows: readonly PostgresStoredJob[],
     state: PostgresQueueState,
-    completions: readonly PostgresCompletionResult[] = [],
+    completions?: readonly PostgresCompletionResult[],
     keep: (id: JobId) => boolean = () => false,
     completedCount?: number
   ): void {
@@ -73,8 +75,8 @@ export class PostgresQueueSnapshot {
       if (row.job.queue === queue && !keep(id)) this.remove(id);
     }
     this.results.deleteQueue(queue, keep);
-    for (const row of rows) if (!keep(row.job.id)) this.put(row);
-    for (const entry of completions) {
+    for (const row of rows) if (!keep(row.job.id)) this.put(row, completions !== undefined);
+    for (const entry of completions ?? []) {
       if (!keep(entry.jobId)) this.results.set(entry.jobId, entry.queue, entry.result);
     }
     this.queues.set(queue, state);

@@ -132,6 +132,7 @@ export class PostgresQueueManagerControl extends PostgresQueueManagerMaintenance
 
   override obliterate(queue: string): void {
     this.operations.runSync(() => {
+      for (const id of this.postgresSnapshot.ids?.(queue) ?? []) this.forgetToken(id);
       this.postgresSnapshot.removeStates(queue, [
         ...PENDING_STATES,
         'active',

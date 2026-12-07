@@ -105,7 +105,8 @@ export async function listPostgresJobs(
 
 export async function loadAllPostgresJobs(
   ctx: PostgresContext,
-  sql: PostgresReadSql = ctx.sql
+  sql: PostgresReadSql = ctx.sql,
+  includeResult = true
 ): Promise<PostgresStoredJob[]> {
   const rows = await sql<PostgresJobRow[]>`
     WITH recent_completed AS (
@@ -113,7 +114,8 @@ export async function loadAllPostgresJobs(
         SUM(octet_length(payload) + COALESCE(octet_length(result), 0))
           OVER (ORDER BY completed_at DESC NULLS LAST, id DESC) AS cumulative_bytes
       FROM (
-        SELECT id, completed_at, payload, result
+        SELECT id, completed_at, payload,
+          CASE WHEN ${includeResult}::boolean THEN result ELSE NULL::bytea END AS result
         FROM bunqueue_jobs
         WHERE namespace = ${ctx.config.namespace} AND state = 'completed'
         ORDER BY completed_at DESC NULLS LAST, id DESC
@@ -124,10 +126,21 @@ export async function loadAllPostgresJobs(
       WHERE cumulative_bytes <= ${ctx.config.maxCompletedPayloadBytes}
     )
     SELECT * FROM (
-      SELECT * FROM bunqueue_jobs
+      SELECT
+        id, payload, state, created_at,
+        CASE WHEN ${includeResult}::boolean THEN result ELSE NULL::bytea END AS result,
+        error, dlq_entry, dlq_retry_state,
+        lease_token, lease_owner, lease_broker_id, lease_until, lease_renewals, version
+      FROM bunqueue_jobs
       WHERE namespace = ${ctx.config.namespace} AND state <> 'completed'
       UNION ALL
-      SELECT job.* FROM bunqueue_jobs AS job
+      SELECT
+        job.id, job.payload, job.state, job.created_at,
+        CASE WHEN ${includeResult}::boolean THEN job.result ELSE NULL::bytea END AS result,
+        job.error, job.dlq_entry, job.dlq_retry_state,
+        job.lease_token, job.lease_owner, job.lease_broker_id, job.lease_until,
+        job.lease_renewals, job.version
+      FROM bunqueue_jobs AS job
       JOIN retained_completed_ids AS kept ON kept.id = job.id
       WHERE job.namespace = ${ctx.config.namespace}
     ) AS retained_jobs
@@ -140,7 +153,8 @@ export async function loadAllPostgresJobs(
 export async function loadQueuePostgresJobs(
   ctx: PostgresContext,
   queue: string,
-  sql: PostgresReadSql = ctx.sql
+  sql: PostgresReadSql = ctx.sql,
+  includeResult = true
 ): Promise<PostgresStoredJob[]> {
   const rows = await sql<PostgresJobRow[]>`
     WITH recent_completed AS (
@@ -148,7 +162,8 @@ export async function loadQueuePostgresJobs(
         SUM(octet_length(payload) + COALESCE(octet_length(result), 0))
           OVER (ORDER BY completed_at DESC NULLS LAST, id DESC) AS cumulative_bytes
       FROM (
-        SELECT id, completed_at, payload, result
+        SELECT id, completed_at, payload,
+          CASE WHEN ${includeResult}::boolean THEN result ELSE NULL::bytea END AS result
         FROM bunqueue_jobs
         WHERE namespace = ${ctx.config.namespace} AND queue = ${queue} AND state = 'completed'
         ORDER BY completed_at DESC NULLS LAST, id DESC
@@ -159,10 +174,21 @@ export async function loadQueuePostgresJobs(
       WHERE cumulative_bytes <= ${ctx.config.maxCompletedPayloadBytes}
     )
     SELECT * FROM (
-      SELECT * FROM bunqueue_jobs
+      SELECT
+        id, payload, state, created_at,
+        CASE WHEN ${includeResult}::boolean THEN result ELSE NULL::bytea END AS result,
+        error, dlq_entry, dlq_retry_state,
+        lease_token, lease_owner, lease_broker_id, lease_until, lease_renewals, version
+      FROM bunqueue_jobs
       WHERE namespace = ${ctx.config.namespace} AND queue = ${queue} AND state <> 'completed'
       UNION ALL
-      SELECT job.* FROM bunqueue_jobs AS job
+      SELECT
+        job.id, job.payload, job.state, job.created_at,
+        CASE WHEN ${includeResult}::boolean THEN job.result ELSE NULL::bytea END AS result,
+        job.error, job.dlq_entry, job.dlq_retry_state,
+        job.lease_token, job.lease_owner, job.lease_broker_id, job.lease_until,
+        job.lease_renewals, job.version
+      FROM bunqueue_jobs AS job
       JOIN retained_completed_ids AS kept ON kept.id = job.id
       WHERE job.namespace = ${ctx.config.namespace}
     ) AS retained_jobs
