@@ -66,8 +66,8 @@ const peakDurDrain = Math.max(
 );
 
 const page = `---
-title: 'bunqueue vs BullMQ Benchmark: Redis ${v.redis}, BullMQ ${v.bullmq}'
-description: 'Head-to-head benchmark of bunqueue ${v.bunqueue} vs BullMQ ${v.bullmq} on Redis ${v.redis}: in-memory and durable disk throughput, pickup latency, delayed job accuracy, retries, and 1M-job memory.'
+title: 'bunqueue vs BullMQ Benchmark (Redis ${v.redis})'
+description: 'Head-to-head benchmark: bunqueue ${v.bunqueue} vs BullMQ ${v.bullmq} on Redis ${v.redis}. Throughput, pickup latency, delayed job accuracy, retries, and 1M-job RAM.'
 head:
   - tag: meta
     attrs:

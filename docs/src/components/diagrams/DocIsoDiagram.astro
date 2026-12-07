@@ -1,10 +1,8 @@
 ---
 import '../../styles/docs-diagrams.css';
 import '../../styles/k8s-iso.css';
-import { DOC_ISO_DIAGRAMS, type DocIsoId } from '../../data/isoDiagrams';
-import IsoScenePipeline from './IsoScenePipeline.astro';
-import IsoSceneHub from './IsoSceneHub.astro';
-import IsoSceneCompareDag from './IsoSceneCompareDag.astro';
+import type { DocIsoId } from '../../data/isoDiagrams';
+import DocIsoDiagramMarkup from './DocIsoDiagramMarkup.astro';
 
 interface Props {
   id: DocIsoId;
@@ -12,22 +10,6 @@ interface Props {
 }
 
 const { id, afterHero = false } = Astro.props;
-const spec = DOC_ISO_DIAGRAMS[id];
 ---
 
-<figure class="bqd not-content k8s-iso" data-iso-after-hero={afterHero ? 'true' : undefined}>
-  <div class="k8s-iso-head">
-    <span class="k8s-iso-eyebrow">{spec.eyebrow}</span>
-    <p class="k8s-iso-title">{spec.title}</p>
-  </div>
-
-  <div class="k8s-iso-body">
-    {spec.scene.kind === 'pipeline' && <IsoScenePipeline scene={spec.scene} title={spec.title} />}
-    {spec.scene.kind === 'hub' && <IsoSceneHub scene={spec.scene} title={spec.title} />}
-    {(spec.scene.kind === 'compare' || spec.scene.kind === 'dag') && (
-      <IsoSceneCompareDag scene={spec.scene} title={spec.title} />
-    )}
-  </div>
-
-  <figcaption class="k8s-iso-caption" set:html={spec.caption} />
-</figure>
+<DocIsoDiagramMarkup id={id} afterHero={afterHero} />

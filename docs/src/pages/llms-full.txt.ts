@@ -1,20 +1,17 @@
 import type { APIRoute } from 'astro';
 import { getCollection } from 'astro:content';
-import { readFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
 import { toAgentMarkdown } from '../lib/agent-markdown';
 import { inlineFirstJobCode, inlineRawCodeImports } from '../lib/llms-full';
+import { homepageAgentMarkdown, loadRawSource, readBunqueueVersion } from '../lib/rawSourceLoader';
 
 /**
- * Full-text dump of the docs for LLM grounding (https://llmstxt.org/).
- * Companion to the curated /llms.txt: this concatenates every page's title,
- * description, canonical URL and body into one file an LLM can ingest without
- * crawling. Tested sources imported with `?raw` are expanded into fenced code
- * blocks, then each body is converted to plain Markdown (lib/agent-markdown.ts:
- * no imports, JSX or layout HTML; tabs, asides and cards keep their meaning).
- * Referenced from robots.txt.
+ * Full-text dump of the core documentation for LLM grounding (https://llmstxt.org/).
+ * Companion to the curated /llms.txt: concatenates every guide, API, architecture,
+ * and example page (excluding /changelog/ and /blog/ so the file fits comfortably
+ * inside modern LLM context windows; full changelog lives at /changelog.md).
  */
 const SITE = 'https://bunqueue.dev';
+const VERSION = readBunqueueVersion();
 
 // Sidebar order so the dump reads top-to-bottom like the docs, with every
 // section's sub-pages grouped directly after its overview hub.
@@ -117,7 +114,6 @@ const ORDER = [
   'architecture/data-structures',
   'architecture/cron-scheduler',
   'guide/glossary',
-  'changelog',
   'contributing',
 ];
 
@@ -128,48 +124,36 @@ const rank = (id: string) => {
 
 const urlFor = (id: string) => (id === 'index' || id === '' ? `${SITE}/` : `${SITE}/${id}/`);
 
-async function loadRawSource(pageFilePath: string | undefined, specifier: string): Promise<string> {
-  if (!pageFilePath)
-    throw new Error(`Cannot resolve ${specifier}: the content entry has no file path`);
-
-  const relativeSource = specifier.replace(/[?#].*$/, '');
-  const roots = [process.cwd(), resolve(process.cwd(), 'docs')];
-  for (const root of roots) {
-    const sourcePath = resolve(dirname(resolve(root, pageFilePath)), relativeSource);
-    try {
-      return await readFile(sourcePath, 'utf8');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
-  }
-  throw new Error(`Cannot resolve raw documentation source ${specifier} from ${pageFilePath}`);
-}
-
 export const GET: APIRoute = async () => {
   const docs = await getCollection('docs');
   const pages = docs
-    .filter((e) => e.id !== '404' && !e.id.startsWith('blog'))
+    .filter((e) => e.id !== '404' && e.id !== 'changelog' && !e.id.startsWith('blog'))
     .sort((a, b) => rank(a.id) - rank(b.id) || a.id.localeCompare(b.id));
 
   const head =
-    '# bunqueue: full documentation\n\n' +
+    `# bunqueue v${VERSION}: full documentation\n\n` +
     '> Concatenated full text of the bunqueue documentation for LLM grounding. ' +
-    'bunqueue is a high-performance job queue for the Bun runtime, using in-memory storage ' +
+    'bunqueue is a high-performance job queue and durable workflow engine for Bun, using in-memory storage ' +
     'by default, optional SQLite (WAL), or PostgreSQL 17-19 for multi-broker deployments, without Redis. ' +
-    'It provides a BullMQ-compatible API and a native MCP server. ' +
-    `Canonical site: ${SITE}. Curated index: ${SITE}/llms.txt\n`;
+    'It provides a BullMQ-compatible API across TypeScript, Python, Go, and Rust plus a native 79-tool MCP server. ' +
+    `Canonical site: ${SITE}. Curated index: ${SITE}/llms.txt. ` +
+    `Full changelog: ${SITE}/changelog.md. OpenAPI: ${SITE}/openapi.json. ` +
+    `MCP card: ${SITE}/.well-known/mcp/server-card.json\n`;
 
   const sections = await Promise.all(
     pages.map(async (e) => {
       const desc = e.data.description ? `${e.data.description}\n` : '';
-      const raw = toAgentMarkdown(
-        inlineFirstJobCode(
-          await inlineRawCodeImports(e.body ?? '', (specifier) =>
-            loadRawSource(e.filePath, specifier)
-          )
-        ),
-        { site: SITE }
-      );
+      const raw =
+        e.id === 'index' || e.id === ''
+          ? homepageAgentMarkdown(SITE, VERSION)
+          : toAgentMarkdown(
+              inlineFirstJobCode(
+                await inlineRawCodeImports(e.body ?? '', (specifier) =>
+                  loadRawSource(e.filePath, specifier)
+                )
+              ),
+              { site: SITE }
+            );
       return `\n\n---\n\n# ${e.data.title}\n${desc}URL: ${urlFor(e.id)}\n\n${raw}`;
     })
   );

@@ -114,7 +114,7 @@ export const GET: APIRoute = async ({ props }) => {
             letterSpacing: 4,
             textTransform: 'uppercase',
             color: '#ff59a6',
-            fontWeight: 600,
+            fontWeight: 700,
           },
           eyebrow
         ),

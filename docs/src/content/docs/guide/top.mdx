@@ -1,15 +1,11 @@
 ---
-title: 'Terminal UI (bunqueue top): Live Dashboard & DLQ Triage'
-description: 'Zero-dependency live terminal UI for bunqueue: Braille throughput charts, latency percentiles, 8 interactive views including Workflows & multi-node [8] Nodes, DLQ clustering, live controls, and k9s command palette.'
+title: 'bunqueue top: Live Terminal UI & DLQ Triage'
+description: 'Zero-dependency terminal UI for bunqueue: Braille throughput charts, latency percentiles, 8 live views, DLQ clustering, and k9s command palette.'
 head:
   - tag: meta
     attrs:
       property: og:image
       content: https://bunqueue.dev/og/guide/top.png
-  - tag: meta
-    attrs:
-      name: keywords
-      content: bunqueue top, terminal ui, tui, job queue monitor, dlq triage, k9s, btop, bun cli dashboard, queue observability, dead letter queue clustering
 ---
 
 import { Aside } from '@astrojs/starlight/components';
@@ -19,7 +15,7 @@ import TopTuiSimulator from '../../../components/top-tui/TopTuiSimulator';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">operations · terminal ui</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Monitor and triage queues <em>without leaving your shell.</em></h1>
+  <h1 class="bq-hero-h1 bq-bench-h1"><code>bunqueue top</code>: triage queues <em>from your shell.</em></h1>
   <p class="bq-hero-sub"><code>bunqueue top</code> is a zero-dependency live terminal dashboard built into the CLI. Watch Braille throughput waves, inspect jobs, logs, workflows, and multi-node clusters, cluster dead letters by root cause, and control queues over TCP+TLS.</p>
 </div>
 

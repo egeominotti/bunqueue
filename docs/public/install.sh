@@ -1,7 +1,7 @@
 #!/bin/sh
 # bunqueue production-grade installer (macOS, Linux glibc & musl/Alpine)
 # Usage: curl -fsSL https://bunqueue.dev/install.sh | sh
-#        curl -fsSL https://bunqueue.dev/install.sh | sh -s -- --version 2.9.24
+#        curl -fsSL https://bunqueue.dev/install.sh | sh -s -- --version 2.9.26
 #        curl -fsSL https://bunqueue.dev/install.sh | sudo sh -s -- --systemd
 set -eu
 
@@ -38,7 +38,7 @@ Usage:
   install.sh [options]
 
 Options:
-  --version <ver>       Install specific version (e.g. 2.9.24 or v2.9.24, default: latest)
+  --version <ver>       Install specific version (e.g. 2.9.26 or v2.9.26, default: latest)
   --bin-dir <dir>       Install directory (default: $HOME/.bunqueue/bin, or /usr/local/bin for --systemd)
   --no-modify-path      Do not edit shell profile files (~/.zshrc, ~/.bashrc, ~/.profile)
   --verify-attestation  Verify GitHub Sigstore build provenance via `gh attestation verify`
@@ -80,7 +80,7 @@ validate_version() {
     *[!0-9A-Za-z.-]*|""|*..*|-*|*-) die "Invalid version: $VERSION" ;;
   esac
   if ! printf '%s' "$clean" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
-    die "Invalid version: $VERSION (expected semantic version like 2.9.24)"
+    die "Invalid version: $VERSION (expected semantic version like 2.9.26)"
   fi
   VERSION="v$clean"
 }

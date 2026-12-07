@@ -1,8 +1,19 @@
 import sitemap, { ChangeFreqEnum } from '@astrojs/sitemap';
+import { fileURLToPath } from 'node:url';
+import { isNonIndexableContentPath } from './releasePostPolicy';
 
-/** Route priorities and real git dates; generated API reference pages stay out (noindex). */
+const DOCS_ROOT = fileURLToPath(new URL('../..', import.meta.url));
+
+/**
+ * Route priorities and real git dates. Generated API reference pages, `404`,
+ * redirected duplicates, and auto-generated patch release posts stay out (`noindex`).
+ */
 export function documentationSitemap(lastmodForUrl: (url: string) => string | undefined) {
   return sitemap({
+    filter(page) {
+      const pathname = new URL(page).pathname;
+      return !isNonIndexableContentPath(DOCS_ROOT, pathname);
+    },
     serialize(item) {
       const lastmod = lastmodForUrl(item.url);
       if (lastmod) item.lastmod = lastmod;

@@ -3,6 +3,8 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { rawCodeSpecifiers } from '../src/lib/llms-full';
 import { readSeoHead, referencePages } from '../src/lib/reference-seo';
+import { isNonIndexableContentEntry } from '../src/lib/releasePostPolicy';
+import { validateDiscoveryArtifacts } from './validate-discovery-artifacts';
 import apiVersions from '../src/data/apiVersions.json';
 
 const DOCS_ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -23,19 +25,12 @@ async function walk(directory: string): Promise<string[]> {
   return files;
 }
 
-function contentId(file: string): string {
-  return asPosix(relative(CONTENT_ROOT, file))
+const contentId = (file: string) =>
+  asPosix(relative(CONTENT_ROOT, file))
     .replace(/\.(?:md|mdx)$/, '')
     .replace(/\/index$/, '');
-}
-
-function canonicalUrl(id: string): string {
-  return id === 'index' || id === '' ? `${SITE}/` : `${SITE}/${id}/`;
-}
-
-function locations(xml: string): string[] {
-  return [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((match) => match[1]);
-}
+const canonicalUrl = (id: string) => (id === 'index' || id === '' ? `${SITE}/` : `${SITE}/${id}/`);
+const locations = (xml: string) => [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]);
 
 function compareSets(label: string, actual: string[], expected: string[]): void {
   const actualSet = new Set(actual);
@@ -43,25 +38,37 @@ function compareSets(label: string, actual: string[], expected: string[]): void 
   if (actualSet.size !== actual.length) failures.push(`${label} contains duplicate URLs`);
   if (expectedSet.size !== expected.length)
     failures.push(`content tree defines duplicate ${label} URLs`);
-  for (const url of expectedSet) {
+  for (const url of expectedSet)
     if (!actualSet.has(url)) failures.push(`${label} is missing ${url}`);
-  }
-  for (const url of actualSet) {
+  for (const url of actualSet)
     if (!expectedSet.has(url)) failures.push(`${label} contains unexpected URL ${url}`);
-  }
 }
 
 const contentFiles = (await walk(CONTENT_ROOT)).filter((file) => /\.mdx?$/.test(file));
-const pages = contentFiles.map((file) => ({ file, id: contentId(file) }));
-const indexableUrls = pages.filter(({ id }) => id !== '404').map(({ id }) => canonicalUrl(id));
+const pages = await Promise.all(
+  contentFiles.map(async (file) => ({
+    file,
+    id: contentId(file),
+    body: await readFile(file, 'utf8'),
+  }))
+);
+const indexableUrls = pages
+  .filter(({ id, body }) => !isNonIndexableContentEntry(id, body))
+  .map(({ id }) => canonicalUrl(id));
+const nonIndexableHtmlUrls = pages
+  .filter(({ id, body }) => id !== '404' && isNonIndexableContentEntry(id, body))
+  .map(({ id }) => canonicalUrl(id));
 const currentReference = referencePages(
   join(DOCS_ROOT, 'public/reference'),
   apiVersions.current,
   SITE
 );
 const llmsUrlsExpected = pages
-  .filter(({ id }) => id !== '404' && id !== 'blog' && !id.startsWith('blog/'))
+  .filter(
+    ({ id }) => id !== '404' && id !== 'changelog' && id !== 'blog' && !id.startsWith('blog/')
+  )
   .map(({ id }) => canonicalUrl(id));
+const llmsUrlSet = new Set(llmsUrlsExpected);
 
 const llmsFull = await readFile(join(DIST_ROOT, 'llms-full.txt'), 'utf8');
 const llmsUrls = [...llmsFull.matchAll(/^URL: (https:\/\/bunqueue\.dev\/.*)$/gm)].map(
@@ -70,35 +77,45 @@ const llmsUrls = [...llmsFull.matchAll(/^URL: (https:\/\/bunqueue\.dev\/.*)$/gm)
 compareSets('llms-full.txt', llmsUrls, llmsUrlsExpected);
 
 const multiBrokerUrls = [
-  `${SITE}/examples/postgres-multibroker/`,
-  `${SITE}/examples/postgres-multibroker/docker/`,
-  `${SITE}/examples/postgres-multibroker/queues-workers/`,
-  `${SITE}/examples/postgres-multibroker/reliability/`,
-  `${SITE}/examples/postgres-multibroker/flows/`,
-  `${SITE}/examples/postgres-multibroker/operations/`,
-  `${SITE}/examples/postgres-multibroker/validation/`,
-];
+  '',
+  'docker/',
+  'queues-workers/',
+  'reliability/',
+  'flows/',
+  'operations/',
+  'validation/',
+].map((slug) => `${SITE}/examples/postgres-multibroker/${slug}`);
 const routePositions = multiBrokerUrls.map((url) => llmsFull.indexOf(`URL: ${url}`));
-if (routePositions.some((position) => position < 0)) {
+if (routePositions.some((p) => p < 0))
   failures.push('llms-full.txt is missing a PostgreSQL multi-broker section');
-} else if (
-  routePositions.some((position, index) => index > 0 && position <= routePositions[index - 1])
-) {
+else if (routePositions.some((p, i) => i > 0 && p <= routePositions[i - 1]))
   failures.push('llms-full.txt PostgreSQL multi-broker sections are out of reading order');
-}
 
 let rawSourceCount = 0;
-for (const { file, id } of pages) {
-  const body = await readFile(file, 'utf8');
+for (const { file, id, body } of pages) {
   for (const specifier of rawCodeSpecifiers(body)) {
     const sourcePath = resolve(dirname(file), specifier.replace(/[?#].*$/, ''));
     const source = (await readFile(sourcePath, 'utf8')).replace(/\n+$/, '');
-    const sectionStart = llmsFull.indexOf(`URL: ${canonicalUrl(id)}`);
-    const sectionEnd = llmsFull.indexOf('\n\n---\n\n# ', sectionStart + 1);
-    const section = llmsFull.slice(sectionStart, sectionEnd < 0 ? undefined : sectionEnd);
+    const pageUrl = canonicalUrl(id);
     rawSourceCount++;
-    if (!source || sectionStart < 0 || !section.includes(source)) {
-      failures.push(`llms-full.txt does not inline ${asPosix(relative(DOCS_ROOT, sourcePath))}`);
+    if (llmsUrlSet.has(pageUrl)) {
+      const sectionStart = llmsFull.indexOf(`URL: ${pageUrl}`);
+      const sectionEnd = llmsFull.indexOf('\n\n---\n\n# ', sectionStart + 1);
+      const section = llmsFull.slice(sectionStart, sectionEnd < 0 ? undefined : sectionEnd);
+      if (!source || sectionStart < 0 || !section.includes(source)) {
+        failures.push(`llms-full.txt does not inline ${asPosix(relative(DOCS_ROOT, sourcePath))}`);
+      }
+    }
+    const mdTwinPath = join(DIST_ROOT, `${id || 'index'}.md`);
+    try {
+      const mdTwin = await readFile(mdTwinPath, 'utf8');
+      if (!source || !mdTwin.includes(source)) {
+        failures.push(
+          `${id || 'index'}.md does not inline ${asPosix(relative(DOCS_ROOT, sourcePath))}`
+        );
+      }
+    } catch {
+      failures.push(`Missing Markdown twin ${id || 'index'}.md for raw source page`);
     }
   }
 }
@@ -107,7 +124,8 @@ if (/<Code\b[^>]*\bcode=\{[A-Za-z_$][\w$]*\}/s.test(llmsFull)) {
 }
 
 const RAW_JSX_COMPONENT =
-  /<(?:TldrCard|DecisionGrid|DiagramFrame|ArchDiagram|FlowDiagram|StateDiagram|SequenceDiagram|MetricBars|FirstJobCode|GuideEpisode|K8sIsoDiagram|OpsIsoDiagram|DocIsoDiagram|BenchIsoDiagram|BenchIsoChart|BenchMetricBars|BenchScorecard|BenchCompareTable)\b/;
+  /<(?:TldrCard|DecisionGrid|DiagramFrame|ArchDiagram|FlowDiagram|StateDiagram|SequenceDiagram|MetricBars|FirstJobCode|GuideEpisode|K8sIsoDiagram|OpsIsoDiagram|DocIsoDiagram|BenchIsoDiagram|BenchIsoChart|BenchMetricBars|BenchScorecard|BenchCompareTable|ApiVersionsList)\b/;
+const RAW_JSX_EXPR = /\{[A-Za-z_$][\w$]*\.map\s*\(/;
 
 function findRawJsxLeak(markdown: string): string | null {
   let fence: { marker: string; length: number } | null = null;
@@ -122,7 +140,8 @@ function findRawJsxLeak(markdown: string): string | null {
       fence = { marker: m[1][0], length: m[1].length };
       continue;
     }
-    const leak = RAW_JSX_COMPONENT.exec(line);
+    const stripped = line.replace(/`[^`]+`/g, '');
+    const leak = RAW_JSX_COMPONENT.exec(stripped) ?? RAW_JSX_EXPR.exec(stripped);
     if (leak) return leak[0];
   }
   return null;
@@ -135,12 +154,12 @@ if (llmsLeak) {
 
 const builtMdFiles = (await walk(DIST_ROOT)).filter((file) => file.endsWith('.md'));
 for (const mdFile of builtMdFiles) {
-  const mdLeak = findRawJsxLeak(await readFile(mdFile, 'utf8'));
-  if (mdLeak) {
-    failures.push(
-      `${asPosix(relative(DIST_ROOT, mdFile))} contains raw docs component JSX (${mdLeak})`
-    );
-  }
+  const mdText = await readFile(mdFile, 'utf8');
+  const mdLeak = findRawJsxLeak(mdText);
+  const rel = asPosix(relative(DIST_ROOT, mdFile));
+  if (mdLeak) failures.push(`${rel} contains raw docs component JSX (${mdLeak})`);
+  if (/^Version: bunqueue v0\.0\./m.test(mdText))
+    failures.push(`${rel} resolved placeholder version v0.0.x`);
 }
 
 const curated = await readFile(join(DOCS_ROOT, 'public/llms.txt'), 'utf8');
@@ -148,9 +167,25 @@ const curatedInternalUrls = [...curated.matchAll(/https:\/\/bunqueue\.dev(?:\/[^
   (match) => match[0].replace(/#.*$/, '')
 );
 const indexableUrlSet = new Set(indexableUrls);
+const curatedDiscoveryArtifacts = new Set([
+  `${SITE}/llms-full.txt`,
+  `${SITE}/changelog.md`,
+  `${SITE}/skill.md`,
+  `${SITE}/openapi.json`,
+  `${SITE}/.well-known/mcp/server-card.json`,
+  `${SITE}/.well-known/agent-skills/index.json`,
+]);
 for (const url of new Set(curatedInternalUrls)) {
-  // The full-text resource is validated above; all other links need canonical HTML.
-  if (url !== `${SITE}/llms-full.txt` && !indexableUrlSet.has(url)) {
+  if (curatedDiscoveryArtifacts.has(url)) {
+    const artifactPath = join(DIST_ROOT, new URL(url).pathname.slice(1));
+    try {
+      await readFile(artifactPath, 'utf8');
+    } catch {
+      failures.push(`llms.txt links to missing discovery artifact ${url}`);
+    }
+    continue;
+  }
+  if (!indexableUrlSet.has(url)) {
     failures.push(`llms.txt links to non-canonical page ${url}`);
   }
 }
@@ -158,20 +193,24 @@ if (!curated.includes(`[PostgreSQL Multi-Broker Example](${multiBrokerUrls[0]})`
   failures.push('llms.txt does not link the PostgreSQL multi-broker example hub');
 }
 
-for (const url of indexableUrls) {
+function htmlPathFor(url: string): string {
   const route = new URL(url).pathname.slice(1);
-  const file = join(DIST_ROOT, route.endsWith('/') || route === '' ? `${route}index.html` : route);
-  const head = readSeoHead(await readFile(file, 'utf8'));
-  if (head.canonicals.length !== 1 || head.canonicals[0] !== url) {
+  return join(DIST_ROOT, route.endsWith('/') || route === '' ? `${route}index.html` : route);
+}
+
+for (const url of indexableUrls) {
+  const head = readSeoHead(await readFile(htmlPathFor(url), 'utf8'));
+  if (head.canonicals.length !== 1 || head.canonicals[0] !== url)
     failures.push(`${url} does not have exactly one matching canonical`);
-  }
   if (head.noindex) failures.push(`Indexable sitemap page ${url} is noindex`);
-  if (head.titles.length !== 1 || !head.titles[0].trim()) {
+  if (head.titles.length !== 1 || !head.titles[0].trim())
     failures.push(`${url} does not have exactly one nonempty title`);
-  }
-  if (head.descriptions.length !== 1 || !head.descriptions[0].trim()) {
+  if (head.descriptions.length !== 1 || !head.descriptions[0].trim())
     failures.push(`${url} does not have exactly one nonempty description`);
-  }
+}
+for (const url of nonIndexableHtmlUrls) {
+  if (!readSeoHead(await readFile(htmlPathFor(url), 'utf8')).noindex)
+    failures.push(`Non-indexable release or duplicate page ${url} is missing noindex`);
 }
 
 // The current API reference stays out of search results and the sitemap, but keeps
@@ -179,25 +218,19 @@ for (const url of indexableUrls) {
 const referenceTitles = new Set<string>();
 const referenceDescriptions = new Set<string>();
 for (const { url } of currentReference) {
-  const route = new URL(url).pathname.slice(1);
-  const file = join(DIST_ROOT, route.endsWith('/') ? `${route}index.html` : route);
-  const head = readSeoHead(await readFile(file, 'utf8'));
-  if (head.canonicals.length !== 1 || head.canonicals[0] !== url) {
+  const head = readSeoHead(await readFile(htmlPathFor(url), 'utf8'));
+  if (head.canonicals.length !== 1 || head.canonicals[0] !== url)
     failures.push(`${url} does not have exactly one matching canonical`);
-  }
   if (!head.noindex) failures.push(`Current reference page ${url} is indexable`);
-  if (head.titles.length !== 1 || !head.titles[0].trim()) {
+  if (head.titles.length !== 1 || !head.titles[0].trim())
     failures.push(`${url} does not have exactly one nonempty title`);
-  }
-  if (head.descriptions.length !== 1 || !head.descriptions[0].trim()) {
+  if (head.descriptions.length !== 1 || !head.descriptions[0].trim())
     failures.push(`${url} does not have exactly one nonempty description`);
-  }
   const [title] = head.titles;
   const [description] = head.descriptions;
   if (referenceTitles.has(title)) failures.push(`Current reference repeats title ${title}`);
-  if (referenceDescriptions.has(description) || description === 'Documentation for bunqueue') {
+  if (referenceDescriptions.has(description) || description === 'Documentation for bunqueue')
     failures.push(`Current reference has a generic or repeated description at ${url}`);
-  }
   referenceTitles.add(title);
   referenceDescriptions.add(description);
 }
@@ -219,6 +252,7 @@ const hosting = JSON.parse(await readFile(join(DOCS_ROOT, 'vercel.json'), 'utf8'
 for (const rule of hosting.headers) {
   if (
     rule.source !== '/(.*).md' &&
+    rule.source !== '/llms-full.txt' &&
     rule.headers.some(
       ({ key, value }) =>
         key.toLowerCase() === 'x-robots-tag' && /\b(?:noindex|none)\b/i.test(value)
@@ -244,14 +278,8 @@ for (const match of sitemap.matchAll(/<lastmod>([^<]+)<\/lastmod>/g)) {
   if (Number.isNaN(Date.parse(match[1]))) failures.push(`sitemap has invalid lastmod ${match[1]}`);
 }
 
-const robots = await readFile(join(DOCS_ROOT, 'public/robots.txt'), 'utf8');
-for (const required of [
-  `Sitemap: ${SITE}/sitemap-index.xml`,
-  `${SITE}/llms.txt`,
-  `${SITE}/llms-full.txt`,
-]) {
-  if (!robots.includes(required)) failures.push(`robots.txt is missing ${required}`);
-}
+const builtHtmlFiles = (await walk(DIST_ROOT)).filter((file) => file.endsWith('.html'));
+await validateDiscoveryArtifacts(DOCS_ROOT, DIST_ROOT, SITE, builtHtmlFiles, failures);
 
 if (failures.length > 0) {
   console.error(`Discovery validation failed (${failures.length}):`);

@@ -1,42 +1,120 @@
 ---
 import Default from '@astrojs/starlight/components/Head.astro';
+import inter400Url from '@fontsource/inter/files/inter-latin-400-normal.woff2?url';
+import inter700Url from '@fontsource/inter/files/inter-latin-700-normal.woff2?url';
+import docsDiagramsCssUrl from '../styles/docs-diagrams.css?url';
+import k8sIsoCssUrl from '../styles/k8s-iso.css?url';
 import { createdForId, lastmodForId } from '../lib/gitLastmod';
+import { readBunqueueVersion } from '../lib/rawSourceLoader';
+import { isNonIndexableContentEntry } from '../lib/releasePostPolicy';
 
 /**
- * Extends Starlight's Head with structured data Starlight cannot emit
- * per-route on its own:
- *  - BlogPosting JSON-LD on every /blog/ post (headline, dates, author)
- *  - TechArticle JSON-LD on every guide/reference/architecture page
- *  - BreadcrumbList JSON-LD on every page below the homepage
+ * Extends Starlight's Head with per-route SEO, AI-agent discovery, and unified JSON-LD:
+ *  - Single authoritative `<meta name="robots">` (`noindex, follow` on generated patch releases & duplicates)
+ *  - `<link rel="alternate" type="text/markdown">` & `<link rel="describedby" href="/llms.txt">`
+ *  - Dynamic per-page OG/Twitter image (`/og/<id>.png`) and descriptive `alt`
+ *  - Homepage-scoped `@graph` (`Organization`, `WebSite`, `SoftwareApplication`)
+ *  - `BlogPosting` on `/blog/` posts, `TechArticle` on guides/APIs (excl. `/faq/` & `/404/`)
+ *  - Auto-generated `FAQPage` on `/faq/` and `BreadcrumbList` on subpages
  */
 const SITE = 'https://bunqueue.dev';
+const VERSION = readBunqueueVersion();
 const { entry, id } = Astro.locals.starlightRoute;
 
-const canonical = new URL(Astro.url.pathname, SITE).href;
+const isHome = id === '' || id === 'index';
+const is404 = id === '404';
+const canonical = isHome ? `${SITE}/` : new URL(Astro.url.pathname, SITE).href;
+const mdHref = isHome ? '/index.md' : `/${id}.md`;
 const heads = entry.data.head ?? [];
 const headContent = (property: string) =>
   heads.find((h) => h.attrs?.property === property)?.attrs?.content;
 const hasHeadName = (name: string) => heads.some((h) => h.attrs?.name === name);
+const hasHeadProperty = (property: string) => heads.some((h) => h.attrs?.property === property);
 
 const pageTitle = /bunqueue/i.test(entry.data.title)
   ? entry.data.title
   : `${entry.data.title} | bunqueue`;
 const socialTitle = headContent('og:title') ?? pageTitle;
 const socialDescription = headContent('og:description') ?? entry.data.description ?? '';
+const ogImage = headContent('og:image') ?? (is404 ? `${SITE}/og-image.png` : `${SITE}/og/${isHome ? 'index' : id}.png`);
+const imageAlt = `${entry.data.title} — bunqueue documentation`;
+const noindexEntry = !is404 && isNonIndexableContentEntry(id, entry.body ?? '');
+const needsInlineIsoCss =
+  id === 'guide/workflow/agent-sdks' || /<figure\s+class="[^"]*\bk8s-iso\b/.test(entry.body ?? '');
+
+const authorPerson = {
+  '@type': 'Person',
+  '@id': `${SITE}/#author`,
+  name: 'Egeo Minotti',
+  url: 'https://github.com/egeominotti',
+};
 const publisherOrg = {
   '@type': 'Organization',
+  '@id': `${SITE}/#organization`,
   name: 'bunqueue',
+  url: `${SITE}/`,
   email: 'founder@bunqueue.dev',
   logo: { '@type': 'ImageObject', url: `${SITE}/apple-touch-icon.png` },
 };
 
-const scripts = [];
+const scripts: Record<string, unknown>[] = [];
+
+if (isHome) {
+  const modified = lastmodForId('index') ?? '2026-12-07';
+  scripts.push({
+    '@context': 'https://schema.org',
+    '@graph': [
+      publisherOrg,
+      authorPerson,
+      {
+        '@type': 'WebSite',
+        '@id': `${SITE}/#website`,
+        name: 'bunqueue Documentation',
+        url: `${SITE}/`,
+        publisher: { '@id': `${SITE}/#organization` },
+        description:
+          'Official bunqueue documentation: free, MIT-licensed job queue and durable workflow engine for Bun, Node.js, Deno, Python, Go, and Rust.',
+      },
+      {
+        '@type': 'SoftwareApplication',
+        '@id': `${SITE}/#software`,
+        name: 'bunqueue',
+        alternateName: 'bunQ',
+        description:
+          'Free, MIT-licensed job queue and durable workflow engine with a Bun-powered server. Run embedded in Bun or scale stateless brokers on SQLite WAL or PostgreSQL 17-19 across 6 runtimes.',
+        applicationCategory: 'DeveloperApplication',
+        operatingSystem: 'Cross-platform',
+        softwareVersion: VERSION,
+        dateModified: modified.split('T')[0],
+        license: 'https://opensource.org/licenses/MIT',
+        offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+        author: { '@id': `${SITE}/#author` },
+        publisher: { '@id': `${SITE}/#organization` },
+        codeRepository: 'https://github.com/egeominotti/bunqueue',
+        downloadUrl: 'https://www.npmjs.com/package/bunqueue',
+        installUrl: 'https://www.npmjs.com/package/bunqueue',
+        url: `${SITE}/`,
+        softwareHelp: { '@type': 'CreativeWork', url: `${SITE}/guide/quickstart/` },
+        sameAs: [
+          'https://github.com/egeominotti/bunqueue',
+          'https://www.npmjs.com/package/bunqueue',
+          'https://www.npmjs.com/package/bunqueue-client',
+          'https://pypi.org/project/bunqueue-client/',
+          'https://crates.io/crates/bunqueue-client',
+          'https://pkg.go.dev/github.com/egeominotti/bunqueue/sdk/go',
+          'https://hub.docker.com/r/egeominotti/bunqueue',
+          'https://x.com/bunqueue',
+        ],
+        programmingLanguage: ['TypeScript', 'JavaScript', 'Python', 'Go', 'Rust'],
+        runtimePlatform: 'Bun',
+      },
+    ],
+  });
+}
 
 const isBlogPost = id.startsWith('blog/') && id !== 'blog';
-if (isBlogPost) {
+if (isBlogPost && !is404) {
   const published = headContent('article:published_time');
-  // dateModified tracks real git history when we have it: a post edited after
-  // publication should not keep claiming its publication date.
   const modified = lastmodForId(id) ?? published;
   scripts.push({
     '@context': 'https://schema.org',
@@ -45,25 +123,17 @@ if (isBlogPost) {
     description: entry.data.description,
     url: canonical,
     mainEntityOfPage: canonical,
-    image: headContent('og:image') ?? `${SITE}/og-image.png`,
+    image: ogImage,
     inLanguage: 'en',
     ...(published ? { datePublished: published } : {}),
     ...(modified ? { dateModified: modified } : {}),
-    author: {
-      '@type': 'Person',
-      name: 'Egeo Minotti',
-      url: 'https://github.com/egeominotti',
-    },
+    author: authorPerson,
     publisher: publisherOrg,
   });
 }
 
-// TechArticle on the technical pages (guides, API reference, architecture,
-// and the reference root pages). Excludes blog posts (they get BlogPosting),
-// the homepage splash (site-wide SoftwareApplication already covers it) and
-// the 404. dateModified comes from real git history, never a build-time now().
-const isTechArticle =
-  !isBlogPost && id !== 'blog' && id !== '' && id !== 'index' && id !== '404';
+// Excludes blog posts (BlogPosting), homepage (SoftwareApplication graph), FAQ (FAQPage), and 404.
+const isTechArticle = !isBlogPost && id !== 'blog' && !isHome && !is404 && id !== 'faq';
 if (isTechArticle) {
   const lastmod = lastmodForId(id);
   const published = createdForId(id);
@@ -74,28 +144,19 @@ if (isTechArticle) {
     description: entry.data.description,
     url: canonical,
     mainEntityOfPage: canonical,
-    image: headContent('og:image') ?? `${SITE}/og-image.png`,
+    image: ogImage,
     inLanguage: 'en',
     ...(published ? { datePublished: published } : {}),
     ...(lastmod ? { dateModified: lastmod } : {}),
-    author: {
-      '@type': 'Person',
-      name: 'Egeo Minotti',
-      url: 'https://github.com/egeominotti',
-    },
+    author: authorPerson,
     publisher: publisherOrg,
   });
 }
 
-// FAQPage auto-generated from the FAQ page's own H3 sections, so the schema
-// never drifts from the visible questions. Only real questions are marked up:
-// headings ending in '?' plus quoted error-string headings. The answer is the
-// prose up to the next heading, stripped of markdown to clean text.
 if (id === 'faq') {
   const stripped = (entry.body ?? '')
     .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/:::[\s\S]*?:::/g, ' ')
-    .replace(/`([^`]+)`/g, '$1');
+    .replace(/:::[\s\S]*?:::/g, ' ');
   const faqs = [];
   for (const sec of stripped.split(/\n(?=### )/)) {
     const m = sec.match(/^###\s+(.+?)\s*\n([\s\S]*)$/);
@@ -104,13 +165,22 @@ if (id === 'faq') {
     const isQuestion = raw.endsWith('?') || /^["“].*["”]$/.test(raw);
     if (!isQuestion) continue;
     const name = raw.replace(/^["“](.*)["”]$/, '$1');
-    // terminate the answer at the next H2 OR a Starlight ::: directive (asides
-    // like :::tip[Related] must never bleed into the structured-data answer)
-    let text = (m[2].split(/\n## |\n:::/)[0] ?? '')
-      .replace(/^\s*\|.*\|\s*$/gm, ' ')
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-      .replace(/[*>#]/g, ' ')
+    const body = (m[2].split(/\n## |\n:::/)[0] ?? '').replace(/^\s*\|.*\|\s*$/gm, ' ');
+    // Preserve characters inside inline code spans (e.g. `*Async`), strip formatting outside.
+    let text = body
+      .split(/(`[^`]+`)/)
+      .map((part, idx) =>
+        idx % 2 === 1
+          ? part.slice(1, -1)
+          : part
+              .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+              .replace(/\*\*([^*]+)\*\*/g, '$1')
+              .replace(/\*([^*]+)\*/g, '$1')
+              .replace(/[>#]/g, ' ')
+      )
+      .join('')
       .replace(/\s+/g, ' ')
+      .replace(/:\s*$/, '.')
       .trim();
     if (!text) continue;
     if (text.length > 700) text = `${text.slice(0, 697).trimEnd()}...`;
@@ -122,10 +192,7 @@ if (id === 'faq') {
 }
 
 const segments = Astro.url.pathname.split('/').filter(Boolean);
-if (segments.length > 0 && id !== '404') {
-  // Real indexable intermediate routes and their display labels.
-  // /guide/ and /api/ have no index page and are deliberately omitted so every
-  // breadcrumb item resolves to a live 200 URL.
+if (segments.length > 0 && !is404) {
   const indexRoutes: Record<string, string> = {
     '/architecture': 'Architecture',
     '/blog': 'Blog',
@@ -163,17 +230,32 @@ if (segments.length > 0 && id !== '404') {
 ---
 
 <Default><slot /></Default>
+<link rel="preload" as="font" type="font/woff2" href={inter400Url} crossorigin />
+<link rel="preload" as="font" type="font/woff2" href={inter700Url} crossorigin />
+{needsInlineIsoCss && <link rel="stylesheet" href={docsDiagramsCssUrl} />}
+{needsInlineIsoCss && <link rel="stylesheet" href={k8sIsoCssUrl} />}
+{!hasHeadName('robots') && (
+  <meta
+    name="robots"
+    content={
+      noindexEntry
+        ? 'noindex, follow'
+        : 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1'
+    }
+  />
+)}
 <link rel="alternate" type="application/rss+xml" title="bunqueue blog" href="/rss.xml" />
 <link rel="alternate" type="application/rss+xml" title="bunqueue releases" href="/blog/releases.xml" />
-{/* X falls back to og:*, but naming title, description, and image explicitly
-    is what social card validators check. */}
+{!is404 && <link rel="alternate" type="text/markdown" title={`${entry.data.title} (Markdown)`} href={mdHref} />}
+<link rel="describedby" type="text/markdown" title="bunqueue llms.txt" href="/llms.txt" />
+{!hasHeadProperty('og:image') && <meta property="og:image" content={ogImage} />}
+{!hasHeadProperty('og:image:alt') && <meta property="og:image:alt" content={imageAlt} />}
 {!hasHeadName('twitter:title') && <meta name="twitter:title" content={socialTitle} />}
 {!hasHeadName('twitter:description') && socialDescription && (
   <meta name="twitter:description" content={socialDescription} />
 )}
-{!hasHeadName('twitter:image') && (
-  <meta name="twitter:image" content={headContent('og:image') ?? `${SITE}/og-image.png`} />
-)}
+{!hasHeadName('twitter:image') && <meta name="twitter:image" content={ogImage} />}
+{!hasHeadName('twitter:image:alt') && <meta name="twitter:image:alt" content={imageAlt} />}
 {
   scripts.map((data) => (
     <script type="application/ld+json" set:html={JSON.stringify(data).replace(/</g, '\\u003c')} />

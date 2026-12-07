@@ -12,10 +12,8 @@ head:
       content: "bunqueue api reference, typedoc, bunqueue classes, bunqueue types, versioned api docs, queue api reference typescript"
 ---
 
-import apiVersions from '../../data/apiVersions.json';
+import ApiVersionsList from '@components/ApiVersionsList.astro';
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
-
-export const { versions, current } = apiVersions;
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">api reference</span>
@@ -27,14 +25,7 @@ export const { versions, current } = apiVersions;
 
 ## Pick your version
 
-<ul class="bq-checks">
-  {versions.map((v) => (
-    <li key={v}>
-      <a href={`/reference/${v}/`}>{v === 'dev' ? 'dev (unreleased)' : v}</a>
-      {v === current ? ' (current)' : null}
-    </li>
-  ))}
-</ul>
+<ApiVersionsList />
 
 Version pages are keyed by `major.minor`. Patch releases share a page because, under semver, a patch cannot change the public surface.
 

@@ -1,6 +1,6 @@
 ---
 title: 'bunqueue in Production: What Survives a Crash'
-description: 'Plain answers to what happens when a worker or broker dies mid-job: at-least-once delivery, SQLite vs PostgreSQL durability, graceful shutdown, and a go-live checklist.'
+description: 'What happens when a bunqueue worker or broker crashes: at-least-once delivery, SQLite vs PostgreSQL durability, graceful shutdown, and go-live checks.'
 head:
   - tag: meta
     attrs:
@@ -14,7 +14,7 @@ import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · production</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">What survives <em>a crash.</em></h1>
+  <h1 class="bq-hero-h1 bq-bench-h1">Production readiness: what survives <em>a crash.</em></h1>
   <p class="bq-hero-sub">Plain engineering answers for worker crashes, hard kills, disk exhaustion, and deploys across SQLite and PostgreSQL 17-19.</p>
 </div>
 

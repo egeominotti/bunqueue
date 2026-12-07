@@ -2,7 +2,7 @@
 import Default from '@astrojs/starlight/components/MarkdownContent.astro';
 import DocsContext from './DocsContext.astro';
 import DocsTables from './DocsTables.astro';
-import DocIsoDiagram from './diagrams/DocIsoDiagram.astro';
+import DocIsoDiagramMarkup from './diagrams/DocIsoDiagramMarkup.astro';
 
 /**
  * Wraps Starlight's MarkdownContent. On blog posts it adds a meta line
@@ -48,21 +48,10 @@ if (isBlogPost) {
 }
 
 <Default><slot /></Default>
-{isAgentSdks && <DocIsoDiagram id="guide/workflow/agent-sdks" afterHero={true} />}
-{
-  isAgentSdks && (
-    <script is:inline>
-      {`(() => {
-        const fig = document.querySelector('[data-iso-after-hero="true"]');
-        const hero = document.querySelector('.sl-markdown-content .bq-hero');
-        if (fig && hero) hero.insertAdjacentElement('afterend', fig);
-      })();`}
-    </script>
-  )
-}
+{isAgentSdks && <DocIsoDiagramMarkup id="guide/workflow/agent-sdks" />}
 <DocsTables />
 
-{isChangelog && <script is:inline src="/bq-changelog.js" />}
+{isChangelog && <script is:inline defer src="/bq-changelog.js" />}
 
 {
   isBlogPost && (
@@ -79,7 +68,7 @@ if (isBlogPost) {
           More articles
         </a>
       </div>
-      <script is:inline src="/bq-copy.js" />
+      <script is:inline defer src="/bq-copy.js" />
     </div>
   )
 }

@@ -1,16 +1,47 @@
 # bunqueue Documentation
 # https://bunqueue.dev/
 
-# All crawlers
+# All standard crawlers
 User-agent: *
 Allow: /
 Disallow: /pagefind/
-Disallow: /404
+
+# Explicit AI search & coding agent access (GEO / AEO)
+# Content-Signal: ai-train=yes, search=yes, ai-input=yes
+User-agent: OAI-SearchBot
+Allow: /
+Disallow: /pagefind/
+
+User-agent: GPTBot
+Allow: /
+Disallow: /pagefind/
+
+User-agent: ClaudeBot
+Allow: /
+Disallow: /pagefind/
+
+User-agent: Claude-SearchBot
+Allow: /
+Disallow: /pagefind/
+
+User-agent: PerplexityBot
+Allow: /
+Disallow: /pagefind/
+
+User-agent: Google-Extended
+Allow: /
+Disallow: /pagefind/
+
+User-agent: Applebot-Extended
+Allow: /
+Disallow: /pagefind/
 
 # Sitemap
 Sitemap: https://bunqueue.dev/sitemap-index.xml
 
-# LLMs.txt for AI crawlers
-# https://llmstxt.org/
-# Curated index:  https://bunqueue.dev/llms.txt
-# Full-text dump: https://bunqueue.dev/llms-full.txt
+# AI Agent & Machine-Readable Discovery (https://llmstxt.org/)
+# Curated index:   https://bunqueue.dev/llms.txt
+# Full-text dump:  https://bunqueue.dev/llms-full.txt
+# Agent skill:     https://bunqueue.dev/skill.md
+# OpenAPI 3.1:     https://bunqueue.dev/openapi.json
+# MCP server card: https://bunqueue.dev/.well-known/mcp/server-card.json

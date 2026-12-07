@@ -20,7 +20,7 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · queue</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">The producer <em>side.</em></h1>
+  <h1 class="bq-hero-h1 bq-bench-h1">Queue API: the producer <em>side.</em></h1>
   <p class="bq-hero-sub">A Queue enqueues work into bunqueue. The same client API writes directly to in-process SQLite in Bun or connects over TCP to a memory-, SQLite-, or PostgreSQL-backed server.</p>
 </div>
 
@@ -95,6 +95,8 @@ queue.add("welcome", {"to": "user@example.com"})
 <TabItem label="Go">
 
 ```go
+import bunqueue "github.com/egeominotti/bunqueue/sdk/go"
+
 queue := bunqueue.NewQueue("emails", bunqueue.Options{}) // localhost:6789
 defer queue.Close()
 

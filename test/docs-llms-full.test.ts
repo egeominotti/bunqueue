@@ -251,4 +251,40 @@ describe('toAgentMarkdown', () => {
       /Unsupported BenchCompareTable mode/
     );
   });
+
+  test('renders MetricBars as Markdown tables, DecisionGrid criteria, and ApiVersionsList without JSX leaks', () => {
+    const mdx = [
+      '<MetricBars',
+      '  title="Throughput"',
+      '  rows={[',
+      "    { label: 'Bulk add', display: '250,857 jobs/s', value: 250857, note: '3.87x vs BullMQ' },",
+      '  ]}',
+      '/>',
+      '',
+      '<DecisionGrid',
+      '  cards={[',
+      "    { title: 'PostgreSQL', summary: 'Multi-broker HA.', bestFor: 'K8s fleets', avoidWhen: 'Single script' },",
+      '  ]}',
+      '/>',
+      '',
+      '<ApiVersionsList />',
+    ].join('\n');
+
+    const md = toAgentMarkdown(mdx, { site: 'https://bunqueue.dev' });
+
+    expect(md).toContain('**Throughput**');
+    expect(md).toContain('| Metric | Value | Detail |');
+    expect(md).toContain('| Bulk add | 250,857 jobs/s | 3.87x vs BullMQ |');
+    expect(md).toContain('Best for: K8s fleets');
+    expect(md).toContain('Skip if: Single script');
+    expect(md).toContain('https://bunqueue.dev/reference/');
+    expect(md).not.toMatch(/<(?:MetricBars|DecisionGrid|ApiVersionsList)\b/);
+
+    // Attribute scanner ignores attribute-like text inside another quoted attribute value.
+    const nested = toAgentMarkdown(
+      `<OpsIsoDiagram caption='Example with title="fake" inside' title="Real Diagram" />`,
+      { site: 'https://bunqueue.dev' }
+    );
+    expect(nested).toContain('Interactive ops iso diagram: Real Diagram');
+  });
 });

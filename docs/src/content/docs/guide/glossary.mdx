@@ -71,5 +71,5 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 | --- | --- | --- |
 | **Sharding** | Automatic in-memory partitioning in SQLite/memory mode that reduces lock contention across queues. | [Architecture](/architecture/) |
 | **WAL (Write-Ahead Logging)** | SQLite journal mode enabling concurrent reads and writes via `-wal` and `-shm` sidecar files. | [Storage Backends](/guide/databases/) |
-| **MessagePack** | Compact binary wire framing used over bunqueue TCP (`:6789`). | [TCP Protocol](/guide/tcp-protocol/) |
+| **MessagePack** | Compact binary wire framing used over bunqueue TCP (`:6789`). | [TCP Protocol](/api/tcp/) |
 | **Store-and-forward** | Buffering jobs in a local embedded SQLite spool on an edge host and draining to a central broker with `queue.forward()`. | [IoT & Edge](/guide/iot-edge/) |

@@ -1,0 +1,19 @@
+{
+  "schemaVersion": "1.0",
+  "project": "bunqueue",
+  "homepage": "https://bunqueue.dev/",
+  "skills": [
+    {
+      "name": "bunqueue",
+      "description": "Build and operate background job queues, workers, cron schedulers, DLQs, FlowProducer DAGs, durable saga workflows, and bunqueue-mcp integrations with bunqueue.",
+      "url": "https://bunqueue.dev/skill.md",
+      "contentType": "text/markdown"
+    }
+  ],
+  "discovery": {
+    "llmsTxt": "https://bunqueue.dev/llms.txt",
+    "llmsFullTxt": "https://bunqueue.dev/llms-full.txt",
+    "openApi": "https://bunqueue.dev/openapi.json",
+    "mcpServerCard": "https://bunqueue.dev/.well-known/mcp/server-card.json"
+  }
+}

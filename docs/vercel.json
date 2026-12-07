@@ -2,7 +2,23 @@
   "framework": "astro",
   "outputDirectory": "dist",
   "trailingSlash": true,
+  "rewrites": [
+    {
+      "source": "/",
+      "has": [{ "type": "header", "key": "accept", "value": ".*text/markdown.*" }],
+      "destination": "/index.md"
+    },
+    {
+      "source": "/:path((?!reference/.+|404(?:/|$)|_astro/|og/|pagefind/|\\.well-known/|skill/).+)/",
+      "has": [{ "type": "header", "key": "accept", "value": ".*text/markdown.*" }],
+      "destination": "/:path.md"
+    }
+  ],
   "redirects": [
+    { "source": "/blog/benchmarks-vs-bullmq/", "destination": "/guide/bullmq-benchmark/", "permanent": true },
+    { "source": "/blog/benchmarks-vs-bullmq", "destination": "/guide/bullmq-benchmark/", "permanent": true },
+    { "source": "/guide/tcp-protocol/", "destination": "/api/tcp/", "permanent": true },
+    { "source": "/guide/tcp-protocol", "destination": "/api/tcp/", "permanent": true },
     { "source": "/guide/queue/adding-jobs/", "destination": "/guide/queue/#adding-jobs", "permanent": true },
     { "source": "/guide/queue/options/", "destination": "/guide/queue/#job-options-reference", "permanent": true },
     { "source": "/guide/queue/querying/", "destination": "/guide/queue/manage/#querying-jobs-and-counts", "permanent": true },
@@ -39,7 +55,54 @@
   "headers": [
     {
       "source": "/(.*).md",
-      "headers": [{ "key": "X-Robots-Tag", "value": "noindex" }]
+      "headers": [
+        { "key": "Content-Type", "value": "text/markdown; charset=utf-8" },
+        { "key": "X-Robots-Tag", "value": "noindex" },
+        { "key": "Access-Control-Allow-Origin", "value": "*" },
+        { "key": "Vary", "value": "Accept" }
+      ]
+    },
+    {
+      "source": "/llms-full.txt",
+      "headers": [
+        { "key": "Content-Type", "value": "text/plain; charset=utf-8" },
+        { "key": "X-Robots-Tag", "value": "noindex" },
+        { "key": "Access-Control-Allow-Origin", "value": "*" }
+      ]
+    },
+    {
+      "source": "/llms.txt",
+      "headers": [
+        { "key": "Content-Type", "value": "text/plain; charset=utf-8" },
+        { "key": "Access-Control-Allow-Origin", "value": "*" }
+      ]
+    },
+    {
+      "source": "/openapi.json",
+      "headers": [
+        { "key": "Content-Type", "value": "application/json; charset=utf-8" },
+        { "key": "Access-Control-Allow-Origin", "value": "*" },
+        { "key": "Cache-Control", "value": "public, max-age=3600" }
+      ]
+    },
+    {
+      "source": "/.well-known/(.*)",
+      "headers": [
+        { "key": "Access-Control-Allow-Origin", "value": "*" },
+        { "key": "Cache-Control", "value": "public, max-age=3600" }
+      ]
+    },
+    {
+      "source": "/_astro/(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
+      ]
+    },
+    {
+      "source": "/og/(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=86400, stale-while-revalidate=604800" }
+      ]
     },
     {
       "source": "/install.sh",
@@ -55,6 +118,20 @@
         { "key": "Content-Type", "value": "text/plain; charset=utf-8" },
         { "key": "X-Content-Type-Options", "value": "nosniff" },
         { "key": "Cache-Control", "value": "public, max-age=300" }
+      ]
+    },
+    {
+      "source": "/",
+      "headers": [
+        { "key": "Link", "value": "</llms.txt>; rel=\"describedby\"; type=\"text/markdown\"" },
+        { "key": "Vary", "value": "Accept" }
+      ]
+    },
+    {
+      "source": "/:path((?!_astro/|og/|pagefind/|\\.well-known/|skill/).+)/",
+      "headers": [
+        { "key": "Link", "value": "</llms.txt>; rel=\"describedby\"; type=\"text/markdown\"" },
+        { "key": "Vary", "value": "Accept" }
       ]
     }
   ]

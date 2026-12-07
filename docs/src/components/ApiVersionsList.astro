@@ -1,0 +1,16 @@
+---
+import apiVersions from '../data/apiVersions.json';
+
+const { versions, current } = apiVersions;
+---
+
+<ul class="bq-checks">
+  {
+    versions.map((v) => (
+      <li>
+        <a href={`/reference/${v}/`}>{v === 'dev' ? 'dev (unreleased)' : v}</a>
+        {v === current ? ' (current)' : null}
+      </li>
+    ))
+  }
+</ul>

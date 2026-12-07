@@ -9,18 +9,83 @@ import {
   referencePages,
   referenceSeo,
 } from '../docs/src/lib/reference-seo';
+import { emitRoot404Html } from '../docs/src/lib/dist404';
+import {
+  GENERATED_RELEASE_MARKER,
+  isGeneratedReleasePost,
+  isNonIndexableContentEntry,
+} from '../docs/src/lib/releasePostPolicy';
 
-test('hosting noindex headers apply only to raw Markdown, never reference HTML', () => {
+test('hosting headers and markdown rewrites keep HTML indexable, assets cacheable, and reference HTML intact', () => {
   const config = JSON.parse(
     readFileSync(new URL('../docs/vercel.json', import.meta.url), 'utf8')
-  ) as { headers: { source: string; headers: { key: string; value: string }[] }[] };
+  ) as {
+    rewrites: { source: string; destination: string }[];
+    headers: { source: string; headers: { key: string; value: string }[] }[];
+  };
   const noindexRules = config.headers.filter((rule) =>
     rule.headers.some(
       (header) =>
         header.key.toLowerCase() === 'x-robots-tag' && /\b(?:noindex|none)\b/i.test(header.value)
     )
   );
-  expect(noindexRules.map((rule) => rule.source)).toEqual(['/(.*).md']);
+  expect(noindexRules.map((rule) => rule.source)).toEqual(['/(.*).md', '/llms-full.txt']);
+  expect(config.headers.some((rule) => rule.source === '/(.*)')).toBe(false);
+
+  const mdRewrite = config.rewrites.find((rule) => rule.destination === '/:path.md');
+  expect(mdRewrite).toBeDefined();
+  const reMatch = /^\/:path\((.+)\)\/$/.exec(mdRewrite!.source);
+  expect(reMatch).not.toBeNull();
+  const routeRe = new RegExp(`^/(${reMatch![1]})/$`);
+  expect(routeRe.test('/guide/quickstart/')).toBe(true);
+  expect(routeRe.test('/reference/')).toBe(true);
+  expect(routeRe.test('/reference/v2.9/')).toBe(false);
+  expect(routeRe.test('/reference/v2.8/')).toBe(false);
+  expect(routeRe.test('/404/')).toBe(false);
+});
+
+test('robots.txt disallows /pagefind/ in every named User-agent block and openapi.json separates PULL from list', () => {
+  const robots = readFileSync(new URL('../docs/public/robots.txt', import.meta.url), 'utf8');
+  const blocks = robots.split(/(?=^User-agent:)/m).filter((b) => /^User-agent:/m.test(b));
+  expect(blocks.length).toBeGreaterThanOrEqual(8);
+  for (const block of blocks) {
+    expect(block).toMatch(/^Disallow:\s*\/pagefind\/$/m);
+  }
+  const openapi = JSON.parse(
+    readFileSync(new URL('../docs/public/openapi.json', import.meta.url), 'utf8')
+  ) as { paths: Record<string, { get?: { summary?: string } }> };
+  expect(openapi.paths['/queues/{queue}/jobs']?.get?.summary).toMatch(/\bPULL\b/i);
+  expect(openapi.paths['/queues/{queue}/jobs/list']?.get?.summary).toMatch(/read-only/i);
+});
+
+test('emitRoot404Html copies 404/index.html to root 404.html idempotently', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bunqueue-dist-404-'));
+  try {
+    mkdirSync(join(root, '404'), { recursive: true });
+    writeFileSync(join(root, '404/index.html'), '<html><body>404</body></html>');
+    await emitRoot404Html(root);
+    expect(readFileSync(join(root, '404.html'), 'utf8')).toBe('<html><body>404</body></html>');
+    await emitRoot404Html(root);
+    expect(readFileSync(join(root, '404.html'), 'utf8')).toBe('<html><body>404</body></html>');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('release post indexability policy excludes generated patch notes and duplicates only', () => {
+  expect(
+    isGeneratedReleasePost('blog/bunqueue-v2-9-10', `${GENERATED_RELEASE_MARKER}\n# Release`)
+  ).toBe(true);
+  expect(isGeneratedReleasePost('blog/bunqueue-v2-9-26', '# Hand-written milestone post')).toBe(
+    false
+  );
+  expect(
+    isNonIndexableContentEntry('blog/bunqueue-v2-9-10', `${GENERATED_RELEASE_MARKER}\nbody`)
+  ).toBe(true);
+  expect(isNonIndexableContentEntry('blog/benchmarks-vs-bullmq', '# Redirected')).toBe(true);
+  expect(isNonIndexableContentEntry('404', '# Not found')).toBe(true);
+  expect(isNonIndexableContentEntry('blog/bunqueue-v2-9-26', '# Milestone')).toBe(false);
+  expect(isNonIndexableContentEntry('guide/quickstart', '# Quick Start')).toBe(false);
 });
 
 const SITE = 'https://bunqueue.dev';

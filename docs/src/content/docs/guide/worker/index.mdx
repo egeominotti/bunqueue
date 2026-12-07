@@ -19,7 +19,7 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · worker</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Pull, process, <em>ack.</em></h1>
+  <h1 class="bq-hero-h1 bq-bench-h1">Worker API: pull, process, <em>ack.</em></h1>
   <p class="bq-hero-sub">A Worker pulls leased jobs from a queue, renews heartbeats in the background, and stores your return value or schedules a retry on error.</p>
 </div>
 
@@ -66,6 +66,8 @@ worker = Worker("emails", process)
 <TabItem label="Go">
 
 ```go
+import bunqueue "github.com/egeominotti/bunqueue/sdk/go"
+
 worker := bunqueue.NewWorker("emails", func(job *bunqueue.Job) (any, error) {
     return map[string]any{"success": true, "id": job.ID()}, nil
 }, bunqueue.WorkerOptions{})

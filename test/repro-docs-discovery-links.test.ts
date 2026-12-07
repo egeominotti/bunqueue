@@ -33,8 +33,10 @@ function fixture(): string {
   // Execute the repository's validator and its real dependencies without Astro or dist.
   for (const file of [
     'scripts/validate-discovery.ts',
+    'scripts/validate-discovery-artifacts.ts',
     'src/lib/llms-full.ts',
     'src/lib/reference-seo.ts',
+    'src/lib/releasePostPolicy.ts',
     'src/data/firstJob.ts',
     'src/data/apiVersions.json',
   ]) {
@@ -156,5 +158,30 @@ describe('curated discovery links', () => {
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain('ENOENT');
     expect(result.stderr).toContain('llms-full.txt');
+  });
+
+  test('enforces noindex on generated patch releases and excludes them from sitemap-0.xml', async () => {
+    const root = fixture();
+    write(
+      root,
+      'src/content/docs/blog/bunqueue-v2-9-10.md',
+      '<!-- Generated from changelog.md by docs/scripts/generate-release-posts.ts. Edit the changelog and regenerate. -->\n# Release\n'
+    );
+    write(
+      root,
+      'dist/blog/bunqueue-v2-9-10/index.html',
+      '<head><title>v2.9.10</title><meta name="description" content="Release"><link rel="canonical" href="https://bunqueue.dev/blog/bunqueue-v2-9-10/"></head>'
+    );
+    const bad = await validate(root);
+    expect(bad.exitCode).toBe(1);
+    expect(bad.stderr).toContain('missing noindex');
+
+    write(
+      root,
+      'dist/blog/bunqueue-v2-9-10/index.html',
+      '<head><title>v2.9.10</title><meta name="description" content="Release"><link rel="canonical" href="https://bunqueue.dev/blog/bunqueue-v2-9-10/"><meta name="robots" content="noindex, follow"></head>'
+    );
+    const good = await validate(root);
+    expect(good.exitCode).toBe(0);
   });
 });

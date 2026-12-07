@@ -1,0 +1,213 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "bunqueue HTTP REST API",
+    "version": "2.9.x",
+    "summary": "HTTP REST, SSE, WebSocket, Prometheus, and health-probe API for the bunqueue standalone server (default port 6790).",
+    "description": "Machine-readable API directory for bunqueue standalone brokers (SQLite WAL or PostgreSQL 17-19). JSON endpoints return { ok: true, ... } or { ok: false, error }. Full endpoint documentation: https://bunqueue.dev/api/http/ (Markdown: https://bunqueue.dev/api/http.md).",
+    "license": {
+      "name": "MIT",
+      "url": "https://opensource.org/licenses/MIT"
+    },
+    "contact": {
+      "name": "bunqueue",
+      "url": "https://github.com/egeominotti/bunqueue",
+      "email": "founder@bunqueue.dev"
+    }
+  },
+  "externalDocs": {
+    "description": "Complete bunqueue HTTP REST API Reference (83 endpoints)",
+    "url": "https://bunqueue.dev/api/http/"
+  },
+  "servers": [
+    {
+      "url": "http://localhost:6790",
+      "description": "Default local bunqueue HTTP server"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Optional token configured via AUTH_TOKENS"
+      }
+    }
+  },
+  "security": [{ "bearerAuth": [] }],
+  "paths": {
+    "/health": {
+      "get": {
+        "summary": "Liveness and storage health status",
+        "tags": ["Monitoring"],
+        "responses": {
+          "200": { "description": "Broker is healthy" },
+          "503": { "description": "Storage degraded or shutting down" }
+        }
+      }
+    },
+    "/ready": {
+      "get": {
+        "summary": "Kubernetes readiness probe",
+        "tags": ["Monitoring"],
+        "responses": {
+          "200": { "description": "Broker ready to accept traffic" },
+          "503": { "description": "Not ready (draining or storage unavailable)" }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "summary": "JSON queue and broker metrics",
+        "tags": ["Monitoring"],
+        "responses": { "200": { "description": "Metrics snapshot" } }
+      }
+    },
+    "/prometheus": {
+      "get": {
+        "summary": "Prometheus text exposition metrics",
+        "tags": ["Monitoring"],
+        "responses": { "200": { "description": "Prometheus metrics text" } }
+      }
+    },
+    "/stats": {
+      "get": {
+        "summary": "Global queue counts and EMA throughput rates",
+        "tags": ["Monitoring"],
+        "responses": { "200": { "description": "Broker statistics" } }
+      }
+    },
+    "/queues": {
+      "get": {
+        "summary": "List all queues",
+        "tags": ["Queues"],
+        "responses": { "200": { "description": "Queue names and counts" } }
+      }
+    },
+    "/queues/{queue}/jobs": {
+      "post": {
+        "summary": "Push a job to a queue",
+        "tags": ["Jobs"],
+        "parameters": [
+          { "name": "queue", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "Job enqueued" } }
+      },
+      "get": {
+        "summary": "Pull (dequeue and lease) the next ready job from a queue (mutating PULL command; use GET /queues/{queue}/jobs/list for read-only listing)",
+        "tags": ["Jobs"],
+        "parameters": [
+          { "name": "queue", "in": "path", "required": true, "schema": { "type": "string" } },
+          {
+            "name": "timeout",
+            "in": "query",
+            "required": false,
+            "description": "Optional long-poll timeout in milliseconds",
+            "schema": { "type": "integer", "minimum": 0 }
+          }
+        ],
+        "responses": { "200": { "description": "Pulled job lease or null when idle" } }
+      }
+    },
+    "/queues/{queue}/jobs/list": {
+      "get": {
+        "summary": "List jobs in a queue (read-only) with optional state filter and pagination",
+        "tags": ["Jobs"],
+        "parameters": [
+          { "name": "queue", "in": "path", "required": true, "schema": { "type": "string" } },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": ["waiting", "prioritized", "delayed", "active", "completed", "failed", "waiting-children"]
+            }
+          },
+          { "name": "limit", "in": "query", "required": false, "schema": { "type": "integer", "minimum": 1 } },
+          { "name": "offset", "in": "query", "required": false, "schema": { "type": "integer", "minimum": 0 } }
+        ],
+        "responses": { "200": { "description": "Paginated jobs list" } }
+      }
+    },
+    "/queues/{queue}/jobs/bulk": {
+      "post": {
+        "summary": "Push a batch of jobs to a queue",
+        "tags": ["Jobs"],
+        "parameters": [
+          { "name": "queue", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "Batch job IDs" } }
+      }
+    },
+    "/queues/{queue}/dlq": {
+      "get": {
+        "summary": "Inspect Dead Letter Queue entries",
+        "tags": ["DLQ"],
+        "parameters": [
+          { "name": "queue", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "DLQ entries" } }
+      }
+    },
+    "/jobs/{id}": {
+      "get": {
+        "summary": "Get a job by ID",
+        "tags": ["Jobs"],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Job details" },
+          "404": { "description": "Job not found" }
+        }
+      },
+      "delete": {
+        "summary": "Cancel or remove a job by ID",
+        "tags": ["Jobs"],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "Job removed" } }
+      }
+    },
+    "/crons": {
+      "get": {
+        "summary": "List recurring cron job schedules",
+        "tags": ["Cron"],
+        "responses": { "200": { "description": "Cron schedules" } }
+      },
+      "post": {
+        "summary": "Create or update a cron job schedule",
+        "tags": ["Cron"],
+        "responses": { "200": { "description": "Cron schedule saved" } }
+      }
+    },
+    "/webhooks": {
+      "get": {
+        "summary": "List configured webhooks",
+        "tags": ["Webhooks"],
+        "responses": { "200": { "description": "Webhook list" } }
+      },
+      "post": {
+        "summary": "Register an HMAC-signed webhook",
+        "tags": ["Webhooks"],
+        "responses": { "200": { "description": "Webhook created" } }
+      }
+    },
+    "/events": {
+      "get": {
+        "summary": "Server-Sent Events (SSE) real-time job lifecycle stream",
+        "tags": ["Realtime"],
+        "responses": { "200": { "description": "text/event-stream" } }
+      }
+    },
+    "/ws": {
+      "get": {
+        "summary": "WebSocket real-time subscription and command channel",
+        "tags": ["Realtime"],
+        "responses": { "101": { "description": "Switching Protocols" } }
+      }
+    }
+  }
+}

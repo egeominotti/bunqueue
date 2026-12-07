@@ -683,9 +683,44 @@ Expressive Code and Pagefind generate (`sl-*`, `ec-*`, `pagefind-ui__*`, `hero`,
 - `bun run docs:api` rebuilds the versioned TypeDoc reference.
 - `bun run build` from `docs/` builds the complete public site and search
   index, then runs `scripts/validate-discovery.ts`. The validator compares the
-  full-text and sitemap URL sets with the content tree, detects duplicates and
-  stale curated links, proves every raw executable source is inlined, checks
-  multi-broker reading order, and verifies the robots discovery pointers.
+  full-text and sitemap URL sets with the content tree (excluding `404`,
+  redirected duplicates, and auto-generated patch release posts carrying
+  `GENERATED_RELEASE_MARKER` from `sitemap-0.xml` while asserting they render
+  `noindex, follow`, and excluding `changelog` from `llms-full.txt`), detects
+  duplicates and stale curated links, verifies discovery artifacts (`skill.md`,
+  `openapi.json`, `.well-known/mcp/server-card.json`,
+  `.well-known/agent-skills/index.json`), proves every `?raw` executable source
+  is inlined into both `llms-full.txt` and its individual `.md` twin, catches
+  raw JSX and `.map(...)` leaks, checks multi-broker reading order, and
+  verifies the robots discovery pointers.
+- SEO, AI-agent discovery, and Core Web Vitals controls:
+  - `docs/astro.config.mjs` enforces `trailingSlash: 'always'`, `prefetch: { defaultStrategy: 'hover' }`,
+    `dist404Page()` (`docs/src/lib/dist404.ts`, copying `dist/404/index.html` to
+    root `dist/404.html` for Vercel static hosting), and Latin-only
+    `@fontsource/inter` and `@fontsource/ibm-plex-mono` subsets;
+    `docs-diagrams.css` and `k8s-iso.css` are loaded on demand by diagram
+    components (`MarkdownContent.astro` uses CSS-free `DocIsoDiagramMarkup.astro`
+    for `guide/workflow/agent-sdks.md`, while `Head.astro` injects both
+    stylesheets once only for `guide/workflow/agent-sdks` and raw
+    `<figure ... k8s-iso>` markup).
+  - `docs/src/components/Head.astro` emits a single authoritative `robots` meta
+    tag, `<link rel="alternate" type="text/markdown">` + `describedby`
+    (`/llms.txt`), per-page `/og/<id>.png` social fallbacks with dynamic alt
+    text, Latin font preloads, and a unified homepage-only Schema.org `@graph`
+    (suppressing JSON-LD on `404` and `TechArticle` on `faq`).
+  - `docs/vercel.json` serves `Accept: text/markdown` content negotiation
+    rewrites (excluding `/reference/<ver>/`, `/404/`, and static asset prefixes),
+    301 redirects for obsolete duplicates (`/blog/benchmarks-vs-bullmq`,
+    `/guide/tcp-protocol`), HTML-only `Link: </llms.txt>; rel="describedby"` +
+    `Vary: Accept` headers (keeping `/_astro/` and `/og/` CDN caches unfragmented),
+    `X-Robots-Tag: noindex` on raw `.md` and `/llms-full.txt` (never HTML), and
+    immutable cache headers for `/_astro/` assets.
+  - `docs/src/lib/rawSourceLoader.ts`, `docs/src/lib/releasePostPolicy.ts`,
+    `docs/src/components/ApiVersionsList.astro`, `docs/src/pages/skill.md.ts`,
+    `docs/src/pages/skill/[name].md.ts`, and `docs/scripts/validate-discovery-artifacts.ts`
+    keep Markdown twins (`[...slug].md.ts`), `llms-full.txt`, `/skill.md` +
+    `/skill/<name>.md` companion guides, `dist/404.html`, `openapi.json`,
+    `robots.txt`, and `sitemap.ts` validated on every build.
 - `Dockerfile.test` copies the full-text transformer and the executable
   PostgreSQL multi-broker example into the sanitized unit image. This keeps the
   discovery regressions plus CLI, timeout, HTTP-bound, multi-phase cleanup, and

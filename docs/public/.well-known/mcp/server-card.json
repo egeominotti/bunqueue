@@ -1,0 +1,38 @@
+{
+  "$schema": "https://modelcontextprotocol.io/schemas/server-card/v1.json",
+  "serverInfo": {
+    "name": "bunqueue-mcp",
+    "title": "bunqueue MCP Server",
+    "description": "Native Model Context Protocol server exposing 79 tools for queues, jobs, Dead Letter Queues, cron schedules, rate limits, webhooks, monitoring, and durable workflows over stdio or Streamable HTTP.",
+    "homepage": "https://bunqueue.dev/guide/mcp/",
+    "repository": "https://github.com/egeominotti/bunqueue"
+  },
+  "transports": [
+    {
+      "type": "stdio",
+      "command": "bunx",
+      "args": ["bunqueue-mcp"],
+      "env": {
+        "BUNQUEUE_MCP_PROFILE": "agent"
+      }
+    },
+    {
+      "type": "streamable-http",
+      "description": "Start locally or remotely with BUNQUEUE_MCP_TRANSPORT=http",
+      "defaultEndpoint": "http://127.0.0.1:6791/mcp"
+    }
+  ],
+  "capabilities": {
+    "tools": {
+      "count": 79,
+      "dynamicToolsets": true,
+      "confirmationGuard": "BUNQUEUE_MCP_CONFIRM=destructive"
+    }
+  },
+  "documentation": {
+    "guide": "https://bunqueue.dev/guide/mcp/",
+    "markdown": "https://bunqueue.dev/guide/mcp.md",
+    "llms": "https://bunqueue.dev/llms.txt",
+    "skill": "https://bunqueue.dev/skill.md"
+  }
+}

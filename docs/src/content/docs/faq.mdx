@@ -12,7 +12,7 @@ import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">reference · faq</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Asked, <em>answered.</em></h1>
+  <h1 class="bq-hero-h1 bq-bench-h1">bunqueue FAQ: <em>Asked, answered.</em></h1>
   <p class="bq-hero-sub">Direct answers on storage, modes, performance, retries, scaling, workflows, and migration. Hit a runtime error? Jump to <a href="/troubleshooting/">Troubleshooting</a>.</p>
 </div>
 
@@ -139,7 +139,7 @@ Use [`FlowProducer`](/guide/flow/) for queue-native parent-child DAGs (fan out c
 
 ### Do workflows survive restarts?
 
-Yes, when `Engine` sets `dataPath`: execution state persists in that local SQLite file and resumes via `recover()`. Without `dataPath`, workflow state stays in memory.
+Yes. Pass `dataPath` on `Engine` for local SQLite WAL persistence, or pass `postgres` (`PostgreSQL 17-19`) for shared multi-pod execution state with lease fencing. In both modes, call `recover()` on startup to resume interrupted runs. Without `dataPath` or `postgres`, workflow state stays in memory.
 
 ### How can I contribute or get help?
 
