@@ -963,6 +963,67 @@ describe('PostgreSQL startup failover connection retry (Soak v3 Bug #5)', () => 
     expect((connAbortErr as Error).message).toBe(POSTGRES_OPERATION_ABORTED_ERROR);
     expect(connAbortStore.health().ok).toBe(true);
     expect(connAbortElapsedMs).toBeLessThan(500);
+
+    // 5. Admitted healthy hydration (loadManagerSnapshot already running when shutdownPostgres()
+    // is called) completes finalizeLifetimeMetrics() cleanly so waitUntilReady() & shutdown resolve,
+    // and runtime keeps its runPeriodicSweeps() hook intact for K8s readiness recovery tests.
+    const hydrationMgr = new PostgresQueueManager({
+      postgres: {
+        url: `postgres://bunqueue:unused@127.0.0.1:${failoverProxy.port}/never`,
+        namespace: `repro-mgr-hydrate-${crypto.randomUUID().slice(0, 8)}`,
+        brokerId: `mgr-hydrate-${crypto.randomUUID().slice(0, 8)}`,
+        poolSize: 2,
+        statementTimeoutMs: 15_000,
+        pollIntervalMs: 60_000,
+      },
+    });
+    const hydrationStore = (hydrationMgr as unknown as { postgresStore: PostgresQueueStore })
+      .postgresStore;
+    expect(
+      typeof (hydrationStore as unknown as { runPeriodicSweeps?: unknown }).runPeriodicSweeps
+    ).toBe('function');
+    const hydrationOrigSql = hydrationStore.context.sql;
+    cleanups.push(() => hydrationOrigSql.close({ timeout: 1 }));
+    hydrationStore.context.sql = makeManagerFakeSql(
+      hydrationStore.config.brokerId
+    ) as unknown as SQL;
+
+    const hydrateEntered = Promise.withResolvers<void>();
+    const hydrateGate = Promise.withResolvers<void>();
+    hydrationStore.loadManagerSnapshot = async () => {
+      hydrateEntered.resolve();
+      await hydrateGate.promise;
+      return {
+        rows: [],
+        results: [],
+        crons: [],
+        states: [],
+        lifetimeMetrics: {
+          totalCompleted: 0n,
+          totalFailed: 0n,
+          queues: [],
+          baselineEventId: 0,
+          baselineCommitSeq: 0,
+        },
+        completedCountsByQueue: new Map(),
+      };
+    };
+    hydrationStore.finalizeLifetimeMetrics = async (apply) => {
+      apply({
+        totalCompleted: 0n,
+        totalFailed: 0n,
+        queues: [],
+        baselineEventId: 0,
+        baselineCommitSeq: 0,
+      });
+    };
+
+    await hydrateEntered.promise;
+    const hydrationShutdown = hydrationMgr.shutdownPostgres();
+    await Promise.resolve();
+    hydrateGate.resolve();
+    await expect(hydrationMgr.waitUntilReady()).resolves.toBeUndefined();
+    await expect(hydrationShutdown).resolves.toBeUndefined();
   });
 
   test.skipIf(!postgresUrl)(

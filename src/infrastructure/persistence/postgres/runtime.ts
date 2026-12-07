@@ -130,11 +130,12 @@ export class PostgresQueueStoreRuntime {
   abortStartup(): void {
     this.startupAbort.abort();
   }
-  runStartupStep<T>(step: string, operation: () => Promise<T>, startedAt?: number): Promise<T> {
-    return runPostgresStartupWithRetry(this.context, step, operation, {
-      startedAt: startedAt ?? this.startupStartedAt ?? undefined,
+  runStartupStep<T>(step: string, op: () => Promise<T>, abortFirstAttempt = true): Promise<T> {
+    return runPostgresStartupWithRetry(this.context, step, op, {
+      startedAt: this.startupStartedAt ?? undefined,
       maxElapsedMs: resolvePostgresStartupRetryBudgetMs(this.config),
       signal: this.startupAbort.signal,
+      abortFirstAttempt,
     });
   }
   beginDrain(): void {
@@ -219,13 +220,11 @@ export class PostgresQueueStoreRuntime {
     if (error === null) this.healthTracker.clear(key);
     else this.healthTracker.record(key, error, `Queue refresh ${queue}: `);
   }
-
   reportProjectionRefresh(queue: string, id: string, error: unknown): void {
     const key = `projection-refresh:${id}`;
     if (error === null) this.healthTracker.clear(key);
     else this.healthTracker.record(key, error, `Projection refresh ${queue}/${id}: `);
   }
-
   private reportMaintenance(subsystem: string, error: unknown): void {
     const key = `maintenance:${subsystem}`;
     const hbStopped =
@@ -284,15 +283,15 @@ export class PostgresQueueStoreRuntime {
         );
         void this.flowFailures.recover(false);
       },
-      sweeps: () => runPostgresPeriodicSweeps(this.context, this.postCommitMaintenance),
+      sweeps: () => this.runPeriodicSweeps(),
       cron: () => void this.runMaintenance(() => processPostgresCrons(this.context), 'cron'),
     });
     this.flowFailures.start();
   }
-  private async runMaintenance(
-    operation: () => Promise<unknown>,
-    subsystem = 'maintenance'
-  ): Promise<void> {
-    await this.maintenanceFlights.run(subsystem, operation);
+  private runPeriodicSweeps(): void {
+    runPostgresPeriodicSweeps(this.context, this.postCommitMaintenance);
+  }
+  private runMaintenance(op: () => Promise<unknown>, sub = 'maintenance'): Promise<void> {
+    return this.maintenanceFlights.run(sub, op);
   }
 }

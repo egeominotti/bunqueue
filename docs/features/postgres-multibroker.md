@@ -233,7 +233,9 @@ attempt 1 for non-retryable errors (`PostgresBrokerIdentityInUseError`, auth
 `28P01`, schema incompatibility, uncoded errors) and aborting retry sleeps and
 startup maintenance steps cleanly via `abortStartup()` when `close()` or
 `shutdownPostgres()` runs (so shutdown resolves cleanly without poisoning health
-while `initialize()`/`waitUntilReady()` callers receive `PostgreSQL operation aborted`)
+while `initialize()`/`waitUntilReady()` callers receive `PostgreSQL operation aborted`,
+and admitted post-init hydration lets a healthy first attempt of `snapshot-load` /
+`lifetime-metrics` finish while still aborting any retry sleep immediately)
 (`test/repro-postgres-startup-failover-connection-retry.test.ts`). Health failures are keyed by lifecycle, event stream, queue
 refresh, heartbeat, recovery, DLQ/worker/event pruning, and cron subsystem. A
 success clears only its own key, so an unrelated timer cannot make a persistently

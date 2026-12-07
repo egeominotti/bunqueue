@@ -43,6 +43,7 @@ export interface PostgresStartupRetryOptions {
   readonly maxElapsedMs?: number;
   readonly startedAt?: number;
   readonly signal?: AbortSignal;
+  readonly abortFirstAttempt?: boolean;
   readonly sleepFn?: (delayMs: number, signal?: AbortSignal) => Promise<void>;
 }
 
@@ -140,10 +141,11 @@ export async function runPostgresStartupWithRetry<T>(
       ? options.startedAt
       : performance.now();
   const signal = options?.signal;
+  const abortFirstAttempt = options?.abortFirstAttempt !== false;
   const sleep = options?.sleepFn ?? sleepBeforeRetry;
 
   for (let attempt = 1; ; attempt++) {
-    assertPostgresOperationNotAborted(signal);
+    if (attempt > 1 || abortFirstAttempt) assertPostgresOperationNotAborted(signal);
     try {
       return await operation();
     } catch (error) {

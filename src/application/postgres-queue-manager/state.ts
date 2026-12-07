@@ -136,7 +136,6 @@ export abstract class PostgresQueueManagerState extends QueueManager {
   protected tokenFor(id: JobId, token?: string): string | null {
     return token ?? this.activeTokens.get(id) ?? this.postgresSnapshot.get(id)?.token ?? null;
   }
-
   protected forgetToken(id: JobId): void {
     this.activeTokens?.delete(id);
     this.detachClient(id);
@@ -188,7 +187,6 @@ export abstract class PostgresQueueManagerState extends QueueManager {
       this.queueLoads.end(fence);
     }
   }
-
   protected async refreshQueueAfterCommit(queue: string): Promise<void> {
     try {
       await this.refreshQueue(queue);
@@ -203,14 +201,18 @@ export abstract class PostgresQueueManagerState extends QueueManager {
   }
   private async initializePostgres(): Promise<void> {
     await this.postgresStore.initialize();
+    const step = <T>(name: string, op: () => Promise<T>) =>
+      this.postgresStore.runStartupStep(name, op, false);
     for (let attempt = 0; attempt < 2; attempt++) {
       const buffer = this.snapshotEventBuffer;
       if (!buffer) return;
-      const { rows, results, crons, states, completedCountsByQueue } =
-        await this.postgresStore.runStartupStep('snapshot-load', () => {
+      const { rows, results, crons, states, completedCountsByQueue } = await step(
+        'snapshot-load',
+        () => {
           buffer.reset();
           return this.postgresStore.loadManagerSnapshot();
-        });
+        }
+      );
       const events = buffer.take();
       if (!events && attempt === 0) continue;
       this.postgresSnapshot.hydrate(rows, completedCountsByQueue);
@@ -221,7 +223,7 @@ export abstract class PostgresQueueManagerState extends QueueManager {
         this.postgresSnapshot.apply(event);
         applyPostgresEventMetrics(this.metrics, this.perQueueMetrics, event, false);
       }
-      await this.postgresStore.runStartupStep('lifetime-metrics', () =>
+      await step('lifetime-metrics', () =>
         this.postgresStore.finalizeLifetimeMetrics((lifetimeMetrics) => {
           hydratePostgresLifetimeMetrics(this.metrics, this.perQueueMetrics, lifetimeMetrics);
           this.terminalMetricBaselineCommitSeq = lifetimeMetrics.baselineCommitSeq;
@@ -232,7 +234,6 @@ export abstract class PostgresQueueManagerState extends QueueManager {
       return;
     }
   }
-
   private scheduleQueueRefresh(queue: string): void {
     this.queueRefreshes.schedule(queue);
   }
