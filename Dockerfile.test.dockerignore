@@ -53,6 +53,8 @@
 !docs/src/data/isoDiagrams/**
 !docs/scripts/
 !docs/scripts/validate-discovery.ts
+!docs/scripts/validate-discovery-artifacts.ts
+!docs/scripts/validate-discovery-seo.ts
 !docs/src/lib/
 !docs/src/lib/reference-seo.ts
 !docs/src/lib/rehypeTableLabels.ts

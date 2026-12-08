@@ -1,6 +1,6 @@
 ---
 title: "bunqueue v2.9.22"
-description: "SIGHUP now reloads a renewed TLS certificate without a restart and without touching open connections. TCP processing on SQLite is 1.93x faster when workers return results, with one commit per batch instead of two per job. And a flow parent no longer waits forever when a crash, a lock expiry or a stall uses up a child, or when a nested parent fails; parents that older versions left waiting are repaired at startup."
+description: "Zero-downtime TLS SIGHUP reloads, 1.93x faster SQLite TCP result commits via batching, and automatic flow-parent recovery after child crashes or stalls."
 head:
   - tag: meta
     attrs:

@@ -764,10 +764,21 @@ Expressive Code and Pagefind generate (`sl-*`, `ec-*`, `pagefind-ui__*`, `hero`,
     immutable cache headers for `/_astro/` assets.
   - `docs/src/lib/rawSourceLoader.ts`, `docs/src/lib/releasePostPolicy.ts`,
     `docs/src/components/ApiVersionsList.astro`, `docs/src/pages/skill.md.ts`,
-    `docs/src/pages/skill/[name].md.ts`, and `docs/scripts/validate-discovery-artifacts.ts`
+    `docs/src/pages/skill/[name].md.ts`, `docs/scripts/validate-discovery-artifacts.ts`,
+    and `docs/scripts/validate-discovery-seo.ts`
     keep Markdown twins (`[...slug].md.ts`), `llms-full.txt`, `/skill.md` +
     `/skill/<name>.md` companion guides, `dist/404.html`, `openapi.json`,
-    `robots.txt`, and `sitemap.ts` validated on every build.
+    `robots.txt`, `sitemap.ts`, and rendered HTML SEO hygiene validated on every
+    build: every indexable page must emit a unique `<title>` (`<= 65` chars),
+    unique `<meta name="description">` (`70..160` chars), exactly one visible
+    `<h1>`, valid JSON-LD (`BlogPosting` requiring valid `datePublished`;
+    `TechArticle` validating ISO dates when git history provides them without
+    injecting fake build-time dates), and `og:type="article"` on indexable blog
+    posts (`test/docs-seo-hygiene.test.ts`). `docs/src/components/Head.astro`
+    also populates `WebSite.alternateName` and `SoftwareApplication.screenshot`
+    plus `featureList` in the homepage `@graph`, and `/guide/bun-background-jobs/`
+    serves the Bun background-process pillar guide with a 2.5D `.k8s-iso` diagram
+    registered in `docs/src/data/isoDiagrams/getStarted.ts`.
 - `Dockerfile.test` copies the full-text transformer and the executable
   PostgreSQL multi-broker example into the sanitized unit image. This keeps the
   discovery regressions plus CLI, timeout, HTTP-bound, multi-phase cleanup, and

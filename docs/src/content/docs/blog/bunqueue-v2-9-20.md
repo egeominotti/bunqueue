@@ -1,6 +1,6 @@
 ---
 title: "bunqueue v2.9.20"
-description: "More TCP worker processes no longer slow the server down: draining a backlog with four worker processes is 2.9x faster and with eight 4x faster. Plus docs that AI agents read as plain Markdown, two RSS feeds and a refreshed site."
+description: "TCP backlog drains scale 2.9x faster with 4 workers and 4x faster with 8 workers, plus agent-ready Markdown docs, two RSS feeds, and a refreshed docs site."
 head:
   - tag: meta
     attrs:

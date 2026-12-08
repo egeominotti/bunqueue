@@ -1,6 +1,6 @@
 ---
-title: 'Cron Jobs and Job Schedulers in Bun'
-description: 'Schedule recurring bunqueue jobs with cron patterns, fixed intervals, and IANA timezones via upsertJobScheduler, or chain repeat-after-completion jobs on Queue.add.'
+title: 'Bun Cron Jobs & Job Schedulers (upsertJobScheduler)'
+description: 'Schedule recurring Bun cron jobs with cron expressions, intervals, and IANA timezones via upsertJobScheduler, or chain repeat jobs without Redis.'
 head:
   - tag: meta
     attrs:
@@ -19,8 +19,8 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · cron & schedulers</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Cron jobs &amp; schedulers <em>on a clock.</em></h1>
-  <p class="bq-hero-sub">Schedule recurring jobs with cron expressions or millisecond intervals. Definitions persist alongside jobs in SQLite or coordinate transactionally across a PostgreSQL broker fleet.</p>
+  <h1 class="bq-hero-h1 bq-bench-h1">Bun cron jobs &amp; durable <em>job schedulers.</em></h1>
+  <p class="bq-hero-sub">Schedule recurring Bun cron jobs with standard expressions, <code>Bun.cron.parse()</code>, or millisecond intervals. Definitions persist alongside jobs in SQLite WAL or coordinate transactionally across a PostgreSQL broker fleet. Looking for implementation internals? See <a href="/architecture/cron-scheduler/">Cron Scheduler Internals</a>.</p>
 </div>
 
 <TldrCard title="In 30 seconds">

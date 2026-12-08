@@ -1,6 +1,6 @@
 ---
-title: 'Cron Scheduler: SQLite Heap and PostgreSQL Coordination'
-description: 'bunqueue cron internals: event-driven MinHeap with persist-first execution on SQLite, transactional PostgreSQL multi-broker coordination, and Bun-native timezone parsing.'
+title: 'Cron Scheduler Internals: SQLite Heap & PostgreSQL'
+description: 'How bunqueue schedules cron jobs internally: event-driven MinHeap with persist-first SQLite ticks, PostgreSQL SKIP LOCKED coordination, and Bun cron parsing.'
 head:
   - tag: meta
     attrs:
@@ -14,7 +14,7 @@ import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">architecture · cron scheduler</span>
   <h1 class="bq-hero-h1 bq-bench-h1">One schedule. <em>One winning broker.</em></h1>
-  <p class="bq-hero-sub">Event-driven MinHeap with persist-first ticks on memory/SQLite; transactional row locking across brokers on PostgreSQL. Both share Bun's native cron parser and client API.</p>
+  <p class="bq-hero-sub">Event-driven MinHeap with persist-first ticks on memory/SQLite; transactional row locking across brokers on PostgreSQL. Looking to schedule recurring jobs in your app? Start with the <a href="/guide/cron/">Bun Cron Jobs &amp; Schedulers Guide</a>.</p>
 </div>
 
 ## Dual-Engine Cron Coordination

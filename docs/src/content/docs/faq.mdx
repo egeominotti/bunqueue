@@ -1,6 +1,6 @@
 ---
 title: 'bunqueue FAQ: Bun Job Queue Questions Answered'
-description: 'Common questions about bunqueue answered: SQLite, PostgreSQL 17-19 multi-broker mode, embedded vs server, performance, retries, scaling, backups, and migration.'
+description: 'Answers on running a Bun job queue without Redis: SQLite WAL, PostgreSQL 17-19 HA, BullMQ migration, Pro licensing, background processes, retries, and scaling.'
 head:
   - tag: meta
     attrs:
@@ -133,6 +133,22 @@ Yes—retries with jittered backoff, stall recovery, DLQ, rate limiting, native 
 
 From BullMQ, swap the import to `bunqueue/client` (or `bunqueue-client`), drop the Redis config, and apply the five small differences in the [Migration Guide](/guide/migration/). From other queues, export JSON and load with `queue.addBulk()`.
 
+### Can bunqueue replace BullMQ without Redis?
+
+Yes. bunqueue mirrors BullMQ's `Queue`, `Worker`, `QueueEvents`, `FlowProducer`, and `upsertJobScheduler` APIs without requiring Redis. Swap the package import to `bunqueue/client` (Bun) or `bunqueue-client` (Node.js/Deno), replace the Redis connection object with `{ embedded: true, dataPath }` or TCP `connection`, and check the five behavioral differences in the [Migration Guide](/guide/migration/).
+
+### How does bunqueue compare to BullMQ Pro pricing?
+
+bunqueue is 100% free and MIT-licensed. Features that require a commercial BullMQ Pro license—such as per-tenant FIFO Job Groups, native processor batching (`batch`), `AbortSignal` cancellation, and `QueuePro`/`WorkerPro` aliases—ship built-in at zero cost alongside Durable Saga Workflows, `bunqueue top`, the Web Dashboard, and the 79-tool MCP server. Basic `FlowProducer` is MIT in both projects; see [bunqueue vs BullMQ](/guide/comparison/#bullmq-pro-licensing-vs-mit-bunqueue).
+
+### How do I run background processes in Bun without PM2 or setInterval?
+
+Pass `{ embedded: true, dataPath: './data/jobs.db' }` to run a persistent SQLite WAL job queue inside your Bun app with automatic retries, backoff, stall recovery, and cron scheduling. When you need separate worker processes or multiple replicas, run `bunqueue start` as a standalone broker instead of ad-hoc PM2 worker scripts—see [Bun Background Processes](/guide/bun-background-jobs/).
+
+### How does bunqueue work as a SQLite job queue (WAL mode)?
+
+Passing `dataPath` (embedded) or `--data-path` (server) opens `bun:sqlite` in Write-Ahead Logging (`WAL`) mode automatically, batching writes (~10 ms default, or immediate synchronous commit with `durable: true`) into one database file with built-in S3 backup support. For multiple active brokers sharing one queue, switch server storage to PostgreSQL 17-19 ([Storage Guide](/guide/databases/)).
+
 ### When should I use the Workflow Engine instead of FlowProducer?
 
 Use [`FlowProducer`](/guide/flow/) for queue-native parent-child DAGs (fan out children, then run parent with child outputs). Use the [Workflow Engine](/guide/workflow/) for conditional branching, loops, automatic saga rollback, or `waitFor()` human approvals.
@@ -146,7 +162,10 @@ Yes. Pass `dataPath` on `Engine` for local SQLite WAL persistence, or pass `post
 Report bugs on [GitHub Issues](https://github.com/egeominotti/bunqueue/issues), ask in [Discussions](https://github.com/egeominotti/bunqueue/discussions), or see [Contributing](/contributing/). For runtime errors (`SQLITE_BUSY`, `Command timeout`, memory growth), check [Troubleshooting](/troubleshooting/).
 
 :::tip[Related]
+- [Bun Background Processes](/guide/bun-background-jobs/): crash-safe background jobs without Redis or PM2
+- [Replace BullMQ](/guide/migration/): drop-in migration guide without Redis
+- [bunqueue vs BullMQ](/guide/comparison/): features, MIT vs Pro licensing, and honest benchmarks
+- [SQLite Job Queue & PostgreSQL Storage](/guide/databases/): WAL mode and multi-broker HA
 - [Troubleshooting](/troubleshooting/): fast fixes for common errors
 - [Quick Start](/guide/quickstart/): run your first queue in one minute
-- [bunqueue vs BullMQ](/guide/comparison/): features and honest benchmarks
 :::

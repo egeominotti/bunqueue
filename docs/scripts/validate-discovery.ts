@@ -5,6 +5,7 @@ import { rawCodeSpecifiers } from '../src/lib/llms-full';
 import { readSeoHead, referencePages } from '../src/lib/reference-seo';
 import { isNonIndexableContentEntry } from '../src/lib/releasePostPolicy';
 import { validateDiscoveryArtifacts } from './validate-discovery-artifacts';
+import { validateIndexableSeoHtml } from './validate-discovery-seo';
 import apiVersions from '../src/data/apiVersions.json';
 
 const DOCS_ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -198,8 +199,11 @@ function htmlPathFor(url: string): string {
   return join(DIST_ROOT, route.endsWith('/') || route === '' ? `${route}index.html` : route);
 }
 
+const indexableHtmlEntries: Array<{ url: string; html: string }> = [];
 for (const url of indexableUrls) {
-  const head = readSeoHead(await readFile(htmlPathFor(url), 'utf8'));
+  const html = await readFile(htmlPathFor(url), 'utf8');
+  indexableHtmlEntries.push({ url, html });
+  const head = readSeoHead(html);
   if (head.canonicals.length !== 1 || head.canonicals[0] !== url)
     failures.push(`${url} does not have exactly one matching canonical`);
   if (head.noindex) failures.push(`Indexable sitemap page ${url} is noindex`);
@@ -208,6 +212,7 @@ for (const url of indexableUrls) {
   if (head.descriptions.length !== 1 || !head.descriptions[0].trim())
     failures.push(`${url} does not have exactly one nonempty description`);
 }
+validateIndexableSeoHtml(indexableHtmlEntries, failures);
 for (const url of nonIndexableHtmlUrls) {
   if (!readSeoHead(await readFile(htmlPathFor(url), 'utf8')).noindex)
     failures.push(`Non-indexable release or duplicate page ${url} is missing noindex`);

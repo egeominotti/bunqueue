@@ -1,6 +1,6 @@
 ---
 title: "Agent SDKs: Claude, OpenAI, Mastra & LangGraph"
-description: "Wrap the Claude Agent SDK, OpenAI Agents SDK, Mastra, or LangGraph in a durable saga: journal sessions and business effects, roll back tool calls, and gate risky turns."
+description: "Wrap Claude Agent SDK, OpenAI Agents SDK, Mastra, or LangGraph in a durable saga: journal sessions and side effects, roll back tools, and gate risky turns."
 head:
   - tag: meta
     attrs:

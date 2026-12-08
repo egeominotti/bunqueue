@@ -1,6 +1,6 @@
 ---
-title: 'Replace BullMQ: Migrate to bunqueue in Minutes'
-description: 'Replace BullMQ with bunqueue in minutes: keep your Queue, Worker, and FlowProducer API, remove Redis, and choose SQLite or PostgreSQL 17-19 persistence.'
+title: 'Replace BullMQ Without Redis: Migrate in 5 Minutes'
+description: 'Replace BullMQ without Redis in minutes: keep Queue, Worker, and FlowProducer code, drop ioredis, and run on SQLite WAL or PostgreSQL 17-19.'
 head:
   - tag: meta
     attrs:
@@ -13,8 +13,8 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · migration</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">BullMQ code, minus <em>Redis.</em></h1>
-  <p class="bq-hero-sub">Keep your BullMQ Queue, Worker, QueueEvents, and FlowProducer code. Most migrations are an import swap and a deleted Redis connection block.</p>
+  <h1 class="bq-hero-h1 bq-bench-h1">Replace BullMQ without Redis: migrate to <em>bunqueue.</em></h1>
+  <p class="bq-hero-sub">Keep your BullMQ Queue, Worker, QueueEvents, and FlowProducer code. Most migrations are an import swap, a deleted Redis connection block, and a SQLite WAL or PostgreSQL storage choice.</p>
 </div>
 
 <TldrCard
@@ -112,6 +112,15 @@ await queue.setGlobalRateLimitAsync(100, 60_000); // 100 jobs/min across all wor
 - [ ] Move global `limiter` rules to `queue.setGlobalRateLimitAsync()`
 - [ ] Run your test suite and remove Redis
 
+## Migrating from BullMQ Pro
+
+If you use BullMQ Pro imports (`QueuePro`, `WorkerPro`, `QueueEventsPro`, `JobPro`) for **Job Groups** or **native processor batching**, bunqueue exports those same class aliases directly under the MIT license—just switch the package import and drop Redis. See [bunqueue vs BullMQ](/guide/comparison/#bullmq-pro-licensing-vs-mit-bunqueue) for the exact license and capability breakdown.
+
+## Switching from Redis to SQLite WAL or PostgreSQL
+
+- **Single Bun app or single server:** pass `{ embedded: true, dataPath: './data/bunq.db' }` (or `bunqueue start --data-path ./data/bunq.db`) to store every job, retry, and cron schedule in one crash-safe [SQLite WAL](/guide/databases/) file.
+- **Multi-broker HA / Kubernetes:** point stateless brokers at [PostgreSQL 17-19](/guide/databases/#postgresql-17-19-multi-broker-mode) (`BUNQUEUE_STORAGE_DRIVER=postgres`) instead of operating Redis Sentinel or Redis Cluster.
+
 <details>
 <summary>Upgrading bunqueue 2.8 to 2.9 (native cron parser)</summary>
 
@@ -130,7 +139,9 @@ On startup, 2.9 validates all persisted crons and `repeatEvery` intervals before
 </details>
 
 :::tip[Next steps]
-- [bunqueue vs BullMQ](/guide/comparison/): benchmarks and honest tradeoffs
+- [bunqueue vs BullMQ](/guide/comparison/): benchmarks, MIT vs Pro licensing, and RabbitMQ tradeoffs
+- [Benchmark vs BullMQ](/guide/bullmq-benchmark/): full pinned-core benchmark report
+- [SQLite Job Queue & PostgreSQL Storage](/guide/databases/): configure SQLite WAL or PostgreSQL 17-19 HA
 - [Queue Guide](/guide/queue/) and [Worker Guide](/guide/worker/): full API reference
 - [FAQ](/faq/): common migration and operations questions
 :::

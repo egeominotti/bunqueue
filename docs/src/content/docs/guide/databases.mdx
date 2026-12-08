@@ -1,6 +1,6 @@
 ---
-title: 'Storage: SQLite or PostgreSQL 17-19'
-description: 'Storage backends for bunqueue: single-node SQLite WAL tuning and retention, or PostgreSQL 17-19 multi-broker setup, failover timing, and upgrades.'
+title: 'SQLite Job Queue & PostgreSQL 17-19 Storage'
+description: 'Run a persistent SQLite WAL job queue in Bun without Redis, or scale stateless brokers on PostgreSQL 17-19 with SKIP LOCKED failover and tuning.'
 head:
   - tag: meta
     attrs:
@@ -15,8 +15,8 @@ import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · storage</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">One-file SQLite. PostgreSQL for <em>many brokers.</em></h1>
-  <p class="bq-hero-sub">Use zero-infrastructure SQLite WAL for embedded and single-broker workloads, or PostgreSQL 17-19 when multiple stateless brokers must share one authoritative queue.</p>
+  <h1 class="bq-hero-h1 bq-bench-h1">SQLite job queue without Redis, or <em>PostgreSQL HA.</em></h1>
+  <p class="bq-hero-sub">Run a persistent Bun SQLite WAL job queue in one file for embedded and single-broker workloads, or connect PostgreSQL 17-19 when multiple stateless brokers share one authoritative queue.</p>
 </div>
 
 <TldrCard
@@ -59,9 +59,9 @@ import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
   ]}
 />
 
-## SQLite WAL mode
+## SQLite WAL mode in Bun
 
-Without `BUNQUEUE_DATA_PATH` (`--data-path`), bunqueue runs in memory. Pass a path to enable SQLite WAL:
+bunqueue runs as a native **SQLite job queue** via `bun:sqlite` with `journal_mode = WAL` enabled automatically—giving you a crash-safe queue without Redis, buffered ~10 ms batch commits (or immediate `durable: true` per job), and zero external services. Without `BUNQUEUE_DATA_PATH` (`--data-path`), bunqueue runs in memory. Pass a path to enable SQLite WAL:
 
 ```bash
 BUNQUEUE_DATA_PATH=/data/bunq.db bunqueue start          # standalone server
@@ -164,4 +164,4 @@ Schema init is automatic under a PostgreSQL advisory lock and records `min_compa
 
 ## See also
 
-[Deployment Guide](/guide/deployment/) · [Production Readiness](/guide/production/) · [Environment Variables](/guide/env-vars/) · [Client SDKs](/guide/sdks/)
+[Bun Background Processes](/guide/bun-background-jobs/) · [Replace BullMQ](/guide/migration/) · [bunqueue vs BullMQ](/guide/comparison/) · [Deployment Guide](/guide/deployment/) · [Production Readiness](/guide/production/) · [Environment Variables](/guide/env-vars/) · [Client SDKs](/guide/sdks/)

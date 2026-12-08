@@ -45,6 +45,7 @@ COPY --chown=bun:bun docs/src/data/isoDiagrams ./docs/src/data/isoDiagrams
 COPY --chown=bun:bun docs/src/components/diagrams/isoTypes.ts ./docs/src/components/diagrams/isoTypes.ts
 COPY --chown=bun:bun docs/scripts/validate-discovery.ts ./docs/scripts/validate-discovery.ts
 COPY --chown=bun:bun docs/scripts/validate-discovery-artifacts.ts ./docs/scripts/validate-discovery-artifacts.ts
+COPY --chown=bun:bun docs/scripts/validate-discovery-seo.ts ./docs/scripts/validate-discovery-seo.ts
 COPY --chown=bun:bun README.md ./README.md
 # Agent harness (docs/agents/README.md): test/agent-harness-*.test.ts reads these.
 # COPY keeps the context's file mode, so init.sh stays executable.

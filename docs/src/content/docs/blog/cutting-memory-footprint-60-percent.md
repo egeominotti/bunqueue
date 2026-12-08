@@ -1,6 +1,6 @@
 ---
-title: "Cutting bunqueue's 1M-Job Memory Footprint by 60.5% With Zero Business-Logic Changes"
-description: "How we cut bunqueue's 1,000,000-job in-memory RSS from 1,965.5 MiB to 775.9 MiB (-60.5%), slashed GC heap objects by 79.7%, and dropped TCP 10k/s p99 pickup latency by 64.6% with zero behavior changes."
+title: "Cutting bunqueue's 1M-Job Memory Footprint by 60.5%"
+description: "How we cut bunqueue's 1M-job in-memory RSS by 60.5% (1,965.5 to 775.9 MiB), GC objects by 79.7%, and TCP 10k/s p99 pickup latency by 64.6%."
 head:
   - tag: meta
     attrs:

@@ -1,6 +1,6 @@
 ---
 title: "bunqueue v2.9.19"
-description: "Fixes a getJobs crash on queues with a million jobs and removes O(n) scans from the broker: dashboard counts 4,500x faster at 1M jobs, idle pulls on delayed queues 3,500x faster, 64 MB TCP frames 80x faster."
+description: "Fixes a 1M-job getJobs crash and removes O(n) broker scans: dashboard counts 4,500x faster, idle delayed pulls 3,500x faster, 64 MB TCP frames 80x faster."
 head:
   - tag: meta
     attrs:

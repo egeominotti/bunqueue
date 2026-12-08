@@ -34,6 +34,7 @@ function fixture(): string {
   for (const file of [
     'scripts/validate-discovery.ts',
     'scripts/validate-discovery-artifacts.ts',
+    'scripts/validate-discovery-seo.ts',
     'src/lib/llms-full.ts',
     'src/lib/reference-seo.ts',
     'src/lib/releasePostPolicy.ts',
@@ -45,13 +46,15 @@ function fixture(): string {
     copyFileSync(new URL(`../docs/${file}`, import.meta.url), target);
   }
   const { current } = JSON.parse(readFileSync(join(root, 'src/data/apiVersions.json'), 'utf8'));
-  for (const route of routes) {
-    write(root, `src/content/docs/${route}index.md`, '# Fixture page\n');
+  for (const [idx, route] of routes.entries()) {
+    const label = route ? route.replace(/\/$/, '') : 'home';
+    write(root, `src/content/docs/${route}index.md`, `# Fixture ${label}\n`);
     write(
       root,
       `dist/${route}index.html`,
-      `<head><title>Fixture</title><meta name="description" content="Fixture page">` +
-        `<link rel="canonical" href="${site}/${route}"></head>`
+      `<head><title>Fixture ${idx + 1} | bunqueue</title>` +
+        `<meta name="description" content="Unique fixture documentation description for route ${label} used to test discovery link validation cleanly.">` +
+        `<link rel="canonical" href="${site}/${route}"></head><body><h1>Fixture ${label}</h1></body>`
     );
   }
   write(root, `public/reference/${current}/index.html`, '<head></head>');

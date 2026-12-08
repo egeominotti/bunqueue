@@ -1,6 +1,6 @@
 ---
 title: "bunqueue v2.9.25"
-description: "bunqueue v2.9.25: Kubernetes + PostgreSQL 19 multi-broker hardening (143,820/143,820 chaos jobs, 0 lost, Schema v22), TCP worker ACK safety, bunqueue-client 0.2.4 (+23.2% throughput), 356,615 TLA+ states, and redesigned docs."
+description: "Kubernetes + PostgreSQL 19 multi-broker hardening (143,820 chaos jobs, 0 lost, Schema v22), TCP ACK safety, bunqueue-client 0.2.4, and 356,615 TLA+ states."
 head:
   - tag: meta
     attrs:

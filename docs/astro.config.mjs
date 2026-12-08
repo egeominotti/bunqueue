@@ -193,6 +193,7 @@ export default defineConfig({
               badge: { text: '1 min', variant: 'success' },
             },
             { label: 'Core Concepts', link: '/guide/introduction/' },
+            { label: 'Bun Background Processes', link: '/guide/bun-background-jobs/' },
             { label: 'Installation', link: '/guide/installation/' },
             { label: 'Migrate from BullMQ', link: '/guide/migration/' },
             { label: 'bunqueue vs BullMQ', link: '/guide/comparison/' },

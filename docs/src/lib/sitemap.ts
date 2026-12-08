@@ -33,7 +33,7 @@ export function documentationSitemap(lastmodForUrl: (url: string) => string | un
       // MCP, workflow, benchmarks, comparison, use-cases, and entry points for new readers.
       else if (
         url.match(
-          /^\/(guide\/(mcp|workflow|benchmarks|bullmq-benchmark|comparison|use-cases|simple-mode|sdks|migration))\//
+          /^\/(guide\/(bun-background-jobs|mcp|workflow|benchmarks|bullmq-benchmark|comparison|use-cases|simple-mode|sdks|migration))\//
         )
       ) {
         item.priority = 0.9;

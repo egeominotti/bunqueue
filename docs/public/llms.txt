@@ -21,6 +21,7 @@ Key facts:
 
 - [Quick Start](https://bunqueue.dev/guide/quickstart/): First working job in 60 seconds (Embedded Bun or Server + Client SDK)
 - [Core Concepts](https://bunqueue.dev/guide/introduction/): Embedded vs Server topologies, job lifecycle, SQLite and PostgreSQL 17-19 overview
+- [Bun Background Processes](https://bunqueue.dev/guide/bun-background-jobs/): Run crash-safe background processes and task queues in Bun without Redis or PM2 (embedded SQLite WAL or standalone worker processes)
 - [Installation](https://bunqueue.dev/guide/installation/): Bun package, standalone binaries (`install.sh`, `install.ps1`, Homebrew, Scoop, Winget), Docker, and 4 SDKs
 - [Migrate from BullMQ](https://bunqueue.dev/guide/migration/): Keep the Queue/Worker API, drop Redis
 - [bunqueue vs BullMQ](https://bunqueue.dev/guide/comparison/): Feature and measured performance comparison

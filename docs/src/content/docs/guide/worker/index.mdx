@@ -1,6 +1,6 @@
 ---
-title: 'Worker: Process Jobs from a Bun Queue'
-description: 'Build a bunqueue Worker in embedded or TCP mode, scale with concurrency and native batch processing, use the Job object, and review every WorkerOptions default.'
+title: 'Bun Worker API: Process Background Jobs at Scale'
+description: 'Build Bun background job workers in embedded SQLite or TCP mode: concurrency, native batching, Job object API, and WorkerOptions defaults without Redis.'
 head:
   - tag: meta
     attrs:
@@ -19,8 +19,8 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · worker</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Worker API: pull, process, <em>ack.</em></h1>
-  <p class="bq-hero-sub">A Worker pulls leased jobs from a queue, renews heartbeats in the background, and stores your return value or schedules a retry on error.</p>
+  <h1 class="bq-hero-h1 bq-bench-h1">Bun Worker API: process <em>background jobs.</em></h1>
+  <p class="bq-hero-sub">A Worker pulls leased jobs from a queue, renews heartbeats in the background, and stores your return value or schedules a retry on error. New to background processes in Bun? Read <a href="/guide/bun-background-jobs/">Bun Background Processes</a> first.</p>
 </div>
 
 <TldrCard title="In 30 seconds">

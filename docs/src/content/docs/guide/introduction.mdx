@@ -1,6 +1,6 @@
 ---
 title: 'Core Concepts & Overview: How bunqueue Works'
-description: 'Understand bunqueue core concepts, deployment topologies (embedded, SQLite broker, PostgreSQL 17-19 multi-broker), interactive job lifecycle, and built-in features.'
+description: 'How bunqueue works without Redis: embedded SQLite WAL, standalone TCP broker, PostgreSQL 17-19 multi-broker HA, job lifecycle, retries, cron, and workflows.'
 head:
   - tag: meta
     attrs:
@@ -17,8 +17,8 @@ import JobJourney from '@components/examples/JobJourney.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · core concepts</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Core concepts and <em>architecture.</em></h1>
-  <p class="bq-hero-sub">A free, MIT-licensed job queue with a Bun engine and official TypeScript, Python, Go, and Rust SDKs. Start in-process with zero infrastructure and scale to a multi-broker PostgreSQL fleet with the same API.</p>
+  <h1 class="bq-hero-h1 bq-bench-h1">How bunqueue works: embedded, SQLite &amp; <em>PostgreSQL.</em></h1>
+  <p class="bq-hero-sub">A free, MIT-licensed job queue without Redis—powered by Bun with official TypeScript, Python, Go, and Rust SDKs. Start in-process with one SQLite WAL file and scale to a multi-broker PostgreSQL fleet with the same BullMQ-compatible API.</p>
 </div>
 
 <TldrCard
@@ -115,3 +115,11 @@ Evaluating against BullMQ? See pinned-core benchmarks in [bunqueue vs BullMQ](/g
     },
   ]}
 />
+
+:::tip[Popular guides]
+- [Bun Background Processes](/guide/bun-background-jobs/): move off `setInterval` and PM2 scripts to a crash-safe queue
+- [bunqueue vs BullMQ](/guide/comparison/): benchmarks, MIT vs BullMQ Pro licensing, and RabbitMQ tradeoffs
+- [Replace BullMQ](/guide/migration/): drop-in migration without Redis
+- [SQLite Job Queue & PostgreSQL Storage](/guide/databases/): storage modes and durability guarantees
+- [FAQ](/faq/): storage, scaling, retries, and migration answers
+:::

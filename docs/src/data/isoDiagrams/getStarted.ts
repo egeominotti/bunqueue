@@ -126,4 +126,31 @@ export const GET_STARTED_ISO = {
       },
     },
   },
+  'guide/bun-background-jobs': {
+    eyebrow: 'Background Process Architecture',
+    title: 'Fragile timers & scripts vs a crash-safe Bun background job queue',
+    caption:
+      '<strong>Persist before returning:</strong> bunqueue backs background jobs with SQLite WAL or PostgreSQL so crashes never drop in-flight work.',
+    scene: {
+      kind: 'compare',
+      optionA: {
+        badge: 'AD-HOC · TIMERS / PM2',
+        tone: 'rose',
+        left: { label: 'HTTP / App', tone: 'neutral' },
+        right: { label: 'setInterval', tone: 'rose' },
+        headline: 'In-memory tasks vanish on restart or SIGKILL.',
+        detail: 'No backoff, concurrency caps, DLQ, or stall recovery.',
+        takeaway: 'Process manager != durable task queue',
+      },
+      optionB: {
+        badge: 'DURABLE · BUNQUEUE',
+        tone: 'teal',
+        left: { label: 'Queue.add()', tone: 'pink' },
+        right: { label: 'SQLite / PG', tone: 'teal', shape: 'cylinder' },
+        headline: 'Embedded 1-file SQLite or standalone TCP broker.',
+        detail: 'Retries, heartbeats, cron, DLQ & bunqueue top built in.',
+        takeaway: 'Zero Redis, survives restarts cleanly',
+      },
+    },
+  },
 } as const satisfies Record<string, DocIsoSpec>;

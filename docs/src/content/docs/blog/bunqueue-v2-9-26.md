@@ -1,6 +1,6 @@
 ---
 title: "bunqueue v2.9.26"
-description: "bunqueue v2.9.26: Active-Active HA and Proxmox fresh-VM hardening (Porcupine LINEARIZABLE across 759 Jepsen ops; 0 lost across 345,990 K8s chaos jobs), PgBouncer fallback, degraded PG TCP shedding, Workflow crash durability, MessagePack/TCP/HTTP/SSRF security, multi-node bunqueue top, and bunqueue-client 0.2.5."
+description: "Active-Active HA and Proxmox hardening (Jepsen LINEARIZABLE, 345,990 K8s chaos jobs with 0 lost), PgBouncer fallback, workflow durability, and multi-node top."
 head:
   - tag: meta
     attrs:

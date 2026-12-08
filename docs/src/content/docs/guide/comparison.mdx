@@ -1,6 +1,6 @@
 ---
-title: 'BullMQ on Bun: Compatibility & SQLite Alternative'
-description: 'Honest comparison of bunqueue vs BullMQ: measured in-memory and on-disk benchmarks, feature differences, and when BullMQ with Redis is still the better pick.'
+title: 'BullMQ Alternative Without Redis: bunqueue vs BullMQ'
+description: 'Open-source BullMQ alternative without Redis: compare bunqueue vs BullMQ, BullMQ Pro licensing, and RabbitMQ with pinned-core benchmarks and tradeoffs.'
 head:
   - tag: meta
     attrs:
@@ -15,8 +15,8 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · comparison</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">bunqueue vs BullMQ, one less <em>server.</em></h1>
-  <p class="bq-hero-sub">Pinned-core benchmarks comparing the bunqueue TCP server against BullMQ + Redis on identical workloads, feature parity, and where BullMQ still wins.</p>
+  <h1 class="bq-hero-h1 bq-bench-h1">bunqueue vs BullMQ: open-source <em>BullMQ alternative.</em></h1>
+  <p class="bq-hero-sub">Drop Redis while keeping the BullMQ Queue, Worker, and FlowProducer API. Pinned-core benchmarks, MIT vs BullMQ Pro licensing, RabbitMQ tradeoffs, and where BullMQ still wins.</p>
 </div>
 
 <TldrCard
@@ -84,6 +84,32 @@ Same dedicated AMD Ryzen 9 9950X host (1:1 pinned Zen 5 CCDs), broker pinned to 
 | Durable Workflow Engine & MCP server | Built-in (MIT) | No |
 | Official client SDKs | TypeScript, Python, Go, Rust | Node.js, Python |
 
+## BullMQ Pro licensing vs MIT bunqueue
+
+Both bunqueue and core BullMQ ship `Queue`, `Worker`, `QueueEvents`, and `FlowProducer` under an open-source license. Several advanced capabilities that require a commercial **BullMQ Pro** license ship built-in under bunqueue's **MIT** license:
+
+| Capability | bunqueue | BullMQ |
+| --- | --- | --- |
+| Parent-child DAGs (`FlowProducer`) | Free (MIT) | Free (MIT) |
+| Job Groups (per-tenant FIFO, rate caps, pause) | Free (MIT) | Commercial license (BullMQ Pro) |
+| Native processor batches (`batch`) & `AbortSignal` | Free (MIT, TS clients) | Commercial license (BullMQ Pro) |
+| Group-aware flows & Pro aliases (`QueuePro`, `WorkerPro`) | Free (MIT) | Commercial license (BullMQ Pro) |
+| Durable Saga Workflows (`bunqueue/workflow`) | Free (MIT) | Not included |
+| Terminal UI (`bunqueue top`), Web Dashboard & 79-tool MCP | Free (MIT) | Separate tools / commercial |
+| Official NestJS module & Pro telemetry | Native Prometheus metrics (framework-neutral) | Commercial license (BullMQ Pro) |
+
+## bunqueue vs BullMQ vs RabbitMQ
+
+Teams evaluating a queue without Redis often compare **bunqueue**, **BullMQ**, and **RabbitMQ** side by side:
+
+| Dimension | bunqueue | BullMQ + Redis | RabbitMQ |
+| --- | --- | --- | --- |
+| **Primary model** | Job queue + durable workflows | Job queue (Redis) | General AMQP message broker |
+| **Zero-infra embedded mode** | Yes (in-process Bun + SQLite WAL) | No (requires Redis) | No (Erlang broker cluster) |
+| **High availability** | Stateless brokers + PostgreSQL 17-19 | Redis Sentinel / Cluster | Quorum queues (Raft) |
+| **Built-in delayed jobs & cron** | Native MinHeap + `upsertJobScheduler` | Sorted sets + Job Scheduler | Plugin or TTL/DLX patterns |
+| **Best fit** | TypeScript/Bun & polyglot job queues without Redis | Teams already running Redis Cluster | Complex AMQP routing & enterprise pub/sub |
+
 ## When to Use BullMQ Instead
 
 Pick BullMQ + Redis over bunqueue when:
@@ -106,6 +132,8 @@ Harness source: [`bench/vs-bullmq`](https://github.com/egeominotti/bunqueue/tree
 
 :::tip[Next steps]
 - [Benchmark vs BullMQ](/guide/bullmq-benchmark/): full tables, run ranges, and hardware details
-- [Migrate from BullMQ](/guide/migration/): drop-in diff and API mapping
+- [Replace BullMQ (Migration Guide)](/guide/migration/): drop-in diff and API mapping without Redis
+- [SQLite Job Queue & PostgreSQL Storage](/guide/databases/): choose one-file SQLite WAL or PostgreSQL 17-19 HA
+- [Bun Background Processes](/guide/bun-background-jobs/): run crash-safe background jobs in Bun
 - [Production Operations](/guide/production/): sizing, backups, and monitoring
 :::

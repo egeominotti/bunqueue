@@ -1,6 +1,6 @@
 ---
 title: "bunqueue v2.9.21"
-description: "TCP workers stop receiving events they never use: draining a backlog is 8–16% faster with one worker, 27–35% faster with four worker processes and 51–60% faster with eight. Typed arrays in job data now arrive with their real bytes over TCP and from SQLite, and two bugs in embedded counts and Simple Mode cancellation are fixed."
+description: "TCP workers skip unused events (up to 60% faster backlog drains with 8 workers), typed arrays round-trip intact over TCP/SQLite, and count/cancel fixes."
 head:
   - tag: meta
     attrs:

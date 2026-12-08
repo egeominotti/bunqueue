@@ -1,6 +1,6 @@
 ---
 title: 'Worker Errors, Retries and Events'
-description: 'Handle throwing processors with retries and backoff, control execution with DelayedError, UnrecoverableError, and RateLimitError, and subscribe to Worker events.'
+description: 'Handle worker errors with jittered retries and backoff, control runs via DelayedError, UnrecoverableError, and RateLimitError, and subscribe to events.'
 head:
   - tag: meta
     attrs:
@@ -17,8 +17,8 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · worker</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">When the processor <em>throws.</em></h1>
-  <p class="bq-hero-sub">Control every processor outcome: retry transient errors with backoff, postpone without burning attempts, trip a group cooldown, skip straight to the DLQ, and observe transitions via typed events.</p>
+  <h1 class="bq-hero-h1 bq-bench-h1">Worker retries, backoff &amp; <em>error handling.</em></h1>
+  <p class="bq-hero-sub">Control every processor outcome: retry transient errors with backoff, postpone without burning attempts, trip a group cooldown, skip straight to the <a href="/guide/dlq/">Dead Letter Queue</a>, and observe transitions via typed events.</p>
 </div>
 
 <TldrCard title="In 30 seconds">
