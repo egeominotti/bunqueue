@@ -260,8 +260,17 @@ periodic `flow-failure-recovery` ticks (`flowFailureMaintenance.ts`) run through
 `PostgresStorageHealthTracker` (`storageHealth.ts`) tracks active
 `event-stream` and `maintenance:heartbeat` in-flight queries against a bounded
 stall threshold (`postgresHealthStallMs`, `5 s` at defaults, floored at `1 s`
-and bounded by `leaseDurationMs` and `statementTimeoutMs`), so `/ready` flips
-to `503` within seconds during a silent TCP packet-drop partition
+and bounded by `leaseDurationMs` and `statementTimeoutMs`), and
+`PostgresEventStream` refreshes `touchFlight('event-stream')` via its optional
+`onDrainProgress` callback after each completed SQL round-trip across
+`drainLoop()`, `scanPruneWatermarks()`, `convergeEventRetention()`,
+`tryTrimPostgresQueueEvents()`, `prunePostgresQueueEvents()`, and
+`synchronizedRetainedEventCount()` (`events.ts`, `runtime.ts`, `telemetry.ts`,
+`eventRetention.ts`) so healthy multi-step drains under elevated WAN latency do
+not falsely trip stall degradation while genuinely hung queries still fail at
+the exact `stallThresholdMs` bound
+(`test/repro-postgres-event-drain-stall-and-completion-lock.test.ts`). Thus
+`/ready` flips to `503` within seconds during a silent TCP packet-drop partition
 (`iptables -j DROP`, where already-open sockets otherwise block on Linux
 `tcp_retries2` without rejecting) and clears back to `200 OK` automatically
 after partition heal or a brief PostgreSQL restart (staying inside standard
@@ -271,10 +280,12 @@ parallel, the TCP server's PostgreSQL degraded-storage guard
 (`src/infrastructure/server/tcp/storageGuard.ts`) sheds pre-existing persistent
 TCP connections on healthy → degraded transitions (with per-socket
 `abandonJobsOnClose = true` so remote PostgreSQL leases stay intact instead of
-blocking on dead-DB release loops) and fast-fails subsequent storage-dependent
-TCP commands with `'Storage unavailable'` + socket close so persistent pools
-reconnect immediately to healthy peers instead of hanging until the 30-second
-`Command timeout` (`test/repro-tcp-degraded-storage-shedding.test.ts`).
+blocking on dead-DB release loops, logging the internal degradation `reason`
+from `status.error` on the server without changing client responses) and
+fast-fails subsequent storage-dependent TCP commands with `'Storage unavailable'`
++ socket close so persistent pools reconnect immediately to healthy peers
+instead of hanging until the 30-second `Command timeout`
+(`test/repro-tcp-degraded-storage-shedding.test.ts`).
 `PostgresBrokerHeartbeatController` (`brokerHeartbeat.ts`) bounds each broker
 heartbeat attempt client-side at
 `min(postgresBrokerHeartbeatMs, postgresHealthStallMs)` (`5 s` at defaults) so
@@ -326,8 +337,10 @@ lock contention when another booting peer already holds `cron-startup`; and
 contention and transient startup connection/failover errors
 (`isRetryablePostgresStartupConnectionError`) for the six periodic-maintenance
 steps (`recoverExpiredPostgresLeases`, `repairPostgresDlq`,
-`prunePostgresCompletionTombstones`, `prunePostgresGroupStates`,
-`sweepPostgresEventRetention`, `prunePostgresEventCommits`) while honoring
+`tryPrunePostgresCompletionTombstones` which also skips immediately via
+`pg_try_advisory_xact_lock` when a peer holds the `completion-retention` lock,
+`prunePostgresGroupStates`, `sweepPostgresEventRetention`,
+`prunePostgresEventCommits`) while honoring
 `startupAbort` between steps and still propagating non-retryable fatal errors. While holding
 that lock, a broker first checks `bunqueue_schema_migrations` and the semantic
 catalog fingerprint. It skips all DDL only when its own
@@ -2226,10 +2239,10 @@ evidence, not a capacity benchmark.
 
 ### Enterprise multi-broker hardening (pruning, deadlocks, crons, event stream, GC, rate-limit status)
 
-- **Targeted prune eviction without full-queue reload storms** (`completionLifecycle.ts`, `dlqLifecycle.ts`, `events.ts`, `batchSnapshot.ts`, `projectionRefreshes.ts`, `snapshot.ts`, `state.ts`): `prunePostgresCompletionTombstones()` runs a lockless `hasCompletionRetentionOverflow()` pre-check on `bunqueue_completions_recent_idx`, exits as soon as `batch.selected < limit` (eliminating the wasted second empty-pass transaction), and emits targeted `completions-pruned` / `dlq-pruned` events carrying the pruned job IDs instead of queue-wide invalidations (`queue-completions-pruned` / `queue-dlq-pruned`). Receiving brokers evict only those IDs locally (`evictPrunedCompletions` / `evictPrunedDlq`) with per-job refresh superseding and startup-buffer replay, eliminating the full-queue `REPEATABLE READ` reload storms and gigabytes of temporary spill under sustained multi-pod retention (`test/repro-postgres-completion-prune-no-queue-reload.test.ts`, `test/repro-postgres-enterprise-wave-a.test.ts`). Repeat `ackBatch()` in `terminalDelivery.ts` likewise refreshes only the affected IDs and new repeat successor IDs grouped by queue (`refreshJobs(ids, queue)`) instead of reloading full queues.
+- **Targeted prune eviction without full-queue reload storms, non-blocking lock contention deferral, and batched prune outbox writes** (`completionLifecycle.ts`, `postCommitMaintenance.ts`, `store.ts`, `runtimeMaintenance.ts`, `dlqLifecycle.ts`, `events.ts`, `batchSnapshot.ts`, `projectionRefreshes.ts`, `snapshot.ts`, `state.ts`): `prunePostgresCompletionTombstones()` and its non-blocking counterpart `tryPrunePostgresCompletionTombstones()` run a lockless `hasCompletionRetentionOverflow()` pre-check on `bunqueue_completions_recent_idx`, exit as soon as `batch.selected < limit` (eliminating the wasted second empty-pass transaction), and batch all per-queue `completions-pruned` outbox inserts into one `INSERT INTO bunqueue_events ... FROM unnest(...) WITH ORDINALITY ... RETURNING id, queue` plus one batched `SELECT pg_notify(...) FROM unnest(...)` carrying `retentionRequested: true` and the pruned job IDs instead of serial per-queue `recordPostgresEvent()` calls or queue-wide invalidations (`queue-completions-pruned` / `queue-dlq-pruned`). Post-commit (`store.ts`), periodic, and startup (`runtimeMaintenance.ts`) sweeps call `tryPrunePostgresCompletionTombstones()` (`pg_try_advisory_xact_lock`); when a peer already holds the namespace-global `completion-retention` lock, `PostgresPostCommitMaintenance` treats `POSTGRES_MAINTENANCE_CONTENDED` as non-degrading, clears stale prior errors, and schedules a deferred retry on `retryDelayMs` so healthy peers never hit `55P03` lock timeouts or flip `/ready` to `503` while still converging once the lock releases (`test/repro-postgres-event-drain-stall-and-completion-lock.test.ts`). Receiving brokers evict only those IDs locally (`evictPrunedCompletions` / `evictPrunedDlq`) with per-job refresh superseding and startup-buffer replay, eliminating the full-queue `REPEATABLE READ` reload storms and gigabytes of temporary spill under sustained multi-pod retention (`test/repro-postgres-completion-prune-no-queue-reload.test.ts`, `test/repro-postgres-enterprise-wave-a.test.ts`). Repeat `ackBatch()` in `terminalDelivery.ts` likewise refreshes only the affected IDs and new repeat successor IDs grouped by queue (`refreshJobs(ids, queue)`) instead of reloading full queues.
 - **Cross-queue `40P01` metric deadlock elimination, deferred-commit partition isolation, & throttled commit-time bucket GC** (`outcomes.ts`, `recovery.ts`, `flowFailures.ts`, `metricSchema.ts`, `metricWrites.ts`, `schema.ts`, `schemaCompatibility.ts`, `schemaFingerprint.ts`, `schemaInitialization.ts`, `transactionRetry.ts`): `failParentOnFailure` and lease-expiry recovery defer per-queue `'failed'` metric writes and flush them once in canonical sorted queue order via `recordPostgresMetricAdditions()` at transaction end (with `recoverExpiredPostgresLeases()` wrapped in `runPostgresTransactionWithRetry`), eliminating cross-queue `40P01` deadlocks. `recordPostgresMetricAdditions()` stages both per-transaction deltas and optional minute-throttled `prune_before` cutoffs (cached once per 60 s minute bucket per `(namespace, queue, type, limit)` in a `PostgresContext`-scoped `WeakMap` committed only after `runPostgresTransactionWithRetry` commits) into `bunqueue_metric_pending`, and the `DEFERRABLE INITIALLY DEFERRED` `bunqueue_apply_metric_pending` trigger (schema v23) executes expired-bucket pruning (`ORDER BY queue, metric_type, minute FOR UPDATE OF bucket SKIP LOCKED`) and bucket/total upserts inside PostgreSQL `COMMIT` after `event-commit(ns)`, preventing both `idle in transaction` partitioned-peer `55P03` lock convoys and AB-BA `40P01` prune/commit deadlocks (`test/repro-postgres-metric-deferred-commit.test.ts`).
 - **Grouped claim `SKIP LOCKED`, group-state retention, and cron isolation** (`claimSelection.ts`, `groupStateRetention.ts`, `crons.ts`): `selectGroupedCandidates()` applies `LIMIT` after `FOR UPDATE OF job SKIP LOCKED` rather than inside the `selected` CTE so row-locked top candidates never under-claim parallel pulls; `groupStateRetention.ts` adds `AND NOT EXISTS (live job)` to `UPDATE bunqueue_group_state SET last_served = NULL` so concurrent inserts never have `last_served` cleared; `processPostgresCrons()` filters `next_run > 0` (preventing exhausted crons from refiring infinitely) and commits each due cron in its own `runPostgresTransactionWithRetry` transaction so one poison-pill cron cannot abort sibling crons (`reconcilePostgresCronsOnStartup()` skips `max_limit`-exhausted rows while preserving overdue restart reconciliation; `test/repro-postgres-enterprise-wave-a.test.ts`).
-- **Event-stream teardown, sticky-503 prevention, commit-GC backoff, and rate-limit status** (`events.ts`, `eventCommitGc.ts`, `queries.ts`): `PostgresEventStream.close()` wraps `subscription.unlisten()` in `try/finally` so pending waiters always unblock even during PostgreSQL failover; `drain()` clears stale `event-stream` health errors on idle catch-up polls; `PostgresEventCommitGc` applies exponential error backoff (`250 ms` × `2^(n-1)`, capped at `idleDelayMs`, default `60 s`) instead of hot-looping at 40 qps during outages; and `PostgresQueueManagerQueries.getQueueLimitStatus()` returns `rateLimitTtl: 0` when a rate limit is null/expired and clamps `rateLimitTtl` to `[0, duration]` under negative host clock skew (`test/repro-k8s-drain-events-gc-ratelimit.test.ts`, `test/repro-postgres-workflow-enterprise-wave-c.test.ts`).
+- **Event-stream teardown, per-step liveness refresh, sticky-503 prevention, commit-GC backoff, and rate-limit status** (`events.ts`, `storageHealth.ts`, `runtime.ts`, `telemetry.ts`, `eventRetention.ts`, `eventCommitGc.ts`, `queries.ts`): `PostgresEventStream.close()` wraps `subscription.unlisten()` in `try/finally` so pending waiters always unblock even during PostgreSQL failover; `drainLoop()` and `convergeEventRetention()` refresh `PostgresStorageHealthTracker.touchFlight('event-stream')` after each completed SQL round-trip (including inside `tryTrimPostgresQueueEvents()` / `prunePostgresQueueEvents()` / `synchronizedRetainedEventCount()`) so multi-step drains under elevated WAN latency never falsely trigger `stallThresholdMs` degradation while genuinely hung queries still fail at the exact threshold (`test/repro-postgres-event-drain-stall-and-completion-lock.test.ts`); `drain()` clears stale `event-stream` health errors on idle catch-up polls; `PostgresEventCommitGc` applies exponential error backoff (`250 ms` × `2^(n-1)`, capped at `idleDelayMs`, default `60 s`) instead of hot-looping at 40 qps during outages; and `PostgresQueueManagerQueries.getQueueLimitStatus()` returns `rateLimitTtl: 0` when a rate limit is null/expired and clamps `rateLimitTtl` to `[0, duration]` under negative host clock skew (`test/repro-k8s-drain-events-gc-ratelimit.test.ts`, `test/repro-postgres-workflow-enterprise-wave-c.test.ts`).
 
 ## Related docs
 

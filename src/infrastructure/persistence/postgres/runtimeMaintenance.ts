@@ -2,7 +2,7 @@ import { storageLog } from '../../../shared/logger';
 import { listPostgresCrons, reconcilePostgresCronsOnStartup } from './crons';
 import { maintainPostgresDlq, repairPostgresDlq } from './dlqMaintenance';
 import { prunePostgresEventCommits } from './eventJournal';
-import { prunePostgresCompletionTombstones } from './completionLifecycle';
+import { tryPrunePostgresCompletionTombstones } from './completionLifecycle';
 import { prunePostgresGroupStates } from './groupStateRetention';
 import { recoverExpiredPostgresLeases } from './recovery';
 import { sweepPostgresEventRetention } from './telemetry';
@@ -19,7 +19,10 @@ import { purgeStalePostgresBrokers } from './brokerSessions';
 import { purgeStalePostgresWorkers } from './workers';
 import type { PostgresContext } from './context';
 import type { PostgresFlowFailureMaintenance } from './flowFailureMaintenance';
-import type { PostgresPostCommitMaintenance } from './postCommitMaintenance';
+import {
+  POSTGRES_MAINTENANCE_CONTENDED,
+  type PostgresPostCommitMaintenance,
+} from './postCommitMaintenance';
 
 export interface PostgresStartupMaintenanceOptions {
   readonly signal?: AbortSignal;
@@ -104,7 +107,7 @@ export async function runPostgresStartupMaintenance(
   await runStartupMaintenanceStep(
     ctx,
     'completion-retention',
-    () => prunePostgresCompletionTombstones(ctx),
+    () => tryPrunePostgresCompletionTombstones(ctx),
     signal
   );
   await runStartupMaintenanceStep(
@@ -143,8 +146,8 @@ export function runPostgresPeriodicSweeps(
     await purgeStalePostgresBrokers(ctx);
   });
   void postCommitMaintenance.run('event-retention', () => sweepPostgresEventRetention(ctx));
-  void postCommitMaintenance.run('completion-retention', () =>
-    prunePostgresCompletionTombstones(ctx)
+  void postCommitMaintenance.run('completion-retention', async () =>
+    (await tryPrunePostgresCompletionTombstones(ctx)) === null ? POSTGRES_MAINTENANCE_CONTENDED : 0
   );
   void postCommitMaintenance.run('group-state-retention', () => prunePostgresGroupStates(ctx));
 }

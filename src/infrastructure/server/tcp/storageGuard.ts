@@ -139,9 +139,11 @@ export function startDegradedStorageWatchdog(
 
   let wasDegraded = false;
   let timer: SafeTimer | null = safeInterval(() => {
+    let status: ReturnType<QueueManager['getStorageStatus']>;
     let degraded = false;
     try {
-      degraded = isPostgresDegraded(queueManager);
+      status = queueManager.getStorageStatus();
+      degraded = queueManager.storageBackend === 'postgres' && isStorageDegraded(status);
     } catch (error) {
       tcpLog.warn('Failed to inspect PostgreSQL storage status in TCP watchdog', {
         error: String(error),
@@ -155,6 +157,7 @@ export function startDegradedStorageWatchdog(
       if (shed > 0) {
         tcpLog.warn('Shedding TCP connections after PostgreSQL storage degraded', {
           connections: shed,
+          ...(status.error ? { reason: status.error } : {}),
         });
       }
     } else if (!degraded && wasDegraded) {

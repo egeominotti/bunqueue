@@ -1,6 +1,9 @@
 import { assertDuration } from '../../../shared/durations';
 import { safeTimeout, type SafeTimer } from '../../../shared/timers';
 
+/** Returned by non-blocking maintenance sweeps when a peer already holds the advisory lock. */
+export const POSTGRES_MAINTENANCE_CONTENDED = Symbol('postgres.maintenance.contended');
+
 interface PendingMaintenance {
   operation: () => Promise<unknown>;
   readonly waiters: Array<() => void>;
@@ -102,9 +105,10 @@ export class PostgresPostCommitMaintenance {
     while (flight.pending) {
       const current = flight.pending;
       flight.pending = null;
+      let outcome: unknown = undefined;
       let failure: unknown = null;
       try {
-        await current.operation();
+        outcome = await current.operation();
       } catch (error) {
         failure = error;
       }
@@ -112,6 +116,13 @@ export class PostgresPostCommitMaintenance {
 
       const superseded = flight.pending !== null;
       if (this.closed) continue;
+      if (failure === null && outcome === POSTGRES_MAINTENANCE_CONTENDED) {
+        if (superseded) continue;
+        this.report(subsystem, null);
+        flight.pending = { operation: current.operation, waiters: [], retry: true };
+        this.scheduleRetry();
+        return;
+      }
       if (failure === null) {
         if (!superseded) this.report(subsystem, null);
         continue;

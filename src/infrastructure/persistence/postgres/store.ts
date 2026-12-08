@@ -71,7 +71,8 @@ import { cancelPostgresJob, discardPostgresJob, removePostgresDlqJob } from './t
 import type { ClaimedPostgresJob, PostgresCompletionInput, PostgresFailureInput } from './types';
 import { databaseNow, runPostgresPostCommitMaintenance, type PostgresContext } from './context';
 import { completePostgresJobs } from './batchCompletion';
-import { prunePostgresCompletionTombstones } from './completionLifecycle';
+import { tryPrunePostgresCompletionTombstones } from './completionLifecycle';
+import { POSTGRES_MAINTENANCE_CONTENDED } from './postCommitMaintenance';
 import { loadPostgresLifetimeMetrics } from './lifetimeMetrics';
 import { finalizePostgresLifetimeMetrics } from './lifetimeMetricsFinalizer';
 import { loadPostgresCloudReadModel } from './cloudReadModel';
@@ -97,9 +98,14 @@ import {
   loadPostgresQueueReadModel,
 } from './readModels';
 function pruneInactiveGroups(ctx: PostgresContext): Promise<void> {
-  return runPostgresPostCommitMaintenance(ctx, 'group-state-retention', async () => {
-    await prunePostgresGroupStates(ctx);
-  });
+  return runPostgresPostCommitMaintenance(ctx, 'group-state-retention', () =>
+    prunePostgresGroupStates(ctx)
+  );
+}
+function pruneCompletionTombstones(ctx: PostgresContext): Promise<void> {
+  return runPostgresPostCommitMaintenance(ctx, 'completion-retention', async () =>
+    (await tryPrunePostgresCompletionTombstones(ctx)) === null ? POSTGRES_MAINTENANCE_CONTENDED : 0
+  );
 }
 /** Database-authoritative PostgreSQL queue store safe for concurrent brokers. */
 export class PostgresQueueStore extends PostgresLeaseStore {
@@ -158,22 +164,16 @@ export class PostgresQueueStore extends PostgresLeaseStore {
     await this.initialize();
     const transition = await completePostgresJob(this.context, id, token, result, remove);
     if (transition.applied && (remove || transition.job?.removeOnComplete)) {
-      await runPostgresPostCommitMaintenance(this.context, 'completion-retention', () =>
-        prunePostgresCompletionTombstones(this.context)
-      );
+      await pruneCompletionTombstones(this.context);
     }
-    if (transition.applied && transition.job?.groupId) {
-      await pruneInactiveGroups(this.context);
-    }
+    if (transition.applied && transition.job?.groupId) await pruneInactiveGroups(this.context);
     return transition;
   }
   async completeMany(items: readonly PostgresCompletionInput[]) {
     await this.initialize();
     const transitions = await completePostgresJobs(this.context, items);
     if (transitions.some((transition) => transition.applied && transition.removed)) {
-      await runPostgresPostCommitMaintenance(this.context, 'completion-retention', () =>
-        prunePostgresCompletionTombstones(this.context)
-      );
+      await pruneCompletionTombstones(this.context);
     }
     if (transitions.some((transition) => transition.applied && transition.job?.groupId)) {
       await pruneInactiveGroups(this.context);

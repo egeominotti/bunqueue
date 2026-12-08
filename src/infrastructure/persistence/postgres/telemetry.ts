@@ -78,9 +78,10 @@ async function trimLockedPostgresQueueEvents(
   tx: TransactionSQL,
   ctx: PostgresContext,
   queue: string,
-  maxLength: number
+  maxLength: number,
+  onProgress?: () => void
 ): Promise<number> {
-  const rows = await prunePostgresQueueEvents(tx, ctx, queue, maxLength);
+  const rows = await prunePostgresQueueEvents(tx, ctx, queue, maxLength, onProgress);
   const prune = summarizePostgresPrunedEvents(rows);
   const { prunedThrough } = prune;
   if (prunedThrough > 0) {
@@ -92,6 +93,7 @@ async function trimLockedPostgresQueueEvents(
         prunesCurrentTransaction: false,
       },
     ]);
+    onProgress?.();
     await tx.notify(
       POSTGRES_EVENT_CHANNEL,
       JSON.stringify({
@@ -101,6 +103,7 @@ async function trimLockedPostgresQueueEvents(
         prunedThrough,
       })
     );
+    onProgress?.();
   }
   return rows.length;
 }
@@ -121,12 +124,16 @@ export async function trimPostgresQueueEvents(
 export async function tryTrimPostgresQueueEvents(
   ctx: PostgresContext,
   queue: string,
-  maxLength: number
+  maxLength: number,
+  onProgress?: () => void
 ): Promise<number | null> {
   assertNonNegativeInteger(maxLength, 'maxLength');
   return await ctx.sql.begin(async (tx) => {
-    if (!(await tryLockPostgresEventRetention(tx, ctx, queue))) return null;
-    return await trimLockedPostgresQueueEvents(tx, ctx, queue, maxLength);
+    onProgress?.();
+    const acquired = await tryLockPostgresEventRetention(tx, ctx, queue);
+    onProgress?.();
+    if (!acquired) return null;
+    return await trimLockedPostgresQueueEvents(tx, ctx, queue, maxLength, onProgress);
   });
 }
 

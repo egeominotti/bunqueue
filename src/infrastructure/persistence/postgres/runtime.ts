@@ -66,13 +66,12 @@ export class PostgresQueueStoreRuntime {
     const resolved = resolvePostgresRuntimeConfig(config);
     const sql = createPostgresConnection(resolved);
     this.healthTracker = new PostgresStorageHealthTracker(resolved);
+    const report = (subsystem: string, error: unknown) => this.reportMaintenance(subsystem, error);
     this.postCommitMaintenance = new PostgresPostCommitMaintenance(
-      (subsystem, error) => this.reportMaintenance(subsystem, error),
+      report,
       postgresRetryDelayMs(resolved)
     );
-    this.maintenanceFlights = new PostgresMaintenanceFlights((subsystem, error) =>
-      this.reportMaintenance(subsystem, error)
-    );
+    this.maintenanceFlights = new PostgresMaintenanceFlights(report);
     this.context = {
       sql,
       config: resolved,
@@ -82,17 +81,21 @@ export class PostgresQueueStoreRuntime {
     };
     this.eventCommitGc = new PostgresEventCommitGc(
       (batchSize, maxBatches) => prunePostgresEventCommits(this.context, batchSize, maxBatches),
-      (subsystem, error) => this.reportMaintenance(subsystem, error)
+      report
     );
     this.flowFailures = new PostgresFlowFailureMaintenance(
       this.context,
       (operation, subsystem) => this.runMaintenance(operation, subsystem),
       (operation, subsystem) => this.postCommitMaintenance.run(subsystem, operation)
     );
-    this.events = new PostgresEventStream(this.context, (active) => {
-      if (active) this.healthTracker.beginFlight('event-stream', 'PostgreSQL event stream');
-      else this.healthTracker.endFlight('event-stream');
-    });
+    this.events = new PostgresEventStream(
+      this.context,
+      (active) => {
+        if (active) this.healthTracker.beginFlight('event-stream', 'PostgreSQL event stream');
+        else this.healthTracker.endFlight('event-stream');
+      },
+      () => this.healthTracker.touchFlight('event-stream')
+    );
     this.unsubscribeEventStatus = this.events.subscribeDrainStatus((error) => {
       if (error === null) this.healthTracker.clear('event-stream');
       else this.healthTracker.record('event-stream', error);

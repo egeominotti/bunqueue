@@ -178,7 +178,9 @@ Core paths:
   `.unref()`'d storage-health watchdog (`TcpServerConfig.storageHealthPollMs`,
   default `1_000` ms, `0` disables) that sheds open TCP sockets on healthy →
   degraded transitions with per-socket `abandonJobsOnClose = true` (preserving
-  remote PostgreSQL leases without calling `releaseClientJobsWithRetry`), and
+  remote PostgreSQL leases without calling `releaseClientJobsWithRetry` and
+  recording the internal degradation `reason` from `status.error` in the
+  server-side warning log), and
   fast-fails storage-dependent commands while degraded (`'Storage unavailable'`
   followed by `socket.end()`, allowing only `Auth`, `Hello`, and `StorageStatus`)
   so persistent client pools reconnect to healthy Kubernetes pods instead of

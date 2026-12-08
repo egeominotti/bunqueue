@@ -1,8 +1,10 @@
 import type { TransactionSQL } from 'bun';
 import { jobId, type JobId } from '../../../domain/types/job';
 import { postgresAdvisoryLockName } from './advisoryLocks';
-import { recordPostgresEvent, type PostgresContext } from './context';
+import { eventPayload, postgresByteaBase64 } from './codec';
+import type { PostgresContext } from './context';
 import { lockPostgresDependencyCompletions } from './dependencyPromotion';
+import { POSTGRES_EVENT_CHANNEL } from './schema';
 
 const LIVE_CONSUMER_STATES = [
   'waiting',
@@ -82,18 +84,91 @@ export async function retirePostgresCompletionGenerations(
 }
 
 interface CompletionPruneBatch {
+  readonly acquired: boolean;
   readonly selected: number;
   readonly removed: number;
 }
 
+async function recordCompletionPrunedEvents(
+  tx: TransactionSQL,
+  ctx: PostgresContext,
+  removedByQueue: ReadonlyMap<string, readonly JobId[]>,
+  now: number
+): Promise<void> {
+  const entries = [...removedByQueue.keys()].sort().map((queue) => ({
+    queue,
+    jobId: `__queue__:${queue}`,
+    payloadBase64: postgresByteaBase64(
+      eventPayload({ prunedJobIds: removedByQueue.get(queue)!.map(String).sort() })
+    ),
+  }));
+  if (entries.length === 0) return;
+  const inserted = await tx<Array<{ id: number | string | bigint; queue: string }>>`
+    INSERT INTO bunqueue_events
+      (namespace, queue, event_type, job_id, occurred_at, payload)
+    SELECT
+      ${ctx.config.namespace}, batch.queue, 'completions-pruned', batch.job_id, ${now},
+      decode(batch.payload_base64, 'base64')
+    FROM unnest(
+      ${tx.array(
+        entries.map((entry) => entry.queue),
+        'TEXT'
+      )},
+      ${tx.array(
+        entries.map((entry) => entry.jobId),
+        'TEXT'
+      )},
+      ${tx.array(
+        entries.map((entry) => entry.payloadBase64),
+        'TEXT'
+      )}
+    ) WITH ORDINALITY AS batch(queue, job_id, payload_base64, position)
+    ORDER BY batch.position
+    RETURNING id, queue
+  `;
+  const eventIdsByQueue = new Map<string, number>();
+  let eventStartId = Number.POSITIVE_INFINITY;
+  let eventEndId = 0;
+  for (const row of inserted) {
+    const id = Number(row.id);
+    eventIdsByQueue.set(row.queue, id);
+    if (id < eventStartId) eventStartId = id;
+    if (id > eventEndId) eventEndId = id;
+  }
+  const notifyPayloads = entries.map(({ queue }) =>
+    JSON.stringify({
+      namespace: ctx.config.namespace,
+      queue,
+      brokerId: ctx.config.brokerId,
+      eventId: eventIdsByQueue.get(queue) ?? eventEndId,
+      eventStartId,
+      eventEndId,
+      invalidateQueue: false,
+      retentionRequested: true,
+    })
+  );
+  await tx`
+    SELECT pg_notify(${POSTGRES_EVENT_CHANNEL}, payload)
+    FROM unnest(${tx.array(notifyPayloads, 'TEXT')}) AS payload
+  `;
+}
+
 async function prunePostgresCompletionTombstoneBatch(
-  ctx: PostgresContext
+  ctx: PostgresContext,
+  blocking: boolean
 ): Promise<CompletionPruneBatch> {
   const lockName = postgresAdvisoryLockName('completion-retention', ctx.config.namespace);
   return await ctx.sql.begin(async (tx) => {
-    await tx`
-      SELECT pg_advisory_xact_lock(hashtextextended(${lockName}, 0))
-    `;
+    if (blocking) {
+      await tx`
+        SELECT pg_advisory_xact_lock(hashtextextended(${lockName}, 0))
+      `;
+    } else {
+      const [lock] = await tx<{ acquired: boolean }[]>`
+        SELECT pg_try_advisory_xact_lock(hashtextextended(${lockName}, 0)) AS acquired
+      `;
+      if (!lock?.acquired) return { acquired: false, selected: 0, removed: 0 };
+    }
     // A namespace the statistics do not cover yet (new, or grown since the last ANALYZE) is
     // estimated at about one row, and a nested-loop plan then rescans the namespace once per
     // completion and per dependency while the retention lock is held (cubic work). This scan
@@ -123,7 +198,7 @@ async function prunePostgresCompletionTombstoneBatch(
       LIMIT ${COMPLETION_PRUNE_BATCH_SIZE}
     `;
     const ids = candidates.map((row) => jobId(row.job_id));
-    if (ids.length === 0) return { selected: 0, removed: 0 };
+    if (ids.length === 0) return { acquired: true, selected: 0, removed: 0 };
     await tx`SET LOCAL enable_nestloop TO DEFAULT`;
     await lockPostgresDependencyCompletions(tx, ctx, ids);
     // The same conditions, re-checked for at most one batch of IDs. Written as joins they can
@@ -158,7 +233,7 @@ async function prunePostgresCompletionTombstoneBatch(
         completion.queue,
         floor(extract(epoch from statement_timestamp()) * 1000)::bigint AS now
     `;
-    if (removed.length === 0) return { selected: ids.length, removed: 0 };
+    if (removed.length === 0) return { acquired: true, selected: ids.length, removed: 0 };
     const now = Number(removed[0].now);
     const removedByQueue = new Map<string, JobId[]>();
     for (const row of removed) {
@@ -166,17 +241,8 @@ async function prunePostgresCompletionTombstoneBatch(
       if (list) list.push(jobId(row.job_id));
       else removedByQueue.set(row.queue, [jobId(row.job_id)]);
     }
-    for (const queue of [...removedByQueue.keys()].sort()) {
-      const prunedJobIds = removedByQueue.get(queue)!.sort();
-      await recordPostgresEvent(tx, ctx, {
-        queue,
-        type: 'completions-pruned',
-        jobId: jobId(`__queue__:${queue}`),
-        occurredAt: now,
-        prunedJobIds,
-      });
-    }
-    return { selected: ids.length, removed: removed.length };
+    await recordCompletionPrunedEvents(tx, ctx, removedByQueue, now);
+    return { acquired: true, selected: ids.length, removed: removed.length };
   });
 }
 
@@ -197,7 +263,21 @@ export async function prunePostgresCompletionTombstones(ctx: PostgresContext): P
   if (!(await hasCompletionRetentionOverflow(ctx))) return 0;
   let removed = 0;
   while (true) {
-    const batch = await prunePostgresCompletionTombstoneBatch(ctx);
+    const batch = await prunePostgresCompletionTombstoneBatch(ctx, true);
+    removed += batch.removed;
+    if (batch.selected < COMPLETION_PRUNE_BATCH_SIZE || batch.removed === 0) return removed;
+  }
+}
+
+/** Non-blocking completion prune for background/post-commit sweeps; returns null when contended. */
+export async function tryPrunePostgresCompletionTombstones(
+  ctx: PostgresContext
+): Promise<number | null> {
+  if (!(await hasCompletionRetentionOverflow(ctx))) return 0;
+  let removed = 0;
+  while (true) {
+    const batch = await prunePostgresCompletionTombstoneBatch(ctx, false);
+    if (!batch.acquired) return null;
     removed += batch.removed;
     if (batch.selected < COMPLETION_PRUNE_BATCH_SIZE || batch.removed === 0) return removed;
   }

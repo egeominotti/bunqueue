@@ -11,7 +11,8 @@ export interface PostgresPrunedEventRow {
 async function synchronizedRetainedEventCount(
   tx: TransactionSQL,
   ctx: PostgresContext,
-  queue: string
+  queue: string,
+  onProgress?: () => void
 ): Promise<number> {
   await tx`
     INSERT INTO bunqueue_event_retention_state
@@ -19,6 +20,7 @@ async function synchronizedRetainedEventCount(
     VALUES (${ctx.config.namespace}, ${queue}, 0, 0)
     ON CONFLICT (namespace, queue) DO NOTHING
   `;
+  onProgress?.();
   const [row] = await tx<Array<{ retained_count: number | string | bigint }>>`
     WITH candidates AS MATERIALIZED (
       SELECT delta.transaction_id
@@ -45,6 +47,7 @@ async function synchronizedRetainedEventCount(
     WHERE state.namespace = ${ctx.config.namespace} AND state.queue = ${queue}
     RETURNING state.retained_count
   `;
+  onProgress?.();
   return numeric(row?.retained_count ?? null) ?? 0;
 }
 
@@ -82,9 +85,10 @@ export async function prunePostgresQueueEvents(
   tx: TransactionSQL,
   ctx: PostgresContext,
   queue: string,
-  maxLength: number
+  maxLength: number,
+  onProgress?: () => void
 ): Promise<PostgresPrunedEventRow[]> {
-  const retainedCount = await synchronizedRetainedEventCount(tx, ctx, queue);
+  const retainedCount = await synchronizedRetainedEventCount(tx, ctx, queue, onProgress);
   const excess = Math.max(0, retainedCount - maxLength);
   if (excess === 0) return [];
   const removed = await tx<PostgresPrunedEventRow[]>`
@@ -108,7 +112,8 @@ export async function prunePostgresQueueEvents(
      AND journal.transaction_id = removed.transaction_id
     ORDER BY removed.id
   `;
-  await synchronizedRetainedEventCount(tx, ctx, queue);
+  onProgress?.();
+  await synchronizedRetainedEventCount(tx, ctx, queue, onProgress);
   return removed;
 }
 

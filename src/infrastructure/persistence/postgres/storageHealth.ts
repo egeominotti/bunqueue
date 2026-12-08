@@ -31,6 +31,11 @@ export class PostgresStorageHealthTracker {
     this.flights.set(key, { label, since: now });
   }
 
+  touchFlight(key: string, now = Date.now()): void {
+    const flight = this.flights.get(key);
+    if (flight) this.flights.set(key, { label: flight.label, since: now });
+  }
+
   endFlight(key: string): void {
     this.flights.delete(key);
   }

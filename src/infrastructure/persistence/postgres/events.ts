@@ -16,7 +16,6 @@ import type { PostgresDeliveredStoreEvent, PostgresStoreEvent } from './types';
 type EventListener = (event: PostgresDeliveredStoreEvent) => void;
 type InvalidationListener = (queue: string) => void;
 type DrainStatusListener = (error: Error | null) => void;
-type WakeResolver = () => void;
 
 const MIN_EVENT_DRAIN_BATCH = 1_000;
 const MAX_EVENT_DRAIN_BATCH = 4_096;
@@ -43,7 +42,7 @@ function notifyListeners<T>(listeners: Iterable<(value: T) => void>, value: T): 
 }
 
 interface WakeRegistration {
-  readonly resolve: WakeResolver;
+  readonly resolve: () => void;
   readonly timer: SafeTimer;
   readonly signal?: AbortSignal;
   readonly onAbort?: () => void;
@@ -69,7 +68,8 @@ export class PostgresEventStream {
 
   constructor(
     private readonly ctx: PostgresContext,
-    private readonly onDrainActivity?: (active: boolean) => void
+    private readonly onDrainActivity?: (active: boolean) => void,
+    private readonly onDrainProgress?: () => void
   ) {}
 
   async start(): Promise<void> {
@@ -143,11 +143,8 @@ export class PostgresEventStream {
         timer: safeTimeout(finish, timeoutMs),
         ...(signal && { signal, onAbort }),
       };
-      let registrations = this.waiters.get(queue);
-      if (!registrations) {
-        registrations = new Set();
-        this.waiters.set(queue, registrations);
-      }
+      const registrations = this.waiters.get(queue) ?? new Set<WakeRegistration>();
+      this.waiters.set(queue, registrations);
       registrations.add(registration);
       signal?.addEventListener('abort', onAbort, { once: true });
     });
@@ -164,18 +161,14 @@ export class PostgresEventStream {
       };
       if (parsed.namespace !== this.ctx.config.namespace) return;
       if (parsed.queue) this.wake(parsed.queue);
-      if (
-        parsed.scanPruneWatermarks === true ||
-        (Number.isSafeInteger(parsed.prunedThrough) && parsed.prunedThrough! > 0)
-      ) {
-        this.checkpointScanRequested = true;
-      }
+      const pruned = Number.isSafeInteger(parsed.prunedThrough) && parsed.prunedThrough! > 0;
+      if (parsed.scanPruneWatermarks === true || pruned) this.checkpointScanRequested = true;
       if (parsed.queue && parsed.retentionRequested === true) {
         this.retentionQueues.add(parsed.queue);
       }
     } catch {
       this.checkpointScanRequested = true;
-      this.wakeAll();
+      for (const queue of this.waiters.keys()) this.wake(queue);
     }
     void this.drain(false);
   }
@@ -184,10 +177,6 @@ export class PostgresEventStream {
     const registrations = this.waiters.get(queue);
     if (!registrations) return;
     for (const registration of [...registrations]) registration.resolve();
-  }
-
-  private wakeAll(): void {
-    for (const queue of this.waiters.keys()) this.wake(queue);
   }
 
   private removeWaiter(queue: string, registration: WakeRegistration): void {
@@ -229,6 +218,7 @@ export class PostgresEventStream {
       await this.convergeEventRetention();
       await this.scanPruneWatermarks();
       const entries = await loadPostgresJournalEventsAfter(this.ctx, this.journalCursor, batchSize);
+      this.reportProgress();
       // Re-check watermarks after reading the batch so concurrent prunes cannot hide a gap.
       if (entries.length > 0) this.checkpointScanRequested = true;
       await this.scanPruneWatermarks();
@@ -242,10 +232,13 @@ export class PostgresEventStream {
     if (this.retentionRetryTimer) return;
     const maxLength = this.ctx.config.maxQueueEvents;
     const queues = [...this.retentionQueues].sort();
+    const onProgress = () => this.reportProgress();
     for (const queue of queues) {
+      if (this.closed) return;
       this.retentionQueues.delete(queue);
       try {
-        const removed = await tryTrimPostgresQueueEvents(this.ctx, queue, maxLength);
+        const removed = await tryTrimPostgresQueueEvents(this.ctx, queue, maxLength, onProgress);
+        this.reportProgress();
         if (removed === null) {
           this.retentionQueues.add(queue);
           this.scheduleRetentionRetry();
@@ -272,12 +265,8 @@ export class PostgresEventStream {
     this.cursor = Math.max(this.cursor, event.id);
     if (event.type === 'queue-obliterated') this.queueCursors.forget(event.queue);
     else this.queueCursors.applied(event.queue, commitSeq);
-    if (requiresQueueInvalidation(event)) this.invalidateQueue(event.queue);
+    if (requiresQueueInvalidation(event)) notifyListeners(this.invalidationListeners, event.queue);
     notifyListeners(this.listeners, { ...event, commitSeq });
-  }
-
-  private invalidateQueue(queue: string): void {
-    notifyListeners(this.invalidationListeners, queue);
   }
 
   private async scanPruneWatermarks(): Promise<void> {
@@ -285,13 +274,20 @@ export class PostgresEventStream {
     this.checkpointScanRequested = false;
     try {
       const watermarks = await loadPostgresEventPruneWatermarks(this.ctx);
+      this.reportProgress();
       for (const watermark of watermarks) {
-        if (this.queueCursors.requiresRefresh(watermark)) this.invalidateQueue(watermark.queue);
+        if (this.queueCursors.requiresRefresh(watermark)) {
+          notifyListeners(this.invalidationListeners, watermark.queue);
+        }
       }
     } catch (error) {
       this.checkpointScanRequested = true;
       throw error;
     }
+  }
+
+  private reportProgress(): void {
+    if (!this.closed) this.onDrainProgress?.();
   }
 
   private reportDrainStatus(error: Error | null): void {
