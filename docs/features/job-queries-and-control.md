@@ -172,7 +172,7 @@ function pausedView(waiting: number, prioritized: number, isPaused: boolean): Pa
 
 ### TCP commands handled (via `QueueManager` wrappers)
 
-- Query: `GetJob`, `GetState`, `GetResult`, `GetProgress`, `GetJobByCustomId`, `GetJobs`, `GetJobCounts`, `GetCountsPerPriority`, `Count` (`handlers/query.ts`, `handlers/management.ts`, `handlers/advanced.ts`).
+- Query: `GetJob`, `GetState`, `GetResult`, `GetProgress`, `GetJobByCustomId`, `GetJobs`, `GetJobCounts`, `GetCountsPerPriority`, `Count` (`handlers/query.ts`, `handlers/management.ts`, `handlers/advanced.ts`). `handleGetJob` (`handlers/query.ts:36-50`) reads the fast sync result cache first (`ctx.queueManager.getResult(job.id)`) and falls back to authoritative `await ctx.queueManager.getResultAsync(job.id)` only when `state === 'completed'` and the cached result is `undefined` (using `jobViewWithResult` at `handlers/query.ts:22-29` so falsy valid results such as `0`, `false`, `''`, or `null` avoid redundant lookups). In `QueueManagerQueries` (`src/application/queue-manager/queries.ts:36-57`), `getCompletionAsync` and `getResultAsync` call `queryOps.getJobResult` directly instead of re-entering the virtual sync `getResult()` fast path.
 - Job management: `Cancel`, `Progress`, `Promote`, `PromoteJobs`, `Discard`, `Update`, `ChangePriority`, `MoveToDelayed`, `ChangeDelay` (`handlers/management.ts`, `handlers/advanced.ts`).
 - Queue control: `Pause`, `Resume`, `IsPaused`, `Drain`, `Obliterate`, `Clean`, `ListQueues` (`handlers/management.ts`, `handlers/advanced.ts`).
 

@@ -19,13 +19,17 @@ interface JobView extends Job {
   failedReason?: string;
 }
 
-function jobView(ctx: HandlerContext, job: Job, state?: string): JobView {
+function jobViewWithResult(job: Job, returnvalue: unknown, state?: string): JobView {
   return {
     ...materializeJob(job),
     ...(state === undefined ? {} : { state }),
-    returnvalue: ctx.queueManager.getResult(job.id),
+    returnvalue,
     failedReason: lastFailedReason(job),
   };
+}
+
+function jobView(ctx: HandlerContext, job: Job, state?: string): JobView {
+  return jobViewWithResult(job, ctx.queueManager.getResult(job.id), state);
 }
 
 /** Handle GetJob command */
@@ -38,7 +42,11 @@ export async function handleGetJob(
   const job = await ctx.queueManager.getJob(jid);
   if (!job) return resp.error('Job not found', reqId);
   const state = await ctx.queueManager.getJobState(jid);
-  return { ok: true, job: jobView(ctx, job, state), reqId } as Response;
+  let returnvalue = ctx.queueManager.getResult(job.id);
+  if (state === 'completed' && returnvalue === undefined) {
+    returnvalue = await ctx.queueManager.getResultAsync(job.id);
+  }
+  return { ok: true, job: jobViewWithResult(job, returnvalue, state), reqId } as Response;
 }
 
 /** Handle GetState command */

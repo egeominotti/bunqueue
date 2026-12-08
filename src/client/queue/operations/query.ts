@@ -58,7 +58,11 @@ export async function getJob<T>(ctx: QueryContext, id: string): Promise<Job<T> |
     const job = await manager.getJob(jobId(id));
     if (!job) return null;
     const { name, data } = resolvePublicJobPayload(job);
-    const meta = metadataFromJob(job, manager.getResult(job.id));
+    let result = manager.getResult(job.id);
+    if (result === undefined && job.completedAt !== null) {
+      result = await manager.getResultAsync(job.id);
+    }
+    const meta = metadataFromJob(job, result);
 
     // Use toPublicJob with full wiring (all callbacks route to the shared manager)
     if (ctx.updateJobData) {
@@ -123,7 +127,11 @@ export async function getJob<T>(ctx: QueryContext, id: string): Promise<Job<T> |
   }
 
   const response = await ctx.tcp!.send({ cmd: 'GetJob', id });
-  if (!response.ok || !response.job) return null;
+  if (response.ok !== true) {
+    if (isNotFoundTcpResponse(response)) return null;
+    throw tcpQueryError(response, 'Failed to get job');
+  }
+  if (!response.job) return null;
 
   const j = response.job as TerminalJobView & { data: T; progress?: number };
   const { name, data } = resolvePublicJobPayload(j);
@@ -139,6 +147,18 @@ export async function getJob<T>(ctx: QueryContext, id: string): Promise<Job<T> |
   });
 }
 
+function isNotFoundTcpResponse(response: Record<string, unknown>): boolean {
+  return typeof response.error === 'string' && /not found/i.test(response.error);
+}
+
+function tcpQueryError(response: Record<string, unknown>, fallback: string): Error {
+  return new Error(
+    typeof response.error === 'string' && response.error.trim().length > 0
+      ? response.error
+      : fallback
+  );
+}
+
 function normalizeTcpJobView<T extends TerminalJobView>(job: T): T {
   return Array.isArray(job.timeline) ? job : { ...job, timeline: [] };
 }
@@ -151,7 +171,10 @@ export async function getJobState(ctx: QueryContext, id: string): Promise<JobSta
   }
 
   const response = await ctx.tcp!.send({ cmd: 'GetState', id });
-  if (!response.ok) return 'unknown';
+  if (response.ok !== true) {
+    if (isNotFoundTcpResponse(response)) return 'unknown';
+    throw tcpQueryError(response, 'Failed to get job state');
+  }
   return mapState(response.state as string | undefined);
 }
 

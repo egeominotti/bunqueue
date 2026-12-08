@@ -35,7 +35,12 @@ export class QueueManagerQueries extends QueueManagerLocks {
    */
   async getCompletionAsync(jobId: JobId): Promise<{ found: boolean; result: unknown }> {
     const state = this.completionState(jobId);
-    if (state === 'completed') return { found: true, result: this.getResult(jobId) };
+    if (state === 'completed') {
+      return {
+        found: true,
+        result: queryOps.getJobResult(jobId, this.contextFactory.getQueryContext()),
+      };
+    }
     const removed = state === null ? this.removedResults.lookup(jobId) : undefined;
     return removed ? { found: true, result: removed.result } : { found: false, result: undefined };
   }
@@ -46,7 +51,9 @@ export class QueueManagerQueries extends QueueManagerLocks {
    * of a job removed on completion answers the completion lookup, not GetResult.
    */
   async getResultAsync(jobId: JobId): Promise<unknown> {
-    return this.completionState(jobId) === 'completed' ? this.getResult(jobId) : undefined;
+    return this.completionState(jobId) === 'completed'
+      ? queryOps.getJobResult(jobId, this.contextFactory.getQueryContext())
+      : undefined;
   }
 
   private completionState(jobId: JobId): string | null {

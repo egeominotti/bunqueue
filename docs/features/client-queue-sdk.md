@@ -408,9 +408,14 @@ detached placeholders. Each of these builders, the FlowProducer job
 (`worker/handlers/dependencies.ts`) delegate `waitUntilFinished` to
 `client/jobWait.ts`, so every Job waits with the same semantics.
 
-**getJob()** (`query.ts`): embedded uses full `toPublicJob` wiring when
-`ctx.updateJobData` is present (all callbacks route to the shared manager); TCP
-sends `GetJob` and returns null on `!ok`. The single `metadataFromJob` reflection
+**getJob()** (`query.ts:55-160`): embedded uses full `toPublicJob` wiring when
+`ctx.updateJobData` is present (all callbacks route to the shared manager) and
+falls back to `await manager.getResultAsync(job.id)` when `manager.getResult(job.id)`
+is `undefined` on a completed job (`job.completedAt !== null`, `query.ts:61-65`);
+TCP sends `GetJob`, returns `null` only for genuine not-found responses
+(`/not found/i` or missing `response.job`), and throws an `Error` on server,
+storage, or authentication errors (`query.ts:129-160`, matching
+`sdk/typescript/src/queue-query.ts`). The single `metadataFromJob` reflection
 path now supplies `attemptsMade`, `attemptsStarted`, `stalledCounter`, progress,
 priority, `processedOn`, `finishedOn`, options, stacktrace, return value, and
 failure reason to both `getJob()` and `getJobs()`/`getJobsAsync()`. Its options come from
@@ -424,7 +429,7 @@ server already includes in every pulled job (`null` for a numeric backoff), so
 embedded and TCP mode instead of query proxies resetting lifecycle counters to
 zero.
 
-**getJobState() / mapState()** (`query.ts:142-151`): normalizes server/manager states (`processing → active`, `dlq → failed`, unknown → `unknown`, `query.ts:153-170`).
+**getJobState() / mapState()** (`query.ts:167-197`): in TCP mode sends `GetState`, returns `'unknown'` only on a missing job (`state: 'unknown'` or `/not found/i`), and throws an `Error` on server, storage, or authentication errors (`query.ts:173-178`); `mapState` normalizes server/manager states (`processing → active`, `dlq → failed`, unknown → `unknown`, `query.ts:181-197`).
 
 **Counts.** `getJobCounts()` returns synchronously only in embedded mode; in TCP mode it delegates to `getJobCountsAsync()` so callers get real counts, not zeros (`counts.ts:33`). Embedded applies `pausedView`: when paused, ready jobs (waiting + prioritized) are reported under `paused` to avoid double-counting (`counts.ts:44`, #92).
 

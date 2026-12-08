@@ -603,6 +603,14 @@ caller always follows with an authoritative repair refresh, and the newer
 generation that fenced it reports its own outcome. A failed synchronous job read
 (`getJob`, `getJobState`) still rejects, but it re-queues a background retry, so
 readiness never stays degraded waiting for an unrelated later journal event.
+Over TCP, `handleGetJob` (`src/infrastructure/server/handlers/query.ts:36-50`)
+falls back to authoritative `await ctx.queueManager.getResultAsync(job.id)`
+(`postgresStore.getResult`) when `state === 'completed'` and the local
+`PostgresQueueSnapshot` result cache returns `undefined` (for example after
+`BoundedResultCache` eviction or a superseded per-job refresh during queue
+reload), and `Queue.getJob` / `Queue.getJobState` (`src/client/queue/operations/query.ts:129-178`)
+propagate non-not-found server errors such as failover `Internal server error`
+or `Not authenticated` instead of silently returning `null` or `'unknown'`.
 Deferred compatibility writes
 use a dedicated serial queue that retains up to 1,000 failures until an observed flush,
 evicting the oldest retained failure above that cap to bound memory under sustained
