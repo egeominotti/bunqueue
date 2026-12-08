@@ -1,6 +1,6 @@
 # HTTP / REST / SSE / WebSocket API
 
-> **Category:** Transport · **Source:** `src/infrastructure/server/http.ts`, `src/infrastructure/server/httpListener.ts`, `src/infrastructure/server/httpAuth.ts`, `src/infrastructure/server/httpRouter.ts`, `src/infrastructure/server/httpEndpoints.ts`, `src/infrastructure/server/httpDashboardEndpoints.ts`, `src/infrastructure/server/httpRouteJobs.ts`, `src/infrastructure/server/httpRouteQueues.ts`, `src/infrastructure/server/httpRouteQueueConfig.ts`, `src/infrastructure/server/httpRouteResources.ts`, `src/infrastructure/server/sseHandler.ts`, `src/infrastructure/server/wsHandler.ts`
+> **Category:** Transport · **Source:** `src/infrastructure/server/http.ts`, `src/infrastructure/server/httpListener.ts`, `src/infrastructure/server/httpAuth.ts`, `src/infrastructure/server/httpRouter.ts`, `src/infrastructure/server/httpHealth.ts`, `src/infrastructure/server/httpEndpoints.ts`, `src/infrastructure/server/httpDashboardEndpoints.ts`, `src/infrastructure/server/httpRouteJobs.ts`, `src/infrastructure/server/httpRouteQueues.ts`, `src/infrastructure/server/httpRouteQueueConfig.ts`, `src/infrastructure/server/httpRouteResources.ts`, `src/infrastructure/server/sseHandler.ts`, `src/infrastructure/server/wsHandler.ts`
 
 ## Purpose
 
@@ -48,7 +48,7 @@ Exported symbols:
   `requireAuthForMetrics?: boolean`, `trustProxy?: boolean`,
   `getTcpConnectionCount?: () => number`, `tls?: TlsServerOptions`.
 - `type HttpServer = ReturnType<typeof createHttpServer>`.
-- `httpEndpoints.ts` owns health, readiness, stats and debug endpoints;
+- `httpHealth.ts` owns `healthEndpoint` and `healthEndpointDurable` (with degraded fast-path, single-flight coalescing, and a 500 ms `AbortSignal` fallback budget for durable count reads); `httpEndpoints.ts` re-exports health endpoints and owns readiness, stats, and debug endpoints;
   `httpDashboardEndpoints.ts` owns dashboard aggregation; `httpRouter.ts`
   dispatches ordinary REST routes; `httpResponse.ts` owns shared JSON response
   construction. `http.ts` retains server lifecycle, authentication, special
@@ -62,7 +62,7 @@ Diagnostics / observability (handled in `fetch`/`routeRequest`, `http.ts`):
 | Method · Path                                   | Auth        | Notes                                                                 |
 | ----------------------------------------------- | ----------- | --------------------------------------------------------------------- |
 | `OPTIONS *`                                     | no          | CORS preflight (`http.ts:94-96`)                                      |
-| `GET /health`                                   | no          | health JSON + real TCP/WS/SSE counts; 503 when storage is degraded    |
+| `GET /health`                                   | no          | health JSON + real TCP/WS/SSE counts; 503 immediately when degraded, 500 ms bounded single-flight durable counts fallback |
 | `GET /healthz`, `GET /live`                     | no          | `200 "OK"` liveness (`http.ts:109-111`)                               |
 | `GET /ready`                                    | no          | `{ ok, ready }`; 503 for disk-full or any persistent storage error    |
 | `POST /gc`                                      | yes         | force `Bun.gc(true)` + `compactMemory` (`http.ts:117-120`)            |

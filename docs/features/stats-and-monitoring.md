@@ -90,7 +90,15 @@ MiB. When SQLite reports a full disk it includes `storage.diskFull`, the
 actionable SQLite error, and `since`. Any PostgreSQL runtime subsystem error also
 makes both `/health` and `/ready` return 503 even though `diskFull` remains
 false. Non-disk diagnostics are projected to `Internal server error` at every
-client boundary; the detailed SQL/network message remains internal. `/healthz`
+client boundary; the detailed SQL/network message remains internal. On durable
+PostgreSQL brokers, `healthEndpointDurable` (`src/infrastructure/server/httpHealth.ts`)
+short-circuits immediately to `503` without querying PostgreSQL when storage is
+already degraded, coalesces concurrent probes into at most one in-flight
+`getStatsDurable(signal)` query per `QueueManager` (with zero pile-on while a
+slow query drains), and falls back to the in-memory snapshot after
+`DEFAULT_HEALTH_DURABLE_STATS_TIMEOUT_MS` (`500 ms`) while aborting the signal
+so any queued `PostgresOperationGate` waiter is evicted cleanly instead of
+stalling `bunqueue healthcheck` or load-balancer probes under load. `/healthz`
 only establishes that the process/event loop can respond. The WebSocket/SSE
 health snapshot uses the same degraded predicate, and Prometheus reports
 `bunqueue_storage_degraded 1` independently of

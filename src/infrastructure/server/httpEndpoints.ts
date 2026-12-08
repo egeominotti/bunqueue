@@ -4,7 +4,6 @@
 
 import type { QueueManager } from '../../application/queueManager';
 import { clientStorageStatus, isStorageDegraded } from '../../shared/storageHealth';
-import { VERSION } from '../../shared/version';
 import { throughputTracker } from '../../application/throughputTracker';
 import { jsonResponse } from './httpResponse';
 
@@ -13,6 +12,11 @@ export {
   dashboardQueueDetailEndpoint,
   dashboardQueuesEndpoint,
 } from './httpDashboardEndpoints';
+export {
+  DEFAULT_HEALTH_DURABLE_STATS_TIMEOUT_MS,
+  healthEndpoint,
+  healthEndpointDurable,
+} from './httpHealth';
 export { jsonResponse } from './httpResponse';
 
 /** Parse JSON object body from request. Returns parsed object or 400 Response on invalid JSON.
@@ -53,58 +57,8 @@ export function corsResponse(corsOrigins: Set<string>): Response {
 }
 
 type DurableStatsManager = QueueManager & {
-  getStatsDurable?: () => Promise<ReturnType<QueueManager['getStats']>>;
+  getStatsDurable?: (signal?: AbortSignal) => Promise<ReturnType<QueueManager['getStats']>>;
 };
-
-/** Health check endpoint */
-export function healthEndpoint(
-  queueManager: QueueManager,
-  wsCount: number,
-  sseCount: number,
-  tcpCount = 0,
-  statsOverride?: ReturnType<QueueManager['getStats']>
-): Response {
-  const stats = statsOverride ?? queueManager.getStats();
-  const uptime = process.uptime();
-  const memoryUsage = process.memoryUsage();
-  const storageStatus = queueManager.getStorageStatus();
-  const clientStorage = clientStorageStatus(storageStatus);
-  const isHealthy = !isStorageDegraded(storageStatus);
-
-  return jsonResponse(
-    {
-      ok: isHealthy,
-      status: isHealthy ? 'healthy' : 'degraded',
-      uptime: Math.floor(uptime),
-      version: VERSION,
-      queues: {
-        waiting: stats.waiting,
-        active: stats.active,
-        delayed: stats.delayed,
-        completed: stats.completed,
-        dlq: stats.dlq,
-      },
-      connections: {
-        tcp: tcpCount,
-        ws: wsCount,
-        sse: sseCount,
-      },
-      memory: {
-        heapUsed: Math.round(memoryUsage.heapUsed / 1024 / 1024),
-        heapTotal: Math.round(memoryUsage.heapTotal / 1024 / 1024),
-        rss: Math.round(memoryUsage.rss / 1024 / 1024),
-      },
-      ...(!isHealthy && {
-        storage: {
-          diskFull: clientStorage.diskFull,
-          error: clientStorage.error,
-          since: clientStorage.since,
-        },
-      }),
-    },
-    isHealthy ? 200 : 503
-  );
-}
 
 /** Readiness check - persistence failures and shutdown drain must stop new traffic. */
 export function readinessEndpoint(
@@ -202,23 +156,6 @@ export async function heapStatsEndpoint(queueManager: QueueManager): Promise<Res
     collections: memStats,
     topObjectTypes: topTypes,
   });
-}
-
-/** Health check with authoritative database counts on durable stores. */
-export function healthEndpointDurable(
-  queueManager: QueueManager,
-  wsCount: number,
-  sseCount: number,
-  tcpCount = 0
-): Response | Promise<Response> {
-  const manager = queueManager as DurableStatsManager;
-  if (manager.getStatsDurable) {
-    return manager
-      .getStatsDurable()
-      .then((stats) => healthEndpoint(queueManager, wsCount, sseCount, tcpCount, stats))
-      .catch(() => healthEndpoint(queueManager, wsCount, sseCount, tcpCount));
-  }
-  return healthEndpoint(queueManager, wsCount, sseCount, tcpCount);
 }
 
 /** Stats endpoint */

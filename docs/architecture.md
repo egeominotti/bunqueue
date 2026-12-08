@@ -250,7 +250,8 @@ do not re-poll in a tight loop.
   `CloudAgent`, plus `QueueCountsScheduler` for coalesced WS/SSE count updates.
   HTTP responsibilities are split across `http.ts` (server/auth/upgrades),
   `httpListener.ts` (the `Bun.serve` listener, replaceable under TLS),
-  `httpRouter.ts` (REST dispatch), `httpEndpoints.ts` (health/stats/debug),
+  `httpRouter.ts` (REST dispatch), `httpHealth.ts` (bounded single-flight `/health`),
+  `httpEndpoints.ts` (readiness/stats/debug),
   `httpDashboardEndpoints.ts` (dashboard aggregation), and `httpResponse.ts`
   (response helpers). `server/tlsReload.ts` swaps both TLS listeners to a renewed
   certificate on `SIGHUP`, all-or-nothing and without dropping open connections.

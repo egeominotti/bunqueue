@@ -1,6 +1,7 @@
 import type { DlqEntry, DlqFilter, DlqStats } from '../../domain/types/dlq';
 import type { Job, JobId } from '../../domain/types/job';
 import type { PostgresCounts } from '../../infrastructure/persistence/postgres';
+import { assertPostgresOperationNotAborted } from '../../infrastructure/persistence/postgres/transactionRetry';
 import { PostgresQueueManagerGroupQueries } from './groupQueries';
 import { buildPostgresDlqStats, formatPostgresJobCounts } from './snapshotViews';
 import { waitForPostgresJobCompletion } from './waitCompletion';
@@ -212,12 +213,13 @@ export class PostgresQueueManagerQueries extends PostgresQueueManagerGroupQuerie
     return this.buildStats(this.postgresSnapshot.counts());
   }
 
-  async getStatsDurable() {
-    const counts = await this.runPostgresOperation(async () => {
+  async getStatsDurable(signal?: AbortSignal) {
+    const load = async () => {
       await this.postgresReady;
+      assertPostgresOperationNotAborted(signal);
       return await this.postgresStore.getCounts();
-    });
-    return this.buildStats(counts);
+    };
+    return this.buildStats(await this.runPostgresOperation(load, 'normal', signal));
   }
 
   private buildStats(counts: PostgresCounts) {

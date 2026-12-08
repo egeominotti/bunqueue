@@ -1166,6 +1166,14 @@ authoritative count queries (`GetJobCounts`, `Stats`, `DashboardOverview`,
 `DashboardQueue`, HTTP `/health`, `/stats`, `/dashboard`, `/dashboard/queues/:q`,
 and WS/SSE `buildStatsSnapshot`) use `getQueueJobCountsDurable` and
 `getStatsDurable` against `bunqueue_jobs` while reconciling the local snapshot.
+`PostgresQueueManagerQueries.getStatsDurable(signal?)` forwards `signal` into
+`runPostgresOperation(..., 'normal', signal)` and checks abort before running
+`getCounts()`, and HTTP `GET /health` (`src/infrastructure/server/httpHealth.ts`)
+short-circuits immediately to `503` when storage is already degraded, coalesces
+concurrent probes into one single-flight durable query per broker, and aborts
+and falls back to snapshot counts after `500 ms` so unauthenticated probes
+neither starve `'critical'` lease settlements nor exceed `bunqueue healthcheck`'s
+`5 s` probe timeout under `PostgresOperationGate` saturation.
 
 Tombstone pruning commits at most 1,000 removals per transaction and repeats
 until the configured bound is reached. The broker performs this convergent sweep
