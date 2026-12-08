@@ -1514,8 +1514,14 @@ PostgreSQL server major.
 
 Schema initialization runs inside a transaction guarded by a domain-separated
 64-bit `hashtextextended` advisory key. The current
-`POSTGRES_SCHEMA_VERSION` is **23**. Additive `ALTER TABLE ... ADD COLUMN IF NOT
+`POSTGRES_SCHEMA_VERSION` is **24**. Additive `ALTER TABLE ... ADD COLUMN IF NOT
 EXISTS` statements upgrade earlier development schemas before version insertion.
+The v24 migration adds nullable `bunqueue_jobs.lease_duration_ms BIGINT`
+(fingerprinted in `schemaFingerprint.ts`) so claim persists the worker's
+requested `lockTtl` (`postgresStoredLeaseMs`) and durationless heartbeats
+preserve that exact lease span without inflating short leases to
+`leaseDurationMs` or shrinking them when `updateProgress()` advances
+`job.lastHeartbeat`.
 The v23 migration adds the per-transaction `bunqueue_metric_pending` staging
 table and its `DEFERRABLE INITIALLY DEFERRED` `bunqueue_apply_metric_pending`
 constraint trigger (plus catalog fingerprinting of its columns, primary key,
@@ -1556,7 +1562,7 @@ Primary key: `(namespace, id)`. One row is the authoritative job generation.
 | Ordering       | `priority`, `lifo`, `group_id`, nullable `group_order BIGINT`                                                          |
 | Idempotency    | `unique_key`, `unique_expires_at`, `custom_id`                                                                         |
 | Relationships  | `parent_id`                                                                                                            |
-| Lease fence    | `lease_owner`, `lease_broker_id`, `lease_broker_session_id`, `lease_token`, `lease_until`, `lease_renewals`            |
+| Lease fence    | `lease_owner`, `lease_broker_id`, `lease_broker_session_id`, `lease_token`, `lease_until`, `lease_duration_ms`, `lease_renewals` |
 | Terminal state | `result`, `dlq_entry`, `dlq_retry_state`, `error`, `failure_reason`                                                    |
 
 `state` is constrained to `waiting`, `prioritized`, `delayed`,
@@ -1566,6 +1572,10 @@ not a stored job state. `lease_token` is the opaque fencing credential;
 millisecond in `[0, 8640000000000000]`; the upper value, the latest instant a
 JavaScript `Date` represents, is a lease that never expires (`leaseDeadline.ts`,
 see [Lease deadlines](./features/postgres-multibroker.md#lease-deadlines)).
+`lease_duration_ms` stores the claimed lease span clamped to `[1, 8640000000000000]`
+for active jobs (cleared to `NULL` on every transition out of `active`) so
+durationless heartbeats preserve the worker's exact `lockDuration` independently
+of `job.lastHeartbeat` and broker `leaseDurationMs`.
 `lease_renewals` distinguishes an initial client-owned lease from one transferred
 by a heartbeat.
 `group_order` is allocated from `bunqueue_group_order_seq` only for grouped
@@ -1806,9 +1816,11 @@ treated as commit order.
 Primary key: `version`; `applied_at` stores the application timestamp for that
 schema version, and `min_compatible_version INTEGER` records the oldest broker
 schema version allowed to run against that migration during expand-and-contract
-rolling upgrades (`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 23` for v23). The
+rolling upgrades (`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 24` for v24). The
 schema version is database-global because all bunqueue namespaces share the same
-physical tables. Schema v23 is a fail-closed breaking bump (`min_compatible_version = 23`,
+physical tables. Schema v24 adds nullable `bunqueue_jobs.lease_duration_ms BIGINT`
+to preserve exact claimed worker `lockDuration` across durationless heartbeats
+and `updateProgress()` calls; schema v23 is a fail-closed breaking bump (`min_compatible_version = 23`,
 requiring drained `strategy: Recreate` when upgrading from v22 so v22 eager
 `buckets -> event-commit` locks never mix with v23 commit-time
 `event-commit -> buckets` locks) adding `bunqueue_metric_pending` and its
@@ -1827,7 +1839,7 @@ every recorded row with `version > supportedVersion` using `BOOL_AND` and fails
 closed whenever **any** newer row has `min_compatible_version IS NULL`, `<= 0`,
 or `> supportedVersion`: an older broker refuses to start after a breaking
 migration (for example v22 after v23, v20 after v21, v18 after v19/v20, or v17 after v18).
-When upgrading an existing current-version v23 database that lacks the
+When upgrading an existing current-version v24 database that lacks the
 `min_compatible_version` column and already passes full catalog verification,
 `backfillMinCompatibleVersionColumn()` adds and populates only
 `bunqueue_schema_migrations.min_compatible_version` without running

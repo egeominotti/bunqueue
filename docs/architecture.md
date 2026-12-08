@@ -228,8 +228,9 @@ do not re-poll in a tight loop.
   `groupStateRetention.ts`.
   PostgreSQL lease renewal is split between the `leaseStore.ts` facade layer and
   the set-based transaction in `leaseRenewal.ts`; `leaseDeadline.ts` turns every
-  claim and renewal length into a valid `lease_until` (only a claim is shortened to
-  the job's `stallTimeout`), `priorityColumn.ts` keeps the INTEGER `priority` column in
+  claim and renewal length into a valid `lease_until` and clamps claimed
+  `lease_duration_ms` via `postgresStoredLeaseMs` (only a claim is shortened to
+  the job's `stallTimeout`, while durationless heartbeats preserve `lease_duration_ms`), `priorityColumn.ts` keeps the INTEGER `priority` column in
   range for any finite job priority, and
   `maintenanceSchedule.ts` arms the runtime's periodic maintenance on
   [safe timers](./features/shared-timers.md). The manager's full-queue refresh

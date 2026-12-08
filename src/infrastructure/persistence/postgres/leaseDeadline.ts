@@ -38,6 +38,16 @@ export function postgresRequestedLeaseMs(requestedMs: unknown, fallbackMs: numbe
 }
 
 /**
+ * Clamp a requested lease length to a whole-millisecond BIGINT in [1, POSTGRES_NEVER_EXPIRES_MS]
+ * so claims can persist `lease_duration_ms` even for Infinity or huge durations.
+ */
+export function postgresStoredLeaseMs(leaseMs: number): number {
+  const whole = Math.ceil(leaseMs);
+  if (!(whole > 1)) return 1;
+  return whole < POSTGRES_NEVER_EXPIRES_MS ? whole : POSTGRES_NEVER_EXPIRES_MS;
+}
+
+/**
  * A job's stall timeout as a lease cap in milliseconds, or null when it has none. NaN
  * and non-numbers mean none (the core stall check never fires for NaN); 0 or less
  * stalls at once, as it does in the core engine.

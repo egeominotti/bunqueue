@@ -3,7 +3,11 @@ import { decodePostgresJob, encodePostgresValue, postgresByteaBase64 } from './c
 import { databaseNow, type PostgresContext } from './context';
 import type { PostgresJobRow, PostgresStoredJob } from './types';
 import { lockPostgresBrokerSession } from './brokerSessions';
-import { postgresLeaseUntil, postgresRequestedLeaseMs } from './leaseDeadline';
+import {
+  postgresLeaseUntil,
+  postgresRequestedLeaseMs,
+  postgresStallTimeoutCap,
+} from './leaseDeadline';
 
 export interface PostgresLeaseRenewalInput {
   readonly id: JobId;
@@ -28,25 +32,61 @@ function renewalKey(id: JobId, token: string): string {
   return `${String(id)}\0${token}`;
 }
 
-function isExplicitDuration(durationMs: number | undefined): durationMs is number {
+function hasExplicitDuration(durationMs: number | undefined): durationMs is number {
+  return durationMs !== undefined;
+}
+
+function isNumericDuration(durationMs: number | undefined): durationMs is number {
   return typeof durationMs === 'number' && !Number.isNaN(durationMs);
+}
+
+function preferRenewal(
+  current: PostgresLeaseRenewalInput | undefined,
+  next: PostgresLeaseRenewalInput
+): boolean {
+  if (!current) return true;
+  if (!hasExplicitDuration(next.durationMs)) return false;
+  if (!hasExplicitDuration(current.durationMs)) return true;
+  if (!isNumericDuration(next.durationMs)) return false;
+  return !isNumericDuration(current.durationMs) || next.durationMs > current.durationMs;
 }
 
 function uniqueRenewals(inputs: readonly PostgresLeaseRenewalInput[]): PostgresLeaseRenewalInput[] {
   const unique = new Map<string, PostgresLeaseRenewalInput>();
   for (const input of inputs) {
     const key = renewalKey(input.id, input.token);
-    const current = unique.get(key);
-    const nextExplicit = isExplicitDuration(input.durationMs);
-    const currentExplicit = current !== undefined && isExplicitDuration(current.durationMs);
-    if (
-      !current ||
-      (nextExplicit && (!currentExplicit || input.durationMs! > current.durationMs!))
-    ) {
+    if (preferRenewal(unique.get(key), input)) {
       unique.set(key, input);
     }
   }
   return [...unique.values()];
+}
+
+function durationlessLeaseMs(
+  ctx: PostgresContext,
+  row: PostgresJobRow,
+  stored: PostgresStoredJob,
+  previousHeartbeat: number,
+  now: number
+): number {
+  const previousLeaseUntil = Number(row.lease_until ?? 0);
+  const remainingSpan = previousLeaseUntil > now ? previousLeaseUntil - now : 0;
+  const storedLeaseMs = stored.leaseDurationMs ?? null;
+  if (storedLeaseMs !== null && storedLeaseMs > 0) {
+    return Math.max(storedLeaseMs, remainingSpan);
+  }
+  // Legacy active row claimed before schema v24 (`lease_duration_ms IS NULL`):
+  // preserve its non-stall-capped span, or expand stall-capped / unknown spans to leaseDurationMs.
+  const existingSpan =
+    previousLeaseUntil > previousHeartbeat ? previousLeaseUntil - previousHeartbeat : 0;
+  const stallCap = postgresStallTimeoutCap(stored.job.stallTimeout);
+  const stallCapped =
+    stallCap !== null &&
+    Number.isFinite(stallCap) &&
+    existingSpan <= Math.max(1, Math.ceil(stallCap));
+  return existingSpan > 0 && !stallCapped
+    ? Math.max(existingSpan, remainingSpan)
+    : Math.max(existingSpan, remainingSpan, ctx.config.leaseDurationMs);
 }
 
 function prepareRenewal(
@@ -59,20 +99,10 @@ function prepareRenewal(
   const stored = decodePostgresJob(row);
   const previousHeartbeat =
     stored.job.lastHeartbeat > 0 ? stored.job.lastHeartbeat : Number(row.started_at ?? now);
-  const previousLeaseUntil = Number(row.lease_until ?? 0);
   stored.job.lastHeartbeat = now;
-  let requestedLeaseMs: number;
-  if (!isExplicitDuration(input.durationMs)) {
-    // Durationless heartbeat: preserve the job's claimed lease span (SQLite parity) and
-    // never shorten an active lease down to a smaller broker `leaseDurationMs`, while
-    // still expanding a stallTimeout-capped initial claim up to `leaseDurationMs`.
-    const existingSpan =
-      previousLeaseUntil > previousHeartbeat ? previousLeaseUntil - previousHeartbeat : 0;
-    const remainingSpan = previousLeaseUntil > now ? previousLeaseUntil - now : 0;
-    requestedLeaseMs = Math.max(existingSpan, remainingSpan, ctx.config.leaseDurationMs);
-  } else {
-    requestedLeaseMs = postgresRequestedLeaseMs(input.durationMs, ctx.config.leaseDurationMs);
-  }
+  const requestedLeaseMs = hasExplicitDuration(input.durationMs)
+    ? postgresRequestedLeaseMs(input.durationMs, ctx.config.leaseDurationMs)
+    : durationlessLeaseMs(ctx, row, stored, previousHeartbeat, now);
   // Never past the job timeout; not shortened to the stall timeout (2.9.10's renewal).
   const leaseUntil = postgresLeaseUntil(
     now,
@@ -89,6 +119,7 @@ function prepareRenewal(
       ...stored,
       leaseBrokerId: draining ? row.lease_broker_id : ctx.config.brokerId,
       leaseUntil,
+      leaseDurationMs: stored.leaseDurationMs,
       leaseRenewals: row.lease_renewals + 1,
       version: stored.version + 1,
     },

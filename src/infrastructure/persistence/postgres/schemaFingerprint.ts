@@ -16,6 +16,7 @@ export async function hasCurrentPostgresCatalogObjects(tx: TransactionSQL): Prom
         ('bunqueue_event_prune_watermarks', 'prunes_current_transaction', 'boolean', TRUE, 'false'),
         ('bunqueue_brokers', 'session_id', 'text', FALSE, 'none'),
         ('bunqueue_jobs', 'lease_broker_session_id', 'text', FALSE, 'none'),
+        ('bunqueue_jobs', 'lease_duration_ms', 'bigint', FALSE, 'none'),
         ('bunqueue_workers', 'broker_session_id', 'text', FALSE, 'none'),
         ('bunqueue_queue_state', 'group_sequence', 'bigint', TRUE, 'zero'),
         ('bunqueue_event_retention_state', 'namespace', 'text', TRUE, 'none'),

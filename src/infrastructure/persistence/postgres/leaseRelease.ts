@@ -73,7 +73,7 @@ async function releaseLeaseRow(
     UPDATE bunqueue_jobs
     SET payload = ${encodePostgresValue(job)}, state = ${state}, run_at = ${job.runAt},
         started_at = NULL, lease_owner = NULL, lease_token = NULL, lease_until = NULL,
-        lease_broker_id = NULL, lease_broker_session_id = NULL,
+        lease_duration_ms = NULL, lease_broker_id = NULL, lease_broker_session_id = NULL,
         lease_renewals = 0, version = version + 1
     WHERE namespace = ${ctx.config.namespace} AND id = ${row.id}
   `;

@@ -130,7 +130,8 @@ export async function loadAllPostgresJobs(
         id, payload, state, created_at,
         CASE WHEN ${includeResult}::boolean THEN result ELSE NULL::bytea END AS result,
         error, dlq_entry, dlq_retry_state,
-        lease_token, lease_owner, lease_broker_id, lease_until, lease_renewals, version
+        lease_token, lease_owner, lease_broker_id, lease_until, lease_duration_ms,
+        lease_renewals, version
       FROM bunqueue_jobs
       WHERE namespace = ${ctx.config.namespace} AND state <> 'completed'
       UNION ALL
@@ -139,7 +140,7 @@ export async function loadAllPostgresJobs(
         CASE WHEN ${includeResult}::boolean THEN job.result ELSE NULL::bytea END AS result,
         job.error, job.dlq_entry, job.dlq_retry_state,
         job.lease_token, job.lease_owner, job.lease_broker_id, job.lease_until,
-        job.lease_renewals, job.version
+        job.lease_duration_ms, job.lease_renewals, job.version
       FROM bunqueue_jobs AS job
       JOIN retained_completed_ids AS kept ON kept.id = job.id
       WHERE job.namespace = ${ctx.config.namespace}
@@ -178,7 +179,8 @@ export async function loadQueuePostgresJobs(
         id, payload, state, created_at,
         CASE WHEN ${includeResult}::boolean THEN result ELSE NULL::bytea END AS result,
         error, dlq_entry, dlq_retry_state,
-        lease_token, lease_owner, lease_broker_id, lease_until, lease_renewals, version
+        lease_token, lease_owner, lease_broker_id, lease_until, lease_duration_ms,
+        lease_renewals, version
       FROM bunqueue_jobs
       WHERE namespace = ${ctx.config.namespace} AND queue = ${queue} AND state <> 'completed'
       UNION ALL
@@ -187,7 +189,7 @@ export async function loadQueuePostgresJobs(
         CASE WHEN ${includeResult}::boolean THEN job.result ELSE NULL::bytea END AS result,
         job.error, job.dlq_entry, job.dlq_retry_state,
         job.lease_token, job.lease_owner, job.lease_broker_id, job.lease_until,
-        job.lease_renewals, job.version
+        job.lease_duration_ms, job.lease_renewals, job.version
       FROM bunqueue_jobs AS job
       JOIN retained_completed_ids AS kept ON kept.id = job.id
       WHERE job.namespace = ${ctx.config.namespace}

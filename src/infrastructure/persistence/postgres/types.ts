@@ -74,6 +74,7 @@ export interface PostgresJobRow {
   lease_broker_session_id: string | null;
   lease_token: string | null;
   lease_until: number | string | bigint | null;
+  lease_duration_ms?: number | string | bigint | null;
   lease_renewals: number;
   result: Uint8Array | null;
   dlq_entry: Uint8Array | null;
@@ -89,6 +90,7 @@ export interface ClaimedPostgresJob {
   readonly owner: string;
   readonly brokerId: string;
   readonly leaseUntil: number;
+  readonly leaseDurationMs?: number;
 }
 
 export interface PostgresStoredJob {
@@ -102,6 +104,7 @@ export interface PostgresStoredJob {
   readonly leaseOwner: string | null;
   readonly leaseBrokerId: string | null;
   readonly leaseUntil: number | null;
+  readonly leaseDurationMs?: number | null;
   readonly leaseRenewals: number;
   readonly version: number;
 }

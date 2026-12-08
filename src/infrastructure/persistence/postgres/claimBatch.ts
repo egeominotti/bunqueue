@@ -7,7 +7,11 @@ import { decodePostgresJob, encodePostgresValue, postgresByteaBase64 } from './c
 import type { PostgresContext } from './context';
 import type { ClaimedPostgresJob, PostgresJobRow } from './types';
 import { commitPostgresGroupClaims } from './groupClaims';
-import { postgresClaimLeaseUntil, postgresRequestedLeaseMs } from './leaseDeadline';
+import {
+  postgresClaimLeaseUntil,
+  postgresRequestedLeaseMs,
+  postgresStoredLeaseMs,
+} from './leaseDeadline';
 
 function prepareClaims(
   rows: readonly PostgresJobRow[],
@@ -19,6 +23,7 @@ function prepareClaims(
   }
 ): ClaimedPostgresJob[] {
   const { owner, leaseMs, now, brokerId } = input;
+  const leaseDurationMs = postgresStoredLeaseMs(leaseMs);
   return rows.map((row) => {
     const job: Job = decodePostgresJob(row).job;
     const token = String(generateLockToken());
@@ -29,7 +34,7 @@ function prepareClaims(
     if (job.timeline.length < MAX_TIMELINE_ENTRIES) {
       job.timeline.push({ state: 'active', timestamp: now, worker: owner });
     }
-    return { job, token, owner, brokerId, leaseUntil };
+    return { job, token, owner, brokerId, leaseUntil, leaseDurationMs };
   });
 }
 
@@ -49,6 +54,7 @@ async function persistClaims(
         lease_broker_session_id = ${ctx.config.brokerSessionId},
         lease_token = batch.token,
         lease_until = batch.lease_until,
+        lease_duration_ms = batch.lease_duration_ms,
         lease_renewals = 0,
         version = job.version + 1
     FROM unnest(
@@ -67,8 +73,12 @@ async function persistClaims(
       ${tx.array(
         claimed.map(({ leaseUntil }) => leaseUntil),
         'BIGINT'
+      )},
+      ${tx.array(
+        claimed.map(({ leaseDurationMs }) => leaseDurationMs),
+        'BIGINT'
       )}
-    ) AS batch(id, payload_base64, token, lease_until)
+    ) AS batch(id, payload_base64, token, lease_until, lease_duration_ms)
     WHERE job.namespace = ${ctx.config.namespace} AND job.id = batch.id
   `;
   await recordPostgresJobEvents(

@@ -331,9 +331,14 @@ steps (`recoverExpiredPostgresLeases`, `repairPostgresDlq`,
 `startupAbort` between steps and still propagating non-retryable fatal errors. While holding
 that lock, a broker first checks `bunqueue_schema_migrations` and the semantic
 catalog fingerprint. It skips all DDL only when its own
-`POSTGRES_SCHEMA_VERSION` is already present (23 in this release) and every
+`POSTGRES_SCHEMA_VERSION` is already present (24 in this release) and every
 guarded object matches, so a broker joining a healthy live cluster does not
 request locks on active job tables.
+The v24 migration adds nullable `bunqueue_jobs.lease_duration_ms BIGINT`
+(fingerprinted in `schemaFingerprint.ts`) so claims persist the worker's
+requested `lockTtl` (`postgresStoredLeaseMs`) independently of `stallTimeout`
+clamping and `job.lastHeartbeat`, and every transition out of `'active'` clears
+it to `NULL`.
 The v23 migration adds `bunqueue_metric_pending` (including `prune_before`) and
 its `DEFERRABLE INITIALLY DEFERRED` `bunqueue_apply_metric_pending` constraint
 trigger (`metricSchema.ts`, fingerprinted in `schemaFingerprint.ts`,
@@ -426,10 +431,10 @@ therefore cannot pass because the recorded version is already current.
 Schema migration uses a fail-closed expand-and-contract boundary enforced by
 `evaluatePostgresSchemaCompatibility()` (`schemaCompatibility.ts`) via the
 `min_compatible_version INTEGER` column on `bunqueue_schema_migrations`
-(`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 23` for v23; upgrading from v22 to
-v23 is a fail-closed breaking bump requiring drained `strategy: Recreate` so
-v22 eager `buckets -> event-commit` locks cannot mix with v23 deferred
-`event-commit -> buckets` locks). Existing v23 databases
+(`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 24` for v24; upgrading from v22 to
+v23/v24 is a fail-closed breaking bump requiring drained `strategy: Recreate` so
+v22 eager `buckets -> event-commit` locks cannot mix with v23+ deferred
+`event-commit -> buckets` locks). Existing current-version databases
 that lack `min_compatible_version` and pass catalog verification backfill only
 the `bunqueue_schema_migrations` column via `backfillMinCompatibleVersionColumn()`
 without running `POSTGRES_SCHEMA` or acquiring `ACCESS EXCLUSIVE` locks on live
@@ -1231,18 +1236,27 @@ with `numeric()`, which rejects anything beyond `Number.MAX_SAFE_INTEGER`.
 
 - A claim (`postgresClaimLeaseUntil`) shortens the requested `lockTtl`
   (`leaseDurationMs` when none is given) to the job's `stallTimeout`, since the job
-  must heartbeat within it; an explicit renewal (`postgresLeaseUntil`, `ExtendLock`
-  or `JobHeartbeat` with a positive duration) grants the requested duration, not
-  shortened to `stallTimeout`, as on 2.9.10, so a Worker whose heartbeat interval
-  exceeds the job's `stallTimeout` keeps its lease. A durationless heartbeat
-  (`JobHeartbeat` with omitted or `0` duration, `JobHeartbeatB`, `jobHeartbeat`,
-  `jobHeartbeatBatch`) preserves the job's active lease span (floored at
-  `leaseDurationMs` so `stallTimeout`-capped claims expand to at least
-  `leaseDurationMs`; when `stallTimeout < leaseDurationMs < lockDuration`,
-  a durationless heartbeat expands the stall-capped claim only to `leaseDurationMs`
-  rather than the original larger `lockDuration`, and never shrinks `lease_until`
-  below the current lease within `job.timeout`, matching SQLite lock renewal
-  semantics; `test/repro-postgres-heartbeat-preserves-lease.test.ts`). Neither outlives the
+  must heartbeat within it, while persisting the clamped requested lease length
+  (`postgresStoredLeaseMs` in `[1, POSTGRES_NEVER_EXPIRES_MS]`) into
+  `bunqueue_jobs.lease_duration_ms` (cleared to `NULL` on every transition out of
+  `'active'`). An explicit renewal (`postgresLeaseUntil`, `ExtendLock`, or
+  `JobHeartbeat` with a positive duration) grants the requested duration (or
+  `leaseDurationMs` when direct store callers pass `NaN`), not shortened to
+  `stallTimeout`, without overwriting `lease_duration_ms` (matching SQLite
+  `readonly JobLock.ttl`). A durationless heartbeat (`JobHeartbeat` with omitted
+  or `0` duration, `JobHeartbeatB`, `jobHeartbeat`, `jobHeartbeatBatch`) uses
+  `Math.max(lease_duration_ms, remainingSpan)` so short worker `lockDuration`
+  values (for example `4_000 ms` on a `30_000 ms` broker) are never inflated to
+  `leaseDurationMs`, long worker `lockDuration` values (for example `30_000 ms`
+  on a `1_000 ms` broker) are never shortened to `leaseDurationMs`,
+  `stallTimeout`-capped claims expand to the worker's exact claimed
+  `lockDuration`, `updateProgress()` advancing `job.lastHeartbeat` never shrinks
+  the lease span, and explicit longer `ExtendLock` deadlines are never shrunk
+  within `job.timeout` (`test/repro-postgres-heartbeat-preserves-lease.test.ts`,
+  `test/repro-postgres-heartbeat-lease-inflation.test.ts`). Legacy active rows
+  whose `lease_duration_ms` is `NULL` fall back to preserving their non-stall-capped
+  `existingSpan` (expanding to `leaseDurationMs` only when `existingSpan` is absent
+  or capped by a finite `stallTimeout`). Neither claim nor renewal outlives the
   job's processing deadline. A claim's lease is never less than 1 ms; a renewal
   of a job whose deadline is already due is not extended.
 - The processing deadline is the shared rule of the SQLite scheduler and the

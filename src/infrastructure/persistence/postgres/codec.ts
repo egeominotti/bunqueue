@@ -67,6 +67,7 @@ export function decodePostgresJob(row: PostgresJobRow): PostgresStoredJob {
     leaseOwner: row.lease_owner,
     leaseBrokerId: row.lease_broker_id,
     leaseUntil: numeric(row.lease_until),
+    leaseDurationMs: row.lease_duration_ms === undefined ? null : numeric(row.lease_duration_ms),
     leaseRenewals: row.lease_renewals,
     version: numeric(row.version) ?? 0,
   };

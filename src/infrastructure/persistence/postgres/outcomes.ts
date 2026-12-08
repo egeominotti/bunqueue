@@ -109,7 +109,7 @@ async function persistRetry(
     SET payload = ${encodePostgresValue(job)}, state = ${state}, attempts = ${job.attempts},
         run_at = ${job.runAt}, started_at = NULL, lease_owner = NULL, lease_token = NULL,
         lease_broker_id = NULL, lease_broker_session_id = NULL,
-        lease_until = NULL, error = NULL, failure_reason = NULL,
+        lease_until = NULL, lease_duration_ms = NULL, error = NULL, failure_reason = NULL,
         dlq_entry = NULL,
         dlq_retry_state = ${encodePostgresValue(getDlqRetryState(job))},
         version = version + 1
@@ -153,7 +153,7 @@ async function persistTerminalFailure(
       UPDATE bunqueue_jobs
       SET payload = ${encodePostgresValue(job)}, state = 'failed', attempts = ${job.attempts},
           completed_at = ${now}, lease_owner = NULL, lease_token = NULL, lease_until = NULL,
-          lease_broker_id = NULL, lease_broker_session_id = NULL,
+          lease_duration_ms = NULL, lease_broker_id = NULL, lease_broker_session_id = NULL,
           error = ${error ?? null}, failure_reason = ${reason},
           dlq_entry = ${encodePostgresValue(entry)}, dlq_retry_state = NULL,
           version = version + 1

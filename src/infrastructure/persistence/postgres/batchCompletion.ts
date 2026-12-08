@@ -144,6 +144,7 @@ async function updateRetainedJobs(
         lease_token = NULL,
         lease_broker_id = NULL, lease_broker_session_id = NULL,
         lease_until = NULL,
+        lease_duration_ms = NULL,
         dlq_retry_state = NULL,
         version = job.version + 1
     FROM unnest(

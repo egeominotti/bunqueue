@@ -50,6 +50,7 @@ async function saveJob(
         END,
         lease_token = CASE WHEN ${state} = 'active' THEN lease_token ELSE NULL END,
         lease_until = CASE WHEN ${state} = 'active' THEN lease_until ELSE NULL END,
+        lease_duration_ms = CASE WHEN ${state} = 'active' THEN lease_duration_ms ELSE NULL END,
         lease_renewals = CASE WHEN ${state} = 'active' THEN lease_renewals ELSE 0 END,
         version = version + 1
     WHERE namespace = ${ctx.config.namespace} AND id = ${String(job.id)}

@@ -93,6 +93,7 @@ export function buildClaimedSnapshotRow(
     leaseOwner: claimed.owner,
     leaseBrokerId: claimed.brokerId,
     leaseUntil: claimed.leaseUntil,
+    leaseDurationMs: claimed.leaseDurationMs ?? null,
     leaseRenewals: 0,
     version: (current?.version ?? 0) + 1,
   };
@@ -120,6 +121,7 @@ export function buildAppliedEventRow(
     leaseOwner: active ? (current?.leaseOwner ?? null) : null,
     leaseBrokerId: active ? (current?.leaseBrokerId ?? null) : null,
     leaseUntil: active ? (current?.leaseUntil ?? null) : null,
+    leaseDurationMs: active ? (current?.leaseDurationMs ?? null) : null,
     leaseRenewals: active ? (current?.leaseRenewals ?? 0) : 0,
     version: (current?.version ?? 0) + 1,
   };

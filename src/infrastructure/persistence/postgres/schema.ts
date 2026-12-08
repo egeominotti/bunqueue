@@ -3,7 +3,7 @@ import { POSTGRES_EVENT_RETENTION_SCHEMA } from './eventRetentionSchema';
 import { POSTGRES_GROUP_SCHEMA } from './groupSchema';
 import { POSTGRES_METRIC_PENDING_SCHEMA } from './metricSchema';
 
-export const POSTGRES_SCHEMA_VERSION = 23;
+export const POSTGRES_SCHEMA_VERSION = 24;
 /** Minimum broker schema version compatible with this schema during expand-and-contract rolling upgrades. */
 export const POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = POSTGRES_SCHEMA_VERSION;
 
@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS bunqueue_jobs (
   lease_broker_session_id TEXT,
   lease_token TEXT,
   lease_until BIGINT,
+  lease_duration_ms BIGINT,
   lease_renewals INTEGER NOT NULL DEFAULT 0,
   result BYTEA,
   dlq_entry BYTEA,
@@ -94,6 +95,8 @@ ALTER TABLE bunqueue_jobs
   ADD COLUMN IF NOT EXISTS lease_broker_session_id TEXT;
 ALTER TABLE bunqueue_jobs
   ADD COLUMN IF NOT EXISTS lease_renewals INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE bunqueue_jobs
+  ADD COLUMN IF NOT EXISTS lease_duration_ms BIGINT;
 ALTER TABLE bunqueue_jobs
   ADD COLUMN IF NOT EXISTS dlq_retry_state BYTEA;
 CREATE INDEX IF NOT EXISTS bunqueue_jobs_broker_session_lease_idx

@@ -162,7 +162,7 @@ export async function discardPostgresJob(
       UPDATE bunqueue_jobs
       SET payload = ${encodePostgresValue(job)}, state = 'failed', completed_at = ${now},
           lease_owner = NULL, lease_broker_id = NULL, lease_broker_session_id = NULL,
-          lease_token = NULL, lease_until = NULL,
+          lease_token = NULL, lease_until = NULL, lease_duration_ms = NULL,
           error = NULL, failure_reason = ${FailureReason.Unknown},
           dlq_entry = ${encodePostgresValue(entry)}, dlq_retry_state = NULL,
           version = version + 1
