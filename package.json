@@ -114,7 +114,7 @@
     "dev": "bun run --watch src/main.ts",
     "start": "bun run src/main.ts",
     "build": "bun build --compile --minify src/main.ts --outfile dist/bunqueue",
-    "build:lib": "tsc -p tsconfig.build.json",
+    "build:lib": "bun scripts/build-lib.ts",
     "docs:api": "bun run scripts/build-api-reference.ts",
     "check:docs-data": "bun run scripts/check-docs-data.ts",
     "build:client": "bun scripts/build-portable-client.ts",
@@ -146,7 +146,7 @@
     "format": "bun fmt --no-script src test scripts bench examples sdk/conformance",
     "format:check": "bun fmt --check --no-script src test scripts bench examples sdk/conformance",
     "typecheck": "bun run typecheck:prepare && bun check --no-script && bun check --no-script -p tsconfig.test.json",
-    "typecheck:prepare": "bun run build:client && tsc -p tsconfig.build.json --noCheck && bun install --cwd docs --frozen-lockfile --ignore-scripts",
+    "typecheck:prepare": "bun run build:client && bun scripts/build-lib.ts --noCheck && bun install --cwd docs --frozen-lockfile --ignore-scripts",
     "check": "bun run typecheck && bun run format:check && bun run check:docs-data",
     "prepublishOnly": "bun run build:lib"
   },

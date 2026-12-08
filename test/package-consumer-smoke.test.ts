@@ -6,11 +6,12 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 const root = join(import.meta.dir, '..');
 const workspace = mkdtempSync(join(tmpdir(), 'bunqueue-package-consumer-'));
@@ -33,6 +34,33 @@ function run(command: string[], cwd = root): string {
     throw new Error(`${command.join(' ')} failed with exit ${code}:\n${output}`);
   }
   return output;
+}
+
+function walkPackageStats(dir: string): {
+  totalFiles: number;
+  jsFiles: number;
+  dtsFiles: number;
+  totalBytes: number;
+} {
+  let totalFiles = 0;
+  let jsFiles = 0;
+  let dtsFiles = 0;
+  let totalBytes = 0;
+  const visit = (current: string): void => {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const abs = join(current, entry.name);
+      if (entry.isDirectory()) {
+        visit(abs);
+      } else if (entry.isFile()) {
+        totalFiles++;
+        totalBytes += statSync(abs).size;
+        if (entry.name.endsWith('.d.ts')) dtsFiles++;
+        else if (entry.name.endsWith('.js')) jsFiles++;
+      }
+    }
+  };
+  visit(dir);
+  return { totalFiles, jsFiles, dtsFiles, totalBytes };
 }
 
 describe('published package consumer contract', () => {
@@ -59,6 +87,7 @@ describe('published package consumer contract', () => {
     );
 
     const manifest = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8')) as {
+      version: string;
       exports: Record<string, unknown>;
       dependencies: Record<string, string>;
     };
@@ -77,6 +106,38 @@ describe('published package consumer contract', () => {
     expect(existsSync(join(packageRoot, 'dist/client/workflow/index.js'))).toBe(true);
     expect(existsSync(join(packageRoot, 'dist/agents/index.js'))).toBe(true);
     expect(existsSync(join(packageRoot, 'dist/agents/index.d.ts'))).toBe(true);
+    expect(existsSync(join(packageRoot, 'dist/mcp/index.d.ts'))).toBe(true);
+
+    // Pin the code-splitting and reachable .d.ts footprint budget so an
+    // accidental revert to unbundled tsc emit fails here immediately.
+    const stats = walkPackageStats(packageRoot);
+    expect(stats.totalFiles).toBeLessThanOrEqual(500);
+    expect(stats.jsFiles).toBeLessThanOrEqual(80);
+    expect(stats.dtsFiles).toBeLessThanOrEqual(400);
+    expect(stats.totalBytes).toBeLessThanOrEqual(3.5 * 1024 * 1024);
+
+    // Unpacked executable bins must keep executable permissions in the tarball.
+    for (const binRel of ['dist/main.js', 'dist/cli/index.js', 'dist/mcp/index.js']) {
+      expect(statSync(join(packageRoot, binRel)).mode & 0o111, `${binRel} mode`).not.toBe(0);
+    }
+
+    // `dist/bun-only.js` must remain a zero-import standalone Node ESM stub,
+    // and `dist/require-bun.js` must be imported FIRST by `./client` and
+    // `./workflow` so ESM eval order hits the #93 guard before any Bun.* read.
+    const transpiler = new Bun.Transpiler({ loader: 'js' });
+    const bunOnlySource = readFileSync(join(packageRoot, 'dist/bun-only.js'), 'utf8');
+    expect(transpiler.scanImports(bunOnlySource)).toEqual([]);
+    const requireBunAbs = join(packageRoot, 'dist/require-bun.js');
+    expect(existsSync(requireBunAbs)).toBe(true);
+    const requireBunSource = readFileSync(requireBunAbs, 'utf8');
+    expect(transpiler.scanImports(requireBunSource)).toEqual([]);
+    expect(requireBunSource).toContain('bunqueue is Bun-only');
+    for (const guardedRel of ['dist/client/index.js', 'dist/client/workflow/index.js']) {
+      const guardedAbs = join(packageRoot, guardedRel);
+      const imports = transpiler.scanImports(readFileSync(guardedAbs, 'utf8'));
+      expect(imports.length, `${guardedRel} imports`).toBeGreaterThan(0);
+      expect(resolve(dirname(guardedAbs), imports[0]!.path)).toBe(requireBunAbs);
+    }
 
     // A real `bun add bunqueue` also installs the manifest's runtime
     // dependencies. Providing exactly those — and nothing else — keeps the
@@ -105,21 +166,37 @@ describe('published package consumer contract', () => {
       'function function function function function function function function function'
     );
 
+    // Executable bin entrypoints must retain shebangs, import.meta.main routing,
+    // and exact package.json version reporting from the unpacked tarball.
+    expect(
+      run([process.execPath, join(packageRoot, 'dist/cli/index.js'), '--version'], consumer)
+    ).toContain(manifest.version);
+    expect(
+      run([process.execPath, join(packageRoot, 'dist/main.js'), '--version'], consumer)
+    ).toContain(manifest.version);
+
     const typeProbe = join(consumer, 'group-types.ts');
     writeFileSync(
       typeProbe,
       [
+        "import type { BunqueueConfig } from 'bunqueue';",
         "import type { GroupJobOptions, GroupWorkerOptions } from 'bunqueue/client';",
+        "import type { QueueManager } from 'bunqueue/queue';",
+        "import type { Engine, Workflow } from 'bunqueue/workflow';",
         "import type { AgentRunIdentity, AgentTurnOptions } from 'bunqueue/agents';",
+        'const cfg: BunqueueConfig = { server: { tcpPort: 6789 } };',
         "const job: GroupJobOptions = { id: 'tenant-a' };",
         'const worker: GroupWorkerOptions = { concurrency: 2, limit: { max: 10, duration: 1000 } };',
+        'const managerRef: QueueManager | null = null;',
+        'const engineRef: Engine | null = null;',
+        'const workflowRef: Workflow | null = null;',
         "const identity: AgentRunIdentity = { executionId: 'run-a', stepId: 'step-a' };",
         'const turn: AgentTurnOptions<{ ok: boolean }> = { schema: { parse: () => ({ ok: true }) } };',
         '// @ts-expect-error A journal identity requires both execution and step IDs.',
         "const incomplete: AgentRunIdentity = { executionId: 'run-a' };",
         '// @ts-expect-error The schema must produce the declared output type.',
         "const invalid: AgentTurnOptions<boolean> = { schema: { parse: () => 'wrong' } };",
-        'void [job, worker, identity, turn, incomplete, invalid];',
+        'void [cfg, job, worker, managerRef, engineRef, workflowRef, identity, turn, incomplete, invalid];',
       ].join('\n')
     );
     run(
@@ -151,6 +228,41 @@ describe('published package consumer contract', () => {
         const guard = attempt([node, '-e', "import('bunqueue/agents');"], consumer);
         expect(guard.code).toBe(1);
         expect(guard.output).toContain('bunqueue is Bun-only and requires the Bun runtime');
+
+        // Also prove the #93 defense-in-depth guard inside dist/client/index.js
+        // and dist/client/workflow/index.js runs BEFORE any top-level Bun.* read.
+        const directGuardScript = [
+          "import * as nodeModule from 'node:module';",
+          "import { pathToFileURL } from 'node:url';",
+          'const stubUrl = "data:text/javascript,export default {}; export class Database {} export class SQL {}";',
+          'if (typeof nodeModule.registerHooks === "function") {',
+          '  nodeModule.registerHooks({',
+          '    resolve(specifier, ctx, next) {',
+          '      if (specifier.startsWith("bun:")) return { url: stubUrl, shortCircuit: true };',
+          '      return next(specifier, ctx);',
+          '    },',
+          '  });',
+          '} else if (typeof nodeModule.register === "function") {',
+          '  const loader = `export async function resolve(s, c, n) { if (s.startsWith("bun:")) return { url: ${JSON.stringify(stubUrl)}, shortCircuit: true }; return n(s, c); }`;',
+          '  nodeModule.register("data:text/javascript," + encodeURIComponent(loader));',
+          '}',
+          'for (const rel of ["dist/client/index.js", "dist/client/workflow/index.js"]) {',
+          '  try {',
+          '    await import(pathToFileURL(process.argv[1] + "/" + rel).href);',
+          '    console.error("UNEXPECTED_SUCCESS:" + rel); process.exit(2);',
+          '  } catch (err) {',
+          '    const msg = String(err?.message ?? err);',
+          '    if (!msg.includes("bunqueue is Bun-only")) {',
+          '      console.error("WRONG_ERROR:" + rel + ":" + err?.name + ":" + msg); process.exit(3);',
+          '    }',
+          '  }',
+          '}',
+        ].join('\n');
+        const directGuard = attempt(
+          [node, '--input-type=module', '-e', directGuardScript, packageRoot],
+          consumer
+        );
+        expect(directGuard).toEqual({ code: 0, output: '' });
       }
     }
 

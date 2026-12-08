@@ -88,8 +88,9 @@ no separate linter.
   root `tsconfig.json` (all of `src`, including `src/mcp`), then the test tree
   with `bun check --no-script -p tsconfig.test.json` (about 2,000 files with
   their imports; `bun run typecheck` first runs `bun run typecheck:prepare`,
-  which rebuilds the SDK, the package (`tsc --noCheck`: emit only, so `tsc`
-  never type-checks) and the docs dependencies those files import, so no run
+  which rebuilds the SDK, the package (`bun scripts/build-lib.ts --noCheck`,
+  so `tsc --emitDeclarationOnly --noCheck` emits declarations without
+  type-checking) and the docs dependencies those files import, so no run
   reads a stale build). No test file
   is excluded, and
   `test/tsconfig-test-exclusions.test.ts` fails if one is, or if the project
@@ -98,13 +99,27 @@ no separate linter.
   so the SDK workflow type-checks it after building the SDK. The checker
   follows TypeScript 7, so it can report
   errors `tsc` 5.9 accepts (for example the `Uint8Array<ArrayBuffer>` cast in
-  `src/infrastructure/cloud/wsSender.ts`); `build:lib` still compiles with
-  `tsc`, so both must stay clean.
+  `src/infrastructure/cloud/wsSender.ts`); `build:lib` still compiles
+  declarations with full `tsc` type-checking, so both must stay clean.
   The SDK checks both `tsconfig.json` and `tsconfig.legacy.json` with
   `bun check --no-script -p <project>`. `bun check` never writes files, so
-  `build:lib` still emits declarations with `tsc -p tsconfig.build.json`, and
-  the `typescript` package stays for that, for typedoc and for the
-  compiler-API tests.
+  `build:lib` (`scripts/build-lib.ts` + `scripts/lib/pruneDts.ts` +
+  `scripts/lib/syncDist.ts`) emits
+  `.d.ts` declarations with `tsc -p tsconfig.build.json --emitDeclarationOnly`,
+  prunes internal `.d.ts` files unreachable from the public `exports[*].types`
+  entrypoints via `ts.preProcessFile()`, code-splits the Bun entrypoints with
+  `Bun.build({ splitting: true, minify: { whitespace: true, syntax: true, identifiers: false } })`
+  (deriving external packages from `package.json` `dependencies` +
+  `peerDependencies` plus `zod`, emitting `dist/require-bun.js` as a standalone
+  zero-import module hoisted to the first static import of `dist/client/index.js`
+  and `dist/client/workflow/index.js` so `#93` ESM evaluation hits the guard
+  before any top-level `Bun.*` read, omitting `package.json` `sideEffects` so
+  neither `Bun.build` nor downstream bundlers strip the guard or prototype
+  initializers, and building `dist/bun-only.js` standalone for Node), and syncs
+  the staged tree into `dist/` atomically under an owner-verified stale-evicting
+  lockfile (`15 s` stale threshold, `60 s` wait timeout) while preserving any
+  compiled `dist/bunqueue` binary; the `typescript` package stays for that, for
+  typedoc and for the compiler-API tests.
 - **Formatting**: `bun fmt`, `bun run fmt`, `bun run format` and
   `bun run format:check` run
   `bun fmt --no-script` (with `--check` for the latter) over `src`, `test`,
