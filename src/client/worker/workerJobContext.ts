@@ -26,6 +26,7 @@ import {
   createRemoveHandler,
   createRemoveUnprocessedChildrenHandler,
   createRetryHandler,
+  createStreamHandler,
   createUpdateDataHandler,
   createWaitUntilFinishedHandler,
 } from './processorHandlers';
@@ -83,6 +84,7 @@ export class WorkerJobContext<T, R> implements CreatePublicJobOptions {
   private readonly manualMove: ManualMove;
   private _updateProgress?: CreatePublicJobOptions['updateProgress'];
   private _log?: CreatePublicJobOptions['log'];
+  private _stream?: CreatePublicJobOptions['stream'];
   private _moveToFailed?: CreatePublicJobOptions['moveToFailed'];
   private _moveToCompleted?: CreatePublicJobOptions['moveToCompleted'];
   private _retry?: CreatePublicJobOptions['retry'];
@@ -127,6 +129,13 @@ export class WorkerJobContext<T, R> implements CreatePublicJobOptions {
       this.config.tcp,
       this.config.emitter,
       this.jobHolder
+    ));
+  }
+  get stream() {
+    return (this._stream ??= createStreamHandler(
+      this.config.embedded,
+      this.config.tcp,
+      this.config.token ?? undefined
     ));
   }
   get getState() {

@@ -13,6 +13,8 @@ mod conformance_flow;
 mod conformance_options;
 #[path = "conformance_driver/process.rs"]
 mod conformance_process;
+#[path = "conformance_driver/stream.rs"]
+mod conformance_stream;
 
 struct Driver {
     options: ConnectionOptions,
@@ -178,6 +180,14 @@ impl Driver {
                 conformance_process::process_until(self.options.clone(), &queue, request)?;
                 Ok(json!({}))
             }
+            "getJobStream" => {
+                let queue = self.queue(queue_or_lookup(request));
+                conformance_stream::get_job_stream(&queue, request)
+            }
+            "streamJob" => {
+                let queue = self.queue(queue_or_lookup(request));
+                conformance_stream::stream_job(&queue, request)
+            }
             "close" => {
                 for queue in self.queues.values() {
                     queue.close();
@@ -213,6 +223,13 @@ fn job_view(job: Option<Job>) -> Json {
 
 fn text<'a>(value: &'a Json, key: &str) -> &'a str {
     value[key].as_str().unwrap_or_default()
+}
+
+fn queue_or_lookup(value: &Json) -> &str {
+    value["queue"]
+        .as_str()
+        .filter(|name| !name.is_empty())
+        .unwrap_or("conf-lookup")
 }
 
 fn number(value: &Json, key: &str, default: i64) -> i64 {

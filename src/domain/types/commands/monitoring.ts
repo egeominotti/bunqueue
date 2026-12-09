@@ -12,6 +12,19 @@ export interface GetLogsCommand extends BaseCommand {
   readonly start?: number;
   readonly end?: number;
 }
+export interface StreamChunkCommand extends BaseCommand {
+  readonly cmd: 'StreamChunk';
+  readonly id: string;
+  readonly data: unknown;
+  readonly event?: string;
+  readonly token?: string;
+}
+export interface GetJobStreamCommand extends BaseCommand {
+  readonly cmd: 'GetJobStream';
+  readonly id: string;
+  readonly afterSeq?: number;
+  readonly limit?: number;
+}
 export interface AddWebhookCommand extends BaseCommand {
   readonly cmd: 'AddWebhook';
   readonly url: string;

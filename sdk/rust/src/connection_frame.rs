@@ -123,7 +123,11 @@ pub(crate) fn write_all_with_deadline(
 }
 
 pub(crate) fn read_frame_with_deadline(socket: &mut Socket, deadline: Instant) -> Result<Map> {
-    socket.set_deadline(Some(deadline));
+    read_frame(socket, Some(deadline))
+}
+
+pub(crate) fn read_frame(socket: &mut Socket, deadline: Option<Instant>) -> Result<Map> {
+    socket.set_deadline(deadline);
     let mut header = [0_u8; FRAME_HEADER_LEN];
     read_exact_with_deadline(socket, &mut header, deadline)?;
     let length = u32::from_be_bytes(header) as usize;
@@ -142,10 +146,12 @@ pub(crate) fn is_server_event(frame: &Map) -> bool {
 fn read_exact_with_deadline(
     socket: &mut Socket,
     mut buf: &mut [u8],
-    deadline: Instant,
+    deadline: Option<Instant>,
 ) -> Result<()> {
     while !buf.is_empty() {
-        remaining_until(deadline)?;
+        if let Some(deadline) = deadline {
+            remaining_until(deadline)?;
+        }
         match socket.read(buf) {
             Ok(0) => {
                 return Err(Error::Connection(
@@ -160,11 +166,17 @@ fn read_exact_with_deadline(
     Ok(())
 }
 
-fn read_frame_body(socket: &mut Socket, length: usize, deadline: Instant) -> Result<Vec<u8>> {
+fn read_frame_body(
+    socket: &mut Socket,
+    length: usize,
+    deadline: Option<Instant>,
+) -> Result<Vec<u8>> {
     let mut body = Vec::with_capacity(length.min(INITIAL_BODY_CAP));
     let mut chunk = [0_u8; READ_CHUNK_SIZE];
     while body.len() < length {
-        remaining_until(deadline)?;
+        if let Some(deadline) = deadline {
+            remaining_until(deadline)?;
+        }
         let to_read = (length - body.len()).min(READ_CHUNK_SIZE);
         match socket.read(&mut chunk[..to_read]) {
             Ok(0) => {

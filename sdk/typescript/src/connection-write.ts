@@ -1,8 +1,12 @@
 /** Outbound socket drain synchronization and reconnect backoff helpers. */
 
+import type { EventEmitter } from 'node:events';
 import type { Socket } from 'node:net';
+import type { Backpressure } from './backpressure.js';
 import type { Pending, Response } from './connection-types.js';
 import { CommandTimeoutError, ConnectionClosedError } from './errors.js';
+import { decodeFrame } from './frame.js';
+import { dispatchUnsolicitedFrame } from './job-stream-sub.js';
 import { safeTimeout } from './timing.js';
 
 interface DrainWaiter {
@@ -166,5 +170,25 @@ export function rejectAllPending(pending: Iterable<Pending>, message: string): v
   for (const entry of pending) {
     entry.timer.clear();
     entry.reject(new ConnectionClosedError(message));
+  }
+}
+
+/** Decode one inbound frame and route it to its pending request or stream listeners. */
+export function dispatchIncomingFrame(
+  emitter: EventEmitter,
+  payload: Buffer,
+  pending: Map<string, Pending>,
+  backpressure: Backpressure
+): void {
+  const decoded = decodeFrame(payload);
+  const correlated = parseCorrelatedResponse(decoded);
+  if (!correlated) {
+    dispatchUnsolicitedFrame(emitter, decoded);
+    return;
+  }
+  const entry = pending.get(correlated.key);
+  if (entry && pending.delete(correlated.key)) {
+    if (entry.counted) backpressure.release(entry.bpEpoch);
+    entry.resolve(correlated.response);
   }
 }

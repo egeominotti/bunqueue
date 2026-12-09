@@ -17,6 +17,7 @@ import {
   handleAddWebhook,
   handleClearLogs,
   handleCompactMemory,
+  handleGetJobStream,
   handleGetLogs,
   handleHeartbeat,
   handleHello,
@@ -29,6 +30,7 @@ import {
   handleRegisterWorker,
   handleRemoveWebhook,
   handleSetWebhookEnabled,
+  handleStreamChunk,
   handleUnregisterWorker,
 } from '../handlers/monitoring';
 import type { HandlerContext } from '../types';
@@ -53,6 +55,10 @@ export function routeMonitoringCommand(
       return handleAddLog(command, context, requestId);
     case 'GetLogs':
       return handleGetLogs(command, context, requestId);
+    case 'StreamChunk':
+      return handleStreamChunk(command, context, requestId);
+    case 'GetJobStream':
+      return handleGetJobStream(command, context, requestId);
     case 'Heartbeat':
       return handleHeartbeat(command, context, requestId);
     case 'JobHeartbeat':

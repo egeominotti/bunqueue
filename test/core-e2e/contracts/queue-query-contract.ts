@@ -89,6 +89,7 @@ export async function runQueueQueryContract(mode: CoreE2eMode): Promise<Coverage
       async (job: Job<{ kind: string }>) => {
         if (job.data.kind === 'fail') throw new Error('core E2E failure');
         if (job.data.kind === 'active') await activeGate;
+        if (job.data.kind === 'complete') await job.stream('q-chunk', { event: 'token' });
         return { kind: job.data.kind };
       },
       { concurrency: 1 }
@@ -100,6 +101,23 @@ export async function runQueueQueryContract(mode: CoreE2eMode): Promise<Coverage
       () => stateQueue.getJobState(completed.id),
       (state) => state === 'completed',
       'completed fixture did not finish'
+    );
+    const streamSnap = await tracker.invoke('Queue', 'getJobStream', () =>
+      stateQueue.getJobStream(completed.id)
+    );
+    ensure(
+      streamSnap.closed &&
+        streamSnap.chunks.length === 1 &&
+        streamSnap.chunks[0]?.data === 'q-chunk',
+      'Queue.getJobStream did not return streamed chunk'
+    );
+    const streamEvents: string[] = [];
+    await tracker.invoke('Queue', 'streamJob', async () => {
+      for await (const ev of stateQueue.streamJob(completed.id)) streamEvents.push(ev.type);
+    });
+    ensure(
+      streamEvents.join(',') === 'chunk,done',
+      `Queue.streamJob yielded ${streamEvents.join(',')}`
     );
     const failed = await stateQueue.add('fail', { kind: 'fail' }, { attempts: 1, durable: true });
     await eventually(

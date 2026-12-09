@@ -5,6 +5,7 @@ import { resolveConnectionOptions } from '../options';
 import { ReconnectManager } from '../reconnect';
 import type { ConnectionOptions, SocketWrapper } from '../types';
 import type { JobEvent } from '../../../domain/types/queue';
+import type { JobStreamChunk, JobStreamEndEvent } from '../../../domain/types/jobStream';
 
 /** Shared TCP client state and event contract. */
 export class TcpClientState extends EventEmitter {
@@ -16,6 +17,11 @@ export class TcpClientState extends EventEmitter {
   on(event: 'error', listener: (error: Error) => void): this;
   on(event: 'warning', listener: (data: { type: string; reqId?: string }) => void): this;
   on(event: 'queueEvent', listener: (event: JobEvent) => void): this;
+  on(
+    event: 'jobStreamChunk',
+    listener: (frame: { readonly jobId: string; readonly chunk: JobStreamChunk }) => void
+  ): this;
+  on(event: 'jobStreamEnd', listener: (frame: JobStreamEndEvent) => void): this;
   on(
     event: 'health',
     listener: (data: { type: string; latency?: number; reason?: string }) => void
@@ -32,6 +38,11 @@ export class TcpClientState extends EventEmitter {
   once(event: 'error', listener: (error: Error) => void): this;
   once(event: 'warning', listener: (data: { type: string; reqId?: string }) => void): this;
   once(event: 'queueEvent', listener: (event: JobEvent) => void): this;
+  once(
+    event: 'jobStreamChunk',
+    listener: (frame: { readonly jobId: string; readonly chunk: JobStreamChunk }) => void
+  ): this;
+  once(event: 'jobStreamEnd', listener: (frame: JobStreamEndEvent) => void): this;
   once(
     event: 'health',
     listener: (data: { type: string; latency?: number; reason?: string }) => void

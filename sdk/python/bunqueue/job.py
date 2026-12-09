@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from .connection import Connection, _compact
 from .errors import CommandError
+from .job_stream import send_stream_chunk
 from .options import resolve_weight
 
 _LEGACY_CANCEL_NOT_FOUND = "Job not found or cannot be cancelled"
@@ -176,6 +177,10 @@ class Job:
     def log(self, message: str, level: Optional[str] = None) -> None:
         """Append a log row to the job (AddLog)."""
         self._call({"cmd": "AddLog", "id": self.id, "message": message, "level": level})
+
+    def stream(self, data: Any, *, event: Optional[str] = None) -> Dict[str, Any]:
+        """Emit an incremental stream chunk for this active job (StreamChunk)."""
+        return send_stream_chunk(self._conn, self.id, data, event=event, token=self.token)
 
     def heartbeat(self) -> None:
         """Renew this job's lock (stall detection)."""

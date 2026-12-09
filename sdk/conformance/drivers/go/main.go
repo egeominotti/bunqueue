@@ -185,6 +185,12 @@ func handle(req map[string]any) (map[string]any, bool, error) {
 			"protocolVersion": hello["protocolVersion"],
 			"capabilities":    hello["capabilities"],
 		}, false, nil
+	case "getJobStream":
+		res, err := handleGetJobStream(req)
+		return res, false, err
+	case "streamJob":
+		res, err := handleStreamJob(req)
+		return res, false, err
 	case "process":
 		if err := processUntil(req); err != nil {
 			return nil, false, err

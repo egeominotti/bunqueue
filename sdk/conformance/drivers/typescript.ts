@@ -46,14 +46,26 @@ async function processUntil(req: Req): Promise<void> {
   const queue = queueFor(queueName);
   const failedOnce = new Set<string>();
 
+  const streamChunks = Array.isArray(req.streamChunks)
+    ? (req.streamChunks as Array<{ data?: unknown; event?: unknown }>)
+    : null;
+
   const worker = new Worker(
     queueName,
-    (job: { id: string }) => {
+    async (job: {
+      id: string;
+      stream: (data: unknown, opts?: { event?: string }) => Promise<unknown>;
+    }) => {
       if (behavior === 'unrecoverable') throw new UnrecoverableError('conformance poison');
       if (behavior === 'deepThrow') deepThrow(25);
       if (behavior === 'failOnce' && !failedOnce.has(job.id)) {
         failedOnce.add(job.id);
         throw new Error('conformance transient');
+      }
+      if (streamChunks) {
+        for (const item of streamChunks) {
+          await job.stream(item.data, item.event ? { event: String(item.event) } : undefined);
+        }
       }
       return 'result' in req ? req.result : 'ok';
     },
@@ -262,6 +274,24 @@ async function handle(req: Req): Promise<Record<string, unknown>> {
     case 'process':
       await processUntil(req);
       return {};
+    case 'getJobStream': {
+      const opts = {
+        ...(req.afterSeq !== undefined ? { afterSeq: Number(req.afterSeq) } : {}),
+        ...(req.limit !== undefined ? { limit: Number(req.limit) } : {}),
+      };
+      const snap = await queueFor(String(req.queue)).getJobStream(String(req.jobId), opts);
+      return { ...snap };
+    }
+    case 'streamJob': {
+      const opts = {
+        ...(req.afterSeq !== undefined ? { afterSeq: Number(req.afterSeq) } : {}),
+      };
+      const events: unknown[] = [];
+      for await (const ev of queueFor(String(req.queue)).streamJob(String(req.jobId), opts)) {
+        events.push(ev);
+      }
+      return { events };
+    }
     case 'close':
       await Promise.all([...queues.values()].map((queue) => queue.disconnect()));
       admin?.close();

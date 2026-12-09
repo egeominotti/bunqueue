@@ -3,6 +3,8 @@ import type { CronJob } from '../../domain/types/cron';
 import type { JobLocation } from '../../domain/types/queue';
 import type { JobLogEntry } from '../../domain/types/worker';
 import { Shard } from '../../domain/queue/shard';
+import { JobStreamStore } from '../../domain/queue/jobStreamStore';
+import { handleJobStreamLifecycleEvent } from '../jobStreamManager';
 import { SqliteStorage } from '../../infrastructure/persistence/sqlite';
 import { CronScheduler } from '../../infrastructure/scheduler/cronScheduler';
 import { assertPersistedCronsSupported } from '../../infrastructure/scheduler/cron/persisted';
@@ -61,6 +63,7 @@ export abstract class QueueManagerState {
   protected readonly customIdMap: LRUMap<string, JobId>;
   protected readonly jobLogs: LRUMap<JobId, JobLogEntry[]>;
   protected readonly jobLogQueues = new Map<JobId, string>();
+  protected readonly jobStreamStore = new JobStreamStore();
   protected readonly pendingDepChecks = new Set<JobId>();
   protected readonly pendingQueueAdmissions = new Map<string, number>();
   protected readonly pendingQueueObliterations = new Set<string>();
@@ -223,8 +226,16 @@ export abstract class QueueManagerState {
       this.eventsManager = new EventsManager(this.webhookManager);
       cleanupFailedInitialization.push(() => this.eventsManager.clear());
       this.eventsManager.subscribe(
-        (event) => this.telemetryJournal.record(event),
-        (events) => this.telemetryJournal.recordBatch(events)
+        (event) => {
+          this.telemetryJournal.record(event);
+          handleJobStreamLifecycleEvent(event, this.jobStreamStore);
+        },
+        (events) => {
+          this.telemetryJournal.recordBatch(events);
+          for (let i = 0; i < events.length; i++) {
+            handleJobStreamLifecycleEvent(events[i], this.jobStreamStore);
+          }
+        }
       );
       this.contextFactory = new ContextFactory(
         createContextDependencies(managerRuntime(this)),

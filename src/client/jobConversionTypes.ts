@@ -4,6 +4,7 @@
  */
 
 import type { Job as InternalJob } from '../domain/types/job';
+import type { JobStreamReceipt, StreamChunkOptions } from '../domain/types/jobStream';
 import type {
   JobStateType,
   ChangePriorityOpts,
@@ -18,6 +19,7 @@ export interface CreatePublicJobOptions {
   name: string;
   updateProgress: (id: string, progress: number | object, message?: string) => Promise<void>;
   log: (id: string, message: string) => Promise<void>;
+  stream?: (id: string, data: unknown, opts?: StreamChunkOptions) => Promise<JobStreamReceipt>;
   getState?: (id: string) => Promise<JobStateType>;
   remove?: (id: string) => Promise<void>;
   retry?: (id: string) => Promise<void>;
@@ -71,6 +73,7 @@ export interface ToPublicJobOptions {
   name: string;
   updateProgress?: (id: string, progress: number | object, message?: string) => Promise<void>;
   log?: (id: string, message: string) => Promise<void>;
+  stream?: (id: string, data: unknown, opts?: StreamChunkOptions) => Promise<JobStreamReceipt>;
   getState?: (id: string) => Promise<JobStateType>;
   remove?: (id: string) => Promise<void>;
   retry?: (id: string) => Promise<void>;

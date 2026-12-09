@@ -46,6 +46,11 @@ import { cleanPostgresQueue, purgePostgresDlq } from './maintenance';
 import { maintainPostgresDlq } from './dlqLifecycle';
 import { addPostgresJobLog, clearPostgresJobLogs, getPostgresJobLogs } from './logs';
 import {
+  appendPostgresJobStreamChunk,
+  getPostgresJobStream,
+  pruneExpiredPostgresJobStreams,
+} from './jobStreams';
+import {
   getPostgresCron,
   listPostgresCrons,
   processPostgresCrons,
@@ -220,6 +225,11 @@ export class PostgresQueueStore extends PostgresLeaseStore {
     addPostgresJobLog(this.context, id, message, level);
   getLogs = (id: JobId) => getPostgresJobLogs(this.context, id);
   clearLogs = (id: JobId, keepLogs?: number) => clearPostgresJobLogs(this.context, id, keepLogs);
+  appendJobStream = (id: JobId, data: unknown, event?: string, token?: string) =>
+    appendPostgresJobStreamChunk(this.context, id, data, event, token);
+  getJobStream = (id: JobId, afterSeq?: number, limit?: number) =>
+    getPostgresJobStream(this.context, id, afterSeq, limit);
+  pruneExpiredJobStreams = (ttlMs?: number) => pruneExpiredPostgresJobStreams(this.context, ttlMs);
   getQueueState = (queue: string) => getPostgresQueueState(this.context, queue);
   list = (queue: string, options?: ListPostgresJobsOptions) =>
     listPostgresJobs(this.context, queue, options);

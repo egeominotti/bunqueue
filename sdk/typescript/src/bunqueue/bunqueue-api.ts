@@ -5,6 +5,12 @@
  */
 
 import type { Job } from '../job.js';
+import type {
+  GetJobStreamOptions,
+  JobStreamEvent,
+  JobStreamResult,
+  StreamJobOptions,
+} from '../job-stream.js';
 import { legacyDelay } from '../legacy-coercion.js';
 import type { JobOptions } from '../types.js';
 import type { Bunqueue } from './bunqueue.js';
@@ -188,6 +194,12 @@ export const bunqueueApi = {
   isClosed(this: Ctx): boolean {
     return this.worker.isClosed();
   },
+  getJobStream(this: Ctx, jobId: string, opts?: GetJobStreamOptions): Promise<JobStreamResult> {
+    return this.queue.getJobStream(jobId, opts);
+  },
+  streamJob(this: Ctx, jobId: string, opts?: StreamJobOptions): AsyncIterable<JobStreamEvent> {
+    return this.queue.streamJob(jobId, opts);
+  },
 };
 
 /** Declaration-merged API installed on the Bunqueue prototype. */
@@ -232,4 +244,6 @@ export interface BunqueueApi<T = unknown, R = unknown> {
   isPaused(): boolean;
   isClosed(): boolean;
   getJob(id: string): Promise<Job<T> | null>;
+  getJobStream(jobId: string, opts?: GetJobStreamOptions): Promise<JobStreamResult>;
+  streamJob(jobId: string, opts?: StreamJobOptions): AsyncIterable<JobStreamEvent>;
 }

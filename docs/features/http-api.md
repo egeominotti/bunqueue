@@ -97,6 +97,8 @@ Jobs (`routeJobRoutes`, `httpRouteJobs.ts:12-117`), with batch routes matched be
 | `POST /jobs/:id/wait`                                    | `WaitJob`                                |
 | `POST /jobs/:id/extend-lock`                             | `ExtendLock`                             |
 | `POST /jobs/:id/move-to-wait`                            | `MoveToWait`                             |
+| `POST /jobs/:id/stream`                                  | `StreamChunk`                            |
+| `GET /jobs/:id/stream` (`?afterSeq=`, `Last-Event-ID`, `?mode=json`) | SSE live stream (`SubscribeJobStream` semantics, `X-Accel-Buffering: no`, terminal `event: done`) or JSON `GetJobStream` |
 
 `DELETE /jobs/:id` returns status `200` for every `Cancel` reply: `{ ok: true }`
 when a pending or completed job was removed, otherwise `ok: false` with `Job not

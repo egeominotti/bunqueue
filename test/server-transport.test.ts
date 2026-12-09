@@ -582,7 +582,9 @@ describe('HTTP Endpoints', () => {
       expect(res.headers.get('Access-Control-Allow-Methods')).toBe(
         'GET, POST, PUT, DELETE, OPTIONS'
       );
-      expect(res.headers.get('Access-Control-Allow-Headers')).toBe('Content-Type, Authorization');
+      expect(res.headers.get('Access-Control-Allow-Headers')).toBe(
+        'Content-Type, Authorization, Last-Event-ID'
+      );
       expect(res.headers.get('Access-Control-Max-Age')).toBe('86400');
     });
 

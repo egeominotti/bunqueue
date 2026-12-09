@@ -75,7 +75,7 @@ Return `bunqueue.NewUnrecoverableError("...")` from a processor to skip retries 
 
 ## Surface
 
-Queues (add, bulk, custom ids, deduplication), query (jobs, states, results, progress, `WaitForJob`), control (pause, drain, clean, obliterate, promote, retry), DLQ (`GetDlq`, `RetryDlq`, `PurgeDlq`), schedulers (cron pattern or fixed interval, execution `Limit`), webhooks, rate limit, monitoring (`GetWorkers`, `GetStats`), and atomic flows (`FlowProducer`: parent/children trees, chains, reconstruction).
+Queues (add, bulk, custom ids, deduplication), query (jobs, states, results, progress, `WaitForJob`), incremental job streaming (`Job.Stream`, `Queue.GetJobStream`, `Queue.StreamJob`), control (pause, drain, clean, obliterate, promote, retry), DLQ (`GetDlq`, `RetryDlq`, `PurgeDlq`), schedulers (cron pattern or fixed interval, execution `Limit`), webhooks, rate limit, monitoring (`GetWorkers`, `GetStats`), and atomic flows (`FlowProducer`: parent/children trees, chains, reconstruction).
 
 Rate limits accept the delivery window and broker-side expiry, and jobs can
 declare a positive safe integer `weight` (default `1`, up to `2^53 - 1`) for

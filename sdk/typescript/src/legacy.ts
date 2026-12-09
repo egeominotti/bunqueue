@@ -85,6 +85,16 @@ export { MAX_FRAME_SIZE, PROTOCOL_VERSION } from './frame.js';
 export type { JobRaw } from './job.js';
 export { Job } from './job.js';
 export type {
+  GetJobStreamOptions,
+  JobStreamChunk,
+  JobStreamEndEvent,
+  JobStreamEvent,
+  JobStreamReceipt,
+  JobStreamResult,
+  StreamChunkOptions,
+  StreamJobOptions,
+} from './job-stream.js';
+export type {
   Logger,
   LogLevel,
   Observability,

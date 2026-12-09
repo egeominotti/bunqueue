@@ -5,6 +5,8 @@ import type { FlowJobData, Job, JobStateType } from '../../types';
 import type { TcpConnection } from '../types';
 import { assertFlowTcpOk } from '../../flowJobTypes';
 import { assertLogAdded, assertProgressUpdated, progressUpdate } from '../../queue/commandArgs';
+import { sendJobStreamChunk } from '../../queue/operations/jobStream';
+import type { StreamChunkOptions } from '../../../domain/types/jobStream';
 
 export function createProgressHandler<T extends FlowJobData>(
   embedded: boolean,
@@ -40,6 +42,11 @@ export function createLogHandler<T extends FlowJobData>(
     }
     emitter.emit('log', jobHolder.current, message);
   };
+}
+
+export function createStreamHandler(embedded: boolean, tcp: TcpConnection | null, token?: string) {
+  return (id: string, data: unknown, opts?: StreamChunkOptions) =>
+    sendJobStreamChunk({ embedded, tcp }, id, data, opts, token);
 }
 
 export function createGetStateHandler(embedded: boolean, tcp: TcpConnection | null) {

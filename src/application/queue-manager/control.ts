@@ -102,6 +102,7 @@ export class QueueManagerControl extends QueueManagerQueries {
       this.jobResultQueues.delete(jobId);
       this.jobLogs.delete(jobId);
       this.jobLogQueues.delete(jobId);
+      this.jobStreamStore.delete(String(jobId));
       clearJobLeaseTracking(jobId, this.jobLocks);
       this.dependencyResults.releaseConsumer(jobId);
       this.clearFlowFailures(jobId);
@@ -110,6 +111,7 @@ export class QueueManagerControl extends QueueManagerQueries {
       this.repeatChain.delete(jobId);
     }
 
+    this.jobStreamStore.markQueueObliterated(queue);
     const chainKeysToDelete: JobId[] = [];
     for (const [oldId, newId] of this.repeatChain) {
       if (toDrop.has(newId)) chainKeysToDelete.push(oldId);
@@ -229,13 +231,17 @@ export class QueueManagerControl extends QueueManagerQueries {
   }
 
   clean(queue: string, graceMs: number, state?: string, limit?: number): JobId[] {
-    return queueControl.cleanQueue(
+    const removed = queueControl.cleanQueue(
       queue,
       graceMs,
       this.contextFactory.getQueueControlContext(),
       state,
       limit
     );
+    for (let i = 0; i < removed.length; i++) {
+      this.jobStreamStore.delete(String(removed[i]));
+    }
+    return removed;
   }
 
   protected persistQueueState(_queue: string): void {

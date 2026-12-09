@@ -15,6 +15,11 @@ import {
   readOptionalNumber,
   readOptionalString,
 } from './job-helpers.js';
+import {
+  type JobStreamReceipt,
+  sendJobStreamChunk,
+  type StreamChunkOptions,
+} from './job-stream.js';
 import type { JobOptions } from './types.js';
 
 export type { JobRaw } from './job-helpers.js';
@@ -135,6 +140,11 @@ export class Job<T = unknown> {
   /** Append a log row to the job. */
   async log(message: string, level?: 'info' | 'warn' | 'error'): Promise<void> {
     await this.call(compact({ cmd: 'AddLog', id: this.id, message, level }) as { cmd: string });
+  }
+
+  /** Emit an incremental stream chunk for this job (validates before I/O). */
+  stream(data: unknown, opts?: StreamChunkOptions): Promise<JobStreamReceipt> {
+    return sendJobStreamChunk((cmd) => this.call(cmd), this.id, data, opts, this.token);
   }
 
   /** Renew this job's lock (stall detection), optionally specifying duration/token. */

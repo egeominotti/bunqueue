@@ -184,6 +184,16 @@ commands are summarized in [CLAUDE.md](CLAUDE.md).
 - Scheduler limit removal, explicit pointer booleans, webhook field names,
   rate-limit duration/TTL, DLQ operations, and worker stats match the server
   command definitions.
+- Incremental job streaming (`Job.Stream`, `Queue.GetJobStream`, `Queue.StreamJob`)
+  validates job IDs (1..256 UTF-16 code units), event names (default `"chunk"`,
+  trimmed 1..64 UTF-16 code units, no `\r`/`\n`/`\0`, `"done"` reserved), JSON
+  payloads (`<= 65536` UTF-8 bytes without HTML-escape inflation, explicit `nil`
+  preserved), and non-negative cursors (`AfterSeq`, `Limit`) before any wire I/O.
+  `Job.Stream` forwards the bound lease token when non-empty. `Queue.StreamJob`
+  uses a dedicated connection reusing the SDK's TCP/TLS/Auth handshake, buffers
+  any pre-ACK stream frames, enforces strict monotonic `seq` order, unblocks on
+  `ctx.Done()` without deadlocking under channel backpressure, sends best-effort
+  `UnsubscribeJobStream`, and always closes its socket and channels.
 
 ## Generated, mutation, and broker tests
 

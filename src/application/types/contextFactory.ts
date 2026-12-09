@@ -1,3 +1,4 @@
+import type { JobStreamStore } from '../../domain/queue/jobStreamStore';
 import type { Shard } from '../../domain/queue/shard';
 import type { ClientJobOwner } from '../clientOwnership';
 import type { FailureReason } from '../../domain/types/dlq';
@@ -41,6 +42,7 @@ export interface ContextDependencies {
   customIdMap: LRUMap<string, JobId>;
   jobLogs: LRUMap<JobId, JobLogEntry[]>;
   jobLogQueues: Map<JobId, string>;
+  jobStreamStore?: JobStreamStore;
   jobLocks: Map<JobId, JobLock>;
   clientJobs: Map<string, Set<JobId>>;
   clientJobOwners: Map<JobId, ClientJobOwner>;

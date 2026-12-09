@@ -1,5 +1,6 @@
 import { decodeMessagePack } from '../../../shared/msgpack';
 import type { JobEvent } from '../../../domain/types/queue';
+import type { JobStreamChunk, JobStreamEndEvent } from '../../../domain/types/jobStream';
 import type { SendOptions } from '../types';
 import { TcpClientConnectivity } from './connectivity';
 
@@ -15,6 +16,23 @@ function isJobEvent(value: unknown): value is JobEvent {
   );
 }
 
+function isJobStreamChunk(value: unknown): value is JobStreamChunk {
+  if (!value || typeof value !== 'object') return false;
+  const chunk = value as Record<string, unknown>;
+  return (
+    typeof chunk.seq === 'number' &&
+    Number.isSafeInteger(chunk.seq) &&
+    chunk.seq >= 1 &&
+    typeof chunk.event === 'string' &&
+    typeof chunk.timestamp === 'number' &&
+    Number.isFinite(chunk.timestamp)
+  );
+}
+
+function isJobStreamEnd(value: Record<string, unknown>): boolean {
+  return typeof value.jobId === 'string' && typeof value.state === 'string';
+}
+
 /** Response dispatch, health tracking, and reconnect decisions. */
 export abstract class TcpClientHealth extends TcpClientConnectivity {
   protected handleData(frame: Uint8Array): void {
@@ -23,6 +41,15 @@ export abstract class TcpClientHealth extends TcpClientConnectivity {
       response = decodeMessagePack<Record<string, unknown>>(frame);
       if (response.type === 'event' && !isJobEvent(response.event)) {
         throw new Error('Invalid queue event frame');
+      }
+      if (
+        response.type === 'stream' &&
+        (typeof response.jobId !== 'string' || !isJobStreamChunk(response.chunk))
+      ) {
+        throw new Error('Invalid job stream frame');
+      }
+      if (response.type === 'streamEnd' && !isJobStreamEnd(response)) {
+        throw new Error('Invalid job stream end frame');
       }
     } catch {
       const error = new Error('Invalid response from server');
@@ -34,6 +61,25 @@ export abstract class TcpClientHealth extends TcpClientConnectivity {
 
     if (response.type === 'event') {
       this.safeEmit('queueEvent', response.event);
+      return;
+    }
+    if (response.type === 'stream') {
+      this.safeEmit('jobStreamChunk', {
+        jobId: response.jobId as string,
+        chunk: response.chunk as JobStreamChunk,
+      });
+      return;
+    }
+    if (response.type === 'streamEnd') {
+      const endEvent: JobStreamEndEvent = {
+        type: 'done',
+        jobId: response.jobId as string,
+        state: response.state as string,
+        ...(response.result !== undefined && { result: response.result }),
+        ...(typeof response.error === 'string' && { error: response.error }),
+        ...(response.truncated === true && { truncated: true }),
+      };
+      this.safeEmit('jobStreamEnd', endEvent);
       return;
     }
     const reqId = response.reqId as string | undefined;

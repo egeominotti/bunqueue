@@ -127,7 +127,8 @@ do not re-poll in a tight loop.
   `GroupLimiterManager`, `DependencyTracker`,
   `TemporalManager`/`TemporalIndex` (sorted 128-entry `Float64Array` chunks in
   `temporalChunk.ts`), queue-scoped `WaiterManager`, `ShardCounters`, and
-  `queue`/`dlq` `JobLocation` flyweights (`jobLocation.ts`)
+  `queue`/`dlq` `JobLocation` flyweights (`jobLocation.ts`), and bounded per-job
+  streaming ring buffers (`jobStreamStore.ts`)
   ([`src/domain/queue/shard.ts`](../src/domain/queue/shard.ts)). Queued jobs are
   stored internally as `CompactJob` instances (`src/domain/job/compactJob.ts`) with
   inline hot fields, prototype defaults, and lazy initial timeline that materialize
@@ -253,8 +254,9 @@ do not re-poll in a tight loop.
   `httpListener.ts` (the `Bun.serve` listener, replaceable under TLS),
   `httpRouter.ts` (REST dispatch), `httpHealth.ts` (bounded single-flight `/health`),
   `httpEndpoints.ts` (readiness/stats/debug),
-  `httpDashboardEndpoints.ts` (dashboard aggregation), and `httpResponse.ts`
-  (response helpers). `server/tlsReload.ts` swaps both TLS listeners to a renewed
+  `httpDashboardEndpoints.ts` (dashboard aggregation), `jobStreamSse.ts` /
+  `jobStreamSseCodec.ts` (per-job SSE/JSON streaming with backpressure draining),
+  and `httpResponse.ts` (response helpers). `server/tlsReload.ts` swaps both TLS listeners to a renewed
   certificate on `SIGHUP`, all-or-nothing and without dropping open connections.
   `server/bootstrap.ts` is the single composition root and
   supplies live TCP connection counts plus the pre-backup persistence flush.
@@ -439,14 +441,20 @@ instance created in `bootServer()`
 See [TCP Server Handlers](./features/tcp-server-handlers.md) and
 [HTTP / REST / SSE / WebSocket API](./features/http-api.md).
 
-Queue event subscriptions are the deliberate transport-level exception to
-ordinary request dispatch because they mutate socket-owned state. The TCP
-registry authenticates and records one queue per dedicated subscriber, indexes
-subscribers by queue (so fan-out touches only that queue's subscribers), owns one
-lazy QueueManager bridge for all subscribers, and sends unsolicited
-`type:'event'` envelopes through the same bounded write queues; a batch of
-events is written to each subscriber as one buffer of frames in batch order. Clients dispatch
-those envelopes before `reqId` correlation and resubscribe after reconnect.
+Queue event and per-job chunk stream subscriptions (`tcp/eventSubscriptions.ts`,
+`tcp/jobStreamSubscriptions.ts`, `application/jobStreamManager.ts`, and cross-broker
+`postgres/{jobStreamSchema,jobStreams,jobStreamHub}.ts`) are the deliberate
+transport-level exception to ordinary request dispatch because they mutate
+socket-owned state. The TCP registry authenticates and records one queue per
+dedicated subscriber, indexes subscribers by queue (so fan-out touches only that
+queue's subscribers), owns one lazy QueueManager bridge for all subscribers, and
+sends unsolicited `type:'event'` envelopes (or `type:'stream'`/`type:'streamEnd'`
+frames for `SubscribeJobStream`, flushed strictly after the `SubscribeJobStream`
+ACK via `tcp.ts`'s post-write hook) through the same bounded write queues; a
+batch of events is written to each subscriber as one buffer of frames in batch
+order. Clients (`client/queue-events/tcpJobStreamSubscription.ts` and all four
+official SDKs) dispatch those envelopes before `reqId` correlation and
+resubscribe after reconnect.
 The command path is symmetric: each client socket owns an ordered 64 MiB write
 queue, so a partial Bun TCP write is resumed on `drain` before any later frame.
 That queue is cleared, never replayed, when the physical connection changes.

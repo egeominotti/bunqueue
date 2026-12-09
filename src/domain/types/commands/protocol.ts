@@ -23,3 +23,16 @@ export interface SubscribeEventsCommand extends BaseCommand {
 export interface UnsubscribeEventsCommand extends BaseCommand {
   readonly cmd: 'UnsubscribeEvents';
 }
+
+/** Subscribe this TCP connection to incremental chunks of one job. */
+export interface SubscribeJobStreamCommand extends BaseCommand {
+  readonly cmd: 'SubscribeJobStream';
+  readonly id: string;
+  readonly afterSeq?: number;
+}
+
+/** Remove one or all job stream subscriptions owned by this TCP connection. */
+export interface UnsubscribeJobStreamCommand extends BaseCommand {
+  readonly cmd: 'UnsubscribeJobStream';
+  readonly id?: string;
+}

@@ -26,6 +26,8 @@ export interface WorkerProcess {
   crashed: boolean;
   /** Crashed beyond the restart budget: never respawned and never given a job. */
   retired: boolean;
+  /** In-flight chunk stream chain awaited before ACK/FAIL to preserve chunk ordering. */
+  pendingStream?: Promise<void>;
   /**
    * Spawned, its processor module still loading: given no job until the thread posts
    * `ready`. A message reaching a thread before then could be lost. Unset = loaded.
@@ -46,11 +48,13 @@ export interface IPCRequest {
 }
 
 export interface IPCResponse {
-  type: 'result' | 'error' | 'progress' | 'log' | 'fail' | 'ready';
+  type: 'result' | 'error' | 'progress' | 'log' | 'stream' | 'fail' | 'ready';
   jobId?: string;
   result?: unknown;
   error?: string;
   /** What the processor passed to `job.progress()`: a number, or a BullMQ-style object. */
   progress?: unknown;
   message?: string;
+  data?: unknown;
+  event?: string;
 }

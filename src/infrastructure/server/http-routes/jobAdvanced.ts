@@ -1,5 +1,6 @@
 import { handleCommand } from '../handler';
 import { jsonResponse, parseJsonBody } from '../httpEndpoints';
+import { handleJobStreamHttpGet } from '../jobStreamSse';
 import type { HandlerContext } from '../types';
 
 const RE_JOB_MOVE_DELAYED = /^\/jobs\/([^/]+)\/move-to-delayed$/;
@@ -10,6 +11,7 @@ const RE_JOB_HEARTBEAT = /^\/jobs\/([^/]+)\/heartbeat$/;
 const RE_JOB_WAIT = /^\/jobs\/([^/]+)\/wait$/;
 const RE_JOB_EXTEND_LOCK = /^\/jobs\/([^/]+)\/extend-lock$/;
 const RE_JOB_MOVE_TO_WAIT = /^\/jobs\/([^/]+)\/move-to-wait$/;
+const RE_JOB_STREAM = /^\/jobs\/([^/]+)\/stream$/;
 
 export async function routeJobAdvanced(
   request: Request,
@@ -126,6 +128,32 @@ export async function routeJobAdvanced(
       {
         cmd: 'MoveToWait',
         id: moveToWaitMatch[1],
+        token: body['token'] as string | undefined,
+      },
+      context
+    );
+    return jsonResponse(result, result.ok ? 200 : 400, cors);
+  }
+
+  const streamMatch = path.match(RE_JOB_STREAM);
+  if (streamMatch && (method === 'GET' || method === 'POST')) {
+    let decodedId: string;
+    try {
+      decodedId = decodeURIComponent(streamMatch[1]);
+    } catch {
+      return jsonResponse({ ok: false, error: 'Invalid job ID encoding' }, 400, cors);
+    }
+    if (method === 'GET') {
+      return handleJobStreamHttpGet(request, decodedId, context, cors);
+    }
+    const body = await parseJsonBody(request, cors, false);
+    if (body instanceof Response) return body;
+    const result = await handleCommand(
+      {
+        cmd: 'StreamChunk',
+        id: decodedId,
+        data: body['data'],
+        event: body['event'] as string | undefined,
         token: body['token'] as string | undefined,
       },
       context

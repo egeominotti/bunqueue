@@ -1,3 +1,4 @@
+import type { JobStreamStore } from '../../domain/queue/jobStreamStore';
 import type { Shard } from '../../domain/queue/shard';
 import type { ClientJobOwner } from '../clientOwnership';
 import type { FailureReason } from '../../domain/types/dlq';
@@ -94,6 +95,7 @@ export interface BackgroundContext extends QueueManagerState, FlowChildFailureCa
   retiredTimeoutLeaseTokens: BoundedMap<string, RetiredTimeoutGeneration>;
   /** Memory-only results of jobs removed on completion; cleanup purges expired ones. */
   removedResults?: RemovedResults;
+  jobStreamStore?: JobStreamStore;
 }
 
 export interface StatsContext {

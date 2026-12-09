@@ -15,6 +15,25 @@ export const MAX_REQ_ID_LENGTH = 256;
 export const MAX_BATCH_COMMAND_ITEMS = 10_000;
 
 /**
+ * Lease-settlement and heartbeat commands for already-owned work. Rejecting these
+ * under protocol rate limiting causes lock expiry, stalls, and duplicate execution
+ * rather than shedding intake load, so authenticated connections bypass the rate cap
+ * for these commands while intake/query commands stay rate-limited.
+ */
+export const SETTLEMENT_COMMANDS = new Set<string>([
+  'ACK',
+  'ACKB',
+  'FAIL',
+  'JobHeartbeat',
+  'JobHeartbeatB',
+  'Heartbeat',
+  'ExtendLock',
+  'ExtendLocks',
+  'MoveToWait',
+  'UnregisterWorker',
+]);
+
+/**
  * TCP_IDLE_TIMEOUT_MS: the slowloris stall timeout for a connection holding a partial
  * frame, whole milliseconds >= 0 (0 disables), default 60000; longer than 2^31 - 1 ms is
  * honoured. A negative or unreadable value disables it with a warning, as 2.9.10 did

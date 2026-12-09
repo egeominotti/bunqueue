@@ -24,6 +24,7 @@ export class QueueManagerLifecycle extends QueueManagerDependencies {
     this.removedResults.clear();
     this.jobLogs.clear();
     this.jobLogQueues.clear();
+    this.jobStreamStore.clear();
     this.customIdMap.clear();
     this.pendingDepChecks.clear();
     this.pendingQueueAdmissions.clear();

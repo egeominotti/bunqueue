@@ -78,6 +78,10 @@ async function removeCompletedRow(
     DELETE FROM bunqueue_job_logs
     WHERE namespace = ${ctx.config.namespace} AND job_id = ${String(id)}
   `;
+  await tx`
+    DELETE FROM bunqueue_job_streams
+    WHERE namespace = ${ctx.config.namespace} AND job_id = ${String(id)}
+  `;
   await deleteParentFailureValues(tx, ctx, id);
   await tx`
     DELETE FROM bunqueue_jobs
@@ -116,6 +120,10 @@ export async function cancelPostgresJob(ctx: PostgresContext, id: JobId): Promis
     await deleteJobDependencies(tx, ctx, id);
     await tx`
       DELETE FROM bunqueue_job_logs
+      WHERE namespace = ${ctx.config.namespace} AND job_id = ${String(id)}
+    `;
+    await tx`
+      DELETE FROM bunqueue_job_streams
       WHERE namespace = ${ctx.config.namespace} AND job_id = ${String(id)}
     `;
     await deleteParentFailureValues(tx, ctx, id);
@@ -203,6 +211,10 @@ export async function removePostgresDlqJob(
     await deleteJobDependencies(tx, ctx, id);
     await tx`
       DELETE FROM bunqueue_job_logs
+      WHERE namespace = ${ctx.config.namespace} AND job_id = ${String(id)}
+    `;
+    await tx`
+      DELETE FROM bunqueue_job_streams
       WHERE namespace = ${ctx.config.namespace} AND job_id = ${String(id)}
     `;
     await deleteParentFailureValues(tx, ctx, id);

@@ -23,6 +23,7 @@ export async function cleanup(ctx: BackgroundContext): Promise<void> {
   const now = Date.now();
   // The TTL also bounds how long a result is held when no completion evicts it.
   ctx.removedResults?.purgeExpired();
+  ctx.jobStreamStore?.pruneExpired(now);
 
   const retention = ctx.config.completedRetentionMs;
   if (retention !== null && retention !== undefined) {

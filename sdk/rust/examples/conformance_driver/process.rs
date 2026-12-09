@@ -16,20 +16,29 @@ pub fn process_until(
     let queue_name = request["queue"].as_str().unwrap_or_default().to_owned();
     let behavior = request["behavior"].as_str().unwrap_or_default().to_owned();
     let result = json_to_value(request["result"].clone());
+    let stream_chunks = crate::conformance_stream::parse_stream_chunks(request)?;
     let failed_once = Arc::new(Mutex::new(HashSet::new()));
     let seen = failed_once.clone();
-    let processor = move |job: Job| match behavior.as_str() {
-        "unrecoverable" => Err(ProcessError::unrecoverable("conformance poison")),
-        "deepThrow" => deep_error(25),
-        "failOnce" => {
-            let mut seen = seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if seen.insert(job.id()) {
-                Err(ProcessError::retryable("conformance transient"))
-            } else {
-                Ok(result.clone())
+    let processor = move |job: Job| {
+        match behavior.as_str() {
+            "unrecoverable" => return Err(ProcessError::unrecoverable("conformance poison")),
+            "deepThrow" => return deep_error(25),
+            "failOnce" => {
+                let mut seen = seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if seen.insert(job.id()) {
+                    return Err(ProcessError::retryable("conformance transient"));
+                }
             }
+            _ => {}
         }
-        _ => Ok(result.clone()),
+        for (event, data) in &stream_chunks {
+            let receipt = match event.as_deref() {
+                Some(event) => job.stream_event(event, data.clone()),
+                None => job.stream(data.clone()),
+            };
+            receipt.map_err(|error| ProcessError::unrecoverable(error.to_string()))?;
+        }
+        Ok(result.clone())
     };
     let batch_size = request["batchSize"].as_i64().unwrap_or(10).max(0) as usize;
     let min_wait_ms = request["minWaitMs"].as_u64().unwrap_or(0);

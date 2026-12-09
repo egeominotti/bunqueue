@@ -31,6 +31,7 @@ export interface QueueOps {
    */
   updateProgress(id: JobId, progress: unknown): Promise<void>;
   addLog(id: JobId, message: string): void;
+  streamChunk(id: JobId, data: unknown, event?: string, token?: string): Promise<void>;
   sendHeartbeat(ids: string[], tokens: string[]): Promise<void>;
   countWaiting(queue: string): Promise<number>;
 }
@@ -60,6 +61,9 @@ export function createEmbeddedOps(
     },
     addLog: (id, message) => {
       manager.addLog(id, message);
+    },
+    streamChunk: async (id, data, event, token) => {
+      await manager.streamJobChunkAsync(id, data, event, token);
     },
     sendHeartbeat: (ids, tokens) => {
       for (let i = 0; i < ids.length; i++) {
@@ -132,6 +136,18 @@ export function createTcpOps(tcp: TcpConnectionPool, pullFilter?: PullFilterOpti
       tcp.send({ cmd: 'AddLog', id: String(id), message }).catch(() => {
         // Logging is intentionally best-effort and must not fail job processing.
       });
+    },
+    async streamChunk(id, data, event, token) {
+      const res = await tcp.send({
+        cmd: 'StreamChunk',
+        id: String(id),
+        data,
+        ...(event !== undefined && { event }),
+        ...(token !== undefined && { token }),
+      });
+      if (res.ok !== true) {
+        throw new Error(typeof res.error === 'string' ? res.error : 'StreamChunk failed');
+      }
     },
     async sendHeartbeat(ids, tokens) {
       if (ids.length === 0) return;

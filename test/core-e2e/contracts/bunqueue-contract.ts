@@ -17,6 +17,7 @@ export async function runBunqueueContract(mode: CoreE2eMode): Promise<CoverageTr
       ...(harness.workerOptions({ autorun: false, concurrency: 2 }) as AppWorkerOptions),
       processor: async (job) => {
         processed++;
+        await job.stream(`v:${job.data.value}`, { event: 'token' });
         return { doubled: job.data.value * 2 };
       },
       ttl: { defaultTtl: 60_000 },
@@ -112,6 +113,21 @@ export async function runBunqueueContract(mode: CoreE2eMode): Promise<CoverageTr
     );
     ensure(middlewareCalls >= 4, 'middleware did not wrap source, bulk, and triggered jobs');
     ensure(activeEvents >= 4 && completedOnce === 1, 'Bunqueue event forwarding failed');
+    const bqStreamSnap = await tracker.invoke('Bunqueue', 'getJobStream', () =>
+      app.getJobStream(first.id)
+    );
+    ensure(
+      bqStreamSnap.closed && bqStreamSnap.chunks[0]?.data === 'v:5',
+      'Bunqueue.getJobStream did not return streamed chunk'
+    );
+    const bqStreamTypes: string[] = [];
+    await tracker.invoke('Bunqueue', 'streamJob', async () => {
+      for await (const ev of app.streamJob(first.id)) bqStreamTypes.push(ev.type);
+    });
+    ensure(
+      bqStreamTypes.join(',') === 'chunk,done',
+      `Bunqueue.streamJob yielded ${bqStreamTypes.join(',')}`
+    );
 
     const cronId = harness.unique('cron');
     const everyId = harness.unique('every');

@@ -165,6 +165,7 @@ export abstract class SandboxedLifecycle<T = unknown> extends SandboxedState<T> 
     worker.busy = false;
     worker.currentJob = null;
     worker.currentToken = null;
+    worker.pendingStream = undefined;
     worker.lastIdleAt = Date.now();
   }
 

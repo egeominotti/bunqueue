@@ -7,6 +7,14 @@
 import { CommandError, CommandTimeoutError } from './errors.js';
 import { compact } from './frame.js';
 import { Job } from './job.js';
+import {
+  type GetJobStreamOptions,
+  getJobStream,
+  type JobStreamEvent,
+  type JobStreamResult,
+  type StreamJobOptions,
+} from './job-stream.js';
+import { streamJob } from './job-stream-sub.js';
 import type { Queue } from './queue.js';
 import type {
   DataResponse,
@@ -197,6 +205,14 @@ export const queryMethods = {
   async getProgress(this: Ctx, id: string): Promise<{ progress: number; message: string | null }> {
     const response = await this.call<ProgressResponse>({ cmd: 'GetProgress', id });
     return { progress: response.progress ?? 0, message: response.message ?? null };
+  },
+
+  getJobStream(this: Ctx, jobId: string, opts?: GetJobStreamOptions): Promise<JobStreamResult> {
+    return getJobStream((cmd) => this.call(cmd), jobId, opts);
+  },
+
+  streamJob(this: Ctx, jobId: string, opts?: StreamJobOptions): AsyncIterable<JobStreamEvent> {
+    return streamJob(this.connection, jobId, opts);
   },
 };
 

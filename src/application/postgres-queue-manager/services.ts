@@ -3,6 +3,12 @@ import type { CronJob, CronJobInput } from '../../domain/types/cron';
 import type { JobId } from '../../domain/types/job';
 import type { QueueMetrics, QueueMetricType } from '../../domain/types/metrics';
 import type { CreateWorkerOptions, Worker } from '../../domain/types/worker';
+import type {
+  JobStreamReceipt,
+  JobStreamResult,
+  JobStreamSubscriber,
+} from '../../domain/types/jobStream';
+import { PostgresJobStreamHub } from '../../infrastructure/persistence/postgres/jobStreamHub';
 import { PostgresQueueManagerControl } from './control';
 
 /** Durable PostgreSQL-backed broker services shared across every broker instance. */
@@ -10,6 +16,35 @@ export class PostgresQueueManagerServices extends PostgresQueueManagerControl {
   private readonly workerRegistrationSeq = new Map<string, number>();
   private nextWorkerRegSeq = 0;
   private workerRemovalHooked = false;
+  private pgJobStreamHub: PostgresJobStreamHub | null = null;
+  private pgStreamEventsUnsub: (() => void) | null = null;
+  private pgStreamInvalidationUnsub: (() => void) | null = null;
+
+  private ensurePgJobStreamHub(): PostgresJobStreamHub {
+    if (!this.pgJobStreamHub) {
+      const hub = new PostgresJobStreamHub(this.postgresStore.context);
+      this.pgJobStreamHub = hub;
+      this.pgStreamEventsUnsub = this.eventsManager.subscribe((event) => {
+        hub.onLifecycleEvent(event);
+      });
+      this.pgStreamInvalidationUnsub = this.postgresStore.onInvalidation(() => {
+        hub.onQueueInvalidated();
+      });
+    }
+    return this.pgJobStreamHub;
+  }
+
+  override async shutdownPostgres(): Promise<void> {
+    this.pgStreamEventsUnsub?.();
+    this.pgStreamEventsUnsub = null;
+    this.pgStreamInvalidationUnsub?.();
+    this.pgStreamInvalidationUnsub = null;
+    if (this.pgJobStreamHub) {
+      await this.pgJobStreamHub.close().catch(() => undefined);
+      this.pgJobStreamHub = null;
+    }
+    await super.shutdownPostgres();
+  }
 
   private ensureWorkerRemovalHook(): void {
     if (this.workerRemovalHooked) return;
@@ -221,6 +256,42 @@ export class PostgresQueueManagerServices extends PostgresQueueManagerControl {
     return await this.runPostgresOperation(async () => {
       await this.postgresReady;
       return await this.postgresStore.trimQueueEvents(queue, maxLength);
+    });
+  }
+
+  override async streamJobChunkAsync(
+    id: JobId,
+    data: unknown,
+    event?: string,
+    token?: string
+  ): Promise<JobStreamReceipt> {
+    const receipt = await this.runPostgresOperation(async () => {
+      await this.postgresReady;
+      return await this.postgresStore.appendJobStream(id, data, event, token);
+    }, 'critical');
+    this.pgJobStreamHub?.notifyLocal(String(id));
+    return receipt;
+  }
+
+  override async getJobStreamAsync(
+    id: JobId,
+    afterSeq?: number,
+    limit?: number
+  ): Promise<JobStreamResult> {
+    return await this.runPostgresOperation(async () => {
+      await this.postgresReady;
+      return await this.postgresStore.getJobStream(id, afterSeq, limit);
+    });
+  }
+
+  override async subscribeJobStreamAsync(
+    id: JobId,
+    afterSeq: number | undefined,
+    subscriber: JobStreamSubscriber
+  ): Promise<{ readonly snapshot: JobStreamResult; readonly unsubscribe: () => void }> {
+    return await this.runPostgresOperation(async () => {
+      await this.postgresReady;
+      return await this.ensurePgJobStreamHub().subscribe(String(id), afterSeq, subscriber);
     });
   }
 }

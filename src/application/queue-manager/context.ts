@@ -30,6 +30,7 @@ export function createContextDependencies(state: QueueManagerStateView): Context
     customIdMap: state.customIdMap,
     jobLogs: state.jobLogs,
     jobLogQueues: state.jobLogQueues,
+    jobStreamStore: state.jobStreamStore,
     jobLocks: state.jobLocks,
     clientJobs: state.clientJobs,
     clientJobOwners: state.clientJobOwners,

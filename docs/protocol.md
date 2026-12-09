@@ -282,8 +282,10 @@ Client MUSTs:
 
 | Command             | Request                | Response |
 | ------------------- | ---------------------- | -------- |
-| `SubscribeEvents`   | `queue`, `eventTypes?` | `{}`     |
-| `UnsubscribeEvents` | none                   | `{}`     |
+| `SubscribeEvents`      | `queue`, `eventTypes?`   | `{}`                                                             |
+| `UnsubscribeEvents`    | none                     | `{}`                                                             |
+| `SubscribeJobStream`   | `id`, `afterSeq?`        | `{data: {subscribed: true, id, closed, state?, truncated}}`      |
+| `UnsubscribeJobStream` | `id?`                    | `{}`                                                             |
 
 One TCP connection can subscribe to one queue at a time. A new subscription
 replaces the previous queue and filter; unsubscribe leaves the connection usable
@@ -301,6 +303,13 @@ ignores the field and sends every type, so a client must still check
 
 They carry no `reqId`. A pipelined client MUST recognize this envelope before
 request correlation and MUST NOT resolve an in-flight command with it.
+
+For `SubscribeJobStream`, the server always writes the `SubscribeJobStream` ACK
+response frame before flushing replay `{ type: "stream", jobId, chunk }` and
+terminal `{ type: "streamEnd", jobId, state, result?, error?, truncated? }`
+frames; clients MUST still tolerate and deduplicate by `chunk.seq > lastSeenSeq`
+across reconnects. Once `streamEnd` is delivered, the server detaches the
+subscription automatically so clients do not need to send `UnsubscribeJobStream`.
 
 ### 6.3 Consuming (the worker loop)
 
@@ -321,6 +330,8 @@ request correlation and MUST NOT resolve an in-flight command with it.
 | `Progress`         | `id`, `progress` (0..100 by client convention; not server-enforced), `message?`      | `{}` (job MUST be active)                                       |
 | `AddLog`           | `id`, `message`, `level?` (default `info`)                                           | `{data: {added}}` (**wrapped**; read back via `GetLogs`)        |
 | `ClearLogs`        | `id`, `keepLogs?`                                                                    | `{}`                                                            |
+| `StreamChunk`      | `id`, `data`, `event?` (default `chunk`, not `done`), `token?`                       | `{data: {seq, event, timestamp}}` (active job; lease-fenced)    |
+| `GetJobStream`     | `id`, `afterSeq?` (default `0`), `limit?` (`1..1024`)                                | `{data: {chunks, closed, state?, result?, error?, truncated}}`  |
 
 Semantics a client MUST implement:
 
@@ -371,7 +382,11 @@ duration: positiveSafeInteger}}`. Omission means unlimited group concurrency
     to all parked `deferred` waiters so heterogeneous capability workers or
     overflow tiers never starve one another.
 - `FAIL` and explicit failure paths require the job to be **ACTIVE** (pulled,
-  valid token). Likewise `Progress` only works on active jobs.
+  valid token). Likewise `Progress` and `StreamChunk` only work on active jobs:
+  when `StreamChunk.token` is provided it MUST match the job's current live
+  lease token, and when `token` is omitted the job MUST still be active with an
+  unexpired lease (stale or expired leases are rejected with an invalid/expired
+  lock token error).
 - **Stack truncation direction.** The server persists the FIRST
   `stackTraceLimit` lines (default 10) of the `stack` array. A client MUST
   order the array so the exception message and throw site are within those

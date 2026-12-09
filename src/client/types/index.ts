@@ -28,6 +28,16 @@ export type {
   QueueEventType,
 } from './flow';
 export type {
+  GetJobStreamOptions,
+  JobStreamChunk,
+  JobStreamEndEvent,
+  JobStreamEvent,
+  JobStreamReceipt,
+  JobStreamResult,
+  StreamChunkOptions,
+  StreamJobOptions,
+} from '../../domain/types/jobStream';
+export type {
   ChangePriorityOpts,
   GetDependenciesOpts,
   Job,

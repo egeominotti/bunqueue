@@ -40,6 +40,10 @@ async function deleteRows(
     WHERE namespace = ${ctx.config.namespace} AND job_id = ANY(${tx.array(ids, 'TEXT')})
   `;
   await tx`
+    DELETE FROM bunqueue_job_streams
+    WHERE namespace = ${ctx.config.namespace} AND job_id = ANY(${tx.array(ids, 'TEXT')})
+  `;
+  await tx`
     DELETE FROM bunqueue_flow_failures
     WHERE namespace = ${ctx.config.namespace}
       AND parent_id = ANY(${tx.array(ids, 'TEXT')})

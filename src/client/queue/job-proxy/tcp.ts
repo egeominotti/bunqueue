@@ -20,6 +20,7 @@ import { sendInBackground } from '../backgroundCommand';
 import { computeDependencies } from './dependencies';
 import { buildJobJson, buildJobJsonRaw, reflectFields } from './reflection';
 import { assertFlowTcpOk } from '../../flowJobTypes';
+import { sendJobStreamChunk } from '../operations/jobStream';
 
 /** Prototype-backed TCP Job proxy (avoids allocating ~34 closures per job). */
 class TcpJobProxy<T> implements Job<T> {
@@ -98,11 +99,13 @@ class TcpJobProxy<T> implements Job<T> {
     const update = progressUpdate(progress, message);
     assertProgressUpdated(await this.#ctx.tcp.send({ cmd: 'Progress', id: this.id, ...update }));
   }
-
   async log(message: string): Promise<void> {
     assertLogAdded(await this.#ctx.tcp.send({ cmd: 'AddLog', id: this.id, message }));
   }
-
+  stream(data: unknown, opts?: { readonly event?: string }) {
+    const ctx = { embedded: false, tcp: this.#ctx.tcp };
+    return sendJobStreamChunk(ctx, this.id, data, opts, this.token);
+  }
   getState() {
     return this.#ctx.getJobState(this.id);
   }

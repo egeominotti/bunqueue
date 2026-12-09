@@ -91,6 +91,9 @@ self.onmessage = async (event) => {
       log: (message) => {
         self.postMessage({ type: 'log', jobId: job.id, message });
       },
+      stream: (data, opts) => {
+        self.postMessage({ type: 'stream', jobId: job.id, data, event: opts?.event });
+      },
       fail: (error) => {
         const msg = typeof error === 'string' ? error : error instanceof Error ? error.message : String(error);
         self.postMessage({ type: 'fail', jobId: job.id, error: msg });

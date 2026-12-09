@@ -84,6 +84,10 @@ export async function runJobContract(mode: CoreE2eMode): Promise<CoverageTracker
       completed.extendLock(completedToken, 45_000)
     );
     ensure(extended === 45_000, `Job.extendLock returned ${extended}`);
+    const streamReceipt = await tracker.invoke('Job', 'stream', () =>
+      completed.stream('contract-token', { event: 'token' })
+    );
+    ensure(streamReceipt.seq === 1, `Job.stream returned seq ${streamReceipt.seq}`);
     await tracker.invoke('Job', 'moveToCompleted', () =>
       completed.moveToCompleted({ answer: 42 }, completedToken)
     );

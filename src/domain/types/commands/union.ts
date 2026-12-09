@@ -83,6 +83,8 @@ export type Command =
   | Cron.CronGetCommand
   | Monitoring.AddLogCommand
   | Monitoring.GetLogsCommand
+  | Monitoring.StreamChunkCommand
+  | Monitoring.GetJobStreamCommand
   | Monitoring.AddWebhookCommand
   | Monitoring.RemoveWebhookCommand
   | Monitoring.ListWebhooksCommand
@@ -117,4 +119,6 @@ export type Command =
   | Protocol.AuthCommand
   | Protocol.HelloCommand
   | Protocol.SubscribeEventsCommand
-  | Protocol.UnsubscribeEventsCommand;
+  | Protocol.UnsubscribeEventsCommand
+  | Protocol.SubscribeJobStreamCommand
+  | Protocol.UnsubscribeJobStreamCommand;

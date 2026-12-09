@@ -6,24 +6,18 @@
 import { EventEmitter } from 'node:events';
 import type { Socket } from 'node:net';
 import { Backpressure } from './backpressure.js';
-import type {
-  Command,
-  ConnectionOptions,
-  Pending,
-  Response,
-  TlsOption,
-} from './connection-types.js';
+import type { Command, ConnectionOptions, Pending, Response } from './connection-types.js';
 import { AuthError, CommandError, ConnectionClosedError } from './errors.js';
 import {
   allocateReqId,
   computeReconnectBackoff,
-  parseCorrelatedResponse,
+  dispatchIncomingFrame,
   rejectAllPending,
 } from './connection-write.js';
-import { decodeFrame, FrameParser } from './frame.js';
+import { FrameParser } from './frame.js';
 import { nowMs, Telemetry } from './observability.js';
 import { configureSocket, destroySocket, openSocket } from './socket-factory.js';
-import { resolveConnectionOptions } from './validation.js';
+import { type ResolvedConnectionOptions, resolveConnectionOptions } from './validation.js';
 
 export abstract class ConnectionBase extends EventEmitter {
   readonly host: string;
@@ -32,8 +26,7 @@ export abstract class ConnectionBase extends EventEmitter {
   readonly connectTimeoutMs: number;
   readonly commandTimeoutMs: number;
   readonly maxWriteQueueBytes: number;
-  readonly #token: string | undefined;
-  readonly #tls: TlsOption;
+  readonly #resolved: ResolvedConnectionOptions;
 
   protected socket: Socket | null = null;
   protected connected = false;
@@ -56,8 +49,7 @@ export abstract class ConnectionBase extends EventEmitter {
     this.host = r.host;
     this.port = r.port;
     this.socketPath = r.socketPath;
-    this.#token = r.token;
-    this.#tls = r.tls;
+    this.#resolved = r;
     this.connectTimeoutMs = r.connectTimeoutMs;
     this.commandTimeoutMs = r.commandTimeoutMs;
     this.maxWriteQueueBytes = r.maxWriteQueueBytes;
@@ -71,10 +63,10 @@ export abstract class ConnectionBase extends EventEmitter {
     return this.connected;
   }
   get hasToken(): boolean {
-    return Boolean(this.#token);
+    return Boolean(this.#resolved.token);
   }
   get useTls(): boolean {
-    return Boolean(this.#tls);
+    return Boolean(this.#resolved.tls);
   }
   get inFlightCount(): number {
     return this.pending.size;
@@ -136,7 +128,7 @@ export abstract class ConnectionBase extends EventEmitter {
     this.connectAbort = abort;
     let socket: Socket;
     const { host, port, connectTimeoutMs, socketPath } = this;
-    const tls = this.#tls;
+    const { tls, token } = this.#resolved;
     const attachLive = (sock: Socket) => {
       if (this.closed || abort.signal.aborted || sock.destroyed) return destroySocket(sock);
       configureSocket(sock);
@@ -162,14 +154,16 @@ export abstract class ConnectionBase extends EventEmitter {
     } finally {
       if (this.connectAbort === abort) this.connectAbort = null;
     }
-    if (this.closed || abort.signal.aborted || this.socket !== socket || socket.destroyed) {
-      this.teardown(socket);
-      throw new ConnectionClosedError('connection closed by client');
-    }
-    if (this.#token) await this.authenticateSocket(socket, this.#token);
-    if (this.closed || abort.signal.aborted || this.socket !== socket || socket.destroyed) {
-      this.teardown(socket);
-      throw new ConnectionClosedError('connection closed by client');
+    const ensureAlive = () => {
+      if (this.closed || abort.signal.aborted || this.socket !== socket || socket.destroyed) {
+        this.teardown(socket);
+        throw new ConnectionClosedError('connection closed by client');
+      }
+    };
+    ensureAlive();
+    if (token) {
+      await this.authenticateSocket(socket, token);
+      ensureAlive();
     }
     this.connected = true;
     this.connectGeneration += 1;
@@ -200,16 +194,15 @@ export abstract class ConnectionBase extends EventEmitter {
     return next.id;
   }
 
+  protected cloneOptions(): ConnectionOptions {
+    return { ...this.#resolved };
+  }
+
   private handleData(socket: Socket, chunk: Buffer): void {
     try {
       this.parser.forEachFrame(chunk, (payload) => {
-        if (this.socket !== socket) return;
-        const correlated = parseCorrelatedResponse(decodeFrame(payload));
-        if (!correlated) return;
-        const entry = this.pending.get(correlated.key);
-        if (entry && this.pending.delete(correlated.key)) {
-          if (entry.counted) this.backpressure.release(entry.bpEpoch);
-          entry.resolve(correlated.response);
+        if (this.socket === socket) {
+          dispatchIncomingFrame(this, payload, this.pending, this.backpressure);
         }
       });
     } catch (err) {

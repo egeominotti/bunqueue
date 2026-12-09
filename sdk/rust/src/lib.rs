@@ -11,12 +11,15 @@ mod flow;
 mod flow_commit;
 mod flow_plan;
 mod job;
+mod job_stream;
 mod options;
 mod options_cron;
 mod queue;
 mod queue_admin;
 mod queue_control;
 mod queue_query;
+mod queue_stream;
+mod stream_io;
 mod telemetry;
 mod transport;
 mod wire;
@@ -35,9 +38,13 @@ mod flow_plan_boundary_tests;
 #[cfg(test)]
 mod flow_plan_tests;
 #[cfg(test)]
+mod job_stream_tests;
+#[cfg(test)]
 mod name_data_tests;
 #[cfg(test)]
 mod options_tests;
+#[cfg(test)]
+mod queue_stream_tests;
 #[cfg(test)]
 mod telemetry_tests;
 #[cfg(test)]
@@ -53,9 +60,14 @@ pub use connection::{Connection, ConnectionOptions, TlsOptions};
 pub use error::{Error, ProcessError, Result};
 pub use flow::{ChainStep, FlowJob, FlowNode, FlowProducer};
 pub use job::Job;
+pub use job_stream::{
+    DEFAULT_STREAM_EVENT, JobStreamChunk, JobStreamEvent, JobStreamReceipt, JobStreamResult,
+    MAX_STREAM_CHUNK_BYTES, MAX_STREAM_CHUNKS_PER_JOB, MAX_STREAM_EVENT_LENGTH,
+};
 pub use options::{Backoff, BulkEntry, Deduplication, JobOptions};
 pub use queue::Queue;
 pub use queue_admin::{SchedulerRepeat, SchedulerTemplate};
+pub use queue_stream::JobStreamSubscription;
 pub use rmpv::Value;
 pub use telemetry::{TelemetryCallback, TelemetryEvent};
 pub use wire::{MAX_FRAME_SIZE, Message, PROTOCOL_VERSION, json_to_value, value_to_json};

@@ -1,3 +1,4 @@
+import type { JobStreamStore } from '../../domain/queue/jobStreamStore';
 import type { Shard } from '../../domain/queue/shard';
 import type { ClientJobOwner } from '../clientOwnership';
 import type { DlqEntry } from '../../domain/types/dlq';
@@ -45,6 +46,7 @@ export interface QueueManagerStateView {
   customIdMap: LRUMap<string, JobId>;
   jobLogs: LRUMap<JobId, JobLogEntry[]>;
   jobLogQueues: Map<JobId, string>;
+  jobStreamStore?: JobStreamStore;
   pendingDepChecks: Set<JobId>;
   pendingQueueAdmissions: Map<string, number>;
   stalledCandidates: Set<JobId>;

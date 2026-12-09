@@ -10,7 +10,7 @@ use crate::{Connection, Result};
 pub struct Job {
     raw: Map,
     token: Option<String>,
-    connection: Connection,
+    pub(crate) connection: Connection,
     lease: Option<ActiveLeaseHandle>,
 }
 

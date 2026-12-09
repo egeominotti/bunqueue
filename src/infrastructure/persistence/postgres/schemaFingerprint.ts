@@ -40,7 +40,13 @@ export async function hasCurrentPostgresCatalogObjects(tx: TransactionSQL): Prom
         ('bunqueue_metric_pending', 'occurred_at', 'bigint', TRUE, 'none'),
         ('bunqueue_metric_pending', 'delta_count', 'integer', TRUE, 'none'),
         ('bunqueue_metric_pending', 'with_buckets', 'boolean', TRUE, 'none'),
-        ('bunqueue_metric_pending', 'prune_before', 'bigint', FALSE, 'none')
+        ('bunqueue_metric_pending', 'prune_before', 'bigint', FALSE, 'none'),
+        ('bunqueue_job_streams', 'namespace', 'text', TRUE, 'none'),
+        ('bunqueue_job_streams', 'job_id', 'text', TRUE, 'none'),
+        ('bunqueue_job_streams', 'seq', 'bigint', TRUE, 'none'),
+        ('bunqueue_job_streams', 'event', 'text', TRUE, 'none'),
+        ('bunqueue_job_streams', 'payload', 'bytea', TRUE, 'none'),
+        ('bunqueue_job_streams', 'created_at', 'bigint', TRUE, 'none')
     ), expected_indexes(
       index_name, table_name, columns, descending, predicate, is_unique, is_primary
     ) AS (
@@ -87,7 +93,11 @@ export async function hasCurrentPostgresCatalogObjects(tx: TransactionSQL): Prom
          ARRAY['namespace', 'queue', 'priority', 'run_at', 'id'],
          ARRAY[FALSE, FALSE, TRUE, FALSE, FALSE],
          'group_idisnullandnotlifoandstate=anyarray[''waiting''::text,''prioritized''::text,' ||
-         '''delayed''::text]', FALSE, FALSE)
+         '''delayed''::text]', FALSE, FALSE),
+        ('bunqueue_job_streams_pkey', 'bunqueue_job_streams',
+         ARRAY['namespace', 'job_id', 'seq'], ARRAY[FALSE, FALSE, FALSE], '', TRUE, TRUE),
+        ('bunqueue_job_streams_created_idx', 'bunqueue_job_streams',
+         ARRAY['namespace', 'created_at'], ARRAY[FALSE, FALSE], '', FALSE, FALSE)
     ), expected_triggers(
       trigger_name, table_name, function_name, trigger_type, new_table, old_table,
       is_constraint, is_deferrable

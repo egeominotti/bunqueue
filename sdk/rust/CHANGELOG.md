@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Add incremental per-job streaming (`Job::stream`, `Job::stream_event`,
+  `Queue::get_job_stream`, `Queue::stream_job` returning
+  `JobStreamSubscription` with `next_event`, `Iterator`, and `close`):
+  pre-I/O validation for event names (default `"chunk"`, trimmed 1..=64 UTF-16
+  code units, no CR/LF/NUL, rejecting reserved `"done"`), chunk payload JSON
+  size (`<= 65_536` bytes while preserving explicit `Value::Nil`), job IDs,
+  safe-integer `after_seq`, and clamped `limit` (`1..=1_024`); dedicated
+  authenticated/TLS subscription connections with `seq > last_seen_seq`
+  deduplication, pre-ACK frame buffering, and best-effort
+  `UnsubscribeJobStream` on early close/drop; plus conformance driver support
+  for C22 (`streamChunks`, `getJobStream`, `streamJob`).
 - Add stateless worker capability/tag routing via `WorkerOptions::tags`
   (`job.tags @> tags` ALL containment) and `Job::tags() -> Vec<String>`:
   default to empty (omitted from `PULLB` for backward compatibility),

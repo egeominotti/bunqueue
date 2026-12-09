@@ -930,8 +930,9 @@ Command families (each is a `cmd`-tagged interface under `src/domain/types/comma
 `UpdateParent`, `GetFailed/IgnoredChildren*`, `RemoveChildDependency`,
 `RemoveUnprocessedChildren`), **Monitoring** (`Stats`, `Metrics`, `TrimEvents`,
 `Prometheus`, `StorageStatus`, `CompactMemory`), **Dashboard** (`DashboardOverview/Queues/Queue`),
-**Auth/Negotiation** (`Auth`, `Hello`), and **Events** (`SubscribeEvents`,
-`UnsubscribeEvents`). `SubscribeEvents` carries a validated queue key and an
+**Auth/Negotiation** (`Auth`, `Hello`), and **Events / Job Streams** (`SubscribeEvents`,
+`UnsubscribeEvents`, `StreamChunk`, `GetJobStream`, `SubscribeJobStream`,
+`UnsubscribeJobStream`). `SubscribeEvents` carries a validated queue key and an
 optional `eventTypes` filter (1 to 32 event type names; absent = every type);
 `UnsubscribeEvents` has no payload. Lease durations (`PULL`/`PULLB` `lockTtl`,
 `ExtendLock` `duration`, `ExtendLocks` `durations[i]`, a non-zero `JobHeartbeat`
@@ -1036,6 +1037,24 @@ interface EventEnvelope {
 
 It is emitted only on a connection that acknowledged `SubscribeEvents`, has no
 `reqId`, and shares the same four-byte framing and MessagePack encoding.
+
+Per-job incremental streaming uses two additional server-initiated envelopes on connections that acknowledged `SubscribeJobStream`:
+
+```typescript
+interface JobStreamFrame {
+  readonly type: 'stream';
+  readonly jobId: string;
+  readonly chunk: { seq: number; event: string; data: unknown; timestamp: number };
+}
+interface JobStreamEndFrame {
+  readonly type: 'streamEnd';
+  readonly jobId: string;
+  readonly state: string;
+  readonly result?: unknown;
+  readonly error?: string;
+  readonly truncated?: boolean;
+}
+```
 
 `CronInfo` carries `name`, `queue`, nullable `schedule`/`repeatEvery`, the
 authoritative numeric `nextRun`, `executions`, and optional `jobName`,
@@ -1790,6 +1809,12 @@ when their protected lease expires or their broker shuts down.
   level (`info`, `warn`, `error`), and message; indexed by namespace/job/id.
   Writers and retention/clear operations lock the owning `bunqueue_jobs` row,
   which serializes them with job removal and makes the retained maximum exact.
+- `bunqueue_job_streams` (schema v27, `jobStreamSchema.ts`): composite primary
+  key `(namespace, job_id, seq)` plus `(namespace, created_at)` index storing
+  bounded incremental job stream chunks (`event`, MessagePack `payload BYTEA`,
+  `created_at`), updated under the owning `bunqueue_jobs` row lock with lease
+  fencing and paired with lightweight `NOTIFY bunqueue_job_streams` wakeup hints
+  (`<1 KiB` JSON) for cross-broker live delivery and pre-`done` final flush.
 - `bunqueue_metric_buckets`: one completed/failed count per
   `(namespace, queue, metric_type, minute)`.
 - `bunqueue_metric_totals`: durable cumulative total and previous-sample fields

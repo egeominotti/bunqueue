@@ -1,4 +1,5 @@
 import type { JobOptions } from './options';
+import type { JobStreamReceipt, StreamChunkOptions } from '../../domain/types/jobStream';
 
 export type JobStateType =
   | 'waiting'
@@ -95,6 +96,7 @@ export interface Job<T = unknown> {
 
   updateProgress(progress: number | object, message?: string): Promise<void>;
   log(message: string): Promise<void>;
+  stream(data: unknown, opts?: StreamChunkOptions): Promise<JobStreamReceipt>;
   getState(): Promise<JobStateType>;
   remove(): Promise<void>;
   retry(): Promise<void>;

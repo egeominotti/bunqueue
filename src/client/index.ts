@@ -103,6 +103,14 @@ export type {
   QueueMetrics,
   QueueMetricsMeta,
   QueueMetricType,
+  JobStreamChunk,
+  JobStreamReceipt,
+  JobStreamResult,
+  JobStreamEndEvent,
+  JobStreamEvent,
+  StreamChunkOptions,
+  GetJobStreamOptions,
+  StreamJobOptions,
 } from './types';
 export type { FlowStep, FlowResult, FlowJob, JobNode, FlowProducerOptions, FlowOpts } from './flow';
 export type { RepeatOpts, JobTemplate, SchedulerInfo } from './queue/scheduler';

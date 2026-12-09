@@ -13,8 +13,9 @@ import {
   MAX_REQ_ID_LENGTH,
   resolveIdleTimeoutMs,
   resolveMaxWriteQueueBytes,
+  SETTLEMENT_COMMANDS,
 } from './tcp/constants';
-import { handleEventSubscription } from './tcp/eventSubscriptions';
+import { handleSubscriptionIfMatched } from './tcp/eventSubscriptions';
 import { serializeTcpResponse, tcpErrorResponse } from './tcp/responses';
 import {
   rejectIfPostgresDegraded,
@@ -27,25 +28,6 @@ import { settleOnce, TlsReloadShuttingDownError, type TlsListenerSwap } from './
 import type { TcpConnectionData, TcpServerConfig } from './types/tcpServer';
 
 export type { TcpServerConfig } from './types/tcpServer';
-
-/**
- * Lease-settlement and heartbeat commands for already-owned work. Rejecting these
- * under protocol rate limiting causes lock expiry, stalls, and duplicate execution
- * rather than shedding intake load, so authenticated connections bypass the rate cap
- * for these commands while intake/query commands stay rate-limited.
- */
-const SETTLEMENT_COMMANDS = new Set<string>([
-  'ACK',
-  'ACKB',
-  'FAIL',
-  'JobHeartbeat',
-  'JobHeartbeatB',
-  'Heartbeat',
-  'ExtendLock',
-  'ExtendLocks',
-  'MoveToWait',
-  'UnregisterWorker',
-]);
 
 /** Bun.listen supports `reusePort` at runtime; bun-types only declares it for connect. */
 interface ReusableTcpListenOptions extends TCPSocketListenOptions<TcpConnectionData> {
@@ -167,16 +149,18 @@ export function createTcpServer(queueManager: QueueManager, config: TcpServerCon
             if (rejectIfPostgresDegraded(socket, registry, command.cmd, safeWrite, requestId)) {
               return;
             }
+            let postWrite: (() => void) | undefined;
+            const subResponse = handleSubscriptionIfMatched(command, socket, registry, (fn) => {
+              postWrite = fn;
+            });
             const response =
-              command.cmd === 'SubscribeEvents' || command.cmd === 'UnsubscribeEvents'
-                ? handleEventSubscription(command, socket, registry)
-                : await handleCommand(command, ctx);
+              subResponse !== null ? await subResponse : await handleCommand(command, ctx);
             if (command.cmd === 'Auth' && response.ok && ctx.authenticated) {
               frameParser.setMaxFrameSize(MAX_FRAME_SIZE);
             }
             if (socket.data.abortController.signal.aborted) return;
             writeQueue.write(socket, serializeTcpResponse(response));
-            registry.dropForWriteOverflow(socket);
+            if (!registry.dropForWriteOverflow(socket)) postWrite?.();
           });
         } catch (error) {
           if (socket.data.abortController.signal.aborted) return;

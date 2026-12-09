@@ -58,6 +58,10 @@ export async function drainPostgresQueue(ctx: PostgresContext, queue: string): P
       WHERE namespace = ${ctx.config.namespace} AND job_id = ANY(${values})
     `;
     await tx`
+      DELETE FROM bunqueue_job_streams
+      WHERE namespace = ${ctx.config.namespace} AND job_id = ANY(${values})
+    `;
+    await tx`
       DELETE FROM bunqueue_flow_failures
       WHERE namespace = ${ctx.config.namespace} AND parent_id = ANY(${values})
     `;
@@ -136,6 +140,10 @@ export async function obliteratePostgresQueue(
     if (targetIds.length > 0) {
       await tx`
         DELETE FROM bunqueue_job_logs
+        WHERE namespace = ${ctx.config.namespace} AND job_id = ANY(${targets})
+      `;
+      await tx`
+        DELETE FROM bunqueue_job_streams
         WHERE namespace = ${ctx.config.namespace} AND job_id = ANY(${targets})
       `;
       await tx`

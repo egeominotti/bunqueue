@@ -4,6 +4,7 @@ import { maintainPostgresDlq, repairPostgresDlq } from './dlqMaintenance';
 import { prunePostgresEventCommits } from './eventJournal';
 import { tryPrunePostgresCompletionTombstones } from './completionLifecycle';
 import { prunePostgresGroupStates } from './groupStateRetention';
+import { pruneExpiredPostgresJobStreams } from './jobStreams';
 import { recoverExpiredPostgresLeases } from './recovery';
 import { sweepPostgresEventRetention } from './telemetry';
 import {
@@ -150,4 +151,5 @@ export function runPostgresPeriodicSweeps(
     (await tryPrunePostgresCompletionTombstones(ctx)) === null ? POSTGRES_MAINTENANCE_CONTENDED : 0
   );
   void postCommitMaintenance.run('group-state-retention', () => prunePostgresGroupStates(ctx));
+  void postCommitMaintenance.run('job-stream-retention', () => pruneExpiredPostgresJobStreams(ctx));
 }

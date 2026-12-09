@@ -77,6 +77,7 @@ export async function getJob<T>(ctx: QueryContext, id: string): Promise<Job<T> |
           await mgr.updateProgress(jobId(jid), update.progress, update.message);
         },
         log: (jid, message) => Promise.resolve(void mgr.addLog(jobId(jid), message)),
+        stream: (jid, data, opts) => mgr.streamJobChunkAsync(jobId(jid), data, opts?.event),
         getState: (jid) => ctx.getJobState(jid),
         remove: (jid) => ctx.removeAsync(jid),
         retry: (jid) => ctx.retryJob(jid),

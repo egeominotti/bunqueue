@@ -16,6 +16,7 @@ export {
   handleExtendLocks,
   handlePrometheus,
 } from './monitoring/operations';
+export { handleGetJobStream, handleStreamChunk } from './monitoring/stream';
 export {
   handleAddWebhook,
   handleListWebhooks,

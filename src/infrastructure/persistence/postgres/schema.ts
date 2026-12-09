@@ -1,9 +1,10 @@
 import { POSTGRES_EVENT_JOURNAL_SCHEMA } from './eventJournalSchema';
 import { POSTGRES_EVENT_RETENTION_SCHEMA } from './eventRetentionSchema';
 import { POSTGRES_GROUP_SCHEMA } from './groupSchema';
+import { POSTGRES_JOB_STREAM_SCHEMA } from './jobStreamSchema';
 import { POSTGRES_METRIC_PENDING_SCHEMA } from './metricSchema';
 
-export const POSTGRES_SCHEMA_VERSION = 26;
+export const POSTGRES_SCHEMA_VERSION = 27;
 /** Minimum broker schema version compatible with this schema during expand-and-contract rolling upgrades. */
 export const POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = POSTGRES_SCHEMA_VERSION;
 
@@ -150,7 +151,7 @@ CREATE TABLE IF NOT EXISTS bunqueue_job_logs (
 );
 CREATE INDEX IF NOT EXISTS bunqueue_job_logs_job_idx
   ON bunqueue_job_logs(namespace, job_id, id);
-
+${POSTGRES_JOB_STREAM_SCHEMA}
 CREATE TABLE IF NOT EXISTS bunqueue_crons (
   namespace TEXT NOT NULL,
   name TEXT NOT NULL,

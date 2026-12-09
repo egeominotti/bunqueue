@@ -2,7 +2,18 @@ import { assertDuration } from '../shared/durations';
 import { coerceNumericString } from './tcp/numeric';
 import type { SchedulerInfo } from './queue/scheduler';
 import type { PoolHealth } from './tcpPool';
-import type { DlqConfig, DlqEntry, DlqFilter, DlqStats, Job, JobOptions } from './types';
+import type {
+  DlqConfig,
+  DlqEntry,
+  DlqFilter,
+  DlqStats,
+  GetJobStreamOptions,
+  Job,
+  JobOptions,
+  JobStreamEvent,
+  JobStreamResult,
+  StreamJobOptions,
+} from './types';
 import { BunqueueRuntime } from './bunqueue/runtime';
 import type { CircuitState, TriggerRule } from './bunqueue/types';
 
@@ -39,6 +50,14 @@ export class Bunqueue<T = unknown, R = unknown> extends BunqueueRuntime<T, R> {
 
   getJob(id: string): Promise<Job<T> | null> {
     return this.queue.getJob(id);
+  }
+
+  getJobStream(id: string, opts?: GetJobStreamOptions): Promise<JobStreamResult> {
+    return this.queue.getJobStream(id, opts);
+  }
+
+  streamJob(id: string, opts?: StreamJobOptions): AsyncIterable<JobStreamEvent> {
+    return this.queue.streamJob(id, opts);
   }
 
   getJobCounts() {

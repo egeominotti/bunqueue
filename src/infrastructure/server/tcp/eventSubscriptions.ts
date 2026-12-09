@@ -6,8 +6,35 @@ import { validateQueueName } from '../protocol';
 import type { TcpConnectionData } from '../types/tcpServer';
 import type { TcpConnectionRegistry } from './connections';
 import { validateEventTypes } from './eventFanout';
+import { handleJobStreamSubscription } from './jobStreamSubscriptions';
 
 type EventCommand = Extract<Command, { cmd: 'SubscribeEvents' | 'UnsubscribeEvents' }>;
+type TransportSubscriptionCommand = Extract<
+  Command,
+  { cmd: 'SubscribeEvents' | 'UnsubscribeEvents' | 'SubscribeJobStream' | 'UnsubscribeJobStream' }
+>;
+
+export function isTransportSubscriptionCommand(cmd: Command): cmd is TransportSubscriptionCommand {
+  return (
+    cmd.cmd === 'SubscribeEvents' ||
+    cmd.cmd === 'UnsubscribeEvents' ||
+    cmd.cmd === 'SubscribeJobStream' ||
+    cmd.cmd === 'UnsubscribeJobStream'
+  );
+}
+
+export function handleSubscriptionIfMatched(
+  command: Command,
+  socket: Socket<TcpConnectionData>,
+  registry: TcpConnectionRegistry,
+  onPostWrite?: (fn: () => void) => void
+): Response | Promise<Response> | null {
+  if (!isTransportSubscriptionCommand(command)) return null;
+  if (command.cmd === 'SubscribeJobStream' || command.cmd === 'UnsubscribeJobStream') {
+    return handleJobStreamSubscription(command, socket, registry, onPostWrite);
+  }
+  return handleEventSubscription(command, socket, registry);
+}
 
 export function handleEventSubscription(
   command: EventCommand,

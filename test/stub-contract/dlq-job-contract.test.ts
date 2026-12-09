@@ -17,6 +17,10 @@ function makeJob(state: JobStateType = 'failed'): { job: Job<{ value: number }>;
   const context: LiveJobContext = {
     updateProgress: async (...args) => record('updateProgress', args),
     log: async (...args) => record('log', args),
+    stream: async (...args) => {
+      record('stream', args);
+      return { seq: 1, event: 'chunk', timestamp: Date.now() };
+    },
     getState: async (...args) => {
       record('getState', args);
       return state;

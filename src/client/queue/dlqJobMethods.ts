@@ -19,6 +19,7 @@ import {
   requireDataUpdated,
 } from './commandArgs';
 import type { SimpleJobContext } from './jobProxy';
+import { sendJobStreamChunk } from './operations/jobStream';
 import { runInBackground, sendInBackground, type BackgroundReporting } from './backgroundCommand';
 
 export interface DlqJobContext
@@ -60,6 +61,8 @@ export function createDlqJobMethods(ctx: DlqJobContext): PublicJobMethodContext 
       if (ctx.embedded) manager().addLog(jobId(id), message);
       else await send({ cmd: 'AddLog', id, message }, 'AddLog');
     },
+    stream: (id, data, opts) =>
+      sendJobStreamChunk({ embedded: ctx.embedded, tcp: ctx.tcp }, id, data, opts),
     getState: ctx.getJobState,
     remove: ctx.removeAsync,
     retry: ctx.retryJob,

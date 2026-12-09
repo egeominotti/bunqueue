@@ -19,6 +19,12 @@ CONNECTION: dict = {"host": "127.0.0.1", "port": 6789}
 QUEUES: dict = {}
 
 
+def close_queues() -> None:
+    for queue in QUEUES.values():
+        queue.close()
+    QUEUES.clear()
+
+
 def queue_for(name: str) -> Queue:
     if name not in QUEUES:
         QUEUES[name] = Queue(name, **CONNECTION)
@@ -46,6 +52,8 @@ def process_until(req: dict) -> None:
         if behavior == "failOnce" and job.id not in failed_once:
             failed_once.add(job.id)
             raise RuntimeError("conformance transient")
+        for item in req.get("streamChunks") or ():
+            job.stream(item["data"], event=item.get("event"))
         return req.get("result", "ok")
 
     worker_opts: dict = {
@@ -120,9 +128,7 @@ def job_view(job) -> dict:
 def handle(req: dict) -> dict:
     op = req["op"]
     if op == "connect":
-        for queue in QUEUES.values():
-            queue.close()
-        QUEUES.clear()
+        close_queues()
         CONNECTION.clear()
         CONNECTION.update({"host": req["host"], "port": int(req["port"])})
         if req.get("token"):
@@ -143,23 +149,15 @@ def handle(req: dict) -> dict:
             entries.append({"name": e["name"], "data": e.get("data"), **opts})
         return {"ids": queue_for(req["queue"]).add_bulk(entries)}
     if op == "addFlow":
-        parent_id = req["parentId"]
-        child_id = req["childId"]
         with FlowProducer(**CONNECTION) as producer:
             node = producer.add(
                 {
-                    "name": "parent",
-                    "queueName": req["queue"],
-                    "data": {"kind": "parent"},
-                    "opts": {"job_id": parent_id},
-                    "children": [
-                        {
-                            "name": "child",
-                            "queueName": req["queue"],
-                            "data": {"kind": "child"},
-                            "opts": {"job_id": child_id},
-                        }
-                    ],
+                    "name": "parent", "queueName": req["queue"],
+                    "data": {"kind": "parent"}, "opts": {"job_id": req["parentId"]},
+                    "children": [{
+                        "name": "child", "queueName": req["queue"],
+                        "data": {"kind": "child"}, "opts": {"job_id": req["childId"]},
+                    }],
                 }
             )
             return {"parentId": node.job.id, "childId": node.children[0].job.id}
@@ -215,10 +213,16 @@ def handle(req: dict) -> dict:
     if op == "process":
         process_until(req)
         return {}
+    if op == "getJobStream":
+        after_seq = 0 if req.get("afterSeq") is None else int(req["afterSeq"])
+        return queue_for(req["queue"]).get_job_stream(
+            req["jobId"], after_seq=after_seq, limit=req.get("limit")
+        )
+    if op == "streamJob":
+        after_seq = 0 if req.get("afterSeq") is None else int(req["afterSeq"])
+        return {"events": list(queue_for(req["queue"]).stream_job(req["jobId"], after_seq=after_seq))}
     if op == "close":
-        for queue in QUEUES.values():
-            queue.close()
-        QUEUES.clear()
+        close_queues()
         sys.stdout.write(json.dumps({"id": req["id"], "ok": True}) + "\n")
         sys.stdout.flush()
         sys.exit(0)

@@ -95,6 +95,24 @@ export abstract class SandboxedDispatch<T = unknown> extends SandboxedPool<T> {
           this.emit('log', this.createEventJob(worker.currentJob), message.message);
         }
         break;
+      case 'stream': {
+        const currentJob = worker.currentJob;
+        const id = String(currentJob.id);
+        if (message.jobId !== id) break;
+        const token = worker.currentToken ?? undefined;
+        const prev = worker.pendingStream ?? Promise.resolve();
+        worker.pendingStream = prev.then(() => {
+          if (worker.terminated) return;
+          return this.ops
+            .streamChunk(currentJob.id, message.data, message.event, token)
+            .catch((cause: unknown) => {
+              const error = cause instanceof Error ? cause : new Error(String(cause));
+              log('error', 'Failed to stream job chunk', { jobId: id, error: error.message });
+              this.safeEmitError(Object.assign(error, { context: 'stream' as const, jobId: id }));
+            });
+        });
+        break;
+      }
     }
   }
 
@@ -110,7 +128,10 @@ export abstract class SandboxedDispatch<T = unknown> extends SandboxedPool<T> {
       worker.timeoutId.clear();
       worker.timeoutId = null;
     }
+    const pendingStream = worker.pendingStream;
+    worker.pendingStream = undefined;
     try {
+      if (pendingStream) await pendingStream;
       const applied = await this.ops.ack(job.id, result, token);
       if (applied) {
         const eventJob = this.createEventJob(job);
@@ -138,7 +159,10 @@ export abstract class SandboxedDispatch<T = unknown> extends SandboxedPool<T> {
       worker.timeoutId.clear();
       worker.timeoutId = null;
     }
+    const pendingStream = worker.pendingStream;
+    worker.pendingStream = undefined;
     try {
+      if (pendingStream) await pendingStream;
       const applied = await this.ops.fail(job.id, error, token);
       if (applied) {
         const eventJob = this.createEventJob(job);
@@ -161,6 +185,7 @@ export abstract class SandboxedDispatch<T = unknown> extends SandboxedPool<T> {
     if (worker.currentJob !== job) return;
     const token = worker.currentToken ?? undefined;
     worker.currentJob = null;
+    worker.pendingStream = undefined;
     if (worker.timeoutId) {
       worker.timeoutId.clear();
       worker.timeoutId = null;

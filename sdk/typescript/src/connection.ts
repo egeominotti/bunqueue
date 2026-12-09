@@ -235,6 +235,11 @@ export class Connection extends ConnectionBase {
     });
   }
 
+  /** Create an independent sibling connection with the same target, auth, and TLS settings. */
+  clone(): Connection {
+    return new Connection(this.cloneOptions());
+  }
+
   /** Close permanently; in-flight connects and commands reject immediately. */
   close(): void {
     this.closed = true;

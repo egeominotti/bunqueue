@@ -89,6 +89,7 @@ export async function add<T>(
       log: async (id, message) => {
         manager.addLog(jobId(id), message);
       },
+      stream: (id, data, opts) => manager.streamJobChunkAsync(jobId(id), data, opts?.event),
       getState: (id) => context.getJobState(id),
       remove: (id) => context.removeAsync(id),
       retry: (id) => context.retryJob(id),

@@ -97,13 +97,13 @@ TCP commands handled (exact `cmd.cmd` values), by router:
 - **Cron** (`routeCronCommand`): `Cron`, `CronGet`, `CronDelete`, `CronList`.
 - **Monitoring** (`routeMonitoringCommand`): `Stats`, `Metrics` (global or
   queue/type metrics), `TrimEvents`, `Prometheus`, `AddLog`, `GetLogs`,
-  `Heartbeat`, `JobHeartbeat`, `JobHeartbeatB`, `Ping`, `Hello`,
-  `RegisterWorker`, `UnregisterWorker`, `ListWorkers`, `AddWebhook`,
-  `RemoveWebhook`, `ListWebhooks`, `StorageStatus`, `ClearLogs`,
+  `StreamChunk`, `GetJobStream`, `Heartbeat`, `JobHeartbeat`, `JobHeartbeatB`,
+  `Ping`, `Hello`, `RegisterWorker`, `UnregisterWorker`, `ListWorkers`,
+  `AddWebhook`, `RemoveWebhook`, `ListWebhooks`, `StorageStatus`, `ClearLogs`,
   `SetWebhookEnabled`, `CompactMemory`.
 - **Dashboard** (`routeDashboardCommand`): `DashboardOverview`, `DashboardQueues`, `DashboardQueue`.
-- **Event subscription** (intercepted by `src/infrastructure/server/tcp.ts:127-130` before `handleCommand`):
-  `SubscribeEvents`, `UnsubscribeEvents`. They still pass the connection rate
+- **Event & stream subscriptions** (intercepted by `src/infrastructure/server/tcp.ts` before `handleCommand`):
+  `SubscribeEvents`, `UnsubscribeEvents`, `SubscribeJobStream`, `UnsubscribeJobStream`. They still pass the connection rate
   limiter and semaphore and return normal `reqId`-correlated responses.
 
 Any unmatched command returns `resp.error("Unknown command: <cmd>")` (`handler.ts:105`).

@@ -1,7 +1,16 @@
-import type { Job, JobOptions, JobStateType } from '../../types';
+import type {
+  GetJobStreamOptions,
+  Job,
+  JobOptions,
+  JobStateType,
+  JobStreamEvent,
+  JobStreamResult,
+  StreamJobOptions,
+} from '../../types';
 import * as countsOps from '../operations/counts';
 import * as addOps from '../operations/add';
 import { assertAddOptions } from '../operations/add/validation';
+import * as jobStreamOps from '../operations/jobStream';
 import * as queryOps from '../operations/query';
 import * as queryStateOps from '../operations/queryStates';
 import * as groupOps from '../operations/groups';
@@ -113,6 +122,14 @@ export class QueueQueries<T> extends QueueState<T> {
 
   getChildrenValues(id: string): Promise<Record<string, unknown>> {
     return queryOps.getChildrenValues(this.queryCtx, id);
+  }
+
+  getJobStream(id: string, opts?: GetJobStreamOptions): Promise<JobStreamResult> {
+    return jobStreamOps.getJobStream(this.ctx, id, opts);
+  }
+
+  streamJob(id: string, opts?: StreamJobOptions): AsyncIterable<JobStreamEvent> {
+    return jobStreamOps.streamJob(this.ctx, this.opts.connection, id, opts);
   }
 
   getJobs(opts?: {

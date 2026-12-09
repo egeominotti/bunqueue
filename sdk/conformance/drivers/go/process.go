@@ -72,6 +72,7 @@ func processUntil(req map[string]any) error {
 	until, _ := req["until"].(map[string]any)
 	timeout := time.Duration(num(req["timeoutMs"], 20000)) * time.Millisecond
 	resultVal, hasResult := req["result"]
+	streamChunks := sliceOf(req["streamChunks"])
 
 	var mu sync.Mutex
 	failedOnce := map[string]bool{}
@@ -88,6 +89,18 @@ func processUntil(req map[string]any) error {
 			mu.Unlock()
 			if first {
 				return nil, fmt.Errorf("conformance transient")
+			}
+		}
+		for _, raw := range streamChunks {
+			item := mapOf(raw)
+			var err error
+			if evRaw, ok := item["event"]; ok && evRaw != nil {
+				_, err = job.Stream(item["data"], str(evRaw))
+			} else {
+				_, err = job.Stream(item["data"])
+			}
+			if err != nil {
+				return nil, err
 			}
 		}
 		if hasResult {

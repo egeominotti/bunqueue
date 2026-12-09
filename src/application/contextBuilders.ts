@@ -115,6 +115,7 @@ export function buildQueueControlContext(
     dependencyResults: deps.dependencyResults,
     jobLogs: deps.jobLogs,
     jobLogQueues: deps.jobLogQueues,
+    jobStreamStore: deps.jobStreamStore,
     customIdMap: deps.customIdMap,
     storage: deps.storage,
     clearFlowFailures: callbacks.clearFlowFailures,

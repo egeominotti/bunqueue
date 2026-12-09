@@ -22,6 +22,7 @@ export interface QueueControlContext {
   jobResultQueues?: Map<JobId, string>;
   jobLogs?: MapLike<JobId, unknown>;
   jobLogQueues?: Map<JobId, string>;
+  jobStreamStore?: { delete(id: string): void };
   customIdMap?: MapLike<string, JobId>;
   dependencyResults: DependencyResultTracker;
   clearFlowFailures?: (jobId: JobId) => void;
@@ -59,6 +60,7 @@ export function drainQueue(queue: string, ctx: QueueControlContext): number {
   for (const jobId of jobIds) {
     ctx.jobIndex.delete(jobId);
     ctx.dependencyResults.releaseConsumer(jobId);
+    ctx.jobStreamStore?.delete(String(jobId));
     safeDeleteJob(ctx, jobId);
     safeClearFlowFailures(ctx, jobId);
   }
@@ -142,6 +144,7 @@ function cleanWaitingLike(
       }
       ctx.jobIndex.delete(jobId);
       ctx.dependencyResults.releaseConsumer(jobId);
+      ctx.jobStreamStore?.delete(String(jobId));
       safeDeleteJob(ctx, jobId);
       safeClearFlowFailures(ctx, jobId);
       removed.push(jobId);
@@ -190,6 +193,7 @@ function cleanFailed(
     ctx.jobResultQueues?.delete(jid);
     ctx.jobLogs?.delete(jid);
     ctx.jobLogQueues?.delete(jid);
+    ctx.jobStreamStore?.delete(String(jid));
     safeDeleteDlqEntry(ctx, jid);
     safeDeleteJob(ctx, jid);
     safeClearFlowFailures(ctx, jid);

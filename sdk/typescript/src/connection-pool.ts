@@ -126,6 +126,11 @@ export class ConnectionPool extends EventEmitter implements ConnectionLike {
     }
   }
 
+  /** Create an independent sibling connection using the pool's target, auth, and TLS settings. */
+  clone(): Connection {
+    return this.connections[0].clone();
+  }
+
   close(): void {
     for (const conn of this.connections) conn.close();
     for (const { conn, listeners } of this.bindings) {

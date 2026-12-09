@@ -203,6 +203,17 @@ the public entry points are listed in [`README.md`](README.md).
   `timezone`.
 - Job objects retain their connection and authoritative raw map so follow-up
   progress, log, lock-extension, query, and admin calls preserve identity.
+- Incremental job streaming validates `job_id` (1..=256 UTF-16 code units),
+  `event` (default `"chunk"`, trimmed 1..=64 UTF-16 code units, no CR/LF/NUL,
+  not `"done"`), `data` (`prepare_outgoing` + UTF-8 JSON size `<= 65_536`
+  bytes, preserving explicit `Value::Nil` on `StreamChunk`), `after_seq`
+  (`<= 9_007_199_254_740_991`), and `limit` (`1..=9_007_199_254_740_991`,
+  clamped to `1_024`) before opening any socket. `Queue::stream_job` opens a
+  dedicated `Connection` inheriting transport/TLS/Auth/telemetry options,
+  buffers any pre-ACK `stream`/`streamEnd` frames (bounded), deduplicates
+  chunks with `seq > last_seen_seq`, closes immediately on `streamEnd` or
+  transport error, and sends bounded best-effort `UnsubscribeJobStream` on
+  early `close()` or `Drop`.
 
 ## Verification, seeds, and replay
 

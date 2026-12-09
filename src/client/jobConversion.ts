@@ -103,6 +103,10 @@ class PublicJob<T> implements Job<T> {
     const fn = this.#ctx.log;
     return fn ? fn(this.id, message) : Promise.resolve();
   }
+  stream(data: unknown, opts?: { readonly event?: string }) {
+    const fn = this.#ctx.stream;
+    return fn ? fn(this.id, data, opts) : Promise.reject(new Error('stream: no connection'));
+  }
   getState(): Promise<JobStateType> {
     const fn = this.#ctx.getState;
     return fn ? fn(this.id) : Promise.resolve('unknown' as JobStateType);

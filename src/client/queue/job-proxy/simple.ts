@@ -12,6 +12,7 @@ import { computeSimpleDependencies } from './dependencies';
 import { reflectFields } from './reflection';
 import { serializeReturnvalue } from '../jobMetadata';
 import { assertFlowTcpOk } from '../../flowJobTypes';
+import { sendJobStreamChunk } from '../operations/jobStream';
 export function createSimpleJob<T>(
   id: string,
   name: string,
@@ -64,6 +65,8 @@ export function createSimpleJob<T>(
       }
       if (tcp) args.assertLogAdded(await tcp.send({ cmd: 'AddLog', id, message }));
     },
+    stream: (chunkData, opts) =>
+      sendJobStreamChunk({ embedded: embedded ?? false, tcp: tcp ?? null }, id, chunkData, opts),
     getState: () => ctx.getJobState(id),
     remove: () => ctx.removeAsync(id),
     retry: () => ctx.retryJob(id),

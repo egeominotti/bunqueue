@@ -55,6 +55,8 @@ export interface ConnectionLike {
   readonly isConnected: boolean;
   readonly generation: number;
   on(event: string, listener: (...args: unknown[]) => void): this;
+  off?(event: string, listener: (...args: unknown[]) => void): this;
+  clone?(): ConnectionLike;
 }
 
 export interface Pending {

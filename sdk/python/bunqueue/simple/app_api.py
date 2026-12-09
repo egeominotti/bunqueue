@@ -6,7 +6,7 @@ Split from :mod:`app` to keep files small; semantics mirror bunqueue.ts.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional
 
 from ..job import Job
 from .cancellation import CancelSignal
@@ -49,6 +49,14 @@ class BunqueueApi:
 
     def count(self) -> int:
         return self.queue.count()
+
+    def get_job_stream(
+        self, job_id: str, *, after_seq: int = 0, limit: Optional[int] = None
+    ) -> Dict[str, Any]:
+        return self.queue.get_job_stream(job_id, after_seq=after_seq, limit=limit)
+
+    def stream_job(self, job_id: str, *, after_seq: int = 0) -> Iterator[Dict[str, Any]]:
+        return self.queue.stream_job(job_id, after_seq=after_seq)
 
     # ---------------------------------------------------------- cron
 

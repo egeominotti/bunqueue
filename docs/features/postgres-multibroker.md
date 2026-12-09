@@ -344,9 +344,10 @@ steps (`recoverExpiredPostgresLeases`, `repairPostgresDlq`,
 `startupAbort` between steps and still propagating non-retryable fatal errors. While holding
 that lock, a broker first checks `bunqueue_schema_migrations` and the semantic
 catalog fingerprint. It skips all DDL only when its own
-`POSTGRES_SCHEMA_VERSION` is already present (26 in this release) and every
+`POSTGRES_SCHEMA_VERSION` is already present (27 in this release) and every
 guarded object matches, so a broker joining a healthy live cluster does not
 request locks on active job tables.
+The v27 migration adds `bunqueue_job_streams (namespace, job_id, seq, event, payload, created_at, PRIMARY KEY (namespace, job_id, seq))` and `bunqueue_job_streams_created_idx (namespace, created_at)` (defined in `jobStreamSchema.ts`, catalog-fingerprinted in `schemaFingerprint.ts`) plus a lazy cross-broker `PostgresJobStreamHub` (`jobStreamHub.ts`) using lightweight `NOTIFY bunqueue_job_streams` wakeups (`<1 KiB` JSON) and single-snapshot `REPEATABLE READ, READ ONLY` `getPostgresJobStream()` reads with a guaranteed pre-`done` final PostgreSQL read on terminal job events so cross-broker streams never lose the final chunk even when `removeOnComplete: true`. Stream rows are bounded per job (`1,024` chunks / `2 MiB`), cleared on explicit removal/cancellation/obliteration/clean, and lazily swept past the 5-minute post-terminal TTL (preserving active, waiting, delayed, prioritized, and waiting-children jobs) by `pruneExpiredPostgresJobStreams()` during periodic maintenance.
 The v26 migration adds `bunqueue_jobs.tags TEXT[] NOT NULL DEFAULT '{}'` and
 partial GIN index `bunqueue_jobs_tags_gin_idx` (`WHERE state IN ('waiting',
 'prioritized', 'delayed')`, both fingerprinted in `schemaFingerprint.ts`) plus
@@ -480,8 +481,8 @@ therefore cannot pass because the recorded version is already current.
 Schema migration uses a fail-closed expand-and-contract boundary enforced by
 `evaluatePostgresSchemaCompatibility()` (`schemaCompatibility.ts`) via the
 `min_compatible_version INTEGER` column on `bunqueue_schema_migrations`
-(`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 26` for v26; upgrading from v22 to
-v23/v24/v25/v26 is a fail-closed breaking bump requiring drained `strategy: Recreate` so
+(`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 27` for v27; upgrading from v22 to
+v23/v24/v25/v26/v27 is a fail-closed breaking bump requiring drained `strategy: Recreate` so
 v22 eager `buckets -> event-commit` locks cannot mix with v23+ deferred
 `event-commit -> buckets` locks). Existing current-version databases
 that lack `min_compatible_version` and pass catalog verification backfill only

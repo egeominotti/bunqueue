@@ -1,7 +1,14 @@
 import type { JobId } from '../../domain/types/job';
 import { keepLogsArgument } from '../../domain/job/mutations';
 import type { JobLogEntry } from '../../domain/types/worker';
+import type {
+  JobStreamReceipt,
+  JobStreamResult,
+  JobStreamSubscriber,
+} from '../../domain/types/jobStream';
+import { shardIndex } from '../../shared/hash';
 import * as logsOps from '../jobLogsManager';
+import * as streamOps from '../jobStreamManager';
 import { generatePrometheusMetrics, type OperationalMetrics } from '../metricsExporter';
 import { selectPrometheusQueues } from '../prometheusOperationalMetrics';
 import * as statsMgr from '../statsManager';
@@ -30,6 +37,66 @@ export class QueueManagerObservability extends QueueManagerStats {
     // 2.9.10's result on every path: <= 0 clears all, a fraction keeps its whole part,
     // a numeric string is its number; NaN is refused (it used to keep every entry).
     logsOps.clearJobLogs(jobId, this.contextFactory.getLogsContext(), keepLogsArgument(keepLogs));
+  }
+
+  private getJobStreamContext(): streamOps.JobStreamManagerContext {
+    return {
+      jobIndex: this.jobIndex,
+      jobLocks: this.jobLocks,
+      jobStreamStore: this.jobStreamStore,
+      completedJobs: this.completedJobs,
+      verifyLock: (id, token) => this.verifyLock(id, token),
+      getResult: (id) => this.jobResults.get(id),
+      getRemovedResult: (id) => {
+        const record = this.removedResults.lookup(id);
+        return record
+          ? { found: true, result: record.result }
+          : { found: false, result: undefined };
+      },
+      getDlqError: (id, queueName) => {
+        const entry = this.shards[shardIndex(queueName)]
+          ?.getDlqEntries(queueName)
+          .find((item) => item.job.id === id);
+        return entry?.error ?? undefined;
+      },
+    };
+  }
+
+  streamJobChunk(id: JobId, data: unknown, event?: string, token?: string): JobStreamReceipt {
+    return streamOps.appendJobStreamChunk(id, data, this.getJobStreamContext(), event, token);
+  }
+
+  async streamJobChunkAsync(
+    id: JobId,
+    data: unknown,
+    event?: string,
+    token?: string
+  ): Promise<JobStreamReceipt> {
+    return this.streamJobChunk(id, data, event, token);
+  }
+
+  getJobStream(id: JobId, afterSeq?: number, limit?: number): JobStreamResult {
+    return streamOps.resolveJobStreamSnapshot(id, this.getJobStreamContext(), afterSeq, limit);
+  }
+
+  async getJobStreamAsync(id: JobId, afterSeq?: number, limit?: number): Promise<JobStreamResult> {
+    return this.getJobStream(id, afterSeq, limit);
+  }
+
+  subscribeJobStream(
+    id: JobId,
+    afterSeq: number | undefined,
+    subscriber: JobStreamSubscriber
+  ): { readonly snapshot: JobStreamResult; readonly unsubscribe: () => void } {
+    return streamOps.subscribeJobStreamSync(id, afterSeq, subscriber, this.getJobStreamContext());
+  }
+
+  async subscribeJobStreamAsync(
+    id: JobId,
+    afterSeq: number | undefined,
+    subscriber: JobStreamSubscriber
+  ): Promise<{ readonly snapshot: JobStreamResult; readonly unsubscribe: () => void }> {
+    return this.subscribeJobStream(id, afterSeq, subscriber);
   }
 
   getPerQueueStats() {

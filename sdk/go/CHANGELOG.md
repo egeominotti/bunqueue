@@ -28,6 +28,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Support incremental job streaming via `Job.Stream(data, event...)`,
+  `Queue.GetJobStream(jobID, opts...)`, and `Queue.StreamJob(ctx, jobID, opts...)`
+  along with `JobStreamReceipt`, `JobStreamChunk`, `JobStreamResult`,
+  `JobStreamEvent`, `GetJobStreamOptions`, and `StreamJobOptions`: local
+  validation of event names (default `"chunk"`, trimmed 1..64 UTF-16 units, no
+  CR/LF/NUL, `"done"` reserved), JSON payloads (`<= 65536` UTF-8 bytes, explicit
+  `nil` preserved), and non-negative cursors before wire I/O; lease-token
+  forwarding on `StreamChunk`; and dedicated TCP/TLS/Auth streaming subscriptions
+  with strict monotonic `seq` ordering, context cancellation, and best-effort
+  `UnsubscribeJobStream`.
 - Support stateless worker capability/tag routing via `WorkerOptions.Tags`
   (ALL / `@>` containment on `PULLB`, validated for at most 64 entries, 1..256
   UTF-16 code units each, no NUL bytes, deduplicated preserving order with

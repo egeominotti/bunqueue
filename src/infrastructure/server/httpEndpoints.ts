@@ -50,7 +50,7 @@ export function corsResponse(corsOrigins: Set<string>): Response {
         ? '*'
         : Array.from(corsOrigins).join(', '),
       'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, Last-Event-ID',
       'Access-Control-Max-Age': '86400',
     },
   });

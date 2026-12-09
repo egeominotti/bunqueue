@@ -75,6 +75,7 @@ export class ContextFactory {
       customIdMap: this.deps.customIdMap,
       jobLogs: this.deps.jobLogs,
       jobLogQueues: this.deps.jobLogQueues,
+      jobStreamStore: this.deps.jobStreamStore,
       jobLocks: this.deps.jobLocks,
       retiredCronLeaseTokens: this.deps.retiredCronLeaseTokens,
       clientJobs: this.deps.clientJobs,

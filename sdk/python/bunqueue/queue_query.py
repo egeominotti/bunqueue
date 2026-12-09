@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Sequence, Union
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Union
 
 from .connection import _compact
 from .errors import CommandError, CommandTimeoutError
 from .job import Job
+from .job_stream import fetch_job_stream
+from .job_stream_sub import stream_job_events
 from .sdk_clamps import wait_job_ttl
 
 
@@ -214,3 +216,24 @@ class QueueQueryOps:
 
     def clear_job_logs(self, job_id: str, keep_logs: Optional[int] = None) -> None:
         self.connection.call(_compact({"cmd": "ClearLogs", "id": job_id, "keepLogs": keep_logs}))
+
+    # --------------------------------------------------------------- streams
+
+    def get_job_stream(
+        self,
+        job_id: str,
+        *,
+        after_seq: int = 0,
+        limit: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Read buffered stream chunks and terminal metadata for a job."""
+        return fetch_job_stream(self.connection, job_id, after_seq=after_seq, limit=limit)
+
+    def stream_job(
+        self,
+        job_id: str,
+        *,
+        after_seq: int = 0,
+    ) -> Iterator[Dict[str, Any]]:
+        """Subscribe to live and replayed stream chunks over a dedicated TCP socket."""
+        return stream_job_events(self.connection, job_id, after_seq=after_seq)
