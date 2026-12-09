@@ -10,10 +10,8 @@ import { QueueManager } from '../../application/queueManager';
 import { createTcpServer } from './tcp';
 import { createHttpServer } from './http';
 import { Logger, serverLog } from '../../shared/logger';
-import { stdoutColorEnabled } from '../../shared/colorSupport';
 import { configureLockTimeoutMs } from '../../shared/lockTimeout';
 import { configureWorkerTimeoutMs } from '../../shared/workerTimeouts';
-import { VERSION } from '../../shared/version';
 import { S3BackupManager } from '../backup';
 import type { S3BackupConfig } from '../backup';
 import { CloudAgent } from '../cloud';
@@ -27,72 +25,18 @@ import {
   type BunqueueConfig,
   type ResolvedConfig,
 } from '../../config';
+import { printBanner } from './banner';
 import { startStatsLog } from './statsLog';
 import {
   backupStartupError,
   createServerQueueManager,
   shutdownServerQueueManager,
-  storageDisplay,
   storageStartupError,
 } from './storageManager';
 import { createServerShutdown } from './shutdownCoordinator';
 import { handleTlsReloadSignal } from './tlsReload';
 
 export { backupStartupError } from './storageManager';
-
-/** Print startup banner (plain text on a pipe or log file, see colorSupport.ts). */
-function printBanner(config: ResolvedConfig, cloudUrl?: string): void {
-  const ansi = stdoutColorEnabled();
-  const dim = ansi ? '\x1b[2m' : '';
-  const reset = ansi ? '\x1b[0m' : '';
-  const bold = ansi ? '\x1b[1m' : '';
-  const magenta = ansi ? '\x1b[35m' : '';
-  const green = ansi ? '\x1b[32m' : '';
-  const active = `${green}●${reset}`;
-  const inactive = `${dim}○${reset}`;
-  const info = `${dim}•${reset}`;
-  const row = (marker: string, label: string, value: string) =>
-    `  ${marker} ${label.padEnd(12)}${value}`;
-
-  // Format TCP endpoint display
-  const tcpDisplay = config.tcpSocketPath
-    ? `${bold}${config.tcpSocketPath}${reset} ${dim}(unix)${reset}`
-    : `${bold}${config.hostname}:${config.tcpPort}${reset}`;
-
-  // Format HTTP endpoint display
-  const httpDisplay = config.httpSocketPath
-    ? `${bold}${config.httpSocketPath}${reset} ${dim}(unix)${reset}`
-    : `${bold}${config.hostname}:${config.httpPort}${reset}`;
-
-  // Socket mode display
-  const hasUnixSockets = config.tcpSocketPath !== undefined || config.httpSocketPath !== undefined;
-  const socketDisplay = hasUnixSockets
-    ? `${green}enabled${reset} ${dim}(${config.tcpSocketPath ? 'TCP' : ''}${config.tcpSocketPath && config.httpSocketPath ? '+' : ''}${config.httpSocketPath ? 'HTTP' : ''})${reset}`
-    : `${dim}disabled${reset}`;
-
-  const persistenceDisplay = storageDisplay(config);
-
-  console.log(`
-${magenta}        (\\(\\        ${reset}
-${magenta}        ( -.-)      ${bold}bunqueue${reset} ${dim}v${VERSION}${reset}
-${magenta}        o_(")(")    ${reset}${dim}One queue. Any language.${reset}
-
-${dim}──────────────────────────────────────────────────────${reset}
-
-${row(active, 'TCP', tcpDisplay)}
-${row(active, 'HTTP', httpDisplay)}
-${row(hasUnixSockets ? active : inactive, 'Unix socket', socketDisplay)}
-${row(info, 'Storage', persistenceDisplay)}
-${row(config.s3BackupEnabled ? active : inactive, 'S3 Backup', config.s3BackupEnabled ? `${green}enabled${reset}` : `${dim}disabled${reset}`)}
-${row(config.tlsCertFile ? active : inactive, 'TLS', config.tlsCertFile ? `${green}enabled${reset}` : `${dim}disabled${reset}`)}
-${row(config.authTokens.length > 0 ? active : inactive, 'Auth', config.authTokens.length > 0 ? `${green}enabled${reset}` : `${dim}disabled${reset}`)}
-${row(cloudUrl ? active : inactive, 'Cloud', cloudUrl ? `${green}enabled${reset} ${dim}→ ${cloudUrl}${reset}` : `${dim}disabled${reset}`)}
-${row(info, 'Shards', `${bold}${SHARD_COUNT}${reset} ${dim}· ${navigator.hardwareConcurrency} logical CPUs${reset}`)}
-
-${dim}──────────────────────────────────────────────────────${reset}
-
-`);
-}
 
 /** Boot the full server from resolved configuration. Runs until shutdown. */
 export async function bootServer(
@@ -160,7 +104,20 @@ export async function bootServer(
     maxRetries: config.webhookMaxRetries,
     retryDelayMs: config.webhookRetryDelayMs,
   });
-  printBanner(config, cloudConfig?.url);
+  try {
+    printBanner({
+      config,
+      cloudUrl: cloudConfig?.url,
+      backupConfig,
+      ...(queueManager instanceof PostgresQueueManager && {
+        postgresBrokerId: queueManager.getBrokerId(),
+      }),
+    });
+  } catch (err) {
+    serverLog.warn('Failed to render startup banner', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
 
   // With TLS, SIGHUP reloads the certificate. It is claimed before anything binds: the
   // kernel completes TCP handshakes as soon as a socket listens, so a client can signal

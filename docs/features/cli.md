@@ -17,8 +17,7 @@ Owns:
 - **TCP client transport for the one-shot CLI**: connect, optional `Auth`, send one command, await one framed msgpack response, close (`src/cli/client.ts:189-266`).
 - **Output formatting**: colorized tables/objects and error rendering, plus a JSON pass-through (`src/cli/output.ts`). `localOutput.ts` is the single writer for local commands.
 - **Local (non-one-shot) commands**: `version`, `doctor`, `healthcheck`, `top`, and `backup` run client-side handlers (`src/cli/index.ts`). `doctor` separates HTTP collection, pure evaluation, and rendering; `top` runs a persistent TCP+TLS+Auth live terminal dashboard (TUI) over existing dashboard/DLQ/control wire commands.
-- **Help text** (`src/cli/help.ts`), including the polyglot product line
-  `One queue. Any language.` shared with the startup banner.
+- **Help text** (`src/cli/help.ts`), importing the leaf-only `renderBrandHeader` from `src/infrastructure/server/bannerFormat.ts` (24-bit SGR truecolor gradient with 16-color fallback, guaranteed plain text when `renderHelp(false)` is called for `--json` or non-TTY pipes) and sharing the polyglot product line `One queue. Any language.` with the startup banner.
 
 Does NOT own:
 

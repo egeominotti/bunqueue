@@ -730,6 +730,15 @@
       "issue": null
     },
     {
+      "id": "postgres-pull-minwait-test-timing-flake",
+      "name": "CI PostgreSQL parallel=3 timing flake in test/postgres-pull-minwait-minwaiting.test.ts",
+      "description": "Observed on 2026-12-09 in CI run 48374214843 (commit 30ff16e1, zero src/ changes) under bun test --parallel=3: test/postgres-pull-minwait-minwaiting.test.ts failed on PG 18.6 attempt 1 (lines 62 and 121: t0 captured after push() and 120ms grouped window exceeded by SQL round-trip jitter) and PG 19.0 attempt 2 (line 76/90: 250ms minWaitMs window exceeded after 5 sequential PG round-trips). Capture t0 before push() and widen the CI-jitter-sensitive windows without weakening any predicate assertions.",
+      "dependencies": [],
+      "status": "not-started",
+      "evidence": "Observed 2026-12-09 in CI run https://github.com/egeominotti/bunqueue/actions/runs/48374214843 (commit 30ff16e1, PG 18.6 attempt 1 and PG 19.0 attempt 2).",
+      "issue": null
+    },
+    {
       "id": "postgres-runner-guard-destructuring",
       "name": "Make the PostgreSQL runner-coverage guard see destructured env reads",
       "description": "test/postgres-runner-coverage.test.ts finds files that read BUNQUEUE_TEST_POSTGRES_URL by matching process.env.BUNQUEUE_TEST_POSTGRES_URL / process.env['...'] text, so a file that destructures it (const { BUNQUEUE_TEST_POSTGRES_URL } = process.env) or reads it through a helper would again be skipped by every runner without the guard failing. Widen the detection (any mention of the variable name in a test file) and prove it on a mutant file.",
@@ -1036,6 +1045,16 @@
       "status": "done",
       "branch": "stability-server-transport",
       "evidence": "2026-11-27, base 53be601b, branch stability-server-transport, gated tree eb6da8065667b8bf62e9bac3ea2d95bdded18ba4; lands in the commit that adds this entry (local commit authorized; push/CI not yet authorized). Proxmox Debian 13 x86_64 VM (192.168.8.242, 16 vCPU / 16 GiB RAM): before fix on untouched 53be601b 3/3 independent runs RED (0 pass / 9 fail each run across test/repro-stability-tcp-ws-sse.test.ts and test/repro-stability-cloud-wait.test.ts); after Round 2 fix 3/3 independent runs GREEN (9 pass / 0 fail each run); VM functional suites passed embedded 43/43 (349/349) and TCP 69/69 (553/553). Full bun run test:sandbox PASS on exact staged tree eb6da8065667b8bf62e9bac3ea2d95bdded18ba4 (artifacts/test-sandbox/2026-11-27T19-04-27.291Z/summary.md): unit 12010 pass / 0 fail / 405 skip (6.86 min, peak RAM 1.42 GiB, anomalies none), tcp 553 / 0 / 0 (5.91 min, p95 91.3 MiB, end 95.4 MiB, transient peak 182.8 MiB 4.5% of limit flagged +55.0% vs prior 117.9 MiB run, within historical 171-209 MiB range), embedded 349 / 0 / 0 (1.58 min, peak RAM 56.5 MiB, anomalies none). Skeptic round 1 FAIL on tree 0ca08b90 (all concerns resolved and re-gated on eb6da806), Skeptic round 2 PASS on tree 755a0b38. Post-gate delta proved docs-only via gate-delta.sh exit 3 (feature_list.json, progress.md, tcp-protocol.md line ref). Host checks: bun run typecheck clean (890 + 2,175 files), bun run format:check clean (2,385 files), git diff --cached --check clean, source-architecture 4/4 (all 17 touched src/ files <= 298 lines), generate-release-posts --check OK (259 posts), check:docs-data OK (64 assets), ./init.sh green (11 s). bun run test:model and bun run test:sandbox:sdk not triggered (no core lifecycle/persistence/SDK files changed; model suites passed inside sandbox unit container).",
+      "issue": null
+    },
+    {
+      "id": "startup-banner-ux",
+      "name": "Upgrade bunqueue start startup banner with structured endpoints, redacted runtime diagnostics, warnings, and quick tools",
+      "description": "Extract pure unit-testable startup banner rendering (src/infrastructure/server/banner.ts, bannerFormat.ts) from bootstrap.ts, share the cyber-gradient brand header with src/cli/help.ts, add PostgresQueueManager.getBrokerId(), surface structured LISTENERS/ENDPOINTS/RUNTIME/QUICK TOOLS with secret-safe URL/token redaction, amber warnings for misconfigured S3 backup and locked /prometheus (METRICS_AUTH without AUTH_TOKENS), truecolor + 16-color + NO_COLOR/pipe parity, and preserve 100% of existing banner tests.",
+      "dependencies": [],
+      "status": "in-progress",
+      "branch": "feat-startup-banner-ux",
+      "evidence": "2026-12-09, base 30ff16e1, branch feat-startup-banner-ux, gated tree 1e7a5bed4fe805f7e61e76ee60b4a9cb25a4914f: extracted pure unit-testable startup banner (src/infrastructure/server/banner.ts 295L) and leaf-only helpers/brand header (bannerFormat.ts 216L, imported directly by src/cli/help.ts 238L cutting help bundle from 1.48 MB to 11.4 KB with zero QueueManager dependency) from bootstrap.ts (295->252L, guarded with non-fatal try/catch), added PostgresQueueManager.getBrokerId() (cloud.ts 74L), added RED->GREEN test/startup-banner.test.ts (14 tests covering strict SGR-only parity, IPv6 host bracketing, ANSI/control-char sanitization, malformed credential URL & Unix-socket PG redaction, (got ...) stripping in S3 warnings, accurate doctor flags including -t <token>/--http-port/--host, formatInterval/code-point formatBrokerId edge cases, and PostgresQueueManager.getBrokerId()), and updated docs/architecture.md, docs/features/{configuration,cli}.md, and changelog.md [Unreleased]. Remediated all 12 Pre-Commit Skeptic R1 findings. Gates PASS on 1e7a5bed: focused banner/config/color/storage/architecture/port-race/state tests 59/0, bun run typecheck (1,013 + 2,475), bun run format:check (2,646), git diff --check clean, ./init.sh GREEN (180/0), bun run test:sandbox PASS in 5.28 min (unit 12541/0/535 447,410 expects, tcp 553/0/0 anomalies none, embedded 349/0/0 anomalies none; artifacts/test-sandbox/2026-12-09T18-49-30.715Z/summary.md). Ready for Pre-Commit Skeptic R2.",
       "issue": null
     },
     {

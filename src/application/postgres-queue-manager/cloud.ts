@@ -31,6 +31,10 @@ function durableStates(value?: string | string[]): PostgresJobState[] | undefine
 
 /** PostgreSQL-specific Cloud read port with no eventually-consistent fallback. */
 export class PostgresQueueManagerCloud extends PostgresQueueManagerServices {
+  getBrokerId(): string {
+    return this.postgresStore.config.brokerId;
+  }
+
   getCloudProcessStats() {
     return super.getStats();
   }

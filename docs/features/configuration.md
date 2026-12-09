@@ -82,7 +82,7 @@ Owns:
 
 Does NOT own (delegated):
 
-- Actually booting servers, installing signal/crash handlers, the graceful-shutdown loop, the stats interval, and the startup banner: all live in `bootServer` (`src/infrastructure/server/bootstrap.ts`). `main.ts` only loads config and calls `bootServer`.
+- Actually booting servers, installing signal/crash handlers, the graceful-shutdown loop, the stats interval, and invoking the startup banner: all live in `bootServer` (`src/infrastructure/server/bootstrap.ts`), which delegates banner formatting to `src/infrastructure/server/banner.ts` and `src/infrastructure/server/bannerFormat.ts`. `main.ts` only loads config and calls `bootServer`.
 - CLI flag parsing and command routing: see [CLI](./cli.md) (`src/cli/`).
 - TLS socket creation, auth enforcement, CORS: see [Security: TLS, Auth, CORS](./security-tls-auth.md). This module only resolves the cert/key paths and validates that both (or neither) are set.
 - S3 backup execution and Cloud telemetry: this module only resolves their config; see [S3 Backup](./backup-s3.md) and [bunqueue Cloud Dashboard Integration](./cloud-integration.md).
@@ -540,13 +540,26 @@ storage gets two bounded close attempts before the coordinator exits 0 or 1.
   when backup is disabled the banner reports `Storage  in-memory · ephemeral`.
   If S3 backup is enabled, `backupStartupError()` makes this a fatal
   configuration error and `bootServer` exits 1 before either listener binds;
-  backup cannot silently remain disabled. The banner uses `●` for configured
-  endpoints/enabled features, `○` for disabled options, and `•` for neutral
-  runtime information; its product line is `One queue. Any language.` because
-  only the server and embedded runtime, not the network clients, require Bun.
-  The banner follows the shared color policy (`src/shared/colorSupport.ts`): plain
-  text on a pipe or log file (for example `docker logs` without `-t`), with
-  `NO_COLOR` or `TERM=dumb`; colored on a TTY or with `FORCE_COLOR`.
+  backup cannot silently remain disabled.
+- **Startup banner:** rendered by `src/infrastructure/server/banner.ts` and
+  `src/infrastructure/server/bannerFormat.ts` (invoked inside a non-fatal
+  `try/catch` in `bootServer` before listeners bind, using `TCP · HTTP` or
+  `UNIX · SERVER` rather than a premature readiness claim). Organizes output into
+  `LISTENERS` (with RFC 3986 IPv6 host bracketing), `ENDPOINTS` (`/health`,
+  `/ready`, `/live`, `/prometheus`, `/events`, `/ws`, `/jobs/:id/stream`),
+  `RUNTIME`, and context-aware `QUICK TOOLS` (`bunqueue top`, `bunqueue doctor --deep`
+  with matching `--host`/`--port`/`--http-port`/`--tls`/`-t <token>` flags,
+  `bunx bunqueue-dashboard`, `bunqueue-mcp`). Uses `●` for configured endpoints and
+  enabled features, `▲` for actionable misconfigurations (invalid S3 backup with
+  `(got ...)` values stripped, or `METRICS_AUTH` without `AUTH_TOKENS`), `○` for
+  disabled options, `•` for neutral runtime facts (redacted PostgreSQL host/schema
+  and `PostgresQueueManager.getBrokerId()`, SQLite WAL, TLS cert basename + SIGHUP,
+  auth token count without leaking secrets), and `▸` for quick commands; strips
+  ANSI/control bytes from dynamic config strings; keeps the product line
+  `One queue. Any language.`; and follows `src/shared/colorSupport.ts` (plain text
+  on pipes/log files, `NO_COLOR`, or `TERM=dumb`; 24-bit SGR truecolor gradient
+  when `COLORTERM=truecolor|24bit` or known truecolor terminals, with 16-color SGR
+  fallback on a TTY or with `FORCE_COLOR`).
 - **Ambiguous storage:** PostgreSQL plus any SQLite data path is a startup error;
   explicit SQLite without a data path is also an error. No listener binds before
   storage initializes successfully.

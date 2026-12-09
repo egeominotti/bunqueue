@@ -437,7 +437,7 @@ cache and event projection, never the distributed lock authority. See
 The TCP and HTTP servers are thin adapters: both decode a request into a command
 and call the shared `handleCommand` dispatcher against the single `QueueManager`
 instance created in `bootServer()`
-([`src/infrastructure/server/bootstrap.ts:145-147`](../src/infrastructure/server/bootstrap.ts)).
+([`src/infrastructure/server/bootstrap.ts:90-92`](../src/infrastructure/server/bootstrap.ts)).
 See [TCP Server Handlers](./features/tcp-server-handlers.md) and
 [HTTP / REST / SSE / WebSocket API](./features/http-api.md).
 
@@ -471,7 +471,7 @@ writers.
 
 **(b) Standalone SQLite server (TCP + HTTP).** `bunqueue start` (or bare `bunqueue`) boots
 both transports, S3 backup, the cloud agent, the stats interval, and graceful
-shutdown ([`bootstrap.ts:97`](../src/infrastructure/server/bootstrap.ts)). Many
+shutdown ([`bootstrap.ts:42`](../src/infrastructure/server/bootstrap.ts)). Many
 clients connect over TCP `:6789` / HTTP `:6790`. Trade-off: a network hop and
 msgpack encode/decode per op, but a single source of truth and full observability.
 

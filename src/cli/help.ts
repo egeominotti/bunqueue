@@ -3,6 +3,7 @@
  */
 
 import { stdoutColorEnabled } from '../shared/colorSupport';
+import { renderBrandHeader } from '../infrastructure/server/bannerFormat';
 
 /** Print version information */
 export function printVersion(version: string): void {
@@ -14,16 +15,11 @@ export function renderVersion(version: string): string {
 }
 
 /** Render main help, optionally without terminal escapes for JSON output. */
-export function renderHelp(color = stdoutColorEnabled()): string {
-  const magenta = color ? '\x1b[35m' : '';
-  const reset = color ? '\x1b[0m' : '';
-  const dim = color ? '\x1b[2m' : '';
-  const bold = color ? '\x1b[1m' : '';
+export function renderHelp(color = stdoutColorEnabled(), truecolor?: boolean): string {
+  const header = renderBrandHeader(color, { indent: '   ', truecolor });
 
   return `
-${magenta}   (\\(\\        ${reset}
-${magenta}   ( -.-)      ${bold}bunqueue${reset}
-${magenta}   o_(")(")    ${reset}${dim}One queue. Any language.${reset}
+${header}
 
 USAGE:
   bunqueue [command] [options]
