@@ -22,7 +22,7 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
   items={[
     'Four official SDKs speaking versioned binary MessagePack TCP protocol v3 (port 6789) with native TLS and token auth.',
     'Produce from Node.js, Deno, Cloudflare Workers, or Go and process in Python GPU/vLLM workers, Rust, or Bun against the same queue.',
-    'Every SDK passes all 22 protocol conformance checks (C01-C22, including weight, tags, minWaitMs/minWaiting, and job.stream()) against both SQLite and PostgreSQL 19.0 in CI.',
+    'Every SDK passes all 23 protocol conformance checks (C01-C23, including weight, tags, minWaitMs/minWaiting, job.stream(), and WorkerOptions.name / job.processedBy) against both SQLite and PostgreSQL 19.0 in CI.',
     'Need embedded zero-server storage inside a single Bun process? Use the core bunqueue package (see Quick Start).',
   ]}
 />
@@ -96,6 +96,7 @@ Canonical TypeScript (`bunqueue-client`) shares the exact Bun `Worker` option se
 
 | Option | Defaults across Python / Go / Rust | Notes |
 | --- | --- | --- |
+| `name` | unset (`Name` Go / `name` TS, Py, Rust) | Optional custom worker display name (trimmed, `1..256` UTF-16 code units, no NUL `\0`); sent on `RegisterWorker` and `PULL`/`PULLB` as `workerName` (omitted when unnamed in Python, Go, Rust, `bunqueue-client/legacy`, and `SandboxedWorker`; canonical TypeScript `Worker` sends `worker.workerName` defaulting to `queueKey`) to stamp `job.processedBy` (`processed_by` in Python/Rust, `ProcessedBy()` in Go) |
 | `concurrency` | `4` (Python, Go, Rust) | Parallel jobs per worker process |
 | `batchSize` | `10` (Python, Go, Rust) | Jobs fetched per `PULLB` (capped at `1000` and free slots) |
 | `pollTimeout` | `5000` ms | Server-side long-poll wait (max `30000` ms) |
@@ -121,6 +122,7 @@ All four SDKs compile parent/child trees (`add`) and chains (`addChain` / `add_c
 | Queue + Worker + Auth + TLS | Full | Full | Full | Full |
 | Weighted TPM (`weight`), GPU `tags`, `minWaitMs`/`minWaiting` | Full | Full | Full | Full |
 | Live Streaming (`job.stream`, `getJobStream`, `streamJob`) | Full | Full | Full | Full |
+| Worker naming (`name`) & `job.processedBy` attribution | Full | Full | Full | Full |
 | Job handle methods | Full (35 + 2 batch) | 16 | 11 | 10 |
 | Flows (`PUSHF` + readback) | Full | Full | Tree, chain + readback | Create only |
 | QueueGroup & `forward()` | Full | - | - | - |
@@ -129,4 +131,4 @@ All four SDKs compile parent/child trees (`add`) and chains (`addChain` / `add_c
 
 ## Write your own client
 
-Want to support another language? Implement the length-prefixed MessagePack [TCP protocol reference](/api/tcp/) ([wire architecture](/architecture/tcp-protocol/)), browse the [TypeScript API reference](/reference/), and validate against the [22-check conformance suite (C01-C22)](https://github.com/egeominotti/bunqueue/tree/main/sdk/conformance). Browsers lack raw TCP sockets and should talk to your backend or HTTP API (including `GET /jobs/:id/stream` SSE) instead.
+Want to support another language? Implement the length-prefixed MessagePack [TCP protocol reference](/api/tcp/) ([wire architecture](/architecture/tcp-protocol/)), browse the [TypeScript API reference](/reference/), and validate against the [23-check conformance suite (C01-C23)](https://github.com/egeominotti/bunqueue/tree/main/sdk/conformance). Browsers lack raw TCP sockets and should talk to your backend or HTTP API (including `GET /jobs/:id/stream` SSE) instead.

@@ -122,6 +122,7 @@ export abstract class BunqueueRuntime<T, R> {
 
   private buildWorkerOptions(options: BunqueueOptions<T, R>): WorkerOptions {
     return {
+      name: options.workerName,
       connection: options.connection,
       embedded: options.embedded,
       dataPath: options.dataPath,

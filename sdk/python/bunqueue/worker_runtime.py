@@ -61,6 +61,8 @@ class WorkerRuntime(WorkerLifecycle):
             pull_cmd["minWaiting"] = self.min_waiting
         if self._tags:
             pull_cmd["tags"] = list(self._tags)
+        if self._custom_name:
+            pull_cmd["workerName"] = self._custom_name
 
         response = self.connection.call(pull_cmd, timeout=self.poll_timeout_ms / 1000 + 10)
         if self.connection.connected and self.connection.generation != self._registered_generation:

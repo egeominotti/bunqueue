@@ -164,6 +164,8 @@ export interface BunqueueOptions<T = unknown, R = unknown> {
   routes?: Record<string, Processor<T, R>>;
   batch?: BatchConfig<T, R>;
   concurrency?: number;
+  /** Optional custom worker name (trimmed, 1..256 chars, no NUL). */
+  workerName?: string;
   connection?: BunqueueConnection;
   defaultJobOptions?: JobOptions;
   autorun?: boolean;

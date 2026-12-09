@@ -7,6 +7,8 @@ import type { ConnectionOptions } from '../../types';
  * are honoured exactly.
  */
 export interface SandboxedWorkerOptions {
+  /** Optional worker display name (trimmed, 1..256 chars). */
+  name?: string;
   processor: string;
   concurrency?: number;
   maxMemory?: number;

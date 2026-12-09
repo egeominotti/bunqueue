@@ -41,6 +41,7 @@ interface PullRequestOptions {
   signal?: AbortSignal;
   group?: GroupPullOptions;
   pullFilter?: PullFilterOptions;
+  processedBy?: string;
 }
 
 /**
@@ -52,7 +53,8 @@ export async function pullJob(
   ctx: PullContext,
   signal?: AbortSignal,
   groupOptions?: GroupPullOptions,
-  pullFilter?: PullFilterOptions
+  pullFilter?: PullFilterOptions,
+  processedBy?: string
 ): Promise<Job | null> {
   assertGroupPullOptions(groupOptions);
   assertPullFilterOptions(pullFilter);
@@ -63,7 +65,15 @@ export async function pullJob(
 
   while (true) {
     if (signal?.aborted || ctx.isShutdown?.()) return null;
-    const attempt = await tryPullFromShard(queue, idx, ctx, signal, groupOptions, normalizedFilter);
+    const attempt = await tryPullFromShard(
+      queue,
+      idx,
+      ctx,
+      signal,
+      groupOptions,
+      normalizedFilter,
+      processedBy
+    );
     const job = attempt.job;
 
     if (job) {
@@ -115,7 +125,8 @@ async function tryPullFromShard(
   ctx: PullContext,
   signal?: AbortSignal,
   groupOptions?: GroupPullOptions,
-  pullFilter?: PullFilterOptions
+  pullFilter?: PullFilterOptions,
+  processedBy?: string
 ): Promise<PullAttempt> {
   return await withWriteLock(ctx.shardLocks[idx], () => {
     const shard = ctx.shards[idx];
@@ -138,15 +149,11 @@ async function tryPullFromShard(
         pullFilter?.tags
       );
       if (!threshold.satisfied) {
-        return {
-          job: null,
-          nextRunAt: threshold.nextRunAt,
-          notifyEpoch,
-        };
+        return { job: null, nextRunAt: threshold.nextRunAt, notifyEpoch };
       }
     }
 
-    const scan = createDequeueScan(groupOptions, pullFilter);
+    const scan = createDequeueScan(groupOptions, pullFilter, processedBy);
     try {
       const result = tryDequeueNextJob(shard, queue, now, ctx, scan);
       return result.status === 'job'
@@ -242,7 +249,7 @@ async function tryPullBatchFromShard(
   ctx: PullContext,
   options: PullRequestOptions
 ): Promise<BatchPullAttempt> {
-  const { signal, group: groupOptions, pullFilter } = options;
+  const { signal, group: groupOptions, pullFilter, processedBy } = options;
   return await withWriteLock(ctx.shardLocks[idx], () => {
     const shard = ctx.shards[idx];
     const notifyEpoch = shard.getNotifyEpoch();
@@ -265,25 +272,17 @@ async function tryPullBatchFromShard(
         pullFilter?.tags
       );
       if (!threshold.satisfied) {
-        return {
-          jobs,
-          nextRunAt: threshold.nextRunAt,
-          notifyEpoch,
-        };
+        return { jobs, nextRunAt: threshold.nextRunAt, notifyEpoch };
       }
     }
 
-    const scan = createDequeueScan(groupOptions, pullFilter);
+    const scan = createDequeueScan(groupOptions, pullFilter, processedBy);
 
     try {
       while (jobs.length < count) {
         const result = tryDequeueNextJob(shard, queue, now, ctx, scan);
-
-        if (result.status === 'job') {
-          jobs.push(result.job);
-        } else {
-          break;
-        }
+        if (result.status !== 'job') break;
+        jobs.push(result.job);
       }
 
       return { jobs, nextRunAt: scan.nextRunAt, notifyEpoch };

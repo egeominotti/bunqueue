@@ -11,6 +11,7 @@ import { rejectLegacyConnectionOptions } from '../../legacyConnectionOptions';
 import { getSharedManager } from '../../manager';
 import { resolveToken } from '../../resolveToken';
 import { getSharedPool, type TcpConnectionPool } from '../../tcpPool';
+import { resolveWorkerName } from '../../worker/runtime/options';
 import { type QueueOps, createEmbeddedOps, createTcpOps } from '../queueOps';
 import type {
   RequiredSandboxedWorkerOptions,
@@ -43,6 +44,7 @@ export abstract class SandboxedState<T = unknown> extends EventEmitter {
   }
 
   protected readonly queueName: string;
+  readonly workerName: string | undefined;
   protected readonly options: RequiredSandboxedWorkerOptions;
   protected readonly workers: WorkerProcess[] = [];
   protected running = false;
@@ -79,6 +81,7 @@ export abstract class SandboxedState<T = unknown> extends EventEmitter {
     // an invalid option leaks nothing.
     const durations = resolveSandboxedDurations(options, Boolean(options.connection));
     const concurrency = resolveConcurrency(options.concurrency);
+    this.workerName = resolveWorkerName(options.name, 'SandboxedWorker');
     const minWaitMs = assertPullFilterField(options.minWaitMs, 'minWaitMs', 'SandboxedWorker: ');
     const minWaiting = assertPullFilterField(options.minWaiting, 'minWaiting', 'SandboxedWorker: ');
     const tags = assertPullFilterTags(options.tags, 'SandboxedWorker: ');
@@ -92,9 +95,13 @@ export abstract class SandboxedState<T = unknown> extends EventEmitter {
     if (this.connection) {
       this.tcp = getSharedPool(this.connection);
       this.holdsPool = true;
-      this.ops = createTcpOps(this.tcp, this.pullFilter);
+      this.ops = createTcpOps(this.tcp, this.pullFilter, this.workerName);
     } else {
-      this.ops = createEmbeddedOps(options.manager ?? getSharedManager(), this.pullFilter);
+      this.ops = createEmbeddedOps(
+        options.manager ?? getSharedManager(),
+        this.pullFilter,
+        this.workerName
+      );
     }
 
     this.heartbeatInterval = durations.heartbeatInterval;

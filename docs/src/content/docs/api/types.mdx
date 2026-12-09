@@ -48,6 +48,7 @@ For `new Worker<T, R>(name, processor, opts)`:
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
+| `name` | `string` | queue key | Optional custom worker display name (trimmed, `1..256` chars, no NUL); `worker.name` stays the queue name (BullMQ v5 parity), `worker.opts.name` holds the trimmed name, and `worker.workerName` holds `opts.name ?? queueKey`. Sent in `RegisterWorker` and `PULL`/`PULLB` (`workerName`) to stamp `job.processedBy` (`BunqueueOptions.workerName` and `SandboxedWorkerOptions.name` also forward `workerName`) |
 | `concurrency` | `number` | `1` | Parallel jobs processed by this worker |
 | `autorun` | `boolean` | `true` | Start pulling immediately (call `worker.run()` when `false`) |
 | `connection` / `embedded` / `dataPath` / `prefixKey` | same as `QueueOptions` | TCP default | Backend transport and namespace |
@@ -71,7 +72,7 @@ Returned by `Queue` lookups and passed into `Worker` processors:
 
 | Member Group | Key Members | Notes |
 | --- | --- | --- |
-| **Identity & Payload** | `id`, `name`, `data: T`, `queueName`, `opts: JobOptions`, `token?`, `processedBy?` | `id` is UUID v7 or custom `jobId` |
+| **Identity & Payload** | `id`, `name`, `data: T`, `queueName`, `opts: JobOptions`, `token?`, `processedBy?` | `id` is UUID v7 or custom `jobId`; `processedBy` holds the claiming worker name/ID (`undefined` when never claimed) |
 | **Timing & Retries** | `timestamp`, `delay`, `priority`, `processedOn?`, `finishedOn?`, `attemptsMade`, `attemptsStarted`, `stalledCounter` | Millisecond epoch timestamps |
 | **Outcomes & Flows** | `progress`, `returnvalue?`, `failedReason?`, `stacktrace`, `parent?`, `parentKey?`, `deduplicationId?`, `repeatJobKey?` | `parentKey` uses `queueName:jobId` |
 | **State & Introspection** | `getState()`, `isWaiting()`, `isActive()`, `isDelayed()`, `isCompleted()`, `isFailed()`, `isWaitingChildren()`, `toJSON()`, `asJSON()` | `getState()` returns `'waiting' \| 'prioritized' \| 'delayed' \| 'active' \| 'completed' \| 'failed' \| 'waiting-children' \| 'unknown'` |
@@ -79,7 +80,7 @@ Returned by `Queue` lookups and passed into `Worker` processors:
 | **Transitions & Wait** | `remove()`, `retry()`, `discard()`, `moveToCompleted()`, `moveToFailed()`, `moveToWait()`, `moveToDelayed(ts)`, `moveToWaitingChildren()`, `waitUntilFinished(events, ttl?)` | Active transitions require matching `token` when leased |
 | **Flow & Batch Helpers** | `getChildrenValues<R>()`, `getFailedChildrenValues()`, `getIgnoredChildrenFailures()`, `getDependencies()`, `getDependenciesCount()`, `removeChildDependency()`, `removeUnprocessedChildren()`, `removeDeduplicationKey()`, `getBatch?()`, `setAsFailed?(err)` | `getBatch` and `setAsFailed` exist on native batch deliveries |
 
-**Manual pulls (`ManualJob<T>`):** Returned by `worker.getNextJob()` for manual ack/fail loops; exposes the raw broker record (`id`, `queue`, `name`, `data: T`, `priority`, `createdAt`, `runAt`, `attempts`, `maxAttempts`, `progress`, `tags`, `token?`) without `Job<T>` methods.
+**Manual pulls (`ManualJob<T>`):** Returned by `worker.getNextJob()` for manual ack/fail loops; exposes the raw broker record (`id`, `queue`, `name`, `data: T`, `priority`, `createdAt`, `runAt`, `attempts`, `maxAttempts`, `progress`, `tags`, `processedBy?`, `token?`) without `Job<T>` methods.
 
 ## `JobOptions` & `BackoffOptions`
 

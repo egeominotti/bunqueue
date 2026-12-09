@@ -40,6 +40,7 @@ export abstract class WorkerManual<T = unknown, R = unknown> extends WorkerContr
       ...materializeJob(job),
       name: payload.name,
       data: payload.data as T,
+      ...(job.processedBy !== undefined ? { processedBy: job.processedBy } : {}),
       ...(token ? { token } : {}),
     };
     const delivery = this.trackDelivery({ job: manualJob, token });
@@ -72,7 +73,8 @@ export abstract class WorkerManual<T = unknown, R = unknown> extends WorkerContr
           this.opts.lockDuration,
           undefined,
           undefined,
-          this.opts.pullFilter
+          this.opts.pullFilter,
+          this.workerName
         );
         return job ? this.registerManualJob(job, lockToken) : undefined;
       }
@@ -81,7 +83,8 @@ export abstract class WorkerManual<T = unknown, R = unknown> extends WorkerContr
         pullTimeout,
         undefined,
         undefined,
-        this.opts.pullFilter
+        this.opts.pullFilter,
+        this.workerName
       );
       return job ? this.registerManualJob(job, null) : undefined;
     }
@@ -92,6 +95,7 @@ export abstract class WorkerManual<T = unknown, R = unknown> extends WorkerContr
       queue: this.queueKey,
       timeout: pullTimeout,
     };
+    if (this.workerName) command.workerName = this.workerName;
     if (this.opts.pullFilter?.minWaitMs) command.minWaitMs = this.opts.pullFilter.minWaitMs;
     if (this.opts.pullFilter?.minWaiting) command.minWaiting = this.opts.pullFilter.minWaiting;
     if (this.opts.pullFilter?.tags?.length) command.tags = this.opts.pullFilter.tags;

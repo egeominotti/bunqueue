@@ -89,11 +89,13 @@ let worker = Worker::new(
         }
         job.stream_event("token", Value::from("Hello"))
             .map_err(|err| ProcessError::retryable(err.to_string()))?;
+        let _claimed_by = job.processed_by();
         deliver(job.data())
             .map(|_| Value::from("done"))
             .map_err(|err| ProcessError::retryable(err.to_string()))
     },
     WorkerOptions {
+        name: Some("gpu-eu-1".into()),                      // optional display name (1..256 chars; stamps job.processed_by())
         concurrency: 8,
         batch_size: 10,
         poll_timeout_ms: 5_000,

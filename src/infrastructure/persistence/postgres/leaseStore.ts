@@ -20,7 +20,8 @@ export class PostgresLeaseStore extends PostgresAdmissionStore {
     owner = this.config.brokerId,
     leaseDurationMs = this.config.leaseDurationMs,
     groupOptions?: GroupPullOptions,
-    pullFilter?: PullFilterOptions
+    pullFilter?: PullFilterOptions,
+    processedBy?: string
   ): Promise<ClaimedPostgresJob[]> {
     assertGroupPullOptions(groupOptions);
     assertPullFilterOptions(pullFilter);
@@ -32,6 +33,7 @@ export class PostgresLeaseStore extends PostgresAdmissionStore {
       leaseDurationMs,
       groupOptions,
       pullFilter,
+      processedBy,
     });
   }
 

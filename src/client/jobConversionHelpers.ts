@@ -86,7 +86,7 @@ export function buildJobProperties<T>(
     parentKey: buildParentKey(job),
     opts: jobOpts,
     token,
-    processedBy,
+    processedBy: processedBy ?? job.processedBy,
     // deduplicationId reflects the requested jobId OR deduplication.id. customId
     // now holds ONLY an explicit jobId (the dedup id rides on uniqueKey since the
     // dedup-replace fix), so fall back to uniqueKey — mirrors the TCP proxy's

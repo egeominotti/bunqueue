@@ -46,7 +46,7 @@ export function createSimpleJob<T>(
     parentKey: reflected.parentKey,
     opts: reflected.opts,
     token: undefined,
-    processedBy: undefined,
+    processedBy: meta?.processedBy,
     deduplicationId: reflected.deduplicationId,
     repeatJobKey: reflected.repeatJobKey,
     attemptsStarted,

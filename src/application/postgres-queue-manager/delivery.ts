@@ -11,6 +11,7 @@ import {
   normalizePullFilter,
   type PullFilterOptions,
 } from '../../domain/types/pullFilter';
+import { normalizeWorkerName } from '../../domain/types/worker';
 import {
   createJob,
   DEFAULT_LOCK_TTL,
@@ -135,7 +136,8 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
     timeoutMs = 0,
     signal?: AbortSignal,
     groupOptions?: GroupPullOptions,
-    pullFilter?: PullFilterOptions
+    pullFilter?: PullFilterOptions,
+    workerName?: string
   ): Promise<Job | null> {
     // The base engine's argument rules (a clamped wait): this override does not call super.
     const claims = await this.claimUntil(
@@ -146,7 +148,8 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
       undefined,
       signal,
       groupOptions,
-      pullFilter
+      pullFilter,
+      normalizeWorkerName(workerName)
     );
     return claims[0]?.job ?? null;
   }
@@ -158,7 +161,8 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
     lockTtl = DEFAULT_LOCK_TTL,
     signal?: AbortSignal,
     groupOptions?: GroupPullOptions,
-    pullFilter?: PullFilterOptions
+    pullFilter?: PullFilterOptions,
+    workerName?: string
   ): Promise<{ job: Job | null; token: string | null }> {
     assertLockDuration(lockTtl, 'lockTtl');
     const wait = pullTimeoutArgument(timeoutMs);
@@ -170,7 +174,8 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
       lockTtl,
       signal,
       groupOptions,
-      pullFilter
+      pullFilter,
+      this.resolveProcessedBy(owner, workerName)
     );
     const claim = claims[0];
     return claim ? { job: claim.job, token: claim.token } : { job: null, token: null };
@@ -182,7 +187,8 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
     timeoutMs = 0,
     signal?: AbortSignal,
     groupOptions?: GroupPullOptions,
-    pullFilter?: PullFilterOptions
+    pullFilter?: PullFilterOptions,
+    workerName?: string
   ): Promise<Job[]> {
     const claims = await this.claimUntil(
       queue,
@@ -192,7 +198,8 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
       undefined,
       signal,
       groupOptions,
-      pullFilter
+      pullFilter,
+      normalizeWorkerName(workerName)
     );
     return claims.map((claim) => claim.job);
   }
@@ -205,7 +212,8 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
     lockTtl = DEFAULT_LOCK_TTL,
     signal?: AbortSignal,
     groupOptions?: GroupPullOptions,
-    pullFilter?: PullFilterOptions
+    pullFilter?: PullFilterOptions,
+    workerName?: string
   ): Promise<{ jobs: Job[]; tokens: string[] }> {
     assertLockDuration(lockTtl, 'lockTtl');
     const claims = await this.claimUntil(
@@ -216,7 +224,8 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
       lockTtl,
       signal,
       groupOptions,
-      pullFilter
+      pullFilter,
+      this.resolveProcessedBy(owner, workerName)
     );
     return {
       jobs: claims.map((claim) => claim.job),
@@ -232,7 +241,8 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
     leaseDurationMs?: number,
     signal?: AbortSignal,
     groupOptions?: GroupPullOptions,
-    pullFilter?: PullFilterOptions
+    pullFilter?: PullFilterOptions,
+    processedBy?: string
   ) {
     assertGroupPullOptions(groupOptions);
     assertPullFilterOptions(pullFilter);
@@ -257,7 +267,8 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
           owner,
           leaseDurationMs,
           groupOptions,
-          normalizedFilter
+          normalizedFilter,
+          processedBy
         );
         for (const claim of admitted) {
           this.applyPostgresClaim(claim);

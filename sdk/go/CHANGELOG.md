@@ -28,6 +28,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Support custom worker display names and job attribution via
+  `WorkerOptions.Name`, `Worker.Name() string`, and `Job.ProcessedBy() string`:
+  non-empty `Name` values are trimmed and validated (1..256 UTF-16 code units,
+  no NUL rune) with fail-fast errors in `Worker.Run()` before any wire I/O,
+  sent on `RegisterWorker` and as `workerName` on `PULLB` (omitted when
+  unnamed so older brokers stay compatible and fall back to `WorkerID`), and
+  exposed on jobs via `Job.ProcessedBy()`.
 - Support incremental job streaming via `Job.Stream(data, event...)`,
   `Queue.GetJobStream(jobID, opts...)`, and `Queue.StreamJob(ctx, jobID, opts...)`
   along with `JobStreamReceipt`, `JobStreamChunk`, `JobStreamResult`,

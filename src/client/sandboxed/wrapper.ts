@@ -85,6 +85,7 @@ self.onmessage = async (event) => {
       queue: job.queue,
       attempts: job.attempts,
       parentId: job.parentId,
+      processedBy: job.processedBy,
       progress: (value) => {
         self.postMessage({ type: 'progress', jobId: job.id, progress: value });
       },

@@ -93,9 +93,10 @@ const worker = new Worker('inference', async (job) => {
   if (!job.data.prompt) throw new UnrecoverableError('missing prompt'); // skips retries -> DLQ
   await job.stream({ delta: 'Working...' }, { event: 'token' }); // optional live stream chunk
   const output = await runInference(job.data.prompt);
-  return { output };
+  return { output, worker: job.processedBy };
 }, {
   embedded: false,
+  name: 'gpu-eu-1', // optional display name (1..256 chars); worker.name stays 'inference', worker.workerName === 'gpu-eu-1'
   connection: { host: 'localhost', port: 6789, token: process.env.BUNQUEUE_TOKEN },
   concurrency: 10, lockDuration: 30_000, heartbeatInterval: 10_000,
   // Optional AI/GPU fleet controls:
@@ -183,6 +184,7 @@ import { Bunqueue } from 'bunqueue-client';
 
 const app = new Bunqueue('notifications', {
   embedded: false,
+  workerName: 'notifications-eu-1', // forwarded to WorkerOptions.name
   connection: { host: 'localhost', port: 6789, token: process.env.BUNQUEUE_TOKEN },
   routes: {
     'send-email': async (job) => ({ sent: true }),

@@ -108,6 +108,7 @@ getStats(): { total: number; active: number; totalProcessed: number; totalFailed
 - `interface Worker` (`worker.ts:11`)
 - `interface CreateWorkerOptions` (`worker.ts:29`)
 - `createWorker(name, queues?, concurrency=1, opts?): Worker` (`worker.ts:38`)
+- `validateWorkerName(value, field?)` + `normalizeWorkerName(value)` (`worker.ts:82,95`): validate and trim optional worker display names (non-empty, `1..256` UTF-16 code units, no NUL `\0`).
 - `interface JobLogEntry` + `createLogEntry()` also live in this file
   (`worker.ts:63,70`) but belong to [Webhooks, Events & Job Logs](./webhooks-and-events.md),
   not the worker registry.
@@ -127,10 +128,10 @@ filtered live view.
 
 ### TCP commands handled (via `QueueManager` / `handlers/monitoring.ts`)
 
-- `RegisterWorker` → `handleRegisterWorker` (`src/infrastructure/server/handlers/monitoring/workers.ts:27-64`); fields:
-  `name`, `queues`, `concurrency?`, `workerId?`, `hostname?`, `pid?`, `startedAt?`
-  (`src/domain/types/commands/workers.ts:24-33`). `clientId` is injected server-side from the connection
-  (`src/infrastructure/server/handlers/monitoring/workers.ts:33-39`).
+- `RegisterWorker` → `handleRegisterWorker` (`src/infrastructure/server/handlers/monitoring/workers.ts:31-108`); fields:
+  `name` (trimmed before storing; non-empty, max 256 chars), `queues`, `concurrency?`, `workerId?`, `hostname?`, `pid?`, `startedAt?`
+  (`src/domain/types/commands/workers.ts:24-33`). `clientId` is injected server-side from the connection.
+  Locked `PULL`/`PULLB` commands that omit an explicit `workerName` fall back to `workerManager.get(owner)?.name ?? owner` when stamping `job.processedBy`.
 - `UnregisterWorker` → `handleUnregisterWorker` (`src/infrastructure/server/handlers/monitoring/workers.ts:66-79`); field `workerId`.
 - `ListWorkers` → `handleListWorkers` (`src/infrastructure/server/handlers/monitoring/workers.ts:87-138`).
 - `Heartbeat` (worker-level) → `handleHeartbeat` (`src/infrastructure/server/handlers/monitoring/health.ts:66-98`); fields:
@@ -295,7 +296,9 @@ continues without calling `fireCronJob`
 heartbeating is treated as absent even before it is reaped. See
 [Scheduler & Cron](./scheduler-and-cron.md).
 
-The Bun client `Worker.run()` registers in the selected runtime. Embedded mode
+The Bun client `Worker.run()` registers in the selected runtime using
+`worker.workerName` (`opts.name ?? queueKey`, while `worker.name` stays the queue
+name for BullMQ v5 compatibility). Embedded mode
 calls `QueueManager.registerWorker`; TCP mode sends `RegisterWorker` and
 re-registers after a pooled reconnect. A separate worker-level heartbeat keeps
 `activeJobs`, processed, failed, and liveness data current. `close()` unregisters

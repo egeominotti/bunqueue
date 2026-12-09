@@ -98,6 +98,10 @@ All four official SDKs expose optional positive-safe-integer job `weight` (`weig
 
 All four official SDKs expose stateless worker capability routing (`tags` in TypeScript canonical/legacy, Python `Worker`/`Bunqueue`, and Rust `WorkerOptions::tags`; `Tags` in Go `WorkerOptions`), deduplicating and omitting `tags` on `PULLB` when empty/unset so older brokers stay compatible, and verified cross-language via ALL (`@>`) containment check `C21` on both SQLite and PostgreSQL 19.0.
 
+### Worker Display Name & Job Attribution (`WorkerOptions.name` & `job.processedBy`, #220 / #221)
+
+All four official SDKs expose optional custom worker display names (`WorkerOptions.name` and `BunqueueOptions.workerName` in TypeScript canonical and legacy entries; `Worker(..., name=...)` and `Bunqueue(..., worker_name=...)` in Python; `WorkerOptions.Name` and `Worker.Name()` in Go; `WorkerOptions::name` in Rust) and job attribution (`job.processedBy` in TypeScript, `job.processed_by` in Python, `job.ProcessedBy()` in Go, `job.processed_by()` in Rust). Custom names are trimmed and validated locally (non-empty, `1..256` UTF-16 code units, no NUL `\0`), sent in `RegisterWorker` and as `workerName` on `PULL`/`PULLB`, and verified cross-language by conformance check `C23` on both SQLite and PostgreSQL 19.0. Python, Go, Rust, `bunqueue-client/legacy`, and `SandboxedWorker` omit `workerName` on `PULL`/`PULLB` when unnamed for backward compatibility with older brokers, whereas the default canonical TypeScript `Worker` defaults `worker.workerName` to `queueKey` and sends `workerName` on every `PULL`/`PULLB` to avoid `RegisterWorker`-vs-`PULL` races.
+
 ## Core feature parity audit
 
 The source-level audit on **2026-08-01** compared the public Bun client with
@@ -446,10 +450,10 @@ Native regression suites cover protocol encoding, option mapping, failure
 classification, timeout/reconnect behavior, authentication, TLS verification,
 worker concurrency/lease behavior, atomic flow rejection, and telemetry
 isolation.
-The shared conformance suite then validates 18 public protocol behaviors
-against a fresh broker through each SDK's real driver. Every official SDK must
+The shared conformance suite then validates 23 public protocol behaviors
+(`C01-C23`) against a fresh broker through each SDK's real driver. Every official SDK must
 pass the same checks twice: once with the unchanged SQLite backend and once with
-PostgreSQL 18.6. Storage remains a broker concern. Driver processes retain their
+PostgreSQL 19.0. Storage remains a broker concern. Driver processes retain their
 language toolchain environment, while a case-insensitive policy removes
 bunqueue, PostgreSQL/libpq, AWS/S3, storage/TLS, and delimiter-named credential
 variables; endpoints and optional tokens arrive only through the driver

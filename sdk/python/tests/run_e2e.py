@@ -56,6 +56,7 @@ import test_skeptic_r1_conn
 import test_skeptic_r1_shutdown
 import test_skeptic_r1_socket_io
 import test_skeptic_r1_worker
+import test_worker_name_processed_by
 import test_worker_pull_errors
 import test_worker_pull_filter
 import test_worker_pull_tags
@@ -86,6 +87,7 @@ def main() -> int:
     # Broker-free Worker error-path and 0.2.0-compatibility tests (also
     # collected by pytest).
     for module in (
+        test_worker_name_processed_by,
         test_worker_pull_errors,
         test_worker_pull_filter,
         test_worker_pull_tags,

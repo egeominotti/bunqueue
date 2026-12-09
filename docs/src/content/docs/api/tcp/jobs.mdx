@@ -27,8 +27,8 @@ Part of the [TCP protocol reference](/api/tcp/) (shared framing, auth, pipelinin
 | [`PUSH`](#push) | `queue`, `name`, `data?`, `priority?`, `delay?`, `weight?`, `tags?`, `maxAttempts?`, `backoff?`, `groupId?`, `durable?` | `{ "ok": true, "id": "..." }` | Single job admission (UUID v7 or custom `jobId`) |
 | [`PUSHB`](#pushb) | `queue`, `jobs[]` | `{ "ok": true, "ids": [...] }` | Batch admission; intra-batch `dependsOn` via `customId` |
 | [`PUSHF`](#pushf) | `jobs[]` (`id`, `queue`, `input`) | `{ "ok": true, "data": { "jobs": [...] } }` | Atomic multi-queue flow graph commit |
-| [`PULL`](#pull) | `queue`, `timeout?`, `owner?`, `lockTtl?`, `detach?`, `group?`, `tags?`, `minWaitMs?`, `minWaiting?` | `{ "ok": true, "job": ..., "token"? }` | Claim next job; `token` returned when `owner` is set |
-| [`PULLB`](#pullb) | `queue`, `count`, `timeout?`, `owner?`, `lockTtl?`, `group?`, `tags?`, `minWaitMs?`, `minWaiting?` | `{ "ok": true, "jobs": [...], "tokens"? }` | Batch claim (`count`: 1-1000) |
+| [`PULL`](#pull) | `queue`, `timeout?`, `owner?`, `workerName?`, `lockTtl?`, `detach?`, `group?`, `tags?`, `minWaitMs?`, `minWaiting?` | `{ "ok": true, "job": ..., "token"? }` | Claim next job; `token` returned when `owner` is set |
+| [`PULLB`](#pullb) | `queue`, `count`, `timeout?`, `owner?`, `workerName?`, `lockTtl?`, `group?`, `tags?`, `minWaitMs?`, `minWaiting?` | `{ "ok": true, "jobs": [...], "tokens"? }` | Batch claim (`count`: 1-1000) |
 | [`ACK`](#ack) | `id`, `result?`, `token?`, `removeOnComplete?` | `{ "ok": true }` | Complete active job (no-op `already-finalized` on stale lease) |
 | [`ACKB`](#ackb) | `ids[]`, `results?[]`, `tokens?[]`, `removeOnCompletes?[]` | `{ "ok": true }` | All tokens validated before mutation |
 | [`FAIL`](#fail) | `id`, `error?`, `stack?`, `unrecoverable?`, `token?`, `removeOnFail?` | `{ "ok": true }` | Retry with backoff or move terminally to DLQ |
@@ -113,24 +113,24 @@ Atomically commit a resolved, potentially multi-queue FlowProducer graph. Valida
 
 ### PULL
 
-Claim the next available job (`timeout`: `0..60000` ms default `0`; `owner`: enables lock lease and returns `token`; `lockTtl`: finite ms default `30000`, rejects `NaN`/infinity before claiming; `detach`: skips disconnect auto-release for CLI pulls, ignored when `owner` is set; `tags`: optional `string[]` ALL/`@>` capability filter up to 64 tags; `minWaitMs` / `minWaiting`: optional non-negative safe-integer overflow predicates composed in `AND`). Returns `job: null` when none available; omits `token` without `owner`.
+Claim the next available job (`timeout`: `0..60000` ms default `0`; `owner`: enables lock lease and returns `token`; `workerName`: optional trimmed display name `1..256` UTF-16 code units, no NUL `\0`, stamping `job.processedBy` on `active` transition with precedence `workerName -> registered worker name for owner -> owner`, or omitted on anonymous lockless pulls; `lockTtl`: finite ms default `30000`, rejects `NaN`/infinity before claiming; `detach`: skips disconnect auto-release for CLI pulls, ignored when `owner` is set; `tags`: optional `string[]` ALL/`@>` capability filter up to 64 tags; `minWaitMs` / `minWaiting`: optional non-negative safe-integer overflow predicates composed in `AND`). Returns `job: null` when none available; omits `token` without `owner`. `job.processedBy` is persisted across `active`, `completed`, and `failed`/DLQ states (omitted when never claimed) and overwritten when a subsequent worker claims a retry.
 
 ```jsonc
 {
-  "cmd": "PULL", "queue": "inference", "timeout": 5000, "owner": "worker-1", "lockTtl": 30000,
+  "cmd": "PULL", "queue": "inference", "timeout": 5000, "owner": "worker-1", "workerName": "gpu-eu-1", "lockTtl": 30000,
   "tags": ["gpu:h100", "region:eu"], "minWaitMs": 2000, "minWaiting": 10,
   "group": { "concurrency": 2, "limit": { "max": 100000, "duration": 60000 } }
 }
-// -> { "ok": true, "job": { "id": "019ce9d7-...", "queue": "inference", "name": "chat", "data": {} }, "token": "tok-1" }
+// -> { "ok": true, "job": { "id": "019ce9d7-...", "queue": "inference", "name": "chat", "data": {}, "processedBy": "gpu-eu-1" }, "token": "tok-1" }
 ```
 
 ### PULLB
 
-Batch pull `count` (`1..1000`) jobs with optional `timeout` (`0..60000`), `owner`, `lockTtl`, `group` defaults, `tags`, `minWaitMs`, and `minWaiting` (`tokens` included only when `owner` is supplied; `minWaiting` evaluated once at batch entry).
+Batch pull `count` (`1..1000`) jobs with optional `timeout` (`0..60000`), `owner`, `workerName`, `lockTtl`, `group` defaults, `tags`, `minWaitMs`, and `minWaiting` (`tokens` included only when `owner` is supplied; `minWaiting` evaluated once at batch entry).
 
 ```jsonc
-{ "cmd": "PULLB", "queue": "inference", "count": 10, "timeout": 5000, "owner": "worker-1", "lockTtl": 30000, "tags": ["gpu:h100"] }
-// -> { "ok": true, "jobs": [{ "id": "019ce9d7-..." }], "tokens": ["tok-1"] }
+{ "cmd": "PULLB", "queue": "inference", "count": 10, "timeout": 5000, "owner": "worker-1", "workerName": "gpu-eu-1", "lockTtl": 30000, "tags": ["gpu:h100"] }
+// -> { "ok": true, "jobs": [{ "id": "019ce9d7-...", "processedBy": "gpu-eu-1" }], "tokens": ["tok-1"] }
 ```
 
 ### ACK

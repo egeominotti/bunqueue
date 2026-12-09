@@ -187,7 +187,7 @@ const worker = new Worker<{ url: string }>('reports', async (job) => {
 | `progress` / `returnvalue` | `number` / `unknown` | Latest numeric progress and stored return value |
 | `failedReason` / `stacktrace` | `string` / `string[] \| null` | Last failure message and captured stack lines |
 | `attemptsMade` / `attemptsStarted` / `stalledCounter` | `number` | Completed failures, total attempts started, and stall recoveries |
-| `token` / `processedBy` | `string \| undefined` | Active lease token (when `useLocks: true`) and worker ID |
+| `token` / `processedBy` | `string \| undefined` | Active lease token (when `useLocks: true`) and worker name/ID that claimed the job (`undefined` when never claimed; persisted across active, completed, and failed/DLQ states) |
 | `deduplicationId` / `repeatJobKey` | `string \| undefined` | Deduplication key or repeat/scheduler key if present |
 | `parent` / `parentKey` | `object` / `string` | Flow parent reference (`<queue>:<id>`) |
 
@@ -219,6 +219,7 @@ Shared TypeScript `WorkerOptions` (`bunqueue/client` and `bunqueue-client`); Pyt
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
+| `name` | `string` | queue key | Optional custom worker display name (trimmed, `1..256` chars, no NUL). `worker.name` stays the queue name (BullMQ v5 parity), `worker.opts.name` holds the trimmed custom name, and `worker.workerName` holds `opts.name ?? queueKey`. Sent in `RegisterWorker` and `PULL`/`PULLB` (`workerName`) to stamp `job.processedBy`. Also supported via `SandboxedWorkerOptions.name` (stamps `job.processedBy` on pulls without `RegisterWorker`) and `BunqueueOptions.workerName`. |
 | `embedded` | `boolean` | `false` | Run against the in-process Bun engine |
 | `dataPath` | `string` | env / memory | Embedded SQLite path (must match `Queue`; ignored in TCP mode) |
 | `concurrency` | `number` | `1` | Parallel jobs (or batch calls with `batch`); accepts `> 0` or `Infinity` |

@@ -75,6 +75,7 @@ export function mapCloudCommandJob(job: Job) {
     ...(job.weight !== undefined && job.weight > 1 && { weight: job.weight }),
     debounceId: job.debounceId ?? undefined,
     debounceTtl: job.debounceTtl ?? undefined,
+    ...(job.processedBy !== undefined && { processedBy: job.processedBy }),
     timeline: job.timeline.length > 0 ? job.timeline : undefined,
   };
 }

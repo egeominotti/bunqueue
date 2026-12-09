@@ -11,6 +11,7 @@ import {
   validatePullFilterField,
   validatePullFilterTags,
 } from '../../../domain/types/pullFilter';
+import { normalizeWorkerName, validateWorkerName } from '../../../domain/types/worker';
 import { pullTimeoutArgument } from '../../../domain/job/options';
 import { safeTimeout } from '../../../shared/timers';
 import type { HandlerContext } from '../types';
@@ -65,8 +66,10 @@ export async function handlePull(
     validateLockDuration(cmd.lockTtl, 'lockTtl') ??
     validatePullFilterField(cmd.minWaitMs, 'minWaitMs') ??
     validatePullFilterField(cmd.minWaiting, 'minWaiting') ??
-    validatePullFilterTags(cmd.tags);
+    validatePullFilterTags(cmd.tags) ??
+    validateWorkerName(cmd.workerName, 'workerName');
   if (pullError) return resp.error(pullError, reqId);
+  const workerName = normalizeWorkerName(cmd.workerName);
   const pullFilter = normalizePullFilter({
     minWaitMs: cmd.minWaitMs,
     minWaiting: cmd.minWaiting,
@@ -82,7 +85,8 @@ export async function handlePull(
       cmd.lockTtl ?? undefined,
       ctx.signal,
       cmd.group,
-      pullFilter
+      pullFilter,
+      workerName
     );
     if (job && ctx.connectionSignal?.aborted) {
       await ctx.queueManager.moveActiveToWait(job.id, token ?? undefined).catch(() => undefined);
@@ -101,7 +105,8 @@ export async function handlePull(
     cmd.timeout,
     ctx.signal,
     cmd.group,
-    pullFilter
+    pullFilter,
+    workerName
   );
   if (job && ctx.connectionSignal?.aborted && !cmd.detach) {
     await ctx.queueManager.moveActiveToWait(job.id).catch(() => undefined);
@@ -132,8 +137,10 @@ export async function handlePullBatch(
     validateLockDuration(cmd.lockTtl, 'lockTtl') ??
     validatePullFilterField(cmd.minWaitMs, 'minWaitMs') ??
     validatePullFilterField(cmd.minWaiting, 'minWaiting') ??
-    validatePullFilterTags(cmd.tags);
+    validatePullFilterTags(cmd.tags) ??
+    validateWorkerName(cmd.workerName, 'workerName');
   if (pullError) return resp.error(pullError, reqId);
+  const workerName = normalizeWorkerName(cmd.workerName);
   const pullFilter = normalizePullFilter({
     minWaitMs: cmd.minWaitMs,
     minWaiting: cmd.minWaiting,
@@ -150,7 +157,8 @@ export async function handlePullBatch(
       cmd.lockTtl ?? undefined,
       ctx.signal,
       cmd.group,
-      pullFilter
+      pullFilter,
+      workerName
     );
     if (jobs.length > 0 && ctx.connectionSignal?.aborted) {
       await Promise.allSettled(
@@ -175,7 +183,8 @@ export async function handlePullBatch(
     cmd.timeout ?? 0,
     ctx.signal,
     cmd.group,
-    pullFilter
+    pullFilter,
+    workerName
   );
   if (jobs.length > 0 && ctx.connectionSignal?.aborted) {
     await Promise.allSettled(jobs.map((job) => ctx.queueManager.moveActiveToWait(job.id)));

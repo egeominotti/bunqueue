@@ -20,13 +20,13 @@ type WorkerOptions struct {
 	Port               int
 	Token              string
 	TLS                *TLSOptions
-	Concurrency        int     // default 4
-	BatchSize          int     // default 10, clamped to [1, 1000] (server PULLB cap)
-	PollTimeoutMs      int     // default 5000, capped at 30000; negative = non-blocking pulls (see emptyPullDelay)
-	LockTtlMs          int     // default 30000; zero or negative uses the default
-	HeartbeatIntervalS float64 // positive seconds enable heartbeats (clamped to [1ms, max time.Duration]); zero/negative/non-finite disables
-	DisableHeartbeat   bool    // explicit off, even when HeartbeatIntervalS is positive
-	Name               string
+	Concurrency        int               // default 4
+	BatchSize          int               // default 10, clamped to [1, 1000] (server PULLB cap)
+	PollTimeoutMs      int               // default 5000, capped at 30000; negative = non-blocking pulls (see emptyPullDelay)
+	LockTtlMs          int               // default 30000; zero or negative uses the default
+	HeartbeatIntervalS float64           // positive seconds enable heartbeats (clamped to [1ms, max time.Duration]); zero/negative/non-finite disables
+	DisableHeartbeat   bool              // explicit off, even when HeartbeatIntervalS is positive
+	Name               string            // optional worker display name (trimmed, 1..256 UTF-16 units, no NUL; empty uses WorkerID)
 	Group              *GroupPullOptions // optional broker-enforced per-group defaults
 	MinWaitMs          int               // only claim jobs waiting at least N ms (0 = disabled, clamped to [0, 2^53-1])
 	MinWaiting         int               // only claim when at least N ready jobs wait (0 = disabled, clamped to [0, 2^53-1])
@@ -56,6 +56,8 @@ type Worker struct {
 	lockTtlMs           int
 	heartbeatIntervalS  float64
 	name                string
+	customName          string
+	nameErr             error
 	group               map[string]any
 	minWaitMs           int
 	minWaiting          int
@@ -123,7 +125,8 @@ func NewWorker(queue string, processor Processor, opts WorkerOptions) *Worker {
 	}
 	hostname, _ := os.Hostname()
 	workerID := defaultWorkerID(hostname, os.Getpid(), rand.Uint32())
-	name := opts.Name
+	customName, nameErr := normalizeWorkerName(opts.Name)
+	name := customName
 	if name == "" {
 		name = workerID
 	}
@@ -150,6 +153,8 @@ func NewWorker(queue string, processor Processor, opts WorkerOptions) *Worker {
 		lockTtlMs:            lockTtl,
 		heartbeatIntervalS:   heartbeat,
 		name:                 name,
+		customName:           customName,
+		nameErr:              nameErr,
 		group:                groupPullToWire(opts.Group),
 		minWaitMs:            clampPullFilter(opts.MinWaitMs),
 		minWaiting:           clampPullFilter(opts.MinWaiting),
@@ -186,6 +191,9 @@ func (w *Worker) On(event string, fn func(...any)) *Worker {
 // Returns ErrWorkerAlreadyRunning if called concurrently while already running.
 // If Stop() or Close() was already called before Run(), Run exits immediately.
 func (w *Worker) Run() error {
+	if w.nameErr != nil {
+		return w.nameErr
+	}
 	if w.tagsErr != nil {
 		return w.tagsErr
 	}

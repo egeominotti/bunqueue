@@ -20,6 +20,10 @@ export function metadataFromJob(job: TerminalJobView, embeddedResult?: unknown):
     delay: opts.delay ?? 0,
     processedOn: job.startedAt ?? undefined,
     finishedOn: job.completedAt ?? undefined,
+    processedBy:
+      typeof job.processedBy === 'string' && job.processedBy.length > 0
+        ? job.processedBy
+        : undefined,
     opts,
     stacktrace: job.stacktrace ?? null,
     returnvalue: Object.hasOwn(job, 'returnvalue') ? job.returnvalue : embeddedResult,

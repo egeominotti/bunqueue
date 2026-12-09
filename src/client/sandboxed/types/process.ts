@@ -44,6 +44,7 @@ export interface IPCRequest {
     queue: string;
     attempts: number;
     parentId?: string;
+    processedBy?: string;
   };
 }
 

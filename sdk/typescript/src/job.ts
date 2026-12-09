@@ -112,6 +112,12 @@ export class Job<T = unknown> {
   get state(): string | undefined {
     return this.raw.state === undefined ? undefined : String(this.raw.state);
   }
+  /** Name of the worker that claimed/processed this job, when available. */
+  get processedBy(): string | undefined {
+    return typeof this.raw.processedBy === 'string' && this.raw.processedBy.length > 0
+      ? this.raw.processedBy
+      : undefined;
+  }
   /** Per-job rate-limit cost/weight when > 1; undefined for default weight 1. */
   get weight(): number | undefined {
     return readJobWeight(this.raw);

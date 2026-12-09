@@ -2,6 +2,7 @@ import type { BatchWorkerOptions, ConnectionOptions, GroupWorkerOptions } from '
 import type { PullFilterOptions } from '../../../domain/types/pullFilter';
 
 export interface ExtendedWorkerOptions {
+  name?: string;
   concurrency: number;
   autorun: boolean;
   heartbeatInterval: number;

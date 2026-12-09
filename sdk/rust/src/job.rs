@@ -93,6 +93,13 @@ impl Job {
         get(&self.raw, "state").and_then(Value::as_str)
     }
 
+    /// Worker name/identity that last processed this job (`None` when unset).
+    pub fn processed_by(&self) -> Option<&str> {
+        get(&self.raw, "processedBy")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+    }
+
     pub fn attempts_made(&self) -> i64 {
         get(&self.raw, "attempts")
             .and_then(value_as_i64)

@@ -268,7 +268,7 @@ export abstract class SandboxedLifecycle<T = unknown> extends SandboxedState<T> 
   private acquirePool(): void {
     if (!this.connection || this.holdsPool) return;
     this.tcp = getSharedPool(this.connection);
-    this.ops = createTcpOps(this.tcp, this.pullFilter);
+    this.ops = createTcpOps(this.tcp, this.pullFilter, this.workerName);
     this.holdsPool = true;
   }
 

@@ -27,6 +27,7 @@ mod wire_depth;
 mod worker;
 mod worker_lifecycle;
 mod worker_limits;
+mod worker_name;
 mod worker_outcome;
 mod worker_runtime;
 mod worker_state;
@@ -51,6 +52,8 @@ mod telemetry_tests;
 mod wire_tests;
 #[cfg(test)]
 mod worker_join_tests;
+#[cfg(test)]
+mod worker_name_tests;
 #[cfg(test)]
 mod worker_rereg_tests;
 #[cfg(test)]

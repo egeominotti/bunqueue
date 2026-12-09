@@ -152,6 +152,8 @@ export interface BunqueueOptions<T = unknown, R = unknown> {
   processor?: Processor<T, R>;
   routes?: Record<string, Processor<T, R>>;
   batch?: BatchConfig<T, R>;
+  /** Optional worker display name forwarded to WorkerOptions.name. */
+  workerName?: string;
   concurrency?: number;
   connection?: ConnectionOptions;
   embedded?: boolean;

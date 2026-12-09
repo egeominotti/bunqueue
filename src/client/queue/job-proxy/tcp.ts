@@ -43,7 +43,7 @@ class TcpJobProxy<T> implements Job<T> {
   readonly parentKey?: string;
   readonly opts: JobOptions;
   readonly token?: string = undefined;
-  readonly processedBy?: string = undefined;
+  readonly processedBy?: string;
   readonly deduplicationId?: string;
   readonly repeatJobKey?: string;
   readonly attemptsStarted: number;
@@ -83,6 +83,7 @@ class TcpJobProxy<T> implements Job<T> {
     this.delay = reflected.delay;
     this.processedOn = meta.processedOn;
     this.finishedOn = meta.finishedOn;
+    this.processedBy = meta.processedBy;
     this.stacktrace = reflected.stacktrace;
     this.returnvalue = reflected.returnvalue;
     this.failedReason = reflected.failedReason;

@@ -19,6 +19,7 @@ export interface JobReflectionMeta {
   delay?: number;
   processedOn?: number;
   finishedOn?: number;
+  processedBy?: string;
   opts?: JobOptions;
   timestamp?: number;
   stacktrace?: string[] | null;

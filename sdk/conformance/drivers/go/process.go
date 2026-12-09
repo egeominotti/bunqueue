@@ -37,6 +37,9 @@ func jobView(job *bunqueue.Job) map[string]any {
 	if weight := job.Weight(); weight > 1 {
 		view["weight"] = weight
 	}
+	if processedBy := job.ProcessedBy(); processedBy != "" {
+		view["processedBy"] = processedBy
+	}
 	return view
 }
 
@@ -103,6 +106,9 @@ func processUntil(req map[string]any) error {
 				return nil, err
 			}
 		}
+		if behavior == "returnProcessedBy" {
+			return job.ProcessedBy(), nil
+		}
 		if hasResult {
 			return resultVal, nil
 		}
@@ -123,6 +129,13 @@ func processUntil(req map[string]any) error {
 	}
 	if v, ok := req["minWaiting"]; ok {
 		workerOpts.MinWaiting = int(num(v, 0))
+	}
+	if rawVal, exists := req["workerName"]; exists && rawVal != nil {
+		s, ok := rawVal.(string)
+		if !ok {
+			return fmt.Errorf("workerName must be a string")
+		}
+		workerOpts.Name = s
 	}
 	if rawVal, exists := req["tags"]; exists && rawVal != nil {
 		rawTags, ok := rawVal.([]any)

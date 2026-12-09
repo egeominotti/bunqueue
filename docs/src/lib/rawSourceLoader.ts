@@ -41,7 +41,7 @@ export function homepageAgentMarkdown(site: string, version: string): string {
     '',
     '- **AI, LLM & GPU primitives built in:** 64-bit weighted TPM rate limiting (`weight`), stateless capability/GPU tag routing (`tags` with `@>` matching and strict group FIFO), multi-tier overflow pull predicates (`minWaitMs`, `minWaiting`), and bounded worker-to-client incremental SSE streaming (`job.stream()`, `GET /jobs/:id/stream`, `Last-Event-ID` replay, PostgreSQL HA cross-broker fan-out).',
     '- **Embedded SQLite WAL to PostgreSQL 17-19 HA:** Start embedded in-process on Bun (memory or one-file SQLite WAL) or run active-active stateless TCP/HTTP brokers on PostgreSQL 17-19 with zero external message broker.',
-    '- **Polyglot SDKs across 6 runtimes (C01-C22):** Enqueue from TypeScript (Bun, Node.js, Deno, Cloudflare Workers), Go, or Rust and process on Python PyTorch/vLLM GPU workers over one binary MessagePack TCP v3 protocol.',
+    '- **Polyglot SDKs across 6 runtimes (C01-C23):** Enqueue from TypeScript (Bun, Node.js, Deno, Cloudflare Workers), Go, or Rust and process on Python PyTorch/vLLM GPU workers over one binary MessagePack TCP v3 protocol.',
     '- **Durable AI Agent Workflows & Operations:** Multi-step saga orchestration with compensation, `.parallel()`, `.branch()`, `.sleep()`, `.waitFor()` human approvals, `bunqueue top` TUI, Web Dashboard, native TLS with `SIGHUP` reload, Prometheus metrics, S3 backups, and a 79-tool MCP server (`bunqueue-mcp`).',
     '',
     '## Quick install',

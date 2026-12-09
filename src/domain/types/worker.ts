@@ -77,3 +77,23 @@ export function createLogEntry(
     message,
   };
 }
+
+/** Validate an optional worker name field on pull/register commands. */
+export function validateWorkerName(value: unknown, field = 'workerName'): string | null {
+  if (value === undefined) return null;
+  if (typeof value !== 'string') {
+    return `${field} must be a non-empty string (max 256 chars)`;
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > 256 || trimmed.includes('\0')) {
+    return `${field} must be a non-empty string (max 256 chars)`;
+  }
+  return null;
+}
+
+/** Trim an optional worker name, collapsing non-string or blank values to undefined. */
+export function normalizeWorkerName(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const t = value.trim();
+  return t.length > 0 ? t : undefined;
+}

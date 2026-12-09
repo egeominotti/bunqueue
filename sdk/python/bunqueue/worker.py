@@ -22,6 +22,7 @@ from .worker_options import (
     resolve_pull_filter,
     resolve_pull_tags,
     resolve_worker_durations,
+    resolve_worker_name,
 )
 from .worker_runtime import WorkerRuntime
 
@@ -73,8 +74,9 @@ class Worker(EventEmitter, WorkerRuntime):
         )
         self.min_wait_ms, self.min_waiting = resolve_pull_filter(min_wait_ms, min_waiting)
         self._tags: Optional[Tuple[str, ...]] = resolve_pull_tags(tags)
+        self._custom_name: Optional[str] = resolve_worker_name(name)
         self.worker_id = f"py-{_socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
-        self.name = name or self.worker_id
+        self.name = self._custom_name or self.worker_id
         self.group = dict(group) if group is not None else None
 
         self._owns_connection = connection is None

@@ -944,7 +944,20 @@ Within that lock, a claim:
 5. locks a narrow ID/order tuple with `FOR UPDATE SKIP LOCKED` before applying
    the batch limit, then fetches payloads only for locked IDs; and
 6. writes payloads, opaque tokens, owner, broker ID, lease deadlines, and pulled
-   events with set-based statements before commit.
+   events with set-based statements before commit. During claim preparation
+   (`claimBatch.ts`), `job.processedBy` is stamped (when resolved, or cleared on
+   anonymous lockless re-claim) and recorded as `worker` on the active
+   `JobTimelineEntry` inside the existing `payload_base64` update, requiring
+   zero PostgreSQL schema migration (`POSTGRES_SCHEMA_VERSION` stays `27`).
+   `PostgresQueueManagerDelivery` resolves `processedBy` via
+   `resolveProcessedBy(owner, workerName)` on locked pulls
+   (`pullWithLock` / `pullBatchWithLock`), where the `workerManager.get(owner)?.name`
+   fallback when `workerName` is omitted is broker-local (a legacy client
+   registered on Broker A pulling without `workerName` from Broker B falls back
+   to `owner`, while stateless `workerName` on `PULL`/`PULLB` is authoritative
+   cross-broker), and passes only `normalizeWorkerName(workerName)` on lockless
+   `pull` / `pullBatch` so anonymous lockless claims never leak the internal
+   `brokerId` into `job.processedBy`.
 
 Ungrouped candidate ordering remains deterministic: higher priority first, then
 the LIFO partition, then FIFO by ready time and ID. Grouped jobs use ascending
@@ -1683,7 +1696,9 @@ sequences are:
   advisory lock prevents connection-local allocation order from diverging from
   same-namespace commit order.
 
-Job/options/results/policies are MessagePack `BYTEA` values. Indexed scalar
+Job/options/results/policies are MessagePack `BYTEA` values (including
+`job.processedBy`, written into `bunqueue_jobs.payload` on claim with zero
+schema migration; `POSTGRES_SCHEMA_VERSION` stays `27`). Indexed scalar
 columns are duplicated beside the payload for locking, filtering, and ordering.
 
 ## Feature parity and intentional boundaries

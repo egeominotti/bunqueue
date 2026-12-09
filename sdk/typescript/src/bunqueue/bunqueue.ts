@@ -78,6 +78,7 @@ export class Bunqueue<T = unknown, R = unknown> {
       worker = new Worker<T, R>(this.name, (job: Job<T>) => this.processJob(job), {
         ...conn,
         concurrency: opts.concurrency,
+        name: opts.workerName,
         autorun: opts.autorun,
         heartbeatIntervalS:
           opts.heartbeatInterval !== undefined ? opts.heartbeatInterval / 1000 : undefined,

@@ -106,6 +106,12 @@ commands are summarized in [CLAUDE.md](CLAUDE.md).
   1..256 UTF-16 code units, no NUL bytes), deduplicate in first-seen order with
   defensive copies on input and `Worker.Tags()`, omit `"tags"` on `PULLB` when
   empty, and fail fast in `Worker.Run()` before any wire frame on invalid input.
+  Optional `WorkerOptions.Name` trims and validates custom worker names
+  (1..256 UTF-16 code units, no NUL rune; empty falls back to `WorkerID`),
+  exposes the effective name via `Worker.Name()`, forwards `"workerName"` on
+  `PULLB` only when a custom name is configured, and fails fast in
+  `Worker.Run()` / `pollOnce()` before any wire I/O on invalid input; jobs
+  expose broker-recorded attribution via `Job.ProcessedBy()`.
   Default `WorkerID` truncates hostnames so the ID is always `<= 256` UTF-8
   bytes, and reconnect/terminal-retry backoffs apply bounded jitter.
 - Every active delivery is tracked by a unique delivery ID paired with

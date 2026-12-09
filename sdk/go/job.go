@@ -99,6 +99,15 @@ func (j *Job) Tags() []string {
 	return parseJobTags(j.Raw["tags"])
 }
 
+// ProcessedBy returns the name (or id) of the worker that claimed or processed
+// the job, or "" if the broker has not recorded one.
+func (j *Job) ProcessedBy() string {
+	if j == nil || j.Raw == nil {
+		return ""
+	}
+	return asString(j.Raw["processedBy"])
+}
+
 // UpdateProgress reports progress (the server requires the job to be ACTIVE).
 func (j *Job) UpdateProgress(progress float64, message string) error {
 	command := map[string]any{"cmd": "Progress", "id": j.ID(), "progress": progress}

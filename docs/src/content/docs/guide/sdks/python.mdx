@@ -73,10 +73,11 @@ def process(job):
         raise UnrecoverableError("missing prompt")  # skip retries -> DLQ
     for tok in generate_tokens(job.data["prompt"]):
         job.stream({"delta": tok}, event="token")   # lease-fenced SSE/TCP stream
-    return {"done": True}
+    return {"done": True, "worker": job.processed_by}
 
 worker = Worker(
     "inference", process, host="localhost", port=6789,
+    name="gpu-eu-1",                                # optional display name (1..256 chars, stamps job.processed_by)
     tags=["gpu:h100", "region:eu"],                 # ALL (@>) capability routing
     min_wait_ms=0, min_waiting=0,                   # optional spot/overflow predicates
     concurrency=4, batch_size=10, poll_timeout_ms=5000, lock_ttl_ms=30000, heartbeat_interval_s=10,
@@ -158,6 +159,7 @@ from bunqueue import Bunqueue
 
 app = Bunqueue(
     "notifications",
+    worker_name="notifications-eu-1",               # forwarded to Worker(name=...)
     routes={
         "send-email": lambda job: {"sent": True},
         "send-sms": lambda job: {"sent": True},

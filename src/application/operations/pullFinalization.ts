@@ -4,6 +4,27 @@ import { processingShardIndex } from '../../shared/hash';
 import { throughputTracker } from '../throughputTracker';
 import type { PullContext } from './pullStateTransition';
 
+const previousProcessedBy = new WeakMap<Job, string | undefined>();
+
+/** Snapshot a job's previous processedBy before a pull overwrites it. */
+export function recordPreviousProcessedBy(job: Job): void {
+  previousProcessedBy.set(job, job.processedBy);
+}
+
+/** Restore a job's pre-claim processedBy when a pull handoff is aborted. */
+export function restorePreviousProcessedBy(job: Job): void {
+  if (!previousProcessedBy.has(job)) return;
+  const prev = previousProcessedBy.get(job);
+  if (prev === undefined) delete job.processedBy;
+  else job.processedBy = prev;
+  previousProcessedBy.delete(job);
+}
+
+/** Drop the pre-claim processedBy snapshot once delivery succeeds. */
+export function clearPreviousProcessedBy(job: Job): void {
+  previousProcessedBy.delete(job);
+}
+
 interface PulledEvent extends JobEvent {
   readonly jobId: JobId;
 }
@@ -18,9 +39,19 @@ function createPulledEvent(job: Job, queue: string, ctx: PullContext): PulledEve
   };
 }
 
+function needsOptionsUpdate(job: Job): boolean {
+  return job.processedBy !== undefined || previousProcessedBy.get(job) !== undefined;
+}
+
 function persistActive(job: Job, fallbackStartedAt: number, ctx: PullContext): void {
   try {
-    ctx.storage?.markActive(job.id, job.startedAt ?? fallbackStartedAt, job.timeline);
+    ctx.storage?.markActive(
+      job.id,
+      job.startedAt ?? fallbackStartedAt,
+      job.timeline,
+      job,
+      needsOptionsUpdate(job)
+    );
   } catch {
     // Non-fatal: the in-memory processing map remains authoritative.
   }
@@ -39,6 +70,8 @@ function persistActiveBatch(
         jobId: job.id,
         startedAt: job.startedAt ?? events[index].timestamp,
         timeline: job.timeline,
+        job,
+        updateOptions: needsOptionsUpdate(job),
       }))
     );
   } catch {
@@ -51,11 +84,15 @@ function persistActiveBatch(
 /** Persist and publish a single processing handoff. */
 export function finalizeProcessing(job: Job, queue: string, ctx: PullContext): boolean {
   const event = createPulledEvent(job, queue, ctx);
-  if (!event) return false;
+  if (!event) {
+    clearPreviousProcessedBy(job);
+    return false;
+  }
   persistActive(job, event.timestamp, ctx);
   ctx.totalPulled.value++;
   throughputTracker.pullRate.increment();
   ctx.broadcast(event);
+  clearPreviousProcessedBy(job);
   return true;
 }
 
@@ -74,5 +111,6 @@ export function finalizeProcessingBatch(jobs: Job[], queue: string, ctx: PullCon
   throughputTracker.pullRate.increment(delivered.length);
   if (ctx.broadcastBatch) ctx.broadcastBatch(events);
   else for (const event of events) ctx.broadcast(event);
+  for (const job of jobs) clearPreviousProcessedBy(job);
   return delivered;
 }

@@ -88,7 +88,7 @@ class PublicJob<T> implements Job<T> {
     this.parentKey = buildParentKey(job);
     this.opts = buildJobOpts(job);
     this.token = ctx.token;
-    this.processedBy = ctx.processedBy;
+    this.processedBy = ctx.processedBy ?? job.processedBy;
     this.deduplicationId = job.customId ?? job.uniqueKey ?? undefined;
     this.repeatJobKey = buildRepeatJobKey(job);
     this.attemptsStarted = job.attempts;

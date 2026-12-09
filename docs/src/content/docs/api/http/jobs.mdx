@@ -65,16 +65,17 @@ Forwards the full job option set (`customId` instead of `jobId`, `maxAttempts` i
 
 ### Pull a Job
 
-`GET /queues/:queue/jobs[?timeout=ms&tags=a,b&minWaitMs=ms&minWaiting=n]`
+`GET /queues/:queue/jobs[?timeout=ms&tags=a,b&minWaitMs=ms&minWaiting=n&workerName=name]`
 
 ```bash
-curl "http://localhost:6790/queues/inference/jobs?timeout=5000&tags=gpu:h100,region:eu&minWaitMs=2000&minWaiting=10"
+curl "http://localhost:6790/queues/inference/jobs?timeout=5000&tags=gpu:h100,region:eu&minWaitMs=2000&minWaiting=10&workerName=gpu-eu-1"
 ```
 
 - `timeout`: Long-poll wait in ms (`0..60000`, default `0`, `parseInt`); invalid values return `200` with `"ok": false`.
 - `tags`: Optional capability filter (ALL / `@>` containment); pass comma-separated (`?tags=gpu:h100,region:eu`) or repeated params (`?tags=gpu:h100&tags=region:eu`).
 - `minWaitMs` / `minWaiting`: Optional non-negative decimal integer overflow predicates (`runAt <= now - minWaitMs` and matching ready depth `>= minWaiting`), composed in `AND` with `tags`.
-- **Response (`200`):** `{ "ok": true, "job": { "id", "queue", "data", "priority", "weight"?, "createdAt", "runAt", "attempts", "maxAttempts", "backoff", "progress", "tags", "lifo", "removeOnComplete", "removeOnFail", ... } }` or `{ "ok": true, "job": null }`.
+- `workerName`: Optional worker display name (trimmed, non-empty, `1..256` chars, no NUL `\0`); stamps `job.processedBy` at the `active` transition (omitted on anonymous lockless pulls).
+- **Response (`200`):** `{ "ok": true, "job": { "id", "queue", "data", "priority", "weight"?, "processedBy"?, "createdAt", "runAt", "attempts", "maxAttempts", "backoff", "progress", "tags", "lifo", "removeOnComplete", "removeOnFail", ... } }` or `{ "ok": true, "job": null }`.
 - Paused or rate-limited queues return `null`. HTTP pulls are stateless (stall detection recovers unacked jobs) and honor paused groups and manual group rate limits; worker `group.concurrency`/`group.limit` require TCP `PULL`/`PULLB`.
 
 ### Pull Jobs in Batch
@@ -84,7 +85,7 @@ curl "http://localhost:6790/queues/inference/jobs?timeout=5000&tags=gpu:h100,reg
 ```bash
 curl -X POST http://localhost:6790/queues/inference/jobs/pull-batch \
   -H "Content-Type: application/json" \
-  -d '{"count": 10, "timeout": 5000, "owner": "worker-1", "lockTtl": 30000, "tags": ["gpu:h100"], "minWaitMs": 2000, "minWaiting": 10}'
+  -d '{"count": 10, "timeout": 5000, "owner": "worker-1", "workerName": "gpu-eu-1", "lockTtl": 30000, "tags": ["gpu:h100"], "minWaitMs": 2000, "minWaiting": 10}'
 ```
 
 | Field | Type | Required | Range / Notes |
@@ -92,6 +93,7 @@ curl -X POST http://localhost:6790/queues/inference/jobs/pull-batch \
 | `count` | `number` | Yes | `1` to `1000`. |
 | `timeout` | `number` | No | `0` to `60000` (default `0`), honored with or without `owner`. |
 | `owner` | `string` | No | Lock owner ID; when set, response also includes positional `tokens`. |
+| `workerName` | `string` | No | Optional worker display name (trimmed, `1..256` chars, no NUL `\0`); stamps `job.processedBy` (`workerName` -> registered worker name for `owner` -> `owner`, omitted on anonymous lockless pulls). |
 | `lockTtl` | `number` | No | Lock TTL in ms. |
 | `tags` | `string[]` | No | Capability routing filter (`@>` ALL containment; max 64 tags). |
 | `minWaitMs` | `number` | No | Only claim ready jobs waiting at least `minWaitMs` ms (`0` = disabled). |

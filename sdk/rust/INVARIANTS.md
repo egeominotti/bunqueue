@@ -106,6 +106,14 @@ the public entry points are listed in [`README.md`](README.md).
 - `min_wait_ms` and `min_waiting` default to `0`, are clamped to JS
   `Number.MAX_SAFE_INTEGER` (`9_007_199_254_740_991`), and are omitted from
   `PULLB` when `0` so older brokers never receive unknown fields.
+- `WorkerOptions::name` defaults to `None` (omitted from `PULLB` and falling
+  back to the generated worker ID in `RegisterWorker`). When set, `Worker::run()`
+  and `Worker::run_once()` trim whitespace and reject empty strings, NUL
+  characters, or names exceeding 256 UTF-16 code units with `Error::Command`
+  before opening any socket; valid trimmed names are sent as `name` on
+  `RegisterWorker` and `workerName` on `PULLB`. `Job::processed_by()` reads the
+  non-empty `"processedBy"` string from the job snapshot (`None` when absent or
+  empty).
 - `WorkerOptions::tags` defaults to empty (`Vec::new()`), is omitted from
   `PULLB` when empty, deduplicates valid entries preserving insertion order, and
   rejects more than 64 entries, empty strings, strings exceeding 256 UTF-16 code

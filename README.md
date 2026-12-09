@@ -143,7 +143,7 @@ node jobs.mjs
 | **Go ≥ 1.26.5** | `go get github.com/egeominotti/bunqueue/sdk/go` |
 | **Rust ≥ 1.85** | [`cargo add bunqueue-client`](https://crates.io/crates/bunqueue-client) |
 
-All four SDKs share the same binary MessagePack TCP v3 protocol, `Queue` / `Worker` / atomic `FlowProducer` APIs, weighted TPM `weight`, capability `tags`, overflow `minWaitMs`/`minWaiting`, `job.stream()`, and the **22-check conformance suite (`C01–C22`)** ([SDK guide →](https://bunqueue.dev/guide/sdks/)).
+All four SDKs share the same binary MessagePack TCP v3 protocol, `Queue` / `Worker` / atomic `FlowProducer` APIs, weighted TPM `weight`, capability `tags`, overflow `minWaitMs`/`minWaiting`, `job.stream()`, custom `WorkerOptions.name` / `job.processedBy`, and the **23-check conformance suite (`C01-C23`)** ([SDK guide →](https://bunqueue.dev/guide/sdks/)).
 
 ### Scale out with PostgreSQL 17–19
 

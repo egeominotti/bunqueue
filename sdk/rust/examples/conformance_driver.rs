@@ -216,6 +216,9 @@ fn job_view(job: Option<Job>) -> Json {
         if let Some(weight) = job.weight() {
             fields.insert("weight".into(), json!(weight));
         }
+        if let Some(processed_by) = job.processed_by() {
+            fields.insert("processedBy".into(), json!(processed_by));
+        }
         Json::Object(fields)
     })
     .unwrap_or(Json::Null)

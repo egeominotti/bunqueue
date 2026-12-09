@@ -82,6 +82,7 @@ export class CompactJob {
   declare readonly weight?: number;
   declare readonly durable?: boolean;
   declare manuallyParked?: boolean;
+  declare processedBy?: string;
 
   constructor(
     id: JobId,
@@ -256,6 +257,7 @@ function materializeJobInternal(job: Job, mutableEmptyArrays: boolean): Job {
     ...(job.weight !== undefined && job.weight > 1 && { weight: job.weight }),
     durable: job.durable,
     ...(job.manuallyParked !== undefined && { manuallyParked: job.manuallyParked }),
+    ...(job.processedBy !== undefined && { processedBy: job.processedBy }),
     timeline: job.timeline,
   };
   return plain;

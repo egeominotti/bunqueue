@@ -4,6 +4,7 @@ use std::time::Duration;
 use rmpv::Value;
 
 use crate::wire::{MAX_SAFE_INT, Map, map};
+use crate::worker_name::trimmed_worker_name;
 use crate::{Error, Result, WorkerOptions};
 
 /// Maximum number of capability tags allowed on a `PULL` / `PULLB` predicate.
@@ -74,8 +75,8 @@ fn normalize_tags(tags: &mut Vec<String>) {
     tags.retain(|tag| seen.insert(tag.clone()));
 }
 
-/// Build the `PULLB` argument map, omitting `minWaitMs`, `minWaiting`, and
-/// `tags` when disabled/empty for wire compatibility with older brokers.
+/// Build the `PULLB` argument map, omitting `minWaitMs`, `minWaiting`, `tags`,
+/// and `workerName` when disabled/empty/unset for wire compatibility.
 pub(crate) fn build_pull_fields(queue: &str, owner: &str, options: &WorkerOptions) -> Map {
     let mut fields = map([
         ("queue", Value::from(queue)),
@@ -87,6 +88,9 @@ pub(crate) fn build_pull_fields(queue: &str, owner: &str, options: &WorkerOption
         ("owner", Value::from(owner)),
         ("lockTtl", Value::from(options.lock_ttl_ms)),
     ]);
+    if let Some(worker_name) = trimmed_worker_name(options.name.as_deref()) {
+        fields.push((Value::from("workerName"), Value::from(worker_name)));
+    }
     if options.min_wait_ms > 0 {
         fields.push((
             Value::from("minWaitMs"),

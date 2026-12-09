@@ -17,12 +17,13 @@ function prepareClaims(
   rows: readonly PostgresJobRow[],
   input: {
     owner: string;
+    processedBy?: string;
     leaseMs: number;
     now: number;
     brokerId: string;
   }
 ): ClaimedPostgresJob[] {
-  const { owner, leaseMs, now, brokerId } = input;
+  const { owner, processedBy, leaseMs, now, brokerId } = input;
   const leaseDurationMs = postgresStoredLeaseMs(leaseMs);
   return rows.map((row) => {
     const job: Job = decodePostgresJob(row).job;
@@ -31,8 +32,10 @@ function prepareClaims(
     const leaseUntil = postgresClaimLeaseUntil(now, leaseMs, job);
     job.startedAt = now;
     job.lastHeartbeat = now;
+    if (processedBy !== undefined) job.processedBy = processedBy;
+    else if (job.processedBy !== undefined) delete job.processedBy;
     if (job.timeline.length < MAX_TIMELINE_ENTRIES) {
-      job.timeline.push({ state: 'active', timestamp: now, worker: owner });
+      job.timeline.push({ state: 'active', timestamp: now, worker: processedBy ?? owner });
     }
     return { job, token, owner, brokerId, leaseUntil, leaseDurationMs };
   });
@@ -137,6 +140,7 @@ export async function claimPostgresCandidates(
     queue: string;
     capacity: number;
     owner: string;
+    processedBy?: string;
     requestedLeaseMs: number;
     now: number;
     eligibleBefore?: number;
@@ -151,6 +155,7 @@ export async function claimPostgresCandidates(
     queue,
     capacity,
     owner,
+    processedBy,
     requestedLeaseMs,
     now,
     eligibleBefore = now,
@@ -172,6 +177,7 @@ export async function claimPostgresCandidates(
   const { rows, totalWeight } = filterRowsByQueueRateBudget(rawRows, queueRateBudget);
   const claimed = prepareClaims(rows, {
     owner,
+    processedBy,
     leaseMs: postgresRequestedLeaseMs(requestedLeaseMs, ctx.config.leaseDurationMs),
     now,
     brokerId: ctx.config.brokerId,

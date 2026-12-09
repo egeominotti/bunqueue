@@ -146,9 +146,10 @@ export async function claimPostgresJobs(
     leaseDurationMs: number;
     groupOptions?: GroupPullOptions;
     pullFilter?: PullFilterOptions;
+    processedBy?: string;
   }
 ): Promise<ClaimedPostgresJob[]> {
-  const { queue, count, owner, leaseDurationMs, groupOptions, pullFilter } = input;
+  const { queue, count, owner, leaseDurationMs, groupOptions, pullFilter, processedBy } = input;
   if (count <= 0) return [];
   const minWaitMs = pullFilter?.minWaitMs ?? 0;
   const minWaiting = pullFilter?.minWaiting ?? 0;
@@ -210,6 +211,7 @@ export async function claimPostgresJobs(
         queue,
         capacity,
         owner,
+        processedBy,
         requestedLeaseMs: leaseDurationMs,
         now,
         eligibleBefore,

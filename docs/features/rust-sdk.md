@@ -27,11 +27,12 @@ and does not depend on Bun at runtime.
   `group_max_size`, scheduler option validation, and conflict rejection), and
   `Job` handles.
 - `queue.rs`, `queue_query.rs`, `queue_control.rs`, `queue_admin.rs`,
-  `worker.rs`, `worker_state.rs`, `worker_runtime.rs`, `worker_lifecycle.rs`,
+  `worker.rs`, `worker_name.rs`, `worker_state.rs`, `worker_runtime.rs`, `worker_lifecycle.rs`,
   `worker_outcome.rs`, `worker_limits.rs`, `flow.rs`, `flow_plan.rs`, and
   `flow_commit.rs` provide the public queue, bounded threaded worker (isolated
   pull, command, worker-heartbeat, and shared batched `JobHeartbeatB`
-  connections, single-runner `RunGuard`, `register_lock`-serialized
+  connections, custom `WorkerOptions::name` validation/propagation and
+  `Job::processed_by()` attribution, single-runner `RunGuard`, `register_lock`-serialized
   re-registration, `stop()` idle interruption & drain-aware/re-entrant-deferred `close()`, lease-bound
   `Job` transitions, `catch_unwind` `FAIL`, jittered interruptible transient
   `ACK`/`FAIL` retries), administration, local flow planning (with UTF-16 bounds,
@@ -85,6 +86,8 @@ batch size.
 The test harness reserves distinct TCP and HTTP ports together and serializes
 server startup through readiness, preventing parallel tests from stealing one
 another's ports. The runner starts clean normal and auth-enabled servers and
-independently verifies the Rust driver's answers; all 21 checks pass (including
-`C19` `minWaitMs` and `minWaiting` worker pull predicates, `C20` weighted rate
-limiting `weight` propagation, and `C21` worker capability `tags` routing).
+independently verifies the Rust driver's answers; all 23 checks pass (`C01-C23`,
+including `C19` `minWaitMs` and `minWaiting` worker pull predicates, `C20`
+weighted rate limiting `weight` propagation, `C21` worker capability `tags`
+routing, `C22` incremental job streaming via `Job::stream()`, and `C23`
+`Job::processed_by()` and `WorkerOptions::name` attribution).

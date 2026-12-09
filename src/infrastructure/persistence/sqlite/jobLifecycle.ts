@@ -16,6 +16,9 @@ import type { DurableAdmissionMetadata } from '../types/admission';
 import type { ActiveJobWrite, CompletedJobWrite } from '../types/sqlite';
 import { SqliteAdmission } from './admission';
 
+const UPDATE_JOB_STATE_WITH_OPTIONS_SQL =
+  'UPDATE jobs SET state = ?, started_at = ?, timeline = ?, extended_options = ? WHERE id = ?';
+
 /** Buffered admission and lifecycle state persistence. */
 export abstract class SqliteJobLifecycle extends SqliteAdmission {
   /**
@@ -114,17 +117,31 @@ export abstract class SqliteJobLifecycle extends SqliteAdmission {
     }
   }
 
-  markActive(jobId: JobId, startedAt: number, timeline?: JobTimelineEntry[]): void {
+  markActive(
+    jobId: JobId,
+    startedAt: number,
+    timeline?: JobTimelineEntry[],
+    job?: Job,
+    updateOptions?: boolean
+  ): void {
     this.writeBuffer.setPendingState(jobId, 'active');
     this.flushIfBuffered(jobId);
-    this.writeBuffer.updatePending(jobId, (job) => {
-      job.startedAt = startedAt;
-      if (timeline) job.timeline = timeline;
+    this.writeBuffer.updatePending(jobId, (buffered) => {
+      buffered.startedAt = startedAt;
+      if (timeline) buffered.timeline = timeline;
+      if (job) {
+        if (job.processedBy !== undefined) buffered.processedBy = job.processedBy;
+        else delete buffered.processedBy;
+      }
     });
     this.safeWrite(() => {
-      const res = this.statements
-        .get('updateJobState')!
-        .run('active', startedAt, timeline && timeline.length > 0 ? pack(timeline) : null, jobId);
+      const packedTimeline = timeline && timeline.length > 0 ? pack(timeline) : null;
+      const shouldUpdateOptions = Boolean(job && (updateOptions || job.processedBy !== undefined));
+      const res = shouldUpdateOptions
+        ? this.db
+            .query(UPDATE_JOB_STATE_WITH_OPTIONS_SQL)
+            .run('active', startedAt, packedTimeline, encodeJobOptions(job!), jobId)
+        : this.statements.get('updateJobState')!.run('active', startedAt, packedTimeline, jobId);
       return res.changes > 0;
     });
   }
@@ -141,19 +158,31 @@ export abstract class SqliteJobLifecycle extends SqliteAdmission {
         this.writeBuffer.updatePending(update.jobId, (job) => {
           job.startedAt = update.startedAt;
           if (update.timeline) job.timeline = update.timeline;
+          if (update.job) {
+            if (update.job.processedBy !== undefined) job.processedBy = update.job.processedBy;
+            else delete job.processedBy;
+          }
         });
       }
     }
     const rows = updates.map((update) => ({
       ...update,
       timeline: update.timeline?.length ? pack(update.timeline) : null,
+      extendedOptions:
+        update.job && (update.updateOptions || update.job.processedBy !== undefined)
+          ? encodeJobOptions(update.job)
+          : null,
     }));
     this.safeWrite(() => {
       let changes = 0;
       this.db.transaction((batch: typeof rows) => {
         const statement = this.statements.get('updateJobState')!;
+        const withOptions = this.db.query(UPDATE_JOB_STATE_WITH_OPTIONS_SQL);
         for (const row of batch) {
-          changes += statement.run('active', row.startedAt, row.timeline, row.jobId).changes;
+          const res = row.extendedOptions
+            ? withOptions.run('active', row.startedAt, row.timeline, row.extendedOptions, row.jobId)
+            : statement.run('active', row.startedAt, row.timeline, row.jobId);
+          changes += res.changes;
         }
       })(rows);
       return changes > 0;
@@ -173,11 +202,19 @@ export abstract class SqliteJobLifecycle extends SqliteAdmission {
     this.writeBuffer.updatePending(job.id, (buffered) => {
       buffered.startedAt = null;
       buffered.timeline = job.timeline;
+      if (job.processedBy !== undefined) buffered.processedBy = job.processedBy;
+      else delete buffered.processedBy;
     });
     this.safeWrite(() => {
-      const res = this.statements
-        .get('updateJobState')!
-        .run(state, null, job.timeline.length > 0 ? pack(job.timeline) : null, job.id);
+      const res = this.db
+        .query(UPDATE_JOB_STATE_WITH_OPTIONS_SQL)
+        .run(
+          state,
+          null,
+          job.timeline.length > 0 ? pack(job.timeline) : null,
+          encodeJobOptions(job),
+          job.id
+        );
       return res.changes > 0;
     });
   }

@@ -12,8 +12,12 @@ import type { WorkerGroupOptions, WorkerOptions } from './worker-types.js';
 export const MAX_BATCH_COMMAND_ITEMS = 10_000;
 const MAX_PULL_FILTER_TAGS = 64;
 const MAX_PULL_FILTER_TAG_LENGTH = 256;
+const MAX_WORKER_NAME_LENGTH = 256;
+const WORKER_NAME_ERROR = 'Worker: name must be a non-empty string (max 256 chars)';
 
 export interface ResolvedWorkerOptions {
+  /** Trimmed custom worker name (`undefined` when unnamed). */
+  name?: string;
   concurrency: number;
   batchSize: number;
   pollTimeoutMs: number;
@@ -34,6 +38,7 @@ export interface ResolvedWorkerOptions {
 export function resolveWorkerOptions(opts: WorkerOptions): ResolvedWorkerOptions {
   const ack = opts.ackBatch;
   return {
+    name: resolveWorkerName(opts.name),
     concurrency: resolveConcurrency(opts.concurrency ?? 4),
     batchSize: clampBatchSize(opts.batchSize ?? 10),
     pollTimeoutMs: clampPollTimeout(opts.pollTimeoutMs ?? 5000),
@@ -52,6 +57,18 @@ export function resolveWorkerOptions(opts: WorkerOptions): ResolvedWorkerOptions
     minWaiting: resolvePullPredicate(opts.minWaiting, 'minWaiting'),
     tags: resolvePullTags(opts.tags),
   };
+}
+
+function resolveWorkerName(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') {
+    throw new TypeError(WORKER_NAME_ERROR);
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_WORKER_NAME_LENGTH || trimmed.includes('\0')) {
+    throw new RangeError(WORKER_NAME_ERROR);
+  }
+  return trimmed;
 }
 
 function resolvePullTags(value: unknown): string[] | undefined {

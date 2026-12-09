@@ -83,3 +83,36 @@ fn json_conversion_preserves_utf8_strings_without_display_quotes() {
         serde_json::json!({"name": "customer-visible", "to": "a@b.c"})
     );
 }
+
+#[test]
+fn job_processed_by_returns_non_empty_string_only() {
+    let conn = Connection::new(ConnectionOptions::default());
+    let make = |entries: Vec<(Value, Value)>| Job::new(entries, conn.clone(), None);
+
+    assert_eq!(make(Vec::new()).processed_by(), None);
+    assert_eq!(
+        make(vec![(Value::from("processedBy"), Value::Nil)]).processed_by(),
+        None
+    );
+    assert_eq!(
+        make(vec![(Value::from("processedBy"), Value::from(""))]).processed_by(),
+        None
+    );
+    assert_eq!(
+        make(vec![(Value::from("processedBy"), Value::from(42))]).processed_by(),
+        None
+    );
+    assert_eq!(
+        make(vec![(Value::from("processedBy"), Value::from(true))]).processed_by(),
+        None
+    );
+    assert_eq!(
+        make(vec![(
+            Value::from("processedBy"),
+            Value::from("billing-worker-1")
+        )])
+        .processed_by(),
+        Some("billing-worker-1")
+    );
+    conn.close();
+}

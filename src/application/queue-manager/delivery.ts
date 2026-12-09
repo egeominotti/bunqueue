@@ -12,6 +12,7 @@ import {
 import type { AtomicFlowBatchInput, AtomicFlowBatchResult } from '../../domain/types/flow';
 import type { GroupPullOptions } from '../../domain/types/group';
 import type { PullFilterOptions } from '../../domain/types/pullFilter';
+import { normalizeWorkerName } from '../../domain/types/worker';
 import { EventType } from '../../domain/types/queue';
 import { setDlqRetryState } from '../../domain/types/dlq';
 import { withWriteLock } from '../../shared/lock';
@@ -52,22 +53,25 @@ export class QueueManagerDelivery extends QueueManagerState {
     return pushFlowBatch(batch, this.contextFactory.getPushContext());
   }
 
+  protected resolveProcessedBy(owner: string, workerName?: string): string | undefined {
+    const explicit = normalizeWorkerName(workerName);
+    if (explicit !== undefined) return explicit;
+    if (typeof owner !== 'string') return undefined;
+    return normalizeWorkerName(this.workerManager?.get(owner)?.name) ?? normalizeWorkerName(owner);
+  }
+
   async pull(
     queue: string,
     timeoutMs = 0,
     signal?: AbortSignal,
     group?: GroupPullOptions,
-    pullFilter?: PullFilterOptions
+    pullFilter?: PullFilterOptions,
+    workerName?: string
   ): Promise<Job | null> {
     const wait = pullTimeoutArgument(timeoutMs);
-    const job = await pullJob(
-      queue,
-      wait,
-      this.contextFactory.getPullContext(),
-      signal,
-      group,
-      pullFilter
-    );
+    const ctx = this.contextFactory.getPullContext();
+    const who = normalizeWorkerName(workerName);
+    const job = await pullJob(queue, wait, ctx, signal, group, pullFilter, who);
     if (job) this.scheduleJobTimeout(job);
     return job;
   }
@@ -79,10 +83,12 @@ export class QueueManagerDelivery extends QueueManagerState {
     lockTtl = DEFAULT_LOCK_TTL,
     signal?: AbortSignal,
     group?: GroupPullOptions,
-    pullFilter?: PullFilterOptions
+    pullFilter?: PullFilterOptions,
+    workerName?: string
   ): Promise<{ job: Job | null; token: string | null }> {
     assertLockDuration(lockTtl, 'lockTtl');
-    const job = await this.pull(queue, timeoutMs, signal, group, pullFilter);
+    const who = this.resolveProcessedBy(owner, workerName);
+    const job = await this.pull(queue, timeoutMs, signal, group, pullFilter, who);
     if (!job) return { job: null, token: null };
     const token = lockMgr.createLock(job.id, owner, this.contextFactory.getLockContext(), lockTtl);
     return { job, token };
@@ -94,11 +100,13 @@ export class QueueManagerDelivery extends QueueManagerState {
     timeoutMs = 0,
     signal?: AbortSignal,
     group?: GroupPullOptions,
-    pullFilter?: PullFilterOptions
+    pullFilter?: PullFilterOptions,
+    workerName?: string
   ): Promise<Job[]> {
     const wait = pullTimeoutArgument(timeoutMs);
     const ctx = this.contextFactory.getPullContext();
-    const jobs = await pullJobBatch(queue, count, wait, ctx, { signal, group, pullFilter });
+    const opts = { signal, group, pullFilter, processedBy: normalizeWorkerName(workerName) };
+    const jobs = await pullJobBatch(queue, count, wait, ctx, opts);
     for (const job of jobs) this.scheduleJobTimeout(job);
     return jobs;
   }
@@ -111,10 +119,12 @@ export class QueueManagerDelivery extends QueueManagerState {
     lockTtl = DEFAULT_LOCK_TTL,
     signal?: AbortSignal,
     group?: GroupPullOptions,
-    pullFilter?: PullFilterOptions
+    pullFilter?: PullFilterOptions,
+    workerName?: string
   ): Promise<{ jobs: Job[]; tokens: string[] }> {
     assertLockDuration(lockTtl, 'lockTtl');
-    const jobs = await this.pullBatch(queue, count, timeoutMs, signal, group, pullFilter);
+    const who = this.resolveProcessedBy(owner, workerName);
+    const jobs = await this.pullBatch(queue, count, timeoutMs, signal, group, pullFilter, who);
     const lockCtx = this.contextFactory.getLockContext();
     const tokens = jobs.map((job) => lockMgr.createLock(job.id, owner, lockCtx, lockTtl) ?? '');
     return { jobs, tokens };

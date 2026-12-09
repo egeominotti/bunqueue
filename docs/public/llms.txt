@@ -1,6 +1,6 @@
 # bunqueue
 
-> bunqueue (v2.9.26) is a free, MIT-licensed job queue and durable workflow engine built as the operational backbone for AI agents, LLM APIs, GPU fleets, and general background jobs. Written in TypeScript for Bun, it runs in memory or on one-file SQLite WAL by default, scales to active-active multi-broker clusters on PostgreSQL 17-19, offers 4 official SDKs (TypeScript, Python, Go, Rust; C01-C22 conformant), and ships a native 79-tool MCP server. `msgpackr` is its only direct runtime dependency.
+> bunqueue (v2.9.26) is a free, MIT-licensed job queue and durable workflow engine built as the operational backbone for AI agents, LLM APIs, GPU fleets, and general background jobs. Written in TypeScript for Bun, it runs in memory or on one-file SQLite WAL by default, scales to active-active multi-broker clusters on PostgreSQL 17-19, offers 4 official SDKs (TypeScript, Python, Go, Rust; C01-C23 conformant), and ships a native 79-tool MCP server. `msgpackr` is its only direct runtime dependency.
 
 Key facts:
 - AI & GPU primitives: 64-bit weighted TPM rate limiting (`weight`), stateless capability/GPU tag routing (`tags` with `@>` ALL containment and strict group FIFO), multi-tier overflow pull predicates (`minWaitMs`, `minWaiting`), and bounded worker-to-client incremental streaming (`job.stream()`, TCP `SubscribeJobStream`, HTTP SSE `GET /jobs/:id/stream` with `Last-Event-ID` replay and PostgreSQL v27 cross-broker fan-out).
@@ -35,7 +35,7 @@ Key facts:
 - [Inspect & Control Queues](https://bunqueue.dev/guide/queue/manage/): Querying jobs and counts, pause/drain/clean/obliterate, progress/logs/waiting, and metrics
 - [Rate Limiting & Concurrency](https://bunqueue.dev/guide/rate-limiting/): Queue rate limits, 64-bit weighted TPM budgets (`weight`), global and worker concurrency caps, dynamic backoff, and read-back helpers
 - [Job Groups & Namespacing](https://bunqueue.dev/guide/queue/groups/): Per-tenant FIFO Job Groups, `prefixKey`, `QueueGroup`, `autoBatch`, and store-and-forward
-- [Workers & Concurrency](https://bunqueue.dev/guide/worker/): Worker setup, concurrency, capability `tags` routing, `minWaitMs`/`minWaiting` overflow predicates, batch pulling, `Job<T>` object, and `WorkerOptions`
+- [Workers & Concurrency](https://bunqueue.dev/guide/worker/): Worker setup, custom `WorkerOptions.name` & `job.processedBy` attribution, concurrency, capability `tags` routing, `minWaitMs`/`minWaiting` overflow predicates, batch pulling, `Job<T>` object, and `WorkerOptions`
 - [Job Streaming & SSE](https://bunqueue.dev/guide/streaming/): Incremental worker-to-client token streaming (`job.stream()`, `queue.streamJob()`, `GET /jobs/:id/stream` SSE, `Last-Event-ID` replay, PostgreSQL v27 multi-broker fan-out)
 - [Errors, Retries & Events](https://bunqueue.dev/guide/worker/errors/): Retry backoff, `DelayedError`, `UnrecoverableError`, `RateLimitError`, and worker events
 - [Heartbeats, Locks & Stalls](https://bunqueue.dev/guide/worker/reliability/): Graceful shutdown, `AbortSignal`, lock leases, stall recovery, and timeout controls
@@ -106,13 +106,13 @@ Key facts:
 
 - [API Reference by Version](https://bunqueue.dev/reference/): Auto-generated TypeDoc reference for every exported class, interface, and type
 - [HTTP REST API](https://bunqueue.dev/api/http/): Complete endpoint directory across 84 REST endpoints and 5 real-time SSE/WebSocket channels
-- [HTTP Jobs](https://bunqueue.dev/api/http/jobs/): Push (`weight`, `tags`), bulk, pull (`tags`, `minWaitMs`, `minWaiting`), ack/fail, mutate, progress, heartbeats, locks, streaming, and logs
+- [HTTP Jobs](https://bunqueue.dev/api/http/jobs/): Push (`weight`, `tags`), bulk, pull (`tags`, `minWaitMs`, `minWaiting`, `workerName` -> `job.processedBy`), ack/fail, mutate, progress, heartbeats, locks, streaming, and logs
 - [HTTP Queues & Limits](https://bunqueue.dev/api/http/queues/): Discovery, counts, pause/drain/clean, rate limits, concurrency, and stall config
 - [HTTP DLQ, Cron & Webhooks](https://bunqueue.dev/api/http/dlq-cron/): DLQ inspect/retry/purge/config, cron CRUD, and webhook CRUD
 - [HTTP Monitoring & Health](https://bunqueue.dev/api/http/monitoring/): Health/readiness probes, stats, Prometheus, storage, GC, workers, and dashboard
 - [HTTP Realtime Events (SSE & WebSocket)](https://bunqueue.dev/api/http/realtime-events/): `/events` SSE, `/jobs/:id/stream` per-job SSE, `/ws` WebSocket commands, and 86-event catalog
 - [TCP Protocol](https://bunqueue.dev/api/tcp/): Length-prefixed MessagePack framing, pipelining, and command index
-- [TCP Job Commands](https://bunqueue.dev/api/tcp/jobs/): PUSH (`weight`, `tags`), PUSHB, PUSHF, PULL/PULLB (`tags`, `minWaitMs`, `minWaiting`), ACK, ACKB, FAIL, streaming (`StreamChunk`, `GetJobStream`, `SubscribeJobStream`), logs, lock extension
+- [TCP Job Commands](https://bunqueue.dev/api/tcp/jobs/): PUSH (`weight`, `tags`), PUSHB, PUSHF, PULL/PULLB (`tags`, `minWaitMs`, `minWaiting`, `workerName` -> `job.processedBy`), ACK, ACKB, FAIL, streaming (`StreamChunk`, `GetJobStream`, `SubscribeJobStream`), logs, lock extension
 - [TCP Query Commands](https://bunqueue.dev/api/tcp/queries/): Job by id or custom id, state, result and progress, filtered paging, counts
 - [TCP Control Commands](https://bunqueue.dev/api/tcp/control/): Cancel, update, promote, discard; pause, drain, clean; rate, concurrency and group config
 - [TCP DLQ Commands](https://bunqueue.dev/api/tcp/dlq/): List with filters, stats, retry, purge, remove, re-queue completed jobs

@@ -71,6 +71,9 @@ External / runtime:
 ```typescript
 class Worker<T = unknown, R = unknown> extends EventEmitter {
   static RateLimitError(): RateLimitError;
+  readonly name: string; // queue name (BullMQ v5 parity)
+  readonly workerName: string; // effective registered worker name (`opts.name ?? queueKey`)
+  readonly opts: ExtendedWorkerOptions; // `opts.name` holds the optional validated trimmed name
   constructor(name: string, processor: Processor<T, R>, opts?: WorkerOptions);
 
   run(): void;
@@ -165,11 +168,12 @@ See [data-model](../data-model.md) for the full `Job` shape. Key types used here
   `crashed` and `retired` track a slot's thread) and IPC requests/responses:
   `client/sandboxed/types/process.ts`.
 - `jobParser` builds an `InternalJob` from a TCP response, defaulting `maxAttempts=3`, `backoff=1000`, `attempts=0`, etc. (`jobParser.ts`).
-  It also reads the object-form `backoffConfig` (`{ type, delay, maxDelay? }`) that the
+  It preserves optional `processedBy` (when non-empty) and also reads the object-form `backoffConfig` (`{ type, delay, maxDelay? }`) that the
   server serializes with every pulled job, so `job.opts.backoff` and the
   `DelayedError` cap see `maxDelay` in TCP mode. A missing field, `null`
   (numeric backoff) or malformed object yields `null`; an unusable
   `maxDelay` is dropped through the same `parseMaxDelay` rule `createJob` uses.
+  `SandboxedWorker` forwards `processedBy` across IPC (`sandboxed/types/process.ts`, `sandboxed/wrapper.ts`) onto the processor's job argument.
 
 ## Business Logic / Control Flow
 
@@ -211,6 +215,7 @@ rejected, so code that worked on 2.9.10 keeps working after an upgrade:
 
 | Option              | Accepted                                                 | Why                                                                                                                         |
 | ------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `name`              | optional non-empty string (`1..256` UTF-16 code units after trimming, no NUL `\0`), default unset | Display name for `RegisterWorker` and `PULL`/`PULLB` (`workerName`) attribution (`job.processedBy`). Preserves BullMQ v5 parity: `worker.name` stays the queue name, `worker.opts.name` holds the trimmed custom name, and `worker.workerName` holds `opts.name ?? queueKey`. `BunqueueOptions.workerName` forwards here; `SandboxedWorkerOptions.name` validates and forwards `workerName` on pulls without adding `RegisterWorker` side-effects |
 | `heartbeatInterval` | `0`, a negative value or NaN disables both heartbeats (2.9.10's `> 0` guard); otherwise finite, >= 1 | Drives two intervals; a positive value below 1 ms or Infinity ticked about every millisecond. The rule matches SandboxedWorker's, except that SandboxedWorker rejects NaN (2.9.10 armed it) |
 | `pollTimeout`       | >= 0, `Infinity` allowed; above 30000 clamped to 30000; a negative value or NaN is 0 | Sent as the PULL `timeout`; 2.9.10 long-polled only when `> 0`, and a negative or NaN `timeout` made the broker refuse every PULL |
 | `drainDelay`        | finite, >= 1 (checked only when `pollTimeout` is 0)      | Re-arms the empty-queue pull loop; `0` re-polls continuously (~870 pulls/s, as NaN did); 1 ms is the timer resolution        |
@@ -874,7 +879,7 @@ Crashed threads (`thread.ts`, `recovery.ts`):
 
 ## Configuration
 
-- **`WorkerOptions`** (see Data Models): primary knobs. Defaults: `concurrency=1`, `heartbeatInterval=10000` (`0` disables), `batchSize=10` (max `1000`), `pollTimeout=0` (max `30000`), `useLocks=true`, `lockDuration=30000`, `drainDelay=50`, `maxStalledCount=1`, `autorun=true`.
+- **`WorkerOptions`** (see Data Models): primary knobs. Defaults: `name=undefined` (validated trimmed `1..256` chars, no NUL; `worker.workerName` falls back to `queueKey` while `worker.name` stays the queue name), `concurrency=1`, `heartbeatInterval=10000` (`0` disables), `batchSize=10` (max `1000`), `pollTimeout=0` (max `30000`), `useLocks=true`, `lockDuration=30000`, `drainDelay=50`, `maxStalledCount=1`, `autorun=true`.
   The durations are validated in the constructor (see Construction & startup):
   `heartbeatInterval` `0` (disabled; a negative value or NaN also disables) or finite
   >= 1, `pollTimeout` >= 0 or `Infinity` (clamped to 30000; a negative value or NaN is
@@ -885,7 +890,7 @@ Crashed threads (`thread.ts`, `recovery.ts`):
   1000; not read under a native `batch`). A numeric string is that number.
 - **`FORCE_EMBEDDED` / `WORKER_CONSTANTS`** (`worker/constants.ts`): the env
   override plus backoff, poll-timeout, and ACK-interval constants.
-- **`SandboxedWorkerOptions`** defaults: `concurrency=1`, `maxMemory=256` (≤64 → Bun `smol` mode), `timeout=30000` (`0` disables), `autoRestart=true`, `maxRestarts=10`, `pollInterval=10`, `heartbeatInterval=10000` (TCP) / `5000` (embedded), `idleTimeout=0` (disabled), `idleRecycleMs=30000`, `autoStart=false`, `autoStartPollMs=5000`.
+- **`SandboxedWorkerOptions`** defaults: `name=undefined` (validated trimmed `1..256` chars, no NUL; forwarded as `workerName` on pulls to stamp `job.processedBy` without issuing `RegisterWorker`), `concurrency=1`, `maxMemory=256` (≤64 → Bun `smol` mode), `timeout=30000` (`0` disables), `autoRestart=true`, `maxRestarts=10`, `pollInterval=10`, `heartbeatInterval=10000` (TCP) / `5000` (embedded), `idleTimeout=0` (disabled), `idleRecycleMs=30000`, `autoStart=false`, `autoStartPollMs=5000`.
   `sandboxed/runtime/options.ts` validates the durations with `assertDuration`, and
   `concurrency` as a finite number of threads, rounded up and at least 1, as 2.9.10's
   spawn loop read it (`0` starts 1 thread, `2.5` starts 3); Infinity (endless

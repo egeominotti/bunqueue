@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Worker display name propagation and job attribution (`#220`, `#221`):
+  `Job.processed_by` (`Optional[str]`) exposes the broker's `processedBy`
+  attribution on active and queried jobs; `Worker(..., name=...)` and
+  `Bunqueue(..., worker_name=...)` (plus camelCase `workerName`) validate and
+  trim custom worker names via `resolve_worker_name` (non-empty string,
+  1..256 UTF-16 code units, no NUL bytes), emit `PULLB.workerName` only when
+  explicitly named (preserving backward wire compatibility when unnamed),
+  and wire `workerName`, `returnProcessedBy`, and `getJob.processedBy` in
+  `sdk/conformance/drivers/python.py`.
 - Stateless worker capability/tag routing via `Worker(..., tags=...)` and
   `Bunqueue(..., tags=...)` (`PULLB.tags` ALL `@>` containment): validates
   non-string sequences of at most 64 non-empty strings (1..256 characters, no

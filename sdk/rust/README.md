@@ -144,9 +144,9 @@ and queried jobs expose the parsed cost through `Job::weight() -> Option<u64>`.
 | DLQ        | `get_dlq`, `retry_dlq`, `purge_dlq`                                                                                                                                                                       |
 | Schedulers | `upsert_job_scheduler` (cron pattern or fixed interval, execution limit, timezone, priority, deduplication, `skip_missed_on_restart`, `prevent_overlap`), `get_job_scheduler`, `remove_job_scheduler`     |
 | Admin      | `set_rate_limit` (optional duration window and broker-side TTL), `clear_rate_limit`, `ping`                                                                                                               |
-| Job        | `token`, `weight`, `tags`, `update_progress`, `log`, `stream`, `stream_event`, `extend_lock`, and lease-bound `move_to_delayed`, `move_to_wait`, `move_to_waiting_children`, `change_delay`, `discard` on a `Job` handle |
+| Job        | `token`, `processed_by`, `weight`, `tags`, `update_progress`, `log`, `stream`, `stream_event`, `extend_lock`, and lease-bound `move_to_delayed`, `move_to_wait`, `move_to_waiting_children`, `change_delay`, `discard` on a `Job` handle |
 | Flows      | `FlowProducer` (`new`, `with_connection`, `Clone`): atomic parent/child trees (`add`) and dependency chains (`add_chain`)                                                                                 |
-| Worker     | single-runner `run()`, at most `concurrency` processor threads, batch pulls capped by concurrency, `min_wait_ms` / `min_waiting` / `tags` pull predicates, batched `JobHeartbeatB` lease renewal, ACK-gated completion, reconnect-safe registration, graceful `stop()` and drain-aware `close()` |
+| Worker     | single-runner `run()`, at most `concurrency` processor threads, batch pulls capped by concurrency, validated `name` (`RegisterWorker` + `PULLB` `workerName`), `min_wait_ms` / `min_waiting` / `tags` pull predicates, batched `JobHeartbeatB` lease renewal, ACK-gated completion, reconnect-safe registration, graceful `stop()` and drain-aware `close()` |
 
 ## Security
 

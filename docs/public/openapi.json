@@ -94,7 +94,7 @@
         "responses": { "200": { "description": "Job enqueued" } }
       },
       "get": {
-        "summary": "Pull (dequeue and lease) the next ready job from a queue (mutating PULL command; supports optional tags, minWaitMs, and minWaiting predicates; use GET /queues/{queue}/jobs/list for read-only listing)",
+        "summary": "Pull (dequeue and lease) the next ready job from a queue (mutating PULL command; supports optional tags, minWaitMs, minWaiting predicates, and workerName for job.processedBy attribution; use GET /queues/{queue}/jobs/list for read-only listing)",
         "tags": ["Jobs"],
         "parameters": [
           { "name": "queue", "in": "path", "required": true, "schema": { "type": "string" } },
@@ -125,6 +125,13 @@
             "required": false,
             "description": "Only claim when ready matching queue depth is at least minWaiting",
             "schema": { "type": "integer", "minimum": 0 }
+          },
+          {
+            "name": "workerName",
+            "in": "query",
+            "required": false,
+            "description": "Optional worker display name (trimmed, 1-256 chars, no NUL) stamped onto job.processedBy on active transition",
+            "schema": { "type": "string", "minLength": 1, "maxLength": 256 }
           }
         ],
         "responses": { "200": { "description": "Pulled job lease or null when idle" } }
@@ -132,7 +139,7 @@
     },
     "/queues/{queue}/jobs/pull-batch": {
       "post": {
-        "summary": "Pull up to 1000 jobs in one batch (PULLB) with optional owner locks, tags, minWaitMs, and minWaiting filters",
+        "summary": "Pull up to 1000 jobs in one batch (PULLB) with optional owner locks, workerName attribution, tags, minWaitMs, and minWaiting filters",
         "tags": ["Jobs"],
         "parameters": [
           { "name": "queue", "in": "path", "required": true, "schema": { "type": "string" } }

@@ -26,7 +26,7 @@ export abstract class WorkerControl<T = unknown, R = unknown> extends WorkerStat
     }
 
     if (this.embedded && !this.registered) {
-      getSharedManager().registerWorker(this.queueKey, [this.queueKey], this.opts.concurrency, {
+      getSharedManager().registerWorker(this.workerName, [this.queueKey], this.opts.concurrency, {
         workerId: this.workerId,
         hostname: hostname(),
         pid: process.pid,

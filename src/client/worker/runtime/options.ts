@@ -111,11 +111,28 @@ function resolveBatchSize(raw: unknown): number {
   return assertInteger(value, 'Worker: batchSize', { min: 1, allowInfinity: true });
 }
 
+/**
+ * Worker display `name`: optional non-empty string up to 256 chars after trimming,
+ * with no NUL bytes.
+ */
+export function resolveWorkerName(raw: unknown, owner = 'Worker'): string | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string') {
+    throw new TypeError(`${owner}: name must be a non-empty string (max 256 chars)`);
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > 256 || trimmed.includes('\0')) {
+    throw new RangeError(`${owner}: name must be a non-empty string (max 256 chars)`);
+  }
+  return trimmed;
+}
+
 export function resolveWorkerOptions(
   options: WorkerOptions,
   embedded: boolean
 ): ExtendedWorkerOptions {
   rejectLegacyConnectionOptions('Worker', options, embedded);
+  const name = resolveWorkerName(options.name, 'Worker');
   assertGroupPullOptions(options.group);
   const minWaitMs = assertPullFilterField(options.minWaitMs, 'minWaitMs', 'Worker: ');
   const minWaiting = assertPullFilterField(options.minWaiting, 'minWaiting', 'Worker: ');
@@ -147,6 +164,7 @@ export function resolveWorkerOptions(
     }
   }
   return {
+    name,
     concurrency,
     autorun: options.autorun ?? true,
     heartbeatInterval: durations.heartbeatInterval,

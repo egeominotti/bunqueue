@@ -64,7 +64,7 @@ Cross-references: [Job Lifecycle](./features/job-lifecycle.md),
 
 ## Job
 
-The core record. Defined in `src/domain/types/jobs/model.ts:43-95`.
+The core record. Defined in `src/domain/types/jobs/model.ts:43-99`.
 
 ```typescript
 export interface Job {
@@ -141,6 +141,7 @@ export interface Job {
   readonly debounceTtl: number | null;
   readonly weight?: number; // positive safe integer (> 1 only; omitted when 1, persisted in extended_options)
   readonly durable?: boolean; // persisted in extended_options
+  processedBy?: string; // worker name or ID that claimed the job on active transition (omitted until claimed; 0 RAM overhead on CompactJob.prototype; persisted in extended_options)
 
   timeline: JobTimelineEntry[]; // state-transition log (persisted as BLOB)
 }
@@ -641,6 +642,8 @@ A worker is live while `now - lastSeen < WORKER_TIMEOUT_MS` (default 30000) and 
 removed after three times that window by a sweep every `WORKER_CLEANUP_INTERVAL_MS`
 (default 60000). Both are whole milliseconds >= 1, read once per process through
 `workerTimeoutMs()` / `workerCleanupIntervalMs()` (`src/shared/workerTimeouts.ts`).
+`validateWorkerName` and `normalizeWorkerName` (`src/domain/types/worker.ts`) validate
+and trim optional worker display names (non-empty, `1..256` UTF-16 code units, no NUL `\0`).
 
 ```typescript
 export interface JobLogEntry {
@@ -877,14 +880,18 @@ export interface PushFlowCommand extends BaseCommand {
 }
 
 export interface PullCommand extends BaseCommand {
-  // src/domain/types/commands/core.ts:67-75
+  // src/domain/types/commands/core.ts:68-80
   readonly cmd: 'PULL';
   readonly queue: string;
   readonly timeout?: number; // wire long-poll ms, finite 0..60000; direct QueueManager waits differ
   readonly owner?: string; // lock owner id
+  readonly workerName?: string; // optional trimmed worker display name (1..256 chars, no NUL) for job.processedBy
   readonly lockTtl?: number; // default 30000; any finite number (2.9.10), not NaN/Infinity
   readonly detach?: boolean; // don't auto-release on disconnect
   readonly group?: GroupPullOptions; // optional per-pull group concurrency, rate limit, or affinity
+  readonly minWaitMs?: number; // optional minimum job readiness age (ms)
+  readonly minWaiting?: number; // optional minimum ready non-expired queue depth
+  readonly tags?: string[]; // optional worker capability tags (ALL containment)
 }
 
 export interface AckCommand extends BaseCommand {
@@ -1158,8 +1165,10 @@ CREATE TABLE IF NOT EXISTS jobs (
 
 The row type `DbJob` mirrors this (BLOB → `Uint8Array`). `extended_options`
 persists object backoff (including `maxDelay`), repeat-chain configuration, advanced log/size options,
-dedup/debounce policy, and the durable-write flag; for grouped jobs it also
-stores the hidden positive-decimal `groupFifoOrder`. A missing legacy blob uses
+dedup/debounce policy, `weight` (> 1), `processedBy` (last claiming worker attribution), and the durable-write flag; for grouped jobs it also
+stores the hidden positive-decimal `groupFifoOrder`. Persisting `processedBy` in
+`extended_options` (`jobOptionsBlob.ts`, written via `markActive`/`markActiveBatch`/`markReleased`
+in `sqlite/jobLifecycle.ts`) requires zero SQLite schema migration (`SCHEMA_VERSION` stays `37`). A missing legacy blob uses
 safe defaults. The order is restored as `bigint` and stays internal: ungrouped
 jobs omit it and public job serialization does not expose it.
 `childrenCompleted` remains a reconstructed runtime field. The four flow flags
@@ -1536,7 +1545,10 @@ PostgreSQL server major.
 
 Schema initialization runs inside a transaction guarded by a domain-separated
 64-bit `hashtextextended` advisory key. The current
-`POSTGRES_SCHEMA_VERSION` is **26**. Additive `ALTER TABLE ... ADD COLUMN IF NOT
+`POSTGRES_SCHEMA_VERSION` is **27** (adding `bunqueue_job_streams` for incremental
+job streaming; persisting `job.processedBy` requires zero PostgreSQL schema
+migration because `claimBatch.ts` writes `job.processedBy` inside the existing
+`payload_base64` update on claim). Additive `ALTER TABLE ... ADD COLUMN IF NOT
 EXISTS` statements upgrade earlier development schemas before version insertion.
 The v26 migration adds `bunqueue_jobs.tags TEXT[] NOT NULL DEFAULT '{}'` and a
 partial GIN index `bunqueue_jobs_tags_gin_idx` (`WHERE state IN ('waiting',
@@ -2217,8 +2229,9 @@ value encodes exactly as with msgpackr's default `pack`.
 
 `src/shared/serialization.ts` handles human-facing/HTTP JSON:
 
-- `serializeJob` (`serialization.ts:28-62`) projects a `Job` into a plain object,
-  stringifying `id`/`parentId`/`dependsOn`/`childrenIds` (BigInt-safe).
+- `serializeJob` (`serialization.ts:28-64`) projects a `Job` into a plain object,
+  stringifying `id`/`parentId`/`dependsOn`/`childrenIds` (BigInt-safe) and
+  including optional `weight` (> 1) and `processedBy` only when defined.
 - `bigIntReplacer` + `jsonStringify` (`serialization.ts:74-86`) emit BigInt as
   strings so `JSON.stringify` never throws.
 

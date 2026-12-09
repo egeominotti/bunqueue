@@ -68,5 +68,7 @@ export function parseJobFromResponse(
     ...(typeof jobData.weight === 'number' &&
       Number.isSafeInteger(jobData.weight) &&
       jobData.weight > 1 && { weight: jobData.weight }),
+    ...(typeof jobData.processedBy === 'string' &&
+      jobData.processedBy.length > 0 && { processedBy: jobData.processedBy }),
   } as InternalJob;
 }

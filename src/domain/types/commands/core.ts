@@ -70,6 +70,7 @@ export interface PullCommand extends BaseCommand {
   readonly queue: string;
   readonly timeout?: number;
   readonly owner?: string;
+  readonly workerName?: string;
   readonly lockTtl?: number;
   readonly detach?: boolean;
   readonly group?: GroupPullOptions;
@@ -84,6 +85,7 @@ export interface PullBatchCommand extends BaseCommand {
   readonly count: number;
   readonly timeout?: number;
   readonly owner?: string;
+  readonly workerName?: string;
   readonly lockTtl?: number;
   readonly group?: GroupPullOptions;
   readonly minWaitMs?: number;

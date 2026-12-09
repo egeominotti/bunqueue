@@ -19,9 +19,10 @@ queue engine. The historical SDK implementation is isolated at `/legacy`.
   the parity gate; no snapshot acceptance or broad exclusion list is allowed.
 - The same native public behavior suites run against the compiled SDK. Random
   command histories additionally compare authoritative state/results/counters.
-- Bun, Node 20/22, and Deno canonical scenarios are mandatory. Protocol
-  conformance uses the default entry; compatibility tests use `/legacy`
-  explicitly and never substitute for canonical parity coverage.
+- Bun, Node 20/22, and Deno canonical scenarios are mandatory. The 23-check
+  protocol conformance suite (`C01-C23`) uses the default entry; compatibility
+  tests use `/legacy` explicitly and never substitute for canonical parity
+  coverage.
 - The portable socket adapter reports a close only for a socket whose TCP
   connection opened, exactly like Bun's handlers. A refused attempt, or one
   abandoned before TCP opened, only rejects the connect; queued commands wait
@@ -148,6 +149,15 @@ queue engine. The historical SDK implementation is isolated at `/legacy`.
   Simple Mode batches, and aborts pending waits immediately. `Job.changeDelay()`
   suppresses auto-ACK on worker-bound deliveries. Batch commands (`ACKB` and
   `JobHeartbeatB`) stay bounded to 10,000 items per wire frame.
+- Optional worker display names (`WorkerOptions.name`, `SandboxedWorkerOptions.name`,
+  `BunqueueOptions.workerName`) are trimmed and validated locally (non-empty,
+  `1..256` UTF-16 code units, no NUL `\0`) before transport I/O. On the default
+  canonical entry, `worker.name` stays the queue name (BullMQ v5 parity),
+  `worker.opts.name` holds the optional trimmed display name, and
+  `worker.workerName` holds `opts.name ?? queueKey`. `workerName` is sent on
+  `PULL`/`PULLB` (omitted when unnamed on legacy `PULLB` for backward
+  compatibility), and `Job.processedBy` surfaces the broker's persisted
+  attribution (`undefined` when never claimed).
 
 ## FlowProducer atomic graph
 

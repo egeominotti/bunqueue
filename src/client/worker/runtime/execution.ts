@@ -184,7 +184,7 @@ export class WorkerExecution<T = unknown, R = unknown> extends WorkerPolling<T, 
     void this.tcp
       .send({
         cmd: 'RegisterWorker',
-        name: this.queueKey,
+        name: this.workerName,
         queues: [this.queueKey],
         concurrency: this.opts.concurrency,
         workerId: this.workerId,
@@ -273,6 +273,7 @@ export class WorkerExecution<T = unknown, R = unknown> extends WorkerPolling<T, 
     return {
       name: this.queueKey,
       workerId: this.workerId,
+      workerName: this.workerName,
       useLocks: this.opts.useLocks,
       pollTimeout: this.opts.pollTimeout,
       lockDuration: this.opts.lockDuration,

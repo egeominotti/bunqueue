@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Add `Job::processed_by() -> Option<&str>` and wire `WorkerOptions::name`
+  validation and propagation (issues #220 and #221): validate non-empty trimmed
+  names (`<= 256` UTF-16 code units, no NUL) with `Error::Command` before I/O in
+  `Worker::run()` and `Worker::run_once()`, send the trimmed name on
+  `RegisterWorker` (`name`) and `PULLB` (`workerName`, omitted when unset), and
+  forward `workerName`, `returnProcessedBy`, and `processedBy` in the Rust
+  conformance driver.
 - Add incremental per-job streaming (`Job::stream`, `Job::stream_event`,
   `Queue::get_job_stream`, `Queue::stream_job` returning
   `JobStreamSubscription` with `next_event`, `Iterator`, and `close`):

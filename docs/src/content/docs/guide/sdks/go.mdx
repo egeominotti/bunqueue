@@ -83,10 +83,11 @@ worker := bunqueue.NewWorker("inference", func(job *bunqueue.Job) (any, error) {
     if _, err := job.Stream(map[string]any{"delta": "ok"}, "token"); err != nil {
         return nil, err
     }
-    return map[string]any{"done": true}, nil
+    return map[string]any{"done": true, "worker": job.ProcessedBy()}, nil
 }, bunqueue.WorkerOptions{
     Host:               "localhost",
     Port:               6789,
+    Name:               "gpu-eu-1",                        // optional display name (1..256 chars; stamps job.ProcessedBy())
     Tags:               []string{"gpu:h100", "region:eu"}, // ALL (@>) capability routing
     MinWaitMs:          2000,                              // optional spillover age predicate
     MinWaiting:         10,                                // optional spillover backlog predicate

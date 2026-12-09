@@ -54,6 +54,7 @@ async function processUntil(req: Req): Promise<void> {
     queueName,
     async (job: {
       id: string;
+      processedBy?: string;
       stream: (data: unknown, opts?: { event?: string }) => Promise<unknown>;
     }) => {
       if (behavior === 'unrecoverable') throw new UnrecoverableError('conformance poison');
@@ -67,6 +68,7 @@ async function processUntil(req: Req): Promise<void> {
           await job.stream(item.data, item.event ? { event: String(item.event) } : undefined);
         }
       }
+      if (behavior === 'returnProcessedBy') return job.processedBy ?? null;
       return 'result' in req ? req.result : 'ok';
     },
     {
@@ -76,6 +78,9 @@ async function processUntil(req: Req): Promise<void> {
       ...(req.minWaitMs !== undefined ? { minWaitMs: Number(req.minWaitMs) } : {}),
       ...(req.minWaiting !== undefined ? { minWaiting: Number(req.minWaiting) } : {}),
       ...(Array.isArray(req.tags) ? { tags: req.tags.map(String) } : {}),
+      ...(req.workerName !== undefined && req.workerName !== null
+        ? { name: String(req.workerName) }
+        : {}),
     }
   );
   worker.on('error', () => {});
@@ -180,6 +185,7 @@ async function handle(req: Req): Promise<Record<string, unknown>> {
               data: job.data,
               stacktrace: job.stacktrace,
               ...(job.opts?.weight !== undefined ? { weight: job.opts.weight } : {}),
+              ...(job.processedBy !== undefined ? { processedBy: job.processedBy } : {}),
             }
           : null,
       };

@@ -39,11 +39,21 @@ export interface QueueOps {
 /** Create embedded mode operations using shared QueueManager */
 export function createEmbeddedOps(
   manager: SharedManager,
-  pullFilter?: PullFilterOptions
+  pullFilter?: PullFilterOptions,
+  workerName?: string
 ): QueueOps {
   return {
     pull: (queue, workerId, timeout) =>
-      manager.pullWithLock(queue, workerId, timeout, undefined, undefined, undefined, pullFilter),
+      manager.pullWithLock(
+        queue,
+        workerId,
+        timeout,
+        undefined,
+        undefined,
+        undefined,
+        pullFilter,
+        workerName
+      ),
     ack: async (id, result, token) => {
       const outcome = await manager.ack(id, result, token);
       return outcome?.applied !== false;
@@ -79,11 +89,16 @@ export function createEmbeddedOps(
 }
 
 /** Create TCP mode operations using connection pool */
-export function createTcpOps(tcp: TcpConnectionPool, pullFilter?: PullFilterOptions): QueueOps {
+export function createTcpOps(
+  tcp: TcpConnectionPool,
+  pullFilter?: PullFilterOptions,
+  workerName?: string
+): QueueOps {
   return {
     async pull(queue, workerId, timeout) {
       const sendOpts = timeout > 0 ? { minTimeout: timeout + 10_000 } : undefined;
       const cmd: Record<string, unknown> = { cmd: 'PULL', queue, owner: workerId, timeout };
+      if (workerName) cmd.workerName = workerName;
       if (pullFilter?.minWaitMs) cmd.minWaitMs = pullFilter.minWaitMs;
       if (pullFilter?.minWaiting) cmd.minWaiting = pullFilter.minWaiting;
       if (pullFilter?.tags?.length) cmd.tags = pullFilter.tags;

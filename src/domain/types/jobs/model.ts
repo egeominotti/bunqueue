@@ -93,6 +93,8 @@ export interface Job {
   readonly durable?: boolean;
   /** A manual wait can persist even when all previously linked children completed. */
   manuallyParked?: boolean;
+  /** Worker name or ID that claimed this job on active transition. */
+  processedBy?: string;
   timeline: JobTimelineEntry[];
 }
 

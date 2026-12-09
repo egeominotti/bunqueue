@@ -26,15 +26,18 @@ __all__ = [
     "MAX_POLL_TIMEOUT_MS",
     "MAX_PULL_FILTER_TAG_LENGTH",
     "MAX_PULL_FILTER_TAGS",
+    "MAX_WORKER_NAME_LENGTH",
     "empty_pull_wait_s",
     "resolve_pull_filter",
     "resolve_pull_tags",
     "resolve_worker_durations",
+    "resolve_worker_name",
 ]
 
 _MAX_PULL_FILTER_INT = int(MAX_DELAY_MS)  # 2**53 - 1
 MAX_PULL_FILTER_TAGS = 64
 MAX_PULL_FILTER_TAG_LENGTH = 256
+MAX_WORKER_NAME_LENGTH = 256
 
 Number = Any  # int or float, kept as given so whole numbers stay ints on the wire
 
@@ -135,3 +138,15 @@ def resolve_pull_tags(tags: Any = None) -> Optional[Tuple[str, ...]]:
             raise ValueError(f"tags[{idx}] must not contain NUL characters")
         deduped[str(tag) if type(tag) is not str else tag] = None
     return tuple(deduped) if deduped else None
+
+
+def resolve_worker_name(name: Any = None) -> Optional[str]:
+    """Validate and trim an optional Worker display name (1..256 UTF-16 units, no NUL)."""
+    if name is None:
+        return None
+    if not isinstance(name, str):
+        raise TypeError("name must be a non-empty string (max 256 chars)")
+    trimmed = name.strip()
+    if not trimmed or "\x00" in trimmed or _utf16_len(trimmed) > MAX_WORKER_NAME_LENGTH:
+        raise ValueError("name must be a non-empty string (max 256 chars)")
+    return str(trimmed) if type(trimmed) is not str else trimmed

@@ -10,6 +10,7 @@ import type { Job as InternalJob } from '../../domain/types/job';
 import type { DlqEntry as InternalDlqEntry } from '../../domain/types/dlq';
 import { jobId } from '../../domain/types/job';
 import { createSimpleJob } from './jobProxy';
+import { metadataFromJob } from './jobMetadata';
 import * as dlqOps from './dlqOps';
 import { toDlqEntry } from '../jobConversion';
 import { createDlqJobMethods, type DlqJobContext } from './dlqJobMethods';
@@ -140,6 +141,7 @@ export async function getDlqJobsAsync<T>(ctx: DlqQueryContext, count?: number): 
       removeAsync: ctx.removeAsync,
       retryJob: ctx.retryJob,
       getChildrenValues: ctx.getChildrenValues,
+      meta: metadataFromJob(job),
     });
   });
 }

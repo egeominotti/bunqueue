@@ -315,15 +315,15 @@ subscription automatically so clients do not need to send `UnsubscribeJobStream`
 
 | Command            | Request                                                                                                              | Response                                                        |
 | ------------------ | -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| `PULL`             | `queue`, `owner`, `timeout?` (long-poll ms), `lockTtl?`, `group?`, `minWaitMs?` (non-neg safe int), `minWaiting?` (non-neg safe int), `tags?` (string[]) | `{job, token}` (top-level, both `null`-ish when empty)          |
-| `PULLB`            | `queue`, `count` (**1..1000**), `timeout?` (0..60000), `owner`, `lockTtl?`, `group?`, `minWaitMs?`, `minWaiting?`, `tags?` (string[]) | `{jobs: [], tokens: []}`                                        |
+| `PULL`             | `queue`, `owner`, `timeout?` (long-poll ms), `lockTtl?`, `group?`, `minWaitMs?` (non-neg safe int), `minWaiting?` (non-neg safe int), `tags?` (string[]), `workerName?` (1..256 chars) | `{job, token}` (top-level, both `null`-ish when empty)          |
+| `PULLB`            | `queue`, `count` (**1..1000**), `timeout?` (0..60000), `owner`, `lockTtl?`, `group?`, `minWaitMs?`, `minWaiting?`, `tags?` (string[]), `workerName?` (1..256 chars) | `{jobs: [], tokens: []}`                                        |
 | `ACK`              | `id`, `token`, `result?`                                                             | `{}` or `{data: {applied: false, reason: "already-finalized"}}` |
 | `ACKB`             | `ids: []`, `tokens: []`, `results?`                                                  | `{}` or `{data: {ignoredIds, ignoredIndices}}`                  |
 | `FAIL`             | `id`, `token`, `error`, `stack?: string[]`, `unrecoverable?: bool`                   | `{}` or `{data: {applied: false, reason: "already-finalized"}}` |
 | `Heartbeat`        | `id` (= workerId), `activeJobs?`, `processed?`, `failed?`                            | `{data: {ok: true}}`                                            |
 | `JobHeartbeat`     | `id`, `token?`, `duration?`                                                          | `{data: {ok: true}}` (renews single job lock; `0` = ping only)  |
 | `JobHeartbeatB`    | `ids: []`, `tokens: []`                                                              | `{data: {ok, count}}` (renews the jobs' locks)                  |
-| `RegisterWorker`   | `workerId`, `name`, `queues: []`, `concurrency`, `hostname`, `pid`, `startedAt`      | `{data: {...}}`                                                 |
+| `RegisterWorker`   | `workerId`, `name` (trimmed, 1..256 chars), `queues: []`, `concurrency`, `hostname`, `pid`, `startedAt` | `{data: {...}}`                                                 |
 | `UnregisterWorker` | `workerId`                                                                           | `{data: {removed: true}}`                                       |
 | `ExtendLock`       | `id`, `token?`, `duration`                                                           | `{}`                                                            |
 | `ExtendLocks`      | `ids: []`, `tokens: []`, `durations: []`                                             | `{count}` (top-level)                                           |
@@ -381,6 +381,22 @@ duration: positiveSafeInteger}}`. Omission means unlimited group concurrency
     waiters before filtered (`deferred`) waiters and broadcast surplus wakeups
     to all parked `deferred` waiters so heterogeneous capability workers or
     overflow tiers never starve one another.
+- `workerName` and `job.processedBy`:
+  - `PULL` and `PULLB` accept an optional stateless `workerName` string
+    (trimmed, non-empty, `1..256` UTF-16 code units, no NUL `\0` characters).
+    Clients SHOULD omit `workerName` when unnamed so older brokers remain wire
+    compatible. HTTP exposes the same field via
+    `GET /queues/:queue/jobs?workerName=...` and
+    `POST /queues/:queue/jobs/pull-batch` (`body.workerName`).
+  - On the `active` transition, the broker resolves `job.processedBy` with
+    precedence: explicit trimmed `workerName` -> else on locked pulls
+    `workerManager.get(owner)?.name ?? owner` -> else omitted on anonymous
+    lockless pulls. The resolved name is stamped onto `job.processedBy` (and
+    recorded as `worker` on the active `JobTimelineEntry`), restored on aborted
+    pre-delivery requeues, preserved across `completed` and `failed`/DLQ, and
+    overwritten when a subsequent worker claims a retried or requeued job.
+    Jobs that have never been claimed omit `processedBy`.
+  - `RegisterWorker` trims `name` before storing the registration record.
 - `FAIL` and explicit failure paths require the job to be **ACTIVE** (pulled,
   valid token). Likewise `Progress` and `StreamChunk` only work on active jobs:
   when `StreamChunk.token` is provided it MUST match the job's current live

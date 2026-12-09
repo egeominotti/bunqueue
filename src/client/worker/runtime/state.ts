@@ -26,6 +26,7 @@ export interface WorkerDelivery extends PulledJob {
 
 export abstract class WorkerState<T = unknown, R = unknown> extends EventEmitter {
   readonly name: string;
+  readonly workerName: string;
   protected readonly queueKey: string;
   readonly opts: ExtendedWorkerOptions;
   protected readonly processor: Processor<T, R>;
@@ -119,6 +120,7 @@ export abstract class WorkerState<T = unknown, R = unknown> extends EventEmitter
     this.startedAt = Date.now();
     this.workerId = `worker-${this.queueKey}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     this.opts = resolveWorkerOptions(options, this.embedded);
+    this.workerName = this.opts.name ?? this.queueKey;
     this.rateLimiter = new WorkerRateLimiter(
       options.limiter?.groupKey ? null : (options.limiter ?? null)
     );

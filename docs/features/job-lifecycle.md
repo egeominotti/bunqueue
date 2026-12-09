@@ -66,14 +66,16 @@ export async function pullJob(
   timeoutMs: number,
   ctx: PullContext,
   signal?: AbortSignal,
-  groupOptions?: GroupPullOptions
+  groupOptions?: GroupPullOptions,
+  pullFilter?: PullFilterOptions,
+  processedBy?: string
 ): Promise<Job | null>;
 export async function pullJobBatch(
   queue: string,
   count: number,
   timeoutMs: number,
   ctx: PullContext,
-  options?: PullRequestOptions
+  options?: PullRequestOptions // { signal?, group?, pullFilter?, processedBy? }
 ): Promise<Job[]>;
 
 // ack/completion.ts, ack/failure.ts, ack/batch.ts
@@ -128,9 +130,10 @@ Events broadcast (`EventType` values): `pushed`, `pulled`, `completed`, `failed`
 
 ## Data Models
 
-See [data-model](../data-model.md) for full definitions. The central shape is `Job` (`src/domain/types/jobs/model.ts:43-95`). Most relevant fields for the lifecycle:
+See [data-model](../data-model.md) for full definitions. The central shape is `Job` (`src/domain/types/jobs/model.ts:43-99`). Most relevant fields for the lifecycle:
 
 - Scheduling: `runAt` (createdAt + delay; also the next-retry timestamp), `startedAt`, `completedAt`.
+- Attribution: `processedBy?: string`, stamped at the `active` transition (omitted when never claimed, zero RAM overhead on `CompactJob.prototype`, persisted in SQLite `extended_options` and PostgreSQL `payload` with zero schema migration).
 - Retry: `attempts`, `maxAttempts` (default `3`), `backoff` (default `1000` ms), `backoffConfig` (`{ type; delay; maxDelay? }`: `'fixed'` is fixed, any other type, such as `'exponential'`, `'linear'` or BullMQ's `'custom'`, runs as exponential, as on 2.9.10).
 - Lifetime: `ttl`, `timeout`, `removeOnComplete`, `removeOnFail`.
 - Dedup / identity: `uniqueKey`, `customId`.
@@ -272,10 +275,19 @@ SQLite restart.
    plain jobs without demoting ready-but-ineligible entries and checks each
    group lane head so a young or tag-mismatched head blocks later jobs in the
    same group while allowing matching groups to run.
-5. `finalizeProcessing` in `pullFinalization.ts` uses
-   `storage.markActive(...)` for a single handoff (non-fatal on error because
-   in-memory is source of truth), bumps counters, and broadcasts `pulled`. It
+5. Worker attribution (`job.processedBy`): before calling `pullJob`/`pullJobBatch`,
+   `QueueManagerDelivery` resolves `processedBy` with precedence: explicit trimmed
+   `workerName` -> else on locked pulls `workerManager.get(owner)?.name ?? owner`
+   -> else `undefined` on anonymous lockless pulls. Inside `tryDequeueNextJob`,
+   `recordPreviousProcessedBy(dequeued)` snapshots any prior attribution, stamps
+   `dequeued.processedBy` when defined, and attaches `worker` to the new `active`
+   `JobTimelineEntry`. `finalizeProcessing` in `pullFinalization.ts` uses
+   `storage.markActive(job.id, startedAt, timeline, job)` (updating `extended_options`
+   when `processedBy` is defined; non-fatal on error because in-memory is source of
+   truth), bumps counters, broadcasts `pulled`, and clears the rollback snapshot. It
    returns `false` when a management operation claimed the job before handoff.
+   `processedBy` is preserved across `completed` and `failed`/DLQ and overwritten
+   when a subsequent worker claims a retried or requeued job.
 6. If no job and deadline not reached, `await shard.waitForJob(queue, wait)`
    and loop; otherwise return `null`. `wait` is `remaining`, shortened to
    `max(1, nextRunAt - now)` only when that run time matures before the deadline:
@@ -297,7 +309,9 @@ in-memory-authoritative delivery contract.
 
 **Safety net:** if `finalizeProcessing` throws, `requeueJob`
 (`pullStateTransition.ts`) restores the job with the same observer-atomicity
-rule in reverse. It skips entirely if a management operation already claimed
+rule in reverse, including restoring the pre-claim `processedBy` via
+`restorePreviousProcessedBy(job)` and persisting it through `markReleased(job)`.
+It skips entirely if a management operation already claimed
 the job. Lock order shard → processing matches the documented hierarchy.
 
 ### ACK (`ackJob`, `src/application/operations/ack/completion.ts:11-95`)

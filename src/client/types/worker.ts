@@ -19,6 +19,8 @@ export interface BatchWorkerOptions {
 }
 
 export interface WorkerOptions {
+  /** Optional worker display name (trimmed, 1..256 chars; defaults to the queue key). */
+  name?: string;
   concurrency?: number;
   autorun?: boolean;
   heartbeatInterval?: number;

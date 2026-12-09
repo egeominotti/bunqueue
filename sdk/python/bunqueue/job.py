@@ -9,32 +9,9 @@ from __future__ import annotations
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from .connection import Connection, _compact
-from .errors import CommandError
+from .job_cancel import cancel_job
 from .job_stream import send_stream_chunk
 from .options import resolve_weight
-
-_LEGACY_CANCEL_NOT_FOUND = "Job not found or cannot be cancelled"
-
-
-def cancel_job(conn: Connection, job_id: str) -> None:
-    """Idempotent Cancel: missing jobs succeed; active/failed refusals raise."""
-    try:
-        conn.call({"cmd": "Cancel", "id": job_id})
-        return
-    except CommandError as exc:
-        message = str(exc)
-        if message == _LEGACY_CANCEL_NOT_FOUND:
-            state = conn.call({"cmd": "GetState", "id": job_id}).get("state")
-            if state == "unknown":
-                return
-            if isinstance(state, str) and state:
-                raise CommandError(
-                    f"Job {job_id} cannot be removed (current state: {state})"
-                ) from exc
-            raise
-        if "not found" in message.lower():
-            return
-        raise
 
 
 class Job:
@@ -160,6 +137,11 @@ class Job:
     def state(self) -> Optional[str]:
         value = self.raw.get("state")
         return str(value) if value is not None else None
+
+    @property
+    def processed_by(self) -> Optional[str]:
+        val = self.raw.get("processedBy")
+        return val if isinstance(val, str) and val else None
 
     # ------------------------------------------------------------ operations
 

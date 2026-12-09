@@ -31,6 +31,9 @@ type pulledJob struct {
 }
 
 func (w *Worker) pollOnce() error {
+	if w.nameErr != nil {
+		return w.nameErr
+	}
 	if w.tagsErr != nil {
 		return w.tagsErr
 	}
@@ -71,6 +74,9 @@ func (w *Worker) pollOnce() error {
 		"timeout": w.pollTimeoutMs,
 		"owner":   w.WorkerID,
 		"lockTtl": w.lockTtlMs,
+	}
+	if w.customName != "" {
+		command["workerName"] = w.customName
 	}
 	if w.group != nil {
 		command["group"] = w.group

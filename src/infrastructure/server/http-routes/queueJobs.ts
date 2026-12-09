@@ -80,6 +80,7 @@ export async function routeQueueJobOperations(
       const minWaitMs = parseHttpPullFilterParam(params.get('minWaitMs'));
       const minWaiting = parseHttpPullFilterParam(params.get('minWaiting'));
       const tags = parseHttpPullTagsParam(params);
+      const workerName = params.get('workerName') ?? undefined;
       const result = await handleCommand(
         {
           cmd: 'PULL',
@@ -88,6 +89,7 @@ export async function routeQueueJobOperations(
           ...(minWaitMs !== undefined ? { minWaitMs } : {}),
           ...(minWaiting !== undefined ? { minWaiting } : {}),
           ...(tags !== undefined ? { tags } : {}),
+          ...(workerName !== undefined ? { workerName } : {}),
         },
         context
       );
@@ -144,6 +146,7 @@ export async function routeQueueJobOperations(
         ...(body['minWaitMs'] !== undefined ? { minWaitMs: body['minWaitMs'] as number } : {}),
         ...(body['minWaiting'] !== undefined ? { minWaiting: body['minWaiting'] as number } : {}),
         ...(body['tags'] !== undefined ? { tags: body['tags'] as string[] } : {}),
+        ...(body['workerName'] !== undefined ? { workerName: body['workerName'] as string } : {}),
       },
       context
     );

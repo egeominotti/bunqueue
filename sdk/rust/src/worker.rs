@@ -6,6 +6,7 @@ use rmpv::Value;
 use crate::telemetry::{TelemetryEvent, emit};
 use crate::wire::command;
 use crate::worker_limits::{build_pull_fields, idle_delay, normalize_options, validate_pull_tags};
+use crate::worker_name::validate_worker_name;
 use crate::worker_outcome::{dispatch_pulled_batch, extract_pulled_batch};
 #[cfg(test)]
 pub(crate) use crate::worker_runtime::join_all;
@@ -29,6 +30,8 @@ pub struct WorkerOptions {
     /// Lease length in ms; a value <= 0 falls back to the 30000 default.
     pub lock_ttl_ms: i64,
     pub heartbeat_interval: Option<Duration>,
+    /// Optional human-readable worker name (trimmed, 1..=256 UTF-16 code units,
+    /// no NUL). Sent on `RegisterWorker` and as `workerName` on `PULLB`.
     pub name: Option<String>,
     /// Only claim ready jobs whose `runAt <= now - min_wait_ms` (0 disables;
     /// clamped to JS `Number.MAX_SAFE_INTEGER`).
@@ -112,6 +115,7 @@ impl Worker {
     }
 
     pub fn run(&self) -> Result<()> {
+        validate_worker_name(self.options.name.as_deref())?;
         validate_pull_tags(&self.options.tags)?;
         let run_guard = self.sync.try_enter_run()?;
         if self.sync.is_stopped() {
@@ -162,6 +166,7 @@ impl Worker {
     }
 
     pub fn run_once(&self) -> Result<usize> {
+        validate_worker_name(self.options.name.as_deref())?;
         validate_pull_tags(&self.options.tags)?;
         let outcome = self.run_once_inner().map_err(RunOnceError::into_error);
         if self.sync.take_deferred_close_if_idle() {

@@ -11,6 +11,7 @@
 import { assertCondition as assert, queueName as q } from './check-support';
 import { JOB_STREAM_CHECKS } from './checks-job-stream';
 import { OPERATION_CHECKS } from './checks-operations';
+import { PROCESSED_BY_CHECKS } from './checks-processed-by';
 import { PROTOCOL_CHECKS } from './checks-protocol';
 import { PULL_FILTER_CHECKS } from './checks-pull-filter';
 import { PULL_TAGS_CHECKS } from './checks-pull-tags';
@@ -24,6 +25,7 @@ const CHECKS = [
   ...WEIGHT_CHECKS,
   ...PULL_TAGS_CHECKS,
   ...JOB_STREAM_CHECKS,
+  ...PROCESSED_BY_CHECKS,
 ];
 
 async function stopServer(driver: Driver | null, server: ConformanceServer): Promise<void> {

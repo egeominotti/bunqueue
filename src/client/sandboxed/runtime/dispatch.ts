@@ -32,6 +32,7 @@ export abstract class SandboxedDispatch<T = unknown> extends SandboxedPool<T> {
         queue: job.queue,
         attempts: job.attempts,
         ...(parentId ? { parentId } : {}),
+        ...(job.processedBy ? { processedBy: job.processedBy } : {}),
       },
     };
     try {

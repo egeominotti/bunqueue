@@ -29,6 +29,7 @@ import { queueLog } from '../../shared/logger';
 import { detachClientJob, type ClientJobOwner } from '../clientOwnership';
 import type { DependencyResultTracker } from '../dependencyResultTracker';
 import { retirePreviousDeliveryLock } from './jobClaim';
+import { recordPreviousProcessedBy, restorePreviousProcessedBy } from './pullFinalization';
 import { persistRelease } from './releasePersistence';
 
 /** Dependencies shared by the single and batch pull paths. */
@@ -62,15 +63,17 @@ export interface DequeueScan {
   nextRunAt: number | null;
   groupOptions?: GroupPullOptions;
   pullFilter?: PullFilterOptions;
+  processedBy?: string;
 }
 
 export type DequeueResult = { status: 'job'; job: Job } | { status: 'stop' };
 
 export function createDequeueScan(
   groupOptions?: GroupPullOptions,
-  pullFilter?: PullFilterOptions
+  pullFilter?: PullFilterOptions,
+  processedBy?: string
 ): DequeueScan {
-  return { parked: [], nextRunAt: null, groupOptions, pullFilter };
+  return { parked: [], nextRunAt: null, groupOptions, pullFilter, processedBy };
 }
 
 /** Restore physical heap membership without changing logical queue state. */
@@ -221,10 +224,17 @@ export function tryDequeueNextJob(
 
     if (dequeued.groupId) shard.advanceGroup(queue, dequeued.groupId);
 
+    recordPreviousProcessedBy(dequeued);
     dequeued.startedAt = now;
     dequeued.lastHeartbeat = now;
+    if (scan.processedBy !== undefined) dequeued.processedBy = scan.processedBy;
+    else if (dequeued.processedBy !== undefined) delete dequeued.processedBy;
     if (dequeued.timeline.length < MAX_TIMELINE_ENTRIES) {
-      dequeued.timeline.push({ state: 'active', timestamp: now });
+      dequeued.timeline.push({
+        state: 'active',
+        timestamp: now,
+        ...(scan.processedBy !== undefined && { worker: scan.processedBy }),
+      });
     }
 
     // Queue -> processing is atomic for observers while the shard lock is held.
@@ -265,6 +275,7 @@ export async function requeueJob(
     const last = job.timeline.at(-1);
     if (last?.state === 'active' && last.timestamp === job.startedAt) job.timeline.pop();
     job.startedAt = null;
+    restorePreviousProcessedBy(job);
     shard.getQueue(queue).push(job);
     shard.incrementQueued(job.id, false, job.createdAt, queue, job.runAt);
     ctx.jobIndex.set(job.id, queueJobLocation(idx, queue));

@@ -62,6 +62,7 @@ export function isTransientPullError(error: unknown): boolean {
 export interface PullConfig {
   readonly name: string;
   readonly workerId: string;
+  readonly workerName?: string;
   readonly useLocks: boolean;
   readonly pollTimeout: number;
   /** Lock TTL in ms to request from the server on a lock-based pull. */
@@ -87,7 +88,8 @@ export async function pullEmbedded(
         config.lockDuration,
         undefined,
         config.group,
-        config.pullFilter
+        config.pullFilter,
+        config.workerName
       );
       return job ? [{ job, token }] : [];
     }
@@ -99,14 +101,22 @@ export async function pullEmbedded(
       config.lockDuration,
       undefined,
       config.group,
-      config.pullFilter
+      config.pullFilter,
+      config.workerName
     );
     return jobs.map((job, i) => ({ job, token: tokens[i] || null }));
   }
 
   // No locks - use regular pull
   if (count === 1) {
-    const job = await manager.pull(config.name, 0, undefined, config.group, config.pullFilter);
+    const job = await manager.pull(
+      config.name,
+      0,
+      undefined,
+      config.group,
+      config.pullFilter,
+      config.workerName
+    );
     return job ? [{ job, token: null }] : [];
   }
   const jobs = await manager.pullBatch(
@@ -115,7 +125,8 @@ export async function pullEmbedded(
     0,
     undefined,
     config.group,
-    config.pullFilter
+    config.pullFilter,
+    config.workerName
   );
   return jobs.map((job) => ({ job, token: null }));
 }
@@ -136,6 +147,7 @@ export async function pullTcp(
     timeout: config.pollTimeout,
   };
   if (count > 1) cmd.count = count;
+  if (config.workerName) cmd.workerName = config.workerName;
   if (config.group) cmd.group = config.group;
   if (config.pullFilter?.minWaitMs) cmd.minWaitMs = config.pullFilter.minWaitMs;
   if (config.pullFilter?.minWaiting) cmd.minWaiting = config.pullFilter.minWaiting;

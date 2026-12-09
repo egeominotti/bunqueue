@@ -31,7 +31,7 @@ from __future__ import annotations
 import math
 from typing import Any, Callable, Dict, Optional
 
-from ..worker_options import resolve_pull_filter, resolve_pull_tags
+from ..worker_options import resolve_pull_filter, resolve_pull_tags, resolve_worker_name
 
 STRATEGIES = ("fixed", "exponential", "jitter", "fibonacci", "custom")
 
@@ -97,6 +97,7 @@ def validate_bunqueue_options(opts: Dict[str, Any]) -> None:
     """Raise for the first invalid feature option; return when all are valid."""
     resolve_pull_filter(opts.get("min_wait_ms", 0), opts.get("min_waiting", 0))
     resolve_pull_tags(opts.get("tags"))
+    resolve_worker_name(opts.get("worker_name"))
     if opts.get("retry"):
         validate_retry(opts["retry"])
     if opts.get("circuit_breaker"):

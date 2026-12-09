@@ -63,6 +63,7 @@ export interface WorkerOptions extends Observability {
   /** Only claim jobs carrying every specified tag (`job.tags @> tags`, non-empty strings). */
   tags?: readonly string[];
   autorun?: boolean;
+  /** Optional custom worker display name (trimmed, 1..256 chars, no NUL). */
   name?: string;
 }
 
@@ -136,6 +137,8 @@ export function buildPullCommand(
     queue: string;
     pollTimeoutMs: number;
     workerId: string;
+    name?: string;
+    customName?: string;
     lockTtlMs: number;
     group?: WorkerGroupOptions;
     minWaitMs?: number;
@@ -145,12 +148,19 @@ export function buildPullCommand(
   count: number
 ): Record<string, unknown> & { cmd: string } {
   const group = info.group ? compactDeep(info.group as Record<string, unknown>) : undefined;
+  const workerName =
+    info.customName && info.customName.length > 0
+      ? info.customName
+      : info.name && info.name !== info.workerId
+        ? info.name
+        : undefined;
   return compact({
     cmd: 'PULLB',
     queue: info.queue,
     count,
     timeout: info.pollTimeoutMs,
     owner: info.workerId,
+    workerName,
     lockTtl: info.lockTtlMs,
     group: group && Object.keys(group).length > 0 ? group : undefined,
     minWaitMs: info.minWaitMs && info.minWaitMs > 0 ? info.minWaitMs : undefined,

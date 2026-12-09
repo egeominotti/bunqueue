@@ -7,6 +7,7 @@ import type { Response } from '../../../../domain/types/response';
 import * as response from '../../../../domain/types/response';
 import type { HandlerContext } from '../../types';
 import type { CreateWorkerOptions, Worker } from '../../../../domain/types/worker';
+import { validateWorkerName } from '../../../../domain/types/worker';
 import { workerTimeoutMs } from '../../../../shared/workerTimeouts';
 
 function isNonNegSafeInt(v: unknown): v is number {
@@ -33,12 +34,15 @@ export function handleRegisterWorker(
   context: HandlerContext,
   requestId?: string
 ): Response | Promise<Response> {
-  if (
-    typeof command.name !== 'string' ||
-    command.name.trim().length === 0 ||
-    command.name.length > 256
-  ) {
-    return response.error('Worker name must be a non-empty string (max 256 chars)', requestId);
+  const nameError =
+    command.name === undefined
+      ? 'Worker name must be a non-empty string (max 256 chars)'
+      : validateWorkerName(command.name, 'Worker name');
+  if (nameError || typeof command.name !== 'string') {
+    return response.error(
+      nameError ?? 'Worker name must be a non-empty string (max 256 chars)',
+      requestId
+    );
   }
   if (!Array.isArray(command.queues) || command.queues.length > 1000) {
     return response.error('Worker queues must be an array of valid queue names', requestId);
@@ -99,11 +103,12 @@ export function handleRegisterWorker(
       },
       requestId
     );
+  const name = command.name.trim();
   return manager.registerWorkerDurable
     ? manager
-        .registerWorkerDurable(command.name, command.queues, command.concurrency, options)
+        .registerWorkerDurable(name, command.queues, command.concurrency, options)
         .then(complete)
-    : complete(manager.registerWorker(command.name, command.queues, command.concurrency, options));
+    : complete(manager.registerWorker(name, command.queues, command.concurrency, options));
 }
 
 export function handleUnregisterWorker(

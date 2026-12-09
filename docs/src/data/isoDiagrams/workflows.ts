@@ -246,7 +246,7 @@ export const WORKFLOWS_ISO = {
       ],
       leftEdge: 'push · pull · stream',
       rightEdge: 'enforced in broker',
-      footer: 'One MIT binary across Bun, Node.js, Deno, Python, Go, and Rust (C01-C22)',
+      footer: 'One MIT binary across Bun, Node.js, Deno, Python, Go, and Rust (C01-C23)',
     },
   },
   'guide/streaming': {

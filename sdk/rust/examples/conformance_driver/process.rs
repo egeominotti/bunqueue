@@ -38,11 +38,23 @@ pub fn process_until(
             };
             receipt.map_err(|error| ProcessError::unrecoverable(error.to_string()))?;
         }
+        if behavior == "returnProcessedBy" {
+            return Ok(job.processed_by().map(Value::from).unwrap_or(Value::Nil));
+        }
         Ok(result.clone())
     };
     let batch_size = request["batchSize"].as_i64().unwrap_or(10).max(0) as usize;
     let min_wait_ms = request["minWaitMs"].as_u64().unwrap_or(0);
     let min_waiting = request["minWaiting"].as_u64().unwrap_or(0) as usize;
+    let worker_name = match &request["workerName"] {
+        Json::Null => None,
+        Json::String(name) => Some(name.clone()),
+        _ => {
+            return Err(bunqueue_client::Error::Command(
+                "name must be a non-empty string (max 256 chars)".into(),
+            ));
+        }
+    };
     let tags = match &request["tags"] {
         Json::Null => Vec::new(),
         Json::Array(items) => items
@@ -69,6 +81,7 @@ pub fn process_until(
             connection,
             batch_size,
             poll_timeout_ms: 300,
+            name: worker_name,
             min_wait_ms,
             min_waiting,
             tags,
@@ -88,6 +101,9 @@ pub fn process_until(
             >= until["dlq"].as_u64().unwrap_or(0) as usize;
         if completed && failed && dlq {
             reached = true;
+            break;
+        }
+        if handle.is_finished() {
             break;
         }
         thread::sleep(Duration::from_millis(100));

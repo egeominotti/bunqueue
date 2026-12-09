@@ -186,6 +186,14 @@ defensively, readable via `Worker.Tags()` (and per job via `Job.Tags()`), and
 omitted from `PULLB` when empty for backward compatibility. Invalid `Tags`
 configurations fail fast from `Worker.Run()` before any network I/O.
 
+Set `Name` on `WorkerOptions` to assign a human-readable worker name (trimmed,
+1..256 UTF-16 code units, no NUL byte; empty leaves the worker unnamed and
+falls back to `WorkerID`). `Worker.Name()` returns the effective name,
+`PULLB` forwards `"workerName"` only when a custom name is set for backward
+compatibility, and invalid names fail fast in `Worker.Run()` before any
+network I/O. Every job exposes `Job.ProcessedBy()` returning the worker name
+(or id) recorded by the broker.
+
 Connection telemetry is optional, synchronous and payload-free:
 
 ```go

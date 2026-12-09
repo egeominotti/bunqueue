@@ -54,6 +54,8 @@ def process_until(req: dict) -> None:
             raise RuntimeError("conformance transient")
         for item in req.get("streamChunks") or ():
             job.stream(item["data"], event=item.get("event"))
+        if behavior == "returnProcessedBy":
+            return job.processed_by
         return req.get("result", "ok")
 
     worker_opts: dict = {
@@ -64,14 +66,17 @@ def process_until(req: dict) -> None:
     }
     if CONNECTION.get("token"):
         worker_opts["token"] = CONNECTION["token"]
-    if req.get("batchSize") is not None:
-        worker_opts["batch_size"] = int(req["batchSize"])
-    if req.get("minWaitMs") is not None:
-        worker_opts["min_wait_ms"] = int(req["minWaitMs"])
-    if req.get("minWaiting") is not None:
-        worker_opts["min_waiting"] = int(req["minWaiting"])
+    for wire, opt in (
+        ("batchSize", "batch_size"),
+        ("minWaitMs", "min_wait_ms"),
+        ("minWaiting", "min_waiting"),
+    ):
+        if req.get(wire) is not None:
+            worker_opts[opt] = int(req[wire])
     if req.get("tags") is not None:
         worker_opts["tags"] = list(req["tags"])
+    if req.get("workerName") is not None:
+        worker_opts["name"] = req["workerName"]
     worker = Worker(req["queue"], processor, **worker_opts)
     worker.on("error", lambda e: None)
     worker.on("failed", lambda j, e: None)
@@ -114,14 +119,11 @@ def snake_opts(opts: dict | None) -> dict:
 
 
 def job_view(job) -> dict:
-    view = {
-        "id": job.id,
-        "name": job.name,
-        "data": job.data,
-        "stacktrace": job.stacktrace,
-    }
+    view = {"id": job.id, "name": job.name, "data": job.data, "stacktrace": job.stacktrace}
     if job.weight > 1:
         view["weight"] = job.weight
+    if job.processed_by is not None:
+        view["processedBy"] = job.processed_by
     return view
 
 
@@ -206,10 +208,7 @@ def handle(req: dict) -> dict:
         return {"count": queue_for(req["queue"]).retry_dlq()}
     if op == "hello":
         hello = queue_for("conf-lookup").connection.hello()
-        return {
-            "protocolVersion": hello.get("protocolVersion"),
-            "capabilities": hello.get("capabilities"),
-        }
+        return {"protocolVersion": hello.get("protocolVersion"), "capabilities": hello.get("capabilities")}
     if op == "process":
         process_until(req)
         return {}

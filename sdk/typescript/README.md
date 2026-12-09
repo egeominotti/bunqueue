@@ -14,7 +14,7 @@ One canonical API (`Queue`, `Worker`, `FlowProducer`, `QueueEvents`, `Bunqueue`,
 [![downloads](https://img.shields.io/npm/dm/bunqueue-client?style=flat-square&color=ff4f9f)](https://www.npmjs.com/package/bunqueue-client)
 [![license](https://img.shields.io/badge/license-MIT-1a1a2e?style=flat-square)](https://github.com/egeominotti/bunqueue/blob/main/sdk/typescript/LICENSE)
 [![runtimes](https://img.shields.io/badge/runtimes-Node%2020%2B%20%7C%20Bun%20%7C%20Deno%202%2B%20%7C%20Workers-2ea44f?style=flat-square)](#runtime-support)
-[![conformance](https://img.shields.io/badge/protocol-v3%20conformant-d3156d?style=flat-square)](https://github.com/egeominotti/bunqueue/tree/main/sdk/conformance)
+[![conformance](https://img.shields.io/badge/protocol-v3%20C01--C23%20conformant-d3156d?style=flat-square)](https://github.com/egeominotti/bunqueue/tree/main/sdk/conformance)
 
 [Docs](https://bunqueue.dev/guide/sdks/typescript/) · [Quick Start](https://bunqueue.dev/guide/quickstart/) · [Queue & Worker Guides](https://bunqueue.dev/guide/queue/) · [Protocol Spec](https://github.com/egeominotti/bunqueue/blob/main/docs/protocol.md) · [Changelog](https://github.com/egeominotti/bunqueue/blob/main/sdk/typescript/CHANGELOG.md)
 
@@ -302,6 +302,33 @@ await worker.close();
 await queue.disconnect();
 ```
 
+### Worker naming & job attribution (`name`, `job.processedBy`)
+
+Assign a custom worker display name (trimmed, `1..256` chars, no NUL) to register readable identities in `ListWorkers` and persist `job.processedBy` across `active`, `completed`, and `failed`/DLQ states (preserving BullMQ v5 parity: `worker.name` remains the queue name while `worker.workerName` holds `opts.name ?? queueKey`):
+
+```typescript
+import { Queue, Worker } from 'bunqueue-client';
+
+const connection = { host: '127.0.0.1', port: 6789 };
+const queue = new Queue<{ task: string }>('emails', { connection });
+
+const worker = new Worker<{ task: string }, { worker: string | undefined }>(
+  'emails',
+  async (job) => ({ worker: job.processedBy }),
+  { connection, name: 'mailer-eu-1' }
+);
+worker.on('error', (err) => console.error(err));
+
+console.log({ queue: worker.name, displayName: worker.workerName });
+
+const pushed = await queue.add('send', { task: 'welcome' });
+const fetched = await queue.getJob(pushed.id);
+console.log('processedBy:', fetched?.processedBy);
+
+await worker.close();
+await queue.disconnect();
+```
+
 ### Auth, TLS / mTLS & Unix sockets
 
 ```typescript
@@ -382,6 +409,7 @@ process.once('SIGINT', () => void shutdown());
 | `lockDuration` / `heartbeatInterval` | `30_000 ms` / `10_000 ms` | Keep `lockDuration >= 3 * heartbeatInterval` for long-running jobs |
 | `minWaitMs` / `minWaiting` | `0` / `0` | Spillover and backlog-gated pull predicates on `Worker`, `SandboxedWorker`, and `Bunqueue` |
 | `tags` | `undefined` (unfiltered) | Capability tag routing (`job.tags @> tags`, AND containment; `[]` omitted on wire) on `Worker`, `SandboxedWorker`, and `Bunqueue` |
+| `WorkerOptions.name` / `BunqueueOptions.workerName` | `undefined` (falls back to queue key) | Optional custom worker display name (trimmed, `1..256` chars, no NUL) for `RegisterWorker` and `PULL`/`PULLB` (`workerName` -> `job.processedBy`); `SandboxedWorkerOptions.name` also stamps `job.processedBy` on pulls |
 | `JobOptions.weight` | `1` (omitted on wire) | Per-job rate-limit cost/weight (positive safe integer, e.g. LLM tokens per minute) |
 
 ## Migrating from 0.1.x

@@ -4,6 +4,8 @@ export interface ActiveJobWrite {
   jobId: JobId;
   startedAt: number;
   timeline?: JobTimelineEntry[];
+  job?: Job;
+  updateOptions?: boolean;
 }
 
 export interface CompletedJobWrite {

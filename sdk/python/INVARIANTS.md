@@ -144,7 +144,14 @@ must preserve the wire contract and lifecycle semantics.
   removed preserving insertion order, empty sequences normalize to `None`, and
   `"tags"` is sent on `PULLB` only when non-empty (and `Bunqueue` Simple Mode
   validates and forwards `tags` to `Worker` before constructing `Queue` or
-  `Worker`). After an
+  `Worker`). Optional `name` on `Worker` (and `worker_name` / `workerName` on
+  `Bunqueue`) is validated and trimmed via `resolve_worker_name` (1..256 UTF-16
+  code units, no NUL bytes; `TypeError` for non-strings, `ValueError` for empty,
+  whitespace-only, NUL, or overlong values). When named, `PULLB` carries
+  top-level `workerName` alongside `owner` (`worker_id`); when unnamed (`None`),
+  `workerName` is omitted from `PULLB` so the broker falls back to `owner`.
+  `Job.processed_by` returns the non-empty string `processedBy` from the job
+  record, or `None`. After an
   empty pull the loop waits 10 ms, or 50 ms at poll timeout 0, as the main
   client does; it never re-polls with zero delay.
 - The pull loop classifies each failure (`bunqueue/worker_errors.py`, mirror

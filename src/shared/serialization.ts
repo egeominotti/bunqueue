@@ -58,6 +58,7 @@ export function serializeJob(job: Job): Record<string, unknown> {
     stallCount: job.stallCount,
     lifo: job.lifo,
     ...(job.weight !== undefined && job.weight > 1 && { weight: job.weight }),
+    ...(job.processedBy !== undefined && { processedBy: job.processedBy }),
     timeline: job.timeline,
   };
 }

@@ -45,6 +45,7 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
   readonly tags: readonly string[] | undefined;
   readonly workerId: string;
   readonly name: string;
+  readonly customName: string | undefined;
   readonly connection: Connection;
 
   /** Unique per-delivery records (NOT keyed by jobId, so redeliveries never collide). */
@@ -86,26 +87,23 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
     this.tags = resolved.tags;
     this.ackBatchOptions = resolved.ackBatch;
     this.workerId = createWorkerId();
-    this.name = opts.name ?? this.workerId;
+    this.customName = resolved.name;
+    this.name = resolved.name ?? this.workerId;
     this.connection = createWorkerConnection(opts);
   }
 
   pause(): void {
     this.paused = true;
   }
-
   resume(): void {
     this.paused = false;
   }
-
   isRunning(): boolean {
     return this.running && !this.closedFlag;
   }
-
   isPaused(): boolean {
     return this.paused;
   }
-
   isClosed(): boolean {
     return this.closedFlag;
   }

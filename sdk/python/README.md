@@ -104,6 +104,7 @@ older processor cannot discard a newer active generation.
   (`set_global_rate_limit(max_jobs, duration_ms, ttl=...)`), global concurrency,
   stall config, webhooks, stats/metrics/list_queues/get_workers
 - **Worker**: optional `connection`, `connect_timeout`, `command_timeout`,
+  `name` (`PULLB.workerName`, surfaced on `job.processed_by`),
   `group` (`PULLB.group`), `min_wait_ms` (`PULLB.minWaitMs`),
   `min_waiting` (`PULLB.minWaiting`), and `tags` (`PULLB.tags`), events (`ready`, `active`, `completed`, `failed`,
   `progress`, `drained`, `cancelled`, `error`, `closed`), pause/resume,
@@ -142,7 +143,11 @@ older processor cannot discard a newer active generation.
   sequence of 1..64 non-empty strings (1..256 UTF-16 code units, no NUL bytes) for
   stateless ALL (`@>`) capability routing; duplicates are removed preserving
   insertion order, and `None` or an empty sequence is omitted from `PULLB`
-  (unfiltered). `ack_batch.max_delay_ms` is
+  (unfiltered). `name` (and `worker_name` / `workerName` in Simple Mode) is an
+  optional non-empty string (trimmed, 1..256 UTF-16 code units, no NUL bytes)
+  sent on `PULLB` as `workerName` and surfaced on jobs as `job.processed_by`;
+  omitted from `PULLB` when unnamed so the broker falls back to `worker_id`.
+  `ack_batch.max_delay_ms` is
   read with `float()`: a negative or NaN delay flushes at once, and infinity
   raises `ValueError`.
 - **FlowProducer**: `add` (parent/child trees), `add_bulk`, `add_chain`
@@ -152,7 +157,8 @@ older processor cannot discard a newer active generation.
   custom + `retry_if`, circuit breaker, batch accumulation, event triggers,
   job TTL, priority aging, cooperative cancellation via `get_signal`,
   dedup/debounce defaults, cron shorthands), 1:1 with the official client
-  (TCP mode; `embedded` raises). Forwards `lock_ttl_ms`, `min_wait_ms`,
+  (TCP mode; `embedded` raises). Forwards `lock_ttl_ms`, `worker_name` (and
+  camelCase `workerName`), `min_wait_ms`,
   `min_waiting` (and camelCase `minWaitMs`/`minWaiting`), `tags`, `ack_batch`,
   `on_telemetry`, `command_timeout`, `connect_timeout`, `prefix_key`, and
   `group`, and rejects unknown keyword arguments with `TypeError`. Options read

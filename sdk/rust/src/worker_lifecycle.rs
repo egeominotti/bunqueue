@@ -7,6 +7,7 @@ use rmpv::Value;
 
 use crate::wire::{command, map};
 use crate::worker::Worker;
+use crate::worker_name::trimmed_worker_name;
 use crate::worker_runtime::{HeartbeatLoopGuard, now_ms};
 use crate::worker_state::WorkerSync;
 use crate::{Error, Result};
@@ -67,14 +68,12 @@ impl Worker {
         }
         let hostname = std::env::var("HOSTNAME").unwrap_or_else(|_| "localhost".into());
         let concurrency = i64::try_from(self.options.concurrency).unwrap_or(i64::MAX);
+        let worker_name = trimmed_worker_name(self.options.name.as_deref()).unwrap_or(&self.id);
         self.heartbeat_connection.call(command(
             "RegisterWorker",
             map([
                 ("workerId", Value::from(self.id.clone())),
-                (
-                    "name",
-                    Value::from(self.options.name.clone().unwrap_or_else(|| self.id.clone())),
-                ),
+                ("name", Value::from(worker_name)),
                 (
                     "queues",
                     Value::Array(vec![Value::from(self.queue.clone())]),
