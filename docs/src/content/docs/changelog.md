@@ -91,6 +91,9 @@ head:
 
 ### Bug fixes
 
+- **Stabilize timing margins in PostgreSQL `minWaitMs`/`minWaiting` integration test under parallel CI load (`test/postgres-pull-minwait-minwaiting.test.ts`)**:
+  - Captured `t0` before `push()` on the long-poll maturation test (matching `run_at` stamping inside `push`), widened negative `minWaitMs` assertions from `250 ms` to `2_000 ms`, and widened the grouped FIFO prefix-aging window from `180 ms`/`120 ms` to `450 ms`/`350 ms` without weakening any predicate assertions.
+
 - **Eliminate worker TCP heartbeat tick-drop idle gaps, make superseded PostgreSQL renewed-lease projection repair non-blocking, and retry transient PostgreSQL lease-renewal rollbacks (`src/client/worker/workerHeartbeat.ts`, `src/application/postgres-queue-manager/lease.ts`, `src/infrastructure/persistence/postgres/leaseRenewal.ts`, `test/repro-worker-heartbeat-catchup.test.ts`, `test/repro-postgres-lease-renewal-contention.test.ts`, `docs/features/{client-worker-sdk,postgres-multibroker}.md`)**:
   - Uncovered at `t=558.5m` (`35.5M` jobs) of the 5-VM Proxmox chaos soak during `tc netem` (`120 ms +-80 ms, 1.5% loss`) on `pg-b1`: a short-lease `soak-pro` job (`lockDuration: 4_000`, `heartbeatInterval: 1_000`) falsely stalled while actively renewing and reporting progress.
   - Replaced `safeInterval` + `inFlight` tick-drop in `startHeartbeat()` (`workerHeartbeat.ts`) with a single-flight chained `safeTimeout` loop using monotonic `performance.now()`: when a slow `JobHeartbeat`/`JobHeartbeatB` succeeds (`response?.ok !== false`) after `elapsed >= intervalMs`, the next renewal starts immediately (`Math.max(0, intervalMs - elapsed)`) instead of sitting idle for up to an extra full `heartbeatInterval`, while transport failures and resolved `{ ok: false }` broker rejections back off for full `intervalMs`, guarded error/predicate handling plus a promise rejection fallback prevent silent loop death, and `clear()` prevents post-cancel re-arming.

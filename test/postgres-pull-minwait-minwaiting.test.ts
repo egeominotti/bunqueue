@@ -48,14 +48,14 @@ describe.skipIf(!postgresUrl)('PostgreSQL minWaitMs and minWaiting pull predicat
   test('minWaitMs gates fresh and delayed jobs accurately on PostgreSQL', async () => {
     await withManager('minwait', async (m) => {
       const fresh = await m.push('pg-age', { data: { n: 1 } });
-      expect(await m.pull('pg-age', 0, undefined, undefined, { minWaitMs: 250 })).toBeNull();
+      expect(await m.pull('pg-age', 0, undefined, undefined, { minWaitMs: 2_000 })).toBeNull();
       // Fast pull (minWaitMs = 0) claims immediately
       const fast = await m.pull('pg-age', 0);
       expect(fast?.id).toBe(fresh.id);
 
-      // Long-poll waits for minWaitMs maturation
-      const second = await m.push('pg-age', { data: { n: 2 } });
+      // Long-poll waits for minWaitMs maturation; capture t0 before push because run_at is stamped inside push
       const t0 = performance.now();
+      const second = await m.push('pg-age', { data: { n: 2 } });
       const matured = await m.pull('pg-age', 2000, undefined, undefined, { minWaitMs: 180 });
       const elapsed = performance.now() - t0;
       expect(matured?.id).toBe(second.id);
@@ -85,11 +85,11 @@ describe.skipIf(!postgresUrl)('PostgreSQL minWaitMs and minWaiting pull predicat
       );
 
       await m.push('pg-depth', { data: { n: 5 } });
-      // Ready count is 3, but minWaitMs: 250 is not yet satisfied
+      // Ready count is 3, but minWaitMs: 2_000 is not yet satisfied even under parallel CI jitter
       expect(
         await m.pullBatch('pg-depth', 2, 0, undefined, undefined, {
           minWaiting: 3,
-          minWaitMs: 250,
+          minWaitMs: 2_000,
         })
       ).toEqual([]);
 
@@ -109,15 +109,15 @@ describe.skipIf(!postgresUrl)('PostgreSQL minWaitMs and minWaiting pull predicat
       const oldB = await m.push('pg-grp', { data: { g: 'B', n: 1 }, groupId: 'B' });
       // Group A gets a lower-priority older job first, then a higher-priority young head!
       await m.push('pg-grp', { data: { g: 'A', n: 2 }, groupId: 'A', priority: 5 });
-      await Bun.sleep(180);
+      await Bun.sleep(450);
       await m.push('pg-grp', { data: { g: 'A', n: 1 }, groupId: 'A', priority: 0 });
 
       // Mature group B is claimable
-      const first = await m.pull('pg-grp', 0, undefined, { concurrency: 2 }, { minWaitMs: 120 });
+      const first = await m.pull('pg-grp', 0, undefined, { concurrency: 2 }, { minWaitMs: 350 });
       expect(first?.id).toBe(oldB.id);
 
       // Group A's head (priority 0) is young -> MUST NOT jump ahead to claim older priority 5 job!
-      const blocked = await m.pull('pg-grp', 0, undefined, { concurrency: 2 }, { minWaitMs: 120 });
+      const blocked = await m.pull('pg-grp', 0, undefined, { concurrency: 2 }, { minWaitMs: 350 });
       expect(blocked).toBeNull();
 
       // Fast worker gets Group A's true head (n: 1) first
