@@ -8,6 +8,7 @@ import {
   postgresRequestedLeaseMs,
   postgresStallTimeoutCap,
 } from './leaseDeadline';
+import { runPostgresTransactionWithRetry } from './transactionRetry';
 
 export interface PostgresLeaseRenewalInput {
   readonly id: JobId;
@@ -145,7 +146,7 @@ export async function renewPostgresLeases(
 ): Promise<PostgresLeaseRenewalResult[]> {
   const requested = uniqueRenewals(inputs);
   if (requested.length === 0) return [];
-  return await ctx.sql.begin(async (tx) => {
+  return await runPostgresTransactionWithRetry(ctx, async (tx) => {
     await lockPostgresBrokerSession(tx, ctx);
     const now = await databaseNow(tx);
     const rows = await tx<PostgresJobRow[]>`

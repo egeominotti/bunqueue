@@ -126,15 +126,24 @@ export class PostgresQueueManagerLease extends PostgresQueueManagerDelivery {
       throw error;
     }
     const renewed = new Set(rows.map(({ row, token }) => leaseKey(row.job.id, token)));
-    const repairIds = new Set(tickets.keys());
+    const repairIds = new Set<JobId>();
+    const deferredRepairs = new Map<JobId, string>();
     for (const { row } of rows) {
       const ticket = tickets.get(row.job.id);
-      if (ticket && this.applyLeaseRenewal(row, ticket)) repairIds.delete(row.job.id);
+      if (ticket && this.applyLeaseRenewal(row, ticket)) continue;
+      if (ticket) this.projectionRefreshes.cancelDirect(ticket);
+      deferredRepairs.set(row.job.id, row.job.queue);
     }
     for (const request of requests) {
       if (renewed.has(leaseKey(request.id, request.token))) continue;
+      const ticket = tickets.get(request.id);
+      if (ticket) this.projectionRefreshes.cancelDirect(ticket);
+      deferredRepairs.delete(request.id);
       repairIds.add(request.id);
       if (this.activeTokens.get(request.id) === request.token) this.forgetToken(request.id);
+    }
+    for (const [id, queue] of deferredRepairs) {
+      this.projectionRefreshes.request(id, queue);
     }
     if (repairIds.size > 0) await this.refreshJobs([...repairIds], undefined, false);
     return requests.reduce(

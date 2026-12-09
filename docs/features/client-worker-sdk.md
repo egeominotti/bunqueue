@@ -275,12 +275,20 @@ a mismatch throws synchronously before polling or worker registration begins.
 `queueMicrotask` (so immediately attached listeners still fire), subscribes to
 queue-scoped stalled events (over TCP with `eventTypes: ["stalled"]`, so the
 broker sends no other type on that connection), registers the worker, and starts job-lease and
-worker-registration heartbeat timers. Both are `safeInterval`s with period
-`heartbeatInterval` (the job-lease one only without `skipLockRenewal`, neither
-when it is `0`): the embedded lease timer calls `manager.jobHeartbeat` per pulled
-job, the TCP one sends `JobHeartbeat`/`JobHeartbeatB` (`workerHeartbeat.ts`), and
-the registration one sends `Heartbeat`. A period above 2^31 - 1 ms is re-armed per
-period instead of ticking every millisecond. In TCP mode it waits for the dedicated
+worker-registration heartbeat timers with period `heartbeatInterval` (the job-lease
+one only without `skipLockRenewal`, neither when it is `0`): the embedded lease timer
+and the registration timer use `safeInterval`, while the TCP job-lease timer
+(`workerHeartbeat.ts`) uses a single-flight chained `safeTimeout` loop measured on
+monotonic `performance.now()` (`Math.max(0, intervalMs - elapsed)` on `{ ok: true }`
+success, full `intervalMs` backoff on transport errors or resolved broker `{ ok: false }`
+replies, guarded `isExpectedFailure`/frozen-error handling plus a rejection fallback so
+the loop never silently dies, and `stopped` cancellation across `clear()`). When a
+slow `JobHeartbeat`/`JobHeartbeatB` RTT exceeds `heartbeatInterval`, the next renewal
+fires immediately on completion instead of sitting idle until a dropped fixed-grid
+interval tick (`test/repro-worker-heartbeat-catchup.test.ts`). The embedded lease
+timer calls `manager.jobHeartbeat` per pulled job, the TCP one sends
+`JobHeartbeat`/`JobHeartbeatB`, and the registration one sends `Heartbeat`. A period
+above 2^31 - 1 ms is re-armed per period instead of ticking every millisecond. In TCP mode it waits for the dedicated
 event subscription attempt before the first poll; a failed event connection
 does not suppress processing, and normal reconnect logic later re-subscribes.
 `pause()` stops new polling and preserves both heartbeat timers. A pull already
