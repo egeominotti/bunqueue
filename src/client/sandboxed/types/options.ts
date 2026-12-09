@@ -27,6 +27,10 @@ export interface SandboxedWorkerOptions {
   autoStart?: boolean;
   /** Wait between queue checks while idle-stopped. Default 5000; a finite number >= 1. */
   autoStartPollMs?: number;
+  /** Only claim ready jobs whose `runAt <= now - minWaitMs` (ms, non-negative safe integer). */
+  minWaitMs?: number;
+  /** Only claim when ready non-expired queue depth is at least `minWaiting` (non-negative safe integer). */
+  minWaiting?: number;
 }
 
 export interface RequiredSandboxedWorkerOptions {

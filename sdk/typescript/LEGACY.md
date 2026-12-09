@@ -433,6 +433,7 @@ The other options:
 | Queue `poolSize` | a truthy value above 1 builds a pool of the floored size; anything else is one connection | `Infinity`, above 65535 |
 | Worker `concurrency` | whole number >= 1 | below 1 (`concurrency must be >= 1`, as in 0.2.2), `NaN`, a fraction, `Infinity` |
 | Worker `lockTtlMs` | finite, >= 1 ms | `NaN`, below 1, `Infinity` |
+| Worker `minWaitMs`, `minWaiting` | non-negative safe integer (`0` or omitted = disabled, omitted from `PULLB`) | non-number (`TypeError`), negative, `NaN`, `Infinity`, fraction, or `> MAX_SAFE_INTEGER` (`RangeError`) |
 | `ackBatch.maxSize` | any number; 0 or below sends every ACK at once | `NaN`, non-numeric strings |
 | `ackBatch.maxDelayMs` | finite; `NaN` or negative flushes at once | `Infinity` |
 
@@ -456,6 +457,7 @@ Simple Mode (`Bunqueue`):
 | `rateLimit` / `limiter` `max` | a number > 0, fractions and `Infinity` included; 0, negative, `NaN` or omitted throws (0.2.2 waited forever) |
 | `rateLimit` / `limiter` `duration` | 0, negative, `NaN` or omitted means no limit; `Infinity` throws (the window never frees) |
 | `heartbeatInterval`, `pollTimeout` | forwarded to the Worker as `heartbeatInterval / 1000` and `pollTimeout`, under the clamps above |
+| `minWaitMs`, `minWaiting` | forwarded to the Worker under the same non-negative safe integer validation |
 
 The retry configuration is read at each job, as in 0.2.2, so changing the object passed as `retry` affects later jobs.
 
@@ -493,7 +495,7 @@ and custom object types are rejected as non-portable.
 | Job groups | `QueueGroupsApi` covering all 14 broker Job Group commands (`pauseGroup`, `resumeGroup`, `isGroupPaused`, `setGroupConcurrency`, `removeGroupConcurrency`, `getGroupConcurrency`, `setGroupRateLimit`, `removeGroupRateLimit`, `getGroupRateLimit`, `getGroupRateLimitTtl`, `rateLimitGroup`, `getGroupActiveCount`, `getGroupJobsCount`, `getGroupsJobsCount`) |
 | Dead letter queue | `getDlq`, `getDlqStats`, `retryDlq`, `removeDlqJob`, `purgeDlq`, DLQ configuration |
 | Administration | `BrokerAdmin` (28 broker-wide RPC ops + `waitUntilReady()`), rate limiting with custom windows and auto-expiry (`setGlobalRateLimit(max, duration?, ttl?)`), global concurrency, `getQueueLimits`, `trimEvents`, `compactMemory`, `getStorageStatus`, `getPrometheusMetrics`, `getDashboardOverview`/`Queues`/`Queue`, stall configuration, webhooks, stats, metrics, `listQueues`, `getWorkers` |
-| Worker events | `ready`, `active`, `completed`, `failed`, `progress`, `drained`, `cancelled`, `error`, `closed`, with per-delivery lock heartbeats kept alive during graceful close, `group` pull options (`concurrency`, `limit`), and bounded transient retries on `ACK`/`ACKB`/`FAIL`/`MoveToWait` |
+| Worker events | `ready`, `active`, `completed`, `failed`, `progress`, `drained`, `cancelled`, `error`, `closed`, with per-delivery lock heartbeats kept alive during graceful close, `group` pull options (`concurrency`, `limit`), `minWaitMs` / `minWaiting` pull predicates, and bounded transient retries on `ACK`/`ACKB`/`FAIL`/`MoveToWait` |
 | Simple Mode | `Bunqueue`: routes, middleware, in process retry (fixed, exponential, jitter, fibonacci, custom), circuit breaker, batch accumulation, triggers, TTL, priority aging, cancellation via `getSignal`, dedup and debounce defaults, cron shorthands |
 
 The following features require the in process Bun runtime and are intentionally out of scope for this client: embedded mode, sandboxed workers, and `QueueEvents`. Use webhooks or the HTTP SSE and WebSocket endpoints for event streaming.

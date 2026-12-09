@@ -94,6 +94,9 @@ the public entry points are listed in [`README.md`](README.md).
 - `batch_size` is clamped to `1..=1000`, poll timeout to `0..=30_000`, and a
   pull is bounded by concurrency. A lease must not wait outside the processor
   pool without heartbeat ownership.
+- `min_wait_ms` and `min_waiting` default to `0`, are clamped to JS
+  `Number.MAX_SAFE_INTEGER` (`9_007_199_254_740_991`), and are omitted from
+  `PULLB` when `0` so older brokers never receive unknown fields.
 - A `lock_ttl_ms` of zero or less falls back to the 30000 ms default; the broker
   would grant a lease that had already expired, so a job could be delivered
   again while still running.

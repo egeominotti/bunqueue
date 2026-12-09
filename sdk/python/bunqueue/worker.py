@@ -17,7 +17,7 @@ from .job import Job
 from .sdk_clamps import clamp_batch_size
 from .telemetry import TelemetryHandler
 from .worker_errors import report_pull_error
-from .worker_options import empty_pull_wait_s, resolve_worker_durations
+from .worker_options import empty_pull_wait_s, resolve_pull_filter, resolve_worker_durations
 from .worker_runtime import WorkerRuntime
 
 logger = logging.getLogger("bunqueue")
@@ -50,6 +50,8 @@ class Worker(EventEmitter, WorkerRuntime):
         group: Optional[Dict[str, Any]] = None,
         ack_batch: Optional[Dict[str, Any]] = None,
         on_telemetry: Optional[TelemetryHandler] = None,
+        min_wait_ms: int = 0,
+        min_waiting: int = 0,
     ) -> None:
         super().__init__()
         if concurrency < 1:
@@ -63,6 +65,7 @@ class Worker(EventEmitter, WorkerRuntime):
         self.poll_timeout_ms, self.lock_ttl_ms, self.heartbeat_interval_s = (
             resolve_worker_durations(poll_timeout_ms, lock_ttl_ms, heartbeat_interval_s)
         )
+        self.min_wait_ms, self.min_waiting = resolve_pull_filter(min_wait_ms, min_waiting)
         self.worker_id = f"py-{_socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         self.name = name or self.worker_id
         self.group = dict(group) if group is not None else None

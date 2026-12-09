@@ -6,6 +6,7 @@ import {
   assertPositiveSafeInteger,
   type GroupPullOptions,
 } from '../../domain/types/group';
+import { assertPullFilterOptions, type PullFilterOptions } from '../../domain/types/pullFilter';
 import {
   createJob,
   DEFAULT_LOCK_TTL,
@@ -129,7 +130,8 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
     queue: string,
     timeoutMs = 0,
     signal?: AbortSignal,
-    groupOptions?: GroupPullOptions
+    groupOptions?: GroupPullOptions,
+    pullFilter?: PullFilterOptions
   ): Promise<Job | null> {
     // The base engine's argument rules (a clamped wait): this override does not call super.
     const claims = await this.claimUntil(
@@ -139,7 +141,8 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
       pullTimeoutArgument(timeoutMs),
       undefined,
       signal,
-      groupOptions
+      groupOptions,
+      pullFilter
     );
     return claims[0]?.job ?? null;
   }
@@ -150,11 +153,21 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
     timeoutMs = 0,
     lockTtl = DEFAULT_LOCK_TTL,
     signal?: AbortSignal,
-    groupOptions?: GroupPullOptions
+    groupOptions?: GroupPullOptions,
+    pullFilter?: PullFilterOptions
   ): Promise<{ job: Job | null; token: string | null }> {
     assertLockDuration(lockTtl, 'lockTtl');
     const wait = pullTimeoutArgument(timeoutMs);
-    const claims = await this.claimUntil(queue, 1, owner, wait, lockTtl, signal, groupOptions);
+    const claims = await this.claimUntil(
+      queue,
+      1,
+      owner,
+      wait,
+      lockTtl,
+      signal,
+      groupOptions,
+      pullFilter
+    );
     const claim = claims[0];
     return claim ? { job: claim.job, token: claim.token } : { job: null, token: null };
   }
@@ -164,7 +177,8 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
     count: number,
     timeoutMs = 0,
     signal?: AbortSignal,
-    groupOptions?: GroupPullOptions
+    groupOptions?: GroupPullOptions,
+    pullFilter?: PullFilterOptions
   ): Promise<Job[]> {
     const claims = await this.claimUntil(
       queue,
@@ -173,7 +187,8 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
       pullTimeoutArgument(timeoutMs),
       undefined,
       signal,
-      groupOptions
+      groupOptions,
+      pullFilter
     );
     return claims.map((claim) => claim.job);
   }
@@ -185,7 +200,8 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
     timeoutMs = 0,
     lockTtl = DEFAULT_LOCK_TTL,
     signal?: AbortSignal,
-    groupOptions?: GroupPullOptions
+    groupOptions?: GroupPullOptions,
+    pullFilter?: PullFilterOptions
   ): Promise<{ jobs: Job[]; tokens: string[] }> {
     assertLockDuration(lockTtl, 'lockTtl');
     const claims = await this.claimUntil(
@@ -195,7 +211,8 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
       pullTimeoutArgument(timeoutMs),
       lockTtl,
       signal,
-      groupOptions
+      groupOptions,
+      pullFilter
     );
     return {
       jobs: claims.map((claim) => claim.job),
@@ -210,9 +227,11 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
     timeoutMs: number,
     leaseDurationMs?: number,
     signal?: AbortSignal,
-    groupOptions?: GroupPullOptions
+    groupOptions?: GroupPullOptions,
+    pullFilter?: PullFilterOptions
   ) {
     assertGroupPullOptions(groupOptions);
+    assertPullFilterOptions(pullFilter);
     // As in the core engine, a cancelled pull (client gone, server draining) claims
     // nothing. The server's pull handler, not this loop, holds a drained empty pull
     // until its timeout, so a long-polling worker does not re-poll in a tight loop.
@@ -232,7 +251,8 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
           count,
           owner,
           leaseDurationMs,
-          groupOptions
+          groupOptions,
+          pullFilter
         );
         for (const claim of admitted) {
           this.applyPostgresClaim(claim);

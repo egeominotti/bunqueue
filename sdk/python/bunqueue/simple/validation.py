@@ -31,6 +31,8 @@ from __future__ import annotations
 import math
 from typing import Any, Callable, Dict, Optional
 
+from ..worker_options import resolve_pull_filter
+
 STRATEGIES = ("fixed", "exponential", "jitter", "fibonacci", "custom")
 
 _ALIAS_MAP: Dict[str, str] = {
@@ -38,6 +40,8 @@ _ALIAS_MAP: Dict[str, str] = {
     "pollTimeoutMs": "poll_timeout_ms",
     "lockTtlMs": "lock_ttl_ms",
     "heartbeatIntervalS": "heartbeat_interval_s",
+    "minWaitMs": "min_wait_ms",
+    "minWaiting": "min_waiting",
     "ackBatch": "ack_batch",
     "onTelemetry": "on_telemetry",
     "commandTimeout": "command_timeout",
@@ -54,6 +58,7 @@ _ALLOWED_OPTIONS = frozenset(
     {
         "embedded", "processor", "routes", "batch", "host", "port", "token", "tls",
         "concurrency", "batch_size", "poll_timeout_ms", "lock_ttl_ms", "heartbeat_interval_s",
+        "min_wait_ms", "min_waiting",
         "autorun", "ack_batch", "on_telemetry", "command_timeout", "connect_timeout",
         "prefix_key", "group", "worker_name", "retry", "ttl", "deduplication", "debounce",
         "default_job_options", "dlq", "rate_limit", "limiter", "circuit_breaker", "priority_aging",
@@ -90,6 +95,7 @@ def option(config: Dict[str, Any], snake: str, camel: Optional[str], default: An
 
 def validate_bunqueue_options(opts: Dict[str, Any]) -> None:
     """Raise for the first invalid feature option; return when all are valid."""
+    resolve_pull_filter(opts.get("min_wait_ms", 0), opts.get("min_waiting", 0))
     if opts.get("retry"):
         validate_retry(opts["retry"])
     if opts.get("circuit_breaker"):

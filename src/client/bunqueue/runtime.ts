@@ -130,6 +130,8 @@ export abstract class BunqueueRuntime<T, R> {
       heartbeatInterval: options.heartbeatInterval,
       batchSize: options.batchSize,
       pollTimeout: options.pollTimeout,
+      minWaitMs: options.minWaitMs,
+      minWaiting: options.minWaiting,
       limiter: options.rateLimit ?? options.limiter,
       removeOnComplete: options.removeOnComplete,
       removeOnFail: options.removeOnFail,

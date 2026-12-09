@@ -294,10 +294,10 @@ request correlation and MUST NOT resolve an in-flight command with it.
 
 ### 6.3 Consuming (the worker loop)
 
-| Command            | Request                                                                              | Response                                                        |
-| ------------------ | ------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
-| `PULL`             | `queue`, `owner`, `timeout?` (long-poll ms), `lockTtl?`, `group?`                    | `{job, token}` (top-level, both `null`-ish when empty)          |
-| `PULLB`            | `queue`, `count` (**1..1000**), `timeout?` (0..60000), `owner`, `lockTtl?`, `group?` | `{jobs: [], tokens: []}`                                        |
+| Command            | Request                                                                                                              | Response                                                        |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `PULL`             | `queue`, `owner`, `timeout?` (long-poll ms), `lockTtl?`, `group?`, `minWaitMs?` (non-neg safe int), `minWaiting?` (non-neg safe int) | `{job, token}` (top-level, both `null`-ish when empty)          |
+| `PULLB`            | `queue`, `count` (**1..1000**), `timeout?` (0..60000), `owner`, `lockTtl?`, `group?`, `minWaitMs?`, `minWaiting?`   | `{jobs: [], tokens: []}`                                        |
 | `ACK`              | `id`, `token`, `result?`                                                             | `{}` or `{data: {applied: false, reason: "already-finalized"}}` |
 | `ACKB`             | `ids: []`, `tokens: []`, `results?`                                                  | `{}` or `{data: {ignoredIds, ignoredIndices}}`                  |
 | `FAIL`             | `id`, `token`, `error`, `stack?: string[]`, `unrecoverable?: bool`                   | `{}` or `{data: {applied: false, reason: "already-finalized"}}` |
@@ -327,6 +327,25 @@ duration: positiveSafeInteger}}`. Omission means unlimited group concurrency
   and no per-group rate window. These are broker defaults for every group, not
   client-local gates; stored group-specific overrides apply only when the
   corresponding default is present.
+- `minWaitMs` and `minWaiting`, when present, are optional non-negative safe
+  integers (`0..Number.MAX_SAFE_INTEGER`, default `0`) that compose in `AND`.
+  Clients SHOULD omit both fields when `0` or unset so older brokers keep
+  working unchanged.
+  - `minWaitMs`: a ready job is eligible only when `job.runAt <= now - minWaitMs`
+    (`runAt` is creation time for immediate jobs, scheduled fire time for
+    delayed/retried jobs, and promotion time for `Promote`/`MoveToWait`). On a
+    long-poll `PULL`/`PULLB`, the broker sleeps cleanly until the earliest
+    candidate matures (`job.runAt + minWaitMs`) or the timeout expires. In FIFO
+    group queues, a young head job blocks later jobs in the same group so
+    intra-group ordering is never broken.
+  - `minWaiting`: the pull / batch claim proceeds only when the queue has at
+    least `minWaiting` ready, non-expired jobs (`waiting + prioritized`,
+    excluding `delayed`, `active`, and `waiting-children`). For `PULLB`,
+    `minWaiting` gates the batch claim once at entry; `minWaitMs` applies to
+    every candidate job claimed.
+  - Broker long-poll queues (`WaiterManager`) wake unfiltered (`immediate`)
+    waiters before filtered (`deferred`) waiters so slower or overflow tiers
+    never steal wakeups from immediate workers.
 - `FAIL` and explicit failure paths require the job to be **ACTIVE** (pulled,
   valid token). Likewise `Progress` only works on active jobs.
 - **Stack truncation direction.** The server persists the FIRST

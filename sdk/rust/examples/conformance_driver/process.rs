@@ -32,6 +32,8 @@ pub fn process_until(
         _ => Ok(result.clone()),
     };
     let batch_size = request["batchSize"].as_i64().unwrap_or(10).max(0) as usize;
+    let min_wait_ms = request["minWaitMs"].as_u64().unwrap_or(0);
+    let min_waiting = request["minWaiting"].as_u64().unwrap_or(0) as usize;
     let timeout_ms = request["timeoutMs"].as_i64().unwrap_or(20_000).max(0) as u64;
     let worker = Worker::new(
         queue_name,
@@ -40,6 +42,8 @@ pub fn process_until(
             connection,
             batch_size,
             poll_timeout_ms: 300,
+            min_wait_ms,
+            min_waiting,
             ..Default::default()
         },
     );

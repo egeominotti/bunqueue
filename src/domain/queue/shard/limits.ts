@@ -15,7 +15,12 @@ export class ShardLimits extends ShardKeys {
   observeGroupFifoOrder(job: Job): void {
     this.groupScheduler.observeFifoOrder(job);
   }
-  peekGroupCandidate(queue: string, now: number, options?: GroupPullOptions): GroupCandidate {
+  peekGroupCandidate(
+    queue: string,
+    now: number,
+    options?: GroupPullOptions,
+    minWaitMs = 0
+  ): GroupCandidate {
     return this.groupScheduler.peek(
       queue,
       now,
@@ -27,7 +32,8 @@ export class ShardLimits extends ShardKeys {
           this.getGroupActiveCount(queue, groupId),
           now
         ),
-      options?.affinity
+      options?.affinity,
+      minWaitMs
     );
   }
   /** Admit job `jobId` into its group; on success the job holds one group slot. */

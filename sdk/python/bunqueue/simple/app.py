@@ -93,6 +93,8 @@ class Bunqueue(BunqueueApi):
                 "batch_size": opts.get("batch_size", 10),
                 "poll_timeout_ms": opts.get("poll_timeout_ms", 5000),
                 "heartbeat_interval_s": opts.get("heartbeat_interval_s", 10.0),
+                "min_wait_ms": opts.get("min_wait_ms", 0),
+                "min_waiting": opts.get("min_waiting", 0),
                 "ack_batch": opts.get("ack_batch"),
                 "group": opts.get("group"),
                 "name": opts.get("worker_name"),

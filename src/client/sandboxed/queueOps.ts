@@ -5,6 +5,7 @@
 
 import type { Job as DomainJob, JobId } from '../../domain/types/job';
 import { jobId } from '../../domain/types/job';
+import type { PullFilterOptions } from '../../domain/types/pullFilter';
 import type { SharedManager } from '../manager';
 import type { TcpConnectionPool } from '../tcpPool';
 import { parseJobFromResponse } from '../worker/jobParser';
@@ -35,9 +36,13 @@ export interface QueueOps {
 }
 
 /** Create embedded mode operations using shared QueueManager */
-export function createEmbeddedOps(manager: SharedManager): QueueOps {
+export function createEmbeddedOps(
+  manager: SharedManager,
+  pullFilter?: PullFilterOptions
+): QueueOps {
   return {
-    pull: (queue, workerId, timeout) => manager.pullWithLock(queue, workerId, timeout),
+    pull: (queue, workerId, timeout) =>
+      manager.pullWithLock(queue, workerId, timeout, undefined, undefined, undefined, pullFilter),
     ack: async (id, result, token) => {
       const outcome = await manager.ack(id, result, token);
       return outcome?.applied !== false;
@@ -70,11 +75,14 @@ export function createEmbeddedOps(manager: SharedManager): QueueOps {
 }
 
 /** Create TCP mode operations using connection pool */
-export function createTcpOps(tcp: TcpConnectionPool): QueueOps {
+export function createTcpOps(tcp: TcpConnectionPool, pullFilter?: PullFilterOptions): QueueOps {
   return {
     async pull(queue, workerId, timeout) {
       const sendOpts = timeout > 0 ? { minTimeout: timeout + 10_000 } : undefined;
-      const res = await tcp.send({ cmd: 'PULL', queue, owner: workerId, timeout }, sendOpts);
+      const cmd: Record<string, unknown> = { cmd: 'PULL', queue, owner: workerId, timeout };
+      if (pullFilter?.minWaitMs) cmd.minWaitMs = pullFilter.minWaitMs;
+      if (pullFilter?.minWaiting) cmd.minWaiting = pullFilter.minWaiting;
+      const res = await tcp.send(cmd, sendOpts);
       // A refusal (`ok: false`) is a pull error, as for Worker, never an empty queue:
       // reading it as one hid a misconfigured worker behind silent idle polling.
       if (res.ok !== true) throw new PullRefusedError('PULL', res);

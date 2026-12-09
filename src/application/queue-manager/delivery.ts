@@ -11,6 +11,7 @@ import {
 } from '../../domain/job/options';
 import type { AtomicFlowBatchInput, AtomicFlowBatchResult } from '../../domain/types/flow';
 import type { GroupPullOptions } from '../../domain/types/group';
+import type { PullFilterOptions } from '../../domain/types/pullFilter';
 import { EventType } from '../../domain/types/queue';
 import { setDlqRetryState } from '../../domain/types/dlq';
 import { withWriteLock } from '../../shared/lock';
@@ -55,14 +56,17 @@ export class QueueManagerDelivery extends QueueManagerState {
     queue: string,
     timeoutMs = 0,
     signal?: AbortSignal,
-    groupOptions?: GroupPullOptions
+    group?: GroupPullOptions,
+    pullFilter?: PullFilterOptions
   ): Promise<Job | null> {
+    const wait = pullTimeoutArgument(timeoutMs);
     const job = await pullJob(
       queue,
-      pullTimeoutArgument(timeoutMs),
+      wait,
       this.contextFactory.getPullContext(),
       signal,
-      groupOptions
+      group,
+      pullFilter
     );
     if (job) this.scheduleJobTimeout(job);
     return job;
@@ -74,20 +78,13 @@ export class QueueManagerDelivery extends QueueManagerState {
     timeoutMs = 0,
     lockTtl = DEFAULT_LOCK_TTL,
     signal?: AbortSignal,
-    groupOptions?: GroupPullOptions
+    group?: GroupPullOptions,
+    pullFilter?: PullFilterOptions
   ): Promise<{ job: Job | null; token: string | null }> {
-    // 2.9.10's results: a wait outside 0..60 s is clamped, any finite lease is granted.
     assertLockDuration(lockTtl, 'lockTtl');
-    const job = await pullJob(
-      queue,
-      pullTimeoutArgument(timeoutMs),
-      this.contextFactory.getPullContext(),
-      signal,
-      groupOptions
-    );
+    const job = await this.pull(queue, timeoutMs, signal, group, pullFilter);
     if (!job) return { job: null, token: null };
     const token = lockMgr.createLock(job.id, owner, this.contextFactory.getLockContext(), lockTtl);
-    this.scheduleJobTimeout(job);
     return { job, token };
   }
 
@@ -96,13 +93,12 @@ export class QueueManagerDelivery extends QueueManagerState {
     count: number,
     timeoutMs = 0,
     signal?: AbortSignal,
-    groupOptions?: GroupPullOptions
+    group?: GroupPullOptions,
+    pullFilter?: PullFilterOptions
   ): Promise<Job[]> {
     const wait = pullTimeoutArgument(timeoutMs);
-    const jobs = await pullJobBatch(queue, count, wait, this.contextFactory.getPullContext(), {
-      signal,
-      group: groupOptions,
-    });
+    const ctx = this.contextFactory.getPullContext();
+    const jobs = await pullJobBatch(queue, count, wait, ctx, { signal, group, pullFilter });
     for (const job of jobs) this.scheduleJobTimeout(job);
     return jobs;
   }
@@ -114,19 +110,13 @@ export class QueueManagerDelivery extends QueueManagerState {
     timeoutMs = 0,
     lockTtl = DEFAULT_LOCK_TTL,
     signal?: AbortSignal,
-    groupOptions?: GroupPullOptions
+    group?: GroupPullOptions,
+    pullFilter?: PullFilterOptions
   ): Promise<{ jobs: Job[]; tokens: string[] }> {
     assertLockDuration(lockTtl, 'lockTtl');
-    const wait = pullTimeoutArgument(timeoutMs);
-    const jobs = await pullJobBatch(queue, count, wait, this.contextFactory.getPullContext(), {
-      signal,
-      group: groupOptions,
-    });
-    const tokens = jobs.map(
-      (job) =>
-        lockMgr.createLock(job.id, owner, this.contextFactory.getLockContext(), lockTtl) ?? ''
-    );
-    for (const job of jobs) this.scheduleJobTimeout(job);
+    const jobs = await this.pullBatch(queue, count, timeoutMs, signal, group, pullFilter);
+    const lockCtx = this.contextFactory.getLockContext();
+    const tokens = jobs.map((job) => lockMgr.createLock(job.id, owner, lockCtx, lockTtl) ?? '');
     return { jobs, tokens };
   }
 

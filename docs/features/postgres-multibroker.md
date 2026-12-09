@@ -362,7 +362,18 @@ The v22 migration adds three partial indexes on `bunqueue_jobs`
 (`bunqueue_jobs_completed_recent_idx`, `bunqueue_jobs_non_completed_idx`, and
 `bunqueue_jobs_fifo_ready_idx`) to eliminate startup temp-disk sorts and allow
 `selectUngroupedCandidates` (`claimSelection.ts`) to run a pure index-ordered
-FIFO claim path whenever no ready LIFO job exists in the queue. Completed-row
+FIFO claim path whenever no ready LIFO job exists in the queue. Both ungrouped
+and grouped PostgreSQL claims also enforce stateless `PullFilterOptions`
+(`minWaitMs` and `minWaiting`, zero schema migration beyond v24): `claims.ts`
+acquires the exclusive `FOR UPDATE` queue-state lock and runs a bounded
+`LIMIT $minWaiting` (`COUNT(*)::bigint`) ready non-expired count check before
+candidate selection when `minWaiting > 0` so concurrent pulls serialize cleanly
+without over-draining below the threshold, ungrouped selection filters
+`job.run_at <= now - minWaitMs` using the existing `bunqueue_jobs_ready_idx` /
+`bunqueue_jobs_fifo_ready_idx` indexes, and `selectGroupedCandidates` computes
+a per-group `MAX(run_at) OVER (PARTITION BY group_id ORDER BY group_position)`
+prefix watermark so a young head job blocks later jobs in the same group while
+allowing older groups to be claimed. Completed-row
 and unpinned completion-result caches in `PostgresQueueSnapshot` (`snapshot.ts`,
 `snapshotBytes.ts`, `batchSnapshot.ts`), `loadAllPostgresJobs`, `loadQueuePostgresJobs`,
 `loadPostgresCompletionResults`, and `assertPostgresSnapshotBudget` are bounded

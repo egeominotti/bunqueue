@@ -173,6 +173,10 @@ export interface BunqueueOptions<T = unknown, R = unknown> {
   batchSize?: number;
   /** Long-poll timeout in ms: clamped to [0, 30000]; NaN means the default (5000). */
   pollTimeout?: number;
+  /** Only claim ready jobs whose `runAt <= now - minWaitMs` (ms, non-negative safe integer). */
+  minWaitMs?: number;
+  /** Only claim when ready non-expired queue depth is at least `minWaiting` (non-negative safe integer). */
+  minWaiting?: number;
   limiter?: RateLimiterOptions;
   removeOnComplete?: boolean;
   removeOnFail?: boolean;

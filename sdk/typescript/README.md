@@ -224,6 +224,26 @@ await app.add('email', { to: 'ada@example.com' });
 await app.close();
 ```
 
+### Spillover & backlog-gated workers (`minWaitMs`, `minWaiting`)
+
+Gate when secondary workers claim jobs without blocking primary workers:
+
+```typescript
+import { Worker } from 'bunqueue-client';
+
+const spillover = new Worker(
+  'emails',
+  async (job) => ({ handledBy: 'spillover', id: job.id }),
+  {
+    connection: { host: '127.0.0.1', port: 6789 },
+    minWaitMs: 5_000, // only claim jobs waiting at least 5 seconds
+    minWaiting: 10, // only claim when at least 10 ready jobs are queued
+  }
+);
+spillover.on('error', (err) => console.error(err));
+await spillover.close();
+```
+
 ### Auth, TLS / mTLS & Unix sockets
 
 ```typescript
@@ -302,6 +322,7 @@ process.once('SIGINT', () => void shutdown());
 | `autoBatch` | Enabled (`maxSize: 50`, `maxDelayMs: 5`) | Increase `maxSize` for bursty `queue.add()` loops, or pass `autoBatch: { enabled: false }` for strict 1:1 error isolation |
 | `concurrency` / `batchSize` | `1` / `10` | Raise `concurrency` for I/O-bound workers; match `batchSize` (`1..100`) to `concurrency` |
 | `lockDuration` / `heartbeatInterval` | `30_000 ms` / `10_000 ms` | Keep `lockDuration >= 3 * heartbeatInterval` for long-running jobs |
+| `minWaitMs` / `minWaiting` | `0` / `0` | Spillover and backlog-gated pull predicates on `Worker`, `SandboxedWorker`, and `Bunqueue` |
 
 ## Migrating from 0.1.x
 

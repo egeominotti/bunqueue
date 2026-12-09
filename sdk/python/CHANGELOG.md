@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `Worker(..., min_wait_ms=..., min_waiting=...)` and
+  `Bunqueue(..., min_wait_ms=..., min_waiting=...)` (plus `minWaitMs` /
+  `minWaiting` aliases in Simple Mode) for stateless broker pull predicates
+  (`PULLB.minWaitMs` and `PULLB.minWaiting`), validated as non-bool integers in
+  `[0, 2**53 - 1]` and omitted from `PULLB` when `0` for backward compatibility
+  with older brokers.
 - `DelayedError` (`bunqueue.DelayedError`): raise inside a Worker processor to
   re-delay a job via `MoveToDelayed` without counting a failed attempt or
   tripping the Simple Mode circuit breaker.

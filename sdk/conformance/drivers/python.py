@@ -58,6 +58,10 @@ def process_until(req: dict) -> None:
         worker_opts["token"] = CONNECTION["token"]
     if req.get("batchSize") is not None:
         worker_opts["batch_size"] = int(req["batchSize"])
+    if req.get("minWaitMs") is not None:
+        worker_opts["min_wait_ms"] = int(req["minWaitMs"])
+    if req.get("minWaiting") is not None:
+        worker_opts["min_waiting"] = int(req["minWaiting"])
     worker = Worker(req["queue"], processor, **worker_opts)
     worker.on("error", lambda e: None)
     worker.on("failed", lambda j, e: None)

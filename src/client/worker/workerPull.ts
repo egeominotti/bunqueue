@@ -5,6 +5,7 @@
 
 import { getSharedManager } from '../manager';
 import type { Job as InternalJob } from '../../domain/types/job';
+import type { PullFilterOptions } from '../../domain/types/pullFilter';
 import { LOCK_TIMEOUT_MESSAGES, LockTimeoutError } from '../../shared/lockError';
 import { isTransientError, isTransientReply } from '../job-wait/types';
 import type { TcpConnection } from './types';
@@ -66,6 +67,7 @@ export interface PullConfig {
   /** Lock TTL in ms to request from the server on a lock-based pull. */
   readonly lockDuration?: number;
   readonly group?: GroupWorkerOptions;
+  readonly pullFilter?: PullFilterOptions;
 }
 
 export async function pullEmbedded(
@@ -84,7 +86,8 @@ export async function pullEmbedded(
         0,
         config.lockDuration,
         undefined,
-        config.group
+        config.group,
+        config.pullFilter
       );
       return job ? [{ job, token }] : [];
     }
@@ -95,17 +98,25 @@ export async function pullEmbedded(
       0,
       config.lockDuration,
       undefined,
-      config.group
+      config.group,
+      config.pullFilter
     );
     return jobs.map((job, i) => ({ job, token: tokens[i] || null }));
   }
 
   // No locks - use regular pull
   if (count === 1) {
-    const job = await manager.pull(config.name, 0, undefined, config.group);
+    const job = await manager.pull(config.name, 0, undefined, config.group, config.pullFilter);
     return job ? [{ job, token: null }] : [];
   }
-  const jobs = await manager.pullBatch(config.name, count, 0, undefined, config.group);
+  const jobs = await manager.pullBatch(
+    config.name,
+    count,
+    0,
+    undefined,
+    config.group,
+    config.pullFilter
+  );
   return jobs.map((job) => ({ job, token: null }));
 }
 
@@ -126,6 +137,8 @@ export async function pullTcp(
   };
   if (count > 1) cmd.count = count;
   if (config.group) cmd.group = config.group;
+  if (config.pullFilter?.minWaitMs) cmd.minWaitMs = config.pullFilter.minWaitMs;
+  if (config.pullFilter?.minWaiting) cmd.minWaiting = config.pullFilter.minWaiting;
 
   // Only request lock ownership when useLocks is enabled
   if (config.useLocks) {

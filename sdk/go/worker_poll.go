@@ -5,6 +5,25 @@ import (
 	"time"
 )
 
+const maxSafeInt int64 = (1 << 53) - 1 // JS Number.MAX_SAFE_INTEGER
+
+func clampPullFilter(v int) int {
+	if v <= 0 {
+		return 0
+	}
+	if v64 := int64(v); v64 > maxSafeInt {
+		v64 = maxSafeInt
+		return int(v64)
+	}
+	return v
+}
+
+// MinWaitMs exposes the clamped minimum wait duration filter in ms (0 = disabled).
+func (w *Worker) MinWaitMs() int { return w.minWaitMs }
+
+// MinWaiting exposes the clamped minimum ready-queue depth filter (0 = disabled).
+func (w *Worker) MinWaiting() int { return w.minWaiting }
+
 type pulledJob struct {
 	raw   map[string]any
 	id    string
@@ -52,6 +71,12 @@ func (w *Worker) pollOnce() error {
 	}
 	if w.group != nil {
 		command["group"] = w.group
+	}
+	if w.minWaitMs > 0 {
+		command["minWaitMs"] = w.minWaitMs
+	}
+	if w.minWaiting > 0 {
+		command["minWaiting"] = w.minWaiting
 	}
 	response, err := w.Connection.CallTimeout(
 		command,

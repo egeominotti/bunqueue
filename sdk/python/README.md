@@ -100,8 +100,9 @@ older processor cannot discard a newer active generation.
 - **Admin**: rate limit with custom windows and optional TTL
   (`set_global_rate_limit(max_jobs, duration_ms, ttl=...)`), global concurrency,
   stall config, webhooks, stats/metrics/list_queues/get_workers
-- **Worker**: optional `connection`, `connect_timeout`, `command_timeout`, and
-  `group` (`PULLB.group`), events (`ready`, `active`, `completed`, `failed`,
+- **Worker**: optional `connection`, `connect_timeout`, `command_timeout`,
+  `group` (`PULLB.group`), `min_wait_ms` (`PULLB.minWaitMs`), and
+  `min_waiting` (`PULLB.minWaiting`), events (`ready`, `active`, `completed`, `failed`,
   `progress`, `drained`, `cancelled`, `error`, `closed`), pause/resume,
   graceful/re-entrant/`force=True` `close()` (also a context manager), automatic
   chunked lock heartbeats (jobs longer than the lock TTL survive), manual job
@@ -132,8 +133,11 @@ older processor cannot discard a newer active generation.
     and `None` means 30000.
 
   `lock_ttl_ms` must be a finite number >= 1, or `None` for the broker's
-  30000 ms default. `ack_batch.max_delay_ms` is read with `float()`: a
-  negative or NaN delay flushes at once, and infinity raises `ValueError`.
+  30000 ms default. `min_wait_ms` and `min_waiting` must be non-negative safe
+  integers in `[0, 2**53 - 1]` (default `0`, omitted from `PULLB` when `0`
+  for backward compatibility with older brokers). `ack_batch.max_delay_ms` is
+  read with `float()`: a negative or NaN delay flushes at once, and infinity
+  raises `ValueError`.
 - **FlowProducer**: `add` (parent/child trees), `add_bulk`, `add_chain`
   (sequential), `add_bulk_then` (fan-in), `get_flow`, atomic broker commit
 - **Simple Mode** (`Bunqueue`): Queue + Worker in one object (routes,
@@ -141,7 +145,8 @@ older processor cannot discard a newer active generation.
   custom + `retry_if`, circuit breaker, batch accumulation, event triggers,
   job TTL, priority aging, cooperative cancellation via `get_signal`,
   dedup/debounce defaults, cron shorthands), 1:1 with the official client
-  (TCP mode; `embedded` raises). Forwards `lock_ttl_ms`, `ack_batch`,
+  (TCP mode; `embedded` raises). Forwards `lock_ttl_ms`, `min_wait_ms`,
+  `min_waiting` (and camelCase `minWaitMs`/`minWaiting`), `ack_batch`,
   `on_telemetry`, `command_timeout`, `connect_timeout`, `prefix_key`, and
   `group`, and rejects unknown keyword arguments with `TypeError`. Options read
   as `x or default`, so 0 means the default. The constructor rejects, before

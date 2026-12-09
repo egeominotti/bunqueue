@@ -261,7 +261,14 @@ SQLite restart.
    would have produced, without touching the heap; otherwise the scan runs as
    above. A queue holding only future jobs therefore costs `O(1)` amortized per
    idle poll instead of `O(n log n)` (`DueTracker`, see
-   [Data Structures](./data-structures.md)).
+   [Data Structures](./data-structures.md)). Filtered pulls (`minWaitMs > 0` or
+   `minWaiting > 0`, validated by `src/domain/types/pullFilter.ts` and checked
+   via `src/application/operations/pullFilter.ts`) never call
+   `Shard.markExhausted`, so skipping young or below-threshold jobs never hides
+   ready work from unfiltered (`minWaitMs: 0`) workers. In grouped queues,
+   `GroupScheduler.peek` (`groupSchedulerPeek.ts`) scans plain jobs without
+   demoting ready-but-young entries and checks each group lane head so a young
+   head blocks later jobs in the same group while allowing older groups to run.
 5. `finalizeProcessing` in `pullFinalization.ts` uses
    `storage.markActive(...)` for a single handoff (non-fatal on error because
    in-memory is source of truth), bumps counters, and broadcasts `pulled`. It
@@ -459,17 +466,30 @@ ACKB forms, and active manual moves require its exact token in embedded and TCP
 mode. Batch ownership is preflighted before the first extraction. An expired
 but still-current token is accepted (#101), while a token from an older
 processing generation is rejected. With no lease, an administrative active
-transition remains valid. `WaiterManager` partitions waiters by queue, tracks
-the active count in O(1), and consumes entries through a head cursor. Each wait
-timer is a `safeTimeout` (a wait above 2^31 - 1 ms no longer fires after ~1 ms;
-Infinity waits for a notification), and a NaN timeout is rejected with a
-`TypeError` instead of becoming a ~1 ms re-poll.
-Notifications clear the waiter's timer immediately; surplus notifications
-coalesce into one edge-triggered `pending` bit instead of accumulating
-notification debt. The array is compacted only after the consumed prefix
-reaches 1,024 entries and at least half the array. ACK/fail and every path that
-releases concurrency/group ownership notify the released job's queue, so an
-unrelated queue cannot steal the wake-up.
+transition remains valid. `WaiterManager` partitions waiters by queue into `immediate` (unfiltered) and
+`deferred` (`minWaitMs > 0` or `minWaiting > 0`) lanes, tracks active counts in
+O(1), and consumes entries through head cursors. `notifyQueue` always wakes
+`immediate` waiters before waking parked `deferred` waiters (and wakes all
+parked deferred waiters when surplus notifications remain so a stricter
+`minWaiting` waiter cannot starve a looser one). Each `notifyQueue` bumps a
+monotonic `notifyEpoch` captured under the shard lock (`sinceEpoch`) so
+concurrent immediate and deferred waiters in the lock-release-to-park window
+never lose wakeups to one another (model-checked in TLC 2.19
+`PullMinWaitAndWaiters.tla`). All pulls (immediate and deferred) park via
+`shard.waitForJob(..., sinceEpoch)` with a timeout bounded by `nextRunAt - now`,
+so concurrency/group releases, `moveActiveToWait`, and backdated pushes always
+wake parked deferred waiters immediately while `notifyQueue` still suppresses
+unnecessary deferred wakeups whenever immediate waiters absorb incoming work.
+Each wait timer is a `safeTimeout` (a wait above 2^31 - 1 ms no longer fires
+after ~1 ms; Infinity waits for a notification), and a NaN timeout is rejected
+with a `TypeError` instead of becoming a ~1 ms re-poll.
+Notifications clear the waiter's timer immediately; surplus notifications for
+direct `WaiterManager` callers without `sinceEpoch` coalesce into a single
+edge-triggered `pending` flag cleared on consumption so ephemeral queue entries
+never leak. The array is compacted only after
+the consumed prefix reaches 1,024 entries and at least half the array. ACK/fail
+and every path that releases concurrency/group ownership notify the released
+job's queue, so an unrelated queue cannot steal the wake-up.
 
 Long-poll waiters also accept an optional `AbortSignal`. TCP creates one signal
 per connection and aborts it before disconnect-time lease release. Aborting

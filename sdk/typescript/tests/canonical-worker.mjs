@@ -77,4 +77,44 @@ await withBroker(async (connection) => {
     if (batchWorker) await batchWorker.close();
     await batchQueue.disconnect();
   }
+
+  // Pull predicates (minWaitMs / minWaiting) through compiled canonical Worker
+  const predName = `canonical-pull-pred-${randomUUID()}`;
+  const predQueue = new Queue(predName, { embedded: false, connection });
+  const gatedSeen = [];
+  let gatedWorker;
+  try {
+    gatedWorker = new Worker(
+      predName,
+      async (job) => {
+        gatedSeen.push({ id: job.id, at: Date.now() });
+        return 'ok';
+      },
+      {
+        embedded: false,
+        connection,
+        minWaitMs: 250,
+        minWaiting: 2,
+        batchSize: 1,
+        concurrency: 1,
+        pollTimeout: 300,
+        heartbeatInterval: 0,
+      }
+    );
+    await gatedWorker.waitUntilReady();
+    await predQueue.add('one', { n: 1 });
+    await new Promise((r) => setTimeout(r, 320));
+    assert.equal(gatedSeen.length, 0, 'minWaiting=2 must hold with 1 waiting job');
+    const secondPushedAt = Date.now();
+    await predQueue.add('two', { n: 2 });
+    await waitFor(() => gatedSeen.length === 1);
+    assert.ok(
+      gatedSeen[0].at >= secondPushedAt,
+      'first job should only be claimed once backlog threshold is met'
+    );
+    console.log('PASS canonical Worker pull predicates: minWaitMs + minWaiting');
+  } finally {
+    if (gatedWorker) await gatedWorker.close();
+    await predQueue.disconnect();
+  }
 });

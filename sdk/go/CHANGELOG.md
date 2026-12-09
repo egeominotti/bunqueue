@@ -28,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Support optional worker pull predicates `MinWaitMs` and `MinWaiting` on
+  `WorkerOptions` (clamped to `[0, 2^53-1]`, exposed via `Worker.MinWaitMs()`
+  and `Worker.MinWaiting()`, and omitted from `PULLB` when zero for backward
+  compatibility).
 - Support `groupMaxSize` and `group` (`id`, `maxSize`, `priority`) in `JobOptions`
   and `WorkerOptions.Group` (`GroupPullOptions` / `GroupRateLimit`) forwarded on
   `PULLB`.

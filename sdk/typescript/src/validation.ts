@@ -7,15 +7,17 @@
 
 import type { ConnectionOptions, TlsConfig, TlsOption } from './connection-types.js';
 import { MAX_FRAME_SIZE } from './frame.js';
-import { legacyDelay, numericString } from './legacy-coercion.js';
-import { clampBatchSize, clampPollTimeout, heartbeatSeconds } from './sdk-clamps.js';
+import { numericString } from './legacy-coercion.js';
 import { assertDuration, assertInteger, describeValue } from './timing.js';
-import type { WorkerGroupOptions, WorkerOptions } from './worker-types.js';
+
+export {
+  MAX_BATCH_COMMAND_ITEMS,
+  type ResolvedWorkerOptions,
+  resolveWorkerOptions,
+} from './worker-validation.js';
 
 /** Connections per pool: the TCP connections one address can hold to one broker. */
 export const MAX_POOL_SIZE = 65_535;
-/** Maximum batch items accepted by broker batch commands (ACKB, JobHeartbeatB). */
-export const MAX_BATCH_COMMAND_ITEMS = 10_000;
 const DEFAULT_MAX_WRITE_QUEUE_BYTES = MAX_FRAME_SIZE + 4;
 
 type ConnectionTimingOptions = Pick<
@@ -37,18 +39,6 @@ export interface ResolvedConnectionOptions extends ConnectionTimings {
   token: string | undefined;
   tls: TlsOption;
   maxWriteQueueBytes: number;
-}
-
-export interface ResolvedWorkerOptions {
-  concurrency: number;
-  batchSize: number;
-  pollTimeoutMs: number;
-  lockTtlMs: number;
-  /** Seconds; 0 means heartbeats are disabled. */
-  heartbeatIntervalS: number;
-  /** Present only when ACK batching is enabled. */
-  ackBatch: { maxSize: number; maxDelayMs: number } | null;
-  group: WorkerGroupOptions | undefined;
 }
 
 /** `undefined` and `null` both mean "use the default". */
@@ -183,66 +173,4 @@ export function resolvePoolSize(name: string, value: unknown): number {
   throw new ErrorType(
     `${name} must be a number of connections up to ${MAX_POOL_SIZE} (got ${describeValue(value)})`
   );
-}
-
-export function resolveWorkerOptions(opts: WorkerOptions): ResolvedWorkerOptions {
-  const ack = opts.ackBatch;
-  return {
-    concurrency: resolveConcurrency(opts.concurrency ?? 4),
-    batchSize: clampBatchSize(opts.batchSize ?? 10),
-    pollTimeoutMs: clampPollTimeout(opts.pollTimeoutMs ?? 5000),
-    lockTtlMs: assertDuration(numericString(opts.lockTtlMs ?? 30_000), 'Worker: lockTtlMs', {
-      min: 1,
-    }),
-    heartbeatIntervalS: heartbeatSeconds(opts.heartbeatIntervalS ?? 10),
-    ackBatch: ack?.enabled
-      ? {
-          maxSize: resolveAckBatchMaxSize(ack.maxSize ?? 50),
-          maxDelayMs: legacyDelay(ack.maxDelayMs ?? 5, 'Worker: ackBatch.maxDelayMs'),
-        }
-      : null,
-    group: resolveWorkerGroup(opts.group),
-  };
-}
-
-function resolveWorkerGroup(value: unknown): WorkerGroupOptions | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new TypeError('Worker: group must be an options object');
-  }
-  const raw = value as Record<string, unknown>;
-  const out: WorkerGroupOptions = {};
-  if (raw.concurrency !== undefined) {
-    out.concurrency = assertInteger(raw.concurrency, 'Worker: group.concurrency', { min: 1 });
-  }
-  if (raw.limit !== undefined) {
-    if (typeof raw.limit !== 'object' || raw.limit === null || Array.isArray(raw.limit)) {
-      throw new TypeError('Worker: group.limit must be an object');
-    }
-    const lim = raw.limit as Record<string, unknown>;
-    out.limit = {
-      max: assertInteger(lim.max, 'Worker: group.limit.max', { min: 1 }),
-      duration: assertInteger(lim.duration, 'Worker: group.limit.duration', { min: 1 }),
-    };
-  }
-  return out.concurrency !== undefined || out.limit !== undefined ? out : undefined;
-}
-
-function resolveAckBatchMaxSize(value: unknown): number {
-  const size = numericString(value);
-  if (typeof size !== 'number' || size !== size) {
-    const ErrorType = typeof size === 'number' ? RangeError : TypeError;
-    throw new ErrorType(
-      `Worker: ackBatch.maxSize must be a number, 0 or below to flush immediately (got ${describeValue(value)})`
-    );
-  }
-  return Math.min(size, MAX_BATCH_COMMAND_ITEMS);
-}
-
-function resolveConcurrency(value: unknown): number {
-  const concurrency = numericString(value);
-  if (typeof concurrency === 'number' && concurrency < 1) {
-    throw new RangeError(`Worker: concurrency must be >= 1 (got ${describeValue(value)})`);
-  }
-  return assertInteger(concurrency, 'Worker: concurrency', { min: 1 });
 }

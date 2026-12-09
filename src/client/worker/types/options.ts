@@ -1,4 +1,5 @@
 import type { BatchWorkerOptions, ConnectionOptions, GroupWorkerOptions } from '../../types';
+import type { PullFilterOptions } from '../../../domain/types/pullFilter';
 
 export interface ExtendedWorkerOptions {
   concurrency: number;
@@ -18,4 +19,5 @@ export interface ExtendedWorkerOptions {
   connection?: ConnectionOptions;
   group?: GroupWorkerOptions;
   batch?: Required<BatchWorkerOptions>;
+  pullFilter?: PullFilterOptions;
 }

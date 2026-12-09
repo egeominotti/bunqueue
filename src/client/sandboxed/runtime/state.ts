@@ -1,5 +1,10 @@
 import { EventEmitter } from 'node:events';
 import type { SafeTimer } from '../../../shared/timers';
+import {
+  assertPullFilterField,
+  normalizePullFilter,
+  type PullFilterOptions,
+} from '../../../domain/types/pullFilter';
 import type { ConnectionOptions, Job } from '../../types';
 import { rejectLegacyConnectionOptions } from '../../legacyConnectionOptions';
 import { getSharedManager } from '../../manager';
@@ -60,6 +65,7 @@ export abstract class SandboxedState<T = unknown> extends EventEmitter {
   protected readonly idleRecycleMs: number;
   protected readonly autoStart: boolean;
   protected readonly autoStartPollMs: number;
+  protected readonly pullFilter: PullFilterOptions | undefined;
   protected lastActivityTime = 0;
   protected autoStartTimer: SafeTimer | null = null;
 
@@ -72,6 +78,9 @@ export abstract class SandboxedState<T = unknown> extends EventEmitter {
     // an invalid option leaks nothing.
     const durations = resolveSandboxedDurations(options, Boolean(options.connection));
     const concurrency = resolveConcurrency(options.concurrency);
+    const minWaitMs = assertPullFilterField(options.minWaitMs, 'minWaitMs', 'SandboxedWorker: ');
+    const minWaiting = assertPullFilterField(options.minWaiting, 'minWaiting', 'SandboxedWorker: ');
+    this.pullFilter = normalizePullFilter({ minWaitMs, minWaiting });
     this.queueName = queueName;
     this.workerId = `sandboxed-worker-${queueName}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     this.connection = options.connection
@@ -81,9 +90,9 @@ export abstract class SandboxedState<T = unknown> extends EventEmitter {
     if (this.connection) {
       this.tcp = getSharedPool(this.connection);
       this.holdsPool = true;
-      this.ops = createTcpOps(this.tcp);
+      this.ops = createTcpOps(this.tcp, this.pullFilter);
     } else {
-      this.ops = createEmbeddedOps(options.manager ?? getSharedManager());
+      this.ops = createEmbeddedOps(options.manager ?? getSharedManager(), this.pullFilter);
     }
 
     this.heartbeatInterval = durations.heartbeatInterval;

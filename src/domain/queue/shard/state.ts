@@ -56,23 +56,38 @@ export class ShardState {
     }
   }
 
-  waitForJob(timeoutMs: number, signal?: AbortSignal): Promise<void>;
-  waitForJob(queue: string, timeoutMs: number, signal?: AbortSignal): Promise<void>;
+  getNotifyEpoch(): number {
+    return this.waiterManager.getNotifyEpoch();
+  }
+
+  waitForJob(timeoutMs: number, signal?: AbortSignal, deferred?: boolean): Promise<void>;
+  waitForJob(
+    queue: string,
+    timeoutMs: number,
+    signal?: AbortSignal,
+    deferred?: boolean,
+    sinceEpoch?: number
+  ): Promise<void>;
   waitForJob(
     queueOrTimeout: string | number,
     maybeTimeoutOrSignal?: number | AbortSignal,
-    maybeSignal?: AbortSignal
+    maybeSignalOrDeferred?: AbortSignal | boolean,
+    maybeDeferred?: boolean,
+    maybeSinceEpoch?: number
   ): Promise<void> {
     if (typeof queueOrTimeout === 'number') {
       return this.waiterManager.waitForJob(
         queueOrTimeout,
-        maybeTimeoutOrSignal as AbortSignal | undefined
+        maybeTimeoutOrSignal as AbortSignal | undefined,
+        Boolean(maybeSignalOrDeferred)
       );
     }
     return this.waiterManager.waitForJob(
       queueOrTimeout,
       typeof maybeTimeoutOrSignal === 'number' ? maybeTimeoutOrSignal : 0,
-      maybeSignal
+      maybeSignalOrDeferred as AbortSignal | undefined,
+      Boolean(maybeDeferred),
+      maybeSinceEpoch
     );
   }
 

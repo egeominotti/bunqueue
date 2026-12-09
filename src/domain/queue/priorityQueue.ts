@@ -208,6 +208,10 @@ export class IndexedPriorityQueue {
     return Array.from(this.jobs.values());
   }
 
+  valuesIter(): IterableIterator<Job> {
+    return this.jobs.values();
+  }
+
   forEachJob(visit: (job: Job) => void): void {
     for (const job of this.jobs.values()) visit(job);
   }

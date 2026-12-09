@@ -7,7 +7,8 @@ export async function hasClaimablePostgresGroup(
   tx: TransactionSQL,
   ctx: PostgresContext,
   queue: string,
-  now: number
+  now: number,
+  eligibleBefore = now
 ): Promise<boolean> {
   const [row] = await tx<{ exists: boolean }[]>`
     SELECT EXISTS (
@@ -18,7 +19,7 @@ export async function hasClaimablePostgresGroup(
       WHERE job.namespace = ${ctx.config.namespace} AND job.queue = ${queue}
         AND job.group_id IS NOT NULL
         AND job.state IN ('waiting', 'prioritized', 'delayed')
-        AND job.run_at <= ${now}
+        AND job.run_at <= ${eligibleBefore}
         AND COALESCE(groups.paused, FALSE) = FALSE
         AND (groups.manual_rate_limit_until IS NULL OR groups.manual_rate_limit_until <= ${now})
         AND (job.ttl IS NULL OR job.created_at + job.ttl >= ${now})
@@ -41,6 +42,7 @@ async function selectUngroupedCandidates(
   ctx: PostgresContext,
   queue: string,
   now: number,
+  eligibleBefore: number,
   capacity: number
 ): Promise<PostgresJobRow[]> {
   // Fast index-ordered FIFO path when the queue has no ready LIFO jobs (avoids full-queue sort).
@@ -50,7 +52,7 @@ async function selectUngroupedCandidates(
       WHERE job.namespace = ${ctx.config.namespace} AND job.queue = ${queue}
         AND job.group_id IS NULL AND job.lifo
         AND job.state IN ('waiting', 'prioritized', 'delayed')
-        AND job.run_at <= ${now}
+        AND job.run_at <= ${eligibleBefore}
     ) AS exists
   `;
   if (!lifoProbe.exists) {
@@ -61,7 +63,7 @@ async function selectUngroupedCandidates(
         WHERE job.namespace = ${ctx.config.namespace} AND job.queue = ${queue}
           AND job.group_id IS NULL AND NOT job.lifo
           AND job.state IN ('waiting', 'prioritized', 'delayed')
-          AND job.run_at <= ${now}
+          AND job.run_at <= ${eligibleBefore}
           AND (job.ttl IS NULL OR job.created_at + job.ttl >= ${now})
           AND NOT EXISTS (
             SELECT 1 FROM bunqueue_dependencies AS dependency
@@ -89,7 +91,7 @@ async function selectUngroupedCandidates(
       WHERE job.namespace = ${ctx.config.namespace} AND job.queue = ${queue}
         AND job.group_id IS NULL
         AND job.state IN ('waiting', 'prioritized', 'delayed')
-        AND job.run_at <= ${now}
+        AND job.run_at <= ${eligibleBefore}
         AND (job.ttl IS NULL OR job.created_at + job.ttl >= ${now})
         AND NOT EXISTS (
           SELECT 1 FROM bunqueue_dependencies AS dependency
@@ -125,17 +127,18 @@ async function selectGroupedCandidates(
   input: {
     queue: string;
     now: number;
+    eligibleBefore: number;
     capacity: number;
     options?: GroupPullOptions;
   }
 ): Promise<PostgresJobRow[]> {
-  const { queue, now, capacity, options } = input;
+  const { queue, now, eligibleBefore, capacity, options } = input;
   const concurrency = options?.concurrency ?? null;
   const rateMax = options?.limit?.max ?? null;
   const affinity = options?.affinity ?? null;
   return await tx<PostgresJobRow[]>`
     WITH ready AS (
-      SELECT job.id, job.group_id,
+      SELECT job.id, job.group_id, job.run_at,
         row_number() OVER (
           PARTITION BY job.group_id
           ORDER BY job.priority, job.run_at, job.group_order, job.id
@@ -156,6 +159,14 @@ async function selectGroupedCandidates(
                 AND completion.job_id = dependency.dependency_id
             )
         )
+    ), ordered_ready AS (
+      SELECT ready.id, ready.group_id, ready.group_position,
+        MAX(ready.run_at) OVER (
+          PARTITION BY ready.group_id
+          ORDER BY ready.group_position
+          ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ) AS prefix_max_run_at
+      FROM ready
     ), active AS (
       SELECT group_id, COUNT(*)::integer AS count
       FROM bunqueue_jobs
@@ -186,15 +197,17 @@ async function selectGroupedCandidates(
         AND groups.paused = FALSE
         AND (groups.manual_rate_limit_until IS NULL OR groups.manual_rate_limit_until <= ${now})
     ), selected AS (
-      SELECT ready.id, ready.group_id, ready.group_position, capacities.last_served
-      FROM ready JOIN capacities ON capacities.group_id = ready.group_id
-      WHERE ready.group_position <= capacities.available
+      SELECT ordered_ready.id, ordered_ready.group_id, ordered_ready.group_position,
+        capacities.last_served
+      FROM ordered_ready JOIN capacities ON capacities.group_id = ordered_ready.group_id
+      WHERE ordered_ready.group_position <= capacities.available
+        AND ordered_ready.prefix_max_run_at <= ${eligibleBefore}
     )
     SELECT job.* FROM bunqueue_jobs AS job
     JOIN selected ON selected.id = job.id
     WHERE job.namespace = ${ctx.config.namespace}
       AND job.state IN ('waiting', 'prioritized', 'delayed')
-      AND job.run_at <= ${now}
+      AND job.run_at <= ${eligibleBefore}
     ORDER BY selected.group_position, selected.last_served NULLS FIRST, selected.group_id
     FOR UPDATE OF job SKIP LOCKED
     LIMIT ${capacity}
@@ -207,22 +220,24 @@ export async function selectPostgresClaimCandidates(
   input: {
     queue: string;
     now: number;
+    eligibleBefore?: number;
     capacity: number;
     options?: GroupPullOptions;
     includeGroups?: boolean;
   }
 ): Promise<PostgresJobRow[]> {
-  const { queue, now, capacity, options, includeGroups } = input;
+  const { queue, now, eligibleBefore = now, capacity, options, includeGroups } = input;
   const affinity = options && 'affinity' in options ? options.affinity : undefined;
   const ungrouped =
     typeof affinity === 'string'
       ? []
-      : await selectUngroupedCandidates(tx, ctx, queue, now, capacity);
+      : await selectUngroupedCandidates(tx, ctx, queue, now, eligibleBefore, capacity);
   if (ungrouped.length >= capacity) return ungrouped;
   if (includeGroups === false || affinity === null) return ungrouped;
   const grouped = await selectGroupedCandidates(tx, ctx, {
     queue,
     now,
+    eligibleBefore,
     capacity: capacity - ungrouped.length,
     options,
   });

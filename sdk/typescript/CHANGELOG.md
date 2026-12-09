@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Worker pull predicates (`minWaitMs`, `minWaiting`) (#219)**: Added `minWaitMs` and `minWaiting` pull filter options to `Worker`, `SandboxedWorker`, and `Bunqueue` on the default entry (`bunqueue-client`, built from canonical `src/client/`) and to `Worker` and `Bunqueue` on `bunqueue-client/legacy`, validating non-negative safe integers (`TypeError`/`RangeError`) and omitting zero or unset fields from `PULLB` frames.
 - **Legacy Job Group & rate-limit parity (`bunqueue-client/legacy`)**: Added `Queue.rateLimitGroup(groupId, duration)` (`RateLimitGroup`), optional `WorkerOptions.group` (`concurrency`, `limit`) forwarded on `PULLB`, and optional `ttl` parameter on `Queue.setGlobalRateLimit(max, duration?, ttl?)` and `Bunqueue.setGlobalRateLimit(max, duration?, ttl?)`.
 - **`DashboardOverview.cluster?` typing**: Added optional `cluster?: Record<string, unknown>` to `DashboardOverview` matching the PostgreSQL broker protocol payload.
 

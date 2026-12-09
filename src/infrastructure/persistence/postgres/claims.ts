@@ -2,6 +2,7 @@ import type { TransactionSQL } from 'bun';
 import { DEFAULT_DLQ_CONFIG } from '../../../domain/types/dlq';
 import { DEFAULT_STALL_CONFIG } from '../../../domain/types/stall';
 import type { GroupPullOptions } from '../../../domain/types/group';
+import type { PullFilterOptions } from '../../../domain/types/pullFilter';
 import { claimPostgresCandidates } from './claimBatch';
 import { decodePostgresValue } from './codec';
 import { databaseNow, type PostgresContext } from './context';
@@ -136,6 +137,39 @@ async function activeCount(
   return Number(row.count);
 }
 
+async function hasMinReadyPostgresJobs(
+  tx: TransactionSQL,
+  ctx: PostgresContext,
+  queue: string,
+  now: number,
+  minWaiting: number
+): Promise<boolean> {
+  const [row] = await tx<{ count: number | string | bigint }[]>`
+    SELECT COUNT(*)::bigint AS count
+    FROM (
+      SELECT 1
+      FROM bunqueue_jobs AS job
+      WHERE job.namespace = ${ctx.config.namespace}
+        AND job.queue = ${queue}
+        AND job.state IN ('waiting', 'prioritized', 'delayed')
+        AND job.run_at <= ${now}
+        AND (job.ttl IS NULL OR job.created_at + job.ttl >= ${now})
+        AND NOT EXISTS (
+          SELECT 1 FROM bunqueue_dependencies AS dependency
+          WHERE dependency.namespace = job.namespace
+            AND dependency.job_id = job.id
+            AND NOT EXISTS (
+              SELECT 1 FROM bunqueue_completions AS completion
+              WHERE completion.namespace = dependency.namespace
+                AND completion.job_id = dependency.dependency_id
+            )
+        )
+      LIMIT ${minWaiting}
+    ) AS ready_sample
+  `;
+  return Number(row.count) >= minWaiting;
+}
+
 export async function claimPostgresJobs(
   ctx: PostgresContext,
   input: {
@@ -144,10 +178,13 @@ export async function claimPostgresJobs(
     owner: string;
     leaseDurationMs: number;
     groupOptions?: GroupPullOptions;
+    pullFilter?: PullFilterOptions;
   }
 ): Promise<ClaimedPostgresJob[]> {
-  const { queue, count, owner, leaseDurationMs, groupOptions } = input;
+  const { queue, count, owner, leaseDurationMs, groupOptions, pullFilter } = input;
   if (count <= 0) return [];
+  const minWaitMs = pullFilter?.minWaitMs ?? 0;
+  const minWaiting = pullFilter?.minWaiting ?? 0;
   await expirePendingPostgresJobs(ctx, queue);
 
   const claimWithLock = async (
@@ -156,8 +193,12 @@ export async function claimPostgresJobs(
     await runPostgresTransactionWithRetry(ctx, async (tx) => {
       await lockPostgresBrokerSession(tx, ctx);
       const now = await databaseNow(tx);
+      const eligibleBefore = minWaitMs > 0 ? now - minWaitMs : now;
       let state = await lockQueueState(tx, ctx, queue, exclusive);
-      if (!exclusive && (state.rateLimit !== null || state.concurrencyLimit !== null)) {
+      if (
+        !exclusive &&
+        (state.rateLimit !== null || state.concurrencyLimit !== null || minWaiting > 0)
+      ) {
         return { claimed: [], retryExclusive: true };
       }
       if (exclusive) state = await refreshRateWindow(tx, ctx, state, now);
@@ -171,7 +212,10 @@ export async function claimPostgresJobs(
       if (capacity <= 0) return { claimed: [], retryExclusive: false };
 
       await repairResolvedPostgresDependencyConsumers(tx, ctx, queue, now);
-      const hasGroups = await hasClaimablePostgresGroup(tx, ctx, queue, now);
+      if (minWaiting > 0 && !(await hasMinReadyPostgresJobs(tx, ctx, queue, now, minWaiting))) {
+        return { claimed: [], retryExclusive: false };
+      }
+      const hasGroups = await hasClaimablePostgresGroup(tx, ctx, queue, now, eligibleBefore);
       if (!exclusive && hasGroups) return { claimed: [], retryExclusive: true };
       let groupSequence = state.groupSequence;
       if (hasGroups) {
@@ -184,6 +228,7 @@ export async function claimPostgresJobs(
         owner,
         requestedLeaseMs: leaseDurationMs,
         now,
+        eligibleBefore,
         groupOptions,
         groupSequence,
         includeGroups: hasGroups,
@@ -198,7 +243,7 @@ export async function claimPostgresJobs(
       return { claimed, retryExclusive: false };
     });
 
-  const sharedAttempt = await claimWithLock(false);
-  if (!sharedAttempt.retryExclusive) return sharedAttempt.claimed;
+  const firstAttempt = await claimWithLock(minWaiting > 0);
+  if (!firstAttempt.retryExclusive) return firstAttempt.claimed;
   return (await claimWithLock(true)).claimed;
 }

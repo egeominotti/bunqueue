@@ -11,6 +11,7 @@ import {
   type GroupLane,
   type GroupQueueState,
 } from './groupSchedulerOrder';
+import { delayedWakeAt, minWakeAt, peekFilteredPlain } from './groupSchedulerPeek';
 
 export type { GroupCandidate, GroupEligibility } from './groupSchedulerOrder';
 
@@ -95,24 +96,32 @@ export class GroupScheduler {
     queue: string,
     now: number,
     eligibility: (groupId: string) => GroupEligibility,
-    affinity?: string | null
+    affinity?: string | null,
+    minWaitMs = 0
   ): GroupCandidate {
     const state = this.queues.get(queue);
     if (!state) return { job: null, nextRunAt: null };
+    const cutoff = minWaitMs > 0 ? now - minWaitMs : now;
     while (true) {
       this.promoteDue(state, now);
 
+      let nextRunAt = delayedWakeAt(state, minWaitMs);
       if (affinity === undefined || affinity === null) {
-        let plain = state.plain.peek();
-        while (plain) {
-          const job = state.jobs.get(plain.id) ?? plain;
-          if (isReady(job, now) || isExpired(job, now)) return { job, nextRunAt: null };
-          this.demoteReady(state, job);
-          plain = state.plain.peek();
+        if (minWaitMs > 0) {
+          const plain = peekFilteredPlain(state, now, minWaitMs, (s, j) => this.demoteReady(s, j));
+          if (plain.job) return plain;
+          nextRunAt = minWakeAt(nextRunAt, plain.nextRunAt);
+        } else {
+          let plain = state.plain.peek();
+          while (plain) {
+            const job = state.jobs.get(plain.id) ?? plain;
+            if (isReady(job, now) || isExpired(job, now)) return { job, nextRunAt: null };
+            this.demoteReady(state, job);
+            plain = state.plain.peek();
+          }
         }
       }
 
-      let nextRunAt = state.delayed.peek()?.runAt ?? null;
       if (affinity === null) return { job: null, nextRunAt };
       let groupId = affinity ?? state.cursor;
       let restart = false;
@@ -128,11 +137,14 @@ export class GroupScheduler {
             restart = true;
             break;
           }
+          if (minWaitMs > 0 && !isExpired(job, now) && job.runAt > cutoff) {
+            nextRunAt = minWakeAt(nextRunAt, job.runAt + minWaitMs);
+            groupId = lane.next;
+            continue;
+          }
           const status = eligibility(groupId);
           if (status.eligible) return { job, nextRunAt };
-          if (status.retryAt !== null) {
-            nextRunAt = nextRunAt === null ? status.retryAt : Math.min(nextRunAt, status.retryAt);
-          }
+          nextRunAt = minWakeAt(nextRunAt, status.retryAt);
         }
         groupId = lane.next;
       }

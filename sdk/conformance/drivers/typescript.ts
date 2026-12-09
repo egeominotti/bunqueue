@@ -60,6 +60,8 @@ async function processUntil(req: Req): Promise<void> {
       connection,
       pollTimeout: 300,
       ...(req.batchSize !== undefined ? { batchSize: Number(req.batchSize) } : {}),
+      ...(req.minWaitMs !== undefined ? { minWaitMs: Number(req.minWaitMs) } : {}),
+      ...(req.minWaiting !== undefined ? { minWaiting: Number(req.minWaiting) } : {}),
     }
   );
   worker.on('error', () => {});

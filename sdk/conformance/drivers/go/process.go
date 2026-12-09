@@ -84,6 +84,12 @@ func processUntil(req map[string]any) error {
 	if batch, ok := req["batchSize"]; ok {
 		workerOpts.BatchSize = int(num(batch, 10)) // verbatim: the SDK must clamp
 	}
+	if v, ok := req["minWaitMs"]; ok {
+		workerOpts.MinWaitMs = int(num(v, 0))
+	}
+	if v, ok := req["minWaiting"]; ok {
+		workerOpts.MinWaiting = int(num(v, 0))
+	}
 	worker := bunqueue.NewWorker(queueName, processor, workerOpts)
 	worker.On("error", func(...any) {})
 	worker.On("failed", func(...any) {})

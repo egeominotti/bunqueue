@@ -11,9 +11,10 @@
 import { assertCondition as assert, queueName as q } from './check-support';
 import { OPERATION_CHECKS } from './checks-operations';
 import { PROTOCOL_CHECKS } from './checks-protocol';
+import { PULL_FILTER_CHECKS } from './checks-pull-filter';
 import { type ConformanceServer, disposeServer, Driver, startServer } from './harness';
 
-const CHECKS = [...PROTOCOL_CHECKS, ...OPERATION_CHECKS];
+const CHECKS = [...PROTOCOL_CHECKS, ...OPERATION_CHECKS, ...PULL_FILTER_CHECKS];
 
 async function stopServer(driver: Driver | null, server: ConformanceServer): Promise<void> {
   const errors: unknown[] = [];

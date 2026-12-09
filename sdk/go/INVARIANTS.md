@@ -96,6 +96,8 @@ commands are summarized in [CLAUDE.md](CLAUDE.md).
   items per command.
 - `PULLB` batches are pre-validated (`jobs` maps with non-empty string `id` and
   matching non-empty string `tokens`) before dispatching any processor goroutine.
+  Optional pull predicates (`MinWaitMs`, `MinWaiting`) clamp to `[0, 2^53-1]`
+  and are omitted from `PULLB` when `0` for backward compatibility.
   Default `WorkerID` truncates hostnames so the ID is always `<= 256` UTF-8
   bytes, and reconnect/terminal-retry backoffs apply bounded jitter.
 - Every active delivery is tracked by a unique delivery ID paired with

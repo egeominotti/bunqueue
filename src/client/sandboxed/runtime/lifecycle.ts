@@ -137,7 +137,8 @@ export abstract class SandboxedLifecycle<T = unknown> extends SandboxedState<T> 
       // Retried after one period, below.
     }
     if (epoch !== this.epoch || !this.watching) return;
-    if (waiting <= 0) {
+    const threshold = Math.max(1, this.pullFilter?.minWaiting ?? 1);
+    if (waiting < threshold) {
       this.armWatch(epoch, this.autoStartPollMs);
       return;
     }
@@ -266,7 +267,7 @@ export abstract class SandboxedLifecycle<T = unknown> extends SandboxedState<T> 
   private acquirePool(): void {
     if (!this.connection || this.holdsPool) return;
     this.tcp = getSharedPool(this.connection);
-    this.ops = createTcpOps(this.tcp);
+    this.ops = createTcpOps(this.tcp, this.pullFilter);
     this.holdsPool = true;
   }
 

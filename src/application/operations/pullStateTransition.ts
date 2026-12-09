@@ -13,6 +13,7 @@ import {
   MAX_TIMELINE_ENTRIES,
 } from '../../domain/types/job';
 import type { GroupPullOptions } from '../../domain/types/group';
+import { hasPullFilter, type PullFilterOptions } from '../../domain/types/pullFilter';
 import type { EventType, JobEvent, JobLocation } from '../../domain/types/queue';
 import type { SqliteStorage } from '../../infrastructure/persistence/sqlite';
 import { processingShardIndex } from '../../shared/hash';
@@ -55,12 +56,16 @@ export interface DequeueScan {
   parked: Job[];
   nextRunAt: number | null;
   groupOptions?: GroupPullOptions;
+  pullFilter?: PullFilterOptions;
 }
 
 export type DequeueResult = { status: 'job'; job: Job } | { status: 'stop' };
 
-export function createDequeueScan(groupOptions?: GroupPullOptions): DequeueScan {
-  return { parked: [], nextRunAt: null, groupOptions };
+export function createDequeueScan(
+  groupOptions?: GroupPullOptions,
+  pullFilter?: PullFilterOptions
+): DequeueScan {
+  return { parked: [], nextRunAt: null, groupOptions, pullFilter };
 }
 
 /** Restore physical heap membership without changing logical queue state. */
@@ -88,13 +93,18 @@ export function tryDequeueNextJob(
     (Object.hasOwn(shard, 'getQueue') ? shard.getQueue(queue) : undefined);
   if (!priorityQueue) return { status: 'stop' };
 
+  const minWaitMs = scan.pullFilter?.minWaitMs ?? 0;
+  const minWaiting = scan.pullFilter?.minWaiting ?? 0;
+  const filtered = hasPullFilter(scan.pullFilter);
+
   if (!shard.hasGroupScheduler(queue)) {
     // Nothing can be ready or expired: the scan below would park every job and stop
     // with their earliest runAt, so answer that directly.
     const idleRunAt = shard.idleRunAt(queue, now);
     if (idleRunAt !== undefined) {
-      if (idleRunAt !== null) {
-        scan.nextRunAt = scan.nextRunAt === null ? idleRunAt : Math.min(scan.nextRunAt, idleRunAt);
+      if (idleRunAt !== null && (minWaiting === 0 || priorityQueue.size >= minWaiting)) {
+        const wakeAt = minWaiting > 0 ? idleRunAt : idleRunAt + minWaitMs;
+        scan.nextRunAt = scan.nextRunAt === null ? wakeAt : Math.min(scan.nextRunAt, wakeAt);
       }
       return { status: 'stop' };
     }
@@ -103,12 +113,14 @@ export function tryDequeueNextJob(
   while (true) {
     const grouped = shard.hasGroupScheduler(queue);
     const candidate = grouped
-      ? shard.peekGroupCandidate(queue, now, scan.groupOptions)
+      ? shard.peekGroupCandidate(queue, now, scan.groupOptions, minWaitMs)
       : { job: priorityQueue.peek(), nextRunAt: null };
     if (grouped) scan.nextRunAt = candidate.nextRunAt;
     const job = candidate.job;
     if (!job) {
-      if (!grouped) shard.markExhausted(queue);
+      // Filtered pulls may skip ready jobs that belong to immediate workers; never
+      // mark the queue exhausted or minWaitMs: 0 workers would miss ready work.
+      if (!grouped && !filtered) shard.markExhausted(queue);
       return { status: 'stop' };
     }
 
@@ -136,10 +148,11 @@ export function tryDequeueNextJob(
       continue;
     }
 
-    if (!grouped && !isReady(job, now)) {
+    if (!grouped && (!isReady(job, now) || (minWaitMs > 0 && job.runAt > now - minWaitMs))) {
       const delayed = priorityQueue.pop();
       if (delayed) scan.parked.push(delayed);
-      scan.nextRunAt = scan.nextRunAt === null ? job.runAt : Math.min(scan.nextRunAt, job.runAt);
+      const eligibleAt = job.runAt + minWaitMs;
+      scan.nextRunAt = scan.nextRunAt === null ? eligibleAt : Math.min(scan.nextRunAt, eligibleAt);
       continue;
     }
 

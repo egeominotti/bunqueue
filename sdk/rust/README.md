@@ -116,6 +116,13 @@ already finalized that exact lease generation (for example, by job timeout),
 its acknowledged `already-finalized` no-op still settles the attempt but cannot
 replace the broker's terminal state or persisted result.
 
+`WorkerOptions` also supports stateless broker-side pull predicates for tiered
+and overflow workers: `min_wait_ms` claims only ready jobs whose
+`runAt <= now - min_wait_ms`, and `min_waiting` claims only when ready
+non-expired queue depth is at least `min_waiting`. Both default to `0`
+(disabled, omitted from `PULLB`) and are clamped to JS
+`Number.MAX_SAFE_INTEGER` (`9_007_199_254_740_991`).
+
 ## API surface
 
 | Area       | Capabilities                                                                                                                                                                                              |
@@ -128,7 +135,7 @@ replace the broker's terminal state or persisted result.
 | Admin      | `set_rate_limit` (optional duration window and broker-side TTL), `clear_rate_limit`, `ping`                                                                                                               |
 | Job        | `token`, `update_progress`, `log`, `extend_lock`, and lease-bound `move_to_delayed`, `move_to_wait`, `move_to_waiting_children`, `change_delay`, `discard` on a `Job` handle                             |
 | Flows      | `FlowProducer` (`new`, `with_connection`, `Clone`): atomic parent/child trees (`add`) and dependency chains (`add_chain`)                                                                                 |
-| Worker     | single-runner `run()`, at most `concurrency` processor threads, batch pulls capped by concurrency, batched `JobHeartbeatB` lease renewal, ACK-gated completion, reconnect-safe registration, graceful `stop()` and drain-aware `close()` |
+| Worker     | single-runner `run()`, at most `concurrency` processor threads, batch pulls capped by concurrency, `min_wait_ms` / `min_waiting` pull predicates, batched `JobHeartbeatB` lease renewal, ACK-gated completion, reconnect-safe registration, graceful `stop()` and drain-aware `close()` |
 
 ## Security
 

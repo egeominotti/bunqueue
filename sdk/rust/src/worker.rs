@@ -4,8 +4,8 @@ use std::time::Duration;
 use rmpv::Value;
 
 use crate::telemetry::{TelemetryEvent, emit};
-use crate::wire::{command, map};
-use crate::worker_limits::{idle_delay, normalize_options, pull_count};
+use crate::wire::command;
+use crate::worker_limits::{build_pull_fields, idle_delay, normalize_options};
 use crate::worker_outcome::{dispatch_pulled_batch, extract_pulled_batch};
 #[cfg(test)]
 pub(crate) use crate::worker_runtime::join_all;
@@ -30,6 +30,12 @@ pub struct WorkerOptions {
     pub lock_ttl_ms: i64,
     pub heartbeat_interval: Option<Duration>,
     pub name: Option<String>,
+    /// Only claim ready jobs whose `runAt <= now - min_wait_ms` (0 disables;
+    /// clamped to JS `Number.MAX_SAFE_INTEGER`).
+    pub min_wait_ms: u64,
+    /// Only claim when ready non-expired queue depth is at least `min_waiting`
+    /// (0 disables; clamped to JS `Number.MAX_SAFE_INTEGER`).
+    pub min_waiting: usize,
 }
 
 impl Default for WorkerOptions {
@@ -42,6 +48,8 @@ impl Default for WorkerOptions {
             lock_ttl_ms: 30_000,
             heartbeat_interval: Some(Duration::from_secs(10)),
             name: None,
+            min_wait_ms: 0,
+            min_waiting: 0,
         }
     }
 }
@@ -215,19 +223,7 @@ impl Worker {
             .call_timeout(
                 command(
                     "PULLB",
-                    map([
-                        ("queue", Value::from(self.queue.clone())),
-                        (
-                            "count",
-                            Value::from(pull_count(
-                                self.options.batch_size,
-                                self.options.concurrency,
-                            ) as i64),
-                        ),
-                        ("timeout", Value::from(self.options.poll_timeout_ms)),
-                        ("owner", Value::from(self.id.clone())),
-                        ("lockTtl", Value::from(self.options.lock_ttl_ms)),
-                    ]),
+                    build_pull_fields(&self.queue, &self.id, &self.options),
                 ),
                 Duration::from_millis(self.options.poll_timeout_ms as u64) + Duration::from_secs(5),
             )

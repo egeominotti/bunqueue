@@ -56,6 +56,10 @@ export interface WorkerOptions extends Observability {
   lockTtlMs?: number;
   heartbeatIntervalS?: number;
   group?: WorkerGroupOptions;
+  /** Only claim ready jobs whose `runAt <= now - minWaitMs` (ms, non-negative safe integer). */
+  minWaitMs?: number;
+  /** Only claim when ready non-expired queue depth is at least `minWaiting` (non-negative safe integer). */
+  minWaiting?: number;
   autorun?: boolean;
   name?: string;
 }
@@ -132,6 +136,8 @@ export function buildPullCommand(
     workerId: string;
     lockTtlMs: number;
     group?: WorkerGroupOptions;
+    minWaitMs?: number;
+    minWaiting?: number;
   },
   count: number
 ): Record<string, unknown> & { cmd: string } {
@@ -144,6 +150,8 @@ export function buildPullCommand(
     owner: info.workerId,
     lockTtl: info.lockTtlMs,
     group: group && Object.keys(group).length > 0 ? group : undefined,
+    minWaitMs: info.minWaitMs && info.minWaitMs > 0 ? info.minWaitMs : undefined,
+    minWaiting: info.minWaiting && info.minWaiting > 0 ? info.minWaiting : undefined,
   }) as Record<string, unknown> & { cmd: string };
 }
 

@@ -1,37 +1,39 @@
 /**
  * WaiterManager - Manages queue-scoped job availability notifications.
- * Handles worker polling with timeout-based waiting.
+ * Handles worker polling with timeout-based waiting and immediate-before-deferred priority.
  *
  * The wait timer is a `safeTimeout`: a timeout above 2^31 - 1 ms waits instead of
  * firing after ~1 ms, and Infinity waits for a notification or an abort. A NaN timeout
  * is rejected (TypeError): handed to the runtime it would re-poll every ~1 ms.
  */
 
-import { safeTimeout, type SafeTimer } from '../../shared/timers';
+import { safeTimeout } from '../../shared/timers';
+import {
+  advanceWaiterHead,
+  compactWaiterLane,
+  drainWaiterLane,
+  releaseWaiterEntry,
+  type Waiter,
+  type WaiterLane,
+  wakeWaiterLane,
+} from './waiterLane';
 
 const DEFAULT_QUEUE = '';
-const COMPACT_MIN_HEAD = 1024;
-const COMPACT_MIN_DEAD = 32;
-const NOOP = () => {};
 
-interface Waiter {
-  resolve: () => void;
-  timer: SafeTimer | undefined;
-  cancelled: boolean;
-  signal?: AbortSignal;
-  onAbort?: () => void;
-}
-
-interface QueueWaiters {
-  entries: Waiter[];
-  head: number;
-  active: number;
+interface QueueWaiters extends WaiterLane {
   pending: boolean;
+  deferred: WaiterLane | null;
 }
 
 export class WaiterManager {
   private readonly queues = new Map<string, QueueWaiters>();
   private activeWaiters = 0;
+  private notifyEpoch = 0;
+
+  /** Monotonic notification epoch captured under the shard lock before parking. */
+  getNotifyEpoch(): number {
+    return this.notifyEpoch;
+  }
 
   notify(queue?: string): void {
     this.notifyQueue(queue ?? DEFAULT_QUEUE, 1);
@@ -46,38 +48,56 @@ export class WaiterManager {
     this.notifyQueue(queue, count);
   }
 
-  waitForJob(timeoutMs: number, signal?: AbortSignal): Promise<void>;
-  waitForJob(queue: string, timeoutMs: number, signal?: AbortSignal): Promise<void>;
+  waitForJob(timeoutMs: number, signal?: AbortSignal, deferred?: boolean): Promise<void>;
+  waitForJob(
+    queue: string,
+    timeoutMs: number,
+    signal?: AbortSignal,
+    deferred?: boolean,
+    sinceEpoch?: number
+  ): Promise<void>;
   waitForJob(
     queueOrTimeout: string | number,
     maybeTimeoutOrSignal?: number | AbortSignal,
-    maybeSignal?: AbortSignal
+    maybeSignalOrDeferred?: AbortSignal | boolean,
+    maybeDeferred?: boolean,
+    maybeSinceEpoch?: number
   ): Promise<void> {
-    const queue = typeof queueOrTimeout === 'string' ? queueOrTimeout : DEFAULT_QUEUE;
-    const timeoutMs =
-      typeof queueOrTimeout === 'number'
-        ? queueOrTimeout
-        : typeof maybeTimeoutOrSignal === 'number'
-          ? maybeTimeoutOrSignal
-          : 0;
-    const signal =
-      typeof queueOrTimeout === 'number'
-        ? (maybeTimeoutOrSignal as AbortSignal | undefined)
-        : maybeSignal;
+    const isNamed = typeof queueOrTimeout === 'string';
+    const queue = isNamed ? queueOrTimeout : DEFAULT_QUEUE;
+    const timeoutMs = isNamed
+      ? typeof maybeTimeoutOrSignal === 'number'
+        ? maybeTimeoutOrSignal
+        : 0
+      : queueOrTimeout;
+    const signal = isNamed
+      ? (maybeSignalOrDeferred as AbortSignal | undefined)
+      : (maybeTimeoutOrSignal as AbortSignal | undefined);
+    const deferred = isNamed ? Boolean(maybeDeferred) : Boolean(maybeSignalOrDeferred);
+    const sinceEpoch = isNamed ? maybeSinceEpoch : undefined;
     if (timeoutMs <= 0 || signal?.aborted) return Promise.resolve();
     if (timeoutMs !== timeoutMs) {
       return Promise.reject(new TypeError('waitForJob timeout must be a number of milliseconds'));
     }
 
     const state = this.queues.get(queue);
-    if (state?.pending) {
+    if (sinceEpoch !== undefined) {
+      if (state?.pending) {
+        state.pending = false;
+        this.deleteIdleQueue(queue, state);
+      }
+      if (this.notifyEpoch !== sinceEpoch) return Promise.resolve();
+    } else if (state?.pending) {
       state.pending = false;
       this.deleteIdleQueue(queue, state);
       return Promise.resolve();
     }
 
     return new Promise<void>((resolve) => {
-      const queueState = state ?? this.createQueue(queue);
+      const queueState = this.queues.get(queue) ?? this.createQueue(queue);
+      const lane: WaiterLane = deferred
+        ? (queueState.deferred ??= { entries: [], head: 0, active: 0 })
+        : queueState;
       const waiter: Waiter = {
         resolve,
         cancelled: false,
@@ -87,116 +107,91 @@ export class WaiterManager {
       };
       const settle = () => {
         if (waiter.cancelled) return;
-        this.releaseWaiter(waiter);
-        queueState.active--;
+        releaseWaiterEntry(waiter);
+        lane.active--;
         this.activeWaiters--;
-        this.advanceHead(queueState);
+        advanceWaiterHead(lane);
         resolve();
         this.compact(queue, queueState);
       };
       waiter.timer = safeTimeout(settle, timeoutMs);
       waiter.onAbort = settle;
       signal?.addEventListener('abort', settle, { once: true });
-      queueState.entries.push(waiter);
-      queueState.active++;
+      lane.entries.push(waiter);
+      lane.active++;
       this.activeWaiters++;
       if (signal?.aborted) settle();
     });
   }
 
   private notifyQueue(queue: string, count: number): void {
+    this.notifyEpoch++;
     const state = this.queues.get(queue);
     if (!state) {
       this.createQueue(queue).pending = true;
       return;
     }
 
-    let remaining = count;
-    while (remaining > 0 && state.active > 0) {
-      const waiter = state.entries[state.head++];
-      if (!waiter || waiter.cancelled) continue;
-      const resolve = waiter.resolve;
-      this.releaseWaiter(waiter);
-      state.active--;
-      this.activeWaiters--;
-      remaining--;
-      resolve();
-    }
+    // Immediate (unfiltered) waiters always take priority over deferred (filtered) waiters.
+    const wokenImmediate = wakeWaiterLane(state, count);
+    this.activeWaiters -= wokenImmediate;
+    const remaining = count - wokenImmediate;
 
-    // Availability is edge-triggered: surplus notifications coalesce into one
-    // retry hint instead of accumulating an unbounded notification debt.
-    if (remaining > 0) state.pending = true;
-    this.advanceHead(state);
+    if (remaining > 0) {
+      if (state.deferred && state.deferred.active > 0) {
+        this.activeWaiters -= wakeWaiterLane(state.deferred, state.deferred.active);
+      } else {
+        state.pending = true;
+      }
+    }
+    advanceWaiterHead(state);
+    if (state.deferred) advanceWaiterHead(state.deferred);
     this.compact(queue, state);
   }
 
   private createQueue(queue: string): QueueWaiters {
-    const state = { entries: [], head: 0, active: 0, pending: false };
+    const state: QueueWaiters = {
+      entries: [],
+      head: 0,
+      active: 0,
+      pending: false,
+      deferred: null,
+    };
     this.queues.set(queue, state);
     return state;
   }
 
   private compact(queue: string, state: QueueWaiters): void {
-    if (state.active === 0) {
-      state.entries = [];
-      state.head = 0;
-      this.deleteIdleQueue(queue, state);
-      return;
+    compactWaiterLane(state);
+    if (state.deferred) {
+      compactWaiterLane(state.deferred);
+      if (state.deferred.active === 0) state.deferred = null;
     }
-    if (state.head >= COMPACT_MIN_HEAD && state.head * 2 >= state.entries.length) {
-      state.entries = state.entries.slice(state.head);
-      state.head = 0;
-    }
-    if (state.entries.length - state.head > Math.max(COMPACT_MIN_DEAD, state.active * 2)) {
-      const live: Waiter[] = [];
-      for (let i = state.head; i < state.entries.length; i++) {
-        const entry = state.entries[i];
-        if (entry && !entry.cancelled) live.push(entry);
-      }
-      state.entries = live;
-      state.head = 0;
-    }
-  }
-
-  private advanceHead(state: QueueWaiters): void {
-    while (state.head < state.entries.length && state.entries[state.head]?.cancelled) {
-      state.head++;
-    }
-  }
-
-  private releaseWaiter(waiter: Waiter): void {
-    waiter.cancelled = true;
-    waiter.timer?.clear();
-    waiter.timer = undefined;
-    if (waiter.signal && waiter.onAbort) {
-      waiter.signal.removeEventListener('abort', waiter.onAbort);
-    }
-    waiter.signal = undefined;
-    waiter.onAbort = undefined;
-    waiter.resolve = NOOP;
+    this.deleteIdleQueue(queue, state);
   }
 
   private drainQueueState(state: QueueWaiters): void {
     state.pending = false;
-    for (let i = state.head; i < state.entries.length; i++) {
-      const waiter = state.entries[i];
-      if (!waiter || waiter.cancelled) continue;
-      const resolve = waiter.resolve;
-      this.releaseWaiter(waiter);
-      state.active--;
-      this.activeWaiters--;
-      resolve();
+    this.activeWaiters -= drainWaiterLane(state);
+    if (state.deferred) {
+      this.activeWaiters -= drainWaiterLane(state.deferred);
+      state.deferred = null;
     }
-    state.entries = [];
-    state.head = 0;
   }
 
   private deleteIdleQueue(queue: string, state: QueueWaiters): void {
-    if (state.active === 0 && !state.pending) this.queues.delete(queue);
+    if (
+      state.active === 0 &&
+      (state.deferred === null || state.deferred.active === 0) &&
+      !state.pending
+    ) {
+      this.queues.delete(queue);
+    }
   }
 
   hasWaiters(queue: string): boolean {
-    return (this.queues.get(queue)?.active ?? 0) > 0;
+    const state = this.queues.get(queue);
+    return state !== undefined && state.active + (state.deferred?.active ?? 0) > 0;
   }
 
   clearQueue(queue: string): void {

@@ -72,6 +72,8 @@ export interface PullCommand extends BaseCommand {
   readonly lockTtl?: number;
   readonly detach?: boolean;
   readonly group?: GroupPullOptions;
+  readonly minWaitMs?: number;
+  readonly minWaiting?: number;
 }
 
 export interface PullBatchCommand extends BaseCommand {
@@ -82,6 +84,8 @@ export interface PullBatchCommand extends BaseCommand {
   readonly owner?: string;
   readonly lockTtl?: number;
   readonly group?: GroupPullOptions;
+  readonly minWaitMs?: number;
+  readonly minWaiting?: number;
 }
 
 export interface AckCommand extends BaseCommand {

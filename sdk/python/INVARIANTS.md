@@ -122,7 +122,13 @@ must preserve the wire contract and lifecycle semantics.
   `None` means the default, and any other non-number raises `TypeError`
   (`poll_timeout_ms` also rejects a bool, which the broker refused).
   `lock_ttl_ms` is a finite number >= 1, checked by the constructor, or
-  `None`, sent as `lockTtl: null` for the broker's 30000 ms default. After an
+  `None`, sent as `lockTtl: null` for the broker's 30000 ms default.
+  `min_wait_ms` and `min_waiting` are validated at construction as non-bool
+  integers in `[0, 2**53 - 1]` (default `0`); zero values are omitted from
+  `PULLB` for backward compatibility with older brokers, while positive values
+  travel as top-level `minWaitMs` and `minWaiting` (and `Bunqueue` Simple Mode
+  validates and forwards both options and their `minWaitMs`/`minWaiting`
+  aliases to `Worker`). After an
   empty pull the loop waits 10 ms, or 50 ms at poll timeout 0, as the main
   client does; it never re-polls with zero delay.
 - The pull loop classifies each failure (`bunqueue/worker_errors.py`, mirror

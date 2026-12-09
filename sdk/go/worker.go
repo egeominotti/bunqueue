@@ -28,6 +28,8 @@ type WorkerOptions struct {
 	DisableHeartbeat   bool    // explicit off, even when HeartbeatIntervalS is positive
 	Name               string
 	Group              *GroupPullOptions // optional broker-enforced per-group defaults
+	MinWaitMs          int               // only claim jobs waiting at least N ms (0 = disabled, clamped to [0, 2^53-1])
+	MinWaiting         int               // only claim when at least N ready jobs wait (0 = disabled, clamped to [0, 2^53-1])
 	OnEvent            TelemetryCallback
 }
 
@@ -54,6 +56,8 @@ type Worker struct {
 	heartbeatIntervalS  float64
 	name                string
 	group               map[string]any
+	minWaitMs           int
+	minWaiting          int
 
 	mu                   sync.Mutex
 	active               map[uint64]activeDelivery // unique delivery seq -> (job id, lock token)
@@ -157,6 +161,8 @@ func NewWorker(queue string, processor Processor, opts WorkerOptions) *Worker {
 		heartbeatIntervalS:   heartbeat,
 		name:                 name,
 		group:                groupPullToWire(opts.Group),
+		minWaitMs:            clampPullFilter(opts.MinWaitMs),
+		minWaiting:           clampPullFilter(opts.MinWaiting),
 		active:               map[uint64]activeDelivery{},
 		listeners:            map[string][]func(...any){},
 		stopCh:               stopCh,

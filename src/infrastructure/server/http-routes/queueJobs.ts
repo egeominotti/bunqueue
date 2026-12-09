@@ -8,6 +8,11 @@ const RE_QUEUE_JOBS_BULK = /^\/queues\/([^/]+)\/jobs\/bulk$/;
 const RE_QUEUE_JOBS_PULL_BATCH = /^\/queues\/([^/]+)\/jobs\/pull-batch$/;
 const RE_QUEUE_JOBS_LIST = /^\/queues\/([^/]+)\/jobs\/list$/;
 
+function parseHttpPullFilterParam(raw: string | null): number | undefined {
+  if (raw === null) return undefined;
+  return /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
+}
+
 export async function routeQueueJobOperations(
   request: Request,
   path: string,
@@ -52,8 +57,20 @@ export async function routeQueueJobOperations(
 
     if (method === 'GET') {
       // Read as 2.9.10 read it (`parseInt`); the PULL handler reports an invalid wait.
-      const timeout = parseInt(new URL(request.url).searchParams.get('timeout') ?? '0', 10);
-      const result = await handleCommand({ cmd: 'PULL', queue, timeout }, context);
+      const params = new URL(request.url).searchParams;
+      const timeout = parseInt(params.get('timeout') ?? '0', 10);
+      const minWaitMs = parseHttpPullFilterParam(params.get('minWaitMs'));
+      const minWaiting = parseHttpPullFilterParam(params.get('minWaiting'));
+      const result = await handleCommand(
+        {
+          cmd: 'PULL',
+          queue,
+          timeout,
+          ...(minWaitMs !== undefined ? { minWaitMs } : {}),
+          ...(minWaiting !== undefined ? { minWaiting } : {}),
+        },
+        context
+      );
       return jsonResponse(result, 200, cors);
     }
   }
@@ -104,6 +121,8 @@ export async function routeQueueJobOperations(
         timeout: body['timeout'] as number | undefined,
         owner: body['owner'] as string | undefined,
         lockTtl: body['lockTtl'] as number | undefined,
+        ...(body['minWaitMs'] !== undefined ? { minWaitMs: body['minWaitMs'] as number } : {}),
+        ...(body['minWaiting'] !== undefined ? { minWaiting: body['minWaiting'] as number } : {}),
       },
       context
     );

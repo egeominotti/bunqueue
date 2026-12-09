@@ -340,6 +340,7 @@ its number; "clamped" values above the maximum are stored as the maximum
 | `groupMaxSize`                             | positive safe integer                                                                           |
 | `dedup.ttl`, `debounceTtl`                 | finite; clamped                                                                                 |
 | `repeat.every`                             | positive finite; clamped                                                                        |
+| `PULL`/`PULLB` `minWaitMs`, `minWaiting`   | non-negative safe integer (`0..Number.MAX_SAFE_INTEGER`), default `0` (`src/domain/types/pullFilter.ts`) |
 
 | Option                      | Type                                                                | Default      |
 | --------------------------- | ------------------------------------------------------------------- | ------------ |

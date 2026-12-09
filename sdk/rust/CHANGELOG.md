@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add `WorkerOptions::min_wait_ms` and `WorkerOptions::min_waiting` pull
+  predicates (issue #219) forwarded on `PULLB` as `minWaitMs` and `minWaiting`,
+  omitted when `0` for backward compatibility with older brokers and clamped to
+  JS `Number.MAX_SAFE_INTEGER` (`9_007_199_254_740_991`) in `Worker::new`.
 - Select the rustls `CryptoProvider` explicitly via
   `ClientConfig::builder_with_provider` (honoring any installed process default
   and falling back to `aws_lc_rs::default_provider()`), preventing runtime

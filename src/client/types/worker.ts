@@ -40,6 +40,10 @@ export interface WorkerOptions {
   removeOnComplete?: boolean | number | { age?: number; count?: number };
   removeOnFail?: boolean | number | { age?: number; count?: number };
   prefixKey?: string;
+  /** Only claim ready jobs whose `runAt <= now - minWaitMs` (ms, non-negative safe integer). */
+  minWaitMs?: number;
+  /** Only claim when ready non-expired queue depth is at least `minWaiting` (non-negative safe integer). */
+  minWaiting?: number;
 }
 
 export interface StallConfig {

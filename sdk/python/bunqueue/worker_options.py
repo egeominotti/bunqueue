@@ -24,8 +24,11 @@ __all__ = [
     "EMPTY_POLL_WAIT_S",
     "MAX_POLL_TIMEOUT_MS",
     "empty_pull_wait_s",
+    "resolve_pull_filter",
     "resolve_worker_durations",
 ]
+
+_MAX_PULL_FILTER_INT = int(MAX_DELAY_MS)  # 2**53 - 1
 
 Number = Any  # int or float, kept as given so whole numbers stay ints on the wire
 
@@ -66,3 +69,21 @@ def resolve_worker_durations(
         lock = require_duration(lock_ttl_ms, "lock_ttl_ms", minimum=1)
         lock_ms = int(MAX_DELAY_MS) if lock > MAX_DELAY_MS else lock_ttl_ms
     return clamp_poll_timeout(poll_timeout_ms), lock_ms, heartbeat_interval(heartbeat_interval_s)
+
+
+def _require_pull_filter_int(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{name} must be a non-negative safe integer (got {value!r})")
+    if value < 0 or value > _MAX_PULL_FILTER_INT:
+        raise ValueError(
+            f"{name} must be an integer between 0 and {_MAX_PULL_FILTER_INT} (got {value!r})"
+        )
+    return int(value)
+
+
+def resolve_pull_filter(min_wait_ms: Any = 0, min_waiting: Any = 0) -> Tuple[int, int]:
+    """Validate Worker pull predicates as non-bool integers in [0, 2**53 - 1]."""
+    return (
+        _require_pull_filter_int(min_wait_ms, "min_wait_ms"),
+        _require_pull_filter_int(min_waiting, "min_waiting"),
+    )

@@ -83,6 +83,8 @@ export class Bunqueue<T = unknown, R = unknown> {
           opts.heartbeatInterval !== undefined ? opts.heartbeatInterval / 1000 : undefined,
         batchSize: opts.batchSize,
         pollTimeoutMs: opts.pollTimeout,
+        minWaitMs: opts.minWaitMs,
+        minWaiting: opts.minWaiting,
       });
       this.worker = worker;
       this.dlqrl = new DlqRateLimitManager<T>(this.queue);

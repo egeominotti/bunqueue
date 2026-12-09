@@ -173,6 +173,7 @@ larger finite value is accepted and stored as the maximum.
 | ChangeDelay/MoveToDelayed `delay` | required, finite; a negative delay is a past run time (ready at once); clamped to ±`MAX_JOB_DURATION_MS` (`delayArgument`) |
 | `lockTtl`, ExtendLock(s) `duration`, JobHeartbeat `duration` | a finite number, any sign, passed through as on 2.9.10; omitted = default TTL (JobHeartbeat `0` = no TTL change); a string is refused |
 | PULL/PULLB `timeout`           | finite, 0..60,000 (2.9.10's TCP rule)                              |
+| PULL/PULLB `minWaitMs`, `minWaiting` | non-negative safe integer (`0..Number.MAX_SAFE_INTEGER`), omitted/0 disables (`src/domain/types/pullFilter.ts`) |
 | Cron `repeatEvery`             | positive safe integer, at most `MAX_JOB_DURATION_MS`               |
 
 ### Non-numeric validation limits

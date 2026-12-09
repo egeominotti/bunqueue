@@ -290,6 +290,7 @@ export class WorkerExecution<T = unknown, R = unknown> extends WorkerPolling<T, 
       pollTimeout: this.opts.pollTimeout,
       lockDuration: this.opts.lockDuration,
       group,
+      pullFilter: this.opts.pullFilter,
     };
   }
 }

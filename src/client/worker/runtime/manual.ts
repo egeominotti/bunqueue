@@ -69,11 +69,20 @@ export abstract class WorkerManual<T = unknown, R = unknown> extends WorkerContr
           this.queueKey,
           this.workerId,
           pullTimeout,
-          this.opts.lockDuration
+          this.opts.lockDuration,
+          undefined,
+          undefined,
+          this.opts.pullFilter
         );
         return job ? this.registerManualJob(job, lockToken) : undefined;
       }
-      const job = await manager.pull(this.queueKey, pullTimeout);
+      const job = await manager.pull(
+        this.queueKey,
+        pullTimeout,
+        undefined,
+        undefined,
+        this.opts.pullFilter
+      );
       return job ? this.registerManualJob(job, null) : undefined;
     }
 
@@ -83,6 +92,8 @@ export abstract class WorkerManual<T = unknown, R = unknown> extends WorkerContr
       queue: this.queueKey,
       timeout: pullTimeout,
     };
+    if (this.opts.pullFilter?.minWaitMs) command.minWaitMs = this.opts.pullFilter.minWaitMs;
+    if (this.opts.pullFilter?.minWaiting) command.minWaiting = this.opts.pullFilter.minWaiting;
     if (this.opts.useLocks) {
       command.owner = this.workerId;
       if (this.opts.lockDuration !== undefined) command.lockTtl = this.opts.lockDuration;

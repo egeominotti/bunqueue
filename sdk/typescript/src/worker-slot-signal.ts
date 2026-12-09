@@ -108,3 +108,23 @@ export async function waitForPeerDeliveries(
     await sleep(10);
   }
 }
+
+/** Drain active deliveries, stop heartbeats, unregister if connected, and wait for released pulls. */
+export async function drainWorkerShutdown(opts: {
+  readonly deliveries: ReadonlySet<ActiveDelivery>;
+  readonly flushAckBatcher: (waitAll: boolean) => Promise<void>;
+  readonly clearHeartbeat: () => void;
+  readonly shouldUnregister: () => boolean;
+  readonly unregister: () => Promise<unknown>;
+  readonly hasReleasingPulls: () => boolean;
+  readonly isForceClosed: () => boolean;
+}): Promise<void> {
+  while (!opts.isForceClosed() && opts.deliveries.size > 0) {
+    await opts.flushAckBatcher(false);
+    if (!opts.isForceClosed() && opts.deliveries.size > 0) await sleep(10);
+  }
+  if (!opts.isForceClosed()) await opts.flushAckBatcher(true);
+  opts.clearHeartbeat();
+  if (!opts.isForceClosed() && opts.shouldUnregister()) await opts.unregister();
+  while (!opts.isForceClosed() && opts.hasReleasingPulls()) await sleep(10);
+}

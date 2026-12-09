@@ -161,6 +161,14 @@ at round-trip speed. `Stop` interrupts these waits and the error backoff, so
 `Run` returns promptly. Zero or negative `LockTtlMs`, `Options.ConnectTimeout`
 and `Options.CommandTimeout` use their defaults (30000 ms, 10 s and 30 s).
 
+Set `MinWaitMs` or `MinWaiting` on `WorkerOptions` to build spillover or
+overflow workers: `MinWaitMs` only claims ready jobs that have waited at least
+that many milliseconds, and `MinWaiting` only claims when ready queue depth is
+at least that threshold. Both fields clamp negative values to `0` and values
+above `2^53 - 1` to `2^53 - 1`, are readable via `MinWaitMs()` and
+`MinWaiting()`, and are omitted from `PULLB` when `0` so older brokers stay
+compatible.
+
 Connection telemetry is optional, synchronous and payload-free:
 
 ```go

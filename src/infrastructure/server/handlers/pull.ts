@@ -6,6 +6,7 @@ import type { Command } from '../../../domain/types/command';
 import type { Response } from '../../../domain/types/response';
 import * as resp from '../../../domain/types/response';
 import { validateGroupPullOptions } from '../../../domain/types/group';
+import { normalizePullFilter, validatePullFilterField } from '../../../domain/types/pullFilter';
 import { pullTimeoutArgument } from '../../../domain/job/options';
 import { safeTimeout } from '../../../shared/timers';
 import type { HandlerContext } from '../types';
@@ -56,8 +57,12 @@ export async function handlePull(
   const timeoutError = validatePullTimeout(cmd.timeout);
   if (timeoutError) return resp.error(timeoutError, reqId);
   const pullError =
-    validateGroupPullOptions(cmd.group) ?? validateLockDuration(cmd.lockTtl, 'lockTtl');
+    validateGroupPullOptions(cmd.group) ??
+    validateLockDuration(cmd.lockTtl, 'lockTtl') ??
+    validatePullFilterField(cmd.minWaitMs, 'minWaitMs') ??
+    validatePullFilterField(cmd.minWaiting, 'minWaiting');
   if (pullError) return resp.error(pullError, reqId);
+  const pullFilter = normalizePullFilter({ minWaitMs: cmd.minWaitMs, minWaiting: cmd.minWaiting });
   const startedAt = Date.now();
 
   if (cmd.owner) {
@@ -67,7 +72,8 @@ export async function handlePull(
       cmd.timeout,
       cmd.lockTtl ?? undefined,
       ctx.signal,
-      cmd.group
+      cmd.group,
+      pullFilter
     );
     if (job && ctx.connectionSignal?.aborted) {
       await ctx.queueManager.moveActiveToWait(job.id, token ?? undefined).catch(() => undefined);
@@ -81,7 +87,13 @@ export async function handlePull(
   }
 
   // Standard pull (no lock, but still track for client release unless detached)
-  const job = await ctx.queueManager.pull(cmd.queue, cmd.timeout, ctx.signal, cmd.group);
+  const job = await ctx.queueManager.pull(
+    cmd.queue,
+    cmd.timeout,
+    ctx.signal,
+    cmd.group,
+    pullFilter
+  );
   if (job && ctx.connectionSignal?.aborted && !cmd.detach) {
     await ctx.queueManager.moveActiveToWait(job.id).catch(() => undefined);
     return resp.nullableJob(null, reqId);
@@ -107,8 +119,12 @@ export async function handlePullBatch(
   const timeoutError = validatePullTimeout(cmd.timeout);
   if (timeoutError) return resp.error(timeoutError, reqId);
   const pullError =
-    validateGroupPullOptions(cmd.group) ?? validateLockDuration(cmd.lockTtl, 'lockTtl');
+    validateGroupPullOptions(cmd.group) ??
+    validateLockDuration(cmd.lockTtl, 'lockTtl') ??
+    validatePullFilterField(cmd.minWaitMs, 'minWaitMs') ??
+    validatePullFilterField(cmd.minWaiting, 'minWaiting');
   if (pullError) return resp.error(pullError, reqId);
+  const pullFilter = normalizePullFilter({ minWaitMs: cmd.minWaitMs, minWaiting: cmd.minWaiting });
   const startedAt = Date.now();
 
   if (cmd.owner) {
@@ -119,7 +135,8 @@ export async function handlePullBatch(
       cmd.timeout ?? 0,
       cmd.lockTtl ?? undefined,
       ctx.signal,
-      cmd.group
+      cmd.group,
+      pullFilter
     );
     if (jobs.length > 0 && ctx.connectionSignal?.aborted) {
       await Promise.allSettled(
@@ -143,7 +160,8 @@ export async function handlePullBatch(
     cmd.count,
     cmd.timeout ?? 0,
     ctx.signal,
-    cmd.group
+    cmd.group,
+    pullFilter
   );
   if (jobs.length > 0 && ctx.connectionSignal?.aborted) {
     await Promise.allSettled(jobs.map((job) => ctx.queueManager.moveActiveToWait(job.id)));

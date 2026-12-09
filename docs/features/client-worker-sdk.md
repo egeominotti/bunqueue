@@ -217,6 +217,8 @@ rejected, so code that worked on 2.9.10 keeps working after an upgrade:
 | `lockDuration`      | finite, 1 to `Number.MAX_SAFE_INTEGER` (checked only with `useLocks`) | The lease TTL (`lockTtl`): the lease expires at `now + lockDuration`, so `0` or less is already expired (a job ran twice) and NaN never expires. The upper bound is the broker's `lockTtl` bound, so a Worker never sends a lease the broker refuses |
 | `concurrency`       | a number > 0 (a fraction rounds up: 2.5 runs 3 jobs) or `Infinity` (no limit) | Gates starts with `active >= concurrency` and sizes the TCP pool (`min(concurrency, 8)`): `0`, a negative value and NaN never started a job |
 | `batchSize`         | a number > 0 (a fraction rounds up), `Infinity` allowed; above 1000 clamped to 1000 | `0` or a negative value never pulled; NaN went out as the PULLB `count`, which the broker refuses; 2.5 pulled 3 jobs (`jobs.length < count`) |
+| `minWaitMs`         | non-negative safe integer (`0..Number.MAX_SAFE_INTEGER`), default `0` | Broker-enforced minimum job readiness age (`job.runAt <= now - minWaitMs`); omitted on TCP wire when `0`. Supported on `Worker`, `Worker.getNextJob`, `SandboxedWorker`, and `Bunqueue` |
+| `minWaiting`        | non-negative safe integer (`0..Number.MAX_SAFE_INTEGER`), default `0` | Broker-enforced minimum ready non-expired queue backlog (`waiting + prioritized >= minWaiting`); composes with `minWaitMs` in `AND`; omitted on TCP wire when `0`; `SandboxedWorker` `autoStart` idle watch also waits until queued count reaches `minWaiting` |
 
 No duration has an upper bound: an interval or delay above 2^31 - 1 ms is honoured
 exactly by the timer helpers, and `lockDuration` arms no client timer at all. The

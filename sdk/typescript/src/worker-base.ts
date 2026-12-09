@@ -18,18 +18,18 @@ import {
   terminalOutcomeWasApplied,
 } from './worker-retry.js';
 import {
+  drainWorkerShutdown,
   hasCancelledDelivery,
   markAllCancelled,
   markJobCancelled,
   ReadyGate,
   waitForPeerDeliveries,
 } from './worker-slot-signal.js';
-import {
-  type ActiveDelivery,
-  sleep,
-  type WorkerEventMap,
-  type WorkerGroupOptions,
-  type WorkerOptions,
+import type {
+  ActiveDelivery,
+  WorkerEventMap,
+  WorkerGroupOptions,
+  WorkerOptions,
 } from './worker-types.js';
 
 export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
@@ -40,6 +40,8 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
   readonly lockTtlMs: number;
   readonly heartbeatIntervalS: number;
   readonly group: WorkerGroupOptions | undefined;
+  readonly minWaitMs: number;
+  readonly minWaiting: number;
   readonly workerId: string;
   readonly name: string;
   readonly connection: Connection;
@@ -78,6 +80,8 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
     this.lockTtlMs = resolved.lockTtlMs;
     this.heartbeatIntervalS = resolved.heartbeatIntervalS;
     this.group = resolved.group;
+    this.minWaitMs = resolved.minWaitMs;
+    this.minWaiting = resolved.minWaiting;
     this.ackBatchOptions = resolved.ackBatch;
     this.workerId = createWorkerId();
     this.name = opts.name ?? this.workerId;
@@ -188,20 +192,15 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
     this.stopped = true;
     this.stopController.abort();
     this.onStopRequested();
-    while (!this.forceCloseRequested && this.activeDeliveries.size > 0) {
-      await this.flushAckBatcher(false);
-      if (!this.forceCloseRequested && this.activeDeliveries.size > 0) await sleep(10);
-    }
-    if (!this.forceCloseRequested) await this.flushAckBatcher(true);
-    this.clearHeartbeat();
-    if (
-      !this.forceCloseRequested &&
-      this.registeredGeneration >= 0 &&
-      this.connection.isConnected
-    ) {
-      await this.safeCall({ cmd: 'UnregisterWorker', workerId: this.workerId });
-    }
-    while (!this.forceCloseRequested && this.releasingPulls > 0) await sleep(10);
+    await drainWorkerShutdown({
+      deliveries: this.activeDeliveries,
+      flushAckBatcher: (waitAll) => this.flushAckBatcher(waitAll),
+      clearHeartbeat: () => this.clearHeartbeat(),
+      shouldUnregister: () => this.registeredGeneration >= 0 && this.connection.isConnected,
+      unregister: () => this.safeCall({ cmd: 'UnregisterWorker', workerId: this.workerId }),
+      hasReleasingPulls: () => this.releasingPulls > 0,
+      isForceClosed: () => this.forceCloseRequested,
+    });
     this.connection.close();
     if (this.loopPromise) await this.loopPromise;
     this.closedFlag = true;

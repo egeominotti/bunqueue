@@ -99,6 +99,7 @@ export async function claimPostgresCandidates(
     owner: string;
     requestedLeaseMs: number;
     now: number;
+    eligibleBefore?: number;
     groupOptions?: GroupPullOptions;
     groupSequence: number;
     includeGroups?: boolean;
@@ -110,6 +111,7 @@ export async function claimPostgresCandidates(
     owner,
     requestedLeaseMs,
     now,
+    eligibleBefore = now,
     groupOptions,
     groupSequence,
     includeGroups,
@@ -117,6 +119,7 @@ export async function claimPostgresCandidates(
   const rows = await selectPostgresClaimCandidates(tx, ctx, {
     queue,
     now,
+    eligibleBefore,
     capacity,
     options: groupOptions,
     includeGroups,

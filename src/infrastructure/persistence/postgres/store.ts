@@ -1,5 +1,4 @@
 import type { JobId } from '../../../domain/types/job';
-import { claimPostgresJobs } from './claims';
 import {
   getPostgresQueueState,
   setPostgresConcurrency,
@@ -54,7 +53,6 @@ import {
   upsertPostgresCron,
 } from './crons';
 import type { CronJobInput } from '../../../domain/types/cron';
-import { assertGroupPullOptions, type GroupPullOptions } from '../../../domain/types/group';
 import type { Worker } from '../../../domain/types/worker';
 import {
   heartbeatPostgresWorker,
@@ -68,7 +66,7 @@ import { releasePostgresClientLease } from './leaseRelease';
 import type { QueueMetricType } from '../../../domain/types/metrics';
 import { removePostgresChildDependency, updatePostgresJobParent } from './relationships';
 import { cancelPostgresJob, discardPostgresJob, removePostgresDlqJob } from './terminal';
-import type { ClaimedPostgresJob, PostgresCompletionInput, PostgresFailureInput } from './types';
+import type { PostgresCompletionInput, PostgresFailureInput } from './types';
 import { databaseNow, runPostgresPostCommitMaintenance, type PostgresContext } from './context';
 import { completePostgresJobs } from './batchCompletion';
 import { tryPrunePostgresCompletionTombstones } from './completionLifecycle';
@@ -142,23 +140,6 @@ export class PostgresQueueStore extends PostgresLeaseStore {
   async now(): Promise<number> {
     await this.initialize();
     return await databaseNow(this.context.sql);
-  }
-  async claim(
-    queue: string,
-    count: number,
-    owner = this.config.brokerId,
-    leaseDurationMs = this.config.leaseDurationMs,
-    groupOptions?: GroupPullOptions
-  ): Promise<ClaimedPostgresJob[]> {
-    assertGroupPullOptions(groupOptions);
-    await this.initialize();
-    return await claimPostgresJobs(this.context, {
-      queue,
-      count,
-      owner,
-      leaseDurationMs,
-      groupOptions,
-    });
   }
   async complete(id: JobId, token: string, result?: unknown, remove = false) {
     await this.initialize();

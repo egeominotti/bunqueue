@@ -1,0 +1,103 @@
+/**
+ * Worker option boundary validation for the legacy entry (`bunqueue-client/legacy`).
+ * Split from `validation.ts` to keep each module focused and within the 250-line cap.
+ */
+
+import { legacyDelay, numericString } from './legacy-coercion.js';
+import { clampBatchSize, clampPollTimeout, heartbeatSeconds } from './sdk-clamps.js';
+import { assertDuration, assertInteger, describeValue } from './timing.js';
+import type { WorkerGroupOptions, WorkerOptions } from './worker-types.js';
+
+/** Maximum batch items accepted by broker batch commands (ACKB, JobHeartbeatB). */
+export const MAX_BATCH_COMMAND_ITEMS = 10_000;
+
+export interface ResolvedWorkerOptions {
+  concurrency: number;
+  batchSize: number;
+  pollTimeoutMs: number;
+  lockTtlMs: number;
+  /** Seconds; 0 means heartbeats are disabled. */
+  heartbeatIntervalS: number;
+  /** Present only when ACK batching is enabled. */
+  ackBatch: { maxSize: number; maxDelayMs: number } | null;
+  group: WorkerGroupOptions | undefined;
+  /** Minimum job age in ms before claiming (0 = disabled). */
+  minWaitMs: number;
+  /** Minimum ready non-expired queue depth before claiming (0 = disabled). */
+  minWaiting: number;
+}
+
+export function resolveWorkerOptions(opts: WorkerOptions): ResolvedWorkerOptions {
+  const ack = opts.ackBatch;
+  return {
+    concurrency: resolveConcurrency(opts.concurrency ?? 4),
+    batchSize: clampBatchSize(opts.batchSize ?? 10),
+    pollTimeoutMs: clampPollTimeout(opts.pollTimeoutMs ?? 5000),
+    lockTtlMs: assertDuration(numericString(opts.lockTtlMs ?? 30_000), 'Worker: lockTtlMs', {
+      min: 1,
+    }),
+    heartbeatIntervalS: heartbeatSeconds(opts.heartbeatIntervalS ?? 10),
+    ackBatch: ack?.enabled
+      ? {
+          maxSize: resolveAckBatchMaxSize(ack.maxSize ?? 50),
+          maxDelayMs: legacyDelay(ack.maxDelayMs ?? 5, 'Worker: ackBatch.maxDelayMs'),
+        }
+      : null,
+    group: resolveWorkerGroup(opts.group),
+    minWaitMs: resolvePullPredicate(opts.minWaitMs, 'minWaitMs'),
+    minWaiting: resolvePullPredicate(opts.minWaiting, 'minWaiting'),
+  };
+}
+
+function resolvePullPredicate(value: unknown, name: 'minWaitMs' | 'minWaiting'): number {
+  if (value === undefined) return 0;
+  if (typeof value !== 'number') {
+    throw new TypeError(`Worker: ${name} must be a non-negative safe integer`);
+  }
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new RangeError(`Worker: ${name} must be a non-negative safe integer`);
+  }
+  return value === 0 ? 0 : value;
+}
+
+function resolveWorkerGroup(value: unknown): WorkerGroupOptions | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new TypeError('Worker: group must be an options object');
+  }
+  const raw = value as Record<string, unknown>;
+  const out: WorkerGroupOptions = {};
+  if (raw.concurrency !== undefined) {
+    out.concurrency = assertInteger(raw.concurrency, 'Worker: group.concurrency', { min: 1 });
+  }
+  if (raw.limit !== undefined) {
+    if (typeof raw.limit !== 'object' || raw.limit === null || Array.isArray(raw.limit)) {
+      throw new TypeError('Worker: group.limit must be an object');
+    }
+    const lim = raw.limit as Record<string, unknown>;
+    out.limit = {
+      max: assertInteger(lim.max, 'Worker: group.limit.max', { min: 1 }),
+      duration: assertInteger(lim.duration, 'Worker: group.limit.duration', { min: 1 }),
+    };
+  }
+  return out.concurrency !== undefined || out.limit !== undefined ? out : undefined;
+}
+
+function resolveAckBatchMaxSize(value: unknown): number {
+  const size = numericString(value);
+  if (typeof size !== 'number' || size !== size) {
+    const ErrorType = typeof size === 'number' ? RangeError : TypeError;
+    throw new ErrorType(
+      `Worker: ackBatch.maxSize must be a number, 0 or below to flush immediately (got ${describeValue(value)})`
+    );
+  }
+  return Math.min(size, MAX_BATCH_COMMAND_ITEMS);
+}
+
+function resolveConcurrency(value: unknown): number {
+  const concurrency = numericString(value);
+  if (typeof concurrency === 'number' && concurrency < 1) {
+    throw new RangeError(`Worker: concurrency must be >= 1 (got ${describeValue(value)})`);
+  }
+  return assertInteger(concurrency, 'Worker: concurrency', { min: 1 });
+}

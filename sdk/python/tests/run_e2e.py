@@ -15,6 +15,7 @@ import e2e_query  # noqa: F401
 import e2e_control  # noqa: F401
 import e2e_worker  # noqa: F401
 import e2e_worker_ack_batch  # noqa: F401
+import e2e_worker_pull_filter  # noqa: F401
 import e2e_flow  # noqa: F401
 import e2e_admin  # noqa: F401
 import e2e_simple  # noqa: F401
@@ -53,6 +54,7 @@ import test_skeptic_r1_shutdown
 import test_skeptic_r1_socket_io
 import test_skeptic_r1_worker
 import test_worker_pull_errors
+import test_worker_pull_filter
 import test_worker_wire_errors
 from e2e_auth import run_auth_tests
 from e2e_worker_refusals import CHECKS as REFUSAL_CHECKS, run_refusal_tests
@@ -78,6 +80,7 @@ def main() -> int:
     # collected by pytest).
     for module in (
         test_worker_pull_errors,
+        test_worker_pull_filter,
         test_worker_wire_errors,
         test_compat_options,
         test_compat_simple,
