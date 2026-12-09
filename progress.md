@@ -17,6 +17,9 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ### What's Done
 
+- `http-jobs-list-asc` (`in-progress`, issue `#222`, branch `feat-http-jobs-list-asc`, base `6d6caaea`, gated tree `7d84bb8fc4527efd1a29a1e84a19ff75b1137e0d`):
+  Wired `asc=true|false` query parameter on `GET /queues/:queue/jobs/list` (`queueJobs.ts` `194L`, strict `400` on invalid/duplicate values), hardened `handleGetJobs` (`handlers/query.ts` `199L`) for boolean `asc`, added RED->GREEN `test/issue-222-http-jobs-list-asc.test.ts` (`27/0` with compat/SEO/architecture suites), and updated `docs/features/http-api.md`, `docs/src/content/docs/api/http/queues.mdx`, `docs/public/openapi.json`, and `changelog.md` `[Unreleased]`. Gates PASS on `7d84bb8f`: `docs build` (`387` pages, `0` warnings, `validate:discovery` OK), `typecheck` (`1,013+2,476`), `format:check` (`2,647`), `./init.sh` GREEN (`180/0`, `10s`), `bun run test:sandbox` PASS (`5.26 min`, `unit 12545/0/535`, `tcp 553/0/0`, `embedded 349/0/0`, `anomalies none`; `artifacts/test-sandbox/2026-12-09T19-08-09.956Z/summary.md`). Next: Pre-Commit Skeptic `PASS`, commit, FF-merge `main`, Pre-Push Skeptic `PASS`, push `origin/main`, watch CI green, close `#222`.
+
 - `startup-banner-ux` (`in-progress`, branch `feat-startup-banner-ux`, base `30ff16e1`, gated tree `1e7a5bed4fe805f7e61e76ee60b4a9cb25a4914f`):
   Upgraded `bunqueue start` startup banner via pure `src/infrastructure/server/banner.ts` (`295L`) and leaf-only `bannerFormat.ts` (`216L`, imported directly by `src/cli/help.ts` `238L` — `11.4 KB` bundle, zero server imports), slimmed `bootstrap.ts` (`295 -> 252L` with non-fatal `try/catch`), added `PostgresQueueManager.getBrokerId()` (`cloud.ts` `74L`), added RED->GREEN `test/startup-banner.test.ts` (`59/0` across banner/config/color/storage/architecture/port-race/state suites), remediated all 12 Pre-Commit Skeptic R1 findings, and updated `docs/architecture.md`, `docs/features/{configuration,cli}.md`, and `changelog.md` `[Unreleased]`. Gates PASS on `1e7a5bed`: `typecheck` (`1,013+2,475`), `format:check` (`2,646`), `./init.sh` GREEN (`180/0`), `bun run test:sandbox` PASS (`5.28 min`, `unit 12541/0/535`, `tcp 553/0/0`, `embedded 349/0/0`; `artifacts/test-sandbox/2026-12-09T18-49-30.715Z/summary.md`). Next: Pre-Commit Skeptic R2 `PASS`, commit, FF-merge `main`, Pre-Push Skeptic `PASS`, push `origin/main`, watch CI green.
 
@@ -885,6 +888,13 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-12-09 — `http-jobs-list-asc` (issue `#222`, branch `feat-http-jobs-list-asc`, base `6d6caaea`)
+
+- Added `parseHttpAscParam()` on `GET /queues/:queue/jobs/list` (`src/infrastructure/server/http-routes/queueJobs.ts`, `194L`): omits `asc` when absent (default `true` oldest-first), forwards `asc: true|false` to `GetJobs` (Memory, SQLite, PostgreSQL all preserve deterministic `(createdAt, id)` ordering), and returns HTTP `400` (`{ ok: false, error: 'asc must be "true" or "false"' }`) on invalid or duplicate values.
+- Hardened `handleGetJobs()` (`src/infrastructure/server/handlers/query.ts`, `199L`) to reject non-boolean `asc` values on TCP/WS `GetJobs`.
+- Added RED->GREEN `test/issue-222-http-jobs-list-asc.test.ts` (Memory + SQLite buffered/DLQ + pagination + state filters + 400 validation + TCP command validation) and updated `docs/features/http-api.md`, `docs/src/content/docs/api/http/queues.mdx`, `docs/public/openapi.json`, and `docs/src/content/docs/changelog.md` `[Unreleased]`.
+- Verified on gated tree `7d84bb8fc4527efd1a29a1e84a19ff75b1137e0d`: `docs build` (`387` pages, `validate:discovery` OK), `typecheck` (`1,013+2,476`), `format:check` (`2,647`), `./init.sh` GREEN (`180/0`, `10s`), `bun run test:sandbox` PASS (`5.26 min`, `unit 12545/0/535`, `tcp 553/0/0`, `embedded 349/0/0`, `anomalies none`; `artifacts/test-sandbox/2026-12-09T19-08-09.956Z/summary.md`). Proceeding to Pre-Commit Skeptic, commit, FF-merge `main`, Pre-Push Skeptic, push `origin/main`, and CI watch.
 
 ### 2026-12-09 — `startup-banner-ux` (branch `feat-startup-banner-ux`, base `30ff16e1`)
 

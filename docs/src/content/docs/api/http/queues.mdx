@@ -23,10 +23,10 @@ All 21 queue inspection, lifecycle, limit, and stall-config endpoints under `/qu
 
 ### List Jobs by State
 
-`GET /queues/:queue/jobs/list[?status=waiting&limit=100&offset=0]`
+`GET /queues/:queue/jobs/list[?status=waiting&limit=100&offset=0&asc=true]`
 
 ```bash
-curl "http://localhost:6790/queues/emails/jobs/list?status=waiting,delayed&limit=20&offset=0"
+curl "http://localhost:6790/queues/emails/jobs/list?status=waiting,delayed&limit=20&offset=0&asc=false"
 ```
 
 | Query Param | Type | Default | Description |
@@ -34,8 +34,9 @@ curl "http://localhost:6790/queues/emails/jobs/list?status=waiting,delayed&limit
 | `status` | `string` | all | Filter by `waiting`, `prioritized`, `delayed`, `paused`, `active`, `completed`, `failed`, `waiting-children`. Aliases: `state`, `states`. Repeatable or comma-separated. |
 | `limit` | `number` | `100` | Max jobs returned (parsed via `parseInt`). |
 | `offset` | `number` | `0` | Jobs skipped before returning a page (parsed via `parseInt`). |
+| `asc` | `boolean` | `true` | Sort order by `createdAt` (`true` = oldest-first, `false` = newest-first). Only exact `"true"` or `"false"` is accepted; any other or duplicate value returns `400`. |
 
-Ordered by `createdAt` ascending with job ID tie-breaker; state filtering runs before `offset`/`limit` for stable paging. **Response (`200`):** `{ "ok": true, "jobs": [...] }`.
+Ordered by `createdAt` (`asc=true` ascending by default, `asc=false` descending) with job ID tie-breaker; state filtering runs before `offset`/`limit` for stable paging. **Response (`200`):** `{ "ok": true, "jobs": [...] }`. **Error (`400`):** `{ "ok": false, "error": "asc must be \"true\" or \"false\"" }`.
 
 ## Queue Control & Maintenance
 

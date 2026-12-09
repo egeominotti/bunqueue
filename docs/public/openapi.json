@@ -156,9 +156,18 @@
             }
           },
           { "name": "limit", "in": "query", "required": false, "schema": { "type": "integer", "minimum": 1 } },
-          { "name": "offset", "in": "query", "required": false, "schema": { "type": "integer", "minimum": 0 } }
+          { "name": "offset", "in": "query", "required": false, "schema": { "type": "integer", "minimum": 0 } },
+          {
+            "name": "asc",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "boolean", "default": true }
+          }
         ],
-        "responses": { "200": { "description": "Paginated jobs list" } }
+        "responses": {
+          "200": { "description": "Paginated jobs list" },
+          "400": { "description": "Invalid asc query parameter" }
+        }
       }
     },
     "/queues/{queue}/jobs/bulk": {

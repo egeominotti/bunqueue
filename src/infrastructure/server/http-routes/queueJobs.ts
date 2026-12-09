@@ -19,6 +19,17 @@ function parseHttpPullTagsParam(params: URLSearchParams): string[] | undefined {
   return raw.flatMap((value) => value.split(','));
 }
 
+function parseHttpAscParam(
+  params: URLSearchParams
+): { ok: true; value: boolean | undefined } | { ok: false; error: string } {
+  const values = params.getAll('asc');
+  if (values.length === 0) return { ok: true, value: undefined };
+  if (values.length > 1) return { ok: false, error: 'asc must be "true" or "false"' };
+  if (values[0] === 'true') return { ok: true, value: true };
+  if (values[0] === 'false') return { ok: true, value: false };
+  return { ok: false, error: 'asc must be "true" or "false"' };
+}
+
 export async function routeQueueJobOperations(
   request: Request,
   path: string,
@@ -157,13 +168,24 @@ export async function routeQueueJobOperations(
         : stateValues.length === 1
           ? stateValues[0]
           : stateValues;
+    const parsedAsc = parseHttpAscParam(url.searchParams);
+    if (!parsedAsc.ok) {
+      return jsonResponse({ ok: false, error: parsedAsc.error }, 400, cors);
+    }
     // `parseInt`, as on 2.9.10.
     const limitParam = url.searchParams.get('limit');
     const offsetParam = url.searchParams.get('offset');
     const limit = limitParam ? parseInt(limitParam, 10) : undefined;
     const offset = offsetParam ? parseInt(offsetParam, 10) : undefined;
     const result = await handleCommand(
-      { cmd: 'GetJobs', queue, state, limit, offset } as Parameters<typeof handleCommand>[0],
+      {
+        cmd: 'GetJobs',
+        queue,
+        state,
+        limit,
+        offset,
+        ...(parsedAsc.value !== undefined ? { asc: parsedAsc.value } : {}),
+      } as Parameters<typeof handleCommand>[0],
       context
     );
     return jsonResponse(result, 200, cors);

@@ -413,6 +413,16 @@
       "issue": null
     },
     {
+      "id": "http-jobs-list-asc",
+      "name": "Support asc=true|false query parameter on HTTP GET /queues/:queue/jobs/list (#222)",
+      "description": "Wire optional asc=true|false query parameter on GET /queues/:queue/jobs/list (default true oldest-first; false newest-first across Memory, SQLite, and PostgreSQL with deterministic (createdAt, id) tie-breaker), reject invalid or duplicate asc values with HTTP 400, harden GetJobs handler to reject non-boolean asc, add RED->GREEN test/issue-222-http-jobs-list-asc.test.ts, and update docs/features/http-api.md, docs/src/content/docs/api/http/queues.mdx, docs/public/openapi.json, and changelog.md.",
+      "dependencies": [],
+      "status": "in-progress",
+      "branch": "feat-http-jobs-list-asc",
+      "evidence": "2026-12-09, base 6d6caaea, branch feat-http-jobs-list-asc, gated tree 7d84bb8fc4527efd1a29a1e84a19ff75b1137e0d: added parseHttpAscParam in src/infrastructure/server/http-routes/queueJobs.ts (194L) returning 400 on invalid/duplicate asc, added boolean check in src/infrastructure/server/handlers/query.ts (199L), added RED->GREEN test/issue-222-http-jobs-list-asc.test.ts (0/4 RED -> 4/4 GREEN; 27/0 with existing HTTP/SEO/architecture tests), and updated docs/features/http-api.md, docs/src/content/docs/api/http/queues.mdx, docs/public/openapi.json, and changelog.md [Unreleased]. Gates PASS on 7d84bb8f: bun run --cwd docs build (387 pages, 0 warnings, validate:discovery OK), bun run typecheck (1,013 + 2,476), bun run format:check (2,647), bun run check:docs-data, git diff --check clean, ./init.sh GREEN (180/0, 10s), bun run test:sandbox PASS in 5.26 min (unit 12545/0/535 465,249 expects anomalies none, tcp 553/0/0 anomalies none, embedded 349/0/0 anomalies none; artifacts/test-sandbox/2026-12-09T19-08-09.956Z/summary.md). Ready for Pre-Commit Skeptic.",
+      "issue": 222
+    },
+    {
       "id": "issue-189-tls-reload",
       "name": "Reload the TLS certificate on SIGHUP without a restart",
       "description": "Issue 189: a renewed certificate on disk was only served after a restart, and SIGHUP killed the process. With TLS configured, SIGHUP re-reads TLS_CERT_FILE/TLS_KEY_FILE, validates the pair and moves the TCP and HTTP listeners to it all-or-nothing, keeping open connections on their certificate and rolling back on failure.",

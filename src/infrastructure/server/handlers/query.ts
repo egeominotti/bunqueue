@@ -160,6 +160,9 @@ export async function handleGetJobs(
   if (cmd.limit !== undefined && typeof cmd.limit !== 'number') {
     return resp.error('limit must be a number', reqId);
   }
+  if (cmd.asc !== undefined && typeof cmd.asc !== 'boolean') {
+    return resp.error('asc must be a boolean', reqId);
+  }
   const stateFilter = cmd.state;
   const jobs = ctx.queueManager.getJobs(cmd.queue, {
     state: stateFilter,
