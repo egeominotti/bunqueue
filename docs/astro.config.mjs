@@ -144,7 +144,7 @@ export default defineConfig({
       disable404Route: true,
       title: 'bunqueue',
       description:
-        'High-performance Bun job queue for AI agents. Memory or one-file SQLite, optional PostgreSQL 17–19 multi-broker persistence, durable workflows, DLQ, cron, and MCP.',
+        'MIT-licensed job queue and durable workflow engine for AI agents, LLM APIs, and GPU fleets. TPM rate limits, GPU tag routing, SSE streaming, SQLite WAL or PostgreSQL 17-19 HA.',
       logo: {
         src: './src/assets/logo.svg',
         replacesTitle: false,
@@ -193,6 +193,11 @@ export default defineConfig({
               badge: { text: '1 min', variant: 'success' },
             },
             { label: 'Core Concepts', link: '/guide/introduction/' },
+            {
+              label: 'AI, LLM & GPU Queues',
+              link: '/guide/ai-gpu-queues/',
+              badge: { text: 'New', variant: 'tip' },
+            },
             { label: 'Bun Background Processes', link: '/guide/bun-background-jobs/' },
             { label: 'Installation', link: '/guide/installation/' },
             { label: 'Migrate from BullMQ', link: '/guide/migration/' },
@@ -209,6 +214,11 @@ export default defineConfig({
             { label: 'Rate Limiting & Concurrency', link: '/guide/rate-limiting/' },
             { label: 'Job Groups & Namespacing', link: '/guide/queue/groups/' },
             { label: 'Workers & Concurrency', link: '/guide/worker/' },
+            {
+              label: 'Job Streaming & SSE',
+              link: '/guide/streaming/',
+              badge: { text: 'New', variant: 'tip' },
+            },
             { label: 'Errors, Retries & Events', link: '/guide/worker/errors/' },
             { label: 'Heartbeats, Locks & Stalls', link: '/guide/worker/reliability/' },
             { label: 'CPU-Intensive Workers', link: '/guide/cpu-intensive-workers/' },

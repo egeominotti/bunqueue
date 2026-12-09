@@ -19,6 +19,8 @@ const ORDER = [
   'index',
   'guide/quickstart',
   'guide/introduction',
+  'guide/ai-gpu-queues',
+  'guide/bun-background-jobs',
   'guide/installation',
   'guide/migration',
   'guide/comparison',
@@ -28,6 +30,7 @@ const ORDER = [
   'guide/rate-limiting',
   'guide/queue/groups',
   'guide/worker',
+  'guide/streaming',
   'guide/worker/errors',
   'guide/worker/reliability',
   'guide/cpu-intensive-workers',
@@ -133,9 +136,10 @@ export const GET: APIRoute = async () => {
   const head =
     `# bunqueue v${VERSION}: full documentation\n\n` +
     '> Concatenated full text of the bunqueue documentation for LLM grounding. ' +
-    'bunqueue is a high-performance job queue and durable workflow engine for Bun, using in-memory storage ' +
-    'by default, optional SQLite (WAL), or PostgreSQL 17-19 for multi-broker deployments, without Redis. ' +
-    'It provides a BullMQ-compatible API across TypeScript, Python, Go, and Rust plus a native 79-tool MCP server. ' +
+    'bunqueue is the operational job queue and durable workflow engine built for AI Agents, LLM APIs, and GPU fleets. ' +
+    'Embed in Bun or deploy a single signed binary on in-memory, SQLite (WAL), or PostgreSQL 17-19 (active-active HA) ' +
+    'with weighted TPM rate limits, capability tag routing, live SSE token streaming, BullMQ-compatible APIs across ' +
+    'TypeScript, Python, Go, and Rust, and a native 79-tool MCP server. ' +
     `Canonical site: ${SITE}. Curated index: ${SITE}/llms.txt. ` +
     `Full changelog: ${SITE}/changelog.md. OpenAPI: ${SITE}/openapi.json. ` +
     `MCP card: ${SITE}/.well-known/mcp/server-card.json\n`;

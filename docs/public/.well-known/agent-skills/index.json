@@ -5,7 +5,7 @@
   "skills": [
     {
       "name": "bunqueue",
-      "description": "Build and operate background job queues, workers, cron schedulers, DLQs, FlowProducer DAGs, durable saga workflows, and bunqueue-mcp integrations with bunqueue.",
+      "description": "Build and operate AI/LLM/GPU job queues (weighted TPM limits, GPU capability tag routing, overflow minWaitMs/minWaiting, live job.stream() SSE), background workers, cron schedulers, DLQs, FlowProducer DAGs, durable saga workflows, and bunqueue-mcp integrations with bunqueue.",
       "url": "https://bunqueue.dev/skill.md",
       "contentType": "text/markdown"
     }

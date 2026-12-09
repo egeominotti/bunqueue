@@ -13,15 +13,16 @@
 </p>
 
 <p align="center">
-  <strong>High-performance job queue, scheduler, and workflow engine. No Redis.</strong><br/>
-  Runs in-process on Bun (memory or one-file SQLite), as a standalone server, or multi-broker on PostgreSQL 17–19.
+  <strong>The MIT job queue and workflow backbone for AI agents, LLM APIs &amp; GPU fleets.</strong><br/>
+  Weighted TPM rate limits, GPU capability tag routing, overflow tiers, live SSE token streaming, durable sagas, and 79 MCP tools — on SQLite WAL or PostgreSQL 17–19.
 </p>
 
 <p align="center">
   <a href="https://bunqueue.dev/">Docs</a> &middot;
+  <a href="https://bunqueue.dev/guide/ai-gpu-queues/">AI &amp; GPU Guide</a> &middot;
+  <a href="https://bunqueue.dev/guide/streaming/">SSE Streaming</a> &middot;
   <a href="https://bunqueue.dev/guide/quickstart/">Quick Start</a> &middot;
   <a href="https://bunqueue.dev/guide/sdks/">SDKs</a> &middot;
-  <a href="https://bunqueue.dev/academy/">Video Course</a> &middot;
   <a href="https://bunqueue.dev/guide/benchmarks/">Benchmarks</a> &middot;
   <a href="https://www.npmjs.com/package/bunqueue">npm</a>
 </p>
@@ -142,7 +143,7 @@ node jobs.mjs
 | **Go ≥ 1.26.5** | `go get github.com/egeominotti/bunqueue/sdk/go` |
 | **Rust ≥ 1.85** | [`cargo add bunqueue-client`](https://crates.io/crates/bunqueue-client) |
 
-All four SDKs share the same wire protocol, `Queue` / `Worker` / atomic `FlowProducer` APIs, and conformance suite ([SDK guide →](https://bunqueue.dev/guide/sdks/)).
+All four SDKs share the same binary MessagePack TCP v3 protocol, `Queue` / `Worker` / atomic `FlowProducer` APIs, weighted TPM `weight`, capability `tags`, overflow `minWaitMs`/`minWaiting`, `job.stream()`, and the **22-check conformance suite (`C01–C22`)** ([SDK guide →](https://bunqueue.dev/guide/sdks/)).
 
 ### Scale out with PostgreSQL 17–19
 
@@ -160,7 +161,13 @@ Starts active-active brokers against one PostgreSQL database with database-autho
 
 ## Core features
 
-Built-in server-side: retries with backoff, priorities, cron, rate limits, fair FIFO groups & native batches (`QueuePro`/`WorkerPro`), atomic parent/child flows, DLQ, SQLite S3 backups, and BullMQ-compatible APIs ([migrate in minutes →](https://bunqueue.dev/guide/migration/)).
+Built-in under MIT for **AI/LLM/GPU workloads and general background jobs**:
+
+- **Weighted TPM Rate Limiting (`weight`)**: enforce 64-bit Tokens-Per-Minute budgets per queue, per tenant group, and per worker without deadlocking oversize prompts ([rate limiting →](https://bunqueue.dev/guide/rate-limiting/#weighted-rate-limiting-tpm)).
+- **Stateless GPU & Capability Routing (`tags`)**: run heterogeneous H100, A100, region, and warm-model workers on a single queue via `@>` ALL matching with strict intra-group FIFO and PostgreSQL v26 partial GIN indexing ([AI & GPU guide →](https://bunqueue.dev/guide/ai-gpu-queues/)).
+- **Overflow & Spot Burst Tiers (`minWaitMs`, `minWaiting`)**: wake fallback or spot pools only when primary workers saturate ([worker guide →](https://bunqueue.dev/guide/worker/#capability-routing-and-overflow-predicates)).
+- **Live Worker-to-Client SSE Streaming (`job.stream()`)**: stream LLM tokens directly from workers to SDKs or browsers (`GET /jobs/:id/stream`) with `Last-Event-ID` replay, retry monotonicity, and multi-broker PostgreSQL v27 fan-out ([streaming guide →](https://bunqueue.dev/guide/streaming/)).
+- **Full Queue & Orchestration Core**: retries with jittered backoff, priorities, cron, fair FIFO groups & native batches (`QueuePro`/`WorkerPro`), atomic parent/child flows, DLQ, SQLite S3 backups, durable sagas, 79-tool MCP server, and BullMQ-compatible APIs ([migrate in minutes →](https://bunqueue.dev/guide/migration/)).
 
 ### Simple Mode (`Bunqueue` — Queue + Worker + routes + cron in one object)
 
@@ -257,7 +264,7 @@ Dedicated AMD Ryzen 9 9950X (1:1 pinned Zen 5 CCDs, 5 measured runs + 1 warm-up,
 
 ## Documentation & Links
 
-- **[bunqueue.dev](https://bunqueue.dev/)**: [Quick Start](https://bunqueue.dev/guide/quickstart/) · [Queue](https://bunqueue.dev/guide/queue/) · [Worker](https://bunqueue.dev/guide/worker/) · [Simple Mode](https://bunqueue.dev/guide/simple-mode/) · [Workflow Engine](https://bunqueue.dev/guide/workflow/) · [MCP Server](https://bunqueue.dev/guide/mcp/) · [CLI](https://bunqueue.dev/guide/cli/) · [`top`](https://bunqueue.dev/guide/top/) · [Deployment](https://bunqueue.dev/guide/deployment/) · [BullMQ Migration](https://bunqueue.dev/guide/migration/)
+- **[bunqueue.dev](https://bunqueue.dev/)**: [AI & GPU Queues](https://bunqueue.dev/guide/ai-gpu-queues/) · [Live SSE Streaming](https://bunqueue.dev/guide/streaming/) · [Quick Start](https://bunqueue.dev/guide/quickstart/) · [Queue](https://bunqueue.dev/guide/queue/) · [Worker](https://bunqueue.dev/guide/worker/) · [Simple Mode](https://bunqueue.dev/guide/simple-mode/) · [Workflow Engine](https://bunqueue.dev/guide/workflow/) · [MCP Server](https://bunqueue.dev/guide/mcp/) · [CLI](https://bunqueue.dev/guide/cli/) · [`top`](https://bunqueue.dev/guide/top/) · [Deployment](https://bunqueue.dev/guide/deployment/) · [BullMQ Migration](https://bunqueue.dev/guide/migration/)
 - **Learn**: [bunqueue Academy (free YouTube video course)](https://bunqueue.dev/academy/) · [Dashboard tour](https://www.youtube.com/watch?v=1bQRFXGClcc) · [Agent skill](skills/bunqueue/SKILL.md)
 - **Project**: [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Versioning](VERSIONING.md) · [Governance](GOVERNANCE.md) · [Disclaimer](DISCLAIMER.md)
 

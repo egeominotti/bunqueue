@@ -1,7 +1,7 @@
 
-# bunqueue - Job Queue for Bun
+# bunqueue - Job Queue for AI Agents, LLMs, GPU Fleets & Background Jobs
 
-You are helping a developer use **bunqueue**, a high-performance job queue for Bun with SQLite persistence.
+You are helping a developer use **bunqueue**, a high-performance MIT job queue and workflow engine for Bun (embedded SQLite WAL or standalone TCP/HTTP server on SQLite or PostgreSQL 17-19).
 
 ## Installation
 
@@ -407,6 +407,8 @@ process.on('SIGTERM', async () => {
 ### Job Options
 - `priority`: Higher number = processed sooner
 - `delay`: Milliseconds before job becomes available
+- `weight`: Positive safe integer (`1..Number.MAX_SAFE_INTEGER`, default `1`) charged against queue, group, and worker rate limits for LLM Tokens-Per-Minute (TPM) budgets; oversize jobs run solo once the queue bucket is full (or the group fixed window / worker rolling window is empty)
+- `tags`: Capability routing tags (`string[]`) matched via ALL (`@>`) containment against worker `tags` (pull filters accept up to 64 tags, 1..256 chars, no NUL)
 - `attempts`: Maximum attempts, including the first (default: 3)
 - `backoff`: Retry delay in ms (default: 1000)
 - `timeout`: Processing timeout in ms
@@ -416,9 +418,14 @@ process.on('SIGTERM', async () => {
 
 ### Worker Options
 - `concurrency`: Parallel jobs (default: 1)
+- `tags`: Capability filter (`string[]`); only claims jobs carrying every listed tag (`@>` containment) while preserving intra-group FIFO
+- `minWaitMs` / `minWaiting`: Stateless overflow/burst pull predicates (claim only when a ready job has waited `>= minWaitMs` and matching ready depth `>= minWaiting`, composed in `AND`)
 - `heartbeatInterval`: Stall detection interval (default: 10000ms, 0=disabled)
 - `batchSize`: Jobs to pull per batch (default: 10, max: 1000)
 - `pollTimeout`: Long poll timeout (default: 0, max: 30000ms)
+
+### Incremental Job Streaming (`job.stream()` & SSE)
+Workers stream tokens/events incrementally via `await job.stream(data, { event: 'token' })` (lease-fenced, monotonic `seq` across retries, bounded `1,024` chunks / `2 MiB` ring, `64 KiB` max chunk, `5 min` post-terminal TTL). Consumers read via `await queue.getJobStream(jobId, { afterSeq, limit })`, `for await (const ev of queue.streamJob(jobId, { afterSeq, signal }))`, or HTTP `GET /jobs/:id/stream` (SSE with `Last-Event-ID`, `X-Accel-Buffering: no`, and terminal `event: done`).
 
 ### Dead Letter Queue (DLQ)
 ```typescript

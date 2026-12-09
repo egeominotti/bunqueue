@@ -5,7 +5,7 @@ head:
   - tag: meta
     attrs:
       property: og:image
-      content: https://bunqueue.dev/og/guide/sdks.png
+      content: https://bunqueue.dev/og/guide/sdks/typescript.png
 ---
 
 import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
@@ -60,7 +60,7 @@ Create one pooled `Queue` per queue name and enqueue single jobs or batches over
 ```typescript
 import { Queue } from 'bunqueue-client';
 
-const queue = new Queue('emails', {
+const queue = new Queue('inference', {
   embedded: false,
   connection: {
     host: process.env.BUNQUEUE_HOST ?? 'localhost',
@@ -73,13 +73,13 @@ const queue = new Queue('emails', {
   },
 });
 
-// Single job with priority, retries, and durable flag
-await queue.add('welcome', { to: 'user@example.com' }, {
-  jobId: 'welcome-user-42', priority: 10, attempts: 5, durable: true,
+// Single job with priority, retries, TPM weight, capability tags, and durable flag
+await queue.add('llm-infer', { prompt: 'Summarize filing' }, {
+  jobId: 'infer-42', priority: 10, weight: 4_200, tags: ['gpu:h100', 'region:eu'], attempts: 5, durable: true,
 });
 
 // Bulk enqueue (one round-trip; concurrent add() calls also auto-batch by default)
-await queue.addBulk(orders.map((o) => ({ name: 'ingest', data: o, opts: { jobId: `order-${o.id}` } })));
+await queue.addBulk(prompts.map((p) => ({ name: 'llm-infer', data: p, opts: { jobId: `prompt-${p.id}` } })));
 ```
 
 ## Process jobs
@@ -89,14 +89,17 @@ Start a concurrent `Worker` with automatic lease heartbeats, typed error routing
 ```typescript
 import { UnrecoverableError, Worker } from 'bunqueue-client';
 
-const worker = new Worker('emails', async (job) => {
-  if (!job.data.to) throw new UnrecoverableError('missing recipient'); // skips retries -> DLQ
-  await sendEmail(job.data.to);
-  return { sent: true };
+const worker = new Worker('inference', async (job) => {
+  if (!job.data.prompt) throw new UnrecoverableError('missing prompt'); // skips retries -> DLQ
+  await job.stream({ delta: 'Working...' }, { event: 'token' }); // optional live stream chunk
+  const output = await runInference(job.data.prompt);
+  return { output };
 }, {
   embedded: false,
   connection: { host: 'localhost', port: 6789, token: process.env.BUNQUEUE_TOKEN },
   concurrency: 10, lockDuration: 30_000, heartbeatInterval: 10_000,
+  // Optional AI/GPU fleet controls:
+  // tags: ['gpu:h100', 'region:eu'], minWaitMs: 2_000, minWaiting: 10,
 });
 
 worker.on('completed', (job, result) => console.log('done:', job.id, result));
@@ -131,6 +134,13 @@ const events = new QueueEvents('emails', {
 await events.waitUntilReady();
 const result = await job?.waitUntilFinished(events, 30_000);
 events.close();
+
+// Live incremental streaming & replay (job.stream() -> queue.streamJob() / getJobStream())
+for await (const ev of queue.streamJob(id, { afterSeq: 0 })) {
+  if (ev.type === 'chunk') console.log(ev.seq, ev.event, ev.data);
+  if (ev.type === 'done') console.log('terminal:', ev.state, ev.result ?? ev.error);
+}
+const snapshot = await queue.getJobStream(id, { afterSeq: 0, limit: 100 });
 
 // Readiness / health probe on Queue, Worker, FlowProducer, or Bunqueue
 const health = queue.getHealth(); // PoolHealth | null (null in embedded mode)

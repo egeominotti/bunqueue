@@ -16,7 +16,7 @@
     }
   },
   "externalDocs": {
-    "description": "Complete bunqueue HTTP REST API Reference (83 endpoints)",
+    "description": "Complete bunqueue HTTP REST API Reference (84 REST endpoints + 5 live SSE/WS channels)",
     "url": "https://bunqueue.dev/api/http/"
   },
   "servers": [
@@ -86,7 +86,7 @@
     },
     "/queues/{queue}/jobs": {
       "post": {
-        "summary": "Push a job to a queue",
+        "summary": "Push a job to a queue (supports priority, delay, weight for TPM budgets, tags for capability routing, groupId, durable, dependsOn, repeat)",
         "tags": ["Jobs"],
         "parameters": [
           { "name": "queue", "in": "path", "required": true, "schema": { "type": "string" } }
@@ -94,7 +94,7 @@
         "responses": { "200": { "description": "Job enqueued" } }
       },
       "get": {
-        "summary": "Pull (dequeue and lease) the next ready job from a queue (mutating PULL command; use GET /queues/{queue}/jobs/list for read-only listing)",
+        "summary": "Pull (dequeue and lease) the next ready job from a queue (mutating PULL command; supports optional tags, minWaitMs, and minWaiting predicates; use GET /queues/{queue}/jobs/list for read-only listing)",
         "tags": ["Jobs"],
         "parameters": [
           { "name": "queue", "in": "path", "required": true, "schema": { "type": "string" } },
@@ -102,11 +102,42 @@
             "name": "timeout",
             "in": "query",
             "required": false,
-            "description": "Optional long-poll timeout in milliseconds",
+            "description": "Optional long-poll timeout in milliseconds (0-60000)",
+            "schema": { "type": "integer", "minimum": 0, "maximum": 60000 }
+          },
+          {
+            "name": "tags",
+            "in": "query",
+            "required": false,
+            "description": "Optional capability tags required on the job (ALL/@> containment; comma-separated or repeated query params)",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "minWaitMs",
+            "in": "query",
+            "required": false,
+            "description": "Only claim ready jobs whose runAt <= now - minWaitMs",
+            "schema": { "type": "integer", "minimum": 0 }
+          },
+          {
+            "name": "minWaiting",
+            "in": "query",
+            "required": false,
+            "description": "Only claim when ready matching queue depth is at least minWaiting",
             "schema": { "type": "integer", "minimum": 0 }
           }
         ],
         "responses": { "200": { "description": "Pulled job lease or null when idle" } }
+      }
+    },
+    "/queues/{queue}/jobs/pull-batch": {
+      "post": {
+        "summary": "Pull up to 1000 jobs in one batch (PULLB) with optional owner locks, tags, minWaitMs, and minWaiting filters",
+        "tags": ["Jobs"],
+        "parameters": [
+          { "name": "queue", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "Pulled jobs and optional lock tokens" } }
       }
     },
     "/queues/{queue}/jobs/list": {
@@ -169,6 +200,52 @@
           { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
         ],
         "responses": { "200": { "description": "Job removed" } }
+      }
+    },
+    "/jobs/{id}/stream": {
+      "post": {
+        "summary": "Append an incremental stream chunk to an active job (StreamChunk; lease-token fenced when locked)",
+        "tags": ["Jobs"],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Chunk accepted with monotonic seq and timestamp" },
+          "400": { "description": "Invalid payload, inactive job, or stale lease token" }
+        }
+      },
+      "get": {
+        "summary": "Stream incremental job chunks over Server-Sent Events (text/event-stream with Last-Event-ID / afterSeq replay and terminal event: done) or read a JSON replay snapshot (?mode=json)",
+        "tags": ["Realtime", "Jobs"],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+          {
+            "name": "afterSeq",
+            "in": "query",
+            "required": false,
+            "description": "Return chunks with seq > afterSeq (falls back to Last-Event-ID header)",
+            "schema": { "type": "integer", "minimum": 0 }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Max chunks to return in ?mode=json snapshot mode (1-1024)",
+            "schema": { "type": "integer", "minimum": 1, "maximum": 1024 }
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "description": "Set to json for a one-shot GetJobStream replay snapshot instead of SSE",
+            "schema": { "type": "string", "enum": ["sse", "json"] }
+          }
+        ],
+        "responses": {
+          "200": { "description": "SSE text/event-stream or JSON replay snapshot" },
+          "400": { "description": "Invalid query parameter" },
+          "503": { "description": "Storage degraded or SSE connection cap reached" }
+        }
       }
     },
     "/crons": {

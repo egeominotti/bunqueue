@@ -209,6 +209,8 @@ await job.updateData({ orderId: 'ord-123', amount: 109.99 });
 | --- | --- | --- | --- |
 | `priority` | `number` | `0` | Higher value runs first (ungrouped jobs) |
 | `delay` | `number` | `0` | Delay in ms before ready; negative values run immediately |
+| `weight` | `number` | `1` | Positive safe integer (`1..Number.MAX_SAFE_INTEGER`) charged against queue, group, and worker rate limits for [weighted TPM budgets](/guide/rate-limiting/#weighted-rate-limiting-tpm) |
+| `tags` | `string[]` | `[]` | Capability tags matched by Worker `tags` via ALL (`@>`) containment (pull filters accept up to 64 tags, `1..256` chars, no NUL; PostgreSQL skips empty/NUL tags on push; see [AI & GPU Queues](/guide/ai-gpu-queues/)) |
 | `attempts` | `number` | `3` | Max total executions, first run included (`3` = 1 run + 2 retries) |
 | `backoff` | `number \| { type, delay, maxDelay? }` | `1000` | Base delay in ms (`'fixed'` or `'exponential'`); `maxDelay` defaults to 1h (max 24h) |
 | `timeout` | `number` | - | Processing deadline in ms from when the job becomes active |
@@ -241,4 +243,4 @@ await job.updateData({ orderId: 'ord-123', amount: 109.99 });
 
 </details>
 
-**Next steps:** Prevent duplicates with [Deduplication](/guide/queue/deduplication/), operate live queues in [Querying, Control & Metrics](/guide/queue/manage/), or start consuming with [Workers](/guide/worker/).
+**Next steps:** Prevent duplicates with [Deduplication](/guide/queue/deduplication/), consume live worker output via `queue.streamJob()` / `queue.getJobStream()` in [Job Streaming & SSE](/guide/streaming/), operate live queues in [Querying, Control & Metrics](/guide/queue/manage/), or start consuming with [Workers](/guide/worker/).

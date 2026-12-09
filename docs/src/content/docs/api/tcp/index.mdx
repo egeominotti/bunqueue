@@ -112,6 +112,10 @@ Every reply includes `ok` and optional echoed `reqId`:
 
 Pipelined clients must check `type === "event"` before correlating `reqId`, and still filter `event.eventType` locally against older brokers.
 
+### Job Stream Frames (`SubscribeJobStream` / `UnsubscribeJobStream`)
+
+`SubscribeJobStream` attaches a per-job live+replay stream (`max 64` active subscriptions per TCP socket). The server always writes the `SubscribeJobStream` ACK (`{ ok: true, data: { subscribed, id, closed, state?, truncated }, reqId }`) **before** flushing unsolicited replay/live `{ type: "stream", jobId, chunk }` and terminal `{ type: "streamEnd", jobId, state, result?, error?, truncated? }` frames. See [`StreamChunk` / `SubscribeJobStream`](/api/tcp/jobs/#streaming-commands) and [Live Job Streaming](/guide/streaming/).
+
 ## Connection Cleanup & Validation Limits
 
 - **Disconnect release:** Closing a socket immediately releases eligible active deliveries owned by that client without charging an attempt. Renewed leases stay active until expiry/stall recovery; detached pulls (`detach: true`) are excluded. Eligible `cron:` prevent-overlap deliveries are discarded on memory/SQLite (and on PostgreSQL unless dependency-protected, which falls back to transactional release). Cleanup retries up to 3 times with backoff before falling back to stall recovery (memory/SQLite) or token-fenced lease release (PostgreSQL).
@@ -143,6 +147,8 @@ Pipelined clients must check `type === "event"` before correlating `reqId`, and 
 | | [`ACK`](/api/tcp/jobs/#ack) | Acknowledge job completion |
 | | [`ACKB`](/api/tcp/jobs/#ackb) | Batch acknowledge |
 | | [`FAIL`](/api/tcp/jobs/#fail) | Mark job as failed |
+| **Streaming** | [`StreamChunk`](/api/tcp/jobs/#streamchunk) / [`GetJobStream`](/api/tcp/jobs/#getjobstream) | Append a lease-fenced stream chunk or read buffered replay |
+| | [`SubscribeJobStream`](/api/tcp/jobs/#subscribejobstream) / [`UnsubscribeJobStream`](/api/tcp/jobs/#unsubscribejobstream) | Subscribe to live + replay stream frames or detach |
 | **Logs** | [`AddLog`](/api/tcp/jobs/#addlog) | Add job log entry |
 | | [`GetLogs`](/api/tcp/jobs/#getlogs) | Get paginated job logs |
 | | [`ClearLogs`](/api/tcp/jobs/#clearlogs) | Clear job logs (optionally keeping newest N) |

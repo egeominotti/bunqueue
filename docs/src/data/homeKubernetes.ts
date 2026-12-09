@@ -86,7 +86,7 @@ export const K8S_SCENARIOS: Record<string, ScenarioSpec> = {
   ha: {
     statusText: '4/4 Ready · 0 lost',
     statusClass: '',
-    pgState: 'ONLINE · Schema v22',
+    pgState: 'ONLINE · Schema v27',
     pgColor: 'var(--hm-teal)',
     handoff: 'none',
     events: [

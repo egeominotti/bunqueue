@@ -1,6 +1,6 @@
 ---
 name: bunqueue
-description: Use when building or operating bunqueue queues, workers, durable workflows, agent turns, MCP tools, retries, cron or dependency flows.
+description: Use when building or operating bunqueue queues, AI/LLM/GPU workloads (TPM weight, capability tags, overflow minWaitMs/minWaiting, job.stream() SSE), workers, durable workflows, agent turns, MCP tools, retries, cron or dependency flows.
 allowed-tools: Read, Grep, Glob, Bash, Edit, Write
 ---
 
@@ -14,7 +14,7 @@ Choose the relevant reference:
 
 | Task | Read |
 | --- | --- |
-| Queue/Worker/Bunqueue setup, cron, DLQ, batching, migration | [queue-patterns.md](queue-patterns.md), then [reference.md](reference.md) for signatures |
+| Queue/Worker/Bunqueue setup, AI/GPU routing (`weight`, `tags`, `minWaitMs`, `job.stream()`), cron, DLQ, batching | [queue-patterns.md](queue-patterns.md), then [reference.md](reference.md) for signatures |
 | Email, ETL, distributed queue examples | [examples.md](examples.md) |
 | Durable multi-step work, approval, recovery, rollback | [workflow.md](workflow.md) |
 | Claude/OpenAI agent turns, session resume, external effects, progress replay | [agents.md](agents.md) plus [workflow.md](workflow.md) |

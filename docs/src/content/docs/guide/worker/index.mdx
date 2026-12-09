@@ -1,6 +1,6 @@
 ---
 title: 'Bun Worker API: Process Background Jobs at Scale'
-description: 'Build Bun background job workers in embedded SQLite or TCP mode: concurrency, native batching, Job object API, and WorkerOptions defaults without Redis.'
+description: 'Build Bun background job workers in embedded SQLite or TCP mode: capability tags, overflow predicates, job.stream(), concurrency, batching, and WorkerOptions.'
 head:
   - tag: meta
     attrs:
@@ -132,7 +132,35 @@ const worker = new Worker(
 
 - **Sizing:** `batch.size` accepts `1..1000`. `minSize` defaults to `1` (must not exceed `size` or global `limiter.max`); without a positive `timeout`, the Worker waits indefinitely for `minSize`.
 - **Groups:** `groupAffinity: true` keeps every member in one [Job Group](/guide/queue/groups/). Without affinity, batches containing grouped jobs dispatch immediately rather than waiting for `minSize`.
-- **Failure & limits:** Throwing from the callback fails all members (overriding prior `setAsFailed()` calls), and cancelling or timing out any member aborts the shared signal. A Worker `limiter` atomically counts one slot per member only when ready.
+- **Failure & limits:** Throwing from the callback fails all members (overriding prior `setAsFailed()` calls), and cancelling or timing out any member aborts the shared signal. A Worker `limiter` atomically counts one slot (or total job `weight`) per member only when ready.
+
+## Capability Routing and Overflow Predicates
+
+Keep one logical queue for heterogeneous workers by filtering pulls with stateless `tags`, `minWaitMs`, and `minWaiting` predicates:
+
+```typescript
+import { Worker } from 'bunqueue/client';
+
+// Primary H100 EU worker: claims only jobs whose job.tags include BOTH tags (ALL / @> containment)
+const primaryGpu = new Worker('inference', runModel, {
+  tags: ['gpu:h100', 'region:eu'],
+  concurrency: 4,
+});
+
+// Spot / overflow worker: wakes only when a matching job waited >= 2s AND >= 10 matching jobs wait
+const spotOverflow = new Worker('inference', runModel, {
+  tags: ['gpu:h100', 'region:eu'],
+  minWaitMs: 2_000,
+  minWaiting: 10,
+  concurrency: 8,
+});
+```
+
+- **ALL (`@>`) containment:** a job matches when its `tags` contain every tag configured on the worker (up to 64 tags, `1..256` chars, no `\0`, automatically deduplicated; empty `[]` = unfiltered).
+- **AND composition:** `tags`, `minWaitMs` (`job.runAt <= now - minWaitMs`), and `minWaiting` (ready matching queue depth `>= minWaiting`) compose in `AND`. Unfiltered immediate workers always wake before deferred filtered workers.
+- **Strict group FIFO:** when a queue uses [Job Groups](/guide/queue/groups/), a non-matching head job preserves intra-group order while other matching groups continue draining.
+
+See [AI, LLM & GPU Job Queues](/guide/ai-gpu-queues/) for full multi-language fleet recipes.
 
 ## The Job Object
 
@@ -167,7 +195,7 @@ const worker = new Worker<{ url: string }>('reports', async (job) => {
 
 | Category | Methods |
 | --- | --- |
-| **Progress & logs** | `updateProgress(progress, message?)`, `log(message)`, `clearLogs(keepLogs?)` |
+| **Streaming, progress & logs** | `stream(data, opts?)` ([Streaming guide](/guide/streaming/)), `updateProgress(progress, message?)`, `log(message)`, `clearLogs(keepLogs?)` |
 | **State checks** | `getState()`, `isWaiting()`, `isActive()`, `isDelayed()`, `isCompleted()`, `isFailed()`, `isWaitingChildren()` |
 | **Mutations & transitions** | `updateData(data)`, `promote()`, `changeDelay(delay)`, `changePriority(opts)`, `extendLock(token, duration)`, `remove()`, `retry()`, `discard()`, `removeDeduplicationKey()`, `moveToCompleted(val, token?)`, `moveToFailed(err, token?)`, `moveToWait(token?)`, `moveToDelayed(ts, token?)`, `moveToWaitingChildren(token?)`, `waitUntilFinished(queueEvents, ttl?)` |
 | **Flows & batching** | `getChildrenValues<R>()`, `getFailedChildrenValues()`, `getIgnoredChildrenFailures()`, `getDependencies(opts?)`, `getDependenciesCount(opts?)`, `removeChildDependency()`, `removeUnprocessedChildren()`, `toJSON()`, `asJSON()`, `getBatch?()`, `setAsFailed?(err)` |
@@ -205,7 +233,10 @@ Shared TypeScript `WorkerOptions` (`bunqueue/client` and `bunqueue-client`); Pyt
 | `skipLockRenewal` | `boolean` | `false` | Suppress per-job heartbeats completely (stops lock renewal and stall freshness) |
 | `skipStalledCheck` | `boolean` | `false` | Skip subscribing this Worker to `stalled` events (broker recovery still runs) |
 | `maxStalledCount` | `number` | `1` | BullMQ compat only; set queue `maxStalls` via `queue.setStallConfigAsync()` |
-| `limiter` | `{ max, duration, groupKey? }` | - | Client-side start limiter per rolling window, or per-group concurrency with `groupKey` |
+| `limiter` | `{ max, duration, groupKey? }` | - | Client-side start/weight limiter per rolling window, or per-group concurrency with `groupKey` |
+| `tags` | `string[]` | `[]` | Capability routing filter (`@>` ALL containment; max 64 tags, `1..256` chars, no NUL) |
+| `minWaitMs` | `number` | `0` | Only claim ready jobs whose `runAt <= now - minWaitMs` (`0` disables) |
+| `minWaiting` | `number` | `0` | Only claim when matching ready queue depth is `>= minWaiting` (`0` disables) |
 | `group` | `{ concurrency?, limit?: { max, duration } }` | unlimited | Broker-enforced defaults for [Job Groups](/guide/queue/groups/) |
 | `removeOnComplete` / `removeOnFail` | `boolean \| number \| KeepJobs` | `false` | Auto-remove on automatic settlement (only `true` applies; numeric/object shapes are compat-only) |
 | `connection` | `ConnectionOptions` | `localhost:6789` | TCP settings (`poolSize` defaults to `min(concurrency, 8)` when omitted) |

@@ -53,7 +53,7 @@ const pods = [
     <text x="275" y="48" fill="var(--hm-muted)" font-size="9.1">TCP :6789 (MessagePack) · HTTP :6790 · TLS</text>
 
     <rect x="566" y="14" width="176" height="44" rx="10" fill="var(--hm-surface)" stroke="var(--hm-line-strong)" stroke-width="1.2" />
-    <text x="654" y="33" text-anchor="middle" fill="var(--hm-teal)" font-size="10.2" font-weight="700">Zero Redis Required</text>
+    <text x="654" y="33" text-anchor="middle" fill="var(--hm-teal)" font-size="10.2" font-weight="700">Active-Active Brokers</text>
     <text x="654" y="48" text-anchor="middle" fill="var(--hm-muted)" font-size="8.8">Stateless Deployment · PDB</text>
 
     <!-- Ingress fan-out paths from Service to 4 Pods -->
@@ -212,13 +212,13 @@ const pods = [
       PostgreSQL 17-19 · Shared Durable Core
     </text>
     <text x="720" y="344" text-anchor="end" fill="var(--hm-teal)" font-size="9.6" font-weight="700" data-k8s-pg-state>
-      ONLINE · Schema v22
+      ONLINE · Schema v27
     </text>
 
     <!-- PostgreSQL capability pills -->
     <g font-size="8.7" font-weight="640">
       <rect x="40" y="357" width="160" height="22" rx="6" fill="var(--hm-surface-2)" stroke="var(--hm-line)" />
-      <text x="120" y="371.5" text-anchor="middle" fill="var(--hm-ink-2)">Schema v22 FIFO Index</text>
+      <text x="120" y="371.5" text-anchor="middle" fill="var(--hm-ink-2)">FIFO &amp; Tag GIN Indexes</text>
 
       <rect x="212" y="357" width="154" height="22" rx="6" fill="var(--hm-surface-2)" stroke="var(--hm-line)" />
       <text x="289" y="371.5" text-anchor="middle" fill="var(--hm-indigo)">LISTEN / NOTIFY Journal</text>

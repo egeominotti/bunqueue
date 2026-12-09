@@ -1,6 +1,6 @@
 ---
 title: 'HTTP REST API Reference'
-description: 'Complete HTTP REST API reference for bunqueue on port 6790: 83 REST endpoints, 4 SSE and WebSocket channels, Bearer auth, payloads, and job lifecycle.'
+description: 'Complete HTTP REST API reference for bunqueue on port 6790: 84 REST endpoints, 5 SSE/WebSocket channels, Bearer auth, streaming, payloads, and job lifecycle.'
 head:
   - tag: meta
     attrs:
@@ -15,7 +15,7 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">api reference · http</span>
   <h1 class="bq-hero-h1 bq-bench-h1">The HTTP API, every <em>endpoint.</em></h1>
-  <p class="bq-hero-sub">83 REST endpoints plus 4 live SSE and WebSocket channels on port <code>6790</code> (configurable via <code>HTTP_PORT</code>), using JSON request and response envelopes.</p>
+  <p class="bq-hero-sub">84 REST endpoints plus 5 live SSE and WebSocket channels on port <code>6790</code> (configurable via <code>HTTP_PORT</code>), using JSON request and response envelopes.</p>
 </div>
 
 <TldrCard
@@ -24,7 +24,7 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
     'Base URL: http://localhost:6790 (set HTTP_PORT or UNIX_SOCKET to change).',
     'Auth: Bearer token in Authorization header when AUTH_TOKENS is configured; health probes stay public.',
     'Format: JSON (Content-Type: application/json) returning { ok: true, ... } or { ok: false, error: "..." }.',
-    'Surface: 83 REST endpoints across 5 resource groups + 4 live SSE/WebSocket channels (87 routes, 86 pub/sub events). For TypeScript classes and types, see /reference/.',
+    'Surface: 84 REST endpoints across 4 REST resource groups + 5 live SSE/WebSocket channels (89 routes, 86 pub/sub events, plus per-job token streaming). For TypeScript classes and types, see /reference/.',
   ]}
 />
 
@@ -34,13 +34,13 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 | Resource Page | Count | Key Routes |
 | --- | --- | --- |
-| [Jobs](/api/http/jobs/) | 30 REST | `POST /queues/:q/jobs`, `POST /queues/:q/jobs/bulk`, `GET /queues/:q/jobs`, `POST /queues/:q/jobs/pull-batch`, `GET/DELETE /jobs/:id`, `GET /jobs/custom/:customId`, `POST /jobs/:id/ack`, `POST /jobs/ack-batch`, `POST /jobs/:id/fail`, `GET /jobs/:id/state`, `GET /jobs/:id/result`, `GET/POST /jobs/:id/progress`, `PUT /jobs/:id/data`, `PUT /jobs/:id/priority`, `POST /jobs/:id/promote`, `POST /jobs/:id/move-to-wait`, `POST /jobs/:id/move-to-delayed`, `PUT /jobs/:id/delay`, `POST /jobs/:id/discard`, `POST /jobs/:id/wait`, `GET /jobs/:id/children`, `POST /jobs/:id/heartbeat`, `POST /jobs/heartbeat-batch`, `POST /jobs/:id/extend-lock`, `POST /jobs/extend-locks`, `GET/POST/DELETE /jobs/:id/logs` |
+| [Jobs](/api/http/jobs/) | 31 REST | `POST /queues/:q/jobs`, `POST /queues/:q/jobs/bulk`, `GET /queues/:q/jobs`, `POST /queues/:q/jobs/pull-batch`, `GET/DELETE /jobs/:id`, `GET /jobs/custom/:customId`, `POST /jobs/:id/ack`, `POST /jobs/ack-batch`, `POST /jobs/:id/fail`, `GET /jobs/:id/state`, `GET /jobs/:id/result`, `GET/POST /jobs/:id/progress`, `PUT /jobs/:id/data`, `PUT /jobs/:id/priority`, `POST /jobs/:id/promote`, `POST /jobs/:id/move-to-wait`, `POST /jobs/:id/move-to-delayed`, `PUT /jobs/:id/delay`, `POST /jobs/:id/discard`, `POST /jobs/:id/wait`, `GET /jobs/:id/children`, `POST /jobs/:id/heartbeat`, `POST /jobs/heartbeat-batch`, `POST /jobs/:id/extend-lock`, `POST /jobs/extend-locks`, `GET/POST/DELETE /jobs/:id/logs`, `POST /jobs/:id/stream` |
 | [Queues, Limits & Config](/api/http/queues/) | 21 REST | `GET /queues`, `GET /queues/summary`, `GET /queues/:q/workers`, `GET /queues/:q/jobs/list`, `GET /queues/:q/counts`, `GET /queues/:q/count`, `GET /queues/:q/priority-counts`, `GET /queues/:q/paused`, `POST /queues/:q/pause`, `POST /queues/:q/resume`, `POST /queues/:q/drain`, `POST /queues/:q/obliterate`, `POST /queues/:q/clean`, `POST /queues/:q/promote-jobs`, `POST /queues/:q/retry-completed`, `PUT/DELETE /queues/:q/rate-limit`, `PUT/DELETE /queues/:q/concurrency`, `GET/PUT /queues/:q/stall-config` |
 | [DLQ, Cron & Webhooks](/api/http/dlq-cron/) | 14 REST | `GET /queues/:q/dlq`, `GET /queues/:q/dlq/stats`, `POST /queues/:q/dlq/retry`, `POST /queues/:q/dlq/purge`, `GET/PUT /queues/:q/dlq-config`, `GET/POST /crons`, `GET/DELETE /crons/:name`, `GET/POST /webhooks`, `DELETE /webhooks/:id`, `PUT /webhooks/:id/enabled` |
 | [Monitoring, Workers & Dashboard](/api/http/monitoring/) | 18 REST | `GET /health`, `GET /healthz`, `GET /live`, `GET /ready`, `GET /ping`, `GET /stats`, `GET /metrics`, `GET /prometheus`, `GET /storage`, `POST /gc`, `GET /heapstats`, `GET/POST /workers`, `DELETE /workers/:id`, `POST /workers/:id/heartbeat`, `GET /dashboard`, `GET /dashboard/queues`, `GET /dashboard/queues/:q` |
-| [Real-time Events (SSE & WebSocket)](/api/http/realtime-events/) | 4 channels | `GET /events`, `GET /events/queues/:q`, `WS /ws`, `WS /ws/queues/:q` (86 explicit pub/sub events + wildcards + WebSocket command dispatch) |
+| [Real-time Events (SSE & WebSocket)](/api/http/realtime-events/) | 5 channels | `GET /events`, `GET /events/queues/:q`, `GET /jobs/:id/stream` (SSE or `?mode=json`), `WS /ws`, `WS /ws/queues/:q` (86 explicit pub/sub events + wildcards + WebSocket command dispatch) |
 
-**Total:** 83 REST endpoints + 4 real-time channels = 87 HTTP routes.
+**Total:** 84 REST endpoints + 5 real-time channels = 89 HTTP routes.
 
 ## Response Contract
 
@@ -72,11 +72,11 @@ curl -H "Authorization: Bearer secret-token-1" http://localhost:6790/stats
 | `GET /prometheus` | Public by default; protected when `METRICS_AUTH=true` (`requireAuthForMetrics: true`) |
 | `OPTIONS *` | CORS preflight |
 
-Unauthorized (`401`, `{ "ok": false, "error": "Unauthorized" }`) and rate-limited (`429`) responses omit `Access-Control-Allow-Origin` even when CORS is configured.
+Unauthorized (`401`, `{ "ok": false, "error": "Unauthorized" }`) and rate-limited (`429`) responses also carry `Access-Control-Allow-Origin` when `CORS_ALLOW_ORIGIN` is configured.
 
 ## CORS
 
-`CORS_ALLOW_ORIGIN` is unset by default (no cross-origin access); set explicit origins in production such as `CORS_ALLOW_ORIGIN=https://dashboard.example.com` (see [Security](/security/)). `OPTIONS` preflight returns `204` allowing `GET, POST, PUT, DELETE, OPTIONS`, headers `Content-Type, Authorization`, and `Access-Control-Max-Age: 86400`.
+`CORS_ALLOW_ORIGIN` is unset by default (no cross-origin access); set explicit origins in production such as `CORS_ALLOW_ORIGIN=https://dashboard.example.com` (see [Security](/security/)). `OPTIONS` preflight returns `204` allowing `GET, POST, PUT, DELETE, OPTIONS`, headers `Content-Type, Authorization, Last-Event-ID`, and `Access-Control-Max-Age: 86400`.
 
 ## Error Codes & Validation
 

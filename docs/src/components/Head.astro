@@ -74,7 +74,7 @@ if (isHome) {
         url: `${SITE}/`,
         publisher: { '@id': `${SITE}/#organization` },
         description:
-          'Official bunqueue documentation: free, MIT-licensed job queue and durable workflow engine for Bun, Node.js, Deno, Python, Go, and Rust.',
+          'Official bunqueue documentation: MIT-licensed job queue and durable workflow engine for AI agents, LLM APIs, and GPU fleets across Bun, Node.js, Deno, Python, Go, and Rust.',
       },
       {
         '@type': 'SoftwareApplication',
@@ -82,21 +82,23 @@ if (isHome) {
         name: 'bunqueue',
         alternateName: 'bunQ',
         description:
-          'Free, MIT-licensed job queue and durable workflow engine with a Bun-powered server. Run embedded in Bun or scale stateless brokers on SQLite WAL or PostgreSQL 17-19 across 6 runtimes.',
+          'Free, MIT-licensed job queue and durable workflow engine built for AI agents, LLM APIs, and GPU fleets. Run embedded on SQLite WAL or scale active-active brokers on PostgreSQL 17-19 across 6 runtimes.',
         applicationCategory: 'DeveloperApplication',
         operatingSystem: 'Cross-platform',
         softwareVersion: VERSION,
         dateModified: modified.split('T')[0],
         screenshot: `${SITE}/og/index.png`,
+        keywords:
+          'AI job queue, LLM job queue, GPU job queue, TPM weighted rate limiting, capability tag routing, SSE token streaming, durable AI agent workflows, SQLite WAL, PostgreSQL 17-19 HA, MCP server',
         featureList: [
-          'Embedded Bun SQLite WAL job queue with zero external services',
-          'PostgreSQL 17-19 active-active multi-broker HA persistence',
-          'BullMQ-compatible Queue, Worker, QueueEvents, and FlowProducer API',
-          'Cron expressions, fixed intervals, and timezone-aware job schedulers',
-          'Dead Letter Queue with filtering, retention, and automatic retry',
-          'Durable saga workflow engine with rollback, sleep, and approval signals',
-          'Native 79-tool MCP server, bunqueue top TUI, and Web Dashboard',
-          'Official SDKs for TypeScript, Python, Go, and Rust',
+          'Weighted TPM rate limiting (64-bit per-job weight across queues, groups, and workers)',
+          'Stateless GPU and capability tag routing (@> containment with strict group FIFO)',
+          'Worker-to-client incremental SSE token streaming (job.stream()) with Last-Event-ID replay',
+          'Multi-tier overflow pull predicates (minWaitMs and minWaiting) for spot and fallback pools',
+          'Embedded Bun SQLite WAL job queue or active-active PostgreSQL 17-19 multi-broker HA',
+          'Durable AI agent saga workflow engine with rollback, sleep, and human approval signals',
+          'Native 79-tool MCP server, bunqueue top TUI, and open-source Web Dashboard',
+          'Official SDKs for TypeScript, Python, Go, and Rust (C01-C22 protocol conformance)',
         ],
         license: 'https://opensource.org/licenses/MIT',
         offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
@@ -176,8 +178,10 @@ if (id === 'faq') {
     const raw = m[1].trim();
     const isQuestion = raw.endsWith('?') || /^["“].*["”]$/.test(raw);
     if (!isQuestion) continue;
-    const name = raw.replace(/^["“](.*)["”]$/, '$1');
-    const body = (m[2].split(/\n## |\n:::/)[0] ?? '').replace(/^\s*\|.*\|\s*$/gm, ' ');
+    const name = raw.replace(/^["“](.*)["”]$/, '$1').replace(/`/g, '');
+    const body = (m[2].split(/\n## |\n:::/)[0] ?? '')
+      .replace(/^\s*\|.*\|\s*$/gm, ' ')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
     // Preserve characters inside inline code spans (e.g. `*Async`), strip formatting outside.
     let text = body
       .split(/(`[^`]+`)/)
@@ -185,7 +189,6 @@ if (id === 'faq') {
         idx % 2 === 1
           ? part.slice(1, -1)
           : part
-              .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
               .replace(/\*\*([^*]+)\*\*/g, '$1')
               .replace(/\*([^*]+)\*/g, '$1')
               .replace(/[>#]/g, ' ')

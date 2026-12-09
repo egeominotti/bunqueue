@@ -37,7 +37,7 @@ export const WORKFLOWS_ISO = {
           tone: 'indigo',
           shape: 'cylinder',
         },
-        { badge: 'DONE', label: 'Final Output', sub: 'getRun(id)', tone: 'teal' },
+        { badge: 'DONE', label: 'Final Output', sub: 'getExecution(id)', tone: 'teal' },
       ],
       edges: ['register', 'checkpoint', 'complete'],
       footer: 'Zero external Temporal/Inngest servers required—runs in your app process',
@@ -147,7 +147,7 @@ export const WORKFLOWS_ISO = {
       ],
       center: { label: 'Run Store', sub: 'SQLite / PostgreSQL', tone: 'teal', shape: 'cylinder' },
       right: [
-        { label: 'Query State', sub: 'getRun · listRuns', tone: 'neutral' },
+        { label: 'Query State', sub: 'getExecution · list', tone: 'neutral' },
         { label: 'Live Events', sub: 'subscribe · archive', tone: 'amber' },
       ],
       leftEdge: 'define & drive',
@@ -221,6 +221,58 @@ export const WORKFLOWS_ISO = {
       leftEdge: 'agent turns',
       rightEdge: 'durable guarantees',
       footer: 'Never imposes a default model—bring your own provider, keys, and harness',
+    },
+  },
+  'guide/ai-gpu-queues': {
+    eyebrow: 'AI, LLM & GPU Operational Backbone',
+    title: 'Replace 5 separate AI infra pieces with one MIT queue & workflow binary',
+    caption:
+      '<strong>Built for AI &amp; GPU fleets:</strong> enforce 64-bit TPM budgets with <code>weight</code>, route H100/A100 pools via <code>tags</code>, burst onto spot tiers with <code>minWaitMs</code>/<code>minWaiting</code>, and stream tokens over SSE.',
+    scene: {
+      kind: 'hub',
+      left: [
+        { label: 'Web API', sub: 'TS / Go · weight+tags', tone: 'indigo' },
+        { label: 'GPU Fleet', sub: 'Python H100 / vLLM', tone: 'teal' },
+      ],
+      center: {
+        label: 'bunqueue Broker',
+        sub: 'SQLite WAL or PG 17-19',
+        tone: 'pink',
+        shape: 'cylinder',
+      },
+      right: [
+        { label: 'TPM & Tags', sub: '64-bit weight + GIN', tone: 'amber' },
+        { label: 'SSE & Sagas', sub: 'job.stream + 79 MCP', tone: 'teal' },
+      ],
+      leftEdge: 'push · pull · stream',
+      rightEdge: 'enforced in broker',
+      footer: 'One MIT binary across Bun, Node.js, Deno, Python, Go, and Rust (C01-C22)',
+    },
+  },
+  'guide/streaming': {
+    eyebrow: 'Incremental Worker-to-Client Streaming',
+    title: 'Stream tokens from background workers to browsers with replay & retry safety',
+    caption:
+      '<strong>Zero Redis Pub/Sub required:</strong> workers emit chunks via <code>job.stream()</code>; clients consume live over TCP or HTTP SSE <code>GET /jobs/:id/stream</code> with <code>Last-Event-ID</code> replay and terminal <code>event: done</code>.',
+    scene: {
+      kind: 'pipeline',
+      steps: [
+        { badge: 'WRK', label: 'job.stream()', sub: 'lease-fenced emit', tone: 'pink' },
+        {
+          badge: 'BUF',
+          label: 'Ring / PG v27',
+          sub: '1,024 chunks · 2 MiB',
+          tone: 'indigo',
+          shape: 'cylinder',
+        },
+        { badge: 'SUB', label: 'Capture + Replay', sub: 'zero gaps/dupes', tone: 'amber' },
+        { badge: 'SSE', label: 'Browser / SDK', sub: 'Last-Event-ID + done', tone: 'teal' },
+      ],
+      edges: ['StreamChunk', 'NOTIFY / live', 'monotonic seq'],
+      returnArc: {
+        label: 'Disconnect? Reconnect with Last-Event-ID or ?afterSeq= to replay missed tokens',
+        tone: 'teal',
+      },
     },
   },
 } as const satisfies Record<string, DocIsoSpec>;

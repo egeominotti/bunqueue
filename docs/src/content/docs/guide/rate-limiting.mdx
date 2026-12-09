@@ -1,6 +1,6 @@
 ---
-title: 'Rate Limiting & Concurrency for Bun Job Queues'
-description: 'Control bunqueue throughput with queue-level rate limits, global and worker concurrency caps, dynamic backoff, read-back helpers, and CLI/MCP commands.'
+title: 'Rate Limiting, TPM Budgets & Concurrency'
+description: 'Enforce queue, group, and worker rate limits in bunqueue with 64-bit weighted TPM token budgets (weight), concurrency caps, dynamic 429 backoff, and CLI/MCP.'
 head:
   - tag: meta
     attrs:
@@ -9,7 +9,7 @@ head:
   - tag: meta
     attrs:
       name: keywords
-      content: 'queue rate limit, global concurrency, worker limiter, RateLimitError, getRateLimitTtl, isMaxed, throttle jobs bun'
+      content: 'queue rate limit, weighted rate limiting, LLM TPM budget, global concurrency, worker limiter, RateLimitError, getRateLimitTtl, isMaxed'
 ---
 
 import TldrCard from '@components/diagrams/TldrCard.astro';
@@ -23,7 +23,8 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <TldrCard title="In 30 seconds">
 - **Unlimited by default:** queues run unthrottled until you set a rate limit or concurrency ceiling.
-- **Three controls:** **rate limits** (continuous token bucket for starts/window), **concurrency** (active parallel slots), and **[Job Groups](/guide/queue/groups/)** (per-tenant limits and `maxSize` backpressure).
+- **Weighted TPM budgets (`weight`):** every job defaults to `weight: 1`, or carries a positive safe-integer cost (`1..Number.MAX_SAFE_INTEGER`) so a 500-token and an 80,000-token LLM prompt draw proportionally from queue, group, and worker limits without deadlocking oversize jobs.
+- **Three controls:** **rate limits** (continuous token bucket for starts/weight per window), **concurrency** (active parallel slots), and **[Job Groups](/guide/queue/groups/)** (per-tenant limits and `maxSize` backpressure).
 - **Broker-enforced across SDKs:** queue-level caps live on the server, so limits set via TypeScript, CLI, or MCP apply to workers in every language.
 </TldrCard>
 
@@ -52,6 +53,32 @@ queue.removeGlobalRateLimit();
 :::note[Synchronous setters log failures instead of throwing]
 Over TCP, sync setters (`setGlobalRateLimit`, `removeGlobalRateLimit`, `setGlobalConcurrency`, `removeGlobalConcurrency`) return before the broker answers and log transport errors to `console.error` (or emit `error` in [Simple Mode](/guide/simple-mode/)). Use `*Async` whenever callers must confirm the limit took effect.
 :::
+
+## Weighted Rate Limiting (TPM)
+
+Standard RPM limiters treat every job as cost `1`. For LLM APIs (OpenAI, Anthropic, Gemini, Bedrock) or variable-cost compute jobs, pass a positive safe integer `weight` (`1..Number.MAX_SAFE_INTEGER`, default `1`) when enqueuing so each job consumes `weight` units from queue, tenant-group, and worker rate budgets:
+
+```typescript
+import { Queue } from 'bunqueue/client';
+
+const llm = new Queue<{ prompt: string }>('anthropic-claude');
+
+// Allow 400,000 tokens per minute across all workers on this queue
+await llm.setGlobalRateLimitAsync(400_000, 60_000);
+
+// Small prompt consumes 800 units; large document synthesis consumes 65,000 units
+await llm.add('extract', { prompt: shortText }, { weight: 800 });
+await llm.add('summarize', { prompt: longDoc }, { weight: 65_000 });
+```
+
+### Weighted admission rules
+
+- **Zero overhead for unweighted jobs:** `weight: 1` (or omitted) is stripped from wire payloads and `CompactJob` instances and requires zero SQLite schema changes (`weight > 1` is persisted inside the existing `extended_options` blob).
+- **Oversize-head safety (never deadlocks):** if a job's `weight` exceeds the configured `max` limit (for example, a 120K-token prompt on a 100K-TPM bucket), bunqueue admits that job solo once the queue bucket is full (or the group fixed window / worker rolling window is empty) so it never blocks the queue or group head forever.
+- **64-bit PostgreSQL precision:** PostgreSQL schema v25 stores `weight`, `rate_limit`, and `rate_count` as 64-bit `BIGINT`, supporting multi-billion TPM budgets across multi-broker fleets and weighted prefix selection in `PULLB`.
+- **All four SDKs + batch workers:** supported natively in TypeScript (`opts.weight`), Python (`weight=4000`), Go (`JobOptions{"weight": 4000}`), and Rust (`JobOptions::default().weight(4000)`). Worker-local `limiter` and native `batch` assembly track total weight in `O(1)` space and cap batch sizes so a batch never exceeds remaining weight budget.
+
+See [AI, LLM & GPU Job Queues](/guide/ai-gpu-queues/) for combining TPM `weight` with GPU capability `tags` and `minWaitMs` overflow tiers.
 
 ## Global and Worker Concurrency
 
@@ -119,10 +146,10 @@ const saturated = await queue.isMaxed(); // true when all global concurrency slo
 
 | Control | Scope | Window | API / Command |
 | --- | --- | --- | --- |
-| Queue rate limit | Queue (all workers) | Any duration (default 1s) | `queue.setGlobalRateLimitAsync(max, duration?)` |
+| Queue rate limit (RPM or TPM) | Queue (all workers) | Any duration (default 1s) | `queue.setGlobalRateLimitAsync(max, duration?)` + job `weight` |
 | Queue concurrency | Queue (all workers) | Active slots | `queue.setGlobalConcurrencyAsync(n)` |
 | Temporary queue throttle | Queue (all workers) | Explicit server TTL | `await queue.rateLimit(ms)` |
-| Per-group limits | One tenant (all workers) | Any duration / active slots | [Job Groups](/guide/queue/groups/) (`group.limit`, `group.concurrency`) |
+| Per-group weighted limits | One tenant (all workers) | Any duration / active slots | [Job Groups](/guide/queue/groups/) (`group.limit`, `group.concurrency`, job `weight`) |
 | Worker concurrency | One worker process | Active slots | `new Worker(..., { concurrency })` |
 | Worker limiter / override | One worker process | Rolling window / TTL | `limiter: { max, duration }`, `worker.rateLimit(ms)` |
 

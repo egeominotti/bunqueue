@@ -5,7 +5,6 @@ import '../../styles/home-v2-hero-code.css';
 import { Code } from '@astrojs/starlight/components';
 import { getCollection } from 'astro:content';
 import benchData from '../../data/benchmark-vs-bullmq.json';
-import { FIRST_JOB_OUTPUT } from '../../data/firstJob';
 import { HERO_CODE_TABS, HERO_INSTALL_MODES } from '../../data/homeHero';
 
 const releases = await getCollection('docs', (e) => /^blog\/bunqueue-v\d+-\d+-\d+$/.test(e.id));
@@ -49,18 +48,19 @@ const delayed = metricOf('delayed-p50');
             <span aria-hidden="true">→</span>
           </a>
         )}
-        <span class="hm-meta-chip">MIT · Zero Redis</span>
+        <span class="hm-meta-chip">MIT · SQLite &amp; PostgreSQL 17-19</span>
       </div>
 
       <h1 id="home-title" class="hm-hero-title">
-        Background jobs,
-        <span class="hm-hero-title-accent">without Redis.</span>
+        The job queue built for
+        <span class="hm-hero-title-accent">AI &amp; GPU workloads.</span>
       </h1>
 
       <p class="hm-hero-lead">
-        Embed directly inside Bun with zero infrastructure, or deploy a single signed binary on
-        SQLite or PostgreSQL 17-19. Four official SDKs for 6 runtimes, BullMQ-compatible API,
-        durable sagas, terminal UI, and Web Dashboard included.
+        Route heterogeneous GPU fleets with capability tags, enforce Tokens-Per-Minute (TPM) rate
+        limits, stream LLM tokens over SSE, and run durable agent sagas. Embed directly in Bun or
+        deploy a single signed binary on SQLite or PostgreSQL 17-19 with 4 official SDKs, terminal
+        UI, and Web Dashboard included.
       </p>
 
       <div class="hm-install-deck" data-install-deck>
@@ -92,14 +92,14 @@ const delayed = metricOf('delayed-p50');
       </div>
 
       <div class="hm-hero-actions">
-        <a class="hm-btn-primary" href="#quickstart">
-          Quickstart in 30s <span aria-hidden="true">→</span>
+        <a class="hm-btn-primary" href="/guide/ai-gpu-queues/">
+          AI &amp; GPU Architecture <span aria-hidden="true">→</span>
         </a>
-        <a class="hm-btn-secondary" href="#live-top">
+        <a class="hm-btn-secondary" href="#quickstart">
+          Quickstart in 30s <span aria-hidden="true">↓</span>
+        </a>
+        <a class="hm-link" href="#live-top">
           Try bunqueue top live <span aria-hidden="true">↓</span>
-        </a>
-        <a class="hm-link" href="/guide/migration/">
-          Migrate from BullMQ <span aria-hidden="true">→</span>
         </a>
         <a class="hm-link" href="https://github.com/egeominotti/bunqueue">
           GitHub <span aria-hidden="true">↗</span>
@@ -131,7 +131,7 @@ const delayed = metricOf('delayed-p50');
           ▶ Run job
         </button>
         <a class="hm-run-link" href="/guide/migration/" hidden data-hero-migrate>
-          Migration guide →
+          Migrate →
         </a>
       </div>
 
@@ -153,13 +153,14 @@ const delayed = metricOf('delayed-p50');
           <div class="hm-state-pills" role="group" aria-label="Job execution state" data-hero-pills>
             <span class="hm-state-pill" data-state-pill="waiting">WAITING</span>
             <span class="hm-state-pill" data-state-pill="active">ACTIVE</span>
+            <span class="hm-state-pill" data-state-pill="streaming">STREAMING</span>
             <span class="hm-state-pill is-done" data-state-pill="done">COMPLETED</span>
           </div>
           <span class="hm-code-mode" data-hero-mode>{HERO_CODE_TABS[0].mode}</span>
         </div>
         <div class="hm-code-out" role="status" aria-live="polite">
           <span class="hm-code-pulse" aria-hidden="true"></span>
-          <span data-hero-trace>{FIRST_JOB_OUTPUT} · ACK &#123; sent: true &#125;</span>
+          <span data-hero-trace>gpu:h100 · weight=4200 TPM · SSE stream -> ACK &#123; model: "llama-3.3-70b" &#125;</span>
         </div>
       </div>
     </div>
@@ -217,17 +218,37 @@ const delayed = metricOf('delayed-p50');
     const pillsWrap = root.querySelector<HTMLElement>('[data-hero-pills]');
     const traceEl = root.querySelector<HTMLElement>('[data-hero-trace]');
     const pills = Array.from(root.querySelectorAll<HTMLElement>('[data-state-pill]'));
+    let activeTabId = tabs[0]?.dataset.heroTab ?? 'ai-bun';
     let activeTransport = tabs[0]?.dataset.transport ?? 'embedded';
     let traceTimers: number[] = [];
+
+    const idleTraceForTab = (tabId: string): string => {
+      if (tabId === 'bullmq-diff') {
+        return 'Swap one import to move existing BullMQ queues onto bunqueue. Queue, Worker, and FlowProducer APIs stay compatible.';
+      }
+      if (tabId === 'agent-saga') {
+        return 'refund-agent · plan -> hold -> waitFor(human-approval) -> refund · COMPLETED';
+      }
+      if (tabId === 'go') {
+        return 'gpu:a100 · tier:spot · minWaitMs=2000 AND minWaiting=10 -> ACK { model: "llama-3.3-70b" }';
+      }
+      if (tabId === 'python-gpu') {
+        return 'gpu:h100 · model:llama3 · SSE stream -> ACK { model: "llama-3.3-70b" }';
+      }
+      if (tabId === 'rust') {
+        return 'gpu:h100 · region:eu · SSE stream -> ACK "done"';
+      }
+      return 'gpu:h100 · weight=4200 TPM · SSE stream -> ACK { model: "llama-3.3-70b" }';
+    };
 
     const clearTrace = () => {
       traceTimers.forEach((t) => window.clearTimeout(t));
       traceTimers = [];
     };
 
-    const setPill = (state: 'waiting' | 'active' | 'done') => {
+    const setPill = (state: 'waiting' | 'active' | 'streaming' | 'done') => {
       pills.forEach((p) => {
-        p.classList.remove('is-waiting', 'is-active', 'is-done');
+        p.classList.remove('is-waiting', 'is-active', 'is-streaming', 'is-done');
         if (p.dataset.statePill === state) p.classList.add(`is-${state}`);
       });
     };
@@ -236,33 +257,69 @@ const delayed = metricOf('delayed-p50');
       clearTrace();
       const jobHex = Math.floor(0x1000 + Math.random() * 0xefff).toString(16);
       const isEmbedded = activeTransport === 'embedded';
+      const isSaga = activeTabId === 'agent-saga';
+      const isGo = activeTabId === 'go';
+      const isPython = activeTabId === 'python-gpu';
+      const isRust = activeTabId === 'rust';
       if (runBtn) {
         runBtn.disabled = true;
         runBtn.textContent = 'Running...';
       }
       setPill('waiting');
       if (traceEl) {
-        traceEl.textContent = isEmbedded
-          ? `ENQUEUE welcome -> job#${jobHex} (in-process shard)`
-          : `PUSH :6789 welcome -> job#${jobHex} (MessagePack)`;
+        traceEl.textContent = isSaga
+          ? `START refund-agent -> run#${jobHex} (SQLite checkpoint store)`
+          : isGo
+            ? `PUSH :6789 inference -> job#${jobHex} (tags=[gpu:a100, tier:spot])`
+            : isPython
+              ? `PUSH :6789 inference -> job#${jobHex} (tags=[gpu:h100, model:llama3])`
+              : isRust
+                ? `PUSH :6789 inference -> job#${jobHex} (tags=[gpu:h100, region:eu])`
+                : isEmbedded
+                  ? `ENQUEUE inference -> job#${jobHex} (weight=4200 TPM, tags=[gpu:h100, region:eu])`
+                  : `PUSH :6789 inference -> job#${jobHex} (weight=4200 TPM, tags=[gpu:h100])`;
       }
       traceTimers.push(
         window.setTimeout(() => {
           setPill('active');
-          if (traceEl) traceEl.textContent = 'PULL worker-1 -> Processing: hello@example.com';
-        }, 320),
+          if (traceEl) {
+            traceEl.textContent = isSaga
+              ? 'STEP plan + hold -> checkpointed (compensate: releaseFunds)'
+              : isGo
+                ? 'PULL spot-a100 -> matched @> tags, minWaitMs=2000 AND minWaiting=10'
+                : isPython
+                  ? 'PULL gpu-h100-vllm -> matched @> tags [gpu:h100, model:llama3]'
+                  : isRust
+                    ? 'PULL rust-h100-eu -> matched @> tags [gpu:h100, region:eu]'
+                    : 'PULL gpu-h100-eu -> matched @> tags, charged 4,200 TPM';
+          }
+        }, 300),
+        window.setTimeout(() => {
+          setPill('streaming');
+          if (traceEl) {
+            traceEl.textContent = isSaga
+              ? `SIGNAL run#${jobHex} human-approval -> approved, resuming refund step`
+              : isRust
+                ? `SSE /jobs/${jobHex}/stream -> event: token ("Hello")`
+                : `SSE /jobs/${jobHex}/stream -> event: token ("Raft", " elects", " a leader...")`;
+          }
+        }, 680),
         window.setTimeout(() => {
           setPill('done');
           if (traceEl) {
-            traceEl.textContent = isEmbedded
-              ? `ACK job#${jobHex} -> { sent: true } · 0.14 ms (embedded)`
-              : `ACK job#${jobHex} -> { sent: true } · ${root.dataset.tcpMs ?? '0.66'} ms (TCP)`;
+            traceEl.textContent = isSaga
+              ? `COMPLETED run#${jobHex} -> refund issued · 4 durable checkpoints`
+              : isRust
+                ? `ACK job#${jobHex} -> "done" · event: done · ${root.dataset.tcpMs ?? '0.66'} ms (TCP)`
+                : isEmbedded
+                  ? `ACK job#${jobHex} -> { model: "llama-3.3-70b" } · event: done · 0.14 ms`
+                  : `ACK job#${jobHex} -> { model: "llama-3.3-70b" } · event: done · ${root.dataset.tcpMs ?? '0.66'} ms (TCP)`;
           }
           if (runBtn) {
             runBtn.disabled = false;
             runBtn.textContent = '▶ Run job';
           }
-        }, 820)
+        }, 1180)
       );
     };
 
@@ -270,7 +327,8 @@ const delayed = metricOf('delayed-p50');
 
     bindTablist(tabs, (chosen) => {
       clearTrace();
-      const id = chosen.dataset.heroTab;
+      const id = chosen.dataset.heroTab ?? 'ai-bun';
+      activeTabId = id;
       activeTransport = chosen.dataset.transport ?? 'tcp';
       panels.forEach((p) => {
         p.hidden = p.dataset.heroPanel !== id;
@@ -284,11 +342,7 @@ const delayed = metricOf('delayed-p50');
       }
       if (migrateLink) migrateLink.hidden = !isDiff;
       if (pillsWrap) pillsWrap.hidden = isDiff;
-      if (traceEl) {
-        traceEl.textContent = isDiff
-          ? 'Swap one import and drop Redis. Queue, Worker, and FlowProducer APIs stay identical.'
-          : 'Processing: hello@example.com · ACK { sent: true }';
-      }
+      if (traceEl) traceEl.textContent = idleTraceForTab(id);
       if (!isDiff) setPill('done');
     });
   }

@@ -1,6 +1,6 @@
 ---
 title: 'bunqueue FAQ: Bun Job Queue Questions Answered'
-description: 'Answers on running a Bun job queue without Redis: SQLite WAL, PostgreSQL 17-19 HA, BullMQ migration, Pro licensing, background processes, retries, and scaling.'
+description: 'Answers on bunqueue for AI agents, LLMs, GPU fleets, and background jobs: TPM weight limits, GPU tag routing, SSE streaming, SQLite WAL, PostgreSQL HA, BullMQ.'
 head:
   - tag: meta
     attrs:
@@ -27,7 +27,25 @@ import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 
 ### What is bunqueue?
 
-A free, MIT-licensed, BullMQ-compatible job queue powered by Bun: producers push JSON jobs onto named queues, and workers run them with retries, priorities, delays, cron schedules, and DLQ handling. It uses memory or one-file SQLite by default, plus optional PostgreSQL 17-19 (19.0 recommended) for multi-broker fleets ([Quick Start](/guide/quickstart/)).
+A free, MIT-licensed job queue and durable workflow engine built as the operational backbone for AI agents, LLM APIs, GPU fleets, and general background jobs. Producers push JSON jobs (with optional TPM `weight` and capability `tags`) onto named queues, and workers across TypeScript, Python, Go, and Rust process them with retries, live `job.stream()` SSE output, cron schedules, DLQ handling, and durable sagas on SQLite WAL or PostgreSQL 17-19 ([AI & GPU Guide](/guide/ai-gpu-queues/), [Quick Start](/guide/quickstart/)).
+
+## AI Agents, LLMs & GPU Fleets
+
+### How do I rate-limit LLM jobs by Tokens Per Minute (TPM) instead of requests?
+
+Set your queue's token budget with `await queue.setGlobalRateLimitAsync(maxTokens, 60_000)` and pass each job's estimated prompt and completion token cost via `{ weight: 4_200 }` (`1..Number.MAX_SAFE_INTEGER`, default `1`). `weight` applies across queue token buckets, per-tenant [Job Groups](/guide/queue/groups/), and worker `limiter` budgets, uses 64-bit `BIGINT` in PostgreSQL schema v25, and admits oversize prompts (`weight > limit`) solo on a full bucket or empty window so large requests never deadlock the queue ([Weighted Rate Limiting](/guide/rate-limiting/#weighted-rate-limiting-tpm)).
+
+### How do I route jobs to specific GPUs (H100, A100), regions, or pre-loaded models on one queue?
+
+Tag jobs on enqueue with `tags: ['gpu:h100', 'region:eu', 'model:llama3']` and configure workers with `tags: ['gpu:h100', 'region:eu']` (supported across TypeScript, Python, Go, Rust, HTTP, and TCP). Workers use stateless ALL (`@>`) containment so a worker only claims jobs carrying every tag it requires, while preserving strict per-group FIFO and using a partial GIN index on ready jobs in PostgreSQL schema v26 ([AI & GPU Queues](/guide/ai-gpu-queues/#2-capability-and-gpu-tag-routing)).
+
+### How do I stream LLM tokens from background workers to browsers via SSE?
+
+Call `await job.stream(chunk, { event: 'token' })` inside any active worker (supported across TypeScript, `SandboxedWorker`, Python, Go, Rust, and HTTP `POST /jobs/:id/stream`). Consumers subscribe via `queue.streamJob(id)` or connect browsers directly to HTTP `GET /jobs/:id/stream` (`text/event-stream` with `Last-Event-ID` / `?afterSeq=` replay, `X-Accel-Buffering: no`, and terminal `event: done`). Streams are lease-fenced, keep monotonic sequence numbers across retries, bound retention to `1,024` chunks / `2 MiB` (`5 min` post-terminal TTL), and fan out across multi-broker PostgreSQL v27 clusters ([Live Job Streaming](/guide/streaming/)).
+
+### How do I configure overflow or fallback worker tiers with `minWaitMs` and `minWaiting`?
+
+Set `minWaitMs` (minimum ready wait age in ms) and/or `minWaiting` (minimum matching ready queue depth) on overflow or spot-GPU workers. Both predicates are stateless, compose in `AND` with `tags`, and keep unfiltered primary workers in the immediate waiter lane so burst pools wake only when primary capacity saturates ([Worker Guide](/guide/worker/#capability-routing-and-overflow-predicates)).
 
 ### Why SQLite instead of Redis?
 

@@ -33,7 +33,7 @@ export const REFERENCE_HTTP_ISO = {
         { label: 'REST Clients', sub: 'curl · fetch · proxies', tone: 'neutral' },
         { label: 'Live Streams', sub: 'SSE /events · WS /ws', tone: 'indigo' },
       ],
-      center: { label: 'HTTP :6790', sub: '83 REST + 4 streams', tone: 'pink' },
+      center: { label: 'HTTP :6790', sub: '84 REST + 5 streams', tone: 'pink' },
       right: [
         { label: 'Jobs & Queues', sub: 'push · pull · limits', tone: 'teal' },
         { label: 'Ops & Metrics', sub: '/ready · /prometheus', tone: 'amber' },
@@ -47,7 +47,7 @@ export const REFERENCE_HTTP_ISO = {
     eyebrow: 'HTTP Job Lifecycle',
     title: 'Push single or bulk jobs, pull work, update progress, and ACK or FAIL over REST',
     caption:
-      '<strong>30 job endpoints:</strong> enqueue with priority, delay, dedup, or groups, pull statelessly or with lock tokens, append logs, and inspect results.',
+      '<strong>31 job endpoints + SSE stream:</strong> enqueue with priority, delay, weight, tags, dedup, or groups, pull statelessly or with lock tokens, stream chunks, append logs, and inspect results.',
     scene: {
       kind: 'pipeline',
       steps: [

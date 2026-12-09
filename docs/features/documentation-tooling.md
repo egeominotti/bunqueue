@@ -240,15 +240,16 @@ Shared clipboard fallback and WAI-ARIA tablist keyboard handling live in
 `docs/src/lib/homeInteractions.ts`:
 
 1. `HomeHero` (`home-v2-hero.css`, `home-v2-hero-code.css`,
-   `docs/src/data/homeHero.ts`): two-column hero with a dynamic release
-   announcement pill (`blog/bunqueue-v*` by semver), keyboard-navigable
+   `docs/src/data/homeHero.ts`): two-column AI/LLM/GPU hero with a dynamic
+   release announcement pill (`blog/bunqueue-v*` by semver), keyboard-navigable
    multi-mode copyable install deck (`macOS / Linux`, `Bun`, `Docker` bound to
-   `127.0.0.1`, `Windows`), interactive code stage covering all 6 runtimes plus
-   a 4-line `BullMQ Diff` migration tab with mode-aware `WAITING -> ACTIVE ->
-   COMPLETED` trace simulation backed by `docs/src/data/firstJob.ts`, and a
-   four-cell clickable proof ribbon (measured `benchmark-vs-bullmq.json` plus
-   v2.9.26 3-AZ K8s & Jepsen linearizability). Followed by sticky
-   `HomeSectionNav` quick-jump navigation with active-section scrollspy.
+   `127.0.0.1`, `Windows`), interactive 6-tab code stage (`AI / LLM`,
+   `Python GPU`, `Go`, `Rust`, `Agent Saga`, and 4-line `BullMQ Diff`) with
+   tab-aware 4-stage `WAITING -> ACTIVE -> STREAMING -> COMPLETED` trace
+   simulation, and a four-cell clickable proof ribbon (measured
+   `benchmark-vs-bullmq.json` plus v2.9.26 3-AZ K8s & Jepsen linearizability).
+   Followed by sticky `HomeSectionNav` quick-jump navigation with active-section
+   scrollspy and an `AI & GPU guide ->` CTA pill.
 2. `HomeTopShowcase` (`home-v2-top.css`): segmented switcher between the live
    `TopTuiSimulator` (`showPresets={true}`, `client:visible`, reserved
    `min-height` anti-CLS bezel, responsive desktop hotkey vs mobile touch hint)
@@ -272,9 +273,11 @@ Shared clipboard fallback and WAI-ARIA tablist keyboard handling live in
    `Durable (Disk)` toggle backed by `benchmark-vs-bullmq.json` (deriving host
    CPU/OS metadata dynamically via `docs/src/lib/benchFormat.ts` and preserving
    light-mode bar contrast in `home-v2-bento-bench.css`). Below the bento
-   sits `HomeCapabilities`, an 8-card batteries-included primitive grid plus an
-   interactive learning/simulator strip (`/simulator/`, `/k8s-simulator/`,
-   `/academy/`, `/guide/migration/`).
+   sits `HomeCapabilities`, an 8-card batteries-included primitive grid (leading
+   with Weighted TPM Limits, GPU Capability Routing, Live SSE Streaming, and
+   Overflow Burst Tiers) plus an interactive learning/simulator strip
+   (`/guide/ai-gpu-queues/`, `/simulator/`, `/k8s-simulator/`,
+   `/guide/migration/`).
 4. `HomeKubernetes` (`HomeKubernetesStage`; `home-v2-k8s.css`,
    `home-v2-k8s-side.css`, `docs/src/data/homeKubernetes.ts`,
    `docs/src/lib/homeKubernetesController.ts`): interactive 4-scenario
@@ -655,19 +658,21 @@ the footer, and `llms.txt`, which is for AI tools, in the footer's Docs column
 next to the MCP server.
 
 The sidebar (`docs/astro.config.mjs`) is organized into 6 top-level groups:
-Get Started (Quick Start with a "1 min" badge, Introduction, Installation,
-Simple Mode, Migrate from BullMQ, vs BullMQ, FAQ), Core Guides (Queue, Worker,
-Cron, Dead Letter Queue, and Flow Producer consolidated into 12 canonical pages,
-with 32 permanent `308` redirects in `docs/vercel.json` preserving retired
-routes), Workflows & AI Agents (Workflow Engine + MCP Server + AI Agent
-Integrations), SDKs, Recipes & Learning (SDK index + 4 dedicated language guides,
-Web Frameworks, Examples & Use Cases, Video Course, Queue Simulator), Production
-& Operations (Server, Deployment, Kubernetes, Kubernetes Simulator, Production,
-Databases, Configuration, Env Vars, Security, Native TLS, `bunqueue top`,
-Dashboard, Monitoring & Telemetry, Webhooks, S3 Backups, IoT & Edge,
-Troubleshooting, FAQ), and Reference (TypeScript
-Types, HTTP API split into overview + 5 sub-pages, TCP Protocol, Benchmarks,
-Architecture Internals, Glossary, Changelog, Contributing). Blog posts are
+Get Started (Quick Start with a "1 min" badge, Core Concepts, AI, LLM & GPU
+Queues, Bun Background Processes, Installation, Migrate from BullMQ, vs BullMQ),
+Core Guides (Queue, Deduplication, Inspect & Control, Rate Limiting & TPM, Job
+Groups, Workers, Job Streaming & SSE, Errors, Reliability, CPU-Intensive
+Workers, Cron, Dead Letter Queue, Flow Producer, and Simple Mode across 14
+canonical pages, with 32 permanent `308` redirects in `docs/vercel.json`
+preserving retired routes), Workflows & AI Agents (Workflow Engine + MCP Server
++ AI Agent Integrations), SDKs, Recipes & Learning (SDK index + 4 dedicated
+language guides, Web Frameworks, Examples & Use Cases, Video Course, Queue
+Simulator), Production & Operations (Server, Deployment, Kubernetes, Kubernetes
+Simulator, Production, Databases, Configuration, Env Vars, Security, Native TLS,
+`bunqueue top`, Dashboard, Monitoring & Telemetry, Webhooks, S3 Backups, IoT &
+Edge, Troubleshooting, FAQ), and Reference (TypeScript Types, HTTP API split
+into overview + 5 sub-pages, TCP Protocol, Benchmarks, Architecture Internals,
+Glossary, Changelog, Contributing). Blog posts are
 listed on `/blog/`, where `BlogIndex.astro` defaults to the `Articles` filter
 so engineering posts are surfaced ahead of generated `bunqueue-v*` release
 notes. `Header.astro` also loads the shared navigation, reading, diagram, and
@@ -775,10 +780,12 @@ Expressive Code and Pagefind generate (`sl-*`, `ec-*`, `pagefind-ui__*`, `hero`,
     `TechArticle` validating ISO dates when git history provides them without
     injecting fake build-time dates), and `og:type="article"` on indexable blog
     posts (`test/docs-seo-hygiene.test.ts`). `docs/src/components/Head.astro`
-    also populates `WebSite.alternateName` and `SoftwareApplication.screenshot`
-    plus `featureList` in the homepage `@graph`, and `/guide/bun-background-jobs/`
-    serves the Bun background-process pillar guide with a 2.5D `.k8s-iso` diagram
-    registered in `docs/src/data/isoDiagrams/getStarted.ts`.
+    also populates `WebSite.alternateName` and `SoftwareApplication.screenshot`,
+    `keywords`, and `featureList` in the homepage `@graph`, while
+    `/guide/bun-background-jobs/` (`getStarted.ts`), `/guide/ai-gpu-queues/`
+    (`workflows.ts`), and `/guide/streaming/` (`workflows.ts`) serve pillar
+    guides with click-to-zoom 2.5D `.k8s-iso` diagrams ordered explicitly in
+    `docs/src/pages/llms-full.txt.ts`.
 - `Dockerfile.test` copies the full-text transformer and the executable
   PostgreSQL multi-broker example into the sanitized unit image. This keeps the
   discovery regressions plus CLI, timeout, HTTP-bound, multi-phase cleanup, and

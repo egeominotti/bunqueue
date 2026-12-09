@@ -5,7 +5,7 @@ head:
   - tag: meta
     attrs:
       property: og:image
-      content: https://bunqueue.dev/og/guide/sdks.png
+      content: https://bunqueue.dev/og/guide/sdks/python.png
 ---
 
 import TldrCard from '@components/diagrams/TldrCard.astro';
@@ -13,8 +13,8 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">sdks · python</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Python SDK for <em>AI & backend workers.</em></h1>
-  <p class="bq-hero-sub">Official Python 3.10+ client over native binary MessagePack TCP. Ideal for ML inference, data pipelines, and async backend workers paired with any frontend runtime.</p>
+  <h1 class="bq-hero-h1 bq-bench-h1">Python SDK for <em>AI &amp; backend workers.</em></h1>
+  <p class="bq-hero-sub">Official Python 3.10+ client over native binary MessagePack TCP. Ideal for ML inference, data pipelines, and threaded backend workers paired with any frontend runtime.</p>
 </div>
 
 <TldrCard
@@ -41,12 +41,12 @@ import os
 from bunqueue import Connection, Queue
 
 queue = Queue(
-    "emails", host="queue.example.com", port=6789,
+    "inference", host="queue.example.com", port=6789,
     token=os.environ["BUNQUEUE_TOKEN"], tls=True, command_timeout=10.0,
 )
 # tls also accepts {"ca_file": "./ca.pem"} or ssl.SSLContext; share a Connection for connect_timeout:
 conn = Connection(host="queue.example.com", port=6789, connect_timeout=5.0, tls=True)
-custom_queue = Queue("emails", connection=conn)
+custom_queue = Queue("inference", connection=conn)
 ```
 
 ## Produce jobs
@@ -55,8 +55,8 @@ Enqueue single jobs with Python `snake_case` options or send a batch in one TCP 
 
 ```python
 queue.add(
-    "charge", {"order_id": "ord_42", "amount": 1999},
-    job_id="order-ord_42", priority=10, delay=5000, attempts=5, durable=True,
+    "chat", {"prompt": "Explain Raft"},
+    job_id="chat-42", priority=10, weight=4200, tags=["gpu:h100", "region:eu"], attempts=5, durable=True,
 )
 queue.add_bulk([{"name": "ingest", "data": o, "job_id": f"order-{o['id']}"} for o in orders])
 ```
@@ -69,14 +69,17 @@ queue.add_bulk([{"name": "ingest", "data": o, "job_id": f"order-{o['id']}"} for 
 from bunqueue import UnrecoverableError, Worker
 
 def process(job):
-    if not job.data.get("to"):
-        raise UnrecoverableError("missing recipient")  # skip retries -> DLQ
-    send_email(job.data["to"])
-    return {"sent": True}
+    if not job.data.get("prompt"):
+        raise UnrecoverableError("missing prompt")  # skip retries -> DLQ
+    for tok in generate_tokens(job.data["prompt"]):
+        job.stream({"delta": tok}, event="token")   # lease-fenced SSE/TCP stream
+    return {"done": True}
 
 worker = Worker(
-    "emails", process, host="localhost", port=6789,
-    concurrency=10, batch_size=10, poll_timeout_ms=5000, lock_ttl_ms=30000, heartbeat_interval_s=10,
+    "inference", process, host="localhost", port=6789,
+    tags=["gpu:h100", "region:eu"],                 # ALL (@>) capability routing
+    min_wait_ms=0, min_waiting=0,                   # optional spot/overflow predicates
+    concurrency=4, batch_size=10, poll_timeout_ms=5000, lock_ttl_ms=30000, heartbeat_interval_s=10,
     ack_batch={"max_size": 50, "max_delay_ms": 5},  # opt-in high-volume ACK batching
 )
 worker.on("completed", lambda job, res: print(f"done {job.id}: {res}"))
@@ -97,6 +100,14 @@ job = queue.get_job(job_id)                 # None when missing
 state = queue.get_state(job_id)             # "waiting" | "active" | ...
 result = queue.wait_for_job(job_id, timeout_ms=30000)
 counts = queue.get_job_counts()
+
+# Consume live stream chunks + replay (job.stream())
+for ev in queue.stream_job(job_id, after_seq=0):
+    if ev["type"] == "chunk":
+        print(ev["seq"], ev["event"], ev["data"])
+    elif ev["type"] == "done":
+        print("terminal:", ev["state"], ev.get("result") or ev.get("error"))
+snapshot = queue.get_job_stream(job_id, after_seq=0, limit=100)
 
 queue.pause()
 dropped = queue.drain()

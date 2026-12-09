@@ -5,7 +5,7 @@ head:
   - tag: meta
     attrs:
       property: og:image
-      content: https://bunqueue.dev/og/guide/sdks.png
+      content: https://bunqueue.dev/og/guide/sdks/rust.png
 ---
 
 import { Aside } from '@astrojs/starlight/components';
@@ -59,11 +59,16 @@ Enqueue MessagePack payloads with `queue.add(...)` or batch in one round-trip vi
 ```rust
 use bunqueue_client::{ConnectionOptions, JobOptions, Queue, Value};
 
-let queue = Queue::new("emails", ConnectionOptions::default());
-let data = Value::Map(vec![(Value::from("to"), Value::from("user@example.com"))]);
-let job = queue.add("welcome", data, JobOptions {
-    job_id: Some("welcome-user-42".into()),
-    priority: Some(10), attempts: Some(5), durable: Some(true), ..Default::default()
+let queue = Queue::new("inference", ConnectionOptions::default());
+let data = Value::Map(vec![(Value::from("prompt"), Value::from("Explain Raft"))]);
+let job = queue.add("chat", data, JobOptions {
+    job_id: Some("chat-42".into()),
+    priority: Some(10),
+    weight: Some(4_200),
+    tags: vec!["gpu:h100".into(), "region:eu".into()],
+    attempts: Some(5),
+    durable: Some(true),
+    ..Default::default()
 })?;
 queue.close();
 ```
@@ -77,13 +82,15 @@ use std::time::Duration;
 use bunqueue_client::{ProcessError, Value, Worker, WorkerOptions};
 
 let worker = Worker::new(
-    "emails",
+    "inference",
     |job| {
         if job.data().is_nil() {
             return Err(ProcessError::unrecoverable("empty payload"));
         }
+        job.stream_event("token", Value::from("Hello"))
+            .map_err(|err| ProcessError::retryable(err.to_string()))?;
         deliver(job.data())
-            .map(|_| Value::from("sent"))
+            .map(|_| Value::from("done"))
             .map_err(|err| ProcessError::retryable(err.to_string()))
     },
     WorkerOptions {
@@ -92,6 +99,9 @@ let worker = Worker::new(
         poll_timeout_ms: 5_000,
         lock_ttl_ms: 30_000,
         heartbeat_interval: Some(Duration::from_secs(10)), // None disables heartbeats
+        tags: vec!["gpu:h100".into(), "region:eu".into()], // ALL (@>) capability routing
+        min_wait_ms: 0,                                    // optional spillover age (ms)
+        min_waiting: 0,                                    // optional spillover backlog depth
         ..Default::default()
     },
 );
@@ -110,6 +120,13 @@ let job = queue.get_job(&id)?;            // Option<Job>
 let state = queue.get_state(&id)?;
 let result = queue.wait_for_job(&id, 30_000)?;
 let counts = queue.get_job_counts()?;
+
+// Live stream + replay (job.stream / stream_event -> queue.stream_job / get_job_stream)
+let mut sub = queue.stream_job(&id, 0)?;
+while let Some(ev) = sub.next_event()? {
+    println!("{ev:?}");
+}
+let snapshot = queue.get_job_stream(&id, 0, Some(100))?;
 
 queue.pause()?;
 let dropped = queue.drain()?;

@@ -5,7 +5,7 @@ head:
   - tag: meta
     attrs:
       property: og:image
-      content: https://bunqueue.dev/og/guide/sdks.png
+      content: https://bunqueue.dev/og/guide/sdks/go.png
 ---
 
 import TldrCard from '@components/diagrams/TldrCard.astro';
@@ -43,7 +43,7 @@ import (
     bunqueue "github.com/egeominotti/bunqueue/sdk/go"
 )
 
-queue := bunqueue.NewQueue("emails", bunqueue.Options{
+queue := bunqueue.NewQueue("inference", bunqueue.Options{
     Host: "queue.example.com", Port: 6789, Token: os.Getenv("BUNQUEUE_TOKEN"),
     TLS: &bunqueue.TLSOptions{CAFile: "./ca.pem"}, // or &bunqueue.TLSOptions{} for system CAs
     ConnectTimeout: 10 * time.Second, CommandTimeout: 30 * time.Second,
@@ -56,8 +56,9 @@ defer queue.Close()
 Enqueue single jobs with `JobOptions` or send a batch in one TCP round-trip with `AddBulk`:
 
 ```go
-_, err := queue.Add("charge", map[string]any{"orderId": "ord_42"}, bunqueue.JobOptions{
-    "jobId": "order-ord_42", "priority": 10, "delay": 5000, "attempts": 5, "durable": true,
+_, err := queue.Add("chat", map[string]any{"prompt": "Explain Raft"}, bunqueue.JobOptions{
+    "jobId": "chat-42", "priority": 10, "weight": 4200,
+    "tags": []string{"gpu:h100", "region:eu"}, "attempts": 5, "durable": true,
 })
 
 entries := make([]bunqueue.BulkEntry, 0, len(orders))
@@ -74,15 +75,21 @@ ids, err := queue.AddBulk(entries)
 `Worker` runs a bounded goroutine pool with automatic panic recovery (converted to job failures with stack traces); set `HeartbeatIntervalS` (disabled by default) to renew leases on long jobs:
 
 ```go
-worker := bunqueue.NewWorker("emails", func(job *bunqueue.Job) (any, error) {
+worker := bunqueue.NewWorker("inference", func(job *bunqueue.Job) (any, error) {
     payload, ok := job.Data().(map[string]any)
-    if !ok || payload["to"] == "" {
-        return nil, bunqueue.NewUnrecoverableError("missing recipient") // skip retries -> DLQ
+    if !ok || payload["prompt"] == "" {
+        return nil, bunqueue.NewUnrecoverableError("missing prompt") // skip retries -> DLQ
     }
-    return sendEmail(payload["to"].(string))
+    if _, err := job.Stream(map[string]any{"delta": "ok"}, "token"); err != nil {
+        return nil, err
+    }
+    return map[string]any{"done": true}, nil
 }, bunqueue.WorkerOptions{
     Host:               "localhost",
     Port:               6789,
+    Tags:               []string{"gpu:h100", "region:eu"}, // ALL (@>) capability routing
+    MinWaitMs:          2000,                              // optional spillover age predicate
+    MinWaiting:         10,                                // optional spillover backlog predicate
     Concurrency:        8,
     BatchSize:          10,
     PollTimeoutMs:      5000,
@@ -106,6 +113,16 @@ job, _ := queue.GetJob(id)                 // nil when missing
 state, _ := queue.GetState(id)             // "waiting" | "active" | ...
 result, _ := queue.WaitForJob(id, 30000)
 counts, _ := queue.GetJobCounts()
+
+// Live stream + replay (job.Stream -> queue.StreamJob / GetJobStream)
+events, errs := queue.StreamJob(ctx, id, bunqueue.StreamJobOptions{AfterSeq: 0})
+for ev := range events {
+    if ev.Type == "chunk" {
+        fmt.Println(ev.Seq, ev.Event, ev.Data)
+    }
+}
+_ = <-errs
+snapshot, _ := queue.GetJobStream(id, bunqueue.GetJobStreamOptions{AfterSeq: 0, Limit: 100})
 
 _ = queue.Pause()
 dropped, _ := queue.Drain()

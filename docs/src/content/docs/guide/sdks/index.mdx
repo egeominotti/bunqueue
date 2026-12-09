@@ -1,6 +1,6 @@
 ---
 title: 'Client SDKs: TypeScript, Python, Go & Rust'
-description: 'Four official bunqueue SDKs for TypeScript (Node, Deno, Bun, Workers), Python, Go, and Rust over binary MessagePack TCP v3 with zero Redis.'
+description: 'Four official bunqueue SDKs for TypeScript (Node, Deno, Bun, Workers), Python, Go, and Rust over TCP v3 with TPM weight, GPU tags, and job.stream().'
 head:
   - tag: meta
     attrs:
@@ -21,8 +21,8 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 <TldrCard
   items={[
     'Four official SDKs speaking versioned binary MessagePack TCP protocol v3 (port 6789) with native TLS and token auth.',
-    'Produce from Node.js, Deno, Cloudflare Workers, or Go and process in Python, Rust, or Bun against the same queue.',
-    'Every SDK passes all 18 protocol conformance checks against both SQLite and PostgreSQL 19.0 in CI.',
+    'Produce from Node.js, Deno, Cloudflare Workers, or Go and process in Python GPU/vLLM workers, Rust, or Bun against the same queue.',
+    'Every SDK passes all 22 protocol conformance checks (C01-C22, including weight, tags, minWaitMs/minWaiting, and job.stream()) against both SQLite and PostgreSQL 19.0 in CI.',
     'Need embedded zero-server storage inside a single Bun process? Use the core bunqueue package (see Quick Start).',
   ]}
 />
@@ -76,13 +76,14 @@ All four SDKs forward the same server-validated job options using idiomatic casi
 | --- | --- | --- | --- |
 | `priority` | number | `0` | Higher runs first (grouped jobs with `groupId`: integer `0`-`2,097,151`, lower first) |
 | `delay` | ms | `0` | Delay before job becomes waiting |
+| `weight` | number | `1` | Positive safe integer (`1..2^53-1`) charged against queue, group, and worker rate limits for [TPM budgets](/guide/rate-limiting/#weighted-rate-limiting-tpm) |
 | `attempts` | number | `3` | Total tries before DLQ |
 | `backoff` | number \| `{ type, delay, maxDelay? }` | `1000` | `'fixed'` or `'exponential'` with jitter (cap up to 1 day) |
 | `ttl` / `timeout` | ms | - | Job expiration TTL / per-job processing timeout |
 | `jobId` | string | - | Custom ID suppressing duplicates while the job is unfinished ([limits](/guide/queue/deduplication/#custom-id-limits)) |
 | `deduplication` | `{ id, ttl?, extend?, replace? }` | - | Dedup window (`id` maps to broker `uniqueKey`) |
 | `dependsOn` | string[] | - | Job IDs that must complete before this job runs |
-| `tags` / `groupId` | string[] / string | - | Metadata and FIFO group / rate-limit scoping |
+| `tags` / `groupId` | string[] / string | - | Capability routing tags (`@>` ALL match with Worker `tags`) and FIFO group / rate-limit scoping |
 | `lifo` | boolean | `false` | Newest-first partition ahead of FIFO at equal priority |
 | `removeOnComplete` / `removeOnFail` | boolean | `false` | Delete record at terminal state |
 | `durable` | boolean | `false` | SQLite: bypass ~10 ms write buffer (PostgreSQL is always transactional) |
@@ -100,6 +101,8 @@ Canonical TypeScript (`bunqueue-client`) shares the exact Bun `Worker` option se
 | `pollTimeout` | `5000` ms | Server-side long-poll wait (max `30000` ms) |
 | `lockTtl` | `30000` ms | Lease TTL renewed automatically via heartbeats |
 | `heartbeatInterval` | `10` s (Go opt-in/off by default) | Renews worker registration and active job leases |
+| `tags` | `[]` (`Tags` Go / `tags` TS, Py, Rust) | Stateless capability filter (`@>` ALL containment; max 64 tags) |
+| `minWaitMs` / `minWaiting` | `0` / `0` | Overflow predicates: claim only when wait age `>= minWaitMs` and matching depth `>= minWaiting` |
 
 ## Worker events
 
@@ -116,12 +119,14 @@ All four SDKs compile parent/child trees (`add`) and chains (`addChain` / `add_c
 | Capability | TypeScript | Python | Go | Rust |
 | --- | --- | --- | --- | --- |
 | Queue + Worker + Auth + TLS | Full | Full | Full | Full |
-| Job handle methods | Full (32) | 13 | 4 | 3 |
-| Flows (`PUSHF` + readback) | Full | Full | Read only | Create only |
+| Weighted TPM (`weight`), GPU `tags`, `minWaitMs`/`minWaiting` | Full | Full | Full | Full |
+| Live Streaming (`job.stream`, `getJobStream`, `streamJob`) | Full | Full | Full | Full |
+| Job handle methods | Full (35 + 2 batch) | 16 | 11 | 10 |
+| Flows (`PUSHF` + readback) | Full | Full | Tree, chain + readback | Create only |
 | QueueGroup & `forward()` | Full | - | - | - |
 | Simple Mode (`Bunqueue`) | Full | Full | - | - |
 | Opt-in SDK telemetry | Worker/QueueEvents | `on_telemetry` | `OnEvent` | `telemetry` |
 
 ## Write your own client
 
-Want to support another language? Implement the length-prefixed MessagePack [TCP protocol reference](/api/tcp/) ([wire architecture](/architecture/tcp-protocol/)), browse the [TypeScript API reference](/reference/), and validate against the [18-check conformance suite](https://github.com/egeominotti/bunqueue/tree/main/sdk/conformance). Browsers lack raw TCP sockets and should talk to your backend or HTTP API instead.
+Want to support another language? Implement the length-prefixed MessagePack [TCP protocol reference](/api/tcp/) ([wire architecture](/architecture/tcp-protocol/)), browse the [TypeScript API reference](/reference/), and validate against the [22-check conformance suite (C01-C22)](https://github.com/egeominotti/bunqueue/tree/main/sdk/conformance). Browsers lack raw TCP sockets and should talk to your backend or HTTP API (including `GET /jobs/:id/stream` SSE) instead.

@@ -1,6 +1,6 @@
 ---
 title: 'Core Concepts & Overview: How bunqueue Works'
-description: 'How bunqueue works without Redis: embedded SQLite WAL, standalone TCP broker, PostgreSQL 17-19 multi-broker HA, job lifecycle, retries, cron, and workflows.'
+description: 'How bunqueue powers AI agents, GPU fleets, and background jobs: embedded SQLite WAL, PostgreSQL 17-19 HA, TPM limits, tag routing, SSE streaming, and sagas.'
 head:
   - tag: meta
     attrs:
@@ -18,15 +18,15 @@ import JobJourney from '@components/examples/JobJourney.astro';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · core concepts</span>
   <h1 class="bq-hero-h1 bq-bench-h1">How bunqueue works: embedded, SQLite &amp; <em>PostgreSQL.</em></h1>
-  <p class="bq-hero-sub">A free, MIT-licensed job queue without Redis—powered by Bun with official TypeScript, Python, Go, and Rust SDKs. Start in-process with one SQLite WAL file and scale to a multi-broker PostgreSQL fleet with the same BullMQ-compatible API.</p>
+  <p class="bq-hero-sub">A free, MIT-licensed job queue and workflow engine built for AI agents, LLM APIs, GPU fleets, and general background jobs. Start in-process with one SQLite WAL file and scale to an active-active PostgreSQL 17-19 fleet with official TypeScript, Python, Go, and Rust SDKs.</p>
 </div>
 
 <TldrCard
   title="Mental model in 30 seconds"
   items={[
-    'Producers push typed JSON jobs onto named Queues; Workers pull jobs with heartbeats, retries, and lease fencing.',
+    'Producers push typed JSON jobs (with optional TPM weight and GPU/capability tags) onto named Queues; Workers pull jobs with heartbeats, retries, streaming, and lease fencing.',
     'Run embedded in Bun (memory or SQLite), as one standalone SQLite broker, or as N active brokers on PostgreSQL 17-19 (19.0 recommended).',
-    'One MIT package includes priorities, delays, cron, DLQ, job groups, FlowProducer, Workflow Engine, and 79 primary MCP tools—no Redis required.',
+    'One MIT package includes weighted rate limits, capability tag routing, overflow tiers, live SSE streaming, cron, DLQ, job groups, FlowProducer, Workflow Engine, and 79 primary MCP tools.',
   ]}
 />
 
@@ -49,7 +49,7 @@ Start in one process and add a broker or shared database only when your deployme
 | Topology | Storage | Broker scaling | Best for |
 | --- | --- | --- | --- |
 | **Embedded (Bun only)** | Memory or one-file SQLite (`dataPath`) | Single process | Monoliths, CLI tools, scripts, single-node apps |
-| **Single-broker server** | Memory or SQLite (`--data-path`) | 1 broker, N workers | Multi-service apps, polyglot teams, zero-Redis ops |
+| **Single-broker server** | Memory or SQLite (`--data-path`) | 1 broker, N workers | Multi-service apps, polyglot teams, single-binary ops |
 | **Multi-broker server** | PostgreSQL 17-19 (19.0 recommended) | N active brokers, N workers | HA broker fleets with shared transactional state |
 
 See [Storage Backends](/guide/databases/) for durability guarantees, backups, and sizing.
@@ -66,10 +66,12 @@ Every job follows one deterministic state machine across normal completion, expo
 
 ## Built-in capabilities
 
-Everything below ships under MIT with no paid tier or Redis service:
+Everything below ships under MIT with no paid tier or external broker:
 
 | Capability | What it gives you | Learn more |
 | --- | --- | --- |
+| **AI, LLM & GPU Queues** | 64-bit weighted TPM rate limits (`weight`), GPU/capability `tags` routing (`@>`), and overflow burst predicates (`minWaitMs`, `minWaiting`) | [AI & GPU Queues](/guide/ai-gpu-queues/), [Rate Limiting](/guide/rate-limiting/) |
+| **Live Job Streaming** | Worker-to-client incremental streaming (`job.stream()`, TCP `SubscribeJobStream`, HTTP SSE `/jobs/:id/stream` with `Last-Event-ID` replay) | [Live Job Streaming](/guide/streaming/) |
 | **Queues & Job Groups** | Priorities, delays, LIFO, deduplication, per-group FIFO fairness, queue-wide limits | [Queue Guide](/guide/queue/), [Job Groups](/guide/queue/groups/) |
 | **Workers & Reliability** | Concurrency, native processor batching, heartbeats, stall recovery, cooperative cancellation | [Worker Guide](/guide/worker/), [Errors & Retries](/guide/worker/errors/) |
 | **Cron & Schedulers** | Native Bun cron expressions, timezones, and fixed intervals persisted across restarts | [Cron Guide](/guide/cron/) |
@@ -77,7 +79,7 @@ Everything below ships under MIT with no paid tier or Redis service:
 | **FlowProducer** | Atomic parent-child DAGs across queues with explicit child failure policies | [Flow Guide](/guide/flow/) |
 | **Workflow Engine** | Durable multi-step orchestration with branching, parallel steps, saga rollback, and `waitFor` approvals | [Workflow Engine](/guide/workflow/) |
 | **AI Agent MCP Server** | Native MCP server with **79 primary MCP tools** (82 total with optional workflow tools) | [MCP Server](/guide/mcp/) |
-| **Four Client SDKs** | Shared TCP protocol for TypeScript (Node.js, Deno, Bun), Python, Go, and Rust | [SDK Guide](/guide/sdks/) |
+| **Four Client SDKs** | Shared TCP protocol v3 (`C01-C22`) for TypeScript (Node.js, Deno, Bun, CF Workers), Python, Go, and Rust | [SDK Guide](/guide/sdks/) |
 
 Evaluating against BullMQ? See pinned-core benchmarks in [bunqueue vs BullMQ](/guide/comparison/) or jump to the [BullMQ Migration Guide](/guide/migration/).
 

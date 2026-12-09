@@ -7,7 +7,7 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <DocIsoDiagram id="api/http/jobs" />
 
-All 30 job endpoints under `/queues/:queue/jobs*` and `/jobs/*`. See [HTTP API Overview](/api/http/) for auth, envelopes, validation, and rate limits.
+All 31 REST job endpoints under `/queues/:queue/jobs*` and `/jobs/*`, plus the `GET /jobs/:id/stream` live SSE/JSON channel. See [HTTP API Overview](/api/http/) for auth, envelopes, validation, and rate limits.
 
 ## Enqueue & Dequeue
 
@@ -35,7 +35,8 @@ All request body fields are optional:
 | `timeout` | `number` | - | Active processing timeout in ms (`0` = none). |
 | `uniqueKey` | `string` | - | Per-queue deduplication key; returns `200` with the existing job `id` on match. |
 | `jobId` | `string` | - | Custom ID (broker-wide; namespace-wide on PostgreSQL). See [Custom-ID limits](/guide/queue/deduplication/#custom-id-limits). |
-| `tags` | `string[]` | `[]` | Metadata tags. |
+| `tags` | `string[]` | `[]` | Capability tags matched by pull `tags` via ALL (`@>`) containment (pull filters enforce up to 64 tags, `1..256` chars, no NUL; PostgreSQL skips empty/NUL tags on push). |
+| `weight` | `number` | `1` | Positive safe integer (`1..Number.MAX_SAFE_INTEGER`) charged against weighted queue/group TPM rate limits. |
 | `groupId` | `string` | - | Job-group ID (FIFO ties + round-robin across groups). |
 | `lifo` | `boolean` | `false` | Last-in-first-out within the same priority. |
 | `removeOnComplete` | `boolean` | `false` | Delete job immediately after completion. |
@@ -64,14 +65,16 @@ Forwards the full job option set (`customId` instead of `jobId`, `maxAttempts` i
 
 ### Pull a Job
 
-`GET /queues/:queue/jobs[?timeout=ms]`
+`GET /queues/:queue/jobs[?timeout=ms&tags=a,b&minWaitMs=ms&minWaiting=n]`
 
 ```bash
-curl "http://localhost:6790/queues/emails/jobs?timeout=5000"
+curl "http://localhost:6790/queues/inference/jobs?timeout=5000&tags=gpu:h100,region:eu&minWaitMs=2000&minWaiting=10"
 ```
 
 - `timeout`: Long-poll wait in ms (`0..60000`, default `0`, `parseInt`); invalid values return `200` with `"ok": false`.
-- **Response (`200`):** `{ "ok": true, "job": { "id", "queue", "data", "priority", "createdAt", "runAt", "attempts", "maxAttempts", "backoff", "progress", "tags", "lifo", "removeOnComplete", "removeOnFail", ... } }` or `{ "ok": true, "job": null }`.
+- `tags`: Optional capability filter (ALL / `@>` containment); pass comma-separated (`?tags=gpu:h100,region:eu`) or repeated params (`?tags=gpu:h100&tags=region:eu`).
+- `minWaitMs` / `minWaiting`: Optional non-negative decimal integer overflow predicates (`runAt <= now - minWaitMs` and matching ready depth `>= minWaiting`), composed in `AND` with `tags`.
+- **Response (`200`):** `{ "ok": true, "job": { "id", "queue", "data", "priority", "weight"?, "createdAt", "runAt", "attempts", "maxAttempts", "backoff", "progress", "tags", "lifo", "removeOnComplete", "removeOnFail", ... } }` or `{ "ok": true, "job": null }`.
 - Paused or rate-limited queues return `null`. HTTP pulls are stateless (stall detection recovers unacked jobs) and honor paused groups and manual group rate limits; worker `group.concurrency`/`group.limit` require TCP `PULL`/`PULLB`.
 
 ### Pull Jobs in Batch
@@ -79,9 +82,9 @@ curl "http://localhost:6790/queues/emails/jobs?timeout=5000"
 `POST /queues/:queue/jobs/pull-batch`
 
 ```bash
-curl -X POST http://localhost:6790/queues/emails/jobs/pull-batch \
+curl -X POST http://localhost:6790/queues/inference/jobs/pull-batch \
   -H "Content-Type: application/json" \
-  -d '{"count": 10, "timeout": 5000, "owner": "worker-1", "lockTtl": 30000}'
+  -d '{"count": 10, "timeout": 5000, "owner": "worker-1", "lockTtl": 30000, "tags": ["gpu:h100"], "minWaitMs": 2000, "minWaiting": 10}'
 ```
 
 | Field | Type | Required | Range / Notes |
@@ -90,6 +93,9 @@ curl -X POST http://localhost:6790/queues/emails/jobs/pull-batch \
 | `timeout` | `number` | No | `0` to `60000` (default `0`), honored with or without `owner`. |
 | `owner` | `string` | No | Lock owner ID; when set, response also includes positional `tokens`. |
 | `lockTtl` | `number` | No | Lock TTL in ms. |
+| `tags` | `string[]` | No | Capability routing filter (`@>` ALL containment; max 64 tags). |
+| `minWaitMs` | `number` | No | Only claim ready jobs waiting at least `minWaitMs` ms (`0` = disabled). |
+| `minWaiting` | `number` | No | Only claim when matching ready queue depth is at least `minWaiting` (`0` = disabled). |
 
 **Response (`200`):** `{ "ok": true, "jobs": [...], "tokens": [...] }` (`tokens` present when `owner` is supplied).
 
@@ -217,4 +223,20 @@ Stored in an LRU cache (100 entries/job, 10,000 jobs max):
 ```bash
 curl -X POST http://localhost:6790/jobs/019ce9d7-.../logs \
   -H "Content-Type: application/json" -d '{"message": "SMTP connected", "level": "info"}'
+```
+
+### Job Streaming
+
+Emit bounded incremental chunks from an active job (max `64 KiB`/chunk, `1,024` chunks / `2 MiB` ring, `5 min` post-terminal TTL) and consume them via SSE or JSON replay ([Live Job Streaming Guide](/guide/streaming/)):
+
+- `POST /jobs/:id/stream`: `{ "data": <json>, "event"?: "token", "token"?: "<lockToken>" }` -> `{ "ok": true, "data": { "seq": 1, "event": "token", "timestamp": 1710000000000 } }`. Default `event` is `"chunk"` (`"done"` and control chars `\r`/`\n`/`\0` rejected). Lease-token fenced when locked.
+- `GET /jobs/:id/stream[?afterSeq=0]`: opens an SSE stream (`text/event-stream; charset=utf-8`, `X-Accel-Buffering: no`, respects `Last-Event-ID` with `?afterSeq=` taking precedence, emits `id: <seq>`, `event: <name>`, `data: {"seq","event","data","timestamp"}`, `:heartbeat`, and terminal `event: done` with `{ jobId, state, result?, error?, truncated? }`). Returns `503` pre-stream on degraded storage or SSE cap exhaustion.
+- `GET /jobs/:id/stream?mode=json[&afterSeq=0&limit=100]`: returns a one-shot JSON replay snapshot `{ "ok": true, "data": { "chunks", "closed", "state"?, "truncated", "result"?, "error"? } }`.
+
+```bash
+curl -X POST http://localhost:6790/jobs/019ce9d7-.../stream \
+  -H "Content-Type: application/json" \
+  -d '{"data": {"delta": "Hello"}, "event": "token", "token": "lock-token"}'
+
+curl -N -H "Last-Event-ID: 0" "http://localhost:6790/jobs/019ce9d7-.../stream"
 ```

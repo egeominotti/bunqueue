@@ -41,7 +41,7 @@ export const getStaticPaths: GetStaticPaths = async () => {
     .map((e) => {
       const m = (e.body ?? '').match(/class="bq-eyebrow">([^<]+)</);
       const eyebrow =
-        e.id === 'index' ? 'Free & open source' : (m ? m[1] : e.id.replace(/\//g, ' · ')).trim();
+        e.id === 'index' ? 'AI, LLM & GPU Job Queue · MIT' : (m ? m[1] : e.id.replace(/\//g, ' · ')).trim();
       return { params: { slug: e.id }, props: { title: e.data.title, eyebrow } };
     });
 };

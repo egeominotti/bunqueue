@@ -32,9 +32,11 @@ const queue = new Queue<TData>('queue-name', {
 await queue.add(name: string, data: TData, opts?: JobOptions): Promise<Job>
 await queue.addBulk(jobs: { name: string, data: TData, opts?: JobOptions }[]): Promise<Job[]>
 
-// Query
+// Query & incremental streaming
 await queue.getJob(id: string): Promise<Job | null>
 await queue.getJobState(id: string): Promise<string>
+await queue.getJobStream(id: string, opts?: { afterSeq?: number; limit?: number }): Promise<JobStreamResult>
+for await (const ev of queue.streamJob(id: string, opts?: { afterSeq?: number; signal?: AbortSignal })) { /* chunk | done */ }
 queue.getJobCounts(): Record<string, number>   // sync (getJobCountsAsync() for TCP)
 queue.getJobs(opts?: { state?: string | string[]; start?: number; end?: number; asc?: boolean }): Job[]   // sync (getJobsAsync() for TCP)
 await queue.count(): Promise<number>
@@ -84,6 +86,8 @@ const queue = new Queue('jobs', {
 interface JobOptions {
   priority?: number;          // Higher = processed sooner (default: 0)
   delay?: number;             // ms before available (default: 0)
+  weight?: number;            // Positive safe integer cost for TPM/weighted rate limits (default: 1)
+  tags?: string[];            // Capability tags matched by Worker tags (@> containment)
   attempts?: number;          // Maximum attempts, including the first (default: 3)
   backoff?: number;           // Retry delay ms (default: 1000)
   timeout?: number;           // Processing timeout ms
@@ -109,6 +113,9 @@ const worker = new Worker<TData>(
   },
   {
     concurrency: 5,           // Parallel jobs (default: 1)
+    tags: ['gpu:h100'],       // Optional capability routing filter (ALL/@> containment)
+    minWaitMs: 0,             // Optional spillover age predicate in ms (0 = disabled)
+    minWaiting: 0,            // Optional spillover backlog predicate (0 = disabled)
     heartbeatInterval: 10000, // Stall detection ms (default: 10000, 0=off)
     batchSize: 10,            // Pull batch size (default: 10, max: 1000)
     pollTimeout: 0,           // Long poll ms (default: 0, max: 30000)
@@ -160,6 +167,7 @@ interface Job<TData = any> {
   opts: JobOptions;
 
   // Methods (available during processing)
+  stream(data: unknown, opts?: { event?: string }): Promise<JobStreamReceipt>
   updateProgress(progress: number, message?: string): Promise<void>
   log(message: string): Promise<void>
   getState(): Promise<JobStateType>            // state is a method, not a field

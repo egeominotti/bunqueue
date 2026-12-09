@@ -7,12 +7,13 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <DocIsoDiagram id="api/http/realtime-events" />
 
-4 real-time channels on port `6790`: **SSE** for one-way streaming and **WebSocket** for selective pub/sub plus JSON command dispatch.
+5 real-time channels on port `6790`: **SSE** for one-way queue/broker events and per-job token streaming, plus **WebSocket** for selective pub/sub and JSON command dispatch.
 
 | Protocol | Path | Scope |
 | --- | --- | --- |
 | SSE | `GET /events` | All typed events + periodic snapshots |
 | SSE | `GET /events/queues/:queue` | Job events for `:queue` + periodic/dashboard events |
+| SSE / JSON | `GET /jobs/:id/stream` | Incremental worker chunks (`job.stream()`) with `Last-Event-ID` / `?afterSeq=` replay and terminal `event: done` (or `?mode=json` snapshot) |
 | WebSocket | `ws://host:6790/ws` | Selective pub/sub (86 explicit events + wildcards) and JSON commands |
 | WebSocket | `ws://host:6790/ws/queues/:queue` | `job:*` scoped to `:queue` + non-job pub/sub + JSON commands |
 
@@ -30,6 +31,23 @@ const events = new EventSource('http://localhost:6790/events');
 for (const name of ['job:completed', 'job:failed', 'queue:counts']) {
   events.addEventListener(name, (e) => console.log(`[${e.type}]`, JSON.parse(e.data)));
 }
+```
+
+### Per-Job Token Streaming (`GET /jobs/:id/stream`)
+
+Stream incremental chunks emitted by an active worker via [`job.stream()`](/guide/streaming/) or `POST /jobs/:id/stream`:
+
+- Sets `Content-Type: text/event-stream; charset=utf-8`, `Cache-Control: no-cache, no-transform`, and `X-Accel-Buffering: no`.
+- Replays buffered chunks with `seq > afterSeq` (`?afterSeq=` takes precedence over `Last-Event-ID`), emitting `id: <seq>`, `event: <name>` (default `chunk`), `data: {"seq","event","data","timestamp"}` (wrapping the worker payload under `.data`), periodic `:heartbeat` comments, and terminal `event: done` with `{ jobId, state, result?, error?, truncated? }`.
+- Returns `503` pre-stream when storage is degraded or the SSE connection limit is reached, and supports `?mode=json&afterSeq=0&limit=100` for one-shot replay reads.
+
+```javascript
+const stream = new EventSource(`http://localhost:6790/jobs/${jobId}/stream`);
+stream.addEventListener('token', (e) => appendToken(JSON.parse(e.data).data));
+stream.addEventListener('done', (e) => {
+  finish(JSON.parse(e.data));
+  stream.close();
+});
 ```
 
 ## WebSocket Pub/Sub & Commands

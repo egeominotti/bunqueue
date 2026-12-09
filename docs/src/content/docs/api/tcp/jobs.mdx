@@ -24,14 +24,18 @@ Part of the [TCP protocol reference](/api/tcp/) (shared framing, auth, pipelinin
 
 | Command | Key Fields | Response | Notes |
 | --- | --- | --- | --- |
-| [`PUSH`](#push) | `queue`, `name`, `data?`, `priority?`, `delay?`, `maxAttempts?`, `backoff?`, `groupId?`, `durable?` | `{ "ok": true, "id": "..." }` | Single job admission (UUID v7 or custom `jobId`) |
+| [`PUSH`](#push) | `queue`, `name`, `data?`, `priority?`, `delay?`, `weight?`, `tags?`, `maxAttempts?`, `backoff?`, `groupId?`, `durable?` | `{ "ok": true, "id": "..." }` | Single job admission (UUID v7 or custom `jobId`) |
 | [`PUSHB`](#pushb) | `queue`, `jobs[]` | `{ "ok": true, "ids": [...] }` | Batch admission; intra-batch `dependsOn` via `customId` |
 | [`PUSHF`](#pushf) | `jobs[]` (`id`, `queue`, `input`) | `{ "ok": true, "data": { "jobs": [...] } }` | Atomic multi-queue flow graph commit |
-| [`PULL`](#pull) | `queue`, `timeout?`, `owner?`, `lockTtl?`, `detach?`, `group?` | `{ "ok": true, "job": ..., "token"? }` | Claim next job; `token` returned when `owner` is set |
-| [`PULLB`](#pullb) | `queue`, `count`, `timeout?`, `owner?`, `lockTtl?`, `group?` | `{ "ok": true, "jobs": [...], "tokens"? }` | Batch claim (`count`: 1-1000) |
+| [`PULL`](#pull) | `queue`, `timeout?`, `owner?`, `lockTtl?`, `detach?`, `group?`, `tags?`, `minWaitMs?`, `minWaiting?` | `{ "ok": true, "job": ..., "token"? }` | Claim next job; `token` returned when `owner` is set |
+| [`PULLB`](#pullb) | `queue`, `count`, `timeout?`, `owner?`, `lockTtl?`, `group?`, `tags?`, `minWaitMs?`, `minWaiting?` | `{ "ok": true, "jobs": [...], "tokens"? }` | Batch claim (`count`: 1-1000) |
 | [`ACK`](#ack) | `id`, `result?`, `token?`, `removeOnComplete?` | `{ "ok": true }` | Complete active job (no-op `already-finalized` on stale lease) |
 | [`ACKB`](#ackb) | `ids[]`, `results?[]`, `tokens?[]`, `removeOnCompletes?[]` | `{ "ok": true }` | All tokens validated before mutation |
 | [`FAIL`](#fail) | `id`, `error?`, `stack?`, `unrecoverable?`, `token?`, `removeOnFail?` | `{ "ok": true }` | Retry with backoff or move terminally to DLQ |
+| [`StreamChunk`](#streamchunk) | `id`, `data`, `event?`, `token?` | `{ "ok": true, "data": { "seq", "event", "timestamp" } }` | Append bounded stream chunk to an active job |
+| [`GetJobStream`](#getjobstream) | `id`, `afterSeq?`, `limit?` | `{ "ok": true, "data": { "chunks", "closed", "truncated", ... } }` | Read buffered stream replay snapshot |
+| [`SubscribeJobStream`](#subscribejobstream) | `id`, `afterSeq?` | `{ "ok": true, "data": { "subscribed": true, ... } }` | Attach live + replay `stream` / `streamEnd` frames (max 64/socket) |
+| [`UnsubscribeJobStream`](#unsubscribejobstream) | `id?` | `{ "ok": true }` | Detach one job stream (or all when `id` omitted) |
 | [`AddLog`](#addlog) | `id`, `message`, `level?` | `{ "ok": true, "data": { "added": true } }` | Append job log (`info` default, `warn`, `error`) |
 | [`GetLogs`](#getlogs) | `id`, `start?`, `end?` | `{ "ok": true, "data": { "logs": [...], "count": N } }` | Paginated logs (max 100 entries/job) |
 | [`ClearLogs`](#clearlogs) | `id`, `keepLogs?` | `{ "ok": true }` | Clear all logs or keep newest `keepLogs` entries |
@@ -61,7 +65,8 @@ Add a single job to a queue.
 | `backoff` | `number \| object` | `1000` ms, or `{ "type": "fixed" \| "exponential", "delay"?: 1000, "maxDelay"?: 3600000 }` (`maxDelay` `0..86400000`, `null` = omitted; unknown `type` runs exponential) |
 | `ttl`, `timeout` | `number` | Non-negative ms (`timeout: 0` disables timeout) |
 | `uniqueKey`, `jobId` | `string` | Queue-scoped dedup key / custom job ID (see [Custom-ID limits](/guide/queue/deduplication/#custom-id-limits)) |
-| `dependsOn`, `tags` | `string[]` | Prerequisite job IDs / metadata tags |
+| `dependsOn`, `tags` | `string[]` | Prerequisite job IDs / capability routing tags matched via `@>` on pull (pull filters enforce up to 64 tags, `1..256` chars, no NUL; PG skips empty/NUL tags on push) |
+| `weight` | `number` | `1`. Positive safe integer (`1..Number.MAX_SAFE_INTEGER`) charged against weighted queue/group TPM rate limits (omitted when `1`) |
 | `groupId`, `groupMaxSize` | `string`, `number` | Job group ID and positive safe-integer pending-depth cap |
 | `lifo`, `removeOnComplete`, `removeOnFail`, `durable` | `boolean` | All default `false`; `durable` bypasses SQLite's 10ms write buffer (PostgreSQL is always transactional) |
 | `repeat` | `object` | `{ every?, pattern?, limit?, count?, startDate?, endDate?, tz?, immediately?, prevMillis?, offset?, jobId? }` |
@@ -108,22 +113,23 @@ Atomically commit a resolved, potentially multi-queue FlowProducer graph. Valida
 
 ### PULL
 
-Claim the next available job (`timeout`: `0..60000` ms default `0`; `owner`: enables lock lease and returns `token`; `lockTtl`: finite ms default `30000`, rejects `NaN`/infinity before claiming; `detach`: skips disconnect auto-release for CLI pulls, ignored when `owner` is set). Returns `job: null` when none available; omits `token` without `owner`.
+Claim the next available job (`timeout`: `0..60000` ms default `0`; `owner`: enables lock lease and returns `token`; `lockTtl`: finite ms default `30000`, rejects `NaN`/infinity before claiming; `detach`: skips disconnect auto-release for CLI pulls, ignored when `owner` is set; `tags`: optional `string[]` ALL/`@>` capability filter up to 64 tags; `minWaitMs` / `minWaiting`: optional non-negative safe-integer overflow predicates composed in `AND`). Returns `job: null` when none available; omits `token` without `owner`.
 
 ```jsonc
 {
-  "cmd": "PULL", "queue": "emails", "timeout": 5000, "owner": "worker-1", "lockTtl": 30000,
-  "group": { "concurrency": 2, "limit": { "max": 10, "duration": 1000 } }
+  "cmd": "PULL", "queue": "inference", "timeout": 5000, "owner": "worker-1", "lockTtl": 30000,
+  "tags": ["gpu:h100", "region:eu"], "minWaitMs": 2000, "minWaiting": 10,
+  "group": { "concurrency": 2, "limit": { "max": 100000, "duration": 60000 } }
 }
-// -> { "ok": true, "job": { "id": "019ce9d7-...", "queue": "emails", "name": "welcome", "data": {} }, "token": "tok-1" }
+// -> { "ok": true, "job": { "id": "019ce9d7-...", "queue": "inference", "name": "chat", "data": {} }, "token": "tok-1" }
 ```
 
 ### PULLB
 
-Batch pull `count` (`1..1000`) jobs with optional `timeout` (`0..60000`), `owner`, `lockTtl`, and `group` defaults (`tokens` included only when `owner` is supplied).
+Batch pull `count` (`1..1000`) jobs with optional `timeout` (`0..60000`), `owner`, `lockTtl`, `group` defaults, `tags`, `minWaitMs`, and `minWaiting` (`tokens` included only when `owner` is supplied; `minWaiting` evaluated once at batch entry).
 
 ```jsonc
-{ "cmd": "PULLB", "queue": "emails", "count": 10, "timeout": 5000, "owner": "worker-1", "lockTtl": 30000 }
+{ "cmd": "PULLB", "queue": "inference", "count": 10, "timeout": 5000, "owner": "worker-1", "lockTtl": 30000, "tags": ["gpu:h100"] }
 // -> { "ok": true, "jobs": [{ "id": "019ce9d7-..." }], "tokens": ["tok-1"] }
 ```
 
@@ -157,6 +163,52 @@ Fail an active job: retries with backoff if attempts remain, or moves to DLQ onc
   "stack": ["at send (mail.ts:42)"], "unrecoverable": false, "token": "tok-1", "removeOnFail": false
 }
 // -> { "ok": true }
+```
+
+## Streaming Commands
+
+Bounded incremental worker-to-client streaming (`64 KiB` max chunk, `1,024` chunks / `2 MiB` ring per job, `5 min` post-terminal TTL; PostgreSQL v27 `bunqueue_job_streams`). See [Live Job Streaming](/guide/streaming/).
+
+### StreamChunk
+
+Append an incremental chunk to an active job (`event` defaults to `"chunk"`, `1..64` chars, rejects `\r`/`\n`/`\0` and reserved `"done"`; when `token` is provided it must match the active job's live lease lock, and expired leases are always rejected).
+
+```jsonc
+{ "cmd": "StreamChunk", "id": "019ce9d7-...", "data": { "delta": "Hello" }, "event": "token", "token": "tok-1" }
+// -> { "ok": true, "data": { "seq": 1, "event": "token", "timestamp": 1710000000000 } }
+```
+
+### GetJobStream
+
+Fetch buffered chunks with `seq > afterSeq` (default `0`) and optional `limit` (`1..1024`), plus closure metadata.
+
+```jsonc
+{ "cmd": "GetJobStream", "id": "019ce9d7-...", "afterSeq": 0, "limit": 100 }
+// -> { "ok": true, "data": { "chunks": [...], "closed": false, "state": "active", "truncated": false } }
+```
+
+### SubscribeJobStream
+
+Subscribe this TCP connection to live + replayed chunks for `id` (`max 64` active job stream subscriptions per socket). The server writes the command ACK strictly **before** emitting unsolicited `type: "stream"` and terminal `type: "streamEnd"` frames (no `reqId`):
+
+```jsonc
+{ "cmd": "SubscribeJobStream", "id": "019ce9d7-...", "afterSeq": 0, "reqId": "sub-1" }
+// -> { "ok": true, "data": { "subscribed": true, "id": "019ce9d7-...", "closed": false, "state": "active", "truncated": false }, "reqId": "sub-1" }
+
+// Unsolicited chunk frame
+{ "type": "stream", "jobId": "019ce9d7-...", "chunk": { "seq": 1, "event": "token", "data": { "delta": "Hello" }, "timestamp": 1710000000000 } }
+
+// Unsolicited terminal frame (subscription auto-detaches)
+{ "type": "streamEnd", "jobId": "019ce9d7-...", "state": "completed", "result": { "text": "Hello" } }
+```
+
+### UnsubscribeJobStream
+
+Detach one job stream (`id`) or every job stream on the socket (`id` omitted).
+
+```jsonc
+{ "cmd": "UnsubscribeJobStream", "id": "019ce9d7-...", "reqId": "unsub-1" }
+// -> { "ok": true, "reqId": "unsub-1" }
 ```
 
 ## Log Commands

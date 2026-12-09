@@ -1,6 +1,30 @@
 ---
 const primitives = [
   {
+    name: 'Weighted TPM Limits',
+    tag: 'LLM Budgets',
+    desc: 'Charge per-job token weight against 64-bit queue, group, and worker rate budgets without deadlocking oversize prompts.',
+    href: '/guide/rate-limiting/#weighted-rate-limiting-tpm',
+  },
+  {
+    name: 'GPU Capability Routing',
+    tag: 'Fleet Routing',
+    desc: 'Route jobs on one queue by tags (gpu:h100, region:eu, model:llama3) with @> matching and strict group FIFO.',
+    href: '/guide/ai-gpu-queues/#2-capability-and-gpu-tag-routing',
+  },
+  {
+    name: 'Live SSE Streaming',
+    tag: 'Tokens',
+    desc: 'Stream tokens from workers via job.stream() to browsers over GET /jobs/:id/stream with Last-Event-ID replay.',
+    href: '/guide/streaming/',
+  },
+  {
+    name: 'Overflow Burst Tiers',
+    tag: 'Spillover',
+    desc: 'Wake spot or fallback workers with minWaitMs and minWaiting only when primary capacity saturates.',
+    href: '/guide/worker/#capability-routing-and-overflow-predicates',
+  },
+  {
     name: 'Cron & Repeat',
     tag: 'Scheduler',
     desc: '5-field cron, fixed intervals, IANA timezones, and durable catch-up policy.',
@@ -13,47 +37,23 @@ const primitives = [
     href: '/guide/dlq/',
   },
   {
-    name: 'Parent-Child Flows',
-    tag: 'DAGs',
-    desc: 'Fan-out child jobs and aggregate results into parent handlers via FlowProducer.',
+    name: 'Flows & FIFO Groups',
+    tag: 'DAGs & Order',
+    desc: 'Atomic parent-child FlowProducer DAGs plus per-tenant FIFO Job Groups without head-of-line blocking.',
     href: '/guide/flow/',
   },
   {
-    name: 'FIFO Job Groups',
-    tag: 'Ordering',
-    desc: 'Strict per-tenant or per-session ordering without head-of-line blocking.',
-    href: '/guide/queue/groups/',
-  },
-  {
-    name: 'Deduplication',
-    tag: 'Idempotency',
-    desc: 'Custom jobId keys, TTL dedup windows, and debounce controls built in.',
-    href: '/guide/queue/deduplication/',
-  },
-  {
-    name: 'Rate Limits & Priority',
-    tag: 'Fairness',
-    desc: 'Global queue throttles, concurrency caps, and heap-ordered priority lanes.',
-    href: '/guide/rate-limiting/',
-  },
-  {
-    name: 'S3 Backups & WAL',
-    tag: 'Durability',
-    desc: 'Online SQLite VACUUM INTO snapshots to S3/R2 plus PostgreSQL WAL PITR.',
-    href: '/guide/backup/',
-  },
-  {
-    name: 'Prometheus, OTel & TLS',
-    tag: 'Observability',
-    desc: 'Native /metrics endpoint, signed webhooks, mutual TLS, and SIGHUP cert reload.',
+    name: 'Backups, OTel & TLS',
+    tag: 'Production',
+    desc: 'Online SQLite S3 snapshots, PostgreSQL WAL PITR, Prometheus /prometheus, mutual TLS, and SIGHUP cert reload.',
     href: '/guide/monitoring/',
   },
 ];
 
 const playgrounds = [
+  { label: 'AI & GPU Queue Guide', note: 'TPM, tags, SSE & sagas', href: '/guide/ai-gpu-queues/' },
   { label: 'Interactive Queue Simulator', note: '5-lane live engine', href: '/simulator/' },
   { label: 'K8s Failover Simulator', note: 'Inject pod & DB faults', href: '/k8s-simulator/' },
-  { label: 'bunqueue Academy', note: 'Free YouTube course', href: '/academy/' },
   { label: 'Migrate from BullMQ', note: '4-line import swap', href: '/guide/migration/' },
 ];
 ---
