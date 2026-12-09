@@ -143,6 +143,7 @@ export async function claimPostgresCandidates(
     groupOptions?: GroupPullOptions;
     groupSequence: number;
     includeGroups?: boolean;
+    tags?: readonly string[];
     queueRateBudget?: QueueRateBudget;
   }
 ): Promise<{ claimed: ClaimedPostgresJob[]; claimedWeight: number }> {
@@ -156,6 +157,7 @@ export async function claimPostgresCandidates(
     groupOptions,
     groupSequence,
     includeGroups,
+    tags,
     queueRateBudget,
   } = input;
   const rawRows = await selectPostgresClaimCandidates(tx, ctx, {
@@ -165,6 +167,7 @@ export async function claimPostgresCandidates(
     capacity,
     options: groupOptions,
     includeGroups,
+    tags,
   });
   const { rows, totalWeight } = filterRowsByQueueRateBudget(rawRows, queueRateBudget);
   const claimed = prepareClaims(rows, {

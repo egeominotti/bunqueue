@@ -5,7 +5,11 @@
 
 import type { Job } from '../../domain/types/job';
 import { assertGroupPullOptions, type GroupPullOptions } from '../../domain/types/group';
-import { assertPullFilterOptions, type PullFilterOptions } from '../../domain/types/pullFilter';
+import {
+  assertPullFilterOptions,
+  normalizePullFilter,
+  type PullFilterOptions,
+} from '../../domain/types/pullFilter';
 import { withWriteLock } from '../../shared/lock';
 import { shardIndex } from '../../shared/hash';
 import { latencyTracker } from '../latencyTracker';
@@ -52,13 +56,14 @@ export async function pullJob(
 ): Promise<Job | null> {
   assertGroupPullOptions(groupOptions);
   assertPullFilterOptions(pullFilter);
+  const normalizedFilter = normalizePullFilter(pullFilter);
   const startNs = Bun.nanoseconds();
   const deadline = timeoutMs > 0 ? Date.now() + timeoutMs : 0;
   const idx = shardIndex(queue);
 
   while (true) {
     if (signal?.aborted || ctx.isShutdown?.()) return null;
-    const attempt = await tryPullFromShard(queue, idx, ctx, signal, groupOptions, pullFilter);
+    const attempt = await tryPullFromShard(queue, idx, ctx, signal, groupOptions, normalizedFilter);
     const job = attempt.job;
 
     if (job) {
@@ -95,7 +100,7 @@ export async function pullJob(
       now,
       nextRunAt: attempt.nextRunAt,
       signal,
-      pullFilter,
+      pullFilter: normalizedFilter,
       sinceEpoch: attempt.notifyEpoch,
     });
   }
@@ -126,7 +131,12 @@ async function tryPullFromShard(
     const now = Date.now();
     const minWaiting = pullFilter?.minWaiting ?? 0;
     if (minWaiting > 0) {
-      const threshold = checkReadyThreshold(shard.queues.get(queue), now, minWaiting);
+      const threshold = checkReadyThreshold(
+        shard.queues.get(queue),
+        now,
+        minWaiting,
+        pullFilter?.tags
+      );
       if (!threshold.satisfied) {
         return {
           job: null,
@@ -160,14 +170,16 @@ export async function pullJobBatch(
 ): Promise<Job[]> {
   assertGroupPullOptions(options.group);
   assertPullFilterOptions(options.pullFilter);
-  const { signal, pullFilter } = options;
+  const pullFilter = normalizePullFilter(options.pullFilter);
+  const normalizedOptions: PullRequestOptions = { ...options, pullFilter };
+  const { signal } = normalizedOptions;
   const startNs = Bun.nanoseconds();
   const deadline = timeoutMs > 0 ? Date.now() + timeoutMs : 0;
   const idx = shardIndex(queue);
 
   while (true) {
     if (signal?.aborted || ctx.isShutdown?.()) return [];
-    const attempt = await tryPullBatchFromShard(queue, idx, count, ctx, options);
+    const attempt = await tryPullBatchFromShard(queue, idx, count, ctx, normalizedOptions);
     const jobs = attempt.jobs;
 
     if (jobs.length > 0) {
@@ -246,7 +258,12 @@ async function tryPullBatchFromShard(
     const now = Date.now();
     const minWaiting = pullFilter?.minWaiting ?? 0;
     if (minWaiting > 0) {
-      const threshold = checkReadyThreshold(shard.queues.get(queue), now, minWaiting);
+      const threshold = checkReadyThreshold(
+        shard.queues.get(queue),
+        now,
+        minWaiting,
+        pullFilter?.tags
+      );
       if (!threshold.satisfied) {
         return {
           jobs,

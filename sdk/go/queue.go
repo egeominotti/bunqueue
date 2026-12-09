@@ -58,6 +58,9 @@ func (q *Queue) Add(name string, data any, opts JobOptions) (*Job, error) {
 	if weight, ok := wire["weight"]; ok {
 		raw["weight"] = weight
 	}
+	if tags := parseJobTags(wire["tags"]); len(tags) > 0 {
+		raw["tags"] = tags
+	}
 	return newJob(raw, q.Connection, ""), nil
 }
 

@@ -83,4 +83,6 @@ export interface JobOptions {
   group?: GroupJobOptions;
   /** Optional positive safe integer rate-limit cost/weight (e.g. estimated LLM tokens; default 1). */
   weight?: number;
+  /** Optional capability/routing tags attached to the job (e.g. `['gpu:h100', 'region:eu']`). */
+  tags?: string[];
 }

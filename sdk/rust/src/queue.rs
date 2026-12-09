@@ -46,6 +46,12 @@ impl Queue {
         if let Some(weight) = options.weight.filter(|&weight| weight > 1) {
             raw.push((Value::from("weight"), Value::from(weight)));
         }
+        if !options.tags.is_empty() {
+            raw.push((
+                Value::from("tags"),
+                Value::Array(options.tags.into_iter().map(Value::from).collect()),
+            ));
+        }
         Ok(Job::new(raw, self.connection.clone(), None))
     }
 

@@ -1,6 +1,7 @@
 import type { TransactionSQL } from 'bun';
 import { jobId, MAX_TIMELINE_ENTRIES, type Job, type JobId } from '../../../domain/types/job';
 import { decodePostgresJob, encodePostgresValue } from './codec';
+import { postgresJobTags } from './jobTags';
 import { databaseNow, recordPostgresEvent, type PostgresContext } from './context';
 import {
   lockPostgresDestructionCandidates,
@@ -165,6 +166,7 @@ export async function retryPostgresTerminalJob(
       await tx`
         UPDATE bunqueue_jobs
         SET payload = ${encodePostgresValue(job)}, state = ${state}, run_at = ${timestamp},
+            tags = ${tx.array(postgresJobTags(job), 'TEXT')},
             started_at = NULL, completed_at = NULL, result = NULL, dlq_entry = NULL,
             error = NULL, failure_reason = NULL, lease_owner = NULL, lease_token = NULL,
             lease_broker_id = NULL, lease_broker_session_id = NULL,

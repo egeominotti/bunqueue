@@ -6,7 +6,11 @@ import {
   assertPositiveSafeInteger,
   type GroupPullOptions,
 } from '../../domain/types/group';
-import { assertPullFilterOptions, type PullFilterOptions } from '../../domain/types/pullFilter';
+import {
+  assertPullFilterOptions,
+  normalizePullFilter,
+  type PullFilterOptions,
+} from '../../domain/types/pullFilter';
 import {
   createJob,
   DEFAULT_LOCK_TTL,
@@ -232,6 +236,7 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
   ) {
     assertGroupPullOptions(groupOptions);
     assertPullFilterOptions(pullFilter);
+    const normalizedFilter = normalizePullFilter(pullFilter);
     // As in the core engine, a cancelled pull (client gone, server draining) claims
     // nothing. The server's pull handler, not this loop, holds a drained empty pull
     // until its timeout, so a long-polling worker does not re-poll in a tight loop.
@@ -252,7 +257,7 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
           owner,
           leaseDurationMs,
           groupOptions,
-          pullFilter
+          normalizedFilter
         );
         for (const claim of admitted) {
           this.applyPostgresClaim(claim);

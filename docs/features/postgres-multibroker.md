@@ -344,9 +344,21 @@ steps (`recoverExpiredPostgresLeases`, `repairPostgresDlq`,
 `startupAbort` between steps and still propagating non-retryable fatal errors. While holding
 that lock, a broker first checks `bunqueue_schema_migrations` and the semantic
 catalog fingerprint. It skips all DDL only when its own
-`POSTGRES_SCHEMA_VERSION` is already present (25 in this release) and every
+`POSTGRES_SCHEMA_VERSION` is already present (26 in this release) and every
 guarded object matches, so a broker joining a healthy live cluster does not
 request locks on active job tables.
+The v26 migration adds `bunqueue_jobs.tags TEXT[] NOT NULL DEFAULT '{}'` and
+partial GIN index `bunqueue_jobs_tags_gin_idx` (`WHERE state IN ('waiting',
+'prioritized', 'delayed')`, both fingerprinted in `schemaFingerprint.ts`) plus
+automatic keyset-paginated live-row backfill (`backfillPostgresJobTags` in
+`jobTags.ts`) decoding pre-existing `payload` tags during `v25 -> v26` upgrade
+or column repair with zero data loss. `admission.ts` and `batchAdmission.ts`
+persist job tags on `PUSH`/`PUSHB`/`PUSHF`, `claimReadiness.ts` applies
+`job.tags @> $pullTags` when `tags` is active on `minWaiting` and group-claim
+probes, and `claimSelectionTags.ts` handles tag-filtered ungrouped (`@>`) and
+grouped (`BOOL_AND(ready.tags_match) OVER (PARTITION BY group_id ORDER BY
+group_position)` strict intra-group FIFO prefix) selection while leaving
+unfiltered SQL paths and query plans untouched.
 The v25 migration adds `bunqueue_jobs.weight BIGINT NOT NULL DEFAULT 1` and
 widens `bunqueue_queue_state.rate_limit` and `bunqueue_queue_state.rate_count`
 from `INTEGER` to `BIGINT` (all fingerprinted in `schemaFingerprint.ts`) so
@@ -376,16 +388,17 @@ The v22 migration adds three partial indexes on `bunqueue_jobs`
 `selectUngroupedCandidates` (`claimSelection.ts`) to run a pure index-ordered
 FIFO claim path whenever no ready LIFO job exists in the queue. Both ungrouped
 and grouped PostgreSQL claims also enforce stateless `PullFilterOptions`
-(`minWaitMs` and `minWaiting`, zero schema migration beyond v24): `claims.ts`
+(`minWaitMs`, `minWaiting`, and capability `tags` on schema v26): `claims.ts`
 acquires the exclusive `FOR UPDATE` queue-state lock and runs a bounded
-`LIMIT $minWaiting` (`COUNT(*)::bigint`) ready non-expired count check before
-candidate selection when `minWaiting > 0` so concurrent pulls serialize cleanly
-without over-draining below the threshold, ungrouped selection filters
-`job.run_at <= now - minWaitMs` using the existing `bunqueue_jobs_ready_idx` /
-`bunqueue_jobs_fifo_ready_idx` indexes, and `selectGroupedCandidates` computes
-a per-group `MAX(run_at) OVER (PARTITION BY group_id ORDER BY group_position)`
-prefix watermark so a young head job blocks later jobs in the same group while
-allowing older groups to be claimed. Completed-row
+`LIMIT $minWaiting` (`COUNT(*)::bigint`, filtered by `job.tags @> $pullTags`
+when `tags` is active via `claimReadiness.ts`) ready non-expired count check
+before candidate selection when `minWaiting > 0` so concurrent pulls serialize
+cleanly without over-draining below the threshold, ungrouped selection filters
+`job.run_at <= now - minWaitMs` (and `job.tags @> $pullTags` via
+`claimSelectionTags.ts` when `tags` is set), and grouped selection computes
+per-group `MAX(run_at) OVER (...)` and `BOOL_AND(tags_match) OVER (...)` prefix
+watermarks so a young or tag-mismatched head job blocks later jobs in the same
+group while allowing eligible groups to be claimed. Completed-row
 and unpinned completion-result caches in `PostgresQueueSnapshot` (`snapshot.ts`,
 `snapshotBytes.ts`, `batchSnapshot.ts`), `loadAllPostgresJobs`, `loadQueuePostgresJobs`,
 `loadPostgresCompletionResults`, and `assertPostgresSnapshotBudget` are bounded
@@ -467,8 +480,8 @@ therefore cannot pass because the recorded version is already current.
 Schema migration uses a fail-closed expand-and-contract boundary enforced by
 `evaluatePostgresSchemaCompatibility()` (`schemaCompatibility.ts`) via the
 `min_compatible_version INTEGER` column on `bunqueue_schema_migrations`
-(`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 25` for v25; upgrading from v22 to
-v23/v24/v25 is a fail-closed breaking bump requiring drained `strategy: Recreate` so
+(`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 26` for v26; upgrading from v22 to
+v23/v24/v25/v26 is a fail-closed breaking bump requiring drained `strategy: Recreate` so
 v22 eager `buckets -> event-commit` locks cannot mix with v23+ deferred
 `event-commit -> buckets` locks). Existing current-version databases
 that lack `min_compatible_version` and pass catalog verification backfill only

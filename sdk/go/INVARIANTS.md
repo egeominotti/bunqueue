@@ -101,7 +101,11 @@ commands are summarized in [CLAUDE.md](CLAUDE.md).
 - `PULLB` batches are pre-validated (`jobs` maps with non-empty string `id` and
   matching non-empty string `tokens`) before dispatching any processor goroutine.
   Optional pull predicates (`MinWaitMs`, `MinWaiting`) clamp to `[0, 2^53-1]`
-  and are omitted from `PULLB` when `0` for backward compatibility.
+  and are omitted from `PULLB` when `0` for backward compatibility. Optional
+  `WorkerOptions.Tags` capability filters validate up to 64 entries (each
+  1..256 UTF-16 code units, no NUL bytes), deduplicate in first-seen order with
+  defensive copies on input and `Worker.Tags()`, omit `"tags"` on `PULLB` when
+  empty, and fail fast in `Worker.Run()` before any wire frame on invalid input.
   Default `WorkerID` truncates hostnames so the ID is always `<= 256` UTF-8
   bytes, and reconnect/terminal-retry backoffs apply bounded jitter.
 - Every active delivery is tracked by a unique delivery ID paired with

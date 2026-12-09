@@ -60,6 +60,8 @@ export interface WorkerOptions extends Observability {
   minWaitMs?: number;
   /** Only claim when ready non-expired queue depth is at least `minWaiting` (non-negative safe integer). */
   minWaiting?: number;
+  /** Only claim jobs carrying every specified tag (`job.tags @> tags`, non-empty strings). */
+  tags?: readonly string[];
   autorun?: boolean;
   name?: string;
 }
@@ -138,6 +140,7 @@ export function buildPullCommand(
     group?: WorkerGroupOptions;
     minWaitMs?: number;
     minWaiting?: number;
+    tags?: readonly string[];
   },
   count: number
 ): Record<string, unknown> & { cmd: string } {
@@ -152,6 +155,7 @@ export function buildPullCommand(
     group: group && Object.keys(group).length > 0 ? group : undefined,
     minWaitMs: info.minWaitMs && info.minWaitMs > 0 ? info.minWaitMs : undefined,
     minWaiting: info.minWaiting && info.minWaiting > 0 ? info.minWaiting : undefined,
+    tags: info.tags && info.tags.length > 0 ? [...info.tags] : undefined,
   }) as Record<string, unknown> & { cmd: string };
 }
 

@@ -30,6 +30,7 @@ type WorkerOptions struct {
 	Group              *GroupPullOptions // optional broker-enforced per-group defaults
 	MinWaitMs          int               // only claim jobs waiting at least N ms (0 = disabled, clamped to [0, 2^53-1])
 	MinWaiting         int               // only claim when at least N ready jobs wait (0 = disabled, clamped to [0, 2^53-1])
+	Tags               []string          // only claim jobs carrying every specified tag (ALL/@> containment; 1..64 entries, 1..256 chars, no NUL)
 	OnEvent            TelemetryCallback
 }
 
@@ -58,6 +59,8 @@ type Worker struct {
 	group               map[string]any
 	minWaitMs           int
 	minWaiting          int
+	tags                []string
+	tagsErr             error
 
 	mu                   sync.Mutex
 	active               map[uint64]activeDelivery // unique delivery seq -> (job id, lock token)
@@ -87,21 +90,7 @@ type Worker struct {
 	closeOnce        sync.Once
 }
 
-const workerMaxStackLines = 10 // server persists the FIRST stackTraceLimit lines (default 10)
-
 var workerBackoff = []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 5 * time.Second}
-
-// Pauses after a pull that returned no jobs, mirroring the main client's
-// rule in src/client/worker/runtime/polling.ts
-// (`pollTimeout > 0 ? 10 : drainDelay`, drainDelay default 50):
-//   - emptyPollDelay after a non-blocking pull (poll timeout 0), which the
-//     broker answers at once, so the loop would otherwise re-poll with zero delay;
-//   - emptyLongPollDelay after a long poll, so a 1 ms poll timeout cannot
-//     re-poll an empty queue hundreds of times per second.
-const (
-	emptyPollDelay     = 50 * time.Millisecond
-	emptyLongPollDelay = 10 * time.Millisecond
-)
 
 // NewWorker builds a worker; call Run() to start the blocking pull loop.
 func NewWorker(queue string, processor Processor, opts WorkerOptions) *Worker {
@@ -147,6 +136,7 @@ func NewWorker(queue string, processor Processor, opts WorkerOptions) *Worker {
 	pullConn.stopCh = stopCh
 	heartbeatConn := NewConnection(connectionOptions)
 	heartbeatConn.stopCh = hbStopCh
+	tags, tagsErr := normalizePullTags(opts.Tags)
 	return &Worker{
 		Queue:                queue,
 		WorkerID:             workerID,
@@ -163,6 +153,8 @@ func NewWorker(queue string, processor Processor, opts WorkerOptions) *Worker {
 		group:                groupPullToWire(opts.Group),
 		minWaitMs:            clampPullFilter(opts.MinWaitMs),
 		minWaiting:           clampPullFilter(opts.MinWaiting),
+		tags:                 tags,
+		tagsErr:              tagsErr,
 		active:               map[uint64]activeDelivery{},
 		listeners:            map[string][]func(...any){},
 		stopCh:               stopCh,
@@ -194,6 +186,9 @@ func (w *Worker) On(event string, fn func(...any)) *Worker {
 // Returns ErrWorkerAlreadyRunning if called concurrently while already running.
 // If Stop() or Close() was already called before Run(), Run exits immediately.
 func (w *Worker) Run() error {
+	if w.tagsErr != nil {
+		return w.tagsErr
+	}
 	w.mu.Lock()
 	if w.running {
 		w.mu.Unlock()

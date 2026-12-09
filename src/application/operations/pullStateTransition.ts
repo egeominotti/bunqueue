@@ -14,7 +14,11 @@ import {
 } from '../../domain/types/job';
 import type { GroupPullOptions } from '../../domain/types/group';
 import { resolveJobWeight } from '../../domain/types/jobWeight';
-import { hasPullFilter, type PullFilterOptions } from '../../domain/types/pullFilter';
+import {
+  hasPullFilter,
+  jobMatchesPullTags,
+  type PullFilterOptions,
+} from '../../domain/types/pullFilter';
 import type { EventType, JobEvent, JobLocation } from '../../domain/types/queue';
 import type { SqliteStorage } from '../../infrastructure/persistence/sqlite';
 import { processingShardIndex } from '../../shared/hash';
@@ -96,13 +100,14 @@ export function tryDequeueNextJob(
 
   const minWaitMs = scan.pullFilter?.minWaitMs ?? 0;
   const minWaiting = scan.pullFilter?.minWaiting ?? 0;
+  const tags = scan.pullFilter?.tags?.length ? scan.pullFilter.tags : undefined;
   const filtered = hasPullFilter(scan.pullFilter);
 
   if (!shard.hasGroupScheduler(queue)) {
     // Nothing can be ready or expired: the scan below would park every job and stop
     // with their earliest runAt, so answer that directly.
     const idleRunAt = shard.idleRunAt(queue, now);
-    if (idleRunAt !== undefined) {
+    if (idleRunAt !== undefined && (idleRunAt === null || !tags)) {
       if (idleRunAt !== null && (minWaiting === 0 || priorityQueue.size >= minWaiting)) {
         const wakeAt = minWaiting > 0 ? idleRunAt : idleRunAt + minWaitMs;
         scan.nextRunAt = scan.nextRunAt === null ? wakeAt : Math.min(scan.nextRunAt, wakeAt);
@@ -114,7 +119,7 @@ export function tryDequeueNextJob(
   while (true) {
     const grouped = shard.hasGroupScheduler(queue);
     const candidate = grouped
-      ? shard.peekGroupCandidate(queue, now, scan.groupOptions, minWaitMs)
+      ? shard.peekGroupCandidate(queue, now, scan.groupOptions, minWaitMs, tags)
       : { job: priorityQueue.peek(), nextRunAt: null };
     if (grouped) scan.nextRunAt = candidate.nextRunAt;
     const job = candidate.job;
@@ -146,6 +151,12 @@ export function tryDequeueNextJob(
         ttl: job.ttl,
         age: now - job.createdAt,
       });
+      continue;
+    }
+
+    if (!grouped && tags && !jobMatchesPullTags(job, tags)) {
+      const skipped = priorityQueue.pop();
+      if (skipped) scan.parked.push(skipped);
       continue;
     }
 

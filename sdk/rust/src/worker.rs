@@ -5,7 +5,7 @@ use rmpv::Value;
 
 use crate::telemetry::{TelemetryEvent, emit};
 use crate::wire::command;
-use crate::worker_limits::{build_pull_fields, idle_delay, normalize_options};
+use crate::worker_limits::{build_pull_fields, idle_delay, normalize_options, validate_pull_tags};
 use crate::worker_outcome::{dispatch_pulled_batch, extract_pulled_batch};
 #[cfg(test)]
 pub(crate) use crate::worker_runtime::join_all;
@@ -36,6 +36,9 @@ pub struct WorkerOptions {
     /// Only claim when ready non-expired queue depth is at least `min_waiting`
     /// (0 disables; clamped to JS `Number.MAX_SAFE_INTEGER`).
     pub min_waiting: usize,
+    /// Only claim jobs carrying every specified tag (`job.tags @> tags`; empty
+    /// disables and omits `tags` from `PULLB`).
+    pub tags: Vec<String>,
 }
 
 impl Default for WorkerOptions {
@@ -50,6 +53,7 @@ impl Default for WorkerOptions {
             name: None,
             min_wait_ms: 0,
             min_waiting: 0,
+            tags: Vec::new(),
         }
     }
 }
@@ -108,6 +112,7 @@ impl Worker {
     }
 
     pub fn run(&self) -> Result<()> {
+        validate_pull_tags(&self.options.tags)?;
         let run_guard = self.sync.try_enter_run()?;
         if self.sync.is_stopped() {
             self.finish_run(run_guard);
@@ -157,6 +162,7 @@ impl Worker {
     }
 
     pub fn run_once(&self) -> Result<usize> {
+        validate_pull_tags(&self.options.tags)?;
         let outcome = self.run_once_inner().map_err(RunOnceError::into_error);
         if self.sync.take_deferred_close_if_idle() {
             self.finish_close();

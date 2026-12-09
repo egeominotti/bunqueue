@@ -6,7 +6,11 @@ import type { Command } from '../../../domain/types/command';
 import type { Response } from '../../../domain/types/response';
 import * as resp from '../../../domain/types/response';
 import { validateGroupPullOptions } from '../../../domain/types/group';
-import { normalizePullFilter, validatePullFilterField } from '../../../domain/types/pullFilter';
+import {
+  normalizePullFilter,
+  validatePullFilterField,
+  validatePullFilterTags,
+} from '../../../domain/types/pullFilter';
 import { pullTimeoutArgument } from '../../../domain/job/options';
 import { safeTimeout } from '../../../shared/timers';
 import type { HandlerContext } from '../types';
@@ -60,9 +64,14 @@ export async function handlePull(
     validateGroupPullOptions(cmd.group) ??
     validateLockDuration(cmd.lockTtl, 'lockTtl') ??
     validatePullFilterField(cmd.minWaitMs, 'minWaitMs') ??
-    validatePullFilterField(cmd.minWaiting, 'minWaiting');
+    validatePullFilterField(cmd.minWaiting, 'minWaiting') ??
+    validatePullFilterTags(cmd.tags);
   if (pullError) return resp.error(pullError, reqId);
-  const pullFilter = normalizePullFilter({ minWaitMs: cmd.minWaitMs, minWaiting: cmd.minWaiting });
+  const pullFilter = normalizePullFilter({
+    minWaitMs: cmd.minWaitMs,
+    minWaiting: cmd.minWaiting,
+    tags: cmd.tags,
+  });
   const startedAt = Date.now();
 
   if (cmd.owner) {
@@ -122,9 +131,14 @@ export async function handlePullBatch(
     validateGroupPullOptions(cmd.group) ??
     validateLockDuration(cmd.lockTtl, 'lockTtl') ??
     validatePullFilterField(cmd.minWaitMs, 'minWaitMs') ??
-    validatePullFilterField(cmd.minWaiting, 'minWaiting');
+    validatePullFilterField(cmd.minWaiting, 'minWaiting') ??
+    validatePullFilterTags(cmd.tags);
   if (pullError) return resp.error(pullError, reqId);
-  const pullFilter = normalizePullFilter({ minWaitMs: cmd.minWaitMs, minWaiting: cmd.minWaiting });
+  const pullFilter = normalizePullFilter({
+    minWaitMs: cmd.minWaitMs,
+    minWaiting: cmd.minWaiting,
+    tags: cmd.tags,
+  });
   const startedAt = Date.now();
 
   if (cmd.owner) {

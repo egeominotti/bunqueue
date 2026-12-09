@@ -13,7 +13,6 @@ import type { JobProxyContext } from './job';
 export interface ExtendedJobOptions extends JobOptions {
   ttl?: number;
   dependsOn?: string[];
-  tags?: string[];
   groupId?: string;
 }
 

@@ -8,7 +8,7 @@ import socket as _socket
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Sequence, Tuple
 
 from .ack_batcher import AckBatcher
 from .connection import Connection, TlsOption
@@ -17,7 +17,12 @@ from .job import Job
 from .sdk_clamps import clamp_batch_size
 from .telemetry import TelemetryHandler
 from .worker_errors import report_pull_error
-from .worker_options import empty_pull_wait_s, resolve_pull_filter, resolve_worker_durations
+from .worker_options import (
+    empty_pull_wait_s,
+    resolve_pull_filter,
+    resolve_pull_tags,
+    resolve_worker_durations,
+)
 from .worker_runtime import WorkerRuntime
 
 logger = logging.getLogger("bunqueue")
@@ -52,6 +57,7 @@ class Worker(EventEmitter, WorkerRuntime):
         on_telemetry: Optional[TelemetryHandler] = None,
         min_wait_ms: int = 0,
         min_waiting: int = 0,
+        tags: Optional[Sequence[str]] = None,
     ) -> None:
         super().__init__()
         if concurrency < 1:
@@ -66,6 +72,7 @@ class Worker(EventEmitter, WorkerRuntime):
             resolve_worker_durations(poll_timeout_ms, lock_ttl_ms, heartbeat_interval_s)
         )
         self.min_wait_ms, self.min_waiting = resolve_pull_filter(min_wait_ms, min_waiting)
+        self._tags: Optional[Tuple[str, ...]] = resolve_pull_tags(tags)
         self.worker_id = f"py-{_socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         self.name = name or self.worker_id
         self.group = dict(group) if group is not None else None
@@ -89,27 +96,7 @@ class Worker(EventEmitter, WorkerRuntime):
                 max_delay_ms=ack_batch.get("max_delay_ms", 5),
             )
 
-        self._active: Dict[int, Tuple[str, str]] = {}
-        self._delivery_seq = 0
-        self._cancelled: Dict[str, Optional[str]] = {}
-        self._job_threads: Dict[int, int] = {}
-        self._active_lock, self._lifecycle_lock = threading.Lock(), threading.Lock()
-        self._register_lock = threading.Lock()
-        self._tasks_cond = threading.Condition(self._active_lock)
-        self._in_flight_tasks = 0
-        self._slot_available, self._stop = threading.Event(), threading.Event()
-        self._force_stop, self._heartbeat_stop = threading.Event(), threading.Event()
-        self._paused, self._ready, self._done = (
-            threading.Event(), threading.Event(), threading.Event()
-        )
-        self._closed = self._force_close = self._running = False
-        self._loop_started = self._was_busy = False
-        self._executor: Optional[ThreadPoolExecutor] = None
-        self._run_thread: Optional[threading.Thread] = None
-        self._loop_thread: Optional[threading.Thread] = None
-        self._heartbeat_thread: Optional[threading.Thread] = None
-        self._processed = self._failed = 0
-        self._registered_generation = -1
+        self._init_runtime_state()
 
         if autorun:
             self.start()

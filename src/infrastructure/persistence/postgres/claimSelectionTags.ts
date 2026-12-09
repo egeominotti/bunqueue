@@ -1,0 +1,212 @@
+import type { TransactionSQL } from 'bun';
+import type { GroupPullOptions } from '../../../domain/types/group';
+import type { PostgresContext } from './context';
+import type { PostgresJobRow } from './types';
+
+export async function selectTaggedUngroupedCandidates(
+  tx: TransactionSQL,
+  ctx: PostgresContext,
+  queue: string,
+  now: number,
+  eligibleBefore: number,
+  capacity: number,
+  tags: readonly string[]
+): Promise<PostgresJobRow[]> {
+  const tagList = [...tags];
+  const [lifoProbe] = await tx<{ exists: boolean }[]>`
+    SELECT EXISTS (
+      SELECT 1 FROM bunqueue_jobs AS job
+      WHERE job.namespace = ${ctx.config.namespace} AND job.queue = ${queue}
+        AND job.group_id IS NULL AND job.lifo
+        AND job.state IN ('waiting', 'prioritized', 'delayed')
+        AND job.run_at <= ${eligibleBefore}
+        AND job.tags @> ${tx.array(tagList, 'TEXT')}
+    ) AS exists
+  `;
+  if (!lifoProbe.exists) {
+    return await tx<PostgresJobRow[]>`
+      WITH selected AS (
+        SELECT job.id, job.priority, job.run_at
+        FROM bunqueue_jobs AS job
+        WHERE job.namespace = ${ctx.config.namespace} AND job.queue = ${queue}
+          AND job.group_id IS NULL AND NOT job.lifo
+          AND job.state IN ('waiting', 'prioritized', 'delayed')
+          AND job.run_at <= ${eligibleBefore}
+          AND job.tags @> ${tx.array(tagList, 'TEXT')}
+          AND (job.ttl IS NULL OR job.created_at + job.ttl >= ${now})
+          AND NOT EXISTS (
+            SELECT 1 FROM bunqueue_dependencies AS dependency
+            WHERE dependency.namespace = job.namespace AND dependency.job_id = job.id
+              AND NOT EXISTS (
+                SELECT 1 FROM bunqueue_completions AS completion
+                WHERE completion.namespace = dependency.namespace
+                  AND completion.job_id = dependency.dependency_id
+              )
+          )
+        ORDER BY job.priority DESC, job.run_at ASC, job.id ASC
+        LIMIT ${capacity}
+        FOR UPDATE OF job SKIP LOCKED
+      )
+      SELECT job.* FROM bunqueue_jobs AS job
+      JOIN selected ON selected.id = job.id
+      WHERE job.namespace = ${ctx.config.namespace}
+      ORDER BY selected.priority DESC, selected.run_at ASC, selected.id ASC
+    `;
+  }
+  return await tx<PostgresJobRow[]>`
+    WITH selected AS (
+      SELECT job.id, job.priority, job.lifo, job.run_at
+      FROM bunqueue_jobs AS job
+      WHERE job.namespace = ${ctx.config.namespace} AND job.queue = ${queue}
+        AND job.group_id IS NULL
+        AND job.state IN ('waiting', 'prioritized', 'delayed')
+        AND job.run_at <= ${eligibleBefore}
+        AND job.tags @> ${tx.array(tagList, 'TEXT')}
+        AND (job.ttl IS NULL OR job.created_at + job.ttl >= ${now})
+        AND NOT EXISTS (
+          SELECT 1 FROM bunqueue_dependencies AS dependency
+          WHERE dependency.namespace = job.namespace AND dependency.job_id = job.id
+            AND NOT EXISTS (
+              SELECT 1 FROM bunqueue_completions AS completion
+              WHERE completion.namespace = dependency.namespace
+                AND completion.job_id = dependency.dependency_id
+            )
+        )
+      ORDER BY job.priority DESC,
+        CASE WHEN job.lifo THEN 0 ELSE 1 END,
+        CASE WHEN job.lifo THEN job.id END DESC,
+        CASE WHEN NOT job.lifo THEN job.run_at END,
+        job.id
+      LIMIT ${capacity}
+      FOR UPDATE OF job SKIP LOCKED
+    )
+    SELECT job.* FROM bunqueue_jobs AS job
+    JOIN selected ON selected.id = job.id
+    WHERE job.namespace = ${ctx.config.namespace}
+    ORDER BY selected.priority DESC,
+      CASE WHEN selected.lifo THEN 0 ELSE 1 END,
+      CASE WHEN selected.lifo THEN selected.id END DESC,
+      CASE WHEN NOT selected.lifo THEN selected.run_at END,
+      selected.id
+  `;
+}
+
+export async function selectTaggedGroupedCandidates(
+  tx: TransactionSQL,
+  ctx: PostgresContext,
+  input: {
+    queue: string;
+    now: number;
+    eligibleBefore: number;
+    capacity: number;
+    options?: GroupPullOptions;
+    tags: readonly string[];
+  }
+): Promise<PostgresJobRow[]> {
+  const { queue, now, eligibleBefore, capacity, options, tags } = input;
+  const tagList = [...tags];
+  const concurrency = options?.concurrency ?? null;
+  const rateMax = options?.limit?.max ?? null;
+  const affinity = options?.affinity ?? null;
+  return await tx<PostgresJobRow[]>`
+    WITH ready AS (
+      SELECT job.id, job.group_id, job.run_at, COALESCE(job.weight, 1) AS weight,
+        (job.tags @> ${tx.array(tagList, 'TEXT')}) AS tags_match,
+        row_number() OVER (
+          PARTITION BY job.group_id
+          ORDER BY job.priority, job.run_at, job.group_order, job.id
+        ) AS group_position
+      FROM bunqueue_jobs AS job
+      WHERE job.namespace = ${ctx.config.namespace} AND job.queue = ${queue}
+        AND job.group_id IS NOT NULL
+        AND (CAST(${affinity} AS TEXT) IS NULL OR job.group_id = CAST(${affinity} AS TEXT))
+        AND job.state IN ('waiting', 'prioritized', 'delayed')
+        AND job.run_at <= ${now}
+        AND (job.ttl IS NULL OR job.created_at + job.ttl >= ${now})
+        AND NOT EXISTS (
+          SELECT 1 FROM bunqueue_dependencies AS dependency
+          WHERE dependency.namespace = job.namespace AND dependency.job_id = job.id
+            AND NOT EXISTS (
+              SELECT 1 FROM bunqueue_completions AS completion
+              WHERE completion.namespace = dependency.namespace
+                AND completion.job_id = dependency.dependency_id
+            )
+        )
+    ), ordered_ready AS (
+      SELECT ready.id, ready.group_id, ready.group_position, ready.weight,
+        MAX(ready.run_at) OVER (
+          PARTITION BY ready.group_id
+          ORDER BY ready.group_position
+          ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ) AS prefix_max_run_at,
+        BOOL_AND(ready.tags_match) OVER (
+          PARTITION BY ready.group_id
+          ORDER BY ready.group_position
+          ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ) AS prefix_tags_match,
+        SUM(ready.weight) OVER (
+          PARTITION BY ready.group_id
+          ORDER BY ready.group_position
+          ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ) AS prefix_weight
+      FROM ready
+    ), active AS (
+      SELECT group_id, COUNT(*)::integer AS count
+      FROM bunqueue_jobs
+      WHERE namespace = ${ctx.config.namespace} AND queue = ${queue}
+        AND group_id IS NOT NULL AND state = 'active'
+      GROUP BY group_id
+    ), capacities AS (
+      SELECT groups.group_id, groups.last_served, groups.rate_count AS group_rate_count,
+        CASE WHEN CAST(${rateMax} AS BIGINT) IS NULL THEN NULL
+          ELSE COALESCE(groups.rate_limit, CAST(${rateMax} AS BIGINT))
+        END AS rate_limit_eff,
+        CASE WHEN CAST(${rateMax} AS BIGINT) IS NULL THEN NULL
+          ELSE GREATEST(
+            0,
+            COALESCE(groups.rate_limit, CAST(${rateMax} AS BIGINT)) - groups.rate_count
+          )
+        END AS rate_available,
+        LEAST(
+          ${capacity},
+          CASE WHEN CAST(${concurrency} AS BIGINT) IS NULL THEN ${capacity}
+            ELSE GREATEST(
+              0,
+              COALESCE(groups.concurrency_limit, CAST(${concurrency} AS BIGINT))
+                - COALESCE(active.count, 0)
+            )
+          END
+        ) AS slot_available
+      FROM bunqueue_group_state AS groups
+      LEFT JOIN active ON active.group_id = groups.group_id
+      WHERE groups.namespace = ${ctx.config.namespace} AND groups.queue = ${queue}
+        AND groups.paused = FALSE
+        AND (groups.manual_rate_limit_until IS NULL OR groups.manual_rate_limit_until <= ${now})
+    ), selected AS (
+      SELECT ordered_ready.id, ordered_ready.group_id, ordered_ready.group_position,
+        capacities.last_served
+      FROM ordered_ready JOIN capacities ON capacities.group_id = ordered_ready.group_id
+      WHERE ordered_ready.group_position <= capacities.slot_available
+        AND ordered_ready.prefix_max_run_at <= ${eligibleBefore}
+        AND ordered_ready.prefix_tags_match
+        AND (
+          capacities.rate_available IS NULL
+          OR ordered_ready.prefix_weight <= capacities.rate_available
+          OR (
+            ordered_ready.group_position = 1
+            AND capacities.group_rate_count = 0
+            AND capacities.rate_limit_eff > 0
+            AND ordered_ready.weight > capacities.rate_limit_eff
+          )
+        )
+    )
+    SELECT job.* FROM bunqueue_jobs AS job
+    JOIN selected ON selected.id = job.id
+    WHERE job.namespace = ${ctx.config.namespace}
+      AND job.state IN ('waiting', 'prioritized', 'delayed')
+      AND job.run_at <= ${eligibleBefore}
+    ORDER BY selected.group_position, selected.last_served NULLS FIRST, selected.group_id
+    FOR UPDATE OF job SKIP LOCKED
+    LIMIT ${capacity}
+  `;
+}

@@ -14,7 +14,8 @@ its 0.2.0 meaning: ``lockTtl: null`` on the wire, the broker's default lease.
 
 from __future__ import annotations
 
-from typing import Any, Optional, Tuple
+from collections.abc import Sequence
+from typing import Any, Dict, Optional, Tuple
 
 from .durations import MAX_DELAY_MS, require_duration
 from .sdk_clamps import MAX_POLL_TIMEOUT_MS, clamp_poll_timeout, heartbeat_interval
@@ -23,12 +24,17 @@ __all__ = [
     "EMPTY_LONG_POLL_WAIT_S",
     "EMPTY_POLL_WAIT_S",
     "MAX_POLL_TIMEOUT_MS",
+    "MAX_PULL_FILTER_TAG_LENGTH",
+    "MAX_PULL_FILTER_TAGS",
     "empty_pull_wait_s",
     "resolve_pull_filter",
+    "resolve_pull_tags",
     "resolve_worker_durations",
 ]
 
 _MAX_PULL_FILTER_INT = int(MAX_DELAY_MS)  # 2**53 - 1
+MAX_PULL_FILTER_TAGS = 64
+MAX_PULL_FILTER_TAG_LENGTH = 256
 
 Number = Any  # int or float, kept as given so whole numbers stay ints on the wire
 
@@ -87,3 +93,45 @@ def resolve_pull_filter(min_wait_ms: Any = 0, min_waiting: Any = 0) -> Tuple[int
         _require_pull_filter_int(min_wait_ms, "min_wait_ms"),
         _require_pull_filter_int(min_waiting, "min_waiting"),
     )
+
+
+def _utf16_len(value: str) -> int:
+    """Count UTF-16 code units without failing on lone surrogates (JS .length parity)."""
+    return sum(2 if ord(ch) > 0xFFFF else 1 for ch in value)
+
+
+def resolve_pull_tags(tags: Any = None) -> Optional[Tuple[str, ...]]:
+    """Validate and deduplicate Worker capability tags (1..64 strings, 1..256 UTF-16 units)."""
+    if tags is None:
+        return None
+    if isinstance(tags, (str, bytes, bytearray, memoryview, range)) or not isinstance(
+        tags, Sequence
+    ):
+        raise TypeError(
+            f"tags must be a sequence of non-empty strings or None (got {type(tags).__name__})"
+        )
+    if len(tags) > MAX_PULL_FILTER_TAGS:
+        raise ValueError(
+            f"tags must contain at most {MAX_PULL_FILTER_TAGS} entries (got {len(tags)})"
+        )
+    items = tuple(tags)
+    if len(items) > MAX_PULL_FILTER_TAGS:
+        raise ValueError(
+            f"tags must contain at most {MAX_PULL_FILTER_TAGS} entries (got {len(items)})"
+        )
+    deduped: Dict[str, None] = {}
+    for idx, tag in enumerate(items):
+        if not isinstance(tag, str):
+            raise TypeError(
+                f"tags[{idx}] must be a non-empty string (got {type(tag).__name__})"
+            )
+        utf16_len = _utf16_len(tag)
+        if utf16_len == 0 or utf16_len > MAX_PULL_FILTER_TAG_LENGTH:
+            raise ValueError(
+                f"tags[{idx}] must be 1..{MAX_PULL_FILTER_TAG_LENGTH} UTF-16 code units "
+                f"(got length {utf16_len})"
+            )
+        if "\x00" in tag:
+            raise ValueError(f"tags[{idx}] must not contain NUL characters")
+        deduped[str(tag) if type(tag) is not str else tag] = None
+    return tuple(deduped) if deduped else None

@@ -34,6 +34,24 @@ pub fn process_until(
     let batch_size = request["batchSize"].as_i64().unwrap_or(10).max(0) as usize;
     let min_wait_ms = request["minWaitMs"].as_u64().unwrap_or(0);
     let min_waiting = request["minWaiting"].as_u64().unwrap_or(0) as usize;
+    let tags = match &request["tags"] {
+        Json::Null => Vec::new(),
+        Json::Array(items) => items
+            .iter()
+            .map(|item| {
+                item.as_str().map(str::to_owned).ok_or_else(|| {
+                    bunqueue_client::Error::Command(
+                        "tags must be an array of non-empty strings".into(),
+                    )
+                })
+            })
+            .collect::<bunqueue_client::Result<Vec<_>>>()?,
+        _ => {
+            return Err(bunqueue_client::Error::Command(
+                "tags must be an array of non-empty strings".into(),
+            ));
+        }
+    };
     let timeout_ms = request["timeoutMs"].as_i64().unwrap_or(20_000).max(0) as u64;
     let worker = Worker::new(
         queue_name,
@@ -44,6 +62,7 @@ pub fn process_until(
             poll_timeout_ms: 300,
             min_wait_ms,
             min_waiting,
+            tags,
             ..Default::default()
         },
     );

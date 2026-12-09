@@ -106,6 +106,20 @@ impl Job {
             .filter(|&weight| (1..=MAX_SAFE_INT).contains(&weight))
     }
 
+    /// Job capability tags attached on enqueue (`Vec::new()` when untagged).
+    pub fn tags(&self) -> Vec<String> {
+        get(&self.raw, "tags")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn stacktrace(&self) -> Vec<String> {
         get(&self.raw, "stacktrace")
             .map(strings)

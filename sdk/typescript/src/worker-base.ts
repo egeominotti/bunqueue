@@ -42,6 +42,7 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
   readonly group: WorkerGroupOptions | undefined;
   readonly minWaitMs: number;
   readonly minWaiting: number;
+  readonly tags: readonly string[] | undefined;
   readonly workerId: string;
   readonly name: string;
   readonly connection: Connection;
@@ -82,6 +83,7 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
     this.group = resolved.group;
     this.minWaitMs = resolved.minWaitMs;
     this.minWaiting = resolved.minWaiting;
+    this.tags = resolved.tags;
     this.ackBatchOptions = resolved.ackBatch;
     this.workerId = createWorkerId();
     this.name = opts.name ?? this.workerId;

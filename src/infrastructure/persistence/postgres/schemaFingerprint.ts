@@ -18,6 +18,7 @@ export async function hasCurrentPostgresCatalogObjects(tx: TransactionSQL): Prom
         ('bunqueue_jobs', 'lease_broker_session_id', 'text', FALSE, 'none'),
         ('bunqueue_jobs', 'lease_duration_ms', 'bigint', FALSE, 'none'),
         ('bunqueue_jobs', 'weight', 'bigint', TRUE, 'one'),
+        ('bunqueue_jobs', 'tags', 'text[]', TRUE, 'empty_text_array'),
         ('bunqueue_workers', 'broker_session_id', 'text', FALSE, 'none'),
         ('bunqueue_queue_state', 'rate_limit', 'bigint', FALSE, 'none'),
         ('bunqueue_queue_state', 'rate_count', 'bigint', TRUE, 'zero'),
@@ -139,6 +140,10 @@ export async function hasCurrentPostgresCatalogObjects(tx: TransactionSQL): Prom
               lower(COALESCE(pg_get_expr(defaults.adbin, defaults.adrelid), '')),
               '[()[:space:]]', '', 'g'
             ) IN ('false', 'false::boolean')
+            WHEN 'empty_text_array' THEN regexp_replace(
+              lower(COALESCE(pg_get_expr(defaults.adbin, defaults.adrelid), '')),
+              '[()[:space:]]', '', 'g'
+            ) IN ('''{}''::text[]', 'array[]::text[]')
             ELSE defaults.oid IS NULL
           END,
           FALSE
@@ -184,6 +189,30 @@ export async function hasCurrentPostgresCatalogObjects(tx: TransactionSQL): Prom
         LEFT JOIN pg_class AS index_class ON index_class.oid = to_regclass(expected.index_name)
         LEFT JOIN pg_index AS indexes ON indexes.indexrelid = index_class.oid
         LEFT JOIN pg_am AS access_method ON access_method.oid = index_class.relam
+      )
+      AND EXISTS (
+        SELECT 1
+        FROM pg_class AS index_class
+        JOIN pg_index AS indexes ON indexes.indexrelid = index_class.oid
+        JOIN pg_am AS access_method ON access_method.oid = index_class.relam
+        WHERE index_class.oid = to_regclass('bunqueue_jobs_tags_gin_idx')
+          AND indexes.indrelid = to_regclass('bunqueue_jobs')
+          AND indexes.indisvalid AND indexes.indisready
+          AND NOT indexes.indisunique AND NOT indexes.indisprimary
+          AND indexes.indnkeyatts = 1 AND indexes.indnatts = 1
+          AND indexes.indexprs IS NULL
+          AND access_method.amname = 'gin'
+          AND ARRAY(
+            SELECT attribute.attname::text
+            FROM unnest(indexes.indkey::smallint[]) WITH ORDINALITY AS key(attnum, position)
+            JOIN pg_attribute AS attribute
+              ON attribute.attrelid = indexes.indrelid AND attribute.attnum = key.attnum
+            ORDER BY key.position
+          ) = ARRAY['tags']
+          AND regexp_replace(
+            lower(COALESCE(pg_get_expr(indexes.indpred, indexes.indrelid), '')),
+            '[()[:space:]]', '', 'g'
+          ) = 'state=anyarray[''waiting''::text,''prioritized''::text,''delayed''::text]'
       )
       AND (
         SELECT COALESCE(bool_and(EXISTS (

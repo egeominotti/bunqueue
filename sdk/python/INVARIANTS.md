@@ -138,7 +138,13 @@ must preserve the wire contract and lifecycle semantics.
   `PULLB` for backward compatibility with older brokers, while positive values
   travel as top-level `minWaitMs` and `minWaiting` (and `Bunqueue` Simple Mode
   validates and forwards both options and their `minWaitMs`/`minWaiting`
-  aliases to `Worker`). After an
+  aliases to `Worker`). `tags`, when not `None`, must be a sequence (not
+  `str`, `bytes`, `bytearray`, `memoryview`, or `range`) of at most 64 `str`
+  items, each 1..256 UTF-16 code units with no NUL (`\x00`) bytes; duplicates are
+  removed preserving insertion order, empty sequences normalize to `None`, and
+  `"tags"` is sent on `PULLB` only when non-empty (and `Bunqueue` Simple Mode
+  validates and forwards `tags` to `Worker` before constructing `Queue` or
+  `Worker`). After an
   empty pull the loop waits 10 ms, or 50 ms at poll timeout 0, as the main
   client does; it never re-polls with zero delay.
 - The pull loop classifies each failure (`bunqueue/worker_errors.py`, mirror

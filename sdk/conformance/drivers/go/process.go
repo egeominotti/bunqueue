@@ -111,12 +111,28 @@ func processUntil(req map[string]any) error {
 	if v, ok := req["minWaiting"]; ok {
 		workerOpts.MinWaiting = int(num(v, 0))
 	}
+	if rawVal, exists := req["tags"]; exists && rawVal != nil {
+		rawTags, ok := rawVal.([]any)
+		if !ok {
+			return fmt.Errorf("tags must be an array of strings")
+		}
+		tags := make([]string, len(rawTags))
+		for i, raw := range rawTags {
+			s, ok := raw.(string)
+			if !ok {
+				return fmt.Errorf("tags[%d] must be a string", i)
+			}
+			tags[i] = s
+		}
+		workerOpts.Tags = tags
+	}
 	worker := bunqueue.NewWorker(queueName, processor, workerOpts)
 	worker.On("error", func(...any) {})
 	worker.On("failed", func(...any) {})
+	var runErr error
 	done := make(chan struct{})
 	go func() {
-		worker.Run()
+		runErr = worker.Run()
 		close(done)
 	}()
 	defer func() {
@@ -152,6 +168,13 @@ func processUntil(req map[string]any) error {
 	for time.Now().Before(deadline) {
 		if reached() {
 			return nil
+		}
+		select {
+		case <-done:
+			if runErr != nil {
+				return runErr
+			}
+		default:
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

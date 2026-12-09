@@ -59,6 +59,8 @@ class WorkerRuntime(WorkerLifecycle):
             pull_cmd["minWaitMs"] = self.min_wait_ms
         if self.min_waiting > 0:
             pull_cmd["minWaiting"] = self.min_waiting
+        if self._tags:
+            pull_cmd["tags"] = list(self._tags)
 
         response = self.connection.call(pull_cmd, timeout=self.poll_timeout_ms / 1000 + 10)
         if self.connection.connected and self.connection.generation != self._registered_generation:

@@ -342,6 +342,7 @@ its number; "clamped" values above the maximum are stored as the maximum
 | `dedup.ttl`, `debounceTtl`                 | finite; clamped                                                                                 |
 | `repeat.every`                             | positive finite; clamped                                                                        |
 | `PULL`/`PULLB` `minWaitMs`, `minWaiting`   | non-negative safe integer (`0..Number.MAX_SAFE_INTEGER`), default `0` (`src/domain/types/pullFilter.ts`) |
+| `PULL`/`PULLB` `tags`                      | array of up to 64 non-empty strings (`1..256` UTF-16 code units, no NUL `\0`); empty array disables (`src/domain/types/pullFilter.ts`) |
 
 | Option                      | Type                                                                | Default      |
 | --------------------------- | ------------------------------------------------------------------- | ------------ |
@@ -1516,8 +1517,14 @@ PostgreSQL server major.
 
 Schema initialization runs inside a transaction guarded by a domain-separated
 64-bit `hashtextextended` advisory key. The current
-`POSTGRES_SCHEMA_VERSION` is **25**. Additive `ALTER TABLE ... ADD COLUMN IF NOT
+`POSTGRES_SCHEMA_VERSION` is **26**. Additive `ALTER TABLE ... ADD COLUMN IF NOT
 EXISTS` statements upgrade earlier development schemas before version insertion.
+The v26 migration adds `bunqueue_jobs.tags TEXT[] NOT NULL DEFAULT '{}'` and a
+partial GIN index `bunqueue_jobs_tags_gin_idx` (`WHERE state IN ('waiting',
+'prioritized', 'delayed')`, both fingerprinted in `schemaFingerprint.ts`) plus
+keyset-paginated live-row tag backfill (`backfillPostgresJobTags` in
+`jobTags.ts`) decoding pre-existing `payload` tags during `v25 -> v26` upgrade
+or column repair with zero data loss.
 The v25 migration adds `bunqueue_jobs.weight BIGINT NOT NULL DEFAULT 1` and
 widens `bunqueue_queue_state.rate_limit` and `bunqueue_queue_state.rate_count`
 from `INTEGER` to `BIGINT` (all fingerprinted in `schemaFingerprint.ts`) so
@@ -1823,9 +1830,12 @@ treated as commit order.
 Primary key: `version`; `applied_at` stores the application timestamp for that
 schema version, and `min_compatible_version INTEGER` records the oldest broker
 schema version allowed to run against that migration during expand-and-contract
-rolling upgrades (`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 25` for v25). The
+rolling upgrades (`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 26` for v26). The
 schema version is database-global because all bunqueue namespaces share the same
-physical tables. Schema v25 adds `bunqueue_jobs.weight BIGINT NOT NULL DEFAULT 1`
+physical tables. Schema v26 adds `bunqueue_jobs.tags TEXT[] NOT NULL DEFAULT '{}'`
+with partial GIN index `bunqueue_jobs_tags_gin_idx` and automatic live-row
+backfill from `payload` for stateless worker capability/tag routing; schema v25
+adds `bunqueue_jobs.weight BIGINT NOT NULL DEFAULT 1`
 and widens `bunqueue_queue_state.{rate_limit,rate_count}` to `BIGINT` for
 weighted rate limiting (TPM); schema v24 adds nullable `bunqueue_jobs.lease_duration_ms BIGINT`
 to preserve exact claimed worker `lockDuration` across durationless heartbeats

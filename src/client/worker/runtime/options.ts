@@ -1,6 +1,10 @@
 import type { ConnectionOptions, WorkerOptions } from '../../types';
 import { assertGroupPullOptions } from '../../../domain/types/group';
-import { assertPullFilterField, normalizePullFilter } from '../../../domain/types/pullFilter';
+import {
+  assertPullFilterField,
+  assertPullFilterTags,
+  normalizePullFilter,
+} from '../../../domain/types/pullFilter';
 import { assertDuration, assertInteger, describeValue } from '../../../shared/durations';
 import { rejectLegacyConnectionOptions } from '../../legacyConnectionOptions';
 import { resolveToken } from '../../resolveToken';
@@ -115,7 +119,8 @@ export function resolveWorkerOptions(
   assertGroupPullOptions(options.group);
   const minWaitMs = assertPullFilterField(options.minWaitMs, 'minWaitMs', 'Worker: ');
   const minWaiting = assertPullFilterField(options.minWaiting, 'minWaiting', 'Worker: ');
-  const pullFilter = normalizePullFilter({ minWaitMs, minWaiting });
+  const tags = assertPullFilterTags(options.tags, 'Worker: ');
+  const pullFilter = normalizePullFilter({ minWaitMs, minWaiting, tags });
   const durations = resolveDurations(options);
   // It gates starts and sizes the TCP pool (min(concurrency, 8)).
   const concurrency = resolveWorkerConcurrency(options.concurrency ?? 1, 'Worker: concurrency');

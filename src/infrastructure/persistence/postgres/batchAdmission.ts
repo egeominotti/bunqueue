@@ -6,6 +6,7 @@ import { recordPostgresJobEvents } from './batchEvents';
 import { encodePostgresValue, postgresStateForJob } from './codec';
 import { databaseNow, type PostgresContext } from './context';
 import { postgresPriorityColumn } from './priorityColumn';
+import { postgresJobTags } from './jobTags';
 import { retirePostgresCompletionGenerations } from './completionLifecycle';
 import { lockPostgresDependencyCompletions } from './dependencyPromotion';
 import type { PostgresJobState } from './types';
@@ -44,6 +45,7 @@ type BatchAdmissionRecord = Record<PropertyKey, unknown> & {
   readonly group_id: string | null;
   readonly group_order: number | string | bigint | null;
   readonly weight: number;
+  readonly tags: unknown;
 };
 
 export class PostgresBatchAdmissionConflict extends Error {
@@ -107,6 +109,7 @@ function prepareAdmissions(jobs: readonly Job[], now: number): PreparedAdmission
 }
 
 function toRecords(
+  tx: TransactionSQL,
   prepared: readonly PreparedAdmission[],
   namespace: string,
   now: number,
@@ -135,6 +138,7 @@ function toRecords(
     group_id: job.groupId,
     group_order: groupOrders.get(position) ?? null,
     weight: resolveJobWeight(job),
+    tags: tx.array(postgresJobTags(job), 'TEXT'),
   }));
 }
 
@@ -167,7 +171,7 @@ async function insertRows(
   signal?: AbortSignal
 ): Promise<void> {
   const groupOrders = await allocateGroupOrders(tx, prepared);
-  const records = toRecords(prepared, ctx.config.namespace, now, groupOrders);
+  const records = toRecords(tx, prepared, ctx.config.namespace, now, groupOrders);
   let insertedCount = 0;
   for (let offset = 0; offset < records.length; offset += 1000) {
     assertPostgresOperationNotAborted(signal);
@@ -195,7 +199,8 @@ async function insertRows(
         'custom_id',
         'group_id',
         'group_order',
-        'weight'
+        'weight',
+        'tags'
       )}
       ON CONFLICT DO NOTHING
       RETURNING id

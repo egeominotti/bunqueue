@@ -7,6 +7,19 @@ import (
 	"time"
 )
 
+const (
+	workerMaxStackLines = 10 // server persists the FIRST stackTraceLimit lines (default 10)
+	// Pauses after a pull that returned no jobs, mirroring the main client's
+	// rule in src/client/worker/runtime/polling.ts
+	// (`pollTimeout > 0 ? 10 : drainDelay`, drainDelay default 50):
+	//   - emptyPollDelay after a non-blocking pull (poll timeout 0), which the
+	//     broker answers at once, so the loop would otherwise re-poll with zero delay;
+	//   - emptyLongPollDelay after a long poll, so a 1 ms poll timeout cannot
+	//     re-poll an empty queue hundreds of times per second.
+	emptyPollDelay     = 50 * time.Millisecond
+	emptyLongPollDelay = 10 * time.Millisecond
+)
+
 func (w *Worker) runJob(deliveryID uint64, raw map[string]any, token string) {
 	job := newJob(raw, w.commandConnection, token)
 	job.onTransition = func() {

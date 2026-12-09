@@ -63,6 +63,7 @@ async function processUntil(req: Req): Promise<void> {
       ...(req.batchSize !== undefined ? { batchSize: Number(req.batchSize) } : {}),
       ...(req.minWaitMs !== undefined ? { minWaitMs: Number(req.minWaitMs) } : {}),
       ...(req.minWaiting !== undefined ? { minWaiting: Number(req.minWaiting) } : {}),
+      ...(Array.isArray(req.tags) ? { tags: req.tags.map(String) } : {}),
     }
   );
   worker.on('error', () => {});

@@ -19,7 +19,8 @@ export class ShardLimits extends ShardKeys {
     queue: string,
     now: number,
     options?: GroupPullOptions,
-    minWaitMs = 0
+    minWaitMs = 0,
+    tags?: readonly string[]
   ): GroupCandidate {
     return this.groupScheduler.peek(
       queue,
@@ -34,7 +35,8 @@ export class ShardLimits extends ShardKeys {
           cost
         ),
       options?.affinity,
-      minWaitMs
+      minWaitMs,
+      tags
     );
   }
   /** Admit job `jobId` into its group; on success the job holds one group slot. */

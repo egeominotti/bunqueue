@@ -85,6 +85,7 @@ export class Bunqueue<T = unknown, R = unknown> {
         pollTimeoutMs: opts.pollTimeout,
         minWaitMs: opts.minWaitMs,
         minWaiting: opts.minWaiting,
+        tags: opts.tags,
       });
       this.worker = worker;
       this.dlqrl = new DlqRateLimitManager<T>(this.queue);

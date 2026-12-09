@@ -106,6 +106,12 @@ the public entry points are listed in [`README.md`](README.md).
 - `min_wait_ms` and `min_waiting` default to `0`, are clamped to JS
   `Number.MAX_SAFE_INTEGER` (`9_007_199_254_740_991`), and are omitted from
   `PULLB` when `0` so older brokers never receive unknown fields.
+- `WorkerOptions::tags` defaults to empty (`Vec::new()`), is omitted from
+  `PULLB` when empty, deduplicates valid entries preserving insertion order, and
+  rejects more than 64 entries, empty strings, strings exceeding 256 UTF-16 code
+  units, or NUL characters with `Error::Command` before opening any socket in
+  `Worker::run()` and `Worker::run_once()`. `Job::tags()` exposes job tags
+  consistently across `Queue::add`, `Queue::get_job`, `PULLB`, and `PUSHF`.
 - A `lock_ttl_ms` of zero or less falls back to the 30000 ms default; the broker
   would grant a lease that had already expired, so a job could be delivered
   again while still running.

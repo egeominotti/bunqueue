@@ -75,6 +75,7 @@ export interface PullCommand extends BaseCommand {
   readonly group?: GroupPullOptions;
   readonly minWaitMs?: number;
   readonly minWaiting?: number;
+  readonly tags?: string[];
 }
 
 export interface PullBatchCommand extends BaseCommand {
@@ -87,6 +88,7 @@ export interface PullBatchCommand extends BaseCommand {
   readonly group?: GroupPullOptions;
   readonly minWaitMs?: number;
   readonly minWaiting?: number;
+  readonly tags?: string[];
 }
 
 export interface AckCommand extends BaseCommand {

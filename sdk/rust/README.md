@@ -116,12 +116,16 @@ already finalized that exact lease generation (for example, by job timeout),
 its acknowledged `already-finalized` no-op still settles the attempt but cannot
 replace the broker's terminal state or persisted result.
 
-`WorkerOptions` also supports stateless broker-side pull predicates for tiered
-and overflow workers: `min_wait_ms` claims only ready jobs whose
-`runAt <= now - min_wait_ms`, and `min_waiting` claims only when ready
-non-expired queue depth is at least `min_waiting`. Both default to `0`
-(disabled, omitted from `PULLB`) and are clamped to JS
-`Number.MAX_SAFE_INTEGER` (`9_007_199_254_740_991`).
+`WorkerOptions` also supports stateless broker-side pull predicates for tiered,
+overflow, and capability-routed workers: `min_wait_ms` claims only ready jobs
+whose `runAt <= now - min_wait_ms`, `min_waiting` claims only when ready
+non-expired queue depth is at least `min_waiting`, and `tags` claims only jobs
+carrying every specified tag (`job.tags @> tags`). Numeric predicates default to
+`0` (omitted from `PULLB`) and are clamped to JS `Number.MAX_SAFE_INTEGER`
+(`9_007_199_254_740_991`); `tags` defaults to empty (omitted from `PULLB`),
+deduplicates valid entries preserving insertion order, and rejects more than 64
+tags, empty tags, tags over 256 UTF-16 code units, or NUL characters before I/O.
+Jobs expose attached tags through `Job::tags() -> Vec<String>`.
 
 `JobOptions` supports optional per-job rate-limit cost/weight for TPM and
 credit budgets via `JobOptions::weight` or the `.weight(u64)` builder
@@ -140,9 +144,9 @@ and queried jobs expose the parsed cost through `Job::weight() -> Option<u64>`.
 | DLQ        | `get_dlq`, `retry_dlq`, `purge_dlq`                                                                                                                                                                       |
 | Schedulers | `upsert_job_scheduler` (cron pattern or fixed interval, execution limit, timezone, priority, deduplication, `skip_missed_on_restart`, `prevent_overlap`), `get_job_scheduler`, `remove_job_scheduler`     |
 | Admin      | `set_rate_limit` (optional duration window and broker-side TTL), `clear_rate_limit`, `ping`                                                                                                               |
-| Job        | `token`, `weight`, `update_progress`, `log`, `extend_lock`, and lease-bound `move_to_delayed`, `move_to_wait`, `move_to_waiting_children`, `change_delay`, `discard` on a `Job` handle                    |
+| Job        | `token`, `weight`, `tags`, `update_progress`, `log`, `extend_lock`, and lease-bound `move_to_delayed`, `move_to_wait`, `move_to_waiting_children`, `change_delay`, `discard` on a `Job` handle                    |
 | Flows      | `FlowProducer` (`new`, `with_connection`, `Clone`): atomic parent/child trees (`add`) and dependency chains (`add_chain`)                                                                                 |
-| Worker     | single-runner `run()`, at most `concurrency` processor threads, batch pulls capped by concurrency, `min_wait_ms` / `min_waiting` pull predicates, batched `JobHeartbeatB` lease renewal, ACK-gated completion, reconnect-safe registration, graceful `stop()` and drain-aware `close()` |
+| Worker     | single-runner `run()`, at most `concurrency` processor threads, batch pulls capped by concurrency, `min_wait_ms` / `min_waiting` / `tags` pull predicates, batched `JobHeartbeatB` lease renewal, ACK-gated completion, reconnect-safe registration, graceful `stop()` and drain-aware `close()` |
 
 ## Security
 

@@ -178,6 +178,14 @@ above `2^53 - 1` to `2^53 - 1`, are readable via `MinWaitMs()` and
 `MinWaiting()`, and are omitted from `PULLB` when `0` so older brokers stay
 compatible.
 
+Set `Tags` on `WorkerOptions` for stateless capability routing (ALL / `@>`
+containment: the worker claims only jobs whose `tags` include every tag in
+`WorkerOptions.Tags`). Tags are validated (at most 64 entries, each 1..256
+UTF-16 code units with no NUL byte), deduplicated in first-seen order, copied
+defensively, readable via `Worker.Tags()` (and per job via `Job.Tags()`), and
+omitted from `PULLB` when empty for backward compatibility. Invalid `Tags`
+configurations fail fast from `Worker.Run()` before any network I/O.
+
 Connection telemetry is optional, synchronous and payload-free:
 
 ```go

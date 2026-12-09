@@ -162,4 +162,52 @@ await withBroker(async (connection) => {
     if (weightWorker) await weightWorker.close();
     await weightQueue.disconnect();
   }
+
+  // Capability / tag routing (tags) through compiled canonical Worker
+  const tagsName = `canonical-tags-${randomUUID()}`;
+  const tagsQueue = new Queue(tagsName, { embedded: false, connection });
+  const h100Seen = [];
+  const plainSeen = [];
+  let h100Worker;
+  let plainWorker;
+  try {
+    h100Worker = new Worker(
+      tagsName,
+      async (job) => {
+        h100Seen.push(job.name);
+        return 'h100';
+      },
+      {
+        embedded: false,
+        connection,
+        tags: ['gpu:h100', 'region:eu', 'gpu:h100'],
+        pollTimeout: 300,
+        heartbeatInterval: 0,
+      }
+    );
+    await h100Worker.waitUntilReady();
+    await tagsQueue.add('h100-eu', { gpu: 'h100' }, { tags: ['gpu:h100', 'region:eu', 'llama3'] });
+    await tagsQueue.add('a100-eu', { gpu: 'a100' }, { tags: ['gpu:a100', 'region:eu'] });
+    await waitFor(() => h100Seen.length === 1);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.deepEqual(h100Seen, ['h100-eu']);
+    await h100Worker.close();
+    h100Worker = undefined;
+
+    plainWorker = new Worker(
+      tagsName,
+      async (job) => {
+        plainSeen.push(job.name);
+        return 'any';
+      },
+      { embedded: false, connection, tags: [], pollTimeout: 300, heartbeatInterval: 0 }
+    );
+    await waitFor(() => plainSeen.length === 1);
+    assert.deepEqual(plainSeen, ['a100-eu']);
+    console.log('PASS canonical Worker capability tag routing: ALL containment + empty tags');
+  } finally {
+    if (h100Worker) await h100Worker.close();
+    if (plainWorker) await plainWorker.close();
+    await tagsQueue.disconnect();
+  }
 });

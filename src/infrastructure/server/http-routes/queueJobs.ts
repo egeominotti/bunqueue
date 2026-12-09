@@ -13,6 +13,12 @@ function parseHttpPullFilterParam(raw: string | null): number | undefined {
   return /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
 }
 
+function parseHttpPullTagsParam(params: URLSearchParams): string[] | undefined {
+  const raw = params.getAll('tags');
+  if (raw.length === 0) return undefined;
+  return raw.flatMap((value) => value.split(','));
+}
+
 export async function routeQueueJobOperations(
   request: Request,
   path: string,
@@ -62,6 +68,7 @@ export async function routeQueueJobOperations(
       const timeout = parseInt(params.get('timeout') ?? '0', 10);
       const minWaitMs = parseHttpPullFilterParam(params.get('minWaitMs'));
       const minWaiting = parseHttpPullFilterParam(params.get('minWaiting'));
+      const tags = parseHttpPullTagsParam(params);
       const result = await handleCommand(
         {
           cmd: 'PULL',
@@ -69,6 +76,7 @@ export async function routeQueueJobOperations(
           timeout,
           ...(minWaitMs !== undefined ? { minWaitMs } : {}),
           ...(minWaiting !== undefined ? { minWaiting } : {}),
+          ...(tags !== undefined ? { tags } : {}),
         },
         context
       );
@@ -124,6 +132,7 @@ export async function routeQueueJobOperations(
         lockTtl: body['lockTtl'] as number | undefined,
         ...(body['minWaitMs'] !== undefined ? { minWaitMs: body['minWaitMs'] as number } : {}),
         ...(body['minWaiting'] !== undefined ? { minWaiting: body['minWaiting'] as number } : {}),
+        ...(body['tags'] !== undefined ? { tags: body['tags'] as string[] } : {}),
       },
       context
     );

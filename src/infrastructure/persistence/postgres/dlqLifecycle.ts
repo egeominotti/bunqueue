@@ -9,6 +9,7 @@ import {
 } from '../../../domain/types/dlq';
 import { MAX_TIMELINE_ENTRIES, jobId, type Job, type JobId } from '../../../domain/types/job';
 import { decodePostgresJob, encodePostgresValue } from './codec';
+import { postgresJobTags } from './jobTags';
 import { databaseNow, recordPostgresEvent, type PostgresContext } from './context';
 import {
   lockPostgresDestructionCandidates,
@@ -166,6 +167,7 @@ async function retryEntry(
   await tx`
     UPDATE bunqueue_jobs
     SET payload = ${encodePostgresValue(job)}, state = ${state}, attempts = 0,
+        tags = ${tx.array(postgresJobTags(job), 'TEXT')},
         run_at = ${now}, started_at = NULL, completed_at = NULL, result = NULL,
         dlq_entry = NULL, dlq_retry_state = ${encodePostgresValue(getDlqRetryState(job))},
         error = NULL, failure_reason = NULL, lease_owner = NULL, lease_broker_id = NULL,

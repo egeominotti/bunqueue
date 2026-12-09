@@ -2,6 +2,7 @@ import type { TransactionSQL } from 'bun';
 import { postgresAdvisoryLockName } from './advisoryLocks';
 import { databaseNow, type PostgresContext } from './context';
 import { hasCurrentPostgresGroupSchema } from './groupSchemaFingerprint';
+import { backfillPostgresJobTags } from './jobTags';
 import {
   POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION,
   POSTGRES_SCHEMA,
@@ -74,6 +75,7 @@ export async function initializePostgresSchema(ctx: PostgresContext): Promise<vo
       if (await hasCurrentSchema(tx)) return;
 
       await tx.unsafe(POSTGRES_SCHEMA).simple();
+      await backfillPostgresJobTags(tx);
       const appliedAt = await databaseNow(tx);
       await tx`
         INSERT INTO bunqueue_schema_migrations (version, applied_at, min_compatible_version)

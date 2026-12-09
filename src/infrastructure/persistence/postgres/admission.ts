@@ -4,6 +4,7 @@ import { resolveJobWeight } from '../../../domain/types/jobWeight';
 import { decodePostgresJob, encodePostgresValue, postgresStateForJob } from './codec';
 import { databaseNow, recordPostgresEvent, type PostgresContext } from './context';
 import { postgresPriorityColumn } from './priorityColumn';
+import { postgresJobTags } from './jobTags';
 import {
   clearPostgresDeduplication,
   extendPostgresDeduplication,
@@ -121,7 +122,7 @@ async function insertRow(
     INSERT INTO bunqueue_jobs (
       namespace, id, queue, payload, state, priority, lifo, run_at, created_at,
       started_at, completed_at, attempts, max_attempts, ttl, timeout, unique_key,
-      unique_expires_at, custom_id, group_id, group_order, parent_id, weight
+      unique_expires_at, custom_id, group_id, group_order, parent_id, weight, tags
     ) VALUES (
       ${ctx.config.namespace}, ${String(job.id)}, ${job.queue}, ${encodePostgresValue(job)},
       ${state}, ${postgresPriorityColumn(job.priority)}, ${job.lifo}, ${job.runAt}, ${job.createdAt},
@@ -131,7 +132,7 @@ async function insertRow(
       ${job.customId}, ${job.groupId},
       CASE WHEN CAST(${job.groupId} AS TEXT) IS NULL
         THEN NULL ELSE nextval('bunqueue_group_order_seq') END,
-      ${job.parentId}, ${resolveJobWeight(job)}
+      ${job.parentId}, ${resolveJobWeight(job)}, ${tx.array(postgresJobTags(job), 'TEXT')}
     )
   `;
   await insertDependencies(tx, ctx, job);

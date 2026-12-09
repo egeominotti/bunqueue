@@ -94,6 +94,7 @@ export abstract class WorkerManual<T = unknown, R = unknown> extends WorkerContr
     };
     if (this.opts.pullFilter?.minWaitMs) command.minWaitMs = this.opts.pullFilter.minWaitMs;
     if (this.opts.pullFilter?.minWaiting) command.minWaiting = this.opts.pullFilter.minWaiting;
+    if (this.opts.pullFilter?.tags?.length) command.tags = this.opts.pullFilter.tags;
     if (this.opts.useLocks) {
       command.owner = this.workerId;
       if (this.opts.lockDuration !== undefined) command.lockTtl = this.opts.lockDuration;

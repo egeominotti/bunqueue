@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import type { SafeTimer } from '../../../shared/timers';
 import {
   assertPullFilterField,
+  assertPullFilterTags,
   normalizePullFilter,
   type PullFilterOptions,
 } from '../../../domain/types/pullFilter';
@@ -80,7 +81,8 @@ export abstract class SandboxedState<T = unknown> extends EventEmitter {
     const concurrency = resolveConcurrency(options.concurrency);
     const minWaitMs = assertPullFilterField(options.minWaitMs, 'minWaitMs', 'SandboxedWorker: ');
     const minWaiting = assertPullFilterField(options.minWaiting, 'minWaiting', 'SandboxedWorker: ');
-    this.pullFilter = normalizePullFilter({ minWaitMs, minWaiting });
+    const tags = assertPullFilterTags(options.tags, 'SandboxedWorker: ');
+    this.pullFilter = normalizePullFilter({ minWaitMs, minWaiting, tags });
     this.queueName = queueName;
     this.workerId = `sandboxed-worker-${queueName}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     this.connection = options.connection

@@ -165,6 +165,8 @@ export interface BunqueueOptions<T = unknown, R = unknown> {
   minWaitMs?: number;
   /** Only claim when ready non-expired queue depth is at least `minWaiting` (non-negative safe integer). */
   minWaiting?: number;
+  /** Only claim jobs carrying every specified tag (`job.tags @> tags`, non-empty strings). */
+  tags?: readonly string[];
   autoBatch?: QueueOptions['autoBatch'];
   limiter?: WorkerOptions['limiter'];
   removeOnComplete?: WorkerOptions['removeOnComplete'];

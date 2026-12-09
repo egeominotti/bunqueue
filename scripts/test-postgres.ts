@@ -37,6 +37,7 @@ export const POSTGRES_SERIAL_FILES = [
   'test/postgres-mixed-version-rolling-upgrade.test.ts',
   'test/postgres-multibroker.test.ts',
   'test/postgres-postcommit-maintenance-regressions.test.ts',
+  'test/postgres-pull-tags-routing.test.ts',
   'test/postgres-schema-dedup-guard.test.ts',
   'test/postgres-schema-guard.test.ts',
   'test/postgres-ten-processes.test.ts',

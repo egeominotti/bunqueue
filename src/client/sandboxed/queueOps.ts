@@ -82,6 +82,7 @@ export function createTcpOps(tcp: TcpConnectionPool, pullFilter?: PullFilterOpti
       const cmd: Record<string, unknown> = { cmd: 'PULL', queue, owner: workerId, timeout };
       if (pullFilter?.minWaitMs) cmd.minWaitMs = pullFilter.minWaitMs;
       if (pullFilter?.minWaiting) cmd.minWaiting = pullFilter.minWaiting;
+      if (pullFilter?.tags?.length) cmd.tags = pullFilter.tags;
       const res = await tcp.send(cmd, sendOpts);
       // A refusal (`ok: false`) is a pull error, as for Worker, never an empty queue:
       // reading it as one hid a misconfigured worker behind silent idle polling.

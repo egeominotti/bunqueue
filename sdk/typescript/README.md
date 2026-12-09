@@ -244,6 +244,35 @@ spillover.on('error', (err) => console.error(err));
 await spillover.close();
 ```
 
+### Capability & tag routing (`tags`)
+
+Route jobs in a shared queue to workers matching every required capability tag (`job.tags @> tags` ALL containment), composing with `minWaitMs` and `minWaiting`. Omitting `tags` or passing `[]` leaves the worker unfiltered:
+
+```typescript
+import { Queue, Worker } from 'bunqueue-client';
+
+const connection = { host: '127.0.0.1', port: 6789 };
+const queue = new Queue<{ prompt: string }>('inference', { connection });
+
+await queue.add(
+  'generate',
+  { prompt: 'hello' },
+  { tags: ['gpu:h100', 'region:eu', 'model:llama3'] }
+);
+
+const h100Worker = new Worker<{ prompt: string }, { ok: boolean }>(
+  'inference',
+  async (job) => ({ ok: job.data.prompt.length > 0 }),
+  {
+    connection,
+    tags: ['gpu:h100', 'region:eu'], // claims only jobs carrying all listed tags
+  }
+);
+h100Worker.on('error', (err) => console.error(err));
+await h100Worker.close();
+await queue.disconnect();
+```
+
 ### Weighted rate limiting (TPM / cost budgets)
 
 Assign a positive safe integer `weight` (default `1`, omitted on wire when unset or `1`) to enforce token, credit, or compute-cost budgets across broker queue limits, group limits, and worker limiters:
@@ -352,6 +381,7 @@ process.once('SIGINT', () => void shutdown());
 | `concurrency` / `batchSize` | `1` / `10` | Raise `concurrency` for I/O-bound workers; match `batchSize` (`1..100`) to `concurrency` |
 | `lockDuration` / `heartbeatInterval` | `30_000 ms` / `10_000 ms` | Keep `lockDuration >= 3 * heartbeatInterval` for long-running jobs |
 | `minWaitMs` / `minWaiting` | `0` / `0` | Spillover and backlog-gated pull predicates on `Worker`, `SandboxedWorker`, and `Bunqueue` |
+| `tags` | `undefined` (unfiltered) | Capability tag routing (`job.tags @> tags`, AND containment; `[]` omitted on wire) on `Worker`, `SandboxedWorker`, and `Bunqueue` |
 | `JobOptions.weight` | `1` (omitted on wire) | Per-job rate-limit cost/weight (positive safe integer, e.g. LLM tokens per minute) |
 
 ## Migrating from 0.1.x

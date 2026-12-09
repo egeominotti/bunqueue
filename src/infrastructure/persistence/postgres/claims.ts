@@ -11,7 +11,7 @@ import { repairResolvedPostgresDependencyConsumers } from './dependencyPromotion
 import type { ClaimedPostgresJob, PostgresQueueState } from './types';
 import { lockPostgresBrokerSession } from './brokerSessions';
 import { runPostgresTransactionWithRetry } from './transactionRetry';
-import { hasClaimablePostgresGroup } from './claimSelection';
+import { hasClaimablePostgresGroup, hasMinReadyPostgresJobs } from './claimReadiness';
 import { ensurePostgresGroupStates, refreshPostgresGroupRateWindows } from './groupClaims';
 
 interface QueueStateRow {
@@ -137,39 +137,6 @@ async function activeCount(
   return Number(row.count);
 }
 
-async function hasMinReadyPostgresJobs(
-  tx: TransactionSQL,
-  ctx: PostgresContext,
-  queue: string,
-  now: number,
-  minWaiting: number
-): Promise<boolean> {
-  const [row] = await tx<{ count: number | string | bigint }[]>`
-    SELECT COUNT(*)::bigint AS count
-    FROM (
-      SELECT 1
-      FROM bunqueue_jobs AS job
-      WHERE job.namespace = ${ctx.config.namespace}
-        AND job.queue = ${queue}
-        AND job.state IN ('waiting', 'prioritized', 'delayed')
-        AND job.run_at <= ${now}
-        AND (job.ttl IS NULL OR job.created_at + job.ttl >= ${now})
-        AND NOT EXISTS (
-          SELECT 1 FROM bunqueue_dependencies AS dependency
-          WHERE dependency.namespace = job.namespace
-            AND dependency.job_id = job.id
-            AND NOT EXISTS (
-              SELECT 1 FROM bunqueue_completions AS completion
-              WHERE completion.namespace = dependency.namespace
-                AND completion.job_id = dependency.dependency_id
-            )
-        )
-      LIMIT ${minWaiting}
-    ) AS ready_sample
-  `;
-  return Number(row.count) >= minWaiting;
-}
-
 export async function claimPostgresJobs(
   ctx: PostgresContext,
   input: {
@@ -185,6 +152,7 @@ export async function claimPostgresJobs(
   if (count <= 0) return [];
   const minWaitMs = pullFilter?.minWaitMs ?? 0;
   const minWaiting = pullFilter?.minWaiting ?? 0;
+  const pullTags = pullFilter?.tags && pullFilter.tags.length > 0 ? pullFilter.tags : undefined;
   await expirePendingPostgresJobs(ctx, queue);
 
   const claimWithLock = async (
@@ -218,10 +186,20 @@ export async function claimPostgresJobs(
       if (capacity <= 0) return { claimed: [], retryExclusive: false };
 
       await repairResolvedPostgresDependencyConsumers(tx, ctx, queue, now);
-      if (minWaiting > 0 && !(await hasMinReadyPostgresJobs(tx, ctx, queue, now, minWaiting))) {
+      if (
+        minWaiting > 0 &&
+        !(await hasMinReadyPostgresJobs(tx, ctx, queue, now, minWaiting, pullTags))
+      ) {
         return { claimed: [], retryExclusive: false };
       }
-      const hasGroups = await hasClaimablePostgresGroup(tx, ctx, queue, now, eligibleBefore);
+      const hasGroups = await hasClaimablePostgresGroup(
+        tx,
+        ctx,
+        queue,
+        now,
+        eligibleBefore,
+        pullTags
+      );
       if (!exclusive && hasGroups) return { claimed: [], retryExclusive: true };
       let groupSequence = state.groupSequence;
       if (hasGroups) {
@@ -238,6 +216,7 @@ export async function claimPostgresJobs(
         groupOptions,
         groupSequence,
         includeGroups: hasGroups,
+        tags: pullTags,
         queueRateBudget:
           state.rateLimit === null
             ? undefined

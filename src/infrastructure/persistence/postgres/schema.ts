@@ -3,7 +3,7 @@ import { POSTGRES_EVENT_RETENTION_SCHEMA } from './eventRetentionSchema';
 import { POSTGRES_GROUP_SCHEMA } from './groupSchema';
 import { POSTGRES_METRIC_PENDING_SCHEMA } from './metricSchema';
 
-export const POSTGRES_SCHEMA_VERSION = 25;
+export const POSTGRES_SCHEMA_VERSION = 26;
 /** Minimum broker schema version compatible with this schema during expand-and-contract rolling upgrades. */
 export const POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = POSTGRES_SCHEMA_VERSION;
 
@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS bunqueue_jobs (
   lease_duration_ms BIGINT,
   lease_renewals INTEGER NOT NULL DEFAULT 0,
   weight BIGINT NOT NULL DEFAULT 1,
+  tags TEXT[] NOT NULL DEFAULT '{}',
   result BYTEA,
   dlq_entry BYTEA,
   dlq_retry_state BYTEA,
@@ -89,19 +90,21 @@ CREATE INDEX IF NOT EXISTS bunqueue_jobs_ttl_pending_idx
   ON bunqueue_jobs(namespace, queue, created_at, id)
   WHERE ttl IS NOT NULL AND state IN ('waiting', 'prioritized', 'delayed');
 ALTER TABLE bunqueue_jobs
-  ADD COLUMN IF NOT EXISTS unique_expires_at BIGINT;
+  ADD COLUMN IF NOT EXISTS unique_expires_at BIGINT,
+  ADD COLUMN IF NOT EXISTS lease_broker_id TEXT,
+  ADD COLUMN IF NOT EXISTS lease_broker_session_id TEXT,
+  ADD COLUMN IF NOT EXISTS lease_renewals INTEGER NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS lease_duration_ms BIGINT,
+  ADD COLUMN IF NOT EXISTS dlq_retry_state BYTEA,
+  ADD COLUMN IF NOT EXISTS weight BIGINT NOT NULL DEFAULT 1,
+  ADD COLUMN IF NOT EXISTS tags TEXT[] NOT NULL DEFAULT '{}';
+UPDATE bunqueue_jobs SET tags = '{}' WHERE tags IS NULL;
 ALTER TABLE bunqueue_jobs
-  ADD COLUMN IF NOT EXISTS lease_broker_id TEXT;
-ALTER TABLE bunqueue_jobs
-  ADD COLUMN IF NOT EXISTS lease_broker_session_id TEXT;
-ALTER TABLE bunqueue_jobs
-  ADD COLUMN IF NOT EXISTS lease_renewals INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE bunqueue_jobs
-  ADD COLUMN IF NOT EXISTS lease_duration_ms BIGINT;
-ALTER TABLE bunqueue_jobs
-  ADD COLUMN IF NOT EXISTS dlq_retry_state BYTEA;
-ALTER TABLE bunqueue_jobs
-  ADD COLUMN IF NOT EXISTS weight BIGINT NOT NULL DEFAULT 1;
+  ALTER COLUMN tags SET DEFAULT '{}',
+  ALTER COLUMN tags SET NOT NULL;
+CREATE INDEX IF NOT EXISTS bunqueue_jobs_tags_gin_idx
+  ON bunqueue_jobs USING GIN (tags)
+  WHERE state IN ('waiting', 'prioritized', 'delayed');
 CREATE INDEX IF NOT EXISTS bunqueue_jobs_broker_session_lease_idx
   ON bunqueue_jobs(namespace, lease_broker_id, lease_broker_session_id, id)
   WHERE state = 'active';
@@ -231,17 +234,13 @@ CREATE TABLE IF NOT EXISTS bunqueue_queue_state (
 );
 
 ALTER TABLE bunqueue_queue_state
-  ADD COLUMN IF NOT EXISTS rate_expires_at BIGINT;
-ALTER TABLE bunqueue_queue_state
-  ADD COLUMN IF NOT EXISTS group_sequence BIGINT NOT NULL DEFAULT 0;
-ALTER TABLE bunqueue_queue_state
-  ALTER COLUMN rate_limit TYPE BIGINT USING rate_limit::bigint;
-ALTER TABLE bunqueue_queue_state
+  ADD COLUMN IF NOT EXISTS rate_expires_at BIGINT,
+  ADD COLUMN IF NOT EXISTS group_sequence BIGINT NOT NULL DEFAULT 0,
+  ALTER COLUMN rate_limit TYPE BIGINT USING rate_limit::bigint,
   ALTER COLUMN rate_count TYPE BIGINT USING rate_count::bigint;
 UPDATE bunqueue_queue_state SET rate_count = 0 WHERE rate_count IS NULL;
 ALTER TABLE bunqueue_queue_state
-  ALTER COLUMN rate_count SET DEFAULT 0;
-ALTER TABLE bunqueue_queue_state
+  ALTER COLUMN rate_count SET DEFAULT 0,
   ALTER COLUMN rate_count SET NOT NULL;
 
 ${POSTGRES_GROUP_SCHEMA}

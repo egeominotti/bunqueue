@@ -91,6 +91,14 @@ func (j *Job) Weight() int64 {
 	return parseJobWeight(j.Raw["weight"])
 }
 
+// Tags returns a defensive copy of the job's routing tags, if any.
+func (j *Job) Tags() []string {
+	if j == nil || j.Raw == nil {
+		return nil
+	}
+	return parseJobTags(j.Raw["tags"])
+}
+
 // UpdateProgress reports progress (the server requires the job to be ACTIVE).
 func (j *Job) UpdateProgress(progress float64, message string) error {
 	command := map[string]any{"cmd": "Progress", "id": j.ID(), "progress": progress}

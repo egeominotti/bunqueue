@@ -1,7 +1,11 @@
 import type { IndexedPriorityQueue } from '../../domain/queue/priorityQueue';
 import type { Shard } from '../../domain/queue/shard';
 import { isExpired, isReady } from '../../domain/types/job';
-import { hasPullFilter, type PullFilterOptions } from '../../domain/types/pullFilter';
+import {
+  hasPullFilter,
+  jobMatchesPullTags,
+  type PullFilterOptions,
+} from '../../domain/types/pullFilter';
 
 export interface ReadyThresholdResult {
   readonly satisfied: boolean;
@@ -17,16 +21,19 @@ export interface ReadyThresholdResult {
 export function checkReadyThreshold(
   queue: IndexedPriorityQueue | undefined,
   now: number,
-  minWaiting: number
+  minWaiting: number,
+  tags?: readonly string[]
 ): ReadyThresholdResult {
   if (minWaiting <= 0) return { satisfied: true, nextRunAt: null };
   if (!queue || queue.size < minWaiting) return { satisfied: false, nextRunAt: null };
 
+  const requiredTags = tags && tags.length > 0 ? tags : undefined;
   let ready = 0;
   let delayed = 0;
   let earliestDelayed: number | null = null;
   for (const job of queue.valuesIter()) {
     if (isExpired(job, now)) continue;
+    if (requiredTags && !jobMatchesPullTags(job, requiredTags)) continue;
     if (isReady(job, now)) {
       ready++;
       if (ready >= minWaiting) return { satisfied: true, nextRunAt: null };

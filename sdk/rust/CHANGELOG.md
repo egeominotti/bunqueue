@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Add stateless worker capability/tag routing via `WorkerOptions::tags`
+  (`job.tags @> tags` ALL containment) and `Job::tags() -> Vec<String>`:
+  default to empty (omitted from `PULLB` for backward compatibility),
+  deduplicate valid tags preserving insertion order, reject invalid tags
+  (more than 64 entries, empty strings, more than 256 UTF-16 code units, or
+  NUL characters) with `Error::Command` before I/O in `Worker::run()` and
+  `Worker::run_once()`, and forward `tags` in the Rust conformance driver.
 - Add optional per-job rate-limit `weight` support (`JobOptions::weight`,
   `JobOptions::weight(u64)` builder, and `Job::weight() -> Option<u64>`) for
   weighted TPM/cost rate limiting: reject `0` or values above JS

@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Stateless worker capability/tag routing via `Worker(..., tags=...)` and
+  `Bunqueue(..., tags=...)` (`PULLB.tags` ALL `@>` containment): validates
+  non-string sequences of at most 64 non-empty strings (1..256 characters, no
+  NUL bytes), deduplicates preserving insertion order, normalizes empty
+  sequences to `None` (omitted from `PULLB` for backward wire compatibility),
+  and forwards `tags` in `sdk/conformance/drivers/python.py`.
 - Per-job `weight` option for weighted / TPM rate limiting across `Queue.add()`,
   `Queue.add_bulk()`, `Bunqueue.add()`, `Bunqueue.add_bulk()`, `FlowProducer`
   (including `queues_options`), and `Job.weight` (int, default `1`). Invalid

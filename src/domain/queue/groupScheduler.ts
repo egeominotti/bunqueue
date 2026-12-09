@@ -1,6 +1,7 @@
 import { getGroupFifoOrder, setGroupFifoOrder } from '../job/groupFifoOrder';
 import { type Job, isExpired, isReady } from '../types/job';
 import { resolveJobWeight } from '../types/jobWeight';
+import { jobMatchesPullTags } from '../types/pullFilter';
 import { IndexedPriorityQueue } from './priorityQueue';
 import {
   compareGroupFifoEntries,
@@ -12,7 +13,7 @@ import {
   type GroupLane,
   type GroupQueueState,
 } from './groupSchedulerOrder';
-import { delayedWakeAt, minWakeAt, peekFilteredPlain } from './groupSchedulerPeek';
+import { delayedWakeAt, minWakeAt, peekPlainCandidate } from './groupSchedulerPeek';
 
 export type { GroupCandidate, GroupEligibility } from './groupSchedulerOrder';
 
@@ -98,29 +99,27 @@ export class GroupScheduler {
     now: number,
     eligibility: (groupId: string, cost?: number) => GroupEligibility,
     affinity?: string | null,
-    minWaitMs = 0
+    minWaitMs = 0,
+    tags?: readonly string[]
   ): GroupCandidate {
     const state = this.queues.get(queue);
     if (!state) return { job: null, nextRunAt: null };
     const cutoff = minWaitMs > 0 ? now - minWaitMs : now;
+    const reqTags = tags && tags.length > 0 ? tags : undefined;
     while (true) {
       this.promoteDue(state, now);
 
       let nextRunAt = delayedWakeAt(state, minWaitMs);
       if (affinity === undefined || affinity === null) {
-        if (minWaitMs > 0) {
-          const plain = peekFilteredPlain(state, now, minWaitMs, (s, j) => this.demoteReady(s, j));
-          if (plain.job) return plain;
-          nextRunAt = minWakeAt(nextRunAt, plain.nextRunAt);
-        } else {
-          let plain = state.plain.peek();
-          while (plain) {
-            const job = state.jobs.get(plain.id) ?? plain;
-            if (isReady(job, now) || isExpired(job, now)) return { job, nextRunAt: null };
-            this.demoteReady(state, job);
-            plain = state.plain.peek();
-          }
-        }
+        const plain = peekPlainCandidate(
+          state,
+          now,
+          minWaitMs,
+          (s, j) => this.demoteReady(s, j),
+          reqTags
+        );
+        if (plain.job) return plain;
+        nextRunAt = minWakeAt(nextRunAt, plain.nextRunAt);
       }
 
       if (affinity === null) return { job: null, nextRunAt };
@@ -137,6 +136,10 @@ export class GroupScheduler {
             this.demoteReady(state, job);
             restart = true;
             break;
+          }
+          if (reqTags && !isExpired(job, now) && !jobMatchesPullTags(job, reqTags)) {
+            groupId = lane.next;
+            continue;
           }
           if (minWaitMs > 0 && !isExpired(job, now) && job.runAt > cutoff) {
             nextRunAt = minWakeAt(nextRunAt, job.runAt + minWaitMs);

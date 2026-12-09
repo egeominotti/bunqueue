@@ -28,6 +28,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Support stateless worker capability/tag routing via `WorkerOptions.Tags`
+  (ALL / `@>` containment on `PULLB`, validated for at most 64 entries, 1..256
+  UTF-16 code units each, no NUL bytes, deduplicated preserving order with
+  defensive copies, readable via `Worker.Tags()`, omitted from `PULLB` when
+  empty for backward compatibility, and rejected before transport by
+  `Worker.Run()` on invalid input) plus `Job.Tags() []string`.
 - Support optional per-job `weight` (`JobOptions["weight"]`) for weighted / TPM
   rate limiting on `Queue.Add`, `Queue.AddBulk`, and `FlowProducer`: validated
   as a positive safe integer (`1..2^53-1`) before transport, omitted from

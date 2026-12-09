@@ -31,6 +31,9 @@ type pulledJob struct {
 }
 
 func (w *Worker) pollOnce() error {
+	if w.tagsErr != nil {
+		return w.tagsErr
+	}
 	if w.isStopped() {
 		return nil
 	}
@@ -77,6 +80,9 @@ func (w *Worker) pollOnce() error {
 	}
 	if w.minWaiting > 0 {
 		command["minWaiting"] = w.minWaiting
+	}
+	if len(w.tags) > 0 {
+		command["tags"] = w.tags
 	}
 	response, err := w.Connection.CallTimeout(
 		command,

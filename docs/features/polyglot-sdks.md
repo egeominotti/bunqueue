@@ -94,6 +94,10 @@ All four official SDKs expose stateless worker-tier pull predicates (`minWaitMs`
 
 All four official SDKs expose optional positive-safe-integer job `weight` (`weight` in TypeScript canonical/legacy and Python, `JobOptions["weight"]` / `Job.Weight()` in Go, `.weight(n)` / `Job::weight()` in Rust; default `1`, omitted on `PUSH`/`PUSHB`/`PUSHF` when unset or `1`) with weighted client rate limiters (`WorkerRateLimiter` / `RateGate`) and cross-language conformance check `C20` verified on both SQLite and PostgreSQL.
 
+### Capability / Tag Routing (`tags` on `PULL`/`PULLB`)
+
+All four official SDKs expose stateless worker capability routing (`tags` in TypeScript canonical/legacy, Python `Worker`/`Bunqueue`, and Rust `WorkerOptions::tags`; `Tags` in Go `WorkerOptions`), deduplicating and omitting `tags` on `PULLB` when empty/unset so older brokers stay compatible, and verified cross-language via ALL (`@>`) containment check `C21` on both SQLite and PostgreSQL 19.0.
+
 ## Core feature parity audit
 
 The source-level audit on **2026-08-01** compared the public Bun client with

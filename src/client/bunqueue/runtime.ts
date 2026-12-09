@@ -132,6 +132,7 @@ export abstract class BunqueueRuntime<T, R> {
       pollTimeout: options.pollTimeout,
       minWaitMs: options.minWaitMs,
       minWaiting: options.minWaiting,
+      tags: options.tags,
       limiter: options.rateLimit ?? options.limiter,
       removeOnComplete: options.removeOnComplete,
       removeOnFail: options.removeOnFail,

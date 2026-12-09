@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import threading
-from typing import Any, Dict, Optional
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Dict, List, Optional, Tuple
 
 from .errors import CommandError
 from .worker_errors import report_wire_failure
@@ -12,6 +13,36 @@ from .worker_protocol import build_register_command, iter_heartbeat_chunks
 
 class WorkerLifecycle:
     """Mixin owning heartbeat loop, worker registration, shutdown, and cooperative cancel."""
+
+    def _init_runtime_state(self) -> None:
+        self._active: Dict[int, Tuple[str, str]] = {}
+        self._delivery_seq = 0
+        self._cancelled: Dict[str, Optional[str]] = {}
+        self._job_threads: Dict[int, int] = {}
+        self._active_lock, self._lifecycle_lock = threading.Lock(), threading.Lock()
+        self._register_lock = threading.Lock()
+        self._tasks_cond = threading.Condition(self._active_lock)
+        self._in_flight_tasks = 0
+        self._slot_available, self._stop = threading.Event(), threading.Event()
+        self._force_stop, self._heartbeat_stop = threading.Event(), threading.Event()
+        self._paused, self._ready, self._done = (
+            threading.Event(),
+            threading.Event(),
+            threading.Event(),
+        )
+        self._closed = self._force_close = self._running = False
+        self._loop_started = self._was_busy = False
+        self._executor: Optional[ThreadPoolExecutor] = None
+        self._run_thread: Optional[threading.Thread] = None
+        self._loop_thread: Optional[threading.Thread] = None
+        self._heartbeat_thread: Optional[threading.Thread] = None
+        self._processed = self._failed = 0
+        self._registered_generation = -1
+
+    @property
+    def tags(self) -> Optional[List[str]]:
+        """Deduplicated capability tags required on pulled jobs, or None."""
+        return list(self._tags) if self._tags is not None else None
 
     def _start_heartbeat(self) -> None:
         """Start the heartbeat thread only if the worker has not been stopped."""

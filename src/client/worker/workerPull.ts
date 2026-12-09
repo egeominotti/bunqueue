@@ -139,6 +139,7 @@ export async function pullTcp(
   if (config.group) cmd.group = config.group;
   if (config.pullFilter?.minWaitMs) cmd.minWaitMs = config.pullFilter.minWaitMs;
   if (config.pullFilter?.minWaiting) cmd.minWaiting = config.pullFilter.minWaiting;
+  if (config.pullFilter?.tags?.length) cmd.tags = config.pullFilter.tags;
 
   // Only request lock ownership when useLocks is enabled
   if (config.useLocks) {

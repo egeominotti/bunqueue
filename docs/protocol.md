@@ -306,8 +306,8 @@ request correlation and MUST NOT resolve an in-flight command with it.
 
 | Command            | Request                                                                                                              | Response                                                        |
 | ------------------ | -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| `PULL`             | `queue`, `owner`, `timeout?` (long-poll ms), `lockTtl?`, `group?`, `minWaitMs?` (non-neg safe int), `minWaiting?` (non-neg safe int) | `{job, token}` (top-level, both `null`-ish when empty)          |
-| `PULLB`            | `queue`, `count` (**1..1000**), `timeout?` (0..60000), `owner`, `lockTtl?`, `group?`, `minWaitMs?`, `minWaiting?`   | `{jobs: [], tokens: []}`                                        |
+| `PULL`             | `queue`, `owner`, `timeout?` (long-poll ms), `lockTtl?`, `group?`, `minWaitMs?` (non-neg safe int), `minWaiting?` (non-neg safe int), `tags?` (string[]) | `{job, token}` (top-level, both `null`-ish when empty)          |
+| `PULLB`            | `queue`, `count` (**1..1000**), `timeout?` (0..60000), `owner`, `lockTtl?`, `group?`, `minWaitMs?`, `minWaiting?`, `tags?` (string[]) | `{jobs: [], tokens: []}`                                        |
 | `ACK`              | `id`, `token`, `result?`                                                             | `{}` or `{data: {applied: false, reason: "already-finalized"}}` |
 | `ACKB`             | `ids: []`, `tokens: []`, `results?`                                                  | `{}` or `{data: {ignoredIds, ignoredIndices}}`                  |
 | `FAIL`             | `id`, `token`, `error`, `stack?: string[]`, `unrecoverable?: bool`                   | `{}` or `{data: {applied: false, reason: "already-finalized"}}` |
@@ -353,9 +353,23 @@ duration: positiveSafeInteger}}`. Omission means unlimited group concurrency
     excluding `delayed`, `active`, and `waiting-children`). For `PULLB`,
     `minWaiting` gates the batch claim once at entry; `minWaitMs` applies to
     every candidate job claimed.
+  - `tags`: optional array of up to `64` non-empty strings (`1..256` UTF-16 code
+    units, no NUL `\0` characters) specifying worker capabilities. A job matches
+    iff it carries every required tag (`job.tags @> pull.tags`, ALL
+    containment). An empty array `[]` disables tag filtering (catch-all), and
+    clients SHOULD omit `tags` on the wire when empty or unset so older brokers
+    keep working unchanged. Composes in `AND` with `minWaitMs`, `minWaiting`
+    (which counts only matching ready jobs), `group`, and weighted rate limits.
+    In FIFO group queues, a non-matching head job blocks later jobs in the same
+    group while matching groups proceed in round-robin. HTTP exposes the same
+    predicate via `GET /queues/:queue/jobs?tags=a,b` (comma-split or repeated
+    `tags` query params; use JSON `POST /queues/:queue/jobs/pull-batch` or TCP
+    if a tag contains a comma) and `POST /queues/:queue/jobs/pull-batch`
+    (`body.tags`).
   - Broker long-poll queues (`WaiterManager`) wake unfiltered (`immediate`)
-    waiters before filtered (`deferred`) waiters so slower or overflow tiers
-    never steal wakeups from immediate workers.
+    waiters before filtered (`deferred`) waiters and broadcast surplus wakeups
+    to all parked `deferred` waiters so heterogeneous capability workers or
+    overflow tiers never starve one another.
 - `FAIL` and explicit failure paths require the job to be **ACTIVE** (pulled,
   valid token). Likewise `Progress` only works on active jobs.
 - **Stack truncation direction.** The server persists the FIRST

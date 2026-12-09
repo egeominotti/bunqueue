@@ -62,6 +62,8 @@ def process_until(req: dict) -> None:
         worker_opts["min_wait_ms"] = int(req["minWaitMs"])
     if req.get("minWaiting") is not None:
         worker_opts["min_waiting"] = int(req["minWaiting"])
+    if req.get("tags") is not None:
+        worker_opts["tags"] = list(req["tags"])
     worker = Worker(req["queue"], processor, **worker_opts)
     worker.on("error", lambda e: None)
     worker.on("failed", lambda j, e: None)

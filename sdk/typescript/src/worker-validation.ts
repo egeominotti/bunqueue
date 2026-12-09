@@ -10,6 +10,8 @@ import type { WorkerGroupOptions, WorkerOptions } from './worker-types.js';
 
 /** Maximum batch items accepted by broker batch commands (ACKB, JobHeartbeatB). */
 export const MAX_BATCH_COMMAND_ITEMS = 10_000;
+const MAX_PULL_FILTER_TAGS = 64;
+const MAX_PULL_FILTER_TAG_LENGTH = 256;
 
 export interface ResolvedWorkerOptions {
   concurrency: number;
@@ -25,6 +27,8 @@ export interface ResolvedWorkerOptions {
   minWaitMs: number;
   /** Minimum ready non-expired queue depth before claiming (0 = disabled). */
   minWaiting: number;
+  /** Deduplicated capability tags required on claimed jobs (`undefined` = unfiltered). */
+  tags: readonly string[] | undefined;
 }
 
 export function resolveWorkerOptions(opts: WorkerOptions): ResolvedWorkerOptions {
@@ -46,7 +50,38 @@ export function resolveWorkerOptions(opts: WorkerOptions): ResolvedWorkerOptions
     group: resolveWorkerGroup(opts.group),
     minWaitMs: resolvePullPredicate(opts.minWaitMs, 'minWaitMs'),
     minWaiting: resolvePullPredicate(opts.minWaiting, 'minWaiting'),
+    tags: resolvePullTags(opts.tags),
   };
+}
+
+function resolvePullTags(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) {
+    throw new TypeError('Worker: tags must be an array of non-empty strings');
+  }
+  if (value.length > MAX_PULL_FILTER_TAGS) {
+    throw new RangeError(`Worker: tags must contain at most ${MAX_PULL_FILTER_TAGS} entries`);
+  }
+  for (let i = 0; i < value.length; i++) {
+    const tag = value[i];
+    if (typeof tag !== 'string') {
+      throw new TypeError(`Worker: tags[${i}] must be a non-empty string`);
+    }
+    if (tag.length === 0 || tag.length > MAX_PULL_FILTER_TAG_LENGTH) {
+      throw new RangeError(
+        `Worker: tags[${i}] must be 1..${MAX_PULL_FILTER_TAG_LENGTH} characters`
+      );
+    }
+    if (tag.includes('\0')) {
+      throw new RangeError(`Worker: tags[${i}] must not contain NUL characters`);
+    }
+  }
+  if (value.length === 0) return undefined;
+  const deduped: string[] = [];
+  for (const tag of value) {
+    if (!deduped.includes(tag)) deduped.push(tag);
+  }
+  return deduped;
 }
 
 function resolvePullPredicate(value: unknown, name: 'minWaitMs' | 'minWaiting'): number {

@@ -261,14 +261,17 @@ SQLite restart.
    would have produced, without touching the heap; otherwise the scan runs as
    above. A queue holding only future jobs therefore costs `O(1)` amortized per
    idle poll instead of `O(n log n)` (`DueTracker`, see
-   [Data Structures](./data-structures.md)). Filtered pulls (`minWaitMs > 0` or
-   `minWaiting > 0`, validated by `src/domain/types/pullFilter.ts` and checked
-   via `src/application/operations/pullFilter.ts`) never call
-   `Shard.markExhausted`, so skipping young or below-threshold jobs never hides
-   ready work from unfiltered (`minWaitMs: 0`) workers. In grouped queues,
-   `GroupScheduler.peek` (`groupSchedulerPeek.ts`) scans plain jobs without
-   demoting ready-but-young entries and checks each group lane head so a young
-   head blocks later jobs in the same group while allowing older groups to run.
+   [Data Structures](./data-structures.md)). Filtered pulls (`minWaitMs > 0`,
+   `minWaiting > 0`, or non-empty `tags`, validated by
+   `src/domain/types/pullFilter.ts` and checked via
+   `src/application/operations/pullFilter.ts`) never call `Shard.markExhausted`
+   and skip non-empty `idleRunAt` when `tags` is active, so skipping young,
+   below-threshold, or capability-mismatched jobs never hides ready work from
+   other workers. In grouped queues, `GroupScheduler.peek`
+   (`groupSchedulerPeek.ts`, `peekPlainCandidate` / `peekFilteredPlain`) scans
+   plain jobs without demoting ready-but-ineligible entries and checks each
+   group lane head so a young or tag-mismatched head blocks later jobs in the
+   same group while allowing matching groups to run.
 5. `finalizeProcessing` in `pullFinalization.ts` uses
    `storage.markActive(...)` for a single handoff (non-fatal on error because
    in-memory is source of truth), bumps counters, and broadcasts `pulled`. It
@@ -467,15 +470,18 @@ mode. Batch ownership is preflighted before the first extraction. An expired
 but still-current token is accepted (#101), while a token from an older
 processing generation is rejected. With no lease, an administrative active
 transition remains valid. `WaiterManager` partitions waiters by queue into `immediate` (unfiltered) and
-`deferred` (`minWaitMs > 0` or `minWaiting > 0`) lanes, tracks active counts in
-O(1), and consumes entries through head cursors. `notifyQueue` always wakes
-`immediate` waiters before waking parked `deferred` waiters (and wakes all
-parked deferred waiters when surplus notifications remain so a stricter
-`minWaiting` waiter cannot starve a looser one). Each `notifyQueue` bumps a
-monotonic `notifyEpoch` captured under the shard lock (`sinceEpoch`) so
-concurrent immediate and deferred waiters in the lock-release-to-park window
-never lose wakeups to one another (model-checked in TLC 2.19
-`PullMinWaitAndWaiters.tla`). All pulls (immediate and deferred) park via
+`deferred` (`minWaitMs > 0`, `minWaiting > 0`, or non-empty `tags`) lanes,
+tracks active counts in O(1), and consumes entries through head cursors.
+`notifyQueue` always wakes `immediate` waiters before waking parked `deferred`
+waiters (and wakes all parked deferred waiters when surplus notifications remain
+so stricter `minWaiting` or heterogeneous capability-tag workers cannot starve
+one another). Each `notifyQueue` bumps a monotonic `notifyEpoch` captured under
+the shard lock (`sinceEpoch`) so concurrent immediate and deferred waiters in
+the lock-release-to-park window never lose wakeups to one another (model-checked
+in TLC 2.19: `PullMinWaitAndWaiters.tla` and `PullTagRouting.tla`, `3,024`
+generated / `719` distinct states plus `MC_HeteroOnly` `247` / `83` states, `0`
+errors, `4/4` semantic mutants caught). All pulls (immediate and deferred) park
+via
 `shard.waitForJob(..., sinceEpoch)` with a timeout bounded by `nextRunAt - now`,
 so concurrency/group releases, `moveActiveToWait`, and backdated pushes always
 wake parked deferred waiters immediately while `notifyQueue` still suppresses
