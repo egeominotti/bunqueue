@@ -149,7 +149,7 @@ class Bunqueue(BunqueueApi):
 
     def _process_job(self, job: Job) -> Any:
         if self._rate_gate is not None:
-            self._rate_gate.acquire(self._rate_gate.group_for(job.data))
+            self._rate_gate.acquire(self._rate_gate.group_for(job.data), cost=job.weight)
         if self._cb is not None and self._cb.is_open():
             raise RuntimeError("Circuit breaker is open")
         timestamp = job.created_at or 0

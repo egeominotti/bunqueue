@@ -101,7 +101,7 @@ HTTP routes build TCP commands and call the same handlers. `POST /queues/:queue/
 forwards exactly the fields it forwarded on 2.9.10 (`name`, `data`, `priority`,
 `delay`, `maxAttempts`/`attempts`, `backoff`, `timeout`, `jobId`, `removeOnComplete`,
 `removeOnFail`, `durable`, `ttl`, `uniqueKey`, `groupId`, `dependsOn`, `tags`, `lifo`,
-`repeat`) and ignores every other key: forwarding more failed bodies that worked (an
+`repeat`, `weight`) and ignores every other key: forwarding more failed bodies that worked (an
 ISO `timestamp`, `stallTimeout: "30000"`) and changed the meaning of others
 (`timestamp: 1000` became the creation time). `POST /queues/:queue/jobs/bulk` forwards
 whole PUSHB jobs. Numeric query parameters (`timeout` on `GET /queues/:queue/jobs`,
@@ -168,6 +168,7 @@ larger finite value is accepted and stored as the maximum.
 | `timestamp`                    | finite, within ±4,320,000,000,000,000 (so `timestamp + delay` is a valid date) |
 | `stackTraceLimit`, `keepLogs`, `sizeLimit` | finite (stored as given; none is a resource bound in the engine) |
 | `groupMaxSize`                 | positive safe integer (`group.maxSize must be a positive safe integer`) |
+| `weight`                       | positive safe integer (`1..Number.MAX_SAFE_INTEGER`, default `1`, omitted on `Job`/`CompactJob` and wire when `1`; `src/domain/types/jobWeight.ts`) |
 | `dedup.ttl`, `debounceTtl`     | finite (a negative window has already expired); clamped to ±`MAX_JOB_DURATION_MS` |
 | `repeat.every`                 | positive finite; clamped to `MAX_JOB_DURATION_MS`                  |
 | ChangeDelay/MoveToDelayed `delay` | required, finite; a negative delay is a past run time (ready at once); clamped to ±`MAX_JOB_DURATION_MS` (`delayArgument`) |

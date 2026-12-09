@@ -3,13 +3,10 @@ use std::time::Duration;
 use rmpv::Value;
 
 use crate::WorkerOptions;
-use crate::wire::{Map, map};
+use crate::wire::{MAX_SAFE_INT, Map, map};
 
 /// Lease length used when `lock_ttl_ms` is not positive (the broker default).
 pub(crate) const DEFAULT_LOCK_TTL_MS: i64 = 30_000;
-
-/// Maximum integer representable exactly as a JS IEEE-754 `Number` (`2^53 - 1`).
-pub(crate) const MAX_SAFE_INT: u64 = 9_007_199_254_740_991;
 
 /// Pause after a non-blocking pull (`poll_timeout_ms == 0`) that found no
 /// jobs. It mirrors the main client's default `drainDelay`: without it an

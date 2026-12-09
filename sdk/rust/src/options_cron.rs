@@ -40,6 +40,7 @@ impl JobOptions {
             remove_dependency_on_failure,
             ignore_dependency_on_failure,
             continue_parent_on_failure,
+            weight,
         } = self;
 
         let unsupported = [
@@ -73,6 +74,7 @@ impl JobOptions {
                 "continue_parent_on_failure",
                 continue_parent_on_failure.is_some(),
             ),
+            ("weight", weight.is_some()),
         ];
         for (name, present) in unsupported {
             if present {

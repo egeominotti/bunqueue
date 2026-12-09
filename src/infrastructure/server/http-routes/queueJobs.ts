@@ -48,6 +48,7 @@ export async function routeQueueJobOperations(
         groupId: body.groupId,
         dependsOn: body.dependsOn,
         tags: body.tags,
+        weight: body.weight,
         lifo: body.lifo,
         repeat: body.repeat,
       } as Parameters<typeof handleCommand>[0];

@@ -47,7 +47,7 @@ impl Driver {
                 let job = self.queue(text(request, "queue")).add(
                     text(request, "name"),
                     json_to_value(request["data"].clone()),
-                    conformance_options::parse(&request["opts"]),
+                    conformance_options::parse(&request["opts"])?,
                 )?;
                 Ok(json!({"jobId": job.id()}))
             }
@@ -56,12 +56,14 @@ impl Driver {
                     .as_array()
                     .unwrap_or(&Vec::new())
                     .iter()
-                    .map(|entry| BulkEntry {
-                        name: text(entry, "name").to_owned(),
-                        data: json_to_value(entry["data"].clone()),
-                        options: conformance_options::parse(&entry["opts"]),
+                    .map(|entry| {
+                        Ok(BulkEntry {
+                            name: text(entry, "name").to_owned(),
+                            data: json_to_value(entry["data"].clone()),
+                            options: conformance_options::parse(&entry["opts"])?,
+                        })
                     })
-                    .collect();
+                    .collect::<bunqueue_client::Result<Vec<_>>>()?;
                 let ids = self.queue(text(request, "queue")).add_bulk(entries)?;
                 Ok(json!({"ids": ids}))
             }
@@ -119,7 +121,7 @@ impl Driver {
                     SchedulerTemplate {
                         name: template["name"].as_str().map(str::to_owned),
                         data: json_to_value(template["data"].clone()),
-                        options: conformance_options::parse(&template["opts"]),
+                        options: conformance_options::parse(&template["opts"])?,
                     },
                 )?;
                 Ok(json!({}))
@@ -195,12 +197,16 @@ fn map_field<'a>(map: &'a [(Value, Value)], key: &str) -> Option<&'a Value> {
 
 fn job_view(job: Option<Job>) -> Json {
     job.map(|job| {
-        json!({
-            "id": job.id(),
-            "name": job.name(),
-            "data": value_to_json(&job.data()),
-            "stacktrace": job.stacktrace()
-        })
+        let mut fields = Map::from_iter([
+            ("id".into(), json!(job.id())),
+            ("name".into(), json!(job.name())),
+            ("data".into(), value_to_json(&job.data())),
+            ("stacktrace".into(), json!(job.stacktrace())),
+        ]);
+        if let Some(weight) = job.weight() {
+            fields.insert("weight".into(), json!(weight));
+        }
+        Json::Object(fields)
     })
     .unwrap_or(Json::Null)
 }

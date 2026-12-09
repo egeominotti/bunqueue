@@ -10,8 +10,10 @@
 import type { RateLimiterOptions } from '../types';
 
 export class WorkerRateLimiter {
-  private limiterTokens: number[] = [];
+  private timestamps: number[] = [];
+  private weights: number[] = [];
   private head = 0;
+  private activeWeight = 0;
   private rateLimitExpiration = 0;
 
   constructor(private readonly limiter: RateLimiterOptions | null) {
@@ -35,7 +37,12 @@ export class WorkerRateLimiter {
     return this.getAvailableSlots() > 0;
   }
 
-  /** Atomically reserve starts in the current window. */
+  private normalizeCost(value: number): number {
+    const safe = Number.isFinite(value) ? Math.floor(value) : 1;
+    return safe > 1 ? safe : 1;
+  }
+
+  /** Atomically reserve `weight` budget in the current window (O(1) space per job). */
   tryAcquire(count = 1): boolean {
     const now = Date.now();
     if (now < this.rateLimitExpiration) return false;
@@ -43,37 +50,46 @@ export class WorkerRateLimiter {
 
     const windowStart = now - this.limiter.duration;
     this.evictExpired(windowStart);
-    if (this.activeCount() + count > this.limiter.max) return false;
+    const needed = this.normalizeCost(count);
+    if (needed > this.limiter.max) {
+      if (this.activeWeight > 0) return false;
+    } else if (this.activeWeight + needed > this.limiter.max) {
+      return false;
+    }
 
-    for (let index = 0; index < count; index++) this.limiterTokens.push(now);
+    this.timestamps.push(now);
+    this.weights.push(needed);
+    this.activeWeight += needed;
     return true;
   }
 
   /** Record a synthetic start, retained for diagnostics and focused unit tests. */
-  recordJobForLimiter(): void {
+  recordJobForLimiter(weight = 1): void {
     if (!this.limiter) return;
-    this.limiterTokens.push(Date.now());
+    const cost = this.normalizeCost(weight);
+    this.timestamps.push(Date.now());
+    this.weights.push(cost);
+    this.activeWeight += cost;
   }
 
-  /** Number of starts that can be admitted without waiting. */
+  /** Number of budget units that can be admitted without waiting. */
   getAvailableSlots(): number {
     const now = Date.now();
     if (now < this.rateLimitExpiration) return 0;
     if (!this.limiter) return Number.POSITIVE_INFINITY;
 
     this.evictExpired(now - this.limiter.duration);
-    return Math.max(0, this.limiter.max - this.activeCount());
+    return Math.max(0, this.limiter.max - this.activeWeight);
   }
 
-  /** Maximum starts permitted per rolling window, or Infinity if unlimited. */
+  /** Maximum budget units permitted per rolling window, or Infinity if unlimited. */
   getMaxLimit(): number {
     return this.limiter ? this.limiter.max : Number.POSITIVE_INFINITY;
   }
 
   /**
-   * Get time until rate limiter allows `required` job starts (ms).
+   * Get time until rate limiter allows `required` budget units (ms).
    * Returns 0 if not rate limited.
-   * O(1) — oldest active token is at this.limiterTokens[this.head].
    */
   getTimeUntilNextSlot(required = 1): number {
     const now = Date.now();
@@ -81,13 +97,24 @@ export class WorkerRateLimiter {
     if (!this.limiter) return overrideWait;
 
     this.evictExpired(now - this.limiter.duration);
-    const safeRequired = Number.isFinite(required) ? Math.floor(required) : 1;
-    const needed = Math.min(Math.max(1, safeRequired), this.limiter.max);
-    const excess = this.activeCount() + needed - this.limiter.max;
+    const needed = this.normalizeCost(required);
+    if (needed > this.limiter.max) {
+      if (this.activeWeight === 0) return overrideWait;
+      const lastTs = this.timestamps[this.timestamps.length - 1];
+      return Math.max(overrideWait, Math.max(0, lastTs + this.limiter.duration - now));
+    }
+
+    const excess = this.activeWeight + needed - this.limiter.max;
     if (excess <= 0) return overrideWait;
 
-    const releaseToken = this.limiterTokens[this.head + excess - 1];
-    const windowWait = Math.max(0, releaseToken + this.limiter.duration - now);
+    let freed = 0;
+    let releaseTs = this.timestamps[this.head];
+    for (let i = this.head; i < this.timestamps.length; i++) {
+      freed += this.weights[i];
+      releaseTs = this.timestamps[i];
+      if (freed >= excess) break;
+    }
+    const windowWait = Math.max(0, releaseTs + this.limiter.duration - now);
     return Math.max(overrideWait, windowWait);
   }
 
@@ -99,7 +126,7 @@ export class WorkerRateLimiter {
     this.evictExpired(windowStart);
 
     return {
-      current: this.activeCount(),
+      current: this.activeWeight,
       max: this.limiter.max,
       duration: this.limiter.duration,
     };
@@ -120,20 +147,19 @@ export class WorkerRateLimiter {
     return Date.now() < this.rateLimitExpiration;
   }
 
-  /** Number of active (non-expired) tokens. */
-  private activeCount(): number {
-    return this.limiterTokens.length - this.head;
-  }
-
-  /** Advance head pointer past expired tokens. Compact when head > half the array. */
+  /** Advance head pointer past expired entries. Compact when head > half the array. */
   private evictExpired(windowStart: number): void {
-    while (this.head < this.limiterTokens.length && this.limiterTokens[this.head] <= windowStart) {
+    while (this.head < this.timestamps.length && this.timestamps[this.head] <= windowStart) {
+      this.activeWeight -= this.weights[this.head];
       this.head++;
     }
+    if (this.head >= this.timestamps.length) {
+      this.activeWeight = 0;
+    }
 
-    // Compact: reclaim memory when more than half the array is dead space
-    if (this.head > 0 && this.head > this.limiterTokens.length / 2) {
-      this.limiterTokens = this.limiterTokens.slice(this.head);
+    if (this.head > 0 && this.head > this.timestamps.length / 2) {
+      this.timestamps = this.timestamps.slice(this.head);
+      this.weights = this.weights.slice(this.head);
       this.head = 0;
     }
   }

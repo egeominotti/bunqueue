@@ -34,6 +34,9 @@ func jobView(job *bunqueue.Job) map[string]any {
 	if stack := job.Stacktrace(); stack != nil {
 		view["stacktrace"] = stack
 	}
+	if weight := job.Weight(); weight > 1 {
+		view["weight"] = weight
+	}
 	return view
 }
 
@@ -42,6 +45,24 @@ func toOpts(raw map[string]any) bunqueue.JobOptions {
 		return nil
 	}
 	return bunqueue.JobOptions(raw)
+}
+
+func toOptsWithWeight(raw map[string]any, container map[string]any) bunqueue.JobOptions {
+	weight, hasTopWeight := container["weight"]
+	if !hasTopWeight {
+		return toOpts(raw)
+	}
+	if raw != nil {
+		if _, hasOptWeight := raw["weight"]; hasOptWeight {
+			return toOpts(raw)
+		}
+	}
+	opts := make(bunqueue.JobOptions, len(raw)+1)
+	for key, value := range raw {
+		opts[key] = value
+	}
+	opts["weight"] = weight
+	return opts
 }
 
 func processUntil(req map[string]any) error {

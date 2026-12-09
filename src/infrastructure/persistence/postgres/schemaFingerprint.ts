@@ -17,7 +17,10 @@ export async function hasCurrentPostgresCatalogObjects(tx: TransactionSQL): Prom
         ('bunqueue_brokers', 'session_id', 'text', FALSE, 'none'),
         ('bunqueue_jobs', 'lease_broker_session_id', 'text', FALSE, 'none'),
         ('bunqueue_jobs', 'lease_duration_ms', 'bigint', FALSE, 'none'),
+        ('bunqueue_jobs', 'weight', 'bigint', TRUE, 'one'),
         ('bunqueue_workers', 'broker_session_id', 'text', FALSE, 'none'),
+        ('bunqueue_queue_state', 'rate_limit', 'bigint', FALSE, 'none'),
+        ('bunqueue_queue_state', 'rate_count', 'bigint', TRUE, 'zero'),
         ('bunqueue_queue_state', 'group_sequence', 'bigint', TRUE, 'zero'),
         ('bunqueue_event_retention_state', 'namespace', 'text', TRUE, 'none'),
         ('bunqueue_event_retention_state', 'queue', 'text', TRUE, 'none'),
@@ -128,6 +131,10 @@ export async function hasCurrentPostgresCatalogObjects(tx: TransactionSQL): Prom
               lower(COALESCE(pg_get_expr(defaults.adbin, defaults.adrelid), '')),
               '[()[:space:]]', '', 'g'
             ) IN ('0', '0::bigint')
+            WHEN 'one' THEN regexp_replace(
+              lower(COALESCE(pg_get_expr(defaults.adbin, defaults.adrelid), '')),
+              '[()[:space:]]', '', 'g'
+            ) IN ('1', '1::bigint')
             WHEN 'false' THEN regexp_replace(
               lower(COALESCE(pg_get_expr(defaults.adbin, defaults.adrelid), '')),
               '[()[:space:]]', '', 'g'

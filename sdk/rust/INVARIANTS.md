@@ -55,9 +55,18 @@ the public entry points are listed in [`README.md`](README.md).
   JavaScript interoperability. Numeric identifiers beyond `2^53` must be
   strings.
 - `JobOptions` is the complete accepted public option set (including
-  `group_max_size` → `groupMaxSize`). Conflicting `unique_key` and
-  `deduplication.id` are rejected before I/O. A field must be mapped to its
-  exact protocol spelling or rejected; it must never disappear silently.
+  `group_max_size` -> `groupMaxSize` and `weight` -> `weight`). Conflicting
+  `unique_key` and `deduplication.id` are rejected before I/O. A field must be
+  mapped to its exact protocol spelling or rejected; it must never disappear
+  silently.
+- `JobOptions::weight` (and `.weight(u64)`) accepts only positive JS safe
+  integers (`1..=9_007_199_254_740_991`); `0` or values above
+  `9_007_199_254_740_991` fail with `Error::Command` before any socket opens
+  across `Queue::add`, `Queue::add_bulk`, and `FlowProducer`. Wire frames
+  (`PUSH`, `PUSHB`, `PUSHF`) omit `weight` when `None` or `Some(1)` and emit
+  `"weight": w` when `w > 1`. `upsert_job_scheduler` rejects `weight` before
+  I/O. `Job::weight()` decodes both integer and whole finite float64 wire
+  representations across `PULL`, `PULLB`, `GetJob`, and `PUSHF`.
 - `job_id` maps to `jobId` for `PUSH` and to `customId` inside bulk/flow input.
   `upsert_job_scheduler` forwards `priority`, `unique_key`, `deduplication`,
   `skip_missed_on_restart`, `prevent_overlap`, and the 7 `CronJobOptions`

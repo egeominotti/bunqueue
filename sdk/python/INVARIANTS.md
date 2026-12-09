@@ -82,6 +82,16 @@ must preserve the wire contract and lifecycle semantics.
 - `job_options` is the canonical snake_case-to-wire mapping:
   `attempts -> maxAttempts`, `job_id -> jobId`, and corresponding camelCase
   names for retention, lease, dependency, and failure-policy fields.
+- Optional per-job `weight` (for TPM/cost rate limiting) is validated before
+  any frame is sent across `Queue.add`, `Queue.add_bulk`, `Bunqueue.add`,
+  `Bunqueue.add_bulk`, and `FlowProducer`: `bool`, non-int, values `<= 0`, and
+  values `> 2**53 - 1` raise `ValueError` naming `weight`. Default `None` and
+  `1` are omitted from `PUSH`/`PUSHB`/`PUSHF` frames for backward wire
+  compatibility; values `> 1` travel as `"weight"`. `Job.weight` resolves
+  omitted or invalid wire values to `1` and decodes exact integral float64
+  weights (`<= 2**53 - 1`) to `int`. Simple Mode `RateGate` (`acquire(cost=1)`
+  and `try_acquire(cost=1)`) tracks weighted job costs in O(1) memory per job
+  and admits oversize jobs (`cost > max`) once the group window is empty.
 - Public administrative options supported by the broker must reach the wire;
   in particular `set_global_rate_limit(max_jobs, duration_ms)` maps the window
   to `duration`, while `None` is omitted and retains the one-second default.

@@ -1,5 +1,6 @@
 import type { TransactionSQL } from 'bun';
 import { MAX_TIMELINE_ENTRIES, cloneJob, type Job } from '../../../domain/types/job';
+import { resolveJobWeight } from '../../../domain/types/jobWeight';
 import { postgresAdvisoryLockName } from './advisoryLocks';
 import { recordPostgresJobEvents } from './batchEvents';
 import { encodePostgresValue, postgresStateForJob } from './codec';
@@ -42,6 +43,7 @@ type BatchAdmissionRecord = Record<PropertyKey, unknown> & {
   readonly custom_id: string | null;
   readonly group_id: string | null;
   readonly group_order: number | string | bigint | null;
+  readonly weight: number;
 };
 
 export class PostgresBatchAdmissionConflict extends Error {
@@ -132,6 +134,7 @@ function toRecords(
     custom_id: job.customId,
     group_id: job.groupId,
     group_order: groupOrders.get(position) ?? null,
+    weight: resolveJobWeight(job),
   }));
 }
 
@@ -191,7 +194,8 @@ async function insertRows(
         'unique_expires_at',
         'custom_id',
         'group_id',
-        'group_order'
+        'group_order',
+        'weight'
       )}
       ON CONFLICT DO NOTHING
       RETURNING id

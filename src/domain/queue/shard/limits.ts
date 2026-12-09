@@ -24,13 +24,14 @@ export class ShardLimits extends ShardKeys {
     return this.groupScheduler.peek(
       queue,
       now,
-      (groupId): GroupEligibility =>
+      (groupId, cost = 1): GroupEligibility =>
         this.groupLimiterManager.status(
           queue,
           groupId,
           options,
           this.getGroupActiveCount(queue, groupId),
-          now
+          now,
+          cost
         ),
       options?.affinity,
       minWaitMs
@@ -42,14 +43,16 @@ export class ShardLimits extends ShardKeys {
     groupId: string,
     jobId: JobId,
     options?: GroupPullOptions,
-    now?: number
+    now?: number,
+    cost = 1
   ): boolean {
     const acquired = this.groupLimiterManager.acquire(
       queue,
       groupId,
       options,
       this.getGroupActiveCount(queue, groupId),
-      now
+      now,
+      cost
     );
     if (acquired) this.activateGroup(queue, groupId, jobId);
     return acquired;
@@ -115,8 +118,11 @@ export class ShardLimits extends ShardKeys {
   expireRateLimitIfNeeded(queue: string): void {
     this.limiterManager.expireRateLimitIfNeeded(queue);
   }
-  tryAcquireRateLimit(queue: string): boolean {
-    return this.limiterManager.tryAcquireRateLimit(queue);
+  tryAcquireRateLimit(queue: string, cost = 1, now?: number): boolean {
+    return this.limiterManager.tryAcquireRateLimit(queue, cost, now);
+  }
+  getRateLimitRetryAfter(queue: string, cost = 1, now?: number): number {
+    return this.limiterManager.getRateLimitRetryAfter(queue, cost, now);
   }
   getRateLimit(queue: string): { max: number; duration: number } | null {
     return this.limiterManager.getRateLimit(queue);

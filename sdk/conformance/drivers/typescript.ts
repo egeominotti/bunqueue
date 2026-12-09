@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline';
 import {
   BrokerAdmin,
   FlowProducer,
+  type JobOptions,
   Queue,
   UnrecoverableError,
   Worker,
@@ -102,22 +103,31 @@ async function handle(req: Req): Promise<Record<string, unknown>> {
       };
       return {};
     case 'add': {
-      const job = await queueFor(String(req.queue)).add(
-        String(req.name),
-        req.data,
-        (req.opts ?? {}) as object
-      );
+      const opts = {
+        ...((req.opts ?? {}) as Record<string, unknown>),
+        ...(req.weight !== undefined ? { weight: req.weight } : {}),
+      } as JobOptions;
+      const job = await queueFor(String(req.queue)).add(String(req.name), req.data, opts);
       // Answer field is jobId: `id` is reserved for stdio correlation.
       return { jobId: job.id };
     }
     case 'addBulk': {
-      const entries = (req.entries as Array<{ name: string; data?: unknown; opts?: object }>).map(
-        (e) => ({
+      const entries = (
+        req.entries as Array<{
+          name: string;
+          data?: unknown;
+          opts?: Record<string, unknown>;
+          weight?: unknown;
+        }>
+      ).map((e) => {
+        const opts = (e.weight !== undefined ? { ...(e.opts ?? {}), weight: e.weight } : e.opts) as
+          JobOptions | undefined;
+        return {
           name: e.name,
           data: e.data,
-          opts: e.opts,
-        })
-      );
+          ...(opts !== undefined ? { opts } : {}),
+        };
+      });
       const jobs = await queueFor(String(req.queue)).addBulk(entries);
       return { ids: jobs.map((j) => j.id) };
     }
@@ -151,7 +161,13 @@ async function handle(req: Req): Promise<Record<string, unknown>> {
       const job = await queueFor('conf-lookup').getJob(String(req.jobId));
       return {
         job: job
-          ? { id: job.id, name: job.name, data: job.data, stacktrace: job.stacktrace }
+          ? {
+              id: job.id,
+              name: job.name,
+              data: job.data,
+              stacktrace: job.stacktrace,
+              ...(job.opts?.weight !== undefined ? { weight: job.opts.weight } : {}),
+            }
           : null,
       };
     }

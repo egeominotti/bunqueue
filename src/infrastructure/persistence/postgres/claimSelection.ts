@@ -138,7 +138,7 @@ async function selectGroupedCandidates(
   const affinity = options?.affinity ?? null;
   return await tx<PostgresJobRow[]>`
     WITH ready AS (
-      SELECT job.id, job.group_id, job.run_at,
+      SELECT job.id, job.group_id, job.run_at, COALESCE(job.weight, 1) AS weight,
         row_number() OVER (
           PARTITION BY job.group_id
           ORDER BY job.priority, job.run_at, job.group_order, job.id
@@ -160,12 +160,17 @@ async function selectGroupedCandidates(
             )
         )
     ), ordered_ready AS (
-      SELECT ready.id, ready.group_id, ready.group_position,
+      SELECT ready.id, ready.group_id, ready.group_position, ready.weight,
         MAX(ready.run_at) OVER (
           PARTITION BY ready.group_id
           ORDER BY ready.group_position
           ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-        ) AS prefix_max_run_at
+        ) AS prefix_max_run_at,
+        SUM(ready.weight) OVER (
+          PARTITION BY ready.group_id
+          ORDER BY ready.group_position
+          ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ) AS prefix_weight
       FROM ready
     ), active AS (
       SELECT group_id, COUNT(*)::integer AS count
@@ -174,7 +179,16 @@ async function selectGroupedCandidates(
         AND group_id IS NOT NULL AND state = 'active'
       GROUP BY group_id
     ), capacities AS (
-      SELECT groups.group_id, groups.last_served,
+      SELECT groups.group_id, groups.last_served, groups.rate_count AS group_rate_count,
+        CASE WHEN CAST(${rateMax} AS BIGINT) IS NULL THEN NULL
+          ELSE COALESCE(groups.rate_limit, CAST(${rateMax} AS BIGINT))
+        END AS rate_limit_eff,
+        CASE WHEN CAST(${rateMax} AS BIGINT) IS NULL THEN NULL
+          ELSE GREATEST(
+            0,
+            COALESCE(groups.rate_limit, CAST(${rateMax} AS BIGINT)) - groups.rate_count
+          )
+        END AS rate_available,
         LEAST(
           ${capacity},
           CASE WHEN CAST(${concurrency} AS BIGINT) IS NULL THEN ${capacity}
@@ -183,14 +197,8 @@ async function selectGroupedCandidates(
               COALESCE(groups.concurrency_limit, CAST(${concurrency} AS BIGINT))
                 - COALESCE(active.count, 0)
             )
-          END,
-          CASE WHEN CAST(${rateMax} AS BIGINT) IS NULL THEN ${capacity}
-            ELSE GREATEST(
-              0,
-              COALESCE(groups.rate_limit, CAST(${rateMax} AS BIGINT)) - groups.rate_count
-            )
           END
-        ) AS available
+        ) AS slot_available
       FROM bunqueue_group_state AS groups
       LEFT JOIN active ON active.group_id = groups.group_id
       WHERE groups.namespace = ${ctx.config.namespace} AND groups.queue = ${queue}
@@ -200,8 +208,18 @@ async function selectGroupedCandidates(
       SELECT ordered_ready.id, ordered_ready.group_id, ordered_ready.group_position,
         capacities.last_served
       FROM ordered_ready JOIN capacities ON capacities.group_id = ordered_ready.group_id
-      WHERE ordered_ready.group_position <= capacities.available
+      WHERE ordered_ready.group_position <= capacities.slot_available
         AND ordered_ready.prefix_max_run_at <= ${eligibleBefore}
+        AND (
+          capacities.rate_available IS NULL
+          OR ordered_ready.prefix_weight <= capacities.rate_available
+          OR (
+            ordered_ready.group_position = 1
+            AND capacities.group_rate_count = 0
+            AND capacities.rate_limit_eff > 0
+            AND ordered_ready.weight > capacities.rate_limit_eff
+          )
+        )
     )
     SELECT job.* FROM bunqueue_jobs AS job
     JOIN selected ON selected.id = job.id

@@ -153,19 +153,20 @@ export class BrokerAdmin {
       null
     );
   }
-  addCron(input: AddCronInput): Promise<CronInfo> {
+  async addCron(input: AddCronInput): Promise<CronInfo> {
     const dedup = input.dedup ? compactDeep(input.dedup as Record<string, unknown>) : undefined;
     const jobOptions = input.jobOptions
       ? compactDeep(input.jobOptions as Record<string, unknown>)
       : undefined;
-    return this.call(
+    const r = await this.call(
       compact({
         ...input,
         dedup: dedup && Object.keys(dedup).length > 0 ? dedup : undefined,
         jobOptions: jobOptions && Object.keys(jobOptions).length > 0 ? jobOptions : undefined,
         cmd: 'Cron',
       }) as Command
-    ).then((r) => r.cron as CronInfo);
+    );
+    return r.cron as CronInfo;
   }
   deleteCron(name: string): Promise<boolean> {
     return mapNotFound(

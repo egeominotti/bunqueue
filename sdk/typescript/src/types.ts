@@ -60,10 +60,28 @@ export interface JobOptions {
   removeDependencyOnFailure?: boolean;
   ignoreDependencyOnFailure?: boolean;
   continueParentOnFailure?: boolean;
+  /** Optional positive safe integer rate-limit cost/weight (e.g. estimated tokens; default 1). */
+  weight?: number;
+}
+
+/**
+ * Validate an optional per-job rate-limit weight (positive safe integer `1..Number.MAX_SAFE_INTEGER`).
+ * Returns the weight when `> 1`, or `undefined` when omitted or default `1` (omitted on wire).
+ */
+export function normalizeJobWeight(value: unknown, prefix = ''): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number') {
+    throw new TypeError(`${prefix}weight must be a positive safe integer`);
+  }
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new RangeError(`${prefix}weight must be a positive safe integer`);
+  }
+  return value > 1 ? value : undefined;
 }
 
 /** Map SDK JobOptions to the PUSH/PUSHB wire fields (undefined keys dropped). */
-export function wireJobOptions(opts: JobOptions = {}): Record<string, unknown> {
+export function wireJobOptions(opts: JobOptions = {}, prefix = ''): Record<string, unknown> {
+  const weight = normalizeJobWeight(opts.weight, prefix);
   const backoff =
     opts.backoff && typeof opts.backoff === 'object'
       ? compact({ ...(opts.backoff as unknown as Record<string, unknown>) })
@@ -110,6 +128,7 @@ export function wireJobOptions(opts: JobOptions = {}): Record<string, unknown> {
     removeDependencyOnFailure: opts.removeDependencyOnFailure,
     ignoreDependencyOnFailure: opts.ignoreDependencyOnFailure,
     continueParentOnFailure: opts.continueParentOnFailure,
+    weight,
   });
 }
 

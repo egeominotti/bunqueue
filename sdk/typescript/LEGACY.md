@@ -436,6 +436,7 @@ The other options:
 | Worker `minWaitMs`, `minWaiting` | non-negative safe integer (`0` or omitted = disabled, omitted from `PULLB`) | non-number (`TypeError`), negative, `NaN`, `Infinity`, fraction, or `> MAX_SAFE_INTEGER` (`RangeError`) |
 | `ackBatch.maxSize` | any number; 0 or below sends every ACK at once | `NaN`, non-numeric strings |
 | `ackBatch.maxDelayMs` | finite; `NaN` or negative flushes at once | `Infinity` |
+| `JobOptions.weight` | positive safe integer (`1..Number.MAX_SAFE_INTEGER`); `1` or omitted is dropped from wire frames (`PUSH`, `PUSHB`, `PUSHF`) and reflected on `job.weight` / `job.opts.weight` when `> 1` | non-number (`TypeError`), `0`, negative, fraction, `NaN`, `Infinity`, or `> MAX_SAFE_INTEGER` (`RangeError`) before sending |
 
 A Queue given its own `connection` reads no connection option, as in 0.2.2, so none is checked.
 
@@ -454,7 +455,7 @@ Simple Mode (`Bunqueue`):
 | `priorityAging.minAge`, `maxPriority` | used as given |
 | `priorityAging.boost` | any number, 0 changes no priority; a string throws (0.2.2 appended it to the priority) |
 | `priorityAging.maxScan` | used as given; `Infinity` throws (0.2.2's tick crashed on it) |
-| `rateLimit` / `limiter` `max` | a number > 0, fractions and `Infinity` included; 0, negative, `NaN` or omitted throws (0.2.2 waited forever) |
+| `rateLimit` / `limiter` `max` | a number > 0, fractions and `Infinity` included; 0, negative, `NaN` or omitted throws (0.2.2 waited forever). Enforces weighted job budgets (`job.weight ?? 1`) in O(1) space per job and admits oversize jobs (`weight > max`) on an empty window |
 | `rateLimit` / `limiter` `duration` | 0, negative, `NaN` or omitted means no limit; `Infinity` throws (the window never frees) |
 | `heartbeatInterval`, `pollTimeout` | forwarded to the Worker as `heartbeatInterval / 1000` and `pollTimeout`, under the clamps above |
 | `minWaitMs`, `minWaiting` | forwarded to the Worker under the same non-negative safe integer validation |
@@ -489,7 +490,7 @@ and custom object types are rejected as non-portable.
 
 | Area | Capabilities |
 |---|---|
-| Queue | `add`, `addBulk`, full `JobOptions`: priority, delay, attempts, backoff, ttl, timeout, jobId, deduplication, dependsOn, tags, groupId, groupMaxSize, lifo, removeOnComplete, removeOnFail, durable, repeat, debounce |
+| Queue | `add`, `addBulk`, full `JobOptions`: priority, delay, attempts, backoff, ttl, timeout, jobId, deduplication, dependsOn, tags, groupId, groupMaxSize, lifo, removeOnComplete, removeOnFail, durable, repeat, debounce, weight (reflected on `job.weight` / `job.opts.weight` when `> 1`) |
 | Query | `getJob`, `getJobByCustomId`, `getDeduplicationJobId`, `getJobs` with per state helpers, state, result, progress, `waitForJob` (throws on timeout, BullMQ contract), counts, counts per priority, children values, job logs |
 | Control | pause, resume, drain, obliterate, clean, remove, `discard(id, token?)`, promote, `retryJob`, `retryJobs`, move to wait or delayed, `moveToWaitingChildren`, change priority or delay, update data, `extendLock` (requires non-empty lock token), `extendJobLocks`, `Job.heartbeat`, `removeDeduplicationKey`, `removeJobDeduplicationKey` |
 | Job groups | `QueueGroupsApi` covering all 14 broker Job Group commands (`pauseGroup`, `resumeGroup`, `isGroupPaused`, `setGroupConcurrency`, `removeGroupConcurrency`, `getGroupConcurrency`, `setGroupRateLimit`, `removeGroupRateLimit`, `getGroupRateLimit`, `getGroupRateLimitTtl`, `rateLimitGroup`, `getGroupActiveCount`, `getGroupJobsCount`, `getGroupsJobsCount`) |

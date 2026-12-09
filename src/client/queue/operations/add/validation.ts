@@ -34,6 +34,7 @@ export function addOptionsError(options: ExtendedJobOptions): string | null {
       sizeLimit: options.sizeLimit,
       dedup: options.deduplication,
       debounceTtl: options.debounce?.ttl,
+      weight: options.weight,
       repeat: options.repeat,
     },
     '',

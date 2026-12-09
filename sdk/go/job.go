@@ -83,6 +83,14 @@ func (j *Job) Stacktrace() []string {
 	return asStrings(j.Raw["stacktrace"])
 }
 
+// Weight returns the job's effective rate-limit weight (default 1 when omitted).
+func (j *Job) Weight() int64 {
+	if j == nil {
+		return 1
+	}
+	return parseJobWeight(j.Raw["weight"])
+}
+
 // UpdateProgress reports progress (the server requires the job to be ACTIVE).
 func (j *Job) UpdateProgress(progress float64, message string) error {
 	command := map[string]any{"cmd": "Progress", "id": j.ID(), "progress": progress}

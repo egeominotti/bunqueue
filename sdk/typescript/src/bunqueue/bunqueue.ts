@@ -146,7 +146,7 @@ export class Bunqueue<T = unknown, R = unknown> {
     let cbEpoch: number | null = null;
     try {
       if (this.rateGate) {
-        await this.rateGate.acquire(this.rateGate.groupFor(job.data), ac.signal);
+        await this.rateGate.acquire(this.rateGate.groupFor(job.data), ac.signal, job.weight ?? 1);
       }
       if (this.ttlChecker?.isExpired(job.name ?? '', job.timestamp)) {
         throw new UnrecoverableError(`Job expired (age: ${Date.now() - job.timestamp}ms)`);

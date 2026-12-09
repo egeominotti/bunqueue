@@ -7,6 +7,8 @@ use crate::{Error, Result};
 
 pub const PROTOCOL_VERSION: i64 = 3;
 pub const MAX_FRAME_SIZE: usize = 64 * 1024 * 1024;
+/// Maximum integer representable exactly as a JS IEEE-754 `Number` (`2^53 - 1`).
+pub(crate) const MAX_SAFE_INT: u64 = 9_007_199_254_740_991;
 pub type Message = Vec<(Value, Value)>;
 pub(crate) type Map = Message;
 
@@ -92,6 +94,26 @@ pub(crate) fn value_as_i64(value: &Value) -> Option<i64> {
             && number < (i64::MAX as f64)
         {
             Some(number as i64)
+        } else {
+            None
+        }
+    })
+}
+
+pub(crate) fn value_as_u64(value: &Value) -> Option<u64> {
+    if let Some(number) = value.as_u64() {
+        return Some(number);
+    }
+    if let Some(number) = value.as_i64() {
+        return u64::try_from(number).ok();
+    }
+    value.as_f64().and_then(|number| {
+        if number.is_finite()
+            && number.fract() == 0.0
+            && number >= 0.0
+            && number <= (MAX_SAFE_INT as f64)
+        {
+            Some(number as u64)
         } else {
             None
         }

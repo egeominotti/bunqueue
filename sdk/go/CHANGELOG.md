@@ -28,6 +28,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Support optional per-job `weight` (`JobOptions["weight"]`) for weighted / TPM
+  rate limiting on `Queue.Add`, `Queue.AddBulk`, and `FlowProducer`: validated
+  as a positive safe integer (`1..2^53-1`) before transport, omitted from
+  `PUSH`/`PUSHB`/`PUSHF` wire frames when unset or `1` for wire compatibility,
+  encoded via `jsSafe` when `> 1`, and exposed via `Job.Weight() int64`
+  (default `1`).
 - Support optional worker pull predicates `MinWaitMs` and `MinWaiting` on
   `WorkerOptions` (clamped to `[0, 2^53-1]`, exposed via `Worker.MinWaitMs()`
   and `Worker.MinWaiting()`, and omitted from `PULLB` when zero for backward

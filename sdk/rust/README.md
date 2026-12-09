@@ -123,17 +123,24 @@ non-expired queue depth is at least `min_waiting`. Both default to `0`
 (disabled, omitted from `PULLB`) and are clamped to JS
 `Number.MAX_SAFE_INTEGER` (`9_007_199_254_740_991`).
 
+`JobOptions` supports optional per-job rate-limit cost/weight for TPM and
+credit budgets via `JobOptions::weight` or the `.weight(u64)` builder
+(`1..=9_007_199_254_740_991`). Invalid values (`0` or values above
+`9_007_199_254_740_991`) are rejected before I/O; `None` and `Some(1)` are
+omitted from `PUSH`, `PUSHB`, and `PUSHF` for backward compatibility. Pulled
+and queried jobs expose the parsed cost through `Job::weight() -> Option<u64>`.
+
 ## API surface
 
 | Area       | Capabilities                                                                                                                                                                                              |
 | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Produce    | `add`, `add_bulk` (custom ids preserved), `JobOptions` with the complete wire job option set: `priority`, `delay`, `attempts`, `backoff`, `job_id`, `deduplication`, `depends_on`, `group_id`, `group_max_size`, `lifo`, `durable`, ... |
+| Produce    | `add`, `add_bulk` (custom ids preserved), `JobOptions` with the complete wire job option set: `priority`, `delay`, `attempts`, `backoff`, `job_id`, `deduplication`, `depends_on`, `group_id`, `group_max_size`, `weight`, `lifo`, `durable`, ... |
 | Query      | `get_job`, `get_job_by_custom_id`, `get_jobs`, `get_state`, `get_result`, `wait_for_job`, `get_job_counts`, `count`, `get_job_logs`, `get_job_logs_range`                                                                               |
 | Control    | `pause`, `resume`, `is_paused`, `drain`, `clean`, `obliterate`, `remove`, `promote`, `retry_job`, `change_priority`, `change_delay`, `update_job_data`, `move_to_delayed`, `move_to_wait`, `move_to_waiting_children`, `discard` |
 | DLQ        | `get_dlq`, `retry_dlq`, `purge_dlq`                                                                                                                                                                       |
 | Schedulers | `upsert_job_scheduler` (cron pattern or fixed interval, execution limit, timezone, priority, deduplication, `skip_missed_on_restart`, `prevent_overlap`), `get_job_scheduler`, `remove_job_scheduler`     |
 | Admin      | `set_rate_limit` (optional duration window and broker-side TTL), `clear_rate_limit`, `ping`                                                                                                               |
-| Job        | `token`, `update_progress`, `log`, `extend_lock`, and lease-bound `move_to_delayed`, `move_to_wait`, `move_to_waiting_children`, `change_delay`, `discard` on a `Job` handle                             |
+| Job        | `token`, `weight`, `update_progress`, `log`, `extend_lock`, and lease-bound `move_to_delayed`, `move_to_wait`, `move_to_waiting_children`, `change_delay`, `discard` on a `Job` handle                    |
 | Flows      | `FlowProducer` (`new`, `with_connection`, `Clone`): atomic parent/child trees (`add`) and dependency chains (`add_chain`)                                                                                 |
 | Worker     | single-runner `run()`, at most `concurrency` processor threads, batch pulls capped by concurrency, `min_wait_ms` / `min_waiting` pull predicates, batched `JobHeartbeatB` lease renewal, ACK-gated completion, reconnect-safe registration, graceful `stop()` and drain-aware `close()` |
 

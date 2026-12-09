@@ -117,4 +117,49 @@ await withBroker(async (connection) => {
     if (gatedWorker) await gatedWorker.close();
     await predQueue.disconnect();
   }
+
+  // Weighted rate limiting (weight / TPM) through compiled canonical Queue + Worker
+  const weightName = `canonical-weight-${randomUUID()}`;
+  const weightQueue = new Queue(weightName, { embedded: false, connection });
+  const weightedSeen = [];
+  let weightWorker;
+  try {
+    await assert.rejects(() => weightQueue.add('bad', {}, { weight: 0 }), /weight/i);
+    weightWorker = new Worker(
+      weightName,
+      async (job) => {
+        weightedSeen.push({ weight: job.opts.weight, at: performance.now() });
+        return 'ok';
+      },
+      {
+        embedded: false,
+        connection,
+        concurrency: 2,
+        batchSize: 2,
+        pollTimeout: 200,
+        heartbeatInterval: 0,
+        limiter: { max: 100_000, duration: 150 },
+      }
+    );
+    await weightWorker.waitUntilReady();
+    const [w1, w2, w3] = await weightQueue.addBulk([
+      { name: 'a', data: { n: 1 }, opts: { weight: 60_000 } },
+      { name: 'b', data: { n: 2 }, opts: { weight: 60_000 } },
+      { name: 'c', data: { n: 3 }, opts: { weight: 150_000 } },
+    ]);
+    await Promise.all([w1, w2, w3].map((j) => weightQueue.waitJobUntilFinished(j.id, null, 5000)));
+    assert.deepEqual(
+      weightedSeen.map((s) => s.weight),
+      [60_000, 60_000, 150_000]
+    );
+    assert.ok(weightedSeen[1].at - weightedSeen[0].at >= 105, 'second weighted job must wait');
+    assert.ok(
+      weightedSeen[2].at - weightedSeen[1].at >= 105,
+      'oversize job must wait for empty window'
+    );
+    console.log('PASS canonical Worker weighted rate limiting: TPM budget + oversize admission');
+  } finally {
+    if (weightWorker) await weightWorker.close();
+    await weightQueue.disconnect();
+  }
 });

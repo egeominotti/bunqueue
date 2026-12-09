@@ -53,6 +53,7 @@ export function flowJobInput(
     continueParentOnFailure: opts.continueParentOnFailure,
     ignoreDependencyOnFailure: opts.ignoreDependencyOnFailure,
     timestamp: opts.timestamp,
+    weight: opts.weight,
     groupId: opts.group ? normalizeGroupId(opts.group.id) : undefined,
     groupMaxSize: opts.group?.maxSize,
   };

@@ -17,11 +17,11 @@ import { ensurePostgresGroupStates, refreshPostgresGroupRateWindows } from './gr
 interface QueueStateRow {
   queue: string;
   paused: boolean;
-  rate_limit: number | null;
+  rate_limit: number | string | bigint | null;
   rate_duration_ms: number | string | bigint | null;
   rate_window_started_at: number | string | bigint | null;
   rate_expires_at: number | string | bigint | null;
-  rate_count: number;
+  rate_count: number | string | bigint;
   concurrency_limit: number | null;
   stall_config: Uint8Array | null;
   dlq_config: Uint8Array | null;
@@ -36,12 +36,12 @@ function toQueueState(row: QueueStateRow): ClaimQueueState {
   return {
     queue: row.queue,
     paused: row.paused,
-    rateLimit: row.rate_limit,
+    rateLimit: row.rate_limit === null ? null : Number(row.rate_limit),
     rateDurationMs: row.rate_duration_ms === null ? null : Number(row.rate_duration_ms),
     rateWindowStartedAt:
       row.rate_window_started_at === null ? null : Number(row.rate_window_started_at),
     rateExpiresAt: row.rate_expires_at === null ? null : Number(row.rate_expires_at),
-    rateCount: row.rate_count,
+    rateCount: Number(row.rate_count),
     concurrencyLimit: row.concurrency_limit,
     stallConfig: decodePostgresValue(row.stall_config, DEFAULT_STALL_CONFIG, 'stallConfig'),
     dlqConfig: decodePostgresValue(row.dlq_config, DEFAULT_DLQ_CONFIG, 'dlqConfig'),
@@ -206,9 +206,15 @@ export async function claimPostgresJobs(
       const active = state.concurrencyLimit === null ? 0 : await activeCount(tx, ctx, queue);
       const concurrencyCapacity =
         state.concurrencyLimit === null ? count : Math.max(0, state.concurrencyLimit - active);
-      const rateCapacity =
-        state.rateLimit === null ? count : Math.max(0, state.rateLimit - state.rateCount);
-      const capacity = Math.min(count, concurrencyCapacity, rateCapacity);
+      const rateBudget =
+        state.rateLimit === null ? null : Math.max(0, state.rateLimit - state.rateCount);
+      if (rateBudget !== null && rateBudget <= 0) {
+        return { claimed: [], retryExclusive: false };
+      }
+      const capacity =
+        rateBudget === null
+          ? Math.min(count, concurrencyCapacity)
+          : Math.min(count, concurrencyCapacity, rateBudget);
       if (capacity <= 0) return { claimed: [], retryExclusive: false };
 
       await repairResolvedPostgresDependencyConsumers(tx, ctx, queue, now);
@@ -222,7 +228,7 @@ export async function claimPostgresJobs(
         groupSequence = await ensurePostgresGroupStates(tx, ctx, queue, groupSequence);
         await refreshPostgresGroupRateWindows(tx, ctx, queue, groupOptions, now);
       }
-      const claimed = await claimPostgresCandidates(tx, ctx, {
+      const { claimed, claimedWeight } = await claimPostgresCandidates(tx, ctx, {
         queue,
         capacity,
         owner,
@@ -232,11 +238,19 @@ export async function claimPostgresJobs(
         groupOptions,
         groupSequence,
         includeGroups: hasGroups,
+        queueRateBudget:
+          state.rateLimit === null
+            ? undefined
+            : {
+                limit: state.rateLimit,
+                remaining: rateBudget!,
+                allowOversize: state.rateCount === 0,
+              },
       });
-      if (state.rateLimit !== null && claimed.length > 0) {
+      if (state.rateLimit !== null && claimedWeight > 0) {
         await tx`
           UPDATE bunqueue_queue_state
-          SET rate_count = rate_count + ${claimed.length}
+          SET rate_count = rate_count + ${claimedWeight}
           WHERE namespace = ${ctx.config.namespace} AND queue = ${queue}
         `;
       }

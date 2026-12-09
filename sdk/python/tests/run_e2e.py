@@ -16,6 +16,7 @@ import e2e_control  # noqa: F401
 import e2e_worker  # noqa: F401
 import e2e_worker_ack_batch  # noqa: F401
 import e2e_worker_pull_filter  # noqa: F401
+import e2e_job_weight  # noqa: F401
 import e2e_flow  # noqa: F401
 import e2e_admin  # noqa: F401
 import e2e_simple  # noqa: F401
@@ -56,6 +57,7 @@ import test_skeptic_r1_worker
 import test_worker_pull_errors
 import test_worker_pull_filter
 import test_worker_wire_errors
+import test_job_weight
 from e2e_auth import run_auth_tests
 from e2e_worker_refusals import CHECKS as REFUSAL_CHECKS, run_refusal_tests
 from worker_fakes import run_module
@@ -82,6 +84,7 @@ def main() -> int:
         test_worker_pull_errors,
         test_worker_pull_filter,
         test_worker_wire_errors,
+        test_job_weight,
         test_compat_options,
         test_compat_simple,
         test_audit_transport,

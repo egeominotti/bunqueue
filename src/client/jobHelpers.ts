@@ -118,6 +118,7 @@ export function buildJobOpts(job: InternalJob): JobOptions {
         ? { id: job.debounceId, ttl: job.debounceTtl }
         : undefined,
     group: job.groupId ? { id: job.groupId } : undefined,
+    ...(job.weight !== undefined && job.weight > 1 ? { weight: job.weight } : {}),
   };
 }
 

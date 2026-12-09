@@ -40,6 +40,7 @@ export const POSTGRES_SERIAL_FILES = [
   'test/postgres-schema-dedup-guard.test.ts',
   'test/postgres-schema-guard.test.ts',
   'test/postgres-ten-processes.test.ts',
+  'test/postgres-weighted-rate-limiting.test.ts',
   'test/postgres-workflow-production-wave1.test.ts',
   'test/repro-postgres-issue-199-journal-cursor-index.test.ts',
   'test/repro-postgres-k8s-query-plans.test.ts',

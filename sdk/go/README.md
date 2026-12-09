@@ -77,14 +77,23 @@ Return `bunqueue.NewUnrecoverableError("...")` from a processor to skip retries 
 
 Queues (add, bulk, custom ids, deduplication), query (jobs, states, results, progress, `WaitForJob`), control (pause, drain, clean, obliterate, promote, retry), DLQ (`GetDlq`, `RetryDlq`, `PurgeDlq`), schedulers (cron pattern or fixed interval, execution `Limit`), webhooks, rate limit, monitoring (`GetWorkers`, `GetStats`), and atomic flows (`FlowProducer`: parent/children trees, chains, reconstruction).
 
-Rate limits accept the delivery window and broker-side expiry:
+Rate limits accept the delivery window and broker-side expiry, and jobs can
+declare a positive safe integer `weight` (default `1`, up to `2^53 - 1`) for
+weighted / TPM token-budget limiting:
 
 ```go
-queue.SetRateLimit(100, bunqueue.RateLimitOptions{
+queue.SetRateLimit(100_000, bunqueue.RateLimitOptions{
 	DurationMs: 60_000,
 	TTLms:      300_000,
 })
+job, err := queue.Add("llm", map[string]any{"prompt": "..."}, bunqueue.JobOptions{
+	"weight": 4_000,
+})
+fmt.Println(job.Weight()) // 4000 (defaults to 1 when omitted)
 ```
+
+`weight` is validated locally before transport and omitted from `PUSH`/`PUSHB`/`PUSHF`
+wire frames when unset or `1` for backward compatibility.
 
 `SchedulerRepeat.SkipMissedOnRestart` and `PreventOverlap` are pointers so
 both explicit `false` and omission reach the broker correctly.

@@ -1,5 +1,6 @@
 import type { Job, JobId, JobInput, RepeatConfig } from '../types/jobs/model';
 import { cronSource } from '../types/jobs/model';
+import { assertJobWeight } from '../types/jobWeight';
 import { CompactJob, materializeJob } from './compactJob';
 import { JOB_DEFAULTS, MAX_BACKOFF_DELAY } from './constants';
 import { jobRunDelay } from './options';
@@ -148,6 +149,9 @@ function applyNonDefaultOptions(job: CompactJob, input: JobInput): void {
   if (input.debounceTtl !== undefined && input.debounceTtl !== null) {
     (job as { debounceTtl: number | null }).debounceTtl = input.debounceTtl;
   }
+  if (input.weight !== undefined && input.weight !== null && input.weight > 1) {
+    (job as { weight?: number }).weight = input.weight;
+  }
 }
 
 /** Create an internal CompactJob for in-memory queue storage (prototype defaults, lazy timeline). */
@@ -158,6 +162,7 @@ export function createCompactJob(
   now: number = Date.now()
 ): Job {
   const input = normalizeJobInput(rawInput);
+  assertJobWeight(input.weight);
   const name = input.name !== undefined ? input.name : DEFAULT_JOB_NAME;
   const nameError = validateJobName(name);
   if (nameError) throw new Error(nameError);

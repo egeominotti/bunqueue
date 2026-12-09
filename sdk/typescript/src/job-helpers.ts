@@ -1,6 +1,34 @@
-/** Pure payload/name decoding helpers for raw server job records. */
+/** Pure payload/name/option decoding helpers for raw server job records. */
+
+import type { JobOptions } from './types.js';
 
 export type JobRaw = Record<string, unknown>;
+
+export const readOptionalNumber = (value: unknown): number | null =>
+  value === undefined || value === null ? null : Number(value);
+
+export const readOptionalString = (value: unknown): string | null =>
+  value === undefined || value === null ? null : String(value);
+
+/** Read per-job rate-limit weight when > 1; returns undefined for default weight 1. */
+export function readJobWeight(raw: JobRaw): number | undefined {
+  const weight = raw.weight;
+  return typeof weight === 'number' && Number.isSafeInteger(weight) && weight > 1
+    ? weight
+    : undefined;
+}
+
+/** Build effective JobOptions view from a raw job record (includes `weight` when > 1). */
+export function readJobOpts(raw: JobRaw): JobOptions {
+  const opts: JobOptions = {};
+  if (raw.priority !== undefined) opts.priority = Number(raw.priority);
+  if (raw.maxAttempts !== undefined) opts.attempts = Number(raw.maxAttempts);
+  if (raw.customId !== undefined && raw.customId !== null) opts.jobId = String(raw.customId);
+  if (raw.groupId !== undefined && raw.groupId !== null) opts.groupId = String(raw.groupId);
+  const weight = readJobWeight(raw);
+  if (weight !== undefined) opts.weight = weight;
+  return opts;
+}
 
 export function readTopLevelName(raw: JobRaw): string | undefined {
   const name = raw.name;

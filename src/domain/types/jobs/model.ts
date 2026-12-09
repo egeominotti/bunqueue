@@ -87,6 +87,8 @@ export interface Job {
   readonly deduplicationReplace: boolean;
   readonly debounceId: string | null;
   readonly debounceTtl: number | null;
+  /** Optional rate-limit cost/weight (positive safe integer; omitted when default 1). */
+  readonly weight?: number;
   /** Whether SQLite admission bypasses its write buffer; PostgreSQL is always transactional. */
   readonly durable?: boolean;
   /** A manual wait can persist even when all previously linked children completed. */
@@ -140,6 +142,7 @@ export interface JobInput {
   ignoreDependencyOnFailure?: boolean;
   debounceId?: string;
   debounceTtl?: number;
+  weight?: number;
   timestamp?: number;
 }
 

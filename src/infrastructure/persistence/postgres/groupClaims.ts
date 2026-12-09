@@ -89,13 +89,15 @@ export async function commitPostgresGroupClaims(
   const { queue, rows, options, sequence } = input;
   const grouped = rows.filter((row) => row.group_id !== null);
   if (grouped.length === 0) return;
-  const turns = new Map<string, { last: number; count: number }>();
+  const hasRateLimit = options?.limit !== undefined;
+  const turns = new Map<string, { last: number; weight: number }>();
   for (let index = 0; index < grouped.length; index++) {
-    const groupId = grouped[index].group_id!;
+    const row = grouped[index];
+    const groupId = row.group_id!;
     const current = turns.get(groupId);
     turns.set(groupId, {
       last: sequence + index + 1,
-      count: (current?.count ?? 0) + 1,
+      weight: hasRateLimit ? (current?.weight ?? 0) + Math.max(1, Number(row.weight ?? 1)) : 0,
     });
   }
   const entries = [...turns.entries()];
@@ -103,7 +105,7 @@ export async function commitPostgresGroupClaims(
     UPDATE bunqueue_group_state AS groups
     SET last_served = batch.last_served,
         rate_count = groups.rate_count + CASE WHEN ${options?.limit !== undefined}
-          THEN batch.claimed_count ELSE 0 END
+          THEN batch.claimed_weight ELSE 0 END
     FROM unnest(
       ${tx.array(
         entries.map(([groupId]) => groupId),
@@ -114,10 +116,10 @@ export async function commitPostgresGroupClaims(
         'BIGINT'
       )},
       ${tx.array(
-        entries.map(([, value]) => value.count),
-        'INTEGER'
+        entries.map(([, value]) => value.weight),
+        'BIGINT'
       )}
-    ) AS batch(group_id, last_served, claimed_count)
+    ) AS batch(group_id, last_served, claimed_weight)
     WHERE groups.namespace = ${ctx.config.namespace} AND groups.queue = ${queue}
       AND groups.group_id = batch.group_id
   `;

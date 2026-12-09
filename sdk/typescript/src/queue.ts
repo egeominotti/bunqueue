@@ -100,24 +100,29 @@ export class Queue<T = unknown> {
   /** Add a job; returns a Job stub carrying the assigned id. */
   async add(name: string, data: T, opts?: JobOptions): Promise<Job<T>> {
     const payload = jobPayload(name, data);
+    const wireOpts = wireJobOptions(opts);
     const response = await this.call({
       cmd: 'PUSH',
       queue: this.name,
       ...payload,
-      ...wireJobOptions(opts),
+      ...wireOpts,
     });
     if (typeof response.id !== 'string' || response.id.length === 0) {
       throw new CommandError('Invalid PUSH response: missing job id');
     }
-    return new Job<T>({ id: response.id, queue: this.name, ...payload }, this.connection);
+    const raw =
+      wireOpts.weight !== undefined
+        ? { id: response.id, queue: this.name, ...payload, weight: wireOpts.weight }
+        : { id: response.id, queue: this.name, ...payload };
+    return new Job<T>(raw, this.connection);
   }
 
   /** Add many jobs in one round-trip; returns Job stubs. */
   async addBulk(jobs: BulkJobEntry<T>[]): Promise<Job<T>[]> {
     if (jobs.length === 0) return [];
-    const inputs = jobs.map((entry) => {
-      const opts = wireJobOptions(entry.opts);
-      // PUSHB entries are JobInput, whose custom-id field is `customId` —
+    const inputs: Array<Record<string, unknown>> = jobs.map((entry, index) => {
+      const opts = wireJobOptions(entry.opts, `jobs[${index}]: `);
+      // PUSHB entries are JobInput, whose custom-id field is `customId` -
       // unlike single PUSH which renames `jobId`->`customId` server-side.
       if (opts.jobId !== undefined) {
         opts.customId = opts.jobId;
@@ -139,7 +144,15 @@ export class Queue<T = unknown> {
     return (ids as string[]).map(
       (id, i) =>
         new Job<T>(
-          { id, queue: this.name, name: inputs[i].name, data: jobs[i].data },
+          inputs[i].weight !== undefined
+            ? {
+                id,
+                queue: this.name,
+                name: inputs[i].name,
+                data: jobs[i].data,
+                weight: inputs[i].weight,
+              }
+            : { id, queue: this.name, name: inputs[i].name, data: jobs[i].data },
           this.connection
         )
     );

@@ -13,6 +13,7 @@ import {
   MAX_TIMELINE_ENTRIES,
 } from '../../domain/types/job';
 import type { GroupPullOptions } from '../../domain/types/group';
+import { resolveJobWeight } from '../../domain/types/jobWeight';
 import { hasPullFilter, type PullFilterOptions } from '../../domain/types/pullFilter';
 import type { EventType, JobEvent, JobLocation } from '../../domain/types/queue';
 import type { SqliteStorage } from '../../infrastructure/persistence/sqlite';
@@ -162,13 +163,25 @@ export function tryDequeueNextJob(
       ctx.dashboardEmit?.('concurrency:rejected', { queue });
       return { status: 'stop' };
     }
-    if (!shard.tryAcquireRateLimit(queue)) {
+    const jobWeight = resolveJobWeight(job);
+    if (!shard.tryAcquireRateLimit(queue, jobWeight, now)) {
       shard.releaseConcurrency(queue, job.id);
+      const retryMs = shard.getRateLimitRetryAfter(queue, jobWeight, now);
+      if (retryMs > 0) {
+        const retryAt = now + retryMs;
+        scan.nextRunAt = scan.nextRunAt === null ? retryAt : Math.min(scan.nextRunAt, retryAt);
+      } else if ((shard.getRateLimit(queue)?.max ?? 0) > 0) {
+        const retryAt = now + 1;
+        scan.nextRunAt = scan.nextRunAt === null ? retryAt : Math.min(scan.nextRunAt, retryAt);
+      }
       ctx.dashboardEmit?.('ratelimit:rejected', { queue });
       return { status: 'stop' };
     }
 
-    if (job.groupId && !shard.acquireGroup(queue, job.groupId, job.id, scan.groupOptions, now)) {
+    if (
+      job.groupId &&
+      !shard.acquireGroup(queue, job.groupId, job.id, scan.groupOptions, now, jobWeight)
+    ) {
       shard.releaseConcurrency(queue, job.id);
       return { status: 'stop' };
     }

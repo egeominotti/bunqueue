@@ -90,6 +90,10 @@ A second-pass Principal SRE hardening sweep (also formally verified in `SdkWorke
 
 All four official SDKs expose stateless worker-tier pull predicates (`minWaitMs`/`minWaiting` in TypeScript canonical and legacy entries, `min_wait_ms`/`min_waiting` in Python and Rust, `MinWaitMs`/`MinWaiting` in Go), omitting both fields on the `PULLB` wire payload when `0` and verified cross-language by conformance check `C19` on both SQLite and PostgreSQL.
 
+### Weighted Rate Limiting (`weight` / TPM)
+
+All four official SDKs expose optional positive-safe-integer job `weight` (`weight` in TypeScript canonical/legacy and Python, `JobOptions["weight"]` / `Job.Weight()` in Go, `.weight(n)` / `Job::weight()` in Rust; default `1`, omitted on `PUSH`/`PUSHB`/`PUSHF` when unset or `1`) with weighted client rate limiters (`WorkerRateLimiter` / `RateGate`) and cross-language conformance check `C20` verified on both SQLite and PostgreSQL.
+
 ## Core feature parity audit
 
 The source-level audit on **2026-08-01** compared the public Bun client with

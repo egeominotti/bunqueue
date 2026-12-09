@@ -77,6 +77,7 @@ export async function addBulk<T>(
           : undefined,
         debounceId: options.debounce?.id,
         debounceTtl: options.debounce?.ttl,
+        weight: options.weight,
       };
     });
 

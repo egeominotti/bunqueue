@@ -75,6 +75,7 @@ export async function add<T>(
       timestamp: merged.timestamp,
       debounceId: merged.debounce?.id,
       debounceTtl: merged.debounce?.ttl,
+      weight: merged.weight,
     });
 
     return toPublicJob<T>({

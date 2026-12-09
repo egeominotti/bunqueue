@@ -76,6 +76,7 @@ export interface PostgresJobRow {
   lease_until: number | string | bigint | null;
   lease_duration_ms?: number | string | bigint | null;
   lease_renewals: number;
+  weight?: number | string | bigint;
   result: Uint8Array | null;
   dlq_entry: Uint8Array | null;
   dlq_retry_state: Uint8Array | null;

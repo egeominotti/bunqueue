@@ -1,5 +1,6 @@
 import type { TransactionSQL } from 'bun';
 import { MAX_TIMELINE_ENTRIES, type Job, type JobId } from '../../../domain/types/job';
+import { resolveJobWeight } from '../../../domain/types/jobWeight';
 import { decodePostgresJob, encodePostgresValue, postgresStateForJob } from './codec';
 import { databaseNow, recordPostgresEvent, type PostgresContext } from './context';
 import { postgresPriorityColumn } from './priorityColumn';
@@ -120,7 +121,7 @@ async function insertRow(
     INSERT INTO bunqueue_jobs (
       namespace, id, queue, payload, state, priority, lifo, run_at, created_at,
       started_at, completed_at, attempts, max_attempts, ttl, timeout, unique_key,
-      unique_expires_at, custom_id, group_id, group_order, parent_id
+      unique_expires_at, custom_id, group_id, group_order, parent_id, weight
     ) VALUES (
       ${ctx.config.namespace}, ${String(job.id)}, ${job.queue}, ${encodePostgresValue(job)},
       ${state}, ${postgresPriorityColumn(job.priority)}, ${job.lifo}, ${job.runAt}, ${job.createdAt},
@@ -130,7 +131,7 @@ async function insertRow(
       ${job.customId}, ${job.groupId},
       CASE WHEN CAST(${job.groupId} AS TEXT) IS NULL
         THEN NULL ELSE nextval('bunqueue_group_order_seq') END,
-      ${job.parentId}
+      ${job.parentId}, ${resolveJobWeight(job)}
     )
   `;
   await insertDependencies(tx, ctx, job);

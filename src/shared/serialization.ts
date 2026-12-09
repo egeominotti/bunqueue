@@ -57,6 +57,7 @@ export function serializeJob(job: Job): Record<string, unknown> {
     stallTimeout: job.stallTimeout,
     stallCount: job.stallCount,
     lifo: job.lifo,
+    ...(job.weight !== undefined && job.weight > 1 && { weight: job.weight }),
     timeline: job.timeline,
   };
 }

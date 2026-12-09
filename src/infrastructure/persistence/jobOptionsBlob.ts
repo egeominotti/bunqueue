@@ -6,6 +6,7 @@ import { decodeMessagePack, encodeMessagePack } from '../../shared/msgpack';
 export interface StoredJobOptions {
   cronName?: string;
   manuallyParked?: boolean;
+  weight?: number;
   backoffConfig: BackoffConfig | null;
   repeat: RepeatConfig | null;
   stackTraceLimit: number;
@@ -44,6 +45,7 @@ export function encodeJobOptions(job: Job): Uint8Array {
   const options = {
     ...(job.cronName !== undefined && { cronName: job.cronName }),
     ...(job.manuallyParked && { manuallyParked: true }),
+    ...(job.weight !== undefined && job.weight > 1 && { weight: job.weight }),
     backoffConfig: job.backoffConfig,
     repeat: job.repeat,
     stackTraceLimit: job.stackTraceLimit,
@@ -70,6 +72,9 @@ export function decodeJobOptions(blob: Uint8Array | null, context: string): Stor
     return {
       ...(typeof decoded.cronName === 'string' && { cronName: decoded.cronName }),
       ...(decoded.manuallyParked === true && { manuallyParked: true }),
+      ...(typeof decoded.weight === 'number' &&
+        Number.isSafeInteger(decoded.weight) &&
+        decoded.weight > 1 && { weight: decoded.weight }),
       backoffConfig: decoded.backoffConfig ?? null,
       repeat: decoded.repeat ?? null,
       stackTraceLimit: decoded.stackTraceLimit ?? 10,

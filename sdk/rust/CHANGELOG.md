@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Add optional per-job rate-limit `weight` support (`JobOptions::weight`,
+  `JobOptions::weight(u64)` builder, and `Job::weight() -> Option<u64>`) for
+  weighted TPM/cost rate limiting: reject `0` or values above JS
+  `Number.MAX_SAFE_INTEGER` (`9_007_199_254_740_991`) before I/O, omit
+  `weight` on `PUSH`/`PUSHB`/`PUSHF` when `None` or `Some(1)` for backward
+  compatibility, reject `weight` in unsupported scheduler templates, and
+  forward `weight` in the Rust conformance driver.
 - Add `WorkerOptions::min_wait_ms` and `WorkerOptions::min_waiting` pull
   predicates (issue #219) forwarded on `PULLB` as `minWaitMs` and `minWaiting`,
   omitted when `0` for backward compatibility with older brokers and clamped to

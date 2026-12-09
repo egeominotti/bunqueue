@@ -233,6 +233,7 @@ export function rowToJob(row: DbJob): Job {
     deduplicationReplace: extended.deduplicationReplace,
     debounceId: extended.debounceId,
     debounceTtl: extended.debounceTtl,
+    ...(extended.weight !== undefined && { weight: extended.weight }),
     durable: extended.durable,
     timeline: unpackArray<JobTimelineEntry>(row.timeline, `${jobContext}:timeline`),
     stacktrace: unpackNullableArray<string>(row.stacktrace, `${jobContext}:stacktrace`),

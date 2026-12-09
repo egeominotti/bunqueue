@@ -104,12 +104,15 @@ def snake_opts(opts: dict | None) -> dict:
 
 
 def job_view(job) -> dict:
-    return {
+    view = {
         "id": job.id,
         "name": job.name,
         "data": job.data,
         "stacktrace": job.stacktrace,
     }
+    if job.weight > 1:
+        view["weight"] = job.weight
+    return view
 
 
 def handle(req: dict) -> dict:
@@ -124,13 +127,18 @@ def handle(req: dict) -> dict:
             CONNECTION["token"] = req["token"]
         return {}
     if op == "add":
-        job = queue_for(req["queue"]).add(req["name"], req.get("data"), **snake_opts(req.get("opts")))
+        opts = snake_opts(req.get("opts"))
+        if req.get("weight") is not None and opts.get("weight") is None:
+            opts["weight"] = req["weight"]
+        job = queue_for(req["queue"]).add(req["name"], req.get("data"), **opts)
         return {"jobId": job.id}
     if op == "addBulk":
-        entries = [
-            {"name": e["name"], "data": e.get("data"), **snake_opts(e.get("opts"))}
-            for e in req["entries"]
-        ]
+        entries = []
+        for e in req["entries"]:
+            opts = snake_opts(e.get("opts"))
+            if e.get("weight") is not None and opts.get("weight") is None:
+                opts["weight"] = e["weight"]
+            entries.append({"name": e["name"], "data": e.get("data"), **opts})
         return {"ids": queue_for(req["queue"]).add_bulk(entries)}
     if op == "addFlow":
         parent_id = req["parentId"]

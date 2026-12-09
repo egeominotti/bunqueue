@@ -6,7 +6,16 @@
 import type { ConnectionLike, Response } from './connection-types.js';
 import { CommandError } from './errors.js';
 import { compact } from './frame.js';
-import { type JobRaw, readJobData, readJobName } from './job-helpers.js';
+import {
+  type JobRaw,
+  readJobData,
+  readJobName,
+  readJobOpts,
+  readJobWeight,
+  readOptionalNumber,
+  readOptionalString,
+} from './job-helpers.js';
+import type { JobOptions } from './types.js';
 
 export type { JobRaw } from './job-helpers.js';
 
@@ -39,93 +48,72 @@ export class Job<T = unknown> {
   get id(): string {
     return String(this.raw.id);
   }
-
   get queue(): string {
     return String(this.raw.queue);
   }
-
   get data(): T {
     return readJobData<T>(this.raw);
   }
-
   /** Job name, with compatibility for pre-name-field data envelopes. */
   get name(): string | undefined {
     return readJobName(this.raw);
   }
-
   get priority(): number {
     return Number(this.raw.priority ?? 0);
   }
-
   get attempts(): number {
     return Number(this.raw.attempts ?? 0);
   }
-
   get maxAttempts(): number {
     return Number(this.raw.maxAttempts ?? 0);
   }
-
   get createdAt(): number | undefined {
     return this.raw.createdAt === undefined ? undefined : Number(this.raw.createdAt);
   }
-
   /** Creation time in epoch ms (BullMQ-parity alias of createdAt). */
   get timestamp(): number {
     return this.createdAt ?? Date.now();
   }
-
   get startedAt(): number | null {
-    return this.raw.startedAt === undefined || this.raw.startedAt === null
-      ? null
-      : Number(this.raw.startedAt);
+    return readOptionalNumber(this.raw.startedAt);
   }
-
   get completedAt(): number | null {
-    return this.raw.completedAt === undefined || this.raw.completedAt === null
-      ? null
-      : Number(this.raw.completedAt);
+    return readOptionalNumber(this.raw.completedAt);
   }
-
   get customId(): string | null {
-    return this.raw.customId === undefined || this.raw.customId === null
-      ? null
-      : String(this.raw.customId);
+    return readOptionalString(this.raw.customId);
   }
-
   get tags(): string[] {
     return Array.isArray(this.raw.tags) ? this.raw.tags.map(String) : [];
   }
-
   get groupId(): string | null {
-    return this.raw.groupId === undefined || this.raw.groupId === null
-      ? null
-      : String(this.raw.groupId);
+    return readOptionalString(this.raw.groupId);
   }
-
   get parentId(): string | null {
-    return this.raw.parentId === undefined || this.raw.parentId === null
-      ? null
-      : String(this.raw.parentId);
+    return readOptionalString(this.raw.parentId);
   }
-
   get childrenIds(): string[] {
     return Array.isArray(this.raw.childrenIds) ? this.raw.childrenIds.map(String) : [];
   }
-
   get dependsOn(): string[] {
     return Array.isArray(this.raw.dependsOn) ? this.raw.dependsOn.map(String) : [];
   }
-
   get progress(): number {
     return Number(this.raw.progress ?? 0);
   }
-
   get stacktrace(): string[] | null {
     return Array.isArray(this.raw.stacktrace) ? this.raw.stacktrace.map(String) : null;
   }
-
   get state(): string | undefined {
     return this.raw.state === undefined ? undefined : String(this.raw.state);
+  }
+  /** Per-job rate-limit cost/weight when > 1; undefined for default weight 1. */
+  get weight(): number | undefined {
+    return readJobWeight(this.raw);
+  }
+  /** Effective job options reflected from the job record (includes `weight` when > 1). */
+  get opts(): JobOptions {
+    return readJobOpts(this.raw);
   }
 
   // ------------------------------------------------------------- operations

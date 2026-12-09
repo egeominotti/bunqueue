@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Per-job `weight` option for weighted / TPM rate limiting across `Queue.add()`,
+  `Queue.add_bulk()`, `Bunqueue.add()`, `Bunqueue.add_bulk()`, `FlowProducer`
+  (including `queues_options`), and `Job.weight` (int, default `1`). Invalid
+  values (`bool`, non-int, `<= 0`, or `> 2**53 - 1`) raise `ValueError` naming
+  `weight` before sending; `None` and `1` are omitted from `PUSH`/`PUSHB`/`PUSHF`
+  frames for wire compatibility. Simple Mode `RateGate` now supports weighted
+  `cost` via `acquire(group="", cost=1)` and `try_acquire(group="", cost=1)` in
+  O(1) memory per job (admitting oversize jobs once the window is empty), and
+  `sdk/conformance/drivers/python.py` forwards `weight` in `add` and `addBulk`.
 - `Worker(..., min_wait_ms=..., min_waiting=...)` and
   `Bunqueue(..., min_wait_ms=..., min_waiting=...)` (plus `minWaitMs` /
   `minWaiting` aliases in Simple Mode) for stateless broker pull predicates

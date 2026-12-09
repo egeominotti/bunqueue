@@ -55,6 +55,9 @@ func (q *Queue) Add(name string, data any, opts JobOptions) (*Job, error) {
 	for key, value := range payload {
 		raw[key] = value
 	}
+	if weight, ok := wire["weight"]; ok {
+		raw["weight"] = weight
+	}
 	return newJob(raw, q.Connection, ""), nil
 }
 

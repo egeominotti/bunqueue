@@ -43,6 +43,9 @@ impl Queue {
             ("queue", Value::from(self.name.clone())),
         ]);
         raw.extend(payload.as_map().cloned().unwrap_or_default());
+        if let Some(weight) = options.weight.filter(|&weight| weight > 1) {
+            raw.push((Value::from("weight"), Value::from(weight)));
+        }
         Ok(Job::new(raw, self.connection.clone(), None))
     }
 

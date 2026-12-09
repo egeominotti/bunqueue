@@ -55,8 +55,12 @@ commands are summarized in [CLAUDE.md](CLAUDE.md).
   unrecognized or mis-typed `template.Opts` entries loudly.
 - `optionsToWire` accepts both `map[string]any` and `JobOptions` for nested
   `deduplication`, `debounce`, and `group`, forwards `groupMaxSize` and
-  normalized `groupId`, and rejects unknown keys or invalid option types.
-  Meaningful zero and false values cannot be compacted away.
+  normalized `groupId`, validates optional `weight` as a positive safe integer
+  (`1..2^53-1`) before transport (omitting `weight` on `PUSH`/`PUSHB`/`PUSHF`
+  wire frames when unset, `nil`, or `1`, and encoding values `> 1` via
+  `jsSafe`), and rejects unknown keys or invalid option types. `Job.Weight()`
+  returns the effective `int64` weight (defaulting to `1`). Meaningful zero and
+  false values cannot be compacted away.
 
 ## Queue identity and idempotency
 

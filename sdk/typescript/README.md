@@ -244,6 +244,35 @@ spillover.on('error', (err) => console.error(err));
 await spillover.close();
 ```
 
+### Weighted rate limiting (TPM / cost budgets)
+
+Assign a positive safe integer `weight` (default `1`, omitted on wire when unset or `1`) to enforce token, credit, or compute-cost budgets across broker queue limits, group limits, and worker limiters:
+
+```typescript
+import { Queue, Worker } from 'bunqueue-client';
+
+const connection = { host: '127.0.0.1', port: 6789 };
+const queue = new Queue<{ prompt: string }>('llm-requests', { connection });
+
+// Enforce a 100,000 tokens-per-minute budget on the broker and/or worker
+await queue.setGlobalRateLimitAsync(100_000, 60_000);
+
+await queue.add('summarize', { prompt: 'short' }, { weight: 500 });
+await queue.add('analyze', { prompt: 'long document' }, { weight: 40_000 });
+
+const worker = new Worker<{ prompt: string }, { ok: boolean }>(
+  'llm-requests',
+  async (job) => {
+    console.log('tokens:', job.opts.weight ?? 1);
+    return { ok: true };
+  },
+  { connection, concurrency: 4, limiter: { max: 100_000, duration: 60_000 } }
+);
+worker.on('error', (err) => console.error(err));
+await worker.close();
+await queue.disconnect();
+```
+
 ### Auth, TLS / mTLS & Unix sockets
 
 ```typescript
@@ -323,6 +352,7 @@ process.once('SIGINT', () => void shutdown());
 | `concurrency` / `batchSize` | `1` / `10` | Raise `concurrency` for I/O-bound workers; match `batchSize` (`1..100`) to `concurrency` |
 | `lockDuration` / `heartbeatInterval` | `30_000 ms` / `10_000 ms` | Keep `lockDuration >= 3 * heartbeatInterval` for long-running jobs |
 | `minWaitMs` / `minWaiting` | `0` / `0` | Spillover and backlog-gated pull predicates on `Worker`, `SandboxedWorker`, and `Bunqueue` |
+| `JobOptions.weight` | `1` (omitted on wire) | Per-job rate-limit cost/weight (positive safe integer, e.g. LLM tokens per minute) |
 
 ## Migrating from 0.1.x
 

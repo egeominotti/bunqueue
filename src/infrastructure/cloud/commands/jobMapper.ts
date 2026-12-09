@@ -72,6 +72,7 @@ export function mapCloudCommandJob(job: Job) {
     deduplicationTtl: job.deduplicationTtl ?? undefined,
     deduplicationExtend: job.deduplicationExtend || undefined,
     deduplicationReplace: job.deduplicationReplace || undefined,
+    ...(job.weight !== undefined && job.weight > 1 && { weight: job.weight }),
     debounceId: job.debounceId ?? undefined,
     debounceTtl: job.debounceTtl ?? undefined,
     timeline: job.timeline.length > 0 ? job.timeline : undefined,

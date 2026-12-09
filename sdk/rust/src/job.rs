@@ -1,6 +1,8 @@
 use rmpv::Value;
 
-use crate::wire::{Map, command, get, id_string, map, strings, value_as_i64};
+use crate::wire::{
+    MAX_SAFE_INT, Map, command, get, id_string, map, strings, value_as_i64, value_as_u64,
+};
 use crate::worker_runtime::ActiveLeaseHandle;
 use crate::{Connection, Result};
 
@@ -95,6 +97,13 @@ impl Job {
         get(&self.raw, "attempts")
             .and_then(value_as_i64)
             .unwrap_or(0)
+    }
+
+    /// Optional per-job rate-limit cost/weight (`None` when omitted for default weight `1`).
+    pub fn weight(&self) -> Option<u64> {
+        get(&self.raw, "weight")
+            .and_then(value_as_u64)
+            .filter(|&weight| (1..=MAX_SAFE_INT).contains(&weight))
     }
 
     pub fn stacktrace(&self) -> Vec<String> {

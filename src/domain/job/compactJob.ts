@@ -79,6 +79,7 @@ export class CompactJob {
   declare readonly deduplicationReplace: boolean;
   declare readonly debounceId: string | null;
   declare readonly debounceTtl: number | null;
+  declare readonly weight?: number;
   declare readonly durable?: boolean;
   declare manuallyParked?: boolean;
 
@@ -252,6 +253,7 @@ function materializeJobInternal(job: Job, mutableEmptyArrays: boolean): Job {
     deduplicationReplace: job.deduplicationReplace,
     debounceId: job.debounceId,
     debounceTtl: job.debounceTtl,
+    ...(job.weight !== undefined && job.weight > 1 && { weight: job.weight }),
     durable: job.durable,
     ...(job.manuallyParked !== undefined && { manuallyParked: job.manuallyParked }),
     timeline: job.timeline,

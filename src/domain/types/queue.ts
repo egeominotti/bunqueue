@@ -44,19 +44,27 @@ export class RateLimiter {
     this.lastRefill = Date.now();
   }
 
-  /** Try to acquire a token */
-  tryAcquire(): boolean {
-    this.refill();
-    if (this.tokens >= 1) {
-      this.tokens -= 1;
+  /** Try to acquire `cost` tokens (default 1). Oversize `cost > capacity` admits once full. */
+  tryAcquire(cost = 1, now = Date.now()): boolean {
+    this.refill(now);
+    if (this.capacity <= 0) return false;
+    const needed = cost > 1 ? cost : 1;
+    if (needed > this.capacity) {
+      if (this.tokens >= this.capacity) {
+        this.tokens = 0;
+        return true;
+      }
+      return false;
+    }
+    if (this.tokens >= needed) {
+      this.tokens -= needed;
       return true;
     }
     return false;
   }
 
   /** Refill tokens based on elapsed time */
-  private refill(): void {
-    const now = Date.now();
+  private refill(now = Date.now()): void {
     if (now <= this.lastRefill) {
       this.lastRefill = now;
       return;
@@ -68,8 +76,8 @@ export class RateLimiter {
   }
 
   /** Get current token count */
-  getTokens(): number {
-    this.refill();
+  getTokens(now = Date.now()): number {
+    this.refill(now);
     return this.tokens;
   }
 
@@ -77,12 +85,13 @@ export class RateLimiter {
    * Milliseconds until the bucket can admit another job. When `maxJobs` is
    * provided, report 0 until at least that many tokens have been consumed.
    */
-  getTtl(maxJobs?: number): number {
-    const tokens = this.getTokens();
+  getTtl(maxJobs?: number, needed = 1, now = Date.now()): number {
+    const tokens = this.getTokens(now);
     const consumed = this.capacity - tokens;
     if (maxJobs !== undefined && consumed < maxJobs) return 0;
-    if (tokens >= 1 || this.refillRate <= 0) return 0;
-    return Math.ceil(((1 - tokens) / this.refillRate) * 1000);
+    const target = Math.min(needed > 1 ? needed : 1, this.capacity);
+    if (tokens >= target || this.refillRate <= 0) return 0;
+    return Math.ceil(((target - tokens) / this.refillRate) * 1000);
   }
 }
 

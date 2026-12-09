@@ -3,7 +3,9 @@ use rmpv::Value;
 use crate::Error;
 use crate::connection_frame::encode_frame_with_limit;
 use crate::transport::build_tls_config;
-use crate::wire::{id_string, normalize, prepare_outgoing, value_as_i64};
+use crate::wire::{
+    MAX_SAFE_INT, id_string, normalize, prepare_outgoing, value_as_i64, value_as_u64,
+};
 use crate::wire_depth::{MAX_MSGPACK_DEPTH, validate_msgpack_depth};
 
 #[test]
@@ -116,4 +118,18 @@ fn value_as_i64_and_id_string_handle_float64_safely() {
     assert_eq!(id_string(&Value::F64(77.0)).as_deref(), Some("77"));
     assert_eq!(id_string(&Value::F64(1.25)), None);
     assert_eq!(id_string(&Value::F64(f64::NAN)), None);
+
+    assert_eq!(value_as_u64(&Value::from(42_u64)), Some(42));
+    assert_eq!(value_as_u64(&Value::from(99_i64)), Some(99));
+    assert_eq!(value_as_u64(&Value::from(-1_i64)), None);
+    assert_eq!(value_as_u64(&Value::F64(1234.0)), Some(1234));
+    assert_eq!(
+        value_as_u64(&Value::F64(MAX_SAFE_INT as f64)),
+        Some(MAX_SAFE_INT)
+    );
+    assert_eq!(value_as_u64(&Value::F64((MAX_SAFE_INT + 1) as f64)), None);
+    assert_eq!(value_as_u64(&Value::F64(-5.0)), None);
+    assert_eq!(value_as_u64(&Value::F64(1.5)), None);
+    assert_eq!(value_as_u64(&Value::F64(f64::NAN)), None);
+    assert_eq!(value_as_u64(&Value::F64(f64::INFINITY)), None);
 }

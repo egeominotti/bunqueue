@@ -16,6 +16,7 @@
  */
 
 import { validateGroupPriority, validatePositiveSafeInteger } from '../types/group';
+import { validateJobWeight } from '../types/jobWeight';
 import { MAX_BACKOFF_DELAY } from './constants';
 import {
   attemptsError,
@@ -145,6 +146,7 @@ export interface JobOptionFields {
   readonly sizeLimit?: unknown;
   readonly dedup?: unknown;
   readonly debounceTtl?: unknown;
+  readonly weight?: unknown;
   readonly repeat?: unknown;
 }
 
@@ -204,6 +206,7 @@ export function validateJobOptions(
       : validatePositiveSafeInteger(coerceNumericString(o.groupMaxSize), 'group.maxSize')) ??
     numberError(nestedTtl(o.dedup), prefix, names.dedupTtl, ANY_DURATION) ??
     numberError(o.debounceTtl, prefix, names.debounceTtl, ANY_DURATION) ??
+    validateJobWeight(o.weight, prefix) ??
     repeatEveryError(o.repeat, prefix)
   );
 }

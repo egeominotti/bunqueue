@@ -3,7 +3,7 @@ import { POSTGRES_EVENT_RETENTION_SCHEMA } from './eventRetentionSchema';
 import { POSTGRES_GROUP_SCHEMA } from './groupSchema';
 import { POSTGRES_METRIC_PENDING_SCHEMA } from './metricSchema';
 
-export const POSTGRES_SCHEMA_VERSION = 24;
+export const POSTGRES_SCHEMA_VERSION = 25;
 /** Minimum broker schema version compatible with this schema during expand-and-contract rolling upgrades. */
 export const POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = POSTGRES_SCHEMA_VERSION;
 
@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS bunqueue_jobs (
   lease_until BIGINT,
   lease_duration_ms BIGINT,
   lease_renewals INTEGER NOT NULL DEFAULT 0,
+  weight BIGINT NOT NULL DEFAULT 1,
   result BYTEA,
   dlq_entry BYTEA,
   dlq_retry_state BYTEA,
@@ -99,6 +100,8 @@ ALTER TABLE bunqueue_jobs
   ADD COLUMN IF NOT EXISTS lease_duration_ms BIGINT;
 ALTER TABLE bunqueue_jobs
   ADD COLUMN IF NOT EXISTS dlq_retry_state BYTEA;
+ALTER TABLE bunqueue_jobs
+  ADD COLUMN IF NOT EXISTS weight BIGINT NOT NULL DEFAULT 1;
 CREATE INDEX IF NOT EXISTS bunqueue_jobs_broker_session_lease_idx
   ON bunqueue_jobs(namespace, lease_broker_id, lease_broker_session_id, id)
   WHERE state = 'active';
@@ -215,11 +218,11 @@ CREATE TABLE IF NOT EXISTS bunqueue_queue_state (
   namespace TEXT NOT NULL,
   queue TEXT NOT NULL,
   paused BOOLEAN NOT NULL DEFAULT FALSE,
-  rate_limit INTEGER,
+  rate_limit BIGINT,
   rate_duration_ms BIGINT,
   rate_window_started_at BIGINT,
   rate_expires_at BIGINT,
-  rate_count INTEGER NOT NULL DEFAULT 0,
+  rate_count BIGINT NOT NULL DEFAULT 0,
   concurrency_limit INTEGER,
   stall_config BYTEA,
   dlq_config BYTEA,
@@ -231,6 +234,15 @@ ALTER TABLE bunqueue_queue_state
   ADD COLUMN IF NOT EXISTS rate_expires_at BIGINT;
 ALTER TABLE bunqueue_queue_state
   ADD COLUMN IF NOT EXISTS group_sequence BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE bunqueue_queue_state
+  ALTER COLUMN rate_limit TYPE BIGINT USING rate_limit::bigint;
+ALTER TABLE bunqueue_queue_state
+  ALTER COLUMN rate_count TYPE BIGINT USING rate_count::bigint;
+UPDATE bunqueue_queue_state SET rate_count = 0 WHERE rate_count IS NULL;
+ALTER TABLE bunqueue_queue_state
+  ALTER COLUMN rate_count SET DEFAULT 0;
+ALTER TABLE bunqueue_queue_state
+  ALTER COLUMN rate_count SET NOT NULL;
 
 ${POSTGRES_GROUP_SCHEMA}
 

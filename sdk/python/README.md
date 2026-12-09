@@ -83,7 +83,10 @@ older processor cannot discard a newer active generation.
 
 - **Queue**: `add`, `add_bulk`, full job options (priority, delay, attempts,
   backoff, ttl, timeout, job_id, deduplication, depends_on, tags, group_id,
-  lifo, remove_on_complete/fail, durable, repeat, debounce, …)
+  weight, lifo, remove_on_complete/fail, durable, repeat, debounce, ...).
+  `weight` is an optional positive safe integer in `[1, 2**53 - 1]` (default
+  `1`, exposed on `job.weight`, omitted from `PUSH`/`PUSHB`/`PUSHF` when `None`
+  or `1`) for token/cost-based (TPM) rate limiting.
 - **Query**: `get_job`, `get_job_by_custom_id`, `get_jobs` (+ per-state
   helpers), `get_state`, `get_result`, `get_progress`, `wait_for_job`
   (raises `CommandTimeoutError` on timeout, BullMQ contract),
@@ -153,7 +156,9 @@ older processor cannot discard a newer active generation.
   the Queue and Worker exist, only values that would fail later: a NaN,
   negative or infinite aging interval or retry delay, an infinite batch timeout
   or rate window, a rate `max` below 1, a value `int()`/`float()` cannot read,
-  or a callback that is not callable
+  or a callback that is not callable. Client-side `rate_limit` (`RateGate`)
+  accounts for each job's `job.weight` in O(1) memory per job and admits
+  oversize jobs (`weight > max`) once the group window is empty.
 - **Connection**: auth token, TLSv1.2+ (`tls=True`, `{"ca_file": ...}`,
   `{"verify": False}`, or `ssl.SSLContext`; serialized OpenSSL read/write),
   pipelining, iterative MessagePack pre-validation, lazy reconnect (jittered

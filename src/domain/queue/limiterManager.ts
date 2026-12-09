@@ -95,11 +95,24 @@ export class LimiterManager {
     }
   }
 
-  /** Try to acquire rate limit token */
-  tryAcquireRateLimit(queue: string): boolean {
-    this.expireRateLimitIfNeeded(queue);
+  /** Try to acquire rate limit budget (default cost 1). */
+  tryAcquireRateLimit(queue: string, cost = 1, now = Date.now()): boolean {
+    this.expireRateLimitIfNeeded(queue, now);
     const limiter = this.rateLimiters.get(queue);
-    return !limiter || limiter.tryAcquire();
+    return !limiter || limiter.tryAcquire(cost, now);
+  }
+
+  /** Milliseconds until a job of `cost` can pass this queue's rate limiter (0 if ready/unset). */
+  getRateLimitRetryAfter(queue: string, cost = 1, now = Date.now()): number {
+    this.expireRateLimitIfNeeded(queue, now);
+    const state = this.queueState.get(queue);
+    if (state?.rateLimit === null || state?.rateLimit === undefined) return 0;
+    const refillMs = this.rateLimiters.get(queue)?.getTtl(undefined, cost, now) ?? 0;
+    if (state.rateLimitExpiresAt !== null) {
+      const expiresIn = Math.max(0, state.rateLimitExpiresAt - now);
+      return Math.min(refillMs, expiresIn);
+    }
+    return refillMs;
   }
 
   /** Read the active rate-limit configuration after applying lazy expiry. */

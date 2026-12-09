@@ -139,6 +139,7 @@ export interface Job {
   readonly deduplicationReplace: boolean;
   readonly debounceId: string | null;
   readonly debounceTtl: number | null;
+  readonly weight?: number; // positive safe integer (> 1 only; omitted when 1, persisted in extended_options)
   readonly durable?: boolean; // persisted in extended_options
 
   timeline: JobTimelineEntry[]; // state-transition log (persisted as BLOB)
@@ -1515,8 +1516,13 @@ PostgreSQL server major.
 
 Schema initialization runs inside a transaction guarded by a domain-separated
 64-bit `hashtextextended` advisory key. The current
-`POSTGRES_SCHEMA_VERSION` is **24**. Additive `ALTER TABLE ... ADD COLUMN IF NOT
+`POSTGRES_SCHEMA_VERSION` is **25**. Additive `ALTER TABLE ... ADD COLUMN IF NOT
 EXISTS` statements upgrade earlier development schemas before version insertion.
+The v25 migration adds `bunqueue_jobs.weight BIGINT NOT NULL DEFAULT 1` and
+widens `bunqueue_queue_state.rate_limit` and `bunqueue_queue_state.rate_count`
+from `INTEGER` to `BIGINT` (all fingerprinted in `schemaFingerprint.ts`) so
+weighted token/credit rate limits (TPM `> 2^31 - 1`) enforce exact 64-bit
+budgets with automatic zero-data-loss upgrade from v24.
 The v24 migration adds nullable `bunqueue_jobs.lease_duration_ms BIGINT`
 (fingerprinted in `schemaFingerprint.ts`) so claim persists the worker's
 requested `lockTtl` (`postgresStoredLeaseMs`) and durationless heartbeats
@@ -1560,7 +1566,7 @@ Primary key: `(namespace, id)`. One row is the authoritative job generation.
 | Identity       | `namespace`, `id`, `queue`                                                                                             |
 | Encoded model  | `payload BYTEA` — complete MessagePack `Job`                                                                           |
 | Lifecycle      | `state`, `run_at`, `created_at`, `started_at`, `completed_at`, `attempts`, `max_attempts`, `ttl`, `timeout`, `version` |
-| Ordering       | `priority`, `lifo`, `group_id`, nullable `group_order BIGINT`                                                          |
+| Ordering       | `priority`, `lifo`, `group_id`, nullable `group_order BIGINT`, `weight BIGINT NOT NULL DEFAULT 1`                      |
 | Idempotency    | `unique_key`, `unique_expires_at`, `custom_id`                                                                         |
 | Relationships  | `parent_id`                                                                                                            |
 | Lease fence    | `lease_owner`, `lease_broker_id`, `lease_broker_session_id`, `lease_token`, `lease_until`, `lease_duration_ms`, `lease_renewals` |
@@ -1660,8 +1666,8 @@ proof.
 Primary key: `(namespace, queue)`. The row serializes distributed control state:
 
 - `paused`;
-- `rate_limit`, `rate_duration_ms`, `rate_window_started_at`,
-  `rate_expires_at`, and `rate_count`;
+- `rate_limit` (`BIGINT`), `rate_duration_ms`, `rate_window_started_at`,
+  `rate_expires_at`, and `rate_count` (`BIGINT`);
 - `concurrency_limit`;
 - `group_sequence`, the monotonic cursor used to assign durable round-robin
   positions; and
@@ -1817,9 +1823,11 @@ treated as commit order.
 Primary key: `version`; `applied_at` stores the application timestamp for that
 schema version, and `min_compatible_version INTEGER` records the oldest broker
 schema version allowed to run against that migration during expand-and-contract
-rolling upgrades (`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 24` for v24). The
+rolling upgrades (`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 25` for v25). The
 schema version is database-global because all bunqueue namespaces share the same
-physical tables. Schema v24 adds nullable `bunqueue_jobs.lease_duration_ms BIGINT`
+physical tables. Schema v25 adds `bunqueue_jobs.weight BIGINT NOT NULL DEFAULT 1`
+and widens `bunqueue_queue_state.{rate_limit,rate_count}` to `BIGINT` for
+weighted rate limiting (TPM); schema v24 adds nullable `bunqueue_jobs.lease_duration_ms BIGINT`
 to preserve exact claimed worker `lockDuration` across durationless heartbeats
 and `updateProgress()` calls; schema v23 is a fail-closed breaking bump (`min_compatible_version = 23`,
 requiring drained `strategy: Recreate` when upgrading from v22 so v22 eager

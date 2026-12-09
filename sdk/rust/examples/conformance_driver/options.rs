@@ -1,7 +1,7 @@
 use bunqueue_client::{Backoff, Deduplication, JobOptions, json_to_value};
 use serde_json::Value as Json;
 
-pub fn parse(value: &Json) -> JobOptions {
+pub fn parse(value: &Json) -> bunqueue_client::Result<JobOptions> {
     let backoff = if let Some(ms) = value["backoff"].as_i64() {
         Some(Backoff::Milliseconds(ms))
     } else if let Some(obj) = value["backoff"].as_object() {
@@ -32,7 +32,24 @@ pub fn parse(value: &Json) -> JobOptions {
         replace: obj.get("replace").and_then(Json::as_bool),
     });
 
-    JobOptions {
+    let weight = match &value["weight"] {
+        Json::Null => None,
+        Json::Number(number) => match number.as_u64() {
+            Some(weight) => Some(weight),
+            None => {
+                return Err(bunqueue_client::Error::Command(
+                    "weight must be a positive safe integer".into(),
+                ));
+            }
+        },
+        _ => {
+            return Err(bunqueue_client::Error::Command(
+                "weight must be a positive safe integer".into(),
+            ));
+        }
+    };
+
+    Ok(JobOptions {
         priority: value["priority"].as_i64(),
         delay: value["delay"].as_i64(),
         attempts: value["attempts"].as_i64(),
@@ -64,7 +81,8 @@ pub fn parse(value: &Json) -> JobOptions {
         remove_dependency_on_failure: value["removeDependencyOnFailure"].as_bool(),
         ignore_dependency_on_failure: value["ignoreDependencyOnFailure"].as_bool(),
         continue_parent_on_failure: value["continueParentOnFailure"].as_bool(),
-    }
+        weight,
+    })
 }
 
 fn string_vec(value: &Json) -> Vec<String> {

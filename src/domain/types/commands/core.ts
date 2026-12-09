@@ -50,6 +50,7 @@ export interface PushCommand extends BaseCommand {
   readonly dedup?: { ttl?: number; extend?: boolean; replace?: boolean };
   readonly debounceId?: string;
   readonly debounceTtl?: number;
+  readonly weight?: number;
   readonly timestamp?: number;
 }
 

@@ -358,7 +358,12 @@ state, or pulled-job tracking. Each processor generation records its
 settles. Updating the payload can change the group used on redelivery. The
 same rule applies to manual processing and to each member of a native batch.
 
-`WorkerRateLimiter` uses a rolling start-time window. `rateLimit(ms)` is a
+`WorkerRateLimiter` uses an O(1)-space weighted rolling start-time window
+(`timestamps[]`, `weights[]`, `activeWeight`) that charges `resolveJobWeight(job)`
+(default `1`) per dispatch, admitting an oversize job (`weight > max`) solo on
+an empty window so large LLM/GPU prompts never deadlock. Native `batch` mode
+(`src/client/worker/runtime/batchAssembly.ts`) caps cumulative batch weight at
+`rateLimiter.getMaxLimit()` after the first job. `rateLimit(ms)` is a
 separate temporary override: it blocks admission even when no normal limiter
 is configured or when `groupKey` selects group-concurrency mode. The effective
 wait is the longer of the rolling-window wait and the override. Manual

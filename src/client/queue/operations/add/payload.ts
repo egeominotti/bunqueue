@@ -97,6 +97,9 @@ function applyCommonWireOptions(
     if (options.debounce.ttl !== undefined) payload.debounceTtl = options.debounce.ttl;
   }
   if (options.timestamp !== undefined) payload.timestamp = options.timestamp;
+  if (options.weight !== undefined && options.weight !== null && options.weight !== 1) {
+    payload.weight = options.weight;
+  }
   if (options.durable !== undefined) payload.durable = options.durable;
   if (options.repeat !== undefined) payload.repeat = options.repeat;
   if (options.parent !== undefined) {

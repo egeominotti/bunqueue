@@ -1,7 +1,7 @@
 use rmpv::Value;
 
-use crate::wire::get;
-use crate::{Backoff, Deduplication, JobOptions};
+use crate::wire::{MAX_SAFE_INT, get, prepare_outgoing};
+use crate::{Backoff, Connection, ConnectionOptions, Deduplication, Error, Job, JobOptions};
 
 #[test]
 fn single_and_bulk_custom_ids_use_their_distinct_wire_names() {
@@ -127,4 +127,98 @@ fn group_max_size_and_dedup_conflicts_and_cron_validation_are_enforced() {
         ..Default::default()
     };
     assert!(unsupported_cron.validate_cron_options().is_err());
+}
+
+#[test]
+fn weight_option_validates_bounds_and_omits_default_or_unit_values() {
+    for bulk in [false, true] {
+        let omitted = JobOptions::default().to_wire(bulk).expect("default weight");
+        assert_eq!(get(&omitted, "weight"), None);
+
+        let unit = JobOptions::default()
+            .weight(1)
+            .to_wire(bulk)
+            .expect("unit weight");
+        assert_eq!(get(&unit, "weight"), None);
+
+        let weighted = JobOptions::default()
+            .weight(750)
+            .to_wire(bulk)
+            .expect("weighted");
+        assert_eq!(get(&weighted, "weight").and_then(Value::as_u64), Some(750));
+
+        let max_safe = JobOptions::default()
+            .weight(MAX_SAFE_INT)
+            .to_wire(bulk)
+            .expect("max safe weight");
+        assert_eq!(
+            get(&max_safe, "weight").and_then(Value::as_u64),
+            Some(MAX_SAFE_INT)
+        );
+        let prepared = prepare_outgoing(Value::Map(max_safe)).expect("wire safe max weight");
+        let Value::Map(entries) = prepared else {
+            panic!("expected prepared map");
+        };
+        assert_eq!(
+            get(&entries, "weight"),
+            Some(&Value::F64(MAX_SAFE_INT as f64))
+        );
+
+        for invalid in [0_u64, MAX_SAFE_INT + 1, u64::MAX] {
+            let err = JobOptions::default()
+                .weight(invalid)
+                .to_wire(bulk)
+                .expect_err("invalid weight must fail");
+            assert!(
+                matches!(err, Error::Command(ref message) if message.contains("weight")),
+                "expected weight validation error for {invalid}, got {err:?}"
+            );
+        }
+    }
+
+    let cron_err = JobOptions::default()
+        .weight(5)
+        .validate_cron_options()
+        .expect_err("scheduler weight must fail");
+    assert!(matches!(cron_err, Error::Command(ref message) if message.contains("weight")));
+}
+
+#[test]
+fn job_weight_parses_integer_and_float64_and_ignores_invalid_values() {
+    let conn = Connection::new(ConnectionOptions::default());
+    let make = |entries: Vec<(Value, Value)>| Job::new(entries, conn.clone(), None);
+
+    assert_eq!(make(Vec::new()).weight(), None);
+    assert_eq!(
+        make(vec![(Value::from("weight"), Value::from(1_u64))]).weight(),
+        Some(1)
+    );
+    assert_eq!(
+        make(vec![(Value::from("weight"), Value::from(750_u64))]).weight(),
+        Some(750)
+    );
+    assert_eq!(
+        make(vec![(
+            Value::from("weight"),
+            Value::F64(MAX_SAFE_INT as f64)
+        )])
+        .weight(),
+        Some(MAX_SAFE_INT)
+    );
+    for invalid in [
+        Value::from(0_u64),
+        Value::from(-5_i64),
+        Value::from(MAX_SAFE_INT + 1),
+        Value::F64((MAX_SAFE_INT + 1) as f64),
+        Value::F64(1.5),
+        Value::F64(f64::NAN),
+        Value::from("500"),
+    ] {
+        assert_eq!(
+            make(vec![(Value::from("weight"), invalid.clone())]).weight(),
+            None,
+            "invalid raw weight {invalid:?} must return None"
+        );
+    }
+    conn.close();
 }

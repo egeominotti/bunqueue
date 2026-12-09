@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, Optional, Sequence, Union
 
 from .connection import _compact
@@ -36,6 +37,33 @@ def _normalize_group_id(group_id: Optional[Union[str, int]]) -> Optional[str]:
     if isinstance(group_id, str):
         return group_id
     raise TypeError("group_id must be a string or safe integer")
+
+
+def normalize_weight(weight: Any) -> Optional[int]:
+    """Validate optional per-job weight (1..MAX_SAFE_INT); omit default 1."""
+    if weight is None:
+        return None
+    if isinstance(weight, bool) or not isinstance(weight, int):
+        raise ValueError(
+            f"weight must be a positive safe integer (1..{_MAX_SAFE_INT}), got {weight!r}"
+        )
+    if weight <= 0 or weight > _MAX_SAFE_INT:
+        raise ValueError(
+            f"weight must be a positive safe integer (1..{_MAX_SAFE_INT}), got {weight!r}"
+        )
+    return None if weight == 1 else int(weight)
+
+
+def resolve_weight(value: Any) -> int:
+    """Resolve raw/wire job weight to an effective positive safe integer (default 1)."""
+    if isinstance(value, bool) or value is None:
+        return 1
+    if isinstance(value, int):
+        return int(value) if 1 < value <= _MAX_SAFE_INT else 1
+    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
+        iv = int(value)
+        return iv if 1 < iv <= _MAX_SAFE_INT else 1
+    return 1
 
 
 def job_payload(name: str, data: Any) -> Dict[str, Any]:
@@ -107,6 +135,7 @@ def job_options(
     keep_logs: Optional[int] = None,
     size_limit: Optional[int] = None,
     timestamp: Optional[int] = None,
+    weight: Optional[int] = None,
     fail_parent_on_failure: Optional[bool] = None,
     remove_dependency_on_failure: Optional[bool] = None,
     ignore_dependency_on_failure: Optional[bool] = None,
@@ -152,6 +181,7 @@ def job_options(
             "keepLogs": keep_logs,
             "sizeLimit": size_limit,
             "timestamp": timestamp,
+            "weight": normalize_weight(weight),
             "failParentOnFailure": fail_parent_on_failure,
             "removeDependencyOnFailure": remove_dependency_on_failure,
             "ignoreDependencyOnFailure": ignore_dependency_on_failure,

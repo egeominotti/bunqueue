@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from .connection import Connection, _compact
 from .errors import CommandError
+from .options import resolve_weight
 
 _LEGACY_CANCEL_NOT_FOUND = "Job not found or cannot be cancelled"
 
@@ -90,6 +91,10 @@ class Job:
     @property
     def priority(self) -> int:
         return int(self.raw.get("priority") or 0)
+
+    @property
+    def weight(self) -> int:
+        return resolve_weight(self.raw.get("weight"))
 
     @property
     def attempts(self) -> int:

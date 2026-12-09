@@ -33,7 +33,8 @@ export class GroupLimiterManager {
     groupId: string,
     defaults: GroupPullOptions | undefined,
     active: number,
-    now = Date.now()
+    now = Date.now(),
+    cost = 1
   ): GroupLimitStatus {
     const groupKey = key(queue, groupId);
     if (this.paused.has(groupKey)) return { eligible: false, retryAt: null };
@@ -49,8 +50,12 @@ export class GroupLimiterManager {
 
     if (!defaults?.limit) return { eligible: true, retryAt: null };
     const limit = this.rateOverrides.get(groupKey) ?? defaults.limit;
+    if (limit.max <= 0) return { eligible: false, retryAt: null };
     const window = this.currentWindow(groupKey, limit.max, limit.duration, now);
-    if (window && window.count >= limit.max) {
+    const needed = cost > 1 ? cost : 1;
+    const used = window?.count ?? 0;
+    const fits = needed <= limit.max ? used + needed <= limit.max : used === 0;
+    if (!fits && window) {
       return { eligible: false, retryAt: window.startedAt + window.duration };
     }
     return { eligible: true, retryAt: null };
@@ -61,9 +66,10 @@ export class GroupLimiterManager {
     groupId: string,
     defaults: GroupPullOptions | undefined,
     active: number,
-    now = Date.now()
+    now = Date.now(),
+    cost = 1
   ): boolean {
-    const status = this.status(queue, groupId, defaults, active, now);
+    const status = this.status(queue, groupId, defaults, active, now, cost);
     if (!status.eligible) return false;
     if (!defaults?.limit) return true;
 
@@ -74,7 +80,7 @@ export class GroupLimiterManager {
       window = { max: limit.max, duration: limit.duration, startedAt: now, count: 0 };
       this.windows.set(groupKey, window);
     }
-    window.count++;
+    window.count += cost > 1 ? cost : 1;
     return true;
   }
 

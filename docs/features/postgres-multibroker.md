@@ -344,9 +344,21 @@ steps (`recoverExpiredPostgresLeases`, `repairPostgresDlq`,
 `startupAbort` between steps and still propagating non-retryable fatal errors. While holding
 that lock, a broker first checks `bunqueue_schema_migrations` and the semantic
 catalog fingerprint. It skips all DDL only when its own
-`POSTGRES_SCHEMA_VERSION` is already present (24 in this release) and every
+`POSTGRES_SCHEMA_VERSION` is already present (25 in this release) and every
 guarded object matches, so a broker joining a healthy live cluster does not
 request locks on active job tables.
+The v25 migration adds `bunqueue_jobs.weight BIGINT NOT NULL DEFAULT 1` and
+widens `bunqueue_queue_state.rate_limit` and `bunqueue_queue_state.rate_count`
+from `INTEGER` to `BIGINT` (all fingerprinted in `schemaFingerprint.ts`) so
+weighted token/credit rate limits (including TPM budgets `> 2^31 - 1`) enforce
+exact 64-bit budgets with automatic zero-data-loss upgrade from v24:
+`claimBatch.ts` filters queue candidates in strict claim order via
+`filterRowsByQueueRateBudget()` (admitting an oversize head `weight > limit`
+solo on an empty window and accumulating `rate_count += totalWeight` in
+`BIGINT`), `selectGroupedCandidates` (`claimSelection.ts`) computes per-group
+`SUM(weight) OVER (PARTITION BY group_id ORDER BY group_position)` prefix weight
+with an oversize head branch on empty group windows, and `groupClaims.ts`
+accumulates `claimed_weight` in `BIGINT`.
 The v24 migration adds nullable `bunqueue_jobs.lease_duration_ms BIGINT`
 (fingerprinted in `schemaFingerprint.ts`) so claims persist the worker's
 requested `lockTtl` (`postgresStoredLeaseMs`) independently of `stallTimeout`
@@ -455,8 +467,8 @@ therefore cannot pass because the recorded version is already current.
 Schema migration uses a fail-closed expand-and-contract boundary enforced by
 `evaluatePostgresSchemaCompatibility()` (`schemaCompatibility.ts`) via the
 `min_compatible_version INTEGER` column on `bunqueue_schema_migrations`
-(`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 24` for v24; upgrading from v22 to
-v23/v24 is a fail-closed breaking bump requiring drained `strategy: Recreate` so
+(`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 25` for v25; upgrading from v22 to
+v23/v24/v25 is a fail-closed breaking bump requiring drained `strategy: Recreate` so
 v22 eager `buckets -> event-commit` locks cannot mix with v23+ deferred
 `event-commit -> buckets` locks). Existing current-version databases
 that lack `min_compatible_version` and pass catalog verification backfill only

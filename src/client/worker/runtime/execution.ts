@@ -1,5 +1,6 @@
 import { hostname } from 'node:os';
 import { processingTimeoutDelay } from '../../../domain/job/timeoutRule';
+import { resolveJobWeight } from '../../../domain/types/jobWeight';
 import { safeInterval, safeTimeout, type SafeTimer } from '../../../shared/timers';
 import { isClientClosedError } from '../../tcp/errors';
 import { getSharedManager } from '../../manager';
@@ -10,6 +11,7 @@ import type { Processor } from '../../types';
 import type { HeartbeatDeps } from '../workerHeartbeat';
 import type { PullConfig } from '../workerPull';
 import { WorkerPolling } from './polling';
+import { assembleWorkerBatch } from './batchAssembly';
 import type { WorkerDelivery } from './state';
 
 export class WorkerExecution<T = unknown, R = unknown> extends WorkerPolling<T, R> {
@@ -24,7 +26,11 @@ export class WorkerExecution<T = unknown, R = unknown> extends WorkerPolling<T, 
     if (this.groupLimiter && !this.groupLimiter.canProcess(job)) return false;
 
     if (this.opts.batch) return this.startBatch(delivery);
-    if (!this.rateLimiter.tryAcquire()) return false;
+    const weight = resolveJobWeight(job);
+    if (!this.rateLimiter.tryAcquire(weight)) {
+      this.rateLimitWaitSlots = weight;
+      return false;
+    }
     this.startDeliveries([delivery], this.processor);
     return true;
   }
@@ -32,44 +38,25 @@ export class WorkerExecution<T = unknown, R = unknown> extends WorkerPolling<T, 
   private startBatch(first: WorkerDelivery): boolean {
     const options = this.opts.batch;
     if (!options) return false;
-    const maxBatchSize = Math.min(options.size, this.rateLimiter.getMaxLimit());
+    const rateMax = this.rateLimiter.getMaxLimit();
+    const maxBatchSize = Math.min(options.size, rateMax);
     const effectiveMinSize = Math.min(options.minSize, maxBatchSize);
-    const deliveries = [first];
-    const deferred: WorkerDelivery[] = [];
-    const groupId = first.job.groupId;
-    const batchGroupCounts = this.groupLimiter ? new Map<string, number>() : null;
-    if (this.groupLimiter && batchGroupCounts) {
-      const firstGroup = this.groupLimiter.getGroupValue(first.job);
-      if (firstGroup !== null) batchGroupCounts.set(firstGroup, 1);
+    if (options.groupAffinity && this.batchAffinity === undefined) {
+      this.batchAffinity = first.job.groupId;
     }
-    if (options.groupAffinity && this.batchAffinity === undefined) this.batchAffinity = groupId;
-    while (deliveries.length < maxBatchSize) {
-      const candidate = this.getBufferedJob();
-      if (!candidate) break;
-      if (options.groupAffinity && candidate.job.groupId !== groupId) {
-        deferred.push(candidate);
-        continue;
-      }
-      if (this.groupLimiter && batchGroupCounts) {
-        const candidateGroup = this.groupLimiter.getGroupValue(candidate.job);
-        if (candidateGroup !== null) {
-          const used =
-            this.groupLimiter.getGroupCount(candidateGroup) +
-            (batchGroupCounts.get(candidateGroup) ?? 0);
-          if (used >= this.groupLimiter.getMax()) {
-            deferred.push(candidate);
-            continue;
-          }
-          batchGroupCounts.set(candidateGroup, (batchGroupCounts.get(candidateGroup) ?? 0) + 1);
-        }
-      }
-      deliveries.push(candidate);
-    }
-    for (let index = deferred.length - 1; index >= 0; index--) this.requeueItem(deferred[index]);
+    const { deliveries, batchCost, weightCapped } = assembleWorkerBatch({
+      first,
+      maxBatchSize,
+      rateMax,
+      groupAffinity: options.groupAffinity,
+      groupLimiter: this.groupLimiter,
+      getBufferedJob: () => this.getBufferedJob(),
+      requeueItem: (item) => this.requeueItem(item),
+    });
 
     const now = Date.now();
     const ignoresMinimum = !options.groupAffinity && deliveries.some(({ job }) => job.groupId);
-    if (deliveries.length < effectiveMinSize && !ignoresMinimum) {
+    if (deliveries.length < effectiveMinSize && !ignoresMinimum && !weightCapped) {
       if (options.timeout > 0) this.batchWaitDeadline ??= now + options.timeout;
       if (this.batchWaitDeadline === null || now < this.batchWaitDeadline) {
         for (let index = deliveries.length - 1; index >= 0; index--) {
@@ -81,8 +68,8 @@ export class WorkerExecution<T = unknown, R = unknown> extends WorkerPolling<T, 
         return true;
       }
     }
-    if (!this.rateLimiter.tryAcquire(deliveries.length)) {
-      this.rateLimitWaitSlots = deliveries.length;
+    if (!this.rateLimiter.tryAcquire(batchCost)) {
+      this.rateLimitWaitSlots = batchCost;
       for (let index = deliveries.length - 1; index >= 1; index--) {
         this.requeueItem(deliveries[index]);
       }

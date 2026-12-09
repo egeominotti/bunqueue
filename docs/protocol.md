@@ -170,7 +170,9 @@ cap), `ttl`, `timeout`,
 `jobId`, `uniqueKey`, `dedup {ttl, extend, replace}`, `dependsOn: []`,
 `parentId`, `childrenIds: []`, `tags: []`, `groupId`, `groupMaxSize`, `lifo`,
 `removeOnComplete`, `removeOnFail`, `stallTimeout`, `durable`, `repeat`,
-`debounceId`, `debounceTtl`, `stackTraceLimit`, `keepLogs`, `sizeLimit`,
+`debounceId`, `debounceTtl`, `weight` (positive safe integer cost for weighted
+queue/group/worker rate limiters; default `1`, omitted on wire when `1`),
+`stackTraceLimit`, `keepLogs`, `sizeLimit`,
 `timestamp`, `failParentOnFailure`, `removeDependencyOnFailure`,
 `ignoreDependencyOnFailure`, `continueParentOnFailure`.
 
@@ -202,6 +204,14 @@ Client MUSTs:
 - When `groupId` is present, `priority` is the BullMQ Pro intra-group priority:
   an integer from 0 through 2,097,151, served in ascending order (`0` first).
   Without `groupId`, the ordinary queue priority keeps its higher-first range.
+- `weight` is an optional positive safe integer (`1..Number.MAX_SAFE_INTEGER`,
+  default `1`) representing token/cost units charged against queue, group, and
+  worker rate limiters. Clients MUST validate non-positive, fractional, or
+  unsafe values before sending, SHOULD omit `weight` on `PUSH`/`PUSHB` when
+  unset or `1` for zero-overhead wire parity with older brokers, and MUST NOT
+  silently drop `weight > 1`. An oversize job (`weight > limit`) waits until the
+  bucket is full or the fixed window is empty, then admits once and consumes the
+  full window so it cannot starve the queue head.
 - `groupMaxSize` is a positive safe integer. The broker checks pending depth
   and admission atomically per job. Memory/SQLite `PUSHB` retains an already
   accepted prefix on runtime rejection (for example a later member exceeding

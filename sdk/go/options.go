@@ -161,6 +161,14 @@ func optionsToWire(opts JobOptions) (map[string]any, error) {
 		switch {
 		case key == "attempts":
 			out["maxAttempts"] = value
+		case key == "weight":
+			weight, err := normalizeWeightOption(value)
+			if err != nil {
+				return nil, err
+			}
+			if weight > 1 {
+				out["weight"] = weight
+			}
 		case key == "groupId":
 			normalized, err := normalizeGroupIDOption(value)
 			if err != nil {

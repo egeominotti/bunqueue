@@ -140,5 +140,6 @@ export function buildRepeatSuccessor(job: Job, now: number = Date.now()): JobInp
     ignoreDependencyOnFailure: job.ignoreDependencyOnFailure,
     debounceId: job.debounceId ?? undefined,
     debounceTtl: job.debounceTtl ?? undefined,
+    ...(job.weight !== undefined && job.weight > 1 && { weight: job.weight }),
   };
 }

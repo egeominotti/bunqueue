@@ -100,6 +100,9 @@ export const adminMethods = {
     repeat: SchedulerOptions,
     template: { name?: string; data?: unknown; opts?: JobOptions } = {}
   ): Promise<Raw | null> {
+    if (template.opts?.weight !== undefined) {
+      throw new RangeError('scheduler template options do not support weight');
+    }
     const dedup = template.opts?.deduplication;
     const response = await this.call(
       compact({

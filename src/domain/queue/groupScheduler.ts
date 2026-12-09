@@ -1,5 +1,6 @@
 import { getGroupFifoOrder, setGroupFifoOrder } from '../job/groupFifoOrder';
 import { type Job, isExpired, isReady } from '../types/job';
+import { resolveJobWeight } from '../types/jobWeight';
 import { IndexedPriorityQueue } from './priorityQueue';
 import {
   compareGroupFifoEntries,
@@ -95,7 +96,7 @@ export class GroupScheduler {
   peek(
     queue: string,
     now: number,
-    eligibility: (groupId: string) => GroupEligibility,
+    eligibility: (groupId: string, cost?: number) => GroupEligibility,
     affinity?: string | null,
     minWaitMs = 0
   ): GroupCandidate {
@@ -142,7 +143,7 @@ export class GroupScheduler {
             groupId = lane.next;
             continue;
           }
-          const status = eligibility(groupId);
+          const status = eligibility(groupId, resolveJobWeight(job));
           if (status.eligible) return { job, nextRunAt };
           nextRunAt = minWakeAt(nextRunAt, status.retryAt);
         }

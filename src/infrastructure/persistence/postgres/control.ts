@@ -16,11 +16,11 @@ import type { PostgresQueueState } from './types';
 export interface PostgresQueueStateRow {
   queue: string;
   paused: boolean;
-  rate_limit: number | null;
+  rate_limit: number | string | bigint | null;
   rate_duration_ms: number | string | bigint | null;
   rate_window_started_at: number | string | bigint | null;
   rate_expires_at: number | string | bigint | null;
-  rate_count: number;
+  rate_count: number | string | bigint;
   concurrency_limit: number | null;
   stall_config: Uint8Array | null;
   dlq_config: Uint8Array | null;
@@ -37,11 +37,11 @@ export function decodePostgresQueueState(
   return {
     queue,
     paused: row?.paused ?? false,
-    rateLimit: row?.rate_limit ?? null,
+    rateLimit: optionalNumber(row?.rate_limit),
     rateDurationMs: optionalNumber(row?.rate_duration_ms),
     rateWindowStartedAt: optionalNumber(row?.rate_window_started_at),
     rateExpiresAt: optionalNumber(row?.rate_expires_at),
-    rateCount: row?.rate_count ?? 0,
+    rateCount: row ? Number(row.rate_count) : 0,
     concurrencyLimit: row?.concurrency_limit ?? null,
     stallConfig: decodePostgresValue(
       row?.stall_config ?? null,

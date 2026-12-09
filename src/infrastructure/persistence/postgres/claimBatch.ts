@@ -89,6 +89,46 @@ async function persistClaims(
   );
 }
 
+export interface QueueRateBudget {
+  readonly limit: number;
+  readonly remaining: number;
+  readonly allowOversize: boolean;
+}
+
+function filterRowsByQueueRateBudget(
+  rows: readonly PostgresJobRow[],
+  budget?: QueueRateBudget
+): { rows: PostgresJobRow[]; totalWeight: number } {
+  if (!budget) {
+    let totalWeight = 0;
+    for (const row of rows) totalWeight += Math.max(1, Number(row.weight ?? 1));
+    return { rows: [...rows], totalWeight };
+  }
+  const accepted: PostgresJobRow[] = [];
+  let remaining = budget.remaining;
+  let totalWeight = 0;
+  for (const row of rows) {
+    const weight = Math.max(1, Number(row.weight ?? 1));
+    if (weight <= remaining) {
+      accepted.push(row);
+      remaining -= weight;
+      totalWeight += weight;
+    } else if (
+      budget.limit > 0 &&
+      budget.allowOversize &&
+      accepted.length === 0 &&
+      weight > budget.limit
+    ) {
+      accepted.push(row);
+      totalWeight += weight;
+      break;
+    } else {
+      break;
+    }
+  }
+  return { rows: accepted, totalWeight };
+}
+
 /** Claim one queue batch after its queue-state row has been locked. */
 export async function claimPostgresCandidates(
   tx: TransactionSQL,
@@ -103,8 +143,9 @@ export async function claimPostgresCandidates(
     groupOptions?: GroupPullOptions;
     groupSequence: number;
     includeGroups?: boolean;
+    queueRateBudget?: QueueRateBudget;
   }
-): Promise<ClaimedPostgresJob[]> {
+): Promise<{ claimed: ClaimedPostgresJob[]; claimedWeight: number }> {
   const {
     queue,
     capacity,
@@ -115,8 +156,9 @@ export async function claimPostgresCandidates(
     groupOptions,
     groupSequence,
     includeGroups,
+    queueRateBudget,
   } = input;
-  const rows = await selectPostgresClaimCandidates(tx, ctx, {
+  const rawRows = await selectPostgresClaimCandidates(tx, ctx, {
     queue,
     now,
     eligibleBefore,
@@ -124,6 +166,7 @@ export async function claimPostgresCandidates(
     options: groupOptions,
     includeGroups,
   });
+  const { rows, totalWeight } = filterRowsByQueueRateBudget(rawRows, queueRateBudget);
   const claimed = prepareClaims(rows, {
     owner,
     leaseMs: postgresRequestedLeaseMs(requestedLeaseMs, ctx.config.leaseDurationMs),
@@ -139,5 +182,5 @@ export async function claimPostgresCandidates(
     });
     await persistClaims(tx, ctx, claimed, now);
   }
-  return claimed;
+  return { claimed, claimedWeight: totalWeight };
 }

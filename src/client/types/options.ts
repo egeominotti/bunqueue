@@ -81,4 +81,6 @@ export interface JobOptions {
   deduplication?: DeduplicationOptions;
   debounce?: DebounceOptions;
   group?: GroupJobOptions;
+  /** Optional positive safe integer rate-limit cost/weight (e.g. estimated LLM tokens; default 1). */
+  weight?: number;
 }

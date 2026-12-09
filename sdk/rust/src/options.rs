@@ -1,6 +1,6 @@
 use rmpv::Value;
 
-use crate::wire::{Map, map};
+use crate::wire::{MAX_SAFE_INT, Map, map};
 use crate::{Error, Result};
 
 #[derive(Clone, Debug)]
@@ -72,9 +72,28 @@ pub struct JobOptions {
     pub remove_dependency_on_failure: Option<bool>,
     pub ignore_dependency_on_failure: Option<bool>,
     pub continue_parent_on_failure: Option<bool>,
+    /// Optional per-job rate-limit cost/weight (`1..=9_007_199_254_740_991`;
+    /// omitted on the wire when `None` or `Some(1)`).
+    pub weight: Option<u64>,
 }
 
 impl JobOptions {
+    /// Sets the per-job rate-limit cost/weight (`1..=9_007_199_254_740_991`).
+    pub fn weight(mut self, weight: u64) -> Self {
+        self.weight = Some(weight);
+        self
+    }
+
+    pub(crate) fn validate_weight(&self) -> Result<()> {
+        if let Some(weight) = self.weight {
+            if weight == 0 || weight > MAX_SAFE_INT {
+                return Err(Error::Command(format!(
+                    "weight must be a positive safe integer (1..={MAX_SAFE_INT})"
+                )));
+            }
+        }
+        Ok(())
+    }
     pub(crate) fn validate_dedup(&self) -> Result<()> {
         if let Some(dedup) = &self.deduplication {
             if let Some(unique_key) = &self.unique_key {
@@ -114,6 +133,7 @@ impl JobOptions {
     }
 
     pub(crate) fn to_wire(&self, bulk: bool) -> Result<Map> {
+        self.validate_weight()?;
         let (unique_key, dedup_value) = self.dedup_wire()?;
         let custom_key = if bulk { "customId" } else { "jobId" };
         Ok(map([
@@ -235,6 +255,13 @@ impl JobOptions {
             (
                 "continueParentOnFailure",
                 self.continue_parent_on_failure
+                    .map(Value::from)
+                    .unwrap_or(Value::Nil),
+            ),
+            (
+                "weight",
+                self.weight
+                    .filter(|&weight| weight > 1)
                     .map(Value::from)
                     .unwrap_or(Value::Nil),
             ),

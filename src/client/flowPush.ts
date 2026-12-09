@@ -89,6 +89,7 @@ function managerOptions(opts: JobOptions) {
     continueParentOnFailure: opts.continueParentOnFailure,
     groupId: groupId(opts),
     groupMaxSize: opts.group?.maxSize,
+    weight: opts.weight,
   };
 }
 
@@ -119,6 +120,9 @@ function tcpOptions(opts: JobOptions) {
     continueParentOnFailure: opts.continueParentOnFailure,
     groupId: groupId(opts),
     groupMaxSize: opts.group?.maxSize,
+    ...(opts.weight !== undefined && opts.weight !== null && opts.weight !== 1
+      ? { weight: opts.weight }
+      : {}),
   };
 }
 

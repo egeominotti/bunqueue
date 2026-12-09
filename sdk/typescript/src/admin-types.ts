@@ -164,6 +164,7 @@ export interface JobSnapshot {
   progress?: number;
   customId?: string | null;
   groupId?: string | null;
+  weight?: number;
   [key: string]: unknown;
 }
 

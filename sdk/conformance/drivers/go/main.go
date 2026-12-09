@@ -33,7 +33,7 @@ func handle(req map[string]any) (map[string]any, bool, error) {
 		}
 		return map[string]any{}, false, nil
 	case "add":
-		job, err := queueFor(str(req["queue"])).Add(str(req["name"]), req["data"], toOpts(mapOf(req["opts"])))
+		job, err := queueFor(str(req["queue"])).Add(str(req["name"]), req["data"], toOptsWithWeight(mapOf(req["opts"]), req))
 		if err != nil {
 			return nil, false, err
 		}
@@ -45,7 +45,7 @@ func handle(req map[string]any) (map[string]any, bool, error) {
 			entries = append(entries, bunqueue.BulkEntry{
 				Name: str(entry["name"]),
 				Data: entry["data"],
-				Opts: toOpts(mapOf(entry["opts"])),
+				Opts: toOptsWithWeight(mapOf(entry["opts"]), entry),
 			})
 		}
 		ids, err := queueFor(str(req["queue"])).AddBulk(entries)

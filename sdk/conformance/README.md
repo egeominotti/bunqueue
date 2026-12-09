@@ -75,8 +75,8 @@ ordered cleanup and also remove the temporary SQLite directory. The outer SDK
 sandbox waits for every started suite, checks every Docker teardown result,
 retains failed ownership for a retry, never force-removes an unconfirmed
 container name, and reports startup plus cleanup failures together.
-Official SDK CI and `bun run test:sandbox:sdk` execute all 18 checks on both
-SQLite and PostgreSQL 18.6 for TypeScript, Python, Go, and Rust.
+Official SDK CI and `bun run test:sandbox:sdk` execute all 20 checks on both
+SQLite and PostgreSQL 19.0 for TypeScript, Python, Go, and Rust.
 
 ## Driver contract
 
@@ -141,6 +141,8 @@ erroring forever).
 | C16 | Unicode payload integrity through msgpack                               | §4           |
 | C17 | Atomic FlowProducer tree, dependency order, and child-result visibility | §6.5         |
 | C18 | Auth handshake on a token-protected server                              | §2           |
+| C19 | Worker `minWaitMs` and `minWaiting` pull predicates reach the broker    | §6.3         |
+| C20 | Weighted `PUSH`/`PUSHB` propagate `weight` and enforce weighted limits  | §6.1/§6.3    |
 
 ## Adding a new language
 
