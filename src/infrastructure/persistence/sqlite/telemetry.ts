@@ -1,7 +1,7 @@
 import type { QueueMetricsMeta, QueueMetricType } from '../../../domain/types/metrics';
 import type { JobEvent } from '../../../domain/types/queue';
 import { SqliteControl } from './control';
-import type { MetricBucketRow } from './telemetryStore';
+import { normalizeNonNegativeLimit, type MetricBucketRow } from './telemetryStore';
 
 export interface PersistedQueueMetrics {
   meta: QueueMetricsMeta;
@@ -32,7 +32,7 @@ export abstract class SqliteTelemetry extends SqliteControl {
     maxMetricDataPoints: number
   ): PersistedQueueMetrics {
     const metaRow = this.telemetryStore.getMetricMeta(queue, type);
-    const limit = Math.max(0, Math.floor(maxMetricDataPoints));
+    const limit = normalizeNonNegativeLimit(maxMetricDataPoints);
     const rows = limit === 0 ? [] : this.telemetryStore.getMetricBuckets(queue, type, limit);
     return {
       meta: {
@@ -48,6 +48,7 @@ export abstract class SqliteTelemetry extends SqliteControl {
     let removed = 0;
     this.safeWrite(() => {
       removed = this.telemetryStore.trimQueueEvents(queue, maxLength);
+      return removed > 0;
     });
     return removed;
   }
@@ -57,9 +58,7 @@ export abstract class SqliteTelemetry extends SqliteControl {
   }
 
   clearQueueTelemetry(queue: string): void {
-    this.safeWrite(() => {
-      this.telemetryStore.clearQueueTelemetry(queue);
-    });
+    this.safeWrite(() => this.telemetryStore.clearQueueTelemetry(queue));
   }
 
   private expandMetricBuckets(rows: MetricBucketRow[], limit: number): number[] {

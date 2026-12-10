@@ -65,7 +65,7 @@ Admissions batch in memory and flush via cached multi-row prepared `INSERT INTO 
 
 Different workloads rather than a direct ratio — see [Benchmarks](/guide/benchmarks/) for full distributions and TCP results.
 
-## Schema v37 (13 Tables & `jobs` Indexes)
+## Schema v38 (13 Tables & `jobs` Indexes)
 
 Defined in `src/infrastructure/persistence/schema.ts`:
 
@@ -80,7 +80,7 @@ Defined in `src/infrastructure/persistence/schema.ts`:
 | `dependency_completions` | Payload-free completion markers for `removeOnComplete` jobs pinned by live edges |
 | `completed_job_counts` | Exact per-queue completed counts maintained by SQLite triggers on `jobs` |
 | `group_state` | Per-group pause flag, concurrency caps, and rate-limit overrides |
-| `queue_events` | Bounded per-queue lifecycle event journal (`maxQueueEvents`) |
+| `queue_event_counts` | Exact persisted per-queue retained event counts (`maxQueueEvents`, `trimEvents`) |
 | `queue_metrics_meta` | Cumulative per-queue `completed` / `failed` counters across bucket pruning |
 | `queue_metric_buckets` | Per-minute terminal count buckets for windowed metrics |
 | `migrations` | Applied migration version history |
@@ -89,17 +89,10 @@ Defined in `src/infrastructure/persistence/schema.ts`:
 
 | Index Columns / Filter | Query Path Served |
 | --- | --- |
-| `(queue, state)` | Queue pull and state counts |
-| `(queue, state, priority DESC, run_at ASC) WHERE pending` | `idx_jobs_pending_priority` scheduling order |
-| `(queue, created_at, id)` & `(queue, state, created_at, id)` | Deterministic unfiltered and state-filtered pagination |
+| `(queue, created_at, id)` & `(queue, state, created_at, id)` | Deterministic unfiltered and state-filtered pagination and queue/state queries |
 | `(run_at) WHERE pending` | Delayed job promotion |
-| `(queue, unique_key) WHERE NOT NULL` | Deduplication lookups |
-| `(custom_id) WHERE NOT NULL` | Custom ID lookup (live dedup depends on ownership cache) |
-| `(parent_id) WHERE NOT NULL` | Flow parent lookups |
 | `(state, started_at) WHERE active` | Stall and crash recovery scans |
-| `(group_id) WHERE NOT NULL` | Job group queries |
-| `(completed_at DESC, id DESC) WHERE state = 'completed'` | `idx_jobs_completed_order` |
-| `(queue, COALESCE(completed_at, created_at), id)` & global `WHERE state = 'completed'` | Completed-job retention sweeps |
+| `(queue, COALESCE(completed_at, created_at), id)` & global `WHERE state = 'completed'` | Completed-job retention sweeps and `loadCompletedJobs` ordered scans |
 
 ## Crash Recovery Flow
 

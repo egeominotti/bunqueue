@@ -13,7 +13,6 @@ import { join } from 'node:path';
 import { QueueManager } from '../src/application/queueManager';
 import { EventType } from '../src/domain/types/queue';
 import { SqliteStorage } from '../src/infrastructure/persistence/sqlite';
-import { decodeMessagePack } from '../src/shared/msgpack';
 
 const directories: string[] = [];
 
@@ -208,13 +207,10 @@ describe('telemetry writes keep 2.9.11 behavior', () => {
   test("a rolled-back queue deletion keeps other queues' events and counts", async () => {
     const storage = new SqliteStorage({ path: tempPath() });
     const db = (storage as unknown as { db: Database }).db;
-    const rows = (queue: string) =>
+    const count = (queue: string) =>
       db
-        .query<{ job_id: string }, [string]>(
-          'SELECT job_id FROM queue_events WHERE queue = ? ORDER BY id'
-        )
-        .all(queue)
-        .map((row) => row.job_id);
+        .query<{ count: number }, [string]>('SELECT count FROM queue_event_counts WHERE queue = ?')
+        .get(queue)?.count ?? 0;
     db.run(`INSERT INTO queue_state (name) VALUES ('victim')`);
     db.run(`CREATE TRIGGER fail_victim BEFORE DELETE ON queue_state WHEN OLD.name = 'victim'
       BEGIN SELECT RAISE(ABORT, 'simulated failure after telemetry delete'); END`);
@@ -222,17 +218,17 @@ describe('telemetry writes keep 2.9.11 behavior', () => {
       storage.recordQueueEvent(event('other', 'a'), 1, 10);
       expect(() => storage.deleteJobsForQueue('victim', new Set(), 10)).toThrow();
       await nextTurn();
-      expect(rows('other')).toEqual(['a']);
+      expect(count('other')).toBe(1);
       storage.recordQueueEvent(event('other', 'b'), 1, 10);
       await nextTurn();
-      expect(rows('other')).toEqual(['b']);
+      expect(count('other')).toBe(1);
       expect(storage.getQueueMetrics('other', 'completed', 10).meta.count).toBe(2);
     } finally {
       storage.close();
     }
   });
 
-  test('the stored payload is the value at the time of the event', async () => {
+  test('event counts and terminal metrics commit synchronously without storing payload rows', async () => {
     const storage = new SqliteStorage({ path: tempPath() });
     const db = (storage as unknown as { db: Database }).db;
     const result = { status: 'done' };
@@ -241,8 +237,11 @@ describe('telemetry writes keep 2.9.11 behavior', () => {
       await Promise.resolve();
       result.status = 'MUTATED';
       await nextTurn();
-      const row = db.query<{ payload: Uint8Array }, []>('SELECT payload FROM queue_events').get();
-      expect(decodeMessagePack<unknown>(row!.payload)).toEqual({ data: { status: 'done' } });
+      const row = db
+        .query<{ count: number }, []>("SELECT count FROM queue_event_counts WHERE queue = 'q'")
+        .get();
+      expect(row?.count).toBe(1);
+      expect(storage.getQueueMetrics('q', 'completed', 10).meta.count).toBe(1);
     } finally {
       storage.close();
     }
@@ -258,7 +257,7 @@ describe('telemetry writes keep 2.9.11 behavior', () => {
       try {
         const row = reader
           .query<{ count: number }, []>(
-            "SELECT COUNT(*) AS count FROM queue_events WHERE queue = 'backup-boundary'"
+            "SELECT count FROM queue_event_counts WHERE queue = 'backup-boundary'"
           )
           .get();
         expect(row?.count).toBe(1);

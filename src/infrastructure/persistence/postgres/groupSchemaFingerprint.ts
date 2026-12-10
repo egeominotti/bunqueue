@@ -27,10 +27,7 @@ export async function hasCurrentPostgresGroupSchema(tx: TransactionSQL): Promise
          ARRAY['namespace', 'queue', 'group_id', 'priority', 'run_at', 'group_order', 'id'],
          ARRAY[FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE],
          'group_idisnotnullandstate=anyarray[''waiting''::text,''prioritized''::text,' ||
-         '''delayed''::text]'),
-        ('bunqueue_group_state_rotation_idx', 'bunqueue_group_state',
-         ARRAY['namespace', 'queue', 'last_served', 'group_id'],
-         ARRAY[FALSE, FALSE, FALSE, FALSE], '')
+         '''delayed''::text]')
     )
     SELECT
       to_regclass('bunqueue_group_state') IS NOT NULL

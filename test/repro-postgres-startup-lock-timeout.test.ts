@@ -42,7 +42,7 @@ function makeFakeContext(beginImpl: (fn: (tx: unknown) => Promise<unknown>) => P
       const q = strings.join('?');
       queries.push(q);
       if (q.includes('FROM bunqueue_brokers')) return [];
-      if (q.includes('FROM bunqueue_events')) return [{ queue: 'hot-q' }];
+      if (q.includes('FROM bunqueue_event_retention_state')) return [{ queue: 'hot-q' }];
       if (q.includes('clock_timestamp')) return [{ now_ms: Date.now() }];
       return [];
     },

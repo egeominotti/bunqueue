@@ -133,7 +133,6 @@ describe('PostgreSQL schema guard', () => {
           Array<{
             event_index: number | string | bigint;
             group_ready_index: number | string | bigint;
-            group_rotation_index: number | string | bigint;
             replay_index: number | string | bigint;
             watermark_index: number | string | bigint;
           }>
@@ -141,7 +140,6 @@ describe('PostgreSQL schema guard', () => {
           SELECT
             to_regclass('bunqueue_events_transaction_idx')::oid AS event_index,
             to_regclass('bunqueue_jobs_group_ready_idx')::oid AS group_ready_index,
-            to_regclass('bunqueue_group_state_rotation_idx')::oid AS group_rotation_index,
             to_regclass('bunqueue_event_commits_replay_idx')::oid AS replay_index,
             to_regclass('bunqueue_event_prune_watermarks_commit_idx')::oid
               AS watermark_index
@@ -434,7 +432,6 @@ describe('PostgreSQL schema guard', () => {
            DROP INDEX bunqueue_jobs_group_ready_idx;
            CREATE INDEX bunqueue_jobs_group_ready_idx
              ON bunqueue_jobs(namespace, queue, id);
-           DROP INDEX bunqueue_group_state_rotation_idx;
            CREATE UNIQUE INDEX bunqueue_group_state_rotation_idx
              ON bunqueue_group_state(namespace, queue, last_served DESC, group_id);`
         )
@@ -499,16 +496,13 @@ describe('PostgreSQL schema guard', () => {
         group_order_type: 'bigint',
         group_ready_definition: state.group_ready_definition,
         primary_columns: ['namespace', 'queue', 'group_id'],
-        rotation_definition: state.rotation_definition,
+        rotation_definition: null,
         sequence_cache: state.sequence_cache,
         window_type: 'bigint',
       });
       expect(state.group_ready_definition).toContain(
         '(namespace, queue, group_id, priority, run_at, group_order, id)'
       );
-      expect(state.rotation_definition).toContain('(namespace, queue, last_served, group_id)');
-      expect(state.rotation_definition).not.toContain('UNIQUE');
-      expect(state.rotation_definition).not.toContain('DESC');
       expect(Number(state.sequence_cache)).toBe(1);
     });
   });

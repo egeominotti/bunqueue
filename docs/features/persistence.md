@@ -189,7 +189,7 @@ and the batch callback/result types from `types/batch.ts`:
 - `CORRUPT_DEPENDS_ON: symbol`, `isCorruptDependsOn(job): boolean`.
 
 `schema.ts` exports `PRAGMA_SETTINGS`, `SCHEMA`, `MIGRATION_TABLE`, and
-`SCHEMA_VERSION = 37`; `migrations.ts` exports `MIGRATIONS` and `MigrationSql`.
+`SCHEMA_VERSION = 38`; `migrations.ts` exports `MIGRATIONS` and `MigrationSql`.
 `statements.ts` exports: `SQL_STATEMENTS`, `prepareStatements(db)`, `StatementName`, and DB-row types `DbJob`, `DbCron`, `DbQueueState`.
 
 No TCP commands, HTTP endpoints, CLI commands, or events are emitted directly by this module; it is a library consumed by the application layer.
@@ -236,10 +236,7 @@ DB-row types are defined in `statements.ts` and converted to/from domain types i
   in memory; recovery restores the configuration before pulls begin. Embedded
   Queue group operations and grouped single/bulk admission always reopen the
   Queue's explicit `dataPath` after a shared-manager restart.
-- `queue_events`: autoincrement sequence, queue, event type, job id,
-  occurrence timestamp, and MessagePack payload. Append and per-queue bound
-  enforcement run in one SQLite transaction. `PUSHB`, `PULLB`, and `ACKB`
-  retain input event order while committing their journal entries together.
+- `queue_event_counts`: `(queue PK, count)` exact retained lifecycle event count per queue (bounded by `maxQueueEvents`) without storing write-only per-event rows or MessagePack payloads. Migration 38 backfills counts from legacy `queue_events` before dropping it.
 - `queue_metrics_meta`: `(queue,type)` cumulative terminal count and current
   bucket metadata. `queue_metric_buckets`: `(queue,type,minute)` counts,
   pruned to the configured minute window without resetting the cumulative
@@ -413,20 +410,18 @@ and webhooks still receive every event in order. `telemetryStore.ts` owns the pr
 transactions, a bounded `eventCounts` `LRUMap` (`DEFAULT_MAX_TRACKED_QUEUES
 = 50_000`, `maxTrackedQueues = 0` disables caching), and a bounded `metricHeads`
 `LRUMap` (`maxTrackedQueues * 2`) without preloading every historical queue via
-an upfront `GROUP BY` scan; `telemetryWrites.ts` reuses a pre-encoded empty
-payload for fieldless events, packs non-empty payloads before entering that
-transaction, groups terminal work by `(queue, completed|failed)`, skips redundant
+an upfront `GROUP BY` scan; `telemetryWrites.ts` aggregates event counts per queue
+without MessagePack payload encoding, skips opening a SQLite transaction altogether
+for non-terminal batches once every affected queue is already cached at
+`maxEvents`, groups terminal work by `(queue, completed|failed)`, skips redundant
 `readBucket`/`readNewest`/`trimBuckets` queries on same-minute cache hits (committing
-cache updates only after the transaction succeeds and invalidating on clear),
-uses primary-key-direct event eviction (`evictOldestEvent` for excess 1,
-`evictOldestEvents` for batches), and falls back to prepared SQLite `countEvents`
-(`SELECT COUNT(*) FROM queue_events WHERE queue = ?`) on an `eventCounts` cache
-miss so exact per-queue retention trimming is preserved even after LRU eviction
-or restart. Exact per-queue event counts avoid issuing a retention delete before
-the configured cap is crossed; at overflow, one oldest-first limited delete
-removes precisely the excess. Counts change only after commit and are refreshed
-or invalidated by explicit trim, clear, and queue destruction. Zero event retention skips journal inserts
-while terminal metrics remain active. The in-memory bucket simulation applies
+cache updates only after the transaction succeeds and invalidating on clear), and
+falls back to prepared SQLite `readEventCount`
+(`SELECT count FROM queue_event_counts WHERE queue = ?`) on an `eventCounts` cache
+miss so exact per-queue retention counts survive LRU eviction and restart. Counts
+change only after commit and are refreshed or invalidated by explicit trim, clear,
+and queue destruction. Zero event retention deletes any retained count row while
+terminal metrics remain active. The in-memory bucket simulation applies
 events in their original per-group order before emitting aggregate increments
 and one retention trim, so out-of-order timestamps, a zero metric window,
 `prev_ts`/`prev_count`, and cumulative totals match scalar writes exactly. A
@@ -532,7 +527,7 @@ cannot recover an orphaned child or a runnable parent with an unpersisted edge.
 
 Migrations (`persistence/sqliteMigration.ts`, `persistence/schema.ts`): on
 construct, storage first rejects a recorded version newer than
-`SCHEMA_VERSION = 37`, then creates the bookkeeping tables, reads
+`SCHEMA_VERSION = 38`, then creates the bookkeeping tables, reads
 `MAX(version)`, and idempotently ensures the complete base schema so partial
 historical databases remain upgradeable. Each pending schema version commits
 and receives its own marker before the next begins. Only exact
@@ -735,7 +730,7 @@ This module is not lock-coordinated with the shard locks documented in [Concurre
   that space is reused; SQLite does not automatically shrink an already large
   database file. Reclaiming existing filesystem space requires an operator-run
   `VACUUM` during a maintenance window with enough temporary free space.
-- Indexes maintained by the schema: `idx_jobs_queue_state`, `idx_jobs_queue_created`, `idx_jobs_queue_state_created`, partial `idx_jobs_run_at WHERE state IN ('waiting','prioritized','waiting-children','delayed')`, `idx_jobs_unique`, `idx_jobs_custom_id`, `idx_jobs_parent`, `idx_jobs_state_started`, `idx_jobs_group_id`, `idx_jobs_pending_priority` over the same four pending states, `idx_jobs_completed_order` on `(completed_at DESC, id DESC)`, queue-scoped `idx_jobs_completed_retention`, global `idx_jobs_completed_retention_global`, `idx_flow_failures_parent`, `idx_dependency_completions_queue`, `idx_queue_events_queue_id`, `idx_queue_metric_buckets_window`, and `dlq` indexes on `queue`/`job_id`/`entered_at`.
+- Indexes maintained by the schema: `idx_jobs_queue_created`, `idx_jobs_queue_state_created`, partial `idx_jobs_run_at WHERE state IN ('waiting','prioritized','waiting-children','delayed')`, `idx_jobs_state_started`, queue-scoped `idx_jobs_completed_retention`, global `idx_jobs_completed_retention_global` (also serving completed recovery in reverse order via `COALESCE(completed_at, created_at) DESC, id DESC`), `idx_dependency_completions_queue`, and `dlq` indexes on `queue`/`job_id`/`entered_at`. (Schema v38 dropped 9 redundant/zero-query indexes plus `idx_queue_events_queue_id`.)
 
 ## Related Docs
 

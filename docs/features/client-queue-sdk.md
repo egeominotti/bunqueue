@@ -184,9 +184,10 @@ ignored the outcome; both now call `removeJob`
 (`test/repro-issue-155-flow-remove.test.ts`). On PostgreSQL a pending job that a
 live job depends on is also refused (`current state: waiting`), so the removal
 rejects. A removal deletes the job row, its result and its in-memory projections,
-not events already recorded in the bounded event journal (SQLite `queue_events`,
-PostgreSQL `bunqueue_events`), which keeps them, the `completed` event with the
-return value included, until its retention trims them, as for `removeOnComplete`.
+not events already recorded in the bounded event tracking (PostgreSQL
+`bunqueue_events` retains recorded event rows including the `completed` return
+value until trimmed; SQLite `queue_event_counts` retains only the bounded
+per-queue event count), as for `removeOnComplete`.
 
 DLQ configuration (`queue/runtime/configuration.ts`) also exposes
 `removeDlqJob(id)` and `removeDlqJobAsync(id)`, both returning

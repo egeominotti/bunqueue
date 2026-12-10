@@ -454,10 +454,11 @@ and a new job is added under the same custom ID while a Cancel is in flight, the
 retry can remove the new job, exactly as a Cancel sent a moment later would.
 
 Removing a job deletes its row, its result and its in-memory projections, not the
-events already recorded about it. The bounded per-queue event journals (SQLite
-`queue_events`, PostgreSQL `bunqueue_events`) keep those entries, for example the
-`completed` event with the return value, until their retention (`maxQueueEvents`,
-`trimEvents`, `obliterate`) trims them, exactly as for a `removeOnComplete` job.
+events already recorded about it. PostgreSQL's bounded per-queue event journal
+(`bunqueue_events`) keeps those entries, for example the `completed` event with
+the return value, until retention (`maxQueueEvents`, `trimEvents`, `obliterate`)
+trims them, while SQLite persists only the bounded per-queue count in
+`queue_event_counts`, exactly as for a `removeOnComplete` job.
 
 On PostgreSQL, `cancelPostgresJob` removes a completed row the same way, except
 that the result does not survive either: the row, its logs and its dependency

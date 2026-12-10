@@ -24,7 +24,7 @@ head:
 
 <p class="bq-release-byline"><img src="https://github.com/egeominotti.png?size=64" alt="" width="28" height="28" loading="lazy" /> <a class="bq-release-author" href="https://github.com/egeominotti">egeominotti</a></p>
 
-bunqueue v2.9.27 includes 39 commits since v2.9.26 with zero breaking API changes. Every behavior change and the PostgreSQL `v22 -> v27` upgrade steps are listed in [Before you upgrade](#before-you-upgrade).
+bunqueue v2.9.27 includes 40 commits since v2.9.26 with zero breaking API changes. Every behavior change and the PostgreSQL `v22 -> v27` upgrade steps are listed in [Before you upgrade](#before-you-upgrade).
 
 #### To install bunqueue v2.9.27
 

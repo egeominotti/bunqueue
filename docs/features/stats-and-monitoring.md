@@ -46,10 +46,10 @@ SQLite lifecycle batches (`PUSHB`, `PULLB`, and `ACKB`) reach the journal as one
 ordered batch. `SqliteTelemetryStore` (`persistence/sqlite/telemetryStore.ts`)
 prepares the journal statements and transactions once per storage lifetime,
 caches exact committed event counts in an `LRUMap` bounded by `maxTrackedQueues`
-(default `50_000`) with lazy SQLite `countEvents` fallback on cache miss in
+(default `50_000`) with lazy SQLite `readEventCount` fallback on cache miss in
 `telemetryWrites.ts` (avoiding both an unbounded RAM map and an upfront full
-`GROUP BY` scan), and runs an oldest-first limited delete only when a queue
-crosses its cap. The batch also
+`GROUP BY` scan), and skips SQLite writes for non-terminal batches once a queue
+reaches its `maxEvents` cap. The batch also
 aggregates terminal bucket mutations by queue/type while simulating the scalar
 retention order. External event subscribers, completion waiters, and webhooks
 still observe each individual event in input order. Count-cache updates happen
@@ -57,10 +57,10 @@ only after commit and explicit trim/clear/obliterate refresh or invalidate them.
 If the batch transaction fails, telemetry falls back to isolated scalar writes
 so one bad event does not suppress the remainder.
 
-With SQLite, `queue_events`, `queue_metrics_meta`, and
-`queue_metric_buckets` survive restart. Defaults retain 10,000 journal entries
-per queue and 20,160 minute points per queue/type. `trimEvents` removes old
-journal entries without changing metrics; `obliterate` removes both. The TCP
+With SQLite, `queue_event_counts`, `queue_metrics_meta`, and
+`queue_metric_buckets` survive restart. Defaults cap retained event counts at
+10,000 per queue and retain 20,160 minute points per queue/type. `trimEvents`
+reduces the persisted count without changing metrics; `obliterate` removes both. The TCP
 `Metrics` queue form and `TrimEvents` command invoke the same manager methods as
 embedded mode.
 

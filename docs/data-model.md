@@ -1189,18 +1189,11 @@ clears `started_at` and leaves `attempts`/`stall_count` unchanged.
 Indexes on `jobs`:
 
 ```sql
-CREATE INDEX idx_jobs_queue_state        ON jobs(queue, state);
-CREATE INDEX idx_jobs_queue_created      ON jobs(queue, created_at, id);
-CREATE INDEX idx_jobs_queue_state_created ON jobs(queue, state, created_at, id);
-CREATE INDEX idx_jobs_run_at             ON jobs(run_at) WHERE state IN ('waiting','prioritized','waiting-children','delayed');
-CREATE INDEX idx_jobs_unique             ON jobs(queue, unique_key) WHERE unique_key IS NOT NULL;
-CREATE INDEX idx_jobs_custom_id          ON jobs(custom_id) WHERE custom_id IS NOT NULL;
-CREATE INDEX idx_jobs_parent             ON jobs(parent_id) WHERE parent_id IS NOT NULL;
-CREATE INDEX idx_jobs_state_started      ON jobs(state, started_at) WHERE state = 'active';
-CREATE INDEX idx_jobs_group_id           ON jobs(group_id) WHERE group_id IS NOT NULL;
-CREATE INDEX idx_jobs_pending_priority   ON jobs(queue, state, priority DESC, run_at ASC) WHERE state IN ('waiting','prioritized','waiting-children','delayed');
-CREATE INDEX idx_jobs_completed_order    ON jobs(completed_at DESC, id DESC) WHERE state = 'completed';
-CREATE INDEX idx_jobs_completed_retention ON jobs(queue, COALESCE(completed_at, created_at), id) WHERE state = 'completed';
+CREATE INDEX idx_jobs_queue_created              ON jobs(queue, created_at, id);
+CREATE INDEX idx_jobs_queue_state_created        ON jobs(queue, state, created_at, id);
+CREATE INDEX idx_jobs_run_at                     ON jobs(run_at) WHERE state IN ('waiting','prioritized','waiting-children','delayed');
+CREATE INDEX idx_jobs_state_started              ON jobs(state, started_at) WHERE state = 'active';
+CREATE INDEX idx_jobs_completed_retention        ON jobs(queue, COALESCE(completed_at, created_at), id) WHERE state = 'completed';
 CREATE INDEX idx_jobs_completed_retention_global ON jobs(COALESCE(completed_at, created_at), id) WHERE state = 'completed';
 ```
 
@@ -1216,7 +1209,6 @@ CREATE TABLE IF NOT EXISTS flow_failures (
     created_at INTEGER NOT NULL,
     PRIMARY KEY (parent_id, child_id)
 );
-CREATE INDEX idx_flow_failures_parent ON flow_failures(parent_id);
 ```
 
 This table is both a durable propagation outbox and the live value store for
@@ -1398,18 +1390,13 @@ runtime state, consistent with the existing in-memory queue limiter; startup
 reapplies the stored configuration before workers pull. `obliterate(queue)`
 deletes the queue's group rows.
 
-### `queue_events`, `queue_metrics_meta`, and `queue_metric_buckets`
+### `queue_event_counts`, `queue_metrics_meta`, and `queue_metric_buckets`
 
 ```sql
-CREATE TABLE queue_events (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    queue TEXT NOT NULL,
-    event_type TEXT NOT NULL,
-    job_id TEXT NOT NULL,
-    occurred_at INTEGER NOT NULL,
-    payload BLOB
+CREATE TABLE queue_event_counts (
+    queue TEXT PRIMARY KEY,
+    count INTEGER NOT NULL CHECK (count >= 0)
 );
-CREATE INDEX idx_queue_events_queue_id ON queue_events(queue, id DESC);
 
 CREATE TABLE queue_metrics_meta (
     queue TEXT NOT NULL,
@@ -1426,22 +1413,20 @@ CREATE TABLE queue_metric_buckets (
     count INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (queue, type, minute)
 );
-CREATE INDEX idx_queue_metric_buckets_window
-    ON queue_metric_buckets(queue, type, minute DESC);
 ```
 
-The event journal is ordered newest-first by its monotonic id and bounded per
-queue. Metric rows are independent: trimming events never changes metric
-counters. `total_count` is cumulative, while sparse minute rows are expanded to
-a newest-first, zero-filled series and bounded to `maxMetricDataPoints`.
-`obliterate(queue)` deletes all three table partitions. SQLite batch lifecycle
-events are appended in input order in one transaction. Final per-queue journal
-retention is equivalent to trimming after every scalar append; terminal metric
-groups simulate each event in order before writing aggregate increments, which
-preserves `prev_ts`, `prev_count`, zero-window behavior, and out-of-order minute
-semantics exactly.
+Per-queue event retention stores one exact integer count per queue bounded by
+`maxQueueEvents`, avoiding per-event rows and MessagePack payloads while
+preserving `trimEvents(maxLength)` semantics across restarts (once a queue reaches
+`maxQueueEvents`, non-terminal event batches skip SQLite writes entirely). Metric
+rows are independent: trimming events never changes metric counters. `total_count`
+is cumulative, while sparse minute rows are scanned backwards via the
+`(queue, type, minute)` primary key, expanded to a newest-first zero-filled series,
+and bounded to `maxMetricDataPoints`. `obliterate(queue)` deletes all three table
+partitions. SQLite batch lifecycle events commit in one transaction and match scalar
+writes exactly.
 
-### `migrations` (`src/infrastructure/persistence/schema.ts:216-221`)
+### `migrations` (`src/infrastructure/persistence/schema.ts`)
 
 ```sql
 CREATE TABLE IF NOT EXISTS migrations (
@@ -1470,9 +1455,9 @@ Legacy payload rewrites update their cursor and row/byte totals in the same
 transaction as each data batch. Completing a schema version inserts its
 `migrations` marker and deletes that version's progress row atomically.
 
-### Migrations (`src/infrastructure/persistence/migrations.ts:5-139`)
+### Migrations (`src/infrastructure/persistence/migrations.ts`)
 
-`SCHEMA_VERSION = 37`. Before applying PRAGMAs or schema changes, the runner
+`SCHEMA_VERSION = 38`. Before applying PRAGMAs or schema changes, the runner
 rejects a recorded version newer than the binary supports. It idempotently
 ensures the complete base schema, then applies each pending version in order and
 records that version separately. Schema statements are transactional and
@@ -1522,6 +1507,7 @@ or restore a pre-upgrade backup rather than downgrade.
 | 35      | `group_state` durable per-group rate/concurrency overrides                                                            |
 | 36      | `group_state.paused` durable per-group pause state                                                                    |
 | 37      | Exact `completed_job_counts`, lifecycle triggers, and deterministic completed recovery/retention indexes              |
+| 38      | Replace write-only `queue_events` rows with `queue_event_counts` (backfilling existing counts) and drop 9 redundant indexes |
 
 (Versions 2–4 are unused gaps; only the keys present in `MIGRATIONS` run.)
 
@@ -1545,10 +1531,13 @@ PostgreSQL server major.
 
 Schema initialization runs inside a transaction guarded by a domain-separated
 64-bit `hashtextextended` advisory key. The current
-`POSTGRES_SCHEMA_VERSION` is **27** (adding `bunqueue_job_streams` for incremental
-job streaming; persisting `job.processedBy` requires zero PostgreSQL schema
-migration because `claimBatch.ts` writes `job.processedBy` inside the existing
-`payload_base64` update on claim). Additive `ALTER TABLE ... ADD COLUMN IF NOT
+`POSTGRES_SCHEMA_VERSION` is **28** (dropping 5 unused, redundant, or HOT-blocking
+indexes: `bunqueue_workers_queue_idx`, `bunqueue_workers_broker_idx`,
+`bunqueue_group_state_rotation_idx`, `bunqueue_job_streams_created_idx`, and
+`bunqueue_event_prune_watermarks_pending_commit_idx`). The v27 migration adds
+`bunqueue_job_streams` for incremental job streaming (persisting `job.processedBy`
+requires zero PostgreSQL schema migration because `claimBatch.ts` writes
+`job.processedBy` inside the existing `payload_base64` update on claim). Additive `ALTER TABLE ... ADD COLUMN IF NOT
 EXISTS` statements upgrade earlier development schemas before version insertion.
 The v26 migration adds `bunqueue_jobs.tags TEXT[] NOT NULL DEFAULT '{}'` and a
 partial GIN index `bunqueue_jobs_tags_gin_idx` (`WHERE state IN ('waiting',
@@ -1739,25 +1728,25 @@ casts to round fractions or reject valid JavaScript safe integers. Shared
 validation runs before every configuration write, so an invalid update cannot
 reset a live window or replace an existing override.
 
-`bunqueue_group_state_rotation_idx(namespace, queue, last_served, group_id)`
-supports deterministic round-robin selection. Claim transactions refresh
+Group lookups use the `(namespace, queue, group_id)` primary key (`bunqueue_group_state_rotation_idx` was removed in v28 to preserve PostgreSQL HOT updates on `last_served`). Claim transactions refresh
 windows with database time, calculate remaining rate/concurrency capacity from
 live leases, lock candidate jobs with `FOR UPDATE SKIP LOCKED`, and commit the
 budget plus the new cursor with the active transitions. Configuration and depth
 getters read these same tables; queue destruction removes the rows.
 
 Bounded retention selects at most 1,000 inactive rows per transaction (up to 10
-batches per sweep). It resets obsolete `last_served` positions and deletes a row
-only when no queued/active job, explicit rate/concurrency override, pause,
-manual deadline, or live effective fixed window still owns it. Retention runs after terminal outcomes
-and override removal, during startup, and every 60 seconds.
+batches per sweep) with an inlined database clock (`clock_timestamp()`),
+partitioning rows so policyless expired groups are deleted directly without a
+prior `UPDATE`, while policy-holding inactive groups only clear `last_served`.
+Retention runs after terminal outcomes and override removal, during startup, and
+every 60 seconds.
 
 ### Cron, worker, and broker coordination
 
 | Table              | Primary key              | Stored data                                                                                                                                                                   |
 | ------------------ | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `bunqueue_crons`   | `(namespace, name)`      | MessagePack cron payload, `next_run`, execution count, optional limit, update time; due index `(namespace, next_run, name)`.                                                  |
-| `bunqueue_workers` | `(namespace, id)`        | Owning `broker_id` + `broker_session_id`, optional TCP `client_id`, queue array, MessagePack worker, `last_seen`; GIN queue and session cleanup indexes.                      |
+| `bunqueue_workers` | `(namespace, id)`        | Owning `broker_id` + `broker_session_id`, optional TCP `client_id`, queue array, MessagePack worker, `last_seen`; session cleanup index `(namespace, broker_id, broker_session_id, client_id)`. |
 | `bunqueue_brokers` | `(namespace, broker_id)` | Internal `session_id`, `started_at`, and `heartbeat_at` used for fail-fast duplicate detection, stale takeover, and deterministic oldest-live-session startup reconciliation. |
 
 Cron slots and heartbeats use PostgreSQL time. `skipIfNoWorker` reads the shared
@@ -2113,10 +2102,8 @@ in place.
 `archived_at INTEGER NOT NULL`. Archive copies and deletes up to 1000 rows in
 one transaction, ordered by `updated_at ASC, id ASC`.
 
-Indexes on the live table:
+Indexes on the live table (v3 drops the prefix-redundant `idx_wf_name` and `idx_wf_state` indexes):
 
-- `idx_wf_name(workflow_name)`
-- `idx_wf_state(state)`
 - `idx_wf_created(created_at DESC, id DESC)`
 - `idx_wf_name_created(workflow_name, created_at DESC, id DESC)`
 - `idx_wf_state_created(state, created_at DESC, id DESC)`
@@ -2144,7 +2131,7 @@ tables under a transaction-scoped advisory lock
 (`bunqueue:workflow:6:schema`, produced by `postgresAdvisoryLockName('workflow', 'schema')`)
 in `src/client/workflow/postgresSchema.ts`:
 
-`bunqueue_workflow_schema_migrations`: `version INTEGER PRIMARY KEY`, `applied_at BIGINT NOT NULL`, `min_compatible_version INTEGER` (current version `2`, `WORKFLOW_POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 2`; v1→v2 adds and backfills `needs_rollback`, `idempotency_key`, `definition_hash`, and O(active) partial indexes under the same advisory lock; existing v2 databases missing `min_compatible_version` backfill only the migrations table without locking live workflow tables; shares `evaluatePostgresSchemaCompatibility()` and full table/column/valid-ready index verification across all 22 execution columns, 16 archive columns, and 10 indexes in `hasCurrentWorkflowSchema()`). In SQLite mode (`src/client/workflow/storeSchema.ts`), `workflow_schema_migrations` (`version`, `applied_at`, `min_compatible_version`) enforces the identical fail-closed v2/expand-and-contract gate (all 14 execution columns, 14 archive columns, and 10 table-scoped indexes inside an immediate migration transaction, closing the SQLite handle on failed bootstrap) and rejects `PRAGMA user_version > 2` when `workflow_executions` already exists without `workflow_schema_migrations`.
+`bunqueue_workflow_schema_migrations`: `version INTEGER PRIMARY KEY`, `applied_at BIGINT NOT NULL`, `min_compatible_version INTEGER` (current version `2`, `WORKFLOW_POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 2`; v1→v2 adds and backfills `needs_rollback`, `idempotency_key`, `definition_hash`, and O(active) partial indexes under the same advisory lock; existing v2 databases missing `min_compatible_version` backfill only the migrations table without locking live workflow tables; shares `evaluatePostgresSchemaCompatibility()` and full table/column/valid-ready index verification across all 22 execution columns, 16 archive columns, and 10 indexes in `hasCurrentWorkflowSchema()`). In SQLite mode (`src/client/workflow/storeSchema.ts`), `workflow_schema_migrations` (`version`, `applied_at`, `min_compatible_version`) enforces the identical fail-closed v3/expand-and-contract gate (`WORKFLOW_SQLITE_SCHEMA_VERSION = 3`, `WORKFLOW_SQLITE_MIN_COMPATIBLE_SCHEMA_VERSION = 3`; all 14 execution columns, 14 archive columns, and 8 table-scoped indexes inside an immediate migration transaction, dropping legacy redundant `idx_wf_name`/`idx_wf_state` on upgrade and closing the SQLite handle on failed bootstrap) and rejects `PRAGMA user_version > 3` when `workflow_executions` already exists without `workflow_schema_migrations`.
 
 `bunqueue_workflow_executions` (`PRIMARY KEY (namespace, id)`):
 

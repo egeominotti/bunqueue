@@ -12,6 +12,5 @@ CREATE TABLE IF NOT EXISTS bunqueue_job_streams (
   created_at BIGINT NOT NULL,
   PRIMARY KEY (namespace, job_id, seq)
 );
-CREATE INDEX IF NOT EXISTS bunqueue_job_streams_created_idx
-  ON bunqueue_job_streams(namespace, created_at);
+DROP INDEX IF EXISTS bunqueue_job_streams_created_idx;
 `;

@@ -25,6 +25,7 @@ const ACTIVE_WORKER_TIMEOUT_MS = 30_000;
 interface DuePostgresCronCursorRow {
   readonly name: string;
   readonly next_run: number | string | bigint;
+  readonly cutoff_now?: number | string | bigint;
 }
 
 function hasIntraBatchUniqueKeyCollision(jobs: readonly Job[]): boolean {
@@ -220,21 +221,26 @@ async function runPostgresCronChunkBatch(ctx: PostgresContext, names: string[]):
   });
 }
 
+interface DueCronCursor {
+  readonly nextRun: number;
+  readonly name: string;
+}
+
 async function selectDuePostgresCronChunk(
   ctx: PostgresContext,
-  cutoffNow: number,
+  cutoffNow: number | null,
   stepLimit: number,
-  cursorNextRun: number | null,
-  cursorName: string | null
+  cursor: DueCronCursor | null
 ): Promise<DuePostgresCronCursorRow[]> {
-  if (cursorNextRun === null || cursorName === null) {
+  if (cutoffNow === null || cursor === null) {
     return await ctx.sql<DuePostgresCronCursorRow[]>`
-      SELECT name, next_run FROM bunqueue_crons
-      WHERE namespace = ${ctx.config.namespace}
-        AND next_run > 0 AND next_run <= ${cutoffNow}
-        AND (max_limit IS NULL OR executions < max_limit)
-      ORDER BY next_run ASC, name ASC
-      LIMIT ${stepLimit}
+      WITH clock AS MATERIALIZED (SELECT FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT AS now)
+      SELECT cron.name, cron.next_run, clock.now AS cutoff_now
+      FROM bunqueue_crons AS cron CROSS JOIN clock
+      WHERE cron.namespace = ${ctx.config.namespace}
+        AND cron.next_run > 0 AND cron.next_run <= clock.now
+        AND (cron.max_limit IS NULL OR cron.executions < cron.max_limit)
+      ORDER BY cron.next_run ASC, cron.name ASC LIMIT ${stepLimit}
     `;
   }
   return await ctx.sql<DuePostgresCronCursorRow[]>`
@@ -242,12 +248,8 @@ async function selectDuePostgresCronChunk(
     WHERE namespace = ${ctx.config.namespace}
       AND next_run > 0 AND next_run <= ${cutoffNow}
       AND (max_limit IS NULL OR executions < max_limit)
-      AND (
-        next_run > ${cursorNextRun}
-        OR (next_run = ${cursorNextRun} AND name > ${cursorName})
-      )
-    ORDER BY next_run ASC, name ASC
-    LIMIT ${stepLimit}
+      AND (next_run > ${cursor.nextRun} OR (next_run = ${cursor.nextRun} AND name > ${cursor.name}))
+    ORDER BY next_run ASC, name ASC LIMIT ${stepLimit}
   `;
 }
 
@@ -257,27 +259,20 @@ export async function drainDuePostgresCrons(ctx: PostgresContext, limit?: number
   const maxDrain = limit === undefined ? DEFAULT_MAX_CRON_DRAIN : Math.floor(limit);
   if (maxDrain <= 0) return 0;
   const chunkSize = Math.min(maxDrain, DEFAULT_CRON_CHUNK_SIZE);
-  const cutoffNow = await databaseNow(ctx.sql);
-
+  let cutoffNow: number | null = null;
   let fired = 0;
   let drained = 0;
-  let cursorNextRun: number | null = null;
-  let cursorName: string | null = null;
+  let cursor: DueCronCursor | null = null;
 
   while (drained < maxDrain) {
     const stepLimit = Math.min(chunkSize, maxDrain - drained);
-    const due = await selectDuePostgresCronChunk(
-      ctx,
-      cutoffNow,
-      stepLimit,
-      cursorNextRun,
-      cursorName
-    );
+    const due = await selectDuePostgresCronChunk(ctx, cutoffNow, stepLimit, cursor);
     if (due.length === 0) break;
-
+    if (cutoffNow === null && due[0].cutoff_now !== undefined) {
+      cutoffNow = Number(due[0].cutoff_now);
+    }
     const last = due[due.length - 1];
-    cursorNextRun = Number(last.next_run);
-    cursorName = last.name;
+    cursor = { nextRun: Number(last.next_run), name: last.name };
     drained += due.length;
 
     const names = due.map((row) => row.name);
@@ -291,7 +286,6 @@ export async function drainDuePostgresCrons(ctx: PostgresContext, limit?: number
         fired += await processCronNamesSerially(ctx, names);
       }
     }
-
     if (due.length < stepLimit) break;
   }
   return fired;

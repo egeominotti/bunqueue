@@ -11,8 +11,8 @@ import { sanitizeServerError } from './errors';
 import { serializeResponse, errorResponse } from './protocol';
 import { getRateLimiter } from './rateLimiter';
 import { MAX_REQ_ID_LENGTH } from './tcp/constants';
-import { QueueCountsScheduler } from './queueCountsScheduler';
 import type { WsData } from './types/ws';
+import { LazyBroadcastTimers } from './ws/broadcastTimers';
 import {
   matchesWsSubscription,
   MAX_WS_CLIENTS,
@@ -21,20 +21,22 @@ import {
   WS_EVENT_MAP,
   WS_SETTLEMENT_COMMANDS,
 } from './ws/constants';
-import { buildHealthSnapshot, buildStatsSnapshot, buildStorageSnapshot } from './ws/snapshots';
 import { handleWsSubscribe, handleWsUnsubscribe } from './ws/subscriptions';
 
 export type { WsData } from './types/ws';
 
 export class WsHandler {
   private readonly clients = new Map<string, ServerWebSocket<WsData>>();
-  private statsInterval: ReturnType<typeof setInterval> | null = null;
-  private healthInterval: ReturnType<typeof setInterval> | null = null;
-  private storageInterval: ReturnType<typeof setInterval> | null = null;
-  private queueCountsScheduler: QueueCountsScheduler | null = null;
+  private readonly timers: LazyBroadcastTimers;
   droppedMessages = 0;
 
-  constructor(private readonly requireAuth = false) {}
+  constructor(private readonly requireAuth = false) {
+    this.timers = new LazyBroadcastTimers({
+      hasClients: () => this.clients.size > 0,
+      clientCount: () => this.clients.size,
+      emit: (event, data) => this.emit(event, data),
+    });
+  }
 
   get size(): number {
     return this.clients.size;
@@ -60,67 +62,20 @@ export class WsHandler {
     }
   }
 
-  /** Start periodic broadcasts */
+  /** Enable periodic broadcasts (timers arm lazily while at least one client is connected) */
   startBroadcasts(qm: QueueManager): void {
-    this.queueCountsScheduler ??= new QueueCountsScheduler(qm, (queue, counts) => {
-      this.emit('queue:counts', {
-        queue,
-        waiting: counts.waiting,
-        prioritized: counts.prioritized,
-        active: counts.active,
-        completed: counts.completed,
-        failed: counts.failed,
-        delayed: counts.delayed,
-      });
-    });
-
-    this.statsInterval ??= setInterval(() => {
-      if (this.clients.size > 0) void this.broadcastStats(qm);
-    }, 5000);
-
-    this.healthInterval ??= setInterval(() => {
-      if (this.clients.size > 0) this.broadcastHealth(qm);
-    }, 10000);
-
-    this.storageInterval ??= setInterval(() => {
-      if (this.clients.size > 0) this.broadcastStorage(qm);
-    }, 30000);
+    this.timers.enable(qm);
   }
 
-  /** Stop periodic broadcasts */
+  /** Stop periodic broadcasts and disable lazy re-arming until startBroadcasts() is called */
   stopBroadcasts(): void {
-    this.queueCountsScheduler?.stop();
-    this.queueCountsScheduler = null;
-    if (this.statsInterval) {
-      clearInterval(this.statsInterval);
-      this.statsInterval = null;
-    }
-    if (this.healthInterval) {
-      clearInterval(this.healthInterval);
-      this.healthInterval = null;
-    }
-    if (this.storageInterval) {
-      clearInterval(this.storageInterval);
-      this.storageInterval = null;
-    }
+    this.timers.disable();
   }
 
-  // ── Periodic broadcasts ──────────────────────────────────
-
-  private async broadcastStats(qm: QueueManager): Promise<void> {
-    try {
-      this.emit('stats:snapshot', await buildStatsSnapshot(qm));
-    } catch {
-      // A failed durable read must not be replaced by a stale local snapshot.
-    }
-  }
-
-  private broadcastHealth(qm: QueueManager): void {
-    this.emit('health:status', buildHealthSnapshot(qm, this.clients.size));
-  }
-
-  private broadcastStorage(qm: QueueManager): void {
-    this.emit('storage:status', buildStorageSnapshot(qm));
+  private pruneDead(dead: readonly string[]): void {
+    if (dead.length === 0) return;
+    for (const id of dead) this.clients.delete(id);
+    if (this.clients.size === 0) this.timers.disarm();
   }
 
   // ── Event broadcasting ───────────────────────────────────
@@ -151,7 +106,7 @@ export class WsHandler {
       }
     }
 
-    for (const id of dead) this.clients.delete(id);
+    this.pruneDead(dead);
   }
 
   /** Broadcast job event (from eventsManager) + emit queue:counts */
@@ -199,21 +154,23 @@ export class WsHandler {
       }
     }
 
-    for (const id of dead) this.clients.delete(id);
+    this.pruneDead(dead);
 
     // Counts are eventually exact, but coalesced so a PUSHB does not perform
     // one full queue scan per inserted job.
-    this.queueCountsScheduler?.schedule(event.queue);
+    this.timers.scheduleQueueCounts(event.queue);
   }
 
   // ── Connection lifecycle ─────────────────────────────────
 
   onOpen(ws: ServerWebSocket<WsData>): void {
     this.clients.set(ws.data.id, ws);
+    this.timers.ensureArmed();
   }
 
   onClose(ws: ServerWebSocket<WsData>): void {
     this.clients.delete(ws.data.id);
+    if (this.clients.size === 0) this.timers.disarm();
   }
 
   // ── Message handling ─────────────────────────────────────

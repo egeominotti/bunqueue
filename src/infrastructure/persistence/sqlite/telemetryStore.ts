@@ -4,13 +4,13 @@ import type { JobEvent } from '../../../domain/types/queue';
 import { LRUMap } from '../../../shared/lru';
 import {
   applyQueueEvents,
+  countEventsByQueue,
   groupMetricEvents,
   metricHeadKey,
   prepareQueueEvents,
   type ApplyQueueEventsResult,
   type MetricGroup,
   type MetricHeadState,
-  type PreparedQueueEvent,
   type TelemetryWriteStatements,
 } from './telemetryWrites';
 
@@ -27,20 +27,20 @@ export interface MetricMetaRow {
 
 const DEFAULT_MAX_TRACKED_QUEUES = 50_000;
 
+export function normalizeNonNegativeLimit(value: number): number {
+  if (!Number.isFinite(value)) return value === Infinity ? Number.MAX_SAFE_INTEGER : 0;
+  return Math.max(0, Math.floor(value));
+}
+
 function prepareTelemetryStatements(db: Database) {
   return {
-    insertEvent: db.prepare(
-      'INSERT INTO queue_events (queue, event_type, job_id, occurred_at, payload) VALUES (?, ?, ?, ?, ?)'
+    readEventCount: db.prepare('SELECT count FROM queue_event_counts WHERE queue = ?'),
+    upsertEventCount: db.prepare(
+      `INSERT INTO queue_event_counts (queue, count)
+       VALUES (?, ?)
+       ON CONFLICT(queue) DO UPDATE SET count = excluded.count`
     ),
-    trimEvents: db.prepare(
-      'DELETE FROM queue_events WHERE queue = ? AND id IN (SELECT id FROM queue_events WHERE queue = ? ORDER BY id DESC LIMIT -1 OFFSET ?)'
-    ),
-    evictOldestEvent: db.prepare(
-      'DELETE FROM queue_events WHERE id = (SELECT MIN(id) FROM queue_events WHERE queue = ?)'
-    ),
-    evictOldestEvents: db.prepare(
-      'DELETE FROM queue_events WHERE id IN (SELECT id FROM queue_events WHERE queue = ? ORDER BY id ASC LIMIT ?)'
-    ),
+    deleteEventCount: db.prepare('DELETE FROM queue_event_counts WHERE queue = ?'),
     incrementBucket: db.prepare(
       `INSERT INTO queue_metric_buckets (queue, type, minute, count)
        VALUES (?, ?, ?, ?)
@@ -64,14 +64,12 @@ function prepareTelemetryStatements(db: Database) {
     trimBuckets: db.prepare(
       'DELETE FROM queue_metric_buckets WHERE queue = ? AND type = ? AND minute < ?'
     ),
-    countEvents: db.prepare('SELECT COUNT(*) AS count FROM queue_events WHERE queue = ?'),
     readMetricMeta: db.prepare(
       'SELECT total_count, prev_ts, prev_count FROM queue_metrics_meta WHERE queue = ? AND type = ?'
     ),
     readMetricBuckets: db.prepare(
       'SELECT minute, count FROM queue_metric_buckets WHERE queue = ? AND type = ? ORDER BY minute DESC LIMIT ?'
     ),
-    clearQueueEvents: db.prepare('DELETE FROM queue_events WHERE queue = ?'),
     clearQueueMetricMeta: db.prepare('DELETE FROM queue_metrics_meta WHERE queue = ?'),
     clearQueueMetricBuckets: db.prepare('DELETE FROM queue_metric_buckets WHERE queue = ?'),
   };
@@ -86,12 +84,16 @@ export class SqliteTelemetryStore {
   private readonly eventCounts: LRUMap<string, number>;
   private readonly metricHeads: LRUMap<string, MetricHeadState>;
   private readonly writeTransaction: (
-    batch: readonly PreparedQueueEvent[],
+    countsByQueue: ReadonlyMap<string, number>,
     metricGroups: readonly MetricGroup[],
     eventLimit: number,
     metricLimit: number
   ) => ApplyQueueEventsResult;
-  private readonly clearTransaction: (queue: string) => void;
+  private readonly trimTransaction: (
+    queue: string,
+    maxLength: number
+  ) => { removed: number; retained: number };
+  private readonly clearTransaction: (queue: string) => boolean;
 
   constructor(db: Database, maxTrackedQueues = DEFAULT_MAX_TRACKED_QUEUES) {
     if (!Number.isInteger(maxTrackedQueues) || maxTrackedQueues < 0) {
@@ -102,10 +104,10 @@ export class SqliteTelemetryStore {
     this.metricHeads = new LRUMap<string, MetricHeadState>(maxTrackedQueues * 2);
     this.statements = prepareTelemetryStatements(db);
 
-    this.writeTransaction = db.transaction((batch, metricGroups, eventLimit, metricLimit) =>
+    this.writeTransaction = db.transaction((countsByQueue, metricGroups, eventLimit, metricLimit) =>
       applyQueueEvents({
         statements: this.statements as TelemetryWriteStatements,
-        batch,
+        countsByQueue,
         metricGroups,
         eventLimit,
         metricLimit,
@@ -113,6 +115,15 @@ export class SqliteTelemetryStore {
         metricHeads: this.metricHeads,
       })
     );
+    this.trimTransaction = db.transaction((queue, maxLength) => {
+      const row = this.statements.readEventCount.get(queue) as { count: number } | null;
+      const current = row?.count ?? 0;
+      if (current <= maxLength) return { removed: 0, retained: current };
+      const removed = current - maxLength;
+      if (maxLength === 0) this.statements.deleteEventCount.run(queue);
+      else this.statements.upsertEventCount.run(queue, maxLength);
+      return { removed, retained: maxLength };
+    });
     this.clearTransaction = db.transaction((queue) => this.deleteQueueTelemetryRows(queue));
   }
 
@@ -120,14 +131,25 @@ export class SqliteTelemetryStore {
     events: readonly JobEvent[],
     maxEvents: number,
     maxMetricDataPoints: number
-  ): void {
-    if (events.length === 0) return;
+  ): boolean {
+    if (events.length === 0) return false;
+    const eventLimit = normalizeNonNegativeLimit(maxEvents);
+    const metricLimit = normalizeNonNegativeLimit(maxMetricDataPoints);
     const preparedEvents = prepareQueueEvents(events);
-    const { eventCountUpdates, metricHeadUpdates } = this.writeTransaction(
-      preparedEvents,
-      groupMetricEvents(preparedEvents),
-      Math.max(0, Math.floor(maxEvents)),
-      Math.max(0, Math.floor(maxMetricDataPoints))
+    const countsByQueue = countEventsByQueue(preparedEvents);
+    const metricGroups = groupMetricEvents(preparedEvents);
+    if (
+      metricGroups.length === 0 &&
+      eventLimit > 0 &&
+      this.allQueuesAtCap(countsByQueue, eventLimit)
+    ) {
+      return false;
+    }
+    const { eventCountUpdates, metricHeadUpdates, wrote } = this.writeTransaction(
+      countsByQueue,
+      metricGroups,
+      eventLimit,
+      metricLimit
     );
     for (const update of eventCountUpdates) {
       this.setEventCount(update.queue, update.count);
@@ -137,6 +159,7 @@ export class SqliteTelemetryStore {
         this.metricHeads.set(update.key, update.state);
       }
     }
+    return wrote;
   }
 
   getMetricMeta(queue: string, type: QueueMetricType): MetricMetaRow | null {
@@ -148,8 +171,8 @@ export class SqliteTelemetryStore {
   }
 
   trimQueueEvents(queue: string, maxLength: number): number {
-    const removed = this.statements.trimEvents.run(queue, queue, maxLength).changes;
-    this.refreshEventCount(queue);
+    const { removed, retained } = this.trimTransaction(queue, normalizeNonNegativeLimit(maxLength));
+    this.setEventCount(queue, retained);
     return removed;
   }
 
@@ -157,16 +180,18 @@ export class SqliteTelemetryStore {
     return this.refreshEventCount(queue);
   }
 
-  clearQueueTelemetry(queue: string): void {
-    this.clearTransaction(queue);
+  clearQueueTelemetry(queue: string): boolean {
+    const wrote = this.clearTransaction(queue);
     this.markQueueTelemetryCleared(queue);
+    return wrote;
   }
 
   /** Run cached queue deletes inside the caller's transaction. */
-  deleteQueueTelemetryRows(queue: string): void {
-    this.statements.clearQueueEvents.run(queue);
-    this.statements.clearQueueMetricMeta.run(queue);
-    this.statements.clearQueueMetricBuckets.run(queue);
+  deleteQueueTelemetryRows(queue: string): boolean {
+    const c1 = this.statements.deleteEventCount.run(queue).changes;
+    const c2 = this.statements.clearQueueMetricMeta.run(queue).changes;
+    const c3 = this.statements.clearQueueMetricBuckets.run(queue).changes;
+    return c1 + c2 + c3 > 0;
   }
 
   markQueueTelemetryCleared(queue: string): void {
@@ -175,13 +200,21 @@ export class SqliteTelemetryStore {
     this.metricHeads.delete(metricHeadKey(queue, 'failed'));
   }
 
+  private allQueuesAtCap(countsByQueue: ReadonlyMap<string, number>, eventLimit: number): boolean {
+    if (this.maxTrackedQueues === 0) return false;
+    for (const queue of countsByQueue.keys()) {
+      if (this.eventCounts.get(queue) !== eventLimit) return false;
+    }
+    return true;
+  }
+
   private setEventCount(queue: string, count: number): void {
     if (count === 0 || this.maxTrackedQueues === 0) this.eventCounts.delete(queue);
     else this.eventCounts.set(queue, count);
   }
 
   private refreshEventCount(queue: string): number {
-    const row = this.statements.countEvents.get(queue) as { count: number } | null;
+    const row = this.statements.readEventCount.get(queue) as { count: number } | null;
     const count = row?.count ?? 0;
     this.setEventCount(queue, count);
     return count;

@@ -64,7 +64,7 @@ describe('Workflow SQLite schema bootstrap and forward-compatibility guard', () 
       try {
         const row = verify
           .query<{ version: number; min_compatible_version: number | null }, []>(
-            'SELECT version, min_compatible_version FROM workflow_schema_migrations WHERE version = 2'
+            `SELECT version, min_compatible_version FROM workflow_schema_migrations WHERE version = ${WORKFLOW_SQLITE_SCHEMA_VERSION}`
           )
           .get();
         expect(row).toEqual({
@@ -77,7 +77,7 @@ describe('Workflow SQLite schema bootstrap and forward-compatibility guard', () 
     });
   });
 
-  test('existing v2 DB without workflow_schema_migrations backfills migrations table without re-running v2 backfill or losing rows', async () => {
+  test('existing DB without workflow_schema_migrations backfills migrations table without re-running v2 backfill or losing rows', async () => {
     await withTempDir(async (dir) => {
       const dbPath = join(dir, 'existing-v2.db');
       const init = new WorkflowStore(dbPath);
@@ -106,7 +106,7 @@ describe('Workflow SQLite schema bootstrap and forward-compatibility guard', () 
       try {
         const row = verify
           .query<{ version: number; min_compatible_version: number | null }, []>(
-            'SELECT version, min_compatible_version FROM workflow_schema_migrations WHERE version = 2'
+            `SELECT version, min_compatible_version FROM workflow_schema_migrations WHERE version = ${WORKFLOW_SQLITE_SCHEMA_VERSION}`
           )
           .get();
         expect(row).toEqual({
@@ -123,7 +123,7 @@ describe('Workflow SQLite schema bootstrap and forward-compatibility guard', () 
     const db = new Database(':memory:');
     try {
       // Pre-create v1 tables, workflow_schema_migrations (with min_compatible_version so its
-      // ALTER TABLE exercises duplicate-column swallowing), and all 7 BASE_INDEXES so every
+      // ALTER TABLE exercises duplicate-column swallowing), and all 5 BASE_INDEXES so every
       // statement before addColumnIfMissing(db, 'workflow_executions', 'meta BLOB') succeeds.
       db.run(`
         CREATE TABLE workflow_schema_migrations (
@@ -146,8 +146,6 @@ describe('Workflow SQLite schema bootstrap and forward-compatibility guard', () 
           resolved_steps BLOB, signals BLOB, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
           archived_at INTEGER NOT NULL
         );
-        CREATE INDEX idx_wf_name ON workflow_executions(workflow_name);
-        CREATE INDEX idx_wf_state ON workflow_executions(state);
         CREATE INDEX idx_wf_created ON workflow_executions(created_at DESC, id DESC);
         CREATE INDEX idx_wf_name_created ON workflow_executions(workflow_name, created_at DESC, id DESC);
         CREATE INDEX idx_wf_state_created ON workflow_executions(state, created_at DESC, id DESC);
@@ -173,23 +171,26 @@ describe('Workflow SQLite schema bootstrap and forward-compatibility guard', () 
     }
   });
 
-  test('allows additive v3 (min_compatible_version <= 2) without downgrading DDL and fails closed on breaking, corrupted, or drifted future schemas', async () => {
+  test('allows additive vN+1 (min_compatible_version <= vN) without downgrading DDL and fails closed on breaking, corrupted, or drifted future schemas', async () => {
     await withTempDir(async (dir) => {
       const dbPath = join(dir, 'expand-contract.db');
       const init = new WorkflowStore(dbPath);
       init.close();
 
-      // 1. Additive v3 expand migration (new column + index, min_compatible_version = 2)
+      const nextVer = WORKFLOW_SQLITE_SCHEMA_VERSION + 1;
+      const nextVer2 = WORKFLOW_SQLITE_SCHEMA_VERSION + 2;
+
+      // 1. Additive vN+1 expand migration (new column + index, min_compatible_version = vN)
       const raw = new Database(dbPath);
       raw.run(`
         ALTER TABLE workflow_executions ADD COLUMN future_trace_id TEXT;
         CREATE INDEX idx_wf_future_trace ON workflow_executions(future_trace_id);
         INSERT INTO workflow_schema_migrations (version, applied_at, min_compatible_version)
-        VALUES (3, ${Date.now()}, 2);
+        VALUES (${nextVer}, ${Date.now()}, ${WORKFLOW_SQLITE_SCHEMA_VERSION});
       `);
       raw.close();
 
-      // v2 store opens cleanly and saves/loads executions on expanded v3 schema
+      // vN store opens cleanly and saves/loads executions on expanded vN+1 schema
       const store = new WorkflowStore(dbPath);
       try {
         store.save({
@@ -209,40 +210,40 @@ describe('Workflow SQLite schema bootstrap and forward-compatibility guard', () 
         store.close();
       }
 
-      // 2. Mixed corrupted (v3, min=0) + valid (v4, min=2) MUST fail closed
+      // 2. Mixed corrupted (vN+1, min=0) + valid (vN+2, min=vN) MUST fail closed
       const raw2 = new Database(dbPath);
       raw2.run(`
-        UPDATE workflow_schema_migrations SET min_compatible_version = 0 WHERE version = 3;
+        UPDATE workflow_schema_migrations SET min_compatible_version = 0 WHERE version = ${nextVer};
         INSERT INTO workflow_schema_migrations (version, applied_at, min_compatible_version)
-        VALUES (4, ${Date.now()}, 2);
+        VALUES (${nextVer2}, ${Date.now()}, ${WORKFLOW_SQLITE_SCHEMA_VERSION});
       `);
       raw2.close();
       expect(() => new WorkflowStore(dbPath)).toThrow(
-        `Workflow SQLite schema version 4 is newer than supported version ${WORKFLOW_SQLITE_SCHEMA_VERSION}`
+        `Workflow SQLite schema version ${nextVer2} is newer than supported version ${WORKFLOW_SQLITE_SCHEMA_VERSION}`
       );
 
-      // 3. Intermediate breaking (v3, min=3) + (v4, min=2) MUST fail closed
+      // 3. Intermediate breaking (vN+1, min=vN+1) + (vN+2, min=vN) MUST fail closed
       const raw3 = new Database(dbPath);
       raw3.run(
-        `UPDATE workflow_schema_migrations SET min_compatible_version = 3 WHERE version = 3`
+        `UPDATE workflow_schema_migrations SET min_compatible_version = ${nextVer} WHERE version = ${nextVer}`
       );
       raw3.close();
       expect(() => new WorkflowStore(dbPath)).toThrow(
-        `Workflow SQLite schema version 4 is newer than supported version ${WORKFLOW_SQLITE_SCHEMA_VERSION}`
+        `Workflow SQLite schema version ${nextVer2} is newer than supported version ${WORKFLOW_SQLITE_SCHEMA_VERSION}`
       );
 
-      // 4. Drifted archive column (steps dropped) under compatible v3/v4 MUST fail closed!
+      // 4. Drifted archive column (steps dropped) under compatible vN+1/vN+2 MUST fail closed!
       const raw4a = new Database(dbPath);
       raw4a.run(`
-        UPDATE workflow_schema_migrations SET min_compatible_version = 2 WHERE version = 3;
+        UPDATE workflow_schema_migrations SET min_compatible_version = ${WORKFLOW_SQLITE_SCHEMA_VERSION} WHERE version = ${nextVer};
         ALTER TABLE workflow_executions_archive DROP COLUMN steps;
       `);
       raw4a.close();
       expect(() => new WorkflowStore(dbPath)).toThrow(
-        `Workflow SQLite schema version 4 is incompatible with supported version ${WORKFLOW_SQLITE_SCHEMA_VERSION}`
+        `Workflow SQLite schema version ${nextVer2} is incompatible with supported version ${WORKFLOW_SQLITE_SCHEMA_VERSION}`
       );
 
-      // Restore archive column, then drop required v2 index -> MUST still fail closed (never re-creates over v4!)
+      // Restore archive column, then drop required index -> MUST still fail closed (never re-creates over vN+2!)
       const raw4b = new Database(dbPath);
       raw4b.run(`
         ALTER TABLE workflow_executions_archive ADD COLUMN steps BLOB;
@@ -250,7 +251,7 @@ describe('Workflow SQLite schema bootstrap and forward-compatibility guard', () 
       `);
       raw4b.close();
       expect(() => new WorkflowStore(dbPath)).toThrow(
-        `Workflow SQLite schema version 4 is incompatible with supported version ${WORKFLOW_SQLITE_SCHEMA_VERSION}`
+        `Workflow SQLite schema version ${nextVer2} is incompatible with supported version ${WORKFLOW_SQLITE_SCHEMA_VERSION}`
       );
 
       // 5. Legacy workflow DB with workflow_executions + PRAGMA user_version > 2 and no migrations table
@@ -298,6 +299,92 @@ describe('Workflow SQLite schema bootstrap and forward-compatibility guard', () 
         ).toBe(99);
       } finally {
         verifyShared.close();
+      }
+    });
+  });
+
+  test('v3 omits redundant idx_wf_name/idx_wf_state, upgrades v2 DBs cleanly, and keeps index-backed plans', async () => {
+    expect(WORKFLOW_SQLITE_SCHEMA_VERSION).toBe(3);
+    await withTempDir(async (dir) => {
+      const dbPath = join(dir, 'v2-to-v3.db');
+      const raw = new Database(dbPath);
+      raw.run(`
+        CREATE TABLE workflow_schema_migrations (
+          version INTEGER PRIMARY KEY,
+          applied_at INTEGER NOT NULL,
+          min_compatible_version INTEGER
+        );
+        CREATE TABLE workflow_executions (
+          id TEXT PRIMARY KEY,
+          workflow_name TEXT NOT NULL,
+          state TEXT NOT NULL DEFAULT 'running',
+          input BLOB, steps BLOB, current_node_index INTEGER NOT NULL DEFAULT 0,
+          resolved_steps BLOB, signals BLOB, meta BLOB, idempotency_key TEXT,
+          definition_hash TEXT, needs_rollback INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE workflow_executions_archive (
+          id TEXT PRIMARY KEY,
+          workflow_name TEXT NOT NULL,
+          state TEXT NOT NULL,
+          input BLOB, steps BLOB, current_node_index INTEGER NOT NULL DEFAULT 0,
+          resolved_steps BLOB, signals BLOB, meta BLOB, idempotency_key TEXT,
+          definition_hash TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+          archived_at INTEGER NOT NULL
+        );
+        CREATE INDEX idx_wf_name ON workflow_executions(workflow_name);
+        CREATE INDEX idx_wf_state ON workflow_executions(state);
+        CREATE INDEX idx_wf_created ON workflow_executions(created_at DESC, id DESC);
+        INSERT INTO workflow_executions (id, workflow_name, state, current_node_index, created_at, updated_at)
+        VALUES ('wf-legacy-v2', 'deploy', 'running', 0, 1000, 1000);
+        INSERT INTO workflow_schema_migrations (version, applied_at, min_compatible_version)
+        VALUES (2, 1000, 2);
+      `);
+      raw.close();
+
+      const store = new WorkflowStore(dbPath);
+      try {
+        expect(store.get('wf-legacy-v2')?.workflowName).toBe('deploy');
+      } finally {
+        store.close();
+      }
+
+      const verify = new Database(dbPath, { readonly: true });
+      try {
+        const indexes = new Set(
+          verify
+            .query<{ name: string }, []>(
+              "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'workflow_executions'"
+            )
+            .all()
+            .map((r) => r.name)
+        );
+        expect(indexes.has('idx_wf_name')).toBe(false);
+        expect(indexes.has('idx_wf_state')).toBe(false);
+        expect(indexes.has('idx_wf_name_created')).toBe(true);
+        expect(indexes.has('idx_wf_state_created')).toBe(true);
+
+        const byNamePlan = verify
+          .query<{ detail: string }, []>(
+            "EXPLAIN QUERY PLAN SELECT * FROM workflow_executions WHERE workflow_name = 'deploy' ORDER BY created_at DESC, id DESC LIMIT 10"
+          )
+          .all()
+          .map((r) => r.detail)
+          .join(' | ');
+        expect(byNamePlan).toContain('idx_wf_name_created');
+        expect(byNamePlan).not.toContain('USE TEMP B-TREE');
+
+        const byStatePlan = verify
+          .query<{ detail: string }, []>(
+            "EXPLAIN QUERY PLAN SELECT * FROM workflow_executions WHERE state = 'running' ORDER BY created_at DESC, id DESC LIMIT 10"
+          )
+          .all()
+          .map((r) => r.detail)
+          .join(' | ');
+        expect(byStatePlan).toContain('idx_wf_state_created');
+        expect(byStatePlan).not.toContain('USE TEMP B-TREE');
+      } finally {
+        verify.close();
       }
     });
   });

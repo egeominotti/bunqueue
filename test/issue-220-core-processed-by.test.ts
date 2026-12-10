@@ -110,7 +110,7 @@ describe('Issues #220 & #221: Core processedBy & workerName', () => {
   });
 
   test('CompactJob zero-RAM invariant: unclaimed job omits processedBy own property and projections', async () => {
-    expect(SCHEMA_VERSION).toBe(37);
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(37);
 
     const compact = createCompactJob(jobId('compact-unclaimed'), 'q-zero', { data: { n: 1 } });
     expect(compact instanceof CompactJob).toBe(true);

@@ -148,8 +148,13 @@ Resources (`routeResourceRoutes`, `httpRouteResources.ts:21`):
 - `GET /events` and `GET /events/queues/:queue`: SSE stream; optional `Last-Event-ID` header for replay (`http.ts:162-170`).
 - `GET /ws` and `GET /ws/queues/:queue`: WebSocket upgrade (`http.ts:139-159`).
 
-Both `WsHandler` (`wsHandler.ts:81-91`) and `SseHandler` (`sseHandler.ts:80-90`)
-broadcast three periodic snapshot events built by `ws/snapshots.ts:13-90`:
+Both `WsHandler` (`wsHandler.ts`) and `SseHandler` (`sseHandler.ts`) delegate
+their periodic broadcast intervals to `LazyBroadcastTimers`
+(`src/infrastructure/server/ws/broadcastTimers.ts`), arming intervals and
+`QueueCountsScheduler` lazily on first client connect and disarming all timers
+whenever the last client disconnects or is pruned. When at least one client is
+connected, they broadcast three periodic snapshot events built by
+`ws/snapshots.ts:13-90`:
 `stats:snapshot` every 5 s, `health:status` every 10 s, and `storage:status`
 every 30 s (in addition to `queue:counts` coalesced on a 10 ms window and the
 30 s SSE `:heartbeat` comment). The periodic `stats:snapshot` payload is

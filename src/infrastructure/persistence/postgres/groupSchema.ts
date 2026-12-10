@@ -161,6 +161,4 @@ CREATE INDEX bunqueue_jobs_group_ready_idx
   ON bunqueue_jobs(namespace, queue, group_id, priority ASC, run_at ASC, group_order ASC, id ASC)
   WHERE group_id IS NOT NULL AND state IN ('waiting', 'prioritized', 'delayed');
 DROP INDEX IF EXISTS bunqueue_group_state_rotation_idx;
-CREATE INDEX bunqueue_group_state_rotation_idx
-  ON bunqueue_group_state(namespace, queue, last_served, group_id);
 `;

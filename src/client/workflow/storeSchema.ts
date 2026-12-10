@@ -10,7 +10,7 @@ import { unpack } from './storeCodec';
 import { executionNeedsRollback, type ExecutionMeta } from './storeExecutionCodec';
 import type { ExecutionState } from './types';
 
-export const WORKFLOW_SQLITE_SCHEMA_VERSION = 2;
+export const WORKFLOW_SQLITE_SCHEMA_VERSION = 3;
 /** Minimum workflow SQLite schema version compatible during expand-and-contract upgrades. */
 export const WORKFLOW_SQLITE_MIN_COMPATIBLE_SCHEMA_VERSION = WORKFLOW_SQLITE_SCHEMA_VERSION;
 
@@ -51,8 +51,6 @@ CREATE TABLE IF NOT EXISTS workflow_executions_archive (
 )`;
 
 const BASE_INDEXES = [
-  `CREATE INDEX IF NOT EXISTS idx_wf_name ON workflow_executions(workflow_name)`,
-  `CREATE INDEX IF NOT EXISTS idx_wf_state ON workflow_executions(state)`,
   `CREATE INDEX IF NOT EXISTS idx_wf_created ON workflow_executions(created_at DESC, id DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_wf_name_created ON workflow_executions(workflow_name, created_at DESC, id DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_wf_state_created ON workflow_executions(state, created_at DESC, id DESC)`,
@@ -83,7 +81,7 @@ const REQUIRED_ARCHIVE_COLUMNS =
     ','
   );
 const REQUIRED_INDEX_NAMES =
-  'idx_wf_name,idx_wf_state,idx_wf_created,idx_wf_name_created,idx_wf_state_created,idx_wf_name_state_created,idx_wf_state_updated,idx_wf_recoverable,idx_wf_active_by_name,idx_wf_idempotency_key'.split(
+  'idx_wf_created,idx_wf_name_created,idx_wf_state_created,idx_wf_name_state_created,idx_wf_state_updated,idx_wf_recoverable,idx_wf_active_by_name,idx_wf_idempotency_key'.split(
     ','
   );
 
@@ -278,6 +276,7 @@ export function initSqliteWorkflowSchema(db: Database): void {
     if (addColumnIfMissing(db, 'workflow_executions', 'needs_rollback INTEGER NOT NULL DEFAULT 0'))
       backfillV2Columns(db);
     for (const statement of V2_INDEXES) db.run(statement);
+    db.run('DROP INDEX IF EXISTS idx_wf_name; DROP INDEX IF EXISTS idx_wf_state;');
     db.prepare(
       `INSERT INTO workflow_schema_migrations (version, applied_at, min_compatible_version)
        VALUES (?, ?, ?)

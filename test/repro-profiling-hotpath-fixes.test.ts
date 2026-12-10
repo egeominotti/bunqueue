@@ -341,7 +341,7 @@ describe('Level-2 profiling hot-path & hygiene fixes', () => {
 
       // Trigger rollback must NOT poison the metric cache.
       internals.db.run(`CREATE TRIGGER fail_j50
-        BEFORE INSERT ON queue_events WHEN NEW.job_id = 'j-fail'
+        BEFORE UPDATE ON queue_metrics_meta WHEN NEW.prev_ts = ${epoch + 50}
         BEGIN SELECT RAISE(ABORT, 'abort'); END`);
       expect(() =>
         storage.recordQueueEvent(

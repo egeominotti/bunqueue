@@ -5,7 +5,6 @@
 import type { QueueManager } from '../../application/queueManager';
 import type { JobEvent } from '../../domain/types/queue';
 import { uuid } from '../../shared/hash';
-import { QueueCountsScheduler } from './queueCountsScheduler';
 import type { BufferedSseEvent, SseClient } from './types/sse';
 import {
   MAX_SSE_CLIENTS,
@@ -16,8 +15,8 @@ import {
   sseTextEncoder,
 } from './sse/constants';
 import { bufferSseEvent, replaySseEvents } from './sse/eventBuffer';
+import { LazyBroadcastTimers } from './ws/broadcastTimers';
 import { WS_EVENT_MAP } from './ws/constants';
-import { buildHealthSnapshot, buildStatsSnapshot, buildStorageSnapshot } from './ws/snapshots';
 
 export type { SseClient } from './types/sse';
 
@@ -35,14 +34,20 @@ function safeJsonStringify(value: unknown): string | null {
 export class SseHandler {
   private readonly clients = new Map<string, SseClient>();
   private eventId = 0;
-  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
-  private statsInterval: ReturnType<typeof setInterval> | null = null;
-  private healthInterval: ReturnType<typeof setInterval> | null = null;
-  private storageInterval: ReturnType<typeof setInterval> | null = null;
   private queueManager: QueueManager | null = null;
-  private queueCountsScheduler: QueueCountsScheduler | null = null;
+  private readonly timers: LazyBroadcastTimers;
   private readonly eventBuffer: BufferedSseEvent[] = [];
   droppedMessages = 0;
+
+  constructor() {
+    this.timers = new LazyBroadcastTimers({
+      hasClients: () => this.clients.size > 0,
+      clientCount: () => this.clients.size,
+      emit: (event, data) => this.sendTypedEvent(event, data),
+      healthChannel: 'sse',
+      heartbeat: { intervalMs: SSE_HEARTBEAT_MS, onTick: () => this.sendHeartbeat() },
+    });
+  }
 
   /** Get client count */
   get size(): number {
@@ -66,51 +71,16 @@ export class SseHandler {
 
   // ── Lifecycle ──────────────────────────────────────────────
 
-  /** Start heartbeat + periodic broadcasts (stats, health, storage) */
+  /** Enable periodic broadcasts (timers arm lazily while at least one client is connected) */
   startBroadcasts(qm: QueueManager): void {
     this.queueManager = qm;
-    this.queueCountsScheduler ??= new QueueCountsScheduler(qm, (queue, counts) => {
-      this.sendTypedEvent('queue:counts', {
-        queue,
-        waiting: counts.waiting,
-        prioritized: counts.prioritized,
-        active: counts.active,
-        completed: counts.completed,
-        failed: counts.failed,
-        delayed: counts.delayed,
-      });
-    });
-
-    this.heartbeatTimer ??= setInterval(() => {
-      this.sendHeartbeat();
-    }, SSE_HEARTBEAT_MS);
-
-    this.statsInterval ??= setInterval(() => {
-      if (this.clients.size > 0) void this.broadcastStats(qm);
-    }, 5000);
-
-    this.healthInterval ??= setInterval(() => {
-      if (this.clients.size > 0) this.broadcastHealth(qm);
-    }, 10000);
-
-    this.storageInterval ??= setInterval(() => {
-      if (this.clients.size > 0) this.broadcastStorage(qm);
-    }, 30000);
+    this.timers.enable(qm);
   }
 
-  /** Stop all timers */
-  private stopTimers(): void {
-    this.queueCountsScheduler?.stop();
-    this.queueCountsScheduler = null;
-    for (const timer of [
-      this.heartbeatTimer,
-      this.statsInterval,
-      this.healthInterval,
-      this.storageInterval,
-    ]) {
-      if (timer) clearInterval(timer);
-    }
-    this.heartbeatTimer = this.statsInterval = this.healthInterval = this.storageInterval = null;
+  private pruneDisconnected(ids: readonly string[]): void {
+    if (ids.length === 0) return;
+    for (const id of ids) this.clients.delete(id);
+    if (this.clients.size === 0) this.timers.disarm();
   }
 
   // ── Heartbeat ──────────────────────────────────────────────
@@ -133,7 +103,7 @@ export class SseHandler {
       }
     }
 
-    for (const id of disconnected) this.clients.delete(id);
+    this.pruneDisconnected(disconnected);
   }
 
   // ── Job event broadcasting ─────────────────────────────────
@@ -166,8 +136,8 @@ export class SseHandler {
         if (!this.enqueueChunk(client, msg)) disconnected.push(clientId);
       }
     }
-    for (const clientId of disconnected) this.clients.delete(clientId);
-    this.queueCountsScheduler?.schedule(event.queue);
+    this.pruneDisconnected(disconnected);
+    this.timers.scheduleQueueCounts(event.queue);
   }
 
   // ── Dashboard / system event broadcasting ──────────────────
@@ -191,25 +161,7 @@ export class SseHandler {
       if (!this.enqueueChunk(client, msg)) disconnected.push(clientId);
     }
 
-    for (const clientId of disconnected) this.clients.delete(clientId);
-  }
-
-  // ── Periodic broadcasts ────────────────────────────────────
-
-  private async broadcastStats(qm: QueueManager): Promise<void> {
-    try {
-      this.sendTypedEvent('stats:snapshot', await buildStatsSnapshot(qm));
-    } catch {
-      // A failed durable read must not be replaced by a stale local snapshot.
-    }
-  }
-
-  private broadcastHealth(qm: QueueManager): void {
-    this.sendTypedEvent('health:status', buildHealthSnapshot(qm, this.clients.size, 'sse'));
-  }
-
-  private broadcastStorage(qm: QueueManager): void {
-    this.sendTypedEvent('storage:status', buildStorageSnapshot(qm));
+    this.pruneDisconnected(disconnected);
   }
 
   // ── Event buffer (ring buffer for Last-Event-ID replay) ────
@@ -238,22 +190,30 @@ export class SseHandler {
       {
         start: (controller) => {
           const client: SseClient = { id: clientId, controller, queueFilter };
-          this.clients.set(clientId, client);
-
-          // Retry interval + connected confirmation in a single chunk
+          // Retry interval + connected confirmation in a single chunk before registration
+          // so a synchronous enqueue throw (which skips cancel()) cannot leak client or timers.
           controller.enqueue(
             sseTextEncoder.encode(
               `retry: ${SSE_RETRY_MS}\ndata: {"connected":true,"clientId":"${clientId}"}\n\n`
             )
           );
+          this.clients.set(clientId, client);
+          this.timers.ensureArmed();
 
           // Replay missed events on reconnection
           if (resumeId > 0) {
-            this.replayEvents(client, resumeId);
+            try {
+              this.replayEvents(client, resumeId);
+            } catch (err) {
+              this.clients.delete(clientId);
+              if (this.clients.size === 0) this.timers.disarm();
+              throw err;
+            }
           }
         },
         cancel: () => {
           this.clients.delete(clientId);
+          if (this.clients.size === 0) this.timers.disarm();
           this.queueManager?.unregisterWorkersByClientId(clientId);
           this.queueManager?.releaseClientJobs(clientId).catch(() => {
             // Client cleanup is best-effort during transport cancellation.
@@ -275,7 +235,7 @@ export class SseHandler {
 
   /** Close all connections and stop all timers */
   closeAll(): void {
-    this.stopTimers();
+    this.timers.disable();
     for (const [, client] of this.clients) {
       try {
         client.controller.close();

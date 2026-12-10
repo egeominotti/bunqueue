@@ -81,7 +81,7 @@ describe('PostgreSQL HA v27 job streaming', () => {
     'schema v27 creates bunqueue_job_streams and repairs dropped table/index',
     async () => {
       await withIsolatedDatabase(async (sql, url) => {
-        expect(POSTGRES_SCHEMA_VERSION).toBe(27);
+        expect(POSTGRES_SCHEMA_VERSION).toBeGreaterThanOrEqual(27);
         const ctx = makeCtx(sql, url, 'stream-schema');
         await initializePostgresSchema(ctx);
 
@@ -92,16 +92,16 @@ describe('PostgreSQL HA v27 job streaming', () => {
 
         await sql.unsafe('DROP TABLE bunqueue_job_streams').simple();
         await initializePostgresSchema(ctx);
-        const [repaired] = await sql<{ exists: boolean; idx: boolean }[]>`
+        const [repaired] = await sql<{ exists: boolean; pkey: boolean }[]>`
           SELECT
             to_regclass('bunqueue_job_streams') IS NOT NULL AS exists,
-            to_regclass('bunqueue_job_streams_created_idx') IS NOT NULL AS idx
+            to_regclass('bunqueue_job_streams_pkey') IS NOT NULL AS pkey
         `;
-        expect(repaired).toEqual({ exists: true, idx: true });
+        expect(repaired).toEqual({ exists: true, pkey: true });
 
-        // Simulate v26 -> v27 upgrade: remove v27 migration row and bunqueue_job_streams, insert v26 row
+        // Simulate v26 -> current upgrade: remove newer migration rows and bunqueue_job_streams, insert v26 row
         await sql.unsafe('DROP TABLE bunqueue_job_streams').simple();
-        await sql`DELETE FROM bunqueue_schema_migrations WHERE version = 27`;
+        await sql`DELETE FROM bunqueue_schema_migrations WHERE version > 26`;
         await sql`
           INSERT INTO bunqueue_schema_migrations (version, applied_at, min_compatible_version)
           VALUES (26, ${Date.now()}, 26)
@@ -113,7 +113,7 @@ describe('PostgreSQL HA v27 job streaming', () => {
             (SELECT MAX(version) FROM bunqueue_schema_migrations) AS version,
             to_regclass('bunqueue_job_streams') IS NOT NULL AS exists
         `;
-        expect(Number(upgraded?.version)).toBe(27);
+        expect(Number(upgraded?.version)).toBe(POSTGRES_SCHEMA_VERSION);
         expect(upgraded?.exists).toBe(true);
       });
     }

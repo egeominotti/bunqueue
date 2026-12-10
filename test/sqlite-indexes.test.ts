@@ -40,8 +40,8 @@ describe('SQLite Performance Indexes', () => {
     }
   });
 
-  test('schema version is 37', () => {
-    expect(SCHEMA_VERSION).toBe(37);
+  test('schema version is 38', () => {
+    expect(SCHEMA_VERSION).toBe(38);
   });
 
   test('bounded dependency-completion table and queue index exist', () => {
@@ -83,40 +83,16 @@ describe('SQLite Performance Indexes', () => {
     expect(indexes[0].name).toBe('idx_jobs_state_started');
   });
 
-  test('idx_jobs_group_id index exists (group operations)', () => {
-    const indexes = db
-      .query<{ name: string }, []>(
-        "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_jobs_group_id'"
-      )
-      .all();
-
-    expect(indexes.length).toBe(1);
-    expect(indexes[0].name).toBe('idx_jobs_group_id');
-  });
-
-  test('idx_jobs_pending_priority index exists (priority-ordered retrieval)', () => {
-    const indexes = db
-      .query<{ name: string }, []>(
-        "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_jobs_pending_priority'"
-      )
-      .all();
-
-    expect(indexes.length).toBe(1);
-    expect(indexes[0].name).toBe('idx_jobs_pending_priority');
-  });
-
-  test('pending indexes include prioritized and waiting-children rows', () => {
+  test('pending recovery index includes prioritized and waiting-children rows', () => {
     const indexes = db
       .query<{ name: string; sql: string }, []>(
-        "SELECT name, sql FROM sqlite_master WHERE type='index' AND name IN ('idx_jobs_run_at', 'idx_jobs_pending_priority') ORDER BY name"
+        "SELECT name, sql FROM sqlite_master WHERE type='index' AND name = 'idx_jobs_run_at'"
       )
       .all();
 
-    expect(indexes).toHaveLength(2);
-    for (const index of indexes) {
-      expect(index.sql).toContain("'prioritized'");
-      expect(index.sql).toContain("'waiting-children'");
-    }
+    expect(indexes).toHaveLength(1);
+    expect(indexes[0].sql).toContain("'prioritized'");
+    expect(indexes[0].sql).toContain("'waiting-children'");
   });
 
   test('getJobs stable pagination indexes exist', () => {
@@ -132,18 +108,17 @@ describe('SQLite Performance Indexes', () => {
     ]);
   });
 
-  test('completed recovery index includes the deterministic descending ID tie-break', () => {
-    const columns = db
-      .query<{ name: string | null; desc: number; key: number }, []>(
-        "PRAGMA index_xinfo('idx_jobs_completed_order')"
+  test('completed retention global index serves completed recovery without a temp sort', () => {
+    const plan = db
+      .query<{ detail: string }, []>(
+        "EXPLAIN QUERY PLAN SELECT * FROM jobs WHERE state = 'completed' ORDER BY COALESCE(completed_at, created_at) DESC, id DESC LIMIT 10 OFFSET 0"
       )
-      .all()
-      .filter((column) => column.key === 1);
+      .all();
 
-    expect(columns.map(({ name, desc }) => ({ name, desc }))).toEqual([
-      { name: 'completed_at', desc: 1 },
-      { name: 'id', desc: 1 },
-    ]);
+    expect(plan.some((row) => row.detail.includes('idx_jobs_completed_retention_global'))).toBe(
+      true
+    );
+    expect(plan.some((row) => row.detail.includes('USE TEMP B-TREE'))).toBe(false);
   });
 
   test('idx_dlq_entered_at index exists (DLQ expiration)', () => {
@@ -157,14 +132,26 @@ describe('SQLite Performance Indexes', () => {
     expect(indexes[0].name).toBe('idx_dlq_entered_at');
   });
 
-  test('all performance indexes are present', () => {
+  test('all active performance indexes are present and redundant indexes are absent', () => {
     const performanceIndexes = [
       'idx_jobs_state_started',
-      'idx_jobs_group_id',
-      'idx_jobs_pending_priority',
+      'idx_jobs_run_at',
       'idx_jobs_queue_created',
       'idx_jobs_queue_state_created',
+      'idx_jobs_completed_retention',
+      'idx_jobs_completed_retention_global',
       'idx_dlq_entered_at',
+    ];
+    const droppedIndexes = [
+      'idx_jobs_queue_state',
+      'idx_jobs_pending_priority',
+      'idx_jobs_unique',
+      'idx_jobs_custom_id',
+      'idx_jobs_parent',
+      'idx_jobs_group_id',
+      'idx_jobs_completed_order',
+      'idx_flow_failures_parent',
+      'idx_queue_metric_buckets_window',
     ];
 
     const existingIndexes = db
@@ -175,11 +162,8 @@ describe('SQLite Performance Indexes', () => {
     for (const index of performanceIndexes) {
       expect(existingIndexes).toContain(index);
     }
-
-    console.log('\n--- Performance Indexes Verified ---');
-    console.log('New indexes added in schema v5:');
-    for (const index of performanceIndexes) {
-      console.log(`  ✓ ${index}`);
+    for (const index of droppedIndexes) {
+      expect(existingIndexes).not.toContain(index);
     }
   });
 
@@ -255,12 +239,10 @@ describe('SQLite Performance Indexes', () => {
       DROP INDEX idx_jobs_run_at;
       CREATE INDEX idx_jobs_run_at
         ON jobs(run_at) WHERE state IN ('waiting', 'delayed');
-      DROP INDEX idx_jobs_pending_priority;
-      CREATE INDEX idx_jobs_pending_priority
+      CREATE INDEX IF NOT EXISTS idx_jobs_pending_priority
         ON jobs(queue, state, priority DESC, run_at ASC)
         WHERE state IN ('waiting', 'delayed');
-      DROP INDEX idx_jobs_completed_order;
-      CREATE INDEX idx_jobs_completed_order
+      CREATE INDEX IF NOT EXISTS idx_jobs_completed_order
         ON jobs(completed_at DESC) WHERE state = 'completed';
       INSERT INTO migrations(version, applied_at) VALUES (22, 0);
     `);
@@ -270,16 +252,20 @@ describe('SQLite Performance Indexes', () => {
     storage.close();
     const migrated = new Database(path, { readonly: true });
     try {
-      const indexes = migrated
+      const runAtIndex = migrated
         .query<{ sql: string }, []>(
-          "SELECT sql FROM sqlite_master WHERE type='index' AND name IN ('idx_jobs_run_at', 'idx_jobs_pending_priority')"
+          "SELECT sql FROM sqlite_master WHERE type='index' AND name = 'idx_jobs_run_at'"
         )
-        .all();
-      expect(indexes).toHaveLength(2);
-      for (const index of indexes) {
-        expect(index.sql).toContain("'prioritized'");
-        expect(index.sql).toContain("'waiting-children'");
-      }
+        .get();
+      expect(runAtIndex?.sql).toContain("'prioritized'");
+      expect(runAtIndex?.sql).toContain("'waiting-children'");
+      expect(
+        migrated
+          .query<{ name: string }, []>(
+            "SELECT name FROM sqlite_master WHERE type='index' AND name IN ('idx_jobs_pending_priority', 'idx_jobs_completed_order')"
+          )
+          .all()
+      ).toEqual([]);
       expect(
         migrated
           .query<{ version: number }, []>('SELECT MAX(version) AS version FROM migrations')
@@ -297,12 +283,12 @@ describe('SQLite Performance Indexes', () => {
         .all()
         .map((row) => row.name);
       expect(columns).toContain('pinned');
-      const completedIndex = migrated
+      const completedRetentionIndex = migrated
         .query<{ sql: string }, []>(
-          "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_jobs_completed_order'"
+          "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_jobs_completed_retention_global'"
         )
         .get();
-      expect(completedIndex?.sql).toContain('completed_at DESC, id DESC');
+      expect(completedRetentionIndex?.sql).toContain('COALESCE(completed_at, created_at), id');
     } finally {
       migrated.close();
       for (const suffix of ['', '-wal', '-shm']) {

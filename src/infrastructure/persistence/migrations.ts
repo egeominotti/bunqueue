@@ -136,4 +136,20 @@ CREATE TABLE IF NOT EXISTS group_state (
   36: 'ALTER TABLE group_state ADD COLUMN paused INTEGER NOT NULL DEFAULT 0;',
   // Make completed cleanup and current retained counts SQLite-authoritative.
   37: COMPLETED_JOB_MAINTENANCE_MIGRATION,
+  // Replace write-only queue_events rows with exact per-queue counts and drop redundant indexes.
+  38: `
+CREATE TABLE IF NOT EXISTS queue_event_counts (
+    queue TEXT PRIMARY KEY,
+    count INTEGER NOT NULL CHECK (count >= 0)
+);
+DROP INDEX IF EXISTS idx_jobs_queue_state;
+DROP INDEX IF EXISTS idx_jobs_pending_priority;
+DROP INDEX IF EXISTS idx_jobs_unique;
+DROP INDEX IF EXISTS idx_jobs_custom_id;
+DROP INDEX IF EXISTS idx_jobs_parent;
+DROP INDEX IF EXISTS idx_jobs_group_id;
+DROP INDEX IF EXISTS idx_jobs_completed_order;
+DROP INDEX IF EXISTS idx_flow_failures_parent;
+DROP INDEX IF EXISTS idx_queue_metric_buckets_window;
+`,
 };

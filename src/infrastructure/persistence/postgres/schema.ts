@@ -4,7 +4,7 @@ import { POSTGRES_GROUP_SCHEMA } from './groupSchema';
 import { POSTGRES_JOB_STREAM_SCHEMA } from './jobStreamSchema';
 import { POSTGRES_METRIC_PENDING_SCHEMA } from './metricSchema';
 
-export const POSTGRES_SCHEMA_VERSION = 27;
+export const POSTGRES_SCHEMA_VERSION = 28;
 /** Minimum broker schema version compatible with this schema during expand-and-contract rolling upgrades. */
 export const POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = POSTGRES_SCHEMA_VERSION;
 
@@ -176,10 +176,8 @@ CREATE TABLE IF NOT EXISTS bunqueue_workers (
   last_seen BIGINT NOT NULL,
   PRIMARY KEY (namespace, id)
 );
-CREATE INDEX IF NOT EXISTS bunqueue_workers_queue_idx
-  ON bunqueue_workers USING GIN(queues);
-CREATE INDEX IF NOT EXISTS bunqueue_workers_broker_idx
-  ON bunqueue_workers(namespace, broker_id, client_id);
+DROP INDEX IF EXISTS bunqueue_workers_queue_idx;
+DROP INDEX IF EXISTS bunqueue_workers_broker_idx;
 ALTER TABLE bunqueue_workers
   ADD COLUMN IF NOT EXISTS broker_session_id TEXT;
 CREATE INDEX IF NOT EXISTS bunqueue_workers_broker_session_idx

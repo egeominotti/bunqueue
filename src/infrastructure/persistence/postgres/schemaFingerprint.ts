@@ -59,9 +59,6 @@ export async function hasCurrentPostgresCatalogObjects(tx: TransactionSQL): Prom
         ('bunqueue_event_prune_watermarks_commit_idx', 'bunqueue_event_prune_watermarks',
          ARRAY['namespace', 'queue', 'commit_seq'], ARRAY[FALSE, FALSE, TRUE],
          'commit_seqisnotnull', FALSE, FALSE),
-        ('bunqueue_event_prune_watermarks_pending_commit_idx',
-         'bunqueue_event_prune_watermarks', ARRAY['namespace', 'transaction_id'],
-         ARRAY[FALSE, FALSE], 'commit_seqisnull', FALSE, FALSE),
         ('bunqueue_event_prune_watermarks_transaction_idx',
          'bunqueue_event_prune_watermarks', ARRAY['namespace', 'transaction_id'],
          ARRAY[FALSE, FALSE], '', FALSE, FALSE),
@@ -95,9 +92,7 @@ export async function hasCurrentPostgresCatalogObjects(tx: TransactionSQL): Prom
          'group_idisnullandnotlifoandstate=anyarray[''waiting''::text,''prioritized''::text,' ||
          '''delayed''::text]', FALSE, FALSE),
         ('bunqueue_job_streams_pkey', 'bunqueue_job_streams',
-         ARRAY['namespace', 'job_id', 'seq'], ARRAY[FALSE, FALSE, FALSE], '', TRUE, TRUE),
-        ('bunqueue_job_streams_created_idx', 'bunqueue_job_streams',
-         ARRAY['namespace', 'created_at'], ARRAY[FALSE, FALSE], '', FALSE, FALSE)
+         ARRAY['namespace', 'job_id', 'seq'], ARRAY[FALSE, FALSE, FALSE], '', TRUE, TRUE)
     ), expected_triggers(
       trigger_name, table_name, function_name, trigger_type, new_table, old_table,
       is_constraint, is_deferrable

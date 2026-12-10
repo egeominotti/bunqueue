@@ -43,19 +43,11 @@ function event(
 }
 
 function snapshot(db: Database): unknown {
-  const events = db
-    .query<
-      {
-        queue: string;
-        event_type: string;
-        job_id: string;
-        occurred_at: number;
-        payload: Uint8Array;
-      },
-      []
-    >('SELECT queue, event_type, job_id, occurred_at, payload FROM queue_events ORDER BY queue, id')
-    .all()
-    .map((row) => ({ ...row, payload: Array.from(row.payload) }));
+  const eventCounts = db
+    .query<{ queue: string; count: number }, []>(
+      'SELECT queue, count FROM queue_event_counts ORDER BY queue'
+    )
+    .all();
   const buckets = db
     .query<{ queue: string; type: string; minute: number; count: number }, []>(
       'SELECT queue, type, minute, count FROM queue_metric_buckets ORDER BY queue, type, minute'
@@ -75,7 +67,7 @@ function snapshot(db: Database): unknown {
       'SELECT queue, type, total_count, prev_ts, prev_count FROM queue_metrics_meta ORDER BY queue, type'
     )
     .all();
-  return { events, buckets, meta };
+  return { eventCounts, buckets, meta };
 }
 
 describe('SQLite telemetry batching', () => {
@@ -127,8 +119,8 @@ describe('SQLite telemetry batching', () => {
     const { storage, db } = createStorage();
     const journal = new QueueTelemetryJournal(storage, 10, 10);
     db.run(`CREATE TRIGGER reject_bad_telemetry
-      BEFORE INSERT ON queue_events
-      WHEN NEW.job_id = 'bad'
+      BEFORE INSERT ON queue_metric_buckets
+      WHEN NEW.minute = 2
       BEGIN
         SELECT RAISE(ABORT, 'rejected telemetry');
       END`);
@@ -140,7 +132,7 @@ describe('SQLite telemetry batching', () => {
       expect(recordBatch).toBeFunction();
       recordBatch!.call(journal, [
         event(EventType.Completed, 'fallback', 'good-1', 1),
-        event(EventType.Completed, 'fallback', 'bad', 1),
+        event(EventType.Completed, 'fallback', 'bad', 2),
         event(EventType.Completed, 'fallback', 'good-2', 1),
       ]);
 
@@ -148,10 +140,11 @@ describe('SQLite telemetry batching', () => {
       expect(storage.getQueueMetrics('fallback', 'completed', 10).meta.count).toBe(2);
       expect(
         db
-          .query<{ job_id: string }, []>('SELECT job_id FROM queue_events ORDER BY id')
+          .query<{ minute: number; count: number }, []>(
+            'SELECT minute, count FROM queue_metric_buckets ORDER BY minute'
+          )
           .all()
-          .map((row) => row.job_id)
-      ).toEqual(['good-1', 'good-2']);
+      ).toEqual([{ minute: 1, count: 2 }]);
     } finally {
       storage.close();
     }

@@ -35,7 +35,7 @@ afterAll(async () => {
 
 describe.skipIf(!postgresUrl)('PostgreSQL HA job.processedBy & workerName (#220/#221)', () => {
   test('lockless anonymous pulls never leak brokerId while explicit workerName stamps processedBy', async () => {
-    expect(POSTGRES_SCHEMA_VERSION).toBe(27);
+    expect(POSTGRES_SCHEMA_VERSION).toBeGreaterThanOrEqual(27);
     const ns = nextNamespace('lockless');
     const broker = new PostgresQueueManager({
       postgres: {

@@ -220,9 +220,6 @@ CREATE INDEX bunqueue_event_commits_replay_idx
 CREATE INDEX bunqueue_event_prune_watermarks_commit_idx
   ON bunqueue_event_prune_watermarks(namespace, queue, commit_seq DESC)
   WHERE commit_seq IS NOT NULL;
-CREATE INDEX bunqueue_event_prune_watermarks_pending_commit_idx
-  ON bunqueue_event_prune_watermarks(namespace, transaction_id)
-  WHERE commit_seq IS NULL;
 CREATE INDEX bunqueue_event_prune_watermarks_transaction_idx
   ON bunqueue_event_prune_watermarks(namespace, transaction_id);
 

@@ -108,9 +108,30 @@ function progressLogger(): (progress: LegacyNameMigrationProgress) => void {
   };
 }
 
+function migrateLegacyQueueEventsToCounts(db: Database): void {
+  db.transaction(() => {
+    const hasLegacy =
+      db
+        .query<{ name: string }, []>(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'queue_events'"
+        )
+        .get() !== null;
+    if (hasLegacy) {
+      db.run(`
+        INSERT INTO queue_event_counts (queue, count)
+        SELECT queue, COUNT(*) FROM queue_events GROUP BY queue
+        ON CONFLICT(queue) DO UPDATE SET count = excluded.count
+      `);
+    }
+    db.run('DROP INDEX IF EXISTS idx_queue_events_queue_id');
+    db.run('DROP TABLE IF EXISTS queue_events');
+  })();
+}
+
 function runDataMigration(db: Database, version: number): void {
   if (version === 31) migrateLegacyJobNames(db, progressLogger());
   if (version === 32) migrateLegacyCronJobNames(db, progressLogger());
+  if (version === 38) migrateLegacyQueueEventsToCounts(db);
 }
 
 function initializeDatabase(db: Database): void {

@@ -44,7 +44,7 @@ Internal:
 - `src/shared/lock.ts` (`withWriteLock`): wraps the push critical section.
 
 External/runtime: the memory/SQLite engine uses Bun plus the SQLite `jobs`
-table and `idx_jobs_unique`; the PostgreSQL engine uses Bun's native `SQL`
+table (dedup lookups run in-memory via `UniqueKeyManager` and `customIdMap`); the PostgreSQL engine uses Bun's native `SQL`
 client plus database rows/advisory locks. MessagePack encoding uses `msgpackr`,
 the package's only third-party runtime dependency.
 
@@ -140,13 +140,13 @@ before the TCP `PUSH`/`PUSHB` (for example `sdk/python/bunqueue/options.py`). A 
 silently ignored by `handleDeduplication`, which returns early without a
 `uniqueKey`.
 
-SQLite columns: `jobs.unique_key`, `jobs.custom_id` (`schema.ts:36-37`). Note
-`idx_jobs_unique ON jobs(queue, unique_key) WHERE unique_key IS NOT NULL`
-(`schema.ts:72-73`) is a **non-unique** lookup index. The custom ID becomes the
-`jobs.id` primary key; live-generation deduplication in memory/SQLite is
-enforced under shard write locks via `customIdMap` with authoritative `jobIndex`
-fallback, so LRU eviction of `customIdMap` never breaks idempotency for live
-queued, waiting-children, or active jobs.
+SQLite columns: `jobs.unique_key`, `jobs.custom_id` (`schema.ts:36-37`). The
+custom ID becomes the `jobs.id` primary key; live-generation deduplication in
+memory/SQLite is enforced in RAM under shard write locks via `UniqueKeyManager`
+and `customIdMap` (with authoritative `jobIndex` fallback), so schema v38
+dropped the unused `idx_jobs_unique` and `idx_jobs_custom_id` B-trees and LRU
+eviction of `customIdMap` never breaks idempotency for live queued,
+waiting-children, or active jobs.
 
 Consequently, custom IDs are broker-wide rather than queue-scoped: a live
 generation suppresses the same ID across queues regardless of `customIdMap`

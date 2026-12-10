@@ -107,7 +107,7 @@ export abstract class SqliteQueries extends SqliteCompleted {
   loadCompletedJobs(limit: number = 10000, offset: number = 0): Job[] {
     const rows = this.db
       .query<DbJob, [number, number]>(
-        "SELECT * FROM jobs WHERE state = 'completed' ORDER BY completed_at DESC, id DESC LIMIT ? OFFSET ?"
+        "SELECT * FROM jobs WHERE state = 'completed' ORDER BY COALESCE(completed_at, created_at) DESC, id DESC LIMIT ? OFFSET ?"
       )
       .all(limit, offset);
     return rows.map((row) => rowToJob(row));

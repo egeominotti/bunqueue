@@ -819,7 +819,7 @@ proceed during the writer's flush.
 
 Persisted tables: `jobs`, `flow_failures`, `dependency_completions`,
 `completed_job_counts`, `job_results`, `dlq`, `cron_jobs`, `queue_state`,
-`group_state`, `queue_events`, `queue_metrics_meta`, `queue_metric_buckets` (plus
+`group_state`, `queue_event_counts`, `queue_metrics_meta`, `queue_metric_buckets` (plus
 `migrations` and `migration_progress` bookkeeping); see
 [Persistence](./features/persistence.md) and [`./data-model.md`](./data-model.md).
 

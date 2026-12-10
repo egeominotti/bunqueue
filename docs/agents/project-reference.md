@@ -272,7 +272,7 @@ Summary subset of the SQLite schema (complete DDL, indexes, and migrations in [D
 
 ```sql
 -- jobs: id, queue, name, data, priority, state, run_at, attempts, ...
-CREATE INDEX idx_jobs_queue_state ON jobs(queue, state);
+CREATE INDEX idx_jobs_queue_state_created ON jobs(queue, state, created_at, id);
 CREATE INDEX idx_jobs_run_at ON jobs(run_at)
   WHERE state IN ('waiting','prioritized','waiting-children','delayed');
 
@@ -281,7 +281,7 @@ CREATE INDEX idx_jobs_run_at ON jobs(run_at)
 -- job_results: job_id, result, completed_at
 ```
 
-Additional persisted SQLite tables: `flow_failures`, `dependency_completions`, `completed_job_counts`, `queue_state`, `group_state`, `queue_events`, `queue_metrics_meta`, `queue_metric_buckets`, plus `migrations` and `migration_progress` bookkeeping.
+Additional persisted SQLite tables: `flow_failures`, `dependency_completions`, `completed_job_counts`, `queue_state`, `group_state`, `queue_event_counts`, `queue_metrics_meta`, `queue_metric_buckets`, plus `migrations` and `migration_progress` bookkeeping.
 
 ## Testing
 

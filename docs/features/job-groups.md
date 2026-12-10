@@ -185,9 +185,7 @@ database authoritative across brokers:
 - `bunqueue_queue_state.group_sequence` is the queue-wide rotation sequence;
 - `bunqueue_group_state` stores overrides, pause state, manual rate-limit
   deadlines, effective fixed-window state, consumed count, and each group's
-  durable `last_served` position; and
-- `bunqueue_group_state_rotation_idx(namespace, queue, last_served, group_id)`
-  supports deterministic rotation; and
+  durable `last_served` position (indexed only by primary key `(namespace, queue, group_id)` so `last_served` updates remain PostgreSQL HOT-eligible); and
 - `bunqueue_jobs_group_ready_idx(namespace, queue, group_id, priority, run_at,
 group_order, id)` supports durable priority/FIFO candidate selection.
 

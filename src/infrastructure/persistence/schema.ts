@@ -62,8 +62,6 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 
 -- Indexes for common queries
-CREATE INDEX IF NOT EXISTS idx_jobs_queue_state
-    ON jobs(queue, state);
 -- Stable createdAt/id pagination for unfiltered and logical-state queue views
 CREATE INDEX IF NOT EXISTS idx_jobs_queue_created
     ON jobs(queue, created_at, id);
@@ -71,12 +69,6 @@ CREATE INDEX IF NOT EXISTS idx_jobs_queue_state_created
     ON jobs(queue, state, created_at, id);
 CREATE INDEX IF NOT EXISTS idx_jobs_run_at
     ON jobs(run_at) WHERE state IN ('waiting', 'prioritized', 'waiting-children', 'delayed');
-CREATE INDEX IF NOT EXISTS idx_jobs_unique
-    ON jobs(queue, unique_key) WHERE unique_key IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_jobs_custom_id
-    ON jobs(custom_id) WHERE custom_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_jobs_parent
-    ON jobs(parent_id) WHERE parent_id IS NOT NULL;
 
 -- Durable outbox/state for terminal child failure propagation.
 CREATE TABLE IF NOT EXISTS flow_failures (
@@ -88,7 +80,6 @@ CREATE TABLE IF NOT EXISTS flow_failures (
     created_at INTEGER NOT NULL,
     PRIMARY KEY (parent_id, child_id)
 );
-CREATE INDEX IF NOT EXISTS idx_flow_failures_parent ON flow_failures(parent_id);
 
 ${DEPENDENCY_COMPLETION_SCHEMA}
 
@@ -112,22 +103,10 @@ CREATE INDEX IF NOT EXISTS idx_dlq_queue ON dlq(queue);
 CREATE INDEX IF NOT EXISTS idx_dlq_job_id ON dlq(job_id);
 CREATE INDEX IF NOT EXISTS idx_dlq_entered_at ON dlq(entered_at);
 
--- Performance indexes for high-throughput operations
--- Stall detection: runs every 5s, needs fast lookup of active jobs by started_at
+-- Performance indexes for recovery and retention operations
+-- Active-job recovery ordering on startup
 CREATE INDEX IF NOT EXISTS idx_jobs_state_started
     ON jobs(state, started_at) WHERE state = 'active';
-
--- Group operations: fast lookup by group_id
-CREATE INDEX IF NOT EXISTS idx_jobs_group_id
-    ON jobs(group_id) WHERE group_id IS NOT NULL;
-
--- Pending jobs: compound index for priority-ordered retrieval
-CREATE INDEX IF NOT EXISTS idx_jobs_pending_priority
-    ON jobs(queue, state, priority DESC, run_at ASC) WHERE state IN ('waiting', 'prioritized', 'waiting-children', 'delayed');
-
--- Completed jobs: index for recovery ordering (issue #84)
-CREATE INDEX IF NOT EXISTS idx_jobs_completed_order
-    ON jobs(completed_at DESC, id DESC) WHERE state = 'completed';
 ${COMPLETED_JOB_RETENTION_INDEX}
 
 ${COMPLETED_JOB_COUNTS_TABLE}
@@ -181,18 +160,12 @@ CREATE TABLE IF NOT EXISTS group_state (
     PRIMARY KEY (queue, group_id)
 );
 
--- Per-queue lifecycle event journal. Entries are kept newest-first by id and
--- bounded by QueueManagerConfig.maxQueueEvents when they are appended.
-CREATE TABLE IF NOT EXISTS queue_events (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    queue TEXT NOT NULL,
-    event_type TEXT NOT NULL,
-    job_id TEXT NOT NULL,
-    occurred_at INTEGER NOT NULL,
-    payload BLOB
+-- Exact per-queue retained lifecycle event counts for trimEvents(), bounded by
+-- QueueManagerConfig.maxQueueEvents without persisting write-only event rows.
+CREATE TABLE IF NOT EXISTS queue_event_counts (
+    queue TEXT PRIMARY KEY,
+    count INTEGER NOT NULL CHECK (count >= 0)
 );
-CREATE INDEX IF NOT EXISTS idx_queue_events_queue_id
-    ON queue_events(queue, id DESC);
 
 -- Cumulative terminal counters are separate from bounded minute buckets so
 -- pruning old data points never resets meta.count.
@@ -211,8 +184,6 @@ CREATE TABLE IF NOT EXISTS queue_metric_buckets (
     count INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (queue, type, minute)
 );
-CREATE INDEX IF NOT EXISTS idx_queue_metric_buckets_window
-    ON queue_metric_buckets(queue, type, minute DESC);
 `;
 /** Migration version table */
 export const MIGRATION_TABLE = `
@@ -222,4 +193,4 @@ CREATE TABLE IF NOT EXISTS migrations (
 );
 `;
 /** Current schema version */
-export const SCHEMA_VERSION = 37;
+export const SCHEMA_VERSION = 38;

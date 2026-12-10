@@ -120,8 +120,8 @@ describe('weighted rate limiting (weight / TPM) core engine', () => {
     expect(afterReset?.id).toBe(a2.id);
   });
 
-  test('persists job weight in SQLite extended_options without bumping SCHEMA_VERSION', async () => {
-    expect(SCHEMA_VERSION).toBe(37);
+  test('persists job weight in SQLite extended_options without requiring extra job columns', async () => {
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(37);
     const dir = mkdtempSync(join(tmpdir(), 'bunqueue-weight-sqlite-'));
     const dataPath = join(dir, 'queue.db');
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));

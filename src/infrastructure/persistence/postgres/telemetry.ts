@@ -140,11 +140,19 @@ export async function tryTrimPostgresQueueEvents(
 /** Converge retained windows after missed notifications or an unclean broker exit. */
 export async function sweepPostgresEventRetention(ctx: PostgresContext): Promise<number> {
   const queues = await ctx.sql<{ queue: string }[]>`
+    WITH combined AS (
+      SELECT queue, retained_count::BIGINT AS delta
+      FROM bunqueue_event_retention_state
+      WHERE namespace = ${ctx.config.namespace}
+      UNION ALL
+      SELECT queue, delta_count::BIGINT AS delta
+      FROM bunqueue_event_retention_deltas
+      WHERE namespace = ${ctx.config.namespace}
+    )
     SELECT queue
-    FROM bunqueue_events
-    WHERE namespace = ${ctx.config.namespace}
+    FROM combined
     GROUP BY queue
-    HAVING COUNT(*) > ${ctx.config.maxQueueEvents}
+    HAVING SUM(delta) > ${ctx.config.maxQueueEvents}
     ORDER BY queue
   `;
   let removed = 0;

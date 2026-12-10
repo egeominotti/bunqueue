@@ -359,11 +359,22 @@ steps (`recoverExpiredPostgresLeases`, `repairPostgresDlq`,
 `startupAbort` between steps and still propagating non-retryable fatal errors. While holding
 that lock, a broker first checks `bunqueue_schema_migrations` and the semantic
 catalog fingerprint. It skips all DDL only when its own
-`POSTGRES_SCHEMA_VERSION` is already present (27 in this release) and every
+`POSTGRES_SCHEMA_VERSION` is already present (28 in this release) and every
 guarded object matches, so a broker joining a healthy live cluster does not
 request locks on active job tables.
 
-The v27 migration adds `bunqueue_job_streams (namespace, job_id, seq, event, payload, created_at, PRIMARY KEY (namespace, job_id, seq))` and `bunqueue_job_streams_created_idx (namespace, created_at)` (defined in `jobStreamSchema.ts`, catalog-fingerprinted in `schemaFingerprint.ts`) plus a lazy cross-broker `PostgresJobStreamHub` (`jobStreamHub.ts`) using lightweight `NOTIFY bunqueue_job_streams` wakeups (`<1 KiB` JSON) and single-snapshot `REPEATABLE READ, READ ONLY` `getPostgresJobStream()` reads with a guaranteed pre-`done` final PostgreSQL read on terminal job events so cross-broker streams never lose the final chunk even when `removeOnComplete: true`. `appendPostgresJobStreamChunk()` (`jobStreams.ts`, `jobStreamQueries.ts`) executes as a single autocommit atomic CTE (validating live job existence, allocating the next `seq` under a transaction-scoped job advisory lock, inserting the chunk, trimming over-cap rows, and sending `pg_notify` in one round-trip) with a bounded per-store `LRUMap` `(lastSeq, upperBoundBytes)` hint that skips the `SUM(octet_length(payload))` window scan when provably under the `1,024`-chunk / `2 MiB` caps while falling back atomically on miss or cap proximity. Stream rows are bounded per job (`1,024` chunks / `2 MiB`), cleared on explicit removal/cancellation/obliteration/clean, and lazily swept past the 5-minute post-terminal TTL (preserving active, waiting, delayed, prioritized, and waiting-children jobs) by `pruneExpiredPostgresJobStreams()` during periodic maintenance.
+The v28 migration drops 5 unused, redundant, or HOT-blocking indexes
+(`bunqueue_workers_queue_idx`, `bunqueue_workers_broker_idx`,
+`bunqueue_group_state_rotation_idx`, `bunqueue_job_streams_created_idx`, and
+`bunqueue_event_prune_watermarks_pending_commit_idx`). Background maintenance also
+eliminates unnecessary round-trips and scans: `prunePostgresGroupStates()` inlines
+`clock_timestamp()` and partitions inactive rows so policyless groups delete
+directly without an intermediate `UPDATE`, `sweepPostgresEventRetention()` discovers
+over-cap queues from `bunqueue_event_retention_state` + `bunqueue_event_retention_deltas`
+instead of scanning `bunqueue_events`, and `drainDuePostgresCrons()` inlines
+`clock_timestamp()` so idle 4 Hz polls cost 1 SQL round-trip instead of 2.
+
+The v27 migration adds `bunqueue_job_streams (namespace, job_id, seq, event, payload, created_at, PRIMARY KEY (namespace, job_id, seq))` (defined in `jobStreamSchema.ts`, catalog-fingerprinted in `schemaFingerprint.ts`) plus a lazy cross-broker `PostgresJobStreamHub` (`jobStreamHub.ts`) using lightweight `NOTIFY bunqueue_job_streams` wakeups (`<1 KiB` JSON) and single-snapshot `REPEATABLE READ, READ ONLY` `getPostgresJobStream()` reads with a guaranteed pre-`done` final PostgreSQL read on terminal job events so cross-broker streams never lose the final chunk even when `removeOnComplete: true`. `appendPostgresJobStreamChunk()` (`jobStreams.ts`, `jobStreamQueries.ts`) executes as a single autocommit atomic CTE (validating live job existence, allocating the next `seq` under a transaction-scoped job advisory lock, inserting the chunk, trimming over-cap rows, and sending `pg_notify` in one round-trip) with a bounded per-store `LRUMap` `(lastSeq, upperBoundBytes)` hint that skips the `SUM(octet_length(payload))` window scan when provably under the `1,024`-chunk / `2 MiB` caps while falling back atomically on miss or cap proximity. Stream rows are bounded per job (`1,024` chunks / `2 MiB`), cleared on explicit removal/cancellation/obliteration/clean, and lazily swept past the 5-minute post-terminal TTL (preserving active, waiting, delayed, prioritized, and waiting-children jobs) by `pruneExpiredPostgresJobStreams()` during periodic maintenance.
 
 The v26 migration adds `bunqueue_jobs.tags TEXT[] NOT NULL DEFAULT '{}'` and
 partial GIN index `bunqueue_jobs_tags_gin_idx` (`WHERE state IN ('waiting',
@@ -503,8 +514,8 @@ therefore cannot pass because the recorded version is already current.
 Schema migration uses a fail-closed expand-and-contract boundary enforced by
 `evaluatePostgresSchemaCompatibility()` (`schemaCompatibility.ts`) via the
 `min_compatible_version INTEGER` column on `bunqueue_schema_migrations`
-(`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 27` for v27; upgrading from v22 to
-v23/v24/v25/v26/v27 is a fail-closed breaking bump requiring drained `strategy: Recreate` so
+(`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 28` for v28; upgrading from v22 to
+v23-v28 is a fail-closed breaking bump requiring drained `strategy: Recreate` so
 v22 eager `buckets -> event-commit` locks cannot mix with v23+ deferred
 `event-commit -> buckets` locks). Existing current-version databases
 that lack `min_compatible_version` and pass catalog verification backfill only

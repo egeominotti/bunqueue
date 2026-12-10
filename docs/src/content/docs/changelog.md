@@ -9,6 +9,22 @@ head:
       content: https://bunqueue.dev/og/changelog.png
 ---
 
+## [Unreleased]
+
+### Upgrade notes
+
+- **SQLite (`v37 -> v38`), Workflow SQLite (`v2 -> v3`), and PostgreSQL (`v27 -> v28`) drop redundant indexes and replace SQLite `queue_events` row storage with exact per-queue counts.** SQLite migration `38` backfills per-queue event counts from legacy `queue_events` into `queue_event_counts` (preserving `trimEvents()` counts across restarts), drops `queue_events` and `idx_queue_events_queue_id`, and drops 9 redundant or zero-query indexes (`idx_jobs_queue_state`, `idx_jobs_pending_priority`, `idx_jobs_unique`, `idx_jobs_custom_id`, `idx_jobs_parent`, `idx_jobs_group_id`, `idx_jobs_completed_order`, `idx_flow_failures_parent`, `idx_queue_metric_buckets_window`) while routing `loadCompletedJobs` onto `idx_jobs_completed_retention_global`. Workflow SQLite `v3` (`WORKFLOW_SQLITE_MIN_COMPATIBLE_SCHEMA_VERSION = 3`) drops prefix-redundant `idx_wf_name` and `idx_wf_state`. PostgreSQL `v28` (`POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 28`, non-rolling from `v27`) drops 5 unused, redundant, or HOT-blocking indexes (`bunqueue_workers_queue_idx`, `bunqueue_workers_broker_idx`, `bunqueue_group_state_rotation_idx`, `bunqueue_job_streams_created_idx`, `bunqueue_event_prune_watermarks_pending_commit_idx`).
+
+### Performance & storage
+
+- **Eliminated SQLite write-only `queue_events` WAL amplification and 11 redundant SQLite indexes:** Replaced per-event `queue_events` row+MessagePack BLOB inserts and rolling deletes with persisted per-queue `queue_event_counts` (0 SQLite writes on non-terminal batches once a queue reaches `maxEvents`), removed 9 redundant/zero-query core SQLite indexes (schema `v38`), and removed 2 prefix-redundant Workflow SQLite indexes (schema `v3`).
+- **Eliminated 5 unused PostgreSQL indexes and background sweep waste:** Dropped 5 unused, redundant, or HOT-blocking PostgreSQL indexes (schema `v28`), inlined `clock_timestamp()` and split `prunePostgresGroupStates()` so policyless groups delete directly without an intermediate `UPDATE`, switched `sweepPostgresEventRetention()` to read `bunqueue_event_retention_state` + `bunqueue_event_retention_deltas` instead of scanning `bunqueue_events`, and inlined `clock_timestamp()` in `drainDuePostgresCrons()` to halve idle 4 Hz cron polling round-trips.
+- **Lazy SSE and WebSocket broadcast timers:** Extracted `LazyBroadcastTimers` (`src/infrastructure/server/ws/broadcastTimers.ts`) so `SseHandler` and `WsHandler` arm 0 periodic `setInterval` timers while 0 clients are connected, arm once on first connect, and disarm immediately when the last client disconnects or is pruned.
+
+### Other improvements
+
+- **Post-release `v2.9.27` metadata refresh:** Refreshed `docs/src/data/releaseMeta.json` after live npm, Docker, and GitHub Release publication of `v2.9.27` and aligned `docs/src/content/docs/blog/bunqueue-v2-9-27.md` commit count (`40` commits since `v2.9.26`).
+
 ## [2.9.27] - 2026-12-10
 
 ### Upgrade notes
