@@ -67,6 +67,7 @@ head:
 - Fixed: `PostgresQueueSnapshot` and `decodePostgresJob` no longer pin evicted completion results in `this.jobs` or duplicate `job.data` in `dlqEntry.job`, and `workerRegistrationSeq`, `clientReleaseSessions`, and `PostgresEventCatchupCursors` reclaim entries on close or obliterate.
 - Fixed: PostgreSQL queue and group concurrency now count all `state = 'active'` rows until recovery runs; superseded `renewLeaseBatch()` projection refreshes run asynchronously; `renewPostgresLeases()` and log writes retry transient `40001`/`40P01`/`55P03` rollbacks.
 - Fixed: stabilized timing margins in `test/postgres-pull-minwait-minwaiting.test.ts` under parallel CI load.
+- Fixed: replaced `pg_stat_statements` and async `pg_stat_user_indexes` assertions in PostgreSQL profiling regression tests (`test/repro-postgres-vpc-admission-rtt.test.ts`, `test/repro-postgres-profiling-hotpaths.test.ts`, `test/repro-postgres-round2-profiling-optimizations.test.ts`) with client-side SQL `Proxy` counting and `EXPLAIN (ANALYZE, FORMAT JSON)` plan verification so stock PostgreSQL `17`, `18.6`, and `19.0` CI containers validate them deterministically without preloaded extensions.
 
 #### Workers & TCP client
 

@@ -5,16 +5,21 @@ import { PostgresQueueManager } from '../src/application/postgresQueueManager';
 import { WorkerManager } from '../src/application/workerManager';
 import { jobId } from '../src/domain/types/job';
 import { repairResolvedPostgresDependencyConsumers } from '../src/infrastructure/persistence/postgres/dependencyPromotion';
+import { cleanupPostgresNamespace } from './support/postgres-event-race';
 
 const postgresUrl = process.env.BUNQUEUE_TEST_POSTGRES_URL;
 
 describe('Round-2 profiling second-tier optimizations', () => {
   const managers: PostgresQueueManager[] = [];
   const workerManagers: WorkerManager[] = [];
+  const namespaces: string[] = [];
 
   afterAll(async () => {
     for (const wm of workerManagers) wm.stop();
     await Promise.all(managers.map((m) => m.shutdownPostgres()));
+    if (postgresUrl) {
+      for (const ns of namespaces) await cleanupPostgresNamespace(postgresUrl, ns);
+    }
   });
 
   test('1. PostgresDirectEvents bounds invalidationEpochs under high-cardinality ephemeral queues while preserving epoch fencing', () => {
@@ -101,6 +106,7 @@ describe('Round-2 profiling second-tier optimizations', () => {
     '3. repairResolvedPostgresDependencyConsumers avoids scanning bunqueue_jobs when no dependencies exist and still repairs resolved waiting-children parents',
     async () => {
       const ns = `r2_dep_opt_${Date.now()}`;
+      namespaces.push(ns);
       const qm = new PostgresQueueManager({
         postgres: { url: postgresUrl!, namespace: ns, poolSize: 6 },
       });
@@ -148,23 +154,37 @@ describe('Round-2 profiling second-tier optimizations', () => {
 
       const sql = new SQL(postgresUrl!);
       try {
-        await sql`SELECT pg_stat_clear_snapshot()`;
-        const [beforeIdx] = await sql<Array<{ tup_read: string }>>`
-          SELECT COALESCE(idx_tup_read, 0)::text AS tup_read
-          FROM pg_stat_user_indexes
-          WHERE indexrelname = 'bunqueue_jobs_non_completed_idx'
-        `;
-        const [beforePkey] = await sql<Array<{ tup_read: string }>>`
-          SELECT COALESCE(idx_tup_read, 0)::text AS tup_read
-          FROM pg_stat_user_indexes
-          WHERE indexrelname = 'bunqueue_jobs_pkey'
-        `;
+        await sql`ANALYZE bunqueue_jobs, bunqueue_dependencies`;
 
+        let capturedRepairQuery: { strings: TemplateStringsArray; values: unknown[] } | null = null;
         // Run repairResolvedPostgresDependencyConsumers 10 times on the 600-job dependency-free queue
         for (let r = 0; r < 10; r++) {
           await store.context.sql.begin(async (tx) => {
+            const wrappedTx =
+              r === 0
+                ? new Proxy(tx, {
+                    apply(txTarget, thisArg, argArray) {
+                      const first = argArray[0];
+                      if (
+                        Array.isArray(first) &&
+                        'raw' in first &&
+                        first.join(' ').includes('has_waiting')
+                      ) {
+                        capturedRepairQuery = {
+                          strings: first as unknown as TemplateStringsArray,
+                          values: argArray.slice(1),
+                        };
+                      }
+                      return Reflect.apply(
+                        txTarget as unknown as (...a: unknown[]) => unknown,
+                        thisArg,
+                        argArray
+                      );
+                    },
+                  })
+                : tx;
             const repaired = await repairResolvedPostgresDependencyConsumers(
-              tx,
+              wrappedTx,
               store.context,
               'q-plain',
               Date.now()
@@ -172,24 +192,79 @@ describe('Round-2 profiling second-tier optimizations', () => {
             expect(repaired).toEqual([]);
           });
         }
+        expect(capturedRepairQuery).not.toBeNull();
 
-        await sql`SELECT pg_stat_clear_snapshot()`;
-        const [afterIdx] = await sql<Array<{ tup_read: string }>>`
-          SELECT COALESCE(idx_tup_read, 0)::text AS tup_read
-          FROM pg_stat_user_indexes
-          WHERE indexrelname = 'bunqueue_jobs_non_completed_idx'
-        `;
-        const [afterPkey] = await sql<Array<{ tup_read: string }>>`
-          SELECT COALESCE(idx_tup_read, 0)::text AS tup_read
-          FROM pg_stat_user_indexes
-          WHERE indexrelname = 'bunqueue_jobs_pkey'
-        `;
-        const jobTuplesScanned =
-          Number(afterIdx?.tup_read ?? 0) -
-          Number(beforeIdx?.tup_read ?? 0) +
-          (Number(afterPkey?.tup_read ?? 0) - Number(beforePkey?.tup_read ?? 0));
-        // With 0 rows in bunqueue_dependencies, bunqueue_jobs must NOT be scanned at all!
+        type PlanNode = {
+          'Node Type'?: string;
+          'Relation Name'?: string;
+          'Index Name'?: string;
+          'Actual Rows'?: number;
+          'Actual Loops'?: number;
+          'Rows Removed by Filter'?: number;
+          'Rows Removed by Index Recheck'?: number;
+          Plans?: PlanNode[];
+        };
+        const rollbackSentinel = Symbol('explain-rollback');
+        let rootPlan: PlanNode | null = null;
+        try {
+          await sql.begin(async (planTx) => {
+            const { strings, values } = capturedRepairQuery!;
+            const explainSql =
+              'EXPLAIN (ANALYZE, FORMAT JSON) ' +
+              strings
+                .map((part, idx) => (idx < values.length ? `${part}$${idx + 1}` : part))
+                .join('');
+            const planRows = (await planTx.unsafe(explainSql, values)) as Array<{
+              'QUERY PLAN': Array<{ Plan: PlanNode }>;
+            }>;
+            rootPlan = planRows[0]['QUERY PLAN'][0].Plan;
+            throw rollbackSentinel;
+          });
+        } catch (err) {
+          if (err !== rollbackSentinel) throw err;
+        }
+        expect(rootPlan).not.toBeNull();
+
+        const nodes: PlanNode[] = [];
+        const walk = (node: PlanNode) => {
+          nodes.push(node);
+          for (const child of node.Plans ?? []) walk(child);
+        };
+        walk(rootPlan!);
+
+        const jobTuplesScanned = nodes
+          .filter((n) => n['Relation Name'] === 'bunqueue_jobs')
+          .reduce(
+            (sum, n) =>
+              sum +
+              ((n['Actual Rows'] ?? 0) +
+                (n['Rows Removed by Filter'] ?? 0) +
+                (n['Rows Removed by Index Recheck'] ?? 0)) *
+                (n['Actual Loops'] ?? 0),
+            0
+          );
+        // With 0 waiting-children rows and 0 dependencies, bunqueue_jobs and bunqueue_dependencies
+        // must not scan rows, run Seq Scans, or hit bunqueue_jobs_non_completed_idx.
         expect(jobTuplesScanned).toBe(0);
+        expect(
+          nodes.filter(
+            (n) =>
+              n['Node Type'] === 'Seq Scan' &&
+              n['Relation Name'] === 'bunqueue_jobs' &&
+              (n['Actual Loops'] ?? 0) > 0
+          )
+        ).toEqual([]);
+        expect(
+          nodes.filter(
+            (n) =>
+              n['Index Name'] === 'bunqueue_jobs_non_completed_idx' && (n['Actual Loops'] ?? 0) > 0
+          )
+        ).toEqual([]);
+        expect(
+          nodes.filter(
+            (n) => n['Relation Name'] === 'bunqueue_dependencies' && (n['Actual Loops'] ?? 0) > 0
+          )
+        ).toEqual([]);
 
         // Now create a real dependency parent -> child, mark child completed in bunqueue_completions
         // while leaving parent in waiting-children, and verify pull repairs & claims parent!

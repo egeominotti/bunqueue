@@ -225,22 +225,13 @@ describe('PostgreSQL profiling hot-path optimizations', () => {
         }
         await broker.pushBatch(queue, batch);
 
-        // Snapshot group_ready_idx tuple reads & non_completed_idx scans before grouped claims
-        const [before] = await inspectSql<
-          Array<{ non_comp_scans: string; group_tup_read: string }>
-        >`
-          SELECT
-            COALESCE((SELECT idx_scan FROM pg_stat_user_indexes WHERE indexrelname = 'bunqueue_jobs_non_completed_idx'), 0)::text AS non_comp_scans,
-            COALESCE((SELECT idx_tup_read FROM pg_stat_user_indexes WHERE indexrelname = 'bunqueue_jobs_group_ready_idx'), 0)::text AS group_tup_read
-        `;
-
         const seenSeqByGroup = new Map<string, number>();
         let totalClaimed = 0;
-        for (let round = 0; round < 30; round++) {
+        const drainRound = async (): Promise<number> => {
           const pulled = await broker.pullBatchWithLock(queue, 32, 'w-grp', 0, 60_000, undefined, {
             concurrency: 1,
           });
-          if (pulled.jobs.length === 0) break;
+          if (pulled.jobs.length === 0) return 0;
           for (const job of pulled.jobs) {
             const payload = job.data as { g: number; seq: number };
             const prev = seenSeqByGroup.get(job.groupId!) ?? -1;
@@ -252,20 +243,141 @@ describe('PostgreSQL profiling hot-path optimizations', () => {
             pulled.jobs.map((j) => j.id),
             pulled.tokens
           );
+          return pulled.jobs.length;
+        };
+
+        // Round 1 initializes bunqueue_group_state for all 32 groups; ANALYZE so planner stats reflect them.
+        expect(await drainRound()).toBe(32);
+        await inspectSql`ANALYZE bunqueue_jobs, bunqueue_group_state`;
+
+        // Capture the exact SQL + bound parameters executed by selectGroupedCandidates on round 2.
+        const store = postgresManagerStore(broker);
+        const origSql = store.context.sql;
+        let capturedQuery: { strings: TemplateStringsArray; values: unknown[] } | null = null;
+        const wrapTx = <T extends object>(tx: T): T =>
+          new Proxy(tx, {
+            apply(txTarget, thisArg, argArray) {
+              const first = argArray[0];
+              if (Array.isArray(first) && 'raw' in first) {
+                const joined = first.join(' ');
+                if (joined.includes('WITH active AS') && joined.includes('CROSS JOIN LATERAL')) {
+                  capturedQuery = {
+                    strings: first as unknown as TemplateStringsArray,
+                    values: argArray.slice(1),
+                  };
+                }
+              }
+              return Reflect.apply(
+                txTarget as unknown as (...a: unknown[]) => unknown,
+                thisArg,
+                argArray
+              );
+            },
+          });
+        store.context.sql = new Proxy(origSql, {
+          get(target, prop, receiver) {
+            if (prop === 'begin') {
+              const origBegin = Reflect.get(target, prop, receiver) as (
+                ...a: unknown[]
+              ) => Promise<unknown>;
+              return (...args: unknown[]) => {
+                if (typeof args[0] === 'function') {
+                  const fn = args[0] as (tx: unknown) => Promise<unknown>;
+                  return origBegin.call(target, (tx: unknown) => fn(wrapTx(tx as object)));
+                }
+                if (typeof args[1] === 'function') {
+                  const fn = args[1] as (tx: unknown) => Promise<unknown>;
+                  return origBegin.call(target, args[0], (tx: unknown) => fn(wrapTx(tx as object)));
+                }
+                return origBegin.apply(target, args);
+              };
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        });
+        try {
+          expect(await drainRound()).toBe(32);
+        } finally {
+          store.context.sql = origSql;
+        }
+        expect(capturedQuery).not.toBeNull();
+
+        // Run EXPLAIN (ANALYZE, FORMAT JSON) on the exact captured selectGroupedCandidates query
+        // inside a rolled-back transaction while 32 groups x 13 = 416 jobs remain ready.
+        type PlanNode = {
+          'Node Type'?: string;
+          'Relation Name'?: string;
+          'Index Name'?: string;
+          'Actual Rows'?: number;
+          'Actual Loops'?: number;
+          'Rows Removed by Filter'?: number;
+          'Rows Removed by Index Recheck'?: number;
+          Plans?: PlanNode[];
+        };
+        const rollbackSentinel = Symbol('explain-rollback');
+        let rootPlan: PlanNode | null = null;
+        try {
+          await inspectSql.begin(async (planTx) => {
+            const { strings, values } = capturedQuery!;
+            const explainSql =
+              'EXPLAIN (ANALYZE, FORMAT JSON) ' +
+              strings
+                .map((part, idx) => (idx < values.length ? `${part}$${idx + 1}` : part))
+                .join('');
+            const rows = (await planTx.unsafe(explainSql, values)) as Array<{
+              'QUERY PLAN': Array<{ Plan: PlanNode }>;
+            }>;
+            rootPlan = rows[0]['QUERY PLAN'][0].Plan;
+            throw rollbackSentinel;
+          });
+        } catch (err) {
+          if (err !== rollbackSentinel) throw err;
+        }
+        expect(rootPlan).not.toBeNull();
+
+        const nodes: PlanNode[] = [];
+        const walk = (node: PlanNode) => {
+          nodes.push(node);
+          for (const child of node.Plans ?? []) walk(child);
+        };
+        walk(rootPlan!);
+
+        // selectGroupedCandidates must join via bunqueue_jobs_pkey (0 non_completed scans, 0 Seq Scans)
+        // and use bounded LATERAL over bunqueue_jobs_group_ready_idx (~1 row/group, NOT all 416 rows).
+        expect(nodes.filter((n) => n['Index Name'] === 'bunqueue_jobs_non_completed_idx')).toEqual(
+          []
+        );
+        expect(
+          nodes.filter(
+            (n) => n['Node Type'] === 'Seq Scan' && n['Relation Name'] === 'bunqueue_jobs'
+          )
+        ).toEqual([]);
+        const groupReadyNodes = nodes.filter(
+          (n) => n['Index Name'] === 'bunqueue_jobs_group_ready_idx'
+        );
+        expect(groupReadyNodes.length).toBeGreaterThan(0);
+        const groupReadyRowsRead = groupReadyNodes.reduce(
+          (sum, n) =>
+            sum +
+            ((n['Actual Rows'] ?? 0) +
+              (n['Rows Removed by Filter'] ?? 0) +
+              (n['Rows Removed by Index Recheck'] ?? 0)) *
+              (n['Actual Loops'] ?? 0),
+          0
+        );
+        expect(groupReadyRowsRead).toBeGreaterThan(0);
+        expect(groupReadyRowsRead).toBeLessThanOrEqual(64);
+        expect(
+          nodes.some(
+            (n) => n['Index Name'] === 'bunqueue_jobs_pkey' && (n['Actual Loops'] ?? 0) > 0
+          )
+        ).toBe(true);
+
+        // Drain the remaining 13 rounds and confirm strict per-group FIFO across all 480 jobs.
+        for (let round = 0; round < 28; round++) {
+          if ((await drainRound()) === 0) break;
         }
         expect(totalClaimed).toBe(480);
-
-        await inspectSql`SELECT pg_stat_clear_snapshot()`;
-        const [after] = await inspectSql<Array<{ non_comp_scans: string; group_tup_read: string }>>`
-          SELECT
-            COALESCE((SELECT idx_scan FROM pg_stat_user_indexes WHERE indexrelname = 'bunqueue_jobs_non_completed_idx'), 0)::text AS non_comp_scans,
-            COALESCE((SELECT idx_tup_read FROM pg_stat_user_indexes WHERE indexrelname = 'bunqueue_jobs_group_ready_idx'), 0)::text AS group_tup_read
-        `;
-        // selectGroupedCandidates must join via bunqueue_jobs_pkey (0 non_completed scans)
-        // and use bounded LATERAL per group instead of O(N^2) scanning all ready jobs each pull.
-        expect(Number(after.non_comp_scans) - Number(before.non_comp_scans)).toBe(0);
-        // 15 rounds x 32 groups: LATERAL reads ~1 row/group (~480..1200 tuples), NOT 480+448+...+32 (~3840+)!
-        expect(Number(after.group_tup_read) - Number(before.group_tup_read)).toBeLessThan(1500);
       } finally {
         await inspectSql.close({ timeout: 5 });
         await broker.shutdownPostgres();

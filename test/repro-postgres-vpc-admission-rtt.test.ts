@@ -1,13 +1,16 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { SQL } from 'bun';
 import { PostgresQueueManager } from '../src/application/postgresQueueManager';
+import { cleanupPostgresNamespace, postgresManagerStore } from './support/postgres-event-race';
 
 const postgresUrl = process.env.BUNQUEUE_TEST_POSTGRES_URL;
 
 describe.skipIf(!postgresUrl)('PostgreSQL Cloud/VPC low-RTT single and batch admission', () => {
   const managers: PostgresQueueManager[] = [];
+  const namespaces = new Set<string>();
 
   function createManager(namespace: string, maxQueueEvents = 1000): PostgresQueueManager {
+    namespaces.add(namespace);
     const m = new PostgresQueueManager({
       maxQueueEvents,
       postgres: {
@@ -23,13 +26,15 @@ describe.skipIf(!postgresUrl)('PostgreSQL Cloud/VPC low-RTT single and batch adm
 
   afterAll(async () => {
     await Promise.allSettled(managers.map((m) => m.shutdownPostgres()));
+    if (postgresUrl) {
+      for (const ns of namespaces) await cleanupPostgresNamespace(postgresUrl, ns);
+    }
   });
 
   test('1. single-job push coalesces locks, DB clock, insert, queue registration, and notify into <= 5 SQL statements while preserving clock-skew immunity and peer wakeup', async () => {
     const ns = `vpc_rtt_budget_${Date.now()}`;
     const sql = new SQL(postgresUrl!, { max: 2 });
     try {
-      await sql.unsafe(`CREATE EXTENSION IF NOT EXISTS pg_stat_statements`);
       const producer = createManager(ns);
       await producer.waitUntilReady();
 
@@ -37,7 +42,95 @@ describe.skipIf(!postgresUrl)('PostgreSQL Cloud/VPC low-RTT single and batch adm
       const warm = await producer.push('vpc-warm-q', { data: { warm: true } });
       expect(warm.id).toBeDefined();
 
-      await sql.unsafe(`SELECT pg_stat_statements_reset()`);
+      const store = postgresManagerStore(producer);
+      const origSql = store.context.sql;
+      let admissionCalls = 0;
+      let standaloneNotifyCalls = 0;
+      let standaloneFindCalls = 0;
+      const recordQuery = (rawSql: string) => {
+        const normalized = rawSql.replace(/\s+/g, ' ').trim();
+        if (
+          /SELECT\s+event\.id,\s*event\.queue/i.test(normalized) ||
+          /lease_until/i.test(normalized) ||
+          /created_at\s*\+\s*ttl/i.test(normalized) ||
+          /bunqueue_brokers/i.test(normalized) ||
+          /bunqueue_group_state/i.test(normalized) ||
+          /completion-retention/i.test(normalized) ||
+          /state\s*=\s*'delayed'/i.test(normalized)
+        ) {
+          return;
+        }
+        if (
+          /bunqueue_jobs|bunqueue_queue_state|bunqueue_completions|bunqueue_events|bunqueue_event_retention_deltas|pg_advisory_xact_lock|pg_notify/i.test(
+            normalized
+          )
+        ) {
+          admissionCalls++;
+        }
+        if (/^SELECT\s+pg_notify\s*\(/i.test(normalized)) {
+          standaloneNotifyCalls++;
+        }
+        if (
+          /^SELECT\s+\*\s+FROM\s+bunqueue_jobs\s+WHERE\s+namespace\s*=.*FOR\s+UPDATE/i.test(
+            normalized
+          )
+        ) {
+          standaloneFindCalls++;
+        }
+      };
+      const wrapExecutor = <T extends object>(exec: T): T =>
+        new Proxy(exec, {
+          apply(target, thisArg, argArray) {
+            const first = argArray[0];
+            if (Array.isArray(first) && 'raw' in first) {
+              recordQuery(first.join(' $ '));
+            }
+            return Reflect.apply(
+              target as unknown as (...a: unknown[]) => unknown,
+              thisArg,
+              argArray
+            );
+          },
+          get(target, prop, receiver) {
+            if (prop === 'unsafe') {
+              const origUnsafe = Reflect.get(target, prop, receiver) as (
+                ...a: unknown[]
+              ) => unknown;
+              return (...args: unknown[]) => {
+                recordQuery(String(args[0] ?? ''));
+                return origUnsafe.apply(target, args);
+              };
+            }
+            if (prop === 'notify') {
+              const origNotify = Reflect.get(target, prop, receiver) as (
+                ...a: unknown[]
+              ) => unknown;
+              return (...args: unknown[]) => {
+                recordQuery('SELECT pg_notify($1, $2)');
+                return origNotify.apply(target, args);
+              };
+            }
+            if (prop === 'begin') {
+              const origBegin = Reflect.get(target, prop, receiver) as (
+                ...a: unknown[]
+              ) => Promise<unknown>;
+              return (...args: unknown[]) => {
+                if (typeof args[0] === 'function') {
+                  const fn = args[0] as (tx: unknown) => Promise<unknown>;
+                  return origBegin.call(target, (tx: unknown) => fn(wrapExecutor(tx as object)));
+                }
+                if (typeof args[1] === 'function') {
+                  const fn = args[1] as (tx: unknown) => Promise<unknown>;
+                  return origBegin.call(target, args[0], (tx: unknown) =>
+                    fn(wrapExecutor(tx as object))
+                  );
+                }
+                return origBegin.apply(target, args);
+              };
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        });
 
       const N = 20;
       const realDateNow = Date.now;
@@ -50,6 +143,7 @@ describe.skipIf(!postgresUrl)('PostgreSQL Cloud/VPC low-RTT single and batch adm
       );
 
       // Skew local JS clock by +180s to prove createdAt/runAt still come from PostgreSQL's transaction clock
+      store.context.sql = wrapExecutor(origSql);
       try {
         Date.now = () => realDateNow() + 180_000;
         for (let i = 0; i < N; i++) {
@@ -65,44 +159,23 @@ describe.skipIf(!postgresUrl)('PostgreSQL Cloud/VPC low-RTT single and batch adm
         }
       } finally {
         Date.now = realDateNow;
+        store.context.sql = origSql;
       }
 
-      const [{ admission_calls, standalone_notify_calls, standalone_find_calls }] = await sql<
-        Array<{
-          admission_calls: string;
-          standalone_notify_calls: string;
-          standalone_find_calls: string;
-        }>
-      >`
-        SELECT
-          COALESCE(SUM(calls) FILTER (
-            WHERE query ILIKE '%bunqueue_jobs%'
-               OR query ILIKE '%bunqueue_queue_state%'
-               OR query ILIKE '%bunqueue_completions%'
-               OR query ILIKE '%bunqueue_events%'
-               OR query ILIKE '%bunqueue_event_retention_deltas%'
-               OR query ILIKE '%pg_advisory_xact_lock%'
-               OR query ILIKE 'SELECT pg_notify(%'
-          ), 0)::bigint::text AS admission_calls,
-          COALESCE(SUM(calls) FILTER (
-            WHERE query ILIKE 'SELECT pg_notify(%'
-          ), 0)::bigint::text AS standalone_notify_calls,
-          COALESCE(SUM(calls) FILTER (
-            WHERE query ILIKE 'SELECT * FROM bunqueue_jobs WHERE namespace =%FOR UPDATE%'
-          ), 0)::bigint::text AS standalone_find_calls
-        FROM pg_stat_statements
-        WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
-          AND query NOT LIKE '%NEW.%'
-          AND query NOT ILIKE '%pg_stat_statements%'
-          AND query NOT ILIKE 'SELECT event.id, event.queue%'
-          AND query NOT ILIKE '%lease_until%'
-          AND query NOT ILIKE '%created_at + ttl%'
-      `;
-      const statementsPerPush = Number(admission_calls) / N;
-      // Fast single-job CTE path executes 4 admission SQL statements per push (down from 11+ previously)
+      const statementsPerPush = admissionCalls / N;
+      // Fast single-job CTE path executes 3-4 admission SQL statements per push (down from 11+ previously)
+      expect(statementsPerPush).toBeGreaterThanOrEqual(2);
       expect(statementsPerPush).toBeLessThanOrEqual(4.5);
-      expect(Number(standalone_notify_calls)).toBe(0);
-      expect(Number(standalone_find_calls)).toBe(0);
+      expect(standaloneNotifyCalls).toBe(0);
+      expect(standaloneFindCalls).toBe(0);
+
+      // Non-vacuity proof: native tx.notify() on Bun SQL is intercepted and counted
+      const priorAdmissionCalls = admissionCalls;
+      await wrapExecutor(sql).begin(async (tx) => {
+        await tx.notify('bunqueue_test_notify_probe', '{}');
+      });
+      expect(standaloneNotifyCalls).toBe(1);
+      expect(admissionCalls).toBe(priorAdmissionCalls + 1);
 
       const consumer = createManager(ns);
       await consumer.waitUntilReady();
