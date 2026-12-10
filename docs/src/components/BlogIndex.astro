@@ -1,13 +1,19 @@
 ---
 import { getCollection } from 'astro:content';
+import { isGeneratedReleasePost, REDIRECTED_DUPLICATE_IDS } from '../lib/releasePostPolicy';
 
 /**
- * Dynamic blog listing: Articles (default) / Releases / Everything filters,
- * featured latest card, and posts grouped by year. Release posts (generated from
- * the changelog, see docs/scripts/generate-release-posts.ts) stay hidden behind
- * the Releases / Everything tabs so editorial articles lead by default.
+ * Dynamic blog listing: Featured (default: editorial articles + hand-written
+ * milestone releases like v2.9.27) / Releases / Everything filters, featured
+ * latest card, and posts grouped by year. Auto-generated patch release notes
+ * (from docs/scripts/generate-release-posts.ts) stay behind Releases / Everything;
+ * redirected duplicates (301 in vercel.json) are excluded so `/blog/` never links
+ * to a redirect.
  */
-const entries = await getCollection('docs', (e) => e.id.startsWith('blog/') && e.id !== 'blog');
+const entries = await getCollection(
+  'docs',
+  (e) => e.id.startsWith('blog/') && e.id !== 'blog' && !REDIRECTED_DUPLICATE_IDS.has(e.id)
+);
 
 type Post = {
   href: string;
@@ -16,6 +22,7 @@ type Post = {
   date: Date | null;
   topic: string;
   release: boolean;
+  featured: boolean;
   version: number[];
 };
 
@@ -45,6 +52,7 @@ const posts: Post[] = entries.map((e) => {
     date: published ? new Date(published) : null,
     topic,
     release: topic === 'release',
+    featured: !isGeneratedReleasePost(e.id, body),
     version,
   };
 });
@@ -63,7 +71,7 @@ for (const post of rest) {
   years.set(year, [...(years.get(year) ?? []), post]);
 }
 const releaseCount = posts.filter((p) => p.release).length;
-const articleCount = posts.length - releaseCount;
+const featuredCount = posts.filter((p) => p.featured).length;
 
 const long = new Intl.DateTimeFormat('en-US', {
   month: 'long',
@@ -81,17 +89,17 @@ const short = new Intl.DateTimeFormat('en-US', {
 
 <div class="bq-blog-toolbar not-content" data-bq-blog>
   <div class="bq-blog-filters" role="group" aria-label="Filter posts">
-    <button type="button" data-filter="article" aria-pressed="true">Articles</button>
+    <button type="button" data-filter="featured" aria-pressed="true">Featured</button>
     <button type="button" data-filter="release" aria-pressed="false">Releases</button>
     <button type="button" data-filter="all" aria-pressed="false">Everything</button>
   </div>
   <p
     class="bq-blog-count"
-    data-articles={articleCount}
+    data-featured={featuredCount}
     data-releases={releaseCount}
     data-total={posts.length}
   >
-    {articleCount} {articleCount === 1 ? 'article' : 'articles'}
+    {featuredCount} {featuredCount === 1 ? 'post' : 'posts'}
   </p>
 </div>
 
@@ -100,8 +108,9 @@ const short = new Intl.DateTimeFormat('en-US', {
     <a
       class="bq-blog-latest not-content"
       href={latest.href}
-      data-kind={latest.release ? 'release' : 'article'}
-      hidden={latest.release}
+      data-featured={latest.featured ? '1' : '0'}
+      data-release={latest.release ? '1' : '0'}
+      hidden={!latest.featured}
     >
       <p class="bq-blog-meta">
         <span class="bq-blog-badge">Latest</span>
@@ -122,13 +131,17 @@ const short = new Intl.DateTimeFormat('en-US', {
 <div class="bq-blog-years not-content">
   {
     [...years].map(([year, list]) => {
-      const hasArticles = list.some((p) => !p.release);
+      const hasFeatured = list.some((p) => p.featured);
       return (
-        <section class="bq-blog-year" hidden={!hasArticles}>
+        <section class="bq-blog-year" hidden={!hasFeatured}>
           <h2>{year}</h2>
           <ul class="bq-blog-list">
             {list.map((p) => (
-              <li data-kind={p.release ? 'release' : 'article'} hidden={p.release}>
+              <li
+                data-featured={p.featured ? '1' : '0'}
+                data-release={p.release ? '1' : '0'}
+                hidden={!p.featured}
+              >
                 <a href={p.href}>
                   {p.date ? (
                     <time datetime={p.date.toISOString().slice(0, 10)}>{short.format(p.date)}</time>
@@ -165,23 +178,29 @@ const short = new Intl.DateTimeFormat('en-US', {
     const buttons = Array.from(toolbar.querySelectorAll<HTMLButtonElement>('.bq-blog-filters button'));
     const countEl = toolbar.querySelector<HTMLElement>('.bq-blog-count');
     const latestCard = document.querySelector<HTMLElement>('.bq-blog-latest');
-    const articles = Number(countEl?.dataset.articles ?? 0);
+    const featured = Number(countEl?.dataset.featured ?? 0);
     const releases = Number(countEl?.dataset.releases ?? 0);
     const total = Number(countEl?.dataset.total ?? 0);
 
     function formatCount(filter: string): string {
-      if (filter === 'article') return `${articles} ${articles === 1 ? 'article' : 'articles'}`;
+      if (filter === 'featured') return `${featured} ${featured === 1 ? 'post' : 'posts'}`;
       if (filter === 'release') return `${releases} ${releases === 1 ? 'release' : 'releases'}`;
-      return `${total} posts · ${articles} articles · ${releases} releases`;
+      return `${total} posts · ${featured} featured · ${releases} releases`;
+    }
+
+    function matches(el: HTMLElement, filter: string): boolean {
+      if (filter === 'all') return true;
+      if (filter === 'release') return el.dataset.release === '1';
+      return el.dataset.featured === '1';
     }
 
     function apply(filter: string): void {
       for (const b of buttons) b.setAttribute('aria-pressed', String(b.dataset.filter === filter));
       if (latestCard) {
-        latestCard.hidden = filter !== 'all' && latestCard.dataset.kind !== filter;
+        latestCard.hidden = !matches(latestCard, filter);
       }
       for (const li of document.querySelectorAll<HTMLElement>('.bq-blog-list li')) {
-        li.hidden = filter !== 'all' && li.dataset.kind !== filter;
+        li.hidden = !matches(li, filter);
       }
       for (const year of document.querySelectorAll<HTMLElement>('.bq-blog-year')) {
         year.hidden = !year.querySelector('li:not([hidden])');
@@ -192,7 +211,7 @@ const short = new Intl.DateTimeFormat('en-US', {
     }
 
     for (const b of buttons) {
-      b.addEventListener('click', () => apply(b.dataset.filter ?? 'article'));
+      b.addEventListener('click', () => apply(b.dataset.filter ?? 'featured'));
     }
   }
 

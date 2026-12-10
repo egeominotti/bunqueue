@@ -14,7 +14,7 @@ Owns:
 - Lease accounting and buffered-job selection (`runtime/state.ts`, `runtime/buffer.ts`, `runtime/execution.ts`: single-delivery fast path avoids `Promise.allSettled` wrapper allocations for non-batch jobs).
 - Processor invocation, auto-ack on success, fail/retry dispatch,
   `DelayedError`/`UnrecoverableError` handling, and processor-owned terminal or
-  nonterminal transitions (`processor.ts` caches stateless `(embedded, tcp)` handlers per connection and constructs prototype-backed `PublicJob` instances via `src/client/jobConversion.ts`, `processorOutcome.ts`).
+  nonterminal transitions (`processor.ts` caches stateless `(embedded, tcp)` handlers per connection and constructs prototype-backed `PublicJob` instances via `src/client/jobConversion.ts` and `src/client/jobHelpers.ts`, where `PublicJob.opts` is defined as a lazy self-promoting getter preserving constructor-time `priority`, `delay`, and `parent` snapshots without allocating `JobOptions` when untouched; inbound TCP frames pass `src/shared/msgpackValidate.ts`'s 4-byte ASCII fast-path with full RFC 3629 UTF-8 validation; `processorOutcome.ts`).
 - One-invocation native batch processing with per-member outcomes
   (`batchExecution.ts`), structural Observable completion (`processorResult.ts`),
   and AbortSignal cancellation for active delivery generations.

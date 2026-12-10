@@ -95,6 +95,9 @@ POSTGRES_PASSWORD='replace-me' \
   BUNQUEUE_POSTGRES_URL='postgres://bunqueue:replace-me@postgres:5432/bunqueue' \
   docker compose -f docker-compose.postgres.yml up --build -d
 
+# Five-node active-active Compose stack (postgres:19.0-alpine, broker-1..5 on :6789/:6790 .. :6797/:6798)
+docker compose -f docker-compose.postgres-5nodes.yml up -d --build
+
 # Or start one broker directly via env vars
 BUNQUEUE_STORAGE_DRIVER=postgres \
 BUNQUEUE_POSTGRES_URL='postgres://bunqueue:percent-encoded-password@postgres:5432/bunqueue' \

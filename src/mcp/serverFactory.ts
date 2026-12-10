@@ -6,6 +6,7 @@
  */
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv-provider.js';
 import { VERSION } from '../shared/version';
 import type { McpBackend } from './adapter';
 import type { HttpHandlerRegistry } from './httpHandler';
@@ -13,15 +14,27 @@ import { registerPrompts } from './prompts';
 import { registerResources } from './resources';
 import { setupTools, type ToolSetupOptions } from './toolSetup';
 
+let sharedValidator: AjvJsonSchemaValidator | null = null;
+
+function getSharedJsonSchemaValidator(): AjvJsonSchemaValidator {
+  sharedValidator ??= new AjvJsonSchemaValidator();
+  return sharedValidator;
+}
+
 export function createMcpServer(
   backend: McpBackend,
   handlerRegistry: HttpHandlerRegistry,
   options: ToolSetupOptions = {}
 ): McpServer {
-  const server = new McpServer({
-    name: 'bunqueue-mcp',
-    version: VERSION,
-  });
+  const server = new McpServer(
+    {
+      name: 'bunqueue-mcp',
+      version: VERSION,
+    },
+    {
+      jsonSchemaValidator: getSharedJsonSchemaValidator(),
+    }
+  );
 
   // Register all tools (79, plus 3 optional workflow tools) and the opt-in features
   // (see toolSetup.ts); throws on invalid opt-in settings

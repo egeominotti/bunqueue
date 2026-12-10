@@ -31,7 +31,7 @@ function canRetry(queue: string, job: Job, ctx: DlqContext): boolean {
   return keyOwner === null || keyOwner.jobId === job.id;
 }
 
-function publishRetry(queue: string, job: Job, ctx: DlqContext): void {
+function publishRetry(queue: string, job: Job, ctx: DlqContext, notify = true): void {
   const idx = shardIndex(queue);
   const shard = ctx.shards[idx];
   shard.getQueue(queue).push(job);
@@ -41,7 +41,48 @@ function publishRetry(queue: string, job: Job, ctx: DlqContext): void {
   if (job.uniqueKey) {
     shard.registerUniqueKeyWithTtl(queue, job.uniqueKey, job.id, job.deduplicationTtl ?? undefined);
   }
-  shard.notify(queue);
+  if (notify) shard.notify(queue);
+}
+
+function retryEntriesBatch(
+  queue: string,
+  entries: readonly DlqEntry[],
+  ctx: DlqContext,
+  now: number,
+  prepareState: (job: Job, entry: DlqEntry) => void
+): number {
+  if (entries.length === 0) return 0;
+  if (entries.length === 1) {
+    return retryEntry(queue, entries[0], ctx, now, (job) => prepareState(job, entries[0])) ? 1 : 0;
+  }
+  const idx = shardIndex(queue);
+  const shard = ctx.shards[idx];
+  const claimedJobIds = new Set<JobId>();
+  const claimedCustomIds = new Set<string>();
+  const claimedUniqueKeys = new Set<string>();
+  const prepared: Array<{ entry: DlqEntry; job: Job }> = [];
+  for (const entry of entries) {
+    if (claimedJobIds.has(entry.job.id)) continue;
+    if (!canRetry(queue, entry.job, ctx)) continue;
+    if (entry.job.customId && claimedCustomIds.has(entry.job.customId)) continue;
+    if (entry.job.uniqueKey && claimedUniqueKeys.has(entry.job.uniqueKey)) continue;
+    const job = prepareRetry(entry.job, now);
+    shard.assignGroupFifoOrder(job);
+    prepareState(job, entry);
+    claimedJobIds.add(job.id);
+    if (job.customId) claimedCustomIds.add(job.customId);
+    if (job.uniqueKey) claimedUniqueKeys.add(job.uniqueKey);
+    prepared.push({ entry, job });
+  }
+  if (prepared.length === 0) return 0;
+  ctx.storage?.requeueDlqJobs(prepared.map(({ job }) => job));
+  for (const { entry, job } of prepared) {
+    const removed = shard.removeAllFromDlq(queue, entry.job.id);
+    if (removed.length === 0) throw new Error('DLQ entry disappeared after its retry committed');
+    publishRetry(queue, job, ctx, false);
+  }
+  shard.notifyBatch(queue, prepared.length);
+  return prepared.length;
 }
 
 function retryEntry(
@@ -56,8 +97,8 @@ function retryEntry(
   ctx.shards[shardIndex(queue)].assignGroupFifoOrder(job);
   prepareState(job);
   ctx.storage?.requeueDlqJob(job);
-  const removed = ctx.shards[shardIndex(queue)].removeFromDlq(queue, entry.job.id);
-  if (!removed) throw new Error('DLQ entry disappeared after its retry committed');
+  const removed = ctx.shards[shardIndex(queue)].removeAllFromDlq(queue, entry.job.id);
+  if (removed.length === 0) throw new Error('DLQ entry disappeared after its retry committed');
   publishRetry(queue, job, ctx);
   return job;
 }
@@ -80,35 +121,19 @@ export function retryDlqJobs(
   if (jobId) return retryDlqJob(queue, jobId, ctx) ? 1 : 0;
 
   const shard = ctx.shards[shardIndex(queue)];
-  if (limit !== undefined) {
-    const cap = Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 0;
-    const ids = shard
-      .getDlqEntries(queue)
-      .slice(0, cap)
-      .map((entry) => entry.job.id);
-    let retried = 0;
-    for (const id of ids) {
-      if (retryDlqJob(queue, id, ctx)) retried++;
-    }
-    return retried;
-  }
-
-  const ids = shard.getDlqEntries(queue).map((entry) => entry.job.id);
-  let retried = 0;
-  for (const id of ids) if (retryDlqJob(queue, id, ctx)) retried++;
-  return retried;
+  const rawEntries = shard.getDlqEntries(queue);
+  const entries =
+    limit !== undefined
+      ? rawEntries.slice(0, Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : 0)
+      : [...rawEntries];
+  return retryEntriesBatch(queue, entries, ctx, Date.now(), (job) => setDlqRetryState(job, null));
 }
 
 /** Retry all DLQ entries selected by a metadata filter. */
 export function retryDlqByFilter(queue: string, ctx: DlqContext, filter: DlqFilter): number {
   const shard = ctx.shards[shardIndex(queue)];
   const entries = [...shard.getDlqFiltered(queue, filter)];
-  let retried = 0;
-
-  for (const entry of entries) {
-    if (retryDlqJob(queue, entry.job.id, ctx)) retried++;
-  }
-  return retried;
+  return retryEntriesBatch(queue, entries, ctx, Date.now(), (job) => setDlqRetryState(job, null));
 }
 
 /** Dispatch due auto-retries while preserving their bounded retry chain. */
@@ -119,15 +144,9 @@ export function processAutoRetry(queue: string, ctx: DlqContext): number {
 
   const now = Date.now();
   const entries = [...shard.getAutoRetryEntries(queue, now)];
-  let retried = 0;
-
-  for (const entry of entries) {
+  return retryEntriesBatch(queue, entries, ctx, now, (candidate, entry) => {
     const scheduled = { ...entry, attempts: [...entry.attempts] };
     scheduleNextRetry(scheduled, config);
-    const job = retryEntry(queue, entry, ctx, now, (candidate) => {
-      retainDlqRetryState(candidate, scheduled);
-    });
-    if (job) retried++;
-  }
-  return retried;
+    retainDlqRetryState(candidate, scheduled);
+  });
 }

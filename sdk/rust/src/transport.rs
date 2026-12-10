@@ -10,12 +10,27 @@ use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use crate::connection_frame::deadline_for;
 use crate::{ConnectionOptions, Error, Result};
 
-/// A `TcpStream` wrapper that refreshes both read and write socket timeouts
-/// against one shared deadline before every underlying syscall, closing
-/// slow-drip TLS handshakes/frames and stale cross-direction timeouts.
+const SOCKET_READ_BUF_CAP: usize = 16 * 1024;
+const TIMEOUT_CACHE_TOLERANCE: Duration = Duration::from_millis(1);
+const EXACT_SMALL_TIMEOUT: Duration = Duration::from_millis(5);
+
+fn timeout_reusable(cached: Option<Option<Duration>>, target: Option<Duration>) -> bool {
+    match (cached, target) {
+        (Some(None), None) => true,
+        (Some(Some(applied)), Some(want)) => {
+            want > EXACT_SMALL_TIMEOUT && applied.abs_diff(want) <= TIMEOUT_CACHE_TOLERANCE
+        }
+        _ => false,
+    }
+}
+
+/// A `TcpStream` wrapper that enforces one shared read/write deadline while
+/// caching applied socket timeouts to skip redundant `setsockopt` syscalls.
 pub(crate) struct DeadlineTcpStream {
     stream: TcpStream,
     deadline: Option<Instant>,
+    last_read_timeout: Option<Option<Duration>>,
+    last_write_timeout: Option<Option<Duration>>,
 }
 
 impl DeadlineTcpStream {
@@ -23,6 +38,8 @@ impl DeadlineTcpStream {
         Self {
             stream,
             deadline: None,
+            last_read_timeout: None,
+            last_write_timeout: None,
         }
     }
 
@@ -43,13 +60,30 @@ impl DeadlineTcpStream {
         }
         Ok(Some(remaining.max(Duration::from_micros(1))))
     }
+
+    fn apply_read_timeout(&mut self) -> std::io::Result<()> {
+        let timeout = self.remaining_timeout()?;
+        if !timeout_reusable(self.last_read_timeout, timeout) {
+            self.stream.set_read_timeout(timeout)?;
+            self.last_read_timeout = Some(timeout);
+        }
+        Ok(())
+    }
+
+    fn apply_write_timeout(&mut self) -> std::io::Result<()> {
+        let timeout = self.remaining_timeout()?;
+        if !timeout_reusable(self.last_write_timeout, timeout) {
+            self.stream.set_write_timeout(timeout)?;
+            self.last_write_timeout = Some(timeout);
+        }
+        Ok(())
+    }
 }
 
 impl Read for DeadlineTcpStream {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         loop {
-            let timeout = self.remaining_timeout()?;
-            self.stream.set_read_timeout(timeout)?;
+            self.apply_read_timeout()?;
             match self.stream.read(buffer) {
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 other => return other,
@@ -61,8 +95,7 @@ impl Read for DeadlineTcpStream {
 impl Write for DeadlineTcpStream {
     fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
         loop {
-            let timeout = self.remaining_timeout()?;
-            self.stream.set_write_timeout(timeout)?;
+            self.apply_write_timeout()?;
             match self.stream.write(buffer) {
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 other => return other,
@@ -71,23 +104,20 @@ impl Write for DeadlineTcpStream {
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        loop {
-            let timeout = self.remaining_timeout()?;
-            self.stream.set_write_timeout(timeout)?;
-            match self.stream.flush() {
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                other => return other,
-            }
-        }
+        Ok(())
     }
 }
 
 pub(crate) enum Socket {
-    Plain(DeadlineTcpStream),
+    Plain(BufReader<DeadlineTcpStream>),
     Tls(Box<StreamOwned<ClientConnection, DeadlineTcpStream>>),
 }
 
 impl Socket {
+    pub(crate) fn plain(stream: DeadlineTcpStream) -> Self {
+        Self::Plain(BufReader::with_capacity(SOCKET_READ_BUF_CAP, stream))
+    }
+
     pub(crate) fn open(
         options: &ConnectionOptions,
         on_tcp_connected: impl FnOnce(&TcpStream) -> Result<()>,
@@ -115,7 +145,7 @@ impl Socket {
         on_tcp_connected(&tcp)?;
         let deadline_tcp = DeadlineTcpStream::new(tcp);
         let Some((config, server_name)) = tls_setup else {
-            return Ok(Self::Plain(deadline_tcp));
+            return Ok(Self::plain(deadline_tcp));
         };
         let connection = ClientConnection::new(Arc::new(config), server_name)
             .map_err(|error| Error::Connection(error.to_string()))?;
@@ -126,7 +156,7 @@ impl Socket {
 
     pub(crate) fn set_deadline(&mut self, deadline: Option<Instant>) {
         match self {
-            Self::Plain(stream) => stream.set_deadline(deadline),
+            Self::Plain(reader) => reader.get_mut().set_deadline(deadline),
             Self::Tls(stream) => stream.sock.set_deadline(deadline),
         }
     }
@@ -222,7 +252,7 @@ fn classify_connect_io(error: std::io::Error, timeout_message: &str) -> Error {
 impl Read for Socket {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         match self {
-            Self::Plain(stream) => stream.read(buffer),
+            Self::Plain(reader) => reader.read(buffer),
             Self::Tls(stream) => stream.read(buffer),
         }
     }
@@ -231,14 +261,14 @@ impl Read for Socket {
 impl Write for Socket {
     fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
         match self {
-            Self::Plain(stream) => stream.write(buffer),
+            Self::Plain(reader) => reader.get_mut().write(buffer),
             Self::Tls(stream) => stream.write(buffer),
         }
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
         match self {
-            Self::Plain(stream) => stream.flush(),
+            Self::Plain(_) => Ok(()),
             Self::Tls(stream) => stream.flush(),
         }
     }

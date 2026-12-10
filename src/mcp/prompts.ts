@@ -13,6 +13,10 @@ import { errorPrompt } from './promptHelpers';
 
 /** Max queues to include in health report to avoid oversized prompts */
 const MAX_QUEUES_IN_REPORT = 50;
+const DEBUG_QUEUE_ARGS = { queue: z.string().describe('Queue name to debug') };
+const INCIDENT_RESPONSE_ARGS = {
+  queue: z.string().optional().describe('Specific queue to investigate (omit to check all)'),
+};
 
 export function registerPrompts(server: McpServer, backend: McpBackend) {
   // ─── Health Report ─────────────────────────────────────────────────────
@@ -104,7 +108,7 @@ Produce a report with these sections:
   server.prompt(
     'bunqueue_debug_queue',
     'Deep diagnostic of a specific queue: job counts, pause status, DLQ entries, active jobs, and priority distribution.',
-    { queue: z.string().describe('Queue name to debug') },
+    DEBUG_QUEUE_ARGS,
     async ({ queue }) => {
       try {
         const [counts, paused, dlqStats, dlqPage, activePage, priorities, limits] =
@@ -185,7 +189,7 @@ Analyze and report:
   server.prompt(
     'bunqueue_incident_response',
     'Incident response playbook: identifies backed-up queues, checks worker health, provides step-by-step triage for "jobs not processing".',
-    { queue: z.string().optional().describe('Specific queue to investigate (omit to check all)') },
+    INCIDENT_RESPONSE_ARGS,
     async ({ queue }) => {
       try {
         const [allQueues, workers, stats] = await Promise.all([

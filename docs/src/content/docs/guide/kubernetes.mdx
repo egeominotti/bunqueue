@@ -26,7 +26,7 @@ import K8sIsoDiagram from '@components/diagrams/K8sIsoDiagram.astro';
   title="The whole setup in 4 bullets"
   items={[
     'Two moving parts: a stateless bunqueue Deployment (start with 4 pods) and PostgreSQL 17-19.',
-    'Zero manual migrations: the first pod creates or upgrades Schema v22 automatically on boot.',
+    'Zero manual migrations: the first pod creates or upgrades Schema v27 automatically on boot.',
     'Two critical env rules: set DATA_PATH="" and leave BUNQUEUE_BROKER_ID unset so crashed pods rejoin immediately.',
     'Verified from TLA+ (193.69M states) to 3-AZ Proxmox Jepsen (Porcupine LINEARIZABLE): 345,990 jobs + 200 multi-pod workflows across 10 chaos suites, 0 lost.',
   ]}
@@ -63,7 +63,7 @@ Use any **PostgreSQL 17, 18, or 19** database (**19.0** recommended)—managed (
 />
 
 <Aside type="tip" title="No migration job needed">
-  On first boot, one pod acquires a brief schema lock, creates all tables and `Schema v22` indexes automatically, and sibling pods join immediately after.
+  On first boot, one pod acquires a brief schema lock, creates all tables and `Schema v27` indexes automatically, and sibling pods join immediately after.
 </Aside>
 
 <details>
@@ -205,7 +205,7 @@ spec:
             capabilities: { drop: ['ALL'] }
       containers:
         - name: bunqueue
-          image: ghcr.io/egeominotti/bunqueue:2.9.26
+          image: ghcr.io/egeominotti/bunqueue:2.9.27
           ports:
             - { name: tcp, containerPort: 6789 }
             - { name: http, containerPort: 6790 }

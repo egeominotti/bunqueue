@@ -1,18 +1,16 @@
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
-use crate::worker_runtime::{
-    ActiveLeaseGuard, ActiveLeaseHandle, HeartbeatLoopGuard, InFlightBatchGuard, RunGuard,
-    clamped_deadline,
-};
+use crate::worker_runtime::{HeartbeatLoopGuard, InFlightBatchGuard, RunGuard, clamped_deadline};
 use crate::{Error, Result};
 
-struct ActiveLease {
-    delivery_id: u64,
-    job_id: String,
-    token: String,
+pub(crate) struct ActiveLease {
+    pub(crate) delivery_id: u64,
+    pub(crate) job_id: String,
+    pub(crate) token: String,
 }
 
 pub(crate) struct WorkerState {
@@ -22,16 +20,18 @@ pub(crate) struct WorkerState {
     pub(crate) deferred_close: bool,
     pub(crate) heartbeat_loop_active: bool,
     pub(crate) in_flight_batches: usize,
+    pub(crate) in_flight_jobs: usize,
     pub(crate) registered_generation: i64,
     pub(crate) last_pull_generation: i64,
-    next_delivery_id: u64,
-    active_leases: Vec<ActiveLease>,
-    processor_threads: Vec<ThreadId>,
+    pub(crate) settling_errors: VecDeque<Error>,
+    pub(crate) next_delivery_id: u64,
+    pub(crate) active_leases: Vec<ActiveLease>,
+    pub(crate) processor_threads: Vec<ThreadId>,
 }
 
 impl WorkerState {
     pub(crate) fn has_in_flight_work(&self) -> bool {
-        self.in_flight_batches > 0 || !self.active_leases.is_empty()
+        self.in_flight_batches > 0 || self.in_flight_jobs > 0 || !self.active_leases.is_empty()
     }
 }
 
@@ -51,8 +51,10 @@ impl WorkerSync {
                 deferred_close: false,
                 heartbeat_loop_active: false,
                 in_flight_batches: 0,
+                in_flight_jobs: 0,
                 registered_generation: -1,
                 last_pull_generation: -1,
+                settling_errors: VecDeque::new(),
                 next_delivery_id: 0,
                 active_leases: Vec::new(),
                 processor_threads: Vec::new(),
@@ -77,6 +79,19 @@ impl WorkerSync {
             Ok(guard) => guard,
             Err(poisoned) => {
                 self.register_lock.clear_poison();
+                poisoned.into_inner()
+            }
+        }
+    }
+
+    pub(crate) fn wait_state<'a>(
+        &self,
+        guard: MutexGuard<'a, WorkerState>,
+    ) -> MutexGuard<'a, WorkerState> {
+        match self.wake.wait(guard) {
+            Ok(next) => next,
+            Err(poisoned) => {
+                self.state.clear_poison();
                 poisoned.into_inner()
             }
         }
@@ -127,11 +142,14 @@ impl WorkerSync {
         self.lock_state().stopped
     }
 
+    pub(crate) fn is_force_closing(&self) -> bool {
+        self.lock_state().force_closing
+    }
+
     pub(crate) fn has_in_flight_work(&self) -> bool {
         self.lock_state().has_in_flight_work()
     }
 
-    /// Marks the worker stopped, wakes waiters, and reports whether no jobs are in flight.
     pub(crate) fn signal_stop_and_check_idle(&self) -> bool {
         let mut guard = self.lock_state();
         guard.stopped = true;
@@ -148,7 +166,6 @@ impl WorkerSync {
         self.wake.notify_all();
     }
 
-    /// Defers full teardown when `close()` is called re-entrantly from a processor thread.
     pub(crate) fn request_deferred_close_if_processor(&self) -> bool {
         let current = thread::current().id();
         let mut guard = self.lock_state();
@@ -194,13 +211,11 @@ impl WorkerSync {
         }));
     }
 
-    /// Waits for one heartbeat interval or shutdown; returns `false` when the loop should exit.
     pub(crate) fn wait_heartbeat_tick(&self, duration: Duration, done: &AtomicBool) -> bool {
         let should_exit = |guard: &WorkerState| {
-            if done.load(Ordering::Acquire) || guard.force_closing {
-                return true;
-            }
-            guard.stopped && !guard.has_in_flight_work()
+            done.load(Ordering::Acquire)
+                || guard.force_closing
+                || (guard.stopped && !guard.has_in_flight_work())
         };
         let guard = self.wait_while(duration, |guard| !should_exit(guard));
         !should_exit(&guard)
@@ -214,53 +229,9 @@ impl WorkerSync {
     pub(crate) fn wait_in_flight_drained(&self, timeout: Duration) -> bool {
         let current = thread::current().id();
         let guard = self.wait_while(timeout, |guard| {
-            if guard.processor_threads.contains(&current) {
-                return false;
-            }
-            guard.has_in_flight_work()
+            !guard.processor_threads.contains(&current) && guard.has_in_flight_work()
         });
         !guard.has_in_flight_work()
-    }
-
-    pub(crate) fn register_active_lease(
-        self: &Arc<Self>,
-        job_id: String,
-        token: String,
-    ) -> (ActiveLeaseGuard, ActiveLeaseHandle, Arc<AtomicBool>) {
-        let thread_id = thread::current().id();
-        let delivery_id = {
-            let mut guard = self.lock_state();
-            guard.next_delivery_id = guard.next_delivery_id.wrapping_add(1);
-            let id = guard.next_delivery_id;
-            guard.active_leases.push(ActiveLease {
-                delivery_id: id,
-                job_id,
-                token,
-            });
-            guard.processor_threads.push(thread_id);
-            id
-        };
-        let transitioned = Arc::new(AtomicBool::new(false));
-        let handle = ActiveLeaseHandle::new(transitioned.clone(), self.clone(), delivery_id);
-        let lease_guard = ActiveLeaseGuard::new(self.clone(), delivery_id, thread_id);
-        (lease_guard, handle, transitioned)
-    }
-
-    pub(crate) fn release_active_lease(&self, delivery_id: u64, thread_id: ThreadId) {
-        let mut guard = self.lock_state();
-        guard
-            .active_leases
-            .retain(|lease| lease.delivery_id != delivery_id);
-        if let Some(pos) = guard
-            .processor_threads
-            .iter()
-            .position(|id| *id == thread_id)
-        {
-            guard.processor_threads.swap_remove(pos);
-        }
-        if !guard.has_in_flight_work() {
-            self.wake.notify_all();
-        }
     }
 
     pub(crate) fn remove_active_lease(&self, delivery_id: u64) {

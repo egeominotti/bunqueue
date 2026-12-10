@@ -18,7 +18,8 @@ import DocsContext from './DocsContext.astro';
 const PAGE_TITLE_ID = '_top';
 
 const { entry, id, hasSidebar } = Astro.locals.starlightRoute;
-const heroOwnsTheHeading = id === 'index' || id === '' || (entry.body ?? '').includes('bq-hero');
+const heroOwnsTheHeading =
+  id === 'index' || id === '' || id === 'changelog' || (entry.body ?? '').includes('bq-hero');
 ---
 
 {hasSidebar && !heroOwnsTheHeading && <DocsContext />}

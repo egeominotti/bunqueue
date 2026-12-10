@@ -1,7 +1,12 @@
 /** One normalization boundary, outside confirmation guards and discovery handlers. */
 import type { RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { resultSchemaShape, type ToolErrorCode } from './resultSchemas';
+import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
+import { resultObjectSchema, type ToolErrorCode } from './resultSchemas';
 import { annotationsFor, TOOL_POLICIES } from './toolPolicy';
+
+const POLICY_ANNOTATIONS = new Map<string, ToolAnnotations>(
+  Object.entries(TOOL_POLICIES).map(([name, policy]) => [name, annotationsFor(policy)])
+);
 
 interface Result {
   [key: string]: unknown;
@@ -107,21 +112,23 @@ export function normalizeToolResult(name: string, result: Result): Result {
 export function applyToolResults(tools: Map<string, RegisteredTool>): void {
   for (const [name, tool] of tools) {
     const original = tool.handler as unknown as Handler;
-    const policy = TOOL_POLICIES[name];
-    tool.update({
-      outputSchema: resultSchemaShape(name),
-      ...(policy ? { annotations: { ...tool.annotations, ...annotationsFor(policy) } } : {}),
-      callback: (async (args: unknown, extra: unknown) => {
-        try {
-          return normalizeToolResult(name, await original(args, extra));
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          return normalizeToolResult(name, {
-            content: [{ type: 'text', text: JSON.stringify({ error: message }) }],
-            isError: true,
-          });
-        }
-      }) as never,
-    });
+    const policyAnnotations = POLICY_ANNOTATIONS.get(name);
+    tool.outputSchema = resultObjectSchema(name);
+    if (policyAnnotations) {
+      tool.annotations = tool.annotations
+        ? { ...tool.annotations, ...policyAnnotations }
+        : policyAnnotations;
+    }
+    tool.handler = (async (args: unknown, extra: unknown) => {
+      try {
+        return normalizeToolResult(name, await original(args, extra));
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return normalizeToolResult(name, {
+          content: [{ type: 'text', text: JSON.stringify({ error: message }) }],
+          isError: true,
+        });
+      }
+    }) as never;
   }
 }

@@ -88,6 +88,8 @@ export function deriveAllowlist(options: HostGuardOptions) {
   return { hosts, anyPortHosts, origins };
 }
 
+const MAX_CACHED_VALID_HOSTS = 64;
+
 /**
  * DNS-rebinding protection (MCP spec, Streamable HTTP security): a browser lured to
  * an attacker-controlled name that resolves to this address still sends that name
@@ -95,15 +97,27 @@ export function deriveAllowlist(options: HostGuardOptions) {
  */
 export function createHostGuard(options: HostGuardOptions): RequestGuard {
   const { hosts, anyPortHosts, origins } = deriveAllowlist(options);
+  const seenValidHosts = new Set<string>();
+  for (const entry of hosts) {
+    const parsed = parseHostHeader(entry);
+    if (parsed && `${parsed.name}:${parsed.port}` === entry) {
+      seenValidHosts.add(entry);
+      if (parsed.port === '80') seenValidHosts.add(parsed.name);
+    }
+  }
   return (req) => {
     const hostHeader = req.headers.get('host');
-    const parsed = hostHeader ? parseHostHeader(hostHeader) : null;
-    const hostOk =
-      parsed !== null &&
-      (hosts.has(`${parsed.name}:${parsed.port}`) || anyPortHosts.has(parsed.name));
-    if (!hostOk) return jsonRpcError(403, -32000, 'Forbidden: invalid Host header');
+    if (hostHeader === null) return jsonRpcError(403, -32000, 'Forbidden: invalid Host header');
+    if (!seenValidHosts.has(hostHeader)) {
+      const parsed = parseHostHeader(hostHeader);
+      const hostOk =
+        parsed !== null &&
+        (hosts.has(`${parsed.name}:${parsed.port}`) || anyPortHosts.has(parsed.name));
+      if (!hostOk) return jsonRpcError(403, -32000, 'Forbidden: invalid Host header');
+      if (seenValidHosts.size < MAX_CACHED_VALID_HOSTS) seenValidHosts.add(hostHeader);
+    }
     const origin = req.headers.get('origin');
-    if (origin !== null && !origins.has(origin.trim().toLowerCase())) {
+    if (origin !== null && !origins.has(origin) && !origins.has(origin.trim().toLowerCase())) {
       return jsonRpcError(403, -32000, 'Forbidden: invalid Origin header');
     }
     return null;

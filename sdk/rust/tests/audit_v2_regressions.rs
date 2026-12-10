@@ -542,6 +542,13 @@ fn v2_batched_job_heartbeat_emits_zero_per_job_closed_events_and_batches_ids() {
                                     acks_s.fetch_add(1, Ordering::SeqCst);
                                     write_frame(&mut stream, &ok_resp(id));
                                 }
+                                "ACKB" => {
+                                    let n = field(&req, "ids")
+                                        .and_then(Value::as_array)
+                                        .map_or(0, Vec::len);
+                                    acks_s.fetch_add(n, Ordering::SeqCst);
+                                    write_frame(&mut stream, &ok_resp(id));
+                                }
                                 _ => break,
                             }
                         }

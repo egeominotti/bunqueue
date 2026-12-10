@@ -10,7 +10,7 @@ use crate::wire_depth::{MAX_MSGPACK_DEPTH, validate_msgpack_depth};
 use crate::{Error, Result};
 
 const INITIAL_BODY_CAP: usize = 64 * 1024;
-const READ_CHUNK_SIZE: usize = 16 * 1024;
+const GROW_CHUNK_SIZE: usize = 16 * 1024;
 const FRAME_HEADER_LEN: usize = 4;
 const MAX_DEADLINE_CLAMP: Duration = Duration::from_secs(365 * 24 * 3600);
 
@@ -112,14 +112,17 @@ pub(crate) fn write_all_with_deadline(
             Err(error) => return Err(classify_io(error)),
         }
     }
-    loop {
-        remaining_until(deadline)?;
-        match socket.flush() {
-            Ok(()) => return Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(classify_io(error)),
+    if matches!(socket, Socket::Tls(_)) {
+        loop {
+            remaining_until(deadline)?;
+            match socket.flush() {
+                Ok(()) => break,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(classify_io(error)),
+            }
         }
     }
+    Ok(())
 }
 
 pub(crate) fn read_frame_with_deadline(socket: &mut Socket, deadline: Instant) -> Result<Map> {
@@ -129,7 +132,12 @@ pub(crate) fn read_frame_with_deadline(socket: &mut Socket, deadline: Instant) -
 pub(crate) fn read_frame(socket: &mut Socket, deadline: Option<Instant>) -> Result<Map> {
     socket.set_deadline(deadline);
     let mut header = [0_u8; FRAME_HEADER_LEN];
-    read_exact_with_deadline(socket, &mut header, deadline)?;
+    read_exact_with_deadline(
+        socket,
+        &mut header,
+        deadline,
+        "unexpected EOF while reading frame header",
+    )?;
     let length = u32::from_be_bytes(header) as usize;
     ensure_frame_size(length)?;
     let body = read_frame_body(socket, length, deadline)?;
@@ -147,17 +155,14 @@ fn read_exact_with_deadline(
     socket: &mut Socket,
     mut buf: &mut [u8],
     deadline: Option<Instant>,
+    eof_message: &'static str,
 ) -> Result<()> {
     while !buf.is_empty() {
         if let Some(deadline) = deadline {
             remaining_until(deadline)?;
         }
         match socket.read(buf) {
-            Ok(0) => {
-                return Err(Error::Connection(
-                    "unexpected EOF while reading frame header".into(),
-                ));
-            }
+            Ok(0) => return Err(Error::Connection(eof_message.into())),
             Ok(read) => buf = &mut buf[read..],
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(classify_io(error)),
@@ -171,21 +176,41 @@ fn read_frame_body(
     length: usize,
     deadline: Option<Instant>,
 ) -> Result<Vec<u8>> {
-    let mut body = Vec::with_capacity(length.min(INITIAL_BODY_CAP));
-    let mut chunk = [0_u8; READ_CHUNK_SIZE];
-    while body.len() < length {
+    if length == 0 {
+        return Ok(Vec::new());
+    }
+    if length <= INITIAL_BODY_CAP {
+        let mut body = vec![0_u8; length];
+        read_exact_with_deadline(
+            socket,
+            &mut body,
+            deadline,
+            "unexpected EOF while reading frame body",
+        )?;
+        return Ok(body);
+    }
+    let mut body = Vec::with_capacity(INITIAL_BODY_CAP);
+    let mut filled = 0_usize;
+    while filled < length {
         if let Some(deadline) = deadline {
             remaining_until(deadline)?;
         }
-        let to_read = (length - body.len()).min(READ_CHUNK_SIZE);
-        match socket.read(&mut chunk[..to_read]) {
+        let step = (length - filled).min(GROW_CHUNK_SIZE);
+        body.resize(filled + step, 0);
+        match socket.read(&mut body[filled..filled + step]) {
             Ok(0) => {
                 return Err(Error::Connection(
                     "unexpected EOF while reading frame body".into(),
                 ));
             }
-            Ok(read) => body.extend_from_slice(&chunk[..read]),
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Ok(read) => {
+                filled += read;
+                body.truncate(filled);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+                body.truncate(filled);
+                continue;
+            }
             Err(error) => return Err(classify_io(error)),
         }
     }
@@ -227,16 +252,18 @@ pub(crate) fn require_positive(timeout: Duration, name: &str) -> Result<()> {
 }
 
 pub(crate) fn finish(
-    events: &mut Vec<TelemetryEvent>,
+    events: &mut Option<&mut Vec<TelemetryEvent>>,
     command: &str,
     request_id: &str,
     duration: Duration,
     ok: bool,
 ) {
-    events.push(TelemetryEvent::CommandFinished {
-        command: command.into(),
-        request_id: request_id.into(),
-        duration,
-        ok,
-    });
+    if let Some(events) = events.as_deref_mut() {
+        events.push(TelemetryEvent::CommandFinished {
+            command: command.into(),
+            request_id: request_id.into(),
+            duration,
+            ok,
+        });
+    }
 }

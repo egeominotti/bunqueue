@@ -77,6 +77,25 @@ export function replacePostgresQueueSnapshot(
   for (const row of rows) pruneIfStale(row.job.id, row);
 }
 
+/** Build the snapshot row for a newly admitted waiting/delayed/prioritized job. */
+export function buildAdmittedSnapshotRow(job: Job, state: PostgresJobState): PostgresStoredJob {
+  return {
+    job,
+    state,
+    result: undefined,
+    error: null,
+    dlqEntry: null,
+    dlqRetryState: null,
+    token: null,
+    leaseOwner: null,
+    leaseBrokerId: null,
+    leaseUntil: null,
+    leaseDurationMs: null,
+    leaseRenewals: 0,
+    version: 0,
+  };
+}
+
 /** Build the active snapshot row for a newly claimed job. */
 export function buildClaimedSnapshotRow(
   claimed: ClaimedPostgresJob,
@@ -106,23 +125,80 @@ export function buildAppliedEventRow(
 ): PostgresStoredJob | null {
   if (!event.job || !event.state) return null;
   const active = event.state === 'active';
+  const failed = event.state === 'failed';
+  const isFreshClaim = active && event.type === 'pulled';
+  const isFreshPush = event.type === 'pushed';
+  const isTerminal = event.state === 'completed' || failed;
+  const sameLiveGeneration =
+    current !== undefined && current.state !== 'completed' && current.state !== 'failed';
+  const sameFailedGeneration = current !== undefined && current.state === 'failed';
+  const preserveLease = active && !isFreshClaim && current?.state === 'active';
+
+  const error = failed
+    ? event.type === 'failed'
+      ? (event.error ?? null)
+      : (event.error ?? (sameFailedGeneration ? current.error : null))
+    : null;
+  const dlqEntry = failed
+    ? Object.hasOwn(event, 'dlqEntry')
+      ? (event.dlqEntry ?? null)
+      : event.type === 'failed'
+        ? null
+        : sameFailedGeneration
+          ? current.dlqEntry
+          : null
+    : null;
+  const dlqRetryState = Object.hasOwn(event, 'dlqRetryState')
+    ? (event.dlqRetryState ?? null)
+    : isFreshPush || isTerminal
+      ? null
+      : sameLiveGeneration
+        ? current.dlqRetryState
+        : null;
+
   return {
     job: event.job,
     state: event.state,
     result: Object.hasOwn(event, 'result') ? event.result : undefined,
-    error: event.error ?? current?.error ?? null,
-    dlqEntry: Object.hasOwn(event, 'dlqEntry')
-      ? (event.dlqEntry ?? null)
-      : (current?.dlqEntry ?? null),
-    dlqRetryState: Object.hasOwn(event, 'dlqRetryState')
-      ? (event.dlqRetryState ?? null)
-      : (current?.dlqRetryState ?? null),
-    token: active ? (current?.token ?? null) : null,
-    leaseOwner: active ? (current?.leaseOwner ?? null) : null,
-    leaseBrokerId: active ? (current?.leaseBrokerId ?? null) : null,
-    leaseUntil: active ? (current?.leaseUntil ?? null) : null,
-    leaseDurationMs: active ? (current?.leaseDurationMs ?? null) : null,
-    leaseRenewals: active ? (current?.leaseRenewals ?? 0) : 0,
+    error,
+    dlqEntry,
+    dlqRetryState,
+    token: active
+      ? Object.hasOwn(event, 'token')
+        ? (event.token ?? null)
+        : preserveLease
+          ? current.token
+          : null
+      : null,
+    leaseOwner: active
+      ? Object.hasOwn(event, 'leaseOwner')
+        ? (event.leaseOwner ?? null)
+        : preserveLease
+          ? current.leaseOwner
+          : null
+      : null,
+    leaseBrokerId: active
+      ? Object.hasOwn(event, 'leaseBrokerId')
+        ? (event.leaseBrokerId ?? null)
+        : preserveLease
+          ? current.leaseBrokerId
+          : null
+      : null,
+    leaseUntil: active
+      ? Object.hasOwn(event, 'leaseUntil')
+        ? (event.leaseUntil ?? null)
+        : preserveLease
+          ? current.leaseUntil
+          : null
+      : null,
+    leaseDurationMs: active
+      ? Object.hasOwn(event, 'leaseDurationMs')
+        ? (event.leaseDurationMs ?? null)
+        : preserveLease
+          ? (current.leaseDurationMs ?? null)
+          : null
+      : null,
+    leaseRenewals: preserveLease ? current.leaseRenewals : 0,
     version: (current?.version ?? 0) + 1,
   };
 }

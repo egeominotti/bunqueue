@@ -78,6 +78,19 @@ export function unregisterClientJob(
 }
 
 /**
+ * Detach ownership for a job whose delivery has ended, regardless of which
+ * pooled connection settled it. Leaves any live newer processing delivery alone.
+ */
+export function detachEndedClientJob(jobId: JobId, ctx: ClientOwnershipContext): void {
+  const owner = ctx.clientJobOwners.get(jobId);
+  if (!owner) return;
+  const location = ctx.jobIndex.get(jobId);
+  if (location?.type === 'processing' && location === owner.delivery) return;
+  ctx.clientJobOwners.delete(jobId);
+  removeFromClient(owner.clientId, jobId, ctx);
+}
+
+/**
  * End ownership of a job's delivery, whoever holds it. Every transition that
  * ends a delivery without the owner's ACK/FAIL calls this (stall recovery,
  * orphan recovery, lock expiry, timeout, management claims, disconnect

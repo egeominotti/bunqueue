@@ -128,7 +128,7 @@ export const REFERENCE_ARCH_ISO = {
         badge: 'POSTGRESQL 17-19 ENGINE',
         tone: 'indigo',
         left: { label: 'PG Manager', tone: 'indigo' },
-        right: { label: 'Schema v22', tone: 'indigo', shape: 'cylinder' },
+        right: { label: 'Schema v27', tone: 'indigo', shape: 'cylinder' },
         headline: 'SKIP LOCKED + DB leases + LISTEN/NOTIFY.',
         detail: 'Bounded pools, statement timeouts & partial FIFO index.',
         takeaway: 'Authoritative multi-broker coordination',
@@ -164,15 +164,15 @@ export const REFERENCE_ARCH_ISO = {
   },
   'architecture/data-structures': {
     eyebrow: 'Hot-Path Data Structures',
-    title: 'Sharded 4-ary priority heaps, queue-local skip lists, and O(1) bounded LRU caches',
+    title: 'CompactJob, parallel-column 4-ary heaps, Float64Array temporal chunks, and bounded LRUs',
     caption:
-      '<strong>Predictable O(log₄ n) &amp; O(1) ops:</strong> queues hash across shards via FNV-1a, pairing cache-friendly 4-ary min-heaps with skip lists for range cleanup and O(1) bounded caches.',
+      '<strong>Predictable O(log₄ n) &amp; O(1) ops:</strong> queues hash across shards via FNV-1a, pairing parallel-column 4-ary min-heaps with 128-entry Float64Array temporal chunks and O(1) bounded caches.',
     scene: {
       kind: 'dag',
       root: { label: 'FNV-1a Hash', sub: 'queue → shard[N]', tone: 'pink' },
       branches: [
-        { label: '4-ary MinHeap', tone: 'indigo' },
-        { label: 'Skip List + LRU', tone: 'teal' },
+        { label: '4-ary Col Heap', tone: 'indigo' },
+        { label: 'F64 Temporal + LRU', tone: 'teal' },
         { label: 'O(1) jobIndex', tone: 'amber' },
       ],
       sink: { label: 'Shard[N] State', sub: 'bounded O(log₄ n) pull', tone: 'teal' },

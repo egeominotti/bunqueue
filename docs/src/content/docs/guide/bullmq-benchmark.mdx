@@ -1,6 +1,6 @@
 ---
 title: 'bunqueue vs BullMQ Benchmark (Redis 8.10.2)'
-description: 'Head-to-head benchmark: bunqueue 2.9.26 vs BullMQ 6.7.12 on Redis 8.10.2. Throughput, pickup latency, delayed job accuracy, retries, and 1M-job RAM.'
+description: 'Head-to-head benchmark: bunqueue 2.9.27 vs BullMQ 6.7.12 on Redis 8.10.2. Throughput, pickup latency, delayed job accuracy, retries, and 1M-job RAM.'
 head:
   - tag: meta
     attrs:
@@ -21,22 +21,22 @@ import BenchCompareTable from '@components/diagrams/BenchCompareTable.astro';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">benchmarks · vs bullmq</span>
   <h1 class="bq-hero-h1 bq-bench-h1">bunqueue vs BullMQ, <em>measured.</em></h1>
-  <p class="bq-hero-sub">bunqueue 2.9.26 against BullMQ 6.7.12 on Redis 8.10.2 on dedicated AMD Ryzen 9 9950X hardware with 1:1 pinned CCD isolation, 5 measured runs per cell, and strict exact-once delivery checks.</p>
+  <p class="bq-hero-sub">bunqueue 2.9.27 against BullMQ 6.7.12 on Redis 8.10.2 on dedicated AMD Ryzen 9 9950X hardware with 1:1 pinned CCD isolation, 5 measured runs per cell, and strict exact-once delivery checks.</p>
 </div>
 
 <TldrCard
   title="Executive summary"
   items={[
-    'In memory: bunqueue leads bulk add by 3.87x (250,857 vs 64,887 jobs/s), 64 in-flight add by 2.87x, 4-worker drain by 1.71x, and delayed-job precision by 11.9x (3.56 ms vs 42.5 ms p50).',
-    'Tail latency in memory: bunqueue holds sub-millisecond median pickup up to 10,000 jobs/s, while BullMQ leads p99 pickup at 5,000-10,000 jobs/s (1.39-1.65 ms vs 2.82-5.43 ms).',
-    'Durable on disk (SQLite WAL vs Redis AOF everysec): bulk add is 44,711 vs 57,176 jobs/s, Redis AOF drains backlogs 11.5x-13.1x faster because it syncs an append log once per second rather than committing SQLite rows.',
-    'Memory at 1M queued jobs: Redis C structures use less resident RAM (578-586 MiB vs bunqueue 2,392-2,473 MiB).',
+    'In memory: bunqueue leads bulk add by 4.59x (302,888 vs 65,963 jobs/s), 64 in-flight add by 3.48x, 4-worker drain by 1.82x, and delayed-job precision by 13.0x (3.25 ms vs 42.4 ms p50).',
+    'Tail latency in memory: bunqueue holds sub-millisecond median pickup up to 10,000 jobs/s, while BullMQ leads p99 pickup at 5,000-10,000 jobs/s (1.38-1.69 ms vs 2.34-3.69 ms).',
+    'Durable on disk (SQLite WAL vs Redis AOF everysec): bulk add is 60,506 vs 52,334 jobs/s, Redis AOF drains backlogs 4.93x-5.15x faster because it syncs an append log once per second rather than committing SQLite rows while bunqueue stays 3.59x more punctual on delayed jobs (11.5 ms vs 41.5 ms p50).',
+    'Memory at 1M queued jobs: Redis C structures use less resident RAM (594-607 MiB vs bunqueue 1,180-1,319 MiB).',
   ]}
 />
 
-<BenchScorecard title="bunqueue 2.9.26 vs BullMQ 6.7.12 executive scorecard" />
+<BenchScorecard title="bunqueue 2.9.27 vs BullMQ 6.7.12 executive scorecard" />
 
-Measured December 5, 2026. Every cell is the median of 5 measured runs after 1 warm-up (min-max range in parentheses). Ratios always compare bunqueue against the **faster** of BullMQ on Node.js 24.23.0 or BullMQ on Bun 1.4.5.
+Measured December 10, 2026. Every cell is the median of 5 measured runs after 1 warm-up (min-max range in parentheses). Ratios always compare bunqueue against the **faster** of BullMQ on Node.js 24.23.0 or BullMQ on Bun 1.4.5.
 
 ## How the test rig isolates both brokers
 
@@ -67,7 +67,7 @@ Both engines run purely in RAM (bunqueue in-memory server vs Redis 8.10.2 with `
 <BenchIsoChart
   variant="throughput"
   eyebrow="3D Isometric Throughput · Higher Is Better"
-  title="In-memory throughput: bunqueue 2.9.26 vs best BullMQ 6.7.12"
+  title="In-memory throughput: bunqueue 2.9.27 vs best BullMQ 6.7.12"
   caption="<strong>Visualizing the gap:</strong> compact binary MessagePack batching and zero Redis Lua round-trips give bunqueue a decisive lead across bulk add, 64 in-flight enqueue, and multi-worker drain."
 />
 
@@ -86,9 +86,9 @@ Both engines run purely in RAM (bunqueue in-memory server vs Redis 8.10.2 with `
 <BenchCompareTable mode="memory" title="Complete in-memory benchmark matrix" />
 
 **Engineering reading:**
-- **Ingestion & retries:** Compact binary MessagePack framing and native batched `PUSHB` avoid per-job Redis Lua evaluations, yielding **3.87x** higher bulk throughput and **2.87x** higher concurrent throughput.
-- **Delayed timers:** bunqueue wakes workers via an event-driven timer wheel instead of BullMQ's periodic delayed-set promotion loop, delivering **11.9x** tighter median delayed accuracy.
-- **High-load tail latency:** At 5,000-10,000 jobs/s open-loop arrival on `v2.9.26`, bunqueue stayed sub-millisecond at p50 while BullMQ + Redis maintained tighter p99 tails due to Redis's non-GC C event loop. On `main` (commit `0def20f6`, post-`v2.9.26`), cutting live heap objects by **-79.7%** reduced sustained TCP 10k/s pickup `p99` latency by **-64.6%** (`70.73 -> 25.02 ms` on native macOS Bun 1.4.5; [see the isometric deep dive](/blog/cutting-memory-footprint-60-percent/)). The Linux Ryzen 9 9950X head-to-head table above remains unmodified from `v2.9.26` until the next full 5-rep Ryzen campaign.
+- **Ingestion & retries:** Compact binary MessagePack framing and native batched `PUSHB` avoid per-job Redis Lua evaluations, yielding **4.59x** higher bulk throughput and **3.48x** higher concurrent throughput.
+- **Delayed timers:** bunqueue wakes workers via an event-driven timer wheel instead of BullMQ's periodic delayed-set promotion loop, delivering **13.0x** tighter median delayed accuracy.
+- **High-load tail latency:** At 5,000-10,000 jobs/s open-loop arrival, bunqueue stays sub-millisecond at p50 while BullMQ + Redis maintains tighter p99 tails due to Redis's non-GC C event loop.
 
 ## Durable comparison: SQLite WAL vs Redis AOF
 
@@ -108,7 +108,7 @@ Both engines persist to the exact same NVMe storage volume: bunqueue with SQLite
 
 <BenchCompareTable mode="durable" title="Complete durable benchmark matrix" />
 
-**Why durable drain differs:** With SQLite WAL, bunqueue writes row transitions per completed job into a single self-contained database file (reaching ~3,339 jobs/s drain on this NVMe volume). When an open-loop workload offers 5,000 or 10,000 jobs/s above single-broker SQLite drain capacity, backlog accumulates over the 15-second window and shows up directly as queuing latency. Redis `appendfsync everysec` batches disk flushes once per second instead, sustaining 38,350 jobs/s drain while accepting up to a 1-second data-loss window on sudden power loss.
+**Why durable drain differs:** With SQLite WAL, bunqueue writes row transitions per completed job into a single self-contained database file (reaching ~7,654 jobs/s drain on this NVMe volume). When an open-loop workload offers 10,000 jobs/s above single-broker SQLite drain capacity, backlog accumulates over the 15-second window and shows up directly as queuing latency. Redis `appendfsync everysec` batches disk flushes once per second instead, sustaining 39,093 jobs/s drain while accepting up to a 1-second data-loss window on sudden power loss.
 
 ## Broker memory with 1,000,000 queued jobs
 
@@ -119,12 +119,10 @@ Both engines persist to the exact same NVMe storage volume: bunqueue with SQLite
 
 | Mode | bunqueue idle | bunqueue with 1M jobs | Redis idle | Redis with 1M jobs |
 | --- | ---: | ---: | ---: | ---: |
-| In memory | 57 MiB | 2,392 MiB | 24 MiB | 578 MiB |
-| Durable | 60 MiB | 2,473 MiB | 24 MiB | 586 MiB |
+| In memory | 53 MiB | 1,180 MiB | 24 MiB | 594 MiB |
+| Durable | 56 MiB | 1,319 MiB | 24 MiB | 607 MiB |
 
-**Why Redis used less RAM per queued job on `v2.9.26`:** Redis stores keys and list elements in hand-tuned C `listpack`/SDS structures with zero JavaScript object headers. On `v2.9.26`, bunqueue held 47-property plain job objects plus pointer-heavy skip lists and wrapper entries in the JavaScriptCore heap.
-
-**Post-`v2.9.26` update (commit `0def20f6` on `main`):** `CompactJob`, parallel-column `PriorityHeapStorage`, 128-entry `Float64Array` `TemporalIndex` chunks, and frozen `queue`/`dlq` `JobLocation` flyweights cut bunqueue's 1M-job in-memory RSS by **-60.5%** (`1,965.5 -> 775.9 MiB`, **`784 B/job`**) and heap objects by **-79.7%** (`25.04 -> 5.08/job`) on native macOS Bun 1.4.5 with zero logic changes ([read the isometric architecture breakdown](/blog/cutting-memory-footprint-60-percent/)). The Ryzen 9 9950X table above stays pinned to the measured `v2.9.26` campaign until the next release re-run. For multi-million-job durable backlogs across multiple hosts, deploy bunqueue with [PostgreSQL 17-19](/guide/databases/).
+**Why Redis uses less RAM per queued job:** Redis stores keys and list elements in hand-tuned C `listpack`/SDS structures with zero JavaScript object headers. bunqueue uses `CompactJob` inline scheduling slots, parallel-column `PriorityHeapStorage`, 128-entry `Float64Array` `TemporalIndex` chunks, and frozen `JobLocation` flyweights inside the JavaScriptCore heap (cutting 1M-job Linux RSS from 2,392-2,473 MiB in v2.9.26 to 1,180-1,319 MiB in v2.9.27), trading ~2x higher per-million-job RAM than C Redis for single-binary ergonomics and rich native queries. For multi-million-job durable backlogs across multiple hosts, deploy bunqueue with [PostgreSQL 17-19](/guide/databases/).
 
 ## Engineering decision matrix
 
@@ -134,10 +132,10 @@ Both engines persist to the exact same NVMe storage volume: bunqueue with SQLite
   cards={[
     {
       badge: 'Zero Redis · All-in-One',
-      title: 'Choose bunqueue 2.9.26',
+      title: 'Choose bunqueue 2.9.27',
       summary: 'Single binary or embedded Bun library with MessagePack TCP, built-in DLQ, Cron, FlowProducer, Workflows, MCP, and optional PostgreSQL 17-19 active-active HA.',
-      bestFor: 'Fast in-memory ingestion (250,857/s bulk), tight delayed timers (3.56 ms p50), durable workloads under ~3,339 jobs/s per SQLite broker, or multi-pod K8s fleets on PostgreSQL.',
-      avoidWhen: 'You require >10,000 jobs/s single-node durable disk drains without PostgreSQL, or strict sub-1 GiB broker RAM for >1M queued jobs.',
+      bestFor: 'Fast in-memory ingestion (302,888/s bulk), tight delayed timers (3.25 ms p50), durable workloads under ~7,654 jobs/s per SQLite broker, or multi-pod K8s fleets on PostgreSQL.',
+      avoidWhen: 'You require >8,000 jobs/s single-node durable disk drains without PostgreSQL, or strict sub-1 GiB broker RAM for >1M queued jobs.',
       href: '/guide/migration/',
       cta: 'Migrate from BullMQ',
       tone: 'emerald',
@@ -146,7 +144,7 @@ Both engines persist to the exact same NVMe storage volume: bunqueue with SQLite
       badge: 'High-Rate Disk AOF · Compact RAM',
       title: 'Choose BullMQ 6.7.12 + Redis 8.10.2',
       summary: 'Mature Node.js/Python queue backed by Redis C memory structures, sequential AOF logging, and Redis Cluster horizontal sharding.',
-      bestFor: 'Sustained single-node durable disk drains up to 38,350 jobs/s (AOF everysec), massive in-RAM backlogs under tight RSS limits, or teams already operating Redis Cluster.',
+      bestFor: 'Sustained single-node durable disk drains up to 39,093 jobs/s (AOF everysec), massive in-RAM backlogs under tight RSS limits, or teams already operating Redis Cluster.',
       avoidWhen: 'You want to eliminate Redis operations, need sub-10 ms delayed-job precision, or want native sagas, embedded mode, Go/Rust SDKs, and MCP.',
       href: '/guide/comparison/',
       cta: 'Full feature comparison',
@@ -155,14 +153,14 @@ Both engines persist to the exact same NVMe storage volume: bunqueue with SQLite
   ]}
 />
 
-| Dimension | bunqueue 2.9.26 | BullMQ 6.7.12 + Redis 8.10.2 |
+| Dimension | bunqueue 2.9.27 | BullMQ 6.7.12 + Redis 8.10.2 |
 | --- | --- | --- |
 | Wire protocol | Length-prefixed binary MessagePack (`:6789`) | Redis RESP + multi-key Lua scripts |
 | Operational footprint | Embedded in Bun, or 1 standalone binary | Application + managed Redis daemon / Cluster |
 | Single-node persistence | SQLite WAL (`synchronous = NORMAL`), single file | Redis AOF (`appendfsync everysec`, up to 1s window) |
 | Horizontal HA | Stateless brokers over PostgreSQL 17-19 | Redis Sentinel / Redis Cluster |
-| Delayed timer mechanism | Event-driven wheel (3.56 ms p50) | Periodic delayed-set promotion (42.5 ms p50) |
-| 1M-job broker RSS | 2,392 MiB RAM / 2,473 MiB SQLite | 578 MiB RAM / 586 MiB AOF |
+| Delayed timer mechanism | Event-driven wheel (3.25 ms p50) | Periodic delayed-set promotion (42.4 ms p50) |
+| 1M-job broker RSS | 1,180 MiB RAM / 1,319 MiB SQLite | 594 MiB RAM / 607 MiB AOF |
 
 ## Hardware, versions & reproduction
 
@@ -174,10 +172,10 @@ Both engines persist to the exact same NVMe storage volume: bunqueue with SQLite
 | CPU | AMD Ryzen 9 9950X, 16 cores / 32 threads (two Zen 5 CCDs, up to 5.76 GHz, 64 MiB L3) |
 | Memory | 32 GiB dedicated VM RAM (60 GiB host) |
 | Storage | Samsung SSD 9100 PRO 1 TB NVMe (Proxmox ZFS zvol, ext4 guest, dedicated host I/O cores) |
-| OS & Isolation | Ubuntu 24.04.5 LTS, Linux 6.8.0-155-generic, dedicated Proxmox KVM VM (cpu-pm=on, 1:1 vCPU pinning), host governor performance |
+| OS & Isolation | Ubuntu 24.04.5 LTS, Linux 6.8.0-147-generic, dedicated Proxmox KVM VM (cpu-pm=on, 1:1 vCPU pinning), host governor performance |
 | Core pinning | broker on guest CPUs 2,3,4,5 -> physical CCD0 cores 2,3 (threads 2,3,18,19); clients on guest CPUs 6-21 -> physical CCD1 (threads 8-15,24-31); 5 host Zen 5 cores reserved for ZFS/NVMe I/O |
 | Run discipline | dedicated benchmark VM with zero competing workloads; each cell reports the median of five measured runs after one warm-up with its full min-max range |
-| bunqueue | `2.9.26` (npm), `bunqueue start` with `RATE_LIMIT_WINDOW_MS=0`, `pollTimeout: 5000` for latency/delay rows, Bun `1.4.5` |
+| bunqueue | `2.9.27` (npm), `bunqueue start` with `RATE_LIMIT_WINDOW_MS=0`, `pollTimeout: 5000` for latency/delay rows, Bun `1.4.5` |
 | BullMQ | `6.7.12` + `ioredis 6.1.1`, measured on both Node.js `24.23.0` and Bun `1.4.5` |
 | Redis | `8.10.2` official Docker image (`--network host`) |
 

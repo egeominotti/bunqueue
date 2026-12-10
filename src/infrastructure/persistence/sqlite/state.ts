@@ -42,6 +42,7 @@ export abstract class SqliteState {
   protected readonly writeBuffer: WriteBuffer;
   protected readonly dependencyCompletionStore: DependencyCompletionStore;
   protected readonly telemetryStore: SqliteTelemetryStore;
+  protected _closed = false;
   protected _diskFull = false;
   protected _lastDiskFullError: string | null = null;
   protected _lastDiskFullAt: number | null = null;
@@ -103,6 +104,10 @@ export abstract class SqliteState {
       }
       throw error;
     }
+  }
+
+  get isClosed(): boolean {
+    return this._closed;
   }
 
   private handleCriticalLoss(jobs: Job[], lastError: Error, attempts: number): void {

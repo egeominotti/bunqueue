@@ -2,9 +2,78 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Sequence, Set
+import logging
+import math
+import threading
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set
 
-from .errors import CommandError
+from .errors import AuthError, CommandError, ConnectionClosedError, SerializationError
+from .wire import _compact
+from .worker_errors import call_with_transient_retry
+
+logger = logging.getLogger("bunqueue")
+MAX_ACK_BATCH_SIZE = 10_000
+DEFAULT_ACK_BATCH_SIZE = 50
+SettleCallback = Callable[[Optional[BaseException], bool], None]
+
+
+class AckItem:
+    """One buffered ACK: job id, lock token, result, settle callback."""
+
+    __slots__ = ("id", "token", "result", "on_settled", "on_queued")
+
+    def __init__(
+        self,
+        id: str,
+        token: str,
+        result: Any,
+        on_settled: SettleCallback,
+        on_queued: Optional[Callable[[], None]] = None,
+    ) -> None:
+        self.id, self.token, self.result = id, token, result
+        self.on_settled, self.on_queued = on_settled, on_queued
+
+
+def settle_ack_item(item: AckItem, err: Optional[BaseException], applied: bool) -> None:
+    try:
+        item.on_settled(err, applied)
+    except Exception:  # noqa: BLE001
+        logger.warning("ACKB settle callback for job %s raised", item.id, exc_info=True)
+
+
+def settle_force_closed(items: Sequence[AckItem]) -> None:
+    err = ConnectionClosedError("worker force-closed")
+    for item in items:
+        settle_ack_item(item, err, False)
+
+
+def join_started_thread(thread: Optional[threading.Thread], timeout: float) -> None:
+    if thread is not None and thread.ident is not None and thread is not threading.current_thread():
+        thread.join(timeout=timeout)
+
+
+def clamp_ack_batch_size(value: Any) -> int:
+    if value is None:
+        return DEFAULT_ACK_BATCH_SIZE
+    if isinstance(value, bool):
+        return 1
+    num = float(value)
+    if math.isnan(num) or num <= 1:
+        return 1
+    if num >= MAX_ACK_BATCH_SIZE:
+        return MAX_ACK_BATCH_SIZE
+    return int(num)
+
+
+def should_fallback_ack_per_item(exc: BaseException) -> bool:
+    if isinstance(exc, SerializationError):
+        return True
+    if not isinstance(exc, CommandError):
+        return False
+    if isinstance(exc, AuthError):
+        return False
+    msg = str(exc).lower()
+    return not ("not authenticated" in msg or "invalid token" in msg or "unauthorized" in msg)
 
 
 def transition_was_applied(response: Dict[str, Any]) -> bool:
@@ -74,3 +143,49 @@ def _validated_indices(value: Any, size: int) -> List[int]:
             raise CommandError("invalid ACKB ignoredIndices response")
         seen.add(index)
     return list(value)
+
+
+def send_ack_batch(
+    connection: Any,
+    batch: Sequence[Any],
+    stop_event: threading.Event,
+    settle_item: Callable[[Any, Optional[BaseException], bool], None],
+) -> None:
+    """Execute one ACKB command with per-item ACK fallback and authoritative positional settle."""
+    try:
+        cmd = _compact({
+            "cmd": "ACKB",
+            "ids": [item.id for item in batch],
+            "tokens": [item.token for item in batch],
+            "results": [item.result for item in batch],
+        })
+        response = call_with_transient_retry(connection, cmd, stop_event=stop_event)
+    except BaseException as exc:  # noqa: BLE001 - settle every item, always
+        if len(batch) > 1 and not stop_event.is_set() and should_fallback_ack_per_item(exc):
+            for item in batch:
+                if stop_event.is_set():
+                    settle_item(item, ConnectionClosedError("worker force-closed"), False)
+                    continue
+                try:
+                    resp = call_with_transient_retry(
+                        connection,
+                        {"cmd": "ACK", "id": item.id, "token": item.token, "result": item.result},
+                        stop_event=stop_event,
+                    )
+                    applied = transition_was_applied(resp)
+                except BaseException as item_exc:  # noqa: BLE001
+                    settle_item(item, item_exc, False)
+                else:
+                    settle_item(item, None, applied)
+        else:
+            for item in batch:
+                settle_item(item, exc, False)
+        return
+    try:
+        ignored = ignored_ack_indices(response, [item.id for item in batch])
+    except BaseException as exc:  # noqa: BLE001
+        for item in batch:
+            settle_item(item, exc, False)
+    else:
+        for index, item in enumerate(batch):
+            settle_item(item, None, index not in ignored)

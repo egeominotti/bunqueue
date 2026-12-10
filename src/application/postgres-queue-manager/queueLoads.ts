@@ -65,6 +65,11 @@ export class PostgresQueueLoads {
     this.installed.delete(fence.queue);
   }
 
+  isLoading(queue: string): boolean {
+    const fences = this.loading.get(queue);
+    return fences !== undefined && fences.size > 0;
+  }
+
   /** A job of `queue` changed: through a received event at `commitSeq`, or locally. */
   jobChanged(queue: string | undefined, id: JobId, commitSeq = LOCAL_CHANGE): void {
     if (queue === undefined) return;

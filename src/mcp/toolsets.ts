@@ -120,6 +120,65 @@ function enable(tools: Map<string, RegisteredTool>, toolsets: ToolsetId[]) {
   };
 }
 
+const ENABLE_TOOLSETS_ANNOTATIONS = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+} as const;
+
+const CALL_TOOL_SCHEMA = {
+  name: z.string().describe('Tool name, e.g. bunqueue_get_job_counts'),
+  arguments: z.record(z.string(), z.unknown()).optional().describe('Tool arguments'),
+};
+
+const CALL_TOOL_ANNOTATIONS = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: false,
+  openWorldHint: true,
+} as const;
+
+const FIND_TOOLS_SCHEMA = {
+  request: z.string().min(1).describe('What you want to do, in plain language'),
+};
+
+const FIND_TOOLS_ANNOTATIONS = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: true,
+} as const;
+
+interface EnableToolsetsSpec {
+  description: string;
+  schema: { toolsets: z.ZodArray<z.ZodEnum<Record<string, ToolsetId>>> };
+  criteria: Record<string, string>;
+}
+
+const enableToolsetsSpecCache = new Map<string, EnableToolsetsSpec>();
+
+function getEnableToolsetsSpec(available: ToolsetId[]): EnableToolsetsSpec {
+  const key = available.join(',');
+  let spec = enableToolsetsSpecCache.get(key);
+  if (!spec) {
+    spec = {
+      description: `Load groups of bunqueue tools before using them. Pick every toolset the task needs, then call the listed tools.\nToolsets:\n${catalog(available)}`,
+      schema: {
+        toolsets: z
+          .array(z.enum(available as [ToolsetId, ...ToolsetId[]]))
+          .min(1)
+          .describe('Toolsets to load') as unknown as z.ZodArray<
+          z.ZodEnum<Record<string, ToolsetId>>
+        >,
+      },
+      criteria: Object.fromEntries(available.map((id) => [id, TOOLSETS[id]])),
+    };
+    enableToolsetsSpecCache.set(key, spec);
+  }
+  return spec;
+}
+
 export function applyToolsets(
   server: McpServer,
   tools: Map<string, RegisteredTool>,
@@ -136,32 +195,29 @@ export function applyToolsets(
     );
   }
   const keep = new Set<ToolsetId>(selected);
+  const connected = server.isConnected();
   for (const [name, tool] of tools) {
-    if (!keep.has(TOOL_POLICIES[name].toolset)) tool.disable();
+    if (!keep.has(TOOL_POLICIES[name].toolset)) {
+      if (connected) tool.disable();
+      else tool.enabled = false;
+    }
   }
   if (mode.kind === 'static') return;
 
+  const enableSpec = getEnableToolsetsSpec(available);
   server.tool(
     'bunqueue_enable_toolsets',
-    `Load groups of bunqueue tools before using them. Pick every toolset the task needs, then call the listed tools.\nToolsets:\n${catalog(available)}`,
-    {
-      toolsets: z
-        .array(z.enum(available as [ToolsetId, ...ToolsetId[]]))
-        .min(1)
-        .describe('Toolsets to load'),
-    },
-    { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    enableSpec.description,
+    enableSpec.schema,
+    ENABLE_TOOLSETS_ANNOTATIONS,
     ({ toolsets }) => text(enable(tools, toolsets))
   );
 
   server.tool(
     'bunqueue_call_tool',
     'Call a loaded bunqueue tool by name, for clients that do not refresh their tool list after bunqueue_enable_toolsets.',
-    {
-      name: z.string().describe('Tool name, e.g. bunqueue_get_job_counts'),
-      arguments: z.record(z.string(), z.unknown()).optional().describe('Tool arguments'),
-    },
-    { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+    CALL_TOOL_SCHEMA,
+    CALL_TOOL_ANNOTATIONS,
     async ({ name, arguments: args }, extra) => {
       const tool = tools.get(name);
       if (!tool)
@@ -196,15 +252,11 @@ export function applyToolsets(
   server.tool(
     'bunqueue_find_tools',
     'Describe what you need in plain language; a decision model picks and loads the matching bunqueue toolset.',
-    { request: z.string().min(1).describe('What you want to do, in plain language') },
-    { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    FIND_TOOLS_SCHEMA,
+    FIND_TOOLS_ANNOTATIONS,
     async ({ request }) => {
       try {
-        const answer = await decision.choice(
-          request,
-          FIND_TOOLS_QUESTION,
-          Object.fromEntries(available.map((id) => [id, TOOLSETS[id]]))
-        );
+        const answer = await decision.choice(request, FIND_TOOLS_QUESTION, enableSpec.criteria);
         return text({
           ...enable(tools, [answer.choice as ToolsetId]),
           probabilities: answer.probabilities,

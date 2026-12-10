@@ -6,9 +6,9 @@
  * clientId-B, the unregisterClientJob call uses clientId-B which doesn't
  * match. The original clientId-A entry in clientJobs is never cleaned up.
  *
- * FIX: HTTP context should NOT set clientId. The clientId field is optional
- * and all handler guards check `if (ctx.clientId)` before registering.
- * Without clientId, no tracking entry is created, so nothing leaks.
+ * FIX: HTTP context should NOT set clientId, and ended deliveries are now also
+ * detached by job ownership on ACK/ACKB/FAIL (`detachEndedClientJob`) so even
+ * cross-clientId / pooled-connection settlements do not leak `clientJobs`.
  * The stall detector handles orphaned HTTP jobs via timeout.
  */
 
@@ -57,7 +57,7 @@ describe('HTTP clientJobs memory leak', () => {
     expect(memStats.clientJobsTotal).toBe(0);
   });
 
-  test('HTTP WITH clientId DOES leak (proves the bug)', async () => {
+  test('cross-clientId ACK detaches ended delivery without leaking clientJobs', async () => {
     const queue = 'leak-http';
 
     for (let i = 0; i < 100; i++) {
@@ -66,7 +66,7 @@ describe('HTTP clientJobs memory leak', () => {
         { queueManager: qm, authTokens: new Set(), authenticated: true }
       );
 
-      // Pull with unique clientId (old HTTP behavior)
+      // Pull with unique clientId (cross-connection / ephemeral client pattern)
       const pullCtx: HandlerContext = {
         queueManager: qm,
         authTokens: new Set(),
@@ -76,7 +76,7 @@ describe('HTTP clientJobs memory leak', () => {
       const pull = await handleCommand({ cmd: 'PULL', queue }, pullCtx);
       const job = (pull as { job: { id: string } }).job;
 
-      // ACK with DIFFERENT clientId (old HTTP behavior - new request)
+      // ACK with DIFFERENT clientId (separate connection or request)
       const ackCtx: HandlerContext = {
         queueManager: qm,
         authTokens: new Set(),
@@ -87,9 +87,9 @@ describe('HTTP clientJobs memory leak', () => {
     }
 
     const memStats = qm.getMemoryStats();
-    // BUG: 100 orphaned entries
-    expect(memStats.clientJobs).toBe(100);
-    expect(memStats.clientJobsTotal).toBe(100);
+    // Ended deliveries are detached by job ownership regardless of settling clientId.
+    expect(memStats.clientJobs).toBe(0);
+    expect(memStats.clientJobsTotal).toBe(0);
   });
 
   test('TCP/WS with persistent clientId does NOT leak', async () => {

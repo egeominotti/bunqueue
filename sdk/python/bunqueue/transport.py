@@ -100,27 +100,24 @@ def send_all_bounded(
     view = memoryview(frame)
     sent = 0
     total = len(view)
-    try:
-        while sent < total:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise WriteTimeoutError("socket write timed out", wrote_any=sent > 0)
-            _set_send_timeout(sock, remaining)
-            try:
-                n = sock.send(view[sent : sent + _WRITE_CHUNK_BYTES])
-            except (BlockingIOError, TimeoutError, ssl.SSLWantWriteError):
-                if time.monotonic() >= deadline:
-                    raise WriteTimeoutError(
-                        "socket write timed out", wrote_any=sent > 0
-                    ) from None
-                continue
-            if n <= 0:
-                raise OSError("socket connection broken")
-            sent += n
-            if wrote_flag is not None:
-                wrote_flag[0] = True
-    finally:
-        _set_send_timeout(sock, None)
+    while sent < total:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise WriteTimeoutError("socket write timed out", wrote_any=sent > 0)
+        _set_send_timeout(sock, remaining)
+        try:
+            n = sock.send(view[sent : sent + _WRITE_CHUNK_BYTES])
+        except (BlockingIOError, TimeoutError, ssl.SSLWantWriteError):
+            if time.monotonic() >= deadline:
+                raise WriteTimeoutError(
+                    "socket write timed out", wrote_any=sent > 0
+                ) from None
+            continue
+        if n <= 0:
+            raise OSError("socket connection broken")
+        sent += n
+        if wrote_flag is not None:
+            wrote_flag[0] = True
 
 
 def enable_keepalive(raw: socket.socket) -> None:

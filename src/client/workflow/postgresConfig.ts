@@ -255,16 +255,15 @@ export interface WorkflowPgTxOptions {
   readonly sleepFn?: (ms: number) => Promise<void>;
 }
 
-/** Replay a transaction only on PostgreSQL errors that guarantee rollback. */
-export async function runWorkflowPgTx<T>(
-  sql: SQL,
-  operation: (tx: TransactionSQL) => Promise<T>,
+/** Replay an auto-commit SQL statement on PostgreSQL errors that guarantee rollback. */
+export async function runWorkflowPgStatement<T>(
+  operation: () => Promise<T>,
   options?: WorkflowPgTxOptions
 ): Promise<T> {
-  const execTx = async (): Promise<T> => {
+  const execOp = async (): Promise<T> => {
     for (let attempt = 1; ; attempt++) {
       try {
-        return await sql.begin(operation);
+        return await operation();
       } catch (error) {
         const state = extractSqlState(error);
         if (attempt >= MAX_TX_ATTEMPTS || !state || !RETRYABLE_SQL_STATES.has(state)) {
@@ -276,7 +275,16 @@ export async function runWorkflowPgTx<T>(
     }
   };
   if (options?.retryFailover) {
-    return await runWorkflowPgFailoverRetry(execTx, options.isClosed, options.sleepFn);
+    return await runWorkflowPgFailoverRetry(execOp, options.isClosed, options.sleepFn);
   }
-  return await execTx();
+  return await execOp();
+}
+
+/** Replay a transaction only on PostgreSQL errors that guarantee rollback. */
+export async function runWorkflowPgTx<T>(
+  sql: SQL,
+  operation: (tx: TransactionSQL) => Promise<T>,
+  options?: WorkflowPgTxOptions
+): Promise<T> {
+  return await runWorkflowPgStatement(() => sql.begin(operation), options);
 }

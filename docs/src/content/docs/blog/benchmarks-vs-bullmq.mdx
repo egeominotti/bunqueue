@@ -32,10 +32,12 @@ import BqIcon from '@components/BqIcon.astro';
 <Aside type="note" title="Live benchmark results">
   This post archives an earlier benchmark snapshot (originally published February 2026 and refreshed
   in July 2026 against BullMQ 5.79.3 on Redis 8.8.0). For the latest continuously maintained
-  comparison against BullMQ 6.7.12 on Redis 8.10.2 (both in-memory and on-disk, December 5, 2026),
-  see the live [Benchmark vs BullMQ](/guide/bullmq-benchmark/) page. In memory, bunqueue 2.9.26 adds
-  jobs 2.9-3.9x faster, drains backlogs 1.7-1.8x faster, and starts delayed jobs 11.95x closer to
-  due time; on disk, Redis with AOF drains backlogs 11.5-13.1x faster than single-file SQLite WAL.
+  comparison against BullMQ 6.7.12 on Redis 8.10.2 (both in-memory and on-disk, December 10, 2026),
+  see the live [Benchmark vs BullMQ](/guide/bullmq-benchmark/) page. In memory, bunqueue 2.9.27 adds
+  jobs 3.48-4.59x faster, drains backlogs 1.68-1.82x faster, retries 2.15x faster, and starts
+  delayed jobs 13.04x closer to due time; on disk, bunqueue leads bulk add 1.16x and delayed
+  precision 3.59x while Redis with AOF drains single-node backlogs 4.9-5.1x faster than single-file
+  SQLite WAL.
 </Aside>
 
 ## Test Environment
@@ -194,7 +196,7 @@ bunqueue does not win everywhere, and we would rather say so than publish a char
 
 These measurements describe bunqueue's memory/SQLite single-broker path, while
 BullMQ can scale across Redis Cluster. bunqueue now also offers a separate
-PostgreSQL 17–19 multi-broker backend, but this benchmark did not measure it and
+PostgreSQL 17-19 multi-broker backend, but this benchmark did not measure it and
 must not be quoted as PostgreSQL performance. For applications that fit on one
 SQLite server, the measured path retains the lower operational complexity shown
 here.

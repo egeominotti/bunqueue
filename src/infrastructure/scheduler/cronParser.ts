@@ -7,11 +7,15 @@ const CRON_FIELD_COUNT = 5;
 const CRON_WITH_SECONDS_FIELD_COUNT = 6;
 const MINUTE_MS = 60_000;
 const SECOND_MS = 1_000;
+const MAX_PARSED_CRON_CACHE = 4_096;
+const MAX_CACHED_CRON_KEY_LEN = 256;
 
 interface ParsedCronExpression {
-  calendar: string;
-  seconds: readonly number[] | null;
+  readonly calendar: string;
+  readonly seconds: readonly number[] | null;
 }
+
+const parsedCronCache = new Map<string, ParsedCronExpression>();
 
 function invalidSeconds(field: string, reason: string): never {
   throw new TypeError(`Invalid cron seconds field "${field}": ${reason}`);
@@ -66,20 +70,51 @@ function parseSeconds(field: string): number[] {
   return [...selected].sort((a, b) => a - b);
 }
 
-function parseCronExpression(expression: string): ParsedCronExpression {
-  const trimmed = expression.trim();
-  if (trimmed.startsWith('@') && !/\s/.test(trimmed)) {
-    return { calendar: trimmed, seconds: null };
+function normalizeCronExpression(expression: string): string {
+  return expression.trim().replace(/\s+/g, ' ');
+}
+
+function parseCronExpression(normalized: string): ParsedCronExpression {
+  if (normalized.startsWith('@') && !normalized.includes(' ')) {
+    return Object.freeze({ calendar: normalized, seconds: null });
   }
 
-  const fields = trimmed ? trimmed.split(/\s+/) : [];
+  const fields = normalized ? normalized.split(' ') : [];
   if (fields.length === CRON_FIELD_COUNT) {
-    return { calendar: fields.join(' '), seconds: null };
+    return Object.freeze({ calendar: fields.join(' '), seconds: null });
   }
   if (fields.length === CRON_WITH_SECONDS_FIELD_COUNT) {
-    return { calendar: fields.slice(1).join(' '), seconds: parseSeconds(fields[0]) };
+    return Object.freeze({
+      calendar: fields.slice(1).join(' '),
+      seconds: Object.freeze(parseSeconds(fields[0])),
+    });
   }
   throw new TypeError('Cron expression must have 5 fields, or 6 fields with leading seconds');
+}
+
+function cacheParsedCron(key: string, parsed: ParsedCronExpression): void {
+  if (key.length > MAX_CACHED_CRON_KEY_LEN) return;
+  if (parsedCronCache.has(key)) {
+    parsedCronCache.delete(key);
+  } else if (parsedCronCache.size >= MAX_PARSED_CRON_CACHE) {
+    const oldest = parsedCronCache.keys().next().value;
+    if (oldest !== undefined) parsedCronCache.delete(oldest);
+  }
+  parsedCronCache.set(key, parsed);
+}
+
+function resolveNextCronRun(expression: string, fromTime: number, timezone?: string): number {
+  const normalized = normalizeCronExpression(expression);
+  const cached = parsedCronCache.get(normalized);
+  if (cached !== undefined) {
+    parsedCronCache.delete(normalized);
+    parsedCronCache.set(normalized, cached);
+    return getNextParsedRun(cached, fromTime, timezone);
+  }
+  const parsed = parseCronExpression(normalized);
+  const next = getNextParsedRun(parsed, fromTime, timezone);
+  if (next > 0) cacheParsedCron(normalized, parsed);
+  return next;
 }
 
 function parseNativeCron(calendar: string, fromTime: number, timezone?: string): Date | null {
@@ -119,8 +154,7 @@ function getNextParsedRun(
  */
 export function validateCronExpression(expression: string, timezone?: string): string | null {
   try {
-    const parsed = parseCronExpression(expression);
-    if (getNextParsedRun(parsed, Date.now(), timezone) === 0) {
+    if (resolveNextCronRun(expression, Date.now(), timezone) === 0) {
       return 'Cron expression has no future occurrences';
     }
     return null;
@@ -141,7 +175,7 @@ export function getNextCronRun(
   fromTime: number = Date.now(),
   timezone?: string
 ): number {
-  return getNextParsedRun(parseCronExpression(expression), fromTime, timezone);
+  return resolveNextCronRun(expression, fromTime, timezone);
 }
 
 /**

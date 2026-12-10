@@ -65,6 +65,10 @@ export class QueueManagerLocks extends QueueManagerAck {
     lockMgr.unregisterClientJob(clientId, jobId, this.contextFactory.getLockContext());
   }
 
+  detachEndedClientJob(jobId: JobId): void {
+    lockMgr.detachEndedClientJob(jobId, this.contextFactory.getLockContext());
+  }
+
   releaseClientJobs(clientId: string): Promise<number> {
     return lockMgr.releaseClientJobs(clientId, this.contextFactory.getLockContext());
   }

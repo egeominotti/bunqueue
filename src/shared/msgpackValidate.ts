@@ -32,24 +32,61 @@ function popCompleted(slots: number[]): void {
 }
 
 /**
- * Verify that `msgpackr`'s JS UTF-8 decoder (`readStringJS`) lands at exact `start + len`.
- * Without native acceleration (Alpine Docker, compiled binaries), `readStringJS` advances
- * 2/3/4 bytes on UTF-8 lead bytes without clamping to `end`, so a truncated trailing lead
- * byte would over-read past `strEnd` and desynchronize subsequent MessagePack opcodes.
+ * Validate UTF-8 / WTF-8 string bytes over `buf[start..start+len)` with an unrolled 4-byte
+ * ASCII fast-path so `msgpackr`'s `readStringJS` cannot over-read past `end` or decode
+ * malformed sequences (lone continuations, overlongs, bad continuations, > U+10FFFF).
+ * Permits 3-byte WTF-8 surrogates (`0xED 0xA0..0xBF 0x80..0xBF`) emitted by `msgpackr` for
+ * JS strings with unpaired UTF-16 code units so encode->decode roundtrips stay intact.
  */
 function validateStringBytes(buf: Uint8Array, start: number, len: number): void {
-  const strEnd = start + len;
+  const end = start + len;
+  const end4 = end - 3;
   let i = start;
-  while (i < strEnd) {
-    const b = buf[i];
-    if ((b & 0x80) === 0) i += 1;
-    else if ((b & 0xe0) === 0xc0) i += 2;
-    else if ((b & 0xf0) === 0xe0) i += 3;
-    else if ((b & 0xf8) === 0xf0) i += 4;
-    else i += 1;
-  }
-  if (i !== strEnd) {
-    throw new Error('Truncated UTF-8 sequence in MessagePack string');
+  while (i < end) {
+    while (i < end4 && ((buf[i] | buf[i + 1] | buf[i + 2] | buf[i + 3]) & 0x80) === 0) {
+      i += 4;
+    }
+    if (i >= end) break;
+    const b0 = buf[i];
+    if (b0 < 0x80) {
+      i += 1;
+      continue;
+    }
+    if (b0 >= 0xc2 && b0 <= 0xdf) {
+      if (i + 1 >= end) throw new Error('Truncated UTF-8 sequence in MessagePack string');
+      if ((buf[i + 1] & 0xc0) !== 0x80) {
+        throw new Error('Invalid UTF-8 sequence in MessagePack string');
+      }
+      i += 2;
+      continue;
+    }
+    if (b0 >= 0xe0 && b0 <= 0xef) {
+      if (i + 2 >= end) throw new Error('Truncated UTF-8 sequence in MessagePack string');
+      const b1 = buf[i + 1];
+      const b2 = buf[i + 2];
+      const ok =
+        (b2 & 0xc0) === 0x80 &&
+        ((b0 === 0xe0 && b1 >= 0xa0 && b1 <= 0xbf) || (b0 !== 0xe0 && (b1 & 0xc0) === 0x80));
+      if (!ok) throw new Error('Invalid UTF-8 sequence in MessagePack string');
+      i += 3;
+      continue;
+    }
+    if (b0 >= 0xf0 && b0 <= 0xf4) {
+      if (i + 3 >= end) throw new Error('Truncated UTF-8 sequence in MessagePack string');
+      const b1 = buf[i + 1];
+      const b2 = buf[i + 2];
+      const b3 = buf[i + 3];
+      const ok =
+        (b2 & 0xc0) === 0x80 &&
+        (b3 & 0xc0) === 0x80 &&
+        ((b0 === 0xf0 && b1 >= 0x90 && b1 <= 0xbf) ||
+          (b0 === 0xf4 && b1 >= 0x80 && b1 <= 0x8f) ||
+          (b0 > 0xf0 && b0 < 0xf4 && (b1 & 0xc0) === 0x80));
+      if (!ok) throw new Error('Invalid UTF-8 sequence in MessagePack string');
+      i += 4;
+      continue;
+    }
+    throw new Error('Invalid UTF-8 sequence in MessagePack string');
   }
 }
 

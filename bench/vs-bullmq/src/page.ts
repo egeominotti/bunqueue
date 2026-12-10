@@ -194,7 +194,7 @@ Both engines persist to the exact same NVMe storage volume: bunqueue with SQLite
 ${fpRow('memory')}
 ${fpRow('durable')}
 
-**Why Redis uses less RAM per queued job:** Redis stores keys and list elements in hand-tuned C \`listpack\`/SDS structures with zero JavaScript object headers. bunqueue holds rich typed job objects plus secondary lookup indexes in the JavaScriptCore heap, trading higher per-million-job RAM for single-binary ergonomics and rich native queries. For multi-million-job durable backlogs across multiple hosts, deploy bunqueue with [PostgreSQL 17-19](/guide/databases/).
+**Why Redis uses less RAM per queued job:** Redis stores keys and list elements in hand-tuned C \`listpack\`/SDS structures with zero JavaScript object headers. bunqueue uses \`CompactJob\` inline scheduling slots, parallel-column \`PriorityHeapStorage\`, 128-entry \`Float64Array\` \`TemporalIndex\` chunks, and frozen \`JobLocation\` flyweights inside the JavaScriptCore heap (cutting 1M-job Linux RSS from 2,392-2,473 MiB in v2.9.26 to ${num(fpMemBq)}-${num(fpDurBq)} MiB in v${v.bunqueue}), trading ~2x higher per-million-job RAM than C Redis for single-binary ergonomics and rich native queries. For multi-million-job durable backlogs across multiple hosts, deploy bunqueue with [PostgreSQL 17-19](/guide/databases/).
 
 ## Engineering decision matrix
 
@@ -207,7 +207,7 @@ ${fpRow('durable')}
       title: 'Choose bunqueue ${v.bunqueue}',
       summary: 'Single binary or embedded Bun library with MessagePack TCP, built-in DLQ, Cron, FlowProducer, Workflows, MCP, and optional PostgreSQL 17-19 active-active HA.',
       bestFor: 'Fast in-memory ingestion (${num(mBulk.bunqueue!.median)}/s bulk), tight delayed timers (${ms(mDelay50.bunqueue!.median)} ms p50), durable workloads under ~${num(dDrain4.bunqueue!.median)} jobs/s per SQLite broker, or multi-pod K8s fleets on PostgreSQL.',
-      avoidWhen: 'You require >10,000 jobs/s single-node durable disk drains without PostgreSQL, or strict sub-1 GiB broker RAM for >1M queued jobs.',
+      avoidWhen: 'You require >8,000 jobs/s single-node durable disk drains without PostgreSQL, or strict sub-1 GiB broker RAM for >1M queued jobs.',
       href: '/guide/migration/',
       cta: 'Migrate from BullMQ',
       tone: 'emerald',

@@ -22,7 +22,7 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 <TldrCard
   items={[
     'Core SQLite/memory (Ryzen 9 9950X3D): 729,395 jobs/s internal in-memory push, 186,384 jobs/s public Embedded on-disk addBulk, 158,779 jobs/s clean TCP PUSHB, 60,835 ops/s Embedded durable: true.',
-    'Post-v2.9.26 RAM & GC optimization (commit 0def20f6, macOS Bun 1.4.5): 1M queued jobs RSS cut -60.5% (1,965.5 -> 775.9 MiB, 784 B/job), GC heap objects -79.7% (25.04 -> 5.08/job), 1M bulk push +24.7% (1.48M jobs/s), TCP 10k/s p99 pickup -64.6% (70.73 -> 25.02 ms).',
+    'v2.9.27 native macOS gains (Bun 1.4.5): 1M queued jobs RSS cut -60.5% (1,965.5 -> 775.9 MiB, 784 B/job), heap objects -79.7%, TCP 10k/s p99 pickup -64.6%, Embedded SQLite drain +60.8%, durable: true p99 -91.9% (1,855.9 -> 149.8 us), retryDlq() 4.71x, TCP PUSHB +36.2%, Workflow TCP linear +43.0%, and bunqueue-mcp 25-session HTTP RSS -69.4%.',
     'PostgreSQL multi-broker (Apple M1 Max, 16 consumers): 2 brokers hit 8,004-8,494 lifecycle jobs/s, beating 1 broker (6,550-6,945) while 4 brokers add availability (7,168-7,788).',
     'Workflow Engine (Ryzen 9 9950X3D): 3,187 linear workflows/s on one TCP Engine, scaling horizontally to 25,873 wf/s across 12 Embedded engines.',
     'Looking for BullMQ/Redis or 6-language SDK comparisons? See Benchmark vs BullMQ, SDK Performance, and v2.9.4 Performance.',
@@ -76,24 +76,24 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 **Maximum host scale (12 concurrent instances on one Ryzen 9 9950X3D):** 12 Embedded instances x 1M jobs reached **2,008,704 jobs/s** aggregate lifecycle (36M/36M verified, 37.4 GiB RSS); 12 TCP broker/client pairs x 50K reached **46,937 jobs/s** aggregate drain (1.8M/1.8M verified, 5.2 GiB RSS).
 
-## In-memory RAM & GC footprint (commit `0def20f6`)
+## v2.9.27 RAM, SQLite WAL, TCP, Workflow & MCP HTTP gains
 
-After `v2.9.26`, commit [`0def20f6`](https://github.com/egeominotti/bunqueue/commit/0def20f6044bcfd8f21f3ebc17ddf4769ebdf299) redesigned four internal structures (`CompactJob`, parallel-column `PriorityHeapStorage`, 128-entry `Float64Array` `TemporalIndex` chunks, and frozen `queue`/`dlq` `JobLocation` flyweights) with zero business-logic changes. Measured before vs after on native macOS (Bun `1.4.5`, identical 1M-job and TCP 10k/s workloads; [full 2.5D isometric breakdown ->](/blog/cutting-memory-footprint-60-percent/)):
+In `v2.9.27`, four internal structures (`CompactJob`, parallel-column `PriorityHeapStorage`, 128-entry `Float64Array` `TemporalIndex` chunks, and frozen `queue`/`dlq` `JobLocation` flyweights) were paired with full-surface SQLite WAL, TCP, Workflow Engine, and `bunqueue-mcp` HTTP optimizations with zero business-logic changes. Measured before vs after on native macOS (Bun `1.4.5`; [memory deep dive ->](/blog/cutting-memory-footprint-60-percent/) and [v2.9.27 release notes ->](/blog/bunqueue-v2-9-27/)):
 
 <MetricBars
-  eyebrow="memory & gc optimization · bun 1.4.5 · commit 0def20f6"
+  eyebrow="memory & gc optimization · bun 1.4.5 · bunqueue v2.9.27"
   title="1M-job resident memory (RSS) and JS heap before vs after"
-  caption="Measured natively on macOS with Bun 1.4.5 on the identical 1,000,000-job workload before and after commit 0def20f6."
+  caption="Measured natively on macOS with Bun 1.4.5 on the identical 1,000,000-job workload before and after the CompactJob redesign."
   unit="MiB (lower is better)"
   rows={[
-    { label: '1M-job RSS (before)', sub: '2,032 B/job · 25.04 heap objects/job', value: 1965.5, display: '1,965.5 MiB', tone: 'rose' },
-    { label: '1M-job RSS (after 0def20f6)', sub: '784 B/job · 5.08 heap objects/job (-60.5%)', value: 775.9, display: '775.9 MiB', highlight: true, tone: 'emerald' },
-    { label: '1M-job JS Heap (before)', sub: '1,471 B/job live heap', value: 1403.3, display: '1,403.3 MiB', tone: 'amber' },
-    { label: '1M-job JS Heap (after 0def20f6)', sub: '562 B/job live heap (-61.8%)', value: 536.0, display: '536.0 MiB', highlight: true, tone: 'indigo' },
+    { label: '1M-job RSS (v2.9.26)', sub: '2,032 B/job · 25.04 heap objects/job', value: 1965.5, display: '1,965.5 MiB', tone: 'rose' },
+    { label: '1M-job RSS (v2.9.27)', sub: '784 B/job · 5.08 heap objects/job (-60.5%)', value: 775.9, display: '775.9 MiB', highlight: true, tone: 'emerald' },
+    { label: '1M-job JS Heap (v2.9.26)', sub: '1,471 B/job live heap', value: 1403.3, display: '1,403.3 MiB', tone: 'amber' },
+    { label: '1M-job JS Heap (v2.9.27)', sub: '562 B/job live heap (-61.8%)', value: 536.0, display: '536.0 MiB', highlight: true, tone: 'indigo' },
   ]}
 />
 
-| Metric (native macOS, Bun 1.4.5) | Before | After (`0def20f6`) | Delta |
+| Metric (native macOS, Bun 1.4.5) | v2.9.26 | v2.9.27 | Delta |
 | --- | ---: | ---: | ---: |
 | 1M queued jobs RSS | `1,965.5 MiB` (`2,032 B/job`) | **`775.9 MiB`** (`784 B/job`) | **`-60.5%`** (`-1.16 GiB`) |
 | 1M queued jobs JS Heap | `1,403.3 MiB` (`1,471 B/job`) | **`536.0 MiB`** (`562 B/job`) | **`-61.8%`** |
@@ -101,6 +101,27 @@ After `v2.9.26`, commit [`0def20f6`](https://github.com/egeominotti/bunqueue/com
 | 1M bulk push throughput | `1,188,427 jobs/s` | **`1,482,418 jobs/s`** | **`+24.7%`** |
 | 100K drain from 1M backlog | `563,142 jobs/s` | **`610,479 jobs/s`** | **`+8.4%`** |
 | TCP 10k/s pickup latency (`p95` / `p99`) | `36.30` / `70.73 ms` | **`14.28` / `25.02 ms`** | **`-60.7%` / `-64.6%`** |
+
+### End-to-end A/B campaign across SQLite WAL, TCP, Workflows, MCP HTTP & SSE (`v2.9.26` vs `v2.9.27`)
+
+Measured on native macOS (Apple M5 Max, 18 cores, 64 GiB RAM, Bun `1.4.5`, zero Docker/VM; fresh child process, fresh temporary SQLite directory, and dynamic TCP/HTTP ports per sample, 1 warm-up discarded + 3 measured runs, strict count conservation verified):
+
+| Workload (Apple M5 Max, Bun 1.4.5) | v2.9.26 median | v2.9.27 median | Delta |
+| --- | ---: | ---: | ---: |
+| 1M in-memory RSS / JS Heap / objects per job | `1,642.56 MiB` / `1,381.99 MiB` / `23.94` | **`709.78 MiB` / `475.78 MiB` / `3.18`** | **`-56.8%` / `-65.6%` / `-86.7%`** |
+| 1M in-memory `pushBatch` (`16` queues) | `882,774 jobs/s` | **`1,271,682 jobs/s`** | **`+44.1%`** |
+| Embedded SQLite WAL `addBulk` (`20K` jobs) | `92,199 jobs/s` | **`119,223 jobs/s`** | **`+29.3%`** |
+| Embedded SQLite WAL `Worker` drain (`20K`, `c=32`, result) | `4,521 jobs/s` | **`7,269 jobs/s`** | **`+60.8%`** |
+| Embedded `durable: true` sequential `add` (`2K` commits) | `9,867 ops/s` (`p99` `1,855.9 us`) | **`14,350 ops/s`** (`p99` **`149.8 us`**) | **`+45.4%` (`-91.9%` `p99`)** |
+| Embedded SQLite WAL `retryDlq()` (`1K` failed jobs) | `9,619 jobs/s` | **`45,276 jobs/s`** | **`4.71x`** |
+| TCP SQLite WAL `PUSHB` `addBulk` (`20K` jobs) | `79,686 jobs/s` | **`108,571 jobs/s`** | **`+36.2%`** |
+| TCP raw single `add` (`autoBatch: false`, `32` in flight) | `21,088 ops/s` | **`25,922 ops/s`** | **`+22.9%`** |
+| TCP SQLite WAL `Worker` drain (`20K`, `c=32`, `b=50`) | `11,298 jobs/s` | **`12,546 jobs/s`** | **`+11.0%`** |
+| TCP SQLite WAL `10K/s` pickup (`p50` / `p95` / `p99`) | `147.15` / `232.24` / `236.36 ms` | **`72.97` / `96.19` / `99.00 ms`** | **`-50.4%` / `-58.6%` / `-58.1%`** |
+| Workflow Engine TCP (`linear` / `parallel` / `compensation`) | `758` / `639` / `617 wf/s` | **`1,084` / `881` / `743 wf/s`** | **`+43.0%` / `+37.9%` / `+20.4%`** |
+| Workflow Engine Embedded (`linear` / `parallel` / `signal` resume) | `637` / `523` / `1,142 wf/s` | **`729` / `711` / `1,524 wf/s`** | **`+14.4%` / `+35.9%` / `+33.5%`** |
+| `bunqueue-mcp` HTTP (`25` sessions RSS / connect / `callTool`) | `316.83 MiB` / `112.21 ms` / `7,583/s` | **`97.05 MiB` / `29.72 ms` / `9,192/s`** | **`-69.4%` / `3.78x` / `+21.2%`** |
+| HTTP SSE `/jobs/:id/stream` (`100` clients x `100` chunks) | new in `v2.9.27` | **`200,691 frames/s`** (`49.83 ms`, `10,000` frames) | **`0` drops** |
 
 ## PostgreSQL multi-broker scaling
 
@@ -188,7 +209,7 @@ RATE_LIMIT_MAX_REQUESTS=1000000 bun run bench:workflow:scale
 </details>
 
 <Aside type="note" title="Related benchmark reports">
-  - [Benchmark vs BullMQ 6.7.12 & Redis 8.10.2](/guide/bullmq-benchmark/): head-to-head 2026-12-05 AMD Ryzen 9 9950X comparison (3.87x bulk, 2.87x concurrent, 1.79x drain, 11.95x delayed precision in RAM; honest SQLite WAL vs Redis AOF trade-offs) with 2.5D isometric diagrams
+  - [Benchmark vs BullMQ 6.7.12 & Redis 8.10.2](/guide/bullmq-benchmark/): head-to-head 2026-12-10 AMD Ryzen 9 9950X comparison (bunqueue 2.9.27: 4.59x bulk, 3.48x concurrent, 1.82x drain, 13.04x delayed precision in RAM; 1.16x bulk on disk; SQLite WAL drain 2.3x faster vs v2.9.26 (honest Redis AOF trade-offs)) with 2.5D isometric diagrams
   - [SDK Performance](/guide/sdk-benchmarks/): all four language SDKs against one broker
   - [v2.9.4 Release Performance](/guide/version-performance-2-9-4/): 11-release lifecycle comparison
 </Aside>

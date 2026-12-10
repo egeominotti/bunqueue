@@ -34,6 +34,7 @@ export class QueueManagerServices extends QueueManagerObservability {
     if (queued.find(targetId)?.cronName !== cronName) return;
     queued.remove(targetId);
     shard.decrementQueued(targetId);
+    shard.removeFromTemporalIndex(targetId);
     shard.releaseUniqueKey(queue, uniqueKey);
     this.jobIndex.delete(targetId);
     this.storage?.deleteJob(targetId);

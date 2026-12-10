@@ -43,27 +43,13 @@ func (w *Worker) runJob(deliveryID uint64, raw map[string]any, token string) {
 		return
 	}
 	if procErr != nil {
-		w.failJob(job, token, procErr, raw, release)
+		w.failJob(deliveryID, job, token, procErr, raw, release)
 		return
 	}
-	// Preserve explicit nil result so (nil, nil) persists null on the broker.
-	ackCmd := map[string]any{
-		"cmd":    "ACK",
-		"id":     job.ID(),
-		"result": result,
-	}
-	if token != "" {
-		ackCmd["token"] = token
-	}
-	response, err := w.callTerminalWithRetry(ackCmd)
+	applied, err := w.ackJob(deliveryID, job.ID(), result, token)
 	release()
 	if err != nil {
 		w.emit("error", err)
-		return
-	}
-	applied, outcomeErr := terminalOutcomeApplied(response)
-	if outcomeErr != nil {
-		w.emit("error", outcomeErr)
 		return
 	}
 	if !applied {
@@ -104,7 +90,8 @@ type panicError struct {
 func (e *panicError) Error() string { return e.message }
 func (e *panicError) Unwrap() error { return e.cause }
 
-func (w *Worker) failJob(job *Job, token string, procErr error, raw map[string]any, release func()) {
+func (w *Worker) failJob(deliveryID uint64, job *Job, token string, procErr error, raw map[string]any, release func()) {
+	w.retireAckAndCheckFlush(deliveryID)
 	cap := asInt(raw["stackTraceLimit"])
 	if cap <= 0 {
 		cap = workerMaxStackLines
@@ -150,19 +137,30 @@ func (w *Worker) failJob(job *Job, token string, procErr error, raw map[string]a
 
 func (w *Worker) markDeliveryTransitioned(deliveryID uint64) {
 	w.mu.Lock()
+	var shouldFlush bool
 	if entry, ok := w.active[deliveryID]; ok {
 		entry.transitioned = true
 		w.active[deliveryID] = entry
+		w.retireAckEligibilityLocked(deliveryID)
 		w.notifyActiveChanged()
+		shouldFlush = w.maybeTriggerAckFlushLocked()
 	}
 	w.mu.Unlock()
+	if shouldFlush {
+		go w.runAckFlushLoop()
+	}
 }
 
 func (w *Worker) finishJob(deliveryID uint64, _ string, _ string) {
 	w.mu.Lock()
+	w.retireAckEligibilityLocked(deliveryID)
 	delete(w.active, deliveryID)
 	w.notifyActiveChanged()
+	shouldFlush := w.maybeTriggerAckFlushLocked()
 	w.mu.Unlock()
+	if shouldFlush {
+		go w.runAckFlushLoop()
+	}
 }
 
 // signalStopLocked marks the worker stopped and wakes a pending waitOrStop.
@@ -203,7 +201,13 @@ func emptyPullDelay(pollTimeoutMs int) time.Duration {
 
 func (w *Worker) emit(event string, args ...any) {
 	w.mu.Lock()
-	callbacks := append([]func(...any){}, w.listeners[event]...)
+	registered := w.listeners[event]
+	if len(registered) == 0 {
+		w.mu.Unlock()
+		return
+	}
+	callbacks := make([]func(...any), len(registered))
+	copy(callbacks, registered)
 	w.mu.Unlock()
 	for _, fn := range callbacks {
 		func() {

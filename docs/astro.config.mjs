@@ -92,8 +92,8 @@ export default defineConfig({
   // processor, so .mdx tables no longer need the deprecated top-level
   // `markdown.gfm` flag. Keep `gfm: true` here: without it every GFM table
   // in a .md or .mdx page is emitted as literal |---| text.
-  // rehypeTableLabels labels every Markdown table cell with its column name, which
-  // docs-tables.css uses to show tables as cards on phones (see the plugin).
+  // rehypeTableLabels wraps every Markdown table in .docs-table-scroll at build time
+  // and preserves ARIA roles/labels while docs-tables.css keeps real scrollable tables.
   markdown: {
     processor: unified({ gfm: true, rehypePlugins: [rehypeTableLabels] }),
   },

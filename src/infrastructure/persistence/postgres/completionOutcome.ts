@@ -98,7 +98,7 @@ export async function completePostgresJob(
         WHERE namespace = ${ctx.config.namespace} AND id = ${String(id)}
       `;
     }
-    await recordPostgresEvent(tx, ctx, {
+    const eventId = await recordPostgresEvent(tx, ctx, {
       queue: job.queue,
       type: 'completed',
       jobId: id,
@@ -115,6 +115,7 @@ export async function completePostgresJob(
       job.repeat !== null &&
       (job.repeat.limit === undefined || job.repeat.count < job.repeat.limit);
     const successorInput = shouldRepeat ? buildRepeatSuccessor(job, now) : null;
+    let repeatSuccessorId: JobId | undefined;
     if (successorInput) {
       if (!(await tryLockPostgresRepeatQueues(tx, ctx, [job.queue]))) {
         throw new Error(`Queue ${job.queue} is being obliterated; retry completion`);
@@ -129,7 +130,16 @@ export async function completePostgresJob(
         VALUES (${ctx.config.namespace}, ${String(job.id)}, ${String(admitted.job.id)})
         ON CONFLICT (namespace, original_id) DO UPDATE SET successor_id = excluded.successor_id
       `;
+      repeatSuccessorId = admitted.job.id;
     }
-    return { applied: true, alreadyFinalized: false, job, state: 'completed' };
+    return {
+      applied: true,
+      alreadyFinalized: false,
+      job,
+      state: 'completed',
+      removed,
+      eventId,
+      ...(repeatSuccessorId && { repeatSuccessorId }),
+    };
   });
 }

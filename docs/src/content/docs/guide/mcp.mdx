@@ -241,7 +241,7 @@ BUNQUEUE_MCP_TRANSPORT=http BUNQUEUE_MCP_HTTP_TOKEN=change-me bunx --package=bun
 claude mcp add --transport http bunqueue http://127.0.0.1:6791/mcp --header "Authorization: Bearer change-me"
 ```
 
-Terminate TLS at a reverse proxy (Caddy or nginx with `proxy_buffering off`); sessions live in memory (max 100, 30 min idle TTL).
+Terminate TLS at a reverse proxy (Caddy or nginx with `proxy_buffering off`); sessions live in memory (max 100, 30 min idle TTL) and share one singleton JSON-schema validator plus module-hoisted Zod v4 tool schemas (`-69.4%` server RSS across 25 sessions in `v2.9.27`: `316.83 -> 97.05 MiB` on native macOS Bun 1.4.5, `3.78x` faster session connect).
 
 <details>
 <summary>Reverse proxy Host/Origin checks & HTTP limits</summary>

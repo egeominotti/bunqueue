@@ -1,6 +1,6 @@
 ---
 title: 'AI, LLM & GPU Job Queues: TPM, Routing & Agents'
-description: 'Run LLM APIs, heterogeneous H100/A100 GPU fleets, and durable AI agents on bunqueue with TPM weight limits, capability tags, overflow tiers, and SSE streaming.'
+description: 'Build AI apps, OpenAI/Anthropic TPM queues, live SSE token streaming, and GPU worker fleets on bunqueue with SQLite WAL or PostgreSQL 17-19 HA.'
 head:
   - tag: meta
     attrs:
@@ -18,27 +18,37 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · ai, llm &amp; gpu</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">The operational backbone for <em>AI &amp; GPU fleets.</em></h1>
-  <p class="bq-hero-sub">Enforce LLM Tokens-Per-Minute (TPM) budgets, route heterogeneous H100/A100 workers on one queue, spill overflow onto spot capacity, stream tokens directly over SSE, and checkpoint long-running AI agents in one MIT binary.</p>
+  <h1 class="bq-hero-h1 bq-bench-h1">Built for <em>AI apps, LLMs &amp; GPU workers.</em></h1>
+  <p class="bq-hero-sub">Start with one SQLite file for OpenAI, Anthropic, or Gemini apps (TPM token budgets, live SSE streaming, and job TTLs), and scale to heterogeneous H100/A100 GPU workers, spot overflow tiers, and durable agents in the same MIT binary.</p>
 </div>
 
 <TldrCard
-  title="Why AI & GPU teams run on bunqueue"
+  title="Start small on APIs or scale to GPU pools"
   items={[
+    'Calling OpenAI / Anthropic / Gemini (zero GPUs): drop into one embedded SQLite file, enforce TPM limits with weight so you never hit 429s, expire stale chat prompts with ttl, and stream tokens over SSE.',
     'Weighted TPM rate limiting (weight): charge estimated prompt+completion tokens against 64-bit queue, tenant-group, and worker rate budgets without deadlocking oversize prompts.',
-    'Stateless GPU capability routing (tags): run H100, A100, EU/US regions, and pre-loaded models on a single queue via ALL (@>) tag matching with strict per-group FIFO.',
-    'Overflow & spot burst tiers (minWaitMs, minWaiting): keep primary workers hot and wake fallback/spot pools only when wait age and backlog cross your thresholds.',
+    'Stateless capability routing (tags) & overflow tiers (minWaitMs, minWaiting): route H100, A100, EU/US regions, or model pools on one queue and wake spot/fallback workers only under backlog spikes.',
     'Native token streaming & durable agents: emit tokens with job.stream() straight to HTTP SSE /jobs/:id/stream with replay, and pair with Durable Sagas + 79 MCP tools.',
   ]}
 />
 
 <DocIsoDiagram id="guide/ai-gpu-queues" />
 
+## Start at your scale: LLM APIs or self-hosted GPUs
+
+You do not need a GPU cluster to benefit from bunqueue's AI primitives. Most teams start with an embedded SQLite queue in their web app and adopt tags, overflow pools, or PostgreSQL HA only as traffic grows:
+
+| Your setup | Recommended primitives | Storage |
+| --- | --- | --- |
+| **SaaS app / chatbot calling OpenAI, Anthropic, or Gemini** | `weight` (TPM limit) + `job.stream()` (browser SSE) + `ttl` (drop stale prompts) + `group` (per-user fairness) | Embedded **SQLite WAL** (1 file, zero Redis) |
+| **Multi-step AI agents & tool workflows** | Built-in [Workflow Engine](/guide/workflow/) (`.step`, `compensate`, `.waitFor()` human approval) + [79 MCP tools](/guide/mcp/) | SQLite WAL or PostgreSQL 17-19 |
+| **Self-hosted GPU fleet (vLLM, PyTorch, ComfyUI)** | `tags` (`gpu:h100`, `region:eu`, `model:llama3`) + `minWaitMs`/`minWaiting` spot overflow + Python/Go/Rust SDKs | Standalone SQLite or **PostgreSQL 17-19 HA** |
+
 ## Replacing the 5-System AI Infrastructure Stack
 
 Most production AI backends end up gluing five separate pieces together: a queue broker for retries, custom Lua scripts for LLM token budgets, 15-30 fragmented queues for GPU/region routing, Redis Pub/Sub for SSE token streaming, and a separate durable workflow cluster for multi-step agents.
 
-| AI / GPU requirement | Traditional cobbled stack | Native bunqueue primitive |
+| AI / GPU requirement | Traditional multi-tool stack | Native bunqueue primitive |
 | --- | --- | --- |
 | **LLM Tokens-Per-Minute (TPM)** | RPM-only queue + custom Lua scripts | Per-job `weight` (`1..Number.MAX_SAFE_INTEGER`, 64-bit `BIGINT` in PG v25) |
 | **Heterogeneous GPU / region routing** | Dozens of fragmented queues (`h100-eu`, `a100-us`...) | Stateless `tags` on `PULL`/`PULLB` (`@>` ALL containment + PG v26 partial GIN) |
@@ -200,7 +210,7 @@ Most AI teams build their web API in **TypeScript** (Next.js, Hono, Elysia, Bun)
 
 1. **TypeScript API** enqueues `{ prompt }` with `weight: estimatedTokens` and `tags: ['gpu:h100']`, returning `{ jobId }` immediately (`202 Accepted`).
 2. **Python GPU worker** pulls matching jobs, calls `job.stream(token, event="token")` as each token arrives, and returns the final usage summary.
-3. **Browser client** connects directly to bunqueue's HTTP SSE endpoint `GET /jobs/:id/stream` (or through a thin auth proxy) — surviving tab refreshes and flaky mobile networks via `Last-Event-ID` replay until `event: done`.
+3. **Browser client** connects directly to bunqueue's HTTP SSE endpoint `GET /jobs/:id/stream` (or through a thin auth proxy), surviving tab refreshes and flaky mobile networks via `Last-Event-ID` replay until `event: done`.
 
 ```javascript
 // Browser or API gateway consuming live tokens from the Python GPU worker
@@ -222,7 +232,7 @@ Read the complete protocol, replay caps, retry guarantees, Nginx `X-Accel-Buffer
 
 ## 5. Long-Running Durable AI Agents & MCP
 
-When an AI workflow spans minutes or hours — multiple LLM turns, external tool side effects, human approvals, or crash recovery across deployments — pair bunqueue queues with the built-in **Workflow Engine** and **MCP Server**:
+When an AI workflow spans minutes or hours (multiple LLM turns, external tool side effects, human approvals, or crash recovery across deployments), pair bunqueue queues with the built-in **Workflow Engine** and **MCP Server**:
 
 - **[Durable AI Agents](/guide/workflow/ai-agents/):** checkpoint each model turn so crashes resume from the last saved step without re-billing tokens, attach `compensate` rollbacks to side-effecting tool calls, and pause at zero CPU with `.waitFor('human-approval')`.
 - **[Agent SDK Integrations](/guide/workflow/agent-sdks/):** wrap Vercel AI SDK, Claude Agent SDK, OpenAI Agents SDK, Mastra, or LangGraph inside bunqueue's `AgentJournal`.

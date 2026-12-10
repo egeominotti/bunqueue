@@ -110,13 +110,10 @@ impl Connection {
     }
 
     pub fn ensure_connected(&self) -> Result<()> {
-        let mut events = Vec::new();
-        let result = {
+        self.with_telemetry(|mut events| {
             let mut inner = self.lock_inner();
             self.connect_locked(&mut inner, &mut events)
-        };
-        emit_all(self.options.telemetry.as_ref(), events);
-        result
+        })
     }
 
     /// Sends one protocol command. Calls are safe from multiple threads.
@@ -129,13 +126,10 @@ impl Connection {
         command_map: crate::Message,
         timeout: Duration,
     ) -> Result<crate::Message> {
-        let mut events = Vec::new();
-        let result = {
+        self.with_telemetry(|mut events| {
             let mut inner = self.lock_inner();
             self.call_locked(&mut inner, command_map, timeout, &mut events)
-        };
-        emit_all(self.options.telemetry.as_ref(), events);
-        result
+        })
     }
 
     pub(crate) fn try_call_if_connected_timeout(
@@ -143,8 +137,7 @@ impl Connection {
         command_map: crate::Message,
         timeout: Duration,
     ) -> Result<crate::Message> {
-        let mut events = Vec::new();
-        let result = match self.inner.try_lock() {
+        self.with_telemetry(|mut events| match self.inner.try_lock() {
             Ok(mut inner) => {
                 self.call_if_connected_locked(&mut inner, command_map, timeout, &mut events)
             }
@@ -155,9 +148,21 @@ impl Connection {
                 self.teardown_locked(&mut inner);
                 Err(Error::Closed)
             }
-        };
-        emit_all(self.options.telemetry.as_ref(), events);
-        result
+        })
+    }
+
+    fn with_telemetry<T>(
+        &self,
+        f: impl FnOnce(Option<&mut Vec<TelemetryEvent>>) -> Result<T>,
+    ) -> Result<T> {
+        if self.options.telemetry.is_some() {
+            let mut events = Vec::with_capacity(4);
+            let result = f(Some(&mut events));
+            emit_all(self.options.telemetry.as_ref(), events);
+            result
+        } else {
+            f(None)
+        }
     }
 
     pub fn hello(&self) -> Result<crate::Message> {

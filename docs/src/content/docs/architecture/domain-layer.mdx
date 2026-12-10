@@ -30,8 +30,8 @@ PostgreSQL shares the same public states and job contract, moving queue storage 
 | `uniqueKeyManager.ts` | Queue-scoped deduplication keys with TTL expiry |
 | `dlqShard.ts` | Per-queue DLQ storage, attempt history, auto-retry schedule, FIFO cap |
 | `dependencyTracker.ts` | `waitingDeps` map + reverse `dependencyIndex` (`depId -> Set<waitingJobId>`) |
-| `temporalManager.ts` | Delayed-job `runAt` MinHeap + queue-local skip lists for `clean()` |
-| `waiterManager.ts` | Queue-isolated cursor deques for zero-scan long-poll wakeups |
+| `temporalManager.ts` | Delayed-job `runAt` MinHeap + 128-entry `Float64Array` `TemporalIndex` chunks for `clean()` |
+| `waiterManager.ts` | Immediate + deferred long-poll waiter lanes (`tags`, `minWaitMs`, `minWaiting`) with `notifyEpoch` |
 | `shardCounters.ts` | O(1) shard totals and lazy per-queue `waiting`/`prioritized`/`delayed` counters |
 
 ## Sharding & Shard Composition
@@ -54,7 +54,7 @@ Queues route deterministically to `N` shards (power of 2 from CPU cores, max 64)
   steps={[
     { step: '01', title: 'Select Ready Candidate', sub: 'Drop TTL-expired; ungrouped first, else round-robin groups', tone: 'indigo' },
     { step: '02', title: 'Check Queue Concurrency', sub: 'Record job.id as active holder if active < limit', tone: 'amber' },
-    { step: '03', title: 'Acquire Rate & Group Slot', sub: 'Consume 1 token + group slot (rollback slot if denied)', tone: 'pink' },
+    { step: '03', title: 'Acquire Rate & Group Slot', sub: 'Consume job weight tokens + group slot (rollback if denied)', tone: 'pink' },
     { step: '04', title: 'Pop & Advance Cursor', sub: 'Remove from heap + secondary index, advance rotation', tone: 'emerald' },
   ]}
   branches={[

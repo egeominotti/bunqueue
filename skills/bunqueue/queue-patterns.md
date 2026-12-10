@@ -595,17 +595,16 @@ const queue = new Queue('tasks', { embedded: true });
 
 Same API: `add()`, `addBulk()`, `Worker(name, processor, opts)`, `FlowProducer.add()`, events, job options. For full migration guide, see [examples.md](examples.md)
 
-## Performance
+## Performance (`v2.9.27`, native macOS Bun 1.4.5)
 
-| Mode | Throughput | Data Loss Risk |
-|------|-----------|---------------|
-| Buffered (default) | ~100k jobs/sec | Pending application buffer; typical flush interval 10 ms, longer during stalls/retries |
-| Durable | ~10k jobs/sec | Bypasses application admission buffer; host/storage power-loss limitations remain |
-| Auto-batch (TCP) | ~145k ops/s concurrent | Inherits selected PUSH/PUSHB admission durability |
+| Mode | Measured Median (`v2.9.27`) | Data Loss Risk |
+|------|-----------------------------|---------------|
+| Buffered `addBulk` (Embedded SQLite WAL) | 119,223 jobs/sec (up to 186K on Ryzen 9 9950X3D) | Pending application buffer; typical flush interval 10 ms, longer during stalls/retries |
+| Durable `add` (`durable: true`, sequential) | 14,350 ops/sec (`p99` 149.8 us; up to 60.8K on Ryzen 9 9950X3D) | Bypasses application admission buffer; host/storage power-loss limitations remain |
+| TCP `PUSHB` bulk (on-disk SQLite WAL) | 108,571 jobs/sec (up to 158.8K on Ryzen 9 9950X3D) | Inherits selected PUSH/PUSHB admission durability |
+| 1M queued jobs in-memory RSS | 775.9 MiB (`784 B/job`, `-60.5%` vs `v2.9.26`) | In-memory unless `dataPath` or PostgreSQL 17-19 is configured |
 
-Throughput figures are indicative historical measurements. SQLite uses WAL with
-`synchronous=NORMAL`; durable admission does not guarantee unconditional
-power-loss safety.
+SQLite uses WAL with `synchronous=NORMAL`, `wal_autocheckpoint=8000`, and `journal_size_limit=67108864`; durable admission does not guarantee unconditional power-loss safety. See [Benchmarks](https://bunqueue.dev/guide/benchmarks/) for exact hardware, sample counts, and PostgreSQL multi-broker figures.
 
 ## More
 

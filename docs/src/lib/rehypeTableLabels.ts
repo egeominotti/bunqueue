@@ -1,15 +1,10 @@
 /**
  * Rehype plugin for Markdown tables:
  *  1. Wraps each Markdown `<table>` in `<div class="docs-table-scroll">` at build time so
- *     tables render framed and horizontally scrollable without client-side layout shift.
+ *     tables render framed and horizontally scrollable on every screen size without
+ *     client-side layout shift or collapsing rows into cards.
  *  2. Copies each column header's text onto the cells below it as `data-label`, and gives
- *     the table explicit ARIA roles.
- *
- * Below 600px, docs-tables.css lays every body row out as a card and prints the label
- * above each value, so a phone reader never scrolls sideways through a reference table.
- * Changing a table's `display` makes browsers drop its implicit table semantics; the
- * explicit roles keep rows, cells and column headers announced. Wider screens render
- * the table exactly as before: the attributes are inert there.
+ *     the table explicit ARIA roles for assistive technology.
  *
  * Long index tables (more than MAX_CARD_ROWS rows, such as the TCP command summary) get
  * no labels: a hundred cards would be far longer to scroll than one table read sideways.

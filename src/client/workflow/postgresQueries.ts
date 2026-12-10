@@ -1,8 +1,9 @@
 /** Read, lookup, and recovery listing queries for PostgreSQL workflow executions. */
 
 import type { SQL } from 'bun';
+import { clock, isRealClock } from './clock';
 import { workflowPgNow } from './postgresClock';
-import { decodePostgresExecution, type PostgresExecutionRow } from './postgresCodec';
+import { decodePostgresExecution, pgRequiredInt, type PostgresExecutionRow } from './postgresCodec';
 import { pack } from './storeCodec';
 import {
   executionNeedsRollback,
@@ -184,14 +185,41 @@ export async function updateUnleasedPostgresExecution(
   expectedState: ExecutionState,
   expectedNodeIndex: number
 ): Promise<boolean> {
-  const now = await workflowPgNow(sql);
+  const stepsBlob = pack(exec.steps);
+  const metaBlob = packExecutionMeta(exec);
   const needsRollback = executionNeedsRollback(exec);
+  const defHash = exec.definitionHash ?? null;
+
+  if (isRealClock()) {
+    const rows = await sql<Array<{ id: string; updated_at: number | string | bigint }>>`
+      UPDATE bunqueue_workflow_executions
+      SET steps = ${stepsBlob},
+          meta = ${metaBlob},
+          needs_rollback = ${needsRollback},
+          definition_hash = ${defHash},
+          updated_at = FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT
+      WHERE namespace = ${namespace}
+        AND id = ${exec.id}
+        AND state = ${expectedState}
+        AND current_node_index = ${expectedNodeIndex}
+        AND (
+          lease_until IS NULL
+          OR lease_until <= FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT
+        )
+      RETURNING id, updated_at
+    `;
+    if (rows.length !== 1) return false;
+    exec.updatedAt = pgRequiredInt(rows[0]!.updated_at);
+    return true;
+  }
+
+  const now = clock().now();
   const rows = await sql<Array<{ id: string }>>`
     UPDATE bunqueue_workflow_executions
-    SET steps = ${pack(exec.steps)},
-        meta = ${packExecutionMeta(exec)},
+    SET steps = ${stepsBlob},
+        meta = ${metaBlob},
         needs_rollback = ${needsRollback},
-        definition_hash = ${exec.definitionHash ?? null},
+        definition_hash = ${defHash},
         updated_at = ${now}
     WHERE namespace = ${namespace}
       AND id = ${exec.id}
@@ -215,7 +243,28 @@ export async function wakeWaitingPostgresExecution(
   exec: Execution,
   expectedNodeIndex: number
 ): Promise<boolean> {
-  const now = await workflowPgNow(sql);
+  if (isRealClock()) {
+    const rows = await sql<Array<{ id: string; updated_at: number | string | bigint }>>`
+      UPDATE bunqueue_workflow_executions
+      SET state = 'running',
+          updated_at = FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT
+      WHERE namespace = ${namespace}
+        AND id = ${exec.id}
+        AND state = 'waiting'
+        AND current_node_index = ${expectedNodeIndex}
+        AND (
+          lease_until IS NULL
+          OR lease_until <= FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT
+        )
+      RETURNING id, updated_at
+    `;
+    if (rows.length !== 1) return false;
+    exec.state = 'running';
+    exec.updatedAt = pgRequiredInt(rows[0]!.updated_at);
+    return true;
+  }
+
+  const now = clock().now();
   const rows = await sql<Array<{ id: string }>>`
     UPDATE bunqueue_workflow_executions
     SET state = 'running',

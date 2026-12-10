@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { rehypeTableLabels } from '../docs/src/lib/rehypeTableLabels';
 
 interface Node {
@@ -96,5 +98,14 @@ describe('rehypeTableLabels', () => {
     rehypeTableLabels()(widget);
     expect(widget.children?.[0]?.children?.[0]?.tagName).toBe('table');
     expect(cells(widget)[0].properties?.dataLabel).toBeUndefined();
+  });
+
+  test('docs-tables.css keeps real native tables on mobile without card-stacking or .not-content leaks', () => {
+    const css = readFileSync(join(import.meta.dir, '../docs/src/styles/docs-tables.css'), 'utf8');
+    expect(css).not.toContain('grid-template-columns');
+    expect(css).not.toContain('clip-path: inset(50%)');
+    expect(css).not.toContain('content: attr(data-label)');
+    expect(css).toContain('display: table');
+    expect(css).toContain('overflow-x: auto');
   });
 });

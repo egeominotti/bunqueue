@@ -4,7 +4,8 @@
  */
 
 import { normalizeLegacyJobPayload, type Job as InternalJob } from '../domain/types/job';
-import type { RepeatOptions, JobOptions } from './types';
+import { serializeReturnvalue } from './queue/jobMetadata';
+import type { JobJson, JobJsonRaw, RepeatOptions, JobOptions } from './types';
 
 /** Decode a bare pre-name-field payload. Modern conversions use normalizeJobPayload(job). */
 export function extractUserData(jobData: unknown): unknown {
@@ -72,20 +73,48 @@ export function buildParentOpts(job: InternalJob): { id: string; queue: string }
   return undefined;
 }
 
-/** Build JobOptions from internal job */
-export function buildJobOpts(job: InternalJob): JobOptions {
+/** Snapshot backoff options from an internal job. */
+export function buildBackoffOpts(job: InternalJob): JobOptions['backoff'] {
   const config = job.backoffConfig;
-  const backoff = config
+  return config
     ? {
         type: config.type,
         delay: config.delay,
         ...(typeof config.maxDelay === 'number' ? { maxDelay: config.maxDelay } : {}),
       }
     : job.backoff;
+}
 
+/** Promote a lazy `opts` getter on a PublicJob instance to a writable own data property when safe. */
+export function setJobOptsProperty(target: object, value: JobOptions): JobOptions {
+  if (
+    Object.isExtensible(target) &&
+    Object.getOwnPropertyDescriptor(target, 'opts')?.configurable
+  ) {
+    Object.defineProperty(target, 'opts', {
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
+  return value;
+}
+
+/** Build JobOptions from internal job */
+export function buildJobOpts(
+  job: InternalJob,
+  priority = job.priority,
+  delay = job.runAt > job.createdAt ? job.runAt - job.createdAt : 0,
+  parent = buildParentOpts(job),
+  repeat = buildRepeatOpts(job.repeat),
+  backoff = buildBackoffOpts(job),
+  lifo = job.lifo,
+  uniqueKey = job.uniqueKey
+): JobOptions {
   return {
-    priority: job.priority,
-    delay: job.runAt > job.createdAt ? job.runAt - job.createdAt : 0,
+    priority,
+    delay,
     attempts: job.maxAttempts,
     backoff,
     timeout: job.timeout ?? undefined,
@@ -93,9 +122,9 @@ export function buildJobOpts(job: InternalJob): JobOptions {
     removeOnComplete: job.removeOnComplete,
     removeOnFail: job.removeOnFail,
     stallTimeout: job.stallTimeout ?? undefined,
-    repeat: buildRepeatOpts(job.repeat),
-    parent: buildParentOpts(job),
-    lifo: job.lifo,
+    repeat,
+    parent,
+    lifo,
     stackTraceLimit: job.stackTraceLimit,
     keepLogs: job.keepLogs ?? undefined,
     sizeLimit: job.sizeLimit ?? undefined,
@@ -105,9 +134,9 @@ export function buildJobOpts(job: InternalJob): JobOptions {
     ignoreDependencyOnFailure: job.ignoreDependencyOnFailure,
     durable: job.durable ?? false,
     deduplication:
-      job.uniqueKey !== null
+      uniqueKey !== null
         ? {
-            id: job.uniqueKey,
+            id: uniqueKey,
             ttl: job.deduplicationTtl ?? undefined,
             extend: job.deduplicationExtend,
             replace: job.deduplicationReplace,
@@ -143,4 +172,58 @@ export function buildRepeatJobKey(job: InternalJob): string | undefined {
     return `${job.queue}:${job.id}:${pattern}`;
   }
   return undefined;
+}
+
+interface PublicJobJsonSource<T> {
+  readonly id: string;
+  readonly name: string;
+  readonly data: T;
+  readonly opts: JobOptions;
+  readonly delay: number;
+  readonly timestamp: number;
+  readonly stacktrace: string[] | null;
+  readonly returnvalue?: unknown;
+  readonly failedReason?: string;
+  readonly parentKey?: string;
+}
+
+/** Serialize a PublicJob + live internal job fields to JobJson. */
+export function buildJobJson<T>(pub: PublicJobJsonSource<T>, job: InternalJob): JobJson<T> {
+  return {
+    id: pub.id,
+    name: pub.name,
+    data: pub.data,
+    opts: pub.opts,
+    progress: job.progress,
+    delay: pub.delay,
+    timestamp: pub.timestamp,
+    attemptsMade: job.attempts,
+    stacktrace: pub.stacktrace,
+    returnvalue: pub.returnvalue,
+    failedReason: pub.failedReason,
+    finishedOn: job.completedAt ?? undefined,
+    processedOn: job.startedAt ?? undefined,
+    queueQualifiedName: `bull:${job.queue}`,
+    parentKey: pub.parentKey,
+  };
+}
+
+/** Serialize a PublicJob + live internal job fields to raw stringified JobJsonRaw. */
+export function buildJobJsonRaw<T>(pub: PublicJobJsonSource<T>, job: InternalJob): JobJsonRaw {
+  return {
+    id: pub.id,
+    name: pub.name,
+    data: JSON.stringify(pub.data),
+    opts: JSON.stringify(pub.opts),
+    progress: JSON.stringify(job.progress),
+    delay: String(pub.delay),
+    timestamp: String(pub.timestamp),
+    attemptsMade: String(job.attempts),
+    stacktrace: pub.stacktrace ? JSON.stringify(pub.stacktrace) : null,
+    returnvalue: serializeReturnvalue(pub.returnvalue),
+    failedReason: pub.failedReason,
+    finishedOn: job.completedAt ? String(job.completedAt) : undefined,
+    processedOn: job.startedAt ? String(job.startedAt) : undefined,
+    parentKey: pub.parentKey,
+  };
 }

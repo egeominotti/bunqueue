@@ -31,17 +31,21 @@ what went wrong before.
    `.git` is a directory, and in a worktree it silently drops every "Defined in"
    source link. Use the clone procedure in the checklist verbatim and check its two
    "must print" lines.
-2. **Changelog** (step 2). Date the section: `## [X.Y.Z] - YYYY-MM-DD`. Then audit
-   Upgrade notes against the code: every behavior change since the previous tag must
-   be listed, because the skeptic audits the same diff. Procedure:
+2. **Changelog** (step 2). Date the section: `## [X.Y.Z] - YYYY-MM-DD`, structured identically
+   to `https://bun.com/blog/bun-v1.4.3` (`Upgrade notes`, `New in ...`, `Other improvements`,
+   `Bugfixes` grouped by subsystem with `- Fixed:`, zero AI slop, zero em/en dashes, no
+   file-path walls). Then audit Upgrade notes against the code: every behavior change since
+   the previous tag must be listed, because the skeptic audits the same diff. Procedure:
    [references/release-audit.md](references/release-audit.md#upgrade-notes-audit).
 3. **Docker tags** (step 3): every pinned image reference in `README.md` and the four
    guides names the new version; `test/docs-docker-tags-version.test.ts` fails while
    one still names the previous version.
 4. **Release post** (step 4): run `bun docs/scripts/generate-release-posts.ts`, rewrite
-   the draft by hand as the checklist describes, delete the generated marker, and run
-   `bun docs/scripts/generate-release-posts.ts --check`. Every number in the post must
-   trace to a changelog line or a real measurement:
+   the draft by hand following the exact `https://bun.com/blog/bun-v1.4.3` structure in
+   [docs/agents/release.md](../../../docs/agents/release.md#release-blog-posts) (zero AI slop,
+   zero em/en dashes, subsystem-grouped `Bugfixes` with `- Fixed:`), delete the generated
+   marker, and run `bun docs/scripts/generate-release-posts.ts --check`. Every number in the
+   post must trace to a changelog line or a real measurement:
    [references/release-audit.md](references/release-audit.md#number-tracing).
 5. **Gates on the final candidate** (step 5), all on one recorded tree
    (`git write-tree`): `bun run test:sandbox`; `bun run test:sandbox:sdk` when

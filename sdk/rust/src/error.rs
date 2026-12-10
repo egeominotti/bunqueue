@@ -23,6 +23,17 @@ impl Error {
     pub(crate) fn is_not_found(&self) -> bool {
         matches!(self, Self::Command(message) if message.to_ascii_lowercase().contains("not found"))
     }
+
+    pub(crate) fn duplicate(&self) -> Self {
+        match self {
+            Self::Connection(msg) => Self::Connection(msg.clone()),
+            Self::Auth(msg) => Self::Auth(msg.clone()),
+            Self::Command(msg) => Self::Command(msg.clone()),
+            Self::Timeout(msg) => Self::Timeout(msg.clone()),
+            Self::Serialization(msg) => Self::Serialization(msg.clone()),
+            Self::Closed => Self::Closed,
+        }
+    }
 }
 
 /// A processor failure. Mark it unrecoverable to skip retries and enter DLQ.

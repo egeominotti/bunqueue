@@ -253,14 +253,19 @@ func (w *Worker) isIdleStopped() bool {
 	return w.stopped && !w.hasActiveLeasesLocked()
 }
 
-func (w *Worker) notifyActiveChanged() {
-	if w.activeChanged == nil {
+func signalChan(ch chan struct{}) {
+	if ch == nil {
 		return
 	}
 	select {
-	case w.activeChanged <- struct{}{}:
+	case ch <- struct{}{}:
 	default:
 	}
+}
+
+func (w *Worker) notifyActiveChanged() {
+	signalChan(w.activeChanged)
+	signalChan(w.slotChanged)
 }
 
 func isWorkerNotFoundError(err error) bool {

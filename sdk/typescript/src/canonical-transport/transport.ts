@@ -1,12 +1,10 @@
 /** Node socket boundary; command, health, retry and event behavior stays canonical. */
-import { readFileSync } from 'node:fs';
-import { createConnection as connectTcp, isIP, type Socket } from 'node:net';
+import { createConnection as connectTcp, type Socket } from 'node:net';
 import { connect as connectTls } from 'node:tls';
 import {
   FrameParser,
   FrameSizeError,
 } from '../../../../src/infrastructure/server/protocol/frameParser.js';
-import type { ClientTlsOptions } from '../../../../src/client/tcp/types/tls.js';
 import type { SocketWrapper } from '../../../../src/client/tcp/types/socket.js';
 import { safeTimeout, type SafeTimer } from '../../../../src/shared/timers.js';
 import type {
@@ -14,59 +12,21 @@ import type {
   ConnectionResult,
   ConnectionTarget,
 } from '../../../../src/client/tcp/transport.js';
+import { buildClientTls, stripBrackets, tlsRequiresVerification } from './tls.js';
 
-export type {
-  ConnectionEvents,
-  ConnectionResult,
-  ConnectionTarget,
-} from '../../../../src/client/tcp/transport.js';
+export type { ConnectionEvents, ConnectionResult, ConnectionTarget };
+export { buildClientTls, tlsRequiresVerification };
 
 const MAX_WRITE_QUEUE_BYTES = 64 * 1024 * 1024 + 4;
+const CORK_FLUSH_BYTES = 64 * 1024;
 
-type AttemptState = 'pending' | 'open' | 'failed';
-
-export function buildClientTls(
-  tls: boolean | ClientTlsOptions | undefined,
-  host?: string
-): true | Record<string, unknown> | undefined {
-  if (!tls) return undefined;
-  const bareHost = host && host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
-  const defaultServername = bareHost && isIP(bareHost) === 0 ? bareHost : undefined;
-  if (tls === true) {
-    return defaultServername
-      ? { minVersion: 'TLSv1.2', servername: defaultServername }
-      : { minVersion: 'TLSv1.2' };
+function toFrameError(error: unknown): Error {
+  if (error instanceof FrameSizeError) {
+    return new Error(
+      `Frame too large: ${error.requestedSize} bytes exceeds maximum ${error.maxSize}`
+    );
   }
-  const servername = tls.servername ?? defaultServername;
-  const rawMin = (tls as { minVersion?: unknown }).minVersion;
-  const minVersion = typeof rawMin === 'string' ? rawMin : 'TLSv1.2';
-  const ca =
-    tls.ca !== undefined ? tls.ca : tls.caFile !== undefined ? readFileSync(tls.caFile) : undefined;
-  const cert =
-    tls.cert !== undefined
-      ? tls.cert
-      : tls.certFile !== undefined
-        ? readFileSync(tls.certFile)
-        : undefined;
-  const key =
-    tls.key !== undefined
-      ? tls.key
-      : tls.keyFile !== undefined
-        ? readFileSync(tls.keyFile)
-        : undefined;
-  return {
-    minVersion,
-    ...(tls.rejectUnauthorized !== undefined && { rejectUnauthorized: tls.rejectUnauthorized }),
-    ...(ca !== undefined && { ca }),
-    ...(cert !== undefined && { cert }),
-    ...(key !== undefined && { key }),
-    ...(tls.passphrase !== undefined && { passphrase: tls.passphrase }),
-    ...(servername !== undefined && { servername }),
-  };
-}
-
-export function tlsRequiresVerification(tls: boolean | ClientTlsOptions | undefined): boolean {
-  return !!tls && (tls === true || tls.rejectUnauthorized !== false);
+  return error instanceof Error ? error : new Error(String(error));
 }
 
 export function createConnection(
@@ -77,13 +37,12 @@ export function createConnection(
   return new Promise((resolve, reject) => {
     const socketPath = target.socketPath || undefined;
     const host = target.host ?? 'localhost';
-    const bareHost = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+    const bareHost = stripBrackets(host);
     const port = target.port ?? 6789;
     const description = socketPath ? `unix:${socketPath}` : `${host}:${port}`;
     const tls = buildClientTls(target.tls, socketPath ? undefined : host);
     const parser = new FrameParser();
-    let state: AttemptState = 'pending';
-    // TCP reached the peer during this attempt (Bun's `open`); TLS may still fail.
+    let state: 'pending' | 'open' | 'failed' = 'pending';
     let tcpOpened = false;
     let fallbackQueuedBytes = 0;
     let socket: Socket | undefined;
@@ -101,49 +60,87 @@ export function createConnection(
       if (abandon) socket?.destroy();
     };
 
-    // Armed before the socket, so a delay safeTimeout refuses (NaN) throws before
-    // anything opens; it honours a connectTimeout above 2^31 - 1 ms, which a raw
-    // setTimeout ran after about 1 ms (every attempt failed with a timeout). It cannot
-    // fire before `socket` is assigned below: a throwing connect clears it in `fail`.
+    // Armed before connect so NaN delays throw upfront and timeouts > 2^31-1 ms stay exact.
     timer = safeTimeout(() => {
       fail(new Error(`Connection timeout to ${description}`), true);
     }, connectTimeout);
 
     try {
+      const addr = socketPath ? { path: socketPath } : { host: bareHost, port };
       socket =
         tls === undefined
-          ? socketPath
-            ? connectTcp({ path: socketPath })
-            : connectTcp({ host: bareHost, port })
-          : socketPath
-            ? connectTls({ path: socketPath, ...(tls === true ? {} : tls) })
-            : connectTls({ host: bareHost, port, ...(tls === true ? {} : tls) });
+          ? connectTcp(addr)
+          : connectTls({ ...addr, ...(tls === true ? {} : tls) });
     } catch (error) {
       fail(new Error(`Failed to connect to ${description}: ${String(error)}`));
       return;
     }
 
     const activeSocket = socket;
-    const hasWritableLength = typeof activeSocket.writableLength === 'number';
+    const readWritableLength = (): number | undefined => {
+      const len = activeSocket.writableLength;
+      return typeof len === 'number' && Number.isFinite(len) && len >= 0 ? len : undefined;
+    };
+    const canCork =
+      typeof activeSocket.cork === 'function' && typeof activeSocket.uncork === 'function';
+    let corked = false;
+    let corkScheduled = false;
+    const uncorkNow = (fromMicrotask = false) => {
+      if (fromMicrotask) corkScheduled = false;
+      if (!corked) return;
+      corked = false;
+      if (activeSocket.destroyed || activeSocket.writableEnded) return;
+      try {
+        activeSocket.uncork();
+      } catch (error) {
+        // Ignore teardown races if the socket closed while uncorking; surface open-socket errors.
+        if (activeSocket.destroyed || activeSocket.writableEnded) return;
+        const reason = error instanceof Error ? error : new Error(String(error));
+        try {
+          events.onError(reason);
+        } finally {
+          activeSocket.destroy();
+        }
+      }
+    };
+    const flushCork = () => uncorkNow(true);
     const wrapper: SocketWrapper = {
       frameParser: parser,
       write(data) {
         if (activeSocket.destroyed) return;
         if (activeSocket.writableEnded) {
+          corked = false;
           activeSocket.destroy(new Error('Socket write end already closed'));
           return;
         }
         const byteLength = typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength;
-        const queuedBytes = hasWritableLength ? activeSocket.writableLength : fallbackQueuedBytes;
-        if (queuedBytes + byteLength > MAX_WRITE_QUEUE_BYTES) {
+        const queued = readWritableLength();
+        const totalBytes = (queued ?? fallbackQueuedBytes) + byteLength;
+        if (totalBytes > MAX_WRITE_QUEUE_BYTES) {
+          corked = false;
           activeSocket.destroy(
             new Error(
-              `Write queue overflow: ${queuedBytes + byteLength} bytes exceeds maximum ${MAX_WRITE_QUEUE_BYTES}`
+              `Write queue overflow: ${totalBytes} bytes exceeds maximum ${MAX_WRITE_QUEUE_BYTES}`
             )
           );
           return;
         }
-        if (!hasWritableLength) {
+        if (canCork && queued !== undefined && !corked && totalBytes < CORK_FLUSH_BYTES) {
+          try {
+            activeSocket.cork();
+            corked = true;
+            if (!corkScheduled) {
+              corkScheduled = true;
+              queueMicrotask(flushCork);
+            }
+          } catch {
+            // Corking is a pure batching optimization; fall back to direct write.
+            corked = false;
+          }
+        }
+        if (queued !== undefined) {
+          activeSocket.write(data);
+        } else {
           let accounted = false;
           const release = () => {
             if (accounted) return;
@@ -151,37 +148,39 @@ export function createConnection(
             fallbackQueuedBytes = Math.max(0, fallbackQueuedBytes - byteLength);
           };
           fallbackQueuedBytes += byteLength;
-          const ok = activeSocket.write(data, release);
-          if (ok) release();
-        } else {
-          // Node buffers partial writes internally and resumes them on drain.
-          activeSocket.write(data);
+          if (activeSocket.write(data, release)) release();
+        }
+        if (corked) {
+          const afterLen = readWritableLength();
+          if (afterLen === undefined || afterLen >= CORK_FLUSH_BYTES) uncorkNow();
         }
       },
       end() {
+        const hadCorked = corked;
+        uncorkNow();
         fallbackQueuedBytes = 0;
-        // Shutdown cancels pending requests in the canonical client first.
-        // Destroy also handles a peer that never acknowledges a TCP half-close.
+        if (hadCorked && !activeSocket.destroyed && !activeSocket.writableEnded) {
+          activeSocket.end(() => {
+            if (!activeSocket.destroyed) activeSocket.destroy();
+          });
+          return;
+        }
         activeSocket.destroy();
       },
     };
 
     const open = () => {
       if (state !== 'pending') {
-        // A late socket from an abandoned attempt never reaches the client.
         activeSocket.destroy();
         return;
       }
+      // Best-effort tuning (Unix domain or non-TCP sockets may not support these).
       try {
         activeSocket.setNoDelay?.(true);
-      } catch {
-        // Best-effort: Unix domain sockets or non-TCP sockets may not support TCP_NODELAY.
-      }
+      } catch {}
       try {
         activeSocket.setKeepAlive?.(true, 15000);
-      } catch {
-        // Best-effort: Unix domain sockets or non-TCP sockets may not support SO_KEEPALIVE.
-      }
+      } catch {}
       state = 'open';
       cleanup();
       resolve({ socket: wrapper, cleanup });
@@ -201,14 +200,7 @@ export function createConnection(
           events.onData(frame);
         });
       } catch (error) {
-        const reason =
-          error instanceof FrameSizeError
-            ? new Error(
-                `Frame too large: ${error.requestedSize} bytes exceeds maximum ${error.maxSize}`
-              )
-            : error instanceof Error
-              ? error
-              : new Error(String(error));
+        const reason = toFrameError(error);
         if (state === 'pending') {
           fail(reason, true);
           return;
@@ -229,6 +221,7 @@ export function createConnection(
       }
     });
     activeSocket.on('close', () => {
+      corked = false;
       fallbackQueuedBytes = 0;
       fail(new Error('Connection closed'));
       cleanup();

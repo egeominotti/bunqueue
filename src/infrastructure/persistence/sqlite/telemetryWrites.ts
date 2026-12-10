@@ -28,7 +28,26 @@ function terminalMetricType(event: JobEvent): QueueMetricType | null {
   return null;
 }
 
+const EMPTY_EVENT_PAYLOAD = pack({
+  data: undefined,
+  error: undefined,
+  progress: undefined,
+  prev: undefined,
+  delay: undefined,
+  terminal: undefined,
+});
+
 function eventPayload(event: JobEvent): Uint8Array {
+  if (
+    event.data === undefined &&
+    event.error === undefined &&
+    event.progress === undefined &&
+    event.prev === undefined &&
+    event.delay === undefined &&
+    event.terminal === undefined
+  ) {
+    return EMPTY_EVENT_PAYLOAD;
+  }
   return pack({
     data: event.data,
     error: event.error,
@@ -72,6 +91,7 @@ type TelemetryStatement = ReturnType<Database['prepare']>;
 export interface TelemetryWriteStatements {
   insertEvent: TelemetryStatement;
   trimEvents: TelemetryStatement;
+  evictOldestEvent: TelemetryStatement;
   evictOldestEvents: TelemetryStatement;
   incrementBucket: TelemetryStatement;
   readBucket: TelemetryStatement;
@@ -87,6 +107,27 @@ export interface QueueEventCountUpdate {
   count: number;
 }
 
+export interface MetricHeadState {
+  newest: number | null;
+  minute: number | null;
+  count: number;
+  trimmedCutoff: number | null;
+}
+
+export interface MetricHeadUpdate {
+  key: string;
+  state: MetricHeadState;
+}
+
+export interface ApplyQueueEventsResult {
+  eventCountUpdates: QueueEventCountUpdate[];
+  metricHeadUpdates: MetricHeadUpdate[];
+}
+
+export function metricHeadKey(queue: string, type: QueueMetricType): string {
+  return `${queue}\0${type}`;
+}
+
 export interface QueueEventWrite {
   statements: TelemetryWriteStatements;
   batch: readonly PreparedQueueEvent[];
@@ -94,11 +135,13 @@ export interface QueueEventWrite {
   eventLimit: number;
   metricLimit: number;
   eventCounts: Pick<MapLike<string, number>, 'get'>;
+  metricHeads?: Pick<MapLike<string, MetricHeadState>, 'get'>;
 }
 
 /** Apply prepared events inside an existing transaction, preserving scalar semantics. */
-export function applyQueueEvents(write: QueueEventWrite): QueueEventCountUpdate[] {
-  const { statements, batch, metricGroups, eventLimit, metricLimit, eventCounts } = write;
+export function applyQueueEvents(write: QueueEventWrite): ApplyQueueEventsResult {
+  const { statements, batch, metricGroups, eventLimit, metricLimit, eventCounts, metricHeads } =
+    write;
   const insertedByQueue = new Map<string, number>();
   const affectedQueues = new Set<string>();
   for (const { event, payload } of batch) {
@@ -125,15 +168,29 @@ export function applyQueueEvents(write: QueueEventWrite): QueueEventCountUpdate[
       count = row?.count ?? 0;
     }
     if (count > eventLimit) {
-      count -= statements.evictOldestEvents.run(queue, queue, count - eventLimit).changes;
+      const excess = count - eventLimit;
+      count -=
+        excess === 1
+          ? statements.evictOldestEvent.run(queue).changes
+          : statements.evictOldestEvents.run(queue, excess).changes;
     }
     eventCountUpdates.push({ queue, count });
   }
 
+  const metricHeadUpdates: MetricHeadUpdate[] = [];
   for (const group of metricGroups) {
+    const key = metricHeadKey(group.queue, group.type);
+    const cached = metricHeads?.get(key);
     const eventMinutes = new Set(group.events.map((event) => event.minute));
     const counts = new Map<number, number>();
     for (const minute of eventMinutes) {
+      if (cached !== undefined) {
+        if (cached.newest === null || minute > cached.newest) continue;
+        if (minute === cached.minute) {
+          counts.set(minute, cached.count);
+          continue;
+        }
+      }
       const row = statements.readBucket.get(group.queue, group.type, minute) as {
         count: number;
       } | null;
@@ -141,10 +198,15 @@ export function applyQueueEvents(write: QueueEventWrite): QueueEventCountUpdate[
       if (count !== undefined) counts.set(minute, count);
     }
 
-    const newestRow = statements.readNewest.get(group.queue, group.type) as {
-      minute: number | null;
-    } | null;
-    let newest = newestRow?.minute ?? null;
+    let newest: number | null;
+    if (cached !== undefined) {
+      newest = cached.newest;
+    } else {
+      const newestRow = statements.readNewest.get(group.queue, group.type) as {
+        minute: number | null;
+      } | null;
+      newest = newestRow?.minute ?? null;
+    }
     const increments = new Map<number, number>();
     let lastTimestamp = 0;
     let lastCount = 0;
@@ -181,13 +243,38 @@ export function applyQueueEvents(write: QueueEventWrite): QueueEventCountUpdate[
     );
     if (metricLimit === 0) {
       statements.clearBuckets.run(group.queue, group.type);
+      metricHeadUpdates.push({
+        key,
+        state: { newest: null, minute: null, count: 0, trimmedCutoff: null },
+      });
       continue;
     }
+    let nextTrimmedCutoff = cached?.trimmedCutoff ?? null;
     for (const [minute, count] of increments) {
       statements.incrementBucket.run(group.queue, group.type, minute, count);
+      if (nextTrimmedCutoff !== null && minute < nextTrimmedCutoff) {
+        nextTrimmedCutoff = minute;
+      }
     }
-    if (cutoff !== null) statements.trimBuckets.run(group.queue, group.type, cutoff);
+    if (cutoff !== null && (nextTrimmedCutoff === null || cutoff > nextTrimmedCutoff)) {
+      statements.trimBuckets.run(group.queue, group.type, cutoff);
+      nextTrimmedCutoff = cutoff;
+    }
+    const headCount = newest !== null ? counts.get(newest) : undefined;
+    const headMinute =
+      headCount !== undefined ? newest : cached && cached.minute === newest ? cached.minute : null;
+    const resolvedCount =
+      headCount !== undefined ? headCount : headMinute !== null && cached ? cached.count : 0;
+    metricHeadUpdates.push({
+      key,
+      state: {
+        newest,
+        minute: headMinute,
+        count: resolvedCount,
+        trimmedCutoff: nextTrimmedCutoff,
+      },
+    });
   }
 
-  return eventCountUpdates;
+  return { eventCountUpdates, metricHeadUpdates };
 }

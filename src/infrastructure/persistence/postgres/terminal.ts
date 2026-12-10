@@ -15,6 +15,7 @@ import {
   lockPostgresDestructionCandidates,
   partitionPostgresDestructionCandidates,
 } from './dependencyDestruction';
+import { runPostgresTransactionWithRetry } from './transactionRetry';
 
 async function lockJob(
   tx: TransactionSQL,
@@ -150,7 +151,7 @@ export async function discardPostgresJob(
   id: JobId,
   token?: string
 ): Promise<boolean> {
-  const request = await ctx.sql.begin(async (tx) => {
+  const request = await runPostgresTransactionWithRetry(ctx, async (tx) => {
     const row = await lockJob(tx, ctx, id);
     if (!row || !['waiting', 'prioritized', 'delayed', 'active'].includes(row.state)) return null;
     const now = await databaseNow(tx);

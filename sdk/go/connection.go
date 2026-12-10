@@ -1,6 +1,7 @@
 package bunqueue
 
 import (
+	"bufio"
 	"context"
 	"net"
 	"strconv"
@@ -59,6 +60,10 @@ type Connection struct {
 	opts          Options
 	mu            sync.Mutex
 	conn          net.Conn
+	reader        *bufio.Reader
+	readerConn    net.Conn
+	readHdr       [4]byte
+	writeHdr      [4]byte
 	connected     atomic.Bool
 	generation    atomic.Int64
 	hasConnected  bool
@@ -212,6 +217,10 @@ func (c *Connection) Close() {
 
 func (c *Connection) closeLocked() {
 	c.connected.Store(false)
+	if c.reader != nil {
+		c.reader.Reset(nil)
+	}
+	c.readerConn = nil
 	if c.conn != nil {
 		c.ioMu.Lock()
 		c.activeConn = nil

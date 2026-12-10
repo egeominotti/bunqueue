@@ -8,7 +8,7 @@ excessive nesting depth, and container/element heap amplification bombs BEFORE
 from __future__ import annotations
 
 import struct
-from typing import List
+from typing import List, Tuple
 
 MAX_MSGPACK_DEPTH = 128
 MAX_MSGPACK_ELEMENTS = 500_000
@@ -16,22 +16,28 @@ MAX_MSGPACK_CONTAINERS = 65_536
 
 # Fixed scalar/fixext payload lengths (excluding the 1-byte format tag).
 _FIXED_SKIP = {
-    0xCA: 4,
-    0xCB: 8,
-    0xCC: 1,
-    0xCD: 2,
-    0xCE: 4,
-    0xCF: 8,
-    0xD0: 1,
-    0xD1: 2,
-    0xD2: 4,
-    0xD3: 8,
-    0xD4: 2,
-    0xD5: 3,
-    0xD6: 5,
-    0xD7: 9,
-    0xD8: 17,
+    0xCA: 4, 0xCB: 8, 0xCC: 1, 0xCD: 2, 0xCE: 4, 0xCF: 8,
+    0xD0: 1, 0xD1: 2, 0xD2: 4, 0xD3: 8,
+    0xD4: 2, 0xD5: 3, 0xD6: 5, 0xD7: 9, 0xD8: 17,
 }
+_UNPACK_H = struct.Struct(">H").unpack_from
+_UNPACK_I = struct.Struct(">I").unpack_from
+
+
+def _build_fixed_table() -> Tuple[int, ...]:
+    table = [-1] * 256
+    for op in range(0x00, 0x80):
+        table[op] = 0
+    for op in range(0xE0, 0x100):
+        table[op] = 0
+    for op in (0xC0, 0xC2, 0xC3):
+        table[op] = 0
+    for op, size in _FIXED_SKIP.items():
+        table[op] = size
+    return tuple(table)
+
+
+_FIXED_TABLE = _build_fixed_table()
 
 
 def validate_msgpack_frame(
@@ -43,14 +49,20 @@ def validate_msgpack_frame(
     max_containers: int = MAX_MSGPACK_CONTAINERS,
 ) -> None:
     """Validate one MessagePack frame without allocating decoded objects."""
-    n = len(data)
+    buf = data if isinstance(data, (bytes, bytearray)) else bytes(data)
+    n = len(buf)
     if n == 0:
         raise ValueError("empty msgpack frame")
-    first = data[0]
-    if require_map and not ((0x80 <= first <= 0x8F) or first in (0xDE, 0xDF)):
+    first = buf[0]
+    if require_map and not ((0x80 <= first <= 0x8F) or first == 0xDE or first == 0xDF):
         raise ValueError("top-level msgpack value must be a map")
 
     stack: List[int] = [1]
+    stack_pop = stack.pop
+    stack_append = stack.append
+    fixed_table = _FIXED_TABLE
+    unpack_h = _UNPACK_H
+    unpack_i = _UNPACK_I
     pending = 1
     containers = 0
     elements = 0
@@ -59,105 +71,106 @@ def validate_msgpack_frame(
     while stack:
         if pos >= n:
             raise ValueError("truncated msgpack frame")
-        stack[-1] -= 1
+        rem = stack[-1] - 1
+        stack[-1] = rem
         pending -= 1
 
-        tag = data[pos]
+        tag = buf[pos]
         pos += 1
 
-        # Positive/negative fixint, nil, false, true
-        if tag <= 0x7F or tag >= 0xE0 or tag in (0xC0, 0xC2, 0xC3):
-            while stack and stack[-1] == 0:
-                stack.pop()
+        skip = fixed_table[tag]
+        if skip >= 0:
+            if skip:
+                end = pos + skip
+                if end > n:
+                    raise ValueError("truncated msgpack scalar")
+                pos = end
+            if rem == 0:
+                while stack and stack[-1] == 0:
+                    stack_pop()
             continue
-        if tag == 0xC1:
-            raise ValueError("invalid msgpack opcode 0xc1")
 
-        # fixstr
         if 0xA0 <= tag <= 0xBF:
-            skip = tag & 0x1F
-            if pos + skip > n:
-                raise ValueError("truncated msgpack fixstr")
-            pos += skip
-            while stack and stack[-1] == 0:
-                stack.pop()
+            size = tag & 0x1F
+            if size:
+                end = pos + size
+                if end > n:
+                    raise ValueError("truncated msgpack fixstr")
+                buf[pos:end].decode("utf-8")
+                pos = end
+            if rem == 0:
+                while stack and stack[-1] == 0:
+                    stack_pop()
             continue
 
-        # Fixed-width numbers and fixext
-        fixed = _FIXED_SKIP.get(tag)
-        if fixed is not None:
-            if pos + fixed > n:
-                raise ValueError("truncated msgpack scalar")
-            pos += fixed
-            while stack and stack[-1] == 0:
-                stack.pop()
-            continue
-
-        # Variable-length bin / str / ext
-        if tag in (0xC4, 0xD9, 0xC7):
-            if pos + 1 > n:
-                raise ValueError("truncated msgpack 8-bit length")
-            size = data[pos]
-            pos += 1
-            extra = 1 if tag == 0xC7 else 0
-            if pos + size + extra > n:
+        if 0x80 <= tag <= 0x9F:
+            child = ((tag & 0x0F) << 1) if tag <= 0x8F else (tag & 0x0F)
+        elif tag in (0xD9, 0xDA, 0xDB):
+            if tag == 0xD9:
+                if pos + 1 > n:
+                    raise ValueError("truncated msgpack 8-bit length")
+                size, pos = buf[pos], pos + 1
+            elif tag == 0xDA:
+                if pos + 2 > n:
+                    raise ValueError("truncated msgpack 16-bit length")
+                (size,), pos = unpack_h(buf, pos), pos + 2
+            else:
+                if pos + 4 > n:
+                    raise ValueError("truncated msgpack 32-bit length")
+                (size,), pos = unpack_i(buf, pos), pos + 4
+            end = pos + size
+            if end > n:
                 raise ValueError("truncated msgpack payload")
-            pos += size + extra
-            while stack and stack[-1] == 0:
-                stack.pop()
+            if size:
+                buf[pos:end].decode("utf-8")
+            pos = end
+            if rem == 0:
+                while stack and stack[-1] == 0:
+                    stack_pop()
             continue
-        if tag in (0xC5, 0xDA, 0xC8):
-            if pos + 2 > n:
-                raise ValueError("truncated msgpack 16-bit length")
-            (size,) = struct.unpack_from(">H", data, pos)
-            pos += 2
-            extra = 1 if tag == 0xC8 else 0
-            if pos + size + extra > n:
+        elif tag in (0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9):
+            if tag in (0xC4, 0xC7):
+                if pos + 1 > n:
+                    raise ValueError("truncated msgpack 8-bit length")
+                size, pos = buf[pos] + (1 if tag == 0xC7 else 0), pos + 1
+            elif tag in (0xC5, 0xC8):
+                if pos + 2 > n:
+                    raise ValueError("truncated msgpack 16-bit length")
+                (raw_sz,), pos = unpack_h(buf, pos), pos + 2
+                size = raw_sz + (1 if tag == 0xC8 else 0)
+            else:
+                if pos + 4 > n:
+                    raise ValueError("truncated msgpack 32-bit length")
+                (raw_sz,), pos = unpack_i(buf, pos), pos + 4
+                size = raw_sz + (1 if tag == 0xC9 else 0)
+            end = pos + size
+            if end > n:
                 raise ValueError("truncated msgpack payload")
-            pos += size + extra
-            while stack and stack[-1] == 0:
-                stack.pop()
+            pos = end
+            if rem == 0:
+                while stack and stack[-1] == 0:
+                    stack_pop()
             continue
-        if tag in (0xC6, 0xDB, 0xC9):
-            if pos + 4 > n:
-                raise ValueError("truncated msgpack 32-bit length")
-            (size,) = struct.unpack_from(">I", data, pos)
-            pos += 4
-            extra = 1 if tag == 0xC9 else 0
-            if pos + size + extra > n:
-                raise ValueError("truncated msgpack payload")
-            pos += size + extra
-            while stack and stack[-1] == 0:
-                stack.pop()
-            continue
-
-        # Containers: fixmap, fixarray, array16/32, map16/32
-        if 0x80 <= tag <= 0x8F:
-            child = (tag & 0x0F) * 2
-        elif 0x90 <= tag <= 0x9F:
-            child = tag & 0x0F
+        elif tag == 0xC1:
+            raise ValueError("invalid msgpack opcode 0xc1")
         elif tag == 0xDC:
             if pos + 2 > n:
                 raise ValueError("truncated msgpack array16")
-            (child,) = struct.unpack_from(">H", data, pos)
-            pos += 2
+            (child,), pos = unpack_h(buf, pos), pos + 2
         elif tag == 0xDD:
             if pos + 4 > n:
                 raise ValueError("truncated msgpack array32")
-            (child,) = struct.unpack_from(">I", data, pos)
-            pos += 4
+            (child,), pos = unpack_i(buf, pos), pos + 4
         elif tag == 0xDE:
             if pos + 2 > n:
                 raise ValueError("truncated msgpack map16")
-            (pairs,) = struct.unpack_from(">H", data, pos)
-            pos += 2
-            child = pairs * 2
+            (pairs,), pos = unpack_h(buf, pos), pos + 2
+            child = pairs << 1
         elif tag == 0xDF:
             if pos + 4 > n:
                 raise ValueError("truncated msgpack map32")
-            (pairs,) = struct.unpack_from(">I", data, pos)
-            pos += 4
-            child = pairs * 2
+            (pairs,), pos = unpack_i(buf, pos), pos + 4
+            child = pairs << 1
         else:
             raise ValueError(f"unsupported msgpack opcode 0x{tag:02x}")
 
@@ -173,10 +186,10 @@ def validate_msgpack_frame(
         if pending > n - pos:
             raise ValueError("truncated msgpack container")
         if child > 0:
-            stack.append(child)
-        else:
+            stack_append(child)
+        elif rem == 0:
             while stack and stack[-1] == 0:
-                stack.pop()
+                stack_pop()
 
     if pos != n:
         raise ValueError("trailing bytes in msgpack frame")

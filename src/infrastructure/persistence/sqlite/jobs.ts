@@ -68,18 +68,28 @@ export abstract class SqliteJobs extends SqliteJobLifecycle {
   }
 
   requeueDlqJob(job: Job): void {
+    this.requeueDlqJobs([job]);
+  }
+
+  requeueDlqJobs(jobs: readonly Job[]): void {
+    if (jobs.length === 0) return;
     this.safeWrite(() => {
-      const transaction = this.db.transaction(() => {
-        this.statements.get('deleteDlqEntry')!.run(job.id);
-        this.db.query('DELETE FROM flow_failures WHERE parent_id = ?').run(job.id);
-        this.db
-          .query("DELETE FROM flow_failures WHERE child_id = ? AND mode IN ('fail', 'remove')")
-          .run(job.id);
-        this.runInsertJobStmt(job);
+      const deleteDlq = this.statements.get('deleteDlqEntry')!;
+      const deleteParentFailures = this.db.query('DELETE FROM flow_failures WHERE parent_id = ?');
+      const deleteChildFailures = this.db.query(
+        "DELETE FROM flow_failures WHERE child_id = ? AND mode IN ('fail', 'remove')"
+      );
+      const transaction = this.db.transaction((batch: readonly Job[]) => {
+        for (const job of batch) {
+          deleteDlq.run(job.id);
+          deleteParentFailures.run(job.id);
+          deleteChildFailures.run(job.id);
+          this.runInsertJobStmt(job);
+        }
       });
-      transaction();
+      transaction(jobs);
     });
-    this.writeBuffer.removePending(job.id);
+    for (const job of jobs) this.writeBuffer.removePending(job.id);
   }
 
   clearDlqQueue(queue: string): void {
@@ -99,7 +109,7 @@ export abstract class SqliteJobs extends SqliteJobLifecycle {
       const clearDlq = this.statements.get('clearDlqQueue')!;
       const deleteJob = this.statements.get('deleteJob')!;
       const deleteResult = this.statements.get('deleteJobResult')!;
-      const deleteFlowFailures = this.db.prepare('DELETE FROM flow_failures WHERE parent_id = ?');
+      const deleteFlowFailures = this.db.query('DELETE FROM flow_failures WHERE parent_id = ?');
       const transaction = this.db.transaction(() => {
         if (clearQueue) clearDlq.run(queue);
         else for (const jobId of dlqJobIds) deleteDlq.run(jobId, queue);

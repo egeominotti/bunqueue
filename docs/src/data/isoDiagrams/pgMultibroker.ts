@@ -14,7 +14,7 @@ export const PG_MULTIBROKER_ISO = {
       ],
       center: {
         label: 'PostgreSQL 17-19',
-        sub: 'Schema v22 · SKIP LOCKED',
+        sub: 'Schema v27 · SKIP LOCKED',
         tone: 'indigo',
         shape: 'cylinder',
       },

@@ -34,6 +34,8 @@ class EventEmitter:
             for registry in (self._listeners, self._once):
                 if event in registry and listener in registry[event]:
                     registry[event].remove(listener)
+                    if not registry[event]:
+                        del registry[event]
         return self
 
     def remove_all_listeners(self, event: Optional[str] = None) -> None:
@@ -47,14 +49,23 @@ class EventEmitter:
 
     def _has_listeners(self, event: str) -> bool:
         """True while an ``on`` or ``once`` listener is attached for ``event``."""
+        if event not in self._listeners and event not in self._once:
+            return False
         with self._lock:
             return bool(self._listeners.get(event)) or bool(self._once.get(event))
 
     def emit(self, event: str, *args: Any) -> None:
+        if event not in self._listeners and event not in self._once:
+            return
         with self._lock:
-            listeners = list(self._listeners.get(event, ()))
-            once = self._once.pop(event, [])
-        for listener in listeners + once:
+            reg = self._listeners.get(event)
+            once = self._once.pop(event, None)
+            if not reg and not once:
+                return
+            listeners = list(reg) if reg else []
+            if once:
+                listeners.extend(once)
+        for listener in listeners:
             try:
                 listener(*args)
             except Exception:  # noqa: BLE001 - listeners must not kill the emitter

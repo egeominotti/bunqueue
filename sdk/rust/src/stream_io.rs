@@ -28,10 +28,16 @@ pub(crate) fn subscribe_on_connection(
     after_seq: u64,
 ) -> Result<VecDeque<Map>> {
     let timeout = connection.options().command_timeout;
-    let mut events = Vec::new();
-    let result = subscribe_locked(connection, job_id, after_seq, timeout, &mut events);
-    emit_all(connection.options().telemetry.as_ref(), events);
-    result
+    if connection.options().telemetry.is_some() {
+        let mut events = Vec::with_capacity(4);
+        let mut opt = Some(&mut events);
+        let result = subscribe_locked(connection, job_id, after_seq, timeout, &mut opt);
+        emit_all(connection.options().telemetry.as_ref(), events);
+        result
+    } else {
+        let mut opt = None;
+        subscribe_locked(connection, job_id, after_seq, timeout, &mut opt)
+    }
 }
 
 fn subscribe_locked(
@@ -39,11 +45,13 @@ fn subscribe_locked(
     job_id: &str,
     after_seq: u64,
     timeout: Duration,
-    events: &mut Vec<TelemetryEvent>,
+    events: &mut Option<&mut Vec<TelemetryEvent>>,
 ) -> Result<VecDeque<Map>> {
     let mut inner = connection.lock_inner();
     if let Err(error) = require_positive(timeout, "command_timeout") {
-        record_failure(events, "command:SubscribeJobStream", Duration::ZERO, &error);
+        if let Some(buf) = events.as_deref_mut() {
+            record_failure(buf, "command:SubscribeJobStream", Duration::ZERO, &error);
+        }
         return Err(error);
     }
     if inner.closed || connection.is_closed() {
@@ -62,17 +70,21 @@ fn subscribe_locked(
     let payload = match encode_frame(cmd) {
         Ok(payload) => payload,
         Err(error) => {
-            record_failure(events, "command:SubscribeJobStream", Duration::ZERO, &error);
+            if let Some(buf) = events.as_deref_mut() {
+                record_failure(buf, "command:SubscribeJobStream", Duration::ZERO, &error);
+            }
             return Err(error);
         }
     };
     connection.connect_locked(&mut inner, events)?;
     inner.request_counter = next_counter;
-    events.push(TelemetryEvent::CommandStarted {
-        command: "SubscribeJobStream".into(),
-        request_id: request_id.clone(),
-    });
-    let started = Instant::now();
+    if let Some(buf) = events.as_deref_mut() {
+        buf.push(TelemetryEvent::CommandStarted {
+            command: "SubscribeJobStream".into(),
+            request_id: request_id.clone(),
+        });
+    }
+    let started = events.is_some().then(Instant::now);
     let deadline = deadline_for(timeout);
     let mut buffered = VecDeque::new();
     let outcome = (|| -> Result<Map> {
@@ -112,19 +124,11 @@ fn subscribe_locked(
         Ok(response) => response,
         Err(error) => {
             connection.teardown_locked(&mut inner);
-            finish(
-                events,
-                "SubscribeJobStream",
-                &request_id,
-                started.elapsed(),
-                false,
-            );
-            record_failure(
-                events,
-                "command:SubscribeJobStream",
-                started.elapsed(),
-                &error,
-            );
+            let elapsed = started.map_or(Duration::ZERO, |t| t.elapsed());
+            finish(events, "SubscribeJobStream", &request_id, elapsed, false);
+            if let Some(buf) = events.as_deref_mut() {
+                record_failure(buf, "command:SubscribeJobStream", elapsed, &error);
+            }
             return Err(if connection.is_closed() {
                 Error::Closed
             } else {
@@ -139,28 +143,15 @@ fn subscribe_locked(
                 .unwrap_or("unknown server error")
                 .to_owned(),
         );
-        finish(
-            events,
-            "SubscribeJobStream",
-            &request_id,
-            started.elapsed(),
-            false,
-        );
-        record_failure(
-            events,
-            "command:SubscribeJobStream",
-            started.elapsed(),
-            &error,
-        );
+        let elapsed = started.map_or(Duration::ZERO, |t| t.elapsed());
+        finish(events, "SubscribeJobStream", &request_id, elapsed, false);
+        if let Some(buf) = events.as_deref_mut() {
+            record_failure(buf, "command:SubscribeJobStream", elapsed, &error);
+        }
         return Err(error);
     }
-    finish(
-        events,
-        "SubscribeJobStream",
-        &request_id,
-        started.elapsed(),
-        true,
-    );
+    let elapsed = started.map_or(Duration::ZERO, |t| t.elapsed());
+    finish(events, "SubscribeJobStream", &request_id, elapsed, true);
     Ok(buffered)
 }
 

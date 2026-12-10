@@ -16,3 +16,19 @@ fn process_errors_keep_the_message_first_and_honor_the_limit() {
     assert_eq!(error.message(), "poison payload");
     assert_eq!(stack, vec!["ProcessError: poison payload"]);
 }
+
+#[test]
+fn error_duplicate_preserves_every_variant_and_message() {
+    for err in [
+        Error::Connection("conn".into()),
+        Error::Auth("auth".into()),
+        Error::Command("cmd".into()),
+        Error::Timeout("timeout".into()),
+        Error::Serialization("ser".into()),
+        Error::Closed,
+    ] {
+        let copy = err.duplicate();
+        assert_eq!(copy.to_string(), err.to_string());
+        assert_eq!(std::mem::discriminant(&copy), std::mem::discriminant(&err));
+    }
+}

@@ -1,6 +1,6 @@
 ---
 title: 'Core Concepts & Overview: How bunqueue Works'
-description: 'How bunqueue powers AI agents, GPU fleets, and background jobs: embedded SQLite WAL, PostgreSQL 17-19 HA, TPM limits, tag routing, SSE streaming, and sagas.'
+description: 'How bunqueue runs background jobs, AI apps, LLM queues, and GPU workers: embedded SQLite WAL, PostgreSQL 17-19 HA, TPM limits, tag routing, and SSE streaming.'
 head:
   - tag: meta
     attrs:
@@ -18,7 +18,7 @@ import JobJourney from '@components/examples/JobJourney.astro';
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">guide · core concepts</span>
   <h1 class="bq-hero-h1 bq-bench-h1">How bunqueue works: embedded, SQLite &amp; <em>PostgreSQL.</em></h1>
-  <p class="bq-hero-sub">A free, MIT-licensed job queue and workflow engine built for AI agents, LLM APIs, GPU fleets, and general background jobs. Start in-process with one SQLite WAL file and scale to an active-active PostgreSQL 17-19 fleet with official TypeScript, Python, Go, and Rust SDKs.</p>
+  <p class="bq-hero-sub">A free, MIT-licensed job queue and workflow engine for background jobs, AI apps, LLM APIs, and GPU workers. Start in-process with one SQLite WAL file and scale to an active-active PostgreSQL 17-19 cluster with official TypeScript, Python, Go, and Rust SDKs.</p>
 </div>
 
 <TldrCard
@@ -38,7 +38,7 @@ import JobJourney from '@components/examples/JobJourney.astro';
 
 A job queue decouples slow or unreliable work (emails, media transcoding, billing, AI agents) from user requests. Producers add typed jobs to a named `Queue` and return immediately; `Worker` instances pull them, run your handler, report progress, and ACK or retry on failure.
 
-The **same `Queue` and `Worker` API** runs in-process on Bun or over TCP from any language—and stays BullMQ-compatible so existing teams switch without relearning.
+The **same `Queue` and `Worker` API** runs in-process on Bun or over TCP from any language, and stays BullMQ-compatible so existing teams switch without relearning.
 
 ## Choose your deployment topology
 

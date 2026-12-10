@@ -173,6 +173,7 @@ Core paths:
   `src/application/operations/pushGroupCapacity.ts`) before mutating shard state
   so group-cap overflows reject atomically with zero phantom prefix; later
   storage-persistence errors still preserve any already-committed buffered prefix.
+  Whenever `handlePush` or `handlePushBatch` (`src/infrastructure/server/handlers/core.ts:87-95,123-132`) catches a failure that `sanitizeServerError(err)` redacts to `'Internal server error'`, it logs `tcpLog.error('PUSH failed' | 'PUSHB failed', serverErrorDiagnostics(err))` (including `queue`, `batchSize` for `PUSHB`, and optional `reqId`), matching `handleAckBatch`.
 - **PostgreSQL degraded-storage TCP shedding (`tcp.ts`, `tcp/storageGuard.ts`, `tcp/connections.ts`)**:
   When `queueManager.storageBackend === 'postgres'`, `createTcpServer()` runs an
   `.unref()`'d storage-health watchdog (`TcpServerConfig.storageHealthPollMs`,

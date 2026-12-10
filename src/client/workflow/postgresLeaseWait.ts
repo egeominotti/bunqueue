@@ -9,7 +9,9 @@
 import type { SQL } from 'bun';
 import { clampTimerDelay } from '../../shared/timers';
 import { clock, type TimerHandle } from './clock';
-import { readLeaseActive, renewLeaseToken } from './postgresLeaseSql';
+import { readLeaseActive, renewLeaseToken, updateExecutionFenced } from './postgresLeaseSql';
+import { WorkflowLeaseLostError, type StoreCompensationClaim } from './storeBackend';
+import type { Execution } from './types';
 
 export interface RemoteLeaseWaitDeps {
   sql: SQL;
@@ -171,5 +173,59 @@ export function startLeaseRenewalWithWatchdog(deps: LeaseRenewalDeps): () => voi
     stopped = true;
     renewTimer = clearTimer(renewTimer);
     expiryTimer = clearTimer(expiryTimer);
+  };
+}
+
+export interface PostgresCompLeaseDeps {
+  sql: SQL;
+  namespace: string;
+  executionId: string;
+  token: string;
+  startRenewal: (isReleased: () => boolean, onLeaseLost: () => void) => () => void;
+  releaseToken: () => Promise<void>;
+  releaseLocal: () => void;
+}
+
+/** Compensation lease handle with fenced writes and watchdog-driven abort. */
+export function createPostgresCompensationLease(
+  deps: PostgresCompLeaseDeps
+): Extract<StoreCompensationClaim, { kind: 'acquired' }> {
+  const { sql, namespace, executionId, token } = deps;
+  let released = false;
+  let dbLeaseCleared = false;
+  let stopHeartbeat: () => void = () => undefined;
+  const leaseAbort = new AbortController();
+  const handleLeaseLost = (): void => {
+    if (!leaseAbort.signal.aborted) leaseAbort.abort(new WorkflowLeaseLostError(executionId));
+  };
+  stopHeartbeat = deps.startRenewal(() => released, handleLeaseLost);
+
+  return {
+    kind: 'acquired',
+    signal: leaseAbort.signal,
+    update: async (exec: Execution, releaseLease = false) => {
+      if (leaseAbort.signal.aborted) throw leaseAbort.signal.reason;
+      if (released || dbLeaseCleared) throw new WorkflowLeaseLostError(executionId);
+      try {
+        await updateExecutionFenced(sql, namespace, exec, token, releaseLease);
+        if (releaseLease) {
+          dbLeaseCleared = true;
+          stopHeartbeat();
+        }
+      } catch (err) {
+        if (err instanceof WorkflowLeaseLostError) handleLeaseLost();
+        throw err;
+      }
+    },
+    release: async () => {
+      if (released) return;
+      released = true;
+      stopHeartbeat();
+      try {
+        if (!dbLeaseCleared) await deps.releaseToken();
+      } finally {
+        deps.releaseLocal();
+      }
+    },
   };
 }

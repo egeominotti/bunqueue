@@ -107,84 +107,95 @@ def build_cron_job_options(job_opts: Optional[Dict[str, Any]]) -> Optional[Dict[
     return out or None
 
 
+_DIRECT_JOB_OPT_MAP: Dict[str, str] = {
+    "priority": "priority",
+    "delay": "delay",
+    "attempts": "maxAttempts",
+    "backoff": "backoff",
+    "ttl": "ttl",
+    "timeout": "timeout",
+    "job_id": "jobId",
+    "parent_id": "parentId",
+    "group_max_size": "groupMaxSize",
+    "lifo": "lifo",
+    "remove_on_complete": "removeOnComplete",
+    "remove_on_fail": "removeOnFail",
+    "stall_timeout": "stallTimeout",
+    "durable": "durable",
+    "repeat": "repeat",
+    "stack_trace_limit": "stackTraceLimit",
+    "keep_logs": "keepLogs",
+    "size_limit": "sizeLimit",
+    "timestamp": "timestamp",
+    "fail_parent_on_failure": "failParentOnFailure",
+    "remove_dependency_on_failure": "removeDependencyOnFailure",
+    "ignore_dependency_on_failure": "ignoreDependencyOnFailure",
+    "continue_parent_on_failure": "continueParentOnFailure",
+}
+_SEQ_JOB_OPT_MAP: Dict[str, str] = {
+    "depends_on": "dependsOn",
+    "children_ids": "childrenIds",
+    "tags": "tags",
+}
+
+
 def job_options(
-    *,
-    priority: Optional[int] = None,
-    delay: Optional[int] = None,
-    attempts: Optional[int] = None,
-    backoff: Optional[Backoff] = None,
-    ttl: Optional[int] = None,
-    timeout: Optional[int] = None,
-    job_id: Optional[str] = None,
-    unique_key: Optional[str] = None,
-    deduplication: Optional[Dict[str, Any]] = None,  # {"id", "ttl", "extend", "replace"}
-    depends_on: Optional[Sequence[str]] = None,
-    parent_id: Optional[str] = None,
-    children_ids: Optional[Sequence[str]] = None,
-    tags: Optional[Sequence[str]] = None,
-    group_id: Optional[Union[str, int]] = None,
-    group_max_size: Optional[int] = None,
-    lifo: Optional[bool] = None,
-    remove_on_complete: Optional[bool] = None,
-    remove_on_fail: Optional[bool] = None,
-    stall_timeout: Optional[int] = None,
-    durable: Optional[bool] = None,
-    repeat: Optional[Dict[str, Any]] = None,  # {"every", "limit", "pattern", ...} camelCase wire keys
-    debounce: Optional[Dict[str, Any]] = None,  # {"id", "ttl"}
-    stack_trace_limit: Optional[int] = None,
-    keep_logs: Optional[int] = None,
-    size_limit: Optional[int] = None,
-    timestamp: Optional[int] = None,
-    weight: Optional[int] = None,
-    fail_parent_on_failure: Optional[bool] = None,
-    remove_dependency_on_failure: Optional[bool] = None,
-    ignore_dependency_on_failure: Optional[bool] = None,
-    continue_parent_on_failure: Optional[bool] = None,
+    _options: Optional[Dict[str, Any]] = None,
+    /,
+    **kwargs: Any,
 ) -> Dict[str, Any]:
     """Translate SDK options into the TCP PUSH field set (see buildPushPayload #88/#90)."""
-    dedup = None
+    if _options is None:
+        if not kwargs:
+            return {}
+        src = kwargs
+    else:
+        if not isinstance(_options, dict):
+            raise TypeError(f"job_options expected dict or None, got {type(_options).__name__}")
+        src = {**_options, **kwargs} if kwargs else _options
+        if not src:
+            return {}
+
+    out: Dict[str, Any] = {}
+    unique_key: Optional[str] = None
+    deduplication: Optional[Dict[str, Any]] = None
+    for key, val in src.items():
+        wire = _DIRECT_JOB_OPT_MAP.get(key)
+        if wire is not None:
+            if val is not None:
+                out[wire] = val
+        elif key in _SEQ_JOB_OPT_MAP:
+            if val is not None:
+                out[_SEQ_JOB_OPT_MAP[key]] = list(val)
+        elif key == "unique_key":
+            unique_key = val
+        elif key == "deduplication":
+            deduplication = val
+        elif key == "group_id":
+            gid = _normalize_group_id(val)
+            if gid is not None:
+                out["groupId"] = gid
+        elif key == "weight":
+            w = normalize_weight(val)
+            if w is not None:
+                out["weight"] = w
+        elif key == "debounce":
+            if val:
+                if val.get("id") is not None:
+                    out["debounceId"] = val["id"]
+                if val.get("ttl") is not None:
+                    out["debounceTtl"] = val["ttl"]
+        else:
+            raise TypeError(f"job_options() got an unexpected keyword argument {key!r}")
     if deduplication:
         unique_key = unique_key or deduplication.get("id")
-        dedup = _compact(
-            {
-                "ttl": deduplication.get("ttl"),
-                "extend": deduplication.get("extend"),
-                "replace": deduplication.get("replace"),
-            }
-        ) or None
-    return _compact(
-        {
-            "priority": priority,
-            "delay": delay,
-            "maxAttempts": attempts,
-            "backoff": backoff,
-            "ttl": ttl,
-            "timeout": timeout,
-            "jobId": job_id,
-            "uniqueKey": unique_key,
-            "dedup": dedup,
-            "dependsOn": list(depends_on) if depends_on is not None else None,
-            "parentId": parent_id,
-            "childrenIds": list(children_ids) if children_ids is not None else None,
-            "tags": list(tags) if tags is not None else None,
-            "groupId": _normalize_group_id(group_id),
-            "groupMaxSize": group_max_size,
-            "lifo": lifo,
-            "removeOnComplete": remove_on_complete,
-            "removeOnFail": remove_on_fail,
-            "stallTimeout": stall_timeout,
-            "durable": durable,
-            "repeat": repeat,
-            "debounceId": debounce.get("id") if debounce else None,
-            "debounceTtl": debounce.get("ttl") if debounce else None,
-            "stackTraceLimit": stack_trace_limit,
-            "keepLogs": keep_logs,
-            "sizeLimit": size_limit,
-            "timestamp": timestamp,
-            "weight": normalize_weight(weight),
-            "failParentOnFailure": fail_parent_on_failure,
-            "removeDependencyOnFailure": remove_dependency_on_failure,
-            "ignoreDependencyOnFailure": ignore_dependency_on_failure,
-            "continueParentOnFailure": continue_parent_on_failure,
-        }
-    )
+        dedup = _compact({
+            "ttl": deduplication.get("ttl"),
+            "extend": deduplication.get("extend"),
+            "replace": deduplication.get("replace"),
+        })
+        if dedup:
+            out["dedup"] = dedup
+    if unique_key is not None:
+        out["uniqueKey"] = unique_key
+    return out

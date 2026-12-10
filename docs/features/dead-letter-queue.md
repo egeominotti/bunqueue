@@ -206,13 +206,19 @@ counter, `jobIndex`, custom-ID ownership, unique-key ownership, and notification
 A rejected write therefore leaves both memory and disk terminal. The `jobs` row
 was deleted on DLQ entry, so the re-insert is essential for restart safety.
 
-Every single, bounded, all-entry, filtered, and automatic retry uses this same
-per-entry transition. An all-entry retry deliberately does not clear the DLQ
-up front: a later conflict or storage error cannot lose entries that were not
-committed. With an optional `limit` (the `RetryDlq` command's `count`, surfaced
-client-side as `queue.retryJobs({ state:'failed', count })`) it retries only the
-first `limit` entries, leaving the remainder in the DLQ. `retryDlqByFilter`
-applies the same transition to the filtered entries.
+Every single, bounded, all-entry, filtered, and automatic retry preserves this
+per-entry transition semantics. Multi-entry retries (`retryDlqJobs`,
+`retryDlqByFilter`, and `processAutoRetry` via `retryEntriesBatch` in
+`dlqRetry.ts`) preflight each candidate's generation and both live and
+intra-batch custom-ID/unique-key conflicts first, then commit all eligible
+entries in one atomic `requeueDlqJobs(jobs)` SQLite transaction before
+removing the in-memory DLQ entries, publishing the heap/indexes/ownership, and
+emitting one `notifyBatch`. A storage error leaves both memory and disk
+terminal, and an all-entry retry never clears the DLQ up front. With an
+optional `limit` (the `RetryDlq` command's `count`, surfaced client-side as
+`queue.retryJobs({ state:'failed', count })`) it retries only the first `limit`
+entries, leaving the remainder in the DLQ. `retryDlqByFilter` applies the same
+batched transition to the filtered entries.
 
 ### Permanent selective removal
 

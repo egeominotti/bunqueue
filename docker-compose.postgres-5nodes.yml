@@ -1,0 +1,107 @@
+# Quick 5-node active-active bunqueue cluster backed by PostgreSQL 19.
+#
+# Start all 5 brokers + PostgreSQL 19:
+#   docker compose -f docker-compose.postgres-5nodes.yml up -d --build
+#
+# Verify readiness on all 5 brokers:
+#   for p in 6790 6792 6794 6796 6798; do curl -fsS http://127.0.0.1:$p/ready && echo; done
+#
+# Watch all 5 nodes live in the terminal dashboard:
+#   bunqueue top --nodes 127.0.0.1:6789,127.0.0.1:6791,127.0.0.1:6793,127.0.0.1:6795,127.0.0.1:6797
+#
+# Tear down and delete data:
+#   docker compose -f docker-compose.postgres-5nodes.yml down -v
+
+x-bunqueue-broker: &bunqueue-broker
+  image: bunqueue-local:latest
+  build:
+    context: .
+    dockerfile: Dockerfile
+  environment: &broker-env
+    DATA_PATH: ''
+    BUNQUEUE_STORAGE_DRIVER: postgres
+    BUNQUEUE_POSTGRES_URL: ${BUNQUEUE_POSTGRES_URL:-postgres://bunqueue:bunqueue@postgres:5432/bunqueue}
+    BUNQUEUE_POSTGRES_NAMESPACE: ${BUNQUEUE_POSTGRES_NAMESPACE:-default}
+    BUNQUEUE_POSTGRES_POOL_SIZE: ${BUNQUEUE_POSTGRES_POOL_SIZE:-8}
+    TCP_PORT: 6789
+    HTTP_PORT: 6790
+  depends_on:
+    postgres:
+      condition: service_healthy
+  healthcheck:
+    test: ['CMD', '/app/bunqueue', 'healthcheck']
+    interval: 10s
+    timeout: 5s
+    retries: 5
+    start_period: 15s
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:19.0-alpine
+    command:
+      - postgres
+      - -c
+      - max_connections=300
+      - -c
+      - shared_buffers=256MB
+    environment:
+      POSTGRES_DB: bunqueue
+      POSTGRES_USER: bunqueue
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-bunqueue}
+    volumes:
+      - bunqueue-postgres-5nodes-data:/var/lib/postgresql
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U bunqueue -d bunqueue']
+      interval: 2s
+      timeout: 3s
+      retries: 25
+    restart: unless-stopped
+
+  broker-1:
+    <<: *bunqueue-broker
+    environment:
+      <<: *broker-env
+      BUNQUEUE_BROKER_ID: broker-1
+    ports:
+      - '${BIND_HOST:-127.0.0.1}:${BROKER_1_TCP_PORT:-6789}:6789'
+      - '${BIND_HOST:-127.0.0.1}:${BROKER_1_HTTP_PORT:-6790}:6790'
+
+  broker-2:
+    <<: *bunqueue-broker
+    environment:
+      <<: *broker-env
+      BUNQUEUE_BROKER_ID: broker-2
+    ports:
+      - '${BIND_HOST:-127.0.0.1}:${BROKER_2_TCP_PORT:-6791}:6789'
+      - '${BIND_HOST:-127.0.0.1}:${BROKER_2_HTTP_PORT:-6792}:6790'
+
+  broker-3:
+    <<: *bunqueue-broker
+    environment:
+      <<: *broker-env
+      BUNQUEUE_BROKER_ID: broker-3
+    ports:
+      - '${BIND_HOST:-127.0.0.1}:${BROKER_3_TCP_PORT:-6793}:6789'
+      - '${BIND_HOST:-127.0.0.1}:${BROKER_3_HTTP_PORT:-6794}:6790'
+
+  broker-4:
+    <<: *bunqueue-broker
+    environment:
+      <<: *broker-env
+      BUNQUEUE_BROKER_ID: broker-4
+    ports:
+      - '${BIND_HOST:-127.0.0.1}:${BROKER_4_TCP_PORT:-6795}:6789'
+      - '${BIND_HOST:-127.0.0.1}:${BROKER_4_HTTP_PORT:-6796}:6790'
+
+  broker-5:
+    <<: *bunqueue-broker
+    environment:
+      <<: *broker-env
+      BUNQUEUE_BROKER_ID: broker-5
+    ports:
+      - '${BIND_HOST:-127.0.0.1}:${BROKER_5_TCP_PORT:-6797}:6789'
+      - '${BIND_HOST:-127.0.0.1}:${BROKER_5_HTTP_PORT:-6798}:6790'
+
+volumes:
+  bunqueue-postgres-5nodes-data:

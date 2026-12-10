@@ -1,5 +1,6 @@
 ---
 import Default from '@astrojs/starlight/components/MarkdownContent.astro';
+import ChangelogPage from './ChangelogPage.astro';
 import DocsContext from './DocsContext.astro';
 import DocsTables from './DocsTables.astro';
 import DocIsoDiagramMarkup from './diagrams/DocIsoDiagramMarkup.astro';
@@ -8,13 +9,14 @@ import DocIsoDiagramMarkup from './diagrams/DocIsoDiagramMarkup.astro';
  * Wraps Starlight's MarkdownContent. On blog posts it adds a meta line
  * above the article (back link, publish date, reading time) and a
  * conversion footer below it, automatically for every current and
- * future post. On the changelog it loads the month filter.
+ * future post. On the changelog it renders the SSG ChangelogPage timeline.
  */
 const { entry, id, hasSidebar } = Astro.locals.starlightRoute;
 const isBlogPost = id.startsWith('blog/') && id !== 'blog';
 const isChangelog = id === 'changelog';
 const isAgentSdks = id === 'guide/workflow/agent-sdks';
-const hasCustomHero = id === 'index' || id === '' || (entry.body ?? '').includes('bq-hero');
+const hasCustomHero =
+  id === 'index' || id === '' || isChangelog || (entry.body ?? '').includes('bq-hero');
 
 let dateLabel = '';
 let minutes = 0;
@@ -47,11 +49,9 @@ if (isBlogPost) {
   )
 }
 
-<Default><slot /></Default>
+{isChangelog ? <ChangelogPage body={entry.body ?? ''} /> : <Default><slot /></Default>}
 {isAgentSdks && <DocIsoDiagramMarkup id="guide/workflow/agent-sdks" />}
 <DocsTables />
-
-{isChangelog && <script is:inline defer src="/bq-changelog.js" />}
 
 {
   isBlogPost && (

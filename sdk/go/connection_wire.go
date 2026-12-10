@@ -1,33 +1,21 @@
 package bunqueue
 
 import (
-	"bytes"
+	"bufio"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net"
-	"reflect"
 	"time"
 
 	"github.com/vmihailenco/msgpack/v5"
 )
 
-// jsUndefined is an intermediate decoder target for msgpackr ext id 0.
-// normalizeIncoming replaces it recursively with nil before data is exposed.
-type jsUndefined struct{}
-
-func init() {
-	msgpack.RegisterExtDecoder(0, jsUndefined{}, func(d *msgpack.Decoder, _ reflect.Value, extLen int) error {
-		if extLen < 0 {
-			return fmt.Errorf("invalid ext length: %d", extLen)
-		}
-		_, err := io.CopyN(io.Discard, d.Buffered(), int64(extLen))
-		return err
-	})
-}
-
-const readChunkSize = 64 * 1024
+const (
+	readChunkSize  = 64 * 1024
+	readBufferSize = 32 * 1024
+)
 
 func isChanClosed(ch <-chan struct{}) bool {
 	if ch == nil {
@@ -90,21 +78,6 @@ func (c *Connection) interruptIfStopped() {
 	}
 }
 
-// encodeFrame uses compact ints in addition to the recursive jsSafe guard.
-func encodeFrame(value any) ([]byte, error) {
-	safe, err := jsSafe(value)
-	if err != nil {
-		return nil, &ConnectionError{Message: "encode failed: " + err.Error()}
-	}
-	var buf bytes.Buffer
-	encoder := msgpack.NewEncoder(&buf)
-	encoder.UseCompactInts(true)
-	if err := encoder.Encode(safe); err != nil {
-		return nil, &ConnectionError{Message: "encode failed: " + err.Error()}
-	}
-	return buf.Bytes(), nil
-}
-
 func (c *Connection) roundTripLocked(command map[string]any, timeout time.Duration) (map[string]any, error) {
 	c.ioMu.Lock()
 	stopped := c.isCallStoppedLocked()
@@ -115,21 +88,24 @@ func (c *Connection) roundTripLocked(command map[string]any, timeout time.Durati
 	if stopped {
 		return nil, &ConnectionError{Message: "connection stopped"}
 	}
-	frame, err := encodeFrame(command)
+	pe, err := encodeFrameToPool(command)
 	if err != nil {
 		return nil, err
 	}
+	frame := pe.buf.Bytes()
 	if len(frame) > MaxFrameSize {
+		releaseFrameEncoder(pe)
 		return nil, &CommandError{Message: "frame exceeds the 64MB protocol limit"}
 	}
-	var header [4]byte
-	binary.BigEndian.PutUint32(header[:], uint32(len(frame)))
+	binary.BigEndian.PutUint32(c.writeHdr[:], uint32(len(frame)))
 	deadline := time.Now().Add(timeout)
 	_ = c.conn.SetWriteDeadline(deadline)
-	buffers := net.Buffers{header[:], frame}
-	if _, err := buffers.WriteTo(c.conn); err != nil {
+	buffers := net.Buffers{c.writeHdr[:], frame}
+	_, writeErr := buffers.WriteTo(c.conn)
+	releaseFrameEncoder(pe)
+	if writeErr != nil {
 		c.closeLocked()
-		return nil, c.classifyIOErrorLocked(err, "socket write failed: ")
+		return nil, c.classifyIOErrorLocked(writeErr, "socket write failed: ")
 	}
 	expected := asString(command["reqId"])
 	for {
@@ -157,17 +133,30 @@ func (c *Connection) roundTripLocked(command map[string]any, timeout time.Durati
 	}
 }
 
-func (c *Connection) readFrameLocked(deadline time.Time) (map[string]any, error) {
-	header, err := c.readExactlyLocked(4, deadline)
-	if err != nil {
-		return nil, err
+func (c *Connection) readerLocked() *bufio.Reader {
+	if c.reader == nil {
+		c.reader = bufio.NewReaderSize(c.conn, readBufferSize)
+		c.readerConn = c.conn
+	} else if c.readerConn != c.conn {
+		c.reader.Reset(c.conn)
+		c.readerConn = c.conn
 	}
-	length := binary.BigEndian.Uint32(header)
+	return c.reader
+}
+
+func (c *Connection) readFrameLocked(deadline time.Time) (map[string]any, error) {
+	_ = c.conn.SetReadDeadline(deadline)
+	reader := c.readerLocked()
+	if _, err := io.ReadFull(reader, c.readHdr[:]); err != nil {
+		c.closeLocked()
+		return nil, c.classifyIOErrorLocked(err, "connection closed by server: ")
+	}
+	length := binary.BigEndian.Uint32(c.readHdr[:])
 	if length > MaxFrameSize {
 		c.closeLocked()
 		return nil, &ConnectionError{Message: fmt.Sprintf("oversized frame from server (%d bytes)", length)}
 	}
-	body, err := c.readExactlyLocked(int(length), deadline)
+	body, err := c.readExactlyLocked(reader, int(length))
 	if err != nil {
 		return nil, err
 	}
@@ -187,12 +176,19 @@ func (c *Connection) readFrameLocked(deadline time.Time) (map[string]any, error)
 	return normalizeIncoming(decoded).(map[string]any), nil
 }
 
-func (c *Connection) readExactlyLocked(length int, deadline time.Time) ([]byte, error) {
+func (c *Connection) readExactlyLocked(reader io.Reader, length int) ([]byte, error) {
 	if length == 0 {
 		return []byte{}, nil
 	}
-	_ = c.conn.SetReadDeadline(deadline)
-	buffer := make([]byte, 0, min(length, readChunkSize))
+	if length <= readChunkSize {
+		buf := make([]byte, length)
+		if _, err := io.ReadFull(reader, buf); err != nil {
+			c.closeLocked()
+			return nil, c.classifyIOErrorLocked(err, "connection closed by server: ")
+		}
+		return buf, nil
+	}
+	buffer := make([]byte, 0, readChunkSize)
 	for len(buffer) < length {
 		if len(buffer) == cap(buffer) {
 			nextCap := min(length, cap(buffer)*2)
@@ -201,7 +197,7 @@ func (c *Connection) readExactlyLocked(length int, deadline time.Time) ([]byte, 
 			buffer = grown
 		}
 		target := min(length, cap(buffer))
-		n, err := c.conn.Read(buffer[len(buffer):target])
+		n, err := reader.Read(buffer[len(buffer):target])
 		if n > 0 {
 			buffer = buffer[:len(buffer)+n]
 		}
@@ -227,23 +223,4 @@ func (c *Connection) classifyIOErrorLocked(err error, prefix string) error {
 		return timeoutErr
 	}
 	return &ConnectionError{Message: prefix + err.Error()}
-}
-
-func normalizeIncoming(value any) any {
-	switch item := value.(type) {
-	case jsUndefined:
-		return nil
-	case map[string]any:
-		for key, nested := range item {
-			item[key] = normalizeIncoming(nested)
-		}
-		return item
-	case []any:
-		for index, nested := range item {
-			item[index] = normalizeIncoming(nested)
-		}
-		return item
-	default:
-		return value
-	}
 }

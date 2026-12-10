@@ -19,8 +19,8 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
   <p class="bq-hero-sub">Native Apple M1 Max measurements of every official bunqueue SDK on bulk production (60K-64K jobs/s across all four languages) and worker drain.</p>
 </div>
 
-<Aside type="caution" title="Historical v2.8.43 snapshot">
-  Measured on July 20, 2026 against `bunqueue` 2.8.43 (`8f276e03`). Since that snapshot, TypeScript and Python workers switched from fixed full-capacity polling sleeps (20-50 ms) to event-driven slot refills waking immediately on ACK/FAIL, and the canonical `bunqueue-client` 0.2.0+ API replaced the measured legacy client. The worker table below has not been re-measured and reflects the v2.8.43 baseline.
+<Aside type="caution" title="Historical v2.8.43 snapshot (updated in v2.9.27)">
+  Measured on July 20, 2026 against `bunqueue` 2.8.43 (`8f276e03`). Through `v2.9.27`, all four official SDKs (`TypeScript`, `Python`, `Go`, and `Rust`) switched to event-driven slot refills (eliminating Go's 20 ms post-batch poll sleep and Python's 50 ms `AckBatcher` tail wait), Leader-Follower dynamic-frontier `ACKB` batching, `16 KiB` buffered socket readers in Go and Rust, a fixed `concurrency`-sized `WorkerPool` plus cached `setsockopt` deadlines in Rust, `TCP_NODELAY` plus `< 64 KiB` Node `cork()`/`uncork()` batching in TypeScript, and `23/23` (`C01-C23`) protocol conformance across SQLite and PostgreSQL 19.0 ([v2.9.27 release notes](/blog/bunqueue-v2-9-27/)). The worker table below preserves the historical v2.8.43 single-ACK baseline.
 </Aside>
 
 <TldrCard
@@ -66,7 +66,7 @@ Each sample drained 5,000 preloaded jobs with a 1 ms simulated I/O handler, tota
 <MetricBars
   eyebrow="worker drain · v2.8.43 historical snapshot · 1 ms i/o handler · concurrency 16"
   title="Worker drain throughput (pre-event-driven slot refill)"
-  caption="Rust immediately pulled the next batch upon completion; v2.8.43 TS/Python/Go used 20-50 ms fixed full-slot timers (fixed in TS & Python since)."
+  caption="Rust immediately pulled the next batch upon completion; v2.8.43 TS/Python/Go used 20-50 ms fixed full-slot timers (fixed in TS, Python & Go since)."
   unit="jobs/s (higher is better)"
   rows={[
     { label: 'Rust (release)', sub: 'CV 1.88% · 8.8 MiB RSS', value: 2178.2, display: '2,178.2 jobs/s', highlight: true, tone: 'pink' },
@@ -76,7 +76,7 @@ Each sample drained 5,000 preloaded jobs with a 1 ms simulated I/O handler, tota
   ]}
 />
 
-**Why the v2.8.43 worker loop diverged:** With 1 ms handlers, the loop speed was governed by how quickly free concurrency slots triggered a fresh `PULLB`. Rust refilled immediately upon batch completion (~2.2K jobs/s), whereas v2.8.43 TypeScript, Go, and Python slept 20-50 ms when full before re-polling. TypeScript and Python have since moved to event-driven slot wakeups on ACK/FAIL (Go retains a 20 ms fallback timer); long-running or CPU-bound production handlers are dominated by handler time rather than loop wakeups.
+**Why the v2.8.43 worker loop diverged:** With 1 ms handlers, the loop speed was governed by how quickly free concurrency slots triggered a fresh `PULLB`. Rust refilled immediately upon batch completion (~2.2K jobs/s), whereas v2.8.43 TypeScript, Go, and Python slept 20-50 ms when full before re-polling. As of `v2.9.27`, all four SDKs use immediate event-driven slot wakeups and dynamic-frontier `ACKB` batching; long-running or CPU-bound production handlers remain dominated by handler execution time rather than loop wakeups.
 
 ## Environment & correctness gate
 
@@ -84,7 +84,7 @@ Each sample drained 5,000 preloaded jobs with a 1 ms simulated I/O handler, tota
 <summary>Host versions and isolated SDK correctness gate run prior to measurement</summary>
 
 - **Host:** Apple M1 Max (10 cores, 32 GiB RAM, macOS 26.5.2), Bun 1.3.14, CPython 3.14.3, Go 1.26.5, Rust 1.97.0 (release).
-- **Pre-benchmark correctness gate (all 4 SDKs passed 17/17 protocol conformance at v2.8.43; current releases pass 18/18):** TypeScript (159 native tests), Python (137), Go (72), Rust (45).
+- **Pre-benchmark correctness gate (all 4 SDKs passed 17/17 protocol conformance at v2.8.43; v2.9.27 passes 23/23 C01-C23 on SQLite and PostgreSQL 19.0):** TypeScript (159 native tests at v2.8.43), Python (137), Go (72), Rust (45).
 - **Scope note:** These local benchmarks do not model WAN latency, large payloads, `durable: true` per job, or multi-broker PostgreSQL clusters.
 
 </details>

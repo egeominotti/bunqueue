@@ -28,61 +28,117 @@ _INT32_MIN, _INT32_MAX = -(2**31), 2**31 - 1
 _JS_MAX_SAFE_INT = 2**53
 
 
+class _JsSafePathError(Exception):
+    __slots__ = ("template", "parts")
+
+    def __init__(self, template: str) -> None:
+        self.template = template
+        self.parts: list[str] = []
+
+
+def _norm_js(value: Any, active: Optional[set[int]]) -> Any:
+    t = type(value)
+    if t is str or value is None or t is bool or t is float or t is bytes:
+        return value
+    if t is int:
+        if _INT32_MIN <= value <= _INT32_MAX:
+            return value
+        if -_JS_MAX_SAFE_INT <= value <= _JS_MAX_SAFE_INT:
+            return float(value)
+        raise _JsSafePathError("integer at {path} exceeds float64 safe precision (2**53)")
+    if t is dict or isinstance(value, dict):
+        identity = id(value)
+        if active is None:
+            active = {identity}
+        elif identity in active:
+            raise _JsSafePathError("cyclic container at {path}")
+        else:
+            active.add(identity)
+        try:
+            normalized: Dict[str, Any] = {}
+            for key, item in value.items():
+                if type(key) is not str and not isinstance(key, str):
+                    raise _JsSafePathError("map key at {path} must be a string")
+                it = type(item)
+                if it is str or item is None or it is bool or it is float or it is bytes:
+                    normalized[key] = item
+                elif it is int and _INT32_MIN <= item <= _INT32_MAX:
+                    normalized[key] = item
+                else:
+                    try:
+                        normalized[key] = _norm_js(item, active)
+                    except _JsSafePathError as err:
+                        err.parts.append(f".{key}")
+                        raise
+            return normalized
+        finally:
+            active.remove(identity)
+    if t is list or isinstance(value, list):
+        identity = id(value)
+        if active is None:
+            active = {identity}
+        elif identity in active:
+            raise _JsSafePathError("cyclic container at {path}")
+        else:
+            active.add(identity)
+        try:
+            out: list[Any] = []
+            append = out.append
+            for index, item in enumerate(value):
+                it = type(item)
+                if it is str or item is None or it is bool or it is float or it is bytes:
+                    append(item)
+                elif it is int and _INT32_MIN <= item <= _INT32_MAX:
+                    append(item)
+                else:
+                    try:
+                        append(_norm_js(item, active))
+                    except _JsSafePathError as err:
+                        err.parts.append(f"[{index}]")
+                        raise
+            return out
+        finally:
+            active.remove(identity)
+    if t is tuple or isinstance(value, tuple):
+        identity = id(value)
+        if active is None:
+            active = {identity}
+        elif identity in active:
+            raise _JsSafePathError("cyclic container at {path}")
+        else:
+            active.add(identity)
+        try:
+            out_t: list[Any] = []
+            append_t = out_t.append
+            for index, item in enumerate(value):
+                try:
+                    append_t(_norm_js(item, active))
+                except _JsSafePathError as err:
+                    err.parts.append(f"[{index}]")
+                    raise
+            return tuple(out_t)
+        finally:
+            active.remove(identity)
+    if isinstance(value, int):
+        if _INT32_MIN <= value <= _INT32_MAX:
+            return value
+        if -_JS_MAX_SAFE_INT <= value <= _JS_MAX_SAFE_INT:
+            return float(value)
+        raise _JsSafePathError("integer at {path} exceeds float64 safe precision (2**53)")
+    return value
+
+
 def _js_safe(
     value: Any,
     _active: Optional[set[int]] = None,
     _path: str = "$",
 ) -> Any:
-    """Normalize a command for msgpackr without silently changing map keys.
-
-    Only containers on the active recursion path are tracked. Reusing the same
-    list or map in two independent branches is valid, while an actual cycle is
-    rejected before msgpack serialization or socket writes.
-    """
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, int) and not (_INT32_MIN <= value <= _INT32_MAX):
-        if abs(value) > _JS_MAX_SAFE_INT:
-            raise SerializationError(f"integer at {_path} exceeds float64 safe precision (2**53)")
-        return float(value)
-    if _active is None:
-        _active = set()
-    if isinstance(value, dict):
-        identity = id(value)
-        if identity in _active:
-            raise SerializationError(f"cyclic container at {_path}")
-        _active.add(identity)
-        try:
-            normalized = {}
-            for key, item in value.items():
-                if not isinstance(key, str):
-                    raise SerializationError(f"map key at {_path} must be a string")
-                normalized[key] = _js_safe(item, _active, f"{_path}.{key}")
-            return normalized
-        finally:
-            _active.remove(identity)
-    if isinstance(value, list):
-        identity = id(value)
-        if identity in _active:
-            raise SerializationError(f"cyclic container at {_path}")
-        _active.add(identity)
-        try:
-            return [_js_safe(item, _active, f"{_path}[{index}]") for index, item in enumerate(value)]
-        finally:
-            _active.remove(identity)
-    if isinstance(value, tuple):
-        identity = id(value)
-        if identity in _active:
-            raise SerializationError(f"cyclic container at {_path}")
-        _active.add(identity)
-        try:
-            return tuple(
-                _js_safe(item, _active, f"{_path}[{index}]")
-                for index, item in enumerate(value)
-            )
-        finally:
-            _active.remove(identity)
-    return value
+    """Normalize a command for msgpackr without silently changing map keys."""
+    try:
+        return _norm_js(value, _active)
+    except _JsSafePathError as err:
+        full_path = _path + "".join(reversed(err.parts)) if err.parts else _path
+        raise SerializationError(err.template.format(path=full_path)) from None
 
 
 _TLS_DICT_KEYS = frozenset({"ca_file", "verify"})

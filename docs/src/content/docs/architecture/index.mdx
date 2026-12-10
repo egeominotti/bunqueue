@@ -43,7 +43,7 @@ See [Storage Backends](/guide/databases/) for PostgreSQL deployment topology, tu
 | [Client SDK](/architecture/client-sdk/) | Embedded vs TCP transport, connection pooling, auto-batching, worker loop, shutdown |
 | [Domain Layer](/architecture/domain-layer/) | Sharding, shard composition, job groups, dependency tracking, rate/concurrency limits |
 | [Application Layer](/architecture/application-layer/) | `PUSH`/`PULL`/`ACK` pipelines, stall detection, background tasks, event fanout |
-| [Data Structures](/architecture/data-structures/) | 4-ary MinHeap with lazy deletion, skip lists, LRU caches, FNV-1a, RWLock |
+| [Data Structures](/architecture/data-structures/) | `CompactJob`, parallel-column 4-ary MinHeap, `Float64Array` `TemporalIndex`, LRU caches, FNV-1a, RWLock |
 | [Persistence](/architecture/persistence/) | SQLite WAL pragmas, schema v37, WriteBuffer, crash recovery, S3 backups |
 | [TCP Protocol](/architecture/tcp-protocol/) | Wire framing, sequential vs pipelined throughput, dead-link detection, connection pools |
 | [Cron Scheduler](/architecture/cron-scheduler/) | Event-driven MinHeap, Bun-native timezone parsing, PostgreSQL coordination |
@@ -68,16 +68,17 @@ Locks are acquired in strict order and released in `finally`, with zero `await` 
 | `customIdMap` | 50,000 | LRU |
 | `jobResults` | 10,000 | LRU |
 | `jobLogs` | 10,000 | LRU (100 entries/job) |
+| `jobStreams` | 10,000 jobs | LRU (`1,024` chunks / `2 MiB` per job, `5 min` TTL) |
 | DLQ per queue | 10,000 | FIFO |
 
 ### Operation Complexity
 
 | Operation | Complexity | Backing Mechanism |
 | --- | --- | --- |
-| `PUSH` / `PULL` | `O(log₄ n)` | 4-ary indexed heap per shard ([Data Structures](/architecture/data-structures/)) |
-| `ACK` / `Lookup` / `Stats` | `O(1)` | Direct hash index + incremental shard counters |
+| `PUSH` / `PULL` | `O(log₄ n)` | Parallel-column 4-ary indexed heap per shard ([Data Structures](/architecture/data-structures/)) |
+| `ACK` / `Lookup` / `Stats` | `O(1)` | Direct hash index (`JobLocation` flyweights) + incremental shard counters |
 | `ACKB` | `O(shards)` | Sharded batch release + single SQLite transaction |
-| `Clean` range scan | `O(log q + k)` | Queue-local temporal skip list |
+| `Clean` range scan | `O(k)` amortized | 128-entry `Float64Array` `TemporalIndex` chunks (`O(1)` removal) |
 
 :::tip[Related]
 - [Client SDK Architecture](/architecture/client-sdk/) for client pooling and batching.

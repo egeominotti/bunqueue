@@ -9,11 +9,16 @@ import type {
   JobStreamSubscriber,
 } from '../../domain/types/jobStream';
 import { PostgresJobStreamHub } from '../../infrastructure/persistence/postgres/jobStreamHub';
+import { LRUMap } from '../../shared/lruMap';
 import { PostgresQueueManagerControl } from './control';
 
 /** Durable PostgreSQL-backed broker services shared across every broker instance. */
 export class PostgresQueueManagerServices extends PostgresQueueManagerControl {
   private readonly workerRegistrationSeq = new Map<string, number>();
+  private readonly seenWorkerClients = new LRUMap<string, true>(8192, () => {
+    this.evictedWorkerClients = true;
+  });
+  private evictedWorkerClients = false;
   private nextWorkerRegSeq = 0;
   private workerRemovalHooked = false;
   private pgJobStreamHub: PostgresJobStreamHub | null = null;
@@ -63,6 +68,7 @@ export class PostgresQueueManagerServices extends PostgresQueueManagerControl {
     return this.operations.runSync(() => {
       this.ensureWorkerRemovalHook();
       const worker = super.registerWorker(name, queues, concurrency, options);
+      if (worker.clientId) this.seenWorkerClients?.set(worker.clientId, true);
       this.workerRegistrationSeq.set(worker.id, ++this.nextWorkerRegSeq);
       this.enqueueWrite(() => this.postgresStore.saveWorker(worker).then(() => undefined));
       return worker;
@@ -79,6 +85,7 @@ export class PostgresQueueManagerServices extends PostgresQueueManagerControl {
       await this.postgresReady;
       this.ensureWorkerRemovalHook();
       const worker = super.registerWorker(name, queues, concurrency, options);
+      if (worker.clientId) this.seenWorkerClients?.set(worker.clientId, true);
       const seq = ++this.nextWorkerRegSeq;
       this.workerRegistrationSeq.set(worker.id, seq);
       try {
@@ -122,11 +129,15 @@ export class PostgresQueueManagerServices extends PostgresQueueManagerControl {
 
   override unregisterWorkersByClientId(clientId: string): number {
     this.ensureWorkerRemovalHook();
+    const hadWorker =
+      !this.seenWorkerClients ||
+      this.seenWorkerClients.delete(clientId) ||
+      this.evictedWorkerClients;
     const admitted = this.operations.tryRunSync(() => {
       const removed = super.unregisterWorkersByClientId(clientId);
-      this.enqueueWrite(() =>
-        this.postgresStore.removeClientWorkers(clientId).then(() => undefined)
-      );
+      if (hadWorker || removed > 0) {
+        this.enqueueWrite(() => this.postgresStore.removeClientWorkers(clientId).then(() => {}));
+      }
       return removed;
     });
     return admitted.accepted ? admitted.value : super.unregisterWorkersByClientId(clientId);
@@ -145,18 +156,19 @@ export class PostgresQueueManagerServices extends PostgresQueueManagerControl {
     }, 'critical');
   }
 
-  async listWorkersDurable(): Promise<Worker[]> {
-    return await this.runPostgresOperation(async () => {
+  private runReadyOp<T>(operation: () => Promise<T>, priority?: 'critical'): Promise<T> {
+    return this.runPostgresOperation(async () => {
       await this.postgresReady;
-      return await this.postgresStore.listWorkers();
-    });
+      return await operation();
+    }, priority);
+  }
+
+  async listWorkersDurable(): Promise<Worker[]> {
+    return await this.runReadyOp(() => this.postgresStore.listWorkers());
   }
 
   async findMissingDependenciesDurable(ids: readonly JobId[]): Promise<JobId[]> {
-    return await this.runPostgresOperation(async () => {
-      await this.postgresReady;
-      return await this.postgresStore.findMissingDependencies(ids);
-    });
+    return await this.runReadyOp(() => this.postgresStore.findMissingDependencies(ids));
   }
 
   override addCron(input: CronJobInput): CronJob {
@@ -200,17 +212,11 @@ export class PostgresQueueManagerServices extends PostgresQueueManagerControl {
   }
 
   async getCronDurable(name: string): Promise<CronJob | undefined> {
-    return await this.runPostgresOperation(async () => {
-      await this.postgresReady;
-      return await this.postgresStore.getCron(name);
-    });
+    return await this.runReadyOp(() => this.postgresStore.getCron(name));
   }
 
   async listCronsDurable(): Promise<CronJob[]> {
-    return await this.runPostgresOperation(async () => {
-      await this.postgresReady;
-      return await this.postgresStore.listCrons();
-    });
+    return await this.runReadyOp(() => this.postgresStore.listCrons());
   }
 
   async addLogDurable(
@@ -218,26 +224,17 @@ export class PostgresQueueManagerServices extends PostgresQueueManagerControl {
     message: string,
     level: 'info' | 'warn' | 'error' = 'info'
   ): Promise<boolean> {
-    return await this.runPostgresOperation(async () => {
-      await this.postgresReady;
-      return await this.postgresStore.addLog(id, message, level);
-    }, 'critical');
+    return await this.runReadyOp(() => this.postgresStore.addLog(id, message, level), 'critical');
   }
 
   async getLogsDurable(id: JobId) {
-    return await this.runPostgresOperation(async () => {
-      await this.postgresReady;
-      return await this.postgresStore.getLogs(id);
-    });
+    return await this.runReadyOp(() => this.postgresStore.getLogs(id));
   }
 
   async clearLogsDurable(id: JobId, keepLogs?: number): Promise<void> {
     // The base clearLogs result (keepLogsArgument), for every caller, Cloud included.
     const keep = keepLogsArgument(keepLogs);
-    return await this.runPostgresOperation(async () => {
-      await this.postgresReady;
-      await this.postgresStore.clearLogs(id, keep);
-    });
+    await this.runReadyOp(() => this.postgresStore.clearLogs(id, keep));
   }
 
   async getQueueMetricsDurable(
@@ -246,17 +243,11 @@ export class PostgresQueueManagerServices extends PostgresQueueManagerControl {
     start = 0,
     end = -1
   ): Promise<QueueMetrics> {
-    return await this.runPostgresOperation(async () => {
-      await this.postgresReady;
-      return await this.postgresStore.getQueueMetrics(queue, type, start, end);
-    });
+    return await this.runReadyOp(() => this.postgresStore.getQueueMetrics(queue, type, start, end));
   }
 
   async trimQueueEventsDurable(queue: string, maxLength: number): Promise<number> {
-    return await this.runPostgresOperation(async () => {
-      await this.postgresReady;
-      return await this.postgresStore.trimQueueEvents(queue, maxLength);
-    });
+    return await this.runReadyOp(() => this.postgresStore.trimQueueEvents(queue, maxLength));
   }
 
   override async streamJobChunkAsync(

@@ -24,7 +24,7 @@ import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
     'Embedded SQLite: one Bun app owns both producers and workers on one host.',
     'Single SQLite server: APIs, workers, or polyglot SDKs run in separate processes on one durable volume.',
     'PostgreSQL 17-19 (19.0 recommended): multiple active stateless brokers sharing one authoritative queue.',
-    'Pin container tags (egeominotti/bunqueue:2.9.26), set AUTH_TOKENS, and configure backups before go-live.',
+    'Pin container tags (egeominotti/bunqueue:2.9.27), set AUTH_TOKENS, and configure backups before go-live.',
   ]}
 />
 
@@ -93,22 +93,22 @@ new Worker('emails', async (job) => sendEmail(job.data), {
 <Tabs>
   <TabItem label="Docker & Compose">
 
-Official multi-arch images (`linux/amd64`, `linux/arm64`, UID/GID `1001:1001`) ship on Docker Hub and GHCR in `2.9.26-alpine` (default), `2.9.26-debian`, `2.9.26-slim`, and `2.9.26-distroless` (no shell):
+Official multi-arch images (`linux/amd64`, `linux/arm64`, UID/GID `1001:1001`) ship on Docker Hub and GHCR in `2.9.27-alpine` (default), `2.9.27-debian`, `2.9.27-slim`, and `2.9.27-distroless` (no shell):
 
 ```bash
-# Single SQLite broker (Docker Hub or ghcr.io/egeominotti/bunqueue:2.9.26)
+# Single SQLite broker (Docker Hub or ghcr.io/egeominotti/bunqueue:2.9.27)
 docker run -d --name bunqueue -p 6789:6789 -p 6790:6790 \
   -v bunqueue-data:/app/data -e AUTH_TOKENS=replace-with-random-token \
-  egeominotti/bunqueue:2.9.26
+  egeominotti/bunqueue:2.9.27
 
 # Verify CI provenance and CycloneDX SBOM attestations
-gh attestation verify oci://ghcr.io/egeominotti/bunqueue:2.9.26 --repo egeominotti/bunqueue
+gh attestation verify oci://ghcr.io/egeominotti/bunqueue:2.9.27 --repo egeominotti/bunqueue
 ```
 
 Built-in health checks run `/app/bunqueue healthcheck` against `http://127.0.0.1:$HTTP_PORT/health`. Override the URL when enabling HTTPS:
 
 ```dockerfile
-FROM egeominotti/bunqueue:2.9.26-distroless
+FROM egeominotti/bunqueue:2.9.27-distroless
 HEALTHCHECK CMD ["/app/bunqueue", "healthcheck", "https://broker.example:8443/health"]
 ```
 
@@ -118,7 +118,7 @@ Docker Compose (SQLite + S3 backup):
 # docker-compose.yml
 services:
   bunqueue:
-    image: ghcr.io/egeominotti/bunqueue:2.9.26
+    image: ghcr.io/egeominotti/bunqueue:2.9.27
     ports: ['6789:6789', '6790:6790']
     volumes: ['bunqueue-data:/app/data']
     environment:
@@ -192,7 +192,7 @@ spec:
           securityContext: { allowPrivilegeEscalation: false, runAsNonRoot: true, runAsUser: 70, runAsGroup: 70, capabilities: { drop: ['ALL'] } }
       containers:
         - name: bunqueue
-          image: ghcr.io/egeominotti/bunqueue:2.9.26
+          image: ghcr.io/egeominotti/bunqueue:2.9.27
           ports:
             - { name: tcp, containerPort: 6789 }
             - { name: http, containerPort: 6790 }

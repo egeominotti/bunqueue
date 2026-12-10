@@ -5,10 +5,12 @@ import { LRUMap } from '../../../shared/lru';
 import {
   applyQueueEvents,
   groupMetricEvents,
+  metricHeadKey,
   prepareQueueEvents,
+  type ApplyQueueEventsResult,
   type MetricGroup,
+  type MetricHeadState,
   type PreparedQueueEvent,
-  type QueueEventCountUpdate,
   type TelemetryWriteStatements,
 } from './telemetryWrites';
 
@@ -33,8 +35,11 @@ function prepareTelemetryStatements(db: Database) {
     trimEvents: db.prepare(
       'DELETE FROM queue_events WHERE queue = ? AND id IN (SELECT id FROM queue_events WHERE queue = ? ORDER BY id DESC LIMIT -1 OFFSET ?)'
     ),
+    evictOldestEvent: db.prepare(
+      'DELETE FROM queue_events WHERE id = (SELECT MIN(id) FROM queue_events WHERE queue = ?)'
+    ),
     evictOldestEvents: db.prepare(
-      'DELETE FROM queue_events WHERE queue = ? AND id IN (SELECT id FROM queue_events WHERE queue = ? ORDER BY id ASC LIMIT ?)'
+      'DELETE FROM queue_events WHERE id IN (SELECT id FROM queue_events WHERE queue = ? ORDER BY id ASC LIMIT ?)'
     ),
     incrementBucket: db.prepare(
       `INSERT INTO queue_metric_buckets (queue, type, minute, count)
@@ -79,12 +84,13 @@ export class SqliteTelemetryStore {
   private readonly statements: TelemetryStatements;
   private readonly maxTrackedQueues: number;
   private readonly eventCounts: LRUMap<string, number>;
+  private readonly metricHeads: LRUMap<string, MetricHeadState>;
   private readonly writeTransaction: (
     batch: readonly PreparedQueueEvent[],
     metricGroups: readonly MetricGroup[],
     eventLimit: number,
     metricLimit: number
-  ) => QueueEventCountUpdate[];
+  ) => ApplyQueueEventsResult;
   private readonly clearTransaction: (queue: string) => void;
 
   constructor(db: Database, maxTrackedQueues = DEFAULT_MAX_TRACKED_QUEUES) {
@@ -93,6 +99,7 @@ export class SqliteTelemetryStore {
     }
     this.maxTrackedQueues = maxTrackedQueues;
     this.eventCounts = new LRUMap<string, number>(maxTrackedQueues);
+    this.metricHeads = new LRUMap<string, MetricHeadState>(maxTrackedQueues * 2);
     this.statements = prepareTelemetryStatements(db);
 
     this.writeTransaction = db.transaction((batch, metricGroups, eventLimit, metricLimit) =>
@@ -103,6 +110,7 @@ export class SqliteTelemetryStore {
         eventLimit,
         metricLimit,
         eventCounts: this.eventCounts,
+        metricHeads: this.metricHeads,
       })
     );
     this.clearTransaction = db.transaction((queue) => this.deleteQueueTelemetryRows(queue));
@@ -115,14 +123,19 @@ export class SqliteTelemetryStore {
   ): void {
     if (events.length === 0) return;
     const preparedEvents = prepareQueueEvents(events);
-    const updates = this.writeTransaction(
+    const { eventCountUpdates, metricHeadUpdates } = this.writeTransaction(
       preparedEvents,
       groupMetricEvents(preparedEvents),
       Math.max(0, Math.floor(maxEvents)),
       Math.max(0, Math.floor(maxMetricDataPoints))
     );
-    for (const update of updates) {
+    for (const update of eventCountUpdates) {
       this.setEventCount(update.queue, update.count);
+    }
+    if (this.maxTrackedQueues > 0) {
+      for (const update of metricHeadUpdates) {
+        this.metricHeads.set(update.key, update.state);
+      }
     }
   }
 
@@ -146,7 +159,7 @@ export class SqliteTelemetryStore {
 
   clearQueueTelemetry(queue: string): void {
     this.clearTransaction(queue);
-    this.eventCounts.delete(queue);
+    this.markQueueTelemetryCleared(queue);
   }
 
   /** Run cached queue deletes inside the caller's transaction. */
@@ -158,6 +171,8 @@ export class SqliteTelemetryStore {
 
   markQueueTelemetryCleared(queue: string): void {
     this.eventCounts.delete(queue);
+    this.metricHeads.delete(metricHeadKey(queue, 'completed'));
+    this.metricHeads.delete(metricHeadKey(queue, 'failed'));
   }
 
   private setEventCount(queue: string, count: number): void {

@@ -4,6 +4,7 @@
 //! crate provides typed producer, worker, administration, and flow APIs.
 
 mod connection;
+mod connection_connect;
 mod connection_frame;
 mod connection_io;
 mod error;
@@ -25,10 +26,15 @@ mod transport;
 mod wire;
 mod wire_depth;
 mod worker;
+mod worker_ack_batch;
+mod worker_ack_outcome;
 mod worker_lifecycle;
 mod worker_limits;
 mod worker_name;
 mod worker_outcome;
+mod worker_pool;
+mod worker_pool_sync;
+mod worker_pull;
 mod worker_runtime;
 mod worker_state;
 
@@ -49,11 +55,23 @@ mod queue_stream_tests;
 #[cfg(test)]
 mod telemetry_tests;
 #[cfg(test)]
+mod transport_perf_tests;
+#[cfg(test)]
 mod wire_tests;
+#[cfg(test)]
+mod worker_ack_batch_tests;
+#[cfg(test)]
+mod worker_ack_fallback_tests;
+#[cfg(test)]
+mod worker_ack_outcome_tests;
 #[cfg(test)]
 mod worker_join_tests;
 #[cfg(test)]
 mod worker_name_tests;
+#[cfg(test)]
+mod worker_pool_shutdown_tests;
+#[cfg(test)]
+mod worker_pool_tests;
 #[cfg(test)]
 mod worker_rereg_tests;
 #[cfg(test)]

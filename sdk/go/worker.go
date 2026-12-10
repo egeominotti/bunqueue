@@ -34,12 +34,6 @@ type WorkerOptions struct {
 	OnEvent            TelemetryCallback
 }
 
-type activeDelivery struct {
-	jobID        string
-	token        string
-	transitioned bool
-}
-
 // Worker pulls jobs over TCP and runs a processor with bounded concurrency.
 // All queue semantics (retry, backoff, DLQ, priorities) live in the server.
 type Worker struct {
@@ -79,16 +73,23 @@ type Worker struct {
 	lastPullGeneration   int
 	processed            int
 	failed               int
+	ackEligible          int
+	ackPending           []pendingAck
+	ackFlushing          bool
+	ackTimer             *time.Timer
+	ackTimerSeq          uint64
 
 	registerMu       sync.Mutex
 	slots            chan struct{}
 	loopWG           sync.WaitGroup
 	inFlight         sync.WaitGroup
+	ackFlushWG       sync.WaitGroup
 	stopHb           chan struct{}
 	heartbeatWG      sync.WaitGroup
 	hbStarted        bool
 	hbWatcherStarted bool
 	activeChanged    chan struct{}
+	slotChanged      chan struct{}
 	closeOnce        sync.Once
 }
 
@@ -168,14 +169,9 @@ func NewWorker(queue string, processor Processor, opts WorkerOptions) *Worker {
 		lastPullGeneration:   -1,
 		slots:                make(chan struct{}, concurrency),
 		activeChanged:        make(chan struct{}, 1),
+		slotChanged:          make(chan struct{}, 1),
 	}
 }
-
-// BatchSize exposes the clamped batch size (server PULLB cap is 1000).
-func (w *Worker) BatchSize() int { return w.batchSize }
-
-// HeartbeatIntervalS exposes the effective heartbeat interval (0 = disabled).
-func (w *Worker) HeartbeatIntervalS() float64 { return w.heartbeatIntervalS }
 
 // On registers an event callback: ready, active, completed, failed, error,
 // drained, closed. Callbacks run on worker goroutines; a panicking callback
@@ -265,6 +261,7 @@ func (w *Worker) Close() {
 
 	w.loopWG.Wait()
 	w.inFlight.Wait()
+	w.drainAckBatcher()
 	w.stopHeartbeat()
 
 	var shouldEmitClosed bool
@@ -287,12 +284,4 @@ func (w *Worker) Close() {
 	if shouldEmitClosed {
 		w.emit("closed")
 	}
-}
-
-// ---------------------------------------------------------------- internals
-
-func (w *Worker) isStopped() bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.stopped
 }

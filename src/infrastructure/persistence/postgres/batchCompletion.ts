@@ -6,13 +6,10 @@ import {
   type JobId,
 } from '../../../domain/types/job';
 import { buildRepeatSuccessor } from '../../../application/repeatJobs';
-import { decodePostgresJob, encodePostgresValue, postgresByteaBase64 } from './codec';
+import { decodePostgresJob, encodePostgresValue } from './codec';
 import { databaseNow, type PostgresContext } from './context';
 import { admitPostgresJob } from './admission';
-import {
-  recordPostgresCompletionEvents,
-  recordPostgresCompletionMetrics,
-} from './completionEvents';
+import { recordPostgresCompletionEvents } from './completionEvents';
 import { planPostgresDependencyCompletion } from './dependencyPromotion';
 import type {
   PostgresBatchCompletionResult,
@@ -103,8 +100,7 @@ async function storeResults(
   await tx`
     INSERT INTO bunqueue_completions (namespace, job_id, queue, completed_at, result)
     SELECT
-      ${ctx.config.namespace}, batch.id, batch.queue, ${now},
-      decode(batch.result_base64, 'base64')
+      ${ctx.config.namespace}, batch.id, batch.queue, ${now}, batch.result
     FROM unnest(
       ${tx.array(
         applied.map(({ job }) => String(job.id)),
@@ -115,10 +111,10 @@ async function storeResults(
         'TEXT'
       )},
       ${tx.array(
-        applied.map(({ resultPayload }) => postgresByteaBase64(resultPayload)),
-        'TEXT'
+        applied.map(({ resultPayload }) => resultPayload),
+        'BYTEA'
       )}
-    ) AS batch(id, queue, result_base64)
+    ) AS batch(id, queue, result)
     ON CONFLICT (namespace, job_id) DO UPDATE SET
       queue = excluded.queue,
       completed_at = excluded.completed_at,
@@ -134,12 +130,16 @@ async function updateRetainedJobs(
 ): Promise<void> {
   const retained = applied.filter((item) => !item.removed);
   if (retained.length === 0) return;
+  const ids = tx.array(
+    retained.map(({ job }) => String(job.id)),
+    'TEXT'
+  );
   await tx`
     UPDATE bunqueue_jobs AS job
-    SET payload = decode(batch.payload_base64, 'base64'),
+    SET payload = batch.payload,
         state = 'completed',
         completed_at = ${now},
-        result = decode(batch.result_base64, 'base64'),
+        result = batch.result,
         lease_owner = NULL,
         lease_token = NULL,
         lease_broker_id = NULL, lease_broker_session_id = NULL,
@@ -148,20 +148,19 @@ async function updateRetainedJobs(
         dlq_retry_state = NULL,
         version = job.version + 1
     FROM unnest(
+      ${ids},
       ${tx.array(
-        retained.map(({ job }) => String(job.id)),
-        'TEXT'
+        retained.map(({ payload }) => payload),
+        'BYTEA'
       )},
       ${tx.array(
-        retained.map(({ payload }) => postgresByteaBase64(payload)),
-        'TEXT'
-      )},
-      ${tx.array(
-        retained.map(({ resultPayload }) => postgresByteaBase64(resultPayload)),
-        'TEXT'
+        retained.map(({ resultPayload }) => resultPayload),
+        'BYTEA'
       )}
-    ) AS batch(id, payload_base64, result_base64)
-    WHERE job.namespace = ${ctx.config.namespace} AND job.id = batch.id
+    ) AS batch(id, payload, result)
+    WHERE job.namespace = ${ctx.config.namespace}
+      AND job.id = batch.id
+      AND job.id = ANY(${ids})
   `;
 }
 
@@ -255,14 +254,22 @@ export async function completePostgresJobs(
       result: input.result,
       removed,
     }));
-    await recordPostgresCompletionEvents(tx, ctx, eventInputs, now, true);
+    // Insert events before staging metrics so event-commit(ns) precedes metric_totals/buckets.
+    const eventIds = await recordPostgresCompletionEvents(tx, ctx, eventInputs, now);
+    const eventIdByJobId = new Map<JobId, number>(
+      applied.map(({ job }, index) => [job.id, eventIds[index]])
+    );
     await dependencyCompletion.promote(now);
     const successors = await createRepeatSuccessors(tx, ctx, applied, now);
-    await recordPostgresCompletionMetrics(tx, ctx, eventInputs, now);
-    if (successors.size === 0) return results;
     return results.map((result) => {
+      const eventId = result.job ? eventIdByJobId.get(result.job.id) : undefined;
       const repeatSuccessorId = result.job ? successors.get(result.job.id) : undefined;
-      return repeatSuccessorId ? { ...result, repeatSuccessorId } : result;
+      if (eventId === undefined && !repeatSuccessorId) return result;
+      return {
+        ...result,
+        ...(eventId !== undefined && { eventId }),
+        ...(repeatSuccessorId && { repeatSuccessorId }),
+      };
     });
   });
 }

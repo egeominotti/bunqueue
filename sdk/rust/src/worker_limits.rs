@@ -15,16 +15,9 @@ pub(crate) const MAX_PULL_FILTER_TAG_LENGTH: usize = 256;
 
 /// Lease length used when `lock_ttl_ms` is not positive (the broker default).
 pub(crate) const DEFAULT_LOCK_TTL_MS: i64 = 30_000;
-
-/// Pause after a non-blocking pull (`poll_timeout_ms == 0`) that found no
-/// jobs. It mirrors the main client's default `drainDelay`: without it an
-/// empty queue is re-polled with zero delay, one PULLB per round trip.
+/// Pause after a non-blocking pull (`poll_timeout_ms == 0`) that found no jobs.
 pub(crate) const EMPTY_POLL_DELAY: Duration = Duration::from_millis(50);
-
-/// Pause after a long poll (`poll_timeout_ms > 0`) that found no jobs. It
-/// mirrors the main client (`src/client/worker/runtime/polling.ts`:
-/// `pollTimeout > 0 ? 10 : drainDelay`): a 1-9 ms long poll would otherwise
-/// re-poll every few milliseconds, hundreds of PULLB per second.
+/// Pause after a long poll (`poll_timeout_ms > 0`) that found no jobs.
 pub(crate) const EMPTY_LONG_POLL_DELAY: Duration = Duration::from_millis(10);
 
 /// Clamp the worker options the broker would otherwise reject or that would
@@ -75,14 +68,22 @@ fn normalize_tags(tags: &mut Vec<String>) {
     tags.retain(|tag| seen.insert(tag.clone()));
 }
 
-/// Build the `PULLB` argument map, omitting `minWaitMs`, `minWaiting`, `tags`,
-/// and `workerName` when disabled/empty/unset for wire compatibility.
+#[cfg(test)]
 pub(crate) fn build_pull_fields(queue: &str, owner: &str, options: &WorkerOptions) -> Map {
+    build_pull_fields_for_slots(queue, owner, options, options.concurrency)
+}
+
+pub(crate) fn build_pull_fields_for_slots(
+    queue: &str,
+    owner: &str,
+    options: &WorkerOptions,
+    free_slots: usize,
+) -> Map {
     let mut fields = map([
         ("queue", Value::from(queue)),
         (
             "count",
-            Value::from(pull_count(options.batch_size, options.concurrency) as i64),
+            Value::from(pull_count(options.batch_size, free_slots) as i64),
         ),
         ("timeout", Value::from(options.poll_timeout_ms)),
         ("owner", Value::from(owner)),

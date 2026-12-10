@@ -5,7 +5,7 @@ import { admitPostgresJob } from './admission';
 import type { PostgresAdmissionResult } from './admissionResult';
 import { recordPostgresJobEvents } from './batchEvents';
 import {
-  admitPostgresJobsBatch,
+  admitPostgresJobsBatchWithAdmissions,
   canBatchAdmitPostgresJobs,
   lockPostgresAdmissionKeys,
   PostgresBatchAdmissionConflict,
@@ -43,15 +43,32 @@ export class PostgresAdmissionStore extends PostgresQueueStoreRuntime {
   async insert(
     job: Job,
     groupMaxSize?: number,
-    signal?: AbortSignal
-  ): Promise<{ job: Job; inserted: boolean }> {
+    signal?: AbortSignal,
+    options?: { readonly rebaseTimestamps?: boolean }
+  ): Promise<PostgresAdmissionResult> {
     assertPostgresOperationNotAborted(signal);
     await this.initialize();
     assertPostgresOperationNotAborted(signal);
+    if (groupMaxSize === undefined && canBatchAdmitPostgresJobs([job])) {
+      try {
+        const [admitted] = await runPostgresTransactionWithRetry(
+          this.context,
+          (tx) => admitPostgresJobsBatchWithAdmissions(tx, this.context, [job], signal, options),
+          { signal }
+        );
+        return admitted;
+      } catch (error) {
+        if (!(error instanceof PostgresBatchAdmissionConflict)) throw error;
+      }
+    }
     return await runPostgresTransactionWithRetry(
       this.context,
       (tx) =>
-        admitPostgresJob(tx, this.context, replaySafeAdmissionJob(job), { groupMaxSize, signal }),
+        admitPostgresJob(tx, this.context, replaySafeAdmissionJob(job), {
+          groupMaxSize,
+          rebaseTimestamps: options?.rebaseTimestamps,
+          signal,
+        }),
       { signal }
     );
   }
@@ -60,13 +77,26 @@ export class PostgresAdmissionStore extends PostgresQueueStoreRuntime {
     jobs: readonly Job[],
     rejectExisting = false,
     groupMaxSizes: ReadonlyArray<number | undefined> = [],
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: { readonly rebaseTimestamps?: boolean }
   ): Promise<Job[]> {
+    return (
+      await this.insertManyWithAdmissions(jobs, rejectExisting, groupMaxSizes, signal, options)
+    ).jobs;
+  }
+
+  async insertManyWithAdmissions(
+    jobs: readonly Job[],
+    rejectExisting = false,
+    groupMaxSizes: ReadonlyArray<number | undefined> = [],
+    signal?: AbortSignal,
+    options?: { readonly rebaseTimestamps?: boolean }
+  ): Promise<{ jobs: Job[]; directAdmissions?: PostgresAdmissionResult[] }> {
     assertPostgresOperationNotAborted(signal);
     await this.initialize();
     assertPostgresOperationNotAborted(signal);
-    const insertSerially = () =>
-      runPostgresTransactionWithRetry(
+    const insertSerially = async () => ({
+      jobs: await runPostgresTransactionWithRetry(
         this.context,
         async (tx) => {
           await lockPostgresAdmissionQueues(
@@ -101,6 +131,7 @@ export class PostgresAdmissionStore extends PostgresQueueStoreRuntime {
               completionConsumerExemptions: insertedJobIds,
               groupMaxSize: groupMaxSizes[index],
               groupCapacityLocksHeld: true,
+              rebaseTimestamps: options?.rebaseTimestamps,
               signal,
             });
             admissions.push(admitted);
@@ -113,16 +144,18 @@ export class PostgresAdmissionStore extends PostgresQueueStoreRuntime {
           return await reconcilePostgresSerialAdmissions(tx, this.context, admissions);
         },
         { signal }
-      );
+      ),
+    });
     if (!canBatchAdmitPostgresJobs(jobs) || groupMaxSizes.some((size) => size !== undefined)) {
       return await insertSerially();
     }
     try {
-      return await runPostgresTransactionWithRetry(
+      const directAdmissions = await runPostgresTransactionWithRetry(
         this.context,
-        (tx) => admitPostgresJobsBatch(tx, this.context, jobs, signal),
+        (tx) => admitPostgresJobsBatchWithAdmissions(tx, this.context, jobs, signal, options),
         { signal }
       );
+      return { jobs: directAdmissions.map(({ job }) => job), directAdmissions };
     } catch (error) {
       if (!(error instanceof PostgresBatchAdmissionConflict)) throw error;
       return await insertSerially();

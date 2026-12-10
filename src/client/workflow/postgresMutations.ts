@@ -6,7 +6,8 @@
 
 import type { SQL } from 'bun';
 import { isLive } from './admission';
-import { workflowPgNow } from './postgresClock';
+import { clock, isRealClock } from './clock';
+import { resolvePgRowNow } from './postgresClock';
 import {
   decodePostgresExecution,
   packNullable,
@@ -109,18 +110,35 @@ export async function updatePostgresExecution(
   namespace: string,
   exec: Execution
 ): Promise<void> {
-  exec.updatedAt = await workflowPgNow(sql);
   const clearDeadline = exec.state !== 'waiting';
+  const stepsBlob = pack(exec.steps);
+  const resolvedBlob = packNullable(exec.resolvedSteps);
+  const metaBlob = packExecutionMeta(exec);
+  const parentId = exec.parentExecutionId ?? null;
+  const needsRollback = executionNeedsRollback(exec);
+  const defHash = exec.definitionHash ?? null;
+
+  if (isRealClock()) {
+    const rows = await sql<Array<{ id: string; updated_at: number | string | bigint }>>`
+      UPDATE bunqueue_workflow_executions
+      SET state = ${exec.state}, steps = ${stepsBlob}, current_node_index = ${exec.currentNodeIndex},
+          resolved_steps = ${resolvedBlob}, meta = ${metaBlob}, parent_execution_id = ${parentId},
+          needs_rollback = ${needsRollback}, definition_hash = ${defHash},
+          wait_deadline_at = CASE WHEN ${clearDeadline} THEN NULL ELSE wait_deadline_at END,
+          updated_at = FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT
+      WHERE namespace = ${namespace} AND id = ${exec.id}
+      RETURNING id, updated_at
+    `;
+    if (rows.length === 1) exec.updatedAt = pgRequiredInt(rows[0]!.updated_at);
+    return;
+  }
+
+  exec.updatedAt = clock().now();
   await sql`
     UPDATE bunqueue_workflow_executions
-    SET state = ${exec.state},
-        steps = ${pack(exec.steps)},
-        current_node_index = ${exec.currentNodeIndex},
-        resolved_steps = ${packNullable(exec.resolvedSteps)},
-        meta = ${packExecutionMeta(exec)},
-        parent_execution_id = ${exec.parentExecutionId ?? null},
-        needs_rollback = ${executionNeedsRollback(exec)},
-        definition_hash = ${exec.definitionHash ?? null},
+    SET state = ${exec.state}, steps = ${stepsBlob}, current_node_index = ${exec.currentNodeIndex},
+        resolved_steps = ${resolvedBlob}, meta = ${metaBlob}, parent_execution_id = ${parentId},
+        needs_rollback = ${needsRollback}, definition_hash = ${defHash},
         wait_deadline_at = CASE WHEN ${clearDeadline} THEN NULL ELSE wait_deadline_at END,
         updated_at = ${exec.updatedAt}
     WHERE namespace = ${namespace} AND id = ${exec.id}
@@ -139,11 +157,15 @@ export async function cancelPostgresExecution(
   willCompensateFn: (exec: Execution) => boolean
 ): Promise<StoreCancelOutcome> {
   return await runWorkflowPgTx(sql, async (tx) => {
-    const [row] = await tx<PostgresExecutionRow[]>`
-      SELECT *
-      FROM bunqueue_workflow_executions
-      WHERE namespace = ${namespace} AND id = ${id}
-      FOR UPDATE
+    const [row] = await tx<Array<PostgresExecutionRow & { __now_ms?: number | string | bigint }>>`
+      WITH locked AS MATERIALIZED (
+        SELECT *
+        FROM bunqueue_workflow_executions
+        WHERE namespace = ${namespace} AND id = ${id}
+        FOR UPDATE
+      )
+      SELECT locked.*, FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT AS __now_ms
+      FROM locked
     `;
     if (!row) return { found: false, cancelled: false, state: 'failed', willCompensate: false };
     const exec = decodePostgresExecution(row);
@@ -151,7 +173,7 @@ export async function cancelPostgresExecution(
       return { found: true, cancelled: false, state: exec.state, willCompensate: false };
     }
     const willCompensate = willCompensateFn(exec);
-    const now = await workflowPgNow(tx);
+    const now = resolvePgRowNow(row);
     const currentUntil = pgInt(row.lease_until);
     const hasActiveNodeLease =
       row.lease_kind === 'node' && currentUntil !== null && currentUntil > now;
@@ -161,30 +183,21 @@ export async function cancelPostgresExecution(
     exec.rollbackStatus = willCompensate ? undefined : 'not-applicable';
     exec.updatedAt = now;
     if (hasActiveNodeLease) {
-      // Preserve the active node lease until the remote pod fails renewal/write and
-      // unwinds its step handler so compensation never overlaps with in-flight work.
+      // Preserve active node lease until the remote pod fails renewal/write and unwinds.
       await tx`
         UPDATE bunqueue_workflow_executions
-        SET state = 'cancelled',
-            meta = ${packExecutionMeta(exec)},
-            needs_rollback = ${willCompensate},
-            wait_deadline_at = NULL,
+        SET state = 'cancelled', meta = ${packExecutionMeta(exec)},
+            needs_rollback = ${willCompensate}, wait_deadline_at = NULL,
             updated_at = ${exec.updatedAt}
         WHERE namespace = ${namespace} AND id = ${id}
       `;
     } else {
       await tx`
         UPDATE bunqueue_workflow_executions
-        SET state = 'cancelled',
-            meta = ${packExecutionMeta(exec)},
-            needs_rollback = ${willCompensate},
-            wait_deadline_at = NULL,
-            lease_kind = NULL,
-            lease_owner = NULL,
-            lease_token = NULL,
-            lease_node_index = NULL,
-            lease_until = NULL,
-            updated_at = ${exec.updatedAt}
+        SET state = 'cancelled', meta = ${packExecutionMeta(exec)},
+            needs_rollback = ${willCompensate}, wait_deadline_at = NULL,
+            lease_kind = NULL, lease_owner = NULL, lease_token = NULL,
+            lease_node_index = NULL, lease_until = NULL, updated_at = ${exec.updatedAt}
         WHERE namespace = ${namespace} AND id = ${id}
       `;
     }

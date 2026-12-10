@@ -20,9 +20,9 @@ stall detection.
 
 Owns:
 
-- An in-memory `Map<WorkerId, Worker>` of registered workers (`workerManager.ts:21`).
-- Worker registration / re-registration / unregistration, including bulk
-  removal by TCP `clientId` on disconnect (`unregisterByClientId`, `workerManager.ts:75`).
+- An in-memory `Map<WorkerId, Worker>` of registered workers plus a reverse `Map<string, Set<WorkerId>>` (`byClientId`) for `O(1)` client-disconnect lookup (`workerManager.ts:21-22`).
+- Worker registration / re-registration / unregistration, including `O(1)` bulk
+  removal by TCP `clientId` on disconnect (`unregisterByClientId`, `workerManager.ts`), keeping `byClientId` synchronized across re-registrations and `cleanupStale`.
 - Worker-level heartbeat (`lastSeen` refresh) and client-reported stats
   ingestion (`heartbeat`, `workerManager.ts:94`).
 - Aggregate O(1) fleet counters: `totalProcessedCounter`,

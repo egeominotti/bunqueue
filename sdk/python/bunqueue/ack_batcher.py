@@ -1,89 +1,52 @@
-"""Batches completed-job ACKs into ACKB round-trips for higher throughput.
-
-Opt-in (see the Worker ``ack_batch`` option; mirrors the TypeScript SDK's
-AckBatcher). Items flush when the buffer reaches ``max_size`` or after
-``max_delay_ms``, whichever comes first; :meth:`flush` drains the rest on
-shutdown. Each item's ``on_settled`` fires after the batch is applied, ignored,
-or errored, so the worker keeps a job "active", and its lock renewed, until
-the server has returned authoritative positional evidence.
-"""
+"""Batches completed-job ACKs into ACKB round-trips for higher throughput."""
 
 from __future__ import annotations
 
 import logging
-import math
 import threading
+import time
 from typing import Any, Callable, Dict, List, Optional
 
-from .ack_outcome import ignored_ack_indices, transition_was_applied
-from .durations import timer_delay_ms, wait_seconds
-from .errors import AuthError, CommandError, ConnectionClosedError, SerializationError
-from .wire import _compact
-from .worker_errors import call_with_transient_retry
+from .ack_outcome import (
+    DEFAULT_ACK_BATCH_SIZE,  # noqa: F401 - re-export
+    MAX_ACK_BATCH_SIZE,
+    AckItem,
+    SettleCallback,  # noqa: F401 - re-export
+    clamp_ack_batch_size as _clamp_max_size,
+    join_started_thread,
+    send_ack_batch,
+    settle_ack_item,
+    settle_force_closed,
+)
+from .durations import MAX_WAIT_S, timer_delay_ms, wait_seconds
 
 logger = logging.getLogger("bunqueue")
-
-MAX_ACK_BATCH_SIZE = 10_000
-DEFAULT_ACK_BATCH_SIZE = 50
-
-SettleCallback = Callable[[Optional[BaseException], bool], None]
-
-
-def _clamp_max_size(value: Any) -> int:
-    if value is None:
-        return DEFAULT_ACK_BATCH_SIZE
-    if isinstance(value, bool):
-        return 1
-    num = float(value)
-    if math.isnan(num) or num <= 1:
-        return 1
-    if num >= MAX_ACK_BATCH_SIZE:
-        return MAX_ACK_BATCH_SIZE
-    return int(num)
-
-
-def _is_auth_error(exc: BaseException) -> bool:
-    if isinstance(exc, AuthError):
-        return True
-    msg = str(exc).lower()
-    return "not authenticated" in msg or "invalid token" in msg or "unauthorized" in msg
-
-
-def _should_fallback_per_item(exc: BaseException) -> bool:
-    if isinstance(exc, SerializationError):
-        return True
-    return isinstance(exc, CommandError) and not _is_auth_error(exc)
-
-
-class AckItem:
-    """One buffered ACK: job id, lock token, result, settle callback."""
-
-    __slots__ = ("id", "token", "result", "on_settled")
-
-    def __init__(
-        self, id: str, token: str, result: Any, on_settled: SettleCallback
-    ) -> None:
-        self.id = id
-        self.token = token
-        self.result = result
-        self.on_settled = on_settled
+_DEFAULT_IDLE_TIMEOUT_S = 5.0
 
 
 class AckBatcher:
     """Thread-safe ACK buffer flushed as a single ACKB command."""
 
-    def __init__(self, connection: Any, max_size: Any = 50, max_delay_ms: Any = 5) -> None:
+    def __init__(
+        self,
+        connection: Any,
+        max_size: Any = 50,
+        max_delay_ms: Any = 5,
+        *,
+        max_batch_size: Optional[Callable[[int], int]] = None,
+        idle_timeout_s: float = _DEFAULT_IDLE_TIMEOUT_S,
+    ) -> None:
         self._connection = connection
-        self._max_size = _clamp_max_size(max_size)
-        delay_ms = timer_delay_ms(max_delay_ms, "ack_batch.max_delay_ms")
-        self._max_delay_s = wait_seconds(delay_ms)
+        self._max_size, self._max_batch_size = _clamp_max_size(max_size), max_batch_size
+        self._max_delay_s = wait_seconds(timer_delay_ms(max_delay_ms, "ack_batch.max_delay_ms"))
+        self._idle_timeout_s = max(0.0, float(idle_timeout_s))
         self._buffer: List[AckItem] = []
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
-        self._timer: Optional[threading.Timer] = None
-        self._in_flight = 0
+        self._deadline: Optional[float] = None
+        self._flusher_thread: Optional[threading.Thread] = None
+        self._in_flight, self._closed = 0, False
         self._flushing_threads: Dict[int, int] = {}
-        self._closed = False
         self._force_stop = threading.Event()
 
     def is_flushing_thread(self) -> bool:
@@ -91,120 +54,159 @@ class AckBatcher:
         with self._cond:
             return self._flushing_threads.get(tid, 0) > 0
 
-    def _settle_item(self, item: AckItem, err: Optional[BaseException], applied: bool) -> None:
+    def _effective_max_size_locked(self) -> int:
+        if self._max_batch_size is None:
+            return self._max_size
         try:
-            item.on_settled(err, applied)
+            dyn = int(self._max_batch_size(len(self._buffer)))
         except Exception:  # noqa: BLE001
-            logger.warning("ACKB settle callback for job %s raised", item.id, exc_info=True)
+            return self._max_size
+        return max(1, min(self._max_size, dyn))
 
-    def _arm_timer_locked(self, delay_s: float) -> None:
-        if self._timer is None and not self._closed:
-            self._timer = threading.Timer(delay_s, self._flush_batch)
-            self._timer.daemon = True
-            self._timer.start()
+    def _arm_deadline_locked(self, delay_s: float) -> None:
+        if self._closed or self._force_stop.is_set():
+            return
+        due = time.monotonic() + max(0.0, delay_s)
+        alive = self._flusher_thread is not None and self._flusher_thread.is_alive()
+        if alive and self._deadline is not None and due >= self._deadline:
+            if delay_s <= 0.0:
+                self._cond.notify_all()
+            return
+        prev_deadline = self._deadline
+        self._deadline = due
+        if not alive:
+            t = threading.Thread(target=self._flusher_loop, name="bunqueue-ack-flusher", daemon=True)
+            try:
+                t.start()
+            except BaseException:
+                self._deadline = prev_deadline
+                raise
+            self._flusher_thread = t
+        else:
+            self._cond.notify_all()
+
+    def _try_arm_deadline_locked(self, delay_s: float, reason: str) -> bool:
+        try:
+            self._arm_deadline_locked(delay_s)
+            return True
+        except RuntimeError:
+            logger.warning("ACKB flusher thread start failed (%s)", reason)
+            return False
+
+    def _flusher_loop(self) -> None:
+        while True:
+            with self._cond:
+                if self._closed or self._force_stop.is_set():
+                    return
+                if not self._buffer or self._deadline is None:
+                    self._deadline = None
+                    idle_until = time.monotonic() + self._idle_timeout_s
+                    while not (self._closed or self._force_stop.is_set() or (self._buffer and self._deadline is not None)):
+                        rem = idle_until - time.monotonic()
+                        if rem <= 0:
+                            if self._flusher_thread is threading.current_thread():
+                                self._flusher_thread = None
+                            return
+                        self._cond.wait(min(rem, MAX_WAIT_S))
+                    continue
+                wait_s = self._deadline - time.monotonic()
+                if wait_s > 0:
+                    self._cond.wait(min(wait_s, MAX_WAIT_S))
+                    continue
+                self._deadline = None
+            self._flush_batch()
+
+    def request_flush(self) -> None:
+        """Schedule an immediate asynchronous flush on the flusher thread."""
+        with self._cond:
+            if not self._closed and not self._force_stop.is_set() and self._buffer:
+                self._try_arm_deadline_locked(0.0, "request_flush")
+
+    def notify_capacity_changed(self) -> None:
+        sync_flush = False
+        with self._cond:
+            if not self._closed and not self._force_stop.is_set() and self._buffer:
+                if len(self._buffer) >= self._effective_max_size_locked():
+                    sync_flush = not self._try_arm_deadline_locked(0.0, "capacity_changed")
+        if sync_flush:
+            self._flush_batch()
 
     def add(self, item: AckItem) -> None:
         if self._force_stop.is_set():
-            self._settle_item(item, ConnectionClosedError("worker force-closed"), False)
+            settle_force_closed([item])
             return
         with self._cond:
             if self._force_stop.is_set():
-                dropped = item
+                dropped: Optional[AckItem] = item
+                full = False
             else:
                 dropped = None
+                if item.on_queued is not None:
+                    item.on_queued()
                 self._buffer.append(item)
-                full = self._closed or len(self._buffer) >= self._max_size
+                full = self._closed or self._max_delay_s <= 0 or len(self._buffer) >= self._effective_max_size_locked()
                 if not full:
-                    self._arm_timer_locked(self._max_delay_s)
+                    try:
+                        full = not self._try_arm_deadline_locked(self._max_delay_s, "sync_fallback")
+                    except BaseException:
+                        self._buffer.pop()
+                        raise
         if dropped is not None:
-            self._settle_item(dropped, ConnectionClosedError("worker force-closed"), False)
+            settle_force_closed([dropped])
             return
         if full:
             self._flush_batch()
-
-    def _fallback_per_item(self, batch: List[AckItem]) -> None:
-        for item in batch:
-            if self._force_stop.is_set():
-                self._settle_item(item, ConnectionClosedError("worker force-closed"), False)
-                continue
-            try:
-                response = call_with_transient_retry(
-                    self._connection,
-                    {"cmd": "ACK", "id": item.id, "token": item.token, "result": item.result},
-                    stop_event=self._force_stop,
-                )
-                applied = transition_was_applied(response)
-            except BaseException as exc:  # noqa: BLE001
-                self._settle_item(item, exc, False)
-            else:
-                self._settle_item(item, None, applied)
 
     def _flush_batch(self) -> bool:
         """Pop up to ``_max_size`` items and send one ACKB; return True if sent."""
         tid = threading.get_ident()
         limit = min(self._max_size, MAX_ACK_BATCH_SIZE)
-        with self._cond:
-            if self._timer is not None:
-                self._timer.cancel()
-                self._timer = None
-            if self._force_stop.is_set():
-                dropped, self._buffer = self._buffer, []
-                batch: List[AckItem] = []
-            else:
-                dropped = []
-                batch = self._buffer[:limit]
-                del self._buffer[:limit]
-                if not batch:
-                    return False
-                if self._buffer and not self._closed:
-                    delay = 0.0 if len(self._buffer) >= limit else self._max_delay_s
-                    self._arm_timer_locked(delay)
-                self._in_flight += 1
-                self._flushing_threads[tid] = self._flushing_threads.get(tid, 0) + 1
-        if dropped:
-            err = ConnectionClosedError("worker force-closed")
-            for item in dropped:
-                self._settle_item(item, err, False)
-            return False
-        try:
-            try:
-                response = call_with_transient_retry(
-                    self._connection,
-                    _compact(
-                        {
-                            "cmd": "ACKB",
-                            "ids": [item.id for item in batch],
-                            "tokens": [item.token for item in batch],
-                            "results": [item.result for item in batch],
-                        }
-                    ),
-                    stop_event=self._force_stop,
-                )
-            except BaseException as exc:  # noqa: BLE001 - settle every item, always
-                if len(batch) > 1 and not self._force_stop.is_set() and _should_fallback_per_item(exc):
-                    self._fallback_per_item(batch)
-                else:
-                    for item in batch:
-                        self._settle_item(item, exc, False)
-            else:
-                try:
-                    ignored_indices = ignored_ack_indices(response, [item.id for item in batch])
-                except BaseException as exc:  # noqa: BLE001
-                    for item in batch:
-                        self._settle_item(item, exc, False)
-                else:
-                    for index, item in enumerate(batch):
-                        self._settle_item(item, None, index not in ignored_indices)
-        finally:
+        sent_any = False
+        while True:
+            fallback_drain = False
             with self._cond:
-                self._in_flight -= 1
-                remaining = self._flushing_threads.get(tid, 1) - 1
-                if remaining <= 0:
-                    self._flushing_threads.pop(tid, None)
+                if self._force_stop.is_set():
+                    self._deadline = None
+                    dropped, self._buffer = self._buffer, []
+                    batch: List[AckItem] = []
                 else:
-                    self._flushing_threads[tid] = remaining
-                self._cond.notify_all()
-        return True
+                    dropped = []
+                    batch = self._buffer[:limit]
+                    del self._buffer[:limit]
+                    if not batch:
+                        self._deadline = None
+                        return sent_any
+                    if self._buffer and not self._closed:
+                        eff = self._effective_max_size_locked()
+                        delay = 0.0 if (self._max_delay_s <= 0 or len(self._buffer) >= eff) else self._max_delay_s
+                        try:
+                            if not self._try_arm_deadline_locked(delay, "drain_fallback"):
+                                self._deadline = None
+                                fallback_drain = True
+                        except BaseException:
+                            self._buffer[:0] = batch
+                            raise
+                    else:
+                        self._deadline = None
+                    self._in_flight += 1
+                    self._flushing_threads[tid] = self._flushing_threads.get(tid, 0) + 1
+            if dropped:
+                settle_force_closed(dropped)
+                return sent_any
+            try:
+                send_ack_batch(self._connection, batch, self._force_stop, settle_ack_item)
+            finally:
+                with self._cond:
+                    self._in_flight -= 1
+                    remaining = self._flushing_threads.get(tid, 1) - 1
+                    if remaining <= 0:
+                        self._flushing_threads.pop(tid, None)
+                    else:
+                        self._flushing_threads[tid] = remaining
+                    self._cond.notify_all()
+            sent_any = True
+            if not fallback_drain:
+                return True
 
     def flush(self) -> None:
         """Send buffered ACKs and wait until all in-flight ACKB flushes finish."""
@@ -220,20 +222,21 @@ class AckBatcher:
                     self._cond.wait()
 
     def close(self, *, force: bool = False) -> None:
-        """Mark closed, cancel pending timer, and drain (or abort if force=True)."""
+        """Mark closed, stop flusher thread, and drain (or abort if force=True)."""
         dropped: List[AckItem] = []
         with self._cond:
             self._closed = True
-            if self._timer is not None:
-                self._timer.cancel()
-                self._timer = None
+            self._deadline = None
+            flusher = self._flusher_thread
+            idle = self._in_flight == 0
             if force:
                 self._force_stop.set()
                 dropped, self._buffer = self._buffer, []
-                self._cond.notify_all()
+            self._cond.notify_all()
         if force:
-            err = ConnectionClosedError("worker force-closed")
-            for item in dropped:
-                self._settle_item(item, err, False)
+            settle_force_closed(dropped)
+            if idle:
+                join_started_thread(flusher, 0.1)
             return
         self.flush()
+        join_started_thread(flusher, 1.0)

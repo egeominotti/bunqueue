@@ -123,14 +123,18 @@ export function createHttpListener(
   let served = config.tls ? readTlsMaterial(config.tls) : undefined;
   const hostname = config.hostname ?? '0.0.0.0';
   const socketPath = config.socketPath;
-  const serveUnix = (path: string, tls: TlsMaterial | undefined) =>
-    Bun.serve<WsData>({
+  const serveUnix = (path: string, tls: TlsMaterial | undefined) => {
+    const unixOptions: Bun.Serve.Options<WsData, never> = {
       unix: path,
       ...(tls && { tls }),
       maxRequestBodySize: MAX_HTTP_BODY_BYTES,
       fetch,
       websocket,
-    });
+    };
+    return Bun.serve<WsData>(
+      Object.assign(unixOptions, { idleTimeout: 120 }) as Bun.Serve.Options<WsData, never>
+    );
+  };
   /**
    * Bind `path` and give the new socket file `attributes`. For the new pair a restore
    * failure is a bind failure (the path is unbound again and the reload rolls back); on a
@@ -165,6 +169,7 @@ export function createHttpListener(
       hostname,
       port,
       reusePort: true,
+      idleTimeout: 120,
       maxRequestBodySize: MAX_HTTP_BODY_BYTES,
       tls,
       fetch,
@@ -184,6 +189,7 @@ export function createHttpListener(
     server = Bun.serve<WsData>({
       hostname,
       port: config.port ?? 6790,
+      idleTimeout: 120,
       maxRequestBodySize: MAX_HTTP_BODY_BYTES,
       fetch,
       websocket,

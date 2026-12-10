@@ -184,9 +184,9 @@ const durableRows = buildRows(data.durable as Metric[], [
   </div>
 
   <div class="hm-tile-foot">
-    <span>SQLite WAL vs Redis AOF · commit 0def20f6 cuts 1M-job RAM -60.5% (784 B/job)</span>
+    <span>bunqueue {data.versions.bunqueue} vs BullMQ {data.versions.bullmq} · 1M-job RAM -50.7% &amp; SQLite WAL drain 2.3x faster vs v2.9.26</span>
     <div class="hm-bench-links">
-      <a class="hm-link" href="/blog/cutting-memory-footprint-60-percent/">-60.5% RAM deep dive →</a>
+      <a class="hm-link" href="/blog/bunqueue-v2-9-27/">v2.9.27 benchmarks →</a>
       <a class="hm-link" href="/guide/bullmq-benchmark/">vs BullMQ details →</a>
       <a class="hm-link" href="/guide/benchmarks/">Full report →</a>
     </div>

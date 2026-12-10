@@ -2,14 +2,14 @@ import { EventType } from '../../domain/types/queue';
 import type { PostgresStoreEvent } from '../../infrastructure/persistence/postgres';
 import type { PostgresLifetimeMetricsSnapshot } from '../../infrastructure/persistence/postgres/lifetimeMetrics';
 
-interface PostgresMetricCounters {
+export interface PostgresMetricCounters {
   readonly totalPushed: { value: bigint };
   readonly totalPulled: { value: bigint };
   readonly totalCompleted: { value: bigint };
   readonly totalFailed: { value: bigint };
 }
 
-interface PostgresPerQueueMetrics {
+export interface PostgresPerQueueMetrics {
   clear(): void;
   get(queue: string): { totalCompleted: bigint; totalFailed: bigint } | undefined;
   set(queue: string, totals: { totalCompleted: bigint; totalFailed: bigint }): unknown;

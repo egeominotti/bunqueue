@@ -29,6 +29,8 @@ Applied automatically by `SqliteStorage` on open:
 | --- | --- | --- |
 | `journal_mode` | `WAL` | Concurrent readers with non-blocking write-ahead logging |
 | `synchronous` | `NORMAL` | Balanced crash safety and WAL commit speed |
+| `wal_autocheckpoint` | `8000` | 32 MB WAL checkpoint threshold to cut synchronous `fsync` stalls |
+| `journal_size_limit` | `67108864` | 64 MB post-checkpoint WAL file size cap |
 | `cache_size` | `-64000` | 64 MB in-memory page cache |
 | `temp_store` | `MEMORY` | Keep temporary indexes and sort tables in RAM |
 | `mmap_size` | `268435456` | 256 MB memory-mapped I/O |

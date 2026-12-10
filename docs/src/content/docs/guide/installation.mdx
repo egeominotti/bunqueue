@@ -104,7 +104,7 @@ Supports PowerShell 5.1+ and 7+, enforcing TLS 1.2, `SHA256SUMS`, zip-slip guard
 <TabItem label="Sigstore + Pin">
 
 ```bash
-curl -fsSL https://bunqueue.dev/install.sh | sh -s -- --version 2.9.26 --verify-attestation
+curl -fsSL https://bunqueue.dev/install.sh | sh -s -- --version 2.9.27 --verify-attestation
 ```
 
 Pins an immutable release tag and verifies GitHub Sigstore SLSA build provenance (`gh attestation verify`) before extracting.
@@ -137,19 +137,19 @@ Multi-arch Linux (`amd64`/`arm64`) images ship on GHCR (`ghcr.io/egeominotti/bun
 docker run -d --name bunqueue \
   -p 127.0.0.1:6789:6789 -p 127.0.0.1:6790:6790 \
   -v bunqueue-data:/app/data \
-  ghcr.io/egeominotti/bunqueue:2.9.26
+  ghcr.io/egeominotti/bunqueue:2.9.27
 
 curl --fail http://127.0.0.1:6790/health
 ```
 
 | Variant | Pinned tag | Moving tag | Base image |
 | --- | --- | --- | --- |
-| Alpine (default) | `2.9.26-alpine` | `alpine`, `latest` | Alpine 3.22, musl |
-| Debian | `2.9.26-debian` | `debian` | Debian 13 |
-| Debian slim | `2.9.26-slim` | `slim` | Debian 13 slim |
-| Distroless | `2.9.26-distroless` | `distroless` | Debian 13, no shell or package manager |
+| Alpine (default) | `2.9.27-alpine` | `alpine`, `latest` | Alpine 3.22, musl |
+| Debian | `2.9.27-debian` | `debian` | Debian 13 |
+| Debian slim | `2.9.27-slim` | `slim` | Debian 13 slim |
+| Distroless | `2.9.27-distroless` | `distroless` | Debian 13, no shell or package manager |
 
-Unsuffixed tags such as `2.9.26` point to Alpine (`egeominotti/bunqueue:2.9.26` or `ghcr.io/egeominotti/bunqueue:2.9.26`). Mount `/app/data` to persist SQLite across restarts, and pin a version tag or digest in production.
+Unsuffixed tags such as `2.9.27` point to Alpine (`egeominotti/bunqueue:2.9.27` or `ghcr.io/egeominotti/bunqueue:2.9.27`). Mount `/app/data` to persist SQLite across restarts, and pin a version tag or digest in production.
 
 ## Requirements and TypeScript
 

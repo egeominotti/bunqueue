@@ -8,6 +8,12 @@
  */
 
 import type { McpServer, RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js';
+import {
+  objectFromShape,
+  type AnySchema,
+  type ZodRawShapeCompat,
+} from '@modelcontextprotocol/sdk/server/zod-compat.js';
+import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import type { McpBackend } from './adapter';
 import { agentProfileFromEnv } from './agentProfile';
 import { registerCapabilities } from './capabilities';
@@ -28,6 +34,7 @@ import { registerRateLimitTools } from './tools/rateLimitTools';
 import { registerWebhookTools } from './tools/webhookTools';
 import { registerWorkerMgmtTools } from './tools/workerMgmtTools';
 import { registerWorkflowTools } from './tools/workflowTools';
+import { TOOLSETS } from './toolPolicy';
 import { applyToolsets, assertPolicyCoverage, toolsetModeFromEnv } from './toolsets';
 import { workflowToolsFromEnv } from './workflow/config';
 import { applyToolResults } from './toolResults';
@@ -73,6 +80,14 @@ export function resolveToolSettings(
       ? options.decision
       : decisionConfig && new DecisionModel(decisionConfig);
 
+  if (toolsets.kind !== 'all') {
+    const selected = toolsets.kind === 'static' ? toolsets.toolsets : toolsets.preload;
+    if (!workflows && selected.includes('workflows')) {
+      throw new Error(
+        `BUNQUEUE_MCP_TOOLSETS selects toolsets with no tool in this configuration: workflows (${TOOLSETS.workflows})`
+      );
+    }
+  }
   if (workflows?.signalUnavailable) {
     process.stderr.write(
       `bunqueue MCP: bunqueue_signal_workflow is not registered: ${workflows.signalUnavailable}\n`
@@ -86,13 +101,65 @@ export function resolveToolSettings(
   return { profile, toolsets, confirm, threshold, decision, workflows };
 }
 
-/** Record every tool registered through server.tool() while `register` runs. */
+const EMPTY_INPUT_SCHEMA: AnySchema = objectFromShape({});
+const inputSchemaCache = new WeakMap<object, AnySchema>();
+
+function cachedInputSchema(shape: Record<string, unknown>): AnySchema {
+  if (Object.keys(shape).length === 0) return EMPTY_INPUT_SCHEMA;
+  let cached = inputSchemaCache.get(shape);
+  if (!cached) {
+    cached = objectFromShape(shape as ZodRawShapeCompat);
+    inputSchemaCache.set(shape, cached);
+  }
+  return cached;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Record every tool registered through server.tool() while `register` runs, reusing cached Zod object schemas. */
 function captureTools(server: McpServer, register: () => void): Map<string, RegisteredTool> {
   const tools = new Map<string, RegisteredTool>();
   const target = server as unknown as { tool: (...args: unknown[]) => RegisteredTool };
   const original = target.tool.bind(server);
   target.tool = (...args: unknown[]) => {
-    const tool = original(...args);
+    let tool: RegisteredTool;
+    if (
+      args.length === 4 &&
+      typeof args[0] === 'string' &&
+      typeof args[1] === 'string' &&
+      isPlainRecord(args[2]) &&
+      typeof args[3] === 'function'
+    ) {
+      tool = server.registerTool(
+        args[0],
+        {
+          description: args[1],
+          inputSchema: cachedInputSchema(args[2]) as never,
+        },
+        args[3] as never
+      );
+    } else if (
+      args.length === 5 &&
+      typeof args[0] === 'string' &&
+      typeof args[1] === 'string' &&
+      isPlainRecord(args[2]) &&
+      isPlainRecord(args[3]) &&
+      typeof args[4] === 'function'
+    ) {
+      tool = server.registerTool(
+        args[0],
+        {
+          description: args[1],
+          inputSchema: cachedInputSchema(args[2]) as never,
+          annotations: args[3] as ToolAnnotations,
+        },
+        args[4] as never
+      );
+    } else {
+      tool = original(...args);
+    }
     tools.set(String(args[0]), tool);
     return tool;
   };

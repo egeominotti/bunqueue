@@ -1,17 +1,27 @@
-/* Tables preserve their native semantics and scroll within the reading column. */
+/* Tables preserve their native semantics and scroll smoothly within the reading column. */
 .sl-markdown-content .docs-table-scroll {
   max-width: 100%;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   border: 1px solid var(--docs-line);
   border-radius: var(--docs-radius, 10px);
+  background: var(--docs-bg);
   scrollbar-width: thin;
   overscroll-behavior-x: contain;
   margin-block: 24px;
 }
 
 .docs-table-scroll[data-overflow] {
-  background: linear-gradient(to left, var(--docs-panel), transparent 24px) right / 24px 100%
-    no-repeat;
+  background:
+    linear-gradient(to right, var(--docs-bg) 30%, transparent) left center / 28px 100% no-repeat
+      local,
+    linear-gradient(to left, var(--docs-bg) 30%, transparent) right center / 28px 100% no-repeat
+      local,
+    radial-gradient(farthest-side at 0 50%, color-mix(in srgb, var(--docs-ink) 14%, transparent), transparent)
+      left center / 12px 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, color-mix(in srgb, var(--docs-ink) 16%, transparent), transparent)
+      right center / 12px 100% no-repeat scroll,
+    var(--docs-bg);
 }
 
 .docs-table-scroll:focus-visible {
@@ -19,7 +29,7 @@
   outline-offset: 4px;
 }
 
-.sl-markdown-content .docs-table-scroll > table {
+.sl-markdown-content .docs-table-scroll > table:not(:where(.not-content *)) {
   display: table;
   table-layout: auto;
   width: 100%;
@@ -37,7 +47,7 @@
 
 .sl-markdown-content table:not(:where(.not-content *)) :is(th, td) {
   padding: 12px 16px;
-  line-height: 1.65;
+  line-height: 1.6;
   vertical-align: top;
   font-variant-numeric: tabular-nums;
   text-align: left;
@@ -48,7 +58,7 @@
   background: var(--docs-panel);
   font-size: 0.78rem;
   font-weight: 600;
-  white-space: normal;
+  white-space: nowrap;
   border-bottom: 1px solid var(--docs-line);
 }
 
@@ -62,11 +72,12 @@
   font-weight: 500;
 }
 
-.sl-markdown-content .docs-table-scroll table :is(th, td) {
+.sl-markdown-content .docs-table-scroll table:not(:where(.not-content *)) :is(th, td) {
   overflow-wrap: break-word;
 }
 
-.sl-markdown-content .docs-table-scroll table code {
+.sl-markdown-content .docs-table-scroll table:not(:where(.not-content *)) code {
+  white-space: nowrap;
   overflow-wrap: normal;
   word-break: normal;
 }
@@ -75,98 +86,42 @@
   background: var(--docs-panel);
 }
 
+/* Mobile & tablet: keep every table a real, native HTML table with visible headers and
+   smooth horizontal scroll inside `.docs-table-scroll` (never collapse rows into stacked cards). */
 @media (max-width: 49.99rem) {
+  .sl-markdown-content .docs-table-scroll {
+    margin-block: 18px;
+  }
+
   .sl-markdown-content table:not(:where(.not-content *)) {
     display: block;
     overflow-x: auto;
     max-width: 100%;
   }
-  .sl-markdown-content .docs-table-scroll > table {
+
+  .sl-markdown-content .docs-table-scroll > table:not(:where(.not-content *)) {
     display: table;
+    font-size: 0.8125rem;
   }
+
   .sl-markdown-content table:not(:where(.not-content *)) :is(th, td) {
-    padding: 10px 12px;
-    font-size: 0.83rem;
-  }
-}
-
-/* Phones: a reference table becomes one card per row. Every cell prints its column
-   name (data-label, added at build time by src/lib/rehypeTableLabels.ts) above its
-   value, so nothing scrolls sideways. The header row stays in the accessibility tree,
-   visually hidden, and the plugin's explicit ARIA roles keep the table semantics that
-   `display: block` would otherwise drop. The `/ ''` alternative text keeps screen
-   readers from announcing the printed label on top of the column header. */
-@media (max-width: 37.49rem) {
-  .sl-markdown-content .docs-table-scroll:has(td[data-label]) {
-    overflow: visible;
-    border: 0;
-    border-radius: 0;
-    background: none;
+    padding: 9px 12px;
+    font-size: 0.8125rem;
+    line-height: 1.48;
   }
 
-  .sl-markdown-content table:has(td[data-label]),
-  .sl-markdown-content .docs-table-scroll > table:has(td[data-label]),
-  .sl-markdown-content table:has(td[data-label]) tbody {
-    display: block;
-    width: 100%;
-    min-width: 0;
-  }
-
-  /* A row is a two-column grid: the first cell (name), the last cell (usually the
-     description), and any single unpaired middle cell (e.g. col 2 of a 3-column table,
-     or col 4 of a 5-column table) span the full card width so no cell sits orphaned at
-     50% width. Even-count middle cells sit side by side cleanly. */
-  .sl-markdown-content table:has(td[data-label]) tbody tr {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    column-gap: 12px;
-    margin-bottom: 10px;
-    padding: 8px 0;
-    border: 1px solid var(--docs-line);
-    border-radius: 8px;
-    background: var(--docs-panel);
-  }
-
-  .sl-markdown-content table:has(td[data-label]) td {
-    display: block;
-    min-width: 0;
-    padding: 4px 14px;
-    border: 0;
-    background: none;
-    line-height: 1.5;
-  }
-
-  .sl-markdown-content table:has(td[data-label]) td:is(:first-child, :last-child),
-  .sl-markdown-content table:has(td[data-label]) td:nth-child(even):nth-last-child(2) {
-    grid-column: 1 / -1;
-  }
-
-  .sl-markdown-content table:has(td[data-label]) thead {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
+  .sl-markdown-content table:not(:where(.not-content *)) th {
+    font-size: 0.71rem;
     white-space: nowrap;
   }
 
-  .sl-markdown-content table:has(td[data-label]) td:first-child {
-    font-weight: 600;
+  /* Prevent wide 4+ column reference tables from collapsing description columns into
+     unreadable narrow strips while keeping compact 2- and 3-column tables fitted. */
+  .sl-markdown-content .docs-table-scroll table:not(:where(.not-content *)) tr:has(td:nth-child(4)) td:first-child {
+    min-width: 8.5rem;
   }
 
-  /* A card has no horizontal scroll to fall back on, so long identifiers wrap. */
-  .sl-markdown-content .docs-table-scroll table:has(td[data-label]) td code,
-  .sl-markdown-content table:has(td[data-label]) td code {
-    overflow-wrap: anywhere;
-    word-break: break-word;
-  }
-
-  .sl-markdown-content table:has(td[data-label]) td[data-label]:not([data-label=''])::before {
-    content: attr(data-label);
-    content: attr(data-label) / '';
-    display: block;
-    color: var(--docs-muted);
-    font-size: 0.72rem;
-    font-weight: 600;
+  .sl-markdown-content .docs-table-scroll table:not(:where(.not-content *)) tr:has(td:nth-child(4)) td:last-child {
+    min-width: 13rem;
   }
 }

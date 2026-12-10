@@ -108,6 +108,9 @@ seconds field (`0-59`, with `*`, lists, ranges, and steps). Seven-field years
 and the non-POSIX `L`, `W`, `#`, `+`, and `?` extensions are rejected. A next
 run is always strictly later than the supplied cursor; an expression with no
 future occurrence is invalid rather than being stored with `nextRun = 0`.
+`cronParser.ts` caches up to `4,096` (`MAX_PARSED_CRON_CACHE`) validated, frozen
+`ParsedCronExpression` entries in a bounded LRU `Map` (`parsedCronCache`) so
+repeated validation, next-run calculation, and overlap checks skip re-parsing.
 
 Persisted definitions are validated as a complete collection before scheduler
 state, missed-run timestamps, recovery state, or PostgreSQL broker registration
@@ -321,17 +324,23 @@ The timer is rearmed after every mutation (add/remove/load/tick).
 For each loaded cron, if `nextRun > 0` and (`skipMissedOnRestart || skipIfNoWorker`) and `nextRun < now`, recompute `nextRun` forward and persist it (fixes #73). Since `skipMissedOnRestart` defaults to `true`, missed runs are skipped by default. Only entries with finite `nextRun > 0` (or a non-finite `nextRun` repaired by `repairNextRun`) are inserted into the heap; persisted exhausted schedules (`nextRun <= 0`) stay listed without entering `cronHeap` or re-firing on restart. Heap is rebuilt with `buildFrom` in `O(n)`.
 
 In PostgreSQL mode, startup reconciliation (`reconcilePostgresCronsOnStartup`,
-`src/infrastructure/persistence/postgres/crons.ts:126-167`) runs on the oldest
+`src/infrastructure/persistence/postgres/crons.ts:116-163`) runs on the oldest
 live broker for the namespace, elected under a transaction advisory lock via
 `ORDER BY started_at, broker_id, session_id NULLS FIRST`. It collapses an
 overdue skipped schedule to its next future slot, preventing a newly added
-broker from resetting another broker's schedule. Due rows are filtered with
+broker from resetting another broker's schedule. Runtime cron maintenance
+(`processPostgresCrons` / `drainDuePostgresCrons` in
+`src/infrastructure/persistence/postgres/crons.ts` and `cronBatch.ts`) filters
 `next_run > 0` (preventing exhausted schedules from refiring infinitely) and
-locked with `SKIP LOCKED`, with each due cron processed in its own retryable
-transaction so a single failing schedule cannot abort sibling crons
-(`test/repro-postgres-enterprise-wave-a.test.ts`); `skipIfNoWorker` reads the
-shared worker table, and expired/shutdown `preventOverlap` generations are
-discarded instead of requeued. See
+drains up to `maxDrain = Math.max(limit, 1000)` due crons per flight in
+keyset-paginated `(next_run, name)` chunks (`chunkSize = Math.min(limit, 100)`),
+executing one retryable batched transaction per chunk (`ORDER BY name ASC FOR
+UPDATE SKIP LOCKED`, `admitPostgresJobsBatchWithAdmissions`, and bulk `UPDATE
+bunqueue_crons ... FROM unnest(...)`) with automatic rollback and per-cron
+serial retryable fallback (`processCronNamesSerially`) on poison-pill or
+admission-conflict errors (`test/repro-postgres-enterprise-wave-a.test.ts`);
+`skipIfNoWorker` reads the shared worker table, and expired/shutdown
+`preventOverlap` generations are discarded instead of requeued. See
 [PostgreSQL 17–19 Multi-Broker Persistence](./postgres-multibroker.md).
 
 ### Client upsert mapping (`upsertJobScheduler`, `scheduler.ts`)

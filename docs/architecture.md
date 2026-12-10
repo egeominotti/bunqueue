@@ -744,7 +744,8 @@ deadline. See [Concurrency & Locking](./features/concurrency-and-locking.md).
 is created only when a `dataPath` is configured; otherwise bunqueue runs purely
 in-memory. The database opens with performance PRAGMAs
 ([`schema.ts:8`](../src/infrastructure/persistence/schema.ts)):
-`journal_mode = WAL`, `synchronous = NORMAL`, `cache_size = -64000` (64 MB),
+`journal_mode = WAL`, `synchronous = NORMAL`, `wal_autocheckpoint = 8000` (32 MB),
+`journal_size_limit = 67108864` (64 MB), `cache_size = -64000` (64 MB),
 `temp_store = MEMORY`, `mmap_size = 256 MB`, `busy_timeout = 5000`. WAL lets readers
 proceed during the writer's flush.
 

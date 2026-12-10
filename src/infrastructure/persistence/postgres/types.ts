@@ -93,6 +93,7 @@ export interface ClaimedPostgresJob {
   readonly brokerId: string;
   readonly leaseUntil: number;
   readonly leaseDurationMs?: number;
+  readonly eventId?: number;
 }
 
 export interface PostgresStoredJob {
@@ -146,6 +147,9 @@ export interface PostgresTransitionResult {
   readonly alreadyFinalized: boolean;
   readonly job: Job | null;
   readonly state: PostgresJobState | null;
+  readonly removed?: boolean;
+  readonly eventId?: number;
+  readonly repeatSuccessorId?: JobId;
 }
 
 export interface PostgresCompletionInput {
@@ -184,6 +188,11 @@ export interface PostgresStoreEvent {
   readonly dlqEntry?: DlqEntry | null;
   readonly dlqRetryState?: DlqRetryState | null;
   readonly prunedJobIds?: readonly JobId[];
+  readonly token?: string | null;
+  readonly leaseOwner?: string | null;
+  readonly leaseBrokerId?: string | null;
+  readonly leaseUntil?: number | null;
+  readonly leaseDurationMs?: number | null;
 }
 
 /** Event delivered from the durable journal after its transaction commit is sequenced. */

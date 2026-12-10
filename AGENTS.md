@@ -1,14 +1,12 @@
 # AGENTS.md
 
-This file applies to the entire repository unless a more specific `AGENTS.md`
-exists in a subdirectory. Routing page for Codex: mandatory rules and the work
-loop; reference in the linked pages. `CLAUDE.md` has the same rules for Claude Code.
+This file applies repository-wide unless a subdirectory `AGENTS.md` overrides it.
+Routing page for Codex; `CLAUDE.md` carries the same rules for Claude Code.
 
 ## Project overview
 
-bunqueue is a high-performance job queue for Bun, in TypeScript: a Bun-only server
-and embedded runtime, `bun:sqlite` persistence, network-protocol clients for other
-runtimes. Repository map:
+bunqueue is a Bun/TypeScript job queue with `bun:sqlite` persistence and
+network clients for other runtimes. Map:
 [docs/agents/project-reference.md](docs/agents/project-reference.md#repository-map).
 
 ## Startup Workflow
@@ -48,12 +46,10 @@ runtimes. Repository map:
   applicable checks. `FAIL` blocks the operation; `CONDITIONAL` requires the
   user's explicit confirmation. Profiles: `.codex/agents/skeptic.toml`,
   `.claude/agents/skeptic.md`.
-- **Bugs**: first add a regression test that reproduces the bug. Only after it
+- **Bugs**: add a regression test that reproduces the bug first. Only after it
   fails for the expected reason, use subagents to investigate fixes and prove the
-  chosen fix with the passing regression test. Add one for every confirmed bug; a
-  useful one fails on the buggy implementation, exercises the public or real
-  persistence path, and asserts both the returned result and any affected
-  counters/state.
+  fix with the passing regression test (exercising the public/persistence path and
+  asserting both returned results and affected counters/state).
 - Preserve user changes. Never run `git reset`, `git checkout`, `git clean`, or
   discard unrelated edits unless the user explicitly requests it.
 - Keep all repository content in English, including source comments, tests,
@@ -99,19 +95,16 @@ runtimes. Repository map:
 - Update `docs/architecture.md` when components, data flows, or the module map
   change. The Astro user documentation under `docs/src/content/docs/` and its
   changelog are separate from the internal technical reference.
-- Public docs and blog posts: keep prose clear, scannable, and professional, with click-to-zoom `.k8s-iso` 2.5D isometric diagrams (`docs/features/documentation-tooling.md`).
+- Public docs, blogs, and changelogs follow `bun.com/blog/bun-v1.4.3` structure (zero AI slop or em/en dashes) with click-to-zoom `.k8s-iso` diagrams (`docs/agents/release.md`, `docs/features/documentation-tooling.md`).
 
 ## Validation
 
-Run repository tests in an isolated OrbStack Machine by default; a macOS host run
-is diagnostic only. Final Linux validation needs fresh disposable Machines (Ubuntu
-24.04 native, plus Debian 13 for every release, `--isolated --isolate-network`, no
-mounts or secrets); the Machine gate supplements the sandbox, never replaces it.
-TCP functional files use a fresh server, dynamic TCP/HTTP ports, and a unique
-temporary SQLite directory; never reuse a developer server or database. Run
-benchmarks only on native macOS, never in an OrbStack Machine or container. Machine
-gate and test hygiene: [docs/testing.md](docs/testing.md#agent-test-rules).
-Iterate with the narrowest tests:
+Run repository tests in an isolated OrbStack Machine by default (macOS host is
+diagnostic only). Final Linux validation needs fresh disposable Machines (Ubuntu
+24.04 native, plus Debian 13 for releases, `--isolated --isolate-network`, no
+mounts or secrets); Machine gates supplement sandboxes. Each TCP test uses a fresh
+server, dynamic ports, and unique temp SQLite dir. Benchmarks run only on native
+macOS: [docs/testing.md](docs/testing.md#agent-test-rules). Narrow iteration:
 
 ```bash
 BUNQUEUE_EMBEDDED=1 bun test test/path-to-test.test.ts
@@ -120,23 +113,27 @@ bun fmt --check --no-script src test/path-to-test.test.ts
 git diff --check
 ```
 
-- **MANDATORY:** model-check concurrent state machines and protocols anywhere in
-  bunqueue (`src/`) or any SDK (`sdk/`) with **TLA+ / TLC** (locks, leases,
-  recovery, multi-broker coordination, reconnect/auth/backpressure, batchers,
-  worker loops, circuit breakers). Reproduce real counterexamples as failing tests
-  first, re-verify 0 errors, and record state counts:
+- **MANDATORY:** model-check concurrent state machines and protocols in `src/` or
+  `sdk/` with **TLA+ / TLC** (locks, leases, recovery, multi-broker coordination,
+  reconnect/auth/backpressure, batchers, worker loops, circuit breakers); reproduce
+  counterexamples as failing tests first, re-verify 0 errors, and record state counts:
   [docs/testing.md](docs/testing.md#tla-formal-verification-rules).
 - **MANDATORY:** run `bun run test:model` before the sandbox after changes to
-  lifecycle, persistence/recovery, scheduling, dependencies, dedup, leases,
-  limits, counters, temporal indexes, or `jobIndex` (`fast-check` against real TCP
-  and SQLite; never weaken an invariant; add failing `test/repro-model-*.test.ts`
-  for engine bugs): [docs/testing.md](docs/testing.md#model-campaign-rules).
+  lifecycle, persistence/recovery, scheduling, dependencies, dedup, leases, limits,
+  counters, temporal indexes, or `jobIndex` (never weaken an invariant; add failing
+  `test/repro-model-*.test.ts` for engine bugs):
+  [docs/testing.md](docs/testing.md#model-campaign-rules).
 - **MANDATORY:** after ANY code modification run `bun run test:sandbox` before
-  committing (unit `bun test --parallel=4`, TCP, embedded in parallel disposable
-  containers). Do not commit if any suite fails or could not run. No exceptions.
+  committing (unit `bun test --parallel=4`, TCP, embedded in disposable containers).
 - **MANDATORY:** after ANY modification under `sdk/` run `bun run test:sandbox:sdk`
-  before handoff (and before commit after more SDK edits): native tests and
-  conformance checks for every official SDK. Both sandbox gates are required.
+  before handoff and commit (native tests + conformance for all SDKs; both sandboxes required).
+- **MANDATORY:** every full profiling campaign MUST cover ALL bunqueue features and
+  APIs (Core Queue/Worker, SQLite WAL & PG 17-19, Workflows, HTTP/SSE/WS/Dashboard/
+  Prometheus, SandboxedWorker/Simple Mode, Crons, AgentJournal, MCP HTTP, TLS/SIGHUP/
+  Unix socket) AND all 4 official SDKs + every SDK function (TS Bun/Node/Deno/Workerd,
+  Python `cProfile`, Go `pprof`, Rust `--release`):
+  [bunqueue-profiling](.agents/skills/bunqueue-profiling/SKILL.md),
+  [docs/agents/debugging.md](docs/agents/debugging.md).
 - Without Docker, native runs are diagnostic only: report as a blocker before commit.
 
 ## Definition of Done
@@ -196,6 +193,6 @@ A work item is `done` only when all of these hold and its `evidence` in
 | Tests | [docs/testing.md](docs/testing.md) |
 | Architecture and protocol | [docs/agents/project-reference.md](docs/agents/project-reference.md) |
 | Client APIs | [docs/agents/client-reference.md](docs/agents/client-reference.md) |
-| Debugging and profiling | [docs/agents/debugging.md](docs/agents/debugging.md) |
+| Debugging & full-surface profiling | [bunqueue-profiling](.agents/skills/bunqueue-profiling/SKILL.md), [docs/agents/debugging.md](docs/agents/debugging.md) |
 | Releases | [docs/agents/release.md](docs/agents/release.md) |
 | Engineering reference | [docs/README.md](docs/README.md), [docs/architecture.md](docs/architecture.md), [docs/data-model.md](docs/data-model.md) |

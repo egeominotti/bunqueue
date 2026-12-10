@@ -118,18 +118,26 @@ include it:
 1. Run `bun docs/scripts/generate-release-posts.ts`. It writes a draft post for
    every dated changelog section (`docs/src/content/docs/blog/bunqueue-vX-Y-Z.md`)
    with the install/upgrade box, feature sections, bugfixes and contributors.
-2. Rewrite the new release's draft by hand into a professional article: a
-   description that leads with the user-visible outcome and real numbers; a
-   short intro on why the release matters; one `##` section per notable change,
-   titled as a claim ("Dashboards no longer cost a full scan every 10 ms") with
-   prose plus before/after tables or code; then "Other improvements",
-   "Bugfixes", "Thanks to N contributors!" and the link to the previous
-   release. Every fact and figure must come from the changelog or real
-   measurements; never invent numbers, quotes or features. Follow the editorial
-   and click-to-zoom 2.5D isometric diagram standard in
-   [docs/features/documentation-tooling.md](../features/documentation-tooling.md#editorial-and-click-to-zoom-25d-isometric-diagram-standard):
-   clear, scannable prose paired with readable `.bqd.not-content.k8s-iso`
-   before/after diagrams automatically zoomable via `/bq-diagram-zoom.js`.
+2. Rewrite the new release's draft by hand into a crisp engineering article matching
+   the exact structure and voice of Bun's release posts (such as
+   `https://bun.com/blog/bun-v1.4.3`), and apply the same clean structure to the
+   dated section in `docs/src/content/docs/changelog.md`:
+   - Short plain intro (1-2 sentences, zero marketing hype or AI-slop phrases, zero
+     em-dashes or en-dashes);
+   - `#### To install bunqueue vX.Y.Z` (`curl`, `powershell` via `$env:BUNQUEUE_VERSION`,
+     `bun`, `npm`, `docker`) and `#### To upgrade bunqueue`;
+   - One headline `##` section with `###` subsections, concrete before/after tables
+     or runnable code snippets, and readable click-to-zoom `.bqd.not-content.k8s-iso`
+     2.5D isometric diagrams (`docs/features/documentation-tooling.md`);
+   - Subsystem `## New in ...` sections with short `###` entries (1-2 plain sentences
+     plus runnable code where useful), followed by `## Other improvements`;
+   - `## Bugfixes` grouped by subsystem (`### Core & memory`, `### PostgreSQL HA`,
+     `### Workers & TCP client`, `### Workflows`, `### TypeScript SDK`, etc.) where
+     every bullet starts with `- Fixed:` in 1-2 plain sentences (no 20-file path walls);
+   - `## Before you upgrade` (mirroring every behavior change in changelog `Upgrade notes`),
+     `## Thanks to N contributors!`, and the link to the previous release.
+   Every fact and figure must come from the changelog or real measurements; never invent
+   numbers, quotes or features.
 3. Delete the `<!-- Generated from changelog.md ... -->` marker from the
    rewritten post. The generator never overwrites a post without the marker.
 4. After the release is tagged and published, run

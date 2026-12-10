@@ -14,11 +14,16 @@
 
 import { z } from 'zod';
 import type { McpServer, RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { RequestId } from '@modelcontextprotocol/sdk/types.js';
+import {
+  objectFromShape,
+  type AnySchema,
+  type ZodRawShapeCompat,
+} from '@modelcontextprotocol/sdk/server/zod-compat.js';
+import type { ElicitRequestFormParams, RequestId } from '@modelcontextprotocol/sdk/types.js';
 import type { McpBackend } from './adapter';
 import { describeImpact, type ImpactContext } from './confirmImpact';
 import type { DecisionModel } from './decisionModel';
-import { TOOL_POLICIES, type ToolPolicy } from './toolPolicy';
+import { TOOL_POLICIES, type ConfirmTarget, type ToolPolicy } from './toolPolicy';
 
 interface ToolResult {
   [key: string]: unknown;
@@ -65,6 +70,18 @@ function triggeringRequestId(extra: unknown): RequestId | undefined {
   return typeof id === 'string' || typeof id === 'number' ? id : undefined;
 }
 
+const CONFIRM_ELICITATION_SCHEMA = Object.freeze({
+  type: 'object',
+  properties: Object.freeze({
+    confirm: Object.freeze({
+      type: 'boolean',
+      title: 'Run this operation',
+      default: false,
+    }),
+  }),
+  required: Object.freeze(['confirm']),
+}) as unknown as ElicitRequestFormParams['requestedSchema'];
+
 /**
  * Ask the user through the client. 'unsupported' when the client cannot elicit.
  * The question is tied to the triggering tool call (`relatedRequestId`) so the
@@ -82,13 +99,7 @@ async function askUser(
       {
         mode: 'form',
         message,
-        requestedSchema: {
-          type: 'object',
-          properties: {
-            confirm: { type: 'boolean', title: 'Run this operation', default: false },
-          },
-          required: ['confirm'],
-        },
+        requestedSchema: CONFIRM_ELICITATION_SCHEMA,
       },
       relatedRequestId === undefined ? undefined : { relatedRequestId }
     );
@@ -163,6 +174,59 @@ async function gate(
   return null;
 }
 
+const USER_REQUEST_FIELD = z
+  .string()
+  .optional()
+  .describe(
+    "The user's own words asking for this operation, verbatim; checked by the decision model."
+  );
+const EMPTY_BASE_SCHEMA: object = {};
+const confirmFieldCache = new Map<ConfirmTarget, z.ZodOptional<z.ZodString>>();
+const guardedSchemaCache = new WeakMap<object, Map<string, AnySchema>>();
+
+function confirmFieldFor(target: ConfirmTarget): z.ZodOptional<z.ZodString> {
+  let field = confirmFieldCache.get(target);
+  if (!field) {
+    field = z
+      .string()
+      .optional()
+      .describe(
+        `Only when the client cannot ask the user: the exact ${target} this call acts on, set after the user explicitly approved it.`
+      );
+    confirmFieldCache.set(target, field);
+  }
+  return field;
+}
+
+function guardedInputSchema(
+  tool: RegisteredTool,
+  target: ConfirmTarget,
+  withDecision: boolean
+): AnySchema {
+  const baseKey =
+    typeof tool.inputSchema === 'object' && tool.inputSchema !== null
+      ? tool.inputSchema
+      : EMPTY_BASE_SCHEMA;
+  let variants = guardedSchemaCache.get(baseKey);
+  if (!variants) {
+    variants = new Map<string, AnySchema>();
+    guardedSchemaCache.set(baseKey, variants);
+  }
+  const variantKey = `${target}:${withDecision ? '1' : '0'}`;
+  const cached = variants.get(variantKey);
+  if (cached) return cached;
+  const shape =
+    (tool.inputSchema as { shape?: Record<string, z.ZodTypeAny> } | undefined)?.shape ?? {};
+  const guardedShape: Record<string, z.ZodTypeAny> = {
+    ...shape,
+    confirm: confirmFieldFor(target),
+    ...(withDecision ? { userRequest: USER_REQUEST_FIELD } : {}),
+  };
+  const obj = objectFromShape(guardedShape as unknown as ZodRawShapeCompat);
+  variants.set(variantKey, obj);
+  return obj;
+}
+
 /** Wrap guarded tools with the confirmation gate; annotations are always applied separately. */
 export function applyConfirmGuard(
   server: McpServer,
@@ -170,40 +234,17 @@ export function applyConfirmGuard(
   backend: McpBackend,
   options: ConfirmOptions
 ): void {
+  const withDecision = Boolean(options.decision);
   for (const [name, tool] of tools) {
     const policy = TOOL_POLICIES[name];
-    if (!policy) continue;
-    if (!policy.confirm) {
-      continue;
-    }
-    const shape =
-      (tool.inputSchema as { shape?: Record<string, z.ZodTypeAny> } | undefined)?.shape ?? {};
+    if (!policy?.confirm) continue;
     const original = tool.handler as unknown as Handler;
-    const guardedShape: Record<string, z.ZodTypeAny> = {
-      ...shape,
-      confirm: z
-        .string()
-        .optional()
-        .describe(
-          `Only when the client cannot ask the user: the exact ${policy.confirm.target} this call acts on, set after the user explicitly approved it.`
-        ),
-    };
-    if (options.decision) {
-      guardedShape.userRequest = z
-        .string()
-        .optional()
-        .describe(
-          "The user's own words asking for this operation, verbatim; checked by the decision model."
-        );
-    }
-    tool.update({
-      paramsSchema: guardedShape,
-      callback: (async (args: Record<string, unknown>, extra: unknown) => {
-        const refusal = await gate({ server, backend, options }, name, policy, args, extra);
-        if (refusal) return refusal;
-        const { confirm: _confirm, userRequest: _request, ...rest } = args;
-        return original(rest, extra);
-      }) as never,
-    });
+    tool.inputSchema = guardedInputSchema(tool, policy.confirm.target, withDecision);
+    tool.handler = (async (args: Record<string, unknown>, extra: unknown) => {
+      const refusal = await gate({ server, backend, options }, name, policy, args, extra);
+      if (refusal) return refusal;
+      const { confirm: _confirm, userRequest: _request, ...rest } = args;
+      return original(rest, extra);
+    }) as never;
   }
 }

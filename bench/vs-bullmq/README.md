@@ -20,7 +20,7 @@ Node.js, and `taskset`.
 
 |          | Version                 | Notes                                                                       |
 | -------- | ----------------------- | --------------------------------------------------------------------------- |
-| bunqueue | 2.9.26 (npm)            | server started with `bunqueue start`, clients from `bunqueue/client` on Bun |
+| bunqueue | 2.9.27 (npm / tarball)  | server started with `bunqueue start`, clients from `bunqueue/client` on Bun |
 | BullMQ   | 6.7.12 (npm)            | clients on Node.js 24 and on Bun, both reported                             |
 | Redis    | 8.10.2 (official image) | host networking, single instance                                            |
 | ioredis  | 6.1.1                   | BullMQ's connection library (peer dependency)                               |

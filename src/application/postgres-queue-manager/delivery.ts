@@ -28,9 +28,36 @@ import {
 } from '../../domain/job/options';
 import { assertPostgresOperationNotAborted } from '../../infrastructure/persistence/postgres/transactionRetry';
 import { validateRepeatJobInput } from '../repeatJobs';
+import {
+  refreshInsertedFlowJobs,
+  resolvePostgresPushClock,
+  runDirectPush,
+  runDirectPushBatch,
+  type DirectAdmissionContext,
+} from './directAdmissions';
 import { PostgresQueueManagerTerminalDelivery } from './terminalDelivery';
 
+function validatePushInput(input: ReturnType<typeof normalizeJobInput>): void {
+  assertOptionalGroupId(input.groupId);
+  if (input.groupId !== undefined) assertGroupPriority(input.priority);
+  if (input.groupMaxSize !== undefined) {
+    assertPositiveSafeInteger(input.groupMaxSize, 'group.maxSize');
+  }
+  validateRepeatJobInput(input);
+}
+
 export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDelivery {
+  private directAdmissionContext(): DirectAdmissionContext {
+    return {
+      projectionRefreshes: this.projectionRefreshes,
+      directEvents: this.directEvents,
+      snapshot: this.postgresSnapshot,
+      invalidateQueueRefreshes: (queue, id) => this.invalidateQueueRefreshes(queue, id),
+      refreshJob: (id, queue) => this.refreshJob(id, queue),
+      refreshJobs: (ids, queue) => this.refreshJobs(ids, queue),
+    };
+  }
+
   override async push(queue: string, rawInput: JobInput, signal?: AbortSignal): Promise<Job> {
     // The base engine's stored option form (normalizeJobInput), before the group checks.
     const input = normalizeJobInput(rawInput);
@@ -38,22 +65,18 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
       async () => {
         await this.postgresReady;
         assertPostgresOperationNotAborted(signal);
-        assertOptionalGroupId(input.groupId);
-        if (input.groupId !== undefined) assertGroupPriority(input.priority);
-        if (input.groupMaxSize !== undefined) {
-          assertPositiveSafeInteger(input.groupMaxSize, 'group.maxSize');
-        }
-        validateRepeatJobInput(input);
+        validatePushInput(input);
         const id = input.customId ? jobId(input.customId) : generateJobId();
-        const now = await this.postgresStore.now();
-        assertPostgresOperationNotAborted(signal);
-        const admitted = await this.postgresStore.insert(
-          createJob(id, queue, input, now),
-          input.groupMaxSize,
+        const { now, rebaseTimestamps } = await resolvePostgresPushClock(
+          this.postgresStore,
+          [input],
           signal
         );
-        await this.refreshJob(admitted.job.id, queue);
-        return admitted.job;
+        return await runDirectPush(this.directAdmissionContext(), id, queue, () =>
+          this.postgresStore.insert(createJob(id, queue, input, now), input.groupMaxSize, signal, {
+            rebaseTimestamps,
+          })
+        );
       },
       undefined,
       signal
@@ -70,30 +93,24 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
       async () => {
         await this.postgresReady;
         assertPostgresOperationNotAborted(signal);
-        for (const input of inputs) {
-          assertOptionalGroupId(input.groupId);
-          if (input.groupId !== undefined) assertGroupPriority(input.priority);
-          if (input.groupMaxSize !== undefined) {
-            assertPositiveSafeInteger(input.groupMaxSize, 'group.maxSize');
-          }
-          validateRepeatJobInput(input);
-        }
-        const now = await this.postgresStore.now();
-        assertPostgresOperationNotAborted(signal);
+        for (const input of inputs) validatePushInput(input);
+        const { now, rebaseTimestamps } = await resolvePostgresPushClock(
+          this.postgresStore,
+          inputs,
+          signal
+        );
         const jobs = inputs.map((input) =>
           createJob(input.customId ? jobId(input.customId) : generateJobId(), queue, input, now)
         );
-        const stored = await this.postgresStore.insertMany(
-          jobs,
-          false,
-          inputs.map((input) => input.groupMaxSize),
-          signal
+        return await runDirectPushBatch(this.directAdmissionContext(), jobs, queue, () =>
+          this.postgresStore.insertManyWithAdmissions(
+            jobs,
+            false,
+            inputs.map((input) => input.groupMaxSize),
+            signal,
+            { rebaseTimestamps }
+          )
         );
-        await this.refreshJobs(
-          stored.map((job) => job.id),
-          queue
-        );
-        return stored.map((job) => job.id);
       },
       undefined,
       signal
@@ -109,21 +126,7 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
         await this.postgresReady;
         assertPostgresOperationNotAborted(signal);
         const jobs = await this.postgresStore.insertFlow(batch, signal);
-        const idsByQueue = new Map<string, JobId[]>();
-        const externalParentIds: JobId[] = [];
-        const insertedIds = new Set(jobs.map((job) => job.id));
-        for (const job of jobs) {
-          const list = idsByQueue.get(job.queue);
-          if (list) list.push(job.id);
-          else idsByQueue.set(job.queue, [job.id]);
-          if (job.parentId && !insertedIds.has(job.parentId)) {
-            externalParentIds.push(job.parentId);
-          }
-        }
-        await Promise.all([
-          ...[...idsByQueue].map(([queue, ids]) => this.refreshJobs(ids, queue)),
-          ...(externalParentIds.length > 0 ? [this.refreshJobs(externalParentIds)] : []),
-        ]);
+        await refreshInsertedFlowJobs(jobs, (ids, queue) => this.refreshJobs(ids, queue));
         return { jobs };
       },
       undefined,
@@ -247,9 +250,8 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
     assertGroupPullOptions(groupOptions);
     assertPullFilterOptions(pullFilter);
     const normalizedFilter = normalizePullFilter(pullFilter);
-    // As in the core engine, a cancelled pull (client gone, server draining) claims
-    // nothing. The server's pull handler, not this loop, holds a drained empty pull
-    // until its timeout, so a long-polling worker does not re-poll in a tight loop.
+    // A cancelled pull (client gone, server draining) claims nothing; the server pull
+    // handler holds a drained empty pull until its timeout so workers do not spin.
     if (signal?.aborted) return [];
     await this.postgresReady;
     await this.flushPostgresWrites();
@@ -261,19 +263,28 @@ export class PostgresQueueManagerDelivery extends PostgresQueueManagerTerminalDe
         // Re-checked where the claim starts: a drain or disconnect that began during an
         // await above (readiness, write flush, operation admission) claims nothing.
         if (signal?.aborted) return [];
-        const admitted = await this.postgresStore.claim(
-          queue,
-          count,
-          owner,
-          leaseDurationMs,
-          groupOptions,
-          normalizedFilter,
-          processedBy
-        );
-        for (const claim of admitted) {
-          this.applyPostgresClaim(claim);
+        const directEvents = this.directEvents;
+        const startEpoch = directEvents?.epoch(queue);
+        const claimOp = directEvents?.beginClaimOp();
+        try {
+          const admitted = await this.postgresStore.claim(
+            queue,
+            count,
+            owner,
+            leaseDurationMs,
+            groupOptions,
+            normalizedFilter,
+            processedBy
+          );
+          const deliveredByJob = claimOp ? directEvents.endClaimOp(claimOp) : undefined;
+          for (const claim of admitted) {
+            this.applyPostgresClaim(claim, startEpoch, deliveredByJob?.get(claim.job.id) ?? []);
+          }
+          return admitted;
+        } catch (error) {
+          if (claimOp) directEvents.endClaimOp(claimOp);
+          throw error;
         }
-        return admitted;
       });
       if (claims.length > 0 || waitMs === 0 || signal?.aborted) return claims;
       const remaining = deadline - Date.now();

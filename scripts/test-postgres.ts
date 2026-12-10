@@ -46,7 +46,11 @@ export const POSTGRES_SERIAL_FILES = [
   'test/postgres-workflow-production-wave1.test.ts',
   'test/repro-postgres-issue-199-journal-cursor-index.test.ts',
   'test/repro-postgres-k8s-query-plans.test.ts',
+  'test/repro-postgres-profiling-hotpaths.test.ts',
+  'test/repro-postgres-round2-profiling-optimizations.test.ts',
   'test/repro-postgres-schema-init-lock-timeout.test.ts',
+  'test/repro-postgres-skeptic-pg-workflow.test.ts',
+  'test/repro-postgres-vpc-admission-rtt.test.ts',
 ] as const;
 
 /**

@@ -56,6 +56,9 @@ import test_skeptic_r1_conn
 import test_skeptic_r1_shutdown
 import test_skeptic_r1_socket_io
 import test_skeptic_r1_worker
+import test_hotpath_parity
+import test_worker_ack_frontier_and_hotpaths
+import test_worker_pause_and_idle_flusher
 import test_worker_name_processed_by
 import test_worker_pull_errors
 import test_worker_pull_filter
@@ -115,6 +118,9 @@ def main() -> int:
         test_skeptic_r1_socket_io,
         test_skeptic_r1_worker,
         test_skeptic_r1_shutdown,
+        test_hotpath_parity,
+        test_worker_ack_frontier_and_hotpaths,
+        test_worker_pause_and_idle_flusher,
     ):
         count, module_failed = run_module(module)
         total += count

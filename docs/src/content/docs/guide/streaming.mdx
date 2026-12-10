@@ -258,7 +258,7 @@ Both TCP (`SubscribeJobStream`) and HTTP SSE attach the live subscriber **before
 | Max buffered bytes per job | **2 MiB** (`2,097,152` bytes) | Per-job byte cap; SSE outbound queue allows full replay drain |
 | Max tracked streaming jobs | **10,000 jobs** (in-memory LRU) | Non-streaming jobs allocate zero entries; zero SQLite DDL |
 | Post-terminal TTL | **5 minutes** (`300,000` ms) | Pruned by periodic cleanup; also cleared on `drain`, `clean`, `cancel`, `obliterate` |
-| Event name length | **1–64 chars** | Default `'chunk'`; rejects `\r`, `\n`, `\0`, and reserved `'done'` |
+| Event name length | **1-64 chars** | Default `'chunk'`; rejects `\r`, `\n`, `\0`, and reserved `'done'` |
 
 ### Multi-broker PostgreSQL HA (Schema v27)
 
@@ -266,7 +266,7 @@ In multi-broker PostgreSQL mode (`BUNQUEUE_STORAGE_DRIVER=postgres`):
 
 - Chunks are stored transactionally in `bunqueue_job_streams` (automatic zero-data-loss migration to schema v27) and read under a single `REPEATABLE READ, READ ONLY` snapshot so replay + closure metadata never tear across concurrent commits.
 - When a worker on **Broker A** emits chunks and a client subscribes on **Broker B**, a lazy `PostgresJobStreamHub` delivers lightweight `<1 KiB` `NOTIFY bunqueue_job_streams` wakeups so Broker B reads and forwards chunks immediately.
-- Before closing a subscription with `done`, Broker B always executes one final PostgreSQL read so the last chunk is never dropped — even when `removeOnComplete: true` deletes the job row right after `ACK`.
+- Before closing a subscription with `done`, Broker B always executes one final PostgreSQL read so the last chunk is never dropped, even when `removeOnComplete: true` deletes the job row right after `ACK`.
 - Background TTL pruning deletes only post-terminal streams older than `5 minutes`, leaving active and retrying long-running jobs untouched.
 
 ## Next Steps

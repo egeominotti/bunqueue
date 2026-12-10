@@ -28,9 +28,9 @@ head:
 
 <p class="bq-release-byline"><img src="https://github.com/egeominotti.png?size=64" alt="" width="28" height="28" loading="lazy" /> <a class="bq-release-author" href="https://github.com/egeominotti">egeominotti</a></p>
 
-In our [bunqueue vs BullMQ + Redis 8.10 benchmark](/guide/bullmq-benchmark/), bunqueue outperformed BullMQ + Redis on 13 of 15 in-memory metrics (up to **3.87x** faster bulk enqueue and **11.95x** lower delayed-job lateness). The two remaining spots where Redis edged ahead were high-rate tail latency (`p99` at `5,000` and `10,000 jobs/s`), and every high-backlog queue running in a garbage-collected runtime eventually hits the same ceiling: **live heap object count drives both RSS and GC pause tails.**
+In our initial `v2.9.26` [bunqueue vs BullMQ + Redis 8.10 benchmark](/guide/bullmq-benchmark/), bunqueue outperformed BullMQ + Redis on 13 of 15 in-memory metrics (up to **3.87x** faster bulk enqueue and **11.95x** lower delayed-job lateness). The two remaining spots where Redis edged ahead were high-rate tail latency (`p99` at `5,000` and `10,000 jobs/s`), and every high-backlog queue running in a garbage-collected runtime eventually hits the same ceiling: **live heap object count drives both RSS and GC pause tails.**
 
-Before touching a single line of code, we profiled a live 1,000,000-job in-memory backlog with Bun's `heapStats()` and discovered that **each queued job carried `25.04` JavaScriptCore heap objects** and **`2,032 B` of RSS** (`1,965.5 MiB` total). Almost none of that memory was user payload: it was structural overhead duplicated across four internal data structures. In our separate Linux Ryzen 9 9950X [BullMQ benchmark campaign](/guide/bullmq-benchmark/), that overhead put pre-optimization `v2.9.26` at `2,392-2,473 MiB` RSS for 1M jobs versus `578-586 MiB` for C Redis 8.10 + BullMQ 6.7.12.
+Before touching a single line of code, we profiled a live 1,000,000-job in-memory backlog with Bun's `heapStats()` and discovered that **each queued job carried `25.04` JavaScriptCore heap objects** and **`2,032 B` of RSS** (`1,965.5 MiB` total). Almost none of that memory was user payload: it was structural overhead duplicated across four internal data structures. In our separate Linux Ryzen 9 9950X [BullMQ benchmark campaign](/guide/bullmq-benchmark/), that overhead put pre-optimization `v2.9.26` at `2,392-2,473 MiB` RSS for 1M jobs versus `578-586 MiB` for C Redis 8.10 + BullMQ 6.7.12. Re-running the same pinned-core Linux Ryzen 9 9950X campaign on `v2.9.27` cut 1M-job broker RSS to **`1,180 MiB`** in memory (`-50.7%`) and **`1,319 MiB`** durable (`-46.7%`) versus Redis `594-607 MiB`, and kept `v2.9.27` ahead on **13 of 15** in-memory cells with wider margins (including **4.59x** bulk enqueue, **13.04x** delayed accuracy, and `1K/s p99`).
 
 We set one strict engineering constraint: **zero business-logic changes.** Priority ordering, LIFO/FIFO tie-breaking, FIFO groups, retries, lease fencing, deduplication, flows, JSON/MessagePack wire format, SQLite WAL, and PostgreSQL 17-19 persistence all had to remain 100% identical.
 
@@ -442,9 +442,9 @@ With ~5x fewer objects allocated per job lifecycle and ~5x fewer live nodes to m
 
 ## Complete before vs after benchmark results
 
-All measurements below were captured on native macOS with Bun `1.4.5` running the identical workload before and after commit [`0def20f6`](https://github.com/egeominotti/bunqueue/commit/0def20f6044bcfd8f21f3ebc17ddf4769ebdf299):
+All measurements below were captured on native macOS with Bun `1.4.5` running the identical workload before and after the `CompactJob` redesign (commit [`0def20f6`](https://github.com/egeominotti/bunqueue/commit/0def20f6044bcfd8f21f3ebc17ddf4769ebdf299), shipping in [`bunqueue v2.9.27`](/blog/bunqueue-v2-9-27/)):
 
-| Metric | Before | After (`0def20f6`) | Delta |
+| Metric | Before (`v2.9.26`) | After (`v2.9.27` / `0def20f6`) | Delta |
 | --- | ---: | ---: | ---: |
 | **1M queued jobs RSS** | `1,965.5 MiB` | **`775.9 MiB`** | **`-60.5%`** (`-1.16 GiB`) |
 | **1M queued jobs delta RSS** | `1,937.8 MiB` | **`748.0 MiB`** | **`-61.4%`** |

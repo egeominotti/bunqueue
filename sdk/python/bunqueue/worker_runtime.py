@@ -32,9 +32,15 @@ class WorkerRuntime(WorkerLifecycle):
         with self._active_lock:
             free = self.concurrency - len(self._active)
         if free <= 0:
-            self._slot_available.wait(0.05)
+            if self._stop.is_set():
+                return True
             self._slot_available.clear()
-            return True
+            with self._active_lock:
+                free = self.concurrency - len(self._active)
+            if free <= 0:
+                if not self._stop.is_set():
+                    self._slot_available.wait(0.05)
+                return True
 
         if not self.connection.connected:
             connect_fn = getattr(self.connection, "connect", None)
@@ -84,6 +90,8 @@ class WorkerRuntime(WorkerLifecycle):
                 self._delivery_seq += 1
                 delivery_id = self._delivery_seq
                 self._active[delivery_id] = (job_id, tok)
+                if self._ack_batcher is not None:
+                    self._ack_candidates.add(delivery_id)
                 self._in_flight_tasks += 1
             try:
                 self._executor.submit(self._run_job, raw, tok, delivery_id)
@@ -91,15 +99,19 @@ class WorkerRuntime(WorkerLifecycle):
                 with self._active_lock:
                     self._in_flight_tasks = max(0, self._in_flight_tasks - 1)
                     self._tasks_cond.notify_all()
+                self._retire_ack_candidate(delivery_id)
                 self._finish_job(delivery_id)
                 raise
         return True
+
+    def _emit_progress(self, job: Job, progress: Any) -> None:
+        self.emit("progress", job, progress)
 
     def _run_job(self, raw: Dict[str, Any], token: str, delivery_id: int) -> None:
         tid = threading.get_ident()
         with self._active_lock:
             self._job_threads[tid] = self._job_threads.get(tid, 0) + 1
-        job = Job(raw, self.connection, token, on_progress=lambda j, p: self.emit("progress", j, p))
+        job = Job(raw, self.connection, token, on_progress=self._emit_progress)
         self.emit("active", job)
         handed_to_batcher = False
         slot_released = False
@@ -114,11 +126,13 @@ class WorkerRuntime(WorkerLifecycle):
             try:
                 result = self.processor(job)
             except DelayedError as exc:
+                self._retire_ack_candidate(delivery_id)
                 if not job._externally_transitioned:
                     self._safe_delay(job.id, delayed_error_delay_ms(raw, exc), token)
                 release_slot()
                 return
             except BaseException as exc:  # noqa: BLE001 - fail the job, never the worker
+                self._retire_ack_candidate(delivery_id)
                 if job._externally_transitioned:
                     release_slot()
                     return
@@ -134,6 +148,7 @@ class WorkerRuntime(WorkerLifecycle):
                     self.emit("failed", job, exc)
                 return
             if job._externally_transitioned:
+                self._retire_ack_candidate(delivery_id)
                 release_slot()
                 return
             if self._ack_batcher is not None:
@@ -146,9 +161,11 @@ class WorkerRuntime(WorkerLifecycle):
                             on_settled=lambda err, applied, j=job, r=result, did=delivery_id: (
                                 self._on_ack_settled(j, r, err, applied, did)
                             ),
+                            on_queued=lambda did=delivery_id: self._mark_ack_queued(did),
                         )
                     )
                 except Exception as exc:  # noqa: BLE001
+                    self._retire_ack_candidate(delivery_id)
                     release_slot()
                     report_wire_failure(self, "ACK batch enqueue failed", exc)
                     return
@@ -188,10 +205,14 @@ class WorkerRuntime(WorkerLifecycle):
 
     def _finish_job(self, delivery_id: int) -> None:
         with self._active_lock:
+            if self._ack_candidates:
+                self._ack_candidates.discard(delivery_id)
             entry = self._active.pop(delivery_id, None)
-            if entry is not None:
+            if entry is not None and self._cancelled:
                 job_id = entry[0]
-                if not any(jid == job_id for jid, _ in self._active.values()):
+                if job_id in self._cancelled and not any(
+                    jid == job_id for jid, _ in self._active.values()
+                ):
                     self._cancelled.pop(job_id, None)
         self._slot_available.set()
 

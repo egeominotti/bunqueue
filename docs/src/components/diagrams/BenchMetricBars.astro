@@ -133,7 +133,7 @@ if (section === 'memory-throughput') {
       ? [
           {
             label: `bunqueue ${data.versions.bunqueue} · In-memory (1M jobs)`,
-            sub: `Idle: ${memBq.idleMiB} MiB (JS heap + secondary indexes)`,
+            sub: `Idle: ${memBq.idleMiB} MiB (CompactJob + columnar heap/temporal indexes)`,
             value: memBq.backlogMiB,
             display: `${num(memBq.backlogMiB)} MiB`,
             tone: 'amber' as const,

@@ -1,5 +1,10 @@
 /** Public schemas for the structured envelope and common legacy payloads. */
 import { z } from 'zod';
+import {
+  objectFromShape,
+  type AnySchema,
+  type ZodRawShapeCompat,
+} from '@modelcontextprotocol/sdk/server/zod-compat.js';
 
 export const ERROR_CODES = [
   'not_found',
@@ -50,42 +55,75 @@ const booleanTools = new Set(
   ].map((name) => `bunqueue_${name}`)
 );
 
-function dataSchema(name: string) {
-  let payload: z.ZodTypeAny;
-  if (booleanTools.has(name)) payload = booleanResult;
-  else if (name === 'bunqueue_add_job') payload = z.object({ jobId: z.string() }).passthrough();
-  else if (name === 'bunqueue_get_job_counts' || name === 'bunqueue_get_queue_stats')
-    payload = counts;
-  else if (name === 'bunqueue_get_job_state')
-    payload = z.object({ jobId: z.string(), state: z.string() }).passthrough();
-  else if (name === 'bunqueue_wait_for_job')
-    payload = z.object({ jobId: z.string(), completed: z.boolean() }).passthrough();
-  else if (name === 'bunqueue_get_prometheus_metrics') payload = z.object({ text: z.string() });
-  else
-    payload = z.union([
-      object,
-      z.array(z.unknown()),
-      z.string(),
-      z.number(),
-      z.boolean(),
-      z.null(),
-    ]);
-  // Missing targets, guard previews and refusals use their unchanged legacy object.
-  return z.union([payload, legacyError]);
+const booleanData = z.union([booleanResult, legacyError]);
+const addJobData = z.union([z.object({ jobId: z.string() }).passthrough(), legacyError]);
+const countsData = z.union([counts, legacyError]);
+const jobStateData = z.union([
+  z.object({ jobId: z.string(), state: z.string() }).passthrough(),
+  legacyError,
+]);
+const waitForJobData = z.union([
+  z.object({ jobId: z.string(), completed: z.boolean() }).passthrough(),
+  legacyError,
+]);
+const prometheusData = z.union([z.object({ text: z.string() }), legacyError]);
+const genericData = z.union([
+  z.union([object, z.array(z.unknown()), z.string(), z.number(), z.boolean(), z.null()]),
+  legacyError,
+]);
+
+const outcomeSchema = z.enum(['success', 'not_applied', 'confirmation_required', 'error']);
+const errorSchema = z
+  .object({
+    code: z.enum(ERROR_CODES),
+    message: z.string(),
+    retryable: z.boolean(),
+    outcomeUncertain: z.boolean().optional(),
+  })
+  .optional();
+const suggestedActionSchema = z.string().optional();
+
+function dataSchema(name: string): z.ZodTypeAny {
+  if (booleanTools.has(name)) return booleanData;
+  if (name === 'bunqueue_add_job') return addJobData;
+  if (name === 'bunqueue_get_job_counts' || name === 'bunqueue_get_queue_stats') return countsData;
+  if (name === 'bunqueue_get_job_state') return jobStateData;
+  if (name === 'bunqueue_wait_for_job') return waitForJobData;
+  if (name === 'bunqueue_get_prometheus_metrics') return prometheusData;
+  return genericData;
 }
 
-export function resultSchemaShape(name: string) {
+function buildResultSchemaShape(name: string) {
   return {
-    outcome: z.enum(['success', 'not_applied', 'confirmation_required', 'error']),
+    outcome: outcomeSchema,
     data: dataSchema(name),
-    error: z
-      .object({
-        code: z.enum(ERROR_CODES),
-        message: z.string(),
-        retryable: z.boolean(),
-        outcomeUncertain: z.boolean().optional(),
-      })
-      .optional(),
-    suggestedAction: z.string().optional(),
+    error: errorSchema,
+    suggestedAction: suggestedActionSchema,
   };
+}
+
+export type ResultSchemaShape = ReturnType<typeof buildResultSchemaShape>;
+
+const MAX_CACHED_SHAPES = 512;
+const resultShapeCache = new Map<string, ResultSchemaShape>();
+const resultObjectCache = new Map<string, AnySchema>();
+
+export function resultSchemaShape(name: string): ResultSchemaShape {
+  const cached = resultShapeCache.get(name);
+  if (cached) return cached;
+  const shape = buildResultSchemaShape(name);
+  if (resultShapeCache.size < MAX_CACHED_SHAPES) {
+    resultShapeCache.set(name, shape);
+  }
+  return shape;
+}
+
+export function resultObjectSchema(name: string): AnySchema {
+  const cached = resultObjectCache.get(name);
+  if (cached) return cached;
+  const obj = objectFromShape(resultSchemaShape(name) as unknown as ZodRawShapeCompat);
+  if (resultObjectCache.size < MAX_CACHED_SHAPES) {
+    resultObjectCache.set(name, obj);
+  }
+  return obj;
 }

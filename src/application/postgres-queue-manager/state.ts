@@ -5,13 +5,14 @@ import { QueueManager } from '../queueManager';
 import { stopBackgroundTasks } from '../backgroundTasks';
 import { detachClientJob } from '../clientOwnership';
 import type { PostgresQueueManagerConfig } from './config';
-import { PostgresDeferredWriteQueue, throwDeferredWriteErrors } from './deferredWrites';
+import { PostgresDeferredWriteQueue } from './deferredWrites';
+import { canApplyPostgresEventDirectly, PostgresDirectEvents } from './directEvents';
 import {
   applyPostgresEventMetrics,
   buildPostgresBroadcastEvent,
-  hydratePostgresLifetimeMetrics,
   postgresEventType,
 } from './lifetimeMetrics';
+import { initializePostgresManagerState, shutdownPostgresManagerState } from './startup';
 import { PostgresQueueSnapshot } from './snapshot';
 import { PostgresStartupEventBuffer } from './startupEventBuffer';
 import { PostgresOperationGate, type PostgresOperationPriority } from './operationGate';
@@ -24,7 +25,6 @@ import { PostgresProjectionRefreshes, type PostgresJobProjection } from './proje
 import { PostgresQueueRefreshes } from './queueRefreshes';
 import { PostgresQueueLoads } from './queueLoads';
 import { postgresRetryDelayMs } from '../../infrastructure/persistence/postgres/maintenanceSchedule';
-import { isPostgresStartupAbortedError } from '../../infrastructure/persistence/postgres/startupRetry';
 
 export abstract class PostgresQueueManagerState extends QueueManager {
   protected readonly postgresStore: PostgresQueueStore;
@@ -41,6 +41,7 @@ export abstract class PostgresQueueManagerState extends QueueManager {
   private readonly writes = new PostgresDeferredWriteQueue();
   protected readonly operations: PostgresOperationGate;
   protected readonly projectionRefreshes: PostgresProjectionRefreshes;
+  protected readonly directEvents = new PostgresDirectEvents();
   private shutdownPromise: Promise<void> | null = null;
   private shutdownComplete = false;
   private baseStopped = false;
@@ -74,6 +75,7 @@ export abstract class PostgresQueueManagerState extends QueueManager {
     );
     this.unsubscribeEvent = this.postgresStore.onEvent((event) => this.onStoreEvent(event));
     this.unsubscribeInvalidation = this.postgresStore.onInvalidation((queue) => {
+      this.directEvents.onInvalidation(queue);
       this.scheduleQueueRefresh(queue);
     });
     this.queueRefreshes = new PostgresQueueRefreshes(
@@ -111,27 +113,18 @@ export abstract class PostgresQueueManagerState extends QueueManager {
     void this.shutdownPostgres().catch(() => undefined);
   }
   private async performPostgresShutdown(): Promise<void> {
-    this.postgresStore.abortStartup();
-    this.queueRefreshes.stop();
-    this.projectionRefreshes.close();
-    await this.operations.closeAndDrain();
-    this.stopBaseRuntime();
-    this.unsubscribeEvent();
-    this.unsubscribeInvalidation();
-    const errors = await this.writes.closeAndDrain();
-    let readyError: unknown;
-    await this.postgresReady.catch((error) => {
-      if (isPostgresStartupAbortedError(error)) return;
-      readyError = error;
-      errors.push(error);
+    await shutdownPostgresManagerState({
+      postgresStore: this.postgresStore,
+      queueRefreshes: this.queueRefreshes,
+      projectionRefreshes: this.projectionRefreshes,
+      directEvents: this.directEvents,
+      operations: this.operations,
+      writes: this.writes,
+      postgresReady: this.postgresReady,
+      stopBaseRuntime: () => this.stopBaseRuntime(),
+      unsubscribeEvent: this.unsubscribeEvent,
+      unsubscribeInvalidation: this.unsubscribeInvalidation,
     });
-    await Promise.allSettled([this.queueRefreshes.settled(), this.projectionRefreshes.drain()]);
-    try {
-      await this.postgresStore.close();
-    } catch (error) {
-      if (error !== readyError) errors.push(error);
-    }
-    throwDeferredWriteErrors(errors, 'PostgreSQL shutdown failed');
   }
   protected tokenFor(id: JobId, token?: string): string | null {
     return token ?? this.activeTokens.get(id) ?? this.postgresSnapshot.get(id)?.token ?? null;
@@ -168,6 +161,7 @@ export abstract class PostgresQueueManagerState extends QueueManager {
       if (claim !== 'install') return;
       const keep = (id: JobId) => fence.changedAfter(id, horizon);
       this.projectionRefreshes.supersedeQueue(queue, keep);
+      this.directEvents.onQueueRefreshed(queue, keep);
       if (exists) {
         replacePostgresQueueSnapshot(
           this.postgresSnapshot,
@@ -200,38 +194,19 @@ export abstract class PostgresQueueManagerState extends QueueManager {
     this.writes.enqueue(operation);
   }
   private async initializePostgres(): Promise<void> {
-    await this.postgresStore.initialize();
-    const step = <T>(name: string, op: () => Promise<T>) =>
-      this.postgresStore.runStartupStep(name, op, false);
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const buffer = this.snapshotEventBuffer;
-      if (!buffer) return;
-      const { rows, results, crons, states, completedCountsByQueue } = await step(
-        'snapshot-load',
-        () => {
-          buffer.reset();
-          return this.postgresStore.loadManagerSnapshot();
-        }
-      );
-      const events = buffer.take();
-      if (!events && attempt === 0) continue;
-      this.postgresSnapshot.hydrate(rows, completedCountsByQueue, results);
-      this.cronScheduler.load([...crons]);
-      for (const state of states) this.postgresSnapshot.setQueueState(state);
-      for (const event of events ?? []) {
-        this.postgresSnapshot.apply(event);
-        applyPostgresEventMetrics(this.metrics, this.perQueueMetrics, event, false);
-      }
-      await step('lifetime-metrics', () =>
-        this.postgresStore.finalizeLifetimeMetrics((lifetimeMetrics) => {
-          hydratePostgresLifetimeMetrics(this.metrics, this.perQueueMetrics, lifetimeMetrics);
-          this.terminalMetricBaselineCommitSeq = lifetimeMetrics.baselineCommitSeq;
-          this.snapshotEventBuffer = null;
-          this.projectionRefreshes.start();
-        })
-      );
-      return;
-    }
+    await initializePostgresManagerState({
+      postgresStore: this.postgresStore,
+      postgresSnapshot: this.postgresSnapshot,
+      cronScheduler: this.cronScheduler,
+      metrics: this.metrics,
+      perQueueMetrics: this.perQueueMetrics,
+      projectionRefreshes: this.projectionRefreshes,
+      getEventBuffer: () => this.snapshotEventBuffer,
+      onFinalized: (baselineCommitSeq) => {
+        this.terminalMetricBaselineCommitSeq = baselineCommitSeq;
+        this.snapshotEventBuffer = null;
+      },
+    });
   }
   private scheduleQueueRefresh(queue: string): void {
     this.queueRefreshes.schedule(queue);
@@ -262,10 +237,27 @@ export abstract class PostgresQueueManagerState extends QueueManager {
       return;
     }
     this.queueLoads.jobChanged(event.queue, event.jobId, event.commitSeq);
+    const direct = this.directEvents;
+    const current = this.postgresSnapshot.get(event.jobId);
+    const missingActiveLease =
+      event.state === 'active' &&
+      event.type !== 'pulled' &&
+      (current?.state !== 'active' || current.token === null);
+    const action = canApplyPostgresEventDirectly(
+      event,
+      direct.onEventDelivered(event),
+      direct.hasInFlightDirect(event.jobId),
+      this.projectionRefreshes.has(event.jobId),
+      this.activeTokens.has(event.jobId) || missingActiveLease,
+      this.queueLoads.isLoading(event.queue)
+    );
     startupBuffer?.capture(event);
     if (startupBuffer) this.postgresSnapshot.apply(event);
     if (startupBuffer?.overflowed) this.scheduleQueueRefresh(event.queue);
-    else this.projectionRefreshes.request(event.jobId, event.queue);
+    else if (!startupBuffer && action === 'apply') this.postgresSnapshot.apply(event);
+    else if (!startupBuffer && action === 'refresh') {
+      this.projectionRefreshes.request(event.jobId, event.queue);
+    }
     const mapped = postgresEventType(event.type);
     if (!mapped) return;
     if (!startupBuffer) {
@@ -283,11 +275,22 @@ export abstract class PostgresQueueManagerState extends QueueManager {
   override async capturedCompletionResult(jobId: JobId): Promise<unknown> {
     return (await this.getCompletionAsync(jobId)).result;
   }
-  protected applyPostgresClaim(claim: Parameters<PostgresQueueSnapshot['claim']>[0]): void {
-    this.projectionRefreshes.supersede(claim.job.id);
-    this.invalidateQueueRefreshes(claim.job.queue, claim.job.id);
-    this.activeTokens.set(claim.job.id, claim.token);
+  protected applyPostgresClaim(
+    claim: Parameters<PostgresQueueSnapshot['claim']>[0],
+    startEpoch?: number,
+    delivered: readonly number[] = []
+  ): void {
+    const { id, queue } = claim.job;
+    this.projectionRefreshes.supersede(id);
+    this.invalidateQueueRefreshes(queue, id);
+    this.activeTokens.set(id, claim.token);
     this.postgresSnapshot.claim(claim);
+    if (startEpoch === undefined) return;
+    if (
+      !this.directEvents.settleDirectWrite(id, queue, claim.eventId, startEpoch, delivered, true)
+    ) {
+      this.projectionRefreshes.request(id, queue);
+    }
   }
   private stopBaseRuntime(): void {
     if (this.baseStopped) return;

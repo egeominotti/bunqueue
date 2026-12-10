@@ -5,6 +5,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::wire::random_hex;
 use crate::worker_state::WorkerSync;
+#[cfg(test)]
 use crate::{Error, Result};
 
 const MAX_WAIT_CLAMP: Duration = Duration::from_secs(365 * 24 * 3600);
@@ -17,6 +18,7 @@ pub(crate) fn clamped_deadline(duration: Duration) -> Instant {
         .unwrap_or_else(Instant::now)
 }
 
+#[cfg(test)]
 pub(crate) fn join_all(handles: Vec<thread::JoinHandle<Result<()>>>) -> Result<()> {
     let mut first_error = None;
     for handle in handles {
@@ -30,11 +32,7 @@ pub(crate) fn join_all(handles: Vec<thread::JoinHandle<Result<()>>>) -> Result<(
             }
         }
     }
-    if let Some(error) = first_error {
-        Err(error)
-    } else {
-        Ok(())
-    }
+    first_error.map_or(Ok(()), Err)
 }
 
 pub(crate) fn now_ms() -> f64 {
@@ -190,6 +188,35 @@ impl Drop for InFlightBatchGuard {
     }
 }
 
+pub(crate) struct ProcessorThreadGuard {
+    sync: Arc<WorkerSync>,
+    thread_id: ThreadId,
+}
+
+impl ProcessorThreadGuard {
+    pub(crate) fn enter(sync: &Arc<WorkerSync>) -> Self {
+        let thread_id = thread::current().id();
+        sync.lock_state().processor_threads.push(thread_id);
+        Self {
+            sync: sync.clone(),
+            thread_id,
+        }
+    }
+}
+
+impl Drop for ProcessorThreadGuard {
+    fn drop(&mut self) {
+        let mut guard = self.sync.lock_state();
+        if let Some(pos) = guard
+            .processor_threads
+            .iter()
+            .position(|id| *id == self.thread_id)
+        {
+            guard.processor_threads.swap_remove(pos);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct ActiveLeaseHandle {
     transitioned: Arc<AtomicBool>,
@@ -216,12 +243,14 @@ impl ActiveLeaseHandle {
     }
 }
 
+#[cfg(test)]
 pub(crate) struct ActiveLeaseGuard {
     sync: Arc<WorkerSync>,
     delivery_id: u64,
     thread_id: ThreadId,
 }
 
+#[cfg(test)]
 impl ActiveLeaseGuard {
     pub(crate) fn new(sync: Arc<WorkerSync>, delivery_id: u64, thread_id: ThreadId) -> Self {
         Self {
@@ -232,54 +261,10 @@ impl ActiveLeaseGuard {
     }
 }
 
+#[cfg(test)]
 impl Drop for ActiveLeaseGuard {
     fn drop(&mut self) {
         self.sync
             .release_active_lease(self.delivery_id, self.thread_id);
-    }
-}
-
-impl WorkerSync {
-    pub(crate) fn take_deferred_close_if_idle(&self) -> bool {
-        let mut guard = self.lock_state();
-        if guard.running || guard.has_in_flight_work() {
-            return false;
-        }
-        std::mem::take(&mut guard.deferred_close)
-    }
-
-    pub(crate) fn registered_generation(&self) -> i64 {
-        self.lock_state().registered_generation
-    }
-
-    pub(crate) fn set_registered_generation(&self, generation: i64) {
-        self.lock_state().registered_generation = generation;
-    }
-
-    pub(crate) fn registration_snapshot(&self) -> (i64, i64) {
-        let guard = self.lock_state();
-        (guard.registered_generation, guard.last_pull_generation)
-    }
-
-    pub(crate) fn set_registration(&self, registered_gen: i64, pull_gen: i64) {
-        let mut guard = self.lock_state();
-        guard.registered_generation = registered_gen;
-        guard.last_pull_generation = pull_gen;
-    }
-
-    pub(crate) fn last_pull_generation(&self) -> i64 {
-        self.lock_state().last_pull_generation
-    }
-
-    pub(crate) fn set_last_pull_generation(&self, generation: i64) {
-        self.lock_state().last_pull_generation = generation;
-    }
-
-    pub(crate) fn take_registered(&self) -> bool {
-        let mut guard = self.lock_state();
-        let was_registered = guard.registered_generation >= 0;
-        guard.registered_generation = -1;
-        guard.last_pull_generation = -1;
-        was_registered
     }
 }

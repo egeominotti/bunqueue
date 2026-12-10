@@ -243,3 +243,48 @@ impl Worker {
         true
     }
 }
+
+impl WorkerSync {
+    pub(crate) fn take_deferred_close_if_idle(&self) -> bool {
+        let mut guard = self.lock_state();
+        if guard.running || guard.has_in_flight_work() {
+            return false;
+        }
+        std::mem::take(&mut guard.deferred_close)
+    }
+
+    pub(crate) fn registered_generation(&self) -> i64 {
+        self.lock_state().registered_generation
+    }
+
+    pub(crate) fn set_registered_generation(&self, generation: i64) {
+        self.lock_state().registered_generation = generation;
+    }
+
+    pub(crate) fn registration_snapshot(&self) -> (i64, i64) {
+        let guard = self.lock_state();
+        (guard.registered_generation, guard.last_pull_generation)
+    }
+
+    pub(crate) fn set_registration(&self, registered_gen: i64, pull_gen: i64) {
+        let mut guard = self.lock_state();
+        guard.registered_generation = registered_gen;
+        guard.last_pull_generation = pull_gen;
+    }
+
+    pub(crate) fn last_pull_generation(&self) -> i64 {
+        self.lock_state().last_pull_generation
+    }
+
+    pub(crate) fn set_last_pull_generation(&self, generation: i64) {
+        self.lock_state().last_pull_generation = generation;
+    }
+
+    pub(crate) fn take_registered(&self) -> bool {
+        let mut guard = self.lock_state();
+        let was_registered = guard.registered_generation >= 0;
+        guard.registered_generation = -1;
+        guard.last_pull_generation = -1;
+        was_registered
+    }
+}

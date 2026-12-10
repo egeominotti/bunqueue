@@ -382,6 +382,13 @@ stops at the first throw as the scalar loop would and commits the writes that
 succeeded (what their autocommits kept). The unchanged loop then settles each
 `storeResult`/`markCompleted` call through `settleCompletionWrite`, the scalar
 `safeWrite` with the recorded success or error, so the job index, memory sets,
+disk-full state, and storage logs stay identical to scalar execution. Single-job
+`ackJob` (`src/application/operations/ack/completion.ts`) uses the same
+`commitCompletionWrites` + `settleCompletionWrite` path when a defined result is
+present (falling back to scalar writes for buffered jobs or closed/in-transaction
+databases), and `onJobCompleted`/`onJobFailed` route through `clearFlowFailures`
+so open-database jobs without flow failures skip unnecessary `DELETE FROM
+flow_failures` writes.
 disk-full state and logs end exactly as with scalar writes (pinned by
 `test/repro-write-path-faults.test.ts` and its 2.9.11 fixture). A job still in the
 write buffer, a closed database, an open transaction, a failed `BEGIN`/`COMMIT` or a transaction
@@ -469,7 +476,7 @@ two attempts, and an awaited removal rejects with it.
 
 Locks are per-shard `RWLock`s acquired via `withWriteLock` (or `withPushWriteLocks` for push):
 
-- `pushJob` / `pushJobBatch`: uses `withPushWriteLocks` (`pushLocks.ts:41-69`), which acquires `customIdLock` (when any input has `customId` or a parent link) and nests ascending `shardLocks` (target shard plus any terminal custom-ID or parent shard). SQLite persistence or `WriteBuffer` enqueueing runs inside those locks before RAM publication (`pushAdmission.ts:66-81`, `push.ts:104-138`); dependency-pin release, counters, and broadcasts run after release (`push.ts:140-168`).
+- `pushJob` / `pushJobBatch`: uses `withPushWriteLocks` (`pushLocks.ts:41-69`), which acquires `customIdLock` (when any input has `customId` or a parent link) and nests ascending `shardLocks` (target shard plus any terminal custom-ID or parent shard). SQLite persistence or `WriteBuffer` enqueueing runs inside those locks before RAM publication (`pushAdmission.ts:66-144`, `push.ts:104-138`, `pushBatch.ts`); for standard durable batches (`durable: true`, no customId/uniqueKey/dedup/dependsOn/group/parent), `tryAdmitStandardDurableBatch` commits the entire batch in one atomic `insertJobsBatch(jobs, true)` transaction before publishing to RAM so a persistence failure leaves zero RAM state. Dependency-pin release, counters, and broadcasts run after release (`push.ts:140-168`).
 - `pullJob`: `shardLocks[idx]` owns the synchronous queue → processing
   transition; persistence and delivery bookkeeping run after release.
 - `ackJob` / `failJob`: sequential, non-nested locks: `processingLocks[procIdx]` (extract) released, then `shardLocks[idx]` (release resources / requeue / DLQ).
@@ -532,7 +539,7 @@ detached CLI, and durable recovery paths.
   markers before publishing the successor (#33/#75). See
   [Deduplication & Unique Jobs](./deduplication-and-unique.md).
 - **Dedup of active jobs**: default strategy treats an active job (in `jobIndex`, not in queue) as a duplicate and returns its id without inserting (`src/application/operations/pushDeduplication.ts:93-106`); the returned placeholder carries the correct existing id (`src/application/operations/push.ts:81-91`).
-- **Pull loss prevention**: `requeueJob` restores any job that fails to move to processing.
+- **Pull loss prevention**: `tryDequeueNextJob` removes the dequeued job from `temporalIndex` in O(1) alongside `decrementQueued` (avoiding orphaned temporal entries), and `requeueJob` restores any job that fails to move to processing (re-adding it via `incrementQueued`).
 - **Expired (TTL) jobs** are silently dropped during pull (`isExpired`) and never delivered. Their SQLite row (or pending buffered INSERT) is deleted before the heap/counter/index removal, and their `temporalIndex` entry, owned `uniqueKey`, owned `customIdMap` mapping, and `dependencyResults` consumer edges are released together, preventing restart resurrection and resource leaks while keeping the shard critical section synchronous.
 - **markActive / persistence errors** during pull are swallowed: an atomic batch failure retries through scalar `markActive`, and individual failures remain non-fatal because in-memory `processingShards` is the source of truth; SQLite recovery reconciles on restart.
 - **Late processor outcomes**: the timeout transition records the exact claimed

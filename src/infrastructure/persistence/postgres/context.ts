@@ -6,7 +6,7 @@ import {
   recordPostgresEventPruneWatermarks,
   summarizePostgresPrunedEvents,
 } from './eventPruneWatermarks';
-import { prunePostgresQueueEvents, tryLockPostgresEventRetention } from './eventRetention';
+import { tryPrunePostgresQueueEventsInline } from './eventRetention';
 import { POSTGRES_EVENT_CHANNEL } from './schema';
 import { recordPostgresMetricAdditions } from './metricWrites';
 import type { PostgresJobState, ResolvedPostgresStorageConfig } from './types';
@@ -101,19 +101,6 @@ export async function recordPostgresEvent(
        ${input.occurredAt}, ${payload})
     RETURNING id
   `;
-  const eventId = Number(row.id);
-  const eventLimit = ctx.config.maxQueueEvents;
-  const retentionLockAcquired = await tryLockPostgresEventRetention(tx, ctx, input.queue);
-  const pruned = retentionLockAcquired
-    ? await prunePostgresQueueEvents(tx, ctx, input.queue, eventLimit)
-    : [];
-  const prune = summarizePostgresPrunedEvents(pruned);
-  const { prunedThrough } = prune;
-  if (prunedThrough > 0) {
-    await recordPostgresEventPruneWatermarks(tx, ctx, [
-      { queue: input.queue, sourceEventId: eventId, ...prune },
-    ]);
-  }
   const metricType = input.deferMetrics
     ? null
     : input.type === 'completed'
@@ -130,16 +117,38 @@ export async function recordPostgresEvent(
       input.occurredAt
     );
   }
+  const eventId = Number(row.id);
+  const eventLimit = ctx.config.maxQueueEvents;
+  const basePayload = {
+    namespace: ctx.config.namespace,
+    queue: input.queue,
+    brokerId: ctx.config.brokerId,
+    eventId,
+    eventStartId: eventId,
+    eventEndId: eventId,
+    invalidateQueue: input.type.startsWith('queue-'),
+  };
+  const {
+    acquired: retentionLockAcquired,
+    pruned,
+    notified,
+  } = await tryPrunePostgresQueueEventsInline(tx, ctx, input.queue, eventLimit, {
+    channel: POSTGRES_EVENT_CHANNEL,
+    payloadIfBelowCap: JSON.stringify(basePayload),
+    payloadIfContended: JSON.stringify({ ...basePayload, retentionRequested: true }),
+  });
+  if (notified) return eventId;
+  const prune = summarizePostgresPrunedEvents(pruned);
+  const { prunedThrough } = prune;
+  if (prunedThrough > 0) {
+    await recordPostgresEventPruneWatermarks(tx, ctx, [
+      { queue: input.queue, sourceEventId: eventId, ...prune },
+    ]);
+  }
   await tx.notify(
     POSTGRES_EVENT_CHANNEL,
     JSON.stringify({
-      namespace: ctx.config.namespace,
-      queue: input.queue,
-      brokerId: ctx.config.brokerId,
-      eventId,
-      eventStartId: eventId,
-      eventEndId: eventId,
-      invalidateQueue: input.type.startsWith('queue-'),
+      ...basePayload,
       ...(prunedThrough > 0 && { prunedThrough }),
       ...(!retentionLockAcquired && { retentionRequested: true }),
     })

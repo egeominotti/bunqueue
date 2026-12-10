@@ -1,6 +1,6 @@
 ---
-title: 'Queue Data Structures: MinHeap, Skip List & LRU'
-description: 'Core algorithms powering bunqueue memory/SQLite internals: 4-ary MinHeap with lazy deletion, queue-local skip lists, LRU caches, FNV-1a sharding, and RWLock.'
+title: 'Queue Data Structures: CompactJob, Heap & LRU'
+description: 'Core algorithms in bunqueue: CompactJob, parallel-column 4-ary MinHeap, Float64Array TemporalIndex chunks, flyweight JobLocation, LRU caches, and RWLock.'
 head:
   - tag: meta
     attrs:
@@ -14,8 +14,8 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
 <div class="bq-wrap bq-hero">
   <span class="bq-eyebrow">architecture · data structures</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Heaps, skip lists, <em>LRUs.</em></h1>
-  <p class="bq-hero-sub">Core algorithms behind the memory/SQLite engine: 4-ary MinHeaps, queue-local temporal skip lists, O(1) bounded caches, bitmask sharding, and writer-priority RWLocks.</p>
+  <h1 class="bq-hero-h1 bq-bench-h1">CompactJob, heaps, <em>chunks.</em></h1>
+  <p class="bq-hero-sub">Core algorithms behind the memory/SQLite engine: CompactJob prototype defaults, parallel-column 4-ary MinHeaps, 128-entry Float64Array temporal chunks, flyweight JobLocations, O(1) bounded caches, and writer-priority RWLocks.</p>
 </div>
 
 PostgreSQL mode keeps only bounded in-process projections; authoritative ordering and locks live in DB tables and indexes ([Storage Backends](/guide/databases/)).
@@ -26,8 +26,9 @@ PostgreSQL mode keeps only bounded in-process projections; authoritative orderin
 
 | Structure | Used For | Core Operations |
 | --- | --- | --- |
-| **4-ary MinHeap** | Priority queues, cron heap, delayed `runAt` heap | Push/Pop `O(log₄ n)`, Lazy Remove `O(1)` |
-| **Queue-local Skip List** | Temporal `createdAt` index for `clean()` range scans | Range query `O(log q + k)`, Remove `O(log q)` |
+| **CompactJob + Flyweight `JobLocation`** | Queued job state & shard membership (`784 B/job` RSS, `-60.5%` RAM in `v2.9.27`) | Hot slots inline, 36 defaults on prototype, frozen queue/DLQ locations |
+| **Parallel-Column 4-ary MinHeap** | Priority queues, cron heap, delayed `runAt` heap | Push/Pop `O(log₄ n)`, Lazy Remove `O(1)` with sparse `genOverride` |
+| **128-Entry `Float64Array` `TemporalIndex`** | Temporal `createdAt` index for `clean()` range scans | Append/Remove `O(1)`, Range scan `O(k)` across compact chunks |
 | **Doubly-linked LRU** | `jobResults`, `customIdMap`, `jobLogs` | Get/Set/Evict `O(1)` |
 | **BoundedSet** | `completedJobs` membership | Add/Has `O(1)`, 10% FIFO batch evict |
 | **FNV-1a + Bitmask** | Queue-to-shard routing | Hash `O(len)`, Index `O(1)` |
@@ -49,17 +50,17 @@ Packing 4 children per node into one 64-byte cache line halves tree height vs a 
   ]}
 />
 
-## Queue-Local Skip List (Temporal Index)
+## 128-Entry `Float64Array` Temporal Index
 
-Each queue keeps a skip list (`p = 0.5`, expected height `O(log q)`) ordered by `(createdAt, jobId)` plus a direct `jobId` map for `O(log q)` removal. Delayed jobs live in the separate `runAt` MinHeap.
+Each queue tracks job creation timestamps in 128-entry `Float64Array` chunks (`TemporalIndex`) with an `O(1)` job-ID removal table, eliminating pointer-heavy skip-list nodes and cutting live heap objects per queued job by `-79.7%` ([memory deep dive](/blog/cutting-memory-footprint-60-percent/)). Delayed jobs live in the separate `runAt` MinHeap.
 
 <FlowDiagram
   eyebrow="Cleanup scan"
-  title="O(log q + k) Temporal Range Query"
-  caption="Express lanes jump directly to the queue's oldest entries; level-0 traversal collects only matching jobs without scanning the entire shard."
+  title="O(k) Chunked Temporal Range Query"
+  caption="Contiguous Float64Array chunks scan sequentially from the oldest live chunk and reclaim emptied prefix chunks in O(1) without scanning the entire shard."
   steps={[
-    { step: '01', title: 'Select Queue Skip List', sub: 'O(1) lookup by queue name', tone: 'indigo' },
-    { step: '02', title: 'Walk Level-0 Prefix', sub: 'Sequential cache-friendly forward links', tone: 'pink' },
+    { step: '01', title: 'Select Queue Chunks', sub: 'O(1) lookup by queue name', tone: 'indigo' },
+    { step: '02', title: 'Scan Float64Array Prefix', sub: 'Cache-line sequential timestamp reads', tone: 'pink' },
     { step: '03', title: 'Collect While <= Cutoff', sub: 'Stop at threshold or limit in O(k)', tone: 'emerald' },
   ]}
 />

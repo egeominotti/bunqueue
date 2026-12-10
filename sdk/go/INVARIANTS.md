@@ -7,9 +7,11 @@ commands are summarized in [CLAUDE.md](CLAUDE.md).
 ## Connection and frame state
 
 - Each TCP frame is a four-byte big-endian length plus one MessagePack map. The
-  payload alone is capped at 64 MiB and sent with zero-copy `net.Buffers`
-  framing. Incoming frames are read incrementally in chunks (starting at 64 KiB)
-  and validated iteratively before `msgpack.Unmarshal` (checking all 32-bit
+  payload alone is capped at 64 MiB and sent with pooled outbound buffers and
+  zero-copy `net.Buffers` framing. Incoming frames read through a persistent
+  per-connection `bufio.Reader` (reset on socket close/reconnect), using direct
+  bounded reads up to 64 KiB and incremental chunked growth above 64 KiB, and
+  are validated iteratively before `msgpack.Unmarshal` (checking all 32-bit
   container/string/binary/ext lengths against remaining bytes, nesting depth
   `<= 128`, reserved `0xc1`, and trailing bytes).
 - `Connection` serializes calls with its mutex, exposes lock-free atomic
@@ -38,8 +40,10 @@ commands are summarized in [CLAUDE.md](CLAUDE.md).
 
 ## Go values and wire options
 
-- `encodeFrame` applies reflection-recursive `jsSafe` (enforcing depth `<= 128`)
-  and MessagePack compact integers. Typed maps, slices (keyed by
+- `encodeFrame` applies `jsSafe` (non-reflective fast path for primitives,
+  `[]byte`, `time.Time`, `[]any`, and `map[string]any` with stack-backed cycle
+  tracking, falling back to reflection for custom types; enforcing depth
+  `<= 128`) and MessagePack compact integers. Typed maps, slices (keyed by
   `{kind, typ, ptr, len}` so non-cyclic prefix sub-slices and empty slices never
   false-positive), pointers, structs, and interfaces all receive the same
   int64/uint64 conversion, non-string-key rejection, and cycle guard.
@@ -120,9 +124,17 @@ commands are summarized in [CLAUDE.md](CLAUDE.md).
   `freeSlots()`. Lease-bound `Job` transitions inside a processor
   (`MoveToDelayed`, `MoveToWaitingChildren` when moved, `MoveToWait`,
   `ChangeDelay`, `Discard`) suppress further lease heartbeats and skip auto-`ACK`/`FAIL`.
-  Worker `ACK`/`FAIL` retry transient connection/timeout/broker rejections up to
-  5 times with jittered exponential backoff while failing fast on permanent
-  errors.
+  Worker `ACK`/`ACKB`/`FAIL` retry transient connection/timeout/broker
+  rejections up to 5 times with jittered exponential backoff while failing fast
+  on permanent errors. Concurrent completions coalesce via a dynamic-frontier
+  batcher (`ACK` for solo completions, `ACKB` for `>= 2` items, flushing
+  immediately when `len(pending) >= maxBatch` or no unsettled active ACK
+  candidates remain, isolating item-scoped permanent rejections via individual
+  `ACK` fallback, and draining completely before `Close()` closes
+  `commandConnection`).
+- Saturated `pollOnce` waits wake immediately on `slotChanged` whenever
+  `freeSlots()` transitions `0 -> >0` (with `stopCh` cancellation and a 20 ms
+  safety fallback timer).
 - Positive finite heartbeat intervals create one ticker, with a period clamped
   to [1 ms, max `time.Duration`] so it can never panic. Zero, negative, NaN,
   infinity, or `DisableHeartbeat` create none.

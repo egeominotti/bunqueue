@@ -134,7 +134,9 @@ export function openJournalDatabase(path: string): Database {
     db.query(
       'SELECT execution_id, step_id, call_id, token, status, result FROM effects LIMIT 0'
     ).all();
-    db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
+    db.exec(
+      'PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA cache_size=-16000; PRAGMA temp_store=MEMORY; PRAGMA mmap_size=67108864;'
+    );
     return db;
   } catch (error) {
     db.close();

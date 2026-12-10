@@ -11,7 +11,7 @@ import { detachClientJob, dropClient, ownsCurrentDelivery } from './clientOwners
 import { persistRelease } from './operations/releasePersistence';
 import type { LockContext } from './types';
 
-export { registerClientJob, unregisterClientJob } from './clientOwnership';
+export { detachEndedClientJob, registerClientJob, unregisterClientJob } from './clientOwnership';
 
 /**
  * A disconnecting client may release only a delivery it still owns, and only

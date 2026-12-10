@@ -9,12 +9,43 @@ use crate::connection_frame::{
     require_positive, write_all_with_deadline,
 };
 use crate::telemetry::{TelemetryEvent, record_failure};
-use crate::transport::Socket;
-use crate::wire::{Map, command, get, map};
+use crate::wire::{Map, get};
 use crate::{Error, Result};
 
 #[cfg(test)]
 pub(crate) use crate::connection_frame::ensure_frame_size;
+
+pub(crate) type Events<'a> = Option<&'a mut Vec<TelemetryEvent>>;
+
+pub(crate) fn push_event(events: &mut Events<'_>, build: impl FnOnce() -> TelemetryEvent) {
+    if let Some(buf) = events.as_deref_mut() {
+        buf.push(build());
+    }
+}
+
+pub(crate) fn push_failure(
+    events: &mut Events<'_>,
+    operation: impl FnOnce() -> String,
+    duration: Duration,
+    error: &Error,
+) {
+    if let Some(buf) = events.as_deref_mut() {
+        record_failure(buf, operation(), duration, error);
+    }
+}
+
+pub(crate) fn finish_failed(
+    events: &mut Events<'_>,
+    cmd: &str,
+    req_id: &str,
+    started: Option<Instant>,
+    op: impl FnOnce() -> String,
+    err: &Error,
+) {
+    let elapsed = started.map_or(Duration::ZERO, |t| t.elapsed());
+    finish(events, cmd, req_id, elapsed, false);
+    push_failure(events, op, elapsed, err);
+}
 
 impl Connection {
     pub(crate) fn call_locked(
@@ -22,7 +53,7 @@ impl Connection {
         inner: &mut Inner,
         command_map: Map,
         timeout: Duration,
-        events: &mut Vec<TelemetryEvent>,
+        events: &mut Events<'_>,
     ) -> Result<Map> {
         self.execute_call_locked(inner, command_map, timeout, true, events)
     }
@@ -32,7 +63,7 @@ impl Connection {
         inner: &mut Inner,
         command_map: Map,
         timeout: Duration,
-        events: &mut Vec<TelemetryEvent>,
+        events: &mut Events<'_>,
     ) -> Result<Map> {
         self.execute_call_locked(inner, command_map, timeout, false, events)
     }
@@ -43,30 +74,33 @@ impl Connection {
         mut command_map: Map,
         timeout: Duration,
         allow_connect: bool,
-        events: &mut Vec<TelemetryEvent>,
+        events: &mut Events<'_>,
     ) -> Result<Map> {
         if let Err(error) = require_positive(timeout, "command_timeout") {
-            record_failure(events, "command", Duration::ZERO, &error);
+            push_failure(events, || "command".into(), Duration::ZERO, &error);
             return Err(error);
         }
-        if inner.closed || self.closing.load(Ordering::Acquire) {
-            return Err(Error::Closed);
-        }
-        if !allow_connect && inner.socket.is_none() {
+        if inner.closed
+            || self.closing.load(Ordering::Acquire)
+            || (!allow_connect && inner.socket.is_none())
+        {
             return Err(Error::Closed);
         }
         let next_counter = inner.request_counter.wrapping_add(1) & 0x7fff_ffff;
         let request_id = format!("rust-{next_counter}");
-        let name = get(&command_map, "cmd")
-            .and_then(Value::as_str)
-            .unwrap_or("Unknown")
-            .to_owned();
+        let cmd_name = events.is_some().then(|| {
+            get(&command_map, "cmd")
+                .and_then(Value::as_str)
+                .unwrap_or("Unknown")
+                .to_owned()
+        });
         command_map.retain(|(key, _)| key.as_str() != Some("reqId"));
         command_map.push((Value::from("reqId"), Value::from(request_id.clone())));
         let payload = match encode_frame(command_map) {
             Ok(payload) => payload,
             Err(error) => {
-                record_failure(events, format!("command:{name}"), Duration::ZERO, &error);
+                let name = cmd_name.as_deref().unwrap_or("Unknown");
+                push_failure(events, || format!("command:{name}"), Duration::ZERO, &error);
                 return Err(error);
             }
         };
@@ -74,16 +108,23 @@ impl Connection {
             self.connect_locked(inner, events)?;
         }
         inner.request_counter = next_counter;
-        events.push(TelemetryEvent::CommandStarted {
-            command: name.clone(),
+        let name = cmd_name.as_deref().unwrap_or("Unknown");
+        push_event(events, || TelemetryEvent::CommandStarted {
+            command: name.to_owned(),
             request_id: request_id.clone(),
         });
-        let started = Instant::now();
+        let started = events.is_some().then(Instant::now);
         let response = match self.round_trip_encoded_locked(inner, &payload, &request_id, timeout) {
             Ok(response) => response,
             Err(error) => {
-                finish(events, &name, &request_id, started.elapsed(), false);
-                record_failure(events, format!("command:{name}"), started.elapsed(), &error);
+                finish_failed(
+                    events,
+                    name,
+                    &request_id,
+                    started,
+                    || format!("command:{name}"),
+                    &error,
+                );
                 return Err(error);
             }
         };
@@ -94,146 +135,27 @@ impl Connection {
                     .unwrap_or("unknown server error")
                     .to_owned(),
             );
-            finish(events, &name, &request_id, started.elapsed(), false);
-            record_failure(events, format!("command:{name}"), started.elapsed(), &error);
+            finish_failed(
+                events,
+                name,
+                &request_id,
+                started,
+                || format!("command:{name}"),
+                &error,
+            );
             return Err(error);
         }
-        finish(events, &name, &request_id, started.elapsed(), true);
+        finish(
+            events,
+            name,
+            &request_id,
+            started.map_or(Duration::ZERO, |t| t.elapsed()),
+            true,
+        );
         Ok(response)
     }
 
-    pub(crate) fn connect_locked(
-        &self,
-        inner: &mut Inner,
-        events: &mut Vec<TelemetryEvent>,
-    ) -> Result<()> {
-        if inner.socket.is_some() {
-            return Ok(());
-        }
-        if inner.closed || self.closing.load(Ordering::SeqCst) {
-            return Err(Error::Closed);
-        }
-        // A zero Duration is rejected by the socket layer only after the
-        // socket opened, so every call would open and drop a connection.
-        if let Err(error) = require_positive(self.options.connect_timeout, "connect_timeout")
-            .and_then(|()| require_positive(self.options.command_timeout, "command_timeout"))
-        {
-            record_failure(events, "connect", Duration::ZERO, &error);
-            return Err(error);
-        }
-        events.push(TelemetryEvent::Connecting {
-            host: self.options.host.clone(),
-            port: self.options.port,
-        });
-        let started = Instant::now();
-        let socket = match Socket::open(&self.options, |tcp| {
-            let mut close_handle = self.lock_close_handle();
-            if inner.closed || self.closing.load(Ordering::SeqCst) {
-                return Err(Error::Closed);
-            }
-            *close_handle = tcp.try_clone().ok();
-            Ok(())
-        }) {
-            Ok(socket) => socket,
-            Err(error) => {
-                self.lock_close_handle().take();
-                if self.closing.load(Ordering::SeqCst) {
-                    return Err(Error::Closed);
-                }
-                record_failure(events, "connect", started.elapsed(), &error);
-                return Err(error);
-            }
-        };
-        if inner.closed || self.closing.load(Ordering::SeqCst) {
-            self.lock_close_handle().take();
-            drop(socket);
-            return Err(Error::Closed);
-        }
-        inner.socket = Some(socket);
-        if let Some(token) = &self.options.token {
-            self.authenticate_locked(inner, token, events)?;
-        }
-        if inner.closed || self.closing.load(Ordering::SeqCst) {
-            self.teardown_locked(inner);
-            return Err(Error::Closed);
-        }
-        let previous = inner.generation;
-        if previous >= 0 {
-            events.push(TelemetryEvent::Reconnecting {
-                previous_generation: previous,
-            });
-        }
-        inner.generation += 1;
-        self.generation.store(inner.generation, Ordering::Release);
-        self.connected.store(true, Ordering::Release);
-        events.push(TelemetryEvent::Connected {
-            generation: inner.generation,
-        });
-        if self.options.token.is_some() {
-            events.push(TelemetryEvent::Authenticated {
-                generation: inner.generation,
-            });
-        }
-        Ok(())
-    }
-
-    fn authenticate_locked(
-        &self,
-        inner: &mut Inner,
-        token: &str,
-        events: &mut Vec<TelemetryEvent>,
-    ) -> Result<()> {
-        let request_id = "rust-auth";
-        let auth = command(
-            "Auth",
-            map([
-                ("token", Value::from(token)),
-                ("reqId", Value::from(request_id)),
-            ]),
-        );
-        let payload = match encode_frame(auth) {
-            Ok(payload) => payload,
-            Err(error) => {
-                self.teardown_locked(inner);
-                record_failure(events, "auth", Duration::ZERO, &error);
-                return Err(error);
-            }
-        };
-        events.push(TelemetryEvent::CommandStarted {
-            command: "Auth".into(),
-            request_id: request_id.into(),
-        });
-        let started = Instant::now();
-        let response = match self.round_trip_encoded_locked(
-            inner,
-            &payload,
-            request_id,
-            self.options.command_timeout,
-        ) {
-            Ok(response) => response,
-            Err(error) => {
-                self.teardown_locked(inner);
-                finish(events, "Auth", request_id, started.elapsed(), false);
-                record_failure(events, "auth", started.elapsed(), &error);
-                return Err(error);
-            }
-        };
-        if get(&response, "ok").and_then(Value::as_bool) != Some(true) {
-            let message = get(&response, "error")
-                .and_then(Value::as_str)
-                .unwrap_or("authentication failed")
-                .to_owned();
-            let error = Error::Auth(message);
-            self.teardown_locked(inner);
-            finish(events, "Auth", request_id, started.elapsed(), false);
-            record_failure(events, "auth", started.elapsed(), &error);
-            return Err(error);
-        }
-        finish(events, "Auth", request_id, started.elapsed(), true);
-        Ok(())
-    }
-
-    fn round_trip_encoded_locked(
+    pub(crate) fn round_trip_encoded_locked(
         &self,
         inner: &mut Inner,
         frame: &[u8],
@@ -259,9 +181,7 @@ impl Connection {
                             "response reqId did not match request".into(),
                         ));
                     }
-                    None => {
-                        return Err(Error::Connection("response missing reqId".into()));
-                    }
+                    None => return Err(Error::Connection("response missing reqId".into())),
                 }
             };
             socket.set_deadline(None);

@@ -28,59 +28,59 @@ function isKnownTimezone(tz: string): boolean {
   }
 }
 
-function timezoneField() {
-  return z
-    .string()
+const TIMEZONE_FIELD = z
+  .string()
+  .min(1)
+  .refine(isKnownTimezone, {
+    message: 'Unknown time zone: use an IANA name such as "Europe/Rome" or "America/New_York"',
+  })
+  .describe('IANA time zone of the cron pattern, e.g. "Europe/Rome" (default: UTC)');
+
+const CRON_OPTIONS_SHAPE = {
+  jobName: jobNameField('Name of every job the schedule adds (default: "default")').optional(),
+  priority: priorityField('Priority of every job the schedule adds (default: 0)').optional(),
+  timezone: TIMEZONE_FIELD.optional(),
+  maxLimit: z
+    .number()
+    .int()
     .min(1)
-    .refine(isKnownTimezone, {
-      message: 'Unknown time zone: use an IANA name such as "Europe/Rome" or "America/New_York"',
-    })
-    .describe('IANA time zone of the cron pattern, e.g. "Europe/Rome" (default: UTC)');
-}
+    .optional()
+    .describe('Remove the schedule after this many runs (default: unlimited)'),
+  immediately: z
+    .boolean()
+    .optional()
+    .describe('Also run once right away when the schedule is first created'),
+  skipIfNoWorker: z
+    .boolean()
+    .optional()
+    .describe('Skip runs while no worker is registered for the queue (default: false)'),
+  preventOverlap: z
+    .boolean()
+    .optional()
+    .describe('Add nothing while the previous job is still pending or active (default: true)'),
+  skipMissedOnRestart: z
+    .boolean()
+    .optional()
+    .describe('After a restart, skip runs missed while the server was down (default: true)'),
+  deduplication: deduplicationField()
+    .optional()
+    .describe("Deduplicate the schedule's jobs by this key instead of the overlap key"),
+  attempts: attemptsField('Max attempts of every job the schedule adds (default: 3)').optional(),
+  backoff: backoffField().optional(),
+  timeout: timeoutField().optional(),
+  delay: jobDelayField(
+    'Delay in ms before each added job becomes ready (a negative delay makes it ready at once)'
+  ).optional(),
+  stallTimeout: stallTimeoutField().optional(),
+  removeOnComplete: z.boolean().optional().describe('Delete each added job once it completes'),
+  removeOnFail: z
+    .boolean()
+    .optional()
+    .describe('Delete each added job instead of moving it to the DLQ on final failure'),
+};
 
 export function cronOptionsShape() {
-  return {
-    jobName: jobNameField('Name of every job the schedule adds (default: "default")').optional(),
-    priority: priorityField('Priority of every job the schedule adds (default: 0)').optional(),
-    timezone: timezoneField().optional(),
-    maxLimit: z
-      .number()
-      .int()
-      .min(1)
-      .optional()
-      .describe('Remove the schedule after this many runs (default: unlimited)'),
-    immediately: z
-      .boolean()
-      .optional()
-      .describe('Also run once right away when the schedule is first created'),
-    skipIfNoWorker: z
-      .boolean()
-      .optional()
-      .describe('Skip runs while no worker is registered for the queue (default: false)'),
-    preventOverlap: z
-      .boolean()
-      .optional()
-      .describe('Add nothing while the previous job is still pending or active (default: true)'),
-    skipMissedOnRestart: z
-      .boolean()
-      .optional()
-      .describe('After a restart, skip runs missed while the server was down (default: true)'),
-    deduplication: deduplicationField()
-      .optional()
-      .describe("Deduplicate the schedule's jobs by this key instead of the overlap key"),
-    attempts: attemptsField('Max attempts of every job the schedule adds (default: 3)').optional(),
-    backoff: backoffField().optional(),
-    timeout: timeoutField().optional(),
-    delay: jobDelayField(
-      'Delay in ms before each added job becomes ready (a negative delay makes it ready at once)'
-    ).optional(),
-    stallTimeout: stallTimeoutField().optional(),
-    removeOnComplete: z.boolean().optional().describe('Delete each added job once it completes'),
-    removeOnFail: z
-      .boolean()
-      .optional()
-      .describe('Delete each added job instead of moving it to the DLQ on final failure'),
-  };
+  return CRON_OPTIONS_SHAPE;
 }
 
 export type CronOptionsArgs = z.infer<z.ZodObject<ReturnType<typeof cronOptionsShape>>>;

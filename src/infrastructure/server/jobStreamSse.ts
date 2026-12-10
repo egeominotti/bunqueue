@@ -118,9 +118,7 @@ export async function handleJobStreamHttpGet(
       clearInterval(heartbeatTimer);
       heartbeatTimer = null;
     }
-    if (context.connectionSignal) {
-      context.connectionSignal.removeEventListener('abort', onAbort);
-    }
+    context.connectionSignal?.removeEventListener('abort', onAbort);
     if (unsubscribe) {
       const fn = unsubscribe;
       unsubscribe = null;
@@ -258,6 +256,10 @@ export async function handleJobStreamHttpGet(
           emitDone(done);
           return;
         }
+        if (!closed && !doneQueued && lastSentSeq === afterSeq) {
+          enqueueFrame(sseTextEncoder.encode(':connected\n\n'));
+        }
+        if (closed) return;
 
         const heartbeat = sseTextEncoder.encode(':heartbeat\n\n');
         heartbeatTimer = setInterval(() => {

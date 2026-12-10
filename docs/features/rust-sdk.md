@@ -6,15 +6,18 @@ and does not depend on Bun at runtime.
 
 ## Module map
 
-- `connection.rs` owns request dispatch, auth, deadlines, lock-free atomic
+- `connection.rs` owns request dispatch, deadlines, lock-free atomic
   connection/generation state, poison-safe locking, and idempotent public
-  lifecycle; `connection_io.rs` and `connection_frame.rs` own single-buffer
+  lifecycle; `connection_connect.rs` isolates dial, `Auth`, and generation
+  activation; `connection_io.rs` and `connection_frame.rs` own single-buffer
   bounded framed writes (`BoundedVecWriter`), incremental bounded frame reads,
   total round-trip deadlines, `Auth` `reqId` verification, `{ type: "event" }`
-  skipping, and reconnect mechanics; `transport.rs` opens multi-address TCP or
-  eagerly handshaked verified rustls streams using an explicit `CryptoProvider`,
-  pre-TLS `close_handle` registration, and `DeadlineTcpStream` per-syscall
-  deadlines.
+  skipping, reconnect mechanics, and a zero-alloc `telemetry = None` fast path;
+  `transport.rs` opens multi-address TCP or eagerly handshaked verified rustls
+  streams using an explicit `CryptoProvider`, pre-TLS `close_handle`
+  registration, plaintext `BufReader` buffering, and `DeadlineTcpStream`
+  per-syscall deadlines with cached `setsockopt` timeouts and a no-op plain
+  `flush()`.
 - `wire.rs` and `wire_depth.rs` own MessagePack values, the recursive int64
   guard, `MAX_MSGPACK_DEPTH = 128` pre-decode/outgoing/normalize bounds,
   `map_with_nil` explicit-null preservation, ext-0 normalization, and response
@@ -23,21 +26,27 @@ and does not depend on Bun at runtime.
   reconnect, error, and worker retry events. Callbacks run outside connection
   locks and callback panics are isolated.
 - `error.rs`, `options.rs`, `options_cron.rs`, and `job.rs` define typed errors
-  (`Error`, `ProcessError`), job/bulk/dedup/cron option builders (including
-  `group_max_size`, scheduler option validation, and conflict rejection), and
-  `Job` handles.
+  (`Error`, `ProcessError`), job/bulk/dedup/cron option builders (including a
+  zero-alloc default `JobOptions::to_wire` fast path, `group_max_size`,
+  scheduler option validation, and conflict rejection), and `Job` handles.
 - `queue.rs`, `queue_query.rs`, `queue_control.rs`, `queue_admin.rs`,
-  `worker.rs`, `worker_name.rs`, `worker_state.rs`, `worker_runtime.rs`, `worker_lifecycle.rs`,
-  `worker_outcome.rs`, `worker_limits.rs`, `flow.rs`, `flow_plan.rs`, and
-  `flow_commit.rs` provide the public queue, bounded threaded worker (isolated
-  pull, command, worker-heartbeat, and shared batched `JobHeartbeatB`
-  connections, custom `WorkerOptions::name` validation/propagation and
-  `Job::processed_by()` attribution, single-runner `RunGuard`, `register_lock`-serialized
-  re-registration, `stop()` idle interruption & drain-aware/re-entrant-deferred `close()`, lease-bound
-  `Job` transitions, `catch_unwind` `FAIL`, jittered interruptible transient
-  `ACK`/`FAIL` retries), administration, local flow planning (with UTF-16 bounds,
-  parent failure-policy checks, `Clone`, and `with_connection()`), and atomic
-  `PUSHF` commitment APIs.
+  `queue_stream.rs`, `job_stream.rs`, `stream_io.rs`, `worker.rs`,
+  `worker_pool.rs`, `worker_pull.rs`, `worker_ack_batch.rs`,
+  `worker_ack_outcome.rs`, `worker_name.rs`, `worker_state.rs`,
+  `worker_runtime.rs`, `worker_lifecycle.rs`, `worker_outcome.rs`,
+  `worker_limits.rs`, `flow.rs`, `flow_plan.rs`, and `flow_commit.rs` provide the
+  public queue, bounded threaded worker (persistent `concurrency`-thread
+  `WorkerPool`, decoupled non-wave-blocked pull loop in `worker_pull.rs`,
+  Leader-Follower dynamic-frontier `AckBatcher` coalescing `ACK`/`ACKB` in
+  `worker_ack_batch.rs` and `worker_ack_outcome.rs`, isolated pull, command,
+  worker-heartbeat, and shared batched `JobHeartbeatB` connections, custom
+  `WorkerOptions::name` validation/propagation and `Job::processed_by()`
+  attribution, single-runner `RunGuard`, `register_lock`-serialized
+  re-registration, `stop()` idle interruption & drain-aware/re-entrant-deferred
+  `close()`, lease-bound `Job` transitions, `catch_unwind` `FAIL`, jittered
+  interruptible transient `ACK`/`FAIL` retries), administration, local flow
+  planning (with UTF-16 bounds, parent failure-policy checks, `Clone`, and
+  `with_connection()`), and atomic `PUSHF` commitment APIs.
 - `examples/conformance_driver.rs` (plus `examples/conformance_driver/{flow,options,process}.rs`)
   adapts the SDK to the shared certification runner.
 
@@ -62,9 +71,12 @@ Every runtime source file stays at or below 300 lines. The public payload type i
 - missing lookups return `None`; all other command errors propagate;
 - success is exposed only after ACK/FAIL reaches the broker.
 
-Worker joins drain every spawned processor even after one settlement error.
-This keeps configured concurrency authoritative during network failures instead
-of leaving detached work running while the pull loop retries.
+The persistent `WorkerPool` (`worker_pool.rs`) bounds active deliveries to
+`concurrency` while the decoupled pull loop (`worker_pull.rs`) refills free slots
+without stalling behind the slowest job in a wave; `run_once` (`BatchTracker`)
+and graceful `close()` drain every in-flight processor even after a settlement
+error, keeping configured concurrency authoritative without leaving detached work
+running.
 
 ## Validation
 

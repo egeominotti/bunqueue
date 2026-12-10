@@ -1,7 +1,9 @@
-import type { Job, JobInput } from '../../domain/types/job';
+import { createCompactJob } from '../../domain/job/create';
+import { generateJobId, type Job, type JobInput } from '../../domain/types/job';
 import type { Shard } from '../../domain/queue/shard';
 import type { DurableAdmissionMetadata } from '../../infrastructure/persistence/sqlite';
 import { commitCustomIdAdmission, type CustomIdResult } from './customId';
+import { isParentLinkInput } from './parentLinkInput';
 import type { PushContext } from './pushContext';
 import {
   insertPreparedJobToShard,
@@ -78,6 +80,54 @@ export function acceptStandardJob(
   }
   publishPreparedJob({ job, input, target, customId, prepared, ctx });
   return { storageHandled: mustPersistBeforePublish };
+}
+
+/** Admit a homogeneous durable standard batch in one atomic storage transaction. */
+export function tryAdmitStandardDurableBatch(
+  queue: string,
+  inputs: readonly JobInput[],
+  target: PushTarget,
+  now: number,
+  ctx: PushContext
+): Job[] | null {
+  if (
+    ctx.storage === null ||
+    inputs.length < 2 ||
+    !inputs.every(
+      (input) =>
+        input.durable === true &&
+        !isParentLinkInput(input) &&
+        !input.customId &&
+        !input.uniqueKey &&
+        !input.dedup &&
+        (!input.dependsOn || input.dependsOn.length === 0)
+    )
+  ) {
+    return null;
+  }
+  const preparedBatch = inputs.map((input) => {
+    const job = createCompactJob(generateJobId(), queue, input, now);
+    target.shard.assignGroupFifoOrder(job);
+    return { input, job, prepared: prepareJobInsertion(job, ctx) };
+  });
+  ctx.storage.insertJobsBatch(
+    preparedBatch.map(({ job }) => job),
+    true
+  );
+  const admitted: Job[] = [];
+  for (const { input, job, prepared } of preparedBatch) {
+    publishPreparedJob({
+      job,
+      input,
+      target,
+      customId: { skip: false, id: job.id },
+      prepared,
+      ctx,
+      registerDedupKey: false,
+    });
+    admitted.push(job);
+  }
+  return admitted;
 }
 
 export function throwPushErrors(

@@ -83,6 +83,11 @@ interface EventPayload {
   dlqEntry?: DlqEntry | null;
   dlqRetryState?: DlqRetryState | null;
   prunedJobIds?: string[];
+  token?: string | null;
+  leaseOwner?: string | null;
+  leaseBrokerId?: string | null;
+  leaseUntil?: number | null;
+  leaseDurationMs?: number | null;
 }
 
 export function decodePostgresEvent(row: {
@@ -121,6 +126,18 @@ export function decodePostgresEvent(row: {
     }),
     ...(Array.isArray(payload.prunedJobIds) && {
       prunedJobIds: payload.prunedJobIds.map((id) => jobId(String(id))),
+    }),
+    ...(Object.hasOwn(payload, 'token') && { token: payload.token ?? null }),
+    ...(Object.hasOwn(payload, 'leaseOwner') && { leaseOwner: payload.leaseOwner ?? null }),
+    ...(Object.hasOwn(payload, 'leaseBrokerId') && {
+      leaseBrokerId: payload.leaseBrokerId ?? null,
+    }),
+    ...(Object.hasOwn(payload, 'leaseUntil') && {
+      leaseUntil: payload.leaseUntil === undefined ? null : numeric(payload.leaseUntil),
+    }),
+    ...(Object.hasOwn(payload, 'leaseDurationMs') && {
+      leaseDurationMs:
+        payload.leaseDurationMs === undefined ? null : numeric(payload.leaseDurationMs),
     }),
   };
 }

@@ -225,9 +225,20 @@ function backfillV2Columns(db: Database): void {
   }
 }
 
-function ensureWalJournalMode(db: Database): void {
-  const mode = db.query<{ journal_mode: string }, []>('PRAGMA journal_mode').get()?.journal_mode;
-  if (mode?.toLowerCase() !== 'wal') db.run('PRAGMA journal_mode = WAL');
+const WORKFLOW_SQLITE_WAL_PRAGMAS =
+  'PRAGMA synchronous = NORMAL; PRAGMA wal_autocheckpoint = 8000;';
+const WORKFLOW_SQLITE_COMMON_PRAGMAS =
+  'PRAGMA journal_size_limit = 67108864; PRAGMA cache_size = -64000; PRAGMA temp_store = MEMORY; PRAGMA mmap_size = 268435456;';
+
+function readJournalMode(db: Database, sql: string): string | undefined {
+  return db.query<{ journal_mode: string }, []>(sql).get()?.journal_mode?.toLowerCase();
+}
+
+function applySqliteWorkflowPragmas(db: Database): void {
+  let mode = readJournalMode(db, 'PRAGMA journal_mode');
+  if (mode !== 'wal' && mode !== 'memory') mode = readJournalMode(db, 'PRAGMA journal_mode = WAL');
+  if (mode === 'wal') db.run(WORKFLOW_SQLITE_WAL_PRAGMAS);
+  db.run(WORKFLOW_SQLITE_COMMON_PRAGMAS);
 }
 
 function assertCompatibleState(
@@ -248,10 +259,10 @@ export function initSqliteWorkflowSchema(db: Database): void {
   // Engine shares dataPath with embedded Queue/Worker; 5s matches server persistence.
   db.run('PRAGMA busy_timeout = 5000');
   if (assertCompatibleState(db, evaluateSqliteWorkflowSchemaCompatibility(db))) {
-    ensureWalJournalMode(db);
+    applySqliteWorkflowPragmas(db);
     return;
   }
-  ensureWalJournalMode(db);
+  applySqliteWorkflowPragmas(db);
   db.transaction(() => {
     if (assertCompatibleState(db, evaluateSqliteWorkflowSchemaCompatibility(db))) return;
     db.run(CREATE_MIGRATIONS_TABLE);

@@ -86,6 +86,13 @@ A second-pass Principal SRE hardening sweep (also formally verified in `SdkWorke
 - **Go (`sdk/go/`)**: replaced upfront 64 MiB frame allocations with incremental chunked reads and added iterative `msgpack_validate.go` (preventing `Map32`/`Array32`/`Bin32` OOM crashes, stack overflow at depth `> 128`, and trailing-byte acceptance), handled pre-parse `ok: false` `reqId: nil` server errors without 30s hangs, fixed `Queue.GetJobLogs` map formatting, fixed broker-restart worker re-registration without heartbeats + `"Worker not found"` re-registration + lock-free atomic `IsConnected`/`Generation` + `registerMu` TOCTOU serialization + prompt `Stop`/`Close` interruption, suppressed auto-ACK on lease-bound `Job` transitions, added `Worker.Run()` single-runner guard + re-entrant `"closed"` listener fix, chunked `JobHeartbeatB` at 10k, pre-validated `PULLB`, cloned `*TLSOptions`, bounded `Auth` by `ConnectTimeout`, fixed `int`/`float32` safe-integer checks and prefix sub-slice `jsSafe`, switched to zero-copy `net.Buffers` writes, added `panicError.Unwrap()`, jittered backoffs, `<= 256`-byte `WorkerID`, and hardened `sdk/conformance/drivers/go/main.go`.
 - **Rust (`sdk/rust/`)**: replaced panicking `rustls::ClientConfig::builder()` with explicit `builder_with_provider(...)` (preventing Cargo feature-unification crashes alongside `ring`) and bumped minimum `rustls = "0.23.46"`, added `DeadlineTcpStream` closing TLS slow-drip and cross-direction timeout bypasses plus pre-TLS `close_handle`, replaced per-job heartbeat threads/sockets with batched `JobHeartbeatB` (`<= 10_000`) on a shared connection with in-flight wave/drain safety and non-panicking `thread::Builder` spawns (failing unspawned batches cleanly), made `Worker::stop()` interrupt idle `PULLB` safely and `Worker::close()` drain safely (including deferred teardown on re-entrant close from processor threads so active jobs ACK cleanly), preserved already-leased `PULLB` batches on `force_reregister()` errors, prevented re-entrant `Connection::close()` recursion via `swap(true)`, added lease-bound `Job` control methods (`token`, `move_to_delayed`, `move_to_wait`, `move_to_waiting_children`, `change_delay`, `discard`), added single-runner `RunGuard` + `register_lock`, clamped `Duration::MAX` waits, added jittered interruptible retries, single-buffer bounded framing (`BoundedVecWriter`), duplicate `reqId` stripping, trailing-byte rejection, float64 integer parsing, `WorkerOptions: Debug`, and `FlowProducer::with_connection` / `Clone`.
 
+A full-surface 5-layer profiling campaign further optimized hot-path transport, serialization, and worker settlement across all four official SDKs:
+
+- **TypeScript (`src/client/tcp/transport.ts`, `sdk/typescript/src/canonical-transport/transport.ts`, `src/shared/msgpackValidate.ts`, `src/client/jobConversion.ts`, `src/client/jobHelpers.ts`)**: enabled `socket.setNoDelay?.(true)` on connect, coalesced portable Node/Deno burst pipelined writes `< 64 KiB` via microtask `cork()`/`uncork()`, added an unrolled 4-byte ASCII fast-path with full RFC 3629 UTF-8 validation in `msgpackValidate.ts`, and defined `PublicJob.opts` as a lazy self-promoting getter preserving constructor-time `priority`/`delay`/`parent` snapshots.
+- **Python (`sdk/python/bunqueue/`)**: added an `AckBatcher` dynamic frontier ceiling + single `Condition` flusher thread (`ack_batcher.py`, `ack_outcome.py`, `worker_lifecycle.py`), fixed the `_poll_once` `clear() -> recheck -> wait()` slot-wakeup race (`worker_runtime.py`), added a lazy-path `_js_safe` (`wire.py`), opcode-table `msgpack_validate` (`msgpack_validate.py`), per-socket `SO_SNDTIMEO` caching (`socket_io.py`), and an empty `job_options` fast-path (`options.py`).
+- **Go (`sdk/go/`)**: added immediate `<-w.activeChanged` slot-release wakeups (`worker_poll.go`), a dynamic-frontier `ACK`/`ACKB` batcher (`worker_ack_batch.go`), non-reflective `jsSafeFast` (`wire_safety.go`, `wire_safety_reflect.go`), a persistent `bufio.Reader` (`connection_wire.go`) + `sync.Pool` frame encoder (`connection_codec.go`), and an `optionsToWire(nil)` fast-path (`options.go`).
+- **Rust (`sdk/rust/src/`)**: replaced per-wave thread spawning with a persistent `concurrency`-thread `WorkerPool` (`worker_pool.rs`) and a decoupled non-wave-blocked pull loop (`worker_pull.rs`), added a Leader-Follower dynamic-frontier `AckBatcher` (`worker_ack_batch.rs`, `worker_ack_outcome.rs`), split `connection_connect.rs`, cached applied socket timeouts + no-op plain `flush()` + `BufReader` in `DeadlineTcpStream` (`transport.rs`), and added zero-alloc fast paths for default `JobOptions::to_wire` (`options.rs`) and `telemetry = None` (`connection_io.rs`).
+
 ### Pull Predicates (`minWaitMs` + `minWaiting`, #219)
 
 All four official SDKs expose stateless worker-tier pull predicates (`minWaitMs`/`minWaiting` in TypeScript canonical and legacy entries, `min_wait_ms`/`min_waiting` in Python and Rust, `MinWaitMs`/`MinWaiting` in Go), omitting both fields on the `PULLB` wire payload when `0` and verified cross-language by conformance check `C19` on both SQLite and PostgreSQL.
@@ -287,11 +294,14 @@ median TypeScript Worker phase fell from 8,164.67 ms to 4,219.41 ms (-48.3%;
 (-76.2%; 1,016.5 to 4,269.9 jobs/s). Median process user+system CPU fell from
 0.73 s to 0.65 s for TypeScript and from 1.44 s to 1.09 s for Python.
 
-Equivalent candidates were rejected when the same A/B did not justify a code
-change: the Go wake signal made its Worker phase 3.1% slower, and suppressing
-Rust's per-job heartbeat thread changed Worker time by only -0.4%. These clients
-therefore retain their existing lifecycle behavior until a separately measured
-optimization clears the same bar.
+Subsequent profiling extended saturated wake-up and non-blocking settlement to Go
+and Rust (and closed Python's `_poll_once` `clear() -> recheck -> wait()` race in
+`worker_runtime.py`): Go signals `<-w.activeChanged` on slot release in
+`worker_poll.go` (keeping its 20 ms wait as a bounded fallback) alongside its
+dynamic-frontier `ACK`/`ACKB` batcher (`worker_ack_batch.go`), while Rust
+dispatches onto a persistent `concurrency`-thread `WorkerPool` (`worker_pool.rs`)
+fed by a decoupled non-wave-blocked pull loop (`worker_pull.rs`) and a
+Leader-Follower dynamic-frontier `AckBatcher` (`worker_ack_batch.rs`).
 
 ## Duration validation
 

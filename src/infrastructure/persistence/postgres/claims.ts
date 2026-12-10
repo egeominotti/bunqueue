@@ -3,6 +3,7 @@ import { DEFAULT_DLQ_CONFIG } from '../../../domain/types/dlq';
 import { DEFAULT_STALL_CONFIG } from '../../../domain/types/stall';
 import type { GroupPullOptions } from '../../../domain/types/group';
 import type { PullFilterOptions } from '../../../domain/types/pullFilter';
+import { LRUMap } from '../../../shared/lruMap';
 import { claimPostgresCandidates } from './claimBatch';
 import { decodePostgresValue } from './codec';
 import { databaseNow, type PostgresContext } from './context';
@@ -137,6 +138,18 @@ async function activeCount(
   return Number(row.count);
 }
 
+const MAX_EXCLUSIVE_QUEUE_HINTS = 4_096;
+const exclusiveQueueHints = new WeakMap<PostgresContext, LRUMap<string, true>>();
+
+function getExclusiveQueueHints(ctx: PostgresContext): LRUMap<string, true> {
+  let hints = exclusiveQueueHints.get(ctx);
+  if (!hints) {
+    hints = new LRUMap<string, true>(MAX_EXCLUSIVE_QUEUE_HINTS);
+    exclusiveQueueHints.set(ctx, hints);
+  }
+  return hints;
+}
+
 export async function claimPostgresJobs(
   ctx: PostgresContext,
   input: {
@@ -202,6 +215,14 @@ export async function claimPostgresJobs(
         pullTags
       );
       if (!exclusive && hasGroups) return { claimed: [], retryExclusive: true };
+      const hints = getExclusiveQueueHints(ctx);
+      if (exclusive) {
+        if (state.rateLimit === null && state.concurrencyLimit === null && !hasGroups) {
+          hints.delete(queue);
+        } else {
+          hints.set(queue, true);
+        }
+      }
       let groupSequence = state.groupSequence;
       if (hasGroups) {
         groupSequence = await ensurePostgresGroupStates(tx, ctx, queue, groupSequence);
@@ -238,7 +259,11 @@ export async function claimPostgresJobs(
       return { claimed, retryExclusive: false };
     });
 
-  const firstAttempt = await claimWithLock(minWaiting > 0);
+  const hints = getExclusiveQueueHints(ctx);
+  const startExclusive =
+    minWaiting > 0 || typeof groupOptions?.affinity === 'string' || hints.has(queue);
+  const firstAttempt = await claimWithLock(startExclusive);
   if (!firstAttempt.retryExclusive) return firstAttempt.claimed;
+  hints.set(queue, true);
   return (await claimWithLock(true)).claimed;
 }

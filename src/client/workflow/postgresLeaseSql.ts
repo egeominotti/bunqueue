@@ -2,9 +2,8 @@
 
 import type { SQL } from 'bun';
 import { clock, isRealClock } from './clock';
-import { workflowPgNow } from './postgresClock';
-import { packNullable, pgInt } from './postgresCodec';
-import { runWorkflowPgTx } from './postgresConfig';
+import { packNullable, pgInt, pgRequiredInt } from './postgresCodec';
+import { runWorkflowPgStatement } from './postgresConfig';
 import { WorkflowLeaseLostError, type NodeExecutionLease } from './storeBackend';
 import { pack } from './storeCodec';
 import { executionNeedsRollback, packExecutionMeta } from './storeExecutionCodec';
@@ -25,50 +24,44 @@ export async function updateExecutionFenced(
   const needsRollback = executionNeedsRollback(exec);
   const defHash = exec.definitionHash ?? null;
 
-  const updatedAt = await runWorkflowPgTx(sql, async (tx) => {
-    const now = await workflowPgNow(tx);
-    const rows = clearLease
-      ? await tx<Array<{ id: string }>>`
-          UPDATE bunqueue_workflow_executions
-          SET state = ${exec.state},
-              steps = ${stepsBlob},
-              current_node_index = ${exec.currentNodeIndex},
-              resolved_steps = ${resolvedBlob},
-              meta = ${metaBlob},
-              parent_execution_id = ${parentId},
-              needs_rollback = ${needsRollback},
-              definition_hash = ${defHash},
-              wait_deadline_at = CASE WHEN ${clearDeadline} THEN NULL ELSE wait_deadline_at END,
-              lease_kind = NULL,
-              lease_owner = NULL,
-              lease_token = NULL,
-              lease_node_index = NULL,
-              lease_until = NULL,
-              updated_at = ${now}
-          WHERE namespace = ${namespace}
-            AND id = ${exec.id}
-            AND lease_token = ${token}
-            AND (lease_kind = 'compensation' OR state IN ('running', 'waiting'))
-          RETURNING id
-        `
-      : await tx<Array<{ id: string }>>`
-          UPDATE bunqueue_workflow_executions
-          SET state = ${exec.state},
-              steps = ${stepsBlob},
-              current_node_index = ${exec.currentNodeIndex},
-              resolved_steps = ${resolvedBlob},
-              meta = ${metaBlob},
-              parent_execution_id = ${parentId},
-              needs_rollback = ${needsRollback},
-              definition_hash = ${defHash},
-              wait_deadline_at = CASE WHEN ${clearDeadline} THEN NULL ELSE wait_deadline_at END,
-              updated_at = ${now}
-          WHERE namespace = ${namespace}
-            AND id = ${exec.id}
-            AND lease_token = ${token}
-            AND (lease_kind = 'compensation' OR state IN ('running', 'waiting'))
-          RETURNING id
-        `;
+  const updatedAt = await runWorkflowPgStatement(async () => {
+    if (isRealClock()) {
+      const rows = await sql<Array<{ id: string; updated_at: number | string | bigint }>>`
+        UPDATE bunqueue_workflow_executions
+        SET state = ${exec.state}, steps = ${stepsBlob}, current_node_index = ${exec.currentNodeIndex},
+            resolved_steps = ${resolvedBlob}, meta = ${metaBlob}, parent_execution_id = ${parentId},
+            needs_rollback = ${needsRollback}, definition_hash = ${defHash},
+            wait_deadline_at = CASE WHEN ${clearDeadline} THEN NULL ELSE wait_deadline_at END,
+            lease_kind = CASE WHEN ${clearLease} THEN NULL ELSE lease_kind END,
+            lease_owner = CASE WHEN ${clearLease} THEN NULL ELSE lease_owner END,
+            lease_token = CASE WHEN ${clearLease} THEN NULL ELSE lease_token END,
+            lease_node_index = CASE WHEN ${clearLease} THEN NULL ELSE lease_node_index END,
+            lease_until = CASE WHEN ${clearLease} THEN NULL ELSE lease_until END,
+            updated_at = FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT
+        WHERE namespace = ${namespace} AND id = ${exec.id} AND lease_token = ${token}
+          AND (lease_kind = 'compensation' OR state IN ('running', 'waiting'))
+        RETURNING id, updated_at
+      `;
+      if (rows.length !== 1) throw new WorkflowLeaseLostError(exec.id);
+      return pgRequiredInt(rows[0]!.updated_at);
+    }
+    const now = clock().now();
+    const rows = await sql<Array<{ id: string }>>`
+      UPDATE bunqueue_workflow_executions
+      SET state = ${exec.state}, steps = ${stepsBlob}, current_node_index = ${exec.currentNodeIndex},
+          resolved_steps = ${resolvedBlob}, meta = ${metaBlob}, parent_execution_id = ${parentId},
+          needs_rollback = ${needsRollback}, definition_hash = ${defHash},
+          wait_deadline_at = CASE WHEN ${clearDeadline} THEN NULL ELSE wait_deadline_at END,
+          lease_kind = CASE WHEN ${clearLease} THEN NULL ELSE lease_kind END,
+          lease_owner = CASE WHEN ${clearLease} THEN NULL ELSE lease_owner END,
+          lease_token = CASE WHEN ${clearLease} THEN NULL ELSE lease_token END,
+          lease_node_index = CASE WHEN ${clearLease} THEN NULL ELSE lease_node_index END,
+          lease_until = CASE WHEN ${clearLease} THEN NULL ELSE lease_until END,
+          updated_at = ${now}
+      WHERE namespace = ${namespace} AND id = ${exec.id} AND lease_token = ${token}
+        AND (lease_kind = 'compensation' OR state IN ('running', 'waiting'))
+      RETURNING id
+    `;
     if (rows.length !== 1) throw new WorkflowLeaseLostError(exec.id);
     return now;
   });
@@ -85,33 +78,43 @@ export async function failReleasedExecution(
   exec: Execution,
   expectedUpdatedAt: number
 ): Promise<void> {
+  const stepsBlob = pack(exec.steps);
+  const resolvedBlob = packNullable(exec.resolvedSteps);
+  const metaBlob = packExecutionMeta(exec);
+  const parentId = exec.parentExecutionId ?? null;
   const needsRollback = executionNeedsRollback(exec);
   const defHash = exec.definitionHash ?? null;
-  const updatedAt = await runWorkflowPgTx(sql, async (tx) => {
-    const now = await workflowPgNow(tx);
-    const rows = await tx<Array<{ id: string }>>`
+
+  const updatedAt = await runWorkflowPgStatement(async () => {
+    if (isRealClock()) {
+      const rows = await sql<Array<{ id: string; updated_at: number | string | bigint }>>`
+        UPDATE bunqueue_workflow_executions
+        SET state = ${exec.state}, steps = ${stepsBlob}, current_node_index = ${exec.currentNodeIndex},
+            resolved_steps = ${resolvedBlob}, meta = ${metaBlob}, parent_execution_id = ${parentId},
+            needs_rollback = ${needsRollback}, definition_hash = ${defHash},
+            wait_deadline_at = NULL, lease_kind = NULL, lease_owner = NULL,
+            lease_token = NULL, lease_node_index = NULL, lease_until = NULL,
+            updated_at = FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT
+        WHERE namespace = ${namespace} AND id = ${exec.id} AND state = 'running'
+          AND current_node_index = ${exec.currentNodeIndex}
+          AND lease_token IS NULL AND updated_at = ${expectedUpdatedAt}
+        RETURNING id, updated_at
+      `;
+      if (rows.length !== 1) throw new WorkflowLeaseLostError(exec.id);
+      return pgRequiredInt(rows[0]!.updated_at);
+    }
+    const now = clock().now();
+    const rows = await sql<Array<{ id: string }>>`
       UPDATE bunqueue_workflow_executions
-      SET state = ${exec.state},
-          steps = ${pack(exec.steps)},
-          current_node_index = ${exec.currentNodeIndex},
-          resolved_steps = ${packNullable(exec.resolvedSteps)},
-          meta = ${packExecutionMeta(exec)},
-          parent_execution_id = ${exec.parentExecutionId ?? null},
-          needs_rollback = ${needsRollback},
-          definition_hash = ${defHash},
-          wait_deadline_at = NULL,
-          lease_kind = NULL,
-          lease_owner = NULL,
-          lease_token = NULL,
-          lease_node_index = NULL,
-          lease_until = NULL,
+      SET state = ${exec.state}, steps = ${stepsBlob}, current_node_index = ${exec.currentNodeIndex},
+          resolved_steps = ${resolvedBlob}, meta = ${metaBlob}, parent_execution_id = ${parentId},
+          needs_rollback = ${needsRollback}, definition_hash = ${defHash},
+          wait_deadline_at = NULL, lease_kind = NULL, lease_owner = NULL,
+          lease_token = NULL, lease_node_index = NULL, lease_until = NULL,
           updated_at = ${now}
-      WHERE namespace = ${namespace}
-        AND id = ${exec.id}
-        AND state = 'running'
+      WHERE namespace = ${namespace} AND id = ${exec.id} AND state = 'running'
         AND current_node_index = ${exec.currentNodeIndex}
-        AND lease_token IS NULL
-        AND updated_at = ${expectedUpdatedAt}
+        AND lease_token IS NULL AND updated_at = ${expectedUpdatedAt}
       RETURNING id
     `;
     if (rows.length !== 1) throw new WorkflowLeaseLostError(exec.id);
@@ -164,6 +167,8 @@ export function createPostgresNodeLease(deps: PostgresNodeLeaseDeps): NodeExecut
   let writeTail: Promise<void> = Promise.resolve();
   const leaseAbort = new AbortController();
 
+  let stopHeartbeat: () => void = () => undefined;
+
   const finalizeReleased = (): void => {
     if (released) return;
     released = true;
@@ -177,7 +182,7 @@ export function createPostgresNodeLease(deps: PostgresNodeLeaseDeps): NodeExecut
     }
   };
 
-  const stopHeartbeat = deps.startRenewal(() => released, handleLeaseLost);
+  stopHeartbeat = deps.startRenewal(() => released, handleLeaseLost);
 
   const enqueueWrite = (op: () => Promise<void>): Promise<void> => {
     const run = writeTail.then(op, op);
@@ -260,18 +265,14 @@ export async function renewLeaseToken(
     ? await sql<Array<{ id: string }>>`
         UPDATE bunqueue_workflow_executions
         SET lease_until = FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT + ${leaseDurationMs}
-        WHERE namespace = ${namespace}
-          AND id = ${executionId}
-          AND lease_token = ${token}
+        WHERE namespace = ${namespace} AND id = ${executionId} AND lease_token = ${token}
           AND (lease_kind = 'compensation' OR state IN ('running', 'waiting'))
         RETURNING id
       `
     : await sql<Array<{ id: string }>>`
         UPDATE bunqueue_workflow_executions
         SET lease_until = ${clock().now() + leaseDurationMs}
-        WHERE namespace = ${namespace}
-          AND id = ${executionId}
-          AND lease_token = ${token}
+        WHERE namespace = ${namespace} AND id = ${executionId} AND lease_token = ${token}
           AND (lease_kind = 'compensation' OR state IN ('running', 'waiting'))
         RETURNING id
       `;
@@ -286,13 +287,8 @@ export async function clearLeaseToken(
 ): Promise<void> {
   await sql`
     UPDATE bunqueue_workflow_executions
-    SET lease_kind = NULL,
-        lease_owner = NULL,
-        lease_token = NULL,
-        lease_node_index = NULL,
-        lease_until = NULL
-    WHERE namespace = ${namespace}
-      AND id = ${executionId}
-      AND lease_token = ${token}
+    SET lease_kind = NULL, lease_owner = NULL, lease_token = NULL,
+        lease_node_index = NULL, lease_until = NULL
+    WHERE namespace = ${namespace} AND id = ${executionId} AND lease_token = ${token}
   `;
 }

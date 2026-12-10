@@ -152,6 +152,9 @@ func applyDeduplicationOption(out map[string]any, value any) error {
 // optionsToWire maps SDK option names to the wire PUSH field set (parity with
 // the reference client's buildPushPayload).
 func optionsToWire(opts JobOptions) (map[string]any, error) {
+	if len(opts) == 0 {
+		return nil, nil
+	}
 	out := map[string]any{}
 	var groupRaw any
 	for key, value := range opts {

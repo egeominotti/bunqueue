@@ -1,20 +1,20 @@
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rmpv::Value;
 
-use crate::telemetry::{TelemetryEvent, emit};
-use crate::wire::command;
-use crate::worker_limits::{build_pull_fields, idle_delay, normalize_options, validate_pull_tags};
+use crate::worker_limits::{idle_delay, normalize_options, validate_pull_tags};
 use crate::worker_name::validate_worker_name;
-use crate::worker_outcome::{dispatch_pulled_batch, extract_pulled_batch};
+use crate::worker_pool::{PoolContext, WorkerPoolHandle};
+use crate::worker_pull::RunStepError;
 #[cfg(test)]
 pub(crate) use crate::worker_runtime::join_all;
-use crate::worker_runtime::{RunGuard, WorkerStats, generate_worker_id, jittered_duration};
+use crate::worker_runtime::{RunGuard, WorkerStats, clamped_deadline, generate_worker_id};
 use crate::worker_state::WorkerSync;
-use crate::{Connection, ConnectionOptions, Error, Job, ProcessError, Result};
+use crate::{Connection, ConnectionOptions, Job, ProcessError, Result};
 
-const CLOSE_DRAIN_CAP: Duration = Duration::from_secs(5);
+pub(crate) const CLOSE_DRAIN_CAP: Duration = Duration::from_secs(5);
+const POST_FORCE_CLOSE_JOIN_GRACE: Duration = Duration::from_millis(50);
 
 pub type Processor =
     Arc<dyn Fn(Job) -> std::result::Result<Value, ProcessError> + Send + Sync + 'static>;
@@ -69,23 +69,10 @@ pub struct Worker {
     pub(crate) command_connection: Connection,
     pub(crate) heartbeat_connection: Connection,
     pub(crate) job_heartbeat_connection: Connection,
-    pub(crate) processor: Processor,
     pub(crate) options: WorkerOptions,
     pub(crate) sync: Arc<WorkerSync>,
     pub(crate) stats: Arc<WorkerStats>,
-}
-
-enum RunOnceError {
-    Idle(Error),
-    Settling(Error),
-}
-
-impl RunOnceError {
-    fn into_error(self) -> Error {
-        match self {
-            Self::Idle(error) | Self::Settling(error) => error,
-        }
-    }
+    pub(crate) pool: Arc<WorkerPoolHandle>,
 }
 
 impl Worker {
@@ -96,17 +83,33 @@ impl Worker {
     ) -> Self {
         normalize_options(&mut options);
         let id = generate_worker_id();
+        let pull_connection = Connection::new(options.connection.clone());
+        let command_connection = Connection::new(options.connection.clone());
+        let heartbeat_connection = Connection::new(options.connection.clone());
+        let job_heartbeat_connection = Connection::new(options.connection.clone());
+        let processor: Processor = Arc::new(processor);
+        let sync = Arc::new(WorkerSync::new());
+        let stats = Arc::new(WorkerStats::new());
+        let pool = WorkerPoolHandle::new(PoolContext {
+            id: id.clone(),
+            pull_connection: pull_connection.clone(),
+            command_connection: command_connection.clone(),
+            processor,
+            options: options.clone(),
+            sync: sync.clone(),
+            stats: stats.clone(),
+        });
         Self {
             queue: queue.into(),
             id,
-            pull_connection: Connection::new(options.connection.clone()),
-            command_connection: Connection::new(options.connection.clone()),
-            heartbeat_connection: Connection::new(options.connection.clone()),
-            job_heartbeat_connection: Connection::new(options.connection.clone()),
-            processor: Arc::new(processor),
+            pull_connection,
+            command_connection,
+            heartbeat_connection,
+            job_heartbeat_connection,
             options,
-            sync: Arc::new(WorkerSync::new()),
-            stats: Arc::new(WorkerStats::new()),
+            sync,
+            stats,
+            pool,
         }
     }
 
@@ -126,49 +129,61 @@ impl Worker {
         let mut backoff = Duration::from_millis(100);
         let mut exit_error = None;
         while !self.sync.is_stopped() {
-            match self.run_once_inner() {
+            if let Some(error) = self.sync.take_settling_error() {
+                if self.handle_settling_error(error, &mut backoff, &mut exit_error) {
+                    break;
+                }
+                continue;
+            }
+            let free_slots = self
+                .sync
+                .wait_for_free_slots_or_stop(self.options.concurrency);
+            if let Some(error) = self.sync.take_settling_error() {
+                if self.handle_settling_error(error, &mut backoff, &mut exit_error) {
+                    break;
+                }
+                continue;
+            }
+            if self.sync.is_stopped() || free_slots == 0 {
+                break;
+            }
+            match self.pull_and_stream(free_slots) {
                 Ok(pulled) => {
                     backoff = Duration::from_millis(100);
                     if let Some(delay) = idle_delay(self.options.poll_timeout_ms, pulled) {
                         self.sync.wait_or_stop(delay);
                     }
                 }
-                Err(RunOnceError::Idle(error)) => {
-                    if self.sync.is_stopped() {
-                        break;
-                    }
-                    if self.handle_loop_error(error, &mut backoff, &mut exit_error) {
+                Err(RunStepError::Idle(error)) => {
+                    if self.sync.is_stopped()
+                        || self.handle_loop_error(error, &mut backoff, &mut exit_error)
+                    {
                         break;
                     }
                 }
-                Err(RunOnceError::Settling(error)) => {
-                    emit(
-                        self.options.connection.telemetry.as_ref(),
-                        TelemetryEvent::Error {
-                            operation: format!("worker:{}", self.queue),
-                            message: error.to_string(),
-                        },
-                    );
-                    if self.sync.is_stopped() || matches!(error, Error::Closed) {
-                        exit_error = Some(error);
+                Err(RunStepError::Settling(error)) => {
+                    if self.handle_settling_error(error, &mut backoff, &mut exit_error) {
                         break;
                     }
-                    self.backoff_retry(&error, &mut backoff);
                 }
+            }
+        }
+        self.sync.wait_until_drained_or_force_close();
+        while let Some(error) = self.sync.take_settling_error() {
+            self.emit_worker_error(&error);
+            if exit_error.is_none() {
+                exit_error = Some(error);
             }
         }
         drop(heartbeat);
         self.finish_run(run_guard);
-        match exit_error {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
+        exit_error.map_or(Ok(()), Err)
     }
 
     pub fn run_once(&self) -> Result<usize> {
         validate_worker_name(self.options.name.as_deref())?;
         validate_pull_tags(&self.options.tags)?;
-        let outcome = self.run_once_inner().map_err(RunOnceError::into_error);
+        let outcome = self.run_once_inner().map_err(RunStepError::into_error);
         if self.sync.take_deferred_close_if_idle() {
             self.finish_close();
         }
@@ -183,86 +198,6 @@ impl Worker {
         }
     }
 
-    fn handle_loop_error(
-        &self,
-        error: Error,
-        backoff: &mut Duration,
-        exit_error: &mut Option<Error>,
-    ) -> bool {
-        emit(
-            self.options.connection.telemetry.as_ref(),
-            TelemetryEvent::Error {
-                operation: format!("worker:{}", self.queue),
-                message: error.to_string(),
-            },
-        );
-        if matches!(error, Error::Closed) {
-            *exit_error = Some(error);
-            return true;
-        }
-        self.backoff_retry(&error, backoff);
-        false
-    }
-
-    fn backoff_retry(&self, error: &Error, backoff: &mut Duration) {
-        let retry_in = jittered_duration(*backoff);
-        emit(
-            self.options.connection.telemetry.as_ref(),
-            TelemetryEvent::WorkerRetry {
-                queue: self.queue.clone(),
-                message: error.to_string(),
-                retry_in,
-            },
-        );
-        self.sync.wait_or_stop(retry_in);
-        *backoff = (*backoff * 2).min(Duration::from_secs(5));
-    }
-
-    fn run_once_inner(&self) -> std::result::Result<usize, RunOnceError> {
-        self.ensure_registered().map_err(RunOnceError::Idle)?;
-        if self.sync.is_stopped() {
-            return Ok(0);
-        }
-        self.pull_connection
-            .ensure_connected()
-            .map_err(RunOnceError::Idle)?;
-        if self.sync.is_stopped() {
-            return Ok(0);
-        }
-        let response = self
-            .pull_connection
-            .call_timeout(
-                command(
-                    "PULLB",
-                    build_pull_fields(&self.queue, &self.id, &self.options),
-                ),
-                Duration::from_millis(self.options.poll_timeout_ms as u64) + Duration::from_secs(5),
-            )
-            .map_err(RunOnceError::Idle)?;
-        let pull_gen = self.pull_connection.generation();
-        let prev_pull_gen = self.sync.last_pull_generation();
-        self.sync.set_last_pull_generation(pull_gen);
-        let batch = extract_pulled_batch(&response).map_err(RunOnceError::Settling)?;
-        let _batch_guard = (!batch.is_empty()).then(|| self.sync.enter_in_flight_batch());
-        if prev_pull_gen >= 0 && pull_gen != prev_pull_gen {
-            if let Err(error) = self.force_reregister() {
-                self.sync.set_registered_generation(-1);
-                emit(
-                    self.options.connection.telemetry.as_ref(),
-                    TelemetryEvent::Error {
-                        operation: format!("worker:{}:reregister", self.queue),
-                        message: error.to_string(),
-                    },
-                );
-            }
-        }
-        if batch.is_empty() {
-            return Ok(0);
-        }
-        dispatch_pulled_batch(self, batch, Self::start_batch_job_heartbeat)
-            .map_err(RunOnceError::Settling)
-    }
-
     pub fn stop(&self) {
         if self.sync.signal_stop_and_check_idle() {
             self.pull_connection.interrupt();
@@ -273,22 +208,32 @@ impl Worker {
         if self.sync.request_deferred_close_if_processor() {
             return;
         }
-        let was_idle = self.sync.signal_stop_and_check_idle();
-        if was_idle {
+        let drain_timeout = self.options.connection.command_timeout.min(CLOSE_DRAIN_CAP);
+        let deadline = clamped_deadline(drain_timeout);
+        if self.sync.signal_stop_and_check_idle() {
             self.pull_connection.interrupt();
         } else {
-            let drain_timeout = self.options.connection.command_timeout.min(CLOSE_DRAIN_CAP);
             self.sync.wait_in_flight_drained(drain_timeout);
         }
-        self.finish_close();
+        let join_timeout = deadline
+            .saturating_duration_since(Instant::now())
+            .max(POST_FORCE_CLOSE_JOIN_GRACE);
+        self.finish_close_with_timeout(join_timeout);
     }
 
     fn finish_close(&self) {
+        let join_timeout = self.options.connection.command_timeout.min(CLOSE_DRAIN_CAP);
+        self.finish_close_with_timeout(join_timeout);
+    }
+
+    fn finish_close_with_timeout(&self, join_timeout: Duration) {
         self.sync.signal_force_close();
+        self.pool.signal_force_close();
         self.unregister_if_registered();
         self.heartbeat_connection.close();
         self.job_heartbeat_connection.close();
         self.pull_connection.close();
         self.command_connection.close();
+        self.pool.shutdown_and_join_timeout(join_timeout);
     }
 }

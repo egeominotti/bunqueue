@@ -64,7 +64,7 @@ func (w *Worker) pollOnce() error {
 	}
 	free := w.freeSlots()
 	if free <= 0 {
-		w.waitOrStop(20 * time.Millisecond)
+		w.waitSlotOrStop(20 * time.Millisecond)
 		return nil
 	}
 	command := map[string]any{
@@ -135,21 +135,41 @@ func (w *Worker) pollOnce() error {
 		w.waitOrStop(emptyPullDelay(w.pollTimeoutMs))
 		return nil
 	}
+	deliveryIDs := make([]uint64, len(batch))
 	w.mu.Lock()
 	w.wasBusy = true
-	w.mu.Unlock()
-	for _, item := range batch {
-		w.mu.Lock()
+	for i, item := range batch {
 		w.nextDelivery++
 		deliveryID := w.nextDelivery
+		deliveryIDs[i] = deliveryID
 		w.active[deliveryID] = activeDelivery{jobID: item.id, token: item.token}
-		w.notifyActiveChanged()
-		w.mu.Unlock()
+	}
+	w.ackEligible += len(batch)
+	w.notifyActiveChanged()
+	w.mu.Unlock()
+	for i, item := range batch {
 		w.slots <- struct{}{} // bounded pool: blocks when concurrency is saturated
 		w.inFlight.Add(1)
-		go w.runJob(deliveryID, item.raw, item.token)
+		go w.runJob(deliveryIDs[i], item.raw, item.token)
 	}
 	return nil
+}
+
+func (w *Worker) waitSlotOrStop(d time.Duration) {
+	if w.isStopped() || w.freeSlots() > 0 {
+		return
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	for !w.isStopped() && w.freeSlots() <= 0 {
+		select {
+		case <-w.stopCh:
+			return
+		case <-w.slotChanged:
+		case <-timer.C:
+			return
+		}
+	}
 }
 
 func parsePullBatch(response map[string]any) ([]pulledJob, error) {

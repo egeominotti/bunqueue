@@ -2,20 +2,20 @@
 const primitives = [
   {
     name: 'Weighted TPM Limits',
-    tag: 'LLM Budgets',
+    tag: 'LLM & APIs',
     desc: 'Charge per-job token weight against 64-bit queue, group, and worker rate budgets without deadlocking oversize prompts.',
     href: '/guide/rate-limiting/#weighted-rate-limiting-tpm',
   },
   {
-    name: 'GPU Capability Routing',
-    tag: 'Fleet Routing',
-    desc: 'Route jobs on one queue by tags (gpu:h100, region:eu, model:llama3) with @> matching and strict group FIFO.',
+    name: 'Capability Tag Routing',
+    tag: 'Routing',
+    desc: 'Route jobs on one queue by tags (gpu:h100, region:eu, tier:pro) with @> matching and strict group FIFO.',
     href: '/guide/ai-gpu-queues/#2-capability-and-gpu-tag-routing',
   },
   {
     name: 'Live SSE Streaming',
-    tag: 'Tokens',
-    desc: 'Stream tokens from workers via job.stream() to browsers over GET /jobs/:id/stream with Last-Event-ID replay.',
+    tag: 'Real-Time',
+    desc: 'Stream LLM tokens or live job output via job.stream() to browsers over GET /jobs/:id/stream with Last-Event-ID replay.',
     href: '/guide/streaming/',
   },
   {
@@ -51,7 +51,7 @@ const primitives = [
 ];
 
 const playgrounds = [
-  { label: 'AI & GPU Queue Guide', note: 'TPM, tags, SSE & sagas', href: '/guide/ai-gpu-queues/' },
+  { label: 'AI, LLM & GPU Guide', note: 'TPM, tags, SSE & sagas', href: '/guide/ai-gpu-queues/' },
   { label: 'Interactive Queue Simulator', note: '5-lane live engine', href: '/simulator/' },
   { label: 'K8s Failover Simulator', note: 'Inject pod & DB faults', href: '/k8s-simulator/' },
   { label: 'Migrate from BullMQ', note: '4-line import swap', href: '/guide/migration/' },

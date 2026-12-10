@@ -15,9 +15,11 @@ const latestRelease = releases.sort((a, b) => {
 })[0];
 
 const releaseLabel = latestRelease
-  ? latestRelease.id === 'blog/bunqueue-v2-9-26'
-    ? 'v2.9.26 · Active-Active HA & Jepsen'
-    : latestRelease.data.title.replace(/^bunqueue\s+/i, '')
+  ? latestRelease.id === 'blog/bunqueue-v2-9-27'
+    ? 'v2.9.27 · AI Queues, SSE & -60.5% RAM'
+    : latestRelease.id === 'blog/bunqueue-v2-9-26'
+      ? 'v2.9.26 · Active-Active HA & Jepsen'
+      : latestRelease.data.title.replace(/^bunqueue\s+/i, '')
   : null;
 
 const memMetrics = benchData.memory as Array<{
@@ -52,15 +54,14 @@ const delayed = metricOf('delayed-p50');
       </div>
 
       <h1 id="home-title" class="hm-hero-title">
-        The job queue built for
-        <span class="hm-hero-title-accent">AI &amp; GPU workloads.</span>
+        The job queue for
+        <span class="hm-hero-title-accent">apps, AI &amp; workflows.</span>
       </h1>
 
       <p class="hm-hero-lead">
-        Route heterogeneous GPU fleets with capability tags, enforce Tokens-Per-Minute (TPM) rate
-        limits, stream LLM tokens over SSE, and run durable agent sagas. Embed directly in Bun or
-        deploy a single signed binary on SQLite or PostgreSQL 17-19 with 4 official SDKs, terminal
-        UI, and Web Dashboard included.
+        Run background jobs, LLM token rate limits, live SSE streaming, and GPU tag routing on one
+        queue. Embed directly in Bun with SQLite or run a single MIT binary on PostgreSQL 17-19
+        from TypeScript, Python, Go, and Rust.
       </p>
 
       <div class="hm-install-deck" data-install-deck>
@@ -92,11 +93,11 @@ const delayed = metricOf('delayed-p50');
       </div>
 
       <div class="hm-hero-actions">
-        <a class="hm-btn-primary" href="/guide/ai-gpu-queues/">
-          AI &amp; GPU Architecture <span aria-hidden="true">→</span>
+        <a class="hm-btn-primary" href="/guide/quickstart/">
+          Quickstart in 30s <span aria-hidden="true">→</span>
         </a>
-        <a class="hm-btn-secondary" href="#quickstart">
-          Quickstart in 30s <span aria-hidden="true">↓</span>
+        <a class="hm-btn-secondary" href="/guide/ai-gpu-queues/">
+          AI, LLM &amp; GPU Guide <span aria-hidden="true">→</span>
         </a>
         <a class="hm-link" href="#live-top">
           Try bunqueue top live <span aria-hidden="true">↓</span>
@@ -160,7 +161,7 @@ const delayed = metricOf('delayed-p50');
         </div>
         <div class="hm-code-out" role="status" aria-live="polite">
           <span class="hm-code-pulse" aria-hidden="true"></span>
-          <span data-hero-trace>gpu:h100 · weight=4200 TPM · SSE stream -> ACK &#123; model: "llama-3.3-70b" &#125;</span>
+          <span data-hero-trace>emails · SQLite WAL · retries + backoff -> ACK &#123; delivered: true &#125;</span>
         </div>
       </div>
     </div>
@@ -218,13 +219,19 @@ const delayed = metricOf('delayed-p50');
     const pillsWrap = root.querySelector<HTMLElement>('[data-hero-pills]');
     const traceEl = root.querySelector<HTMLElement>('[data-hero-trace]');
     const pills = Array.from(root.querySelectorAll<HTMLElement>('[data-state-pill]'));
-    let activeTabId = tabs[0]?.dataset.heroTab ?? 'ai-bun';
+    let activeTabId = tabs[0]?.dataset.heroTab ?? 'bun-jobs';
     let activeTransport = tabs[0]?.dataset.transport ?? 'embedded';
     let traceTimers: number[] = [];
 
     const idleTraceForTab = (tabId: string): string => {
       if (tabId === 'bullmq-diff') {
         return 'Swap one import to move existing BullMQ queues onto bunqueue. Queue, Worker, and FlowProducer APIs stay compatible.';
+      }
+      if (tabId === 'bun-jobs') {
+        return 'emails · SQLite WAL · retries + backoff -> ACK { delivered: true }';
+      }
+      if (tabId === 'ai-bun') {
+        return 'llm-chat · weight=4200 TPM · SSE stream -> ACK { ok: true }';
       }
       if (tabId === 'agent-saga') {
         return 'refund-agent · plan -> hold -> waitFor(human-approval) -> refund · COMPLETED';
@@ -238,7 +245,7 @@ const delayed = metricOf('delayed-p50');
       if (tabId === 'rust') {
         return 'gpu:h100 · region:eu · SSE stream -> ACK "done"';
       }
-      return 'gpu:h100 · weight=4200 TPM · SSE stream -> ACK { model: "llama-3.3-70b" }';
+      return 'emails · SQLite WAL · retries + backoff -> ACK { delivered: true }';
     };
 
     const clearTrace = () => {
@@ -257,6 +264,8 @@ const delayed = metricOf('delayed-p50');
       clearTrace();
       const jobHex = Math.floor(0x1000 + Math.random() * 0xefff).toString(16);
       const isEmbedded = activeTransport === 'embedded';
+      const isJobs = activeTabId === 'bun-jobs';
+      const isAi = activeTabId === 'ai-bun';
       const isSaga = activeTabId === 'agent-saga';
       const isGo = activeTabId === 'go';
       const isPython = activeTabId === 'python-gpu';
@@ -267,53 +276,63 @@ const delayed = metricOf('delayed-p50');
       }
       setPill('waiting');
       if (traceEl) {
-        traceEl.textContent = isSaga
-          ? `START refund-agent -> run#${jobHex} (SQLite checkpoint store)`
-          : isGo
-            ? `PUSH :6789 inference -> job#${jobHex} (tags=[gpu:a100, tier:spot])`
-            : isPython
-              ? `PUSH :6789 inference -> job#${jobHex} (tags=[gpu:h100, model:llama3])`
-              : isRust
-                ? `PUSH :6789 inference -> job#${jobHex} (tags=[gpu:h100, region:eu])`
-                : isEmbedded
-                  ? `ENQUEUE inference -> job#${jobHex} (weight=4200 TPM, tags=[gpu:h100, region:eu])`
-                  : `PUSH :6789 inference -> job#${jobHex} (weight=4200 TPM, tags=[gpu:h100])`;
+        traceEl.textContent = isJobs
+          ? `ENQUEUE emails -> job#${jobHex} (SQLite ./jobs.db, attempts=3)`
+          : isAi
+            ? `ENQUEUE llm-chat -> job#${jobHex} (weight=4200 TPM)`
+            : isSaga
+              ? `START refund-agent -> run#${jobHex} (SQLite checkpoint store)`
+              : isGo
+                ? `PUSH :6789 inference -> job#${jobHex} (tags=[gpu:a100, tier:spot])`
+                : isPython
+                  ? `PUSH :6789 inference -> job#${jobHex} (tags=[gpu:h100, model:llama3])`
+                  : isRust
+                    ? `PUSH :6789 inference -> job#${jobHex} (tags=[gpu:h100, region:eu])`
+                    : `PUSH :6789 jobs -> job#${jobHex}`;
       }
       traceTimers.push(
         window.setTimeout(() => {
           setPill('active');
           if (traceEl) {
-            traceEl.textContent = isSaga
-              ? 'STEP plan + hold -> checkpointed (compensate: releaseFunds)'
-              : isGo
-                ? 'PULL spot-a100 -> matched @> tags, minWaitMs=2000 AND minWaiting=10'
-                : isPython
-                  ? 'PULL gpu-h100-vllm -> matched @> tags [gpu:h100, model:llama3]'
-                  : isRust
-                    ? 'PULL rust-h100-eu -> matched @> tags [gpu:h100, region:eu]'
-                    : 'PULL gpu-h100-eu -> matched @> tags, charged 4,200 TPM';
+            traceEl.textContent = isJobs
+              ? `WORKER emails -> claimed job#${jobHex} (concurrency=10)`
+              : isAi
+                ? 'WORKER llm-chat -> charged 4,200 TPM from 120K/min bucket'
+                : isSaga
+                  ? 'STEP plan + hold -> checkpointed (compensate: releaseFunds)'
+                  : isGo
+                    ? 'PULL spot-a100 -> matched @> tags, minWaitMs=2000 AND minWaiting=10'
+                    : isPython
+                      ? 'PULL gpu-h100-vllm -> matched @> tags [gpu:h100, model:llama3]'
+                      : 'PULL rust-h100-eu -> matched @> tags [gpu:h100, region:eu]';
           }
         }, 300),
         window.setTimeout(() => {
           setPill('streaming');
           if (traceEl) {
-            traceEl.textContent = isSaga
-              ? `SIGNAL run#${jobHex} human-approval -> approved, resuming refund step`
-              : isRust
-                ? `SSE /jobs/${jobHex}/stream -> event: token ("Hello")`
-                : `SSE /jobs/${jobHex}/stream -> event: token ("Raft", " elects", " a leader...")`;
+            traceEl.textContent = isJobs
+              ? `PROGRESS job#${jobHex} -> SMTP 250 OK (alex@acme.dev)`
+              : isSaga
+                ? `SIGNAL run#${jobHex} human-approval -> approved, resuming refund step`
+                : isRust
+                  ? `SSE /jobs/${jobHex}/stream -> event: token ("Hello")`
+                  : `SSE /jobs/${jobHex}/stream -> event: token ("Q4 revenue", " grew 34%...")`;
           }
         }, 680),
         window.setTimeout(() => {
           setPill('done');
           if (traceEl) {
-            traceEl.textContent = isSaga
-              ? `COMPLETED run#${jobHex} -> refund issued · 4 durable checkpoints`
-              : isRust
-                ? `ACK job#${jobHex} -> "done" · event: done · ${root.dataset.tcpMs ?? '0.66'} ms (TCP)`
-                : isEmbedded
-                  ? `ACK job#${jobHex} -> { model: "llama-3.3-70b" } · event: done · 0.14 ms`
-                  : `ACK job#${jobHex} -> { model: "llama-3.3-70b" } · event: done · ${root.dataset.tcpMs ?? '0.66'} ms (TCP)`;
+            traceEl.textContent = isJobs
+              ? `ACK job#${jobHex} -> { delivered: true } · persisted to SQLite · 0.14 ms`
+              : isAi
+                ? `ACK job#${jobHex} -> { ok: true } · event: done · 0.16 ms`
+                : isSaga
+                  ? `COMPLETED run#${jobHex} -> refund issued · 4 durable checkpoints`
+                  : isRust
+                    ? `ACK job#${jobHex} -> "done" · event: done · ${root.dataset.tcpMs ?? '0.69'} ms (TCP)`
+                    : isEmbedded
+                      ? `ACK job#${jobHex} -> { ok: true } · 0.14 ms`
+                      : `ACK job#${jobHex} -> { model: "llama-3.3-70b" } · event: done · ${root.dataset.tcpMs ?? '0.69'} ms (TCP)`;
           }
           if (runBtn) {
             runBtn.disabled = false;
@@ -327,7 +346,7 @@ const delayed = metricOf('delayed-p50');
 
     bindTablist(tabs, (chosen) => {
       clearTrace();
-      const id = chosen.dataset.heroTab ?? 'ai-bun';
+      const id = chosen.dataset.heroTab ?? 'bun-jobs';
       activeTabId = id;
       activeTransport = chosen.dataset.transport ?? 'tcp';
       panels.forEach((p) => {

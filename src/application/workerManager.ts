@@ -12,6 +12,12 @@ import {
 import { safeInterval, type SafeTimer } from '../shared/timers';
 import { workerCleanupIntervalMs, workerTimeoutMs } from '../shared/workerTimeouts';
 
+const ERROR_THRESHOLDS = new Set([5, 10, 25, 50, 100]);
+
+function isNonNegativeStat(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
 /**
  * Worker Manager. Liveness uses WORKER_TIMEOUT_MS and the stale sweep runs every
  * WORKER_CLEANUP_INTERVAL_MS (`shared/workerTimeouts.ts`); the constructor reads both,
@@ -19,6 +25,7 @@ import { workerCleanupIntervalMs, workerTimeoutMs } from '../shared/workerTimeou
  */
 export class WorkerManager {
   private readonly workers = new Map<WorkerId, Worker>();
+  private readonly byClientId = new Map<string, Set<WorkerId>>();
   private readonly removeListeners = new Set<(workerId: WorkerId) => void>();
   private cleanupInterval: SafeTimer | null = null;
   private dashboardEmit: ((event: string, data: Record<string, unknown>) => void) | null = null;
@@ -56,6 +63,22 @@ export class WorkerManager {
     }
   }
 
+  private indexClient(id: WorkerId, clientId?: string | null): void {
+    if (!clientId) return;
+    let ids = this.byClientId.get(clientId);
+    if (!ids) {
+      ids = new Set<WorkerId>();
+      this.byClientId.set(clientId, ids);
+    }
+    ids.add(id);
+  }
+
+  private unindexClient(id: WorkerId, clientId?: string | null): void {
+    if (!clientId) return;
+    const ids = this.byClientId.get(clientId);
+    if (ids && ids.delete(id) && ids.size === 0) this.byClientId.delete(clientId);
+  }
+
   /** Register a new worker */
   register(
     name: string,
@@ -63,7 +86,6 @@ export class WorkerManager {
     concurrency: number = 1,
     opts?: CreateWorkerOptions
   ): Worker {
-    // If client provides a workerId and it's already registered, update it
     if (opts?.workerId) {
       const existing = this.workers.get(opts.workerId);
       if (existing) {
@@ -73,12 +95,17 @@ export class WorkerManager {
         existing.lastSeen = Date.now();
         if (opts.hostname) existing.hostname = opts.hostname;
         if (opts.pid) existing.pid = opts.pid;
-        if (opts.clientId !== undefined) existing.clientId = opts.clientId;
+        if (opts.clientId !== undefined && opts.clientId !== existing.clientId) {
+          this.unindexClient(existing.id, existing.clientId);
+          existing.clientId = opts.clientId;
+          this.indexClient(existing.id, existing.clientId);
+        }
         return existing;
       }
     }
     const worker = createWorker(name, queues, concurrency, opts);
     this.workers.set(worker.id, worker);
+    this.indexClient(worker.id, worker.clientId);
     return worker;
   }
 
@@ -86,8 +113,8 @@ export class WorkerManager {
   unregister(id: WorkerId): boolean {
     const worker = this.workers.get(id);
     if (worker) {
-      // Adjust running counters before removal
       this.totalActiveJobsCounter -= worker.activeJobs;
+      this.unindexClient(id, worker.clientId);
     }
     const deleted = this.workers.delete(id);
     if (deleted) this.notifyRemoved(id);
@@ -96,15 +123,18 @@ export class WorkerManager {
 
   /** Unregister all workers associated with a TCP client ID */
   unregisterByClientId(clientId: string): number {
+    const ids = this.byClientId.get(clientId);
+    if (!ids) return 0;
     let removed = 0;
-    for (const [id, worker] of this.workers) {
-      if (worker.clientId === clientId) {
-        this.totalActiveJobsCounter -= worker.activeJobs;
-        this.workers.delete(id);
-        this.notifyRemoved(id);
-        this.dashboardEmit?.('worker:disconnected', { workerId: id, name: worker.name, clientId });
-        removed++;
-      }
+    for (const id of [...ids]) {
+      const worker = this.workers.get(id);
+      this.unindexClient(id, clientId);
+      if (!worker || worker.clientId !== clientId) continue;
+      this.totalActiveJobsCounter -= worker.activeJobs;
+      this.workers.delete(id);
+      this.notifyRemoved(id);
+      this.dashboardEmit?.('worker:disconnected', { workerId: id, name: worker.name, clientId });
+      removed++;
     }
     return removed;
   }
@@ -123,28 +153,17 @@ export class WorkerManager {
     if (!worker) return false;
     worker.lastSeen = Date.now();
     if (stats) {
-      if (
-        typeof stats.activeJobs === 'number' &&
-        Number.isFinite(stats.activeJobs) &&
-        stats.activeJobs >= 0
-      ) {
-        this.totalActiveJobsCounter -= worker.activeJobs;
+      if (isNonNegativeStat(stats.activeJobs)) {
+        this.totalActiveJobsCounter += stats.activeJobs - worker.activeJobs;
         worker.activeJobs = stats.activeJobs;
-        this.totalActiveJobsCounter += stats.activeJobs;
       }
-      if (
-        typeof stats.processed === 'number' &&
-        Number.isFinite(stats.processed) &&
-        stats.processed >= 0
-      ) {
-        this.totalProcessedCounter -= worker.processedJobs;
+      if (isNonNegativeStat(stats.processed)) {
+        this.totalProcessedCounter += stats.processed - worker.processedJobs;
         worker.processedJobs = stats.processed;
-        this.totalProcessedCounter += stats.processed;
       }
-      if (typeof stats.failed === 'number' && Number.isFinite(stats.failed) && stats.failed >= 0) {
-        this.totalFailedCounter -= worker.failedJobs;
+      if (isNonNegativeStat(stats.failed)) {
+        this.totalFailedCounter += stats.failed - worker.failedJobs;
         worker.failedJobs = stats.failed;
-        this.totalFailedCounter += stats.failed;
       }
     }
     return true;
@@ -153,67 +172,54 @@ export class WorkerManager {
   /** Increment active jobs count */
   incrementActive(id: WorkerId, jobId?: string): void {
     const worker = this.workers.get(id);
-    if (worker) {
-      worker.activeJobs++;
-      this.totalActiveJobsCounter++;
-      worker.lastSeen = Date.now();
-      if (jobId) {
-        worker.currentJob = jobId;
-      }
-    }
+    if (!worker) return;
+    worker.activeJobs++;
+    this.totalActiveJobsCounter++;
+    worker.lastSeen = Date.now();
+    if (jobId) worker.currentJob = jobId;
   }
 
   /** Decrement active jobs and increment processed */
   jobCompleted(id: WorkerId): void {
     const worker = this.workers.get(id);
-    if (worker) {
-      if (worker.activeJobs > 0) {
-        worker.activeJobs--;
-        this.totalActiveJobsCounter--;
-      }
-      worker.processedJobs++;
-      this.totalProcessedCounter++;
-      worker.lastSeen = Date.now();
-      if (worker.activeJobs === 0) {
-        worker.currentJob = null;
-        this.dashboardEmit?.('worker:idle', { workerId: id, processedJobs: worker.processedJobs });
-      }
+    if (!worker) return;
+    if (worker.activeJobs > 0) {
+      worker.activeJobs--;
+      this.totalActiveJobsCounter--;
+    }
+    worker.processedJobs++;
+    this.totalProcessedCounter++;
+    worker.lastSeen = Date.now();
+    if (worker.activeJobs === 0) {
+      worker.currentJob = null;
+      this.dashboardEmit?.('worker:idle', { workerId: id, processedJobs: worker.processedJobs });
     }
   }
 
   /** Decrement active jobs and increment failed */
   jobFailed(id: WorkerId): void {
     const worker = this.workers.get(id);
-    if (worker) {
-      if (worker.activeJobs > 0) {
-        worker.activeJobs--;
-        this.totalActiveJobsCounter--;
-      }
-      worker.failedJobs++;
-      this.totalFailedCounter++;
-      worker.lastSeen = Date.now();
-      if (worker.activeJobs === 0) {
-        worker.currentJob = null;
-        this.dashboardEmit?.('worker:idle', { workerId: id, processedJobs: worker.processedJobs });
-      }
-      // Emit worker:error at failure thresholds (5, 10, 25, 50, 100)
-      const total = worker.processedJobs + worker.failedJobs;
-      if (
-        total >= 5 &&
-        (worker.failedJobs === 5 ||
-          worker.failedJobs === 10 ||
-          worker.failedJobs === 25 ||
-          worker.failedJobs === 50 ||
-          worker.failedJobs === 100)
-      ) {
-        this.dashboardEmit?.('worker:error', {
-          workerId: id,
-          name: worker.name,
-          failedJobs: worker.failedJobs,
-          processedJobs: worker.processedJobs,
-          failureRate: +(worker.failedJobs / total).toFixed(3),
-        });
-      }
+    if (!worker) return;
+    if (worker.activeJobs > 0) {
+      worker.activeJobs--;
+      this.totalActiveJobsCounter--;
+    }
+    worker.failedJobs++;
+    this.totalFailedCounter++;
+    worker.lastSeen = Date.now();
+    if (worker.activeJobs === 0) {
+      worker.currentJob = null;
+      this.dashboardEmit?.('worker:idle', { workerId: id, processedJobs: worker.processedJobs });
+    }
+    const total = worker.processedJobs + worker.failedJobs;
+    if (total >= 5 && ERROR_THRESHOLDS.has(worker.failedJobs)) {
+      this.dashboardEmit?.('worker:error', {
+        workerId: id,
+        name: worker.name,
+        failedJobs: worker.failedJobs,
+        processedJobs: worker.processedJobs,
+        failureRate: +(worker.failedJobs / total).toFixed(3),
+      });
     }
   }
 
@@ -248,12 +254,11 @@ export class WorkerManager {
   /** Remove stale workers */
   private cleanupStale(): void {
     const now = Date.now();
-    const staleTimeout = workerTimeoutMs() * 3; // Give extra time before removal
-
+    const staleTimeout = workerTimeoutMs() * 3;
     for (const [id, worker] of this.workers) {
       if (now - worker.lastSeen > staleTimeout) {
-        // Adjust running counters before removal
         this.totalActiveJobsCounter -= worker.activeJobs;
+        this.unindexClient(id, worker.clientId);
         this.workers.delete(id);
         this.notifyRemoved(id);
         this.dashboardEmit?.('worker:removed-stale', { workerId: id, name: worker.name });
@@ -263,10 +268,8 @@ export class WorkerManager {
 
   /** Stop cleanup */
   stop(): void {
-    if (this.cleanupInterval) {
-      this.cleanupInterval.clear();
-      this.cleanupInterval = null;
-    }
+    this.cleanupInterval?.clear();
+    this.cleanupInterval = null;
   }
 
   /** Get stats - O(n) only for active count, O(1) for other metrics */

@@ -47,17 +47,41 @@ interface Config {
   enqueue: boolean;
 }
 
+function readInstalledVersion(pkg: string, fallback: string): string {
+  try {
+    const installed = JSON.parse(
+      readFileSync(join(ROOT, 'node_modules', pkg, 'package.json'), 'utf8')
+    ) as { version?: string };
+    if (installed.version) return installed.version;
+  } catch {
+    // Fall back to declared dependency version below.
+  }
+  try {
+    const declared = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as {
+      dependencies?: Record<string, string>;
+    };
+    const raw = declared.dependencies?.[pkg];
+    if (raw) return raw.replace(/^[^\d]*/, '') || fallback;
+  } catch {
+    // Use static fallback when package manifests are unavailable.
+  }
+  return fallback;
+}
+
+const INSTALLED_BUNQUEUE_VERSION = readInstalledVersion('bunqueue', '2.9.27');
+const INSTALLED_BULLMQ_VERSION = readInstalledVersion('bullmq', 'unknown');
+
 const CONFIGS: Config[] = [
   {
     id: 'bunqueue',
-    label: 'bunqueue 2.9.26 (defaults)',
+    label: `bunqueue ${INSTALLED_BUNQUEUE_VERSION} (defaults)`,
     system: 'bunqueue',
     runtime: 'bun',
     enqueue: true,
   },
   {
     id: 'bunqueue-longpoll',
-    label: 'bunqueue 2.9.26 (pollTimeout: 5000)',
+    label: `bunqueue ${INSTALLED_BUNQUEUE_VERSION} (pollTimeout: 5000)`,
     system: 'bunqueue',
     runtime: 'bun',
     workerOptions: { pollTimeout: 5000 },
@@ -65,14 +89,14 @@ const CONFIGS: Config[] = [
   },
   {
     id: 'bullmq-node',
-    label: 'BullMQ 6.7.12 on Node.js',
+    label: `BullMQ ${INSTALLED_BULLMQ_VERSION} on Node.js`,
     system: 'bullmq',
     runtime: 'node',
     enqueue: true,
   },
   {
     id: 'bullmq-bun',
-    label: 'BullMQ 6.7.12 on Bun',
+    label: `BullMQ ${INSTALLED_BULLMQ_VERSION} on Bun`,
     system: 'bullmq',
     runtime: 'bun',
     enqueue: true,
@@ -224,7 +248,13 @@ async function stopBrokers() {
     '-c',
     `ss -ltnp | grep ":${BUNQUEUE_PORT} " | grep -oE "pid=[0-9]+" | head -1 | cut -d= -f2`,
   ]).stdout.trim();
-  if (pid) process.kill(Number(pid), 'SIGTERM');
+  if (/^\d+$/.test(pid) && Number(pid) > 0) {
+    try {
+      process.kill(Number(pid), 'SIGTERM');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ESRCH') throw err;
+    }
+  }
   await waitPort(BUNQUEUE_PORT, false).catch(() => undefined);
   await waitPort(REDIS_PORT, false).catch(() => undefined);
 }
@@ -248,7 +278,10 @@ function brokerRssMiB(system: 'bunqueue' | 'bullmq'): number {
     '-c',
     `ss -ltnp | grep ":${BUNQUEUE_PORT} " | grep -oE "pid=[0-9]+" | head -1 | cut -d= -f2`,
   ]).stdout.trim();
-  const kb = Number(/VmRSS:\s+(\d+)/.exec(readFileSync(`/proc/${pid}/status`, 'utf8'))?.[1] ?? NaN);
+  if (!/^\d+$/.test(pid)) return NaN;
+  const statusPath = `/proc/${pid}/status`;
+  if (!existsSync(statusPath)) return NaN;
+  const kb = Number(/VmRSS:\s+(\d+)/.exec(readFileSync(statusPath, 'utf8'))?.[1] ?? NaN);
   return kb / 1024;
 }
 

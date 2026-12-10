@@ -177,6 +177,11 @@ export function createConnection(
         }
         tcpOpened = true;
         try {
+          (socket as unknown as { setNoDelay?: (enable?: boolean) => void }).setNoDelay?.(true);
+        } catch {
+          // Best-effort: Unix domain sockets may not support TCP_NODELAY.
+        }
+        try {
           (
             socket as unknown as { setKeepAlive?: (enable: boolean, delayMs?: number) => void }
           ).setKeepAlive?.(true, 15000);

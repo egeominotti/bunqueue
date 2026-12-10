@@ -53,7 +53,7 @@ class Queue(QueueQueryOps, QueueAdminOps):
     def add(self, name: str, data: Any = None, **options: Any) -> Job:
         """Add a job; returns a Job stub carrying the assigned id."""
         payload = job_payload(name, data)
-        opts = job_options(**options)
+        opts = job_options(**options) if options else {}
         response = self.connection.call({"cmd": "PUSH", "queue": self.name, **payload, **opts})
         job_id = response.get("id")
         if job_id is None or isinstance(job_id, bool) or not isinstance(job_id, (str, int)) or not str(job_id):
@@ -69,14 +69,18 @@ class Queue(QueueQueryOps, QueueAdminOps):
         for idx, raw_entry in enumerate(jobs):
             if not isinstance(raw_entry, dict):
                 raise TypeError(f"add_bulk entry {idx} must be a dict (got {type(raw_entry).__name__})")
-            entry = dict(raw_entry)
-            if "name" not in entry:
+            if "name" not in raw_entry:
                 raise ValueError(f"add_bulk entry {idx} missing required 'name'")
-            name = entry.pop("name")
+            name = raw_entry["name"]
             if not isinstance(name, str) or not name:
                 raise ValueError(f"add_bulk entry {idx} 'name' must be a non-empty string")
+            if len(raw_entry) <= 2 and (len(raw_entry) == 1 or "data" in raw_entry):
+                inputs.append(job_payload(name, raw_entry.get("data")))
+                continue
+            entry = dict(raw_entry)
+            entry.pop("name")
             data = entry.pop("data", None)
-            opts = job_options(**entry)
+            opts = job_options(**entry) if entry else {}
             if "jobId" in opts:
                 opts["customId"] = opts.pop("jobId")
             inputs.append({**job_payload(name, data), **opts})
@@ -156,10 +160,7 @@ class Queue(QueueQueryOps, QueueAdminOps):
         return int(self.connection.call(cmd).get("count", 0))
 
     def retry_completed(
-        self,
-        job_id: Optional[str] = None,
-        count: Optional[int] = None,
-        timestamp: Optional[int] = None,
+        self, job_id: Optional[str] = None, count: Optional[int] = None, timestamp: Optional[int] = None,
     ) -> int:
         cmd = _compact(
             {"cmd": "RetryCompleted", "queue": self.name, "id": job_id, "count": count, "timestamp": timestamp}
@@ -169,34 +170,22 @@ class Queue(QueueQueryOps, QueueAdminOps):
     # ----------------------------------------------------- job state changes
 
     def update_job_progress(self, job_id: str, progress: int, message: Optional[str] = None) -> None:
-        self.connection.call(
-            _compact({"cmd": "Progress", "id": job_id, "progress": progress, "message": message})
-        )
+        self.connection.call(_compact({"cmd": "Progress", "id": job_id, "progress": progress, "message": message}))
 
     def update_job_data(self, job_id: str, data: Any) -> None:
         self.connection.call({"cmd": "Update", "id": job_id, "data": data})
 
     def change_job_priority(self, job_id: str, priority: int, lifo: Optional[bool] = None) -> None:
-        self.connection.call(
-            _compact({"cmd": "ChangePriority", "id": job_id, "priority": priority, "lifo": lifo})
-        )
+        self.connection.call(_compact({"cmd": "ChangePriority", "id": job_id, "priority": priority, "lifo": lifo}))
 
-    def change_job_delay(
-        self, job_id: str, delay_ms: int, token: Optional[str] = None
-    ) -> None:
-        self.connection.call(
-            _compact({"cmd": "ChangeDelay", "id": job_id, "delay": delay_ms, "token": token})
-        )
+    def change_job_delay(self, job_id: str, delay_ms: int, token: Optional[str] = None) -> None:
+        self.connection.call(_compact({"cmd": "ChangeDelay", "id": job_id, "delay": delay_ms, "token": token}))
 
     def move_job_to_wait(self, job_id: str, token: Optional[str] = None) -> None:
         self.connection.call(_compact({"cmd": "MoveToWait", "id": job_id, "token": token}))
 
-    def move_job_to_delayed(
-        self, job_id: str, delay_ms: int, token: Optional[str] = None
-    ) -> None:
-        self.connection.call(
-            _compact({"cmd": "MoveToDelayed", "id": job_id, "delay": delay_ms, "token": token})
-        )
+    def move_job_to_delayed(self, job_id: str, delay_ms: int, token: Optional[str] = None) -> None:
+        self.connection.call(_compact({"cmd": "MoveToDelayed", "id": job_id, "delay": delay_ms, "token": token}))
 
     def move_job_to_waiting_children(
         self, job_id: str, token: Optional[str] = None

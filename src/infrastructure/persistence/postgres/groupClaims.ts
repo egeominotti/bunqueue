@@ -11,16 +11,41 @@ export async function ensurePostgresGroupStates(
   sequence: number
 ): Promise<number> {
   const assigned = await tx<{ group_id: string }[]>`
-    WITH unsequenced AS (
-      SELECT job.group_id, MIN(job.group_order) AS first_order
-      FROM bunqueue_jobs AS job
+    WITH RECURSIVE distinct_groups(group_id) AS (
+      SELECT (
+        SELECT job.group_id
+        FROM bunqueue_jobs AS job
+        WHERE job.namespace = ${ctx.config.namespace} AND job.queue = ${queue}
+          AND job.group_id IS NOT NULL
+          AND job.state IN ('waiting', 'prioritized', 'delayed')
+        ORDER BY job.group_id ASC
+        LIMIT 1
+      )
+      UNION ALL
+      SELECT (
+        SELECT job.group_id
+        FROM bunqueue_jobs AS job
+        WHERE job.namespace = ${ctx.config.namespace} AND job.queue = ${queue}
+          AND job.group_id > d.group_id
+          AND job.state IN ('waiting', 'prioritized', 'delayed')
+        ORDER BY job.group_id ASC
+        LIMIT 1
+      )
+      FROM distinct_groups AS d
+      WHERE d.group_id IS NOT NULL
+    ), unsequenced AS (
+      SELECT d.group_id, (
+        SELECT MIN(job.group_order)
+        FROM bunqueue_jobs AS job
+        WHERE job.namespace = ${ctx.config.namespace} AND job.queue = ${queue}
+          AND job.group_id = d.group_id
+          AND job.state IN ('waiting', 'prioritized', 'delayed')
+      ) AS first_order
+      FROM distinct_groups AS d
       LEFT JOIN bunqueue_group_state AS groups
-        ON groups.namespace = job.namespace AND groups.queue = job.queue
-       AND groups.group_id = job.group_id
-      WHERE job.namespace = ${ctx.config.namespace} AND job.queue = ${queue}
-        AND job.group_id IS NOT NULL AND groups.last_served IS NULL
-        AND job.state IN ('waiting', 'prioritized', 'delayed')
-      GROUP BY job.group_id
+        ON groups.namespace = ${ctx.config.namespace} AND groups.queue = ${queue}
+       AND groups.group_id = d.group_id
+      WHERE d.group_id IS NOT NULL AND groups.last_served IS NULL
     ), ordered AS (
       SELECT group_id,
              row_number() OVER (ORDER BY first_order, group_id) AS position

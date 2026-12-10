@@ -84,8 +84,13 @@ enabling WAL. Filesystem-only preflight checks the main header and committed
 page-one WAL frames, using the latest committed metadata rather than superseded
 or uncommitted frames. Foreign/unsupported files are refused without SQLite
 opening, recovering, checkpointing or creating their WAL/SHM files. After
-preflight, SQLite metadata and required columns are checked again. Owned journals
-use WAL, `synchronous=FULL` and a 5000 ms busy timeout.
+preflight, SQLite metadata and required columns are checked again. In
+`openJournalDatabase` (`src/agents/journal-database.ts`), owned journals preserve
+`PRAGMA synchronous = FULL` and `busy_timeout = 5000` in WAL mode while configuring
+`cache_size = -16000`, `temp_store = MEMORY`, and `mmap_size = 67108864`.
+`AgentJournal` (`src/agents/journal.ts`) caches its 12 prepared statements and
+pre-bound `append` / `replay` transactions at construction and finalizes every
+statement before closing the database on `close()`.
 
 This is an ownership/version guard, not SQLite integrity checking or a hostile
 filesystem/file-replacement security boundary. Keep the journal directory trusted

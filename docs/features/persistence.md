@@ -147,7 +147,7 @@ Key methods (real signatures):
   `deleteDependencyCompletion(jobId)`, and
   `deleteDependencyCompletionsForQueue(queue)`.
 - Results: `storeResult(jobId, result)`, `getResult(jobId)`, `hasResult(jobId)`.
-- DLQ: `saveDlqEntry(entry)`, atomic `requeueDlqJob(job)`, `deleteDlqEntry(jobId)`, `clearDlqQueue(queue)`, transactional `purgeDlqEntries(queue, dlqJobIds, terminalJobIds, clearQueue)`, `loadDlq(): Map<string, DlqEntry[]>`, `getDlqEntry(jobId)`, `hasDlqEntry(jobId)`, `loadDlqJobIds(): Set<JobId>`.
+- DLQ: `saveDlqEntry(entry)`, atomic `requeueDlqJob(job)` and batched single-transaction `requeueDlqJobs(jobs)`, `deleteDlqEntry(jobId)`, `clearDlqQueue(queue)`, transactional `purgeDlqEntries(queue, dlqJobIds, terminalJobIds, clearQueue)`, `loadDlq(): Map<string, DlqEntry[]>`, `getDlqEntry(jobId)`, `hasDlqEntry(jobId)`, `loadDlqJobIds(): Set<JobId>`.
 - Queries: `getJob(id)`, `getJobStateRaw(jobId)`, `queryJobs(queue, {state|states, limit, offset, asc})`.
 - Recovery loads: `loadPendingJobs(limit=10000, offset=0)`, `loadActiveJobs(limit=10000, offset=0)`, `loadCompletedJobs(limit=10000, offset=0)`, `loadCompletedJobIds(requested): Set<JobId>`, `loadCompletedQueueNames()`, `countPendingJobs()`, `countActiveJobs()`.
 - Completed maintenance: `cleanCompletedJobs(queue, completedBefore, limit,
@@ -410,11 +410,16 @@ operations build an ordered `JobEvent` array and `EventsManager.broadcastBatch`
 routes the manager-owned telemetry subscriber through
 `QueueTelemetryJournal.recordBatch`; ordinary subscribers, completion waiters,
 and webhooks still receive every event in order. `telemetryStore.ts` owns the prepared statements, reusable write/clear
-transactions, and a bounded `eventCounts` `LRUMap` (`DEFAULT_MAX_TRACKED_QUEUES
-= 50_000`, `maxTrackedQueues = 0` disables caching) without preloading every
-historical queue via an upfront `GROUP BY` scan; `telemetryWrites.ts` packs
-payloads before entering that transaction, groups terminal work by
-`(queue, completed|failed)`, and falls back to prepared SQLite `countEvents`
+transactions, a bounded `eventCounts` `LRUMap` (`DEFAULT_MAX_TRACKED_QUEUES
+= 50_000`, `maxTrackedQueues = 0` disables caching), and a bounded `metricHeads`
+`LRUMap` (`maxTrackedQueues * 2`) without preloading every historical queue via
+an upfront `GROUP BY` scan; `telemetryWrites.ts` reuses a pre-encoded empty
+payload for fieldless events, packs non-empty payloads before entering that
+transaction, groups terminal work by `(queue, completed|failed)`, skips redundant
+`readBucket`/`readNewest`/`trimBuckets` queries on same-minute cache hits (committing
+cache updates only after the transaction succeeds and invalidating on clear),
+uses primary-key-direct event eviction (`evictOldestEvent` for excess 1,
+`evictOldestEvents` for batches), and falls back to prepared SQLite `countEvents`
 (`SELECT COUNT(*) FROM queue_events WHERE queue = ?`) on an `eventCounts` cache
 miss so exact per-queue retention trimming is preserved even after LRU eviction
 or restart. Exact per-queue event counts avoid issuing a retention delete before
@@ -717,7 +722,7 @@ This module is not lock-coordinated with the shard locks documented in [Concurre
 ## Configuration
 
 - **Data path** (resolution order, `config/storage.ts:25-35`): `fileConfig.storage.dataPath` → `BUNQUEUE_DATA_PATH` → `BQ_DATA_PATH` → `DATA_PATH` → `SQLITE_PATH`. If unset, `QueueManager` runs with `storage = null` (pure in-memory, no persistence). Programmatic: `new Queue('q', { embedded: true, dataPath: './data/q.db' })`.
-- **PRAGMAs** (`schema.ts:8-16`, fixed at startup): `journal_mode=WAL`, `synchronous=NORMAL`, `cache_size=-64000` (~64 MB), `temp_store=MEMORY`, `mmap_size=268435456` (256 MB), `page_size=4096`, `busy_timeout=5000`.
+- **PRAGMAs** (`schema.ts:8-18`, fixed at startup): `journal_mode=WAL`, `synchronous=NORMAL`, `wal_autocheckpoint=8000` (32 MB), `journal_size_limit=67108864` (64 MB), `cache_size=-64000` (~64 MB), `temp_store=MEMORY`, `mmap_size=268435456` (256 MB), `page_size=4096`, `busy_timeout=5000`.
 - **WriteBuffer**: `writeBufferSize` (default 100 rows → force flush), `writeBufferFlushMs` (effective default 10 ms). Throughput/durability trade-off: a process crash can lose pending buffered admissions; the typical 10 ms flush interval is not an upper bound during stalls/retries. `durable: true` bypasses that application admission buffer and commits before return at lower throughput. SQLite runs with `synchronous=NORMAL`, so power-loss durability still depends on the host, filesystem, and storage device.
 - **`onCriticalLoss`** callback for surfacing dropped jobs to ops tooling.
 - **Completed retention:** `maxCompletedJobs` (default `50_000`) bounds only the

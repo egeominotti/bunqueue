@@ -55,15 +55,30 @@ export async function ackJob(
     if (job.timeline.length < MAX_TIMELINE_ENTRIES) {
       job.timeline.push({ state: 'completed', timestamp: now });
     }
+    const batchedOutcome =
+      result !== undefined
+        ? ctx.storage?.commitCompletionWrites?.([
+            { kind: 'result', jobId, result },
+            { kind: 'complete', jobId, completedAt: now, timeline: job.timeline },
+          ])
+        : undefined;
     ctx.completedJobs.add(jobId);
     ctx.completedJobsData.set(jobId, job);
     if (result !== undefined) {
       ctx.jobResults.set(jobId, result);
       ctx.jobResultQueues.set(jobId, job.queue);
-      ctx.storage?.storeResult(jobId, result);
+      if (batchedOutcome !== undefined) {
+        ctx.storage!.settleCompletionWrite(batchedOutcome?.failedAt === 0 ? batchedOutcome : null);
+      } else {
+        ctx.storage?.storeResult(jobId, result);
+      }
     }
     ctx.jobIndex.set(jobId, { type: 'completed', queueName: job.queue });
-    ctx.storage?.markCompleted(jobId, now, job.timeline);
+    if (batchedOutcome !== undefined) {
+      ctx.storage!.settleCompletionWrite(batchedOutcome?.failedAt === 1 ? batchedOutcome : null);
+    } else {
+      ctx.storage?.markCompleted(jobId, now, job.timeline);
+    }
   } else {
     commitRemovedCompletion(job, ctx);
     // Memory only and short-lived: a wait that reaches the broker later still gets it.

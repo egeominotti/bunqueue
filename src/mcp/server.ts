@@ -42,17 +42,18 @@ export async function run(): Promise<void> {
   // The Cloud agent's settings are validated before any transport starts: an invalid
   // value must stop the process before it binds a port, not after.
   let cloudConfig: CloudConfig | null = null;
-  // The opt-in tool settings are validated before binding. In http mode the first
-  // server is never connected: every session builds its own from the same settings.
-  let server: McpServer;
+  // The opt-in tool settings are validated before binding. In http mode every
+  // session builds its own server on demand from the validated settings.
+  let server: McpServer | null = null;
   let http: HttpTransportHandle | null = null;
   try {
     if (mode === 'embedded' && process.env.BUNQUEUE_CLOUD_URL) cloudConfig = loadCloudConfig();
     const settings = resolveToolSettings(backend);
     const createServer = () => createMcpServer(backend, handlerRegistry, { settings });
-    server = createServer();
     if (transportConfig.kind === 'http') {
       http = startHttpTransport({ ...transportConfig, createServer });
+    } else {
+      server = createServer();
     }
   } catch (err) {
     handlerRegistry.shutdown();
@@ -88,7 +89,7 @@ export async function run(): Promise<void> {
       if (cloudAgent) await cloudAgent.stop();
       handlerRegistry.shutdown();
       backend.shutdown();
-      await server.close();
+      if (server) await server.close();
     } catch {
       // Ignore cleanup errors during shutdown
     }
@@ -97,10 +98,12 @@ export async function run(): Promise<void> {
   process.on('SIGINT', () => void shutdown());
   process.on('SIGTERM', () => void shutdown());
 
-  if (http) {
-    process.stderr.write(
-      `bunqueue MCP server started (mode: ${mode}, transport: http, url: ${http.url}, version: ${VERSION})\n`
-    );
+  if (http || !server) {
+    if (http) {
+      process.stderr.write(
+        `bunqueue MCP server started (mode: ${mode}, transport: http, url: ${http.url}, version: ${VERSION})\n`
+      );
+    }
     return;
   }
 

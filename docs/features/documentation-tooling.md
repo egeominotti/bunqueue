@@ -243,13 +243,13 @@ Shared clipboard fallback and WAI-ARIA tablist keyboard handling live in
    `docs/src/data/homeHero.ts`): two-column AI/LLM/GPU hero with a dynamic
    release announcement pill (`blog/bunqueue-v*` by semver), keyboard-navigable
    multi-mode copyable install deck (`macOS / Linux`, `Bun`, `Docker` bound to
-   `127.0.0.1`, `Windows`), interactive 6-tab code stage (`AI / LLM`,
-   `Python GPU`, `Go`, `Rust`, `Agent Saga`, and 4-line `BullMQ Diff`) with
+   `127.0.0.1`, `Windows`), interactive 7-tab code stage (`Jobs`, `AI / LLM`,
+   `Python`, `Go`, `Rust`, `Saga`, and 4-line `BullMQ` diff) with
    tab-aware 4-stage `WAITING -> ACTIVE -> STREAMING -> COMPLETED` trace
    simulation, and a four-cell clickable proof ribbon (measured
    `benchmark-vs-bullmq.json` plus v2.9.26 3-AZ K8s & Jepsen linearizability).
    Followed by sticky `HomeSectionNav` quick-jump navigation with active-section
-   scrollspy and an `AI & GPU guide ->` CTA pill.
+   scrollspy and an `AI & LLM guide ->` CTA pill.
 2. `HomeTopShowcase` (`home-v2-top.css`): segmented switcher between the live
    `TopTuiSimulator` (`showPresets={true}`, `client:visible`, reserved
    `min-height` anti-CLS bezel, responsive desktop hotkey vs mobile touch hint)
@@ -274,7 +274,7 @@ Shared clipboard fallback and WAI-ARIA tablist keyboard handling live in
    CPU/OS metadata dynamically via `docs/src/lib/benchFormat.ts` and preserving
    light-mode bar contrast in `home-v2-bento-bench.css`). Below the bento
    sits `HomeCapabilities`, an 8-card batteries-included primitive grid (leading
-   with Weighted TPM Limits, GPU Capability Routing, Live SSE Streaming, and
+   with Weighted TPM Limits, Capability Tag Routing, Live SSE Streaming, and
    Overflow Burst Tiers) plus an interactive learning/simulator strip
    (`/guide/ai-gpu-queues/`, `/simulator/`, `/k8s-simulator/`,
    `/guide/migration/`).
@@ -286,7 +286,9 @@ Shared clipboard fallback and WAI-ARIA tablist keyboard handling live in
    v2.9.26 formal verification scorecard (`345,990` chaos jobs, Porcupine
    `LINEARIZABLE`, `193.69M` TLA+/TLC states + 10k-seed DST, `4 s` drain /
    `171-183 MiB` RSS), 3-tab Expressive Code copyable YAML manifest, and direct
-   links to `/k8s-simulator/` and `/blog/bunqueue-v2-9-26/`.
+   links to `/k8s-simulator/`, `/guide/kubernetes/`,
+   `/blog/kubernetes-active-active-ha-verification/`, and
+   `/blog/bunqueue-v2-9-27/`.
 5. `HomeInstaller` (`home-v2-installer.css`): interactive target switcher
    (`macOS & Linux`, `Linux systemd`, `Windows`, `Sigstore + Pin`) driven by
    `package.json` version, six-point supply-chain verification checklist, and a
@@ -457,11 +459,16 @@ Every public documentation guide, benchmark report, release note, and engineerin
 blog post under `docs/src/content/docs/` must follow this editorial and visual
 standard:
 
-- **Readable, scannable, professional prose:** lead with the user-visible outcome
-  and exact measured figures, keep paragraphs short and scannable, back claims
-  with concrete tables or reproducible snippets, never mix unattributed workloads
-  or invent unmeasured numbers, and keep new blog posts and changelog entries
-  free of em dashes.
+- **Plain engineering prose in `bun-v1.4.3` structure (zero AI slop, zero em/en dashes):**
+  every release blog post (`docs/src/content/docs/blog/bunqueue-vX-Y-Z.md`) and dated
+  changelog section (`docs/src/content/docs/changelog.md`) must follow the exact structure
+  and voice of `https://bun.com/blog/bun-v1.4.3` (`To install` / `To upgrade`, headline
+  `##` + `###` sections with short 1-2 sentence paragraphs and runnable snippets,
+  `New in ...`, `Other improvements`, subsystem-grouped `Bugfixes` with `- Fixed:`
+  bullets, `Before you upgrade`, and `Thanks to N contributors!`). Lead with concrete
+  outcomes and exact measured figures, never invent unmeasured numbers, avoid marketing
+  clichés (`operational backbone`, `modern apps`, `purpose-built`), and keep public docs,
+  blog posts, and new changelog entries free of em-dashes (`—`) and en-dashes (`–`).
 - **Legible 2.5D isometric diagrams (`.bqd.not-content.k8s-iso`):** draw
   architecture, before/after, and data-flow visuals using the theme-aware
   `k8s-iso.css` palette (`--bqd-*`, `.iso-top-*`, `.iso-left-*`, `.iso-right-*`)
@@ -598,11 +605,12 @@ answers with a 308 redirect to the canonical URL instead of a duplicate 200;
 paths with a file extension, such as TypeDoc `.html` pages, are not redirected.
 `docs/src/routeData.ts` is Starlight route middleware: when a page title already
 contains "bunqueue", it drops Starlight's ` | bunqueue` suffix so the brand is
-not repeated and the title stays within search-result width. Meta descriptions
-are kept at 160 characters or fewer. The changelog limits its page outline to
-release (`##`) headings, which keeps its desktop and mobile tables of contents
-small. The `www.bunqueue.dev` to `bunqueue.dev` redirect is a Vercel domain
-setting rather than repository configuration and should be permanent (308).
+not repeated and the title stays within search-result width. Meta descriptions are kept at 160 characters or fewer. The changelog sets
+`tableOfContents: false` and renders its own SSG timeline, sticky search/filter
+bar, and series-grouped archive (`ChangelogPage.astro`) instead of Starlight's
+sidebar table of contents. The `www.bunqueue.dev` to `bunqueue.dev` redirect is
+a Vercel domain setting rather than repository configuration and should be
+permanent (308).
 
 `test/docs-seo.test.ts` covers the hosting policy, deterministic current-only
 page discovery, escaped/idempotent metadata, and actual temporary build output.
@@ -673,7 +681,7 @@ Simulator, Production, Databases, Configuration, Env Vars, Security, Native TLS,
 Edge, Troubleshooting, FAQ), and Reference (TypeScript Types, HTTP API split
 into overview + 5 sub-pages, TCP Protocol, Benchmarks, Architecture Internals,
 Glossary, Changelog, Contributing). Blog posts are
-listed on `/blog/`, where `BlogIndex.astro` defaults to the `Articles` filter
+listed on `/blog/`, where `BlogIndex.astro` defaults to the `Featured` filter
 so engineering posts are surfaced ahead of generated `bunqueue-v*` release
 notes. `Header.astro` also loads the shared navigation, reading, diagram, and
 table styles from `docs-navigation.css`, `docs-reading.css`,
@@ -692,12 +700,15 @@ link and overview anchor do not lead into Starlight's hidden title panel.
 `docs/src/lib/rehypeTableLabels.ts`, registered as a rehype plugin on the
 Markdown processor (MDX inherits it), wraps authored tables in
 `.docs-table-scroll` at build time, copies each column header's text onto the
-cells below it as `data-label`, and gives the table explicit ARIA roles. Below
-600px `docs-tables.css` turns every such table into one card per row so no
-reference table scrolls sideways on a phone; tables with more than 40 rows stay
-horizontally scrollable inside `.docs-table-scroll`. `DocsTables.astro`
-enhances those scroll wrappers with ResizeObserver keyboard-focusable landmarks
-when overflowing.
+cells below it as `data-label`, and gives the table explicit ARIA roles. On
+mobile and tablet widths, `docs-tables.css` and `BenchCompareTable.astro` keep
+every table as a real native HTML `<table>` (`display: table`) with visible
+`<thead>` headers, unbroken inline code values, and smooth touch horizontal
+scroll inside `.docs-table-scroll` / `.bqt-wrap` (never collapsing rows into
+stacked cards), while scoping all rules via `:not(:where(.not-content *))`.
+`DocsTables.astro` enhances those scroll wrappers with ResizeObserver
+keyboard-focusable landmarks and scroll-shadow overflow indicators when
+overflowing.
 
 Content width is `--sl-content-width: 56rem` with prose capped at
 `--docs-measure: 70ch` (inside `docs-theme.css` and `docs-reading.css`,
@@ -716,8 +727,12 @@ keyboard navigation, wide tables, search, and a narrow mobile viewport.
 contrast on primary buttons and `::selection`, and opaque frosted
 `mobile-starlight-toc nav` bar), it holds the remaining `bq-*` primitives that
 authored pages and scripts use directly: the page hero and wrapper, scrollable
-`.bq-figure` inline SVG figures, cards, blog cards, and the `bq-cl-*` changelog
-feed built by `docs/public/bq-changelog.js`. Legacy `.bq-diag-*`, `.bq-sim-*`,
+`.bq-figure` inline SVG figures, cards, and blog cards. The `/changelog/` timeline
+is pre-rendered at build time by `docs/src/components/ChangelogPage.astro`
+(`docs/src/lib/changelogParser.ts`, `docs/src/lib/changelogController.ts`, scoped
+`docs/src/styles/changelog.css`) directly from `docs/src/content/docs/changelog.md`,
+paired with `CollectionPage` + `ItemList` JSON-LD in `Head.astro` and the raw
+`/changelog.md` Markdown twin. Legacy `.bq-diag-*`, `.bq-sim-*`,
 `.hp-code-window`, `docs/public/bq-inter.js`, and `docs/public/bq-sim.js` rules
 and scripts were removed after every page migrated to the unified 2D diagram
 primitives under `docs/src/components/diagrams/`. Before deleting a rule as unused,

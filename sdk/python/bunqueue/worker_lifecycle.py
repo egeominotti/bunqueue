@@ -16,6 +16,7 @@ class WorkerLifecycle:
 
     def _init_runtime_state(self) -> None:
         self._active: Dict[int, Tuple[str, str]] = {}
+        self._ack_candidates: set[int] = set()
         self._delivery_seq = 0
         self._cancelled: Dict[str, Optional[str]] = {}
         self._job_threads: Dict[int, int] = {}
@@ -186,8 +187,34 @@ class WorkerLifecycle:
         with self._active_lock:
             return job_id in self._cancelled
 
+    def _mark_ack_queued(self, delivery_id: int) -> None:
+        with self._active_lock:
+            self._ack_candidates.discard(delivery_id)
+
+    def _retire_ack_candidate(self, delivery_id: int) -> None:
+        if self._ack_batcher is None:
+            return
+        with self._active_lock:
+            removed = delivery_id in self._ack_candidates
+            if removed:
+                self._ack_candidates.discard(delivery_id)
+        if removed:
+            self._ack_batcher.notify_capacity_changed()
+
+    def _dynamic_ack_ceiling(self, pending_count: int) -> int:
+        with self._active_lock:
+            unqueued = len(self._ack_candidates)
+            free = (
+                0
+                if (self._stop.is_set() or self._paused.is_set())
+                else max(0, self.concurrency - len(self._active))
+            )
+        return pending_count + unqueued + free
+
     def pause(self) -> None:
         self._paused.set()
+        if self._ack_batcher is not None:
+            self._ack_batcher.request_flush()
 
     def resume(self) -> None:
         self._paused.clear()

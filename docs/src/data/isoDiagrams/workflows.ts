@@ -5,7 +5,7 @@ export const WORKFLOWS_ISO = {
     eyebrow: 'Durable Execution Engine',
     title: 'Chain checkpointed steps, branches, sleeps, signals, and Saga rollbacks',
     caption:
-      '<strong>Zero extra orchestrator:</strong> run multi-step workflows straight on SQLite or multi-pod PostgreSQL 17-19—crashes resume from the last finished step, never from scratch.',
+      '<strong>Zero extra orchestrator:</strong> run multi-step workflows straight on SQLite or multi-pod PostgreSQL 17-19. Crashes resume from the last finished step, never from scratch.',
     scene: {
       kind: 'dag',
       root: { label: 'Workflow Run', sub: 'engine.start()', tone: 'pink' },
@@ -40,7 +40,7 @@ export const WORKFLOWS_ISO = {
         { badge: 'DONE', label: 'Final Output', sub: 'getExecution(id)', tone: 'teal' },
       ],
       edges: ['register', 'checkpoint', 'complete'],
-      footer: 'Zero external Temporal/Inngest servers required—runs in your app process',
+      footer: 'Zero external Temporal/Inngest servers required; runs in your app process',
     },
   },
   'guide/workflow/steps': {
@@ -220,14 +220,14 @@ export const WORKFLOWS_ISO = {
       ],
       leftEdge: 'agent turns',
       rightEdge: 'durable guarantees',
-      footer: 'Never imposes a default model—bring your own provider, keys, and harness',
+      footer: 'Never imposes a default model: bring your own provider, keys, and harness',
     },
   },
   'guide/ai-gpu-queues': {
-    eyebrow: 'AI, LLM & GPU Operational Backbone',
-    title: 'Replace 5 separate AI infra pieces with one MIT queue & workflow binary',
+    eyebrow: 'AI, LLM & GPU Architecture',
+    title: 'One MIT queue and workflow binary for LLM APIs, GPU pools, and agents',
     caption:
-      '<strong>Built for AI &amp; GPU fleets:</strong> enforce 64-bit TPM budgets with <code>weight</code>, route H100/A100 pools via <code>tags</code>, burst onto spot tiers with <code>minWaitMs</code>/<code>minWaiting</code>, and stream tokens over SSE.',
+      '<strong>From single SQLite file to GPU pools:</strong> enforce 64-bit TPM budgets with <code>weight</code>, route workers via <code>tags</code>, spill onto overflow tiers with <code>minWaitMs</code>/<code>minWaiting</code>, and stream tokens over SSE.',
     scene: {
       kind: 'hub',
       left: [

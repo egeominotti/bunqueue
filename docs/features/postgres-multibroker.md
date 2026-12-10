@@ -1,6 +1,6 @@
 # PostgreSQL 17–19 Multi-Broker Persistence
 
-> **Category:** Persistence · **Source:** `src/infrastructure/persistence/postgres.ts`, `src/infrastructure/persistence/postgres/`, `src/application/postgresQueueManager.ts`, `src/application/postgres-queue-manager/`, `src/infrastructure/server/storageAdapter.ts`, `src/infrastructure/server/storageManager.ts`, `src/infrastructure/cloud/queueAdapter/`, `docker-compose.postgres.yml`
+> **Category:** Persistence · **Source:** `src/infrastructure/persistence/postgres.ts`, `src/infrastructure/persistence/postgres/`, `src/application/postgresQueueManager.ts`, `src/application/postgres-queue-manager/`, `src/infrastructure/server/storageAdapter.ts`, `src/infrastructure/server/storageManager.ts`, `src/infrastructure/cloud/queueAdapter/`, `docker-compose.postgres.yml`, `docker-compose.postgres-5nodes.yml`
 
 ## Purpose
 
@@ -86,7 +86,7 @@ The session timeouts follow the server configuration's rule instead (²):
   uses the default. Anything else (`0`, a negative or sub-millisecond value, `NaN`,
   an infinity, a larger value) throws a `RangeError` that names the setting, for
   example `PostgreSQL storage statementTimeoutMs must be a finite number of
-  milliseconds between 1 and 2147483647 (got 0)`, before any connection exists.
+milliseconds between 1 and 2147483647 (got 0)`, before any connection exists.
   Programmatic `PostgresStorageConfig` and the server configuration
   (`src/config/settings.ts`) therefore accept exactly the same values. Before,
   the runtime raised a value below 1 to 1 ms, which failed nearly every
@@ -121,10 +121,25 @@ plan order (index order or heap order), not in input order. Its callers index th
 result by ID. Shared dependency-lock helpers live in `postgres/dependencyLocks.ts`,
 and `postgres-queue-manager/waitCompletion.ts` isolates PostgreSQL `WaitJob`
 waiting and abort handling.
-The high-volume path is split further: `batchAdmission.ts`, `claimSelection.ts`,
-`claimBatch.ts`, `batchCompletion.ts`, `batchEvents.ts`, and
+The high-volume path is split further: `batchAdmission.ts`, `batchAdmissionSql.ts`,
+`claimSelection.ts`, `claimBatch.ts`, `batchCompletion.ts`, `batchEvents.ts`, and
 `completionEvents.ts` keep candidate selection, bulk SQL, event retention, and
-metric aggregation out of the single-job implementations. `metricWrites.ts`
+metric aggregation out of the single-job implementations. Independent single-job
+admissions (`insert`, when free of `dependsOn`, `parentId`, and `groupMaxSize`)
+share the `admitPostgresJobsBatchWithAdmissions` CTE fast path with automatic
+rollback-and-fallback to `admitPostgresJob` on `PostgresBatchAdmissionConflict`
+(`customId` / live `unique_key` collisions). `batchAdmissionSql.ts` coalesces the
+canonical advisory-lock hierarchy (`queue-lifecycle` shared → `dependency-completion` →
+`admission`), `clock_timestamp()` sampling, and FIFO `group_order` allocation into
+one `MATERIALIZED` preamble CTE, coalesces `INSERT INTO bunqueue_jobs ... ON CONFLICT
+DO NOTHING`, `bunqueue_queue_state` registration, and the `bunqueue_completions`
+tombstone probe into a second CTE (for chunks `<= 1,000`), and rebases implicit
+`createdAt`/`runAt`/`lastHeartbeat` timestamps from the transaction clock via
+`resolvePostgresPushClock` (`directAdmissions.ts`) without a pre-transaction
+`now()` round-trip; `tryPrunePostgresQueueEventsInline` (`eventRetention.ts`)
+similarly folds `pg_notify` into the inline retention CTE whenever the queue is
+within `maxQueueEvents` (or retention is contended), and `batchEvents.ts` batches
+multi-queue notifications via `unnest`. `metricWrites.ts`
 and `metricSchema.ts` own canonical-order exact bucket and lifetime-total
 updates for both single and batch terminal paths: open transactions stage
 increments and optional expired-bucket prune cutoffs (`prune_before`) into
@@ -283,7 +298,7 @@ TCP connections on healthy → degraded transitions (with per-socket
 blocking on dead-DB release loops, logging the internal degradation `reason`
 from `status.error` on the server without changing client responses) and
 fast-fails subsequent storage-dependent TCP commands with `'Storage unavailable'`
-+ socket close so persistent pools reconnect immediately to healthy peers
+plus socket close so persistent pools reconnect immediately to healthy peers
 instead of hanging until the 30-second `Command timeout`
 (`test/repro-tcp-degraded-storage-shedding.test.ts`).
 `PostgresBrokerHeartbeatController` (`brokerHeartbeat.ts`) bounds each broker
@@ -347,7 +362,9 @@ catalog fingerprint. It skips all DDL only when its own
 `POSTGRES_SCHEMA_VERSION` is already present (27 in this release) and every
 guarded object matches, so a broker joining a healthy live cluster does not
 request locks on active job tables.
-The v27 migration adds `bunqueue_job_streams (namespace, job_id, seq, event, payload, created_at, PRIMARY KEY (namespace, job_id, seq))` and `bunqueue_job_streams_created_idx (namespace, created_at)` (defined in `jobStreamSchema.ts`, catalog-fingerprinted in `schemaFingerprint.ts`) plus a lazy cross-broker `PostgresJobStreamHub` (`jobStreamHub.ts`) using lightweight `NOTIFY bunqueue_job_streams` wakeups (`<1 KiB` JSON) and single-snapshot `REPEATABLE READ, READ ONLY` `getPostgresJobStream()` reads with a guaranteed pre-`done` final PostgreSQL read on terminal job events so cross-broker streams never lose the final chunk even when `removeOnComplete: true`. Stream rows are bounded per job (`1,024` chunks / `2 MiB`), cleared on explicit removal/cancellation/obliteration/clean, and lazily swept past the 5-minute post-terminal TTL (preserving active, waiting, delayed, prioritized, and waiting-children jobs) by `pruneExpiredPostgresJobStreams()` during periodic maintenance.
+
+The v27 migration adds `bunqueue_job_streams (namespace, job_id, seq, event, payload, created_at, PRIMARY KEY (namespace, job_id, seq))` and `bunqueue_job_streams_created_idx (namespace, created_at)` (defined in `jobStreamSchema.ts`, catalog-fingerprinted in `schemaFingerprint.ts`) plus a lazy cross-broker `PostgresJobStreamHub` (`jobStreamHub.ts`) using lightweight `NOTIFY bunqueue_job_streams` wakeups (`<1 KiB` JSON) and single-snapshot `REPEATABLE READ, READ ONLY` `getPostgresJobStream()` reads with a guaranteed pre-`done` final PostgreSQL read on terminal job events so cross-broker streams never lose the final chunk even when `removeOnComplete: true`. `appendPostgresJobStreamChunk()` (`jobStreams.ts`, `jobStreamQueries.ts`) executes as a single autocommit atomic CTE (validating live job existence, allocating the next `seq` under a transaction-scoped job advisory lock, inserting the chunk, trimming over-cap rows, and sending `pg_notify` in one round-trip) with a bounded per-store `LRUMap` `(lastSeq, upperBoundBytes)` hint that skips the `SUM(octet_length(payload))` window scan when provably under the `1,024`-chunk / `2 MiB` caps while falling back atomically on miss or cap proximity. Stream rows are bounded per job (`1,024` chunks / `2 MiB`), cleared on explicit removal/cancellation/obliteration/clean, and lazily swept past the 5-minute post-terminal TTL (preserving active, waiting, delayed, prioritized, and waiting-children jobs) by `pruneExpiredPostgresJobStreams()` during periodic maintenance.
+
 The v26 migration adds `bunqueue_jobs.tags TEXT[] NOT NULL DEFAULT '{}'` and
 partial GIN index `bunqueue_jobs_tags_gin_idx` (`WHERE state IN ('waiting',
 'prioritized', 'delayed')`, both fingerprinted in `schemaFingerprint.ts`) plus
@@ -360,6 +377,7 @@ probes, and `claimSelectionTags.ts` handles tag-filtered ungrouped (`@>`) and
 grouped (`BOOL_AND(ready.tags_match) OVER (PARTITION BY group_id ORDER BY
 group_position)` strict intra-group FIFO prefix) selection while leaving
 unfiltered SQL paths and query plans untouched.
+
 The v25 migration adds `bunqueue_jobs.weight BIGINT NOT NULL DEFAULT 1` and
 widens `bunqueue_queue_state.rate_limit` and `bunqueue_queue_state.rate_count`
 from `INTEGER` to `BIGINT` (all fingerprinted in `schemaFingerprint.ts`) so
@@ -372,17 +390,20 @@ solo on an empty window and accumulating `rate_count += totalWeight` in
 `SUM(weight) OVER (PARTITION BY group_id ORDER BY group_position)` prefix weight
 with an oversize head branch on empty group windows, and `groupClaims.ts`
 accumulates `claimed_weight` in `BIGINT`.
+
 The v24 migration adds nullable `bunqueue_jobs.lease_duration_ms BIGINT`
 (fingerprinted in `schemaFingerprint.ts`) so claims persist the worker's
 requested `lockTtl` (`postgresStoredLeaseMs`) independently of `stallTimeout`
 clamping and `job.lastHeartbeat`, and every transition out of `'active'` clears
 it to `NULL`.
+
 The v23 migration adds `bunqueue_metric_pending` (including `prune_before`) and
 its `DEFERRABLE INITIALLY DEFERRED` `bunqueue_apply_metric_pending` constraint
 trigger (`metricSchema.ts`, fingerprinted in `schemaFingerprint.ts`,
 `schemaInitialization.ts`, and `schemaCompatibility.ts`) so neither metric
 updates nor expired-bucket pruning lock global bucket/total rows across network
 round-trips.
+
 The v22 migration adds three partial indexes on `bunqueue_jobs`
 (`bunqueue_jobs_completed_recent_idx`, `bunqueue_jobs_non_completed_idx`, and
 `bunqueue_jobs_fifo_ready_idx`) to eliminate startup temp-disk sorts and allow
@@ -449,6 +470,7 @@ paths (`clearIdleReleaseSession()`), clears `clientReleaseSessions` in
 on explicit unregister, client disconnect, and stale-worker sweeps, preventing
 unbounded broker-memory retention across pooled connections, ephemeral queues,
 and multiple brokers.
+
 The v17 migration upgrades the shared commit sequencer to the same
 domain-separated lock encoding as runtime writers. The additive v16 migration
 adds broker-session fencing to broker, lease, and
@@ -1591,6 +1613,7 @@ retain their existing host-clock behavior.
   untouched. PostgreSQL requires `maxQueueEvents >= 1`; zero is rejected
   explicitly because multi-broker convergence requires a durable journal row.
   Memory and SQLite keep their existing zero-retention behavior.
+
 - DLQ `maxEntries` eviction and `maxAge` expiry publish one transactional queue
   invalidation per affected queue, regardless of the number of rows removed.
   Every broker then replaces its compatibility snapshot from PostgreSQL instead
@@ -2293,8 +2316,9 @@ evidence, not a capacity benchmark.
 
 - **Targeted prune eviction without full-queue reload storms, non-blocking lock contention deferral, and batched prune outbox writes** (`completionLifecycle.ts`, `postCommitMaintenance.ts`, `store.ts`, `runtimeMaintenance.ts`, `dlqLifecycle.ts`, `events.ts`, `batchSnapshot.ts`, `projectionRefreshes.ts`, `snapshot.ts`, `state.ts`): `prunePostgresCompletionTombstones()` and its non-blocking counterpart `tryPrunePostgresCompletionTombstones()` run a lockless `hasCompletionRetentionOverflow()` pre-check on `bunqueue_completions_recent_idx`, exit as soon as `batch.selected < limit` (eliminating the wasted second empty-pass transaction), and batch all per-queue `completions-pruned` outbox inserts into one `INSERT INTO bunqueue_events ... FROM unnest(...) WITH ORDINALITY ... RETURNING id, queue` plus one batched `SELECT pg_notify(...) FROM unnest(...)` carrying `retentionRequested: true` and the pruned job IDs instead of serial per-queue `recordPostgresEvent()` calls or queue-wide invalidations (`queue-completions-pruned` / `queue-dlq-pruned`). Post-commit (`store.ts`), periodic, and startup (`runtimeMaintenance.ts`) sweeps call `tryPrunePostgresCompletionTombstones()` (`pg_try_advisory_xact_lock`); when a peer already holds the namespace-global `completion-retention` lock, `PostgresPostCommitMaintenance` treats `POSTGRES_MAINTENANCE_CONTENDED` as non-degrading, clears stale prior errors, and schedules a deferred retry on `retryDelayMs` so healthy peers never hit `55P03` lock timeouts or flip `/ready` to `503` while still converging once the lock releases (`test/repro-postgres-event-drain-stall-and-completion-lock.test.ts`). Receiving brokers evict only those IDs locally (`evictPrunedCompletions` / `evictPrunedDlq`) with per-job refresh superseding and startup-buffer replay, eliminating the full-queue `REPEATABLE READ` reload storms and gigabytes of temporary spill under sustained multi-pod retention (`test/repro-postgres-completion-prune-no-queue-reload.test.ts`, `test/repro-postgres-enterprise-wave-a.test.ts`). Repeat `ackBatch()` in `terminalDelivery.ts` likewise refreshes only the affected IDs and new repeat successor IDs grouped by queue (`refreshJobs(ids, queue)`) instead of reloading full queues.
 - **Cross-queue `40P01` metric deadlock elimination, deferred-commit partition isolation, & throttled commit-time bucket GC** (`outcomes.ts`, `recovery.ts`, `flowFailures.ts`, `metricSchema.ts`, `metricWrites.ts`, `schema.ts`, `schemaCompatibility.ts`, `schemaFingerprint.ts`, `schemaInitialization.ts`, `transactionRetry.ts`): `failParentOnFailure` and lease-expiry recovery defer per-queue `'failed'` metric writes and flush them once in canonical sorted queue order via `recordPostgresMetricAdditions()` at transaction end (with `recoverExpiredPostgresLeases()` wrapped in `runPostgresTransactionWithRetry`), eliminating cross-queue `40P01` deadlocks. `recordPostgresMetricAdditions()` stages both per-transaction deltas and optional minute-throttled `prune_before` cutoffs (cached once per 60 s minute bucket per `(namespace, queue, type, limit)` in a `PostgresContext`-scoped `WeakMap` committed only after `runPostgresTransactionWithRetry` commits) into `bunqueue_metric_pending`, and the `DEFERRABLE INITIALLY DEFERRED` `bunqueue_apply_metric_pending` trigger (schema v23) executes expired-bucket pruning (`ORDER BY queue, metric_type, minute FOR UPDATE OF bucket SKIP LOCKED`) and bucket/total upserts inside PostgreSQL `COMMIT` after `event-commit(ns)`, preventing both `idle in transaction` partitioned-peer `55P03` lock convoys and AB-BA `40P01` prune/commit deadlocks (`test/repro-postgres-metric-deferred-commit.test.ts`).
-- **Grouped claim `SKIP LOCKED`, group-state retention, and cron isolation** (`claimSelection.ts`, `groupStateRetention.ts`, `crons.ts`): `selectGroupedCandidates()` applies `LIMIT` after `FOR UPDATE OF job SKIP LOCKED` rather than inside the `selected` CTE so row-locked top candidates never under-claim parallel pulls; `groupStateRetention.ts` adds `AND NOT EXISTS (live job)` to `UPDATE bunqueue_group_state SET last_served = NULL` so concurrent inserts never have `last_served` cleared; `processPostgresCrons()` filters `next_run > 0` (preventing exhausted crons from refiring infinitely) and commits each due cron in its own `runPostgresTransactionWithRetry` transaction so one poison-pill cron cannot abort sibling crons (`reconcilePostgresCronsOnStartup()` skips `max_limit`-exhausted rows while preserving overdue restart reconciliation; `test/repro-postgres-enterprise-wave-a.test.ts`).
+- **Grouped claim `SKIP LOCKED`, group-state retention, and batched cron isolation** (`claimSelection.ts`, `groupStateRetention.ts`, `crons.ts`, `cronBatch.ts`): `selectGroupedCandidates()` applies `LIMIT` after `FOR UPDATE OF job SKIP LOCKED` rather than inside the `selected` CTE so row-locked top candidates never under-claim parallel pulls; `groupStateRetention.ts` adds `AND NOT EXISTS (live job)` to `UPDATE bunqueue_group_state SET last_served = NULL` so concurrent inserts never have `last_served` cleared; `processPostgresCrons()` / `drainDuePostgresCrons()` filters `next_run > 0` (preventing exhausted crons from refiring infinitely) and drains up to `maxDrain = Math.max(limit, 1000)` due crons per flight in keyset-paginated `(next_run, name)` chunks (`chunkSize = Math.min(limit, 100)`), running a single `runPostgresTransactionWithRetry` batched transaction per chunk (`ORDER BY name ASC FOR UPDATE SKIP LOCKED`, `admitPostgresJobsBatchWithAdmissions`, and `UPDATE bunqueue_crons ... FROM unnest(...)`) with automatic rollback and per-cron serial fallback (`processCronNamesSerially`) on intra-batch `uniqueKey` conflicts or poison-pill errors (`reconcilePostgresCronsOnStartup()` skips `max_limit`-exhausted rows while preserving overdue restart reconciliation; `test/repro-postgres-enterprise-wave-a.test.ts`).
 - **Event-stream teardown, per-step liveness refresh, sticky-503 prevention, commit-GC backoff, rate-limit status, and lease-renewal contention resilience** (`events.ts`, `storageHealth.ts`, `runtime.ts`, `telemetry.ts`, `eventRetention.ts`, `eventCommitGc.ts`, `queries.ts`, `leaseRenewal.ts`, `application/postgres-queue-manager/lease.ts`): `PostgresEventStream.close()` wraps `subscription.unlisten()` in `try/finally` so pending waiters always unblock even during PostgreSQL failover; `drainLoop()` and `convergeEventRetention()` refresh `PostgresStorageHealthTracker.touchFlight('event-stream')` after each completed SQL round-trip (including inside `tryTrimPostgresQueueEvents()` / `prunePostgresQueueEvents()` / `synchronizedRetainedEventCount()`) so multi-step drains under elevated WAN latency never falsely trigger `stallThresholdMs` degradation while genuinely hung queries still fail at the exact threshold (`test/repro-postgres-event-drain-stall-and-completion-lock.test.ts`); `drain()` clears stale `event-stream` health errors on idle catch-up polls; `PostgresEventCommitGc` applies exponential error backoff (`250 ms` × `2^(n-1)`, capped at `idleDelayMs`, default `60 s`) instead of hot-looping at 40 qps during outages; `renewPostgresLeases()` wraps its fenced renewal transaction in `runPostgresTransactionWithRetry()` so transient `40001`/`40P01`/`55P03` rollbacks retry instead of dropping active renewals; `PostgresQueueManagerLease.renewLeaseBatch()` queues non-blocking `projectionRefreshes.request()` when a concurrent `updateProgress()`/event supersedes the direct projection ticket of an already-renewed lease instead of blocking `JobHeartbeat`/`JobHeartbeatB` on a synchronous `refreshJobs()` round-trip (while unrenewed/stale tokens still synchronously repair via `refreshJobs()`, `test/repro-postgres-lease-renewal-contention.test.ts`); and `PostgresQueueManagerQueries.getQueueLimitStatus()` returns `rateLimitTtl: 0` when a rate limit is null/expired and clamps `rateLimitTtl` to `[0, duration]` under negative host clock skew (`test/repro-k8s-drain-events-gc-ratelimit.test.ts`, `test/repro-postgres-workflow-enterprise-wave-c.test.ts`).
+- **Hot-path SQL, binary `BYTEA[]` transport, and zero-reload direct event projections** (`directEvents.ts`, `directAdmissions.ts`, `startup.ts`, `state.ts`, `delivery.ts`, `terminalDelivery.ts`, `claimSelection.ts`, `claimSelectionTags.ts`, `groupClaims.ts`, `claims.ts`, `expiry.ts`, `eventRetention.ts`, `batchEvents.ts`, `batchAdmission.ts`, `claimBatch.ts`, `batchCompletion.ts`, `leaseRenewal.ts`, `dependencyPromotion.ts`, `context.ts`): `PostgresDirectEvents` coordinates locally committed writes (`push`, `pushBatch`, `claim`, `ack`, `ackBatch`) with commit-ordered journal events so neither the originating broker nor peer brokers issue redundant `loadJobProjections()` queries when an event already carries an authoritative job/state payload (or a `removeOnComplete` completion payload), falling back to `projectionRefreshes` on concurrent remote interleavings, invalidations, or missing payloads (verified in TLC `PgDirectEventProjection.tla`: `199,586,662` generated / `45,533,897` distinct states, depth `30`, `0` errors; remote events during an active `queueLoads.isLoading(queue)` refresh fall back to `projectionRefreshes` to preserve #161 read-model fencing; `test/repro-postgres-profiling-hotpaths.test.ts`). Batch writers send native `BYTEA[]` arrays via `tx.array(..., 'BYTEA')` instead of Base64-encoded `TEXT[]` + `decode()`, pin every `UPDATE bunqueue_jobs ... FROM unnest(...)` with `AND job.id = ANY($ids)` to prevent stale-statistics full-namespace scans, select ungrouped claim candidates directly with `FOR UPDATE OF job SKIP LOCKED` (eliminating the self-join CTE) and grouped candidates via `capacities AS MATERIALIZED` + `CROSS JOIN LATERAL` on `bunqueue_jobs_group_ready_idx` (`AND job.group_id IS NOT NULL`) + ordered `selected AS MATERIALIZED` with a `LATERAL` `FOR UPDATE SKIP LOCKED` outer `LIMIT`, drive `repairResolvedPostgresDependencyConsumers` from a `WITH RECURSIVE` loose index scan over `bunqueue_dependencies_pkey` joined by primary key to `bunqueue_jobs` (avoiding full-queue scans when no live dependency rows exist), bound `PostgresDirectEvents.invalidationEpochs` with an `LRUMap(4096)` advancing a monotonic floor epoch on eviction, skip `removeClientWorkers` SQL deletes on disconnects of producer-only `clientId`s via a bounded `seenWorkerClients` `LRUMap(8192)` in `PostgresQueueManagerServices` (`test/repro-postgres-round2-profiling-optimizations.test.ts`), stage `bunqueue_metric_pending` before `bunqueue_events` so the deferred metric trigger runs before the `event-commit` advisory lock is held longer than necessary, collapse inline event retention into one CTE (`tryPrunePostgresQueueEventsInline`), skip empty TTL transactions in `expirePendingPostgresJobs()` via a 1-row autocommit probe on `bunqueue_jobs_ttl_pending_idx`, and cache per-context `exclusiveQueueHints` in `claims.ts` to skip wasted `FOR SHARE` rollback+retry cycles on rate-limited, concurrency-limited, or grouped queues.
 
 ## Related docs
 

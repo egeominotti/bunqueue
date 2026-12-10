@@ -35,6 +35,7 @@ export {
 
 // Re-export client tracking
 export {
+  detachEndedClientJob,
   registerClientJob,
   unregisterClientJob,
   releaseClientJobs,

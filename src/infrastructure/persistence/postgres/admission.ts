@@ -23,6 +23,7 @@ import {
 } from './completionLifecycle';
 import type { PostgresJobRow, PostgresStoredJob } from './types';
 import { lockPostgresAdmissionKeys } from './batchAdmission';
+import { rebasePostgresJobClock } from './batchAdmissionSql';
 import type { PostgresAdmissionResult } from './admissionResult';
 import { linkedPostgresParentQueue, lockPostgresAdmissionParent } from './admissionParent';
 import { lockPostgresAdmissionQueues, registerPostgresAdmissionQueues } from './queueLifecycle';
@@ -149,6 +150,7 @@ export interface AdmitPostgresJobOptions {
   readonly preparedFlow?: { readonly now: number };
   readonly groupMaxSize?: number;
   readonly groupCapacityLocksHeld?: boolean;
+  readonly rebaseTimestamps?: boolean;
   readonly signal?: AbortSignal;
 }
 
@@ -156,13 +158,12 @@ export interface AdmitPostgresJobOptions {
 export async function admitPostgresJob(
   tx: TransactionSQL,
   ctx: PostgresContext,
-  job: Job,
+  inputJob: Job,
   options: AdmitPostgresJobOptions = {}
 ): Promise<PostgresAdmissionResult> {
+  let job = inputJob;
   const parentQueue = options.linkParent === false ? null : linkedPostgresParentQueue(job);
-  if (!options.queueLifecycleLocksHeld) {
-    await lockPostgresAdmissionQueues(tx, ctx, [job.queue]);
-  }
+  if (!options.queueLifecycleLocksHeld) await lockPostgresAdmissionQueues(tx, ctx, [job.queue]);
   if (job.groupId && options.groupMaxSize !== undefined && !options.groupCapacityLocksHeld) {
     await lockPostgresGroupCapacity(tx, ctx, [{ queue: job.queue, groupId: job.groupId }]);
   }
@@ -173,7 +174,7 @@ export async function admitPostgresJob(
   if (!options.preparedFlow) await lockPostgresAdmissionKeys(tx, ctx, [job]);
   const now = options.preparedFlow?.now ?? (await databaseNow(tx));
   assertPostgresOperationNotAborted(options.signal);
-
+  if (options.rebaseTimestamps) job = rebasePostgresJobClock(job, now, true);
   const existingById = await findById(tx, ctx, String(job.id));
   if (existingById) {
     if (options.rejectExisting) throw new Error(`Flow job ${String(job.id)} already exists`);

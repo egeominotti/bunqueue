@@ -4,6 +4,7 @@ import type {
   Job,
   JobStateType,
   JobOptions,
+  RepeatOptions,
   JobJson,
   JobJsonRaw,
   ChangePriorityOpts,
@@ -11,13 +12,18 @@ import type {
   DlqEntry,
 } from './types';
 import {
+  buildBackoffOpts,
+  buildJobJson,
+  buildJobJsonRaw,
   buildJobOpts,
   buildParentKey,
+  buildParentOpts,
   buildRepeatJobKey,
+  buildRepeatOpts,
   extractParent,
   resolvePublicJobPayload,
+  setJobOptsProperty,
 } from './jobHelpers';
-import { serializeReturnvalue } from './queue/jobMetadata';
 import { convertDlqEntry } from './dlqConversion';
 import type {
   CreatePublicJobOptions,
@@ -58,13 +64,41 @@ class PublicJob<T> implements Job<T> {
   readonly stalledCounter: number;
   readonly priority: number;
   readonly parentKey?: string;
-  readonly opts: JobOptions;
+  readonly opts!: JobOptions;
   readonly token?: string;
   readonly processedBy?: string;
   readonly deduplicationId?: string;
   readonly repeatJobKey?: string;
   readonly attemptsStarted: number;
   readonly #ctx: JobContext;
+  readonly #parentOpts: { id: string; queue: string } | undefined;
+  readonly #repeatOpts: RepeatOptions | undefined;
+  readonly #backoffOpts: JobOptions['backoff'];
+  readonly #lifo: boolean;
+  readonly #uniqueKey: string | null;
+  #opts: JobOptions | undefined;
+
+  static readonly #lazyOpts: PropertyDescriptor = {
+    get(this: PublicJob<unknown>): JobOptions {
+      const value = (this.#opts ??= buildJobOpts(
+        this.#ctx.job,
+        this.priority,
+        this.delay,
+        this.#parentOpts,
+        this.#repeatOpts,
+        this.#backoffOpts,
+        this.#lifo,
+        this.#uniqueKey
+      ));
+      return setJobOptsProperty(this, value);
+    },
+    set(this: PublicJob<unknown>, value: JobOptions): void {
+      if (Object.isFrozen(this)) throw new TypeError("Cannot assign to read only property 'opts'");
+      this.#opts = setJobOptsProperty(this, value);
+    },
+    enumerable: true,
+    configurable: true,
+  };
 
   constructor(ctx: JobContext) {
     const { job, name } = ctx;
@@ -86,7 +120,12 @@ class PublicJob<T> implements Job<T> {
     this.stalledCounter = job.stallCount;
     this.priority = job.priority;
     this.parentKey = buildParentKey(job);
-    this.opts = buildJobOpts(job);
+    this.#parentOpts = buildParentOpts(job);
+    this.#repeatOpts = buildRepeatOpts(job.repeat);
+    this.#backoffOpts = buildBackoffOpts(job);
+    this.#lifo = job.lifo;
+    this.#uniqueKey = job.uniqueKey;
+    Object.defineProperty(this, 'opts', PublicJob.#lazyOpts);
     this.token = ctx.token;
     this.processedBy = ctx.processedBy ?? job.processedBy;
     this.deduplicationId = job.customId ?? job.uniqueKey ?? undefined;
@@ -96,28 +135,24 @@ class PublicJob<T> implements Job<T> {
   }
 
   updateProgress(progress: number | object, message?: string): Promise<void> {
-    const fn = this.#ctx.updateProgress;
-    return fn ? fn(this.id, progress, message) : Promise.resolve();
+    return this.#ctx.updateProgress?.(this.id, progress, message) ?? Promise.resolve();
   }
   log(message: string): Promise<void> {
-    const fn = this.#ctx.log;
-    return fn ? fn(this.id, message) : Promise.resolve();
+    return this.#ctx.log?.(this.id, message) ?? Promise.resolve();
   }
   stream(data: unknown, opts?: { readonly event?: string }) {
-    const fn = this.#ctx.stream;
-    return fn ? fn(this.id, data, opts) : Promise.reject(new Error('stream: no connection'));
+    return (
+      this.#ctx.stream?.(this.id, data, opts) ?? Promise.reject(new Error('stream: no connection'))
+    );
   }
   getState(): Promise<JobStateType> {
-    const fn = this.#ctx.getState;
-    return fn ? fn(this.id) : Promise.resolve('unknown' as JobStateType);
+    return this.#ctx.getState?.(this.id) ?? Promise.resolve('unknown' as JobStateType);
   }
   remove(): Promise<void> {
-    const fn = this.#ctx.remove;
-    return fn ? fn(this.id) : Promise.resolve();
+    return this.#ctx.remove?.(this.id) ?? Promise.resolve();
   }
   retry(): Promise<void> {
-    const fn = this.#ctx.retry;
-    return fn ? fn(this.id) : Promise.resolve();
+    return this.#ctx.retry?.(this.id) ?? Promise.resolve();
   }
   getChildrenValues<R = unknown>(): Promise<Record<string, R>> {
     const fn = this.#ctx.getChildrenValues;
@@ -142,128 +177,86 @@ class PublicJob<T> implements Job<T> {
     return (await this.getState()) === 'waiting-children';
   }
   updateData(data: T): Promise<void> {
-    const fn = this.#ctx.updateData;
-    return fn ? fn(this.id, data) : Promise.resolve();
+    return this.#ctx.updateData?.(this.id, data) ?? Promise.resolve();
   }
   promote(): Promise<void> {
-    const fn = this.#ctx.promote;
-    return fn ? fn(this.id) : Promise.resolve();
+    return this.#ctx.promote?.(this.id) ?? Promise.resolve();
   }
   changeDelay(delay: number): Promise<void> {
-    const fn = this.#ctx.changeDelay;
-    return fn ? fn(this.id, delay) : Promise.resolve();
+    return this.#ctx.changeDelay?.(this.id, delay) ?? Promise.resolve();
   }
   changePriority(prioOpts: ChangePriorityOpts): Promise<void> {
-    const fn = this.#ctx.changePriority;
-    return fn ? fn(this.id, prioOpts) : Promise.resolve();
+    return this.#ctx.changePriority?.(this.id, prioOpts) ?? Promise.resolve();
   }
   extendLock(lockToken: string, duration: number): Promise<number> {
-    const fn = this.#ctx.extendLock;
-    return fn ? fn(this.id, lockToken, duration) : Promise.resolve(0);
+    return this.#ctx.extendLock?.(this.id, lockToken, duration) ?? Promise.resolve(0);
   }
   clearLogs(keepLogs?: number): Promise<void> {
-    const fn = this.#ctx.clearLogs;
-    return fn ? fn(this.id, keepLogs) : Promise.resolve();
+    return this.#ctx.clearLogs?.(this.id, keepLogs) ?? Promise.resolve();
   }
   getDependencies(depOpts?: GetDependenciesOpts) {
-    const fn = this.#ctx.getDependencies;
-    return fn ? fn(this.id, depOpts) : Promise.resolve({ processed: {}, unprocessed: [] });
+    return (
+      this.#ctx.getDependencies?.(this.id, depOpts) ??
+      Promise.resolve({ processed: {}, unprocessed: [] })
+    );
   }
   getDependenciesCount(depOpts?: GetDependenciesOpts) {
-    const fn = this.#ctx.getDependenciesCount;
-    return fn ? fn(this.id, depOpts) : Promise.resolve({ processed: 0, unprocessed: 0 });
+    return (
+      this.#ctx.getDependenciesCount?.(this.id, depOpts) ??
+      Promise.resolve({ processed: 0, unprocessed: 0 })
+    );
   }
   moveToCompleted(returnValue: unknown, lockToken?: string, _fetchNext?: boolean) {
-    const fn = this.#ctx.moveToCompleted;
-    return fn ? fn(this.id, returnValue, lockToken) : Promise.resolve(null);
+    return this.#ctx.moveToCompleted?.(this.id, returnValue, lockToken) ?? Promise.resolve(null);
   }
   moveToFailed(error: Error, lockToken?: string, _fetchNext?: boolean) {
-    const fn = this.#ctx.moveToFailed;
-    return fn ? fn(this.id, error, lockToken) : Promise.resolve();
+    return this.#ctx.moveToFailed?.(this.id, error, lockToken) ?? Promise.resolve();
   }
   moveToWait(lockToken?: string) {
-    const fn = this.#ctx.moveToWait;
-    return fn ? fn(this.id, lockToken) : Promise.resolve(false);
+    return this.#ctx.moveToWait?.(this.id, lockToken) ?? Promise.resolve(false);
   }
   moveToDelayed(timestamp: number, lockToken?: string) {
-    const fn = this.#ctx.moveToDelayed;
-    return fn ? fn(this.id, timestamp, lockToken) : Promise.resolve();
+    return this.#ctx.moveToDelayed?.(this.id, timestamp, lockToken) ?? Promise.resolve();
   }
   moveToWaitingChildren(lockToken?: string, moveOpts?: { child?: { id: string; queue: string } }) {
-    const fn = this.#ctx.moveToWaitingChildren;
-    return fn ? fn(this.id, lockToken, moveOpts) : Promise.resolve(false);
+    return (
+      this.#ctx.moveToWaitingChildren?.(this.id, lockToken, moveOpts) ?? Promise.resolve(false)
+    );
   }
   waitUntilFinished(queueEvents: unknown, ttl?: number) {
-    const fn = this.#ctx.waitUntilFinished;
-    return fn
-      ? fn(this.id, queueEvents, ttl)
-      : Promise.reject(new Error('waitUntilFinished: no connection'));
+    return (
+      this.#ctx.waitUntilFinished?.(this.id, queueEvents, ttl) ??
+      Promise.reject(new Error('waitUntilFinished: no connection'))
+    );
   }
   discard(): void {
     this.#ctx.discard?.(this.id);
   }
   getFailedChildrenValues(): Promise<Record<string, string>> {
-    const fn = this.#ctx.getFailedChildrenValues;
-    return fn ? fn(this.id) : Promise.resolve({});
+    return this.#ctx.getFailedChildrenValues?.(this.id) ?? Promise.resolve({});
   }
   getIgnoredChildrenFailures(): Promise<Record<string, string>> {
-    const fn = this.#ctx.getIgnoredChildrenFailures;
-    return fn ? fn(this.id) : Promise.resolve({});
+    return this.#ctx.getIgnoredChildrenFailures?.(this.id) ?? Promise.resolve({});
   }
   removeChildDependency(): Promise<boolean> {
-    const fn = this.#ctx.removeChildDependency;
-    return fn ? fn(this.id) : Promise.resolve(false);
+    return this.#ctx.removeChildDependency?.(this.id) ?? Promise.resolve(false);
   }
   removeDeduplicationKey(): Promise<boolean> {
-    const fn = this.#ctx.removeDeduplicationKey;
-    return fn
-      ? fn(this.id)
-      : Promise.reject(
-          new Error('removeDeduplicationKey is not implemented — no server primitive available')
-        );
+    return (
+      this.#ctx.removeDeduplicationKey?.(this.id) ??
+      Promise.reject(
+        new Error('removeDeduplicationKey is not implemented — no server primitive available')
+      )
+    );
   }
   removeUnprocessedChildren(): Promise<void> {
-    const fn = this.#ctx.removeUnprocessedChildren;
-    return fn ? fn(this.id) : Promise.resolve();
+    return this.#ctx.removeUnprocessedChildren?.(this.id) ?? Promise.resolve();
   }
   toJSON(): JobJson<T> {
-    const job = this.#ctx.job;
-    return {
-      id: this.id,
-      name: this.name,
-      data: this.data,
-      opts: this.opts,
-      progress: job.progress,
-      delay: this.delay,
-      timestamp: this.timestamp,
-      attemptsMade: job.attempts,
-      stacktrace: this.stacktrace,
-      returnvalue: this.returnvalue,
-      failedReason: this.failedReason,
-      finishedOn: job.completedAt ?? undefined,
-      processedOn: job.startedAt ?? undefined,
-      queueQualifiedName: `bull:${job.queue}`,
-      parentKey: this.parentKey,
-    };
+    return buildJobJson(this, this.#ctx.job);
   }
   asJSON(): JobJsonRaw {
-    const job = this.#ctx.job;
-    return {
-      id: this.id,
-      name: this.name,
-      data: JSON.stringify(this.data),
-      opts: JSON.stringify(this.opts),
-      progress: JSON.stringify(job.progress),
-      delay: String(this.delay),
-      timestamp: String(this.timestamp),
-      attemptsMade: String(job.attempts),
-      stacktrace: this.stacktrace ? JSON.stringify(this.stacktrace) : null,
-      returnvalue: serializeReturnvalue(this.returnvalue),
-      failedReason: this.failedReason,
-      finishedOn: job.completedAt ? String(job.completedAt) : undefined,
-      processedOn: job.startedAt ? String(job.startedAt) : undefined,
-      parentKey: this.parentKey,
-    };
+    return buildJobJsonRaw(this, this.#ctx.job);
   }
 }
 

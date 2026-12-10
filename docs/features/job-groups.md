@@ -201,11 +201,17 @@ windows with database time, and calculates capacity from all `active` rows
 (holding each slot until completion, failure, release, or expired-lease recovery
 transitions the row out of `active`, preventing waiting siblings from leapfrogging
 an unrecovered expired head job) plus effective group rate/concurrency limits.
-Selection orders each group by
-priority ascending, `run_at`, `group_order`, then `id`, and takes one position from every
-eligible group before taking a second position. Priority `0` is first and
-positive priorities are ascending. The selected rows are fenced
-with `FOR UPDATE SKIP LOCKED`; budget consumption, rotation, active transitions,
+Selection computes per-group available slots in a `capacities AS MATERIALIZED`
+CTE, fetches only up to each group's available slots via `CROSS JOIN LATERAL`
+over `bunqueue_jobs_group_ready_idx` (avoiding full-queue window scans and
+nested-loop joins on `bunqueue_jobs_non_completed_idx`), orders each group by
+priority ascending, `run_at`, `group_order`, then `id`, and takes one position
+from every eligible group before taking a second position. Group-state
+discovery in `ensurePostgresGroupStates` (`groupClaims.ts`) uses a
+`WITH RECURSIVE` loose index scan over `bunqueue_jobs_group_ready_idx` so
+observing `G` ready groups takes `O(G)` index seeks rather than scanning every
+ready row. Priority `0` is first and positive priorities are ascending. The
+selected rows are materialized in claim order (`selected AS MATERIALIZED ... ORDER BY group_position, last_served NULLS FIRST, group_id`) and fenced via a `CROSS JOIN LATERAL (... FOR UPDATE OF job SKIP LOCKED)` lookup with an outer `LIMIT`, locking only the top `capacity` unlocked rows instead of joining every eligible candidate; budget consumption, rotation, active transitions,
 leases, and events commit in the same transaction. Multiple brokers therefore
 share one exact group budget and FIFO/round-robin order. Returning an active job
 to waiting through `moveActiveToWait` (including aborted mid-`PULL`/`PULLB`

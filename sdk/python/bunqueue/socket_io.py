@@ -12,12 +12,15 @@ import struct
 import sys
 import threading
 import time
+import weakref
 from typing import Any, Callable, Optional, Tuple
 
 from .errors import ConnectionClosedError
 
 _WRITE_CHUNK_BYTES = 65536
 _STDLIB_CREATE_CONNECTION = socket.create_connection
+_SNDTIMEO_CACHE: "weakref.WeakKeyDictionary[Any, int]" = weakref.WeakKeyDictionary()
+_SNDTIMEO_LOCK = threading.Lock()
 
 
 class TlsSocketState:
@@ -38,28 +41,48 @@ class WriteTimeoutError(TimeoutError):
         self.wrote_any = wrote_any
 
 
-def _timeval_candidates(seconds: Optional[float]) -> Tuple[bytes, ...]:
+def _normalize_timeout_ms(seconds: Optional[float]) -> int:
     if seconds is None or math.isinf(seconds):
-        sec, usec = 0, 0
-    else:
-        clamped = max(0.001, min(seconds, 3600.0))
-        sec = int(clamped)
-        usec = int((clamped - sec) * 1_000_000) or (1000 if sec == 0 else 0)
+        return 0
+    clamped = max(0.001, min(seconds, 3600.0))
+    return max(1, int(round(clamped * 1000.0)))
+
+
+def _timeval_candidates_ms(ms: int) -> Tuple[bytes, ...]:
+    sec, rem_ms = divmod(ms, 1000)
+    usec = rem_ms * 1000
     if sys.platform == "win32":
-        ms = 0 if sec == 0 and usec == 0 else max(1, sec * 1000 + usec // 1000)
         return (struct.pack("I", ms),)
     ll = struct.pack("ll", sec, usec)
     qq = struct.pack("qq", sec, usec)
     return (ll,) if ll == qq else (ll, qq)
 
 
+def _timeval_candidates(seconds: Optional[float]) -> Tuple[bytes, ...]:
+    return _timeval_candidates_ms(_normalize_timeout_ms(seconds))
+
+
 def _set_send_timeout(sock: Any, seconds: Optional[float]) -> None:
-    """Apply portable SO_SNDTIMEO without altering recv() timeout."""
+    """Apply portable SO_SNDTIMEO without altering recv() timeout (cached per socket)."""
     if not hasattr(socket, "SO_SNDTIMEO"):
         return
-    for raw in _timeval_candidates(seconds):
+    ms = _normalize_timeout_ms(seconds)
+    cacheable = True
+    try:
+        with _SNDTIMEO_LOCK:
+            if _SNDTIMEO_CACHE.get(sock) == ms:
+                return
+    except TypeError:
+        cacheable = False
+    for raw in _timeval_candidates_ms(ms):
         try:
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, raw)
+            if cacheable:
+                try:
+                    with _SNDTIMEO_LOCK:
+                        _SNDTIMEO_CACHE[sock] = ms
+                except TypeError:
+                    pass
             return
         except OSError:
             continue

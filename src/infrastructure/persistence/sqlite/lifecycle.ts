@@ -24,6 +24,7 @@ export class SqliteLifecycle extends SqliteTelemetry {
     }
 
     this.db.close();
+    this._closed = true;
   }
 
   getSize(): number {

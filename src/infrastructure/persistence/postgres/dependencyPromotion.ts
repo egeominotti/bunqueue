@@ -1,12 +1,7 @@
 import type { TransactionSQL } from 'bun';
 import { jobId, MAX_TIMELINE_ENTRIES, type Job, type JobId } from '../../../domain/types/job';
 import { recordPostgresJobEvents } from './batchEvents';
-import {
-  decodePostgresJob,
-  decodePostgresValue,
-  encodePostgresValue,
-  postgresByteaBase64,
-} from './codec';
+import { decodePostgresJob, decodePostgresValue, encodePostgresValue } from './codec';
 import type { PostgresContext } from './context';
 import {
   lockPostgresDependencyCompletions,
@@ -157,26 +152,29 @@ async function persistPromotions(
   prepared: readonly PreparedDependencyPromotion[]
 ): Promise<void> {
   if (prepared.length === 0) return;
+  const ids = tx.array(
+    prepared.map(({ job }) => String(job.id)),
+    'TEXT'
+  );
   await tx`
     UPDATE bunqueue_jobs AS parent
-    SET payload = decode(batch.payload_base64, 'base64'),
+    SET payload = batch.payload,
         state = batch.state,
         version = parent.version + 1
     FROM unnest(
+      ${ids},
       ${tx.array(
-        prepared.map(({ job }) => String(job.id)),
-        'TEXT'
-      )},
-      ${tx.array(
-        prepared.map(({ payload }) => postgresByteaBase64(payload)),
-        'TEXT'
+        prepared.map(({ payload }) => payload),
+        'BYTEA'
       )},
       ${tx.array(
         prepared.map(({ state }) => state),
         'TEXT'
       )}
-    ) AS batch(id, payload_base64, state)
-    WHERE parent.namespace = ${ctx.config.namespace} AND parent.id = batch.id
+    ) AS batch(id, payload, state)
+    WHERE parent.namespace = ${ctx.config.namespace}
+      AND parent.id = batch.id
+      AND parent.id = ANY(${ids})
   `;
 }
 
@@ -236,18 +234,46 @@ export async function repairResolvedPostgresDependencyConsumers(
   now: number
 ): Promise<JobId[]> {
   const rows = await tx<{ parent_id: string; payload: Uint8Array }[]>`
-    SELECT parent.id AS parent_id, parent.payload
-    FROM bunqueue_jobs AS parent
-    WHERE parent.namespace = ${ctx.config.namespace}
-      AND parent.queue = ${queue}
-      AND parent.state = 'waiting-children'
-      AND EXISTS (
-        SELECT 1 FROM bunqueue_dependencies AS dep
-        WHERE dep.namespace = parent.namespace AND dep.job_id = parent.id
+    WITH RECURSIVE has_waiting AS MATERIALIZED (
+      SELECT EXISTS (
+        SELECT 1
+        FROM bunqueue_jobs
+        WHERE namespace = ${ctx.config.namespace}
+          AND queue = ${queue}
+          AND state = 'waiting-children'
+      ) AS present
+    ),
+    dep_parents(job_id) AS (
+      (
+        SELECT dep.job_id
+        FROM bunqueue_dependencies AS dep
+        WHERE (SELECT present FROM has_waiting)
+          AND dep.namespace = ${ctx.config.namespace}
+        ORDER BY dep.job_id ASC
+        LIMIT 1
       )
+      UNION ALL
+      SELECT next_dep.job_id
+      FROM dep_parents
+      CROSS JOIN LATERAL (
+        SELECT dep.job_id
+        FROM bunqueue_dependencies AS dep
+        WHERE dep.namespace = ${ctx.config.namespace}
+          AND dep.job_id > dep_parents.job_id
+        ORDER BY dep.job_id ASC
+        LIMIT 1
+      ) AS next_dep
+    )
+    SELECT parent.id AS parent_id, parent.payload
+    FROM dep_parents
+    JOIN bunqueue_jobs AS parent
+      ON parent.namespace = ${ctx.config.namespace}
+     AND parent.id = dep_parents.job_id
+    WHERE parent.queue = ${queue}
+      AND parent.state = 'waiting-children'
       AND NOT EXISTS (
         SELECT 1 FROM bunqueue_dependencies AS dependency
-        WHERE dependency.namespace = parent.namespace AND dependency.job_id = parent.id
+        WHERE dependency.namespace = ${ctx.config.namespace} AND dependency.job_id = parent.id
           AND NOT EXISTS (
             SELECT 1 FROM bunqueue_completions AS completion
             WHERE completion.namespace = dependency.namespace

@@ -13,6 +13,29 @@ export async function expirePendingPostgresJobs(
   queue: string,
   requestedNow?: number
 ): Promise<number> {
+  // Fast autocommit probe on partial TTL index skips opening a transaction when no TTL job expired.
+  const probe =
+    requestedNow !== undefined
+      ? await ctx.sql<{ id: string }[]>`
+          SELECT id FROM bunqueue_jobs
+          WHERE namespace = ${ctx.config.namespace}
+            AND queue = ${queue}
+            AND state IN ('waiting', 'prioritized', 'delayed')
+            AND ttl IS NOT NULL
+            AND created_at + ttl < ${requestedNow}
+          LIMIT 1
+        `
+      : await ctx.sql<{ id: string }[]>`
+          SELECT id FROM bunqueue_jobs
+          WHERE namespace = ${ctx.config.namespace}
+            AND queue = ${queue}
+            AND state IN ('waiting', 'prioritized', 'delayed')
+            AND ttl IS NOT NULL
+            AND created_at + ttl < floor(extract(epoch from clock_timestamp()) * 1000)::bigint
+          LIMIT 1
+        `;
+  if (probe.length === 0) return 0;
+
   return await ctx.sql.begin(async (tx) => {
     const now = requestedNow ?? (await databaseNow(tx));
     const candidates = await tx<{ id: string }[]>`

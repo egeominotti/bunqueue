@@ -50,3 +50,25 @@ must come from the changelog or a real measurement; nothing is rounded up or inv
 
 The description and the hero text of the post repeat its headline numbers; trace them
 too.
+
+## Blog post and changelog structure (`bun-v1.4.3`)
+
+Every hand-written release blog post (`docs/src/content/docs/blog/bunqueue-vX-Y-Z.md`)
+and its dated `docs/src/content/docs/changelog.md` section must match the exact
+structure and plain engineering voice of `https://bun.com/blog/bun-v1.4.3`:
+
+- **Zero AI slop and zero em/en dashes (`—`, `–`):** short 1-2 sentence paragraphs,
+  plain concrete language, no marketing clichés (`operational backbone`, `modern apps`,
+  `purpose-built`, `cobbled`, `our biggest ... to date`), and no 20-file path walls.
+- **Required section order (blog post):** short intro -> `#### To install bunqueue vX.Y.Z`
+  (`curl`, `powershell` via `$env:BUNQUEUE_VERSION`, `bun`, `npm`, `docker`) ->
+  `#### To upgrade bunqueue` -> headline `##` feature with `###` subsections, tables,
+  and `.k8s-iso` diagrams -> `## New in ...` subsystem sections with runnable snippets ->
+  `## Other improvements` -> `## Bugfixes` grouped by subsystem (`### ...`) with every
+  bullet starting `- Fixed:` -> `## Before you upgrade` -> `## Thanks to N contributors!`.
+- **Required section order (changelog):** `### Upgrade notes` -> `### New in ...` ->
+  `### Performance & packaging` (when applicable) -> `### Other improvements` ->
+  `### Bugfixes` grouped by subsystem (`#### ...`) with `- Fixed:` bullets.
+
+Any em/en dash, AI-slop hype wall, broken copy-paste snippet, or missing `Bugfixes`
+subsystem grouping is a skeptic finding.

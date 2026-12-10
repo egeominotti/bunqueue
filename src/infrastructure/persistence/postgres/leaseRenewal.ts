@@ -1,5 +1,5 @@
 import { jobId, type JobId } from '../../../domain/types/job';
-import { decodePostgresJob, encodePostgresValue, postgresByteaBase64 } from './codec';
+import { decodePostgresJob, encodePostgresValue } from './codec';
 import { databaseNow, type PostgresContext } from './context';
 import type { PostgresJobRow, PostgresStoredJob } from './types';
 import { lockPostgresBrokerSession } from './brokerSessions';
@@ -174,9 +174,13 @@ export async function renewPostgresLeases(
       prepareRenewal(ctx, row, inputForRow(byKey, row), now, draining)
     );
     if (prepared.length === 0) return [];
+    const ids = tx.array(
+      prepared.map(({ id }) => String(id)),
+      'TEXT'
+    );
     const updated = await tx<{ id: string }[]>`
       UPDATE bunqueue_jobs AS job
-      SET payload = decode(batch.payload_base64, 'base64'),
+      SET payload = batch.payload,
           lease_until = batch.lease_until,
           lease_broker_id = CASE
             WHEN ${draining} THEN job.lease_broker_id ELSE ${ctx.config.brokerId}
@@ -187,24 +191,23 @@ export async function renewPostgresLeases(
           lease_renewals = job.lease_renewals + 1,
           version = job.version + 1
       FROM unnest(
-        ${tx.array(
-          prepared.map(({ id }) => String(id)),
-          'TEXT'
-        )},
+        ${ids},
         ${tx.array(
           prepared.map(({ token }) => token),
           'TEXT'
         )},
         ${tx.array(
-          prepared.map(({ payload }) => postgresByteaBase64(payload)),
-          'TEXT'
+          prepared.map(({ payload }) => payload),
+          'BYTEA'
         )},
         ${tx.array(
           prepared.map(({ leaseUntil }) => leaseUntil),
           'BIGINT'
         )}
-      ) AS batch(id, token, payload_base64, lease_until)
-      WHERE job.namespace = ${ctx.config.namespace} AND job.id = batch.id
+      ) AS batch(id, token, payload, lease_until)
+      WHERE job.namespace = ${ctx.config.namespace}
+        AND job.id = batch.id
+        AND job.id = ANY(${ids})
         AND job.state = 'active' AND job.lease_token = batch.token
       RETURNING job.id
     `;

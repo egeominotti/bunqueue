@@ -1,7 +1,4 @@
-/**
- * HTTP Server
- * REST API and WebSocket support
- */
+/** HTTP Server - REST API, SSE, and WebSocket support */
 
 import type { Server, ServerWebSocket } from 'bun';
 import type { QueueManager } from '../../application/queueManager';
@@ -44,9 +41,7 @@ export interface HttpServerConfig {
   tls?: TlsServerOptions;
 }
 
-/**
- * Create and start HTTP server
- */
+/** Create and start HTTP server */
 export function createHttpServer(queueManager: QueueManager, config: HttpServerConfig) {
   rateLimiterEnvConfig(); // A malformed RATE_LIMIT_* fails startup, not every request.
   const authTokens = new Set(config.authTokens ?? []);
@@ -82,7 +77,6 @@ export function createHttpServer(queueManager: QueueManager, config: HttpServerC
     return res;
   };
 
-  // Fetch handler
   const fetch = async (req: Request, server: Server<WsData>) => {
     const url = new URL(req.url);
     const path = url.pathname;
@@ -172,7 +166,9 @@ export function createHttpServer(queueManager: QueueManager, config: HttpServerC
         ? path.slice('/events/queues/'.length)
         : null;
       const lastEventId = req.headers.get('Last-Event-ID') ?? undefined;
-      return sseHandler.createResponse(queueFilter, getCorsOrigin(), lastEventId);
+      const res = sseHandler.createResponse(queueFilter, getCorsOrigin(), lastEventId);
+      if (res.status === 200) server.timeout?.(req, 0);
+      return res;
     }
 
     // Prometheus metrics
@@ -212,7 +208,11 @@ export function createHttpServer(queueManager: QueueManager, config: HttpServerC
     };
 
     try {
-      return await routeHttpRequest(req, path, ctx, corsOrigins);
+      const res = await routeHttpRequest(req, path, ctx, corsOrigins);
+      if (res.headers.get('Content-Type')?.startsWith('text/event-stream')) {
+        server.timeout?.(req, 0);
+      }
+      return res;
     } catch (err) {
       if (err instanceof URIError) {
         return jsonResponse({ ok: false, error: 'Malformed URL encoding' }, 400, corsOrigins);
@@ -221,7 +221,6 @@ export function createHttpServer(queueManager: QueueManager, config: HttpServerC
     }
   };
 
-  // WebSocket handlers
   const websocket = {
     // Idle timeout (120s) + max 1 MiB message payload
     idleTimeout: 120,

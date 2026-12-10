@@ -5,6 +5,7 @@ import inter700Url from '@fontsource/inter/files/inter-latin-700-normal.woff2?ur
 import docsDiagramsCssUrl from '../styles/docs-diagrams.css?url';
 import k8sIsoCssUrl from '../styles/k8s-iso.css?url';
 import { createdForId, lastmodForId } from '../lib/gitLastmod';
+import { parseChangelogReleases } from '../lib/changelogParser';
 import { readBunqueueVersion } from '../lib/rawSourceLoader';
 import { isNonIndexableContentEntry } from '../lib/releasePostPolicy';
 
@@ -37,7 +38,7 @@ const pageTitle = /bunqueue/i.test(entry.data.title)
 const socialTitle = headContent('og:title') ?? pageTitle;
 const socialDescription = headContent('og:description') ?? entry.data.description ?? '';
 const ogImage = headContent('og:image') ?? (is404 ? `${SITE}/og-image.png` : `${SITE}/og/${isHome ? 'index' : id}.png`);
-const imageAlt = `${entry.data.title} — bunqueue documentation`;
+const imageAlt = `${entry.data.title} | bunqueue documentation`;
 const noindexEntry = !is404 && isNonIndexableContentEntry(id, entry.body ?? '');
 const needsInlineIsoCss =
   id === 'guide/workflow/agent-sdks' || /<figure\s+class="[^"]*\bk8s-iso\b/.test(entry.body ?? '');
@@ -74,7 +75,7 @@ if (isHome) {
         url: `${SITE}/`,
         publisher: { '@id': `${SITE}/#organization` },
         description:
-          'Official bunqueue documentation: MIT-licensed job queue and durable workflow engine for AI agents, LLM APIs, and GPU fleets across Bun, Node.js, Deno, Python, Go, and Rust.',
+          'Official bunqueue documentation: MIT-licensed job queue and durable workflow engine for background jobs, AI apps, LLM APIs, and GPU workers across Bun, Node.js, Deno, Python, Go, and Rust.',
       },
       {
         '@type': 'SoftwareApplication',
@@ -82,14 +83,14 @@ if (isHome) {
         name: 'bunqueue',
         alternateName: 'bunQ',
         description:
-          'Free, MIT-licensed job queue and durable workflow engine built for AI agents, LLM APIs, and GPU fleets. Run embedded on SQLite WAL or scale active-active brokers on PostgreSQL 17-19 across 6 runtimes.',
+          'Free, MIT-licensed job queue and durable workflow engine for background jobs, AI apps, LLM APIs, and GPU workers. Run embedded on SQLite WAL or scale active-active brokers on PostgreSQL 17-19 across 6 runtimes.',
         applicationCategory: 'DeveloperApplication',
         operatingSystem: 'Cross-platform',
         softwareVersion: VERSION,
         dateModified: modified.split('T')[0],
         screenshot: `${SITE}/og/index.png`,
         keywords:
-          'AI job queue, LLM job queue, GPU job queue, TPM weighted rate limiting, capability tag routing, SSE token streaming, durable AI agent workflows, SQLite WAL, PostgreSQL 17-19 HA, MCP server',
+          'job queue, background jobs, BullMQ alternative, Bun job queue, AI job queue, LLM job queue, GPU job queue, TPM weighted rate limiting, capability tag routing, SSE token streaming, durable workflows, SQLite WAL, PostgreSQL 17-19 HA, MCP server',
         featureList: [
           'Weighted TPM rate limiting (64-bit per-job weight across queues, groups, and workers)',
           'Stateless GPU and capability tag routing (@> containment with strict group FIFO)',
@@ -127,6 +128,20 @@ if (isHome) {
 }
 
 const isBlogPost = id.startsWith('blog/') && id !== 'blog';
+if (id === 'blog') {
+  scripts.push({
+    '@context': 'https://schema.org',
+    '@type': 'Blog',
+    '@id': `${SITE}/blog/#blog`,
+    name: entry.data.title,
+    description: entry.data.description,
+    url: canonical,
+    image: ogImage,
+    inLanguage: 'en',
+    author: authorPerson,
+    publisher: publisherOrg,
+  });
+}
 if (isBlogPost && !is404) {
   const published = headContent('article:published_time');
   const modified = lastmodForId(id) ?? published;
@@ -146,8 +161,42 @@ if (isBlogPost && !is404) {
   });
 }
 
-// Excludes blog posts (BlogPosting), homepage (SoftwareApplication graph), FAQ (FAQPage), and 404.
-const isTechArticle = !isBlogPost && id !== 'blog' && !isHome && !is404 && id !== 'faq';
+if (id === 'changelog') {
+  const parsed = parseChangelogReleases(entry.body ?? '');
+  scripts.push({
+    '@context': 'https://schema.org',
+    '@type': 'CollectionPage',
+    '@id': `${SITE}/changelog/#changelog`,
+    name: entry.data.title,
+    description: entry.data.description,
+    url: canonical,
+    image: ogImage,
+    inLanguage: 'en',
+    publisher: publisherOrg,
+    mainEntity: {
+      '@type': 'ItemList',
+      numberOfItems: parsed.totalReleases,
+      itemListElement: parsed.releases.slice(0, 20).map((r, i) => ({
+        '@type': 'ListItem',
+        position: i + 1,
+        url: `${SITE}/blog/${r.slug}/`,
+        name: `bunqueue v${r.version}`,
+        item: {
+          '@type': 'SoftwareApplication',
+          name: `bunqueue v${r.version}`,
+          softwareVersion: r.version,
+          datePublished: r.dateIso,
+          url: `${SITE}/blog/${r.slug}/`,
+          description: r.summary,
+        },
+      })),
+    },
+  });
+}
+
+// Excludes blog posts (BlogPosting), blog index (Blog), changelog (CollectionPage), homepage (SoftwareApplication graph), FAQ (FAQPage), and 404.
+const isTechArticle =
+  !isBlogPost && id !== 'blog' && id !== 'changelog' && !isHome && !is404 && id !== 'faq';
 if (isTechArticle) {
   const lastmod = lastmodForId(id);
   const published = createdForId(id);

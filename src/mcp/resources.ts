@@ -9,6 +9,14 @@ import { boundedRows, boundedValue, MAX_SUMMARY_ROWS } from './inspectionBounds'
 import { diagnoseQueue } from './diagnostics';
 import { INSPECTION_STATES, listJobsPage } from './inspectionPage';
 
+const QUEUE_DIAGNOSIS_TEMPLATE = new ResourceTemplate('bunqueue://queue/{queue}', {
+  list: undefined,
+});
+const QUEUE_JOBS_PAGE_TEMPLATE = new ResourceTemplate(
+  'bunqueue://queue/{queue}/jobs/{state}/{offset}/{limit}',
+  { list: undefined }
+);
+
 function withResourceErrorHandler(
   uri: string,
   fn: () => Promise<{ contents: Array<{ uri: string; text: string; mimeType: string }> }>
@@ -138,7 +146,7 @@ export function registerResources(server: McpServer, backend: McpBackend) {
 
   server.resource(
     'queue-diagnosis',
-    new ResourceTemplate('bunqueue://queue/{queue}', { list: undefined }),
+    QUEUE_DIAGNOSIS_TEMPLATE,
     {
       description: 'Scoped read-only queue diagnosis with bounded safe samples',
       mimeType: 'application/json',
@@ -156,9 +164,7 @@ export function registerResources(server: McpServer, backend: McpBackend) {
   );
   server.resource(
     'queue-jobs-page',
-    new ResourceTemplate('bunqueue://queue/{queue}/jobs/{state}/{offset}/{limit}', {
-      list: undefined,
-    }),
+    QUEUE_JOBS_PAGE_TEMPLATE,
     {
       description: 'Scoped safe job page; state all or a supported job state; limit 1..100',
       mimeType: 'application/json',

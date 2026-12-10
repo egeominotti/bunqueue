@@ -19,6 +19,7 @@ import {
   capturePushError,
   type CapturedPushError,
   throwPushErrors,
+  tryAdmitStandardDurableBatch,
 } from './pushAdmission';
 import type { PushContext } from './pushContext';
 import {
@@ -76,6 +77,22 @@ export async function pushJobBatch(
       const shard = ctx.shards[idx];
       validateParentLinkInputs(inputs, ctx);
       validateBatchGroupCapacity(queue, inputs, shard, ctx, lockedShardIndexes);
+
+      const fastBatch = tryAdmitStandardDurableBatch(
+        queue,
+        inputs,
+        { queue, shard, shardIdx: idx },
+        now,
+        ctx
+      );
+      if (fastBatch) {
+        pendingInsertCount += fastBatch.length;
+        for (const job of fastBatch) {
+          acceptedJobs.push(job);
+          resultIds.push(job.id);
+        }
+        return;
+      }
 
       const batchAcceptedIds = new Set<JobId>();
       const retiredCompletedIds = new Set<JobId>();

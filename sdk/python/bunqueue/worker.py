@@ -90,15 +90,16 @@ class Worker(EventEmitter, WorkerRuntime):
             on_telemetry=on_telemetry,
         )
 
+        self._init_runtime_state()
+
         self._ack_batcher: Optional[AckBatcher] = None
         if ack_batch and ack_batch.get("enabled", True):
             self._ack_batcher = AckBatcher(
                 self.connection,
                 max_size=ack_batch.get("max_size", 50),
                 max_delay_ms=ack_batch.get("max_delay_ms", 5),
+                max_batch_size=self._dynamic_ack_ceiling,
             )
-
-        self._init_runtime_state()
 
         if autorun:
             self.start()
@@ -184,11 +185,11 @@ class Worker(EventEmitter, WorkerRuntime):
         emit_closed = False
         with self._lifecycle_lock:
             self._stop.set()
+            self._slot_available.set()
             if force:
                 self._force_close = True
                 self._force_stop.set()
                 self._heartbeat_stop.set()
-                self._slot_available.set()
             thread = self._run_thread
             loop_started = self._loop_started
             if thread is None and not loop_started:

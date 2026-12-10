@@ -1,0 +1,255 @@
+use std::collections::VecDeque;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use rmpv::Value;
+
+use crate::worker_ack_outcome::flush_batch;
+use crate::worker_pool::PoolContext;
+use crate::{Error, Result};
+
+const MAX_ACK_BATCH_SIZE: usize = 1_000;
+const ACK_COALESCE_WINDOW: Duration = Duration::from_micros(250);
+
+pub(crate) struct AckWaiter {
+    done: AtomicBool,
+    outcome: Mutex<Option<Result<()>>>,
+}
+
+impl AckWaiter {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            done: AtomicBool::new(false),
+            outcome: Mutex::new(None),
+        })
+    }
+
+    pub(crate) fn resolve(&self, outcome: Result<()>) {
+        match self.outcome.lock() {
+            Ok(mut slot) => *slot = Some(outcome),
+            Err(poisoned) => *poisoned.into_inner() = Some(outcome),
+        }
+        self.done.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn is_done(&self) -> bool {
+        self.done.load(Ordering::Acquire)
+    }
+
+    fn take(&self) -> Result<()> {
+        let mut guard = match self.outcome.lock() {
+            Ok(slot) => slot,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.take().unwrap_or(Ok(()))
+    }
+}
+
+pub(crate) struct PendingAck {
+    pub(crate) delivery_id: u64,
+    pub(crate) id: String,
+    pub(crate) token: String,
+    pub(crate) result: Value,
+    pub(crate) queued_at: Instant,
+    pub(crate) waiter: Arc<AckWaiter>,
+}
+
+struct AckBatchState {
+    pending_producers: usize,
+    queue: VecDeque<PendingAck>,
+    flushing: bool,
+    force_closing: bool,
+}
+
+struct FlushLeaderGuard<'a> {
+    batcher: &'a AckBatcher,
+    ctx: &'a PoolContext,
+    drained: Vec<(u64, Arc<AckWaiter>)>,
+}
+
+impl<'a> FlushLeaderGuard<'a> {
+    fn new(batcher: &'a AckBatcher, ctx: &'a PoolContext, batch: &[PendingAck]) -> Self {
+        let drained = batch
+            .iter()
+            .map(|item| (item.delivery_id, item.waiter.clone()))
+            .collect();
+        Self {
+            batcher,
+            ctx,
+            drained,
+        }
+    }
+}
+
+impl Drop for FlushLeaderGuard<'_> {
+    fn drop(&mut self) {
+        let mut unresolved = Vec::new();
+        for (delivery_id, waiter) in &self.drained {
+            if !waiter.is_done() {
+                unresolved.push(*delivery_id);
+                waiter.resolve(Err(Error::Connection(
+                    "ACK batch flush terminated unexpectedly".into(),
+                )));
+            }
+        }
+        if !unresolved.is_empty() {
+            self.ctx.sync.remove_active_leases(&unresolved);
+        }
+        let mut guard = self.batcher.lock_state();
+        guard.flushing = false;
+        self.batcher.cv.notify_all();
+    }
+}
+
+/// Leader-Follower `ACK` / `ACKB` dynamic-frontier batcher.
+/// Single ready item flushes immediately as `"ACK"`; `>= 2` items coalesce as `"ACKB"`.
+pub(crate) struct AckBatcher {
+    state: Mutex<AckBatchState>,
+    cv: Condvar,
+}
+
+impl AckBatcher {
+    pub(crate) fn new() -> Self {
+        Self {
+            state: Mutex::new(AckBatchState {
+                pending_producers: 0,
+                queue: VecDeque::new(),
+                flushing: false,
+                force_closing: false,
+            }),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn lock_state(&self) -> MutexGuard<'_, AckBatchState> {
+        match self.state.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                self.state.clear_poison();
+                poisoned.into_inner()
+            }
+        }
+    }
+
+    fn wait<'a>(&self, guard: MutexGuard<'a, AckBatchState>) -> MutexGuard<'a, AckBatchState> {
+        match self.cv.wait(guard) {
+            Ok(next) => next,
+            Err(poisoned) => {
+                self.state.clear_poison();
+                poisoned.into_inner()
+            }
+        }
+    }
+
+    fn wait_timeout<'a>(
+        &self,
+        guard: MutexGuard<'a, AckBatchState>,
+        timeout: Duration,
+    ) -> MutexGuard<'a, AckBatchState> {
+        match self.cv.wait_timeout(guard, timeout) {
+            Ok((next, _)) => next,
+            Err(poisoned) => {
+                self.state.clear_poison();
+                poisoned.into_inner().0
+            }
+        }
+    }
+
+    pub(crate) fn add_producers(&self, count: usize) {
+        let mut guard = self.lock_state();
+        guard.pending_producers += count;
+    }
+
+    pub(crate) fn release_non_ack_producer(&self) {
+        let mut guard = self.lock_state();
+        guard.pending_producers = guard.pending_producers.saturating_sub(1);
+        if guard.pending_producers == 0 {
+            self.cv.notify_all();
+        }
+    }
+
+    pub(crate) fn signal_force_close(&self) {
+        let mut guard = self.lock_state();
+        guard.force_closing = true;
+        self.cv.notify_all();
+    }
+
+    pub(crate) fn settle_ack(
+        &self,
+        ctx: &PoolContext,
+        delivery_id: u64,
+        id: String,
+        token: String,
+        result: Value,
+    ) -> Result<()> {
+        self.settle_ack_with_flusher(ctx, delivery_id, id, token, result, flush_batch)
+    }
+
+    pub(crate) fn settle_ack_with_flusher(
+        &self,
+        ctx: &PoolContext,
+        delivery_id: u64,
+        id: String,
+        token: String,
+        result: Value,
+        mut flush_fn: impl FnMut(&PoolContext, Vec<PendingAck>),
+    ) -> Result<()> {
+        let waiter = AckWaiter::new();
+        let mut guard = self.lock_state();
+        guard.pending_producers = guard.pending_producers.saturating_sub(1);
+        if guard.force_closing {
+            drop(guard);
+            return Err(Error::Closed);
+        }
+        guard.queue.push_back(PendingAck {
+            delivery_id,
+            id,
+            token,
+            result,
+            queued_at: Instant::now(),
+            waiter: waiter.clone(),
+        });
+        self.cv.notify_all();
+
+        let max_batch = ctx
+            .options
+            .batch_size
+            .max(ctx.options.concurrency)
+            .clamp(1, MAX_ACK_BATCH_SIZE);
+        loop {
+            if waiter.done.load(Ordering::Acquire) {
+                drop(guard);
+                return waiter.take();
+            }
+            if !guard.flushing && !guard.queue.is_empty() {
+                let frontier_reached = guard.pending_producers == 0 || guard.force_closing;
+                let batch_full = guard.queue.len() >= max_batch;
+                let remaining = guard
+                    .queue
+                    .front()
+                    .map(|front| {
+                        (front.queued_at + ACK_COALESCE_WINDOW)
+                            .saturating_duration_since(Instant::now())
+                    })
+                    .unwrap_or(Duration::ZERO);
+                if frontier_reached || batch_full || remaining.is_zero() {
+                    let take = guard.queue.len().min(max_batch);
+                    let batch: Vec<PendingAck> = guard.queue.drain(..take).collect();
+                    guard.flushing = true;
+                    drop(guard);
+                    let _ = catch_unwind(AssertUnwindSafe(|| {
+                        let _leader = FlushLeaderGuard::new(self, ctx, &batch);
+                        flush_fn(ctx, batch);
+                    }));
+                    guard = self.lock_state();
+                    continue;
+                }
+                guard = self.wait_timeout(guard, remaining);
+            } else {
+                guard = self.wait(guard);
+            }
+        }
+    }
+}

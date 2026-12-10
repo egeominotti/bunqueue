@@ -1,7 +1,7 @@
 import type { Command } from '../../../domain/types/command';
 import type { Response } from '../../../domain/types/response';
 import * as resp from '../../../domain/types/response';
-import { jobId, normalizeLegacyJobPayload } from '../../../domain/types/job';
+import { jobId, normalizeLegacyJobPayload, type JobId } from '../../../domain/types/job';
 import type { HandlerContext } from '../types';
 import { tcpLog } from '../../../shared/logger';
 import { sanitizeServerError, serverErrorDiagnostics } from '../errors';
@@ -15,6 +15,14 @@ import { validatePushBatchJobs, validatePushDependencies } from './pushBatchVali
 import { MAX_BATCH_COMMAND_ITEMS } from '../tcp/constants';
 
 export { handlePull, handlePullBatch } from './pull';
+
+function releaseEndedClientJob(ctx: HandlerContext, id: JobId): void {
+  if (typeof ctx.queueManager.detachEndedClientJob === 'function') {
+    ctx.queueManager.detachEndedClientJob(id);
+    return;
+  }
+  ctx.queueManager.unregisterClientJob(ctx.clientId, id);
+}
 
 export async function handlePush(
   cmd: Extract<Command, { cmd: 'PUSH' }>,
@@ -84,7 +92,15 @@ export async function handlePush(
     return resp.ok(job.id, reqId);
   } catch (err) {
     if (ctx.connectionSignal?.aborted) return resp.error('Connection closed', reqId);
-    return resp.error(sanitizeServerError(err), reqId);
+    const message = sanitizeServerError(err);
+    if (message === 'Internal server error') {
+      tcpLog.error('PUSH failed', {
+        ...serverErrorDiagnostics(err),
+        queue: cmd.queue,
+        ...(reqId && { reqId }),
+      });
+    }
+    return resp.error(message, reqId);
   }
 }
 
@@ -110,9 +126,18 @@ export async function handlePushBatch(
     });
     const ids = await ctx.queueManager.pushBatch(cmd.queue, inputs, ctx.connectionSignal);
     return resp.batch(ids, reqId);
-  } catch (error) {
+  } catch (err) {
     if (ctx.connectionSignal?.aborted) return resp.error('Connection closed', reqId);
-    return resp.error(sanitizeServerError(error), reqId);
+    const message = sanitizeServerError(err);
+    if (message === 'Internal server error') {
+      tcpLog.error('PUSHB failed', {
+        ...serverErrorDiagnostics(err),
+        queue: cmd.queue,
+        batchSize: Array.isArray(cmd.jobs) ? cmd.jobs.length : 0,
+        ...(reqId && { reqId }),
+      });
+    }
+    return resp.error(message, reqId);
   }
 }
 
@@ -130,7 +155,7 @@ export async function handleAck(
     const outcome = await ctx.queueManager.ack(jid, cmd.result, cmd.token, {
       removeOnComplete: cmd.removeOnComplete,
     });
-    if (!outcome) ctx.queueManager.unregisterClientJob(ctx.clientId, jid);
+    if (!outcome) releaseEndedClientJob(ctx, jid);
     return outcome ? resp.data(outcome, reqId) : resp.ok(undefined, reqId);
   } catch (err) {
     return resp.error(sanitizeServerError(err), reqId);
@@ -193,7 +218,7 @@ export async function handleAckBatch(
     }
     const ignoredIds = new Set(outcome?.ignoredIds ?? []);
     for (const id of ids) {
-      if (!ignoredIds.has(id)) ctx.queueManager.unregisterClientJob(ctx.clientId, id);
+      if (!ignoredIds.has(id)) releaseEndedClientJob(ctx, id);
     }
     return outcome ? resp.data(outcome, reqId) : resp.ok(undefined, reqId);
   } catch (err) {
@@ -237,7 +262,7 @@ export async function handleFail(
       stack && stack.length > 0 ? stack : undefined,
       cmd.removeOnFail
     );
-    if (!outcome) ctx.queueManager.unregisterClientJob(ctx.clientId, jid);
+    if (!outcome) releaseEndedClientJob(ctx, jid);
     return outcome ? resp.data(outcome, reqId) : resp.ok(undefined, reqId);
   } catch (err) {
     return resp.error(sanitizeServerError(err), reqId);

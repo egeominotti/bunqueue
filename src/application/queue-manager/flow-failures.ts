@@ -8,6 +8,7 @@ import type { JobLocation } from '../../domain/types/queue';
 import { EventType } from '../../domain/types/queue';
 import { shardIndex } from '../../shared/hash';
 import { withWriteLock } from '../../shared/lock';
+import { queueLog } from '../../shared/logger';
 import type { SetLike } from '../../shared/lru';
 import { failedByChildMessage } from '../../domain/job/flowFailureMessage';
 import {
@@ -75,19 +76,42 @@ export class QueueManagerFlowFailures extends QueueManagerDependencyRuntime {
     return this.shards;
   }
 
+  private clearTerminalFlowFailures(jobId: JobId, hasFlowChildren = false): void {
+    if (this.storage?.isClosed) {
+      this.failedChildrenValues.delete(jobId);
+      this.ignoredChildrenFailures.delete(jobId);
+      // Preserve 2.9.11 write-path equivalence: ACK/FAIL after storage.close() rejects once.
+      this.storage.deleteFlowFailure(jobId);
+      return;
+    }
+    const hadInMemory =
+      this.failedChildrenValues.has(jobId) || this.ignoredChildrenFailures.has(jobId);
+    this.clearFlowFailures(jobId);
+    if (!hadInMemory && hasFlowChildren && this.storage) {
+      try {
+        this.storage.deleteFlowFailure(jobId);
+      } catch (err) {
+        queueLog.error('Failed to delete persisted flow failure state', {
+          jobId: String(jobId),
+          error: String(err),
+        });
+      }
+    }
+  }
+
   protected onJobCompleted(completedId: JobId): void {
-    this.failedChildrenValues.delete(completedId);
-    this.ignoredChildrenFailures.delete(completedId);
-    this.storage?.deleteFlowFailure(completedId);
+    const retained =
+      this.jobIndex.get(completedId)?.type === 'completed'
+        ? this.completedJobsData.get(completedId)
+        : undefined;
+    this.clearTerminalFlowFailures(completedId, Boolean(retained?.childrenIds?.length));
     this.pendingDepChecks.add(completedId);
     this.scheduleDependencyFlush();
     void this.checkFlowCompleted(completedId);
   }
 
   protected onJobFailed(failedId: JobId): void {
-    this.failedChildrenValues.delete(failedId);
-    this.ignoredChildrenFailures.delete(failedId);
-    this.storage?.deleteFlowFailure(failedId);
+    this.clearTerminalFlowFailures(failedId);
   }
 
   protected async checkFlowCompleted(completedId: JobId): Promise<void> {

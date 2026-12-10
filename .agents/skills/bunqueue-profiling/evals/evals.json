@@ -1,0 +1,143 @@
+{
+  "skill_name": "bunqueue-profiling",
+  "trigger_queries": [
+    {
+      "query": "profile bunqueue CPU and memory under a heavy SQLite WAL workload on Linux",
+      "should_trigger": true
+    },
+    {
+      "query": "RSS keeps climbing on the broker after 2 hours, prove whether it is a JS leak or native mimalloc growth",
+      "should_trigger": true
+    },
+    {
+      "query": "capture a Chrome DevTools .cpuprofile, .heapprofile, and Linux perf FlameGraph for bunqueue",
+      "should_trigger": true
+    },
+    {
+      "query": "run a 5-cycle leak audit with bun:jsc heapStats and generateHeapSnapshot on QueueManager",
+      "should_trigger": true
+    },
+    {
+      "query": "how do I run professional CPU, heap, and perf profiling of bunqueue on a Proxmox VM?",
+      "should_trigger": true
+    },
+    {
+      "query": "why did --heap-prof not write a .heapprofile when I also passed --heap-prof-md?",
+      "should_trigger": true
+    },
+    {
+      "query": "separate JavaScriptCore heap usage from native SQLite and mimalloc memory in bunqueue",
+      "should_trigger": true
+    },
+    {
+      "query": "generate a FlameGraph SVG showing C++ GC and SQLite fsync hotspots for src/main.ts",
+      "should_trigger": true
+    },
+    {
+      "query": "capture an eBPF bpftrace Off-CPU FlameGraph and fsync latency histogram for SQLite WAL stalls",
+      "should_trigger": true
+    },
+    {
+      "query": "run a coordinated-omission-free open-loop saturation knee test with BUN_JSC_logGC and event loop lag HDR",
+      "should_trigger": true
+    },
+    {
+      "query": "inspect PostgreSQL 19 deferred COMMIT trigger plans with auto_explain.log_nested_statements and pg_stat_io bytes",
+      "should_trigger": true
+    },
+    {
+      "query": "audit bun:jsc JIT FTL/DFG tiers, OSR exits, StructureID Butterfly polymorphism, Differential FlameGraphs, and 1.5ms VPC RTT amplification",
+      "should_trigger": true
+    },
+    {
+      "query": "run the official bunqueue vs BullMQ publishable benchmark on macOS",
+      "should_trigger": false,
+      "note": "publishable benchmarks use docs/features/benchmarks.md, not diagnostic profiling"
+    },
+    {
+      "query": "run bun run test:sandbox before committing my PR",
+      "should_trigger": false,
+      "note": "bunqueue-running-gates"
+    },
+    {
+      "query": "run the Ubuntu 24.04 and Debian 13 OrbStack Machine gate",
+      "should_trigger": false,
+      "note": "bunqueue-running-machine-gates"
+    },
+    {
+      "query": "prepare release 2.9.27 and draft the blog post",
+      "should_trigger": false,
+      "note": "bunqueue-releasing"
+    },
+    {
+      "query": "reproduce and fix bug #222 in HTTP job sorting",
+      "should_trigger": false,
+      "note": "bunqueue-fixing-bugs"
+    },
+    {
+      "query": "where does PUSH flow through TcpServer and QueueManager?",
+      "should_trigger": false,
+      "note": "bunqueue-dev"
+    },
+    {
+      "query": "how do I configure concurrency on a bunqueue Worker in my app?",
+      "should_trigger": false,
+      "note": "library usage, not contributor profiling"
+    },
+    {
+      "query": "write a session handoff in progress.md and claim the next feature_list.json item",
+      "should_trigger": false,
+      "note": "bunqueue-working-sessions"
+    },
+    {
+      "query": "deploy bunqueue with docker-compose.postgres-5nodes.yml on a server",
+      "should_trigger": false,
+      "note": "deployment operations, not profiling"
+    }
+  ],
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "RSS on bunqueue grows from 120 MiB to 135 MiB over several bursts. How do we prove whether there is a real memory leak?",
+      "expected_output": "The agent explains that RSS alone is not proof of a leak, runs 5 repeated workload->drain->obliterate cycles with double Bun.gc(true), compares C1 vs C5 bun:jsc heapStats() (objectCount, heapSize, protectedObjectCount, objectTypeCounts deltas), checks QueueManager.getMemoryStats() returns to 0, diffs C1 vs C5 Bun.generateHeapSnapshot('v8') snapshots, and separates native memory with Bun.unsafe.mimallocDump() (captured from stderr) and /proc/self/smaps_rollup.",
+      "assertions": [
+        "States that RSS growth alone does not prove a leak",
+        "Uses repeated cleanup cycles comparing C1 vs C5 after Bun.gc(true) with heapStats() and QueueManager.getMemoryStats()",
+        "Distinguishes JSC heap from native memory via mimallocDump (stderr) or smaps_rollup and V8 heap snapshots"
+      ],
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "Capture both CPU and heap profiles (Chrome DevTools + Markdown) and a Linux perf FlameGraph of the live bunqueue TCP broker.",
+      "expected_output": "The agent starts with an unprofiled baseline on a fresh process/DB, runs --cpu-prof --cpu-prof-md --cpu-prof-interval=250 in one run, runs --heap-prof and --heap-prof-md in two separate runs (because --heap-prof-md overrides --heap-prof), stops the broker gracefully with SIGTERM so profiles flush, wraps the driver with perf stat -p $BPID (not background sleep) and runs perf record -F 999 -e cpu-clock -g --call-graph dwarf,16384 to build a FlameGraph SVG, storing everything under gitignored artifacts/ with authenticated loopback endpoints.",
+      "assertions": [
+        "Separates unprofiled baseline, combined --cpu-prof/--cpu-prof-md run, and two separate --heap-prof and --heap-prof-md runs",
+        "Shuts down gracefully with SIGTERM so Bun flushes profiles and stores artifacts under gitignored artifacts/ without exposing unauthenticated endpoints",
+        "Uses perf stat wrapping the workload plus perf record (-e cpu-clock, dwarf) and FlameGraph scripts"
+      ],
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "Can I report the throughput measured during --cpu-prof as our new public benchmark headline?",
+      "expected_output": "The agent says no: profiled runs carry sampling overhead and are diagnostic only, while publishable benchmarks must follow the unprofiled native macOS methodology in docs/testing.md and docs/features/benchmarks.md.",
+      "assertions": [
+        "Rejects using profiled timings as publishable benchmark numbers",
+        "Routes publishable benchmarks to native unprofiled runs per docs/testing.md"
+      ],
+      "files": []
+    },
+    {
+      "id": 4,
+      "prompt": "Run a Level 3 zero-blind-spot check on a Linux Proxmox VM for PostgreSQL 19 deferred COMMIT triggers, bun:jsc JIT/StructureID polymorphism, TCP write coalescing, and 1.5 ms Cloud VPC latency amplification.",
+      "expected_output": "The agent enables session_preload_libraries = 'auto_explain' and auto_explain.log_nested_statements = 'on' via single-statement ALTER SYSTEM calls (outside a transaction block) plus pg_stat_io byte columns; wraps bun:jsc profile(() => ..., 100) in a zero-arg closure alongside jscDescribe() and BUN_JSC_verboseOSR=1; histograms args->ret > 0 on sys_exit_write/writev/sendto/sendmsg in bpftrace; shapes loopback with tc qdisc replace dev lo root netem delay 0.75ms (~1.54 ms RTT) to compute estimatedSerialRttsPerOp = (vpcMsPerOp - loopbackMsPerOp) / 1.54; and cleans up tc netem, cpuset, and ALTER SYSTEM inside a bash EXIT trap.",
+      "assertions": [
+        "Enables session_preload_libraries = 'auto_explain' and log_nested_statements via single-statement ALTER SYSTEM calls plus pg_stat_io",
+        "Uses zero-arg closure for bun:jsc profile(), jscDescribe() for StructureID/Butterfly checks, and sys_exit_* args->ret > 0 in bpftrace",
+        "Simulates ~1.5 ms RTT on lo via 0.75ms tc netem delay with a mandatory trap EXIT cleanup"
+      ],
+      "files": []
+    }
+  ]
+}

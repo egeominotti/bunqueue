@@ -29,20 +29,22 @@ impl Queue {
 
     pub fn add(&self, name: impl Into<String>, data: Value, options: JobOptions) -> Result<Job> {
         let name = name.into();
-        let payload = job_payload(&name, data);
-        let mut fields = map([("queue", Value::from(self.name.clone()))]);
-        fields.extend(payload.as_map().cloned().unwrap_or_default());
-        fields.extend(options.to_wire(false)?);
+        let wire_opts = options.to_wire(false)?;
+        let mut fields = Vec::with_capacity(3 + wire_opts.len());
+        fields.push((Value::from("queue"), Value::from(self.name.clone())));
+        fields.push((Value::from("name"), Value::from(name.as_str())));
+        fields.push((Value::from("data"), data.clone()));
+        fields.extend(wire_opts);
         let response = self.call(command("PUSH", fields))?;
         let id = get(&response, "id")
             .and_then(id_string)
             .filter(|id| !id.is_empty())
             .ok_or_else(|| Error::Serialization("PUSH response missing valid job id".into()))?;
-        let mut raw = map([
-            ("id", Value::from(id)),
-            ("queue", Value::from(self.name.clone())),
-        ]);
-        raw.extend(payload.as_map().cloned().unwrap_or_default());
+        let mut raw = Vec::with_capacity(6);
+        raw.push((Value::from("id"), Value::from(id)));
+        raw.push((Value::from("queue"), Value::from(self.name.clone())));
+        raw.push((Value::from("name"), Value::from(name)));
+        raw.push((Value::from("data"), data));
         if let Some(weight) = options.weight.filter(|&weight| weight > 1) {
             raw.push((Value::from("weight"), Value::from(weight)));
         }
@@ -60,11 +62,11 @@ impl Queue {
         let jobs = entries
             .into_iter()
             .map(|entry| {
-                let mut fields = job_payload(&entry.name, entry.data)
-                    .as_map()
-                    .cloned()
-                    .unwrap_or_default();
-                fields.extend(entry.options.to_wire(true)?);
+                let wire_opts = entry.options.to_wire(true)?;
+                let mut fields = Vec::with_capacity(2 + wire_opts.len());
+                fields.push((Value::from("name"), Value::from(entry.name)));
+                fields.push((Value::from("data"), entry.data));
+                fields.extend(wire_opts);
                 Ok(Value::Map(fields))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -106,6 +108,7 @@ impl Queue {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn job_payload(name: &str, data: Value) -> Value {
     Value::Map(vec![
         (Value::from("name"), Value::from(name)),

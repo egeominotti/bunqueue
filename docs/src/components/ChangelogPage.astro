@@ -1,0 +1,267 @@
+---
+import '../styles/changelog.css';
+import {
+  parseChangelogReleases,
+  type ChangeCategory,
+  type ChangelogRelease,
+} from '../lib/changelogParser';
+
+interface Props {
+  body: string;
+}
+
+const { body } = Astro.props;
+const parsed = parseChangelogReleases(body);
+const EXPANDED_COUNT = 10;
+const expanded = parsed.releases.slice(0, EXPANDED_COUNT);
+const archived = parsed.releases.slice(EXPANDED_COUNT);
+const latest = parsed.releases[0];
+
+const archiveBySeries = new Map<string, ChangelogRelease[]>();
+for (const r of archived) {
+  archiveBySeries.set(r.series, [...(archiveBySeries.get(r.series) ?? []), r]);
+}
+
+const CATEGORY_LABELS: Record<ChangeCategory, string> = {
+  upgrade: 'Upgrade notes',
+  features: 'Features',
+  performance: 'Performance',
+  bugfixes: 'Bugfixes',
+  security: 'Security',
+  other: 'Other',
+};
+
+const FILTER_ORDER: readonly ChangeCategory[] = [
+  'upgrade',
+  'features',
+  'performance',
+  'bugfixes',
+  'security',
+];
+---
+
+<div class="cl-root not-content" data-cl-root>
+  <header class="cl-hero bq-hero">
+    <span class="cl-eyebrow">changelog · release history</span>
+    <h1>Every release, <em>documented.</em></h1>
+    <p class="cl-hero-sub">
+      Release notes, upgrade guides, performance numbers, and fixes for every bunqueue version.
+      Full machine-readable history is available as Markdown and RSS.
+    </p>
+    <div class="cl-agent-bar" aria-label="Install and machine-readable feeds">
+      {latest && (
+        <button
+          type="button"
+          class="cl-pill-cmd"
+          data-cl-copy={`bun add bunqueue@${latest.version}`}
+          aria-label={`Copy install command for bunqueue ${latest.version}`}
+        >
+          <span>$ bun add bunqueue@{latest.version}</span>
+        </button>
+      )}
+      <a class="cl-pill-link" href="/changelog.md">Markdown <span>/changelog.md</span></a>
+      <a class="cl-pill-link" href="/blog/releases.xml">RSS <span>/blog/releases.xml</span></a>
+      <a class="cl-pill-link" href="/blog/">Blog <span>/blog/</span></a>
+      <a
+        class="cl-pill-link"
+        href="https://github.com/egeominotti/bunqueue/releases"
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        GitHub Releases <span>↗</span>
+      </a>
+    </div>
+  </header>
+
+  <section class="cl-stats" aria-label="Release summary">
+    <div class="cl-stat">
+      <span class="cl-stat-k">Latest</span>
+      <span class="cl-stat-v">{latest ? `v${latest.version}` : 'n/a'}</span>
+    </div>
+    <div class="cl-stat">
+      <span class="cl-stat-k">Shipped</span>
+      <span class="cl-stat-v">{latest?.dateLabel ?? 'n/a'}</span>
+    </div>
+    <div class="cl-stat">
+      <span class="cl-stat-k">Releases</span>
+      <span class="cl-stat-v">{parsed.totalReleases}</span>
+    </div>
+    <div class="cl-stat">
+      <span class="cl-stat-k">Last 90 days</span>
+      <span class="cl-stat-v">{parsed.last90Days}</span>
+    </div>
+  </section>
+
+  <div class="cl-controls" role="search" aria-label="Filter changelog releases">
+    <div class="cl-controls-top">
+      <div class="cl-search-wrap">
+        <input
+          type="search"
+          class="cl-search"
+          data-cl-search
+          placeholder={`Search ${parsed.totalReleases} releases, features, fixes, schema versions...`}
+          aria-label="Search releases"
+        />
+        <span class="cl-search-kbd" aria-hidden="true">/</span>
+      </div>
+      <select class="cl-series" data-cl-series aria-label="Filter by release series">
+        <option value="all">All series ({parsed.totalReleases})</option>
+        {parsed.seriesCounts.map((s) => (
+          <option value={s.series}>{s.series} ({s.count})</option>
+        ))}
+      </select>
+    </div>
+    <div class="cl-filters" role="group" aria-label="Filter by change category" data-cl-filters>
+      <button type="button" class="cl-filter-btn" data-cat="all" aria-pressed="true">
+        All ({parsed.totalReleases})
+      </button>
+      {FILTER_ORDER.filter((c) => parsed.categoryCounts[c] > 0).map((cat) => (
+        <button type="button" class="cl-filter-btn" data-cat={cat} aria-pressed="false">
+          {CATEGORY_LABELS[cat]} ({parsed.categoryCounts[cat]})
+        </button>
+      ))}
+    </div>
+  </div>
+
+  <p class="cl-status" role="status" aria-live="polite" data-cl-status>
+    Showing {expanded.length} recent releases in full + {archived.length} archived ({parsed.totalReleases} total)
+  </p>
+
+  <p class="cl-empty" hidden data-cl-empty>No releases match your current search or filters.</p>
+
+  <div class="cl-timeline" data-cl-timeline>
+    {expanded.map((rel, idx) => (
+      <article
+        id={rel.id}
+        class={`cl-entry ${idx === 0 ? 'is-latest' : ''}`}
+        data-cl-item
+        data-version={rel.version}
+        data-series={rel.series}
+        data-cats={rel.categories.join(',')}
+        data-search={`${rel.version} ${rel.dateIso} ${rel.series}`}
+      >
+        <aside class="cl-rail">
+          <div class="cl-ver-row">
+            <h2 class="cl-ver-heading"><a class="cl-ver-link" href={`#${rel.id}`}>v{rel.version}</a></h2>
+            {idx === 0 && <span class="cl-latest-pill">Latest</span>}
+          </div>
+          <time class="cl-date" datetime={rel.dateIso}>{rel.dateLabel}</time>
+          <div class="cl-rail-links">
+            <a class="cl-rail-a" href={`/blog/${rel.slug}/`}>Release post →</a>
+            <a class="cl-rail-a" href={`/blog/${rel.slug}.md`}>Raw .md</a>
+            <a
+              class="cl-rail-a"
+              href={`https://github.com/egeominotti/bunqueue/releases/tag/v${rel.version}`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              GitHub tag ↗
+            </a>
+            <button
+              type="button"
+              class="cl-rail-copy"
+              data-cl-copy={`bun add bunqueue@${rel.version}`}
+            >
+              Copy install
+            </button>
+          </div>
+        </aside>
+
+        <div class="cl-card">
+          {rel.categories.length > 0 && (
+            <div class="cl-tags">
+              {rel.categories.map((c) => (
+                <span class="cl-tag" data-cat={c}>{CATEGORY_LABELS[c]}</span>
+              ))}
+            </div>
+          )}
+
+          {rel.introBlocks.length > 0 && (
+            <div class="cl-intro">
+              {rel.introBlocks.map((blk) => (
+                <Fragment set:html={blk} />
+              ))}
+            </div>
+          )}
+
+          {rel.sections.map((sec) => (
+            <section class={`cl-sec ${sec.category === 'upgrade' ? 'is-upgrade' : ''}`}>
+              <h3 class="cl-sec-h">{sec.title}</h3>
+              {sec.blocks.map((blk) => (
+                <Fragment set:html={blk} />
+              ))}
+              {sec.subgroups.map((grp) => (
+                <div>
+                  {grp.title && <h4 class="cl-sub-h">{grp.title}</h4>}
+                  <ul class="cl-list">
+                    {grp.items.map((item) => (
+                      <li>
+                        <span set:html={item.html} />
+                        {item.blocks.map((blk) => (
+                          <Fragment set:html={blk} />
+                        ))}
+                        {item.subItems.length > 0 && (
+                          <ul class="cl-sublist">
+                            {item.subItems.map((sub) => (
+                              <li set:html={sub} />
+                            ))}
+                          </ul>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </section>
+          ))}
+        </div>
+      </article>
+    ))}
+  </div>
+
+  {archived.length > 0 && (
+    <section class="cl-archive" aria-label="Earlier releases" data-cl-archive>
+      <div class="cl-archive-head">
+        <h2>Earlier releases ({archived.length})</h2>
+        <p>
+          Every prior version has a dedicated release page and Markdown twin. Use search above to
+          filter across all {parsed.totalReleases} releases.
+        </p>
+      </div>
+
+      {[...archiveBySeries].map(([series, list]) => (
+        <div class="cl-arch-group" data-cl-arch-group data-series={series}>
+          <h3 class="cl-arch-series">{series}.x ({list.length})</h3>
+          <div class="cl-arch-list">
+            {list.map((rel) => (
+              <article
+                id={rel.id}
+                class="cl-arch-row"
+                data-cl-item
+                data-version={rel.version}
+                data-series={rel.series}
+                data-cats={rel.categories.join(',')}
+                data-search={rel.searchText}
+              >
+                <a class="cl-arch-ver" href={`/blog/${rel.slug}/`}>v{rel.version}</a>
+                <time class="cl-arch-date" datetime={rel.dateIso}>{rel.dateLabel}</time>
+                <span class="cl-arch-sum">{rel.summary}</span>
+                <span class="cl-arch-links">
+                  <a href={`/blog/${rel.slug}/`}>Notes →</a>
+                  <a href={`/blog/${rel.slug}.md`}>.md</a>
+                </span>
+              </article>
+            ))}
+          </div>
+        </div>
+      ))}
+    </section>
+  )}
+</div>
+
+<script>
+  import { initChangelog } from '../lib/changelogController';
+
+  initChangelog();
+  document.addEventListener('astro:page-load', initChangelog);
+</script>

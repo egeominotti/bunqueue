@@ -1,22 +1,57 @@
-import type { TransactionSQL } from 'bun';
-import {
-  createCronJob,
-  cronJobInput,
-  type CronJob,
-  type CronJobInput,
-} from '../../../domain/types/cron';
-import { createJob, generateJobId } from '../../../domain/types/job';
+import { createCronJob, type CronJob, type CronJobInput } from '../../../domain/types/cron';
 import { expandCronShortcut, getNextCronRun, getNextIntervalRun } from '../../scheduler/cronParser';
 import { assertPersistedCronSupported } from '../../scheduler/cron/persisted';
 import { assertValidCronInput } from '../../scheduler/cron/validation';
 import { postgresAdvisoryLockName } from './advisoryLocks';
-import { admitPostgresJob } from './admission';
+import { postgresBrokerStaleMs } from './brokerSessions';
 import { decodePostgresValue, encodePostgresValue } from './codec';
 import { databaseNow, type PostgresContext, type PostgresReadSql } from './context';
-import { hasActivePostgresWorker } from './workers';
-import { postgresBrokerStaleMs } from './brokerSessions';
-import { runPostgresTransactionWithRetry } from './transactionRetry';
-import { storageLog } from '../../../shared/logger';
+import { drainDuePostgresCrons } from './cronBatch';
+import {
+  isPostgresStartupAbortedError,
+  isRetryablePostgresStartupConnectionError,
+} from './startupRetry';
+import { postgresErrorSqlState } from './transactionRetry';
+
+const FATAL_CRON_SQLSTATE_PREFIXES = ['08', '28', '3D', '3F', '53', '57P', '58', 'XX'] as const;
+const FATAL_CRON_CODE_PREFIXES = [
+  'ERR_POSTGRES_CONNECTION',
+  'ERR_POSTGRES_AUTHENTICATION',
+  'ERR_POSTGRES_TLS',
+] as const;
+const CLOSED_CONNECTION_RE = /\b(connection|pool|client)\b.*\bclosed\b/i;
+
+/** True for connection/pool/auth/shutdown failures that must abort cron draining immediately. */
+export function isFatalPostgresCronError(error: unknown, depth = 0): boolean {
+  if (depth > 4) return false;
+  if (isPostgresStartupAbortedError(error) || isRetryablePostgresStartupConnectionError(error)) {
+    return true;
+  }
+  const sqlState = postgresErrorSqlState(error);
+  if (
+    sqlState !== null &&
+    (sqlState === '25006' || FATAL_CRON_SQLSTATE_PREFIXES.some((p) => sqlState.startsWith(p)))
+  ) {
+    return true;
+  }
+  if (typeof error !== 'object' || error === null) return false;
+  const record = error as Record<string, unknown>;
+  for (const field of ['code', 'errno']) {
+    const value = record[field];
+    if (
+      typeof value === 'string' &&
+      FATAL_CRON_CODE_PREFIXES.some((prefix) => value.startsWith(prefix))
+    ) {
+      return true;
+    }
+  }
+  if (typeof record.message === 'string' && CLOSED_CONNECTION_RE.test(record.message)) return true;
+  return (
+    record.cause !== undefined &&
+    record.cause !== error &&
+    isFatalPostgresCronError(record.cause, depth + 1)
+  );
+}
 
 export interface PostgresCronRow {
   name: string;
@@ -115,7 +150,7 @@ export async function removePostgresCron(ctx: PostgresContext, name: string): Pr
   return rows.length > 0;
 }
 
-function followingRun(cron: CronJob, now: number): number {
+export function followingPostgresCronRun(cron: CronJob, now: number): number {
   if (cron.schedule) {
     return getNextCronRun(expandCronShortcut(cron.schedule), now, cron.timezone ?? undefined);
   }
@@ -172,87 +207,7 @@ export async function reconcilePostgresCronsOnStartup(ctx: PostgresContext): Pro
   });
 }
 
-async function fireCron(
-  tx: TransactionSQL,
-  ctx: PostgresContext,
-  row: PostgresCronRow,
-  now: number
-): Promise<boolean> {
-  const cron = decodePostgresCron(row);
-  const admitted = await admitPostgresJob(
-    tx,
-    ctx,
-    createJob(generateJobId(), cron.queue, cronJobInput(cron), now),
-    { linkParent: false }
-  );
-  if (!admitted.inserted && cron.preventOverlap) {
-    await skipCron(tx, ctx, cron, now);
-    return false;
-  }
-  cron.executions++;
-  cron.nextRun = followingRun(cron, now);
-  await tx`
-    UPDATE bunqueue_crons
-    SET payload = ${encodePostgresValue(cron)}, next_run = ${cron.nextRun},
-        executions = ${cron.executions}, updated_at = ${now}
-    WHERE namespace = ${ctx.config.namespace} AND name = ${cron.name}
-  `;
-  return true;
-}
-
-async function skipCron(
-  tx: TransactionSQL,
-  ctx: PostgresContext,
-  cron: CronJob,
-  now: number
-): Promise<void> {
-  cron.nextRun = followingRun(cron, now);
-  await tx`
-    UPDATE bunqueue_crons
-    SET payload = ${encodePostgresValue(cron)}, next_run = ${cron.nextRun}, updated_at = ${now}
-    WHERE namespace = ${ctx.config.namespace} AND name = ${cron.name}
-  `;
-}
-
-/** Advance and enqueue each due cron once in its own retryable transaction. */
-export async function processPostgresCrons(ctx: PostgresContext, limit = 100): Promise<number> {
-  const now = await databaseNow(ctx.sql);
-  const due = await ctx.sql<{ name: string }[]>`
-    SELECT name FROM bunqueue_crons
-    WHERE namespace = ${ctx.config.namespace}
-      AND next_run > 0 AND next_run <= ${now}
-      AND (max_limit IS NULL OR executions < max_limit)
-    ORDER BY next_run, name
-    LIMIT ${Math.max(1, limit)}
-  `;
-  let fired = 0;
-  for (const { name } of due) {
-    try {
-      const didFire = await runPostgresTransactionWithRetry(ctx, async (tx) => {
-        const txNow = await databaseNow(tx);
-        const [row] = await tx<PostgresCronRow[]>`
-          SELECT name, payload, next_run, executions, max_limit
-          FROM bunqueue_crons
-          WHERE namespace = ${ctx.config.namespace} AND name = ${name}
-            AND next_run > 0 AND next_run <= ${txNow}
-            AND (max_limit IS NULL OR executions < max_limit)
-          FOR UPDATE SKIP LOCKED
-        `;
-        if (!row) return false;
-        const cron = decodePostgresCron(row);
-        if (cron.skipIfNoWorker && !(await hasActivePostgresWorker(tx, ctx, cron.queue, txNow))) {
-          await skipCron(tx, ctx, cron, txNow);
-          return false;
-        }
-        return await fireCron(tx, ctx, row, txNow);
-      });
-      if (didFire) fired++;
-    } catch (error) {
-      storageLog.error('PostgreSQL cron execution failed', {
-        name,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-  return fired;
+/** Advance and enqueue due crons in bounded batched transactions with per-cron fallback. */
+export async function processPostgresCrons(ctx: PostgresContext, limit?: number): Promise<number> {
+  return await drainDuePostgresCrons(ctx, limit);
 }

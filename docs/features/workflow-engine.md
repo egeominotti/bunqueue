@@ -386,7 +386,11 @@ multi-broker PostgreSQL servers):
   upgrade) and recording version `2` with `min_compatible_version = 2`. Shared
   `evaluatePostgresSchemaCompatibility()` (and the matching SQLite
   `workflow_schema_migrations` / `workflow_executions`-scoped `PRAGMA user_version`
-  guard in `storeSchema.ts`, which wraps migrations in a single immediate
+  guard in `initSqliteWorkflowSchema()` in `src/client/workflow/storeSchema.ts`,
+  which sets `busy_timeout = 5000`, enables `journal_mode = WAL` when not in-memory,
+  applies WAL performance PRAGMAs `synchronous = NORMAL`, `wal_autocheckpoint = 8000`,
+  `journal_size_limit = 67108864`, `cache_size = -64000`, `temp_store = MEMORY`, and
+  `mmap_size = 268435456`, wraps migrations in a single immediate
   transaction, closes the handle in `WorkflowStore` on init failure, and
   propagates non-duplicate `ALTER TABLE` errors instead of swallowing
   `SQLITE_READONLY`/`SQLITE_BUSY`) allows additive future `vN+1` schemas when
@@ -450,6 +454,15 @@ multi-broker PostgreSQL servers):
   so a late rollback cannot revert a row already claimed by another pod.
   `parkForSignal` and `parkForSleep` persist `wait_deadline_at` and clear the node lease so any
   pod can claim a signal resume or wake timer immediately.
+- **Single-statement auto-commit writes & inline database clock (`postgresConfig.ts`, `postgresClock.ts`, `postgresLeaseSql.ts`, `postgresMutations.ts`, `postgresQueries.ts`, `postgresLeases.ts`, `postgresSignals.ts`)**:
+  Single-statement PostgreSQL workflow writes and point queries execute via
+  `runWorkflowPgStatement` auto-commit statements rather than multi-round-trip
+  transactions, computing timestamps inline with
+  `FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT` +
+  `RETURNING id, updated_at` when `isRealClock()` is true, while transactional
+  row locks (`postgresLeases.ts`, `postgresSignals.ts`) project inline
+  `__now_ms` inside `SELECT ... FOR UPDATE` (`resolvePgRowNow` in
+  `postgresClock.ts`) when `isRealClock()` is true.
 - **Distributed `waitFor` / `sleep` sweeper (`postgresWaitSweeper.ts`)**:
   Every `waitSweepIntervalMs` (default `1_000` ms), each replica claims up to 50
   due waiting rows for its registered workflows with `FOR UPDATE SKIP LOCKED`,

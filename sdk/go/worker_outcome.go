@@ -89,6 +89,168 @@ func terminalOutcomeApplied(response map[string]any) (bool, error) {
 	return false, fmt.Errorf("invalid terminal outcome response data")
 }
 
+func (w *Worker) callAckBatchWithRetry(command map[string]any) (map[string]any, error) {
+	var lastErr error
+	for attempt := 0; attempt <= terminalMaxRetries; attempt++ {
+		response, err := w.commandConnection.Call(command)
+		if err == nil {
+			return response, nil
+		}
+		lastErr = err
+		if attempt == terminalMaxRetries || isBatchEncodeError(err) || !isTransientTerminalError(err) {
+			return nil, err
+		}
+		delay := jitteredDuration(terminalRetryBackoff[min(attempt, len(terminalRetryBackoff)-1)])
+		time.Sleep(delay)
+	}
+	return nil, lastErr
+}
+
+func isBatchEncodeError(err error) bool {
+	var connErr *ConnectionError
+	if errors.As(err, &connErr) && strings.HasPrefix(connErr.Message, "encode failed:") {
+		return true
+	}
+	var cmdErr *CommandError
+	if errors.As(err, &cmdErr) {
+		lower := strings.ToLower(cmdErr.Message)
+		return strings.Contains(lower, "frame exceeds") && strings.Contains(lower, "protocol limit")
+	}
+	return false
+}
+
+func isItemPermanentAckError(err error) bool {
+	var cmdErr *CommandError
+	if !errors.As(err, &cmdErr) {
+		return false
+	}
+	lower := strings.ToLower(cmdErr.Message)
+	for _, needle := range []string{
+		"job not found",
+		"lock token required",
+		"invalid lock token",
+		"invalid or expired lock token",
+		"job is not active",
+		"not in processing state",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func ackBatchIgnoredSet(response map[string]any, batch []pendingAck) ([]bool, error) {
+	ignored := make([]bool, len(batch))
+	data, exists := response["data"]
+	if !exists || data == nil {
+		return ignored, nil
+	}
+	payload, ok := data.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("invalid ACKB outcome response data")
+	}
+	if len(payload) == 0 {
+		return ignored, nil
+	}
+	for key := range payload {
+		if key != "ignoredIndices" && key != "ignoredIds" {
+			return nil, fmt.Errorf("invalid ACKB outcome response data")
+		}
+	}
+	rawIndices, hasIndices := payload["ignoredIndices"]
+	rawIDs, hasIDs := payload["ignoredIds"]
+	if hasIndices && rawIndices != nil {
+		indices, ok := rawIndices.([]any)
+		if !ok {
+			return nil, fmt.Errorf("invalid ACKB ignoredIndices response")
+		}
+		var ids []any
+		checkIDs := hasIDs && rawIDs != nil
+		if checkIDs {
+			ids, ok = rawIDs.([]any)
+			if !ok || len(ids) != len(indices) {
+				return nil, fmt.Errorf("invalid ACKB ignoredIds response")
+			}
+		}
+		for k, rawIdx := range indices {
+			idx, validIdx := asExactIndex(rawIdx)
+			if !validIdx || idx < 0 || idx >= len(batch) || ignored[idx] {
+				return nil, fmt.Errorf("invalid ACKB ignoredIndices response")
+			}
+			if checkIDs {
+				idStr, ok := ids[k].(string)
+				if !ok || batch[idx].id != idStr {
+					return nil, fmt.Errorf("mismatched ACKB ignored evidence")
+				}
+			}
+			ignored[idx] = true
+		}
+		return ignored, nil
+	}
+	if hasIDs && rawIDs != nil {
+		ids, ok := rawIDs.([]any)
+		if !ok {
+			return nil, fmt.Errorf("invalid ACKB ignoredIds response")
+		}
+		seen := make(map[string]bool, len(ids))
+		for _, rawID := range ids {
+			idStr, ok := rawID.(string)
+			if !ok || seen[idStr] {
+				return nil, fmt.Errorf("invalid ACKB ignoredIds response")
+			}
+			seen[idStr] = true
+			matchIdx := -1
+			for i, item := range batch {
+				if item.id == idStr {
+					if matchIdx >= 0 {
+						return nil, fmt.Errorf("invalid ACKB ignoredIndices response")
+					}
+					matchIdx = i
+				}
+			}
+			if matchIdx < 0 {
+				return nil, fmt.Errorf("mismatched ACKB ignored evidence")
+			}
+			ignored[matchIdx] = true
+		}
+		return ignored, nil
+	}
+	return nil, fmt.Errorf("invalid ACKB outcome response data")
+}
+
+func asExactIndex(value any) (int, bool) {
+	switch v := value.(type) {
+	case int:
+		return v, true
+	case int8:
+		return int(v), true
+	case int16:
+		return int(v), true
+	case int32:
+		return int(v), true
+	case int64:
+		return int(v), v == int64(int(v))
+	case uint:
+		return int(v), v <= uint(maxBatchCommandItems)
+	case uint8:
+		return int(v), true
+	case uint16:
+		return int(v), true
+	case uint32:
+		return int(v), true
+	case uint64:
+		return int(v), v <= uint64(maxBatchCommandItems)
+	case float32:
+		f := float64(v)
+		return int(f), f >= 0 && f <= float64(maxBatchCommandItems) && f == float64(int(f))
+	case float64:
+		return int(v), v >= 0 && v <= float64(maxBatchCommandItems) && v == float64(int(v))
+	default:
+		return -1, false
+	}
+}
+
 // jitteredDuration applies bounded +/-20% jitter to spread reconnect and retry storms.
 func jitteredDuration(d time.Duration) time.Duration {
 	if d <= 0 {

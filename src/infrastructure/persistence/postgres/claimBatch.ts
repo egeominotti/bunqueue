@@ -3,7 +3,7 @@ import { generateLockToken, MAX_TIMELINE_ENTRIES, type Job } from '../../../doma
 import type { GroupPullOptions } from '../../../domain/types/group';
 import { recordPostgresJobEvents } from './batchEvents';
 import { selectPostgresClaimCandidates } from './claimSelection';
-import { decodePostgresJob, encodePostgresValue, postgresByteaBase64 } from './codec';
+import { decodePostgresJob, encodePostgresValue } from './codec';
 import type { PostgresContext } from './context';
 import type { ClaimedPostgresJob, PostgresJobRow } from './types';
 import { commitPostgresGroupClaims } from './groupClaims';
@@ -46,11 +46,15 @@ async function persistClaims(
   ctx: PostgresContext,
   claimed: readonly ClaimedPostgresJob[],
   now: number
-): Promise<void> {
+): Promise<number[]> {
+  const ids = tx.array(
+    claimed.map(({ job }) => String(job.id)),
+    'TEXT'
+  );
   await tx`
     UPDATE bunqueue_jobs AS job
     SET state = 'active',
-        payload = decode(batch.payload_base64, 'base64'),
+        payload = batch.payload,
         started_at = ${now},
         lease_owner = ${claimed[0].owner},
         lease_broker_id = ${ctx.config.brokerId},
@@ -61,13 +65,10 @@ async function persistClaims(
         lease_renewals = 0,
         version = job.version + 1
     FROM unnest(
+      ${ids},
       ${tx.array(
-        claimed.map(({ job }) => String(job.id)),
-        'TEXT'
-      )},
-      ${tx.array(
-        claimed.map(({ job }) => postgresByteaBase64(encodePostgresValue(job))),
-        'TEXT'
+        claimed.map(({ job }) => encodePostgresValue(job)),
+        'BYTEA'
       )},
       ${tx.array(
         claimed.map(({ token }) => token),
@@ -81,13 +82,24 @@ async function persistClaims(
         claimed.map(({ leaseDurationMs }) => leaseDurationMs),
         'BIGINT'
       )}
-    ) AS batch(id, payload_base64, token, lease_until, lease_duration_ms)
-    WHERE job.namespace = ${ctx.config.namespace} AND job.id = batch.id
+    ) AS batch(id, payload, token, lease_until, lease_duration_ms)
+    WHERE job.namespace = ${ctx.config.namespace}
+      AND job.id = batch.id
+      AND job.id = ANY(${ids})
   `;
-  await recordPostgresJobEvents(
+  return await recordPostgresJobEvents(
     tx,
     ctx,
-    claimed.map(({ job }) => ({ job, type: 'pulled', state: 'active' })),
+    claimed.map(({ job, token, owner, brokerId, leaseUntil, leaseDurationMs }) => ({
+      job,
+      type: 'pulled',
+      state: 'active',
+      token,
+      leaseOwner: owner,
+      leaseBrokerId: brokerId,
+      leaseUntil,
+      leaseDurationMs: leaseDurationMs ?? null,
+    })),
     now
   );
 }
@@ -189,7 +201,11 @@ export async function claimPostgresCandidates(
       options: groupOptions,
       sequence: groupSequence,
     });
-    await persistClaims(tx, ctx, claimed, now);
+    const eventIds = await persistClaims(tx, ctx, claimed, now);
+    return {
+      claimed: claimed.map((item, index) => ({ ...item, eventId: eventIds[index] })),
+      claimedWeight: totalWeight,
+    };
   }
   return { claimed, claimedWeight: totalWeight };
 }

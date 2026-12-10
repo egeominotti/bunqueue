@@ -63,50 +63,43 @@ coverage. `FAIL` blocks commit and push; `CONDITIONAL` requires the user's
 explicit confirmation. Profile: `.claude/agents/skeptic.md`.
 
 **MANDATORY — BUN-NATIVE TOOLING ONLY**: type check exclusively with `bun check`
-and format exclusively with `bun fmt`, everywhere and in every SDK.
-Use the scripts (`bun run typecheck`, `bun run format`,
-`bun run format:check`, `bun run check`); inside scripts, hooks and CI always pass
-`--no-script`. Never add or run `tsc --noEmit`, ESLint, Prettier, Biome, oxlint,
-oxfmt, dprint or any other type-check, lint or format library, and never add
-lint-suppression comments. `bun run typecheck` also checks the whole test tree
-(`tsconfig.test.json`); never exclude a file from it, and never fix a type error by
-changing what a test does. Only exceptions: `typescript`/`tsc` stays where files
-must be emitted (`build:lib` and SDK `.d.ts` builds, typedoc, compiler-API tests),
-because `bun check` never writes; SDKs in languages Bun cannot format keep their
-language's own toolchain (`gofmt`/`go vet`, `cargo fmt`/`clippy`); the TypeScript
-in `sdk/conformance` still goes through `bun fmt`, and through `bun check` in the
-SDK workflow once the SDK it imports is built.
+and format exclusively with `bun fmt`, everywhere and in every SDK (`bun run typecheck`,
+`bun run format`, `bun run format:check`, `bun run check`; pass `--no-script` inside
+scripts, hooks and CI). Never use `tsc --noEmit`, ESLint, Prettier, Biome, oxlint,
+oxfmt, dprint or lint-suppression comments. `bun run typecheck` checks the whole test
+tree (`tsconfig.test.json`); never exclude a file from it, and never fix a type error by
+changing what a test does. Exceptions: `tsc` only where files are emitted (`build:lib`,
+SDK `.d.ts`, typedoc, compiler-API tests); non-JS SDKs use their language toolchain
+(`gofmt`/`go vet`, `cargo fmt`/`clippy`); `sdk/conformance` uses `bun fmt` and `bun check`.
 
 **MANDATORY — after ANY code modification, run `bun run test:sandbox` before
-committing.** It builds the worktree once and runs ALL THREE required suites
-concurrently in separate disposable containers: `bun test --parallel=4` (unit),
-`bun scripts/tcp/run-all-tests.ts` (TCP) and
-`bun scripts/embedded/run-all-tests.ts` (embedded). Never commit without all three
-passing. No exceptions.
+committing.** Runs unit (`bun test --parallel=4`), TCP, and embedded suites
+concurrently in disposable containers. Never commit without all three passing.
 
-**MANDATORY — TLA+ / TLC formal verification**: whenever changing concurrent state
-machines or protocols in bunqueue (`src/`) or any SDK (`sdk/`) — locks, leases,
-recovery, multi-broker coordination, reconnect/auth/backpressure, batchers,
-worker loops, circuit breakers — model-check invariants with TLA+ / TLC in a
-disposable container, reproduce every real counterexample as a failing test first,
-re-verify 0 errors, and record state counts:
-[docs/testing.md](docs/testing.md#tla-formal-verification-rules).
+**MANDATORY — TLA+ / TLC formal verification**: model-check concurrent state machines
+or protocols in `src/` or `sdk/` (locks, leases, recovery, multi-broker coordination,
+reconnect/auth/backpressure, batchers, worker loops, circuit breakers) with TLA+ / TLC,
+reproduce counterexamples as failing tests first, re-verify 0 errors, and record state
+counts: [docs/testing.md](docs/testing.md#tla-formal-verification-rules).
 
 **MANDATORY for core queue semantics — run `bun run test:model` before the
-sandbox** after every change to lifecycle transitions, SQLite/write buffering,
-startup/stall recovery, priority/FIFO/LIFO/delay scheduling, FIFO groups,
-dependencies, dedup/custom IDs, leases, limits, TTL, counters, temporal indexes,
-or `jobIndex`. It runs the `fast-check` model against a real TCP broker and SQLite
-with `SIGKILL` restarts; never weaken an invariant. On failure keep seed/path/size,
-add a failing `test/repro-model-*.test.ts` before fixing engine bugs, and replay
-with `BUNQUEUE_MODEL_SEED`/`PATH`/`SIZE` (`BUNQUEUE_MODEL_COMMANDS` needs
-`BUNQUEUE_MODEL_SIZE=max`): [docs/testing.md](docs/testing.md#model-campaign-rules).
-Replay never replaces `bun run test:sandbox`.
+sandbox** after changes to lifecycle, SQLite/write buffering, recovery, scheduling,
+FIFO groups, dependencies, dedup/custom IDs, leases, limits, TTL, counters, temporal
+indexes, or `jobIndex` (`fast-check` against real TCP + SQLite with `SIGKILL`; never
+weaken an invariant; add failing `test/repro-model-*.test.ts` for engine bugs; replay via
+`BUNQUEUE_MODEL_SEED`/`PATH`/`SIZE`): [docs/testing.md](docs/testing.md#model-campaign-rules).
 
 **MANDATORY — after ANY modification under `sdk/`, run `bun run test:sandbox:sdk`**
 before handoff (and before commit after more SDK edits): all official SDK native
-tests and conformance checks in isolated containers. SDK changes require both
-`test:sandbox` and `test:sandbox:sdk`. Review `artifacts/test-sandbox-sdk/<timestamp>/summary.md`.
+tests and conformance checks in containers (`test:sandbox` is also required).
+
+**MANDATORY — extended full-surface profiling**: every full profiling campaign MUST
+cover ALL bunqueue features and APIs (Core Queue/Worker, SQLite WAL & PG 17-19,
+Workflows, HTTP/SSE/WS/Dashboard/Prometheus, SandboxedWorker/Simple Mode, Crons,
+AgentJournal, MCP HTTP, TLS/SIGHUP/Unix socket) AND all 4 official SDKs + every SDK
+function (TS Bun/Node/Deno/Workerd, Python `cProfile`, Go `pprof`, Rust `--release`):
+[bunqueue-profiling](.agents/skills/bunqueue-profiling/SKILL.md),
+[docs/agents/debugging.md](docs/agents/debugging.md).
 
 **Test isolation** ([docs/testing.md](docs/testing.md#agent-test-rules)):
 run repository tests in isolated OrbStack Machines by default (macOS host is
@@ -124,7 +117,7 @@ commands, HTTP endpoints, env vars and defaults update `docs/data-model.md` and/
 the feature doc; components and data flows update `docs/architecture.md`.
 The user site (`docs/src/content/docs/**`) is separate: internal documentation
 does not replace the changelog rule. Stale `/docs` means the change is incomplete.
-Public docs and blog posts must keep prose clear, scannable, and professional, using click-to-zoom `.k8s-iso` 2.5D isometric diagrams (`docs/features/documentation-tooling.md`).
+Public docs, blog posts, and changelogs follow `bun.com/blog/bun-v1.4.3` structure with zero AI slop or em/en dashes and click-to-zoom `.k8s-iso` 2.5D diagrams (`docs/agents/release.md`, `docs/features/documentation-tooling.md`).
 
 ## Definition of Done
 
@@ -189,6 +182,6 @@ drafted with `bun docs/scripts/generate-release-posts.ts`:
 | Tests | [docs/testing.md](docs/testing.md) |
 | Architecture and protocol | [docs/agents/project-reference.md](docs/agents/project-reference.md) |
 | Client APIs | [docs/agents/client-reference.md](docs/agents/client-reference.md) |
-| Debugging; never expose profiles unauthenticated | [docs/agents/debugging.md](docs/agents/debugging.md) |
+| Debugging & full-surface profiling | [bunqueue-profiling](.agents/skills/bunqueue-profiling/SKILL.md), [docs/agents/debugging.md](docs/agents/debugging.md) |
 | Releases | [docs/agents/release.md](docs/agents/release.md) |
 | Engineering reference | [docs/README.md](docs/README.md), [docs/architecture.md](docs/architecture.md), [docs/data-model.md](docs/data-model.md) |

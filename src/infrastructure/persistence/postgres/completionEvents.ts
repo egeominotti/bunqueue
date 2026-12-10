@@ -34,9 +34,9 @@ export async function recordPostgresCompletionEvents(
   inputs: readonly CompletionEventInput[],
   now: number,
   deferMetrics = false
-): Promise<void> {
-  if (inputs.length === 0) return;
-  await recordPostgresJobEvents(
+): Promise<number[]> {
+  if (inputs.length === 0) return [];
+  const eventIds = await recordPostgresJobEvents(
     tx,
     ctx,
     inputs.map((input) => ({
@@ -49,4 +49,5 @@ export async function recordPostgresCompletionEvents(
     now
   );
   if (!deferMetrics) await recordPostgresCompletionMetrics(tx, ctx, inputs, now);
+  return eventIds;
 }

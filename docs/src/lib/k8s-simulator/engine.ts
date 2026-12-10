@@ -57,7 +57,7 @@ export class K8sClusterEngine {
     this.emit(
       'kube',
       'ok',
-      `Deployment/bunqueue Ready (${this.s.pods.length}/${this.s.config.desiredReplicas}) · PostgreSQL 19.0 Schema v22`
+      `Deployment/bunqueue Ready (${this.s.pods.length}/${this.s.config.desiredReplicas}) · PostgreSQL 19.0 Schema v27`
     );
     this.emit(
       'endpoints',

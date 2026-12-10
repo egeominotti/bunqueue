@@ -9,15 +9,28 @@ import { queueField } from './schemas';
 import { withErrorHandler } from './withErrorHandler';
 import { WEBHOOK_EVENTS } from '../../domain/types/webhook';
 
+const ADD_WEBHOOK_SCHEMA = {
+  url: z.string().url().describe('Webhook URL to receive POST requests'),
+  events: z.array(z.enum(WEBHOOK_EVENTS)).describe('Events to subscribe to'),
+  queue: queueField('Limit to a specific queue (omit for all queues)').optional(),
+};
+
+const REMOVE_WEBHOOK_SCHEMA = {
+  id: z.string().describe('Webhook ID to remove'),
+};
+
+const EMPTY_SCHEMA = {};
+
+const SET_WEBHOOK_ENABLED_SCHEMA = {
+  id: z.string().describe('Webhook ID'),
+  enabled: z.boolean().describe('Whether the webhook should be enabled'),
+};
+
 export function registerWebhookTools(server: McpServer, backend: McpBackend) {
   server.tool(
     'bunqueue_add_webhook',
     'Add a webhook to receive notifications for job events.',
-    {
-      url: z.string().url().describe('Webhook URL to receive POST requests'),
-      events: z.array(z.enum(WEBHOOK_EVENTS)).describe('Events to subscribe to'),
-      queue: queueField('Limit to a specific queue (omit for all queues)').optional(),
-    },
+    ADD_WEBHOOK_SCHEMA,
     withErrorHandler('bunqueue_add_webhook', async ({ url, events, queue }) => {
       const webhook = await backend.addWebhook(url, events, queue);
       return {
@@ -31,9 +44,7 @@ export function registerWebhookTools(server: McpServer, backend: McpBackend) {
   server.tool(
     'bunqueue_remove_webhook',
     'Remove a webhook by ID.',
-    {
-      id: z.string().describe('Webhook ID to remove'),
-    },
+    REMOVE_WEBHOOK_SCHEMA,
     withErrorHandler('bunqueue_remove_webhook', async ({ id }) => {
       const success = await backend.removeWebhook(id);
       return { content: [{ type: 'text' as const, text: JSON.stringify({ success, id }) }] };
@@ -43,7 +54,7 @@ export function registerWebhookTools(server: McpServer, backend: McpBackend) {
   server.tool(
     'bunqueue_list_webhooks',
     'List all registered webhooks.',
-    {},
+    EMPTY_SCHEMA,
     withErrorHandler('bunqueue_list_webhooks', async () => {
       const webhooks = await backend.listWebhooks();
       return {
@@ -60,10 +71,7 @@ export function registerWebhookTools(server: McpServer, backend: McpBackend) {
   server.tool(
     'bunqueue_set_webhook_enabled',
     'Enable or disable a webhook without removing it.',
-    {
-      id: z.string().describe('Webhook ID'),
-      enabled: z.boolean().describe('Whether the webhook should be enabled'),
-    },
+    SET_WEBHOOK_ENABLED_SCHEMA,
     withErrorHandler('bunqueue_set_webhook_enabled', async ({ id, enabled }) => {
       const success = await backend.setWebhookEnabled(id, enabled);
       return {

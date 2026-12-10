@@ -221,6 +221,7 @@ export function tryDequeueNextJob(
       return { status: 'stop' };
     }
     shard.decrementQueued(dequeued.id);
+    shard.removeFromTemporalIndex(dequeued.id);
 
     if (dequeued.groupId) shard.advanceGroup(queue, dequeued.groupId);
 

@@ -249,7 +249,10 @@ through the `clientJobOwners` reverse index) in the same synchronous
 processing-map claim used by `moveActiveToWait`, `moveToWaitingChildren`,
 `moveJobToDelayed`, and active `discardJob`. Both deletions are idempotent, so a
 concurrent disconnect cleanup cannot leave a lease behind or release the
-requeued job a second time.
+requeued job a second time. Pooled TCP `ACK`, `ACKB`, and `FAIL` handlers also
+call `detachEndedClientJob` (`src/application/clientOwnership.ts`), which detaches
+the ended delivery in O(1) across sockets while leaving any live newer processing
+delivery untouched (`location?.type === 'processing' && location === owner.delivery`).
 
 The PostgreSQL multi-broker adapter applies the same generation rule across its
 asynchronous boundary: both awaited and fire-and-forget disconnect cleanup
