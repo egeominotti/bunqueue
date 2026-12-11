@@ -25,10 +25,10 @@ bunqueue start
 
 # Docker (multi-arch linux/amd64 & linux/arm64)
 docker run -d --name bunqueue -p 6789:6789 -p 6790:6790 \
-  -v bunqueue-data:/app/data ghcr.io/egeominotti/bunqueue:2.9.27
+  -v bunqueue-data:/app/data ghcr.io/egeominotti/bunqueue:2.9.28
 ```
 
-Without `--data-path` or `BUNQUEUE_POSTGRES_URL`, jobs stay in memory and are lost on restart. Official images also mirror to `egeominotti/bunqueue:2.9.27`.
+Without `--data-path` or `BUNQUEUE_POSTGRES_URL`, jobs stay in memory and are lost on restart. Official images also mirror to `egeominotti/bunqueue:2.9.28`.
 
 <OpsIsoDiagram
   variant="server-ports"

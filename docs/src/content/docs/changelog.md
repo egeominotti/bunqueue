@@ -1,6 +1,6 @@
 ---
 title: 'bunqueue Changelog: Release History, Upgrade Notes & Fixes'
-description: 'Complete bunqueue release history and upgrade notes: v2.9.27 AI/LLM queues, -60.5% RAM, PostgreSQL 17-19 HA, SDKs, and bugfixes. Markdown and RSS included.'
+description: 'Complete bunqueue release history and upgrade notes: v2.9.28 zero runtime deps, native MessagePack, SQLite/PG write-amp cuts, interactive tutorial, and fixes.'
 tableOfContents: false
 head:
   - tag: meta
@@ -11,10 +11,12 @@ head:
 
 ## [Unreleased]
 
+## [2.9.28] - 2026-12-11
+
 ### Upgrade notes
 
 - **Zero runtime dependencies in both `bunqueue` and `bunqueue-client` (native MessagePack codec replaces `msgpackr`).** Removed `msgpackr` completely from `package.json` and `sdk/typescript/package.json` (`dependencies` is now empty in both packages) and replaced it with a portable pure-TypeScript standard MessagePack codec (`src/shared/msgpack/{utf8,ext,slab,encode,decode}.ts`, `sdk/typescript/src/msgpack-{utf8,slab,encode,decode}.ts`) plus a native `structuredClone` Workflow Engine codec (`src/client/workflow/storeCodec{,Legacy,Refs}.ts`). Wire frames, SQLite/PostgreSQL job blobs, all four official SDKs (`C01-C23`), and pre-existing `msgpackr { structuredClone: true }` Workflow SQLite/PostgreSQL blobs (including `0x72` record definitions, `0x40..0x7f` record instances, bare legacy `Map`s, and `0x69`/`0x70` shared/cyclic references) remain 100% backward compatible with zero migrations; new Workflow blobs carry a disjoint `0xd4 0x76 0x01` v1 header, so upgrading is seamless while downgrading requires stopping writes or draining before rolling back to a pre-native-codec broker.
-- **SQLite (`v37 -> v38`), Workflow SQLite (`v2 -> v3`), and PostgreSQL (`v27 -> v28`, non-rolling) drop redundant indexes and replace SQLite `queue_events` row storage with exact per-queue counts.** For PostgreSQL HA deployments, drain and stop `v2.9.27` brokers first (`strategy: Recreate` or scale to `0`) before starting newer brokers because `POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 28` rejects mixed `v27`/`v28` brokers. SQLite migration `38` backfills per-queue event counts from legacy `queue_events` into `queue_event_counts` (preserving `trimEvents()` counts across restarts), drops `queue_events` and `idx_queue_events_queue_id`, and drops 9 redundant or zero-query indexes (`idx_jobs_queue_state`, `idx_jobs_pending_priority`, `idx_jobs_unique`, `idx_jobs_custom_id`, `idx_jobs_parent`, `idx_jobs_group_id`, `idx_jobs_completed_order`, `idx_flow_failures_parent`, `idx_queue_metric_buckets_window`) while routing `loadCompletedJobs` onto `idx_jobs_completed_retention_global`. Workflow SQLite `v3` (`WORKFLOW_SQLITE_MIN_COMPATIBLE_SCHEMA_VERSION = 3`) drops prefix-redundant `idx_wf_name` and `idx_wf_state`. PostgreSQL `v28` drops 5 unused, redundant, or HOT-blocking indexes (`bunqueue_workers_queue_idx`, `bunqueue_workers_broker_idx`, `bunqueue_group_state_rotation_idx`, `bunqueue_job_streams_created_idx`, `bunqueue_event_prune_watermarks_pending_commit_idx`).
+- **SQLite (`v37 -> v38`), Workflow SQLite (`v2 -> v3`), and PostgreSQL (`v27 -> v28`, non-rolling) drop redundant indexes and replace SQLite `queue_events` row storage with exact per-queue counts.** For PostgreSQL HA deployments, drain and stop `v2.9.27` brokers first (`strategy: Recreate` or scale to `0`) before starting `v2.9.28` brokers because `POSTGRES_MIN_COMPATIBLE_SCHEMA_VERSION = 28` rejects mixed `v27`/`v28` brokers. SQLite migration `38` backfills per-queue event counts from legacy `queue_events` into `queue_event_counts` (preserving `trimEvents()` counts across restarts), drops `queue_events` and `idx_queue_events_queue_id`, and drops 9 redundant or zero-query indexes (`idx_jobs_queue_state`, `idx_jobs_pending_priority`, `idx_jobs_unique`, `idx_jobs_custom_id`, `idx_jobs_parent`, `idx_jobs_group_id`, `idx_jobs_completed_order`, `idx_flow_failures_parent`, `idx_queue_metric_buckets_window`) while routing `loadCompletedJobs` onto `idx_jobs_completed_retention_global`. Workflow SQLite `v3` (`WORKFLOW_SQLITE_MIN_COMPATIBLE_SCHEMA_VERSION = 3`) drops prefix-redundant `idx_wf_name` and `idx_wf_state`. PostgreSQL `v28` drops 5 unused, redundant, or HOT-blocking indexes (`bunqueue_workers_queue_idx`, `bunqueue_workers_broker_idx`, `bunqueue_group_state_rotation_idx`, `bunqueue_job_streams_created_idx`, `bunqueue_event_prune_watermarks_pending_commit_idx`).
 
 ### Performance & storage
 
@@ -29,6 +31,16 @@ head:
 - **Elysia-inspired editorial docs overhaul, `/table-of-content/` hub, and 16-lesson Interactive Tutorial (`/tutorial/`):** Rewrote all public guides, API references, examples, `README.md`, and internal engineering docs into a concise code-first editorial style with soft dark-slate (`#0d0f14`), elevated code blocks (`#141822`), sky-blue prose links (`#7dd3fc` dark / `#0369a1` light), a flat 2-level sidebar (`103 -> 60` links), a scannable `/table-of-content/` hub, and `21` zero-chain `301` redirects in `docs/vercel.json` for retired pages. Launched an in-browser 3-pane Interactive Tutorial (`/tutorial/`) with `16` executable TypeScript lessons across `5` chapters covering queues, workers, priorities, delays, progress/logs, retries and `UnrecoverableError`, DLQ, deduplication, cron, FIFO groups, weighted TPM rate limits, `pause`/`resume`/`minWaiting`, Simple Mode `Bunqueue`, GPU capability tag routing, live token streaming (`job.stream()`), `FlowProducer` parent-child flows, and `Workflow` + Saga `.compensate()` + `.waitFor()`/`engine.signal()` with live pipeline lanes (`test/docs-interactive-tutorial.test.ts` `20/20` RED->GREEN).
 - **Proxmox clean Debian 13 KVM VM validation gate (retires OrbStack Machines):** Replaced OrbStack macOS virtualization in `CLAUDE.md`, `AGENTS.md`, `docs/testing.md`, `docs/agents/*`, `docs/features/agent-harness.md`, and `.agents/skills/*` with `scripts/proxmox-gate.sh` + `scripts/proxmox-vm.sh` (configured strictly via `BUNQUEUE_PROXMOX_HOST` with zero hardcoded private IPs), creating a fresh disposable Debian 13 KVM VM (`--cpu host`, `--balloon 0`) from scratch for candidate and release validation and destroying+purging it (`qm destroy --purge`) on every exit path, covered by `test/agent-skills-proxmox-gate.test.ts`.
 - **Post-release `v2.9.27` metadata refresh:** Refreshed `docs/src/data/releaseMeta.json` after live npm, Docker, and GitHub Release publication of `v2.9.27` and aligned `docs/src/content/docs/blog/bunqueue-v2-9-27.md` commit count (`40` commits since `v2.9.26`).
+
+### Bugfixes
+
+#### Storage & SSE
+
+- Fixed: SQLite `writeQueueEvents`, `applyQueueEvents`, `trimQueueEvents`, and `clearQueueTelemetry` now report whether a write ran (`wrote: boolean`) so zero-write batches cannot falsely clear `diskFull` state, and `SseHandler` cleans up enqueue-before-register streams while normalizing non-finite limits.
+
+#### Serialization & Workflow
+
+- Fixed: core, TypeScript SDK, and Workflow native MessagePack codecs reserve exact `2 + len * 3` slab bytes for multi-byte `< 32`-char strings, enforce `MAX_WF_DEPTH` and upfront byte bounds across all legacy/v1 opcodes, use `Array.isArray` and `Object.hasOwn` against shadowed keys, preserve cyclic `Error` identity, and reject `new Date(NaN)` with `RangeError('Invalid Date')`.
 
 ## [2.9.27] - 2026-12-10
 

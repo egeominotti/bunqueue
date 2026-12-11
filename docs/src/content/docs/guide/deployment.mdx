@@ -24,22 +24,22 @@ Pick the smallest topology that fits your workload: **embedded SQLite** for one 
 <Tabs>
   <TabItem label="Docker & Compose">
 
-Official multi-arch images (`linux/amd64`, `linux/arm64`, UID/GID `1001:1001`) ship on Docker Hub and GHCR in `2.9.27-alpine` (default), `2.9.27-debian`, `2.9.27-slim`, and `2.9.27-distroless` (no shell):
+Official multi-arch images (`linux/amd64`, `linux/arm64`, UID/GID `1001:1001`) ship on Docker Hub and GHCR in `2.9.28-alpine` (default), `2.9.28-debian`, `2.9.28-slim`, and `2.9.28-distroless` (no shell):
 
 ```bash
 docker run -d --name bunqueue -p 6789:6789 -p 6790:6790 \
   -v bunqueue-data:/app/data -e AUTH_TOKENS=replace-with-random-token \
-  egeominotti/bunqueue:2.9.27
+  egeominotti/bunqueue:2.9.28
 
 # Verify CI provenance and CycloneDX SBOM attestations
-gh attestation verify oci://ghcr.io/egeominotti/bunqueue:2.9.27 --repo egeominotti/bunqueue
+gh attestation verify oci://ghcr.io/egeominotti/bunqueue:2.9.28 --repo egeominotti/bunqueue
 ```
 
 ```yaml
 # docker-compose.yml (SQLite + S3 backup)
 services:
   bunqueue:
-    image: ghcr.io/egeominotti/bunqueue:2.9.27
+    image: ghcr.io/egeominotti/bunqueue:2.9.28
     ports: ['6789:6789', '6790:6790']
     volumes: ['bunqueue-data:/app/data']
     environment:

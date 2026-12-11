@@ -17,7 +17,10 @@ overview: [docs/agents/README.md](docs/agents/README.md).
 
 ### What's Done
 
-- `zero-dep-native-msgpack` (`in-progress`, branch `feat-zero-dep-native-msgpack`, base `67392eeb`, gated tree `e080174e48b088fa36ac0cc446a3bd6cfd7bf8c9`):
+- `release-2.9.28` (`in-progress`, branch `release-2.9.28`, base `516e031d`, gated tree `1708cedf81f08e4e654b410c65a076ce6d6140b3`):
+  User explicitly authorized commit, push, and full `v2.9.28` release. Bumped `package.json` `2.9.27 -> 2.9.28`, regenerated `docs/public/reference/v2.9/` (`BROKEN_DEFINED_IN=0`), aligned pinned Docker tags across `README.md` + 5 guides (`test/docs-docker-tags-version.test.ts 2/2`) + `HomeHero`/`HomeKubernetes`, dated `changelog.md` (`## [2.9.28] - 2026-12-11`), and hand-wrote `docs/src/content/docs/blog/bunqueue-v2-9-28.md` (`docs build` `371` pages, `0` warnings, discovery OK). ALL final Proxmox Debian 13 release gates PASS on exact tree `1708cedf`: `proxmox-gate.sh` exit `0` (`artifacts/machines/20261211T025617Z/manifest.md`, `10m17s`, `unit 12,889/0/560`, `tcp 553/553`, `embedded 349/349`, `typecheck`, `format`, `tinyfs 9/0`, VM 242 destroyed+purged), `test:sandbox` (`artifacts/test-sandbox/2026-12-11T02-58-34.103Z/summary.md`, `5.21 min`, `unit 12,631/0/560`, `tcp 553/0`, `embedded 349/0`, anomalies `none`), `test:sandbox:sdk` (`artifacts/test-sandbox-sdk/2026-12-11T03-04-25.135Z/summary.md`, `8.41 min`, `ts 1,178/0`, `py 360/0`, `go 210/0/1`, `rust 195/0/1`, anomalies `none`), stock PG `19.0` (`56/0`, VM 240 destroyed+purged, `qm list` empty). Proceeding to Pre-Commit Release Skeptic, commit, Pre-Push Skeptic, push `origin/main`, CI watch, and `npm_version=2.9.28` dispatch.
+
+- `zero-dep-native-msgpack` (`in-progress`, branch `feat-zero-dep-native-msgpack`, commit `516e031dd28d241605eb93356278cce8d7da89ff`, base `67392eeb`, gated tree `e080174e48b088fa36ac0cc446a3bd6cfd7bf8c9`, Pre-Commit Skeptic R2 `PASS`):
   Completed zero-dep native MessagePack codec + Round 2 + `CompactJob[MSGPACK_ENCODE]` + Proxmox clean Debian 13 KVM VM gate + Elysia-style editorial docs overhaul + 16-lesson 3-pane Interactive Tutorial + all Pre-Commit Skeptic R1 remediations RED->GREEN (`slab.ts`/`msgpack-slab.ts` `2 + len * 3` boundary fix, `storeCodecLegacy` depth/bounds, `Array.isArray`/`Object.hasOwn`, cyclic `Error` + encode depth + `>65535` ref offset shift, SDK `Invalid Date`, Proxmox VMID TOCTOU/env validation, RFC 5737 test IP, tutorial braceless loop guard & timer/compensation guards). All gates PASS on exact tree `e080174e`: `test:model` (`12/0`, `95,934` expects, `51.87s`), `test:sandbox` on Proxmox Debian 13 Docker VM (`artifacts/test-sandbox/2026-12-11T02-34-58.881Z/summary.md`, `5.19 min`, `unit 12,631/0/560`, `tcp 553/0/0`, `embedded 349/0/0`, anomalies `none`), `test:sandbox:sdk` (`artifacts/test-sandbox-sdk/2026-12-11T02-40-52.766Z/summary.md`, `8.03 min`, `ts 1,178/0`, `py 360/0`, `go 210/0/1`, `rust 195/0/1`, anomalies `none`), stock PG `19.0` (`PG_SMOKE_RC=0`, `PG_WF_RC=0`, VM 240 destroyed+purged `rc=0`, `qm list` empty). Proceeding to Pre-Commit Skeptic R2, commit, and `v2.9.28` release.
 
 - `perf-storage-write-amp` (`in-progress`, branch `perf-storage-write-amp`, base `080ad156`, gated tree `ab2e8f43198887ebf2c1e39be5a53cbffb8d0e38`):
@@ -903,6 +906,16 @@ other sessions' active work remains tracked in `feature_list.json`.
 
 Newest first. Prepend one entry per session; for multi-session work fill the
 [`session-handoff.md`](session-handoff.md) sections into the entry.
+
+### 2026-12-11 - `release-2.9.28` preparation & Proxmox Debian 13 release gates (branch `release-2.9.28`, base `516e031d`, gated tree `1708cedf81f08e4e654b410c65a076ce6d6140b3`)
+
+- **Release prep:** Bumped `package.json` `2.9.27 -> 2.9.28`, added internal `EncoderState`/`MsgpackValueWriter` to `typedoc.json` `intentionallyNotExported`, regenerated `docs/public/reference/v2.9/` via `bun run docs:api` (`BROKEN_DEFINED_IN=0`), aligned pinned Docker tags across `README.md` and 5 guides (`test/docs-docker-tags-version.test.ts` `2/2`) + `HomeHero`/`HomeKubernetes`, dated `docs/src/content/docs/changelog.md` (`## [2.9.28] - 2026-12-11`, `0` em/en dashes), and hand-wrote `docs/src/content/docs/blog/bunqueue-v2-9-28.md` (`bun-v1.4.3` structure, click-to-zoom `.k8s-iso` diagram, `100%` traced numbers, `0` em/en dashes, `generate-release-posts --check` `265` posts OK, `docs build` `371` pages `0` warnings, discovery OK).
+- **All release gates PASS on exact tree `1708cedf81f08e4e654b410c65a076ce6d6140b3` (zero OrbStack; all Proxmox VMs destroyed & purged, `qm list` empty):**
+  - `proxmox-gate.sh` exit `0` (`artifacts/machines/20261211T025617Z/manifest.md`, `10m17s`, Debian 13 `x86_64`, Bun `1.4.5`, node absent: `unit 12,889/0/560`, `tcp 69/69 553/553`, `embedded 43/43 349/349`, `typecheck 1,027+2,523`, `format 2,679`, `tinyfs 9/0`, VM 242 destroyed+purged `0`).
+  - `bun run test:sandbox` (`artifacts/test-sandbox/2026-12-11T02-58-34.103Z/summary.md`, `5.21 min`: `unit 12,631/0/560` peak `1.72 GiB`, `tcp 553/0/0`, `embedded 349/0/0`, anomalies `none`).
+  - `bun run test:sandbox:sdk` (`artifacts/test-sandbox-sdk/2026-12-11T03-04-25.135Z/summary.md`, `8.41 min`: `typescript 1,178/0/0`, `python 360/0/0`, `go 210/0/1`, `rust 195/0/1`, anomalies `none`).
+  - Stock PostgreSQL `19.0`: `PG_SMOKE_RC=0`, `PG_WF_RC=0` (`56/0`, VM 240 destroyed+purged `0`).
+- **Next:** Pre-Commit Release Skeptic `PASS` -> commit `release-2.9.28` -> FF-merge `main` -> Pre-Push Release Skeptic `PASS` -> push `origin/main` -> watch CI -> verify tag/GitHub Release/Docker -> dispatch `npm_version=2.9.28`.
 
 ### 2026-12-11 - `zero-dep-native-msgpack` docs overhaul & Commit 1 gate (branch `feat-zero-dep-native-msgpack`, gated tree `cba99e7c85b67065eb6febe218b3ba46623f6e38`)
 

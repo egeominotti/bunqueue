@@ -92,7 +92,7 @@ spec:
           securityContext: { allowPrivilegeEscalation: false, runAsNonRoot: true, runAsUser: 70, runAsGroup: 70, capabilities: { drop: ['ALL'] } }
       containers:
         - name: bunqueue
-          image: ghcr.io/egeominotti/bunqueue:2.9.27
+          image: ghcr.io/egeominotti/bunqueue:2.9.28
           ports:
             - { name: tcp, containerPort: 6789 }
             - { name: http, containerPort: 6790 }

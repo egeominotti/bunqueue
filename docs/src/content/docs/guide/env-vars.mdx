@@ -16,7 +16,7 @@ Most deployments need only `AUTH_TOKENS` plus either `BUNQUEUE_DATA_PATH` (SQLit
 # Minimal Docker Compose example
 services:
   bunqueue:
-    image: egeominotti/bunqueue:2.9.27
+    image: egeominotti/bunqueue:2.9.28
     ports: ['6789:6789', '6790:6790']
     volumes: ['bunqueue-data:/app/data']
     environment:

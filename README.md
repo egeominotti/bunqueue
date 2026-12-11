@@ -86,7 +86,7 @@ docker run -d --name bunqueue \
   -p 127.0.0.1:6789:6789 \
   -p 127.0.0.1:6790:6790 \
   -v bunqueue-data:/app/data \
-  egeominotti/bunqueue:2.9.27-alpine
+  egeominotti/bunqueue:2.9.28-alpine
 
 curl --fail http://127.0.0.1:6790/health
 ```

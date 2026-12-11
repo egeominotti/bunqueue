@@ -1,6 +1,6 @@
 {
   "name": "bunqueue",
-  "version": "2.9.27",
+  "version": "2.9.28",
   "description": "High-performance job queue for Bun and AI agents. Memory or one-file SQLite, optional PostgreSQL 17–19 multi-broker persistence, cron, retries, DLQ, and MCP.",
   "keywords": [
     "agentic",
