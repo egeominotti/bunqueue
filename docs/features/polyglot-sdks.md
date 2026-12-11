@@ -8,7 +8,7 @@ The four official network clients under `sdk/` share one production contract agr
 
 | SDK | Package / Path | Current Source Version | Producer | Worker | Flow | Verified TLS / mTLS / Unix | Telemetry |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| TypeScript | `bunqueue-client` (`sdk/typescript/`) | `0.2.5` (npm OIDC `sdk-release.yml`) | yes | concurrent | yes | yes | callback + events |
+| TypeScript | `bunqueue-client` (`sdk/typescript/`) | `0.2.6` (npm OIDC `sdk-release.yml`) | yes | concurrent | yes | yes | callback + events |
 | Python | `bunqueue` (`sdk/python/`) | `0.2.1` (`requires-python >= 3.10`, manual PyPI) | yes | concurrent | yes | yes | callback |
 | Go | `sdk/go` (`sdk/go/v0.2.0` tag) | `v0.2.0` (git tag) | yes | concurrent | yes | yes | callback |
 | Rust | `bunqueue` (`sdk/rust/`) | `0.2.0` (manual crates.io) | yes | persistent pool | yes | yes | callback |

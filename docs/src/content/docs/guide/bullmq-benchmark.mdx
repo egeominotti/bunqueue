@@ -1,6 +1,6 @@
 ---
 title: 'bunqueue vs BullMQ Benchmark (Redis 8.10.2)'
-description: 'Head-to-head benchmark: bunqueue 2.9.27 vs BullMQ 6.7.12 on Redis 8.10.2. Throughput, pickup latency, delayed job accuracy, retries, and 1M-job RAM.'
+description: 'Head-to-head benchmark: bunqueue 2.9.28 vs BullMQ 6.7.12 on Redis 8.10.2. Throughput, pickup latency, delayed job accuracy, retries, and 1M-job RAM.'
 head:
   - tag: meta
     attrs:
@@ -16,26 +16,26 @@ import BenchIsoDiagram from '@components/diagrams/BenchIsoDiagram.astro';
 import BenchMetricBars from '@components/diagrams/BenchMetricBars.astro';
 import BenchCompareTable from '@components/diagrams/BenchCompareTable.astro';
 
-Head-to-head comparison of **bunqueue 2.9.27** against **BullMQ 6.7.12 on Redis 8.10.2** (measured December 10, 2026 on AMD Ryzen 9 9950X with 1:1 CCD core pinning, 5 runs per cell, exact-once delivery verification). Ratios always compare bunqueue against the **faster** of BullMQ on Node.js 24.23.0 or Bun 1.4.5.
+Head-to-head comparison of **bunqueue 2.9.28** against **BullMQ 6.7.12 on Redis 8.10.2** (measured December 11, 2026 on AMD Ryzen 9 9950X in a fresh Debian 13 Proxmox KVM VM with isolated broker and client CPUs, 5 runs per cell, exact-once delivery verification). Ratios always compare bunqueue against the **faster** of BullMQ on Node.js 24.24.0 or Bun 1.4.5.
 
-<BenchScorecard title="bunqueue 2.9.27 vs BullMQ 6.7.12 executive scorecard" />
+<BenchScorecard title="bunqueue 2.9.28 vs BullMQ 6.7.12 executive scorecard" />
 
 ## In-memory comparison
 
-Both engines run purely in RAM (Redis `--save '' --appendonly no`), pinned to two physical Zen 5 cores on CCD0 while clients and exact-once verifiers run on CCD1:
+Both engines run purely in RAM (Redis `--save '' --appendonly no`) on isolated broker CPUs (`2-5`) while clients and exact-once verifiers run on separate CPUs (`6-21`):
 
 <BenchIsoChart
   variant="throughput"
   eyebrow="3D Isometric Throughput · Higher Is Better"
-  title="In-memory throughput: bunqueue 2.9.27 vs best BullMQ 6.7.12"
-  caption="<strong>Visualizing the gap:</strong> binary MessagePack batching and zero Redis Lua round-trips give bunqueue 4.59x faster bulk add, 3.48x faster 64-in-flight enqueue, and 1.82x faster 4-worker drain."
+  title="In-memory throughput: bunqueue 2.9.28 vs best BullMQ 6.7.12"
+  caption="<strong>Visualizing the gap:</strong> zero-dependency native MessagePack batching and zero Redis Lua round-trips give bunqueue 4.88x faster bulk add, 3.32x faster 64-in-flight enqueue, and 1.48x faster 4-worker drain."
 />
 
 <BenchIsoChart
   variant="precision"
   eyebrow="3D Isometric Timer Accuracy · Lower Is Better"
   title="Delayed job lateness: event-driven timer wheel vs periodic promotion"
-  caption="<strong>Why shorter columns win:</strong> bunqueue dispatches delayed jobs via an event-driven timer wheel (3.25 ms p50) instead of polling a delayed sorted set (42.4 ms p50)."
+  caption="<strong>Why shorter columns win:</strong> bunqueue dispatches delayed jobs via an event-driven timer wheel (2.88 ms p50) instead of polling a delayed sorted set (41.0 ms p50)."
 />
 
 <BenchMetricBars
@@ -45,7 +45,7 @@ Both engines run purely in RAM (Redis `--save '' --appendonly no`), pinned to tw
 
 <BenchCompareTable mode="memory" title="Complete in-memory benchmark matrix" />
 
-At 5,000-10,000 jobs/s open-loop arrival, bunqueue stays sub-millisecond at p50 while BullMQ + Redis maintains tighter p99 tails (`1.38-1.69 ms` vs `2.34-3.69 ms`) thanks to Redis's non-GC C event loop.
+At 1,000-10,000 jobs/s open-loop arrival, bunqueue stays sub-millisecond at p50 (`0.69-0.93 ms` vs `0.87-1.47 ms`) and leads p99 at both 1,000/s (`1.24 ms` vs `1.44 ms`) and 10,000/s (`4.19 ms` vs `4.95 ms`), while BullMQ + Redis leads p99 at 5,000/s (`1.73 ms` vs `2.68 ms`).
 
 ## Durable comparison: SQLite WAL vs Redis AOF
 
@@ -65,7 +65,7 @@ Both engines persist to the same NVMe volume: bunqueue SQLite WAL (`synchronous 
 
 <BenchCompareTable mode="durable" title="Complete durable benchmark matrix" />
 
-bunqueue leads durable bulk add (`60,506` vs `52,334 jobs/s`) and delayed precision (`11.5 ms` vs `41.5 ms` p50), while Redis AOF `everysec` drains backlogs faster (`39,093` vs `7,654 jobs/s`) by syncing an append log once per second (accepting up to a 1-second window on sudden power loss).
+bunqueue leads durable bulk add (`101,142` vs `52,935 jobs/s`, `1.91x`), 64-in-flight concurrent add (`104,740` vs `71,178 jobs/s`, `1.47x`), serial add (`10,493` vs `9,166 jobs/s`, `1.14x`), 1,000/s pickup p50 (`0.80 ms` vs `0.89 ms`, `1.11x`), and delayed precision (`7.35 ms` vs `38.9 ms` p50, `5.29x`), while Redis AOF `everysec` drains backlogs faster (`39,132` vs `9,162 jobs/s`, `4.27x` at 4 workers) and keeps tighter pickup tails at 5,000-10,000 jobs/s by syncing an append log once per second (accepting up to a 1-second window on sudden power loss).
 
 ## Broker memory at 1,000,000 queued jobs
 
@@ -76,35 +76,36 @@ bunqueue leads durable bulk add (`60,506` vs `52,334 jobs/s`) and delayed precis
 
 | Mode | bunqueue idle | bunqueue with 1M jobs | Redis idle | Redis with 1M jobs |
 | --- | ---: | ---: | ---: | ---: |
-| In memory | 53 MiB | 1,180 MiB | 24 MiB | 594 MiB |
-| Durable | 56 MiB | 1,319 MiB | 24 MiB | 607 MiB |
+| In memory | 46 MiB | 1,106 MiB | 29 MiB | 580 MiB |
+| Durable | 49 MiB | 1,204 MiB | 29 MiB | 596 MiB |
 
 Redis C structures use ~2x less RSS per million queued jobs than a JS heap. For multi-million-job durable backlogs across multiple hosts, deploy bunqueue with [PostgreSQL 17-19](/guide/databases/).
 
 ## Summary: when to pick each
 
-| Dimension | bunqueue 2.9.27 | BullMQ 6.7.12 + Redis 8.10.2 |
+| Dimension | bunqueue 2.9.28 | BullMQ 6.7.12 + Redis 8.10.2 |
 | --- | --- | --- |
-| Wire protocol & footprint | Binary MessagePack (`:6789`), embedded or 1 binary | Redis RESP + Lua scripts + managed Redis / Cluster |
-| Single-node persistence | SQLite WAL, single ACID file (~7,654/s drain) | Redis AOF `everysec` (~39,093/s drain, 1s window) |
+| Wire protocol & footprint | Zero-dep native MessagePack (`:6789`), embedded or 1 binary | Redis RESP + Lua scripts + managed Redis / Cluster |
+| Single-node persistence | SQLite WAL, single ACID file (`~105K/s` add, `~9.2K/s` 4-worker drain) | Redis AOF `everysec` (`~39.1K/s` 4-worker drain, 1s window) |
 | Horizontal HA | Stateless brokers over PostgreSQL 17-19 | Redis Sentinel / Redis Cluster |
-| Delayed timer accuracy | Event-driven wheel (`3.25 ms` p50) | Periodic sorted-set promotion (`42.4 ms` p50) |
-| 1M-job broker RSS | `1,180 MiB` RAM / `1,319 MiB` SQLite | `594 MiB` RAM / `607 MiB` AOF |
+| Delayed timer accuracy | Event-driven wheel (`2.88 ms` p50) | Periodic sorted-set promotion (`41.0 ms` p50) |
+| 1M-job broker RSS | `1,106 MiB` RAM / `1,204 MiB` SQLite | `580 MiB` RAM / `596 MiB` AOF |
 
 ## Test rig & reproduction
 
 <BenchIsoDiagram
   variant="rig"
-  eyebrow="Test Rig Topology · Silicon Isolation"
-  title="Pinned CCD0 broker vs CCD1 clients with dedicated NVMe host I/O"
-  caption="<strong>Zero noisy-neighbor distortion:</strong> broker and clients sit on separate L3 cache domains, and every run verifies exact-once delivery."
+  eyebrow="Test Rig Topology · CPU Isolation"
+  title="Isolated broker CPUs (2-5) vs client CPUs (6-21) on shared NVMe"
+  caption="<strong>Zero noisy-neighbor distortion:</strong> broker and clients run on disjoint taskset CPU sets inside a fresh disposable Debian 13 KVM VM, and every run verifies exact-once delivery."
 />
 
 <details>
 <summary>Exact hardware specs, package versions, and CLI reproduction</summary>
 
-- **Hardware:** AMD Ryzen 9 9950X (16C/32T, 32 GiB VM RAM, Samsung 9100 PRO NVMe, Ubuntu 24.04.5 LTS, Proxmox KVM with 1:1 vCPU pinning: broker on CCD0 cores 2-3, clients on CCD1, 5 host cores for I/O).
-- **Versions:** bunqueue `2.9.27` (`RATE_LIMIT_WINDOW_MS=0`, `pollTimeout: 5000`, Bun `1.4.5`), BullMQ `6.7.12` + `ioredis 6.1.1` (Node.js `24.23.0` and Bun `1.4.5`), Redis `8.10.2`.
+- **Hardware:** AMD Ryzen 9 9950X (16C/32T host, fresh disposable Debian 13 Proxmox KVM VM with `--cpu host --balloon 0`, 22 vCPU, 24 GiB RAM, Samsung 9100 PRO NVMe, `taskset` broker on guest CPUs 2-5, clients on guest CPUs 6-21).
+- **Versions:** bunqueue `2.9.28` (`RATE_LIMIT_WINDOW_MS=0`, `pollTimeout: 5000`, Bun `1.4.5`, zero runtime deps), BullMQ `6.7.12` + `ioredis 6.1.1` (Node.js `24.24.0` and Bun `1.4.5`), Redis `8.10.2`.
+- **Artifact provenance:** Raw directory [`bench/vs-bullmq/results/2026-12-11T00-48-04-868Z/`](https://github.com/egeominotti/bunqueue/tree/main/bench/vs-bullmq/results/2026-12-11T00-48-04-868Z) was measured on pre-bump `v2.9.28` zero-dep candidate `b02b7020` (stamped `2.9.27` in `environment.json` and `report.md` before the final version bump commit `d537917e`).
 - **Reproduce:** `cd bench/vs-bullmq && bun install --frozen-lockfile && bun src/run.ts` (~55-70 min on Linux with Docker and `taskset`). Raw JSONL results live in [`bench/vs-bullmq/results/`](https://github.com/egeominotti/bunqueue/tree/main/bench/vs-bullmq/results).
 
 </details>

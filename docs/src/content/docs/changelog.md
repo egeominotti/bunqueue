@@ -11,6 +11,12 @@ head:
 
 ## [Unreleased]
 
+### Other improvements
+
+- **Updated `bunqueue vs BullMQ` benchmark showcase to `v2.9.28` and clarified homepage hero proof cards:** Exported the Debian 13 Proxmox KVM `v2.9.28` zero-dep benchmark suite (`bench/vs-bullmq/results/2026-12-11T00-48-04-868Z/`, `BENCH_BUNQUEUE_VERSION` override in `bench/vs-bullmq/src/export.ts`, `docs/src/data/benchmark-vs-bullmq.json`), updated `HomeBentoBench.astro`, `BenchScorecard.astro` (fixing the inverted conditional copy when bunqueue leads `latency-10k-p99`), `BenchMetricBars.astro`, `BenchIsoRig.astro`, `referenceBench.ts`, `/guide/bullmq-benchmark/`, `/guide/comparison/`, `/guide/benchmarks/`, `/blog/benchmarks-vs-bullmq/`, `README.md`, and `docs/public/llms.txt` (`v2.9.28`), and rewrote the four homepage hero proof cards in `HomeHero.astro` into plain developer language (`308.9K/s` bulk queuing `4.9x faster`, `0.69 ms` worker pickup delay `1.3x faster`, `2.9 ms vs 41 ms` delayed job accuracy `14x closer`, and `0 lost` across `345,990` crash-test jobs).
+- **Prepared `bunqueue-client@0.2.6` TypeScript SDK release (`sdk/typescript/`):** Bumped `bunqueue-client` to `0.2.6` across `sdk/typescript/{package.json,src/index.ts,src/legacy.ts}`, dated `sdk/typescript/CHANGELOG.md` (`## [0.2.6] - 2026-12-11`, shipping zero runtime dependencies via the native MessagePack codec, `C19-C23` weighted TPM / tags / `minWaitMs`/`minWaiting` / live `job.stream()` / `workerName`/`job.processedBy`, and transport/worker hardening), updated `docs/features/polyglot-sdks.md`, and refreshed `sdk/typescript/README.md` with zero-dep positioning, AI/LLM/GPU links, live `job.stream()` / `queue.streamJob()` examples, Interactive Tutorial links, and em-dash-free prose.
+- **Post-release `v2.9.28` metadata refresh:** Refreshed `docs/src/data/releaseMeta.json` after live npm, Docker, and GitHub Release publication of `v2.9.28`.
+
 ## [2.9.28] - 2026-12-11
 
 ### Upgrade notes

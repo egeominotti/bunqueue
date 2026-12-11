@@ -1,6 +1,6 @@
 ---
 title: 'BullMQ Alternative Without Redis: bunqueue vs BullMQ'
-description: 'Open-source BullMQ alternative without Redis: compare bunqueue vs BullMQ, BullMQ Pro licensing, and RabbitMQ with pinned-core benchmarks and tradeoffs.'
+description: 'Open-source BullMQ alternative without Redis: compare bunqueue vs BullMQ, BullMQ Pro licensing, and RabbitMQ with isolated-CPU benchmarks and tradeoffs.'
 head:
   - tag: meta
     attrs:
@@ -10,24 +10,24 @@ head:
 
 import MetricBars from '@components/diagrams/MetricBars.astro';
 
-bunqueue keeps the BullMQ `Queue`, `Worker`, and `FlowProducer` API while removing Redis. Pick bunqueue for zero-Redis SQLite WAL or PostgreSQL 17-19 HA, built-in DLQ, Workflows, and MIT Job Groups; pick BullMQ if Redis Cluster is already your standard or you need >8,000 jobs/s single-node durable drains without PostgreSQL.
+bunqueue keeps the BullMQ `Queue`, `Worker`, and `FlowProducer` API while removing Redis. Pick bunqueue for zero-Redis SQLite WAL or PostgreSQL 17-19 HA, built-in DLQ, Workflows, and MIT Job Groups; pick BullMQ if Redis Cluster is already your standard or you need >9,000 jobs/s single-node durable drains without PostgreSQL.
 
 ## Measured benchmarks
 
-Dedicated AMD Ryzen 9 9950X host (1:1 pinned Zen 5 CCDs), broker pinned to two physical cores: **bunqueue 2.9.27** vs **BullMQ 6.7.12 on Redis 8.10.2**, median of 5 runs with exact-delivery checks ([full benchmark report](/guide/bullmq-benchmark/)).
+Dedicated AMD Ryzen 9 9950X host (fresh Debian 13 Proxmox KVM VM with isolated broker and client CPUs): **bunqueue 2.9.28** vs **BullMQ 6.7.12 on Redis 8.10.2**, median of 5 runs with exact-delivery checks ([full benchmark report](/guide/bullmq-benchmark/)).
 
 <MetricBars
   eyebrow="in memory · higher is better"
   title="In-memory throughput (bunqueue vs best BullMQ runtime)"
   unit="jobs/s"
-  caption="bunqueue 2.9.27 TCP server (in-memory) vs BullMQ 6.7.12 on Redis 8.10.2 without persistence."
+  caption="bunqueue 2.9.28 TCP server (in-memory) vs BullMQ 6.7.12 on Redis 8.10.2 without persistence."
   rows={[
-    { label: 'Add (64 in flight)', sub: 'bunqueue', value: 318322, display: '318,322 jobs/s (3.48x)', highlight: true, tone: 'emerald' },
-    { label: 'Add (64 in flight)', sub: 'BullMQ on Bun', value: 91502, display: '91,502 jobs/s' },
-    { label: 'Bulk add (100/call)', sub: 'bunqueue', value: 302888, display: '302,888 jobs/s (4.59x)', highlight: true, tone: 'pink' },
-    { label: 'Bulk add (100/call)', sub: 'BullMQ on Bun', value: 65963, display: '65,963 jobs/s' },
-    { label: 'Drain backlog (4 workers)', sub: 'bunqueue', value: 86428, display: '86,428 jobs/s (1.82x)', highlight: true, tone: 'indigo' },
-    { label: 'Drain backlog (4 workers)', sub: 'BullMQ on Node.js', value: 47464, display: '47,464 jobs/s' },
+    { label: 'Bulk add (100/call)', sub: 'bunqueue', value: 308864, display: '308,864 jobs/s (4.88x)', highlight: true, tone: 'pink' },
+    { label: 'Bulk add (100/call)', sub: 'BullMQ on Bun', value: 63309, display: '63,309 jobs/s' },
+    { label: 'Add (64 in flight)', sub: 'bunqueue', value: 291331, display: '291,331 jobs/s (3.32x)', highlight: true, tone: 'emerald' },
+    { label: 'Add (64 in flight)', sub: 'BullMQ on Node.js', value: 87719, display: '87,719 jobs/s' },
+    { label: 'Drain backlog (4 workers)', sub: 'bunqueue', value: 68726, display: '68,726 jobs/s (1.48x)', highlight: true, tone: 'indigo' },
+    { label: 'Drain backlog (4 workers)', sub: 'BullMQ on Node.js', value: 46347, display: '46,347 jobs/s' },
   ]}
 />
 
@@ -37,15 +37,17 @@ Dedicated AMD Ryzen 9 9950X host (1:1 pinned Zen 5 CCDs), broker pinned to two p
   unit="jobs/s"
   caption="bunqueue persists every completed job to SQLite WAL; Redis appends to AOF and syncs once per second."
   rows={[
-    { label: 'Bulk add (100/call)', sub: 'bunqueue (SQLite WAL)', value: 60506, display: '60,506 jobs/s (1.16x)', highlight: true, tone: 'emerald' },
-    { label: 'Bulk add (100/call)', sub: 'BullMQ (Redis AOF)', value: 52334, display: '52,334 jobs/s' },
-    { label: 'Drain backlog (4 workers)', sub: 'bunqueue (SQLite WAL)', value: 7654, display: '7,654 jobs/s', tone: 'amber' },
-    { label: 'Drain backlog (4 workers)', sub: 'BullMQ (Redis AOF)', value: 39093, display: '39,093 jobs/s (5.1x)' },
+    { label: 'Add (64 in flight)', sub: 'bunqueue (SQLite WAL)', value: 104740, display: '104,740 jobs/s (1.47x)', highlight: true, tone: 'emerald' },
+    { label: 'Add (64 in flight)', sub: 'BullMQ (Redis AOF)', value: 71178, display: '71,178 jobs/s' },
+    { label: 'Bulk add (100/call)', sub: 'bunqueue (SQLite WAL)', value: 101142, display: '101,142 jobs/s (1.91x)', highlight: true, tone: 'pink' },
+    { label: 'Bulk add (100/call)', sub: 'BullMQ (Redis AOF)', value: 52935, display: '52,935 jobs/s' },
+    { label: 'Drain backlog (4 workers)', sub: 'bunqueue (SQLite WAL)', value: 9162, display: '9,162 jobs/s', tone: 'amber' },
+    { label: 'Drain backlog (4 workers)', sub: 'BullMQ (Redis AOF)', value: 39132, display: '39,132 jobs/s (4.27x)' },
   ]}
 />
 
-- **Delayed accuracy & retries:** bunqueue fires delayed jobs **13.04x closer** to due time in memory (`3.25 ms` vs `42.4 ms` p50) and **3.59x closer** on disk (`11.5 ms` vs `41.5 ms`), and retries **2.15x faster** in memory (`15,279` vs `7,117 jobs/s`).
-- **Pickup latency:** bunqueue holds p50 pickup under `1 ms` up to `10,000 jobs/s` in memory (`0.69-0.85 ms`) and leads `1,000 jobs/s` p99 (`1.23 ms` vs `1.28 ms`); BullMQ leads p99 tails at `5,000-10,000 jobs/s` (`1.38-1.69 ms` vs `2.34-3.69 ms`).
+- **Delayed accuracy & retries:** bunqueue fires delayed jobs **14.23x closer** to due time in memory (`2.88 ms` vs `41.0 ms` p50) and **5.29x closer** on disk (`7.35 ms` vs `38.9 ms`), and retries **4.21x faster** in memory (`15,280` vs `3,628 jobs/s`).
+- **Pickup latency:** bunqueue holds p50 pickup under `1 ms` up to `10,000 jobs/s` in memory (`0.69-0.93 ms`) and leads `1,000 jobs/s` durable p50 (`0.80 ms` vs `0.89 ms`) plus in-memory p99 at `1,000/s` (`1.24 ms` vs `1.44 ms`) and `10,000/s` (`4.19 ms` vs `4.95 ms`); BullMQ leads in-memory `5,000/s` p99 (`1.73 ms` vs `2.68 ms`) and durable pickup at `5,000-10,000 jobs/s`.
 - **Reproduce locally:** `git clone https://github.com/egeominotti/bunqueue.git && cd bunqueue/bench/vs-bullmq && bun install --frozen-lockfile && bun src/run.ts` (see [Benchmarks](/guide/benchmarks/) for hardware notes and memory profiles).
 
 ## Feature comparison
@@ -89,7 +91,7 @@ Dedicated AMD Ryzen 9 9950X host (1:1 pinned Zen 5 CCDs), broker pinned to two p
 ## When to use BullMQ instead
 
 - **Redis Cluster is already your HA standard** and costs your team nothing extra to operate.
-- **Durable disk drains above ~8,000 jobs/s on one SQLite file** are your main bottleneck (scale bunqueue horizontally with PostgreSQL 17-19 when you need higher durable throughput).
+- **Durable disk drains above ~9,000 jobs/s on one SQLite file** are your main bottleneck (scale bunqueue horizontally with PostgreSQL 17-19 when you need higher durable throughput).
 - **You rely on Redis primitives** like custom Lua scripts or Redis pub/sub fan-out.
 - **You cannot deploy a Bun broker** in your infrastructure.
 

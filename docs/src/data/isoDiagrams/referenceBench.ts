@@ -30,9 +30,9 @@ export const REFERENCE_BENCH_ISO = {
   },
   'guide/bullmq-benchmark': {
     eyebrow: 'Head-to-Head Methodology',
-    title: 'Pinned-core benchmarks comparing bunqueue directly against BullMQ + Redis',
+    title: 'Isolated-CPU benchmarks comparing bunqueue directly against BullMQ + Redis',
     caption:
-      '<strong>Apples-to-apples harness:</strong> identical job payloads, 1:1 pinned CCD cores, open-loop latency pacing, and strict exact-once delivery checks.',
+      '<strong>Apples-to-apples harness:</strong> identical job payloads, isolated broker and client CPUs, open-loop latency pacing, and strict exact-once delivery checks.',
     scene: {
       kind: 'compare',
       optionA: {

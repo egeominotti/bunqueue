@@ -197,20 +197,20 @@ bunx bunqueue-dashboard          # web UI (beta): https://egeominotti.github.io/
 
 ## Performance
 
-Dedicated AMD Ryzen 9 9950X (1:1 pinned CCD isolation, 5 measured runs + 1 warm-up, exact-once delivery verified, December 10, 2026; [interactive report & raw data ->](https://bunqueue.dev/guide/bullmq-benchmark/)):
+Dedicated AMD Ryzen 9 9950X (fresh Debian 13 Proxmox KVM VM with isolated broker and client CPUs, 5 measured runs + 1 warm-up, exact-once delivery verified, December 11, 2026; [interactive report & raw data ->](https://bunqueue.dev/guide/bullmq-benchmark/)):
 
-| Scenario (In-Memory, 5 reps) | bunqueue 2.9.27 | BullMQ 6.7.12 (best Node/Bun) | Advantage |
+| Scenario (In-Memory, 5 reps) | bunqueue 2.9.28 | BullMQ 6.7.12 (best Node/Bun) | Advantage |
 | --- | ---: | ---: | ---: |
-| Bulk add (`100/call`) | **302,888 jobs/s** | 65,963 jobs/s (Bun) | **4.59x faster** |
-| Concurrent add (`64 in flight`) | **318,322 jobs/s** | 91,502 jobs/s (Bun) | **3.48x faster** |
-| Serial add (`1 at a time`) | **37,891 jobs/s** | 29,466 jobs/s (Bun) | **1.29x faster** |
-| Backlog drain (`4 / 8 workers`) | **86,428 / 82,964 jobs/s** | 47,464 / 47,395 jobs/s | **1.82x / 1.75x faster** |
-| Pickup latency `p50` (`1K / 10K jobs/s`) | **0.69 / 0.85 ms** | 0.74 / 1.09 ms (Bun) | **1.07x-1.28x lower** |
-| Delayed job lateness (`p50 / p99`) | **3.25 / 10.2 ms** | 42.4 / 85.6 ms | **13.04x / 8.37x tighter** |
-| Retries (`fail 2x -> pass`) | **15,279 jobs/s** | 7,117 jobs/s (Bun) | **2.15x faster** |
+| Bulk add (`100/call`) | **308,864 jobs/s** | 63,309 jobs/s (Bun) | **4.88x faster** |
+| Concurrent add (`64 in flight`) | **291,331 jobs/s** | 87,719 jobs/s (Node.js) | **3.32x faster** |
+| Serial add (`1 at a time`) | **13,023 jobs/s** | 9,949 jobs/s (Bun) | **1.31x faster** |
+| Backlog drain (`1 / 4 / 8 workers`) | **76,458 / 68,726 / 64,195 jobs/s** | 43,419 / 46,347 / 44,306 jobs/s | **1.76x / 1.48x / 1.45x faster** |
+| Pickup latency `p50` (`1K / 10K jobs/s`) | **0.69 / 0.93 ms** | 0.87 / 1.47 ms (Bun) | **1.26x-1.58x lower** |
+| Delayed job lateness (`p50 / p99`) | **2.88 / 9.66 ms** | 41.0 / 84.4 ms (Bun) | **14.23x / 8.74x tighter** |
+| Retries (`fail 2x -> pass`) | **15,280 jobs/s** | 3,628 jobs/s (Bun) | **4.21x faster** |
 
-- **Durable disk (SQLite WAL vs Redis AOF `everysec`):** bunqueue leads bulk add **1.16x** (`60,506` vs `52,334 jobs/s`) and delayed accuracy **3.59x** (`11.5` vs `41.5 ms` p50), while Redis AOF drains single-node backlogs faster (`37.0K-39.1K` vs `7.5K-7.7K jobs/s`) by syncing sequentially once per second ([full breakdown ->](https://bunqueue.dev/guide/bullmq-benchmark/)).
-- **Tail latency & 1M-job RAM:** BullMQ + Redis holds tighter in-memory `p99` pickup tails at `5K-10K/s` (`1.38-1.69 ms` vs `2.34-3.69 ms`) and uses ~2x less RAM at 1M queued jobs (`594-607 MiB` vs `1,180-1,319 MiB` on Linux; `784 B/job` on native macOS).
+- **Durable disk (SQLite WAL vs Redis AOF `everysec`):** bunqueue leads bulk add **1.91x** (`101,142` vs `52,935 jobs/s`), 64-in-flight concurrent add **1.47x** (`104,740` vs `71,178 jobs/s`), serial add **1.14x** (`10,493` vs `9,166 jobs/s`), `1K/s` pickup `p50` **1.11x** (`0.80` vs `0.89 ms`), and delayed accuracy **5.29x** (`7.35` vs `38.9 ms` p50), while Redis AOF drains single-node backlogs faster (`37.0K-39.1K` vs `8.9K-10.2K jobs/s`, `3.6x-4.3x`) by syncing sequentially once per second ([full breakdown ->](https://bunqueue.dev/guide/bullmq-benchmark/)).
+- **Tail latency & 1M-job RAM:** bunqueue leads in-memory `p99` at `1K/s` (`1.24` vs `1.44 ms`) and `10K/s` (`4.19` vs `4.95 ms`), while BullMQ + Redis holds tighter `5K/s` RAM `p99` (`1.73` vs `2.68 ms`), lower durable `5K-10K/s` pickup latency, and ~2x less RAM at 1M queued jobs (`580-596 MiB` vs `1,106-1,204 MiB` on Linux; `784 B/job` on native macOS).
 - **Embedded, SQLite, PostgreSQL & Workflows:** native Ryzen 9 9950X3D medians reach **186,384 jobs/s** embedded SQLite `addBulk`, **158,779 jobs/s** TCP `PUSHB`, and **3,187 wf/s** TCP linear workflows ([all benchmarks ->](https://bunqueue.dev/guide/benchmarks/)).
 
 ---

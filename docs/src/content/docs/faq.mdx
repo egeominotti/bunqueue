@@ -61,7 +61,7 @@ Without `dataPath` or `BUNQUEUE_POSTGRES_URL`, storage is in memory. SQLite uses
 
 ### How fast is it?
 
-Native benchmarks reach **186,384 jobs/s** embedded SQLite `addBulk`, **158,779 jobs/s** TCP `PUSHB`, and **60,835 / 27,191 ops/s** synchronous `durable: true` adds, while in-memory comparisons against BullMQ 6.7.12 on Redis 8.10.2 lead bulk add by **4.59x** (`302,888 jobs/s`) and delayed-job precision by **13.0x** (`3.25 ms` p50). On disk, bunqueue leads bulk add (`60,506` vs `52,334 jobs/s`) and delayed accuracy (`11.5` vs `41.5 ms`), while Redis AOF `everysec` leads sustained single-node disk drains and uses ~2x less RAM at 1M queued jobs. See [Benchmarks](/guide/benchmarks/) and [bunqueue vs BullMQ](/guide/bullmq-benchmark/).
+Native benchmarks reach **186,384 jobs/s** embedded SQLite `addBulk`, **158,779 jobs/s** TCP `PUSHB`, and **60,835 / 27,191 ops/s** synchronous `durable: true` adds, while in-memory comparisons against BullMQ 6.7.12 on Redis 8.10.2 lead bulk add by **4.88x** (`308,864 jobs/s`) and delayed-job precision by **14.2x** (`2.88 ms` p50). On disk, bunqueue leads bulk add (`101,142` vs `52,935 jobs/s`, `1.91x`), 64-in-flight concurrent add (`104,740` vs `71,178 jobs/s`, `1.47x`), `1K/s` pickup p50 (`0.80` vs `0.89 ms`), and delayed accuracy (`7.35` vs `38.9 ms`, `5.29x`), while Redis AOF `everysec` leads sustained single-node disk drains (`39.1K` vs `9.2K jobs/s`) and uses ~2x less RAM at 1M queued jobs. See [Benchmarks](/guide/benchmarks/) and [bunqueue vs BullMQ](/guide/bullmq-benchmark/).
 
 ### How do I get more throughput?
 

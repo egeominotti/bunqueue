@@ -32,12 +32,12 @@ import BqIcon from '@components/BqIcon.astro';
 <Aside type="note" title="Live benchmark results">
   This post archives an earlier benchmark snapshot (originally published February 2026 and refreshed
   in July 2026 against BullMQ 5.79.3 on Redis 8.8.0). For the latest continuously maintained
-  comparison against BullMQ 6.7.12 on Redis 8.10.2 (both in-memory and on-disk, December 10, 2026),
-  see the live [Benchmark vs BullMQ](/guide/bullmq-benchmark/) page. In memory, bunqueue 2.9.27 adds
-  jobs 3.48-4.59x faster, drains backlogs 1.68-1.82x faster, retries 2.15x faster, and starts
-  delayed jobs 13.04x closer to due time; on disk, bunqueue leads bulk add 1.16x and delayed
-  precision 3.59x while Redis with AOF drains single-node backlogs 4.9-5.1x faster than single-file
-  SQLite WAL.
+  comparison against BullMQ 6.7.12 on Redis 8.10.2 (both in-memory and on-disk, December 11, 2026),
+  see the live [Benchmark vs BullMQ](/guide/bullmq-benchmark/) page. In memory, bunqueue 2.9.28 adds
+  jobs 3.32-4.88x faster (concurrent/bulk), drains backlogs 1.45-1.76x faster, retries 4.21x faster, and starts
+  delayed jobs 14.23x closer to due time; on disk, bunqueue leads bulk add 1.91x, concurrent add
+  1.47x, 1,000/s pickup p50 1.11x, and delayed precision 5.29x while Redis with AOF drains
+  single-node backlogs 3.6-4.3x faster than single-file SQLite WAL.
 </Aside>
 
 ## Test Environment

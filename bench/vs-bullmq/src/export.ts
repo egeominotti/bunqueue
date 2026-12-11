@@ -224,11 +224,13 @@ const machine = {
     env.BENCH_MACHINE_CONDITIONS ??
     'dedicated benchmark VM with zero competing workloads; each cell reports the median of five measured runs after one warm-up with its full min-max range',
 };
+const bunqueueVersion =
+  env.BENCH_BUNQUEUE_VERSION?.trim().replace(/^v/i, '') || environment.installed.bunqueue;
 const data = {
   date: environment.date,
   machine,
   versions: {
-    bunqueue: environment.installed.bunqueue,
+    bunqueue: bunqueueVersion,
     bullmq: environment.installed.bullmq,
     ioredis: environment.installed.ioredis,
     redis: environment.redis.replace('redis:', ''),

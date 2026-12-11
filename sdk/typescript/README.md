@@ -6,26 +6,28 @@
 
 # bunqueue-client
 
-**The official TypeScript client for [bunqueue](https://bunqueue.dev) — high-performance job queues without Redis.**
+**The official TypeScript client for [bunqueue](https://bunqueue.dev): zero-dependency job queues for apps, AI, and GPU workers without Redis.**
 
 One canonical API (`Queue`, `Worker`, `FlowProducer`, `QueueEvents`, `Bunqueue`, `BrokerAdmin`) for **Node.js 20+**, **Bun**, **Deno 2+**, and **Cloudflare Workers**.
 
 [![npm](https://img.shields.io/npm/v/bunqueue-client?style=flat-square&color=d3156d&label=npm)](https://www.npmjs.com/package/bunqueue-client)
 [![downloads](https://img.shields.io/npm/dm/bunqueue-client?style=flat-square&color=ff4f9f)](https://www.npmjs.com/package/bunqueue-client)
 [![license](https://img.shields.io/badge/license-MIT-1a1a2e?style=flat-square)](https://github.com/egeominotti/bunqueue/blob/main/sdk/typescript/LICENSE)
+[![deps](https://img.shields.io/badge/runtime%20deps-0-2ea44f?style=flat-square)](#runtime-support)
 [![runtimes](https://img.shields.io/badge/runtimes-Node%2020%2B%20%7C%20Bun%20%7C%20Deno%202%2B%20%7C%20Workers-2ea44f?style=flat-square)](#runtime-support)
 [![conformance](https://img.shields.io/badge/protocol-v3%20C01--C23%20conformant-d3156d?style=flat-square)](https://github.com/egeominotti/bunqueue/tree/main/sdk/conformance)
 
-[Docs](https://bunqueue.dev/guide/sdks/typescript/) · [Quick Start](https://bunqueue.dev/guide/quickstart/) · [Queue & Worker Guides](https://bunqueue.dev/guide/queue/) · [Protocol Spec](https://github.com/egeominotti/bunqueue/blob/main/docs/protocol.md) · [Changelog](https://github.com/egeominotti/bunqueue/blob/main/sdk/typescript/CHANGELOG.md)
+[Docs](https://bunqueue.dev/guide/sdks/typescript/) · [Interactive Tutorial](https://bunqueue.dev/tutorial/) · [AI & GPU Guide](https://bunqueue.dev/guide/ai-gpu-queues/) · [Table of Content](https://bunqueue.dev/table-of-content/) · [Protocol Spec](https://github.com/egeominotti/bunqueue/blob/main/docs/protocol.md) · [Changelog](https://github.com/egeominotti/bunqueue/blob/main/sdk/typescript/CHANGELOG.md)
 
 </div>
 
 ---
 
-- **Canonical single-source client.** Built directly from `bunqueue/client` with portable Node I/O adapters — identical options, semantics, and types across every JS runtime.
-- **Fast binary TCP transport.** Pipelined MessagePack framing, load-aware connection pooling, automatic `add()` batching, batched `ACKB` settlement, and zero-copy frame parsing. Zero runtime dependencies.
-- **Production-hardened.** Lease heartbeats, automatic reconnect & re-subscription, TLS / mTLS / SNI & Unix domain sockets, `BQ_TOKEN` / `BUNQUEUE_TOKEN` auth fallback, circuit breakers, and typed `BrokerAdmin`.
-- **Zero-config strict TypeScript.** Self-contained declarations verified under `strict`, `NodeNext`, and `skipLibCheck: false` without requiring `bun-types`.
+- **Zero runtime dependencies.** Built-in pure-TypeScript standard MessagePack codec with zero native addons, zero `msgpackr` dependency, and clean installs on Node.js 20+, Bun, Deno 2+, and Cloudflare Workers.
+- **Canonical single-source client.** Built directly from `bunqueue/client` with portable Node I/O adapters so options, semantics, and strict types stay identical across every JS runtime.
+- **Fast binary TCP transport.** Pipelined MessagePack framing, load-aware connection pooling, automatic `add()` batching, batched `ACKB` settlement, and zero-copy frame parsing.
+- **AI, LLM & GPU queue primitives.** 64-bit weighted TPM rate limiting (`weight`), capability `tags` routing (`@>` ALL containment), `minWaitMs`/`minWaiting` spillover tiers, live `job.stream()` / `queue.streamJob()` token streaming, and `job.processedBy` attribution.
+- **Production-hardened.** Lease heartbeats, automatic reconnect & re-subscription, TLS / mTLS / SNI & Unix domain sockets, `BQ_TOKEN` / `BUNQUEUE_TOKEN` auth fallback, circuit breakers, typed `BrokerAdmin`, and strict `NodeNext` declarations (`skipLibCheck: false`, no `bun-types` needed).
 
 ## Install
 
@@ -181,7 +183,7 @@ await queue.upsertJobScheduler(
 
 ### Atomic flows (`FlowProducer`)
 
-Submit a parent/children DAG in a single atomic `PUSHF` command — children run in parallel, then the parent executes with `await job.getChildrenValues()`:
+Submit a parent/children DAG in a single atomic `PUSHF` command: children run in parallel, then the parent executes with `await job.getChildrenValues()`:
 
 ```typescript
 import { FlowProducer } from 'bunqueue-client';
@@ -298,6 +300,46 @@ const worker = new Worker<{ prompt: string }, { ok: boolean }>(
   { connection, concurrency: 4, limiter: { max: 100_000, duration: 60_000 } }
 );
 worker.on('error', (err) => console.error(err));
+await worker.close();
+await queue.disconnect();
+```
+
+### Live job streaming (`job.stream()`, `queue.streamJob()`)
+
+Emit incremental chunks (such as LLM tokens or progress updates) from an active worker and consume them live with bounded replay over TCP (`queue.streamJob()` / `queue.getJobStream()`) or browser HTTP SSE (`GET /jobs/:id/stream`):
+
+```typescript
+import { Queue, Worker } from 'bunqueue-client';
+
+const connection = { host: '127.0.0.1', port: 6789 };
+const queue = new Queue<{ prompt: string }>('llm-stream', { connection });
+
+const worker = new Worker<{ prompt: string }, { text: string }>(
+  'llm-stream',
+  async (job) => {
+    for (const delta of ['Hello', ' from', ' bunqueue']) {
+      await job.stream({ delta }, { event: 'token' });
+    }
+    return { text: 'Hello from bunqueue' };
+  },
+  { connection }
+);
+worker.on('error', (err) => console.error(err));
+
+const job = await queue.add('chat', { prompt: 'Greet' });
+const ac = new AbortController();
+try {
+  for await (const ev of queue.streamJob(job.id, { afterSeq: 0, signal: ac.signal })) {
+    if (ev.type === 'chunk') console.log(ev.seq, ev.event, ev.data);
+    else if (ev.type === 'done') console.log('done:', ev.state, ev.result ?? ev.error);
+  }
+} finally {
+  ac.abort();
+}
+
+const snapshot = await queue.getJobStream(job.id, { afterSeq: 0, limit: 100 });
+console.log('replayed chunks:', snapshot.chunks.length, 'closed:', snapshot.closed);
+
 await worker.close();
 await queue.disconnect();
 ```

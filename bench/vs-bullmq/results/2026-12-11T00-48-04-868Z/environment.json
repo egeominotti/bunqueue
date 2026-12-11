@@ -1,0 +1,25 @@
+{
+  "date": "2026-12-11T00:48:04.869Z",
+  "cpu": "AMD Ryzen 9 9950X 16-Core Processor",
+  "logicalCpus": 22,
+  "kernel": "Linux 6.12.121+deb13-cloud-amd64",
+  "os": "Debian GNU/Linux 13 (trixie)",
+  "governor": "unknown",
+  "bun": "1.4.5",
+  "node": "v24.24.0",
+  "docker": "Docker version 26.1.5+dfsg1, build a72d7cd",
+  "redis": "redis:8.10.2",
+  "packages": {
+    "bullmq": "6.7.12",
+    "bunqueue": "file:/tmp/bunqueue-2.9.27.tgz",
+    "ioredis": "6.1.1"
+  },
+  "installed": {
+    "bullmq": "6.7.12",
+    "bunqueue": "2.9.27",
+    "ioredis": "6.1.1"
+  },
+  "brokerCpus": "2,3,4,5",
+  "clientCpus": "6-21",
+  "reps": 5
+}

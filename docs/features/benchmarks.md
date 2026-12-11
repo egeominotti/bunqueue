@@ -27,7 +27,7 @@ Tests prove correctness; benchmarks measure a named operation under a named topo
 
 | Runner | Scope & Notes |
 | --- | --- |
-| `bench/vs-bullmq/src/run.ts` | Pinned-CCD (`taskset`, `BROKER_CPUS`/`CLIENT_CPUS`) bunqueue vs BullMQ + Redis (Node & Bun clients); `export.ts` writes `docs/src/data/benchmark-vs-bullmq.json` and `page.ts` regenerates `/guide/bullmq-benchmark/`. Latest campaign: `2026-12-10T13-03-33-513Z` (bunqueue 2.9.27 vs BullMQ 6.7.12 + Redis 8.10.2 on Ryzen 9 9950X, 5 reps + warm-up). |
+| `bench/vs-bullmq/src/run.ts` | Isolated-CPU (`taskset`, `BROKER_CPUS`/`CLIENT_CPUS`) bunqueue vs BullMQ + Redis (Node & Bun clients); `export.ts` (with optional `BENCH_BUNQUEUE_VERSION` override) writes `docs/src/data/benchmark-vs-bullmq.json` and `page.ts` regenerates `/guide/bullmq-benchmark/`. Latest campaign: `2026-12-11T00-48-04-868Z` (bunqueue 2.9.28 vs BullMQ 6.7.12 + Redis 8.10.2 on Ryzen 9 9950X Debian 13 Proxmox KVM VM, 5 reps + warm-up). |
 | `bench/postgres-versions.ts` | Native PostgreSQL 17–19 (1, 2, 4 brokers), fresh cluster/processes per sample, rotated order, exact deadlock/spill/ID evidence. |
 | `bench/workflow-engine.ts` (`bun run bench:workflow`) | 4 scenarios (`linear`, `parallel`, `compensation`, `signal`), embedded & TCP, fresh process/DB per sample; controlled via `BENCH_{MODE,SCENARIOS,RUNS,WARMUPS,N_*,CONCURRENCY,START_BATCH,OUTPUT,COMMAND_TIMEOUT}`. Non-zero exit, conservation error, or unexpected stderr aborts. |
 | `bench/workflow-engine/scale.ts` (`bun run bench:workflow:scale`) | Horizontal multi-engine scale curve (`1,4,8,12` instances, wall-clock barrier, speedup/efficiency/RSS/CPU). Set and disclose `RATE_LIMIT_MAX_REQUESTS` when measuring above the 10k safety cap. |

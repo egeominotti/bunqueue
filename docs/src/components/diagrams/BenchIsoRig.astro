@@ -11,14 +11,14 @@ const { title } = Astro.props;
 const data = rawData as unknown as BenchDataset;
 const cpuShort = shortCpuName(data.machine.cpu);
 
-// Broker silicon cubes/cylinders on CCD0 (left), clear spacing around OR pill (x:136..164)
+// Broker cubes/cylinders on left CPU domain, clear spacing around OR pill (x:136..164)
 const bqBox = isoBox(86, 138, 42, 14, 22);
 const redisCyl = isoCylinderBody(212, 128, 42, 13, 30);
 
-// Center NVMe cylinder aligned to exact midpoint x=369 between CCD0 (right=272) and CCD1 (left=466)
+// Center NVMe cylinder aligned to exact midpoint x=369 between broker (right=272) and client (left=466)
 const ioCyl = isoCylinderBody(369, 204, 52, 14, 24);
 
-// Client silicon prisms on CCD1 (right), generous clearance below subtitle y=82
+// Client prisms on right CPU domain, generous clearance below subtitle y=82
 const prodBox = isoBox(554, 114, 54, 14, 16);
 const workerBox = isoBox(672, 162, 54, 14, 16);
 const verifyBox = isoBox(554, 212, 54, 14, 16);
@@ -36,14 +36,14 @@ const flowPull = 'M 258 154 C 368 154, 438 162, 616 162';
     </text>
   </g>
 
-  <!-- Left isometric domain: CCD0 Broker Silicon -->
+  <!-- Left isometric domain: Broker CPUs -->
   <g stroke-width="1.25">
     <rect x="16" y="48" width="256" height="212" rx="12" fill="var(--bqd-panel)" stroke="var(--bqd-line)" />
     <text x="30" y="68" fill="var(--bqd-tone-emerald)" font-size="9.2" font-weight="740" class="k8s-iso-mono">
-      CCD0 · BROKER SILICON
+      BROKER CPUs (2-5)
     </text>
     <text x="30" y="83" fill="var(--bqd-muted)" font-size="8.5" class="k8s-iso-mono">
-      2 physical cores · 4 threads · dedicated L3
+      4 isolated vCPUs · taskset pinned
     </text>
 
     <!-- bunqueue isometric block -->
@@ -71,18 +71,18 @@ const flowPull = 'M 258 154 C 368 154, 438 162, 616 162';
       Fresh process &amp; clean data dir every cell
     </text>
     <text x="144" y="242" text-anchor="middle" fill="var(--bqd-muted)" font-size="8.4" class="k8s-iso-mono">
-      Never shares a core or L3 with clients
+      Never shares a CPU with clients
     </text>
   </g>
 
-  <!-- Right isometric domain: CCD1 Client Silicon -->
+  <!-- Right isometric domain: Client CPUs -->
   <g stroke-width="1.25">
     <rect x="466" y="48" width="278" height="212" rx="12" fill="var(--bqd-panel)" stroke="var(--bqd-line)" />
     <text x="480" y="68" fill="var(--bqd-tone-pink)" font-size="9.2" font-weight="740" class="k8s-iso-mono">
-      CCD1 · CLIENT SILICON
+      CLIENT CPUs (6-21)
     </text>
     <text x="480" y="83" fill="var(--bqd-muted)" font-size="8.5" class="k8s-iso-mono">
-      8 physical cores · 16 threads · separate L3
+      16 isolated vCPUs · producer &amp; workers
     </text>
 
     <!-- Open-loop producer -->
@@ -113,7 +113,7 @@ const flowPull = 'M 258 154 C 368 154, 438 162, 616 162';
     </text>
   </g>
 
-  <!-- Animated loopback pipes across CCD boundary -->
+  <!-- Animated loopback pipes across broker/client boundary -->
   <g>
     <path d={flowPush} class="iso-flow" stroke="var(--bqd-tone-pink)" />
     <circle r="3.1" fill="var(--bqd-tone-pink)">
@@ -146,7 +146,7 @@ const flowPull = 'M 258 154 C 368 154, 438 162, 616 162';
   <g stroke-width="1.2">
     <polygon points="380,278 738,300 380,324 22,300" class="iso-platform" />
     <text x="380" y="303" text-anchor="middle" fill="var(--bqd-ink)" font-size="9.6" font-weight="720" class="k8s-iso-mono">
-      {cpuShort} · 1:1 PINNED CORES · DEDICATED HOST I/O THREADS
+      {cpuShort} · ISOLATED BROKER / CLIENT CPUs · DEBIAN 13 KVM
     </text>
     <text x="380" y="344" text-anchor="middle" fill="var(--bqd-muted)" font-size="9.1">
       Open-loop pacing measures latency from scheduled send time, so any broker saturation shows up immediately as real latency.

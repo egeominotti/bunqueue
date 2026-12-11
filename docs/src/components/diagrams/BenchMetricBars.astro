@@ -72,7 +72,7 @@ let rows: MetricBarRow[] = [];
 if (section === 'memory-throughput') {
   resolvedEyebrow ??= 'in-memory · bunqueue vs best bullmq (node.js or bun)';
   resolvedTitle ??= 'Throughput in RAM';
-  resolvedCaption ??= `bunqueue ${data.versions.bunqueue} in-memory server vs Redis ${data.versions.redis} without persistence, both 1:1 pinned to 2 physical cores on ${cpuShort}.`;
+  resolvedCaption ??= `bunqueue ${data.versions.bunqueue} in-memory server vs Redis ${data.versions.redis} without persistence, with isolated broker and client CPUs on ${cpuShort}.`;
   rows = [
     ...pairRows(metricByKey(data.memory, 'add-bulk'), 'Bulk add (100/call)', 'pink'),
     ...pairRows(metricByKey(data.memory, 'add-concurrent'), '64 in-flight add', 'pink'),
@@ -87,22 +87,34 @@ if (section === 'memory-throughput') {
   resolvedCaption ??=
     'Measured from scheduled send time; bunqueue uses pollTimeout: 5000 (matching BullMQ long-poll workers). Tighter millisecond scale highlights both sub-ms p50 wins and high-rate p99 tails.';
   unit = 'ms (lower is better)';
+  const p99_10kMetric = metricByKey(data.memory, 'latency-10k-p99');
   rows = [
     ...pairRows(metricByKey(data.memory, 'latency-1k-p50'), 'Pickup p50 @ 1,000/s', 'emerald'),
     ...pairRows(metricByKey(data.memory, 'latency-5k-p50'), 'Pickup p50 @ 5,000/s', 'emerald'),
     ...pairRows(metricByKey(data.memory, 'latency-10k-p50'), 'Pickup p50 @ 10,000/s', 'emerald'),
-    ...pairRows(metricByKey(data.memory, 'latency-10k-p99'), 'Pickup p99 @ 10,000/s', 'amber', 'indigo'),
+    ...pairRows(
+      p99_10kMetric,
+      'Pickup p99 @ 10,000/s',
+      metricLead(p99_10kMetric)?.bqLeads ? 'emerald' : 'amber',
+      'indigo'
+    ),
   ];
 } else if (section === 'durable-throughput') {
   resolvedEyebrow ??= 'durable disk · sqlite wal vs redis aof (appendfsync everysec)';
   resolvedTitle ??= 'On-disk throughput';
   resolvedCaption ??=
     'Both engines persist to the exact same NVMe volume. SQLite WAL commits per job; Redis appends sequentially to AOF and fsyncs once per second.';
+  const durSerialMetric = metricByKey(data.durable, 'add-serial');
   rows = [
     ...pairRows(metricByKey(data.durable, 'add-concurrent'), '64 in-flight add', 'pink', 'indigo'),
     ...pairRows(metricByKey(data.durable, 'add-bulk'), 'Bulk add (100/call)', 'pink', 'indigo'),
     ...pairRows(metricByKey(data.durable, 'drain-4'), '4-worker backlog drain', 'amber', 'indigo'),
-    ...pairRows(metricByKey(data.durable, 'add-serial'), 'Single serial add', 'amber', 'indigo'),
+    ...pairRows(
+      durSerialMetric,
+      'Single serial add',
+      metricLead(durSerialMetric)?.bqLeads ? 'emerald' : 'amber',
+      'indigo'
+    ),
   ];
 } else {
   const memBq = data.footprint.memory.bunqueue;

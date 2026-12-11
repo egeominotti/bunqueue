@@ -24,11 +24,15 @@ const concMem = metricByKey(data.memory, 'add-concurrent');
 const delayMem = metricByKey(data.memory, 'delayed-p50');
 const drain4Mem = metricByKey(data.memory, 'drain-4');
 const p50_10k = metricByKey(data.memory, 'latency-10k-p50');
+const p99_5k = metricByKey(data.memory, 'latency-5k-p99');
 const p99_10k = metricByKey(data.memory, 'latency-10k-p99');
 const retryMem = metricByKey(data.memory, 'retry');
 const drain4Dur = metricByKey(data.durable, 'drain-4');
 const delayDur = metricByKey(data.durable, 'delayed-p50');
 const bulkDur = metricByKey(data.durable, 'add-bulk');
+const concDur = metricByKey(data.durable, 'add-concurrent');
+const p50_1k_dur = metricByKey(data.durable, 'latency-1k-p50');
+const p50_5k_dur = metricByKey(data.durable, 'latency-5k-p50');
 
 const fpMemBq = data.footprint.memory.bunqueue?.backlogMiB ?? 0;
 const fpMemRedis = data.footprint.memory.redis?.backlogMiB ?? 1;
@@ -39,6 +43,11 @@ const requireLead = (m: Parameters<typeof metricLead>[0]) =>
 
 const delayDurLead = requireLead(delayDur);
 const drain4DurLead = requireLead(drain4Dur);
+const bulkDurLead = requireLead(bulkDur);
+const concDurLead = requireLead(concDur);
+const p50_1kDurLead = requireLead(p50_1k_dur);
+const p99_5kLead = requireLead(p99_5k);
+const p50_5kDurLead = requireLead(p50_5k_dur);
 const p99Lead = requireLead(p99_10k);
 const bulkLead = requireLead(bulkMem);
 const concLead = requireLead(concMem);
@@ -79,15 +88,34 @@ const kpis = [
 
 const bqWins = [
   `Bulk & concurrent admission in RAM: ${fmtTimes(bulkLead.factor)} bulk (${compactRate(bulkMem.bunqueue!.median)}/s) and ${fmtTimes(concLead.factor)} concurrent (${compactRate(concMem.bunqueue!.median)}/s).`,
-  `Multi-worker backlog drain in RAM: ${fmtTimes(drain4MemLead.factor)} faster at 4 workers (${compactRate(drain4Mem.bunqueue!.median)}/s) and ${fmtTimes(retryLead.factor)} faster retries.`,
-  `Timer & delayed-job precision: ${fmtTimes(delayMemLead.factor)} closer to due time in RAM (${fmtMs(delayMem.bunqueue!.median)} ms vs ${fmtMs(delayMem.bullmq!.median)} ms)${delayDurLead.bqLeads ? ` and ${fmtTimes(delayDurLead.factor)} tighter on disk (${fmtMs(delayDur.bunqueue!.median)} ms)` : ''}.`,
-  `Median pickup latency in RAM stays sub-millisecond up to 10,000 jobs/s (${fmtMs(p50_10k.bunqueue!.median)} ms vs ${fmtMs(p50_10k.bullmq!.median)} ms).`,
+  `Durable SQLite WAL ingest & 1K/s pickup: ${bulkDurLead.bqLeads ? `${fmtTimes(bulkDurLead.factor)} bulk (${compactRate(bulkDur.bunqueue!.median)}/s)` : `${compactRate(bulkDur.bunqueue!.median)}/s bulk`}, ${concDurLead.bqLeads ? `${fmtTimes(concDurLead.factor)} concurrent (${compactRate(concDur.bunqueue!.median)}/s)` : `${compactRate(concDur.bunqueue!.median)}/s concurrent`}${p50_1kDurLead.bqLeads ? `, and ${fmtTimes(p50_1kDurLead.factor)} lower 1K/s pickup (${fmtMs(p50_1k_dur.bunqueue!.median)} ms)` : ''}.`,
+  `Multi-worker drain, retries & pickup in RAM: ${fmtTimes(drain4MemLead.factor)} faster 4-worker drain (${compactRate(drain4Mem.bunqueue!.median)}/s), ${fmtTimes(retryLead.factor)} faster retries, and sub-ms p50 up to 10K/s (${fmtMs(p50_10k.bunqueue!.median)} ms${p99Lead.bqLeads ? `, p99 ${fmtMs(p99_10k.bunqueue!.median)} ms vs ${fmtMs(p99_10k.bullmq!.median)} ms` : ''}).`,
+  `Timer & delayed-job precision: ${fmtTimes(delayMemLead.factor)} closer to due time in RAM (${fmtMs(delayMem.bunqueue!.median)} ms vs ${fmtMs(delayMem.bullmq!.median)} ms)${delayDurLead.bqLeads ? ` and ${fmtTimes(delayDurLead.factor)} tighter on disk (${fmtMs(delayDur.bunqueue!.median)} ms vs ${fmtMs(delayDur.bullmq!.median)} ms)` : ''}.`,
 ];
+
+const bullTailNotes: string[] = [];
+if (!p99Lead.bqLeads) {
+  bullTailNotes.push(
+    `10,000/s RAM p99 (${fmtMs(p99_10k.bullmq!.median)} ms vs ${fmtMs(p99_10k.bunqueue!.median)} ms)`
+  );
+}
+if (!p99_5kLead.bqLeads) {
+  bullTailNotes.push(
+    `5,000/s RAM p99 (${fmtMs(p99_5k.bullmq!.median)} ms vs ${fmtMs(p99_5k.bunqueue!.median)} ms)`
+  );
+}
+if (!p50_5kDurLead.bqLeads) {
+  bullTailNotes.push(
+    `durable 5,000/s p50 (${fmtMs(p50_5k_dur.bullmq!.median)} ms vs ${fmtMs(p50_5k_dur.bunqueue!.median)} ms)`
+  );
+}
 
 const bullWins = [
   `Sustained durable backlog drain: Redis AOF everysec leads SQLite WAL by ${fmtTimes(drain4DurLead.factor)} at 4 workers (${compactRate(drain4Dur.bullmq!.median)}/s vs ${compactRate(drain4Dur.bunqueue!.median)}/s).`,
   `Memory footprint at 1M queued jobs: Redis C structures use ${rssFactor.toFixed(1)}x less resident RAM (${fpMemRedis.toLocaleString('en-US')} MiB vs ${fpMemBq.toLocaleString('en-US')} MiB).`,
-  `${p99Lead.bqLeads ? 'Durable bulk ingest' : 'High-load tail latency (p99)'}: ${p99Lead.bqLeads ? `Redis AOF edges bulk disk add (${compactRate(bulkDur.bullmq!.median)}/s vs ${compactRate(bulkDur.bunqueue!.median)}/s)` : `BullMQ keeps tighter p99 pickup at 10,000 jobs/s (${fmtMs(p99_10k.bullmq!.median)} ms vs ${fmtMs(p99_10k.bunqueue!.median)} ms)`}.`,
+  ...(bullTailNotes.length > 0
+    ? [`High-rate pickup tails: BullMQ keeps tighter ${bullTailNotes.join(' and ')}.`]
+    : []),
   `Single-broker durable throughput above ~${compactRate(drain4Dur.bunqueue!.median)}/s without moving to PostgreSQL multi-broker mode.`,
 ];
 ---

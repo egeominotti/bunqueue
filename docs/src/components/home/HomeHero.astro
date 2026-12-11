@@ -27,14 +27,19 @@ const releaseLabel = latestRelease
 const memMetrics = benchData.memory as Array<{
   key: string;
   bunqueue: { median: number } | null;
+  bullmq: { median: number } | null;
   ratio: number | null;
 }>;
 const metricOf = (key: string) => {
   const found = memMetrics.find((m) => m.key === key);
-  if (!found || !found.bunqueue || found.ratio === null) {
+  if (!found || !found.bunqueue || !found.bullmq || found.ratio === null) {
     throw new Error(`Missing benchmark hero metric: ${key}`);
   }
-  return { median: found.bunqueue.median, ratio: found.ratio };
+  return {
+    median: found.bunqueue.median,
+    bullmqMedian: found.bullmq.median,
+    ratio: found.ratio,
+  };
 };
 const bulkAdd = metricOf('add-bulk');
 const pickup1k = metricOf('latency-1k-p50');
@@ -180,20 +185,20 @@ const delayed = metricOf('delayed-p50');
   <div class="hm-proof-ribbon">
     <div class="hm-container hm-proof-grid">
       <a class="hm-proof-item" href="#benchmarks">
-        <span class="hm-proof-val">{`${(bulkAdd.median / 1000).toFixed(1)}K/s`} <em>{`${bulkAdd.ratio.toFixed(1)}x vs BullMQ`}</em></span>
-        <span class="hm-proof-label">Measured bulk enqueue throughput</span>
+        <span class="hm-proof-val">{`${(bulkAdd.median / 1000).toFixed(1)}K/s`} <em>{`${bulkAdd.ratio.toFixed(1)}x faster`}</em></span>
+        <span class="hm-proof-label">Add 100 jobs per call vs BullMQ (no Redis)</span>
       </a>
       <a class="hm-proof-item" href="#benchmarks">
-        <span class="hm-proof-val">{`${pickup1k.median.toFixed(2)} ms`} <em>median</em></span>
-        <span class="hm-proof-label">Pickup latency at 1,000 jobs/s</span>
+        <span class="hm-proof-val">{`${pickup1k.median.toFixed(2)} ms`} <em>{`${pickup1k.ratio.toFixed(1)}x faster`}</em></span>
+        <span class="hm-proof-label">Worker pickup delay at 1,000 jobs/s vs BullMQ</span>
       </a>
       <a class="hm-proof-item" href="#benchmarks">
-        <span class="hm-proof-val">{`${delayed.ratio.toFixed(1)}x`} <em>more punctual</em></span>
-        <span class="hm-proof-label">Delayed job accuracy vs BullMQ</span>
+        <span class="hm-proof-val">{`${delayed.median.toFixed(1)} ms`} <em>{`vs ${Math.round(delayed.bullmqMedian)} ms`}</em></span>
+        <span class="hm-proof-label">{`Delayed job accuracy (${Math.round(delayed.ratio)}x closer than BullMQ)`}</span>
       </a>
       <a class="hm-proof-item" href="#kubernetes">
         <span class="hm-proof-val">0 lost <em>345,990 jobs</em></span>
-        <span class="hm-proof-label">3-AZ K8s chaos &amp; Jepsen LINEARIZABLE</span>
+        <span class="hm-proof-label">Zero data loss under pod crashes &amp; SIGKILL tests</span>
       </a>
     </div>
   </div>

@@ -36,7 +36,7 @@ const metricTitles: Record<string, string> = {
   'latency-1k-p50': 'Pickup latency p50 at 1,000 jobs/s',
 };
 
-function buildRows(source: Metric[], keys: string[]) {
+function buildRows(source: Metric[], keys: string[], mode: 'memory' | 'durable') {
   return keys.map((key) => {
     const m = source.find((item) => item.key === key);
     if (!m || !m.bunqueue || !m.bullmq) {
@@ -56,11 +56,12 @@ function buildRows(source: Metric[], keys: string[]) {
       : m.higherIsBetter
         ? bullVal / Math.max(bqVal, 0.0001)
         : bqVal / Math.max(bullVal, 0.0001);
+    const rivalLabel = mode === 'durable' ? 'Redis AOF' : 'BullMQ';
     const ratioLabel = bqLeads
       ? `${times(leadRatio)} ${m.higherIsBetter ? 'faster' : 'lower latency'}`
       : m.ratio && m.ratio >= 0.9
         ? `${m.ratio.toFixed(2)}x parity (0 Redis)`
-        : `Redis AOF ${times(leadRatio)} ${m.higherIsBetter ? 'faster' : 'lower'}`;
+        : `${rivalLabel} ${times(leadRatio)} ${m.higherIsBetter ? 'faster' : 'lower'}`;
     return {
       label: metricTitles[key] ?? m.title,
       ratioLabel,
@@ -73,18 +74,17 @@ function buildRows(source: Metric[], keys: string[]) {
   });
 }
 
-const memRows = buildRows(data.memory as Metric[], [
-  'delayed-p50',
-  'add-bulk',
-  'add-concurrent',
-  'drain-4',
-]);
-const durableRows = buildRows(data.durable as Metric[], [
-  'add-bulk',
-  'latency-1k-p50',
-  'add-concurrent',
-  'drain-4',
-]);
+const memRows = buildRows(
+  data.memory as Metric[],
+  ['delayed-p50', 'add-bulk', 'add-concurrent', 'drain-4'],
+  'memory'
+);
+const durableRows = buildRows(
+  data.durable as Metric[],
+  ['add-bulk', 'latency-1k-p50', 'add-concurrent', 'drain-4'],
+  'durable'
+);
+const releaseSlug = data.versions.bunqueue.replace(/\./g, '-');
 ---
 
 <article class="hm-tile hm-span-7" id="benchmarks" data-bench-card>
@@ -123,9 +123,9 @@ const durableRows = buildRows(data.durable as Metric[], [
     </div>
     <h3>Faster than BullMQ in memory. Honest on disk.</h3>
     <p class="hm-tile-sub">
-      Same dedicated host ({hostLabel}), 1:1 pinned broker cores, exact-once verification across{' '}
-      {data.reps} runs per scenario. Switch modes to see both strengths and single-file SQLite
-      trade-offs.
+      Same dedicated host ({hostLabel}), isolated broker &amp; client CPUs, exact-once verification
+      across {data.reps} runs per scenario. Switch modes to see both strengths and single-file
+      SQLite trade-offs.
     </p>
   </div>
 
@@ -184,9 +184,9 @@ const durableRows = buildRows(data.durable as Metric[], [
   </div>
 
   <div class="hm-tile-foot">
-    <span>bunqueue {data.versions.bunqueue} vs BullMQ {data.versions.bullmq} · 1M-job RAM -50.7% &amp; SQLite WAL drain 2.3x faster vs v2.9.26</span>
+    <span>bunqueue {data.versions.bunqueue} vs BullMQ {data.versions.bullmq} · 0 runtime deps · leads RAM &amp; SQLite WAL ingest + 1K/s pickup</span>
     <div class="hm-bench-links">
-      <a class="hm-link" href="/blog/bunqueue-v2-9-27/">v2.9.27 benchmarks →</a>
+      <a class="hm-link" href={`/blog/bunqueue-v${releaseSlug}/`}>v{data.versions.bunqueue} benchmarks →</a>
       <a class="hm-link" href="/guide/bullmq-benchmark/">vs BullMQ details →</a>
       <a class="hm-link" href="/guide/benchmarks/">Full report →</a>
     </div>

@@ -140,4 +140,4 @@ export type {
   WorkerOptions,
 } from './worker-types.js';
 
-export const __version__ = '0.2.5';
+export const __version__ = '0.2.6';
