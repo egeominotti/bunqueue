@@ -1,6 +1,6 @@
 /**
  * bunqueue-client — cross-runtime TypeScript SDK for bunqueue (TCP mode).
- * Works on Node.js ≥20, Bun and Deno ≥2 (uses only node: builtins + msgpackr).
+ * Works on Node.js ≥20, Bun, Deno ≥2 and Cloudflare Workers (zero runtime dependencies).
  */
 
 // Simple Mode (Bunqueue): all-in-one Queue + Worker, 1:1 with the official client

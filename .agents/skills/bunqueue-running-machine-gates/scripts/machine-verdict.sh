@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The verdict of an OrbStack Machine gate run (../SKILL.md): reads a run directory that
-# machine-gate.sh wrote, prints its manifest.md and exits with the verdict. Run it; it
-# only reads files. Compatible with the bash 3.2 that macOS ships.
+# The verdict of a Proxmox Debian 13 VM gate run (../SKILL.md): reads a run directory
+# that proxmox-gate.sh wrote, prints its manifest.md and exits with the verdict. Run it;
+# it only reads files. Compatible with the bash 3.2 that macOS ships.
 set -euo pipefail
 
 readonly ALL_STEPS='unit,tcp,embedded,typecheck,format,tinyfs'
@@ -12,31 +12,30 @@ usage() {
   cat <<'EOF'
 Usage: machine-verdict.sh [--dry-run] <run-dir>
 
-Classifies every Machine of a machine-gate.sh run directory (run.env, and per Machine
+Classifies every VM of a proxmox-gate.sh run directory (run.env, and per VM
 steps.tsv, the step logs, environment.txt, DONE or INFRA), prints the manifest in
-Markdown on stdout and exits with the verdict; machine-gate.sh writes that output to
-manifest.md, and `machine-gate.sh --classify <run-dir>` is this call.
+Markdown on stdout and exits with the verdict; proxmox-gate.sh writes that output to
+manifest.md, and `proxmox-gate.sh --classify <run-dir>` is this call.
 
-A Machine passes when every requested step exited 0; any other exit, the unit suite's
+A VM passes when every requested step exited 0; any other exit, the unit suite's
 included, is a real failure.
 
-Release evidence needs: Ubuntu 24.04 among the distros (Debian 13 too for a
-release), every step, and every Machine deleted. A passing run with a step subset, no
-Ubuntu 24.04 Machine or Machines kept with --keep is DIAGNOSTIC (exit 5); a run
-whose cleanup is not recorded, or failed, cannot prove its Machines are gone (exit 4).
+Gate evidence needs: a fresh Debian 13 Proxmox VM, every step, and the VM destroyed
+and purged. A passing run with a step subset, no Debian 13 VM, or a VM kept with
+--keep is DIAGNOSTIC (exit 5); a run whose cleanup is not recorded, or failed, cannot
+prove its VM is gone (exit 4).
 
 Options:
   --dry-run   Print the files it would read; classify nothing
   -h, --help  Show this help
 
 Exit codes:
-  4    a Machine not deleted or no recorded cleanup (this outranks an interrupt), or
-       an INFRA marker or no Machine at all (a real failure outranks those)
-  130  the run was interrupted and every Machine deleted: no evidence
-  1    a real failure in at least one Machine
+  4    a VM not deleted or no recorded cleanup (this outranks an interrupt), or
+       an INFRA marker or no VM at all (a real failure outranks those)
+  130  the run was interrupted and every VM destroyed: no evidence
+  1    a real failure in at least one VM
   5    diagnostic: passed but not evidence
-  0    evidence; every step passed in every Machine (release evidence needs both
-       ubuntu:24.04 and debian:13; ubuntu:24.04 alone is evidence for a candidate)
+  0    evidence; every step passed in a clean Debian 13 Proxmox VM and VM destroyed
   2    usage error
   3    retired (it was the known node gap, now fixed in the tests); never returned
 EOF
@@ -176,11 +175,11 @@ done
 [ "$count" -gt 0 ] || [ "$worst" = 1 ] || worst=4
 
 evidence='' scope='' uncleaned=0
-case ",$distros," in *,ubuntu:24.04,*) ;; *) evidence="no Ubuntu 24.04 Machine" ;; esac
+case ",$distros," in *,debian:13,*) ;; *) evidence="no Debian 13 Proxmox VM" ;; esac
 [ "$wanted" = "$ALL_STEPS" ] || evidence="${evidence:+$evidence; }steps $wanted only"
 case ",$distros," in
-  *,ubuntu:24.04,*debian:13,* | *,debian:13,*ubuntu:24.04,*) scope='release scope (Ubuntu 24.04 and Debian 13)' ;;
-  *) scope="distros $distros: candidate scope (a release also needs Debian 13)" ;;
+  *,debian:13,*) scope='canonical Proxmox Debian 13 VM scope (candidate & release)' ;;
+  *) scope="distros $distros: non-canonical scope (requires debian:13)" ;;
 esac
 case "$cleanup" in
   deleted | none) ;;
@@ -207,16 +206,16 @@ case "$worst" in
 esac
 
 cat <<EOF
-# OrbStack Machine gate, run $(kv "$env_file" run_id)
+# Proxmox Debian 13 VM gate, run $(kv "$env_file" run_id)
 
 - Verdict: **$label** (exit $worst)
 - Tree: \`$(kv "$env_file" tree)\`; archive sha256 \`$(kv "$env_file" archive_sha256)\`; content hash \`$(kv "$env_file" content_hash)\` ($(kv "$env_file" files) files)
 - Scope: $scope; steps $wanted
-- Host: $(kv "$env_file" host); OrbStack $(kv "$env_file" orb); repository HEAD \`$(kv "$env_file" head)\`
-- Created with: \`orb create --isolated --isolate-network --arch $(kv "$env_file" arch) --cpus 4 --memory 16G --disk 32G <distro> <name>\`; copied with rsync over \`ssh -o ForwardAgent=no -o ClearAllForwardings=yes\`
+- Host: $(kv "$env_file" host); Hypervisor: $(kv "$env_file" hypervisor | grep . || echo 'Proxmox VE'); repository HEAD \`$(kv "$env_file" head)\`
+- Created with: fresh Proxmox KVM Debian 13 VM (\`--cpu host --balloon 0\`, cloud-init, no host mounts, no forwarded SSH agent); copied with rsync over \`ssh -o ForwardAgent=no -o ClearAllForwardings=yes\`
 - Not in the snapshot: $(kv "$env_file" outside)
 - Machines: ${cleanup:-unknown}; $(kv "$env_file" cleanup_note)
-- \`orb delete -f\` exit codes per Machine, one per attempt: $(kv "$env_file" delete_exit | grep . || echo 'not recorded')
+- \`qm destroy --purge\` exit codes per Machine, one per attempt: $(kv "$env_file" delete_exit | grep . || echo 'not recorded')
 - Started / finished (UTC): $(kv "$env_file" started) / $(kv "$env_file" finished)
 $body
 EOF

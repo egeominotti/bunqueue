@@ -13,29 +13,9 @@ head:
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
-import GuideEpisode from '@components/academy/GuideEpisode.astro';
-import TldrCard from '@components/diagrams/TldrCard.astro';
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">guide · dead letter queue</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Failed jobs, kept in the <em>DLQ.</em></h1>
-  <p class="bq-hero-sub">Jobs that exhaust retries, hit max stalls, or throw UnrecoverableError move to the Dead Letter Queue with full attempt history for triage, auto-retry, or purging.</p>
-</div>
-
-<TldrCard title="In 30 seconds">
-- **On by default:** unless `removeOnFail: true`, terminal failures enter the DLQ with error details and an ordered `AttemptRecord[]` history (default retention: 7 days, max 10,000 entries, evicted atomically).
-- **Use `*Async` in TCP mode:** sync `getDlq()` / `getDlqStats()` only read in-process embedded state; `*Async` variants work identically embedded and over TCP.
-- **Manual or automatic recovery:** retry interactively via `bunqueue top --view dlq` or `retryDlqByFilterAsync()` (resets auto-retry counters), or enable bounded exponential `autoRetry` per queue.
-</TldrCard>
-
-<GuideEpisode number={5} />
-
-<DocIsoDiagram id="guide/dlq" />
-
-## Quick Start
-
-List dead-letter entries and re-queue them for another pass. See the [SDK Guide](/guide/sdks/) for complete per-language APIs.
+Jobs that exhaust retries, hit `maxStalls`, or throw `UnrecoverableError` automatically move to the Dead Letter Queue (unless `removeOnFail: true`) with error messages and ordered attempt history. Default retention is 7 days / 10,000 entries per queue.
 
 <Tabs syncKey="lang">
 <TabItem label="TypeScript">
@@ -92,14 +72,17 @@ queue.retry_dlq(None, None)?;
 </TabItem>
 </Tabs>
 
-## Inspecting and Filtering DLQ Jobs
+Always prefer `*Async` methods in TypeScript so code works identically in embedded and TCP modes.
 
-Filter dead-letter entries server-side by failure reason, age, or retry readiness, and read aggregate breakdown stats. TypeScript `getDlqAsync(filter?)` returns full `DlqEntry<T>` records with live `Job<T>` instances in both embedded and TCP modes.
+<DocIsoDiagram id="guide/dlq" />
+
+## Inspecting and filtering DLQ jobs
+
+Filter entries server-side by failure reason, age, or retry readiness, and read aggregate breakdown stats:
 
 ```typescript
 const byReason = await queue.getDlqAsync({ reason: 'stalled' });
 const oldEntries = await queue.getDlqAsync({ olderThan: Date.now() - 86_400_000 });
-const recentEntries = await queue.getDlqAsync({ newerThan: Date.now() - 3_600_000 });
 const dueNow = await queue.getDlqAsync({ retriable: true }); // nextRetryAt already due
 const page = await queue.getDlqAsync({ limit: 25, offset: 50 });
 
@@ -107,34 +90,29 @@ const stats = await queue.getDlqStatsAsync();
 console.log(stats.total, stats.byReason, stats.pendingRetry);
 ```
 
-- **Filter caveats:** `retriable: true` matches entries whose `nextRetryAt` is already due (not merely entries with retry budget left). Memory/SQLite only filter `retriable` and `expired` when `true` (`false` is ignored); PostgreSQL snapshots do not currently filter by `retriable`.
-- **Non-TypeScript SDKs:** `getDlq()` in Python, Go, and Rust returns plain job objects without failure metadata. Read full entries and stats over HTTP (`GET /queues/:queue/dlq?limit=100&offset=0`, `GET /queues/:queue/dlq/stats`, adding `Authorization: Bearer <token>` when `AUTH_TOKENS` is set).
+In Python, Go, and Rust, `getDlq()` returns plain job objects; read full `DlqEntry` metadata and stats over HTTP (`GET /queues/:queue/dlq`, `GET /queues/:queue/dlq/stats`).
 
-## Retrying and Purging
-
-Re-queue all entries, a single ID, or a filtered subset as fresh generations, or permanently delete entries from storage.
+### Retrying and purging
 
 ```typescript
-const allRetried = await queue.retryDlqAsync(); // all entries
+const allRetried = await queue.retryDlqAsync();
 await queue.retryDlqAsync('job-123'); // one job
-const stalledRetried = await queue.retryDlqByFilterAsync({ reason: 'stalled' });
+await queue.retryDlqByFilterAsync({ reason: 'stalled' });
 
-const deleted = await queue.removeDlqJob('job-123'); // false if absent; rejects on storage error
-const purged = await queue.purgeDlqAsync(); // clear every DLQ entry on this queue
+await queue.removeDlqJob('job-123'); // permanently delete one entry
+await queue.purgeDlqAsync(); // delete every DLQ entry on this queue
 ```
 
-Operate interactively via the [Terminal UI (`top`)](/guide/top/) or CLI:
-
 ```bash
-bunqueue top --view dlq        # interactive TUI to inspect, retry, and purge DLQ entries
+bunqueue top --view dlq        # interactive TUI to inspect, retry, and purge
 bunqueue dlq list emails       # list entries
 bunqueue dlq retry emails      # retry all entries in emails
 bunqueue dlq purge emails      # delete all entries in emails
 ```
 
-## Automatic Retry and Retention
+## Automatic retry and retention
 
-Configure per-queue retention caps and optional automatic redelivery. Policies live server-side per queue (applying across every SDK) and persist in SQLite and PostgreSQL along with retry counts, attempt history, and deadlines.
+Configure per-queue retention caps and optional bounded exponential auto-retry (persisted server-side in SQLite and PostgreSQL across all SDKs):
 
 ```typescript
 await queue.setDlqConfigAsync({
@@ -145,95 +123,42 @@ await queue.setDlqConfigAsync({
   maxEntries: 10_000, // max DLQ entries per queue
 });
 
-const config = await queue.getDlqConfigAsync(); // authoritative broker policy
+const config = await queue.getDlqConfigAsync();
 ```
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `autoRetry` | `false` | Automatically re-queue due DLQ entries |
-| `autoRetryInterval` | `3600000` | Base delay in ms (1 hour; floored and clamped `>= 0`) |
-| `maxAutoRetries` | `3` | Max automatic redeliveries (floored and clamped `>= 0`) |
+| `autoRetry` | `false` | Automatically re-queue due DLQ entries on a 60s maintenance cadence |
+| `autoRetryInterval` | `3600000` | Base delay in ms (`autoRetryInterval * 2^(retryCount - 1)` backoff) |
+| `maxAutoRetries` | `3` | Max automatic redeliveries before stopping |
 | `maxAge` | `604800000` | Auto-purge age in ms (7 days; `null` disables expiry) |
-| `maxEntries` | `10000` | Max entries per queue (`>= 1`); lowering evicts oldest immediately |
+| `maxEntries` | `10000` | Max entries per queue (`>= 1`; lowering evicts oldest immediately) |
 
-- **Backoff & cadence:** New entries become due at `enteredAt + autoRetryInterval`. The broker's 60-second maintenance loop increments `retryCount`, resets normal attempt/stall counters, re-queues atomically, and schedules the next retry at `now + autoRetryInterval * 2^(retryCount - 1)` (until `retryCount === maxAutoRetries`, when `nextRetryAt` becomes `null`).
-- **Manual resets:** `retryDlqAsync()` starts an operator-directed generation and clears automatic retry, attempt, and stall counters.
-- **HTTP / TCP fallback:** SDKs without `setDlqConfig` can configure policy via `PUT /queues/:queue/dlq-config` or TCP `SetDlqConfig`.
+Manual `retryDlqAsync()` resets attempt, stall, and auto-retry counters. Non-TypeScript SDKs can update policy via `PUT /queues/:queue/dlq-config`.
 
-## Failure Reasons and Method Reference
+## Failure reasons and method reference
 
 ### Failure reasons
 
 | Reason | Meaning |
 | --- | --- |
 | `explicit_fail` | Retryable processor failure recorded inside `attempts[]` history |
-| `max_attempts_exceeded` | Exhausted `attempts` (via error, stall, lock expiry, or recovery) or threw `UnrecoverableError` |
-| `timeout` | Processing deadline exceeded (preserved on retry records and terminal timeout entries) |
+| `max_attempts_exceeded` | Exhausted `attempts` or threw `UnrecoverableError` |
+| `timeout` | Processing deadline exceeded |
 | `stalled` | Exceeded `maxStalls` before exhausting remaining `attempts` |
-| `ttl_expired` | Reserved (waiting-job TTL expiry currently removes the job directly) |
-| `worker_lost` | Reserved (disconnect/lock recovery classifies under `stalled`) |
-| `unknown` | Unclassified fallback; also used for `failParentOnFailure` parents and corrupt-dependency recovery |
+| `ttl_expired` / `worker_lost` | Reserved failure reason codes |
+| `unknown` | Unclassified fallback (also used for `failParentOnFailure` parents) |
 
-### TypeScript Queue DLQ methods (17 total)
+### TypeScript Queue DLQ methods
 
-| Method | Return | Behavior (Embedded / TCP) |
+| Method | Return | Notes |
 | --- | --- | --- |
-| `setDlqConfig(cfg)` / `setDlqConfigAsync(cfg)` | `void` / `Promise<void>` | Sync is fire-and-forget over TCP; prefer `Async` to confirm writes |
-| `getDlqConfig()` / `getDlqConfigAsync()` | `DlqConfig` / `Promise<DlqConfig>` | Sync reads local write cache over TCP; `Async` reads broker |
-| `getDlq(filter?)` / `getDlqAsync(filter?)` | `DlqEntry<T>[]` / `Promise<...>` | Sync returns `[]` over TCP; `Async` returns full metadata in both modes |
-| `getDlqJobsAsync(count?)` | `Promise<Job<T>[]>` | Compact jobs-only view without DLQ metadata |
-| `getDlqStats()` / `getDlqStatsAsync()` | `DlqStats` / `Promise<DlqStats>` | Sync returns zeroes over TCP; `Async` returns authoritative counts |
-| `retryDlq(id?)` / `retryDlqAsync(id?)` | `number` / `Promise<number>` | Sync is fire-and-forget returning `0` over TCP; `Async` returns applied count |
-| `retryDlqByFilter(f)` / `retryDlqByFilterAsync(f)` | `number` / `Promise<number>` | Server-side filtered retry; `Async` returns applied count |
-| `removeDlqJob(id)` / `removeDlqJobAsync(id)` | `Promise<boolean>` | Permanently deletes one entry (`false` if missing; rejects on error) |
-| `purgeDlq()` / `purgeDlqAsync()` | `number` / `Promise<number>` | Deletes every DLQ entry for the queue; `Async` returns purged count |
+| `setDlqConfigAsync(cfg)` / `getDlqConfigAsync()` | `Promise<void \| DlqConfig>` | Confirm policy writes and read broker policy (sync variants are embedded-first) |
+| `getDlqAsync(filter?)` / `getDlqJobsAsync(count?)` | `Promise<DlqEntry<T>[] \| Job<T>[]>` | Full entries with `attempts[]` history, or compact jobs-only list |
+| `getDlqStatsAsync()` | `Promise<DlqStats>` | Totals, `byReason`, `byQueue`, `pendingRetry`, `expired` |
+| `retryDlqAsync(id?)` / `retryDlqByFilterAsync(f)` | `Promise<number>` | Re-queue all, one ID, or filtered entries; returns applied count |
+| `removeDlqJobAsync(id)` / `purgeDlqAsync()` | `Promise<boolean \| number>` | Permanently delete one entry or clear the entire queue DLQ |
 
-<details>
-<summary>DlqEntry, AttemptRecord, DlqFilter, and DlqStats TypeScript types</summary>
+Full `DlqEntry`, `AttemptRecord`, `DlqFilter`, and `DlqStats` TypeScript types live in the [API Reference](/reference/).
 
-```typescript
-interface DlqEntry<T> {
-  job: Job<T>;
-  enteredAt: number;
-  reason: FailureReason;
-  error: string | null;
-  attempts: AttemptRecord[];
-  retryCount: number;
-  lastRetryAt: number | null;
-  nextRetryAt: number | null;
-  expiresAt: number | null;
-}
-
-interface AttemptRecord {
-  attempt: number; // 1-based
-  startedAt: number;
-  failedAt: number;
-  reason: FailureReason;
-  error: string | null;
-  duration: number;
-}
-
-interface DlqFilter {
-  reason?: FailureReason;
-  olderThan?: number;
-  newerThan?: number;
-  retriable?: boolean;
-  expired?: boolean;
-  limit?: number;
-  offset?: number;
-}
-
-interface DlqStats {
-  total: number;
-  byReason: Record<FailureReason, number>;
-  byQueue: Record<string, number>;
-  pendingRetry: number;
-  expired: number;
-  oldestEntry: number | null;
-  newestEntry: number | null;
-}
-```
-
-</details>
-
-**Next steps:** Tune retries and control errors in [Worker Errors & Events](/guide/worker/errors/), configure stall thresholds in [Reliability & Stalls](/guide/worker/reliability/), or monitor DLQ growth in [Monitoring](/guide/monitoring/).
+**Next:** [Worker Errors & Events](/guide/worker/errors/) · [Reliability & Stalls](/guide/worker/reliability/) · [Monitoring](/guide/monitoring/)

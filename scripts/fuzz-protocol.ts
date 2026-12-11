@@ -11,9 +11,8 @@
  *   FUZZ_ITERS=100000 FUZZ_SEED=20261204 bun scripts/fuzz-protocol.ts
  */
 
-import { pack } from 'msgpackr';
 import { FrameParser, FrameSizeError } from '../src/infrastructure/server/protocol';
-import { decodeMessagePack } from '../src/shared/msgpack';
+import { decodeMessagePack, encodeMessagePack as pack } from '../src/shared/msgpack';
 import { validateMessagePackFrame } from '../src/shared/msgpackValidate';
 import { validateWebhookIp, validateWebhookUrl } from '../src/shared/webhookValidation';
 
@@ -190,7 +189,7 @@ export function runProtocolFuzzCampaign(totalIters = 100_000, seed = 20261204): 
       try {
         decodeMessagePack(mutated);
       } catch (err) {
-        // msgpackr may still reject semantic edge cases (e.g. invalid UTF-8 surrogates),
+        // The decoder may still reject semantic edge cases (e.g. invalid UTF-8 sequences),
         // but must NEVER throw RangeError (stack overflow / OOM / invalid array length) or hang.
         if (
           err instanceof RangeError &&

@@ -1,6 +1,6 @@
 # bunqueue
 
-> bunqueue (v2.9.27) is a free, MIT-licensed job queue and durable workflow engine for everyday background jobs, AI apps, LLM APIs, and GPU workers. Written in TypeScript for Bun, it runs in memory or on one-file SQLite WAL by default, scales to active-active multi-broker clusters on PostgreSQL 17-19, offers 4 official SDKs (TypeScript, Python, Go, Rust; C01-C23 conformant), and ships a native 79-tool MCP server. `msgpackr` is its only direct runtime dependency.
+> bunqueue (v2.9.27) is a free, MIT-licensed job queue and durable workflow engine for everyday background jobs, AI apps, LLM APIs, and GPU workers. Written in TypeScript for Bun, it runs in memory or on one-file SQLite WAL by default, scales to active-active multi-broker clusters on PostgreSQL 17-19, offers 4 official SDKs (TypeScript, Python, Go, Rust; C01-C23 conformant), and ships a native 79-tool MCP server with zero direct runtime dependencies.
 
 Key facts:
 - AI & GPU primitives: 64-bit weighted TPM rate limiting (`weight`), stateless capability/GPU tag routing (`tags` with `@>` ALL containment and strict group FIFO), multi-tier overflow pull predicates (`minWaitMs`, `minWaiting`), and bounded worker-to-client incremental streaming (`job.stream()`, TCP `SubscribeJobStream`, HTTP SSE `GET /jobs/:id/stream` with `Last-Event-ID` replay and PostgreSQL v27 cross-broker fan-out).
@@ -20,8 +20,10 @@ Key facts:
 
 ## Get Started
 
+- [Table of Content](https://bunqueue.dev/table-of-content/): Complete scannable map of all bunqueue guides, SDKs, APIs, and playgrounds
+- [Interactive Tutorial](https://bunqueue.dev/tutorial/): Interactive 16-lesson in-browser TypeScript playground covering every bunqueue feature.
 - [Quick Start](https://bunqueue.dev/guide/quickstart/): First working job in 60 seconds (Embedded Bun or Server + Client SDK)
-- [Core Concepts](https://bunqueue.dev/guide/introduction/): Embedded vs Server topologies, job lifecycle, SQLite and PostgreSQL 17-19 overview
+- [Core Concepts](https://bunqueue.dev/guide/introduction/): Embedded vs Server topologies, job lifecycle, SQLite and PostgreSQL 17-19 overview, and key concepts glossary
 - [AI, LLM & GPU Queues](https://bunqueue.dev/guide/ai-gpu-queues/): Job queue and workflow engine for AI agents, OpenAI/Anthropic TPM weighted rate limits, heterogeneous H100/A100 GPU tag routing, overflow tiers, and durable sagas
 - [Bun Background Processes](https://bunqueue.dev/guide/bun-background-jobs/): Run crash-safe background processes and task queues in Bun without Redis or PM2 (embedded SQLite WAL or standalone worker processes)
 - [Installation](https://bunqueue.dev/guide/installation/): Bun package, standalone binaries (`install.sh`, `install.ps1`, Homebrew, Scoop, Winget), Docker, and 4 SDKs
@@ -51,9 +53,8 @@ Key facts:
 - [Workflow Quick Start](https://bunqueue.dev/guide/workflow/quickstart/): Register, start, break on purpose to trigger saga rollback, and inspect
 - [Workflow Steps & Control Flow](https://bunqueue.dev/guide/workflow/steps/): Sequential steps, `parallel`, `branch`, `forEach`/`map`, loops, `sleep`, and `subWorkflow`
 - [Workflow Rollback (Saga)](https://bunqueue.dev/guide/workflow/rollback/): Reverse compensation order, `.pivot()`, `compensation-stuck`, and nested sub-workflows
-- [Workflow Durability & Idempotency](https://bunqueue.dev/guide/workflow/durability/): Crash recovery, multi-pod PostgreSQL leases, blackhole watchdog, and rolling deploys
+- [Workflow Durability & Engine Reference](https://bunqueue.dev/guide/workflow/durability/): Crash recovery, multi-pod PostgreSQL leases, blackhole watchdog, rolling deploys, 7-state lifecycle, `EngineOptions`, and 16-event catalog
 - [Workflow Approval](https://bunqueue.dev/guide/workflow/approval/): Zero-slot `waitFor` gates, validated decisions, first-wins signals, and MCP approvals
-- [Workflow API Reference](https://bunqueue.dev/guide/workflow/api/): `Engine`, `Workflow`, lifecycle state machine, and guarantees
 - [MCP Server for AI Agents](https://bunqueue.dev/guide/mcp/): 79 primary MCP tools for Claude, Cursor, and Windsurf over stdio or Streamable HTTP
 - [Durable AI Agents](https://bunqueue.dev/guide/workflow/ai-agents/): Durable LLM turn replay, dynamic saga undo, and approval gates
 - [Agent SDK Integrations](https://bunqueue.dev/guide/workflow/agent-sdks/): Optional `bunqueue/agents` journal for Vercel AI SDK, Claude, OpenAI, Mastra, and LangGraph
@@ -66,28 +67,21 @@ Key facts:
 - [Go SDK](https://bunqueue.dev/guide/sdks/go/): Go client for bunqueue TCP server
 - [Rust SDK](https://bunqueue.dev/guide/sdks/rust/): Synchronous threaded Rust 1.85+ client for bunqueue TCP server
 - [CLI Reference](https://bunqueue.dev/guide/cli/): Server lifecycle, `doctor --deep`, `top`, push/pull/ack, queue, DLQ, cron, and backup commands
-- [Framework Integrations](https://bunqueue.dev/guide/integrations/): Shared embedded/server patterns and graceful shutdown for Bun frameworks
 - [Hono Integration](https://bunqueue.dev/guide/hono/): Background jobs and typed middleware in Hono
 - [Elysia Integration](https://bunqueue.dev/guide/elysia/): Typed routes and plugins in Elysia
 - [Use Cases & Patterns](https://bunqueue.dev/guide/use-cases/): Emails, media pipelines, payments/webhooks, scheduled reports, multi-tenant fairness, and AI agents
 - [Code Examples](https://bunqueue.dev/examples/): Progressive recipes covering embedded queues, retries, deduplication, server mode, events, shutdown, and workflows
-- [PostgreSQL Multi-Broker Example](https://bunqueue.dev/examples/postgres-multibroker/): Verified Docker topology with PostgreSQL 19.0, three brokers, multiple queues and workers, reliability controls, durable flows, and production operations
-- [PostgreSQL Docker Topology](https://bunqueue.dev/examples/postgres-multibroker/docker/): PostgreSQL 19.0 and three brokers with unique IDs, metrics, health checks, teardown
-- [PostgreSQL Queues & Workers](https://bunqueue.dev/examples/postgres-multibroker/queues-workers/): Typed queues, addBulk, priorities, delays, retries, progress, results, QueueEvents
-- [PostgreSQL Reliability Controls](https://bunqueue.dev/examples/postgres-multibroker/reliability/): Concurrent custom IDs, global pause and resume, shared limits, DLQ recovery
-- [PostgreSQL Cross-Queue Flows](https://bunqueue.dev/examples/postgres-multibroker/flows/): A durable three-level FlowProducer graph across three queues and brokers
-- [PostgreSQL Operations](https://bunqueue.dev/examples/postgres-multibroker/operations/): Identities, connection budgets, routing, security, observability, upgrades, backups
-- [PostgreSQL Validation Report](https://bunqueue.dev/examples/postgres-multibroker/validation/): Environment, exact commands, scenario results, findings and verdict
+- [PostgreSQL Multi-Broker Example](https://bunqueue.dev/examples/postgres-multibroker/): Verified 3-broker walkthrough on PostgreSQL 19.0 covering queues, workers, reliability controls, and cross-queue flows
+- [PostgreSQL Multi-Broker Setup & Operations](https://bunqueue.dev/examples/postgres-multibroker/setup/): Docker Compose topology for PostgreSQL 19.0 and three brokers, fleet invariants, connection budgets, rollout drills, and verification
 - [Interactive Simulator](https://bunqueue.dev/simulator/): Try bunqueue scheduling, backoff, and DLQ live in the browser
 - [bunqueue Academy](https://bunqueue.dev/academy/): Free YouTube video course covering queues, workers, cron, DLQ, and flows
 
 ## Production & Operations
 
 - [Server Mode](https://bunqueue.dev/guide/server/): Standalone TCP+HTTP server, token auth, Docker, CLI flags, and graceful shutdown
-- [Deployment Guide](https://bunqueue.dev/guide/deployment/): Docker, Kubernetes, systemd, PM2, and deployment topology selection
+- [Deployment Guide](https://bunqueue.dev/guide/deployment/): Docker, Kubernetes, systemd, PM2, crash durability matrix, `durable: true`, and production go-live checklist
 - [Kubernetes Guide](https://bunqueue.dev/guide/kubernetes/): Active-active Kubernetes Deployment with PostgreSQL 17-19, Secrets, Service, probes, graceful drain, PDB, NetworkPolicy, TLS, Prometheus, and chaos runbook
 - [Kubernetes Cluster Simulator](https://bunqueue.dev/k8s-simulator/): Interactive Kubernetes + PostgreSQL 19 cluster workbench for SIGTERM drains, SIGKILL crashes, split-brain fencing, and rolling upgrades
-- [bunqueue in Production](https://bunqueue.dev/guide/production/): Crash durability timeline, `durable: true`, backups, monitoring, and go-live checklist
 - [SQLite & PostgreSQL Storage](https://bunqueue.dev/guide/databases/): In-memory defaults, SQLite WAL tuning, PostgreSQL 17-19 multi-broker failover and schema upgrades
 - [Configuration File](https://bunqueue.dev/guide/configuration/): Typed `bunqueue.config.ts` server configuration
 - [Environment Variables](https://bunqueue.dev/guide/env-vars/): Grouped reference for ports, storage, auth, TLS, S3, monitoring, and MCP
@@ -112,29 +106,17 @@ Key facts:
 - [HTTP Monitoring & Health](https://bunqueue.dev/api/http/monitoring/): Health/readiness probes, stats, Prometheus, storage, GC, workers, and dashboard
 - [HTTP Realtime Events (SSE & WebSocket)](https://bunqueue.dev/api/http/realtime-events/): `/events` SSE, `/jobs/:id/stream` per-job SSE, `/ws` WebSocket commands, and 86-event catalog
 - [TCP Protocol](https://bunqueue.dev/api/tcp/): Length-prefixed MessagePack framing, pipelining, and command index
-- [TCP Job Commands](https://bunqueue.dev/api/tcp/jobs/): PUSH (`weight`, `tags`), PUSHB, PUSHF, PULL/PULLB (`tags`, `minWaitMs`, `minWaiting`, `workerName` -> `job.processedBy`), ACK, ACKB, FAIL, streaming (`StreamChunk`, `GetJobStream`, `SubscribeJobStream`), logs, lock extension
-- [TCP Query Commands](https://bunqueue.dev/api/tcp/queries/): Job by id or custom id, state, result and progress, filtered paging, counts
-- [TCP Control Commands](https://bunqueue.dev/api/tcp/control/): Cancel, update, promote, discard; pause, drain, clean; rate, concurrency and group config
-- [TCP DLQ Commands](https://bunqueue.dev/api/tcp/dlq/): List with filters, stats, retry, purge, remove, re-queue completed jobs
-- [TCP Cron Commands](https://bunqueue.dev/api/tcp/cron/): Create or update cron and interval schedules, list, read, delete
-- [TCP Flow Commands](https://bunqueue.dev/api/tcp/flows/): Parent linking, failed and ignored child values, removing child dependencies, MoveToWaitingChildren
-- [TCP Monitoring Commands](https://bunqueue.dev/api/tcp/monitoring/): Ping, hello, stats, metrics, Prometheus text, storage health, heartbeats, CompactMemory
-- [TCP Worker & Webhook Commands](https://bunqueue.dev/api/tcp/workers/): Register and list workers; add, toggle, remove and list SSRF-checked webhooks
+- [TCP Jobs & Flows Commands](https://bunqueue.dev/api/tcp/jobs/): PUSH (`weight`, `tags`), PUSHB, PUSHF, PULL/PULLB (`tags`, `minWaitMs`, `minWaiting`, `workerName` -> `job.processedBy`), ACK, ACKB, FAIL, streaming (`StreamChunk`, `GetJobStream`, `SubscribeJobStream`), logs, locks, transitions, and parent-child flow commands
+- [TCP Control, DLQ & Cron Commands](https://bunqueue.dev/api/tcp/control/): Cancel, update, promote, discard, pause, drain, clean, rate/concurrency/group limits, dedup, queue config, DLQ operations, and cron schedules
+- [TCP Queries, Monitoring & Workers](https://bunqueue.dev/api/tcp/monitoring/): Read-only job queries, counts, ping, hello, stats, metrics, Prometheus, storage health, heartbeats, dashboard snapshots, worker registration, and SSRF-checked webhooks
 - [TypeScript Types](https://bunqueue.dev/api/types/): Core public type cheat sheet linking to full TypeDoc
 - [Benchmarks](https://bunqueue.dev/guide/benchmarks/): Reproducible throughput charts for core queue, PostgreSQL multi-broker, and Workflow Engine
 - [Benchmark vs BullMQ](https://bunqueue.dev/guide/bullmq-benchmark/): bunqueue vs BullMQ on Redis, in memory and on disk, with visual charts and raw runs
-- [SDK Performance](https://bunqueue.dev/guide/sdk-benchmarks/): Historical v2.8.43 multi-language SDK throughput snapshot
-- [2.9.4 Performance vs Ten Releases](https://bunqueue.dev/guide/version-performance-2-9-4/): Historical controlled release-over-release comparison
-- [Architecture Overview](https://bunqueue.dev/architecture/): Layered design, auto-scaling shards, SQLite vs PostgreSQL 17-19 data flows
-- [Client SDK Internals](https://bunqueue.dev/architecture/client-sdk/): Connection pooling, embedded vs server mode, ACK batching
-- [Domain Layer](https://bunqueue.dev/architecture/domain-layer/): Sharding, 4-ary priority queues, job state machine
-- [Application Layer](https://bunqueue.dev/architecture/application-layer/): PUSH/PULL/ACK operations, stall detection, DLQ management
+- [Architecture Overview](https://bunqueue.dev/architecture/): Dual SQLite/PostgreSQL engines, system layers, auto-scaling shards, and strict lock order
 - [TCP Protocol Internals](https://bunqueue.dev/architecture/tcp-protocol/): Wire format, sequential vs pipelined RTT, connection lifecycle
-- [Persistence](https://bunqueue.dev/architecture/persistence/): SQLite WAL mode, write buffering, schema, indexes, and crash recovery
-- [Model-Based Testing](https://bunqueue.dev/architecture/model-based-testing/): fast-check command models against real TCP broker, SQLite, shrinking, and SIGKILL recovery
-- [Data Structures](https://bunqueue.dev/architecture/data-structures/): 4-ary MinHeap, skip lists, LRU cache, FNV-1a hashing
+- [Persistence](https://bunqueue.dev/architecture/persistence/): SQLite WAL mode, write buffering, schema v38, indexes, and 5-step crash recovery
+- [Data Structures](https://bunqueue.dev/architecture/data-structures/): 4-ary MinHeap, chunked Float64Array temporal index, bounded caches, FNV-1a hashing
 - [Cron Scheduler Internals](https://bunqueue.dev/architecture/cron-scheduler/): MinHeap execution, lazy deletion, timezone handling
-- [Glossary](https://bunqueue.dev/guide/glossary/): Plain-language definitions of queue, worker, DLQ, workflow, and MCP concepts
 - [Contributing](https://bunqueue.dev/contributing/): 5-minute first PR setup, coding standards, and validation gates
 
 ## Optional

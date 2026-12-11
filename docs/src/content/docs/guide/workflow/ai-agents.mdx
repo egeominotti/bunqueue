@@ -12,46 +12,66 @@ head:
       content: "vercel ai sdk durable, ai agent workflow, agent crash recovery, llm tool call rollback, generateText durable, ai sdk bun, agent idempotency, human approval agent, ai sdk saga, durable agent loop"
 ---
 
-import TldrCard from '@components/diagrams/TldrCard.astro';
-import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
-import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 import StateDiagram from '@components/diagrams/StateDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">guide · workflow engine</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Agents that <em>survive the restart.</em></h1>
-  <p class="bq-hero-sub">An agent loop is the least durable thing in your stack. It spends real money, mutates real systems, and by default keeps all of that state in a local variable that dies with the process.</p>
-</div>
+A plain `generateText` agent loop keeps its transcript in memory, so a pod restart at turn 7 re-pays for turns 1-6 and duplicates side effects. Define Vercel AI SDK tools **without** `execute` so the model returns intent and `bunqueue/workflow` executes, journals, and rolls back every tool call durably.
 
-<TldrCard
-  title="In 30 seconds"
-  items={[
-    'Define Vercel AI SDK tools without execute so the model returns intent and bunqueue owns every durable side effect.',
-    'Each turn and tool call is journaled to SQLite WAL or PostgreSQL 17-19: a crash at turn 7 resumes at turn 7 instead of re-paying for turns 1-6.',
-    'Every tool the model chose rolls back in reverse start order if a later step fails or a human rejects the action.',
-    'Using Claude Agent SDK, OpenAI Agents SDK, Mastra, or LangGraph? Jump to Agent SDK Integrations (/guide/workflow/agent-sdks/).',
-  ]}
-/>
+```bash
+bun add bunqueue ai @ai-sdk/anthropic zod
+```
 
-## Why an agent needs durable execution
+```typescript
+import { anthropic } from '@ai-sdk/anthropic';
+import { generateText, stepCountIs, tool } from 'ai';
+import { Workflow } from 'bunqueue/workflow';
+import { z } from 'zod';
 
-A normal 10-turn `generateText` loop keeps its transcript in process memory: if a pod restarts at turn 7 during a deploy, OOM, or spot eviction, the restarted loop starts over at turn 1, re-pays for prior tokens, and repeats external tool calls.
+declare const configuredModel: string; // Supplied by your CLI or app config.
 
-<DocIsoDiagram id="guide/workflow/ai-agents" />
+const provisionTools = {
+  provision_database: tool({
+    description: 'Provision a Postgres database for the tenant.',
+    inputSchema: z.object({ region: z.string() }),
+  }),
+  provision_bucket: tool({
+    description: 'Provision an object storage bucket.',
+    inputSchema: z.object({ region: z.string() }),
+  }),
+};
 
-| Failure | Plain in-memory loop | `bunqueue/workflow` |
-|---|---|---|
-| **Ephemeral memory** | Transcript lost on crash; restarts from turn 1 | Rebuilds transcript from persisted `turn:0..N` records |
-| **Unrecorded turns** | Re-pays for completed turns (17 total LLM calls) | Skips memoised turns 1-6; resumes at turn 7 |
-| **Unmanaged effects** | Duplicate databases or double charges on replay | Deduplicates via `ctx.idempotencyKey` and unwinds failures in reverse |
+const agentSaga = new Workflow<{ tenant: string }>('provision-tenant')
+  .step('plan', async (ctx) => {
+    const result = await generateText({
+      model: anthropic(configuredModel),
+      tools: provisionTools,
+      stopWhen: stepCountIs(1),
+      messages: [{ role: 'user', content: `Provision infrastructure for ${ctx.input.tenant}.` }],
+    });
+    return { planned: result.toolCalls.map((c) => ({ name: c.toolName, args: c.input })) };
+  }, { retry: 2, timeout: 90_000 })
 
-## What it looks like in practice
+  // One compensatable step per tool call the model chose.
+  .forEach(
+    (ctx) => ctx.steps.plan.planned,
+    'apply',
+    async (ctx) => {
+      const call = ctx.steps.__item as { name: string; args: unknown };
+      return cloud.create(call.name, call.args, { idempotencyKey: ctx.idempotencyKey });
+    },
+    {
+      compensate: async (ctx) => {
+        const call = ctx.steps.__item as { name: string };
+        await cloud.destroy(call.name, { idempotencyKey: ctx.idempotencyKey });
+      },
+    },
+  )
 
-`scripts/ai-sdk/saga-live-e2e.ts` runs against the live Claude API, kills its own process with `SIGKILL`, and verifies against an external store:
+  .step('verify', async (ctx) => compliance.check(ctx.input.tenant), { retry: 1 })
+  .pivot()
+  .step('send-welcome-email', async (ctx) => mailer.welcome(ctx.input.tenant));
+```
 
-- **Tokens paid once:** after journaling the plan and killing the process before execution, recovery confirms one model call total.
-- **Resumes at the interrupted turn:** memoised loop records skip completed turns and replay only the interrupted turn.
-- **Dynamic reverse rollback:** when Claude chose three tools (`shards: 3`) and compliance rejected the tenant, the engine destroyed all three in reverse start order without knowing the plan upfront.
+The model decides **what** to run; the workflow owns **the effects**. `.pivot()` before `send-welcome-email` locks in committed infrastructure so post-email failures never roll back ([Rollback](/guide/workflow/rollback/#the-point-of-no-return-pivot)).
 
 <StateDiagram
   eyebrow="Dynamic Saga Rollback"
@@ -82,87 +102,9 @@ A normal 10-turn `generateText` loop keeps its transcript in process memory: if 
   ]}
 />
 
-<details>
-<summary>Live run output (<code>bun scripts/ai-sdk/saga-live.ts</code>)</summary>
-
-```text title="bun scripts/ai-sdk/saga-live.ts"
-model chose 3 tool call(s):
-  - provision_database({"region":"eu-central"})
-  - provision_bucket({"region":"eu-central"})
-  - provision_search_index({"shards":3})
-
-compensation:started/completed  apply:2 -> apply:1 -> apply:0
-state: failed | failureReason: compliance verification rejected the tenant | rollbackStatus: completed
-call log: provision(db-0, bucket-1, index-2) -> destroy(index-2, bucket-1, db-0)
-still live: [] | PASS: provisioned 3, rolled back 3
-```
-
-</details>
-
-## Let the model decide, let the workflow own the effects
-
-Define Vercel AI SDK tools **without** `execute` so the model returns planned tool calls while `.forEach()` executes and compensates each effect durably:
-
-```bash
-bun add bunqueue ai @ai-sdk/anthropic zod
-```
-
-```typescript
-import { anthropic } from '@ai-sdk/anthropic';
-import { generateText, stepCountIs, tool } from 'ai';
-import { Engine, Workflow } from 'bunqueue/workflow';
-import { z } from 'zod';
-
-declare const configuredModel: string; // Supplied by your CLI/user configuration.
-
-const provisionTools = {
-  provision_database: tool({
-    description: 'Provision a Postgres database for the tenant.',
-    inputSchema: z.object({ region: z.string() }),
-  }),
-  provision_bucket: tool({
-    description: 'Provision an object storage bucket.',
-    inputSchema: z.object({ region: z.string() }),
-  }),
-};
-
-const agentSaga = new Workflow<{ tenant: string }>('provision-tenant')
-  .step('plan', async (ctx) => {
-    const result = await generateText({
-      model: anthropic(configuredModel),
-      tools: provisionTools,
-      stopWhen: stepCountIs(1),
-      messages: [{ role: 'user', content: `Provision infrastructure for ${ctx.input.tenant}.` }],
-    });
-    return { planned: result.toolCalls.map((c) => ({ name: c.toolName, args: c.input })) };
-  }, { retry: 2, timeout: 90_000 })
-
-  // One compensatable unit of work per tool call the model chose.
-  .forEach(
-    (ctx) => ctx.steps.plan.planned,
-    'apply',
-    async (ctx) => {
-      const call = ctx.steps.__item as { name: string; args: unknown };
-      return cloud.create(call.name, call.args, { idempotencyKey: ctx.idempotencyKey });
-    },
-    {
-      compensate: async (ctx) => {
-        const call = ctx.steps.__item as { name: string };
-        await cloud.destroy(call.name, { idempotencyKey: ctx.idempotencyKey });
-      },
-    },
-  )
-
-  .step('verify', async (ctx) => compliance.check(ctx.input.tenant), { retry: 1 })
-  .pivot()
-  .step('send-welcome-email', async (ctx) => mailer.welcome(ctx.input.tenant));
-```
-
-The model decides **what** to run; the workflow owns **the effects**. `.pivot()` before `send-welcome-email` locks in committed infrastructure so post-email failures never roll back ([Rollback](/guide/workflow/rollback/#the-point-of-no-return-pivot)).
-
 ## Durable multi-turn agent loops
 
-Run one LLM turn per `.doUntil()` step (`stopWhen: stepCountIs(1)`) so each turn commits before the next begins, instead of collapsing 20 turns into one volatile step:
+Run one LLM turn per `.doUntil()` step (`stopWhen: stepCountIs(1)`) so each turn commits to SQLite or PostgreSQL before the next starts. Crashes rebuild `prior` from `turn:0..N` and resume without re-paying earlier turns:
 
 ```typescript
 const MAX_TURNS = 10;
@@ -182,22 +124,18 @@ const agent = new Workflow<{ task: string }>('agent').doUntil(
       messages: [
         { role: 'user', content: ctx.input.task },
         ...prior,
-        // A restored transcript ends with an assistant message, which Claude rejects.
         ...(prior.length > 0 ? [{ role: 'user' as const, content: 'Continue.' }] : []),
       ],
     });
-
     return { messages: result.response.messages };
   }, { timeout: 90_000 }),
   { maxIterations: 20 },
 );
 ```
 
-Rebuilding `prior` from `turn:0..N` restores the transcript from SQLite or PostgreSQL across crashes.
+## Gate destructive actions behind human approval
 
-## Gate destructive agent actions behind human approval
-
-Pair a planning step with `.waitFor()` to park destructive proposals with zero worker slots held until an operator approves or rejects:
+Pair a planning step with `.waitFor()` to release worker slots until an operator approves or rejects ([Human Approval Gates](/guide/workflow/approval/)):
 
 ```typescript
 import { NonRetryableError } from 'bunqueue/workflow';
@@ -214,56 +152,15 @@ const deletionAgent = new Workflow<{ target: string }>('safe-delete')
   }, { retry: 1 });
 ```
 
-<FlowDiagram
-  eyebrow="Human-in-the-Loop Agent"
-  title="Propose, park, and gate execution"
-  caption="While waiting for approval, the run holds zero worker slots and survives restarts and redeploys."
-  steps={[
-    { step: '01', title: 'propose', sub: 'Model drafts deletion plan', tag: 'compensatable', tone: 'indigo' },
-    { step: '02', title: "waitFor('human-approval')", sub: 'Parked in storage (24h timeout)', tag: '0 worker slots', tone: 'amber' },
-  ]}
-  branchesTitle="Decision outcomes"
-  branches={[
-    { condition: 'Approved', target: 'execute', sub: 'Runs performDeletion() with the journaled plan.', tone: 'emerald' },
-    { condition: 'Rejected or Timeout', target: 'discardPlan()', sub: 'Fails fast and unwinds pre-gate work automatically.', tone: 'rose' },
-  ]}
-/>
+## Production guardrails
 
-For row-locked signal arbitration, multi-stage approvals, and approving runs via MCP, see [Human Approval Gates](/guide/workflow/approval/).
-
-## Guardrails for production AI agents
-
-| Practice | Why it matters |
+| Practice | Why |
 |---|---|
-| Pass `ctx.idempotencyKey` to every tool call | Invariant across retries and crash resume; avoids duplicate charges or resources ([Durability](/guide/workflow/durability/#idempotency-keys)) |
-| Reconcile via `ctx.forwardIdempotencyKey` | Compensators can check whether a timed-out tool call committed at the provider |
-| Give every mutating tool a `compensate` | The model's plan is non-deterministic; rollback order is deterministic |
-| Put irreversible side effects after `.pivot()` | Emails or external notifications cannot be unsent; keep recovery forward-only ([Rollback](/guide/workflow/rollback/)) |
-| Raise `timeout` on LLM steps | Default step timeout is 30s; complex model calls often need 90s-180s |
-| Bound loops by iteration count | `(_ctx, i) => i >= N` is deterministic; never rely solely on the model stopping itself |
-| Handle `compensation-stuck` alerts separately | `failureReason` explains why the agent failed; `rollbackStatus: 'stuck'` means cleanup needs `resumeCompensation()` or `abandonCompensation()` |
+| Pass `ctx.idempotencyKey` to every tool | Prevents duplicate charges or resources on retries and crash resume ([Durability](/guide/workflow/durability/#idempotency-keys)) |
+| Reconcile via `ctx.forwardIdempotencyKey` | Compensators verify whether a timed-out call committed remotely |
+| Put irreversible notifications after `.pivot()` | Emails cannot be unsent; keep post-pivot steps forward-only |
+| Raise step `timeout` to 90s-180s | Default step timeout is 30s, which is too short for slow LLM calls |
+| Bound loops by iteration count | `(_ctx, i) => i >= N` guarantees termination even if the model loops |
+| Alert on `rollbackStatus === 'stuck'` | Separates cleanup failures needing `resumeCompensation()` from normal failures |
 
-## Verified against the live API
-
-`scripts/ai-sdk/saga-live-e2e.ts` exercises eight end-to-end scenarios against the real Claude API (with deterministic offline equivalents running in CI):
-
-| Scenario | Verified behavior |
-|---|---|
-| S1 | Happy path across `.pivot()`, zero compensations |
-| S2 | Failure before `.pivot()`, unwound in exact reverse of the model's chosen tool calls |
-| S3 | Failure after `.pivot()`, zero compensations, committed work stands |
-| S4 | Refused rollback parks in `compensation-stuck`; `resumeCompensation()` finishes cleanly |
-| S5 | Retry after a real API call presents the identical `ctx.idempotencyKey` |
-| S6 | Real `SIGKILL` after tokens were paid; recovery skips the completed model call |
-| S7 | Rejected human approval unwinds prior agent steps |
-| S8 | Multi-turn loop grows and restores transcript across steps |
-
-```bash
-ANTHROPIC_API_KEY=... bun scripts/ai-sdk/saga-live-e2e.ts
-```
-
-## Using another agent framework, MCP, or Temporal
-
-- **Claude Agent SDK, OpenAI Agents SDK, Mastra, LangGraph:** wrap full agent harnesses in workflow steps with `bunqueue/agents` in [Agent SDK Integrations](/guide/workflow/agent-sdks/).
-- **Direct queue ops from Claude or Cursor:** use the [MCP Server](/guide/mcp/).
-- **Vs. Temporal:** bunqueue runs with no external orchestration control plane—SQLite WAL uses startup `recover()`, while PostgreSQL 17-19 runs `PostgresRecoverySweeper` and `PostgresWaitSweeper` with token-fenced leases and blackhole watchdogs. Reach for Temporal only for multi-region geo-replicated workflows across heterogeneous non-Bun runtimes.
+Using Claude Agent SDK, OpenAI Agents SDK, Mastra, or LangGraph? Continue to [Agent SDK Integrations](/guide/workflow/agent-sdks/). Need Claude or Cursor to operate queues directly? See [MCP Server](/guide/mcp/).

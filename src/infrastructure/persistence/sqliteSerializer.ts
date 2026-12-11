@@ -1,7 +1,7 @@
 /**
  * SQLite Serialization Utilities
  * MessagePack encoding/decoding and row conversion
- * Uses msgpackr for 2-3x faster serialization
+ * Uses the zero-dependency native MessagePack codec
  */
 
 import {

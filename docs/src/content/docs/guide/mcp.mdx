@@ -16,130 +16,57 @@ head:
       content: "79 primary MCP tools for AI agents over stdio or Streamable HTTP: jobs, crons, DLQ retries, monitoring, optional toolsets, confirmations, and decision models."
 ---
 
-import { Aside, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
-import TldrCard from '@components/diagrams/TldrCard.astro';
-import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
-import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
 import McpArchitecture from '../../../components/McpArchitecture.astro';
 import HttpHandlerFlow from '../../../components/HttpHandlerFlow.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">guide · mcp</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">MCP server: your queue, driven by <em>agents.</em></h1>
-  <p class="bq-hero-sub">Connect Claude, Cursor, or any MCP client to bunqueue, then ask in plain language: add jobs, schedule crons, retry failures, inspect queues, and approve parked workflows.</p>
-</div>
+`bunqueue-mcp` exposes **79 primary MCP tools** (plus 3 optional workflow approval tools) over stdio or Streamable HTTP so Claude Code, Cursor, or any MCP client can add jobs, inspect queues, retry DLQs, schedule crons, and approve parked workflows.
 
-<TldrCard
-  title="In 30 seconds"
-  items={[
-    'bunqueue-mcp exposes 79 primary MCP tools over stdio or Streamable HTTP (plus 3 optional workflow approval tools).',
-    'Set BUNQUEUE_MCP_PROFILE=agent for lean dynamic tool loading and destructive-action confirmations out of the box.',
-    'Runs embedded (zero setup) or in TCP mode against your bunqueue server, with SQLite and PostgreSQL workflow approvals.',
-  ]}
-/>
+## Quick setup
 
-<DocIsoDiagram id="guide/mcp" />
+Install the optional MCP peer dependency and enable `BUNQUEUE_MCP_PROFILE=agent` (turns on dynamic tool loading and destructive-action confirmations by default):
 
-<DecisionGrid
-  title="Which AI agent feature do you need?"
-  columns={2}
-  cards={[
-    {
-      badge: 'Operator Tools',
-      title: 'MCP Server (bunqueue-mcp)',
-      tone: 'pink',
-      summary: 'Give Claude, Cursor, or Windsurf 79 primary MCP tools to operate queues, crons, DLQs, HTTP handlers, and workflow approvals.',
-      bestFor: 'Interactive ops, debugging stuck queues, retrying DLQ failures, and approving parked workflows from an AI client.',
-      avoidWhen: 'You are building an application-owned LLM loop that must survive process crashes.',
-      href: '#start-in-two-minutes',
-      cta: 'Set up bunqueue-mcp below',
-    },
-    {
-      badge: 'Application Runtime',
-      title: 'Durable AI Agents (bunqueue/workflow + bunqueue/agents)',
-      tone: 'indigo',
-      summary: 'Wrap your own Vercel AI SDK, Claude Agent SDK, OpenAI Agents SDK, Mastra, or LangGraph loops so turns survive crashes and tool side effects roll back.',
-      bestFor: 'Production AI agents executing multi-turn plans, external mutations, saga rollbacks, and durable approval gates.',
-      avoidWhen: 'You only want an assistant like Claude Code to inspect or operate bunqueue.',
-      href: '/guide/workflow/ai-agents/',
-      cta: 'Build durable AI agents',
-    },
-  ]}
-/>
+```bash
+bun add -g bunqueue @modelcontextprotocol/sdk
+```
 
-## Start in two minutes
+<Tabs>
+<TabItem label="Claude Code">
 
-Install the optional MCP peer dependency, connect your client with `BUNQUEUE_MCP_PROFILE=agent` (enables dynamic toolsets and destructive confirmations by default; explicit env vars override), and query in plain English:
+```bash
+claude mcp add bunqueue -e BUNQUEUE_MCP_PROFILE=agent -- bunx --package=bunqueue bunqueue-mcp
+```
 
-<Steps>
+</TabItem>
+<TabItem label="Claude Desktop / Cursor / Windsurf">
 
-1. **Install:** `bun add -g bunqueue @modelcontextprotocol/sdk` (`bunqueue-mcp` ships inside `bunqueue`).
-2. **Connect your client:**
+```json
+{
+  "mcpServers": {
+    "bunqueue": {
+      "command": "bunx",
+      "args": ["--package=bunqueue", "bunqueue-mcp"],
+      "env": { "BUNQUEUE_MCP_PROFILE": "agent" }
+    }
+  }
+}
+```
 
-   <Tabs>
-   <TabItem label="Claude Code">
+</TabItem>
+</Tabs>
 
-   ```bash
-   claude mcp add bunqueue -e BUNQUEUE_MCP_PROFILE=agent -- bunx --package=bunqueue bunqueue-mcp
-   ```
+Verify your config before connecting with `bunqueue-mcp --doctor --json` (exit `0` confirms env settings, filesystem access, and a read-only TCP probe). For application-owned durable LLM loops instead of operator tooling, see [Durable AI Agents](/guide/workflow/ai-agents/).
 
-   </TabItem>
-   <TabItem label="Claude Desktop / Cursor / Windsurf">
-
-   Add to `claude_desktop_config.json` (macOS `~/Library/Application Support/Claude/`, Windows `%APPDATA%\Claude\`, Linux `~/.config/Claude/`) or your IDE's MCP JSON, then restart:
-
-   ```json
-   {
-     "mcpServers": {
-       "bunqueue": {
-         "command": "bunx",
-         "args": ["--package=bunqueue", "bunqueue-mcp"],
-         "env": { "BUNQUEUE_MCP_PROFILE": "agent" }
-       }
-     }
-   }
-   ```
-
-   </TabItem>
-   </Tabs>
-
-3. **Ask:** *"Add a job to the emails queue, then show me the queue."*
-
-</Steps>
-
-Default storage is in-memory; set `"DATA_PATH": "/absolute/path/to/bunq.db"` for local SQLite, or switch to [TCP mode](#where-the-queue-lives).
-
-<details>
-<summary>Verify configuration before connecting (<code>bunqueue-mcp --doctor --json</code>)</summary>
-
-Run `bunqueue-mcp --doctor --json` with your client's env vars: exit `0` confirms config, filesystem readiness, and a read-only TCP probe; exit `1` flags invalid settings or an unreachable broker. Doctor starts no transport, worker, provider, or SQLite connection (`schemaChecked: false` means startup still validates the workflow store). Once connected, load `monitoring` and call `bunqueue_get_capabilities`.
-
-</details>
-
-## What you can ask
-
-| You say | The agent uses |
-|---|---|
-| "Add 3 notification jobs: push, email, sms" | `bunqueue_add_jobs_bulk` |
-| "Schedule session cleanup every day at 3 AM Rome time" | `bunqueue_add_cron` with `timezone` |
-| "Limit notifications to 100 per minute" | `bunqueue_set_rate_limit` with `duration` |
-| "Which billing jobs failed today, and why?" | `bunqueue_get_dlq_stats`, then `bunqueue_get_dlq` |
-| "Retry everything in the dead letter queue" | `bunqueue_retry_dlq` |
-| "Validate payment, send receipt, then update inventory" | `bunqueue_add_flow_chain` |
-| "Why are jobs stuck in the emails queue?" | The `bunqueue_debug_queue` prompt |
-
-## Where the queue lives
+## Embedded vs. TCP mode
 
 <McpArchitecture />
 
-All 79 primary tools work in both modes, including [HTTP handlers](#process-jobs-with-http-handlers). In TCP mode the MCP server never opens a local SQLite file even if `DATA_PATH` is set. ([Workflow approvals](#workflow-approvals) require TCP mode.)
+All 79 primary tools work in both modes:
 
-| Aspect | **Embedded** (default) | **TCP** |
+| Mode | Storage / Target | Env config |
 |---|---|---|
-| Queue location | Inside the MCP server | On your bunqueue server |
-| Best for | Local exploration, single machine | Managing queues your workers consume |
-| Persistence | In memory, or SQLite via `DATA_PATH` | Managed by your server (SQLite or PostgreSQL) |
-| Env config | None | `BUNQUEUE_MODE=tcp`, `BUNQUEUE_HOST`, `BUNQUEUE_PORT`, `BUNQUEUE_TOKEN` |
+| **Embedded** (default) | In-memory, or local SQLite via `DATA_PATH` | None |
+| **TCP** | Your running bunqueue server (SQLite or PostgreSQL) | `BUNQUEUE_MODE=tcp`, `BUNQUEUE_HOST`, `BUNQUEUE_PORT`, `BUNQUEUE_TOKEN` |
 
 ```json
 "env": {
@@ -151,155 +78,59 @@ All 79 primary tools work in both modes, including [HTTP handlers](#process-jobs
 }
 ```
 
-## Process jobs with HTTP handlers
-
-Bind a URL (`GET`, `POST`, `PUT`, `DELETE`) to a queue with `bunqueue_register_handler`: the MCP server dispatches each job over HTTP, stores the response as the result, and retries non-2xx responses or timeouts (`1000`-`120000` ms, default `30000`) into the DLQ normally.
-
-<HttpHandlerFlow />
-
-Use HTTP handlers for single-call polling, webhooks, and health checks; run a regular [Worker](/guide/worker/) for application code.
-
-<Aside type="caution">
-Handlers run inside the MCP process. Over stdio they stop when the session closes; run the [HTTP server](#serve-over-http) to keep them alive across sessions.
-</Aside>
-
-## Structured outcomes and bounded reads
-
-Every tool returns legacy text plus typed `structuredContent` (`outcome`: `success` | `not_applied` | `confirmation_required` | `error`, `data`, optional `error`, `suggestedAction`); check `error.retryable` and `outcomeUncertain` before retrying writes. On large queues, prefer bounded reads:
-
-- **`bunqueue_observe_job({ jobId, timeoutMs })`** (`jobs`): instant snapshot (`timeoutMs: 0`) or read-only poll up to `30000` ms (`pollIntervalMs` 25-1000); unknown/removed, timeout, and cancellation never imply success.
-- **`bunqueue_list_jobs_page({ queue, limit, offset })`** (`queues`): pages 1-100 jobs with `nextOffset`/`hasMore`, omitting payloads unless `includeData: true` (64 KiB `maxBytes: 65536` cap with explicit truncation).
-- **`bunqueue_diagnose_queue({ queue })`** (`monitoring`): state counts, active limits/blockers, and safe samples.
-- **Scoped resources:** `bunqueue://queue/{queue}` and `bunqueue://queue/{queue}/jobs/{state}/{offset}/{limit}` (URL-encode `{queue}`, limit 1-100).
-
-<details>
-<summary>Wire-size and pagination details</summary>
-
-`bunqueue_list_jobs_page` caps serialized page data (including continuation metadata) at `maxBytes: 65536` before MCP text/framing overhead; offsets are live (not snapshot-isolated). Pre-handler SDK schema errors may return plain text with `isError: true` only. MCP sessions are process-local—for application-owned durable turns, use [`bunqueue/agents`](/guide/workflow/agent-sdks/).
-
-</details>
-
-## Optional: lighter and safer agents
-
-All three guardrails are off by default; `BUNQUEUE_MCP_PROFILE=agent` enables the first two automatically unless explicitly overridden.
-
-| Feature | Enable with | What you get |
-|---|---|---|
-| [Load only the tools you need](#load-only-the-tools-the-agent-needs) | `BUNQUEUE_MCP_TOOLSETS=dynamic` | 2-tool catalog that loads groups on demand |
-| [Confirm destructive operations](#confirm-destructive-operations) | `BUNQUEUE_MCP_CONFIRM=destructive` | Explicit approval + impact counts before destructive deletes or bulk replays |
-| [Decision models](#decision-models-jev-clef-clef-flash-kev-9b-laya) | `BUNQUEUE_MCP_DECISION_PROVIDER` | Small classifier selects toolsets and double-checks destructive calls |
-
-### Load only the tools the agent needs
-
-Restrict `tools/list` so agents only load schemas they actually use:
-
-| `BUNQUEUE_MCP_TOOLSETS` | The agent sees |
-|---|---|
-| unset or `all` | All 79 primary tools (plus 3 optional [workflow tools](#workflow-approvals) when configured) |
-| `queues,dlq` | Only the listed groups (works in every client) |
-| `dynamic` | 2-tool catalog (`bunqueue_enable_toolsets`, `bunqueue_call_tool`); agent loads groups on demand |
-| `dynamic,monitoring` | Catalog with `monitoring` preloaded |
-
-Groups: `jobs`, `job-control`, `processing`, `queues`, `dlq`, `cron`, `limits`, `flows`, `workers`, `webhooks`, `monitoring`, and optional `workflows`.
-
-<details>
-<summary>Context measurements & toolset selection benchmark</summary>
-
-Complete descriptors (`ceil(bytes/4)`): `all` `tools/list` is `144,912` UTF-8 bytes (~36,228 tokens); `dynamic` 2-tool catalog is `5,264` bytes (~1,316 tokens); catalog + one group is `11,185`-`31,267` bytes (~2,797-7,817 tokens); disclosure adds `19,645`-`82,862` bytes. Across 72 multilingual requests in [`scripts/mcp-eval/`](https://github.com/egeominotti/bunqueue/tree/main/scripts/mcp-eval), TypeSafe Jev picked the right group on 71/72 blind runs (72/72 after refining one description), vs. 53% top-5 accuracy for keyword search.
-
-</details>
-
-### Confirm destructive operations
-
-With `BUNQUEUE_MCP_CONFIRM=destructive`, 9 tools (10 with workflows) require approval after computing exact impact counts: `obliterate_queue`, `drain_queue`, `clean_queue`, `purge_dlq`, `cancel_job`, `clear_job_logs`, `delete_cron`, `remove_webhook`, `retry_completed` (without `jobId`), and `signal_workflow`.
-
-Clients with MCP elicitation prompt directly (decline always wins); others receive the impact summary and must re-call with `confirm` matching the target name or ID. Every tool also exposes standard MCP read-only, destructive, idempotent, and open-world annotations.
-
-### Decision models: Jev, Clef, Clef-flash, Kev 9B, Laya
-
-An optional classifier powers `bunqueue_find_tools` (under `dynamic`) and serves as a fail-closed second check on destructive calls when elicitation is unavailable (it can only block, never approve):
-
-| Provider | Models | Required env vars |
-|---|---|---|
-| `typesafe` | Jev (`jev-latest`, `jev-1.13.0`) | `BUNQUEUE_MCP_DECISION_API_KEY` |
-| `cloudflare` | Clef, Clef-flash on Workers AI | `BUNQUEUE_MCP_DECISION_API_KEY`, `BUNQUEUE_MCP_DECISION_ACCOUNT_ID` |
-| `systemone` | Self-hosted Clef, Clef-flash, Kev 9B, Laya | `BUNQUEUE_MCP_DECISION_URL`, `BUNQUEUE_MCP_DECISION_MODEL` |
-
-<details>
-<summary>Decision model config & selection notes</summary>
-
-Example: set `BUNQUEUE_MCP_DECISION_PROVIDER=cloudflare`, `BUNQUEUE_MCP_DECISION_MODEL=clef-flash`, `BUNQUEUE_MCP_DECISION_ACCOUNT_ID`, and `BUNQUEUE_MCP_DECISION_API_KEY`. **Jev** leads destructive refusal (When2Call 80.97), **Clef** leads tool retrieval (ToolRet 69.19), and **Clef-flash** is fastest (~39 ms median). Hosted providers receive request text, operation summary, and toolset catalog (never job payloads, except up to 500 chars of a workflow signal preview); use `systemone` for self-hosted inference.
-
-</details>
+In TCP mode, the MCP server never opens a local SQLite file even if `DATA_PATH` is set.
 
 ## Serve over HTTP
 
-Run one shared Streamable HTTP server (`127.0.0.1:6791`; non-loopback hosts require `BUNQUEUE_MCP_HTTP_TOKEN`) for multiple clients and persistent HTTP handlers:
+Run one shared Streamable HTTP server (`127.0.0.1:6791`; non-loopback hosts require `BUNQUEUE_MCP_HTTP_TOKEN`) for multiple clients or persistent HTTP handlers:
 
 ```bash
 BUNQUEUE_MCP_TRANSPORT=http BUNQUEUE_MCP_HTTP_TOKEN=change-me bunx --package=bunqueue bunqueue-mcp
 claude mcp add --transport http bunqueue http://127.0.0.1:6791/mcp --header "Authorization: Bearer change-me"
 ```
 
-Terminate TLS at a reverse proxy (Caddy or nginx with `proxy_buffering off`); sessions live in memory (max 100, 30 min idle TTL) and share one singleton JSON-schema validator plus module-hoisted Zod v4 tool schemas (`-69.4%` server RSS across 25 sessions in `v2.9.27`: `316.83 -> 97.05 MiB` on native macOS Bun 1.4.5, `3.78x` faster session connect).
+Terminate TLS at a reverse proxy (Caddy or nginx with `proxy_buffering off`). Set `BUNQUEUE_MCP_HTTP_ALLOWED_HOSTS` and `BUNQUEUE_MCP_HTTP_ALLOWED_ORIGINS` behind proxies so DNS-rebinding checks pass (request bodies cap at 4 MiB; sessions default to max 100, 30 min idle TTL).
 
-<details>
-<summary>Reverse proxy Host/Origin checks & HTTP limits</summary>
+## HTTP handlers & bounded reads
 
-Unknown `Host` or `Origin` headers return `403` to block DNS rebinding; set `BUNQUEUE_MCP_HTTP_ALLOWED_HOSTS` (e.g. `mcp.example.com`) and `BUNQUEUE_MCP_HTTP_ALLOWED_ORIGINS` behind a proxy. Request bodies cap at 4 MiB; exceeding `BUNQUEUE_MCP_HTTP_MAX_SESSIONS` returns `503`.
+- **HTTP handlers (`bunqueue_register_handler`):** bind a URL (`GET`/`POST`/`PUT`/`DELETE`) to a queue so MCP dispatches jobs over HTTP with standard retries and DLQ support. Run [HTTP transport](#serve-over-http) to keep handlers alive across sessions; use a [Worker](/guide/worker/) for application code.
+- **Structured outcomes & bounded reads:** every tool returns typed `structuredContent` (`outcome`: `success` | `not_applied` | `confirmation_required` | `error`). On large queues, prefer `bunqueue_observe_job`, `bunqueue_list_jobs_page` (1-100 jobs, 64 KiB cap), `bunqueue_diagnose_queue`, and scoped resources (`bunqueue://queue/{queue}`, `bunqueue://queue/{queue}/jobs/{state}/{offset}/{limit}`).
 
-</details>
+<HttpHandlerFlow />
+
+## Guardrails: toolsets, confirmations & classifiers
+
+### Load only the tools the agent needs
+
+Use `BUNQUEUE_MCP_TOOLSETS` to keep agent context lean:
+
+| `BUNQUEUE_MCP_TOOLSETS` | Exposed tools |
+|---|---|
+| unset or `all` | All 79 primary tools (plus 3 optional workflow tools when configured) |
+| `queues,dlq` | Only the listed groups (`jobs`, `job-control`, `processing`, `queues`, `dlq`, `cron`, `limits`, `flows`, `workers`, `webhooks`, `monitoring`, `workflows`) |
+| `dynamic` | 2-tool catalog (`bunqueue_enable_toolsets`, `bunqueue_call_tool`) that loads groups on demand |
+| `dynamic,monitoring` | Dynamic catalog with `monitoring` preloaded |
+
+### Confirm destructive operations
+
+With `BUNQUEUE_MCP_CONFIRM=destructive`, 9 tools (10 with workflows) compute exact impact counts and require explicit approval via MCP elicitation or a follow-up `confirm` parameter: `obliterate_queue`, `drain_queue`, `clean_queue`, `purge_dlq`, `cancel_job`, `clear_job_logs`, `delete_cron`, `remove_webhook`, `retry_completed` (bulk), and `signal_workflow`.
+
+### Optional decision models
+
+Set `BUNQUEUE_MCP_DECISION_PROVIDER` (`typesafe`, `cloudflare`, or self-hosted `systemone`) to power `bunqueue_find_tools` under `dynamic` mode and add a fail-closed second check on destructive calls when elicitation is unavailable (it can only block, never approve). See [MCP environment variables](/guide/env-vars/#mcp-agent-server-bunqueue-mcp) for all provider settings.
 
 ## Workflow approvals
 
-Connect MCP to your [Workflow Engine](/guide/workflow/) store to list runs and send [human approval signals](/guide/workflow/approval/) via `bunqueue_list_workflow_executions`, `bunqueue_get_workflow_execution`, and `bunqueue_signal_workflow` (TCP mode required for signaling).
+Enable the 3 optional workflow tools (`bunqueue_list_workflow_executions`, `bunqueue_get_workflow_execution`, `bunqueue_signal_workflow`) by pointing MCP at your Workflow Engine database in TCP mode:
 
-<Tabs>
-<TabItem label="PostgreSQL (Multi-Pod)">
+- **PostgreSQL (multi-pod):** set `BUNQUEUE_MCP_WORKFLOW_POSTGRES_URL` and optional `BUNQUEUE_MCP_WORKFLOW_POSTGRES_NAMESPACE` (default `'default'`).
+- **SQLite (single host):** set `BUNQUEUE_MCP_WORKFLOW_DB=/srv/app/data/workflows.db`.
 
-```json
-"env": {
-  "BUNQUEUE_MCP_PROFILE": "agent",
-  "BUNQUEUE_MODE": "tcp",
-  "BUNQUEUE_HOST": "bunqueue.internal",
-  "BUNQUEUE_PORT": "6789",
-  "BUNQUEUE_TOKEN": "your-auth-token",
-  "BUNQUEUE_MCP_WORKFLOW_POSTGRES_URL": "postgres://user:pass@pg.internal:5432/app",
-  "BUNQUEUE_MCP_WORKFLOW_POSTGRES_NAMESPACE": "orders"
-}
-```
+Setting both backends fails closed. MCP never runs handlers or DDL, stays read-only on embedded Engines, rejects premature signals on `.sleep()`/`.sleepUntil()` timers, and respects `BUNQUEUE_MCP_WORKFLOW_QUEUE` (default `__wf:steps`).
 
-</TabItem>
-<TabItem label="SQLite (Single Host)">
+## Tool groups (79 primary tools)
 
-```json
-"env": {
-  "BUNQUEUE_MCP_PROFILE": "agent",
-  "BUNQUEUE_MODE": "tcp",
-  "BUNQUEUE_HOST": "your-server.com",
-  "BUNQUEUE_PORT": "6789",
-  "BUNQUEUE_TOKEN": "your-auth-token",
-  "BUNQUEUE_MCP_WORKFLOW_DB": "/srv/app/data/workflows.db"
-}
-```
-
-</TabItem>
-</Tabs>
-
-MCP never runs handlers or creates workflow tables (initialize the SQLite file or PostgreSQL schema from your Engine first), fails closed if both workflow env vars are set, and stays read-only on embedded Engines (`bunqueue_signal_workflow` omitted—signal embedded runs in-app).
-
-<details>
-<summary>Workflow approval edge cases</summary>
-
-Set `BUNQUEUE_MCP_WORKFLOW_QUEUE` for a custom `queueName` (default `__wf:steps`). MCP signals reject mismatched timed-gate event names, never wake `.sleep()` / `.sleepUntil()` timers, and require confirmation under `BUNQUEUE_MCP_CONFIRM=destructive`.
-
-</details>
-
-## Reference
-
-### Tools
-
-Every tool starts with `bunqueue_` (79 primary tools across 11 groups, plus 3 optional workflow tools, 3 prompts, 5 static resources, and 2 scoped resource templates):
+Every tool starts with `bunqueue_` (plus 3 prompts: `bunqueue_health_report`, `bunqueue_debug_queue`, `bunqueue_incident_response`, and 5 static resources: `bunqueue://stats`, `queues`, `crons`, `workers`, `webhooks`):
 
 | Group | Count | Examples |
 |---|---|---|
@@ -316,23 +147,12 @@ Every tool starts with `bunqueue_` (79 primary tools across 11 groups, plus 3 op
 | `monitoring` | 9 | `get_stats`, `diagnose_queue`, `get_capabilities`, `get_memory_stats`, `get_prometheus_metrics` |
 | `workflows` (opt.) | 3 | `list_workflow_executions`, `get_workflow_execution`, `signal_workflow` |
 
-Prompts: `bunqueue_health_report`, `bunqueue_debug_queue`, `bunqueue_incident_response`. Static resources: `bunqueue://stats`, `bunqueue://queues`, `bunqueue://crons`, `bunqueue://workers`, `bunqueue://webhooks`.
-
-<details>
-<summary>Tool parameter notes & all MCP environment variables</summary>
-
-- **Jobs / locks / DLQ / crons**: `add_job` accepts `priority` (+/-1,000,000), `delay`, `attempts` (1-1000), `backoff`, `timeout`, `jobId` ([Custom-ID limits](/guide/queue/deduplication/#custom-id-limits)), `deduplication`, `removeOnComplete`, `removeOnFail`, `durable`, `lifo`, `tags`, `stallTimeout`. Manual `pull_job` with `owner` returns a lock `token` required for `ack_job`/`fail_job`/`job_heartbeat`. `set_rate_limit` uses `duration` ms (default `1000`). `add_cron` supports IANA `timezone` and `preventOverlap`.
-- **Connection env**: `BUNQUEUE_MODE` (`embedded`|`tcp`), `BUNQUEUE_HOST`, `BUNQUEUE_PORT` (`6789`), `BUNQUEUE_POOL_SIZE` (`2`), `BUNQUEUE_TOKEN`, `DATA_PATH` (`BUNQUEUE_DATA_PATH` > `BQ_DATA_PATH` > `DATA_PATH` > `SQLITE_PATH`).
-- **HTTP env**: `BUNQUEUE_MCP_TRANSPORT` (`stdio`|`http`), `BUNQUEUE_MCP_HTTP_HOST` (`127.0.0.1`), `BUNQUEUE_MCP_HTTP_PORT` (`6791`), `BUNQUEUE_MCP_HTTP_PATH` (`/mcp`), `BUNQUEUE_MCP_HTTP_TOKEN`, `BUNQUEUE_MCP_HTTP_MAX_SESSIONS` (`100`), `BUNQUEUE_MCP_HTTP_SESSION_TTL_MS` (`1800000`), `BUNQUEUE_MCP_HTTP_ALLOWED_HOSTS`, `BUNQUEUE_MCP_HTTP_ALLOWED_ORIGINS`.
-- **Agent & workflow env**: `BUNQUEUE_MCP_PROFILE`, `BUNQUEUE_MCP_TOOLSETS`, `BUNQUEUE_MCP_CONFIRM`, `BUNQUEUE_MCP_DECISION_PROVIDER`, `BUNQUEUE_MCP_DECISION_MODEL`, `BUNQUEUE_MCP_DECISION_API_KEY`, `BUNQUEUE_MCP_DECISION_ACCOUNT_ID`, `BUNQUEUE_MCP_DECISION_URL`, `BUNQUEUE_MCP_DECISION_TIMEOUT_MS` (`10000`), `BUNQUEUE_MCP_DECISION_THRESHOLD` (`0.8`), `BUNQUEUE_MCP_WORKFLOW_DB`, `BUNQUEUE_MCP_WORKFLOW_POSTGRES_URL`, `BUNQUEUE_MCP_WORKFLOW_POSTGRES_NAMESPACE` (`default`), `BUNQUEUE_MCP_WORKFLOW_QUEUE` (`__wf:steps`).
-
-</details>
+For the complete list of `BUNQUEUE_MCP_*` variables, see [Environment Variables](/guide/env-vars/#mcp-agent-server-bunqueue-mcp).
 
 ## Troubleshooting
 
-- **`bunx bunqueue-mcp` returns 404**: run `bunx --package=bunqueue bunqueue-mcp` (`bunqueue-mcp` ships inside `bunqueue`).
-- **`requires "@modelcontextprotocol/sdk"`**: install the optional peer dependency (`bun add -g @modelcontextprotocol/sdk`).
-- **Jobs stay in `waiting`**: register an [HTTP handler](#process-jobs-with-http-handlers) or start a [Worker](/guide/worker/).
-- **HTTP `401` / `403` / `404`**: `401` = missing/wrong bearer token; `403` = add host/origin to `BUNQUEUE_MCP_HTTP_ALLOWED_HOSTS`/`_ALLOWED_ORIGINS`; `404` = session expired, reconnect.
-- **`Lock token required`**: pass the `token` returned by `pull_job` to `ack_job`, `fail_job`, or `job_heartbeat`.
-- **`bunqueue_signal_workflow` missing**: requires `BUNQUEUE_MODE=tcp` and a TCP-connected Engine store (SQLite file or initialized PostgreSQL schema).
+- **`bunx bunqueue-mcp` returns 404:** run `bunx --package=bunqueue bunqueue-mcp`.
+- **`requires "@modelcontextprotocol/sdk"`:** install with `bun add -g @modelcontextprotocol/sdk`.
+- **Jobs stay in `waiting`:** register an HTTP handler or start a [Worker](/guide/worker/).
+- **HTTP `401` / `403` / `404`:** check `BUNQUEUE_MCP_HTTP_TOKEN`, `BUNQUEUE_MCP_HTTP_ALLOWED_HOSTS`/`_ALLOWED_ORIGINS`, or reconnect an expired session.
+- **`bunqueue_signal_workflow` missing:** requires `BUNQUEUE_MODE=tcp` and an initialized SQLite or PostgreSQL workflow store.

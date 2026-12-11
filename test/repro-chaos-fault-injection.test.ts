@@ -35,7 +35,7 @@ import {
   getNextIntervalRun,
   isDue,
 } from '../src/infrastructure/scheduler/cronParser';
-import { pack, unpack } from 'msgpackr';
+import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../src/shared/msgpack';
 
 function randomPort(): number {
   return 30000 + Math.floor(Math.random() * 25000);

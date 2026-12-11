@@ -8,92 +8,11 @@ head:
       content: https://bunqueue.dev/og/guide/use-cases.png
 ---
 
-import TldrCard from '@components/diagrams/TldrCard.astro';
-import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
-import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
-import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
-
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">guide · use-cases</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Production background job patterns for <em>Bun.</em></h1>
-  <p class="bq-hero-sub">Six copy-ready recipes without Redis: transactional emails, payment webhooks, media processing, <a href="/guide/cron/">cron schedules</a>, multi-tenant fairness, and AI/order pipelines.</p>
-</div>
-
-<TldrCard
-  title="How to use these recipes"
-  items={[
-    'Snippets use TypeScript with embedded: true (Bun) so you can paste and run directly.',
-    'On Node.js, Deno, or separate worker processes, import from bunqueue-client with embedded: false and await *Async methods.',
-    'Python, Go, and Rust ship the same Queue, Worker, Scheduler, and FlowProducer primitives (see the SDK Guide).',
-  ]}
-/>
-
-<DocIsoDiagram id="guide/use-cases" />
-
-<DecisionGrid
-  title="Match your workload to the right primitive"
-  columns={3}
-  cards={[
-    {
-      badge: 'Queue + Retries',
-      title: 'Transactional Emails',
-      summary: 'Offload provider latency with exponential backoff, bulk sends, and DLQ fallback.',
-      bestFor: 'Welcome emails, receipts, digests',
-      href: '#transactional-emails',
-      cta: 'Jump to recipe',
-      tone: 'pink',
-    },
-    {
-      badge: 'Progress + Timeout',
-      title: 'Media & Video Processing',
-      summary: 'Resize images or transcode video in background slots with live progress.',
-      bestFor: 'Thumbnails, exports, PDF generation',
-      href: '#media-and-video-processing',
-      cta: 'Jump to recipe',
-      tone: 'indigo',
-    },
-    {
-      badge: 'Durable + Idempotent',
-      title: 'Payment Webhooks & Sagas',
-      summary: 'Immediate disk persistence, custom jobId, provider idempotency keys, and manual DLQ.',
-      bestFor: 'Charges, billing webhooks, refunds',
-      href: '#payment-webhooks-and-sagas',
-      cta: 'Jump to recipe',
-      tone: 'rose',
-    },
-    {
-      badge: 'Job Schedulers',
-      title: 'Scheduled Reports',
-      summary: 'Persisted cron schedules and fixed intervals that survive restarts across brokers.',
-      bestFor: 'Nightly cleanups, billing runs, alerts',
-      href: '#scheduled-reports-and-cleanup',
-      cta: 'Jump to recipe',
-      tone: 'amber',
-    },
-    {
-      badge: 'Job Groups',
-      title: 'Multi-Tenant SaaS Fairness',
-      summary: 'Prevent noisy tenants from starving others with round-robin groups and per-tenant caps.',
-      bestFor: 'B2B webhooks, sync jobs, user imports',
-      href: '#multi-tenant-saas-fairness',
-      cta: 'Jump to recipe',
-      tone: 'emerald',
-    },
-    {
-      badge: 'Flows & Workflows',
-      title: 'AI Agent & Order Pipelines',
-      summary: 'Fan-out/fan-in job DAGs or multi-step durable workflows with human approval.',
-      bestFor: 'Order fulfillment, RAG, agent tool loops',
-      href: '#ai-agent-and-order-pipelines',
-      cta: 'Jump to recipe',
-      tone: 'neutral',
-    },
-  ]}
-/>
+Six copy-ready TypeScript recipes using embedded Bun mode (`embedded: true`, `dataPath`). On Node.js, Deno, or separate worker processes, import from `bunqueue-client` with `{ embedded: false, connection }`; Python, Go, and Rust expose the same primitives ([SDK Guide](/guide/sdks/)).
 
 ## Transactional emails
 
-Move provider calls out of request handlers, configure queue-wide retry defaults, prune completed jobs, and batch newsletters with `addBulk()`:
+Move provider calls out of request handlers with retry defaults, automatic completion cleanup, and bulk sends via `addBulk()`:
 
 ```typescript
 import { Queue, Worker } from 'bunqueue/client';
@@ -103,7 +22,7 @@ const storage = { embedded: true, dataPath: './data/app.db' } as const;
 
 const emails = new Queue<EmailJob>('emails', {
   ...storage,
-  defaultJobOptions: { attempts: 5, backoff: 2000, removeOnComplete: true }, // jittered ~4s, 8s, 16s...
+  defaultJobOptions: { attempts: 5, backoff: 2000, removeOnComplete: true },
 });
 
 new Worker<EmailJob>(
@@ -118,27 +37,11 @@ await emails.addBulk(
 );
 ```
 
-Exhausted jobs land in the [Dead Letter Queue](/guide/dlq/)—inspect with `await emails.getDlqAsync()` and replay after an outage with `await emails.retryDlqAsync()`.
+Inspect exhausted jobs with `await emails.getDlqAsync()` and replay after an outage with `await emails.retryDlqAsync()` ([Dead Letter Queue](/guide/dlq/)).
 
 ## Payment webhooks and sagas
 
-Both workloads require at-least-once safety but opposite DLQ policies: auto-retry partner webhooks hourly, and hold failed payments for operator review.
-
-<FlowDiagram
-  eyebrow="reliability pipeline"
-  title="Payment & webhook delivery lifecycle"
-  caption="Combine durable admission with provider-side idempotency keys so retries and crashes never double-charge."
-  steps={[
-    { step: '01', title: 'Enqueue', sub: 'durable: true + stable jobId', tone: 'indigo' },
-    { step: '02', title: 'Execute', sub: 'Send idempotencyKey + timeout', tone: 'pink' },
-    { step: '03', title: 'Backoff Retry', sub: 'Exponential wait with jitter', tone: 'amber' },
-    { step: '04', title: 'Settle', sub: 'ACK result or route to DLQ', tone: 'emerald' },
-  ]}
-  branches={[
-    { condition: 'Partner webhook fails all tries', target: 'DLQ auto-retry', sub: 'Re-try every hour up to 3 times', tone: 'amber' },
-    { condition: 'Payment charge fails all tries', target: 'Manual DLQ hold', sub: 'autoRetry: false for operator audit', tone: 'rose' },
-  ]}
-/>
+Payments need synchronous disk commits (`durable: true`), provider idempotency keys, and manual DLQ holds; partner webhooks benefit from higher retries and hourly DLQ auto-retry:
 
 ```typescript
 // 1. Payments: durable write + custom jobId + provider idempotencyKey + 30-day manual DLQ
@@ -152,7 +55,7 @@ new Worker('payments', async (job) => {
   const { orderId, amount, idempotencyKey } = job.data;
   const intent = await stripe.paymentIntents.create(
     { amount, currency: 'usd', confirm: true },
-    { idempotencyKey } // guards against double-charge on retry/lease recovery
+    { idempotencyKey }
   );
   if (intent.status !== 'succeeded') throw new Error(`Payment failed: ${intent.status}`);
   await recordTransaction(orderId, intent.id);
@@ -165,11 +68,8 @@ await payments.add(
   { jobId: 'charge-ORD-123', durable: true }
 );
 
-// 2. Partner webhooks: high retries + hourly DLQ auto-retry + AbortSignal.timeout
-const webhooks = new Queue('webhooks', {
-  ...storage,
-  defaultJobOptions: { attempts: 8, backoff: 5000 },
-});
+// 2. Partner webhooks: high retries + hourly DLQ auto-retry + fetch timeout
+const webhooks = new Queue('webhooks', { ...storage, defaultJobOptions: { attempts: 8, backoff: 5000 } });
 await webhooks.setDlqConfigAsync({ autoRetry: true, autoRetryInterval: 3_600_000, maxAutoRetries: 3 });
 
 new Worker('webhooks', async (job) => {
@@ -184,16 +84,17 @@ new Worker('webhooks', async (job) => {
 }, { ...storage, concurrency: 20 });
 ```
 
-See [Deduplication](/guide/queue/deduplication/) for custom-ID retention limits, and the [Workflow Engine](/guide/workflow/) when multi-step checkouts need automatic saga rollback.
+Need multi-step checkouts with automatic rollback? Use the [Workflow Engine](/guide/workflow/).
 
 ## Media and video processing
 
-Offload thumbnail or video work, stream progress with `job.updateProgress()`, and honor the second-argument `AbortSignal` so timed-out jobs stop cooperatively:
+Stream progress with `job.updateProgress()` and honor `context?.signal` so timed-out jobs stop cooperatively:
 
 ```typescript
 const images = new Queue('images', { ...storage, defaultJobOptions: { attempts: 3, timeout: 120_000 } });
 
-new Worker('images', async (job, signal) => {
+new Worker('images', async (job, context) => {
+  const signal = context?.signal;
   const { sourceUrl, variants } = job.data;
   const source = await downloadImage(sourceUrl, { signal });
   const urls: Record<string, string> = {};
@@ -211,33 +112,25 @@ new Worker('images', async (job, signal) => {
 }, { ...storage, concurrency: 4 });
 ```
 
-For sustained CPU-bound workloads that need isolated event loops or process boundaries, see [CPU-Intensive Workers](/guide/cpu-intensive-workers/).
+For sustained CPU-bound workloads, offload off-thread as shown in [CPU-Intensive Workers](/guide/cpu-intensive-workers/).
 
 ## Scheduled reports and cleanup
 
-Register persisted cron schedules and intervals with `upsertJobScheduler()`. Schedules survive SQLite restarts and coordinate automatically across PostgreSQL brokers:
+Persist cron expressions and fixed intervals via `upsertJobScheduler()` ([Cron & Schedulers](/guide/cron/)):
 
 ```typescript
 const scheduled = new Queue('scheduled', storage);
-await scheduled.upsertJobScheduler(
-  'daily-cleanup',
-  { pattern: '0 3 * * *' },
-  { data: { task: 'cleanup' } }
-);
+await scheduled.upsertJobScheduler('daily-cleanup', { pattern: '0 3 * * *', timezone: 'UTC' }, { data: { task: 'cleanup' } });
 await scheduled.upsertJobScheduler('health-check', { every: 300_000 }, { data: { task: 'health' } });
 
-new Worker(
-  'scheduled',
-  async (job) => (job.data.task === 'cleanup' ? cleanupOldRecords() : checkSystemHealth()),
-  storage
-);
+new Worker('scheduled', async (job) => (
+  job.data.task === 'cleanup' ? cleanupOldRecords() : checkSystemHealth()
+), storage);
 ```
-
-See [Cron & Schedulers](/guide/cron/) for timezones, 6-field schedules, and inspection commands.
 
 ## Multi-tenant SaaS fairness
 
-Tag jobs with a `group` so one tenant's 50,000-job spike never starves other tenants; workers serve groups round-robin with per-group concurrency and rate limits:
+Use [Job Groups](/guide/queue/groups/) so one tenant's backlog never starves other tenants:
 
 ```typescript
 import { QueuePro, WorkerPro } from 'bunqueue/client';
@@ -248,18 +141,13 @@ await syncQueue.add('sync-crm', { cursor: 0 }, { group: { id: tenantId, maxSize:
 new WorkerPro('tenant-sync', async (job) => syncTenantCrm(job.data), {
   ...storage,
   concurrency: 20,
-  group: {
-    concurrency: 2,                       // max 2 active jobs per tenant
-    limit: { max: 30, duration: 60_000 }, // max 30 jobs/min per tenant
-  },
+  group: { concurrency: 2, limit: { max: 30, duration: 60_000 } },
 });
 ```
 
-See [Job Groups](/guide/queue/groups/) and [Rate Limiting](/guide/rate-limiting/) for priority lanes, group pause/resume, and cooldowns.
-
 ## AI agent and order pipelines
 
-Use `FlowProducer` for fan-out/fan-in job graphs where parallel children complete before the parent runs:
+Fan out parallel child jobs and aggregate their results in a parent job with [FlowProducer](/guide/flow/):
 
 ```typescript
 import { FlowProducer, Worker } from 'bunqueue/client';
@@ -286,25 +174,17 @@ const root = await flow.add<OrderData>({
 const result = await root.job.waitUntilFinished(null, 10_000);
 ```
 
-Need conditional branching, LLM tool loops, saga rollback, or `waitFor()` approvals? Use the [Workflow Engine](/guide/workflow/) or connect agents via the [MCP Server](/guide/mcp/). See [Flow Producer](/guide/flow/) for failure policies and `addBulkThen()`.
+For conditional branching, LLM streaming, saga rollback, or `waitFor()` human approvals, see [Workflow Engine](/guide/workflow/), [AI & GPU Queues](/guide/ai-gpu-queues/), and [Live Streaming](/guide/streaming/).
 
 ## Job options cheat sheet
 
 | Option | Effect | Default |
 | --- | --- | --- |
-| `attempts` | Max tries before moving to the DLQ | `3` |
-| `backoff` | Base retry delay in ms (exponential with jitter) or `{ type, delay, maxDelay }` | `1000` |
+| `attempts` / `backoff` | Max tries before DLQ / base jittered retry delay in ms | `3` / `1000` |
 | `timeout` | Aborts the job signal and fails the attempt after ms | none |
-| `priority` | Higher numbers run ahead of lower numbers | `0` |
-| `delay` | Wait ms before the job becomes runnable | `0` |
-| `jobId` | Custom deduplication ID while the job is active/waiting | auto |
-| `durable` | Bypass SQLite's 10 ms write buffer before `add()` resolves (PG is always transactional) | `false` |
-| `removeOnComplete` | Delete the job record immediately on success | `false` |
+| `priority` / `delay` | Higher runs first / wait ms before runnable | `0` / `0` |
+| `jobId` | Live-generation deduplication ID | auto |
+| `durable` | Bypass SQLite's ~10 ms write buffer before `add()` resolves | `false` |
+| `removeOnComplete` | Delete the job record immediately on completion | `false` |
 
-## Production guardrails
-
-- **Persist explicitly:** embedded mode without `dataPath` is in-memory only.
-- **Let retryable errors throw:** catching an error and returning marks the job completed.
-- **Keep payloads lean:** store blobs in object storage and pass URLs or IDs in `job.data`.
-- **Drain on shutdown:** call `await worker.close()` on `SIGTERM`/`SIGINT` so active jobs finish cleanly.
-- **Other languages:** every pattern maps directly to the [Python, Go, and Rust SDKs](/guide/sdks/).
+**Production guardrails:** pass `dataPath` explicitly in embedded mode, let retryable errors throw instead of swallowing them, store large blobs in object storage (pass URLs in `job.data`), and call `await worker.close()` on `SIGTERM`/`SIGINT`.

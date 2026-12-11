@@ -27,23 +27,10 @@ import { ROOT, read } from './agent-harness-support';
 import { SKILLS_DIR, fakeCommands, runBash, skillFiles, skillNames } from './agent-skills-support';
 
 const MACHINE = `${SKILLS_DIR}/bunqueue-running-machine-gates/scripts`;
-const GATE = `${MACHINE}/machine-gate.sh`;
+const GATE = `${MACHINE}/proxmox-gate.sh`;
 const STEPS = `${MACHINE}/machine-steps.sh`;
 const DELTA = `${SKILLS_DIR}/bunqueue-running-gates/scripts/gate-delta.sh`;
-const RECORDED = [
-  'gh',
-  'orb',
-  'orbctl',
-  'ssh',
-  'rsync',
-  'scp',
-  'git',
-  'docker',
-  'sudo',
-  'apt-get',
-  'curl',
-  'bun',
-];
+const RECORDED = ['gh', 'ssh', 'rsync', 'scp', 'git', 'docker', 'sudo', 'apt-get', 'curl', 'bun'];
 
 const scratch = mkdtempSync(join(tmpdir(), 'bunqueue-agent-skills-'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -53,40 +40,9 @@ const faked = { PATH: `${fakes}:${process.env.PATH}` };
 
 /** Arguments that make each script's dry run self-contained; a new script adds its own. */
 const DRY_RUN_ARGS: Record<string, string[]> = {
-  'machine-process.sh': ['--dry-run'],
-  'machine-claims.sh': ['--dry-run'],
+  'proxmox-gate.sh': ['--dry-run', '--run-id', 'contract-dry-run'],
+  'proxmox-vm.sh': ['--dry-run'],
   'machine-evidence.sh': ['--dry-run'],
-  'machine-gate.sh': ['--dry-run', '--run-id', 'contract-dry-run'],
-  'machine-worker.sh': [
-    '--dry-run',
-    '--distro',
-    'ubuntu:24.04',
-    '--name',
-    'bunqueue-ci-contract',
-    '--arch',
-    'arm64',
-    '--run-dir',
-    join(scratch, 'run'),
-    '--state-dir',
-    join(scratch, 'state'),
-    '--snapshot',
-    join(scratch, 'snap'),
-    '--content-hash',
-    'x',
-    '--bun-version',
-    '1.4.4',
-    '--steps',
-    'unit,tcp',
-  ],
-  'machine-cleanup.sh': [
-    '--dry-run',
-    '--run-dir',
-    join(scratch, 'run'),
-    '--state-dir',
-    join(scratch, 'state'),
-    '--pids',
-    '1',
-  ],
   'machine-verdict.sh': ['--dry-run', scratch],
   'machine-steps.sh': ['--dry-run', '--repo', join(scratch, 'repo'), '--out', join(scratch, 'out')],
   'gate-delta.sh': ['--dry-run', '--gated', 'HEAD'],
@@ -143,25 +99,24 @@ describe('agent skills: scripts', () => {
     });
   }
 
-  test('the Machine gate dry run plans isolated Machines, the copy back and the deletion', () => {
-    const run = runBash(GATE, DRY_RUN_ARGS['machine-gate.sh']!, faked);
+  test('the Proxmox Debian 13 VM gate dry run plans clean VM creation, copy back, and purge', () => {
+    const run = runBash(GATE, DRY_RUN_ARGS['proxmox-gate.sh']!, faked);
     for (const needle of [
-      'orb create --isolated --isolate-network',
-      'ubuntu:24.04 bunqueue-ci-contract-dry-run',
-      'debian:13 bunqueue-debian-contract-dry-run',
-      '+ orb list -q',
-      '<name>@orb:gate-out/',
-      '+ orb delete -f',
+      'qm create',
+      'bunqueue-debian-contract-dry-run',
+      '--cpu host',
+      '--balloon 0',
+      'debian-13-genericcloud-amd64.qcow2',
+      'qm list',
+      'qm destroy',
+      '--purge 1',
       'ForwardAgent=no',
       'ClearAllForwardings=yes',
     ]) {
       expect({ needle, present: run.stdout.includes(needle) }).toEqual({ needle, present: true });
     }
-    for (const forbidden of ['--mount', '--forward-ssh-agent'])
+    for (const forbidden of ['orb create', 'orb delete', '--mount', '--forward-ssh-agent'])
       expect(run.stdout).not.toContain(forbidden);
-    // No pid exists in a dry run: the plan names the workers instead of printing "()".
-    expect(run.stdout).not.toContain('()');
-    expect(run.stdout).toMatch(/^# stop the workers \(one per Machine/m);
     expect(run.stdout).toMatch(/^# then machine-verdict\.sh .*130 interrupted/m);
     expect(existsSync(join(ROOT, 'artifacts/machines/contract-dry-run'))).toBe(false);
   });

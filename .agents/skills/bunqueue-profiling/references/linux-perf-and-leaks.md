@@ -139,7 +139,7 @@ perf report -i "$OUT/perf/broker.data" --stdio --no-children --percent-limit 0.5
 
 ## Dedicated Proxmox / Linux VM Setup
 
-When profiling on a fresh disposable Linux VM (e.g., Proxmox Ubuntu 24.04 cloned from a read-only template):
+When profiling on a fresh disposable Linux VM (e.g., a clean Proxmox Debian 13 KVM VM):
 
 1. Configure `--cpu host` and `--balloon 0` so hardware PMU counters (`cycles`, `instructions`, `cache-misses`, `branch-misses`) and RSS measurements are accurate.
 2. Never touch live soak, production, or unrelated VMs on the hypervisor.

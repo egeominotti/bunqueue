@@ -58,16 +58,15 @@ describe('Wave 1 runtime safety & packaging regressions (W1-4, W1-5, W1-7, W1-8)
     }
   });
 
-  test('W1-7: msgpackProbe initializes lazily on first use, not at module load time', async () => {
-    const probePath = JSON.stringify(resolve(ROOT, 'src/shared/msgpackProbe.ts'));
-    const viewsPath = JSON.stringify(resolve(ROOT, 'src/shared/msgpackByteViews.ts'));
+  test('W1-7: native MessagePack codec has zero eager work or slab allocation at module load time', async () => {
+    const msgpackPath = JSON.stringify(resolve(ROOT, 'src/shared/msgpack.ts'));
     const script = `
-      const probeMod = await import(${probePath});
-      const atLoad = probeMod.moreTypesReadCount();
-      const { packWithByteViews } = await import(${viewsPath});
-      packWithByteViews({ a: 1 });
-      const afterUse = probeMod.moreTypesReadCount();
-      console.log(JSON.stringify({ atLoad, afterUse }));
+      const before = process.memoryUsage().arrayBuffers;
+      const mod = await import(${msgpackPath});
+      const atLoad = process.memoryUsage().arrayBuffers - before;
+      const encoded = mod.encodeMessagePack({ a: 1 });
+      const decoded = mod.decodeMessagePack(encoded);
+      console.log(JSON.stringify({ atLoad, decoded }));
     `;
     const child = Bun.spawn([process.execPath, '-e', script], { stdout: 'pipe', stderr: 'pipe' });
     const [out, err] = await Promise.all([
@@ -76,9 +75,9 @@ describe('Wave 1 runtime safety & packaging regressions (W1-4, W1-5, W1-7, W1-8)
     ]);
     expect(await child.exited).toBe(0);
     expect(err).toBe('');
-    const parsed = JSON.parse(out.trim()) as { atLoad: number; afterUse: number };
-    expect(parsed.atLoad).toBe(0);
-    expect(parsed.afterUse).toBeGreaterThan(0);
+    const parsed = JSON.parse(out.trim()) as { atLoad: number; decoded: { a: number } };
+    expect(parsed.atLoad).toBeLessThan(8 * 1024);
+    expect(parsed.decoded).toEqual({ a: 1 });
   });
 
   test('W1-8: portable uuid() is strictly monotonic within the same millisecond and on clock rollback', () => {

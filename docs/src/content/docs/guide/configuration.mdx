@@ -8,29 +8,12 @@ head:
       content: https://bunqueue.dev/og/guide/configuration.png
 ---
 
-import TldrCard from '@components/diagrams/TldrCard.astro';
 import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">server · configuration</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Server configuration in one typed <em>file.</em></h1>
-  <p class="bq-hero-sub">Configure the standalone server from a single typed <code>bunqueue.config.ts</code> with full IntelliSense. Every section is optional.</p>
-</div>
-
-<TldrCard
-  items={[
-    'Place bunqueue.config.ts (or .js/.mjs) in your project root and bunqueue start auto-discovers it with TypeScript IntelliSense.',
-    'All settings validate once at boot before any TCP or HTTP socket binds, so typos fail fast.',
-    'Precedence: CLI flags > bunqueue.config.ts > environment variables > built-in defaults.',
-  ]}
-/>
-
-This file configures the **standalone server** ([Server Mode](/guide/server/)); embedded mode passes options directly to `new Queue(...)` and `new Worker(...)`. `defineConfig` is exported from both `bunqueue` and `bunqueue/client`.
-
-## Quick start
+Configure the standalone server from one typed `bunqueue.config.ts` (or `.js`/`.mjs`) with full IntelliSense. Every section is optional, and all values validate once at boot before any port opens. Embedded mode passes options directly to `new Queue(...)` and `new Worker(...)`.
 
 ```typescript
-// bunqueue.config.ts
+// bunqueue.config.ts (auto-discovered in project root; override with -c / --config)
 import { defineConfig } from 'bunqueue';
 
 export default defineConfig({
@@ -42,11 +25,13 @@ export default defineConfig({
 ```
 
 ```bash
-bunqueue start                                           # auto-discovers bunqueue.config.{ts,js,mjs}
-bunqueue start -c ./config/production.config.ts          # or --config <path>
+bunqueue start                                    # auto-discovers bunqueue.config.{ts,js,mjs}
+bunqueue start -c ./config/production.config.ts   # explicit path
 ```
 
 ## Precedence
+
+**CLI flags > `bunqueue.config.ts` > [Environment Variables](/guide/env-vars/) > built-in defaults.** Keep static defaults in `bunqueue.config.ts` and inject secrets through `process.env.*` or container env vars.
 
 <OpsIsoDiagram
   variant="config-precedence"
@@ -55,31 +40,29 @@ bunqueue start -c ./config/production.config.ts          # or --config <path>
   caption="<strong>Keep secrets out of Git:</strong> put static defaults in <code>bunqueue.config.ts</code>, pull tokens from <code>process.env.*</code>, and override one-off runs with CLI flags."
 />
 
-First match wins: **1. CLI flags** (`--tcp-port 8000`) → **2. `bunqueue.config.ts`** → **3. Environment variables** (`TCP_PORT=8000`) → **4. Built-in defaults**. Put static defaults in the config file and pass secrets via `process.env.*` or CLI flags.
-
-## Reference by section
+## Sections reference
 
 ### `server` & `auth`
 
 ```typescript
 defineConfig({
   server: {
-    tcpPort: 6789,            // TCP port (0 picks an ephemeral OS port)
-    httpPort: 6790,           // HTTP REST, health, and metrics port
-    host: '0.0.0.0',          // Bind address ('127.0.0.1' for local-only)
-    httpSocketPath: undefined,// Unix socket for HTTP (overrides host/httpPort)
-    tlsCertFile: undefined,   // PEM cert for native TLS (TCP + HTTP)
-    tlsKeyFile: undefined,    // PEM private key (must be set with tlsCertFile)
+    tcpPort: 6789,             // 0 picks an ephemeral OS port
+    httpPort: 6790,            // REST, health probes, and /prometheus
+    host: '0.0.0.0',           // '127.0.0.1' for local-only
+    httpSocketPath: undefined, // Unix socket for HTTP (overrides host/httpPort)
+    tlsCertFile: undefined,    // PEM cert for native TLS (TCP + HTTP)
+    tlsKeyFile: undefined,     // PEM private key (must pair with tlsCertFile)
   },
   auth: {
-    tokens: [process.env.BUNQUEUE_AUTH_TOKEN!], // Non-empty tokens; [] disables auth
-    requireAuthForMetrics: false,               // Require auth on /prometheus (env: METRICS_AUTH)
+    tokens: [process.env.BUNQUEUE_AUTH_TOKEN!], // non-empty strings; [] disables auth
+    requireAuthForMetrics: false,               // require auth on /prometheus
   },
 });
 ```
 
 :::caution[Avoid empty token fallbacks]
-Every entry in `auth.tokens` must contain non-whitespace characters. `tokens: [process.env.API_TOKEN ?? '']` evaluates to `['']` when unset and aborts startup so an empty token can never authenticate requests.
+Every entry in `auth.tokens` must be non-empty. Writing `tokens: [process.env.API_TOKEN ?? '']` evaluates to `['']` when unset and aborts startup intentionally.
 :::
 
 ### `storage`
@@ -87,39 +70,35 @@ Every entry in `auth.tokens` must contain non-whitespace characters. `tokens: [p
 Without `driver`, `storage.url` selects PostgreSQL, `storage.dataPath` selects SQLite, and neither runs in memory. Never combine `url` and `dataPath`.
 
 ```typescript
-// SQLite (embedded-compatible retention defaults)
+// SQLite WAL
 defineConfig({
   storage: {
-    driver: 'sqlite',                            // 'memory' | 'sqlite' | 'postgres'
-    dataPath: './data/queue.db',                 // SQLite WAL file path
-    maxCompletedJobs: 50_000,                    // In-memory hot cache only (does not prune disk)
-    completedRetentionMs: 7 * 24 * 60 * 60 * 1000, // Optional automatic SQLite cleanup age (default: null)
-    removedResultRetentionMs: 60_000,            // In-memory result TTL for removeOnComplete (0 = off)
-    maxRemovedResults: 1_000,                    // Cap on cached removeOnComplete results (0 = off)
+    driver: 'sqlite',                              // 'memory' | 'sqlite' | 'postgres'
+    dataPath: './data/queue.db',
+    maxCompletedJobs: 50_000,                      // hot cache only (does not prune disk)
+    completedRetentionMs: 7 * 24 * 60 * 60 * 1000, // optional automatic SQLite cleanup
+    removedResultRetentionMs: 60_000,              // removeOnComplete result TTL (0 = off)
+    maxRemovedResults: 1_000,                      // cap on cached removeOnComplete results
   },
 });
-```
 
-Lower `maxRemovedResults` (or set `0`) when `removeOnComplete` jobs return large payloads.
-
-```typescript
-// PostgreSQL 17-19 (standalone server only — see /guide/databases/ for failover & upgrades)
+// PostgreSQL 17-19 (standalone server only; see /guide/databases/)
 defineConfig({
   storage: {
     driver: 'postgres',
     url: process.env.BUNQUEUE_POSTGRES_URL!,
-    namespace: 'production',                     // Isolates installations sharing one database
-    brokerId: process.env.HOSTNAME,              // Unique per active broker
-    poolSize: 4,                                 // Connections per broker (min 2)
-    leaseDurationMs: 30_000,                     // Database-clock lease cadence (min 1000)
-    pollIntervalMs: 250,                         // Durable event/cron fallback poll (min 25)
-    statementTimeoutMs: 30_000,                  // 1 to 2147483647 ms
-    lockTimeoutMs: 5_000,                        // 1 to 2147483647 ms
-    idleTransactionTimeoutMs: 30_000,            // 1 to 2147483647 ms
-    maxConcurrentOperations: 16,                 // Active PG ops per broker
-    maxQueuedOperations: 128,                    // Queued PG ops before fail-fast saturation
-    maxSnapshotJobs: 100_000,                    // Compatibility snapshot job limit
-    maxSnapshotPayloadBytes: 256 * 1024 * 1024,  // Compatibility snapshot byte limit
+    namespace: 'production',
+    brokerId: process.env.HOSTNAME,
+    poolSize: 4,                    // connections per broker (min 2)
+    leaseDurationMs: 30_000,
+    pollIntervalMs: 250,
+    statementTimeoutMs: 30_000,
+    lockTimeoutMs: 5_000,
+    idleTransactionTimeoutMs: 30_000,
+    maxConcurrentOperations: 16,
+    maxQueuedOperations: 128,
+    maxSnapshotJobs: 100_000,
+    maxSnapshotPayloadBytes: 256 * 1024 * 1024,
   },
 });
 ```
@@ -135,13 +114,13 @@ defineConfig({
     bucket: process.env.S3_BUCKET!,
     accessKeyId: process.env.S3_ACCESS_KEY_ID,
     secretAccessKey: process.env.S3_SECRET_ACCESS_KEY,
-    sessionToken: process.env.S3_SESSION_TOKEN,  // Optional temporary STS token
-    region: 'eu-west-1',                         // Default: 'us-east-1'
-    endpoint: undefined,                         // Custom endpoint (R2, MinIO, Spaces)
-    virtualHostedStyle: undefined,               // Override bucket addressing style
-    interval: 6 * 60 * 60 * 1000,                // Snapshot interval in ms (default: 6h, min: 60000)
-    retention: 7,                                // Snapshots retained (default: 7, min: 1)
-    prefix: 'backups/',                          // Object key prefix
+    sessionToken: process.env.S3_SESSION_TOKEN, // optional STS token
+    region: 'eu-west-1',                        // default: 'us-east-1'
+    endpoint: undefined,                        // R2, MinIO, Spaces
+    virtualHostedStyle: undefined,
+    interval: 6 * 60 * 60 * 1000,               // ms (default: 6h, min: 60000)
+    retention: 7,                               // snapshots kept (min: 1)
+    prefix: 'backups/',
   },
 });
 ```
@@ -150,60 +129,14 @@ defineConfig({
 
 ```typescript
 defineConfig({
-  telemetry: { maxPrometheusQueues: 100 },       // Per-queue Prometheus label cap (0 disables)
-  cors: { origins: ['https://app.example.com'] },// Array or comma-separated string (e.g. '*')
-  timeouts: {
-    shutdown: 30_000,                            // Graceful SIGTERM drain window in ms (0 = immediate)
-    stats: 300_000,                              // Periodic stats log interval in ms (min: 1)
-  },
-  logging: {
-    level: 'info',                               // 'debug' | 'info' | 'warn' | 'error'
-    format: 'json',                              // 'text' | 'json'
-  },
+  telemetry: { maxPrometheusQueues: 100 },        // per-queue Prometheus label cap (0 = off)
+  cors: { origins: ['https://app.example.com'] }, // array or comma-separated string
+  timeouts: { shutdown: 30_000, stats: 300_000 }, // SIGTERM drain & stats log cadence (ms)
+  logging: { level: 'info', format: 'json' },     // level: debug|info|warn|error; format: text|json
 });
 ```
 
-Webhook retries (`WEBHOOK_MAX_RETRIES`, `WEBHOOK_RETRY_DELAY_MS`) and internal timeouts (`WORKER_TIMEOUT_MS`, `LOCK_TIMEOUT_MS`) are configured via [Environment Variables](/guide/env-vars/).
+- `null` means unset for any key or section; booleans expect real `true`/`false`.
+- Advanced tuning (`WEBHOOK_MAX_RETRIES`, `WORKER_TIMEOUT_MS`, `RATE_LIMIT_*`, and MCP vars) is configured via [Environment Variables](/guide/env-vars/).
 
-## Production example (Docker + overrides)
-
-Keep static defaults in `bunqueue.config.ts` and leave environment-specific values unset for container env overrides:
-
-```typescript
-import { defineConfig } from 'bunqueue';
-
-export default defineConfig({
-  server: { host: '0.0.0.0' },
-  telemetry: { maxPrometheusQueues: 100 },
-  logging: { level: 'info', format: 'json' },
-  timeouts: { shutdown: 60_000 },
-  backup: { enabled: true, region: 'eu-west-1', interval: 3_600_000, retention: 30 },
-});
-```
-
-```bash
-docker run -v bunqueue-data:/app/data \
-  -e BUNQUEUE_DATA_PATH=/app/data/queue.db -e AUTH_TOKENS="$AUTH_TOKENS" \
-  -e S3_BUCKET="$S3_BUCKET" -e S3_ACCESS_KEY_ID="$S3_ACCESS_KEY_ID" \
-  -e S3_SECRET_ACCESS_KEY="$S3_SECRET_ACCESS_KEY" my-bunqueue-image
-```
-
-## Validation rules
-
-The server validates the entire config before opening any port and reports all fatal errors together.
-
-<details>
-<summary>Validation details and edge cases</summary>
-
-- `defineConfig()` is a zero-cost TypeScript pass-through; validation runs when `bunqueue start` loads the file.
-- `null` means unset for any key or section (e.g. `bucket: process.env.S3_BUCKET ?? null`).
-- Numeric values must be finite (floored to integers). Numeric strings are accepted for ports, `timeouts.shutdown`, `timeouts.stats`, and backup `interval`/`retention`.
-- Boolean keys expect `true`/`false`; non-boolean strings warn and fall back to JS truthiness—convert explicitly (`process.env.S3_BACKUP_ENABLED === 'true'`).
-- Unknown keys log a warning and are ignored; `defineConfig()` flags typos at edit time.
-- Invalid `backup` config (missing credentials or interval `< 60 s`) logs an error and starts the server without scheduled backups rather than crashing.
-
-</details>
-
-:::tip[Related Guides]
-[Environment Variables](/guide/env-vars/) · [Running the Server](/guide/server/) · [Storage Backends](/guide/databases/)
-:::
+Next: [Environment Variables](/guide/env-vars/) · [Server Mode](/guide/server/) · [Storage Backends](/guide/databases/)

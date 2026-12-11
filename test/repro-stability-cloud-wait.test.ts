@@ -6,7 +6,7 @@
  * and CloudAgent.stop() honors useHttp: false.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { unpack } from 'msgpackr';
+import { decodeMessagePack as unpack } from '../src/shared/msgpack';
 import { QueueManager } from '../src/application/queueManager';
 import { handleWaitJob } from '../src/infrastructure/server/handlers/advanced/jobs';
 import type { HandlerContext } from '../src/infrastructure/server/types';

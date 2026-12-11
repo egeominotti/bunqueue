@@ -22,7 +22,7 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import { QueueManager } from '../src/application/queueManager';
 import { createTcpServer, type TcpServer } from '../src/infrastructure/server/tcp';
 import { FrameParser } from '../src/infrastructure/server/protocol';
-import { pack, unpack } from 'msgpackr';
+import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../src/shared/msgpack';
 
 function randomPort(): number {
   return 20000 + Math.floor(Math.random() * 20000);

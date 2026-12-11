@@ -8,55 +8,69 @@
    Loaded after the other docs styles, so equal selectors here win. */
 
 :root {
-  --docs-bg: #09090b;
-  --docs-panel: #111114;
-  --docs-panel-2: #18181c;
-  --docs-line: #26262e;
-  --docs-line-strong: #363642;
-  --docs-ink: #fafafa;
-  --docs-body: #d4d4dc;
-  --docs-muted: #a1a1b0;
+  --docs-bg: #0d0f14;
+  --docs-panel: #141822;
+  --docs-panel-2: #1a202d;
+  --docs-line: #232938;
+  --docs-line-strong: #323a4f;
+  --docs-ink: #f3f4f6;
+  --docs-body: #c9ced8;
+  --docs-muted: #8b94a6;
   --docs-accent: #f472b6;
   --docs-accent-ink: #180812;
-  --docs-accent-soft: rgba(244, 114, 182, 0.14);
-  --docs-code-bg: #111114;
-  --docs-hover: #1b1b20;
+  --docs-accent-soft: rgba(244, 114, 182, 0.13);
+  --docs-link: #7dd3fc;
+  --docs-link-hover: #bae6fd;
+  --docs-code-bg: #141822;
+  --docs-hover: #191f2c;
   --docs-tint: var(--docs-accent-soft);
   --docs-radius: 10px;
   --docs-font: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --docs-mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   --docs-heading: var(--docs-ink);
-  --docs-measure: 70ch;
-  --docs-state-waiting: #a1a1b0;
+  --docs-measure: 68ch;
+  --docs-state-waiting: #94a3b8;
   --docs-state-active: #f472b6;
-  --docs-state-delayed: #a5b4fc;
+  --docs-state-delayed: #93c5fd;
   --docs-state-completed: #5eead4;
   --docs-state-retry: #fbbf24;
   --docs-state-failed: #fb7185;
+  --sl-color-bg: var(--docs-bg);
+  --sl-color-bg-sidebar: #0b0d12;
+  --sl-color-bg-nav: rgba(13, 15, 20, 0.88);
+  --sl-color-hairline: var(--docs-line);
+  --sl-color-hairline-light: var(--docs-panel-2);
 }
 
 :root[data-theme='light'] {
   --docs-bg: #ffffff;
-  --docs-panel: #f8f9fb;
-  --docs-panel-2: #f1f2f6;
-  --docs-line: #e4e4ec;
-  --docs-line-strong: #d0d0dc;
-  --docs-ink: #09090b;
-  --docs-body: #3f3f46;
-  --docs-muted: #52525e;
-  --docs-accent: #be185d;
+  --docs-panel: #f6f8fb;
+  --docs-panel-2: #eef2f7;
+  --docs-line: #e2e8f0;
+  --docs-line-strong: #cbd5e1;
+  --docs-ink: #0f172a;
+  --docs-body: #334155;
+  --docs-muted: #64748b;
+  --docs-accent: #db2777;
   --docs-accent-ink: #ffffff;
-  --docs-accent-soft: rgba(190, 24, 93, 0.09);
-  --docs-code-bg: #f8f9fb;
-  --docs-hover: #f1f2f6;
+  --docs-accent-soft: rgba(219, 39, 119, 0.08);
+  --docs-link: #0369a1;
+  --docs-link-hover: #075985;
+  --docs-code-bg: #f6f8fb;
+  --docs-hover: #f1f5f9;
   --docs-tint: var(--docs-accent-soft);
   --docs-heading: var(--docs-ink);
-  --docs-state-waiting: #52525e;
-  --docs-state-active: #be185d;
-  --docs-state-delayed: #4338ca;
+  --docs-state-waiting: #64748b;
+  --docs-state-active: #db2777;
+  --docs-state-delayed: #2563eb;
   --docs-state-completed: #0f766e;
   --docs-state-retry: #b45309;
   --docs-state-failed: #be123c;
+  --sl-color-bg: var(--docs-bg);
+  --sl-color-bg-sidebar: #f8fafc;
+  --sl-color-bg-nav: rgba(255, 255, 255, 0.9);
+  --sl-color-hairline: var(--docs-line);
+  --sl-color-hairline-light: var(--docs-panel-2);
 }
 
 /* Unified reading column width on docs pages (~896px). Keep /simulator/ wider for the
@@ -144,25 +158,30 @@ header.header {
   border-color: var(--docs-accent);
 }
 
-/* Sidebar: readable groups, muted pages, the current page marked by a pink rail. */
+/* Sidebar: lean 2-level navigation with crisp group labels and pink active rail. */
 nav.sidebar .top-level > li {
-  margin-bottom: 2px;
+  margin-bottom: 8px;
 }
 
 nav.sidebar .top-level > li > details > summary,
 nav.sidebar .top-level > li > a {
-  padding: 7px 10px;
-  border-radius: 8px;
+  padding: 6px 10px;
+  border-radius: 7px;
+}
+
+nav.sidebar ul ul {
+  margin-top: 2px;
 }
 
 nav.sidebar ul ul a {
-  padding: 6px 12px;
-  font-size: 0.86rem;
+  padding: 5.5px 12px;
+  font-size: 0.855rem;
+  border-radius: 7px;
 }
 
 nav.sidebar a[aria-current='page'] {
-  color: var(--docs-ink);
-  background: var(--docs-hover);
+  color: var(--docs-accent);
+  background: var(--docs-accent-soft);
   border-left: 0;
   box-shadow: inset 2px 0 0 var(--docs-accent);
   padding-left: 12px;
@@ -218,11 +237,11 @@ nav.sidebar ul ul a:hover {
 :root[data-has-sidebar] .sl-markdown-content {
   color: var(--docs-body);
   font-family: var(--docs-font);
-  font-size: 1rem;
-  line-height: 1.7;
+  font-size: 0.97rem;
+  line-height: 1.72;
 }
 
-/* Prose keeps a comfortable 70ch measure across Markdown content (including inside
+/* Prose keeps a comfortable 68ch measure across Markdown content (including inside
    callouts, tabs and steps); code blocks, tables and diagrams keep the 56rem column. */
 :root[data-has-sidebar] .sl-markdown-content > :is(p, ul, ol, blockquote, dl):not(.not-content),
 :root[data-has-sidebar] .sl-markdown-content :is(.starlight-aside__content, starlight-tabs [role='tabpanel'], .sl-steps) :is(p, ul, ol, blockquote, dl):not(:where(.not-content *)) {
@@ -230,7 +249,7 @@ nav.sidebar ul ul a:hover {
 }
 
 :root[data-has-sidebar] .sl-markdown-content :is(p, li):not(:where(.not-content *)) {
-  line-height: 1.7;
+  line-height: 1.72;
 }
 
 :root[data-has-sidebar] .sl-markdown-content :is(strong, b):not(:where(.not-content *)) {
@@ -272,14 +291,33 @@ nav.sidebar ul ul a:hover {
 
 /* ── Page title and lead ──────────────────────────────────────────────── */
 
+/* Clean Elysia-style flow when a guide uses Starlight's native title without a hero wall. */
+:root[data-has-sidebar] main:not(:has(.bq-hero)) .content-panel:first-of-type {
+  padding-bottom: 0.65rem;
+}
+
+:root[data-has-sidebar] main:not(:has(.bq-hero)) .content-panel:first-of-type + .content-panel {
+  border-top: 0;
+  padding-top: 0.2rem;
+}
+
+:root[data-has-sidebar] main:not(:has(.bq-hero)) .sl-markdown-content > p:first-child:not(.not-content) {
+  color: var(--docs-muted);
+  font-size: 1.05rem;
+  line-height: 1.65;
+  letter-spacing: -0.004em;
+  max-width: 64ch;
+  margin-bottom: 1.35rem;
+}
+
 :root[data-has-sidebar] :is(.sl-page-title, .sl-markdown-content h1:not(:where(.not-content *))) {
   color: var(--docs-heading);
   font-family: var(--docs-font);
   font-stretch: normal;
-  font-size: clamp(2rem, 1.55rem + 1.5vw, 2.6rem);
+  font-size: clamp(1.85rem, 1.5rem + 1vw, 2.25rem);
   font-weight: 700;
-  line-height: 1.12;
-  letter-spacing: -0.032em;
+  line-height: 1.15;
+  letter-spacing: -0.028em;
   text-wrap: balance;
 }
 
@@ -318,17 +356,17 @@ nav.sidebar ul ul a:hover {
 }
 
 :root[data-has-sidebar] .sl-markdown-content h2:not(:where(.not-content *)) {
-  font-size: 1.55rem;
-  font-weight: 600;
-  line-height: 1.25;
-  letter-spacing: -0.024em;
+  font-size: 1.38rem;
+  font-weight: 650;
+  line-height: 1.28;
+  letter-spacing: -0.022em;
 }
 
 :root[data-has-sidebar] .sl-markdown-content h3:not(:where(.not-content *)) {
-  font-size: 1.2rem;
+  font-size: 1.12rem;
   font-weight: 600;
   line-height: 1.35;
-  letter-spacing: -0.016em;
+  letter-spacing: -0.015em;
 }
 
 :root[data-has-sidebar] .sl-markdown-content h4:not(:where(.not-content *)) {
@@ -347,24 +385,29 @@ nav.sidebar ul ul a:hover {
 }
 
 /* Space above a heading groups it with what follows, not with what came before. */
-:root[data-has-sidebar] .sl-markdown-content .bq-hero + .sl-heading-wrapper {
+:root[data-has-sidebar] .sl-markdown-content .bq-hero + .sl-heading-wrapper,
+:root[data-has-sidebar] .sl-markdown-content > .sl-heading-wrapper.level-h2:first-child {
   margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
 }
 
 :root[data-has-sidebar] .sl-markdown-content .sl-heading-wrapper.level-h2 {
-  margin-top: 3.25rem;
+  margin-top: 2.85rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid color-mix(in srgb, var(--docs-line) 72%, transparent);
 }
 
 :root[data-has-sidebar] .sl-markdown-content .sl-heading-wrapper.level-h3 {
-  margin-top: 2.25rem;
+  margin-top: 2.1rem;
 }
 
 :root[data-has-sidebar] .sl-markdown-content .sl-heading-wrapper.level-h4 {
-  margin-top: 1.75rem;
+  margin-top: 1.65rem;
 }
 
 :root[data-has-sidebar] .sl-markdown-content .sl-heading-wrapper + :not(.sl-heading-wrapper) {
-  margin-top: 0.7rem;
+  margin-top: 0.75rem;
 }
 
 /* Heading anchors appear on hover or keyboard focus instead of sitting next to every
@@ -387,27 +430,30 @@ nav.sidebar ul ul a:hover {
 /* ── Links and code ───────────────────────────────────────────────────── */
 
 :root[data-has-sidebar] .sl-markdown-content a:not([class]):not(:where(.not-content *)) {
-  color: var(--docs-accent);
+  color: var(--docs-link);
   font-weight: 500;
   text-decoration-line: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
-  text-decoration-color: color-mix(in srgb, var(--docs-accent) 35%, transparent);
-  transition: text-decoration-color 120ms ease;
+  text-decoration-color: color-mix(in srgb, var(--docs-link) 38%, transparent);
+  transition:
+    color 120ms ease,
+    text-decoration-color 120ms ease;
 }
 
 :root[data-has-sidebar] .sl-markdown-content a:not([class]):not(:where(.not-content *)):hover {
+  color: var(--docs-link-hover);
   text-decoration-color: currentColor;
 }
 
 :root[data-has-sidebar] .sl-markdown-content :not(pre) > code:not(:where(.not-content *)) {
-  padding: 0.14em 0.38em;
-  border: 1px solid color-mix(in srgb, var(--docs-heading) 9%, transparent);
+  padding: 0.16em 0.42em;
+  border: 1px solid var(--docs-line);
   border-radius: 6px;
-  background: color-mix(in srgb, var(--docs-heading) 6%, transparent);
+  background: var(--docs-panel);
   color: var(--docs-heading);
   font-family: var(--docs-mono);
-  font-size: 0.85em;
+  font-size: 0.84em;
   font-weight: 500;
   overflow-wrap: break-word;
 }
@@ -422,9 +468,18 @@ nav.sidebar ul ul a:hover {
 }
 
 :root[data-has-sidebar] .expressive-code {
-  --ec-codeFontSize: 0.86rem;
-  --ec-codeLineHeight: 1.7;
-  margin-block: 1.5rem;
+  --ec-codeFontSize: 0.85rem;
+  --ec-codeLineHeight: 1.68;
+  --ec-codeBg: var(--docs-code-bg);
+  --ec-frm-edBg: var(--docs-code-bg);
+  --ec-frm-trmBg: var(--docs-code-bg);
+  --ec-frm-edTabBarBg: var(--docs-panel-2);
+  --ec-frm-trmTtbBg: var(--docs-panel-2);
+  --ec-brdCol: var(--docs-line);
+  --ec-brdRad: 12px;
+  --ec-codePadBlk: 0.95rem;
+  --ec-codePadInl: 1.15rem;
+  margin-block: 1.4rem;
 }
 
 :root[data-has-sidebar] .expressive-code .frame .header .title {
@@ -514,19 +569,20 @@ nav.sidebar {
 }
 
 nav.sidebar .group-label .large {
-  color: var(--docs-heading);
-  font-size: 0.84rem;
-  font-weight: 600;
-  letter-spacing: -0.005em;
+  color: var(--docs-muted);
+  font-size: 0.75rem;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 nav.sidebar ul ul a {
-  font-size: 0.875rem;
+  font-size: 0.855rem;
   line-height: 1.45;
 }
 
 nav.sidebar a[aria-current='page'] {
-  color: var(--docs-heading);
+  color: var(--docs-accent);
 }
 
 /* Badges: one quiet style instead of a different saturated color per badge. */

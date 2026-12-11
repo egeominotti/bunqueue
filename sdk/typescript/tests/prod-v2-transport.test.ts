@@ -11,7 +11,7 @@
 import { describe, expect, test } from 'bun:test';
 import { createServer, type Socket } from 'node:net';
 import { inspect } from 'node:util';
-import { pack } from 'msgpackr';
+import { encodeMessagePack as pack } from '../src/msgpack-encode.js';
 import { buildClientTls, createConnection } from '../src/canonical-transport/transport.js';
 import { Connection } from '../src/connection.js';
 import { CommandTimeoutError, SerializationError } from '../src/errors.js';
@@ -182,7 +182,7 @@ describe('Prod v2 #6: MessagePack decode DoS validator', () => {
     const bigIntBomb = Buffer.concat([Buffer.from([0xc7, 100, 0x42]), Buffer.alloc(100, 0xff)]);
     expect(() => decodeFrame(bigIntBomb)).toThrow(/BigInt|extension/i);
 
-    // Disallowed msgpackr extensions: 0x72, 0x62, 0x69, 0x70, 0x65
+    // Disallowed MessagePack extensions: 0x72, 0x62, 0x69, 0x70, 0x65
     for (const ext of [0x72, 0x62, 0x69, 0x70, 0x65]) {
       const payload = Buffer.from([0xd4, ext, 0x00]);
       expect(() => decodeFrame(payload)).toThrow(/extension/i);

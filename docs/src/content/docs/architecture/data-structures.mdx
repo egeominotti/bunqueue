@@ -1,6 +1,6 @@
 ---
-title: 'Queue Data Structures: CompactJob, Heap & LRU'
-description: 'Core algorithms in bunqueue: CompactJob, parallel-column 4-ary MinHeap, Float64Array TemporalIndex chunks, flyweight JobLocation, LRU caches, and RWLock.'
+title: 'Queue Data Structures: Heaps, Indexes & Caches'
+description: 'Core data structures in bunqueue: 4-ary MinHeaps with lazy deletion, Float64Array temporal chunks, bounded LRU caches, FNV-1a sharding, and RWLocks.'
 head:
   - tag: meta
     attrs:
@@ -8,40 +8,33 @@ head:
       content: https://bunqueue.dev/og/architecture/data-structures.png
 ---
 
-import ArchDiagram from '@components/diagrams/ArchDiagram.astro';
 import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">architecture · data structures</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">CompactJob, heaps, <em>chunks.</em></h1>
-  <p class="bq-hero-sub">Core algorithms behind the memory/SQLite engine: CompactJob prototype defaults, parallel-column 4-ary MinHeaps, 128-entry Float64Array temporal chunks, flyweight JobLocations, O(1) bounded caches, and writer-priority RWLocks.</p>
-</div>
-
-PostgreSQL mode keeps only bounded in-process projections; authoritative ordering and locks live in DB tables and indexes ([Storage Backends](/guide/databases/)).
+Core algorithms behind the memory/SQLite engine. PostgreSQL mode keeps only bounded in-process projections while authoritative ordering and locks live in database tables and indexes ([Storage Backends](/guide/databases/)).
 
 <DocIsoDiagram id="architecture/data-structures" />
 
-## Complexity Summary
+## Structure Overview
 
 | Structure | Used For | Core Operations |
 | --- | --- | --- |
-| **CompactJob + Flyweight `JobLocation`** | Queued job state & shard membership (`784 B/job` RSS, `-60.5%` RAM in `v2.9.27`) | Hot slots inline, 36 defaults on prototype, frozen queue/DLQ locations |
-| **Parallel-Column 4-ary MinHeap** | Priority queues, cron heap, delayed `runAt` heap | Push/Pop `O(log₄ n)`, Lazy Remove `O(1)` with sparse `genOverride` |
-| **128-Entry `Float64Array` `TemporalIndex`** | Temporal `createdAt` index for `clean()` range scans | Append/Remove `O(1)`, Range scan `O(k)` across compact chunks |
-| **Doubly-linked LRU** | `jobResults`, `customIdMap`, `jobLogs` | Get/Set/Evict `O(1)` |
-| **BoundedSet** | `completedJobs` membership | Add/Has `O(1)`, 10% FIFO batch evict |
-| **FNV-1a + Bitmask** | Queue-to-shard routing | Hash `O(len)`, Index `O(1)` |
-| **RWLock** | Per-shard and processing concurrency | Uncontested acquire `O(1)` |
+| **Compact Job Record & Location Flyweights** | Compact queued job state and shard membership | Hot slots inline, shared prototype defaults, frozen queue/DLQ location tags |
+| **Parallel-Column 4-ary MinHeap** | Priority queues, cron heap, delayed `runAt` heap | Push/Pop `O(log₄ n)`, lazy remove `O(1)` |
+| **128-Entry `Float64Array` Temporal Chunks** | `createdAt` index for `clean()` range scans | Append/Remove `O(1)`, range scan `O(k)` |
+| **Doubly-Linked LRU** | `jobResults`, `customIdMap`, `jobLogs`, `jobStreams` | Get/Set/Evict `O(1)` |
+| **BoundedSet** | `completedJobs` membership | Add/Has `O(1)`, 10% FIFO batch eviction |
+| **FNV-1a + Bitmask** | Queue-to-shard routing | Hash `O(len)`, shard index `O(1)` |
+| **Writer-Priority RWLock** | Per-shard and processing concurrency | Uncontested acquire `O(1)` |
 
 ## 4-ary MinHeap with Lazy Deletion
 
-Packing 4 children per node into one 64-byte cache line halves tree height vs a binary heap (`8` vs `16` levels for 65,536 items), outweighing the extra sibling comparisons per level.
+Packing 4 children per node into one 64-byte cache line halves tree height relative to a binary heap (`8` vs `16` levels for 65,536 items), outweighing the extra sibling comparisons per level.
 
 <FlowDiagram
   eyebrow="Heap mechanics"
   title="Generation-Tracked Lazy Deletion"
-  caption="Delayed-job heaps use a live Map<jobId, runAt> instead of generations, clearing immediately when empty and rebuilding once >= 256 stale entries match or exceed live count."
+  caption="Delayed-job heaps track live runAt values directly, clearing immediately when empty and rebuilding once stale entries reach threshold."
   steps={[
     { step: 'PUSH', title: 'Assign Generation', sub: 'Store { job, gen } in Map; bubbleUp in 4-ary array O(log₄ n)', tone: 'indigo' },
     { step: 'REMOVE', title: 'Delete Map Entry', sub: 'O(1) Map delete; heap entry becomes stale without sift', tone: 'amber' },
@@ -50,14 +43,14 @@ Packing 4 children per node into one 64-byte cache line halves tree height vs a 
   ]}
 />
 
-## 128-Entry `Float64Array` Temporal Index
+## Chunked Temporal Index
 
-Each queue tracks job creation timestamps in 128-entry `Float64Array` chunks (`TemporalIndex`) with an `O(1)` job-ID removal table, eliminating pointer-heavy skip-list nodes and cutting live heap objects per queued job by `-79.7%` ([memory deep dive](/blog/cutting-memory-footprint-60-percent/)). Delayed jobs live in the separate `runAt` MinHeap.
+Each queue tracks job creation timestamps in contiguous 128-entry `Float64Array` chunks with an `O(1)` job-ID removal table, avoiding pointer-heavy per-node allocations during `clean()` scans ([memory engineering deep dive](/blog/cutting-memory-footprint-60-percent/)). Delayed jobs live in the separate `runAt` MinHeap.
 
 <FlowDiagram
   eyebrow="Cleanup scan"
   title="O(k) Chunked Temporal Range Query"
-  caption="Contiguous Float64Array chunks scan sequentially from the oldest live chunk and reclaim emptied prefix chunks in O(1) without scanning the entire shard."
+  caption="Contiguous Float64Array chunks scan sequentially from the oldest live chunk and reclaim emptied prefix chunks in O(1)."
   steps={[
     { step: '01', title: 'Select Queue Chunks', sub: 'O(1) lookup by queue name', tone: 'indigo' },
     { step: '02', title: 'Scan Float64Array Prefix', sub: 'Cache-line sequential timestamp reads', tone: 'pink' },
@@ -65,65 +58,29 @@ Each queue tracks job creation timestamps in 128-entry `Float64Array` chunks (`T
   ]}
 />
 
-## Bounded Caches (LRU & BoundedSet)
+## Bounded In-Memory Caches
 
-Every collection with unbounded-growth risk has an explicit cap and eviction policy:
+Every collection with unbounded-growth risk enforces an explicit ceiling and `O(1)` eviction policy (a `Map` plus doubly-linked head/tail list for LRU caches, or batched FIFO eviction for membership sets):
 
-<ArchDiagram
-  eyebrow="O(1) cache layout"
-  title="Doubly-Linked LRU Cache"
-  caption="Map<Key, Node> provides O(1) lookup while head/tail pointer swaps promote reads and evict least-recently-used entries in O(1)."
-  connectors={['O(1) lookup', 'evict tail']}
-  zones={[
-    {
-      label: 'Index',
-      tone: 'indigo',
-      nodes: [{ title: 'Map<Key, Node>', sub: 'Direct pointer to list node', tone: 'indigo' }],
-    },
-    {
-      label: 'Recency List',
-      tone: 'pink',
-      nodes: [
-        { title: 'HEAD (Most Recent)', sub: 'GET moves node here', highlight: true, tone: 'pink' },
-        { title: 'Middle Nodes', sub: 'prev <-> next links', tone: 'neutral' },
-        { title: 'TAIL (LRU)', sub: 'SET evicts when full', tone: 'amber' },
-      ],
-    },
-    {
-      label: 'Eviction',
-      tone: 'amber',
-      nodes: [{ title: 'Bounded Memory', sub: 'Fixed ceiling per structure', tone: 'amber' }],
-    },
-  ]}
-/>
-
-| Collection | Cap | Eviction Policy | Why |
+| Collection | Default Cap | Eviction Policy | Purpose |
 | --- | --- | --- | --- |
-| `completedJobs` | 50,000 | `BoundedSet` FIFO batch (10%) | Membership checks only; skips LRU pointer overhead |
+| `completedJobs` | 50,000 | `BoundedSet` FIFO batch (10%) | Dependency and completion membership checks |
 | `customIdMap` | 50,000 | LRU | Hot custom-ID idempotency lookups |
 | `jobResults` | 10,000 | LRU | Recent completion payloads (`GET /jobs/:id/result`) |
 | `jobLogs` | 10,000 | LRU (100 entries/job) | Bounded diagnostic log retention |
+| `jobStreams` | 10,000 jobs | LRU (`1,024` chunks / `2 MiB` per job, `5 min` TTL) | Live + replay worker token streams |
 | DLQ per queue | 10,000 | FIFO | Caps dead-letter footprint on insert |
 
-## FNV-1a Hashing & Power-of-2 Sharding
+## Sharding & Writer-Priority RWLock
 
-Queue names hash via 32-bit FNV-1a (`offset = 0x811c9dc5`, `prime = 0x01000193`, ~10–15 cycles/char) and route with bitwise AND (`fnv1a(queueName) & SHARD_MASK`), 3–5x faster than modulo:
+Queue names hash via 32-bit FNV-1a (`0x811c9dc5`, prime `0x01000193`) and route with bitwise AND (`fnv1a(queueName) & SHARD_MASK`), scaling by power-of-2 CPU cores up to `64` shards (`4` -> `0x03`, `16` -> `0x0f`, `32` -> `0x1f`, `64` -> `0x3f`).
 
-| CPU Cores | `SHARD_COUNT` | `SHARD_MASK` | Binary Mask |
-| --- | --- | --- | --- |
-| `4` | `4` | `0x03` | `11` |
-| `10` | `16` | `0x0f` | `1111` |
-| `20` | `32` | `0x1f` | `11111` |
-| `64+` | `64` (cap) | `0x3f` | `111111` |
-
-## Writer-Priority `RWLock`
-
-- **Concurrency:** Multiple concurrent readers or one exclusive writer per shard.
-- **No writer starvation:** Direct writer handoff sets `writer = true` before waking the oldest queued writer so new readers cannot barge ahead.
-- **Safe timeout cancellation:** A timed-out waiter settles once, decrements live waiter counts once, skips cancelled heads, and dispatches either the next writer or the compatible reader cohort.
+- **Concurrent reads, exclusive writes:** Multiple concurrent readers or one exclusive writer per shard.
+- **No writer starvation:** Direct writer handoff wakes the oldest queued writer before letting new readers barge ahead.
+- **Safe timeout cancellation:** Timed-out waiters settle once, skip cancelled heads, and dispatch the next writer or compatible reader cohort.
 
 :::tip[Related]
-- [Domain Layer](/architecture/domain-layer/) for how shards combine these primitives.
-- [Cron Scheduler](/architecture/cron-scheduler/) for how the MinHeap drives timers.
-- [Architecture Overview](/architecture/) for lock ordering across shards.
+- [Architecture Overview](/architecture/) for the dual-engine comparison and lock hierarchy.
+- [SQLite Persistence](/architecture/persistence/) for WAL batching and crash recovery.
+- [Cron Scheduler](/architecture/cron-scheduler/) for how the MinHeap drives recurring timers.
 :::

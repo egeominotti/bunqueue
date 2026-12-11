@@ -3,24 +3,17 @@
  * prefix + msgpack payload. Runtime-neutral (plain Buffer operations).
  */
 
-import { Unpackr } from 'msgpackr';
 import { ConnectionClosedError, SerializationError } from './errors.js';
-import { validateMessagePackFrame } from './msgpack-validate.js';
+import { decodeMessagePackFrame } from './msgpack-decode.js';
 
 export const PROTOCOL_VERSION = 3;
 export const MAX_FRAME_SIZE = 64 * 1024 * 1024; // mirror server-side limit
 const MAX_ACCUMULATION = 4 + MAX_FRAME_SIZE;
 const SHRINK_THRESHOLD = 64 * 1024;
-const responseUnpackr = new Unpackr({
-  useRecords: false,
-  copyBuffers: true,
-  mapsAsObjects: true,
-});
 
-/** Decode a response frame after iterative DoS/UTF-8 validation with copyBuffers. */
+/** Decode a response frame in a single validated pass with owned copyBuffers. */
 export function decodeFrame(payload: Buffer): unknown {
-  validateMessagePackFrame(payload);
-  return responseUnpackr.unpack(payload);
+  return decodeMessagePackFrame(payload);
 }
 
 /** Drop undefined-valued keys without prototype pollution or inherited keys. */

@@ -13,86 +13,38 @@ head:
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
-import TldrCard from '@components/diagrams/TldrCard.astro';
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">guide · ai, llm &amp; gpu</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Built for <em>AI apps, LLMs &amp; GPU workers.</em></h1>
-  <p class="bq-hero-sub">Start with one SQLite file for OpenAI, Anthropic, or Gemini apps (TPM token budgets, live SSE streaming, and job TTLs), and scale to heterogeneous H100/A100 GPU workers, spot overflow tiers, and durable agents in the same MIT binary.</p>
-</div>
+Run OpenAI, Anthropic, or Gemini apps on one SQLite file, or orchestrate heterogeneous H100/A100 GPU fleets on PostgreSQL 17-19. bunqueue ships weighted TPM rate limits, capability tag routing, burst overflow pools, live SSE token streaming, and durable agent workflows in one binary.
 
-<TldrCard
-  title="Start small on APIs or scale to GPU pools"
-  items={[
-    'Calling OpenAI / Anthropic / Gemini (zero GPUs): drop into one embedded SQLite file, enforce TPM limits with weight so you never hit 429s, expire stale chat prompts with ttl, and stream tokens over SSE.',
-    'Weighted TPM rate limiting (weight): charge estimated prompt+completion tokens against 64-bit queue, tenant-group, and worker rate budgets without deadlocking oversize prompts.',
-    'Stateless capability routing (tags) & overflow tiers (minWaitMs, minWaiting): route H100, A100, EU/US regions, or model pools on one queue and wake spot/fallback workers only under backlog spikes.',
-    'Native token streaming & durable agents: emit tokens with job.stream() straight to HTTP SSE /jobs/:id/stream with replay, and pair with Durable Sagas + 79 MCP tools.',
-  ]}
-/>
+## 1. Weighted Rate Limiting (TPM)
 
-<DocIsoDiagram id="guide/ai-gpu-queues" />
-
-## Start at your scale: LLM APIs or self-hosted GPUs
-
-You do not need a GPU cluster to benefit from bunqueue's AI primitives. Most teams start with an embedded SQLite queue in their web app and adopt tags, overflow pools, or PostgreSQL HA only as traffic grows:
-
-| Your setup | Recommended primitives | Storage |
-| --- | --- | --- |
-| **SaaS app / chatbot calling OpenAI, Anthropic, or Gemini** | `weight` (TPM limit) + `job.stream()` (browser SSE) + `ttl` (drop stale prompts) + `group` (per-user fairness) | Embedded **SQLite WAL** (1 file, zero Redis) |
-| **Multi-step AI agents & tool workflows** | Built-in [Workflow Engine](/guide/workflow/) (`.step`, `compensate`, `.waitFor()` human approval) + [79 MCP tools](/guide/mcp/) | SQLite WAL or PostgreSQL 17-19 |
-| **Self-hosted GPU fleet (vLLM, PyTorch, ComfyUI)** | `tags` (`gpu:h100`, `region:eu`, `model:llama3`) + `minWaitMs`/`minWaiting` spot overflow + Python/Go/Rust SDKs | Standalone SQLite or **PostgreSQL 17-19 HA** |
-
-## Replacing the 5-System AI Infrastructure Stack
-
-Most production AI backends end up gluing five separate pieces together: a queue broker for retries, custom Lua scripts for LLM token budgets, 15-30 fragmented queues for GPU/region routing, Redis Pub/Sub for SSE token streaming, and a separate durable workflow cluster for multi-step agents.
-
-| AI / GPU requirement | Traditional multi-tool stack | Native bunqueue primitive |
-| --- | --- | --- |
-| **LLM Tokens-Per-Minute (TPM)** | RPM-only queue + custom Lua scripts | Per-job `weight` (`1..Number.MAX_SAFE_INTEGER`, 64-bit `BIGINT` in PG v25) |
-| **Heterogeneous GPU / region routing** | Dozens of fragmented queues (`h100-eu`, `a100-us`...) | Stateless `tags` on `PULL`/`PULLB` (`@>` ALL containment + PG v26 partial GIN) |
-| **Spot GPU & fallback provider overflow** | External autoscaler polling & moving jobs | Stateless `minWaitMs` + `minWaiting` pull predicates (`AND` composed with `tags`) |
-| **Worker-to-browser token streaming** | Worker -> Redis Pub/Sub -> API SSE (no replay) | `job.stream()` + HTTP `GET /jobs/:id/stream` SSE with `Last-Event-ID` replay |
-| **Long-running agents & approvals** | Separate Temporal / cloud workflow SaaS | Built-in [Workflow Engine](/guide/workflow/) + [79-tool MCP Server](/guide/mcp/) |
-
-Everything runs in one MIT binary backed by embedded/single-node **SQLite WAL** or active-active **PostgreSQL 17-19** across **TypeScript (Bun, Node.js, Deno, Cloudflare Workers), Python, Go, and Rust**.
-
-## 1. Weighted Rate Limiting (TPM, Not Just RPM)
-
-LLM providers (OpenAI, Anthropic, Gemini, Bedrock) throttle on **Tokens Per Minute (TPM)** as tightly as Requests Per Minute (RPM). A 500-token classification prompt and an 80,000-token document synthesis do not consume equal capacity.
-
-Set a queue rate limit to your provider's TPM allowance and pass each job's estimated token budget as `weight`:
+Charge each job's estimated token budget against a queue or per-tenant group rate limit with `weight`:
 
 ```typescript
-import { Queue, Worker } from 'bunqueue/client';
+import { Queue } from 'bunqueue/client';
 
 const llm = new Queue<{ prompt: string; maxTokens: number }>('openai-gpt', {
   connection: { host: '127.0.0.1', port: 6789 },
 });
 
-// 1,000,000 tokens per 60 seconds across ALL workers on this queue
+// 1,000,000 tokens per 60 seconds across all workers on this queue
 await llm.setGlobalRateLimitAsync(1_000_000, 60_000);
 
-// Light prompt: charges 600 tokens from the bucket
 await llm.add('classify', { prompt: 'Tag sentiment', maxTokens: 100 }, { weight: 600 });
-
-// Heavy synthesis: charges 48,000 tokens from the same bucket
 await llm.add('synthesize', { prompt: longReport, maxTokens: 8_000 }, { weight: 48_000 });
 ```
 
-### How weighted budgets stay safe under load
+- **Zero deadlock on oversize prompts:** a job whose `weight` exceeds the bucket limit runs solo once the bucket refills.
+- **Per-tenant TPM fairness:** `weight` applies identically to [Job Groups](/guide/queue/groups/) and worker limiters.
 
-- **Zero overhead when omitted:** `weight` defaults to `1` and is omitted from wire frames and in-memory `CompactJob` slots unless `weight > 1`.
-- **Oversize-head admission (zero deadlock):** if a single job's `weight` exceeds the configured bucket `limit` (for example, a 120K-token prompt on a 100K-TPM bucket), bunqueue admits it solo once the queue bucket is full (or the group/worker window is empty) instead of stalling the queue forever.
-- **Per-tenant TPM fairness:** `weight` applies identically to per-tenant [Job Groups](/guide/queue/groups/) (`group.limit`) and worker-local `limiter` budgets.
-- **64-bit PostgreSQL scale:** PostgreSQL schema v25 widens `weight`, `rate_limit`, and `rate_count` to 64-bit `BIGINT`, handling multi-billion TPM budgets without 32-bit overflow.
+See [Rate Limiting & Concurrency](/guide/rate-limiting/#weighted-rate-limiting-tpm) for full details and dynamic `429` backoff.
 
-See [Weighted Rate Limiting (TPM)](/guide/rate-limiting/#weighted-rate-limiting-tpm) for full details and per-SDK examples.
+<DocIsoDiagram id="guide/ai-gpu-queues" />
 
 ## 2. Capability and GPU Tag Routing
 
-Instead of splitting traffic across separate `h100-eu-llama3`, `a100-us-flux`, and `cpu-fallback` queues, keep **one logical queue** and tag jobs with the capabilities they require. Workers declare the capabilities they provide via `tags`:
+Keep one logical queue and tag jobs with the hardware, region, or warm model they require. Workers claim only jobs whose tags contain **every** tag the worker declares (`ALL` containment, up to 64 tags per pull):
 
 <Tabs syncKey="lang">
 <TabItem label="TypeScript (Producer)">
@@ -100,23 +52,17 @@ Instead of splitting traffic across separate `h100-eu-llama3`, `a100-us-flux`, a
 ```typescript
 import { Queue } from 'bunqueue/client';
 
-const inference = new Queue('inference', {
-  connection: { host: '127.0.0.1', port: 6789 },
-});
+const inference = new Queue('inference', { connection: { host: '127.0.0.1', port: 6789 } });
 
-// Requires an H100 in EU with Llama 3 already warm in VRAM
 await inference.add(
   'chat',
   { prompt: 'Summarize the quarterly filing.' },
-  {
-    weight: 6_400,
-    tags: ['gpu:h100', 'region:eu', 'model:llama3'],
-  }
+  { weight: 6_400, tags: ['gpu:h100', 'region:eu', 'model:llama3'] }
 );
 ```
 
 </TabItem>
-<TabItem label="Python (H100 vLLM Worker)">
+<TabItem label="Python (vLLM Worker)">
 
 ```python
 from bunqueue import Worker
@@ -126,16 +72,14 @@ def run_vllm(job):
         job.stream(token, event="token")
     return {"model": "llama3", "gpu": "h100"}
 
-# Only pulls jobs whose tags contain BOTH "gpu:h100" AND "region:eu"
-worker = Worker(
+Worker(
     "inference",
     run_vllm,
     host="127.0.0.1",
     port=6789,
     tags=["gpu:h100", "region:eu"],
     concurrency=2,
-)
-worker.run()
+).run()
 ```
 
 </TabItem>
@@ -146,8 +90,7 @@ worker := bunqueue.NewWorker("inference", func(job *bunqueue.Job) (any, error) {
     return runInference(job)
 }, bunqueue.WorkerOptions{
     Host: "127.0.0.1", Port: 6789,
-    Tags:        []string{"gpu:h100", "region:eu"},
-    Concurrency: 2,
+    Tags: []string{"gpu:h100", "region:eu"}, Concurrency: 2,
 })
 worker.Run()
 ```
@@ -156,7 +99,7 @@ worker.Run()
 <TabItem label="Rust (Worker)">
 
 ```rust
-use bunqueue_client::{ProcessError, Value, Worker, WorkerOptions};
+use bunqueue_client::{ProcessError, Worker, WorkerOptions};
 
 let worker = Worker::new("inference", |job| {
     run_inference(&job).map_err(|e| ProcessError::retryable(e.to_string()))
@@ -171,28 +114,19 @@ worker.run()?;
 </TabItem>
 </Tabs>
 
-### Exact matching semantics
+Non-matching head jobs in a [Job Group](/guide/queue/groups/) preserve strict per-group FIFO while other matching groups continue draining. See [Workers & Concurrency](/guide/worker/) for full pull and lease options.
 
-- **ALL (`@>`) containment:** a worker with `tags: ['gpu:h100', 'region:eu']` claims a job only if `job.tags` contains **every** tag requested by the worker (the job may carry extra tags such as `'model:llama3'`). An empty `tags` array means unfiltered and omits `tags` from the wire frame.
-- **Validation bounds:** up to **64** tags per pull (`1..256` characters each, no NUL `\0`, automatically deduplicated).
-- **Strict per-group FIFO:** when jobs belong to a [Job Group](/guide/queue/groups/), a non-matching head job keeps later jobs in that same group blocked until a matching worker claims the head, while other matching groups continue draining normally.
-- **Zero starvation & PG GIN acceleration:** heterogeneous long-polling workers wake cleanly without stealing wakeups from other tag sets, and PostgreSQL schema v26 indexes ready rows with a partial GIN index (`bunqueue_jobs_tags_gin_idx`).
+## 3. Spot GPU & Fallback Overflow Tiers
 
-## 3. Overflow & Spot GPU Burst Tiers (`minWaitMs` + `minWaiting`)
-
-Combine `tags` with stateless overflow predicates (`minWaitMs` and `minWaiting`) so primary reserved GPUs or Tier-1 LLM keys drain normal traffic, while expensive burst GPUs or fallback providers only step in during real backlog spikes:
+Combine `tags` with stateless `minWaitMs` and `minWaiting` pull predicates (`AND`-composed) so spot or fallback pools wake only during backlog spikes:
 
 ```typescript
 import { Worker } from 'bunqueue/client';
 
-// Tier 1: Reserved H100s claim matching jobs immediately (minWaitMs: 0, minWaiting: 0)
-const primary = new Worker('inference', runOnReservedH100, {
-  tags: ['gpu:h100'],
-  concurrency: 4,
-});
+// Primary reserved H100s claim immediately
+const primary = new Worker('inference', runOnReservedH100, { tags: ['gpu:h100'], concurrency: 4 });
 
-// Tier 2: Spot / fallback burst pool only wakes when a matching job has waited >= 2,000 ms
-// AND at least 10 matching ready jobs are waiting on the queue (AND-composed)
+// Overflow spot pool wakes only when a matching job waits >= 2s AND >= 10 matching jobs are waiting
 const overflow = new Worker('inference', runOnSpotFallback, {
   tags: ['gpu:h100'],
   minWaitMs: 2_000,
@@ -201,46 +135,23 @@ const overflow = new Worker('inference', runOnSpotFallback, {
 });
 ```
 
-- When `tags` and `minWaiting` are both set, `minWaiting` counts only ready jobs matching those `tags`.
-- Unfiltered workers always live in the broker's immediate waiter lane ahead of deferred (`minWaitMs`/`minWaiting`/`tags`) workers, so primary capacity is saturated before burst workers wake.
+## 4. Stream Tokens from Workers to Browsers (SSE)
 
-## 4. End-to-End Cross-Language Pattern: TypeScript API -> Python GPU -> Browser SSE
-
-Most AI teams build their web API in **TypeScript** (Next.js, Hono, Elysia, Bun) and run inference in **Python** (PyTorch, vLLM, ComfyUI, Diffusers). With bunqueue, all three layers connect without Redis Pub/Sub or custom WebSocket relays:
-
-1. **TypeScript API** enqueues `{ prompt }` with `weight: estimatedTokens` and `tags: ['gpu:h100']`, returning `{ jobId }` immediately (`202 Accepted`).
-2. **Python GPU worker** pulls matching jobs, calls `job.stream(token, event="token")` as each token arrives, and returns the final usage summary.
-3. **Browser client** connects directly to bunqueue's HTTP SSE endpoint `GET /jobs/:id/stream` (or through a thin auth proxy), surviving tab refreshes and flaky mobile networks via `Last-Event-ID` replay until `event: done`.
+Emit tokens from any SDK worker with `job.stream(chunk, event)` and consume directly via HTTP `GET /jobs/:id/stream` (with `Last-Event-ID` replay) or `queue.streamJob(jobId)`:
 
 ```javascript
-// Browser or API gateway consuming live tokens from the Python GPU worker
 const es = new EventSource(`http://localhost:6790/jobs/${jobId}/stream`);
-
-es.addEventListener('token', (e) => {
-  const { data } = JSON.parse(e.data);
-  appendTokenToUi(data);
-});
-
+es.addEventListener('token', (e) => appendTokenToUi(JSON.parse(e.data).data));
 es.addEventListener('done', (e) => {
-  const { state, result, error } = JSON.parse(e.data);
-  finishGeneration(state, result, error);
+  finishGeneration(JSON.parse(e.data));
   es.close();
 });
 ```
 
-Read the complete protocol, replay caps, retry guarantees, Nginx `X-Accel-Buffering: no`, and PostgreSQL multi-broker fan-out details in [Live Job Streaming & SSE](/guide/streaming/).
+See [Live Job Streaming & SSE](/guide/streaming/) for replay caps, Nginx proxy headers, and PostgreSQL multi-broker fan-out.
 
-## 5. Long-Running Durable AI Agents & MCP
+## 5. Durable AI Agents & MCP
 
-When an AI workflow spans minutes or hours (multiple LLM turns, external tool side effects, human approvals, or crash recovery across deployments), pair bunqueue queues with the built-in **Workflow Engine** and **MCP Server**:
-
-- **[Durable AI Agents](/guide/workflow/ai-agents/):** checkpoint each model turn so crashes resume from the last saved step without re-billing tokens, attach `compensate` rollbacks to side-effecting tool calls, and pause at zero CPU with `.waitFor('human-approval')`.
-- **[Agent SDK Integrations](/guide/workflow/agent-sdks/):** wrap Vercel AI SDK, Claude Agent SDK, OpenAI Agents SDK, Mastra, or LangGraph inside bunqueue's `AgentJournal`.
-- **[MCP Server (`bunqueue-mcp`)](/guide/mcp/):** expose **79 primary MCP tools** (plus 3 optional workflow tools) over stdio or Streamable HTTP so Claude Code, Cursor, or Codex can inspect queues, triage DLQs, adjust limits, and approve human gates directly.
-
-## Next Steps
-
-- [Live Job Streaming & SSE](/guide/streaming/): full `job.stream()`, `queue.streamJob()`, and HTTP SSE reference
-- [Rate Limiting & Concurrency](/guide/rate-limiting/): weighted TPM limits, group limits, and dynamic `429` backoff
-- [Workers & Concurrency](/guide/worker/): capability `tags`, `minWaitMs`/`minWaiting`, leases, and batching
-- [Client SDKs](/guide/sdks/): TypeScript, Python, Go, and Rust (`C01-C23` conformant)
+- **[Durable AI Agents](/guide/workflow/ai-agents/):** checkpoint each LLM turn, unwind side-effecting tool calls with saga compensation, and pause at zero worker slots on `.waitFor('human-approval')`.
+- **[Agent SDK Integrations](/guide/workflow/agent-sdks/):** wrap Vercel AI SDK, Claude Agent SDK, OpenAI Agents SDK, Mastra, or LangGraph with `bunqueue/agents`.
+- **[MCP Server (`bunqueue-mcp`)](/guide/mcp/):** expose **79 primary MCP tools** (plus 3 optional workflow tools) so Claude Code or Cursor can inspect queues, retry DLQs, and approve parked workflows.

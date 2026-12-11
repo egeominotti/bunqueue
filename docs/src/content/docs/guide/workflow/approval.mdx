@@ -12,32 +12,9 @@ head:
       content: "human in the loop workflow, approval gate, workflow signal, waitFor, manual review step, durable pause, multi-stage approval, mcp workflow approval"
 ---
 
-import TldrCard from '@components/diagrams/TldrCard.astro';
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">guide · workflow engine</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Stop, and <em>wait for a person.</em></h1>
-  <p class="bq-hero-sub">A parked approval gate releases its worker slot and PostgreSQL lease immediately. It can sit in storage for hours or weeks, survive pod restarts and redeploys, and resume on the first valid decision.</p>
-</div>
-
-<TldrCard
-  title="In 30 seconds"
-  items={[
-    '.waitFor(event, { timeout? }) parks a run in state: waiting with zero worker slots and zero PostgreSQL leases held.',
-    'Signal delivery is first-writer-wins via row-level locking, so duplicate clicks, timeouts, and cancel() races resolve cleanly.',
-    'Throw NonRetryableError on rejection so the engine skips retries and runs pre-gate compensations immediately.',
-    'Operators and AI assistants can also list and approve parked runs through the bunqueue MCP server (SQLite or PostgreSQL).',
-  ]}
-/>
-
-<DocIsoDiagram id="guide/workflow/approval" />
-
-`.waitFor()` frees its worker slot immediately and resumes on the first valid `engine.signal()` (or rolls back via `signal:timeout` / `NonRetryableError` on rejection).
-
-## Declaring an approval gate
-
-Park a workflow in `state: 'waiting'` until an external caller invokes `engine.signal(runId, event, payload?)` (or approves via MCP):
+`.waitFor()` parks a workflow in `state: 'waiting'` with zero worker slots and zero PostgreSQL leases held. It survives restarts for hours or weeks and resumes on the first valid `engine.signal()`.
 
 ```typescript
 import { Workflow, NonRetryableError } from 'bunqueue/workflow';
@@ -54,53 +31,41 @@ const expenseFlow = new Workflow<{ amount: number; requester: string }>('expense
   .waitFor('manager-approval', { timeout: 86_400_000 }) // optional 24h deadline
   .step('process', async (ctx) => {
     const decision = ctx.signals['manager-approval'] as { approved: boolean; approver?: string };
-    if (!decision.approved) {
-      throw new NonRetryableError('Manager rejected expense');
-    }
+    if (!decision.approved) throw new NonRetryableError('Manager rejected expense');
     return { status: 'paid', approvedBy: decision.approver };
   }, { retry: 1 });
 
 const run = await engine.start('expense-approval', { amount: 120, requester: 'alice' });
 
-// Hours or days later, from your HTTP API, admin UI, or any Kubernetes pod:
+// Hours or days later, from your API, admin UI, or any Kubernetes pod:
 await engine.signal(run.id, 'manager-approval', { approved: true, approver: 'bob' });
 ```
 
-The signal payload persists in `execution.signals['manager-approval']` and is exposed on `ctx.signals['manager-approval']` for every downstream step.
+Signal payloads persist in `execution.signals[event]` and are exposed on `ctx.signals[event]` downstream. Throw `NonRetryableError` (or set `retry: 1`) on rejection so pre-gate compensations start immediately without retry backoff.
 
-## Rejection should fail fast and unwind
+<DocIsoDiagram id="guide/workflow/approval" />
 
-Human rejection is a final decision, not a transient fault. Throw `NonRetryableError` (or set `retry: 1`) in the post-gate step—as in `process` above—so the engine skips backoff retries and immediately runs pre-gate compensations.
+## Atomic arbitration (first writer wins)
 
-## Survives restarts, redeploys, and pod kills
+SQLite transactions and PostgreSQL `SELECT ... FOR UPDATE` serialize duplicate clicks, timeouts, and `engine.cancel()`:
 
-- **Zero worker slots held:** parking releases the `__wf:steps` job and any PostgreSQL lease immediately.
-- **PostgreSQL multi-pod durability:** `PostgresWaitSweeper` claims expired deadlines from any surviving pod, emits `signal:timeout`, and drives rollback; any pod can also deliver `engine.signal()`.
-- **SQLite durability:** `await engine.recover()` reconstructs remaining deadlines from the original wait start time (a 24h gate restarted after 23h expires in 1h, not 24h).
-- **Safe past 24.8 days:** long timeouts auto-chunk JS timers while preserving the exact deadline timestamp.
+- `signal()` throws on terminal or unwinding runs (`completed`, `failed`, `cancelled`, `compensating`, `compensation-stuck`).
+- Duplicate signals for the same event reject rather than overwriting the accepted decision; bare signals (omitted payload) are valid.
 
-## Atomic arbitration: first writer wins
-
-Both SQLite transactions and PostgreSQL `SELECT ... FOR UPDATE` locks serialize approval clicks against duplicate webhooks, timeouts, and `engine.cancel()`:
-
-- **Live runs only:** `signal()` throws on terminal or unwinding runs (`completed`, `failed`, `cancelled`, `compensating`, `compensation-stuck`).
-- **First-writer-wins:** delivering the same event twice rejects the duplicate rather than overwriting the accepted decision; `payload` is optional (bare signals work), and empty names or `__proto__` are rejected at `register()` and `signal()`.
-
-Handle races explicitly in your approval endpoint:
+Handle races in your approval HTTP handler:
 
 ```typescript
 try {
   await engine.signal(runId, 'manager-approval', { approved: true, by: user.id });
-} catch (err) {
-  // The run already timed out, was cancelled, or was approved by someone else.
+} catch {
   const current = await engine.getExecutionAsync(runId);
   return Response.json({ conflict: true, state: current?.state }, { status: 409 });
 }
 ```
 
-## Multi-stage sign-off and distinct event names
+## Multi-stage sign-off and timeouts
 
-Chain as many `.waitFor()` gates as needed, giving each stage its own event name:
+Give each approval stage a distinct event name (duplicate `.waitFor()` names are rejected at `register()`):
 
 ```typescript
 .step('submit', submitRequest)
@@ -110,30 +75,13 @@ Chain as many `.waitFor()` gates as needed, giving each stage its own event name
 .step('release-funds', releaseFunds)
 ```
 
-Because signals remain in `ctx.signals` for the entire run, duplicate `.waitFor()` event names are rejected at `register()`, keeping multi-stage audit trails unambiguous.
+- **Timeouts:** omit `timeout` to wait indefinitely; expiration emits `signal:timeout`, fails the run, and triggers rollback. Long waits auto-chunk safely past JS's 24.8-day timer limit and reconstruct remaining time after restarts.
+- **Warning on `timeout: 0`:** unlike `.step()` (where `0` disables timeout), `.waitFor(ev, { timeout: 0 })` expires immediately. Omit `timeout` for no deadline.
 
-## Timeouts and `timeout: 0` warning
-
-Omit `timeout` to wait indefinitely; expiration emits `signal:timeout`, fails the run, and triggers rollback.
-
-:::caution[Do not pass `timeout: 0` to `waitFor()`]
-Unlike `.step()` (where `timeout: 0` disables timeout), `.waitFor(ev, { timeout: 0 })` means an already-expired deadline and fails immediately. Omit `timeout` (or pass `undefined`) for no deadline.
-:::
-
-## Approving runs through MCP (SQLite and PostgreSQL)
-
-The MCP server exposes three optional workflow tools (`bunqueue_list_workflow_executions`, `bunqueue_get_workflow_execution`, `bunqueue_signal_workflow`) for operators and AI agents:
-
-- **Storage config:** set `BUNQUEUE_MCP_WORKFLOW_DB=/path/to/wf.db` (SQLite) or `BUNQUEUE_MCP_WORKFLOW_POSTGRES_URL=postgres://...` with optional `BUNQUEUE_MCP_WORKFLOW_POSTGRES_NAMESPACE` (default `'default'`).
-- **Safety boundaries:** setting both backends fails closed; MCP never runs PostgreSQL DDL (schema must already exist); and `signal` blocks premature wakes on durable `.sleep()` / `.sleepUntil()` timers. See [MCP Server](/guide/mcp/#workflow-approvals).
-
-## Listing parked approvals
-
-Query waiting runs newest-first (`createdAt DESC, id DESC`, default `limit: 100`, max `1000`):
+## Listing parked runs and MCP approvals
 
 ```typescript
 const pending = await engine.listExecutionsAsync(undefined, 'waiting', { limit: 100, offset: 0 });
-for (const exec of pending) {
-  console.log(exec.id, exec.workflowName, exec.createdAt);
-}
 ```
+
+Operators and AI assistants can also list, inspect, and signal waiting runs via the MCP server (`BUNQUEUE_MCP_WORKFLOW_DB` for SQLite or `BUNQUEUE_MCP_WORKFLOW_POSTGRES_URL` for PostgreSQL). MCP signals never wake durable `.sleep()` timers early ([MCP Workflow Approvals](/guide/mcp/#workflow-approvals)).

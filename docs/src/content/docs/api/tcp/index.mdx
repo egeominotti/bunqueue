@@ -1,6 +1,6 @@
 ---
 title: 'TCP Protocol Reference: Binary MessagePack Commands'
-description: 'TCP protocol spec for bunqueue: MessagePack wire format, length-prefixed framing, pipelining, auth, and a linked summary of every command by family.'
+description: 'TCP protocol reference for bunqueue: binary MessagePack wire format, length-prefixed framing, pipelining, auth, event frames, and command groups.'
 head:
   - tag: meta
     attrs:
@@ -10,19 +10,13 @@ head:
 
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">api reference · tcp</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">The wire protocol, <em>documented.</em></h1>
-  <p class="bq-hero-sub">Binary MessagePack protocol on port <code>6789</code> with length-prefixed framing and concurrent per-connection pipelining.</p>
-</div>
-
-## Wire Format
-
-Requests and responses use length-prefixed binary frames (max **64 MB**; oversized frames close the connection):
+Length-prefixed binary MessagePack protocol on port `6789` (`TCP_PORT`) with concurrent per-connection pipelining and optional token authentication.
 
 <DocIsoDiagram id="api/tcp" />
 
-### Encoding Example
+## Wire Format
+
+Every request and response uses a 4-byte big-endian uint32 payload length followed by a MessagePack-encoded object (max **64 MB**; oversized frames close the connection). Official SDKs use bunqueue's zero-dependency native MessagePack codec; custom clients can use any MessagePack encoder:
 
 ```typescript
 import { pack, unpack } from 'msgpackr';
@@ -30,10 +24,7 @@ import { pack, unpack } from 'msgpackr';
 function frameCommand(cmd: object): Uint8Array {
   const payload = pack(cmd);
   const frame = new Uint8Array(4 + payload.length);
-  frame[0] = (payload.length >> 24) & 0xff;
-  frame[1] = (payload.length >> 16) & 0xff;
-  frame[2] = (payload.length >> 8) & 0xff;
-  frame[3] = payload.length & 0xff;
+  new DataView(frame.buffer).setUint32(0, payload.length, false);
   frame.set(payload, 4);
   return frame;
 }
@@ -41,7 +32,7 @@ function frameCommand(cmd: object): Uint8Array {
 const decodeFrame = (frame: Uint8Array): object => unpack(frame.subarray(4));
 ```
 
-## Connection & Handshake
+## Connection, Handshake & Auth
 
 ```typescript
 const socket = await Bun.connect({
@@ -52,20 +43,20 @@ const socket = await Bun.connect({
 socket.write(frameCommand({ cmd: 'Ping', reqId: '1' }));
 ```
 
-### Protocol Negotiation (`Hello`)
-
-Send `Hello` after connecting to negotiate revision and capabilities. Protocol **v3** supports `pipelining` and `separate-job-name` (top-level `job.name` with untouched user `job.data`; legacy inputs without top-level `name` still unwrap string `data.name` at ingress):
+- **Protocol negotiation (`Hello`):** Optional post-connect handshake negotiating protocol **v3** capabilities (`pipelining` and `separate-job-name`, which sends top-level `job.name` without touching `job.data`; legacy payloads without top-level `name` still unwrap string `data.name` at ingress).
+- **Authentication (`Auth`):** Required as the first command when `AUTH_TOKENS` is set (constant-time comparison). Commands sent before `Auth` return `{ "ok": false, "error": "Not authenticated" }`.
 
 ```jsonc
-// Request
+{ "cmd": "Auth", "token": "your-secret-token" }
+// -> { "ok": true }
+
 { "cmd": "Hello", "protocolVersion": 3, "capabilities": ["pipelining", "separate-job-name"] }
-// Response
-{ "ok": true, "protocolVersion": 3, "capabilities": ["pipelining", "separate-job-name"], "server": "bunqueue", "version": "x.y.z" }
+// -> { "ok": true, "protocolVersion": 3, "capabilities": ["pipelining", "separate-job-name"], "server": "bunqueue", "version": "x.y.z" }
 ```
 
-## Pipelining
+## Pipelining & Envelopes
 
-Send multiple frames without waiting per reply. The server executes up to **50 concurrent commands per connection** via a per-socket semaphore and echoes `reqId` so clients correlate out-of-order replies:
+Clients can send multiple frames without waiting per reply. The server executes up to **50 concurrent commands per socket** and echoes `reqId` so out-of-order responses correlate cleanly:
 
 ```jsonc
 // Requests
@@ -73,141 +64,38 @@ Send multiple frames without waiting per reply. The server executes up to **50 c
 { "cmd": "PUSH", "queue": "emails", "name": "welcome", "data": { "to": "c@d.com" }, "reqId": "2" }
 // Responses (may arrive out of order)
 { "ok": true, "id": "019ce9d7-...", "reqId": "2" }
-{ "ok": true, "id": "019ce9d6-...", "reqId": "1" }
-```
-
-## Authentication
-
-When `AUTH_TOKENS` is set, authenticate first (`Auth` is always permitted):
-
-```jsonc
-{ "cmd": "Auth", "token": "your-secret-token" }
-// -> { "ok": true }
-// -> { "ok": false, "error": "Invalid token" }
-// -> { "ok": false, "error": "Not authenticated" } // before Auth
-```
-
-## Response Format & Rate Limiting
-
-Every reply includes `ok` and optional echoed `reqId`:
-
-```jsonc
-{ "ok": true, "id": "019ce9d7-...", "reqId": "1" }
 { "ok": false, "error": "Rate limit exceeded", "reqId": "1" }
 ```
 
-### Queue Event Frames (`SubscribeEvents` / `UnsubscribeEvents`)
+## Unsolicited Event & Stream Frames
 
-`SubscribeEvents` binds the connection to one queue's event stream (replacing any prior queue); `UnsubscribeEvents` detaches without closing the socket. Optional `eventTypes` (1–32 names, max 64 chars each; `null` = all) filters server-side so workers can subscribe to `["stalled"]` alone:
+Pipelined clients must inspect `frame.type` before correlating `reqId` because subscribed sockets receive unsolicited server push frames:
+
+- **Queue events (`SubscribeEvents` / `UnsubscribeEvents`):** Bind the socket to one queue (replaces any prior queue; `UnsubscribeEvents` detaches). Optional `eventTypes` (1-32 names, max 64 chars each; `null` = all) filters server-side. Emits `{ "type": "event", "event": { "eventType", "queue", "jobId", "timestamp", "data"? } }`.
+- **Job streams (`SubscribeJobStream` / `UnsubscribeJobStream`):** Attach a live + replay per-job stream (max 64 subscriptions per socket). The server always writes the command ACK strictly **before** flushing unsolicited `{ "type": "stream", "jobId", "chunk" }` and terminal `{ "type": "streamEnd", "jobId", "state", "result"?, "error"?, "truncated"? }` frames. See [Streaming Commands](/api/tcp/jobs/#streaming-commands) and [Live Streaming](/guide/streaming/).
 
 ```jsonc
-{ "cmd": "SubscribeEvents", "queue": "tasks", "eventTypes": ["stalled"], "reqId": "events-1" }
-// -> { "ok": true, "reqId": "events-1" }
-
-// Unsolicited event frame (no reqId)
-{ "type": "event", "event": { "eventType": "completed", "queue": "tasks", "jobId": "...", "timestamp": 1710000000000, "data": { "ok": true } } }
-
-{ "cmd": "UnsubscribeEvents", "reqId": "events-2" }
+{ "cmd": "SubscribeEvents", "queue": "tasks", "eventTypes": ["stalled"], "reqId": "ev-1" }
+// -> { "ok": true, "reqId": "ev-1" }
+// Unsolicited: { "type": "event", "event": { "eventType": "stalled", "queue": "tasks", "jobId": "...", "timestamp": 1710000000000 } }
 ```
 
-Pipelined clients must check `type === "event"` before correlating `reqId`, and still filter `event.eventType` locally against older brokers.
+## Limits & Disconnect Cleanup
 
-### Job Stream Frames (`SubscribeJobStream` / `UnsubscribeJobStream`)
+- **Disconnect release:** Closing a socket immediately releases eligible active deliveries owned by that client without charging an attempt (renewed leases stay active until expiry/stall recovery; `detach: true` pulls are excluded). Eligible `cron:` prevent-overlap deliveries are discarded on memory/SQLite (and on PostgreSQL unless dependency-protected).
+- **Queue names:** 1-256 chars matching `[a-zA-Z0-9_\-.:]+`.
+- **Payload cap:** `PUSH`, `PUSHB`, and `PUSHF` cap each JSON-serialized payload at `10 * 1024 * 1024` chars (`Update` has no size cap).
 
-`SubscribeJobStream` attaches a per-job live+replay stream (`max 64` active subscriptions per TCP socket). The server always writes the `SubscribeJobStream` ACK (`{ ok: true, data: { subscribed, id, closed, state?, truncated }, reqId }`) **before** flushing unsolicited replay/live `{ type: "stream", jobId, chunk }` and terminal `{ type: "streamEnd", jobId, state, result?, error?, truncated? }` frames. See [`StreamChunk` / `SubscribeJobStream`](/api/tcp/jobs/#streaming-commands) and [Live Job Streaming](/guide/streaming/).
+## Command Groups
 
-## Connection Cleanup & Validation Limits
-
-- **Disconnect release:** Closing a socket immediately releases eligible active deliveries owned by that client without charging an attempt. Renewed leases stay active until expiry/stall recovery; detached pulls (`detach: true`) are excluded. Eligible `cron:` prevent-overlap deliveries are discarded on memory/SQLite (and on PostgreSQL unless dependency-protected, which falls back to transactional release). Cleanup retries up to 3 times with backoff before falling back to stall recovery (memory/SQLite) or token-fenced lease release (PostgreSQL).
-- **Queue names:** 1–256 chars matching `[a-zA-Z0-9_\-.:]+`.
-- **Job payloads:** `PUSH`, `PUSHB`, and `PUSHF` cap each JSON-serialized payload at `10 * 1024 * 1024` chars (`Update` has no size cap).
-
-## Command Reference
-
-| Page | Families | Covers |
+| Reference Page | Families | Key Commands |
 | --- | --- | --- |
-| [Jobs](/api/tcp/jobs/) | Core, Logs, Locks, Transitions | Push/pull/ack/fail, job logs, lock extensions, delay and promote transitions |
-| [Queries](/api/tcp/queries/) | Read-only Queries | Read jobs, states, results, progress, child values, and counts |
-| [Control & Limits](/api/tcp/control/) | Job/Queue Control, Limits, Groups, Config | Cancel, update, pause/drain/clean, rate & concurrency caps, 14 job-group commands, dedup, stall & DLQ config |
-| [Dead Letter Queue](/api/tcp/dlq/) | DLQ & Completed Replay | Inspect, stats, retry, purge, delete failed jobs, and replay completed jobs |
-| [Cron](/api/tcp/cron/) | Cron Schedulers | Create, update, list, read, and delete recurring schedules |
-| [Flows](/api/tcp/flows/) | Flow Dependencies | Parent/child parking, linking, failure inspection, and dependency cleanup |
-| [Monitoring](/api/tcp/monitoring/) | Health, Metrics, Heartbeats, Dashboard | Ping, Hello, stats, metrics, Prometheus, storage health, heartbeats, compaction, dashboard snapshots |
-| [Workers & Webhooks](/api/tcp/workers/) | Workers & Webhooks | Worker registration and webhook CRUD + toggle |
-
-## Command Summary
-
-| Category | Command | Description |
-| --- | --- | --- |
-| **Core** | [`PUSH`](/api/tcp/jobs/#push) | Add a job to a queue |
-| | [`PUSHB`](/api/tcp/jobs/#pushb) | Batch push multiple jobs |
-| | [`PUSHF`](/api/tcp/jobs/#pushf) | Atomically commit a flow graph |
-| | [`PULL`](/api/tcp/jobs/#pull) | Pull next job (supports long poll and locks) |
-| | [`PULLB`](/api/tcp/jobs/#pullb) | Batch pull jobs |
-| | [`ACK`](/api/tcp/jobs/#ack) | Acknowledge job completion |
-| | [`ACKB`](/api/tcp/jobs/#ackb) | Batch acknowledge |
-| | [`FAIL`](/api/tcp/jobs/#fail) | Mark job as failed |
-| **Streaming** | [`StreamChunk`](/api/tcp/jobs/#streamchunk) / [`GetJobStream`](/api/tcp/jobs/#getjobstream) | Append a lease-fenced stream chunk or read buffered replay |
-| | [`SubscribeJobStream`](/api/tcp/jobs/#subscribejobstream) / [`UnsubscribeJobStream`](/api/tcp/jobs/#unsubscribejobstream) | Subscribe to live + replay stream frames or detach |
-| **Logs** | [`AddLog`](/api/tcp/jobs/#addlog) | Add job log entry |
-| | [`GetLogs`](/api/tcp/jobs/#getlogs) | Get paginated job logs |
-| | [`ClearLogs`](/api/tcp/jobs/#clearlogs) | Clear job logs (optionally keeping newest N) |
-| **Locks** | [`ExtendLock`](/api/tcp/jobs/#extendlock) | Extend a job lock |
-| | [`ExtendLocks`](/api/tcp/jobs/#extendlocks) | Extend job locks in batch |
-| **Query** | [`GetJob`](/api/tcp/queries/#getjob) | Get job by ID |
-| | [`GetState`](/api/tcp/queries/#getstate) | Get job state |
-| | [`GetResult`](/api/tcp/queries/#getresult) | Get job result |
-| | [`GetJobs`](/api/tcp/queries/#getjobs) | List jobs with filtering and pagination |
-| | [`GetJobCounts`](/api/tcp/queries/#getjobcounts) | Count jobs by state |
-| | [`GetCountsPerPriority`](/api/tcp/queries/#getcountsperpriority) | Count jobs by priority |
-| | [`GetJobByCustomId`](/api/tcp/queries/#getjobbycustomid) | Look up job by custom ID |
-| | [`Count`](/api/tcp/queries/#count) | Queued job count for a queue |
-| | [`GetProgress`](/api/tcp/queries/#getprogress) | Get job progress |
-| | [`GetChildrenValues`](/api/tcp/queries/#getchildrenvalues) | Get completed child return values |
-| | [`GetQueueLimits`](/api/tcp/control/#getqueuelimits) | Read live queue rate/concurrency status |
-| | [`GetDeduplicationJobId`](/api/tcp/control/#deduplication-introspection) | Resolve a queue-scoped dedup key |
-| **Control** | [`Cancel`](/api/tcp/control/#cancel) | Cancel a queued or completed job |
-| | [`Progress`](/api/tcp/control/#progress) | Update job progress |
-| | [`Update`](/api/tcp/control/#update) | Replace job data |
-| | [`ChangePriority`](/api/tcp/control/#changepriority) | Change queued job priority |
-| | [`Promote`](/api/tcp/control/#promote) | Move delayed job to waiting |
-| | [`MoveToDelayed`](/api/tcp/control/#movetodelayed) | Move active job to delayed |
-| | [`ChangeDelay`](/api/tcp/jobs/#changedelay) | Recompute a job's delay |
-| | [`MoveToWait`](/api/tcp/jobs/#movetowait) | Move a job back to waiting |
-| | [`PromoteJobs`](/api/tcp/jobs/#promotejobs) | Promote delayed jobs in a queue |
-| | [`Discard`](/api/tcp/control/#discard) | Move job straight to DLQ |
-| | [`WaitJob`](/api/tcp/control/#waitjob) | Event-driven wait for completion |
-| | [`RemoveDeduplicationKey`](/api/tcp/control/#deduplication-introspection) | Release a queue dedup key |
-| | [`RemoveJobDeduplicationKey`](/api/tcp/control/#deduplication-introspection) | Release a job-owned dedup key |
-| | [`Pause`](/api/tcp/control/#pause) / [`Resume`](/api/tcp/control/#resume) / [`IsPaused`](/api/tcp/control/#ispaused) | Pause, resume, or inspect queue state |
-| | [`Drain`](/api/tcp/control/#drain) / [`Clean`](/api/tcp/control/#clean) / [`Obliterate`](/api/tcp/control/#obliterate) | Remove queued, aged, or all queue data |
-| | [`ListQueues`](/api/tcp/control/#listqueues) | List all queue names |
-| **Limits** | [`RateLimit`](/api/tcp/control/#ratelimit) / [`RateLimitClear`](/api/tcp/control/#ratelimitclear) | Set or clear queue rate limit |
-| | [`SetConcurrency`](/api/tcp/control/#setconcurrency) / [`ClearConcurrency`](/api/tcp/control/#clearconcurrency) | Set or clear queue concurrency limit |
-| **Job Groups** | [14 Job Group commands](/api/tcp/control/#job-groups) | Group counts, rate/concurrency overrides, pause/resume, manual rate limit |
-| **Config** | [`SetStallConfig` / `GetStallConfig`](/api/tcp/control/#setstallconfig--getstallconfig) | Manage per-queue stall detection config |
-| | [`SetDlqConfig` / `GetDlqConfig`](/api/tcp/control/#setdlqconfig--getdlqconfig) | Manage per-queue DLQ config |
-| **DLQ** | [`Dlq`](/api/tcp/dlq/#dlq) / [`GetDlqStats`](/api/tcp/dlq/#getdlqstats) | List entries and read aggregate stats |
-| | [`RetryDlq`](/api/tcp/dlq/#retrydlq) / [`PurgeDlq`](/api/tcp/dlq/#purgedlq) / [`RemoveDlqJob`](/api/tcp/dlq/#removedlqjob) | Retry, purge, or delete DLQ entries |
-| | [`RetryCompleted`](/api/tcp/dlq/#retrycompleted) | Re-queue completed jobs |
-| **Cron** | [`Cron`](/api/tcp/cron/#cron) / [`CronGet`](/api/tcp/cron/#cronget) / [`CronList`](/api/tcp/cron/#cronlist) / [`CronDelete`](/api/tcp/cron/#crondelete) | Create, read, list, and delete schedules |
-| **Flows** | [`MoveToWaitingChildren`](/api/tcp/flows/#movetowaitingchildren) | Park an active parent waiting on children |
-| | [`UpdateParent`](/api/tcp/flows/#updateparent) | Legacy parent-child link update |
-| | [`GetFailedChildrenValues`](/api/tcp/flows/#getfailedchildrenvalues) | Inspect failed child errors |
-| | [`GetIgnoredChildrenFailures`](/api/tcp/flows/#getignoredchildrenfailures) | Inspect ignored child failures |
-| | [`RemoveChildDependency`](/api/tcp/flows/#removechilddependency) | Detach child from parent |
-| | [`RemoveUnprocessedChildren`](/api/tcp/flows/#removeunprocessedchildren) | Delete remaining unprocessed children |
-| **Monitoring** | [`Ping`](/api/tcp/monitoring/#ping) / [`Hello`](/api/tcp/monitoring/#hello) | Health check and protocol negotiation |
-| | [`Stats`](/api/tcp/monitoring/#stats) / [`Metrics`](/api/tcp/monitoring/#metrics) / [`Prometheus`](/api/tcp/monitoring/#prometheus) | Counters, minute buckets, and Prometheus text |
-| | [`TrimEvents`](/api/tcp/monitoring/#trimevents) / [`StorageStatus`](/api/tcp/monitoring/#storagestatus) / [`CompactMemory`](/api/tcp/monitoring/#compactmemory) | Trim journal, check storage, compact memory |
-| | [`Heartbeat`](/api/tcp/monitoring/#heartbeat) / [`JobHeartbeat`](/api/tcp/monitoring/#jobheartbeat) / [`JobHeartbeatB`](/api/tcp/monitoring/#jobheartbeatb) | Worker and job heartbeats |
-| | [`DashboardOverview`](/api/tcp/monitoring/#dashboardoverview) / [`DashboardQueues`](/api/tcp/monitoring/#dashboardqueues) / [`DashboardQueue`](/api/tcp/monitoring/#dashboardqueue) | Aggregated dashboard snapshots |
-| **Workers** | [`RegisterWorker`](/api/tcp/workers/#registerworker) / [`UnregisterWorker`](/api/tcp/workers/#unregisterworker) / [`ListWorkers`](/api/tcp/workers/#listworkers) | Manage worker registrations |
-| **Webhooks** | [`AddWebhook`](/api/tcp/workers/#addwebhook) / [`RemoveWebhook`](/api/tcp/workers/#removewebhook) / [`ListWebhooks`](/api/tcp/workers/#listwebhooks) / [`SetWebhookEnabled`](/api/tcp/workers/#setwebhookenabled) | Manage and toggle event webhooks |
-| **Events & Auth** | [`SubscribeEvents`](#queue-event-frames-subscribeevents--unsubscribeevents) / [`UnsubscribeEvents`](#queue-event-frames-subscribeevents--unsubscribeevents) / [`Auth`](#authentication) | Queue event streaming and connection auth |
+| [Jobs & Flows](/api/tcp/jobs/) | Core, Streaming, Logs, Locks, Transitions, [Flows](/api/tcp/jobs/#flows) | `PUSH`, `PUSHB`, `PUSHF`, `PULL`, `PULLB`, `ACK`, `ACKB`, `FAIL`, `StreamChunk`, `AddLog`, `ExtendLock`, `MoveToWaitingChildren` |
+| [Control, DLQ & Cron](/api/tcp/control/) | Control, Limits, Job Groups (14), Dedup, Config, [DLQ](/api/tcp/control/#dlq), [Cron](/api/tcp/control/#cron) | `Cancel`, `WaitJob`, `Pause`/`Resume`, `Clean`, `RateLimit`, `SetConcurrency`, `Dlq`, `RetryDlq`, `Cron`, `CronList` |
+| [Queries, Monitoring & Workers](/api/tcp/monitoring/) | [Queries](/api/tcp/monitoring/#queries), Health, Metrics, Heartbeats, Dashboard, [Workers & Webhooks](/api/tcp/monitoring/#workers) | `GetJob`, `GetJobs`, `GetJobCounts`, `Stats`, `Metrics`, `JobHeartbeatB`, `DashboardOverview`, `RegisterWorker`, `AddWebhook` |
 
 :::tip[Related]
-- [HTTP API Reference](/api/http/) for the REST and WebSocket/SSE API.
-- [TypeScript Types](/api/types/) for core SDK options and interfaces.
-- [TCP Protocol Architecture](/architecture/tcp-protocol/) for framing and pipelining internals.
+- [HTTP API Reference](/api/http/) for REST, SSE, and WebSocket endpoints on port `6790`.
+- [TypeScript Types](/api/types/) for SDK options and interfaces.
+- [TCP Protocol Architecture](/architecture/tcp-protocol/) for framing, pipelining, and dead-link detection internals.
 :::

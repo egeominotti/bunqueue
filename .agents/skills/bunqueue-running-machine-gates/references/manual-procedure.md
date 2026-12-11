@@ -1,153 +1,130 @@
-# The Machine gate by hand
+# The Proxmox Debian 13 VM gate by hand
 
-Use this only when `scripts/machine-gate.sh` cannot run (a step needs a change it does
-not support) or to understand a manifest. Each step is what the script does, in order.
-The commands and their rationale are also in
-[docs/testing.md](../../../../docs/testing.md#orbstack-machine-isolation).
+Use this only when `scripts/proxmox-gate.sh` cannot run (for example when running
+additional container sandboxes or custom diagnostics inside a clean Debian 13 VM) or
+to understand a manifest. Each step mirrors what `scripts/proxmox-gate.sh` performs in
+order. See also [docs/testing.md](../../../../docs/testing.md#proxmox-debian-13-vm-isolation).
 
 ## Contents
 
 - [1. Snapshot one tree](#1-snapshot-one-tree)
-- [2. Create the Machines](#2-create-the-machines)
-- [3. Prepare each Machine](#3-prepare-each-machine)
-- [4. Copy the snapshot](#4-copy-the-snapshot)
-- [5. Run the steps](#5-run-the-steps)
-- [6. No known gap check](#6-no-known-gap-check)
-- [7. Copy back, record, delete](#7-copy-back-record-delete)
+- [2. Create a clean Debian 13 VM on Proxmox](#2-create-a-clean-debian-13-vm-on-proxmox)
+- [3. Prepare the VM](#3-prepare-the-vm)
+- [4. Copy and verify the snapshot](#4-copy-and-verify-the-snapshot)
+- [5. Run the gate steps](#5-run-the-gate-steps)
+- [6. Copy logs back, destroy and purge](#6-copy-logs-back-destroy-and-purge)
 - [Manifest fields](#manifest-fields)
 
 ## 1. Snapshot one tree
 
 ```bash
 git diff --check && git diff --cached --check
-tree=$(git write-tree)                      # the staged tree; never touches the index
+tree=$(git write-tree)
 git archive --format=tar "$tree" > snapshot.tar
 mkdir snapshot && tar -x -C snapshot -f snapshot.tar
 ```
 
-`git archive` carries tracked content only: no `.git`, `node_modules`, `artifacts`,
-SQLite files or ignored files. To include intended untracked files without staging
-them in the shared index, build the tree from a temporary index:
+`git archive` carries tracked/staged content only: no `.git`, `node_modules`,
+`artifacts`, SQLite files, or ignored files. Scan the snapshot for secrets (`.env`,
+`*.pem`, `*.key`, `id_rsa*`, `.npmrc`, `*.db`, etc.; only reviewed `.env.example` is
+allowed) and compute the deterministic content hash with:
 
 ```bash
-tmp_index=$(mktemp)
-GIT_INDEX_FILE=$tmp_index git read-tree HEAD
-GIT_INDEX_FILE=$tmp_index git add -A
-tree=$(GIT_INDEX_FILE=$tmp_index git write-tree)
-rm -f "$tmp_index"
+bash .agents/skills/bunqueue-running-machine-gates/scripts/machine-steps.sh --content-hash snapshot
 ```
 
-Scan the snapshot before it leaves the host, with the patterns `machine-gate.sh` uses:
-no `.env` or `.env.*` other than the reviewed placeholder `.env.example`, no `*.pem`,
-`*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `.npmrc`, `.netrc`,
-`.pypirc`, `*.db`, `*.db-wal`, `*.db-shm`, `*.sqlite` or `*.sqlite3`, and no
-`node_modules`, `artifacts` or `.git`. Record the archive's SHA-256 and a content hash; the script's is
-`bash scripts/machine-steps.sh --content-hash snapshot` (from the skill directory),
-which prints the same value on macOS and Linux.
+## 2. Create a clean Debian 13 VM on Proxmox
 
-## 2. Create the Machines
+Never hardcode a private IP in committed files; set `BUNQUEUE_PROXMOX_HOST` in your
+shell. Check `qm list` and `pct list` first so you pick a free VMID and never touch
+pre-existing VMs:
 
 ```bash
 run_id=$(date -u +%Y%m%dT%H%M%SZ)
-arch=arm64     # on an Intel Mac: amd64; never a translated architecture for evidence
-orb create --isolated --isolate-network --arch "$arch" --cpus 4 --memory 16G --disk 32G \
-  ubuntu:24.04 "bunqueue-ci-$run_id"
-orb create --isolated --isolate-network --arch "$arch" --cpus 4 --memory 16G --disk 32G \
-  debian:13 "bunqueue-debian-$run_id"
-orb info -f json "bunqueue-ci-$run_id"   # isolated: true, isolate_network: true,
-                                         # forward_ssh_agent: false, no mounts
+vmid=240
+vm_name="bunqueue-debian-$run_id"
+image=/var/lib/vz/template/iso/debian-13-genericcloud-amd64.qcow2
+storage=local-zfs
+
+ssh -o BatchMode=yes "$BUNQUEUE_PROXMOX_HOST" "
+  qm create $vmid --name '$vm_name' --ostype l26 --machine q35 --cpu host \
+    --cores 16 --memory 16384 --balloon 0 --net0 virtio,bridge=vmbr0 \
+    --scsihw virtio-scsi-single --serial0 socket --vga serial0 --agent enabled=1
+  qm importdisk $vmid '$image' '$storage' --format raw
+  vol=\$(qm config $vmid | sed -nE 's/^unused0: (.*)$/\1/p' | head -n 1)
+  qm set $vmid --scsi0 \"\${vol},discard=on,iothread=1\" --boot order=scsi0 \
+    --ide2 '${storage}:cloudinit' --ciuser bunqueue --ipconfig0 ip=dhcp \
+    --sshkeys /path/to/authorized.pub
+  qm disk resize $vmid scsi0 40G
+  qm start $vmid
+"
 ```
 
-Never add `--mount` or `--forward-ssh-agent`. `--isolated` removes the macOS filesystem
-and integrations. `--isolate-network` blocks `host.orb.internal` and the gateway only:
-the Machine still reaches the internet, the other Machines and the Mac's LAN address
-(measured on OrbStack 2.2.5), so it is not an offline environment.
+Always use `--cpu host` and `--balloon 0` for native KVM performance and accurate
+memory accounting. Never attach host mounts or forward your SSH agent.
 
-## 3. Prepare each Machine
+## 3. Prepare the VM
+
+Once cloud-init brings up DHCP and SSH (connect with `-o ProxyJump=$BUNQUEUE_PROXMOX_HOST`
+if the VM bridge is private):
 
 ```bash
-ssh_opts='-o BatchMode=yes -o ForwardAgent=no -o ClearAllForwardings=yes'
-m="bunqueue-ci-$run_id"
-ssh $ssh_opts "$m@orb" 'test ! -e /Users && test ! -e /mnt/mac && test ! -S /var/run/docker.sock && test -z "${SSH_AUTH_SOCK:-}"'
-ssh $ssh_opts "$m@orb" 'sudo apt-get update && sudo apt-get install -y --no-install-recommends ca-certificates curl jq openssl procps rsync unzip'
+ssh_opts="-o BatchMode=yes -o ForwardAgent=no -o ClearAllForwardings=yes -o ProxyJump=$BUNQUEUE_PROXMOX_HOST"
+ssh $ssh_opts "bunqueue@$vm_ip" 'test ! -e /Users && test ! -e /mnt/mac && test ! -S /var/run/docker.sock && test -z "${SSH_AUTH_SOCK:-}"'
+ssh $ssh_opts "bunqueue@$vm_ip" 'cloud-init status --wait || true; sudo -n apt-get update -qq && sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ca-certificates curl jq openssl procps rsync unzip'
 bun_version=$(sed -nE "s/^[[:space:]]*BUN_VERSION:[[:space:]]*['\"]?([0-9][^'\"[:space:]]*)['\"]?.*/\1/p" snapshot/.github/workflows/ci.yml | head -n 1)
-ssh $ssh_opts "$m@orb" "curl -fsSL https://bun.sh/install | bash -s bun-v$bun_version"
+ssh $ssh_opts "bunqueue@$vm_ip" "curl -fsSL https://bun.sh/install | bash -s bun-v$bun_version"
 ```
 
-`ca-certificates jq openssl` mirror `Dockerfile.test`; `rsync` is for the copy,
-`curl` and `unzip` for the Bun installer, `procps` for the environment record.
-
-## 4. Copy the snapshot
+## 4. Copy and verify the snapshot
 
 ```bash
-rsync -a --delete -e "ssh $ssh_opts" snapshot/ "$m@orb:bunqueue/"
+rsync -a --delete -e "ssh $ssh_opts" snapshot/ "bunqueue@$vm_ip:bunqueue/"
+rsync -a -e "ssh $ssh_opts" .agents/skills/bunqueue-running-machine-gates/scripts/machine-steps.sh "bunqueue@$vm_ip:gate/"
+ssh $ssh_opts "bunqueue@$vm_ip" 'bash gate/machine-steps.sh --content-hash bunqueue'
 ```
 
-`orb push` cannot write into an isolated Machine. Compare the content hash inside the
-Machine with the host's before running anything.
+The hash printed inside the VM must equal the host content hash before any test runs.
 
-## 5. Run the steps
+## 5. Run the gate steps
 
-Inside each Machine, from `~/bunqueue`, with `~/.bun/bin` first on PATH, one log per
-step and its exit code and duration recorded:
+Inside the VM, run detached so an SSH drop never aborts the run:
 
 ```bash
-bun install --frozen-lockfile --ignore-scripts
-bun run build:client
-bun test --parallel=4
-bun scripts/tcp/run-all-tests.ts
-bun scripts/embedded/run-all-tests.ts
-bun run typecheck
-bun run format:check
-sudo mkdir -p /mnt/bunqueue-tinyfs
-sudo mount -t tmpfs -o size=16m tmpfs /mnt/bunqueue-tinyfs
-sudo chown "$(id -u):$(id -g)" /mnt/bunqueue-tinyfs
-BUNQUEUE_TINYFS=/mnt/bunqueue-tinyfs bun test test/repro-disk-full.test.ts
-sudo umount /mnt/bunqueue-tinyfs
+nohup bash gate/machine-steps.sh --repo bunqueue --out gate-out \
+  --steps unit,tcp,embedded,typecheck,format,tinyfs --bun-version "$bun_version" \
+  >gate-runner.log 2>&1 </dev/null &
 ```
 
-Run long steps detached (`nohup ... &` with a pid file) and poll, so a dropped SSH
-session does not kill a 10-minute suite.
+`machine-steps.sh` runs `bun install --frozen-lockfile --ignore-scripts`,
+`bun run build:client`, `bun test --parallel=4`, `bun scripts/tcp/run-all-tests.ts`,
+`bun scripts/embedded/run-all-tests.ts`, `bun run typecheck`, `bun run format:check`,
+and the 16 MiB `tmpfs` `BUNQUEUE_TINYFS` disk-full test (`test/repro-disk-full.test.ts`).
+Never install a `node` shim in the VM.
 
-## 6. No known gap check
+## 6. Copy logs back, destroy and purge
 
-Until 2026-11-13 a failed unit step was followed by a rerun of the two version-gate
-test files with and without a node->bun shim (the known node gap, exit 3). Those files
-now link their own `node` to Bun, so there is nothing to rerun: a unit failure is a
-real failure. Never install a `node` shim in the Machine for the canonical run.
-
-## 7. Copy back, record, delete
-
-Do this on every exit path, also after a failed step or an interrupted run, and only
-for Machines this run created:
+Do this on every exit path, including after failures or interrupts, and only for the
+VMID this run created:
 
 ```bash
-mkdir -p "artifacts/machines/$run_id/$m"
-rsync -a -e "ssh $ssh_opts" "$m@orb:gate-out/" "artifacts/machines/$run_id/$m/"
-rsync -a -e "ssh $ssh_opts" "$m@orb:gate-runner.log" "artifacts/machines/$run_id/$m/"
-orb delete -f "bunqueue-ci-$run_id" "bunqueue-debian-$run_id" >>"artifacts/machines/$run_id/delete.log" 2>&1
-orb list -q | grep -- "-$run_id" || echo 'no Machine of this run is left'
+mkdir -p "artifacts/machines/$run_id/$vm_name"
+rsync -a -e "ssh $ssh_opts" "bunqueue@$vm_ip:gate-out/" "artifacts/machines/$run_id/$vm_name/"
+rsync -a -e "ssh $ssh_opts" "bunqueue@$vm_ip:gate-runner.log" "artifacts/machines/$run_id/$vm_name/"
+ssh -o BatchMode=yes "$BUNQUEUE_PROXMOX_HOST" \
+  "qm stop $vmid --skiplock 1 --timeout 30 || true; qm destroy $vmid --purge 1 --destroy-unreferenced-disks 1"
+ssh -o BatchMode=yes "$BUNQUEUE_PROXMOX_HOST" "qm list"
 ```
-
-An `orb create` interrupted on the host can still finish in the OrbStack daemon:
-check `orb list` again for a minute before concluding that nothing is left. `orb list`
-decides, not the exit code of `orb delete`: the CLI has exited non-zero (a panic) after
-the Machine was gone, and a Ctrl-C can stop it before the Machine is. Repeat the delete
-until the name is no longer listed, and do not press Ctrl-C again while it runs.
 
 ## Manifest fields
 
 | Field | Source | Why it is recorded |
 | --- | --- | --- |
-| Verdict | the classification of every Machine | the one line the evidence quotes |
-| Tree, archive sha256, content hash | host | proves which bytes ran; the Machine's hash must equal the host's |
-| Content hash in the Machine | `content-hash.txt`, computed inside the Machine after the copy | the other half of that comparison |
-| Machines, `orb delete -f` exit codes | `cleanup=`, `cleanup_note=` and `delete_exit=` in `run.env` | whether `orb list` shows none of them, which logs were copied back, and every delete attempt's exit code |
-| Scope | the `--distros` and `--steps` used | a subset is diagnostic, not release evidence |
-| Created with | the fixed `orb create` flags | isolation is part of the evidence |
-| Not in the snapshot | `git status` on the host | unstaged or untracked work that was not tested |
-| OS, arch, kernel | `/etc/os-release`, `uname` | distro and native-architecture evidence |
-| cgroup cpu.max, memory.max, swap | `/sys/fs/cgroup` | effective limits after OrbStack's clamping |
-| Bun, node | `bun --version --revision`, `command -v node` | the pinned toolchain; `node: absent` is expected, the Machines are Bun-only |
-| Time zone | `TZ`, `/etc/localtime` | differs from the sandbox's UTC |
-| Steps table | `steps.tsv`, the step logs | exit code, seconds and exact totals per step; an interrupted run shows the steps recorded before it stopped |
+| Verdict | classification of the VM run | the one line quoted in evidence |
+| Tree, archive sha256, content hash | host | proves which exact bytes ran |
+| Content hash in the Machine | `content-hash.txt` inside VM | proves unmodified transfer |
+| Machines, `qm destroy --purge` exit codes | `cleanup=`, `cleanup_note=`, `delete_exit=` | proves the VM was completely destroyed and purged |
+| Scope | `distros` and `steps` | `debian:13` with all 6 steps is full candidate and release evidence |
+| Hypervisor | `pveversion`, VMID, cores, RAM | proves native KVM Debian 13 execution |
+| OS, arch, kernel, Bun, node | `environment.txt` | confirms Debian 13, `x86_64`, pinned Bun, and `node: absent` |
+| Steps table | `steps.tsv` and step logs | exact exit codes, durations, and parsed totals |

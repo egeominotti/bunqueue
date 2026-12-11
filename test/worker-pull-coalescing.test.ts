@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { pack, unpack } from 'msgpackr';
+import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../src/shared/msgpack';
 import { Worker } from '../src/client/worker';
 import { closeAllSharedPools } from '../src/client/tcpPool';
 import { FrameParser } from '../src/infrastructure/server/protocol';

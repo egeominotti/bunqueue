@@ -5,102 +5,69 @@ description: 'HTTP REST endpoints for health probes, stats, Prometheus metrics, 
 
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<DocIsoDiagram id="api/http/monitoring" />
+All 18 operational endpoints: health probes (4), stats/metrics/diagnostics (7), worker registration (4), and dashboard snapshots (3).
 
-All 18 operational endpoints: health probes, metrics, memory compaction, storage health (11), worker registration (4), and dashboard snapshots (3).
+<DocIsoDiagram id="api/http/monitoring" />
 
 ## Health & Liveness Probes
 
-All probe routes skip authentication and HTTP rate limiting:
+Probe routes skip authentication and HTTP rate limiting:
 
-| Method | Path | Auth | Response |
-| --- | --- | --- | --- |
-| `GET` | `/health` | No | JSON health check (`503` with `status: "degraded"` and `storage` details if storage is degraded). |
-| `GET` | `/healthz` | No | `200` `text/plain` `"OK"` (Kubernetes liveness). |
-| `GET` | `/live` | No | `200` `text/plain` `"OK"` (liveness alias). |
-| `GET` | `/ready` | No | `200` `{ "ok": true, "ready": true }`, or `503` when storage is degraded. |
+| Method | Path | Response |
+| --- | --- | --- |
+| `GET` | `/health` | JSON health check (`uptime` in **seconds**, `queues`, `connections`, `memory` MB); `503` (`status: "degraded"`) if storage is degraded |
+| `GET` | `/healthz`, `/live` | `200` `text/plain` `"OK"` (Kubernetes liveness) |
+| `GET` | `/ready` | `200` `{ "ok": true, "ready": true }`, or `503` when storage is degraded |
 
-```json
-{
-  "ok": true,
-  "status": "healthy",
-  "uptime": 86400,
-  "version": "x.y.z",
-  "queues": { "waiting": 150, "active": 12, "delayed": 30, "completed": 50000, "dlq": 3 },
-  "connections": { "tcp": 8, "ws": 4, "sse": 2 },
-  "memory": { "heapUsed": 45, "heapTotal": 64, "rss": 82 }
-}
+```bash
+curl http://localhost:6790/health
+# -> {"ok":true,"status":"healthy","uptime":86400,"version":"x.y.z","queues":{"waiting":150,"active":12,"delayed":30,"completed":50000,"dlq":3},"connections":{"tcp":8,"ws":4,"sse":2},"memory":{"heapUsed":45,"heapTotal":64,"rss":82}}
 ```
-
-Memory values are in MB; `/health` reports `uptime` in **seconds**.
 
 ## Stats, Metrics & Diagnostics
 
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
-| `GET` | `/ping` | Yes | Returns `{ "ok": true, "data": { "pong": true, "time": 1700000000000 } }`. |
-| `GET` | `/stats` | Yes | Full server counters, throughput rates, memory (MB), and internal collection sizes (`stats.uptime` is in **milliseconds**). |
-| `GET` | `/metrics` | Yes | Lightweight JSON totals (`totalPushed`, `totalPulled`, `totalCompleted`, `totalFailed`). |
-| `GET` | `/prometheus` | Optional | `text/plain; version=0.0.4` gauges, counters, and latency histograms. Public unless `METRICS_AUTH=true` (`503` if enabled with no `AUTH_TOKENS`). |
-| `GET` | `/storage` | Yes | Storage health (`{ "ok": true, "data": { "diskFull": false, "error": null, "since": null } }`). |
-| `POST` | `/gc` | Yes | Runs Bun GC and internal memory compaction (`compactMemory()`), returning `before` and `after` heap stats in MB. |
-| `GET` | `/heapstats` | Yes | JSC heap breakdown: top 20 object types by count, internal collection sizes, and heap metrics. |
+| `GET` | `/ping` | Yes | `{ "ok": true, "data": { "pong": true, "time": N } }` |
+| `GET` | `/stats` | Yes | State totals, throughput rates, `uptime` (**ms**), `memory` (MB), and `collections` sizes |
+| `GET` | `/metrics` | Yes | Lightweight totals (`totalPushed`, `totalPulled`, `totalCompleted`, `totalFailed`) |
+| `GET` | `/prometheus` | Optional | `text/plain; version=0.0.4` exposition format; public unless `METRICS_AUTH=true` (`503` if enabled without `AUTH_TOKENS`) |
+| `GET` | `/storage` | Yes | Storage health (`{ "ok": true, "data": { "diskFull", "error", "since" } }`) |
+| `POST` | `/gc` | Yes | Runs Bun GC + internal compaction (`compactMemory()`), returning `before` / `after` heap MB |
+| `GET` | `/heapstats` | Yes | JSC heap breakdown (top 20 object types, internal collection sizes, heap metrics) |
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" http://localhost:6790/stats
 curl -X POST -H "Authorization: Bearer $TOKEN" http://localhost:6790/gc
 ```
 
-**`GET /stats` response shape:**
-
-```json
-{
-  "ok": true,
-  "stats": {
-    "waiting": 150, "prioritized": 10, "delayed": 30, "active": 12,
-    "dlq": 3, "completed": 50000, "waiting-children": 2,
-    "totalPushed": 100000, "totalPulled": 99500, "totalCompleted": 98000, "totalFailed": 200,
-    "uptime": 86400000, "cronJobs": 4, "cronPending": 4,
-    "pushPerSec": 120, "pullPerSec": 118, "completePerSec": 117, "failPerSec": 1
-  },
-  "memory": { "heapUsed": 45, "heapTotal": 64, "rss": 82, "external": 2, "arrayBuffers": 1 },
-  "collections": { "jobIndex": 1500, "completedJobs": 5000, "processingTotal": 12, "queuedTotal": 150, "temporalIndexTotal": 30 }
-}
-```
-
-**Storage health & backups:**
-- **SQLite:** `diskFull: true` rejects durable writes while in-memory work continues degraded.
-- **PostgreSQL:** `error` and `since` report DB/projection degradation and `/ready` returns `503` until authority returns.
-- **Memory-only:** no persistent storage health reported.
-- **S3 backups:** configured via env vars; emit `storage:backup-started`, `storage:backup-completed`, and `storage:backup-failed` ([S3 Backup](/guide/backup/)).
+- **Storage health:** SQLite sets `diskFull: true` and rejects durable writes when disk fills; PostgreSQL sets `error`/`since` and returns `503` on `/ready` while DB authority is unavailable. S3 backups emit `storage:backup-*` events ([S3 Backup](/guide/backup/)).
 
 ## Workers
 
 | Method | Path | Body | Response & Event |
 | --- | --- | --- | --- |
-| `GET` | `/workers` | none | `{ "ok": true, "data": { "workers": [...], "stats": { "total", "active" } } }`. |
-| `POST` | `/workers` | `{ "name", "queues", "concurrency"?, "workerId"?, "hostname"?, "pid"?, "startedAt"? }` | Registers a worker. Broadcasts `worker:connected`. |
-| `DELETE` | `/workers/:id` | none | Unregisters a worker (`404` if unknown). Broadcasts `worker:disconnected`. |
-| `POST` | `/workers/:id/heartbeat` | `{ "activeJobs"?, "processed"?, "failed"? }` | Keeps registration alive and updates counters (body optional). |
+| `GET` | `/workers` | none | `{ ok: true, data: { workers: [...], stats: { total, active } } }` |
+| `POST` | `/workers` | `{ name, queues, concurrency?, workerId?, hostname?, pid?, startedAt? }` | Registers worker; broadcasts `worker:connected` |
+| `DELETE` | `/workers/:id` | none | Unregisters worker (`404` if unknown); broadcasts `worker:disconnected` |
+| `POST` | `/workers/:id/heartbeat` | `{ activeJobs?, processed?, failed? }` | Refreshes liveness and counters (body optional) |
 
 ```bash
 curl -X POST http://localhost:6790/workers -H "Content-Type: application/json" \
   -d '{"name": "email-worker-1", "queues": ["emails"], "concurrency": 10}'
-curl -X POST http://localhost:6790/workers/w-1/heartbeat -H "Content-Type: application/json" \
-  -d '{"activeJobs": 3, "processed": 1500, "failed": 12}'
 ```
 
 ## Dashboard Snapshots
 
-Aggregated read-only snapshots that replace N+1 dashboard polling:
+Aggregated read-only snapshots that replace N+1 polling (pair with `stats:snapshot`, `health:status`, and `queue:counts` over [WebSocket Pub/Sub](/api/http/realtime-events/) for zero-polling UIs):
 
 | Method | Path | Query Params | Response Contents |
 | --- | --- | --- | --- |
-| `GET` | `/dashboard` | none | `stats`, `throughput`, `latency` (`averages: { pushMs, pullMs, ackMs }`, `percentiles: { push, pull, ack }` with `p50/p95/p99`), `memory`, `collections`, `workers` (capped at 100 + `truncated`), `crons` (capped at 100 + `truncated`), `storage`, optional `cluster` (PostgreSQL mode only), and `timestamp`. |
-| `GET` | `/dashboard/queues` | `limit` (`1..500`, default `100`), `offset` (default `0`) | Paginated `{ name, waiting, delayed, active, dlq, paused }` rows plus `total`, `limit`, `offset`, `timestamp`. |
-| `GET` | `/dashboard/queues/:queue` | `includeJobs=true` (optional) | All 8 paused-aware state counts, lifetime `totalCompleted`/`totalFailed`, `paused`, `priorityCounts`, `dlqPreview` (up to 10 entries), and (when `includeJobs=true`) up to 10 summaries per state (`waiting`, `active`, `delayed`, `paused`). |
+| `GET` | `/dashboard` | none | `stats`, `throughput`, `latency` (`averages` + `p50/p95/p99`), `memory`, `collections`, `workers` (capped at 100 + `truncated`), `crons` (capped at 100 + `truncated`), `storage`, optional `cluster` (PostgreSQL mode only), `timestamp` |
+| `GET` | `/dashboard/queues` | `limit` (`1..500`, default `100`), `offset` (`0`) | Paginated `{ name, waiting, delayed, active, dlq, paused }` rows + `total`, `limit`, `offset`, `timestamp` |
+| `GET` | `/dashboard/queues/:queue` | `includeJobs=true` | All 8 paused-aware counts, lifetime totals, `priorityCounts`, `dlqPreview` (up to 10), and optional per-state job summaries (up to 10/state) |
 
-In PostgreSQL mode, `GET /dashboard` includes a `cluster` inventory of registered brokers in the namespace (omitted in SQLite and memory modes):
+In PostgreSQL mode, `GET /dashboard` includes a `cluster` inventory of brokers in the shared namespace (`status`: `"online"` or `"stale"` when `heartbeatAgeMs > staleThresholdMs`):
 
 ```json
 {
@@ -110,29 +77,13 @@ In PostgreSQL mode, `GET /dashboard` includes a `cluster` inventory of registere
     "brokerId": "pod-alpha",
     "staleThresholdMs": 30000,
     "nodes": [
-      {
-        "brokerId": "pod-alpha",
-        "startedAt": 1705315200000,
-        "heartbeatAt": 1705318795000,
-        "uptimeMs": 3595000,
-        "heartbeatAgeMs": 5000,
-        "status": "online",
-        "activeLeases": 4,
-        "workers": 2,
-        "isSelf": true
-      }
+      { "brokerId": "pod-alpha", "startedAt": 1705315200000, "heartbeatAt": 1705318795000, "uptimeMs": 3595000, "heartbeatAgeMs": 5000, "status": "online", "activeLeases": 4, "workers": 2, "isSelf": true }
     ]
   }
 }
 ```
 
-Each node's `status` is `"online"` or `"stale"` (`heartbeatAgeMs > staleThresholdMs`).
-
 ```bash
 curl "http://localhost:6790/dashboard/queues?limit=50&offset=0"
 curl "http://localhost:6790/dashboard/queues/emails?includeJobs=true"
 ```
-
-:::tip
-For zero-polling live dashboards, pair an initial `/dashboard` fetch with `stats:snapshot`, `health:status`, and `queue:counts` over [WebSocket Pub/Sub](/api/http/realtime-events/).
-:::

@@ -6,7 +6,8 @@
 
 import { describe, expect, test } from 'bun:test';
 import { createServer, type Socket } from 'node:net';
-import { pack, Unpackr } from 'msgpackr';
+import { decodeMessagePackFrame } from '../src/msgpack-decode.js';
+import { encodeMessagePack as pack } from '../src/msgpack-encode.js';
 import { AuthError } from '../src/errors.js';
 import { FrameParser, frame } from '../src/frame.js';
 import { serializeCommand } from '../src/serialization.js';
@@ -16,7 +17,6 @@ import { nextPollErrorBackoff } from '../src/worker-heartbeat.js';
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 type Cmd = Record<string, unknown>;
 type CallFn = (cmd: Cmd, t?: number) => Promise<Cmd>;
-const unpackr = new Unpackr({ useRecords: false, mapsAsObjects: true });
 
 function stubWorker(w: Worker, fn: CallFn): Cmd[] {
   const sent: Cmd[] = [];
@@ -84,7 +84,7 @@ describe('Prod v2 #8: Worker close(false) idle long-poll, dead-broker unregister
       const p = new FrameParser();
       sock.on('data', (chunk) => {
         for (const payload of p.addData(chunk)) {
-          const msg = unpackr.unpack(payload) as { cmd: string; reqId: string };
+          const msg = decodeMessagePackFrame(payload) as { cmd: string; reqId: string };
           seenCmds.push(msg.cmd);
           if (msg.cmd !== 'PULLB') sock.write(frame(pack({ ok: true, reqId: msg.reqId })));
         }

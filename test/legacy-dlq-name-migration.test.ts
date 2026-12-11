@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pack, unpack } from 'msgpackr';
+import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../src/shared/msgpack';
 import { QueueManager } from '../src/application/queueManager';
 
 test('a pre-name-column DLQ blob restores and retries without losing its job name', async () => {

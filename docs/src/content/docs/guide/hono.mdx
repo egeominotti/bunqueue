@@ -8,25 +8,7 @@ head:
       content: https://bunqueue.dev/og/guide/hono.png
 ---
 
-import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
-
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">guide · hono</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Background jobs for <em>Hono.</em></h1>
-  <p class="bq-hero-sub">Return HTTP responses immediately from <a href="https://hono.dev">Hono</a> routes while bunqueue processes emails, reports, and webhooks asynchronously.</p>
-</div>
-
-<DocIsoDiagram id="guide/hono" />
-
-This page covers Hono-specific wiring. For the shared `queues.ts` singleton, separate TCP workers, and `shutdownManager()`, see [Framework Integrations](/guide/integrations/).
-
-:::note[Running Hono on Node.js, Deno, or Cloudflare Workers?]
-Embedded mode requires Bun. On other runtimes, run a standalone server and import `Queue`/`Worker` from `bunqueue-client` with `{ embedded: false, connection }` ([TypeScript SDK](/guide/sdks/typescript/)).
-:::
-
-## Minimal Hono app
-
-Enqueue jobs inside route handlers, return `202 Accepted` immediately, and drain workers on `SIGTERM`:
+Return HTTP responses immediately from [Hono](https://hono.dev) routes while bunqueue processes emails, reports, and webhooks asynchronously. For the shared `queues.ts` singleton, separate TCP workers, and `shutdownManager()`, see [Project Structure](/guide/quickstart/#project-structure).
 
 ```typescript
 import { Hono } from 'hono';
@@ -51,9 +33,11 @@ process.on('SIGTERM', async () => { await worker.close(); shutdownManager(); pro
 export default app;
 ```
 
+Running Hono on Node.js, Deno, or Cloudflare Workers? Run a standalone bunqueue server and import `Queue`/`Worker` from `bunqueue-client` with `{ embedded: false, connection }` ([TypeScript SDK](/guide/sdks/typescript/)).
+
 ## Typed queue middleware (`c.get('queues')`)
 
-Attach singleton queues to Hono's typed context so routes enqueue without circular imports:
+Attach singleton queues from [`queues.ts`](/guide/quickstart/#project-structure) to Hono's typed context so route files enqueue without circular imports:
 
 ```typescript
 import { Hono, type MiddlewareHandler } from 'hono';
@@ -71,27 +55,27 @@ app.post('/api/reports', async (c) => {
 
 ## Job status and queue stats routes
 
-Expose polling endpoints (`job.progress` holds the numeric percentage passed to `job.updateProgress(percent, message)`):
+Expose polling endpoints (`job.progress` holds the numeric percentage passed to `job.updateProgress()`):
 
 ```typescript
 app.get('/api/jobs/:id', async (c) => {
   const job = await c.get('queues').emails.getJob(c.req.param('id'));
   if (!job) return c.json({ error: 'Job not found' }, 404);
   return c.json({
-    id: job.id, name: job.name, progress: job.progress,
-    result: job.returnvalue ?? null, error: job.failedReason ?? null,
+    id: job.id,
+    name: job.name,
+    progress: job.progress,
+    result: job.returnvalue ?? null,
+    error: job.failedReason ?? null,
   });
 });
 
-// In TCP mode, await c.get('queues').emails.getJobCountsAsync()
-app.get('/api/queues/emails/stats', (c) => c.json(c.get('queues').emails.getJobCounts()));
+app.get('/api/queues/emails/stats', async (c) => c.json(await c.get('queues').emails.getJobCountsAsync()));
 ```
 
-## Hono-specific tips
+## Tips
 
-- **Protect the HTTP loop:** offload heavy image/PDF transforms to a [separate worker process](/guide/integrations/#2-split-workers-into-a-separate-process) or [CPU-Intensive Workers](/guide/cpu-intensive-workers/).
-- **Set explicit job timeouts:** pass `timeout` in `defaultJobOptions` (e.g. `300_000` ms for slow exports) so stuck jobs cannot pin slots indefinitely.
+- **Protect the HTTP loop:** move heavy image or PDF work to a [separate worker process](/guide/quickstart/#project-structure) or [CPU-Intensive Workers](/guide/cpu-intensive-workers/).
+- **Bound slow jobs:** set `timeout` in `defaultJobOptions` (for example `300_000` ms) so stuck handlers cannot pin slots indefinitely.
 
-:::tip[Related Guides]
-- [Framework Integrations](/guide/integrations/) · [Elysia Integration](/guide/elysia/) · [Worker API](/guide/worker/)
-:::
+**Next:** [Project Structure](/guide/quickstart/#project-structure) · [Elysia Integration](/guide/elysia/) · [Worker API](/guide/worker/)

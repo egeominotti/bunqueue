@@ -1,6 +1,6 @@
 ---
 name: bunqueue-working-autonomously
-description: "Use only when the user explicitly asks for bunqueue work to proceed autonomously in a local session: to keep going through the work items unattended, to run the autonomous loop, or to start it with /loop. Runs one feature_list.json item at a time, each on its own branch and worktree: pick the next ready item, ./init.sh, the matching skill, the gates, skeptic rounds until PASS, commit, pre-push skeptic, push only under an authorization the user gave, CI watched to green, evidence, end of session, then the next item. A question only the user can answer blocks that item, with the exact question under Blockers in progress.md, instead of stalling the loop. Always stops for the user at version bumps, releases, publication, security disclosures, destructive actions outside the repository and branch-protection bypass. Adds no authorization. Not for one supervised task (bunqueue-working-sessions), a release (bunqueue-releasing), or cloud routines, which cannot run the local Docker and OrbStack gates."
+description: "Use only when the user explicitly asks for bunqueue work to proceed autonomously in a local session: to keep going through the work items unattended, to run the autonomous loop, or to start it with /loop. Runs one feature_list.json item at a time, each on its own branch and worktree: pick the next ready item, ./init.sh, the matching skill, the gates, skeptic rounds until PASS, commit, pre-push skeptic, push only under an authorization the user gave, CI watched to green, evidence, end of session, then the next item. A question only the user can answer blocks that item, with the exact question under Blockers in progress.md, instead of stalling the loop. Always stops for the user at version bumps, releases, publication, security disclosures, destructive actions outside the repository and branch-protection bypass. Adds no authorization. Not for one supervised task (bunqueue-working-sessions), a release (bunqueue-releasing), or cloud routines, which cannot run the Docker and Proxmox Debian 13 VM gates."
 license: MIT
 metadata:
   short-description: The unattended work loop for a local bunqueue session
@@ -32,10 +32,10 @@ user requests exist.
 
 ## Where it runs, and how it starts
 
-In a local session on the macOS host. `bun run test:sandbox` and
-`bun run test:sandbox:sdk` need the local Docker daemon and the Machine gate needs
-OrbStack, so a cloud routine or a scheduled remote agent cannot satisfy the gates: it
-could only produce changes nobody verified.
+In a local session with Docker and SSH access to Proxmox (`BUNQUEUE_PROXMOX_HOST`).
+`bun run test:sandbox` and `bun run test:sandbox:sdk` need a Docker daemon and the
+Linux VM gate needs Proxmox KVM (never OrbStack), so a cloud routine or a scheduled
+remote agent cannot satisfy the gates: it could only produce changes nobody verified.
 
 The user starts it: a local Claude Code session in the repository, with the built-in
 `/loop` command and no interval (self-paced), for example:
@@ -79,7 +79,7 @@ the files, not in the conversation, so every iteration reads them again.
    a new `not-started` item.
 5. **Run the gates** (bunqueue-running-gates, and bunqueue-running-machine-gates for
    the final Linux validation) on the staged, recorded tree. A gate that cannot run
-   (Docker or OrbStack is down) is a blocker, never a pass.
+   (Docker or Proxmox is unreachable) is a blocker, never a pass.
 6. **Skeptic rounds until `PASS`**. `FAIL`: fix every concern, rerun what the fix
    touches, invoke it again. `CONDITIONAL`: fix the conditions yourself and invoke it
    again; this loop never commits on a `CONDITIONAL`, because that verdict needs the
@@ -125,7 +125,7 @@ These always go to the user, whatever the loop was allowed to do:
   should not be public before it is fixed. Write no public issue, pull request, commit
   message or changelog entry that describes it; tell the user in the session.
 - Anything destructive outside this repository's own worktrees: other directories and
-  repositories, Docker volumes, images or containers and OrbStack Machines the loop
+  repositories, Docker volumes, images or containers, and Proxmox VMs the loop
   did not create, system or account settings.
 - Branch protection: changing a rule, a force push, another remote, or bypass rights
   the user did not grant.
@@ -147,9 +147,9 @@ These always go to the user, whatever the loop was allowed to do:
   when an iteration ends is gone for the next one.
 - Never stack a second item on a branch that waits for CI or is `blocked`; a new item
   gets a new branch and worktree from `origin/main`.
-- One gate at a time on the host: the sandbox image tag is shared and the Machines
-  share the OrbStack VM's CPUs. Do not edit a worktree while its gate runs.
+- One gate at a time on the host: the sandbox image tag is shared and concurrent
+  heavy runs contend for I/O and CPUs. Do not edit a worktree while its gate runs.
 - A red CI run after your own push is yours before anything else; picking the next
   item on top of a red `main` hides which change broke it.
 - `/loop` paces itself: add no sleep, no schedule and no cron. A cloud routine is the
-  wrong tool for this loop, because it has no Docker and no OrbStack.
+  wrong tool for this loop, because it has no Docker and no Proxmox access.

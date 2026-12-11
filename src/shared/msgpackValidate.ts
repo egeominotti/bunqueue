@@ -1,19 +1,18 @@
 /**
- * Iterative O(N) MessagePack frame pre-validator.
+ * Iterative O(N) MessagePack frame validator.
  *
- * Runs before `msgpackr` decodes untrusted wire frames so malformed or adversarial
- * headers cannot trigger upfront multi-hundred-MB `new Array(length)` allocations,
- * deep recursion stack overflows, `structuredClone` cyclic/DAG bombs (`0x69`/`0x70`),
- * `recordDefinition` JIT/state mutation (`0x72`), `bundledStrings` jumps (`0x62`),
- * oversized BigInt extensions (`0x42`), or unvalidated trailing bytes.
+ * Rejects malformed or adversarial frames (multi-hundred-MB container lengths,
+ * deep recursion, `structuredClone` cyclic/DAG bombs `0x69`/`0x70`,
+ * `recordDefinition` `0x72`, `bundledStrings` `0x62`, oversized BigInt extensions
+ * `0x42`, invalid UTF-8 sequences, and unvalidated trailing bytes).
  */
 
 const MAX_MSGPACK_DEPTH = 128;
 const MAX_EXT_BIGINT_BYTES = 32;
 
-// Disallowed msgpackr extensions: bundledStrings (0x62), structuredClone (0x69/0x70), recordDefinition (0x72)
+// Disallowed extensions: bundledStrings (0x62), structuredClone (0x69/0x70), recordDefinition (0x72)
 const BANNED_EXT_TYPES = new Set([0x62, 0x69, 0x70, 0x72]);
-// msgpackr extensions whose decoder reads the immediately following MessagePack value in-stream:
+// Extensions whose decoder reads the immediately following MessagePack value in-stream:
 // Error (0x65), Set (0x73), RegExp (0x78)
 const TRAILING_VALUE_EXT_TYPES = new Set([0x65, 0x73, 0x78]);
 
@@ -33,10 +32,9 @@ function popCompleted(slots: number[]): void {
 
 /**
  * Validate UTF-8 / WTF-8 string bytes over `buf[start..start+len)` with an unrolled 4-byte
- * ASCII fast-path so `msgpackr`'s `readStringJS` cannot over-read past `end` or decode
- * malformed sequences (lone continuations, overlongs, bad continuations, > U+10FFFF).
- * Permits 3-byte WTF-8 surrogates (`0xED 0xA0..0xBF 0x80..0xBF`) emitted by `msgpackr` for
- * JS strings with unpaired UTF-16 code units so encode->decode roundtrips stay intact.
+ * ASCII fast-path so malformed sequences (lone continuations, overlongs, bad continuations,
+ * > U+10FFFF) are rejected. Permits 3-byte WTF-8 surrogates (`0xED 0xA0..0xBF 0x80..0xBF`)
+ * for JS strings with unpaired UTF-16 code units so encode->decode roundtrips stay intact.
  */
 function validateStringBytes(buf: Uint8Array, start: number, len: number): void {
   const end = start + len;
@@ -284,7 +282,7 @@ function validateSpan(buf: Uint8Array, start: number, end: number, baseDepth: nu
   }
 }
 
-/** Validate a MessagePack wire buffer before handing it to `msgpackr`. */
+/** Validate a MessagePack wire buffer. */
 export function validateMessagePackFrame(buffer: Uint8Array): void {
   validateSpan(buffer, 0, buffer.byteLength, 0);
 }

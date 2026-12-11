@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Validate final results independently of the Machine's step exit receipts.
+# Validate final results independently of the Proxmox VM's step exit receipts.
 set -euo pipefail
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then

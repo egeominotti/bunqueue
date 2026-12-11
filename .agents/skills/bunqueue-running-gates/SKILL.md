@@ -1,6 +1,6 @@
 ---
 name: bunqueue-running-gates
-description: "Selects, runs and reads the bunqueue validation gates. Use when about to commit a bunqueue change or asked which gate it needs, when bun run test:sandbox, test:model or test:sandbox:sdk fails or shows anomalies, when a test passes on the host but fails in the container, when reading a report, totals or KPIs under artifacts/test-sandbox, when a change lands after a green gate, or when watching CI after a push. Covers failure classification and model replay by seed. Not for OrbStack Machine runs (bunqueue-running-machine-gates) or benchmarks."
+description: "Selects, runs and reads the bunqueue validation gates. Use when about to commit a bunqueue change or asked which gate it needs, when bun run test:sandbox, test:model or test:sandbox:sdk fails or shows anomalies, when a test passes on the host but fails in the container, when reading a report, totals or KPIs under artifacts/test-sandbox, when a change lands after a green gate, or when watching CI after a push. Covers failure classification and model replay by seed. Not for Proxmox Debian 13 VM gate runs (bunqueue-running-machine-gates) or benchmarks."
 license: MIT
 metadata:
   short-description: Choose, run and read the bunqueue test gates
@@ -22,13 +22,13 @@ them so the result is evidence for the tree you commit.
 | Concurrent state machines or protocols in `src/` or `sdk/` (locks, leases, reconnect/auth/backpressure, batchers, worker loops, circuit breakers) | TLA+ / TLC formal check ([docs/testing.md](../../../docs/testing.md#tla-formal-verification-rules)), then the required sandboxes |
 | Anything under `sdk/` | `bun run test:sandbox:sdk` as well as the sandbox |
 | Always | `bun run typecheck`, `bun run format:check`, `git diff --check` and `git diff --cached --check` |
-| Final Linux validation of a candidate | a fresh Ubuntu 24.04 OrbStack Machine on the native architecture, plus Debian 13 for every release (bunqueue-running-machine-gates) |
+| Final Linux validation of a candidate or release | a fresh disposable Debian 13 KVM VM created from scratch on Proxmox (bunqueue-running-machine-gates; never OrbStack) |
 | Only docs or state files, after a green gate | prove the delta and rerun the tests that read them ([below](#prove-a-post-gate-delta)) |
 | Anything, once it is pushed | watch the CI run of the pushed commit until it is green ([below](#after-the-push-watch-ci)) |
 
-Repository tests run in isolated OrbStack Machines by default, iteration included: a
-run on the macOS host is diagnostic only ([CLAUDE.md](../../../CLAUDE.md#mandatory-gates)).
-The Machines supplement the sandboxes and never replace them.
+Never use OrbStack Machines or macOS virtualization for Linux validation; a
+macOS-host run is diagnostic only ([CLAUDE.md](../../../CLAUDE.md#mandatory-gates)).
+Fresh Proxmox Debian 13 KVM VMs supplement the container sandboxes and never replace them.
 
 Sandbox success requires a zero exit code, no reported failures or test errors,
 and complete valid nonempty results. Failed Docker cleanup fails the suite and retains ownership for
@@ -74,8 +74,8 @@ tcp <n> / 0, embedded <n> / 0, anomalies none, artifacts/test-sandbox/<timestamp
 2. **Fails only in the parallel run**: rerun with `BUNQUEUE_TEST_SEQUENTIAL=1 bun run
    test:sandbox`. Passing sequentially means contention: still a test to harden
    (timing assumptions, fixed sleeps), not proof of a product bug.
-3. **Environment, not product**: a binary that is missing in one environment (the
-   OrbStack Machines have no `node`), host-only state, a translated architecture.
+3. **Environment, not product**: a binary that is missing in one environment (fresh
+   Debian 13 Bun-only VMs have no `node`), host-only state, or container network limits.
    Name the environment difference and prove the test passes where it exists.
 4. **Real**: reproduce it with a focused test and switch to bunqueue-fixing-bugs.
 

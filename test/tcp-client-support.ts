@@ -17,7 +17,7 @@
  */
 
 import type { Socket, TCPSocketListener } from 'bun';
-import { pack, unpack } from 'msgpackr';
+import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../src/shared/msgpack';
 import { FrameParser } from '../src/infrastructure/server/protocol';
 
 /** 30 days: above the 2^31 - 1 ms (about 24.8 days) one native timer accepts. */

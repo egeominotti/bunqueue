@@ -1,6 +1,6 @@
 ---
 title: 'TypeScript Types Cheat Sheet'
-description: 'Quick reference for bunqueue TypeScript types: QueueOptions, WorkerOptions, Job, JobOptions, BackoffOptions, DlqConfig, FlowJob, EngineOptions, and Config.'
+description: 'Quick-reference map of bunqueue TypeScript types: QueueOptions, WorkerOptions, Job, JobOptions, DlqConfig, FlowJob, EngineOptions, and BunqueueConfig.'
 head:
   - tag: meta
     attrs:
@@ -8,188 +8,33 @@ head:
       content: https://bunqueue.dev/og/api/types.png
 ---
 
-import TldrCard from '@components/diagrams/TldrCard.astro';
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">api reference · types</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Core TypeScript types, <em>at a glance.</em></h1>
-  <p class="bq-hero-sub">Quick reference for core public options and interfaces from <code>bunqueue/client</code>, <code>bunqueue/workflow</code>, and <code>bunqueue</code>. For full versioned TypeDoc signatures, see the <a href="/reference/">API Reference</a>.</p>
-</div>
+Quick-reference map of public TypeScript interfaces exported from `bunqueue/client`, `bunqueue/workflow`, and `bunqueue`. For full generated signatures, methods, and overloads across versions, see the [TypeDoc API Reference](/reference/).
 
-<TldrCard
-  title="Where to import types"
-  items={[
-    'Queue, worker, flow, DLQ: import type { QueueOptions, WorkerOptions, Job, JobOptions, BackoffOptions, DlqConfig, FlowJob } from "bunqueue/client".',
-    'Workflow engine: import type { EngineOptions, WorkflowEventType, WorkflowPostgresOptions } from "bunqueue/workflow".',
-    'Server config: import { defineConfig, type BunqueueConfig } from "bunqueue".',
-    'Full generated method and helper signatures: /reference/.',
-  ]}
-/>
+```typescript
+import type { QueueOptions, WorkerOptions, Job, JobOptions, BackoffOptions, DlqConfig, FlowJob } from 'bunqueue/client';
+import type { EngineOptions, WorkflowEventType, WorkflowPostgresOptions } from 'bunqueue/workflow';
+import { defineConfig, type BunqueueConfig } from 'bunqueue';
+```
 
 <DocIsoDiagram id="api/types" />
 
-## `QueueOptions` & `ConnectionOptions`
+## Core Type Map
 
-For `new Queue<T>(name, opts)` (`Queue`/`Worker` default to TCP unless `BUNQUEUE_EMBEDDED` is set; `QueueEvents` defaults to embedded when `connection` is omitted):
-
-| Field | Type | Default | Description |
+| Type Family | Entry Point | Key Members & Defaults | Guide & Full Reference |
 | --- | --- | --- | --- |
-| `defaultJobOptions` | `JobOptions` | `{}` | Default options merged into every `queue.add()` call |
-| `connection` | `ConnectionOptions` | `{ host: 'localhost', port: 6789 }` | TCP socket settings (`host`, `port`, `socketPath`, `tls`, `token`, `poolSize`, `pingInterval`, `commandTimeout`, `maxCommandTimeouts`, `pipelining`, `maxInFlight`) |
-| `embedded` | `boolean` | `false` (`true` if `BUNQUEUE_EMBEDDED=1`) | Run in-process with SQLite or memory instead of TCP |
-| `dataPath` | `string` | `DATA_PATH` or in-memory | SQLite file path (must match an active process-wide embedded manager) |
-| `autoBatch` | `{ enabled?: boolean; maxSize?: number; maxDelayMs?: number }` | `{ enabled: true, maxSize: 50, maxDelayMs: 5 }` | Coalesce concurrent `queue.add()` calls into `PUSHB` |
-| `prefixKey` | `string` | none | Optional logical queue namespace prefix |
+| `QueueOptions` & `ConnectionOptions` | `bunqueue/client` | `defaultJobOptions`, `connection` (`host`, `port: 6789`, `socketPath`, `tls`, `token`, `poolSize: 4`, `pipelining: true`, `maxInFlight: 100`), `embedded`, `dataPath`, `autoBatch` (`50` / `5ms`), `prefixKey` | [Queue Guide](/guide/queue/), [TypeDoc](/reference/) |
+| `WorkerOptions` & `StallConfig` | `bunqueue/client` | `name` (display name for `processedBy`), `concurrency: 1`, `autorun: true`, `batchSize: 10`, `pollTimeout: 5000`, `useLocks: true`, `lockDuration: 30000`, `heartbeatInterval: 10000`, `limiter`, `group`, `batch`, `removeOnComplete`/`Fail` | [Worker Guide](/guide/worker/), [TypeDoc](/reference/) |
+| `Job<T>` & `ManualJob<T>` | `bunqueue/client` | `id`, `name`, `data`, `processedBy?`, `attemptsMade`, `progress`, `returnvalue?`, `failedReason?`, `getState()`, `updateProgress()`, `stream()`, `log()`, `extendLock()`, `getChildrenValues()`, `waitUntilFinished()` | [Worker Guide](/guide/worker/), [TypeDoc](/reference/) |
+| `JobOptions` & `BackoffOptions` | `bunqueue/client` | `priority: 0`, `delay: 0`, `attempts: 3`, `backoff: 1000` (`fixed` / `exponential`, `maxDelay`), `timeout`, `jobId`, `lifo`, `durable`, `weight`, `tags`, `deduplication`, `debounce`, `repeat`, `group`, `parent`, flow failure flags | [Queue Guide](/guide/queue/), [Deduplication](/guide/queue/deduplication/#custom-id-limits) |
+| `DlqConfig`, `DlqEntry<T>` & `FailureReason` | `bunqueue/client` | `autoRetry: false`, `autoRetryInterval: 3600000`, `maxAutoRetries: 3`, `maxAge: 604800000`, `maxEntries: 10000`; `DlqFilter`, `DlqStats`, and 7 `FailureReason` values | [DLQ Guide](/guide/dlq/), [TypeDoc](/reference/) |
+| `FlowJob<T>` & `JobNode<T>` | `bunqueue/client` | Recursive `{ name, queueName, data?, opts?, children? }` committed atomically via `PUSHF`; `FlowOpts`, `GetFlowOpts` | [Flow Guide](/guide/flow/), [TypeDoc](/reference/) |
+| `QueueEvents<R, P>` | `bunqueue/client` | 15 typed events (`waiting`, `active`, `completed`, `failed`, `progress`, `stalled`, `removed`, `delayed`, `duplicated`, `retried`, `waiting-children`, `drained`, `paused`, `resumed`, `error`) | [Monitoring](/guide/monitoring/), [TypeDoc](/reference/) |
+| `Workflow` & `EngineOptions` | `bunqueue/workflow` | `embedded`, `dataPath`, `postgres` (`WorkflowPostgresOptions`), `connection`, `queueName: '__wf:steps'`, `concurrency: 5`, `autoStart`, `retention`, `onEvent` (16 `WorkflowEventType` events) | [Workflow Durability & Engine Reference](/guide/workflow/durability/#engine-reference) |
+| `BunqueueConfig` | `bunqueue` | `defineConfig({ server, auth, storage, telemetry, cors, cloud, backup, timeouts, logging })` for `bunqueue.config.ts` | [Configuration](/guide/configuration/), [TypeDoc](/reference/) |
 
-## `WorkerOptions` & `StallConfig`
-
-For `new Worker<T, R>(name, processor, opts)`:
-
-| Field | Type | Default | Description |
-| --- | --- | --- | --- |
-| `name` | `string` | queue key | Optional custom worker display name (trimmed, `1..256` chars, no NUL); `worker.name` stays the queue name (BullMQ v5 parity), `worker.opts.name` holds the trimmed name, and `worker.workerName` holds `opts.name ?? queueKey`. Sent in `RegisterWorker` and `PULL`/`PULLB` (`workerName`) to stamp `job.processedBy` (`BunqueueOptions.workerName` and `SandboxedWorkerOptions.name` also forward `workerName`) |
-| `concurrency` | `number` | `1` | Parallel jobs processed by this worker |
-| `autorun` | `boolean` | `true` | Start pulling immediately (call `worker.run()` when `false`) |
-| `connection` / `embedded` / `dataPath` / `prefixKey` | same as `QueueOptions` | TCP default | Backend transport and namespace |
-| `batchSize` | `number` | `10` | Max jobs pulled per `PULLB` round-trip |
-| `pollTimeout` | `number` | `5000` | Long-poll wait in ms when queue is idle |
-| `useLocks` | `boolean` | `true` | Request lease tokens on pull and validate them on `ACK`/`FAIL` |
-| `lockDuration` | `number` | `30000` | Lease TTL in ms |
-| `heartbeatInterval` | `number` | `10000` | Active-job heartbeat / lock renewal cadence in ms (`skipLockRenewal` disables renewal) |
-| `maxStalledCount` / `skipStalledCheck` | `number` / `boolean` | `3` / `false` | Stall recovery overrides |
-| `drainDelay` | `number` | `50` | Pause in ms between empty polls |
-| `limiter` | `{ max: number; duration: number; groupKey?: string }` | none | Worker-side throughput cap |
-| `group` | `{ concurrency?: number; limit?: { max: number; duration: number } }` | none | Default per-group concurrency and rate limits sent on `PULL`/`PULLB` |
-| `batch` | `{ size: number; minSize?: number; timeout?: number; groupAffinity?: boolean }` | none | Native multi-job batch processor delivery |
-| `removeOnComplete` / `removeOnFail` | `boolean \| number \| { age?: number; count?: number }` | `false` | Worker-level cleanup policy |
-
-`StallConfig` (per-queue via `queue.setStallConfig()`): `{ enabled?: true, stallInterval?: 30000, maxStalls?: 3, gracePeriod?: 5000 }`.
-
-## `Job<T>`
-
-Returned by `Queue` lookups and passed into `Worker` processors:
-
-| Member Group | Key Members | Notes |
-| --- | --- | --- |
-| **Identity & Payload** | `id`, `name`, `data: T`, `queueName`, `opts: JobOptions`, `token?`, `processedBy?` | `id` is UUID v7 or custom `jobId`; `processedBy` holds the claiming worker name/ID (`undefined` when never claimed) |
-| **Timing & Retries** | `timestamp`, `delay`, `priority`, `processedOn?`, `finishedOn?`, `attemptsMade`, `attemptsStarted`, `stalledCounter` | Millisecond epoch timestamps |
-| **Outcomes & Flows** | `progress`, `returnvalue?`, `failedReason?`, `stacktrace`, `parent?`, `parentKey?`, `deduplicationId?`, `repeatJobKey?` | `parentKey` uses `queueName:jobId` |
-| **State & Introspection** | `getState()`, `isWaiting()`, `isActive()`, `isDelayed()`, `isCompleted()`, `isFailed()`, `isWaitingChildren()`, `toJSON()`, `asJSON()` | `getState()` returns `'waiting' \| 'prioritized' \| 'delayed' \| 'active' \| 'completed' \| 'failed' \| 'waiting-children' \| 'unknown'` |
-| **Mutations & Logs** | `updateProgress(progress, msg?)`, `updateData(data)`, `log(msg)`, `clearLogs(keep?)`, `promote()`, `changeDelay(ms)`, `changePriority({ priority, lifo? })`, `extendLock(token, ms)` | Progress clamps to `0..100`; `updateData` has no size cap |
-| **Transitions & Wait** | `remove()`, `retry()`, `discard()`, `moveToCompleted()`, `moveToFailed()`, `moveToWait()`, `moveToDelayed(ts)`, `moveToWaitingChildren()`, `waitUntilFinished(events, ttl?)` | Active transitions require matching `token` when leased |
-| **Flow & Batch Helpers** | `getChildrenValues<R>()`, `getFailedChildrenValues()`, `getIgnoredChildrenFailures()`, `getDependencies()`, `getDependenciesCount()`, `removeChildDependency()`, `removeUnprocessedChildren()`, `removeDeduplicationKey()`, `getBatch?()`, `setAsFailed?(err)` | `getBatch` and `setAsFailed` exist on native batch deliveries |
-
-**Manual pulls (`ManualJob<T>`):** Returned by `worker.getNextJob()` for manual ack/fail loops; exposes the raw broker record (`id`, `queue`, `name`, `data: T`, `priority`, `createdAt`, `runAt`, `attempts`, `maxAttempts`, `progress`, `tags`, `processedBy?`, `token?`) without `Job<T>` methods.
-
-## `JobOptions` & `BackoffOptions`
-
-Passed to `queue.add(name, data, opts)` or `defaultJobOptions`:
-
-| Field | Type | Default | Description |
-| --- | --- | --- | --- |
-| `priority` | `number` | `0` | Ungrouped: higher runs first. Grouped (`group.id`): integer `0..2097151`, lower runs first |
-| `delay` | `number` | `0` | Delay in ms before ready (negative values make the job ready immediately with a past `runAt`) |
-| `attempts` | `number` | `3` | Max attempts including the first (`<= 1` runs once; `Infinity` caps at `2,147,483,647`) |
-| `backoff` | `number \| BackoffOptions` | `1000` | Base ms or `{ type: 'fixed' \| 'exponential', delay: number, maxDelay?: number }` (`maxDelay` 0 to 1 day, default 1h) |
-| `timeout` / `stallTimeout` | `number` | none / `30000` | Processing deadline (`0` = none) and per-job stall threshold in ms |
-| `jobId` | `string` | UUID v7 | Custom job ID (see [Custom-ID limits](/guide/queue/deduplication/#custom-id-limits)) |
-| `lifo` | `boolean` | `false` | Last-in-first-out tie-break within equal priority |
-| `durable` | `boolean` | `false` | SQLite: bypass 10ms admission buffer (PostgreSQL is always transactional) |
-| `removeOnComplete` / `removeOnFail` | `boolean` | `false` | Delete job record immediately on completion or terminal failure |
-| `deduplication` | `{ id: string; ttl?: number; extend?: boolean; replace?: boolean }` | none | Queue-scoped deduplication window |
-| `debounce` | `{ id: string; ttl: number }` | none | Debounce repeated pushes within `ttl` ms |
-| `repeat` | `{ every?, pattern?, limit?, startDate?, endDate?, tz?, immediately?, offset?, jobId? }` | none | Repeating job configuration |
-| `group` | `{ id: string \| number; maxSize?: number; priority?: number }` | none | Assign job to a FIFO/fairness group |
-| `parent` | `{ id: string; queue: string }` | none | Attach job as a child of a flow parent |
-| Flow failure flags | `boolean` | `false` | `failParentOnFailure`, `removeDependencyOnFailure`, `continueParentOnFailure`, `ignoreDependencyOnFailure` |
-| Metadata | `number` | none | `stackTraceLimit`, `keepLogs`, `sizeLimit`, `timestamp` |
-
-## `DlqConfig`, `DlqEntry<T>` & `FailureReason`
-
-Used by `Queue.setDlqConfig()`, `Queue.getDlq()`, `Queue.getDlqStats()`, and `Bunqueue({ dlq })`:
-
-| Field (`DlqConfig`) | Type | Default | Description |
-| --- | --- | --- | --- |
-| `autoRetry` | `boolean` | `false` | Enable periodic automatic retries from DLQ |
-| `autoRetryInterval` | `number` | `3600000` | Delay between automatic retries in ms (1 hour) |
-| `maxAutoRetries` | `number` | `3` | Max automatic retries per entry |
-| `maxAge` | `number \| null` | `604800000` | Auto-purge age in ms (7 days; `null` disables expiry) |
-| `maxEntries` | `number` | `10000` | Per-queue DLQ capacity (oldest evicted when full) |
-
-- **`FailureReason`:** `'explicit_fail' | 'max_attempts_exceeded' | 'timeout' | 'stalled' | 'ttl_expired' | 'worker_lost' | 'unknown'` (`unknown` is used for `job.discard()` or edge-case recovery).
-- **`DlqEntry<T>`:** `{ job: Job<T>, enteredAt, reason, error, attempts, retryCount, lastRetryAt, nextRetryAt, expiresAt }`.
-- **`DlqFilter`:** `{ reason?, olderThan?, newerThan?, retriable?, expired?, limit?, offset? }`.
-- **`DlqStats`:** `{ total, byReason, byQueue, pendingRetry, expired, oldestEntry, newestEntry }`.
-
-## `FlowJob<T>` & `JobNode<T>`
-
-For `FlowProducer.add(flow, opts?)` (children run before their parent):
-
-| Type | Fields | Description |
-| --- | --- | --- |
-| `FlowProducerOptions` | `embedded?: boolean`, `connection?: ConnectionOptions` | Backend connection for `new FlowProducer(opts)` |
-| `FlowJob<T>` | `name: string`, `queueName: string`, `data?: T`, `opts?: JobOptions`, `children?: FlowJob<T>[]` | Recursive DAG definition committed atomically via `PUSHF` |
-| `JobNode<T>` | `job: Job<T>`, `children?: JobNode<T>[]` | Returned tree of created jobs |
-| `FlowOpts` | `queuesOptions?: Record<string, Omit<Partial<JobOptions>, 'jobId'>>` | Per-queue default options applied across the flow |
-| `GetFlowOpts` | `id: string`, `queueName: string`, `depth?: number`, `maxChildren?: number` | Traversal bounds for `flowProducer.getFlow()` |
-
-## `Workflow` & `EngineOptions`
-
-From `bunqueue/workflow` for durable sagas, branching, approvals, and signals:
-
-| Field (`EngineOptions`) | Type | Default | Description |
-| --- | --- | --- | --- |
-| `embedded` | `boolean` | `true` (unless `connection` set) | Run workflow queues embedded or over TCP |
-| `dataPath` | `string` | in-memory | SQLite persistence path (mutually exclusive with `postgres`) |
-| `postgres` | `string \| WorkflowPostgresOptions` | none | PostgreSQL multi-pod persistence (`url`, `namespace`, `poolSize`, `leaseDurationMs`, `waitSweepIntervalMs`, `recoverySweepIntervalMs`, `orphanGraceMs`, timeouts) |
-| `connection` | `ConnectionOptions` | none | TCP broker connection when not embedded |
-| `queueName` | `string` | `'__wf:steps'` | Internal step execution queue |
-| `concurrency` | `number` | `5` | Parallel step worker concurrency |
-| `autoStart` | `boolean` | `true` | Set `false` in production so workers start only after `engine.register()` + `await engine.ready()` |
-| `retention` | `{ intervalMs: number; maxAgeMs: number; mode?: 'cleanup' \| 'archive'; states?: ExecutionState[] }` | none | Periodic pruning or archival of terminal executions |
-| `onEvent` | `WorkflowEventListener` | none | Global hook receiving all 16 `WorkflowEventType` events (`step:*`, `workflow:*`, `signal:*`, `compensation:*`) |
-
-## `QueueEvents` (All 15 Events)
-
-`new QueueEvents<R, P>(queueName, opts)` emits **15** typed events (`QueueEventType` covers the 7 core names: `waiting`, `active`, `completed`, `failed`, `progress`, `removed`, `drained`):
-
-| Event | Payload | When Emitted |
-| --- | --- | --- |
-| `waiting` | `{ jobId }` | Job pushed to queue |
-| `active` | `{ jobId }` | Worker claimed job |
-| `completed` | `{ jobId, returnvalue: R }` | Job acknowledged |
-| `failed` | `{ jobId, failedReason, data?, terminal }` | Attempt failed (`terminal: true` when no retries remain) |
-| `progress` | `{ jobId, data: P }` | Worker called `job.updateProgress()` |
-| `stalled` | `{ jobId }` | Stall detector flagged active job |
-| `removed` | `{ jobId, prev }` | Job cancelled or removed |
-| `delayed` | `{ jobId, delay }` | Job entered delayed state |
-| `duplicated` | `{ jobId }` | Push matched existing dedup key |
-| `retried` | `{ jobId, prev }` | Failed job moved back to queue |
-| `waiting-children` | `{ jobId }` | Flow parent waiting on children |
-| `drained` | `{ id }` | Queue drained |
-| `paused` | `{}` | Queue paused |
-| `resumed` | `{}` | Queue resumed |
-| `error` | `(error: Error, event?)` | Transport error or failed job error when listener is attached |
-
-## `BunqueueConfig` (`bunqueue.config.ts`)
-
-Passed to `defineConfig(config)` for server startup validation (all sections optional):
-
-| Section | Key Fields & Defaults |
-| --- | --- |
-| `server` | `tcpPort` (`6789`), `httpPort` (`6790`), `host` (`'0.0.0.0'`), `tcpSocketPath`, `httpSocketPath`, `tlsCertFile`, `tlsKeyFile` |
-| `auth` | `tokens: string[]`, `requireAuthForMetrics` (`false`) |
-| `storage` | `driver` (`'memory' \| 'sqlite' \| 'postgres'`), `dataPath`, `url`, `namespace` (`'default'`), `brokerId`, `poolSize`, `leaseDurationMs`, `pollIntervalMs`, `statementTimeoutMs`, `lockTimeoutMs`, `idleTransactionTimeoutMs`, `maxConcurrentOperations`, `maxQueuedOperations`, `maxSnapshotJobs`, `maxSnapshotPayloadBytes`, `maxCompletedJobs`, `completedRetentionMs`, `removedResultRetentionMs`, `maxRemovedResults` |
-| `telemetry` | `maxPrometheusQueues` (0 disables per-queue Prometheus series) |
-| `cors` | `origins: string[]` (empty by default: no cross-origin access) |
-| `cloud` | `url`, `apiKey`, `instanceId` |
-| `backup` | `enabled`, `bucket`, `accessKeyId`, `secretAccessKey`, `sessionToken`, `region`, `endpoint`, `virtualHostedStyle`, `interval`, `retention`, `prefix` |
-| `timeouts` | `shutdown` (`SHUTDOWN_TIMEOUT_MS`), `stats` (`STATS_INTERVAL_MS`). Note: `worker` and `lock` are ignored; set `WORKER_TIMEOUT_MS` and `LOCK_TIMEOUT_MS` env vars instead |
-| `webhooks` | Note: `maxRetries` and `retryDelay` are ignored in config file; set `WEBHOOK_MAX_RETRIES` and `WEBHOOK_RETRY_DELAY_MS` env vars instead |
-| `logging` | `level` (`'debug' \| 'info' \| 'warn' \| 'error'`), `format` (`'text' \| 'json'`) |
-
-## End-to-End Generic Example
+## Typed End-to-End Example
 
 ```typescript
 import { Queue, Worker, QueueEvents } from 'bunqueue/client';
@@ -211,7 +56,6 @@ await queue.add('welcome', { to: 'user@example.com', subject: 'Hello' });
 ```
 
 :::tip[Related]
-- [Full Auto-Generated API Reference](/reference/) for every exported symbol across versions.
-- [Queue Guide](/guide/queue/) and [Worker Guide](/guide/worker/) for behavioral walkthroughs.
-- [HTTP API](/api/http/) and [TCP Protocol](/api/tcp/) for wire-level payloads.
+- [Full Auto-Generated API Reference](/reference/) for every exported symbol and version.
+- [HTTP API](/api/http/) and [TCP Protocol](/api/tcp/) for wire-level JSON and MessagePack contracts.
 :::

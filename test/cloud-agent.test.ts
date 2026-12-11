@@ -305,11 +305,11 @@ describe('HttpSender', () => {
     server = Bun.serve({
       port: 0,
       fetch: async (req) => {
-        const { unpack } = await import('msgpackr');
+        const { decodeMessagePack } = await import('../src/shared/msgpack');
         const raw = Buffer.from(await req.arrayBuffer());
         const encoding = req.headers.get('content-encoding');
         const buf = encoding === 'zstd' ? Buffer.from(await Bun.zstdDecompress(raw)) : raw;
-        const body = unpack(buf);
+        const body = decodeMessagePack(buf);
         received.push({
           url: new URL(req.url).pathname,
           body,

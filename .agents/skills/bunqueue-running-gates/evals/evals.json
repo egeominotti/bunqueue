@@ -10,7 +10,7 @@
     { "query": "I touched sdk/python/bunqueue/client.py, what do I run before handing off?", "should_trigger": true },
     { "query": "read artifacts/test-sandbox/2026-11-12T20-20-16.500Z and tell me the totals for the evidence", "should_trigger": true },
     { "query": "docker isn't running on this machine, can I just run bun test --parallel=4 instead of the sandbox?", "should_trigger": true },
-    { "query": "run the Debian 13 and Ubuntu 24.04 OrbStack Machines for the release", "should_trigger": false, "note": "bunqueue-running-machine-gates" },
+    { "query": "run the Proxmox Debian 13 VM gate for the release", "should_trigger": false, "note": "bunqueue-running-machine-gates" },
     { "query": "measure push throughput before and after my change", "should_trigger": false, "note": "native benchmarks" },
     { "query": "fix the bug where cancel() leaves a job in the processing map", "should_trigger": false, "note": "bunqueue-fixing-bugs owns the fix" },
     { "query": "write a GitHub Actions workflow for my own app that runs bunqueue tests", "should_trigger": false, "note": "another project" },

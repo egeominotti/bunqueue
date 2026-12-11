@@ -1,6 +1,6 @@
 ---
-title: 'TCP Control Commands: Jobs, Queues, Limits'
-description: 'bunqueue TCP control commands: cancel, update, promote and discard jobs, pause, drain and clean queues, and set rate, concurrency, group and per-queue config.'
+title: 'TCP Control, DLQ & Cron Commands'
+description: 'bunqueue TCP commands for job and queue control, rate and concurrency limits, job groups, deduplication, queue config, dead letter queues, and cron schedules.'
 head:
   - tag: meta
     attrs:
@@ -10,217 +10,46 @@ head:
 
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">api reference · tcp · control</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Steer jobs, queues <em>and limits.</em></h1>
-  <p class="bq-hero-sub">Change individual jobs, pause, drain, clean and obliterate whole queues, and set rate limits, concurrency caps, job group controls and per-queue stall and DLQ configuration.</p>
-</div>
+Wire commands for mutating jobs, controlling queues, configuring rate/concurrency/group limits, managing dead-letter queues, and scheduling cron jobs. Part of the [TCP Protocol Reference](/api/tcp/).
 
 <DocIsoDiagram id="api/tcp/control" />
 
-Part of the [TCP protocol reference](/api/tcp/) (shared framing, auth, pipelining, and response envelope).
+## Job & Queue Control
 
-## Command Quick Reference
-
-| Command | Key Fields | Response | Notes |
+| Command | Key Fields | Response | Rules & Semantics |
 | --- | --- | --- | --- |
-| [`Cancel`](#cancel) | `id` | `{ "ok": true }` | Removes queued or completed job (never `active` or `failed`) |
-| [`Progress`](#progress) | `id`, `progress`, `message?` | `{ "ok": true }` | Updates progress (clamped `0..100`) |
-| [`Update`](#update) | `id`, `data` | `{ "ok": true }` | Replaces job payload (no size limit) |
-| [`ChangePriority`](#changepriority) | `id`, `priority`, `lifo?` | `{ "ok": true }` | Repositions a queued job |
-| [`Promote`](#promote) | `id` | `{ "ok": true }` | Moves a delayed job to waiting |
-| [`MoveToDelayed`](#movetodelayed) | `id`, `delay`, `token?` | `{ "ok": true }` | Moves an active job to delayed (`token` required if leased) |
-| [`Discard`](#discard) | `id`, `token?` | `{ "ok": true }` | Sends job straight to DLQ (`token` required if leased) |
-| [`WaitJob`](#waitjob) | `id`, `timeout?` | `{ "ok": true, "completed": true, "result"?: ... }` | Event-driven wait (`timeout` default 30s, max 600s) |
-| [`Pause`](#pause) / [`Resume`](#resume) / [`IsPaused`](#ispaused) | `queue` | `{ "ok": true }` / `{ "ok": true, "paused": bool }` | Queue pause control |
-| [`Drain`](#drain) / [`Clean`](#clean) / [`Obliterate`](#obliterate) | `queue`, (`grace`, `state?`, `limit?`) | `{ "ok": true, "count"?: N, "ids"?: [...] }` | Bulk removal & queue teardown |
-| [`ListQueues`](#listqueues) | none | `{ "ok": true, "queues": [...] }` | All known queue names |
-| [`RateLimit`](#ratelimit) / [`RateLimitClear`](#ratelimitclear) | `queue`, `limit`, `duration?`, `ttl?` | `{ "ok": true }` | Queue throughput cap |
-| [`SetConcurrency`](#setconcurrency) / [`ClearConcurrency`](#clearconcurrency) | `queue`, `limit` | `{ "ok": true }` | Queue active-job cap |
-| [`GetQueueLimits`](#getqueuelimits) | `queue`, `maxJobs?` | `{ "ok": true, "data": { "limits": { ... } } }` | Live limits and saturation status |
-| [Job Groups (14)](#job-groups) | `queue`, `groupId`, ... | `{ "ok": true, "data": { ... } }` | Group counts, limits, pause, manual rate limit |
-| [Deduplication (3)](#deduplication-introspection) | `queue`, `deduplicationId` or `id` | `{ "ok": true, "data": { ... } }` | Inspect and release dedup keys |
-| [`SetStallConfig` / `GetStallConfig`](#setstallconfig--getstallconfig) | `queue`, `config?` | `{ "ok": true, "config"?: ... }` | Per-queue stall recovery settings |
-| [`SetDlqConfig` / `GetDlqConfig`](#setdlqconfig--getdlqconfig) | `queue`, `config?` | `{ "ok": true, "config"?: ... }` | Per-queue DLQ retention & auto-retry |
-
-## Job & Queue Control Commands
-
-### Cancel
-
-Remove a `waiting`, `prioritized`, `delayed`, `waiting-children`, or `completed` job (deletes payload/result while keeping a payload-free completion record for dependents). `active` and `failed` jobs cannot be cancelled: returns `"Job not found or cannot be cancelled"` if absent, or `"Job cannot be cancelled: not in queue (current state: active)"` (or `failed`).
-
-```jsonc
-{ "cmd": "Cancel", "id": "019ce9d7-..." }
-// -> { "ok": true }
-```
-
-### Progress
-
-Update active job progress (`0..100`, clamped; numeric strings/booleans coerced via `Number(...)`; non-numeric text stores `0` and uses the text as `message` if omitted).
-
-```jsonc
-{ "cmd": "Progress", "id": "019ce9d7-...", "progress": 60, "message": "Encoding video" }
-// -> { "ok": true }
-```
-
-### Update
-
-Replace a job's JSON-serializable `data` in place (unlike `PUSH`, no payload size cap).
-
-```jsonc
-{ "cmd": "Update", "id": "019ce9d7-...", "data": { "to": "new@test.com" } }
-// -> { "ok": true }
-```
-
-### ChangePriority
-
-Reposition a queued job with finite `priority` (default `0`) and optional `lifo`. Fails with `Job not found or not in queue` if not queued.
-
-```jsonc
-{ "cmd": "ChangePriority", "id": "019ce9d7-...", "priority": 50, "lifo": true }
-// -> { "ok": true }
-```
-
-### Promote
-
-Move a delayed job to `waiting` immediately.
-
-```jsonc
-{ "cmd": "Promote", "id": "019ce9d7-..." }
-// -> { "ok": true }
-```
-
-### MoveToDelayed
-
-Move an active job to `delayed` (`delay` ms required and finite; `token` required if locked). Negative delays make the job immediately ready (past `runAt` on memory/SQLite; current time on PostgreSQL); extreme durations clamp at `4.32e15` ms.
-
-```jsonc
-{ "cmd": "MoveToDelayed", "id": "019ce9d7-...", "delay": 60000, "token": "tok-1" }
-// -> { "ok": true }
-```
-
-### Discard
-
-Move a job straight to DLQ (`token` required if actively leased; omitted for unlocked or queued jobs).
-
-```jsonc
-{ "cmd": "Discard", "id": "019ce9d7-...", "token": "tok-1" }
-// -> { "ok": true }
-```
-
-### WaitJob
-
-Event-driven wait for completion (`timeout` default `30000` ms, max `600000` ms; `0` = instant lookup). Returns immediately if already completed, including recent `removeOnComplete` jobs whose result is retained (memory/SQLite: 60s / 1,000 entries; PostgreSQL: completion record).
+| `Cancel` | `id` | `{ "ok": true }` | Removes `waiting`, `prioritized`, `delayed`, `waiting-children`, or `completed` job (keeps payload-free marker for dependents; never cancels `active` or `failed`) |
+| `Progress` | `id`, `progress`, `message?` | `{ "ok": true }` | Updates active job progress (`0..100` clamped; non-numeric text stores `0` and uses text as `message` if omitted) |
+| `Update` | `id`, `data` | `{ "ok": true }` | Replaces JSON-serializable `data` in place (no payload size cap) |
+| `ChangePriority` | `id`, `priority`, `lifo?` | `{ "ok": true }` | Repositions a queued job (`priority` finite, default `0`); fails if not queued |
+| `Promote` | `id` | `{ "ok": true }` | Moves a delayed job to `waiting` immediately |
+| `MoveToDelayed` | `id`, `delay`, `token?` | `{ "ok": true }` | Moves an `active` job to `delayed` (`token` required if locked; clamps at `4.32e15` ms) |
+| `Discard` | `id`, `token?` | `{ "ok": true }` | Moves job straight to DLQ (`token` required if actively leased) |
+| `WaitJob` | `id`, `timeout?` | `{ "ok": true, "completed": true, "result"? }` | Event-driven completion wait (`timeout` default `30000` ms, max `600000` ms; `0` = instant lookup) |
+| `Pause` / `Resume` | `queue` | `{ "ok": true }` | Stop or resume pulling new jobs from `queue` (active jobs continue) |
+| `IsPaused` | `queue` | `{ "ok": true, "paused": bool }` | Check pause state of `queue` |
+| `Drain` | `queue` | `{ "ok": true, "count": N }` | Remove all `waiting`, `prioritized`, and `delayed` jobs |
+| `Clean` | `queue`, `grace`, `state?`, `limit?` | `{ "ok": true, "count": N, "ids": [...] }` | Remove jobs older than `grace` ms (`state`: queued states, `completed`, or `failed`; `limit` default `1000`) |
+| `Obliterate` | `queue` | `{ "ok": true }` | Permanently delete all jobs and metadata for `queue` |
+| `ListQueues` | none | `{ "ok": true, "queues": [...] }` | List all known queue names |
 
 ```jsonc
 { "cmd": "WaitJob", "id": "019ce9d7-...", "timeout": 30000 }
 // -> { "ok": true, "completed": true, "result": { "sent": true } }
-```
 
-### Pause
-
-Stop workers from pulling new jobs from `queue`.
-
-```jsonc
-{ "cmd": "Pause", "queue": "emails" }
-// -> { "ok": true }
-```
-
-### Resume
-
-Resume pulling from a paused queue.
-
-```jsonc
-{ "cmd": "Resume", "queue": "emails" }
-// -> { "ok": true }
-```
-
-### IsPaused
-
-Check whether `queue` is paused.
-
-```jsonc
-{ "cmd": "IsPaused", "queue": "emails" }
-// -> { "ok": true, "paused": false }
-```
-
-### Drain
-
-Remove all `waiting`, `prioritized`, and `delayed` jobs from `queue` (active jobs continue).
-
-```jsonc
-{ "cmd": "Drain", "queue": "emails" }
-// -> { "ok": true, "count": 42 }
-```
-
-### Obliterate
-
-Permanently delete all jobs and metadata for `queue`.
-
-```jsonc
-{ "cmd": "Obliterate", "queue": "emails" }
-// -> { "ok": true }
-```
-
-### Clean
-
-Remove jobs older than `grace` ms, filtered by optional `state` (`waiting`/`delayed`/`prioritized`/`paused` for queued jobs, `completed`, or `failed`) and `limit` (default `1000`).
-
-```jsonc
 { "cmd": "Clean", "queue": "emails", "grace": 86400000, "state": "completed", "limit": 500 }
 // -> { "ok": true, "count": 25, "ids": ["019ce9d7-..."] }
 ```
 
-### ListQueues
+## Rate Limits & Concurrency
 
-List all known queue names. For counts, use `GetJobCounts` or HTTP `GET /queues/summary`.
-
-```jsonc
-{ "cmd": "ListQueues" }
-// -> { "ok": true, "queues": ["emails", "orders"] }
-```
-
-## Rate Limiting & Concurrency Commands
-
-### RateLimit
-
-Limit throughput on `queue` to `limit` jobs per `duration` ms (default `1000`), with optional `ttl` auto-expiry in ms (non-finite/non-positive optionals fall back to defaults).
-
-```jsonc
-{ "cmd": "RateLimit", "queue": "emails", "limit": 100, "duration": 60000, "ttl": 300000 }
-// -> { "ok": true }
-```
-
-### RateLimitClear
-
-Remove the queue rate limit.
-
-```jsonc
-{ "cmd": "RateLimitClear", "queue": "emails" }
-// -> { "ok": true }
-```
-
-### SetConcurrency
-
-Cap concurrent active jobs on `queue` (already-active jobs count toward `limit`).
-
-```jsonc
-{ "cmd": "SetConcurrency", "queue": "emails", "limit": 5 }
-// -> { "ok": true }
-```
-
-### ClearConcurrency
-
-Remove the queue concurrency cap.
-
-```jsonc
-{ "cmd": "ClearConcurrency", "queue": "emails" }
-// -> { "ok": true }
-```
-
-### GetQueueLimits
-
-Read live rate limit, TTL (`-2` when unset), concurrency cap, and saturation flag for `queue`.
+| Command | Key Fields | Response | Notes |
+| --- | --- | --- | --- |
+| `RateLimit` | `queue`, `limit`, `duration?`, `ttl?` | `{ "ok": true }` | Cap throughput to `limit` per `duration` ms (default `1000`), optional `ttl` auto-expiry |
+| `RateLimitClear` | `queue` | `{ "ok": true }` | Remove queue rate limit |
+| `SetConcurrency` | `queue`, `limit` | `{ "ok": true }` | Cap concurrent active jobs on `queue` (already-active jobs count) |
+| `ClearConcurrency` | `queue` | `{ "ok": true }` | Remove queue concurrency cap |
+| `GetQueueLimits` | `queue`, `maxJobs?` | `{ "ok": true, "data": { "limits": { ... } } }` | Live rate limit, TTL (`-2` when unset), concurrency cap, and `maxed` flag |
 
 ```jsonc
 { "cmd": "GetQueueLimits", "queue": "emails" }
@@ -229,7 +58,7 @@ Read live rate limit, TTL (`-2` when unset), concurrency cap, and saturation fla
 
 ## Job Groups
 
-Group depth counts `waiting`, `prioritized`, and `delayed` jobs (excluding `active`). Group IDs must be non-empty strings up to 256 characters, and `max`, `duration`, and `concurrency` must be positive safe integers.
+Group depth counts `waiting`, `prioritized`, and `delayed` jobs (excluding `active`). Group IDs must be non-empty strings up to 256 characters; `max`, `duration`, and `concurrency` must be positive safe integers.
 
 | Command | Request Fields | Response | Notes |
 | --- | --- | --- | --- |
@@ -246,7 +75,7 @@ Group depth counts `waiting`, `prioritized`, and `delayed` jobs (excluding `acti
 | `PauseGroup` | `queue`, `groupId` | `{ "ok": true, "data": { "changed": true } }` | Block new claims from this group |
 | `ResumeGroup` | `queue`, `groupId` | `{ "ok": true, "data": { "changed": true } }` | Allow claims from this group again |
 | `IsGroupPaused` | `queue`, `groupId` | `{ "ok": true, "data": { "paused": false } }` | Check whether group is paused |
-| `RateLimitGroup` | `queue`, `groupId`, `duration` | `{ "ok": true }` | Install an immediate manual cooldown deadline (works even without worker group defaults) |
+| `RateLimitGroup` | `queue`, `groupId`, `duration` | `{ "ok": true }` | Install immediate manual cooldown deadline (works without worker group defaults) |
 
 ## Deduplication Introspection
 
@@ -256,26 +85,67 @@ Group depth counts `waiting`, `prioritized`, and `delayed` jobs (excluding `acti
 | `RemoveDeduplicationKey` | `queue`, `deduplicationId` | `{ "ok": true, "data": { "count": N } }` | Unconditionally release a queue dedup key |
 | `RemoveJobDeduplicationKey` | `id` | `{ "ok": true, "data": { "removed": true } }` | Release key only if `id` is still its registered owner |
 
-## Queue Config Commands
+## Queue Config
 
-### SetStallConfig / GetStallConfig
-
-Manage per-queue stall detection (`enabled`, `stallInterval`, `maxStalls`, `gracePeriod`; numeric strings coerced, non-numeric ignored).
+- **`SetStallConfig` / `GetStallConfig`:** Per-queue stall recovery (`enabled`, `stallInterval`, `maxStalls`, `gracePeriod`).
+- **`SetDlqConfig` / `GetDlqConfig`:** Per-queue DLQ retention and auto-retry (`autoRetry`, `autoRetryInterval`, `maxAutoRetries`, `maxAge` or `null`, `maxEntries`).
 
 ```jsonc
 { "cmd": "SetStallConfig", "queue": "emails", "config": { "enabled": true, "stallInterval": 30000, "maxStalls": 3, "gracePeriod": 5000 } }
-// -> { "ok": true }
-{ "cmd": "GetStallConfig", "queue": "emails" }
-// -> { "ok": true, "config": { "enabled": true, "stallInterval": 30000, "maxStalls": 3, "gracePeriod": 5000 } }
-```
-
-### SetDlqConfig / GetDlqConfig
-
-Manage per-queue DLQ retention and auto-retry (`autoRetry`, `autoRetryInterval`, `maxAutoRetries`, `maxAge` or `null`, `maxEntries`).
-
-```jsonc
 { "cmd": "SetDlqConfig", "queue": "emails", "config": { "autoRetry": true, "autoRetryInterval": 3600000, "maxAutoRetries": 3, "maxAge": 604800000, "maxEntries": 10000 } }
 // -> { "ok": true }
-{ "cmd": "GetDlqConfig", "queue": "emails" }
-// -> { "ok": true, "config": { "autoRetry": true, "autoRetryInterval": 3600000, "maxAutoRetries": 3, "maxAge": 604800000, "maxEntries": 10000 } }
+```
+
+## DLQ
+
+Inspect, retry, purge, or delete dead-letter entries and replay completed jobs.
+
+| Command | Key Fields | Response | Rules & Semantics |
+| --- | --- | --- | --- |
+| `Dlq` | `queue`, `count?`, `filter?` | `{ "ok": true, "jobs": [...], "entries": [...] }` | Filter by `reason`, `olderThan`, `newerThan`, `retriable`, `expired`, `limit`, `offset` |
+| `GetDlqStats` | `queue` | `{ "ok": true, "data": { "stats": { ... } } }` | Totals by reason, queue, `pendingRetry`, `expired`, `oldestEntry`, `newestEntry` |
+| `RetryDlq` | `queue`, `jobId?`, `count?`, `filter?` | `{ "ok": true, "count": N }` | Re-queue failed entries to `waiting` with reset attempts (omit filters to retry all; with `filter`, memory/SQLite honors `filter.limit`/`offset` and ignores `jobId`/`count`, while PostgreSQL combines all three) |
+| `PurgeDlq` | `queue` | `{ "ok": true, "count": N }` | Irreversibly clear all DLQ entries for `queue` |
+| `RemoveDlqJob` | `queue`, `jobId` | `{ "ok": true, "data": { "removed": bool } }` | Permanently delete one DLQ entry (`removed: false` is an idempotent miss) |
+| `RetryCompleted` | `queue`, `id?`, `count?`, `timestamp?` | `{ "ok": true, "count": N }` | Re-queue completed jobs (`completedAt <= timestamp`) back to `waiting` |
+
+```jsonc
+{ "cmd": "Dlq", "queue": "emails", "filter": { "reason": "max_attempts_exceeded", "limit": 50, "offset": 0 } }
+// -> { "ok": true, "jobs": [{ "id": "019ce9d7-...", "queue": "emails", "data": {} }], "entries": [{ "job": { "id": "019ce9d7-..." }, "enteredAt": 1710000000000, "reason": "max_attempts_exceeded", "error": "SMTP timeout", "retryCount": 0 }] }
+
+{ "cmd": "GetDlqStats", "queue": "emails" }
+// -> { "ok": true, "data": { "stats": { "total": 12, "byReason": { "max_attempts_exceeded": 8, "explicit_fail": 4 }, "byQueue": { "emails": 12 }, "pendingRetry": 0, "expired": 0, "oldestEntry": 1710000000000, "newestEntry": 1710003600000 } } }
+```
+
+## Cron
+
+Create, inspect, list, and delete recurring cron or fixed-interval schedules by `name`.
+
+| Command | Key Fields | Response | Notes |
+| --- | --- | --- | --- |
+| `Cron` | `name`, `queue`, `data`, `schedule?` / `repeatEvery?`, `timezone?`, `jobOptions?` | `{ "ok": true, "cron": { ... } }` | Upserts by `name`; `schedule` wins if both `schedule` and `repeatEvery` are supplied |
+| `CronGet` | `name` | `{ "ok": true, "cron": { ... } }` | Errors if not found |
+| `CronList` | none | `{ "ok": true, "crons": [...] }` | Lists all registered schedules |
+| `CronDelete` | `name` | `{ "ok": true }` | Returns `Cron job not found` if absent |
+
+**`Cron` request fields:**
+
+| Field | Type | Default / Rules |
+| --- | --- | --- |
+| `name`, `queue`, `data` | `string`, `string`, `any` | Required; reusing `name` updates the schedule |
+| `jobName` | `string` | `"default"` (top-level `job.name` of spawned jobs) |
+| `schedule` / `repeatEvery` | `string` / `number` | Cron expression (`"*/5 * * * *"`) or positive safe-integer ms (max `4.32e15` ms) |
+| `timezone`, `priority`, `maxLimit` | `string`, `number`, `number` | IANA timezone (`"Europe/Rome"`), finite priority, max total runs before auto-removal |
+| `uniqueKey`, `dedup` | `string`, `object` | Spawned-job dedup key and `{ ttl?, extend?, replace? }` |
+| `skipMissedOnRestart`, `preventOverlap` | `boolean` | Default `true` |
+| `immediately`, `skipIfNoWorker` | `boolean` | Default `false` |
+| `jobOptions` | `object` | `maxAttempts`, `backoff`, `timeout`, `delay`, `stallTimeout`, `removeOnComplete`, `removeOnFail` (same validation as [`PUSH`](/api/tcp/jobs/#push)) |
+
+```jsonc
+{
+  "cmd": "Cron", "name": "daily-cleanup", "queue": "maintenance", "data": { "task": "prune" },
+  "schedule": "0 2 * * *", "timezone": "UTC", "preventOverlap": true,
+  "jobOptions": { "maxAttempts": 3, "timeout": 60000 }
+}
+// -> { "ok": true, "cron": { "name": "daily-cleanup", "jobName": "default", "queue": "maintenance", "schedule": "0 2 * * *", "repeatEvery": null, "nextRun": 1710122400000, "executions": 0, "maxLimit": null, "timezone": "UTC", "priority": 0 } }
 ```

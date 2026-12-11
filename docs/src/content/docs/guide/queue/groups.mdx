@@ -12,58 +12,13 @@ head:
       content: 'job groups, per tenant queue, fifo fairness, prefixKey, QueueGroup, autoBatch, queue forward, edge queue'
 ---
 
-import TldrCard from '@components/diagrams/TldrCard.astro';
-import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">guide · queue</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Fair tenants, clean <em>namespaces.</em></h1>
-  <p class="bq-hero-sub">Stop noisy tenants from starving others with broker-enforced job groups, separate environments on one server with prefixes, and batch or forward producer traffic efficiently.</p>
-</div>
+Isolate noisy tenants inside a single queue with broker-enforced FIFO job groups, partition environments across separate queues with `prefixKey` or `QueueGroup`, and batch or forward producer traffic cleanly.
 
-<TldrCard title="In 30 seconds">
-- **Job Groups (`group: { id }`):** partition **one queue** into round-robin FIFO lanes with per-group concurrency, rate limits, pause/resume, and `maxSize` backpressure.
-- **Namespaces (`prefixKey`, `QueueGroup`):** isolate **separate queues** on one broker by prefixing broker queue keys (dev/staging/prod or domain sets).
-- **Client transport:** TCP `autoBatch` folds concurrent `add()` calls into `PUSHB`; `queue.forward()` drains a local queue to a central broker.
-</TldrCard>
+## Job groups: per-tenant FIFO and fairness
 
-<DocIsoDiagram id="guide/queue/groups" />
-
-<DecisionGrid
-  title="Pick the right isolation boundary"
-  columns={3}
-  cards={[
-    {
-      badge: 'Inside one queue',
-      title: 'Job Groups (group: { id })',
-      summary: 'Round-robin FIFO lanes inside a single queue with broker-enforced per-tenant concurrency, rate windows, and pending depth caps.',
-      bestFor: 'Multi-tenant webhooks, per-customer pipelines, and dynamic tenant counts on one Worker pool.',
-      avoidWhen: 'Tenants need separate queue metrics, DLQs, or cron registries.',
-      tone: 'pink',
-    },
-    {
-      badge: 'Per-instance prefix',
-      title: 'prefixKey',
-      summary: 'Prefixes broker queue keys (e.g. prod:emails) transparently while keeping Queue.name logical.',
-      bestFor: 'Sharing one server across dev/staging/prod, monorepo services, or parallel test runs.',
-      avoidWhen: 'You want one helper to pause, drain, or obliterate several domain queues together.',
-      tone: 'indigo',
-    },
-    {
-      badge: 'Multi-queue helper',
-      title: 'QueueGroup',
-      summary: 'Client organizer that creates prefixed Queue and Worker instances (billing:invoices, billing:payments) with bulk group controls.',
-      bestFor: 'Managing related domain queues together (billing, media, notifications).',
-      avoidWhen: 'You want per-tenant fairness inside one shared Worker.',
-      tone: 'emerald',
-    },
-  ]}
-/>
-
-## Job Groups (Per-Tenant FIFO and Fairness)
-
-Tag jobs in one queue with `group: { id }` to isolate tenants or destinations. Ready groups rotate round-robin (`tenant-a`, `tenant-b`, `tenant-a`), equal-priority jobs inside a group run FIFO, and ungrouped ready jobs are served ahead of grouped ones.
+Tag jobs with `group: { id }` so ready groups rotate round-robin (`tenant-a`, `tenant-b`, `tenant-a`) while equal-priority jobs within a group stay FIFO:
 
 ```typescript
 // Bun: 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
@@ -71,157 +26,104 @@ import { Queue, Worker } from 'bunqueue/client';
 
 const queue = new Queue('webhooks');
 
-// Group IDs: non-empty strings (<= 256 chars, no NUL) or safe integers
+// Group IDs: non-empty strings (<= 256 chars) or safe integers
 await queue.add('deliver', { event: 'created' }, { group: { id: 'tenant-a' } });
 await queue.add('deliver', { event: 'updated' }, {
   group: {
     id: 'tenant-a',
     priority: 1, // 0 is highest; integers 0..2,097,151 run ascending
-    maxSize: 10_000, // atomic pending-depth cap (waiting + prioritized + delayed)
+    maxSize: 10_000, // pending-depth cap (waiting + prioritized + delayed)
   },
 });
 ```
 
-`maxSize` counts only pending jobs (`waiting`, `prioritized`, `delayed`), not active ones. A full group rejects `add()`, atomic `FlowProducer` graphs, and PostgreSQL `addBulk()` transactions; memory/SQLite `addBulk()` keeps earlier accepted entries and throws at the rejected one.
+`maxSize` counts pending jobs only (not active ones) and rejects new adds when full. Ungrouped ready jobs always run ahead of grouped ones.
+
+<DocIsoDiagram id="guide/queue/groups" />
 
 ### Per-group concurrency, rate limits, and overrides
 
-FIFO controls **claim order**, not parallelism. Configure shared broker-enforced `group` defaults on every `Worker` serving the queue, then override individual noisy tenants at runtime:
+FIFO controls claim order, not parallelism. Set shared broker-enforced `group` defaults on your `Worker`, then override noisy tenants at runtime:
 
 ```typescript
 const worker = new Worker('webhooks', deliverWebhook, {
-  concurrency: 50, // total parallel jobs in this process
+  concurrency: 50,
   group: {
     concurrency: 2, // max 2 active jobs per group (1 = strict serial)
     limit: { max: 20, duration: 1000 }, // 20 starts/sec per group across all workers
   },
 });
 
-// Per-tenant overrides (take effect only when the Worker sets that default)
+// Per-tenant runtime overrides (active when the Worker sets that group default)
 await queue.setGroupRateLimit('tenant-a', 5, 1000);
 await queue.setGroupConcurrency('tenant-a', 1);
-await queue.getGroupRateLimit('tenant-a'); // { max: 5, duration: 1000 }
-await queue.getGroupConcurrency('tenant-a'); // 1
-
-// Clear overrides or pause/resume one tenant
 await queue.removeGroupRateLimit('tenant-a');
 await queue.removeGroupConcurrency('tenant-a');
+
+// Pause or resume one tenant without affecting others
 await queue.pauseGroup('tenant-a');
-await queue.isGroupPaused('tenant-a'); // true
 await queue.resumeGroup('tenant-a');
 ```
 
-Inside a processor, `await worker.rateLimitGroup(job, 30_000)` applies a manual cooldown and returns the active job to `waiting` (even without a `group.limit` default). Immediately `return` or `throw Worker.RateLimitError()` so remaining handler code does not run.
+Inside a processor, `await worker.rateLimitGroup(job, 30_000)` applies a manual tenant cooldown and returns the active job to `waiting`; immediately `return` or `throw Worker.RateLimitError()`.
 
-### Autoscaling and depth signals
-
-Read server-authoritative group depth, active counts, and cooldown TTLs directly from the broker:
+### Depth and autoscaling signals
 
 ```typescript
-const tenantDepth = await queue.getGroupJobsCount('tenant-a'); // pending (O(1) server read)
-const totalGroupedDepth = await queue.getGroupsJobsCount(); // pending across all groups
-const tenantActive = await queue.getGroupActiveCount('tenant-a'); // active in group
-const retryInMs = await queue.getGroupRateLimitTtl('tenant-a', 5); // ms, 0 if room, -2 if none
-const jobs = await queue.getGroupJobs('tenant-a', 0, 99); // inclusive end (up to 100)
-const byPriority = await queue.getCountsPerPriorityForGroup('tenant-a');
+const tenantDepth = await queue.getGroupJobsCount('tenant-a'); // O(1) pending count
+const totalGroupedDepth = await queue.getGroupsJobsCount();
+const tenantActive = await queue.getGroupActiveCount('tenant-a');
+const retryInMs = await queue.getGroupRateLimitTtl('tenant-a', 5); // 0 if room, -2 if none
+const jobs = await queue.getGroupJobs('tenant-a', 0, 99); // inclusive end
 ```
 
-`getGroupJobsCount`, `getGroupsJobsCount`, `getGroupActiveCount`, and `getGroupRateLimitTtl` query the broker directly. `getGroupJobs` (inclusive `end`) and `getCountsPerPriorityForGroup` fetch pending queue jobs and filter client-side.
-
-<details>
-<summary>Group persistence across SQLite and PostgreSQL</summary>
-
-- **SQLite:** Persists per-group overrides and pause state across restarts; active fixed windows and manual deadlines reset on restart.
-- **PostgreSQL:** Persists overrides, pause state, manual deadlines, live fixed-window accounting, admission order, and round-robin position across brokers. Inactive scheduler rows reclaim once jobs, overrides, and active windows expire.
-- **Cleanup:** `queue.obliterateAsync()` deletes all jobs and all group configuration for that queue.
-
-</details>
+Overrides and pause state persist across SQLite and PostgreSQL restarts (PostgreSQL also persists live windows and round-robin position across brokers).
 
 ## Namespacing
 
-### `prefixKey`
-
-`prefixKey` prepends a namespace to queue membership, locks, counts, crons, pause state, DLQ, and rate limits while keeping `Queue.name` logical. Pass the same `prefixKey` to both `Queue` and `Worker`.
-
-```typescript
-const devQueue = new Queue('emails', { prefixKey: 'dev:' });
-const devWorker = new Worker('emails', processor, { prefixKey: 'dev:' });
-// External SDKs without prefixKey: open Queue('dev:emails') directly
-```
-
-- `Job.queueName` carries the full prefixed key (`'dev:emails'`).
-- Custom `jobId` stays broker-wide (PostgreSQL: namespace-wide), so prefix custom IDs too (`'dev:order-123'`). `prefixKey` is naming isolation, not authorization.
-
-### `QueueGroup`
-
-`QueueGroup` prefixes related domain queues (`billing:invoices`, `billing:payments`) and adds bulk controls over queues created through that instance. External SDKs interoperate by opening the prefixed name directly.
+Choose between **Job Groups** (per-tenant lanes inside one queue), **`prefixKey`** (prefixes a single queue/worker pair), and **`QueueGroup`** (manages a group of prefixed domain queues together):
 
 ```typescript
 import { QueueGroup } from 'bunqueue/client';
 
-const billing = new QueueGroup('billing');
-const invoices = billing.getQueue('invoices'); // broker key: 'billing:invoices'
-const payments = billing.getQueue('payments'); // broker key: 'billing:payments'
-const worker = billing.getWorker('invoices', async (job) => ({ ok: true }));
+// 1. Per-instance prefixKey (pass the same prefixKey to Queue and Worker)
+const devQueue = new Queue('emails', { prefixKey: 'dev:' });
+const devWorker = new Worker('emails', processor, { prefixKey: 'dev:' });
 
-const names = await billing.listQueuesAsync(); // ['invoices', 'payments']
+// 2. Multi-queue domain organizer (creates 'billing:invoices', 'billing:payments')
+const billing = new QueueGroup('billing');
+const invoices = billing.getQueue('invoices');
+const billingWorker = billing.getWorker('invoices', async () => ({ ok: true }));
+
 await billing.pauseAllAsync();
 await billing.resumeAllAsync();
-const drained = await billing.drainAllAsync();
-await billing.obliterateAllAsync();
+await billing.drainAllAsync();
 ```
 
-| Method | Scope | Description |
-| --- | --- | --- |
-| `getQueue(name, opts?)` / `getWorker(name, fn, opts?)` | Embedded & TCP | Create a prefixed `Queue` or `Worker` in the group |
-| `listQueuesAsync()` | Embedded & TCP | List queues created via this instance (plus embedded manager queues when active) |
-| `pauseAllAsync()` / `resumeAllAsync()` | Embedded & TCP | Pause or resume all queues registered on this instance |
-| `drainAllAsync()` / `obliterateAllAsync()` | Embedded & TCP | Drain or obliterate all queues registered on this instance |
-| `listQueues()`, `pauseAll()`, `resumeAll()`, `drainAll()`, `obliterateAll()` | Embedded only | Synchronous in-process equivalents |
+- External SDKs interoperate by opening the full prefixed queue name directly (`'dev:emails'`, `'billing:invoices'`).
+- Custom `jobId` remains broker-wide (PostgreSQL: namespace-wide), so prefix custom IDs too. `prefixKey` is naming isolation, not authorization.
 
-## Advanced Client Batching and Forwarding
+## Client batching and store-and-forward
 
-### TCP `autoBatch`
-
-In TCP mode, TypeScript `Queue` instances fold concurrent `add()` calls into single `PUSHB` round trips. Sequential `await queue.add(...)` flushes immediately; concurrent `Promise.all(...)` calls share batches automatically.
+In TCP mode, TypeScript `Queue` instances fold concurrent `Promise.all(add(...))` calls into single `PUSHB` batches (`durable: true` jobs bypass the batcher). Call `await queue.disconnect()` on shutdown to flush buffered adds.
 
 ```typescript
-const queue = new Queue('events', {
-  autoBatch: {
-    enabled: true, // default: true
-    maxSize: 50, // flush at 50 entries (default: 50)
-    maxDelayMs: 5, // max buffer wait in ms (default: 5)
-  },
+const events = new Queue('events', {
+  autoBatch: { enabled: true, maxSize: 50, maxDelayMs: 5 },
 });
-```
 
-- **Durable bypass:** `durable: true` jobs bypass the batcher and send individually.
-- **Shutdown & overflow:** Call `await queue.disconnect()` to flush buffered adds; `queue.close()` stops immediately and rejects buffered adds with `AddBatcher stopped`. The pending buffer caps at 10,000 entries and drops the oldest 10% on overflow (`Add buffer overflow - oldest entries dropped`).
-
-<details>
-<summary>autoBatch option coercion rules</summary>
-
-- Constructor fields never throw: `'true'`/`'false'` and `1`/`0` map to booleans (other invalid values keep batching on with one warning).
-- `maxSize < 1` flushes each add, fractions round up, and `Infinity`/`NaN`/non-numbers disable size flushes; invalid or negative `maxDelayMs` flushes immediately (`0`).
-- Each `add()` validates its own `JobOptions` before batching so one invalid job never fails unrelated adds.
-
-</details>
-
-### Store-and-forward (`queue.forward()`)
-
-Drain a local source queue (such as embedded SQLite on an edge device) into a remote bunqueue server, keeping jobs persisted locally while offline. See [IoT & Edge](/guide/iot-edge/) for deployment patterns.
-
-```typescript
-const forwarder = queue.forward({
+// Drain a local embedded SQLite queue to a central server (edge store-and-forward)
+const forwarder = events.forward({
   to: { host: 'queue.example.com', port: 6789, tls: true, token: process.env.BQ_TOKEN },
-  queue: 'central-events', // optional remote queue (default: same)
-  concurrency: 4, // parallel forwards (default: 4)
-  durable: true, // push remotely with durable: true (default: false)
+  queue: 'central-events',
+  concurrency: 4,
+  durable: true,
 });
 
-forwarder.on('forwarded', ({ id, remoteId, name }) => console.log(id, '->', remoteId));
-forwarder.on('error', (err) => console.error(err));
+forwarder.on('forwarded', ({ id, remoteId }) => console.log(id, '->', remoteId));
 await forwarder.close();
 ```
 
-**Next steps:** Combine group limits with [Rate Limiting & Concurrency](/guide/rate-limiting/), or configure consumer concurrency in [Workers](/guide/worker/).
+See [IoT & Edge](/guide/iot-edge/) for offline store-and-forward deployment patterns.
+
+**Next:** [Rate Limiting](/guide/rate-limiting/) · [Worker API](/guide/worker/) · [IoT & Edge](/guide/iot-edge/)

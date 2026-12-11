@@ -35,7 +35,7 @@ import { describe, it, expect, afterEach } from 'bun:test';
 import { TcpClient } from '../src/client/tcp/client';
 import { Worker } from '../src/client/worker';
 import { FrameParser } from '../src/infrastructure/server/protocol';
-import { pack, unpack } from 'msgpackr';
+import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../src/shared/msgpack';
 import type { Socket, TCPSocketListener } from 'bun';
 
 // ---------------------------------------------------------------------------

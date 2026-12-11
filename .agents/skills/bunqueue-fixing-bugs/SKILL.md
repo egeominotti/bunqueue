@@ -69,9 +69,9 @@ Run `bun run test:model` first when the change touches anything on its trigger l
 in [CLAUDE.md](../../../CLAUDE.md#mandatory-gates), and model-check concurrent state
 machines or protocols in `src/` or `sdk/` with TLA+ / TLC
 ([docs/testing.md](../../../docs/testing.md#tla-formal-verification-rules)) when
-fixing races, deadlocks, fencing, batching, or reconnect bugs. Iterate in an isolated
-OrbStack development Machine where you can; a macOS-host run is diagnostic only, and
-the gates are the sandbox and the Machine gate (step 5).
+fixing races, deadlocks, fencing, batching, or reconnect bugs. A macOS-host run is
+diagnostic only; never use OrbStack Machines. Final Linux validation runs in a fresh
+disposable Debian 13 Proxmox KVM VM (step 5) alongside the container sandboxes.
 
 ## 4. Docs and changelog in the same change
 
@@ -88,7 +88,7 @@ the gates are the sandbox and the Machine gate (step 5).
 
 Follow bunqueue-running-gates: `bun run test:sandbox` after any code change (about
 9 minutes; run it in the background), `bun run test:sandbox:sdk` when `sdk/` changed,
-and the final Linux validation in a fresh Ubuntu 24.04 Machine
+and the final Linux validation in a fresh disposable Debian 13 Proxmox VM
 (bunqueue-running-machine-gates).
 Record the gated tree with `git write-tree` and review `summary.md`, not just the exit
 code.

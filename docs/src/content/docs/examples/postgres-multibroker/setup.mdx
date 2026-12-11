@@ -1,0 +1,94 @@
+---
+title: 'PostgreSQL Multi-Broker Setup & Operations'
+description: 'Docker Compose topology for PostgreSQL 19.0 and three bunqueue brokers, N-broker fleet invariants, connection budgets, rollout drills, and verification.'
+head:
+  - tag: meta
+    attrs:
+      property: og:image
+      content: https://bunqueue.dev/og/examples/postgres-multibroker/setup.png
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
+
+Self-contained Docker Compose topology, production fleet operating rules, and functional verification matrix for the [PostgreSQL Multi-Broker Example](/examples/postgres-multibroker/).
+
+<DocIsoDiagram id="examples/postgres-multibroker/docker" />
+
+## Docker
+
+Three stateless brokers share one `postgres:19.0-alpine` database over a private `internal: true` Docker network with `/ready` health checks, authenticated TCP/metrics, and loopback-only host ports (`127.0.0.1:16789/16790`, `:17789/17790`, `:18789/18790`). Full files: [`compose.yaml`](https://github.com/egeominotti/bunqueue/blob/main/examples/postgres-multibroker/compose.yaml) and [`verify.sh`](https://github.com/egeominotti/bunqueue/blob/main/examples/postgres-multibroker/verify.sh).
+
+```yaml title="examples/postgres-multibroker/compose.yaml (excerpt)"
+x-broker-environment: &broker-environment
+  DATA_PATH: ''
+  BUNQUEUE_STORAGE_DRIVER: postgres
+  BUNQUEUE_POSTGRES_URL: postgres://bunqueue:local-demo-only@postgres:5432/bunqueue
+  BUNQUEUE_POSTGRES_NAMESPACE: realistic-example
+  BUNQUEUE_POSTGRES_POOL_SIZE: '4'
+  AUTH_TOKENS: demo-token
+  METRICS_AUTH: 'true'
+
+services:
+  postgres:
+    image: postgres:19.0-alpine
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U bunqueue -d bunqueue']
+
+  broker-a: # broker-b and broker-c use unique BUNQUEUE_BROKER_ID values
+    build: { context: ../.., dockerfile: Dockerfile }
+    depends_on: { postgres: { condition: service_healthy } }
+    environment:
+      <<: *broker-environment
+      BUNQUEUE_BROKER_ID: broker-a
+    healthcheck:
+      test: ['CMD-SHELL', 'wget --spider -q http://127.0.0.1:6790/ready']
+```
+
+| Key Setting | Why It Matters |
+| --- | --- |
+| `DATA_PATH: ''` | Clears the image's SQLite default so PostgreSQL mode starts cleanly |
+| Unique `BUNQUEUE_BROKER_ID` | Prevents session and lease-owner collisions (never `--scale` a static ID) |
+| `/ready` vs `/healthz` | Gate load-balancer traffic on `/ready` (`503` on DB degradation); keep `/healthz` for liveness |
+| `AUTH_TOKENS` + `METRICS_AUTH` | Enforces authenticated TCP and `/prometheus` access |
+
+<Aside type="caution" title="Demo credentials only">
+  `local-demo-only` and `demo-token` are disposable local values. In production, use a secret manager, verified TLS (`sslmode=verify-full`), rotated high-entropy tokens, and non-root containers.
+</Aside>
+
+## Operations
+
+| Fleet Invariant | Required Configuration |
+| --- | --- |
+| Storage driver & URL | `BUNQUEUE_STORAGE_DRIVER=postgres` pointed at one primary DB or HA endpoint |
+| Namespace | Same `BUNQUEUE_POSTGRES_NAMESPACE` across brokers sharing queues (different to isolate envs) |
+| Broker identity | Unique, stable `BUNQUEUE_BROKER_ID` per active process (for example, Pod name) |
+| Binary version | Identical binary for breaking schema bumps; mixed `vN`/`vN+1` supported during additive expand rollouts (`min_compatible_version <= vN`) |
+| Clock & storage | Unset `DATA_PATH`; PostgreSQL DB time governs leases |
+
+- **PostgreSQL connection budget:** Each broker defaults to 4 pooled SQL connections plus 1 `LISTEN` channel: `required connections = brokers * (poolSize + 1) + admin/monitoring headroom` (10 brokers at pool size 4 need 50 connections plus headroom).
+- **Traffic routing & triage:** Place one TCP L4 load balancer or Kubernetes Service in front of `/ready` brokers. Point [`bunqueue top`](/guide/top/) at the Service VIP to auto-discover peers in **`[8] Nodes`**, or pass `--nodes` (`BUNQUEUE_NODES`) to aggregate throughput and tail latency across nodes.
+- **Upgrades & backups:** Additive schema releases (`1 <= min_compatible_version <= vN`) support zero-downtime `RollingUpdate`; breaking bumps fail closed (drain old brokers, migrate with one new broker, then start the rest). Use PostgreSQL-native physical backups and PITR rather than bunqueue's SQLite S3 tool; PITR restores can replay recently ACKed jobs, so keep external side effects idempotent.
+- **Pre-launch drills:** Kill an active broker to test lease recovery and stale-token fencing, reset DB connections to test reconnect, replay the DLQ across peers, and rehearse a PostgreSQL restore into a clean cluster.
+
+## Verification
+
+Run the entire suite in disposable Linux containers from the repository root:
+
+```bash
+./examples/postgres-multibroker/verify.sh
+```
+
+`verify.sh` creates an isolated Compose project, runs every scenario under a 60s deadline (`BUNQUEUE_EXAMPLE_SCENARIO_TIMEOUT_MS`), and removes all containers, volumes, networks, and local images on exit (including errors, timeouts, `SIGINT`, and `SIGTERM`).
+
+| Scenario | Verified Assertions |
+| --- | --- |
+| `topology` | 3x `/healthz` + `/ready`, unauthenticated `/prometheus` rejected, authenticated metrics returned |
+| `multi-queue` | 3 queues/workers across brokers A/B/C, priority order, delayed hold + promote, retry, progress, logs, events, results |
+| `reliability` | Global concurrency handoff, shared fixed-window rate limit, concurrent custom-ID race, global pause, DLQ inspect + replay |
+| `flow` | Atomic 5-node, 3-level cross-queue DAG, strict child ordering, exactly-once execution, `getFlow()` + durable result |
+
+- **Cleanup & unit checks:** Exit trap leaves `0` containers, `0` volumes, `0` networks, and `0` local project images (even on forced 1ms timeout failures). Unit regressions live in [`test/postgres-multibroker-example.test.ts`](https://github.com/egeominotti/bunqueue/blob/main/test/postgres-multibroker-example.test.ts).
+- **Scope boundary:** Functional correctness suite, not a throughput benchmark or PostgreSQL primary-failover certification (covered separately by the repository's crash, model-based, SDK conformance, and sandbox suites).
+
+Back to the [walkthrough and code excerpts](/examples/postgres-multibroker/).

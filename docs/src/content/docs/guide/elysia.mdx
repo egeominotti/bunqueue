@@ -8,21 +8,7 @@ head:
       content: https://bunqueue.dev/og/guide/elysia.png
 ---
 
-import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
-
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">guide · elysia</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Background jobs for <em>Elysia.</em></h1>
-  <p class="bq-hero-sub">Combine <a href="https://elysiajs.com">Elysia</a>'s compile-time schema validation with bunqueue so malformed payloads are rejected at the HTTP edge before entering a queue.</p>
-</div>
-
-<DocIsoDiagram id="guide/elysia" />
-
-This page covers Elysia-specific idioms (`t.Object()` edge validation and plugins). For the shared `queues.ts` singleton, separate TCP workers, and `shutdownManager()`, see [Framework Integrations](/guide/integrations/).
-
-## Minimal validated app
-
-Validate request bodies with `t.Object()` at the HTTP edge so malformed payloads never enter the queue or pollute the DLQ:
+Combine [Elysia](https://elysiajs.com)'s schema validation with bunqueue so malformed payloads are rejected at the HTTP edge before entering a queue or polluting the DLQ. For the shared `queues.ts` singleton, separate TCP workers, and `shutdownManager()`, see [Project Structure](/guide/quickstart/#project-structure).
 
 ```typescript
 import { Elysia, t } from 'elysia';
@@ -32,7 +18,7 @@ interface EmailJob { to: string; subject: string; body: string }
 
 const storage = { embedded: true, dataPath: './data/bunq.db' } as const;
 const emails = new Queue<EmailJob>('emails', storage);
-new Worker<EmailJob>('emails', async (job) => ({ sent: true }), { ...storage, concurrency: 3 });
+new Worker<EmailJob>('emails', async () => ({ sent: true }), { ...storage, concurrency: 3 });
 
 new Elysia()
   .post('/emails', async ({ body }) => ({ jobId: (await emails.add('send', body)).id, status: 'queued' }), {
@@ -47,7 +33,7 @@ new Elysia()
 
 ## Reusable queue plugin (`decorate` + `derive`)
 
-Wrap your singleton queues from [`queues.ts`](/guide/integrations/#1-define-queues-once-queuests) in a named Elysia plugin so any route group enqueues with full inference:
+Wrap your singleton queues from [`queues.ts`](/guide/quickstart/#project-structure) in a named Elysia plugin so any route group enqueues with full type inference:
 
 ```typescript
 import { Elysia, t } from 'elysia';
@@ -81,15 +67,15 @@ app
     if (!job) return status(404, { error: 'Job not found' });
     return { id: job.id, progress: job.progress, result: job.returnvalue ?? null, error: job.failedReason ?? null };
   }, { params: t.Object({ id: t.String() }) })
-  // In TCP mode, await queues.emails.getJobCountsAsync()
-  .get('/health', ({ queues }) => ({ status: 'ok', queues: { emails: queues.emails.getJobCounts() } }));
+  .get('/health', async ({ queues }) => ({
+    status: 'ok',
+    queues: { emails: await queues.emails.getJobCountsAsync() },
+  }));
 ```
 
-## Elysia-specific tips
+## Tips
 
 - **Validate at the route edge:** rejecting bad payloads via `t.Object()` prevents poison jobs from burning retries and filling the [Dead Letter Queue](/guide/dlq/).
-- **Protect the event loop:** offload CPU-bound work to a [separate worker process](/guide/integrations/#2-split-workers-into-a-separate-process) or [CPU-Intensive Workers](/guide/cpu-intensive-workers/).
+- **Protect the event loop:** offload CPU-bound work to a [separate worker process](/guide/quickstart/#project-structure) or [CPU-Intensive Workers](/guide/cpu-intensive-workers/).
 
-:::tip[Related Guides]
-- [Framework Integrations](/guide/integrations/) · [Hono Integration](/guide/hono/) · [Dead Letter Queue](/guide/dlq/)
-:::
+**Next:** [Project Structure](/guide/quickstart/#project-structure) · [Hono Integration](/guide/hono/) · [Dead Letter Queue](/guide/dlq/)

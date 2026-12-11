@@ -35,7 +35,7 @@ export async function loadRawSource(
 export function homepageAgentMarkdown(site: string, version: string): string {
   const base = site.replace(/\/$/, '');
   return [
-    `bunqueue (v${version}) is a free, MIT-licensed job queue and durable workflow engine for background jobs, AI apps, LLM APIs, and GPU workers. Written in TypeScript for Bun with \`msgpackr\` as its only direct runtime dependency.`,
+    `bunqueue (v${version}) is a free, MIT-licensed job queue and durable workflow engine for background jobs, AI apps, LLM APIs, and GPU workers. Written in TypeScript for Bun with zero direct runtime dependencies.`,
     '',
     '## Core capabilities',
     '',

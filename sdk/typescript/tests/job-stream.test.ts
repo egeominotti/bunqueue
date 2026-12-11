@@ -2,7 +2,7 @@
 
 import { describe, expect, test } from 'bun:test';
 import { createServer, type Socket } from 'node:net';
-import { Packr } from 'msgpackr';
+import { encodeMessagePack } from '../src/msgpack-encode.js';
 import { Bunqueue as CanonicalBunqueue, Queue as CanonicalQueue } from '../dist/index.js';
 import { Bunqueue } from '../src/bunqueue/bunqueue.js';
 import { Connection } from '../src/connection.js';
@@ -13,8 +13,7 @@ import { decodeFrame, FrameParser, frame } from '../src/frame.js';
 import { Job } from '../src/job.js';
 import { Queue } from '../src/queue.js';
 
-const packr = new Packr({ useRecords: false });
-const pack = (msg: Record<string, unknown>) => frame(packr.pack(msg));
+const pack = (msg: Record<string, unknown>) => frame(encodeMessagePack(msg));
 const chunkFrame = (jobId: string, seq: number, data: unknown, timestamp = 10) =>
   pack({ type: 'stream', jobId, chunk: { seq, event: 't', data, timestamp } });
 

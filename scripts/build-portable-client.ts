@@ -31,7 +31,6 @@ const portable = await Bun.build({
   format: 'esm',
   splitting: true,
   minify: { whitespace: true, syntax: true },
-  external: ['msgpackr'],
   plugins: [
     {
       name: 'canonical-client-runtime-boundaries',
@@ -69,7 +68,6 @@ const embedded = await Bun.build({
   target: 'bun',
   format: 'esm',
   minify: { whitespace: true, syntax: true },
-  external: ['msgpackr'],
   plugins: [
     {
       name: 'record-embedded-sources',

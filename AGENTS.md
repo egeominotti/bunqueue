@@ -99,12 +99,13 @@ network clients for other runtimes. Map:
 
 ## Validation
 
-Run repository tests in an isolated OrbStack Machine by default (macOS host is
-diagnostic only). Final Linux validation needs fresh disposable Machines (Ubuntu
-24.04 native, plus Debian 13 for releases, `--isolated --isolate-network`, no
-mounts or secrets); Machine gates supplement sandboxes. Each TCP test uses a fresh
-server, dynamic ports, and unique temp SQLite dir. Benchmarks run only on native
-macOS: [docs/testing.md](docs/testing.md#agent-test-rules). Narrow iteration:
+Never use OrbStack Machines or macOS virtualization for Linux validation (macOS
+host is diagnostic only). Final Linux validation (candidates and releases) runs
+in a fresh disposable Debian 13 Proxmox KVM VM (`--cpu host`, `--balloon 0`, no
+mounts or secrets, `BUNQUEUE_PROXMOX_HOST` via env, `qm destroy --purge` on exit;
+`proxmox-gate.sh` supplements sandboxes). Each TCP test uses a fresh server,
+dynamic ports, and unique temp SQLite dir. Benchmarks follow
+[docs/testing.md](docs/testing.md#agent-test-rules). Narrow iteration:
 
 ```bash
 BUNQUEUE_EMBEDDED=1 bun test test/path-to-test.test.ts

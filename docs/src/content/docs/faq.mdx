@@ -10,11 +10,21 @@ head:
 
 import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">reference · faq</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">bunqueue FAQ: <em>Asked, answered.</em></h1>
-  <p class="bq-hero-sub">Direct answers on storage, modes, performance, retries, scaling, workflows, and migration. Hit a runtime error? Jump to <a href="/troubleshooting/">Troubleshooting</a>.</p>
-</div>
+Direct answers on storage, deployment modes, AI/GPU workloads, performance, reliability, and migration. Hit a runtime error? Jump to [Troubleshooting](/troubleshooting/).
+
+## Basics
+
+### What is bunqueue?
+
+A free, MIT-licensed job queue and durable workflow engine for background jobs, AI apps, LLM APIs, and GPU workers. Producers push JSON jobs (with optional TPM `weight` and capability `tags`) onto named queues, and workers across TypeScript, Python, Go, and Rust process them with retries, live `job.stream()` SSE output, cron schedules, DLQ handling, and durable sagas on SQLite WAL or PostgreSQL 17-19 ([Quick Start](/guide/quickstart/), [AI & GPU Guide](/guide/ai-gpu-queues/)).
+
+### Does it run on Node.js or other languages?
+
+The broker and embedded engine require Bun 1.4.0+ (standalone binaries and Docker images bundle Bun), while producers and workers run anywhere via official zero-dependency TCP SDKs for [TypeScript (Node.js, Deno, Bun, Cloudflare Workers), Python, Go, and Rust](/guide/sdks/).
+
+### Why SQLite instead of Redis?
+
+For single-node deployments, SQLite WAL removes an external service to monitor, patch, and back up (built-in [S3 backup](/guide/backup/) is included). When brokers must scale horizontally across pods, switch server storage to PostgreSQL 17-19 ([bunqueue vs BullMQ](/guide/comparison/)).
 
 <OpsIsoDiagram
   variant="faq-decision"
@@ -23,167 +33,65 @@ import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
   caption="<strong>Never locked in:</strong> start embedded in one Bun app, move to a standalone SQLite container, or scale onto PostgreSQL 17-19 in Kubernetes without rewriting your job handlers."
 />
 
-## Basics
-
-### What is bunqueue?
-
-A free, MIT-licensed job queue and durable workflow engine for everyday background jobs, AI apps, LLM APIs, and GPU workers. Producers push JSON jobs (with optional TPM `weight` and capability `tags`) onto named queues, and workers across TypeScript, Python, Go, and Rust process them with retries, live `job.stream()` SSE output, cron schedules, DLQ handling, and durable sagas on SQLite WAL or PostgreSQL 17-19 ([Quick Start](/guide/quickstart/), [AI & GPU Guide](/guide/ai-gpu-queues/)).
-
 ## AI Agents, LLMs & GPU Fleets
 
-### How do I rate-limit LLM jobs by Tokens Per Minute (TPM) instead of requests?
+### How do I rate-limit LLM jobs by Tokens Per Minute (TPM)?
 
-Set your queue's token budget with `await queue.setGlobalRateLimitAsync(maxTokens, 60_000)` and pass each job's estimated prompt and completion token cost via `{ weight: 4_200 }` (`1..Number.MAX_SAFE_INTEGER`, default `1`). `weight` applies across queue token buckets, per-tenant [Job Groups](/guide/queue/groups/), and worker `limiter` budgets, uses 64-bit `BIGINT` in PostgreSQL schema v25, and admits oversize prompts (`weight > limit`) solo on a full bucket or empty window so large requests never deadlock the queue ([Weighted Rate Limiting](/guide/rate-limiting/#weighted-rate-limiting-tpm)).
+Set your queue's token budget with `await queue.setGlobalRateLimitAsync(maxTokens, 60_000)` and pass each job's estimated token cost via `{ weight: 4_200 }`. `weight` applies across queues, per-tenant [Job Groups](/guide/queue/groups/), and workers, and admits oversize prompts solo once the bucket refills ([Weighted Rate Limiting](/guide/rate-limiting/#weighted-rate-limiting-tpm)).
 
-### How do I route jobs to specific GPUs (H100, A100), regions, or pre-loaded models on one queue?
+### How do I route jobs to specific GPUs (H100, A100) or warm models on one queue?
 
-Tag jobs on enqueue with `tags: ['gpu:h100', 'region:eu', 'model:llama3']` and configure workers with `tags: ['gpu:h100', 'region:eu']` (supported across TypeScript, Python, Go, Rust, HTTP, and TCP). Workers use stateless ALL (`@>`) containment so a worker only claims jobs carrying every tag it requires, while preserving strict per-group FIFO and using a partial GIN index on ready jobs in PostgreSQL schema v26 ([AI & GPU Queues](/guide/ai-gpu-queues/#2-capability-and-gpu-tag-routing)).
+Tag jobs on enqueue with `tags: ['gpu:h100', 'region:eu', 'model:llama3']` and configure workers with `tags: ['gpu:h100', 'region:eu']`. Workers use stateless ALL (`@>`) containment while preserving strict per-group FIFO ([AI & GPU Queues](/guide/ai-gpu-queues/#2-capability-and-gpu-tag-routing)). Add `minWaitMs` and `minWaiting` on spot/fallback workers so overflow pools wake only under backlog spikes.
 
-### How do I stream LLM tokens from background workers to browsers via SSE?
+### How do I stream LLM tokens from workers to browsers via SSE?
 
-Call `await job.stream(chunk, { event: 'token' })` inside any active worker (supported across TypeScript, `SandboxedWorker`, Python, Go, Rust, and HTTP `POST /jobs/:id/stream`). Consumers subscribe via `queue.streamJob(id)` or connect browsers directly to HTTP `GET /jobs/:id/stream` (`text/event-stream` with `Last-Event-ID` / `?afterSeq=` replay, `X-Accel-Buffering: no`, and terminal `event: done`). Streams are lease-fenced, keep monotonic sequence numbers across retries, bound retention to `1,024` chunks / `2 MiB` (`5 min` post-terminal TTL), and fan out across multi-broker PostgreSQL v27 clusters ([Live Job Streaming](/guide/streaming/)).
+Call `await job.stream(chunk, { event: 'token' })` inside any worker (TypeScript, Python, Go, Rust, or HTTP). Consume via `queue.streamJob(id)` or connect browsers directly to `GET /jobs/:id/stream` (`Last-Event-ID` replay, lease-fenced, bounded retention, and multi-broker PostgreSQL fan-out; see [Live Job Streaming](/guide/streaming/)).
 
-### How do I configure overflow or fallback worker tiers with `minWaitMs` and `minWaiting`?
-
-Set `minWaitMs` (minimum ready wait age in ms) and/or `minWaiting` (minimum matching ready queue depth) on overflow or spot-GPU workers. Both predicates are stateless, compose in `AND` with `tags`, and keep unfiltered primary workers in the immediate waiter lane so burst pools wake only when primary capacity saturates ([Worker Guide](/guide/worker/#capability-routing-and-overflow-predicates)).
-
-### Why SQLite instead of Redis?
-
-For single-node deployments, SQLite eliminates an external service to install, monitor, and patch, while Bun's native bindings keep local I/O fast and backups are one snapshot or built-in [S3 backup](/guide/backup/). When brokers must scale horizontally, switch server storage to PostgreSQL 17-19. See [bunqueue vs BullMQ](/guide/comparison/).
-
-### Does it run on Node.js or other languages?
-
-The broker and embedded engine require Bun (for `bun:sqlite`, `Bun.serve`, and `Bun.listen`), but producers and workers run anywhere via official TCP SDKs for [TypeScript (Node.js, Deno, Bun, Cloudflare Workers), Python, Go, and Rust](/guide/sdks/). `bunqueue-client` matches `bunqueue/client` (`Queue`, `Worker`, `QueueEvents`, `FlowProducer`, Simple Mode); on Node.js/Deno pass `embedded: false` with `connection` and await `*Async` methods.
-
-### What are the requirements and install size?
-
-The package server and embedded runtime need Bun 1.4.0+ on macOS, Linux, or Windows; standalone binaries and Docker images bundle Bun. It has **one** runtime dependency (`msgpackr`), uses native `Bun.cron.parse()`, and keeps `@modelcontextprotocol/sdk` as an optional peer for the [MCP server](/guide/mcp/) ([Installation](/guide/installation/)).
-
-## Modes and storage
+## Modes, storage & backups
 
 ### What is the difference between embedded and server mode?
 
-**Embedded mode** (`{ embedded: true }`) runs inside your Bun process on memory or one-file SQLite. **Server mode** (`bunqueue start`) serves clients over TCP `:6789` as either one SQLite broker or multiple active brokers on PostgreSQL 17-19. Never open one SQLite file from two processes.
+**Embedded mode** (`{ embedded: true }`) runs inside one Bun process on memory or one SQLite file (`dataPath`). **Server mode** (`bunqueue start`) serves clients over TCP `:6789` and HTTP `:6790` as either one SQLite broker or multiple active brokers on PostgreSQL 17-19. Never open one SQLite file from two processes.
 
-### Where is my data stored?
+### How do persistence and backups work?
 
-In memory (cleared on restart) unless configured. Pass `dataPath` in embedded mode, `--data-path` / `BUNQUEUE_DATA_PATH` for a SQLite server, or `BUNQUEUE_STORAGE_DRIVER=postgres` + `BUNQUEUE_POSTGRES_URL` for PostgreSQL multi-broker mode:
-
-```bash
-BUNQUEUE_DATA_PATH=./data/production.db bunqueue start
-
-# Multi-broker PostgreSQL 17-19 (19.0 recommended)
-BUNQUEUE_STORAGE_DRIVER=postgres \
-BUNQUEUE_POSTGRES_URL='postgres://bunqueue:secret@postgres:5432/bunqueue' \
-BUNQUEUE_BROKER_ID=broker-a \
-bunqueue start
-```
-
-### How does persistence work?
-
-SQLite uses WAL mode with a ~10 ms write buffer for throughput; pass `{ durable: true }` when `add()` must commit before resolving. PostgreSQL executes every mutation transactionally, claims jobs across brokers with `SKIP LOCKED`, and fences stale completions with database-clock leases ([Storage Backends](/guide/databases/)).
-
-### Can I use PostgreSQL or MySQL instead of SQLite?
-
-**PostgreSQL 17-19 is supported in standalone server mode** (19.0 recommended) for shared multi-broker fleets. SQLite remains the default and only persistent embedded backend; MySQL is not supported.
-
-### How do I back up and restore?
-
-For SQLite, enable built-in S3 snapshots (`S3_BACKUP_ENABLED=1`) or copy a safe SQLite backup, and restore via `bunqueue backup list` and `bunqueue backup restore <key> --force` ([S3 Backup](/guide/backup/)). For PostgreSQL, use native database backups and PITR.
+Without `dataPath` or `BUNQUEUE_POSTGRES_URL`, storage is in memory. SQLite uses WAL mode with ~10 ms buffered writes (pass `{ durable: true }` for synchronous commits) and built-in [S3 Backup](/guide/backup/). **PostgreSQL 17-19** (standalone server mode only; MySQL unsupported) commits transactionally with `SKIP LOCKED` claims, database-clock leases, and DB-native backups/PITR ([Storage Backends](/guide/databases/)).
 
 ## Performance
 
 ### How fast is it?
 
-Native benchmarks hit **186,384 jobs/s** embedded `addBulk`, **158,779 jobs/s** TCP `PUSHB`, and **60,835 / 27,191 ops/s** sequential durable adds. Against BullMQ 6.7.12 on Redis 8.10.2 (Ryzen 9 9950X, 5 reps, December 10, 2026), **bunqueue 2.9.27** in memory reaches **302,888 jobs/s** bulk add (**4.59x**), **318,322 jobs/s** 64 in-flight (**3.48x**), **86,428 jobs/s** 4-worker drain (**1.82x**), **15,279 jobs/s** retries (**2.15x**), and **3.25 ms** delayed p50 (**13.04x** closer to due time); on disk, bunqueue leads bulk add **1.16x** (`60,506` vs `52,334 jobs/s`), delayed accuracy **3.59x** (`11.5` vs `41.5 ms`), and drains `7,654 jobs/s` (`2.29x` faster than `v2.9.26`), while Redis AOF `everysec` leads sustained single-node disk drains (`4.9x-5.1x`). Compared to `v2.9.26`, `v2.9.27` cuts 1M-job RSS by **-50.7%** on Linux Ryzen 9 9950X (`1,180 MiB`) and **-60.5%** on native macOS (`784 B/job`), lifts Embedded SQLite WAL drain **+60.8%** (`7,269 jobs/s`), lowers `durable: true` `p99` **-91.9%** (`149.8 us`), speeds up `retryDlq()` **4.71x**, and cuts `bunqueue-mcp` 25-session HTTP RSS **-69.4%**. See [Benchmarks](/guide/benchmarks/), [Benchmark vs BullMQ](/guide/bullmq-benchmark/), and [bunqueue v2.9.27](/blog/bunqueue-v2-9-27/).
+Native benchmarks reach **186,384 jobs/s** embedded SQLite `addBulk`, **158,779 jobs/s** TCP `PUSHB`, and **60,835 / 27,191 ops/s** synchronous `durable: true` adds, while in-memory comparisons against BullMQ 6.7.12 on Redis 8.10.2 lead bulk add by **4.59x** (`302,888 jobs/s`) and delayed-job precision by **13.0x** (`3.25 ms` p50). On disk, bunqueue leads bulk add (`60,506` vs `52,334 jobs/s`) and delayed accuracy (`11.5` vs `41.5 ms`), while Redis AOF `everysec` leads sustained single-node disk drains and uses ~2x less RAM at 1M queued jobs. See [Benchmarks](/guide/benchmarks/) and [bunqueue vs BullMQ](/guide/bullmq-benchmark/).
 
 ### How do I get more throughput?
 
-In order of impact: increase worker `concurrency`, batch inserts with `queue.addBulk()` (TCP auto-batches concurrent `add()` calls by default), and raise worker `batchSize` to batch pulls and ACKs ([Worker Guide](/guide/worker/)).
+Raise worker `concurrency`, batch enqueues with `queue.addBulk()` (TCP auto-batches concurrent `add()` calls by default), and increase worker `batchSize` ([Worker Guide](/guide/worker/)).
 
-## Jobs, retries, and reliability
+## Jobs, reliability & production
 
-### How does deduplication work?
+### How do deduplication, retries, and stall recovery work?
 
-Pass a `jobId` to return the active or waiting job instead of adding a duplicate:
-
-```typescript
-await queue.add('charge', data, { jobId: `order-${orderId}` });
-```
-
-Memory/SQLite track custom IDs in a bounded cache (50,000 IDs default); PostgreSQL checks database identity. Once a job completes or enters the DLQ, its ID can be reused, so always keep external effects idempotent in app code ([Deduplication](/guide/queue/deduplication/), [SDK Guide](/guide/sdks/)).
-
-### How do retries and backoff work?
-
-Set `attempts` and `backoff` (`backoff: 1000` gives jittered exponential delays ~2s, ~4s, ~8s capped at 1 hour; `{ type: 'fixed' | 'exponential', delay, maxDelay }` matches BullMQ):
-
-```typescript
-await queue.add('task', data, { attempts: 5, backoff: 1000 });
-```
-
-See [Errors & Retries](/guide/worker/errors/) and [SDK Guide](/guide/sdks/).
-
-### What happens when a worker crashes mid-job?
-
-Workers send periodic heartbeats; if a worker goes silent, stall detection marks active jobs stalled and requeues them automatically. After `maxStalls`, the job moves to the DLQ instead of looping forever ([Worker Reliability](/guide/worker/reliability/)).
-
-### What is the dead letter queue?
-
-The DLQ holds jobs that exhausted retries, threw an unrecoverable error, or hit `maxStalls`. Inspect entries, filter by failure reason, enable scheduled auto-retry, or replay manually via `await queue.retryDlqAsync()` ([Dead Letter Queue](/guide/dlq/)).
-
-### Can I control processing order?
-
-FIFO is default at equal priority. Higher `priority` values run first, `{ lifo: true }` runs newest-first (ahead of FIFO at equal priority), and [Job Groups](/guide/queue/groups/) enforce multi-tenant fairness.
-
-## Scaling and production
-
-### Can I run multiple workers and multiple brokers?
-
-Yes. Any number of workers can connect over TCP to one SQLite broker. For multiple active brokers, run server mode on PostgreSQL 17-19, where brokers share authoritative rows, leases, limits, crons, and events while DB HA, load balancing, and backups stay operator responsibilities ([Deployment Guide](/guide/deployment/)).
+- **Deduplication:** pass `{ jobId: 'order-123' }` or `deduplication: { id, ttl }` to suppress duplicates while unfinished; keep external side effects idempotent because IDs can be reused after completion ([Deduplication](/guide/queue/deduplication/)).
+- **Retries & DLQ:** configure `attempts` and `backoff` (`{ type: 'fixed' | 'exponential', delay, maxDelay }`); exhausted or `UnrecoverableError` jobs move to the [Dead Letter Queue](/guide/dlq/).
+- **Stalls:** missed worker heartbeats automatically requeue active jobs up to `maxStalls` ([Worker Reliability](/guide/worker/reliability/)).
+- **Ordering:** FIFO by default; higher `priority` runs first, `{ lifo: true }` runs newest-first, and [Job Groups](/guide/queue/groups/) provide per-tenant FIFO fairness.
 
 ### Is bunqueue production-ready?
 
-Yes. Retries with jittered backoff, stall recovery, DLQ, rate limiting, native TLS with `SIGHUP` reload, Prometheus metrics, and S3 backups (SQLite) are built in ([Production Readiness](/guide/production/), [Security](/security/)).
+Yes. Retries, stall recovery, DLQ, rate limiting, native TLS with `SIGHUP` reload, Prometheus metrics, S3 backups, and PostgreSQL 17-19 multi-broker HA ship built in ([Deployment & Production Checklist](/guide/deployment/#production-checklist), [Security](/security/)).
 
-## Migration and workflows
+## Migration & workflows
 
-### Can I migrate from BullMQ or another queue?
+### Can bunqueue replace BullMQ without Redis, and how does it compare to BullMQ Pro?
 
-From BullMQ, swap the import to `bunqueue/client` (or `bunqueue-client`), drop the Redis config, and apply the five small differences in the [Migration Guide](/guide/migration/). From other queues, export JSON and load with `queue.addBulk()`.
+Yes. Swap the import to `bunqueue/client` (Bun) or `bunqueue-client` (Node.js/Deno), replace Redis config with `{ embedded: true, dataPath }` or TCP `connection`, and check the five minor differences in the [Migration Guide](/guide/migration/). bunqueue is 100% MIT-licensed: per-tenant FIFO Job Groups, native `batch` processing, `AbortSignal`, `QueuePro`/`WorkerPro` aliases, Durable Workflows, `bunqueue top`, Web Dashboard, and the MCP server are all free ([bunqueue vs BullMQ](/guide/comparison/#bullmq-pro-licensing-vs-mit-bunqueue)).
 
-### Can bunqueue replace BullMQ without Redis?
+### When should I use the Workflow Engine instead of `FlowProducer`?
 
-Yes. bunqueue mirrors BullMQ's `Queue`, `Worker`, `QueueEvents`, `FlowProducer`, and `upsertJobScheduler` APIs without requiring Redis. Swap the package import to `bunqueue/client` (Bun) or `bunqueue-client` (Node.js/Deno), replace the Redis connection object with `{ embedded: true, dataPath }` or TCP `connection`, and check the five behavioral differences in the [Migration Guide](/guide/migration/).
+Use [`FlowProducer`](/guide/flow/) for polyglot parent-child job DAGs. Use the [Workflow Engine](/guide/workflow/) for multi-step TypeScript sagas with automatic `compensate` rollback, branching, durable `.sleep()`, and `.waitFor()` human approvals (pass `dataPath` or `postgres` for crash survival).
 
-### How does bunqueue compare to BullMQ Pro pricing?
+### How do I run background jobs in Bun without PM2 or `setInterval`?
 
-bunqueue is 100% free and MIT-licensed. Features that require a commercial BullMQ Pro license (per-tenant FIFO Job Groups, native processor batching `batch`, `AbortSignal` cancellation, and `QueuePro`/`WorkerPro` aliases) ship built-in at zero cost alongside Durable Saga Workflows, `bunqueue top`, the Web Dashboard, and the 79-tool MCP server. Basic `FlowProducer` is MIT in both projects; see [bunqueue vs BullMQ](/guide/comparison/#bullmq-pro-licensing-vs-mit-bunqueue).
+Pass `{ embedded: true, dataPath: './data/jobs.db' }` for persistent in-process jobs and cron schedules, or run `bunqueue start` when scaling workers independently ([Bun Background Processes](/guide/bun-background-jobs/)).
 
-### How do I run background processes in Bun without PM2 or setInterval?
-
-Pass `{ embedded: true, dataPath: './data/jobs.db' }` to run a persistent SQLite WAL job queue inside your Bun app with automatic retries, backoff, stall recovery, and cron scheduling. When you need separate worker processes or multiple replicas, run `bunqueue start` as a standalone broker instead of ad-hoc PM2 worker scripts. See [Bun Background Processes](/guide/bun-background-jobs/).
-
-### How does bunqueue work as a SQLite job queue (WAL mode)?
-
-Passing `dataPath` (embedded) or `--data-path` (server) opens `bun:sqlite` in Write-Ahead Logging (`WAL`) mode automatically, batching writes (~10 ms default, or immediate synchronous commit with `durable: true`) into one database file with built-in S3 backup support. For multiple active brokers sharing one queue, switch server storage to PostgreSQL 17-19 ([Storage Guide](/guide/databases/)).
-
-### When should I use the Workflow Engine instead of FlowProducer?
-
-Use [`FlowProducer`](/guide/flow/) for queue-native parent-child DAGs (fan out children, then run parent with child outputs). Use the [Workflow Engine](/guide/workflow/) for conditional branching, loops, automatic saga rollback, or `waitFor()` human approvals.
-
-### Do workflows survive restarts?
-
-Yes. Pass `dataPath` on `Engine` for local SQLite WAL persistence, or pass `postgres` (`PostgreSQL 17-19`) for shared multi-pod execution state with lease fencing. In both modes, call `recover()` on startup to resume interrupted runs. Without `dataPath` or `postgres`, workflow state stays in memory.
-
-### How can I contribute or get help?
-
-Report bugs on [GitHub Issues](https://github.com/egeominotti/bunqueue/issues), ask in [Discussions](https://github.com/egeominotti/bunqueue/discussions), or see [Contributing](/contributing/). For runtime errors (`SQLITE_BUSY`, `Command timeout`, memory growth), check [Troubleshooting](/troubleshooting/).
-
-:::tip[Related]
-- [Bun Background Processes](/guide/bun-background-jobs/): crash-safe background jobs without Redis or PM2
-- [Replace BullMQ](/guide/migration/): drop-in migration guide without Redis
-- [bunqueue vs BullMQ](/guide/comparison/): features, MIT vs Pro licensing, and honest benchmarks
-- [SQLite Job Queue & PostgreSQL Storage](/guide/databases/): WAL mode and multi-broker HA
-- [Troubleshooting](/troubleshooting/): fast fixes for common errors
-- [Quick Start](/guide/quickstart/): run your first queue in one minute
-:::
+Need help or want to contribute? Visit [GitHub Discussions](https://github.com/egeominotti/bunqueue/discussions), [Issues](https://github.com/egeominotti/bunqueue/issues), [Troubleshooting](/troubleshooting/), or [Contributing](/contributing/).

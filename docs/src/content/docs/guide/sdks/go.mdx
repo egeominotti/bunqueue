@@ -8,36 +8,19 @@ head:
       content: https://bunqueue.dev/og/guide/sdks/go.png
 ---
 
-import TldrCard from '@components/diagrams/TldrCard.astro';
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">sdks · go</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Go SDK with <em>goroutine workers.</em></h1>
-  <p class="bq-hero-sub">Official Go client speaking bunqueue TCP protocol v3 with concurrent workers, automatic panic recovery, verified TLS, and atomic flows.</p>
-</div>
-
-<TldrCard
-  items={[
-    'Install with go get github.com/egeominotti/bunqueue/sdk/go (v0.2.0+ required for protocol v3 and atomic PUSHF flows; Go 1.26.5+).',
-    'Worker runs a bounded goroutine pool, recovers panics with full stack traces, and never crashes the worker loop.',
-    'Heartbeats default to disabled in Go: set HeartbeatIntervalS (e.g. 10) for long-running jobs so leases stay alive.',
-    'Inspect transport, timeout, auth, and command errors cleanly with errors.As.',
-  ]}
-/>
-
-<DocIsoDiagram id="guide/sdks/go" />
-
-## Install & connect
-
-Add the Go module (Go 1.26.5+, `v0.2.0+` for protocol v3) and configure TCP/TLS options:
+Official Go 1.26.5+ SDK over binary MessagePack TCP (`v0.2.0+` for protocol v3) with goroutine workers, automatic panic recovery, verified TLS, atomic flows, and `errors.As` typed errors.
 
 ```bash
 go get github.com/egeominotti/bunqueue/sdk/go
 ```
 
+## Produce & process jobs
+
 ```go
 import (
+    "log"
     "os"
     "time"
     bunqueue "github.com/egeominotti/bunqueue/sdk/go"
@@ -49,73 +32,43 @@ queue := bunqueue.NewQueue("inference", bunqueue.Options{
     ConnectTimeout: 10 * time.Second, CommandTimeout: 30 * time.Second,
 })
 defer queue.Close()
-```
 
-## Produce jobs
-
-Enqueue single jobs with `JobOptions` or send a batch in one TCP round-trip with `AddBulk`:
-
-```go
 _, err := queue.Add("chat", map[string]any{"prompt": "Explain Raft"}, bunqueue.JobOptions{
     "jobId": "chat-42", "priority": 10, "weight": 4200,
     "tags": []string{"gpu:h100", "region:eu"}, "attempts": 5, "durable": true,
 })
 
-entries := make([]bunqueue.BulkEntry, 0, len(orders))
-for _, o := range orders {
-    entries = append(entries, bunqueue.BulkEntry{
-        Name: "ingest", Data: o, Opts: bunqueue.JobOptions{"jobId": "order-" + o.ID},
-    })
-}
-ids, err := queue.AddBulk(entries)
-```
-
-## Process jobs
-
-`Worker` runs a bounded goroutine pool with automatic panic recovery (converted to job failures with stack traces); set `HeartbeatIntervalS` (disabled by default) to renew leases on long jobs:
-
-```go
 worker := bunqueue.NewWorker("inference", func(job *bunqueue.Job) (any, error) {
     payload, ok := job.Data().(map[string]any)
     if !ok || payload["prompt"] == "" {
-        return nil, bunqueue.NewUnrecoverableError("missing prompt") // skip retries -> DLQ
+        return nil, bunqueue.NewUnrecoverableError("missing prompt")
     }
     if _, err := job.Stream(map[string]any{"delta": "ok"}, "token"); err != nil {
         return nil, err
     }
     return map[string]any{"done": true, "worker": job.ProcessedBy()}, nil
 }, bunqueue.WorkerOptions{
-    Host:               "localhost",
-    Port:               6789,
-    Name:               "gpu-eu-1",                        // optional display name (1..256 chars; stamps job.ProcessedBy())
-    Tags:               []string{"gpu:h100", "region:eu"}, // ALL (@>) capability routing
-    MinWaitMs:          2000,                              // optional spillover age predicate
-    MinWaiting:         10,                                // optional spillover backlog predicate
-    Concurrency:        8,
-    BatchSize:          10,
-    PollTimeoutMs:      5000,
-    LockTtlMs:          30000,
-    HeartbeatIntervalS: 10, // enable lock & worker heartbeats for long jobs
+    Host: "localhost", Port: 6789, Name: "gpu-eu-1",
+    Tags: []string{"gpu:h100", "region:eu"}, Concurrency: 8, BatchSize: 10,
+    LockTtlMs: 30000, HeartbeatIntervalS: 10, // set explicitly in Go for long jobs
 })
-
 worker.On("completed", func(args ...any) { log.Printf("done %s", args[0].(*bunqueue.Job).ID()) })
 worker.On("error", func(args ...any) { log.Println("worker error:", args[0]) })
-
-// Graceful shutdown: worker.Stop() (drain in-flight), then worker.Close() (unregister & disconnect)
-worker.Run()
+worker.Run() // shutdown cleanly: worker.Stop(), then worker.Close()
 ```
 
-## Query, control, and flows
+Panics inside worker handlers are recovered with stack traces and converted into job failures. Heartbeats default to disabled in Go, so set `HeartbeatIntervalS` for long-running jobs.
 
-Query jobs, control queues/DLQ, and submit atomic `PUSHF` chains or parent/child trees with `FlowProducer`:
+<DocIsoDiagram id="guide/sdks/go" />
+
+## Query, streaming, flows, and telemetry
 
 ```go
-job, _ := queue.GetJob(id)                 // nil when missing
-state, _ := queue.GetState(id)             // "waiting" | "active" | ...
+job, _ := queue.GetJob(id)
+state, _ := queue.GetState(id)
 result, _ := queue.WaitForJob(id, 30000)
 counts, _ := queue.GetJobCounts()
 
-// Live stream + replay (job.Stream -> queue.StreamJob / GetJobStream)
 events, errs := queue.StreamJob(ctx, id, bunqueue.StreamJobOptions{AfterSeq: 0})
 for ev := range events {
     if ev.Type == "chunk" {
@@ -123,28 +76,16 @@ for ev := range events {
     }
 }
 _ = <-errs
-snapshot, _ := queue.GetJobStream(id, bunqueue.GetJobStreamOptions{AfterSeq: 0, Limit: 100})
 
 _ = queue.Pause()
-dropped, _ := queue.Drain()
+_, _ = queue.Drain()
 _, _ = queue.RetryDlq("", 0)
-```
 
-Atomic parent/child trees and sequential pipelines with `FlowProducer`:
-
-```go
+// Atomic flows (trees & chains via PUSHF)
 flow := bunqueue.NewFlowProducer(bunqueue.Options{})
 defer flow.Close()
-
-ids, err := flow.AddChain([]bunqueue.ChainStep{
-    {Name: "extract", QueueName: "etl"},
-    {Name: "transform", QueueName: "etl"},
-    {Name: "load", QueueName: "etl"},
-})
-
-node, err := flow.Add(bunqueue.FlowJob{
-    Name:      "assemble",
-    QueueName: "orders",
+_, _ = flow.Add(bunqueue.FlowJob{
+    Name: "assemble", QueueName: "orders",
     Children: []bunqueue.FlowJob{
         {Name: "reserve-stock", QueueName: "orders"},
         {Name: "charge-card", QueueName: "orders"},
@@ -152,21 +93,6 @@ node, err := flow.Add(bunqueue.FlowJob{
 })
 ```
 
-## Telemetry and error handling
+Attach `OnEvent: func(e bunqueue.TelemetryEvent) { ... }` in `bunqueue.Options` for safe telemetry (tokens and payloads excluded), use `errors.As` for typed errors, and pass 64-bit snowflake IDs as strings.
 
-Observe connection, auth, command latency, and retry events via `OnEvent` (tokens and job payloads are never emitted):
-
-```go
-queue := bunqueue.NewQueue("emails", bunqueue.Options{
-    OnEvent: func(event bunqueue.TelemetryEvent) {
-        metrics.Observe(event)
-    },
-})
-```
-
-Use `errors.As` to branch on typed connection, timeout, auth, command, or serialization errors. Pass 64-bit snowflake IDs as strings to stay within IEEE 754 `2^53` integer precision.
-
-## See also
-
-- [SDKs Overview](/guide/sdks/): cross-language wire guarantees and options table
-- [Source & Changelog](https://github.com/egeominotti/bunqueue/tree/main/sdk/go)
+Next: [SDKs Overview](/guide/sdks/) · [Source & Changelog](https://github.com/egeominotti/bunqueue/tree/main/sdk/go)

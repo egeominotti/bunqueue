@@ -9,7 +9,7 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { pack, unpack } from 'msgpackr';
+import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../src/shared/msgpack';
 import type { Job as InternalJob } from '../src/domain/types/job';
 import { Worker } from '../src/client/worker';
 import { AckBatcher } from '../src/client/worker/ackBatcher';

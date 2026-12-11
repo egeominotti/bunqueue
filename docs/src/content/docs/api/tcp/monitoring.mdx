@@ -1,6 +1,6 @@
 ---
-title: 'TCP Monitoring Commands: Stats, Metrics, Health'
-description: 'bunqueue TCP monitoring commands: ping, hello, stats, metrics, Prometheus text, storage health, compaction, worker and job heartbeats, and dashboard snapshots.'
+title: 'TCP Queries, Monitoring & Workers'
+description: 'bunqueue TCP commands for read-only job queries, health checks, stats, metrics, heartbeats, dashboard snapshots, worker registration, and event webhooks.'
 head:
   - tag: meta
     attrs:
@@ -10,207 +10,104 @@ head:
 
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">api reference · tcp · monitoring</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Health, metrics <em>and heartbeats.</em></h1>
-  <p class="bq-hero-sub">Health checks, protocol negotiation, server statistics and metrics, Prometheus output, storage health, memory compaction, worker and job heartbeats, and dashboard snapshots.</p>
-</div>
+Wire commands for read-only job queries, liveness/metrics/heartbeats, dashboard snapshots, worker registration, and event webhooks. Part of the [TCP Protocol Reference](/api/tcp/).
 
 <DocIsoDiagram id="api/tcp/monitoring" />
 
-Part of the [TCP protocol reference](/api/tcp/) (shared framing, auth, pipelining, and response envelope).
+## Queries
 
-## Command Quick Reference
+Read-only lookups that never mutate queue state. For live queue limits and deduplication keys, see [`GetQueueLimits`](/api/tcp/control/#rate-limits--concurrency) and [`GetDeduplicationJobId`](/api/tcp/control/#deduplication-introspection).
+
+| Command | Key Fields | Response | Rules & Semantics |
+| --- | --- | --- | --- |
+| `GetJob` | `id` | `{ "ok": true, "job": { ..., "state", "returnvalue"?, "failedReason"? } }` | Enriched job record; returns `"Job not found"` if absent |
+| `GetState` | `id` | `{ "ok": true, "id", "state" }` | `waiting`, `prioritized`, `delayed`, `active`, `waiting-children`, `completed`, `failed`, or `"unknown"` |
+| `GetResult` | `id` | `{ "ok": true, "id", "result" }` | `ACK` value from the 10,000-entry result LRU cache (`null` if missing or evicted) |
+| `GetJobs` | `queue`, `state?`, `limit?`, `offset?`, `asc?` | `{ "ok": true, "jobs": [...] }` | `state` string or array; `limit` default `100`, `offset` `0`, `asc` `true`. Filtered and sorted before pagination |
+| `GetJobCounts` | `queue` | `{ "ok": true, "counts": { ... } }` | All 8 states (when paused, ready jobs appear under `paused` instead of `waiting`/`prioritized`) |
+| `GetCountsPerPriority` | `queue` | `{ "ok": true, "queue", "counts": { "0": N } }` | Queued job counts grouped by priority |
+| `GetJobByCustomId` | `customId` | `{ "ok": true, "job": { ... } }` | Lookup by push-time `jobId` / `customId` (errors if missing) |
+| `Count` | `queue` | `{ "ok": true, "count": N }` | `waiting` + `prioritized` + `delayed` |
+| `GetProgress` | `id` | `{ "ok": true, "progress": N, "message": ... }` | Active job progress (`0..100`) and optional status message |
+| `GetChildrenValues` | `id` | `{ "ok": true, "data": { "values": { ... } } }` | Completed child results for flow parents (keyed `<queue>:<childId>`, falling back to `<childId>`) |
+
+```jsonc
+{ "cmd": "GetJobs", "queue": "emails", "state": ["waiting", "delayed"], "limit": 20, "offset": 0, "asc": true }
+// -> { "ok": true, "jobs": [{ "id": "019ce9d7-...", "queue": "emails", "state": "waiting" }] }
+
+{ "cmd": "GetJobCounts", "queue": "emails" }
+// -> { "ok": true, "counts": { "waiting": 120, "prioritized": 5, "delayed": 12, "active": 4, "completed": 1500, "failed": 2, "waiting-children": 1, "paused": 0 } }
+```
+
+## Health, Metrics & Heartbeats
 
 | Command | Key Fields | Response | Notes |
 | --- | --- | --- | --- |
-| [`Ping`](#ping) | none | `{ "ok": true, "data": { "pong": true, "time": N } }` | Liveness round-trip |
-| [`Hello`](#hello) | `protocolVersion`, `capabilities?` | `{ "ok": true, "protocolVersion": 3, "capabilities": [...], "server": "bunqueue", "version": "..." }` | Protocol v3 negotiation |
-| [`Stats`](#stats) | none | `{ "ok": true, "stats": { ... } }` | Live state totals, uptime (ms), rates |
-| [`Metrics`](#metrics) | none, or `queue`, `type`, `start?`, `end?` | `{ "ok": true, "metrics": { ... } }` or `{ "ok": true, "data": { "meta", "data", "count" } }` | Global counters or per-queue minute buckets |
-| [`TrimEvents`](#trimevents) | `queue`, `maxLength` | `{ "ok": true, "data": { "removed": N } }` | Retain newest `maxLength` events in queue journal |
-| [`Prometheus`](#prometheus) | none | `{ "ok": true, "data": { "metrics": "..." } }` | Prometheus text exposition format |
-| [`StorageStatus`](#storagestatus) | none | `{ "ok": true, "data": { "diskFull", "error", "since" } }` | Disk/database health |
-| [`CompactMemory`](#compactmemory) | none | `{ "ok": true }` | Trigger internal memory compaction |
-| [`Heartbeat`](#heartbeat) | `id`, `activeJobs?`, `processed?`, `failed?` | `{ "ok": true, "data": { "ok": true } }` | Worker liveness + counter update |
-| [`JobHeartbeat`](#jobheartbeat) | `id`, `token?`, `duration?` | `{ "ok": true, "data": { "ok": true } }` | Prevent stall + optional lock renewal |
-| [`JobHeartbeatB`](#jobheartbeatb) | `ids[]`, `tokens?[]` | `{ "ok": true, "data": { "ok": true, "count": N } }` | Batch active-job heartbeat |
-| [`DashboardOverview`](#dashboardoverview) | none | `{ "ok": true, "data": { ..., "cluster"?: ... } }` | Full broker snapshot (uncapped workers/crons; optional `cluster` in PostgreSQL mode) |
-| [`DashboardQueues`](#dashboardqueues) | none | `{ "ok": true, "data": { "queues": [...], "timestamp": N } }` | Unpaginated queues with `prioritized` count |
-| [`DashboardQueue`](#dashboardqueue) | `queue`, `includeJobs?`, `jobsLimit?` | `{ "ok": true, "data": { ... } }` | Single queue detail (`jobsLimit`: default 10, max 50) |
-
-## Monitoring & System Commands
-
-### Ping
-
-Connection liveness check.
+| `Ping` | none | `{ "ok": true, "data": { "pong": true, "time": N } }` | Liveness round-trip |
+| `Hello` | `protocolVersion`, `capabilities?` | `{ "ok": true, "protocolVersion": 3, "capabilities": [...], "server": "bunqueue", "version": "..." }` | Protocol v3 negotiation ([Handshake](/api/tcp/#connection-handshake--auth)) |
+| `Stats` | none | `{ "ok": true, "stats": { ... } }` | State totals, `uptime` (ms), `pushPerSec`, `pullPerSec` |
+| `Metrics` | none, or `queue`, `type`, `start?`, `end?` | `{ "ok": true, "metrics": { ... } }` or `{ "ok": true, "data": { "meta", "data", "count" } }` | Broker-wide counters, or per-queue 1-minute buckets (`type`: `"completed"` or `"failed"`, newest first) |
+| `TrimEvents` | `queue`, `maxLength` | `{ "ok": true, "data": { "removed": N } }` | Keep newest `maxLength` lifecycle events in queue journal |
+| `Prometheus` | none | `{ "ok": true, "data": { "metrics": "..." } }` | Prometheus text exposition format |
+| `StorageStatus` | none | `{ "ok": true, "data": { "diskFull", "error", "since" } }` | Disk/database health |
+| `CompactMemory` | none | `{ "ok": true }` | Trigger internal memory compaction across shards and caches |
+| `Heartbeat` | `id`, `activeJobs?`, `processed?`, `failed?` | `{ "ok": true, "data": { "ok": true } }` | Refresh worker `lastSeen` and optional counters |
+| `JobHeartbeat` | `id`, `token?`, `duration?` | `{ "ok": true, "data": { "ok": true } }` | Reset stall timer + optional finite lock renewal (`0` leaves TTL unchanged) |
+| `JobHeartbeatB` | `ids[]`, `tokens?[]` | `{ "ok": true, "data": { "ok": true, "count": N } }` | Batch active-job heartbeat |
 
 ```jsonc
-{ "cmd": "Ping" }
-// -> { "ok": true, "data": { "pong": true, "time": 1710000000000 } }
-```
-
-### Hello
-
-Negotiate protocol version and capabilities (see [Protocol Negotiation](/api/tcp/#protocol-negotiation-hello)).
-
-```jsonc
-{ "cmd": "Hello", "protocolVersion": 3, "capabilities": ["pipelining", "separate-job-name"] }
-// -> { "ok": true, "protocolVersion": 3, "capabilities": ["pipelining", "separate-job-name"], "server": "bunqueue", "version": "x.y.z" }
-```
-
-### Stats
-
-High-level broker counters, uptime (ms), and per-second rates.
-
-```jsonc
-{ "cmd": "Stats" }
-// -> { "ok": true, "stats": { "waiting": 150, "active": 12, "delayed": 30, "dlq": 3, "completed": 50000, "failed": 200, "uptime": 86400000, "pushPerSec": 120, "pullPerSec": 118 } }
-```
-
-### Metrics
-
-Without `queue`, returns broker-wide totals (`sqliteSizeMb` and `activeConnections` stay `0` for wire compatibility; `memoryUsageMb` is JS heap). With `queue` and `type` (`"completed"` or `"failed"`), returns durable one-minute buckets (newest first):
-
-```jsonc
-{ "cmd": "Metrics" }
-// -> { "ok": true, "metrics": { "totalPushed": 100000, "totalPulled": 99500, "totalCompleted": 98000, "totalFailed": 200, "avgLatencyMs": 0.4, "avgProcessingMs": 12.8, "memoryUsageMb": 45.2, "sqliteSizeMb": 0, "activeConnections": 0 } }
-
 { "cmd": "Metrics", "queue": "emails", "type": "completed", "start": 0, "end": -1 }
 // -> { "ok": true, "data": { "meta": { "count": 60, "prevTS": 1710000000000, "prevCount": 14 }, "data": [12, 18, 15], "count": 60 } }
-```
 
-### TrimEvents
-
-Keep only the newest `maxLength` lifecycle events in a queue's event journal and return `removed`.
-
-```jsonc
-{ "cmd": "TrimEvents", "queue": "emails", "maxLength": 1000 }
-// -> { "ok": true, "data": { "removed": 240 } }
-```
-
-### Prometheus
-
-Prometheus text exposition metrics.
-
-```jsonc
-{ "cmd": "Prometheus" }
-// -> { "ok": true, "data": { "metrics": "# HELP bunqueue_jobs_waiting ..." } }
-```
-
-### StorageStatus
-
-Storage health (`diskFull`, `error`, `since`).
-
-```jsonc
-{ "cmd": "StorageStatus" }
-// -> { "ok": true, "data": { "diskFull": false, "error": null, "since": null } }
-```
-
-### CompactMemory
-
-Trigger internal memory compaction across shards and caches.
-
-```jsonc
-{ "cmd": "CompactMemory" }
-// -> { "ok": true }
-```
-
-### Heartbeat
-
-Refresh a registered worker's `lastSeen` timestamp and optional counters.
-
-```jsonc
-{ "cmd": "Heartbeat", "id": "w-1", "activeJobs": 3, "processed": 1500, "failed": 12 }
-// -> { "ok": true, "data": { "ok": true } }
-```
-
-### JobHeartbeat
-
-Reset stall detection on an active job and optionally renew its lock (`token`). Non-zero `duration` must be finite (`0` leaves lock TTL unchanged).
-
-```jsonc
-{ "cmd": "JobHeartbeat", "id": "019ce9d7-...", "token": "tok-1", "duration": 30000 }
-// -> { "ok": true, "data": { "ok": true } }
-```
-
-### JobHeartbeatB
-
-Batch heartbeat for multiple active jobs (positional `tokens` optional).
-
-```jsonc
 { "cmd": "JobHeartbeatB", "ids": ["id-1", "id-2"], "tokens": ["tok-1", "tok-2"] }
 // -> { "ok": true, "data": { "ok": true, "count": 2 } }
 ```
 
-## Dashboard Commands
+## Dashboard Snapshots
 
-Aggregated read-only snapshots wrapped under `data`. Compared with HTTP `/dashboard` routes:
+Aggregated read-only snapshots wrapped under `data`:
 
-- `DashboardOverview` returns `crons` as a bare array, `workers.list` uncapped (no `truncated` flag), and optional `cluster` in PostgreSQL mode.
-- `DashboardQueues` returns all queues unpaginated and includes `prioritized`.
-- `DashboardQueue` supports `jobsLimit` (default `10`, max `50`) when `includeJobs: true`.
-
-### DashboardOverview
+| Command | Key Fields | Response Differences vs HTTP `/dashboard` |
+| --- | --- | --- |
+| `DashboardOverview` | none | Returns `crons` as a bare array, `workers.list` uncapped (no `truncated` flag), plus optional `cluster` in PostgreSQL mode |
+| `DashboardQueues` | none | Returns all queues unpaginated and includes `prioritized` |
+| `DashboardQueue` | `queue`, `includeJobs?`, `jobsLimit?` | Single queue detail (`jobsLimit`: default `10`, max `50` when `includeJobs: true`) |
 
 ```jsonc
 { "cmd": "DashboardOverview" }
-// ->
-{
-  "ok": true,
-  "data": {
-    "stats": { "waiting": 10, "active": 2, "delayed": 1, "completed": 500, "dlq": 0, "totalPushed": 513, "totalPulled": 502, "totalCompleted": 500, "totalFailed": 0, "uptime": 60000 },
-    "throughput": { "pushPerSec": 5, "pullPerSec": 5, "completePerSec": 5, "failPerSec": 0 },
-    "latency": { "averages": {}, "percentiles": {} },
-    "memory": { "heapUsed": 42, "heapTotal": 64, "rss": 80 },
-    "collections": {},
-    "workers": { "total": 1, "active": 1, "list": [] },
-    "crons": [],
-    "storage": { "diskFull": false, "error": null, "since": null },
-    "cluster": {
-      "mode": "postgres",
-      "namespace": "default",
-      "brokerId": "pod-alpha",
-      "staleThresholdMs": 30000,
-      "nodes": [
-        {
-          "brokerId": "pod-alpha",
-          "startedAt": 1705315200000,
-          "heartbeatAt": 1705318795000,
-          "uptimeMs": 3595000,
-          "heartbeatAgeMs": 5000,
-          "status": "online",
-          "activeLeases": 4,
-          "workers": 2,
-          "isSelf": true
-        }
-      ]
-    },
-    "timestamp": 1710000000000
-  }
-}
-```
+// -> { "ok": true, "data": { "stats": { ... }, "throughput": { ... }, "latency": { ... }, "memory": { ... }, "collections": {}, "workers": { "total": 1, "active": 1, "list": [] }, "crons": [], "storage": { "diskFull": false, "error": null, "since": null }, "cluster": { ... }, "timestamp": 1710000000000 } }
 
-`data.cluster` is included only in PostgreSQL mode (omitted in SQLite and memory modes):
-
-| Field | Type | Description |
-| --- | --- | --- |
-| `mode` | `"postgres"` | Multi-broker backend mode |
-| `namespace` | `string` | Shared PostgreSQL namespace |
-| `brokerId` | `string` | Answering broker's ID |
-| `staleThresholdMs` | `number` | Heartbeat staleness cutoff (`max(leaseDurationMs, heartbeatIntervalMs * 3)`) |
-| `nodes` | `array` | Brokers ordered by `brokerId`: `{ brokerId, startedAt, heartbeatAt, uptimeMs, heartbeatAgeMs, status, activeLeases, workers, isSelf }` (`status`: `"online" \| "stale"`) |
-
-### DashboardQueues
-
-```jsonc
-{ "cmd": "DashboardQueues" }
-// -> { "ok": true, "data": { "queues": [{ "name": "emails", "waiting": 10, "prioritized": 2, "delayed": 1, "active": 2, "dlq": 0, "paused": false }], "timestamp": 1710000000000 } }
-```
-
-### DashboardQueue
-
-```jsonc
 { "cmd": "DashboardQueue", "queue": "emails", "includeJobs": true, "jobsLimit": 20 }
 // -> { "ok": true, "data": { "name": "emails", "counts": {}, "paused": false, "priorityCounts": {}, "dlqPreview": [], "jobs": {}, "timestamp": 1710000000000 } }
+```
+
+In PostgreSQL mode, `data.cluster` reports the live broker inventory (`mode`, `namespace`, `brokerId`, `staleThresholdMs`, `nodes[]`); see [HTTP Dashboard Snapshots](/api/http/monitoring/#dashboard-snapshots) for the full `cluster` payload schema.
+
+## Workers
+
+Register workers for monitoring and manage HTTP event webhooks.
+
+| Command | Key Fields | Response | Rules & Semantics |
+| --- | --- | --- | --- |
+| `RegisterWorker` | `name`, `queues[]`, `concurrency?`, `workerId?`, `hostname?`, `pid?`, `startedAt?` | `{ "ok": true, "data": { "workerId", "status": "active", ... } }` | Bound to the TCP socket; auto-unregisters on disconnect |
+| `UnregisterWorker` | `workerId` | `{ "ok": true, "data": { "removed": true } }` | Explicit worker deregistration |
+| `ListWorkers` | none | `{ "ok": true, "data": { "workers": [...], "stats": { "total", "active" } } }` | `status` becomes `"stale"` after `WORKER_TIMEOUT_MS` (default 30s without `Heartbeat`) |
+
+### Webhooks
+
+Events supported: `job.pushed`, `job.started`, `job.completed`, `job.failed`, `job.progress`. Registration blocks literal localhost, private IPs, and cloud metadata addresses (pair with network egress controls since DNS and redirects are not re-validated at delivery).
+
+| Command | Key Fields | Response | Notes |
+| --- | --- | --- | --- |
+| `AddWebhook` | `url`, `events[]`, `queue?`, `secret?` | `{ "ok": true, "data": { "webhookId", "url", "events", "queue", "createdAt" } }` | Registers signed HTTP event callback |
+| `RemoveWebhook` | `webhookId` | `{ "ok": true, "data": { "removed": true } }` | Field name is `webhookId` |
+| `ListWebhooks` | none | `{ "ok": true, "data": { "webhooks": [...], "stats": { "total", "enabled" } } }` | Includes delivery counters and `enabled` flag |
+| `SetWebhookEnabled` | `id`, `enabled` | `{ "ok": true }` | Field name is `id`; toggles deliveries without deleting config |
+
+```jsonc
+{ "cmd": "RegisterWorker", "name": "email-worker-1", "queues": ["emails"], "concurrency": 10, "workerId": "worker-1", "hostname": "app-01", "pid": 12345 }
+// -> { "ok": true, "data": { "workerId": "worker-1", "name": "email-worker-1", "queues": ["emails"], "concurrency": 10, "status": "active", "activeJobs": 0, "processedJobs": 0, "failedJobs": 0 } }
+
+{ "cmd": "AddWebhook", "url": "https://example.com/hooks/bunqueue", "events": ["job.completed", "job.failed"], "queue": "emails", "secret": "whsec_abc123" }
+// -> { "ok": true, "data": { "webhookId": "019ce9d7-...", "url": "https://example.com/hooks/bunqueue", "events": ["job.completed", "job.failed"], "queue": "emails", "createdAt": 1710000000000 } }
 ```

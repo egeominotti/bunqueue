@@ -8,7 +8,7 @@
  * `Hello` handshake while watching `proc.exitCode`, and retries on bind collisions.
  */
 
-import { pack, unpack } from 'msgpackr';
+import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../../src/shared/msgpack';
 import { FrameParser } from '../../src/infrastructure/server/protocol';
 import { isBindCollision } from './bind-collision';
 

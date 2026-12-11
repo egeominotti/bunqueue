@@ -30,8 +30,10 @@ serialization, Queue, Worker, FlowProducer, query, or admin code.
    legacy code — that is what guarantees Node 20+, Bun, Deno 2+, and Cloudflare
    Workers (`nodejs_compat`). ZERO `Bun.*` globals, zero `bun:`/`deno:` imports.
    NEVER send `BigInt` on the wire.
-3. **Single runtime dependency: `msgpackr`** (standard msgpack; do NOT use
-   `Packr` with records: it breaks interop). `fast-check` is development-only.
+3. **Zero runtime dependencies**: standard MessagePack is implemented natively
+   in `src/msgpack-{utf8,slab,encode,decode}.ts` (and `../../src/shared/msgpack/`
+   for the canonical client; no record extensions, preserving polyglot interop).
+   `fast-check` is development-only.
 4. **Max 250 lines per file** in `sdk/typescript/src/` and `sdk/typescript/tests/` (and max 300 lines in
    `../../src/`) — split into modules, don't compress.
 5. **Relative imports with explicit `.js` extension** (NodeNext): without it,
@@ -60,7 +62,7 @@ serialization, Queue, Worker, FlowProducer, query, or admin code.
 | `src/canonical-transport/*.ts` | Portable runtime boundaries for canonical entry: `transport.ts` (TCP/TLS/mTLS/SNI/Unix), `embedded.ts` (lazy Bun-only engine), `runtime.ts` (monotonic RFC 9562 UUIDv7, hashes, timers), `thread-worker.ts` (Windows/POSIX `worker_threads` + `maxMemory`) |
 | `src/admin.ts` | `BrokerAdmin`: 28 broker-wide TCP RPC operations + `waitUntilReady()` (stats, metrics, queue metrics/limits, Prometheus, storage, crons, webhooks, dashboard, queues, workers, jobs, customId, logs, progress) |
 | `src/errors.ts` | Error hierarchy (`ErrorOptions` `{ cause }`) + `UnrecoverableError` (`UNRECOVERABLE_ERROR_BRAND = Symbol.for('bunqueue.unrecoverable')`, `isUnrecoverableError` with legacy symbol fallback) |
-| `src/frame.ts` | Wire framing: amortized-doubling O(n) `FrameParser`, `frame()`, `compact()` / `compactDeep()` (null-prototype), isolated `Unpackr({ copyBuffers: true })` |
+| `src/frame.ts` / `src/msgpack-{utf8,slab,encode,decode}.ts` | Wire framing & native standard MessagePack codec: amortized-doubling O(n) `FrameParser`, `frame()`, `compact()` / `compactDeep()` (null-prototype), bounded slab encoder, single-pass validated decoder (`copyBuffers: true`, strict UTF-8, depth `<= 128`) |
 | `src/socket-factory.ts` / `src/connection-base.ts` / `src/connection.ts` / `src/connection-pool.ts` / `src/connection-types.ts` | Low-level TCP/TLS/mTLS/SNI/Unix socket lifecycle, ES private `#token`, Auth barrier, `64 MiB + 4` byte write-queue backpressure, `reqId` pipelining, health-aware pooling |
 | `src/backpressure.ts` / `src/serialization.ts` | O(1) counting semaphore with deadlines; bounded DAG/depth/byte payload validation + TypedArray/DataView support |
 | `src/timing.ts` / `src/sdk-clamps.ts` / `src/legacy-coercion.ts` / `src/validation.ts` | Shared timer bridge (`../../src/shared/timers.ts`), SDK rule-4 clamps, 0.2.2 compat coercions, option validators |

@@ -8,26 +8,28 @@ head:
       content: https://bunqueue.dev/og/guide/monitoring.png
 ---
 
-import { Aside } from '@astrojs/starlight/components';
-import TldrCard from '@components/diagrams/TldrCard.astro';
 import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">server · monitoring & telemetry</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Metrics, histograms, and probes <em>built in.</em></h1>
-  <p class="bq-hero-sub">Every push, pull, and ack is timed and counted automatically. Triage live single brokers or clusters from SSH, open the browser console, scrape Prometheus metrics, and wire Kubernetes probes with zero external agents.</p>
-</div>
+bunqueue exposes Prometheus histograms and gauges on `GET /prometheus`, live EMA rates on `GET /stats`, and Kubernetes health probes (`/healthz`, `/ready`, `/health`) natively on port `6790` with zero external exporters.
 
-<TldrCard
-  items={[
-    'Four built-in surfaces: bunqueue top (SSH/CLI triage & multi-node clusters), Web Dashboard (team UI), /prometheus + Grafana (alerting), and /healthz / /ready / /health (probes).',
-    'Push, pull, and ack export Prometheus histograms (seconds) plus live EMA per-second rates on /stats.',
-    'Per-queue Prometheus series cap at 100 queues by default (METRICS_MAX_QUEUES) to prevent cardinality blowups.',
-    'Set METRICS_AUTH=true with AUTH_TOKENS whenever port 6790 is reachable outside a private scrape network.',
-  ]}
-/>
+## Quick start
 
-## The observability stack
+```bash
+# Start bunqueue + pre-wired Prometheus (:9090), Alertmanager (:9093), and Grafana (:3000)
+docker compose --profile monitoring up -d
+```
+
+Or scrape an existing broker (`METRICS_AUTH=true` requires `AUTH_TOKENS`; if unset, `/prometheus` fails closed with `503`):
+
+```yaml
+scrape_configs:
+  - job_name: 'bunqueue'
+    scrape_interval: 5s
+    metrics_path: /prometheus
+    # bearer_token: 'your-auth-token' # required when METRICS_AUTH=true
+    static_configs:
+      - targets: ['localhost:6790']
+```
 
 <OpsIsoDiagram
   variant="monitoring-stack"
@@ -36,172 +38,72 @@ import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
   caption="<strong>Zero external exporters:</strong> every push, pull, and ACK updates Prometheus histograms and counters natively on port <code>6790</code>."
 />
 
-| Surface | Port / Endpoint | Best used for |
+| Surface | Endpoint | Best for |
 | --- | --- | --- |
-| **[`bunqueue top`](/guide/top/)** | TCP `:6789` | Instant SSH triage, Braille throughput, DLQ clustering, workflows, and multi-node clusters (`--nodes`, `[8] Nodes`) |
-| **[Web Dashboard](/guide/dashboard/)** | HTTP `:6790` | Shared browser UI for queues, jobs, cron schedules, and fleet views |
-| **Prometheus + Grafana** | `GET /prometheus` | Long-term retention, p99 SLO histograms, and Alertmanager paging |
-| **Orchestrator Probes** | `/healthz` · `/ready` | Kubernetes and Docker liveness, readiness, and degraded-storage checks |
-
-## Quick start
-
-Start bunqueue with pre-wired Prometheus (`:9090`), Alertmanager (`:9093`), and Grafana (`:3000`, demo login `admin/bunqueue`—set `GRAFANA_ADMIN_PASSWORD` before exposing):
-
-```bash
-docker compose --profile monitoring up -d
-```
-
-Or scrape port `6790` from an existing Prometheus instance (if `METRICS_AUTH=true` is set without `AUTH_TOKENS`, `/prometheus` fails closed with HTTP `503`):
-
-```yaml
-scrape_configs:
-  - job_name: 'bunqueue'
-    scrape_interval: 5s
-    metrics_path: /prometheus
-    # bearer_token: 'your-auth-token' # Required when METRICS_AUTH=true
-    static_configs:
-      - targets: ['localhost:6790']
-```
+| **[`bunqueue top`](/guide/top/)** | TCP `:6789` | Live SSH triage, DLQ clustering, workflows, and multi-node clusters |
+| **[Web Dashboard](/guide/dashboard/)** | HTTP `:6790` | Shared browser console for queues, jobs, and crons |
+| **Prometheus + Grafana** | `GET /prometheus` | Long-term retention, p99 histograms, and Alertmanager paging |
+| **Probes** | `/healthz`, `/ready`, `/health` | Docker and Kubernetes liveness and degraded-storage checks |
 
 ## Prometheus metrics reference
-
-In PostgreSQL multi-broker mode, job-state gauges and lifecycle totals reflect the broker's converging projection; worker, cron, webhook, process, and connection metrics describe the scraped broker.
 
 ### Jobs, queues, and per-queue labels
 
 | Metric | Type | Description |
 | --- | --- | --- |
-| `bunqueue_jobs_waiting`, `bunqueue_jobs_prioritized`, `bunqueue_jobs_delayed` | gauge | Waiting, prioritized (`priority > 0`), and delayed jobs |
-| `bunqueue_jobs_active`, `bunqueue_jobs_completed`, `bunqueue_jobs_dlq` | gauge | Active, broker-visible retained completed, and DLQ jobs |
-| `bunqueue_jobs_pushed_total`, `bunqueue_jobs_pulled_total` | counter | Total jobs pushed and pulled |
-| `bunqueue_jobs_completed_total`, `bunqueue_jobs_failed_total` | counter | Total jobs completed and failed |
+| `bunqueue_jobs_waiting`, `_prioritized`, `_delayed` | gauge | Waiting, prioritized (`priority > 0`), and delayed jobs |
+| `bunqueue_jobs_active`, `_completed`, `_dlq` | gauge | Active, retained completed, and DLQ jobs |
+| `bunqueue_jobs_pushed_total`, `_pulled_total`, `_completed_total`, `_failed_total` | counter | Cumulative job lifecycle totals |
+| `bunqueue_queue_jobs_{waiting,prioritized,delayed,active,dlq}{queue="..."}` | gauge | Per-queue backlog (capped at `METRICS_MAX_QUEUES`, default `100`) |
 
-Five gauges carry a `queue` label: `bunqueue_queue_jobs_waiting`, `bunqueue_queue_jobs_prioritized`, `bunqueue_queue_jobs_delayed`, `bunqueue_queue_jobs_active`, and `bunqueue_queue_jobs_dlq`:
+Watch `bunqueue_queue_metrics_exported` and `bunqueue_queue_metrics_omitted` so queue-label truncation is never silent, and never embed user/tenant IDs in queue names.
 
-```text
-bunqueue_queue_jobs_waiting{queue="emails"}   # backlog of one queue
-sum(bunqueue_queue_jobs_active)               # active jobs across all queues
-topk(5, bunqueue_queue_jobs_waiting)          # top 5 queues by backlog
-```
-
-Per-queue series default to a `100`-queue cap (`METRICS_MAX_QUEUES` or `telemetry.maxPrometheusQueues`; `0` disables). Watch `bunqueue_queue_metrics_exported` and `bunqueue_queue_metrics_omitted` so truncation is never silent, and never embed tenant or user IDs in queue names. In embedded Bun code, call `queueManager.getPerQueueStats()` (`Map<string, { waiting, prioritized, delayed, active, dlq }>`).
-
-### Workers, crons, webhooks, and storage
+### Workers, crons, webhooks, storage, and process
 
 | Metric | Type | Description |
 | --- | --- | --- |
 | `bunqueue_workers_registered`, `bunqueue_workers_active` | gauge | Registered and active workers |
-| `bunqueue_worker_active_jobs`, `bunqueue_worker_concurrency_slots` | gauge | Active jobs held and configured concurrency capacity |
-| `bunqueue_workers_processed_total`, `bunqueue_workers_failed_total` | counter | Total jobs processed and failed by workers |
-| `bunqueue_cron_jobs_registered` | gauge | Cron jobs registered in this broker |
-| `bunqueue_webhooks_registered`, `bunqueue_webhooks_enabled` | gauge | Registered and enabled webhooks |
-| `bunqueue_storage_degraded`, `bunqueue_storage_disk_full` | gauge | Persistent storage degraded / SQLite disk full (`0` / `1`) |
-| `bunqueue_sqlite_database_size_bytes` | gauge | SQLite main-file size (persistent SQLite only) |
+| `bunqueue_worker_active_jobs`, `bunqueue_worker_concurrency_slots` | gauge | Active jobs held and total concurrency capacity |
+| `bunqueue_workers_processed_total`, `bunqueue_workers_failed_total` | counter | Worker processed and failed totals |
+| `bunqueue_cron_jobs_registered`, `bunqueue_webhooks_registered`, `_enabled` | gauge | Registered crons and webhooks |
+| `bunqueue_storage_degraded`, `bunqueue_storage_disk_full`, `bunqueue_sqlite_database_size_bytes` | gauge | Storage health (`0`/`1`) and SQLite file size |
+| `bunqueue_uptime_seconds`, `bunqueue_build_info`, `bunqueue_connections{transport}` | gauge | Uptime, build metadata, and `tcp`/`websocket`/`sse` sockets |
+| `bunqueue_process_{heap_used,heap_total,resident_memory}_bytes`, `process_cpu_seconds_total` | gauge / counter | Process heap, RSS, and CPU time |
 
 ### Backup metrics
 
-Scheduled S3 backup exports 14 label-free, zero-initialized series (track age via `time() - bunqueue_backup_last_success_timestamp_seconds`):
+Scheduled S3 backup exports 14 label-free series (track freshness via `time() - bunqueue_backup_last_success_timestamp_seconds`):
 
 | Metric | Type | Description |
 | --- | --- | --- |
-| `bunqueue_backup_enabled`, `bunqueue_backup_scheduler_running`, `bunqueue_backup_in_progress` | gauge | Backup enabled, scheduler active, upload running (`0` / `1`) |
-| `bunqueue_backup_interval_seconds`, `bunqueue_backup_retention` | gauge | Configured backup interval (s) and snapshot retention count |
-| `bunqueue_backup_attempts_total`, `bunqueue_backup_successes_total`, `bunqueue_backup_failures_total` | counter | Backup attempts, successful uploads, and failures |
-| `bunqueue_backup_overlap_rejections_total` | counter | Requests rejected while another backup was active |
-| `bunqueue_backup_consecutive_failures` | gauge | Failures since last success |
-| `bunqueue_backup_last_success_timestamp_seconds`, `bunqueue_backup_last_failure_timestamp_seconds` | gauge | Unix timestamp of last success or failure (`0` if none) |
-| `bunqueue_backup_last_duration_seconds`, `bunqueue_backup_last_size_bytes` | gauge | Duration (s) of last attempt and compressed size of last success |
+| `bunqueue_backup_enabled`, `_scheduler_running`, `_in_progress` | gauge | Enabled, scheduler running, upload active (`0`/`1`) |
+| `bunqueue_backup_interval_seconds`, `bunqueue_backup_retention` | gauge | Configured interval (s) and snapshot retention count |
+| `bunqueue_backup_{attempts,successes,failures,overlap_rejections}_total` | counter | Upload attempts, successes, failures, and overlap rejections |
+| `bunqueue_backup_consecutive_failures` | gauge | Consecutive failures since last success |
+| `bunqueue_backup_last_{success,failure}_timestamp_seconds` | gauge | Unix timestamp of last success or failure (`0` if none) |
+| `bunqueue_backup_last_duration_seconds`, `_size_bytes` | gauge | Last attempt duration (s) and compressed snapshot size |
 
-### Process and runtime
+## Latency histograms, EMA rates, and health probes
 
-| Metric | Type | Description |
-| --- | --- | --- |
-| `bunqueue_uptime_seconds` | gauge | Server uptime in seconds |
-| `bunqueue_build_info{version,bun_version}` | gauge | bunqueue and Bun runtime versions |
-| `bunqueue_connections{transport}` | gauge | Active `tcp`, `websocket`, and `sse` connections |
-| `bunqueue_process_heap_used_bytes`, `bunqueue_process_heap_total_bytes`, `bunqueue_process_resident_memory_bytes` | gauge | Process heap used, heap total, and RSS |
-| `process_cpu_seconds_total` / `process_start_time_seconds` | counter / gauge | Standard process CPU time and start timestamp |
-| `process_resident_memory_bytes`, `process_heap_bytes` | gauge | Standard RSS and heap collectors |
+Every push, pull, and ack records `bunqueue_{push,pull,ack}_duration_seconds` histograms (`0.0001s` to `10s`):
 
-## Latency histograms and live EMA rates
-
-Every push, pull, and ack updates three histograms (`bunqueue_push_duration_seconds`, `bunqueue_pull_duration_seconds`, `bunqueue_ack_duration_seconds` with `_bucket`, `_sum`, `_count`) at bucket boundaries `0.0001, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10` seconds:
-
-```text
+```txt
 histogram_quantile(0.99, sum by (le) (rate(bunqueue_push_duration_seconds_bucket[5m])))
 ```
 
-Prometheus `_sum / _count` reports **seconds**; the TCP `Metrics` command returns `avgLatencyMs` and `avgProcessingMs` in **milliseconds**.
-
-`GET /stats` returns live EMA throughput rates (`pushPerSec`, `pullPerSec`, `completePerSec`, `failPerSec`) alongside counts (`waiting`, `prioritized`, `delayed`, `active`, `completed`, `dlq`, `waiting-children`, `total*`, `cronJobs`). EMA rates exist on `/stats` only; use `rate(bunqueue_jobs_pushed_total[5m])` in Prometheus:
+`GET /stats` returns live EMA throughput (`pushPerSec`, `pullPerSec`, `completePerSec`, `failPerSec`) and counts. Health endpoints are public and exempt from rate limits:
 
 ```bash
-curl http://localhost:6790/stats
-# { "ok": true, "stats": { "waiting": 120, "active": 8, "pushPerSec": 12500, "pullPerSec": 12480, "completePerSec": 12460, "failPerSec": 2 } }
-```
-
-## Health endpoints
-
-Public, unauthenticated, and exempt from rate limiting. When SQLite fills disk or PostgreSQL degrades, `/health` and `/ready` return `503` while `/healthz` keeps returning `200` as long as the process responds:
-
-```bash
-curl http://localhost:6790/health    # 200 healthy / 503 degraded JSON (counts, connections, memory)
+curl http://localhost:6790/health    # 200 healthy / 503 degraded JSON
 curl http://localhost:6790/healthz   # liveness probe (alias: /live), returns "OK"
 curl http://localhost:6790/ready     # readiness probe (503 when storage/maintenance degrades)
 ```
 
-## Bundled alert rules and Grafana dashboard
+## Bundled alerts, Datadog, and OpenTelemetry
 
-Alert rules ship in `monitoring/alert_rules.yml` and the Grafana dashboard in `monitoring/grafana/dashboards/bunqueue.json` (auto-loaded in Compose, or import via **Dashboards -> Import**):
+Alert rules ship in `monitoring/alert_rules.yml` and the Grafana dashboard in `monitoring/grafana/dashboards/bunqueue.json` (covering `BunqueueDLQHigh`, `BunqueueHighFailureRate`, `BunqueueQueueBacklog`, `BunqueueNoWorkers`, `BunqueueServerDown`, `BunqueueStorageDegraded`, `BunqueueBackupStale`, `BunqueueBackupFailures`, `BunqueueQueueMetricsOmitted`, `BunqueueWorkerOverload`, and `BunqueueJobsStuck`).
 
-| Alert | Condition | Severity |
-| --- | --- | --- |
-| `BunqueueDLQHigh` | DLQ > 100 for 5 m | critical |
-| `BunqueueHighFailureRate` | Failure rate > 5% for 5 m | warning |
-| `BunqueueQueueBacklog` | Waiting + prioritized > 10k for 10 m | warning |
-| `BunqueueNoWorkers` | 0 active workers with backlog | critical |
-| `BunqueueServerDown` | Broker unreachable | critical |
-| `BunqueueStorageDegraded` | Persistent storage degraded for 1 m | critical |
-| `BunqueueBackupSchedulerDown` | Backup enabled but scheduler stopped | critical |
-| `BunqueueBackupStale` | No backup success within 2 intervals | critical |
-| `BunqueueBackupFailures` | Failed backup attempt in last 15 m | warning |
-| `BunqueueQueueMetricsOmitted` | Per-queue cardinality cap reached | warning |
-| `BunqueueLowThroughput` | < 1 completion/s with active backlog | warning |
-| `BunqueueWorkerOverload` | Active jobs / concurrency slots > 95% | warning |
-| `BunqueueJobsStuck` | Active jobs with zero completions | warning |
+- **Datadog / OTel:** scrape `http://localhost:6790/prometheus` with Datadog's `openmetrics` check or the OpenTelemetry Collector `prometheus` receiver (no native OTLP exporter).
+- **Logs & debug:** set `LOG_FORMAT=json` for stdout log shippers; debug memory with `GET /heapstats` and `POST /gc` (requires `AUTH_TOKENS`).
 
-## Datadog, OpenTelemetry, and log shippers
-
-bunqueue emits **Prometheus text** on `/prometheus` and **structured JSON logs** (`LOG_FORMAT=json`, `LOG_LEVEL=debug|info|warn|error`) on stdout.
-
-- **Metrics:** scrape with Prometheus, VictoriaMetrics, Grafana Alloy, or Datadog's `openmetrics` check:
-
-```yaml
-# Datadog conf.d/openmetrics.d/conf.yaml
-instances:
-  - prometheus_url: http://localhost:6790/prometheus
-    namespace: bunqueue
-    metrics: [bunqueue_*]
-```
-
-- **Logs:** ship stdout with Promtail/Alloy (Loki), Filebeat (ELK), Datadog Agent, CloudWatch Agent, or Fluent Bit.
-
-<Aside type="note" title="OpenTelemetry Collector">
-  bunqueue does not ship a native OpenTelemetry SDK, OTLP exporter, or distributed tracing. Feed an OTel pipeline by scraping `/prometheus` with the OpenTelemetry Collector `prometheus` receiver.
-</Aside>
-
-## CLI and debug endpoints
-
-```bash
-bunqueue top                                            # live TUI (single VIP auto-discovers PG peers in [8] Nodes)
-bunqueue top --nodes "az1@h1:6789,az2@h2:6789" --view nodes  # direct multi-node cluster polling
-bunqueue stats --json                                   # live JSON stats
-bunqueue metrics                                        # Prometheus text over TCP
-curl -H "Authorization: Bearer $TOKEN" http://localhost:6790/heapstats
-curl -H "Authorization: Bearer $TOKEN" -X POST http://localhost:6790/gc
-```
-
-## See also
-
-- [Terminal UI (`bunqueue top`)](/guide/top/): live SSH dashboard, DLQ clustering, and multi-node `[8] Nodes`
-- [Web Dashboard](/guide/dashboard/) · [S3 Backup](/guide/backup/) · [Environment Variables](/guide/env-vars/) (`METRICS_AUTH`, `METRICS_MAX_QUEUES`, threshold alerts)
+Next: [Terminal UI (`bunqueue top`)](/guide/top/) · [Web Dashboard](/guide/dashboard/) · [S3 Backup](/guide/backup/) · [Environment Variables](/guide/env-vars/)

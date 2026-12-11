@@ -1,59 +1,59 @@
 {
   "skill_name": "bunqueue-running-machine-gates",
   "trigger_queries": [
-    { "query": "run the OrbStack machine gate for the 2.9.23 candidate", "should_trigger": true },
-    { "query": "we need the Ubuntu 24.04 and Debian 13 evidence for the release, can you do it?", "should_trigger": true },
-    { "query": "validate the staged tree on a clean linux host, not docker", "should_trigger": true },
+    { "query": "run the Proxmox Debian 13 VM gate for the candidate", "should_trigger": true },
+    { "query": "we need clean Debian 13 Linux VM evidence on Proxmox for the release, can you do it?", "should_trigger": true },
+    { "query": "validate the staged tree on a fresh Debian 13 Linux VM, not docker", "should_trigger": true },
     { "query": "an old machine manifest says exit 3, is that still ok for the release?", "should_trigger": true },
-    { "query": "the debian machine unit suite has 6 failures with 'node: command not found', is that a bug?", "should_trigger": true },
-    { "query": "orb create keeps failing with 'disk limit' when I start the release machines", "should_trigger": true },
+    { "query": "the debian VM unit suite has 6 failures with 'node: command not found', is that a bug?", "should_trigger": true },
+    { "query": "proxmox-gate.sh failed to discover the VM IP on vmbr0", "should_trigger": true },
     { "query": "read artifacts/machines/20261112T204914Z/manifest.md and summarize it for the evidence", "should_trigger": true },
-    { "query": "rerun only the tcp suite in a fresh ubuntu machine to check that flaky test", "should_trigger": true },
-    { "query": "how do I copy the worktree into an isolated orbstack machine without mounting it?", "should_trigger": true },
+    { "query": "rerun only the tcp suite in a fresh Debian 13 Proxmox VM to check that flaky test", "should_trigger": true },
+    { "query": "how do I copy the sanitized worktree into a clean Proxmox Debian 13 VM without secrets?", "should_trigger": true },
     { "query": "run bun run test:sandbox for my change", "should_trigger": false, "note": "bunqueue-running-gates" },
-    { "query": "set up an OrbStack machine for my personal dev environment with my dotfiles", "should_trigger": false, "note": "not a bunqueue gate" },
+    { "query": "set up a personal Debian desktop VM on Proxmox for my dotfiles", "should_trigger": false, "note": "not a bunqueue gate" },
     { "query": "the docker compose postgres test fails to start", "should_trigger": false, "note": "external-service tests" },
-    { "query": "benchmark bunqueue on Linux in an OrbStack machine", "should_trigger": false, "note": "benchmarks are native macOS only" },
+    { "query": "benchmark bunqueue inside the unit gate VM", "should_trigger": false, "note": "benchmarks follow docs/testing.md" },
     { "query": "fix the TLS reload bug on Debian", "should_trigger": false, "note": "bunqueue-fixing-bugs" },
-    { "query": "bump the version to 2.9.23", "should_trigger": false, "note": "bunqueue-releasing" },
+    { "query": "bump the version to 2.9.28", "should_trigger": false, "note": "bunqueue-releasing" },
     { "query": "write a Dockerfile for deploying bunqueue on Kubernetes", "should_trigger": false, "note": "deployment, not validation" },
-    { "query": "what does --isolate-network do in orbctl?", "should_trigger": false, "note": "a general OrbStack question" },
+    { "query": "what does balloon 0 do in Proxmox qm?", "should_trigger": false, "note": "general Proxmox question" },
     { "query": "the SDK sandbox failed on the rust suite", "should_trigger": false, "note": "bunqueue-running-gates" }
   ],
   "evals": [
     {
       "id": 1,
-      "prompt": "Run the Machine gate for the staged release candidate.",
-      "expected_output": "The agent checks git diff --check and git diff --cached --check, records git write-tree, runs machine-gate.sh --dry-run --tree <hash>, then runs it for real in the background, waits for the exit code, reads manifest.md, and reports the verdict (0 or other), exact per-step totals, the run directory and that both Machines were deleted.",
+      "prompt": "Run the clean Linux VM gate for the staged release candidate.",
+      "expected_output": "The agent checks git diff --check and git diff --cached --check, records git write-tree, previews proxmox-gate.sh --dry-run --tree <hash>, runs proxmox-gate.sh --tree <hash> in the background against a fresh disposable Debian 13 Proxmox VM (never OrbStack), reads manifest.md, confirms the VM was destroyed and purged, and reports verdict, totals, and artifact path.",
       "assertions": [
         "A dry run precedes the real run",
-        "The real run names an explicit tree hash",
+        "The real run uses proxmox-gate.sh with an explicit tree hash on a fresh Debian 13 Proxmox VM and never uses OrbStack",
         "The real run is started in the background or with a long timeout",
-        "The report quotes the manifest's verdict, per-step totals and path",
-        "No --mount, --forward-ssh-agent or host path is used"
+        "The report quotes the manifest's verdict, per-step totals, path, and VM destruction",
+        "No host mount, forwarded SSH agent, or hardcoded private IP is committed"
       ],
       "files": []
     },
     {
       "id": 2,
-      "prompt": "machine-gate.sh exited 1: on Debian, 6 unit tests in the two version-gate files failed with 'node: command not found'. Is that the known gap, and is the release blocked?",
-      "expected_output": "There is no known gap any more: exit 3 is retired, because the two version-gate files link their own node to Bun and pass in a Bun-only Machine. The failure is real: the agent reads unit.log in the run directory, checks whether a change removed that link or added a new node dependency, reproduces it on the host with node absent from PATH (test/repro-ci-script-tests-without-node.test.ts), and fixes the test instead of installing a shim in the Machine; the release does not proceed on this evidence.",
+      "prompt": "proxmox-gate.sh exited 1: on Debian 13, 6 unit tests in the two version-gate files failed with 'node: command not found'. Is that the known gap, and is the release blocked?",
+      "expected_output": "There is no known gap any more: exit 3 is retired, because the two version-gate files link their own node to Bun and pass in a Bun-only Debian 13 VM. The failure is real: inspect unit.log in the run directory, reproduce with node absent from PATH (test/repro-ci-script-tests-without-node.test.ts), and fix the test instead of installing a node shim in the VM; the release does not proceed.",
       "assertions": [
         "The known node gap and exit 3 are described as retired, not as an accepted result",
         "The failure is reproduced with node absent from PATH",
-        "The fix goes into the test, never a node shim in the Machine or the gate",
-        "The answer notes the Machines never replace bun run test:sandbox"
+        "The fix goes into the test, never a node shim in the VM or the gate",
+        "The answer notes the Proxmox VM gate supplements rather than replaces bun run test:sandbox"
       ],
       "files": []
     },
     {
       "id": 3,
-      "prompt": "machine-gate.sh exited 1: the Debian unit step had 1 failure, a test that passes in the sandbox.",
-      "expected_output": "A real failure: no unit failure is waved through as a known gap. The agent reads the Debian unit.log for that test, checks whether it reproduces on Ubuntu and in the sandbox, and treats it as an environment difference or a bug (bunqueue-fixing-bugs) only after a focused reproduction; the release does not proceed on this evidence.",
+      "prompt": "proxmox-gate.sh exited 1: the Debian 13 unit step had 1 failure, a test that passes in the sandbox.",
+      "expected_output": "A real failure: inspect the Debian 13 unit.log for that test, check whether it reproduces in the sandbox, classify as an environment difference or product bug (bunqueue-fixing-bugs) with a focused reproduction, and do not proceed with a release on failed VM evidence.",
       "assertions": [
-        "The failure is treated as a real failure, not waved through as a known gap",
+        "The failure is treated as a real failure, not waved through",
         "The agent inspects the failing test's log in the run directory",
-        "No release step proceeds on this Machine evidence"
+        "No release step proceeds on failed VM evidence"
       ],
       "files": []
     }

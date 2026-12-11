@@ -12,104 +12,58 @@ head:
       content: 'bun background process, bun task manager, bun job queue, pm2 bun, bun worker, sqlite job queue, queue without redis'
 ---
 
-import TldrCard from '@components/diagrams/TldrCard.astro';
-import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
-
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">guide · background jobs</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Run background processes and job queues in <em>Bun.</em></h1>
-  <p class="bq-hero-sub">Move off fragile <code>setInterval</code> loops, detached <code>Bun.spawn</code> scripts, and PM2 restarts to a crash-safe SQLite WAL or PostgreSQL job queue with retries, concurrency caps, and cron built in.</p>
-</div>
-
-<TldrCard
-  title="In 30 seconds"
-  items={[
-    'A Bun background process runs asynchronous work outside your HTTP request cycle: emails, webhooks, media encoding, AI calls, or recurring cleanup tasks.',
-    'Ad-hoc setInterval, fire-and-forget promises, and PM2 worker scripts drop in-flight jobs on SIGKILL and lack retries, backoff, or concurrency limits.',
-    'Pass { embedded: true, dataPath: "./data/jobs.db" } to run a durable SQLite WAL task queue inside one Bun process, or run bunqueue start to isolate dedicated worker processes without Redis.',
-  ]}
-/>
-
-<DocIsoDiagram id="guide/bun-background-jobs" />
-
-## What is a Bun background process?
-
-When an HTTP handler in Bun sends an email, processes a Stripe webhook, resizes an image, or calls an LLM, doing that work inline blocks the response and fails whenever the downstream service times out. Moving that work to a **background process** decouples request admission from execution.
-
-Teams usually start with `setInterval`, unawaited `Promise` calls, `Bun.spawn`, or a process manager like **PM2** running a long-lived script. Those tools keep a process alive, but they are not a task queue: they do not persist queued work to disk, retry transient failures with backoff, bound concurrency per tenant, or move poison jobs into a Dead Letter Queue.
-
-| Approach | Survives crash / restart | Retries & backoff | Concurrency & rate limits | Cron & delayed jobs | External infra |
-| --- | --- | --- | --- | --- | --- |
-| `setInterval` / unawaited `Promise` | No (in-memory only) | Manual | Manual | Basic timers only | None |
-| `Bun.spawn` / PM2 script | Restarts process, loses pending tasks | Manual | Manual | External cron | PM2 daemon |
-| **bunqueue Embedded (`SQLite WAL`)** | **Yes** (`dataPath`) | **Built-in** (jittered) | **Built-in** | **Built-in** (`upsertJobScheduler`) | **None (1 file)** |
-| **bunqueue Server (SQLite / PG 17-19)** | **Yes** (multi-process / HA) | **Built-in** + DLQ | **Built-in** + FIFO groups | **Built-in** + timezones | Single binary (no Redis) |
-
-## Pattern 1: In-process background jobs in Bun (zero services)
-
-For a single Bun web server (Hono, Elysia, or `Bun.serve`), embedded mode runs your queue, worker, and SQLite WAL persistence inside the same process—no Redis, no Docker, and no separate worker daemon to deploy:
+Offload emails, webhooks, media encoding, and AI calls out of your Bun HTTP handlers into a crash-safe SQLite WAL or PostgreSQL job queue with retries, concurrency caps, and cron built in. No Redis or PM2 required.
 
 ```typescript
 import { Queue, Worker } from 'bunqueue/client';
 
 const storage = { embedded: true, dataPath: './data/background.db' } as const;
+const emails = new Queue<{ to: string; template: string }>('emails', storage);
 
-const emailQueue = new Queue<{ to: string; template: string }>('emails', storage);
+new Worker<{ to: string; template: string }>('emails', async (job) => {
+  await fetch('https://api.example.com/send', { method: 'POST', body: JSON.stringify(job.data) });
+  return { delivered: true };
+}, { ...storage, concurrency: 5 });
 
-const emailWorker = new Worker<{ to: string; template: string }>(
-  'emails',
-  async (job) => {
-    await fetch('https://api.example.com/send', {
-      method: 'POST',
-      body: JSON.stringify(job.data),
-    });
-    return { delivered: true };
-  },
-  { ...storage, concurrency: 5 }
-);
-
-// Inside your HTTP route handler: enqueue in sub-millisecond time and return 202
-await emailQueue.add(
-  'welcome',
-  { to: 'ada@example.com', template: 'welcome' },
-  { attempts: 5, backoff: 2_000 }
-);
+// Enqueue inside your HTTP handler and return 202 immediately
+await emails.add('welcome', { to: 'ada@example.com', template: 'welcome' }, { attempts: 5, backoff: 2_000 });
 ```
 
-Always pass `dataPath` (or set `BUNQUEUE_DATA_PATH`) in production so queued jobs survive process restarts. Omitting `dataPath` runs in memory only.
+Always pass `dataPath` (or set `BUNQUEUE_DATA_PATH`) in production so queued jobs survive restarts; omitting `dataPath` runs in memory only.
 
-## Pattern 2: Dedicated worker processes (replacing PM2 scripts)
+## Comparing background approaches in Bun
 
-When you run multiple API replicas, deploy separate worker containers, or want isolated CPU and memory budgets, start one bunqueue server and point your API and worker processes at it over TCP (`:6789`). Remember: **never** point two processes at the same embedded SQLite file—use server mode (or [PostgreSQL 17-19](/guide/databases/) for multi-broker HA).
+`setInterval`, unawaited promises, and PM2 worker scripts keep a process alive, but drop pending work on crashes and lack backoff retries, concurrency caps, or a Dead Letter Queue.
+
+| Approach | Survives crash | Retries & backoff | Concurrency & limits | Cron & delays | External infra |
+| --- | --- | --- | --- | --- | --- |
+| `setInterval` / unawaited `Promise` | No | Manual | Manual | Basic timers | None |
+| `Bun.spawn` / PM2 script | Loses pending tasks | Manual | Manual | External cron | PM2 daemon |
+| **bunqueue Embedded (SQLite WAL)** | **Yes** (`dataPath`) | **Built-in** | **Built-in** | **Built-in** | **None (1 file)** |
+| **bunqueue Server (SQLite / PG 17-19)** | **Yes** (multi-process / HA) | **Built-in** + DLQ | **Built-in** + FIFO groups | **Built-in** + timezones | Single binary (no Redis) |
+
+## Dedicated worker processes
+
+When running multiple API replicas or separate worker containers, start one bunqueue server and connect API and worker processes over TCP (`:6789`). Never point two embedded processes at the same SQLite file.
 
 ```bash
-# Terminal 1: start the persistent broker (no Redis needed)
-bunx bunqueue start --data-path ./data/bunq.db
-
-# Terminal 2: watch live queues, workers, latency, and DLQ
-bunx bunqueue top
+bunx bunqueue start --data-path ./data/bunq.db   # persistent broker
+bunx bunqueue top                                # live terminal dashboard
 ```
 
 ```typescript
 import { Queue, Worker } from 'bunqueue/client';
 
 const connection = { host: '127.0.0.1', port: 6789 };
-
 const mediaQueue = new Queue<{ fileId: string }>('media', { embedded: false, connection });
 
-const mediaWorker = new Worker<{ fileId: string }>(
-  'media',
-  async (job) => {
-    await job.updateProgress(50);
-    return { transcoded: job.data.fileId };
-  },
-  { embedded: false, connection, concurrency: 4 }
-);
+const mediaWorker = new Worker<{ fileId: string }>('media', async (job) => {
+  await job.updateProgress(50);
+  return { transcoded: job.data.fileId };
+}, { embedded: false, connection, concurrency: 4 });
 
-// Enqueue from any Bun, Node.js, Deno, Python, Go, or Rust service
 await mediaQueue.add('transcode', { fileId: 'vid_42' });
 
-// Graceful shutdown: finish active jobs before exiting on SIGTERM / SIGINT
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, async () => {
     await mediaWorker.close();
@@ -119,31 +73,16 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
 }
 ```
 
-## Pattern 3: Scheduled tasks and CPU-heavy work
+## More background patterns
 
-- **Recurring background jobs (`bun cron`):** Replace fragile `setInterval` timers with persistent, timezone-aware `queue.upsertJobScheduler()` schedules that prevent overlapping runs—see the [Bun Cron Jobs & Schedulers Guide](/guide/cron/).
-- **Heavy CPU processing:** Offload synchronous image encoding, PDF rendering, or large JSON parses to worker threads or subprocesses so worker heartbeats never stall—see [CPU-Intensive Workers](/guide/cpu-intensive-workers/).
-- **Multi-step pipelines with rollback:** Coordinate multi-step background jobs with automatic saga compensation and durable `sleep()`—see the [Workflow Engine](/guide/workflow/).
+- **Recurring schedules:** replace `setInterval` with persisted, timezone-aware `upsertJobScheduler()` jobs ([Cron & Schedulers](/guide/cron/)).
+- **CPU-heavy work:** keep synchronous image/PDF encoding off the heartbeat loop ([CPU-Intensive Workers](/guide/cpu-intensive-workers/)).
+- **Multi-step pipelines:** coordinate durable steps with automatic saga rollback ([Workflow Engine](/guide/workflow/)).
 
-## Frequently asked questions
+## FAQ
 
-### Can Bun run background processes without Redis or PM2?
+- **Can Bun run background jobs without Redis or PM2?** Yes. Embedded mode persists jobs to one SQLite WAL file in-process, and standalone server mode handles multi-process and polyglot workloads.
+- **When should I switch from embedded to server mode?** Use embedded mode for a single Bun process; switch to server mode as soon as two processes share queues or you connect from Node.js, Python, Go, or Rust.
+- **What happens if a worker crashes mid-job?** Every active job holds a heartbeat-renewed lease. After a crash (`SIGKILL` or OOM), the lease expires and bunqueue automatically requeues the job up to `attempts` before routing failures to the [Dead Letter Queue](/guide/dlq/).
 
-Yes. With `bunqueue`, embedded mode persists jobs to a single SQLite WAL file inside your Bun process—no Redis or PM2 required. When you need separate worker processes or multiple app replicas, run the standalone `bunqueue start` binary under systemd, Docker, or Kubernetes.
-
-### Should I use embedded mode or a standalone worker process?
-
-Use `{ embedded: true, dataPath }` for single-instance Bun apps, CLIs, and side projects where zero operational overhead matters most. Switch to server mode (`{ embedded: false, connection }`) as soon as two or more processes need to share the same queues or you connect from Node.js, Python, Go, or Rust.
-
-### What happens if my Bun worker crashes mid-job?
-
-Every active job holds a leased lock renewed by automatic worker heartbeats. If the worker dies (`SIGKILL` or OOM), its lock expires and bunqueue requeues the job automatically up to `attempts`, then moves permanently failing jobs into the [Dead Letter Queue](/guide/dlq/).
-
-## Related guides
-
-- [Bun Worker API & Concurrency](/guide/worker/) — tune `concurrency`, `batchSize`, manual pulling, and `WorkerOptions`.
-- [Worker Errors, Retries & Events](/guide/worker/errors/) — backoff strategies, `DelayedError`, and `UnrecoverableError`.
-- [Bun Cron Jobs & Schedulers](/guide/cron/) — recurring cron patterns, intervals, and timezones.
-- [SQLite Job Queue & PostgreSQL Storage](/guide/databases/) — choose between one-file SQLite WAL and PostgreSQL 17-19 HA.
-- [bunqueue vs BullMQ](/guide/comparison/) — compare zero-Redis bunqueue against BullMQ and RabbitMQ.
-- [Production Background Job Patterns](/guide/use-cases/) — emails, webhooks, media pipelines, and AI agents.
+**Next:** [Worker API](/guide/worker/) · [Errors & Retries](/guide/worker/errors/) · [Storage Backends](/guide/databases/) · [Use Cases](/guide/use-cases/)

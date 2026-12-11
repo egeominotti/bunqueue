@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
 import * as fc from 'fast-check';
-import { pack } from 'msgpackr';
+import { encodeMessagePack as pack } from '../src/shared/msgpack';
 import { QueueManager } from '../src/application/queueManager';
 import { createHttpServer } from '../src/infrastructure/server/http';
 import { FrameParser } from '../src/infrastructure/server/protocol';

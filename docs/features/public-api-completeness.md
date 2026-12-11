@@ -1,160 +1,49 @@
 # Public API Completeness
 
-> **Category:** Client SDK · **Source:** `src/client/queue/`,
-> `src/client/queueGroup.ts`, `src/client/jobConversion.ts`,
-> `src/client/jobConversionTypes.ts`, `src/client/jobDeduplication.ts`,
-> `src/application/queueManager.ts`, `src/infrastructure/server/handlers/`
+> **Category:** Client SDK · **Source:** `src/client/queue/`, `src/client/queue/dlqJobMethods.ts`, `src/client/queueGroup.ts`, `src/client/jobConversion.ts`, `src/client/jobDeduplication.ts`, `src/application/queueManager.ts`, `src/infrastructure/server/handlers/`
 
 ## Purpose
 
-This document records the public API completeness audit and the regression
-contract that prevents a declared method from silently returning a sentinel,
-ignoring an exposed option, or producing a `Job` whose methods have no live
-broker operation behind them.
+Defines the live-implementation contract for public Queue, Job, DLQ, and QueueGroup methods across embedded and TCP SQLite modes, ensuring no exposed method returns fabricated sentinels, drops options, or yields detached `Job` instances.
 
-The audit deliberately excludes PostgreSQL and covers the supported SQLite
-persistence paths in embedded and TCP modes.
+## Covered Surface (70 Callable Surfaces)
 
-## Audit result
+### Queue, Group & Query Families (39)
 
-The audit found **39 previously exposed public methods or method families**
-with a missing, partial, or mode-dependent implementation:
+| Area | Methods | Normative Behavior |
+| --- | --- | --- |
+| Queue limits (4) | `getGlobalConcurrency`, `getGlobalRateLimit`, `getRateLimitTtl`, `isMaxed` | Live limiter and concurrency state in embedded and TCP modes. |
+| Deduplication (3) | `Queue.getDeduplicationJobId`, `Queue.removeDeduplicationKey`, `Job.removeDeduplicationKey` | Owner-aware, generation-safe key lookup and release (a stale job cannot delete a replacement generation's key). |
+| Dependencies (6) | `getDependencies`, `getJobDependencies`, `getJobDependenciesCount`, `getWaitingChildren`, `getWaitingChildrenCount`, `moveJobToWaitingChildren` | Deterministic cross-queue pagination, empty results for missing queried parents, durable `waiting-children` state preserved across restart. |
+| Worker discovery (2) | `getWorkers`, `getWorkersCount` | Queue-filtered live workers from embedded registry or TCP response. |
+| Queue groups (5) | `listQueues`, `pauseAll`, `resumeAll`, `drainAll`, `obliterateAll` | Awaitable `*Async` counterparts operate on group queues in both modes. |
+| DLQ (4) | `getDlq`, `getDlqStats`, `retryDlqByFilter`, `retryCompleted` | Authoritative `*Async` variants return full metadata/counts over TCP; `retryCompleted` works in memory and SQLite modes. |
+| Bulk retry (1) | `retryJobs` | Supports both exposed states and honors `count` and terminal `timestamp` cutoffs. |
+| State queries (14) | `getJobs`, `getJobsAsync`, 10 sync/async state aliases, `getPrioritized`, `getPrioritizedCount` | `end: -1` exhausts embedded state and drains 1,000-row TCP pages (deduping IDs); `asc` orders before slicing; counts read authoritative state counters. |
 
-| Area                | Public methods or method families                                                                                                                          |  Count | Completed behavior                                                                                                                                                                  |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -----: | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Queue limits        | `getGlobalConcurrency`, `getGlobalRateLimit`, `getRateLimitTtl`, `isMaxed`                                                                                 |      4 | Read live limiter and concurrency state in embedded and TCP modes.                                                                                                                  |
-| Deduplication       | `Queue.getDeduplicationJobId`, `Queue.removeDeduplicationKey`, `Job.removeDeduplicationKey`                                                                |      3 | Resolve and release unique keys through owner-aware manager and wire operations.                                                                                                    |
-| Dependencies        | `getDependencies`, `getJobDependencies`, `getJobDependenciesCount`, `getWaitingChildren`, `getWaitingChildrenCount`, `moveJobToWaitingChildren`            |      6 | Read actual cross-queue dependencies, paginate deterministically, return empty results for a missing queried parent in either runtime, and persist the waiting-children transition. |
-| Worker discovery    | `getWorkers`, `getWorkersCount`                                                                                                                            |      2 | Read queue-filtered live workers from the embedded registry or TCP response.                                                                                                        |
-| Queue groups        | `listQueues`, `pauseAll`, `resumeAll`, `drainAll`, `obliterateAll`                                                                                         |      5 | The awaitable `*Async` counterparts operate on queues created through a group in either runtime.                                                                                    |
-| DLQ                 | `getDlq`, `getDlqStats`, `retryDlqByFilter`, `retryCompleted`                                                                                              |      4 | The authoritative async variants return full metadata/counts over TCP; completed retry also works without SQLite.                                                                   |
-| Bulk retry          | `retryJobs`                                                                                                                                                |      1 | Supports both exposed states and honors `count` and terminal `timestamp` cutoffs.                                                                                                   |
-| State query options | `getJobs`, `getJobsAsync`, the ten sync/async aliases for waiting, delayed, active, completed, and failed, plus `getPrioritized` and `getPrioritizedCount` |     14 | `end: -1` is exhaustive in embedded mode and drains consecutive TCP pages; `getJobs[Async]` honors `asc`; prioritized count reads the authoritative state counter.                  |
-| **Total**           |                                                                                                                                                            | **39** |                                                                                                                                                                                     |
+### Live DLQ `Job` Methods (32; 1 overlap on `removeDeduplicationKey`)
 
-`getWaitingChildren` and `getWaitingChildrenCount` had the same bounded-read
-defect, but they are already included in the six dependency methods above and
-are therefore not counted twice. In total, the pagination correction covers
-16 existing method names: those 14 methods plus the two waiting-children
-methods.
+`src/client/queue/dlqJobMethods.ts` builds the live operation context passed by `dlq.ts` through `toDlqEntry` / `createPublicJob`, wiring all 32 non-serialization methods on `DlqEntry.job` in embedded and TCP modes:
 
-The original synchronous queue-query/control methods that cannot await a TCP
-round trip remain embedded-only by contract. Their existing async companions
-are the authoritative remote APIs and are covered by regression tests. They are
-not counted as missing implementations. `trimEvents` is a real dual-mode
-operation over the bounded per-queue lifecycle journal; its contract is covered
-by the guide suite and the exhaustive public-API matrix.
+- **State & mutation (12):** `updateProgress`, `log`, `getState`, `remove`, `retry`, `getChildrenValues`, `updateData`, `promote`, `changeDelay`, `changePriority`, `extendLock`, `clearLogs`
+- **Predicates (6):** `isWaiting`, `isActive`, `isDelayed`, `isCompleted`, `isFailed`, `isWaitingChildren`
+- **Dependencies & transitions (8):** `getDependencies`, `getDependenciesCount`, `moveToCompleted`, `moveToFailed`, `moveToWait`, `moveToDelayed`, `moveToWaitingChildren`, `waitUntilFinished`
+- **Failure & ownership (6):** `discard`, `getFailedChildrenValues`, `getIgnoredChildrenFailures`, `removeChildDependency`, `removeDeduplicationKey`, `removeUnprocessedChildren`
 
-## DLQ `Job` factory fan-out
+## Runtime Invariants & Boundaries
 
-A second defect was concentrated in one object-construction path: a
-`DlqEntry.job` exposed the full `Job` interface, but its method callbacks were
-placeholder fallbacks. Fixing the factory made these **32 non-serialization
-methods** live in both embedded and TCP modes:
+- **Sync vs Async:** synchronous query/control snapshots that cannot await a TCP round trip remain embedded-only; their async companions are authoritative in both modes. `trimEvents`, `QueueEvents`, Worker `stalled`, `Queue.waitJobUntilFinished()`, and `FlowProducer.getParentResult(s)` execute authoritatively in both modes.
+- **Pagination caveat:** finite `[start, end)` ranges issue one request; unbounded TCP queries fetch 1,000-row pages until a short page. Because wire pagination is offset-based rather than snapshot-based, concurrent mutations between pages can shift rows.
+- **`moveToWaitingChildren`:** atomically updates heap/processing ownership, counters, indexes, concurrency slots, timeline, and SQLite; restart preserves the explicit state rather than re-queuing as runnable.
 
-| Concern                       | Methods                                                                                                                                                          |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| State and mutation            | `updateProgress`, `log`, `getState`, `remove`, `retry`, `getChildrenValues`, `updateData`, `promote`, `changeDelay`, `changePriority`, `extendLock`, `clearLogs` |
-| State predicates              | `isWaiting`, `isActive`, `isDelayed`, `isCompleted`, `isFailed`, `isWaitingChildren`                                                                             |
-| Dependencies and transitions  | `getDependencies`, `getDependenciesCount`, `moveToCompleted`, `moveToFailed`, `moveToWait`, `moveToDelayed`, `moveToWaitingChildren`, `waitUntilFinished`        |
-| Failure and ownership helpers | `discard`, `getFailedChildrenValues`, `getIgnoredChildrenFailures`, `removeChildDependency`, `removeDeduplicationKey`, `removeUnprocessedChildren`               |
-
-`toJSON` and `asJSON` were already real serialization methods and are not part
-of this count. `removeDeduplicationKey` overlaps the direct deduplication audit,
-so the audit affects **70 distinct public callable surfaces**:
-
-```text
-39 methods/families + 32 DLQ Job methods - 1 overlap = 70
-```
-
-`src/client/queue/dlqJobMethods.ts` owns the live operation context. `dlq.ts`
-selects embedded or TCP entries, builds that context, and passes it to
-`toDlqEntry`; `jobConversion.ts` then constructs the public `Job` without
-inventing detached behavior.
-
-## Runtime flow
-
-```text
-Queue / Job / QueueGroup public method
-  -> embedded QueueManager call OR typed TCP command
-  -> QueueManager and shard/storage operation
-  -> authoritative response or persisted state transition
-
-DLQ entry
-  -> dlq.ts
-  -> dlqJobMethods.ts live callbacks
-  -> toDlqEntry / createPublicJob
-  -> fully operational public Job
-```
-
-Unique-key release is generation-safe: a `Job` can remove only the key it still
-owns. A stale job cannot delete a replacement generation's key. Moving an
-active job to waiting-children updates the heap/processing ownership, counters,
-indexes, concurrency resources, timeline, and SQLite row exactly once; recovery
-preserves that explicit state.
-
-An unbounded query uses `Number.MAX_SAFE_INTEGER` only inside the embedded
-manager call. Over TCP the client requests pages of 1,000 rows until the broker
-returns a short page, suppressing duplicate IDs defensively. Finite
-`[start,end)` ranges still use one request. The public `asc` option is forwarded
-to the embedded manager and to every TCP page; ordering happens before slicing.
-The wire protocol remains
-offset-based rather than snapshot-based, so a queue mutated concurrently
-between pages can still shift rows; callers needing a stable snapshot must
-pause mutation or use finite pages with application-level reconciliation.
-
-## Verification contract
-
-The exhaustive successor to this focused remediation audit is the
-[Core Public API End-to-End Matrix](./core-public-api-e2e.md). It automatically
-discovers all 327 callable instance methods on exported core client objects and
-requires exact, no-test-double coverage in every applicable runtime. The 290
-dual-mode methods run against embedded SQLite and a real TCP/SQLite broker; the
-14 `TcpConnectionPool` methods are TCP-only and 23 synchronous snapshot methods
-have async TCP counterparts. Those boundaries carry explicit `N/A` cells. A
-newly exported class or method therefore fails CI until a successful runtime
-scenario covers it.
-
-The parity remediation also made QueueEvents delivery, Worker `stalled`
-notifications, exact `Queue.waitJobUntilFinished()` results, and
-`FlowProducer.getParentResult(s)` authoritative over TCP. The matrix exercises
-those paths in both runtimes; focused regressions additionally cover event
-authentication, unsubscribe and reconnect/resubscribe behavior.
-
-The regression suite under `test/stub-contract/` was written red before the
-implementations. It contains:
-
-- embedded and TCP property tests using `fast-check` for limits,
-  deduplication, counts, filters, pagination, and retry bounds;
-- real TCP broker tests for queue groups, dependency reads, worker discovery,
-  DLQ metadata/statistics/filtering, and both `retryJobs` states;
-- embedded and real TCP regressions for every generic/per-state query alias,
-  exact prioritized and waiting-children counts, finite-page preservation,
-  non-zero starts, ascending/descending order, and duplicate-free traversal
-  beyond the first page;
-- one delegation contract for each of the 32 DLQ `Job` methods;
-- one real TCP end-to-end test for each of those same 32 methods;
-- a SQLite restart regression proving a manually parked waiting-children job
-  does not return to the runnable queue.
-
-The focused entry point is:
+## Verification
 
 ```bash
 BUNQUEUE_EMBEDDED=1 bun test test/stub-contract
 ```
 
-Lifecycle changes must also pass `bun run test:model` and the repository-wide
-`bun run test:sandbox` isolation gate.
+Covers `fast-check` properties, real TCP broker checks, exhaustive pagination/ordering, delegation + real TCP E2E for all 32 DLQ `Job` methods, and waiting-children restart recovery. Complemented by the compiler-enforced [Core Public API E2E Matrix](./core-public-api-e2e.md), `bun run test:model`, and `bun run test:sandbox`.
 
 ## Related Docs
 
-- [Client SDK: Queue](./client-queue-sdk.md)
-- [Dead Letter Queue](./dead-letter-queue.md)
-- [Deduplication & Unique Jobs](./deduplication-and-unique.md)
-- [FlowProducer & Job Dependencies](./flow-producer.md)
-- [Rate Limiting & Concurrency Control](./rate-limiting-and-concurrency.md)
-- [Worker Registry & Management](./workers-management.md)
-- [Persistence](./persistence.md)
-- [Model-Based Queue Verification](./model-based-testing.md)
-- [architecture](../architecture.md)
-- [data-model](../data-model.md)
+- [Core Public API E2E](./core-public-api-e2e.md) · [Client SDK: Queue](./client-queue-sdk.md) · [Dead Letter Queue](./dead-letter-queue.md) · [Deduplication & Unique Jobs](./deduplication-and-unique.md) · [FlowProducer](./flow-producer.md) · [Data Model](../data-model.md)

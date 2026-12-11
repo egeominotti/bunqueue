@@ -4,7 +4,7 @@
  */
 
 import { Queue, Worker } from '../../src/client';
-import { pack, unpack } from 'msgpackr';
+import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../../src/shared/msgpack';
 import { FrameParser } from '../../src/infrastructure/server/protocol';
 import type { Socket } from 'bun';
 

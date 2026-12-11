@@ -5,7 +5,7 @@
  */
 
 import { describe, test, expect } from 'bun:test';
-import { pack, unpack } from 'msgpackr';
+import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../src/shared/msgpack';
 import { FrameParser, FrameSizeError } from '../src/infrastructure/server/protocol';
 
 /** SocketData shape matching client.ts */

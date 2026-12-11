@@ -12,27 +12,36 @@ head:
       content: "saga compensation, rollback typescript, compensating transaction, unwind order, pivot point of no return, distributed transaction, nested saga, cancel workflow"
 ---
 
-import TldrCard from '@components/diagrams/TldrCard.astro';
 import StateDiagram from '@components/diagrams/StateDiagram.astro';
-import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">guide · workflow engine</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Undo, in the <em>right order.</em></h1>
-  <p class="bq-hero-sub">Every step that mutates an external system declares its inverse. When a later step fails, a deadline expires, or a run is cancelled, the engine unwinds eligible steps in reverse start order and records every single outcome.</p>
-</div>
+Pair any side-effecting `.step()` or `.forEach()` with a `compensate` handler. When a later step fails, a deadline expires, or a run is cancelled, bunqueue unwinds eligible steps in deterministic **reverse start order** and journals every outcome.
 
-<TldrCard
-  title="In 30 seconds"
-  items={[
-    'Attach a compensate handler to any .step() or .forEach(); failures and engine.cancel() unwind steps in deterministic reverse start order.',
-    'The failed step is included in the unwind so lost-response external writes reconcile via ctx.forwardIdempotencyKey.',
-    'Place .pivot() at the point of no return: failures after the pivot never undo committed pre-pivot work.',
-    'If a compensation itself throws or times out, the run halts in compensation-stuck for explicit resumeCompensation() or abandonCompensation().',
-  ]}
-/>
+```typescript
+import { Workflow } from 'bunqueue/workflow';
 
-<DocIsoDiagram id="guide/workflow/rollback" />
+const transfer = new Workflow<{ from: string; to: string; amount: number }>('money-transfer')
+  .step('debit-source', async (ctx) => {
+    await accounts.debit(ctx.input.from, ctx.input.amount, { idempotencyKey: ctx.idempotencyKey });
+    return { debited: true };
+  }, {
+    compensate: async (ctx) => {
+      await accounts.credit(ctx.input.from, ctx.input.amount, { idempotencyKey: ctx.idempotencyKey });
+    },
+  })
+  .step('credit-target', async (ctx) => {
+    await accounts.credit(ctx.input.to, ctx.input.amount, { idempotencyKey: ctx.idempotencyKey });
+    return { credited: true };
+  }, {
+    compensate: async (ctx) => {
+      await accounts.debit(ctx.input.to, ctx.input.amount, { idempotencyKey: ctx.idempotencyKey });
+    },
+  })
+  .step('send-receipt', async () => {
+    throw new Error('Email service down');
+  }, { retry: 1 });
+```
+
+Execution sequence: `debit(from)` -> `credit(to)` -> **fail** -> `debit(to)` -> `credit(from)` (`rollbackStatus: 'completed'`).
 
 <StateDiagram
   eyebrow="Saga Rollback"
@@ -64,114 +73,48 @@ import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
   ]}
 />
 
-## Declaring compensations
+## Unwind order and failed-step reconciliation
 
-Attach a `compensate` handler to any `.step()` or `.forEach()` that produces an external side effect:
+- **Reverse start order:** `.parallel()` blocks unwind in reverse builder order, independent of network completion timing. Keep parallel compensations mutually independent (use sequential `.step()` nodes when B's undo depends on A).
+- **The failed step is included:** a step that timed out after committing at a payment API has no saved result yet may still hold funds. Handle `ctx.steps.<name> === undefined` and reconcile using `ctx.forwardIdempotencyKey` ([Idempotency keys](/guide/workflow/durability/#idempotency-keys)).
+- **Every eligible step records one outcome:** `exec.steps[name].compensation` stores `{ status: 'compensated' | 'compensation-failed' | 'compensation-skipped', at, error? }`.
 
-```typescript
-const transfer = new Workflow<{ from: string; to: string; amount: number }>('money-transfer')
-  .step('debit-source', async (ctx) => {
-    await accounts.debit(ctx.input.from, ctx.input.amount, { idempotencyKey: ctx.idempotencyKey });
-    return { debited: true };
-  }, {
-    compensate: async (ctx) => {
-      await accounts.credit(ctx.input.from, ctx.input.amount, { idempotencyKey: ctx.idempotencyKey });
-    },
-  })
-  .step('credit-target', async (ctx) => {
-    await accounts.credit(ctx.input.to, ctx.input.amount, { idempotencyKey: ctx.idempotencyKey });
-    return { credited: true };
-  }, {
-    compensate: async (ctx) => {
-      await accounts.debit(ctx.input.to, ctx.input.amount, { idempotencyKey: ctx.idempotencyKey });
-    },
-  })
-  .step('send-receipt', async () => {
-    throw new Error('Email service down');
-  }, { retry: 1 });
-```
-
-Observed sequence: `debit(from)` -> `credit(to)` -> **fail** -> `debit(to)` -> `credit(from)`. Both accounts return to their original balances and `rollbackStatus` records `'completed'`.
-
-## Unwind order is reverse start order
-
-Unwind follows **reverse start order**, not completion order—so `.parallel()` blocks unwind deterministically regardless of network timing:
-
-```text
-started:    database, bucket, index
-completed:  bucket, index, database   (timing-dependent)
-unwind:     index, bucket, database   (reverse START order)
-```
-
-:::caution[Parallel compensations must be mutually independent]
-Reverse builder order is deterministic, not a dependency graph. If sibling B's undo requires sibling A to still exist, use sequential `.step()` nodes instead of `.parallel()`.
-:::
-
-## Every eligible step gets exactly one outcome
-
-Each compensatable step records a durable `CompensationOutcome` on `exec.steps[name].compensation` and emits `compensation:started` followed by `compensation:completed`, `compensation:failed`, or `compensation:skipped`:
-
-```typescript
-exec.steps['charge']?.compensation;
-// { status: 'compensated' | 'compensation-failed' | 'compensation-skipped', at: number, error?: string }
-```
-
-### The failed step is compensated too
-
-A step that timed out after committing at the payment provider is marked `failed` with no return value, yet may still hold real money. The engine therefore includes the failed step in unwind: tolerate missing `ctx.steps.<name>` and reconcile via `ctx.forwardIdempotencyKey` ([Durability & Idempotency](/guide/workflow/durability/#idempotency-keys)).
-
-## Cancellation and rollback (`engine.cancel()`)
-
-Stop any live `running` or `waiting` execution from any pod:
+## Cancellation (`engine.cancel()`)
 
 ```typescript
 const result = await engine.cancel(run.id, {
   reason: 'Customer cancelled order',
-  compensate: true, // default: true
+  compensate: true, // default: true; pass false to skip unwind
 });
 // { cancelled: true, state: 'cancelled' } (or 'compensation-stuck' if a reversal fails)
 ```
 
-- Atomically transitions the run, aborts local `ctx.signal`, clears PostgreSQL leases so remote handlers self-fence, and unwinds eligible pre-pivot steps by default.
-- Pass `{ compensate: false }` to stop immediately without unwinding; terminal runs end in `state: 'cancelled'` (`workflow:cancelled`). Cancelling an already terminal run returns `{ cancelled: false, state }`.
+Atomically transitions `running`/`waiting` runs, aborts local `ctx.signal`, clears PostgreSQL leases so remote pods self-fence, and unwinds eligible pre-pivot steps unless `{ compensate: false }`.
 
-## When a compensation fails or hangs
+## Handling `compensation-stuck`
 
-If a `compensate` handler throws or times out, unwind **halts immediately** in `state: 'compensation-stuck'` (`rollbackStatus: 'stuck'`) rather than skipping past a failed refund:
+If a `compensate` handler throws or times out (inherits step `timeout`, defaulting to `30_000` ms even when forward `timeout: 0`), rollback **halts immediately** in `state: 'compensation-stuck'` (`rollbackStatus: 'stuck'`) so earlier reversals do not skip past an unresolved dependency:
 
 ```typescript
 const exec = await engine.getExecutionAsync(run.id);
 exec?.state;                         // 'compensation-stuck'
 exec?.rollbackStatus;                // 'stuck'
-exec?.failureReason;                 // why the RUN failed (separate axis)
+exec?.failureReason;                 // why the RUN failed
 exec?.steps.charge?.compensation;    // { status: 'compensation-failed', error: '...' }
-exec?.steps.reserve?.compensation;   // undefined (not yet attempted)
-```
 
-Two explicit operator exits resolve a parked run:
-
-```typescript
-// 1. After the downstream outage clears, retry the failed reversal and finish the chain:
+// After the downstream outage clears, retry the failed reversal and finish unwinding:
 await engine.resumeCompensation(run.id);
 
-// 2. Or accept partial rollback: mark remaining steps 'compensation-skipped' and finalize:
+// Or accept partial rollback, mark remaining steps 'compensation-skipped', and finalize:
 await engine.abandonCompensation(run.id);
 ```
 
-### Timeouts and distributed fencing during rollback
-
-- **Time-bounded reversals:** `compensate` inherits step `timeout` (default `30_000` ms) and falls back to `30_000` ms even when the forward step sets `timeout: 0`.
-- **PostgreSQL compensation leases:** only one pod holds the compensation lease per run; it auto-renews and runs a local expiry watchdog that aborts `ctx.signal` during silent blackholes.
-- **Safe crash resume:** `recover()` and `PostgresRecoverySweeper` skip `compensated`/`compensation-skipped` steps and halt again on unresolved `compensation-failed` records—only `resumeCompensation()` retries a failed reversal.
-
-### Two independent axes: `failureReason` vs `rollbackStatus`
-
 | `rollbackStatus` | Meaning |
 |---|---|
-| `undefined` | No rollback attempted yet (or run completed normally) |
+| `undefined` | No rollback attempted (or run completed normally) |
 | `'completed'` | Every eligible step compensated cleanly |
 | `'not-applicable'` | Committed past `.pivot()`, cancelled with `{ compensate: false }`, or no eligible steps |
-| `'stuck'` | A compensation failed; remaining steps halted (`state: 'compensation-stuck'`, or `'failed'`/`'cancelled'` after `abandonCompensation`) |
+| `'stuck'` | A compensation failed; halted (`compensation-stuck`) or abandoned (`failed`/`cancelled`) |
 
 ## The point of no return (`.pivot()`)
 
@@ -186,64 +129,32 @@ const provision = new Workflow('provision-tenant')
   .step('activate-tenant', activate);
 ```
 
-Failures after `.pivot()` leave earlier resources intact (`rollbackStatus: 'not-applicable'`). Without `.pivot()`, the entire workflow stays compensatable.
+Failures after `.pivot()` leave pre-pivot work intact (`rollbackStatus: 'not-applicable'`).
 
 ## Nested workflows (`.subWorkflow()`)
 
-Compose reusable sagas with `.subWorkflow(name, inputMapper, options?)`. Child results land under `ctx.steps['sub:<name>']`:
-
-```typescript
-const paymentFlow = new Workflow<{ amount: number }>('payment')
-  .step('authorize', async (ctx) => authorizePayment(ctx.input.amount, { idempotencyKey: ctx.idempotencyKey }), {
-    compensate: async (ctx) => voidPayment(ctx.forwardIdempotencyKey),
-  });
-
-const orderFlow = new Workflow('order')
-  .step('create-order', async () => ({ orderId: 'ORD-1', total: 99 }), {
-    compensate: async () => cancelOrder(),
-  })
-  .subWorkflow('payment', (ctx) => ({ amount: ctx.steps['create-order'].total }), {
-    timeout: 300_000,   // default: 5 minutes (measured from child createdAt)
-    pollInterval: 100,  // default: 100 ms
-  })
-  .step('confirm', async () => { throw new Error('confirmation failed'); }, { retry: 1 });
-
-engine.register(paymentFlow).register(orderFlow);
-```
+Parent rollbacks compose across child sagas automatically:
 
 | Child scenario | Parent rollback behavior |
 |---|---|
-| **Parent fails after child completed** | Runs the child's own compensation chain (`voidPayment`) first, then earlier parent steps (`cancelOrder`). |
-| **Child cancelled (`engine.cancel(childId)`)** | Wakes the parent on the next poll tick and starts parent compensation without waiting for `subWorkflow.timeout`. |
-| **Child parks in `compensation-stuck`** | Parent also parks in `compensation-stuck`. One call to `engine.resumeCompensation(parentId)` retries the child and completes both sagas (unless the child was explicitly abandoned). |
-| **Child passed its own `.pivot()`** | Unwinding halts the parent in `compensation-stuck` (`child "<name>" (<id>) is committed past its pivot; nothing was rolled back`) until an operator calls `abandonCompensation(parentId)`. |
-| **Child exceeds `subWorkflow.timeout`** | Parent fails and parks in `compensation-stuck` rather than rolling back a still-running child. Cancel the child with `engine.cancel(childId)`, then call `resumeCompensation(parentId)` or `abandonCompensation(parentId)`. |
+| **Parent fails after child completed** | Runs the child's compensation chain first, then earlier parent steps |
+| **Child cancelled (`engine.cancel(childId)`)** | Wakes parent on next poll tick and starts parent rollback immediately |
+| **Child parks in `compensation-stuck`** | Parent parks too; `engine.resumeCompensation(parentId)` resumes the child and parent together |
+| **Child passed its own `.pivot()`** | Parent parks in `compensation-stuck` until `abandonCompensation(parentId)` |
+| **Child exceeds `subWorkflow.timeout`** | Parent parks in `compensation-stuck` without rolling back a running child; cancel child, then resume or abandon parent |
 
-:::caution[Size `concurrency` above your nested depth]
-A polling parent holds one worker slot while waiting on its child; keep `EngineOptions.concurrency` strictly greater than your maximum concurrent nested depth.
-:::
+## Per-iteration loop rollback
 
-## Loops and per-iteration rollback
-
-Every `doUntil`, `doWhile`, and `forEach` turn unwinds individually in reverse iteration order with its own `ctx.steps.__item`, `ctx.steps.__index`, and `ctx.forwardIdempotencyKey`:
+Each `doUntil`, `doWhile`, and `forEach` turn unwinds in reverse iteration order with its own `ctx.steps.__item`, `ctx.steps.__index`, and `ctx.forwardIdempotencyKey`:
 
 ```typescript
 .forEach((ctx) => ctx.input.charges, 'charge-item', async (ctx) => {
-  return await provider.charge({ key: ctx.idempotencyKey, item: ctx.steps.__item });
+  return provider.charge({ key: ctx.idempotencyKey, item: ctx.steps.__item });
 }, {
   compensate: async (ctx) => {
-    // Reconcile by forward key so even a failed turn reverses cleanly.
     await provider.refundByKey(ctx.forwardIdempotencyKey);
   },
 })
 ```
 
-## Guidelines for rock-solid compensations
-
-| Practice | Why it matters |
-|---|---|
-| Make compensations idempotent | Interrupted rollbacks resume after crashes; pass `ctx.idempotencyKey` to refund/release APIs |
-| Reconcile via `ctx.forwardIdempotencyKey` | The forward step may have committed without persisting its result |
-| Wire `ctx.signal` | Lets timed-out or lease-fenced reversals abort in-flight HTTP calls promptly |
-| Avoid customer-facing side effects | Do not send "order cancelled" emails for drafts that never completed |
-| Keep reversals atomic | If an undo needs its own multi-step saga, split the forward step into smaller steps |
+**Checklist:** pass `ctx.idempotencyKey` and `ctx.signal` in every `compensate` handler, reconcile via `ctx.forwardIdempotencyKey` when `ctx.steps.<name>` is missing, and keep reversals atomic (split forward steps rather than writing multi-step undo logic).

@@ -9,126 +9,45 @@ head:
 ---
 
 import { Aside } from '@astrojs/starlight/components';
-import TldrCard from '@components/diagrams/TldrCard.astro';
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">guide · sdks</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Client SDKs for every <em>runtime.</em></h1>
-  <p class="bq-hero-sub">Produce jobs in one language and process them in another against the same bunqueue broker. Every queue rule, retry policy, cron schedule, and DLQ lives server-side.</p>
-</div>
+Produce jobs in one language and process them in another against the same bunqueue broker. All four official SDKs speak binary MessagePack TCP protocol v3 (`:6789`) with native TLS, token auth, and full conformance across SQLite and PostgreSQL 17-19.
 
-<TldrCard
-  items={[
-    'Four official SDKs speaking versioned binary MessagePack TCP protocol v3 (port 6789) with native TLS and token auth.',
-    'Produce from Node.js, Deno, Cloudflare Workers, or Go and process in Python GPU/vLLM workers, Rust, or Bun against the same queue.',
-    'Every SDK passes all 23 protocol conformance checks (C01-C23, including weight, tags, minWaitMs/minWaiting, job.stream(), and WorkerOptions.name / job.processedBy) against both SQLite and PostgreSQL 19.0 in CI.',
-    'Need embedded zero-server storage inside a single Bun process? Use the core bunqueue package (see Quick Start).',
-  ]}
-/>
+| Runtime | Install | Worker Model | Simple Mode | Flows | Guide |
+| --- | --- | --- | --- | --- | --- |
+| **TypeScript** (Bun, Node 20+, Deno 2+, CF Workers) | `npm i bunqueue-client` | Async + connection pool | Yes | Tree, chain, fan-in | [TypeScript ->](/guide/sdks/typescript/) |
+| **Python** (3.10+) | `pip install bunqueue-client` | Threaded + `ack_batch` | Yes | Tree, chain, fan-in | [Python ->](/guide/sdks/python/) |
+| **Go** (1.26.5+) | `go get github.com/egeominotti/bunqueue/sdk/go` | Goroutine pool | No | Tree, chain | [Go ->](/guide/sdks/go/) |
+| **Rust** (1.85+) | `cargo add bunqueue-client` | Bounded thread pool | No | Tree, chain | [Rust ->](/guide/sdks/rust/) |
 
-## Polyglot architecture
+```bash
+# Start a broker for any SDK (see /guide/server/ for PostgreSQL HA)
+bunx bunqueue start --data-path ./data/bunq.db
+```
 
-All four SDKs speak the same binary MessagePack TCP v3 protocol to one broker, so any language can enqueue jobs and any other language can consume them.
+<Aside type="caution" title="Minimum SDK versions (Protocol v3)">
+  Use `0.2.0+` across all four SDKs against bunqueue server 2.8.57+ for separate `job.name`/`job.data` fields and atomic `PUSHF` flows. Need embedded single-process Bun storage instead? Use `bunqueue/client` ([Quick Start](/guide/quickstart/)).
+</Aside>
 
 <DocIsoDiagram id="guide/sdks" />
 
-## Choose your SDK
+## Shared wire guarantees & options
 
-| Language / Runtime | Package & Install | Worker Model | Simple Mode | Flows (`PUSHF`) | Guide |
-| --- | --- | --- | --- | --- | --- |
-| **TypeScript** (Bun, Node 20+, Deno 2+, CF Workers) | `npm i bunqueue-client` | Async concurrent + pool | Yes | Tree, chain, fan-in | [TypeScript SDK ->](/guide/sdks/typescript/) |
-| **Python** (3.10+) | `pip install bunqueue-client` | Threaded concurrent + `ack_batch` | Yes | Tree, chain, fan-in | [Python SDK ->](/guide/sdks/python/) |
-| **Go** (1.26.5+) | `go get github.com/egeominotti/bunqueue/sdk/go` | Goroutine pool | No | Tree, chain | [Go SDK ->](/guide/sdks/go/) |
-| **Rust** (1.85+) | `cargo add bunqueue-client` | Bounded thread pool | No | Tree, chain | [Rust SDK ->](/guide/sdks/rust/) |
+- **Connect, auth, and reconnect:** every SDK defaults to `localhost:6789`, verifies TLS certificates by default, sends `Auth` before any command on reconnect, and tears down ambiguous sockets on timeout.
+- **Size & precision caps:** 64 MiB max frame; 10 MiB JSON payload cap; integers outside int32 serialize as float64 (exact to `2^53`, so pass 64-bit snowflake IDs as strings).
+- **Job & worker options:** all SDKs forward the same server options using idiomatic casing (camelCase in TS/Go, snake_case in Python/Rust), including `priority`, `delay`, `weight` ([TPM](/guide/rate-limiting/#weighted-rate-limiting-tpm)), `tags`, `minWaitMs`/`minWaiting`, `groupId`, `deduplication`, `durable`, `repeat`, and optional worker `name` (`job.processedBy`). See [Queue API](/guide/queue/) and [Worker API](/guide/worker/).
+- **Non-TS defaults (Python/Go/Rust):** `concurrency: 4`, `batchSize: 10`, `pollTimeout: 5000 ms`, `lockTtl: 30000 ms`, `heartbeatInterval: 10 s` (opt-in in Go).
 
-<Aside type="caution" title="Minimum SDK versions (Protocol v3)">
-  Against bunqueue server 2.8.57+, use at least `0.2.0` for TypeScript, Python, Go, and Rust. Protocol v3 carries `job.name` separately from `job.data` (`separate-job-name`) and submits flows atomically via `PUSHF`.
-</Aside>
-
-## Start the server
-
-SDK clients never touch SQLite or PostgreSQL directly; start a broker (or [PostgreSQL 17-19 fleet](/guide/deployment/)) first ([Server guide](/guide/server/)):
-
-```bash
-bunx bunqueue start --data-path ./data/bunq.db
-# Or Docker:
-docker run -d -p 6789:6789 -p 6790:6790 -v bunqueue-data:/app/data ghcr.io/egeominotti/bunqueue:latest
-```
-
-## Connection options
-
-Every SDK defaults to `localhost:6789`, verifies TLS certificates by default, and sends `Auth` before any command on connect and reconnect.
-
-| Behavior | Cross-SDK guarantee |
-|---|---|
-| **Lazy reconnect & auth** | Lost sockets reconnect on the next command, send `Auth` first (zero command races), and re-register workers per socket generation. |
-| **Timeout teardown** | Ambiguous framing discards the socket instead of desynchronizing responses. |
-| **Size & precision caps** | 64 MiB max frame; 10 MiB JSON string cap on admission; integers outside int32 serialize as float64 (exact to `2^53`—pass 64-bit snowflake IDs as strings). |
-
-See each language guide for exact constructor, timeout, and TLS options.
-
-## Job options
-
-All four SDKs forward the same server-validated job options using idiomatic casing (camelCase in TypeScript/Go, snake_case in Python/Rust):
-
-| Option | Type | Default | Notes |
-| --- | --- | --- | --- |
-| `priority` | number | `0` | Higher runs first (grouped jobs with `groupId`: integer `0`-`2,097,151`, lower first) |
-| `delay` | ms | `0` | Delay before job becomes waiting |
-| `weight` | number | `1` | Positive safe integer (`1..2^53-1`) charged against queue, group, and worker rate limits for [TPM budgets](/guide/rate-limiting/#weighted-rate-limiting-tpm) |
-| `attempts` | number | `3` | Total tries before DLQ |
-| `backoff` | number \| `{ type, delay, maxDelay? }` | `1000` | `'fixed'` or `'exponential'` with jitter (cap up to 1 day) |
-| `ttl` / `timeout` | ms | - | Job expiration TTL / per-job processing timeout |
-| `jobId` | string | - | Custom ID suppressing duplicates while the job is unfinished ([limits](/guide/queue/deduplication/#custom-id-limits)) |
-| `deduplication` | `{ id, ttl?, extend?, replace? }` | - | Dedup window (`id` maps to broker `uniqueKey`) |
-| `dependsOn` | string[] | - | Job IDs that must complete before this job runs |
-| `tags` / `groupId` | string[] / string | - | Capability routing tags (`@>` ALL match with Worker `tags`) and FIFO group / rate-limit scoping |
-| `lifo` | boolean | `false` | Newest-first partition ahead of FIFO at equal priority |
-| `removeOnComplete` / `removeOnFail` | boolean | `false` | Delete record at terminal state |
-| `durable` | boolean | `false` | SQLite: bypass ~10 ms write buffer (PostgreSQL is always transactional) |
-| `repeat` | `{ every }` \| `{ pattern, tz?, limit? }` | - | Recurring schedule ([Cron guide](/guide/cron/)) |
-| `stallTimeout` | ms | - | Per-job stall detection override |
-
-## Worker options
-
-Canonical TypeScript (`bunqueue-client`) shares the exact Bun `Worker` option set ([Worker Options](/guide/worker/#worker-options)). The other three SDKs expose these defaults:
-
-| Option | Defaults across Python / Go / Rust | Notes |
-| --- | --- | --- |
-| `name` | unset (`Name` Go / `name` TS, Py, Rust) | Optional custom worker display name (trimmed, `1..256` UTF-16 code units, no NUL `\0`); sent on `RegisterWorker` and `PULL`/`PULLB` as `workerName` (omitted when unnamed in Python, Go, Rust, `bunqueue-client/legacy`, and `SandboxedWorker`; canonical TypeScript `Worker` sends `worker.workerName` defaulting to `queueKey`) to stamp `job.processedBy` (`processed_by` in Python/Rust, `ProcessedBy()` in Go) |
-| `concurrency` | `4` (Python, Go, Rust) | Parallel jobs per worker process |
-| `batchSize` | `10` (Python, Go, Rust) | Jobs fetched per `PULLB` (capped at `1000` and free slots) |
-| `pollTimeout` | `5000` ms | Server-side long-poll wait (max `30000` ms) |
-| `lockTtl` | `30000` ms | Lease TTL renewed automatically via heartbeats |
-| `heartbeatInterval` | `10` s (Go opt-in/off by default) | Renews worker registration and active job leases |
-| `tags` | `[]` (`Tags` Go / `tags` TS, Py, Rust) | Stateless capability filter (`@>` ALL containment; max 64 tags) |
-| `minWaitMs` / `minWaiting` | `0` / `0` | Overflow predicates: claim only when wait age `>= minWaitMs` and matching depth `>= minWaiting` |
-
-## Worker events
-
-- **TypeScript, Python, Go:** expose `worker.on('completed' | 'failed' | 'error', ...)` (always attach `'error'` in TypeScript so Node's `EventEmitter` never throws unhandled).
-- **Rust:** handle per-job outcomes in the processor return value and observe transport/command events via `telemetry`.
-- **Broker-authoritative completion:** if a timeout or retired lease finalizes a job before ACK arrives, all four SDKs settle `already-finalized` quietly without contradictory events.
-
-## Flows
-
-All four SDKs compile parent/child trees (`add`) and chains (`addChain` / `add_chain`) locally into one atomic `PUSHF` command; fan-in (`addBulkThen` / `add_bulk_then`) is in TypeScript and Python. See [Flow Producer](/guide/flow/).
-
-## Feature parity overview
+## Feature parity
 
 | Capability | TypeScript | Python | Go | Rust |
 | --- | --- | --- | --- | --- |
-| Queue + Worker + Auth + TLS | Full | Full | Full | Full |
-| Weighted TPM (`weight`), GPU `tags`, `minWaitMs`/`minWaiting` | Full | Full | Full | Full |
-| Live Streaming (`job.stream`, `getJobStream`, `streamJob`) | Full | Full | Full | Full |
-| Worker naming (`name`) & `job.processedBy` attribution | Full | Full | Full | Full |
-| Job handle methods | Full (35 + 2 batch) | 16 | 11 | 10 |
-| Flows (`PUSHF` + readback) | Full | Full | Tree, chain + readback | Create only |
-| QueueGroup & `forward()` | Full | - | - | - |
+| Queue, Worker, Auth, TLS | Full | Full | Full | Full |
+| TPM `weight`, GPU `tags`, `minWaitMs`/`minWaiting` | Full | Full | Full | Full |
+| Streaming (`job.stream`, `streamJob`, `getJobStream`) | Full | Full | Full | Full |
+| Worker naming (`name`) & `job.processedBy` | Full | Full | Full | Full |
+| Atomic Flows (`PUSHF`) | Full | Full | Tree, chain + readback | Create |
 | Simple Mode (`Bunqueue`) | Full | Full | - | - |
-| Opt-in SDK telemetry | Worker/QueueEvents | `on_telemetry` | `OnEvent` | `telemetry` |
+| Opt-in telemetry | Events | `on_telemetry` | `OnEvent` | `telemetry` |
 
-## Write your own client
-
-Want to support another language? Implement the length-prefixed MessagePack [TCP protocol reference](/api/tcp/) ([wire architecture](/architecture/tcp-protocol/)), browse the [TypeScript API reference](/reference/), and validate against the [23-check conformance suite (C01-C23)](https://github.com/egeominotti/bunqueue/tree/main/sdk/conformance). Browsers lack raw TCP sockets and should talk to your backend or HTTP API (including `GET /jobs/:id/stream` SSE) instead.
+Building a client in another language? Implement the [TCP Protocol](/api/tcp/) and run the [23-check conformance suite (C01-C23)](https://github.com/egeominotti/bunqueue/tree/main/sdk/conformance). Browsers should connect via your backend or the [HTTP API](/api/http/) (including SSE `GET /jobs/:id/stream`).

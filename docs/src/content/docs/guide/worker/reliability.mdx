@@ -12,26 +12,13 @@ head:
       content: 'worker graceful shutdown, sigterm queue, heartbeatInterval, lockDuration, stall detection, setStallConfig, maxStalls, AbortSignal'
 ---
 
-import TldrCard from '@components/diagrams/TldrCard.astro';
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">guide · worker</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Never lose an <em>in-flight job.</em></h1>
-  <p class="bq-hero-sub">Graceful deploys drain active work cleanly; on crashes, heartbeats, lease tokens, and two-phase stall detection recover jobs and fence out stale completions.</p>
-</div>
+Drain active jobs cleanly across deploys with `worker.close()`. On crashes, automatic heartbeats, lease tokens, and two-phase stall detection reclaim stranded jobs and fence out stale completions.
 
-<TldrCard title="In 30 seconds">
-- **Drain on deploy:** call `await worker.close()` on `SIGINT`/`SIGTERM` so active jobs finish and stay heartbeated; use `close(true)` only to drop leases immediately.
-- **Protected by default:** `useLocks: true`, `heartbeatInterval: 10s`, `lockDuration: 30s`, and stall detection (`stallInterval: 30s`, `maxStalls: 3`, `gracePeriod: 5s`) run out of the box.
-- **At-least-once with fencing:** recovered jobs get a fresh lock token (lock expiry re-queues immediately; heartbeat stalls trigger after two 5s sweeps, ~35–40s) so late zombies cannot overwrite new leases. Keep handlers idempotent.
-</TldrCard>
+## Graceful shutdown and cancellation
 
-<DocIsoDiagram id="guide/worker/reliability" />
-
-## Graceful Shutdown and Cancellation
-
-Handle `SIGINT` and `SIGTERM` so deployments let active jobs finish and commit before exiting.
+Handle `SIGINT` and `SIGTERM` so deployments wait for active jobs to finish and flush storage before exiting:
 
 ```typescript
 // Bun: 'bunqueue/client' (+ embedded: true for in-process). Node/Deno: 'bunqueue-client'.
@@ -43,41 +30,33 @@ const worker = new Worker('downloads', async (job, context) => {
 });
 
 // Runtime pause/resume and cooperative cancellation
-worker.pause(); // stop new pulls; active finish and buffered keep heartbeating
-worker.resume(); // process buffered jobs and resume pulling
+worker.pause();
+worker.resume();
 worker.cancelJob(jobId, 'request withdrawn'); // aborts context.signal, emits 'cancelled'
 worker.cancelAllJobs('draining service');
 
 async function shutdown() {
-  await worker.close(); // drain active jobs (keeping leases renewed), close Worker TCP pool
-  shutdownManager(); // embedded Bun only: flush SQLite buffer and close DB
-  closeAllSharedPools(); // TCP: close pools shared by Queue, FlowProducer, SandboxedWorker
+  await worker.close(); // drains active jobs while renewing leases
+  shutdownManager(); // embedded Bun only: flush SQLite and close DB
+  closeAllSharedPools(); // TCP: close shared client pools
   process.exit(0);
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 ```
 
-- **`close()` vs `close(true)`:** `close()` returns unstarted buffered jobs to the queue and keeps renewing active leases until every running handler settles. `close(true)` stops renewing and relinquishes active leases immediately (without killing running JS), discarding any late return or throw so the broker recovers the job cleanly.
-- **Cooperative cancellation:** `cancelJob(id, reason)` returns `false` unless this Worker is actively running that job. Pass `context?.signal` to cancellable APIs or check `signal.aborted`; resulting rejections follow normal retry rules.
+- **`close()` vs `close(true)`:** `close()` returns unstarted buffered jobs to the queue and keeps renewing active leases until running handlers finish. `close(true)` drops leases immediately so the broker can recover active jobs right away.
+- **Lifecycle state:** check `await worker.waitUntilReady()`, `worker.isRunning()`, `worker.isPaused()`, `worker.isClosed()`, and `worker.closing`.
 
-| Inspection member | Type | Meaning |
-| --- | --- | --- |
-| `worker.waitUntilReady()` | `Promise<void>` | Resolves immediately embedded; over TCP pings pool and waits for `stalled` subscription |
-| `worker.isRunning()` | `boolean` | `true` while polling and processing |
-| `worker.isPaused()` | `boolean` | `true` while paused and not closed |
-| `worker.isClosed()` | `boolean` | `true` after shutdown finishes |
-| `worker.closing` | `Promise<void> \| null` | Active shutdown promise once `close()` begins, else `null` |
+## Heartbeats and lock leases
 
-## Heartbeats and Lock Leases
-
-With `useLocks: true` (default), every pulled job carries a unique lease token with TTL `lockDuration` (`30000` ms). Automatic heartbeats run every `heartbeatInterval` (`10000` ms) to renew the lock and refresh stall liveness.
+With `useLocks: true` (default), every active job receives a unique lease token (`lockDuration: 30000` ms) renewed automatically every `heartbeatInterval` (`10000` ms). Recovered jobs get a new token so stale handlers cannot overwrite a fresh delivery.
 
 ```typescript
 const worker = new Worker('video', async (job) => {
   for (const chunk of job.data.chunks) {
     await transcodeChunk(chunk);
-    await job.updateProgress(chunk.pct); // also resets the stall timer
+    await job.updateProgress(chunk.pct); // also refreshes stall liveness
   }
   if (job.token) await job.extendLock(job.token, 120_000); // optional explicit extension
   return { done: true };
@@ -86,16 +65,17 @@ const worker = new Worker('video', async (job) => {
   lockDuration: 60_000,
 });
 
-// Batch-extend multiple active locks
+// Batch-extend multiple active leases
 await worker.extendJobLocks([jobId1, jobId2], [token1, token2], 60_000);
 ```
 
-- **Token fencing:** After lease expiry, redelivery assigns a fresh token and local generation. Only the active generation heartbeats and settles the job—late work from a stale handler cannot touch the new lease.
-- **Embedded opt-out & SDKs:** Embedded single-process Bun can set `useLocks: false` for slightly higher throughput while keeping stall detection active. External SDKs always use lock ownership (`lockTtlMs` / `lock_ttl_ms` / `lock_ttl`); Go disables heartbeats unless `HeartbeatIntervalS > 0`.
+Keep handlers idempotent: delivery is at-least-once after any lease expiry. In Go, set `HeartbeatIntervalS > 0` to enable automatic heartbeats.
 
-## Stall Detection Configuration
+<DocIsoDiagram id="guide/worker/reliability" />
 
-Stall detection is **enabled by default** on every queue, so jobs can run for hours while heartbeats or `job.updateProgress()` calls arrive. Tune the queue policy when an uninterrupted block may exceed 30 seconds or when you want a stricter stall budget.
+## Stall detection configuration
+
+Stall detection runs by default on every queue so long-running jobs can run for hours while heartbeats arrive, and crashed workers recover automatically:
 
 ```typescript
 import { Queue } from 'bunqueue/client';
@@ -114,38 +94,23 @@ const activeConfig = await queue.getStallConfigAsync();
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `enabled` | `true` | Enable/disable stall detection (and the 30-minute broker safety net) for this queue |
-| `stallInterval` | `30000` | Heartbeat silence threshold in ms (confirmed over two consecutive 5s sweeps, ~35–40s earliest) |
+| `enabled` | `true` | Enable stall detection (and the 30-minute broker safety net) for this queue |
+| `stallInterval` | `30000` | Heartbeat silence threshold in ms (confirmed across two 5s sweeps, ~35-40s earliest) |
 | `maxStalls` | `3` | Max cumulative stall recoveries before moving the job to the DLQ |
 | `gracePeriod` | `5000` | Initial grace window in ms after a job becomes `active` |
 
-- **Server-side persistence:** Stall policy and each job's cumulative `stalledCounter` persist in SQLite and PostgreSQL across all SDKs. Update via HTTP (`PUT /queues/:queue/stall-config`) for languages without a helper.
-- **`attempts` vs `maxStalls` tie-breaker:** Every stall recovery consumes one `stallCount` and one `attempts` slot; hitting either moves the job to the DLQ (emitting `stalled` then `failed`). Attempts wins ties, so defaults (`maxStalls: 3`, `attempts: 3`) report DLQ reason `max_attempts_exceeded`; `stalled` appears when `maxStalls` is lower than remaining `attempts`.
+- **Persistence & ties:** Stall policy and `stalledCounter` persist in SQLite and PostgreSQL across all SDKs (update via HTTP `PUT /queues/:queue/stall-config` from any language). Each stall consumes one `stallCount` and one `attempts` slot; hitting either moves the job to the DLQ (`attempts` wins ties).
+- **Monitoring:** Subscribe via `worker.on('stalled', ...)`, `QueueEvents`, or HTTP SSE (`GET /events/queues/:queue`, event `job:stalled`), and inspect stalled DLQ entries via `queue.getDlqAsync({ reason: 'stalled' })`.
 
-### Monitoring stalls
-
-Subscribe via `worker.on('stalled', ...)` or `QueueEvents` in TypeScript, or consume SSE (`GET /events/queues/:queue`, event `job:stalled`) from any runtime. Inspect stalled DLQ entries with `queue.getDlqStatsAsync()` (`stats.byReason.stalled`) and `queue.getDlqAsync({ reason: 'stalled' })`; stall webhooks are not emitted.
-
-<details>
-<summary>Broker safety net, disconnect cleanup, and cron preventOverlap</summary>
-
-- **30-minute safety net:** Periodic cleanup (every 10s) recovers an active job when stall detection is enabled, `gracePeriod` elapsed, no lock is live, and no heartbeat/progress/renewal arrived for `max(30 min, stallTimeout || stallInterval)`. With `enabled: false`, only lock expiry, `timeout`, disconnect, or manual removal recovers the job.
-- **Connection detachment:** Once recovered, a job detaches from the silent TCP connection so a delayed disconnect from the dead worker cannot release the new delivery.
-- **Cron `preventOverlap`:** Memory/SQLite discard stalled or disconnect-released cron jobs with `preventOverlap` so the next tick recreates them cleanly; PostgreSQL preserves dependency-protected IDs via normal lease recovery.
-
-</details>
-
-## What Each Timeout Controls
-
-Keep these six timer scopes separate when diagnosing stalls or TCP disconnects:
+## What each timeout controls
 
 | Setting | Scope | What happens when it expires |
 | --- | --- | --- |
-| `heartbeatInterval` / SDK equivalent | Worker | Lease renewal and stall-timer refresh cadence (`0` disables where supported) |
-| `lockDuration` / `lockTtlMs` | Job lease | Ownership token expires if not renewed |
-| `stallInterval` (or job `stallTimeout`) | Queue / Job policy | Silent job becomes a stall candidate and is retried or sent to DLQ |
-| `timeout` (on `JobOptions`) | Job execution | Broker fails active attempt at the exact deadline with reason `timeout` |
+| `heartbeatInterval` | Worker | Lease renewal and stall-timer refresh cadence (`0` disables where supported) |
+| `lockDuration` / `lockTtlMs` | Job lease | Ownership token expires if not renewed; broker requeues the job |
+| `stallInterval` / `stallTimeout` | Queue / Job | Silent job becomes a stall candidate and is retried or sent to DLQ |
+| `timeout` (`JobOptions`) | Job execution | Broker fails active attempt at the exact deadline with reason `timeout` |
 | `commandTimeout` | TCP command | Unanswered command rejects; `maxCommandTimeouts` consecutive timeouts reconnect |
-| `pingInterval` | TCP connection | Periodic connection health probe; unrelated to job runtime (idle connections never drop) |
+| `pingInterval` | TCP connection | Periodic connection health probe; unrelated to job runtime |
 
-**Next steps:** Keep heavy computation off the event loop in [CPU-Intensive Workers](/guide/cpu-intensive-workers/), or inspect failed jobs in the [Dead Letter Queue](/guide/dlq/).
+**Next:** [CPU-Intensive Workers](/guide/cpu-intensive-workers/) · [Errors & Events](/guide/worker/errors/) · [Dead Letter Queue](/guide/dlq/)

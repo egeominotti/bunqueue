@@ -1,6 +1,6 @@
 ---
-title: 'TCP Job Commands: PUSH, PULL, ACK, FAIL'
-description: 'bunqueue TCP job commands: PUSH, PUSHB, PUSHF, PULL, PULLB, ACK, ACKB and FAIL, plus job logs, lock extension and job transitions.'
+title: 'TCP Jobs & Flows: PUSH, PULL, ACK, FAIL'
+description: 'bunqueue TCP commands for jobs and flows: PUSH, PUSHB, PUSHF, PULL, PULLB, ACK, ACKB, FAIL, live streaming, logs, locks, transitions, and flow dependencies.'
 head:
   - tag: meta
     attrs:
@@ -10,17 +10,11 @@ head:
 
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">api reference · tcp · jobs</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Push, pull, <em>settle.</em></h1>
-  <p class="bq-hero-sub">Add jobs one at a time, in batches or as an atomic flow graph, claim them with optional locks, acknowledge or fail them, manage logs and locks, and run job transitions.</p>
-</div>
+Wire commands for pushing, pulling, settling, streaming, logging, locking, transitioning jobs, and coordinating parent-child flows. Part of the [TCP Protocol Reference](/api/tcp/).
 
 <DocIsoDiagram id="api/tcp/jobs" />
 
-Part of the [TCP protocol reference](/api/tcp/) (shared framing, auth, pipelining, and response envelope).
-
-## Command Quick Reference
+## Core Commands
 
 | Command | Key Fields | Response | Notes |
 | --- | --- | --- | --- |
@@ -32,48 +26,27 @@ Part of the [TCP protocol reference](/api/tcp/) (shared framing, auth, pipelinin
 | [`ACK`](#ack) | `id`, `result?`, `token?`, `removeOnComplete?` | `{ "ok": true }` | Complete active job (no-op `already-finalized` on stale lease) |
 | [`ACKB`](#ackb) | `ids[]`, `results?[]`, `tokens?[]`, `removeOnCompletes?[]` | `{ "ok": true }` | All tokens validated before mutation |
 | [`FAIL`](#fail) | `id`, `error?`, `stack?`, `unrecoverable?`, `token?`, `removeOnFail?` | `{ "ok": true }` | Retry with backoff or move terminally to DLQ |
-| [`StreamChunk`](#streamchunk) | `id`, `data`, `event?`, `token?` | `{ "ok": true, "data": { "seq", "event", "timestamp" } }` | Append bounded stream chunk to an active job |
-| [`GetJobStream`](#getjobstream) | `id`, `afterSeq?`, `limit?` | `{ "ok": true, "data": { "chunks", "closed", "truncated", ... } }` | Read buffered stream replay snapshot |
-| [`SubscribeJobStream`](#subscribejobstream) | `id`, `afterSeq?` | `{ "ok": true, "data": { "subscribed": true, ... } }` | Attach live + replay `stream` / `streamEnd` frames (max 64/socket) |
-| [`UnsubscribeJobStream`](#unsubscribejobstream) | `id?` | `{ "ok": true }` | Detach one job stream (or all when `id` omitted) |
-| [`AddLog`](#addlog) | `id`, `message`, `level?` | `{ "ok": true, "data": { "added": true } }` | Append job log (`info` default, `warn`, `error`) |
-| [`GetLogs`](#getlogs) | `id`, `start?`, `end?` | `{ "ok": true, "data": { "logs": [...], "count": N } }` | Paginated logs (max 100 entries/job) |
-| [`ClearLogs`](#clearlogs) | `id`, `keepLogs?` | `{ "ok": true }` | Clear all logs or keep newest `keepLogs` entries |
-| [`ExtendLock`](#extendlock) | `id`, `duration`, `token?` | `{ "ok": true }` | Reset active lease TTL from now |
-| [`ExtendLocks`](#extendlocks) | `ids[]`, `tokens[]`, `durations[]` | `{ "ok": true, "count": N }` | Batch positional lock extension |
-| [`ChangeDelay`](#changedelay) | `id`, `delay`, `token?` | `{ "ok": true }` | Recompute `runAt` (or re-delay active job) |
-| [`MoveToWait`](#movetowait) | `id`, `token?` | `{ "ok": true }` | Return active, delayed, or failed job to waiting |
-| [`PromoteJobs`](#promotejobs) | `queue`, `count?` | `{ "ok": true, "count": N }` | Promote up to `count` (or all) delayed jobs |
-
-## Core Commands
 
 ### PUSH
 
-Add a single job to a queue.
-
-**Request fields:**
+Add a single job to a queue. Numeric fields must be finite (numeric strings coerce; `repeat.every` must be positive; durations above `4.32e15` ms clamp). Invalid fields fail with `{ "ok": false, "error": "..." }` naming the field.
 
 | Field | Type | Default / Rules |
 | --- | --- | --- |
-| `cmd` | `"PUSH"` | Required |
-| `queue` | `string` | Required; 1-256 chars `[a-zA-Z0-9_\-.:]+` |
-| `name` | `string` | Required for protocol v3 clients (top-level `job.name`) |
-| `data` | `any` | Optional JSON payload; max `10 * 1024 * 1024` JSON characters |
+| `queue`, `name` | `string` | Required (`queue`: 1-256 chars `[a-zA-Z0-9_\-.:]+`; `name` sets top-level `job.name` for v3 clients) |
+| `data` | `any` | Optional JSON payload; max `10 * 1024 * 1024` JSON chars |
 | `priority` | `number` | `0`. Ungrouped: any finite number (higher runs first). With `groupId`: integer `0..2097151` (lower runs first) |
 | `delay` | `number` | `0` ms. Negative values make the job ready immediately with a past `runAt` |
 | `maxAttempts` | `number` | `3`. `<= 1` runs once; fractions round up; `Infinity` caps at `2,147,483,647` |
-| `backoff` | `number \| object` | `1000` ms, or `{ "type": "fixed" \| "exponential", "delay"?: 1000, "maxDelay"?: 3600000 }` (`maxDelay` `0..86400000`, `null` = omitted; unknown `type` runs exponential) |
+| `backoff` | `number \| object` | `1000` ms, or `{ "type": "fixed" \| "exponential", "delay"?: 1000, "maxDelay"?: 3600000 }` (`maxDelay` `0..86400000`) |
 | `ttl`, `timeout` | `number` | Non-negative ms (`timeout: 0` disables timeout) |
-| `uniqueKey`, `jobId` | `string` | Queue-scoped dedup key / custom job ID (see [Custom-ID limits](/guide/queue/deduplication/#custom-id-limits)) |
-| `dependsOn`, `tags` | `string[]` | Prerequisite job IDs / capability routing tags matched via `@>` on pull (pull filters enforce up to 64 tags, `1..256` chars, no NUL; PG skips empty/NUL tags on push) |
-| `weight` | `number` | `1`. Positive safe integer (`1..Number.MAX_SAFE_INTEGER`) charged against weighted queue/group TPM rate limits (omitted when `1`) |
+| `uniqueKey`, `jobId` | `string` | Queue-scoped dedup key / custom job ID ([Custom-ID limits](/guide/queue/deduplication/#custom-id-limits)) |
+| `dependsOn`, `tags` | `string[]` | Prerequisite job IDs / capability routing tags matched via `@>` on pull (pull enforces up to 64 tags, `1..256` chars, no NUL) |
+| `weight` | `number` | `1`. Positive safe integer charged against weighted queue/group TPM rate limits |
 | `groupId`, `groupMaxSize` | `string`, `number` | Job group ID and positive safe-integer pending-depth cap |
-| `lifo`, `removeOnComplete`, `removeOnFail`, `durable` | `boolean` | All default `false`; `durable` bypasses SQLite's 10ms write buffer (PostgreSQL is always transactional) |
+| `lifo`, `removeOnComplete`, `removeOnFail`, `durable` | `boolean` | Default `false`; `durable` bypasses SQLite's 10ms write buffer (PostgreSQL is always transactional) |
 | `repeat` | `object` | `{ every?, pattern?, limit?, count?, startDate?, endDate?, tz?, immediately?, prevMillis?, offset?, jobId? }` |
-| Flow fields | various | `parentId`, `childrenIds`, `failParentOnFailure`, `removeDependencyOnFailure`, `ignoreDependencyOnFailure`, `continueParentOnFailure` |
-| Advanced fields | various | `stallTimeout`, `stackTraceLimit`, `keepLogs`, `sizeLimit`, `dedup` (`{ ttl?, extend?, replace? }`), `debounceId`, `debounceTtl`, `timestamp` (within `+/-4.32e15`) |
-
-Numeric fields must be finite (numeric strings such as `"3"` are coerced; `repeat.every` must be positive; durations above `4.32e15` ms are clamped). Invalid fields fail with `{ "ok": false, "error": "..." }` naming the field.
+| Flow & advanced fields | various | `parentId`, `childrenIds`, `failParentOnFailure`, `removeDependencyOnFailure`, `ignoreDependencyOnFailure`, `continueParentOnFailure`, `stallTimeout`, `stackTraceLimit`, `keepLogs`, `sizeLimit`, `dedup` (`{ ttl?, extend?, replace? }`), `debounceId`, `debounceTtl`, `timestamp` (`+/-4.32e15`) |
 
 ```jsonc
 { "cmd": "PUSH", "queue": "emails", "name": "welcome", "data": { "to": "a@b.com" }, "priority": 10 }
@@ -82,12 +55,11 @@ Numeric fields must be finite (numeric strings such as `"3"` are coerced; `repea
 
 ### PUSHB
 
-Batch push to a single queue. Entries accept all `PUSH` fields (`customId` instead of `jobId`) and may reference another entry's `customId` in `dependsOn` in any order. Preflight validation is all-or-nothing (`jobs[i]: ...`). PostgreSQL commits transactionally; on memory/SQLite, a post-validation error (e.g., `groupMaxSize`) preserves the accepted prefix, so reconcile accepted IDs before retrying.
+Batch push to a single queue. Entries accept all `PUSH` fields (`customId` instead of `jobId`) and may reference another entry's `customId` in `dependsOn` in any order. Preflight validation is all-or-nothing (`jobs[i]: ...`). PostgreSQL commits transactionally; on memory/SQLite, a post-validation error (such as `groupMaxSize`) preserves the accepted prefix.
 
 ```jsonc
 {
-  "cmd": "PUSHB",
-  "queue": "emails",
+  "cmd": "PUSHB", "queue": "emails",
   "jobs": [
     { "name": "welcome", "data": { "to": "a@b.com" }, "customId": "step-1" },
     { "name": "followup", "data": { "to": "a@b.com" }, "dependsOn": ["step-1"] }
@@ -98,7 +70,7 @@ Batch push to a single queue. Entries accept all `PUSH` fields (`customId` inste
 
 ### PUSHF
 
-Atomically commit a resolved, potentially multi-queue FlowProducer graph. Validated completely before mutation (types, symmetric edges, cycles, policy conflicts, max 10,000 jobs, `10 * 1024 * 1024` JSON chars/job, `64 * 1024 * 1024` chars/graph). SQLite and PostgreSQL both commit in one transaction before any leaf becomes visible.
+Atomically commit a resolved, potentially multi-queue `FlowProducer` graph. Validated completely before mutation (types, symmetric edges, cycles, policy conflicts, max 10,000 jobs, `10 * 1024 * 1024` JSON chars/job, `64 * 1024 * 1024` chars/graph). SQLite and PostgreSQL both commit in one transaction before any leaf becomes visible.
 
 ```jsonc
 {
@@ -113,7 +85,7 @@ Atomically commit a resolved, potentially multi-queue FlowProducer graph. Valida
 
 ### PULL
 
-Claim the next available job (`timeout`: `0..60000` ms default `0`; `owner`: enables lock lease and returns `token`; `workerName`: optional trimmed display name `1..256` UTF-16 code units, no NUL `\0`, stamping `job.processedBy` on `active` transition with precedence `workerName -> registered worker name for owner -> owner`, or omitted on anonymous lockless pulls; `lockTtl`: finite ms default `30000`, rejects `NaN`/infinity before claiming; `detach`: skips disconnect auto-release for CLI pulls, ignored when `owner` is set; `tags`: optional `string[]` ALL/`@>` capability filter up to 64 tags; `minWaitMs` / `minWaiting`: optional non-negative safe-integer overflow predicates composed in `AND`). Returns `job: null` when none available; omits `token` without `owner`. `job.processedBy` is persisted across `active`, `completed`, and `failed`/DLQ states (omitted when never claimed) and overwritten when a subsequent worker claims a retry.
+Claim the next available job (`timeout`: `0..60000` ms default `0`; `owner`: enables lease lock and returns `token`; `workerName`: trimmed display name `1..256` chars, no NUL, stamping `job.processedBy` with precedence `workerName -> registered worker name -> owner`; `lockTtl`: finite ms default `30000`; `detach`: skips disconnect auto-release when lockless; `tags`: ALL/`@>` filter up to 64 tags; `minWaitMs` / `minWaiting`: non-negative safe-integer predicates composed in `AND`). Returns `job: null` when none available.
 
 ```jsonc
 {
@@ -126,165 +98,81 @@ Claim the next available job (`timeout`: `0..60000` ms default `0`; `owner`: ena
 
 ### PULLB
 
-Batch pull `count` (`1..1000`) jobs with optional `timeout` (`0..60000`), `owner`, `workerName`, `lockTtl`, `group` defaults, `tags`, `minWaitMs`, and `minWaiting` (`tokens` included only when `owner` is supplied; `minWaiting` evaluated once at batch entry).
-
-```jsonc
-{ "cmd": "PULLB", "queue": "inference", "count": 10, "timeout": 5000, "owner": "worker-1", "workerName": "gpu-eu-1", "lockTtl": 30000, "tags": ["gpu:h100"] }
-// -> { "ok": true, "jobs": [{ "id": "019ce9d7-...", "processedBy": "gpu-eu-1" }], "tokens": ["tok-1"] }
-```
+Batch pull `count` (`1..1000`) jobs with the same optional fields as `PULL` (`tokens` returned only when `owner` is supplied; `minWaiting` evaluated once at batch entry).
 
 ### ACK
 
-Complete an active job with optional `result`, `token` (if leased), and `removeOnComplete`. If a timeout or retired cron generation already finalized the lease, returns a no-op success instead of a retryable error.
+Complete an active job with optional `result`, `token` (required if leased), and `removeOnComplete`. If a timeout or retired cron generation already finalized the lease, returns a no-op `{ "ok": true, "data": { "applied": false, "reason": "already-finalized" } }`.
 
 ```jsonc
 { "cmd": "ACK", "id": "019ce9d7-...", "result": { "sent": true }, "token": "tok-1" }
 // -> { "ok": true }
-// -> { "ok": true, "data": { "applied": false, "reason": "already-finalized" } } // stale lease
 ```
 
 ### ACKB
 
-Batch acknowledge `ids[]` with optional positional `results[]`, `tokens[]`, and `removeOnCompletes[]` (applied when `results` is provided). Every token is validated before mutation; any invalid/missing token rejects the entire batch. Entries finalized by timeout after preflight are reported in order while live entries commit.
-
-```jsonc
-{ "cmd": "ACKB", "ids": ["id-1", "id-2"], "results": [{ "ok": 1 }, null], "tokens": ["tok-1", "tok-2"] }
-// -> { "ok": true }
-// -> { "ok": true, "data": { "ignoredIds": ["id-2"], "ignoredIndices": [1] } } // partial stale leases
-```
+Batch acknowledge `ids[]` with optional positional `results[]`, `tokens[]`, and `removeOnCompletes[]` (applied when `results` is provided). Every token is validated before mutation; any invalid or missing token rejects the entire batch. Already-finalized leases report in `data: { ignoredIds, ignoredIndices }` while live entries commit.
 
 ### FAIL
 
-Fail an active job: retries with backoff if attempts remain, or moves to DLQ once exhausted or when `unrecoverable: true`. Optional `stack` lines are persisted (capped at `job.stackTraceLimit`) on `GetJob` and DLQ entries. Late generations return `{ "ok": true, "data": { "applied": false, "reason": "already-finalized" } }`.
+Fail an active job: retries with backoff if attempts remain, or moves to DLQ once exhausted or when `unrecoverable: true`. Optional `stack` lines are persisted up to `job.stackTraceLimit`. Stale generations return `{ "ok": true, "data": { "applied": false, "reason": "already-finalized" } }`.
 
 ```jsonc
-{
-  "cmd": "FAIL", "id": "019ce9d7-...", "error": "SMTP timeout",
-  "stack": ["at send (mail.ts:42)"], "unrecoverable": false, "token": "tok-1", "removeOnFail": false
-}
+{ "cmd": "FAIL", "id": "019ce9d7-...", "error": "SMTP timeout", "stack": ["at send (mail.ts:42)"], "unrecoverable": false, "token": "tok-1" }
 // -> { "ok": true }
 ```
 
 ## Streaming Commands
 
-Bounded incremental worker-to-client streaming (`64 KiB` max chunk, `1,024` chunks / `2 MiB` ring per job, `5 min` post-terminal TTL; PostgreSQL v27 `bunqueue_job_streams`). See [Live Job Streaming](/guide/streaming/).
+Bounded incremental worker-to-client streaming (`64 KiB` max chunk, `1,024` chunks / `2 MiB` ring per job, `5 min` post-terminal TTL). See [Live Job Streaming](/guide/streaming/).
 
-### StreamChunk
-
-Append an incremental chunk to an active job (`event` defaults to `"chunk"`, `1..64` chars, rejects `\r`/`\n`/`\0` and reserved `"done"`; when `token` is provided it must match the active job's live lease lock, and expired leases are always rejected).
+| Command | Key Fields | Response | Notes |
+| --- | --- | --- | --- |
+| `StreamChunk` | `id`, `data`, `event?`, `token?` | `{ "ok": true, "data": { "seq", "event", "timestamp" } }` | Append chunk to active job (`event` default `"chunk"`, `1..64` chars, rejects `\r`/`\n`/`\0` and `"done"`; lease-fenced) |
+| `GetJobStream` | `id`, `afterSeq?`, `limit?` | `{ "ok": true, "data": { "chunks", "closed", "state"?, "truncated" } }` | Read buffered chunks with `seq > afterSeq` (`limit` `1..1024`) |
+| `SubscribeJobStream` | `id`, `afterSeq?` | `{ "ok": true, "data": { "subscribed": true, "id", "closed", "state"?, "truncated" } }` | Attach live + replay stream (max 64/socket); ACK sent strictly before unsolicited `stream` / `streamEnd` frames |
+| `UnsubscribeJobStream` | `id?` | `{ "ok": true }` | Detach one job stream (or all on socket when `id` omitted) |
 
 ```jsonc
 { "cmd": "StreamChunk", "id": "019ce9d7-...", "data": { "delta": "Hello" }, "event": "token", "token": "tok-1" }
 // -> { "ok": true, "data": { "seq": 1, "event": "token", "timestamp": 1710000000000 } }
-```
 
-### GetJobStream
-
-Fetch buffered chunks with `seq > afterSeq` (default `0`) and optional `limit` (`1..1024`), plus closure metadata.
-
-```jsonc
-{ "cmd": "GetJobStream", "id": "019ce9d7-...", "afterSeq": 0, "limit": 100 }
-// -> { "ok": true, "data": { "chunks": [...], "closed": false, "state": "active", "truncated": false } }
-```
-
-### SubscribeJobStream
-
-Subscribe this TCP connection to live + replayed chunks for `id` (`max 64` active job stream subscriptions per socket). The server writes the command ACK strictly **before** emitting unsolicited `type: "stream"` and terminal `type: "streamEnd"` frames (no `reqId`):
-
-```jsonc
 { "cmd": "SubscribeJobStream", "id": "019ce9d7-...", "afterSeq": 0, "reqId": "sub-1" }
 // -> { "ok": true, "data": { "subscribed": true, "id": "019ce9d7-...", "closed": false, "state": "active", "truncated": false }, "reqId": "sub-1" }
-
-// Unsolicited chunk frame
-{ "type": "stream", "jobId": "019ce9d7-...", "chunk": { "seq": 1, "event": "token", "data": { "delta": "Hello" }, "timestamp": 1710000000000 } }
-
-// Unsolicited terminal frame (subscription auto-detaches)
-{ "type": "streamEnd", "jobId": "019ce9d7-...", "state": "completed", "result": { "text": "Hello" } }
+// Unsolicited: { "type": "stream", "jobId": "019ce9d7-...", "chunk": { "seq": 1, "event": "token", "data": { "delta": "Hello" }, "timestamp": 1710000000000 } }
+// Terminal:    { "type": "streamEnd", "jobId": "019ce9d7-...", "state": "completed", "result": { "text": "Hello" } }
 ```
 
-### UnsubscribeJobStream
+## Logs, Locks & Transitions
 
-Detach one job stream (`id`) or every job stream on the socket (`id` omitted).
+| Command | Key Fields | Response | Rules & Semantics |
+| --- | --- | --- | --- |
+| `AddLog` | `id`, `message`, `level?` | `{ "ok": true, "data": { "added": true } }` | Append log entry (`"info"` default, `"warn"`, `"error"`); errors if job unknown |
+| `GetLogs` | `id`, `start?`, `end?` | `{ "ok": true, "data": { "logs": [...], "count": N } }` | Inclusive slice indexes; max 100 entries/job (`count` = total stored before slicing) |
+| `ClearLogs` | `id`, `keepLogs?` | `{ "ok": true }` | Clear all logs or keep newest `keepLogs` (`<= 0` clears all; non-numeric fails) |
+| `ExtendLock` | `id`, `duration`, `token?` | `{ "ok": true }` | Reset active lease TTL from now (`duration` finite; `<= 0` expires immediately; omitted keeps TTL) |
+| `ExtendLocks` | `ids[]`, `tokens[]`, `durations[]` | `{ "ok": true, "count": N }` | Positional batch extension; invalid duration rejects the entire batch before mutating |
+| `ChangeDelay` | `id`, `delay`, `token?` | `{ "ok": true }` | Recompute `runAt = now + delay` on queued or active (`token` required if leased) job; negative makes ready immediately |
+| `MoveToWait` | `id`, `token?` | `{ "ok": true }` | Release `active` (`token` if locked), promote `delayed`, retry `failed` from DLQ, or no-op if already waiting |
+| `PromoteJobs` | `queue`, `count?` | `{ "ok": true, "count": N }` | Promote up to `count` (or all) delayed jobs in `queue` to `waiting` |
 
-```jsonc
-{ "cmd": "UnsubscribeJobStream", "id": "019ce9d7-...", "reqId": "unsub-1" }
-// -> { "ok": true, "reqId": "unsub-1" }
-```
+## Flows
 
-## Log Commands
+Parent-child dependency commands used by `FlowProducer` (for atomic graph creation see [`PUSHF`](#pushf); for completed child return values see [`GetChildrenValues`](/api/tcp/monitoring/#queries)):
 
-### AddLog
-
-Append a structured log entry (`level`: `"info"` default, `"warn"`, or `"error"`). Returns `{ "ok": false, "error": "Job not found" }` for unknown IDs.
-
-```jsonc
-{ "cmd": "AddLog", "id": "019ce9d7-...", "message": "Connecting to SMTP", "level": "info" }
-// -> { "ok": true, "data": { "added": true } }
-```
-
-### GetLogs
-
-Read job logs with optional inclusive `start` and `end` slice indexes (max 100 stored entries/job; `count` is total stored before slicing).
-
-```jsonc
-{ "cmd": "GetLogs", "id": "019ce9d7-...", "start": 0, "end": 49 }
-// -> { "ok": true, "data": { "logs": [{ "message": "Connecting to SMTP", "level": "info", "timestamp": 1710000000000 }], "count": 1 } }
-```
-
-### ClearLogs
-
-Clear logs, optionally keeping the newest `keepLogs` entries (omitted/`0`/negative clears all; fractions truncate; non-numeric/`NaN` fails without mutating).
+| Command | Key Fields | Response | Rules & Semantics |
+| --- | --- | --- | --- |
+| `MoveToWaitingChildren` | `id`, `token?` | `{ "ok": true, "data": { "moved": true } }` | Park an `active` parent in `waiting-children`, releasing its worker slot and lock until dynamically spawned children complete |
+| `UpdateParent` | `childId`, `parentId` | `{ "ok": true }` | Legacy multi-request linking (new SDKs use `PUSHF`); undeclared new edges require a queued parent; self-links and conflicting ownership fail |
+| `GetFailedChildrenValues` | `id` | `{ "ok": true, "values": { ... } }` | Map of failed child keys to error strings under `continueParentOnFailure` / `failParentOnFailure` |
+| `GetIgnoredChildrenFailures` | `id` | `{ "ok": true, "values": { ... } }` | Map of ignored child failures (`ignoreDependencyOnFailure: true`) |
+| `RemoveChildDependency` | `id` | `{ "ok": true, "removed": bool }` | Detach child `id` from its parent's dependency set (`removed: false` if unlinked) |
+| `RemoveUnprocessedChildren` | `id` | `{ "ok": true }` | Cancel and remove all still-unprocessed children of parent `id` |
 
 ```jsonc
-{ "cmd": "ClearLogs", "id": "019ce9d7-...", "keepLogs": 10 }
-// -> { "ok": true }
-```
+{ "cmd": "MoveToWaitingChildren", "id": "parent-1", "token": "tok-1" }
+// -> { "ok": true, "data": { "moved": true } }
 
-## Lock Commands
-
-### ExtendLock
-
-Reset an active job's lease duration (ms from now). `duration` must be finite (`<= 0` expires immediately; omitting `duration` keeps current TTL).
-
-```jsonc
-{ "cmd": "ExtendLock", "id": "019ce9d7-...", "duration": 30000, "token": "tok-1" }
-// -> { "ok": true }
-```
-
-### ExtendLocks
-
-Positional batch variant of `ExtendLock`. Any invalid duration rejects the whole command (`durations[i]: ...`) before extending any lock.
-
-```jsonc
-{ "cmd": "ExtendLocks", "ids": ["id-1", "id-2"], "tokens": ["tok-1", "tok-2"], "durations": [30000, 60000] }
-// -> { "ok": true, "count": 2 }
-```
-
-## More Job Transitions
-
-### ChangeDelay
-
-Recompute `runAt = now + delay` for queued jobs (`waiting`, `prioritized`, `delayed`, `paused`) or re-delay an active job (`token` required if leased). `delay` must be finite; negative delays make the job immediately ready (past `runAt` on memory/SQLite; current time on PostgreSQL).
-
-```jsonc
-{ "cmd": "ChangeDelay", "id": "019ce9d7-...", "delay": 15000, "token": "tok-1" }
-// -> { "ok": true }
-```
-
-### MoveToWait
-
-Return a job to `waiting`: releases `active` (`token` required if locked), promotes `delayed`, retries `failed` from DLQ, or no-ops on `waiting`/`prioritized`.
-
-```jsonc
-{ "cmd": "MoveToWait", "id": "019ce9d7-...", "token": "tok-1" }
-// -> { "ok": true }
-```
-
-### PromoteJobs
-
-Promote up to `count` delayed jobs (or all when `count` is omitted) in `queue` to `waiting`.
-
-```jsonc
-{ "cmd": "PromoteJobs", "queue": "emails", "count": 50 }
-// -> { "ok": true, "count": 12 }
+{ "cmd": "GetFailedChildrenValues", "id": "parent-1" }
+// -> { "ok": true, "values": { "payments:child-2": "Card declined" } }
 ```

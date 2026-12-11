@@ -10,7 +10,7 @@
 
 **The official TypeScript client for [bunqueue](https://bunqueue.dev), the high performance job queue server.**
 
-Native TCP protocol (msgpack, pipelined), the historical SDK compatibility API, one runtime dependency.
+Native TCP protocol (msgpack, pipelined), the historical SDK compatibility API, zero runtime dependencies.
 Runs everywhere: Node.js, Bun, Deno and Cloudflare Workers.
 
 [![npm version](https://img.shields.io/npm/v/bunqueue-client?color=d3156d&label=npm)](https://www.npmjs.com/package/bunqueue-client)
@@ -30,7 +30,7 @@ The bunqueue server runs on Bun, distributed as a binary or a Docker image. This
 ## Why bunqueue-client
 
 - **Full API surface.** Queues, workers, flows (parent/children trees), schedulers, DLQ, rate limits, webhooks, Simple Mode: 110+ public methods, each covered by an e2e test against a real server.
-- **Cross runtime by design.** Only `node:*` builtins, zero `Bun.*` globals, a single dependency (`msgpackr`). The same package runs on Node 20+, Bun, Deno 2 and Cloudflare Workers (`nodejs_compat`).
+- **Cross runtime by design.** Only `node:*` builtins, zero `Bun.*` globals, zero runtime dependencies. The same package runs on Node 20+, Bun, Deno 2 and Cloudflare Workers (`nodejs_compat`).
 - **Production semantics.** Lock leasing with heartbeat renewal, at least once delivery with retries and backoff, unrecoverable failures straight to the DLQ, reconnection with half open detection, opt in ACK batching and connection pooling.
 - **Typed end to end.** Generic `Queue<T>` / `Worker<T, R>`, typed worker events, structured telemetry hooks for your metrics stack.
 
@@ -40,12 +40,12 @@ The bunqueue server runs on Bun, distributed as a binary or a Docker image. This
 |---|---|---|
 | Node.js 20 or later | Supported, 131/131 e2e and 10/10 integration tests | ESM. TypeScript files run directly on Node 22 or later via `--experimental-strip-types` |
 | Bun | Supported, 131/131 e2e and 10/10 integration tests | No additional configuration required |
-| Deno 2 or later | Supported, 131/131 e2e and 10/10 integration tests | Uses `node:` builtins and the npm `msgpackr` package |
+| Deno 2 or later | Supported, 131/131 e2e and 10/10 integration tests | Uses `node:` builtins with zero npm runtime dependencies |
 | tsx, ts-node, vitest, jest | Supported | These environments execute on Node.js |
 | Cloudflare Workers | Supported, 20/20 e2e tests inside workerd, including canonical entry, Simple Mode, and the full API surface | Requires the `nodejs_compat` compatibility flag. The runtime is request scoped, so long lived worker loops are not available: consume in batches from Cron Triggers or Durable Object alarms, a pattern covered by the test suite. TLS connections require a publicly trusted certificate |
 | Browser | Not supported | Raw TCP sockets are unavailable. Use the server HTTP API instead |
 
-Portability is guaranteed by design: the client relies exclusively on `node:*` builtins (`net`, `tls`, `events`, `crypto`, `os`, `fs`), uses no `Bun.*` globals and no runtime specific imports, and carries a single runtime dependency, `msgpackr`.
+Portability is guaranteed by design: the client relies exclusively on `node:*` builtins (`net`, `tls`, `events`, `crypto`, `os`, `fs`), uses no `Bun.*` globals and no runtime specific imports, and ships with zero runtime dependencies.
 
 ## Installation
 

@@ -7,7 +7,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { unpack } from 'msgpackr';
+import { decodeMessagePack as unpack } from '../src/shared/msgpack';
 import { QueueManager } from '../src/application/queueManager';
 import { FailureReason, type DlqEntry } from '../src/domain/types/dlq';
 import type { JobId } from '../src/domain/types/job';

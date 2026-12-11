@@ -33,11 +33,11 @@ The words MUST / MUST NOT / SHOULD are used as in RFC 2119.
 - The payload is **standard MessagePack** (msgpack spec, no application
   record extensions). The top-level value is always a map with string keys.
 - One extension type appears in **server → client** frames: the server's
-  encoder (msgpackr) serializes JavaScript `undefined` as **ext type 0**
-  (1 zero byte). Clients MUST tolerate ext 0 and decode it as their null
-  equivalent; strict decoders that reject unknown extensions will fail on
-  otherwise-valid responses (observed on Auth and GetJob replies). Clients
-  MUST NOT send ext types themselves.
+  native MessagePack encoder serializes JavaScript `undefined` as **ext type 0**
+  (1 zero byte) for wire compatibility across versions. Clients MUST tolerate
+  ext 0 and decode it as their null equivalent; strict decoders that reject
+  unknown extensions will fail on otherwise-valid responses (observed on Auth
+  and GetJob replies). Clients MUST NOT send ext types themselves.
 - Maximum frame size is **64 MiB** (`LEN <= 67108864`). After MessagePack
   encoding and before allocating or writing the framed buffer, a client MUST
   reject a larger payload locally; the server closes connections that send
@@ -90,7 +90,7 @@ Response:
 
 ## 4. Data types: the int64 rule
 
-The server decodes msgpack with `msgpackr` under a JavaScript engine:
+The server decodes MessagePack with its native JavaScript codec (`src/shared/msgpack/`):
 
 - msgpack **int64/uint64 values decode to `BigInt`**, and any arithmetic
   that mixes them with regular numbers **crashes the server handler**
@@ -119,13 +119,11 @@ The server decodes msgpack with `msgpackr` under a JavaScript engine:
   receives a byte array (`Uint8Array` in JavaScript) and must reinterpret it
   itself. The server, the in-repo `bunqueue` client, and the default
   `bunqueue-client` entry (0.2.0+, which uses the canonical `bunqueue` encoder)
-  apply this to views in plain objects, arrays, Maps, Sets and Errors; a view
-  inside a class instance or one returned by `toJSON` is encoded by msgpackr as
-  before, and so, as far as an empty-sample check can tell, is a type an app
-  encodes with its own msgpackr extension. `bunqueue-client/legacy` and the
-  low-level `Connection`/`ConnectionPool` helpers reject Sets, Errors and class
-  instances before writing, so they only meet views in plain objects, arrays
-  and Maps.
+  apply this to views in plain objects, arrays, Maps, Sets, Errors, class
+  instances, and `toJSON()` outputs in a single pass. `bunqueue-client/legacy`
+  and the low-level `Connection`/`ConnectionPool` helpers reject Sets, Errors,
+  and class instances before writing, so they only meet views in plain objects,
+  arrays, and Maps.
 
 This is the single most common way to write a broken client. The reference
 implementations name the guard `jsSafe` (TS) / `_js_safe` (Python); it

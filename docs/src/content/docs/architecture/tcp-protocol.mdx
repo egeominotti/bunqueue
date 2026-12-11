@@ -1,6 +1,6 @@
 ---
 title: 'TCP Protocol Architecture: Wire Format & Pipelining'
-description: 'bunqueue TCP protocol deep dive: MessagePack wire format, interactive sequential vs pipelined flow, dead-link detection, and connection pooling.'
+description: 'bunqueue TCP protocol deep dive: length-prefixed native MessagePack framing, sequential vs pipelined flow, dead-link detection, and connection pooling.'
 head:
   - tag: meta
     attrs:
@@ -12,34 +12,29 @@ import SequenceDiagram from '@components/diagrams/SequenceDiagram.astro';
 import StateDiagram from '@components/diagrams/StateDiagram.astro';
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">architecture · tcp protocol</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Frames on the <em>wire.</em></h1>
-  <p class="bq-hero-sub">Length-prefixed binary MessagePack over TCP (port <code>6789</code>) with concurrent pipelining, FIFO backpressure queues, and active dead-link detection.</p>
-</div>
-
-For command-by-command payloads, see the [TCP Protocol Reference](/api/tcp/) (or [HTTP API Reference](/api/http/) on port `6790`).
+Length-prefixed binary MessagePack over TCP (port `6789`) encoded with bunqueue's built-in zero-dependency native codec, supporting concurrent pipelining, FIFO backpressure queues, and active dead-link detection. For command payloads, see the [TCP Protocol Reference](/api/tcp/).
 
 <DocIsoDiagram id="architecture/tcp-protocol" />
 
-## Wire Format & Backpressure
+## Wire Framing & Backpressure
 
 | Bytes | Content |
 | --- | --- |
 | `0..3` | Payload length (4-byte big-endian uint32) |
-| `4..N` | MessagePack-encoded command or response |
+| `4..N` | MessagePack-encoded command or response (zero-dep native codec) |
 
 - **Max frame size:** 64 MB (oversized frames close the socket).
-- **Ordered writes:** Bun's TCP `write()` is unbuffered and can write a partial prefix under backpressure. Both sides queue the unwritten tail and flush strictly FIFO on `drain`. Queues drop on socket close and never blindly replay after reconnect, since an in-flight command may already have committed.
+- **Ordered writes:** Because Bun's TCP `write()` can write a partial prefix under backpressure, both peers queue unwritten tails and flush strictly FIFO on `drain`. Queues clear on disconnect and never blindly replay after reconnect, avoiding duplicate execution of already-committed commands.
+- **Handshake & auth:** Optional `Hello` negotiates protocol **v3** (`pipelining`, `separate-job-name`). When `AUTH_TOKENS` is set, `Auth` runs first with constant-time token comparison.
 
-## TCP Pipelining
+## Pipelining
 
-Keep multiple commands in flight per socket without waiting per RTT. Toggle below to compare pipelined vs sequential execution:
+Keep multiple commands in flight on one socket without waiting per RTT. Toggle below to compare pipelined vs sequential dispatch:
 
 <SequenceDiagram
   eyebrow="Throughput"
   title="Sequential vs Pipelined Command Dispatch"
-  caption="Illustrative 1ms RTT comparison (3x fewer round-trips for 3 commands). For measured production workloads, see /guide/benchmarks/."
+  caption="Illustrative 1ms RTT comparison (3x fewer round-trips for 3 commands). For measured workloads, see /guide/benchmarks/."
   actors={['Client Socket', 'TCP Broker (50 concurrent/socket)']}
   modes={[
     {
@@ -65,22 +60,15 @@ Keep multiple commands in flight per socket without waiting per RTT. Toggle belo
         { from: 0, to: 1, label: 'PUSH job2', sub: 'wait ~1ms', tone: 'indigo' },
         { from: 1, to: 0, label: '{ ok: true, id: "2" }', dashed: true, tone: 'neutral' },
         { from: 0, to: 1, label: 'PUSH job3', sub: 'wait ~1ms', tone: 'indigo' },
-        { from: 1, to: 0, label: '{ ok: true, id: "3" }', sub: 'total ~3 RTT', dashed: true, tone: 'neutral' },
+        { from: 1, to: 0, label: '{ ok: true, id: "3" }', dashed: true, tone: 'neutral' },
       ],
     },
   ]}
 />
 
-### Pipelining Mechanics
-
-1. Client tags each request with a unique `reqId` and registers its resolver in `Map<reqId, PendingRequest>`.
-2. Server enforces a concurrency semaphore of **50 in-flight commands per connection**.
-3. Responses echo `reqId` and may complete out of order; unsolicited `SubscribeEvents` frames carry `{ type: "event" }` with no `reqId`.
-
-## Protocol Negotiation & Authentication
-
-- **Protocol v3 (`Hello`):** Clients may call `hello()` to negotiate `capabilities: ["pipelining", "separate-job-name"]`. Top-level `job.name` keeps user `job.data` untouched; clients omitting `Hello` remain supported.
-- **Auth (`AUTH_TOKENS`):** When configured, connections must send `{ "cmd": "Auth", "token": "..." }` first. Tokens are verified with constant-time comparison.
+1. Each request carries a unique `reqId` tracked in the client's pending-request map.
+2. The broker enforces a **50 in-flight commands per connection** semaphore and echoes `reqId` as replies complete out of order.
+3. Unsolicited `SubscribeEvents` (`type: "event"`) and `SubscribeJobStream` (`type: "stream"` / `type: "streamEnd"`) frames carry no `reqId` and are routed before request correlation.
 
 ## Connection Lifecycle & Dead-Link Detection
 
@@ -105,36 +93,15 @@ Keep multiple commands in flight per socket without waiting per RTT. Toggle belo
   ]}
 />
 
-**Half-open socket recovery:** When NAT or a suspended host drops a socket without FIN/RST, two detectors call `forceReconnect()` and reject in-flight promises with `Connection lost`:
+To recover half-open sockets dropped silently by NAT or suspended hosts, two detectors force a reconnect and reject in-flight commands with `Connection lost`: **3 consecutive ping failures** (`pingInterval`: 30s) or **3 consecutive command timeouts** (`commandTimeout`: 30s, protecting workers even with pings disabled). `SO_KEEPALIVE` is enabled; reconnect backoff starts at `100ms`, doubles to `30s`, and adds up to `+30%` jitter.
 
-1. **Pings:** `maxPingFailures` (default `3`) consecutive ping failures (`pingInterval`, default `30000` ms).
-2. **Command timeouts:** `maxCommandTimeouts` (default `3`) consecutive timeouts with no intervening success (`commandTimeout`, default `30000` ms) — recovers workers stuck on `PULL` even with pings disabled.
+## Pooling & Disconnect Cleanup
 
-OS `SO_KEEPALIVE` is enabled. Reconnect backoff starts at `100` ms (`reconnectDelay`), doubles to `30000` ms (`maxReconnectDelay`), with up to `+30%` jitter.
-
-## Connection Pool & Option Validation
-
-`TcpConnectionPool` routes commands round-robin across healthy sockets (`poolSize`: default `4` for `Queue`, `min(concurrency, 8)` for dedicated `Worker` pools). `getSharedPool()` shares ref-counted pools only when all options match (custom `poolSize` or `token` uses a dedicated pool).
-
-| Option | Default | Allowed Range / Behavior |
-| --- | --- | --- |
-| `host` / `port` | `'localhost'` / `6789` | Non-blank string / integer `1..65535` |
-| `pipelining` / `maxInFlight` | `true` / `100` | Boolean / whole number `>= 1` or `Infinity` |
-| `poolSize` | `4` | Integer `1..65535` (`< 1` normalizes to `1`) |
-| `commandTimeout` / `connectTimeout` | `30000` / `5000` | Finite ms `>= 1` (`commandTimeout` allows `Infinity`; `> 2^31 - 1` ms chunked accurately) |
-| `pingInterval` / `maxPingFailures` | `30000` / `3` | `0` or `Infinity` disables pings; `maxPingFailures >= 1` |
-| `maxCommandTimeouts` | `3` | Whole number (`0` disables timeout reconnect) |
-| `autoReconnect` / `reconnectDelay` / `maxReconnectDelay` / `maxReconnectAttempts` | `true` / `100` / `30000` / `Infinity` | Backoff controls (`maxReconnectAttempts: 0` disables retries) |
-
-Normalized at construction (`src/client/tcp/options.ts`): `null`/`undefined` keeps defaults, numeric strings coerce, and invalid values throw `TypeError`/`RangeError`.
-
-## Disconnect Handling & Validation Summary
-
-- **Client disconnect:** Broker releases eligible active deliveries owned by the closed socket without charging an attempt (renewed leases and detached CLI pulls stay governed by lease expiry/stall detection).
-- **Admission limits:** Queue names `1..256` chars (`a-zA-Z0-9_-.:`), push payloads `<= 10 * 1024 * 1024` JSON chars (`Update` uncapped), and finite numeric bounds enforced identically across TCP, HTTP, and embedded modes.
+- **Connection pools:** Clients route round-robin across healthy sockets (`poolSize: 4` for `Queue`; dedicated `min(concurrency, 8)` pool per `Worker`). Identical default pools are shared and ref-counted. See [TypeScript Types](/api/types/) and [TCP Protocol Reference](/api/tcp/) for all `ConnectionOptions` defaults and limits.
+- **Disconnect release:** Closing a socket immediately releases eligible active deliveries owned by that connection without charging an attempt; renewed leases and detached pulls stay governed by lease expiry and stall detection.
 
 :::tip[Related]
-- [TCP Protocol Reference](/api/tcp/) for every command, field, and JSON response shape.
-- [HTTP API Reference](/api/http/) for the REST, SSE, and WebSocket endpoints on port `6790`.
-- [Client SDK Architecture](/architecture/client-sdk/) for auto-batching and `AckBatcher`.
+- [TCP Protocol Reference](/api/tcp/) for every wire command, envelope, and validation limit.
+- [HTTP API Reference](/api/http/) for REST, SSE, and WebSocket transport on port `6790`.
+- [Architecture Overview](/architecture/) for how the SDK and broker layers fit together.
 :::

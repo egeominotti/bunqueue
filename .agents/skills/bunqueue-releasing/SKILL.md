@@ -49,8 +49,8 @@ what went wrong before.
    [references/release-audit.md](references/release-audit.md#number-tracing).
 5. **Gates on the final candidate** (step 5), all on one recorded tree
    (`git write-tree`): `bun run test:sandbox`; `bun run test:sandbox:sdk` when
-   `git diff --stat vPREV..HEAD -- sdk/` is not empty; the Ubuntu 24.04 and Debian 13
-   Machines (bunqueue-running-machine-gates); then the skeptic until `PASS`. A change
+   `git diff --stat vPREV..HEAD -- sdk/` is not empty; a fresh disposable Proxmox
+   Debian 13 KVM VM (bunqueue-running-machine-gates); then the skeptic until `PASS`. A change
    after a gate is either proven docs-only (bunqueue-running-gates) or gated again.
 6. **Commit** only on the user's request, with the changelog in the same commit and a
    specific message.

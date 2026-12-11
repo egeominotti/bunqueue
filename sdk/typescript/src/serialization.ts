@@ -1,14 +1,9 @@
 /** Safe command serialization for the bunqueue wire protocol. */
 
-import { Packr, RESERVE_START_SPACE } from 'msgpackr';
 import type { Command } from './connection-types.js';
 import { SerializationError } from './errors.js';
 import { MAX_FRAME_SIZE, stampFrameHeader } from './frame.js';
-
-const framedPackr = new Packr({ useRecords: false });
-const RESERVE_FRAME_HEADER = RESERVE_START_SPACE | 4;
-const MAX_RETAINED_PACKR_SLAB = 512 * 1024;
-const resetPackrSlab = () => framedPackr.useBuffer(Buffer.from(new ArrayBuffer(8 * 1024)));
+import { encodeWithReservedHeader, resetEncoderSlab } from './msgpack-encode.js';
 
 const MAX_WIRE_NODES = 500_000;
 const MAX_WIRE_BYTES = MAX_FRAME_SIZE;
@@ -236,14 +231,9 @@ export function serializeCommand(command: Command, reqId: string): Buffer {
   try {
     const prepared = prepareCommand(command, reqId);
     packing = true;
-    const framed = stampFrameHeader(framedPackr.pack(prepared, RESERVE_FRAME_HEADER));
-    if (framed.buffer.byteLength > MAX_RETAINED_PACKR_SLAB) {
-      resetPackrSlab();
-      return framed.byteLength <= 64 * 1024 ? Buffer.from(framed) : framed;
-    }
-    return framed;
+    return stampFrameHeader(encodeWithReservedHeader(prepared));
   } catch (error) {
-    if (packing) resetPackrSlab();
+    if (packing) resetEncoderSlab();
     if (error instanceof SerializationError) throw error;
     throw new SerializationError('cannot serialize command as MessagePack', { cause: error });
   }

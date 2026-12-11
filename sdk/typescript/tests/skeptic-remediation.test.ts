@@ -10,7 +10,8 @@
 import { describe, expect, test } from 'bun:test';
 import { createServer, type Socket } from 'node:net';
 import { runInNewContext } from 'node:vm';
-import { pack, Unpackr } from 'msgpackr';
+import { decodeMessagePackFrame } from '../src/msgpack-decode.js';
+import { encodeMessagePack as pack } from '../src/msgpack-encode.js';
 import { Bunqueue } from '../src/bunqueue/bunqueue.js';
 import { DedupDebounceMerger } from '../src/bunqueue/dedup-debounce.js';
 import { Connection } from '../src/connection.js';
@@ -35,7 +36,7 @@ describe('Skeptic Round 1 regressions', () => {
       const parser = new FrameParser();
       sock.on('data', (chunk: Buffer) => {
         for (const payload of parser.addData(chunk)) {
-          const msg = new Unpackr({ useRecords: false }).unpack(payload) as {
+          const msg = decodeMessagePackFrame(payload) as {
             reqId: string;
           };
           sock.write(frame(pack({ ok: true, reqId: msg.reqId, echo: true })));

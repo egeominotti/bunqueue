@@ -188,7 +188,7 @@ setInterval(async () => {
 
 ## DLQ + Webhooks
 
-Register a webhook over the [HTTP API](/api/http/dlq-cron/#webhooks) (or TCP [`AddWebhook`](/api/tcp/workers/#addwebhook)) to receive signed alerts whenever a job fails:
+Register a webhook over the [HTTP API](/api/http/dlq-cron/#webhooks) (or TCP [`AddWebhook`](/api/tcp/monitoring/#webhooks)) to receive signed alerts whenever a job fails:
 
 ```typescript
 await fetch('http://localhost:6790/webhooks', {

@@ -44,7 +44,7 @@ import { createConnection as netConnect, type Socket as NetSocket } from 'node:n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
-import { pack, unpack } from 'msgpackr';
+import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../src/shared/msgpack';
 import { FrameParser } from '../src/infrastructure/server/protocol';
 import { TcpClient } from '../src/client/tcp/client';
 import { AckBatcher } from '../src/client/worker/ackBatcher';

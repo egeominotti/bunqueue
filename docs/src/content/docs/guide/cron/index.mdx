@@ -13,29 +13,9 @@ head:
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
-import GuideEpisode from '@components/academy/GuideEpisode.astro';
-import TldrCard from '@components/diagrams/TldrCard.astro';
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">guide · cron & schedulers</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Bun cron jobs &amp; durable <em>job schedulers.</em></h1>
-  <p class="bq-hero-sub">Schedule recurring Bun cron jobs with standard expressions, <code>Bun.cron.parse()</code>, or millisecond intervals. Definitions persist alongside jobs in SQLite WAL or coordinate transactionally across a PostgreSQL broker fleet. Looking for implementation internals? See <a href="/architecture/cron-scheduler/">Cron Scheduler Internals</a>.</p>
-</div>
-
-<TldrCard title="In 30 seconds">
-- **Two models:** `queue.upsertJobScheduler()` creates named fixed-clock schedules independent of completion; `queue.add(..., { repeat })` schedules the next run only after the previous one succeeds (terminal failure stops the chain).
-- **Always pass `timezone`:** embedded `upsertJobScheduler()` defaults to `'UTC'`, whereas TCP mode uses the server host's local timezone when omitted.
-- **Safe defaults:** `preventOverlap: true` and `skipMissedOnRestart: true` keep recurring queues from piling up duplicate runs.
-</TldrCard>
-
-<GuideEpisode number={4} />
-
-<DocIsoDiagram id="guide/cron" />
-
-## Quick Start
-
-Create a named fixed-clock scheduler with `upsertJobScheduler`. Calling it again with the same ID updates it in place (reusing an ID on another queue moves it there); see the [SDK Guide](/guide/sdks/) for complete per-language APIs.
+Schedule recurring jobs with standard cron expressions, fixed millisecond intervals, and IANA timezones. Definitions persist alongside jobs in SQLite WAL or coordinate transactionally across PostgreSQL brokers.
 
 <Tabs syncKey="lang">
 <TabItem label="TypeScript">
@@ -102,11 +82,13 @@ queue.upsert_job_scheduler(
 </TabItem>
 </Tabs>
 
-## Cron Patterns, Intervals and Timezones
+Calling `upsertJobScheduler()` with the same ID updates it in place. `preventOverlap: true` and `skipMissedOnRestart: true` are enabled by default so recurring queues never pile up duplicate runs.
 
-### Cron syntax and shortcuts
+<DocIsoDiagram id="guide/cron" />
 
-Supports five-field POSIX cron (`minute hour day-of-month month day-of-week`; `0` and `7` are Sunday), shortcuts (`@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly`, `@yearly`, `@annually`), and six-field patterns with leading seconds (`0-59`, `*`, lists, ranges, steps, e.g. `30 0 9 * * *`). Seven-field year expressions and non-POSIX `L`, `W`, `#`, `+`, `?` modifiers are rejected.
+## Cron patterns, intervals, and timezones
+
+Supports 5-field POSIX cron (`minute hour day month weekday`), shortcuts (`@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly`, `@yearly`), and 6-field patterns with leading seconds (`30 0 9 * * *`). Non-POSIX `L`, `W`, `#`, `+`, `?` modifiers and 7-field years are rejected.
 
 | Expression | Schedule |
 | --- | --- |
@@ -115,13 +97,7 @@ Supports five-field POSIX cron (`minute hour day-of-month month day-of-week`; `0
 | `0 18 * * 1-5` | Weekdays at 18:00 |
 | `0 0 1 * *` | First day of every month at midnight |
 
-:::note[Sub-minute schedules]
-Local in-memory and SQLite brokers enforce a 48-second minimum gap between pattern fires even with `preventOverlap: false` (PostgreSQL does not). Use `every` instead of a six-field pattern for sub-minute intervals.
-:::
-
-### Fixed intervals (`every`) and IANA timezones
-
-Use `every` for fixed-rate millisecond slots anchored to the previous scheduled slot, or pass an IANA timezone (`'America/New_York'`, `'Europe/Rome'`) for DST-aware wall-clock schedules:
+Use `every` for fixed-rate millisecond intervals (especially sub-minute schedules, since local memory/SQLite pattern crons enforce a 48s minimum gap), and always pass an explicit IANA `timezone` in production (embedded defaults to `'UTC'`, TCP defaults to the server host's local timezone):
 
 ```typescript
 // Fixed-rate interval (every 60s, stop after 100 runs)
@@ -135,20 +111,9 @@ await queue.upsertJobScheduler(
 );
 ```
 
-- **Exact `timezone` default:** Omitting `timezone` defaults to `'UTC'` in **embedded mode**, but evaluates in the **server host's local timezone** in **TCP mode**. Always pass an explicit IANA timezone (e.g. `'UTC'`) in production.
+## Repeat-after-completion
 
-<details>
-<summary>Daylight-saving transition rules</summary>
-
-The five calendar fields follow Bun's native cron semantics in the chosen IANA timezone (with the six-field adapter applying the selected second inside that minute):
-- **Spring-forward gap:** fixed times inside the missing hour shift forward by the DST gap (`02:30` -> `03:30`); multi-minute patterns inside the gap fire only the first missing match after the jump.
-- **Fall-back repeated hour:** fixed times fire once on the first occurrence; wildcard minute or hour (`*`) traverses both occurrences once per real-time minute.
-
-</details>
-
-## Repeat-After-Completion
-
-Pass `repeat` on `queue.add()` when the next generation should schedule only after the current run completes:
+Pass `repeat` on `queue.add()` when the next run should schedule only after the current run completes (terminal failure stops the chain):
 
 ```typescript
 const job = await queue.add('crm-sync', { endpoint: '/api/v1' }, {
@@ -159,24 +124,19 @@ await queue.add('weekly-audit', { scope: 'billing' }, {
   repeat: { pattern: '0 9 * * MON', tz: 'Europe/Rome', startDate: Date.now() },
 });
 
-await job.updateData({ endpoint: '/api/v2' }); // propagates to future generations
+await job.updateData({ endpoint: '/api/v2' }); // propagates to future runs
 ```
 
-- **Phase & limit:** For `every`, the first successor schedules at completion + `every` (+ `offset`, or `startDate + offset` if future); subsequent runs step by `prevMillis + every` (skipping overdue multiples). `limit` counts **successors** (`1 + limit` total runs); terminal failure stops the chain.
-- **Constraints:** Requires **exactly one** of `every` or `pattern`, rejects `JobOptions.jobId` (use `repeat.jobId`), and cannot combine with `parent`, `dependsOn`, or flow children. `tz`, `startDate`, `endDate`, `offset`, `limit`, and `immediately` persist across durable restarts.
+`repeat` requires exactly one of `every` or `pattern`, uses `repeat.jobId` instead of top-level `jobId`, and cannot combine with flow parent/child dependencies.
 
-## Managing Schedulers
-
-Inspect, paginate, and remove named schedulers from TypeScript, the CLI, or AI agents connected via the [MCP Server](/guide/mcp/):
+## Managing schedulers
 
 ```typescript
-const one = await queue.getJobScheduler('daily-report'); // { id, name, next, pattern?, every?, limit? }
+const one = await queue.getJobScheduler('daily-report');
 const list = await queue.getJobSchedulers(0, 99, true); // inclusive start/end, asc=true
 const total = await queue.getJobSchedulersCount();
 await queue.removeJobScheduler('daily-report');
 ```
-
-`getJobSchedulers(start, end, asc = false)` orders by `next` timestamp (tie-broken by ID), treats `start`/`end` as inclusive (`end: -1` for all), scopes to the current queue, and applies `prefixKey` to scheduler IDs automatically.
 
 ```bash
 bunqueue cron add daily-report -q reports -d '{"type":"sales"}' -s "0 9 * * *" -z UTC
@@ -185,28 +145,17 @@ bunqueue cron list
 bunqueue cron delete daily-report
 ```
 
-## Cron and Repeat Options
-
-Options accepted on the repeat argument of `upsertJobScheduler(id, repeatOpts, jobTemplate)`:
+## Cron and repeat options
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `pattern` | - | 5-field, 6-field (leading seconds), or `@shortcut` cron expression (takes precedence over `every`) |
-| `every` | - | Fixed interval in ms (positive safe integer up to `4,320,000,000,000,000` ms) |
-| `timezone` | `'UTC'` (embedded) / host local (TCP) | IANA timezone for `pattern` evaluation (`tz` in Python) |
-| `limit` | unlimited | Max executions before stopping (`<= 0` = unlimited); row persists until deleted and re-upsert keeps `executions` |
+| `pattern` | - | 5-field, 6-field (leading seconds), or `@shortcut` cron expression (overrides `every`) |
+| `every` | - | Fixed interval in ms (positive safe integer) |
+| `timezone` | `'UTC'` (embedded) / host local (TCP) | IANA timezone (`tz` in Python) |
+| `limit` | unlimited | Max executions before stopping (`<= 0` = unlimited) |
 | `immediately` | `false` | Fire one run immediately on initial creation |
-| `preventOverlap` | `true` | Deduplicates waiting/delayed/active ticks via `cron:<name>` (unless custom dedup key set); discards stalled/disconnected active ticks |
+| `preventOverlap` | `true` | Skip firing if the previous tick is still waiting, delayed, or active |
 | `skipMissedOnRestart` | `true` | Recompute next future tick on restart instead of backfilling missed runs |
-| `skipIfNoWorker` | `false` | Skip firing when no worker is registered on the queue; recomputes past-due `nextRun` on startup |
+| `skipIfNoWorker` | `false` | Skip firing when no worker is registered on the queue |
 
-<details>
-<summary>Validation errors, preventOverlap execution counts, and SDK option names</summary>
-
-- **Validation:** At least one of `pattern` or `every` is required; template job options use `queue.add()` rules. Invalid options throw an `Error` in embedded mode and resolve to `null` in TCP mode without mutating an existing scheduler. BullMQ-compat fields `count`, `prevMillis`, `offset`, and `jobId` on `RepeatOpts` are ignored by `upsertJobScheduler`.
-- **`preventOverlap` counters:** Skipped overlapping ticks still increment `executions` on local/SQLite brokers, whereas PostgreSQL skips without incrementing.
-- **Per-SDK field names:** Python uses `tz`, `skip_if_no_worker`, `skip_missed_on_restart`, `prevent_overlap`; Go uses `EveryMs`, `Timezone`, `SkipIfNoWorker`, pointer booleans `SkipMissedOnRestart`/`PreventOverlap`; Rust uses `every_ms`, `timezone`, `skip_if_no_worker` (server defaults `true` for overlap/missed policies).
-
-</details>
-
-**Next steps:** Configure per-job options in the [Queue API](/guide/queue/), or handle recurring job failures in the [Dead Letter Queue](/guide/dlq/).
+**Next:** [Queue API](/guide/queue/) · [Dead Letter Queue](/guide/dlq/) · [Cron Scheduler Internals](/architecture/cron-scheduler/)

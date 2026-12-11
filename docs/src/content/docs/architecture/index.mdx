@@ -1,6 +1,6 @@
 ---
 title: 'bunqueue Architecture: SQLite & PostgreSQL Engines'
-description: 'Architecture overview of bunqueue: the sharded memory/SQLite engine, PostgreSQL 17-19 multi-broker manager, TCP protocol, and scheduling internals.'
+description: 'High-level bunqueue architecture: sharded memory/SQLite engine, PostgreSQL 17-19 multi-broker engine, client/domain/application layers, and lock order.'
 head:
   - tag: meta
     attrs:
@@ -10,78 +10,63 @@ head:
 
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">architecture · overview</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Inside the bunqueue <em>architecture.</em></h1>
-  <p class="bq-hero-sub">One wire protocol and SDK backed by two engines: a synchronous sharded memory/SQLite engine for single-node speed, and a transactional PostgreSQL 17-19 engine for multi-broker clusters.</p>
-</div>
-
-## System Architecture
+One wire protocol and SDK backed by two storage engines: a synchronous sharded memory/SQLite engine for single-node speed, and a transactional PostgreSQL 17-19 engine for multi-broker high availability.
 
 <DocIsoDiagram id="architecture" />
 
-## SQLite / Memory vs PostgreSQL 17-19
+## Dual-Engine Design
 
-Client APIs, TCP/HTTP contracts, and job states are identical on both engines; only where authoritative state and coordination live differs:
+Client APIs, TCP/HTTP contracts, and job states are identical across both engines; only where authoritative state and coordination live differs:
 
-| Aspect | Memory / SQLite (`QueueManager`) | PostgreSQL 17-19 (`PostgresQueueManager`) |
+| Aspect | Memory / SQLite | PostgreSQL 17-19 |
 | --- | --- | --- |
-| **Deployment model** | Embedded in-process or single standalone broker | One or many stateless brokers sharing a PostgreSQL database |
-| **Authoritative state** | In-memory CPU-scaled shards (`N <= 64`) backed by SQLite WAL | PostgreSQL tables, indexes, and transactional locks |
+| **Deployment model** | Embedded in-process or single standalone broker | One or many stateless brokers sharing PostgreSQL |
+| **Authoritative state** | In-memory CPU-scaled shards (`N <= 64`) backed by SQLite WAL | PostgreSQL tables, indexes, and row locks |
 | **Claim & ordering** | Synchronous 4-ary MinHeap + secondary group lanes | `FOR UPDATE SKIP LOCKED` ordered queries |
 | **Durability path** | 10ms / 100-job WriteBuffer (or synchronous `durable: true`) | Every admission, claim, and transition is ACID transactional |
-| **Cron & failover** | Event-driven MinHeap with persist-first tick | Shared `bunqueue_crons` rows locked per slot + advisory-lock startup election |
-| **Custom-ID dedup** | Bounded in-memory LRU (`customIdMap`, 50,000 entries) | Live database identity check (namespace-scoped) |
-| **Best fit** | Single-node max throughput, zero external infrastructure | High-availability multi-broker clusters and shared SQL persistence |
+| **Cron & failover** | Event-driven MinHeap with persist-first tick | Shared cron rows locked per slot + advisory-lock startup election |
+| **Custom-ID dedup** | Bounded in-memory LRU (50,000 entries) | Live database identity check (namespace-scoped) |
+| **Best fit** | Single-node max throughput, zero external infrastructure | Multi-broker HA clusters and shared SQL persistence |
 
 See [Storage Backends](/guide/databases/) for PostgreSQL deployment topology, tuning, and failover boundaries.
 
-## Architecture Guides
+## System Layers
 
-| Section | Focus |
+| Layer | Responsibility |
 | --- | --- |
-| [Client SDK](/architecture/client-sdk/) | Embedded vs TCP transport, connection pooling, auto-batching, worker loop, shutdown |
-| [Domain Layer](/architecture/domain-layer/) | Sharding, shard composition, job groups, dependency tracking, rate/concurrency limits |
-| [Application Layer](/architecture/application-layer/) | `PUSH`/`PULL`/`ACK` pipelines, stall detection, background tasks, event fanout |
-| [Data Structures](/architecture/data-structures/) | `CompactJob`, parallel-column 4-ary MinHeap, `Float64Array` `TemporalIndex`, LRU caches, FNV-1a, RWLock |
-| [Persistence](/architecture/persistence/) | SQLite WAL pragmas, schema v37, WriteBuffer, crash recovery, S3 backups |
-| [TCP Protocol](/architecture/tcp-protocol/) | Wire framing, sequential vs pipelined throughput, dead-link detection, connection pools |
-| [Cron Scheduler](/architecture/cron-scheduler/) | Event-driven MinHeap, Bun-native timezone parsing, PostgreSQL coordination |
-| [Model-Based Testing](/architecture/model-based-testing/) | Six `fast-check` models, 71 invariants, and `SIGKILL` crash verification |
+| **Client SDK** | Dual-mode transport (in-process embedded or pooled, pipelined TCP), concurrent `PUSHB` auto-batching, worker heartbeats and batched `ACKB`, atomic `FlowProducer` `PUSHF` graphs, and graceful worker drain |
+| **Protocol Layer** | Length-prefixed binary MessagePack on TCP (`6789`) plus JSON REST, SSE, and WebSocket pub/sub on HTTP (`6790`) |
+| **Application Layer** | `PUSH` / `PULL` / `ACK` / `FAIL` pipelines, lease tokens, two-phase stall recovery, orphan backstop, microtask dependency resolution, DLQ maintenance, and synchronous event fanout |
+| **Domain & Storage** | I/O-free CPU-scaled queue shards, priority/group scheduling, token-bucket limiters, holder-keyed concurrency caps, and SQLite WAL or PostgreSQL persistence |
 
-## Concurrency & Memory Guardrails (Memory/SQLite)
+For contributor source-tree module maps and model-based `SIGKILL` verification internals, see the repository engineering docs ([`docs/architecture.md`](https://github.com/egeominotti/bunqueue/blob/main/docs/architecture.md) and [`docs/features/model-based-testing.md`](https://github.com/egeominotti/bunqueue/blob/main/docs/features/model-based-testing.md)).
 
-### Lock Hierarchy
+## Concurrency & Operation Complexity
 
-Locks are acquired in strict order and released in `finally`, with zero `await` inside synchronous critical sections:
+On memory/SQLite, hot queue paths stay synchronous while a shard lock is held (zero `await` inside critical sections). Locks are acquired in strict order and released in `finally`:
 
 1. `jobIndex` (read-only lookup)
 2. `completedJobs` (membership check before locking)
 3. `shardLocks[N]` (queue shard RWLock)
 4. `processingLocks[N]` (active processing shard RWLock)
 
-### Bounded In-Memory Collections
-
-| Collection | Default Cap | Eviction Strategy |
-| --- | --- | --- |
-| `completedJobs` | 50,000 | FIFO batch (10%) |
-| `customIdMap` | 50,000 | LRU |
-| `jobResults` | 10,000 | LRU |
-| `jobLogs` | 10,000 | LRU (100 entries/job) |
-| `jobStreams` | 10,000 jobs | LRU (`1,024` chunks / `2 MiB` per job, `5 min` TTL) |
-| DLQ per queue | 10,000 | FIFO |
-
-### Operation Complexity
-
 | Operation | Complexity | Backing Mechanism |
 | --- | --- | --- |
 | `PUSH` / `PULL` | `O(log₄ n)` | Parallel-column 4-ary indexed heap per shard ([Data Structures](/architecture/data-structures/)) |
-| `ACK` / `Lookup` / `Stats` | `O(1)` | Direct hash index (`JobLocation` flyweights) + incremental shard counters |
+| `ACK` / `Lookup` / `Stats` | `O(1)` | Direct hash index + incremental shard counters |
 | `ACKB` | `O(shards)` | Sharded batch release + single SQLite transaction |
-| `Clean` range scan | `O(k)` amortized | 128-entry `Float64Array` `TemporalIndex` chunks (`O(1)` removal) |
+| `Clean` range scan | `O(k)` amortized | 128-entry `Float64Array` temporal chunks (`O(1)` removal) |
+
+## Deep Dives
+
+| Guide | Focus |
+| --- | --- |
+| [Data Structures](/architecture/data-structures/) | 4-ary MinHeap with lazy deletion, chunked `Float64Array` temporal index, bounded caches, FNV-1a sharding, RWLock |
+| [SQLite Persistence](/architecture/persistence/) | WAL pragmas, schema v38, WriteBuffer, 5-step crash recovery, S3 snapshots |
+| [TCP Protocol](/architecture/tcp-protocol/) | Wire framing, zero-dependency native MessagePack codec, pipelining, dead-link detection |
+| [Cron Scheduler](/architecture/cron-scheduler/) | Event-driven MinHeap, persist-first SQLite ticks, PostgreSQL coordination |
 
 :::tip[Related]
-- [Client SDK Architecture](/architecture/client-sdk/) for client pooling and batching.
 - [Storage Backends](/guide/databases/) for PostgreSQL 17-19 multi-broker configuration.
-- [Engineering Benchmarks](/guide/benchmarks/) for measured throughput distributions.
+- [Benchmarks](/guide/benchmarks/) for measured throughput and latency distributions.
 :::

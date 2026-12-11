@@ -9,31 +9,10 @@ head:
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
-import TldrCard from '@components/diagrams/TldrCard.astro';
-import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">guide · simple mode</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Queue and worker, <em>one object.</em></h1>
-  <p class="bq-hero-sub">Simple Mode combines Queue and Worker into one Bunqueue instance with named routes, middleware, batching, circuit breakers, cron schedules, and one close() call.</p>
-</div>
+Simple Mode combines `Queue` and `Worker` into one `Bunqueue` object with named routes, middleware, batching, retries, circuit breakers, cron schedules, and one `close()` call. Available in TypeScript and Python; optional subsystems add zero overhead until enabled.
 
-<TldrCard
-  title="Simple Mode at a glance"
-  items={[
-    'Single-process convenience API for TypeScript (bunqueue/client and bunqueue-client) and Python (bunqueue).',
-    'Optional subsystems (middleware, in-process retry, circuit breaker, TTL, priority aging, triggers) incur zero overhead until enabled.',
-    'For distributed services or Go/Rust apps, compose Queue and Worker directly (see the SDK Guide).',
-  ]}
-/>
-
-<DocIsoDiagram id="guide/simple-mode" />
-
-**Execution pipeline (when enabled):** Circuit Breaker (pauses worker after consecutive failures) → TTL Check (drops expired jobs as `ttl_expired`) → Cancel Signal (`AbortSignal`) → In-process Retry → Onion Middleware (`app.use`) → Processor (`processor`, `routes`, or `batch`).
-
-## Quick setup and named routes
-
-Pick **one** handler style per instance: `processor` (single handler), `routes` (dispatch by `job.name`), or `batch`. In TypeScript, pass `embedded: true` on Bun, or import `bunqueue-client` with `embedded: false` on Node.js/Deno and use `*Async` broker methods.
+Pick **one** handler style per instance (`processor`, `routes`, or `batch`):
 
 <Tabs syncKey="simple-lang">
 <TabItem label="TypeScript">
@@ -77,12 +56,11 @@ app.worker.run()
 </TabItem>
 </Tabs>
 
-## Batch processing and retries
+**Execution pipeline (when enabled):** Circuit Breaker -> TTL Check -> Cancel Signal -> In-process Retry -> Middleware (`app.use`) -> Processor.
 
-`batch` collects up to `size` jobs (or flushes on `timeout` and on `close()`) for bulk writes—set `concurrency >= batch.size` so slots hold until flush. `retry` runs **in-process retries** with custom predicates while the job stays active (unlike core `attempts`/`backoff`, which re-queue).
+## Batching and in-process retries
 
-<Tabs syncKey="simple-lang">
-<TabItem label="TypeScript">
+`batch` buffers up to `size` jobs (or flushes on `timeout` / `close()`); set `concurrency >= batch.size`. `retry` retries in-process while the job stays active with custom predicates (unlike core `attempts`/`backoff`, which re-queue):
 
 ```typescript
 const inserts = new Bunqueue<{ row: Record<string, unknown> }>('db-inserts', {
@@ -114,25 +92,6 @@ const api = new Bunqueue<{ url: string }>('api-calls', {
 });
 ```
 
-</TabItem>
-<TabItem label="Python">
-
-```python
-app = Bunqueue(
-    "api-calls",
-    processor=call_api,
-    retry={
-        "max_attempts": 5,
-        "delay": 1000,
-        "strategy": "jitter",  # "fixed" | "exponential" | "jitter" | "fibonacci" | "custom"
-        "retry_if": lambda err, attempt: "503" in str(err),
-    },
-)
-```
-
-</TabItem>
-</Tabs>
-
 | Strategy | Delay formula | Best for |
 | --- | --- | --- |
 | `fixed` | `delay` | Rate-limited upstream APIs |
@@ -141,12 +100,9 @@ app = Bunqueue(
 | `fibonacci` | `delay * fib(attempt)` | Gradual ramp-up |
 | `custom` | `customBackoff(attempt, error)` | Bounded or error-specific delays |
 
-## Middleware
+## Middleware, triggers, and cancellation
 
-Wrap every job in onion order (`mw1 -> mw2 -> processor -> mw2 -> mw1`) with `app.use()`:
-
-<Tabs syncKey="simple-lang">
-<TabItem label="TypeScript">
+Wrap processors in onion middleware with `app.use()`, chain follow-up jobs with `app.trigger()`, and cancel active runs cooperatively via `AbortSignal`:
 
 ```typescript
 app.use(async (job, next) => {
@@ -155,35 +111,24 @@ app.use(async (job, next) => {
   console.log(`${job.name}: ${Date.now() - start}ms`);
   return result;
 });
+
+app.trigger({ on: 'encode', create: 'notify', data: (_res, job) => ({ id: job.id }) });
+app.on('failed', (job, err) => console.error(job.id, err.message));
+
+const job = await app.add('encode', { file: 'clip.mp4' });
+app.cancel(job.id, 5000); // aborts app.getSignal(job.id) after 5s grace period
+
+// Escape hatch: underlying Queue and Worker
+await app.queue.setStallConfigAsync({ stallInterval: 30_000 });
+await app.close(); // graceful shutdown; app.close(true) forces stop
 ```
 
-</TabItem>
-<TabItem label="Python">
+## Cron, TTL, deduplication, DLQ, and circuit breaker
 
-```python
-import time
-
-def timing(job, next_fn):
-    start = time.monotonic()
-    result = next_fn()
-    print(f"{job.name}: {int((time.monotonic() - start) * 1000)}ms")
-    return result
-
-app.use(timing)
-```
-
-</TabItem>
-</Tabs>
-
-## Cron, TTL, deduplication, and DLQ
-
-Enable scheduling, expiration, starvation protection, dedup, rate limits, and DLQ recovery directly in the constructor:
-
-<Tabs syncKey="simple-lang">
-<TabItem label="TypeScript">
+Enable scheduling, job expiration, priority aging, deduplication, rate limits, DLQ auto-retry, and circuit-breaker pausing directly in the constructor:
 
 ```typescript
-const app = new Bunqueue<{ payload: string }>('ops', {
+const ops = new Bunqueue<{ payload: string }>('ops', {
   embedded: true,
   routes: {
     'daily-report': async () => ({ sent: true }),
@@ -194,126 +139,21 @@ const app = new Bunqueue<{ payload: string }>('ops', {
   deduplication: { ttl: 60_000 },
   rateLimit: { max: 100, duration: 1000 },
   dlq: { autoRetry: true, autoRetryInterval: 3_600_000, maxAutoRetries: 3, maxAge: 604_800_000 },
-});
-
-await app.cron('daily-report', '0 9 * * *', { payload: 'summary' }, { timezone: 'Europe/Rome' });
-await app.every('heartbeat', 30_000, { payload: 'ping' });
-const crons = await app.listCrons();
-await app.removeCron('heartbeat');
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-app = Bunqueue(
-    "ops",
-    routes={"daily-report": run_report, "verify-otp": verify_otp},
-    ttl={"default_ttl": 300_000, "per_name": {"verify-otp": 60_000}},
-    deduplication={"ttl": 60_000},
-    rate_limit={"max": 100, "duration": 1000},
-    dlq={"autoRetry": True, "autoRetryInterval": 3_600_000, "maxAutoRetries": 3},
-)
-app.cron("daily-report", "0 9 * * *", {"payload": "summary"}, timezone="Europe/Rome")
-app.every("heartbeat", 30_000, {"payload": "ping"})
-```
-
-</TabItem>
-</Tabs>
-
-- **Runtime TTL updates:** pass `ttl` in the constructor (even `ttl: {}`) if you plan to call `setDefaultTtl()` or `setNameTtl()` later.
-- **Rate limit scope:** setting `rateLimit.groupKey` in TypeScript switches `max` to a per-group active concurrency cap; for server-side queue limits, use `setGlobalRateLimitAsync(max, duration)`.
-
-## Events, triggers, and cancellation
-
-Chain follow-up jobs with `trigger()`, subscribe to worker events, and cancel active work cooperatively via `AbortSignal` (`getSignal(job.id)`):
-
-<Tabs syncKey="simple-lang">
-<TabItem label="TypeScript">
-
-```typescript
-const app = new Bunqueue<{ file?: string; id?: string }>('media', {
-  embedded: true,
-  routes: {
-    encode: async (job) => {
-      const res = await fetch(`https://cdn.example.com/${job.data.file}`, {
-        signal: app.getSignal(job.id),
-      });
-      return { bytes: (await res.arrayBuffer()).byteLength };
-    },
-    notify: async (job) => ({ notified: job.data.id }),
-  },
-});
-
-app.trigger({ on: 'encode', create: 'notify', data: (_res, job) => ({ id: job.id }) });
-app.on('failed', (job, err) => console.error(job.id, err.message));
-
-const job = await app.add('encode', { file: 'clip.mp4' });
-app.cancel(job.id, 5000); // abort after 5s grace period (omit for immediate)
-
-// Escape hatch: underlying Queue and Worker
-await app.queue.setStallConfigAsync({ stallInterval: 30_000 });
-await app.close(); // graceful shutdown; app.close(true) forces stop
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-app.trigger({"on": "encode", "create": "notify", "data": lambda res, job: {"id": job.id}})
-app.on("failed", lambda job, err: print(job.id, err))
-
-job = app.add("encode", {"file": "clip.mp4"})
-app.cancel(job.id, 5000)  # processor checks app.get_signal(job.id).aborted
-app.close()
-```
-
-</TabItem>
-</Tabs>
-
-## Circuit breaker
-
-Pause the worker automatically after `threshold` consecutive failures, then probe recovery after `resetTimeout`:
-
-<Tabs syncKey="simple-lang">
-<TabItem label="TypeScript">
-
-```typescript
-const payments = new Bunqueue('payments', {
-  embedded: true,
-  processor: async (job) => chargeGateway(job.data),
   circuitBreaker: {
     threshold: 5,
     resetTimeout: 30_000,
-    onOpen: () => console.warn('Circuit open: gateway down'),
-    onClose: () => console.info('Circuit closed: gateway recovered'),
+    onOpen: () => console.warn('Circuit open: downstream failing'),
+    onClose: () => console.info('Circuit closed: recovered'),
   },
 });
 
-payments.getCircuitState(); // 'closed' | 'open' | 'half-open'
-payments.resetCircuit();    // force close + resume worker
+await ops.cron('daily-report', '0 9 * * *', { payload: 'summary' }, { timezone: 'Europe/Rome' });
+await ops.every('heartbeat', 30_000, { payload: 'ping' });
+ops.getCircuitState(); // 'closed' | 'open' | 'half-open'
+ops.resetCircuit();
 ```
 
-</TabItem>
-<TabItem label="Python">
-
-```python
-payments = Bunqueue(
-    "payments",
-    processor=lambda job: charge_gateway(job.data),
-    circuit_breaker={
-        "threshold": 5,
-        "reset_timeout": 30_000,
-        "on_open": lambda failures: print("Circuit open"),
-        "on_close": lambda: print("Circuit closed"),
-    },
-)
-payments.get_circuit_state()  # "closed" | "open" | "half-open"
-payments.reset_circuit()
-```
-
-</TabItem>
-</Tabs>
+In Python, `Bunqueue` exposes the same subsystems in `snake_case` (`retry`, `circuit_breaker`, `ttl`, `rate_limit`, `get_circuit_state()`, `reset_circuit()`, `get_signal()`).
 
 ## Options and methods reference
 
@@ -323,11 +163,7 @@ payments.reset_circuit()
 | **Connection & storage** | `embedded`, `dataPath`, `connection`, `prefixKey`, `autoBatch` | `embedded: true` is Bun-only |
 | **Worker tuning** | `concurrency` (default `1`, Python `4`), `autorun`, `batchSize`, `heartbeatInterval`, `pollTimeout`, `removeOnComplete`, `removeOnFail` | Forwarded to internal [Worker](/guide/worker/) |
 | **Subsystems** | `retry`, `circuitBreaker`, `ttl`, `priorityAging`, `deduplication`, `rateLimit`, `dlq`, `defaultJobOptions` | All optional |
-| **Jobs & schedules** | `add()`, `addBulk()`, `getJob()`, `getJobCountsAsync()`, `countAsync()`, `cron()`, `every()`, `listCrons()`, `removeCron()` | Python uses `snake_case` |
-| **Control & DLQ** | `use()`, `trigger()`, `cancel()`, `getSignal()`, `getCircuitState()`, `resetCircuit()`, `pauseAsync()`, `resumeAsync()`, `getDlqAsync()`, `retryDlqAsync()`, `purgeDlqAsync()`, `close(force?)` | Direct properties: `app.name`, `app.queue`, `app.worker` |
+| **Jobs & schedules** | `add()`, `addBulk()`, `getJob()`, `getJobCountsAsync()`, `countAsync()`, `cron()`, `every()`, `listCrons()`, `removeCron()` | Use `*Async` over TCP |
+| **Control & DLQ** | `use()`, `trigger()`, `cancel()`, `getSignal()`, `getCircuitState()`, `resetCircuit()`, `pauseAsync()`, `resumeAsync()`, `getDlqAsync()`, `retryDlqAsync()`, `purgeDlqAsync()`, `close(force?)` | Direct access: `app.name`, `app.queue`, `app.worker` |
 
-:::tip[Next steps]
-- [Queue Guide](/guide/queue/) and [Worker Guide](/guide/worker/): full API for multi-process architectures
-- [Workflow Engine](/guide/workflow/): durable multi-step orchestration with rollback and approvals
-- [SDK Guide](/guide/sdks/): compose `Queue` + `Worker` in Go and Rust
-:::
+**Next:** [Queue API](/guide/queue/) · [Worker API](/guide/worker/) · [Workflow Engine](/guide/workflow/) · [SDK Guide](/guide/sdks/)

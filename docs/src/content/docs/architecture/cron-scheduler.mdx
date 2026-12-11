@@ -11,27 +11,23 @@ head:
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">architecture · cron scheduler</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">One schedule. <em>One winning broker.</em></h1>
-  <p class="bq-hero-sub">Event-driven MinHeap with persist-first ticks on memory/SQLite; transactional row locking across brokers on PostgreSQL. Looking to schedule recurring jobs in your app? Start with the <a href="/guide/cron/">Bun Cron Jobs &amp; Schedulers Guide</a>.</p>
-</div>
-
-## Dual-Engine Cron Coordination
+Event-driven MinHeap with persist-first ticks on memory/SQLite, and transactional row locking across brokers on PostgreSQL 17-19. For client usage and recipes, see the [Cron Jobs Guide](/guide/cron/).
 
 <DocIsoDiagram id="architecture/cron-scheduler" />
 
-- **Memory / SQLite (single broker):** `cronJobs` Map + MinHeap with generation-tracked lazy deletion, precise `setTimeout` clamped to `2^31-1 ms`, and persist-first tick writes.
-- **PostgreSQL 17-19 (multi-broker):** shared `bunqueue_crons` rows claimed with `FOR UPDATE SKIP LOCKED`, atomic job push + `next_run` advance, and advisory-lock startup reconciliation.
+## Dual-Engine Coordination
 
-## Memory/SQLite Persist-First Tick Flow
+- **Memory / SQLite (single broker):** In-memory schedule map + MinHeap with generation-tracked lazy deletion, precise `setTimeout` clamped to `2^31-1 ms` (~24.8 days, rearming cleanly without early fires), and persist-first tick writes.
+- **PostgreSQL 17-19 (multi-broker):** Shared cron rows claimed with `FOR UPDATE SKIP LOCKED`, atomic job push + `next_run`/`executions` commit in a single transaction (zero persist-vs-push gap), advisory-lock startup reconciliation, and `LISTEN/NOTIFY` wakeups.
 
-State is written to SQLite **before** pushing the spawned job so a crash mid-tick never fires a duplicate job:
+## Persist-First Tick Flow (Memory / SQLite)
+
+State persists to SQLite **before** enqueueing the spawned job so a crash mid-tick never fires a duplicate:
 
 <FlowDiagram
   eyebrow="Event-driven tick"
   title="Serialized tick() & Persist-First Execution"
-  caption="Overlapping timer triggers coalesce via pendingTick. Schedules past 24.8 days clamp the timer to 2^31-1 ms and rearm on wake without firing early."
+  caption="Overlapping timer triggers coalesce via pendingTick. Removing a schedule deletes from the map in O(1) and skips its stale heap generation lazily on pop()."
   steps={[
     { step: '01', title: 'Pop Due Heap Entry', sub: 'While nextRun <= now; skip stale generations', tone: 'indigo' },
     { step: '02', title: 'Evaluate Fire Guards', sub: 'maxLimit, skipIfNoWorker, 80% overlap, preventOverlap', tone: 'amber' },
@@ -40,60 +36,21 @@ State is written to SQLite **before** pushing the spawned job so a crash mid-tic
   ]}
   branches={[
     { condition: 'SQLite persist fails', target: 'Skip Push + 1s Backoff', sub: 'Emits cron:missed, re-inserts entry, avoids duplicate admission.', tone: 'rose' },
-    { condition: 'maxLimit reached', target: 'Auto-Remove Schedule', sub: 'Exhausted schedules are not re-inserted into cronHeap.', tone: 'neutral' },
+    { condition: 'maxLimit reached', target: 'Auto-Remove Schedule', sub: 'Exhausted schedules are not re-inserted into the heap.', tone: 'neutral' },
   ]}
 />
 
-**Fire guards before enqueueing:**
+**Fire guards evaluated before pushing:**
 
-- `skipIfNoWorker`: skips when no worker is registered on `queue`.
-- **80% interval guard:** suppresses accidental double fires within 80% of the interval.
-- `preventOverlap` (default `true`): tags spawned jobs `uniqueKey: "cron:<name>"` to deduplicate while the prior run is pending or active.
+- `skipIfNoWorker`: skips ticks when no worker is registered on the target queue.
+- **80% interval guard:** suppresses accidental double fires within 80% of the schedule interval.
+- `preventOverlap` (default `true`): tags spawned jobs with `uniqueKey: "cron:<name>"` to deduplicate while the prior run is pending or active.
 
-## Core `CronJob` Record & Lazy Deletion
+## Grammar, Recovery & Complexity
 
-```typescript
-interface CronJob {
-  name: string;
-  jobName: string;
-  queue: string;
-  data: unknown;
-  schedule: string | null;       // 5-field or 6-field (leading seconds)
-  repeatEvery: number | null;    // Fixed-rate interval in ms (anchored to slot)
-  priority: number;
-  timezone: string | null;       // IANA timezone (e.g. 'Europe/Rome')
-  nextRun: number;               // Absolute epoch ms
-  executions: number;
-  maxLimit: number | null;
-  uniqueKey: string | null;
-  dedup: CronDedup | null;
-  skipMissedOnRestart: boolean;  // Default true
-  skipIfNoWorker: boolean;       // Default false
-  preventOverlap: boolean;       // Default true
-  jobOptions: CronJobOptions | null;
-}
-```
+Cron expressions parse via `Bun.cron.parse(expr, fromTime, { tz })` with a pre-pass for optional leading seconds (`0-59`, `*`, lists, ranges, steps) and standard shortcuts (`@yearly`/`@annually`, `@monthly`, `@weekly`, `@daily`/`@midnight`, `@hourly`). Seven-field years and `L`, `W`, `#`, `+`, `?` are unsupported. Fixed `repeatEvery` schedules anchor to `lastRun + intervalMs` rather than wall-clock execution time to prevent drift.
 
-Removing a schedule deletes from `cronJobs` in `O(1)`; its orphaned heap entry has a stale `generation` and is skipped lazily on `pop()`.
-
-## Grammar, Shortcuts & Timezones
-
-Uses `Bun.cron.parse(expr, fromTime, { tz })` plus a pre-pass for optional leading seconds (`0-59`, `*`, lists, ranges, steps). Seven-field years and `L`, `W`, `#`, `+`, `?` are unsupported.
-
-| Shortcut | Equivalent | Meaning |
-| --- | --- | --- |
-| `@yearly` / `@annually` | `0 0 1 1 *` | Yearly |
-| `@monthly` | `0 0 1 * *` | First day of month |
-| `@weekly` | `0 0 * * 0` | Sunday midnight |
-| `@daily` / `@midnight` | `0 0 * * *` | Daily midnight |
-| `@hourly` | `0 * * * *` | Hourly |
-
-**Interval anchoring:** `repeatEvery` computes `lastRun + intervalMs` from the scheduled slot rather than wall-clock execution time, preventing drift.
-
-## Persistence, Recovery & Complexity
-
-- **SQLite (`cron_jobs`):** `cronScheduler.load()` heapifies rows in `O(n)`. Past `nextRun` advances and re-persists when `skipMissedOnRestart` or `skipIfNoWorker` is set; non-finite `nextRun` reschedules from `now` and emits `cron:missed`.
-- **PostgreSQL (`bunqueue_crons`):** Job push and `next_run`/`executions` commit in one transaction (zero persist-vs-push gap); `LISTEN/NOTIFY` wakes waiting brokers and workers post-commit.
+On startup, SQLite heapifies persisted schedules in `O(n)` and advances past `nextRun` forward when `skipMissedOnRestart` (default `true`) or `skipIfNoWorker` is enabled.
 
 | Operation (Memory/SQLite) | Complexity | Notes |
 | --- | --- | --- |
@@ -103,16 +60,8 @@ Uses `Bun.cron.parse(expr, fromTime, { tz })` plus a pre-pass for optional leadi
 | `scheduleNext()` | `O(1)` amortized | Skips stale heads and arms clamped timer |
 | `load()` | `O(n)` | Linear-time heapify on startup |
 
-```typescript
-await queue.upsertJobScheduler(
-  'daily-cleanup',
-  { pattern: '0 2 * * *', timezone: 'Europe/Rome', limit: 365 },
-  { data: { type: 'cleanup' } }
-);
-```
-
 :::tip[Related]
-- [Cron Jobs Guide](/guide/cron/) for recipes and client usage.
-- [TCP Cron Commands](/api/tcp/cron/) for wire-level payloads.
+- [Cron Jobs Guide](/guide/cron/) for client recipes, timezones, and `upsertJobScheduler()`.
+- [TCP Cron Commands](/api/tcp/control/#cron) for wire-level payloads and options.
 - [Storage Backends](/guide/databases/) for PostgreSQL multi-broker coordination.
 :::

@@ -77,15 +77,9 @@ const llmsUrls = [...llmsFull.matchAll(/^URL: (https:\/\/bunqueue\.dev\/.*)$/gm)
 );
 compareSets('llms-full.txt', llmsUrls, llmsUrlsExpected);
 
-const multiBrokerUrls = [
-  '',
-  'docker/',
-  'queues-workers/',
-  'reliability/',
-  'flows/',
-  'operations/',
-  'validation/',
-].map((slug) => `${SITE}/examples/postgres-multibroker/${slug}`);
+const multiBrokerUrls = ['', 'setup/'].map(
+  (slug) => `${SITE}/examples/postgres-multibroker/${slug}`
+);
 const routePositions = multiBrokerUrls.map((url) => llmsFull.indexOf(`URL: ${url}`));
 if (routePositions.some((p) => p < 0))
   failures.push('llms-full.txt is missing a PostgreSQL multi-broker section');

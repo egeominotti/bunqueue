@@ -31,8 +31,8 @@ queue engine. The historical SDK implementation is isolated at `/legacy`.
   CommonJS. The Bun-only engine loads synchronously on first embedded use and
   is never evaluated by Node, Deno, or Workers.
 - Published declarations are self-contained: no `bun-types` reference, no Bun
-  or DOM-only globals, no `bun:*` modules. The only runtime dependency is
-  `msgpackr`; consumers bring their own `@types/node`.
+  or DOM-only globals, no `bun:*` modules. The package has zero runtime
+  dependencies; consumers bring their own `@types/node`.
 - In TCP mode, top-level `host`, `port`, `token`, or `tls` options throw;
   connection settings live only in `connection`.
 - The contracts below describe the retained low-level transport and historical
@@ -41,9 +41,11 @@ queue engine. The historical SDK implementation is isolated at `/legacy`.
 ## Transport, framing, and authentication
 
 - Every frame is one unsigned 32-bit big-endian payload length followed by one
-  standard MessagePack map. Incoming frames pass an iterative depth/UTF-8/
-  extension pre-validator before `msgpackr` decodes them, and outbound encoding
-  resets the shared `Packr` slab after large or failed serializations. The 64 MiB
+  standard MessagePack map. Incoming frames are validated and decoded in a
+  single pass (depth `<= 128`, strict RFC 3629 UTF-8, allowlisted extensions, no
+  trailing bytes, owned `Uint8Array` copies), and outbound encoding uses a
+  bounded native slab that resets after large (`> 512 KiB`) or failed
+  serializations. The 64 MiB
   frame payload limit is enforced before a pending request, timer, or
   backpressure slot is retained; outbound write-queue defaults allow
   `64 MiB + 4` bytes (`MAX_FRAME_SIZE + 4`), normalize non-numeric
@@ -69,7 +71,7 @@ queue engine. The historical SDK implementation is isolated at `/legacy`.
 
 ## Serialization and option mapping
 
-- `msgpackr` is used in standard MessagePack mode. Record extensions are
+- The native codec emits standard MessagePack only. Record extensions are
   forbidden because other SDKs cannot decode them.
 - Wire values must be portable: reject `BigInt`, non-finite numbers, cycles,
   accessors, functions, symbols, non-string map keys, and custom object types
@@ -79,9 +81,8 @@ queue engine. The historical SDK implementation is isolated at `/legacy`.
   sent as a msgpack `bin` of exactly its own bytes (respecting `byteOffset`
   and `byteLength`) and is read back as a `Uint8Array`; the element type is
   not preserved. As with `Uint8Array` and `Map`, a subclass of a view counts as
-  that view: this SDK has no msgpack extensions, so there is no app encoding to
-  preserve (the broker, which may run app extensions, leaves view subclasses
-  untouched).
+  that view because both the broker and SDK encode all `ArrayBufferView`s
+  directly as MessagePack `bin` without custom view extensions.
 - `undefined` fields are omitted; meaningful `false`, `0`, empty strings, and
   explicit empty arrays are not removed accidentally.
 - `PUSH` and `PUSHB` send the job name in top-level `name` and preserve `data`

@@ -9,202 +9,114 @@ head:
 ---
 
 import { Aside } from '@astrojs/starlight/components';
-import TldrCard from '@components/diagrams/TldrCard.astro';
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">server · cli</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">The queue, from the <em>CLI.</em></h1>
-  <p class="bq-hero-sub">One binary, two roles: run and audit local brokers, or control remote servers over TCP with scriptable <code>--json</code> output.</p>
-</div>
+One binary runs local brokers (`start`, `doctor`, `backup`, `healthcheck`) and controls remote servers over TCP+TLS (`push`, `job`, `queue`, `dlq`, `cron`, `top`, `stats`) with `--json` output for scripting.
 
-<TldrCard
-  items={[
-    'Local broker commands: start, doctor, healthcheck, and backup (read bunqueue.config.ts and env vars).',
-    'Remote control commands: push/pull/ack/fail, job, queue, dlq, cron, rate-limit, concurrency, webhook, stats, and top.',
-    'Precedence for server startup: CLI flags > bunqueue.config.ts > environment variables > defaults.',
-    'Set BQ_TOKEN (or BUNQUEUE_TOKEN) once to authenticate all CLI commands without repeating --token.',
-  ]}
-/>
-
-## Command map
-
-<DocIsoDiagram id="guide/cli" />
-
-- **Local broker commands:** `start` (TCP `:6789` + HTTP `:6790`), `doctor --deep` (TCP/TLS, SQLite/PG, host audit), `backup` (SQLite `now`/`list`/`status`/`restore`), and `healthcheck` (shell-free container probe).
-- **Remote control commands (TCP `:6789` / `--tls`, `--json`):** `push`/`pull`/`ack`/`fail`, `job`/`queue`/`dlq`/`cron`, `top`/`stats`/`metrics`/`ping`, and `webhook`/`worker`/`rate-limit`/`concurrency`.
-
-### Quick cheatsheet
+## Quick cheatsheet
 
 ```bash
-bunqueue start --data-path ./data/queue.db              # Run broker
-bunqueue doctor --deep --token "$BQ_TOKEN"              # Audit broker, storage, and host
-bunqueue top                                            # Open live 8-view terminal UI (supports --nodes)
+bunqueue start --data-path ./data/queue.db              # Run SQLite broker (TCP :6789, HTTP :6790)
+bunqueue doctor --deep --token "$BQ_TOKEN"              # Audit broker, storage, TLS, and host
+bunqueue top                                            # Open live 8-view terminal UI (--nodes for clusters)
 bunqueue push emails '{"to":"user@example.com"}'        # Enqueue a job
 bunqueue queue list && bunqueue stats --json            # Inspect queues & counts
 bunqueue dlq list emails && bunqueue dlq retry emails   # Triage and replay DLQ
 ```
 
+<DocIsoDiagram id="guide/cli" />
+
 ## Start the server
 
 ```bash
-bunqueue start                                           # defaults: TCP 6789, HTTP 6790 (memory)
-bunqueue start --tcp-port 7000 --http-port 7001          # custom ports
-bunqueue start --data-path ./data/production.db --completed-retention-ms 604800000  # SQLite + 7d retention
-bunqueue start --auth-tokens secret-token                # token auth
-bunqueue start --tls-cert ./cert.pem --tls-key ./key.pem # native TLS
-bunqueue start -c ./bunqueue.config.ts                   # explicit config file
+bunqueue start                                           # defaults: TCP 6789, HTTP 6790 (in-memory)
+bunqueue start --data-path ./data/prod.db --completed-retention-ms 604800000
+bunqueue start --auth-tokens secret-token --tls-cert ./cert.pem --tls-key ./key.pem
+bunqueue start -c ./bunqueue.config.ts
 ```
 
-| Flag | Short | Default | Env fallback / notes |
-| --- | --- | --- | --- |
-| `--tcp-port <port>` / `--http-port <port>` | `-p` / - | `6789` / `6790` | `TCP_PORT` / `HTTP_PORT` (`0` picks a free OS port) |
-| `--host <host>` | - | `0.0.0.0` | `HOST` |
-| `--data-path <path>` | - | - | `BUNQUEUE_DATA_PATH` (SQLite database path) |
-| `--auth-tokens <list>` | - | - | `AUTH_TOKENS` (comma-separated non-empty tokens) |
-| `--tls-cert <file>` / `--tls-key <file>` | - | - | `TLS_CERT_FILE` / `TLS_KEY_FILE` (must be set together) |
-| `--config <file>` | `-c` | auto | Path to `bunqueue.config.ts` |
-| `--max-completed-jobs <n>` | - | `50000` | `BUNQUEUE_MAX_COMPLETED_JOBS` (in-memory hot cache only) |
-| `--completed-retention-ms <ms>` | - | disabled | `BUNQUEUE_COMPLETED_RETENTION_MS` (durable SQLite cleanup age) |
-| `--removed-result-retention-ms <ms>` | - | `60000` | `BUNQUEUE_REMOVED_RESULT_RETENTION_MS` (`0` disables) |
-| `--max-removed-results <n>` | - | `1000` | `BUNQUEUE_MAX_REMOVED_RESULTS` (`0` disables) |
+Precedence: **CLI flags > [`bunqueue.config.ts`](/guide/configuration/) > [Environment Variables](/guide/env-vars/) > defaults**. Key flags: `--tcp-port` (`-p`, `6789`), `--http-port` (`6790`), `--host` (`0.0.0.0`), `--data-path`, `--auth-tokens`, `--tls-cert`/`--tls-key`, `--config` (`-c`), `--max-completed-jobs` (`50000`), `--completed-retention-ms`.
 
-Precedence: **CLI flags > `bunqueue.config.ts` > environment variables > defaults**. Invalid values fail fast before ports bind ([Configuration File](/guide/configuration/)).
+## Connect to a remote broker
 
-## Connect to a running server
-
-```bash
-export BQ_TOKEN=my-secret-token  # Priority: --token > BQ_TOKEN > BUNQUEUE_TOKEN
-bunqueue stats --host 192.168.1.100 --port 6789 --tls
-```
+Set `BQ_TOKEN` (or `BUNQUEUE_TOKEN`) once so every CLI command authenticates automatically (`--token` overrides; note `pull` and `job wait` use `-t` for `--timeout`, so pass `--token`).
 
 | Option | Short | Default | Description |
 | --- | --- | --- | --- |
-| `--host <host>` | `-H` | `localhost` | Server hostname (env: `HOST` > `BUNQUEUE_HOST` > `BQ_HOST`) |
+| `--host <host>` | `-H` | `localhost` | Broker host (env: `HOST` > `BUNQUEUE_HOST` > `BQ_HOST`) |
 | `--port <port>` | `-p` | `6789` | TCP port (env: `TCP_PORT` > `BUNQUEUE_TCP_PORT` > `BQ_TCP_PORT`) |
-| `--token <token>` | `-t` | - | Auth token (`pull` and `job wait` use `-t` for `--timeout`, so pass `--token`) |
-| `--tls` / `--tls-ca <file>` | - | `false` | Native TLS (system CAs, or custom CA file which implies `--tls`) |
-| `--tls-no-verify` | - | `false` | Skip TLS certificate verification (development only) |
-| `--json` | - | `false` | Print raw JSON response for scripting |
-| `--help` / `--version` | `-h` / `-v` | - | Print help or version |
+| `--token <token>` | `-t` | - | Auth token |
+| `--tls` / `--tls-ca <file>` / `--tls-no-verify` | - | `false` | Native TLS (system CAs, private CA, or dev skip-verify) |
+| `--json` | - | `false` | Print raw JSON for scripting (`jq`) |
 
 ## Push, pull, ack, and fail
 
 ```bash
 bunqueue push emails '{"to":"vip@example.com"}' --priority 10 --delay 5000
 bunqueue push orders '{"orderId":"ORD-123"}' --job-id order-ORD-123 --max-attempts 5 --backoff 2000
-bunqueue push aggregate '{"type":"sum"}' --depends-on job-1,job-2 -u daily-sum
+bunqueue push aggregate '{"type":"sum"}' --depends-on job-1,job-2 -u daily-sum --tags gpu:h100 -g tenant-a
 
 bunqueue pull emails --timeout 5000
 bunqueue ack 019ce9d7-... --result '{"delivered":true}'
 bunqueue fail 019ce9d7-... --error "SMTP connection timeout"
 ```
 
-| `push` option | Short | Default | Description |
-| --- | --- | --- | --- |
-| `--priority` | `-P` | `0` | Higher value runs sooner |
-| `--delay` | `-d` | `0` | Delay in ms before becoming waiting |
-| `--job-id` | - | - | Custom ID for live deduplication |
-| `--max-attempts` | - | `3` | Total attempts before DLQ |
-| `--backoff` | - | `1000` | Base retry backoff in ms |
-| `--ttl` / `--timeout` | - | - | Expiration TTL / processing timeout (ms) |
-| `--unique-key` | `-u` | - | Deduplication key |
-| `--depends-on` | - | - | Comma-separated parent job IDs |
-| `--tags` / `--group-id` | `-` / `-g` | - | Comma-separated tags / FIFO group ID |
-| `--lifo` | - | `false` | Last-in, first-out ordering |
-| `--remove-on-complete` / `--remove-on-fail` | - | `false` | Auto-delete on completion or failure |
+`push` flags: `--priority` (`-P`), `--delay` (`-d`), `--job-id`, `--max-attempts` (`3`), `--backoff` (`1000`), `--ttl`, `--timeout`, `--unique-key` (`-u`), `--depends-on`, `--tags`, `--group-id` (`-g`), `--lifo`, `--remove-on-complete`, `--remove-on-fail`.
 
 ## Inspect and control jobs
 
 ```bash
-bunqueue job get <id>                                    # full job JSON (--json)
-bunqueue job state <id>                                  # current state
-bunqueue job result <id>                                 # stored completion result
+bunqueue job get <id>                                    # full job JSON
+bunqueue job state <id> && bunqueue job result <id>      # state and completion result
 bunqueue job logs <id>                                   # attached log entries
-bunqueue job cancel <id>                                 # remove waiting/delayed/completed job
-bunqueue job promote <id>                                # run a delayed job immediately
-bunqueue job discard <id>                                # move to DLQ
+bunqueue job log <id> "Checkpoint reached" --level info  # append log (-l info|warn|error)
 bunqueue job progress <id> 50 --message "Halfway"        # update progress (-m)
 bunqueue job update <id> '{"to":"new@example.com"}'      # replace payload
-bunqueue job priority <id> 20                            # change priority
-bunqueue job delay <id> 60000                            # move active job back to delayed
-bunqueue job wait <id> --timeout 30000                   # block until completed, print result
-bunqueue job log <id> "Checkpoint reached" --level info  # append log (-l info|warn|error)
+bunqueue job priority <id> 20 && bunqueue job delay <id> 60000
+bunqueue job promote <id> && bunqueue job cancel <id> && bunqueue job discard <id>
+bunqueue job wait <id> --timeout 30000                   # block until completed
 ```
 
-## Queue, DLQ, cron, and limits
+## Queues, DLQ, cron, limits, and webhooks
 
 ```bash
 # Queues
-bunqueue queue list
-bunqueue queue count emails
+bunqueue queue list && bunqueue queue count emails
 bunqueue queue pause emails && bunqueue queue resume emails && bunqueue queue paused emails
 bunqueue queue jobs emails --state waiting --limit 10 --offset 0
 bunqueue queue clean emails --grace 3600000 --state completed --limit 1000
-bunqueue queue drain emails                              # remove waiting jobs (active keep running)
-bunqueue queue obliterate emails                         # delete all data for the queue
+bunqueue queue drain emails && bunqueue queue obliterate emails
 
 # DLQ
 bunqueue dlq list emails --count 20
-bunqueue dlq retry emails                                # retry all (or --id <job-id>)
+bunqueue dlq retry emails                  # all, or --id <job-id>
 bunqueue dlq purge emails
 
-# Cron
+# Cron & limits
 bunqueue cron add daily-report -q reports -d '{"type":"daily"}' -s "0 6 * * *" -z Europe/Rome
 bunqueue cron add health-check -q health -d '{"check":"all"}' -e 1800000 -P 5 --max-limit 100
 bunqueue cron list && bunqueue cron delete daily-report
+bunqueue rate-limit set emails 100 && bunqueue concurrency set emails 10
 
-# Rate and concurrency limits
-bunqueue rate-limit set emails 100 && bunqueue rate-limit clear emails
-bunqueue concurrency set emails 10 && bunqueue concurrency clear emails
-```
-
-## Diagnostics, monitoring, and `bunqueue top`
-
-```bash
-bunqueue ping                                            # fastest TCP liveness check
-bunqueue stats --json                                    # counts, rates, uptime
-bunqueue metrics                                         # Prometheus text format
-bunqueue version                                         # client vs server version check
-bunqueue healthcheck                                     # shell-free HTTP container probe (exit 0/1)
-bunqueue doctor --deep --token "$BQ_TOKEN"               # full TCP/TLS, SQLite/PG, ulimit, systemd audit
-bunqueue doctor --sqlite /var/lib/bunqueue/bunqueue.db --systemd
-bunqueue doctor --pg "$DATABASE_URL" --json
-```
-
-### Live terminal dashboard (`bunqueue top`)
-
-Run `bunqueue top` (or `bunqueue top --demo` without a server) for a real-time 8-view terminal UI with Braille throughput graphs, latency percentiles, DLQ error clustering, workflow inspection (`--workflow-db` / `--workflow-pg`), live pause/drain/retry controls, multi-node cluster monitoring (`[8] Nodes` via single-VIP PG discovery or direct `--nodes` / `BUNQUEUE_NODES`), and a `k9s`-style `:` command palette. Use `--once` or `--json` for CI snapshots. See the [Terminal UI (`bunqueue top`) Guide](/guide/top/) for keybindings and the interactive simulator.
-
-## Workers, webhooks, and backups
-
-```bash
-# Workers (CLI registrations are transient; use SDK Worker for long-lived consumers)
+# Workers & webhooks
 bunqueue worker list
-
-# Webhooks
-bunqueue webhook list
 bunqueue webhook add https://example.com/hooks -e job.completed,job.failed -q emails -s my-secret
-bunqueue webhook remove <id>
+bunqueue webhook list && bunqueue webhook remove <id>
+```
 
-# Local SQLite S3 backups (reads config file + S3_* env vars; stop server before restore)
-bunqueue backup now
-bunqueue backup list
-bunqueue backup status -c ./config/production.config.ts
-bunqueue backup restore <key> --force
+## Diagnostics, `top`, backups, and JSON scripting
+
+```bash
+bunqueue ping && bunqueue stats --json | jq '.stats.waiting'
+bunqueue metrics && bunqueue version && bunqueue healthcheck
+bunqueue doctor --deep --token "$BQ_TOKEN"               # add --sqlite <path> or --pg "$DATABASE_URL"
+bunqueue top                                             # live 8-view TUI (see /guide/top/)
+
+# Local SQLite S3 backups (reads bunqueue.config.ts + S3_* env vars)
+bunqueue backup now && bunqueue backup list && bunqueue backup status
+bunqueue backup restore <key> --force                    # stop the broker first!
 ```
 
 <Aside type="caution" title="Stop the broker before backup restore">
-  `bunqueue backup restore` runs locally against the SQLite path on disk. Stop the running broker first so open file handles do not race the verified swap. See [S3 Backup](/guide/backup/).
+  `bunqueue backup restore` swaps the local SQLite database file on disk. Always stop the running broker first ([S3 Backup](/guide/backup/)).
 </Aside>
-
-## Scripting with JSON
-
-Every command supports `--json`. Server commands return `{ "ok": true, ... }`; local `backup` commands return `{ "success", "message", "data" }`:
-
-```bash
-bunqueue stats --json | jq '.stats.waiting'
-
-JOB_ID=$(bunqueue pull emails --json | jq -r '.job.id')
-bunqueue ack "$JOB_ID" --result '{"processed":true}'
-```

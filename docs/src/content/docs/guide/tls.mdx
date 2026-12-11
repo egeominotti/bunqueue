@@ -9,62 +9,37 @@ head:
 ---
 
 import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
-import TldrCard from '@components/diagrams/TldrCard.astro';
 import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">server · tls</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">TLS without the <em>reverse proxy.</em></h1>
-  <p class="bq-hero-sub">Provide one PEM certificate and private key to encrypt both TCP (<code>:6789</code>) and HTTP/WebSocket/SSE (<code>:6790</code>) natively.</p>
-</div>
-
-<TldrCard
-  items={[
-    'One PEM certificate and key pair encrypts both TCP (:6789) and HTTP/WebSocket/SSE (:6790).',
-    'Missing files or setting only one of cert/key fails startup immediately (never silently falls back to plaintext).',
-    'Send SIGHUP after atomically replacing certificate files on disk to reload TLS without dropping active connections.',
-    'Pair TLS with AUTH_TOKENS: TLS encrypts transport while tokens authenticate clients.',
-  ]}
-/>
-
-<OpsIsoDiagram
-  variant="tls-reload"
-  eyebrow="Zero-Downtime Rotation"
-  title="Encrypt TCP and HTTP natively and hot-reload certificates on SIGHUP"
-  caption="<strong>No reverse proxy needed:</strong> when cert-manager or ACME swaps your PEM files on disk, send <code>kill -HUP</code> to load the new cert while connected workers keep running."
-/>
+Pass one PEM certificate and private key pair to encrypt both TCP (`:6789`) and HTTP/WebSocket/SSE (`:6790`) natively with no reverse proxy. Partial or missing TLS files fail startup immediately rather than falling back to plaintext.
 
 ## Enable TLS on the server
 
 ```bash
 bunqueue start --tls-cert ./cert.pem --tls-key ./key.pem        # CLI flags
-TLS_CERT_FILE=./cert.pem TLS_KEY_FILE=./key.pem bunqueue start  # environment variables
+TLS_CERT_FILE=./cert.pem TLS_KEY_FILE=./key.pem bunqueue start  # env vars
 ```
 
-Or in `bunqueue.config.ts`: `defineConfig({ server: { tlsCertFile: './cert.pem', tlsKeyFile: './key.pem' } })`. Once enabled, plaintext TCP clients are rejected at handshake and HTTP endpoints switch to `https://` and `wss://`.
+Or in `bunqueue.config.ts`: `defineConfig({ server: { tlsCertFile: './cert.pem', tlsKeyFile: './key.pem' } })`. Always pair TLS with `AUTH_TOKENS`: TLS encrypts transport while tokens authenticate callers.
 
 ## Connect a client
 
-All SDKs verify certificates against system CAs by default; workers accept the same TLS options as queues.
+All SDKs verify against system CAs by default; workers accept the exact same TLS options as queues.
 
 <Tabs syncKey="lang">
-<TabItem label="TypeScript (Bun / Node / Deno)">
+<TabItem label="TypeScript">
 ```typescript
 import { Queue } from 'bunqueue/client'; // or 'bunqueue-client' on Node.js / Deno
 
-// System CAs (Let's Encrypt, public PKI)
+// Public CA (Let's Encrypt)
 const queue = new Queue('jobs', { connection: { host: 'queue.example.com', port: 6789, tls: true } });
 
-// Private CA (file path or inline PEM string/Buffer) + optional mTLS and SNI
+// Private CA (file path or inline PEM), optional mTLS (cert/key), and SNI
 const privateQueue = new Queue('jobs', {
   connection: {
     host: '10.0.0.5',
     port: 6789,
-    tls: {
-      caFile: './ca.pem', // or inline PEM: ca: process.env.BQ_CA_PEM
-      // cert / certFile, key / keyFile, passphrase for mTLS; servername for SNI
-      servername: 'queue.internal',
-    },
+    tls: { caFile: './ca.pem', servername: 'queue.internal' },
   },
 });
 
@@ -95,7 +70,6 @@ privateQueue := bunqueue.NewQueue("jobs", bunqueue.Options{
 </TabItem>
 <TabItem label="Rust">
 ```rust
-// Rust always verifies; trust self-signed certs via ca_file
 let queue = Queue::new("jobs", ConnectionOptions {
     host: "10.0.0.5".into(),
     tls: Some(TlsOptions { ca_file: Some("./ca.pem".into()) }),
@@ -106,13 +80,12 @@ let queue = Queue::new("jobs", ConnectionOptions {
 </Tabs>
 
 ```bash
-# CLI equivalents
 bunqueue stats --host queue.example.com --tls      # system CAs
 bunqueue stats --tls-ca ./ca.pem                   # private CA
 bunqueue stats --tls-no-verify                     # dev only
 ```
 
-## Self-signed certificates (dev and internal networks)
+## Self-signed certificates (dev and internal)
 
 ```bash
 openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
@@ -120,41 +93,30 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
   -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"
 ```
 
-Pass `cert.pem` to clients as `caFile` (`ca_file` / `CAFile`) to keep full certificate verification enabled.
+Pass `cert.pem` to clients as `caFile` (`ca_file` / `CAFile`) to keep certificate verification enabled.
 
 ## Renewing certificates
 
-Replace both PEM files atomically at the startup paths, then send `SIGHUP` (e.g. from certbot `--deploy-hook` or a cert-manager sidecar):
+Replace both PEM files atomically at their startup paths, then send `SIGHUP` (from certbot `--deploy-hook` or a cert-manager sidecar) to reload TLS with zero dropped connections:
 
 ```bash
-# 1. Atomically replace both files
 cp renewed/fullchain.pem /etc/bunqueue/cert.pem.new && mv /etc/bunqueue/cert.pem.new /etc/bunqueue/cert.pem
 cp renewed/privkey.pem /etc/bunqueue/key.pem.new && mv /etc/bunqueue/key.pem.new /etc/bunqueue/key.pem
 
-# 2. Reload without dropping connections
 kill -HUP <pid>                                   # bare process
 systemctl kill -s HUP --kill-whom=main bunqueue   # systemd
 ```
 
-- **Zero downtime:** new TCP, HTTPS, WebSocket, and SSE handshakes immediately serve the renewed cert; existing connections and running jobs stay undisturbed.
-- **Audit logging:** successful reloads log `subject`, `notAfter`, and `fingerprint256`.
-- **Fail-safe rollback:** missing, unreadable, or mismatched files are rejected—the broker logs `TLS reload failed; still serving the previous certificate` and keeps the active cert.
-- **Limits:** changing file **paths** requires a restart; without TLS enabled, bunqueue does not trap `SIGHUP` (use `SIGTERM` or `SIGINT` to stop).
+<OpsIsoDiagram
+  variant="tls-reload"
+  eyebrow="Zero-Downtime Rotation"
+  title="Encrypt TCP and HTTP natively and hot-reload certificates on SIGHUP"
+  caption="<strong>No reverse proxy needed:</strong> when cert-manager or ACME swaps your PEM files on disk, send <code>kill -HUP</code> to load the new cert while connected workers keep running."
+/>
 
-### Reloading in Docker
-
-Because the official image declares no stop signal, `docker kill -s HUP` marks the container as manually stopped and disables `--restart` policies on future crashes. Keep restarts intact using either approach:
-
-```bash
-# Option 1 (all variants including distroless): declare --stop-signal SIGTERM
-docker run --stop-signal SIGTERM --restart unless-stopped ...
-docker kill -s HUP <container>
-
-# Option 2 (non-distroless images): signal PID 1 from inside the container
-docker exec <container> kill -HUP 1          # Alpine
-docker exec <container> sh -c 'kill -HUP 1'  # Debian / slim
-```
+- **Fail-safe rollback:** missing, unreadable, or mismatched PEM files keep the active certificate loaded and log an error. Changing file paths requires a restart.
+- **Docker:** pass `--stop-signal SIGTERM` when starting containers so `docker kill -s HUP <container>` does not disable `--restart` policies (or run `docker exec <container> kill -HUP 1` on non-distroless images).
 
 <Aside type="note" title="Private CA renewals">
-  If clients pin a self-signed certificate as `caFile`, distribute the renewed cert before reloading—or issue server certs from a long-lived private CA that clients trust once.
+  If clients pin a self-signed cert as `caFile`, distribute the renewed cert before reloading, or issue server certs from a long-lived private CA that clients trust once.
 </Aside>

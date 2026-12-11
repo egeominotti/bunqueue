@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Legacy Job Group & rate-limit parity (`bunqueue-client/legacy`)**: Added `Queue.rateLimitGroup(groupId, duration)` (`RateLimitGroup`), optional `WorkerOptions.group` (`concurrency`, `limit`) forwarded on `PULLB`, and optional `ttl` parameter on `Queue.setGlobalRateLimit(max, duration?, ttl?)` and `Bunqueue.setGlobalRateLimit(max, duration?, ttl?)`.
 - **`DashboardOverview.cluster?` typing**: Added optional `cluster?: Record<string, unknown>` to `DashboardOverview` matching the PostgreSQL broker protocol payload.
 
+### Changed
+
+- **Zero runtime dependencies (native standard MessagePack codec)**: Replaced `msgpackr` in both the canonical client bundle and `bunqueue-client/legacy` with a self-contained, portable pure-TypeScript standard MessagePack codec (`src/msgpack-{utf8,slab,encode,decode}.ts` and `../../src/shared/msgpack/`), eliminating the last runtime dependency and Deno `msgpackr-extract` warnings while maintaining 100% wire, `C01-C23` polyglot, Node 20+, Bun, Deno 2+, and Cloudflare Workers (`workerd`) compatibility with faster single-pass validated decoding and bounded `<= 512 KiB` encoder slabs.
+
 ### Fixed
 
 - **Graceful `Worker.close(false)` heartbeat preservation (`bunqueue-client/legacy`)**: Distinguished polling stop (`stopped`) from heartbeat shutdown (`heartbeatsStopped`) so active leases continue renewing until in-flight deliveries and `AckBatcher` settle, while force `close(true)` stops heartbeats immediately.

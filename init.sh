@@ -98,9 +98,10 @@ fi
 
 step 'Harness and skills contracts (fast set; the unit suite runs every one)'
 bun test test/agent-harness test/agent-skills.test.ts test/agent-skills-scripts.test.ts \
-  test/agent-skills-machine-gate.test.ts test/agent-skills-ci-watch.test.ts \
-  test/agent-skills-evals-runner.test.ts test/agent-skills-machine-evidence.test.ts \
-  test/agent-skills-evals-launch-errors.test.ts --parallel=4
+  test/agent-skills-machine-gate.test.ts test/agent-skills-proxmox-gate.test.ts \
+  test/agent-skills-ci-watch.test.ts test/agent-skills-evals-runner.test.ts \
+  test/agent-skills-machine-evidence.test.ts test/agent-skills-evals-launch-errors.test.ts \
+  --parallel=4
 
 if [ "$full" -eq 1 ]; then
   step 'Full gate: bun run test:sandbox'

@@ -108,7 +108,7 @@ describe('published client declarations', () => {
       peerDependencies?: Record<string, string>;
       peerDependenciesMeta?: Record<string, { optional?: boolean }>;
     };
-    expect(Object.keys(manifest.dependencies ?? {})).toEqual(['msgpackr']);
+    expect(Object.keys(manifest.dependencies ?? {})).toEqual([]);
     // Node types stay the consumer's choice: at most a permissive optional peer.
     for (const name of Object.keys(manifest.peerDependencies ?? {}))
       expect(manifest.peerDependenciesMeta?.[name]?.optional).toBe(true);

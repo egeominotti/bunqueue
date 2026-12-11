@@ -130,12 +130,6 @@ describe('scripts/build-lib pipeline', () => {
     if (realNode && nodeBin) {
       const stageParent = dirname(outDir);
       writeFileSync(join(stageParent, 'package.json'), JSON.stringify({ type: 'module' }));
-      mkdirSync(join(stageParent, 'node_modules'), { recursive: true });
-      symlinkSync(
-        join(REPO_ROOT, 'node_modules', 'msgpackr'),
-        join(stageParent, 'node_modules', 'msgpackr'),
-        'dir'
-      );
       const hookScript = [
         "import * as nodeModule from 'node:module';",
         "import { pathToFileURL } from 'node:url';",

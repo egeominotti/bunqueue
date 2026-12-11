@@ -4,7 +4,6 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, Socket as NodeSocket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pack, unpack } from 'msgpackr';
 import { createConnection as portableCreateConnection } from '../sdk/typescript/src/canonical-transport/transport';
 import { QueueManager } from '../src/application/queueManager';
 import { Queue } from '../src/client/queue';
@@ -14,6 +13,8 @@ import { Worker } from '../src/client/worker';
 import { FrameParser } from '../src/infrastructure/server/protocol/frameParser';
 import { createTcpServer } from '../src/infrastructure/server/tcp';
 import { decodeMessagePack, encodeMessagePack } from '../src/shared/msgpack';
+const pack = encodeMessagePack;
+const unpack = decodeMessagePack;
 import { validateMessagePackFrame } from '../src/shared/msgpackValidate';
 
 const tempDirs: string[] = [];

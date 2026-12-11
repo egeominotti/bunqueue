@@ -8,59 +8,15 @@ head:
       content: https://bunqueue.dev/og/guide/workflow.png
 ---
 
-import TldrCard from '@components/diagrams/TldrCard.astro';
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
-import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">guide · workflow engine · production-ready</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Durable multi-step workflows, <em>with a rollback plan.</em></h1>
-  <p class="bq-hero-sub">Reserve stock, charge the card, pause for a day or a human decision, and undo earlier effects in reverse order if a later step fails. Run embedded in a single Bun process on SQLite WAL, or scale active-active across Kubernetes pods on PostgreSQL 17-19.</p>
-</div>
-
-<TldrCard
-  title="In 30 seconds"
-  items={[
-    'Crash survival: every step, branch choice, loop turn, and timer is persisted before moving on, so restarts resume instead of repeating work.',
-    'Automatic saga rollback: pair any side-effecting step with a compensate handler; failures unwind earlier steps in deterministic reverse start order.',
-    'Zero-slot waits: durable .sleep(), .sleepUntil(), and .waitFor() approval gates park runs in storage for hours or weeks without holding workers.',
-    'Scales with your topology: start embedded on one SQLite WAL file and switch to multi-pod PostgreSQL 17-19 without changing workflow code.',
-  ]}
-/>
-
-<DocIsoDiagram id="guide/workflow" />
-
-:::note[Runtime: Bun in-process handlers]
-`bunqueue/workflow` is Bun-native: step and compensation handlers are TypeScript functions invoked directly in your service, with no separate workflow wire protocol for Python, Go, or Rust. Polyglot services trigger workflows by enqueuing a job to a bunqueue queue consumed by a Bun service or by calling its HTTP/RPC endpoint.
-:::
-
-## Why durable workflows
-
-Plain async orchestration fails as soon as a process crashes, a downstream write fails after earlier mutations committed, a retry duplicates a side effect, or a 24-hour wait holds worker slots. `bunqueue/workflow` solves all four with one TypeScript API and no external control plane:
-
-| Failure mode | How `bunqueue/workflow` handles it |
-|---|---|
-| **Pod crash or rolling deploy** | Persists every step to SQLite WAL (`dataPath`) or multi-pod PostgreSQL 17-19 (`postgres` + TCP `connection`), with zero-downtime deploys via `{ legacy: true }`. |
-| **Partial external writes** | Pairs side-effecting steps with `compensate` handlers, unwinding steps, loops, parallel blocks, and nested child sagas in reverse start order while respecting `.pivot()` and parking failed reversals in `compensation-stuck`. |
-| **Duplicate side effects or partitions** | Supplies invariant `ctx.idempotencyKey` and caller `StartOptions.idempotencyKey` deduplication; PostgreSQL leases auto-renew with token fencing and a local watchdog that aborts `ctx.signal` during silent blackholes. |
-| **Long waits and operational control** | Zero-slot `.sleep()`, `.sleepUntil()`, and `.waitFor()` approval gates with autonomous sweepers, `waitForCompletion()`, cooperative `cancel()`, `NonRetryableError`, retention archiving, `getHealth()`, and MCP workflow tools. |
-
-## The mental model
-
-Three primitives explain the entire engine:
-
-1. **Sealed typed graph.** Workflows compose steps, branches, parallel fan-outs, memoised loops, durable sleeps, approval gates, nested sub-workflows, and `.pivot()` barriers. Registration seals the graph and revision into a SHA-256 `definitionHash`.
-2. **Durable queue delivery.** Each top-level node commits its outcome to SQLite or PostgreSQL before enqueuing the next node on `__wf:steps`. Inline branch, parallel, and loop steps persist their own step records so restarts skip finished work and replay only interrupted records.
-3. **Reverse journal unwind.** Because the engine journals which steps started and in what order, failure runs compensations in reverse start order automatically—no manual rollback state required.
+`bunqueue/workflow` runs typed multi-step sagas in Bun on SQLite WAL (single process) or PostgreSQL 17-19 (multi-pod Kubernetes). Every step, branch, loop turn, and timer persists before advancing, and failures automatically run `compensate` handlers in reverse start order.
 
 ```typescript
 import { Workflow, Engine, NonRetryableError } from 'bunqueue/workflow';
 
 const checkout = new Workflow<{ orderId: string; amount: number }>('checkout', { revision: 1 })
-  .step('reserve', reserveStock, {
-    retry: 3,
-    compensate: releaseStock,
-  })
+  .step('reserve', reserveStock, { retry: 3, compensate: releaseStock })
   .step('charge', chargeCard, {
     retry: 3,
     backoff: { baseMs: 500, maxMs: 10_000, jitter: true },
@@ -79,62 +35,43 @@ await engine.recover();
 const handle = await engine.start(
   'checkout',
   { orderId: 'ORD-1042', amount: 9900 },
-  { idempotencyKey: 'order:ORD-1042', timeoutMs: 120_000 }
+  { idempotencyKey: 'order:ORD-1042', timeoutMs: 120_000 },
 );
 const final = await engine.waitForCompletion(handle.id);
 ```
 
-Your `Workflow` definition stays identical across deployments. See [Quick Start](/guide/workflow/quickstart/) for a complete runnable script and [Durability & Idempotency](/guide/workflow/durability/#multi-pod-postgresql-17-19-architecture) for the multi-pod PostgreSQL `Engine` configuration.
+Your `Workflow` definition stays identical across topologies: swap `dataPath` for `postgres` + TCP `connection` to scale active-active pods ([Multi-pod PostgreSQL setup](/guide/workflow/durability/#multi-pod-postgresql-17-19-architecture)).
 
-## Workflow Engine vs. FlowProducer
+<DocIsoDiagram id="guide/workflow" />
 
-<DecisionGrid
-  columns={2}
-  cards={[
-    {
-      badge: 'Orchestration',
-      title: 'Workflow Engine (bunqueue/workflow)',
-      tone: 'pink',
-      summary: 'Typed multi-step business processes with automatic saga rollback, durable sleeps, branching, loops, and human approval gates.',
-      bestFor: 'Checkouts, tenant provisioning, long waits, AI agent loops, or any process that must undo partial external writes.',
-      avoidWhen: 'You only need a parent job to wait for child jobs across polyglot workers.',
-      href: '/guide/workflow/quickstart/',
-      cta: 'Build your first workflow',
-    },
-    {
-      badge: 'Job DAGs',
-      title: 'FlowProducer (bunqueue/client)',
-      tone: 'indigo',
-      summary: 'Lightweight parent-child job dependency trees where children fan out in parallel and the parent reads their results.',
-      bestFor: 'Map/reduce pipelines, report fan-out, and polyglot workers in TypeScript, Python, Go, or Rust.',
-      avoidWhen: 'You need saga compensation, durable waitFor() approval gates, or conditional branches.',
-      href: '/guide/flow/',
-      cta: 'Read Flow Producer guide',
-    },
-  ]}
-/>
+:::note[Runtime: Bun in-process handlers]
+Step and compensation handlers execute directly in your Bun service. Polyglot clients (Node.js, Python, Go, Rust) trigger workflows by enqueuing a job to a Bun worker or calling its HTTP endpoint.
+:::
 
-Need independent background jobs? Use [Queue](/guide/queue/) + [Worker](/guide/worker/) (or [Simple Mode](/guide/simple-mode/) for a single-queue embedded setup). Need multi-region active-active geo-replicated workflows across heterogeneous non-Bun runtimes? Reach for [Temporal](https://temporal.io).
+## Choosing the right primitive
+
+| Primitive | Best for | Avoid when |
+|---|---|---|
+| **[Queue](/guide/queue/) + [Worker](/guide/worker/)** | Independent background jobs, retries, DLQ, rate limits | Multi-step rollback or durable cross-step state |
+| **[FlowProducer](/guide/flow/)** | Parent-child job DAGs across TypeScript, Python, Go, and Rust | Saga compensation, branches, or human approval gates |
+| **[Workflow Engine](/guide/workflow/quickstart/)** | Multi-step sagas, reverse rollback, `.sleep()`, `.waitFor()` approvals, durable AI agents | Multi-region geo-replicated non-Bun orchestration (use [Temporal](https://temporal.io)) |
 
 ## Production checklist
 
-Wire these five controls before shipping a workflow service:
+1. **Persist state:** pass `dataPath` (SQLite WAL) or `postgres` (PostgreSQL 17-19); omitting both uses an in-memory store for tests only.
+2. **Gate startup with `autoStart: false`:** register all workflows (plus `{ legacy: true }` draining revisions), await `engine.ready()`, and call `await engine.recover()` on SQLite.
+3. **Pass `ctx.idempotencyKey` and `ctx.signal`:** execution is at-least-once; forward both to every external API call.
+4. **Configure retention & probes:** enable `EngineOptions.retention` and wire `engine.getHealth()` into `/healthz` and `/readyz`.
+5. **Shut down cleanly:** call `await engine.close()` on `SIGTERM`/`SIGINT` (plus `shutdownManager()` in standalone embedded scripts).
 
-1. **Configure durable storage:** set `dataPath` (SQLite WAL) or `postgres` (PostgreSQL 17-19); omitting both uses an in-memory store for tests.
-2. **Gate startup with `autoStart: false`:** register every workflow (including `{ legacy: true }` revisions for rolling deploys), await `engine.ready()`, and call `await engine.recover()` in SQLite mode.
-3. **Forward `ctx.idempotencyKey` and `ctx.signal`:** execution is at-least-once; pass `ctx.idempotencyKey` for provider deduplication and `ctx.signal` to cancel on timeout, `cancel()`, or lease loss.
-4. **Enable retention and health probes:** set `EngineOptions.retention` to bound terminal history and wire `engine.getHealth()` into `/readyz` and `/healthz`.
-5. **Shut down cleanly:** call `await engine.close()` on `SIGTERM`/`SIGINT` (plus `shutdownManager()` from `bunqueue/client` in standalone embedded scripts).
+## Workflow guides
 
-## Documentation map
-
-| Guide | What you will learn |
+| Guide | Covers |
 |---|---|
-| [Quick Start](/guide/workflow/quickstart/) | Build, run, break, and inspect your first durable saga pipeline in one file |
-| [Steps & Control Flow](/guide/workflow/steps/) | Typed context, custom backoff, `NonRetryableError`, Zod schemas, branching, parallel fan-out, loops, and durable `.sleep()` |
-| [Rollback (Saga)](/guide/workflow/rollback/) | Reverse start order, `.pivot()` commit barrier, `compensation-stuck` recovery, cancellation, and nested child sagas |
-| [Durability & Idempotency](/guide/workflow/durability/) | Provider idempotency keys, PostgreSQL lease fencing, blackhole self-fencing, Schema v2 performance, and rolling deploys |
-| [Human Approval](/guide/workflow/approval/) | Zero-slot `waitFor()` gates, first-writer-wins arbitration, timeouts, multi-stage sign-off, and MCP approvals |
-| [API Reference](/guide/workflow/api/) | Complete `Workflow`, `Engine`, `Execution`, 7 states, 16 events, health/stats shapes, and architectural boundaries |
-| [Workflows with the Vercel AI SDK](/guide/workflow/ai-agents/) | Durable LLM loops and tool calls with automatic compensation |
-| [Agent SDK Integrations](/guide/workflow/agent-sdks/) | Claude Agent SDK, OpenAI Agents SDK, Mastra, and LangGraph inside workflow steps with `bunqueue/agents` |
+| [Quick Start](/guide/workflow/quickstart/) | Build, run, fail, and inspect a durable three-step pipeline |
+| [Steps & Control Flow](/guide/workflow/steps/) | Context, retries, Zod schemas, branching, parallel, loops, `.sleep()`, and `.subWorkflow()` |
+| [Rollback (Saga)](/guide/workflow/rollback/) | Reverse unwind, `.pivot()`, `compensation-stuck`, `cancel()`, and nested sagas |
+| [Durability & Engine Reference](/guide/workflow/durability/) | Idempotency keys, PostgreSQL lease fencing, rolling deploys, 7 states, 16 events, and API tables |
+| [Human Approval](/guide/workflow/approval/) | Zero-slot `.waitFor()` gates, first-writer-wins signals, timeouts, and MCP approvals |
+| [AI Agents (Vercel AI SDK)](/guide/workflow/ai-agents/) | Durable LLM turns, intent-only tools, and automatic tool rollback |
+| [Agent SDK Integrations](/guide/workflow/agent-sdks/) | Claude Agent SDK, OpenAI Agents SDK, Mastra, and LangGraph with `bunqueue/agents` |

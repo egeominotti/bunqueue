@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite';
 import { existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { unpack } from 'msgpackr';
+import { decodeMessagePack as unpack } from '../../src/shared/msgpack';
 import { assertAggregateCounts, assertInternalCollections } from './queue-model-observability';
 import { startModelBroker, stopModelBroker, type StartedModelBroker } from './queue-model-broker';
 

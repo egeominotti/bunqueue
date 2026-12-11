@@ -1,0 +1,290 @@
+---
+title: 'Table of Content'
+description: 'Explore the complete bunqueue documentation map: interactive tutorial, queues, workers, workflows, AI/GPU queues, four SDKs, and API references.'
+tableOfContents: false
+head:
+  - tag: meta
+    attrs:
+      property: og:image
+      content: https://bunqueue.dev/og/table-of-content.png
+---
+
+Every bunqueue guide, SDK, workflow pattern, deployment runbook, and protocol reference in one scannable index.
+
+<div class="not-content">
+  <a class="bq-toc-featured" href="/tutorial/">
+    <span class="bq-toc-featured-copy">
+      <span class="bq-toc-featured-pill">Interactive Tutorial · 16 Lessons</span>
+      <span class="bq-toc-featured-title">Learn bunqueue in your browser</span>
+      <span class="bq-toc-featured-desc">Try every bunqueue feature live in your browser across 16 hands-on TypeScript lessons.</span>
+    </span>
+    <span class="bq-toc-featured-cta">Start tutorial →</span>
+  </a>
+</div>
+
+## First Up
+
+<div class="bq-toc-grid not-content">
+  <a class="bq-toc-card" href="/guide/introduction/">
+    <span class="bq-toc-card-title">At a Glance</span>
+    <span class="bq-toc-card-desc">Embedded SQLite vs PostgreSQL 17-19 topologies, capabilities, and key concepts.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/quickstart/">
+    <span class="bq-toc-card-title">Quick Start</span>
+    <span class="bq-toc-card-desc">Run your first queue and worker in 60 seconds in embedded or server mode.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/installation/">
+    <span class="bq-toc-card-title">Installation</span>
+    <span class="bq-toc-card-desc">Bun package, standalone binaries, Homebrew, Scoop, Docker, and four SDKs.</span>
+  </a>
+</div>
+
+## AI Skills & For LLMs
+
+Fetch the curated index or install the progressive bunqueue agent skill directly into your AI coding assistant:
+
+```bash
+curl -s https://bunqueue.dev/llms.txt && curl -s https://bunqueue.dev/skill.md
+```
+
+<div class="bq-toc-grid bq-toc-grid--two not-content">
+  <a class="bq-toc-card" href="/skill.md">
+    <span class="bq-toc-card-title">Agent Skill (skill.md)</span>
+    <span class="bq-toc-card-desc">Progressive instructions for queues, workers, workflows, and MCP tooling.</span>
+  </a>
+  <a class="bq-toc-card" href="/llms.txt">
+    <span class="bq-toc-card-title">Curated Index (llms.txt)</span>
+    <span class="bq-toc-card-desc">Compact summary and canonical URLs formatted for LLM context windows.</span>
+  </a>
+  <a class="bq-toc-card" href="/llms-full.txt">
+    <span class="bq-toc-card-title">Full Docs Dump (llms-full.txt)</span>
+    <span class="bq-toc-card-desc">Complete Markdown documentation concatenated into one grounding file.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/mcp/">
+    <span class="bq-toc-card-title">MCP Server</span>
+    <span class="bq-toc-card-desc">Native Model Context Protocol server over stdio and Streamable HTTP.</span>
+  </a>
+</div>
+
+## From BullMQ?
+
+<div class="bq-toc-grid not-content">
+  <a class="bq-toc-card" href="/guide/migration/">
+    <span class="bq-toc-card-title">Migration Guide</span>
+    <span class="bq-toc-card-desc">Swap one import to keep Queue, Worker, and FlowProducer APIs without Redis.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/bullmq-benchmark/">
+    <span class="bq-toc-card-title">bunqueue vs BullMQ</span>
+    <span class="bq-toc-card-desc">Pinned-core throughput, pickup latency, and disk persistence benchmarks.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/comparison/">
+    <span class="bq-toc-card-title">Comparison</span>
+    <span class="bq-toc-card-desc">Side-by-side architecture, feature parity, and operational trade-offs.</span>
+  </a>
+</div>
+
+## Essential Chapter
+
+<div class="bq-toc-grid not-content">
+  <a class="bq-toc-card" href="/guide/queue/">
+    <span class="bq-toc-card-title">Queue</span>
+    <span class="bq-toc-card-desc">Add single and bulk jobs with priorities, delays, deduplication, and durability.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/worker/">
+    <span class="bq-toc-card-title">Worker</span>
+    <span class="bq-toc-card-desc">Concurrency, batch pulling, tag routing, retries, heartbeats, and leases.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/workflow/">
+    <span class="bq-toc-card-title">Workflow Engine</span>
+    <span class="bq-toc-card-desc">Durable multi-step sagas with branching, rollback, sleep, and approvals.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/flow/">
+    <span class="bq-toc-card-title">Flows</span>
+    <span class="bq-toc-card-desc">Atomic parent-child DAGs across queues with explicit failure policies.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/cron/">
+    <span class="bq-toc-card-title">Cron Jobs</span>
+    <span class="bq-toc-card-desc">Persisted cron expressions, timezones, and fixed-interval schedulers.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/databases/">
+    <span class="bq-toc-card-title">Storage &amp; Databases</span>
+    <span class="bq-toc-card-desc">In-memory, one-file SQLite WAL, and PostgreSQL 17-19 active-active HA.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/deployment/">
+    <span class="bq-toc-card-title">Deployment</span>
+    <span class="bq-toc-card-desc">Docker, systemd, PM2, durability guarantees, and the production checklist.</span>
+  </a>
+</div>
+
+## More Patterns
+
+<div class="bq-toc-grid not-content">
+  <a class="bq-toc-card" href="/guide/streaming/">
+    <span class="bq-toc-card-title">Live Streaming</span>
+    <span class="bq-toc-card-desc">Worker-to-client token streaming over TCP and HTTP SSE with replay.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/rate-limiting/">
+    <span class="bq-toc-card-title">Rate Limiting &amp; TPM</span>
+    <span class="bq-toc-card-desc">64-bit weighted token budgets, queue rate limits, and global concurrency caps.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/dlq/">
+    <span class="bq-toc-card-title">Dead Letter Queue</span>
+    <span class="bq-toc-card-desc">Inspect failure reasons, filter dead letters, replay, and configure auto-retry.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/queue/groups/">
+    <span class="bq-toc-card-title">FIFO Groups</span>
+    <span class="bq-toc-card-desc">Per-tenant FIFO lanes, round-robin fairness, and QueueGroup namespacing.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/simple-mode/">
+    <span class="bq-toc-card-title">Simple Mode</span>
+    <span class="bq-toc-card-desc">Combined Queue and Worker with middleware, routes, and circuit breakers.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/ai-gpu-queues/">
+    <span class="bq-toc-card-title">AI &amp; GPU Queues</span>
+    <span class="bq-toc-card-desc">LLM TPM limits, H100/A100 tag routing, overflow tiers, and agent sagas.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/cpu-intensive-workers/">
+    <span class="bq-toc-card-title">CPU-Intensive Workers</span>
+    <span class="bq-toc-card-desc">Cooperative yielding, lease sizing, and isolated SandboxedWorker threads.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/kubernetes/">
+    <span class="bq-toc-card-title">Kubernetes</span>
+    <span class="bq-toc-card-desc">Stateless broker Deployments on PostgreSQL 17-19, probes, PDB, and TLS.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/server/">
+    <span class="bq-toc-card-title">Server Mode</span>
+    <span class="bq-toc-card-desc">Standalone TCP/HTTP broker, token auth, CLI flags, and graceful shutdown.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/configuration/">
+    <span class="bq-toc-card-title">Configuration</span>
+    <span class="bq-toc-card-desc">Typed bunqueue.config.ts settings for server, storage, and limits.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/env-vars/">
+    <span class="bq-toc-card-title">Environment Variables</span>
+    <span class="bq-toc-card-desc">Complete grouped reference for ports, auth, TLS, S3, and PostgreSQL.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/tls/">
+    <span class="bq-toc-card-title">Native TLS</span>
+    <span class="bq-toc-card-desc">Built-in TCP and HTTP TLS termination with zero-downtime SIGHUP reload.</span>
+  </a>
+  <a class="bq-toc-card" href="/security/">
+    <span class="bq-toc-card-title">Security</span>
+    <span class="bq-toc-card-desc">Network trust boundaries, token auth, abuse limits, and reporting policy.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/monitoring/">
+    <span class="bq-toc-card-title">Monitoring</span>
+    <span class="bq-toc-card-desc">Prometheus metrics, histograms, Grafana alerts, and health probes.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/dashboard/">
+    <span class="bq-toc-card-title">Web Dashboard</span>
+    <span class="bq-toc-card-desc">Open-source browser console for jobs, DLQ, cron, workers, and workflows.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/cli/">
+    <span class="bq-toc-card-title">CLI Reference</span>
+    <span class="bq-toc-card-desc">Server lifecycle, doctor --deep diagnostics, queue ops, and backups.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/top/">
+    <span class="bq-toc-card-title">Terminal UI (top)</span>
+    <span class="bq-toc-card-desc">Zero-dependency 8-view live terminal dashboard with cluster node overview.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/webhooks/">
+    <span class="bq-toc-card-title">Webhooks</span>
+    <span class="bq-toc-card-desc">HMAC-SHA256 signed HTTP callbacks with automatic retry backoff.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/backup/">
+    <span class="bq-toc-card-title">S3 Backup</span>
+    <span class="bq-toc-card-desc">Automated SQLite snapshots to AWS S3, Cloudflare R2, and MinIO.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/iot-edge/">
+    <span class="bq-toc-card-title">IoT &amp; Edge</span>
+    <span class="bq-toc-card-desc">ARM64 gateways, MQTT bridging, and SQLite store-and-forward queuing.</span>
+  </a>
+</div>
+
+<span id="sdks-integrations" class="bq-toc-anchor"></span>
+
+## SDKs & Integrations
+
+<div class="bq-toc-grid not-content">
+  <a class="bq-toc-card" href="/guide/sdks/typescript/">
+    <span class="bq-toc-card-title">TypeScript / Node</span>
+    <span class="bq-toc-card-desc">Bun, Node.js, Deno, and Cloudflare Workers via bunqueue and bunqueue-client.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/sdks/python/">
+    <span class="bq-toc-card-title">Python</span>
+    <span class="bq-toc-card-desc">Threaded Python 3.10+ TCP client with Queue, Worker, and Simple Mode.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/sdks/go/">
+    <span class="bq-toc-card-title">Go</span>
+    <span class="bq-toc-card-desc">Idiomatic Go client for high-throughput bunqueue TCP brokers.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/sdks/rust/">
+    <span class="bq-toc-card-title">Rust</span>
+    <span class="bq-toc-card-desc">Synchronous threaded Rust 1.85+ TCP SDK with C01-C23 conformance.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/elysia/">
+    <span class="bq-toc-card-title">Elysia</span>
+    <span class="bq-toc-card-desc">Typed plugins, route handlers, and graceful shutdown in Elysia.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/hono/">
+    <span class="bq-toc-card-title">Hono</span>
+    <span class="bq-toc-card-desc">Typed middleware, background jobs, and clean shutdown in Hono.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/workflow/agent-sdks/">
+    <span class="bq-toc-card-title">AI Agent SDKs</span>
+    <span class="bq-toc-card-desc">Durable journals for Vercel AI SDK, Claude, OpenAI, Mastra, and LangGraph.</span>
+  </a>
+  <a class="bq-toc-card" href="/examples/">
+    <span class="bq-toc-card-title">Code Examples</span>
+    <span class="bq-toc-card-desc">Progressive runnable recipes from minimal queues to durable workflows.</span>
+  </a>
+  <a class="bq-toc-card" href="/examples/postgres-multibroker/">
+    <span class="bq-toc-card-title">PostgreSQL HA Example</span>
+    <span class="bq-toc-card-desc">Verified 3-broker Docker Compose walkthrough on PostgreSQL 19.0.</span>
+  </a>
+</div>
+
+## Reference & Playgrounds
+
+<div class="bq-toc-grid not-content">
+  <a class="bq-toc-card" href="/reference/">
+    <span class="bq-toc-card-title">TypeDoc API Reference</span>
+    <span class="bq-toc-card-desc">Generated API reference for every exported class, method, and type.</span>
+  </a>
+  <a class="bq-toc-card" href="/api/http/">
+    <span class="bq-toc-card-title">HTTP API</span>
+    <span class="bq-toc-card-desc">REST endpoints, SSE streams, and WebSocket pub/sub channels.</span>
+  </a>
+  <a class="bq-toc-card" href="/api/tcp/">
+    <span class="bq-toc-card-title">TCP Protocol</span>
+    <span class="bq-toc-card-desc">Length-prefixed MessagePack framing, pipelining, and wire commands.</span>
+  </a>
+  <a class="bq-toc-card" href="/architecture/">
+    <span class="bq-toc-card-title">Architecture</span>
+    <span class="bq-toc-card-desc">Dual SQLite/PostgreSQL engines, 4-ary heaps, sharding, and lock order.</span>
+  </a>
+  <a class="bq-toc-card" href="/guide/benchmarks/">
+    <span class="bq-toc-card-title">Benchmarks</span>
+    <span class="bq-toc-card-desc">Reproducible core, PostgreSQL multi-broker, and workflow throughput charts.</span>
+  </a>
+  <a class="bq-toc-card" href="/simulator/">
+    <span class="bq-toc-card-title">Interactive Simulator</span>
+    <span class="bq-toc-card-desc">Explore scheduling, retries, backoff, and DLQ state transitions live.</span>
+  </a>
+  <a class="bq-toc-card" href="/k8s-simulator/">
+    <span class="bq-toc-card-title">K8s Simulator</span>
+    <span class="bq-toc-card-desc">Simulate pod drains, SIGKILL crashes, fencing, and rolling upgrades.</span>
+  </a>
+  <a class="bq-toc-card" href="/academy/">
+    <span class="bq-toc-card-title">Video Academy</span>
+    <span class="bq-toc-card-desc">Free YouTube course covering queues, workers, cron, DLQ, and flows.</span>
+  </a>
+  <a class="bq-toc-card" href="/troubleshooting/">
+    <span class="bq-toc-card-title">Troubleshooting</span>
+    <span class="bq-toc-card-desc">Common error lookup table, doctor --deep diagnostics, and fixes.</span>
+  </a>
+  <a class="bq-toc-card" href="/faq/">
+    <span class="bq-toc-card-title">FAQ</span>
+    <span class="bq-toc-card-desc">Answers on scaling, SQLite vs PostgreSQL, workflows, and BullMQ migration.</span>
+  </a>
+</div>

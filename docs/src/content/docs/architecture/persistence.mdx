@@ -1,6 +1,6 @@
 ---
 title: 'SQLite Persistence: WAL, Write Buffer, S3 Backups'
-description: 'bunqueue SQLite persistence layer: WAL pragmas, schema v37 tables and indexes, write buffering, 7-step crash recovery, and S3 backup pipeline.'
+description: 'bunqueue SQLite persistence layer: WAL pragmas, schema v38 tables and indexes, write buffering, 5-step crash recovery, and S3 backup pipeline.'
 head:
   - tag: meta
     attrs:
@@ -11,25 +11,19 @@ head:
 import FlowDiagram from '@components/diagrams/FlowDiagram.astro';
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">architecture · persistence</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">WAL mode and <em>write buffers.</em></h1>
-  <p class="bq-hero-sub">SQLite WAL pragmas, batched write buffering, schema v37 indexing, crash recovery, and verified S3 snapshots for single-node persistence.</p>
-</div>
-
-PostgreSQL bypasses `SqliteStorage` and `WriteBuffer`, using Bun's native `SQL` pool and DB-authoritative transactions ([Storage Backends](/guide/databases/)).
+Single-node persistence using `bun:sqlite` in WAL mode, batched write buffering, schema **v38** indexing, 5-step startup crash recovery, and WAL-safe S3 snapshots. PostgreSQL mode bypasses SQLite and runs DB-authoritative transactions ([Storage Backends](/guide/databases/)).
 
 <DocIsoDiagram id="architecture/persistence" />
 
 ## SQLite Startup Pragmas
 
-Applied automatically by `SqliteStorage` on open:
+Applied automatically when the database opens:
 
 | Pragma | Value | Purpose |
 | --- | --- | --- |
 | `journal_mode` | `WAL` | Concurrent readers with non-blocking write-ahead logging |
 | `synchronous` | `NORMAL` | Balanced crash safety and WAL commit speed |
-| `wal_autocheckpoint` | `8000` | 32 MB WAL checkpoint threshold to cut synchronous `fsync` stalls |
+| `wal_autocheckpoint` | `8000` | 32 MB WAL checkpoint threshold to reduce synchronous `fsync` stalls |
 | `journal_size_limit` | `67108864` | 64 MB post-checkpoint WAL file size cap |
 | `cache_size` | `-64000` | 64 MB in-memory page cache |
 | `temp_store` | `MEMORY` | Keep temporary indexes and sort tables in RAM |
@@ -37,9 +31,9 @@ Applied automatically by `SqliteStorage` on open:
 | `page_size` | `4096` | 4 KB OS-aligned pages |
 | `busy_timeout` | `5000` | Wait up to 5 seconds on transient lock contention |
 
-## Write Buffer & Error Recovery
+## Write Buffer & Durability Modes
 
-Admissions batch in memory and flush via cached multi-row prepared `INSERT INTO jobs VALUES (...), ...` statements (50–100x faster than single-row commits):
+Admissions batch in memory and flush via cached multi-row prepared `INSERT INTO jobs VALUES (...), ...` statements (50-100x faster than single-row commits):
 
 <FlowDiagram
   eyebrow="Durability path"
@@ -58,16 +52,10 @@ Admissions batch in memory and flush via cached multi-row prepared `INSERT INTO 
   ]}
 />
 
-| Mode | Usage | Trade-off | Published Workload Median |
-| --- | --- | --- | --- |
-| **Buffered** (default) | `queue.add('job', data)` | Up to 10ms crash window | `186,384 jobs/s` (`addBulk` on-disk embedded) |
-| **Durable** (opt-in) | `queue.add('job', data, { durable: true })` | Zero buffer window | `60,835 ops/s` (sequential embedded adds) |
+- **Buffered (default):** `queue.add('job', data)` trades up to a 10ms crash window for batched throughput.
+- **Durable (opt-in):** `queue.add('job', data, { durable: true })` commits synchronously before resolving. See [Benchmarks](/guide/benchmarks/) for measured throughput across modes.
 
-Different workloads rather than a direct ratio — see [Benchmarks](/guide/benchmarks/) for full distributions and TCP results.
-
-## Schema v38 (13 Tables & `jobs` Indexes)
-
-Defined in `src/infrastructure/persistence/schema.ts`:
+## Schema v38 (13 Tables & Indexes)
 
 | Table | Purpose |
 | --- | --- |
@@ -83,24 +71,17 @@ Defined in `src/infrastructure/persistence/schema.ts`:
 | `queue_event_counts` | Exact persisted per-queue retained event counts (`maxQueueEvents`, `trimEvents`) |
 | `queue_metrics_meta` | Cumulative per-queue `completed` / `failed` counters across bucket pruning |
 | `queue_metric_buckets` | Per-minute terminal count buckets for windowed metrics |
-| `migrations` | Applied migration version history |
+| `migrations` | Applied schema migration version history |
 
-### Key Indexes on `jobs`
+**Key `jobs` indexes:** `(queue, created_at, id)` and `(queue, state, created_at, id)` for deterministic pagination, `(run_at) WHERE pending` for delayed promotion, `(state, started_at) WHERE active` for crash recovery, and `(queue, COALESCE(completed_at, created_at), id)` for completed retention sweeps.
 
-| Index Columns / Filter | Query Path Served |
-| --- | --- |
-| `(queue, created_at, id)` & `(queue, state, created_at, id)` | Deterministic unfiltered and state-filtered pagination and queue/state queries |
-| `(run_at) WHERE pending` | Delayed job promotion |
-| `(state, started_at) WHERE active` | Stall and crash recovery scans |
-| `(queue, COALESCE(completed_at, created_at), id)` & global `WHERE state = 'completed'` | Completed-job retention sweeps and `loadCompletedJobs` ordered scans |
+## 5-Step Crash Recovery
 
-## Crash Recovery Flow
-
-On startup, `SqliteStorage` restores state in `10,000`-row batches:
+On startup, SQLite state restores in `10,000`-row batches:
 
 <FlowDiagram
   eyebrow="Boot recovery"
-  title="7-Step Startup Crash Recovery"
+  title="5-Step Startup Crash Recovery"
   layout="vertical"
   steps={[
     { step: '01', title: 'Restore Stall Config & Recover Active Jobs', sub: 'Load custom stall policies first, then scan active jobs in 10k batches: increment stallCount + attempts; requeue with backoff if below bounds, else persist one DLQ entry + flow-failure outbox. Cron preventOverlap jobs are dropped for the scheduler to recreate.', tone: 'pink' },
@@ -111,14 +92,14 @@ On startup, `SqliteStorage` restores state in `10,000`-row batches:
   ]}
 />
 
-## S3 Backup & Restore Pipeline
+## S3 Backup & MessagePack Storage
 
-Scheduled backups (default every 6h) create verified, WAL-safe snapshots:
+Scheduled backups (default every 6h) publish verified, WAL-safe snapshots:
 
 <FlowDiagram
   eyebrow="S3 Backup"
   title="WAL-Safe Snapshot & Publish Flow"
-  caption="Stop the server before restoring. Restores download payload + sidecar, verify uncompressed size and SHA256, run PRAGMA integrity_check on a temp file, quarantine stale WAL/SHM files, and atomically rename into place."
+  caption="Stop the server before restoring. Restores verify uncompressed size and SHA256, run PRAGMA integrity_check on a temp file, quarantine stale WAL/SHM files, and atomically rename into place."
   steps={[
     { step: '01', title: 'Flush WriteBuffer', sub: 'Abort snapshot if pending writes remain', tone: 'neutral' },
     { step: '02', title: 'VACUUM INTO + Check', sub: 'Standalone SQLite copy + integrity_check', tone: 'indigo' },
@@ -127,12 +108,10 @@ Scheduled backups (default every 6h) create verified, WAL-safe snapshots:
   ]}
 />
 
-## MessagePack Serialization
-
-Payloads, DLQ entries, results, and TCP frames use **MessagePack** (`msgpackr`) instead of JSON text: 2–3x faster encode/decode, smaller BLOBs, and native binary support.
+Payloads, DLQ entries, results, and TCP frames encode with **MessagePack** via bunqueue's built-in zero-dependency native codec (2-3x faster than JSON with smaller BLOBs and native binary support).
 
 :::tip[Related]
 - [S3 Backup Guide](/guide/backup/) for environment variables and restore CLI commands.
 - [Storage Backends](/guide/databases/) for PostgreSQL 17-19 persistence and failover.
-- [Model-Based Testing](/architecture/model-based-testing/) for `SIGKILL` recovery and S3 WAL-pinning verification.
+- [Architecture Overview](/architecture/) for engine layers and lock hierarchy.
 :::

@@ -5,26 +5,21 @@ description: 'Server-Sent Events (SSE) and WebSocket pub/sub protocol, command d
 
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<DocIsoDiagram id="api/http/realtime-events" />
+5 real-time channels on port `6790`: **SSE** for one-way events and per-job token streaming, plus **WebSocket** for selective pub/sub (86 explicit events + wildcards) and JSON command dispatch.
 
-5 real-time channels on port `6790`: **SSE** for one-way queue/broker events and per-job token streaming, plus **WebSocket** for selective pub/sub and JSON command dispatch.
+<DocIsoDiagram id="api/http/realtime-events" />
 
 | Protocol | Path | Scope |
 | --- | --- | --- |
 | SSE | `GET /events` | All typed events + periodic snapshots |
 | SSE | `GET /events/queues/:queue` | Job events for `:queue` + periodic/dashboard events |
-| SSE / JSON | `GET /jobs/:id/stream` | Incremental worker chunks (`job.stream()`) with `Last-Event-ID` / `?afterSeq=` replay and terminal `event: done` (or `?mode=json` snapshot) |
+| SSE / JSON | `GET /jobs/:id/stream` | Incremental worker chunks (`job.stream()`) with `Last-Event-ID` / `?afterSeq=` replay + `event: done` (or `?mode=json`) |
 | WebSocket | `ws://host:6790/ws` | Selective pub/sub (86 explicit events + wildcards) and JSON commands |
 | WebSocket | `ws://host:6790/ws/queues/:queue` | `job:*` scoped to `:queue` + non-job pub/sub + JSON commands |
 
 ## Server-Sent Events (SSE)
 
-SSE emits named events matching WebSocket pub/sub names (`job:completed`, `queue:counts`, `stats:snapshot`, etc.). Job events include `id:` (`Last-Event-ID` resume) and JSON `data:` `{ queue, jobId, timestamp, error?, progress?, prev?, delay? }`.
-
-- First frame is unnamed: `{ "connected": true, "clientId": "..." }`.
-- `:heartbeat` comments stream every 30s; snapshots stream automatically (`stats:snapshot` 5s, `health:status` 10s, `storage:status` 30s).
-- Attach listeners with `addEventListener` (`onmessage` receives only the initial unnamed frame).
-- For `Authorization: Bearer <token>`, use `@microsoft/fetch-event-source` (native `EventSource` cannot send custom headers).
+SSE emits named events (`job:completed`, `queue:counts`, `stats:snapshot`, etc.) after an initial unnamed `{ "connected": true, "clientId": "..." }` frame. `:heartbeat` comments stream every 30s; snapshots stream automatically (`stats:snapshot` 5s, `health:status` 10s, `storage:status` 30s). Use `addEventListener` (and `@microsoft/fetch-event-source` when sending `Authorization: Bearer <token>`):
 
 ```javascript
 const events = new EventSource('http://localhost:6790/events');
@@ -35,75 +30,52 @@ for (const name of ['job:completed', 'job:failed', 'queue:counts']) {
 
 ### Per-Job Token Streaming (`GET /jobs/:id/stream`)
 
-Stream incremental chunks emitted by an active worker via [`job.stream()`](/guide/streaming/) or `POST /jobs/:id/stream`:
-
-- Sets `Content-Type: text/event-stream; charset=utf-8`, `Cache-Control: no-cache, no-transform`, and `X-Accel-Buffering: no`.
-- Replays buffered chunks with `seq > afterSeq` (`?afterSeq=` takes precedence over `Last-Event-ID`), emitting `id: <seq>`, `event: <name>` (default `chunk`), `data: {"seq","event","data","timestamp"}` (wrapping the worker payload under `.data`), periodic `:heartbeat` comments, and terminal `event: done` with `{ jobId, state, result?, error?, truncated? }`.
-- Returns `503` pre-stream when storage is degraded or the SSE connection limit is reached, and supports `?mode=json&afterSeq=0&limit=100` for one-shot replay reads.
+Streams incremental chunks emitted via [`job.stream()`](/guide/streaming/) or `POST /jobs/:id/stream` with `Content-Type: text/event-stream; charset=utf-8` and `X-Accel-Buffering: no`. Replays chunks with `seq > afterSeq` (`?afterSeq=` overrides `Last-Event-ID`), emitting `id: <seq>`, `event: <name>`, `data: {"seq","event","data","timestamp"}`, and terminal `event: done` (`{ jobId, state, result?, error?, truncated? }`). Pass `?mode=json&afterSeq=0&limit=100` for a one-shot JSON snapshot.
 
 ```javascript
 const stream = new EventSource(`http://localhost:6790/jobs/${jobId}/stream`);
 stream.addEventListener('token', (e) => appendToken(JSON.parse(e.data).data));
-stream.addEventListener('done', (e) => {
-  finish(JSON.parse(e.data));
-  stream.close();
-});
+stream.addEventListener('done', (e) => { finish(JSON.parse(e.data)); stream.close(); });
 ```
 
 ## WebSocket Pub/Sub & Commands
 
-Pub/sub envelope: `{ "event": "job:completed", "ts": 1710000000000, "data": { "queue": "payments", "jobId": "abc-123" } }`.
+Pub/sub envelope: `{ "event": "job:completed", "ts": 1710000000000, "data": { "queue": "payments", "jobId": "abc-123" } }`. Sockets that never send `Subscribe` receive legacy flat `{ eventType, queue, jobId, ... }` frames.
 
-### Subscribe & Unsubscribe
-
-Send `Subscribe` after connecting for selective delivery, or `Unsubscribe` (`events: []` clears all):
-
-```jsonc
-{ "cmd": "Subscribe", "events": ["job:*", "queue:counts", "stats:snapshot"], "reqId": "1" }
-// -> { "ok": true, "subscribed": ["job:*", "queue:counts", "stats:snapshot"], "reqId": "1" }
-{ "cmd": "Unsubscribe", "events": ["job:progress"] }
-{ "cmd": "Unsubscribe", "events": [] }
+```javascript
+const ws = new WebSocket('ws://localhost:6790/ws');
+ws.onopen = () => ws.send(JSON.stringify({
+  cmd: 'Subscribe',
+  events: ['job:*', 'queue:counts', 'stats:snapshot', 'dlq:*'],
+  reqId: '1',
+}));
+ws.onmessage = (e) => {
+  const msg = JSON.parse(e.data);
+  if (msg.event === 'queue:counts') updateQueueRow(msg.data.queue, msg.data);
+  else if (msg.reqId) handleCommandResponse(msg);
+};
 ```
 
-**Legacy mode:** Sockets that never send `Subscribe` receive all job events in flat `{ eventType: "completed", queue, jobId, ... }` format.
+Send `{ "cmd": "Unsubscribe", "events": ["job:progress"] }` (or `events: []` to clear all).
 
 ### Sending Commands
 
-Send any [TCP protocol command](/api/tcp/) as JSON on the same socket:
+Any [TCP protocol command](/api/tcp/) works as JSON on the same socket:
 
 ```javascript
 ws.send(JSON.stringify({ cmd: 'Pause', queue: 'emails', reqId: '2' }));
 // -> { "ok": true, "reqId": "2" }
 ```
 
-### Authentication & Disconnect Cleanup
-
-- **Auth:** With `AUTH_TOKENS` set, send `Authorization: Bearer <token>` on the HTTP upgrade request (`401` before open; post-connect `{ "cmd": "Auth" }` does not replace handshake auth). Native browser `WebSocket` cannot set custom headers.
-- **Disconnect cleanup:** Closing a socket releases eligible active deliveries owned by that client without charging an attempt. Renewed leases stay active until expiry/stall recovery; detached pulls are unaffected. Eligible `cron:` prevent-overlap deliveries are discarded on memory/SQLite (and on PostgreSQL unless dependency-protected, which uses ordinary transactional release).
-
-### Complete Dashboard Example
-
-```javascript
-const ws = new WebSocket('ws://localhost:6790/ws');
-ws.onopen = () => ws.send(JSON.stringify({
-  cmd: 'Subscribe',
-  events: ['job:*', 'queue:counts', 'stats:snapshot', 'health:status', 'worker:*', 'dlq:*', 'cron:*', 'queue:paused', 'queue:resumed'],
-}));
-ws.onmessage = (e) => {
-  const msg = JSON.parse(e.data);
-  if (msg.event === 'queue:counts') updateQueueRow(msg.data.queue, msg.data);
-  else if (msg.event === 'stats:snapshot') updateOverviewCards(msg.data);
-  else if (msg.event === 'dlq:added') showAlert(msg.data.jobId, msg.data.reason);
-  else if (msg.reqId) handleCommandResponse(msg);
-};
-```
+- **Auth:** Send `Authorization: Bearer <token>` on the HTTP upgrade request when `AUTH_TOKENS` is set (`401` before open; post-connect `Auth` does not replace upgrade auth).
+- **Disconnect cleanup:** Closing a socket releases eligible active deliveries owned by that client without charging an attempt (renewed leases and detached pulls stay governed by lease expiry/stall recovery).
 
 ### Wildcard Patterns
 
 | Pattern | Matches |
 | --- | --- |
 | `*` | Every emitted event |
-| `job:*` | All 21 explicit job events (plus legacy `job:waiting` and `job:duplicated` bridge emissions; use `job:deduplicated` for exact deduplication subscription) |
+| `job:*` | All 21 explicit job events (plus legacy `job:waiting` and `job:duplicated` bridge emissions; use `job:deduplicated` for exact dedup subscriptions) |
 | `queue:*` | All 10 queue events (including coalesced `queue:counts`) |
 | `flow:*`, `config:*`, `batch:*`, `client:*`, `cleanup:*` | Both events in each namespace |
 | `worker:*` | All 7 worker events |
@@ -147,7 +119,7 @@ Payload fields marked with `?` are included when available on that code path.
 
 | Event | Payload | Trigger |
 | --- | --- | --- |
-| `queue:counts` | `queue, waiting, prioritized, active, completed, failed, delayed` | Coalesced (10ms window) count update after lifecycle activity; replaces per-queue polling |
+| `queue:counts` | `queue, waiting, prioritized, active, completed, failed, delayed` | Coalesced (10ms window) count update after lifecycle activity |
 | `queue:paused` | `queue` | Queue paused |
 | `queue:resumed` | `queue` | Queue resumed |
 | `queue:drained` | `queue, count` | Queued jobs drained |
@@ -155,8 +127,8 @@ Payload fields marked with `?` are included when available on that code path.
 | `queue:obliterated` | `queue` | Queue destroyed |
 | `queue:created` | `queue` | First job pushed to a new queue |
 | `queue:removed` | `queue` | Queue removed |
-| `queue:idle` | `queue, idleSeconds` | Queue empty for `QUEUE_IDLE_THRESHOLD_MS` (default `30000`) |
-| `queue:threshold` | `queue, size, threshold` | Size exceeded `QUEUE_SIZE_THRESHOLD` (default `0` = off) |
+| `queue:idle` | `queue, idleSeconds` | Queue empty for `QUEUE_IDLE_THRESHOLD_MS` (`30000`) |
+| `queue:threshold` | `queue, size, threshold` | Size exceeded `QUEUE_SIZE_THRESHOLD` (`0` = off) |
 | `flow:completed` | `parentJobId, queue, childrenCount` | All flow children completed |
 | `flow:failed` | `parentJobId, failedChildId, queue, error` | Flow child failed terminally |
 

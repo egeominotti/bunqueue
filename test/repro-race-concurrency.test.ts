@@ -24,7 +24,7 @@ import { QueueManager } from '../src/application/queueManager';
 import { createTcpServer, type TcpServer } from '../src/infrastructure/server/tcp';
 import { TcpClient } from '../src/client/tcp/client';
 import { FrameParser } from '../src/infrastructure/server/protocol';
-import { pack, unpack } from 'msgpackr';
+import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../src/shared/msgpack';
 
 function randomPort(): number {
   return 30000 + Math.floor(Math.random() * 25000);

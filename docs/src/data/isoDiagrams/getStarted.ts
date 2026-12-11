@@ -58,7 +58,7 @@ export const GET_STARTED_ISO = {
         left: { label: 'bun add', tone: 'neutral' },
         right: { label: 'bunqueue', tone: 'teal' },
         headline: 'Embedded engine + standalone server + CLI.',
-        detail: 'Requires Bun 1.4.0+; 1 runtime dep (msgpackr).',
+        detail: 'Requires Bun 1.4.0+; zero runtime deps.',
         takeaway: 'Best for Bun apps & local server',
       },
       optionB: {

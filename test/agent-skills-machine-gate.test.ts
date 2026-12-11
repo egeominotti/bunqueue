@@ -1,14 +1,14 @@
 /**
- * Agent Skills contract, part 3: the OrbStack Machine gate (see
+ * Agent Skills contract, part 3: the Proxmox Debian 13 VM gate verdicts (see
  * docs/agents/README.md#skills and the bunqueue-running-machine-gates skill).
  *
  * Run: bun test test/agent-skills
  *
  * Verdicts: machine-verdict.sh on fixture runs in bun's log format. Any failed step,
  * the unit suite included, is a real failure (exit 1); exit 3, the former known node
- * gap, is retired; a kept or uncleaned run is never evidence.
- * The lifecycle (workers, interrupts, cleanup) is in
- * test/agent-skills-machine-lifecycle.test.ts.
+ * gap, is retired; a kept or uncleaned VM is never evidence.
+ * End-to-end Proxmox lifecycle (VMID safety, secret scan, destroy+purge) is in
+ * test/agent-skills-proxmox-gate.test.ts.
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
@@ -19,8 +19,7 @@ import { runBash } from './agent-skills-support';
 import { MACHINE_SKILL, bunLog, steps, writeMachine } from './agent-skills-fakes';
 
 const VERDICT = `${MACHINE_SKILL}/scripts/machine-verdict.sh`;
-const CANONICAL =
-  'distros=ubuntu:24.04,debian:13\nsteps=unit,tcp,embedded,typecheck,format,tinyfs\n';
+const CANONICAL = 'distros=debian:13\nsteps=unit,tcp,embedded,typecheck,format,tinyfs\n';
 const scratch = mkdtempSync(join(tmpdir(), 'bunqueue-machine-gate-'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -69,7 +68,7 @@ function verdict(label: string, machines: Machine[], env = `${CANONICAL}cleanup=
     const dir = join(run, names[index]!);
     if (machine === 'infra') {
       mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, 'INFRA'), 'orb create failed\n');
+      writeFileSync(join(dir, 'INFRA'), 'Proxmox VM creation failed\n');
     } else writeMachine(dir, machine[0], machine[1]);
   });
   return runBash(VERDICT, [run]);
@@ -117,15 +116,15 @@ describe('Machine gate: verdicts', () => {
     ['no cleanup recorded', CANONICAL, 4, 'Machines: not recorded'],
     [
       'a step subset',
-      'distros=ubuntu:24.04,debian:13\nsteps=unit,tcp\ncleanup=deleted\n',
+      'distros=debian:13\nsteps=unit,tcp\ncleanup=deleted\n',
       5,
       'steps unit,tcp only',
     ],
     [
-      'Ubuntu alone, outside a release',
+      'non-Debian distro is diagnostic only',
       'distros=ubuntu:24.04\nsteps=unit,tcp,embedded,typecheck,format,tinyfs\ncleanup=deleted\n',
-      0,
-      'candidate scope (a release also needs Debian 13)',
+      5,
+      'no Debian 13 Proxmox VM',
     ],
     ['a Machine not deleted', `${CANONICAL}cleanup=not-deleted\n`, 4, 'INFRASTRUCTURE'],
     ['an interrupted run', `${CANONICAL}cleanup=deleted\ninterrupted=yes\n`, 130, 'INTERRUPTED'],

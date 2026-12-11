@@ -8,30 +8,13 @@ head:
       content: https://bunqueue.dev/og/guide/comparison.png
 ---
 
-import { Aside } from '@astrojs/starlight/components';
-import TldrCard from '@components/diagrams/TldrCard.astro';
 import MetricBars from '@components/diagrams/MetricBars.astro';
-import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">guide · comparison</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">bunqueue vs BullMQ: open-source <em>BullMQ alternative.</em></h1>
-  <p class="bq-hero-sub">Drop Redis while keeping the BullMQ Queue, Worker, and FlowProducer API. Pinned-core benchmarks, MIT vs BullMQ Pro licensing, RabbitMQ tradeoffs, and where BullMQ still wins.</p>
-</div>
-
-<TldrCard
-  title="Quick decision"
-  items={[
-    'Pick bunqueue for zero-Redis embedded or SQLite brokers, built-in DLQ/Workflows/MCP, or PostgreSQL 17-19 multi-broker HA (19.0 recommended).',
-    'Pick BullMQ if Redis Cluster is already your standard, you need >8,000 jobs/s single-node durable SQLite drains without PostgreSQL, or you cannot run a Bun broker.',
-  ]}
-/>
-
-<DocIsoDiagram id="guide/comparison" />
+bunqueue keeps the BullMQ `Queue`, `Worker`, and `FlowProducer` API while removing Redis. Pick bunqueue for zero-Redis SQLite WAL or PostgreSQL 17-19 HA, built-in DLQ, Workflows, and MIT Job Groups; pick BullMQ if Redis Cluster is already your standard or you need >8,000 jobs/s single-node durable drains without PostgreSQL.
 
 ## Measured benchmarks
 
-Same dedicated AMD Ryzen 9 9950X host (1:1 pinned Zen 5 CCDs), broker pinned to two physical cores: **bunqueue 2.9.27** vs **BullMQ 6.7.12 on Redis 8.10.2**, median of 5 runs with exact-delivery checks ([full benchmark report](/guide/bullmq-benchmark/)).
+Dedicated AMD Ryzen 9 9950X host (1:1 pinned Zen 5 CCDs), broker pinned to two physical cores: **bunqueue 2.9.27** vs **BullMQ 6.7.12 on Redis 8.10.2**, median of 5 runs with exact-delivery checks ([full benchmark report](/guide/bullmq-benchmark/)).
 
 <MetricBars
   eyebrow="in memory · higher is better"
@@ -61,79 +44,53 @@ Same dedicated AMD Ryzen 9 9950X host (1:1 pinned Zen 5 CCDs), broker pinned to 
   ]}
 />
 
-- **Delayed accuracy & retries (in memory):** bunqueue fires delayed jobs **13.04x closer** to due time (`3.25 ms` vs `42.4 ms` p50 lateness) and retries **2.15x faster** (`15,279` vs `7,117 jobs/s`). On disk, bunqueue stays **3.59x closer** on delayed jobs (`11.5 ms` vs `41.5 ms` p50).
-- **Pickup latency (in memory & on disk):** bunqueue `2.9.27` holds p50 pickup under `1 ms` up to `10,000 jobs/s` (`0.69 ms` at 1K, `0.77 ms` at 5K, `0.85 ms` at 10K vs `1.09 ms`) and also leads `1,000 jobs/s` `p99` (`1.23 ms` vs `1.28 ms`); BullMQ leads `p99` tails at `5,000-10,000 jobs/s` (`1.38-1.69 ms` vs `2.34-3.69 ms`). On disk, `v2.9.27` sustains `5,000 jobs/s` at `11.9 ms` p50 (down from `8,364 ms` in `v2.9.26`).
-- **1M-job broker RAM & native gains:** `v2.9.27` cut 1M-job Linux Ryzen 9 9950X RSS by **-50.7%** in memory (`2,392 -> 1,180 MiB`) and **-46.7%** on SQLite (`2,473 -> 1,319 MiB`) versus Redis C structures (`594-607 MiB`), while native macOS Bun 1.4.5 benchmarks measured `-60.5%` 1M-job RSS (`784 B/job`), `+60.8%` Embedded SQLite WAL drain (`7,269 jobs/s`), and `-91.9%` `durable: true` `p99` ([memory deep dive](/blog/cutting-memory-footprint-60-percent/), [v2.9.27 benchmarks](/guide/benchmarks/#v2927-ram-sqlite-wal-tcp-workflow--mcp-http-gains)).
+- **Delayed accuracy & retries:** bunqueue fires delayed jobs **13.04x closer** to due time in memory (`3.25 ms` vs `42.4 ms` p50) and **3.59x closer** on disk (`11.5 ms` vs `41.5 ms`), and retries **2.15x faster** in memory (`15,279` vs `7,117 jobs/s`).
+- **Pickup latency:** bunqueue holds p50 pickup under `1 ms` up to `10,000 jobs/s` in memory (`0.69-0.85 ms`) and leads `1,000 jobs/s` p99 (`1.23 ms` vs `1.28 ms`); BullMQ leads p99 tails at `5,000-10,000 jobs/s` (`1.38-1.69 ms` vs `2.34-3.69 ms`).
+- **Reproduce locally:** `git clone https://github.com/egeominotti/bunqueue.git && cd bunqueue/bench/vs-bullmq && bun install --frozen-lockfile && bun src/run.ts` (see [Benchmarks](/guide/benchmarks/) for hardware notes and memory profiles).
 
 ## Feature comparison
 
 | Feature | bunqueue | BullMQ |
 | --- | --- | --- |
-| Standard, priority, and LIFO queues | Yes | Yes |
-| Delayed jobs & jittered retry backoff | Yes | Yes |
+| Priorities, delays, LIFO, jittered backoff | Yes | Yes |
 | Dead letter queue (auto-retry, filters, expiry) | Built-in | Partial (failed set) |
-| Rate limiting | Per-worker and per-queue | Queue-wide (on worker) |
-| Cron / Job Schedulers | Built-in (`Bun.cron.parse`) | Via Job Scheduler |
+| Rate limiting | Per-worker, per-queue, weighted TPM | Queue-wide (on worker) |
+| Cron / Job Schedulers | Built-in (`upsertJobScheduler`) | Via Job Scheduler |
 | Parent-child flows | Yes (`FlowProducer`) | Yes (`FlowProducer`) |
-| Job groups (priority/FIFO, limits, pause) | Built-in (MIT) | BullMQ Pro |
-| Native processor batches & `AbortSignal` | Built-in (MIT, TS clients) | BullMQ Pro |
-| Pro telemetry / NestJS module | No (native metrics, framework-neutral) | BullMQ Pro |
-| Persistence | Memory / SQLite; optional PostgreSQL 17-19 | Redis server |
-| Horizontal broker scaling | PostgreSQL multi-broker mode | Redis Cluster |
+| Job groups & native processor batches | Built-in (MIT) | BullMQ Pro |
+| Persistence | Memory / SQLite WAL / PostgreSQL 17-19 | Redis server |
+| Horizontal broker scaling | Stateless brokers + PostgreSQL 17-19 | Redis Cluster |
 | Built-in S3 backups | SQLite mode | Manual |
 | Durable Workflow Engine & MCP server | Built-in (MIT) | No |
 | Official client SDKs | TypeScript, Python, Go, Rust | Node.js, Python |
 
 ## BullMQ Pro licensing vs MIT bunqueue
 
-Both bunqueue and core BullMQ ship `Queue`, `Worker`, `QueueEvents`, and `FlowProducer` under an open-source license. Several advanced capabilities that require a commercial **BullMQ Pro** license ship built-in under bunqueue's **MIT** license:
-
 | Capability | bunqueue | BullMQ |
 | --- | --- | --- |
 | Parent-child DAGs (`FlowProducer`) | Free (MIT) | Free (MIT) |
-| Job Groups (per-tenant FIFO, rate caps, pause) | Free (MIT) | Commercial license (BullMQ Pro) |
-| Native processor batches (`batch`) & `AbortSignal` | Free (MIT, TS clients) | Commercial license (BullMQ Pro) |
-| Group-aware flows & Pro aliases (`QueuePro`, `WorkerPro`) | Free (MIT) | Commercial license (BullMQ Pro) |
+| Job Groups (per-tenant FIFO, rate caps, pause) | Free (MIT) | Commercial (BullMQ Pro) |
+| Native processor batches (`batch`) & `AbortSignal` | Free (MIT, TS clients) | Commercial (BullMQ Pro) |
+| Group-aware flows & Pro aliases (`QueuePro`, `WorkerPro`) | Free (MIT) | Commercial (BullMQ Pro) |
 | Durable Saga Workflows (`bunqueue/workflow`) | Free (MIT) | Not included |
 | Terminal UI (`bunqueue top`), Web Dashboard & 79-tool MCP | Free (MIT) | Separate tools / commercial |
-| Official NestJS module & Pro telemetry | Native Prometheus metrics (framework-neutral) | Commercial license (BullMQ Pro) |
+| Official NestJS module & Pro telemetry | Native Prometheus metrics | Commercial (BullMQ Pro) |
 
 ## bunqueue vs BullMQ vs RabbitMQ
-
-Teams evaluating a queue without Redis often compare **bunqueue**, **BullMQ**, and **RabbitMQ** side by side:
 
 | Dimension | bunqueue | BullMQ + Redis | RabbitMQ |
 | --- | --- | --- | --- |
 | **Primary model** | Job queue + durable workflows | Job queue (Redis) | General AMQP message broker |
 | **Zero-infra embedded mode** | Yes (in-process Bun + SQLite WAL) | No (requires Redis) | No (Erlang broker cluster) |
 | **High availability** | Stateless brokers + PostgreSQL 17-19 | Redis Sentinel / Cluster | Quorum queues (Raft) |
-| **Built-in delayed jobs & cron** | Native MinHeap + `upsertJobScheduler` | Sorted sets + Job Scheduler | Plugin or TTL/DLX patterns |
+| **Delayed jobs & cron** | Native timers + `upsertJobScheduler` | Sorted sets + Job Scheduler | Plugin or TTL/DLX patterns |
 | **Best fit** | TypeScript/Bun & polyglot job queues without Redis | Teams already running Redis Cluster | Complex AMQP routing & enterprise pub/sub |
 
-## When to Use BullMQ Instead
-
-Pick BullMQ + Redis over bunqueue when:
+## When to use BullMQ instead
 
 - **Redis Cluster is already your HA standard** and costs your team nothing extra to operate.
-- **Durable disk drains above ~8,000 jobs/s on one SQLite file** are your main bottleneck (Redis AOF `everysec` drains ~4.9x-5.1x faster than per-completion SQLite writes; scale bunqueue horizontally with PostgreSQL 17-19 when you need higher durable throughput).
+- **Durable disk drains above ~8,000 jobs/s on one SQLite file** are your main bottleneck (scale bunqueue horizontally with PostgreSQL 17-19 when you need higher durable throughput).
 - **You rely on Redis primitives** like custom Lua scripts or Redis pub/sub fan-out.
 - **You cannot deploy a Bun broker** in your infrastructure.
 
-<Aside type="tip" title="Reproduce the benchmark">
-
-```bash
-git clone https://github.com/egeominotti/bunqueue.git
-cd bunqueue/bench/vs-bullmq && bun install --frozen-lockfile && bun src/run.ts
-```
-
-Harness source: [`bench/vs-bullmq`](https://github.com/egeominotti/bunqueue/tree/main/bench/vs-bullmq).
-
-</Aside>
-
-:::tip[Next steps]
-- [Benchmark vs BullMQ](/guide/bullmq-benchmark/): full tables, run ranges, and hardware details
-- [Replace BullMQ (Migration Guide)](/guide/migration/): drop-in diff and API mapping without Redis
-- [SQLite Job Queue & PostgreSQL Storage](/guide/databases/): choose one-file SQLite WAL or PostgreSQL 17-19 HA
-- [Bun Background Processes](/guide/bun-background-jobs/): run crash-safe background jobs in Bun
-- [Production Operations](/guide/production/): sizing, backups, and monitoring
-:::
+**Next:** [Benchmark vs BullMQ](/guide/bullmq-benchmark/) · [Replace BullMQ](/guide/migration/) · [Storage Backends](/guide/databases/) · [Deployment](/guide/deployment/#production-checklist)

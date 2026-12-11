@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { unpack } from 'msgpackr';
+import { decodeMessagePackFrame as unpack } from '../src/msgpack-decode.js';
 import { serializeCommand } from '../src/serialization.js';
 
 // A non-byte TypedArray or DataView travels as a msgpack `bin` of exactly its own

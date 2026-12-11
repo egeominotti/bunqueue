@@ -48,7 +48,7 @@ SQLite runs in-process. There's no network hop, no connection pool, no separate 
   <div class="bq-card">
     <BqIcon name="file" />
     <h3>Zero Dependencies</h3>
-    <p>No Redis, no external services. Just your app and a file on disk, with <code>msgpackr</code>{' '} as the only runtime dependency.</p>
+    <p>No Redis, no external services, and zero runtime npm dependencies. Just your app and a file on disk.</p>
   </div>
   <div class="bq-card">
     <BqIcon name="speed" />
@@ -130,9 +130,10 @@ standard. See [Storage backends](/guide/databases/) for the topology boundary.
 
 <Aside type="note" title="A genuinely small install">
   Dropping Redis saves operational work and shrinks your `node_modules` directory too.
-  `msgpackr` is the only runtime dependency; Bun provides cron parsing, SQLite, HTTP, WebSocket and
-  S3. The MCP server's `@modelcontextprotocol/sdk` is an optional peer dependency, loaded only if
-  you run the `bunqueue-mcp` bin, so queue and worker users never download it.
+  `bunqueue` has zero runtime dependencies: MessagePack is built in, and Bun provides cron parsing,
+  SQLite, HTTP, WebSocket and S3. The MCP server's `@modelcontextprotocol/sdk` is an optional peer
+  dependency, loaded only if you run the `bunqueue-mcp` bin, so queue and worker users never
+  download it.
 </Aside>
 
 ## Go Deeper

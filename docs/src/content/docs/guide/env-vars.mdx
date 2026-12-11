@@ -8,22 +8,40 @@ head:
       content: https://bunqueue.dev/og/guide/env-vars.png
 ---
 
-import TldrCard from '@components/diagrams/TldrCard.astro';
 import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">server · environment</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Every environment variable, <em>organized.</em></h1>
-  <p class="bq-hero-sub">Start with the 12 essential server settings, then jump to storage, auth, S3 backup, monitoring, MCP, or advanced tuning.</p>
-</div>
+Most deployments need only `AUTH_TOKENS` plus either `BUNQUEUE_DATA_PATH` (SQLite) or `BUNQUEUE_POSTGRES_URL` (PostgreSQL 17-19). Prefer typed config files? See [`bunqueue.config.ts`](/guide/configuration/) (precedence: **CLI flags > config file > env vars > defaults**).
 
-<TldrCard
-  items={[
-    'Most deployments need only 2 to 4 variables: AUTH_TOKENS plus either BUNQUEUE_DATA_PATH (SQLite) or BUNQUEUE_POSTGRES_URL (PostgreSQL).',
-    'Set both TLS_CERT_FILE and TLS_KEY_FILE together to encrypt TCP :6789 and HTTP :6790 natively with zero reverse proxy.',
-    'Invalid ports, conflicting storage paths, or partial TLS settings fail startup immediately before any socket binds.',
-  ]}
-/>
+```yaml
+# Minimal Docker Compose example
+services:
+  bunqueue:
+    image: egeominotti/bunqueue:2.9.27
+    ports: ['6789:6789', '6790:6790']
+    volumes: ['bunqueue-data:/app/data']
+    environment:
+      - BUNQUEUE_DATA_PATH=/app/data/queue.db
+      - AUTH_TOKENS=${AUTH_TOKENS}
+      - LOG_FORMAT=json
+volumes:
+  bunqueue-data:
+```
+
+## Essential settings
+
+| Variable | Type | Default | Description |
+| --- | --- | --- | --- |
+| `TCP_PORT` | port (`0`-`65535`) | `6789` | Binary TCP port for SDK clients (`0` picks ephemeral) |
+| `HTTP_PORT` | port (`0`-`65535`) | `6790` | HTTP port for REST API, health probes, and `/prometheus` |
+| `HOST` | string | `0.0.0.0` | Bind address (`127.0.0.1` for local-only) |
+| `BUNQUEUE_STORAGE_DRIVER` | string | inferred | `memory`, `sqlite`, or `postgres` |
+| `BUNQUEUE_DATA_PATH` | string | (memory) | SQLite WAL file path (aliases: `BQ_DATA_PATH` > `DATA_PATH` > `SQLITE_PATH`) |
+| `BUNQUEUE_POSTGRES_URL` | string | (none) | PostgreSQL 17-19 URL (mutually exclusive with SQLite path) |
+| `BUNQUEUE_POSTGRES_NAMESPACE` | string | `default` | Isolates deployments sharing one PostgreSQL database |
+| `BUNQUEUE_BROKER_ID` | string | generated | Unique identity per active PostgreSQL broker (omit on Kubernetes) |
+| `AUTH_TOKENS` | string | (none) | Comma-separated non-empty tokens for TCP and protected HTTP routes |
+| `TLS_CERT_FILE` / `TLS_KEY_FILE` | string | (none) | PEM cert and key for native TLS (must set both; `SIGHUP` reloads, see [TLS](/guide/tls/#renewing-certificates)) |
+| `LOG_LEVEL` / `LOG_FORMAT` | string | `info` / `text` | `debug`/`info`/`warn`/`error`; `text` or `json` (Docker defaults to `json`) |
 
 <OpsIsoDiagram
   variant="env-groups"
@@ -32,185 +50,100 @@ import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
   caption="<strong>No config file required:</strong> pass just <code>AUTH_TOKENS</code> plus <code>BUNQUEUE_DATA_PATH</code> or <code>BUNQUEUE_POSTGRES_URL</code> in Docker, systemd, or Kubernetes Secrets."
 />
 
-:::tip[Prefer a typed config file?]
-[`bunqueue.config.ts`](/guide/configuration/) replaces most of these variables with IntelliSense. Precedence when both are set: **CLI flags > config file > environment variables > defaults**.
-:::
-
-## Essential settings
-
-| Variable | Type | Default | Description |
-| --- | --- | --- | --- |
-| `TCP_PORT` | port (`0`-`65535`) | `6789` | Binary TCP port for SDK clients (`0` picks an ephemeral port) |
-| `HTTP_PORT` | port (`0`-`65535`) | `6790` | HTTP port for REST API, health probes, and `/prometheus` |
-| `HOST` | string | `0.0.0.0` | Network bind address (`127.0.0.1` for local-only) |
-| `BUNQUEUE_STORAGE_DRIVER` | string | inferred | `memory`, `sqlite`, or `postgres` |
-| `BUNQUEUE_DATA_PATH` | string | (in-memory) | SQLite database file path (aliases: `BQ_DATA_PATH` > `DATA_PATH` > `SQLITE_PATH`) |
-| `BUNQUEUE_POSTGRES_URL` | string | (none) | PostgreSQL 17-19 URL; selects `postgres` when no driver is set |
-| `BUNQUEUE_POSTGRES_NAMESPACE` | string | `default` | Isolates bunqueue installations sharing one PostgreSQL database |
-| `BUNQUEUE_BROKER_ID` | string | generated | Stable unique identity for each active PostgreSQL broker |
-| `AUTH_TOKENS` | string | (none) | Comma-separated non-empty auth tokens for TCP and protected HTTP routes |
-| `TLS_CERT_FILE` | string | (none) | PEM certificate for native TLS on TCP + HTTP (requires `TLS_KEY_FILE`) |
-| `TLS_KEY_FILE` | string | (none) | PEM private key for native TLS (requires `TLS_CERT_FILE`) |
-| `LOG_FORMAT` | string | `text` | Server log output format (`text` or `json`) |
-
 ## Storage
 
 ### SQLite retention & result cache
 
-| Variable | Type | Default | Description |
-| --- | --- | --- | --- |
-| `BUNQUEUE_MAX_COMPLETED_JOBS` | integer >= 1 | `50000` | In-memory completed-job hot cache (legacy alias: `MAX_COMPLETED_JOBS`); does not prune disk |
-| `BUNQUEUE_COMPLETED_RETENTION_MS` | integer >= 0 | disabled | Automatic SQLite cleanup age for completed jobs (legacy alias: `COMPLETED_RETENTION_MS`) |
-| `BUNQUEUE_REMOVED_RESULT_RETENTION_MS` | integer >= 0 | `60000` | In-memory result TTL for `removeOnComplete` jobs (`0` disables; also read in embedded mode) |
-| `BUNQUEUE_MAX_REMOVED_RESULTS` | integer >= 0 | `1000` | Max retained `removeOnComplete` results in memory (`0` disables; also read in embedded mode) |
+| Variable | Default | Description |
+| --- | --- | --- |
+| `BUNQUEUE_MAX_COMPLETED_JOBS` | `50000` | In-memory hot cache size (alias: `MAX_COMPLETED_JOBS`; does not prune disk) |
+| `BUNQUEUE_COMPLETED_RETENTION_MS` | disabled | Automatic SQLite cleanup age in ms (alias: `COMPLETED_RETENTION_MS`) |
+| `BUNQUEUE_REMOVED_RESULT_RETENTION_MS` | `60000` | In-memory TTL for `removeOnComplete` results (`0` disables; also embedded) |
+| `BUNQUEUE_MAX_REMOVED_RESULTS` | `1000` | Max cached `removeOnComplete` results (`0` disables; also embedded) |
 
 ### PostgreSQL 17-19 multi-broker
 
-PostgreSQL cannot be combined with a SQLite data path. Validated on PostgreSQL 17, 18.6, and 19.0 (19.0 recommended).
+| Variable | Default | Description |
+| --- | --- | --- |
+| `BUNQUEUE_POSTGRES_POOL_SIZE` | `4` | SQL connections per broker (min `2`; plus `1` `LISTEN` connection) |
+| `BUNQUEUE_POSTGRES_LEASE_DURATION_MS` | `30000` | Database-clock lease cadence in ms (min `1000`) |
+| `BUNQUEUE_POSTGRES_POLL_INTERVAL_MS` | `250` | Event/cron fallback poll interval in ms (min `25`) |
+| `BUNQUEUE_POSTGRES_STATEMENT_TIMEOUT_MS` | `30000` | Max SQL statement duration (`1`-`2147483647` ms) |
+| `BUNQUEUE_POSTGRES_LOCK_TIMEOUT_MS` | `5000` | Max PostgreSQL lock wait (`1`-`2147483647` ms) |
+| `BUNQUEUE_POSTGRES_IDLE_TRANSACTION_TIMEOUT_MS` | `30000` | Max idle open transaction time (`1`-`2147483647` ms) |
+| `BUNQUEUE_POSTGRES_MAX_CONCURRENT_OPERATIONS` | `16` | Active PostgreSQL operations per broker |
+| `BUNQUEUE_POSTGRES_MAX_QUEUED_OPERATIONS` | `128` | Queued operations before fail-fast saturation |
+| `BUNQUEUE_POSTGRES_MAX_SNAPSHOT_JOBS` | `100000` | Max job entries per compatibility snapshot |
+| `BUNQUEUE_POSTGRES_MAX_SNAPSHOT_PAYLOAD_BYTES` | `268435456` | Max encoded bytes per compatibility snapshot |
 
-| Variable | Type | Default | Description |
-| --- | --- | --- | --- |
-| `BUNQUEUE_POSTGRES_POOL_SIZE` | integer >= 2 | `4` | SQL connections per broker |
-| `BUNQUEUE_POSTGRES_LEASE_DURATION_MS` | integer >= 1000 | `30000` | Database-clock lease and coordination cadence |
-| `BUNQUEUE_POSTGRES_POLL_INTERVAL_MS` | integer >= 25 | `250` | Durable event and cron fallback poll interval |
-| `BUNQUEUE_POSTGRES_STATEMENT_TIMEOUT_MS` | `1`-`2147483647` | `30000` | Maximum SQL statement duration (ms) |
-| `BUNQUEUE_POSTGRES_LOCK_TIMEOUT_MS` | `1`-`2147483647` | `5000` | Maximum PostgreSQL lock wait (ms) |
-| `BUNQUEUE_POSTGRES_IDLE_TRANSACTION_TIMEOUT_MS` | `1`-`2147483647` | `30000` | Maximum idle time inside an open transaction (ms) |
-| `BUNQUEUE_POSTGRES_MAX_CONCURRENT_OPERATIONS` | integer >= 1 | `16` | Active PostgreSQL manager operations per broker |
-| `BUNQUEUE_POSTGRES_MAX_QUEUED_OPERATIONS` | integer >= 0 | `128` | Queued operations before fail-fast saturation |
-| `BUNQUEUE_POSTGRES_MAX_SNAPSHOT_JOBS` | integer >= 1 | `100000` | Max job/result entries per compatibility snapshot |
-| `BUNQUEUE_POSTGRES_MAX_SNAPSHOT_PAYLOAD_BYTES` | integer >= 1 | `268435456` | Max encoded bytes per compatibility snapshot |
+## Auth, HTTP & S3 backup
 
-## Auth, TLS & HTTP
+| Variable | Default | Description |
+| --- | --- | --- |
+| `BQ_TOKEN` / `BUNQUEUE_TOKEN` | (none) | Client/CLI auth token (`--token` > `BQ_TOKEN` > `BUNQUEUE_TOKEN`) |
+| `METRICS_AUTH` | `false` | Require `AUTH_TOKENS` on `/prometheus` (fails closed `503` if no tokens set) |
+| `CORS_ALLOW_ORIGIN` | (none) | Comma-separated allowed HTTP CORS origins |
+| `TRUST_PROXY` | `false` | Honor `X-Forwarded-For` / `X-Real-IP` behind a trusted reverse proxy |
+| `HTTP_SOCKET_PATH` | (none) | Bind HTTP listener to a Unix socket instead of `HTTP_PORT` |
+| `S3_BACKUP_ENABLED` | `false` | SQLite-only scheduled `VACUUM INTO` snapshots (fails startup on memory/PG) |
+| `S3_BUCKET` / `S3_REGION` / `S3_ENDPOINT` | (none) / `us-east-1` | Bucket, region, and custom S3/R2/MinIO endpoint (`AWS_*` aliases supported) |
+| `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` / `S3_SESSION_TOKEN` | (none) | S3 credentials and optional temporary STS token (`AWS_*` aliases supported) |
+| `S3_VIRTUAL_HOSTED_STYLE` | provider | Force bucket-in-host URL addressing |
+| `S3_BACKUP_INTERVAL` / `S3_BACKUP_RETENTION` / `S3_BACKUP_PREFIX` | `21600000` / `7` / `backups/` | Snapshot cadence (ms, min `60000`), retained count, and key prefix |
 
-| Variable | Type | Default | Description |
-| --- | --- | --- | --- |
-| `AUTH_TOKENS` | string | (none) | Comma-separated tokens (whitespace trimmed); empty token lists fail startup |
-| `BQ_TOKEN` / `BUNQUEUE_TOKEN` | string | (none) | Client/CLI default auth token (priority: `--token` > `BQ_TOKEN` > `BUNQUEUE_TOKEN`) |
-| `METRICS_AUTH` | boolean | `false` | Require `AUTH_TOKENS` bearer auth on `/prometheus` (fails closed with `503` if no tokens set) |
-| `CORS_ALLOW_ORIGIN` | string | (none) | Comma-separated allowed CORS origins for the HTTP API |
-| `TRUST_PROXY` | boolean | `false` | Set `true` behind a trusted reverse proxy to honor `X-Forwarded-For` / `X-Real-IP` for HTTP rate limiting (default uses peer socket IP) |
-| `HTTP_SOCKET_PATH` | string | (none) | Bind the HTTP listener to a Unix socket instead of `HTTP_PORT` |
+## Monitoring & thresholds
 
-**TLS:** Set both `TLS_CERT_FILE` and `TLS_KEY_FILE` or neither; partial TLS config fails fast at startup. After renewing files on disk, send `SIGHUP` for zero-downtime certificate reload ([Renewing certificates](/guide/tls/#renewing-certificates)).
-
-## S3 backup (SQLite only)
-
-Requires a persistent SQLite `BUNQUEUE_DATA_PATH`. Enabling S3 backups with in-memory or PostgreSQL storage fails startup. See [S3 Backup](/guide/backup/).
-
-| Variable | Type | Default | Description |
-| --- | --- | --- | --- |
-| `S3_BACKUP_ENABLED` | boolean | `false` | Enable scheduled `VACUUM INTO` snapshots (`1`/`true`/`yes`/`on`) |
-| `S3_BUCKET` | string | (none) | Bucket name (alias: `AWS_BUCKET`) |
-| `S3_ACCESS_KEY_ID` | string | (none) | Access key ID (alias: `AWS_ACCESS_KEY_ID`) |
-| `S3_SECRET_ACCESS_KEY` | string | (none) | Secret access key (alias: `AWS_SECRET_ACCESS_KEY`) |
-| `S3_SESSION_TOKEN` | string | (none) | Temporary credential token (alias: `AWS_SESSION_TOKEN`) |
-| `S3_REGION` | string | `us-east-1` | Bucket region (alias: `AWS_REGION`) |
-| `S3_ENDPOINT` | string | (none) | Custom endpoint for Cloudflare R2, MinIO, Spaces (alias: `AWS_ENDPOINT`) |
-| `S3_VIRTUAL_HOSTED_STYLE` | boolean | provider default | Force bucket-in-host URL addressing |
-| `S3_BACKUP_INTERVAL` | integer >= 60000 | `21600000` (6 h) | Snapshot cadence in ms |
-| `S3_BACKUP_RETENTION` | integer >= 1 | `7` | Number of snapshots to retain |
-| `S3_BACKUP_PREFIX` | string | `backups/` | Object key prefix |
-
-## Monitoring & logging
-
-| Variable | Type | Default | Description |
-| --- | --- | --- | --- |
-| `LOG_LEVEL` | string | `info` | `debug`, `info`, `warn`, `error` (aliases: `trace`, `verbose`, `warning`, `fatal`, `critical`) |
-| `LOG_FORMAT` | string | `text` | `text` or `json` (Docker images default to `json`) |
-| `METRICS_MAX_QUEUES` | integer >= 0 | `100` | Max queues exported with `{queue="..."}` Prometheus labels (`0` disables per-queue series) |
-| `QUEUE_IDLE_THRESHOLD_MS` | integer >= 0 | `30000` | Emit `queue:idle` event after queue stays empty/inactive (`0` disables) |
-| `QUEUE_SIZE_THRESHOLD` | integer >= 0 | `0` (disabled) | Emit `queue:threshold` event when waiting count reaches threshold |
-| `WORKER_OVERLOAD_THRESHOLD_MS` | integer >= 0 | `30000` | Emit `worker:overloaded` event when worker stays at max concurrency (`0` disables) |
-| `MEMORY_WARNING_MB` | integer >= 0 | `0` (disabled) | Emit `server:memory-warning` when heap exceeds MB threshold |
-| `STORAGE_WARNING_MB` | integer >= 0 | `0` (disabled) | Emit `storage:size-warning` when SQLite file exceeds MB threshold |
+| Variable | Default | Description |
+| --- | --- | --- |
+| `METRICS_MAX_QUEUES` | `100` | Max queues exported with `{queue="..."}` Prometheus labels (`0` disables) |
+| `QUEUE_IDLE_THRESHOLD_MS` | `30000` | Emit `queue:idle` after idle duration (`0` disables) |
+| `QUEUE_SIZE_THRESHOLD` | `0` | Emit `queue:threshold` when waiting count reaches threshold (`0` disables) |
+| `WORKER_OVERLOAD_THRESHOLD_MS` | `30000` | Emit `worker:overloaded` when worker stays at max concurrency (`0` disables) |
+| `MEMORY_WARNING_MB` / `STORAGE_WARNING_MB` | `0` | Emit `server:memory-warning` / `storage:size-warning` above MB cap (`0` disables) |
 
 ## MCP & CLI
 
 ### Client & CLI connection
 
-| Variable | Type | Default | Description |
-| --- | --- | --- | --- |
-| `BUNQUEUE_MODE` | string | `embedded` | MCP backend mode (`embedded` or `tcp`) |
-| `BUNQUEUE_HOST` | string | `localhost` | MCP server host in TCP mode; also CLI fallback (`HOST` > `BUNQUEUE_HOST` > `BQ_HOST`) |
-| `BUNQUEUE_PORT` | `1`-`65535` | `6789` | MCP server TCP port (CLI falls back to `TCP_PORT` > `BUNQUEUE_TCP_PORT` > `BQ_TCP_PORT`) |
-| `BUNQUEUE_NODES` | string | (none) | Comma-separated `[label@]host[:port]` cluster endpoints for `bunqueue top` multi-node mode (alias: `BQ_NODES`) |
-| `BUNQUEUE_POOL_SIZE` | `1`-`65535` | `2` | MCP TCP connection pool size |
-| `BUNQUEUE_EMBEDDED` | string | (none) | Set `1` to default Bun SDK clients to embedded mode (`embedded: false` overrides) |
-| `NO_COLOR` / `FORCE_COLOR` | string | (none) | Disable or force ANSI terminal colors across CLI, `doctor`, and banner |
+| Variable | Default | Description |
+| --- | --- | --- |
+| `BUNQUEUE_MODE` | `embedded` | MCP mode (`embedded` or `tcp`) |
+| `BUNQUEUE_HOST` / `BUNQUEUE_PORT` | `localhost` / `6789` | MCP/CLI TCP target (`HOST`/`TCP_PORT` and `BQ_*` fallbacks for CLI) |
+| `BUNQUEUE_NODES` | (none) | Comma-separated `[label@]host[:port]` endpoints for `bunqueue top` (alias: `BQ_NODES`) |
+| `BUNQUEUE_POOL_SIZE` | `2` | MCP TCP connection pool size |
+| `BUNQUEUE_EMBEDDED` | (none) | Set `1` to default Bun SDK clients to embedded mode |
+| `NO_COLOR` / `FORCE_COLOR` | (none) | Disable or force ANSI colors across CLI and `doctor` |
 
 ### MCP agent server (`bunqueue-mcp`)
 
-All optional; see the [MCP Server Guide](/guide/mcp/) for usage.
-
-| Variable | Type | Default | Description |
-| --- | --- | --- | --- |
-| `BUNQUEUE_MCP_TRANSPORT` | string | `stdio` | `stdio` or `http` (Streamable HTTP) |
-| `BUNQUEUE_MCP_HTTP_HOST` | string | `127.0.0.1` | Bind host in `http` mode (non-loopback requires `BUNQUEUE_MCP_HTTP_TOKEN`) |
-| `BUNQUEUE_MCP_HTTP_PORT` | port | `6791` | HTTP listen port (`0` picks a free port) |
-| `BUNQUEUE_MCP_HTTP_PATH` | string | `/mcp` | Exact Streamable HTTP endpoint path |
-| `BUNQUEUE_MCP_HTTP_TOKEN` | string | (none) | Comma-separated bearer tokens for HTTP transport |
-| `BUNQUEUE_MCP_HTTP_MAX_SESSIONS` | integer | `100` | Max concurrent HTTP sessions (overflow returns `503`) |
-| `BUNQUEUE_MCP_HTTP_SESSION_TTL_MS` | integer | `1800000` | Idle HTTP session TTL in ms |
-| `BUNQUEUE_MCP_HTTP_ALLOWED_HOSTS` | string | (none) | Additional accepted `Host` header values (reverse proxies) |
-| `BUNQUEUE_MCP_HTTP_ALLOWED_ORIGINS` | string | (none) | Additional accepted `Origin` header values |
-| `BUNQUEUE_MCP_PROFILE` | string | (unset) | Set `agent` to default toolsets to `dynamic` and confirm to `destructive` |
-| `BUNQUEUE_MCP_TOOLSETS` | string | (all) | `all`, comma-separated toolsets (`queues,dlq`), or `dynamic` |
-| `BUNQUEUE_MCP_CONFIRM` | string | (off) | `destructive` enables confirmation guards for destructive tools |
-| `BUNQUEUE_MCP_DECISION_PROVIDER` | string | (none) | `typesafe`, `cloudflare`, or `systemone` |
-| `BUNQUEUE_MCP_DECISION_MODEL` | string | provider default | Model ID (e.g. `jev-latest`, `clef-flash`, `kev-9b`) |
-| `BUNQUEUE_MCP_DECISION_API_KEY` | string | (none) | Bearer token for decision model provider |
-| `BUNQUEUE_MCP_DECISION_ACCOUNT_ID` | string | (none) | Cloudflare account ID (for `cloudflare` provider) |
-| `BUNQUEUE_MCP_DECISION_URL` | string | provider default | Custom decision endpoint (required for `systemone`) |
-| `BUNQUEUE_MCP_DECISION_TIMEOUT_MS` | integer | `10000` | Decision call timeout in ms |
-| `BUNQUEUE_MCP_DECISION_THRESHOLD` | float | `0.8` | Probability threshold for destructive confirmation |
-| `BUNQUEUE_MCP_WORKFLOW_DB` | string | (none) | Existing SQLite workflow Engine `dataPath`; enables the 3 workflow tools (mutually exclusive with Postgres URL) |
-| `BUNQUEUE_MCP_WORKFLOW_POSTGRES_URL` | string | (none) | PostgreSQL URL matching `EngineOptions.postgres.url`; enables workflow tools for multi-pod Postgres engines without running DDL |
-| `BUNQUEUE_MCP_WORKFLOW_POSTGRES_NAMESPACE` | string | `default` | PostgreSQL workflow namespace matching `EngineOptions.postgres.namespace` (read only with `BUNQUEUE_MCP_WORKFLOW_POSTGRES_URL`) |
-| `BUNQUEUE_MCP_WORKFLOW_QUEUE` | string | `__wf:steps` | Workflow Engine step queue name used by `signal_workflow` |
+| Variable | Default | Description |
+| --- | --- | --- |
+| `BUNQUEUE_MCP_TRANSPORT` | `stdio` | `stdio` or `http` (Streamable HTTP) |
+| `BUNQUEUE_MCP_HTTP_HOST` / `_PORT` / `_PATH` | `127.0.0.1` / `6791` / `/mcp` | HTTP bind host, port, and endpoint path |
+| `BUNQUEUE_MCP_HTTP_TOKEN` | (none) | Comma-separated bearer tokens (required on non-loopback hosts) |
+| `BUNQUEUE_MCP_HTTP_MAX_SESSIONS` / `_SESSION_TTL_MS` | `100` / `1800000` | Session cap (`503` on overflow) and idle TTL in ms |
+| `BUNQUEUE_MCP_HTTP_ALLOWED_HOSTS` / `_ALLOWED_ORIGINS` | (none) | Extra accepted `Host` / `Origin` headers behind reverse proxies |
+| `BUNQUEUE_MCP_PROFILE` | (unset) | Set `agent` to default toolsets=`dynamic` and confirm=`destructive` |
+| `BUNQUEUE_MCP_TOOLSETS` | `all` | `all`, comma-separated groups (`queues,dlq`), or `dynamic` |
+| `BUNQUEUE_MCP_CONFIRM` | (off) | Set `destructive` to require confirmation before destructive actions |
+| `BUNQUEUE_MCP_DECISION_PROVIDER` / `_MODEL` / `_URL` | (none) | Optional classifier (`typesafe`, `cloudflare`, `systemone`) |
+| `BUNQUEUE_MCP_DECISION_API_KEY` / `_ACCOUNT_ID` | (none) | Credentials for decision provider |
+| `BUNQUEUE_MCP_DECISION_TIMEOUT_MS` / `_THRESHOLD` | `10000` / `0.8` | Classifier timeout (ms) and refusal threshold |
+| `BUNQUEUE_MCP_WORKFLOW_DB` | (none) | Existing SQLite workflow DB path (enables 3 workflow tools) |
+| `BUNQUEUE_MCP_WORKFLOW_POSTGRES_URL` / `_NAMESPACE` | (none) / `default` | Existing PostgreSQL workflow store (mutually exclusive with `_DB`) |
+| `BUNQUEUE_MCP_WORKFLOW_QUEUE` | `__wf:steps` | Workflow step queue name for `signal_workflow` |
 
 ## Tuning (advanced)
 
-| Variable | Type | Default | Description |
-| --- | --- | --- | --- |
-| `SHUTDOWN_TIMEOUT_MS` | integer >= 0 | `30000` | Graceful `SIGTERM` wait for active jobs (`0` exits immediately) |
-| `STATS_INTERVAL_MS` | integer >= 1 | `300000` | Periodic stats log cadence (ms) |
-| `WORKER_TIMEOUT_MS` | integer >= 1 | `30000` | Worker heartbeat freshness window; stale workers pruned at 3x |
-| `WORKER_CLEANUP_INTERVAL_MS` | integer >= 1 | `60000` | Inactive worker registration sweep interval (ms) |
-| `LOCK_TIMEOUT_MS` | integer >= 1 | `5000` | Internal shard lock acquisition timeout (ms) |
-| `TCP_IDLE_TIMEOUT_MS` | integer >= 0 | `60000` | Slowloris guard: close connection stalled mid-frame (`0` disables) |
-| `TCP_MAX_WRITE_QUEUE_BYTES` | integer >= 0 | `67108864` (64 MB) | Drop TCP clients whose outbound write queue exceeds cap (`0` disables) |
-| `WEBHOOK_MAX_RETRIES` | integer >= 1 | `3` | Total webhook delivery attempts per event (including initial try) |
-| `WEBHOOK_RETRY_DELAY_MS` | integer >= 0 | `1000` | Linear retry base delay (attempt `n + 1` waits `n * delay`) |
-| `RATE_LIMIT_MAX_REQUESTS` | integer >= 1 | `10000` | Max server requests per client IP/connection per window |
-| `RATE_LIMIT_WINDOW_MS` | integer >= 0 | `60000` | Server rate-limit window in ms (`0` disables) |
-| `RATE_LIMIT_CLEANUP_MS` | integer >= 1 | `60000` | Eviction interval for idle server rate-limit buckets |
+| Variable | Default | Description |
+| --- | --- | --- |
+| `SHUTDOWN_TIMEOUT_MS` | `30000` | Graceful `SIGTERM` wait for active jobs (`0` exits immediately) |
+| `STATS_INTERVAL_MS` | `300000` | Periodic stats log interval (ms) |
+| `WORKER_TIMEOUT_MS` / `WORKER_CLEANUP_INTERVAL_MS` | `30000` / `60000` | Worker heartbeat window (pruned at 3x) and sweep interval (ms) |
+| `LOCK_TIMEOUT_MS` | `5000` | Internal lock acquisition timeout (ms) |
+| `TCP_IDLE_TIMEOUT_MS` | `60000` | Slowloris guard: close mid-frame stalled sockets (`0` disables) |
+| `TCP_MAX_WRITE_QUEUE_BYTES` | `67108864` | Drop TCP clients exceeding 64 MB outbound buffer (`0` disables) |
+| `WEBHOOK_MAX_RETRIES` / `WEBHOOK_RETRY_DELAY_MS` | `3` / `1000` | Webhook total attempts and linear retry delay (ms) |
+| `RATE_LIMIT_MAX_REQUESTS` / `_WINDOW_MS` / `_CLEANUP_MS` | `10000` / `60000` / `60000` | Per-IP/connection server request limit, window (`0` disables), and bucket sweep |
 
-## Example: Docker Compose
-
-```yaml
-services:
-  bunqueue:
-    image: egeominotti/bunqueue:2.9.27
-    ports: ['6789:6789', '6790:6790']
-    volumes: ['bunqueue-data:/app/data']
-    environment:
-      - BUNQUEUE_DATA_PATH=/app/data/queue.db
-      - LOG_FORMAT=json
-      - AUTH_TOKENS=${AUTH_TOKENS}
-      - S3_BACKUP_ENABLED=1
-      - S3_BUCKET=${S3_BUCKET}
-      - S3_ACCESS_KEY_ID=${S3_ACCESS_KEY_ID}
-      - S3_SECRET_ACCESS_KEY=${S3_SECRET_ACCESS_KEY}
-      - S3_REGION=${S3_REGION}
-volumes:
-  bunqueue-data:
-```
-
-<details>
-<summary>Environment parsing & validation rules</summary>
-
-- **Fail-fast validation:** numeric server variables validate before ports open; malformed forms (`1e12`, `30s`, `64MB`) abort startup listing every invalid variable, while matching native units (`5000ms` for ms, `512mb` for MB) and trailing `# comments` from Docker `--env-file` lines are accepted.
-- **Booleans & aliases:** booleans accept `1`/`0`, `true`/`false`, `yes`/`no`, `on`/`off` (case-insensitive). Empty values count as unset; legacy aliases apply only when the primary variable is absent; unused feature vars (e.g. `BUNQUEUE_POSTGRES_*` on SQLite) log warnings instead of aborting.
-
-</details>
+Numeric variables validate before ports bind (booleans accept `1`/`0`, `true`/`false`, `yes`/`no`, `on`/`off`; invalid values abort startup with all errors listed).

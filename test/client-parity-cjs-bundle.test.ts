@@ -93,7 +93,7 @@ describe('portable client bundle compatibility', () => {
 
   test('a CommonJS re-bundle of the SDK builds and loads', async () => {
     mkdirSync(resolve(root, 'artifacts'), { recursive: true });
-    // Inside the repository so the re-bundle resolves the external msgpackr.
+    // Verify the zero-dependency portable SDK re-bundles cleanly as CommonJS.
     const directory = mkdtempSync(resolve(root, 'artifacts/client-cjs-bundle-'));
     try {
       const build = await Bun.build({
@@ -102,7 +102,6 @@ describe('portable client bundle compatibility', () => {
         naming: 'bundle.cjs',
         format: 'cjs',
         target: 'node',
-        external: ['msgpackr'],
         throw: false,
       });
       expect(build.logs.filter((log) => log.level === 'error').map(String)).toEqual([]);

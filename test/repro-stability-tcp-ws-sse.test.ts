@@ -5,7 +5,7 @@
  * bounded backpressure, and leak-free cleanup without altering business logic.
  */
 import { describe, expect, test } from 'bun:test';
-import { Packr } from 'msgpackr';
+import { encodeBigIntExtBytes } from '../src/shared/msgpack/ext';
 import { QueueManager } from '../src/application/queueManager';
 import { EventType } from '../src/domain/types/queue';
 import type { JobId } from '../src/domain/types/job';
@@ -91,8 +91,24 @@ describe('Wave 1 stability: TCP, WS, SSE and queue-name validation', () => {
     process.on('unhandledRejection', onRejection);
 
     try {
-      const moreTypesPackr = new Packr({ moreTypes: true, useRecords: false });
-      const badPayload = moreTypesPackr.pack({ cmd: 'Stats', reqId: 1n << 100n });
+      const encodeWithBigReqId = (cmd: string, queue?: string): Uint8Array => {
+        const bigBytes = encodeBigIntExtBytes(1n << 100n);
+        const parts: Uint8Array[] = [
+          new Uint8Array([queue ? 0x83 : 0x82]),
+          encodeMessagePack('cmd'),
+          encodeMessagePack(cmd),
+        ];
+        if (queue) {
+          parts.push(encodeMessagePack('queue'), encodeMessagePack(queue));
+        }
+        parts.push(
+          encodeMessagePack('reqId'),
+          new Uint8Array([0xc7, bigBytes.byteLength, 0x42]),
+          bigBytes
+        );
+        return Buffer.concat(parts);
+      };
+      const badPayload = encodeWithBigReqId('Stats');
       const response = await sendRawTcpFrame(server.server.port, FrameParser.frame(badPayload));
 
       // Allow any async rejection microtasks to surface
@@ -105,7 +121,7 @@ describe('Wave 1 stability: TCP, WS, SSE and queue-name validation', () => {
       expect(response?.reqId).toBeUndefined();
 
       // SubscribeEvents with unencodable reqId also replies cleanly without rejection
-      const badSub = moreTypesPackr.pack({ cmd: 'SubscribeEvents', queue: 'q', reqId: 1n << 100n });
+      const badSub = encodeWithBigReqId('SubscribeEvents', 'q');
       const subResp = await sendRawTcpFrame(server.server.port, FrameParser.frame(badSub));
       await Bun.sleep(20);
       expect(rejections).toEqual([]);

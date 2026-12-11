@@ -4,7 +4,8 @@
 
 import { describe, expect, test } from 'bun:test';
 import { createServer } from 'node:net';
-import { pack, Unpackr } from 'msgpackr';
+import { decodeMessagePackFrame } from '../src/msgpack-decode.js';
+import { encodeMessagePack as pack } from '../src/msgpack-encode.js';
 import { AckBatcher } from '../src/ack-batcher.js';
 import { BrokerAdmin } from '../src/admin.js';
 import { Backpressure } from '../src/backpressure.js';
@@ -60,7 +61,7 @@ describe('Skeptic Round 2 regressions', () => {
       const parser = new FrameParser();
       sock.on('data', (chunk: Buffer) => {
         for (const payload of parser.addData(chunk)) {
-          const msg = new Unpackr({ useRecords: false }).unpack(payload) as { reqId: string };
+          const msg = decodeMessagePackFrame(payload) as { reqId: string };
           sock.write(frame(pack({ ok: true, reqId: msg.reqId })));
         }
       });

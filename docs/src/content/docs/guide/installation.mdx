@@ -9,54 +9,10 @@ head:
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
-import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
-import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">guide · installation</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Install for <em>your runtime.</em></h1>
-  <p class="bq-hero-sub">Add a language SDK, install the standalone broker binary with zero prerequisites, or pull a multi-arch Docker image—all MIT-licensed.</p>
-</div>
-
-<DocIsoDiagram id="guide/installation" />
-
-<DecisionGrid
-  title="Choose how you want to install"
-  columns={3}
-  cards={[
-    {
-      badge: 'App code',
-      title: 'Library in your app',
-      summary: 'Bun package (embedded or TCP) or a native TCP client SDK for your language.',
-      bestFor: 'Producers, workers, and embedded Bun apps',
-      href: '#install-for-your-language',
-      cta: 'SDK install commands',
-      tone: 'pink',
-    },
-    {
-      badge: 'No Bun needed',
-      title: 'Standalone server binary',
-      summary: 'Checksum-verified executable bundling the broker, CLI, bunqueue top, and doctor.',
-      bestFor: 'VMs, bare metal, systemd, and local servers',
-      href: '#single-binary-no-bun-required',
-      cta: 'Install binary',
-      tone: 'emerald',
-    },
-    {
-      badge: 'Containers',
-      title: 'Docker container',
-      summary: 'Multi-arch (amd64/arm64) Alpine, Debian, slim, and distroless images on GHCR and Docker Hub.',
-      bestFor: 'Docker Compose, Kubernetes, and CI',
-      href: '#docker',
-      cta: 'Pull Docker image',
-      tone: 'indigo',
-    },
-  ]}
-/>
+Install `bunqueue` in Bun for embedded, server, and CLI usage, install a lightweight TCP client SDK for another runtime, or deploy the standalone server binary or Docker image.
 
 ## Install for your language
-
-Install `bunqueue` on Bun for embedded, server, and CLI support, or install your runtime's lightweight TCP client SDK:
 
 | Runtime | Package | Install command | Mode |
 | --- | --- | --- | --- |
@@ -67,11 +23,11 @@ Install `bunqueue` on Bun for embedded, server, and CLI support, or install your
 | **Go 1.26.5+** | `sdk/go` | `go get github.com/egeominotti/bunqueue/sdk/go` | TCP client |
 | **Rust** | `bunqueue-client` | `cargo add bunqueue-client` | TCP client |
 
-`bunqueue` has one runtime dependency (`msgpackr`); SQLite, PostgreSQL, cron, HTTP, WebSocket, and S3 all use Bun's native APIs. All other SDKs connect over TCP to a running server ([SDK Guide](/guide/sdks/))—verify your setup in 60 seconds with the [Quick Start](/guide/quickstart/).
+`bunqueue` and `bunqueue-client` ship with zero runtime dependencies. External SDKs connect over TCP port `6789` to a running server ([SDK Guide](/guide/sdks/)).
 
 ## Single binary (no Bun required)
 
-Install one self-contained `bunqueue` executable (broker + CLI + `bunqueue top` + `bunqueue doctor`) with zero runtime dependencies. Every install verifies `SHA256SUMS` fail-closed, guards archive extraction, smoke-tests `--version`, and swaps atomically with rollback:
+Install one self-contained `bunqueue` executable (broker, CLI, `bunqueue top`, and `bunqueue doctor`). Every install verifies `SHA256SUMS` fail-closed, checks archive paths, smoke-tests `--version`, and swaps atomically with rollback.
 
 <Tabs syncKey="installer-os">
 <TabItem label="macOS & Linux">
@@ -80,7 +36,7 @@ Install one self-contained `bunqueue` executable (broker + CLI + `bunqueue top` 
 curl -fsSL https://bunqueue.dev/install.sh | sh
 ```
 
-Auto-detects macOS arm64/x64 (including Rosetta 2) and Linux glibc or musl/Alpine (`apk add --no-cache libgcc libstdc++` on minimal Alpine).
+Auto-detects macOS arm64/x64 and Linux glibc or musl/Alpine (`apk add --no-cache libgcc libstdc++` on minimal Alpine).
 
 </TabItem>
 <TabItem label="Linux systemd">
@@ -89,7 +45,7 @@ Auto-detects macOS arm64/x64 (including Rosetta 2) and Linux glibc or musl/Alpin
 curl -fsSL https://bunqueue.dev/install.sh | sudo sh -s -- --systemd
 ```
 
-Creates a `bunqueue` user, `/var/lib/bunqueue` (`0750`), `/etc/bunqueue/bunqueue.env` (`0640`, preserving generated 32-byte `AUTH_TOKENS` across upgrades), a hardened `bunqueue.service`, and a live `bunqueue healthcheck`.
+Creates a `bunqueue` user, `/var/lib/bunqueue` (`0750`), `/etc/bunqueue/bunqueue.env` (`0640`, preserving generated `AUTH_TOKENS` across upgrades), a hardened `bunqueue.service`, and runs `bunqueue healthcheck`.
 
 </TabItem>
 <TabItem label="Windows (PowerShell)">
@@ -98,7 +54,7 @@ Creates a `bunqueue` user, `/var/lib/bunqueue` (`0750`), `/etc/bunqueue/bunqueue
 irm https://bunqueue.dev/install.ps1 | iex
 ```
 
-Supports PowerShell 5.1+ and 7+, enforcing TLS 1.2, `SHA256SUMS`, zip-slip guards, atomic swap, and user `PATH` registration.
+Supports PowerShell 5.1+ and 7+, enforcing TLS 1.2, `SHA256SUMS`, atomic swap, and user `PATH` registration.
 
 </TabItem>
 <TabItem label="Sigstore + Pin">
@@ -107,27 +63,13 @@ Supports PowerShell 5.1+ and 7+, enforcing TLS 1.2, `SHA256SUMS`, zip-slip guard
 curl -fsSL https://bunqueue.dev/install.sh | sh -s -- --version 2.9.27 --verify-attestation
 ```
 
-Pins an immutable release tag and verifies GitHub Sigstore SLSA build provenance (`gh attestation verify`) before extracting.
+Pins an immutable release tag and verifies GitHub Sigstore SLSA build provenance (`gh attestation verify`).
 
 </TabItem>
 </Tabs>
 
 - **Installer flags:** `--version` (`-Version`), `--bin-dir` (`-InstallDir`), `--no-modify-path` (`-NoModifyPath`), `--verify-attestation` (`-VerifyAttestation`), `--systemd` (Linux), `--uninstall` (`-Uninstall`), `--dry-run` (`-DryRun`).
-- **Package managers:** each GitHub Release ships checksum-verified manifests for **Homebrew** (`bunqueue.rb`, with `brew services start bunqueue`), **Scoop** (`bunqueue.json`), and **Winget** (`egeominotti.bunqueue*.yaml`).
-
-<details>
-<summary>Manual archive downloads (8 platforms + SHA256SUMS)</summary>
-
-Download directly from [GitHub Releases](https://github.com/egeominotti/bunqueue/releases) alongside `SHA256SUMS`:
-
-| OS | Architecture | Archive |
-| --- | --- | --- |
-| Linux (glibc) | x64 / arm64 | `bunqueue-linux-x64.tar.gz` / `bunqueue-linux-arm64.tar.gz` |
-| Linux (musl / Alpine) | x64 / arm64 | `bunqueue-linux-x64-musl.tar.gz` / `bunqueue-linux-arm64-musl.tar.gz` |
-| macOS | x64 / arm64 | `bunqueue-darwin-x64.tar.gz` / `bunqueue-darwin-arm64.tar.gz` |
-| Windows | x64 / arm64 | `bunqueue-windows-x64.zip` / `bunqueue-windows-arm64.zip` |
-
-</details>
+- **Package managers & archives:** each [GitHub Release](https://github.com/egeominotti/bunqueue/releases) publishes `SHA256SUMS`, prebuilt archives for Linux (glibc/musl x64/arm64), macOS (x64/arm64), and Windows (x64/arm64), plus Homebrew (`bunqueue.rb`), Scoop (`bunqueue.json`), and Winget manifests.
 
 ## Docker
 
@@ -154,12 +96,7 @@ Unsuffixed tags such as `2.9.27` point to Alpine (`egeominotti/bunqueue:2.9.27` 
 ## Requirements and TypeScript
 
 - **Server & embedded package:** [Bun](https://bun.sh) v1.4.0+ (standalone binaries and Docker images bundle Bun).
-- **External SDKs:** each uses its native runtime and connects over TCP port `6789` to a running server.
 - **TypeScript types:** built-in (`import type { Job, JobOptions, WorkerOptions, StallConfig, DlqConfig, DlqEntry } from 'bunqueue/client'`).
 - **Build from source:** `git clone https://github.com/egeominotti/bunqueue.git && cd bunqueue && bun install && bun run build`.
 
-:::tip[Next steps]
-- [Quick Start](/guide/quickstart/): run your first job in under a minute
-- [Core Concepts](/guide/introduction/): topologies, lifecycle, and built-in features
-- [Running the Server](/guide/server/): storage, auth, and TLS
-:::
+**Next:** [Quick Start](/guide/quickstart/) · [Core Concepts](/guide/introduction/) · [Running the Server](/guide/server/)

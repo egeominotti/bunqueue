@@ -10,7 +10,7 @@ FlowProducer behavior.
 - Preserve Node.js 20+, Bun, Deno 2+, and Workers `nodejs_compat`.
 - Runtime source may use supported `node:*` builtins, but never `Bun.*`,
   `bun:*`, `deno:*`, CommonJS, or extensionless relative imports.
-- `msgpackr` remains the only runtime dependency. Testing tools belong in
+- Zero runtime dependencies (`dependencies` is absent/empty). Testing tools belong in
   `devDependencies`.
 - Keep every source/test file at or below 250 lines; split by responsibility.
 

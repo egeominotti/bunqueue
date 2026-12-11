@@ -19,7 +19,7 @@
  */
 
 import { afterEach, describe, expect, test } from 'bun:test';
-import { pack, unpack } from 'msgpackr';
+import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../src/shared/msgpack';
 import { QueueManager } from '../src/application/queueManager';
 import { createJob } from '../src/domain/job/create';
 import { jobId } from '../src/domain/types/job';

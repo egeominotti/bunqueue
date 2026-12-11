@@ -13,61 +13,9 @@ head:
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
-import GuideEpisode from '@components/academy/GuideEpisode.astro';
-import TldrCard from '@components/diagrams/TldrCard.astro';
-import StateDiagram from '@components/diagrams/StateDiagram.astro';
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">guide · queue</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Queue API: the producer <em>side.</em></h1>
-  <p class="bq-hero-sub">A Queue enqueues work into bunqueue. The same client API writes directly to in-process SQLite in Bun or connects over TCP to a memory-, SQLite-, or PostgreSQL-backed server.</p>
-</div>
-
-<TldrCard title="In 30 seconds">
-- **One API, two modes:** pass `embedded: true` for in-process Bun storage, or omit it for TCP (`localhost:6789`). `Queue` and `Worker` must match modes.
-- **Fast by default, durable on demand:** use `addBulk()` for batches and `durable: true` on critical SQLite jobs to commit before `add()` resolves.
-- **All scheduling in `JobOptions`:** priorities, delays, retries, backoff, timeouts, deduplication, groups, and flow parents live on one options object.
-</TldrCard>
-
-<DocIsoDiagram id="guide/queue" />
-
-<GuideEpisode number={2} />
-
-<StateDiagram
-  eyebrow="Lifecycle"
-  title="Job states from admission to terminal settlement"
-  width={820}
-  height={330}
-  nodes={[
-    { id: 'delayed', label: 'delayed', sub: 'future runAt', x: 96, y: 78, w: 152, h: 54, tone: 'amber' },
-    { id: 'waitingChildren', label: 'waiting-children', sub: 'flow parent', x: 96, y: 250, w: 152, h: 54, tone: 'indigo' },
-    { id: 'waiting', label: 'waiting / prioritized', sub: 'ready heap', x: 332, y: 164, w: 164, h: 56, tone: 'neutral' },
-    { id: 'active', label: 'active', sub: 'leased to worker', x: 546, y: 164, w: 136, h: 56, tone: 'pink' },
-    { id: 'completed', label: 'completed', sub: 'result stored', x: 736, y: 76, w: 132, h: 52, tone: 'emerald' },
-    { id: 'dlq', label: 'failed / DLQ', sub: 'terminal', x: 736, y: 252, w: 132, h: 52, tone: 'rose' },
-  ]}
-  edges={[
-    { from: 'delayed', to: 'waiting', label: 'due', tone: 'amber' },
-    { from: 'waitingChildren', to: 'waiting', label: 'unblocked', tone: 'indigo' },
-    { from: 'waiting', to: 'active', label: 'pull', tone: 'pink' },
-    { from: 'active', to: 'completed', label: 'ack', tone: 'emerald' },
-    { from: 'active', to: 'dlq', label: 'terminal', tone: 'rose' },
-    { from: 'active', to: 'delayed', label: 'retry + backoff', dashed: true, tone: 'amber', curve: 105 },
-    { from: 'dlq', to: 'waiting', label: 'retryDlq', dashed: true, tone: 'indigo', curve: -108 },
-  ]}
-  legend={[
-    { label: 'Scheduled / blocked', tone: 'amber' },
-    { label: 'Active lease', tone: 'pink' },
-    { label: 'Completed', tone: 'emerald' },
-    { label: 'Dead Letter Queue', tone: 'rose' },
-  ]}
-  caption="Jobs with priority > 0 report state 'prioritized' while queued. Failed attempts with remaining budget re-enter delayed with backoff; exhausted jobs move to the DLQ."
-/>
-
-## Quick Start
-
-Create a queue and push your first job. For full multi-language setup and connection options, see the [SDK Guide](/guide/sdks/).
+A `Queue` enqueues typed jobs into bunqueue. Use the same API in-process with Bun (`embedded: true`) or over TCP (`localhost:6789`) from Bun, Node.js, Deno, Python, Go, or Rust.
 
 <Tabs syncKey="lang">
 <TabItem label="TypeScript">
@@ -117,55 +65,40 @@ queue.add("welcome", data, JobOptions::default())?;
 </TabItem>
 </Tabs>
 
+<DocIsoDiagram id="guide/queue" />
+
 ## Embedded vs TCP setup
 
-Embedded mode runs storage inside your Bun process; TCP mode connects Bun, Node.js, Deno, and external SDKs to a [bunqueue server](/guide/server/). In TypeScript, `Queue<T>` configures default job options, namespace prefixes, and TCP pool settings at construction time.
+Match modes between `Queue` and `Worker`: pass `embedded: true` (with an optional `dataPath`) for single-process Bun storage, or configure `connection` to talk to a [bunqueue server](/guide/server/).
 
 ```typescript
 import { Queue } from 'bunqueue/client';
 
 interface EmailJob { to: string; template: string }
 
-// Embedded Bun queue with SQLite persistence and per-queue defaults
 const localQueue = new Queue<EmailJob>('emails', {
   embedded: true,
   dataPath: './data/queue.db',
   defaultJobOptions: { attempts: 3, backoff: 1000, removeOnComplete: true },
 });
 
-// Remote TCP queue with auth and connection pooling
 const remoteQueue = new Queue<EmailJob>('emails', {
   connection: { host: '192.168.1.100', port: 6789, token: process.env.BQ_TOKEN, poolSize: 4 },
 });
 ```
 
-### `QueueOptions` reference
-
-| Option | Type | Default | Description |
+| `QueueOptions` field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `embedded` | `boolean` | `false` (`true` if `BUNQUEUE_EMBEDDED=1`) | Run SQLite or in-memory storage in-process in Bun instead of TCP |
-| `dataPath` | `string` | env fallback or in-memory | Embedded SQLite path (`BUNQUEUE_DATA_PATH`, `BQ_DATA_PATH`, `DATA_PATH`, or `SQLITE_PATH`); must match any active embedded manager |
+| `embedded` | `boolean` | `false` (`true` if `BUNQUEUE_EMBEDDED=1`) | Run SQLite or memory storage in-process in Bun |
+| `dataPath` | `string` | env fallback or in-memory | Embedded SQLite path (`BUNQUEUE_DATA_PATH`); must match active embedded manager |
 | `defaultJobOptions` | `JobOptions` | `{}` | Defaults merged into every `add()` and `addBulk()` call |
-| `autoBatch` | `{ enabled?, maxSize?, maxDelayMs? }` | `{ enabled: true, maxSize: 50, maxDelayMs: 5 }` | Automatic TCP `PUSHB` batching for concurrent `add()` calls ([Groups & Batching](/guide/queue/groups/)) |
+| `autoBatch` | `{ enabled?, maxSize?, maxDelayMs? }` | `{ enabled: true, maxSize: 50, maxDelayMs: 5 }` | Automatic TCP batching for concurrent `add()` calls ([Groups & Batching](/guide/queue/groups/)) |
 | `prefixKey` | `string` | `''` | Namespace prefix prepended to the broker queue key |
-| `connection` | `ConnectionOptions` | `{ host: 'localhost', port: 6789, poolSize: 4 }` | TCP settings when `embedded` is `false` |
+| `connection` | `ConnectionOptions` | `{ host: 'localhost', port: 6789, poolSize: 4 }` | TCP `host`, `port`, `tls`, `token`, `poolSize`, `pingInterval` (`30000`), `commandTimeout` (`30000`), `pipelining` (`true`) |
 
-Active `connection` fields forwarded to the TCP pool:
+## Adding jobs
 
-| Field | Type | Default | Description |
-| --- | --- | --- | --- |
-| `host` / `port` | `string` / `number` | `'localhost'` / `6789` | Broker address and TCP port |
-| `tls` | `boolean \| ClientTlsOptions` | `false` | Enable TLS (`true` or custom cert/SNI options) |
-| `token` | `string` | `BQ_TOKEN` / `BUNQUEUE_TOKEN` | Auth token when server sets `AUTH_TOKENS` |
-| `poolSize` | `number` | `4` | TCP connections in pool (default pool without token is shared process-wide) |
-| `pingInterval` | `number` | `30000` | Health-check `Ping` interval in ms (`0` disables) |
-| `commandTimeout` | `number` | `30000` | Per-command timeout in ms |
-| `maxCommandTimeouts` | `number` | `3` | Consecutive timeouts before reconnecting (`0` disables) |
-| `pipelining` / `maxInFlight` | `boolean` / `number` | `true` / `100` | Allow concurrent in-flight commands per TCP connection |
-
-## Adding Jobs
-
-Push single jobs with `add()`, send multi-job batches in one round trip with `addBulk()`, or replace payloads with `updateData()` (which also propagates to future runs of repeating jobs).
+Push single jobs with `add()`, send batches in one round trip with `addBulk()`, or update payloads with `updateData()`.
 
 ```typescript
 const job = await queue.add(
@@ -174,10 +107,10 @@ const job = await queue.add(
   {
     priority: 10, // higher runs first
     delay: 5000, // wait 5s before ready
-    attempts: 5, // max total executions (1 initial + 4 retries)
+    attempts: 5, // 1 initial run + 4 retries
     backoff: { type: 'exponential', delay: 2000, maxDelay: 60_000 },
-    timeout: 30_000, // absolute processing deadline from active start
-    jobId: 'order-123', // idempotent custom ID while live
+    timeout: 30_000, // processing deadline from active start
+    jobId: 'order-123', // live-generation deduplication
     durable: true, // SQLite: commit synchronously before add() resolves
   }
 );
@@ -191,56 +124,31 @@ const batch = await queue.addBulk([
 await job.updateData({ orderId: 'ord-123', amount: 109.99 });
 ```
 
-### Batch and durability semantics
+- **Durability (`durable: true`):** Default SQLite flushes every ~10 ms; `durable: true` commits synchronously before `add()` resolves and leaves no in-memory job on disk error. PostgreSQL is always transactional.
+- **`addBulk()` atomicity:** Memory/SQLite keep earlier accepted items if a later entry fails; PostgreSQL rolls back the entire batch. Use [FlowProducer](/guide/flow/) for atomic multi-job commits across every backend.
 
-- **`addBulk()` atomicity:** Memory/SQLite brokers use accepted-prefix semantics (earlier entries stay queued if a later entry fails, e.g. group `maxSize`); PostgreSQL rolls back the entire batch on error. Use [FlowProducer](/guide/flow/) for atomic multi-job commits across every backend.
-- **Durable SQLite writes (`durable: true`):** Default SQLite flushes every ~10 ms. `durable: true` bypasses the buffer and fails closed—resolving only after SQLite commits the job (plus custom-ID retirement, dedup transfer, dependency pin, or parent link) and leaving no in-memory job on write error (e.g. disk full). PostgreSQL is always transactional; memory-only is ephemeral.
-
-| SQLite mode | Published native workload median | Crash loss window | Best for |
-| --- | --- | --- | --- |
-| Default | 186,384 jobs/s (`addBulk` on disk) | Pending buffer (~10 ms typical) | Re-creatable background work |
-| Durable (`durable: true`) | 60,835 ops/s (sequential embedded `add`) | None after `add()` resolves | Payments, orders, audit events |
-
-*Different benchmark workloads, not a direct speedup ratio; see [Benchmarks](/guide/benchmarks/) for full distributions.*
-
-## Job Options Reference
+## Job options reference
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `priority` | `number` | `0` | Higher value runs first (ungrouped jobs) |
-| `delay` | `number` | `0` | Delay in ms before ready; negative values run immediately |
-| `weight` | `number` | `1` | Positive safe integer (`1..Number.MAX_SAFE_INTEGER`) charged against queue, group, and worker rate limits for [weighted TPM budgets](/guide/rate-limiting/#weighted-rate-limiting-tpm) |
-| `tags` | `string[]` | `[]` | Capability tags matched by Worker `tags` via ALL (`@>`) containment (pull filters accept up to 64 tags, `1..256` chars, no NUL; PostgreSQL skips empty/NUL tags on push; see [AI & GPU Queues](/guide/ai-gpu-queues/)) |
-| `attempts` | `number` | `3` | Max total executions, first run included (`3` = 1 run + 2 retries) |
-| `backoff` | `number \| { type, delay, maxDelay? }` | `1000` | Base delay in ms (`'fixed'` or `'exponential'`); `maxDelay` defaults to 1h (max 24h) |
-| `timeout` | `number` | - | Processing deadline in ms from when the job becomes active |
+| `delay` | `number` | `0` | Delay in ms before ready (negative values run immediately) |
+| `weight` | `number` | `1` | Positive safe integer cost charged against [weighted TPM budgets](/guide/rate-limiting/#weighted-rate-limiting-tpm) |
+| `tags` | `string[]` | `[]` | Capability tags matched by Worker `tags` via ALL containment ([AI & GPU Queues](/guide/ai-gpu-queues/)) |
+| `attempts` | `number` | `3` | Max total executions, initial run included (`3` = 1 run + 2 retries) |
+| `backoff` | `number \| { type, delay, maxDelay? }` | `1000` | Base delay in ms (`'fixed'` or `'exponential'`, `maxDelay` default 1h, max 24h) |
+| `timeout` | `number` | - | Exact processing deadline in ms from when the job becomes active |
 | `jobId` | `string` | - | Custom ID for live-generation dedup ([Custom ID limits](/guide/queue/deduplication/#custom-id-limits)) |
 | `deduplication` | `{ id, ttl?, extend?, replace? }` | - | TTL dedup, debouncing, and replacement ([Deduplication](/guide/queue/deduplication/)) |
-| `removeOnComplete` | `boolean` | `false` | Delete job data after completion |
-| `removeOnFail` | `boolean` | `false` | Delete job data on terminal failure instead of keeping in DLQ |
+| `removeOnComplete` / `removeOnFail` | `boolean` | `false` | Delete job data immediately on completion or terminal failure |
 | `stallTimeout` | `number` | - | Per-job stall timeout override in ms |
 | `repeat` | `RepeatOptions` | - | Repeat-after-completion schedule ([Cron & Schedulers](/guide/cron/)) |
 | `durable` | `boolean` | `false` | SQLite: bypass write buffer and commit synchronously |
 | `lifo` | `boolean` | `false` | Newest first within equal priority (priority still wins) |
-| `group` | `{ id, priority?, maxSize? }` | - | Assign a fair [Job Group](/guide/queue/groups/) (`priority` 0-first ascending, `maxSize` pending cap) |
-| `parent` | `{ id, queue }` | - | Link as child of an existing pending parent job (atomic across queues) |
+| `group` | `{ id, priority?, maxSize? }` | - | Fair [Job Group](/guide/queue/groups/) (`priority` 0-first ascending, `maxSize` pending cap) |
+| `parent` | `{ id, queue }` | - | Link atomically as child of an existing pending parent job |
 | `stackTraceLimit` | `number` | `10` | Max stack trace lines stored per failure |
-| `timestamp` | `number` | `Date.now()` | Override job creation timestamp (`createdAt`) |
-| `failParentOnFailure` | `boolean` | `false` | Flow child: fail parent immediately on terminal child failure |
-| `continueParentOnFailure` | `boolean` | `false` | Flow child: promote parent immediately with recorded failure |
-| `ignoreDependencyOnFailure` | `boolean` | `false` | Flow child: record failure and drop dependency |
-| `removeDependencyOnFailure` | `boolean` | `false` | Flow child: silently drop dependency on failure |
-| `keepLogs` / `sizeLimit` / `debounce` | compat metadata | - | Stored for BullMQ compatibility; not enforced automatically (use `clearJobLogs` and `deduplication`) |
+| `timestamp` | `number` | `Date.now()` | Override job creation timestamp |
+| `failParentOnFailure` / `continueParentOnFailure` / `ignoreDependencyOnFailure` / `removeDependencyOnFailure` | `boolean` | `false` | Child failure policies for [FlowProducer](/guide/flow/#child-failure-policies) |
 
-<details>
-<summary>Admission validation, negative delays, timeouts, and parent edge cases</summary>
-
-- **Numeric validation:** Same rules embedded and over TCP (`addBulk()` throws `jobs[i]: ...` and admits nothing). Numeric strings like `'3'` parse; rejects non-numbers, `NaN`, infinities (except `attempts`, up to `2,147,483,647`), negative `timeout`/wire `ttl`/`backoff`/`delay`/`maxDelay`, `maxDelay > 86,400,000` (1 day), non-positive `repeat.every`, and out-of-range `timestamp`. `attempts <= 0` runs once, fractional `attempts` round up, and durations above ~136,900 years clamp.
-- **Negative `delay` & `lifo`:** Negative `delay` sets `runAt = now + delay` in the past, so `{ delay: runAt - Date.now() }` is safe even after `runAt` passes (PostgreSQL `changeDelay()` with a negative value applies as "now"). At equal priority, LIFO runs newest-first ahead of FIFO, but higher priority always wins.
-- **Grouped priority:** Top-level `priority` applies to ungrouped jobs. `group.priority` accepts `0..2,097,151` (`0` highest, positive ascending); `group.maxSize` requires a positive safe integer.
-- **Authoritative `timeout`:** Measured from active start with an exact deadline timer (never rounded to a sweep). Late processor outcomes for a timed-out lease generation are ignored without emitting a contradictory Worker event.
-- **Atomic `parent` link:** `parent: { id, queue }` moves an existing pending parent to `waiting-children` atomically across embedded, TCP, and `addBulk()`; missing, active, completed, or failed parents reject the child cleanly.
-
-</details>
-
-**Next steps:** Prevent duplicates with [Deduplication](/guide/queue/deduplication/), consume live worker output via `queue.streamJob()` / `queue.getJobStream()` in [Job Streaming & SSE](/guide/streaming/), operate live queues in [Querying, Control & Metrics](/guide/queue/manage/), or start consuming with [Workers](/guide/worker/).
+**Next:** [Deduplication](/guide/queue/deduplication/) · [Inspect & Control](/guide/queue/manage/) · [Job Groups](/guide/queue/groups/) · [Live Streaming](/guide/streaming/) · [Worker API](/guide/worker/)

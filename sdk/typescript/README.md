@@ -23,7 +23,7 @@ One canonical API (`Queue`, `Worker`, `FlowProducer`, `QueueEvents`, `Bunqueue`,
 ---
 
 - **Canonical single-source client.** Built directly from `bunqueue/client` with portable Node I/O adapters — identical options, semantics, and types across every JS runtime.
-- **Fast binary TCP transport.** Pipelined MessagePack framing, load-aware connection pooling, automatic `add()` batching, batched `ACKB` settlement, and zero-copy frame parsing. Only one runtime dependency (`msgpackr`).
+- **Fast binary TCP transport.** Pipelined MessagePack framing, load-aware connection pooling, automatic `add()` batching, batched `ACKB` settlement, and zero-copy frame parsing. Zero runtime dependencies.
 - **Production-hardened.** Lease heartbeats, automatic reconnect & re-subscription, TLS / mTLS / SNI & Unix domain sockets, `BQ_TOKEN` / `BUNQUEUE_TOKEN` auth fallback, circuit breakers, and typed `BrokerAdmin`.
 - **Zero-config strict TypeScript.** Self-contained declarations verified under `strict`, `NodeNext`, and `skipLibCheck: false` without requiring `bun-types`.
 
@@ -94,7 +94,7 @@ The worker prints `Processing: hello@example.com` and keeps listening until you 
 - **TCP is the default.** You do not need to pass `embedded: false` unless `BUNQUEUE_EMBEDDED=1` may be set in your environment. Embedded mode requires Bun; on Node.js, Deno, and Workers, `embedded: true` throws immediately.
 - **Auth env fallback.** If `connection.token` is omitted, the client automatically reads `BQ_TOKEN` or `BUNQUEUE_TOKEN`.
 - **ESM only, bundler-friendly.** Use `import` (or dynamic `await import('bunqueue-client')` from CommonJS). The published bundle has no top-level `await`, so `esbuild --bundle --format=cjs` works cleanly.
-- **Cloudflare Workers & Deno.** On Workers, set `connection: { poolSize: 1, tls: true }` (respecting Cloudflare's 6-connection cap) and call `await queue.disconnect()` in `finally`. On Deno, `msgpackr-extract` script warnings are harmless (pure-JS fallback is identical); pass `--minimum-dependency-age=0` during a release's first 24 hours.
+- **Cloudflare Workers & Deno.** On Workers, set `connection: { poolSize: 1, tls: true }` (respecting Cloudflare's 6-connection cap) and call `await queue.disconnect()` in `finally`. On Deno, zero native addon install scripts run; pass `--minimum-dependency-age=0` during a release's first 24 hours.
 
 ## Production recipes
 

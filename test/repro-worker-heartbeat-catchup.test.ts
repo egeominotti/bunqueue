@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { EventEmitter } from 'node:events';
 import type { Socket, TCPSocketListener } from 'bun';
-import { pack, unpack } from 'msgpackr';
+import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../src/shared/msgpack';
 import { Worker } from '../src/client/worker';
 import { startHeartbeat, type HeartbeatDeps } from '../src/client/worker/workerHeartbeat';
 import type { TcpConnection } from '../src/client/worker/types';

@@ -9,175 +9,95 @@ head:
 ---
 
 import { Aside } from '@astrojs/starlight/components';
-import TldrCard from '@components/diagrams/TldrCard.astro';
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">sdks · rust</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Rust SDK with <em>verified rustls TLS.</em></h1>
-  <p class="bq-hero-sub">Official Rust 1.85+ crate speaking bunqueue TCP protocol v3 with bounded threaded workers, automatic lock heartbeats, atomic flows, and zero insecure TLS modes.</p>
-</div>
-
-<TldrCard
-  items={[
-    'Install with cargo add bunqueue-client (0.2.0+ required for protocol v3 and atomic PUSHF flows; Rust 1.85+ edition 2024).',
-    'TLS uses rustls with system trust roots or custom ca_file and deliberately exposes no insecure skip-verify escape hatch.',
-    'Worker runs up to concurrency processor threads, renews leases on an independent heartbeat connection, and distinguishes ProcessError::retryable vs ProcessError::unrecoverable.',
-    'Telemetry callbacks run outside connection locks with full panic isolation and never expose tokens or payloads.',
-  ]}
-/>
-
-<DocIsoDiagram id="guide/sdks/rust" />
-
-## Install & connect
-
-Add `bunqueue-client` (`0.2.0+`, Rust 1.85+ edition 2024) and configure `ConnectionOptions` with system or custom `rustls` roots:
+Official Rust 1.85+ (edition 2024) crate over binary MessagePack TCP (`0.2.0+` for protocol v3) with bounded threaded workers, independent lease heartbeats, verified `rustls` TLS, and atomic flows.
 
 ```bash
 cargo add bunqueue-client
 ```
 
+## Produce & process jobs
+
 ```rust
 use std::{path::PathBuf, time::Duration};
-use bunqueue_client::{ConnectionOptions, Queue, TlsOptions};
+use bunqueue_client::{ConnectionOptions, JobOptions, ProcessError, Queue, TlsOptions, Value, Worker, WorkerOptions};
 
-let queue = Queue::new("emails", ConnectionOptions {
-    host: "queue.example.com".into(), port: 6789, token: std::env::var("BUNQUEUE_TOKEN").ok(),
+let conn = ConnectionOptions {
+    host: "queue.example.com".into(),
+    port: 6789,
+    token: std::env::var("BUNQUEUE_TOKEN").ok(),
     tls: Some(TlsOptions { ca_file: Some(PathBuf::from("./ca.pem")) }), // or TlsOptions::default()
-    connect_timeout: Duration::from_secs(10), command_timeout: Duration::from_secs(30), ..Default::default()
-});
-```
+    connect_timeout: Duration::from_secs(10),
+    command_timeout: Duration::from_secs(30),
+    ..Default::default()
+};
 
-<Aside type="note" title="Strict TLS verification">
-  Rust intentionally omits a skip-verify flag; pass self-signed dev certs via `TlsOptions { ca_file: Some(...) }`. Auth tokens are redacted from `Debug` output.
-</Aside>
-
-## Produce jobs
-
-Enqueue MessagePack payloads with `queue.add(...)` or batch in one round-trip via `queue.add_bulk(...)` (custom IDs preserved):
-
-```rust
-use bunqueue_client::{ConnectionOptions, JobOptions, Queue, Value};
-
-let queue = Queue::new("inference", ConnectionOptions::default());
+let queue = Queue::new("inference", conn.clone());
 let data = Value::Map(vec![(Value::from("prompt"), Value::from("Explain Raft"))]);
-let job = queue.add("chat", data, JobOptions {
-    job_id: Some("chat-42".into()),
-    priority: Some(10),
-    weight: Some(4_200),
-    tags: vec!["gpu:h100".into(), "region:eu".into()],
-    attempts: Some(5),
-    durable: Some(true),
+queue.add("chat", data, JobOptions {
+    job_id: Some("chat-42".into()), priority: Some(10), weight: Some(4_200),
+    tags: vec!["gpu:h100".into(), "region:eu".into()], attempts: Some(5), durable: Some(true),
     ..Default::default()
 })?;
-queue.close();
+
+let worker = Worker::new("inference", |job| {
+    if job.data().is_nil() {
+        return Err(ProcessError::unrecoverable("empty payload"));
+    }
+    job.stream_event("token", Value::from("Hello"))
+        .map_err(|e| ProcessError::retryable(e.to_string()))?;
+    deliver(job.data())
+        .map(|_| Value::from(job.processed_by().unwrap_or_default()))
+        .map_err(|e| ProcessError::retryable(e.to_string()))
+}, WorkerOptions {
+    connection: conn,
+    name: Some("gpu-eu-1".into()),
+    concurrency: 8, batch_size: 10, lock_ttl_ms: 30_000,
+    heartbeat_interval: Some(Duration::from_secs(10)),
+    tags: vec!["gpu:h100".into(), "region:eu".into()],
+    ..Default::default()
+});
+worker.run()?; // or worker.run_once()?
 ```
 
-## Process jobs
+<Aside type="note" title="Strict rustls verification">
+  Rust intentionally omits an insecure skip-verify flag; trust self-signed dev certs via `TlsOptions { ca_file: Some(...) }`. Auth tokens are redacted from `Debug` output.
+</Aside>
 
-Processors return `Result<Value, ProcessError>` (`ProcessError::retryable` follows backoff; `ProcessError::unrecoverable` skips retries to DLQ), while an independent heartbeat connection renews leases:
+<DocIsoDiagram id="guide/sdks/rust" />
 
-```rust
-use std::time::Duration;
-use bunqueue_client::{ProcessError, Value, Worker, WorkerOptions};
-
-let worker = Worker::new(
-    "inference",
-    |job| {
-        if job.data().is_nil() {
-            return Err(ProcessError::unrecoverable("empty payload"));
-        }
-        job.stream_event("token", Value::from("Hello"))
-            .map_err(|err| ProcessError::retryable(err.to_string()))?;
-        let _claimed_by = job.processed_by();
-        deliver(job.data())
-            .map(|_| Value::from("done"))
-            .map_err(|err| ProcessError::retryable(err.to_string()))
-    },
-    WorkerOptions {
-        name: Some("gpu-eu-1".into()),                      // optional display name (1..256 chars; stamps job.processed_by())
-        concurrency: 8,
-        batch_size: 10,
-        poll_timeout_ms: 5_000,
-        lock_ttl_ms: 30_000,
-        heartbeat_interval: Some(Duration::from_secs(10)), // None disables heartbeats
-        tags: vec!["gpu:h100".into(), "region:eu".into()], // ALL (@>) capability routing
-        min_wait_ms: 0,                                    // optional spillover age (ms)
-        min_waiting: 0,                                    // optional spillover backlog depth
-        ..Default::default()
-    },
-);
-
-worker.run()?; // blocking loop (or worker.run_once()? for bounded ticks)
-```
-
-Log or record per-job metrics directly in your processor (Rust has no async worker event callbacks), and observe transport/retry events via `telemetry` below.
-
-## Query, control, and atomic flows
-
-Query jobs, control queues/DLQ, and submit atomic `PUSHF` trees or chains via `FlowProducer`:
+## Query, streaming, flows, and telemetry
 
 ```rust
-let job = queue.get_job(&id)?;            // Option<Job>
+let job = queue.get_job(&id)?;
 let state = queue.get_state(&id)?;
 let result = queue.wait_for_job(&id, 30_000)?;
 let counts = queue.get_job_counts()?;
 
-// Live stream + replay (job.stream / stream_event -> queue.stream_job / get_job_stream)
 let mut sub = queue.stream_job(&id, 0)?;
 while let Some(ev) = sub.next_event()? {
     println!("{ev:?}");
 }
-let snapshot = queue.get_job_stream(&id, 0, Some(100))?;
 
 queue.pause()?;
-let dropped = queue.drain()?;
+queue.drain()?;
 queue.retry_dlq(None, None)?;
-```
 
-`FlowProducer` compiles trees and dependency chains locally and sends one atomic `PUSHF` command:
-
-```rust
-use bunqueue_client::{ChainStep, ConnectionOptions, FlowJob, FlowProducer, JobOptions, Value};
-
+// Atomic trees & chains via PUSHF
 let producer = FlowProducer::new(ConnectionOptions::default());
-
-// Parent waits for children
-let root = producer.add(FlowJob {
-    name: "send-summary".into(),
-    queue_name: "reports".into(),
+producer.add(FlowJob {
+    name: "send-summary".into(), queue_name: "reports".into(),
     data: Value::Map(vec![(Value::from("account"), Value::from("acme"))]),
     options: JobOptions { job_id: Some("summary-acme".into()), ..Default::default() },
     children: vec![FlowJob {
-        name: "build-report".into(),
-        queue_name: "reports".into(),
-        data: Value::Map(Vec::new()),
-        options: JobOptions::default(),
-        children: Vec::new(),
+        name: "build-report".into(), queue_name: "reports".into(),
+        data: Value::Map(Vec::new()), options: JobOptions::default(), children: Vec::new(),
     }],
 })?;
-
-// Sequential chain
-let ids = producer.add_chain(vec![
-    ChainStep { name: "extract".into(), queue_name: "etl".into(), data: Value::Nil, options: JobOptions::default() },
-    ChainStep { name: "transform".into(), queue_name: "etl".into(), data: Value::Nil, options: JobOptions::default() },
-])?;
 producer.close();
 ```
 
-## Telemetry and wire safety
+Attach `telemetry: Some(Arc::new(|event| tracing::debug!(?event)))` on `ConnectionOptions` for panic-isolated telemetry. All errors return `bunqueue_client::Error` (`thiserror`), and integers outside int32 travel as float64 (pass 64-bit snowflake IDs as strings).
 
-```rust
-use std::sync::Arc;
-use bunqueue_client::{ConnectionOptions, Queue, TelemetryCallback};
-
-let telemetry: TelemetryCallback = Arc::new(|event| tracing::debug!(?event));
-let queue = Queue::new("emails", ConnectionOptions { telemetry: Some(telemetry), ..Default::default() });
-```
-
-All errors return variants of the `bunqueue_client::Error` enum (`thiserror`). Integers outside int32 serialize as float64 (exact up to `2^53`); pass 64-bit snowflake IDs as strings.
-
-## See also
-
-- [SDKs Overview](/guide/sdks/): cross-language wire guarantees and options table
-- [docs.rs API Docs](https://docs.rs/bunqueue-client/latest/bunqueue_client/) · [Source & Changelog](https://github.com/egeominotti/bunqueue/tree/main/sdk/rust)
+Next: [SDKs Overview](/guide/sdks/) · [docs.rs](https://docs.rs/bunqueue-client/latest/bunqueue_client/) · [Source](https://github.com/egeominotti/bunqueue/tree/main/sdk/rust)

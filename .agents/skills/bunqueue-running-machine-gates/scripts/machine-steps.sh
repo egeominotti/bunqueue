@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Runs the gate steps inside one disposable OrbStack Machine. machine-gate.sh copies
-# it into the Machine and starts it; run machine-gate.sh, not this script. Keep it
-# compatible with bash 3.2: machine-gate.sh also runs --content-hash on macOS.
+# Runs the gate steps inside one fresh disposable Proxmox Debian 13 VM.
+# proxmox-gate.sh copies it into the VM and starts it; run proxmox-gate.sh, not this
+# script. Keep bash 3.2 compatible: proxmox-gate.sh also runs --content-hash on macOS.
 set -euo pipefail
 
 readonly ALL_STEPS='unit,tcp,embedded,typecheck,format,tinyfs'
@@ -13,11 +13,11 @@ Usage: machine-steps.sh [--repo DIR] [--out DIR] [--steps LIST] [--bun-version V
                         [--dry-run]
        machine-steps.sh --content-hash DIR
 
-Inside a disposable OrbStack Machine: records the environment in OUT/environment.txt,
-then runs install, build-client and the selected steps in DIR, writing one
-OUT/<step>.log and one OUT/steps.tsv row per step, and touches OUT/DONE at the end.
-A step that cannot start because install or build-client failed gets exit 125. No
-node->bun shim is installed: the Machine stays Bun-only.
+Inside a fresh disposable Proxmox Debian 13 VM: records the environment in
+OUT/environment.txt, then runs install, build-client and the selected steps in DIR,
+writing one OUT/<step>.log and one OUT/steps.tsv row per step, and touches OUT/DONE
+at the end. A step that cannot start because install or build-client failed gets
+exit 125. No node->bun shim is installed: the VM stays Bun-only.
 
 --content-hash prints one SHA-256 over the content of every file and the target of
 every symlink below DIR; macOS and Linux print the same value for the same tree.
@@ -63,8 +63,8 @@ content_hash() {
 }
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-repo="$HOME/bunqueue"
-out="$HOME/gate-out"
+repo="${HOME:-/tmp}/bunqueue"
+out="${HOME:-/tmp}/gate-out"
 steps=$ALL_STEPS
 bun_version=''
 dry_run=0

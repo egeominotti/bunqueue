@@ -5,7 +5,8 @@ import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
-import { pack, Unpackr } from 'msgpackr';
+import { decodeMessagePackFrame } from '../src/msgpack-decode.js';
+import { encodeMessagePack as pack } from '../src/msgpack-encode.js';
 import { Backpressure } from '../src/backpressure.js';
 import { Connection } from '../src/connection.js';
 import { ConnectionPool } from '../src/connection-pool.js';
@@ -15,7 +16,6 @@ import type { TelemetryEvent } from '../src/observability.js';
 import { openSocket } from '../src/socket-factory.js';
 import { resolveWorkerOptions } from '../src/validation.js';
 
-const unpackr = new Unpackr({ useRecords: false, mapsAsObjects: true });
 const reply = (o: Record<string, unknown>): Buffer => frame(pack(o));
 
 async function rpcServer(onMsg: (m: Record<string, unknown>, s: Socket) => void, path?: string) {
@@ -25,7 +25,7 @@ async function rpcServer(onMsg: (m: Record<string, unknown>, s: Socket) => void,
     s.on('error', () => {});
     const p = new FrameParser();
     s.on('data', (c) => {
-      for (const f of p.addData(c)) onMsg(unpackr.unpack(f) as Record<string, unknown>, s);
+      for (const f of p.addData(c)) onMsg(decodeMessagePackFrame(f) as Record<string, unknown>, s);
     });
   });
   await new Promise<void>((r) => (path ? srv.listen(path, r) : srv.listen(0, '127.0.0.1', r)));

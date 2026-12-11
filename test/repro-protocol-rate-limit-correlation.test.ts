@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { pack, unpack } from 'msgpackr';
+import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../src/shared/msgpack';
 import { QueueManager } from '../src/application/queueManager';
 import { FrameParser } from '../src/infrastructure/server/protocol';
 import { getRateLimiter, stopRateLimiter } from '../src/infrastructure/server/rateLimiter';

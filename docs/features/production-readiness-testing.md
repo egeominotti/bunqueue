@@ -1,90 +1,41 @@
-# Production Readiness End-to-End Test
+# Production Readiness End-to-End Testing
+
+> **Category:** Verification · **Source:** `test/production-readiness-e2e.test.ts`, `test/production-backpressure-torture.test.ts`
 
 ## Purpose
 
-`test/production-readiness-e2e.test.ts` is the repository's compact
-company-style acceptance scenario for bunqueue.
-`test/production-backpressure-torture.test.ts` extends it with a configurable
-massive durable backlog. Together they complement isolated unit, TCP, embedded,
-model-based, and sandbox suites by driving the public `Queue`/`Worker` API
-across real TCP sockets while the broker persists state in a temporary SQLite
-database.
+Deterministic end-to-end acceptance and durable-backlog stress suites driving public `Queue`/`Worker` APIs over real loopback TCP sockets backed by temporary SQLite databases. They complement unit, embedded, TCP script, model-based, and sandbox suites (they are acceptance/stress evidence, not publishable throughput benchmarks or `SIGKILL` crash tests).
 
-## Scenario
+## Production Readiness Scenario (`test/production-readiness-e2e.test.ts`)
 
-The test models a durable order-processing workload:
+Models a durable order-processing workload across two graceful broker restarts:
 
-1. A producer connects over TCP, applies a server-side concurrency limit, and
-   submits a durable mixed batch with normal, prioritized, delayed, transiently
-   failing, permanently failing, and custom-ID-idempotent jobs.
-2. The broker performs a graceful rolling restart before any worker consumes
-   the batch.
-3. Two independent workers reconnect with more combined local capacity than
-   the broker limit, process jobs with lock renewal, retry transient errors, and
-   route exhausted errors to the DLQ.
-4. The test checks HTTP health and Prometheus output.
-5. After the workers shut down, the broker restarts again and a fresh client
-   verifies terminal state directly from recovered SQLite data.
+1. Producer connects over TCP, sets a server-side concurrency limit, and enqueues a durable mixed batch (normal, prioritized, delayed, transient-failing, permanent-failing, and duplicate custom-ID jobs).
+2. Broker gracefully restarts before workers connect.
+3. Two workers with combined local concurrency exceeding the broker limit process jobs with lock renewal, retry transient errors, and route exhausted failures to DLQ while HTTP health and Prometheus metrics are checked.
+4. Broker restarts a second time; a fresh client verifies final state from recovered SQLite.
 
-## Invariants checked
-
-- No accepted durable job is lost across either restart.
-- A repeated custom job ID causes one execution and one successful side effect.
-- Successful application effects occur exactly once even when queue-level
-  retries invoke the processor more than once.
-- Prioritized jobs start before the normal backlog and delayed jobs do not run
-  early.
-- The persisted server concurrency limit remains authoritative across restart,
-  even with two workers whose combined local concurrency is higher.
-- Transient failures retry and complete; permanent failures exhaust their
-  attempts and appear exactly once each in the DLQ.
-- Final counts, individual successful job states, health, the global completion
-  gauge, and the exported per-queue DLQ gauge agree.
-- A second broker restart produces no waiting, active, delayed, or resurrected
-  work.
-
-## Running it
+**Checked invariants:** zero job loss across both restarts; duplicate custom ID executes once; successful application effects occur exactly once despite retries; priority and delay ordering respected; persisted server concurrency limit enforced across restarts; final counts, individual states, health, global completion gauge, and per-queue DLQ gauge agree; zero resurrected work after the second restart.
 
 ```bash
 BUNQUEUE_EMBEDDED=1 bun test test/production-readiness-e2e.test.ts
 ```
 
-The test uses dynamic loopback ports, a unique queue name, and a unique
-temporary SQLite directory. Cleanup closes workers, clients, TCP/HTTP servers,
-the `QueueManager`, and removes SQLite files even when an assertion fails.
+Uses dynamic ports, unique queue/temp SQLite dirs, and full cleanup on failure.
 
-This scenario is deterministic acceptance evidence, not a load benchmark or a
-hard-crash test. Throughput claims require native benchmark runs, while
-`SIGKILL`, generated lifecycle histories, and broader transport coverage remain
-the responsibility of the model-based and isolated sandbox suites.
+## Flow Durability Crash Matrix
 
-Flow durability has an additional deterministic crash matrix:
-`repro-model-flow-batch-parent-persistence.test.ts` reproduces the minimized
-fast-check ACKB history and interrupts single/optimized result ACK paths before
-dependency flushing. `repro-dependency-completion-retention.test.ts` applies a
-small retention cap, restart/eviction pressure, custom-ID reuse, stall-late-ACK,
-queue obliteration, and an injected SQLite transaction failure.
-`repro-dependency-completion-pinning.test.ts` adds oversized ACKB, late-parent,
-shared-parent, reduced-cap recovery, and parent-obliteration cases. Together
-they assert that a removed child has either its live row or one durable,
-payload-free proof (never neither), that a live reverse edge owns its proof until
-checkpoint, and that recovery is idempotent.
+Deterministic crash/retention regressions complementing production readiness:
 
-## Durable backpressure torture test
+- `test/repro-model-flow-batch-parent-persistence.test.ts`: interrupts single and optimized batch ACK paths before dependency flushing.
+- `test/repro-dependency-completion-retention.test.ts`: low retention caps, restart/eviction pressure, custom-ID reuse, late ACK after stall, obliterate, and injected SQLite transaction failure.
+- `test/repro-dependency-completion-pinning.test.ts`: oversized `ACKB`, late/shared parents, reduced-cap recovery, and parent obliteration.
 
-The torture scenario bulk-enqueues durable jobs while no consumers are
-available, checks the full backlog, restarts the broker, and verifies that
-SQLite recovery reconstructs the entire queue. Four public TCP workers then
-drain it with 128 aggregate processor slots, batched pulls and ACKs, lock
-renewal, and a concurrent HTTP health probe.
+Together they prove a removed child retains either its live row or one durable payload-free proof (never neither), live reverse edges own their proof until checkpoint, and recovery is idempotent.
 
-It asserts unique accepted IDs, zero worker errors/failures, exactly one
-application effect and one completed event per job, no non-terminal work after
-drain, bounded health-probe latency, and an exact SQLite terminal-state count.
-It logs enqueue/drain time, health p99, RSS, and database/WAL size.
+## Durable Backpressure Torture (`test/production-backpressure-torture.test.ts`)
 
-The sandbox uses 5,000 jobs. A native high-pressure campaign is selected
-without editing source:
+Enqueues a full durable backlog offline, restarts the broker to verify SQLite reconstruction, then drains with 4 TCP workers (128 aggregate slots), batched pulls/ACKs, lock renewal, and concurrent HTTP health probes. Asserts unique IDs, zero errors/failures, exact single effect + completion event per job, bounded health p99, and exact SQLite terminal count (default `5,000` jobs in sandbox):
 
 ```bash
 PRODUCTION_BACKPRESSURE_JOBS=100000 \
@@ -92,35 +43,13 @@ RATE_LIMIT_MAX_REQUESTS=1000000 \
 bun test test/production-backpressure-torture.test.ts
 ```
 
-For raw protocol stress above the default 10,000 requests per 60-second client
-security limit, explicitly raise `RATE_LIMIT_MAX_REQUESTS`. Otherwise the test
-measures the anti-abuse boundary instead of queue-engine capacity.
+Raise `RATE_LIMIT_MAX_REQUESTS` explicitly above the `10,000 / 60 s` anti-abuse default when benchmarking raw protocol capacity.
 
-## Weekly SDK soak profiles
+## Weekly SDK Soaks & Fixture Isolation
 
-The scheduled SDK workflow runs each official client's sustained profile
-against a disposable real broker for 15 minutes. These profiles deliberately
-reuse long-lived connections and can exceed the production protocol limit
-while checking connection health, queue visibility, cleanup, and memory
-telemetry.
+- Scheduled 15-minute SDK soak profiles run with `RATE_LIMIT_MAX_REQUESTS=1000000` so long-lived test connections do not hit the anti-abuse cap; push/PR CI retains the `10,000` production default. Weekly dependency advisories run in the separate `SDK Security` workflow.
+- **Fixture port rule:** TypeScript SDK fixtures reserve only `TCP_PORT` and set `HTTP_PORT=0` for kernel-allocated HTTP ports — never derive HTTP as `TCP_PORT + 1` (causes bind collisions in parallel runs).
 
-On scheduled runs the workflow therefore sets
-`RATE_LIMIT_MAX_REQUESTS=1000000`; reusable calls from ordinary push and
-pull-request CI retain the `10000` production default. This prevents the
-anti-abuse boundary from terminating a soak without weakening ordinary
-validation or changing the broker default. SDK control operations must still
-assert their public return contract during sustained soak runs.
+## Related Docs
 
-Dependency advisory checks run on the same weekly cadence in the separate
-`SDK Security` workflow, isolating weekly advisory audits from per-commit and
-scheduled soak SDK execution. The
-general sandbox image includes the CI, SDK, SDK release, and security workflow
-definitions needed by their regression tests, so graph validation runs with
-the same filesystem isolation as the rest of the unit suite. It also includes
-the TypeScript fixture harnesses inspected by the port-allocation regression.
-
-TypeScript SDK fixtures reserve only the TCP port that clients need to know.
-They set `HTTP_PORT=0`, allowing the kernel to allocate an independent HTTP
-listener for every spawned broker. Never derive the HTTP fixture port as
-`TCP_PORT + 1`: parallel or nested fixtures can already own that adjacent
-port, causing a bind failure that otherwise appears as a startup timeout.
+- [Model-Based Testing](./model-based-testing.md) · [Core Public API E2E](./core-public-api-e2e.md) · [Benchmarks](./benchmarks.md) · [Testing](../testing.md)

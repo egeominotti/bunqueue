@@ -48,6 +48,11 @@
 !docs/src/content/docs/**
 !docs/src/data/
 !docs/src/data/firstJob.ts
+!docs/src/data/tutorialLessons.ts
+!docs/src/data/tutorialLessons1.ts
+!docs/src/data/tutorialLessons2.ts
+!docs/src/data/tutorialLessons3.ts
+!docs/src/data/tutorialLessons4.ts
 !docs/src/data/apiVersions.json
 !docs/src/data/benchmark-vs-bullmq.json
 !docs/src/data/isoDiagrams/
@@ -57,6 +62,8 @@
 !docs/scripts/validate-discovery-artifacts.ts
 !docs/scripts/validate-discovery-seo.ts
 !docs/src/lib/
+!docs/src/lib/tutorial/
+!docs/src/lib/tutorial/**
 !docs/src/lib/reference-seo.ts
 !docs/src/lib/rehypeTableLabels.ts
 !docs/src/lib/changelogParser.ts

@@ -86,7 +86,17 @@ export async function validateDiscoveryArtifacts(
   // 5. Vercel Accept: text/markdown rewrites must never catch directory HTML routes lacking a .md twin
   const vercel = JSON.parse(await readFile(join(docsRoot, 'vercel.json'), 'utf8')) as {
     rewrites?: { source: string; destination: string; has?: { key: string; value: string }[] }[];
+    redirects?: { source: string; destination: string; permanent?: boolean }[];
   };
+  if (vercel.redirects?.length) {
+    const redirectSources = new Set(vercel.redirects.map((r) => r.source));
+    for (const rule of vercel.redirects) {
+      const targetPath = rule.destination.replace(/#.*$/, '');
+      if (redirectSources.has(targetPath)) {
+        failures.push(`vercel.json redirect chain: ${rule.source} -> ${rule.destination}`);
+      }
+    }
+  }
   const mdRewrite = vercel.rewrites?.find((r) => r.destination === '/:path.md');
   if (mdRewrite) {
     const reMatch = /^\/:path\((.+)\)\/$/.exec(mdRewrite.source);

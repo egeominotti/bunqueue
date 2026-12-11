@@ -13,38 +13,24 @@ head:
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
-import TldrCard from '@components/diagrams/TldrCard.astro';
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">guide · streaming</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Stream tokens &amp; events straight from <em>workers.</em></h1>
-  <p class="bq-hero-sub">Emit incremental chunks from active workers via <code>job.stream()</code> and consume them in real time over SDK subscriptions or HTTP SSE <code>GET /jobs/:id/stream</code> with bounded replay, retry continuity, and PostgreSQL HA fan-out.</p>
-</div>
+Emit incremental chunks (such as LLM tokens or progress events) from active workers via `job.stream()` and consume them live with bounded replay over SDK subscriptions (`queue.streamJob()`) or browser HTTP SSE (`GET /jobs/:id/stream`).
 
-<TldrCard
-  title="In 30 seconds"
-  items={[
-    'Workers emit typed JSON chunks via job.stream(data, { event? }) (default event "chunk"), fenced by the active lease token so stale or timed-out attempts cannot pollute the stream.',
-    'Clients consume live + missed chunks via queue.streamJob(id), one-shot queue.getJobStream(id), or browser HTTP SSE GET /jobs/:id/stream (Last-Event-ID / ?afterSeq=).',
-    'Bounded & zero-overhead: max 1,024 chunks or 2 MiB per job (64 KiB/chunk), 10,000-job LRU, 5 min post-terminal TTL, zero SQLite DDL, zero overhead on non-streaming jobs.',
-    'Multi-broker HA ready: PostgreSQL schema v27 persists chunks in bunqueue_job_streams with cross-broker NOTIFY wakeups and guaranteed pre-done flush even with removeOnComplete: true.',
-  ]}
-/>
+## Emit and consume in your SDK
 
-<DocIsoDiagram id="guide/streaming" />
-
-## 1. Emit Chunks from a Worker (`job.stream()`)
-
-Call `job.stream()` inside any active worker processor. Every chunk receives a strictly increasing 1-based sequence number (`seq`) and broker timestamp, and is automatically fenced with the active job lease token when locks are enabled.
+Every chunk receives a strictly increasing 1-based `seq` and is automatically fenced by the active job lease token. Omitting `event` defaults to `'chunk'` (`1..64` chars, cannot be `'done'`).
 
 <Tabs syncKey="lang">
 <TabItem label="TypeScript">
 
 ```typescript
-import { Worker } from 'bunqueue/client';
+import { Queue, Worker } from 'bunqueue/client';
 
-const worker = new Worker<{ prompt: string }>('llm', async (job) => {
+const queue = new Queue<{ prompt: string }>('llm');
+
+// Worker emits incremental tokens
+new Worker<{ prompt: string }>('llm', async (job) => {
   let fullText = '';
   for await (const delta of callLlmStream(job.data.prompt)) {
     fullText += delta;
@@ -52,13 +38,24 @@ const worker = new Worker<{ prompt: string }>('llm', async (job) => {
   }
   return { text: fullText };
 });
+
+// Client consumes live chunks + automatic replay after `afterSeq`
+const job = await queue.add('chat', { prompt: 'Explain Raft consensus' });
+const ac = new AbortController();
+for await (const ev of queue.streamJob(job.id, { afterSeq: 0, signal: ac.signal })) {
+  if (ev.type === 'chunk') process.stdout.write(String((ev.data as { delta: string }).delta));
+  else if (ev.type === 'done') console.log('\nFinished:', ev.state, ev.result ?? ev.error);
+}
+
+// Or fetch a one-shot replay snapshot
+const snapshot = await queue.getJobStream(job.id, { afterSeq: 0, limit: 100 });
 ```
 
 </TabItem>
 <TabItem label="Python">
 
 ```python
-from bunqueue import Worker
+from bunqueue import Queue, Worker
 
 def process(job):
     tokens = []
@@ -67,94 +64,15 @@ def process(job):
         job.stream({"delta": delta}, event="token")
     return {"text": "".join(tokens)}
 
-worker = Worker("llm", process, host="localhost", port=6789)
-worker.run()
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-worker := bunqueue.NewWorker("llm", func(job *bunqueue.Job) (any, error) {
-    for _, delta := range []string{"Hello", " ", "world"} {
-        if _, err := job.Stream(map[string]any{"delta": delta}, "token"); err != nil {
-            return nil, err
-        }
-    }
-    return map[string]any{"text": "Hello world"}, nil
-}, bunqueue.WorkerOptions{Host: "localhost", Port: 6789})
-worker.Run()
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-```rust
-use bunqueue_client::{ProcessError, Value, Worker, WorkerOptions};
-
-let worker = Worker::new("llm", |job| {
-    for delta in ["Hello", " ", "world"] {
-        job.stream_event("token", Value::from(delta))
-            .map_err(|e| ProcessError::retryable(e.to_string()))?;
-    }
-    Ok(Value::from("Hello world"))
-}, WorkerOptions::default());
-worker.run()?;
-```
-
-</TabItem>
-</Tabs>
-
-### Event naming & SandboxedWorker ordering
-
-- **Default event:** omitting `event` uses `'chunk'`. Custom event names must be `1..64` characters, cannot contain `\r`, `\n`, or `\0`, and cannot use the reserved terminal name `'done'`.
-- **`SandboxedWorker` support:** isolated worker processes forward `job.stream()` calls over IPC and flush all pending stream chunks in order **before** sending `ACK` or `FAIL`, so consumers never see `done` ahead of the final token.
-
-## 2. Consume Streams in SDKs (`streamJob` & `getJobStream`)
-
-Use `streamJob` for live streaming (with automatic replay of missed buffered chunks from `afterSeq`) and `getJobStream` for one-shot polling or pagination.
-
-<Tabs syncKey="lang">
-<TabItem label="TypeScript">
-
-```typescript
-import { Queue } from 'bunqueue/client';
-
-const queue = new Queue('llm');
-const job = await queue.add('chat', { prompt: 'Explain Raft consensus' });
-
-// Live stream + automatic replay of chunks with seq > afterSeq
-const ac = new AbortController();
-for await (const ev of queue.streamJob(job.id, { afterSeq: 0, signal: ac.signal })) {
-  if (ev.type === 'chunk') {
-    process.stdout.write(String((ev.data as { delta: string }).delta));
-  } else if (ev.type === 'done') {
-    console.log('\nFinished:', ev.state, ev.result ?? ev.error);
-  }
-}
-
-// One-shot buffered replay snapshot
-const snapshot = await queue.getJobStream(job.id, { afterSeq: 0, limit: 100 });
-// snapshot: { chunks, closed, state?, truncated, result?, error? }
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-from bunqueue import Queue
-
 queue = Queue("llm", host="localhost", port=6789)
 job = queue.add("chat", {"prompt": "Explain Raft consensus"})
 
-# Live stream + replay over a dedicated TCP subscription
 for ev in queue.stream_job(job.id, after_seq=0):
     if ev["type"] == "chunk":
         print(ev["data"]["delta"], end="", flush=True)
     elif ev["type"] == "done":
         print("\nFinished:", ev["state"], ev.get("result") or ev.get("error"))
 
-# One-shot replay snapshot
 snapshot = queue.get_job_stream(job.id, after_seq=0, limit=100)
 ```
 
@@ -162,6 +80,7 @@ snapshot = queue.get_job_stream(job.id, after_seq=0, limit=100)
 <TabItem label="Go">
 
 ```go
+// Emit inside worker: job.Stream(map[string]any{"delta": delta}, "token")
 ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 defer cancel()
 
@@ -176,8 +95,6 @@ for ev := range events {
 if err := <-errs; err != nil {
     log.Fatal(err)
 }
-
-// One-shot replay snapshot
 snapshot, err := queue.GetJobStream(job.ID(), bunqueue.GetJobStreamOptions{AfterSeq: 0, Limit: 100})
 ```
 
@@ -185,92 +102,56 @@ snapshot, err := queue.GetJobStream(job.ID(), bunqueue.GetJobStreamOptions{After
 <TabItem label="Rust">
 
 ```rust
+// Emit inside worker: job.stream_event("token", Value::from(delta))?;
 let mut sub = queue.stream_job(&job.id(), 0)?;
 while let Some(ev) = sub.next_event()? {
     match ev {
-        bunqueue_client::JobStreamEvent::Chunk(chunk) => println!("seq {}: {:?}", chunk.seq, chunk.data),
+        bunqueue_client::JobStreamEvent::Chunk(c) => println!("seq {}: {:?}", c.seq, c.data),
         bunqueue_client::JobStreamEvent::Done { state, result, .. } => println!("done ({state}): {result:?}"),
     }
 }
-
-// One-shot replay snapshot
 let snapshot = queue.get_job_stream(&job.id(), 0, Some(100))?;
 ```
 
 </TabItem>
 </Tabs>
 
-## 3. Stream Directly to Browsers over HTTP SSE
+<DocIsoDiagram id="guide/streaming" />
 
-Expose live worker output to browsers or frontend gateways via `GET /jobs/:id/stream` on HTTP port `6790`:
+## Stream directly to browsers over HTTP SSE
+
+Expose live worker output to browsers via `GET /jobs/:id/stream` on HTTP port `6790`:
 
 ```javascript
 // Native EventSource automatically sends Last-Event-ID on reconnect
 const es = new EventSource(`http://localhost:6790/jobs/${encodeURIComponent(jobId)}/stream`);
 
 es.addEventListener('token', (event) => {
-  // event.lastEventId holds the monotonic seq (e.g. "42"); event.data is { seq, event, data, timestamp }
-  const { data } = JSON.parse(event.data);
+  const { data } = JSON.parse(event.data); // { seq, event, data, timestamp }
   renderDelta(data.delta);
 });
 
-// Default event name when job.stream(data) is called without { event }
-es.addEventListener('chunk', (event) => {
-  const { data } = JSON.parse(event.data);
-  renderDelta(data);
-});
-
 es.addEventListener('done', (event) => {
-  const payload = JSON.parse(event.data);
-  // payload: { jobId, state, result?, error?, truncated? }
+  const payload = JSON.parse(event.data); // { jobId, state, result?, error?, truncated? }
   onStreamFinished(payload);
   es.close();
 });
 ```
 
-### SSE protocol & reverse-proxy details
+- **Reconnect & proxies:** Each SSE frame carries `id: <seq>` and `event: <name>`. Reconnects resume via `Last-Event-ID` or `?afterSeq=` (`?afterSeq=` takes precedence). Responses set `X-Accel-Buffering: no`, `Cache-Control: no-cache, no-transform`, and periodic `:heartbeat` comments.
+- **Auth & JSON polling:** Auth/validation errors (`401`, `400`, `503`) return JSON before opening the SSE stream. For `Authorization: Bearer` headers in browsers, use `fetch()` streaming or proxy through your API. Append `?mode=json&afterSeq=0&limit=100` for one-shot JSON snapshots, or emit over HTTP via `POST /jobs/:id/stream`.
 
-- **Reconnect continuity (`Last-Event-ID` & `?afterSeq=`):** every chunk frame carries `id: <seq>`, `event: <name>`, and `data: {"seq","event","data","timestamp"}` (wrapping the worker payload under `.data`). When a browser reconnects, `EventSource` sends `Last-Event-ID: <seq>` (whitelisted in bunqueue's CORS `Access-Control-Allow-Headers`). If both `?afterSeq=` and `Last-Event-ID` are supplied, `?afterSeq=` takes precedence.
-- **Nginx & proxy buffering disabled:** responses include `Content-Type: text/event-stream; charset=utf-8`, `Cache-Control: no-cache, no-transform`, `Connection: keep-alive`, `X-Accel-Buffering: no`, and periodic `:heartbeat` keepalive comments.
-- **Pre-stream error status:** when `AUTH_TOKENS` rejects the token (`401`), query params are invalid (`400`), storage is degraded (`503`), or the SSE connection cap is reached (`503`), bunqueue returns a JSON error status **before** opening `200 text/event-stream`.
-- **Authenticated browsers:** native `EventSource` cannot attach `Authorization: Bearer <token>` headers; use `fetch()` with a `ReadableStream` reader (or `@microsoft/fetch-event-source`) or proxy through your API route.
-- **One-shot JSON mode:** append `?mode=json` (`GET /jobs/:id/stream?mode=json&afterSeq=0&limit=100`) to fetch the same replay snapshot as `GetJobStream` over plain JSON.
-- **HTTP worker emit:** workers using HTTP instead of TCP can append chunks via `POST /jobs/:id/stream` with `{ "data": ..., "event"?: "token", "token"?: "<lockToken>" }`.
+## Guarantees, retries, and limits
 
-## 4. Guarantees, Retries, Limits & PostgreSQL HA
-
-### Capture-before-replay (zero gaps, zero duplicates)
-
-Both TCP (`SubscribeJobStream`) and HTTP SSE attach the live subscriber **before** reading the replay snapshot, buffer concurrent live arrivals during the snapshot read, and deduplicate by `seq > lastDeliveredSeq`. This handoff protocol is formally model-checked in TLA+/TLC (`JobStreamReplayAndTermination.tla`).
-
-### Retry continuity & zombie fencing
-
-- **Retryable failure:** when an active attempt fails and still has retries left, the stream stays **open**. The next worker attempt continues appending with strictly higher `seq` numbers (`seq` never resets to `1`).
-- **Stale attempt fencing:** if a slow or zombie worker holding an expired lease token calls `job.stream()`, the broker rejects it immediately without emitting chunks.
-- **Terminal closure:** `event: done` (TCP `streamEnd`) fires only when the job reaches a terminal state (`completed`, terminal `failed` in DLQ, or `removed`/`unknown`). Even if a subscriber connects **after** the job already finished (within the post-terminal TTL), it receives all buffered chunks followed immediately by `done`.
-
-### Bounded memory & retention caps
+- **Zero gaps, zero duplicates:** Subscribers attach before reading the replay snapshot and deduplicate live arrivals by `seq`.
+- **Retry continuity & lease fencing:** Retryable failures keep the stream open with strictly increasing `seq` across attempts, while expired worker leases are rejected before emitting chunks. `done` fires only on terminal states (`completed`, terminal `failed`, or `removed`), and late subscribers connecting within the 5-minute post-terminal TTL receive all buffered chunks followed by `done`.
+- **Multi-broker PostgreSQL HA:** Chunks persist in PostgreSQL and stream seamlessly even when a worker runs on Broker A and a client subscribes on Broker B, executing a final read before emitting `done` (including with `removeOnComplete: true`).
 
 | Limit | Default / Cap | Notes |
 | --- | --- | --- |
-| Max single chunk size | **64 KiB** (`65,536` UTF-8 JSON bytes) | Larger chunks are rejected before mutation |
-| Max buffered chunks per job | **1,024 chunks** | Oldest chunks evicted (FIFO ring); `truncated: true` reported |
-| Max buffered bytes per job | **2 MiB** (`2,097,152` bytes) | Per-job byte cap; SSE outbound queue allows full replay drain |
-| Max tracked streaming jobs | **10,000 jobs** (in-memory LRU) | Non-streaming jobs allocate zero entries; zero SQLite DDL |
-| Post-terminal TTL | **5 minutes** (`300,000` ms) | Pruned by periodic cleanup; also cleared on `drain`, `clean`, `cancel`, `obliterate` |
-| Event name length | **1-64 chars** | Default `'chunk'`; rejects `\r`, `\n`, `\0`, and reserved `'done'` |
+| Max single chunk size | **64 KiB** | Larger payloads are rejected before mutation |
+| Max buffered chunks / bytes per job | **1,024 chunks** / **2 MiB** | FIFO ring eviction; reports `truncated: true` |
+| Max tracked streaming jobs (in-memory) | **10,000 jobs** (LRU) | Non-streaming jobs allocate zero overhead |
+| Post-terminal TTL | **5 minutes** (`300,000` ms) | Pruned automatically; cleared on `drain`, `clean`, `cancel`, `obliterate` |
 
-### Multi-broker PostgreSQL HA (Schema v27)
-
-In multi-broker PostgreSQL mode (`BUNQUEUE_STORAGE_DRIVER=postgres`):
-
-- Chunks are stored transactionally in `bunqueue_job_streams` (automatic zero-data-loss migration to schema v27) and read under a single `REPEATABLE READ, READ ONLY` snapshot so replay + closure metadata never tear across concurrent commits.
-- When a worker on **Broker A** emits chunks and a client subscribes on **Broker B**, a lazy `PostgresJobStreamHub` delivers lightweight `<1 KiB` `NOTIFY bunqueue_job_streams` wakeups so Broker B reads and forwards chunks immediately.
-- Before closing a subscription with `done`, Broker B always executes one final PostgreSQL read so the last chunk is never dropped, even when `removeOnComplete: true` deletes the job row right after `ACK`.
-- Background TTL pruning deletes only post-terminal streams older than `5 minutes`, leaving active and retrying long-running jobs untouched.
-
-## Next Steps
-
-- [AI, LLM & GPU Job Queues](/guide/ai-gpu-queues/): pair `job.stream()` with TPM `weight`, GPU `tags`, and overflow tiers
-- [HTTP Real-time Events](/api/http/realtime-events/) & [HTTP Jobs API](/api/http/jobs/): exact REST and SSE wire envelopes
-- [TCP Job Commands](/api/tcp/jobs/): `StreamChunk`, `GetJobStream`, `SubscribeJobStream`, and `UnsubscribeJobStream` frames
+**Next:** [AI, LLM & GPU Queues](/guide/ai-gpu-queues/) · [HTTP Real-time Events](/api/http/realtime-events/) · [TCP Job Commands](/api/tcp/jobs/)

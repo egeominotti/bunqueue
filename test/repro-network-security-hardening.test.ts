@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
-import { Packr, pack } from 'msgpackr';
+import { decodeMessagePack, encodeMessagePack as pack } from '../src/shared/msgpack';
 import { QueueManager } from '../src/application/queueManager';
 import { WebhookManager } from '../src/application/webhookManager';
 import { createHttpServer } from '../src/infrastructure/server/http';
@@ -13,7 +13,6 @@ import { createTcpServer } from '../src/infrastructure/server/tcp';
 import { readTlsMaterial, validateTlsMaterial } from '../src/infrastructure/server/tls';
 import { handleCommand } from '../src/infrastructure/server/handler';
 import type { HandlerContext } from '../src/infrastructure/server/types';
-import { decodeMessagePack } from '../src/shared/msgpack';
 import { constantTimeEqual } from '../src/shared/hash';
 
 function makeHandlerContext(qm: QueueManager): HandlerContext {
@@ -115,14 +114,22 @@ describe('Network Security & Protocol Hardening Regressions (Wave A + Wave B)', 
     expect(() => decodeMessagePack(deep)).toThrow();
 
     // Legitimate moreTypes (useRecords: false) Set, Error, RegExp + multi-byte UTF-8 (CJK/emoji) decode cleanly
-    const safePackr = new Packr({ moreTypes: true, useRecords: false });
+    const moreTypesFrame = Buffer.concat([
+      Buffer.from([0x84]),
+      Buffer.from(pack('s')),
+      Buffer.from([0xd4, 0x73, 0x00]),
+      Buffer.from(pack([1, 2])),
+      Buffer.from(pack('e')),
+      Buffer.from([0xd4, 0x65, 0x00]),
+      Buffer.from(pack(['Error', 'boom', undefined])),
+      Buffer.from(pack('r')),
+      Buffer.from([0xd4, 0x78, 0x00]),
+      Buffer.from(pack(['abc', 'i'])),
+      Buffer.from(pack('tail')),
+      Buffer.from(pack('ok-🚀-日本語-é')),
+    ]);
     const roundTrip = decodeMessagePack<{ s: Set<number>; e: Error; r: RegExp; tail: string }>(
-      safePackr.pack({
-        s: new Set([1, 2]),
-        e: new Error('boom'),
-        r: /abc/i,
-        tail: 'ok-🚀-日本語-é',
-      })
+      moreTypesFrame
     );
     expect([...roundTrip.s]).toEqual([1, 2]);
     expect(roundTrip.e.message).toBe('boom');

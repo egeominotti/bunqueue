@@ -24,7 +24,7 @@ function classify(step: string, log: string) {
   );
   writeFileSync(
     join(dir, 'run.env'),
-    `run_id=evidence\ndistros=ubuntu:24.04\nsteps=${step}\nmachines=${name}\ncleanup=deleted\n`
+    `run_id=evidence\ndistros=debian:13\nsteps=${step}\nmachines=${name}\ncleanup=deleted\n`
   );
   return runBash(`${MACHINE_SKILL}/scripts/machine-verdict.sh`, [dir]);
 }

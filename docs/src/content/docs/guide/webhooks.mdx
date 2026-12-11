@@ -8,73 +8,33 @@ head:
       content: https://bunqueue.dev/og/guide/webhooks.png
 ---
 
-import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
-import TldrCard from '@components/diagrams/TldrCard.astro';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
 import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">guide · webhooks</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Job events, delivered as <em>webhooks.</em></h1>
-  <p class="bq-hero-sub">Push HMAC-SHA256 signed HTTP POST callbacks on job transitions instead of polling for status.</p>
-</div>
-
-<TldrCard
-  items={[
-    'Five subscribable events: job.pushed, job.started, job.completed, job.failed, and job.progress.',
-    'Always pass --secret in production and verify X-Webhook-Signature over the raw body in constant time.',
-    'Deliveries run asynchronously (10 s timeout, linear retry backoff) and never block or alter job state.',
-    'Return HTTP 2xx fast and deduplicate on jobId + event so retries stay idempotent.',
-  ]}
-/>
-
-## Delivery, signing, and retry flow
-
-Callbacks execute outside the worker hot path, pass SSRF URL checks, sign the raw JSON body when a secret is set, and retry failed deliveries automatically.
-
-<OpsIsoDiagram
-  variant="webhooks-flow"
-  eyebrow="Signed Delivery Pipeline"
-  title="Job events pass SSRF checks, get HMAC-SHA256 signed, and retry with linear backoff"
-  caption="<strong>Isolated from job execution:</strong> slow or failing endpoints never stall workers."
-/>
-
-| Delivery outcome | What bunqueue does |
-| --- | --- |
-| **HTTP `2xx` within `10 s`** | Marks delivery successful and increments `ok` in `bunqueue webhook list` |
-| **Non-`2xx` or timeout** | Retries with linear backoff (`n * WEBHOOK_RETRY_DELAY_MS`; default `0 s -> 1 s -> 2 s` across `3` attempts via `WEBHOOK_MAX_RETRIES`) |
-| **Attempts exhausted** | Logs failure and increments `failed`; underlying job state stays unaffected |
+Receive HMAC-SHA256 signed HTTP POST callbacks on job transitions instead of polling. Deliveries run asynchronously outside the worker hot path (10 s timeout, linear retry backoff) and never block or alter job state.
 
 ## Register and manage webhooks
-
-Register a webhook via CLI or HTTP (`--events` is required):
 
 <Tabs>
   <TabItem label="CLI">
 
 ```bash
-# Register a signed webhook scoped to one queue
 bunqueue webhook add https://api.example.com/hooks/bunqueue \
   --events job.completed,job.failed \
   --queue emails \
   --secret "$WEBHOOK_SECRET"
 
-bunqueue webhook list                                        # list hooks and delivery counters
-bunqueue webhook remove 01920b5e-7c4a-7000-8a3e-2f9d1c4b6e10 # remove by ID
+bunqueue webhook list
+bunqueue webhook remove <webhook-id>
 ```
 
   </TabItem>
-  <TabItem label="curl (HTTP API)">
+  <TabItem label="HTTP API">
 
 ```bash
 curl -X POST http://localhost:6790/webhooks \
-  -H "Authorization: Bearer $BQ_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "url": "https://api.example.com/hooks/bunqueue",
-    "events": ["job.completed", "job.failed"],
-    "queue": "emails",
-    "secret": "my-webhook-secret"
-  }'
+  -H "Authorization: Bearer $BQ_TOKEN" -H "Content-Type: application/json" \
+  -d '{"url":"https://api.example.com/hooks/bunqueue","events":["job.completed","job.failed"],"queue":"emails","secret":"my-webhook-secret"}'
 
 curl -H "Authorization: Bearer $BQ_TOKEN" http://localhost:6790/webhooks
 curl -X DELETE -H "Authorization: Bearer $BQ_TOKEN" http://localhost:6790/webhooks/<id>
@@ -83,21 +43,26 @@ curl -X DELETE -H "Authorization: Bearer $BQ_TOKEN" http://localhost:6790/webhoo
   </TabItem>
 </Tabs>
 
-Pause or resume delivery without deleting via TCP `SetWebhookEnabled`, the HTTP API, `bunqueue top` (`[5] Webhooks` -> `e`), or MCP `bunqueue_set_webhook_enabled`.
+Pause or resume hooks without deleting via TCP `SetWebhookEnabled`, HTTP, `bunqueue top` (`[5] Webhooks` -> `e`), or MCP `bunqueue_set_webhook_enabled`.
 
-## Event types and payload
+<OpsIsoDiagram
+  variant="webhooks-flow"
+  eyebrow="Signed Delivery Pipeline"
+  title="Job events pass SSRF checks, get HMAC-SHA256 signed, and retry with linear backoff"
+  caption="<strong>Isolated from job execution:</strong> slow or failing endpoints never stall workers."
+/>
 
-Registration accepts only these five event names:
+## Events and payload
 
-| Event | When it fires | Extra payload fields |
+| Event | Trigger | Extra payload fields |
 | --- | --- | --- |
-| `job.pushed` | Job added to a queue | Base fields only |
-| `job.started` | Worker pulled the job | Base fields only |
-| `job.completed` | Worker returned a result | `data` holds the worker return value |
-| `job.failed` | Worker threw an error | `data` holds input data, plus `error` |
-| `job.progress` | Handler called `job.updateProgress()` | `progress` number instead of `data` |
+| `job.pushed` | Job enqueued | Base fields only |
+| `job.started` | Worker pulled job | Base fields only |
+| `job.completed` | Worker returned result | `data` holds return value |
+| `job.failed` | Worker threw error | `data` holds input payload, plus `error` |
+| `job.progress` | `job.updateProgress()` called | `progress` number instead of `data` |
 
-Every delivery includes `X-Webhook-Event`, `X-Webhook-Timestamp`, and (when configured) `X-Webhook-Signature`:
+Headers: `X-Webhook-Event`, `X-Webhook-Timestamp`, and `X-Webhook-Signature` (when `--secret` is set).
 
 ```json
 {
@@ -111,10 +76,10 @@ Every delivery includes `X-Webhook-Event`, `X-Webhook-Timestamp`, and (when conf
 
 ## Verify HMAC-SHA256 signatures
 
-Compute hex-encoded HMAC-SHA256 over the **raw request body** before parsing JSON, and compare in constant time:
+Compute hex HMAC-SHA256 over the **raw request body** before parsing JSON and compare in constant time:
 
 <Tabs>
-  <TabItem label="TypeScript (Bun / Node)">
+  <TabItem label="TypeScript">
 
 ```typescript
 import { createHmac, timingSafeEqual } from 'node:crypto';
@@ -129,9 +94,9 @@ function verifySignature(rawBody: string, signature: string, secret: string): bo
 Bun.serve({
   port: 3000,
   async fetch(req) {
-    const signature = req.headers.get('x-webhook-signature');
+    const sig = req.headers.get('x-webhook-signature');
     const rawBody = await req.text();
-    if (!signature || !verifySignature(rawBody, signature, process.env.WEBHOOK_SECRET!)) {
+    if (!sig || !verifySignature(rawBody, sig, process.env.WEBHOOK_SECRET!)) {
       return Response.json({ error: 'Invalid signature' }, { status: 401 });
     }
     const payload = JSON.parse(rawBody);
@@ -156,39 +121,22 @@ def verify_signature(raw_body: bytes, signature: str, secret: str) -> bool:
   <TabItem label="Go">
 
 ```go
-import (
-    "crypto/hmac"
-    "crypto/sha256"
-    "encoding/hex"
-)
+import ("crypto/hmac"; "crypto/sha256"; "encoding/hex")
 
 func verifySignature(rawBody []byte, signature, secret string) bool {
     mac := hmac.New(sha256.New, []byte(secret))
     mac.Write(rawBody)
-    expected := hex.EncodeToString(mac.Sum(nil))
-    return hmac.Equal([]byte(expected), []byte(signature))
+    return hmac.Equal([]byte(hex.EncodeToString(mac.Sum(nil))), []byte(signature))
 }
 ```
 
   </TabItem>
 </Tabs>
 
-<Aside type="caution" title="Always set a secret in production">
-  Without `--secret`, callbacks are unsigned and anyone who discovers your URL can forge events.
-</Aside>
+## Retries and guardrails
 
-## Retry tuning and gotchas
+- **Always set `--secret`:** unsigned webhooks allow forged requests.
+- **Retries:** non-`2xx` responses or 10 s timeouts retry linearly (`n * WEBHOOK_RETRY_DELAY_MS`, default `0 s -> 1 s -> 2 s` across `WEBHOOK_MAX_RETRIES=3`; see [Environment Variables](/guide/env-vars/#tuning-advanced)).
+- **Idempotency & SSRF:** return `2xx` quickly, deduplicate on `jobId + event`, and note that registration blocks literal localhost, private/link-local IPs, and cloud metadata endpoints.
 
-Tune retry attempts and linear spacing via environment variables, and follow these operational guardrails:
-
-- **`WEBHOOK_MAX_RETRIES`** (default `3`, min `1`): total attempts including the initial try.
-- **`WEBHOOK_RETRY_DELAY_MS`** (default `1000`, min `0`): base delay in ms; attempt `n + 1` waits `n * delay` (`0 s`, `1 s`, `2 s`).
-- **URL validation:** Allows `http:`/`https:` up to 2,048 chars and rejects literal localhost, private/link-local IPs, and cloud metadata endpoints; enforce egress policies for DNS/redirect protection.
-- **Idempotency:** Retries can deliver the same event twice—deduplicate on `jobId` + `event` and return `2xx` before running slow work.
-- **Debugging silent hooks:** Check `bunqueue webhook list` for `Delivered: N ok / N failed` counters and `[disabled]` flags, and ensure proxies do not reformat the raw JSON body before signature checks.
-
-## See also
-
-- [Environment Variables](/guide/env-vars/#tuning-advanced): `WEBHOOK_MAX_RETRIES` and `WEBHOOK_RETRY_DELAY_MS`
-- [Monitoring](/guide/monitoring/): Prometheus webhook gauges and alerts
-- [HTTP API](/api/http/): REST webhook endpoints and SSE/WebSocket streams
+Next: [Environment Variables](/guide/env-vars/#tuning-advanced) · [Monitoring](/guide/monitoring/) · [HTTP API](/api/http/)

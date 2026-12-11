@@ -8,115 +8,55 @@ head:
       content: https://bunqueue.dev/og/api/http.png
 ---
 
-import TldrCard from '@components/diagrams/TldrCard.astro';
 import StateDiagram from '@components/diagrams/StateDiagram.astro';
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">api reference · http</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">The HTTP API, every <em>endpoint.</em></h1>
-  <p class="bq-hero-sub">84 REST endpoints plus 5 live SSE and WebSocket channels on port <code>6790</code> (configurable via <code>HTTP_PORT</code>), using JSON request and response envelopes.</p>
-</div>
-
-<TldrCard
-  title="HTTP API at a glance"
-  items={[
-    'Base URL: http://localhost:6790 (set HTTP_PORT or UNIX_SOCKET to change).',
-    'Auth: Bearer token in Authorization header when AUTH_TOKENS is configured; health probes stay public.',
-    'Format: JSON (Content-Type: application/json) returning { ok: true, ... } or { ok: false, error: "..." }.',
-    'Surface: 84 REST endpoints across 4 REST resource groups + 5 live SSE/WebSocket channels (89 routes, 86 pub/sub events, plus per-job token streaming). For TypeScript classes and types, see /reference/.',
-  ]}
-/>
+84 JSON REST endpoints plus 5 real-time SSE and WebSocket channels on port `6790` (`HTTP_PORT` or `UNIX_SOCKET`). All JSON routes return `{ "ok": true, ... }` or `{ "ok": false, "error": "..." }` except `GET /queues/summary`, which returns a bare JSON array.
 
 <DocIsoDiagram id="api/http" />
 
-## Complete Endpoint Directory
+## Endpoint Groups
 
-| Resource Page | Count | Key Routes |
+| Reference Page | Routes | Covers |
 | --- | --- | --- |
-| [Jobs](/api/http/jobs/) | 31 REST | `POST /queues/:q/jobs`, `POST /queues/:q/jobs/bulk`, `GET /queues/:q/jobs`, `POST /queues/:q/jobs/pull-batch`, `GET/DELETE /jobs/:id`, `GET /jobs/custom/:customId`, `POST /jobs/:id/ack`, `POST /jobs/ack-batch`, `POST /jobs/:id/fail`, `GET /jobs/:id/state`, `GET /jobs/:id/result`, `GET/POST /jobs/:id/progress`, `PUT /jobs/:id/data`, `PUT /jobs/:id/priority`, `POST /jobs/:id/promote`, `POST /jobs/:id/move-to-wait`, `POST /jobs/:id/move-to-delayed`, `PUT /jobs/:id/delay`, `POST /jobs/:id/discard`, `POST /jobs/:id/wait`, `GET /jobs/:id/children`, `POST /jobs/:id/heartbeat`, `POST /jobs/heartbeat-batch`, `POST /jobs/:id/extend-lock`, `POST /jobs/extend-locks`, `GET/POST/DELETE /jobs/:id/logs`, `POST /jobs/:id/stream` |
-| [Queues, Limits & Config](/api/http/queues/) | 21 REST | `GET /queues`, `GET /queues/summary`, `GET /queues/:q/workers`, `GET /queues/:q/jobs/list`, `GET /queues/:q/counts`, `GET /queues/:q/count`, `GET /queues/:q/priority-counts`, `GET /queues/:q/paused`, `POST /queues/:q/pause`, `POST /queues/:q/resume`, `POST /queues/:q/drain`, `POST /queues/:q/obliterate`, `POST /queues/:q/clean`, `POST /queues/:q/promote-jobs`, `POST /queues/:q/retry-completed`, `PUT/DELETE /queues/:q/rate-limit`, `PUT/DELETE /queues/:q/concurrency`, `GET/PUT /queues/:q/stall-config` |
-| [DLQ, Cron & Webhooks](/api/http/dlq-cron/) | 14 REST | `GET /queues/:q/dlq`, `GET /queues/:q/dlq/stats`, `POST /queues/:q/dlq/retry`, `POST /queues/:q/dlq/purge`, `GET/PUT /queues/:q/dlq-config`, `GET/POST /crons`, `GET/DELETE /crons/:name`, `GET/POST /webhooks`, `DELETE /webhooks/:id`, `PUT /webhooks/:id/enabled` |
-| [Monitoring, Workers & Dashboard](/api/http/monitoring/) | 18 REST | `GET /health`, `GET /healthz`, `GET /live`, `GET /ready`, `GET /ping`, `GET /stats`, `GET /metrics`, `GET /prometheus`, `GET /storage`, `POST /gc`, `GET /heapstats`, `GET/POST /workers`, `DELETE /workers/:id`, `POST /workers/:id/heartbeat`, `GET /dashboard`, `GET /dashboard/queues`, `GET /dashboard/queues/:q` |
-| [Real-time Events (SSE & WebSocket)](/api/http/realtime-events/) | 5 channels | `GET /events`, `GET /events/queues/:q`, `GET /jobs/:id/stream` (SSE or `?mode=json`), `WS /ws`, `WS /ws/queues/:q` (86 explicit pub/sub events + wildcards + WebSocket command dispatch) |
+| [Jobs](/api/http/jobs/) | 31 REST | Push/bulk, pull/pull-batch, inspect, cancel, ack/fail, mutate, wait, progress, locks, logs, per-job streaming |
+| [Queues, Limits & Config](/api/http/queues/) | 21 REST | Queue listing, counts, paginated job listing, pause/resume/drain/clean/obliterate, rate/concurrency limits, stall config |
+| [DLQ, Cron & Webhooks](/api/http/dlq-cron/) | 14 REST | Dead-letter inspection/retry/purge/config, cron scheduler CRUD, event webhook CRUD and toggle |
+| [Monitoring, Workers & Dashboard](/api/http/monitoring/) | 18 REST | Health/liveness/readiness probes, stats, Prometheus, storage/GC/heap diagnostics, worker registry, dashboard snapshots |
+| [Real-time Events (SSE & WebSocket)](/api/http/realtime-events/) | 5 channels | `GET /events`, `GET /events/queues/:q`, `GET /jobs/:id/stream`, `WS /ws`, `WS /ws/queues/:q` (86 events + wildcards + commands) |
 
-**Total:** 84 REST endpoints + 5 real-time channels = 89 HTTP routes.
+## Authentication & CORS
 
-## Response Contract
-
-JSON endpoints return `{ "ok": true, ... }` on success or `{ "ok": false, "error": "..." }` on failure, except `GET /queues/summary` which returns a bare JSON array. Health probes (`/healthz`, `/live`), Prometheus metrics (`/prometheus`), SSE streams, and WebSocket frames use their respective media types.
-
-```jsonc
-// Success
-{ "ok": true, "id": "019ce9d7-6983-7000-946f-48737be2b0f9" }
-// Error
-{ "ok": false, "error": "Job not found" }
-```
-
-## Authentication
-
-When `AUTH_TOKENS` is set (comma-separated, constant-time compared), protected endpoints require `Authorization: Bearer <token>`:
+When `AUTH_TOKENS` is set (comma-separated, constant-time comparison), protected endpoints require `Authorization: Bearer <token>`:
 
 ```bash
-AUTH_TOKENS=secret-token-1,secret-token-2
-curl -H "Authorization: Bearer secret-token-1" http://localhost:6790/stats
+curl -H "Authorization: Bearer $TOKEN" http://localhost:6790/stats
 ```
 
-**Public endpoints (no token required):**
+- **Public endpoints (no token):** `GET /health`, `GET /healthz`, `GET /live`, `GET /ready`, `OPTIONS *`, and `GET /prometheus` (unless `METRICS_AUTH=true`).
+- **CORS:** Disabled by default (`CORS_ALLOW_ORIGIN` unset). Set explicit origins in production (see [Security](/security/)); `OPTIONS` preflight returns `204` (`GET, POST, PUT, DELETE, OPTIONS`, `Content-Type, Authorization, Last-Event-ID`). Unauthorized (`401`) and rate-limited (`429`) responses preserve `Access-Control-Allow-Origin`.
 
-| Endpoint | Purpose |
-| --- | --- |
-| `GET /health` | Load balancer health check |
-| `GET /healthz`, `GET /live` | Kubernetes liveness probes |
-| `GET /ready` | Kubernetes readiness probe |
-| `GET /prometheus` | Public by default; protected when `METRICS_AUTH=true` (`requireAuthForMetrics: true`) |
-| `OPTIONS *` | CORS preflight |
-
-Unauthorized (`401`, `{ "ok": false, "error": "Unauthorized" }`) and rate-limited (`429`) responses also carry `Access-Control-Allow-Origin` when `CORS_ALLOW_ORIGIN` is configured.
-
-## CORS
-
-`CORS_ALLOW_ORIGIN` is unset by default (no cross-origin access); set explicit origins in production such as `CORS_ALLOW_ORIGIN=https://dashboard.example.com` (see [Security](/security/)). `OPTIONS` preflight returns `204` allowing `GET, POST, PUT, DELETE, OPTIONS`, headers `Content-Type, Authorization, Last-Event-ID`, and `Access-Control-Max-Age: 86400`.
-
-## Error Codes & Validation
+## Status Codes, Validation & Rate Limiting
 
 | Code | Meaning | When |
 | --- | --- | --- |
-| `200` | OK | Request processed (check `ok` on command routes: `DELETE /jobs/:id`, queue control, DLQ, limits, config, `/wait`) |
-| `400` | Bad Request | Invalid JSON, missing required fields, or failed validation |
+| `200` | OK | Request processed (check `ok` on command routes like `DELETE /jobs/:id`, queue control, DLQ, limits, `/wait`) |
+| `400` | Bad Request | Invalid JSON, missing required fields, or validation failure |
 | `401` | Unauthorized | Missing or invalid Bearer token |
 | `404` | Not Found | Unknown route, or missing job, cron, webhook, or worker |
-| `429` | Rate Limited | Client IP exceeded the HTTP sliding window |
-| `500` | Internal Error | Unexpected server error (logged server-side) |
+| `429` | Rate Limited | Client IP exceeded the HTTP sliding window (`{ "ok": false, "error": "Rate limit exceeded" }`) |
+| `500` | Internal Error | Unexpected server error |
 | `503` | Unavailable | Degraded storage (`/health`, `/ready`), WS/SSE limit reached, or `METRICS_AUTH` enabled without tokens |
 
-**Job admission rules:**
-
-- **Queue names**: 1–256 chars matching `a-zA-Z0-9_-.:`.
-- **Numbers**: Non-numbers, `NaN`, and infinities are rejected (except infinite `maxAttempts`, which uses the max cap). `timeout`, `ttl`, `backoff`, and `backoff.delay` must be `>= 0`. With `groupId`, `priority` must be an integer `0..2,097,151`. Negative `delay` makes the job immediately ready with a past `runAt`. Lock `duration` must be finite.
-- **Job data**: Max `10 * 1024 * 1024` JSON string chars on push (updates have no size limit).
-- **Job IDs**: Auto-generated UUID v7, or custom string (`jobId` on single push, `customId` in bulk push).
-
-## HTTP Rate Limiting
-
-Sliding window per client IP (`X-Forwarded-For` first IP, then `X-Real-IP`, then `"unknown"`):
-
-| Variable | Default | Description |
-| --- | --- | --- |
-| `RATE_LIMIT_WINDOW_MS` | `60000` | Sliding window duration (ms) |
-| `RATE_LIMIT_MAX_REQUESTS` | `10000` | Max requests per window per IP |
-| `RATE_LIMIT_CLEANUP_MS` | `60000` | Expired IP bucket cleanup interval (ms) |
-
-Exceeded requests return `429` with `{ "ok": false, "error": "Rate limit exceeded" }`. For per-queue job throughput limits, see [Queues, Limits & Config](/api/http/queues/#rate-limiting--concurrency).
+- **Admission rules:** Queue names are 1-256 chars (`a-zA-Z0-9_-.:`); push payloads cap at `10 * 1024 * 1024` JSON chars (`PUT /jobs/:id/data` is uncapped); numeric options must be finite and non-negative where applicable; IDs are UUID v7 or custom `jobId`.
+- **Per-IP HTTP rate limit:** Sliding window keyed by `X-Forwarded-For` / `X-Real-IP`, configured via `RATE_LIMIT_WINDOW_MS` (`60000`), `RATE_LIMIT_MAX_REQUESTS` (`10000`), and `RATE_LIMIT_CLEANUP_MS` (`60000`). For per-queue job throughput limits, see [Queues, Limits & Config](/api/http/queues/#rate-limiting--concurrency).
 
 ## Job Lifecycle
-
-Deterministic state machine shared across HTTP, TCP, and embedded modes:
 
 <StateDiagram
   eyebrow="Lifecycle"
   title="Job States and Transitions"
-  caption="Jobs pushed with delay > 0 start in delayed; priority > 0 enters prioritized (served before waiting); flow parents wait in waiting-children until all dependencies complete."
+  caption="Jobs pushed with delay > 0 start in delayed; priority > 0 enters prioritized; flow parents wait in waiting-children until all dependencies complete."
   width={780}
   height={320}
   legend={[
@@ -145,10 +85,8 @@ Deterministic state machine shared across HTTP, TCP, and embedded modes:
   ]}
 />
 
-- **Durable mode**: In SQLite mode, `durable: true` commits synchronously, bypassing the 10ms write buffer. PostgreSQL admissions are always transactional regardless of `durable`.
-
 :::tip[Related]
 - [TCP Protocol Reference](/api/tcp/) for binary MessagePack commands and pipelining.
-- [TypeScript Types](/api/types/) for core SDK options and interfaces.
-- [Server Mode](/guide/server/) for deployment flags and ports.
+- [TypeScript Types](/api/types/) and [TypeDoc Reference](/reference/) for SDK signatures.
+- [Server Mode](/guide/server/) for ports, Unix sockets, and TLS configuration.
 :::

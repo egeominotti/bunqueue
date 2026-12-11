@@ -13,25 +13,24 @@ head:
 ---
 
 import { Aside } from '@astrojs/starlight/components';
-import TldrCard from '@components/diagrams/TldrCard.astro';
 import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 import VideoPlayer from '../../../components/VideoPlayer.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">operations · dashboard</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Operate your queue, <em>not just watch it.</em></h1>
-  <p class="bq-hero-sub">Open-source, MIT-licensed browser console for live health, jobs, DLQ, cron, workers, workflows, and server control.</p>
-</div>
+`bunqueue-dashboard` is an MIT-licensed browser console for live health, jobs, DLQ, cron, workers, workflows, and server control. Prefer zero-setup SSH triage? Use [`bunqueue top`](/guide/top/).
 
-<TldrCard
-  items={[
-    'Run bunx bunqueue-dashboard to start the browser UI (:8080) and local control agent (:6800) in one command.',
-    'Set BUNQUEUE_MANAGED=0 and BUNQUEUE_URL to attach to externally supervised Docker, systemd, or Kubernetes brokers.',
-    'Destructive actions lacking atomic server preconditions stay disabled by design so operators cannot corrupt active flows.',
-  ]}
-/>
+```bash
+# Local UI (:8080) + proxy (/api/* -> :6790) + control agent (:6800)
+bunx bunqueue-dashboard
 
-Want zero-setup SSH triage, DLQ clustering, or CI snapshots instead? Use [`bunqueue top`](/guide/top/); choose the Web Dashboard for a shared team browser console.
+# Attach to an externally supervised Docker, systemd, or Kubernetes broker
+BUNQUEUE_URL=http://queue.internal:6790 BUNQUEUE_MANAGED=0 bunx bunqueue-dashboard
+```
+
+Try the [interactive browser demo](https://egeominotti.github.io/bunqueue-dashboard/) without starting a server.
+
+<Aside type="caution" title="Separate repository (Beta)">
+  Maintained in [egeominotti/bunqueue-dashboard](https://github.com/egeominotti/bunqueue-dashboard) on its own release cadence. Review release notes before unattended production use.
+</Aside>
 
 <figure class="bq-video-figure not-content" id="tour">
   <VideoPlayer videoId="1bQRFXGClcc" title="bunqueue dashboard: full tour" thumbnail="/dashboard/tour-thumbnail.jpg" duration="7:46" eager />
@@ -40,41 +39,19 @@ Want zero-setup SSH triage, DLQ clustering, or CI snapshots instead? Use [`bunqu
 
 <figure class="bq-shot">
   <img src="/dashboard/overview.webp" width="1600" height="1196" loading="eager" decoding="async" alt="The bunqueue dashboard Overview page: a connected-server banner, counters for completed, failed, waiting and active jobs, a per-queue health grid and a live activity feed." />
-  <figcaption>The Overview page: connection status, headline counters, per-queue health, and the live activity feed.</figcaption>
+  <figcaption>The Overview page: connection status, headline counters, per-queue health, and live activity feed.</figcaption>
 </figure>
-
-<Aside type="caution" title="Separate repository (Beta)">
-  Lives in [egeominotti/bunqueue-dashboard](https://github.com/egeominotti/bunqueue-dashboard) on its own release cadence. Review release compatibility notes before unattended production use.
-</Aside>
-
-## Quick start
-
-```bash
-bunx bunqueue-dashboard                                                      # UI :8080, proxy /api/* -> :6790, agent :6800
-BUNQUEUE_URL=http://queue.internal:6790 BUNQUEUE_MANAGED=0 bunx bunqueue-dashboard  # attach to Docker/systemd/K8s
-```
-
-With `BUNQUEUE_MANAGED=0`, HTTP-backed views work remotely while agent-backed tools (Queue SDK controls, Flows, Workflows, SQLite inspector, S3 backups) require a co-located broker matching the agent's port and data path. Try the [interactive browser demo](https://egeominotti.github.io/bunqueue-dashboard/) without starting a server.
 
 ## Capabilities
 
-| Area | Pages | What it provides |
-| --- | --- | --- |
-| Overview | Overview, Fleet | Health, throughput, queue grid, activity feed, multi-broker Fleet probing (grouped by shared PostgreSQL target) |
-| Jobs | Queues, Jobs, Inspector, Add / Bulk Add | Server-paginated browsing, payload/result/timeline view, JSON/NDJSON enqueue, promote, re-prioritize, delay |
-| Failures | Dead Letter Queue, DLQ Control | Failure reasons, attempt history, CSV export across queues |
-| Scheduling & Policy | Cron Jobs, Queue Control | Cron/interval schedules, pause/resume, rate limits, concurrency, stall detection, deduplication |
-| Workflows | Workflow Engine, Job Flows | Start, signal, inspect, compensate, archive [workflows](/guide/workflow/); inspect/create [flow DAGs](/guide/flow/) |
-| Observability | Metrics, Workers, Logs, Alerts, Diagnostics | Throughput, depth, latency percentiles, worker liveness, live SSE stream, browser-local threshold alerts |
-| Server & Data | Server, Database, S3 Backup | Process control, read-only SQLite query inspector, guarded [S3 backup/restore](/guide/backup/) |
-| Integrations | Webhooks, MCP, Copilot | Manage [webhooks](/guide/webhooks/), inspect [MCP](/guide/mcp/), optional read/propose AI Copilot |
+| Area | What it provides |
+| --- | --- |
+| **Overview & Fleet** | Health, throughput, queue grid, activity feed, up to 32 multi-broker Fleet profiles |
+| **Jobs & DLQ** | Paginated browsing, payload/timeline inspector, JSON/NDJSON add, promote/re-prioritize/delay, DLQ reasons and CSV export |
+| **Scheduling & Workflows** | Cron schedules, rate/concurrency limits, start/signal/compensate [workflows](/guide/workflow/) and [flow DAGs](/guide/flow/) |
+| **Observability & Data** | Latency percentiles, worker liveness, live SSE stream, read-only SQLite inspector, guarded [S3 backup/restore](/guide/backup/), webhooks, MCP |
 
-<figure class="bq-shot">
-  <img src="/dashboard/database.webp" width="1600" height="1008" loading="lazy" decoding="async" alt="The Database page: SQLite version, file size, WAL journal mode, table list with row counts, the cron_jobs table rows and a read-only query editor." />
-  <figcaption>The Database page inspects SQLite over a read-only connection.</figcaption>
-</figure>
-
-## How it connects
+Destructive operations lacking an atomic server precondition (DLQ retry/purge, cancel, drain, clean, obliterate) stay disabled in the UI by design; run them via the [CLI](/guide/cli/) or [`bunqueue top`](/guide/top/).
 
 <OpsIsoDiagram
   variant="web-dashboard"
@@ -83,34 +60,19 @@ With `BUNQUEUE_MANAGED=0`, HTTP-backed views work remotely while agent-backed to
   caption="<strong>Two simple modes:</strong> run <code>bunx bunqueue-dashboard</code> locally with the control agent, or set <code>BUNQUEUE_MANAGED=0</code> to inspect remote Docker and Kubernetes brokers over HTTP/TLS."
 />
 
-- **HTTP API (`:6790`):** polling, live SSE streams, and validated REST mutations.
-- **Control Agent (`:6800`):** local process lifecycle, Queue SDK controls, FlowProducer, Workflow Engine, read-only SQLite queries, and S3 backups via the published client (with [native TLS](/guide/tls/)).
-- **Multi-broker profiles:** store up to 32 named server/agent profiles in Settings and watch them together on Fleet.
-- **Fail-closed actions:** operations lacking an atomic server precondition (DLQ retry/remove, completed-job requeue, cancel/discard/drain/clean/obliterate/DLQ purge, lowering DLQ `maxAge`/`maxEntries`) stay disabled in the UI so operators cannot corrupt recreated IDs or active flows. Run them via the [CLI](/guide/cli/) or [`bunqueue top`](/guide/top/).
+## Deployment & security
 
-## Deployment and configuration
-
-| Method | Command / artifact | Control agent |
-| --- | --- | --- |
-| npm / global | `bunx bunqueue-dashboard` or `bun add -g bunqueue-dashboard` | Yes |
-| Standalone binary | [GitHub releases](https://github.com/egeominotti/bunqueue-dashboard/releases) (Linux/macOS/Windows, no Bun needed) | Yes |
-| Container / static | `ghcr.io/egeominotti/bunqueue-dashboard` (Caddy) or `bun run build` (`dist/`) | No |
-
-Container and static builds call bunqueue directly from the browser: set `CORS_ALLOW_ORIGIN` and `AUTH_TOKENS` on the broker and enter tokens at sign-in (never bake secrets into `VITE_*` build vars).
+Available via `bunx bunqueue-dashboard`, [standalone binaries](https://github.com/egeominotti/bunqueue-dashboard/releases), or `ghcr.io/egeominotti/bunqueue-dashboard` (static Caddy container, no local agent; requires `CORS_ALLOW_ORIGIN` and `AUTH_TOKENS` on the broker).
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `PORT` / `BIND_ADDR` | `8080` / `127.0.0.1` | Dashboard HTTP listener |
-| `BUNQUEUE_URL` | `http://localhost:6790` | Upstream bunqueue HTTP API |
-| `BUNQUEUE_MANAGED` | `1` | `1` local process control; `0` external broker |
-| `BASE_PATH` / `AGENT_PORT` | `/` / `6800` | Reverse-proxy mount path / control agent loopback port |
-| `BUNQUEUE_TOKEN` / `AGENT_TOKEN` | none | Bearer tokens required on `/api/*` and `/agent/*` for proxied/LAN traffic |
-| `AGENT_ALLOWED_HOSTS` / `ORIGINS` | loopback | Allowed Host headers and browser origins |
-| `TRUST_PROXY` | off | Set `1` only when your reverse proxy rewrites `X-Forwarded-Host` |
+| `BUNQUEUE_URL` / `BUNQUEUE_MANAGED` | `http://localhost:6790` / `1` | Upstream broker API; set `0` for external brokers |
+| `BASE_PATH` / `AGENT_PORT` | `/` / `6800` | Reverse-proxy mount path and local agent port |
+| `BUNQUEUE_TOKEN` / `AGENT_TOKEN` | none | Required bearer tokens for proxied or LAN access |
+| `AGENT_ALLOWED_HOSTS` / `ORIGINS` / `TRUST_PROXY` | loopback / off | Host and origin allowlists behind reverse proxies |
 
-## Security, alerts, and Copilot
-
-Both dashboard and agent bind `127.0.0.1` by default, enforce Host/Origin allowlists, deny framing/MIME sniffing, and return `403` to unauthenticated proxied/LAN `/api/*` or `/agent/*` requests. To expose safely: terminate SSO + TLS at a reverse proxy while keeping `:8080`/`:6800` on loopback, preserve `Host` (`proxy_set_header Host $host;`), encrypt upstream hops with [native TLS](/guide/tls/), and set both tokens + `AGENT_ALLOWED_HOSTS`:
+To expose safely, terminate SSO + TLS at a reverse proxy while keeping `:8080`/`:6800` on loopback, preserve the `Host` header, encrypt upstream hops with [Native TLS](/guide/tls/), and set both tokens:
 
 ```bash
 AGENT_ALLOWED_HOSTS=queue-console.example.com AGENT_TOKEN="$DASHBOARD_AGENT_TOKEN" \
@@ -118,13 +80,6 @@ BUNQUEUE_TOKEN="$BUNQUEUE_AUTH_TOKEN" BUNQUEUE_URL=https://bunqueue.internal:679
 BUNQUEUE_MANAGED=0 bunx bunqueue-dashboard
 ```
 
-<Aside type="note" title="Browser alerts vs on-call paging">
-  Dashboard alerts run only while a browser tab is open. Use [Prometheus and Alertmanager](/guide/monitoring/) for on-call paging.
-</Aside>
+Browser alerts only run while a tab is open; use [Prometheus and Alertmanager](/guide/monitoring/) for on-call paging.
 
-- **AI Copilot:** disabled until you enter a session-memory provider key (Claude, ChatGPT, Gemini, OpenRouter, or local Ollama/LM Studio); always confirms Promote, Pause, or Resume.
-- **Compatibility:** each release pins a verified bunqueue client and runs live SQLite upgrade, TLS, multi-broker PG, Playwright, and WCAG A/AA CI suites. Check [release notes](https://github.com/egeominotti/bunqueue-dashboard/releases) before upgrading.
-
-## Resources
-
-[Live Demo](https://egeominotti.github.io/bunqueue-dashboard/) · [Dashboard Docs](https://egeominotti.github.io/bunqueue-dashboard/docs/) · [GitHub](https://github.com/egeominotti/bunqueue-dashboard) · [npm](https://www.npmjs.com/package/bunqueue-dashboard) · [Terminal UI (`bunqueue top`)](/guide/top/) · [Monitoring](/guide/monitoring/) · [Native TLS](/guide/tls/)
+[Live Demo](https://egeominotti.github.io/bunqueue-dashboard/) · [GitHub](https://github.com/egeominotti/bunqueue-dashboard) · [Terminal UI (`bunqueue top`)](/guide/top/) · [Monitoring](/guide/monitoring/)

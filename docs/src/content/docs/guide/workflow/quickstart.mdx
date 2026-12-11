@@ -12,44 +12,21 @@ head:
       content: "bun workflow tutorial, saga example typescript, workflow quickstart, compensate handler, multi-step job example, waitForCompletion"
 ---
 
-import TldrCard from '@components/diagrams/TldrCard.astro';
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">guide · workflow engine</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Your first workflow, <em>in one file.</em></h1>
-  <p class="bq-hero-sub">Three typed steps, one rollback handler, zero external servers to boot. Run it, break it on purpose, and inspect the exact durable state recorded by the engine.</p>
-</div>
-
-<TldrCard
-  title="What you will build"
-  items={[
-    'A three-step order pipeline (validate -> charge -> confirm) with inferred TypeScript types across ctx.steps.',
-    'Idempotent external calls using ctx.idempotencyKey and caller-side StartOptions.idempotencyKey deduplication.',
-    'Automatic saga rollback: break confirm on purpose and verify charge refunds itself cleanly.',
-  ]}
-/>
-
-<DocIsoDiagram id="guide/workflow/quickstart" />
-
-- **All steps succeed:** `waitForCompletion()` resolves with `state: 'completed'` and typed outputs under `final.steps`.
-- **`confirm` throws:** the engine walks the journal backwards, runs `charge.compensate` using `ctx.forwardIdempotencyKey`, and marks `rollbackStatus: 'completed'`, `state: 'failed'`.
-
-Install `bunqueue` in any Bun project:
+Build a durable three-step order pipeline (`validate -> charge -> confirm`) in one Bun file with typed `ctx.steps`, automatic saga rollback, and zero external servers.
 
 ```bash
 bun add bunqueue
 ```
 
-## 1. Define the workflow
-
-Each `.step()` declares a name, handler, and optional retry, timeout, or `compensate` policy. Return types flow automatically into downstream `ctx.steps.<name>` with no manual casts:
+## Run your first workflow
 
 ```typescript
 import { Workflow, Engine, NonRetryableError } from 'bunqueue/workflow';
 import { shutdownManager } from 'bunqueue/client';
 
-// In-memory stand-ins so this script runs standalone.
+// In-memory stand-ins so this file runs standalone.
 const charges = new Map<string, { transactionId: string }>();
 const payments = {
   async charge(orderId: string, _amount: number, opts: { idempotencyKey?: string }) {
@@ -62,8 +39,8 @@ const payments = {
   async findByIdempotencyKey(key?: string) {
     return key ? charges.get(key) : undefined;
   },
-  async refund(transactionId: string, _opts: { idempotencyKey?: string }) {
-    console.log(`Refunded ${transactionId}`);
+  async refund(txId: string, _opts: { idempotencyKey?: string }) {
+    console.log(`Refunded ${txId}`);
   },
 };
 const mailer = {
@@ -78,45 +55,24 @@ const orderFlow = new Workflow<{ orderId: string; amount: number }>('order-pipel
     return { orderId: ctx.input.orderId, validated: true };
   }, { retry: 1 })
   .step('charge', async (ctx) => {
-    const txId = await payments.charge(
-      ctx.steps.validate.orderId,
-      ctx.input.amount,
-      { idempotencyKey: ctx.idempotencyKey },
-    );
+    const txId = await payments.charge(ctx.steps.validate.orderId, ctx.input.amount, {
+      idempotencyKey: ctx.idempotencyKey,
+    });
     return { transactionId: txId };
   }, {
     compensate: async (ctx) => {
-      // A failed charge may have committed without persisting its transaction id.
-      const charge = ctx.steps.charge
-        ?? await payments.findByIdempotencyKey(ctx.forwardIdempotencyKey);
-      if (charge) {
-        await payments.refund(charge.transactionId, { idempotencyKey: ctx.idempotencyKey });
-      }
+      const charge = ctx.steps.charge ?? await payments.findByIdempotencyKey(ctx.forwardIdempotencyKey);
+      if (charge) await payments.refund(charge.transactionId, { idempotencyKey: ctx.idempotencyKey });
     },
   })
   .step('confirm', async (ctx) => {
-    await mailer.send(
-      'order-confirm',
-      { txId: ctx.steps.charge.transactionId },
-      { idempotencyKey: ctx.idempotencyKey },
-    );
+    await mailer.send('order-confirm', { txId: ctx.steps.charge.transactionId }, {
+      idempotencyKey: ctx.idempotencyKey,
+    });
     return { emailSent: true };
   });
-```
 
-Keep `ctx.idempotencyKey` and `ctx.forwardIdempotencyKey` when wiring real SDKs: every retry and crash-resume reuses the exact same key (`<runId>:charge#0:forward`) so providers deduplicate replays.
-
-## 2. Start the engine and wait for completion
-
-Start with `autoStart: false` so every workflow registers before jobs are pulled, then call `ready()`, `recover()`, `start()`, and `waitForCompletion()`:
-
-```typescript
-const engine = new Engine({
-  embedded: true,
-  dataPath: './data/wf.db',
-  autoStart: false,
-});
-
+const engine = new Engine({ embedded: true, dataPath: './data/wf.db', autoStart: false });
 engine.register(orderFlow);
 await engine.ready();
 await engine.recover();
@@ -124,52 +80,44 @@ await engine.recover();
 const run = await engine.start(
   'order-pipeline',
   { orderId: 'ORD-1', amount: 99.99 },
-  {
-    idempotencyKey: 'checkout:ORD-1', // duplicate HTTP retries return the same run handle
-    timeoutMs: 60_000,                // execution-wide deadline across all steps
-  },
+  { idempotencyKey: 'checkout:ORD-1', timeoutMs: 60_000 },
 );
 
 const final = await engine.waitForCompletion(run.id, { timeoutMs: 30_000 });
-console.log(final.state, final.steps.confirm?.result);
-// completed { emailSent: true }
-```
+console.log(final.state, final.steps.confirm?.result); // completed { emailSent: true }
 
-:::caution[Pass `dataPath` or `postgres` for durability]
-Omitting both creates an in-memory store that discards active runs on restart. Always pass `dataPath` (SQLite WAL) or `postgres` (PostgreSQL 17-19) outside tests.
-:::
-
-For live notifications, attach `engine.onAny()` before `start()` (or `engine.subscribe(run.id, cb)` after); events do not replay, while `waitForCompletion()` and `getExecutionAsync()` always read durable storage.
-
-## 3. Break `confirm` on purpose
-
-Throw `new Error('SMTP unavailable')` inside `confirm` and re-run. The engine persists the failure, unwinds `charge` via its `compensate` handler, and resolves `waitForCompletion()` once rollback finishes:
-
-```typescript
-const failedExecution = await engine.waitForCompletion(run.id);
-failedExecution.state;                              // 'failed'
-failedExecution.failureReason;                      // 'SMTP unavailable'
-failedExecution.rollbackStatus;                     // 'completed'
-failedExecution.steps.charge?.compensation?.status; // 'compensated'
-```
-
-`failureReason` records **why the run failed**; `rollbackStatus` records **how rollback went**. Alerting on `rollbackStatus === 'stuck'` isolates cleanup failures from normal business errors.
-
-## 4. Shut down cleanly
-
-```typescript
 await engine.close();
 shutdownManager(); // stops process-wide embedded timers and flushes SQLite WAL
 ```
 
-In embedded mode, short-lived CLI scripts must call `shutdownManager()` to stop process-wide maintenance timers; long-running servers call both on `SIGTERM`/`SIGINT`.
+<DocIsoDiagram id="guide/workflow/quickstart" />
+
+:::caution[Always set `dataPath` or `postgres` outside tests]
+Omitting both creates an in-memory store that loses active runs on restart. Pair `await engine.close()` with `shutdownManager()` in standalone embedded scripts so maintenance timers do not keep the process open.
+:::
+
+## Test automatic rollback
+
+Throw `new Error('SMTP unavailable')` inside `confirm` and re-run. The engine persists the failure, invokes `charge.compensate`, and settles `waitForCompletion()` once rollback finishes:
+
+```typescript
+const failed = await engine.waitForCompletion(run.id);
+failed.state;                              // 'failed'
+failed.failureReason;                      // 'SMTP unavailable'
+failed.rollbackStatus;                     // 'completed'
+failed.steps.charge?.compensation?.status; // 'compensated'
+```
+
+- `ctx.idempotencyKey` stays identical across retries and crash replays so providers deduplicate requests.
+- `StartOptions.idempotencyKey` deduplicates repeated `engine.start()` calls from retried webhooks or HTTP clients.
+- Attach `engine.onAny()` before `start()` (or `engine.subscribe(run.id, cb)`) for live events; `waitForCompletion()` and `getExecutionAsync()` always read durable storage.
 
 :::tip[Scaling to multi-pod PostgreSQL 17-19]
-`orderFlow` stays unchanged on Kubernetes: swap `dataPath` for `postgres` + TCP `connection` and use the storage-agnostic async methods (`getExecutionAsync`, `listExecutionsAsync`, `getStatsAsync`, `waitForCompletion`, `cancel`). See [Multi-pod PostgreSQL architecture](/guide/workflow/durability/#multi-pod-postgresql-17-19-architecture).
+Keep `orderFlow` unchanged: swap `dataPath` for `postgres` + TCP `connection` and use storage-agnostic async methods (`getExecutionAsync`, `listExecutionsAsync`, `getStatsAsync`, `waitForCompletion`, `cancel`). See [Multi-pod PostgreSQL architecture](/guide/workflow/durability/#multi-pod-postgresql-17-19-architecture).
 :::
 
 ## Next steps
 
-- [Steps & Control Flow](/guide/workflow/steps/): retries, custom backoff, `NonRetryableError`, Zod schemas, branching, parallel fan-out, memoised loops, and durable `.sleep()`
-- [Rollback (Saga)](/guide/workflow/rollback/): unwind order, `.pivot()`, `compensation-stuck`, cancellation, and nested child sagas
-- [Durability & Idempotency](/guide/workflow/durability/): PostgreSQL lease fencing, blackhole self-fencing, and rolling deployments
+- [Steps & Control Flow](/guide/workflow/steps/): retries, backoff, Zod schemas, branching, parallel, loops, and `.sleep()`
+- [Rollback (Saga)](/guide/workflow/rollback/): unwind order, `.pivot()`, `compensation-stuck`, and nested sagas
+- [Durability & Engine Reference](/guide/workflow/durability/): PostgreSQL fencing, rolling deploys, and full API tables

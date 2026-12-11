@@ -18,8 +18,8 @@ Security problems follow [SECURITY.md](SECURITY.md), never a public issue.
 
 ## Development setup
 
-Requirements: Bun at the version pinned in CI (`1.4.5`), Git, and Docker or OrbStack
-for the isolated test gates.
+Requirements: Bun at the version pinned in CI (`1.4.5`), Git, and Docker
+for the isolated test gates (plus SSH access to Proxmox for clean Debian 13 VM gates).
 
 ```bash
 git clone https://github.com/egeominotti/bunqueue.git

@@ -1,10 +1,9 @@
 /**
- * Iterative O(N) MessagePack frame pre-validator.
+ * Iterative O(N) MessagePack frame validator.
  *
- * Runs before `msgpackr` decodes untrusted wire frames so adversarial payloads
- * cannot trigger deep recursion stack overflows, upfront multi-hundred-MB array
- * allocations, disallowed extensions (`0x62`/`0x69`/`0x70`/`0x72`, etc.),
- * oversized BigInt extensions (`0x42`), malformed UTF-8 over-reads, or trailing bytes.
+ * Rejects adversarial payloads (deep recursion, upfront multi-hundred-MB array
+ * allocations, disallowed extensions, oversized BigInt extensions, malformed
+ * UTF-8 sequences, and trailing bytes).
  */
 
 const MAX_MSGPACK_DEPTH = 128;
@@ -19,7 +18,7 @@ function popCompleted(slots: number[]): void {
   while (slots.length > 0 && slots[slots.length - 1] === 0) slots.pop();
 }
 
-/** Validate strict RFC 3629 UTF-8 over `buf[start..start+len)` so readStringJS cannot over-read. */
+/** Validate strict RFC 3629 UTF-8 over `buf[start..start+len)`. */
 function validateUtf8(buf: Uint8Array, start: number, len: number): void {
   const end = start + len;
   let i = start;
@@ -104,7 +103,7 @@ function validateExt(extType: number, extLen: number): void {
   throw new Error(`Disallowed MessagePack extension 0x${extType.toString(16)}`);
 }
 
-/** Validate a MessagePack wire buffer before handing it to `msgpackr`. */
+/** Validate a MessagePack wire buffer. */
 export function validateMessagePackFrame(buf: Uint8Array): void {
   const end = buf.byteLength;
   if (end === 0) throw new Error('Empty MessagePack payload');

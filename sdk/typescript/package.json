@@ -68,9 +68,6 @@
     "bun",
     "cloudflare-workers"
   ],
-  "dependencies": {
-    "msgpackr": "^1.11.8"
-  },
   "devDependencies": {
     "@types/node-20": "npm:@types/node@20.19.43",
     "@types/node-22": "npm:@types/node@22.20.4",

@@ -71,7 +71,7 @@ bun jobs.ts
 # Processing: hello@example.com
 ```
 
-Add `dataPath: './jobs.db'` to `Queue` and `Worker` to persist jobs to a single SQLite file across restarts.
+Add `dataPath: './jobs.db'` to persist jobs to a single SQLite WAL file across restarts.
 
 ---
 
@@ -91,7 +91,7 @@ docker run -d --name bunqueue \
 curl --fail http://127.0.0.1:6790/health
 ```
 
-Prefer no Docker? Install the verified single binary or run via Bun:
+Prefer no Docker? Install the single binary or run via Bun:
 
 ```bash
 curl -fsSL https://bunqueue.dev/install.sh | sh                              # macOS / Linux binary
@@ -138,16 +138,14 @@ node jobs.mjs
 
 | Runtime | Install |
 | --- | --- |
-| **Node.js ≥ 20, Deno ≥ 2, Bun, Cloudflare Workers** | [`npm install bunqueue-client`](https://www.npmjs.com/package/bunqueue-client) |
-| **Python ≥ 3.10** | [`pip install bunqueue-client`](https://pypi.org/project/bunqueue-client/) |
-| **Go ≥ 1.26.5** | `go get github.com/egeominotti/bunqueue/sdk/go` |
-| **Rust ≥ 1.85** | [`cargo add bunqueue-client`](https://crates.io/crates/bunqueue-client) |
+| **Node.js >= 20, Deno >= 2, Bun, Cloudflare Workers** | [`npm install bunqueue-client`](https://www.npmjs.com/package/bunqueue-client) |
+| **Python >= 3.10** | [`pip install bunqueue-client`](https://pypi.org/project/bunqueue-client/) |
+| **Go >= 1.26.5** | `go get github.com/egeominotti/bunqueue/sdk/go` |
+| **Rust >= 1.85** | [`cargo add bunqueue-client`](https://crates.io/crates/bunqueue-client) |
 
-All four SDKs share the same binary MessagePack TCP v3 protocol, `Queue` / `Worker` / atomic `FlowProducer` APIs, weighted TPM `weight`, capability `tags`, overflow `minWaitMs`/`minWaiting`, `job.stream()`, custom `WorkerOptions.name` / `job.processedBy`, and the **23-check conformance suite (`C01-C23`)** ([SDK guide →](https://bunqueue.dev/guide/sdks/)).
+All four SDKs share binary MessagePack TCP v3, `Queue`/`Worker`/atomic `FlowProducer`, TPM `weight`, capability `tags`, overflow `minWaitMs`/`minWaiting`, `job.stream()`, `WorkerOptions.name`/`job.processedBy`, and 23 conformance checks (`C01-C23`) ([SDK guide ->](https://bunqueue.dev/guide/sdks/)).
 
 ### Scale out with PostgreSQL 17-19
-
-From a clone of this repository:
 
 ```bash
 POSTGRES_PASSWORD='replace-me' \
@@ -155,99 +153,51 @@ POSTGRES_PASSWORD='replace-me' \
   docker compose -f docker-compose.postgres.yml up --build -d
 ```
 
-Starts active-active brokers against one PostgreSQL database with database-authoritative claims, fenced leases, and failover ([storage guide →](https://bunqueue.dev/guide/databases/) · [Docker & deployment →](https://bunqueue.dev/guide/deployment/)).
+Starts active-active brokers against one PostgreSQL database with `SKIP LOCKED` claims, fenced leases, and automatic failover ([storage guide ->](https://bunqueue.dev/guide/databases/) · [Kubernetes ->](https://bunqueue.dev/guide/kubernetes/)).
 
 ---
 
 ## Core features
 
-Built-in under MIT for **AI/LLM/GPU workloads and general background jobs**:
+- **Weighted TPM Rate Limiting (`weight`):** enforce 64-bit token budgets per queue, tenant group, and worker without deadlocking oversize prompts ([rate limiting ->](https://bunqueue.dev/guide/rate-limiting/#weighted-rate-limiting-tpm)).
+- **Stateless GPU & Capability Routing (`tags`, `minWaitMs`, `minWaiting`):** route H100/A100, region, or warm-model workers on one queue and wake spot overflow pools only under backlog spikes ([AI & GPU guide ->](https://bunqueue.dev/guide/ai-gpu-queues/)).
+- **Live Worker-to-Client SSE Streaming (`job.stream()`):** stream LLM tokens to SDKs or browsers (`GET /jobs/:id/stream`) with `Last-Event-ID` replay and multi-broker fan-out ([streaming guide ->](https://bunqueue.dev/guide/streaming/)).
+- **Complete Queue & Saga Stack:** retries with jittered backoff, priorities, cron, FIFO groups & batches (`QueuePro`/`WorkerPro`), atomic parent/child flows, DLQ, S3 backups, durable workflows, **79 primary MCP tools**, and BullMQ-compatible APIs ([migrate ->](https://bunqueue.dev/guide/migration/)).
 
-- **Weighted TPM Rate Limiting (`weight`)**: enforce 64-bit Tokens-Per-Minute budgets per queue, per tenant group, and per worker without deadlocking oversize prompts ([rate limiting →](https://bunqueue.dev/guide/rate-limiting/#weighted-rate-limiting-tpm)).
-- **Stateless GPU & Capability Routing (`tags`)**: run heterogeneous H100, A100, region, and warm-model workers on a single queue via `@>` ALL matching with strict intra-group FIFO and PostgreSQL v26 partial GIN indexing ([AI & GPU guide →](https://bunqueue.dev/guide/ai-gpu-queues/)).
-- **Overflow & Spot Burst Tiers (`minWaitMs`, `minWaiting`)**: wake fallback or spot pools only when primary workers saturate ([worker guide →](https://bunqueue.dev/guide/worker/#capability-routing-and-overflow-predicates)).
-- **Live Worker-to-Client SSE Streaming (`job.stream()`)**: stream LLM tokens directly from workers to SDKs or browsers (`GET /jobs/:id/stream`) with `Last-Event-ID` replay, retry monotonicity, and multi-broker PostgreSQL v27 fan-out ([streaming guide →](https://bunqueue.dev/guide/streaming/)).
-- **Full Queue & Orchestration Core**: retries with jittered backoff, priorities, cron, fair FIFO groups & native batches (`QueuePro`/`WorkerPro`), atomic parent/child flows, DLQ, SQLite S3 backups, durable sagas, 79-tool MCP server, and BullMQ-compatible APIs ([migrate in minutes →](https://bunqueue.dev/guide/migration/)).
-
-### Simple Mode (`Bunqueue`: Queue + Worker + routes + cron in one object)
-
-```typescript
-import { Bunqueue } from 'bunqueue/client';
-
-const app = new Bunqueue<{ to?: string }, { ok: boolean }>('notifications', {
-  embedded: true,
-  routes: {
-    'send-email': async (job) => {
-      console.log('Sending to:', job.data.to);
-      return { ok: true };
-    },
-    'daily-report': async () => ({ ok: true }),
-  },
-  concurrency: 10,
-  retry: { maxAttempts: 5, strategy: 'jitter' },
-});
-
-await app.cron('daily-report', '0 9 * * *', {});
-await app.add('send-email', { to: 'alice@example.com' });
-```
-
-### Workflow Engine (sagas, branching, human-in-the-loop)
+### Durable Workflows (sagas, branching, human approvals)
 
 ```typescript
 import { Workflow, Engine } from 'bunqueue/workflow';
 
 const orderFlow = new Workflow('order-pipeline')
-  .step('reserve', async () => inventory.reserve(), {
-    compensate: async () => inventory.release(), // auto-rollback on downstream failure
-  })
-  .step('charge', async () => ({ txId: await payments.charge() }), {
-    compensate: async () => payments.refund(),
-  })
+  .step('reserve', async () => inventory.reserve(), { compensate: async () => inventory.release() })
+  .step('charge', async () => ({ txId: await payments.charge() }), { compensate: async () => payments.refund() })
   .waitFor('manager-approval', { timeout: 86_400_000 })
   .step('confirm', async (ctx) => ({ txId: (ctx.steps['charge'] as { txId: string }).txId }));
 
-const engine = new Engine({ embedded: true });
+const engine = new Engine({ embedded: true, dataPath: './wf.db' });
 engine.register(orderFlow);
 const run = await engine.start('order-pipeline', { orderId: 'ORD-1' });
 await engine.signal(run.id, 'manager-approval', { approved: true });
 ```
 
-### Built-in MCP Server (AI agents)
-
-Ships with **79 primary tools** (+ 3 optional workflow tools, 5 resources, 3 prompts) over stdio or Streamable HTTP:
+### MCP Server & Live Diagnostics
 
 ```bash
+# 79 primary MCP tools (+ 3 optional workflow tools) over stdio or Streamable HTTP
 bun add bunqueue @modelcontextprotocol/sdk
 claude mcp add bunqueue -e BUNQUEUE_MCP_PROFILE=agent -- bunx --package=bunqueue bunqueue-mcp
-```
 
-### Live Monitoring & Diagnostics
-
-```bash
-bunqueue top                     # live terminal TUI (queues, jobs, DLQ, workers, workflows)
-bunqueue doctor --deep           # check config, TCP, host limits, SQLite, PostgreSQL >=17, systemd
-bunx bunqueue-dashboard          # web UI (beta), live demo: https://egeominotti.github.io/bunqueue-dashboard/
+bunqueue top                     # live terminal TUI (queues, jobs, DLQ, workers, workflows, cluster nodes)
+bunqueue doctor --deep           # check config, TCP/TLS, host limits, SQLite, PostgreSQL >=17, systemd
+bunx bunqueue-dashboard          # web UI (beta): https://egeominotti.github.io/bunqueue-dashboard/
 ```
 
 ---
 
 ## Performance
 
-Medians on native Ryzen 9 9950X3D (Bun 1.3.14, repeated fresh processes; [methodology & full report →](https://bunqueue.dev/guide/benchmarks/)):
-
-| Workload | Mode | Median | Persistence |
-| --- | --- | ---: | --- |
-| Internal batched push (1M jobs) | Embedded | 729,395 jobs/sec | In-memory |
-| Public `addBulk` (50K cell) | Embedded | 186,384 jobs/sec | On-disk SQLite |
-| TCP `PUSHB` (50K sample) | Server | 158,779 jobs/sec | On-disk SQLite |
-| No-work worker drain (concurrency 50) | Server | 17,256 jobs/sec | Full pull/process/ACK |
-| Linear Workflow Engine (3 nodes) | Embedded / TCP | 2,700 / 3,187 wf/sec | SQLite |
-
-*These operations do different work; the internal in-memory push result is not an SQLite or public-API claim.*
-
-### Head-to-Head vs BullMQ 6.7.12 + Redis 8.10.2
-
-Dedicated AMD Ryzen 9 9950X (1:1 pinned Zen 5 CCDs, 5 measured runs + 1 warm-up, exact-once delivery verified, December 10, 2026; [interactive isometric report & raw data →](https://bunqueue.dev/guide/bullmq-benchmark/)):
+Dedicated AMD Ryzen 9 9950X (1:1 pinned CCD isolation, 5 measured runs + 1 warm-up, exact-once delivery verified, December 10, 2026; [interactive report & raw data ->](https://bunqueue.dev/guide/bullmq-benchmark/)):
 
 | Scenario (In-Memory, 5 reps) | bunqueue 2.9.27 | BullMQ 6.7.12 (best Node/Bun) | Advantage |
 | --- | ---: | ---: | ---: |
@@ -259,7 +209,9 @@ Dedicated AMD Ryzen 9 9950X (1:1 pinned Zen 5 CCDs, 5 measured runs + 1 warm-up,
 | Delayed job lateness (`p50 / p99`) | **3.25 / 10.2 ms** | 42.4 / 85.6 ms | **13.04x / 8.37x tighter** |
 | Retries (`fail 2x -> pass`) | **15,279 jobs/s** | 7,117 jobs/s (Bun) | **2.15x faster** |
 
-*Honest trade-offs (measured on `v2.9.27`, Ryzen 9 9950X):* in durable disk mode (SQLite WAL vs Redis AOF `appendfsync everysec`), bunqueue leads bulk add **1.16x** (`60,506` vs `52,334 jobs/s`) and delayed accuracy **3.59x** (`11.5` vs `41.5 ms` p50), sustains `5,000 jobs/s` open-loop pickup at `11.9 ms` p50 (down from `8,364 ms` in `v2.9.26`), and drains `7,456-7,654 jobs/s` (`2.29x-2.59x` faster than `v2.9.26`); Redis AOF still drains single-node backlogs `4.9x-5.1x` faster (`37.0K-39.1K jobs/s`) because it syncs sequentially once per second rather than committing SQLite rows. BullMQ leads in-memory `p99` pickup tails at `5K-10K/s` (`1.38-1.69 ms` vs `2.34-3.69 ms`; bunqueue leads `1K/s p99` `1.23` vs `1.28 ms`), and Redis uses ~`2x` less RAM at 1M queued jobs (`594-607 MiB` vs `v2.9.27` `1,180-1,319 MiB`, down `-46.7%` to `-50.7%` from `v2.9.26` `2,392-2,473 MiB`). **`v2.9.27` native macOS A/B gains (Bun 1.4.5, `v2.9.26 -> v2.9.27`):** `CompactJob`, parallel-column `PriorityHeapStorage`, 128-entry `Float64Array` `TemporalIndex` chunks, and frozen `JobLocation` flyweights cut 1M-job RSS by **-60.5%** (`1,965.5 -> 775.9 MiB`, **`784 B/job`**), heap objects by **-79.7%** (`25.04 -> 5.08/job`), and TCP 10k/s `p99` pickup latency by **-64.6%** (`70.73 -> 25.02 ms`), while full-surface hot-path tuning lifted Embedded SQLite WAL drain **+60.8%** (`4,521 -> 7,269 jobs/s`), `durable: true` `add` **+45.4%** (`p99` **-91.9%**, `1,855.9 -> 149.8 us`), `retryDlq()` **4.71x** (`45,276 jobs/s`), TCP `PUSHB` **+36.2%** (`108,571 jobs/s`), Workflow TCP linear **+43.0%** (`1,084 wf/s`), cut `bunqueue-mcp` 25-session HTTP RSS **-69.4%** (`316.83 -> 97.05 MiB`), and streamed 100-client SSE `/jobs/:id/stream` at **200,691 frames/s** with zero logic changes ([v2.9.27 release notes →](https://bunqueue.dev/blog/bunqueue-v2-9-27/) · [memory deep dive →](https://bunqueue.dev/blog/cutting-memory-footprint-60-percent/)). Scale bunqueue horizontally on [PostgreSQL 17-19](https://bunqueue.dev/guide/databases/) when you outgrow single-file SQLite.
+- **Durable disk (SQLite WAL vs Redis AOF `everysec`):** bunqueue leads bulk add **1.16x** (`60,506` vs `52,334 jobs/s`) and delayed accuracy **3.59x** (`11.5` vs `41.5 ms` p50), while Redis AOF drains single-node backlogs faster (`37.0K-39.1K` vs `7.5K-7.7K jobs/s`) by syncing sequentially once per second ([full breakdown ->](https://bunqueue.dev/guide/bullmq-benchmark/)).
+- **Tail latency & 1M-job RAM:** BullMQ + Redis holds tighter in-memory `p99` pickup tails at `5K-10K/s` (`1.38-1.69 ms` vs `2.34-3.69 ms`) and uses ~2x less RAM at 1M queued jobs (`594-607 MiB` vs `1,180-1,319 MiB` on Linux; `784 B/job` on native macOS).
+- **Embedded, SQLite, PostgreSQL & Workflows:** native Ryzen 9 9950X3D medians reach **186,384 jobs/s** embedded SQLite `addBulk`, **158,779 jobs/s** TCP `PUSHB`, and **3,187 wf/s** TCP linear workflows ([all benchmarks ->](https://bunqueue.dev/guide/benchmarks/)).
 
 ---
 

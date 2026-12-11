@@ -96,11 +96,19 @@ const delayed = metricOf('delayed-p50');
         <a class="hm-btn-primary" href="/guide/quickstart/">
           Quickstart in 30s <span aria-hidden="true">→</span>
         </a>
-        <a class="hm-btn-secondary" href="/guide/ai-gpu-queues/">
+        <a class="hm-btn-secondary" href="/tutorial/">
+          Interactive Tutorial <span aria-hidden="true">→</span>
+        </a>
+      </div>
+      <div class="hm-hero-quicklinks">
+        <a class="hm-link" href="/guide/ai-gpu-queues/">
           AI, LLM &amp; GPU Guide <span aria-hidden="true">→</span>
         </a>
-        <a class="hm-link" href="#live-top">
-          Try bunqueue top live <span aria-hidden="true">↓</span>
+        <a class="hm-link" href="/table-of-content/">
+          Table of Content <span aria-hidden="true">→</span>
+        </a>
+        <a class="hm-link" href="/guide/top/">
+          Terminal UI <span aria-hidden="true">→</span>
         </a>
         <a class="hm-link" href="https://github.com/egeominotti/bunqueue">
           GitHub <span aria-hidden="true">↗</span>
@@ -366,3 +374,17 @@ const delayed = metricOf('delayed-p50');
     });
   }
 </script>
+
+<style>
+  .hm-hero-quicklinks {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 1.2rem;
+    margin-top: 0.9rem;
+  }
+
+  .hm-hero-quicklinks .hm-link {
+    font-size: 0.92rem;
+  }
+</style>

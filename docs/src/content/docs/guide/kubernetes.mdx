@@ -12,147 +12,43 @@ head:
       content: bunqueue kubernetes, kubernetes job queue, postgresql job queue kubernetes, stateless queue broker, k8s deployment, pod disruption budget, readiness probe, graceful drain, multi-broker queue, high availability queue
 ---
 
-import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
-import TldrCard from '@components/diagrams/TldrCard.astro';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
 import K8sIsoDiagram from '@components/diagrams/K8sIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">operations · kubernetes</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Run bunqueue on <em>Kubernetes.</em></h1>
-  <p class="bq-hero-sub">Run stateless bunqueue broker pods behind one Kubernetes <code>Service</code> backed by PostgreSQL 17-19—no Redis cluster, no broker StatefulSet, and zero lost jobs across restarts.</p>
-</div>
+Run stateless bunqueue broker pods behind one Kubernetes `Service` backed by **PostgreSQL 17-19** (**19.0** recommended). Broker pods hold no local disk state, so you can restart, evict, or scale replicas without losing jobs or running a broker StatefulSet.
 
-<TldrCard
-  title="The whole setup in 4 bullets"
-  items={[
-    'Two moving parts: a stateless bunqueue Deployment (start with 4 pods) and PostgreSQL 17-19.',
-    'Zero manual migrations: the first pod creates or upgrades Schema v27 automatically on boot.',
-    'Two critical env rules: set DATA_PATH="" and leave BUNQUEUE_BROKER_ID unset so crashed pods rejoin immediately.',
-    'Verified from TLA+ (193.69M states) to 3-AZ Proxmox Jepsen (Porcupine LINEARIZABLE): 345,990 jobs + 200 multi-pod workflows across 10 chaos suites, 0 lost.',
-  ]}
-/>
+:::tip[Try it live in your browser]
+Kill pods, partition a broker from PostgreSQL, and watch lease fencing in the interactive [Kubernetes Cluster Simulator](/k8s-simulator/).
+:::
 
-<Aside type="tip" title="Try it live in your browser">
-  Kill pods, partition a broker from PostgreSQL, trigger rolling updates, and watch lease fencing in the interactive [Kubernetes Cluster Simulator](/k8s-simulator/).
-</Aside>
+## 1. Create namespace and secret
 
-## How it works
-
-Three stateless layers keep operations simple:
-
-1. **Apps & workers** connect to one ClusterIP `Service` (`bunqueue:6789`).
-2. **Broker pods** hold no local disk state—any pod accepts jobs, serves workers, and restarts cleanly.
-3. **PostgreSQL 17-19** stores jobs, locks, retries, and schedules, synchronizing pods via `LISTEN/NOTIFY`.
-
-<K8sIsoDiagram
-  variant="cluster"
-  eyebrow="3D Topology"
-  title="Your apps talk to one Service. PostgreSQL keeps all 4 pods in sync."
-  caption="<strong>Simple mental model:</strong> because broker pods store no local disk state, you can scale them up, restart them, or lose a node without losing a single job."
-/>
-
-## Step 1: Prepare PostgreSQL 17-19
-
-Use any **PostgreSQL 17, 18, or 19** database (**19.0** recommended)—managed (RDS, Cloud SQL, Neon, Supabase) or [CloudNativePG](https://cloudnative-pg.io/). Each pod opens **5 connections** by default (`4` pooled SQL queries + `1` `LISTEN` channel): budget `replicas × (BUNQUEUE_POSTGRES_POOL_SIZE + 1)`.
-
-<K8sIsoDiagram
-  variant="connections"
-  eyebrow="Capacity Sizing"
-  title="1 broker pod = 5 PostgreSQL connections"
-  caption="<strong>Easy math:</strong> <code>replicas × (BUNQUEUE_POSTGRES_POOL_SIZE + 1)</code>. Four pods use 20 connections total, comfortably inside PostgreSQL's default limit of 100."
-/>
-
-<Aside type="tip" title="No migration job needed">
-  On first boot, one pod acquires a brief schema lock, creates all tables and `Schema v27` indexes automatically, and sibling pods join immediately after.
-</Aside>
-
-<details>
-<summary>Optional: in-cluster PostgreSQL 19 manifest (staging/dev only)</summary>
-
-```yaml
-# 00-postgres-dev.yaml (use managed PostgreSQL or CloudNativePG in production)
-apiVersion: apps/v1
-kind: StatefulSet
-metadata: { name: postgres, namespace: bunqueue }
-spec:
-  serviceName: postgres
-  replicas: 1
-  selector:
-    matchLabels: { app.kubernetes.io/name: postgres }
-  template:
-    metadata:
-      labels: { app.kubernetes.io/name: postgres }
-    spec:
-      containers:
-        - name: postgres
-          image: postgres:19.0-alpine
-          ports: [{ containerPort: 5432, name: pg }]
-          env:
-            - { name: POSTGRES_DB, value: bunqueue }
-            - { name: POSTGRES_USER, value: bunqueue }
-            - name: POSTGRES_PASSWORD
-              valueFrom: { secretKeyRef: { name: bunqueue-secrets, key: postgres-password } }
-          volumeMounts:
-            # PostgreSQL 18+ / 19.0 images mount persistent storage at /var/lib/postgresql
-            - { name: pgdata, mountPath: /var/lib/postgresql }
-  volumeClaimTemplates:
-    - metadata: { name: pgdata }
-      spec:
-        accessModes: [ReadWriteOnce]
-        resources: { requests: { storage: 20Gi } }
----
-apiVersion: v1
-kind: Service
-metadata: { name: postgres, namespace: bunqueue }
-spec:
-  selector: { app.kubernetes.io/name: postgres }
-  ports: [{ name: pg, port: 5432, targetPort: pg }]
-```
-
-</details>
-
-## Step 2: Create the namespace and secret
-
-Store two keys in `bunqueue-secrets`: `postgres-url` (percent-encode special password characters like `@` or `/`) and `auth-tokens` (random bearer token shared by clients and workers):
+Use managed PostgreSQL 17-19 (RDS, Cloud SQL, Neon, Supabase) or [CloudNativePG](https://cloudnative-pg.io/). No separate migration job is required: the first booting pod initializes or upgrades the schema under an advisory lock.
 
 ```bash
 kubectl create namespace bunqueue
 AUTH_TOKEN=$(openssl rand -hex 32)
 
 kubectl -n bunqueue create secret generic bunqueue-secrets \
-  --from-literal=postgres-url="postgres://bunqueue:<password>@postgres.bunqueue.svc.cluster.local:5432/bunqueue?sslmode=require" \
+  --from-literal=postgres-url="postgres://bunqueue:<percent-encoded-password>@postgres.bunqueue.svc.cluster.local:5432/bunqueue?sslmode=require" \
   --from-literal=auth-tokens="${AUTH_TOKEN}"
 ```
 
-<Aside type="note" title="Zero-downtime token rotation">
-  `AUTH_TOKENS` accepts comma-separated tokens (`new-token,old-token`). Add the new token, roll clients, then remove the old one.
-</Aside>
+`AUTH_TOKENS` accepts comma-separated values (`new-token,old-token`) for zero-downtime token rotation.
 
-## Step 3: Deploy bunqueue (Service + 4 Pods + PDB)
+## 2. Deploy Service, Deployment, and PDB
 
-Three rules built into this manifest:
-
-1. **Leave `BUNQUEUE_BROKER_ID` unset** so each pod generates a fresh `<pod>:<pid>:<uuid>` identity on restart without waiting 30s for old session expiry.
-2. **Set `DATA_PATH: ''`** to disable local SQLite and run with `readOnlyRootFilesystem: true`.
-3. **Keep `/healthz` and `/ready` probes** so draining pods immediately flip `/ready` to `503` and hand active leases to siblings in ~4s.
-
-<K8sIsoDiagram
-  variant="probes"
-  eyebrow="Zero-Downtime Rollouts"
-  title="What happens during a Kubernetes rolling restart (SIGTERM)"
-  caption="<strong>Why drains take 4 seconds, not 30:</strong> the draining pod flips <code>/ready</code> to <code>503</code>, stops claiming new work, hands active renewed leases safely to surviving pods, and exits cleanly."
-/>
+Three critical rules are baked into this manifest:
+1. Leave `BUNQUEUE_BROKER_ID` unset so restarted pods generate a fresh `<pod>:<pid>:<uuid>` identity without waiting 30s for stale session expiry.
+2. Set `DATA_PATH: ''` to disable local SQLite and keep `readOnlyRootFilesystem: true`.
+3. Wire `/healthz` (liveness) and `/ready` (readiness) so draining or degraded pods flip to `503` immediately.
 
 Save as `bunqueue-k8s.yaml` and run `kubectl apply -f bunqueue-k8s.yaml`:
 
 ```yaml
-# bunqueue-k8s.yaml
 apiVersion: v1
 kind: Service
-metadata:
-  name: bunqueue
-  namespace: bunqueue
-  labels: { app.kubernetes.io/name: bunqueue }
+metadata: { name: bunqueue, namespace: bunqueue, labels: { app.kubernetes.io/name: bunqueue } }
 spec:
   type: ClusterIP
   selector: { app.kubernetes.io/name: bunqueue }
@@ -162,16 +58,12 @@ spec:
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata:
-  name: bunqueue
-  namespace: bunqueue
-  labels: { app.kubernetes.io/name: bunqueue }
+metadata: { name: bunqueue, namespace: bunqueue, labels: { app.kubernetes.io/name: bunqueue } }
 spec:
   replicas: 4
-  strategy:
-    # Recreate prevents old/new binaries mixing during schema upgrades.
-    # For same-version config edits, RollingUpdate (maxUnavailable: 0) works too.
-    type: Recreate
+  # Recreate prevents old/new binaries mixing during breaking schema upgrades.
+  # Same-version edits or additive releases support RollingUpdate (maxUnavailable: 0).
+  strategy: { type: Recreate }
   selector:
     matchLabels: { app.kubernetes.io/name: bunqueue }
   template:
@@ -197,12 +89,7 @@ spec:
           env:
             - name: BUNQUEUE_POSTGRES_URL
               valueFrom: { secretKeyRef: { name: bunqueue-secrets, key: postgres-url } }
-          securityContext:
-            allowPrivilegeEscalation: false
-            runAsNonRoot: true
-            runAsUser: 70
-            runAsGroup: 70
-            capabilities: { drop: ['ALL'] }
+          securityContext: { allowPrivilegeEscalation: false, runAsNonRoot: true, runAsUser: 70, runAsGroup: 70, capabilities: { drop: ['ALL'] } }
       containers:
         - name: bunqueue
           image: ghcr.io/egeominotti/bunqueue:2.9.27
@@ -243,12 +130,17 @@ spec:
     matchLabels: { app.kubernetes.io/name: bunqueue }
 ```
 
-## Step 4: Connect your app and workers
+<K8sIsoDiagram
+  variant="cluster"
+  eyebrow="3D Topology"
+  title="Your apps talk to one Service. PostgreSQL keeps all 4 pods in sync."
+  caption="<strong>Simple mental model:</strong> because broker pods store no local disk state, you can scale them up, restart them, or lose a node without losing a single job."
+/>
 
-Connect clients to `bunqueue.bunqueue.svc.cluster.local:6789` with `BQ_TOKEN`, and call `worker.close()` on `SIGTERM` so in-flight jobs finish before termination:
+## 3. Connect apps and workers
 
-<Tabs>
-  <TabItem label="TypeScript (bunqueue-client)">
+Point clients at `bunqueue.bunqueue.svc.cluster.local:6789` (with `poolSize: 4` to spread connections across pods) and close workers on `SIGTERM` (Python, Go, and Rust examples live in [Client SDKs](/guide/sdks/)):
+
 ```ts
 import { Queue, Worker } from 'bunqueue-client';
 
@@ -256,7 +148,7 @@ const connection = {
   host: process.env.BUNQUEUE_HOST ?? 'bunqueue.bunqueue.svc.cluster.local',
   port: Number(process.env.BUNQUEUE_PORT ?? 6789),
   token: process.env.BQ_TOKEN,
-  poolSize: 4, // spreads TCP connections across all 4 broker pods
+  poolSize: 4,
 };
 
 export const queue = new Queue('orders', { connection });
@@ -273,128 +165,46 @@ for (const sig of ['SIGTERM', 'SIGINT'] as const) {
   });
 }
 ```
-  </TabItem>
-  <TabItem label="Python">
-```python
-import os, signal
-from bunqueue import Worker
 
-worker = Worker(
-    "orders",
-    lambda job: {"processed": job.id},
-    host=os.getenv("BUNQUEUE_HOST", "bunqueue.bunqueue.svc.cluster.local"),
-    port=int(os.getenv("BUNQUEUE_PORT", "6789")),
-    token=os.environ["BQ_TOKEN"],
-    concurrency=16,
-    autorun=False,
-)
-for sig in (signal.SIGTERM, signal.SIGINT):
-    signal.signal(sig, lambda *_: worker.close())
-worker.run()
-```
-  </TabItem>
-  <TabItem label="Go">
-```go
-worker := bunqueue.NewWorker(
-    "orders",
-    func(job *bunqueue.Job) (any, error) {
-        return map[string]any{"processed": job.ID()}, nil
-    },
-    bunqueue.WorkerOptions{
-        Host: "bunqueue.bunqueue.svc.cluster.local", Port: 6789,
-        Token: os.Getenv("BQ_TOKEN"), Concurrency: 16, HeartbeatIntervalS: 10,
-    },
-)
-worker.Run()
-```
-  </TabItem>
-  <TabItem label="Rust">
-```rust
-use bunqueue_client::{ConnectionOptions, Value, Worker, WorkerOptions};
-
-let worker = Worker::new("orders", |job| Ok(Value::from(job.id())), WorkerOptions {
-    connection: ConnectionOptions {
-        host: "bunqueue.bunqueue.svc.cluster.local".into(), port: 6789,
-        token: std::env::var("BQ_TOKEN").ok(), ..Default::default()
-    },
-    concurrency: 16, ..Default::default()
-});
-worker.run()?;
-```
-  </TabItem>
-</Tabs>
-
-## Step 5: Verify everything is healthy
+## 4. Verify rollout and inspect live nodes
 
 ```bash
-# 1. Confirm all 4 broker pods are Running and Ready
 kubectl -n bunqueue rollout status deployment/bunqueue --timeout=120s
-kubectl -n bunqueue get pods -o wide
-
-# 2. Forward ports locally and check liveness + readiness
 kubectl -n bunqueue port-forward svc/bunqueue 6789:6789 6790:6790 &
-curl -fsS http://127.0.0.1:6790/healthz
 curl -fsS http://127.0.0.1:6790/ready
 
-# 3. Run automated broker diagnostics (add --pg "$BUNQUEUE_POSTGRES_URL" to check PostgreSQL directly)
 bunqueue doctor --deep --host 127.0.0.1 --port 6789 --token "$AUTH_TOKEN"
-
-# 4. Live TUI over port-forward: single Service VIP auto-discovers all PG peers in [8] Nodes
 bunqueue top --host 127.0.0.1 --port 6789 --token "$AUTH_TOKEN"
-
-# Or from inside the cluster/VPC, poll Deployment pod IPs directly for summed throughput, p99, RSS, and node focus
-POD_NODES=$(kubectl -n bunqueue get pods -l app.kubernetes.io/name=bunqueue --field-selector=status.phase=Running \
-  -o jsonpath='{range .items[*]}{.metadata.name}{"@"}{.status.podIP}{":6789,"}{end}' | sed 's/,$//')
-bunqueue top --nodes "$POD_NODES" --token "$AUTH_TOKEN" --view nodes
 ```
 
-## Step 6: Failover, chaos results, and sizing
-
-Pod crashes and PostgreSQL restarts recover automatically inside PostgreSQL—no custom operator scripts required.
+## 5. Probes, graceful drain, and PostgreSQL sizing
 
 <K8sIsoDiagram
-  variant="failover"
-  eyebrow="Automatic Failover"
-  title="Pod crashes and PostgreSQL restarts recover automatically"
-  caption="<strong>Zero manual intervention:</strong> session fencing stops dead pods from writing stale data, while a 5-second connect timeout brings <code>/ready</code> back to <code>200 OK</code> in 5-6 seconds after a DB restart."
+  variant="probes"
+  eyebrow="Zero-Downtime Rollouts"
+  title="What happens during a Kubernetes rolling restart (SIGTERM)"
+  caption="<strong>Why drains stay fast:</strong> the draining pod flips <code>/ready</code> to <code>503</code>, stops claiming new work, hands active renewed leases safely to surviving pods, and exits cleanly."
 />
 
-### Live chaos test results
+<K8sIsoDiagram
+  variant="connections"
+  eyebrow="Capacity Sizing"
+  title="1 broker pod = 5 PostgreSQL connections"
+  caption="<strong>Easy math:</strong> <code>replicas x (BUNQUEUE_POSTGRES_POOL_SIZE + 1)</code>. Four pods use 20 connections total, comfortably inside PostgreSQL's default limit of 100."
+/>
 
-Measured on a 4-broker `k3s v1.37.2` + `PostgreSQL 19.0` cluster (`512 MiB` limit per pod) across 8 minutes of rolling restarts, `SIGKILL` kills, node power-offs, and DB restarts ([v2.9.25 Chaos Report](/blog/bunqueue-v2-9-25/)):
+- **Connection budget:** each pod opens `BUNQUEUE_POSTGRES_POOL_SIZE` (default `4`) pooled SQL connections plus `1` `LISTEN` channel. Keep `replicas * (POOL_SIZE + 1)` plus headroom below PostgreSQL `max_connections`.
+- **High-volume tuning:** use worker `batchSize: 10`, enable `removeOnComplete: true` on high-churn queues, and keep `livenessProbe.timeoutSeconds: 5`. For `2 GiB` burst pods, raise `BUNQUEUE_POSTGRES_POOL_SIZE=12`, `BUNQUEUE_POSTGRES_MAX_CONCURRENT_OPERATIONS=32`, and `BUNQUEUE_POSTGRES_MAX_QUEUED_OPERATIONS=512`.
+- **Autoscaling workers:** target `bunqueue_queue_jobs_waiting{queue="orders"}` on `/prometheus` (`:6790`) via [KEDA](https://keda.sh/) or `HPA`.
+- **Upgrades:** additive releases support zero-downtime `RollingUpdate` (`maxUnavailable: 0`); breaking schema upgrades fail closed and require `strategy: { type: Recreate }` ([PostgreSQL schema upgrades](/guide/databases/#postgresql-schema-upgrades)).
 
-| Scenario | What happens | Measured result |
-| --- | --- | --- |
-| **8 minutes of sustained chaos** | Kills, drains, large payloads, DB restarts | **`143,820 / 143,820`** settled, **`0`** lost, **`0`** duplicates |
-| **Rolling deploy (`SIGTERM`)** | Pod drains owned leases, hands active ones to siblings | **`4 s`** pod drain · **`8 s`** full `Recreate` rollout |
-| **PostgreSQL restarts** | Pods return `/ready 503`, retry rapidly, auto-heal | **`5-6 s`** back to `4/4 Ready 200 OK` |
-| **Heavy backlog memory** | Bounded snapshot cache (`maxCompletedPayloadBytes`) | **`171-183 MiB`** steady RSS inside `512 MiB` limit |
-| **Database scan efficiency** | `Schema v22` partial FIFO ready index | **`303k`** heap fetches (down **99.9%** from `326M`) |
-| **Live Standby → Primary promotion** | `pg-primary` `SIGKILL` + `pg_promote` + HAProxy VIP cutover (`remote_apply` & `on`) | **`4.83 s`** `4/4` `/ready` auto-heal, **`0`** restarts, **`1,000/1,000`** jobs & **`40/40`** workflows |
-| **Physical `pg_basebackup` + WAL PITR** | PG 19 Timeline 2 restore to `recovery_target_time` after post-cut `DELETE` | **`25/25`** mid-flight active jobs, **`6/6`** workflows & cron recovered; **`0`** post-cut leaks |
-| **Multi-tenant & 4-SDK polyglot storm** | `250k` durable jobs (`20` tenants, `8` pods) + simultaneous TS/Python/Go/Rust SDKs | **`16,943 jobs/s`** enqueue, **`0`** leaks/restarts; **`1,000/1,000`** 4-SDK ring + shared pool in `6.08 s` |
-| **Real `cgroup v2 OOMKill` & `PDB`** | Kernel `OOMKilled` (`Exit 137`) + `PodDisruptionBudget` (`minAvailable=2`) eviction | **`40/40`** jobs recovered (`10/10` orphaned leases); 2nd eviction blocked **`HTTP 429`**, **`200/200`** live jobs |
-
-### High-volume tuning, scaling, and upgrades
-
-From the [3-AZ Proxmox Jepsen & HA Verification Report](/blog/kubernetes-active-active-ha-verification/) (`> 100k` bursts on `synchronous_commit=on`):
-
-- **Worker batch size:** use `batchSize: 10` (`1,697 jobs/s` vs `1,306` at `32` and `699` at `50` on ZFS `synchronous_commit=on`) to amortize WAL `fsync` with low `FOR UPDATE SKIP LOCKED` contention.
-- **High-volume retention:** set `removeOnComplete: true` on high-throughput queues so completed rows do not consume broker snapshot memory.
-- **Burst ceilings (`2 GiB` pods):** raise `BUNQUEUE_POSTGRES_POOL_SIZE=12`, `BUNQUEUE_POSTGRES_MAX_CONCURRENT_OPERATIONS=32`, `BUNQUEUE_POSTGRES_MAX_QUEUED_OPERATIONS=512`, `BUNQUEUE_POSTGRES_MAX_SNAPSHOT_JOBS=250000`, and `BUNQUEUE_MAX_COMPLETED_JOBS=5000` (keep `replicas × (POOL_SIZE + 1)` under PostgreSQL `max_connections`).
-- **Probe & partition hygiene:** keep `livenessProbe.timeoutSeconds: 5` to avoid false restarts under load; the 5s in-flight stall detector automatically flips `/ready` to `503` on silent packet drops (`iptables -j DROP`), evicting blackholed pods from Service Endpoints in ~8s.
-- **Scale brokers:** `kubectl -n bunqueue scale deployment/bunqueue --replicas=6` (verify `replicas × 5` fits `max_connections`).
-- **Autoscale workers:** target `bunqueue_queue_jobs_waiting{queue="orders"}` or `bunqueue_jobs_waiting` on `/prometheus` (`:6790`) via [KEDA](https://keda.sh/) or `HPA`.
-- **Upgrades:** both Queue (`bunqueue_schema_migrations`) and Workflow (`bunqueue_workflow_schema_migrations`) record `min_compatible_version` for fail-closed expand-and-contract upgrades. Additive releases (`min_compatible_version <= vN`) support zero-downtime `RollingUpdate` (`maxUnavailable: 0`) across mixed `vN`/`vN+1` pods without running older DDL over newer schemas; breaking schema bumps (`min_compatible_version > vN`, `<= 0`, or `NULL`) fail closed and require `strategy: { type: Recreate }`.
-
-## Optional production add-ons
+## 6. Optional production add-ons
 
 <Tabs>
   <TabItem label="Native TLS">
-Mount your cert-manager secret read-only and send `SIGHUP` after rotation for zero-downtime certificate reload ([Native TLS Guide](/guide/tls/)).
+Mount your cert-manager secret read-only (`TLS_CERT_FILE`, `TLS_KEY_FILE`) and send `SIGHUP` after rotation for zero-downtime reload ([Native TLS](/guide/tls/)).
 
 ```yaml
-# Add inside Deployment spec.template.spec
 volumes:
   - name: tls
     secret: { secretName: bunqueue-tls, defaultMode: 0400 }
@@ -408,7 +218,7 @@ containers:
 ```
   </TabItem>
   <TabItem label="NetworkPolicy">
-Allow `:6789` only from labeled app namespaces (`kubectl label ns app bunqueue-access=true`) and `:6790` from `monitoring`.
+Restrict `:6789` to labeled app namespaces (`bunqueue-access=true`) and `:6790` to `monitoring`:
 
 ```yaml
 apiVersion: networking.k8s.io/v1
@@ -430,8 +240,6 @@ spec:
 ```
   </TabItem>
   <TabItem label="Prometheus">
-Scrape `/prometheus` on `:6790` with `kube-prometheus-stack` ([Monitoring & Alerts](/guide/monitoring/)).
-
 ```yaml
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
@@ -444,12 +252,8 @@ spec:
 ```
   </TabItem>
   <TabItem label="Multi-Pod Workflows">
-Point every pod's `bunqueue/workflow` `Engine` at the same PostgreSQL 17-19 database for token-fenced execution leases, durable `.sleep()` timers, and automatic orphan recovery with zero leader election. See [Workflow Durability](/guide/workflow/durability/).
+Point every pod's `bunqueue/workflow` `Engine` at the same PostgreSQL 17-19 database for token-fenced execution leases, durable `.sleep()` timers, and automatic orphan recovery. See [Workflow Durability](/guide/workflow/durability/#multi-pod-postgresql-17-19-architecture).
   </TabItem>
 </Tabs>
 
-## Where to go next
-
-- [Deployment Guide](/guide/deployment/) · [SQLite & PostgreSQL Storage](/guide/databases/) · [Production Checklist](/guide/production/)
-- [Active-Active HA Verification Report](/blog/kubernetes-active-active-ha-verification/) (TLA+ 193.69M states, trace validation, 10,000-seed DST, 3-AZ Proxmox Jepsen `LINEARIZABLE`, 10/10 chaos suites)
-- [v2.9.25 Chaos Report](/blog/bunqueue-v2-9-25/) (live 4-broker k3s + PostgreSQL 19 telemetry)
+Next: [Deployment & Production Checklist](/guide/deployment/#production-checklist) · [Storage Backends](/guide/databases/) · [Active-Active HA Verification Report](/blog/kubernetes-active-active-ha-verification/)

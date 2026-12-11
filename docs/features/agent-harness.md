@@ -1,98 +1,32 @@
-# Agent harness reliability
+# Agent Harness Reliability
 
-The contributor harness coordinates startup, work ownership, regression tests,
-isolated validation, evidence and authorized integration. Entry points and
-contracts are indexed in [the harness guide](../agents/README.md). It is separate
-from the queue runtime and [application agent integrations](agent-integrations.md).
+> **Category:** Contributor Tooling · **Source:** `scripts/test-sandbox*.ts`, `.agents/skills/bunqueue-running-machine-gates/scripts/`, `scripts/agents/`
 
-## Sandbox verdicts and cleanup
+Internal reliability invariants for the contributor harness (startup, work ownership, isolated validation, CI watching, and skill evaluations). Entry points and contracts live in [Agent Harness](../agents/README.md). Separate from the queue runtime and [Optional Agent Integrations](./agent-integrations.md).
 
-`scripts/test-sandbox.ts` builds one image and runs unit, TCP and embedded suites
-in disposable network-isolated containers. `scripts/test-sandbox-report.ts`
-provides the shared `suitePassed` predicate used by product/SDK gates, Markdown,
-aggregate JSON and baseline comparisons. Success requires exit zero, no reported
-failures or test errors, and valid nonempty totals. Product unit/TCP/embedded
-results additionally require complete, consistent final summaries. A successful
-exit cannot override failed counters or partial evidence.
+## Sandbox Verdicts & Cleanup
 
-`scripts/test-sandbox-cleanup.ts` clears ownership only after successful removal
-or an explicit absent-container response. Other Docker errors retain ownership
-and report the name, exit code and diagnostic. Per-suite cleanup failures mark
-telemetry failed, preserve peer results and write the aggregate report. Signal
-cleanup attempts every owned container and reports failure honestly.
+- `scripts/test-sandbox.ts` builds one image and runs unit, TCP, and embedded suites in disposable network-isolated containers.
+- `scripts/test-sandbox-report.ts` exports `suitePassed` (shared across product/SDK gates, Markdown, JSON, and baseline diffs): requires exit `0`, zero failures/errors, nonempty valid totals, and complete consistent summaries for unit/TCP/embedded suites. A zero exit never overrides failed counters or truncated output.
+- `scripts/test-sandbox-cleanup.ts` clears container ownership only on confirmed removal or absent-container response; Docker errors retain ownership, log diagnostics, mark telemetry failed, and preserve peer results. Signal cleanup attempts every owned container.
+- Optional baselines validate suite names, exit codes, finite non-negative timings/memory, and safe counters; corrupt baselines are ignored so the current report still writes.
 
-Baselines are optional. The reader validates suite names, exit codes, finite
-nonnegative durations/peak memory and safe nonnegative counters. Incomplete
-baselines are ignored so the current report can still be written.
+## Proxmox Debian 13 KVM VM Ownership & Evidence
 
-## Machine ownership and evidence
+- `proxmox-gate.sh` + `proxmox-vm.sh` create a fresh disposable Debian 13 KVM VM on Proxmox (`--cpu host`, `--balloon 0`, `BUNQUEUE_PROXMOX_HOST` via env) from an explicit staged Git snapshot. Zero host filesystem mounts, credentials, or forwarded SSH agents enter the VM.
+- **VMID & cleanup safety:** queries `qm list` and `pct list` before allocating a free VMID and refuses any occupied `--vmid`. Cleanup destroys and purges only the exact owned VMID (`qm stop` + `qm destroy --purge 1 --destroy-unreferenced-disks 1`, retried up to 5 times until `qm status` fails).
+- **Evidence completeness (`machine-evidence.sh`):** partial log copy-back fails with `COPY_INFRA` even if `DONE` and `steps.tsv` arrived. Required test summaries must be complete, consistent, nonempty, and failure-free independently of step exit receipts; typecheck requires both project completion markers and format requires its marker. Exit `130` requires the owned VM destroyed (`--keep` + interrupt leaves a VM and exits `4`).
 
-The Machine gate creates native Ubuntu 24.04 candidates with
-`--isolated --isolate-network` from an explicit staged Git tree. Releases also
-need Debian 13. No host filesystem, credentials or forwarded agent enter a Machine.
+## CI Watcher & Skill Evaluations
 
-Names are claimed atomically across cooperating worktrees before list/create.
-The default directory is `/tmp/bunqueue-machine-claims-$UID`;
-`BUNQUEUE_MACHINE_CLAIM_ROOT` overrides it for controlled tests. A run never
-deletes a Machine belonging to another claim or a pre-existing Machine.
-Failed creation remains uncertain until daemon settlement and ownership checks
-resolve it. Uncertain or retained Machines keep their claim; confirmed deletion
-releases it.
+- **CI watcher (`ci-watch.sh`):** read-only GitHub inspection whose deadline bounds queries, retries, and attempt history. Verdict precedence: `FAILED > NO VERDICT > FLAKY > GREEN`. Never reruns or approves workflows.
+- **Process supervisor (`scripts/agents/bounded-command.ts`, `skill-eval-process.ts`):** installs cancellation handlers *before* `spawn()` so a signal during process launch is queued until the child PID exists and tears down the detached process group cleanly.
+- **Skill evaluations (`skill-eval-agents.ts`):** abort before scheduling sessions if discovery fails; timeouts kill the owned CLI tree even if `SIGTERM` is ignored; `SIGTERM`/`SIGINT` halts scheduling and active children and exits `143`/`130`. Codex attribution requires successful completed commands referencing canonical paths inside this checkout (handling shell quoting/escaped spaces). Launch failures preserve collected outcomes, write diagnostics, and fail the campaign. See [Skill Evaluations](../agents/skill-evals.md).
 
-External calls are bounded, including cleanup queries. Terminating an owned
-command also terminates its descendants. Control queries default to 30 seconds
-(`BUNQUEUE_MACHINE_CONTROL_SECONDS` shortens controlled tests); create/download/copy
-bounds remain separate. Partial copy-back is an infrastructure
-failure even if `DONE` and `steps.tsv` arrived: requested step logs and the runner
-log are required evidence. `COPY_INFRA` durably records copy failure.
-Required test summaries must be complete, consistent and nonempty with no failed
-counters, independently of step exit receipts. Typecheck requires both project
-completion markers, and formatting requires its completion marker.
-Exit 130 requires every owned Machine deleted; `--keep` plus an interrupt leaves
-resources and therefore reports exit 4.
+## Regression Coverage
 
-The Bash Machine process layer delegates bounded execution to the shared Bun
-supervisor. It remains responsible for cooperative worker shutdown and bounded
-escalation; the supervisor owns its CLI group. This avoids competing cleanup
-controllers and also handles launchers that exit before descendants close streams.
+Harness tests run real entry points against temporary repos and fake Docker, Proxmox SSH, GitHub, and agent CLIs to assert verdicts, VMID safety, cleanup failures, and partial evidence. Shared `CLAUDE.md`/`AGENTS.md` instruction contracts enforce user-change preservation, synchronous shard sections, exactly-once invariants, deterministic pagination/migrations, and whole-test-tree type checking. State files track ownership and never authorize commit, push, or publication.
 
-## CI and skill evaluations
+## Related Docs
 
-The CI watcher reads GitHub only. Its deadline includes external queries, retries
-and attempt history. A known failure outranks unavailable history; ordering stays
-FAILED, NO VERDICT, FLAKY, GREEN. It never reruns or approves anything itself.
-Live watching requires `bun` and `gh` on `PATH`; the Bash help/dry-run paths remain
-previews. `scripts/agents/bounded-command.ts` and `skill-eval-process.ts` supply
-bounded owned-process execution, while `skill-eval-agents.ts` handles CLI events
-and canonical skill identity.
-
-The shared supervisor installs cancellation handlers before spawning a command.
-The child can run before `spawn()` returns, so registering handlers afterward
-leaves a startup window where SIGTERM terminates the supervisor without cleaning
-the detached group. Cancellation during launch is retained until the child PID
-is available, then follows the same bounded termination path as later signals.
-
-Skill evaluations stop before scheduling subscription sessions if discovery is
-invalid. Session timeouts terminate the owned CLI tree even if SIGTERM is ignored.
-SIGTERM/SIGINT cancels scheduling and active children, records interruption, and
-exits 143/130; an interrupted run cannot start more subscription sessions.
-Codex measurements require successful completed commands referencing this checkout's skill,
-including canonical paths written with shell quoting or escaped spaces,
-preventing stale user copies and failed commands from being attributed to the
-measured description. See [evaluation methodology](../agents/skill-evals.md).
-
-Launch failures still write evaluation reports with diagnostics and preserve
-already collected outcomes; they fail the campaign instead of discarding evidence.
-
-## Regression coverage and instructions
-
-Real entry points run against temporary repositories and controlled Docker,
-OrbStack, GitHub and agent CLIs. Tests assert verdicts, reports, ownership and
-surviving resources, including concurrent creation, partial evidence and cleanup
-failures. Host probes are diagnostic; full sandbox and fresh Machine gates remain
-required.
-
-Shared `CLAUDE.md`/`AGENTS.md` contracts preserve user changes, synchronous shard
-sections, exactly-once invariants, deterministic pagination/migrations, scheduling
-regressions and complete test-tree type checking. State records ownership but
-never authorizes commit, push or publication.
+- [Agent Harness](../agents/README.md) · [Skill Evaluations](../agents/skill-evals.md) · [Testing](../testing.md)

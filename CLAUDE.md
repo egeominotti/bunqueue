@@ -102,13 +102,15 @@ function (TS Bun/Node/Deno/Workerd, Python `cProfile`, Go `pprof`, Rust `--relea
 [docs/agents/debugging.md](docs/agents/debugging.md).
 
 **Test isolation** ([docs/testing.md](docs/testing.md#agent-test-rules)):
-run repository tests in isolated OrbStack Machines by default (macOS host is
-diagnostic only). Linux gate: fresh disposable native-arch Ubuntu 24.04 Machine
-(plus Debian 13 for releases), `--isolated --isolate-network`, no `--mount` or
-secrets, CI Bun version + frozen lockfile; Machine gates supplement sandboxes.
-Review `artifacts/test-sandbox/<timestamp>/` KPIs before handoff. Each TCP test
-uses a fresh server, dynamic ports, and unique temp SQLite dir. Benchmarks are
-native macOS only.
+never use OrbStack Machines or macOS virtualization for Linux validation (macOS
+host is diagnostic only). Final Linux gate (candidates and releases): a fresh
+disposable Debian 13 KVM VM created from scratch on Proxmox (`--cpu host`,
+`--balloon 0`, native Linux `x86_64`, no host mounts, no forwarded SSH agent, no
+secrets, CI Bun version + frozen lockfile, configured via `BUNQUEUE_PROXMOX_HOST`,
+destroyed and purged via `qm destroy --purge` on every exit path;
+`proxmox-gate.sh` supplements sandboxes). Review `artifacts/test-sandbox/<timestamp>/`
+KPIs before handoff. Each TCP test uses a fresh server, dynamic ports, and unique
+temp SQLite dir. Benchmarks follow [docs/testing.md](docs/testing.md#benchmarks-are-native).
 
 **MANDATORY — keep `/docs` in sync** in the same change-set: update the module's
 `docs/features/<slug>.md` (purpose, API, flow, edge cases, config); link new modules

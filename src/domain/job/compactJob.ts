@@ -1,4 +1,3 @@
-import { MSGPACK_REWRITE_SOURCE } from '../../shared/msgpackByteViewRewrite';
 import type {
   BackoffConfig,
   Job,
@@ -6,6 +5,12 @@ import type {
   JobTimelineEntry,
   RepeatConfig,
 } from '../types/jobs/model';
+import {
+  type EncoderState,
+  MSGPACK_ENCODE,
+  type MsgpackValueWriter,
+} from '../../shared/msgpack/slab';
+import { encodeCompactJob } from './compactJobMsgpack';
 import { JOB_DEFAULTS } from './constants';
 
 export const EMPTY_JOB_IDS = Object.freeze([]) as unknown as JobId[];
@@ -26,7 +31,7 @@ const writeScratchTimeline: JobTimelineEntry[] = [writeScratchEntry];
  * Compact Job record: hot scheduling fields live in inline JSC slots, while ~36 rare/default
  * fields inherit from the prototype until assigned non-default values, and the initial
  * timeline entry is stored inline without allocating an array or entry object.
- * `toJSON()` materializes the complete 47-field plain Job for JSON and msgpackr.
+ * `toJSON()` materializes the complete 47-field plain Job for JSON and MessagePack.
  */
 export class CompactJob {
   readonly id: JobId;
@@ -122,8 +127,8 @@ export class CompactJob {
     return materializeJobInternal(this as unknown as Job, false);
   }
 
-  [MSGPACK_REWRITE_SOURCE](): Job {
-    return materializeJobInternal(this as unknown as Job, false);
+  [MSGPACK_ENCODE](s: EncoderState, writeValue: MsgpackValueWriter, depth: number): void {
+    encodeCompactJob(this, s, writeValue, depth);
   }
 }
 

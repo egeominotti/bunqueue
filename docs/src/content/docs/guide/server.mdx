@@ -8,26 +8,27 @@ head:
       content: https://bunqueue.dev/og/guide/server.png
 ---
 
-import TldrCard from '@components/diagrams/TldrCard.astro';
 import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">server · standalone</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">One server API. <em>One or many brokers.</em></h1>
-  <p class="bq-hero-sub">Run bunqueue as a standalone service so multiple apps, workers, and polyglot SDKs share queues over TCP and HTTP.</p>
-</div>
+Run bunqueue as a standalone broker exposing binary MessagePack over TCP `:6789` and REST, health probes, and Prometheus over HTTP `:6790` so separate services and polyglot SDKs share queues.
 
-<TldrCard
-  items={[
-    'One binary exposes TCP :6789 (binary MessagePack SDKs) and HTTP :6790 (REST, health probes, Prometheus).',
-    'Pass --data-path for single-broker SQLite WAL, or BUNQUEUE_POSTGRES_URL for an active-active PostgreSQL 17-19 fleet.',
-    'Always set AUTH_TOKENS (and native TLS on untrusted networks) before going live.',
-  ]}
-/>
+## Start the server
 
-## How server mode works
+```bash
+# Single SQLite WAL broker
+bunqueue start --tcp-port 6789 --http-port 6790 --data-path ./data/queue.db
 
-Unlike embedded mode (tied to one Bun process), server mode runs a dedicated broker so APIs enqueue jobs from one service, workers scale independently in another, and clients in any supported language connect over TCP `:6789` or HTTP `:6790`.
+# PostgreSQL 17-19 multi-broker (19.0 recommended)
+BUNQUEUE_POSTGRES_URL='postgres://bunqueue:secret@postgres:5432/bunqueue' \
+BUNQUEUE_POSTGRES_NAMESPACE=production BUNQUEUE_BROKER_ID=broker-a \
+bunqueue start
+
+# Docker (multi-arch linux/amd64 & linux/arm64)
+docker run -d --name bunqueue -p 6789:6789 -p 6790:6790 \
+  -v bunqueue-data:/app/data ghcr.io/egeominotti/bunqueue:2.9.27
+```
+
+Without `--data-path` or `BUNQUEUE_POSTGRES_URL`, jobs stay in memory and are lost on restart. Official images also mirror to `egeominotti/bunqueue:2.9.27`.
 
 <OpsIsoDiagram
   variant="server-ports"
@@ -36,48 +37,9 @@ Unlike embedded mode (tied to one Bun process), server mode runs a dedicated bro
   caption="<strong>Plain mental model:</strong> apps and workers stream fast binary MessagePack over TCP <code>:6789</code>, while health probes, REST calls, and Prometheus hit HTTP <code>:6790</code>."
 />
 
-## Quick start
+## Connect a client
 
-```bash
-bunqueue start                                                    # in-memory dev (TCP 6789, HTTP 6790)
-bunqueue start --tcp-port 6789 --http-port 6790 --data-path ./data/queue.db  # single SQLite WAL broker
-
-# PostgreSQL 17-19 multi-broker (unique BUNQUEUE_BROKER_ID per process; 19.0 recommended)
-BUNQUEUE_POSTGRES_URL='postgres://bunqueue:secret@postgres:5432/bunqueue' \
-BUNQUEUE_POSTGRES_NAMESPACE=production BUNQUEUE_BROKER_ID=broker-a \
-bunqueue start
-```
-
-Without `--data-path` or `BUNQUEUE_POSTGRES_URL`, jobs stay in memory and are lost on restart. See [Storage Backends](/guide/databases/).
-
-## Common CLI flags
-
-| Flag | Default | Description |
-| --- | --- | --- |
-| `--tcp-port <port>` / `--http-port <port>` | `6789` / `6790` | Binary TCP port / HTTP REST, `/health`, and `/prometheus` port |
-| `--host <addr>` | `0.0.0.0` | Network bind address |
-| `--data-path <path>` | (memory) | SQLite WAL file path (creates `-wal` and `-shm` sidecars) |
-| `--auth-tokens <list>` | (none) | Comma-separated bearer/TCP tokens |
-| `--tls-cert <path>` / `--tls-key <path>` | (none) | PEM cert & key for native TLS (must be set together) |
-| `--completed-retention-ms <ms>` | disabled | Automatic SQLite cleanup age for completed jobs |
-| `--max-completed-jobs <n>` | `50000` | In-memory hot cache size (does not prune disk rows) |
-
-Precedence: **CLI flags > `bunqueue.config.ts` > environment variables > defaults**. Invalid values fail fast before ports bind ([Configuration File](/guide/configuration/), [Environment Variables](/guide/env-vars/)).
-
-## Run with Docker
-
-Pin the version tag across multi-arch images (`linux/amd64`, `linux/arm64`) on GHCR (`ghcr.io/egeominotti/bunqueue:2.9.27`) or Docker Hub (`egeominotti/bunqueue:2.9.27`):
-
-```bash
-docker run -d --name bunqueue -p 6789:6789 -p 6790:6790 \
-  -v bunqueue-data:/app/data ghcr.io/egeominotti/bunqueue:2.9.27
-```
-
-For Kubernetes, Compose, systemd, PM2, and distroless variants, see [Deployment Guide](/guide/deployment/).
-
-## Connect from your app
-
-Omit `embedded: true` to connect over TCP to `localhost:6789` (for Node.js, Deno, Cloudflare Workers, Python, Go, or Rust, see [Client SDKs](/guide/sdks/)):
+Omit `embedded: true` to connect over TCP `:6789` (for Node.js, Deno, Python, Go, or Rust, see [Client SDKs](/guide/sdks/)):
 
 ```typescript
 import { Queue, Worker } from 'bunqueue/client';
@@ -93,45 +55,27 @@ const worker = new Worker('tasks', async (job) => ({ ok: true, id: job.id }), {
   connection,
   concurrency: 10,
 });
-
 await queue.add('sync', { accountId: 'acc_42' });
 ```
 
-## Authentication and config file
+## Common CLI flags
 
-Without `AUTH_TOKENS`, any caller reaching `:6789` or `:6790` can control queues. Configure tokens via env vars or an auto-discovered `bunqueue.config.ts`:
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--tcp-port` / `--http-port` | `6789` / `6790` | Binary TCP port / HTTP REST, health, and `/prometheus` port |
+| `--host <addr>` | `0.0.0.0` | Network bind address |
+| `--data-path <path>` | (memory) | SQLite WAL file path |
+| `--auth-tokens <list>` | (none) | Comma-separated bearer/TCP tokens |
+| `--tls-cert` / `--tls-key` | (none) | PEM cert and key for native TLS (must be set together) |
+| `--completed-retention-ms` | disabled | Automatic SQLite cleanup age for completed jobs |
+| `--max-completed-jobs <n>` | `50000` | In-memory hot cache size (does not prune disk) |
 
-```typescript
-import { defineConfig } from 'bunqueue';
+Precedence: **CLI flags > [`bunqueue.config.ts`](/guide/configuration/) > [Environment Variables](/guide/env-vars/) > defaults**. Invalid values fail fast before ports bind.
 
-export default defineConfig({
-  server: { tcpPort: 6789, httpPort: 6790 },
-  auth: { tokens: [process.env.AUTH_TOKEN!] },
-  storage: { dataPath: './data/queue.db' },
-});
-```
+## Signals, TLS, and MCP
 
-Pair tokens with [Native TLS](/guide/tls/) or private networking ([Security](/security/)).
+- **`SIGTERM` / `SIGINT`:** stops accepting new connections and leases, waits up to `SHUTDOWN_TIMEOUT_MS` (default `30000` ms) for active workers to settle, flushes SQLite or releases PostgreSQL leases, and exits cleanly.
+- **`SIGHUP`:** with TLS enabled, reloads cert/key files with zero dropped connections ([Renewing certificates](/guide/tls/#renewing-certificates)).
+- **MCP server:** set `BUNQUEUE_MODE=tcp`, `BUNQUEUE_HOST`, `BUNQUEUE_PORT`, and `BUNQUEUE_TOKEN` with `bunqueue-mcp` to expose **79 MCP tools** to Claude or Cursor ([MCP Server Guide](/guide/mcp/)).
 
-## Graceful shutdown
-
-On `SIGINT` or `SIGTERM`, the broker:
-
-1. Stops accepting new connections and stops leasing new jobs while keeping active worker sockets open for `ACK`, `FAIL`, and heartbeats.
-2. Waits up to `SHUTDOWN_TIMEOUT_MS` (default `30000` ms) for active jobs; any still running past the deadline recover on the next start or lease scan.
-3. Closes TCP and HTTP listeners, flushes SQLite buffers (or drains admitted PostgreSQL ops and releases broker leases), and exits cleanly.
-
-With TLS enabled, `SIGHUP` reloads cert/key files without dropping connections ([Renewing certificates](/guide/tls/#renewing-certificates)).
-
-## Connect AI agents (MCP)
-
-```bash
-bun add bunqueue @modelcontextprotocol/sdk
-claude mcp add bunqueue -- bunx --package=bunqueue bunqueue-mcp
-```
-
-Set `BUNQUEUE_MODE=tcp`, `BUNQUEUE_HOST`, `BUNQUEUE_PORT`, and `BUNQUEUE_TOKEN` to expose 79 MCP tools covering jobs, queues, DLQ triage, crons, workflows, and telemetry ([MCP Server Guide](/guide/mcp/)).
-
-:::tip[Next Steps]
-[Deployment Guide](/guide/deployment/) · [Storage Backends](/guide/databases/) · [Production Readiness](/guide/production/) · [Monitoring](/guide/monitoring/)
-:::
+Next: [Deployment & Production Checklist](/guide/deployment/#production-checklist) · [Storage Backends](/guide/databases/) · [Monitoring](/guide/monitoring/) · [Security](/security/)

@@ -1,6 +1,6 @@
 ---
-title: 'PostgreSQL Multi-Broker Examples'
-description: 'Executable bunqueue multi-broker example: PostgreSQL 19.0, three active brokers, queues and workers, retries, DLQ, shared limits, events, and durable flows.'
+title: 'PostgreSQL Multi-Broker Example'
+description: 'End-to-end PostgreSQL 19.0 multi-broker bunqueue walkthrough: three active brokers, queues and workers, shared limits, DLQ recovery, and cross-queue flows.'
 head:
   - tag: meta
     attrs:
@@ -8,56 +8,128 @@ head:
       content: https://bunqueue.dev/og/examples/postgres-multibroker.png
 ---
 
-import { Aside, Card, CardGrid } from '@astrojs/starlight/components';
+import { Aside } from '@astrojs/starlight/components';
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">examples · postgresql · multi-broker</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Three brokers. One database. <em>Real work.</em></h1>
-  <p class="bq-hero-sub">Launch a disposable PostgreSQL 19.0 cluster with three active bunqueue brokers and exercise queues, workers, events, retries, DLQ recovery, shared limits, and durable job graphs.</p>
-</div>
+Run a disposable PostgreSQL 19.0 cluster with three active bunqueue brokers (`broker-a`, `broker-b`, `broker-c`) and verify cross-broker queues, workers, events, shared limits, custom-ID idempotency, DLQ recovery, and durable flows.
 
-<Aside type="tip" title="Every source shown here is executable">
-  These pages render the repository's real example files directly. Run the full suite in disposable Linux containers with one command, or inspect the [validation report](/examples/postgres-multibroker/validation/).
-</Aside>
-
-## Architecture
+```bash
+./examples/postgres-multibroker/verify.sh
+```
 
 <DocIsoDiagram id="examples/postgres-multibroker" />
 
-## Follow the example
+<Aside type="tip" title="Runnable repository sources">
+  Browse the full executable files on GitHub under [`examples/postgres-multibroker/`](https://github.com/egeominotti/bunqueue/tree/main/examples/postgres-multibroker), or jump straight to [Docker Setup, Operations & Verification](/examples/postgres-multibroker/setup/).
+</Aside>
 
-<CardGrid>
-  <Card title="1. Docker topology" icon="seti:docker">
-    [Build PostgreSQL 19.0 and three brokers, review every environment variable, and run clean teardown.](/examples/postgres-multibroker/docker/)
-  </Card>
-  <Card title="2. N queues and workers" icon="seti:typescript">
-    [Route producers, workers, and QueueEvents through different brokers while sharing one queue state.](/examples/postgres-multibroker/queues-workers/)
-  </Card>
-  <Card title="3. Reliability controls" icon="seti:lock">
-    [Verify custom-ID idempotency, global pause, shared limits, retries, DLQ inspection, and operator replay.](/examples/postgres-multibroker/reliability/)
-  </Card>
-  <Card title="4. Durable flows" icon="random">
-    [Execute a three-level FlowProducer graph across three queues and verify ordering and results.](/examples/postgres-multibroker/flows/)
-  </Card>
-  <Card title="5. Production operations" icon="seti:config">
-    [Scale to N brokers safely, budget database connections, route traffic, secure TLS, and plan upgrades.](/examples/postgres-multibroker/operations/)
-  </Card>
-  <Card title="6. Engineering report" icon="approve-check-circle">
-    [Review the recorded functional test matrix, cleanup proof, findings, and coverage boundaries.](/examples/postgres-multibroker/validation/)
-  </Card>
-</CardGrid>
+## Shared Broker Connection
 
-## One-command verification
+SDK clients take only a TCP endpoint and auth token, never PostgreSQL credentials. The example targets brokers `a`, `b`, and `c` explicitly to prove cross-broker coherence; in production, point clients at one L4 load balancer or Kubernetes Service backed by `/ready` brokers ([`shared.ts`](https://github.com/egeominotti/bunqueue/blob/main/examples/postgres-multibroker/shared.ts)):
 
-From the repository root with Docker running, run `./examples/postgres-multibroker/verify.sh` — it creates an isolated Compose project, runs every scenario under a 60s deadline, and tears down all containers, volumes, networks, and local images on exit (including errors, timeouts, `SIGINT`, and `SIGTERM`).
+```typescript
+import type { ConnectionOptions } from 'bunqueue/client';
 
-## Fleet invariants
+export function connection(name: 'a' | 'b' | 'c'): ConnectionOptions {
+  const key = name.toUpperCase();
+  const ports = { a: 16789, b: 17789, c: 18789 };
+  return {
+    host: Bun.env[`BROKER_${key}_HOST`] ?? '127.0.0.1',
+    port: Number(Bun.env[`BROKER_${key}_PORT`] ?? ports[name]),
+    token: Bun.env.BUNQUEUE_TOKEN ?? 'demo-token',
+    poolSize: 2,
+    commandTimeout: 15_000,
+  };
+}
+```
 
-| Setting | Fleet rule |
-| --- | --- |
-| PostgreSQL URL & namespace | Same primary/HA endpoint; same namespace for shared queues (different to isolate envs) |
-| Broker ID | Unique, stable per active process (never static `--scale`) |
-| Connection pool & version | Budget `brokers * (poolSize + 1)` plus headroom; identical binary version across all brokers |
+## Queues and workers
 
-Functional correctness guide, not a throughput benchmark or PostgreSQL primary-failover certification. Next: [build the Docker topology](/examples/postgres-multibroker/docker/).
+Producers push on broker A, workers pull from brokers B and C, and `QueueEvents` + an observer queue watch progress, logs, counts, and results from broker C ([`multi-queue.ts`](https://github.com/egeominotti/bunqueue/blob/main/examples/postgres-multibroker/multi-queue.ts)):
+
+```typescript
+import { Queue, QueueEvents, Worker } from 'bunqueue/client';
+import { connection } from './shared';
+
+const emails = new Queue('emails', { connection: connection('a') });
+const observer = new Queue('emails', { connection: connection('c') });
+const events = new QueueEvents('emails', { connection: connection('c') });
+
+const worker = new Worker('emails', async (job) => {
+  await job.updateProgress(50, 'rendering-template');
+  await job.log(`sending order ${job.data.orderId}`);
+  return { delivered: job.data.to };
+}, { concurrency: 1, batchSize: 1, connection: connection('b') });
+
+await emails.addBulk([
+  { name: 'normal', data: { orderId: 'ord-100', to: 'customer@example.com' }, opts: { durable: true } },
+  { name: 'vip', data: { orderId: 'ord-101', to: 'vip@example.com' }, opts: { priority: 100, durable: true } },
+  { name: 'later', data: { orderId: 'ord-103', to: 'later@example.com' }, opts: { delay: 300_000, durable: true } },
+]);
+```
+
+| Component | Broker | Verified Behavior |
+| --- | --- | --- |
+| Email producer | A | Bulk enqueue with priority, delay, and retry options |
+| Email worker | B | Priority order among ready jobs, delayed hold + `promote()`, transient retry, progress, logs |
+| Media & audit workers | C / B | Independent queues processed concurrently with typed return values |
+| `QueueEvents` + observer | C | Progress/completion events, counts, logs, state, and results stay consistent across brokers |
+
+## Reliability
+
+Exercises shared fleet-wide controls across brokers A, B, and C ([`reliability.ts`](https://github.com/egeominotti/bunqueue/blob/main/examples/postgres-multibroker/reliability.ts)):
+
+```typescript
+// Global concurrency (1) set on broker A is enforced across workers on B and C
+await primary.setGlobalConcurrencyAsync(1);
+
+// Shared fixed-window rate limit (2 jobs / 5 min) across the fleet
+await primary.setGlobalRateLimitAsync(2, 300_000);
+
+// Concurrent custom-ID race across brokers A and C produces one live generation
+const [left, right] = await Promise.all([
+  primary.add('charge', { amount: 49 }, { durable: true, jobId: 'charge-once' }),
+  peer.add('charge', { amount: 49 }, { durable: true, jobId: 'charge-once' }),
+]);
+
+// Global pause, shared DLQ inspection from broker C, and operator replay
+await primary.pauseAsync();
+const dlq = await peer.getDlqAsync();
+await peer.retryDlqAsync(dlq[0].job.id);
+```
+
+Fenced leases prevent duplicate completions per generation, but a worker can still crash after calling an external payment API and before acknowledging. Always pass a stable idempotency key derived from `job.id` to downstream providers.
+
+## Flows
+
+Admits an atomic 5-node, 3-level `FlowProducer` graph on broker A (`extract-sales`, `extract-costs`, `extract-forecast` on broker B -> `transform-ledger` and `publish-report` on broker C), verifying strict dependency order, cross-broker `job.getChildrenValues()`, `flow.getFlow()`, and durable `getParentResult()` ([`flow.ts`](https://github.com/egeominotti/bunqueue/blob/main/examples/postgres-multibroker/flow.ts)):
+
+```typescript
+import { FlowProducer } from 'bunqueue/client';
+import { connection } from './shared';
+
+const flow = new FlowProducer({ connection: connection('a') });
+
+const root = await flow.add({
+  name: 'publish-report',
+  queueName: 'report',
+  data: { stage: 'report' },
+  children: [
+    {
+      name: 'transform-ledger',
+      queueName: 'transform',
+      children: [
+        { name: 'extract-sales', queueName: 'extract', data: { value: 2 } },
+        { name: 'extract-costs', queueName: 'extract', data: { value: 3 } },
+      ],
+    },
+    { name: 'extract-forecast', queueName: 'extract', data: { value: 5 } },
+  ],
+});
+
+const total = await root.job.waitUntilFinished(null, 20_000); // (2 + 3) * 2 + 5 = 15
+```
+
+For conditional branching, loops, human approvals, or saga rollbacks, see the [Workflow Engine](/guide/workflow/).
+
+Next: [Docker Compose setup, fleet operations, and verification](/examples/postgres-multibroker/setup/).

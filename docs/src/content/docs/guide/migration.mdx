@@ -8,29 +8,12 @@ head:
       content: https://bunqueue.dev/og/guide/migration.png
 ---
 
-import TldrCard from '@components/diagrams/TldrCard.astro';
-import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
+Keep your existing BullMQ `Queue`, `Worker`, `QueueEvents`, and `FlowProducer` code. Most migrations are an import swap, a deleted Redis connection block, and a SQLite WAL or PostgreSQL storage choice.
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">guide · migration</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Replace BullMQ without Redis: migrate to <em>bunqueue.</em></h1>
-  <p class="bq-hero-sub">Keep your BullMQ Queue, Worker, QueueEvents, and FlowProducer code. Most migrations are an import swap, a deleted Redis connection block, and a SQLite WAL or PostgreSQL storage choice.</p>
-</div>
-
-<TldrCard
-  title="Migration in 30 seconds"
-  items={[
-    'Swap bullmq for bunqueue/client (Bun) or bunqueue-client (Node.js / Deno) and remove ioredis.',
-    'Replace the Redis connection with { embedded: true, dataPath } on Bun, or { embedded: false, connection: { host, port } } in server mode.',
-    'Check five key differences: jittered backoff, repeat.pattern (not cron), boolean removeOnComplete, inline processors, and per-worker limiter vs setGlobalRateLimitAsync().',
-  ]}
-/>
-
-<DocIsoDiagram id="guide/migration" />
-
-## Before and after in one diff
-
-Switch the import and replace the Redis connection object; your job producers and handlers stay unchanged:
+```bash
+bun remove bullmq ioredis && bun add bunqueue
+# Node.js / Deno: npm uninstall bullmq ioredis && npm install bunqueue-client
+```
 
 ```diff
 - import { Queue, Worker } from 'bullmq';
@@ -53,95 +36,47 @@ Switch the import and replace the Redis connection object; your job producers an
   );
 ```
 
-- **Node.js / Deno:** install `bunqueue-client`, run `bunqueue start`, and pass `{ embedded: false, connection: { host: '127.0.0.1', port: 6789 } }`.
-- **Python, Go, or Rust:** see the [SDK Guide](/guide/sdks/).
+- **Node.js / Deno:** install `bunqueue-client`, run `bunqueue start --data-path ./data/bunq.db`, and pass `{ embedded: false, connection: { host: '127.0.0.1', port: 6789 } }`.
+- **Single-process SQLite rule:** always pass `dataPath` in production so jobs survive restarts, and never point two embedded processes at the same SQLite file. Use server mode (or [PostgreSQL 17-19](/guide/databases/) for multiple brokers).
 
-:::caution[Always set dataPath in production]
-Embedded mode without `dataPath` (or `BUNQUEUE_DATA_PATH`) runs in memory and loses jobs on restart. Never point two processes at the same SQLite file—use server mode (or [PostgreSQL 17-19](/guide/databases/) for multiple brokers).
-:::
-
-## Install and switch
-
-```bash
-bun remove bullmq ioredis && bun add bunqueue
-# Node.js / Deno: npm uninstall bullmq ioredis && npm install bunqueue-client
-```
-
-1. Replace `'bullmq'` imports with `'bunqueue/client'` (or `'bunqueue-client'`). Pro-style imports (`QueuePro`, `WorkerPro`, `QueueEventsPro`, `JobPro`) ship built-in under MIT.
-2. Swap the Redis connection for `{ embedded: true, dataPath }` or TCP `{ connection: { host, port } }`.
-3. Apply the behavioral differences below, run tests, and retire Redis.
-
-## Side-by-side API mapping
+## API mapping
 
 | Feature | BullMQ | bunqueue | Notes |
 | --- | --- | --- | --- |
 | **Queue & Worker** | `new Queue(name, { connection })` | `{ embedded: true, dataPath }` or `{ connection }` | Same options (`priority`, `delay`, `attempts`, `jobId`) |
-| **FlowProducer** | `flow.add()`, `addBulk()`, `getFlow()` | Same API + `addChain()`, `addBulkThen()` | Atomic broker-side graph creation (SQLite & PostgreSQL) |
-| **QueueEvents** | `completed`, `failed`, `progress`, `stalled`, `drained` | Same names and payload shapes | Pass `connection` / `embedded: false` in server mode; retryable `failed` sets `terminal: false` |
-| **Job Schedulers** | `upsertJobScheduler(id, { pattern }, template)` | Same BullMQ v5 methods (`upsert`, `get`, `remove`) | Also supports `{ every }` intervals ([Cron](/guide/cron/)) |
-| **DLQ** | Failed set only | `getDlqAsync`, `retryDlqAsync`, `setDlqConfigAsync` | Auto-retry, reason filtering, expiry ([DLQ](/guide/dlq/)) |
+| **FlowProducer** | `flow.add()`, `addBulk()`, `getFlow()` | Same API + `addChain()`, `addBulkThen()` | Atomic broker-side graph creation |
+| **QueueEvents** | `completed`, `failed`, `progress`, `stalled`, `drained` | Same names and payload shapes | Retryable `failed` sets `terminal: false` |
+| **Job Schedulers** | `upsertJobScheduler(id, { pattern }, template)` | Same BullMQ v5 methods (`upsert`, `get`, `remove`) | Supports `{ pattern }` and `{ every }` ([Cron](/guide/cron/)) |
+| **DLQ** | Failed set only | `getDlqAsync`, `retryDlqAsync`, `setDlqConfigAsync` | Auto-retry, reason filters, retention ([DLQ](/guide/dlq/)) |
 | **Rate Limiting** | Worker `limiter` is queue-wide | Worker `limiter` is per-worker; `setGlobalRateLimitAsync()` is queue-wide | See [Rate Limiting](/guide/rate-limiting/) |
-| **Groups & Batches** | BullMQ Pro (paid) | `QueuePro`, `WorkerPro`, `batch`, `AbortSignal`, Observable results | MIT-licensed; Pro telemetry & NestJS module excluded |
+| **Groups & Batches** | BullMQ Pro (paid) | `QueuePro`, `WorkerPro`, `batch`, `AbortSignal`, Observable results | Built-in under MIT (Pro telemetry & NestJS module excluded) |
 
-## Key behavioral differences
+## Five behavioral differences
 
-Five behavioral differences to check before cutting over:
+Check these five differences before cutting over:
 
-- **Backoff with automatic jitter:** BullMQ object forms and numeric shorthand (`backoff: 1000` = exponential, 1,000 ms base) both work, with built-in jitter (`0.5x–1.5x` exponential, 1h default cap; `0.8x–1.2x` fixed).
-- **Repeatable jobs use `pattern`:** rename legacy `repeat.cron` to `repeat.pattern`.
-- **Boolean-only cleanup flags:** only `removeOnComplete: true` / `removeOnFail: true` remove jobs immediately at runtime; object rules (`{ age, count }`) or numbers compile on `WorkerOptions` for compatibility but act as `false`. Use booleans plus periodic `await queue.cleanAsync(graceMs, limit, 'completed')`.
-- **Inline async processors:** replace file-path sandboxed processors with an inline async `Worker` function (for CPU isolation, see [CPU-Intensive Workers](/guide/cpu-intensive-workers/)).
-- **Queue-wide rate limits:** `WorkerOptions.limiter` caps each worker independently (and `limiter.groupKey` makes it a per-group concurrency cap). Use `queue.setGlobalRateLimitAsync()` for a shared cap across all workers.
+1. **Jittered backoff:** numeric shorthand (`backoff: 1000`) and object forms both work, with automatic jitter (`0.5x-1.5x` exponential, 1h default cap; `0.8x-1.2x` fixed).
+2. **Repeatable jobs use `pattern`:** rename legacy `repeat.cron` to `repeat.pattern`. Standard 5-field, leading-seconds 6-field, and `@shortcut` expressions are supported.
+3. **Boolean cleanup flags:** only `removeOnComplete: true` and `removeOnFail: true` auto-delete at runtime; object rules (`{ age, count }`) compile for compatibility but act as `false`. Use booleans plus periodic `await queue.cleanAsync(graceMs, limit, 'completed')`.
+4. **Inline async processors:** replace file-path sandboxed processors with an inline async `Worker` function (see [CPU-Intensive Workers](/guide/cpu-intensive-workers/) for CPU isolation).
+5. **Queue-wide rate limits:** `WorkerOptions.limiter` caps each worker independently (and `limiter.groupKey` caps per-group concurrency). Use `queue.setGlobalRateLimitAsync()` for a shared limit across all workers.
 
 ```typescript
 await queue.add('digest', data, {
-  backoff: { type: 'exponential', delay: 1000, maxDelay: 30_000 }, // or { type: 'fixed', delay: 5000 }
+  backoff: { type: 'exponential', delay: 1000, maxDelay: 30_000 },
   repeat: { pattern: '0 * * * *' },
   removeOnComplete: true,
 });
 await queue.setGlobalRateLimitAsync(100, 60_000); // 100 jobs/min across all workers
 ```
 
-## Migration checklist
-
-- [ ] Replace `bullmq` + `ioredis` with `bunqueue` (Bun) or `bunqueue-client` (Node.js/Deno)
-- [ ] Update imports and swap Redis connection for `embedded: true` + `dataPath` or TCP `connection`
-- [ ] Rename `repeat: { cron }` to `repeat: { pattern }`
-- [ ] Replace numeric/object `removeOnComplete` rules with booleans + `cleanAsync()`
-- [ ] Move file-path processors to inline `Worker` functions
-- [ ] Move global `limiter` rules to `queue.setGlobalRateLimitAsync()`
-- [ ] Run your test suite and remove Redis
-
 ## Migrating from BullMQ Pro
 
-If you use BullMQ Pro imports (`QueuePro`, `WorkerPro`, `QueueEventsPro`, `JobPro`) for **Job Groups** or **native processor batching**, bunqueue exports those same class aliases directly under the MIT license—just switch the package import and drop Redis. See [bunqueue vs BullMQ](/guide/comparison/#bullmq-pro-licensing-vs-mit-bunqueue) for the exact license and capability breakdown.
+`QueuePro`, `WorkerPro`, `QueueEventsPro`, and `JobPro` export directly from `bunqueue/client` and `bunqueue-client` under the MIT license, including **Job Groups** and **native processor batching**. Switch the package import and drop Redis. See [BullMQ Pro licensing vs MIT bunqueue](/guide/comparison/#bullmq-pro-licensing-vs-mit-bunqueue) for the full breakdown.
 
-## Switching from Redis to SQLite WAL or PostgreSQL
+## Storage instead of Redis
 
-- **Single Bun app or single server:** pass `{ embedded: true, dataPath: './data/bunq.db' }` (or `bunqueue start --data-path ./data/bunq.db`) to store every job, retry, and cron schedule in one crash-safe [SQLite WAL](/guide/databases/) file.
-- **Multi-broker HA / Kubernetes:** point stateless brokers at [PostgreSQL 17-19](/guide/databases/#postgresql-17-19-multi-broker-mode) (`BUNQUEUE_STORAGE_DRIVER=postgres`) instead of operating Redis Sentinel or Redis Cluster.
+- **Single app or single broker:** pass `dataPath: './data/bunq.db'` (embedded) or `bunqueue start --data-path ./data/bunq.db` (server) for one crash-safe [SQLite WAL](/guide/databases/) file.
+- **Multi-broker HA / Kubernetes:** point stateless brokers at [PostgreSQL 17-19](/guide/databases/#postgresql-17-19-multi-broker-mode) instead of operating Redis Sentinel or Redis Cluster.
 
-<details>
-<summary>Upgrading bunqueue 2.8 to 2.9 (native cron parser)</summary>
-
-bunqueue 2.9 replaces Croner with Bun 1.4's native `Bun.cron.parse()`. Standard 5-field expressions, leading-seconds 6-field expressions, and documented shortcuts work, while Croner-only syntax (`L`, `W`, `#`, `+`, `?`, 7-field years) is rejected.
-
-Before stopping a 2.8 broker (SQLite or PostgreSQL), replace legacy schedules via the 2.8 API—never hand-edit PostgreSQL cron rows:
-
-```bash
-bunqueue cron list
-bunqueue cron delete legacy-last-day
-# Recreate with a 5- or 6-field schedule or positive integer repeatEvery (ms)
-```
-
-On startup, 2.9 validates all persisted crons and `repeatEvery` intervals before advancing schedules, failing fast with the offending cron name and remediation guidance.
-
-</details>
-
-:::tip[Next steps]
-- [bunqueue vs BullMQ](/guide/comparison/): benchmarks, MIT vs Pro licensing, and RabbitMQ tradeoffs
-- [Benchmark vs BullMQ](/guide/bullmq-benchmark/): full pinned-core benchmark report
-- [SQLite Job Queue & PostgreSQL Storage](/guide/databases/): configure SQLite WAL or PostgreSQL 17-19 HA
-- [Queue Guide](/guide/queue/) and [Worker Guide](/guide/worker/): full API reference
-- [FAQ](/faq/): common migration and operations questions
-:::
+**Next:** [bunqueue vs BullMQ](/guide/comparison/) · [Benchmark vs BullMQ](/guide/bullmq-benchmark/) · [Queue API](/guide/queue/) · [Worker API](/guide/worker/)

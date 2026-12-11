@@ -1,4 +1,4 @@
-import { pack, unpack } from 'msgpackr';
+import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../../shared/msgpack';
 import { FrameParser, FrameSizeError } from '../../infrastructure/server/protocol';
 
 export type TcpResponse = Record<string, unknown>;

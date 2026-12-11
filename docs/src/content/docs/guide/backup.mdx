@@ -8,33 +8,13 @@ head:
       content: https://bunqueue.dev/og/guide/backup.png
 ---
 
-import TldrCard from '@components/diagrams/TldrCard.astro';
 import OpsIsoDiagram from '@components/diagrams/OpsIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">server · s3 backup</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">The whole queue, backed up to <em>S3.</em></h1>
-  <p class="bq-hero-sub">In SQLite mode, bunqueue uploads consistent, gzip-compressed, SHA-256 verified snapshots to any S3-compatible bucket. PostgreSQL uses database-native backups and PITR.</p>
-</div>
+In SQLite mode, bunqueue takes consistent online `VACUUM INTO` snapshots, gzips and SHA-256 hashes them, and uploads them to any S3-compatible bucket (AWS S3, Cloudflare R2, MinIO, DigitalOcean Spaces). PostgreSQL fleets use database-native backups and PITR instead.
 
-<TldrCard
-  items={[
-    'Takes hot SQLite WAL snapshots online, gzips them, and verifies SHA-256 before uploading.',
-    'Supports AWS S3, Cloudflare R2, MinIO, and DigitalOcean Spaces with automatic retention cleanup.',
-    'Always stop the broker before running bunqueue backup restore <key> --force so open file handles do not race the swap.',
-  ]}
-/>
+## Enable S3 backups
 
-<OpsIsoDiagram
-  variant="s3-backup"
-  eyebrow="Off-Site Snapshot Loop"
-  title="Hot SQLite WAL snapshot, gzip + SHA-256 verification, and 1-command disaster restore"
-  caption="<strong>SQLite mode only:</strong> the first backup runs 1 minute after startup and repeats every 6 hours by default; PostgreSQL fleets should use database-native snapshots and PITR."
-/>
-
-## Quick start
-
-Pass `S3_*` env vars (or `AWS_*` fallbacks) alongside a persistent `BUNQUEUE_DATA_PATH`—the first snapshot runs 1 minute after boot, then every 6 hours by default:
+Set `S3_*` env vars (or `AWS_*` fallbacks) alongside `BUNQUEUE_DATA_PATH`, or configure `backup` in [`bunqueue.config.ts`](/guide/configuration/#backup-sqlite-only). The first snapshot runs 1 minute after startup, then every 6 hours by default:
 
 ```bash
 BUNQUEUE_DATA_PATH=/var/lib/bunqueue/bunqueue.db
@@ -46,43 +26,34 @@ S3_REGION=us-east-1
 S3_BACKUP_INTERVAL=21600000   # 6 hours (min: 60000 ms)
 S3_BACKUP_RETENTION=7         # snapshots kept (min: 1)
 S3_BACKUP_PREFIX=backups/
+# Custom endpoint for R2 / MinIO / Spaces (plus optional S3_VIRTUAL_HOSTED_STYLE=true):
+# S3_ENDPOINT=https://<account>.r2.cloudflarestorage.com
 ```
 
-Or configure the `backup` block in [`bunqueue.config.ts`](/guide/configuration/#backup-sqlite-only) (supports optional `sessionToken` for STS, `endpoint`, and `virtualHostedStyle`). Enabling S3 backup without persistent SQLite (in-memory or PostgreSQL) fails startup before ports bind; missing bucket/credentials log `S3 backup configuration invalid` and run without scheduled backups.
+Enabling S3 backup without persistent SQLite (in-memory or PostgreSQL) fails startup before ports bind.
 
-## Supported providers
-
-Set `S3_ENDPOINT` (`backup.endpoint`) for S3-compatible services, and `S3_VIRTUAL_HOSTED_STYLE=true` when bucket-in-host addressing is required:
-
-| Provider | `S3_ENDPOINT` |
-| --- | --- |
-| AWS S3 | (default) |
-| Cloudflare R2 | `https://<account>.r2.cloudflarestorage.com` |
-| MinIO | `http://localhost:9000` |
-| DigitalOcean Spaces | `https://<region>.digitaloceanspaces.com` |
+<OpsIsoDiagram
+  variant="s3-backup"
+  eyebrow="Off-Site Snapshot Loop"
+  title="Hot SQLite WAL snapshot, gzip + SHA-256 verification, and 1-command disaster restore"
+  caption="<strong>SQLite mode only:</strong> the first backup runs 1 minute after startup and repeats every 6 hours by default; PostgreSQL fleets should use database-native snapshots and PITR."
+/>
 
 ## Backup and restore CLI
 
-Commands run **locally** against the configured SQLite path (`bunqueue.config.ts` / `--config`, then `S3_*` env vars):
-
 ```bash
 bunqueue backup now                                    # trigger immediate snapshot
-bunqueue backup list                                   # list snapshots with size & age
+bunqueue backup list                                   # list snapshots with size and age
 bunqueue backup status -c ./config/production.config.ts
-bunqueue backup restore <key> --force                  # stop the server first!
+bunqueue backup restore <key> --force                  # STOP THE BROKER FIRST!
 ```
 
 :::caution[Stop the broker before restoring]
-`bunqueue backup restore <key> --force` overwrites the local database file. Stop the broker first so open file handles never race the swap, and avoid running `bunqueue backup now` while the server scheduler is actively uploading.
+`bunqueue backup restore` runs locally against the SQLite path on disk. Stop the running broker first so open handles never race the atomic swap.
 :::
 
-## How snapshot and restore work
+## Verification & monitoring
 
-1. **Consistent snapshot:** flushes pending write buffers (failing the cycle if storage backoff leaves writes pending) and runs `VACUUM INTO` so committed WAL frames are included without locking live readers.
-2. **Integrity & compression:** runs `PRAGMA integrity_check`, gzips the snapshot, and hashes uncompressed bytes with SHA-256.
-3. **Atomic publication:** uploads `<key>.meta.json` then `<key>.db` with exponential retry (30 s timeout/attempt), then prunes snapshots beyond `retention`.
-4. **Guarded restore:** downloads to a temp file, validates metadata, compressed/uncompressed sizes, SHA-256, `SQLite format 3` header, and `PRAGMA integrity_check`, then quarantines stale `-wal`/`-shm`/`-journal` sidecars before atomic rename. Any pre-swap failure leaves the existing DB untouched.
-
-## Monitoring backup freshness
-
-Alert on `bunqueue_backup_scheduler_running`, `bunqueue_backup_consecutive_failures`, `bunqueue_backup_last_size_bytes`, and `time() - bunqueue_backup_last_success_timestamp_seconds`. See [Monitoring: Backup metrics](/guide/monitoring/#backup-metrics) for all 14 series and Alertmanager rules.
+1. **Snapshot:** flushes pending write buffers, runs `VACUUM INTO` and `PRAGMA integrity_check`, compresses with gzip, computes SHA-256, uploads `<key>.meta.json` + `<key>.db` with exponential retry, and prunes old snapshots beyond `retention`.
+2. **Guarded restore:** validates metadata, sizes, SHA-256, SQLite header, and `PRAGMA integrity_check` on a temp file, then quarantines stale `-wal`/`-shm` sidecars before atomic rename. Any failure leaves the existing DB untouched.
+3. **Alerts:** monitor `bunqueue_backup_scheduler_running`, `bunqueue_backup_consecutive_failures`, and `time() - bunqueue_backup_last_success_timestamp_seconds` ([Backup metrics](/guide/monitoring/#backup-metrics)).

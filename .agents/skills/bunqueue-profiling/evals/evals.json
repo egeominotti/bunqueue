@@ -60,7 +60,7 @@
       "note": "bunqueue-running-gates"
     },
     {
-      "query": "run the Ubuntu 24.04 and Debian 13 OrbStack Machine gate",
+      "query": "run the Proxmox Debian 13 KVM VM gate",
       "should_trigger": false,
       "note": "bunqueue-running-machine-gates"
     },

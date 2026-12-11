@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
-import { pack, unpack } from 'msgpackr';
+import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../src/shared/msgpack';
 import { FrameParser } from '../src/infrastructure/server/protocol/frameParser';
 import { createConnection as nativeConnection } from '../src/client/tcp/transport';
 import {
@@ -27,7 +27,7 @@ describe('portable canonical TCP transport', () => {
         const parser = new FrameParser();
         socket.on('data', (data) => {
           for (const payload of parser.addData(data as Buffer)) {
-            const command = unpack(payload);
+            const command = unpack<{ reqId?: string }>(payload);
             const response = FrameParser.frame(
               pack({ ok: false, reqId: command.reqId, error: 'denied' })
             );

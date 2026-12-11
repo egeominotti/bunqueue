@@ -9,7 +9,8 @@
 
 import { describe, expect, test } from 'bun:test';
 import { createServer, type Socket } from 'node:net';
-import { pack, Unpackr } from 'msgpackr';
+import { decodeMessagePackFrame } from '../src/msgpack-decode.js';
+import { encodeMessagePack as pack } from '../src/msgpack-encode.js';
 import { Bunqueue } from '../src/bunqueue/bunqueue.js';
 import { WorkerCircuitBreaker } from '../src/bunqueue/circuit-breaker.js';
 import { Connection } from '../src/connection.js';
@@ -28,7 +29,7 @@ describe('TLA+/TLC SDK concurrency regressions', () => {
       const parser = new FrameParser();
       sock.on('data', (chunk: Buffer) => {
         for (const payload of parser.addData(chunk)) {
-          const msg = new Unpackr({ useRecords: false }).unpack(payload) as {
+          const msg = decodeMessagePackFrame(payload) as {
             cmd: string;
             reqId: string;
           };

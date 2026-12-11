@@ -13,30 +13,9 @@ head:
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
-import GuideEpisode from '@components/academy/GuideEpisode.astro';
-import TldrCard from '@components/diagrams/TldrCard.astro';
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
-import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">guide · flow producer</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">FlowProducer: jobs that <em>wait for each other.</em></h1>
-  <p class="bq-hero-sub">Commit multi-job dependency graphs atomically, run leaves first or roots first, and pass upstream results cleanly to downstream workers.</p>
-</div>
-
-<TldrCard title="In 30 seconds">
-- **Atomic admission (`PUSHF`):** every node and edge commits in one SQLite or PostgreSQL transaction before any leaf is pulled (`addBulk()` commits every tree or none).
-- **Four shapes:** `add()` (children then parent), `addChain()` (`A -> B -> C`), `addBulkThen()` (parallel fan-in), and `addTree()` (root then children). Need saga rollbacks or human approvals? Use the [Workflow Engine](/guide/workflow/).
-- **Explicit failure policies:** parents keep waiting when a child fails unless you attach one of four child failure options to fail, drop, ignore, or continue immediately.
-</TldrCard>
-
-<GuideEpisode number={6} />
-
-<DocIsoDiagram id="guide/flow" />
-
-## Quick Start
-
-With `flow.add()`, children run in parallel while the parent waits in `waiting-children`; once all children complete, the parent reads their results via `job.getChildrenValues()`. See the [SDK Guide](/guide/sdks/) for multi-language flow details.
+`FlowProducer` commits multi-job dependency graphs atomically in one transaction. Children run first while the parent waits in `waiting-children`, then the parent reads their outputs via `job.getChildrenValues()`. Need saga rollbacks or human approvals? Use the [Workflow Engine](/guide/workflow/).
 
 <Tabs syncKey="lang">
 <TabItem label="TypeScript">
@@ -130,23 +109,13 @@ let node = flow.add(FlowJob {
 </TabItem>
 </Tabs>
 
-*`getChildrenValues` is available in TypeScript, Python, and Go (`Queue`).*
+In embedded Bun mode, set `BUNQUEUE_DATA_PATH` or construct a `Queue`/`Worker` with `dataPath` first. Flows support up to 10,000 jobs and depth 100, and reject `repeat`, `deduplication`, and duplicate custom `jobId` values atomically.
 
-<details>
-<summary>Atomic admission guarantees, limits, and removeOnComplete proofs</summary>
+<DocIsoDiagram id="guide/flow" />
 
-- **Embedded storage:** `FlowProducer` has no `dataPath` option; set `BUNQUEUE_DATA_PATH` or construct a `Queue`/`Worker` with `dataPath` first. SQLite and PostgreSQL commit the entire graph in one transaction even without `durable: true`.
-- **Graph limits:** Max **10,000 jobs** per flow, max depth **100 edges** below root, max **10M JSON chars** per job, **64M JSON chars** per batch. Node `data` (if provided) must be a plain object; `__`-prefixed keys are reserved for flow metadata (user `name` fields are preserved separately from `job.name`).
-- **Option rules:** `repeat`, `deduplication`, `debounce`, and `opts.parent` are rejected inside atomic flows. Custom `jobId` (non-empty, no `:`) is allowed, but reusing any live or retained ID rejects the whole flow. `opts.group` (`id`, `priority`, `maxSize`) validates atomically across all nodes.
-- **Children with `removeOnComplete`:** bunqueue pins a payload-free completion proof until the parent promotes or is removed so restarts never strand parents; omit `removeOnComplete` if the parent must read child return values across restarts.
+## Flow patterns
 
-</details>
-
-## Flow Patterns
-
-### Chains, fan-in, trees, and per-queue defaults
-
-Pick `addChain()` for linear pipelines, `addBulkThen()` for parallel fan-in, `addTree()` for root-first fan-out, or pass `queuesOptions` on `add()` to share defaults per target queue:
+Choose `addChain()` for linear pipelines, `addBulkThen()` for parallel fan-in, `addTree()` for root-first fan-out, or pass `queuesOptions` on `add()` for per-queue defaults:
 
 ```typescript
 // 1. Sequential chain: fetch -> process -> store
@@ -187,64 +156,18 @@ await flow.add(
 );
 ```
 
-### Reading upstream results
+In `addChain`, `addBulkThen`, and `addTree` workers, read predecessor results via `await flow.getParentResult(job.data.__flowParentId)` or `await flow.getParentResults(job.data.__flowParentIds)`.
 
-`addChain`, `addBulkThen`, and `addTree` attach predecessor metadata (`__flowParentId`, `__flowParentIds`, `__parentId`, `__parentQueue`, `__childrenIds`, typed as `FlowJobData`) to `job.data`. Always `await` `flow.getParentResult()` / `flow.getParentResults()` for embedded + TCP portability (they preserve `0`, `false`, `''`, and `null`):
+## Child failure policies
 
-```typescript
-const worker = new Worker('pipeline', async (job) => {
-  if (job.data.__flowParentId) {
-    const prev = await flow.getParentResult(job.data.__flowParentId);
-  }
-  if (job.data.__flowParentIds) {
-    const all = await flow.getParentResults(job.data.__flowParentIds);
-  }
-  return { ok: true };
-});
-```
+By default, a parent stays in `waiting-children` when a child fails terminally. Attach **at most one** policy on child nodes of `add()`, `addBulk()`, or `addBulkThen()` (persisted across restarts):
 
-## Child Failure Policies
-
-By default, a parent stays in `waiting-children` when a child fails terminally (exhausted attempts, `UnrecoverableError`, max stalls, or crash recovery). Set **at most one** policy on child nodes of `flow.add()`, `addBulk()`, or `addBulkThen()` (root nodes, `addChain` steps, and `addTree` children reject these options because they have no waiting parent):
-
-<DecisionGrid
-  title="Choose how a parent reacts to a failed child"
-  columns={2}
-  cards={[
-    {
-      badge: 'Fail fast',
-      title: 'failParentOnFailure',
-      summary: 'Moves parent straight to failed/DLQ ("Child job <id> failed: <error>") without burning parent attempts; bubbles up if parent also sets it.',
-      bestFor: 'Required steps where partial output is invalid (billing, migrations).',
-      avoidWhen: 'Siblings must cancel automatically (siblings keep running unless cancelled).',
-      tone: 'rose',
-    },
-    {
-      badge: 'Partial recovery',
-      title: 'continueParentOnFailure',
-      summary: 'Promotes parent immediately; parent reads job.getFailedChildrenValues() and can call job.removeUnprocessedChildren().',
-      bestFor: 'Coordinated fallback, partial aggregation, or cancelling leftover queued siblings.',
-      avoidWhen: 'Parent should still wait for healthy siblings first.',
-      tone: 'amber',
-    },
-    {
-      badge: 'Record & wait',
-      title: 'ignoreDependencyOnFailure',
-      summary: 'Drops failed dependency while recording its error; parent waits for healthy siblings, then reads job.getIgnoredChildrenFailures().',
-      bestFor: 'Best-effort enrichment where parent needs to know what failed.',
-      avoidWhen: 'Parent should wake immediately without waiting for slow siblings.',
-      tone: 'indigo',
-    },
-    {
-      badge: 'Drop silently',
-      title: 'removeDependencyOnFailure',
-      summary: 'Silently removes the failed child from parent dependencies so parent proceeds as if it never existed.',
-      bestFor: 'Optional fire-and-forget tasks like cache prewarming or analytics.',
-      avoidWhen: 'Parent needs an audit record of failed children.',
-      tone: 'neutral',
-    },
-  ]}
-/>
+| Child option | Behavior when child fails terminally |
+| --- | --- |
+| `failParentOnFailure: true` | Moves parent directly to failed/DLQ without burning parent attempts; bubbles up if parent also sets it |
+| `continueParentOnFailure: true` | Promotes parent immediately; parent reads `job.getFailedChildrenValues()` and may call `job.removeUnprocessedChildren()` |
+| `ignoreDependencyOnFailure: true` | Drops failed dependency and records its error; parent waits for healthy siblings and reads `job.getIgnoredChildrenFailures()` |
+| `removeDependencyOnFailure: true` | Silently removes the failed child so the parent proceeds without error metadata |
 
 ```typescript
 await flow.add({
@@ -260,16 +183,14 @@ await flow.add({
 const mainWorker = new Worker('main', async (job) => {
   const failed = await job.getFailedChildrenValues(); // { 'workers:job-id': 'error message' }
   if (Object.keys(failed).length > 0) {
-    await job.removeUnprocessedChildren(); // cancels direct queued children; active/finished unaffected
+    await job.removeUnprocessedChildren(); // cancels queued siblings; active/finished stay untouched
     return { status: 'partial', failed };
   }
   return { status: 'complete' };
 });
 ```
 
-Selected policies and unresolved failure records persist durably across SQLite and PostgreSQL restarts.
-
-## Inspecting and Managing Flows
+## Inspecting and managing flows
 
 Fetch an existing persisted tree from its root with `flow.getFlow()`:
 
@@ -282,51 +203,15 @@ const tree = await flow.getFlow({
 });
 ```
 
-`getFlow()` returns `null` when the root is missing or `queueName` mismatches, and throws if a traversed descendant is missing (including `removeOnComplete` or `removeUnprocessedChildren` removals), cyclic, or cross-linked. Bound `depth` above removed children when reading completed trees.
-
-### `FlowProducer` and `Job` method reference
-
-| `FlowProducer` method | Description |
+| Method | Description |
 | --- | --- |
-| `add(flow, opts?)` / `addBulk(flows[])` | Atomically create one or many child-first trees (returns `JobNode`: `{ job, children? }`) |
-| `addChain(steps[])` | Sequential pipeline (`A -> B -> C`) |
-| `addBulkThen(parallel[], final)` | Parallel batch converging into one final job |
-| `addTree(root)` | Parent-first tree (TypeScript) |
-| `getFlow({ id, queueName, depth?, maxChildren? })` | Fetch persisted tree from root ID |
-| `getParentResult(id)` / `getParentResults(ids[])` | Read completed predecessor results (embedded or TCP) |
-| `waitUntilReady()` / `close()` / `disconnect()` | Readiness check and idempotent shutdown (`flow.closing` exposes active shutdown Promise) |
+| `flow.add(flow, opts?)` / `addBulk(flows[])` | Atomically create one or many child-first trees (`{ job, children? }`) |
+| `flow.addChain(steps[])` / `addBulkThen(parallel[], final)` / `addTree(root)` | Linear chain, parallel fan-in, or parent-first tree |
+| `flow.getFlow({ id, queueName, depth?, maxChildren? })` | Fetch persisted tree (`null` if missing) |
+| `flow.getParentResult(id)` / `getParentResults(ids[])` | Read completed predecessor results (embedded or TCP) |
+| `job.getChildrenValues()` / `getFailedChildrenValues()` / `getIgnoredChildrenFailures()` | Read child results or recorded failures keyed by `<queue>:<id>` |
+| `job.removeChildDependency()` / `removeUnprocessedChildren()` | Detach a child or cancel direct queued children |
 
-| Processor `Job` helper | Description |
-| --- | --- |
-| `job.getChildrenValues<R>()` | Completed child results keyed by `<queue>:<id>` |
-| `job.getFailedChildrenValues()` | Errors from `continueParentOnFailure` children |
-| `job.getIgnoredChildrenFailures()` | Errors from `ignoreDependencyOnFailure` children |
-| `job.removeChildDependency()` | Atomically detach this child (promotes parent if last pending child; `Promise<boolean>`) |
-| `job.removeUnprocessedChildren()` | Cancel direct queued children (`waiting`, `delayed`, `prioritized`, `waiting-children`); leaves active, finished, and grandchildren untouched |
+Full `FlowJob` and `FlowStep` interfaces are documented in the [API Reference](/reference/).
 
-<details>
-<summary>FlowJob and FlowStep TypeScript interfaces</summary>
-
-```typescript
-// flow.add() / flow.addBulk() (children run BEFORE parent)
-interface FlowJob<T = unknown> {
-  name: string;
-  queueName: string;
-  data?: T;
-  opts?: JobOptions;
-  children?: FlowJob<T>[];
-}
-
-// flow.addChain() / flow.addBulkThen() / flow.addTree()
-interface FlowStep<T = unknown> {
-  name: string;
-  queueName: string;
-  data: T;
-  opts?: JobOptions;
-  children?: FlowStep<T>[];
-}
-```
-
-</details>
-
-**Next steps:** For durable multi-step workflows with branching, saga rollbacks, and human approvals, see the [Workflow Engine](/guide/workflow/).
+**Next:** [Workflow Engine](/guide/workflow/) · [Queue API](/guide/queue/) · [Dead Letter Queue](/guide/dlq/)

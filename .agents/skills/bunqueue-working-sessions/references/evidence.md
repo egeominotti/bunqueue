@@ -37,7 +37,7 @@ delta.
 ```text
 PARTIAL, gates pending. 2026-11-12, base 18bfc76f, uncommitted. Steps 1-4 done: <what>.
 Host checks (diagnostic): <command totals>. Not run: bun run test:sandbox, the
-OrbStack Machines, skeptic.
+Proxmox Debian 13 VM gate, skeptic.
 ```
 
 ## Common gaps the skeptic flags

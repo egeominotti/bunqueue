@@ -22,7 +22,7 @@ import { SqliteStorage } from '../src/infrastructure/persistence/sqlite';
 import { SqliteTelemetryStore } from '../src/infrastructure/persistence/sqlite/telemetryStore';
 import { CronScheduler } from '../src/infrastructure/scheduler/cronScheduler';
 import { SocketWriteQueue } from '../src/infrastructure/server/socketWriteQueue';
-import { packFramedWithByteViews } from '../src/shared/msgpackByteViews';
+import { encodeFramedMessagePack as packFramedWithByteViews } from '../src/shared/msgpack';
 import { shardIndex } from '../src/shared/hash';
 
 const tempDirs: string[] = [];

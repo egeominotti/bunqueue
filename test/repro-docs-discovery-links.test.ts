@@ -6,16 +6,7 @@ import { dirname, join } from 'node:path';
 const fixtures: string[] = [];
 const site = 'https://bunqueue.dev';
 const hub = `${site}/examples/postgres-multibroker/`;
-const routes = [
-  '',
-  'examples/postgres-multibroker/',
-  'examples/postgres-multibroker/docker/',
-  'examples/postgres-multibroker/queues-workers/',
-  'examples/postgres-multibroker/reliability/',
-  'examples/postgres-multibroker/flows/',
-  'examples/postgres-multibroker/operations/',
-  'examples/postgres-multibroker/validation/',
-];
+const routes = ['', 'examples/postgres-multibroker/', 'examples/postgres-multibroker/setup/'];
 
 afterEach(() => {
   for (const root of fixtures.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -115,7 +106,7 @@ describe('curated discovery links', () => {
     const result = await validate(fixture());
     expect(result.stderr).toBe('');
     expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain('Discovery outputs OK: 8 full-text pages, 8 sitemap URLs');
+    expect(result.stdout).toContain('Discovery outputs OK: 3 full-text pages, 3 sitemap URLs');
   });
 
   test.each([

@@ -9,39 +9,18 @@ head:
 ---
 
 import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
-import GuideEpisode from '@components/academy/GuideEpisode.astro';
 import FirstJobCode from '@components/FirstJobCode.astro';
-import TldrCard from '@components/diagrams/TldrCard.astro';
-import DecisionGrid from '@components/diagrams/DecisionGrid.astro';
-import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 import { BUN_CLI_SERVER, SERVER_HEALTH_CHECK, dockerRunCommand } from '../../../data/firstJob';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">guide · quickstart</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Quick start: working queue in <em>a minute.</em></h1>
-  <p class="bq-hero-sub">Process your first job in under 60 seconds: embedded inside Bun with no server, or via a standalone server from Node.js, Deno, Python, Go, or Rust.</p>
-</div>
+Process your first job in under 60 seconds: run embedded inside Bun with zero server setup, or start the standalone server and connect from Node.js, Deno, Python, Go, or Rust.
 
-<TldrCard
-  title="Quick start in 60 seconds"
-  items={[
-    'Option A (Bun only): install bunqueue and pass embedded: true for an in-process queue in 10 seconds.',
-    'Option B (any language): start one server binary or Docker container, then connect with your language SDK.',
-    'Persistence is opt-in: pass dataPath (embedded) or --data-path (server) to keep jobs in SQLite across restarts.',
-  ]}
-/>
+## Embedded in Bun (10 seconds)
 
-<DocIsoDiagram id="guide/quickstart" />
-
-## Option A: Embedded in Bun (no server, 10 seconds)
-
-Run queue and worker inside one Bun process with zero external services.
-
-**1. Install `bunqueue`:**
+Run both `Queue` and `Worker` inside one Bun process with no external services.
 
 <FirstJobCode runtime="embedded" part="install" />
 
-**2. Save `jobs.ts` and run it:**
+Save `jobs.ts` and run it:
 
 <FirstJobCode runtime="embedded" part="files" />
 
@@ -51,11 +30,11 @@ Run queue and worker inside one Bun process with zero external services.
 Pass `{ embedded: true }` to **both** `Queue` and `Worker`. If either omits it, that instance tries to reach a TCP server and fails with `Command timeout`.
 :::
 
-## Option B: Server + Client SDK (any language, 60 seconds)
+## Server + Client SDK (any language)
 
-Start one broker, then connect producers and workers from any supported runtime.
+Start one broker, then connect producers and workers from any runtime.
 
-**1. Start the server** (standalone binary needs no Bun or Docker):
+**1. Start the server** (the standalone binary needs no Bun or Docker):
 
 <Tabs syncKey="server-install">
 <TabItem label="Standalone binary">
@@ -83,7 +62,7 @@ Verify readiness (or run `bunqueue doctor --deep` for a full TCP + SQLite check)
 
 <Code code={SERVER_HEALTH_CHECK} lang="bash" />
 
-**2. Install your client, save the file, and run it:**
+**2. Install your SDK, save the file, and run it:**
 
 <Tabs syncKey="lang">
 <TabItem label="Bun">
@@ -125,19 +104,11 @@ Using Deno? Run `deno add npm:bunqueue-client` and `deno run --allow-net --allow
 </TabItem>
 </Tabs>
 
-## Expected output
+Both modes print `Processing: hello@example.com` and stay running until <kbd>Ctrl</kbd>+<kbd>C</kbd>. Run `bunqueue top` in another terminal to watch live queues, workers, and DLQ state.
 
-Both options process the job and stay running for new work (press <kbd>Ctrl</kbd>+<kbd>C</kbd> to exit):
+## Enable persistence
 
-```text
-Processing: hello@example.com
-```
-
-Run `bunqueue top` in another terminal to watch live throughput, queues, DLQ clusters, workflows, and cluster nodes.
-
-## Turn on persistence
-
-Without a data path, jobs live in memory and clear on restart. In embedded mode, pass one shared `dataPath` to every `Queue` and `Worker` in the process:
+Without a data path, jobs live in memory and clear on restart. Pass one shared `dataPath` to every embedded `Queue` and `Worker`:
 
 ```typescript
 const storage = { embedded: true, dataPath: './data/bunqueue.db' } as const;
@@ -145,69 +116,72 @@ const queue = new Queue('emails', storage);
 const worker = new Worker('emails', handler, storage);
 ```
 
-- **Server mode:** set storage once on the broker (`bunqueue start --data-path ./data/bunqueue.db`, or `BUNQUEUE_POSTGRES_URL` for [PostgreSQL 17-19 multi-broker](/guide/databases/)); clients need no change.
-- **Clean shutdown:** call `await worker.close()` (plus `shutdownManager()` in embedded Bun mode) so in-flight jobs finish and SQLite flushes cleanly.
+In server mode, set storage once on the broker (`--data-path ./data/bunqueue.db`, or `BUNQUEUE_POSTGRES_URL` for [PostgreSQL 17-19 multi-broker](/guide/databases/)). Clients need no storage changes.
 
-<GuideEpisode number={1} />
+## Project structure
 
-## Where to go next
+Every web app ([Elysia](/guide/elysia/), [Hono](/guide/hono/), or `Bun.serve`) follows three rules: create queues once in a shared module, split workers over TCP when scaling out, and drain active jobs on shutdown.
 
-<DecisionGrid
-  columns={3}
-  cards={[
-    {
-      badge: 'Core',
-      title: 'Queues, Workers & Retries',
-      summary: 'Priorities, delays, backoff, deduplication, job groups, and stall recovery.',
-      bestFor: 'Reliable background workers',
-      href: '/guide/queue/',
-      cta: 'Explore Queue & Worker',
-      tone: 'pink',
-    },
-    {
-      badge: 'Orchestration',
-      title: 'Flows & Workflow Engine',
-      summary: 'Parent-child DAGs, branching steps, saga rollback, and human approvals.',
-      bestFor: 'Multi-step business processes',
-      href: '/guide/workflow/',
-      cta: 'Explore Workflows',
-      tone: 'indigo',
-    },
-    {
-      badge: 'AI Agents',
-      title: 'MCP Server (79 primary MCP tools)',
-      summary: 'Connect Claude, Cursor, or Windsurf to enqueue jobs, crons, and queue ops.',
-      bestFor: 'Agent-driven scheduling and ops',
-      href: '/guide/mcp/',
-      cta: 'Configure MCP',
-      tone: 'emerald',
-    },
-    {
-      badge: 'Observability',
-      title: 'Terminal UI (bunqueue top)',
-      summary: 'Live terminal dashboard for throughput, queues, workers, DLQ, and cluster nodes.',
-      bestFor: 'Local dev and SSH debugging',
-      href: '/guide/top/',
-      cta: 'Launch bunqueue top',
-      tone: 'amber',
-    },
-    {
-      badge: 'Low boilerplate',
-      title: 'Simple Mode',
-      summary: 'Queue + Worker in one object with routes, middleware, and circuit breakers.',
-      bestFor: 'Single-process TypeScript or Python apps',
-      href: '/guide/simple-mode/',
-      cta: 'Try Simple Mode',
-      tone: 'neutral',
-    },
-    {
-      badge: 'Production',
-      title: 'Deployment & Scaling',
-      summary: 'Docker, systemd, native TLS, S3 backups, and PostgreSQL 17-19 multi-broker clusters.',
-      bestFor: 'Shipping to production',
-      href: '/guide/deployment/',
-      cta: 'Deploy to production',
-      tone: 'neutral',
-    },
-  ]}
-/>
+### 1. Define queues once (`queues.ts`)
+
+Instantiate each `Queue` once at startup and import it into routes. Never call `new Queue(...)` inside a request handler.
+
+```typescript
+// queues.ts
+import { Queue } from 'bunqueue/client';
+
+const storage = { embedded: true, dataPath: './data/bunq.db' } as const;
+
+export const queues = {
+  emails: new Queue('emails', { ...storage, defaultJobOptions: { attempts: 3, backoff: 5_000 } }),
+  reports: new Queue('reports', { ...storage, defaultJobOptions: { timeout: 300_000 } }),
+} as const;
+```
+
+Use `embedded: true` only when a single Bun process owns the SQLite file. Never point two embedded processes at the same database file.
+
+### 2. Split workers into a separate process
+
+To scale or restart workers independently of your HTTP API (or run on Node.js/Deno), start one bunqueue server and connect both processes over TCP:
+
+```bash
+bunqueue start --data-path ./data/bunq.db
+```
+
+```typescript
+// worker.ts (run separately: bun run worker.ts)
+import { Worker } from 'bunqueue/client';
+
+const connection = { host: process.env.BUNQUEUE_HOST ?? '127.0.0.1', port: 6789 };
+const worker = new Worker('emails', async (job) => {
+  await sendEmail(job.data);
+  return { sent: true };
+}, { connection, concurrency: 10 });
+
+process.on('SIGTERM', async () => { await worker.close(); process.exit(0); });
+```
+
+### 3. Graceful shutdown (embedded mode)
+
+In single-process embedded apps, drain workers first and then call `shutdownManager()` to flush SQLite WAL cleanly:
+
+```typescript
+import { shutdownManager } from 'bunqueue/client';
+
+async function shutdown() {
+  await Promise.all(workers.map((w) => w.close()));
+  shutdownManager();
+  process.exit(0);
+}
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
+```
+
+## Next steps
+
+- [Interactive Tutorial](/tutorial/): practice all 16 bunqueue patterns in the browser
+- [Queue API](/guide/queue/) & [Worker API](/guide/worker/): priorities, delays, retries, groups, and stall recovery
+- [Workflow Engine](/guide/workflow/): durable multi-step pipelines with saga rollback and human approvals
+- [MCP Server](/guide/mcp/): connect AI agents with **79 primary MCP tools**
+- [Elysia](/guide/elysia/) & [Hono](/guide/hono/): typed web framework integrations
+- [Deployment](/guide/deployment/): Docker, systemd, TLS, S3 backups, and PostgreSQL HA

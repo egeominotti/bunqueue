@@ -72,4 +72,4 @@ Full guides: [quickstart](https://bunqueue.dev/guide/workflow/quickstart/),
 [approval](https://bunqueue.dev/guide/workflow/approval/),
 [durability](https://bunqueue.dev/guide/workflow/durability/),
 [rollback](https://bunqueue.dev/guide/workflow/rollback/),
-[API](https://bunqueue.dev/guide/workflow/api/).
+[Engine Reference](https://bunqueue.dev/guide/workflow/durability/#engine-reference).

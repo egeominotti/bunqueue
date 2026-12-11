@@ -34,7 +34,7 @@
  */
 
 import { describe, test, expect } from 'bun:test';
-import { pack, unpack } from 'msgpackr';
+import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../src/shared/msgpack';
 import { FrameParser, FrameSizeError, MAX_FRAME_SIZE } from '../src/infrastructure/server/protocol';
 import { QueueManager } from '../src/application/queueManager';
 import { createTcpServer, type TcpServer } from '../src/infrastructure/server/tcp';

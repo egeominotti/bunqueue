@@ -1,6 +1,6 @@
 ---
 title: 'bunqueue Code Examples: Copy-Paste Recipes for Bun'
-description: 'Short, working bunqueue examples: retries, scheduled jobs, deduplication, server mode, events, graceful shutdown, and workflows.'
+description: 'Short, working TypeScript and Bun bunqueue recipes: retries, DLQ, cron schedules, deduplication, TCP mode, events, graceful shutdown, and workflows.'
 head:
   - tag: meta
     attrs:
@@ -8,36 +8,29 @@ head:
       content: https://bunqueue.dev/og/examples.png
 ---
 
-import { Card, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
+import { Card, CardGrid } from '@astrojs/starlight/components';
 import ExamplesLearningPath from '../../components/examples/ExamplesLearningPath.astro';
 import JobJourney from '../../components/examples/JobJourney.astro';
 import TopologyExplorer from '../../components/examples/TopologyExplorer.astro';
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<div class="bq-wrap bq-hero">
-  <span class="bq-eyebrow">reference · examples</span>
-  <h1 class="bq-hero-h1 bq-bench-h1">Code examples you copy and <em>ship.</em></h1>
-  <p class="bq-hero-sub">Short recipes from your first local job through retries, schedules, dedup, events, shutdown, workflows, and multi-broker PostgreSQL. For domain patterns (email, webhooks, payments), see <a href="/guide/use-cases/">use cases</a>.</p>
-</div>
+Copy-paste TypeScript recipes for Bun from your first local job through retries, schedules, deduplication, TCP server mode, events, graceful shutdown, workflows, and multi-broker PostgreSQL. For domain patterns (email, webhooks, payments), see [Use Cases](/guide/use-cases/).
 
 <DocIsoDiagram id="examples" />
 
+:::tip[Using Node.js, Deno, Python, Go, or Rust?]
+Every recipe below runs in Bun (`bunqueue/client`). For multi-language equivalents over TCP (`localhost:6789`), see the official SDK guides: [TypeScript / Node / Deno](/guide/sdks/typescript/), [Python](/guide/sdks/python/), [Go](/guide/sdks/go/), and [Rust](/guide/sdks/rust/). Pass `dataPath` in embedded mode to persist to SQLite (otherwise jobs live in memory).
+:::
+
 ## Learning path
 
-Follow these stages in order on a first read, or jump directly to any recipe as a reference:
+Follow these stages in order on a first read, or jump directly to any recipe:
 
 <ExamplesLearningPath />
 
-:::note[Persistence]
-Bun tabs run embedded inside your process—pass `dataPath` (`new Queue('tasks', { embedded: true, dataPath: './data/bunq.db' })`) to persist to SQLite, otherwise jobs live in memory and clear on restart. Other languages connect to a bunqueue server (`localhost:6789`), where persistence is configured with `--data-path`.
-:::
-
 ## Minimal queue and worker
 
-The smallest complete loop: enqueue one job and process it concurrently in the background.
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
+Enqueue one job and process it concurrently in the background:
 
 ```typescript
 import { Queue, Worker } from 'bunqueue/client';
@@ -51,298 +44,66 @@ const worker = new Worker('tasks', async (job) => {
 await queue.add('hello', { message: 'world' });
 ```
 
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-import { Queue, Worker } from 'bunqueue-client';
-
-const queue = new Queue('tasks'); // connects to localhost:6789
-const worker = new Worker('tasks', async (job) => {
-  console.log('processing', job.data);
-  return { done: true };
-}, { concurrency: 5 });
-
-await queue.add('hello', { message: 'world' });
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-from bunqueue import Queue, Worker
-
-queue = Queue("tasks")  # connects to localhost:6789
-
-def process(job):
-    print("processing", job.data)
-    return {"done": True}
-
-worker = Worker("tasks", process, concurrency=5)
-queue.add("hello", {"message": "world"})
-worker.run()  # blocks while processing jobs
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-queue := bunqueue.NewQueue("tasks", bunqueue.Options{}) // localhost:6789
-defer queue.Close()
-queue.Add("hello", map[string]any{"message": "world"}, nil)
-
-worker := bunqueue.NewWorker("tasks", func(job *bunqueue.Job) (any, error) {
-    fmt.Println("processing", job.Data())
-    return map[string]any{"done": true}, nil
-}, bunqueue.WorkerOptions{Concurrency: 5})
-worker.Run() // blocking pull loop
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-```rust
-use bunqueue_client::{ConnectionOptions, JobOptions, Queue, Value, Worker, WorkerOptions};
-
-let queue = Queue::new("tasks", ConnectionOptions::default()); // localhost:6789
-let data = Value::Map(vec![(Value::from("message"), Value::from("world"))]);
-queue.add("hello", data, JobOptions::default())?;
-
-let worker = Worker::new("tasks", |job| {
-    println!("processing {:?}", job.data());
-    Ok(Value::from(true))
-}, WorkerOptions { concurrency: 5, ..Default::default() });
-worker.run()?;
-```
-
-</TabItem>
-</Tabs>
-
-More in the [quickstart](/guide/quickstart/).
+More in the [Quick Start](/guide/quickstart/).
 
 ## Understand the job lifecycle
 
-Every job is admitted by a producer, claimed by one worker under a lease, and either acknowledged on success, retried after backoff, or moved to the dead letter queue when attempts run out. Step through all three routes below—the same state rules apply in embedded, SQLite, and PostgreSQL modes.
+Every job is admitted by a producer, claimed by one worker under a lease, and either acknowledged on success, retried after backoff, or moved to the dead letter queue when attempts run out. Step through all three routes below: the same state rules apply in embedded, SQLite, and PostgreSQL modes.
 
 <JobJourney />
 
 ## Retries and the dead letter queue
 
-Throwing an error retries the job with growing backoff delays; exhausted jobs move to the dead letter queue (DLQ) for inspection and replay.
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
+Throwing an error retries the job with exponential backoff; exhausted jobs move to the dead letter queue (DLQ) for inspection and replay:
 
 ```typescript
 await queue.add('flaky-call', { url: 'https://api.example.com' }, {
   attempts: 5,   // try up to 5 times
-  backoff: 2000, // wait ~4s, ~8s, ~16s... between tries
+  backoff: 2000, // ~4s, ~8s, ~16s... between attempts
 });
 
 // After all attempts fail:
-const failed = queue.getDlq(); // inspect what died and why
-queue.retryDlq();              // send everything back for another run
+const failed = queue.getDlq(); // inspect failed entries and reasons
+queue.retryDlq();              // replay back to waiting
 ```
 
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-await queue.add('flaky-call', { url: 'https://api.example.com' }, {
-  attempts: 5,   // try up to 5 times
-  backoff: 2000, // wait ~4s, ~8s, ~16s... between tries
-});
-
-// After all attempts fail:
-const failed = await queue.getDlqAsync(); // inspect what died and why
-await queue.retryDlqAsync();              // send everything back for another run
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-queue.add("flaky-call", {"url": "https://api.example.com"}, attempts=5, backoff=2000)
-
-# After all attempts fail:
-failed = queue.get_dlq()  # inspect what died and why
-queue.retry_dlq()         # send everything back for another run
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-queue.Add("flaky-call", map[string]any{"url": "https://api.example.com"}, bunqueue.JobOptions{
-    "attempts": 5, "backoff": 2000,
-})
-
-// After all attempts fail:
-failed, _ := queue.GetDlq(0) // 0 = server default count
-queue.RetryDlq("", 0)
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-```rust
-use bunqueue_client::{Backoff, JobOptions};
-
-queue.add("flaky-call", data, JobOptions {
-    attempts: Some(5), backoff: Some(Backoff::Milliseconds(2000)), ..Default::default()
-})?;
-
-// After all attempts fail:
-let failed = queue.get_dlq(None)?;
-queue.retry_dlq(None, None)?;
-```
-
-</TabItem>
-</Tabs>
-
-Details and auto-retry config in the [DLQ guide](/guide/dlq/).
+Details and auto-retry config in the [DLQ Guide](/guide/dlq/).
 
 ## Scheduled and repeating jobs
 
-Use `repeat` on a job or `upsertJobScheduler()` for named, updatable schedules. Both persist across restarts, and PostgreSQL mode coordinates named schedules across brokers.
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
+Use `repeat` on a job or `upsertJobScheduler()` for named, updatable schedules. Both persist across restarts, and PostgreSQL mode coordinates named schedules across brokers:
 
 ```typescript
-await queue.add('daily-report', { type: 'sales' }, { repeat: { pattern: '0 6 * * *' } }); // 6 AM daily
-await queue.add('health-check', {}, { repeat: { every: 1_800_000 } });                    // every 30 min
+await queue.add('daily-report', { type: 'sales' }, { repeat: { pattern: '0 6 * * *' } });
+await queue.add('health-check', {}, { repeat: { every: 1_800_000 } });
 await queue.upsertJobScheduler('cleanup', { pattern: '0 3 * * *' }, { data: { olderThanDays: 30 } });
 ```
 
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-await queue.add('daily-report', { type: 'sales' }, { repeat: { pattern: '0 6 * * *' } }); // 6 AM daily
-await queue.add('health-check', {}, { repeat: { every: 1_800_000 } });                    // every 30 min
-await queue.upsertJobScheduler('cleanup', { pattern: '0 3 * * *' }, { data: { olderThanDays: 30 } });
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-queue.add("daily-report", {"type": "sales"}, repeat={"pattern": "0 6 * * *"})  # 6 AM daily
-queue.add("health-check", {}, repeat={"every": 1_800_000})                     # every 30 min
-queue.upsert_job_scheduler("cleanup", {"pattern": "0 3 * * *"}, {"data": {"olderThanDays": 30}})
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-queue.Add("daily-report", map[string]any{"type": "sales"},
-    bunqueue.JobOptions{"repeat": map[string]any{"pattern": "0 6 * * *"}})
-queue.Add("health-check", nil,
-    bunqueue.JobOptions{"repeat": map[string]any{"every": 1800000}})
-queue.UpsertJobScheduler("cleanup",
-    bunqueue.SchedulerRepeat{Pattern: "0 3 * * *"},
-    bunqueue.SchedulerTemplate{Data: map[string]any{"olderThanDays": 30}},
-)
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-```rust
-use bunqueue_client::{JobOptions, SchedulerRepeat, SchedulerTemplate, Value};
-
-let cron = Value::Map(vec![(Value::from("pattern"), Value::from("0 6 * * *"))]);
-queue.add("daily-report", data, JobOptions { repeat: Some(cron), ..Default::default() })?;
-
-let every = Value::Map(vec![(Value::from("every"), Value::from(1_800_000))]);
-queue.add("health-check", Value::Nil, JobOptions { repeat: Some(every), ..Default::default() })?;
-
-queue.upsert_job_scheduler(
-    "cleanup",
-    SchedulerRepeat { pattern: Some("0 3 * * *".into()), ..Default::default() },
-    SchedulerTemplate {
-        data: Value::Map(vec![(Value::from("olderThanDays"), Value::from(30))]),
-        ..Default::default()
-    },
-)?;
-```
-
-</TabItem>
-</Tabs>
-
-Timezones and schedule management in the [cron guide](/guide/cron/).
+Timezones and schedule management in the [Cron Guide](/guide/cron/).
 
 ## Deduplicate jobs with jobId
 
-Re-adding an unfinished `jobId` returns the existing live job instead of enqueueing a duplicate. Memory/SQLite track custom IDs in a bounded cache (50,000 IDs default, where eviction can end protection early), while PostgreSQL checks database identity; after completion or DLQ, the ID may create a fresh job—reconcile uncertain admissions and keep external effects idempotent ([Custom-ID limits](/guide/queue/deduplication/#custom-id-limits)).
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
+Re-adding an unfinished `jobId` returns the existing live job instead of enqueueing a duplicate. Memory/SQLite track custom IDs in a bounded cache (50,000 IDs default), while PostgreSQL checks live database identity; after completion or DLQ, the ID may create a fresh job, so keep external effects idempotent ([Custom-ID limits](/guide/queue/deduplication/#custom-id-limits)):
 
 ```typescript
 const a = await queue.add('notify', { userId: 'u1' }, { jobId: 'welcome-u1' });
 const b = await queue.add('notify', { userId: 'u1' }, { jobId: 'welcome-u1' });
 console.log(a.id === b.id); // true, same job
 ```
-
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-const a = await queue.add('notify', { userId: 'u1' }, { jobId: 'welcome-u1' });
-const b = await queue.add('notify', { userId: 'u1' }, { jobId: 'welcome-u1' });
-console.log(a.id === b.id); // true, same job
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-a = queue.add("notify", {"user_id": "u1"}, job_id="welcome-u1")
-b = queue.add("notify", {"user_id": "u1"}, job_id="welcome-u1")
-print(a.id == b.id)  # True, same job
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-a, _ := queue.Add("notify", map[string]any{"userId": "u1"}, bunqueue.JobOptions{"jobId": "welcome-u1"})
-b, _ := queue.Add("notify", map[string]any{"userId": "u1"}, bunqueue.JobOptions{"jobId": "welcome-u1"})
-fmt.Println(a.ID() == b.ID()) // true, same job
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-```rust
-let opts = || JobOptions { job_id: Some("welcome-u1".into()), ..Default::default() };
-let a = queue.add("notify", data.clone(), opts())?;
-let b = queue.add("notify", data, opts())?;
-assert_eq!(a.id(), b.id()); // same job
-```
-
-</TabItem>
-</Tabs>
 
 ## Choose a deployment topology
 
-Start embedded for one Bun process, move to a TCP broker when producers and workers split across processes or languages, and add PostgreSQL + multiple active brokers when failover, horizontal scale, or cross-host limits require it.
+Start embedded for one Bun process, move to a TCP broker when producers and workers split across processes or languages, and add PostgreSQL with multiple active brokers when failover, horizontal scale, or cross-host limits require it.
 
 <TopologyExplorer />
 
 ## Distributed mode (server + TCP)
 
-Start one broker and connect any number of producers and workers from any supported runtime:
+Start one broker and connect any number of producers and workers over TCP:
 
 ```bash
 bunqueue start --tcp-port 6789 --data-path ./data/tasks.db
 ```
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
 
 ```typescript
 // producer.ts
@@ -353,84 +114,16 @@ await queue.addBulk(items.map((i) => ({ name: 'process', data: i })));
 // worker.ts (run as many copies as you want)
 import { Worker } from 'bunqueue/client';
 new Worker('tasks', async (job) => ({ processed: job.data.id }), {
-  connection: { host: 'localhost', port: 6789 }, concurrency: 50,
+  connection: { host: 'localhost', port: 6789 },
+  concurrency: 50,
 });
 ```
 
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-// producer.ts
-import { Queue } from 'bunqueue-client';
-const queue = new Queue('tasks', { connection: { host: 'localhost', port: 6789 } });
-await queue.addBulk(items.map((i) => ({ name: 'process', data: i })));
-
-// worker.ts (run as many copies as you want)
-import { Worker } from 'bunqueue-client';
-new Worker('tasks', async (job) => ({ processed: job.data.id }), { concurrency: 50 });
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-# producer.py
-from bunqueue import Queue
-queue = Queue("tasks", host="localhost", port=6789)
-queue.add_bulk([{"name": "process", "data": i} for i in items])
-
-# worker.py (run as many copies as you want)
-from bunqueue import Worker
-Worker("tasks", lambda job: {"processed": job.data["id"]}, concurrency=50).run()
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-// producer
-queue := bunqueue.NewQueue("tasks", bunqueue.Options{Host: "localhost", Port: 6789})
-entries := make([]bunqueue.BulkEntry, 0, len(items))
-for _, item := range items {
-    entries = append(entries, bunqueue.BulkEntry{Name: "process", Data: item})
-}
-queue.AddBulk(entries)
-
-// worker (run as many copies as you want)
-bunqueue.NewWorker("tasks", func(job *bunqueue.Job) (any, error) {
-    return map[string]any{"processed": any(job.Data()).(map[string]any)["id"]}, nil
-}, bunqueue.WorkerOptions{Concurrency: 50}).Run()
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-```rust
-use bunqueue_client::{BulkEntry, ConnectionOptions, JobOptions, Queue, Worker, WorkerOptions};
-
-// producer
-let queue = Queue::new("tasks", ConnectionOptions::default());
-let entries = items.into_iter()
-    .map(|data| BulkEntry { name: "process".into(), data, options: JobOptions::default() })
-    .collect::<Vec<_>>();
-let ids = queue.add_bulk(entries)?;
-
-// worker (run as many copies as you want)
-Worker::new("tasks", |job| process(job), WorkerOptions { concurrency: 50, ..Default::default() }).run()?;
-```
-
-</TabItem>
-</Tabs>
-
-Server setup, auth, and TLS in the [server guide](/guide/server/).
+Server setup, auth, and TLS in the [Server Guide](/guide/server/).
 
 ## Watch job events
 
-`QueueEvents` streams queue-wide lifecycle events, while workers emit local processing events.
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
+`QueueEvents` streams queue-wide lifecycle events, while workers emit local processing events:
 
 ```typescript
 import { QueueEvents } from 'bunqueue/client';
@@ -442,62 +135,15 @@ events.on('completed', ({ jobId, returnvalue }) => console.log('done', jobId, re
 events.on('failed', ({ jobId, failedReason }) => console.error('failed', jobId, failedReason));
 events.on('progress', ({ jobId, data }) => console.log('progress', jobId, data));
 
-worker.on('completed', (job, result) => console.log('worker finished', job.id));
+worker.on('completed', (job) => console.log('worker finished', job.id));
 worker.on('failed', (job, error) => console.error('worker error', error.message));
 ```
 
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-// Worker events (QueueEvents from 'bunqueue-client' also streams queue-wide events)
-worker.on('completed', (job, result) => console.log('worker finished', job.id));
-worker.on('failed', (job, error) => console.error('worker error', error.message));
-worker.on('error', (err) => console.error(err)); // always attach
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-worker.on("completed", lambda job, result: print("worker finished", job.id))
-worker.on("failed", lambda job, err: print("worker error", job.id, err))
-worker.on("progress", lambda job, progress: print("progress", job.id, progress))
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-worker.On("completed", func(args ...any) {
-    log.Printf("worker finished %s", args[0].(*bunqueue.Job).ID())
-})
-worker.On("error", func(args ...any) { log.Println(args[0]) })
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-```rust
-// Rust has no worker event emitter: per-job outcomes are handler returns;
-// transport events arrive on the connection telemetry callback.
-let options = ConnectionOptions {
-    telemetry: Some(Arc::new(|e| println!("{e:?}"))),
-    ..Default::default()
-};
-```
-
-</TabItem>
-</Tabs>
-
-_`QueueEvents` streaming is available in `bunqueue` (Bun) and `bunqueue-client` (Node.js, Deno); other SDKs do not expose a `QueueEvents` stream ([SDK guide](/guide/sdks/#worker-events))._ Dashboards and Prometheus in [monitoring](/guide/monitoring/).
+Dashboards and Prometheus metrics in [Monitoring](/guide/monitoring/).
 
 ## Graceful shutdown
 
-On `SIGTERM`/`SIGINT`, stop pulling new jobs, let active ones finish, then close connections and embedded storage.
-
-<Tabs syncKey="lang">
-<TabItem label="Bun">
+On `SIGTERM` or `SIGINT`, stop pulling new jobs, drain active work, then close connections and embedded storage:
 
 ```typescript
 import { shutdownManager } from 'bunqueue/client';
@@ -514,63 +160,11 @@ process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
 ```
 
-</TabItem>
-<TabItem label="Node.js / Deno">
-
-```typescript
-async function shutdown() {
-  await worker.close(); // stop pulling, flush batched ACKs, drain active jobs
-  queue.close();
-  process.exit(0);
-}
-
-process.on('SIGTERM', shutdown);
-process.on('SIGINT', shutdown);
-```
-
-</TabItem>
-<TabItem label="Python">
-
-```python
-try:
-    worker.run()
-except KeyboardInterrupt:
-    worker.close()  # drain active jobs
-    queue.close()
-```
-
-</TabItem>
-<TabItem label="Go">
-
-```go
-go func() {
-    sig := make(chan os.Signal, 1)
-    signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
-    <-sig
-    worker.Stop() // stop pulling; active jobs finish
-}()
-worker.Run()
-worker.Close() // unregister and close connection
-```
-
-</TabItem>
-<TabItem label="Rust">
-
-```rust
-// From a signal handler or another thread:
-worker.stop();  // exit pull loop after draining active jobs
-worker.close(); // unregister and close connection
-queue.close();
-```
-
-</TabItem>
-</Tabs>
-
-Full shutdown timeouts and embedded manager lifecycle in the [production guide](/guide/production/).
+Full shutdown timeouts and production checklist in [Deployment](/guide/deployment/#production-checklist).
 
 ## Workflow: automatic rollback on failure
 
-Each workflow step can declare a `compensate` handler that undoes its work in reverse order if a later step fails (the saga pattern). _Ships in Bun's `bunqueue/workflow` (embedded); other SDKs use [flows](/guide/flow/) against the server._
+Each workflow step can declare a `compensate` handler that undoes its work in reverse order if a later step fails (the saga pattern). Ships in Bun's `bunqueue/workflow`; other SDKs use [Flows](/guide/flow/) against the server:
 
 ```typescript
 import { Workflow, Engine } from 'bunqueue/workflow';
@@ -597,7 +191,7 @@ await engine.start('order', { orderId: 'ORD-1', amount: 99.99 });
 
 ## Workflow: wait for a human decision
 
-`waitFor()` durably pauses execution until `engine.signal()` resumes it with a payload—minutes, hours, or days later.
+`waitFor()` durably pauses execution until `engine.signal()` resumes it with a payload, whether minutes, hours, or days later:
 
 ```typescript
 import { Workflow, Engine } from 'bunqueue/workflow';
@@ -621,7 +215,7 @@ const run = await engine.start('expense', { amount: 500 });
 await engine.signal(run.id, 'manager-decision', { approved: true });
 ```
 
-Branching, parallel steps, loops, sub-workflows, and schema validation live in the [workflow guide](/guide/workflow/).
+Branching, parallel steps, loops, and sub-workflows live in the [Workflow Guide](/guide/workflow/).
 
 ## End-to-end example projects
 
@@ -629,15 +223,14 @@ Ready to combine everything into a multi-broker deployment? Start here after the
 
 <CardGrid>
   <Card title="PostgreSQL multi-broker" icon="seti:docker">
-    PostgreSQL 18.6, three active brokers, multiple queues/workers, authenticated metrics, custom-ID idempotency, retries, DLQ recovery, shared limits, events, and durable flows—executed in disposable containers with a published [engineering report](/examples/postgres-multibroker/validation/).
+    PostgreSQL 19.0, three active brokers, multiple queues and workers, authenticated metrics, custom-ID idempotency, retries, DLQ recovery, shared limits, events, and durable flows executed in disposable containers with a [setup and verification guide](/examples/postgres-multibroker/setup/#verification).
 
-    [Open the complete example →](/examples/postgres-multibroker/)
+    [Open the complete example ->](/examples/postgres-multibroker/)
   </Card>
 </CardGrid>
 
 :::tip[Where next]
-- [Use cases](/guide/use-cases/): end-to-end patterns for emails, webhooks, images, and payments
-- [Queue guide](/guide/queue/): every job option explained
-- [Worker guide](/guide/worker/): concurrency, heartbeats, and batching
+- [Use Cases](/guide/use-cases/): end-to-end patterns for emails, webhooks, images, and payments
+- [Queue Guide](/guide/queue/) and [Worker Guide](/guide/worker/): full job and worker options
 - [Migration from BullMQ](/guide/migration/): drop-in API mapping
 :::

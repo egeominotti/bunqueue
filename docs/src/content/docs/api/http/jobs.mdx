@@ -1,239 +1,107 @@
 ---
 title: 'HTTP API: Jobs'
-description: 'HTTP REST endpoints for pushing, pulling, acknowledging, failing, updating, waiting on, locking, and logging jobs in bunqueue.'
+description: 'HTTP REST endpoints for pushing, pulling, acknowledging, failing, updating, waiting on, locking, streaming, and logging jobs in bunqueue.'
 ---
 
 import DocIsoDiagram from '@components/diagrams/DocIsoDiagram.astro';
 
-<DocIsoDiagram id="api/http/jobs" />
+All 31 REST job endpoints under `/queues/:queue/jobs*` and `/jobs/*`, plus live per-job streaming on `GET /jobs/:id/stream`. See [HTTP API Overview](/api/http/) for auth, envelopes, and status codes, and the [Queue Guide](/guide/queue/) for job option behavior.
 
-All 31 REST job endpoints under `/queues/:queue/jobs*` and `/jobs/*`, plus the `GET /jobs/:id/stream` live SSE/JSON channel. See [HTTP API Overview](/api/http/) for auth, envelopes, validation, and rate limits.
+<DocIsoDiagram id="api/http/jobs" />
 
 ## Enqueue & Dequeue
 
-### Push a Job
-
-`POST /queues/:queue/jobs`
+| Method | Path | Body / Query | Response (`200`) |
+| --- | --- | --- | --- |
+| `POST` | `/queues/:queue/jobs` | `{ data, name?, priority?, delay?, maxAttempts?, backoff?, ttl?, timeout?, uniqueKey?, jobId?, tags?, weight?, groupId?, lifo?, removeOnComplete?, removeOnFail?, durable?, dependsOn?, repeat? }` | `{ "ok": true, "id": "..." }` |
+| `POST` | `/queues/:queue/jobs/bulk` | `{ jobs: [...] }` (full [TCP `PUSH`](/api/tcp/jobs/#push) field set; `customId` instead of `jobId`, intra-batch `dependsOn` supported) | `{ "ok": true, "ids": [...] }` |
+| `GET` | `/queues/:queue/jobs` | `?timeout=0..60000&tags=a,b&minWaitMs=ms&minWaiting=n&workerName=name` | `{ "ok": true, "job": { ... } \| null }` |
+| `POST` | `/queues/:queue/jobs/pull-batch` | `{ count: 1..1000, timeout?, owner?, workerName?, lockTtl?, tags?, minWaitMs?, minWaiting? }` | `{ "ok": true, "jobs": [...], "tokens"? }` |
 
 ```bash
+# Push a job
 curl -X POST http://localhost:6790/queues/emails/jobs \
   -H "Content-Type: application/json" \
-  -d '{"data": {"to": "user@test.com"}, "priority": 10, "delay": 5000}'
-```
+  -d '{"name": "welcome", "data": {"to": "user@test.com"}, "priority": 10, "delay": 5000}'
 
-All request body fields are optional:
+# Pull with capability tags and overflow predicates
+curl "http://localhost:6790/queues/inference/jobs?timeout=5000&tags=gpu:h100,region:eu&workerName=gpu-eu-1"
 
-| Field | Type | Default | Description |
-| --- | --- | --- | --- |
-| `data` | `any` | - | JSON-serializable payload (max `10 * 1024 * 1024` JSON chars). |
-| `name` | `string` | `"default"` | Top-level `job.name`. |
-| `priority` | `number` | `0` | Higher runs first. With `groupId`, integer `0..2097151` (ascending group priority). |
-| `delay` | `number` | `0` | Delay in ms before ready. Negative values make the job ready immediately. |
-| `maxAttempts` | `number` | `3` | Max attempts before DLQ (`attempts` accepted as alias; cap `2,147,483,647`). |
-| `backoff` | `number \| object` | `1000` | Base delay in ms, or `{ "type": "fixed" \| "exponential", "delay": ms, "maxDelay": ms }` (`maxDelay` 0 to 1 day, default 1h). |
-| `ttl` | `number` | - | Time-to-live from creation in ms (`>= 0`). |
-| `timeout` | `number` | - | Active processing timeout in ms (`0` = none). |
-| `uniqueKey` | `string` | - | Per-queue deduplication key; returns `200` with the existing job `id` on match. |
-| `jobId` | `string` | - | Custom ID (broker-wide; namespace-wide on PostgreSQL). See [Custom-ID limits](/guide/queue/deduplication/#custom-id-limits). |
-| `tags` | `string[]` | `[]` | Capability tags matched by pull `tags` via ALL (`@>`) containment (pull filters enforce up to 64 tags, `1..256` chars, no NUL; PostgreSQL skips empty/NUL tags on push). |
-| `weight` | `number` | `1` | Positive safe integer (`1..Number.MAX_SAFE_INTEGER`) charged against weighted queue/group TPM rate limits. |
-| `groupId` | `string` | - | Job-group ID (FIFO ties + round-robin across groups). |
-| `lifo` | `boolean` | `false` | Last-in-first-out within the same priority. |
-| `removeOnComplete` | `boolean` | `false` | Delete job immediately after completion. |
-| `removeOnFail` | `boolean` | `false` | Delete job after terminal failure. |
-| `durable` | `boolean` | `false` | SQLite: bypass the 10ms write buffer and commit synchronously. |
-| `dependsOn` | `string[]` | `[]` | Prerequisite job IDs; enters `waiting-children` until all complete. |
-| `repeat` | `object` | - | `{ every, limit }` or `{ pattern, tz?, startDate?, endDate?, immediately? }`. |
-
-Unknown keys are ignored. For extended TCP [`PUSH`](/api/tcp/jobs/#push) fields (`stallTimeout`, `timestamp`, `keepLogs`, `stackTraceLimit`, `sizeLimit`, `dedup`, `debounceId`/`debounceTtl`, `groupMaxSize`, `parentId`, or flow failure policies), use [Push Jobs in Bulk](#push-jobs-in-bulk).
-
-**Response (`200`):** `{ "ok": true, "id": "019ce9d7-6983-7000-946f-48737be2b0f9" }` (UUID v7).
-
-### Push Jobs in Bulk
-
-`POST /queues/:queue/jobs/bulk`
-
-```bash
-curl -X POST http://localhost:6790/queues/emails/jobs/bulk \
-  -H "Content-Type: application/json" \
-  -d '{"jobs": [{"data": {"to": "a@test.com"}, "priority": 5}, {"data": {"to": "b@test.com"}, "delay": 60000}]}'
-```
-
-Forwards the full job option set (`customId` instead of `jobId`, `maxAttempts` instead of `attempts`). `dependsOn` may reference another item's `customId` in the same batch in any order. Validation is all-or-nothing (`jobs[i]: ...`). PostgreSQL batches are transactional; on memory/SQLite, a post-validation error (e.g., full group) can keep the accepted prefix.
-
-**Response (`200`):** `{ "ok": true, "ids": ["id-1", "id-2"] }`
-
-### Pull a Job
-
-`GET /queues/:queue/jobs[?timeout=ms&tags=a,b&minWaitMs=ms&minWaiting=n&workerName=name]`
-
-```bash
-curl "http://localhost:6790/queues/inference/jobs?timeout=5000&tags=gpu:h100,region:eu&minWaitMs=2000&minWaiting=10&workerName=gpu-eu-1"
-```
-
-- `timeout`: Long-poll wait in ms (`0..60000`, default `0`, `parseInt`); invalid values return `200` with `"ok": false`.
-- `tags`: Optional capability filter (ALL / `@>` containment); pass comma-separated (`?tags=gpu:h100,region:eu`) or repeated params (`?tags=gpu:h100&tags=region:eu`).
-- `minWaitMs` / `minWaiting`: Optional non-negative decimal integer overflow predicates (`runAt <= now - minWaitMs` and matching ready depth `>= minWaiting`), composed in `AND` with `tags`.
-- `workerName`: Optional worker display name (trimmed, non-empty, `1..256` chars, no NUL `\0`); stamps `job.processedBy` at the `active` transition (omitted on anonymous lockless pulls).
-- **Response (`200`):** `{ "ok": true, "job": { "id", "queue", "data", "priority", "weight"?, "processedBy"?, "createdAt", "runAt", "attempts", "maxAttempts", "backoff", "progress", "tags", "lifo", "removeOnComplete", "removeOnFail", ... } }` or `{ "ok": true, "job": null }`.
-- Paused or rate-limited queues return `null`. HTTP pulls are stateless (stall detection recovers unacked jobs) and honor paused groups and manual group rate limits; worker `group.concurrency`/`group.limit` require TCP `PULL`/`PULLB`.
-
-### Pull Jobs in Batch
-
-`POST /queues/:queue/jobs/pull-batch`
-
-```bash
+# Batch pull with lease tokens
 curl -X POST http://localhost:6790/queues/inference/jobs/pull-batch \
   -H "Content-Type: application/json" \
-  -d '{"count": 10, "timeout": 5000, "owner": "worker-1", "workerName": "gpu-eu-1", "lockTtl": 30000, "tags": ["gpu:h100"], "minWaitMs": 2000, "minWaiting": 10}'
+  -d '{"count": 10, "timeout": 5000, "owner": "worker-1", "workerName": "gpu-eu-1", "lockTtl": 30000}'
 ```
 
-| Field | Type | Required | Range / Notes |
-| --- | --- | --- | --- |
-| `count` | `number` | Yes | `1` to `1000`. |
-| `timeout` | `number` | No | `0` to `60000` (default `0`), honored with or without `owner`. |
-| `owner` | `string` | No | Lock owner ID; when set, response also includes positional `tokens`. |
-| `workerName` | `string` | No | Optional worker display name (trimmed, `1..256` chars, no NUL `\0`); stamps `job.processedBy` (`workerName` -> registered worker name for `owner` -> `owner`, omitted on anonymous lockless pulls). |
-| `lockTtl` | `number` | No | Lock TTL in ms. |
-| `tags` | `string[]` | No | Capability routing filter (`@>` ALL containment; max 64 tags). |
-| `minWaitMs` | `number` | No | Only claim ready jobs waiting at least `minWaitMs` ms (`0` = disabled). |
-| `minWaiting` | `number` | No | Only claim when matching ready queue depth is at least `minWaiting` (`0` = disabled). |
-
-**Response (`200`):** `{ "ok": true, "jobs": [...], "tokens": [...] }` (`tokens` present when `owner` is supplied).
+- Single `POST /queues/:queue/jobs` accepts `attempts` as an alias for `maxAttempts` and ignores unknown keys; use `/bulk` for extended fields (`dedup`, `debounceId`, `groupMaxSize`, flow policies, `stallTimeout`, `keepLogs`).
+- `GET /queues/:queue/jobs` is stateless (unacked jobs recover via stall detection); pass `owner` on `/pull-batch` for lease tokens. Worker `group.concurrency` / `group.limit` require TCP `PULL`/`PULLB`. See [Custom-ID limits](/guide/queue/deduplication/#custom-id-limits) for `jobId` guarantees.
 
 ## Inspect & Cancel
 
 | Method | Path | Response (`200`) | Notes |
 | --- | --- | --- | --- |
-| `GET` | `/jobs/:id` | `{ "ok": true, "job": { ... } }` | Returns `404` if missing or deleted by `removeOnComplete`/`removeOnFail`. |
-| `GET` | `/jobs/custom/:customId` | `{ "ok": true, "job": { ... } }` | Looks up by push-time custom ID (`jobId` / `customId`). |
-| `GET` | `/jobs/:id/state` | `{ "ok": true, "id": "...", "state": "active" }` | `waiting`, `prioritized`, `delayed`, `active`, `waiting-children`, `completed`, `failed`, or `unknown`. |
-| `GET` | `/jobs/:id/result` | `{ "ok": true, "id": "...", "result": ... }` | Served from the 10,000-entry result LRU cache. |
-| `GET` | `/jobs/:id/children` | `{ "ok": true, "data": { "values": { "q:childId": ... } } }` | Completed child results for flow parent jobs (bare `childId` key if child was removed). |
-| `DELETE` | `/jobs/:id` | `{ "ok": true }` | Cancels `waiting`, `prioritized`, `delayed`, `waiting-children`, or `completed` jobs (keeping a payload-free completion record for dependents and preserving already-recorded events). Returns `200` with `ok: false` if missing, `active`, `failed`, or dependency-protected on PostgreSQL. |
+| `GET` | `/jobs/:id` | `{ "ok": true, "job": { ... } }` | Returns `404` if missing or deleted by `removeOnComplete`/`removeOnFail` |
+| `GET` | `/jobs/custom/:customId` | `{ "ok": true, "job": { ... } }` | Lookup by push-time `jobId` / `customId` |
+| `GET` | `/jobs/:id/state` | `{ "ok": true, "id", "state" }` | `waiting`, `prioritized`, `delayed`, `active`, `waiting-children`, `completed`, `failed`, or `unknown` |
+| `GET` | `/jobs/:id/result` | `{ "ok": true, "id", "result" }` | Served from the 10,000-entry result LRU cache |
+| `GET` | `/jobs/:id/children` | `{ "ok": true, "data": { "values": { ... } } }` | Completed child results for flow parent jobs (keyed `q:childId`) |
+| `DELETE` | `/jobs/:id` | `{ "ok": true }` | Cancels queued or completed jobs (keeps payload-free completion marker for dependents). Returns `ok: false` for `active`, `failed`, missing, or dependency-protected jobs |
 
 ```bash
 curl http://localhost:6790/jobs/019ce9d7-6983-7000-946f-48737be2b0f9
-curl http://localhost:6790/jobs/custom/order-12345
 curl -X DELETE http://localhost:6790/jobs/019ce9d7-6983-7000-946f-48737be2b0f9
 ```
 
 ## Acknowledge & Fail
 
-### Acknowledge a Job
-
-`POST /jobs/:id/ack`
+| Method | Path | Body | Response (`200`) & Behavior |
+| --- | --- | --- | --- |
+| `POST` | `/jobs/:id/ack` | `{ result?, token? }` | Completes active job, caches `result`, wakes `dependsOn` dependents. Returns `{ ok: true, data: { applied: false, reason: "already-finalized" } }` on stale lease |
+| `POST` | `/jobs/ack-batch` | `{ ids, results?, tokens? }` | Positional batch acknowledge; stale leases reported in `data: { ignoredIds, ignoredIndices }` |
+| `POST` | `/jobs/:id/fail` | `{ error?, token?, unrecoverable?, stack? }` | Retries with configured backoff until `maxAttempts`, or moves directly to DLQ when exhausted or `unrecoverable: true` |
 
 ```bash
 curl -X POST http://localhost:6790/jobs/019ce9d7-.../ack \
-  -H "Content-Type: application/json" \
-  -d '{"result": {"sent": true}, "token": "lock-token"}'
-```
+  -H "Content-Type: application/json" -d '{"result": {"sent": true}, "token": "lock-token"}'
 
-Optional `result` (cached in 10,000-entry LRU) and `token` (for locked pulls).
-
-- **Response (`200`):** `{ "ok": true }`, or `{ "ok": true, "data": { "applied": false, "reason": "already-finalized" } }` when the lease generation already timed out or finalized.
-- **Error (`400`):** `{ "ok": false, "error": "Job not found or not in processing state: <id>" }`.
-- Frees the active slot, updates counters, broadcasts `job:completed` and coalesced `queue:counts`, resolves `dependsOn` dependents, and deletes the job if `removeOnComplete: true`.
-
-### Acknowledge Jobs in Batch
-
-`POST /jobs/ack-batch`
-
-```bash
-curl -X POST http://localhost:6790/jobs/ack-batch \
-  -H "Content-Type: application/json" \
-  -d '{"ids": ["id-1", "id-2"], "results": [{"a": 1}, null], "tokens": ["tok-1", "tok-2"]}'
-```
-
-`ids` is required; positional `results` and `tokens` are optional. Returns `{ "ok": true }`, or `{ "ok": true, "data": { "ignoredIds": [...], "ignoredIndices": [...] } }` if any lease generation was already finalized.
-
-### Fail a Job
-
-`POST /jobs/:id/fail`
-
-```bash
 curl -X POST http://localhost:6790/jobs/019ce9d7-.../fail \
-  -H "Content-Type: application/json" \
-  -d '{"error": "SMTP connection refused", "unrecoverable": false, "stack": ["at send (mail.ts:12)"]}'
+  -H "Content-Type: application/json" -d '{"error": "SMTP refused", "unrecoverable": false}'
 ```
 
-| Field | Type | Description |
-| --- | --- | --- |
-| `error` | `string` | Error message stored on the job and DLQ entry. |
-| `token` | `string` | Lock token when lock-based processing is used. |
-| `unrecoverable` | `boolean` | Skip remaining retries and move straight to DLQ. |
-| `stack` | `string[]` | Stack trace lines stored on the job and DLQ entry. |
-
-**Response (`200`):** `{ "ok": true }`, or `{ "ok": true, "data": { "applied": false, "reason": "already-finalized" } }` for an already-finalized lease generation.
-
-**Retry backoff schedule:**
-
-| Mode | Formula | Jitter & Cap |
-| --- | --- | --- |
-| Numeric `backoff` (default `1000`) | `backoff * 2^attempt` | Random multiplier `0.5` to `1.5`, capped at 1 hour |
-| `{ type: "exponential", delay, maxDelay? }` | `delay * 2^attempt` | Random multiplier `0.5` to `1.5`, capped at `maxDelay` (`0` to `86,400,000` ms, default 1h) |
-| `{ type: "fixed", delay, maxDelay? }` | `delay` | `+/-20%` jitter, capped at `maxDelay` |
-
-Once `attempts` reaches `maxAttempts`, the job moves to the queue's DLQ.
+For backoff schedules (`fixed` vs `exponential`, jitter, and `maxDelay`), see [Error Handling](/guide/worker/errors/).
 
 ## Mutate, Reschedule & Wait
 
-| Method | Path | Body | Broadcast / Behavior |
+| Method | Path | Body | Behavior |
 | --- | --- | --- | --- |
-| `PUT` | `/jobs/:id/data` | `{ "data": { ... } }` | Replaces the full `data` object on queued, paused, waiting-children, or active jobs (or next repetition of a completed repeatable job). Broadcasts `job:data-updated`. |
-| `PUT` | `/jobs/:id/priority` | `{ "priority": 100, "lifo": true }` | Repositions a `waiting` or `delayed` job (`lifo` optional). Not valid for `active` jobs. Broadcasts `job:priority-changed`. |
-| `POST` | `/jobs/:id/promote` | none | Moves a `delayed` job to `waiting`. Returns `400` if not delayed. Broadcasts `job:promoted`. |
-| `POST` | `/jobs/:id/move-to-wait` | `{ "token"?: "..." }` | Releases `active` (requires `token` if locked), promotes `delayed`, retries `failed` from DLQ, or no-ops on `waiting`/`prioritized`. |
-| `POST` | `/jobs/:id/move-to-delayed` | `{ "delay": 60000, "token"?: "..." }` | Moves an `active` job to `delayed` (`delay` required; `token` required if locked). |
-| `PUT` | `/jobs/:id/delay` | `{ "delay": 30000 }` | Recalculates `runAt = now + delay` for queued jobs or delays an unlocked `active` job (for locked active jobs, use `/move-to-delayed`). Broadcasts `job:delay-changed`. |
-| `POST` | `/jobs/:id/discard` | none | Sends `waiting`, `prioritized`, `delayed`, `paused`, or unlocked `active` job straight to DLQ (locked active jobs return `400`; use TCP `Discard` with `token`). Broadcasts `job:discarded`. |
-| `POST` | `/jobs/:id/wait` | `{ "timeout"?: 30000 }` | Event-driven wait until completion (default `30000` ms, max `600000` ms). Returns `{ "ok": true, "completed": true, "result": ... }` or `{ "ok": true, "completed": false }`. |
+| `PUT` | `/jobs/:id/data` | `{ data }` | Replaces `data` in place (no size cap); broadcasts `job:data-updated` |
+| `PUT` | `/jobs/:id/priority` | `{ priority, lifo? }` | Repositions a `waiting` or `delayed` job (not `active`); broadcasts `job:priority-changed` |
+| `POST` | `/jobs/:id/promote` | none | Moves a `delayed` job to `waiting` (`400` if not delayed) |
+| `POST` | `/jobs/:id/move-to-wait` | `{ token? }` | Releases `active` (`token` if locked), promotes `delayed`, retries `failed` from DLQ, or no-ops if waiting |
+| `POST` | `/jobs/:id/move-to-delayed` | `{ delay, token? }` | Moves an `active` job to `delayed` (`token` required if locked) |
+| `PUT` | `/jobs/:id/delay` | `{ delay }` | Recalculates `runAt = now + delay` for queued or unlocked active jobs |
+| `POST` | `/jobs/:id/discard` | none | Moves queued or unlocked active job to DLQ (for locked active jobs, use TCP `Discard` with `token`) |
+| `POST` | `/jobs/:id/wait` | `{ timeout?: 30000 }` | Event-driven wait (max `600000` ms); returns `{ ok: true, completed, result? }` |
 
 ```bash
 curl -X PUT http://localhost:6790/jobs/019ce9d7-.../priority \
   -H "Content-Type: application/json" -d '{"priority": 100}'
-
 curl -X POST http://localhost:6790/jobs/019ce9d7-.../wait \
   -H "Content-Type: application/json" -d '{"timeout": 30000}'
 ```
 
-## Heartbeats, Locks, Progress & Logs
+## Progress, Locks, Logs & Streaming
 
-### Progress
-
-- `GET /jobs/:id/progress` -> `{ "ok": true, "progress": 75, "message": "Processing..." }`
-- `POST /jobs/:id/progress` with `{ "progress": 75, "message": "Processing..." }` -> updates progress (0-100) and broadcasts `job:progress`.
-
-### Heartbeats & Lock Extensions
-
-| Method | Path | Body | Description |
+| Method | Path | Body / Query | Description |
 | --- | --- | --- | --- |
-| `POST` | `/jobs/:id/heartbeat` | `{ "token"?: "...", "duration"?: 30000 }` | Resets stall timer on an active job (both fields optional). |
-| `POST` | `/jobs/heartbeat-batch` | `{ "ids": [...], "tokens"?: [...] }` | Batch heartbeat for multiple active jobs. |
-| `POST` | `/jobs/:id/extend-lock` | `{ "duration": 30000, "token": "..." }` | Extends lock TTL on an active job. |
-| `POST` | `/jobs/extend-locks` | `{ "ids": [...], "tokens": [...], "durations": [...] }` | Positional batch lock extension. |
-
-### Job Logs
-
-Stored in an LRU cache (100 entries/job, 10,000 jobs max):
-
-- `POST /jobs/:id/logs`: `{ "message": "...", "level"?: "info" | "warn" | "error" }` (default `"info"`).
-- `GET /jobs/:id/logs`: `{ "ok": true, "data": { "logs": [{ "timestamp", "level", "message" }], "count": 1 } }`.
-- `DELETE /jobs/:id/logs`: `{ "ok": true }`.
-
-```bash
-curl -X POST http://localhost:6790/jobs/019ce9d7-.../logs \
-  -H "Content-Type: application/json" -d '{"message": "SMTP connected", "level": "info"}'
-```
-
-### Job Streaming
-
-Emit bounded incremental chunks from an active job (max `64 KiB`/chunk, `1,024` chunks / `2 MiB` ring, `5 min` post-terminal TTL) and consume them via SSE or JSON replay ([Live Job Streaming Guide](/guide/streaming/)):
-
-- `POST /jobs/:id/stream`: `{ "data": <json>, "event"?: "token", "token"?: "<lockToken>" }` -> `{ "ok": true, "data": { "seq": 1, "event": "token", "timestamp": 1710000000000 } }`. Default `event` is `"chunk"` (`"done"` and control chars `\r`/`\n`/`\0` rejected). Lease-token fenced when locked.
-- `GET /jobs/:id/stream[?afterSeq=0]`: opens an SSE stream (`text/event-stream; charset=utf-8`, `X-Accel-Buffering: no`, respects `Last-Event-ID` with `?afterSeq=` taking precedence, emits `id: <seq>`, `event: <name>`, `data: {"seq","event","data","timestamp"}`, `:heartbeat`, and terminal `event: done` with `{ jobId, state, result?, error?, truncated? }`). Returns `503` pre-stream on degraded storage or SSE cap exhaustion.
-- `GET /jobs/:id/stream?mode=json[&afterSeq=0&limit=100]`: returns a one-shot JSON replay snapshot `{ "ok": true, "data": { "chunks", "closed", "state"?, "truncated", "result"?, "error"? } }`.
+| `GET` / `POST` | `/jobs/:id/progress` | `{ progress: 0..100, message? }` | Read or update active job progress (`job:progress`) |
+| `POST` | `/jobs/:id/heartbeat` | `{ token?, duration? }` | Reset stall timer and optionally renew lock on an active job |
+| `POST` | `/jobs/heartbeat-batch` | `{ ids, tokens? }` | Batch heartbeat for active jobs |
+| `POST` | `/jobs/:id/extend-lock` | `{ duration, token }` | Extend active job lock TTL in ms |
+| `POST` | `/jobs/extend-locks` | `{ ids, tokens, durations }` | Positional batch lock extension |
+| `GET` / `POST` / `DELETE` | `/jobs/:id/logs` | `{ message, level?: "info" \| "warn" \| "error" }` | Read, append, or clear logs (100 entries/job, 10k-job LRU) |
+| `POST` | `/jobs/:id/stream` | `{ data, event?: "chunk", token? }` | Append bounded stream chunk (`64 KiB` max, `1,024` chunks / `2 MiB` ring; lease-fenced) |
+| `GET` | `/jobs/:id/stream` | `?afterSeq=0` or `?mode=json&afterSeq=0&limit=100` | Live + replay SSE stream (`Last-Event-ID`, terminal `event: done`) or JSON replay snapshot ([Live Streaming](/guide/streaming/)) |
 
 ```bash
 curl -X POST http://localhost:6790/jobs/019ce9d7-.../stream \

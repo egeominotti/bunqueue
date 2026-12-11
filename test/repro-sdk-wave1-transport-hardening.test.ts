@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
-import { pack, unpack } from 'msgpackr';
+import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../src/shared/msgpack';
 import { FrameParser } from '../src/infrastructure/server/protocol/frameParser';
 import { createConnection as nativeConnection } from '../src/client/tcp/transport';
 import { getPoolKey } from '../src/client/tcp/poolKey';
@@ -227,7 +227,7 @@ describe('full TLS, SNI, mTLS, and Unix socketPath support (W1-6)', () => {
           const parser = new FrameParser();
           socket.on('data', (chunk) => {
             for (const frame of parser.addData(chunk as Buffer)) {
-              const cmd = unpack(frame);
+              const cmd = unpack<{ reqId?: string }>(frame);
               socket.write(FrameParser.frame(pack({ ok: true, reqId: cmd.reqId })));
             }
           });
@@ -304,7 +304,7 @@ describe('full TLS, SNI, mTLS, and Unix socketPath support (W1-6)', () => {
         const parser = new FrameParser();
         socket.on('data', (chunk) => {
           for (const frame of parser.addData(chunk as Buffer)) {
-            const cmd = unpack(frame);
+            const cmd = unpack<{ reqId?: string }>(frame);
             socket.write(FrameParser.frame(pack({ ok: true, reqId: cmd.reqId })));
           }
         });
@@ -354,7 +354,7 @@ describe('full TLS, SNI, mTLS, and Unix socketPath support (W1-6)', () => {
       const parser = new FrameParser();
       socket.on('data', (chunk) => {
         for (const frame of parser.addData(chunk as Buffer)) {
-          const cmd = unpack(frame);
+          const cmd = unpack<{ reqId?: string }>(frame);
           socket.write(FrameParser.frame(pack({ ok: true, reqId: cmd.reqId, transport: 'unix' })));
         }
       });

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import type { Socket, TCPSocketListener } from 'bun';
-import { pack, unpack } from 'msgpackr';
+import { decodeMessagePack as unpack, encodeMessagePack as pack } from '../src/shared/msgpack';
 import { TcpClient } from '../src/client/tcp/client';
 import { TcpConnectionPool } from '../src/client/tcpPool';
 import { FrameParser } from '../src/infrastructure/server/protocol';

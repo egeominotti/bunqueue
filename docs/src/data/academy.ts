@@ -118,14 +118,14 @@ export const academyEpisodes: readonly AcademyEpisode[] = [
     title: 'Production',
     topic: 'Deploy, secure, observe',
     summary: 'Deploy, configure, secure, observe and back up a bunqueue server.',
-    guide: '/guide/production/',
+    guide: '/guide/deployment/#production-checklist',
   },
   {
     number: 10,
     title: 'Framework Integrations',
     topic: 'Any stack, one queue',
     summary: 'Hono, Elysia, Node.js, edge gateways and AI agents.',
-    guide: '/guide/integrations/',
+    guide: '/table-of-content/#sdks-integrations',
   },
 ];
 

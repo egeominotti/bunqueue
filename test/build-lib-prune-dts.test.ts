@@ -39,7 +39,7 @@ describe('pruneUnreachableDeclarations', () => {
       "export * from './gamma';",
       "export { D } from './delta/index';",
       "import './side-effect';",
-      "import { external } from 'msgpackr';",
+      "import { external } from 'some-external-pkg';",
       "export type DotLiteral = './not-an-import';",
       'import {\n  MultiA,\n  MultiB,\n} from "./multiline";',
       "export type Inline = import('./nested/inline').Thing;",

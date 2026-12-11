@@ -2,7 +2,7 @@ import { afterEach, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Unpackr } from 'msgpackr';
+import * as storeCodec from '../src/client/workflow/storeCodec';
 import { shutdownManager, type Queue } from '../src/client';
 import { Engine, Workflow, type Execution } from '../src/client/workflow';
 import { WorkflowStore } from '../src/client/workflow/store';
@@ -68,18 +68,20 @@ test.each(['archive', 'cleanup'] as const)(
     const baseline = process.memoryUsage().arrayBuffers;
     let peakGrowth = 0;
     let decoded = 0;
-    const unpack = Unpackr.prototype.unpack;
-    Unpackr.prototype.unpack = function (data, options) {
+    const origUnpack = storeCodec.unpack;
+    const unpackSpy = spyOn(storeCodec, 'unpack').mockImplementation((data) => {
       if (++decoded % 32 === 0) {
+        // Release bun:test spy call/result history so only WorkflowStore retention is measured.
+        unpackSpy.mockClear();
         Bun.gc(true);
         peakGrowth = Math.max(peakGrowth, process.memoryUsage().arrayBuffers - baseline);
       }
-      return unpack.call(this, data, options);
-    };
+      return origUnpack(data);
+    });
     try {
       expect(store[operation](0)).toBe(0);
     } finally {
-      Unpackr.prototype.unpack = unpack;
+      unpackSpy.mockRestore();
     }
     expect(store.get('child-129')?.parentExecutionId).toBe('parent-129');
     expect(peakGrowth, `peak live buffer growth in ${operation}, bytes`).toBeLessThan(
