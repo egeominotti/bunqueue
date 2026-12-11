@@ -92,6 +92,21 @@ class SandboxedWorker<T = unknown> extends EventEmitter {
   close(force?: boolean): Promise<void>;
   waitUntilReady(): Promise<void>;
   isRunning(): boolean;
+  pause(): void;
+  resume(): void;
+  isPaused(): boolean;
+  isClosed(): boolean;
+  get closing(): Promise<void> | null;
+  get concurrency(): number;
+  set concurrency(value: number);
+  getHealth(): PoolHealth | null;
+  cancelJob(jobId: string, reason?: string): boolean;
+  cancelAllJobs(reason?: string): void;
+  isJobCancelled(jobId: string): boolean;
+  rateLimit(expireTimeMs: number): void;
+  isRateLimited(): boolean;
+  getRateLimiterInfo(): { current: number; max: number; duration: number } | null;
+  rateLimitGroup(job: Job<T>, duration: number): Promise<void>;
   getStats(): { total: number; busy: number; idle: number; recycled: number; restarts: number };
 }
 ```
@@ -111,9 +126,10 @@ class SandboxedWorker<T = unknown> extends EventEmitter {
 - **Events emitted:** `Worker` emits `ready`, `active`, `completed`, `failed`, `progress`,
   `stalled(jobId, reason)`, `error`, `cancelled({ jobId, reason })`, `log`, `drained`,
   `paused`, `resumed`, `closing(msg)`, `lockRenewalFailed(jobIds)`,
-  `locksRenewed({ count, jobIds })`, `closed`. `SandboxedWorker` emits `ready`, `active`,
-  `completed`, `failed`, `progress`, `log`, `error`, `closing(msg)`,
-  `lockRenewalFailed(jobIds)`, `locksRenewed({ count, jobIds })`, `closed`. Both expose
+  `locksRenewed({ count, jobIds })`, `closed`. `SandboxedWorker` emits the same full
+  16-event surface (`ready`, `active`, `completed`, `failed`, `progress`, `log`, `stalled`,
+  `drained`, `paused`, `resumed`, `cancelled`, `error`, `closing(msg)`, `lockRenewalFailed`,
+  `locksRenewed`, `closed`) with typed `on`/`once`/`off` overloads. Both expose
   `readonly id: string` and `Bunqueue` forwards all worker events. Listeners for
   `active`/`completed`/`failed`/`paused`/`resumed`/`closing`/`closed`/`lockRenewalFailed`/`locksRenewed`
   are isolated so throwing observers cannot break execution or `close()`.
@@ -213,9 +229,10 @@ when `useLocks: false`, `batchSize` under native `batch`) are skipped. All timer
   captured lease token; `processJob` awaits it before settling so it never races ACK/FAIL.
 - **Failure & retry (`processorOutcome.ts`, `outcomeRetry.ts`):**
   - `DelayedError` re-delays via `calculateDelayedErrorDelay(job)` (`min(base, cap)`,
-    default base `1000`, positive finite `backoffConfig.maxDelay` cap — `maxDelay: 0` is
-    ignored to prevent tight zero-wait loops; `SandboxedWorker` treats it as a normal
-    error across IPC).
+    default base `1000`, positive finite `backoffConfig.maxDelay` cap; `maxDelay: 0` is
+    ignored to prevent tight zero-wait loops). `SandboxedWorker` routes `DelayedError`,
+    `RateLimitError`, `WaitingError`, and `WaitingChildrenError` across IPC via
+    `settleSandboxControlFlow` without calling `FAIL`.
   - `UnrecoverableError` skips remaining retries; stack frames are capped at 50 on wire.
   - TCP `FAIL` and `MoveToDelayed` retry recognized transient broker/transport rejections
     with capped exponential backoff (`10` retries, `100 ms` base, `2,000 ms` cap), failing
@@ -246,15 +263,24 @@ when `useLocks: false`, `batchSize` under native `batch`) are skipped. All timer
   total thread respawns. Per-job timeouts honor `Math.min(options.timeout,
   processingTimeoutDelay(job))` and respawn via `handleTimeoutRespawn` without consuming
   `maxRestarts`.
-- **Outcome durability, IPC ordering & event isolation (`tcpQueueOps.ts`, `eventJob.ts`):**
-  TCP `ACK`/`FAIL` use `sendTcpOutcomeWithRetry` with `lockLost`/force-stop abandonment,
-  `lockTtl = lockDuration`, `removeOnComplete`/`removeOnFail`, and `stack`/`unrecoverable`
-  forwarding while keeping `currentJob` lease-renewable (`settling = true`) with heartbeat
-  missed-tick catch-up. Pending `progress`, `log` (including `""`), and `stream` messages
-  drain sequentially on `pendingIpc` before `ACK`/`FAIL`. All lifecycle/job listeners run
-  through `safeEmitWorkerEvent`, `eventJob.ts` honors injected `options.manager`,
-  `stop(false)` awaits `pendingOutcomes`, and `stop(true)` (plus embedded `stop(false)`)
-  aborts blocking `PULL` via `AbortController`.
+- **Bidirectional IPC RPC, cancellation, registration & controls (`wrapperTemplate.ts`, `rpcHandler.ts`, `registration.ts`, `control.ts`):**
+  processors receive full BullMQ `Job` properties (`queueName`, `attemptsMade`, `opts`,
+  `token`, `timestamp`, `delay`, `priority`, `parent`, `parentKey`, `stalledCounter`,
+  `processedOn`, `deduplicationId`, `repeatJobKey`, `stacktrace`) plus async RPC methods
+  (`updateProgress`, `stream` returning `JobStreamReceipt`, `updateData`, `extendLock`,
+  `getState`/`is*`, `getChildrenValues`/`getDependencies*`, `moveTo*`, `discard`,
+  `changeDelay`/`changePriority`, `promote`, `remove`, `retry`, `clearLogs`, `toJSON`,
+  `asJSON`), cooperative `{ signal: AbortSignal }` as the 2nd processor argument, and
+  `ObservableLike` return resolution with abort auto-unsubscribe. `SandboxedRegistration`
+  sends `RegisterWorker`/`UnregisterWorker`/periodic `Heartbeat` and subscribes to
+  queue-scoped `stalled` events (unless `skipStalledCheck: true`). `SandboxedControl`
+  adds `pause`/`resume`/`isPaused`/`isClosed`/`closing`/`getHealth`/`cancelJob`/
+  `cancelAllJobs`/`isJobCancelled`, dynamic `concurrency`, `limiter`/`rateLimit`/
+  `isRateLimited`/`group`/`rateLimitGroup`, and `prefixKey`/`dataPath`/`embedded`.
+  `sendHeartbeat` skips already-transitioned manual outcomes and ignores ambiguous stale
+  replies only while `worker.outcomeInFlight`, `worker.manualOutcome`, or an in-flight
+  manual transition RPC is active, so concurrent `ACK` or manual transition commits never
+  emit false `lockRenewalFailed` while real lease loss during IPC drain is still detected.
 
 ## Concurrency, Locking & Failure Modes
 

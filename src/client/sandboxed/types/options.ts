@@ -1,5 +1,10 @@
 import type { SharedManager } from '../../manager';
-import type { ConnectionOptions, KeepJobs } from '../../types';
+import type {
+  ConnectionOptions,
+  GroupWorkerOptions,
+  KeepJobs,
+  RateLimiterOptions,
+} from '../../types';
 
 /**
  * Duration options are milliseconds, validated by the constructor: an invalid one
@@ -47,6 +52,18 @@ export interface SandboxedWorkerOptions {
   minWaiting?: number;
   /** Only claim jobs carrying every specified tag (`job.tags @> tags`, non-empty strings). */
   tags?: readonly string[];
+  /** Disable queue-scoped `stalled` event subscriptions when true. */
+  skipStalledCheck?: boolean;
+  /** Sliding-window client rate limiter (BullMQ v5 compatible). */
+  limiter?: RateLimiterOptions;
+  /** FIFO group pull options (per-group concurrency, rotation, group filtering). */
+  group?: GroupWorkerOptions;
+  /** Optional key prefix prepended to `queueName` for broker commands (BullMQ parity). */
+  prefixKey?: string;
+  /** Optional SQLite database path validated against `getSharedManager()` in embedded mode. */
+  dataPath?: string;
+  /** Explicit mode override (`false` forces TCP even without `connection`; default: `!connection`). */
+  embedded?: boolean;
 }
 
 export interface RequiredSandboxedWorkerOptions {
@@ -59,6 +76,7 @@ export interface RequiredSandboxedWorkerOptions {
   pollInterval: number;
   lockDuration: number | undefined;
   useLocks: boolean;
+  skipStalledCheck: boolean;
   removeOnComplete: boolean | number | KeepJobs | undefined;
   removeOnFail: boolean | number | KeepJobs | undefined;
 }

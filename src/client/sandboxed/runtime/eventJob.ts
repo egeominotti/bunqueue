@@ -45,7 +45,8 @@ import {
 function createCustomManagerEventJob(
   domainJob: DomainJob,
   manager: SharedManager,
-  emitter: EventEmitter
+  emitter: EventEmitter,
+  token?: string
 ): Job {
   const getDeps = async () => {
     const processed: Record<string, unknown> = {};
@@ -63,6 +64,7 @@ function createCustomManagerEventJob(
   const publicJob = createPublicJob({
     job: domainJob,
     name: domainJob.name,
+    token,
     updateProgress: async (id, progress) => {
       const update = progressUpdate(progress);
       await manager.updateProgress(jobId(id), update.progress, update.message);
@@ -107,7 +109,7 @@ function createCustomManagerEventJob(
         return;
       }
       if (state === 'active') {
-        if (!(await manager.moveActiveToWait(targetId))) {
+        if (!(await manager.moveActiveToWait(targetId, token))) {
           throw new Error(`Failed to retry active job ${id}`);
         }
         return;
@@ -169,10 +171,11 @@ export function buildSandboxedEventJob(
   domainJob: DomainJob,
   tcp: TcpConnectionPool | null,
   customManager: SharedManager | null,
-  emitter: EventEmitter
+  emitter: EventEmitter,
+  token?: string
 ): Job {
   if (!tcp && customManager) {
-    return createCustomManagerEventJob(domainJob, customManager, emitter);
+    return createCustomManagerEventJob(domainJob, customManager, emitter, token);
   }
   const embedded = !tcp;
   const moveToCompleted = async (
@@ -207,6 +210,7 @@ export function buildSandboxedEventJob(
   const publicJob = createPublicJob({
     job: domainJob,
     name: domainJob.name,
+    token,
     updateProgress: createProgressHandler(embedded, tcp, emitter, jobHolder),
     log: createLogHandler(embedded, tcp, emitter, jobHolder),
     getState: createGetStateHandler(embedded, tcp),
@@ -216,7 +220,7 @@ export function buildSandboxedEventJob(
     removeChildDependency: createRemoveChildDependencyHandler(embedded, tcp),
     removeUnprocessedChildren: createRemoveUnprocessedChildrenHandler(embedded, tcp),
     remove: createRemoveHandler(embedded, tcp),
-    retry: createRetryHandler(embedded, tcp, { internalJob: domainJob }),
+    retry: createRetryHandler(embedded, tcp, { internalJob: domainJob, token }),
     updateData: createUpdateDataHandler(embedded, tcp),
     promote: createPromoteHandler(embedded, tcp),
     changeDelay: createChangeDelayHandler(embedded, tcp),

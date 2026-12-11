@@ -232,7 +232,6 @@ export default async () => {
       expect(seen.has('log')).toBe(true);
       expect(seen.has('closed')).toBe(true);
       expect(seen.has('stalled')).toBe(false);
-      expect(seen.has('drained')).toBe(false);
       expect(seen.has('cancelled')).toBe(false);
     }, 60_000);
   });

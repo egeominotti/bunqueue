@@ -658,7 +658,7 @@ describe('Issues #220 & #221: End-to-end job.processedBy across Worker, getNextJ
     }
   });
 
-  test('SandboxedWorker forwards name on pull and passes job.processedBy into sandboxed processor without registering a worker', async () => {
+  test('SandboxedWorker forwards name on pull, registers with broker, and passes job.processedBy into sandboxed processor', async () => {
     const procPath = createScratchProcessor(`
 export default async (job: { id: string; processedBy?: string }) => {
   return { id: job.id, processedBy: job.processedBy };
@@ -680,7 +680,11 @@ export default async (job: { id: string; processedBy?: string }) => {
     });
     try {
       await embWorker.start();
-      expect(getSharedManager().workerManager.list()).toHaveLength(0);
+      expect(
+        getSharedManager()
+          .workerManager.list()
+          .some((w) => w.name === 'sandbox-emb-1')
+      ).toBe(true);
       const added = await embQueue.add('compute', { v: 1 });
       await waitUntil(() => embResult !== undefined, 'embedded sandboxed completion', 20_000);
       expect(embResult?.processedBy).toBe('sandbox-emb-1');
@@ -690,6 +694,11 @@ export default async (job: { id: string; processedBy?: string }) => {
       await embWorker.stop(true);
       embQueue.close();
     }
+    expect(
+      getSharedManager()
+        .workerManager.list()
+        .some((w) => w.name === 'sandbox-emb-1')
+    ).toBe(false);
 
     // TCP
     const fixture = await startTcpHttpFixture();
@@ -711,7 +720,10 @@ export default async (job: { id: string; processedBy?: string }) => {
     });
     try {
       await tcpWorker.start();
-      expect(fixture.qm.workerManager.list()).toHaveLength(0);
+      await waitUntil(
+        () => fixture.qm.workerManager.list().some((w) => w.name === 'sandbox-tcp-1'),
+        'TCP sandboxed worker registered'
+      );
       const added = await tcpQueue.add('compute', { v: 2 });
       await waitUntil(() => tcpResult !== undefined, 'TCP sandboxed completion', 20_000);
       await waitUntil(

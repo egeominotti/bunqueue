@@ -167,7 +167,7 @@ for (const mode of ['embedded', 'tcp'] as const) {
       expect(errors.filter((e) => e.context === 'crash')).toEqual([]);
       expect(errors.filter((e) => e.context === 'exhausted')).toEqual([]);
       expect(worker.isRunning()).toBe(true);
-      expect(worker.getStats().restarts).toBe(3);
+      await waitUntil(() => worker!.getStats().restarts === 3, 'timeout restarts == 3', 5_000);
 
       // Healthy job succeeds right after 3 timeouts
       const ok1 = await queue.add('ok-1', { mode: 'ok', n: 1 }, { attempts: 1 });

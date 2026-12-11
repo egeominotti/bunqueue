@@ -35,6 +35,11 @@ export class SandboxedRecovery<T = unknown> extends SandboxedDispatch<T> {
     worker.restarts++;
     worker.consecutiveCrashes = (worker.consecutiveCrashes ?? 0) + 1;
     if (!this.running) return;
+    if (worker.excess) {
+      worker.retired = true;
+      this.compactExcessWorkers();
+      return;
+    }
     if (this.options.autoRestart && worker.consecutiveCrashes < this.options.maxRestarts) {
       this.spawnWorker(index).catch((error: unknown) => {
         if (!this.running) return;
@@ -63,6 +68,11 @@ export class SandboxedRecovery<T = unknown> extends SandboxedDispatch<T> {
   protected handleTimeoutRespawn(worker: WorkerProcess, _timeoutMs: number): void {
     const index = this.workers.indexOf(worker);
     if (index === -1 || !this.running) return;
+    if (worker.excess) {
+      worker.retired = true;
+      this.compactExcessWorkers();
+      return;
+    }
     if (this.options.autoRestart) {
       worker.restarts++;
       this.spawnWorker(index).catch((error: unknown) => {
@@ -125,7 +135,8 @@ export class SandboxedRecovery<T = unknown> extends SandboxedDispatch<T> {
         worker.busy &&
         worker.currentJob &&
         (!worker.terminated || worker.settling) &&
-        !worker.lockLost
+        !worker.lockLost &&
+        worker.manualOutcome === undefined
       ) {
         entries.push({
           worker,
@@ -154,6 +165,15 @@ export class SandboxedRecovery<T = unknown> extends SandboxedDispatch<T> {
           if (!w.busy || w.currentJob !== entry.job || w.lockLost) continue;
           if (w.terminated && !w.settling) continue;
           if (staleIds.has(entry.id)) {
+            // Once terminal ACK/FAIL/control-flow or a manual transition RPC is in flight or
+            // completed, ignore ambiguous stale heartbeats to avoid false lockRenewalFailed.
+            if (
+              w.outcomeInFlight ||
+              w.manualOutcome !== undefined ||
+              (w.manualTransitionInFlight ?? 0) > 0
+            ) {
+              continue;
+            }
             w.lockLost = true;
             failed.push(entry.id);
           } else {
@@ -191,7 +211,7 @@ export class SandboxedRecovery<T = unknown> extends SandboxedDispatch<T> {
     }
   }
 
-  protected createEventJob(domainJob: DomainJob): Job {
-    return buildSandboxedEventJob(domainJob, this.tcp, this.customManager, this);
+  protected createEventJob(domainJob: DomainJob, token?: string): Job {
+    return buildSandboxedEventJob(domainJob, this.tcp, this.customManager, this, token);
   }
 }

@@ -1127,6 +1127,18 @@
       "issue": null
     },
     {
+      "id": "sandboxed-worker-phase2-api-parity",
+      "name": "SandboxedWorker Production-Grade Phase 2 (P1 bidirectional IPC Job RPC, control-flow errors, broker registration, lifecycle/rate-limit/event parity)",
+      "description": "Achieve full Worker API and IPC parity in SandboxedWorker with zero breaking changes and zero schema migrations: bidirectional IPC RPC exposing full BullMQ Job properties and async methods plus { signal: AbortSignal } cooperative cancellation and Observable processor return support; typed control-flow error routing across IPC (UnrecoverableError, DelayedError, RateLimitError, WaitingError, WaitingChildrenError); RegisterWorker/UnregisterWorker/Heartbeat broker visibility; stalled/drained/paused/resumed/cancelled events and typed off() overloads; pause/resume/isPaused/isClosed/closing/getHealth/cancelJob/cancelAllJobs/isJobCancelled, dynamic concurrency getter/setter, limiter/rateLimit/isRateLimited/group/rateLimitGroup, and prefixKey/dataPath/embedded options.",
+      "dependencies": [
+        "sandboxed-worker-phase1-reliability"
+      ],
+      "status": "in-progress",
+      "branch": "feat-sandboxed-worker-phase2",
+      "evidence": "2026-12-11, base 10068b20, gated tree ab8b256de600d7b596797b7a87575049071028ff (0 files under sdk/): Code Skeptic R4 PASS (0 SEVERE, 0 MEDIUM, 0 MINOR, all src/ <= 297 lines); bun run typecheck PASS (1,058 src + 2,577 test files); bun run format:check PASS (2,735 files); bun run check:client-parity PASS (534 shared modules, 119 client + 55 workflow exports, 0 diffs); cd sdk/typescript && bun run check PASS (607 + 70 files); bun run test:core-e2e PASS (724/0); BUNQUEUE_EMBEDDED=1 bun test test/sandboxed-phase2-api-parity.test.ts PASS (15/0); test/bullmq-worker-processor-overloads.test.ts + test/issue-221-worker-name.test.ts PASS (22/0); Proxmox clean Debian 13 KVM VM 240 (destroyed+purged rc=0, qm list empty): bun run test:sandbox PASS in 5.26 min (unit 12,838/0/569, tcp 553/0/0, embedded 349/0/0, anomalies none; artifacts/test-sandbox/2026-12-11T22-02-49.812Z/summary.md), stock PostgreSQL 19.0 PASS (PG_SMOKE_RC=0, PG_SW_RC=0 incl. test/repro-postgres-sandboxed-phase1.test.ts 2.74s + test/repro-postgres-sandboxed-phase2.test.ts 1.49s + test/repro-postgres-lock-renewal-failed.test.ts 0.49s); ./init.sh GREEN (183/0).",
+      "issue": null
+    },
+    {
       "id": "sdk-comprehensive-audit",
       "name": "Comprehensive production audit and hardening across all four official SDKs (TypeScript, Python, Go, Rust) and conformance drivers",
       "description": "Audit and fix all confirmed production defects RED->GREEN across sdk/typescript/, sdk/python/, sdk/go/, sdk/rust/, and sdk/conformance/drivers/ without touching core src/ (isolated from the 24h soak branch), covering silent error swallowing, MessagePack ext-0/null/BigInt/frame-size safety, connection Auth barriers and generation-scoped teardowns, Worker graceful drain heartbeats/ACK/FAIL transient retries/delivery-token tracking/panic safety, option parity (groupMaxSize, cron options), file size limits, TLA+/TLC concurrency verification, conformance drivers, and full test:sandbox:sdk + test:sandbox gates.",

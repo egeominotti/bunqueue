@@ -5,6 +5,7 @@ import { safeEmitWorkerEvent } from '../../worker/safeEmit';
 import { createTcpOps } from '../queueOps';
 import type { WorkerProcess } from '../types';
 import { cleanupWrapperScript, createWrapperScript } from '../wrapper';
+import { clearWorkerJobFields, terminateAllWorkerSlots, trimExcessSlots } from './dispatchHelpers';
 import { SandboxedState } from './state';
 
 /** Start, stop, idle stop, and `autoStart` idle watch with epoch fencing. */
@@ -26,10 +27,15 @@ export abstract class SandboxedLifecycle<T = unknown> extends SandboxedState<T> 
     this.cancelWatch();
     const epoch = ++this.epoch;
     this.running = true;
+    this.paused = false;
+    this.closed = false;
+    this.hasProcessedSinceDrain = false;
     this.forceStop = false;
     this.closedEmitted = false;
     this.pendingOutcomes = new Set();
     this.settlingWorkers.clear();
+    this.cancelledJobs.clear();
+    this.cancelReasons.clear();
     this.pullAbort = new AbortController();
     this.outcomeAbort = new AbortController();
     this.lastActivityTime = Date.now();
@@ -47,16 +53,12 @@ export abstract class SandboxedLifecycle<T = unknown> extends SandboxedState<T> 
     }
   }
 
-  /**
-   * Stop the pool: wait for busy threads (or not, with `force`), terminate them, and
-   * release the shared TCP pool. Idempotent: later and concurrent calls release
-   * nothing again, and only the first emits `closed`. It always wins over an idle
-   * stop, an idle-watch check or a restart in progress.
-   */
+  /** Stop the pool, drain busy threads (unless `force`), and release shared TCP pool. */
   async stop(force = false): Promise<void> {
     this.epoch++;
     this.cancelWatch();
     await this.teardown(force);
+    this.closed = true;
     this.releasePool();
     this.emitClosedOnce();
   }
@@ -71,6 +73,7 @@ export abstract class SandboxedLifecycle<T = unknown> extends SandboxedState<T> 
     if (!this.tcp) return;
     const response = await this.tcp.send({ cmd: 'Ping' });
     if (response.ok !== true) throw new Error('SandboxedWorker broker ping failed');
+    await this.registration.waitForStalledReady();
   }
 
   isRunning(): boolean {
@@ -85,16 +88,17 @@ export abstract class SandboxedLifecycle<T = unknown> extends SandboxedState<T> 
     return { total: this.workers.length, busy, idle: alive - busy, recycled, restarts };
   }
 
-  /** Idle stop without `autoStart`: a stop() that a concurrent user stop() or start() supersedes. */
+  /** Idle stop without `autoStart`, superseded by concurrent stop() or start(). */
   protected async idleStop(): Promise<void> {
     const epoch = this.epoch;
     await this.teardown(false);
     if (epoch !== this.epoch) return;
+    this.closed = true;
     this.releasePool();
     this.emitClosedOnce();
   }
 
-  /** Idle stop with `autoStart`: keep the pool reference and poll the queue for work. */
+  /** Idle stop with `autoStart`: keep pool ref and poll queue for work. */
   protected async stopAndWatch(): Promise<void> {
     const epoch = this.epoch;
     await this.teardown(false);
@@ -104,16 +108,11 @@ export abstract class SandboxedLifecycle<T = unknown> extends SandboxedState<T> 
     this.emitClosedOnce();
   }
 
-  /**
-   * One idle-watch check: restart when work is waiting, unless a stop() or start()
-   * came first. A failed Count is retried one period later. A failed restart is
-   * emitted as `error` (`context: 'restart'`, `consecutiveErrors`); start() has
-   * already resumed the watch with a backoff.
-   */
+  /** One idle-watch check: restart when work is waiting unless superseded. */
   protected async checkAndRestart(epoch: number): Promise<void> {
     let waiting = 0;
     try {
-      waiting = await this.ops.countWaiting(this.queueName);
+      waiting = await this.ops.countWaiting(this.queueKey);
     } catch {
       // Retried after one period, below.
     }
@@ -138,40 +137,52 @@ export abstract class SandboxedLifecycle<T = unknown> extends SandboxedState<T> 
     }
   }
 
+  protected isStarting(): boolean {
+    return this.starting !== null;
+  }
+
   protected isForceStopping(): boolean {
     return this.forceStop;
   }
 
-  protected resetWorkerState(worker: WorkerProcess): void {
-    if (worker.timeoutId) {
-      worker.timeoutId.clear();
-      worker.timeoutId = null;
-    }
-    worker.busy = false;
-    worker.settling = false;
-    worker.ipcCancelled = false;
-    worker.currentJob = null;
-    worker.currentToken = null;
-    worker.lockLost = false;
-    worker.pendingIpc = undefined;
-    worker.lastIdleAt = Date.now();
+  protected getStoppingPromise(): Promise<void> | null {
+    return this.stopping;
   }
 
-  /** Bring the pool up; returns early, leaving cleanup to stop(), once superseded. */
+  protected resetWorkerState(worker: WorkerProcess): void {
+    if (worker.currentJob) {
+      const id = String(worker.currentJob.id);
+      this.cancelledJobs.delete(id);
+      this.cancelReasons.delete(id);
+    }
+    clearWorkerJobFields(worker);
+    if (worker.excess) {
+      if (!worker.terminated) {
+        worker.terminated = true;
+        worker.worker.terminate();
+      }
+      worker.retired = true;
+      const idx = this.workers.indexOf(worker);
+      if (idx !== -1) this.workers.splice(idx, 1);
+    }
+  }
+
   private async startPool(epoch: number): Promise<void> {
     if (this.tcp) await this.tcp.connect();
     if (epoch !== this.epoch) return;
-    this.wrapperPath = await createWrapperScript(this.queueName, this.options.processor);
+    this.wrapperPath = await createWrapperScript(this.queueKey, this.options.processor);
     if (epoch !== this.epoch) return;
     await this.spawnWorker(0);
-    if (this.options.concurrency > 1) {
-      const spawnPromises: Promise<void>[] = [];
-      for (let index = 1; index < this.options.concurrency; index++) {
-        spawnPromises.push(this.spawnWorker(index));
-      }
-      await Promise.all(spawnPromises);
+    while (this.workers.length < this.options.concurrency) {
+      if (epoch !== this.epoch) return;
+      const target = this.options.concurrency;
+      const spawns: Promise<void>[] = [];
+      for (let i = this.workers.length; i < target; i++) spawns.push(this.spawnWorker(i));
+      await Promise.all(spawns);
     }
     if (epoch !== this.epoch) return;
+    trimExcessSlots(this.workers, this.options.concurrency);
+    this.registration.start();
     this.startHeartbeat();
     safeEmitWorkerEvent(this, 'ready', 'ready-listener', '');
     this.pullPromise = this.pullLoop();
@@ -185,9 +196,8 @@ export abstract class SandboxedLifecycle<T = unknown> extends SandboxedState<T> 
     }
     const startingTeardown = !this.stopping && !this.closedEmitted;
     this.running = false;
-    // In embedded mode, aborting pullAbort cancels the manager waiter synchronously;
-    // in TCP mode, only forced stop aborts an in-flight long-poll (graceful stop lets
-    // the broker waiter return cleanly so it cannot steal subsequent jobs on a shared pool).
+    this.paused = false;
+    // Embedded cancels manager waiters synchronously; TCP graceful stop awaits in-flight long-poll.
     if (force || !this.tcp) this.pullAbort?.abort();
     this.wakePullLoop();
     if (startingTeardown) {
@@ -210,19 +220,10 @@ export abstract class SandboxedLifecycle<T = unknown> extends SandboxedState<T> 
       this.heartbeatTimer.clear();
       this.heartbeatTimer = null;
     }
-    for (const worker of this.workers) {
-      if (!worker.terminated) {
-        worker.terminated = true;
-        worker.worker.terminate();
-      }
-      this.resetWorkerState(worker);
-    }
-    for (const worker of this.settlingWorkers) {
-      worker.terminated = true;
-      this.resetWorkerState(worker);
-    }
-    this.settlingWorkers.clear();
-    this.workers.length = 0;
+    await this.registration.stop();
+    terminateAllWorkerSlots(this.workers, this.settlingWorkers, (w) => this.resetWorkerState(w));
+    this.cancelledJobs.clear();
+    this.cancelReasons.clear();
     this.pullAbort?.abort();
     this.pullAbort = null;
     this.outcomeAbort?.abort();
@@ -262,15 +263,13 @@ export abstract class SandboxedLifecycle<T = unknown> extends SandboxedState<T> 
     this.autoStartTimer = null;
   }
 
-  /** Take this worker's one shared TCP pool reference back after a terminal stop. */
   private acquirePool(): void {
     if (!this.connection || this.holdsPool) return;
     this.tcp = getSharedPool(this.connection);
-    this.ops = createTcpOps(this.tcp, this.pullFilter, this.workerName);
+    this.ops = createTcpOps(this.tcp, this.pullFilter, this.workerName, this.group);
     this.holdsPool = true;
   }
 
-  /** Release this worker's shared TCP pool reference, at most once per acquisition. */
   private releasePool(): void {
     if (!this.tcp || !this.holdsPool) return;
     this.holdsPool = false;
@@ -285,8 +284,6 @@ export abstract class SandboxedLifecycle<T = unknown> extends SandboxedState<T> 
 
   protected abstract spawnWorker(index: number): Promise<void>;
   protected abstract pullLoop(): Promise<void>;
-  /** End a pending pollInterval wait so the pull loop re-checks `running` now. */
   protected abstract wakePullLoop(): void;
   protected abstract startHeartbeat(): void;
-  protected abstract safeEmitError(error: Error): void;
 }

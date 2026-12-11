@@ -140,7 +140,7 @@ describe.skipIf(!postgresUrl)('PostgreSQL HA SandboxedWorker Phase 1', () => {
       }
       expect(errors.filter((e) => e.context === 'crash')).toEqual([]);
       expect(worker.isRunning()).toBe(true);
-      expect(worker.getStats().restarts).toBe(2);
+      await waitUntil(() => worker.getStats().restarts === 2, 'pg timeout restarts == 2');
 
       // 3. Non-cloneable return value fails once (unrecoverable)
       const jUnclone = await queue.add(

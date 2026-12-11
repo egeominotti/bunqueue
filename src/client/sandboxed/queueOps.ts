@@ -5,10 +5,11 @@
 
 import type { Job as DomainJob, JobId } from '../../domain/types/job';
 import { jobId } from '../../domain/types/job';
+import type { GroupPullOptions } from '../../domain/types/group';
 import { hasActiveKeepJobs, normalizeKeepJobs } from '../../domain/types/jobs/retention';
 import type { PullFilterOptions } from '../../domain/types/pullFilter';
 import type { SharedManager } from '../manager';
-import type { KeepJobs } from '../types';
+import type { JobStreamReceipt, KeepJobs } from '../types';
 import { progressUpdate } from '../queue/commandArgs';
 import { computeStackLines } from '../worker/processorHandlers';
 import { racePullWithAbort } from './tcpQueueOps';
@@ -35,6 +36,11 @@ export interface SandboxedFailOptions {
   readonly stack?: string;
 }
 
+export interface SandboxedControlFlowOptions {
+  readonly shouldAbandon?: () => boolean;
+  readonly abortController?: AbortController;
+}
+
 /** Unified queue operations interface */
 export interface QueueOps {
   pull(
@@ -45,6 +51,19 @@ export interface QueueOps {
   ): Promise<{ job: DomainJob | null; token: string | null }>;
   ack(id: JobId, result: unknown, token?: string, opts?: SandboxedAckOptions): Promise<boolean>;
   fail(id: JobId, error: string, token?: string, opts?: SandboxedFailOptions): Promise<boolean>;
+  moveToDelayed(
+    id: JobId,
+    delay: number,
+    token?: string,
+    opts?: SandboxedControlFlowOptions
+  ): Promise<boolean>;
+  moveToWait(id: JobId, token?: string, opts?: SandboxedControlFlowOptions): Promise<boolean>;
+  moveToWaitingChildren(
+    id: JobId,
+    token?: string,
+    opts?: SandboxedControlFlowOptions
+  ): Promise<boolean>;
+  discard(id: JobId, token?: string): Promise<boolean>;
   /** Release an undispatched active job back to waiting (best-effort during stop). */
   release?(id: JobId, token?: string): Promise<void>;
   /**
@@ -54,7 +73,7 @@ export interface QueueOps {
    */
   updateProgress(id: JobId, progress: unknown): Promise<void>;
   addLog(id: JobId, message: string): Promise<void>;
-  streamChunk(id: JobId, data: unknown, event?: string, token?: string): Promise<void>;
+  streamChunk(id: JobId, data: unknown, event?: string, token?: string): Promise<JobStreamReceipt>;
   sendHeartbeat(ids: string[], tokens?: string[]): Promise<string[]>;
   countWaiting(queue: string): Promise<number>;
 }
@@ -63,7 +82,8 @@ export interface QueueOps {
 export function createEmbeddedOps(
   manager: SharedManager,
   pullFilter?: PullFilterOptions,
-  workerName?: string
+  workerName?: string,
+  group?: GroupPullOptions
 ): QueueOps {
   const release = async (id: JobId, token?: string) => {
     await manager.moveActiveToWait(id, token);
@@ -78,12 +98,12 @@ export function createEmbeddedOps(
             timeout,
             opts?.lockTtl,
             opts?.signal,
-            undefined,
+            group,
             pullFilter,
             workerName
           )
         : manager
-            .pull(queue, timeout, opts?.signal, undefined, pullFilter, workerName)
+            .pull(queue, timeout, opts?.signal, group, pullFilter, workerName)
             .then((job) => ({ job, token: null }));
       return racePullWithAbort(pullPromise, opts?.signal, (id, token) => {
         void release(id, token ?? undefined).catch(() => undefined);
@@ -118,6 +138,21 @@ export function createEmbeddedOps(
       );
       return outcome?.applied !== false;
     },
+    moveToDelayed: async (id, delay, token, opts) => {
+      if (opts?.shouldAbandon?.()) return false;
+      return await manager.moveToDelayed(id, delay, token);
+    },
+    moveToWait: async (id, token, opts) => {
+      if (opts?.shouldAbandon?.()) return false;
+      return await manager.moveActiveToWait(id, token);
+    },
+    moveToWaitingChildren: async (id, token, opts) => {
+      if (opts?.shouldAbandon?.()) return false;
+      return await manager.moveToWaitingChildren(id, token);
+    },
+    discard: async (id, token) => {
+      return await manager.discard(id, token);
+    },
     release,
     updateProgress: async (id, progress) => {
       const update = progressUpdate(progress);
@@ -127,7 +162,7 @@ export function createEmbeddedOps(
       manager.addLog(id, message);
     },
     streamChunk: async (id, data, event, token) => {
-      await manager.streamJobChunkAsync(id, data, event, token);
+      return await manager.streamJobChunkAsync(id, data, event, token);
     },
     sendHeartbeat: async (ids, tokens) => {
       const stale: string[] = [];

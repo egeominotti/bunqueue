@@ -2,29 +2,38 @@ import type { Job as DomainJob } from '../../../domain/types/job';
 import { safeTimeout } from '../../../shared/timers';
 import type { Job } from '../../types';
 import { safeEmitWorkerEvent } from '../../worker/safeEmit';
-import type { IPCResponse, WorkerProcess } from '../types';
+import type { IPCResponse, SandboxControlFlowKind, WorkerProcess } from '../types';
 import {
   buildFailureError,
   buildIpcJobRequest,
   clearWorkerTimer,
+  drainWorkerIpc,
+  enqueueWorkerIpc,
+  handleLegacyIpcFrame,
+  initWorkerJobFields,
   resolveEffectiveTimeout,
   type FailDetails,
 } from './dispatchHelpers';
 import { log } from './log';
 import { SandboxedPool } from './pool';
+import { executeSandboxRpc, settleSandboxControlFlow } from './rpcHandler';
 
 export type { FailDetails };
+
+interface SettlementContext {
+  readonly job: DomainJob;
+  readonly token: string | undefined;
+  readonly outcomeController: AbortController | null;
+  readonly outcomeSignal: AbortSignal | undefined;
+  readonly shouldAbandon: () => boolean;
+}
 
 export abstract class SandboxedDispatch<T = unknown> extends SandboxedPool<T> {
   protected dispatch(worker: WorkerProcess, job: DomainJob, token: string | null): void {
     this.lastActivityTime = Date.now();
-    worker.busy = true;
-    worker.settling = false;
-    worker.ipcCancelled = false;
-    worker.currentJob = job;
-    worker.currentToken = token;
-    worker.lockLost = false;
-    worker.pendingIpc = undefined;
+    this.hasProcessedSinceDrain = true;
+    const deliveryId = ++this.nextDeliveryId;
+    initWorkerJobFields(worker, job, token, deliveryId);
 
     const effectiveTimeout = resolveEffectiveTimeout(this.options.timeout, job);
     if (effectiveTimeout !== null) {
@@ -33,26 +42,27 @@ export abstract class SandboxedDispatch<T = unknown> extends SandboxedPool<T> {
       }, effectiveTimeout);
     }
 
-    safeEmitWorkerEvent(
-      this,
+    const jobIdStr = String(job.id);
+    this.emitSafe(
       'active',
       'active-listener',
-      String(job.id),
-      this.createEventJob(job)
+      jobIdStr,
+      this.createEventJob(job, token ?? undefined)
     );
     if (this.isForceStopping() || worker.terminated || worker.currentJob !== job) {
-      if (this.isForceStopping() && worker.currentJob === job) {
-        this.resetWorkerState(worker);
-      }
+      if (this.isForceStopping() && worker.currentJob === job) this.resetWorkerState(worker);
       return;
     }
 
     try {
-      worker.worker.postMessage(buildIpcJobRequest(job));
+      const abortedReason = this.cancelledJobs.has(jobIdStr)
+        ? (this.cancelReasons.get(jobIdStr) ?? 'Job cancelled by worker')
+        : undefined;
+      worker.worker.postMessage(buildIpcJobRequest(job, token, deliveryId, abortedReason));
+      worker.dispatched = true;
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      const reason = `Dispatch failed: ${errorMessage}`;
-      this.reportOpError('Failed to dispatch job', 'dispatch', String(job.id), new Error(reason));
+      const reason = `Dispatch failed: ${error instanceof Error ? error.message : String(error)}`;
+      this.reportOpError('Failed to dispatch job', 'dispatch', jobIdStr, new Error(reason));
       void this.trackOutcome(this.fail(worker, reason));
     }
   }
@@ -63,143 +73,119 @@ export abstract class SandboxedDispatch<T = unknown> extends SandboxedPool<T> {
       return;
     }
     const currentJob = worker.currentJob;
-    const id = String(currentJob.id);
-
     switch (message.type) {
       case 'result':
         void this.trackOutcome(this.complete(worker, message.result));
         break;
       case 'error':
-      case 'fail': {
-        const fallback = message.type === 'fail' ? 'Job explicitly failed' : 'Unknown error';
-        void this.trackOutcome(
-          this.fail(worker, message.error ?? fallback, {
-            errorName: message.errorName,
-            stack: message.stack,
-            unrecoverable: message.unrecoverable,
-          })
-        );
+      case 'fail':
+        this.handleErrorOrFail(worker, message);
         break;
-      }
+      case 'rpc':
+        this.handleRpcMessage(worker, currentJob, message);
+        break;
       case 'progress':
-        if (message.progress !== undefined) {
-          const progress = message.progress;
-          this.enqueueIpc(worker, currentJob, () =>
-            this.ops
-              .updateProgress(currentJob.id, progress)
-              .catch((c) => this.reportOpError('Failed to update job progress', 'progress', id, c))
-          );
-          safeEmitWorkerEvent(
-            this,
-            'progress',
-            'progress-listener',
-            id,
-            this.createEventJob(currentJob),
-            progress
-          );
-        }
-        break;
       case 'log':
-        if (typeof message.message === 'string') {
-          const logMessage = message.message;
-          this.enqueueIpc(worker, currentJob, () =>
-            this.ops.addLog(currentJob.id, logMessage).catch(() => undefined)
-          );
-          safeEmitWorkerEvent(
-            this,
-            'log',
-            'log-listener',
-            id,
-            this.createEventJob(currentJob),
-            logMessage
-          );
-        }
+      case 'stream':
+        handleLegacyIpcFrame({
+          worker,
+          job: currentJob,
+          message,
+          ops: this.ops,
+          enqueueIpc: (w, j, t) => this.enqueueIpc(w, j, t),
+          emitSafe: (e, c, id, ...a) => this.emitSafe(e, c, id, ...a),
+          createEventJob: (j) => this.createEventJob(j),
+          reportOpError: (m, c, id, err) => this.reportOpError(m, c, id, err),
+        });
         break;
-      case 'stream': {
-        const token = worker.currentToken ?? undefined;
-        this.enqueueIpc(worker, currentJob, () =>
-          this.ops
-            .streamChunk(currentJob.id, message.data, message.event, token)
-            .catch((c) => this.reportOpError('Failed to stream job chunk', 'stream', id, c))
-        );
-        break;
-      }
     }
   }
 
-  protected async complete(worker: WorkerProcess, result: unknown): Promise<void> {
+  private handleErrorOrFail(worker: WorkerProcess, message: IPCResponse): void {
+    if (message.controlFlow) {
+      void this.trackOutcome(this.handleControlFlow(worker, message.controlFlow));
+      return;
+    }
+    const fallback = message.type === 'fail' ? 'Job explicitly failed' : 'Unknown error';
+    void this.trackOutcome(
+      this.fail(worker, message.error ?? fallback, {
+        errorName: message.errorName,
+        stack: message.stack,
+        unrecoverable: message.unrecoverable,
+      })
+    );
+  }
+
+  private handleRpcMessage(worker: WorkerProcess, job: DomainJob, message: IPCResponse): void {
+    const rpcCtx = {
+      worker,
+      domainJob: job,
+      ops: this.ops,
+      outcomeController: this.outcomeAbort,
+      removeOnComplete: this.options.removeOnComplete,
+      removeOnFail: this.options.removeOnFail,
+      createEventJob: (j: DomainJob, t?: string) => this.createEventJob(j, t),
+      emitProgress: (j: DomainJob, p: unknown) =>
+        this.emitSafe('progress', 'progress-listener', String(j.id), this.createEventJob(j), p),
+    };
+    if (message.method === 'stream' || message.method === 'updateProgress') {
+      this.enqueueIpc(worker, job, () => executeSandboxRpc(rpcCtx, message));
+    } else {
+      const pending = (worker.pendingRpc ??= new Set());
+      const rpcPromise = executeSandboxRpc(rpcCtx, message).finally(() => {
+        pending.delete(rpcPromise);
+      });
+      pending.add(rpcPromise);
+      void this.trackOutcome(rpcPromise);
+    }
+  }
+
+  protected complete(worker: WorkerProcess, result: unknown): Promise<void> {
     this.lastActivityTime = Date.now();
-    const job = worker.currentJob;
-    if (!job || worker.settling) return;
-    worker.settling = true;
-    this.settlingWorkers.add(worker);
-    const token = worker.currentToken ?? undefined;
-    const outcomeController = this.outcomeAbort;
-    const outcomeSignal = outcomeController?.signal;
-    clearWorkerTimer(worker);
-    const pendingIpc = worker.pendingIpc;
-    worker.pendingIpc = undefined;
-    try {
-      if (pendingIpc) await pendingIpc;
-      if (worker.lockLost || outcomeSignal?.aborted) return;
-      const applied = await this.ops.ack(job.id, result, token, {
-        shouldAbandon: () => worker.lockLost || Boolean(outcomeSignal?.aborted),
-        abortController: outcomeController ?? undefined,
+    return this.runSettlement(worker, true, 'Failed to ack job', 'ack', async (ctx) => {
+      if (this.applyManualOutcome(worker, ctx) || ctx.shouldAbandon()) return;
+      const applied = await this.ops.ack(ctx.job.id, result, ctx.token, {
+        shouldAbandon: ctx.shouldAbandon,
+        abortController: ctx.outcomeController ?? undefined,
         removeOnComplete: this.options.removeOnComplete,
       });
-      if (applied && !outcomeSignal?.aborted) {
-        if (!worker.crashed && !worker.terminated) worker.consecutiveCrashes = 0;
-        const eventJob = this.createEventJob(job);
-        (eventJob as { returnvalue?: unknown }).returnvalue = result;
-        safeEmitWorkerEvent(
-          this,
-          'completed',
-          'completed-listener',
-          String(job.id),
-          eventJob,
-          result
-        );
-      }
-    } catch (error) {
-      if (!outcomeSignal?.aborted) {
-        this.reportOpError('Failed to ack job', 'ack', String(job.id), error);
-      }
-    } finally {
-      this.settlingWorkers.delete(worker);
-      this.resetWorkerState(worker);
-    }
+      if (applied && !ctx.outcomeSignal?.aborted) this.emitJobCompleted(worker, ctx.job, result);
+    });
   }
 
-  protected async fail(worker: WorkerProcess, error: string, details?: FailDetails): Promise<void> {
-    const job = worker.currentJob;
-    if (!job || worker.settling) return;
-    worker.settling = true;
-    this.settlingWorkers.add(worker);
-    const token = worker.currentToken ?? undefined;
-    const outcomeController = this.outcomeAbort;
-    const outcomeSignal = outcomeController?.signal;
-    clearWorkerTimer(worker);
-    const pendingIpc = worker.pendingIpc;
-    worker.pendingIpc = undefined;
-    try {
-      if (pendingIpc) await pendingIpc;
-      if (worker.lockLost || outcomeSignal?.aborted) return;
-      const applied = await this.ops.fail(job.id, error, token, {
-        shouldAbandon: () => worker.lockLost || Boolean(outcomeSignal?.aborted),
-        abortController: outcomeController ?? undefined,
+  protected handleControlFlow(worker: WorkerProcess, kind: SandboxControlFlowKind): Promise<void> {
+    this.lastActivityTime = Date.now();
+    return this.runSettlement(
+      worker,
+      true,
+      'Failed to apply control-flow outcome',
+      'control-flow',
+      async (ctx) => {
+        if (this.applyManualOutcome(worker, ctx)) return;
+        await settleSandboxControlFlow(
+          this.ops,
+          worker,
+          ctx.job,
+          ctx.token,
+          kind,
+          ctx.outcomeController
+        );
+      }
+    );
+  }
+
+  protected fail(worker: WorkerProcess, error: string, details?: FailDetails): Promise<void> {
+    return this.runSettlement(worker, true, 'Failed to mark job as failed', 'fail', async (ctx) => {
+      if (this.applyManualOutcome(worker, ctx) || ctx.shouldAbandon()) return;
+      const applied = await this.ops.fail(ctx.job.id, error, ctx.token, {
+        shouldAbandon: ctx.shouldAbandon,
+        abortController: ctx.outcomeController ?? undefined,
         removeOnFail: this.options.removeOnFail,
         unrecoverable: details?.unrecoverable,
         stack: details?.stack,
       });
-      if (applied && !outcomeSignal?.aborted) this.emitJobFailed(job, error, details);
-    } catch (failure) {
-      if (!outcomeSignal?.aborted) {
-        this.reportOpError('Failed to mark job as failed', 'fail', String(job.id), failure);
-      }
-    } finally {
-      this.settlingWorkers.delete(worker);
-      this.resetWorkerState(worker);
-    }
+      if (applied && !ctx.outcomeSignal?.aborted) this.emitJobFailed(ctx.job, error, details);
+    });
   }
 
   protected async handleTimeout(
@@ -208,52 +194,92 @@ export abstract class SandboxedDispatch<T = unknown> extends SandboxedPool<T> {
     timeoutMs: number
   ): Promise<void> {
     if (worker.currentJob !== job || worker.settling) return;
-    worker.settling = true;
     worker.ipcCancelled = true;
-    this.settlingWorkers.add(worker);
-    const token = worker.currentToken ?? undefined;
-    const outcomeController = this.outcomeAbort;
-    const outcomeSignal = outcomeController?.signal;
-    worker.pendingIpc = undefined;
-    clearWorkerTimer(worker);
     worker.terminated = true;
     worker.worker.terminate();
     const errorMessage = `Job timed out after ${timeoutMs}ms`;
     try {
-      if (worker.lockLost || outcomeSignal?.aborted) return;
-      const applied = await this.ops.fail(job.id, errorMessage, token, {
-        shouldAbandon: () => worker.lockLost || Boolean(outcomeSignal?.aborted),
-        abortController: outcomeController ?? undefined,
-        removeOnFail: this.options.removeOnFail,
-      });
-      if (applied && !outcomeSignal?.aborted) this.emitJobFailed(job, errorMessage);
-    } catch (error) {
-      if (!outcomeSignal?.aborted) {
-        this.reportOpError(
-          'Failed to mark timed-out job as failed',
-          'timeout-fail',
-          String(job.id),
-          error
-        );
-      }
+      await this.runSettlement(
+        worker,
+        false,
+        'Failed to mark timed-out job as failed',
+        'timeout-fail',
+        async (ctx) => {
+          if (ctx.shouldAbandon()) return;
+          const applied = await this.ops.fail(ctx.job.id, errorMessage, ctx.token, {
+            shouldAbandon: ctx.shouldAbandon,
+            abortController: ctx.outcomeController ?? undefined,
+            removeOnFail: this.options.removeOnFail,
+          });
+          if (applied && !ctx.outcomeSignal?.aborted) this.emitJobFailed(ctx.job, errorMessage);
+        }
+      );
     } finally {
-      this.settlingWorkers.delete(worker);
-      this.resetWorkerState(worker);
       this.handleTimeoutRespawn(worker, timeoutMs);
     }
   }
 
-  protected emitJobFailed(job: DomainJob, error: string, details?: FailDetails): void {
+  private async runSettlement(
+    worker: WorkerProcess,
+    drainIpc: boolean,
+    errorMsg: string,
+    context: string,
+    fn: (ctx: SettlementContext) => Promise<void>
+  ): Promise<void> {
+    const job = worker.currentJob;
+    if (!job || worker.settling) return;
+    worker.settling = true;
+    this.settlingWorkers.add(worker);
+    const outcomeController = this.outcomeAbort;
+    const outcomeSignal = outcomeController?.signal;
+    const ctx: SettlementContext = {
+      job,
+      token: worker.currentToken ?? undefined,
+      outcomeController,
+      outcomeSignal,
+      shouldAbandon: () => worker.lockLost || Boolean(outcomeSignal?.aborted),
+    };
+    clearWorkerTimer(worker);
+    try {
+      const drain = drainWorkerIpc(worker, drainIpc);
+      if (drain) await drain;
+      worker.outcomeInFlight = true;
+      await fn(ctx);
+    } catch (error) {
+      if (!outcomeSignal?.aborted) this.reportOpError(errorMsg, context, String(job.id), error);
+    } finally {
+      this.settlingWorkers.delete(worker);
+      this.resetWorkerState(worker);
+    }
+  }
+
+  private applyManualOutcome(worker: WorkerProcess, ctx: SettlementContext): boolean {
+    const manual = worker.manualOutcome;
+    if (!manual) return false;
+    if (ctx.outcomeSignal?.aborted) return true;
+    if (manual.kind === 'completed') this.emitJobCompleted(worker, ctx.job, manual.value);
+    else if (manual.kind === 'failed') this.emitJobFailed(ctx.job, manual.error);
+    return true;
+  }
+
+  private emitJobCompleted(worker: WorkerProcess, job: DomainJob, result: unknown): void {
+    this.processedCount++;
+    if (!worker.crashed && !worker.terminated) worker.consecutiveCrashes = 0;
     const eventJob = this.createEventJob(job);
-    (eventJob as { failedReason?: string }).failedReason = error;
-    safeEmitWorkerEvent(
-      this,
-      'failed',
-      'failed-listener',
-      String(job.id),
-      eventJob,
-      buildFailureError(error, details)
-    );
+    (eventJob as { returnvalue?: unknown }).returnvalue = result;
+    this.emitSafe('completed', 'completed-listener', String(job.id), eventJob, result);
+  }
+
+  protected emitJobFailed(job: DomainJob, error: string | Error, details?: FailDetails): void {
+    this.failedCount++;
+    const err = error instanceof Error ? error : buildFailureError(error, details);
+    const eventJob = this.createEventJob(job);
+    (eventJob as { failedReason?: string }).failedReason = err.message;
+    this.emitSafe('failed', 'failed-listener', String(job.id), eventJob, err);
+  }
+
+  private emitSafe(event: string, context: string, jobId: string, ...args: unknown[]): void {
+    safeEmitWorkerEvent(this, event, context, jobId, ...args);
   }
 
   private reportOpError(msg: string, context: string, jobId: string, cause: unknown): void {
@@ -263,23 +289,9 @@ export abstract class SandboxedDispatch<T = unknown> extends SandboxedPool<T> {
   }
 
   private enqueueIpc(worker: WorkerProcess, job: DomainJob, task: () => Promise<void>): void {
-    const outcomeSignal = this.outcomeAbort?.signal;
-    const prev = worker.pendingIpc ?? Promise.resolve();
-    worker.pendingIpc = prev.then(() => {
-      if (
-        worker.currentJob !== job ||
-        worker.ipcCancelled ||
-        worker.lockLost ||
-        outcomeSignal?.aborted ||
-        (!worker.settling && worker.terminated)
-      ) {
-        return;
-      }
-      return task();
-    });
+    enqueueWorkerIpc(worker, job, this.outcomeAbort?.signal, task);
   }
 
   protected abstract handleTimeoutRespawn(worker: WorkerProcess, timeoutMs: number): void;
-  protected abstract safeEmitError(error: Error): void;
-  protected abstract createEventJob(domainJob: DomainJob): Job;
+  protected abstract createEventJob(domainJob: DomainJob, token?: string): Job;
 }

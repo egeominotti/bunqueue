@@ -4,6 +4,7 @@ import { spawnSandboxThread } from '../sandboxed/runtime/spawn';
 import { READY_TIMEOUT_MS, type ThreadEvents } from '../sandboxed/runtime/thread';
 import { cleanupWrapperScript, createWrapperScript } from '../sandboxed/wrapper';
 import type { FlowJobData, Job, Processor, ProcessorContext } from '../types';
+import { executeWorkerSandboxRpc } from './sandboxProcessorRpc';
 
 export interface ResolvedWorkerProcessor<T, R, N extends string> {
   processor: Processor<T, R, N> | null;
@@ -226,6 +227,16 @@ class SandboxProcessorPool {
         } else if (msg.type === 'stream') {
           const opts = msg.event !== undefined ? { event: msg.event } : undefined;
           enqueueSideEffect(() => job.stream(msg.data, opts));
+        } else if (msg.type === 'rpc') {
+          const runRpc = () =>
+            executeWorkerSandboxRpc({
+              thread: slot.process.worker,
+              isTerminated: () => slot.process.terminated,
+              job,
+              message: msg,
+            });
+          if (msg.method === 'stream' || msg.method === 'updateProgress') enqueueSideEffect(runRpc);
+          else void runRpc();
         } else if (msg.type === 'result') {
           finish(true, msg.result, true);
         } else if (msg.type === 'error') {

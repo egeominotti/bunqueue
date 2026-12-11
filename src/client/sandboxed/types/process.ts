@@ -11,6 +11,11 @@ export interface SandboxThread {
   terminate(): unknown;
 }
 
+export type SandboxManualOutcome =
+  | { readonly kind: 'transitioned' }
+  | { readonly kind: 'completed'; readonly value: unknown }
+  | { readonly kind: 'failed'; readonly error: Error };
+
 export interface WorkerProcess {
   worker: SandboxThread;
   busy: boolean;
@@ -31,10 +36,24 @@ export interface WorkerProcess {
   retired: boolean;
   /** In-flight ordered IPC chain (progress/log/stream) awaited before ACK/FAIL. */
   pendingIpc?: Promise<void>;
+  /** Concurrent non-ordered RPC promises awaited before ACK/FAIL. */
+  pendingRpc?: Set<Promise<void>>;
   /** True while this delivery's IPC flush + ACK/FAIL outcome is settling (keeps lease renewable). */
   settling?: boolean;
+  /** True only while terminal ACK/FAIL/control-flow is on the wire (suppresses ambiguous stale HB). */
+  outcomeInFlight?: boolean;
+  /** True after the `'job'` IPC frame was posted to the thread (guards pre-dispatch cancelJob). */
+  dispatched?: boolean;
+  /** Monotonic per-delivery sequence number matching `'job'` and `'abort'` IPC frames. */
+  deliveryId?: number;
+  /** Count of in-flight manual transition RPCs (`moveTo*`/`discard`/`rateLimitGroup`). */
+  manualTransitionInFlight?: number;
   /** True when queued pre-timeout IPC frames must be skipped without blocking timeout settlement. */
   ipcCancelled?: boolean;
+  /** Set when the processor manually transitioned/completed/failed the job via RPC. */
+  manualOutcome?: SandboxManualOutcome;
+  /** True when dynamic concurrency scale-down marked this slot for retirement after current job. */
+  excess?: boolean;
   /** Set once a definitive lease-renewal rejection was emitted for the current delivery. */
   lockLost?: boolean;
   /**
@@ -44,27 +63,59 @@ export interface WorkerProcess {
   loading?: boolean;
 }
 
-export interface IPCRequest {
-  type: 'job';
-  job: {
-    id: string;
-    name: string;
-    data: unknown;
-    queue: string;
-    attempts: number;
-    parentId?: string;
-    processedBy?: string;
-  };
+export type SandboxControlFlowKind = 'delayed' | 'rateLimit' | 'waiting' | 'waitingChildren';
+
+export interface SerializedSandboxJob {
+  id: string;
+  name: string;
+  data: unknown;
+  queue: string;
+  queueName: string;
+  attempts: number;
+  attemptsMade: number;
+  attemptsStarted: number;
+  opts: Record<string, unknown>;
+  token?: string;
+  timestamp: number;
+  delay: number;
+  priority: number;
+  parent?: { id: string; queueQualifiedName: string };
+  parentKey?: string;
+  parentId?: string;
+  processedBy?: string;
+  stalledCounter: number;
+  processedOn?: number;
+  deduplicationId?: string;
+  repeatJobKey?: string;
+  stacktrace: string[] | null;
+  returnvalue: unknown;
+  failedReason?: string;
 }
 
+export type IPCRequest =
+  | { type: 'job'; job: SerializedSandboxJob; deliveryId?: number; abortedReason?: string }
+  | {
+      type: 'rpc-result';
+      callId: number;
+      ok: boolean;
+      value?: unknown;
+      error?: string;
+      errorName?: string;
+    }
+  | { type: 'abort'; jobId: string; deliveryId?: number; reason: string };
+
 export interface IPCResponse {
-  type: 'result' | 'error' | 'progress' | 'log' | 'stream' | 'fail' | 'ready';
+  type: 'result' | 'error' | 'progress' | 'log' | 'stream' | 'fail' | 'ready' | 'rpc';
   jobId?: string;
+  callId?: number;
+  method?: string;
+  args?: unknown[];
   result?: unknown;
   error?: string;
   errorName?: string;
   stack?: string;
   unrecoverable?: boolean;
+  controlFlow?: SandboxControlFlowKind;
   /** What the processor passed to `job.progress()`: a number, or a BullMQ-style object. */
   progress?: unknown;
   message?: string;

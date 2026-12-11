@@ -4,11 +4,12 @@
  */
 
 import type { Job as DomainJob, JobId } from '../../domain/types/job';
+import type { GroupPullOptions } from '../../domain/types/group';
 import { hasActiveKeepJobs, normalizeKeepJobs } from '../../domain/types/jobs/retention';
 import type { PullFilterOptions } from '../../domain/types/pullFilter';
 import type { TcpConnectionPool } from '../tcpPool';
 import { parseJobFromResponse } from '../worker/jobParser';
-import { progressUpdate } from '../queue/commandArgs';
+import { assertProgressUpdated, progressUpdate } from '../queue/commandArgs';
 import { computeStackLines } from '../worker/processorHandlers';
 import { outcomeWasApplied } from '../worker/ackOutcome';
 import { isDefinitiveLeaseRejection } from '../worker/heartbeatFence';
@@ -68,7 +69,8 @@ export function racePullWithAbort(
 export function createTcpOps(
   tcp: TcpConnectionPool,
   pullFilter?: PullFilterOptions,
-  workerName?: string
+  workerName?: string,
+  group?: GroupPullOptions
 ): QueueOps {
   const release = async (id: JobId, token?: string) => {
     await tcp.send({ cmd: 'MoveToWait', id: String(id), ...(token ? { token } : {}) });
@@ -81,6 +83,7 @@ export function createTcpOps(
       if (useLocks) cmd.owner = workerId;
       if (useLocks && opts?.lockTtl !== undefined) cmd.lockTtl = opts.lockTtl;
       if (workerName) cmd.workerName = workerName;
+      if (group) cmd.group = group;
       if (pullFilter?.minWaitMs) cmd.minWaitMs = pullFilter.minWaitMs;
       if (pullFilter?.minWaiting) cmd.minWaiting = pullFilter.minWaiting;
       if (pullFilter?.tags?.length) cmd.tags = pullFilter.tags;
@@ -143,12 +146,59 @@ export function createTcpOps(
       if (outcome.abandoned) return false;
       return outcomeWasApplied(outcome.response.data);
     },
+    async moveToDelayed(id, delay, token, opts) {
+      const outcome = await sendTcpOutcomeWithRetry(
+        tcp,
+        { cmd: 'MoveToDelayed', id: String(id), delay, ...(token !== undefined && { token }) },
+        'MoveToDelayed failed',
+        {
+          shouldAbandonOutcome: opts?.shouldAbandon,
+          abortController: opts?.abortController,
+        }
+      );
+      return !outcome.abandoned;
+    },
+    async moveToWait(id, token, opts) {
+      const outcome = await sendTcpOutcomeWithRetry(
+        tcp,
+        { cmd: 'MoveToWait', id: String(id), ...(token !== undefined && { token }) },
+        'MoveToWait failed',
+        {
+          shouldAbandonOutcome: opts?.shouldAbandon,
+          abortController: opts?.abortController,
+        }
+      );
+      return !outcome.abandoned;
+    },
+    async moveToWaitingChildren(id, token, opts) {
+      const outcome = await sendTcpOutcomeWithRetry(
+        tcp,
+        { cmd: 'MoveToWaitingChildren', id: String(id), ...(token !== undefined && { token }) },
+        'MoveToWaitingChildren failed',
+        {
+          shouldAbandonOutcome: opts?.shouldAbandon,
+          abortController: opts?.abortController,
+        }
+      );
+      if (outcome.abandoned) return false;
+      const data = outcome.response.data as { moved?: boolean } | undefined;
+      return data?.moved !== false;
+    },
+    async discard(id, token) {
+      const res = await tcp.send({
+        cmd: 'Discard',
+        id: String(id),
+        ...(token !== undefined && { token }),
+      });
+      if (res.ok === true) return true;
+      const msg = typeof res.error === 'string' ? res.error : 'Discard failed';
+      if (/not found|not active|not in processing/i.test(msg)) return false;
+      throw new Error(msg);
+    },
     release,
     async updateProgress(id, progress) {
       const res = await tcp.send({ cmd: 'Progress', id: String(id), ...progressUpdate(progress) });
-      if (res.ok !== true) {
-        throw new Error(typeof res.error === 'string' ? res.error : 'Progress failed');
-      }
+      assertProgressUpdated(res);
     },
     async addLog(id, message) {
       try {
@@ -168,6 +218,12 @@ export function createTcpOps(
       if (res.ok !== true) {
         throw new Error(typeof res.error === 'string' ? res.error : 'StreamChunk failed');
       }
+      const dataObj = (res.data as Record<string, unknown> | undefined) ?? res;
+      return {
+        seq: Number(dataObj.seq ?? 0),
+        event: typeof dataObj.event === 'string' ? dataObj.event : (event ?? 'chunk'),
+        timestamp: Number(dataObj.timestamp ?? Date.now()),
+      };
     },
     async sendHeartbeat(ids, tokens) {
       if (ids.length === 0) return [];
