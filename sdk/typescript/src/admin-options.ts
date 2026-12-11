@@ -1,12 +1,15 @@
 /** Option normalization and error-mapping helpers for {@link BrokerAdmin}. */
 
 import type {
+  AddCronJobOptions,
   BrokerAdminConnectionConfig,
   BrokerAdminOptions,
   WorkersListResult,
 } from './admin-types.js';
 import type { ConnectionLike, ConnectionOptions } from './connection-types.js';
 import { CommandError } from './errors.js';
+import { compactDeep } from './frame.js';
+import { resolveKeepJobsOption } from './keep-jobs.js';
 
 export const isConnectionLike = (v: unknown): v is ConnectionLike =>
   typeof v === 'object' &&
@@ -74,4 +77,22 @@ export function formatLogEntry(entry: unknown): string {
     return `[${String(item.level ?? 'info')}] ${String(item.message)}`;
   }
   return String(entry);
+}
+
+export function normalizeCronJobOptions(
+  raw: AddCronJobOptions | undefined
+): Record<string, unknown> | undefined {
+  if (!raw) return undefined;
+  const compacted = compactDeep(raw as Record<string, unknown>);
+  if (raw.removeOnComplete !== undefined) {
+    compacted.removeOnComplete = resolveKeepJobsOption(
+      raw.removeOnComplete,
+      'removeOnComplete',
+      'jobOptions.'
+    );
+  }
+  if (raw.removeOnFail !== undefined) {
+    compacted.removeOnFail = resolveKeepJobsOption(raw.removeOnFail, 'removeOnFail', 'jobOptions.');
+  }
+  return Object.keys(compacted).length > 0 ? compacted : undefined;
 }

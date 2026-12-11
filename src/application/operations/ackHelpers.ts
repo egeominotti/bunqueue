@@ -1,10 +1,17 @@
 /** Shared batch acknowledgement utilities. */
-import type { Job } from '../../domain/types/job';
-import { MAX_TIMELINE_ENTRIES } from '../../domain/types/job';
+import {
+  hasActiveKeepJobs,
+  MAX_TIMELINE_ENTRIES,
+  resolveEffectiveKeepJobs,
+  type Job,
+  type JobId,
+  type ResolvedKeepJobs,
+} from '../../domain/types/job';
 import { setDlqRetryState } from '../../domain/types/dlq';
 import { EventType } from '../../domain/types/queue';
 import { withWriteLock } from '../../shared/lock';
 import { shardIndex } from '../../shared/hash';
+import { applyCompletedKeepJobs } from '../completedCleanup';
 import { throughputTracker } from '../throughputTracker';
 import { commitRemovedCompletion } from '../dependencyCompletions';
 import { batchedCompletionWriter } from './ackResultWrites';
@@ -35,7 +42,8 @@ function persistCompletedBatch<T>(
   if (!storage || extractedJobs.length === 0) return false;
   if (
     extractedJobs.some(
-      ({ job, removeOnComplete }) => job.removeOnComplete || removeOnComplete === true
+      ({ job, removeOnComplete }) =>
+        hasActiveKeepJobs(job.removeOnComplete) || hasActiveKeepJobs(removeOnComplete)
     ) ||
     (includeResults && extractedJobs.some(({ result }) => result !== undefined))
   ) {
@@ -138,6 +146,7 @@ export function finalizeBatchAck<T>(
   // One clock reading stamps the batch's removed results; no work at all when disabled.
   const removedResults = ctx.removedResults?.enabled ? ctx.removedResults : undefined;
   const recordedAt = removedResults ? removedResults.now() : 0;
+  const prunePasses: Array<{ queue: string; retention: ResolvedKeepJobs }> = [];
   // Main loop
   // IMPORTANT: Order of operations matters for race condition prevention.
   // jobResults must be set BEFORE completedJobs.add() so that dependent jobs
@@ -151,7 +160,11 @@ export function finalizeBatchAck<T>(
       ctx.customIdMap.delete(job.customId);
     }
 
-    if (!(job.removeOnComplete || extractedJobs[i].removeOnComplete === true)) {
+    const retention = resolveEffectiveKeepJobs(
+      job.removeOnComplete,
+      extractedJobs[i].removeOnComplete
+    );
+    if (retention.mode !== 'remove-immediately') {
       // Mark completion timestamp + timeline
       job.completedAt = now;
       if (job.timeline.length < MAX_TIMELINE_ENTRIES) {
@@ -169,12 +182,35 @@ export function finalizeBatchAck<T>(
       if (writer && !completionBatchPersisted) writer.markCompleted(jobId, now, job.timeline);
       // 3. Mark as completed LAST - this is the signal other threads wait for
       ctx.completedJobs.add(jobId);
+      if (retention.mode === 'prune') prunePasses.push({ queue: job.queue, retention });
     } else {
       commitRemovedCompletion(job, ctx, now);
       removedResults?.record(jobId, job.queue, includeResults ? result : undefined, recordedAt);
       ctx.jobIndex.delete(jobId);
       // The helper publishes payload-free dependency evidence only after its
       // durable job-removal transaction commits.
+    }
+  }
+  if (prunePasses.length > 0 && ctx.dependencyResults) {
+    const cleanupCtx = { ...ctx, dependencyResults: ctx.dependencyResults };
+    const seen = new Set<string>();
+    const prunedIds = new Set<JobId>();
+    for (const { queue, retention } of prunePasses) {
+      if (retention.mode !== 'prune') continue;
+      const key = `${queue}\0${retention.ageSeconds ?? ''}\0${retention.count ?? ''}\0${retention.limit}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      for (const id of applyCompletedKeepJobs(queue, retention, now, cleanupCtx)) {
+        prunedIds.add(id);
+      }
+    }
+    if (prunedIds.size > 0) {
+      for (let i = 0; i < jobCount; i++) {
+        const { id: jobId, job, result } = extractedJobs[i];
+        if (!prunedIds.has(jobId)) continue;
+        commitRemovedCompletion(job, ctx, now);
+        removedResults?.record(jobId, job.queue, includeResults ? result : undefined, recordedAt);
+      }
     }
   }
 

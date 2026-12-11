@@ -195,6 +195,30 @@ export function tagsField() {
   return TAGS_FIELD;
 }
 
+const buildKeepJobsField = memoByDescription((description) =>
+  z
+    .union([
+      z.boolean(),
+      z.number().int().min(-1),
+      z.object({
+        age: z.number().min(0).optional().describe('Keep finished jobs up to this age in seconds'),
+        count: z.number().int().min(-1).optional().describe('Keep at most this many finished jobs'),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .optional()
+          .describe('Maximum finished jobs pruned per completion/failure (default: 1000)'),
+      }),
+    ])
+    .describe(description)
+);
+
+/** BullMQ-compatible retention policy: boolean, integer >= -1, or { age?, count?, limit? }. */
+export function keepJobsField(description: string) {
+  return buildKeepJobsField(description);
+}
+
 const JOB_OPTIONS_SHAPE = {
   priority: priorityField().optional(),
   delay: jobDelayField().optional(),
@@ -205,11 +229,12 @@ const JOB_OPTIONS_SHAPE = {
     'Custom job id (server-wide). Idempotent: while that job is unfinished, adding it again returns the same id'
   ).optional(),
   deduplication: deduplicationField().optional(),
-  removeOnComplete: z.boolean().optional().describe('Delete the job once it completes'),
-  removeOnFail: z
-    .boolean()
-    .optional()
-    .describe('Delete the job instead of moving it to the DLQ when it finally fails'),
+  removeOnComplete: keepJobsField(
+    'Retention policy on completion: boolean, max count (0 = immediate), or { age?, count?, limit? }'
+  ).optional(),
+  removeOnFail: keepJobsField(
+    'Retention policy on final failure: boolean, max count (0 = immediate), or { age?, count?, limit? }'
+  ).optional(),
   durable: z
     .boolean()
     .optional()

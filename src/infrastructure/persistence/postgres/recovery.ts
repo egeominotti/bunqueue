@@ -1,5 +1,12 @@
 import type { TransactionSQL } from 'bun';
-import { computeRetryRunAt, MAX_TIMELINE_ENTRIES, type Job } from '../../../domain/types/job';
+import {
+  computeRetryRunAt,
+  MAX_TIMELINE_ENTRIES,
+  resolveKeepJobs,
+  type Job,
+  type ResolvedKeepJobs,
+} from '../../../domain/types/job';
+import { enforcePostgresFailedRetention } from './keepJobsRetention';
 import {
   createDlqEntry,
   FailureReason,
@@ -66,15 +73,17 @@ async function failExpiredLease(
   tx: TransactionSQL,
   ctx: PostgresContext,
   input: { job: Job; now: number; reason: FailureReason; error: string }
-): Promise<number | null> {
+): Promise<{ maxEntries: number | null; failRetention: ResolvedKeepJobs | null }> {
   const { job, now, reason, error } = input;
   job.completedAt = now;
   const { dlq } = await getPostgresQueuePolicies(tx, ctx, job.queue);
   const entry = createDlqEntry(job, reason, error, dlq, now);
-  const { protectedIds } = job.removeOnFail
+  const failRetention = resolveKeepJobs(job.removeOnFail);
+  const removeImmediate = failRetention.mode === 'remove-immediately';
+  const { protectedIds } = removeImmediate
     ? await partitionPostgresDestructionCandidates(tx, ctx, [job.id], [job.id])
     : { protectedIds: [] };
-  const removed = job.removeOnFail && protectedIds.length === 0;
+  const removed = removeImmediate && protectedIds.length === 0;
   if (removed) {
     await tx`
       DELETE FROM bunqueue_job_logs
@@ -113,7 +122,10 @@ async function failExpiredLease(
     dlqRetryState: null,
     deferMetrics: true,
   });
-  return removed ? null : dlq.maxEntries;
+  return {
+    maxEntries: removed ? null : dlq.maxEntries,
+    failRetention: !removed && failRetention.mode === 'prune' ? failRetention : null,
+  };
 }
 
 /** Reclaim expired active leases. Row locks make the sweep safe across many brokers. */
@@ -134,7 +146,12 @@ export async function recoverExpiredPostgresLeases(
       LIMIT ${Math.max(1, limit)}
     `;
     if (initialCandidates.length === 0) {
-      return { count: 0, dlqLimits: new Map<string, number>(), propagations };
+      return {
+        count: 0,
+        dlqLimits: new Map<string, number>(),
+        failRetentions: [] as Array<{ queue: string; retention: ResolvedKeepJobs }>,
+        propagations,
+      };
     }
     await lockPostgresDependencyCompletions(
       tx,
@@ -161,7 +178,12 @@ export async function recoverExpiredPostgresLeases(
       parentIds.map((id) => id as Job['id'])
     );
     if (candidates.length === 0) {
-      return { count: 0, dlqLimits: new Map<string, number>(), propagations };
+      return {
+        count: 0,
+        dlqLimits: new Map<string, number>(),
+        failRetentions: [] as Array<{ queue: string; retention: ResolvedKeepJobs }>,
+        propagations,
+      };
     }
     const rows = await tx<PostgresJobRow[]>`
       SELECT * FROM bunqueue_jobs
@@ -177,6 +199,7 @@ export async function recoverExpiredPostgresLeases(
       FOR UPDATE SKIP LOCKED
     `;
     const dlqLimits = new Map<string, number>();
+    const failRetentions: Array<{ queue: string; retention: ResolvedKeepJobs }> = [];
     for (const row of rows) {
       if (await discardPostgresProtectedCronLease(tx, ctx, row, now)) continue;
       const job = decodePostgresJob(row).job;
@@ -205,11 +228,12 @@ export async function recoverExpiredPostgresLeases(
       const stallsExhausted = !timedOut && stall.maxStalls > 0 && job.stallCount >= stall.maxStalls;
       if (!attemptsExhausted && !stallsExhausted) await retryExpiredLease(tx, ctx, failure);
       else {
-        const maxEntries = await failExpiredLease(tx, ctx, failure);
+        const { maxEntries, failRetention } = await failExpiredLease(tx, ctx, failure);
         failedMetrics.push({ queue: job.queue, count: 1 });
         await clearPostgresParentFlowFailures(tx, ctx, job.id);
         const request = await applyPostgresFlowFailure(tx, ctx, job, error, now, true);
         if (maxEntries !== null) dlqLimits.set(job.queue, maxEntries);
+        if (failRetention) failRetentions.push({ queue: job.queue, retention: failRetention });
         if (request) {
           dlqLimits.set(request.queue, request.maxEntries);
           failedMetrics.push({ queue: request.queue, count: 1 });
@@ -220,12 +244,15 @@ export async function recoverExpiredPostgresLeases(
     if (failedMetrics.length > 0) {
       await recordPostgresMetricAdditions(tx, ctx, 'failed', failedMetrics, now);
     }
-    return { count: rows.length, dlqLimits, propagations };
+    return { count: rows.length, dlqLimits, failRetentions, propagations };
   });
   for (const [queue, maxEntries] of [...result.dlqLimits].sort(([left], [right]) =>
     left.localeCompare(right)
   )) {
     await enforcePostgresDlqLimit(ctx, queue, maxEntries);
+  }
+  for (const { queue, retention } of result.failRetentions) {
+    await enforcePostgresFailedRetention(ctx, queue, retention);
   }
   await propagatePostgresFlowFailures(ctx, result.propagations);
   return result.count;

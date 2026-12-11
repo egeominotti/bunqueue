@@ -307,19 +307,18 @@ describe('#5 changePriority forwards lifo', () => {
   });
 });
 
-describe('#6 removeOnComplete coerces consistently across modes', () => {
-  test('a non-boolean value stores the same boolean in embedded and TCP', async () => {
+describe('#6 removeOnComplete KeepJobs policy matches across modes', () => {
+  test('a numeric KeepJobs policy stores identically in embedded and TCP', async () => {
     const tcp = freshTcp('issue90-roc-tcp');
     const emb = freshEmb('issue90-roc-emb');
-    // Type is now boolean-only; simulate a JS caller passing a number.
-    const sneaky = 3600000 as unknown as boolean;
-    const tj = await tcp.add('t', { v: 1 }, { removeOnComplete: sneaky });
-    const ej = await emb.add('t', { v: 1 }, { removeOnComplete: sneaky });
+    const policy = 100;
+    const tj = await tcp.add('t', { v: 1 }, { removeOnComplete: policy });
+    const ej = await emb.add('t', { v: 1 }, { removeOnComplete: policy });
     const tf = await tcp.getJob(tj.id);
     const ef = await emb.getJob(ej.id);
     expect(tf).not.toBeNull();
     expect(ef).not.toBeNull();
-    expect(typeof tf!.opts.removeOnComplete).toBe('boolean');
+    expect(tf!.opts.removeOnComplete).toBe(policy);
     expect(tf!.opts.removeOnComplete).toBe(ef!.opts.removeOnComplete);
   });
 });

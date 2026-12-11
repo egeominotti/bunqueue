@@ -167,7 +167,8 @@ number `>= 0`, 1000 when missing, `maxDelay` is `0..86400000` ms and defaults to
 cap), `ttl`, `timeout`,
 `jobId`, `uniqueKey`, `dedup {ttl, extend, replace}`, `dependsOn: []`,
 `parentId`, `childrenIds: []`, `tags: []`, `groupId`, `groupMaxSize`, `lifo`,
-`removeOnComplete`, `removeOnFail`, `stallTimeout`, `durable`, `repeat`,
+`removeOnComplete` (`boolean | int >= -1 | {age?, count?, limit?}`),
+`removeOnFail` (`boolean | int >= -1 | {age?, count?, limit?}`), `stallTimeout`, `durable`, `repeat`,
 `debounceId`, `debounceTtl`, `weight` (positive safe integer cost for weighted
 queue/group/worker rate limiters; default `1`, omitted on wire when `1`),
 `stackTraceLimit`, `keepLogs`, `sizeLimit`,
@@ -315,9 +316,9 @@ subscription automatically so clients do not need to send `UnsubscribeJobStream`
 | ------------------ | -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
 | `PULL`             | `queue`, `owner`, `timeout?` (long-poll ms), `lockTtl?`, `group?`, `minWaitMs?` (non-neg safe int), `minWaiting?` (non-neg safe int), `tags?` (string[]), `workerName?` (1..256 chars) | `{job, token}` (top-level, both `null`-ish when empty)          |
 | `PULLB`            | `queue`, `count` (**1..1000**), `timeout?` (0..60000), `owner`, `lockTtl?`, `group?`, `minWaitMs?`, `minWaiting?`, `tags?` (string[]), `workerName?` (1..256 chars) | `{jobs: [], tokens: []}`                                        |
-| `ACK`              | `id`, `token`, `result?`                                                             | `{}` or `{data: {applied: false, reason: "already-finalized"}}` |
-| `ACKB`             | `ids: []`, `tokens: []`, `results?`                                                  | `{}` or `{data: {ignoredIds, ignoredIndices}}`                  |
-| `FAIL`             | `id`, `token`, `error`, `stack?: string[]`, `unrecoverable?: bool`                   | `{}` or `{data: {applied: false, reason: "already-finalized"}}` |
+| `ACK`              | `id`, `token`, `result?`, `removeOnComplete?` (`KeepJobsPolicy`)                     | `{}` or `{data: {applied: false, reason: "already-finalized"}}` |
+| `ACKB`             | `ids: []`, `tokens: []`, `results?`, `removeOnCompletes?: (KeepJobsPolicy \| null)[]` | `{}` or `{data: {ignoredIds, ignoredIndices}}`                  |
+| `FAIL`             | `id`, `token`, `error`, `stack?: string[]`, `unrecoverable?: bool`, `removeOnFail?` (`KeepJobsPolicy`) | `{}` or `{data: {applied: false, reason: "already-finalized"}}` |
 | `Heartbeat`        | `id` (= workerId), `activeJobs?`, `processed?`, `failed?`                            | `{data: {ok: true}}`                                            |
 | `JobHeartbeat`     | `id`, `token?`, `duration?`                                                          | `{data: {ok: true}}` (renews single job lock; `0` = ping only)  |
 | `JobHeartbeatB`    | `ids: []`, `tokens: []`                                                              | `{data: {ok, count, stale?}}` (`stale` omitted when empty)      |

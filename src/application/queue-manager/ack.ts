@@ -1,4 +1,4 @@
-import type { JobId } from '../../domain/types/job';
+import type { JobId, KeepJobsPolicy } from '../../domain/types/job';
 import { FailureReason } from '../../domain/types/dlq';
 import { ackJob, ackJobBatch, ackJobBatchWithResults, failJob } from '../operations/ack';
 import type { AckBatchOutcome, AckOutcome, CompletionOptions, FailJobOptions } from '../types/ack';
@@ -11,7 +11,7 @@ export class QueueManagerAck extends QueueManagerDelivery {
   private async tryCompleteStallRetried(
     jobId: JobId,
     result: unknown,
-    removeOnComplete: boolean | undefined,
+    removeOnComplete: KeepJobsPolicy | undefined,
     token: string | undefined
   ): Promise<boolean> {
     if (this.jobIndex.get(jobId)?.type !== 'queue') return false;
@@ -145,7 +145,7 @@ export class QueueManagerAck extends QueueManagerDelivery {
     token?: string,
     unrecoverable = false,
     stack?: string[],
-    removeOnFail?: boolean
+    removeOnFail?: KeepJobsPolicy
   ): Promise<AckOutcome> {
     return this.failWithOptions(jobId, error, token, { unrecoverable, stack, removeOnFail });
   }

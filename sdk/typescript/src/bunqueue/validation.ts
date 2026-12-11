@@ -30,9 +30,11 @@
  *   intervals (sdk/CLAUDE.md rule 4).
  */
 
+import { resolveKeepJobsOption } from '../keep-jobs.js';
 import { legacyDelay, numericString } from '../legacy-coercion.js';
 import { clampPollTimeout } from '../sdk-clamps.js';
 import { assertDuration, describeValue } from '../timing.js';
+import type { WorkerOptions } from '../worker-types.js';
 import type { BunqueueOptions } from './types.js';
 
 type Fields = Readonly<Record<string, unknown>>;
@@ -49,6 +51,27 @@ export function validateBunqueueOptions<T, R>(options: BunqueueOptions<T, R>): v
   else if (options.limiter) validateRateLimit(options.limiter as unknown as Fields, 'limiter');
   const poll = (options as Fields).pollTimeout;
   if (poll !== undefined && poll !== null) clampPollTimeout(poll, 'Worker: pollTimeout');
+  resolveKeepJobsOption(options.removeOnComplete, 'removeOnComplete', 'Bunqueue: ');
+  resolveKeepJobsOption(options.removeOnFail, 'removeOnFail', 'Bunqueue: ');
+}
+
+/** Build WorkerOptions forwarded from Simple Mode options. */
+export function buildBunqueueWorkerOptions<T, R>(opts: BunqueueOptions<T, R>): WorkerOptions {
+  return {
+    ...(opts.connection ?? {}),
+    concurrency: opts.concurrency,
+    name: opts.workerName,
+    autorun: opts.autorun,
+    heartbeatIntervalS:
+      opts.heartbeatInterval !== undefined ? opts.heartbeatInterval / 1000 : undefined,
+    batchSize: opts.batchSize,
+    pollTimeoutMs: opts.pollTimeout,
+    minWaitMs: opts.minWaitMs,
+    minWaiting: opts.minWaiting,
+    tags: opts.tags,
+    removeOnComplete: opts.removeOnComplete,
+    removeOnFail: opts.removeOnFail,
+  };
 }
 
 function delay(fields: Fields, option: string): void {

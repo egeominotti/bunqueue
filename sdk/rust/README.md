@@ -35,7 +35,8 @@ cargo add bunqueue-client
 
 Requires Rust 1.85+ (edition 2024). Dependencies: `rmpv` (msgpack values),
 `rustls` with `rustls-native-certs` and `rustls-pemfile` (TLS, system trust
-store, PEM CA bundles), `getrandom` (flow job IDs), `serde_json`, `thiserror`.
+store, PEM CA bundles), `getrandom` (flow job IDs), `serde_core`, `serde_json`,
+`thiserror`.
 
 ## Quick start
 

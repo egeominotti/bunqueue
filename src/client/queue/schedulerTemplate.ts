@@ -8,6 +8,7 @@
  */
 
 import { CALLER_OPTION_NAMES, validateJobOptions } from '../../domain/job/options';
+import { normalizeKeepJobs } from '../../domain/types/jobs/retention';
 import type { CronJobOptions } from '../../domain/types/cron';
 import type { JobOptions } from '../types';
 
@@ -39,8 +40,12 @@ export function buildCronJobOptions(
   if (merged.timeout !== undefined) opts.timeout = merged.timeout;
   if (merged.delay !== undefined) opts.delay = merged.delay;
   if (merged.stallTimeout !== undefined) opts.stallTimeout = merged.stallTimeout;
-  if (typeof merged.removeOnComplete === 'boolean') opts.removeOnComplete = merged.removeOnComplete;
-  if (typeof merged.removeOnFail === 'boolean') opts.removeOnFail = merged.removeOnFail;
+  if (merged.removeOnComplete !== undefined) {
+    opts.removeOnComplete = normalizeKeepJobs(merged.removeOnComplete);
+  }
+  if (merged.removeOnFail !== undefined) {
+    opts.removeOnFail = normalizeKeepJobs(merged.removeOnFail);
+  }
   return Object.keys(opts).length > 0 ? opts : undefined;
 }
 
@@ -63,6 +68,8 @@ export function cronTemplateOptionsError(
       timeout: merged.timeout,
       delay: merged.delay,
       stallTimeout: merged.stallTimeout,
+      removeOnComplete: merged.removeOnComplete,
+      removeOnFail: merged.removeOnFail,
       dedup: jobTemplate?.opts?.deduplication,
     },
     '',

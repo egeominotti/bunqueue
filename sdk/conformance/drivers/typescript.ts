@@ -11,6 +11,7 @@ import {
   Queue,
   UnrecoverableError,
   Worker,
+  type WorkerOptions,
 } from '../../typescript/dist/index.js';
 
 type Req = { id: number; op: string } & Record<string, unknown>;
@@ -41,10 +42,16 @@ function deepThrow(n: number): never {
 async function processUntil(req: Req): Promise<void> {
   const queueName = String(req.queue);
   const behavior = String(req.behavior);
-  const until = (req.until ?? {}) as { completed?: number; failed?: number; dlq?: number };
+  const until = (req.until ?? {}) as {
+    completed?: number;
+    failed?: number;
+    dlq?: number;
+    processed?: number;
+  };
   const timeoutMs = Number(req.timeoutMs ?? 20_000);
   const queue = queueFor(queueName);
   const failedOnce = new Set<string>();
+  let processed = 0;
 
   const streamChunks = Array.isArray(req.streamChunks)
     ? (req.streamChunks as Array<{ data?: unknown; event?: unknown }>)
@@ -81,12 +88,24 @@ async function processUntil(req: Req): Promise<void> {
       ...(req.workerName !== undefined && req.workerName !== null
         ? { name: String(req.workerName) }
         : {}),
+      ...(req.removeOnComplete !== undefined
+        ? { removeOnComplete: req.removeOnComplete as WorkerOptions['removeOnComplete'] }
+        : {}),
+      ...(req.removeOnFail !== undefined
+        ? { removeOnFail: req.removeOnFail as WorkerOptions['removeOnFail'] }
+        : {}),
     }
   );
   worker.on('error', () => {});
-  worker.on('failed', () => {});
+  worker.on('completed', () => {
+    processed++;
+  });
+  worker.on('failed', () => {
+    processed++;
+  });
 
   const reached = async (): Promise<boolean> => {
+    if (until.processed !== undefined && processed < until.processed) return false;
     const counts = await queue.getJobCountsAsync();
     if (until.completed !== undefined && (counts.completed ?? 0) < until.completed) return false;
     if (until.failed !== undefined && (counts.failed ?? 0) < until.failed) return false;

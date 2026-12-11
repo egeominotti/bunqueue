@@ -4,6 +4,7 @@
  * same fields: defaults are omitted, except `backoff`, which every job has.
  */
 
+import { hasActiveKeepJobs, normalizeKeepJobs } from '../../domain/types/jobs/retention';
 import type { McpBackoff, SerializedJobOptions } from '../types/adapter';
 
 type OptionKey =
@@ -38,8 +39,10 @@ export function serializeJobOptions(job: JobOptionSource): SerializedJobOptions 
   if (typeof job.timeout === 'number') view.timeout = job.timeout;
   if (typeof job.stallTimeout === 'number') view.stallTimeout = job.stallTimeout;
   if (job.lifo === true) view.lifo = true;
-  if (job.removeOnComplete === true) view.removeOnComplete = true;
-  if (job.removeOnFail === true) view.removeOnFail = true;
+  const removeOnComplete = normalizeKeepJobs(job.removeOnComplete);
+  if (hasActiveKeepJobs(removeOnComplete)) view.removeOnComplete = removeOnComplete;
+  const removeOnFail = normalizeKeepJobs(job.removeOnFail);
+  if (hasActiveKeepJobs(removeOnFail)) view.removeOnFail = removeOnFail;
   if (Array.isArray(job.tags) && job.tags.length > 0) {
     view.tags = job.tags.filter((tag): tag is string => typeof tag === 'string');
   }

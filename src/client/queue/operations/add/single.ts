@@ -4,6 +4,7 @@ import type { TcpConnectionPool } from '../../../tcpPool';
 import type { Job, JobOptions } from '../../../types';
 import { toPublicJob } from '../../../types';
 import { jobId } from '../../../../domain/types/job';
+import { normalizeKeepJobs } from '../../../../domain/types/jobs/retention';
 import { createJobProxy } from '../../jobProxy';
 import type { AddContext } from '../../types/add';
 import {
@@ -31,9 +32,8 @@ export async function add<T>(
 
   if (context.embedded) {
     const manager = getSharedManager(context.opts.dataPath);
-    const removeOnComplete =
-      typeof merged.removeOnComplete === 'boolean' ? merged.removeOnComplete : false;
-    const removeOnFail = typeof merged.removeOnFail === 'boolean' ? merged.removeOnFail : false;
+    const removeOnComplete = normalizeKeepJobs(merged.removeOnComplete);
+    const removeOnFail = normalizeKeepJobs(merged.removeOnFail);
     const repeat = merged.repeat ? buildRepeatOptions(merged.repeat) : undefined;
 
     const job = await manager.push(context.name, {

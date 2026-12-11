@@ -1,5 +1,6 @@
 import { hostname } from 'node:os';
 import { processingTimeoutDelay } from '../../../domain/job/timeoutRule';
+import { hasActiveKeepJobs } from '../../../domain/types/jobs/retention';
 import { resolveJobWeight } from '../../../domain/types/jobWeight';
 import { safeInterval, safeTimeout, type SafeTimer } from '../../../shared/timers';
 import { isClientClosedError } from '../../tcp/errors';
@@ -127,8 +128,10 @@ export class WorkerExecution<T = unknown, R = unknown> extends WorkerPolling<T, 
       ackBatcher: this.ackBatcher,
       emitter: this,
       token: this.opts.useLocks ? delivery.token : undefined,
-      removeOnComplete: this.opts.removeOnComplete === true ? true : undefined,
-      removeOnFail: this.opts.removeOnFail === true ? true : undefined,
+      removeOnComplete: hasActiveKeepJobs(this.opts.removeOnComplete)
+        ? this.opts.removeOnComplete
+        : undefined,
+      removeOnFail: hasActiveKeepJobs(this.opts.removeOnFail) ? this.opts.removeOnFail : undefined,
       onAckQueued: () => this.queueAckCandidate(delivery),
       onAckUnavailable: () => this.retireAckCandidate(delivery),
       shouldAbandonOutcome: () => timedOut || this._forceClose || !this.isCurrentDelivery(delivery),

@@ -34,6 +34,7 @@ from .events import EventEmitter
 from .flow import FlowNode, FlowProducer
 from .job import Job
 from .queue import Queue
+from .retention import KeepJobs, KeepJobsPolicy
 from .simple import Bunqueue, CancellationManager, CancelSignal
 from .telemetry import TelemetryEvent, TelemetryHandler
 from .worker import Worker
@@ -61,6 +62,8 @@ __all__ = [
     "FlowNode",
     "FlowProducer",
     "Job",
+    "KeepJobs",
+    "KeepJobsPolicy",
     "Queue",
     "SerializationError",
     "TelemetryEvent",

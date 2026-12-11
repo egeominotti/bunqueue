@@ -5,6 +5,7 @@ import type { TlsOption } from './connection.js';
 import { isUnrecoverableError } from './errors.js';
 import { compact, compactDeep } from './frame.js';
 import type { Job } from './job.js';
+import { hasActiveKeepJobs, type KeepJobsPolicy } from './keep-jobs.js';
 import type { Observability } from './observability.js';
 
 export { isUnrecoverableError };
@@ -70,6 +71,10 @@ export interface WorkerOptions extends Observability {
   autorun?: boolean;
   /** Optional custom worker display name (trimmed, 1..256 chars, no NUL). */
   name?: string;
+  /** Retention policy on completion: boolean, max count (0 = immediate), or `{ age?, count?, limit? }`. */
+  removeOnComplete?: KeepJobsPolicy;
+  /** Retention policy on final failure: boolean, max count (0 = immediate), or `{ age?, count?, limit? }`. */
+  removeOnFail?: KeepJobsPolicy;
 }
 
 export interface ActiveDelivery {
@@ -85,7 +90,8 @@ export interface ActiveDelivery {
 export function buildFailCommand(
   id: string,
   token: string,
-  processorError: unknown
+  processorError: unknown,
+  removeOnFail?: KeepJobsPolicy
 ): { error: Error; command: Record<string, unknown> & { cmd: string } } {
   const isCrossRealmError =
     typeof processorError === 'object' &&
@@ -114,6 +120,7 @@ export function buildFailCommand(
     error: error.message || error.name,
     stack,
     unrecoverable: isUnrecoverableError(processorError) ? true : undefined,
+    removeOnFail: hasActiveKeepJobs(removeOnFail) ? removeOnFail : undefined,
   }) as Record<string, unknown> & { cmd: string };
   return { error, command };
 }

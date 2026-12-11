@@ -62,6 +62,7 @@ dependencies = [
  "rustls",
  "rustls-native-certs",
  "rustls-pemfile",
+ "serde_core",
  "serde_json",
  "thiserror",
 ]

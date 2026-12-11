@@ -1,7 +1,7 @@
 import type { Shard } from '../../domain/queue/shard';
 import type { FlowFailureRecord } from '../../domain/types/flow';
 import type { FailureReason } from '../../domain/types/dlq';
-import type { Job, JobId, JobLock } from '../../domain/types/job';
+import type { Job, JobId, JobLock, KeepJobsPolicy } from '../../domain/types/job';
 import type { EventType, JobEvent, JobLocation } from '../../domain/types/queue';
 import type { SqliteStorage } from '../../infrastructure/persistence/sqlite';
 import type { RWLock } from '../../shared/lock';
@@ -24,6 +24,8 @@ export interface AckContext {
   maxDependencyCompletions: number;
   jobResults: MapLike<JobId, unknown>;
   jobResultQueues: Map<JobId, string>;
+  jobLogs?: MapLike<JobId, unknown>;
+  jobLogQueues?: Map<JobId, string>;
   dependencyResults: DependencyResultTracker;
   /** Memory-only results of jobs removed on completion; absent in contexts without one. */
   removedResults?: RemovedResults;
@@ -60,11 +62,11 @@ export interface ExtractedJob<T = unknown> {
   id: JobId;
   job: Job;
   result?: T;
-  removeOnComplete?: boolean;
+  removeOnComplete?: KeepJobsPolicy;
 }
 
 export interface CompletionOptions {
-  removeOnComplete?: boolean;
+  removeOnComplete?: KeepJobsPolicy;
   /** Internal lease identity used only to match a retired cron generation. */
   leaseToken?: string;
 }
@@ -103,6 +105,8 @@ export interface FinalizeContext {
   maxDependencyCompletions: number;
   jobResults: MapLike<JobId, unknown>;
   jobResultQueues: Map<JobId, string>;
+  jobLogs?: MapLike<JobId, unknown>;
+  jobLogQueues?: Map<JobId, string>;
   dependencyResults?: DependencyResultTracker;
   removedResults?: RemovedResults;
   jobIndex: Map<JobId, JobLocation>;
@@ -140,7 +144,7 @@ export interface FailJobOptions {
   unrecoverable?: boolean;
   stack?: string[];
   failureReason?: FailureReason;
-  removeOnFail?: boolean;
+  removeOnFail?: KeepJobsPolicy;
   leaseToken?: string;
   enforceLease?: boolean;
   /** Runs synchronously while the exact processing generation is claimed. */

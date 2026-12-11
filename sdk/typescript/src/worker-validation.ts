@@ -3,6 +3,7 @@
  * Split from `validation.ts` to keep each module focused and within the 250-line cap.
  */
 
+import { type KeepJobsPolicy, resolveKeepJobsOption } from './keep-jobs.js';
 import { legacyDelay, numericString } from './legacy-coercion.js';
 import { clampBatchSize, clampPollTimeout, heartbeatSeconds } from './sdk-clamps.js';
 import { assertDuration, assertInteger, describeValue } from './timing.js';
@@ -33,6 +34,10 @@ export interface ResolvedWorkerOptions {
   minWaiting: number;
   /** Deduplicated capability tags required on claimed jobs (`undefined` = unfiltered). */
   tags: readonly string[] | undefined;
+  /** Worker-level completion retention policy (`undefined` = unset). */
+  removeOnComplete: KeepJobsPolicy | undefined;
+  /** Worker-level failure retention policy (`undefined` = unset). */
+  removeOnFail: KeepJobsPolicy | undefined;
 }
 
 export function resolveWorkerOptions(opts: WorkerOptions): ResolvedWorkerOptions {
@@ -56,6 +61,8 @@ export function resolveWorkerOptions(opts: WorkerOptions): ResolvedWorkerOptions
     minWaitMs: resolvePullPredicate(opts.minWaitMs, 'minWaitMs'),
     minWaiting: resolvePullPredicate(opts.minWaiting, 'minWaiting'),
     tags: resolvePullTags(opts.tags),
+    removeOnComplete: resolveKeepJobsOption(opts.removeOnComplete, 'removeOnComplete', 'Worker: '),
+    removeOnFail: resolveKeepJobsOption(opts.removeOnFail, 'removeOnFail', 'Worker: '),
   };
 }
 

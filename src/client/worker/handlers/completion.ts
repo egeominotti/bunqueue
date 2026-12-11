@@ -1,4 +1,5 @@
 import type { Job as InternalJob } from '../../../domain/types/job';
+import { hasActiveKeepJobs, type KeepJobsPolicy } from '../../../domain/types/jobs/retention';
 import { UnrecoverableError } from '../../errors';
 import { getSharedManager } from '../../manager';
 import type { AckBatcher } from '../ackBatcher';
@@ -24,7 +25,7 @@ interface MoveToFailedHandlerOptions {
   tcp: TcpConnection | null;
   internalJob: InternalJob;
   token: string | null | undefined;
-  removeOnFail: boolean | undefined;
+  removeOnFail: KeepJobsPolicy | undefined;
   onCalled: (error: Error) => void;
   onIgnored: () => void;
 }
@@ -56,7 +57,7 @@ export function createMoveToFailedHandler(
         ...(wireStack ? { stack: wireStack } : {}),
         ...(token ? { token } : {}),
         ...(unrecoverable ? { unrecoverable: true } : {}),
-        ...(removeOnFail ? { removeOnFail: true } : {}),
+        ...(hasActiveKeepJobs(removeOnFail) ? { removeOnFail } : {}),
       });
       if (response.ok !== true) {
         throw new Error(typeof response.error === 'string' ? response.error : 'FAIL failed');
@@ -76,7 +77,7 @@ interface MoveToCompletedHandlerOptions {
   ackBatcher: AckBatcher;
   internalJob: InternalJob;
   token: string | null | undefined;
-  removeOnComplete: boolean | undefined;
+  removeOnComplete: KeepJobsPolicy | undefined;
   onAckQueued?: () => void;
   onCalled: (value: unknown) => void;
   onIgnored: () => void;

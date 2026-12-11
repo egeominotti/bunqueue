@@ -1,5 +1,5 @@
 import { FailureReason } from '../../domain/types/dlq';
-import type { JobId } from '../../domain/types/job';
+import type { JobId, KeepJobsPolicy } from '../../domain/types/job';
 import type { AckBatchOutcome, AckOutcome, CompletionOptions } from '../types/ack';
 import { applyPostgresBatchCompletion } from './batchSnapshot';
 import { PostgresQueueManagerQueries } from './queries';
@@ -37,7 +37,7 @@ export class PostgresQueueManagerTerminalDelivery extends PostgresQueueManagerQu
     token?: string,
     unrecoverable = false,
     stack?: string[],
-    removeOnFail?: boolean
+    removeOnFail?: KeepJobsPolicy
   ): Promise<AckOutcome> {
     return await this.runPostgresOperation(
       () => this.failPostgres(id, error, token, { unrecoverable, stack, removeOnFail }),
@@ -260,7 +260,7 @@ export class PostgresQueueManagerTerminalDelivery extends PostgresQueueManagerQu
     options: {
       unrecoverable?: boolean;
       stack?: string[];
-      removeOnFail?: boolean;
+      removeOnFail?: KeepJobsPolicy;
       failureReason?: FailureReason;
     }
   ): Promise<AckOutcome> {

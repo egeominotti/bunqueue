@@ -248,10 +248,18 @@ describe('parseJobFromResponse', () => {
       expect(result.lifo).toBe(false);
     });
 
-    test('removeOnFail is always false', () => {
-      const resp = { ...makeFullResponse(), removeOnFail: true };
-      const result = parseJobFromResponse(resp, 'q');
-      expect(result.removeOnFail).toBe(false);
+    test('removeOnFail parses KeepJobs policies and defaults to false when omitted', () => {
+      expect(
+        parseJobFromResponse({ ...makeFullResponse(), removeOnFail: true }, 'q').removeOnFail
+      ).toBe(true);
+      expect(
+        parseJobFromResponse({ ...makeFullResponse(), removeOnFail: 5 }, 'q').removeOnFail
+      ).toBe(5);
+      expect(
+        parseJobFromResponse({ ...makeFullResponse(), removeOnFail: { age: 60, count: 10 } }, 'q')
+          .removeOnFail
+      ).toEqual({ age: 60, count: 10 });
+      expect(parseJobFromResponse(makeFullResponse(), 'q').removeOnFail).toBe(false);
     });
 
     test('stallCount is always 0', () => {

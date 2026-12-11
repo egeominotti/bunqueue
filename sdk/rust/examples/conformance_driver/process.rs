@@ -74,6 +74,12 @@ pub fn process_until(
             ));
         }
     };
+    let remove_on_complete = crate::conformance_options::parse_keep_jobs(
+        &request["removeOnComplete"],
+        "removeOnComplete",
+    )?;
+    let remove_on_fail =
+        crate::conformance_options::parse_keep_jobs(&request["removeOnFail"], "removeOnFail")?;
     let timeout_ms = request["timeoutMs"].as_i64().unwrap_or(20_000).max(0) as u64;
     let worker = Worker::new(
         queue_name,
@@ -86,6 +92,8 @@ pub fn process_until(
             min_wait_ms,
             min_waiting,
             tags,
+            remove_on_complete,
+            remove_on_fail,
             ..Default::default()
         },
     );
@@ -93,6 +101,7 @@ pub fn process_until(
     let handle = thread::spawn(move || runner.run());
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let until = &request["until"];
+    let target_processed = until["processed"].as_u64().unwrap_or(0);
     let mut reached = false;
     while Instant::now() < deadline {
         let counts = queue.get_job_counts().unwrap_or_default();
@@ -100,7 +109,11 @@ pub fn process_until(
         let failed = count(&counts, "failed") >= until["failed"].as_i64().unwrap_or(0);
         let dlq = queue.get_dlq(None).map(|v| v.len()).unwrap_or(0)
             >= until["dlq"].as_u64().unwrap_or(0) as usize;
-        if completed && failed && dlq {
+        let processed = worker
+            .processed_count()
+            .saturating_add(worker.failed_count())
+            >= target_processed;
+        if completed && failed && dlq && processed {
             reached = true;
             break;
         }

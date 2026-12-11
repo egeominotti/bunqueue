@@ -14,6 +14,7 @@ from .ack_batcher import AckBatcher
 from .connection import Connection, TlsOption
 from .events import EventEmitter, Listener
 from .job import Job
+from .retention import KeepJobsPolicy, normalize_keep_jobs, validate_keep_jobs
 from .sdk_clamps import clamp_batch_size
 from .telemetry import TelemetryHandler
 from .worker_errors import report_pull_error
@@ -59,12 +60,22 @@ class Worker(EventEmitter, WorkerRuntime):
         min_wait_ms: int = 0,
         min_waiting: int = 0,
         tags: Optional[Sequence[str]] = None,
+        remove_on_complete: Optional[KeepJobsPolicy] = None,
+        remove_on_fail: Optional[KeepJobsPolicy] = None,
     ) -> None:
         super().__init__()
         if concurrency < 1:
             raise ValueError("concurrency must be >= 1")
         if group is not None and not isinstance(group, dict):
             raise TypeError(f"group must be a dict or None (got {type(group).__name__})")
+        validate_keep_jobs(remove_on_complete, "remove_on_complete", "Worker: ")
+        validate_keep_jobs(remove_on_fail, "remove_on_fail", "Worker: ")
+        self.remove_on_complete: Optional[KeepJobsPolicy] = (
+            normalize_keep_jobs(remove_on_complete) if remove_on_complete is not None else None
+        )
+        self.remove_on_fail: Optional[KeepJobsPolicy] = (
+            normalize_keep_jobs(remove_on_fail) if remove_on_fail is not None else None
+        )
         self.queue = queue
         self.processor = processor
         self.concurrency = concurrency

@@ -30,6 +30,7 @@ import {
   isConnectionLike,
   mapNotFound,
   normalizeAdminOptions,
+  normalizeCronJobOptions,
 } from './admin-options.js';
 import { Connection } from './connection.js';
 import type { Command, ConnectionLike, Response } from './connection-types.js';
@@ -155,14 +156,12 @@ export class BrokerAdmin {
   }
   async addCron(input: AddCronInput): Promise<CronInfo> {
     const dedup = input.dedup ? compactDeep(input.dedup as Record<string, unknown>) : undefined;
-    const jobOptions = input.jobOptions
-      ? compactDeep(input.jobOptions as Record<string, unknown>)
-      : undefined;
+    const jobOptions = normalizeCronJobOptions(input.jobOptions);
     const r = await this.call(
       compact({
         ...input,
         dedup: dedup && Object.keys(dedup).length > 0 ? dedup : undefined,
-        jobOptions: jobOptions && Object.keys(jobOptions).length > 0 ? jobOptions : undefined,
+        jobOptions,
         cmd: 'Cron',
       }) as Command
     );

@@ -2,6 +2,7 @@ import type { TransactionSQL } from 'bun';
 import {
   createJob,
   generateJobId,
+  isImmediateKeepJobs,
   MAX_TIMELINE_ENTRIES,
   type JobId,
 } from '../../../domain/types/job';
@@ -63,7 +64,7 @@ function prepareCompletions(
     if (job.timeline.length < MAX_TIMELINE_ENTRIES) {
       job.timeline.push({ state: 'completed', timestamp: now });
     }
-    const removed = job.removeOnComplete || input.removeOnComplete === true;
+    const removed = isImmediateKeepJobs(job.removeOnComplete, input.removeOnComplete);
     applied.push({
       input,
       job,

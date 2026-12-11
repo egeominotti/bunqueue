@@ -1,8 +1,10 @@
+import type { KeepJobsPolicy } from '../../../domain/types/jobs/retention';
+
 export interface PendingAck {
   id: string;
   result: unknown;
   token?: string;
-  removeOnComplete?: boolean;
+  removeOnComplete?: KeepJobsPolicy;
   resolve: (applied: boolean) => void;
   reject: (error: Error) => void;
 }

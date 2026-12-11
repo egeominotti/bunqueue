@@ -1,5 +1,6 @@
 /** Pure payload/name/option decoding helpers for raw server job records. */
 
+import { normalizeKeepJobs } from './keep-jobs.js';
 import type { JobOptions } from './types.js';
 
 export type JobRaw = Record<string, unknown>;
@@ -27,6 +28,12 @@ export function readJobOpts(raw: JobRaw): JobOptions {
   if (raw.groupId !== undefined && raw.groupId !== null) opts.groupId = String(raw.groupId);
   const weight = readJobWeight(raw);
   if (weight !== undefined) opts.weight = weight;
+  if (raw.removeOnComplete !== undefined) {
+    opts.removeOnComplete = normalizeKeepJobs(raw.removeOnComplete);
+  }
+  if (raw.removeOnFail !== undefined) {
+    opts.removeOnFail = normalizeKeepJobs(raw.removeOnFail);
+  }
   return opts;
 }
 

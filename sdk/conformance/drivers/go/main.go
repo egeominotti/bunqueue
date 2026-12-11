@@ -33,7 +33,11 @@ func handle(req map[string]any) (map[string]any, bool, error) {
 		}
 		return map[string]any{}, false, nil
 	case "add":
-		job, err := queueFor(str(req["queue"])).Add(str(req["name"]), req["data"], toOptsWithWeight(mapOf(req["opts"]), req))
+		opts, err := toOptsWithWeight(mapOf(req["opts"]), req)
+		if err != nil {
+			return nil, false, err
+		}
+		job, err := queueFor(str(req["queue"])).Add(str(req["name"]), req["data"], opts)
 		if err != nil {
 			return nil, false, err
 		}
@@ -42,10 +46,14 @@ func handle(req map[string]any) (map[string]any, bool, error) {
 		var entries []bunqueue.BulkEntry
 		for _, raw := range sliceOf(req["entries"]) {
 			entry := mapOf(raw)
+			opts, err := toOptsWithWeight(mapOf(entry["opts"]), entry)
+			if err != nil {
+				return nil, false, err
+			}
 			entries = append(entries, bunqueue.BulkEntry{
 				Name: str(entry["name"]),
 				Data: entry["data"],
-				Opts: toOptsWithWeight(mapOf(entry["opts"]), entry),
+				Opts: opts,
 			})
 		}
 		ids, err := queueFor(str(req["queue"])).AddBulk(entries)
@@ -133,6 +141,10 @@ func handle(req map[string]any) (map[string]any, bool, error) {
 	case "upsertScheduler":
 		repeat := mapOf(req["repeat"])
 		template := mapOf(req["template"])
+		opts, err := toOpts(mapOf(template["opts"]))
+		if err != nil {
+			return nil, false, err
+		}
 		return map[string]any{}, false, queueFor(str(req["queue"])).UpsertJobScheduler(
 			str(req["schedulerId"]),
 			bunqueue.SchedulerRepeat{
@@ -144,7 +156,7 @@ func handle(req map[string]any) (map[string]any, bool, error) {
 			bunqueue.SchedulerTemplate{
 				Name: str(template["name"]),
 				Data: template["data"],
-				Opts: toOpts(mapOf(template["opts"])),
+				Opts: opts,
 			},
 		)
 	case "getScheduler":

@@ -1,4 +1,4 @@
-import type { JobId } from '../../../domain/types/job';
+import type { JobId, KeepJobsPolicy } from '../../../domain/types/job';
 import {
   getPostgresQueueState,
   setPostgresConcurrency,
@@ -42,6 +42,7 @@ import {
 import { recoverExpiredPostgresLeases } from './recovery';
 import { getPostgresFlowFailureValues } from './flowFailures';
 import { PostgresLeaseStore } from './leaseStore';
+import { runPostgresCompletionKeepJobs } from './keepJobsRetention';
 import { cleanPostgresQueue, purgePostgresDlq } from './maintenance';
 import { maintainPostgresDlq } from './dlqLifecycle';
 import { addPostgresJobLog, clearPostgresJobLogs, getPostgresJobLogs } from './logs';
@@ -146,12 +147,11 @@ export class PostgresQueueStore extends PostgresLeaseStore {
     await this.initialize();
     return await databaseNow(this.context.sql);
   }
-  async complete(id: JobId, token: string, result?: unknown, remove = false) {
+  async complete(id: JobId, token: string, result?: unknown, remove: KeepJobsPolicy = false) {
     await this.initialize();
     const transition = await completePostgresJob(this.context, id, token, result, remove);
-    if (transition.applied && (remove || transition.job?.removeOnComplete)) {
-      await pruneCompletionTombstones(this.context);
-    }
+    if (transition.applied && transition.removed) await pruneCompletionTombstones(this.context);
+    else await runPostgresCompletionKeepJobs(this.context, [transition], [remove]);
     if (transition.applied && transition.job?.groupId) await pruneInactiveGroups(this.context);
     return transition;
   }
@@ -161,6 +161,11 @@ export class PostgresQueueStore extends PostgresLeaseStore {
     if (transitions.some((transition) => transition.applied && transition.removed)) {
       await pruneCompletionTombstones(this.context);
     }
+    await runPostgresCompletionKeepJobs(
+      this.context,
+      transitions,
+      items.map((item) => item.removeOnComplete)
+    );
     if (transitions.some((transition) => transition.applied && transition.job?.groupId)) {
       await pruneInactiveGroups(this.context);
     }

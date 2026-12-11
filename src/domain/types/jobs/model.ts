@@ -1,3 +1,5 @@
+import type { KeepJobsPolicy } from './retention';
+
 export type JobId = string & { readonly __brand: 'JobId' };
 export type LockToken = string & { readonly __brand: 'LockToken' };
 /** Only the scheduler can attach a cron origin to an admission. */
@@ -69,8 +71,8 @@ export interface Job {
   progress: number;
   progressMessage: string | null;
   stacktrace: string[] | null;
-  readonly removeOnComplete: boolean;
-  readonly removeOnFail: boolean;
+  readonly removeOnComplete: KeepJobsPolicy;
+  readonly removeOnFail: KeepJobsPolicy;
   readonly repeat: RepeatConfig | null;
   lastHeartbeat: number;
   readonly stallTimeout: number | null;
@@ -117,8 +119,8 @@ export interface JobInput {
   groupId?: string;
   groupMaxSize?: number;
   lifo?: boolean;
-  removeOnComplete?: boolean;
-  removeOnFail?: boolean;
+  removeOnComplete?: KeepJobsPolicy;
+  removeOnFail?: KeepJobsPolicy;
   stallTimeout?: number;
   repeat?: {
     every?: number;

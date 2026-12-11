@@ -1,7 +1,7 @@
 use rmpv::Value;
 
 use crate::wire::{MAX_SAFE_INT, Map, map};
-use crate::{Error, Result};
+use crate::{Error, KeepJobs, Result};
 
 #[derive(Clone, Debug)]
 pub enum Backoff {
@@ -59,6 +59,8 @@ pub struct JobOptions {
     pub lifo: Option<bool>,
     pub remove_on_complete: Option<bool>,
     pub remove_on_fail: Option<bool>,
+    pub remove_on_complete_policy: Option<KeepJobs>,
+    pub remove_on_fail_policy: Option<KeepJobs>,
     pub stall_timeout: Option<i64>,
     pub durable: Option<bool>,
     pub repeat: Option<Value>,
@@ -104,6 +106,8 @@ impl JobOptions {
             lifo,
             remove_on_complete,
             remove_on_fail,
+            remove_on_complete_policy,
+            remove_on_fail_policy,
             stall_timeout,
             durable,
             repeat,
@@ -137,6 +141,8 @@ impl JobOptions {
             && lifo.is_none()
             && remove_on_complete.is_none()
             && remove_on_fail.is_none()
+            && remove_on_complete_policy.is_none()
+            && remove_on_fail_policy.is_none()
             && stall_timeout.is_none()
             && durable.is_none()
             && repeat.is_none()
@@ -207,6 +213,7 @@ impl JobOptions {
             return Ok(Vec::new());
         }
         self.validate_weight()?;
+        self.validate_retention()?;
         let (unique_key, dedup_value) = self.dedup_wire()?;
         let custom_key = if bulk { "customId" } else { "jobId" };
         let mut out = Vec::new();
@@ -238,8 +245,8 @@ impl JobOptions {
             "groupId" => self.group_id.as_deref().map(Value::from),
             "groupMaxSize" => self.group_max_size.map(Value::from),
             "lifo" => self.lifo.map(Value::from),
-            "removeOnComplete" => self.remove_on_complete.map(Value::from),
-            "removeOnFail" => self.remove_on_fail.map(Value::from),
+            "removeOnComplete" => self.effective_remove_on_complete().as_ref().map(KeepJobs::to_value),
+            "removeOnFail" => self.effective_remove_on_fail().as_ref().map(KeepJobs::to_value),
             "stallTimeout" => self.stall_timeout.map(Value::from),
             "durable" => self.durable.map(Value::from),
             "repeat" => self.repeat.as_ref().filter(|v| !v.is_nil()).cloned(),

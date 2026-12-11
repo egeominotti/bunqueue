@@ -6,6 +6,7 @@
 
 import type { TlsOption } from '../connection.js';
 import type { Job } from '../job.js';
+import type { KeepJobsPolicy } from '../keep-jobs.js';
 import type { JobOptions } from '../types.js';
 import type { Processor } from '../worker-types.js';
 
@@ -182,8 +183,8 @@ export interface BunqueueOptions<T = unknown, R = unknown> {
   /** Only claim jobs carrying every specified tag (`job.tags @> tags`, non-empty strings). */
   tags?: readonly string[];
   limiter?: RateLimiterOptions;
-  removeOnComplete?: boolean;
-  removeOnFail?: boolean;
+  removeOnComplete?: KeepJobsPolicy;
+  removeOnFail?: KeepJobsPolicy;
   retry?: RetryConfig;
   circuitBreaker?: CircuitBreakerConfig;
   ttl?: JobTtlConfig;

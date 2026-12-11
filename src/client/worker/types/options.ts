@@ -1,4 +1,9 @@
-import type { BatchWorkerOptions, ConnectionOptions, GroupWorkerOptions } from '../../types';
+import type {
+  BatchWorkerOptions,
+  ConnectionOptions,
+  GroupWorkerOptions,
+  KeepJobs,
+} from '../../types';
 import type { PullFilterOptions } from '../../../domain/types/pullFilter';
 
 export interface ExtendedWorkerOptions {
@@ -15,8 +20,8 @@ export interface ExtendedWorkerOptions {
   drainDelay: number;
   lockDuration: number;
   maxStalledCount: number;
-  removeOnComplete?: boolean | number | { age?: number; count?: number };
-  removeOnFail?: boolean | number | { age?: number; count?: number };
+  removeOnComplete?: boolean | number | KeepJobs;
+  removeOnFail?: boolean | number | KeepJobs;
   connection?: ConnectionOptions;
   group?: GroupWorkerOptions;
   batch?: Required<BatchWorkerOptions>;

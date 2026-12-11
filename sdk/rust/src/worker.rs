@@ -1,4 +1,3 @@
-use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -6,97 +5,19 @@ use rmpv::Value;
 
 use crate::worker_limits::{idle_delay, normalize_options, validate_pull_tags};
 use crate::worker_name::validate_worker_name;
+pub use crate::worker_options::{
+    LockRenewalFailedCallback, LocksRenewedCallback, Processor, WorkerOptions,
+};
 use crate::worker_pool::{PoolContext, WorkerPoolHandle};
 use crate::worker_pull::RunStepError;
 #[cfg(test)]
 pub(crate) use crate::worker_runtime::join_all;
 use crate::worker_runtime::{RunGuard, WorkerStats, clamped_deadline, generate_worker_id};
 use crate::worker_state::WorkerSync;
-use crate::{Connection, ConnectionOptions, Job, ProcessError, Result};
+use crate::{Connection, Job, ProcessError, Result};
 
 pub(crate) const CLOSE_DRAIN_CAP: Duration = Duration::from_secs(5);
 const POST_FORCE_CLOSE_JOIN_GRACE: Duration = Duration::from_millis(50);
-
-pub type Processor =
-    Arc<dyn Fn(Job) -> std::result::Result<Value, ProcessError> + Send + Sync + 'static>;
-
-/// Callback invoked at most once per active delivery when the broker definitively
-/// rejects lease renewal for one or more job IDs.
-pub type LockRenewalFailedCallback = Arc<dyn Fn(Vec<String>) + Send + Sync + 'static>;
-
-/// Callback invoked when one or more active job leases are renewed.
-pub type LocksRenewedCallback = Arc<dyn Fn(Vec<String>) + Send + Sync + 'static>;
-
-#[derive(Clone)]
-pub struct WorkerOptions {
-    pub connection: ConnectionOptions,
-    pub concurrency: usize,
-    pub batch_size: usize,
-    /// Long poll in ms, clamped to 0..=30000. After an empty pull `run` waits
-    /// 10 ms (50 ms when 0, a non-blocking pull), like the main client.
-    pub poll_timeout_ms: i64,
-    /// Lease length in ms; a value <= 0 falls back to the 30000 default.
-    pub lock_ttl_ms: i64,
-    pub heartbeat_interval: Option<Duration>,
-    /// Optional human-readable worker name (trimmed, 1..=256 UTF-16 code units,
-    /// no NUL). Sent on `RegisterWorker` and as `workerName` on `PULLB`.
-    pub name: Option<String>,
-    /// Only claim ready jobs whose `runAt <= now - min_wait_ms` (0 disables;
-    /// clamped to JS `Number.MAX_SAFE_INTEGER`).
-    pub min_wait_ms: u64,
-    /// Only claim when ready non-expired queue depth is at least `min_waiting`
-    /// (0 disables; clamped to JS `Number.MAX_SAFE_INTEGER`).
-    pub min_waiting: usize,
-    /// Only claim jobs carrying every specified tag (`job.tags @> tags`; empty
-    /// disables and omits `tags` from `PULLB`).
-    pub tags: Vec<String>,
-    /// Optional callback invoked when the broker definitively rejects lease renewal.
-    pub on_lock_renewal_failed: Option<LockRenewalFailedCallback>,
-    /// Optional callback invoked when active job leases are renewed.
-    pub on_locks_renewed: Option<LocksRenewedCallback>,
-}
-
-impl Default for WorkerOptions {
-    fn default() -> Self {
-        Self {
-            connection: ConnectionOptions::default(),
-            concurrency: 4,
-            batch_size: 10,
-            poll_timeout_ms: 5_000,
-            lock_ttl_ms: 30_000,
-            heartbeat_interval: Some(Duration::from_secs(10)),
-            name: None,
-            min_wait_ms: 0,
-            min_waiting: 0,
-            tags: Vec::new(),
-            on_lock_renewal_failed: None,
-            on_locks_renewed: None,
-        }
-    }
-}
-
-impl fmt::Debug for WorkerOptions {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("WorkerOptions")
-            .field("connection", &self.connection)
-            .field("concurrency", &self.concurrency)
-            .field("batch_size", &self.batch_size)
-            .field("poll_timeout_ms", &self.poll_timeout_ms)
-            .field("lock_ttl_ms", &self.lock_ttl_ms)
-            .field("heartbeat_interval", &self.heartbeat_interval)
-            .field("name", &self.name)
-            .field("min_wait_ms", &self.min_wait_ms)
-            .field("min_waiting", &self.min_waiting)
-            .field("tags", &self.tags)
-            .field(
-                "on_lock_renewal_failed",
-                &self.on_lock_renewal_failed.is_some(),
-            )
-            .field("on_locks_renewed", &self.on_locks_renewed.is_some())
-            .finish()
-    }
-}
 
 #[derive(Clone)]
 pub struct Worker {
@@ -158,9 +79,20 @@ impl Worker {
         self.options.batch_size
     }
 
+    /// Number of jobs whose `ACK` / `ACKB` completion was applied by the broker.
+    pub fn processed_count(&self) -> u64 {
+        self.stats.processed()
+    }
+
+    /// Number of jobs whose `FAIL` outcome was applied by the broker.
+    pub fn failed_count(&self) -> u64 {
+        self.stats.failed()
+    }
+
     pub fn run(&self) -> Result<()> {
         validate_worker_name(self.options.name.as_deref())?;
         validate_pull_tags(&self.options.tags)?;
+        self.options.validate_retention()?;
         let run_guard = self.sync.try_enter_run()?;
         if self.sync.is_stopped() {
             self.finish_run(run_guard);
@@ -224,6 +156,7 @@ impl Worker {
     pub fn run_once(&self) -> Result<usize> {
         validate_worker_name(self.options.name.as_deref())?;
         validate_pull_tags(&self.options.tags)?;
+        self.options.validate_retention()?;
         let outcome = self.run_once_inner().map_err(RunStepError::into_error);
         if self.sync.take_deferred_close_if_idle() {
             self.finish_close();

@@ -25,6 +25,7 @@ Numeric strings coerce before job-option rules and `ChangeDelay`/`MoveToDelayed`
 | `backoff` | Finite `>= 0`, or `{ type, delay?, maxDelay? }`: missing `delay` defaults to `1000` ms, `delay >= 0`, `maxDelay` in `0..86_400_000` ms (`'fixed'` fixed, all others exponential) |
 | `timestamp` | Finite within `±MAX_JOB_DURATION_MS` |
 | `groupMaxSize` / `weight` | Positive safe integer (`weight` default `1`, omitted on wire/CompactJob when `1`) |
+| `removeOnComplete` / `removeOnFail` | `boolean`, safe integer `>= -1` (`0` = immediate removal, `-1` = keep all, `N > 0` = keep newest `N`), or `{ age?: number >= 0, count?: int >= -1, limit?: int >= 1 }` (`age` in seconds, default `limit = 1000`); persisted via SQLite `extended_options` and PostgreSQL `payload` with zero schema migrations |
 | `dedup.ttl`, `debounceTtl` / `repeat.every` | Finite clamped to `±MAX_JOB_DURATION_MS` / positive finite clamped to `MAX_JOB_DURATION_MS` |
 | `ChangeDelay` / `MoveToDelayed` `delay` | Required finite, clamped to `±MAX_JOB_DURATION_MS` (SQLite keeps past `runAt`; PG clamps negative to `now`; `moveToDelayed(timestamp)` uses `max(0, timestamp - now)`) |
 | `lockTtl`, `ExtendLock(s)` / `JobHeartbeat` `duration` | Any finite number (strings/`NaN`/`Infinity` rejected; omitted = default TTL; `JobHeartbeat` `0` = no change) |

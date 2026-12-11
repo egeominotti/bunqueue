@@ -209,6 +209,7 @@ fn pending(id: &str) -> PendingAck {
         id: id.to_owned(),
         token: "tok".to_owned(),
         result: Value::Nil,
+        remove_on_complete: None,
         queued_at: Instant::now(),
         waiter: AckWaiter::new(),
     }

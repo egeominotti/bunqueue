@@ -8,7 +8,7 @@ use rmpv::Value;
 
 use crate::worker_ack_outcome::flush_batch;
 use crate::worker_pool::PoolContext;
-use crate::{Error, Result};
+use crate::{Error, KeepJobs, Result};
 
 const MAX_ACK_BATCH_SIZE: usize = 1_000;
 const ACK_COALESCE_WINDOW: Duration = Duration::from_micros(250);
@@ -52,6 +52,7 @@ pub(crate) struct PendingAck {
     pub(crate) id: String,
     pub(crate) token: String,
     pub(crate) result: Value,
+    pub(crate) remove_on_complete: Option<KeepJobs>,
     pub(crate) queued_at: Instant,
     pub(crate) waiter: Arc<AckWaiter>,
 }
@@ -203,11 +204,18 @@ impl AckBatcher {
             drop(guard);
             return Err(Error::Closed);
         }
+        let remove_on_complete = ctx
+            .options
+            .remove_on_complete
+            .as_ref()
+            .map(KeepJobs::normalize)
+            .filter(KeepJobs::is_active);
         guard.queue.push_back(PendingAck {
             delivery_id,
             id,
             token,
             result,
+            remove_on_complete,
             queued_at: Instant::now(),
             waiter: waiter.clone(),
         });

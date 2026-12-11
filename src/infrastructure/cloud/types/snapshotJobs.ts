@@ -1,3 +1,5 @@
+import type { KeepJobsPolicy } from '../../../domain/types/jobs/retention';
+
 export interface SnapshotTimelineEntry {
   state: string;
   timestamp: number;
@@ -39,8 +41,8 @@ export interface SnapshotJob {
   lastHeartbeat?: number;
   stallCount?: number;
   stallTimeout?: number;
-  removeOnComplete?: boolean;
-  removeOnFail?: boolean;
+  removeOnComplete?: KeepJobsPolicy;
+  removeOnFail?: KeepJobsPolicy;
   lifo?: boolean;
   backoffConfig?: unknown;
   repeat?: unknown;

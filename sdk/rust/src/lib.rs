@@ -13,6 +13,8 @@ mod flow_commit;
 mod flow_plan;
 mod job;
 mod job_stream;
+mod keep_jobs;
+mod keep_jobs_serde;
 mod options;
 mod options_cron;
 mod queue;
@@ -31,6 +33,7 @@ mod worker_ack_outcome;
 mod worker_lifecycle;
 mod worker_limits;
 mod worker_name;
+mod worker_options;
 mod worker_outcome;
 mod worker_pool;
 mod worker_pool_sync;
@@ -46,6 +49,8 @@ mod flow_plan_boundary_tests;
 mod flow_plan_tests;
 #[cfg(test)]
 mod job_stream_tests;
+#[cfg(test)]
+mod keep_jobs_tests;
 #[cfg(test)]
 mod name_data_tests;
 #[cfg(test)]
@@ -67,6 +72,8 @@ mod worker_ack_outcome_tests;
 #[cfg(test)]
 mod worker_join_tests;
 #[cfg(test)]
+mod worker_keep_jobs_tests;
+#[cfg(test)]
 mod worker_lock_renewal_tests;
 #[cfg(test)]
 mod worker_name_tests;
@@ -87,6 +94,7 @@ pub use job_stream::{
     DEFAULT_STREAM_EVENT, JobStreamChunk, JobStreamEvent, JobStreamReceipt, JobStreamResult,
     MAX_STREAM_CHUNK_BYTES, MAX_STREAM_CHUNKS_PER_JOB, MAX_STREAM_EVENT_LENGTH,
 };
+pub use keep_jobs::KeepJobs;
 pub use options::{Backoff, BulkEntry, Deduplication, JobOptions};
 pub use queue::Queue;
 pub use queue_admin::{SchedulerRepeat, SchedulerTemplate};

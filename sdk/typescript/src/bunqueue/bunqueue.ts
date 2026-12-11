@@ -22,7 +22,7 @@ import { executeWithRetry } from './retry.js';
 import { TriggerManager } from './triggers.js';
 import { TtlChecker } from './ttl.js';
 import type { BunqueueMiddleware, BunqueueOptions } from './types.js';
-import { validateBunqueueOptions } from './validation.js';
+import { buildBunqueueWorkerOptions, validateBunqueueOptions } from './validation.js';
 
 type Raw = Record<string, unknown>;
 
@@ -75,19 +75,11 @@ export class Bunqueue<T = unknown, R = unknown> {
     let cb: WorkerCircuitBreaker | null = null;
     let ager: PriorityAger<T> | null = null;
     try {
-      worker = new Worker<T, R>(this.name, (job: Job<T>) => this.processJob(job), {
-        ...conn,
-        concurrency: opts.concurrency,
-        name: opts.workerName,
-        autorun: opts.autorun,
-        heartbeatIntervalS:
-          opts.heartbeatInterval !== undefined ? opts.heartbeatInterval / 1000 : undefined,
-        batchSize: opts.batchSize,
-        pollTimeoutMs: opts.pollTimeout,
-        minWaitMs: opts.minWaitMs,
-        minWaiting: opts.minWaiting,
-        tags: opts.tags,
-      });
+      worker = new Worker<T, R>(
+        this.name,
+        (job: Job<T>) => this.processJob(job),
+        buildBunqueueWorkerOptions(opts)
+      );
       this.worker = worker;
       this.dlqrl = new DlqRateLimitManager<T>(this.queue);
       if (opts.dlq) {

@@ -1,4 +1,5 @@
 import { jobId } from '../../domain/types/job';
+import { hasActiveKeepJobs, type KeepJobsPolicy } from '../../domain/types/jobs/retention';
 import { getSharedManager } from '../manager';
 import type { PendingAck, TcpConnection } from './types';
 
@@ -117,7 +118,7 @@ export async function executeAckBatchRequest(
     ids[i] = a.id;
     tokens[i] = a.token ?? '';
     if (a.result !== undefined) hasResult = true;
-    if (a.removeOnComplete === true) hasRemoveOnComplete = true;
+    if (hasActiveKeepJobs(a.removeOnComplete)) hasRemoveOnComplete = true;
   }
   const cmd: Record<string, unknown> = { cmd: 'ACKB', ids, tokens };
   if (hasResult || hasRemoveOnComplete) {
@@ -126,8 +127,12 @@ export async function executeAckBatchRequest(
     cmd.results = results;
   }
   if (hasRemoveOnComplete) {
-    const removeOnCompletes = new Array<boolean | null>(len);
-    for (let i = 0; i < len; i++) removeOnCompletes[i] = batch[i].removeOnComplete ?? null;
+    const removeOnCompletes = new Array<KeepJobsPolicy | null>(len);
+    for (let i = 0; i < len; i++) {
+      removeOnCompletes[i] = hasActiveKeepJobs(batch[i].removeOnComplete)
+        ? batch[i].removeOnComplete!
+        : null;
+    }
     cmd.removeOnCompletes = removeOnCompletes;
   }
   const response = await tcp.send(cmd);
@@ -171,7 +176,9 @@ export async function sendSingleAckWithRetry(
           id: ack.id,
           result: ack.result,
           ...(ack.token !== undefined ? { token: ack.token } : {}),
-          ...(ack.removeOnComplete === true ? { removeOnComplete: true } : {}),
+          ...(hasActiveKeepJobs(ack.removeOnComplete)
+            ? { removeOnComplete: ack.removeOnComplete }
+            : {}),
         });
         if (!response.ok) {
           throw new Error((response.error as string | undefined) ?? 'ACK failed');

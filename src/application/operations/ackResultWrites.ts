@@ -2,7 +2,12 @@
  * One SQLite transaction for a result-bearing batch ACK that reproduces the scalar
  * per-job storeResult()/markCompleted() loop exactly, including under failures.
  */
-import { MAX_TIMELINE_ENTRIES, type JobId, type JobTimelineEntry } from '../../domain/types/job';
+import {
+  hasActiveKeepJobs,
+  MAX_TIMELINE_ENTRIES,
+  type JobId,
+  type JobTimelineEntry,
+} from '../../domain/types/job';
 import type { SqliteStorage } from '../../infrastructure/persistence/sqlite';
 import type { CompletionWrite } from '../../infrastructure/persistence/types/sqlite';
 import type { ExtractedJob } from '../types/ack';
@@ -29,7 +34,7 @@ export function batchedCompletionWriter<T>(
   if (!includeResults || extractedJobs.length === 0) return null;
   const writes: CompletionWrite[] = [];
   for (const { id, job, result, removeOnComplete } of extractedJobs) {
-    if (job.removeOnComplete || removeOnComplete === true) return null;
+    if (hasActiveKeepJobs(job.removeOnComplete) || hasActiveKeepJobs(removeOnComplete)) return null;
     if (result !== undefined) writes.push({ kind: 'result', jobId: id, result });
     writes.push({
       kind: 'complete',

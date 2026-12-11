@@ -73,6 +73,19 @@ export abstract class SqliteCompleted extends SqliteRecords {
     return removed;
   }
 
+  /** Trim oldest unprotected completed rows in `queue` beyond `maxCount`. */
+  cleanExcessCompletedJobs(
+    queue: string,
+    maxCount: number,
+    isProtected: (jobId: JobId) => boolean = () => false
+  ): CompletedJobRemoval[] {
+    const keep = Number.isSafeInteger(maxCount) ? Math.max(0, maxCount) : 0;
+    const current = this.countCompletedJobsByQueue([queue]).get(queue) ?? 0;
+    const excess = current - keep;
+    if (excess <= 0) return [];
+    return this.cleanCompletedJobs(queue, Number.MAX_SAFE_INTEGER, excess, isProtected);
+  }
+
   countCompletedJobs(): number {
     return (
       this.db

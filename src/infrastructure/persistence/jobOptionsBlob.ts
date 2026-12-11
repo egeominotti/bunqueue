@@ -1,4 +1,11 @@
-import type { BackoffConfig, Job, RepeatConfig } from '../../domain/types/job';
+import {
+  normalizeKeepJobs,
+  validateKeepJobs,
+  type BackoffConfig,
+  type Job,
+  type KeepJobsPolicy,
+  type RepeatConfig,
+} from '../../domain/types/job';
 import { getGroupFifoOrder } from '../../domain/job/groupFifoOrder';
 import { storageLog } from '../../shared/logger';
 import { decodeMessagePack, encodeMessagePack } from '../../shared/msgpack';
@@ -8,6 +15,8 @@ export interface StoredJobOptions {
   manuallyParked?: boolean;
   weight?: number;
   processedBy?: string;
+  removeOnComplete?: KeepJobsPolicy;
+  removeOnFail?: KeepJobsPolicy;
   backoffConfig: BackoffConfig | null;
   repeat: RepeatConfig | null;
   stackTraceLimit: number;
@@ -48,6 +57,8 @@ export function encodeJobOptions(job: Job): Uint8Array {
     ...(job.manuallyParked && { manuallyParked: true }),
     ...(job.weight !== undefined && job.weight > 1 && { weight: job.weight }),
     ...(job.processedBy !== undefined && { processedBy: job.processedBy }),
+    ...(typeof job.removeOnComplete !== 'boolean' && { removeOnComplete: job.removeOnComplete }),
+    ...(typeof job.removeOnFail !== 'boolean' && { removeOnFail: job.removeOnFail }),
     backoffConfig: job.backoffConfig,
     repeat: job.repeat,
     stackTraceLimit: job.stackTraceLimit,
@@ -79,6 +90,16 @@ export function decodeJobOptions(blob: Uint8Array | null, context: string): Stor
         decoded.weight > 1 && { weight: decoded.weight }),
       ...(typeof decoded.processedBy === 'string' &&
         decoded.processedBy.length > 0 && { processedBy: decoded.processedBy }),
+      ...(decoded.removeOnComplete !== undefined &&
+        typeof decoded.removeOnComplete !== 'boolean' &&
+        validateKeepJobs(decoded.removeOnComplete, 'removeOnComplete') === null && {
+          removeOnComplete: normalizeKeepJobs(decoded.removeOnComplete),
+        }),
+      ...(decoded.removeOnFail !== undefined &&
+        typeof decoded.removeOnFail !== 'boolean' &&
+        validateKeepJobs(decoded.removeOnFail, 'removeOnFail') === null && {
+          removeOnFail: normalizeKeepJobs(decoded.removeOnFail),
+        }),
       backoffConfig: decoded.backoffConfig ?? null,
       repeat: decoded.repeat ?? null,
       stackTraceLimit: decoded.stackTraceLimit ?? 10,

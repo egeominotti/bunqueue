@@ -13,6 +13,7 @@ import {
   deduplicationField,
   jobDelayField,
   jobNameField,
+  keepJobsField,
   priorityField,
   stallTimeoutField,
   timeoutField,
@@ -72,11 +73,12 @@ const CRON_OPTIONS_SHAPE = {
     'Delay in ms before each added job becomes ready (a negative delay makes it ready at once)'
   ).optional(),
   stallTimeout: stallTimeoutField().optional(),
-  removeOnComplete: z.boolean().optional().describe('Delete each added job once it completes'),
-  removeOnFail: z
-    .boolean()
-    .optional()
-    .describe('Delete each added job instead of moving it to the DLQ on final failure'),
+  removeOnComplete: keepJobsField(
+    'Retention policy for each completed job: boolean, max count (0 = immediate), or { age?, count?, limit? }'
+  ).optional(),
+  removeOnFail: keepJobsField(
+    'Retention policy for each finally failed job: boolean, max count (0 = immediate), or { age?, count?, limit? }'
+  ).optional(),
 };
 
 export function cronOptionsShape() {

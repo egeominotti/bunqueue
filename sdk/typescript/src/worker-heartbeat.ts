@@ -5,6 +5,7 @@ import type { AckBatcher } from './ack-batcher.js';
 import { AuthError, CommandError, CommandTimeoutError, ConnectionClosedError } from './errors.js';
 import { compact } from './frame.js';
 import type { Job } from './job.js';
+import { hasActiveKeepJobs, type KeepJobsPolicy } from './keep-jobs.js';
 import { type SafeTimer, safeInterval, safeTimeout } from './timing.js';
 import { MAX_BATCH_COMMAND_ITEMS } from './validation.js';
 import { type RawHeartbeatCall, renewDeliveryChunk } from './worker-lock-renewal.js';
@@ -132,13 +133,15 @@ export async function releasePulledJobs(
 export function buildAckCommand(
   id: string,
   token: string,
-  result: unknown
+  result: unknown,
+  removeOnComplete?: KeepJobsPolicy
 ): Record<string, unknown> & { cmd: string } {
   return compact({
     cmd: 'ACK',
     id,
     token,
     ...(result !== undefined ? { result } : {}),
+    ...(hasActiveKeepJobs(removeOnComplete) ? { removeOnComplete } : {}),
   }) as Record<string, unknown> & { cmd: string };
 }
 
@@ -236,8 +239,9 @@ export function enqueueBatchedAck(
   token: string,
   result: unknown,
   stopped: boolean,
-  onSettled: (err?: unknown, applied?: boolean) => void
+  onSettled: (err?: unknown, applied?: boolean) => void,
+  removeOnComplete?: KeepJobsPolicy
 ): void {
-  batcher.add({ id, token, result, onSettled });
+  batcher.add({ id, token, result, removeOnComplete, onSettled });
   if (stopped) void batcher.flush();
 }

@@ -1,4 +1,5 @@
 import type { Job } from '../../../domain/types/job';
+import { hasActiveKeepJobs } from '../../../domain/types/jobs/retention';
 import { cloudTimestamp, optionalCloudTimestamp } from '../timestamps';
 
 /** Derive the dashboard state from persisted job timestamps. */
@@ -57,8 +58,8 @@ export function mapCloudCommandJob(job: Job) {
     lastHeartbeat: job.lastHeartbeat > 0 ? cloudTimestamp(job.lastHeartbeat) : undefined,
     stallCount: job.stallCount > 0 ? job.stallCount : undefined,
     stallTimeout: job.stallTimeout ?? undefined,
-    removeOnComplete: job.removeOnComplete || undefined,
-    removeOnFail: job.removeOnFail || undefined,
+    removeOnComplete: hasActiveKeepJobs(job.removeOnComplete) ? job.removeOnComplete : undefined,
+    removeOnFail: hasActiveKeepJobs(job.removeOnFail) ? job.removeOnFail : undefined,
     lifo: job.lifo || undefined,
     backoffConfig: job.backoffConfig ?? undefined,
     repeat: job.repeat ?? undefined,

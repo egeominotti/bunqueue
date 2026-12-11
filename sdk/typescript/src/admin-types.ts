@@ -7,6 +7,7 @@ import type {
   ConnectionOptions as LowLevelConnectionOptions,
   TlsOption,
 } from './connection-types.js';
+import type { KeepJobsPolicy } from './keep-jobs.js';
 
 export type {
   AddWebhookInput,
@@ -119,8 +120,8 @@ export interface AddCronJobOptions {
   timeout?: number;
   delay?: number;
   stallTimeout?: number;
-  removeOnComplete?: boolean;
-  removeOnFail?: boolean;
+  removeOnComplete?: KeepJobsPolicy;
+  removeOnFail?: KeepJobsPolicy;
 }
 
 export interface AddCronInput {

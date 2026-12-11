@@ -2,6 +2,7 @@ import { getSharedManager } from '../../../manager';
 import type { TcpConnectionPool } from '../../../tcpPool';
 import type { Job, JobOptions } from '../../../types';
 import { jobId } from '../../../../domain/types/job';
+import { normalizeKeepJobs } from '../../../../domain/types/jobs/retention';
 import { createJobProxy, createSimpleJob } from '../../jobProxy';
 import type { AddContext, ExtendedJobOptions } from '../../types/add';
 import {
@@ -35,9 +36,8 @@ export async function addBulk<T>(
     const manager = getSharedManager(context.opts.dataPath);
     const inputs = jobs.map(({ name, data }, index) => {
       const options = merged[index];
-      const removeOnComplete =
-        typeof options.removeOnComplete === 'boolean' ? options.removeOnComplete : false;
-      const removeOnFail = typeof options.removeOnFail === 'boolean' ? options.removeOnFail : false;
+      const removeOnComplete = normalizeKeepJobs(options.removeOnComplete);
+      const removeOnFail = normalizeKeepJobs(options.removeOnFail);
       return {
         name,
         data: buildJobData(data, options),

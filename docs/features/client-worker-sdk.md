@@ -263,8 +263,11 @@ when `useLocks: false`, `batchSize` under native `batch`) are skipped. All timer
     or after `50 ms`. Frontier callback errors fall back to static `batchSize` and report
     `context: 'ack-threshold'` without rejecting ACKs.
   - `MAX_PENDING_ACKS = 10000` applies backpressure (never drops ACKs).
-  - Omits the `results` array on `ACKB` when no item has a result or `removeOnComplete`,
-    taking the broker's fast `ackBatch` path.
+  - Omits the `results` and `removeOnCompletes` arrays on `ACKB` when no item has a result
+    or an active `removeOnComplete` policy (`KeepJobsPolicy`), taking the broker's fast
+    `ackBatch` path. When any item carries an active worker-level `removeOnComplete` policy
+    (`true`, `number`, or `{ age?, count?, limit? }`), sends aligned `removeOnCompletes` (and
+    forwards worker-level `removeOnFail` on `FAIL`).
   - Permanent connection errors (`AckBatcher stopped`, auth failures) fail fast;
     item-scoped permanent errors on multi-item batches (`Job not found`, invalid/expired
     lock token, `Job is not active`) fall back to per-item `ACK` so one stale token never

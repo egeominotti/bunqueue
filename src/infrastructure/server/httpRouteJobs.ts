@@ -1,3 +1,4 @@
+import type { KeepJobsPolicy } from '../../domain/types/jobs/retention';
 import { handleCommand } from './handler';
 import { routeJobAdvanced } from './http-routes/jobAdvanced';
 import { routeJobManagement } from './http-routes/jobManagement';
@@ -25,6 +26,7 @@ export async function routeJobRoutes(
         ids: body['ids'] as string[],
         results: body['results'] as unknown[] | undefined,
         tokens: body['tokens'] as string[] | undefined,
+        removeOnCompletes: body['removeOnCompletes'] as (KeepJobsPolicy | null)[] | undefined,
       },
       context
     );
@@ -88,6 +90,7 @@ export async function routeJobRoutes(
         id: ackMatch[1],
         result: body['result'],
         token: body['token'] as string | undefined,
+        removeOnComplete: body['removeOnComplete'] as KeepJobsPolicy | undefined,
       },
       context
     );
@@ -106,6 +109,7 @@ export async function routeJobRoutes(
         token: body['token'] as string | undefined,
         unrecoverable: body['unrecoverable'] as boolean | undefined,
         stack: body['stack'] as string[] | undefined,
+        removeOnFail: body['removeOnFail'] as KeepJobsPolicy | undefined,
       },
       context
     );

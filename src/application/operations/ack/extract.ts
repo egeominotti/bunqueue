@@ -4,7 +4,7 @@
  * validate lease tokens atomically inside processingLocks.
  */
 
-import type { JobId } from '../../../domain/types/job';
+import type { JobId, KeepJobsPolicy } from '../../../domain/types/job';
 import { processingShardIndex } from '../../../shared/hash';
 import { withWriteLock } from '../../../shared/lock';
 import type { BatchContext, ExtractedJob } from '../../types/ack';
@@ -15,7 +15,7 @@ export interface BatchExtractItem<T = unknown> {
   id: JobId;
   result?: T;
   token?: string;
-  removeOnComplete?: boolean;
+  removeOnComplete?: KeepJobsPolicy;
 }
 
 export interface BatchLeaseConflict {
@@ -83,7 +83,7 @@ export function groupForLeaseCheck(
 
 /** Group batch items with results and optional lease tokens by processing shard. */
 export function groupItemsForLeaseCheck<
-  T extends { id: JobId; result: unknown; token?: string; removeOnComplete?: boolean },
+  T extends { id: JobId; result: unknown; token?: string; removeOnComplete?: KeepJobsPolicy },
 >(items: T[]): Map<number, Array<BatchExtractItem<T['result']>>> {
   const byProcShard = new Map<number, Array<BatchExtractItem<T['result']>>>();
   for (let index = 0; index < items.length; index++) {

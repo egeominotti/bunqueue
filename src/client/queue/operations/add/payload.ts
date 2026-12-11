@@ -1,4 +1,5 @@
 import { jobId } from '../../../../domain/types/job';
+import { normalizeKeepJobs } from '../../../../domain/types/jobs/retention';
 import { effectiveJobDelay } from '../../../../domain/job/options';
 import { clampDuration, coerceNumericString } from '../../../../domain/job/optionBounds';
 import type { JobOptions } from '../../../types';
@@ -116,10 +117,12 @@ export function buildPushPayload(
   if (options === EMPTY_JOB_OPTIONS) return { cmd: 'PUSH', queue, name, data };
   const payload: Record<string, unknown> = { cmd: 'PUSH', queue, name, data };
   applyCommonWireOptions(payload, options, false);
-  if (typeof options.removeOnComplete === 'boolean') {
-    payload.removeOnComplete = options.removeOnComplete;
+  if (options.removeOnComplete !== undefined) {
+    payload.removeOnComplete = normalizeKeepJobs(options.removeOnComplete);
   }
-  if (typeof options.removeOnFail === 'boolean') payload.removeOnFail = options.removeOnFail;
+  if (options.removeOnFail !== undefined) {
+    payload.removeOnFail = normalizeKeepJobs(options.removeOnFail);
+  }
   return payload;
 }
 
@@ -135,8 +138,9 @@ export function buildBulkWireJob(
     name,
     data: buildJobData(data, options),
     removeOnComplete:
-      typeof options.removeOnComplete === 'boolean' ? options.removeOnComplete : false,
-    removeOnFail: typeof options.removeOnFail === 'boolean' ? options.removeOnFail : false,
+      options.removeOnComplete !== undefined ? normalizeKeepJobs(options.removeOnComplete) : false,
+    removeOnFail:
+      options.removeOnFail !== undefined ? normalizeKeepJobs(options.removeOnFail) : false,
   };
   applyCommonWireOptions(payload, options, true);
   return payload;

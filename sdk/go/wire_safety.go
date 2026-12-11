@@ -71,6 +71,23 @@ func jsSafeFast(value any, visiting []jsSafeVisit, depth int) (any, bool, error)
 		return value, false, nil
 	case time.Time:
 		return float64(v.UnixMilli()), true, nil
+	case KeepJobsPolicy:
+		wireVal, err := v.wireValue("keepJobs")
+		if err != nil {
+			return nil, false, err
+		}
+		out, _, err := jsSafeFast(wireVal, visiting, depth)
+		return out, true, err
+	case *KeepJobsPolicy:
+		if v == nil {
+			return nil, true, nil
+		}
+		wireVal, err := v.wireValue("keepJobs")
+		if err != nil {
+			return nil, false, err
+		}
+		out, _, err := jsSafeFast(wireVal, visiting, depth)
+		return out, true, err
 	case []any:
 		return jsSafeSliceAny(value, v, visiting, depth)
 	case map[string]any:

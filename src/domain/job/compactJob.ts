@@ -5,6 +5,7 @@ import type {
   JobTimelineEntry,
   RepeatConfig,
 } from '../types/jobs/model';
+import type { KeepJobsPolicy } from '../types/jobs/retention';
 import { decodeNativeMessagePack } from '../../shared/msgpack/decode';
 import { RawMsgpackData } from '../../shared/msgpack/rawData';
 import {
@@ -71,8 +72,8 @@ export class CompactJob {
   declare progress: number;
   declare progressMessage: string | null;
   declare stacktrace: string[] | null;
-  declare readonly removeOnComplete: boolean;
-  declare readonly removeOnFail: boolean;
+  declare readonly removeOnComplete: KeepJobsPolicy;
+  declare readonly removeOnFail: KeepJobsPolicy;
   declare readonly repeat: RepeatConfig | null;
   declare readonly stallTimeout: number | null;
   declare stallCount: number;

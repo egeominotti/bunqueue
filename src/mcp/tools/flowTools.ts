@@ -12,6 +12,7 @@ import {
   customJobIdField,
   jobDelayField,
   jobNameField,
+  keepJobsField,
   priorityField,
   queueField,
   stallTimeoutField,
@@ -34,11 +35,12 @@ const jobOptsSchema = z
     jobId: customJobIdField(
       'Custom job id: must be new and contain no ":" (a flow is not idempotent)'
     ).optional(),
-    removeOnComplete: z.boolean().optional().describe('Delete the job once it completes'),
-    removeOnFail: z
-      .boolean()
-      .optional()
-      .describe('Delete the job instead of moving it to the DLQ when it finally fails'),
+    removeOnComplete: keepJobsField(
+      'Retention policy on completion: boolean, max count (0 = immediate), or { age?, count?, limit? }'
+    ).optional(),
+    removeOnFail: keepJobsField(
+      'Retention policy on final failure: boolean, max count (0 = immediate), or { age?, count?, limit? }'
+    ).optional(),
     lifo: z.boolean().optional().describe('Run before older ready jobs of the same priority'),
     stallTimeout: stallTimeoutField().optional(),
   })

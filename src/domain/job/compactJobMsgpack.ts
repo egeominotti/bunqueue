@@ -13,7 +13,7 @@ import {
   writeRaw,
   writeString,
 } from '../../shared/msgpack/slab';
-import type { JobTimelineEntry } from '../types/jobs/model';
+import type { JobTimelineEntry, KeepJobsPolicy } from '../types/job';
 import {
   BLOCK_A_DEFAULT,
   BLOCK_B_DEFAULT,
@@ -53,8 +53,8 @@ export interface CompactJobLike {
   readonly progress: number;
   readonly progressMessage: string | null;
   readonly stacktrace: readonly string[] | null;
-  readonly removeOnComplete: boolean;
-  readonly removeOnFail: boolean;
+  readonly removeOnComplete: KeepJobsPolicy;
+  readonly removeOnFail: KeepJobsPolicy;
   readonly repeat: unknown;
   readonly lastHeartbeat: number;
   readonly stallTimeout: number | null;
@@ -207,8 +207,10 @@ export function encodeCompactJob(
     writeNumber(s, j.progress);
     wField(s, w, K.progressMessage, j.progressMessage, d);
     wField(s, w, K.stacktrace, j.stacktrace, d);
-    wBool(s, K.removeOnComplete, j.removeOnComplete);
-    wBool(s, K.removeOnFail, j.removeOnFail);
+    if (typeof j.removeOnComplete === 'boolean') wBool(s, K.removeOnComplete, j.removeOnComplete);
+    else wField(s, w, K.removeOnComplete, j.removeOnComplete, d);
+    if (typeof j.removeOnFail === 'boolean') wBool(s, K.removeOnFail, j.removeOnFail);
+    else wField(s, w, K.removeOnFail, j.removeOnFail, d);
     wField(s, w, K.repeat, j.repeat, d);
   }
 

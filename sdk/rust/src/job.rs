@@ -4,7 +4,7 @@ use crate::wire::{
     MAX_SAFE_INT, Map, command, get, id_string, map, strings, value_as_i64, value_as_u64,
 };
 use crate::worker_runtime::ActiveLeaseHandle;
-use crate::{Connection, Result};
+use crate::{Connection, KeepJobs, Result};
 
 #[derive(Clone)]
 pub struct Job {
@@ -111,6 +111,16 @@ impl Job {
         get(&self.raw, "weight")
             .and_then(value_as_u64)
             .filter(|&weight| (1..=MAX_SAFE_INT).contains(&weight))
+    }
+
+    /// Completion retention policy reported on this job (`None` when unset).
+    pub fn remove_on_complete(&self) -> Option<KeepJobs> {
+        get(&self.raw, "removeOnComplete").and_then(KeepJobs::from_value)
+    }
+
+    /// Failure retention policy reported on this job (`None` when unset).
+    pub fn remove_on_fail(&self) -> Option<KeepJobs> {
+        get(&self.raw, "removeOnFail").and_then(KeepJobs::from_value)
     }
 
     /// Job capability tags attached on enqueue (`Vec::new()` when untagged).

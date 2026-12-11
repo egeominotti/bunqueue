@@ -8,6 +8,7 @@ import threading
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set
 
 from .errors import AuthError, CommandError, ConnectionClosedError, SerializationError
+from .retention import KeepJobsPolicy, has_active_keep_jobs
 from .wire import _compact
 from .worker_errors import call_with_transient_retry
 
@@ -20,7 +21,7 @@ SettleCallback = Callable[[Optional[BaseException], bool], None]
 class AckItem:
     """One buffered ACK: job id, lock token, result, settle callback."""
 
-    __slots__ = ("id", "token", "result", "on_settled", "on_queued")
+    __slots__ = ("id", "token", "result", "on_settled", "on_queued", "remove_on_complete")
 
     def __init__(
         self,
@@ -29,9 +30,11 @@ class AckItem:
         result: Any,
         on_settled: SettleCallback,
         on_queued: Optional[Callable[[], None]] = None,
+        remove_on_complete: Optional[KeepJobsPolicy] = None,
     ) -> None:
         self.id, self.token, self.result = id, token, result
         self.on_settled, self.on_queued = on_settled, on_queued
+        self.remove_on_complete = remove_on_complete
 
 
 def settle_ack_item(item: AckItem, err: Optional[BaseException], applied: bool) -> None:
@@ -153,12 +156,21 @@ def send_ack_batch(
 ) -> None:
     """Execute one ACKB command with per-item ACK fallback and authoritative positional settle."""
     try:
-        cmd = _compact({
+        policies = [
+            item.remove_on_complete
+            if has_active_keep_jobs(getattr(item, "remove_on_complete", None))
+            else None
+            for item in batch
+        ]
+        raw_cmd: Dict[str, Any] = {
             "cmd": "ACKB",
             "ids": [item.id for item in batch],
             "tokens": [item.token for item in batch],
             "results": [item.result for item in batch],
-        })
+        }
+        if any(policy is not None for policy in policies):
+            raw_cmd["removeOnCompletes"] = policies
+        cmd = _compact(raw_cmd)
         response = call_with_transient_retry(connection, cmd, stop_event=stop_event)
     except BaseException as exc:  # noqa: BLE001 - settle every item, always
         if len(batch) > 1 and not stop_event.is_set() and should_fallback_ack_per_item(exc):
@@ -167,9 +179,18 @@ def send_ack_batch(
                     settle_item(item, ConnectionClosedError("worker force-closed"), False)
                     continue
                 try:
+                    ack_cmd: Dict[str, Any] = {
+                        "cmd": "ACK",
+                        "id": item.id,
+                        "token": item.token,
+                        "result": item.result,
+                    }
+                    item_policy = getattr(item, "remove_on_complete", None)
+                    if has_active_keep_jobs(item_policy):
+                        ack_cmd["removeOnComplete"] = item_policy
                     resp = call_with_transient_retry(
                         connection,
-                        {"cmd": "ACK", "id": item.id, "token": item.token, "result": item.result},
+                        ack_cmd,
                         stop_event=stop_event,
                     )
                     applied = transition_was_applied(resp)

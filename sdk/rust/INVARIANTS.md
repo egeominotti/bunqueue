@@ -55,10 +55,14 @@ the public entry points are listed in [`README.md`](README.md).
   JavaScript interoperability. Numeric identifiers beyond `2^53` must be
   strings.
 - `JobOptions` is the complete accepted public option set (including
-  `group_max_size` -> `groupMaxSize` and `weight` -> `weight`). Conflicting
-  `unique_key` and `deduplication.id` are rejected before I/O. A field must be
-  mapped to its exact protocol spelling or rejected; it must never disappear
-  silently.
+  `group_max_size` -> `groupMaxSize`, `weight` -> `weight`, and
+  `remove_on_complete_policy` / `remove_on_fail_policy` -> `removeOnComplete` /
+  `removeOnFail`, taking precedence over the legacy `Option<bool>` fields when
+  set). Conflicting `unique_key` and `deduplication.id` and invalid `KeepJobs`
+  policies (`Count < -1` or `> 2^53 - 1`, negative/non-finite `age`, `count < -1`,
+  `limit < 1`) are rejected before I/O across `PUSH`, `PUSHB`, `PUSHF`, and
+  `Cron`. A field must be mapped to its exact protocol spelling or rejected; it
+  must never disappear silently.
 - `JobOptions::weight` (and `.weight(u64)`) accepts only positive JS safe
   integers (`1..=9_007_199_254_740_991`); `0` or values above
   `9_007_199_254_740_991` fail with `Error::Command` before any socket opens
@@ -114,6 +118,12 @@ the public entry points are listed in [`README.md`](README.md).
   `RegisterWorker` and `workerName` on `PULLB`. `Job::processed_by()` reads the
   non-empty `"processedBy"` string from the job snapshot (`None` when absent or
   empty).
+- `WorkerOptions::remove_on_complete` and `WorkerOptions::remove_on_fail`
+  default to `None`, are validated with `Error::Command` before opening any
+  socket in `Worker::run()` and `Worker::run_once()`, and are omitted from
+  `ACK`, `ACKB`, and `FAIL` when `None` or inactive (`Bool(false)` / `Count(-1)`).
+  When active, `ACK` sends `removeOnComplete`, `ACKB` sends an aligned
+  `removeOnCompletes` array of `KeepJobs | null`, and `FAIL` sends `removeOnFail`.
 - `WorkerOptions::tags` defaults to empty (`Vec::new()`), is omitted from
   `PULLB` when empty, deduplicates valid entries preserving insertion order, and
   rejects more than 64 entries, empty strings, strings exceeding 256 UTF-16 code

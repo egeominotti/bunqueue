@@ -10,8 +10,6 @@ const MAX_FLOW_DATA_BYTES = 64 * 1024 * 1024;
 const QUEUE_RE = /^[a-zA-Z0-9_\-.:]+$/;
 const BOOLEAN_OPTIONS = [
   'lifo',
-  'removeOnComplete',
-  'removeOnFail',
   'durable',
   'failParentOnFailure',
   'removeDependencyOnFailure',

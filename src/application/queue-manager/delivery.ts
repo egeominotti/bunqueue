@@ -1,9 +1,11 @@
-import type { Job, JobId, JobInput, JobLock } from '../../domain/types/job';
+import type { Job, JobId, JobInput, JobLock, KeepJobsPolicy } from '../../domain/types/job';
 import {
   DEFAULT_LOCK_TTL,
   isLeaseFromEarlierGeneration,
   MAX_TIMELINE_ENTRIES,
+  resolveEffectiveKeepJobs,
 } from '../../domain/types/job';
+import { applyCompletedKeepJobs } from '../completedCleanup';
 import {
   assertLockDuration,
   normalizeJobInput,
@@ -22,13 +24,7 @@ import { pushFlowBatch } from '../operations/flowPush';
 import { pullJob, pullJobBatch } from '../operations/pull';
 import { commitRemovedCompletion } from '../dependencyCompletions';
 import * as lockMgr from '../lockManager';
-import {
-  clearJobLeaseTracking,
-  getStallRetryTokens,
-  getTrackedJobLock,
-  isQueuedRetryTokenAllowed,
-  isStaleActiveToken,
-} from '../operations/jobClaim';
+import * as jobClaim from '../operations/jobClaim';
 import { throughputTracker } from '../throughputTracker';
 import { QueueManagerState } from './state';
 
@@ -135,7 +131,7 @@ export class QueueManagerDelivery extends QueueManagerState {
     lockCtx: { jobLocks: Map<JobId, JobLock> }
   ): void {
     const location = this.jobIndex.get(jobId);
-    if (location?.type === 'processing' && getTrackedJobLock(jobId, lockCtx.jobLocks)) {
+    if (location?.type === 'processing' && jobClaim.getTrackedJobLock(jobId, lockCtx.jobLocks)) {
       throw new Error(`Invalid or expired lock token for job ${jobId}`);
     }
   }
@@ -147,17 +143,17 @@ export class QueueManagerDelivery extends QueueManagerState {
     lockCtx: { jobLocks: Map<JobId, JobLock> },
     enforceQueuedStallToken = false
   ): void {
-    const lock = getTrackedJobLock(jobId, lockCtx.jobLocks);
+    const lock = jobClaim.getTrackedJobLock(jobId, lockCtx.jobLocks);
     const location = this.jobIndex.get(jobId);
     if (!lock) {
       if (location?.type === 'processing') {
-        if (token && isStaleActiveToken(jobId, token, lockCtx.jobLocks)) {
+        if (token && jobClaim.isStaleActiveToken(jobId, token, lockCtx.jobLocks)) {
           throw new Error(`Invalid or expired lock token for job ${jobId}`);
         }
         return;
       }
       if (location?.type === 'queue') {
-        const stallToken = getStallRetryTokens(lockCtx.jobLocks).get(jobId);
+        const stallToken = jobClaim.getStallRetryTokens(lockCtx.jobLocks).get(jobId);
         if (stallToken) {
           if (enforceQueuedStallToken && !token) {
             throw new Error(`Lock token required for job ${jobId}`);
@@ -190,7 +186,7 @@ export class QueueManagerDelivery extends QueueManagerState {
   ): boolean {
     const location = this.jobIndex.get(jobId);
     if (location?.type !== 'processing') return false;
-    const lock = getTrackedJobLock(jobId, lockCtx.jobLocks);
+    const lock = jobClaim.getTrackedJobLock(jobId, lockCtx.jobLocks);
     if (lock?.token !== token) return false;
     const job = this.processingShards[location.shardIdx].get(jobId);
     return !(job && isLeaseFromEarlierGeneration(job, lock));
@@ -203,7 +199,6 @@ export class QueueManagerDelivery extends QueueManagerState {
     return job !== null && job.attempts > 0;
   }
 
-  /** Match a late outcome to the exact cron lease retired by lock expiry. */
   protected isRetiredCronOutcome(jobId: JobId, token: string | undefined): boolean {
     return (
       token !== undefined &&
@@ -215,7 +210,7 @@ export class QueueManagerDelivery extends QueueManagerState {
   protected async completeStallRetriedJob(
     jobId: JobId,
     result: unknown,
-    removeOnComplete?: boolean,
+    removeOnComplete?: KeepJobsPolicy,
     token?: string
   ): Promise<boolean> {
     const location = this.jobIndex.get(jobId);
@@ -227,12 +222,12 @@ export class QueueManagerDelivery extends QueueManagerState {
       if (current?.type !== 'queue' || current.queueName !== location.queueName) return;
       const candidate = shard.getQueue(location.queueName).find(jobId);
       if (!candidate || candidate.attempts <= 0) return;
-      if (!isQueuedRetryTokenAllowed(jobId, token, this.jobLocks)) return;
+      if (!jobClaim.isQueuedRetryTokenAllowed(jobId, token, this.jobLocks)) return;
       job = shard.getQueue(location.queueName).remove(jobId);
       if (job) {
         shard.decrementQueued(jobId);
         shard.removeFromTemporalIndex(jobId);
-        clearJobLeaseTracking(jobId, this.jobLocks);
+        jobClaim.clearJobLeaseTracking(jobId, this.jobLocks);
         if (job.uniqueKey) shard.releaseUniqueKeyIfOwned(location.queueName, job.uniqueKey, jobId);
       }
     });
@@ -249,7 +244,8 @@ export class QueueManagerDelivery extends QueueManagerState {
     }
     setDlqRetryState(completedJob, null);
     const now = Date.now();
-    if (!(completedJob.removeOnComplete || removeOnComplete === true)) {
+    const retention = resolveEffectiveKeepJobs(completedJob.removeOnComplete, removeOnComplete);
+    if (retention.mode !== 'remove-immediately') {
       completedJob.completedAt = now;
       if (completedJob.timeline.length < MAX_TIMELINE_ENTRIES) {
         completedJob.timeline.push({ state: 'completed', timestamp: now });
@@ -263,6 +259,12 @@ export class QueueManagerDelivery extends QueueManagerState {
       ctx.completedJobsData.set(jobId, completedJob);
       ctx.storage?.markCompleted(jobId, now, completedJob.timeline);
       ctx.completedJobs.add(jobId);
+      if (retention.mode === 'prune') {
+        if (applyCompletedKeepJobs(completedJob.queue, retention, now, ctx).includes(jobId)) {
+          commitRemovedCompletion(completedJob, ctx, now);
+          ctx.removedResults?.record(jobId, completedJob.queue, result);
+        }
+      }
     } else {
       commitRemovedCompletion(completedJob, ctx, now);
       ctx.removedResults?.record(jobId, completedJob.queue, result);
@@ -285,13 +287,13 @@ export class QueueManagerDelivery extends QueueManagerState {
       data: result,
     });
     ctx.onJobCompleted(jobId);
-    if (completedJob.repeat && ctx.onRepeat) {
-      if (
-        completedJob.repeat.limit === undefined ||
-        completedJob.repeat.count < completedJob.repeat.limit
-      ) {
-        ctx.onRepeat(completedJob);
-      }
+    if (
+      completedJob.repeat &&
+      ctx.onRepeat &&
+      (completedJob.repeat.limit === undefined ||
+        completedJob.repeat.count < completedJob.repeat.limit)
+    ) {
+      ctx.onRepeat(completedJob);
     }
     return true;
   }

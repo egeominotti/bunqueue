@@ -9,16 +9,15 @@ import { isLeaseFromEarlierGeneration, isLockExpired } from '../domain/types/job
 import { FailureReason, recordJobFailureAttempt } from '../domain/types/dlq';
 import { StallAction } from '../domain/types/stall';
 import { EventType } from '../domain/types/queue';
-import { dlqJobLocation } from '../domain/queue/jobLocation';
 import type { IndexedPriorityQueue } from '../domain/queue/priorityQueue';
 import { shardIndex, processingShardIndex } from '../shared/hash';
 import { withWriteLock } from '../shared/lock';
 import { detachClientJob } from './clientOwnership';
 import {
   applyRecoveredChildFailurePolicy,
+  commitRecoveredTerminalFailure,
   emitFlowChildFailed,
   flowFailureRecord,
-  persistRecoveryDlqMove,
 } from './flowChildFailure';
 import { getExpiredJobLocks, getStallRetryTokens } from './operations/jobClaim';
 import type { LockContext } from './types';
@@ -231,16 +230,17 @@ function handleRecoveryBoundExceeded(opts: {
   const error = attemptsExhausted
     ? `Lock expired at max attempts (${job.maxAttempts})`
     : `Lock expired after ${lock.renewalCount} renewals`;
-  const entry = shard.addToDlq(
-    job,
-    attemptsExhausted ? FailureReason.MaxAttemptsExceeded : FailureReason.Stalled,
-    error
-  );
   job.startedAt = null;
-  ctx.jobIndex.set(jobId, dlqJobLocation(job.queue));
-  // Persist DLQ move + deleteJob atomically with any flow failure outbox record (#97).
   const flowFailure = flowFailureRecord(job, error);
-  persistRecoveryDlqMove(ctx.storage, jobId, entry, flowFailure);
+  commitRecoveredTerminalFailure({
+    job,
+    reason: attemptsExhausted ? FailureReason.MaxAttemptsExceeded : FailureReason.Stalled,
+    error,
+    flowFailure,
+    now,
+    shard,
+    ctx,
+  });
   ctx.dependencyResults?.releaseConsumer(jobId);
   ctx.clearFlowFailures?.(jobId);
   if (flowFailure) emitFlowChildFailed(ctx.dashboardEmit, job, error);

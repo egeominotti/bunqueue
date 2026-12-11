@@ -12,7 +12,6 @@ import type { PulledJobsResponse } from './responses.js';
 import { WorkerBase } from './worker-base.js';
 import {
   buildAckCommand,
-  enqueueBatchedAck,
   invokeProcessor,
   needsWorkerRegistration,
   nextPollErrorBackoff,
@@ -163,13 +162,18 @@ export class Worker<T = unknown, R = unknown> extends WorkerBase<T, R> {
     try {
       if (this.ackBatcher) {
         handedToBatcher = true;
-        enqueueBatchedAck(this.ackBatcher, job.id, delivery.token, result, this.stopped, (e, ok) =>
-          this.onAckSettled(delivery, job, result, e, ok)
-        );
+        this.ackBatcher.add({
+          id: job.id,
+          token: delivery.token,
+          result,
+          removeOnComplete: this.removeOnComplete,
+          onSettled: (e, ok) => this.onAckSettled(delivery, job, result, e, ok),
+        });
+        if (this.stopped) void this.ackBatcher.flush();
         return;
       }
-      const acked = await this.settleCall(buildAckCommand(job.id, delivery.token, result));
-      this.onAckSettled(delivery, job, result, null, acked);
+      const cmd = buildAckCommand(job.id, delivery.token, result, this.removeOnComplete);
+      this.onAckSettled(delivery, job, result, null, await this.settleCall(cmd));
     } finally {
       if (!handedToBatcher && this.activeDeliveries.has(delivery)) this.finishJob(delivery);
     }
@@ -190,13 +194,9 @@ export class Worker<T = unknown, R = unknown> extends WorkerBase<T, R> {
     }
   }
 
-  private async settleFailure(
-    job: Job<T>,
-    delivery: ActiveDelivery,
-    processorError: unknown
-  ): Promise<void> {
+  private async settleFailure(job: Job<T>, delivery: ActiveDelivery, err: unknown): Promise<void> {
     try {
-      const { error, command } = buildFailCommand(job.id, delivery.token, processorError);
+      const { error, command } = buildFailCommand(job.id, delivery.token, err, this.removeOnFail);
       const failed = await this.settleCall(command);
       this.finishJob(delivery);
       if (failed) {
@@ -223,9 +223,7 @@ export class Worker<T = unknown, R = unknown> extends WorkerBase<T, R> {
       safeCall: (cmd, onErr) => this.safeCall(cmd, undefined, false, onErr),
       call: (cmd) => this.connection.call(cmd),
       onError: (err) => this.emitError(err),
-      onWorkerNotFound: () => {
-        this.needsReregister = true;
-      },
+      onWorkerNotFound: () => void (this.needsReregister = true),
       onLockRenewalFailed: (jobIds) => this.safeEmit('lockRenewalFailed', jobIds),
       onLocksRenewed: (jobIds) => this.safeEmit('locksRenewed', { count: jobIds.length, jobIds }),
     });

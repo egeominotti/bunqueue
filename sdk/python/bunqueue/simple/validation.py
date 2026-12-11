@@ -31,6 +31,7 @@ from __future__ import annotations
 import math
 from typing import Any, Callable, Dict, Optional
 
+from ..retention import validate_keep_jobs
 from ..worker_options import resolve_pull_filter, resolve_pull_tags, resolve_worker_name
 
 STRATEGIES = ("fixed", "exponential", "jitter", "fibonacci", "custom")
@@ -52,6 +53,8 @@ _ALIAS_MAP: Dict[str, str] = {
     "circuitBreaker": "circuit_breaker",
     "priorityAging": "priority_aging",
     "workerName": "worker_name",
+    "removeOnComplete": "remove_on_complete",
+    "removeOnFail": "remove_on_fail",
 }
 
 _ALLOWED_OPTIONS = frozenset(
@@ -60,7 +63,8 @@ _ALLOWED_OPTIONS = frozenset(
         "concurrency", "batch_size", "poll_timeout_ms", "lock_ttl_ms", "heartbeat_interval_s",
         "min_wait_ms", "min_waiting", "tags",
         "autorun", "ack_batch", "on_telemetry", "command_timeout", "connect_timeout",
-        "prefix_key", "group", "worker_name", "retry", "ttl", "deduplication", "debounce",
+        "prefix_key", "group", "worker_name", "remove_on_complete", "remove_on_fail",
+        "retry", "ttl", "deduplication", "debounce",
         "default_job_options", "dlq", "rate_limit", "limiter", "circuit_breaker", "priority_aging",
     }
 )
@@ -98,6 +102,8 @@ def validate_bunqueue_options(opts: Dict[str, Any]) -> None:
     resolve_pull_filter(opts.get("min_wait_ms", 0), opts.get("min_waiting", 0))
     resolve_pull_tags(opts.get("tags"))
     resolve_worker_name(opts.get("worker_name"))
+    validate_keep_jobs(opts.get("remove_on_complete"), "remove_on_complete")
+    validate_keep_jobs(opts.get("remove_on_fail"), "remove_on_fail")
     if opts.get("retry"):
         validate_retry(opts["retry"])
     if opts.get("circuit_breaker"):

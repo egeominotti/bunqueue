@@ -3,6 +3,7 @@
  * Batches acknowledgments for efficient TCP communication
  */
 
+import type { KeepJobsPolicy } from '../../domain/types/jobs/retention';
 import type { PendingAck, TcpConnection } from './types';
 import { safeTimeout, type SafeTimer } from '../../shared/timers';
 import {
@@ -56,7 +57,7 @@ export class AckBatcher {
     id: string,
     result: unknown,
     token?: string,
-    removeOnComplete?: boolean,
+    removeOnComplete?: KeepJobsPolicy,
     onQueued?: () => void
   ): Promise<boolean> {
     if (this.stopped) return Promise.reject(new Error('AckBatcher stopped'));

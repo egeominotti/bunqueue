@@ -1,4 +1,4 @@
-import type { Job, JobId } from '../domain/types/job';
+import type { Job, JobId, ResolvedKeepJobs } from '../domain/types/job';
 import type { SqliteStorage } from '../infrastructure/persistence/sqlite';
 import { compareSqliteBinaryText } from '../shared/serialization';
 import type { DependencyResultTracker } from './dependencyResultTracker';
@@ -64,6 +64,48 @@ export function cleanCompletedJobs(
     releaseCompletedProjections(jobId, ownerQueue, ctx);
   }
   return removals.map(({ jobId }) => jobId);
+}
+
+/** Trim oldest unprotected completed jobs in `queue` beyond `maxCount` (SQLite or Memory). */
+export function cleanExcessCompletedJobs(
+  queue: string,
+  maxCount: number,
+  ctx: CompletedCleanupContext
+): JobId[] {
+  const keep = Number.isSafeInteger(maxCount) ? Math.max(0, maxCount) : 0;
+  let removals: Array<{ jobId: JobId; queue: string }>;
+  if (ctx.storage) {
+    removals = ctx.storage.cleanExcessCompletedJobs(queue, keep, (jobId) =>
+      ctx.dependencyResults.hasConsumers(jobId)
+    );
+  } else {
+    const all = memoryCandidates(queue, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, ctx);
+    const excess = all.length - keep;
+    removals = excess > 0 ? all.slice(0, excess) : [];
+  }
+  for (const { jobId, queue: ownerQueue } of removals) {
+    releaseCompletedProjections(jobId, ownerQueue, ctx);
+  }
+  return removals.map(({ jobId }) => jobId);
+}
+
+/** Apply BullMQ `KeepJobs` age/count/limit retention for completed jobs in `queue`. */
+export function applyCompletedKeepJobs(
+  queue: string,
+  retention: ResolvedKeepJobs,
+  now: number,
+  ctx: CompletedCleanupContext
+): JobId[] {
+  if (retention.mode !== 'prune') return [];
+  const removed: JobId[] = [];
+  if (retention.ageSeconds !== undefined) {
+    const cutoff = now - Math.round(retention.ageSeconds * 1000);
+    removed.push(...cleanCompletedJobs(queue, cutoff, retention.limit, ctx));
+  }
+  if (retention.count !== undefined) {
+    removed.push(...cleanExcessCompletedJobs(queue, retention.count, ctx));
+  }
+  return removed;
 }
 
 /**

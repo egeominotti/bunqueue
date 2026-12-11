@@ -1,5 +1,6 @@
 import type { Job, JobId, JobInput, RepeatConfig } from '../types/jobs/model';
 import { cronSource } from '../types/jobs/model';
+import { normalizeKeepJobs, type KeepJobsPolicy } from '../types/jobs/retention';
 import { assertJobWeight } from '../types/jobWeight';
 import { CompactJob, materializeJob } from './compactJob';
 import { JOB_DEFAULTS, MAX_BACKOFF_DELAY } from './constants';
@@ -61,17 +62,17 @@ function applyNonDefaultOptions(job: CompactJob, input: JobInput): void {
   if (input.lifo !== undefined && Boolean(input.lifo) !== JOB_DEFAULTS.lifo) {
     (job as { lifo: boolean }).lifo = Boolean(input.lifo);
   }
-  if (
-    input.removeOnComplete !== undefined &&
-    Boolean(input.removeOnComplete) !== JOB_DEFAULTS.removeOnComplete
-  ) {
-    (job as { removeOnComplete: boolean }).removeOnComplete = Boolean(input.removeOnComplete);
+  if (input.removeOnComplete !== undefined) {
+    const normalized = normalizeKeepJobs(input.removeOnComplete);
+    if (normalized !== JOB_DEFAULTS.removeOnComplete) {
+      (job as { removeOnComplete: KeepJobsPolicy }).removeOnComplete = normalized;
+    }
   }
-  if (
-    input.removeOnFail !== undefined &&
-    Boolean(input.removeOnFail) !== JOB_DEFAULTS.removeOnFail
-  ) {
-    (job as { removeOnFail: boolean }).removeOnFail = Boolean(input.removeOnFail);
+  if (input.removeOnFail !== undefined) {
+    const normalized = normalizeKeepJobs(input.removeOnFail);
+    if (normalized !== JOB_DEFAULTS.removeOnFail) {
+      (job as { removeOnFail: KeepJobsPolicy }).removeOnFail = normalized;
+    }
   }
   if (input.ttl !== undefined && input.ttl !== null)
     (job as { ttl: number | null }).ttl = input.ttl;

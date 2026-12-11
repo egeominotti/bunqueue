@@ -60,5 +60,6 @@ export type {
   TelemetryEvent,
   TelemetryHandler,
 } from './observability.js';
+export type { KeepJobs, KeepJobsPolicy } from './keep-jobs.js';
 export { MAX_FRAME_SIZE, PROTOCOL_VERSION } from './frame.js';
 export const __version__ = '0.2.6';

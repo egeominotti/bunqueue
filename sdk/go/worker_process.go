@@ -112,10 +112,14 @@ func (w *Worker) failJob(deliveryID uint64, job *Job, token string, procErr erro
 	if len(stack) > cap {
 		stack = stack[:cap]
 	}
-	response, err := w.callTerminalWithRetry(compact(map[string]any{
+	failCmd := compact(map[string]any{
 		"cmd": "FAIL", "id": job.ID(), "token": nonEmpty(token), "error": message,
 		"stack": stack, "unrecoverable": unrecoverable,
-	}))
+	})
+	if w.retention.removeOnFailWire != nil {
+		failCmd["removeOnFail"] = w.retention.removeOnFailWire
+	}
+	response, err := w.callTerminalWithRetry(failCmd)
 	release()
 	if err != nil {
 		w.emit("error", err)

@@ -1,5 +1,17 @@
-use bunqueue_client::{Backoff, Deduplication, JobOptions, json_to_value};
+use bunqueue_client::{Backoff, Deduplication, JobOptions, KeepJobs, json_to_value};
 use serde_json::Value as Json;
+
+pub fn parse_keep_jobs(value: &Json, field: &str) -> bunqueue_client::Result<Option<KeepJobs>> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let policy: KeepJobs = serde_json::from_value(value.clone()).map_err(|error| {
+        bunqueue_client::Error::Command(format!(
+            "{field} must be a boolean, integer >= -1, or {{ age?, count?, limit? }} object ({error})"
+        ))
+    })?;
+    Ok(Some(policy))
+}
 
 pub fn parse(value: &Json) -> bunqueue_client::Result<JobOptions> {
     let backoff = if let Some(ms) = value["backoff"].as_i64() {
@@ -49,6 +61,10 @@ pub fn parse(value: &Json) -> bunqueue_client::Result<JobOptions> {
         }
     };
 
+    let remove_on_complete_policy =
+        parse_keep_jobs(&value["removeOnComplete"], "removeOnComplete")?;
+    let remove_on_fail_policy = parse_keep_jobs(&value["removeOnFail"], "removeOnFail")?;
+
     Ok(JobOptions {
         priority: value["priority"].as_i64(),
         delay: value["delay"].as_i64(),
@@ -66,8 +82,10 @@ pub fn parse(value: &Json) -> bunqueue_client::Result<JobOptions> {
         group_id: value["groupId"].as_str().map(str::to_owned),
         group_max_size: value["groupMaxSize"].as_u64(),
         lifo: value["lifo"].as_bool(),
-        remove_on_complete: value["removeOnComplete"].as_bool(),
-        remove_on_fail: value["removeOnFail"].as_bool(),
+        remove_on_complete: None,
+        remove_on_fail: None,
+        remove_on_complete_policy,
+        remove_on_fail_policy,
         stall_timeout: value["stallTimeout"].as_i64(),
         durable: value["durable"].as_bool(),
         repeat: (!value["repeat"].is_null()).then(|| json_to_value(value["repeat"].clone())),

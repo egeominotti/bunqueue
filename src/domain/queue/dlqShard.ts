@@ -1,6 +1,7 @@
 /** DlqShard - Dead Letter Queue operations for a shard */
 
-import type { Job, JobId } from '../types/job';
+import type { Job, JobId, ResolvedKeepJobs } from '../types/job';
+import { pruneDlqEntriesByRetention } from './dlqRetention';
 import {
   DEFAULT_DLQ_CONFIG,
   FailureReason,
@@ -222,17 +223,17 @@ export class DlqShard {
   purgeExpired(queue: string, now: number = Date.now()): number {
     const entries = this.dlq.get(queue);
     if (!entries) return 0;
-
     const before = entries.length;
     const remaining = entries.filter((entry) => !isDlqEntryExpired(entry, now));
-
-    if (remaining.length < before) {
-      this.dlq.set(queue, remaining);
-      const removed = before - remaining.length;
-      this.stats.decrementDlq(removed);
-      return removed;
-    }
-    return 0;
+    if (remaining.length >= before) return 0;
+    this.dlq.set(queue, remaining);
+    const removed = before - remaining.length;
+    this.stats.decrementDlq(removed);
+    return removed;
+  }
+  pruneRetention(queue: string, retention: ResolvedKeepJobs, now: number): DlqEntry[] {
+    const entries = this.dlq.get(queue);
+    return entries ? pruneDlqEntriesByRetention(entries, retention, now, this.stats) : [];
   }
 
   /** Clear DLQ for queue */

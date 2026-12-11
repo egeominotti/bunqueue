@@ -47,7 +47,7 @@ var optionPassthrough = map[string]bool{
 	"jobId": true, "uniqueKey": true,
 	"priority": true, "delay": true, "backoff": true, "ttl": true, "timeout": true,
 	"dependsOn": true, "parentId": true, "childrenIds": true, "tags": true,
-	"groupId": true, "groupMaxSize": true, "lifo": true, "removeOnComplete": true, "removeOnFail": true,
+	"groupId": true, "groupMaxSize": true, "lifo": true,
 	"stallTimeout": true, "durable": true, "repeat": true, "stackTraceLimit": true,
 	"keepLogs": true, "sizeLimit": true, "timestamp": true,
 	"failParentOnFailure": true, "removeDependencyOnFailure": true,
@@ -180,6 +180,14 @@ func optionsToWire(opts JobOptions) (map[string]any, error) {
 			out["groupId"] = normalized
 		case key == "group":
 			groupRaw = value
+		case key == "removeOnComplete" || key == "removeOnFail":
+			wireVal, ok, err := keepJobsOptionToWire(value, key)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				out[key] = wireVal
+			}
 		case optionPassthrough[key]:
 			out[key] = value
 		case key == "deduplication":
@@ -249,11 +257,13 @@ func applySchedulerJobOpts(command map[string]any, jobOpts JobOptions) error {
 		case "backoff", "timeout", "delay", "stallTimeout":
 			cronOpts[key] = value
 		case "removeOnComplete", "removeOnFail":
-			b, ok := value.(bool)
-			if !ok {
-				return fmt.Errorf("scheduler job option %s must be a bool", key)
+			wireVal, ok, err := keepJobsOptionToWire(value, key)
+			if err != nil {
+				return err
 			}
-			cronOpts[key] = b
+			if ok {
+				cronOpts[key] = wireVal
+			}
 		default:
 			return fmt.Errorf("unsupported scheduler job option: %s", key)
 		}

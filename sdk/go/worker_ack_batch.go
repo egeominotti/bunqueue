@@ -196,6 +196,9 @@ func (w *Worker) flushSingleAck(item pendingAck) {
 	if item.token != "" {
 		ackCmd["token"] = item.token
 	}
+	if w.retention.removeOnCompleteWire != nil {
+		ackCmd["removeOnComplete"] = w.retention.removeOnCompleteWire
+	}
 	response, err := w.callTerminalWithRetry(ackCmd)
 	if err != nil {
 		item.done <- ackResult{err: err}
@@ -229,6 +232,13 @@ func (w *Worker) flushAckBatch(batch []pendingAck) {
 	}
 	if hasToken {
 		cmd["tokens"] = tokens
+	}
+	if w.retention.removeOnCompleteWire != nil {
+		removeOnCompletes := make([]any, len(batch))
+		for i := range batch {
+			removeOnCompletes[i] = w.retention.removeOnCompleteWire
+		}
+		cmd["removeOnCompletes"] = removeOnCompletes
 	}
 	response, err := w.callAckBatchWithRetry(cmd)
 	if err != nil {

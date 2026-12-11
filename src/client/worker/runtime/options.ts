@@ -1,5 +1,6 @@
 import type { ConnectionOptions, WorkerOptions } from '../../types';
 import { assertGroupPullOptions } from '../../../domain/types/group';
+import { normalizeKeepJobs, validateKeepJobs } from '../../../domain/types/jobs/retention';
 import {
   assertPullFilterField,
   assertPullFilterTags,
@@ -142,6 +143,20 @@ export function resolveWorkerOptions(
   const minWaiting = assertPullFilterField(options.minWaiting, 'minWaiting', 'Worker: ');
   const tags = assertPullFilterTags(options.tags, 'Worker: ');
   const pullFilter = normalizePullFilter({ minWaitMs, minWaiting, tags });
+  const removeOnCompleteErr = validateKeepJobs(
+    options.removeOnComplete,
+    'removeOnComplete',
+    'Worker: '
+  );
+  if (removeOnCompleteErr) throw new Error(removeOnCompleteErr);
+  const removeOnFailErr = validateKeepJobs(options.removeOnFail, 'removeOnFail', 'Worker: ');
+  if (removeOnFailErr) throw new Error(removeOnFailErr);
+  const removeOnComplete =
+    options.removeOnComplete !== undefined
+      ? normalizeKeepJobs(options.removeOnComplete)
+      : undefined;
+  const removeOnFail =
+    options.removeOnFail !== undefined ? normalizeKeepJobs(options.removeOnFail) : undefined;
   const durations = resolveDurations(options);
   // It gates starts and sizes the TCP pool (min(concurrency, 8)).
   const concurrency = resolveWorkerConcurrency(options.concurrency ?? 1, 'Worker: concurrency');
@@ -181,8 +196,8 @@ export function resolveWorkerOptions(
     drainDelay: durations.drainDelay,
     lockDuration: durations.lockDuration,
     maxStalledCount: options.maxStalledCount ?? 1,
-    removeOnComplete: options.removeOnComplete,
-    removeOnFail: options.removeOnFail,
+    removeOnComplete,
+    removeOnFail,
     connection: options.connection,
     group: options.group,
     batch: batch

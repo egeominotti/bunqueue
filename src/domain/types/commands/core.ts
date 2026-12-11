@@ -1,5 +1,5 @@
 import type { AtomicFlowJobInput } from '../flow';
-import type { BackoffConfig, JobInput } from '../job';
+import type { BackoffConfig, JobInput, KeepJobsPolicy } from '../job';
 import type { GroupPullOptions } from '../group';
 import type { BaseCommand } from './base';
 
@@ -23,8 +23,8 @@ export interface PushCommand extends BaseCommand {
   readonly groupId?: string;
   readonly groupMaxSize?: number;
   readonly lifo?: boolean;
-  readonly removeOnComplete?: boolean;
-  readonly removeOnFail?: boolean;
+  readonly removeOnComplete?: KeepJobsPolicy;
+  readonly removeOnFail?: KeepJobsPolicy;
   readonly durable?: boolean;
   readonly repeat?: {
     every?: number;
@@ -98,7 +98,7 @@ export interface AckCommand extends BaseCommand {
   readonly id: string;
   readonly result?: unknown;
   readonly token?: string;
-  readonly removeOnComplete?: boolean;
+  readonly removeOnComplete?: KeepJobsPolicy;
 }
 
 export interface AckBatchCommand extends BaseCommand {
@@ -106,7 +106,7 @@ export interface AckBatchCommand extends BaseCommand {
   readonly ids: string[];
   readonly results?: unknown[];
   readonly tokens?: string[];
-  readonly removeOnCompletes?: Array<boolean | null>;
+  readonly removeOnCompletes?: Array<KeepJobsPolicy | null>;
 }
 
 export interface FailCommand extends BaseCommand {
@@ -116,5 +116,5 @@ export interface FailCommand extends BaseCommand {
   readonly token?: string;
   readonly unrecoverable?: boolean;
   readonly stack?: string[];
-  readonly removeOnFail?: boolean;
+  readonly removeOnFail?: KeepJobsPolicy;
 }

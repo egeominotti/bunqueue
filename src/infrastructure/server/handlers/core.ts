@@ -2,6 +2,7 @@ import type { Command } from '../../../domain/types/command';
 import type { Response } from '../../../domain/types/response';
 import * as resp from '../../../domain/types/response';
 import { jobId, normalizeLegacyJobPayload, type JobId } from '../../../domain/types/job';
+import { normalizeKeepJobs, validateKeepJobs } from '../../../domain/types/jobs/retention';
 import type { HandlerContext } from '../types';
 import { tcpLog } from '../../../shared/logger';
 import { sanitizeServerError, serverErrorDiagnostics } from '../errors';
@@ -150,10 +151,16 @@ export async function handleAck(
   if (typeof cmd.id !== 'string' || cmd.id.length === 0) {
     return resp.error('ACK id must be a non-empty string', reqId);
   }
+  const rocError = validateKeepJobs(cmd.removeOnComplete, 'removeOnComplete');
+  if (rocError) return resp.error(rocError, reqId);
   try {
     const jid = jobId(cmd.id);
+    const removeOnComplete =
+      cmd.removeOnComplete !== undefined && cmd.removeOnComplete !== null
+        ? normalizeKeepJobs(cmd.removeOnComplete)
+        : undefined;
     const outcome = await ctx.queueManager.ack(jid, cmd.result, cmd.token, {
-      removeOnComplete: cmd.removeOnComplete,
+      removeOnComplete,
     });
     if (!outcome) releaseEndedClientJob(ctx, jid);
     return outcome ? resp.data(outcome, reqId) : resp.ok(undefined, reqId);
@@ -192,6 +199,12 @@ export async function handleAckBatch(
   if (cmd.removeOnCompletes && cmd.removeOnCompletes.length !== cmd.ids.length) {
     return resp.error('ACKB removeOnCompletes length must match ids length', reqId);
   }
+  if (cmd.removeOnCompletes) {
+    for (let i = 0; i < cmd.removeOnCompletes.length; i++) {
+      const err = validateKeepJobs(cmd.removeOnCompletes[i], `removeOnCompletes[${i}]`);
+      if (err) return resp.error(err, reqId);
+    }
+  }
   for (const rawId of cmd.ids) {
     if (typeof rawId !== 'string' || rawId.length === 0) {
       return resp.error('ACKB ids must contain non-empty strings', reqId);
@@ -200,16 +213,23 @@ export async function handleAckBatch(
   const ids = cmd.ids.map((id) => jobId(id));
 
   try {
-    // If results provided, use ackBatchWithResults
+    // If results or per-job retention policies are provided, use ackBatchWithResults
     let outcome;
-    if (cmd.results?.length === cmd.ids.length) {
+    if (
+      cmd.results?.length === cmd.ids.length ||
+      cmd.removeOnCompletes?.length === cmd.ids.length
+    ) {
       const results = cmd.results;
       const tokens = cmd.tokens;
+      const policies = cmd.removeOnCompletes;
       const items = ids.map((id, i) => ({
         id,
-        result: results[i],
+        result: results?.[i],
         token: tokens?.[i],
-        removeOnComplete: cmd.removeOnCompletes?.[i] === true ? true : undefined,
+        removeOnComplete:
+          policies?.[i] !== undefined && policies?.[i] !== null
+            ? normalizeKeepJobs(policies[i])
+            : undefined,
       }));
       outcome = await ctx.queueManager.ackBatchWithResults(items);
     } else {
@@ -246,6 +266,8 @@ export async function handleFail(
   if (cmd.error !== undefined && typeof cmd.error !== 'string') {
     return resp.error('FAIL error must be a string', reqId);
   }
+  const rofError = validateKeepJobs(cmd.removeOnFail, 'removeOnFail');
+  if (rofError) return resp.error(rofError, reqId);
   try {
     const jid = jobId(cmd.id);
     // #74: the wire is not type-safe — accept stack only as string[], cap at
@@ -254,13 +276,17 @@ export async function handleFail(
     const stack = Array.isArray(cmd.stack)
       ? cmd.stack.filter((line): line is string => typeof line === 'string').slice(0, 100)
       : undefined;
+    const removeOnFail =
+      cmd.removeOnFail !== undefined && cmd.removeOnFail !== null
+        ? normalizeKeepJobs(cmd.removeOnFail)
+        : undefined;
     const outcome = await ctx.queueManager.fail(
       jid,
       cmd.error,
       cmd.token,
       cmd.unrecoverable,
       stack && stack.length > 0 ? stack : undefined,
-      cmd.removeOnFail
+      removeOnFail
     );
     if (!outcome) releaseEndedClientJob(ctx, jid);
     return outcome ? resp.data(outcome, reqId) : resp.ok(undefined, reqId);

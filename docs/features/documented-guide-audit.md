@@ -49,7 +49,7 @@ Deliberate documented boundaries (not missing implementations):
 - **14 `TcpConnectionPool` methods** are TCP-only (no embedded cell).
 - Synchronous TCP `retryDlqByFilter()` is a fire-and-forget compatibility call returning `0`; `retryDlqByFilterAsync()` returns the authoritative count.
 - Non-yielding CPU work must run in a `SandboxedWorker` or yield to the event loop so broker lock, heartbeat, timeout, and stall loops can execute.
-- `removeOnComplete` / `removeOnFail` accept booleans only (BullMQ age/count objects are unsupported).
+- `removeOnComplete` / `removeOnFail` accept `boolean`, integer `>= -1` (`0` = immediate removal, `N > 0` = keep newest `N`), or BullMQ `KeepJobs` objects `{ age?, count?, limit? }` (`age` in seconds, default `limit = 1000`).
 - Direct debounce options are metadata-only; last-write-wins uses deduplication with `replace` (and optional `extend`).
 - Atomic Flow creation rejects repeat, deduplication, debounce, and external-parent combinations that cannot roll back as one graph.
 - Active-state transitions require an active lease and exact token when locked; administrative transitions apply only when unlocked.

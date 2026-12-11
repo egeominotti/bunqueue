@@ -1,4 +1,5 @@
 import type { EventEmitter } from 'node:events';
+import type { KeepJobsPolicy } from '../../../domain/types/jobs/retention';
 import type { FlowJobData, Job, Processor } from '../../types';
 import type { AckBatcher } from '../ackBatcher';
 import type { TcpConnection } from './transport';
@@ -11,8 +12,8 @@ export interface ProcessorConfig<T, R> {
   ackBatcher: AckBatcher;
   emitter: EventEmitter;
   token?: string | null;
-  removeOnComplete?: boolean;
-  removeOnFail?: boolean;
+  removeOnComplete?: KeepJobsPolicy;
+  removeOnFail?: KeepJobsPolicy;
   onOutcome?: (succeeded: boolean) => void;
   onAckQueued?: () => void;
   onAckUnavailable?: () => void;

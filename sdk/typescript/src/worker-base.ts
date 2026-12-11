@@ -8,6 +8,7 @@ import { EventEmitter } from 'node:events';
 import type { Connection } from './connection.js';
 import type { Response } from './connection-types.js';
 import { ConnectionClosedError } from './errors.js';
+import type { KeepJobsPolicy } from './keep-jobs.js';
 import type { SafeTimer } from './timing.js';
 import { type ResolvedWorkerOptions, resolveWorkerOptions } from './validation.js';
 import { emitWorkerError, emitWorkerEvent, waitOrStop } from './worker-heartbeat.js';
@@ -43,6 +44,8 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
   readonly minWaitMs: number;
   readonly minWaiting: number;
   readonly tags: readonly string[] | undefined;
+  readonly removeOnComplete: KeepJobsPolicy | undefined;
+  readonly removeOnFail: KeepJobsPolicy | undefined;
   readonly workerId: string;
   readonly name: string;
   readonly customName: string | undefined;
@@ -85,6 +88,8 @@ export class WorkerBase<T = unknown, R = unknown> extends EventEmitter {
     this.minWaitMs = resolved.minWaitMs;
     this.minWaiting = resolved.minWaiting;
     this.tags = resolved.tags;
+    this.removeOnComplete = resolved.removeOnComplete;
+    this.removeOnFail = resolved.removeOnFail;
     this.ackBatchOptions = resolved.ackBatch;
     this.workerId = createWorkerId();
     this.customName = resolved.name;

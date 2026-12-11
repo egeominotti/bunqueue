@@ -4,6 +4,7 @@
 
 import { normalizeJobPayload } from '../job/payload';
 import { cronSource, type BackoffConfig, type Job, type JobInput } from './jobs/model';
+import type { KeepJobsPolicy } from './jobs/retention';
 
 /** Deduplication config for cron-spawned jobs */
 export interface CronDedup {
@@ -23,8 +24,8 @@ export interface CronJobOptions {
   readonly timeout?: number;
   readonly delay?: number;
   readonly stallTimeout?: number;
-  readonly removeOnComplete?: boolean;
-  readonly removeOnFail?: boolean;
+  readonly removeOnComplete?: KeepJobsPolicy;
+  readonly removeOnFail?: KeepJobsPolicy;
 }
 
 /** Cron job definition */

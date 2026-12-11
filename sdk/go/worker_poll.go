@@ -30,12 +30,22 @@ type pulledJob struct {
 	token string
 }
 
-func (w *Worker) pollOnce() error {
+func (w *Worker) validateStart() error {
 	if w.nameErr != nil {
 		return w.nameErr
 	}
 	if w.tagsErr != nil {
 		return w.tagsErr
+	}
+	if w.retention.err != nil {
+		return w.retention.err
+	}
+	return nil
+}
+
+func (w *Worker) pollOnce() error {
+	if err := w.validateStart(); err != nil {
+		return err
 	}
 	if w.isStopped() {
 		return nil

@@ -13,6 +13,7 @@ export interface BackoffOptions {
 export interface KeepJobs {
   age?: number;
   count?: number;
+  limit?: number;
 }
 
 export interface DeduplicationOptions {
@@ -62,9 +63,10 @@ export interface JobOptions {
   backoff?: number | BackoffOptions;
   timeout?: number;
   jobId?: string;
-  /** Age/count retention is intentionally unsupported. */
-  removeOnComplete?: boolean;
-  removeOnFail?: boolean;
+  /** Retention policy on completion: boolean, max count (0 = immediate), or `{ age?, count?, limit? }`. */
+  removeOnComplete?: boolean | number | KeepJobs;
+  /** Retention policy on final failure: boolean, max count (0 = immediate), or `{ age?, count?, limit? }`. */
+  removeOnFail?: boolean | number | KeepJobs;
   stallTimeout?: number;
   repeat?: RepeatOptions;
   durable?: boolean;

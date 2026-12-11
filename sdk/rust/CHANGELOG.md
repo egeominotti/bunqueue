@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Add BullMQ-compatible `KeepJobs` retention support (`Bool(bool)`, `Count(i64)`,
+  and `Policy { age, count, limit }` with `Serialize`/`Deserialize`, `From`
+  conversions, `validate`, `normalize`, and `is_active`, conformance C25): add
+  non-breaking `JobOptions::remove_on_complete_policy` and
+  `JobOptions::remove_on_fail_policy` (with `with_remove_on_complete_policy` /
+  `with_remove_on_fail_policy` builders) forwarded across `PUSH`, `PUSHB`,
+  `PUSHF`, and `Cron`; add `Job::remove_on_complete()` and `Job::remove_on_fail()`
+  wire accessors; add `WorkerOptions::remove_on_complete` and
+  `WorkerOptions::remove_on_fail` validated before I/O in `Worker::run()` and
+  `Worker::run_once()` and forwarded on `ACK` (`removeOnComplete`), `ACKB`
+  (`removeOnCompletes`), and `FAIL` (`removeOnFail`) when active; expose
+  `Worker::processed_count()` and `Worker::failed_count()`; and wire `KeepJobs`
+  parsing plus `until.processed` in `sdk/rust/examples/conformance_driver/`.
 - Add `WorkerOptions::on_lock_renewal_failed` (`LockRenewalFailedCallback`),
   `WorkerOptions::on_locks_renewed` (`LocksRenewedCallback`), and `Worker::id()`
   (issue #223, conformance C24): parse `JobHeartbeatB` `data.stale` (with per-ID

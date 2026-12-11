@@ -11,7 +11,7 @@ use crate::worker_lifecycle::WorkerHeartbeatGuard;
 use crate::worker_pool::{PoolCore, ReservedDelivery};
 use crate::worker_runtime::{ProcessorThreadGuard, jittered_duration};
 use crate::worker_state::WorkerSync;
-use crate::{Connection, Error, Job, ProcessError, Result};
+use crate::{Connection, Error, Job, KeepJobs, ProcessError, Result};
 
 const MAX_SETTLEMENT_RETRIES: usize = 5;
 const TRANSIENT_BROKER_ERRORS: &[&str] = &[
@@ -141,7 +141,13 @@ pub(crate) fn process_reserved_delivery(core: &PoolCore, delivery: ReservedDeliv
             if transitioned.load(Ordering::Acquire) {
                 return Ok(());
             }
-            let fail = build_fail_command(id, token, &error, limit);
+            let fail = build_fail_command(
+                id,
+                token,
+                &error,
+                limit,
+                ctx.options.remove_on_fail.as_ref(),
+            );
             let outcome = settle_with_retry(&ctx.command_connection, &ctx.sync, fail);
             ctx.sync.remove_active_lease(delivery_id);
             outcome.map(|response| {
@@ -155,7 +161,13 @@ pub(crate) fn process_reserved_delivery(core: &PoolCore, delivery: ReservedDeliv
             let message = panic_message(payload);
             if !transitioned.load(Ordering::Acquire) {
                 let panic_error = ProcessError::retryable(format!("processor panicked: {message}"));
-                let fail = build_fail_command(id, token, &panic_error, limit);
+                let fail = build_fail_command(
+                    id,
+                    token,
+                    &panic_error,
+                    limit,
+                    ctx.options.remove_on_fail.as_ref(),
+                );
                 if let Ok(response) = settle_with_retry(&ctx.command_connection, &ctx.sync, fail) {
                     if terminal_outcome_applied(&response) {
                         ctx.stats.record_failed();
@@ -178,7 +190,13 @@ where
             continue;
         }
         let error = ProcessError::retryable(reason);
-        let fail = build_fail_command(id, token, &error, 10);
+        let fail = build_fail_command(
+            id,
+            token,
+            &error,
+            10,
+            worker.options.remove_on_fail.as_ref(),
+        );
         if let Ok(response) = settle_with_retry(&worker.command_connection, &worker.sync, fail) {
             if terminal_outcome_applied(&response) {
                 worker.stats.record_failed();
@@ -187,20 +205,29 @@ where
     }
 }
 
-fn build_fail_command(id: String, token: String, error: &ProcessError, limit: usize) -> Map {
-    command(
-        "FAIL",
-        map([
-            ("id", Value::from(id)),
-            ("token", Value::from(token)),
-            ("error", Value::from(error.message())),
-            (
-                "stack",
-                Value::Array(error.stack(limit).into_iter().map(Value::from).collect()),
-            ),
-            ("unrecoverable", Value::from(error.is_unrecoverable())),
-        ]),
-    )
+fn build_fail_command(
+    id: String,
+    token: String,
+    error: &ProcessError,
+    limit: usize,
+    remove_on_fail: Option<&KeepJobs>,
+) -> Map {
+    let mut fields = map([
+        ("id", Value::from(id)),
+        ("token", Value::from(token)),
+        ("error", Value::from(error.message())),
+        (
+            "stack",
+            Value::Array(error.stack(limit).into_iter().map(Value::from).collect()),
+        ),
+        ("unrecoverable", Value::from(error.is_unrecoverable())),
+    ]);
+    if let Some(policy) = remove_on_fail {
+        if policy.is_active() {
+            fields.push((Value::from("removeOnFail"), policy.normalize().to_value()));
+        }
+    }
+    command("FAIL", fields)
 }
 
 pub(crate) fn settle_with_retry(

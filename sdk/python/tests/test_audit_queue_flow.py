@@ -121,8 +121,12 @@ def test_build_cron_job_options_rejects_unknown_keys() -> None:
         "maxAttempts": 3
     }
     _raises(ValueError, lambda: build_cron_job_options({"attempts": 2, "unknown_opt": True}), "unknown_opt")
-    _raises(TypeError, lambda: build_cron_job_options({"remove_on_complete": 1}), "bool")
-    _raises(TypeError, lambda: build_cron_job_options({"remove_on_fail": "yes"}), "bool")
+    assert build_cron_job_options({"remove_on_complete": 1, "remove_on_fail": {"age": 60, "count": 5}}) == {
+        "removeOnComplete": 1,
+        "removeOnFail": {"age": 60, "count": 5},
+    }
+    _raises(ValueError, lambda: build_cron_job_options({"remove_on_complete": -2}), "remove_on_complete")
+    _raises(ValueError, lambda: build_cron_job_options({"remove_on_fail": "yes"}), "remove_on_fail")
 
 
 def test_wait_for_job_propagates_non_not_found_command_error() -> None:

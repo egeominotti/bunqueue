@@ -14,6 +14,7 @@ from .job import Job, cancel_job
 from .options import job_options, job_payload
 from .queue_admin import QueueAdminOps
 from .queue_query import QueueQueryOps
+from .retention import KeepJobsPolicy, has_active_keep_jobs, normalize_keep_jobs, validate_keep_jobs
 from .telemetry import TelemetryHandler
 from .worker_errors import build_fail_command
 
@@ -202,18 +203,36 @@ class Queue(QueueQueryOps, QueueAdminOps):
         )
 
     def move_job_to_completed(
-        self, job_id: str, result: Any = _UNSET, token: Optional[str] = None
+        self,
+        job_id: str,
+        result: Any = _UNSET,
+        token: Optional[str] = None,
+        *,
+        remove_on_complete: Optional[KeepJobsPolicy] = None,
     ) -> None:
+        validate_keep_jobs(remove_on_complete, "remove_on_complete")
         cmd = _compact({"cmd": "ACK", "id": job_id, "token": token})
         if result is not _UNSET:
             cmd["result"] = result
+        policy = normalize_keep_jobs(remove_on_complete) if remove_on_complete is not None else None
+        if has_active_keep_jobs(policy):
+            cmd["removeOnComplete"] = policy
         self.connection.call(cmd)
 
     def move_job_to_failed(
-        self, job_id: str, error: Union[BaseException, str], token: Optional[str] = None
+        self,
+        job_id: str,
+        error: Union[BaseException, str],
+        token: Optional[str] = None,
+        *,
+        remove_on_fail: Optional[KeepJobsPolicy] = None,
     ) -> None:
         """Explicit failure path: mirrors the worker's FAIL wire."""
-        self.connection.call(build_fail_command(job_id, error, token=token))
+        validate_keep_jobs(remove_on_fail, "remove_on_fail")
+        policy = normalize_keep_jobs(remove_on_fail) if remove_on_fail is not None else None
+        self.connection.call(
+            build_fail_command(job_id, error, token=token, remove_on_fail=policy)
+        )
 
     # ------------------------------------------------------------- lifecycle
 

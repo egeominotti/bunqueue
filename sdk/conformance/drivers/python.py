@@ -78,11 +78,29 @@ def process_until(req: dict) -> None:
         worker_opts["tags"] = list(req["tags"])
     if req.get("workerName") is not None:
         worker_opts["name"] = req["workerName"]
+    if req.get("removeOnComplete") is not None:
+        worker_opts["remove_on_complete"] = req["removeOnComplete"]
+    if req.get("removeOnFail") is not None:
+        worker_opts["remove_on_fail"] = req["removeOnFail"]
     worker = Worker(req["queue"], processor, **worker_opts)
     worker.on("error", lambda e: None)
-    worker.on("failed", lambda j, e: None)
+
+    processed_lock = threading.Lock()
+    processed_count = 0
+
+    def on_settled(*_args) -> None:
+        nonlocal processed_count
+        with processed_lock:
+            processed_count += 1
+
+    worker.on("completed", on_settled)
+    worker.on("failed", on_settled)
 
     def reached() -> bool:
+        if "processed" in until:
+            with processed_lock:
+                if processed_count < until["processed"]:
+                    return False
         counts = queue.get_job_counts()
         if "completed" in until and counts.get("completed", 0) < until["completed"]:
             return False

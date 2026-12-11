@@ -1,6 +1,9 @@
 /** Shared option types + wire mapping, mirroring the official client. */
 
 import { compact } from './frame.js';
+import { type KeepJobs, type KeepJobsPolicy, resolveKeepJobsOption } from './keep-jobs.js';
+
+export type { KeepJobs, KeepJobsPolicy };
 
 export interface BackoffOptions {
   type: 'fixed' | 'exponential';
@@ -46,8 +49,10 @@ export interface JobOptions {
   groupId?: string;
   groupMaxSize?: number;
   lifo?: boolean;
-  removeOnComplete?: boolean;
-  removeOnFail?: boolean;
+  /** Retention policy on completion: boolean, max count (0 = immediate), or `{ age?, count?, limit? }`. */
+  removeOnComplete?: KeepJobsPolicy;
+  /** Retention policy on final failure: boolean, max count (0 = immediate), or `{ age?, count?, limit? }`. */
+  removeOnFail?: KeepJobsPolicy;
   stallTimeout?: number;
   durable?: boolean;
   repeat?: RepeatOptions;
@@ -82,6 +87,8 @@ export function normalizeJobWeight(value: unknown, prefix = ''): number | undefi
 /** Map SDK JobOptions to the PUSH/PUSHB wire fields (undefined keys dropped). */
 export function wireJobOptions(opts: JobOptions = {}, prefix = ''): Record<string, unknown> {
   const weight = normalizeJobWeight(opts.weight, prefix);
+  const removeOnComplete = resolveKeepJobsOption(opts.removeOnComplete, 'removeOnComplete', prefix);
+  const removeOnFail = resolveKeepJobsOption(opts.removeOnFail, 'removeOnFail', prefix);
   const backoff =
     opts.backoff && typeof opts.backoff === 'object'
       ? compact({ ...(opts.backoff as unknown as Record<string, unknown>) })
@@ -112,9 +119,8 @@ export function wireJobOptions(opts: JobOptions = {}, prefix = ''): Record<strin
     groupId: opts.groupId,
     groupMaxSize: opts.groupMaxSize,
     lifo: opts.lifo,
-    removeOnComplete:
-      typeof opts.removeOnComplete === 'boolean' ? opts.removeOnComplete : undefined,
-    removeOnFail: typeof opts.removeOnFail === 'boolean' ? opts.removeOnFail : undefined,
+    removeOnComplete,
+    removeOnFail,
     stallTimeout: opts.stallTimeout,
     durable: opts.durable,
     repeat,

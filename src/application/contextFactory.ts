@@ -193,6 +193,8 @@ export class ContextFactory {
       maxDependencyCompletions: this.deps.config.maxCompletedJobs,
       jobResults: this.deps.jobResults,
       jobResultQueues: this.deps.jobResultQueues,
+      jobLogs: this.deps.jobLogs,
+      jobLogQueues: this.deps.jobLogQueues,
       dependencyResults: this.deps.dependencyResults,
       removedResults: this.deps.removedResults,
       jobIndex: this.deps.jobIndex,

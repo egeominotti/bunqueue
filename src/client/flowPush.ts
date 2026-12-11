@@ -6,6 +6,11 @@
 import { getSharedManager } from './manager';
 import type { TcpConnectionPool } from './tcpPool';
 import { jobId } from '../domain/types/job';
+import {
+  normalizeKeepJobs,
+  validateKeepJobs,
+  type KeepJobsPolicy,
+} from '../domain/types/jobs/retention';
 import type { JobOptions } from './types';
 import { normalizeGroupId } from './groupId';
 
@@ -18,14 +23,18 @@ export interface PushContext {
   tcp: TcpConnectionPool | null;
 }
 
-/** Parse removeOnComplete/removeOnFail options */
+/** Validate and normalize removeOnComplete/removeOnFail options */
 function parseRemoveOptions(opts: JobOptions): {
-  removeOnComplete: boolean;
-  removeOnFail: boolean;
+  removeOnComplete: KeepJobsPolicy;
+  removeOnFail: KeepJobsPolicy;
 } {
+  const rocError = validateKeepJobs(opts.removeOnComplete, 'removeOnComplete');
+  if (rocError) throw new Error(rocError);
+  const rofError = validateKeepJobs(opts.removeOnFail, 'removeOnFail');
+  if (rofError) throw new Error(rofError);
   return {
-    removeOnComplete: typeof opts.removeOnComplete === 'boolean' ? opts.removeOnComplete : false,
-    removeOnFail: typeof opts.removeOnFail === 'boolean' ? opts.removeOnFail : false,
+    removeOnComplete: normalizeKeepJobs(opts.removeOnComplete),
+    removeOnFail: normalizeKeepJobs(opts.removeOnFail),
   };
 }
 

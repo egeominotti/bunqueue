@@ -48,6 +48,12 @@ impl Queue {
         if let Some(weight) = options.weight.filter(|&weight| weight > 1) {
             raw.push((Value::from("weight"), Value::from(weight)));
         }
+        if let Some(policy) = options.effective_remove_on_complete() {
+            raw.push((Value::from("removeOnComplete"), policy.to_value()));
+        }
+        if let Some(policy) = options.effective_remove_on_fail() {
+            raw.push((Value::from("removeOnFail"), policy.to_value()));
+        }
         if !options.tags.is_empty() {
             raw.push((
                 Value::from("tags"),

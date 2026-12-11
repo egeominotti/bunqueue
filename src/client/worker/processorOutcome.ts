@@ -1,6 +1,7 @@
 import type { EventEmitter } from 'node:events';
 import { calculateDelayedErrorDelay } from '../../domain/job/state';
 import type { Job as InternalJob } from '../../domain/types/job';
+import { hasActiveKeepJobs } from '../../domain/types/jobs/retention';
 import {
   DelayedError,
   isUnrecoverableError,
@@ -259,7 +260,7 @@ export async function handleJobFailure<T, R>(
           ...(wireStack ? { stack: wireStack } : {}),
           ...(token ? { token } : {}),
           ...(unrecoverable ? { unrecoverable: true } : {}),
-          ...(config.removeOnFail ? { removeOnFail: true } : {}),
+          ...(hasActiveKeepJobs(config.removeOnFail) ? { removeOnFail: config.removeOnFail } : {}),
         },
         'FAIL failed',
         config

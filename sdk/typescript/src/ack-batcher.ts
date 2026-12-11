@@ -10,6 +10,7 @@ import type { Connection } from './connection.js';
 import type { Response } from './connection-types.js';
 import { AuthError, CommandError, SerializationError } from './errors.js';
 import { compact } from './frame.js';
+import { collectRemoveOnCompletes, hasActiveKeepJobs, type KeepJobsPolicy } from './keep-jobs.js';
 import { ignoredAckIndices, terminalOutcomeWasApplied } from './terminal-outcome.js';
 import { type SafeTimer, safeTimeout } from './timing.js';
 import { MAX_BATCH_COMMAND_ITEMS } from './validation.js';
@@ -19,6 +20,7 @@ export interface AckItem {
   id: string;
   token: string;
   result: unknown;
+  removeOnComplete?: KeepJobsPolicy;
   /** `applied` is defined only after a successful, authoritative response. */
   onSettled: (err?: unknown, applied?: boolean) => void;
 }
@@ -160,11 +162,9 @@ export class AckBatcher {
       const len = batch.length;
       const ids = new Array<string>(len);
       const tokens = new Array<string>(len);
-      const cmd: { cmd: string; ids: string[]; tokens: string[]; results?: unknown[] } = {
-        cmd: 'ACKB',
-        ids,
-        tokens,
-      };
+      const removeOnCompletes = collectRemoveOnCompletes(batch);
+      const cmd: Record<string, unknown> & { cmd: string } = { cmd: 'ACKB', ids, tokens };
+      if (removeOnCompletes) cmd.removeOnCompletes = removeOnCompletes;
       if (includeResults) {
         const results = new Array<unknown>(len);
         for (let i = 0; i < len; i++) {
@@ -227,6 +227,9 @@ export class AckBatcher {
           id: item.id,
           token: item.token,
           ...(item.result !== undefined ? { result: item.result } : {}),
+          ...(hasActiveKeepJobs(item.removeOnComplete)
+            ? { removeOnComplete: item.removeOnComplete }
+            : {}),
         }) as { cmd: string };
         const response = await callWithTransientRetry(this.connection, cmd, {
           isAborted: () => this.stopped,

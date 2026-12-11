@@ -1,4 +1,5 @@
 import type { ConnectionOptions } from './connection';
+import type { KeepJobs } from './options';
 
 export interface RateLimiterOptions {
   max: number;
@@ -41,8 +42,8 @@ export interface WorkerOptions {
   skipStalledCheck?: boolean;
   skipLockRenewal?: boolean;
   drainDelay?: number;
-  removeOnComplete?: boolean | number | { age?: number; count?: number };
-  removeOnFail?: boolean | number | { age?: number; count?: number };
+  removeOnComplete?: boolean | number | KeepJobs;
+  removeOnFail?: boolean | number | KeepJobs;
   prefixKey?: string;
   /** Only claim ready jobs whose `runAt <= now - minWaitMs` (ms, non-negative safe integer). */
   minWaitMs?: number;

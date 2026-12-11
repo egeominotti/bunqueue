@@ -1,4 +1,5 @@
 import type { QueueManager } from '../../../application/queueManager';
+import { hasActiveKeepJobs } from '../../../domain/types/jobs/retention';
 import { redactData } from '../redact';
 import { cloudTimestamp, optionalCloudTimestamp } from '../timestamps';
 import type { CloudSnapshot } from '../types';
@@ -107,8 +108,8 @@ function mapJobExtended(job: DomainJob): Partial<SnapshotJob> {
     lastHeartbeat: optionalCloudTimestamp(posOrUndef(job.lastHeartbeat)),
     stallCount: posOrUndef(job.stallCount),
     stallTimeout: nullUndef(job.stallTimeout),
-    removeOnComplete: orUndef(job.removeOnComplete),
-    removeOnFail: orUndef(job.removeOnFail),
+    removeOnComplete: hasActiveKeepJobs(job.removeOnComplete) ? job.removeOnComplete : undefined,
+    removeOnFail: hasActiveKeepJobs(job.removeOnFail) ? job.removeOnFail : undefined,
     lifo: orUndef(job.lifo),
     backoffConfig: nullUndef(job.backoffConfig),
     repeat: nullUndef(job.repeat),

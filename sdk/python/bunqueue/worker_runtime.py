@@ -9,6 +9,7 @@ from .ack_batcher import AckItem
 from .ack_outcome import transition_was_applied
 from .errors import DelayedError
 from .job import Job
+from .retention import has_active_keep_jobs
 from .wire import _compact
 from .worker_errors import (
     MAX_STACK_LINES,  # noqa: F401 - re-export
@@ -139,7 +140,13 @@ class WorkerRuntime(WorkerLifecycle):
                 cap = raw.get("stackTraceLimit")
                 cap = cap if isinstance(cap, int) and cap > 0 else MAX_STACK_LINES
                 failure_applied = self._safe_transition(
-                    build_fail_command(job.id, exc, token=token, stack_limit=cap)
+                    build_fail_command(
+                        job.id,
+                        exc,
+                        token=token,
+                        stack_limit=cap,
+                        remove_on_fail=self.remove_on_fail,
+                    )
                 )
                 release_slot()
                 if failure_applied is True:
@@ -162,6 +169,11 @@ class WorkerRuntime(WorkerLifecycle):
                                 self._on_ack_settled(j, r, err, applied, did)
                             ),
                             on_queued=lambda did=delivery_id: self._mark_ack_queued(did),
+                            remove_on_complete=(
+                                self.remove_on_complete
+                                if has_active_keep_jobs(self.remove_on_complete)
+                                else None
+                            ),
                         )
                     )
                 except Exception as exc:  # noqa: BLE001
@@ -171,9 +183,15 @@ class WorkerRuntime(WorkerLifecycle):
                     return
                 handed_to_batcher = True
                 return
-            acked = self._safe_transition(
-                {"cmd": "ACK", "id": job.id, "token": token, "result": result}
-            )
+            ack_cmd: Dict[str, Any] = {
+                "cmd": "ACK",
+                "id": job.id,
+                "token": token,
+                "result": result,
+            }
+            if has_active_keep_jobs(self.remove_on_complete):
+                ack_cmd["removeOnComplete"] = self.remove_on_complete
+            acked = self._safe_transition(ack_cmd)
             release_slot()
             if acked is True:
                 with self._active_lock:

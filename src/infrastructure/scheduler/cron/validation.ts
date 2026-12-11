@@ -37,6 +37,8 @@ export function cronTemplateError(input: CronTemplateFields): string | null {
       timeout: template.timeout,
       delay: template.delay,
       stallTimeout: template.stallTimeout,
+      removeOnComplete: template.removeOnComplete,
+      removeOnFail: template.removeOnFail,
     },
     'jobOptions.'
   );

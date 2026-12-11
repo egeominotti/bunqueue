@@ -1,6 +1,6 @@
 import type { DlqConfig, DlqEntry, DlqFilter } from '../../types/dlq';
 import { FailureReason } from '../../types/dlq';
-import type { Job, JobId } from '../../types/job';
+import type { Job, JobId, ResolvedKeepJobs } from '../../types/job';
 import type { StallConfig } from '../../types/stall';
 import { ShardDependencies } from './dependencies';
 
@@ -78,6 +78,9 @@ export class ShardDlq extends ShardDependencies {
   }
   purgeExpired(queue: string, now: number = Date.now()): number {
     return this.dlqManager.purgeExpired(queue, now);
+  }
+  pruneDlqRetention(queue: string, retention: ResolvedKeepJobs, now: number): DlqEntry[] {
+    return this.dlqManager.pruneRetention(queue, retention, now);
   }
   clearDlq(queue: string): number {
     return this.dlqManager.clear(queue);

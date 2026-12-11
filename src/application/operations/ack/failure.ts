@@ -5,6 +5,7 @@ import {
   computeRetryRunAt,
   MAX_TIMELINE_ENTRIES,
   normalizeStacktrace,
+  resolveEffectiveKeepJobs,
   type JobId,
 } from '../../../domain/types/job';
 import { EventType } from '../../../domain/types/queue';
@@ -103,6 +104,9 @@ export async function failJob(
     const shard = ctx.shards[index];
     shard.releaseJobResources(job.queue, job.uniqueKey, job.groupId, job.id);
 
+    const failRetention = willRetry
+      ? null
+      : resolveEffectiveKeepJobs(job.removeOnFail, removeOnFail);
     if (willRetry) {
       const now = Date.now();
       job.runAt = computeRetryRunAt(job, now);
@@ -115,7 +119,7 @@ export async function failJob(
       ctx.jobIndex.set(jobId, { type: 'queue', shardIdx: index, queueName: job.queue });
       ctx.storage?.updateForRetry(job);
       wasRetried = true;
-    } else if (job.removeOnFail || removeOnFail === true) {
+    } else if (failRetention?.mode === 'remove-immediately') {
       ctx.jobIndex.delete(jobId);
       ctx.storage?.commitFailedJob(jobId, null, flowFailure);
       ctx.totalFailed.value++;
@@ -136,6 +140,9 @@ export async function failJob(
         flowFailure,
         reason: failureReason ?? FailureReason.MaxAttemptsExceeded,
       });
+      if (failRetention?.mode === 'prune') {
+        shard.pruneDlqRetention(job.queue, failRetention, failedAt);
+      }
     }
 
     shard.notify(job.queue);

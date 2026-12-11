@@ -38,6 +38,7 @@ from .errors import (
     DelayedError,
     UnrecoverableError,
 )
+from .retention import KeepJobsPolicy, has_active_keep_jobs
 from .wire import _compact
 
 logger = logging.getLogger("bunqueue")
@@ -219,6 +220,7 @@ def build_fail_command(
     error: Union[BaseException, str],
     token: Optional[str] = None,
     stack_limit: int = MAX_STACK_LINES,
+    remove_on_fail: Optional[KeepJobsPolicy] = None,
 ) -> Dict[str, Any]:
     """Build a FAIL command with bounded trailing traceback and unrecoverable flag."""
     if isinstance(error, BaseException):
@@ -230,7 +232,7 @@ def build_fail_command(
         unrecoverable = True if isinstance(error, UnrecoverableError) else None
     else:
         message, stack, unrecoverable = error, None, None
-    return _compact(
+    cmd = _compact(
         {
             "cmd": "FAIL",
             "id": job_id,
@@ -240,3 +242,6 @@ def build_fail_command(
             "token": token,
         }
     )
+    if has_active_keep_jobs(remove_on_fail):
+        cmd["removeOnFail"] = remove_on_fail
+    return cmd

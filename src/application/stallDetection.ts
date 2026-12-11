@@ -3,7 +3,6 @@
  * Uses two-phase detection (like BullMQ) to prevent false positives
  */
 
-import { dlqJobLocation } from '../domain/queue/jobLocation';
 import { isProtectedCronJob } from '../domain/types/cron';
 import type { Job } from '../domain/types/job';
 import { computeRetryRunAt, MAX_TIMELINE_ENTRIES } from '../domain/types/job';
@@ -17,9 +16,9 @@ import { withWriteLock } from '../shared/lock';
 import { detachClientJob } from './clientOwnership';
 import {
   applyRecoveredChildFailurePolicy,
+  commitRecoveredTerminalFailure,
   emitFlowChildFailed,
   flowFailureRecord,
-  persistRecoveryDlqMove,
 } from './flowChildFailure';
 import type { BackgroundContext } from './types';
 
@@ -197,23 +196,25 @@ function moveStalliedJobToDlq(
     return null;
   }
 
+  const now = Date.now();
   incrementStallCount(job);
   job.attempts++;
   job.startedAt = null;
-  job.lastHeartbeat = Date.now();
+  job.lastHeartbeat = now;
   const error = attemptsExhausted
     ? `Job stalled at max attempts (${job.maxAttempts})`
     : `Job stalled ${job.stallCount} times`;
-  const entry = shard.addToDlq(
-    job,
-    attemptsExhausted ? FailureReason.MaxAttemptsExceeded : FailureReason.Stalled,
-    error
-  );
-  ctx.jobIndex.set(job.id, dlqJobLocation(job.queue));
-  shard.notify(job.queue);
-  // A flow child's policy record commits with the DLQ move, as on a worker FAIL.
   const flowFailure = flowFailureRecord(job, error);
-  persistRecoveryDlqMove(ctx.storage, job.id, entry, flowFailure);
+  commitRecoveredTerminalFailure({
+    job,
+    reason: attemptsExhausted ? FailureReason.MaxAttemptsExceeded : FailureReason.Stalled,
+    error,
+    flowFailure,
+    now,
+    shard,
+    ctx,
+  });
+  shard.notify(job.queue);
   ctx.dependencyResults?.releaseConsumer(job.id);
   ctx.clearFlowFailures?.(job.id);
   if (!flowFailure) return null;

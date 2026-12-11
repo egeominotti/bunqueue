@@ -1,10 +1,7 @@
 import type { JobInput, JobId } from '../domain/types/job';
+import { normalizeKeepJobs, validateKeepJobs } from '../domain/types/jobs/retention';
 import { normalizeGroupId } from './groupId';
 import type { JobOptions } from './types';
-
-function removeFlag(value: JobOptions['removeOnComplete']): boolean {
-  return typeof value === 'boolean' ? value : false;
-}
 
 /** Options intentionally unsupported by BullMQ-compatible atomic flows. */
 export function assertAtomicFlowOptions(opts: JobOptions): void {
@@ -14,6 +11,10 @@ export function assertAtomicFlowOptions(opts: JobOptions): void {
   }
   if (opts.debounce) throw new Error('debounce is not supported inside an atomic flow');
   if (opts.parent) throw new Error('FlowProducer owns parent links; opts.parent is not allowed');
+  const rocError = validateKeepJobs(opts.removeOnComplete, 'removeOnComplete');
+  if (rocError) throw new Error(rocError);
+  const rofError = validateKeepJobs(opts.removeOnFail, 'removeOnFail');
+  if (rofError) throw new Error(rofError);
 }
 
 /** Convert public JobOptions into the domain input used by the atomic broker command. */
@@ -41,8 +42,8 @@ export function flowJobInput(
     childrenIds: links.childrenIds,
     parentId: links.parentId,
     lifo: opts.lifo,
-    removeOnComplete: removeFlag(opts.removeOnComplete),
-    removeOnFail: removeFlag(opts.removeOnFail),
+    removeOnComplete: normalizeKeepJobs(opts.removeOnComplete),
+    removeOnFail: normalizeKeepJobs(opts.removeOnFail),
     durable: opts.durable,
     stallTimeout: opts.stallTimeout,
     stackTraceLimit: opts.stackTraceLimit,

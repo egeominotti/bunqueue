@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	bunqueue "github.com/egeominotti/bunqueue/sdk/go"
@@ -109,31 +110,6 @@ func jobView(job *bunqueue.Job) map[string]any {
 	return view
 }
 
-func toOpts(raw map[string]any) bunqueue.JobOptions {
-	if raw == nil {
-		return nil
-	}
-	return bunqueue.JobOptions(raw)
-}
-
-func toOptsWithWeight(raw map[string]any, container map[string]any) bunqueue.JobOptions {
-	weight, hasTopWeight := container["weight"]
-	if !hasTopWeight {
-		return toOpts(raw)
-	}
-	if raw != nil {
-		if _, hasOptWeight := raw["weight"]; hasOptWeight {
-			return toOpts(raw)
-		}
-	}
-	opts := make(bunqueue.JobOptions, len(raw)+1)
-	for key, value := range raw {
-		opts[key] = value
-	}
-	opts["weight"] = weight
-	return opts
-}
-
 func processUntil(req map[string]any) error {
 	queueName := str(req["queue"])
 	queue := queueFor(queueName)
@@ -218,9 +194,25 @@ func processUntil(req map[string]any) error {
 		}
 		workerOpts.Tags = tags
 	}
+	if rawVal, exists := req["removeOnComplete"]; exists && rawVal != nil {
+		policy, err := parseKeepJobs(rawVal, "removeOnComplete")
+		if err != nil {
+			return err
+		}
+		workerOpts.RemoveOnComplete = policy
+	}
+	if rawVal, exists := req["removeOnFail"]; exists && rawVal != nil {
+		policy, err := parseKeepJobs(rawVal, "removeOnFail")
+		if err != nil {
+			return err
+		}
+		workerOpts.RemoveOnFail = policy
+	}
+	var processed atomic.Int64
 	worker := bunqueue.NewWorker(queueName, processor, workerOpts)
 	worker.On("error", func(...any) {})
-	worker.On("failed", func(...any) {})
+	worker.On("completed", func(...any) { processed.Add(1) })
+	worker.On("failed", func(...any) { processed.Add(1) })
 	var runErr error
 	done := make(chan struct{})
 	go func() {
@@ -237,15 +229,22 @@ func processUntil(req map[string]any) error {
 	}()
 
 	reached := func() bool {
-		counts, err := queue.GetJobCounts()
-		if err != nil {
+		if want, ok := until["processed"]; ok && processed.Load() < int64(num(want, 0)) {
 			return false
 		}
-		if want, ok := until["completed"]; ok && counts["completed"] < int(num(want, 0)) {
-			return false
-		}
-		if want, ok := until["failed"]; ok && counts["failed"] < int(num(want, 0)) {
-			return false
+		_, needCompleted := until["completed"]
+		_, needFailed := until["failed"]
+		if needCompleted || needFailed {
+			counts, err := queue.GetJobCounts()
+			if err != nil {
+				return false
+			}
+			if want, ok := until["completed"]; ok && counts["completed"] < int(num(want, 0)) {
+				return false
+			}
+			if want, ok := until["failed"]; ok && counts["failed"] < int(num(want, 0)) {
+				return false
+			}
 		}
 		if want, ok := until["dlq"]; ok {
 			entries, err := queue.GetDlq(0)
@@ -258,15 +257,15 @@ func processUntil(req map[string]any) error {
 
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		if reached() {
-			return nil
-		}
 		select {
 		case <-done:
 			if runErr != nil {
 				return runErr
 			}
 		default:
+		}
+		if reached() {
+			return nil
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

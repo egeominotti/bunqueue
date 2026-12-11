@@ -3,8 +3,10 @@ import { buildRepeatSuccessor } from '../../../application/repeatJobs';
 import {
   createJob,
   generateJobId,
+  isImmediateKeepJobs,
   MAX_TIMELINE_ENTRIES,
   type JobId,
+  type KeepJobsPolicy,
 } from '../../../domain/types/job';
 import { admitPostgresJob } from './admission';
 import { decodePostgresJob, encodePostgresValue } from './codec';
@@ -57,7 +59,7 @@ export async function completePostgresJob(
   id: JobId,
   token: string,
   result: unknown,
-  removeOnComplete = false
+  removeOnComplete: KeepJobsPolicy = false
 ): Promise<PostgresTransitionResult> {
   return await runPostgresTransactionWithRetry(ctx, async (tx) => {
     const dependencyCompletion = await planPostgresDependencyCompletion(tx, ctx, [id]);
@@ -84,7 +86,7 @@ export async function completePostgresJob(
       ON CONFLICT (namespace, job_id) DO UPDATE SET
         queue = excluded.queue, completed_at = excluded.completed_at, result = excluded.result
     `;
-    const removed = job.removeOnComplete || removeOnComplete;
+    const removed = isImmediateKeepJobs(job.removeOnComplete, removeOnComplete);
     if (removed) {
       await deleteLiveJob(tx, ctx, id);
     } else {

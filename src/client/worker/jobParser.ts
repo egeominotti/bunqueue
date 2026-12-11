@@ -6,6 +6,7 @@
 import { parseMaxDelay } from '../../domain/job/create';
 import type { BackoffConfig, Job as InternalJob } from '../../domain/types/job';
 import { jobId, normalizeLegacyJobPayload } from '../../domain/types/job';
+import { normalizeKeepJobs } from '../../domain/types/jobs/retention';
 
 /**
  * Read the object-form backoff (`{ type, delay, maxDelay? }`) the server
@@ -59,8 +60,8 @@ export function parseJobFromResponse(
     tags: Array.isArray(jobData.tags) ? (jobData.tags as string[]) : [],
     groupId: (jobData.groupId as string | undefined) ?? null,
     lifo: false,
-    removeOnComplete: (jobData.removeOnComplete as boolean | undefined) ?? false,
-    removeOnFail: false,
+    removeOnComplete: normalizeKeepJobs(jobData.removeOnComplete),
+    removeOnFail: normalizeKeepJobs(jobData.removeOnFail),
     stallCount: 0,
     stallTimeout: null,
     lastHeartbeat: now,

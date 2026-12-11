@@ -6,6 +6,7 @@ import math
 from typing import Any, Dict, Optional, Sequence, Union
 
 from .connection import _compact
+from .retention import normalize_keep_jobs, validate_keep_jobs
 
 Backoff = Union[int, Dict[str, Any]]  # ms or {"type": "fixed"|"exponential", "delay", "maxDelay"}
 _MAX_SAFE_INT = (1 << 53) - 1
@@ -97,13 +98,11 @@ def build_cron_job_options(job_opts: Optional[Dict[str, Any]]) -> Optional[Dict[
     if job_opts.get("stall_timeout") is not None:
         out["stallTimeout"] = job_opts["stall_timeout"]
     if job_opts.get("remove_on_complete") is not None:
-        if not isinstance(job_opts["remove_on_complete"], bool):
-            raise TypeError("remove_on_complete must be a bool")
-        out["removeOnComplete"] = job_opts["remove_on_complete"]
+        validate_keep_jobs(job_opts["remove_on_complete"], "remove_on_complete")
+        out["removeOnComplete"] = normalize_keep_jobs(job_opts["remove_on_complete"])
     if job_opts.get("remove_on_fail") is not None:
-        if not isinstance(job_opts["remove_on_fail"], bool):
-            raise TypeError("remove_on_fail must be a bool")
-        out["removeOnFail"] = job_opts["remove_on_fail"]
+        validate_keep_jobs(job_opts["remove_on_fail"], "remove_on_fail")
+        out["removeOnFail"] = normalize_keep_jobs(job_opts["remove_on_fail"])
     return out or None
 
 
@@ -118,8 +117,6 @@ _DIRECT_JOB_OPT_MAP: Dict[str, str] = {
     "parent_id": "parentId",
     "group_max_size": "groupMaxSize",
     "lifo": "lifo",
-    "remove_on_complete": "removeOnComplete",
-    "remove_on_fail": "removeOnFail",
     "stall_timeout": "stallTimeout",
     "durable": "durable",
     "repeat": "repeat",
@@ -179,6 +176,14 @@ def job_options(
             w = normalize_weight(val)
             if w is not None:
                 out["weight"] = w
+        elif key == "remove_on_complete":
+            if val is not None:
+                validate_keep_jobs(val, "remove_on_complete")
+                out["removeOnComplete"] = normalize_keep_jobs(val)
+        elif key == "remove_on_fail":
+            if val is not None:
+                validate_keep_jobs(val, "remove_on_fail")
+                out["removeOnFail"] = normalize_keep_jobs(val)
         elif key == "debounce":
             if val:
                 if val.get("id") is not None:

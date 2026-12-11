@@ -17,6 +17,7 @@
 
 import { validateGroupPriority, validatePositiveSafeInteger } from '../types/group';
 import { validateJobWeight } from '../types/jobWeight';
+import { validateKeepJobs } from '../types/jobs/retention';
 import { MAX_BACKOFF_DELAY } from './constants';
 import {
   attemptsError,
@@ -148,6 +149,8 @@ export interface JobOptionFields {
   readonly debounceTtl?: unknown;
   readonly weight?: unknown;
   readonly repeat?: unknown;
+  readonly removeOnComplete?: unknown;
+  readonly removeOnFail?: unknown;
 }
 
 /** How messages name the fields whose wire name differs from the SDK option. */
@@ -207,6 +210,8 @@ export function validateJobOptions(
     numberError(nestedTtl(o.dedup), prefix, names.dedupTtl, ANY_DURATION) ??
     numberError(o.debounceTtl, prefix, names.debounceTtl, ANY_DURATION) ??
     validateJobWeight(o.weight, prefix) ??
+    validateKeepJobs(o.removeOnComplete, 'removeOnComplete', prefix) ??
+    validateKeepJobs(o.removeOnFail, 'removeOnFail', prefix) ??
     repeatEveryError(o.repeat, prefix)
   );
 }

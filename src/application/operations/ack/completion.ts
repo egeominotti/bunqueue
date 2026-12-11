@@ -1,8 +1,13 @@
 import { setDlqRetryState } from '../../../domain/types/dlq';
-import { MAX_TIMELINE_ENTRIES, type JobId } from '../../../domain/types/job';
+import {
+  MAX_TIMELINE_ENTRIES,
+  resolveEffectiveKeepJobs,
+  type JobId,
+} from '../../../domain/types/job';
 import { EventType } from '../../../domain/types/queue';
 import { processingShardIndex, shardIndex } from '../../../shared/hash';
 import { withWriteLock } from '../../../shared/lock';
+import { applyCompletedKeepJobs } from '../../completedCleanup';
 import { commitRemovedCompletion } from '../../dependencyCompletions';
 import { latencyTracker } from '../../latencyTracker';
 import { throughputTracker } from '../../throughputTracker';
@@ -49,7 +54,8 @@ export async function ackJob(
   if (job.customId && ctx.customIdMap) ctx.customIdMap.delete(job.customId);
   setDlqRetryState(job, null);
 
-  if (!(job.removeOnComplete || options.removeOnComplete === true)) {
+  const retention = resolveEffectiveKeepJobs(job.removeOnComplete, options.removeOnComplete);
+  if (retention.mode !== 'remove-immediately') {
     const now = Date.now();
     job.completedAt = now;
     if (job.timeline.length < MAX_TIMELINE_ENTRIES) {
@@ -78,6 +84,13 @@ export async function ackJob(
       ctx.storage!.settleCompletionWrite(batchedOutcome?.failedAt === 1 ? batchedOutcome : null);
     } else {
       ctx.storage?.markCompleted(jobId, now, job.timeline);
+    }
+    if (retention.mode === 'prune') {
+      const pruned = applyCompletedKeepJobs(job.queue, retention, now, ctx);
+      if (pruned.includes(jobId)) {
+        commitRemovedCompletion(job, ctx, now);
+        ctx.removedResults?.record(jobId, job.queue, result);
+      }
     }
   } else {
     commitRemovedCompletion(job, ctx);

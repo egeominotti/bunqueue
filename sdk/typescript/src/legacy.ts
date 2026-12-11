@@ -129,6 +129,8 @@ export type {
   JobCounts,
   JobOptions,
   JobStateName,
+  KeepJobs,
+  KeepJobsPolicy,
   RepeatOptions,
 } from './types.js';
 export { Worker } from './worker.js';

@@ -1,5 +1,5 @@
 import type { DlqConfig, DlqEntry, DlqRetryState } from '../../../domain/types/dlq';
-import type { Job, JobId } from '../../../domain/types/job';
+import type { Job, JobId, KeepJobsPolicy } from '../../../domain/types/job';
 import type { StallConfig } from '../../../domain/types/stall';
 
 export type PostgresJobState =
@@ -156,7 +156,7 @@ export interface PostgresCompletionInput {
   readonly id: JobId;
   readonly token: string;
   readonly result?: unknown;
-  readonly removeOnComplete?: boolean;
+  readonly removeOnComplete?: KeepJobsPolicy;
 }
 
 export interface PostgresBatchCompletionResult extends PostgresTransitionResult {
@@ -170,7 +170,7 @@ export interface PostgresFailureInput {
   readonly error?: string;
   readonly stack?: string[];
   readonly unrecoverable?: boolean;
-  readonly removeOnFail?: boolean;
+  readonly removeOnFail?: KeepJobsPolicy;
   readonly failureReason?: string;
 }
 

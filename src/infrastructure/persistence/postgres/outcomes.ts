@@ -4,8 +4,10 @@ import {
   computeRetryRunAt,
   MAX_TIMELINE_ENTRIES,
   normalizeStacktrace,
+  resolveEffectiveKeepJobs,
   type Job,
   type JobId,
+  type ResolvedKeepJobs,
 } from '../../../domain/types/job';
 import {
   createDlqEntry,
@@ -29,6 +31,7 @@ import {
   type PostgresDlqLimitRequest,
 } from './flowFailures';
 import { enforcePostgresDlqLimit } from './dlqLifecycle';
+import { enforcePostgresFailedRetention } from './keepJobsRetention';
 import { propagatePostgresFlowFailures } from './flowFailurePropagation';
 import { getPostgresQueuePolicies } from './policies';
 import type { PostgresFailureInput, PostgresJobRow, PostgresTransitionResult } from './types';
@@ -186,6 +189,7 @@ export async function failPostgresJob(
     let nextState: PostgresTransitionResult['state'] = 'failed';
     let dlqEntry: DlqEntry | null = null;
     let dlqMaxEntries: number | null = null;
+    let failRetention: ResolvedKeepJobs | null = null;
     let removed = false;
     if (job.timeline.length < MAX_TIMELINE_ENTRIES) {
       job.timeline.push({
@@ -200,12 +204,13 @@ export async function failPostgresJob(
       nextState = await persistRetry(tx, ctx, job, now);
     } else {
       job.completedAt = now;
+      failRetention = resolveEffectiveKeepJobs(job.removeOnFail, input.removeOnFail);
       const persisted = await persistTerminalFailure(tx, ctx, {
         job,
         reason,
         error: input.error,
         now,
-        remove: job.removeOnFail || input.removeOnFail === true,
+        remove: failRetention.mode === 'remove-immediately',
       });
       dlqEntry = persisted.dlqEntry;
       dlqMaxEntries = persisted.maxEntries;
@@ -250,6 +255,8 @@ export async function failPostgresJob(
       } satisfies PostgresTransitionResult,
       dlqLimits,
       propagation,
+      failRetention:
+        failRetention?.mode === 'prune' ? { queue: job.queue, retention: failRetention } : null,
     };
   });
   for (const [queue, maxEntries] of [...result.dlqLimits].sort(([left], [right]) =>
@@ -257,6 +264,12 @@ export async function failPostgresJob(
   )) {
     await runPostgresPostCommitMaintenance(ctx, `dlq-limit:${queue}`, () =>
       enforcePostgresDlqLimit(ctx, queue, maxEntries)
+    );
+  }
+  if (result.failRetention) {
+    const { queue, retention } = result.failRetention;
+    await runPostgresPostCommitMaintenance(ctx, `fail-keepjobs:${queue}`, () =>
+      enforcePostgresFailedRetention(ctx, queue, retention)
     );
   }
   await propagatePostgresFlowFailures(ctx, [result.propagation]);

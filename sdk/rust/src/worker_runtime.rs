@@ -92,6 +92,14 @@ impl WorkerStats {
         self.failed.fetch_add(1, Ordering::AcqRel);
     }
 
+    pub(crate) fn processed(&self) -> u64 {
+        self.processed.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn failed(&self) -> u64 {
+        self.failed.load(Ordering::Acquire)
+    }
+
     pub(crate) fn snapshot(&self) -> (i64, i64, i64) {
         let active = i64::try_from(self.active_jobs.load(Ordering::Acquire)).unwrap_or(i64::MAX);
         let processed = i64::try_from(self.processed.load(Ordering::Acquire)).unwrap_or(i64::MAX);

@@ -2,12 +2,13 @@ use rmpv::Value;
 
 use crate::options::Backoff;
 use crate::wire::map;
-use crate::{Error, JobOptions, Result};
+use crate::{Error, JobOptions, KeepJobs, Result};
 
 impl JobOptions {
     /// Rejects any `JobOptions` field that the broker `Cron` command cannot honor.
     pub(crate) fn validate_cron_options(&self) -> Result<()> {
         self.validate_dedup()?;
+        self.validate_retention()?;
         let Self {
             priority: _,
             delay: _,
@@ -18,6 +19,8 @@ impl JobOptions {
             deduplication: _,
             remove_on_complete: _,
             remove_on_fail: _,
+            remove_on_complete_policy: _,
+            remove_on_fail_policy: _,
             stall_timeout: _,
             ttl,
             job_id,
@@ -110,13 +113,17 @@ impl JobOptions {
             ),
             (
                 "removeOnComplete",
-                self.remove_on_complete
-                    .map(Value::from)
+                self.effective_remove_on_complete()
+                    .as_ref()
+                    .map(KeepJobs::to_value)
                     .unwrap_or(Value::Nil),
             ),
             (
                 "removeOnFail",
-                self.remove_on_fail.map(Value::from).unwrap_or(Value::Nil),
+                self.effective_remove_on_fail()
+                    .as_ref()
+                    .map(KeepJobs::to_value)
+                    .unwrap_or(Value::Nil),
             ),
         ]))
     }

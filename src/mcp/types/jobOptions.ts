@@ -3,6 +3,8 @@
  * end to end by both backends (embedded QueueManager and the TCP broker).
  */
 
+import type { KeepJobsPolicy } from '../../domain/types/jobs/retention';
+
 /** Retry backoff: a base delay in ms (exponential growth) or an explicit strategy. */
 export type McpBackoff =
   number | { type: 'fixed' | 'exponential'; delay: number; maxDelay?: number };
@@ -25,8 +27,8 @@ export interface McpJobOptions {
   /** Custom id: becomes the job id; idempotent while that job is unfinished. */
   jobId?: string;
   deduplication?: McpDeduplication;
-  removeOnComplete?: boolean;
-  removeOnFail?: boolean;
+  removeOnComplete?: KeepJobsPolicy;
+  removeOnFail?: KeepJobsPolicy;
   /** Bypass the write buffer. */
   durable?: boolean;
   lifo?: boolean;
@@ -52,8 +54,8 @@ export interface SerializedJobOptions {
   timeout?: number;
   stallTimeout?: number;
   lifo?: boolean;
-  removeOnComplete?: boolean;
-  removeOnFail?: boolean;
+  removeOnComplete?: KeepJobsPolicy;
+  removeOnFail?: KeepJobsPolicy;
   tags?: string[];
   /** The deduplication key the job was added with. */
   deduplicationId?: string;

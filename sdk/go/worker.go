@@ -31,6 +31,8 @@ type WorkerOptions struct {
 	MinWaitMs          int               // only claim jobs waiting at least N ms (0 = disabled, clamped to [0, 2^53-1])
 	MinWaiting         int               // only claim when at least N ready jobs wait (0 = disabled, clamped to [0, 2^53-1])
 	Tags               []string          // only claim jobs carrying every specified tag (ALL/@> containment; 1..64 entries, 1..256 chars, no NUL)
+	RemoveOnComplete   *KeepJobsPolicy   // optional worker-level completed-job retention policy (nil or false = keep all)
+	RemoveOnFail       *KeepJobsPolicy   // optional worker-level failed-job retention policy (nil or false = keep all)
 	OnEvent            TelemetryCallback
 }
 
@@ -57,6 +59,7 @@ type Worker struct {
 	minWaiting          int
 	tags                []string
 	tagsErr             error
+	retention           workerRetention
 
 	mu                   sync.Mutex
 	active               map[uint64]activeDelivery // unique delivery seq -> (job id, lock token)
@@ -162,6 +165,7 @@ func NewWorker(queue string, processor Processor, opts WorkerOptions) *Worker {
 		minWaiting:           clampPullFilter(opts.MinWaiting),
 		tags:                 tags,
 		tagsErr:              tagsErr,
+		retention:            initWorkerRetention(opts.RemoveOnComplete, opts.RemoveOnFail),
 		active:               map[uint64]activeDelivery{},
 		listeners:            map[string][]func(...any){},
 		stopCh:               stopCh,
@@ -188,11 +192,8 @@ func (w *Worker) On(event string, fn func(...any)) *Worker {
 // Returns ErrWorkerAlreadyRunning if called concurrently while already running.
 // If Stop() or Close() was already called before Run(), Run exits immediately.
 func (w *Worker) Run() error {
-	if w.nameErr != nil {
-		return w.nameErr
-	}
-	if w.tagsErr != nil {
-		return w.tagsErr
+	if err := w.validateStart(); err != nil {
+		return err
 	}
 	w.mu.Lock()
 	if w.running {

@@ -420,16 +420,18 @@ describe('JobOptions - Extended RemoveOnComplete/RemoveOnFail', () => {
     expect(job.opts.removeOnComplete).toBe(false);
   });
 
-  test('removeOnComplete non-boolean is coerced (age/count retention not supported)', async () => {
-    // The type is boolean-only (#90); a JS caller passing a number is coerced
-    // to a boolean rather than enabling silent age-based retention.
-    const job = await queue.add(
+  test('should preserve numeric and KeepJobs removeOnComplete policies', async () => {
+    const jobCount = await queue.add('test', { value: 1 }, { removeOnComplete: 50 });
+    const fetchedCount = await queue.getJob(jobCount.id);
+    expect(fetchedCount!.opts.removeOnComplete).toBe(50);
+
+    const jobPolicy = await queue.add(
       'test',
-      { value: 1 },
-      { removeOnComplete: 3600000 as unknown as boolean }
+      { value: 2 },
+      { removeOnComplete: { age: 3600, count: 100, limit: 50 } }
     );
-    const fetched = await queue.getJob(job.id);
-    expect(typeof fetched!.opts.removeOnComplete).toBe('boolean');
+    const fetchedPolicy = await queue.getJob(jobPolicy.id);
+    expect(fetchedPolicy!.opts.removeOnComplete).toEqual({ age: 3600, count: 100, limit: 50 });
   });
 
   test('should accept removeOnFail as boolean (true)', async () => {

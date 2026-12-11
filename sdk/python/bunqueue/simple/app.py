@@ -99,6 +99,8 @@ class Bunqueue(BunqueueApi):
                 "ack_batch": opts.get("ack_batch"),
                 "group": opts.get("group"),
                 "name": opts.get("worker_name"),
+                "remove_on_complete": opts.get("remove_on_complete"),
+                "remove_on_fail": opts.get("remove_on_fail"),
                 "autorun": False,
             }
             if "lock_ttl_ms" in opts:

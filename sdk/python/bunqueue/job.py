@@ -12,6 +12,7 @@ from .connection import Connection, _compact
 from .job_cancel import cancel_job
 from .job_stream import send_stream_chunk
 from .options import resolve_weight
+from .retention import KeepJobsPolicy, normalize_keep_jobs
 
 
 class Job:
@@ -142,6 +143,14 @@ class Job:
     def processed_by(self) -> Optional[str]:
         val = self.raw.get("processedBy")
         return val if isinstance(val, str) and val else None
+
+    @property
+    def remove_on_complete(self) -> KeepJobsPolicy:
+        return normalize_keep_jobs(self.raw.get("removeOnComplete"))
+
+    @property
+    def remove_on_fail(self) -> KeepJobsPolicy:
+        return normalize_keep_jobs(self.raw.get("removeOnFail"))
 
     # ------------------------------------------------------------ operations
 

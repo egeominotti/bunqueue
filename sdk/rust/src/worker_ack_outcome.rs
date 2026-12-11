@@ -6,7 +6,7 @@ use crate::wire::{Map, command, get, map, map_with_nil, value_as_u64};
 use crate::worker_ack_batch::PendingAck;
 use crate::worker_outcome::{settle_with_retry, terminal_outcome_applied};
 use crate::worker_pool::PoolContext;
-use crate::{Error, Result};
+use crate::{Error, KeepJobs, Result};
 
 pub(crate) fn flush_batch(ctx: &PoolContext, mut batch: Vec<PendingAck>) {
     if batch.len() == 1 {
@@ -18,19 +18,35 @@ pub(crate) fn flush_batch(ctx: &PoolContext, mut batch: Vec<PendingAck>) {
     let mut ids = Vec::with_capacity(batch.len());
     let mut tokens = Vec::with_capacity(batch.len());
     let mut results = Vec::with_capacity(batch.len());
+    let mut has_remove_on_complete = false;
     for item in &batch {
         ids.push(Value::from(item.id.as_str()));
         tokens.push(Value::from(item.token.as_str()));
         results.push(item.result.clone());
+        if item
+            .remove_on_complete
+            .as_ref()
+            .is_some_and(KeepJobs::is_active)
+        {
+            has_remove_on_complete = true;
+        }
     }
-    let ackb = command(
-        "ACKB",
-        map([
-            ("ids", Value::Array(ids)),
-            ("tokens", Value::Array(tokens)),
-            ("results", Value::Array(results)),
-        ]),
-    );
+    let mut ackb_fields = map([
+        ("ids", Value::Array(ids)),
+        ("tokens", Value::Array(tokens)),
+        ("results", Value::Array(results)),
+    ]);
+    if has_remove_on_complete {
+        let policies = batch
+            .iter()
+            .map(|item| match &item.remove_on_complete {
+                Some(policy) if policy.is_active() => policy.normalize().to_value(),
+                _ => Value::Nil,
+            })
+            .collect();
+        ackb_fields.push((Value::from("removeOnCompletes"), Value::Array(policies)));
+    }
+    let ackb = command("ACKB", ackb_fields);
     match settle_with_retry(&ctx.command_connection, &ctx.sync, ackb) {
         Ok(response) => {
             let parsed = ignored_ack_positions(&response, &batch);
@@ -69,14 +85,20 @@ pub(crate) fn flush_batch(ctx: &PoolContext, mut batch: Vec<PendingAck>) {
 }
 
 fn flush_single_item(ctx: &PoolContext, item: PendingAck) {
-    let ack = command(
-        "ACK",
-        map_with_nil([
-            ("id", Value::from(item.id)),
-            ("token", Value::from(item.token)),
-            ("result", item.result),
-        ]),
-    );
+    let mut fields = map_with_nil([
+        ("id", Value::from(item.id)),
+        ("token", Value::from(item.token)),
+        ("result", item.result),
+    ]);
+    if let Some(policy) = item.remove_on_complete.as_ref() {
+        if policy.is_active() {
+            fields.push((
+                Value::from("removeOnComplete"),
+                policy.normalize().to_value(),
+            ));
+        }
+    }
+    let ack = command("ACK", fields);
     let outcome = settle_with_retry(&ctx.command_connection, &ctx.sync, ack);
     ctx.sync.remove_active_lease(item.delivery_id);
     match outcome {

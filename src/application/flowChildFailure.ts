@@ -5,9 +5,10 @@
  * worker FAIL, an expired lock, stall detection or startup recovery exhausts it.
  */
 
-import type { DlqEntry } from '../domain/types/dlq';
+import type { DlqEntry, FailureReason } from '../domain/types/dlq';
 import type { FlowFailureMode, FlowFailureRecord } from '../domain/types/flow';
-import type { Job, JobId } from '../domain/types/job';
+import { dlqJobLocation } from '../domain/queue/jobLocation';
+import { resolveKeepJobs, type Job, type JobId, type ResolvedKeepJobs } from '../domain/types/job';
 import type { SqliteStorage } from '../infrastructure/persistence/sqlite';
 import { queueLog } from '../shared/logger';
 
@@ -51,6 +52,44 @@ export function persistRecoveryDlqMove(
   if (!storage) return;
   // Single atomic transaction: DLQ insert, optional flow_failures outbox, deleteJob + parent flow_failures.
   storage.commitFailedJob(jobId, entry, flowFailure);
+}
+
+/**
+ * Commit a terminal recovery failure (stall exhaustion or expired lock) while honoring
+ * the job's `removeOnFail` `KeepJobs` policy (`true`/`0` immediate removal or `prune`).
+ */
+export function commitRecoveredTerminalFailure(opts: {
+  job: Job;
+  reason: FailureReason;
+  error: string;
+  flowFailure: FlowFailureRecord | null;
+  now: number;
+  shard: {
+    addToDlq(job: Job, reason: FailureReason, error: string): DlqEntry;
+    pruneDlqRetention(queue: string, retention: ResolvedKeepJobs, now: number): DlqEntry[];
+  };
+  ctx: {
+    jobIndex: Map<JobId, unknown>;
+    customIdMap?: { get(key: string): JobId | undefined; delete(key: string): boolean };
+    storage: SqliteStorage | null;
+  };
+}): void {
+  const { job, reason, error, flowFailure, now, shard, ctx } = opts;
+  const retention = resolveKeepJobs(job.removeOnFail);
+  if (retention.mode === 'remove-immediately') {
+    ctx.jobIndex.delete(job.id);
+    if (job.customId && ctx.customIdMap?.get(job.customId) === job.id) {
+      ctx.customIdMap.delete(job.customId);
+    }
+    ctx.storage?.commitFailedJob(job.id, null, flowFailure);
+    return;
+  }
+  const entry = shard.addToDlq(job, reason, error);
+  ctx.jobIndex.set(job.id, dlqJobLocation(job.queue));
+  persistRecoveryDlqMove(ctx.storage, job.id, entry, flowFailure);
+  if (retention.mode === 'prune') {
+    shard.pruneDlqRetention(job.queue, retention, now);
+  }
 }
 
 /** Apply a terminally failed child's policy to its parent, as the worker FAIL path does. */
